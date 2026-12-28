@@ -361,7 +361,7 @@ func (l RowSecurityList) propagateSQL(parent string, installed []string) (string
 			}
 		}
 	}
-	const readStarted = "started := array(select fill.table_name from public.key_fills fill where fill.started_at is not null);\n"
+	readStarted := "started := array(select fill.table_name from public.key_fills fill where fill.started_at is not null" + l.betweenWalks(parent, steps) + ");\n"
 	changed := changedColumns(passed)
 	// The rows below a parent whose keys never change need them at its insert alone.
 	passesUpdates := func(step propagationStep) bool { return step.above || l[parent].FixedKeys == "" }

@@ -46,7 +46,9 @@ func rowSecurityKeyFills() []keyFill {
 	for index := range last {
 		last[index].last = true
 	}
-	return slices.Concat(fills, sourceRuleKeyFills(fills), last)
+	// The rows that wait for the walk of their source rule stay without it until then, and the graph's tuples take days.
+	tuples := len(fills) - 1
+	return slices.Concat(fills[:tuples], sourceRuleKeyFills(fills), fills[tuples:], last)
 }
 
 func (l RowSecurityList) keyFills() []keyFill {
@@ -54,6 +56,8 @@ func (l RowSecurityList) keyFills() []keyFill {
 	fills = append(fills, keyFill{table: "agent_sessions", progress: "agent_sessions_projects", places: sessionsToPlace})
 	fills = append(fills, keyFill{table: "agent_sessions", progress: "agent_sessions_keys"})
 	fills = append(fills, keyFill{table: "session_titles", progress: "session_titles_writer", statement: sessionTitleWritersOfEvents})
+	// A new item stamps every event that names it, unless the fill of the events has not begun.
+	fills = append(fills, repositoryItemKeyFills()...)
 	seen := map[string]bool{"agent_sessions": true}
 	var add func(string)
 	add = func(name string) {
@@ -71,9 +75,7 @@ func (l RowSecurityList) keyFills() []keyFill {
 			}
 		}
 		for _, parent := range table.edges() {
-			// The rows that copy these have a fill of their own, after the fills of all that they copy.
-			ownFill := table.SourceRuleFor != "" && l[parent.Table].SourceRule && !parent.Copy
-			if !ownFill && !later(parent.Table) && !undeliveredSource(name, parent) {
+			if !later(parent.Table) && !undeliveredSource(name, parent) {
 				add(parent.Table)
 			}
 		}
@@ -95,7 +97,6 @@ func (l RowSecurityList) keyFills() []keyFill {
 	for _, name := range []string{"artifact_versions", "artifacts", "asks", "comments", "messages", "broadcasts", "check_results", "check_result_retractions", "handoffs", "definitions", "going_requests", "going_runs", "going_plans", "going_plan_rows", "going_request_posts", "going_events", "going_run_steps", "going_run_events", "comment_deliveries", "message_deliveries", "events"} {
 		add(name)
 	}
-	fills = append(fills, repositoryItemKeyFills()...)
 	for _, name := range slices.Sorted(maps.Keys(l)) {
 		if name != filledLast {
 			add(name)
@@ -399,9 +400,9 @@ func (s *Store) fillTable(ctx context.Context, log *slog.Logger, classes RowSecu
 			return nil
 		}
 	}
-	settings, statement := "", cmp.Or(fill.statement, fill.places)
+	statement := cmp.Or(fill.statement, fill.places)
 	if followed {
-		settings, statement = "; "+keyFillTableSetting(fill.table), follow.walk
+		statement = follow.walk
 	}
 	if err := s.walkBlocks(ctx, blockWalk{
 		over:      fill.over,
@@ -456,7 +457,7 @@ func (s *Store) fillTable(ctx context.Context, log *slog.Logger, classes RowSecu
 			changed = nil
 			return s.fillFollowers(ctx, fill, progress, follow, reached, passed)
 		},
-		settings: settings,
+		settings: "; " + keyFillTableSetting(fill.table),
 		committed: func(reached blockPlace) {
 			if reached.done && unsourced != nil {
 				log.Info("dispatch: the key fill leaves links without their source", "table", fill.table, "links", reached.unsourced)
@@ -478,24 +479,17 @@ func (s *Store) prepareKeyFill(ctx context.Context, fill keyFill, progress strin
 	}
 	var own string
 	done, err := attempt(ctx, func() (bool, error) {
-		var marked, finished bool
-		if err := s.Pool.QueryRow(ctx, `select exists (select from key_fills where table_name = $1 and started_at is not null),
-			exists (select from key_fills where table_name = $2 and done_at is not null)`, fill.table, progress).Scan(&marked, &finished); err != nil {
+		var finished bool
+		if err := s.Pool.QueryRow(ctx, `select exists (select from key_fills where table_name = $1 and started_at is not null)
+			and exists (select from key_fills where table_name = $2 and done_at is not null)`, fill.table, progress).Scan(&finished); err != nil {
 			return false, progressRowGone(ErrKeyFillsGone, err)
 		}
-		if marked && finished {
+		if finished {
 			return true, nil
 		}
-		if !marked {
-			if _, err := s.Pool.Exec(ctx, `insert into key_fills (table_name, started_at) values ($1, now())
-				on conflict (table_name) do update set started_at = excluded.started_at where key_fills.started_at is null`, fill.table); err != nil {
-				return false, progressRowGone(ErrKeyFillsGone, err)
-			}
-		}
-		if progress != fill.table {
-			if _, err := s.Pool.Exec(ctx, `insert into key_fills (table_name) values ($1) on conflict (table_name) do nothing`, progress); err != nil {
-				return false, progressRowGone(ErrKeyFillsGone, err)
-			}
+		if _, err := s.Pool.Exec(ctx, `insert into key_fills (table_name, started_at) select distinct name, now() from unnest(array[$1, $2]::text[]) name
+			on conflict (table_name) do update set started_at = excluded.started_at where key_fills.started_at is null`, fill.table, progress); err != nil {
+			return false, progressRowGone(ErrKeyFillsGone, err)
 		}
 		return false, s.Pool.QueryRow(ctx, `select pg_current_xact_id()::text`).Scan(&own)
 	})

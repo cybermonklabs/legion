@@ -4,13 +4,12 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 const (
@@ -25,17 +24,19 @@ const (
 type linkingRig struct {
 	accessFixture
 	github  *linkedGitHub
+	broker  *ciphertokentest.StubBroker
 	visible string
 	hidden  string
 }
 
 func newLinkingRig(t *testing.T) linkingRig {
 	t.Helper()
-	github := &linkedGitHub{held: map[string][]string{}, pulls: map[string]string{}}
+	github, broker := &linkedGitHub{held: map[string][]string{}, pulls: map[string]string{}}, ciphertokentest.NewStubBroker(t)
 	handler, database, deps := linkedRepositoriesGitHubWith(t, github, testServerOptions{
-		deployRecorderRows: mustDeployRecorderRows(t, "deployer=deployer-session="+linkingOpenRepo+"=recorded"),
+		deployRecorderRows: mustDeployRecorderRows(t, deploysTokenService+"="+deploysTokenSession+"="+linkingOpenRepo+"=recorded"),
+		brokerTokens:       stubBrokerTokens(t, broker),
 	})
-	rig := linkingRig{accessFixture: accessFixture{handler: handler, database: database, deps: deps}, github: github}
+	rig := linkingRig{accessFixture: accessFixture{handler: handler, database: database, deps: deps}, github: github, broker: broker}
 	for email, kind := range map[string]string{accessOwner: "full", accessFull: "full", accessRestricted: "restricted"} {
 		seedMember(t, database, deps, email, kind, "")
 	}
@@ -91,11 +92,16 @@ func (rig linkingRig) storeHead(t *testing.T, repo string, number int, attribute
 func (rig linkingRig) storeRead(t *testing.T, repo string, number int, attributed string, named ...string) {
 	t.Helper()
 	rig.storeHead(t, repo, number, attributed)
+	storePullRequestWords(t, rig.database, repo, number, attributed, named...)
+}
+
+func storePullRequestWords(t *testing.T, database *store.Store, repo string, number int, attributed string, named ...string) {
+	t.Helper()
 	branch := []string{}
 	if attributed != "" {
 		branch = []string{attributed}
 	}
-	seedExec(t, rig.database, "store a pull request's words", `insert into delivery_pull_requests (repo, number, title, url, author, issue_key,
+	seedExec(t, database, "store a pull request's words", `insert into delivery_pull_requests (repo, number, title, url, author, issue_key,
 			attribution_title_keys, attribution_cited_issues, attribution_branch_keys, attribution_commit_keys,
 			attribution_body_trailer_keys, attribution_commit_trailer_keys, attribution_title_only_keys, attribution_head_repo)
 		values ($1, $2, 'Work', $3, 'octocat', nullif($4, ''), '{}', '{}', $5, $6, '{}', '{}', '{}', $1)`,
@@ -306,21 +312,22 @@ func TestARecordedResultTellsNothingOfAHiddenPullRequest(t *testing.T) {
 		}
 	})
 	t.Run("a deploy of the configured recorder", func(t *testing.T) {
-		service := "deployer"
-		recorder := model.Actor{Kind: "session", ID: "deployer-session", Service: &service, Proven: true}
-		served := directServer(rig.deps)
-		served.deps.Store = storetest.Request(t, rig.database)
-		ctx := served.requestContext(withRequestViewer(t.Context(), recorder))
-		ctx = store.WithOwnerRules(ctx, "POST /api/v2/deploys", append(slices.Clone(everyRouteOwnerRules),
-			store.OwnerReadsRepositoryReferences, store.OwnerRecordsConfiguredDeploy, store.OwnerAppendsDeployWritten))
-		first := len(rig.github.requests())
-		_, created, err := served.recordDeploy(httptest.NewRequest(http.MethodPost, "/api/v2/deploys", nil).WithContext(ctx), recorder,
-			deployInput{Repo: linkingOpenRepo, Program: "recorded", Commit: headOf(11)})
-		if err != nil || !created {
-			t.Errorf("the recorder's deploy of a hidden head: created=%t error=%v, want it recorded", created, err)
-		}
-		if asked := rig.askedSince(first, headOf(11)); asked != 1 {
-			t.Errorf("GitHub was asked %d times for the recorder's commit, want once", asked)
+		const token = "recorder-token"
+		caller := newBrokerCaller(t)
+		rig.broker.Says(token, deploysOnlyToken(caller.jkt))
+		for index, version := range deployVersions {
+			commit, first, answer := headOf(11+index), len(rig.github.requests()), httptest.NewRecorder()
+			rig.handler.ServeHTTP(answer, caller.presenting(t, http.MethodPost, "/api/"+version+"/deploys", token,
+				map[string]any{"repo": linkingOpenRepo, "program": "recorded", "commit": commit}))
+			wantStatus(t, version+": the recorder's deploy of a hidden head", answer, http.StatusCreated)
+			var stored bool
+			if err := rig.database.Pool.QueryRow(t.Context(), `select exists (select from deploys where repo = $1 and program = 'recorded' and commit_sha = $2)`,
+				linkingOpenRepo, commit).Scan(&stored); err != nil || !stored {
+				t.Errorf("%s: the recorder's deploy is stored: %t (%v), want it stored", version, stored, err)
+			}
+			if asked := rig.askedSince(first, "/repos/"+linkingOpenRepo+"/commits/"+commit+"/"); asked != 1 {
+				t.Errorf("%s: GitHub was asked %d times for the recorder's commit, want once", version, asked)
+			}
 		}
 	})
 

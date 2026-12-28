@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type allPublicPair struct {
@@ -97,14 +98,28 @@ func TestAllPublicDeploymentUnchanged(t *testing.T) {
 				compared++
 				t.Run(name, func(t *testing.T) {
 					target := world.fill(t, drive.target)
-					for index, caller := range callers {
-						answer := func(server *rlsServer, roles *storetest.RequestRoles) *httptest.ResponseRecorder {
+					// The callers ask one server at the same time, since the walk has to end within the minute of a test case.
+					answer := func(server *rlsServer, roles []storetest.RequestRoles) []*httptest.ResponseRecorder {
+						answered := make([]chan *httptest.ResponseRecorder, len(callers))
+						for index, caller := range callers {
 							request := caller.request(t, target)
-							response := server.serve(t, request.WithContext(roles.Watch(request.Context(), name)))
-							server.awaitWork(t)
-							return response
+							answered[index] = make(chan *httptest.ResponseRecorder, 1)
+							go func() {
+								response := httptest.NewRecorder()
+								server.handler.ServeHTTP(response, request.WithContext(roles[index].Watch(request.Context(), name)))
+								answered[index] <- response
+							}()
 						}
-						baseline, request := answer(pair.owner, &asOwner[index]), answer(pair.request, &asRequest[index])
+						answers := make([]*httptest.ResponseRecorder, len(callers))
+						for index, caller := range callers {
+							answers[index] = testwait.Receive(t, target+" to answer "+caller.who, answered[index])
+						}
+						server.awaitWork(t)
+						return answers
+					}
+					baselines, requests := answer(pair.owner, asOwner), answer(pair.request, asRequest)
+					for index, caller := range callers {
+						baseline, request := baselines[index], requests[index]
 						if want := max(drive.status, http.StatusOK); drive.provenSession && caller.personal {
 							if baseline.Code != http.StatusUnauthorized && baseline.Code != http.StatusForbidden {
 								t.Errorf("%s, %s: current-source owner arm answered %d %s, want the refusal of a caller with no proven session",

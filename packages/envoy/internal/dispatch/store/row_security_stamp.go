@@ -44,6 +44,14 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 		wasUnfilled += " or old.owner is not distinct from " + deploymentOwned
 	}
 	fmt.Fprintf(&body, "if tg_op = 'UPDATE' then replacing := %s; copy_replacing := %s; was_unfilled := %s; end if;\n", changedColumns(replaced), changedColumns(table.CopyChanges), wasUnfilled)
+	left := l.leftToFill(name)
+	if left != "" && table.TargetOnly {
+		body.WriteString("if " + left + " then\n")
+		for _, column := range l.KeyColumns(name) {
+			fmt.Fprintf(&body, "  new.%[1]s := old.%[1]s;\n", column)
+		}
+		body.WriteString("  return new;\nend if;\n")
+	}
 	if name == "going_request_sources" || name == "going_request_posts" || name == "going_events" {
 		body.WriteString("if tg_op = 'UPDATE' and copy_replacing then\n  new.copied_project_keys := null;\n  new.copied_owner_required := null;\n  new.copied_parties := null;\nend if;\n")
 	}
@@ -141,6 +149,10 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 	}
 	if table.Writer && !table.TargetOnly {
 		body.WriteString("new.writer_decides := k.key_writer_decides;\nnew.writer_origin := k.key_writer_origin;\n")
+	}
+	if left != "" && !table.TargetOnly {
+		// A row with a home of its own still follows what moves that home.
+		body.WriteString("if " + left + " then\n  new.source_rule_required := null;\n  new.words_unread := null;\nend if;\n")
 	}
 	body.WriteString("return new;\n")
 	reads, err := cache.readSQL(guardParent)

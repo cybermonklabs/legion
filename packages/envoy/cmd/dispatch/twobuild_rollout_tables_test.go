@@ -282,9 +282,16 @@ func rolloutUnnamed(changed, named []string) (missing, stale []string) {
 // requireRolloutReaches fails for each table that a use names and no statement touched since before.
 func requireRolloutReaches(t *testing.T, database *store.Store, before map[string]string, tables []string) {
 	t.Helper()
+	var untouched []string
+	// The reads end with the wait, so the last one can fail in its place and would leave the tables unnamed.
+	t.Cleanup(func() {
+		if len(untouched) > 0 {
+			t.Logf("no statement reached %s", strings.Join(untouched, " "))
+		}
+	})
 	testwait.Until(t, "the round of requests to reach each table that it names", func() (string, bool) {
 		touched := rolloutDiffering(before, rolloutActivity(t, database))
-		var untouched []string
+		untouched = nil
 		for _, table := range tables {
 			if !slices.Contains(touched, table) {
 				untouched = append(untouched, table)

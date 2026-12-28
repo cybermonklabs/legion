@@ -12,6 +12,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -106,6 +107,9 @@ var pastRoutes = []string{
 
 // clockMembers are the members that each read takes from its own clock.
 var clockMembers = []string{"as_of", "read_at", "computed_at", "age_seconds", "oldest_lacking_seconds"}
+
+// clockWords are the words in which the merge bot's report tells the moment of the read, while its day lasts.
+var clockWords = regexp.MustCompile(`was read at \S+: its runs are read through [^\s"]+`)
 
 // readCaller is who sends the reads. The routes that answers holds have to give this caller rows, and the others may refuse it.
 type readCaller struct {
@@ -214,7 +218,8 @@ func awaitSearch(t *testing.T, builds *twoBuilds, p *dispatchProcess, project st
 
 type keylessWorld struct {
 	project, elsewhere, priority string
-	issue, spec, handoff, ask    string
+	issue, spec, questions       string
+	handoff, ask                 string
 	later, searched              asof.Cut
 	places                       *strings.Replacer
 }
@@ -244,7 +249,9 @@ func writeRowsOfEveryKind(t *testing.T, builds *twoBuilds) *keylessWorld {
 	issue, project, agent := "/api/v1/issues/"+w.issue, "/api/v1/projects/"+w.project, "/api/v1/agents/"+readBackSession
 	uploadText(t, p, issue+"/artifacts", "notes.md", "# Notes\n\nA note on the issue.\n", nil)
 	handbook, _ := uploadText(t, p, project+"/artifacts", "handbook.md", "# Handbook\n\nThe handbook, written once.\n", nil)
-	uploadText(t, p, project+"/artifacts", "handbook.md", "# Handbook\n\n"+passage+"\n", p.uploadBase(t, project+"/artifacts", "handbook.md"))
+	uploadText(t, p, project+"/artifacts", "handbook.md", "# Handbook\n\n"+passage+"\n\nIt follows dispatch://"+w.issue+".\n", p.uploadBase(t, project+"/artifacts", "handbook.md"))
+	w.questions, _ = uploadText(t, p, issue+"/artifacts", "questions.md",
+		"# Questions\n\n:::ask{#read-back urgency=\"med\" multiple=\"false\"}\nDoes each row read back?\n\n- Yes: It does.\n- No: One is lost.\n:::\n", nil)
 	approveVersion(t, p, dispatchTestLogin, handbook, 2)
 	uploadFile(t, p, agent+"/artifacts", "brief.txt", "text/plain", []byte("A brief for the session."))
 	document := "/api/v1/artifacts/" + handbook
@@ -253,12 +260,14 @@ func writeRowsOfEveryKind(t *testing.T, builds *twoBuilds) *keylessWorld {
 	post(issue+"/comments", map[string]any{"body": "An answer to the second block.", "reply_to": quoted, "reply_to_block": "b2"})
 	corrected := post(issue+"/comments", map[string]any{"body": "A comment before its correction."})
 	p.call(t, http.MethodPatch, "/api/v1/comments/"+corrected, `{"body":"A comment after its correction."}`, http.StatusOK)
+	seedAgentCall(t, p, http.MethodPut, "/api/v1/comments/"+corrected+"/followers/"+seedFollower, map[string]any{"actor": seedSession(seedFollower)}, http.StatusNoContent)
 	deleted := asSession(intentSessionOne, issue+"/comments", map[string]any{"body": "A comment that its writer deletes."})
 	seedAgentCall(t, p, http.MethodDelete, "/api/v1/comments/"+deleted, map[string]any{"actor": seedSession(intentSessionOne)}, http.StatusOK)
 	post(issue+"/comments", map[string]any{"body": "A comment that names a session.", "mentions": []map[string]string{{"target": "session:" + intentSessionOne}}})
 	post(document+"/comments", map[string]any{"body": "A comment on the project's own document, which names dispatch://" + w.issue + "."})
 
-	message := asSession(intentSessionOne, issue+"/messages", map[string]any{"body": "A message of a session."})
+	message := asSession(intentSessionOne, issue+"/messages", map[string]any{"body": "A message before its correction."})
+	seedAgentCall(t, p, http.MethodPatch, "/api/v1/messages/"+message, map[string]any{"actor": seedSession(intentSessionOne), "body": "A message of a session."}, http.StatusOK)
 	post(issue+"/messages", map[string]any{"body": "A message to a session.", "delivery": "aside", "target": "session:" + intentSessionTwo})
 	post(agent+"/messages", map[string]any{"body": "A direct message.", "delivery": "aside"})
 	p.call(t, http.MethodPost, "/api/v1/broadcasts", jsonBody(t, map[string]any{
@@ -388,6 +397,8 @@ func (w *keylessWorld) queries() map[string][]url.Values {
 	v2("/agents/{session_id}/answers", url.Values{"from": {dayBefore}})
 	v1("/artifacts/{id}/changes", url.Values{"from": {"1"}, "to": {"2"}})
 	v2("/artifacts/{id}/changes", url.Values{"version_from": {"1"}, "version_to": {"2"}})
+	v2("/artifacts/{id}/references", nil, url.Values{"direction": {"out"}})
+	v2("/issues/{key}/references", nil, url.Values{"relation": {"links"}}, url.Values{"relation": {"linked_from"}})
 	v1("/artifacts/{id}/spec-form", url.Values{"version": {"1"}})
 	v1("/asks/open", nil, ofProject, ofOther, url.Values{"author_session": {intentSessionOne}})
 	v2("/asks", nil, ofProject, ofOther, url.Values{"project": {w.project}, "state": {"open"}}, url.Values{"source": {"artifact:" + w.spec}})
@@ -416,7 +427,7 @@ func (w *keylessWorld) queries() map[string][]url.Values {
 	both("/reference-reads", url.Values{"read": {"/api/v1/issues/" + w.issue + "/references"}})
 	both("/reference-targets", targets)
 	both("/references", url.Values{"to": {address}})
-	v1("/references/questions", url.Values{"kind": {"artifact"}, "id": {w.spec}})
+	v1("/references/questions", url.Values{"kind": {"artifact"}, "id": {w.questions}})
 	v1("/related-checks", ofProject)
 	v2("/related-check-stats", ofProject)
 	v1("/search", titled, inDocuments)
@@ -495,12 +506,14 @@ func readWithoutClocks(t *testing.T, p *dispatchProcess, caller readHeader) func
 		if answer.body, err = json.Marshal(decoded); err != nil {
 			t.Fatal(err)
 		}
+		answer.body = clockWords.ReplaceAll(answer.body, nil)
 		return answer
 	}
 }
 
 // holdsRows says whether an answer shows a row. A list or a report shows one in some list of its top level, and an item is
-// one by itself. An answer without a list shows one where it says something that the request did not send.
+// one by itself, also where it stands beside its lists in a member of its own. An answer without a list shows one where it
+// says something that the request did not send.
 func holdsRows(answer versionAnswer, target string) bool {
 	if !strings.HasPrefix(answer.header.Get("Content-Type"), "application/json") {
 		return len(answer.body) > 0
@@ -510,18 +523,25 @@ func holdsRows(answer versionAnswer, target string) bool {
 		return false
 	}
 	if members, object := decoded.(map[string]any); object {
-		for _, name := range []string{"id", "key"} {
+		for _, name := range []string{"id", "key", "name"} {
 			if named, _ := members[name].(string); named != "" {
 				return true
 			}
 		}
+		path, _, _ := strings.Cut(target, "?")
+		asked := path[strings.LastIndex(path, "/")+1:]
 		lists := 0
 		for _, member := range members {
-			if list, isList := member.([]any); isList {
-				if len(list) > 0 {
+			switch member := member.(type) {
+			case []any:
+				if len(member) > 0 {
 					return true
 				}
 				lists++
+			case map[string]any:
+				if id, _ := member["id"].(string); id != "" && id == asked {
+					return true
+				}
 			}
 		}
 		if lists > 0 {
@@ -825,8 +845,11 @@ func TestAShortAnswerAndAnOpenedHitFromBeforeTheReleaseStandWhileTheKeyFillIsPau
 		t.Errorf("a short answer from before the release reads %q, want %q", answer, want)
 	}
 	stored, running := storeShortAnswer(t, builds, project, comment, true), storeShortAnswer(t, builds, project, comment, false)
-	if keyed := queryRows(t, builds, "read which new answers have keys", `select request_id::text from going_events
-		where request_id = any($1::uuid[]) and name = 'item' and target_project_keys is not null`, []string{stored, running}); len(keyed) != 0 {
+	keyed := queryRows(t, builds, "read which new answers have keys", `select request_id::text from going_events
+		where request_id = any($1::uuid[]) and name = 'item' and target_project_keys is not null`, []string{stored, running})
+	if commentHasKeys := !slices.Contains(keys, "comments.project_key"); commentHasKeys && len(keyed) != 2 {
+		t.Errorf("of the new answers %v only %v took keys from an old comment that has them", []string{stored, running}, keyed)
+	} else if !commentHasKeys && len(keyed) != 0 {
 		t.Errorf("the new answers %v took keys from an old comment that has none, so the reads below meet no answer without keys", keyed)
 	}
 	if answer := shortAnswer(t, current, stored); answer != want {

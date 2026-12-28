@@ -39,12 +39,17 @@ func TestEachRouteThatReadsTheCIRecordDeclaresItsRules(t *testing.T) {
 	}
 }
 
-func handlerWithoutRule(served *server, rule store.OwnerRule) http.Handler {
+// handlerWithoutRule expects the refusal, or the check at the end of the run takes it for a route that lacks its rule.
+func handlerWithoutRule(t *testing.T, served *server, rule store.OwnerRule) http.Handler {
+	t.Helper()
 	mux := http.NewServeMux()
 	for _, route := range served.routes() {
 		if slices.Contains(route.OwnerRules, rule) {
 			route.OwnerRules = slices.DeleteFunc(slices.Clone(route.OwnerRules), func(declared store.OwnerRule) bool { return declared == rule })
-			mux.HandleFunc(route.Method+" "+route.Pattern, served.routeHandler(route))
+			handler := served.routeHandler(route)
+			mux.HandleFunc(route.Method+" "+route.Pattern, func(w http.ResponseWriter, r *http.Request) {
+				handler(w, r.WithContext(expectRuleRefusal(t, r.Context(), rule)))
+			})
 		}
 	}
 	return mux
@@ -66,7 +71,7 @@ func TestCloseChecksNeedEachNarrowCIEvidenceRule(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, rule := range []store.OwnerRule{store.OwnerReadsCILaneEvidence, store.OwnerReadsCIReceiptGaps} {
-		closeCheckRefusal(t, closeCheckPatch(t, handlerWithoutRule(served, rule), issue, "done"),
+		closeCheckRefusal(t, closeCheckPatch(t, handlerWithoutRule(t, served, rule), issue, "done"),
 			http.StatusServiceUnavailable, closeCheckUnreadable, "k1 (unknown, read_failed)")
 		var after string
 		if err := database.Pool.QueryRow(t.Context(), `select to_jsonb(i)::text from issues i where key = $1`, issue).Scan(&after); err != nil || after != before {

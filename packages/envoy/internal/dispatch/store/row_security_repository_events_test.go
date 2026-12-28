@@ -227,6 +227,57 @@ func TestAnEventStoredBeforeItsRowTakesItsKeysWhenTheRowComes(t *testing.T) {
 	contentWant(t, database, deployed, "{HIDE} f f")
 }
 
+// TestTheFirstKeysOfARowWaitForTheWalkThatFillsItsEvents: an earlier release can have ended the first walk over the events,
+// which then lack their source rule alone. During a walk the events are written even so, since a batch of the walk can hold
+// one of them and have missed the new row.
+func TestTheFirstKeysOfARowWaitForTheWalkThatFillsItsEvents(t *testing.T) {
+	t.Parallel()
+	database := openRepositories(t)
+	storePullRequest(t, database, "acme/free", 11, "HIDE-1", false)
+	storeCopiedEvents(t, database, "held", "VISA", "acme/free", 11)
+	const began, ended = `insert into key_fills (table_name, started_at) values `, `insert into key_fills (table_name, started_at, done_at) values `
+	for _, state := range []struct {
+		name    string
+		fills   []string
+		written bool
+		keys    string
+	}{
+		{"before any walk", nil, false, "{}"},
+		{"during the first walk", []string{began + `('events', now())`}, true, "{HIDE}"},
+		{"between the walks", []string{ended + `('events', now(), now())`}, false, "{}"},
+		{"during the second walk", []string{ended + `('events', now(), now())`, began + `('events_source_rule', now())`}, true, "{HIDE}"},
+		{"after both walks", []string{ended + `('events', now(), now()), ('events_source_rule', now(), now())`}, true, "{HIDE} f f"},
+	} {
+		for _, first := range []struct{ name, types, unfill, write string }{
+			{"a deploy", "deploy.%", `update deploys set target_project_keys = null, source_rule_required = null, words_unread = null`,
+				keyFillTableSetting("deploys") + `; update deploys set target_project_keys = target_project_keys`},
+			{"an item", "issue.%", `delete from pull_request_item_heads; delete from pull_request_items`, `select public.fill_pull_request_item_claims('acme/free', 11)`},
+		} {
+			inRolledBack(t, database, func(tx pgx.Tx) {
+				read := func() (versions, keys string) {
+					t.Helper()
+					if err := tx.QueryRow(t.Context(), `select string_agg(ctid::text, ' ' order by id),
+						string_agg(distinct concat_ws(' ', target_project_keys, source_rule_required, words_unread), ', ')
+						from events where payload ->> 'case' = 'held' and type like $1`, first.types).Scan(&versions, &keys); err != nil {
+						t.Fatal(err)
+					}
+					return versions, keys
+				}
+				ownerExec(t, tx, unfillCopiedEvents)
+				ownerExec(t, tx, `set local session_replication_role = replica; `+first.unfill+`; set local session_replication_role = origin; delete from key_fills`)
+				for _, fill := range state.fills {
+					ownerExec(t, tx, fill)
+				}
+				before, _ := read()
+				ownerExec(t, tx, first.write)
+				if after, keys := read(); (after != before) != state.written || keys != state.keys {
+					t.Errorf("%s, the first keys of %s write its events: %t, want %t, and leave them %q, want %q", state.name, first.name, after != before, state.written, keys, state.keys)
+				}
+			})
+		}
+	}
+}
+
 func TestTheEventOfABatchIsForAReaderOfEveryProjectAlone(t *testing.T) {
 	t.Parallel()
 	database := openRepositories(t)
@@ -608,6 +659,7 @@ func TestTheFillOfCopiedEventsTakesThemAloneAndResumes(t *testing.T) {
 	if record := readKeyFill(t, database, fill.progress); record.done || record.filled != 6 {
 		t.Fatalf("the interrupted fill records %+v, want the 6 early events and not done", record)
 	}
+	contentWant(t, database, `select (started_at is not null)::text from key_fills where table_name = 'events_source_rule'`, "true")
 	if done, err := database.KeyFillsDone(t.Context()); err != nil || done {
 		t.Fatalf("before the events' fill has ended KeyFillsDone=%t (%v), want false", done, err)
 	}

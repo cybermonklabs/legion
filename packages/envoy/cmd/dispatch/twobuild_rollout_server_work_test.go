@@ -24,6 +24,15 @@ func TestAServerOfTheReleaseBeforeKeepsItsAnswersInItsOwnWork(t *testing.T) {
 		BeforePublish: func(h *mergeBotRuntime) { before = rolloutActivity(t, h.database) }})
 	h.awaitStaging("the staging with a failed run to end", func(s mergebot.Staging) bool { return !s.EndedAt.IsZero() })
 	h.process.call(t, http.MethodGet, "/api/v1/merge-window/repos/"+runtimeRepo+"/tail", "", http.StatusOK)
+	// A staging with a failed run merges nothing, and a server keeps the CI runs of merged pull requests alone.
+	h.mu.Lock()
+	_, refusal, reason := h.squash(0)
+	merged := h.pulls[0]
+	h.mu.Unlock()
+	if refusal != 0 {
+		t.Fatalf("merge #%d on GitHub: %d %s", merged.Number, refusal, reason)
+	}
+	h.publishPullAction(merged, "closed")
 	requireRolloutReaches(t, h.database, before, rolloutBotTables)
 
 	message := seededID(t, "a message to a role that nobody holds", h.process.call(t, http.MethodPost, "/api/v1/issues/ACME-1/messages",
@@ -35,7 +44,7 @@ func TestAServerOfTheReleaseBeforeKeepsItsAnswersInItsOwnWork(t *testing.T) {
 		posted := migrateRead[int](t, h.database, `select count(*) from outbox_role_undelivered_notes where posted_at is not null`)
 		return readWith(posted, h.process.Output), posted == 1
 	})
-	for _, refused := range h.process.logLines("SQLSTATE") {
+	for _, refused := range refusedStatements(h.process.Output.String()) {
 		t.Errorf("the release before logs a refused statement: %s", refused)
 	}
 }

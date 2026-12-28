@@ -13,7 +13,7 @@ func TestAFillFromBeforeTheMarkersIsFilledAgain(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	seedContentProjects(t, database)
-	// The migrations store the tuples of the catalogue, and each table is to hold the one row of this test.
+	// The tuples of the catalogue have no keys before their fill, and no row but the one of this test is to lack them.
 	changeRow(t, database, `set session_replication_role = replica; delete from graph_tuples; reset session_replication_role`)
 	unmarked := cloneRowSecurityClasses(RowSecurityClasses)
 	for name, table := range unmarked {
@@ -36,12 +36,13 @@ func TestAFillFromBeforeTheMarkersIsFilledAgain(t *testing.T) {
 		}
 	}
 	tables := slices.Sorted(maps.Keys(rows))
+	// held says what the rows of table hold together, since the seeded issues have rows of their own in some.
 	held := func(table string) string {
 		t.Helper()
 		entry := RowSecurityClasses[table]
 		target := "t." + entry.TargetColumn()
 		var state string
-		if err := database.Pool.QueryRow(t.Context(), fmt.Sprintf(`select case when %s is null then 'no keys' when %s then 'its marker' else 'keys' end from public.%s t`,
+		if err := database.Pool.QueryRow(t.Context(), fmt.Sprintf(`select case when bool_or(%s is null) then 'no keys' when bool_or(%s) then 'its marker' else 'keys' end from public.%s t`,
 			target, entry.holdsMarker(target, entry.ownMarkers()), table)).Scan(&state); err != nil {
 			t.Fatalf("read the row of %s: %v", table, err)
 		}

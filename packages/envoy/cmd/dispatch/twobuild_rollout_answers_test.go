@@ -34,7 +34,7 @@ const (
 	rolloutStepBefore = 2 // the step by which the release before asks for its role
 	rolloutOpenRole   = "dispatch_open"
 	rolloutOwnerRole  = "the tables' owner"
-	rolloutOutsider   = "bob"
+	rolloutOutsider   = "bob@example.com"
 	// rolloutHiddenWord stands in the texts of project ROLLHUSH and in no other.
 	rolloutHiddenWord = "heliotrope"
 )
@@ -215,7 +215,7 @@ func TestAServerOfTheReleaseBeforeKeepsItsAnswersInAnOpenTransactionOnlyWithTheW
 	t.Parallel()
 	_, rolling := openRolloutBeforeTheWait(t)
 	faults := strings.Join(rolling.heldOpenFaults(t, false), "\n")
-	for _, want := range []string{rolloutThisRelease.table + " is closed while a transaction", "permission denied for table " + rolloutThisRelease.table} {
+	for _, want := range []string{rolloutThisRelease.table + " is closed while a transaction", `the request role lacks a privilege" table=` + rolloutThisRelease.table} {
 		if !strings.Contains(faults, want) {
 			t.Errorf("without migration %d the open transaction meets %q, want %q among its faults: the wait protects nothing that this check sees", rolloutThisRelease.waits, faults, want)
 		}
@@ -328,10 +328,10 @@ var rolloutStates = []rolloutState{
 	{
 		name: "somebody limited",
 		set: []string{
-			`insert into people (email, member_kind) values ('bob', 'restricted') on conflict (email) do update set member_kind = 'restricted'`,
-			`insert into project_access (project_key, principal_kind, principal, added_by) values ('ROLL', 'person', 'bob', '{"kind":"user","id":"alice"}')`,
+			`insert into people (email, member_kind) values ('` + rolloutOutsider + `', 'restricted') on conflict (email) do update set member_kind = 'restricted'`,
+			`insert into project_access (project_key, principal_kind, principal, added_by) values ('ROLL', 'person', '` + rolloutOutsider + `', '{"kind":"user","id":"alice"}')`,
 		},
-		unset: []string{`update people set member_kind = 'full' where email = 'bob'`, `delete from project_access where principal = 'bob'`},
+		unset: []string{`update people set member_kind = 'full' where email = '` + rolloutOutsider + `'`, `delete from project_access where principal = '` + rolloutOutsider + `'`},
 		hides: true,
 	},
 }
@@ -477,7 +477,8 @@ func requireRolloutLeaks(t *testing.T, builds *twoBuilds, paths []string, how st
 	}
 }
 
-var refusedRelation = regexp.MustCompile(`permission denied for (?:table|view|sequence|function) \w+`)
+// refusedRelation finds the relation in the text of an error and in the line that a server logs for a refused request.
+var refusedRelation = regexp.MustCompile(`permission denied for (?:table|view|sequence|function) \w+|the request role lacks a privilege" table=\S+`)
 
 // awaitRefusedRelation reads what the database refused from the log of p, whose lines can come after the answer.
 func awaitRefusedRelation(t *testing.T, p *dispatchProcess, logged int, path string) string {

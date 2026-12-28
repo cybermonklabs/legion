@@ -280,8 +280,10 @@ func (s *server) captureAgentMark(r *http.Request, actor model.Actor) (markV2, e
 	if err := json.Unmarshal(dependencies, &point.Observation.Dependencies); err != nil {
 		return markV2{}, err
 	}
+	// A counted message can wait for its keys. The mark is written, so it is answered, and the key without evidence
+	// serves a repeat only to a reader who sees every row.
 	if !agentMarkObservationValid(point.Observation, point.Person, point.ID, columns) {
-		return markV2{}, errors.New("the agent mark's original evidence is incomplete")
+		return point.Observation.Mark, nil
 	}
 	if err := tx.Rollback(ctx); err != nil {
 		return markV2{}, err

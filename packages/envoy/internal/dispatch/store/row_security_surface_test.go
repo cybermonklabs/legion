@@ -98,7 +98,7 @@ func TestTheKeyFillChangesNothingElse(t *testing.T) {
 func waitForTheirFill(tables []string) map[string]bool {
 	waiting := map[string]bool{}
 	for at, table := range tables {
-		waiting[table] = slices.ContainsFunc(RowSecurityClasses[table].edges(), func(edge RowSecurityParent) bool {
+		waiting[table] = RowSecurityClasses.leftToFill(table) != "" || slices.ContainsFunc(RowSecurityClasses[table].edges(), func(edge RowSecurityParent) bool {
 			return waiting[edge.Table] || slices.Contains(tables[at:], edge.Table)
 		})
 	}
@@ -107,7 +107,7 @@ func waitForTheirFill(tables []string) map[string]bool {
 
 // TestAnUnfilledRowTakesTheOldWritersUpdates: no fill has started. The update gives a row its keys where its parents
 // have theirs, and the fill gives the rest theirs without losing what the update wrote: a parent's first key passes to
-// the rows of a table only once the fill of that table has started.
+// the rows of a table only once the fill of that table has started, and a row that can name an item waits for its fill.
 func TestAnUnfilledRowTakesTheOldWritersUpdates(t *testing.T) {
 	t.Run("legacy-message-update", oldWriterUpdatesUnfilledMessage)
 	forEachRowSecurityKeyCase(t, func(t *testing.T, database *Store, fixture rowSecurityKeyCase) {

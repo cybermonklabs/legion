@@ -284,10 +284,7 @@ func runAndCatalogueDrives(t *testing.T) []StoreDrive {
 		Name: owedRunDrive, Sites: []string{"graphcensus/backfill.go#writeOwedRun", "graphstore/interaction.go#WriteRun"},
 		Database: database,
 		Ready: func(t *testing.T) {
-			// A run states its project only where that project is there.
-			if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice')`); err != nil {
-				t.Fatalf("add the project of the owed run: %v", err)
-			}
+			seedRunProject(t, database, "CORE")
 			olderPodRun(t, database, alice, "CORE", "who answers this?", "Half an answer.")
 		},
 		Drive: pass(backfillRuns),

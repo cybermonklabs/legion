@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // markRead is a comment's mark as an open document holds it: who wrote it in the text, and who wrote it and its replies in
@@ -75,6 +76,8 @@ func TestThePreviousBuildReadsAnAgentsMarkAsOneOfAnUnknownWriter(t *testing.T) {
 		t.Helper()
 		for _, process := range []*dispatchProcess{previous, current} {
 			where := when + ", the " + builds.buildName(process)
+			// An edit through one server reaches the other a moment later.
+			testwait.Eventually(t, where+" to read "+text, func() bool { return strings.Contains(process.documentText(t, spec), text) })
 			document := checkedPageRoomDoc(t, checkedPageRoom(t, process, spec))
 			for _, mark := range []struct {
 				of, id string
@@ -86,9 +89,6 @@ func TestThePreviousBuildReadsAnAgentsMarkAsOneOfAnUnknownWriter(t *testing.T) {
 				if read := readMark(t, document, mark.id); !reflect.DeepEqual(read, mark.want) {
 					t.Errorf("%s reads the mark of %s as %+v, want %+v", where, mark.of, read, mark.want)
 				}
-			}
-			if read := process.documentText(t, spec); !strings.Contains(read, text) {
-				t.Errorf("%s reads the text %q, want %q in it", where, read, text)
 			}
 		}
 		listed := make([]versionAnswer, 0, 2)

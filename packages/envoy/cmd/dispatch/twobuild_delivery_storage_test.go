@@ -69,11 +69,13 @@ func TestDeliveryStorageCutoverServesThePreviousBuild(t *testing.T) {
 	}
 	execSQL(`insert into merge_bot_staging_claims(repo,claimed_at,half_cursor_at,half_cursor_id,half_cursor_ordinal)
 		values($1,$2,$3,'00000000-0000-4000-8000-00000000c010',1)`, storageCutoverRepo, at, at.Add(time.Minute))
+	// A build lists nothing of a queue that it last read longer ago than mergewindow.GitHubReadBound.
+	queueRead := time.Now().UTC().Add(-5 * time.Minute).Truncate(time.Second)
 	execSQL(`insert into merge_window_repositories(repo,default_branch,base_sha,required_checks,read_at)
-		values($1,'main','base','{merge-window}',$2)`, storageCutoverRepo, at)
+		values($1,'main','base','{merge-window}',$2)`, storageCutoverRepo, queueRead)
 	const queue = `[{"number":7,"head":"head-7","group":"group-7","position":1,"state":"AWAITING_CHECKS"},
 		{"number":8,"head":"head-8","position":2,"state":"QUEUED","against_held":true}]`
-	execSQL(`insert into merge_window_queues(repo,read_at,entries) values($1,$2,$3::jsonb)`, storageCutoverRepo, at, queue)
+	execSQL(`insert into merge_window_queues(repo,read_at,entries) values($1,$2,$3::jsonb)`, storageCutoverRepo, queueRead, queue)
 	if hasTable(t, builds.database, "merge_bot_marks") {
 		t.Fatal("the preceding release schema already has merge_bot_marks; this is not a pre-cutover fixture")
 	}
@@ -166,8 +168,8 @@ func TestDeliveryStorageCutoverServesThePreviousBuild(t *testing.T) {
 		`insert into merge_bot_queue_reads(repo,read_at,groups,entries) values($1,$2,public.merge_window_queue_groups($3::jsonb),$3::jsonb)
 		 on conflict(repo,read_at) do update set groups=excluded.groups,entries=excluded.entries`,
 	} {
-		at = at.Add(time.Minute)
-		execSQL(statement, storageCutoverRepo, at, queue)
+		queueRead = queueRead.Add(time.Minute)
+		execSQL(statement, storageCutoverRepo, queueRead, queue)
 		var retained, merged []map[string]any
 		var retainedAt, mergedAt time.Time
 		if err := builds.database.Pool.QueryRow(ctx, `select o.read_at,o.entries,n.read_at,n.entries from merge_window_queues o
@@ -179,8 +181,8 @@ func TestDeliveryStorageCutoverServesThePreviousBuild(t *testing.T) {
 		if err := json.Unmarshal([]byte(queue), &want); err != nil {
 			t.Fatal(err)
 		}
-		if !retainedAt.Equal(at) || !mergedAt.Equal(at) || !reflect.DeepEqual(retained, want) || !reflect.DeepEqual(merged, want) {
-			t.Fatalf("queue mirror differs: retained=(%v,%v) merged=(%v,%v) want=(%v,%v)", retainedAt, retained, mergedAt, merged, at, want)
+		if !retainedAt.Equal(queueRead) || !mergedAt.Equal(queueRead) || !reflect.DeepEqual(retained, want) || !reflect.DeepEqual(merged, want) {
+			t.Fatalf("queue mirror differs: retained=(%v,%v) merged=(%v,%v) want=(%v,%v)", retainedAt, retained, mergedAt, merged, queueRead, want)
 		}
 		storageCutoverRequireTailCommand(t, builds, builds.build.executable())
 		storageCutoverRequireTailCommand(t, builds, builds.executable)

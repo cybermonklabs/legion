@@ -171,7 +171,7 @@ func (c *CommitPullReads) Settle(repoFull, sha string, now time.Time) (time.Time
 }
 
 func RecordCommitPullAnswered(ctx context.Context, pool *store.Pool, repoFull, sha string, notBefore, now time.Time, renamed bool) error {
-	if err := execDiscoveryWriteAsOwner(ctx, pool, store.OwnerStoresPullRequestHeads, `
+	if err := keepAnswer(ctx, pool, `
 		insert into commit_pull_reads (repo, sha, not_before, answered) values ($1, $2, $3, true)
 		on conflict (repo, sha) do update
 			set not_before = case
@@ -191,14 +191,38 @@ func RecordCommitPullAnswered(ctx context.Context, pool *store.Pool, repoFull, s
 	return nil
 }
 
+const (
+	// giveUpOnLock ends a statement of its transaction that has to wait for a lock. The least lock_timeout says so for every
+	// kind of lock, a row's included, and 0 would wait without end.
+	giveUpOnLock = `set local lock_timeout = '1ms'`
+	// waitForLocks ends giveUpOnLock before the commit, which takes one lock of the whole server for its notifications.
+	waitForLocks = `set local lock_timeout to default`
+)
+
+// keepAnswer stores what GitHub answered a read, unless another transaction holds a lock that the row needs, as the write of
+// a head holds its commit. A read waits for no writer: the next one asks GitHub again.
+func keepAnswer(ctx context.Context, pool *store.Pool, sql string, args ...any) error {
+	return writeDiscovery(ctx, pool, func(b *store.WriteBatch) {
+		b.Queue("", giveUpOnLock)
+		store.QueueAsOwner(b, store.OwnerStoresPullRequestHeads, func(b *store.WriteBatch) { b.Queue("", sql, args...) })
+		b.Queue("", waitForLocks)
+	})
+}
+
 func execDiscoveryWriteAsOwner(ctx context.Context, pool *store.Pool, rule store.OwnerRule, sql string, args ...any) error {
+	return writeDiscovery(ctx, pool, func(b *store.WriteBatch) {
+		store.QueueAsOwner(b, rule, func(b *store.WriteBatch) { b.Queue("", sql, args...) })
+	})
+}
+
+func writeDiscovery(ctx context.Context, pool *store.Pool, queue func(b *store.WriteBatch)) error {
 	tx, err := duty.BeginFenced(store.WithoutBeforeCommit(ctx), pool, pgx.TxOptions{})
 	if err != nil {
 		return err
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		store.QueueAsOwner(b, rule, func(b *store.WriteBatch) { b.Queue("", sql, args...) })
+		queue(b)
 		return nil
 	}); err != nil {
 		return err

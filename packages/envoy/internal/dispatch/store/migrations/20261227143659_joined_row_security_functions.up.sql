@@ -100,8 +100,10 @@ begin
   end if;
   perform 1 from public.graph_nodes p where (p.kind = case t.to_kind when 'lens_block' then 'block' else t.to_kind end) and (p.id = t.to_id) order by p.kind, p.id for key share;
   select p.subject_project, p.subject_project <> '' and p.owner is null and p.target_project_keys = '{}' and not p.target_owner_required and p.state <> 'gone' and p.visibility = 'project' into source_project, source_plain from public.graph_nodes p where (p.kind = case t.to_kind when 'lens_block' then 'block' else t.to_kind end) and (p.id = t.to_id);
+  if found or (((t.to_kind in ('artifact', 'document')))) is not true then
   exit plain when source_plain is not true or source_project <> coalesce(plain_project, source_project);
   plain_project := source_project;
+  end if;
   exit plain when plain_project is null or (true) is not true;
   new.project_key := plain_project;
   new.target_project_keys := case when true then array[plain_project] else '{}'::text[] end;
@@ -456,8 +458,10 @@ begin
   if ((not (t.to_kind = 'person' and t.kind in ('alias_of', 'answered_by', 'authored_by', 'decided_by', 'kept_by', 'removed_by')))) then
   perform 1 from public.graph_nodes p where (p.kind = case t.to_kind when 'lens_block' then 'block' else t.to_kind end) and (p.id = t.to_id) order by p.kind, p.id for key share;
   select p.subject_project, p.subject_project <> '' and p.owner is null and p.target_project_keys = '{}' and not p.target_owner_required and p.state <> 'gone' and p.visibility = 'project' into source_project, source_plain from public.graph_nodes p where (p.kind = case t.to_kind when 'lens_block' then 'block' else t.to_kind end) and (p.id = t.to_id);
+  if found or (((t.to_kind in ('artifact', 'document')))) is not true then
   exit plain when source_plain is not true or source_project <> coalesce(plain_project, source_project);
   plain_project := source_project;
+  end if;
   end if;
   exit plain when plain_project is null or (true) is not true;
   new.project_key := plain_project;
@@ -1445,8 +1449,10 @@ begin
   end if;
   perform 1 from public.graph_nodes p where (p.kind = case t.to_kind when 'lens_block' then 'block' else t.to_kind end) and (p.id = t.to_id) order by p.kind, p.id for key share;
   select p.subject_project, p.subject_project <> '' and p.owner is null and p.target_project_keys = '{}' and not p.target_owner_required and p.state <> 'gone' and p.visibility = 'project' into source_project, source_plain from public.graph_nodes p where (p.kind = case t.to_kind when 'lens_block' then 'block' else t.to_kind end) and (p.id = t.to_id);
+  if found or (((t.to_kind in ('artifact', 'document')))) is not true then
   exit plain when source_plain is not true or source_project <> coalesce(plain_project, source_project);
   plain_project := source_project;
+  end if;
   exit plain when plain_project is null or (true) is not true;
   new.project_key := plain_project;
   new.target_project_keys := case when true then array[plain_project] else '{}'::text[] end;
@@ -3092,8 +3098,10 @@ begin
   if ((t.to_kind <> 'value') and (not (t.to_kind = 'person' and t.kind in ('alias_of', 'answered_by', 'authored_by', 'decided_by', 'kept_by', 'removed_by')))) then
   perform 1 from public.graph_nodes p where (p.kind = case t.to_kind when 'lens_block' then 'block' else t.to_kind end) and (p.id = t.to_id) order by p.kind, p.id for key share;
   select p.subject_project, p.subject_project <> '' and p.owner is null and p.target_project_keys = '{}' and not p.target_owner_required and p.state <> 'gone' and p.visibility = 'project' into source_project, source_plain from public.graph_nodes p where (p.kind = case t.to_kind when 'lens_block' then 'block' else t.to_kind end) and (p.id = t.to_id);
+  if found or (((t.to_kind in ('artifact', 'document')))) is not true then
   exit plain when source_plain is not true or source_project <> coalesce(plain_project, source_project);
   plain_project := source_project;
+  end if;
   end if;
   exit plain when plain_project is null or (((t.to_kind <> 'value')) or ((t.to_kind <> 'value') and (t.from_kind = 'session')) or ((t.to_kind = 'value'))) is not true;
   new.project_key := plain_project;
@@ -4828,8 +4836,10 @@ begin
   end if;
   perform 1 from public.graph_nodes p where (p.kind = case t.to_kind when 'lens_block' then 'block' else t.to_kind end) and (p.id = t.to_id) order by p.kind, p.id for key share;
   select p.subject_project, p.subject_project <> '' and p.owner is null and p.target_project_keys = '{}' and not p.target_owner_required and p.state <> 'gone' and p.visibility = 'project' into source_project, source_plain from public.graph_nodes p where (p.kind = case t.to_kind when 'lens_block' then 'block' else t.to_kind end) and (p.id = t.to_id);
+  if found or (((t.to_kind in ('artifact', 'document')))) is not true then
   exit plain when source_plain is not true or source_project <> coalesce(plain_project, source_project);
   plain_project := source_project;
+  end if;
   exit plain when plain_project is null or (true) is not true;
   new.project_key := plain_project;
   new.owner := null;
@@ -5925,67 +5935,6 @@ return new;
 end
 $$;
 revoke all on function public.pull_request_items_row_security_stamp() from public;
-create or replace function public.pull_request_link_reads_row_security_stamp() returns trigger
-language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
-declare
-  t public.pull_request_link_reads%rowtype;
-  k record;
-  recorded_writer record;
-  replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
-source_scan boolean;
-source_0_present boolean := false;
-source_fact_0_values text[] := '{}'::text[];
-source_fact_1_exists boolean := false;
-source_fact_2_required boolean := false; source_fact_2_parties text[] := '{}'::text[];
-source_fact_3_exists boolean := false;
-source_fact_4_exists boolean := false;
-source_fact_5_exists boolean := false;
-source_fact_6_exists boolean := false;
-source_fact_7_exists boolean := false;
-
-begin
-if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := (old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null; end if;
-t := new;
-if tg_op = 'INSERT' or (new.number is distinct from old.number or new.repo is distinct from old.repo) then
-  perform pg_advisory_xact_lock_shared(1397052244, named.key) from (select distinct place, key from (select 0 as place, hashtext('pull_request_items ' || nullif(lower(t.repo) || '#' || named.number, '')) as key from (select case when listed.number::text ~ '^[0-9]{1,9}$' then listed.number::text::integer end as number from jsonb_array_elements(jsonb_build_array(t.number)) listed(number)) named where named.number > 0 and not exists (select from public.pull_request_items item where item.repo = lower(t.repo) and item.number = named.number)) looked where key is not null order by place, key) named;
-end if;
-t := new;
-t := new;
-if (true) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.number is distinct from old.number or new.repo is distinct from old.repo)) then
-if (t.number) is not null then
-  if tg_op = 'INSERT' or replacing or copy_replacing or (new.number is distinct from old.number or new.repo is distinct from old.repo) then
-    perform 1 from public.pull_request_items p where (p.number = t.number) and (p.repo = lower(t.repo)) order by p.repo, p.number for key share;
-  end if;
-  with source_rows as materialized (select p.source_rule_required, p.target_owner_required, p.target_parties, p.target_project_keys, p.words_unread from public.pull_request_items p where (p.number = t.number) and (p.repo = lower(t.repo)) order by p.repo, p.number) select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where p.target_project_keys is null), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
-		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), exists (select from source_rows p), exists (select from source_rows p where p.source_rule_required), exists (select from source_rows p where p.words_unread), exists (select from source_rows p where p.source_rule_required is null), exists (select from source_rows p where p.words_unread is null) into source_0_present, source_fact_0_values, source_fact_1_exists, source_fact_2_required, source_fact_2_parties, source_fact_3_exists, source_fact_4_exists, source_fact_5_exists, source_fact_6_exists, source_fact_7_exists;
-end if;
-end if;
-if tg_op = 'INSERT' or new.copied_project_keys is null or was_unfilled or (copy_replacing) then
-  new.copied_project_keys := array(select distinct project from (select unnest(new.copied_project_keys) as project union all select null::text as project where false) copied where project is not null and project <> '' order by project);
-  if not (true) then new.copied_project_keys := array_append(new.copied_project_keys, null::text); end if;
-end if;
-if tg_op = 'INSERT' or new.copied_owner_required is null or was_unfilled or (copy_replacing) then
-  if exists (select from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) copied) then
-    new.copied_parties := array(select person from (select distinct unnest(parties) as person from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) source) candidates
-		where not exists (select from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person);
-    new.copied_owner_required := true;
-  else
-    new.copied_parties := '{}'::text[];
-    new.copied_owner_required := false;
-  end if;
-end if;
-t := new;
-select * into k from (select case when (not (not source_fact_1_exists) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true))) and not (exists (select from (select unnest(source_fact_0_values) as project union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' and targets.project = '*')) then null::text[] else array(select distinct targets.project from (select unnest(source_fact_0_values) as project union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select source_fact_2_parties as parties where source_fact_2_required union all select t.copied_parties as parties where t.copied_owner_required) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select source_fact_2_parties as parties where source_fact_2_required union all select t.copied_parties as parties where t.copied_owner_required) source) candidates
-		where not exists (select from (select source_fact_2_parties as parties where source_fact_2_required union all select t.copied_parties as parties where t.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties, case when (source_fact_6_exists) then null::boolean else not (source_fact_3_exists) or (source_fact_4_exists) or exists (select from jsonb_array_elements(jsonb_build_array(t.number)) listed(number) where listed.number not in ('0', 'null') and not exists (select from public.pull_request_items item where item.repo = lower(t.repo) and item.number = case when listed.number::text ~ '^[0-9]{1,9}$' then listed.number::text::integer end)) end as key_source_rule_required, case when (source_fact_7_exists) then null::boolean else (source_fact_5_exists) or exists (select from jsonb_array_elements(jsonb_build_array(t.number)) listed(number) where listed.number not in ('0', 'null') and not exists (select from public.pull_request_items item where item.repo = lower(t.repo) and item.number = case when listed.number::text ~ '^[0-9]{1,9}$' then listed.number::text::integer end)) end as key_words_unread from (values (0)) one) expected;
-new.target_project_keys := k.key_target_project_keys;
-new.target_owner_required := k.key_target_owner_required;
-new.target_parties := k.key_target_parties;
-new.source_rule_required := k.key_source_rule_required;
-new.words_unread := k.key_words_unread;
-return new;
-end
-$$;
-revoke all on function public.pull_request_link_reads_row_security_stamp() from public;
 create or replace function public.pull_request_reads_owed_row_security_stamp() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
 declare
@@ -6469,12 +6418,16 @@ begin
   end if;
   perform 1 from public.graph_nodes p where (p.kind = case t.from_kind when 'lens_block' then 'block' else t.from_kind end) and (p.id = t.from_id) order by p.kind, p.id for key share;
   select p.subject_project, p.subject_project <> '' and p.owner is null and p.target_project_keys = '{}' and not p.target_owner_required and p.state <> 'gone' and p.visibility = 'project' into source_project, source_plain from public.graph_nodes p where (p.kind = case t.from_kind when 'lens_block' then 'block' else t.from_kind end) and (p.id = t.from_id);
+  if found or (((t.from_kind in ('artifact', 'document')))) is not true then
   exit plain when source_plain is not true or source_project <> coalesce(plain_project, source_project);
   plain_project := source_project;
+  end if;
   perform 1 from public.graph_nodes p where (p.kind = case t.to_kind when 'lens_block' then 'block' else t.to_kind end) and (p.id = t.to_id) order by p.kind, p.id for key share;
   select p.subject_project, p.subject_project <> '' and p.owner is null and p.target_project_keys = '{}' and not p.target_owner_required and p.state <> 'gone' and p.visibility = 'project' into source_project, source_plain from public.graph_nodes p where (p.kind = case t.to_kind when 'lens_block' then 'block' else t.to_kind end) and (p.id = t.to_id);
+  if found or (((t.to_kind in ('artifact', 'document')))) is not true then
   exit plain when source_plain is not true or source_project <> coalesce(plain_project, source_project);
   plain_project := source_project;
+  end if;
   exit plain when plain_project is null or (true) is not true;
   new.project_key := plain_project;
   new.owner := null;
@@ -7151,8 +7104,10 @@ begin
   plain_project := source_project;
   perform 1 from public.graph_nodes p where (p.kind = case t.to_kind when 'lens_block' then 'block' else t.to_kind end) and (p.id = t.to_id) order by p.kind, p.id for key share;
   select p.subject_project, p.subject_project <> '' and p.owner is null and p.target_project_keys = '{}' and not p.target_owner_required and p.state <> 'gone' and p.visibility = 'project' into source_project, source_plain from public.graph_nodes p where (p.kind = case t.to_kind when 'lens_block' then 'block' else t.to_kind end) and (p.id = t.to_id);
+  if found or (((t.to_kind in ('artifact', 'document')))) is not true then
   exit plain when source_plain is not true or source_project <> coalesce(plain_project, source_project);
   plain_project := source_project;
+  end if;
   exit plain when plain_project is null or (true) is not true;
   new.project_key := plain_project;
   new.owner := null;
@@ -9662,7 +9617,6 @@ update public.merge_window_stack_lending t set "target_project_keys" = t."target
 update public.pull_request_attribution_moves t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where (p.number = t.number and p.repo = lower(t.repo)) and ('pull_request_attribution_moves' = any(started) or not ((t.target_project_keys is null) or t.source_rule_required is null or t.words_unread is null));
 update public.pull_request_event_window_checks t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where (p.number = t.number and p.repo = lower(t.repo)) and ('pull_request_event_window_checks' = any(started) or not ((t.target_project_keys is null) or t.source_rule_required is null or t.words_unread is null));
 update public.pull_request_former_heads t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where (p.number = t.number and p.repo = lower(t.repo)) and ('pull_request_former_heads' = any(started) or not ((t.target_project_keys is null) or t.source_rule_required is null or t.words_unread is null));
-update public.pull_request_link_reads t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where (p.number = t.number and p.repo = lower(t.repo)) and ('pull_request_link_reads' = any(started) or not ((t.target_project_keys is null) or t.source_rule_required is null or t.words_unread is null));
 update public.pull_request_reads_owed t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where (p.number = t.number and p.repo = lower(t.repo)) and ('pull_request_reads_owed' = any(started) or not ((t.target_project_keys is null) or t.source_rule_required is null or t.words_unread is null));
 update public.pull_request_reviews t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where (p.number = t.number and p.repo = lower(t.repo)) and ('pull_request_reviews' = any(started) or not ((t.target_project_keys is null) or t.source_rule_required is null or t.words_unread is null));
 update public.pull_request_window_checks t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where (p.number = t.number and p.repo = lower(t.repo)) and ('pull_request_window_checks' = any(started) or not ((t.target_project_keys is null) or t.source_rule_required is null or t.words_unread is null));
@@ -9833,12 +9787,6 @@ update public.pull_request_former_heads t set "target_project_keys" = t."target_
 end if;
 if (new.number is distinct from old.number or new.repo is distinct from old.repo) and (started is null or 'pull_request_former_heads' = any(started)) then
 update public.pull_request_former_heads t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where p.number = t.number and p.repo = lower(t.repo);
-end if;
-if (started is null or 'pull_request_link_reads' = any(started)) then
-update public.pull_request_link_reads t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where p.number = t.number and p.repo = lower(t.repo);
-end if;
-if (new.number is distinct from old.number or new.repo is distinct from old.repo) and (started is null or 'pull_request_link_reads' = any(started)) then
-update public.pull_request_link_reads t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where p.number = t.number and p.repo = lower(t.repo);
 end if;
 if (started is null or 'pull_request_reads_owed' = any(started)) then
 update public.pull_request_reads_owed t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where p.number = t.number and p.repo = lower(t.repo);

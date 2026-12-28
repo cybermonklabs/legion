@@ -25,10 +25,6 @@ create table public.github_repository_observations (
     check (last_observed_at >= observed_at)
 );
 create index github_repository_observations_repository_id on public.github_repository_observations (repository_id);
-alter table public.github_repository_observations enable row level security;
-create policy dispatch_row_security on public.github_repository_observations to dispatch_app using (false) with check (false);
-create policy dispatch_other_roles on public.github_repository_observations using (not (select public.dispatch_request_role() or current_user = 'dispatch_open'));
-revoke select, insert, update, delete on public.github_repository_observations from dispatch_app;
 
 create table public.github_repository_identity_cursor (
   singleton boolean primary key default true check (singleton),
@@ -36,7 +32,14 @@ create table public.github_repository_identity_cursor (
   after_repository text not null default ''
 );
 insert into public.github_repository_identity_cursor (singleton) values (true);
-alter table public.github_repository_identity_cursor enable row level security;
-create policy dispatch_row_security on public.github_repository_identity_cursor to dispatch_app using (false) with check (false);
-create policy dispatch_other_roles on public.github_repository_identity_cursor using (not (select public.dispatch_request_role() or current_user = 'dispatch_open'));
-revoke select, insert, update, delete on public.github_repository_identity_cursor from dispatch_app;
+
+do $$
+begin
+  if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
+    grant select (action, last_observed_at, observed_at, previous_repository, queried_repository, recorded_at,
+      repository, repository_id, source, source_key, visibility)
+      on public.github_repository_observations to dispatch_reader;
+    grant select (after_repository, cycle, singleton) on public.github_repository_identity_cursor to dispatch_reader;
+  end if;
+end
+$$;

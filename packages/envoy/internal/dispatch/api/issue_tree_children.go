@@ -83,7 +83,7 @@ func (s *server) issueChildBranch(r *http.Request, who model.Actor, key string, 
 		return displaymodel.IssueTreeRead{}, err
 	}
 	project := access.VisibilityArgument(viewer)
-	asked, err := parseIssueTreeQuery(query, who, string(project))
+	asked, err := parseIssueTreeQuery(query, who, treeProjectScope(viewer))
 	if err != nil {
 		return displaymodel.IssueTreeRead{}, err
 	}

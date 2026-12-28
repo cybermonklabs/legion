@@ -180,6 +180,11 @@ func TestEveryTableIsClassedForRowSecurity(t *testing.T) {
 			if table.KeylessReason == "" {
 				t.Errorf("%s stores no keys and does not say why in KeylessReason", name)
 			}
+			for _, column := range []string{"project_key", "target_project_key", "target_project_keys"} {
+				if slices.Contains(relation.Columns, column) {
+					t.Errorf("%s stores no keys, and the table holds %s", name, column)
+				}
+			}
 			if !RowSecurityClasses[table.Beside.Table].Keyed() {
 				t.Errorf("%s is about a row of %s, which holds no keys either", name, table.Beside.Table)
 			}

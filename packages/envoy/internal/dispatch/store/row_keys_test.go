@@ -197,12 +197,7 @@ func TestAPullRequestsNewIssueReachesItsRows(t *testing.T) {
 			_, before[row.table][number] = read(database.Pool, row.table, row.key, number)
 		}
 	}
-	var tables []string
-	for _, row := range chain {
-		tables = append(tables, row.table)
-	}
-	startRowSecurityFills(t, database, tables)
-	changeRow(t, database, `select public.fill_pull_request_item_claims('org/repo', number) from generate_series(1, 2) number`)
+	fillRowSecurityKeys(t, database)
 	requireChain := func(q Queryer, number int, issue any, want string) {
 		t.Helper()
 		for _, row := range chain {
@@ -303,6 +298,9 @@ func TestAResumedFillCannotRestoreAPullRequestsOldIssue(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer filling.Rollback(ctx)
+			if _, err := filling.Exec(ctx, keyFillTableSetting("pull_request_reviews")); err != nil {
+				t.Fatal(err)
+			}
 			var filled int64
 			if err := filling.QueryRow(ctx, statement, "(0,0)", "(4294967295,0)").Scan(&filled); err != nil || filled != 1 {
 				t.Fatalf("fill the review from the pull request's old issue: rows=%d: %v", filled, err)
@@ -351,6 +349,105 @@ func TestAResumedFillCannotRestoreAPullRequestsOldIssue(t *testing.T) {
 				t.Errorf("the review changed outside its targets: %#v, before %#v", content, before)
 			}
 		})
+	}
+}
+
+// TestAnUpdateLeavesARowWithoutKeysToTheFill: the update of a review and the item of its pull request cross, each before
+// the other has committed, at each stage of the review's fill. The control makes the update write the keys itself.
+func TestAnUpdateLeavesARowWithoutKeysToTheFill(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	ctx := testwait.Context(t)
+	plant(t, database, "projects", map[string]any{"key": "ALPHA"})
+	plant(t, database, "issues", map[string]any{"key": "ALPHA-1", "project_key": "ALPHA"})
+	const (
+		none    = `delete from key_fills where table_name like 'pull_request_reviews%'`
+		started = none + `; insert into key_fills (table_name, started_at) values ('pull_request_reviews', now())`
+		ended   = none + `; insert into key_fills (table_name, started_at, done_at) values ('pull_request_reviews', now(), now()), ('pull_request_reviews_source_rule', now(), now())`
+	)
+	fills := slices.DeleteFunc(rowSecurityKeyFills(), func(fill keyFill) bool { return fill.table != "pull_request_reviews" })
+	number := 0
+	for _, stage := range []struct{ name, before, between, crossed string }{
+		{"before the fill", none, none, "unknown"},
+		{"while the fill begins", none, started, "unknown"},
+		{"while the fill runs", started, started, "unknown"},
+		{"after the fill", ended, ended, `["ALPHA"]`},
+		{"control: the update writes the keys", none, none, `[]`},
+	} {
+		for _, itemFirst := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, the item first %t", stage.name, itemFirst), func(t *testing.T) {
+				control := strings.HasPrefix(stage.name, "control")
+				number++
+				plant(t, database, "pull_request_heads", map[string]any{"repo": "org/repo", "number": number, "issue_key": "ALPHA-1", "state": "open"})
+				plant(t, database, "pull_request_reviews", map[string]any{"repo": "org/repo", "number": number, "state": "APPROVED"})
+				changeRow(t, database, stage.before)
+				begin := func() pgx.Tx {
+					tx, err := database.Pool.Begin(ctx)
+					if err != nil {
+						t.Fatal(err)
+					}
+					t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+					return tx
+				}
+				storing, updating := begin(), begin()
+				if control {
+					if _, err := updating.Exec(ctx, keyFillTableSetting("pull_request_reviews")); err != nil {
+						t.Fatal(err)
+					}
+				}
+				store := func() error {
+					_, err := storing.Exec(ctx, `select public.fill_pull_request_item_claims('org/repo', $1)`, number)
+					return err
+				}
+				update := func() error {
+					_, err := updating.Exec(ctx, `update pull_request_reviews set state = 'DISMISSED' where repo = 'org/repo' and number = $1`, number)
+					return err
+				}
+				firstTx, secondTx, first, second := updating, storing, update, store
+				if itemFirst {
+					firstTx, secondTx, first, second = storing, updating, store, update
+				}
+				if err := first(); err != nil {
+					t.Fatal(err)
+				}
+				changeRow(t, database, stage.between)
+				crossed := make(chan error, 1)
+				go func() { crossed <- second() }()
+				answer, answered := awaitBlockedBy(t, database, firstTx.Conn().PgConn().PID(), secondTx.Conn().PgConn().PID(), crossed)
+				if err := errors.Join(answer, firstTx.Commit(ctx)); err != nil {
+					t.Fatal(err)
+				}
+				if !answered {
+					if err := testwait.Receive(t, "the second write", crossed); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := secondTx.Commit(ctx); err != nil {
+					t.Fatal(err)
+				}
+				read := func(when, want string) {
+					t.Helper()
+					var targets, state string
+					if err := database.Pool.QueryRow(ctx, `select coalesce(to_jsonb(target_project_keys)::text, 'unknown'), state
+						from pull_request_reviews where repo = 'org/repo' and number = $1`, number).Scan(&targets, &state); err != nil {
+						t.Fatal(err)
+					}
+					if targets != want || state != "DISMISSED" {
+						t.Errorf("%s the review in state %s targets %s, want DISMISSED and %s", when, state, targets, want)
+					}
+				}
+				read("after both writes", stage.crossed)
+				changeRow(t, database, none)
+				if err := database.fillKeys(ctx, discardLog, RowSecurityClasses, fills); err != nil {
+					t.Fatal(err)
+				}
+				filled := `["ALPHA"]`
+				if control {
+					filled = stage.crossed
+				}
+				read("after the fill", filled)
+			})
+		}
 	}
 }
 

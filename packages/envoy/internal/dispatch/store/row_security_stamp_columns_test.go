@@ -189,8 +189,8 @@ func seedTargetSources(t *testing.T, database *Store) {
 		{"merge_bot_staging_pushes", map[string]any{"repo": repo, "run": 1}},
 	} {
 		plant(t, database, row.table, row.values)
-		// plant runs no trigger, so an ordinary update stamps the row.
-		contentExec(t, database, "update public."+row.table+" set repo = repo")
+		// plant runs no trigger, and an update stamps a row without keys only as the fill of its table.
+		contentExec(t, database, keyFillTableSetting(row.table)+"; update public."+row.table+" set repo = repo")
 	}
 	changeRow(t, database, `select public.fill_pull_request_item_claims(stored.repo, stored.number) from (
 		select repo, number from public.pull_request_heads union select repo, number from public.delivery_pull_requests) stored`)

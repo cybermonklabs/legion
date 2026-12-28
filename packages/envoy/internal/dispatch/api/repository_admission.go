@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -157,7 +158,10 @@ func BrowserObservedPullRequestQueuer(deps Deps) func(string) ObservedPullReques
 			defer tx.Rollback(ctx)
 			if err := store.AsOwner(ctx, tx, store.OwnerStoresPullRequestHeads, func(tx pgx.Tx) error {
 				return delivery.QueueObservedPullRequest(ctx, tx, repository, number)
-			}); err != nil {
+			}); store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
+				slog.Info("dispatch: another write about an observed pull request is open, so the next read of it queues its words", "repo", repository, "number", number)
+				return nil
+			} else if err != nil {
 				return err
 			}
 			return tx.Commit(ctx)

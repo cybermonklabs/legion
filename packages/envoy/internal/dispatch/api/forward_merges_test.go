@@ -735,9 +735,23 @@ func (rig *namedRepositoryRig) wantMissing(t *testing.T, what string, got *httpt
 	wantSameForwardMerge(t, what, got, "a repository without the App", missing)
 }
 
+// gitLinesInOrder is a forward-merge answer with the lines of git's error in a fixed order: git and the process that
+// serves its fetch each write one of them, for every commit that the repository lacks, and either can come first.
+func gitLinesInOrder(answer string) string {
+	const said = "could not read the pair: git: "
+	before, rest, found := strings.Cut(answer, said)
+	if !found {
+		return answer
+	}
+	text, after, _ := strings.Cut(rest, `"`)
+	lines := strings.Split(text, `\n`)
+	slices.Sort(lines)
+	return before + said + strings.Join(lines, `\n`) + `"` + after
+}
+
 func wantSameForwardMerge(t *testing.T, what string, got *httptest.ResponseRecorder, control string, want *httptest.ResponseRecorder) {
 	t.Helper()
-	if got.Code != want.Code || got.Body.String() != want.Body.String() || got.Header().Get("Content-Type") != want.Header().Get("Content-Type") {
+	if got.Code != want.Code || gitLinesInOrder(got.Body.String()) != gitLinesInOrder(want.Body.String()) || got.Header().Get("Content-Type") != want.Header().Get("Content-Type") {
 		t.Errorf("%s answered %d %s, want the answer of %s, %d %s", what, got.Code, got.Body.String(), control, want.Code, want.Body.String())
 	}
 }
@@ -1098,7 +1112,7 @@ func (rig *forwardItemsRig) wantRechecked(t *testing.T, base, to, hidden string,
 func TestTheForwardMergeReadAnswersAHiddenPullRequestsCommitAsAMissingOne(t *testing.T) {
 	t.Parallel()
 	rig := newForwardItemsRig(t, "open", "open-former", "closed", "closed-former", "reopened", "reopened-former",
-		"linked", "linked-former", "shared", "shown", "unheld")
+		"linked", "linked-former", "shared", "shown-linked", "unread", "shown", "unheld")
 	tips := rig.tips
 	for _, pull := range []struct {
 		number int
@@ -1115,6 +1129,8 @@ func TestTheForwardMergeReadAnswersAHiddenPullRequestsCommitAsAMissingOne(t *tes
 		{6, "HIDE-1", []headWrite{prEventOf("opened", tips["shared"], 0)}},
 		{7, "SHOWN-1", []headWrite{prEventOf("opened", tips["shown"], 0)}},
 		{8, "", []headWrite{prEventOf("opened", tips["unheld"], 0)}},
+		{9, "SHOWN-1", []headWrite{prEventOf("opened", tips["shown-linked"], 0)}},
+		{10, "", []headWrite{prEventOf("opened", tips["unread"], 0)}},
 	} {
 		for _, write := range pull.writes {
 			writeHeadOf(t, rig.database, "Acme/Widgets", pull.number, pull.issue, write)
@@ -1123,7 +1139,10 @@ func TestTheForwardMergeReadAnswersAHiddenPullRequestsCommitAsAMissingOne(t *tes
 	seedExec(t, rig.database, "the hidden issue's links", `
 		insert into issue_external_links (issue_key, url, kind) values
 			('HIDE-1', 'https://GitHub.com/ACME/Widgets/pull/4/files', 'url'),
-			('HIDE-1', 'https://github.com/acme/widgets/pull/7/files', 'url')`)
+			('HIDE-1', 'https://github.com/acme/widgets/pull/9/files', 'url')`)
+	for number, issue := range map[int]string{7: "SHOWN-1", 8: "", 9: "SHOWN-1"} {
+		storePullRequestWords(t, rig.database, "Acme/Widgets", number, issue)
+	}
 	pairs := func(commit string) []forwardMergesResponse {
 		return []forwardMergesResponse{
 			forwardItemsVerdict(rig.base, commit, rig.to, false),
@@ -1141,6 +1160,8 @@ func TestTheForwardMergeReadAnswersAHiddenPullRequestsCommitAsAMissingOne(t *tes
 		{"the head of a pull request only an issue's link holds", "linked"},
 		{"a head a push to that pull request replaced", "linked-former"},
 		{"a commit that heads a hidden and a visible pull request", "shared"},
+		{"the head of a visible issue's pull request that a hidden issue links", "shown-linked"},
+		{"the head of a pull request whose words nobody has read", "unread"},
 	} {
 		t.Run(hidden.name, func(t *testing.T) {
 			commit := tips[hidden.tip]
@@ -1224,7 +1245,7 @@ func TestTheForwardMergeReadAnswersAHiddenPullRequestsCommitAsAMissingOne(t *tes
 // has yet and whose name holds the key of a hidden issue.
 func TestTheForwardMergeReadAnswersAHiddenPullRequestsBranchAsAMissingOne(t *testing.T) {
 	t.Parallel()
-	rig := newForwardItemsRig(t, "hide-1-work", "legion/HIDE-1", "linked-work", "shared-work", "main", "legion/HIDE-1-next", "shown-1-work", "release",
+	rig := newForwardItemsRig(t, "hide-1-work", "legion/HIDE-1", "linked-work", "shared-work", "main", "legion/HIDE-1-next", "shown-1-work", "shown-1-own", "release",
 		"legion/HIDE-99", "patch-1", "a fork's patch-1")
 	pull := func(number int, branch, head, state, issue string) {
 		t.Helper()
@@ -1242,6 +1263,9 @@ func TestTheForwardMergeReadAnswersAHiddenPullRequestsBranchAsAMissingOne(t *tes
 	pull(7, forwardItemsDefault, forwardItemsDefault, "open", "HIDE-1")
 	pull(8, "shown-1-work", "shown-1-work", "open", "SHOWN-1")
 	pull(9, "patch-1", "a fork's patch-1", "open", "HIDE-1")
+	pull(10, "shown-1-own", "shown-1-own", "open", "SHOWN-1")
+	storePullRequestWords(t, rig.database, "Acme/Widgets", 8, "SHOWN-1")
+	storePullRequestWords(t, rig.database, "Acme/Widgets", 10, "SHOWN-1")
 	seedExec(t, rig.database, "the last pull request's fork", `
 		insert into merge_bot_pull_request_claims (repo, number, head_sha, updated_at, body_issue_key, head_in_repo)
 		select repo, number, head_sha, event_at, '', false from pull_request_heads where number = 9`)
@@ -1261,6 +1285,7 @@ func TestTheForwardMergeReadAnswersAHiddenPullRequestsBranchAsAMissingOne(t *tes
 		{"the branch of a hidden and a visible pull request", "shared-work"},
 		{"a branch named main that is not the default", "main"},
 		{"a branch without a pull request whose name holds a hidden issue's key", "legion/HIDE-1-next"},
+		{"the branch of a visible issue's pull request that a hidden issue links", "shown-1-work"},
 	} {
 		t.Run(hidden.name, func(t *testing.T) {
 			target, tip := forwardMergePath("Acme", "Widgets", hidden.branch, rig.from, rig.to), rig.tips[hidden.branch]
@@ -1272,7 +1297,7 @@ func TestTheForwardMergeReadAnswersAHiddenPullRequestsBranchAsAMissingOne(t *tes
 
 	for _, shown := range []struct{ name, branch string }{
 		{"the default branch, which heads a hidden pull request", forwardItemsDefault},
-		{"the branch of a visible pull request a hidden issue links", "shown-1-work"},
+		{"the branch of a visible issue's pull request", "shown-1-own"},
 		{"a branch of no pull request", "release"},
 		{"a branch without a pull request whose name holds the key of no issue", "legion/HIDE-99"},
 		{"a branch whose name a hidden pull request's fork gives its own", "patch-1"},

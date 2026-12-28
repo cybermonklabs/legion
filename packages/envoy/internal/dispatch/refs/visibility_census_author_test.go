@@ -155,10 +155,10 @@ func requireEachAuthorKindAnswersItsAuthorAlone(t *testing.T, ctx context.Contex
 			name string
 			who  model.Actor
 		}{{"the second person bob", bob}, {"its author alice", alice}} {
-			reader.who = replayReader(t, ctx, database.Pool, model.BrowserActor(reader.who.ID))
 			var q store.Queryer = database.Pool
 			readCtx := ctx
 			if wrote.kind == graphstore.KindInteraction {
+				reader.who = replayReader(t, ctx, database.Pool, model.BrowserActor(reader.who.ID))
 				readCtx = store.WithViewer(ctx, store.Viewer{Person: reader.who.Viewer.Person,
 					Sees: reader.who.Viewer.Sees, Open: reader.who.Viewer.Open})
 				q = requests.Pool

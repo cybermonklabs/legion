@@ -83,11 +83,17 @@ func installedRules(t *testing.T, database *Store, functions string) []projectRu
 	return rules
 }
 
+// linkReadsPolicy compares no column of its row with the reader's projects. It reads the head of the row's pull request, so
+// the policy of the heads decides.
+const linkReadsPolicy = "pull_request_link_reads " + RowSecurityPolicyName
+
 // projectRulesOf reads every installed rule of the request role that compares a row with the reader's projects, and
 // writes each beside itself with the plain comparison: one array, and no word of what is public.
 func projectRulesOf(t *testing.T, database *Store) []projectRule {
 	t.Helper()
-	rules := installedRules(t, database, "dispatch_viewer_projects")
+	rules := slices.DeleteFunc(installedRules(t, database, "dispatch_viewer_projects"), func(rule projectRule) bool {
+		return slices.Equal(rule.policies, []string{linkReadsPolicy})
+	})
 	for index := range rules {
 		rule := &rules[index]
 		table, name, _ := strings.Cut(rule.policies[0], " ")
@@ -173,6 +179,8 @@ func protectionValues(t *testing.T, column RowSecurityColumn) []string {
 		return []string{"'shared'", "'unshared'"}
 	case column.Name == "repo":
 		return []string{"null", "'org/closed'", "'org/named'", "'org/open'"}
+	case column.Name == "number":
+		return []string{"'1'"}
 	case column.Name == "type":
 		return []string{"'deploy.written'", "'issue.updated'"}
 	case column.Name == "payload":
@@ -287,6 +295,10 @@ func openPolicyFormStore(t *testing.T) *Store {
 	changeRow(t, database, `insert into going_requests (id, author, project, words, ends_at) values ($1, '{"kind":"user","id":"writer"}', 'SEEN', 'words', now())`, formRun)
 	changeRow(t, database, `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
 		values ('lens_kind', 'shared', 'lens_kind', 'project', 'live', now(), '{"kind":"system","id":"lens-catalogue"}', 0)`)
+	changeRow(t, database, `set session_replication_role = replica;
+		insert into pull_request_heads (repo, number, head_sha, head_ref, state, target_project_keys, target_owner_required, target_parties, source_rule_required, words_unread)
+			values ('org/open', 1, 'head', 'work', 'open', '{SEEN}', false, '{}', false, false);
+		reset session_replication_role`)
 	return database
 }
 
@@ -444,8 +456,8 @@ func placesOf(text, function string, bodies map[string]string) int {
 }
 
 // TestEveryPolicyAsksForItsReaderOnceAStatement counts what each rule asks while it judges thousands of rows: at most
-// once for each place in its text and in the functions that it calls. The rule of a post reads the post's run, so it asks
-// what the rule of the runs asks too.
+// once for each place in its text and in the functions that it calls. The rule of a post reads the post's run, and that of
+// linkReadsPolicy a head, so each asks what the rule of the other table asks too.
 func TestEveryPolicyAsksForItsReaderOnceAStatement(t *testing.T) {
 	t.Parallel()
 	database := openPolicyFormStore(t)
@@ -457,7 +469,10 @@ func TestEveryPolicyAsksForItsReaderOnceAStatement(t *testing.T) {
 		bare string
 	}
 	installed := installedRules(t, database, "dispatch_viewer_projects|"+viewerClosedRepositories)
-	runs := ruleOf(t, installed, "going_requests "+RowSecurityPolicyName).installed
+	through := map[string]string{
+		"going_request_posts":     ruleOf(t, installed, "going_requests "+RowSecurityPolicyName).installed,
+		"pull_request_link_reads": ruleOf(t, installed, "pull_request_heads "+RowSecurityPolicyName).installed,
+	}
 	var rules []judgedRule
 	for _, rule := range installed {
 		for _, call := range askedCall.FindAllStringSubmatch(rule.installed, -1) {
@@ -498,10 +513,7 @@ func TestEveryPolicyAsksForItsReaderOnceAStatement(t *testing.T) {
 		t.Run(reader.name, func(t *testing.T) {
 			for _, rule := range rules {
 				asFormReader(t, database, reader, func(tx pgx.Tx) {
-					places := rule.installed
-					if rule.table() == "going_request_posts" {
-						places += runs
-					}
+					places := rule.installed + through[rule.table()]
 					var judged, admitted int
 					if err := tx.QueryRow(t.Context(), fmt.Sprintf(`with kinds as materialized (%s), held as materialized (
 							select kinds.* from kinds cross join generate_series(1, %d / (select count(*)::integer from kinds) + 1))

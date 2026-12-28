@@ -1,11 +1,6 @@
 do $$
 begin
     if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
-        revoke select (after_repository, cycle, singleton)
-            on public.github_repository_identity_cursor from dispatch_reader;
-        revoke select (action, last_observed_at, observed_at, previous_repository, queried_repository, recorded_at,
-            repository, repository_id, source, source_key, visibility)
-            on public.github_repository_observations from dispatch_reader;
         revoke select (named_pull_requests)
             on public.merge_bot_staging_left from dispatch_reader;
         revoke select (created_at, head_ref, head_sha, id, number, own_issue_keys, own_unread, own_words_unread, read_via,

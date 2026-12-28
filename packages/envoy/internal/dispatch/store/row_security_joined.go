@@ -117,6 +117,9 @@ func registryObjects() ([]string, map[string]string, error) {
 
 // joinedObjects renders each function and trigger of classes, a function before those that call it.
 func joinedObjects(classes RowSecurityList) ([]string, map[string]string, error) {
+	if err := classes.refuseMissingSources(); err != nil {
+		return nil, nil, err
+	}
 	keys, err := writerKeysSQL(classes)
 	if err != nil {
 		return nil, nil, err

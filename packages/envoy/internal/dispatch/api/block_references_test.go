@@ -327,7 +327,7 @@ func TestAVersionWriteNamesATargetWhoseBlockCountChanged(t *testing.T) {
 	cite := "dispatch://" + target.Key
 	source := createSpecIssue(t, handler, "OPS", "First cites "+cite+".\n\nSecond paragraph.\n")
 	events := "/api/v1/issues/" + source.Key + "/events"
-	named := []model.ChangedReference{{Kind: "issue", ID: target.Key, Project: new("CORE")}}
+	named := []model.ChangedReference{{Kind: "issue", ID: target.Key}}
 	requireCitations := func(stage string, blocks, count int) {
 		t.Helper()
 		var got int

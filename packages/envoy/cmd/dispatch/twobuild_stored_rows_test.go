@@ -32,9 +32,10 @@ const (
 	storedReport = "00000000-0000-4000-8000-0000000000e3"
 )
 
-// rolloutRows begin with their project and its two issues.
+// rolloutRows begin with their project and its two issues. The project's next number follows theirs, or the first issue that
+// a server creates there would take the key of ROLL-1.
 var rolloutRows = []rolloutRow{
-	{"api/projects", `insert into projects (key, name, default_assignee, default_repo) values ('ROLL', 'Rollout', 'alice', 'acme/rollout')`},
+	{"api/projects", `insert into projects (key, name, default_assignee, default_repo, next_number) values ('ROLL', 'Rollout', 'alice', 'acme/rollout', 3)`},
 	{"api/issue_create", `insert into issues (key, project_key, number, title, status, created_by, rank, repo) values
 		('ROLL-1', 'ROLL', 1, 'Shipped by a pull request', 'in_progress', '{"kind":"user","id":"alice"}', 'a1', 'acme/rollout'),
 		('ROLL-2', 'ROLL', 2, 'A layer of a stack', 'todo', '{"kind":"user","id":"alice"}', 'a2', 'acme/rollout')`},
@@ -113,11 +114,32 @@ var rolloutRows = []rolloutRow{
 		values ('00000000-0000-4000-8000-0000000000e3', 'ROLL-1', '00000000-0000-4000-8000-0000000000e1', 1, 'The step is done.', 'pass', repeat('c', 40), '{}')`},
 }
 
-// rolloutRowsOf gives the rows to a project and two issues of its own that stand already.
-func rolloutRowsOf(project, first, second string) []rolloutRow {
-	const owners = 2
+// readBackRows give the routes a row that no other row of the world shows. The issue is ROLL-1, as in rolloutRows.
+var readBackRows = []rolloutRow{
+	{"api/issue_role_holders", `insert into issue_role_holders (issue_key, role, session) values ('ROLL-1', 'planner', 'rollout-one')`},
+	{"api/issue_role_holders", `insert into issue_role_session_holders (issue_key, role, session) values ('ROLL-1', 'planner', 'rollout-one') on conflict do nothing`},
+	{"api/agent_tokens", `insert into agent_tokens (owner, name, token_hash, prefix) values ('alice', 'A token of the read-back', '\x01', 'readback')`},
+	{"api/answer_agreements", `insert into answer_agreements (login, ask_id, answer_event_id, answer_at)
+		select 'alice', (payload ->> 'id')::uuid, id, (payload -> 'answer' ->> 'at')::timestamptz from events
+		where type = 'ask.answered' and issue_key = 'ROLL-1' order by id limit 1`},
+	{"api/definitions", `insert into definitions (id, person, ask_id, project, words, definitions, created_at, finished_at)
+		select '00000000-0000-4000-8000-0000000000f2', 'alice', id, 'ROLL', '{keyless}', '[{"words": "keyless", "meaning": "Without a key.", "links": []}]',
+			now() - interval '1 day', now() - interval '1 day' from asks where issue_key = 'ROLL-1' order by id limit 1`},
+	{"store/word_questions", `insert into word_questions (source, text_key, person, project, written_at, day, words, state, verdict)
+		values ('define', 'read-back', 'alice', 'ROLL', now(), current_date, '{keyless}', 'done', 'asks_word_meaning')`},
+	{"access/store", `insert into project_access (project_key, principal_kind, principal, added_by) values ('ROLL', 'person', 'reader@example.com', '{"kind":"user","id":"alice"}')`},
+	{"api/project_controller", `insert into project_controllers (project_key, session, written_at) values ('ROLL', 'rollout-one', now())`},
+	{"api/spec_source", `insert into spec_sources (project_key, repo, branch, enabled, created_by) values ('ROLL', 'acme/rollout', 'main', false, '{"kind":"user","id":"alice"}')`},
+	{"api/new_issue_settings", `insert into new_issue_settings (label, session, updated_by) values ('Ask the crew', 'rollout-one', '{"kind":"user","id":"alice"}')`},
+	{"api/design_gate_changes", `insert into design_gate_changes (issue) values ('ROLL-1')`},
+	{"delivery/ci_reconcile", `insert into ci_reconcile_passes (instance, started_at, ended_at, outcome)
+		values ('00000000-0000-4000-8000-0000000000f1', now() - interval '2 minutes', now() - interval '1 minute', 'complete')`},
+}
+
+// rowsOfProject gives rows to a project and two issues of its own that stand already.
+func rowsOfProject(rows []rolloutRow, project, first, second string) []rolloutRow {
 	named := strings.NewReplacer("ROLL-1", first, "ROLL-2", second, "'ROLL'", "'"+project+"'")
-	rows := slices.Clone(rolloutRows[owners:])
+	rows = slices.Clone(rows)
 	for index := range rows {
 		rows[index].statement = named.Replace(rows[index].statement)
 	}
@@ -200,9 +222,13 @@ func (w *keylessWorld) writeRelationshipRows(t *testing.T, builds *twoBuilds, ch
 		"actor": daemon, "task": "default", "step": 2, "kind": "step", "role": "implementer", "type": "implementation", "generation": 1,
 		"agent": "legion-implementer", "started_at": "2026-12-01T10:00:00Z",
 	}, http.StatusOK)
+	seedAgentCall(t, p, http.MethodPut, "/api/v2/issues/"+w.issue+"/attestations/1/default/reviewer/1", map[string]any{
+		"actor": daemon, "step": storedRun, "entry": 1, "attempt": 1, "source_head": strings.Repeat("a", 40), "read_head": strings.Repeat("c", 40), "verdict": "pass",
+	}, http.StatusOK)
 	write(http.MethodPut, project+"/legion/daemon", http.StatusOK, map[string]any{"state_url": "http://daemon.example.test"})
 	write(http.MethodPatch, "/api/v1/issues/"+child, http.StatusOK, map[string]any{"status": "done"})
 
 	migrateSQL(t, builds.database, `update projects set default_repo = $2 where key = $1`, w.project, rolloutRepo)
-	storeRollout(t, builds.database, rolloutRowsOf(w.project, w.issue, child))
+	const owners = 2
+	storeRollout(t, builds.database, rowsOfProject(slices.Concat(rolloutRows[owners:], readBackRows), w.project, w.issue, child))
 }

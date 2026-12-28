@@ -139,7 +139,7 @@ func (s *server) keepSocketAccess(viewer *model.Viewer) (<-chan struct{}, bool) 
 // eventReaderViewer answers the viewer that an event is judged for: read afresh, except where nothing is restricted.
 func (s *server) eventReaderViewer(ctx context.Context, caller model.Actor) (model.Viewer, error) {
 	if !s.keepsSocketAccess(caller.Viewer) {
-		return s.viewerOf(ctx, caller)
+		return s.resolveSocketViewer(ctx, caller)
 	}
 	if s.deps.PrivacyAnswer.HeldOpen() {
 		return *caller.Viewer, nil

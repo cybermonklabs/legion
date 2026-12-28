@@ -20,7 +20,6 @@ lock table "public"."branch_commits",
   "public"."pull_request_attribution_moves",
   "public"."pull_request_event_window_checks",
   "public"."pull_request_former_heads",
-  "public"."pull_request_link_reads",
   "public"."pull_request_reads_owed",
   "public"."pull_request_reviews"
   in access exclusive mode nowait;
@@ -181,14 +180,6 @@ do $$
 begin
   if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
     grant select ("target_project_keys", "target_owner_required", "target_parties", "source_rule_required", "words_unread", "copied_project_keys", "copied_owner_required", "copied_parties") on "public"."pull_request_former_heads" to dispatch_reader;
-  end if;
-end
-$$;
-alter table "public"."pull_request_link_reads" add column "target_project_keys" text[], add column "target_owner_required" boolean, add column "target_parties" text[], add column "source_rule_required" boolean, add column "words_unread" boolean, add column "copied_project_keys" text[], add column "copied_owner_required" boolean, add column "copied_parties" text[];
-do $$
-begin
-  if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
-    grant select ("target_project_keys", "target_owner_required", "target_parties", "source_rule_required", "words_unread", "copied_project_keys", "copied_owner_required", "copied_parties") on "public"."pull_request_link_reads" to dispatch_reader;
   end if;
 end
 $$;

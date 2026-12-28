@@ -193,7 +193,8 @@ type RowSecurityTable struct {
 	ConversationFileLock bool
 	// LeavesUnfilled keeps an insert from stamping a row without keys whose table's fill has not started. That fill reaches
 	// the row, since it waits for every transaction that wrote before it started. It cannot see one that has only read, so a
-	// repeatable read writer could miss the start, and none may insert into a table with this field.
+	// repeatable read writer could miss the start, and none may insert into a table with this field. An update leaves such a
+	// row to the fill as well (leftToFill).
 	LeavesUnfilled bool
 	// GenericPlanStamp sets plan_cache_mode = force_generic_plan on the stamp only where a measurement requires it. It also
 	// gives the stamp of a link its short way (hasPlainStamp).

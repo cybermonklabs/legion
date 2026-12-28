@@ -1100,6 +1100,8 @@ Dispatch's own login may run it, since it owns the table.
 One background job of the server (`api.RunKeyFill`) fills the keys of rows stored before their table had key columns.
 The [backfill guide](../../../../../docs/site/src/content/docs/dispatch/server/backfills.md#filling-the-keys-of-stored-rows) describes its batches and the progress that `key_fills` holds.
 The fill `events_source_rule` gives the events that copy a row about a GitHub repository their source rule, in a walk of its own over `events`: an earlier release can have ended the walk that gives the events their other keys.
+An update leaves a row without keys as it is while its table still has a walk to come, if the row can name a pull request or a commit (`leftToFill`).
+The update could miss an item that another transaction is storing, and that item's insert passes over a row without keys until the fill begins, so keys written then could lack its projects for good.
 
 `key_fill_control` holds one row, whose `paused` says whether that job may run.
 Its migration makes the row: paused on a database where `projects`, `issues`, `events` or `agent_sessions` holds a row, and not paused on a new one.
@@ -1107,6 +1109,7 @@ No server writes the row afterwards, so a restart or a later release keeps what 
 The job reads `paused` before each batch, so a pause takes effect at the next batch.
 While the fill is paused, the job fills no row and reads the row again every five minutes, plus up to 10%; each process that runs it logs `dispatch: the key fill is paused` once for each pause.
 A full member who sees every project reads and writes a row without keys as before, so a paused fill hides nothing while every project is public.
+A limited member reads no row without keys, so an old row stays closed to that member while the fill is paused, also after somebody updates it.
 `store.KeyFillsDone` answers false while the fill is paused, even where every table has its `done_at`.
 If the row is missing, the job logs an error and stops until the process restarts, and `store.KeyFillsDone` answers false.
 The pause and the pace belong to the job alone: a direct call of `Store.FillKeys` reads neither.

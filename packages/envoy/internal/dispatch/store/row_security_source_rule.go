@@ -2,6 +2,8 @@ package store
 
 import (
 	"cmp"
+	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -149,6 +151,34 @@ func sourceRuleKeyCheck(table RowSecurityTable) string {
 		" and target_owner_required is not null and target_parties is not null and source_rule_required is not null and words_unread is not null"
 }
 
+// sourceRuleFill is the progress of the walk of name for its source rule, which is the last to look for rows without keys.
+func sourceRuleFill(name string) string { return name + "_source_rule" }
+
+// leftToFill is whether an update leaves row old, which has no keys, to the fill. The row can name an item that another
+// transaction is storing, whose insert passes over the row until the fill begins. The fill waits for that transaction and
+// comes back to a row without keys until a walk finds none, while an update that wrote keys could have missed the item.
+func (l RowSecurityList) leftToFill(name string) string {
+	if !l[name].SourceRule || !slices.ContainsFunc(l[name].edges(), func(edge RowSecurityParent) bool { return l[edge.Table].LeavesUnfilled }) {
+		return ""
+	}
+	return "tg_op = 'UPDATE' and (" + l.unfilledRow(name, "old") + ") and current_setting('" + keyFillTable + "', true) is distinct from '" + name +
+		"' and not exists (select from public.key_fills fill where fill.table_name = '" + sourceRuleFill(name) + "' and fill.done_at is not null)"
+}
+
+// betweenWalks takes out of the started fills, a row of key_fills named fill, a table below parent whose first walk has ended
+// and whose walk for the source rule has not begun. An earlier release can have ended that first walk, and the first keys
+// of one row of parent would stamp every row that names it.
+func (l RowSecurityList) betweenWalks(parent string, steps []propagationStep) string {
+	var waiting strings.Builder
+	for _, step := range steps {
+		if !step.above && l[parent].SourceRule && l[step.table].SourceRuleFor != "" {
+			fmt.Fprintf(&waiting, " and not (fill.table_name = '%s' and fill.done_at is not null and not exists (select from public.key_fills own where own.table_name = '%s' and own.started_at is not null))",
+				step.table, sourceRuleFill(step.table))
+		}
+	}
+	return waiting.String()
+}
+
 // sourceRuleKeyFills fill again each table that takes its source rule, under a progress of its own: an earlier release
 // can have ended the fill of its targets. A table comes after the tables that it takes the rule from, as in existing. A
 // table whose rows only copy such a row comes last.
@@ -159,7 +189,7 @@ func sourceRuleKeyFills(existing []keyFill) []keyFill {
 		if fill.progress != "" || !table.SourceRule {
 			continue
 		}
-		own := keyFill{table: fill.table, progress: fill.table + "_source_rule"}
+		own := keyFill{table: fill.table, progress: sourceRuleFill(fill.table)}
 		if table.SourceRuleFor != "" {
 			copies = append(copies, own)
 			continue
