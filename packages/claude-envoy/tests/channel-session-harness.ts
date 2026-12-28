@@ -493,10 +493,14 @@ export function testCapabilities(): readonly DeliveryCapability[] {
   return ["aside", "steer"]
 }
 
+type WithDefaults<Options extends ChannelSessionOptions> = Options extends unknown
+  ? Partial<Omit<Options, "hostRecords" | "router">> & Pick<Options, "hostRecords" | "router">
+  : never
+
 export function sessionOptions(
   identity: SessionIdentity,
   stateDirectory: string,
-  extra: Partial<ChannelSessionOptions> = {},
+  extra: WithDefaults<ChannelSessionOptions> = {},
 ): ChannelSessionOptions {
   return {
     identity,

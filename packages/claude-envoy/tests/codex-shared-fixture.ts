@@ -1,5 +1,12 @@
 import { afterEach } from "bun:test"
-import { chmodSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
+import {
+  appendFileSync,
+  chmodSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs"
 import { join, resolve } from "node:path"
 import { legacyAgentSubject } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
@@ -530,11 +537,13 @@ function startCodex(
     thread: string,
     directory: string,
     source = "startup",
-    transcriptPath: string | null = null,
+    transcriptPath?: string,
     executable = codex,
   ): Promise<void> => {
     const cwd = join(root, directory)
     mkdirSync(cwd, { recursive: true })
+    const defaultPath = join(root, `${thread}.jsonl`)
+    if (transcriptPath === undefined) appendFileSync(defaultPath, "")
     const generation = crypto.randomUUID()
     generations.set(thread, generation)
     const value = {
@@ -544,7 +553,7 @@ function startCodex(
       cwd,
       session_id: thread,
       source,
-      transcript_path: transcriptPath,
+      transcript_path: transcriptPath ?? defaultPath,
     }
     if (options.legacy === true) {
       await settledFact(

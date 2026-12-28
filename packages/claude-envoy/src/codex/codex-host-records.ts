@@ -68,7 +68,6 @@ export interface CodexQueueRun {
 }
 
 export interface CodexHostRecords extends HostFileRecords {
-  /** Names the running thread in the record of a session whose id is not the thread's own. Gives every thread that ran it. */
   nameThread(): Promise<HostRead<readonly string[]>>
   prepareCard(identity: HandledIdentity, content: string): Promise<HostRead<string>>
   recordRun(
@@ -93,7 +92,6 @@ export interface CodexHostRecords extends HostFileRecords {
 
 export interface CodexHostRecordsOptions {
   readonly binding: Binding
-  /** The thread that runs the session. Absent where the session's id is the thread's own. */
   readonly thread?: string
   readonly codexHome: string
   readonly stateDirectory: string

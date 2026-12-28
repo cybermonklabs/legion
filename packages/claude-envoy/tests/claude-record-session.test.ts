@@ -584,7 +584,7 @@ test("a waiting side question goes back unanswered when another process has the 
       connection: nats,
       notifier: pod.notifier,
       router: () => ({
-        prepare: async () => undefined,
+        prepareRecorded: async () => undefined,
         observe: () => undefined,
         idle: async () => undefined,
       }),
@@ -965,7 +965,7 @@ async function sessionWithHeldStore(extra: Partial<ChannelSessionOptions> = {}) 
       router: (_state, _reply, _taken, records) => {
         runtime = records
         return {
-          prepare: async () => undefined,
+          prepareRecorded: async () => undefined,
           observe: () => undefined,
           idle: async () => undefined,
         }

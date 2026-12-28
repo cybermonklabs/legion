@@ -65,6 +65,7 @@ export function serverExit(
 }
 
 export const CODEX_QUEUED = "queued.log"
+export const CODEX_ROLLOUT = "rollout.jsonl"
 
 export function codexSession(sessionId: string): (stateDirectory: string) => Promise<void> {
   return async (stateDirectory) => {
@@ -76,6 +77,8 @@ export function codexSession(sessionId: string): (stateDirectory: string) => Pro
       `#!/bin/sh\nfor arg in "$@"; do printf '%s\\n' "$arg"; done >> '${join(stateDirectory, CODEX_QUEUED)}'\n`,
     )
     await chmod(codex, 0o755)
+    const rollout = join(stateDirectory, CODEX_ROLLOUT)
+    await writeFile(rollout, "")
     await writeCodexSessionRecord(codexSessionRecordFile(stateDirectory, process.pid), {
       codex_executable: codex,
       codex_home: join(stateDirectory, "codex-home"),
@@ -83,7 +86,7 @@ export function codexSession(sessionId: string): (stateDirectory: string) => Pro
       cwd: stateDirectory,
       session_id: sessionId,
       source: "startup",
-      transcript_path: null,
+      transcript_path: rollout,
     })
   }
 }

@@ -2,9 +2,16 @@ import { Database } from "bun:sqlite"
 import { expect, test } from "bun:test"
 import { existsSync, renameSync, statSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
+import { MOVED_ACCEPTED_SEND_REPLY } from "@legion/contracts"
+import { MOVED_BTW_REFUSAL } from "@legion/pi-shared/dispatch-user-turn"
 import { processRunning } from "@legion/test-fixtures/process-end"
 import { span } from "@legion/test-fixtures/wait"
-import { inboxContext, QUEUE_RUN_MAX_MS } from "../src/codex/codex-inbox"
+import {
+  codexInboxDirectory,
+  inboxContext,
+  inboxDeliveries,
+  QUEUE_RUN_MAX_MS,
+} from "../src/codex/codex-inbox"
 import { CODEX_COMMAND_REFUSAL } from "../src/codex/codex-user-turns"
 import { codexPhaseNewsDirectory } from "../src/legion/codex-phase-news"
 import {
@@ -24,6 +31,7 @@ import {
 const open = codexConversations()
 
 const THREAD = "01a2b5d3-56bd-7681-b489-339810d0ce49"
+const NEXT = "01a2b5eb-c405-7902-98a7-2a8fe916f19d"
 const FIRST_SEND = "019c0000-0000-7000-8000-000000000001"
 const SECOND_SEND = "019c0000-0000-7000-8000-000000000002"
 const THIRD_SEND = "019c0000-0000-7000-8000-000000000003"
@@ -283,19 +291,67 @@ test.each([
   },
 )
 
-test("a command whose take never reached Dispatch shows as a card, and nobody is told that it was refused", async () => {
+test("a command whose take never reached Dispatch shows as a card with its whole body, and nobody is told that it was refused", async () => {
   const run = open(THREAD)
   const journal = run.rollout({ made: 1 })
   await run.start(journal)
-  const asked = run.person(FIRST_SEND, "/compact")
+  const asked = run.person(FIRST_SEND, `/compact ${"word ".repeat(1_000)}and keep the plan`)
   await run.killAt(asked, "accept", "before it", recordFaults(join(run.root, "faults")))
 
   await run.start(journal)
   run.dispatch.silent = true
   expect(await run.relayOnce(asked)).toBe("nak")
   run.dispatch.silent = false
-  expect(await run.relay(asked)).toBe("queued")
+  expect(await run.relayOnce(asked)).toBe("queued")
+  const card = await run.nextRun()
+  card.end()
+  expect(card.message).toContain("and keep the plan")
+  const { queued } = inboxDeliveries(codexInboxDirectory(join(run.root, "plugin-data"), THREAD))
+  expect(queued(card.message, card.clientId)).toMatchObject({ cardDispatchMessageId: FIRST_SEND })
   expect(run.dispatch.replies).toEqual([])
+})
+
+test("a /new outside a pod shows the next session no message that waits for the old one, and each is answered once, also after a resume", async () => {
+  const run = open(THREAD)
+  const first = run.rollout({ made: 1 })
+  await run.start(first)
+  const frames = {
+    asked: run.person(FIRST_SEND, "Ship it."),
+    command: run.person(SECOND_SEND, "/compact", { post: true }),
+    question: run.person(THIRD_SEND, "which file?", { mode: "btw", post: true }),
+  }
+  const accepting = run.holdStep("accept")
+  const sent = Object.values(frames).map((frame) => run.send(frame))
+  const accept = await accepting
+  await run.until("the messages behind it", () => sent.every((one) => one.answers().length > 0))
+
+  await run.record(run.rollout({ thread: NEXT, made: 2 }))
+  await run.until("the next session to register", run.subscribed)
+  await accept.answer()
+  await run.until("each waiting message to be given back or answered", () =>
+    sent.every((one) => ["done", "nak"].includes(one.answers().at(-1) ?? "")),
+  )
+  expect(sent.map((one) => one.answers().at(-1))).toEqual(["nak", "nak", "done"])
+  expect(run.queuedRuns()).toBe(0)
+  const answered = () =>
+    Object.fromEntries(run.dispatch.replies.map(({ path, body }) => [path, body]))
+  const moved = {
+    [`/api/v1/messages/${FIRST_SEND}/reply`]: { body: MOVED_ACCEPTED_SEND_REPLY },
+    [`/api/v1/comments/${THIRD_SEND}/direct-replies`]: { error: MOVED_BTW_REFUSAL },
+  }
+  expect(run.dispatch.replies).toHaveLength(2)
+  expect(answered()).toMatchObject(moved)
+
+  await run.record(first)
+  await run.until("the first session to register again", run.subscribed)
+  expect(await run.fates(frames)).toEqual({ asked: "queued", command: "done", question: "done" })
+  expect(run.dispatch.replies).toHaveLength(3)
+  expect(answered()).toMatchObject({
+    ...moved,
+    [`/api/v1/comments/${SECOND_SEND}/direct-replies`]: {
+      body: expect.stringContaining(CODEX_COMMAND_REFUSAL),
+    },
+  })
 })
 
 test.each([

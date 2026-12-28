@@ -1,6 +1,7 @@
 import { afterEach } from "bun:test"
 import { generateKeyPairSync } from "node:crypto"
 import {
+  appendFileSync,
   closeSync,
   existsSync,
   fstatSync,
@@ -35,8 +36,8 @@ import { codexSessionRecordFile, writeCodexSessionRecord } from "../src/codex/co
 import { codexHostRecordsFile } from "../src/codex/codex-thread-id"
 import { confirmCodexHookTake, readCodexPhaseNews } from "../src/legion/codex-phase-news"
 import { codexRoleBindingPath } from "../src/legion/codex-role-binding"
+import { sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
 import { runStops, type Stop } from "./cleanup-sequence"
-import { neverEnds } from "./codex-role-fixture"
 import {
   ISSUE_MESSAGE_TOPIC,
   issueMessageFrame,
@@ -127,6 +128,13 @@ export function writeRollout(home: string, of: RolloutStart): Rollout {
       end_byte_offset: fstatSync(file).size,
     }),
     close: () => closeSync(file),
+  }
+}
+
+export function codexWrites(transcript: string, ...rows: readonly RolloutRow[]): void {
+  const timestamp = new Date().toISOString()
+  for (const { type, payload } of rows) {
+    appendFileSync(transcript, `${JSON.stringify({ timestamp, type, payload })}\n`)
   }
 }
 
@@ -261,6 +269,7 @@ export interface RelayedFrame {
 export interface PersonOptions {
   readonly attempt?: number
   readonly post?: boolean
+  readonly mode?: "steer" | "btw"
 }
 
 export interface RecordedAttempt {
@@ -325,13 +334,13 @@ export function codexConversations() {
       readonly podSession?: string
     } = {},
   ) => {
-    const session = options.podSession ?? thread
     const root = makeDirectory()
     const home = join(root, "codex-home")
     const state = join(root, "plugin-data")
     const queue = join(root, "queue")
     for (const directory of [home, state, queue]) mkdirSync(directory)
     let running: { readonly thread: string; readonly path: string | null } = { thread, path: null }
+    const session = (): string => options.podSession ?? running.thread
     const inbox = (): string => codexInboxDirectory(state, running.thread)
     const podEnv: Readonly<Record<string, string>> =
       options.podSession === undefined
@@ -369,14 +378,14 @@ export function codexConversations() {
         }
         const read = await readStandinBody(request)
         if (read.refusal !== undefined) return read.refusal
-        const interest = { session_id: session, machine_id: "test", dir: root }
+        const interest = { session_id: session(), machine_id: "test", dir: root }
         if (request.method === "DELETE" || pathname === "/v1/interests/unsubscribe") {
           releases.push(`${request.method} ${pathname}`)
         }
         if (options.podSession !== undefined && pathname.startsWith("/v1/roles/")) {
           if (request.method === "GET") {
             const role = decodeURIComponent(pathname.slice("/v1/roles/".length))
-            return Response.json({ role, holder: session, last_seen: 1 })
+            return Response.json({ role, holder: session(), last_seen: 1 })
           }
           roleClaims.push(read.body as { role: string; session_id: string })
           return Response.json({ ...interest, topics: [] })
@@ -402,12 +411,12 @@ export function codexConversations() {
             ...interest,
             topics: read.body["topics"],
             delivery: {
-              ...consumerDelivery(session),
+              ...consumerDelivery(session()),
               ...(gap === undefined ? {} : { gap: true, gap_key: gap }),
             },
           })
         }
-        if (pathname === `/v1/interests/${session}`) {
+        if (pathname === `/v1/interests/${session()}`) {
           return Response.json({ ...interest, topics: options.follows ?? [] })
         }
         const respond = async (): Promise<Response> =>
@@ -497,7 +506,7 @@ exit "$(cat "$call/exit")"
       }
     }
 
-    const subscribed = (): boolean => hub.openSubscribers(deliverSubject(session)).length > 0
+    const subscribed = (): boolean => hub.openSubscribers(deliverSubject(session())).length > 0
     const takesNoMail = (): boolean =>
       stderr?.text().includes("durable delivery is disconnected") === true
     const waitsForRecords = (): boolean =>
@@ -536,6 +545,7 @@ exit "$(cat "$call/exit")"
         source: "startup",
         transcript_path: transcript.path,
       })
+      await writeSessionHandoff(sessionHandoffFile(state, process.pid), transcript.thread)
     }
 
     const start = async (
@@ -590,7 +600,7 @@ exit "$(cat "$call/exit")"
     const send = (frame: RelayedFrame): { answers(): string[] } => {
       sequence += 1
       const reply = `_INBOX.record-${sequence}`
-      hub.deliverRelay(session, { seq: sequence, ...frame, reply })
+      hub.deliverRelay(session(), { seq: sequence, ...frame, reply })
       return {
         answers: () =>
           hub.published.filter(({ subject }) => subject === reply).map(({ payload }) => payload),
@@ -636,16 +646,21 @@ exit "$(cat "$call/exit")"
       }
     }
 
+    const holdStep = (step: DispatchStep): Promise<HeldRequest> => {
+      const { promise, resolve } = Promise.withResolvers<HeldRequest>()
+      holds.set(step, resolve)
+      return promise
+    }
+
     const killAt = async (
       frame: RelayedFrame,
       step: DispatchStep,
       at: KillAt,
       faults: RecordFaults,
     ): Promise<void> => {
-      const arrival = Promise.withResolvers<HeldRequest>()
-      holds.set(step, arrival.resolve)
+      const arrival = holdStep(step)
       send(frame)
-      const request = await arrival.promise
+      const request = await arrival
       if (at === "with its answer lost") await request.store()
       if (at === "before the record") {
         faults.refuseAppends()
@@ -729,7 +744,7 @@ exit "$(cat "$call/exit")"
         sessionID: thread,
         claimToken: MANAGED_ROLE,
         generation: 1,
-        retryLockedUntil: neverEnds,
+        retryLockedUntil: new AbortController().signal,
       }
       for (const take of (await readCodexPhaseNews(source, true)).hooks) {
         if (!(await confirmCodexHookTake(source, take))) throw new Error("no such hook take")
@@ -737,7 +752,7 @@ exit "$(cat "$call/exit")"
     }
 
     const completions = () =>
-      readFileSync(codexHostRecordsFile(state, session), "utf8")
+      readFileSync(codexHostRecordsFile(state, session()), "utf8")
         .split("\n")
         .filter((line) => line !== "")
         .map((line) => JSON.parse(line))
@@ -770,6 +785,7 @@ exit "$(cat "$call/exit")"
         return rollout
       },
       record,
+      holdStep,
       start,
       kill,
       end,
@@ -801,7 +817,7 @@ exit "$(cat "$call/exit")"
       unstage: (): void => rmSync(join(inbox(), "waiting"), { recursive: true }),
       until: waitUntil,
       mail: (eventId: string, words: string, topic?: string): RelayedFrame => {
-        const subject = legacyAgentSubject(session)
+        const subject = legacyAgentSubject(session())
         return {
           subject,
           payload: JSON.stringify({
@@ -820,19 +836,26 @@ exit "$(cat "$call/exit")"
         payload: issueMessageFrame({ eventId, messageId: crypto.randomUUID(), body: words }),
       }),
       person: (messageId: string, words: string, options: PersonOptions = {}): RelayedFrame => {
-        const { attempt = 1, post = false } = options
+        const { attempt = 1, post = false, mode = "steer" } = options
         const payload = (body: string): string => {
           const eventId = attempt === 1 ? `event-${messageId}` : `event-${messageId}-${attempt}`
-          const frame = { session, eventId, body, attempt }
+          const frame = {
+            session: session(),
+            eventId,
+            body,
+            isCut: body !== words,
+            attempt,
+            mode,
+          }
           return post
             ? personPostFrame({ ...frame, postId: messageId })
             : personSendFrame({ ...frame, messageId })
         }
         dispatch.stores(payload(words))
-        return { subject: legacyAgentSubject(session), payload: payload(words.slice(0, 4_000)) }
+        return { subject: legacyAgentSubject(session()), payload: payload(words.slice(0, 4_000)) }
       },
       card: ({ payload, subject }: RelayedFrame): string =>
-        renderInbound(payload, session, subject).content,
+        renderInbound(payload, session(), subject).content,
     }
   }
 }
