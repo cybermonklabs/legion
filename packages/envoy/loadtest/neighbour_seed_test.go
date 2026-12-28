@@ -365,7 +365,8 @@ create table logs (id bigint primary key, note text not null, spare text not nul
 create table beats (id bigint primary key, task text not null);
 create table tasks (issue text not null, generation bigint not null, version integer not null, task text not null, primary key (issue, generation, task),
   foreign key (issue, generation, version) references issue_plans (issue, generation, version));
-create table notes (id bigint primary key, body text, decision jsonb, record jsonb, reason text not null);`
+create table notes (id bigint primary key, body text, decision jsonb, record jsonb, reason text not null);
+create table files (id bigint primary key, doc jsonb not null, raw bytea not null);`
 	admin := shapeTestAdmin(t)
 	ctx := context.Background()
 	name := neighbourTestNames(t)("legion")
@@ -374,7 +375,7 @@ create table notes (id bigint primary key, body text, decision jsonb, record jso
 	}
 	profile := neighbourProfile{Multiple: 1, Databases: []neighbourDatabase{{Name: name, Schema: neighbourSchemaDaemon, Distribution: neighbourDefaultDistribution,
 		SizeSource: neighbourSizeMeasured, Relations: []neighbourRelation{table("issues", 256<<10, 300, 200), table("issue_plans", 128<<10, 900, 0),
-			table("holds", 64<<10, 450, 0), table("starts", 4<<20, 600, 4), table("beats", 4<<20, 600, 3000), table("tasks", 256<<10, 330, 0), table("notes", 3<<20, 3000, 1), table("logs", 2<<20, 600, 1),
+			table("holds", 64<<10, 450, 0), table("starts", 4<<20, 600, 4), table("beats", 4<<20, 600, 3000), table("tasks", 256<<10, 330, 0), table("notes", 3<<20, 3000, 1), table("logs", 2<<20, 600, 1), table("files", 6<<20, 600, 1),
 			{Name: "starts_wait", Kind: "index", Bytes: 8192}},
 		Statements: []neighbourStatement{{Hash: "1", Origin: neighbourSourceOwn,
 			Text: "select id, issue, kind, task from starts where issue = any($1) and kind = $2"},
@@ -408,6 +409,10 @@ create table notes (id bigint primary key, body text, decision jsonb, record jso
 		"select count(*) from beats where octet_length(task) > 100":                                                                      0,
 		"select (sum(octet_length(task)) > 3 * (1 << 20))::int from starts":                                                              1,
 		"select (pg_table_size('starts') between 0.95 * 4 * (1 << 20) and 1.1 * 4 * (1 << 20))::int":                                     1,
+		"select (sum(octet_length(task)) > 1.5 * sum(pg_column_size(task)))::int from starts":                                            1,
+		"select (sum(octet_length(doc::text)) > 1.5 * sum(pg_column_size(doc)))::int from files":                                         1,
+		"select (sum(octet_length(raw)) > 1.5 * sum(pg_column_size(raw)))::int from files":                                               1,
+		"select (pg_table_size('files') between 0.95 * 6 * (1 << 20) and 1.1 * 6 * (1 << 20))::int":                                      1,
 		"select count(distinct issue) from issue_plans":                                                                                  200,
 		"select count(distinct issue) from tasks":                                                                                        200,
 		"select count(*) from (select kind from starts group by kind having bool_and(active) or not bool_or(active)) of_one":             0,

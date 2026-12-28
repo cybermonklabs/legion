@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/hex"
 	"context"
 	"errors"
 	"fmt"
@@ -674,16 +675,29 @@ func (f *neighbourFill) markWide(t *fillTable) int64 {
 	return int64(len(all))
 }
 
-// padded is expr with n bytes behind it that no compression takes away.
+// neighbourPadRepeats is how many times neighbourPadFixed follows each 32 bytes of a pad that no
+// compression takes away. Nobody reads production's rows, so how well they compress is an assumption.
+const neighbourPadRepeats = 1
+
+const neighbourPadFixed = `{"state":"done","by":"session"},`
+
+// padded is expr with n bytes of text behind it. Postgres stores a row of more than 2 kB compressed,
+// and a statement that returns it unpacks and sends the whole text, so a pad that did not compress
+// would cost a read less than production's rows of the same stored size do.
 func (f *neighbourFill) padded(c *fillColumn, expr string, n int64) string {
-	pad := fmt.Sprintf("(select left(string_agg(md5('%s' || g || '.' || i), ''), %d) from generate_series(1, %d) as i)", strings.ReplaceAll(c.name, "'", ""), n, (n+31)/32)
+	pad := func(chars int64, fixed string) string {
+		part := int64(32 + len(fixed))
+		return fmt.Sprintf("(select left(string_agg(md5('%s' || g || '.' || i) || '%s', ''), %d) from generate_series(1, %d) as i)",
+			strings.ReplaceAll(c.name, "'", ""), fixed, chars, (chars+part-1)/part)
+	}
+	fixed := strings.Repeat(neighbourPadFixed, neighbourPadRepeats)
 	switch f.resolved(c.typOID).name {
 	case "json", "jsonb":
-		return fmt.Sprintf("jsonb_build_object('v', %s, 'w', %s)::%s", expr, pad, c.typ)
+		return fmt.Sprintf("jsonb_build_object('v', %s, 'w', %s)::%s", expr, pad(n, fixed), c.typ)
 	case "bytea":
-		return fmt.Sprintf("(%s || decode(%s, 'hex'))", expr, strings.Replace(pad, fmt.Sprintf(", %d)", n), fmt.Sprintf(", %d)", 2*n), 1))
+		return fmt.Sprintf("(%s || decode(%s, 'hex'))", expr, pad(2*n, hex.EncodeToString([]byte(fixed))))
 	}
-	return fmt.Sprintf("((%s) || %s)::%s", expr, pad, c.typ)
+	return fmt.Sprintf("((%s) || %s)::%s", expr, pad(n, fixed), c.typ)
 }
 
 var (
@@ -1177,7 +1191,7 @@ func (f *neighbourFill) fillTable(ctx context.Context, t *fillTable) error {
 					rows = min(rows, most)
 				}
 				if asked += float64(t.pad * columns * (t.rows - before)); asked > 0 {
-					taken = min(2, max(0.25, float64(have-from-perRow*(t.rows-held))/asked))
+					taken = min(2, max(0.1, float64(have-from-perRow*(t.rows-held))/asked))
 				}
 			}
 		}
