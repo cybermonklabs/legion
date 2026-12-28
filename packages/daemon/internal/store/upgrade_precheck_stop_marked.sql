@@ -13,9 +13,11 @@
 --   R3  a message to a root architect (workflow sessionWake): an architect claim with a session,
 --       on the root of its tree, the root in the workflow, the root's architect claim.
 --   S2  in the workflow and none of R1, R2, R3: reported.
--- R1, R2 and R3 refuse.
+-- R1, R2 and R3 refuse. stopped_at is read through to_jsonb because 20261225235259 drops the
+-- column before the boot reads this again in the transaction of 20261225235303: null there.
 with marked as (
-	select c.token, c.issue, c.role, c.project, c.session, c.tree as claim_tree, c.stopped_at,
+	select c.token, c.issue, c.role, c.project, c.session, c.tree as claim_tree,
+		(to_jsonb(c)->>'stopped_at')::timestamptz as stopped_at,
 		'legion-' || c.project || '-' || lower(c.issue) || '-' || c.role as own_token
 	from claims c
 	where c.state = 'retired' and c.retired_at_write_mark > 0
