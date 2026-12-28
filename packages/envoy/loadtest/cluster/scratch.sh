@@ -1290,7 +1290,7 @@ prepare_ship() {
     --argjson lg "$PREPARE_LARGEST_GRAPH" --arg lgn "$PREPARE_LARGEST_GRAPH_NOTE" --argjson dbs "$PREPARE_DATABASES" --arg si "$PREPARE_SEARCH_INDEX" --arg fz "$SCRATCH_FROZEN_AT" \
     --argjson mark "$PREPARE_MARK" --arg gs "$(sha256sum <"${OPT[guard-sql]}" | cut -d' ' -f1)" --arg gb "$PREPARE_GUARD_BEFORE" --arg ga "$PREPARE_GUARD_AFTER" \
     --arg sn "$PREPARE_SEARCH_NEXT" --arg so "$PREPARE_SEARCH_OLD" --argjson sb "$PREPARE_SEARCH_BUILD" \
-    '{instance: $i[0], snapshot: (if $seed == null then $s else null end), seed: (if $seed == null then null else $seed + {fixture_preparation: $fx} end),
+    '{instance: $i[0], snapshot: $s, seed: (if $seed == null then null else $seed + {fixture_preparation: $fx} end),
       steps: $steps, frozen_at: $fz, mark: $mark, guard_sha256: $gs, guard_before: $gb, guard_after: $ga,
       database_size_bytes: $z, meaning_graphs_dropped: $g, dispatch_env: $e, build_started_at: $r, graph_build_timeout: $t,
       disk: $disk, before_multiply: $before, settings: $set, track_io_flag: $tio, largest_graph: $lg, largest_graph_note: (if $lgn == "" then null else $lgn end),

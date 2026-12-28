@@ -46,6 +46,7 @@ metadata:
     dispatch-loadtest/run: __RUN_ID__
 spec:
   replicas: __DISPATCH_REPLICAS__
+  progressDeadlineSeconds: 2700
   strategy:
     # Production's roll: one pod at a time, no pod lost before its replacement is ready, keeping
     # the replicas and the clone's connections through a roll (cluster.sh rollout, replay-mix

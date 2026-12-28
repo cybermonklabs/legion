@@ -22,7 +22,7 @@ metadata:
     dispatch-loadtest/role: migrate-probe
 spec:
   backoffLimit: 0
-  activeDeadlineSeconds: 900
+  activeDeadlineSeconds: 3600
   template:
     metadata:
       labels:

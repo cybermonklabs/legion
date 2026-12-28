@@ -81,6 +81,10 @@ serviceAccount:
 
 natsBox:
   enabled: true
+  deployment:
+    merge:
+      spec:
+        progressDeadlineSeconds: 2700
   container:
     merge:
       resources:

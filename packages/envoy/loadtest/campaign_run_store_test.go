@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -350,5 +351,14 @@ func TestCampaignDryRunMeasuresTheHubStoresGrowth(t *testing.T) {
 	tc, err = dry(map[string][]string{"alone-32/first": {"no-growth"}})
 	if err == nil || !strings.Contains(err.Error(), "measured no hub store growth by stream") || !strings.Contains(err.Error(), jobOfState(tc.stateNow(), "alone-32", shapeKindFirst).Name) {
 		t.Errorf("the dry run whose alone-32 run measured no growth ended with %v, want its failure naming the run", err)
+	}
+	tc, err = dry(map[string][]string{tableCopyPrepared: {"job-fails", "job-fails"}})
+	var exit exitStatusError
+	if st := tc.stateNow(); !errors.As(err, &exit) || exit.status != campaignExitStopped || st.Outcome == nil ||
+		!strings.Contains(err.Error(), st.Outcome.Stopped) || !strings.Contains(st.Outcome.Stopped, "copy prepared (Job ") {
+		t.Errorf("the dry run whose copy failed before any run ended with %v and the outcome %+v, want the copy's failure as its stop", err, st.Outcome)
+	}
+	if _, err := os.Stat(filepath.Join(tc.state, campaignResultFile)); err != nil {
+		t.Errorf("the dry run whose copy failed wrote no results: %v", err)
 	}
 }

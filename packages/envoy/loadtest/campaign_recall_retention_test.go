@@ -688,8 +688,8 @@ func TestCampaignReservesEachLauncherAttemptsStopAndCollectionInItsScheduleAndFi
 			defer cancel()
 			_, _ = c.plan(ctx, filepath.Join(f.root, "plan", "plan.json"), testCampaignSnapshot, testCampaignSnapshot.Add(time.Hour),
 				[]campaignPlannedRun{{Shape: "alone-32", Kind: shapeKindFirst}}, false, func(string) string { return tableCopyPrepared }, nil)
-			if len(tools.plans) != 1 || argAfterFlag(tools.plans[0], "-recall-time") != "1h21m30s" {
-				t.Fatalf("campaign-plan was given %q, want -recall-time 1h21m30s for a 1 hour recall time: the hour, the 60 s stop, the 5 minute session bound and the 15m30s collection", tools.plans)
+			if len(tools.plans) != 1 || argAfterFlag(tools.plans[0], "-recall-time") != "2h6m30s" {
+				t.Fatalf("campaign-plan was given %q, want -recall-time 2h6m30s for a 1 hour recall time: the hour, the 60 s stop, the 5 minute session bound and the 1h0m30s collection", tools.plans)
 			}
 			life := time.Duration(math.MaxInt64)
 			for _, s := range c.table.Shapes {

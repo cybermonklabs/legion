@@ -294,6 +294,7 @@ if [ -n "${FAKE_TERM_ON:-}" ] && [[ $* == *"$FAKE_TERM_ON"* ]] && [ ! -e "$FAKE_
   [ -z "$term_target" ] || kill -TERM "$term_target"
 fi
 fake_p=${LOADTEST_RUN_NAME:+$LOADTEST_RUN_NAME-}
+sent=("$@")
 [ -z "$fake_p" ] || set -- "${@//"$fake_p"/}"
 lockf=$FAKE_DIR/${fake_p}lock.json
 read_input() {
@@ -791,6 +792,17 @@ case $verb in
       # The drive's and the restore's pods while their Jobs last (the fake create below writes
       # each, its delete removes it).
       *"-o name"*)
+        # FAKE_LINGER_LABELS: a file of one pod's labels, one key=value a line. A listing whose every
+        # selector, as cluster.sh sent it with the run's prefix, the pod carries answers it twice, as a
+        # server that is still ending is, then not.
+        if [ -n "${FAKE_LINGER_LABELS:-}" ]; then
+          for ((a = 0; a < ${#sent[@]}; a++)); do [ "${sent[a]}" != -l ] || sel=${sent[a + 1]}; done
+          if ! tr , '\n' <<<"$sel" | grep -vqxFf "$FAKE_LINGER_LABELS"; then
+            echo x >>"$FAKE_LINGER_LABELS.listed"
+            (($(wc -l <"$FAKE_LINGER_LABELS.listed") > 2)) || echo pod/lingering
+          fi
+          exit 0
+        fi
         if [[ $sel == *dispatch-loadtest/role=drive ]]; then
           [ ! -f "$FAKE_DIR/pods.role.drive.json" ] || echo pod/drive-x7k2p
         elif [[ $sel == *dispatch-loadtest/role=restore ]]; then
@@ -5190,11 +5202,85 @@ mapfile -t phase_starts < <(grep -F -- ' /work/loadgen open-docs -url ' "$fake/k
   fail "own7's pre-window open-documents drive changed the other run's lock"
 pass "a named run's pre-window open-documents drive holds its documents, returns its report and removes its Job, targeting only its own Dispatch Service beside another run's lock"
 
+# shellcheck disable=SC2016 # expanded by the command under test
+local own_run='main() { CMD=copy; parse "namespace run" "" "$@"; use_run; '
+LOADTEST_RUN_NAME=own7 run_cluster_override "$own_run"'copy_load_state; apply_dispatch_rank; }' --namespace "$ns"
+((RC == 0)) || fail "applying own7's ranking Dispatch exited $RC: $(cat "$tmp/out")"
+named_docs=$(PATH=$real_path python3 -c 'import sys,yaml,json
+for d in yaml.safe_load_all(open(sys.argv[1])):
+    if d: print(json.dumps(d))' "$fake/named.yaml") || fail "named.yaml does not parse as YAML"
+local stopped stop linger=$tmp/linger-labels
+for stopped in own7-dispatch own7-listener own7-dispatch-rank; do
+  jq -r --arg n "$stopped" 'select(.kind == "Deployment" and .metadata.name == $n) | .spec.template.metadata.labels | to_entries[] | .key + "=" + .value' \
+    <<<"$named_docs" | sort -u >"$linger"
+  [ -s "$linger" ] || fail "named.yaml holds no pod labels of $stopped"
+  rm -f "$linger.listed"
+  if [ "$stopped" = own7-listener ]; then stop="dispatch_stop() { :; }; stop_copy"; else stop="scale_to $stopped 0"; fi
+  LOADTEST_RUN_NAME=own7 FAKE_LINGER_LABELS=$linger FAKE_FAST_SLEEP=2 run_cluster_override "$own_run$stop; }" --namespace "$ns"
+  ((RC == 0)) || fail "stopping $stopped exited $RC: $(cat "$tmp/out")"
+  [ "$(wc -l 2>/dev/null <"$linger.listed")" = 3 ] ||
+    fail "stopping $stopped went on while its pod still ran (labels $(tr '\n' ' ' <"$linger")): $(grep -F -- '-o name' "$fake/kubectl.log" | tail -1)"
+done
+pass "stopping a named run's Dispatch, listener or ranking Dispatch waits until its last pod is gone"
+
 LOADTEST_RUN_NAME=own7 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down of own7 exited $RC: $(cat "$tmp/out")"
 [ ! -f "$fake/own7-lock.json" ] || fail "down of own7 left its lock"
 [ "$(cat "$fake/lock.json")" = "$other_lock" ] || fail "down of own7 changed the other run's lock"
 pass "a run with a name of its own (LOADTEST_RUN_NAME) comes up beside another run's lock with a lock and objects of its own, each named NAME-..., its Services selecting its own pods, its pods dialling its own Services and the file store's host aliased to its own, every kubectl call naming its own objects, and down leaves the other run's lock; a bad name and the in-cluster database are refused before anything is made"
+}
+
+# named_calls_hold VERB: fails where a kubectl call of the run own7 names an object without the run's
+# name in it, or selects by a label whose value the run's manifests hold only with the prefix added or
+# taken off, as a wait that finds no pod and goes on does.
+named_calls_hold() {
+  local named docs labels sent
+  named=$(grep -oE '(^| )((deployment|statefulset|job|service|svc|configmap|secret|pvc)s?[/ ][a-z0-9][-a-z0-9.]*|job-name=[-a-z0-9]+)' "$fake/kubectl.log" | sed 's/^ //' | sort -u)
+  [ -n "$named" ] || fail "$1 under a name of its own: kubectl.log names no object"
+  ! grep -vF own7- <<<"$named" || fail "$1 under a name of its own names an object that is not own7's: $(grep -vF own7- <<<"$named" | tr '\n' ' ')"
+  docs=$(PATH=$real_path python3 -c 'import sys,yaml,json
+for d in yaml.safe_load_all(open(sys.argv[1])):
+    if d: print(json.dumps(d))' "$fake/named.yaml") || fail "named.yaml does not parse as YAML"
+  labels=$(jq -r '.. | objects | .labels? // empty | objects | to_entries[] | .key + "=" + (.value | tostring)' <<<"$docs" | sort -u)
+  while IFS= read -r sent; do
+    ! grep -qxF -- "$sent" <<<"$labels" || continue
+    ! grep -qxF -- "${sent/=own7-/=}" <<<"$labels" && ! grep -qxF -- "${sent/=/=own7-}" <<<"$labels" ||
+      fail "$1 under a name of its own selects pods by $sent, which no object of the run carries: $(grep -m1 -F -- "$sent" "$fake/kubectl.log")"
+  done < <(grep -oE -- '-l [^ ]+' "$fake/kubectl.log" | cut -c4- | tr , '\n' | grep -F = | sort -u)
+}
+
+part_named_prepare() {
+
+prepare_setup
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-named-prepare
+LOADTEST_RUN_NAME=own7 FAKE_MIGRATE=carries FAKE_SEARCH_BUILD=runs run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}"
+((RC == 0)) || fail "prepare under a name of its own exited $RC: $(cat "$tmp/out")"
+named_calls_hold prepare
+pass "prepare under a name of its own names and selects only what its manifests hold under that name"
+}
+
+part_named_shape() {
+
+shape_setup
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-named-shape
+LOADTEST_RUN_NAME=own7 run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_base[@]}" --neighbour-profile "$nprofile" \
+  --prewarm restart,stop:DISPATCH_MEANING_PREWARM_SCOPE=rerank --prewarm-duration 1m --prewarm-at 30s
+((RC == 0)) || fail "shape under a name of its own exited $RC: $(cat "$tmp/out")"
+named_calls_hold shape
+pass "shape under a name of its own names and selects only what its manifests hold under that name"
+}
+
+part_named_calibrate() {
+
+calibrate_setup
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-named-calibrate
+LOADTEST_RUN_NAME=own7 FAKE_CALIBRATE_PROFILE=$remade run_cluster calibrate "${up_args[@]}" --dispatch-commit "$commit_ok" "${cal_args[@]}"
+((RC == 0)) || fail "calibrate under a name of its own exited $RC: $(cat "$tmp/out")"
+named_calls_hold calibrate
+pass "calibrate under a name of its own names and selects only what its manifests hold under that name"
 }
 
 part_github_fake_up() {
@@ -8421,7 +8507,7 @@ jq -e --arg img "$scratch_image" --arg cm "$tool_configmap" --arg key "$tool_key
   and $s.hostAliases == [{ip: "199.36.153.8", hostnames: ["sqladmin.googleapis.com"]}]
   and $s.volumes[0].configMap.name == $cm and ($s.volumes[0].configMap | has("items") | not)
   and $c.volumeMounts[0].mountPath == "/opt/dispatch-scratch-sql" and $c.volumeMounts[0].readOnly == true
-  and .spec.backoffLimit == 0 and .spec.activeDeadlineSeconds == 8100
+  and .spec.backoffLimit == 0 and .spec.activeDeadlineSeconds == 9900
   and ([$c.env[] | select(.name == "DISPATCH_SCRATCH_WAIT") | .value] == ["7200"])' <<<"$doc" >/dev/null ||
   fail "the tool's Job is not the pinned image running the ConfigMap's script from /opt/dispatch-scratch-sql as the restore identity, with the whole ConfigMap mounted there, sqladmin.googleapis.com at Google's private address, backoffLimit 0, the tool's wait and a margin as its deadline and DISPATCH_SCRATCH_WAIT that deadline less the margin: $doc"
 jq -e --arg i "$inst" --arg a "$scratch_addr" '.name == $i and .address == $a and .secret == ($i + "-login") and .tier == "db-custom-N4-48-393216"
@@ -8622,8 +8708,8 @@ reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-prepare
 LOADTEST_JOB_DEADLINE_SECONDS=172800 FAKE_MIGRATE=carries FAKE_SEARCH_BUILD=runs run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}"
 ((RC == 0)) || fail "prepare exited $RC: $(cat "$tmp/out")"
-[ "$(manifest_deadlines "$fake/created.yaml" "$fake/scratch-sql.yaml" "$fake/jobs.yaml")" = "dispatch-migrate.yaml 1800
-migrate-probe.yaml 900
+[ "$(manifest_deadlines "$fake/created.yaml" "$fake/scratch-sql.yaml" "$fake/jobs.yaml")" = "dispatch-migrate.yaml 4500
+migrate-probe.yaml 3600
 restore.yaml 172800
 runner.yaml 172800
 scratch-sql.yaml 8100" ] ||
@@ -9112,7 +9198,7 @@ jq -e --arg sha "$sha" '.restore | .kind == "seed" and .seed_manifest == "replay
   and (has("seed_bucket") | not)' "$run_dir/state.json" >/dev/null ||
   fail "state.json does not record the seed's restore: $(jq -c .restore "$run_dir/state.json")"
 prep_json=$fake/runner/work/copy/prepare.json
-jq -e --arg sha "$sha" '.snapshot == null and .build_started_at == "2026-12-19T10:00:00Z"
+jq -e --arg sha "$sha" '.snapshot == "2026-10-26T23:34:00Z" and .build_started_at == "2026-12-19T10:00:00Z"
   and .seed == {manifest: "replay-2026-10-26.json", dump_sha256: $sha, issue: "EXAMPLE-639",
     fixture_preparation: {ran: true, seed_dump_sha256: $sha, project: "LINUX", person: "person-seed", events_changed: 1}}
   and ([.steps[].step] | index("restore") < index("mark") and index("mark") < index("seed-fixture") and index("seed-fixture") < index("migrate")
@@ -9869,7 +9955,7 @@ fake_image=ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'f%.0s' {1..64}
 LOADTEST_JOB_DEADLINE_SECONDS=172800 FAKE_SCRATCH_TRACK_IO=off FAKE_YIELD_AT_CURRENT=prewarm-restart run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_base[@]}" \
   --prewarm restart,stop --prewarm-duration 1m --prewarm-at 30s --drop-neighbours --hub-claim-bytes 5000000000 --pause-after-measured --pause-max 30s \
   --github-fake sample --github-fake-image "$fake_image" --merge-window-no-record "the test's merge window worker has no record of the day" --merges-per-day 1450
-[ "$(manifest_deadlines "$fake/created.yaml" "$fake/scratch-sql.yaml" "$fake/jobs.yaml")" = "migrate-probe.yaml 900
+[ "$(manifest_deadlines "$fake/created.yaml" "$fake/scratch-sql.yaml" "$fake/jobs.yaml")" = "migrate-probe.yaml 3600
 restore.yaml 172800
 runner.yaml 172800
 scratch-sql.yaml 8100" ] ||
@@ -10646,7 +10732,7 @@ no_create || fail "a refused derive created something"
 
 LOADTEST_JOB_DEADLINE_SECONDS=172800 run_cluster derive "${up_args[@]}" --dispatch-commit "$commit_ok" "${derive_args[@]}" --prepare-record "$tmp/prepare-kept.json"
 ((RC == 0)) || fail "derive exited $RC: $(cat "$tmp/out")"
-[ "$(manifest_deadlines "$fake/created.yaml" "$fake/scratch-sql.yaml" "$fake/jobs.yaml")" = "migrate-probe.yaml 900
+[ "$(manifest_deadlines "$fake/created.yaml" "$fake/scratch-sql.yaml" "$fake/jobs.yaml")" = "migrate-probe.yaml 3600
 restore.yaml 172800
 runner.yaml 172800
 scratch-sql.yaml 8100" ] ||
@@ -10760,7 +10846,7 @@ no_create || fail "a refused calibrate created something"
 
 LOADTEST_JOB_DEADLINE_SECONDS=172800 FAKE_CALIBRATE_PROFILE=$remade run_cluster calibrate "${up_args[@]}" --dispatch-commit "$commit_ok" "${cal_args[@]}"
 ((RC == 0)) || fail "calibrate exited $RC: $(cat "$tmp/out")"
-[ "$(manifest_deadlines "$fake/created.yaml" "$fake/scratch-sql.yaml" "$fake/jobs.yaml")" = "migrate-probe.yaml 900
+[ "$(manifest_deadlines "$fake/created.yaml" "$fake/scratch-sql.yaml" "$fake/jobs.yaml")" = "migrate-probe.yaml 3600
 restore.yaml 172800
 runner.yaml 172800
 scratch-sql.yaml 8100" ] ||

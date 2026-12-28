@@ -149,6 +149,7 @@ metadata:
   name: __P__nats-box
   namespace: __NAMESPACE__
 spec:
+  progressDeadlineSeconds: 2700
   replicas: 1
   selector:
     matchLabels:

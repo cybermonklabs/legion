@@ -2318,8 +2318,14 @@ func (c *campaign) postStores(ctx context.Context) error {
 		return nil
 	}
 	hub, found, err := readStepFile[campaignHubFile](c.path(campaignHubGrowthFile), "hub growth", "a hub-growth.json", true)
-	if err != nil || !found {
-		return cmp.Or(err, fmt.Errorf("the dry run measured no hub store growth: %s is missing", c.path(campaignHubGrowthFile)))
+	if err != nil {
+		return err
+	}
+	if !found {
+		if c.st.Outcome != nil && c.st.Outcome.Stopped != "" {
+			return nil
+		}
+		return fmt.Errorf("the dry run measured no hub store growth: %s is missing", c.path(campaignHubGrowthFile))
 	}
 	type sized struct {
 		Run      string          `json:"run"`

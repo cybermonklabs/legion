@@ -63,7 +63,7 @@ type recallSessionsReceipt struct {
 }
 
 const (
-	recallCollectBound   = 15 * time.Minute
+	recallCollectBound   = time.Hour
 	recallCollectCleanup = 30 * time.Second
 )
 
@@ -134,7 +134,7 @@ func (k kubeCampaignCluster) collectRecall(ctx context.Context, claim, dst strin
 		defer done()
 		_, _ = k.kubectl(cleanup, "delete", "pod", pod, "--ignore-not-found", "--wait=false")
 	}()
-	if _, err := k.kubectl(ctx, "wait", "--for=condition=Ready", "pod/"+pod, "--timeout=600s"); err != nil {
+	if _, err := k.kubectl(ctx, "wait", "--for=condition=Ready", "pod/"+pod, "--timeout=2700s"); err != nil {
 		return r, err
 	}
 	stat, err := k.kubectl(ctx, "exec", pod, "-c", "collector", "--", "/bin/sh", "-c", recallSourceStat, "recall-stat")

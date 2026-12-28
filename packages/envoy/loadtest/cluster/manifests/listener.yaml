@@ -26,6 +26,7 @@ metadata:
     dispatch-loadtest/run: __RUN_ID__
 spec:
   replicas: 0
+  progressDeadlineSeconds: 2700
   strategy:
     type: Recreate
   selector:

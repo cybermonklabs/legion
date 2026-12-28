@@ -38,6 +38,7 @@ metadata:
     dispatch-loadtest/run: __RUN_ID__
 spec:
   replicas: 1
+  progressDeadlineSeconds: 2700
   selector:
     matchLabels:
       dispatch-loadtest/run: __RUN_ID__

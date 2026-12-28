@@ -321,7 +321,7 @@ github_fake_start() {
       die "github fake: kubectl could not apply ConfigMap github-fake-graphql-costs"
   fi
   apply_manifest github-fake.yaml
-  kube_for 600 rollout status "deployment/${P}github-fake" --timeout=540s >/dev/null || die "the GitHub fake (deployment ${P}github-fake) was not ready within 9 min"
+  kube_for $((POD_WAIT_SECONDS + 60)) rollout status "deployment/${P}github-fake" --timeout="${POD_WAIT_SECONDS}s" >/dev/null || die "the GitHub fake (deployment ${P}github-fake) was not ready within $((POD_WAIT_SECONDS / 60)) min"
   note "github fake: serving the copy's $(tr ',' '\n' <<<"$repos" | wc -l | tr -d ' ') repositories at -latency $(state .github_fake.latency)"
   for r in "${MERGE_WINDOW_REPOS_PRODUCTION[@]}"; do
     if [[ ",${repos,,}," == *",${r,,},"* ]]; then
@@ -359,8 +359,8 @@ github_fake_start() {
       die "merge window: kubectl could not apply ConfigMap ${P}stub-merge-window-sample"
   fi
   apply_manifest stub-merge-window.yaml
-  kube_for 600 rollout status "deployment/${P}stub-merge-window" --timeout=540s >/dev/null ||
-    die "the merge window's stand-in worker (deployment ${P}stub-merge-window) was not ready within 9 min"
+  kube_for $((POD_WAIT_SECONDS + 60)) rollout status "deployment/${P}stub-merge-window" --timeout="${POD_WAIT_SECONDS}s" >/dev/null ||
+    die "the merge window's stand-in worker (deployment ${P}stub-merge-window) was not ready within $((POD_WAIT_SECONDS / 60)) min"
   apply_dispatch
   note "merge window: the copy's Dispatch runs production's merge window for $window (bot ${modes:-off}, sizes ${sizes:-none}, no queue cap), asking loadgen stub-merge-window, which answers each question clean, its answer time $(stand_in_says "$(state '.stub_merge_window | tojson')")"
 }

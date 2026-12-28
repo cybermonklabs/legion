@@ -2101,7 +2101,6 @@ TENFOLD_CLAIM_MULTIPLE=7
 RESTORE_SERVICE_ACCOUNT_DEFAULT=dispatch-copy-restore
 RESTORE_DUMP_MOUNT=/dump
 RESTORE_SECONDS=86400
-RESTORE_POD_SECONDS=900
 SQL_POD_SERVICE_ACCOUNT=default
 SQL_POD_PSQL_SECONDS=86400
 PREPARE_FILL_SQL="select case when done then 'done' when paused then 'paused' else 'filling' end from public.meaning_vectors_fill where singleton"
@@ -2121,7 +2120,7 @@ RENDER_WITHOUT_GITHUB_FAKE=""
 SCRATCH_SQL_IMAGE_DEFAULT=gcr.io/google.com/cloudsdktool/google-cloud-cli@sha256:98c1ee595323614b2047419ac313080c65c033d166eca1f8d642ea6925d47a25
 SCRATCH_SQL_VERBS=" create clone set restart failover stop start delete "
 SCRATCH_SQL_WAIT_SECONDS=7200
-SCRATCH_SQL_MARGIN_SECONDS=900
+SCRATCH_SQL_MARGIN_SECONDS=$POD_WAIT_SECONDS
 SCRATCH_SQL_POLL_SECONDS=10
 SCRATCH_DELETE_AFTER_MAX_HOURS=36
 SCRATCH_PART_MAX=39
@@ -2209,9 +2208,9 @@ DEPLOYMENT_LABEL=dispatch-loadtest/deployment
 API_LABEL=dispatch-loadtest/api
 GRACE_SECONDS_DEFAULT=35
 PRESTOP_SECONDS_DEFAULT=5
-MIGRATE_DEADLINE_SECONDS=1800
+MIGRATE_DEADLINE_SECONDS=$((1800 + POD_WAIT_SECONDS))
 MIGRATE_WAIT_SLACK_SECONDS=300
-MIGRATE_PROBE_SECONDS=1200
+MIGRATE_PROBE_SECONDS=$((1200 + POD_WAIT_SECONDS))
 READY_SECONDS=900
 READY_PROBE_READYZ=(2 5 2)
 READY_PROBE_HEALTHZ=(5 10 3)
@@ -2291,7 +2290,6 @@ DRIVE_PROJECT=LGD
 DRIVE_DEADLINE_SLACK_SECONDS=1800
 DRIVE_BESIDE_WARMUP=5m
 DRIVE_BESIDE_EXTRA_SECONDS=600
-DRIVE_POD_SECONDS=900
 DRIVE_HOLD_MARGIN_SECONDS=900
 DRIVE_STOP_GRACE_SECONDS=300
 DRIVE_POLL_SECONDS=10
@@ -3747,8 +3745,7 @@ nats_box() {
 }
 
 scale_to() {
-  local d=$1 n=$2 seconds=${3:-900} selector=${4:-} deadline pods
-  [ -n "$selector" ] || selector=$ROLE_LABEL=$d
+  local d=$1 n=$2 seconds=${3:-$POD_WAIT_SECONDS} selector=${4:-$DEPLOYMENT_LABEL=$1} deadline pods
   copy_is_ours "deployment $d" ||
     die "refusing to scale deployment $d to $n in $NS: the lock does not give this run that deployment (above), and scaling it would start or stop another run's copy under it"
   kube scale deployment "$d" --replicas "$n" >/dev/null || die "kubectl could not scale deployment $d to $n"
@@ -3895,7 +3892,7 @@ start_copy() {
 
 stop_copy() {
   dispatch_stop
-  scale_to "${P}listener" 0
+  scale_to "${P}listener" 0 "" "$ROLE_LABEL=listener"
 }
 
 
@@ -3983,7 +3980,7 @@ apply_dispatch() {
 
 dispatch_stop() {
   local d
-  for d in $(dispatch_replicas | cut -d' ' -f1); do scale_to "$d" 0 "" "$DEPLOYMENT_LABEL=$d"; done
+  for d in $(dispatch_replicas | cut -d' ' -f1); do scale_to "$d" 0; done
 }
 
 dispatch_start() {
@@ -4017,9 +4014,9 @@ dispatch_scale_ready() {
   copy_is_ours "deployment $d" ||
     die "refusing to scale deployment $d to $n in $NS: the lock does not give this run that deployment (above), and scaling it would start or stop another run's copy under it"
   kube scale deployment "$d" --replicas "$n" >/dev/null || die "kubectl could not scale deployment $d to $n"
-  if ! kube_for $((READY_SECONDS + 60)) rollout status "deployment/$d" --timeout="${READY_SECONDS}s" >/dev/null; then
+  if ! kube_for $((POD_WAIT_SECONDS + 60)) rollout status "deployment/$d" --timeout="${POD_WAIT_SECONDS}s" >/dev/null; then
     body=$(readyz_of "$d")
-    die "deployment $d: its pods were not ready on /readyz within $READY_SECONDS s; /readyz answers ${body:-nothing} (kubectl -n $NS describe deployment $d says more)"
+    die "deployment $d: its pods were not ready on /readyz within $POD_WAIT_SECONDS s; /readyz answers ${body:-nothing} (kubectl -n $NS describe deployment $d says more)"
   fi
   note "deployment $d: $n pod(s) ready on /readyz: $(readyz_of "$d")"
 }
@@ -4476,7 +4473,7 @@ restore_delete() {
 }
 
 restore_pod_wait() {
-  local deadline=$(($(now) + RESTORE_POD_SECONDS)) pod
+  local deadline=$(($(now) + POD_WAIT_SECONDS)) pod
   while :; do
     pod=$(find_pod restore 2>/dev/null) || pod=""
     if [ -n "$pod" ]; then
@@ -4488,7 +4485,7 @@ restore_pod_wait() {
       return 0
     fi
     (($(now) < deadline)) || {
-      note "the restore Job ran no pod within $RESTORE_POD_SECONDS s (kubectl -n $NS describe job restore says why: a ServiceAccount $1 that is not in $NS, or one that may not read the bucket, leaves its pod pending)"
+      note "the restore Job ran no pod within $POD_WAIT_SECONDS s (kubectl -n $NS describe job restore says why: a ServiceAccount $1 that is not in $NS, or one that may not read the bucket, leaves its pod pending)"
       return 1
     }
     sleep 3
@@ -5714,7 +5711,7 @@ drive_put() {
 }
 
 drive_pod_wait() {
-  local deadline=$(($(now) + DRIVE_POD_SECONDS)) pod
+  local deadline=$(($(now) + POD_WAIT_SECONDS)) pod
   while :; do
     pod=$(find_pod drive 2>/dev/null) || pod=""
     if [ -n "$pod" ]; then
@@ -5726,7 +5723,7 @@ drive_pod_wait() {
       return 0
     fi
     (($(now) < deadline)) || {
-      note "the drive's Job $DRIVE_JOB ran no pod within $DRIVE_POD_SECONDS s (kubectl -n $NS describe job $DRIVE_JOB says why)"
+      note "the drive's Job $DRIVE_JOB ran no pod within $POD_WAIT_SECONDS s (kubectl -n $NS describe job $DRIVE_JOB says why)"
       return 1
     }
     sleep 3
@@ -8625,7 +8622,7 @@ replay_mix_run() {
     if [ -n "${OPT[fleet]:-}" ]; then
       scale_to "$stopd" 0 "" "$BUILD_LABEL=$stopd"
     else
-      scale_to "$stopd" 0 "" "$DEPLOYMENT_LABEL=$stopd"
+      scale_to "$stopd" 0
     fi
   done
   REPLAY_STOPPED_AT=$(utc_ms)

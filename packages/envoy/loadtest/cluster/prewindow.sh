@@ -366,7 +366,7 @@ replay_phase_stop_pods() {
     ((EPOCHSECONDS < deadline)) || die "replay-mix $name: step 4: $left api or rooms pods were still there 180 s after their Deployments were scaled to 0"
     sleep 1
   done
-  for d in "${!replicas[@]}"; do scale_to "$d" "${replicas[$d]}" "" "$DEPLOYMENT_LABEL=$d"; done
+  for d in "${!replicas[@]}"; do scale_to "$d" "${replicas[$d]}"; done
   for uid in "${uids[@]}"; do
     # shellcheck disable=SC2016 # jq expands these variables
     pods+=$(jq -nc --arg p "${pod_name[$uid]}" --arg u "$uid" --arg d "${owner[$uid]}" \
@@ -466,7 +466,7 @@ replay_prewindow() {
   replay_phase_count "$name" drain
   note "replay-mix $name: step 2: holding the Legion daemons' stand-in's publishing and scaling $DISPATCH_WORKER to 0, then counting each loop's R"
   stub_legion_publishing "$name" hold
-  scale_to "$DISPATCH_WORKER" 0 "" "$DEPLOYMENT_LABEL=$DISPATCH_WORKER"
+  scale_to "$DISPATCH_WORKER" 0
   replay_phase_count "$name" held
 
   prewindow_rooms_start "$name" "$m" "$t" ||
@@ -517,6 +517,6 @@ replay_prewindow() {
 
   replay_phase_count "$name" start
   note "replay-mix $name: step 7: scaling $DISPATCH_WORKER back to $worker and the Legion daemons' stand-in's publishing to the run's multiple, then the window"
-  scale_to "$DISPATCH_WORKER" "$worker" "" "$DEPLOYMENT_LABEL=$DISPATCH_WORKER"
+  scale_to "$DISPATCH_WORKER" "$worker"
   stub_legion_publishing "$name" window
 }
