@@ -7,14 +7,14 @@
 --- a/packages/envoy/internal/cipher/sessionpath/change.go
 +++ b/packages/envoy/internal/cipher/sessionpath/change.go
 @@ -60,6 +60,11 @@
- 	}
- 	if made != nil {
- 		path, err := s.pathNow(ctx, tx, r.Session)
+ 
+ // verdict is what a ChangeRequest gets. stores says that its transaction has something to commit, and
+ // ends that its refusal ends the move.
 +		if err == nil {
 +			if code := refusedByState(rules, r, path, storedPath{actor: true}, nil, transferUses{}); code != "" {
 +				return Changed{}, &ChangeRefused{Code: code, Changed: answer(path, made)}, false, nil
 +			}
 +		}
- 		return answer(path, made), nil, false, err
- 	}
- 	if code := refusedAlone(rules, r); code != "" {
+ type verdict struct {
+ 	changed      Changed
+ 	refused      *ChangeRefused

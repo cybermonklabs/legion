@@ -226,7 +226,7 @@ func TestEachRefusalOfAChangeInTheOrderOfItsTable(t *testing.T) {
 		}}, Rules{}, there, RefusedProgramTooOld, "legacy", 0},
 		{"program-too-old-where-it-said-nothing", []func(*testing.T, Store){noPrograms}, offered, there, RefusedProgramTooOld, "legacy", 0},
 		{"not-offered", nil, Rules{}, there, RefusedNotOffered, "legacy", 0},
-		{"not-offered-in-a-restore", nil, restoring, there, RefusedNotOffered, "legacy", 0},
+		{"a-restore-over-not-operator", nil, restoring, nobody, RefusedTryAgain, "", 0},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			s := fixture(t)
@@ -403,7 +403,7 @@ func TestWhatRefusesARestoresRequest(t *testing.T) {
 		{"offered", offered, restore("example-session", 3, 1, Native), RefusedInvalid},
 		{"not-offered", Rules{}, restore("example-session", 3, 1, Native), RefusedInvalid},
 		{"the-tool-outside-a-restore", offered, tool, RefusedInvalid},
-		{"the-tool", restoring, tool, RefusedNotOperator},
+		{"the-tool", restoring, tool, RefusedTryAgain},
 		{"a-transfer-without-a-place", restoring, restore("example-session", 3, 0, Native), RefusedInvalid},
 		{"a-place-without-a-transfer", restoring, restore("example-session", 0, 1, Native), RefusedInvalid},
 		{"a-place-below-one", restoring, restore("example-session", 3, -1, Native), RefusedInvalid},

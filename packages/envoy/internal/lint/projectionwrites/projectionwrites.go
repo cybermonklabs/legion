@@ -134,6 +134,7 @@ var RuntimeTableSites = []RuntimeTableSite{
 	{Function: Function{"internal/cipher/sessionpath/change.go", "sessionpath.Store.lockAndTakeTheTime"}, Verb: "insert into", Table: `s.table("session_paths")`},
 	{Function: Function{"internal/cipher/sessionpath/change.go", "sessionpath.Store.setPath"}, Verb: "update", Table: `s.table("session_paths")`},
 	{Function: Function{"internal/cipher/sessionpath/change.go", "sessionpath.Store.record"}, Verb: "insert into", Table: `s.table("session_path_changes")`},
+	{Function: Function{"internal/cipher/sessionpath/change.go", "sessionpath.Store.keepRefusal"}, Verb: "insert into", Table: `s.table("session_path_refusals")`},
 	{Function: Function{"internal/cipher/sessionpath/change.go", "sessionpath.Store.storeWhereNone"}, Verb: "insert into", Table: `s.table("session_paths")`},
 	{Function: Function{"internal/cipher/sessionpath/store.go", "sessionpath.Store.note"}, Verb: "update", Table: `s.table("session_paths")`},
 	{Function: Function{"internal/cipher/sessionpath/store.go", "sessionpath.Store.storeFirst"}, Verb: "insert into", Table: `s.table("session_paths")`},

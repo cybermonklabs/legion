@@ -4,12 +4,12 @@
 # must fail: TestAfterARestoreEachRequestSetsThePathThatItNames/the-stored-change-is-newer-than-the-request
 --- a/packages/envoy/internal/cipher/sessionpath/change.go
 +++ b/packages/envoy/internal/cipher/sessionpath/change.go
-@@ -117,8 +117,6 @@
+@@ -153,8 +153,6 @@
  			link = next.Link
  		}
- 		return Changed{Path: r.To}, nil, true, s.setPath(ctx, tx, r.Session, to, link, now)
+ 		return verdict{changed: Changed{Path: r.To}, stores: true}, s.setPath(ctx, tx, r.Session, to, link, now)
 -	case newest != nil && r.Place <= newest.Place:
--		return stands, nil, false, nil
+-		return verdict{changed: stands}, nil
  	}
  	next.Place, next.From, next.FromPathEnds = r.Place, Legacy, now
  	if to == Legacy {

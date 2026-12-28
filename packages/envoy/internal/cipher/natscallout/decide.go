@@ -304,8 +304,8 @@ func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, us
 // deadline once more after that read, and again after its path is read, the last step of its decision
 // that can wait (answerDeadline): an answer that ran out while either was read admits nobody, since
 // the decision's 1.5 s budget is longer than an answer of one second holds. The grant it answers is
-// not yet checked, nor its user's life bounded: every answer passes the guard and the cap of
-// userLife in admit (callout.go), whatever decided it. Each answer it admits is placed in the
+// not yet checked, nor its user's end told by the hub's clock: every answer passes the guard and
+// loginEnd in admit (callout.go), whatever decided it. Each answer it admits is placed in the
 // account the layout step of req's server gives its occupant (requestLayout).
 func Decide(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
 	layout, refused := requestLayout(req)
@@ -399,13 +399,6 @@ func parseSessionLife(value string) time.Duration {
 	return life
 }
 
-func loginEnd(now, issued time.Time) time.Time {
-	if !issued.IsZero() && issued.Before(now) {
-		return issued.Add(sessionLife)
-	}
-	return now.Add(sessionLife)
-}
-
 func decideSession(ctx context.Context, deps Deps, req Request) (Decision, error) {
 	sent := deps.clock().Now()
 	answer, err := deps.Introspect(ctx, req.Token)
@@ -464,7 +457,7 @@ func decideSession(ctx context.Context, deps Deps, req Request) (Decision, error
 			expires = deadline
 		}
 	}
-	if longest := loginEnd(now, req.IssuedAt); expires.After(longest) {
+	if longest := now.Add(sessionLife); expires.After(longest) {
 		expires = longest
 	}
 	decision, err := outsideTheHold(ctx, deps, Decision{Name: sessionNamePrefix + caller.Session, Grant: grant, Expires: expires})

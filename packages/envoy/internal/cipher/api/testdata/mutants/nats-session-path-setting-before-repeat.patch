@@ -3,12 +3,12 @@
 # must fail: TestTheOperatorsRepeatAfterARestoreReachesTheStore
 --- a/packages/envoy/internal/cipher/api/handlers_session_path.go
 +++ b/packages/envoy/internal/cipher/api/handlers_session_path.go
-@@ -289,7 +289,7 @@
+@@ -308,7 +308,7 @@
  		refusePathRequest(w, fault)
  		return
  	}
--	if body.From == sessionpath.FromAny && !who.operator {
-+	if body.From == sessionpath.FromAny && (!who.operator || paths.Rules.Offer != sessionpath.Restoring) {
- 		code := sessionpath.RefusedNotOperator
- 		if paths.Rules.Offer != sessionpath.Restoring {
- 			code = sessionpath.RefusedInvalid
+-	if body.From == sessionpath.FromAny && !who.operator && paths.Rules.Offer != sessionpath.Restoring {
++	if body.From == sessionpath.FromAny && paths.Rules.Offer != sessionpath.Restoring {
+ 		writeChangeRefused(w, sessionpath.ChangeRefused{Code: sessionpath.RefusedInvalid})
+ 		return
+ 	}
