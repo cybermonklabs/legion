@@ -481,7 +481,7 @@ func TestLoginLevelFollowARaiseAndALowering(t *testing.T) {
 	decisions := make([]*levelDecisions, 2)
 	for index := range services {
 		services[index], decisions[index] = startLevelService(t, h.urls(index), h.keys)
-		require.Equal(t, h.cluster.URLs()[index], services[index].conn.ConnectedUrl())
+		require.Equal(t, h.cluster.URLs()[index], hubConn(t, services[index]).ConnectedUrl())
 	}
 	stop := h.signIns(t)
 	for _, level := range []int{1, 0} {
@@ -517,7 +517,7 @@ func TestLoginLevelFollowAHubWithoutALevel(t *testing.T) {
 		require.Equal(t, []string{natslevel.Queue(0)}, queues, "%s: the queues that a ready service holds", when)
 	}
 	held("at first")
-	require.NoError(t, service.conn.ForceReconnect())
+	require.NoError(t, hubConn(t, service).ForceReconnect())
 	testwait.Until(t, "the service to connect again", func() (uint64, bool) {
 		epoch, connected, _ := service.hub.Connection()
 		return epoch, connected && epoch > 0

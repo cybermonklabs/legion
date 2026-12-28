@@ -136,6 +136,25 @@ accounts {
 	})
 	_, err := core.ConfUsers([]byte("authorization { users: [ {nkey: "))
 	require.Error(t, err, "a text nats-server cannot parse")
+	for _, twice := range []struct{ conf, names string }{
+		{"authorization { users: [{user: a}] }\nAUTHORIZATION { users: [] }", "AUTHORIZATION and authorization"},
+		{"accounts { A { users: [{user: a}] } }\nAccounts {}", "Accounts and accounts"},
+		{`accounts { A { users: [{user: a}], Users: [] } }`, "Users and users"},
+		{`authorization { users: [{user: a, username: b}] }`, "user and username"},
+		{`authorization { users: [{user: a, permissions: {publish: b}, authorization: {publish: ">"}}] }`, "authorization and permissions"},
+		{`accounts { A { users: [{user: a, permissions: {publish: b, pub: ">"}}] } }`, "pub and publish"},
+		{`authorization { users: [{user: a, permissions: {import: ">", publish: b}}] }`, "import and publish"},
+		{`authorization { users: [{user: a, permissions: {subscribe: b, sub: ">"}}] }`, "sub and subscribe"},
+		{`authorization { users: [{user: a, permissions: {publish: {deny: b, Deny: c}}}] }`, "Deny and deny"},
+	} {
+		for range 50 {
+			_, err := core.ConfUsers([]byte(twice.conf))
+			require.ErrorContains(t, err, twice.names)
+		}
+	}
+	users, err := core.ConfUsers([]byte(`accounts { a { users: [{user: a}] }, A { users: [{user: b}] } }`))
+	require.NoError(t, err, "two accounts whose names differ in case alone")
+	require.Len(t, users, 2)
 }
 
 func withDeny(a core.Authorization, name, entry string) core.Authorization {

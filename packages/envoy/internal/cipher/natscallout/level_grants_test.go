@@ -69,10 +69,17 @@ func TestLoginLevelRecordIssued(t *testing.T) {
 		}
 	}
 
+	denied := make([]map[string]bool, len(grants))
+	for index, grant := range grants {
+		denied[index] = map[string]bool{}
+		for _, subject := range grant.PublishDeny {
+			denied[index][subject] = true
+		}
+	}
 	records := natslevel.Records()
 	for _, deny := range records[len(records)-1].Denies {
-		for _, grant := range grants {
-			if !slices.Contains(deny.Exempt, grant.builder) {
+		for index, grant := range grants {
+			if !slices.Contains(deny.Exempt, grant.builder) && !denied[index][deny.Subject] {
 				require.True(t, natsgrant.PassesFamily(grant.Permissions, deny.Subject), "%s publishes on %s, which it is not exempt from: allow %q, deny %q",
 					grant.builder, deny.Subject, grant.Publish, grant.PublishDeny)
 			}

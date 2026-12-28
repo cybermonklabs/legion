@@ -197,16 +197,11 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 	if rs.redialWait != nil {
 		options = append(options, bus.WithRedialWait(rs.redialWait))
 	}
-	conn, err := bus.Dial(loginName(offered), settings.URLs, lookup, options...)
+	dial, err := bus.PrepareDial(loginName(offered), settings.URLs, lookup, options...)
 	if err != nil {
-		entries := fmt.Sprintf("%d BROKER_NATS_URLS entries", len(settings.URLs))
-		if len(settings.URLs) == 1 {
-			entries = "1 BROKER_NATS_URLS entry"
-		}
-		return nil, fmt.Errorf("natscallout: connect to the hub's %s: %w", entries, err)
+		return nil, connectError(settings.URLs, err)
 	}
 	s := &Service{
-		conn:  conn,
 		clock: clk,
 		answer: &answerer{issuer: issuer, xkey: xkey, account: account, protected: settings.Protected, level: slices.Max(offered), deps: deps, services: settings.Services, decide: decide,
 			clock: clk, refusalWork: rs.refusalWork, drops: &drops{}, hub: newHubClock(),
@@ -223,8 +218,13 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 		settings:     rs,
 	}
 	s.beat.Store(s.clock.Now().UnixNano())
-	deps.Metrics.login(s.LoginState())
-	s.hub = newNATSHub(conn, s.settings.maxWaiting+s.settings.maxRefusing+1, s.deliver)
+	s.hub = newNATSHub(func() (*nats.Conn, error) {
+		conn, err := dial()
+		if err != nil {
+			return nil, connectError(settings.URLs, err)
+		}
+		return conn, nil
+	}, s.settings.maxWaiting+s.settings.maxRefusing+1, s.deliver)
 	ctx, stopLogin := context.WithCancel(context.Background())
 	s.stopLogin = stopLogin
 	go func() {
@@ -235,6 +235,14 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 	go s.countWhileRunning()
 	go s.reportWhileRunning()
 	return s, nil
+}
+
+func connectError(urls []string, err error) error {
+	entries := fmt.Sprintf("%d BROKER_NATS_URLS entries", len(urls))
+	if len(urls) == 1 {
+		entries = "1 BROKER_NATS_URLS entry"
+	}
+	return fmt.Errorf("natscallout: connect to the hub's %s: %w", entries, err)
 }
 
 func (s *Service) deliver(msg *nats.Msg) {
@@ -293,7 +301,7 @@ func (s *Service) close() {
 		_ = sub.sub.Unsubscribe()
 	}
 	if now, _, _ := s.hub.Connection(); connected && now != reconnects {
-		s.conn.Close()
+		s.hub.conn.Close()
 	}
 	s.awaitDelivered()
 	s.hub.stop()
@@ -304,7 +312,9 @@ func (s *Service) close() {
 	case <-s.reported:
 	case <-time.After(drainBound):
 	}
-	s.conn.Close()
+	if s.hub.conn != nil {
+		s.hub.conn.Close()
+	}
 }
 
 func (s *Service) awaitDelivered() {

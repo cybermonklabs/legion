@@ -22,7 +22,7 @@ import (
 
 const largestAllowed = 838860
 
-const listedMachines = 2
+const listedMachines = 5
 
 const unencodableProjects = 64
 
@@ -181,16 +181,17 @@ func (r *sizeRig) check(settings Settings) error {
 
 func (r *sizeRig) longestAccepted(t *testing.T) int {
 	t.Helper()
-	accepted, refused := 1, unencodableProjects
-	for refused-accepted > 1 {
-		middle := (accepted + refused) / 2
-		if r.check(r.listing(t, middle)) == nil {
-			accepted = middle
-		} else {
-			refused = middle
-		}
+	const near = 11
+	one, more := r.sent(t, r.listing(t, 1), largestSubject), r.sent(t, r.listing(t, near), largestSubject)
+	accepted := min(1+(largestAllowed-one)*(near-1)/(more-one), unencodableProjects-2)
+	for r.check(r.listing(t, accepted)) != nil {
+		accepted--
+		require.Positive(t, accepted, "the guard refuses every list")
 	}
-	require.Less(t, accepted, unencodableProjects-1, "the guard accepts every list")
+	for r.check(r.listing(t, accepted+1)) == nil {
+		accepted++
+		require.Less(t, accepted, unencodableProjects-1, "the guard accepts every list")
+	}
 	return accepted
 }
 
@@ -234,7 +235,7 @@ func TestLoginSizeLongestAcceptedListIsTheLongestThatFits(t *testing.T) {
 	service.Close()
 	_, err = start(t.Context(), r.listing(t, longest+1), r.deps, Decide)
 	require.EqualError(t, err, fmt.Sprintf("natscallout: the sign-in answer to kind edge-listener (layout step first-hold) is %d bytes, and the limit is 838860 bytes; "+
-		"it holds the denies of %d projects and 2 machine ids, so shorten BROKER_NATS_LEGION_PROJECTS or BROKER_NATS_LISTENER_MACHINE_IDS", over, longest+1))
+		"it holds the denies of %d projects and %d machine ids, so shorten BROKER_NATS_LEGION_PROJECTS or BROKER_NATS_LISTENER_MACHINE_IDS", over, longest+1, listedMachines))
 }
 
 func TestLoginSizeOverTheLongestTokenHasNoNumber(t *testing.T) {
@@ -242,7 +243,7 @@ func TestLoginSizeOverTheLongestTokenHasNoNumber(t *testing.T) {
 	r := newSizeRig(t, noHub, testnats.NewCalloutKeys(t), config.NATSServiceKind(largestSubject.kind))
 	_, err := start(t.Context(), r.listing(t, unencodableProjects), r.deps, Decide)
 	require.EqualError(t, err, fmt.Sprintf("natscallout: the sign-in answer to kind edge-listener (layout step first-hold) is over 1 MiB and cannot be encoded, and the limit is 838860 bytes; "+
-		"it holds the denies of %d projects and 2 machine ids, so shorten BROKER_NATS_LEGION_PROJECTS or BROKER_NATS_LISTENER_MACHINE_IDS", unencodableProjects))
+		"it holds the denies of %d projects and %d machine ids, so shorten BROKER_NATS_LEGION_PROJECTS or BROKER_NATS_LISTENER_MACHINE_IDS", unencodableProjects, listedMachines))
 }
 
 func TestLoginSizeStartsWithAShortListAndNoHub(t *testing.T) {

@@ -606,7 +606,7 @@ Its workload rolls with `maxUnavailable: 0`, and each service wires these itself
 A service first serves a stack with the pull request that first adds its workload there, or raises its replicas from 0.
 
 nats.go keeps no `git_commit` of the INFO it reads, so the bus keeps the first line each socket it dials receives.
-Every connection of `bus.Connect`, `bus.ConnectOwningStream` and `bus.Dial` dials so, and its INFO comes before any TLS: the bus never sets nats.go's TLS-first handshake, and the hub's servers configure no TLS.
+Every connection of `bus.Connect`, `bus.ConnectOwningStream`, `bus.Dial` and `bus.PrepareDial` dials so, and its INFO comes before any TLS: the bus never sets nats.go's TLS-first handshake, and the hub's servers configure no TLS.
 A service on the hub therefore connects through one of them.
 A connection the bus did not dial, or whose INFO came inside TLS, has no INFO kept, and the gate refuses it as unread once the rule checks its service.
 

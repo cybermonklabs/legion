@@ -75,9 +75,7 @@ func roleLeaseKeepers(key string) []string {
 }
 
 func levelDeny(subject string, exempt []string) natslevel.Deny {
-	exempt = slices.Clone(exempt)
-	slices.Sort(exempt)
-	return natslevel.Deny{Subject: subject, Exempt: exempt}
+	return natslevel.Deny{Subject: subject, Exempt: slices.Sorted(slices.Values(exempt))}
 }
 
 func builderOwner(name, key string) ConsumerOwner {

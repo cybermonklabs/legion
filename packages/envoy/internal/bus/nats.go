@@ -501,6 +501,19 @@ type Client struct {
 // For JetStream-backed publishing or a durable consumer, use Connect; to reconcile the stream
 // this codebase owns, ConnectOwningStream.
 func Dial(name string, urls []string, environment func(string) (string, bool), options ...DialOption) (*nats.Conn, error) {
+	dial, err := PrepareDial(name, urls, environment, options...)
+	if err != nil {
+		return nil, err
+	}
+	return dial()
+}
+
+// PrepareDial makes each of Dial's refusals of its arguments and its environment, and returns the
+// dial that is left, which opens no connection before the caller runs it. Under
+// WithConnectInBackground that dial still tries each server once before it returns, and a server that
+// takes the connection and says nothing holds it for the connect timeout. A caller that cannot wait
+// for that runs it in a goroutine of its own.
+func PrepareDial(name string, urls []string, environment func(string) (string, bool), options ...DialOption) (func() (*nats.Conn, error), error) {
 	opts := parseConnectOptions(options)
 	name = connectionName(name)
 	dialled, err := checkedNATSURLs(urls)
@@ -525,10 +538,12 @@ func Dial(name string, urls []string, environment func(string) (string, bool), o
 	dial := func(first nats.Option) (*nats.Conn, error) {
 		return connectWithContext(context.Background(), lines, name, dialled, allOf(settings, first), dialer, opts.dialClock, connectCallbacks{}, opts.reconnectErrClock)
 	}
-	if opts.background {
-		return connectFirstInBackground(lines, name, dialled, opts.reconnectErrClock, dial, nil, nil)
-	}
-	return dial(nil)
+	return func() (*nats.Conn, error) {
+		if opts.background {
+			return connectFirstInBackground(lines, name, dialled, opts.reconnectErrClock, dial, nil, nil)
+		}
+		return dial(nil)
+	}, nil
 }
 
 func Connect(urls []string, options ...ConnectOption) (*Client, error) {

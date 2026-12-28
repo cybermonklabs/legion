@@ -621,10 +621,14 @@ func main() {
 		fatal(err)
 		callout.Store(service)
 		go func() {
-			if err := service.Ready(ctx); err == nil {
-				slog.Info("broker: the NATS auth service is answering", "servers", strings.Join(cfg.NATS.URLs, ","), "services", len(cfg.NATS.Services),
-					"login_level", service.LoginState().Level)
+			if err := service.Ready(ctx); err != nil {
+				if ctx.Err() == nil {
+					fatal(err)
+				}
+				return
 			}
+			slog.Info("broker: the NATS auth service is answering", "servers", strings.Join(cfg.NATS.URLs, ","), "services", len(cfg.NATS.Services),
+				"login_level", service.LoginState().Level)
 		}()
 	} else {
 		slog.Info("NATS auth service", "state", "off", "edge_listeners", len(edgeListeners),

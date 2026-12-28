@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -21,6 +23,7 @@ const (
 	loginAnswering = "broker: the NATS auth service is answering"
 	loginRefused   = "natscallout: the hub refused the NATS auth service, which answers no client until the hub accepts it"
 	loginPending   = 10 * time.Second
+	hubSilence     = 15 * time.Second
 )
 
 type loginHub struct {
@@ -73,11 +76,20 @@ func newLoginStack(t *testing.T, hub *loginHub) loginStack {
 	}
 }
 
-func (s loginStack) start(t *testing.T) (broker *brokerProcess, started time.Time) {
+func (s loginStack) start(t *testing.T, env ...string) *brokerProcess {
 	t.Helper()
 	binary, giveUp := brokerGivingUp(t)
-	started = testwait.Now()
-	return startBroker(t, brokerOptions{Binary: binary, Env: append(s.env, giveUp)}), started
+	return startBroker(t, brokerOptions{Binary: binary, Env: slices.Concat(s.env, []string{giveUp}, env)})
+}
+
+func loginBegan(t *testing.T, broker *brokerProcess) time.Time {
+	t.Helper()
+	stamp, _ := broker.AwaitRecord(t, "NATS auth service", map[string]any{"state": "on"})["time"].(string)
+	began, err := time.Parse(time.RFC3339Nano, stamp)
+	if err != nil {
+		t.Fatalf("read when the broker started its auth service: %v:\n%s", err, broker.Log())
+	}
+	return began
 }
 
 type loginView struct {
@@ -131,13 +143,29 @@ func awaitLogin(t *testing.T, broker *brokerProcess, when string, want loginView
 	})
 }
 
-func requireNeverHealthy(t *testing.T, stack loginStack) {
+func requireNeverHealthy(t *testing.T, stack loginStack, hub *loginHub) {
 	t.Helper()
-	broker, started := stack.start(t)
+	gate := testnats.StartGate(t, hub.server)
+	gate.Close()
+	broker := stack.start(t, "BROKER_NATS_URLS="+gate.URL())
+	requireLogin(t, broker, "before it reaches the hub", loginView{health: "503 LOGIN_LEVEL_PENDING", livez: http.StatusOK, level: -1})
+	gate.Open()
+	requireStaysRefused(t, broker)
+}
+
+func requireStaysRefused(t *testing.T, broker *brokerProcess) {
+	t.Helper()
 	refused := loginView{health: "503 LOGIN_LEVEL_REFUSED", livez: http.StatusOK, level: -1, refused: 1, refusals: 1}
-	awaitLogin(t, broker, "once the hub has refused it", refused)
+	testwait.Until(t, "the hub to refuse the broker", func() (loginView, bool) {
+		got := viewLogin(t, broker)
+		if got.health == "200" {
+			t.Fatalf("a broker that the hub refuses was healthy, with %+v:\n%s", got, broker.Log())
+		}
+		return got, got == refused
+	})
+	began := loginBegan(t, broker)
 	testwait.Until(t, "a broker that the hub refuses to run past the end of the first answer's wait", func() (time.Duration, bool) {
-		ran := testwait.Now().Sub(started)
+		ran := testwait.Now().Sub(began)
 		requireLogin(t, broker, fmt.Sprintf("%s after its start", ran), refused)
 		return ran, ran > loginPending+3*time.Second
 	})
@@ -156,7 +184,7 @@ func TestLoginLevelHealthOfABrokerThatTheHubAcceptedBefore(t *testing.T) {
 			t.Parallel()
 			hub := startLoginHub(t)
 			stack := newLoginStack(t, hub)
-			broker, _ := stack.start(t)
+			broker := stack.start(t)
 			awaitLogin(t, broker, "once the hub has accepted it", loginView{health: "200", livez: http.StatusOK, level: 1, answering: true})
 			broker.AwaitRecord(t, loginAnswering, map[string]any{"login_level": 1})
 
@@ -167,44 +195,89 @@ func TestLoginLevelHealthOfABrokerThatTheHubAcceptedBefore(t *testing.T) {
 			if lines := strings.Count(broker.Log(), loginAnswering); lines != 1 {
 				t.Fatalf("the broker logged %q %d times, want once, before the refusal:\n%s", loginAnswering, lines, broker.Log())
 			}
-			requireNeverHealthy(t, stack)
+			requireNeverHealthy(t, stack, hub)
 			requireLogin(t, broker, "while its next container is refused", later)
 		})
 	}
+}
+
+// TestLoginLevelHealthOfABrokerWhoseKeyEachServerRefuses gives the broker as many addresses as a
+// clustered hub has servers. Each refuses the key only at the end of its own sign-in timeout, and the
+// broker reads the refusal once it has tried them all.
+func TestLoginLevelHealthOfABrokerWhoseKeyEachServerRefuses(t *testing.T) {
+	t.Parallel()
+	hub := startLoginHub(t)
+	hub.server.Restart(t, hub.refusingKey(t))
+	urls := make([]string, 3)
+	for index := range urls {
+		urls[index] = testnats.StartGate(t, hub.server).URL()
+	}
+	requireStaysRefused(t, newLoginStack(t, hub).start(t, "BROKER_NATS_URLS="+strings.Join(urls, ",")))
 }
 
 func TestLoginLevelHealthOfABrokerWhoseHubIsDown(t *testing.T) {
 	t.Parallel()
 	hub := startLoginHub(t)
 	hub.server.Stop(t)
-	requireLoginOfASilentHub(t, hub, loginPending+2*time.Second, func() { hub.server.Restart(t, hub.refusingLevels()) })
+	requireLoginOfASilentHub(t, hub, []string{hub.server.URL()}, func() { hub.server.Restart(t, hub.refusingLevels()) })
 }
 
+func silentAddresses(t *testing.T, count int) (urls []string, end func()) {
+	t.Helper()
+	listeners := make([]net.Listener, count)
+	for index := range listeners {
+		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("listen for a hub that says nothing: %v", err)
+		}
+		listeners[index] = listener
+		urls = append(urls, "nats://"+listener.Addr().String())
+	}
+	return urls, func() {
+		for _, listener := range listeners {
+			_ = listener.Close()
+		}
+	}
+}
+
+// TestLoginLevelHealthOfABrokerWhoseHubIsSilent gives the broker three silent addresses. A first try
+// of each lasts longer than the wait for the hub's first answer, so a start that waited for them would
+// show no pending answer at all.
 func TestLoginLevelHealthOfABrokerWhoseHubIsSilent(t *testing.T) {
 	t.Parallel()
 	hub := startLoginHub(t)
 	hub.server.Restart(t, hub.refusingLevels())
-	requireLoginOfASilentHub(t, hub, loginPending+5*time.Second, hub.server.Freeze(t))
+	silent, end := silentAddresses(t, 2)
+	thaw := hub.server.Freeze(t)
+	requireLoginOfASilentHub(t, hub, append(silent, hub.server.URL()), func() {
+		end()
+		thaw()
+	})
 }
 
-func requireLoginOfASilentHub(t *testing.T, hub *loginHub, silent time.Duration, answer func()) {
+func requireLoginOfASilentHub(t *testing.T, hub *loginHub, urls []string, answer func()) {
 	t.Helper()
 	t.Cleanup(answer)
 	stack := newLoginStack(t, hub)
-	first, started := stack.start(t)
+	first := stack.start(t, "BROKER_NATS_URLS="+strings.Join(urls, ","))
+	began := loginBegan(t, first)
 	pending := loginView{health: "503 LOGIN_LEVEL_PENDING", livez: http.StatusOK, level: -1}
 	requireLogin(t, first, "before the hub's first answer", pending)
 	unanswered := loginView{health: "200", livez: http.StatusOK, level: -1}
 	testwait.Until(t, "the broker to be healthy on a hub that gives no answer", func() (loginView, bool) {
+		asked := testwait.Now().Sub(began)
 		got := viewLogin(t, first)
-		if got == unanswered && testwait.Now().Sub(started) < loginPending {
-			t.Fatalf("the broker was healthy %s after its start, before its wait for the hub's first answer had ended", testwait.Now().Sub(started))
+		if ran := testwait.Now().Sub(began); got == unanswered && ran < loginPending {
+			t.Fatalf("the broker was healthy %s after its start, before its wait for the hub's first answer had ended", ran)
+		}
+		if got != unanswered && asked >= hubSilence {
+			t.Fatalf("the broker shows %+v %s after its start, and its wait for the hub's first answer ends after %s", got, asked, loginPending)
 		}
 		return got, got == unanswered
 	})
 	testwait.Until(t, "the hub's silence to end", func() (time.Duration, bool) {
-		ran := testwait.Now().Sub(started)
-		return ran, ran >= silent
+		ran := testwait.Now().Sub(began)
+		return ran, ran >= hubSilence
 	})
 	requireLogin(t, first, "at the end of the hub's silence", unanswered)
 
@@ -212,6 +285,6 @@ func requireLoginOfASilentHub(t *testing.T, hub *loginHub, silent time.Duration,
 	later := loginView{health: "200", livez: http.StatusOK, level: -1, refused: 1, refusals: 1}
 	awaitLogin(t, first, "once the hub has refused it", later)
 	stack.tokens(t, first.Addr, heldSession)
-	requireNeverHealthy(t, stack)
+	requireNeverHealthy(t, stack, hub)
 	requireLogin(t, first, "after the next broker was refused", later)
 }

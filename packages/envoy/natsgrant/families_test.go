@@ -285,3 +285,13 @@ func isPermissions(expression ast.Expr) bool {
 	name, ok := expression.(*ast.Ident)
 	return ok && name.Name == "Permissions"
 }
+
+func TestEarlyFamilyDenyWritesInNoListOfItsCaller(t *testing.T) {
+	publish, subscribe := append(make([]string, 0, 64), "a.>", "unread"), append(make([]string, 0, 64), "b.>", "unread")
+	grant := natsgrant.Permissions{Subscribe: []string{"notifications.>"}, PublishDeny: publish[:1], SubscribeDeny: subscribe[:1]}
+	denied := natsgrant.FamilyDeny(grant, natsgrant.FamilyGrantHost)
+	require.Greater(t, len(denied.PublishDeny), 1)
+	require.Greater(t, len(denied.SubscribeDeny), 1)
+	require.Equal(t, []string{"a.>", "unread"}, publish)
+	require.Equal(t, []string{"b.>", "unread"}, subscribe)
+}

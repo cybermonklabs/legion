@@ -84,7 +84,7 @@ func TestLoginLevelLoopGoesOnWhileTheLogIsStalled(t *testing.T) {
 	log.awaitStuck(t)
 
 	before, _, _ := service.hub.Connection()
-	require.NoError(t, service.conn.ForceReconnect())
+	require.NoError(t, hubConn(t, service).ForceReconnect())
 	testwait.Until(t, "the service to connect again", func() (uint64, bool) {
 		epoch, connected, _ := service.hub.Connection()
 		return epoch, connected && epoch > before

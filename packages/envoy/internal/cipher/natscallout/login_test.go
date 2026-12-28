@@ -13,6 +13,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/natslevel"
 )
 
@@ -24,8 +25,10 @@ type scriptedHub struct {
 	subs                  []*scriptedSub
 	asked                 []string
 	roundTrips            int
+	refusing              bool
 	waiting               chan error
 	changed               chan struct{}
+	onAnswer              func()
 }
 
 type scriptedSub struct {
@@ -77,6 +80,9 @@ func (h *scriptedHub) RoundTrip(ctx context.Context) error {
 	h.mu.Unlock()
 	select {
 	case err := <-answer:
+		if err == nil && h.onAnswer != nil {
+			h.onAnswer()
+		}
 		return err
 	case <-ctx.Done():
 		return ctx.Err()
@@ -127,7 +133,7 @@ func (h *scriptedHub) refuseKey() {
 	h.lose()
 	h.mu.Lock()
 	h.epoch++
-	h.keyRefused = true
+	h.keyRefused, h.refusing = true, true
 	h.mu.Unlock()
 	h.change()
 }
@@ -138,8 +144,12 @@ func (h *scriptedHub) answer() {
 	if h.waiting == nil {
 		return
 	}
+	h.refusing = true
 	for _, sub := range h.held() {
 		sub.refused = !slices.Contains(h.accepts, sub.queue)
+		if !sub.refused && sub.queue != natslevel.NoneQueue {
+			h.refusing = false
+		}
 	}
 	h.waiting <- nil
 	h.waiting = nil
@@ -369,7 +379,7 @@ func loopFault(rig *loopRig) error {
 	case keyRefused:
 		want.Refused, queues = true, held
 	case !connected:
-		want.Refused, queues = state.Refused, held
+		want.Refused, queues = rig.refusing, held
 	case slices.Contains(rig.accepts, natslevel.NoneQueue), slices.Equal(rig.accepts, queuesOf(0)):
 		want.Level, queues = 0, queuesOf(0)
 	case slices.Equal(rig.accepts, queuesOf(1)):
@@ -390,4 +400,78 @@ func loopFault(rig *loopRig) error {
 		return fmt.Errorf("the service still holds %q after its shutdown", held)
 	}
 	return nil
+}
+
+// TestLoginLevelLoopDropsTheAnswerOfALostConnection loses the connection between a hub's answer and the
+// loop's read of it. A level reported from it would keep a pod healthy that no hub accepts.
+func TestLoginLevelLoopDropsTheAnswerOfALostConnection(t *testing.T) {
+	for _, row := range []struct {
+		name        string
+		first, next []string
+		want        loginAnswer
+	}{
+		{"accepted, then a hub that refuses each level", queuesOf(1), queuesOf(2), loginAnswer{epoch: 2, level: noLevel, refuse: refusedLevels}},
+		{"refused, then a hub that accepts a level", queuesOf(2), queuesOf(1), loginAnswer{epoch: 2, level: 1}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				hub := newScriptedHub()
+				hub.onAnswer = func() {
+					hub.onAnswer = nil
+					hub.connect(row.next...)
+				}
+				var answers []loginAnswer
+				loop := &loginLoop{hub: hub, offered: []int{0, 1}, report: func(answer loginAnswer) {
+					if answer.level != noLevel || answer.refuse != "" {
+						answers = append(answers, answer)
+					}
+				}}
+				ctx, cancel := context.WithCancel(t.Context())
+				ended := make(chan struct{})
+				go func() {
+					defer close(ended)
+					loop.run(ctx)
+				}()
+				hub.connect(row.first...)
+				for range 2 {
+					synctest.Wait()
+					hub.answer()
+				}
+				synctest.Wait()
+				cancel()
+				<-ended
+				require.Equal(t, []loginAnswer{row.want}, answers)
+			})
+		})
+	}
+}
+
+func TestLoginLevelLoopWaitsTenSecondsForTheFirstAnswer(t *testing.T) {
+	t.Parallel()
+	started := time.Unix(1_000_000, 0)
+	at := func(after time.Duration) time.Time { return started.Add(after) }
+	const bound = 10 * time.Second
+	refused, accepted := loginAnswer{level: noLevel, refuse: refusedLevels}, loginAnswer{level: 0}
+
+	silent := newLoginStatus(started)
+	require.ErrorIs(t, silent.ready(at(bound-time.Nanosecond)), ErrLoginPending)
+	require.NoError(t, silent.ready(at(bound)))
+	silent.take(refused, at(bound))
+	require.NoError(t, silent.ready(at(bound)), "the first refusal came after the wait had ended")
+
+	early := newLoginStatus(started)
+	early.take(refused, at(bound-time.Nanosecond))
+	require.ErrorIs(t, early.ready(at(bound-time.Nanosecond)), ErrLoginRefused)
+	require.ErrorIs(t, early.ready(at(time.Hour)), ErrLoginRefused)
+	early.take(accepted, at(time.Hour))
+	require.NoError(t, early.ready(at(time.Hour)))
+	early.take(refused, at(time.Hour+time.Second))
+	require.NoError(t, early.ready(at(time.Hour+time.Second)), "it was healthy before")
+}
+
+func TestLoginLevelLoopShowsNoLevelBeforeItsStart(t *testing.T) {
+	t.Parallel()
+	registry := metrics.New()
+	NewMetrics(registry)
+	require.Contains(t, scrape(t, registry), "\nbroker_nats_callout_login_level -1\n")
 }

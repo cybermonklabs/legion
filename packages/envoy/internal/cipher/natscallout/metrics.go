@@ -16,7 +16,7 @@ type Metrics struct {
 }
 
 func NewMetrics(registry *metrics.Registry) *Metrics {
-	return &Metrics{
+	m := &Metrics{
 		decisions: registry.NewCounter("broker_nats_callout_decisions_total",
 			"NATS connections the auth service decided, by credential kind (session, service, clickhouse, none), outcome (admitted, refused) and the refusal's reason."),
 		seconds: registry.NewHistogram("broker_nats_callout_seconds",
@@ -38,6 +38,8 @@ func NewMetrics(registry *metrics.Registry) *Metrics {
 		refused: registry.NewGauge("broker_nats_callout_login_refused",
 			"1 from the hub's refusal of each login level the auth service offers, or of its key, until the hub accepts one; 0 otherwise."),
 	}
+	m.login(LoginState{Level: noLevel})
+	return m
 }
 
 func (m *Metrics) login(state LoginState) {

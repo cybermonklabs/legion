@@ -239,12 +239,16 @@ func (s *Service) LoginState() LoginState {
 func (s *Service) LoginReady() error { return s.login.ready(s.clock.Now()) }
 
 // Ready returns nil once the hub that the service is connected to has accepted a queue and gives the
-// service each request once: it holds no other queue then.
+// service each request once: it holds no other queue then. It returns the error of a connection that
+// cannot be set up at all, which no later try mends.
 func (s *Service) Ready(ctx context.Context) error {
 	for {
 		state, answered, changed := s.login.read()
 		if epoch, connected, _ := s.hub.Connection(); state.Level != noLevel && connected && epoch == answered {
 			return s.hub.awaitLeft(ctx)
+		}
+		if _, failed := s.hub.firstTry(); failed != nil {
+			return failed
 		}
 		select {
 		case <-ctx.Done():

@@ -165,7 +165,13 @@ func LoginLevelOf(authConf []byte) (level int, set bool, err error) {
 		return 0, false, fmt.Errorf("auth.conf: it holds a mark of a login level, and server_metadata reports no level as the text of %q", natslevel.MetadataKey)
 	}
 	authorization, _ := plain(confValue(parsed, "authorization")).(map[string]any)
+	if err := confNamedOnce(authorization, "authorization", "auth_callout"); err != nil {
+		return 0, false, err
+	}
 	callout, _ := plain(confValue(authorization, "auth_callout")).(map[string]any)
+	if err := confNamedOnce(callout, "authorization.auth_callout", "auth_users"); err != nil {
+		return 0, false, err
+	}
 	names, err := confSubjects(confValue(callout, "auth_users"), "authorization.auth_callout.auth_users")
 	if err != nil {
 		return 0, false, err

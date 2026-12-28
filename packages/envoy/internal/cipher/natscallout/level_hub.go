@@ -4,66 +4,101 @@ import (
 	"context"
 	"errors"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
 )
 
 type natsHub struct {
+	dialled  chan struct{}
 	conn     *nats.Conn
+	failed   error
 	statuses chan nats.Status
 	changed  chan struct{}
 	deliver  func(*nats.Msg)
 	pending  int
-	timeouts atomic.Int32
 
 	mu      sync.Mutex
+	stopped bool
 	subs    map[*natsSub]struct{}
 	dropped int
 }
 
-func newNATSHub(conn *nats.Conn, pending int, deliver func(*nats.Msg)) *natsHub {
-	h := &natsHub{conn: conn, statuses: conn.StatusChanged(), changed: make(chan struct{}, 1), deliver: deliver, pending: pending, subs: make(map[*natsSub]struct{})}
-	h.countTimeouts()
+func newNATSHub(dial func() (*nats.Conn, error), pending int, deliver func(*nats.Msg)) *natsHub {
+	h := &natsHub{dialled: make(chan struct{}), changed: make(chan struct{}, 1), deliver: deliver, pending: pending, subs: make(map[*natsSub]struct{})}
 	go func() {
-		for status := range h.statuses {
-			if status == nats.RECONNECTING || status == nats.CONNECTED {
-				h.countTimeouts()
-			}
-			select {
-			case h.changed <- struct{}{}:
-			default:
-			}
+		if !h.take(dial()) {
+			return
+		}
+		for range h.statuses {
+			h.wake()
 		}
 	}()
 	return h
 }
 
-func (h *natsHub) countTimeouts() {
-	if errors.Is(h.conn.LastError(), errAuthenticationTimeout) {
-		h.timeouts.Add(1)
-	} else {
-		h.timeouts.Store(0)
+func (h *natsHub) take(conn *nats.Conn, err error) (follow bool) {
+	var statuses chan nats.Status
+	if err == nil {
+		statuses = conn.StatusChanged()
+	}
+	h.mu.Lock()
+	stopped := h.stopped
+	if !stopped {
+		h.conn, h.failed, h.statuses = conn, err, statuses
+	}
+	h.mu.Unlock()
+	if stopped {
+		if err == nil {
+			conn.Close()
+		}
+		return false
+	}
+	close(h.dialled)
+	h.wake()
+	return err == nil
+}
+
+func (h *natsHub) wake() {
+	select {
+	case h.changed <- struct{}{}:
+	default:
 	}
 }
 
-func (h *natsHub) stop() { h.conn.RemoveStatusListener(h.statuses) }
+func (h *natsHub) firstTry() (ended bool, failed error) {
+	select {
+	case <-h.dialled:
+		return true, h.failed
+	default:
+		return false, nil
+	}
+}
+
+func (h *natsHub) stop() {
+	h.mu.Lock()
+	h.stopped = true
+	h.mu.Unlock()
+	if h.conn != nil {
+		h.conn.RemoveStatusListener(h.statuses)
+	}
+}
 
 func (h *natsHub) Changed() <-chan struct{} { return h.changed }
 
-var errAuthenticationTimeout = errors.New("nats: authentication timeout")
-
 // Connection reads the count of reconnects as the epoch. nats.go raises it before it sends the
 // subscriptions again, and both before the connection reads as connected. nats-server answers a key that
-// its file does not list with an authentication timeout, where no login service answers for that key. A
-// hub that was silent gives one too, to the attempt that waited for it, so one alone is no refusal.
+// its file does not list with an authorization violation. Its authentication timeout says that the key
+// came too late to be judged, so it is no refusal.
 func (h *natsHub) Connection() (epoch uint64, connected, keyRefused bool) {
+	if ended, failed := h.firstTry(); !ended || failed != nil {
+		return 0, false, false
+	}
 	epoch = h.conn.Stats().Reconnects
 	if h.conn.IsConnected() {
 		return epoch, true, false
 	}
-	return epoch, false, errors.Is(h.conn.LastError(), nats.ErrAuthorization) || h.timeouts.Load() > 1
+	return epoch, false, errors.Is(h.conn.LastError(), nats.ErrAuthorization)
 }
 
 const roundTripBound = 10 * time.Second

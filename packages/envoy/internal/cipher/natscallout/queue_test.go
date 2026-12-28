@@ -427,7 +427,7 @@ func releaseHolderAtCleanup(t *testing.T, service *Service, release func()) {
 	t.Helper()
 	t.Cleanup(func() {
 		release()
-		if service.conn.IsClosed() {
+		if hubConn(t, service).IsClosed() {
 			return
 		}
 		held := heldQueue(t, service)
@@ -442,7 +442,7 @@ func releaseHolderAtCleanup(t *testing.T, service *Service, release func()) {
 			close(answered)
 		}()
 		testwait.Receive(t, "the replica to write every answer it started", answered)
-		if err := service.conn.FlushWithContext(testnats.Context(t)); err != nil {
+		if err := hubConn(t, service).FlushWithContext(testnats.Context(t)); err != nil {
 			t.Errorf("the replica's connection did not flush its answers to the hub: %v", err)
 		}
 	})
@@ -572,7 +572,7 @@ func TestAReplicaClosedWhileReconnectingStaysOutOfTheGroup(t *testing.T) {
 	holdOneProbe(t, url, probes, hold)
 
 	server.Stop(t)
-	awaitStatus(t, "both replicas reconnecting", nats.RECONNECTING, closing.conn, staying.conn)
+	awaitStatus(t, "both replicas reconnecting", nats.RECONNECTING, hubConn(t, closing), hubConn(t, staying))
 	closed := make(chan struct{})
 	go func() {
 		closing.Close()
@@ -585,10 +585,10 @@ func TestAReplicaClosedWhileReconnectingStaysOutOfTheGroup(t *testing.T) {
 	require.False(t, valid, "the closing replica drained its subscription while reconnecting instead of unsubscribing")
 	server.Start(t)
 	require.NoError(t, staying.Ready(testwait.Context(t)))
-	awaitStatus(t, "the closing replica reconnected", nats.CONNECTED, closing.conn)
-	require.NoError(t, closing.conn.FlushWithContext(testnats.Context(t)))
+	awaitStatus(t, "the closing replica reconnected", nats.CONNECTED, hubConn(t, closing))
+	require.NoError(t, hubConn(t, closing).FlushWithContext(testnats.Context(t)))
 	require.False(t, held.sub.IsValid(), "the closing replica retained its authorization subscription across reconnect")
-	watch.connected(t, closing.conn)
+	watch.connected(t, hubConn(t, closing))
 	hold.release()
 	testwait.Receive(t, "the released request entered its decision", deciding)
 
@@ -627,19 +627,19 @@ func TestAReplicaThatReconnectsWhileItDrainsLeavesTheGroup(t *testing.T) {
 	}()
 	awaitLeft(t, held)
 	server.Stop(t)
-	awaitStatus(t, "both replicas reconnecting", nats.RECONNECTING, closing.conn, staying.conn)
+	awaitStatus(t, "both replicas reconnecting", nats.RECONNECTING, hubConn(t, closing), hubConn(t, staying))
 	server.Start(t)
 	require.NoError(t, staying.Ready(testwait.Context(t)))
-	awaitStatus(t, "the closing replica reconnected", nats.CONNECTED, closing.conn)
-	require.NoError(t, closing.conn.FlushWithContext(testnats.Context(t)))
-	watch.connected(t, closing.conn)
+	awaitStatus(t, "the closing replica reconnected", nats.CONNECTED, hubConn(t, closing))
+	require.NoError(t, hubConn(t, closing).FlushWithContext(testnats.Context(t)))
+	watch.connected(t, hubConn(t, closing))
 	hold.release()
 	testwait.Until(t, "the closing replica's drain to end", func() (bool, bool) {
 		valid := held.sub.IsValid()
 		return valid, !valid
 	})
 	testwait.Until(t, fmt.Sprintf("the closing connection (cid %d) to close while its first decision is held, on the client and in the hub's /connz", watch.cid), func() (string, bool) {
-		status, closedOnHub := closing.conn.Status(), len(watch.listed(t, "closed")) == 1
+		status, closedOnHub := hubConn(t, closing).Status(), len(watch.listed(t, "closed")) == 1
 		return fmt.Sprintf("the client reads it %s, and the hub lists it closed: %t", status, closedOnHub), status == nats.CLOSED && closedOnHub
 	})
 
@@ -838,7 +838,7 @@ func TestCloseWaitsForTheRequestItWasDeliveringWhenItUnsubscribed(t *testing.T) 
 	testwait.Receive(t, "the request held in delivery", hold.entered)
 
 	server.Stop(t)
-	awaitStatus(t, "the replica reconnecting", nats.RECONNECTING, service.conn)
+	awaitStatus(t, "the replica reconnecting", nats.RECONNECTING, hubConn(t, service))
 	closed := make(chan bool, 1)
 	go func() {
 		service.Close()

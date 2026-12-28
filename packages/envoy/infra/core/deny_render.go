@@ -51,8 +51,10 @@ type ConfUser struct {
 // authorization.users, then those of each accounts.<name>.users, the accounts in sorted order and
 // each list's users in the text's order. Each permission is normalized from the three forms
 // nats-server takes, a subject, a list of subjects, or a map of allow and deny, each of those a
-// subject or a list; an absent permission is nil. The deny digest, the reads and the snapshot
-// comparison take their users from it alone.
+// subject or a list; an absent permission is nil. It is an error for a block to hold one setting
+// under two of the names that nats-server reads it by, such as sub and SUBSCRIBE: nats-server walks
+// a Go map and keeps either. The deny digest, the reads and the snapshot comparison take their users
+// from it alone.
 func ConfUsers(authConf []byte) ([]ConfUser, error) {
 	parsed, err := conf.ParseWithChecks(string(authConf))
 	if err != nil {
@@ -63,6 +65,9 @@ func ConfUsers(authConf []byte) ([]ConfUser, error) {
 
 // confUsers is ConfUsers over the parsed text and its lines.
 func confUsers(parsed map[string]any, lines []string) ([]ConfUser, error) {
+	if err := confNamedOnce(parsed, "its top level", "authorization", "accounts"); err != nil {
+		return nil, err
+	}
 	users, err := confUserList(confValue(parsed, "authorization"), "", "authorization", lines)
 	if err != nil {
 		return nil, err
@@ -91,6 +96,9 @@ func confUserList(block any, account, path string, lines []string) ([]ConfUser, 
 	if !ok {
 		return nil, fmt.Errorf("auth.conf: %s is no block", path)
 	}
+	if err := confNamedOnce(fields, path, "users"); err != nil {
+		return nil, err
+	}
 	list := confValue(fields, "users")
 	if list == nil {
 		return nil, nil
@@ -106,11 +114,17 @@ func confUserList(block any, account, path string, lines []string) ([]ConfUser, 
 			return nil, fmt.Errorf("auth.conf: %s.users[%d] is no user", path, i)
 		}
 		where := fmt.Sprintf("%s.users[%d]", path, i)
+		if err := confNamedOnce(user, where, "nkey", "user", "permissions"); err != nil {
+			return nil, err
+		}
 		u := ConfUser{Account: account, Name: confUserName(user, lines)}
 		u.NKey, _ = plain(confValue(user, "nkey")).(string)
 		permissions, ok := plain(confValue(user, "permissions")).(map[string]any)
 		if confValue(user, "permissions") != nil && !ok {
 			return nil, fmt.Errorf("auth.conf: %s.permissions is no map", where)
+		}
+		if err := confNamedOnce(permissions, where+".permissions", "publish", "subscribe"); err != nil {
+			return nil, err
 		}
 		var err error
 		if u.Publish, err = confRules(confValue(permissions, "publish"), where+".permissions.publish"); err != nil {
@@ -159,6 +173,9 @@ func confRules(value any, path string) (*Rules, error) {
 		return nil, nil
 	}
 	if fields, ok := plain(value).(map[string]any); ok {
+		if err := confNamedOnce(fields, path, "allow", "deny"); err != nil {
+			return nil, err
+		}
 		allow, err := confSubjects(confValue(fields, "allow"), path+".allow")
 		if err != nil {
 			return nil, err
@@ -203,6 +220,31 @@ func confValue(fields map[string]any, key string) any {
 	for name, value := range fields {
 		if strings.EqualFold(name, key) {
 			return value
+		}
+	}
+	return nil
+}
+
+var confOtherNames = map[string][]string{
+	"auth_callout": {"auth_hook"},
+	"auth_users":   {"users"},
+	"permissions":  {"permission", "authorization"},
+	"publish":      {"pub", "import"},
+	"subscribe":    {"sub", "export"},
+	"user":         {"username"},
+}
+
+func confNamedOnce(fields map[string]any, path string, settings ...string) error {
+	for _, setting := range settings {
+		var names []string
+		for name := range fields {
+			if folded := strings.ToLower(name); folded == setting || slices.Contains(confOtherNames[setting], folded) {
+				names = append(names, name)
+			}
+		}
+		if len(names) > 1 {
+			slices.Sort(names)
+			return fmt.Errorf("auth.conf: %s holds %s, which nats-server reads as one setting, in no fixed order", path, strings.Join(names, " and "))
 		}
 	}
 	return nil

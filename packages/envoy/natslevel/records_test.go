@@ -1,6 +1,7 @@
 package natslevel
 
 import (
+	"fmt"
 	"slices"
 	"testing"
 	"testing/fstest"
@@ -28,6 +29,36 @@ func TestCommittedRecordsLoad(t *testing.T) {
 	want := loaded[0].Denies[0].Subject
 	loaded[0].Denies[0].Subject = "changed"
 	require.Equal(t, want, Records()[0].Denies[0].Subject, "each call returns lists of its own")
+}
+
+func TestARecordsCloneSharesNoList(t *testing.T) {
+	full := func() Record {
+		return Record{
+			Level: 1, Denies: []Deny{deny("a.>", "Writer")}, Rules: []Rule{{Name: "reads the hold", Exempt: []string{"service"}}},
+			Accounts: map[string]map[string]string{"step": {"daemon": "WORK"}},
+		}
+	}
+	record := full()
+	cloned := record.clone()
+	require.Equal(t, record, cloned)
+	cloned.Denies[0].Subject, cloned.Denies[0].Exempt[0] = "changed", "changed"
+	cloned.Rules[0].Name, cloned.Rules[0].Exempt[0] = "changed", "changed"
+	cloned.Accounts["step"]["daemon"], cloned.Accounts["changed"] = "changed", nil
+	require.Equal(t, full(), record)
+}
+
+func TestLoadOrdersTheRecordsByLevel(t *testing.T) {
+	const levels = 11
+	files := fstest.MapFS{}
+	for level := 1; level <= levels; level++ {
+		files[fmt.Sprintf("records/%d.json", level)] = &fstest.MapFile{Data: fmt.Appendf(nil, `{"level":%d,"denies":[{"subject":"a.>"}]}`, level)}
+	}
+	loaded, err := load(files)
+	require.NoError(t, err)
+	require.Len(t, loaded, levels)
+	for index, record := range loaded {
+		require.Equal(t, index+1, record.Level)
+	}
 }
 
 func TestLoadRefusesARecordThatIsNotStrict(t *testing.T) {
@@ -91,6 +122,7 @@ func TestARecordKeepsWhatTheOnesBeforeItHold(t *testing.T) {
 		{"holds a deny twice", func(r *Record) { r.Denies = append(r.Denies, deny("b.>")) }, "twice"},
 		{"holds a rule twice", func(r *Record) { r.Rules = append(r.Rules, Rule{Name: "reads the hold"}) }, "twice"},
 		{"exempts out of order", func(r *Record) { r.Denies[1].Exempt = []string{"b", "a"} }, "sorted"},
+		{"exempts a rule's clients out of order", func(r *Record) { r.Rules[0].Exempt = []string{"b", "a"} }, "sorted"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			require.ErrorContains(t, check(next(row.edit)), row.wants)

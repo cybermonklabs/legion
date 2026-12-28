@@ -12,6 +12,10 @@ body: |-
   The auth service also refuses to start when its list of projects makes a sign-in answer
   too large for the hub, and names the size. Before, those sign-ins failed one by one.
 
+  A broker answers its health check at once, also while its first try of the hub waits.
+  Before, a hub that took the connection and said nothing held the start of the broker for
+  5 seconds for each address.
+
   Listeners, Dispatch and a host's shared user can no longer publish
   `notifications.envoy.list.>`, a session's list of topics and rights, which only
   catch-up's store writes. The users that a hub renders with a plain `notifications.>`
