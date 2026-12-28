@@ -76,8 +76,8 @@ GROUPS = [
         "TestANormalLoadLeavesNoSessionMessageUnacknowledged",
         "TestASendToASessionTheSystemStoppedRegisteringIsRefusedByTheSystem",
         "TestCarriedSessionWithChangedTopicsRegistersNewFollows",
+        "TestEachStepReadsItsServiceFiltersWithConsumersOfItsOwn",
         "TestLoadWorkloadCarriesSessionsAcrossStepsAndLeavesThemRegistered",
-        "TestLoadWorkloadReconcilesServiceConsumersAcrossSteps",
         "TestLoadWorkloadStoresEachDeclaredSubjectFamily",
     ],
     [
@@ -133,7 +133,32 @@ GROUPS = [
         "TestTheStopOfTheListenersIsInsideTheEndsBound",
     ],
     [
+        "TestNothingTakesThePortOfADrivesProgramBeforeItServes",
         "TestTwoFailedRequestsAreMadeByAListenerOfTheDrivesBuild",
+    ],
+    [
+        "TestEachValueOfAJobRunCounts",
+    ],
+    [
+        "TestEachValueOfAProfilesRunCounts",
+    ],
+    [
+        "TestEachValueOfAnEventFaultsRunCounts",
+    ],
+    [
+        "TestEachValueOfAMemoryRunCounts",
+    ],
+    [
+        "TestEachValueOfAnAuditRunCounts",
+    ],
+    [
+        "TestEachValueOfAReplayRunCounts",
+    ],
+    [
+        "TestEachValueOfADriveRunCounts",
+    ],
+    [
+        "TestEachValueOfAProductionRunCounts",
     ],
     [
         "TestTheRoleLaneDriveNeedsEachOfItsChangesToTakeEffect",
@@ -151,6 +176,12 @@ GROUPS = [
     [
         "TestRampedSchedulePreservesTheSteadyWindow",
         "TestRampedScheduleRaisesEveryActionRateLinearly",
+    ],
+    [
+        "TestEachCheckFailsARecordThatLacksItsEvidence",
+    ],
+    [
+        "TestEveryNATSRequestWithNoAnswerEndsAtItsOwnLimit",
     ],
 ]
 
@@ -190,5 +221,8 @@ POSTGRES_GROUPS = [
     ],
     [
         "TestCausalProfileTransitionPreservesLossAtItsOriginalComparisonCut",
+    ],
+    [
+        "TestTheStandbyHasTheDurableOnlyOnceItLoggedThatItTookTheHold",
     ],
 ]

@@ -104,15 +104,7 @@ func TestAPassDueWhileASiblingHoldsTheLeaseStillRuns(t *testing.T) {
 	r, _ := newWindowTestReconcile(t, &windowTestCI{present: true})
 	var buffer lockedBuffer
 	r.logger = slog.New(slog.NewJSONHandler(&buffer, nil))
-	sibling, err := pgx.ConnectConfig(t.Context(), r.pool.Config().ConnConfig)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer sibling.Close(context.Background())
-	const leaseNamespace = int32(0x4C4F4F50)
-	if _, err := sibling.Exec(t.Context(), `select pg_advisory_lock($1, hashtext($2))`, leaseNamespace, windowReconcileLease); err != nil {
-		t.Fatal(err)
-	}
+	release := holdWindowLeaseElsewhere(t, r, windowReconcileLease)
 	run := startWindowRun(t, r, nil)
 	retry := run.next(t, "the loop's wait after its refused boot attempt")
 	if !retry.Before(windowTestSecondDue) {
@@ -124,9 +116,7 @@ func TestAPassDueWhileASiblingHoldsTheLeaseStillRuns(t *testing.T) {
 	if n := windowPassesRead(t, r); n != 0 {
 		t.Fatalf("%d repositories read while the sibling held the lease, want none", n)
 	}
-	if _, err := sibling.Exec(t.Context(), `select pg_advisory_unlock($1, hashtext($2))`, leaseNamespace, windowReconcileLease); err != nil {
-		t.Fatal(err)
-	}
+	release()
 	run.clock.Set(retry)
 	run.next(t, "the loop's wait after its retry once the sibling let the lease go")
 	if n := windowPassesRead(t, r); n == 0 {
@@ -397,7 +387,7 @@ func startWindowRun(t *testing.T, r *WindowReconcile, wake <-chan struct{}) *win
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		r.Run(ctx, leases, readinessLeases, sweepLeases, wake)
+		r.Run(ctx, leases, readinessLeases, sweepLeases, wake, 0)
 	}()
 	t.Cleanup(func() {
 		cancel()

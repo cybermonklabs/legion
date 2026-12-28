@@ -165,7 +165,7 @@ type sessionDelivery struct {
 	// createsMu guards the two maps below. creates holds each session whose consumer create is in
 	// flight (consumerCreate), from the moment a registration fixes its start under the session's
 	// lock until the create has landed or failed; kept holds the start of each session whose create
-	// failed after its registration was answered, for its next registration's recovery
+	// failed after its registration was answered, which its next registration creates it at
 	// (keptCreate). Neither is a sessionLocks lock: a registration, a relay restart and a delete
 	// read them under the session's lock, and the create's own goroutine writes them without it.
 	createsMu sync.Mutex
@@ -676,7 +676,7 @@ func versionPart(version string, i int) (int, bool) {
 // naming another identity, starts at the resume record's floor plus one when the record matches
 // this stream. Without that record, a session whose stored row was stopped starts at the stream's
 // first sequence (bus.SessionConsumers.EnsureAfterStop). Otherwise it starts at the first message
-// the stream holds on the session's own agent subject, or at the stream's end if it holds none
+// the stream holds on one of the session's own subjects, or at the stream's end if it holds none
 // (bus.SessionConsumers.Ensure).
 // A resume point of the stream's identity whose seq is above the stream's last sequence is
 // answered gap: true wherever its consumer starts - clamped to the stream's first sequence
@@ -743,8 +743,8 @@ func versionPart(version string, i int) (int, bool) {
 // still in flight after the grace is answered with that start and its gap, and lands on its own
 // bound (land). While it is in flight, a registration of the session makes no consumer call and
 // answers with that same start, and the gap that start and its own resume point give (resumeGap),
-// so no second create is sent. The next registration recovers a failed create at the answered
-// start, adopting a consumer that appeared meanwhile or creating it (keptCreate). d is the
+// so no second create is sent. A create that failed after its registration was answered is made
+// again by the next registration, at the start that one was answered (keptCreate). d is the
 // listener's stores, which the landing's repair reads; nil, only a test's, waits for the create as
 // the fresh naming mode does.
 func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body listenerwire.SubscribeRequest, topics []string, wasStopped bool, told *session.ToldResumePoint) (sessionDeliveryOutcome, *deliveryRefusal, func()) {
@@ -861,9 +861,6 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 		if !start.Created {
 			outcome.floor = relayConsumerFloor{streamID: streamID, created: start.CreatedAt, ackFloor: start.AckFloor, delivered: start.PriorDelivered}
 		}
-		if kept.start > 0 {
-			outcome.warnings = append(outcome.warnings, kept.warning(body.SessionID))
-		}
 		return outcome, nil, unlock
 	}
 	outcome, refusal := m.sendCreate(ctx, d, body.SessionID, streamID, epoch, gap, toldResume, create)
@@ -931,7 +928,7 @@ type consumerCreate struct {
 
 // keptCreate is the start a create of a session's consumer was fixed at, and its registration
 // answered, when that create failed after the answer (land), and the failure. The session's next
-// registration uses that start for recovery (bus.SessionConsumers.Prepare's kept), so the
+// registration creates the consumer at that start (bus.SessionConsumers.Prepare's kept), so the
 // session is never started later than it was told, and its answer warns of the failure.
 type keptCreate struct {
 	start uint64
@@ -941,7 +938,7 @@ type keptCreate struct {
 // warning is the answer's warning to sessionID's next registration that the create of its
 // consumer failed after its last registration was answered, and why.
 func (k keptCreate) warning(sessionID string) string {
-	return fmt.Sprintf("consumer create for %s failed after its registration was answered (%s). The answered start was stream sequence %d.",
+	return fmt.Sprintf("the create of the consumer of %s failed after its last registration was answered (%s); this registration creates it again from stream sequence %d, the start that registration was answered",
 		sessionID, k.cause, k.start)
 }
 
@@ -1091,8 +1088,8 @@ func (m *sessionDelivery) runCreate(ctx context.Context, d *listenerDeps, sessio
 
 // land is the landing of a create whose registration answered before it ended (runCreate). A
 // create that failed is logged at WARN, naming the session, the start its registration was
-// answered and the cause; runCreate kept that start for the next registration's recovery and
-// failure warning (keptCreate). A create that landed is repaired as a
+// answered and the cause; runCreate kept that start, and the session's next registration creates
+// the consumer there and says why (keptCreate). A create that landed is repaired as a
 // registration's confirm repairs its consumer (repairRegistered), under the session's lock and on
 // a bound of its own (createBound): the registrations made while it was in flight
 // skipped their confirm (registerPass), since that repair would have sent a second create. The
@@ -1103,7 +1100,7 @@ func (m *sessionDelivery) runCreate(ctx context.Context, d *listenerDeps, sessio
 // registration was answered.
 func (m *sessionDelivery) land(d *listenerDeps, sessionID string, creating *consumerCreate) {
 	if creating.err != nil {
-		m.logger.Warn("session consumer create failed after its registration was answered. Its next registration reports the failure",
+		m.logger.Warn("session consumer create failed after its registration was answered; the session's next registration creates it at the start it was answered",
 			slog.String("session_id", sessionID), slog.Uint64("consumer_start", creating.start.StartSeq), slog.String("error", creating.err.Error()))
 		return
 	}
@@ -1513,9 +1510,9 @@ func (l *sessionLocks) leave(sessionID string, held *sessionLock) {
 	}
 }
 
-// sessionConsumerFilter is the subjects sessionID's consumer filters on: its agent subject in the
-// old form (contracts.LegacyAgentSubject), and every one of topics, the topics of the session's
-// interest row, whatever the deployed stream captures. It reads no subjects of the deployed
+// sessionConsumerFilter is the topics of sessionID's interest row that its consumer filters on,
+// every one of topics whatever the deployed stream captures, beside the session's own subjects
+// (bus.SessionOwnSubjects), which SessionConsumers adds itself. It reads no subjects of the deployed
 // stream, so every build of the filter - a registration's (consumerFor), each rebuild from the
 // stored row (storedRowFilter: storedFilterStep, sessionRelays.storedFilter, registeredTarget)
 // and both passes of a fenced write - builds the same filter from the same row, and a narrowing of
@@ -1538,8 +1535,8 @@ func (l *sessionLocks) leave(sessionID string, held *sessionLock) {
 // a notice stored on the lane while it was away is not delivered to it (the loss of 2026-11-23).
 // A current daemon publishes controller notices to the controller's role topic instead, which
 // reaches the role's live holder as a forward on its agent subject. SessionConsumers filters on
-// every form of each subject the list names, reduced to filters that do not overlap
-// (bus.SessionConsumerFilters).
+// every form of each subject the list names, reduced to filters that do not overlap, and on the
+// session's own per-session forms beside them (bus.SessionConsumerFilters).
 //
 // These kinds of topic are left out, though the row may store them:
 //
@@ -1598,8 +1595,7 @@ func sessionFilterLeftOut(sessionID string, topics []string) []filterLeftOut {
 }
 
 func sessionFilterUnexpanded(sessionID string, topics []string) ([]string, []filterLeftOut) {
-	filter := make([]string, 0, len(topics)+1)
-	filter = append(filter, contracts.LegacyAgentSubject(sessionID))
+	filter := make([]string, 0, len(topics))
 	var leftOut []filterLeftOut
 	for _, topic := range topics {
 		if bus.CheckFilterSubject(topic) != nil || bus.RoleLane(topic) || wildcardReachesAnotherSession(sessionID, topic) {
@@ -1628,13 +1624,14 @@ func hasWildcardToken(topic string) bool {
 }
 
 func leaveOutLeakingMerges(sessionID string, filter []string) ([]string, []filterLeftOut) {
+	own := bus.SessionOwnSubjects(sessionID)
 	var leftOut []filterLeftOut
 	for {
 		var found []filterLeftOut
 		isFound := func(topic string) bool {
 			return slices.ContainsFunc(found, func(left filterLeftOut) bool { return left.topic == topic })
 		}
-		for _, reduced := range bus.SessionConsumerReduction(filter) {
+		for _, reduced := range bus.SessionConsumerReduction(own, filter) {
 			if !hasWildcardToken(reduced.Subject) || !bus.ReachesPrivateStreamSubject(sessionID, reduced.Subject, nil) {
 				continue
 			}

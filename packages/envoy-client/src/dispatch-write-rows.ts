@@ -121,15 +121,18 @@ const askWrite = /* @__PURE__ */ lazySchema("askWrite", () =>
   })
 );
 
-const documentComment = /* @__PURE__ */ lazySchema("documentComment", () => ({
+const threadComment = /* @__PURE__ */ lazySchema("threadComment", () => ({
   id: commentFields.id,
+  joined_thread: z.string().optional(),
+}));
+
+const documentComment = /* @__PURE__ */ lazySchema("documentComment", () => ({
+  ...threadComment,
   ask_waiting_on: z.string().optional(),
   advice,
 }));
 
-const suggestion = /* @__PURE__ */ lazySchema("suggestion", () =>
-  writeObject({ id: commentFields.id })
-);
+const suggestion = /* @__PURE__ */ lazySchema("suggestion", () => writeObject(threadComment));
 
 const commentOwner = /* @__PURE__ */ lazySchema("commentOwner", () =>
   writeObject({
@@ -433,6 +436,15 @@ export const WRITE_ROWS = {
         .nullish(),
     })
   ),
+  directReply: /* @__PURE__ */ lazySchema("WRITE_ROWS.directReply", () =>
+    writeObject({
+      id: commentFields.id,
+      body: commentFields.body,
+      reply_to: commentFields.reply_to,
+      answers: commentFields.answers,
+      duplicate: z.boolean().optional(),
+    })
+  ),
   messageReply: /* @__PURE__ */ lazySchema("WRITE_ROWS.messageReply", () =>
     writeObject({
       id: messageFields.id,
@@ -445,6 +457,13 @@ export const WRITE_ROWS = {
   acceptMessageDelivery: /* @__PURE__ */ lazySchema("WRITE_ROWS.acceptMessageDelivery", () =>
     writeObject({
       message_id: z.string(),
+      body: z.string(),
+      delivery: z.string(),
+    })
+  ),
+  acceptCommentDelivery: /* @__PURE__ */ lazySchema("WRITE_ROWS.acceptCommentDelivery", () =>
+    writeObject({
+      comment_id: z.string(),
       body: z.string(),
       delivery: z.string(),
     })
