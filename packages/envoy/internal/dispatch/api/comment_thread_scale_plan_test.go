@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -69,10 +70,15 @@ type threadScaleTree struct {
 
 func TestAThreadReadStaysFlatAsItsOwnersOtherThreadsGrowTenfold(t *testing.T) {
 	t.Parallel()
+	began := time.Now()
+	lap := time.Now()
 	shape := seedThreadScaleShape(t)
+	t.Logf("TIMING seed shape %.3fs", time.Since(lap).Seconds())
+	lap = time.Now()
 	issueThread := seedThreadScaleTree(t, shape, shape.commentOnIssue(t))
 	documentThread := seedThreadScaleTree(t, shape, shape.commentOnDocument(t))
 	conversation, conversationReplies := seedThreadScaleConversation(t, shape)
+	t.Logf("TIMING seed trees and conversation %.3fs", time.Since(lap).Seconds())
 
 	reads := []threadScaleRead{
 		{"the issue thread's root", "/api/v1/comments/" + issueThread.root,
@@ -95,14 +101,21 @@ func TestAThreadReadStaysFlatAsItsOwnersOtherThreadsGrowTenfold(t *testing.T) {
 	}
 	counted := map[string][][]threadScaleCounted{}
 	for _, size := range sizes {
+		lap := time.Now()
 		shape.grow(t, size)
+		t.Logf("TIMING grow to %s %.3fs", size.name, time.Since(lap).Seconds())
 		for _, read := range append(slices.Clone(reads), control) {
+			lap = time.Now()
 			counted[read.name] = append(counted[read.name], measureThreadScaleRead(t, shape, read, size))
+			t.Logf("TIMING measure %s at %s %.3fs", read.name, size.name, time.Since(lap).Seconds())
+			lap = time.Now()
 			if read.name != control.name {
 				checkThreadScaleTrees(t, shape.handler, read, size)
 			}
+			t.Logf("TIMING trees %s at %s %.3fs", read.name, size.name, time.Since(lap).Seconds())
 		}
 	}
+	t.Logf("TIMING before subtests %.3fs", time.Since(began).Seconds())
 
 	for _, read := range reads {
 		t.Run(read.name, func(t *testing.T) {
@@ -219,13 +232,16 @@ func (shape *threadScaleShape) grow(t *testing.T, size threadScaleSize) {
 		{"message threads", threadScaleIssueMessages},
 	} {
 		var written int64
+		lap := time.Now()
 		if err := shape.database.Pool.QueryRow(ctx, seed.statement, shape.issue, from, to).Scan(&written); err != nil {
 			t.Fatalf("write the issue's other %s %d to %d: %v", seed.what, from, to, err)
 		}
 		if want := int64(threadScaleRowsPerThread * (to - from + 1)); written != want {
 			t.Fatalf("wrote %d rows of the issue's other %s %d to %d, want %d", written, seed.what, from, to, want)
 		}
+		t.Logf("TIMING grow sql %s %d..%d %.3fs", seed.what, from, to, time.Since(lap).Seconds())
 	}
+	lap := time.Now()
 	post := shape.commentOnDocument(t)
 	authors := []string{"bob", "carol", "dana", "erin"}
 	for g := shape.documentThreads + 1; g <= size.documentThreads; g++ {
@@ -233,10 +249,13 @@ func (shape *threadScaleShape) grow(t *testing.T, size threadScaleSize) {
 		answer := post(fmt.Sprintf("An answer to remark %d.", g), root.ID, authors[(g+1)%len(authors)])
 		post(fmt.Sprintf("An answer to that answer on remark %d.", g), answer.ID, authors[(g+2)%len(authors)])
 	}
+	t.Logf("TIMING grow document posts %.3fs", time.Since(lap).Seconds())
 	shape.issueThreads, shape.documentThreads = size.issueThreads, size.documentThreads
+	lap = time.Now()
 	if _, err := shape.database.Pool.Exec(ctx, "vacuum analyze"); err != nil {
 		t.Fatalf("analyze at %s: %v", size.name, err)
 	}
+	t.Logf("TIMING vacuum analyze %.3fs", time.Since(lap).Seconds())
 }
 
 const threadScaleIssueComments = `
@@ -364,12 +383,16 @@ func measureThreadScaleRead(t *testing.T, shape *threadScaleShape, read threadSc
 	ctx := context.WithValue(context.Background(), dismissedScaleTraced{}, true)
 	request := newDispatchRequest(t, http.MethodGet, read.target, nil, threadScaleReader).WithContext(ctx)
 	response := httptest.NewRecorder()
+	lap := time.Now()
 	shape.handler.ServeHTTP(response, request)
+	t.Logf("TIMING serve %s at %s %.3fs", read.name, size.name, time.Since(lap).Seconds())
 	sent := shape.trace.take()
 	if response.Code != http.StatusOK {
 		t.Fatalf("%s at %s: status=%d body=%s", read.name, size.name, response.Code, response.Body.String())
 	}
+	lap = time.Now()
 	read.answer(t, read.name, response, size)
+	t.Logf("TIMING answer %s at %s %.3fs", read.name, size.name, time.Since(lap).Seconds())
 	if len(sent) == 0 {
 		t.Fatalf("%s at %s sent no statement the trace saw: nothing was measured", read.name, size.name)
 	}
@@ -392,8 +415,12 @@ func measureThreadScaleRead(t *testing.T, shape *threadScaleShape, read threadSc
 			t.Logf("%s, not a read: %d rows changed or locked: %s", name, statement.rows, dismissedScaleFirstLine(statement.sql))
 			continue
 		}
+		lap := time.Now()
 		custom, plan := countDismissedScale(t, connection.Conn(), name, statement.sql, statement.args, false)
+		t.Logf("TIMING count custom %s %.3fs", name, time.Since(lap).Seconds())
+		lap = time.Now()
 		generic, _ := countDismissedScale(t, connection.Conn(), name+", generic plan", statement.sql, statement.args, true)
+		t.Logf("TIMING count generic %s %.3fs", name, time.Since(lap).Seconds())
 		for _, work := range []speedWork{custom, generic} {
 			if int64(work.answered) != statement.rows {
 				t.Fatalf("%s answered %.0f rows counted and %d rows in the route: the count did not read what the route read\n%s",
@@ -408,7 +435,9 @@ func measureThreadScaleRead(t *testing.T, shape *threadScaleShape, read threadSc
 			}),
 		}
 		if entry.held {
+			lap := time.Now()
 			entry.plan = explainDismissedScaleText(t, connection.Conn(), name, statement.sql, statement.args)
+			t.Logf("TIMING explain text %s %.3fs", name, time.Since(lap).Seconds())
 			t.Logf("%s, held: %s; under the generic plan %.0f rows and %.0f buffer accesses (%s)",
 				name, custom, generic.rows, generic.buffers, dismissedScalePlanNodes(t, plan))
 		} else {
