@@ -52,6 +52,7 @@ type Config struct {
 	GHDir                                             string
 	WatchmanDir                                       string
 	Pool                                              bool
+	selfPID                                           int
 
 	containerInit                           func() bool
 	newMemoryGuard                          func(memoryguard.Config) *memoryguard.Guard
