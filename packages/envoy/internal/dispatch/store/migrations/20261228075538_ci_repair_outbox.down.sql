@@ -19,7 +19,6 @@
 -- by hand is one transaction"). The claims at 'infinity' then have no row, and the passes look for
 -- their answers on the notification stream: a claim whose answer the stream no longer holds is
 -- released and its object read once more.
-lock table ci_repair_outbox in access exclusive mode;
 update ci_receipt_debts d set claimed_at = o.stored_at, lease_through = d.claimed_through
 from ci_repair_outbox o
 where (d.repo, d.head_sha, d.kind, d.object_id, d.context, d.attempt, d.stream_epoch, d.raw_stream, d.claimed_through) =
