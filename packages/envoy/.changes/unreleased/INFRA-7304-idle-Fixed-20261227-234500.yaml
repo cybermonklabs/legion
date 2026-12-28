@@ -4,7 +4,8 @@ body: |-
   up other writes for as long as it stays that way. Every connection of the server now has Postgres
   end a session that sits idle in a transaction for 15 seconds, so its locks go free and the writes
   that wait for them go on. The request whose session was ended answers a 5xx and stores nothing,
-  and can be sent again under its `Idempotency-Key`.
+  and can be sent again under its `Idempotency-Key`. A pooler in front of Dispatch must pass the new
+  startup parameter `idle_in_transaction_session_timeout`: PgBouncer refuses one it does not know.
   A transaction that waits for a document to load, for the document's previous writer, for a command
   run's calls or for another store has a limit for that work, 60 or 70 seconds in most places, and
   its session ends only after it. A document load or a write that passes such a limit answers `503`
