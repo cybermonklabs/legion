@@ -4,7 +4,6 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -19,7 +18,10 @@ func TestAnUngatedChildRepairsItsPublishedVerificationBasisAfterParentChanges(t 
 	writeHead(t, database, ciJobRepository, 70, eachHeadH1, "open", child.Key)
 
 	served, _ := newSettlerServer(t, database)
-	callers := storetest.LeaseCallers(t, database.Pool)
+	callers, err := database.Pool.Leases()
+	if err != nil {
+		t.Fatalf("open settlement lease pool: %v", err)
+	}
 	leases, err := callers.For("parent approval settlement")
 	if err != nil {
 		t.Fatalf("reserve settlement lease: %v", err)

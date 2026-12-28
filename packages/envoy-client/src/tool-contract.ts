@@ -52,7 +52,9 @@ export const PUBLISHED_DELIVERY =
   "Use `envoy_send` to message a session directly. " +
   "Envoy refuses publishes under `notifications.agent.`, `notifications.dispatch.`, `notifications.github.` and `notifications.ci.`. " +
   "It also refuses `notifications.legion.wake`, `notifications.legion.<project>.wake` and `notifications.legion.<project>.reports`. " +
-  "It refuses the `notifications.envoy.kept.`, `notifications.envoy.resume.` and `notifications.envoy.takeover.` prefixes. " +
+  "It refuses the `notifications.envoy.kept.`, `notifications.envoy.resume.`, `notifications.envoy.takeover.`, " +
+  "`notifications.envoy.brokerwake.` and `notifications.envoy.notice.` prefixes. " +
+  "It refuses a role topic that holds `*` or `>`, because a role topic names one role. " +
   `${storedDelivery(
     "Envoy stores messages on the other topics it captures",
     STORED_TOPIC_KINDS.filter((kind) => !PUBLISH_REFUSED_KINDS.includes(kind))

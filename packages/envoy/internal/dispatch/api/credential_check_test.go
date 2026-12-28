@@ -95,10 +95,10 @@ func newCheckProcessOn(t *testing.T, database *store.Store, check time.Duration,
 		People: people, Sessions: sessions, SignIn: endedIssuer{}, Rule: identity.GroupRule{Group: "dispatch-members"}, Cache: cache,
 	}}
 	broker := events.NewBroker()
-	documents := docs.New(docs.Deps{Store: traced, Dedicated: storetest.Dedicated(t, traced.Pool), Events: broker, Identity: person, Settle: time.Hour})
+	documents := docs.New(docs.Deps{Store: traced, Events: broker, Identity: person, Settle: time.Hour})
 	testcleanup.Add(t, func() { _ = documents.Shutdown(context.Background()) })
 	deps, err := NewDeps(DepsInput{
-		Store: traced, Listen: storetest.ListenerPool(t, traced.Pool), Identity: person, IdentityCache: cache, AgentTokens: sharedAgentTokens(t, "agent-token"),
+		Store: traced, Identity: person, IdentityCache: cache, AgentTokens: sharedAgentTokens(t, "agent-token"),
 		ServerURL: testServerURL, Docs: documents, Events: broker, CredentialCheck: check, Clock: fake,
 	})
 	if err != nil {

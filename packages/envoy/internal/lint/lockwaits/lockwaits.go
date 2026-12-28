@@ -216,7 +216,6 @@ var HelperSites = map[string][]string{
 	"internal/dispatch/docs/room_appends.go":                         {"appendRoomTx"},
 	"internal/dispatch/docs/settlement.go":                           {"lockSettlementFence"},
 	"internal/dispatch/embedqueue/counts.go":                         {"countsLock", "lockCounts"},
-	"internal/dispatch/githubapp/ratelimit/lanes.go":                 {"TakeGraphQLSlot"},
 	"internal/dispatch/goingrun/lease.go":                            {"instanceLock", "lockInstanceRuns"},
 	"internal/dispatch/goingrun/run.go":                              {"lockPersonRuns", "personLock"},
 	"internal/dispatch/graphcensus/backfill_asks.go":                 {"askRowsLock", "lockOwedAsks"},
@@ -244,6 +243,7 @@ var HelperSites = map[string][]string{
 	"internal/dispatch/store/ownerlock.go": {
 		"OwnerLockStatement", "OwnersLockShared", "QueueLockOwner", "ownerLock", "ownerLockExclusive",
 		"ownerLockShared", "ownersLock", "ownersLockShared"},
+	"internal/dispatch/store/pool.go":           {"TakeGraphQLSlot"},
 	"internal/dispatch/store/search_items.go":   {"bm25CountsFillLockQuery", "lockBM25CountsFillRows", "lockSearchItems", "lockSearchItemsQuery"},
 	"internal/dispatch/textversions/restore.go": {"lockCursorRow"},
 }
@@ -359,6 +359,8 @@ var Exemptions = map[string]map[string][]exemption{
 		"catchUpAsk": {{"from asks where id = $1::uuid for no key update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/docs/service.go": {
 		"lockSettlementCursor": {{"select pg_advisory_xact_lock(hashtext($1))", lockUnderABoundOfItsOwn}}},
+	"internal/dispatch/duty/fence.go": {
+		"BeginFenced": {{"from duty_lease_generations where name = $1 for share", rowLockReadsItsAnswer}}},
 	"internal/dispatch/events/broker.go": {
 		"lockEventOwner": {
 			{"from projects where key = $1 for no key update", rowLockReadsItsAnswer},

@@ -9,15 +9,14 @@ In `lexer.step`, `<xqs>` has no rows in `lexRules`: `<xqs>{quotecontinue}` is th
 `<xqs>{quotecontinuefail}`, `<xqs>{other}`, and `<xqs><<EOF>>` all return the literal via `yyless(0)` (`actQuoteStopFail`), so `step` branches directly on `matchQuotecontinue`.
 
 In the main candidate loop, `{identifier}`, `{whitespace}`, and `{self}` dispatch directly to their match and action functions instead of calling through `lexMatcher.match` and `lexAction.act`, allowing `actOneToken` to inline.
-On the `asof` `BenchmarkBind` statements, direct dispatch for those three rules cut `TokenReader` time by about an eighth.
 
 `lexer.ret` assigns `l.tok`'s fields individually rather than building a struct literal and copying it in.
-Writing a whole struct literal caused word-sized stores followed by wider loads that prevented store-to-load forwarding, accounting for about a sixth of `TokenReader`'s time.
+A whole struct literal makes word-sized stores followed by wider loads, which prevents store-to-load forwarding.
 
 ## Reference driver in tests
 
-`lexSQLReference` in `scanl_driver_test.go` is copied verbatim from `lexSQL` as it stood before `lexCandidates` (at commit `f207d08ba74093efb2eb4f699cf9c118995fdda2`): it evaluates every rule of the active state at every byte and takes the longest match, breaking ties by earliest rule.
-It shares `lexRules`, matchers, and actions with `lexSQL` because only candidate pruning changed.
+`lexSQLReference` in `scanl_driver_test.go` evaluates every rule of the active state at every byte and takes the longest match, breaking ties by earliest rule.
+It shares `lexRules`, matchers, and actions with `lexSQL`, so the two differ in candidate pruning alone.
 `TestFastDriverMatchesReferenceOnEveryMigrationAndBindStatement` verifies token-for-token equality and `begins`/`oneByte`/`follows` invariants over every Dispatch and broker migration, every statement in `asof/testdata/bind-statements.txt`, and the exhaustive 3-piece alphabet corpus.
 
 ## `scan.l` pattern table for `lexMatcher.begins` and `lexMatcher.follows`

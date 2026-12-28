@@ -140,7 +140,7 @@ func newWritersRig(t *testing.T) *writersRig {
 	// document's room is admitted by the same header the API reads (emptyAskQuestion).
 	caller := identity.HeaderIdentity{People: people}
 	broker := events.NewBroker()
-	rig.documents = docs.New(docs.Deps{Store: rig.database, Dedicated: storetest.Dedicated(t, rig.database.Pool), Events: broker, Identity: caller, Origins: text.NewOrigins(writersServerURL), Settle: time.Hour})
+	rig.documents = docs.New(docs.Deps{Store: rig.database, Events: broker, Identity: caller, Origins: text.NewOrigins(writersServerURL), Settle: time.Hour})
 	t.Cleanup(func() {
 		if err := rig.documents.Shutdown(context.Background()); err != nil {
 			t.Errorf("shut down the document service: %v", err)
@@ -159,7 +159,6 @@ func newWritersRig(t *testing.T) *writersRig {
 	}
 	deps, err := api.NewDeps(api.DepsInput{
 		Store:                 rig.database,
-		Listen:                storetest.ListenerPool(t, rig.database.Pool),
 		Identity:              caller,
 		AgentTokens:           tokens,
 		ServerURL:             writersServerURL,
@@ -193,7 +192,7 @@ func newWritersRig(t *testing.T) *writersRig {
 	go func() {
 		defer close(relayed)
 		outbox.New(outbox.Deps{
-			Store: rig.database, Broker: broker, Listen: storetest.Listener(t, rig.database.Pool),
+			Store: rig.database, Broker: broker, Listen: rig.database.Pool.Listener,
 			Intents: background.RelayIntent,
 		}).Run(relayCtx)
 	}()
@@ -297,8 +296,10 @@ func (r *writersRig) awaitTrue(t *testing.T, what, query string, args ...any) {
 	})
 }
 
-// sweepUntil runs api.RunMaintenanceSweep, with a pass every 50 ms rather than a deployment's one
+// sweepUntil runs api.RunMaintenanceSweep, with a pass every 500 ms rather than a deployment's one
 // a minute, until query answers true (awaitTrue), and then stops it and waits until it has stopped.
+// A pass starts no statement past one interval (api's sweepStopped), so the interval is long
+// enough for a pass to reach the runs on a loaded machine.
 func (r *writersRig) sweepUntil(t *testing.T, what, query string, args ...any) {
 	t.Helper()
 	leases := storetest.Leases(t, r.database.Pool)
@@ -306,7 +307,7 @@ func (r *writersRig) sweepUntil(t *testing.T, what, query string, args ...any) {
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		api.RunMaintenanceSweep(sweeping, r.database.Pool, 50*time.Millisecond, leases, nil)
+		api.RunMaintenanceSweep(sweeping, r.database.Pool, 500*time.Millisecond, leases)
 	}()
 	defer func() {
 		stop()

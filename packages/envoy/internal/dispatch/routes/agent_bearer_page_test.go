@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
@@ -662,9 +663,7 @@ func writeAfterProjectLoss(t *testing.T, bearer bool) {
 
 func (rig *agentBearerRig) storedDocument(t *testing.T) (string, int64) {
 	t.Helper()
-	versioned := docs.NewPgVersioned(rig.database)
-	defer versioned.Close()
-	loaded, err := versioned.LoadDocument(t.Context(), rig.artifactID)
+	loaded, err := docs.NewPgVersioned(rig.database).LoadDocument(t.Context(), rig.artifactID)
 	if err != nil || loaded.Doc == nil {
 		t.Fatalf("load the stored document: %v (stamp %+v)", err, loaded.Stamp)
 	}
@@ -752,7 +751,7 @@ func newAgentBearerRigWithCheck(t *testing.T, fake *clocktest.Fake, check time.D
 		ctx.apiDeps.LiveSocketClock = clocktest.Held()
 		ctx.apiDeps.LiveSocketPingClock = clocktest.Held()
 	}
-	handler, background := New(ctx)
+	handler, background := New(ctx, roles.All)
 	cleanupRouterBackground(t, background)
 	server := httptest.NewServer(handler)
 	t.Cleanup(func() { testwait.Returns(t, "the rig's HTTP server to close", server.Close) })

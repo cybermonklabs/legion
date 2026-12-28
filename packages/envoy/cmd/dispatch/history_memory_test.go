@@ -305,7 +305,6 @@ func (p *memoryServer) kill(t *testing.T) {
 func (h *memoryHarness) appendUpdates(t *testing.T, artifactID string, count int, write func(document *crdt.Doc, index int) error) {
 	t.Helper()
 	versioned := docs.NewPgVersioned(h.database)
-	defer versioned.Close()
 	loaded, err := versioned.Load(t.Context(), artifactID)
 	if err != nil {
 		t.Fatalf("load the document before its updates: %v", err)

@@ -32,6 +32,10 @@ func TestALoadReadsOneStateWhetherItFoldsTheLogInMemoryOrStreamed(t *testing.T) 
 		t.Fatalf("merge the unfoldable log: %v", err)
 	}
 	database := storetest.Open(t)
+	rooms, err := database.Pool.Rooms()
+	if err != nil {
+		t.Fatalf("open the rooms pool: %v", err)
+	}
 	ctx := context.Background()
 	for _, mode := range []struct {
 		name  string
@@ -42,10 +46,10 @@ func TestALoadReadsOneStateWhetherItFoldsTheLogInMemoryOrStreamed(t *testing.T) 
 		{name: "streamed", limit: 1, held: 1},
 	} {
 		t.Run(mode.name, func(t *testing.T) {
-			versioned := testVersioned(t, database)
+			versioned := NewPgVersioned(database)
 			versioned.foldBufferLimit = mode.limit
 			var held []int32
-			versioned.beforeFold = func(string) { held = append(held, versioned.pools.rooms.Stat().AcquiredConns()) }
+			versioned.beforeFold = func(string) { held = append(held, rooms.Stat().AcquiredConns()) }
 			requireFoldHeld := func(t *testing.T, what string) {
 				t.Helper()
 				if len(held) != 1 || held[0] != mode.held {
@@ -120,9 +124,9 @@ func TestABufferedFoldWaitsForASlotWithinItsContext(t *testing.T) {
 	database := storetest.Open(t)
 	bounds := &waitBounds{}
 	traced := storetest.TracedStore(t, database, bounds)
-	versioned := testVersioned(t, traced)
+	versioned := NewPgVersioned(traced)
 	versioned.foldSlots = make(chan struct{}, 1)
-	rooms, err := versioned.pools.rooms.Open()
+	rooms, err := traced.Pool.Rooms()
 	if err != nil {
 		t.Fatalf("open the rooms pool: %v", err)
 	}
@@ -363,7 +367,7 @@ func idleInTransaction(t *testing.T, database *store.Store) int {
 func TestABufferedFoldEndsWithItsContext(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	versioned := testVersioned(t, database)
+	versioned := NewPgVersioned(database)
 	writer := newProofHistory(t, 101)
 	rows := [][]byte{
 		writer.write("First.\n"),
@@ -415,8 +419,8 @@ func TestABufferedFoldEndsWithItsContext(t *testing.T) {
 func roomLoadService(t *testing.T) (*Service, *PgVersioned, *roomDecodes) {
 	t.Helper()
 	database := storetest.Open(t)
-	versioned := testVersioned(t, database)
-	service := New(Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Persistence: versioned, Events: events.NewBroker(), Settle: time.Hour})
+	versioned := NewPgVersioned(database)
+	service := New(Deps{Store: database, Persistence: versioned, Events: events.NewBroker(), Settle: time.Hour})
 	decodes := &roomDecodes{states: make(map[string][][]byte)}
 	service.bootstrapping = decodes.decoded
 	testcleanup.Add(t, func() {

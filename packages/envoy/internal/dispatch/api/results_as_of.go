@@ -72,16 +72,15 @@ func checkAtTheCut(ctx context.Context, check *displaymodel.CheckBlock, index in
 		leaveOut(ctx, place+"/ci")
 	}
 	resultAt := elementsOf(place + "/results")
-	live := readsTheLiveDeploy(*check)
 	for number := range check.Results {
 		result := resultAt(number)
 		leaveOut(ctx, result+"/commit_stands", result+"/currency", result+"/check_words_moved")
-		recorded := &check.Results[number]
-		if ciResultRoleRefused(recorded) {
-			continue
-		}
-		if live || recorded.CIAbsent {
+		if qualificationLeftOut(check, &check.Results[number]) {
 			leaveOut(ctx, result+"/not_counted")
 		}
 	}
+}
+
+func qualificationLeftOut(check *displaymodel.CheckBlock, result *displaymodel.CheckResult) bool {
+	return !ciResultRoleRefused(result) && (result.CIAbsent || readsTheLiveDeploy(*check))
 }

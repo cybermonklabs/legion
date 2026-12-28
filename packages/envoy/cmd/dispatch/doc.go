@@ -13,9 +13,8 @@
 //
 // GET /healthz is the readiness probe. It needs no credential.
 //
-// Once the process serves, Postgres alone determines readiness: if it answers within
-// store.HealthProbeTimeout, the response is 200 and ok is true. A step-on process answers 503 until
-// its readiness gate opens.
+// Postgres alone determines readiness. If it answers within store.HealthProbeTimeout, the response
+// is 200 and ok is true.
 //
 // The probe uses the dedicated health pool, not the shared pool.
 //
@@ -41,7 +40,7 @@
 // does not make the server unready.
 //
 // signin and service_tokens report discovery of their respective issuers. Each is false before
-// discovery and null if its issuer is not configured.
+// discovery, and null if its issuer is not configured or the process does not run `api`.
 //
 // The process checks the database and file store in parallel. Each check has its own deadline:
 // store.HealthProbeTimeout or files.HealthTimeout. Both leave time for the three-second
@@ -59,7 +58,8 @@
 // reads it. It is null when db is false.
 //
 // outbox_publisher is true while this process holds the publisher lease and its deadline has not
-// passed. It is false while on standby, after lease loss or when NATS is disabled.
+// passed. It is false while on standby, after lease loss, when NATS is disabled, or where the
+// process does not run `worker`.
 //
 // One process publishes the outbox at a time. A healthy standby can report false without changing
 // readiness.
@@ -80,9 +80,9 @@
 // readiness. A GitHub outage does not stop Dispatch from serving its other work.
 //
 // Dispatch reads the App configuration from the DISPATCH_APP_* settings or app.json.
-// Without an App configuration, github is null. Otherwise it lists webhook_redelivery,
-// architecture_import, delivery_reconcile and ci_reconcile in that order. Each entry has state, at
-// and cause.
+// Without an App configuration, or where the process does not run `worker`, github is null.
+// Otherwise it lists webhook_redelivery, architecture_import, delivery_reconcile and ci_reconcile
+// in that order. Each entry has state, at and cause.
 //
 // state is succeeded for a recorded attempt that sent GitHub requests and noted no failure. It is
 // failed for a recorded failure, no_attempt if the record is empty, unknown before the first
@@ -313,7 +313,7 @@
 // describes the per-minute caller-share log.
 //
 // dispatch_db_pool_in_use_conns, dispatch_db_pool_open_conns and dispatch_db_pool_max_conns report
-// each opened pool's acquired, open and maximum connections, labeled by pool (pool_metrics.go).
+// each opened pool's acquired, open and maximum connections, labeled by pool (store.Pool.Stats).
 // A scrape opens no pool.
 //
 // envoy_dispatch_result_roles_named_total{held} counts committed result writes whose body named a
@@ -413,27 +413,22 @@
 //
 // # Connection budget
 //
-// DISPATCH_CONNECTION_BUDGET and DISPATCH_CONNECTION_PROCESSES (connection_budget.go) check the
-// deployment's connection ceiling before the process opens any connection. The budget is the most
-// connections that all server processes of the deployment may hold together. The processes value
-// is the most of those processes that hold connections at one time: while a release rolls, the new
+// DISPATCH_CONNECTION_BUDGET and DISPATCH_CONNECTION_PROCESSES (connection_budget.go) check a role
+// entry's connection ceiling before the process opens any connection. The budget is the most
+// connections that the processes of one role entry may hold together. The processes value is the
+// most of those processes that hold connections at one time: while a release rolls, the new
 // replicas, the surge pods and the old pods still in their grace period, and with the migrate step
 // the migrate process beside them.
 //
-// The server multiplies the processes by connectionsPerProcess (startup_database.go), the
-// connections of one process at its ceiling: every pool plus listenerConnections,
-// hnswfreeze.Connections and store.HealthRetirementAllowance (see the [Operating limits] reference
-// for their values).
-// It refuses to start when the product is above the budget, and names the budget, the processes,
-// the connections of one process, the product and how to fix it. It checks the configured worst
-// case, not the connections open now, because the worst case is what reaches the database's
-// max_connections while a release rolls.
-// PostgreSQL's cancel sockets are not server backends and are outside the count. One connection is
-// not in it either: while a migration runs, the migration runner's lock watch (pgmigrate's
-// Locking.watchExec) dials a connection of its own beside the migration's, to read what the
-// migration's backend waits for, and closes it when the migration's statement returns. So the
-// infra component's connection budget counts the lock watch as a process kind of its own, of one
-// connection, beside the server's processes.
+// The server multiplies the processes by store.ConnectionsFor, the connection demand of this
+// process's roles (DISPATCH_ROLES) at its configured pool sizes: every pool those roles open plus
+// their listener and fixed connections, store.HNSWFreezeConnections and
+// store.HealthRetirementConnections among them (see the [Operating limits] reference for their
+// values). store.ConnectionsPerProcess is that demand for `all` at the default sizes. It refuses to
+// start when the product is above the budget, and names the budget, the processes, the connections
+// of one process, the product and how to fix it. It checks the configured worst case, not the
+// connections open now, because the worst case is what reaches the database's max_connections
+// while a release rolls.
 //
 // At or below the budget it starts and logs one INFO line, msg="dispatch: connection budget", with
 // budget, processes, connections_per_process and connections (the product). The two settings are
@@ -441,9 +436,10 @@
 // names the setting. With neither set, nothing is checked and the server logs
 // msg="dispatch: no connection budget is set" once.
 //
-// Under envoy-infra's gcp:Dispatch, the component's connectionBudget input sets both settings and
-// counts the processes from the Deployment's update rule (packages/envoy/infra/docs/gcp-dispatch-inputs.md,
-// "Connection budget"). The dispatch_db_pool_* series (Prometheus metrics, above) show the pools' use.
+// Under envoy-infra's gcp:Dispatch, the component's connectionBudget input sets both settings for
+// each Deployment, counting the processes from that Deployment's replica count and update rule
+// (packages/envoy/infra/docs/gcp-dispatch-inputs.md, "Connection budget"). The dispatch_db_pool_*
+// series (Prometheus metrics, above) show the pools' use.
 //
 // # Default statement timeout
 //
@@ -557,7 +553,7 @@
 //     FINALIZE (store/text_tree_partitions.go, withDetachTimeouts), and the repair's attach of a
 //     detach-pending partition again (attachPendingTextTreePartitionAgain). The boot repairs on the
 //     shared pool, whose sessions opened after the role-default migration start at the role's
-//     default, and the fill pass on the display tree pool, at texttreefill.StatementTimeout.
+//     default, and the fill pass on the display tree pool, at TextTreeStatementTimeout.
 //
 // The index of a whole version of a document runs under a bound of its own, since its reads and
 // writes grow with the version's blocks: a 150,000-block version's settlement measured its
@@ -663,10 +659,10 @@
 //     subscription write's lock on its person's row (lockPerson).
 //   - In store: the search items lock of the worker and the BM25 counts fill (lockSearchItems); the
 //     share lock that fill's batch takes on the rows it writes (lockBM25CountsFillRows); the
-//     snippet cache's publication (lockSnippetCachePublication); and a pending GitHub link's row,
-//     which a completion holds to its commit (lockPendingLink). In ratelimit: a GitHub GraphQL
-//     lane's slot, a session-level lock on the lane's own connection
-//     (GraphQLLanes.TakeGraphQLSlot).
+//     snippet cache's publication (lockSnippetCachePublication); a
+//     pending GitHub link's row, which a completion holds to its commit (lockPendingLink); and a
+//     GitHub GraphQL lane's slot, a session-level lock on the lane's own connection
+//     (Pool.TakeGraphQLSlot).
 //   - In refs: an item's block state row (ItemIndexing.queueStateLock) and a document's mention rows
 //     that an owe of its excerpts takes (ClearExcerpts). In graphstore: the nodes a scope fill fills
 //     (lockScopeNodes), a run's interaction node (LockInteraction), the node whose pointer a

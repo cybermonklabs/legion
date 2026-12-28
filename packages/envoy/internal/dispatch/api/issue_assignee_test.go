@@ -432,10 +432,8 @@ func TestListUsersAnswersEveryCredential(t *testing.T) {
 func TestListUsersAnswersAnEmptyListWhenNobodyHasSignedIn(t *testing.T) {
 	t.Parallel()
 	mux := http.NewServeMux()
-	database := storetest.Open(t)
 	testcleanup.Add(t, Register(mux, t.Context(), Deps{
-		Store:    database,
-		Listen:   storetest.ListenerPool(t, database.Pool),
+		Store:    storetest.Open(t),
 		Identity: identity.HeaderIdentity{People: unrecordedPeople{}},
 	}).Wait)
 	response := dispatchRequest(t, mux, http.MethodGet, "/api/v1/users", nil, "alice")

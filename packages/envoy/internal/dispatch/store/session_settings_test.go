@@ -3,10 +3,8 @@ package store
 import (
 	"context"
 	neturl "net/url"
-	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -195,23 +193,15 @@ func TestEverySessionDispatchOpensRunsAtReadCommittedOnARepeatableReadDatabase(t
 
 type sessionQuery func(ctx context.Context, sql string, args ...any) pgx.Row
 
-const testTextTreeStatementTimeout = time.Minute
-
 func eachSessionDispatchOpens(t *testing.T, ctx context.Context, s *Store, read func(name string, query sessionQuery)) {
 	t.Helper()
-	purpose := func(spec Purpose) *PurposePool {
+	separate := func(name string, open func() (*pgxpool.Pool, error)) {
 		t.Helper()
-		pool := NewPurposePool(s.Pool, spec)
-		t.Cleanup(pool.Close)
-		return pool
-	}
-	separate := func(spec Purpose) {
-		t.Helper()
-		pool, err := purpose(spec).Open()
+		pool, err := open()
 		if err != nil {
-			t.Fatalf("open the %s pool: %v", spec.Name, err)
+			t.Fatalf("open the %s pool: %v", name, err)
 		}
-		read("the "+spec.Name+" pool", pool.QueryRow)
+		read("the "+name+" pool", pool.QueryRow)
 	}
 
 	read("the shared pool", s.Pool.QueryRow)
@@ -232,45 +222,44 @@ func eachSessionDispatchOpens(t *testing.T, ctx context.Context, s *Store, read 
 	t.Cleanup(func() { watch.Close(context.Background()) })
 	read("a connection opened from a pooled connection's configuration", watch.QueryRow)
 
-	for _, spec := range []Purpose{
-		testRoomsPurpose, testRoomAppendsPurpose, testCompactionPurpose, testHorizonPurpose, testHealthPurpose, testRelayPurpose,
-	} {
-		separate(spec)
+	separate("document rooms", s.Pool.Rooms)
+	separate("document room appends", s.Pool.RoomAppends)
+	separate("document compaction", s.Pool.Compaction)
+	separate("event horizon", s.Pool.Horizon)
+	separate("health", s.Pool.healthPool)
+	separate("loop leases", func() (*pgxpool.Pool, error) {
+		leases, err := s.Pool.Leases()
+		if err != nil {
+			return nil, err
+		}
+		reservation, err := leases.For("session settings test")
+		if err != nil {
+			return nil, err
+		}
+		return reservation.Pool()
+	})
+	outbox, err := s.Pool.Outbox()
+	if err != nil {
+		t.Fatalf("open the events outbox pool: %v", err)
 	}
-	func() {
-		callers, err := NewLeaseCallers(purpose(testLeasePurpose), int(testLeasePurpose.Size))
-		if err != nil {
-			t.Fatalf("open the loop leases pool: %v", err)
-		}
-		leases, err := callers.For("session settings test")
-		if err != nil {
-			t.Fatalf("reserve a connection of the loop leases pool: %v", err)
-		}
-		leaseConn, err := leases.Acquire(ctx)
-		if err != nil {
-			t.Fatalf("acquire a connection of the loop leases pool: %v", err)
-		}
-		defer leaseConn.Release()
-		read("the loop leases pool", leaseConn.QueryRow)
-	}()
-	trees := testTextTreesPurpose
-	trees.Settings = map[string]string{"statement_timeout": strconv.FormatInt(StatementTimeout(testTextTreeStatementTimeout).Milliseconds(), 10)}
-	for _, spec := range []Purpose{testOutboxPurpose, trees} {
-		opened, err := purpose(spec).Open()
-		if err != nil {
-			t.Fatalf("open the %s pool: %v", spec.Name, err)
-		}
-		read("the "+spec.Name+" pool under the shared pool's decorators", NewPool(opened, WithSameDecorators(s.Pool)).QueryRow)
+	read("the events outbox pool", outbox.QueryRow)
+	if err := s.Pool.OpenRelay(); err != nil {
+		t.Fatalf("open the delivery relay pool: %v", err)
 	}
+	read("the delivery relay pool", s.Pool.relay.Load().QueryRow)
+	trees, err := s.Pool.TextTrees()
+	if err != nil {
+		t.Fatalf("open the display tree fill pool: %v", err)
+	}
+	read("the display tree fill pool", trees.QueryRow)
 
-	listen := purpose(testListenerPurpose)
-	listener, err := Hijack(ctx, s.Pool, listen)
+	listener, err := s.Pool.Listener(ctx)
 	if err != nil {
 		t.Fatalf("open a listener connection: %v", err)
 	}
 	t.Cleanup(func() { listener.Close(context.Background()) })
 	read("a listener connection", listener.QueryRow)
-	dedicated, err := Dedicated(ctx, s.Pool, listen, "session settings test")
+	dedicated, err := s.Pool.Dedicated(ctx, "session settings test")
 	if err != nil {
 		t.Fatalf("open a dedicated connection: %v", err)
 	}
@@ -283,4 +272,15 @@ func eachSessionDispatchOpens(t *testing.T, ctx context.Context, s *Store, read 
 	}
 	t.Cleanup(copied.Close)
 	read("a pool opened from Pool.Config", copied.QueryRow)
+
+	registryConfig, err := s.Pool.RegistryConfig()
+	if err != nil {
+		t.Fatalf("get the registry pool configuration: %v", err)
+	}
+	registry, err := pgxpool.NewWithConfig(ctx, registryConfig)
+	if err != nil {
+		t.Fatalf("open the registry pool: %v", err)
+	}
+	t.Cleanup(registry.Close)
+	read("the registry pool", registry.QueryRow)
 }

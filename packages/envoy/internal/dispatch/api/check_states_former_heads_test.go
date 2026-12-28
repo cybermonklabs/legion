@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
@@ -80,7 +79,10 @@ func newSettlingMarksRig(t *testing.T, issues int) *marksRig {
 	}
 	awaitSettledDocuments(t, r.database)
 	served, _ := newSettlerServer(t, r.database)
-	callers := storetest.LeaseCallers(t, r.database.Pool)
+	callers, err := r.database.Pool.Leases()
+	if err != nil {
+		t.Fatalf("open the lease pool: %v", err)
+	}
 	leases, err := callers.For("check states")
 	if err != nil {
 		t.Fatalf("reserve a lease connection for the settler: %v", err)

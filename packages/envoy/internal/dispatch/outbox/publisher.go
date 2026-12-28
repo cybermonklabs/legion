@@ -82,14 +82,14 @@ type Publisher interface {
 type Deps struct {
 	// Store is what the outbox reads and records events through, and its pool is the one the
 	// publisher hold is taken and renewed on. cmd/dispatch gives it a store on a pool of its own
-	// (PoolPurpose), so the requests queued on the shared pool never hold a publish or a renewal
-	// back.
+	// (store.Pool.Outbox), so the requests queued on the shared pool never hold a publish or a
+	// renewal back.
 	Store     *store.Store
 	Publisher Publisher
 	// Broker wakes the outbox for every event this process commits.
 	Broker *events.Broker
-	// Listen dials the outbox's LISTEN connection (pglisten.Listener.Dial): cmd/dispatch passes a
-	// dial of store.Hijack on its process's listener pool (listenPurpose).
+	// Listen dials the outbox's LISTEN connection (pglisten.Listener.Dial). cmd/dispatch uses
+	// store.Pool.Dedicated with store.OutboxListenerApplicationName.
 	Listen func(ctx context.Context) (*pgx.Conn, error)
 	// StoodBy runs each time a standby tries to take the publisher hold and finds it
 	// held by another process. Nil calls nothing.
@@ -126,11 +126,11 @@ type Deps struct {
 	Intents model.RelayFunc
 	// IntentStore is the store the intent pass and the claim renewal read and write on: the API's
 	// own, where the relay writes its attempt rows (api.Deps.Store), which cmd/dispatch passes.
-	// Their statements carry the relay mark (OnRelayPool), so they run on the relay's own pool
-	// through the shared pool's route (NewRelayRoute), which the boot serves before it builds the
-	// outbox, and on the shared pool where no route serves one, as this package's tests run them.
+	// Their statements carry the relay mark (store.OnRelayPool), so they run on that store's relay
+	// pool, which the boot opens before it builds the outbox (store.Pool.OpenRelay), and on its
+	// shared pool where no relay pool is open, as this package's tests run them.
 	// The outbox's own pool holds two connections, the publisher hold's renewal and the scan's
-	// one statement at a time (PoolSize), and the pass runs beside both, so a third
+	// one statement at a time (store.outboxPoolSize), and the pass runs beside both, so a third
 	// caller there would have a renewal wait behind a batch's statement. Nil reads on Store, as
 	// this package's tests do, whose two stores are one pool.
 	IntentStore *store.Store
@@ -380,9 +380,9 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 	for index := range pending {
 		// What the event sends nothing to again: each subject it reached, and each NATS refused
 		// for good, so a retry of an event that also has a failed destination sends neither.
-		delivered := publishedDestinationSet(pending[index].destinations)
+		delivered := recordedSetOf(pending[index].destinations)
 		for subject := range pending[index].refused {
-			delivered[subject] = struct{}{}
+			delivered.add(subject)
 		}
 		events[index] = &batchEvent{pendingEvent: pending[index], delivered: delivered}
 		if pending[index].due {
@@ -740,10 +740,11 @@ type outcome struct {
 // for the two roads a mention's copy takes outside the chains (model.MentionCopyHolderSQL): the key
 // of every destination of its list that neither an earlier batch (batchEvent.delivered) nor this
 // one (reached) reached, by destination.key, the owner's topic family spelled
-// model.OwedTopicFamily. A destination NATS refused for good is not owed either: one an earlier
-// batch recorded refused is in batchEvent.delivered, and one this batch refused is in refused. The
-// outbox never sends it again, and planChains lets the owner's later events go past it. A role
-// route is the exception: it is recorded as its role topic, not as
+// model.OwedTopicFamily and a session's copy on Dispatch's form spelled as the session's agent
+// subject, the key both roads ask by. A destination NATS refused for good is not owed either: one
+// an earlier batch recorded refused is in batchEvent.delivered, and one this batch refused is in
+// refused. The outbox never sends it again, and planChains lets the owner's later events go past
+// it. A role route is the exception: it is recorded as its role topic, not as
 // the key of the holder it resolved to, because the holder can change before the event's next
 // record - a claim taken over, or one that could not be read becoming readable - and planChains
 // keys the route on whoever holds it at each batch; the copy's road reads the holder when it asks
@@ -767,7 +768,7 @@ func owedKeys(event *batchEvent, reached []string, refused []refusedDestination)
 		owed = append(owed, model.OwedAnySession)
 	}
 	for _, dest := range event.destinationsOf {
-		if _, ok := event.delivered[dest.subject]; ok || slices.Contains(reached, dest.subject) {
+		if event.delivered.has(dest.subject) || slices.Contains(reached, dest.subject) {
 			continue
 		}
 		if slices.ContainsFunc(refused, func(r refusedDestination) bool { return r.subject == dest.subject }) {
@@ -1284,7 +1285,7 @@ type destinations struct {
 	list           []destination
 	seen           map[string]struct{}
 	actions        []mentionAction
-	delivered      map[string]struct{}
+	delivered      recordedSet
 	mentions       mentionDeliveries
 	mentionPending bool
 	directRefusals map[string]struct{}
@@ -1321,7 +1322,7 @@ func (d *destinations) addDestination(dest destination) {
 	if _, ok := d.seen[dest.subject]; ok {
 		return
 	}
-	if _, ok := d.mentions.held[dest.subject]; ok {
+	if d.mentions.held.has(dest.subject) {
 		return
 	}
 	d.seen[dest.subject] = struct{}{}
@@ -1479,7 +1480,7 @@ func eventDestinations(ctx context.Context, deps Deps, item *batchEvent, look lo
 					failures, failed = append(failures, holdErr), append(failed, action)
 					continue
 				}
-				selected.mentions.held[action.destination] = struct{}{}
+				selected.mentions.held.add(action.destination)
 			}
 		}
 		if !performed {
@@ -2133,14 +2134,6 @@ func commentedDocument(event model.Event) string {
 		document = *event.ArtifactID
 	}
 	return document
-}
-
-func publishedDestinationSet(subjects []string) map[string]struct{} {
-	delivered := make(map[string]struct{}, len(subjects))
-	for _, subject := range subjects {
-		delivered[subject] = struct{}{}
-	}
-	return delivered
 }
 
 // Envelope is the envelope the outbox publishes event under and each subject it publishes it on

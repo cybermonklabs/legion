@@ -33,7 +33,10 @@ func TestDispatchShutdownEndsByTheExitDeadlineWhileALeasedPassWaitsOnTheStalledP
 	_, url := testnats.Start(t)
 	hold := testnats.StartHandshakeHold(t, url)
 	publisher := connectDispatchPublisher(t, url, hold.URL())
-	leaseCallers := storetest.LeaseCallers(t, database.Pool)
+	leaseCallers, err := database.Pool.Leases()
+	if err != nil {
+		t.Fatalf("open the lease pool: %v", err)
+	}
 	deliveryReconcileLeases, err := leaseCallers.For("delivery reconcile")
 	if err != nil {
 		t.Fatalf("reserve the delivery reconcile pass's lease connection: %v", err)
@@ -87,7 +90,7 @@ func TestDispatchShutdownEndsByTheExitDeadlineWhileALeasedPassWaitsOnTheStalledP
 	}
 	defer listener.Close()
 	server := &http.Server{Handler: http.NotFoundHandler()}
-	service := docs.New(docs.Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Events: events.NewBroker()})
+	service := docs.New(docs.Deps{Store: database, Events: events.NewBroker()})
 	type stopped struct {
 		deadline time.Time
 		err      error
@@ -97,8 +100,7 @@ func TestDispatchShutdownEndsByTheExitDeadlineWhileALeasedPassWaitsOnTheStalledP
 	signal()
 	go func() {
 		ids <- goroutinetest.ID()
-		pools := processPools{shared: database.Pool, documents: service, leases: leaseCallers, health: healthProbeOf(t, database)}
-		deadline, err := serveUntilStopped(ctx, signal, server, startServing(signal, server, listener), pools,
+		deadline, err := serveUntilStopped(ctx, signal, server, startServing(signal, server, listener), service, database.Pool,
 			func(time.Time) {}, func() {}, func() {}, func() {}, nil, nil, httpDrainBeforeDocuments, shutdownProbes(0))
 		returned <- stopped{deadline, err, time.Now()}
 	}()

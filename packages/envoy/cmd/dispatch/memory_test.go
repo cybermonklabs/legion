@@ -936,9 +936,7 @@ func TestVersionsPastTheDecodeCapRebuildTheDocument(t *testing.T) {
 	server.stop(t)
 
 	history := docstest.HistoryBelowDecodeCap(t, lead, uint64(docs.MaxUpdateItems()))
-	versioned := docs.NewPgVersioned(memory.database)
-	defer versioned.Close()
-	if _, err := versioned.AppendUpdate(ctx, artifactID, history); err != nil {
+	if _, err := docs.NewPgVersioned(memory.database).AppendUpdate(ctx, artifactID, history); err != nil {
 		t.Fatalf("append the compact history just below the decode cap: %v", err)
 	}
 	if _, err := memory.database.Pool.Exec(ctx, `delete from doc_settlements_pending where artifact_id = $1`, artifactID); err != nil {

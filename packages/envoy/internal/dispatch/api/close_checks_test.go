@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -759,7 +758,7 @@ func TestACloseRechecksAChangedStoredBranchAnswer(t *testing.T) {
 		})
 	settlement := &afterCloseSettlementDocs{}
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documents := docs.New(docs.Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Settle: time.Hour})
+		documents := docs.New(docs.Deps{Store: database, Settle: time.Hour})
 		shutDownAtEnd(t, documents)
 		settlement.API = documents
 		return settlement
@@ -797,7 +796,7 @@ func TestACloseDoesNotUseAPassSupersededByAConcurrentFail(t *testing.T) {
 		func(string, string) (int, string) { return http.StatusOK, "diverged" })
 	settlement := &afterCloseSettlementDocs{}
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documents := docs.New(docs.Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Settle: time.Hour})
+		documents := docs.New(docs.Deps{Store: database, Settle: time.Hour})
 		shutDownAtEnd(t, documents)
 		settlement.API = documents
 		return settlement

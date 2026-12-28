@@ -19,7 +19,7 @@ func TestShutdownsDrainWakesOnceWhenARoomsHeldAppendLands(t *testing.T) {
 	const held = 500 * time.Millisecond
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
-	persist := testVersioned(t, database)
+	persist := NewPgVersioned(database)
 	var counting atomic.Bool
 	var committed, started atomic.Bool
 	var wakes, wakesAtCommit, wakesAtStart atomic.Int64

@@ -14,7 +14,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/pmezard/go-difflib/difflib"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -366,24 +365,16 @@ func openUnmigrated(ctx context.Context, label, databaseURL string, out io.Write
 func gatedDocumentService(database *store.Store, specRoots string, origins text.Origins,
 	// kept for one release: decisions-step
 	dryRun bool,
-	label string, out io.Writer) (service *docs.Service, stop func(), ok bool) {
-	listen := store.NewPurposePool(database.Pool, listenPurpose)
-	service = docs.New(docs.Deps{Store: database, Events: events.NewBroker(), Origins: origins,
-		Dedicated: func(ctx context.Context, applicationName string) (*pgx.Conn, error) {
-			return store.Dedicated(ctx, database.Pool, listen, applicationName)
-		},
+	label string, out io.Writer) (*docs.Service, bool) {
+	service := docs.New(docs.Deps{Store: database, Events: events.NewBroker(), Origins: origins,
 		// kept for one release: decisions-step
 		NoCompactionQueue: dryRun})
-	stop = func() {
-		_ = service.Shutdown(context.Background())
-		listen.Close()
-	}
 	if _, err := api.NewSpecForm(specRoots, origins, service); err != nil {
 		fmt.Fprintf(out, "%s: %v\n", label, err)
-		stop()
-		return nil, nil, false
+		_ = service.Shutdown(context.Background())
+		return nil, false
 	}
-	return service, stop, true
+	return service, true
 }
 
 func backfillBlockIDs(ctx context.Context, databaseURL, specRoots string, origins text.Origins, out io.Writer) int {
@@ -392,14 +383,14 @@ func backfillBlockIDs(ctx context.Context, databaseURL, specRoots string, origin
 		return 1
 	}
 	defer database.Pool.Close()
-	service, stop, ok := gatedDocumentService(database, specRoots, origins,
+	service, ok := gatedDocumentService(database, specRoots, origins,
 		// kept for one release: decisions-step
 		false,
 		"backfill-block-ids", out)
 	if !ok {
 		return 1
 	}
-	defer stop()
+	defer service.Shutdown(context.Background())
 	reports, err := service.BackfillBlockIDs(ctx)
 	if err != nil {
 		fmt.Fprintf(out, "backfill-block-ids: %v\n", err)
@@ -473,14 +464,14 @@ func runDecisionsStep(ctx context.Context, name string, convert bool, args []str
 		fmt.Fprintf(stderr, "%s: the database holds no project %q; --project takes a project's key as the projects table holds it\n", name, key)
 		return 2
 	}
-	documents, stop, ok := gatedDocumentService(database, specRootsSetting(env), origins,
+	documents, ok := gatedDocumentService(database, specRootsSetting(env), origins,
 		// kept for one release: decisions-step
 		*dryRun,
 		name, stdout)
 	if !ok {
 		return 1
 	}
-	defer stop()
+	defer documents.Shutdown(context.Background())
 	step := docs.NewDecisionStep(database, buildCommit, slog.New(slog.NewTextHandler(stderr, nil)))
 	step.UseDocuments(documents)
 	pass, err := step.RunByHand(ctx, key, convert, *dryRun)
@@ -543,14 +534,14 @@ func backfillAnchorBlocks(ctx context.Context, databaseURL, specRoots string, or
 		return 1
 	}
 	defer database.Pool.Close()
-	service, stop, ok := gatedDocumentService(database, specRoots, origins,
+	service, ok := gatedDocumentService(database, specRoots, origins,
 		// kept for one release: decisions-step
 		false,
 		"backfill-anchor-blocks", out)
 	if !ok {
 		return 1
 	}
-	defer stop()
+	defer service.Shutdown(context.Background())
 	reports, err := service.BackfillBlockIDs(ctx)
 	if err != nil {
 		fmt.Fprintf(out, "backfill-anchor-blocks: stamp document blocks: %v\n", err)

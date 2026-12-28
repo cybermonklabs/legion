@@ -29,7 +29,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/lanestest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -116,6 +115,7 @@ type windowTestGitHub struct {
 	beforeDirect         func()
 	beforeDirectContext  func(context.Context)
 	beforeDirectOf       func(repo string)
+	beforeReviews        func()
 	beforeREST           func()
 	queue                []any
 	directReads          int
@@ -246,7 +246,7 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 			!strings.Contains(body.Query, "updatedAt headRefOid headRefName")
 		readinessQueryTime := state.readinessQueryTime
 		beforeQuery, beforeQueue, beforeQueueOf, beforeDirect, beforeDirectContext, beforeDirectOf, holdReviews := state.beforeQuery, state.beforeQueue, state.beforeQueueOf, state.beforeDirect, state.beforeDirectContext, state.beforeDirectOf, state.holdReviews
-		beforeList := state.beforeList
+		beforeList, beforeReviews := state.beforeList, state.beforeReviews
 		queueOf := state.nameWithOwner(body.Variables)
 		state.mu.Unlock()
 		if rollup && !allowRollup {
@@ -275,6 +275,9 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 		}
 		if beforeDirectOf != nil && strings.Contains(body.Query, "pullRequest(number:$n0)") {
 			beforeDirectOf(queueOf)
+		}
+		if beforeReviews != nil && strings.Contains(body.Query, "pullRequest(number:$number)") {
+			beforeReviews()
 		}
 		if holdReviews != nil && strings.Contains(body.Query, "pullRequest(number:$number)") {
 			holdReviews()
@@ -531,7 +534,7 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 	})
 	options := []githubapp.Option{githubapp.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t))}
 	if rateLedger {
-		options = append(options, githubapp.WithLimits(lanestest.Limits(t, pool)))
+		options = append(options, githubapp.WithLimits(ratelimit.New(pool)))
 	}
 	if rateClock != nil {
 		options = append(options, githubapp.WithRateLimitClock(rateClock))
@@ -825,7 +828,7 @@ func onInstallationTwo(t *testing.T, r *WindowReconcile, fake *windowTestGitHub)
 
 func requireOnlyLimit(t *testing.T, r *WindowReconcile, scope string) {
 	t.Helper()
-	limits := ratelimit.New(r.pool, nil)
+	limits := ratelimit.New(r.pool)
 	for _, held := range []string{githubapp.AppScope, githubapp.GraphQLScope, githubapp.InstallationScope(1), githubapp.InstallationScope(2), "graphql:installation:1", "graphql:installation:2"} {
 		_, found, err := limits.InForce(t.Context(), held)
 		if err != nil {

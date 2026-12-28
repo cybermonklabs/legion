@@ -412,7 +412,7 @@ func (w *callerWorld) forCaller(t *testing.T, mount callerMount, kind capturedCa
 func callerHookedDocuments(t *testing.T, served *server, deps *Deps, database *store.Store) {
 	t.Helper()
 	service := docs.New(docs.Deps{
-		Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Events: deps.Events, Settle: 20 * time.Millisecond, Origins: text.ServerOrigins(testServerURL, nil, nil),
+		Store: database, Events: deps.Events, Settle: 20 * time.Millisecond, Origins: text.ServerOrigins(testServerURL, nil, nil),
 		Logger: callerQuiet, TestHooks: true,
 	})
 	ctx, cancel := context.WithCancel(context.Background())

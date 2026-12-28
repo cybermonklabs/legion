@@ -431,6 +431,76 @@ func TestPastTimeResultsWriteNothingAndAskGitHubNothing(t *testing.T) {
 
 }
 
+// Whether a result counts can rest on what is current: the issue's plan, for a check whose CI job
+// did not run, or the deploy, for a check of the running program. In each row the newer result does
+// not count, so the older one stands, and the present's standing read keeps both. A read at a cut
+// reads neither the plan nor the deploy and leaves not_counted out, so it keeps both too.
+func TestAStandingReadAtACutKeepsEachVerdictThatMayStand(t *testing.T) {
+	t.Parallel()
+	rig, github := newPastResultsRig(t)
+	handler, database := rig.handler, rig.database
+	type recording struct{ role, commit string }
+	keepsBoth := func(t *testing.T, issue, refusal string, older, newer recording) {
+		t.Helper()
+		var want []string
+		for _, result := range []recording{older, newer} {
+			response := recordResult(t, handler, issue, resultBody("c", "pass", result.commit, map[string]any{"role": result.role}))
+			if response.Code != http.StatusCreated {
+				t.Fatalf("record the %s's result at %s: status=%d body=%s", result.role, result.commit, response.Code, response.Body.String())
+			}
+			want = append([]string{decodeBody[recordedResult](t, response).Result.ID}, want...)
+		}
+		standing := func(when, target string) displaymodel.CheckBlock {
+			t.Helper()
+			response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+			if response.Code != http.StatusOK {
+				t.Fatalf("the standing read %s: status=%d body=%s", when, response.Code, response.Body.String())
+			}
+			check := checkOf(t, decodeBody[issueResults](t, response), "c")
+			var held []string
+			for _, result := range check.Results {
+				held = append(held, result.ID)
+			}
+			if !slices.Equal(held, want) {
+				t.Fatalf("the standing read %s holds the results %v, want the newer and the older, %v", when, held, want)
+			}
+			return check
+		}
+		target := "/api/v1/issues/" + issue + "/results?results=standing"
+		present := standing("of the present", target)
+		if present.Results[0].NotCounted != refusal || present.Results[1].NotCounted != "" {
+			t.Fatalf("the present counts the newer result as %q and the older as %q, want %q and a result that counts",
+				present.Results[0].NotCounted, present.Results[1].NotCounted, refusal)
+		}
+		standing("at the cut", withAsOf(t, target, settledResultsCut(t, database, rig.served)))
+	}
+
+	t.Run("a check whose CI job did not run", func(t *testing.T) {
+		issue := issueInRepository(t, handler, "RPSV", "acme/widgets", "The plan has a tester").Key
+		uploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md",
+			ciCheckBlock("c", `negative_control="Make the fixture fail." ci_check="runme"`))
+		writeHead(t, database, "acme/widgets", 7, headCommit, "open", issue)
+		github.mu.Lock()
+		github.pulls = openPullAt(91, issue)
+		github.mu.Unlock()
+		deliverCIRuns(t, github.record, "acme/widgets", headCommit, []map[string]any{completedRun(81, ciCheckRun, "success")})
+		putPlanRecordOK(t, handler, issue, uuid.NewString(), map[string]any{
+			"actor": daemonSessionOf("RPSV"), "generation": 1, "source": "default",
+			"tasks": []map[string]any{{"id": "default", "steps": []string{"implementer", "tester", "reviewer"}}},
+		})
+		keepsBoth(t, issue, reviewerHasTester, recording{"tester", headCommit}, recording{"reviewer", headCommit})
+	})
+	t.Run("a check of the running program", func(t *testing.T) {
+		issue := issueInRepository(t, handler, "RPSL", "acme/widgets", "The program is deployed").Key
+		uploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md",
+			":::check{#c when=\"after_merge\" subject=\"production\" program=\"renderer\"}\nThe running program answers.\n:::\n")
+		writeKnownMergeOnBase(t, database, "acme/widgets", 101, headCommit, issue, "main", mergeCommit)
+		postDeploy(t, handler, deployBody("renderer", mergeCommit), http.StatusCreated)
+		keepsBoth(t, issue, "it names a commit that the current deploy of the program this check reads does not run",
+			recording{"tester", mergeCommit}, recording{"tester", newHeadCommit})
+	})
+}
+
 func TestARespelledChecksWordsAreLeftOutAtACut(t *testing.T) {
 	t.Parallel()
 	handler, database, served := resultsGitHubServed(t, map[string]bool{"acme/widgets": true}, nil, "main",
