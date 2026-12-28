@@ -11,6 +11,7 @@ import { jump, realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { issue } from "../../__tests__/issue-picks";
 import { reloadKeepingWrites, sameKeyRetryWords } from "../../__tests__/kept-sends-harness";
+import { stubKnownSessions } from "../../__tests__/known-sessions-stub";
 import { pickNamed } from "../../__tests__/list-picks";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -47,7 +48,7 @@ beforeAll(async () => {
 });
 
 beforeEach(() => {
-  knownRead = spyOn(api, "getKnownSessions").mockResolvedValue({ sessions: [] });
+  knownRead = stubKnownSessions();
 });
 
 afterEach(() => {

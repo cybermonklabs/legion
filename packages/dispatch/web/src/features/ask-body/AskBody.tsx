@@ -140,6 +140,7 @@ export interface AskBodyProps {
   renderText: AskTextRenderer;
   rewrite: (id: string, bounds: WriteBounds, instructions?: string) => Promise<AskRewriteAnswer>;
   kindWords: boolean;
+  showHighUrgency?: boolean;
   thread?: ReactNode;
 }
 
@@ -153,6 +154,7 @@ export function AskBody({
   form,
   frame,
   kindWords,
+  showHighUrgency = false,
   markRecord,
   marks,
   onAnswered,
@@ -266,7 +268,8 @@ export function AskBody({
     [askedBack, formRef, takeChoiceFocus]
   );
   const urgency = askUrgency(displayedAsk.urgency);
-  const drawsUrgencyWord = kindWords && (urgency === "blocking" || urgency === "high");
+  const drawsUrgencyWord =
+    urgency === "high" ? kindWords || showHighUrgency : urgency === "blocking" && kindWords;
   const turnHolder = askTurnHolder(displayedAsk, (threadQuery.data?.replies ?? []).at(-1));
   const viewer = useQuery(whoAmIQuery()).data?.login;
   const [root, setRoot] = useState<HTMLDivElement | null>(null);
