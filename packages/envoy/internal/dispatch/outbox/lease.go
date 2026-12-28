@@ -651,10 +651,10 @@ func (o *Outbox) serve(ctx context.Context, hold *duty.Hold, passLost <-chan str
 				switch {
 				case ctx.Err() != nil:
 					return stopping
-				case end.fenced:
-					return holdLost
 				case end.natsLost:
 					return natsLost
+				case end.fenced:
+					return holdLost
 				}
 				fullPass, failedPass, passLostNATS := o.publishFallbackCopies(ctx, hold)
 				if ctx.Err() != nil {
@@ -755,7 +755,8 @@ type scanEnd struct {
 // another process is not held by a send waiting out a connection that will not come back; each
 // settles the sends it had in flight as lost, records what NATS answered and releases the rest,
 // as a stopping process's batch does. It returns why it stopped, once every batch it started
-// has returned, each fenced by the hold's deadline itself. A wake it took and did not use is
+// has returned, each fenced by the hold's deadline itself, and, where a batch's own failure ended
+// it, once a probe one of the others left unanswered has answered (probeFails). A wake it took and did not use is
 // given back (signal), so the scan serve starts next sees it. Every batch that sent anything is
 // logged as a sent batch with this process's instance, the span of event ids it sent, how many
 // events it sent at least one envelope of (sent) and how many it marked published (published).
@@ -772,6 +773,7 @@ func (o *Outbox) scan(ctx context.Context, hold fence) scanEnd {
 	defer endBatches()
 	done := make(chan ranBatch, concurrentBatches)
 	var end scanEnd
+	var unansweredProbe <-chan error
 	inflight, due, stop, missed := 0, true, false, false
 	for {
 		if due && !stop && inflight < concurrentBatches {
@@ -801,6 +803,9 @@ func (o *Outbox) scan(ctx context.Context, hold fence) scanEnd {
 				missed, due = false, true
 				continue
 			}
+			if end.failed && !end.natsLost && !end.fenced && !o.pastDeadline(hold) {
+				end.natsLost = probeFails(ctx, unansweredProbe)
+			}
 			if due {
 				o.signal()
 			}
@@ -812,25 +817,28 @@ func (o *Outbox) scan(ctx context.Context, hold fence) scanEnd {
 		case ran := <-done:
 			inflight--
 			batch := ran.batch
+			if batch.unansweredProbe != nil {
+				unansweredProbe = batch.unansweredProbe
+			}
 			if batch.sent > 0 {
 				slog.Info("dispatch outbox: sent batch", "instance", o.instance,
 					"sent", batch.sent, "published", batch.published, "first_id", batch.firstID, "last_id", batch.lastID, "started", batch.started)
 			}
+			// A batch this scan ended, or the process's stop ended, reports that end and not
+			// a failure of its own.
+			if ran.err != nil && batches.Err() == nil {
+				slog.Error("dispatch outbox: scan", "instance", o.instance, "error", ran.err)
+				end.failed = true
+			}
 			switch {
+			case batch.natsLost:
+				end.natsLost, stop = true, true
+				endBatches()
 			case ran.err != nil:
-				// A batch this scan ended, or the process's stop ended, reports that end and not
-				// a failure of its own.
-				if batches.Err() == nil {
-					slog.Error("dispatch outbox: scan", "instance", o.instance, "error", ran.err)
-					end.failed = true
-				}
 				stop = true
 				endBatches()
 			case batch.fenced:
 				end.fenced, stop = true, true
-				endBatches()
-			case batch.natsLost:
-				end.natsLost, stop = true, true
 				endBatches()
 			case batch.blocked:
 				stop = true

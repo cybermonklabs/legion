@@ -11,9 +11,9 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 )
 
@@ -152,5 +152,5 @@ func rewriteInstructions(given string) (string, error) {
 		return "", errorf(apicode.RewriteInstructionsTooLong, "%s",
 			routeDescriptionNumbers.Sprintf("a Rewrite's instructions hold at most %d characters, and these hold %d", rewriteInstructionsMax, count))
 	}
-	return pmdoc.LineFeeds(instructions), nil
+	return lineending.ToLF(instructions), nil
 }
