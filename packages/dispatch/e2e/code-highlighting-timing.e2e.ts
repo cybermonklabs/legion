@@ -26,11 +26,20 @@ function drawnBlocks(info: string): string {
 async function firstDraw(page: Page, issueKey: string, blocks: string): Promise<void> {
   await page.goto(`/issues/${issueKey}/artifact/spec?v=1`);
   const region = page.getByRole("region", { name: "Document version 1" });
-  await expect(region.locator(blocks)).toHaveCount(DRAWN_BLOCKS);
+  await expect(
+    region.locator(blocks),
+    `${issueKey} draws its blocks while no timer fires and no request of its own is answered`
+  ).toHaveCount(DRAWN_BLOCKS, { timeout: 0 });
   await page.evaluate(() => {
     if (window.codeFirstDraw === undefined) throw new Error("the page holds no first-draw watch");
     return window.codeFirstDraw;
   });
+}
+
+function withoutIds(url: string): string {
+  return url
+    .replace(/CORE-\d+/g, "CORE")
+    .replace(/[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}/g, "id");
 }
 
 async function mainThreadMs(cdp: CDPSession): Promise<number> {
@@ -41,7 +50,7 @@ async function mainThreadMs(cdp: CDPSession): Promise<number> {
 }
 
 // SLOW(>=2s): loads a version of 20 highlighted code blocks and one of the same blocks plain, seven times each.
-test("the first draw of 20 highlighted code blocks of 40 lines waits for no highlighter and takes the main thread at most 10% longer than of the same blocks plain, shortest of 7 loads", async ({
+test("the first draw of 20 highlighted code blocks of 40 lines waits for no timer and no request of its own, and takes the main thread at most 10% longer than of the same blocks plain, shortest of 7 loads", async ({
   context,
   page,
 }) => {
@@ -58,6 +67,12 @@ test("the first draw of 20 highlighted code blocks of 40 lines waits for no high
     title: "Plain",
   });
   await page.addInitScript((count) => {
+    const soon = window.setTimeout;
+    Object.assign(window, {
+      setInterval: () => 0,
+      setTimeout: (run: TimerHandler, wait = 0, ...given: unknown[]) =>
+        wait > 0 ? 0 : soon(run, 0, ...given),
+    });
     const { promise, resolve } = Promise.withResolvers<void>();
     window.codeFirstDraw = promise;
     const watch = new MutationObserver(() => {
@@ -67,11 +82,17 @@ test("the first draw of 20 highlighted code blocks of 40 lines waits for no high
     });
     watch.observe(document, { childList: true, subtree: true });
   }, DRAWN_BLOCKS);
-  const asked = Promise.withResolvers<void>();
+  let plainAsks = true;
+  const plainRequests = new Set<string>();
+  const held: string[] = [];
   const drawn = Promise.withResolvers<void>();
-  await context.route("**/assets/code-highlighting.worker-*.js", async (route) => {
-    asked.resolve();
-    await drawn.promise;
+  await context.route("**/*", async (route) => {
+    const request = withoutIds(route.request().url());
+    if (plainAsks) plainRequests.add(request);
+    else if (!plainRequests.has(request)) {
+      held.push(request);
+      await drawn.promise;
+    }
     await route.continue();
   });
   const cdp = await context.newCDPSession(page);
@@ -83,6 +104,7 @@ test("the first draw of 20 highlighted code blocks of 40 lines waits for no high
       plain.key,
       'pre:not([data-language]) > code, pre[data-language=""] > code'
     );
+    plainAsks = false;
     draws.plain.push(await mainThreadMs(cdp));
     await firstDraw(page, highlighted.key, 'pre[data-language="go"] > code');
     draws.highlighted.push(await mainThreadMs(cdp));
@@ -90,10 +112,12 @@ test("the first draw of 20 highlighted code blocks of 40 lines waits for no high
   const tokens = page
     .getByRole("region", { name: "Document version 1" })
     .locator(".proof-code-token");
-  await asked.promise;
+  await expect
+    .poll(() => held, { message: "the highlighter's file is among the requests held", timeout: 0 })
+    .toContainEqual(expect.stringContaining("/assets/code-highlighting.worker-"));
   await expect(tokens).toHaveCount(0);
   drawn.resolve();
-  await expect(tokens.first()).toBeAttached();
+  await expect(tokens.first()).toBeAttached({ timeout: 0 });
   const reading = JSON.stringify(draws);
   test.info().annotations.push({
     description: reading,
