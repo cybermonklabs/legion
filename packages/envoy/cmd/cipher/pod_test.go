@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net/http"
@@ -15,7 +16,10 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
+	"github.com/sjawhar/envoy/internal/cipher/proof"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestEnrollPodProvesTheKeyItKeeps(t *testing.T) {
@@ -111,5 +115,99 @@ func TestEnrollPodAgainstTheBrokerWaitsOutAnUnreadableKeySetsRetryAfter(t *testi
 	}
 	if _, err := os.Stat(filepath.Join(out, enrollmentErrorFile)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("%s is left in the key directory (%v); want no refusal recorded once the command enrolled", enrollmentErrorFile, err)
+	}
+}
+
+func TestEnrollPodWhoseKeyDirectoryWasEmptiedWaitsOutTheLostKeysLease(t *testing.T) {
+	// Not parallel: t.Setenv of AGENT_SECRETS_URL, which enrolPod reads through brokerBaseURL
+	rig := ciphertest.NewRig(t)
+	t.Setenv("AGENT_SECRETS_URL", rig.URL)
+	podUID := uuid.NewString()
+	tokenFile := writePodToken(t, rig.MintAccountPodToken(t, ciphertest.DaemonAccount, podUID, time.Hour))
+
+	var stdout, stderr strings.Builder
+	if code := cmdEnrollPod("legion-daemon", tokenFile, filepath.Join(t.TempDir(), "keys"), podProjects{}, &stdout, &stderr); code != 0 {
+		t.Fatalf("the pod's first enroll --pod = exit %d, stderr %q", code, stderr.String())
+	}
+	lost := strings.TrimSpace(stdout.String())
+
+	out := filepath.Join(t.TempDir(), "keys")
+	fake := clocktest.New(time.Now())
+	var runOut, runErr bytes.Buffer
+	exited := make(chan int, 1)
+	go func() {
+		exited <- enrolPod(fake, "legion-daemon", tokenFile, out, podProjects{}, brokerBaseURL(), "agent-secrets enroll", &runOut, &runErr)
+	}()
+	type step struct {
+		exited bool
+		code   int
+		until  time.Time
+	}
+	next := func() step {
+		return testwait.Until(t, "enroll --pod to arm a wait on its clock or to exit", func() (step, bool) {
+			select {
+			case code := <-exited:
+				return step{exited: true, code: code}, true
+			default:
+			}
+			if armed := fake.Armed(); len(armed) > 0 {
+				return step{until: armed[0]}, true
+			}
+			return step{}, false
+		})
+	}
+	first := next()
+	if first.exited {
+		t.Fatalf("enroll --pod over the emptied key directory of a pod whose enrollment %s is live = exit %d, stderr %q; want it to wait until that enrollment's lease ends, then enrol", lost, first.code, runErr.String())
+	}
+	if wait := first.until.Sub(fake.Now()); wait != lostKeyPoll {
+		t.Fatalf("enroll --pod armed a wait of %s, want %s before it asks again", wait, lostKeyPoll)
+	}
+	if _, err := rig.Store.Pool.Exec(context.Background(), `update enrollments set lease_expires_at = now() - interval '1 second' where id=$1`, lost); err != nil {
+		t.Fatalf("end the lease of the lost key's enrollment %s: %v", lost, err)
+	}
+	fake.Set(first.until)
+	last := next()
+	if !last.exited {
+		t.Fatalf("enroll --pod armed another wait, until %s, once the lost key's lease had ended; want it enrolled at once", last.until)
+	}
+	if last.code != 0 {
+		t.Fatalf("enroll --pod once the lost key's lease ended = exit %d, stderr %q; want it enrolled", last.code, runErr.String())
+	}
+	id := strings.TrimSpace(runOut.String())
+	if id == "" || id == lost {
+		t.Fatalf("enroll --pod printed %q, want a new enrollment in place of the lost key's %s", id, lost)
+	}
+	key, err := loadKey(filepath.Join(out, keyFile), outKeyFile)
+	if err != nil {
+		t.Fatalf("read the key enroll --pod wrote: %v", err)
+	}
+	want, err := proof.Thumbprint(&key.PublicKey)
+	if err != nil {
+		t.Fatalf("thumbprint the key enroll --pod wrote: %v", err)
+	}
+	var thumbprint, runtimeID string
+	if err := rig.Store.Pool.QueryRow(context.Background(), `select thumbprint, runtime_id from enrollments where id=$1 and revoked_at is null`, id).
+		Scan(&thumbprint, &runtimeID); err != nil {
+		t.Fatalf("read the enrollment %q the command printed: %v", id, err)
+	}
+	if thumbprint != want || runtimeID != podUID {
+		t.Fatalf("the new enrollment holds key %s for runtime %s, want key %s of the emptied directory for pod %s", thumbprint, runtimeID, want, podUID)
+	}
+	var revoked bool
+	if err := rig.Store.Pool.QueryRow(context.Background(), `select revoked_at is not null from enrollments where id=$1`, lost).Scan(&revoked); err != nil || !revoked {
+		t.Fatalf("the lost key's enrollment %s ended = %v (%v), want it ended", lost, revoked, err)
+	}
+	said := runErr.String()
+	for _, words := range []string{"pod uid " + podUID, "HTTP 409 ALREADY_ENROLLED", "while that enrollment is live", "waits for its lease to end"} {
+		if !strings.Contains(said, words) {
+			t.Errorf("stderr %q does not say %q", said, words)
+		}
+	}
+	if got, err := readTrimmed(filepath.Join(out, enrollmentFile)); err != nil || got != id {
+		t.Fatalf("the enrollment file = %q (%v), want %s", got, err, id)
+	}
+	if _, err := os.Stat(filepath.Join(out, enrollmentErrorFile)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("%s is left in the key directory (%v); want it gone once the command enrolled", enrollmentErrorFile, err)
 	}
 }

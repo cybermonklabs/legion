@@ -378,6 +378,17 @@ refused `ALREADY_ENROLLED` — and records what the broker said in `<out>/enroll
 every later `agent-secrets` call in that directory reads out to the caller. A run that succeeds
 removes it.
 
+One refusal is waited out instead: `ALREADY_ENROLLED` to a directory that holds no `enrollment`.
+That is a pod whose key directory was emptied while its enrollment stayed live, as when the pod's
+microVM restarts and the in-memory volume that held `key.pem` starts empty under the same pod UID.
+The broker keeps that slot for the lost key until its lease ends (`BROKER_LEASE_SECONDS`, 900 s by
+default) and gives a token copied out of a pod no way to push a live key aside, so `enroll --pod`
+logs in and asks again every minute, for at most an hour from its start. Its first refusal writes
+one line to stderr and `<out>/enrollment.error` naming the pod and the wait; a run whose slot frees
+in that hour enrols the new key and removes the file. A slot still live after an hour is renewed
+by something else, and the run exits 1 with a line saying so. A directory that holds `enrollment`
+exits 1 at the refusal, as before.
+
 A broker that cannot check the pod's token, because the discovery document or the key set of the
 token's issuer cannot be read, refuses nothing: it answers 503 with `Retry-After`. `enroll --pod`
 waits that wait out and asks again, on its login, its enrolment and the renewal of an enrollment

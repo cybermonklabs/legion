@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  `agent-secrets enroll --pod` no longer exits when the broker answers `409 ALREADY_ENROLLED` to a key directory that holds no `enrollment`, as after a restart of the pod's microVM empties its in-memory key directory while the lost key's enrollment is still live. It logs in and asks again every minute until that lease ends, for at most an hour, and says so on stderr and in `enrollment.error`. A directory that holds `enrollment` still exits at the refusal.
+time: 2026-12-28T05:55:27Z
+custom:
+  Issue: INFRA-9191

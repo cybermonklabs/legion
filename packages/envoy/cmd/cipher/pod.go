@@ -140,32 +140,72 @@ func cmdEnrollPod(service, tokenFile, out string, projects podProjects, stdout, 
 	return enrolPod(clock.Real(), service, tokenFile, out, projects, base, prefix, stdout, stderr)
 }
 
+const (
+	lostKeyPoll   = time.Minute
+	lostKeyBudget = time.Hour
+)
+
 func enrolPod(clk podClock, service, tokenFile, out string, projects podProjects, base cipheraddr.Address, prefix string, stdout, stderr io.Writer) int {
+	started := clk.Now()
+	for waited := false; ; waited = true {
+		code, held := enrolPodOnce(clk, service, tokenFile, out, projects, base, prefix, stdout, stderr)
+		if held == nil {
+			return code
+		}
+		if clk.Now().Sub(started) >= lostKeyBudget {
+			recordPodRefusal(stderr, out, prefix, fmt.Sprintf("%s --pod: this pod (%s) could not enrol: its enrollment under a key that is not in %s stayed live for %s, four times the broker's default lease of 15 minutes, so something still renews it or a broker outage holds its lease (%s); asked %s",
+				prefix, held.identity, outDir, lostKeyBudget, refusalWords(held.refused), brokerSource(base)))
+			return 1
+		}
+		if !waited {
+			recordPodRefusal(stderr, out, prefix, fmt.Sprintf("%s --pod: this pod (%s) holds a live enrollment under a key that is not in %s, as when a restart of the pod's VM empties that directory; the broker refuses a new key while that enrollment is live (%s), so enroll --pod waits for its lease to end and asks again every %s, for at most %s",
+				prefix, held.identity, outDir, refusalWords(held.refused), lostKeyPoll, lostKeyBudget))
+		}
+		<-clk.After(lostKeyPoll)
+	}
+}
+
+type lostKeyHold struct {
+	identity podIdentity
+	refused  *apiError
+}
+
+func heldByLostKey(err error, out string) *apiError {
+	var refused *apiError
+	if !errors.As(err, &refused) || refused.Status != http.StatusConflict || refused.Code != "ALREADY_ENROLLED" || exists(filepath.Join(out, enrollmentFile)) {
+		return nil
+	}
+	return refused
+}
+
+func recordPodRefusal(stderr io.Writer, out, prefix, line string) {
+	fmt.Fprintln(stderr, line)
+	if !exists(filepath.Join(out, keyFile)) {
+		return
+	}
+	if err := writeFileAtomic(filepath.Join(out, enrollmentErrorFile), []byte(line+"\n")); err != nil {
+		fmt.Fprintf(stderr, "%s --pod: record that refusal in %s in %s: %v\n", prefix, enrollmentErrorFile, outDir, redact.File(err))
+	}
+}
+
+func enrolPodOnce(clk podClock, service, tokenFile, out string, projects podProjects, base cipheraddr.Address, prefix string, stdout, stderr io.Writer) (int, *lostKeyHold) {
 	ctx := context.Background()
 	outages := podOutages{clock: clk, started: clk.Now()}
-	refuse := func(line string) {
-		fmt.Fprintln(stderr, line)
-		if !exists(filepath.Join(out, keyFile)) {
-			return
-		}
-		if err := writeFileAtomic(filepath.Join(out, enrollmentErrorFile), []byte(line+"\n")); err != nil {
-			fmt.Fprintf(stderr, "%s --pod: record that refusal in %s in %s: %v\n", prefix, enrollmentErrorFile, outDir, redact.File(err))
-		}
-	}
+	refuse := func(line string) { recordPodRefusal(stderr, out, prefix, line) }
 	token, err := readPodToken(tokenFile)
 	if err != nil {
 		refuse(fmt.Sprintf("%s --pod: %v", prefix, err))
-		return 1
+		return 1, nil
 	}
 	identity, err := podClaims(token)
 	if err != nil {
 		refuse(fmt.Sprintf("%s --pod: %v", prefix, err))
-		return 1
+		return 1, nil
 	}
 	launcherKey, err := proof.NewKey()
 	if err != nil {
 		refuse(fmt.Sprintf("%s --pod: generate the login key: %v", prefix, err))
-		return 1
+		return 1, nil
 	}
 	c := newClient(base)
 	var credentialID string
@@ -183,21 +223,21 @@ func enrolPod(clk podClock, service, tokenFile, out string, projects podProjects
 	})
 	if signErr != nil {
 		refuse(fmt.Sprintf("%s --pod: sign the login request: %v", prefix, signErr))
-		return 1
+		return 1, nil
 	}
 	if err != nil {
 		refuse(podRefusal(prefix, "log in", identity, base, err) + personLoginRefusal(service, err))
-		return 1
+		return 1, nil
 	}
 	key, err := enrollSessionKey(out)
 	if err != nil {
 		refuse(fmt.Sprintf("%s --pod: %v", prefix, err))
-		return 1
+		return 1, nil
 	}
 	thumbprint, err := proof.Thumbprint(&key.PublicKey)
 	if err != nil {
 		refuse(fmt.Sprintf("%s --pod: thumbprint: %v", prefix, err))
-		return 1
+		return 1, nil
 	}
 	launcher := &podLauncherSigner{key: launcherKey, credentialID: credentialID}
 	var enrollmentID string
@@ -206,9 +246,12 @@ func enrolPod(clk podClock, service, tokenFile, out string, projects podProjects
 		enrollmentID, alreadyLive, err = c.CreatePodEnrollment(ctx, launcher, identity.runtimeID(), thumbprint, token, projects.keys)
 		return err
 	})
+	if refused := heldByLostKey(err, out); refused != nil {
+		return 1, &lostKeyHold{identity: identity, refused: refused}
+	}
 	if err != nil {
 		refuse(podRefusal(prefix, "enrol", identity, base, err) + projects.refusal(err))
-		return 1
+		return 1, nil
 	}
 	if alreadyLive {
 		session := &fileSigner{key: key, enrollmentID: enrollmentID}
@@ -217,12 +260,12 @@ func enrolPod(clk podClock, service, tokenFile, out string, projects podProjects
 			return err
 		}); err != nil {
 			refuse(podRefusal(prefix, "renew the lease of the enrollment it already holds", identity, base, err))
-			return 1
+			return 1, nil
 		}
 	}
 	if err := writeFileAtomic(filepath.Join(out, enrollmentFile), []byte(enrollmentID+"\n")); err != nil {
 		refuse(fmt.Sprintf("%s --pod: write %s in %s: %v", prefix, enrollmentFile, outDir, redact.File(err)))
-		return 1
+		return 1, nil
 	}
 	if err := os.Remove(filepath.Join(out, enrollmentErrorFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		fmt.Fprintf(stderr, "%s --pod: remove the earlier refusal in %s in %s: %v\n", prefix, enrollmentErrorFile, outDir, redact.File(err))
@@ -230,7 +273,7 @@ func enrolPod(clk podClock, service, tokenFile, out string, projects podProjects
 	fmt.Fprintf(stderr, "%s --pod: enrolled; keep this lease alive with: AGENT_SECRETS_KEY_DIR=%s agent-secrets renew --pod-token-file %s\n",
 		prefix, shellword.Word(out), shellword.Word(tokenFile))
 	fmt.Fprintln(stdout, idWords(base, enrollmentID))
-	return 0
+	return 0, nil
 }
 
 func podRefusal(prefix, what string, identity podIdentity, base cipheraddr.Address, err error) string {
