@@ -1,14 +1,14 @@
-# nats-catchup-production-input-filled: the production inputs carry one catch-up storage row, so the production render gives CATCHUP_STORE a storage import.
+# nats-catchup-production-input-filled: the production inputs carry a third catch-up storage row, so the production render gives CATCHUP_STORE an import that catch-up does not need.
 # package: ./infra/core/
 # must fail: TestEachStepRendersItsGolden
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -937,7 +937,7 @@
- // through checkContextService, checkContextStream and checkReader, and a service row whose subject
- // an earlier row names, which the declaration would export with two responses or import twice.
- func topologyInputs(stores []topology.Store, rows topology.ContextSourceRows, edgeMachines []string) (Inputs, error) {
--	in := Inputs{EdgeMachines: slices.Clone(edgeMachines)}
-+	in := Inputs{EdgeMachines: slices.Clone(edgeMachines), CatchupStorageCalls: []CatchupStorageCall{{Call: jsAPI + "STREAM.INFO." + native.MailboxStream, Target: native.MailboxStream, Response: topology.ResponseSingleton}}}
- 	for _, row := range rows.Services {
- 		service := ContextService{Subject: row.Subject, Local: row.Local, Response: Response{Type: row.Response}}
- 		if err := checkContextService(service); err != nil {
+@@ -944,7 +944,7 @@
+ 	if err != nil {
+ 		return Inputs{}, err
+ 	}
+-	in.CatchupStorageCalls = catchupStorageCalls()
++	in.CatchupStorageCalls = append(catchupStorageCalls(), CatchupStorageCall{Call: jsAPI + "STREAM.INFO." + native.MailboxStream, Target: native.MailboxStream, Response: topology.ResponseSingleton})
+ 	return in, nil
+ }
+ 

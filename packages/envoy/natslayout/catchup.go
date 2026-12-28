@@ -18,7 +18,7 @@ import (
 type catchupTarget struct{ stream, durable string }
 
 // catchupTargets are the targets of catch-up's storage calls by the name a row gives each: its
-// eight stores, a bucket by its stream, and its two durables, each on the stream it reads.
+// nine stores, a bucket by its stream, and its two durables, each on the stream it reads.
 func catchupTargets() map[string]catchupTarget {
 	targets := map[string]catchupTarget{
 		topology.CatchupRequestsDurable:    {stream: topology.CatchupRequestsStream, durable: topology.CatchupRequestsDurable},
@@ -27,11 +27,22 @@ func catchupTargets() map[string]catchupTarget {
 	for _, stream := range []string{
 		native.MailboxStream, bus.Stream, kvStream + native.ContextRecordsBucket, topology.CatchupRequestsStream,
 		kvStream + native.TransfersBucket, kvStream + native.PositionsBucket, kvStream + topology.SenderBudgetBucket,
-		topology.ControlStream,
+		kvStream + native.PresenceBucket, topology.ControlStream,
 	} {
 		targets[stream] = catchupTarget{stream: stream}
 	}
 	return targets
+}
+
+// catchupStorageCalls are the calls that catch-up's storage makes today, each on the presence bucket: a
+// put or a delete of any key, and the direct get of the one key at which the service keeps a record of
+// itself.
+func catchupStorageCalls() []CatchupStorageCall {
+	bucket, keys := kvStream+native.PresenceBucket, kvKeys+native.PresenceBucket+"."
+	return []CatchupStorageCall{
+		{Call: keys + ">", Target: bucket, Response: topology.ResponseSingleton},
+		{Call: jsAPI + "DIRECT.GET." + bucket + "." + keys + "_read_service", Target: bucket, Response: topology.ResponseSingleton},
+	}
 }
 
 // catchupStores are the stores only catch-up's storage reaches, which the table holds as stores
@@ -77,7 +88,7 @@ func declaredCaptures(in Inputs) map[string][]string {
 // overlaps a capture of another declared stream, and when it overlaps catch-up's census subject,
 // which stays in the account it is published in, so no row, which lies inside a capture, reaches
 // it. A row is refused with no call or no response type, when its target is none of catch-up's
-// eight stores and two durables, when its call is a direct get of the control store, which sets
+// nine stores and two durables, when its call is a direct get of the control store, which sets
 // no allow_direct and which catch-up reads at its leader alone, and when its call does not name
 // its target: a JetStream API request or an acknowledgement whose stream is not its target's, or,
 // for a durable, whose consumer is not the durable (jsNames), and any other call, a put or a

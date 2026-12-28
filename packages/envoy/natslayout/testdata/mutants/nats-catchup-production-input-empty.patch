@@ -1,0 +1,13 @@
+# nats-catchup-production-input-empty: the production inputs carry no catch-up storage row, so CATCHUP_STORE imports neither the presence bucket's keys nor the read of the service's own record.
+# package: ./natslayout/
+# must fail: TestProductionsCatchupStorageWritesPresencesAndReadsItsOwnRecord
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -944,7 +944,6 @@
+ 	if err != nil {
+ 		return Inputs{}, err
+ 	}
+-	in.CatchupStorageCalls = catchupStorageCalls()
+ 	return in, nil
+ }
+ 

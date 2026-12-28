@@ -1288,8 +1288,32 @@ func TestTheCatchupStorageCallsCrossIntoTheCatchupStoreAccountAlone(t *testing.T
 	}
 }
 
+// Production gives catch-up's storage two calls and no other: at each step
+// CATCHUP_STORE imports the presence bucket's keys and the direct get of the one key at which the
+// service keeps a record of itself, each same-name from the account that holds the bucket, beside
+// $JS.API.INFO, and no other account imports either.
+func TestProductionsCatchupStorageWritesPresencesAndReadsItsOwnRecord(t *testing.T) {
+	t.Parallel()
+	calls := []string{"$KV.envoy_presence.>", "$JS.API.DIRECT.GET.KV_envoy_presence.$KV.envoy_presence._read_service"}
+	in, err := TopologyInputs(nil)
+	require.NoError(t, err)
+	for _, step := range declaredSteps {
+		l := declared(t, step, in)
+		want := []ServiceImport{{Subject: "$JS.API.INFO", From: "JETSTREAM"}}
+		for _, call := range calls {
+			want = append(want, ServiceImport{Subject: call, From: containmentHolderAt(step, "KV_envoy_presence")})
+		}
+		require.Equal(t, want, mustAccount(t, l, "CATCHUP_STORE").ServiceImports, "%s", step)
+		for _, a := range l.Accounts {
+			for _, i := range a.ServiceImports {
+				require.False(t, a.Name != "CATCHUP_STORE" && slices.Contains(calls, i.Subject), "%s imports %s at %s", a.Name, i.Subject, step)
+			}
+		}
+	}
+}
+
 // A catch-up storage row is refused, naming its call and its target, when its target is none of
-// catch-up's eight stores and two durables, or its call does not name its target: a JetStream API
+// catch-up's nine stores and two durables, or its call does not name its target: a JetStream API
 // request or an acknowledgement whose stream token is not its target's stream, or, for a durable,
 // whose consumer token is not the durable, and any other call, a put or a stored publish, that no
 // capture of its target's stream holds whole, a durable's included; a call that only overlaps a
@@ -1309,7 +1333,7 @@ func TestDeclaredRefusesACatchupStorageRowThatDoesNotNameItsTarget(t *testing.T)
 		streams map[string][]string
 		named   []string
 	}{
-		{"no-catchup-store", CatchupStorageCall{Call: "$JS.API.STREAM.INFO.KV_envoy_presence", Target: "KV_envoy_presence", Response: single}, nil, []string{"$JS.API.STREAM.INFO.KV_envoy_presence", "KV_envoy_presence"}},
+		{"no-catchup-store", CatchupStorageCall{Call: "$JS.API.STREAM.INFO.KV_envoy_interests", Target: "KV_envoy_interests", Response: single}, nil, []string{"$JS.API.STREAM.INFO.KV_envoy_interests", "KV_envoy_interests"}},
 		{"control-direct-get", CatchupStorageCall{Call: "$JS.API.DIRECT.GET.ENVOY_CONTROL.notifications.envoy.control.catchup.witness", Target: "ENVOY_CONTROL", Response: single}, nil, []string{"$JS.API.DIRECT.GET.ENVOY_CONTROL.notifications.envoy.control.catchup.witness", "ENVOY_CONTROL"}},
 		{"control-stream-level-direct-get", CatchupStorageCall{Call: "$JS.API.DIRECT.GET.ENVOY_CONTROL", Target: "ENVOY_CONTROL", Response: single}, nil, []string{"$JS.API.DIRECT.GET.ENVOY_CONTROL", "ENVOY_CONTROL"}},
 		{"another-stores-info", CatchupStorageCall{Call: "$JS.API.STREAM.INFO.KV_envoy_presence", Target: "KV_envoy_transfers", Response: single}, nil, []string{"$JS.API.STREAM.INFO.KV_envoy_presence", "KV_envoy_transfers"}},

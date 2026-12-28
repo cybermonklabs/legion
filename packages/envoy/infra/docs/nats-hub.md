@@ -1676,7 +1676,8 @@ Every store sits in `JETSTREAM` at the first hold, and the containment cut moves
 From `CISTATE`, `CLIENTS` imports the private-projects bucket's key writes, which Dispatch makes, and the consumer create of each listing of it.
 The intake receiver sits in `INTAKE`, an account of its own with no JetStream: the account that holds its stores, `ENVOY_INTAKE_DELIVERIES` and `OBJ_envoy_intake_bodies` as `internal/intake/stores` declares them, `JETSTREAM` at the first hold and `STORE` at the containment cut, exports its GitHub and Slack delivery publishes, its body store's chunks and metadata, and its JetStream API calls to `INTAKE` alone, each under its own name.
 `CATCHUP_STORE`, catch-up's storage identity's account, has no JetStream either: each of catch-up's storage calls is a same-name service import into it from the account that holds the call's target, and its own stores, `ENVOY_CATCHUP_REQUESTS`, `KV_envoy_transfers` and `KV_envoy_sender_budget`, sit in `JETSTREAM` at the first hold and in `STORE` at the containment cut, crossing into no account but `CATCHUP_STORE`, none into `CLIENTS`.
-The calls and the subjects of catch-up's streams are the declaration's inputs; production gives none, so no catch-up import renders.
+The calls and the subjects of catch-up's streams are the declaration's inputs.
+Production gives two calls, the keys of the presence bucket and the direct get of the read service's own record there, and no subject of a stream.
 
 At the containment cut a push consumer's deliveries reach `CLIENTS` only under its connection's per-account prefix, so a deployment's clients must use their per-account prefixes before the cut is applied.
 The listener names its inboxes under `_INBOX.` and an edge listener under `_INBOX_envoy_edge_<machine id>`, neither per account.

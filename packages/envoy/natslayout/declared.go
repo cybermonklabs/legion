@@ -937,10 +937,15 @@ func validate(l Layout) error {
 }
 
 // TopologyInputs are the declaration's inputs from topology's own table and context-source rows,
-// for the edge machines edgeMachines (topologyInputs): the one converter of those rows, which
-// infra/core's Render takes.
+// for the edge machines edgeMachines (topologyInputs), with the calls of catch-up's storage
+// (catchupStorageCalls): the one converter of those rows, which infra/core's Render takes.
 func TopologyInputs(edgeMachines []string) (Inputs, error) {
-	return topologyInputs(topology.Declared(), topology.ContextSourceCrossing(), edgeMachines)
+	in, err := topologyInputs(topology.Declared(), topology.ContextSourceCrossing(), edgeMachines)
+	if err != nil {
+		return Inputs{}, err
+	}
+	in.CatchupStorageCalls = catchupStorageCalls()
+	return in, nil
 }
 
 // topologyInputs converts the topology table stores and the context-source rows rows into the

@@ -862,9 +862,10 @@ func occupantRequests(step, account string) []string {
 }
 
 var unreviewedOperations = map[string][]string{
-	natslayout.ClientsAccount: {"CONSUMER.DELETE"},
-	natslayout.FanoutAccount:  {"STREAM.INFO", "CONSUMER.RESET", "CONSUMER.INFO", "CONSUMER.MSG.NEXT", "STREAM.MSG.GET", "DIRECT.GET", "STREAM.MSG.DELETE"},
-	natslayout.RoleAccount:    {"DIRECT.GET", "STREAM.MSG.DELETE"},
+	natslayout.ClientsAccount:      {"CONSUMER.DELETE"},
+	natslayout.FanoutAccount:       {"STREAM.INFO", "CONSUMER.RESET", "CONSUMER.INFO", "CONSUMER.MSG.NEXT", "STREAM.MSG.GET", "DIRECT.GET", "STREAM.MSG.DELETE"},
+	natslayout.RoleAccount:         {"DIRECT.GET", "STREAM.MSG.DELETE"},
+	natslayout.CatchupStoreAccount: {"DIRECT.GET"},
 }
 
 func importOperations(step, account string) []string {
@@ -1533,6 +1534,9 @@ func importSend(t *testing.T, step, account string, kind jwt.ExportType, local s
 		for _, k := range todayOwnKeys(rigListener) {
 			sends = append(sends, k.subject())
 		}
+	}
+	if account == natslayout.CatchupStoreAccount {
+		sends = append(sends, "$KV."+native.PresenceBucket+".s1.i1")
 	}
 	if i := slices.IndexFunc(sends, func(send string) bool { return natsserver.SubjectMatchesFilter(send, local) }); i >= 0 {
 		return sends[i]
