@@ -653,8 +653,7 @@ func TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead(t *testing.T) {
 	t.Run("reads", func(t *testing.T) {
 		for _, read := range reads {
 			t.Run(read.name, func(t *testing.T) {
-				// The two fixtures have independent meaning slots. Concurrent cases
-				// can exhaust the slots in only one fixture and compare different modes.
+				// Not parallel: the cases share each fixture's meaning slots and can put only one fixture into keyword fallback.
 				never := absent.search(t, read.absentTarget, "bob")
 				for _, reader := range []string{"bob", "token"} {
 					got := held.search(t, read.target, reader)

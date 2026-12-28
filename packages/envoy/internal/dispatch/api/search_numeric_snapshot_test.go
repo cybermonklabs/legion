@@ -324,8 +324,7 @@ func TestNumericLeadKeysUseTheirAnsweringTransactionsGrants(t *testing.T) {
 		}
 		for _, route := range routes {
 			t.Run(arm.name+" "+route, func(t *testing.T) {
-				// The historical fallback uses a real SQL deadline. Run these cases
-				// before the sibling cases start more databases against the same server.
+				// Not parallel: historical fallback holds a SQL deadline while other cases open databases.
 				if !arm.historical || !arm.timeout {
 					t.Parallel()
 				}

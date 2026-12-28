@@ -40,12 +40,28 @@ func logField(record slog.Record, key string) any {
 func TestTheIndexRetirementWaitsForServingAndTriesAgainUntilTheKeyIsFree(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
-	const graph = "embeddings_cosine"
-	if _, err := database.Pool.Exec(ctx, "create index "+graph+" on public.embeddings using hnsw (embedding vector_cosine_ops) where embedding is not null"); err != nil {
-		t.Fatalf("rebuild %s: %v", graph, err)
+	wantDropped := []string{"public.embeddings_cosine", "public.user_threads_unread", "public.user_threads_dismissed"}
+	for _, statement := range []string{
+		`create index embeddings_cosine on public.embeddings using hnsw (embedding vector_cosine_ops) where embedding is not null`,
+		`create index user_threads_unread on public.user_threads (login, replied_at desc, thread_id desc) where unread`,
+		`create index user_threads_dismissed on public.user_threads (login, dismissed_at desc, thread_id desc) where dismissed_at is not null`,
+	} {
+		if _, err := database.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("rebuild an old index with %q: %v", statement, err)
+		}
 	}
-	if !storetest.RetiredGraphStands(t, database) {
-		t.Fatalf("after the rebuild %s does not stand", graph)
+	countStanding := func() int {
+		t.Helper()
+		var standing int
+		if err := database.Pool.QueryRow(ctx,
+			`select count(*) from unnest($1::text[]) as retired(name) where to_regclass(name) is not null`,
+			wantDropped).Scan(&standing); err != nil {
+			t.Fatalf("read the retired indexes: %v", err)
+		}
+		return standing
+	}
+	if got := countStanding(); got != len(wantDropped) {
+		t.Fatalf("after the rebuild %d of %d indexes stand", got, len(wantDropped))
 	}
 	holder, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig)
 	if err != nil {
@@ -68,8 +84,8 @@ func TestTheIndexRetirementWaitsForServingAndTriesAgainUntilTheKeyIsFree(t *test
 		runIndexRetirementOn(taskCtx, fake, database.RetireIndexes, retry, serving)
 	}()
 	testwait.Span(t, 500*time.Millisecond, "the test's state cannot show a task that waits for serving: before serving closes it arms no clock wait, logs nothing and reads no catalog, so no later action's effect reaches it either, and only a span shows it tried nothing")
-	if logged := records.Records(); len(logged) != 0 || !storetest.RetiredGraphStands(t, database) {
-		t.Fatalf("before the process serves the task logged %d records and the graph stands: %t; want no try at all", len(logged), storetest.RetiredGraphStands(t, database))
+	if logged, standing := records.Records(), countStanding(); len(logged) != 0 || standing != len(wantDropped) {
+		t.Fatalf("before the process serves the task logged %d records and %d indexes stand; want no try at all and %d indexes", len(logged), standing, len(wantDropped))
 	}
 	close(serving)
 	for try := 1; try <= 2; try++ {
@@ -87,8 +103,8 @@ func TestTheIndexRetirementWaitsForServingAndTriesAgainUntilTheKeyIsFree(t *test
 		if got := logField(record, "retry"); record.Level != slog.LevelInfo || got != retry.String() {
 			t.Fatalf("after try %d the task logged level %s and retry %v; want level INFO and retry %s", try, record.Level, got, retry)
 		}
-		if !storetest.RetiredGraphStands(t, database) {
-			t.Fatalf("after try %d with the key held the graph is gone; want it standing", try)
+		if got := countStanding(); got != len(wantDropped) {
+			t.Fatalf("after try %d with the key held %d indexes stand; want all %d", try, got, len(wantDropped))
 		}
 		if try == 2 {
 			var freed bool
@@ -99,8 +115,8 @@ func TestTheIndexRetirementWaitsForServingAndTriesAgainUntilTheKeyIsFree(t *test
 		fake.Advance(retry)
 	}
 	testwait.Receive(t, "the retirement to end once the key is free", done)
-	if storetest.RetiredGraphStands(t, database) {
-		t.Fatal("after the retirement ended the graph stands; want it dropped")
+	if got := countStanding(); got != 0 {
+		t.Fatalf("after the retirement ended %d indexes stand; want all dropped", got)
 	}
 	var retired []slog.Record
 	for _, record := range records.Records() {
@@ -115,8 +131,8 @@ func TestTheIndexRetirementWaitsForServingAndTriesAgainUntilTheKeyIsFree(t *test
 		t.Fatalf("the retirement was logged at %s; want INFO", retired[0].Level)
 	}
 	dropped, _ := logField(retired[0], "dropped").([]string)
-	if want := []string{"public." + graph}; !slices.Equal(dropped, want) {
-		t.Fatalf("the removal's line names %q dropped; want %q", dropped, want)
+	if !slices.Equal(dropped, wantDropped) {
+		t.Fatalf("the removal's line names %q dropped; want %q", dropped, wantDropped)
 	}
 }
 
