@@ -68,6 +68,7 @@ type bootConfig struct {
 	SignInDomain                  string
 	NATSDisabled                  bool
 	NATSReplicas                  int
+	MachineID                     string
 	TestHooksEnabled              bool
 	ExtraLeaseCaller              string
 	TestCutoverHoldDirectory      string
@@ -159,6 +160,7 @@ type bootConfig struct {
 	PprofAddr                 string
 	MaxLiveRooms              int
 	MaxDocConnections         int
+	OutboxLaneWindow          int
 	DevSignIn                 bool
 	DevSignInSharedKey        string
 	WebDist                   string

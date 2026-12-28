@@ -182,7 +182,6 @@ So a new value of a listed whole word is found again, and a new value behind a l
 | File | Finding | Why the value is no credential |
 | --- | --- | --- |
 | `scripts/e2e/lib/tmux-deployment.sh` | `GH_TOKEN (through $run_gh)` | The word is wrapper-script text (`GH_TOKEN="$<var>" exec gh "$@"`), not a token: `run_gh` in `route_proof_human_gh` holds that text, which `single_quoted` quotes for the bare `printf` that writes the wrapper. |
-| `scripts/e2e/lib/daemon-go-job-script-client-refusals.test.sh` | `"DATABASE_URL=$base"` | The value is `$base`, which the script sets to a fixed commit id, in `--build-dispatch NAME=COMMIT`; the test expects the client to refuse that name. |
 | `scripts/e2e/pack-memory-probe.sh` | `JJ_RANDOMNESS_SEED (through $label)` | `measure` shifts its arguments, so the reader reads them together and `label` carries the seed too; callers give `measure` fixed test randomness seeds, not credentials. |
 | `scripts/e2e/pack-memory-probe.sh` | `JJ_RANDOMNESS_SEED (through $@)` | `measure` gives its arguments to `python3 "$peak"`; its callers supply fixed test randomness seeds. |
 | `scripts/e2e/pack-memory-probe.sh` | `"JJ_RANDOMNESS_SEED=$((300 + n))"` | `n` counts the provision steps of `r10_provision` from `0`. |
@@ -197,13 +196,7 @@ The row fails when a listed word no longer stands in its file.
 
 | File | Word | Why the word holds no credential |
 | --- | --- | --- |
-| `scripts/e2e/lib/daemon-go-job-script-client-refusals.test.sh` | `"DATABASE_URL=$base"` | The script sets `base` to a fixed commit id, the value of `--build-dispatch NAME=COMMIT`; the test expects the client to refuse that name. |
-| `scripts/e2e/lib/daemon-go-job-script-client-refusals.test.sh` | `'a build over the runner-owned DATABASE_URL'` | The label of that test. |
-| `scripts/e2e/lib/daemon-go-job-script-client-refusals.test.sh` | `DATABASE_URL` | The name the refusal must print. |
-| `scripts/e2e/lib/daemon-go-job-script-client-refusals.test.sh` | `'--env of the runner-owned DATABASE_URL'` | The label of that test. |
 | `scripts/e2e/lib/daemon-go-job-run.sh` | `"$build_name=$scratch/build-dispatch/bin/$build_name"` | The path of a program the Job built, under the name that `--build-dispatch` gave it; the client refuses the names the runner sets, `DATABASE_URL` among them. |
-| `scripts/e2e/lib/daemon-go-job-script-runner-steps.test.sh` | `"$name=x"` | The value is `x`; the test expects the client to refuse each name. |
-| `scripts/e2e/lib/daemon-go-job-script-step.test.sh` | `'^DATABASE_URL='` | A search pattern that `named` gives `grep` to read a step's log. |
 
 ## The line reader
 
