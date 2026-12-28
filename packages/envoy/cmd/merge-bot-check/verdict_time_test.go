@@ -12,9 +12,11 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -257,7 +259,13 @@ func verdictTimeStandIn(t *testing.T, fixture map[string]any, shape standInShape
 			}
 			write(map[string]any{"events": rows})
 		case path == "/api/v2/merge-window/labels":
-			write(map[string]any{"writes": fixture["label_writes"]})
+			writes := []any{}
+			for _, w := range fixture["label_writes"].([]any) {
+				if strings.HasPrefix(w.(map[string]any)["written_at"].(string), query.Get("day")) {
+					writes = append(writes, w)
+				}
+			}
+			write(map[string]any{"writes": writes})
 		case path == "/api/v2/design-gate-changes":
 			write(map[string]any{"changes": fixture["design_gate_changes"]})
 		case path == "/api/v2/workflow-changes":
@@ -1114,4 +1122,270 @@ func TestVerdictTimeReadsUnknownWhereTheRecordCannotSay(t *testing.T) {
 			t.Errorf("%s: unknown %q, failures %q; want UNKNOWN naming %q and no failure", tc.name, out.unknown, out.failures, tc.unknown)
 		}
 	}
+}
+
+// TestVerdictTimeReadsGitHubBeforeDispatch holds the collector to reading every pull request's
+// GitHub events before any Dispatch route. An App write that GitHub lists then came before the
+// Dispatch read, so a decision still pending there decides after that write.
+func TestVerdictTimeReadsGitHubBeforeDispatch(t *testing.T) {
+	for _, pending := range []bool{true, false} {
+		t.Run(fmt.Sprintf("pending=%t", pending), func(t *testing.T) {
+			fixture := readFixture[map[string]any](t, "verdict-time", "label-closer-next-day")
+			manifest := verdictSourceManifest{Repo: fixture["repo"].(string), Day: fixture["day"].(string)}
+			data, err := json.Marshal(fixture["source_manifest"])
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal(data, &manifest.Events); err != nil {
+				t.Fatal(err)
+			}
+			var byEnded atomic.Int64
+			standIn := verdictTimeStandIn(t, fixture, standInShape{}, &byEnded)
+			defer standIn.Close()
+			var mu sync.Mutex
+			open, done, dispatched := 0, 0, false
+			gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasPrefix(r.URL.Path, "/api/v2/") {
+					mu.Lock()
+					if open > 0 || done == 0 {
+						t.Errorf("Dispatch %s was read before GitHub's issue events ended (%d open, %d done)", r.URL.Path, open, done)
+					}
+					dispatched = true
+					mu.Unlock()
+					if pending && r.URL.Path == "/api/v2/merge-window/decisions" && r.URL.Query().Get("day") == "2026-12-08" {
+						rows := []map[string]any{}
+						for _, v := range fixture["decisions"].([]any) {
+							if row := v.(map[string]any); row["kind"] == "group_ended" && row["number"] == float64(12) {
+								rows = append(rows, map[string]any{"number": row["number"], "head": row["head"], "kind": row["kind"], "source": row["source"],
+									"source_id": row["source_id"], "event_at": row["event_at"], "decided_at": nil, "verdict": ""})
+							}
+						}
+						if len(rows) != 1 {
+							t.Errorf("want the pending closing event, got %v", rows)
+						}
+						w.Header().Set("Content-Type", "application/json")
+						_ = json.NewEncoder(w).Encode(map[string]any{"events": rows})
+						return
+					}
+				}
+				if strings.HasPrefix(r.URL.Path, "/repos/acme/widgets/issues/") && strings.HasSuffix(r.URL.Path, "/events") {
+					mu.Lock()
+					if dispatched {
+						t.Errorf("GitHub %s was read after a Dispatch route", r.URL.Path)
+					}
+					open++
+					mu.Unlock()
+					defer func() {
+						mu.Lock()
+						open, done = open-1, done+1
+						mu.Unlock()
+					}()
+				}
+				standIn.Config.Handler.ServeHTTP(w, r)
+			}))
+			defer gateway.Close()
+			t.Setenv("DISPATCH_URL", gateway.URL)
+			var stdout, stderr bytes.Buffer
+			code := run(t.Context(), []string{"verdict-time", "--repo", manifest.Repo, "--day", manifest.Day, "--github-api", gateway.URL,
+				"--source-manifest", writeTestVerdictManifest(t, manifest)}, &stdout, &stderr)
+			want := 1
+			if pending {
+				want = 0
+			}
+			if code != want || done == 0 {
+				t.Fatalf("exit %d after %d GitHub event reads, want %d: %s%s", code, done, want, &stdout, &stderr)
+			}
+		})
+	}
+}
+
+var (
+	sweepStamp = regexp.MustCompile(`\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z`)
+	sweepKey   = regexp.MustCompile(`^#(\d+)(?:'s \w+ decision| changed to \w+| stayed \w+| read unread| has a decision) at (` + sweepStamp.String() + `)`)
+	sweepClose = regexp.MustCompile(`before its \w+ decision at (` + sweepStamp.String() + `)`)
+)
+
+func sweepShift(text string, by time.Duration) string {
+	return sweepStamp.ReplaceAllStringFunc(text, func(s string) string {
+		t, err := time.Parse(time.RFC3339Nano, s)
+		if err != nil {
+			return s
+		}
+		return t.Add(by).Format(time.RFC3339Nano)
+	})
+}
+
+func sweepShiftJSON(v any, by time.Duration) any {
+	switch v := v.(type) {
+	case map[string]any:
+		for k, x := range v {
+			v[k] = sweepShiftJSON(x, by)
+		}
+	case []any:
+		for i, x := range v {
+			v[i] = sweepShiftJSON(x, by)
+		}
+	case string:
+		if sweepStamp.FindString(v) == v {
+			return sweepShift(v, by)
+		}
+	}
+	return v
+}
+
+func sweepLines(out result) map[string][]string {
+	lines := map[string][]string{}
+	for _, group := range []struct {
+		mark  string
+		lines []string
+	}{{"FAIL ", out.failures}, {"UNKNOWN ", out.unknown}} {
+		for _, line := range group.lines {
+			key := "unattributed"
+			if m := sweepKey.FindStringSubmatch(line); m != nil {
+				key = "#" + m[1] + "@" + m[2]
+			}
+			lines[key] = append(lines[key], group.mark+line)
+		}
+	}
+	for _, l := range lines {
+		slices.Sort(l)
+	}
+	return lines
+}
+
+func sweepCheck(r verdictTimeRecord, day, end time.Time) map[string][]string {
+	pulls, pushes := map[int]*dayPull{}, map[int][]repoActivity{}
+	for i := range r.PullRequests {
+		p := &r.PullRequests[i]
+		pulls[p.Number], pushes[p.Number] = p, p.pushes(r.activityOf(*p))
+	}
+	var out result
+	r.checkLabelWrites(day, end, pulls, pushes, &out)
+	return sweepLines(out)
+}
+
+var sweepSkip []string
+
+// TestVerdictTimeLabelCheckIgnoresWhereMidnightFalls shifts each recorded day so that a UTC
+// midnight falls in each gap between two of its times, and judges each shifted day on what the
+// collector reads for it: decisions and label writes of the day before, the day and the day after.
+// Each decision is held to the lines the label check gives it with every row read and no day bound.
+// Where a time of the record falls at or past the read limit, a failure that names a read closer
+// must stay, and any other line may also become UNKNOWN.
+func TestVerdictTimeLabelCheckIgnoresWhereMidnightFalls(t *testing.T) {
+	t.Parallel()
+	names, err := filepath.Glob(filepath.Join("testdata", "verdict-time", "*.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	shifts, compared := 0, 0
+	for _, path := range names {
+		name := strings.TrimSuffix(filepath.Base(path), ".json")
+		if name == "source-manifest" || slices.Contains(sweepSkip, name) {
+			continue
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var record verdictTimeRecord
+		if err := json.Unmarshal(data, &record); err != nil {
+			t.Fatal(err)
+		}
+		day, err := time.Parse(time.DateOnly, record.Day)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		reference := sweepCheck(record, day.AddDate(-1, 0, 0), day.AddDate(1, 0, 0))
+		var times []time.Time
+		for _, s := range sweepStamp.FindAllString(string(data), -1) {
+			if at, err := time.Parse(time.RFC3339Nano, s); err == nil {
+				times = append(times, at)
+			}
+		}
+		slices.SortFunc(times, func(a, b time.Time) int { return a.Compare(b) })
+		times = slices.CompactFunc(times, func(a, b time.Time) bool { return a.Equal(b) })
+		failed := 0
+		for i := 1; i < len(times) && failed < 3; i++ {
+			second := times[i].Truncate(time.Second)
+			if !second.After(times[i-1]) {
+				continue
+			}
+			by := day.AddDate(0, 0, 1).Sub(second)
+			var raw any
+			if err := json.Unmarshal(data, &raw); err != nil {
+				t.Fatal(err)
+			}
+			moved, err := json.Marshal(sweepShiftJSON(raw, by))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var shifted verdictTimeRecord
+			if err := json.Unmarshal(moved, &shifted); err != nil {
+				t.Fatal(err)
+			}
+			shifts++
+			days := map[time.Time]bool{}
+			for _, row := range shifted.Decisions {
+				days[row.EventAt.Truncate(24*time.Hour)] = true
+			}
+			for k := range days {
+				limit := k.AddDate(0, 0, 2)
+				bites := times[len(times)-1].Add(by).Compare(limit) >= 0
+				view := shifted
+				view.Decisions, view.LabelWrites = nil, []labelWrite{}
+				for _, row := range shifted.Decisions {
+					if within(row.EventAt, k.AddDate(0, 0, -1), limit) {
+						view.Decisions = append(view.Decisions, row)
+					}
+				}
+				for _, w := range shifted.LabelWrites {
+					if within(w.WrittenAt, k.AddDate(0, 0, -1), limit) {
+						view.LabelWrites = append(view.LabelWrites, w)
+					}
+				}
+				got := sweepCheck(view, k, k.AddDate(0, 0, 1))
+				read := func(line string) bool {
+					m := sweepClose.FindStringSubmatch(line)
+					return m == nil || slices.ContainsFunc(view.Decisions, func(row journalRow) bool {
+						return row.DecidedAt != nil && row.DecidedAt.Format(time.RFC3339Nano) == m[1]
+					})
+				}
+				judged := map[string]bool{}
+				for _, row := range view.Decisions {
+					if row.Verdict != "" && row.DecidedAt != nil && within(row.EventAt, k, k.AddDate(0, 0, 1)) {
+						judged[fmt.Sprintf("#%d@%s", row.Number, row.DecidedAt.Format(time.RFC3339Nano))] = true
+					}
+				}
+				for key := range got {
+					judged[key] = true
+				}
+				for key := range judged {
+					compared++
+					var want []string
+					for _, line := range reference[sweepShift(key, -by)] {
+						want = append(want, sweepShift(line, by))
+					}
+					slices.Sort(want)
+					have := got[key]
+					ok := slices.Equal(have, want)
+					switch {
+					case ok || !bites:
+					case len(want) == 1 && strings.HasPrefix(want[0], "FAIL "):
+						ok = !read(want[0]) && len(have) == 1
+					default:
+						ok = !slices.ContainsFunc(have, func(line string) bool { return !strings.HasPrefix(line, "UNKNOWN ") })
+					}
+					if !ok {
+						failed++
+						t.Errorf("%s shifted by %s, judged on %s: %s reads %q; with every row read it reads %q", name, by, k.Format(time.DateOnly), key, have, want)
+					}
+				}
+			}
+		}
+	}
+	if shifts == 0 || compared == 0 {
+		t.Fatalf("the sweep made %d shifts and %d comparisons", shifts, compared)
+	}
+	t.Logf("%d shifts, %d comparisons", shifts, compared)
 }
