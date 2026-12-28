@@ -39,6 +39,7 @@
         "e2e/claude-bridge-stop-probe.ts",
         "e2e/issue-create-receiver.ts",
         "e2e/lib/dispatch-session-settings.ts",
+        "e2e/lib/recording-proxy.ts",
         "e2e/lib/dispatch-live-events.ts",
         "e2e/lib/nats-stream.ts",
         "e2e/lib/dispatch-keyed-comment.ts",
