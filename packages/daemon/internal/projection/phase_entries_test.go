@@ -356,7 +356,7 @@ func storedRuns(t *testing.T, started ...startedRun) storedRunSet {
 			return err
 		}
 		runs = append(runs, selected.open...)
-		selected.entries, err = records.EntryRuns(ctx, tx, keys)
+		selected.entries, err = records.ProjectionEntryRuns(ctx, tx, keys)
 		return err
 	}); err != nil {
 		t.Fatalf("start the runs %+v: %v", started, err)
