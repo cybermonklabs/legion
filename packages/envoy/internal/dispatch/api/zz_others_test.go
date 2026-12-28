@@ -152,7 +152,7 @@ func TestZZSearch(t *testing.T) {
 	database := storetest.Open(t)
 	w := &zzWorld{t: t, database: database, started: time.Now()}
 	database.TextVersionsReachMargin = asOfReachMargin
-	for _, step := range zzBuildSearchCorpus(t, database, asOfProductionCounts.scaled(zzScale(t)), "8GB", 7) {
+	for _, step := range zzBuildSearchCorpus(t, database, asOfProductionCounts.scaled(zzScale(t)), "4GB", 0) {
 		fmt.Println("ZZSTEP " + step)
 	}
 	w.exec(`do $$ begin execute format($q$alter role current_user in database %I set statement_timeout = '20min'$q$, current_database()); end $$`)
