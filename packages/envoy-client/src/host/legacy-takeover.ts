@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { readInboundCard } from "../inbound-card";
 import type { HandledIdentity } from "./identity";
 import { attemptKey, commandKey, decideDelivery, namesOf } from "./identity";
@@ -80,14 +80,11 @@ export function computeLegacyTakeover(input: LegacyTakeoverInput): HostRead<read
     kind: K,
     payload: HostRecordPayloads[K]
   ): HostRecord<K> => {
-    const id = `legacy-${createHash("sha256")
-      .update(JSON.stringify([binding, kind, payload]))
-      .digest("hex")}`;
     return {
       format: 1,
       required: true,
       ...binding,
-      id,
+      id: randomUUID(),
       recordedAt: now,
       kind,
       payload,

@@ -189,8 +189,10 @@ minute, and ends when Dispatch stores the answer, refuses it for good, or the se
 `post` the options of a client that sends one request, for `postDeliveryReply` to take. It tells of
 an answer to any post of a person that is not stored (`unstoredAnswerNotice`), with the words of
 `lostAnswerNotice`. After ten minutes without an accepted sign-in, `waitingAnswerNotice` says once
-that the answer waits and is sent by itself. Each notice has an id made from the attempt. Where `beforeRecord` is set, the host's `tell` ends only once
-the notice is on disk, because the caller records the answer next.
+that the answer waits and is sent by itself. Each notice has an id made from the attempt and its
+recipient, since one comment can reach a session by its own name and by a role. Where `beforeRecord`
+is set, the host's `tell` ends only once the notice is on disk, because the caller records the
+answer next.
 
 ## Consumer delivery
 
@@ -315,7 +317,8 @@ The projection retains records for the conversation's lifetime without count evi
 `repeats` in `host/identity` decides whether a copy is a repeat, from the names that `namesOf` gives.
 Source-bound event ids identify copies across delivery routes. A session publication also
 matches its sender and exact words. A person's exact attempt includes resource id, recipient,
-attempt and text version; older text cannot reappear after a newer version was handled. The mode is
+attempt and text version; older text does not reappear after a newer version was handled, except
+after a crash between the newer text's line and its record: a line cannot say which text is older. The mode is
 no part of it, since Dispatch can send one attempt again in another mode. It counts only where the
 attempt was passed over: nobody saw it and it started nothing, so a copy in another mode shows.
 An identity of a comment says `direct` where the comment is a direct post, which a host handles as
@@ -329,20 +332,23 @@ Refused, withdrawn, failed and passed-over deliveries record no shown effect. A 
 `createRecordProjection(binding)` incrementally reads committed suffixes. Its `prepare(batch)`
 validates a batch without exposing it; the adapter writes and confirms the bytes before
 calling the prepared batch's `commit()`. Optional unknown fields and record kinds retain their
-original bytes. Required unknown semantics stop handling.
+original bytes. Required unknown semantics stop handling. A build that adds an outcome, a mode or a
+follow operation gives that record the next `format`: an older build cannot read a new value in the
+format that it knows, and stops, also where the record says `required: false`.
 
-At startup, takeover imports confirmed legacy cards, exact person takes, command states,
-follows and relay positions. Acceptance alone does not prove that a person had a turn.
+At startup, `computeLegacyTakeover` makes the records of confirmed legacy cards, exact person takes,
+command states and follows, and the host adds the relay position that it had saved. Acceptance alone
+does not prove that a person had a turn.
 A detected older-writer change after rollback triggers takeover again and replaces the
 follow list.
 
-On a Pi host without both confirmation APIs, startup selects `unconfirmed-host` once.
-That branch uses the same records and matcher, but a normal write is not a durable receipt.
-A host that advertises confirmation never falls back to that branch after a storage failure.
+Records with `capability: "unconfirmed-host"` are for a Pi host without both confirmation APIs. They
+use the same record format and matcher, but a normal write is not a durable receipt. A host selects
+its capability once, at startup, and one that has both APIs never falls back after a storage failure.
 
-`@legion/envoy-client/test/host-records-conformance` supplies the shared adapter suite.
-Its deterministic entry fixture tests policy only; real-adapter coverage additionally exercises
-the actual file mutation, torn-tail and killed-owner paths.
+`@legion/envoy-client/test/host-records-conformance` supplies the shared adapter suite. An adapter
+whose records are files also runs its cases for file mutation, a torn tail and a killed owner.
+Its deterministic entry fixture tests policy only.
 
 ## The delivery ledger
 

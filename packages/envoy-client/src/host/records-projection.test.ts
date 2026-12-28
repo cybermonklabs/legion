@@ -74,6 +74,33 @@ describe("append only record projection", () => {
     ).toBe("unseen");
   });
 
+  test.each([
+    ["an outcome", "completion", { outcome: { kind: "future", shown: false } }],
+    [
+      "a mode",
+      "completion",
+      { identity: { ...PERSON, person: { ...PERSON.person, mode: "future" } } },
+    ],
+    ["a follow operation", "follow-change", { operation: "future" }],
+  ] as const)(
+    "a later build that adds %s gives that record the next format, since this one stops at it in its own",
+    (_, kind, added) => {
+      const known = completion(PERSON, { kind: "passed-over", shown: false, reason: "late" });
+      const later = {
+        ...known,
+        id: "later",
+        required: false,
+        kind,
+        payload: { ...known.payload, ...added },
+      };
+      expect(projectRecords(BINDING, [JSON.stringify(later), known]).kind).toBe("unavailable");
+      const next = JSON.stringify({ ...later, format: 2 });
+      const view = found(projectRecords(BINDING, [next, known]));
+      expect(view.completions).toHaveLength(1);
+      expect(encodeRecords(view)).toStartWith(next);
+    }
+  );
+
   test("blocks mandatory unsupported records complete corruption and inconsistent outcomes", () => {
     const base = completion(PERSON, { kind: "passed-over", shown: false, reason: "late" });
     for (const value of [

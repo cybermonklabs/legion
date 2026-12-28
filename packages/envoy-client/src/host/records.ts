@@ -798,8 +798,11 @@ export function createRecordProjection(binding: Binding): RecordProjection {
     const { identity, state } = command;
     const key = keyOfCommand(identity);
     if (key === undefined) return;
-    for (const { text } of namesOf(identity))
-      if (commandsByName.get(text)?.key !== key) commandsByName.set(text, { identity, key });
+    for (const { text } of namesOf(identity)) {
+      const held = commandsByName.get(text)?.key;
+      const isFree = held === undefined || commands.get(held)?.state === "queued";
+      if (held !== key && isFree) commandsByName.set(text, { identity, key });
+    }
     const previous = commands.get(key)?.state;
     if (previous === "answered") return;
     if (previous !== undefined && previous !== "queued" && state === "queued") return;
