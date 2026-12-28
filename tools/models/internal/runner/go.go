@@ -300,6 +300,9 @@ func (s *session) runDeclaredGoTest(ctx context.Context, m manifest.Model, test 
 			row.Verdict = noResult("Go case wrapper must be relative to the absolute Bazel runfiles root")
 			return row, nil
 		}
+		delete(env, "LEGION_GO_CASE_ADAPTER")
+		row.Cases = filepath.Join(s.work, m.ID+"."+test.Name+".xml")
+		env["XML_OUTPUT_FILE"] = row.Cases
 		argv = append(argv, filepath.Join(root, runner))
 	}
 	argv = append(argv, binary, "-test.v=test2json", "-test.count=1", "-test.paniconexit0", "-test.run="+test.Run)
