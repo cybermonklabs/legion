@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -55,7 +56,7 @@ func (censusRoles) LastSeen(string) int64 { return 0 }
 // censusStream is the outbox's NATS client as a stream that acknowledges every send at once, and
 // the window of each batch is that same stream: what this file reads is what the outbox records
 // once its sends are answered, not the sends.
-type censusStream struct{}
+type censusStream struct{ bustest.NoBatches }
 
 func (censusStream) WindowUntil(func() time.Time) bus.Sender { return censusStream{} }
 
@@ -434,8 +435,6 @@ func watchOutboxCommits(t *testing.T, database *store.Store) *pgx.Conn {
 		end;
 		$$;
 		create or replace trigger census_outbox_commit after update of published_at on events
-			for each statement execute function census_outbox_commit();
-		create or replace trigger census_outbox_commit after update of published, settled_at on comment_fallback_copies
 			for each statement execute function census_outbox_commit();
 	`); err != nil {
 		t.Fatalf("watch the outbox's database writes: %v", err)

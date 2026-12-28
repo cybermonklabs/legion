@@ -169,6 +169,7 @@ func TestAPersonsCommentReachesTheClaimantAndTheThreadsSessions(t *testing.T) {
 				seedMentionDelivery(t, database, reply, rooter.ID, "failed")
 				created := appendCommentEvent(t, database, broker, "comment.created", alice, model.Comment{ID: reply, ReplyTo: &root},
 					claimant.ID, replier.ID, rooter.ID)
+				seedIntents(t, database, created, reply)
 				return []recipientCheck{{event: created, want: []string{rooter.ID}}}
 			},
 		},
@@ -361,6 +362,8 @@ func TestAPersonsCommentOnAnIssueNobodyRoutesOrClaimsReachesItsSpecsSessions(t *
 				seedMentionDelivery(t, database, failed, editor.ID, "failed")
 				onDelivered := appendCommentEvent(t, database, broker, "comment.created", sami, model.Comment{ID: delivered}, editor.ID)
 				onFailed := appendCommentEvent(t, database, broker, "comment.created", sami, model.Comment{ID: failed}, editor.ID)
+				seedIntents(t, database, onDelivered, delivered)
+				seedIntents(t, database, onFailed, failed)
 				return []recipientCheck{
 					{event: onDelivered, want: []string{specWriter.ID}},
 					{event: onFailed, want: specSessions},
@@ -959,7 +962,7 @@ func TestAStoppingBatchReleasesTheEventsWhoseRecipientQueryFailed(t *testing.T) 
 
 		deps := Deps{Store: database, Publisher: &recordingPublisher{}}
 		holder := holding(t, deps).instance
-		pending, _, _, err := readBatch(context.Background(), deps)
+		pending, _, _, err := readBatch(context.Background(), deps, holder)
 		if err != nil {
 			t.Fatalf("scan the batch: %v", err)
 		}
@@ -986,7 +989,7 @@ func TestAStoppingBatchReleasesTheEventsWhoseRecipientQueryFailed(t *testing.T) 
 
 		deps := Deps{Store: database, Publisher: &recordingPublisher{}}
 		holder := holding(t, deps).instance
-		pending, _, _, err := readBatch(context.Background(), deps)
+		pending, _, _, err := readBatch(context.Background(), deps, holder)
 		if err != nil {
 			t.Fatalf("scan the batch: %v", err)
 		}
@@ -1008,9 +1011,10 @@ func TestAStoppingBatchReleasesTheEventsWhoseRecipientQueryFailed(t *testing.T) 
 		message := appendIssueMessage(t, database, broker)
 
 		publisher := &heldPublisher{}
-		stop := run(t, database, publisher, broker)
-		publisher.waitFor(t, "the comment sent", func() bool {
-			return slices.Contains(publisher.sent(), "notifications.dispatch.issue.T-1.comment.created")
+		stop := scanOn(t, database, outboxOn(database, publisher, broker))
+		publisher.waitFor(t, "the comment sent in the topic family's batch", func() bool {
+			batches := publisher.batched()
+			return len(batches) == 1 && slices.Contains(batches[0], "notifications.dispatch.issue.T-1.comment.created")
 		})
 		stop()
 		assertReleased(t, database, commented, message)

@@ -28,7 +28,9 @@ rewritten before it expires, read-only at `/var/run/secrets/envoy-listener/token
 `ENVOY_ACCOUNT_TOKEN_FILE` names and Dispatch reads at every listener call. The component also
 generates a shared bearer, keeps it in the Secret `<hostname>-listener`, and gives it to the
 listener as `ENVOY_API_TOKEN` and to `envoy-dispatch` as `ENVOY_TOKEN`, which Dispatch presents
-only on a read or an unsubscribe that the listener refused `401` on the account token twice: a
+only on a read or an unsubscribe after two tries, on each of which the listener answered `401` or
+Dispatch could not present the account token, because its file could not be read, was empty or held
+a token expired or about to expire. The `401` can come in a roll: a
 listener of the release before this one verifies no account token, and the app does not wait for
 the listener's rollout (in the SOCKS5 mode the listener waits for the front door, which the app
 must come back without), so while both roll a new app pod can reach an old listener pod, and such
@@ -38,7 +40,15 @@ old listener refuses fails its attempt, which the delivery records. The listener
 `hostname`, or, with `natsAudience`, the broker's two
 `dispatch/<hostname>/*` entries name it ([Inputs](gcp-dispatch-inputs.md#inputs)). With
 `ownReplyInbox`, `envoy-dispatch` gets the same machine id
-([NATS workload identity](gcp-dispatch-inputs.md#nats-workload-identity)).
+([NATS workload identity](gcp-dispatch-inputs.md#nats-workload-identity)). Without it, an image that reads
+the variable sends one publish at a time, and `/healthz` reports `outbox_one_at_a_time` true.
+
+With more than one pod that runs `worker`, one step comes before a rollback of the image, on a stream that
+allows fast batches (`allow_batched`): set `DISPATCH_OUTBOX_LANE_WINDOW=1` on each running Deployment that
+runs `worker`, and wait until no pod with another value is left: `/healthz` then reports `outbox_one_at_a_time` true on each pod that runs `worker`, and
+null on a pod of `roles` without it, which runs no outbox. Dispatch then sends one publish at a time while the two builds take turns
+at the outbox.
+
 Dispatch's NATS user holds none of
 the session consumers' calls and no read of their selection bucket, so the listener's environment
 also carries `ENVOY_NO_SESSION_CONSUMER_GRANT=true`, and the listener sends none of them, each of
@@ -170,6 +180,23 @@ Nothing bounds the rest of an apply, so a job with a finite deadline can still s
 
 With `migrateStep` off, the app readiness probe is `curl -fsS` of `/healthz` every 10 seconds,
 with three failures allowed. With the step on, the app uses `/readyz` as described above.
+On a pod that runs `worker`, as every app pod does without `roles`, both answer `503` while the NATS
+server refuses the outbox's inbox to a pod it has never confirmed
+(`outbox_inbox_refused` on `/healthz`, `"missing":["outbox_inbox"]` on `/readyz`): Dispatch's NATS
+grant lacks its reply-prefix row, and that process sends nothing. A row lost later stops the outbox
+of each running pod and leaves both at `200`, with one line at `ERROR`, `dispatch outbox: the server
+refused the outbox's inbox`.
+So a roll above one replica (`RollingUpdate`, `maxUnavailable: 0`) keeps the earlier pods serving
+while a new pod is refused, and the apply fails at its wait.
+At one replica, or with `replaceUnderHold: true`, the app is `Recreate`: the earlier pod is gone
+before the new one starts, so no probe can hold such a release back, and the hub must serve
+Dispatch's grant with that row before a release that takes it rolls out; until it does, the new
+pod is not ready. Where that pod also runs `api`, as it does without `roles`, the app's Service then
+has no endpoint.
+A pod of `roles` without `worker` opens no connection for the outbox, so a refused inbox does not
+make it unready. The Deployment of the entry that runs `api` still waits for each other entry's, so
+without `replaceUnderHold` a refused `worker` pod fails the apply before the `api` entry rolls.
+Liveness stays on `/livez`, so a refused inbox restarts no pod.
 A NATS outage does not make the app unready in either mode.
 `envoy-listener` is ready while `curl -fsS` of its `/healthz` succeeds every 5 seconds, two
 failures in a row taking it out; that endpoint answers within 5 seconds, so the probe allows 6.
@@ -239,8 +266,9 @@ When the new Secret value is known at preview (for example, a new `signInClientS
 of the Deployments that read it; applying the update still rolls those Deployments.
 The listener's bearer, `ENVOY_API_TOKEN` in `<hostname>-listener`, is on both templates,
 since the listener serves with it and `envoy-dispatch` sends it as `ENVOY_TOKEN`:
-the two Deployments roll in the same update, and until both have, a call from the app to a
-listener pod on the other token is refused. `DISPATCH_AGENT_TOKEN` is also the `agentToken`
+the two Deployments roll in the same update. The app presents its own ServiceAccount token first,
+which a listener pod of this release takes, whatever `ENVOY_API_TOKEN` it holds, while it can reach the issuer, so until both have rolled, a call
+that falls back on `ENVOY_TOKEN` can be refused. `DISPATCH_AGENT_TOKEN` is also the `agentToken`
 output, so a consumer that hands it to its agents passes them the new value too. With
 `sharedAgentToken: false` there is no such value: no Secret and no container carries
 `DISPATCH_AGENT_TOKEN`, and `agentToken` is the empty string.
@@ -334,7 +362,8 @@ The same rule applies to repeated restores, including another restore of the sam
 The `migrateStep` Job is part of `pulumi up`; the command below is a separate, read-only check.
 Before an image update, you can run `envoy-dispatch versions` against the database, which writes
 nothing: it says what the image's migration runner would do with each recorded version and exits 1
-where a version would be refused or has no file in that image. Dispatch has no pre-deploy
+where a version would be refused or has no file in that image, or where the table records no
+version or is not on the connection's search_path (`NOTHING CHECKED`). Dispatch has no pre-deploy
 migration census: `envoy-dispatch census` with no flag exits 2. The command reaches the database
 as the app does, so run it in a one-off pod built from the app's own pod template: its account,
 its Cloud SQL Auth Proxy sidecar, the init container `cloud-sql-proxy`, and `DATABASE_URL` as the

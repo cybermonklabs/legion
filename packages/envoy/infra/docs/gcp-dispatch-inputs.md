@@ -179,8 +179,8 @@ that reads the variable then takes the replies to its outbox's sends under Dispa
 prefix, `_INBOX_envoy.dispatch.<hostname>`, which no session's grant reaches. Before you turn it on,
 let the hub grant that prefix: the brokers behind `natsAudience`, or the program that renders the
 hub's static user for `dispatchMachineId`, must run a release whose `natsgrant.Dispatch` holds it.
-Without the grant, the hub refuses the subscription, no new Dispatch pod becomes ready, and the
-outbox sends nothing. False leaves the variable unset: such an image starts, takes those replies
+Without the grant, the hub refuses the subscription, no new Dispatch pod that runs `worker`, as each
+does without `roles`, becomes ready, and its outbox sends nothing. False leaves the variable unset: such an image starts, takes those replies
 under `_INBOX.`, and sends one event at a time. An image that does not read the variable ignores it.
 Each change of the input replaces the app's pods once. `clusterOnly` refuses it, since that mode
 runs no Dispatch.
@@ -583,7 +583,7 @@ With both unset the app pod renders as it did before they existed.
 
 ### Connection budget
 
-`connectionBudget`, unset by default, renders `DISPATCH_CONNECTION_BUDGET` and `DISPATCH_CONNECTION_PROCESSES` on each Deployment's `envoy-dispatch` container ("Connection budget" in `packages/envoy/cmd/dispatch/doc.go`) and checks at preview that Dispatch fits the database instance.
+`connectionBudget`, unset by default, renders `DISPATCH_CONNECTION_BUDGET` and `DISPATCH_CONNECTION_PROCESSES` on each Deployment's `envoy-dispatch` container ([Configuration](https://cybermonklabs.github.io/legion/dispatch/reference/configuration/)) and checks at preview that Dispatch fits the database instance.
 Its fields:
 
 - `maxConnections`, at least 1: the instance's `max_connections`.
@@ -725,7 +725,7 @@ The Web Push key has a fixed length and no inputs that cause Pulumi to replace i
 Turning off that protection for a deliberate teardown allows Pulumi to delete the key.
 A new key invalidates every existing push subscription.
 If Dispatch rejects `DISPATCH_PUSH_VAPID_KEY` on the first rollout, before anyone turns on notifications, run `pulumi state unprotect <urn>` for the key resource and then `pulumi up --replace <urn>` to generate a new key.
-An `envoyImage` whose `envoy-dispatch` predates the setting ignores it.
+With `migrateStep` off, an `envoyImage` whose `envoy-dispatch` predates the setting ignores it.
 
 `sharedAgentToken`, `true` by default, gives Dispatch the shared agent token: the `RandomPassword`
 `<hostname>-agent-token`, which the Secret `<hostname>-dispatch` holds as `DISPATCH_AGENT_TOKEN`,

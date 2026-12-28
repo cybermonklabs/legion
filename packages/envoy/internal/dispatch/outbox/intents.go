@@ -185,8 +185,8 @@ func intentPastBoundOf(row string) string {
 // loadEventIntents reads the intents of the batch's events, their bound on the database's clock,
 // and whether a newer pending intent shares the same (post_kind, post_id, target, dedupe_id).
 // An event's intents map is populated for every event_id that has at least one delivery_intents
-// row (pending or settled), so destinations.hasIntents distinguishes new-build events from
-// old-build events with no intents.
+// row (pending or settled), so an event with none is one of a build that wrote no intents, or one
+// that names nobody.
 func loadEventIntents(ctx context.Context, db store.Queryer, eventIDs []int64, found *lookups) error {
 	if len(eventIDs) == 0 {
 		return nil
