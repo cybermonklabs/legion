@@ -320,7 +320,7 @@ var Exemptions = map[string]map[string][]exemption{
 		"storeCIGaps": {
 			{"select id from ci_event_gaps where stream_epoch = $1 and closed_at is null and not durable_proved order by id desc limit 1 for update", lockInsideALargerStatement},
 			{"select id from ci_event_gaps where stream_epoch = $1 and first_seq = $2 and last_seq = $3 and closed_at is null and durable_proved order by id desc limit 1 for update", rowLockReadsItsAnswer}},
-		"watchCIPosition": {{"select h.holder = $2 and h.expires_at > clock_timestamp() from duty_holds h where h.name = $1 for update", rowLockReadsItsAnswer}}},
+		"watchCIPositionHolding": {{"select h.holder = $2 and h.expires_at > clock_timestamp() from duty_holds h where h.name = $1 for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/delivery/deploys.go": {
 		"RecordProductionDeploys": {{"from delivery_settings where singleton for share", rowLockReadsItsAnswer}}},
 	"internal/dispatch/delivery/pull_request_heads.go": {
