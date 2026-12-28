@@ -171,35 +171,50 @@ func (s *launcherSession) deliver(id string, frame shimwire.Frame) {
 	}
 }
 
-// report takes a launcher's state frame into the session.
+// report takes a launcher's state frame into the session. The old connection can have read a frame
+// before a later hello closed its session and the close handed on what the session held then: an
+// exit that frame brings is handed on here, so the close's handoff misses no exit it was too early
+// to see.
 func (s *launcherSession) report(value shimwire.LauncherState) {
 	s.mu.Lock()
+	before := s.state.LastExit
 	s.state = s.merged(value)
+	var late *shimwire.LauncherExit
+	if exit := s.state.LastExit; s.closed && exit != nil && (before == nil || exit.Generation > before.Generation) {
+		kept := *exit
+		late = &kept
+	}
 	select {
 	case <-s.ready:
 	default:
 		close(s.ready)
 	}
 	s.mu.Unlock()
+	if late != nil {
+		s.owner.handOn(s.token, s.podUID, *late)
+	}
 	if s.owner.reported != nil {
 		s.owner.reported(s.token)
 	}
 }
 
-// merged is the state a launcher's frame leaves the session in. A launcher takes its state snapshot
-// under its lock and writes the frame after, so a snapshot that names a generation running can reach
-// the daemon after the frame that reported that generation's exit. A generation reported exited never
-// runs again: the newest exit the session holds stands past a frame that reports none or an older
-// one, and that frame's child of the exited generation, or of an earlier one, is stale. Called with
-// s.mu held.
+// merged is the state a launcher's frame leaves the session in. A launcher releases its lock between
+// taking a state snapshot and writing it, and publishes an exit after it lets the next start go, so a
+// snapshot can reach the daemon after frames taken later. Within one connection a launcher drops its
+// child only as it records that child's exit, and a generation reported exited never runs again: the
+// session keeps the newest exit and the newest child any frame named, and a child is gone once an exit
+// of its generation or a later one is known. Called with s.mu held.
 func (s *launcherSession) merged(value shimwire.LauncherState) shimwire.LauncherState {
-	known := s.state.LastExit
-	if known == nil || (value.LastExit != nil && value.LastExit.Generation >= known.Generation) {
-		return value
+	known := s.state
+	if known.LastExit != nil && (value.LastExit == nil || value.LastExit.Generation < known.LastExit.Generation) {
+		exit := *known.LastExit
+		value.LastExit = &exit
 	}
-	exit := *known
-	value.LastExit = &exit
-	if value.Child != nil && value.Child.Generation <= exit.Generation {
+	if known.Child != nil && (value.Child == nil || value.Child.Generation < known.Child.Generation) {
+		child := *known.Child
+		value.Child = &child
+	}
+	if value.Child != nil && value.LastExit != nil && value.Child.Generation <= value.LastExit.Generation {
 		value.Child = nil
 	}
 	return value
@@ -215,10 +230,20 @@ func (d *launchers) remove(token claim.Token, session *launcherSession) {
 	if d.sessions[token] == session {
 		delete(d.sessions, token)
 	}
+	d.mu.Unlock()
+	if exit != nil {
+		d.handOn(token, session.podUID, *exit)
+	}
+}
+
+// handOn gives the Runtime an exit a session that no longer serves reported. It takes d.mu only to
+// read the callback, so the callback runs with no launcher lock held.
+func (d *launchers) handOn(token claim.Token, podUID string, exit shimwire.LauncherExit) {
+	d.mu.Lock()
 	lost := d.lost
 	d.mu.Unlock()
-	if exit != nil && lost != nil {
-		lost(token, session.podUID, *exit)
+	if lost != nil {
+		lost(token, podUID, exit)
 	}
 }
 
