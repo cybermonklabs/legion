@@ -57,18 +57,21 @@ var callerPersonDecisionMounts = []string{"POST /api/v1/asks/{id}/answer", "POST
 
 var callerDaemonMounts = []string{
 	"PUT /api/v1/issues/{key}/attestations/{generation}/{task}/{attester}/{place}",
-	"PUT /api/v1/issues/{key}/plans/{id}",
 	"PUT /api/v1/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}",
 	"PUT /api/v1/issues/{key}/role-holders",
 	"PUT /api/v1/issues/{key}/steps/{id}/experiment",
 	"PUT /api/v1/issues/{key}/steps/{id}/rating",
 	"PUT /api/v2/issues/{key}/attestations/{generation}/{task}/{attester}/{place}",
-	"PUT /api/v2/issues/{key}/plans/{id}",
 	"PUT /api/v2/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}",
 	"PUT /api/v2/issues/{key}/role-holder-session-set",
 	"PUT /api/v2/issues/{key}/role-holder-set",
 	"PUT /api/v2/issues/{key}/steps/{id}/experiment",
 	"PUT /api/v2/issues/{key}/steps/{id}/rating",
+}
+
+var callerIssuePlanMounts = []string{
+	"PUT /api/v1/issues/{key}/plans/{id}",
+	"PUT /api/v2/issues/{key}/plans/{id}",
 }
 
 type callerSend struct {
@@ -288,7 +291,7 @@ var capturedCallers = []capturedCaller{
 		})},
 	{id: "person-elsewhere", what: "the broker token of " + callerElsewhere + ", acting for alice under the project scope person and listing " +
 		callerOtherProject + " alone: it holds person and names another project than the request's, sent on the Legion daemons' writes",
-		only: callerDaemonMounts,
+		only: slices.Concat(callerDaemonMounts, callerIssuePlanMounts),
 		present: callerBrokered(func(_ *testing.T, w *callerWorld, _ callerTarget) string {
 			return w.personSessionToken(callerElsewhere, "alice", []string{callerOtherProject}, false)
 		})},

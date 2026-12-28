@@ -122,11 +122,44 @@ const SCOPED_BODY = [
     fields: exclusions(["binding_id", "the launch binding's nonzero UUID"]),
   },
   {
+    match: routes([["PUT", "/api/v2/issues/{key}/runs/{run}/launches/{number}"]]),
+    fields: exclusions(
+      ["agent_key", "the key of the agent the launch binds, a selector"],
+      ["repository revision", "the repository and commit the launch binds, references to code"],
+      ["team_run", "the team run's id, a reference to another record"]
+    ),
+  },
+  {
+    match: routes([["PUT", "/api/v2/issues/{key}/runs/{run}/launches/{number}/execution"]]),
+    fields: exclusions(
+      [
+        "binding_id team_run",
+        "the launch binding's UUID and the team run's id, references to other records",
+      ],
+      ["execution_model", "the model the launch ran with, a selector"]
+    ),
+  },
+  {
     match: routes([["PUT", "/api/v2/issues/{key}/runs/{run}/report"]]),
     fields: exclusions(
       ["after_receipt", "the returned report receipt's nonzero UUID that a correction names"],
       ["failed_tasks.[]", "identifiers of failed implementation input tasks"],
+      ["pull_request.repository", "the repository of the run's pull request, a reference to code"],
       ["verdict", "state or routing tags (pass or fail)"]
+    ),
+  },
+  {
+    match: routes([
+      ["POST", "/api/v2/issues/{key}/tasks/{task}/take"],
+      ["POST", "/api/v2/issues/{key}/tasks/{task}/release/close"],
+      ["POST", "/api/v2/issues/{key}/tasks/{task}/release/open"],
+    ]),
+    fields: exclusions(
+      [
+        "attempt ended.[].attempt release_id team_run",
+        "the task's attempt, release and team run ids, references to other records",
+      ],
+      ["request_id", "the take request's idempotency key"]
     ),
   },
   {
@@ -156,10 +189,25 @@ const SCOPED_BODY = [
       ["PUT", "/api/v1/issues/{key}/plans/{id}"],
       ["PUT", "/api/v2/issues/{key}/plans/{id}"],
     ]),
-    fields: exclusions([
-      "tasks.[].attesters.[].task",
-      "the id of a plan task that attests another, a task identifier",
-    ]),
+    fields: exclusions(
+      [
+        "tasks.[].attesters.[].task",
+        "the id of a plan task that attests another, a task identifier",
+      ],
+      ["tasks.[].attests.[]", "the ids of the plan tasks this task attests, task identifiers"],
+      [
+        "plan_group tasks.[].role tasks.[].type tasks.[].workspace",
+        "the plan's group and each task's role, type and workspace kind, routing and state tags",
+      ],
+      [
+        "tasks.[].agent tasks.[].model tasks.[].repository",
+        "the agent, model and repository a task runs with, selectors and references to code",
+      ],
+      [
+        "archives.[].commit archives.[].repository archives.[].tag archives.[].task",
+        "the remote tag that keeps a cancelled task's revision: commit id, repository, tag and task id, references to code and records",
+      ]
+    ),
   },
   {
     match: routes([
