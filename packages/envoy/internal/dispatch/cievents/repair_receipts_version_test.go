@@ -425,23 +425,26 @@ func TestALearnedStatusVersionOpensTheDebtToTheLossScanAgain(t *testing.T) {
 // A loss page reads a receipt row as skippable by the state it saw, as when a sibling receipt of
 // the same object and status version holds a claim through the row's copy. A receipt that names the
 // row's status version after that page opens the row's debt again, so the page's skip must not mark
-// the row scanned: the row it judged has changed, and every later loss page would pass it.
-// Mutant: the skip written by the delivery's key alone (the opened row is marked scanned; fails).
+// the row scanned: the row it judged has changed, and every later loss page would pass it. A repair
+// that claims the row after the page changes it too.
+// Mutants: the skip written by the delivery's key alone (the opened row is marked scanned; fails);
+// the skip not conditioned on the version (late-ci/s marked scanned; fails); the skip not conditioned
+// on the row's sequence, claim and answer (late-ci/u marked scanned; fails).
 func TestAStaleSkipLeavesADebtAReceiptOpenedAfterThePage(t *testing.T) {
 	t.Parallel()
 	rig := newVersionRig(t)
 	ctx := t.Context()
-	for _, statusContext := range []string{"ci/s", "ci/t"} {
+	for _, statusContext := range []string{"ci/s", "ci/t", "ci/u"} {
 		rig.receipt("sibling-"+statusContext, statusContext, 5, time.Time{}, 0, false)
 		rig.receipt("late-"+statusContext, statusContext, 5, time.Time{}, 0, false)
 	}
 	if _, err := rig.pool.Exec(ctx, `update ci_receipt_debts set claimed_through = 6 where delivery_guid like 'sibling-%'`); err != nil {
 		t.Fatal(err)
 	}
-	stale, unchanged := rig.debt("late-ci/s"), rig.debt("late-ci/t")
-	if !stale.skippable || !unchanged.skippable {
-		t.Fatalf("control: the page reads the receipts of late-ci/s (%t) and late-ci/t (%t) as open though their siblings' claims cover them",
-			stale.skippable, unchanged.skippable)
+	stale, unchanged, claimed := rig.debt("late-ci/s"), rig.debt("late-ci/t"), rig.debt("late-ci/u")
+	if !stale.skippable || !unchanged.skippable || !claimed.skippable {
+		t.Fatalf("control: the page reads the receipts of late-ci/s (%t), late-ci/t (%t) and late-ci/u (%t) as open though their siblings' claims cover them",
+			stale.skippable, unchanged.skippable, claimed.skippable)
 	}
 	rig.receipt("late-ci/s", "ci/s", 5, stamp(40), 601, true)
 	if err := rig.step.skipLossReceipt(ctx, stale.receiptDebt); err != nil {
@@ -449,6 +452,17 @@ func TestAStaleSkipLeavesADebtAReceiptOpenedAfterThePage(t *testing.T) {
 	}
 	if r := rig.row("late-ci/s"); r.checked {
 		t.Errorf("the page's skip marked the receipt of late-ci/s scanned after a receipt naming status 601 opened its debt again (%+v)", r)
+	}
+	// A repair claims late-ci/u after the page read it open: a skip marking it scanned would keep it
+	// out of every later scan once that claim is given back.
+	if _, err := rig.pool.Exec(ctx, `update ci_receipt_debts set claimed_through = 6 where delivery_guid = 'late-ci/u'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := rig.step.skipLossReceipt(ctx, claimed.receiptDebt); err != nil {
+		t.Fatal(err)
+	}
+	if r := rig.row("late-ci/u"); r.checked {
+		t.Errorf("the page's skip marked the receipt of late-ci/u scanned after a repair claimed it (%+v)", r)
 	}
 	if err := rig.step.skipLossReceipt(ctx, unchanged.receiptDebt); err != nil {
 		t.Fatal(err)
