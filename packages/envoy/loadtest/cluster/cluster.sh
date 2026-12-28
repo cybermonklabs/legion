@@ -83,7 +83,10 @@
 #       dispatch-loadtest/api label is "true", the api pods; every Dispatch pod carries
 #       dispatch-loadtest/deployment, its Deployment's name, which the sampler writes into its
 #       cgroup lines. A layout flag beside --layout all, an unknown setting, a size that is no whole
-#       number from 1 to 99999 and a setting given twice are refused by name.
+#       number from 1 to 99999 and a setting given twice are refused by name. Once its probe (below)
+#       has read the image's settings table, up --layout split stops, before any Dispatch
+#       Deployment or migrate Job, naming the image, each missing name and what the run made by
+#       then, unless the table lists DISPATCH_ROLES and each DISPATCH_POOL_SIZE_* the layout sets.
 #       The migrate step: before it renders Dispatch, up runs the Job migrate-probe, one pod of
 #       Dispatch's image running `envoy-dispatch settings` and then `envoy-dispatch migrate --help`
 #       with no env (manifests/migrate-probe.yaml): migrate's usage means the image carries
@@ -5889,6 +5892,17 @@ layout_opts() {
   esac
 }
 
+layout_settings_check() {
+  local image=$1 want=() lacks made
+  mapfile -t want < <(jq -r '"DISPATCH_ROLES", ([.deployments[].pools | keys[]] | unique[])' "$STATE")
+  lacks=$(settings_lacking "${want[@]}") || die "up: reading the run's settings table from state.json failed"
+  [ -n "$lacks" ] || return 0
+  made="the lock $LOCK, the run's Secrets, "
+  [ "$DATABASE" = cloudsql ] || made+="the Postgres StatefulSet, "
+  made+="the NATS hub, the token issuer and the listener"
+  die "up: --layout split sets ${want[*]}, and the image $image lists no $lacks in its settings table (envoy-dispatch settings, read by its probe), so each of its pods would run every role and no role's pools; stopped before any Dispatch Deployment or migrate Job. The run has made $made: cluster.sh down --namespace $NS --run $RUN removes them"
+}
+
 layout_role() {
   local role=$1 name=$2 roles_csv=$3 replicas=${OPT[$1-replicas]:-1} cpu=${OPT[$1-cpu]:-${OPT[dispatch-cpu]:-$DISPATCH_CPU_DEFAULT}}
   local memory=${OPT[$1-memory]:-$4} spec=${OPT[$1-pools]:-} pools='{}' pairs=() pair setting size
@@ -6231,6 +6245,7 @@ up_run() {
   migrate_probe_result "$dispatch_image"
   # shellcheck disable=SC2016 # $s, $f and $t are jq's variables
   state_set '.migrate_step = $s | .final_metrics_log = ($f != "") | .settings_table = $t' --argjson s "$MIGRATE_CARRIES" --arg f "$FINAL_METRICS_LOG" --argjson t "$PROBE_SETTINGS"
+  [ "$LAYOUT" != split ] || layout_settings_check "$dispatch_image"
   sign_in_issuer_place
   apply_dispatch
   apply_manifest runner.yaml create -f -

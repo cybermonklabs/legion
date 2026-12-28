@@ -28,6 +28,7 @@ CLUSTER_TEST_PARTS = [
     "migrate-probe-settings",
     "start-sites",
     "layout-split",
+    "layout-split-settings",
     "layout-samples",
     "stand-ins",
     "stand-ins-days",

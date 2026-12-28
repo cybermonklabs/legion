@@ -6330,6 +6330,34 @@ done
 pass "layout all still renders the one Deployment of every role with no roles setting, and every malformed layout flag is refused by name before anything is created"
 }
 
+part_layout_split_settings() {
+
+local image split_args=(--layout split --api-pools DISPATCH_POOL_SIZE_SHARED=48 --worker-pools DISPATCH_POOL_SIZE_OUTBOX=4)
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-layout-split-settings-refused
+FAKE_SETTINGS_OMIT="DISPATCH_ROLES DISPATCH_POOL_SIZE_OUTBOX" run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" "${split_args[@]}"
+image=$(jq -r .images.dispatch "$LOADTEST_CLUSTER_ROOT/$(jq -r .data.run "$fake/lock.json")/state.json")
+{ [ -z "$(doc_of Deployment dispatch)" ] && [ -z "$(doc_of Deployment dispatch-worker)" ] && [ -z "$(job_creates migrate-dispatch 0)" ]; } ||
+  fail "up --layout split created a Dispatch Deployment or migrate Job on an image that reads no role settings"
+{ ((RC != 0)) &&
+  grep -qF "up: --layout split sets DISPATCH_ROLES DISPATCH_POOL_SIZE_OUTBOX DISPATCH_POOL_SIZE_SHARED, and the image $image lists no DISPATCH_ROLES DISPATCH_POOL_SIZE_OUTBOX in its settings table" "$tmp/out" &&
+  grep -qF 'The run has made the lock dispatch-loadtest-lock, the run'"'"'s Secrets, the Postgres StatefulSet, the NATS hub, the token issuer and the listener: cluster.sh down' "$tmp/out"; } ||
+  fail "up --layout split on an image whose settings table lacks DISPATCH_ROLES and DISPATCH_POOL_SIZE_OUTBOX did not stop naming the image, each name and what the run made: exit $RC: $(tail -n 3 "$tmp/out")"
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down after the refused up exited $RC: $(cat "$tmp/out")"
+pass "up --layout split on an image whose settings table lacks DISPATCH_ROLES and a pool it sets stops after its probe and before any Dispatch Deployment or migrate Job, naming the image, each name and what the run had made"
+
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-layout-split-settings
+run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" "${split_args[@]}"
+((RC == 0)) || fail "up --layout split on an image that lists every role setting exited $RC: $(tail -n 5 "$tmp/out")"
+{ [ -n "$(doc_of Deployment dispatch)" ] && [ -n "$(doc_of Deployment dispatch-worker)" ]; } ||
+  fail "up --layout split on an image that lists every role setting did not apply both Deployments"
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down after up --layout split exited $RC: $(cat "$tmp/out")"
+pass "up --layout split on an image that lists DISPATCH_ROLES and each pool it sets applies both Deployments"
+}
+
 part_layout_samples() {
 
 # shellcheck disable=SC2030,SC2031 # cluster.sh's run state (LOADTEST_CLUSTER_ROOT, RUN_DIR) stays in this part's subshell
