@@ -197,7 +197,7 @@ func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (
 			continue
 		}
 		if !keysTaken {
-			if err := takeIndexBuildKeys(ctx, conn, meaningVectorsIndexBuildKey, indexRetirementKey); err != nil {
+			if err := deferToIndexBuildKeys(ctx, conn, meaningVectorsIndexBuildKey, indexRetirementKey); err != nil {
 				return built, err
 			}
 			keysTaken = true
