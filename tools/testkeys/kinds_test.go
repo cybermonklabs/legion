@@ -498,6 +498,7 @@ func TestALabelOfAnotherRepositoryIsSeenInEveryFormOfAString(t *testing.T) {
 // other form the label can stand for another file, and a test that gets what the rule makes has no key.
 func TestAFileThatADefinitionNamesIsTheOneThatItsPackageExports(t *testing.T) {
 	const exports, gives, none = `exports_files(["w", "y"], visibility = ["//visibility:public"])`, "x/BUILD.bazel gives y to no exports_files by its name", "It names no file of a package"
+	const meaning = " of x/BUILD.bazel gives exports_files another meaning"
 	const y = "x/y"
 	for name, c := range map[string]struct {
 		label string
@@ -505,6 +506,7 @@ func TestAFileThatADefinitionNamesIsTheOneThatItsPackageExports(t *testing.T) {
 		want  string // the file that the keys hold by the label, "" for a program, or a part of the reason for no key
 	}{
 		"exported":                            {"//x:y", map[string]string{"x/BUILD.bazel": exports, y: ""}, y},
+		"exported beside another target":      {"//x:y", map[string]string{"x/BUILD.bazel": "alias(name = \"z\", actual = \":w\")\n" + exports, y: ""}, y},
 		"exported beside the definition":      {":y", map[string]string{"x/BUILD.bazel": exports, y: ""}, y},
 		"exported by a file BUILD":            {"//x:y", map[string]string{"x/BUILD": exports, y: ""}, y},
 		"exported with the package's name":    {"//x/z", map[string]string{"x/z/BUILD.bazel": `exports_files(["z"])`, "x/z/z": ""}, "x/z/z"},
@@ -519,7 +521,12 @@ func TestAFileThatADefinitionNamesIsTheOneThatItsPackageExports(t *testing.T) {
 		"from a glob":                         {"//x:y", map[string]string{"x/BUILD.bazel": `exports_files(glob(["*"]))`, y: ""}, gives},
 		"in a comment":                        {"//x:y", map[string]string{"x/BUILD.bazel": `# exports_files(["y"])`, y: ""}, gives},
 		"in another call":                     {"//x:y", map[string]string{"x/BUILD.bazel": `filegroup(["y"])`, y: ""}, gives},
-		"given to the name exports_files":     {"//x:y", map[string]string{"x/BUILD.bazel": `exports_files = ["y"]`, y: ""}, gives},
+		"given to the name exports_files":     {"//x:y", map[string]string{"x/BUILD.bazel": `exports_files = ["y"]`, y: ""}, "line 1" + meaning},
+		"after a load of exports_files":       {"//x:y", map[string]string{"x/BUILD.bazel": "load(\"//z:e.bzl\", \"exports_files\")\n" + exports, y: ""}, "line 1" + meaning},
+		"after a load by another name":        {"//x:y", map[string]string{"x/BUILD.bazel": "load(\"//z:e.bzl\", exports_files = \"e\")\n" + exports, y: ""}, "line 1" + meaning},
+		"after exports_files is given":        {"//x:y", map[string]string{"x/BUILD.bazel": "exports_files = alias\n" + exports, y: ""}, "line 1" + meaning},
+		"beside its name in another target":   {"//x:y", map[string]string{"x/BUILD.bazel": exports + "\nw = [exports_files]", y: ""}, "line 2" + meaning},
+		"in a call that goes on":              {"//x:y", map[string]string{"x/BUILD.bazel": `exports_files(["y"]) if X else alias(name = "y", actual = "//z:y")`, y: ""}, "line 1" + meaning},
 		"by a BUILD that Bazel does not read": {"//x:y", map[string]string{"x/BUILD.bazel": "\n", "x/BUILD": exports, y: ""}, gives},
 		"made by a rule":                      {"//x:y", map[string]string{"x/BUILD.bazel": `genrule(name = "g", outs = ["y"], cmd = "")`}, none},
 		"of a directory BUILD":                {"//x:y", map[string]string{"x/BUILD/z": exports, y: ""}, none},
@@ -542,6 +549,19 @@ func TestAFileThatADefinitionNamesIsTheOneThatItsPackageExports(t *testing.T) {
 		if strings.Contains(c.want, " ") && !strings.Contains(why, c.want) || !strings.Contains(c.want, " ") && (why != "" || !slices.Equal(held, want)) {
 			t.Errorf("a definition that names %s %s takes %q and leaves no key because %q, want %q", c.label, name, files, why, c.want)
 		}
+	}
+}
+
+// No kind takes a .bzl file today, but one that a rule takes is read with all that it loads, as the file that
+// defines the rule is.
+func TestABzlFileThatARuleTakesIsReadWithWhatItLoads(t *testing.T) {
+	root := t.TempDir()
+	put(t, root, "x/BUILD.bazel", "\n")
+	put(t, root, "x/taken.bzl", "load(\"//x:loaded.bzl\", \"y\")\n")
+	put(t, root, "x/loaded.bzl", "y = 1\n")
+	files, why := kind{takes: []string{"x/taken.bzl"}}.inputs(root, &module{}, "made")
+	if why != "" || !slices.Contains(files, "x/taken.bzl") || !slices.Contains(files, "x/loaded.bzl") {
+		t.Errorf("a rule that takes x/taken.bzl takes %q and leaves no key because %q, want that file and x/loaded.bzl", files, why)
 	}
 }
 

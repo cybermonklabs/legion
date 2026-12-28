@@ -58,7 +58,7 @@ var kinds = map[string]kind{
 		modules: true,
 	},
 	"go_module_proxy": {defined: []definition{{"bazel/go/module_proxy.bzl", "go_module_proxy", "7e92219b2a887fa7"}}},
-	// It runs the tar of @tar's files, which MODULE.bazel makes with the second file, from the first.
+	// It runs the tar of @tar's files, which deb_package makes, as MODULE.bazel says, from the file that it takes.
 	"extract_go_module_proxy": {
 		defined: []definition{{"bazel/go/module_proxy.bzl", "extract_go_module_proxy", "5a963d0025521f41"}},
 		takes:   []string{"bazel/deb/tar.lock.json"},
@@ -183,7 +183,9 @@ func whole(root string, m *module, file string) (text string, err error) {
 // exported gives the file of a label of this repository in a definition of the file from, or why the label could
 // stand for another file than the one at its place. A program of programs is no file. A file that the BUILD file
 // of its package gives to exports_files by its name, in a list of strings, is the label's: Bazel then lets no
-// other target of the package have that name, so no alias, rule or file that a rule makes can take it.
+// other target of the package have that name, so no alias, rule or file that a rule makes can take it. A BUILD
+// file can give the name exports_files another function, by a load or by =, or put the call in an expression
+// that does something else, so a BUILD file that names exports_files in any other way leaves no file.
 func exported(root, from, label string) (file, why string) {
 	if slices.Contains(programs, label) {
 		return "", ""
@@ -212,6 +214,12 @@ func exported(root, from, label string) (file, why string) {
 	statements, err := statementsOf(build, string(raw))
 	if err != nil {
 		return "", err.Error()
+	}
+	for _, s := range statements {
+		if _, loaded := s.names["exports_files"]; loaded || slices.Contains(s.parts[1:], "exports_files") ||
+			s.parts[0] == "exports_files" && (partAt(s.parts, 1) != "(" || closing(s.parts, 1) != len(s.parts)-1) {
+			return "", fmt.Sprintf("line %d of %s gives exports_files another meaning", s.line, build)
+		}
 	}
 	for _, s := range statements {
 		if s.parts[0] != "exports_files" || partAt(s.parts, 1) != "(" || partAt(s.parts, 2) != "[" {
