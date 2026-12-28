@@ -1,0 +1,192 @@
+[
+  {
+    "id": "claude-stop-names-shown-message",
+    "file": "packages/claude-envoy/src/claude-record-delivery.ts",
+    "old": "if (held) saved.add(entry.id)",
+    "new": "if (held || entry.inEffect) saved.add(entry.id)",
+    "rule": "R11: a Stop reports a person's message as withdrawn although its line is already in the conversation and its record says that it was shown.",
+    "tests": [
+      "packages/claude-envoy/tests/claude-busy-note.test.ts",
+      "packages/claude-envoy/tests/claude-record-turns.test.ts",
+      "packages/claude-envoy/tests/claude-stop-told.test.ts"
+    ]
+  },
+  {
+    "id": "claude-stop-withdraws-stored-row",
+    "file": "packages/claude-envoy/src/claude-record-delivery.ts",
+    "old": "if ((await placed()) || notKnown !== undefined) return false",
+    "new": "if (notKnown !== undefined) return false",
+    "rule": "R11: after a restart, a Stop during the redelivery of a message whose line is already in the conversation records and reports it as withdrawn.",
+    "tests": [
+      "packages/claude-envoy/tests/claude-stop-told.test.ts",
+      "packages/claude-envoy/tests/claude-record-turns.test.ts",
+      "packages/claude-envoy/tests/claude-busy-note.test.ts",
+      "packages/claude-envoy/tests/claude-record-delivery.test.ts"
+    ]
+  },
+  {
+    "id": "claude-foreign-withdrawal-untold",
+    "file": "packages/claude-envoy/src/claude-record-delivery.ts",
+    "old": "if (namedByStops.delete(entry.id)) return outcome",
+    "new": "if (namedByStops.delete(entry.id) || outcome.reason !== \"\") return outcome",
+    "rule": "Nothing is lost in silence: when the bridge withdraws a person's message and no Stop answer named it, the person is not told that it did not run.",
+    "tests": [
+      "packages/claude-envoy/tests/claude-record-turns.test.ts",
+      "packages/claude-envoy/tests/claude-stop-told.test.ts",
+      "packages/claude-envoy/tests/claude-busy-note.test.ts",
+      "packages/claude-envoy/tests/claude-record-delivery.test.ts"
+    ]
+  },
+  {
+    "id": "claude-order-behind-stop",
+    "file": "packages/claude-envoy/src/claude-record-delivery.ts",
+    "old": "const run = admitting.then(async (): Promise<RecordedOutcome> => {",
+    "new": "const run = Promise.race([admitting, Promise.resolve()]).then(async (): Promise<RecordedOutcome> => {",
+    "rule": "R2: messages of one mailbox show in stored order. While a Stop holds a person's message, a card that came later shows before it.",
+    "tests": [
+      "packages/claude-envoy/tests/claude-record-delivery.test.ts",
+      "packages/claude-envoy/tests/claude-record-turns.test.ts",
+      "packages/claude-envoy/tests/claude-stop-told.test.ts",
+      "packages/claude-envoy/tests/claude-busy-note.test.ts"
+    ]
+  },
+  {
+    "id": "claude-pod-rollback-keeps-old-follows",
+    "file": "packages/claude-envoy/src/claude-record-takeover.ts",
+    "old": ": { kind: \"replace\", topics: rememberedTopics(topics) }",
+    "new": ": { kind: \"retain\" }",
+    "rule": "R13: after a pod ran an older image and comes back to this build, a topic that the agent unfollowed under the older image is followed again.",
+    "tests": [
+      "packages/claude-envoy/tests/claude-record-takeover.test.ts",
+      "packages/claude-envoy/tests/claude-record-session.test.ts",
+      "packages/claude-envoy/src/claude-host-records.test.ts"
+    ]
+  },
+  {
+    "id": "mod-old-store-row-ignored",
+    "file": "packages/claude-envoy/hooks/mod-writer.ts",
+    "old": "recorded.as !== \"row\"",
+    "new": "recorded.as !== \"prompt\"",
+    "rule": "R2 at the upgrade: a person's message that the earlier release wrote into a running turn is not found by the row that the mod's store names, so it shows again as a card.",
+    "tests": [
+      "packages/claude-envoy/tests/mod.test.ts",
+      "packages/claude-envoy/tests/mod-record-attribution.test.ts",
+      "packages/claude-envoy/tests/claude-record-turns.test.ts",
+      "packages/claude-envoy/tests/user-turn-router.test.ts"
+    ]
+  },
+  {
+    "id": "claude-unanswered-command-called-failed",
+    "file": "packages/claude-envoy/src/user-turn-router.ts",
+    "old": "const unanswered = told === undefined",
+    "new": "const unanswered = told === null",
+    "rule": "R2: when Claude Code never answers a started command, the person is told that it failed or did not run, although its result is not known and it may have run.",
+    "tests": [
+      "packages/claude-envoy/tests/claude-record-turns.test.ts",
+      "packages/claude-envoy/tests/user-turn-router.test.ts",
+      "packages/claude-envoy/tests/mod-link.test.ts",
+      "packages/claude-envoy/tests/claude-stop-told.test.ts"
+    ]
+  },
+  {
+    "id": "pod-host-without-keeper-confirms-locally",
+    "file": "packages/claude-envoy/src/envoy-channel-server.ts",
+    "old": "pane?.launcherSaves === true ||",
+    "new": "",
+    "rule": "R8: in a pod whose launcher offers no save socket, the host confirms records on the pod's own disk and answers done, so a new pod shows the messages again.",
+    "tests": [
+      "packages/claude-envoy/tests/legion-pane-mcp.test.ts",
+      "packages/claude-envoy/tests/claude-record-session.test.ts",
+      "packages/claude-envoy/tests/claude-record-scope.test.ts",
+      "packages/claude-envoy/tests/legion-claim.test.ts"
+    ]
+  },
+  {
+    "id": "given-up-message-not-recorded",
+    "file": "packages/claude-envoy/src/envoy-channel-server.ts",
+    "old": "if (!(await ledger.liveFailed(sessionId, envelope, error))) return false",
+    "new": "if (!(await ledger.liveFailed(sessionId, envelope, error))) return false\n                if (envelope !== undefined) return true",
+    "rule": "R2: a message that the host gave up and told the agent about has no record, so a second copy of it shows later as if it were new.",
+    "tests": [
+      "packages/claude-envoy/tests/claude-record-session.test.ts",
+      "packages/claude-envoy/tests/claude-record-delivery.test.ts",
+      "packages/claude-envoy/tests/codex-record-delivery.test.ts",
+      "packages/claude-envoy/tests/envoy-channel-consumer.test.ts"
+    ]
+  },
+  {
+    "id": "emptied-record-file-reads-as-new",
+    "file": "packages/claude-envoy/src/host-file-records.ts",
+    "old": "if (secret === undefined && (initialized || pending.length !== 0))",
+    "new": "if (secret === undefined && pending.length !== 0)",
+    "rule": "Cannot read is never absent: an initialized record file that was cut to zero bytes reads as an empty record, so handled messages show again and commands lose their started mark.",
+    "tests": [
+      "packages/claude-envoy/src/host-file-records.test.ts",
+      "packages/claude-envoy/src/claude-host-records.test.ts",
+      "packages/claude-envoy/tests/claude-record-takeover.test.ts",
+      "packages/claude-envoy/tests/codex-host-records.test.ts"
+    ]
+  },
+  {
+    "id": "codex-quoted-card-counts-as-shown",
+    "file": "packages/claude-envoy/src/codex/codex-host-records.ts",
+    "old": "(block, index) => person === -1 || index < person || readCardMark(block) !== undefined,",
+    "new": "(block, index) => person === -1 || index >= 0 || readCardMark(block) !== undefined,",
+    "rule": "Nothing is lost in silence: a card that a person quotes in a message of a hook context is imported as shown, so the real mail with that id never shows.",
+    "tests": [
+      "packages/claude-envoy/tests/codex-host-records.test.ts",
+      "packages/claude-envoy/tests/codex-record-takeover.test.ts",
+      "packages/claude-envoy/tests/codex-record-delivery.test.ts"
+    ]
+  },
+  {
+    "id": "go-save-socket-variable-renamed",
+    "file": "packages/daemon/internal/launcher/claude_save.go",
+    "old": "claudeSaveSocketVariable = \"LEGION_CLAUDE_SAVE_SOCKET\"",
+    "new": "claudeSaveSocketVariable = \"LEGION_CLAUDE_SAVE_SOCK\"",
+    "rule": "R8: the agent process in a pod does not learn the save socket's path, so every Claude Code pod takes no mail.",
+    "tests": [
+      "go:internal/launcher:^(TestAClaude|TestClaude)"
+    ]
+  },
+  {
+    "id": "go-records-saved-before-transcript",
+    "file": "packages/daemon/internal/launcher/claude.go",
+    "old": "return [...]*keptFile{k.transcript, k.record, k.hostRecords}",
+    "new": "return [...]*keptFile{k.hostRecords, k.record, k.transcript}",
+    "rule": "Effect first, then the record: a pod that dies between the two saves leaves a record that says handled and a conversation without the line, so the message is lost in silence.",
+    "tests": [
+      "go:internal/launcher:^(TestAClaude|TestClaude)"
+    ]
+  },
+  {
+    "id": "go-new-pod-lacks-record-file",
+    "file": "packages/daemon/internal/launcher/claude.go",
+    "old": "if err := writeRestored(f.path, row); err != nil {",
+    "new": "if f == k.hostRecords {\n\t\t\treturn nil\n\t\t}\n\t\tif err := writeRestored(f.path, row); err != nil {",
+    "rule": "R2 and R11 in a new pod: the saved host records are not put back on the replacement pod's disk, so withdrawn messages, answered side questions and follows are forgotten.",
+    "tests": [
+      "go:internal/launcher:^(TestAClaude|TestClaude)"
+    ]
+  },
+  {
+    "id": "go-takeover-acknowledged-before-save",
+    "file": "packages/daemon/internal/launcher/claude_save.go",
+    "old": "if err := k.confirm(ctx, nil, request.Checkpoint.RecordsThrough); err != nil {",
+    "new": "if err := k.confirm(ctx, nil, nil); err != nil {",
+    "rule": "R2: the keeper drops the evidence of an older image's writes before the host's import is saved, so a crash right after it shows the messages of the older image again.",
+    "tests": [
+      "go:internal/launcher:^TestClaudeKeeper"
+    ]
+  },
+  {
+    "id": "go-stop-withdraws-a-run-input",
+    "file": "packages/daemon/internal/claudebridge/bridge.go",
+    "old": "if matches && res.numTurns > 0 {",
+    "new": "if matches && res.numTurns < 0 {",
+    "rule": "R11: a Stop reports withdrawn for an input whose own result says that Claude Code ran turns for it, when only a cancelled row came before that result.",
+    "tests": [
+      "go:internal/claudebridge:."
+    ]
+  }
+]

@@ -1,0 +1,191 @@
+[
+  {
+    "id": "lane-order",
+    "file": "packages/envoy-client/src/host/record-delivery.ts",
+    "old": "await bound(predecessor, request.signal);",
+    "new": "await bound(Promise.resolve(), request.signal);",
+    "rule": "Messages of one mailbox no longer wait for the admission of the one before: a later message can start, and show, before an earlier one that still waits.",
+    "tests": [
+      "packages/envoy-client/src/host/records.test.ts",
+      "packages/envoy-client/src/host/records-conformance.test.ts",
+      "packages/pi-envoy/src/host-records.test.ts"
+    ]
+  },
+  {
+    "id": "pending-copy-wait",
+    "file": "packages/envoy-client/src/host/record-delivery.ts",
+    "old": "pendingWork.effect.catch(() => undefined),",
+    "new": "pendingWork.admitted.catch(() => undefined),",
+    "rule": "A copy or a Retry of a message that the host is still handling does not wait for that handling: it is decided before the first has a record, and the message shows a second time.",
+    "tests": [
+      "packages/envoy-client/src/host/identity-corrections.test.ts",
+      "packages/envoy-client/src/host/records.test.ts",
+      "packages/pi-envoy/src/host-records.test.ts",
+      "packages/pi-envoy/extensions/envoy.test.ts"
+    ]
+  },
+  {
+    "id": "answered-command-event",
+    "file": "packages/envoy-client/src/host/records.ts",
+    "old": "if (at !== undefined || completion.outcome.kind === \"answered-command\") {",
+    "new": "if (at !== undefined) {",
+    "rule": "One event that arrives by two routes shows once: after a `!` command was answered, the plain copy of the same event shows as a card.",
+    "tests": [
+      "packages/envoy-client/src/host/identity-corrections.test.ts",
+      "packages/envoy-client/src/host/records-projection.test.ts",
+      "packages/envoy-client/src/host/command-delivery.test.ts",
+      "packages/pi-envoy/src/host-records.test.ts"
+    ]
+  },
+  {
+    "id": "answered-command-fold",
+    "file": "packages/envoy-client/src/host/records.ts",
+    "old": "if (key !== undefined && completion.outcome.kind === \"answered-command\") {",
+    "new": "if (key === \"\" && completion.outcome.kind === \"answered-command\") {",
+    "rule": "A Retry of a command that ran and was answered is told that the result is unknown, although the person already has its result.",
+    "tests": [
+      "packages/envoy-client/src/host/command-delivery.test.ts",
+      "packages/envoy-client/src/host/records-projection.test.ts",
+      "packages/pi-envoy/src/host-records.test.ts",
+      "packages/pi-envoy/extensions/envoy.test.ts"
+    ]
+  },
+  {
+    "id": "window-from-first-show",
+    "file": "packages/envoy-client/src/host/records.ts",
+    "old": "if (previousAt === undefined || at > previousAt) recentByCommandKey.set(key, completion);",
+    "new": "if (previousAt === undefined || at < previousAt) recentByCommandKey.set(key, completion);",
+    "rule": "The 72 hours count from the first showing and not from the last: a third attempt two hours after the second was shown shows the message again.",
+    "tests": [
+      "packages/envoy-client/src/host/identity.test.ts",
+      "packages/envoy-client/src/host/identity-corrections.test.ts",
+      "packages/envoy-client/src/host/records-projection.test.ts",
+      "packages/pi-envoy/src/host-records.test.ts"
+    ]
+  },
+  {
+    "id": "edited-time-lost",
+    "file": "packages/envoy-client/src/host/frame-identity.ts",
+    "old": "\"payload\"), \"edited_at\");",
+    "new": "\"payload\"), \"editedAt\");",
+    "rule": "A person's corrected text on the same attempt counts as a repeat of the old text and is answered done without being shown: it is lost in silence.",
+    "tests": [
+      "packages/envoy-client/src/host/identity-corrections.test.ts",
+      "packages/envoy-client/src/host/identity.test.ts",
+      "packages/pi-envoy/src/host-records.test.ts",
+      "packages/pi-envoy/extensions/envoy.test.ts"
+    ]
+  },
+  {
+    "id": "titled-sender-takeover",
+    "file": "packages/envoy-client/src/host/legacy-takeover.ts",
+    "old": "sender: card.sessionId ?? card.from,",
+    "new": "sender: card.from,",
+    "rule": "A message of a session with a title ('<uuid> (Reviewer)') that the older plugin showed does not match its repeat after the upgrade, and shows again.",
+    "tests": [
+      "packages/envoy-client/src/host/legacy-takeover.test.ts",
+      "packages/pi-envoy/src/host-records.test.ts",
+      "packages/envoy-client/src/__tests__/inbound-card.test.ts"
+    ]
+  },
+  {
+    "id": "github-card-takeover",
+    "file": "packages/envoy-client/src/host/legacy-takeover.ts",
+    "old": "  github: true,\n",
+    "new": "  gitlab: true,\n",
+    "rule": "A GitHub event that the older plugin showed is read as a session's mail, does not match its repeat after the upgrade, and shows again.",
+    "tests": [
+      "packages/envoy-client/src/host/legacy-takeover.test.ts",
+      "packages/pi-envoy/src/host-records.test.ts",
+      "packages/pi-envoy/extensions/consumer-delivery-takeover.test.ts"
+    ]
+  },
+  {
+    "id": "rollback-not-read",
+    "file": "packages/envoy-client/src/host/legacy-takeover.ts",
+    "old": "(old.position === undefined || source.position > old.position)",
+    "new": "(old.position === undefined || source.position < old.position)",
+    "rule": "After a rollback to the older plugin and a second upgrade, what that plugin recorded in between (commands it took, messages a Stop withdrew) is not taken over, so it can come back or run.",
+    "tests": [
+      "packages/envoy-client/src/host/legacy-takeover.test.ts",
+      "packages/pi-envoy/src/host-records.test.ts"
+    ]
+  },
+  {
+    "id": "old-stop-forgotten",
+    "file": "packages/pi-envoy/src/record-takeover.ts",
+    "old": "if (typeof id === \"string\" && id !== \"\") settled.add(id);",
+    "new": "if (typeof id === \"string\" && id === \"\") settled.add(id);",
+    "rule": "A message that a Stop withdrew under the older plugin is not handled after the upgrade: when its frame returns, it can reach the agent.",
+    "tests": [
+      "packages/pi-envoy/src/host-records.test.ts",
+      "packages/pi-envoy/extensions/envoy.test.ts"
+    ]
+  },
+  {
+    "id": "old-shown-time",
+    "file": "packages/pi-envoy/src/record-takeover.ts",
+    "old": "confirmedAt: writtenAt(stored, now),",
+    "new": "confirmedAt: now,",
+    "rule": "After the upgrade the 72 hours start at the upgrade and not when the agent saw the message: a person's Retry 73 hours after that is swallowed without a word.",
+    "tests": [
+      "packages/pi-envoy/src/host-records.test.ts"
+    ]
+  },
+  {
+    "id": "late-row-ignored",
+    "file": "packages/pi-envoy/src/record-runtime.ts",
+    "old": "if (saved.outcome.kind !== \"stop-not-known\" || saved.displayEffect !== undefined) continue;",
+    "new": "if (saved.outcome.kind !== \"stop-not-known\" || saved.displayEffect === undefined) continue;",
+    "rule": "A stopped message that was told as not known and that Oh My Pi wrote after all is never recorded as shown: a Retry within 72 hours puts it before the agent a second time.",
+    "tests": [
+      "packages/pi-envoy/src/host-records.test.ts",
+      "packages/pi-envoy/extensions/envoy.test.ts",
+      "packages/pi-shared/src/dispatch-user-turn.test.ts"
+    ]
+  },
+  {
+    "id": "damaged-entry-is-absent",
+    "file": "packages/pi-envoy/src/host-records.ts",
+    "old": "into.failure = unavailable(\"an entry of host records holds no list of records\");",
+    "new": "into.used = true;",
+    "rule": "'Cannot read' becomes 'absent': a damaged entry of records is skipped without a word, so the messages and commands it recorded can show or run again.",
+    "tests": [
+      "packages/pi-envoy/src/host-records.test.ts"
+    ]
+  },
+  {
+    "id": "slash-start-not-saved",
+    "file": "packages/pi-envoy/extensions/envoy.ts",
+    "old": "      command: turn.body,\n      state: \"started\",\n",
+    "new": "      command: turn.body,\n      state: \"queued\",\n",
+    "rule": "A `/` command that a crash cut off is ended in silence at its repeat: the person is never told that its result is not known.",
+    "tests": [
+      "packages/pi-envoy/src/host-records.test.ts",
+      "packages/pi-envoy/extensions/envoy.test.ts"
+    ]
+  },
+  {
+    "id": "owed-role-topic-dropped",
+    "file": "packages/pi-envoy/extensions/envoy.ts",
+    "old": "for (const topic of Object.keys(restored.position?.ended ?? {})) drainingFollows.add(topic);",
+    "new": "",
+    "rule": "A restart while a lost role's topic still drains takes the topic out of the listener's row at once: posts stored before the role left are lost in silence.",
+    "tests": [
+      "packages/pi-envoy/src/host-records.test.ts",
+      "packages/pi-envoy/extensions/role-topics.test.ts",
+      "packages/pi-envoy/extensions/envoy.test.ts"
+    ]
+  },
+  {
+    "id": "shutdown-answer-not-saved",
+    "file": "packages/pi-envoy/extensions/envoy.ts",
+    "old": "void owner.records.complete(identity, outcome).catch(() => undefined);",
+    "new": "void identity;",
+    "rule": "A side question that was answered while the session shut down has no record: at the next start its repeat shows as a card although it was answered.",
+    "tests": [
+      "packages/pi-envoy/extensions/envoy.test.ts",
+      "packages/pi-envoy/src/host-records.test.ts"
+    ]
+  }
+]
