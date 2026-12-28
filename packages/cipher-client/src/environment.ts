@@ -262,6 +262,7 @@ function goDurationMs(text: string): number | undefined {
 const PENDING_MARKER = "enrollment.pending";
 const ENROLLMENT_FILE = "enrollment";
 const ENROLLMENT_ERROR_FILE = "enrollment.error";
+const KEY_WAIT_FILE = "enrollment.wait";
 const PENDING_MARKER_LIFE_MS = 160_000;
 const ENROLL_WAIT_MS = 20_000;
 const ENROLL_POLL_MS = 100;
@@ -313,7 +314,8 @@ async function unfinishedEnrollment(
     key ||
     enrollment !== undefined ||
     (await holds(dir, ROLE_KEY_FILE)) ||
-    (await holds(dir, ENROLLMENT_FILE));
+    (await holds(dir, ENROLLMENT_FILE)) ||
+    (await holds(dir, KEY_WAIT_FILE));
   if (!launcherWasHere) return "";
   const lacks: string[] = [];
   if (!key) lacks.push(`no ${ROLE_KEY_FILE}`);
