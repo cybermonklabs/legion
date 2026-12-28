@@ -182,11 +182,6 @@
       "follows": false
     },
     {
-      "topic": "notifications.>",
-      "subject": "notifications.github.acme.widgets.body",
-      "follows": false
-    },
-    {
       "topic": "notifications.github.acme.widgets.readiness",
       "subject": "notifications.github.acme.widgets.body",
       "follows": false

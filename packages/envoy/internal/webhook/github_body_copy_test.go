@@ -35,12 +35,14 @@ func (p *refusingBodyCopy) PublishEachWithin(ctx context.Context, item contracts
 	return p.Publisher.PublishEachWithin(ctx, item, published)
 }
 
-func storedOn(t *testing.T, rig *ciLaneRig, subject string) []contracts.Envelope {
+// storedOn is the envelopes of delivery the rig's stream holds on subject; the rigs of one test
+// share a server, so a delivery's own records are told by its key.
+func storedOn(t *testing.T, rig *ciLaneRig, subject, delivery string) []contracts.Envelope {
 	t.Helper()
 	var held []contracts.Envelope
 	for _, msg := range rig.notificationMessages(t) {
-		if msg.Subject == subject {
-			held = append(held, envelopeOf(t, msg))
+		if item := envelopeOf(t, msg); msg.Subject == subject && item.DedupeKey == "github."+delivery {
+			held = append(held, item)
 		}
 	}
 	return held
@@ -68,13 +70,13 @@ func TestARetriedDeliverysBodyCopyCarriesTheIdentityOfTheEnvelopeTheStreamHolds(
 	if refusing.refused != 1 {
 		t.Fatalf("the first attempt refused %d body copies, want 1", refusing.refused)
 	}
-	if own, copies := storedOn(t, rig, openedPullRequestSubject), storedOn(t, rig, openedPullRequestBody); len(own) != 1 || len(copies) != 0 {
+	if own, copies := storedOn(t, rig, openedPullRequestSubject, delivery), storedOn(t, rig, openedPullRequestBody, delivery); len(own) != 1 || len(copies) != 0 {
 		t.Fatalf("after the failed attempt the stream holds %d envelopes on %s and %d on %s, want 1 and 0", len(own), openedPullRequestSubject, len(copies), openedPullRequestBody)
 	}
 	if rec := serveSigned(GitHubHandler("s", "@legion", "", production(), &mockRecorder{}, budget, WithBodies(true)), "pull_request", delivery, body, "", ""); rec.Code != http.StatusOK {
 		t.Fatalf("GitHub's retry: HTTP %d %q, want 200", rec.Code, rec.Body.String())
 	}
-	own, copies := storedOn(t, rig, openedPullRequestSubject), storedOn(t, rig, openedPullRequestBody)
+	own, copies := storedOn(t, rig, openedPullRequestSubject, delivery), storedOn(t, rig, openedPullRequestBody, delivery)
 	if len(own) != 1 || len(copies) != 1 {
 		t.Fatalf("after the retry the stream holds %d envelopes on %s and %d on %s, want 1 and 1", len(own), openedPullRequestSubject, len(copies), openedPullRequestBody)
 	}
@@ -85,10 +87,11 @@ func TestARetriedDeliverysBodyCopyCarriesTheIdentityOfTheEnvelopeTheStreamHolds(
 
 	control := newCILaneRig(t, nil)
 	handler := GitHubHandler("s", "@legion", "", ghrename.Publishing(control.client, ghrename.Renames{}, logging.New("test")), &mockRecorder{}, budget, WithBodies(true))
-	if rec := serveSigned(handler, "pull_request", uuid.NewString(), body, "", ""); rec.Code != http.StatusOK {
+	controlDelivery := uuid.NewString()
+	if rec := serveSigned(handler, "pull_request", controlDelivery, body, "", ""); rec.Code != http.StatusOK {
 		t.Fatalf("control: HTTP %d %q, want 200", rec.Code, rec.Body.String())
 	}
-	own, copies = storedOn(t, control, openedPullRequestSubject), storedOn(t, control, openedPullRequestBody)
+	own, copies = storedOn(t, control, openedPullRequestSubject, controlDelivery), storedOn(t, control, openedPullRequestBody, controlDelivery)
 	if len(own) != 1 || len(copies) != 1 || copies[0].EventID != own[0].EventID || copies[0].TraceID != own[0].TraceID {
 		t.Fatalf("control: the stream holds %d envelopes on %s and %d on %s, want one each with one event id and trace id", len(own), openedPullRequestSubject, len(copies), openedPullRequestBody)
 	}
@@ -106,17 +109,20 @@ func TestARenamedRepositorysBodyCopyGoesOnlyToItsCurrentName(t *testing.T) {
 	}
 	handler := GitHubHandler("s", "@legion", "", ghrename.Publishing(rig.client, renames, logging.New("test")), &mockRecorder{},
 		bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithBodies(true))
-	if rec := serveSigned(handler, "pull_request", uuid.NewString(), githubFixtureBody(t, "recorded/pull_request-opened.json"), "", ""); rec.Code != http.StatusOK {
+	delivery := uuid.NewString()
+	if rec := serveSigned(handler, "pull_request", delivery, githubFixtureBody(t, "recorded/pull_request-opened.json"), "", ""); rec.Code != http.StatusOK {
 		t.Fatalf("HTTP %d %q, want 200", rec.Code, rec.Body.String())
 	}
 	held := map[string]int{}
 	for _, msg := range rig.notificationMessages(t) {
-		held[msg.Subject]++
+		if envelopeOf(t, msg).DedupeKey == "github."+delivery {
+			held[msg.Subject]++
+		}
 	}
 	want := map[string]int{
-		openedPullRequestSubject: 1,
+		openedPullRequestSubject:                              1,
 		"notifications.github.scrubbed-login-1.previous.pr.2": 1,
-		openedPullRequestBody: 1,
+		openedPullRequestBody:                                 1,
 	}
 	for subject, n := range want {
 		if held[subject] != n {
