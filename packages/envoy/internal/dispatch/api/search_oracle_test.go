@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -3007,7 +3008,10 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 			}
 		}
 	}
-	answered := readAtACut(ctx, w.database, oracle)
+	answered, finished := readAtACut(ctx, w.database, oracle)
+	if finished != nil {
+		t.Errorf("finish the oracle reads: %v", finished)
+	}
 	for at := range cases {
 		c := &cases[at]
 		main := answered[c.mainRead]
@@ -3053,7 +3057,10 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	for at, c := range cases {
 		lives[at] = searchAtACutRead{statement: c.live, arguments: c.arguments, settings: c.settings}
 	}
-	gotten := readAtACut(ctx, w.database, lives)
+	gotten, finished := readAtACut(ctx, w.database, lives)
+	if finished != nil {
+		t.Errorf("finish the oracle reads: %v", finished)
+	}
 	for at, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			got := gotten[at]
@@ -3076,8 +3083,7 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	}
 }
 
-// searchAtACutReaders is how many reads readAtACut runs at once: the test store's pool size
-// (storetest's MaxConns) and the hosted runner's CPU count.
+// searchAtACutReaders is how many reads readAtACut runs at once: the hosted runner's CPU count.
 const searchAtACutReaders = 4
 
 // searchAtACutRead is one read of readAtACut. A prepared read is one of main's statement, an
@@ -3103,9 +3109,12 @@ const searchAtACutGenericPlan = "set local plan_cache_mode = force_generic_plan"
 // in a read-only transaction under the read's settings, which the next read under the same settings
 // shares. Up to searchAtACutReaders readers each take the next group not yet taken: the prepared
 // reads of one text together, so one connection plans it once, and every other read alone. Answer i
-// is read i's. A read that fails ends its transaction, and its answer holds the error.
-func readAtACut(ctx context.Context, database *store.Store, reads []searchAtACutRead) []searchAtACutAnswer {
+// is read i's. A read that fails ends its transaction, and its answer holds the error; a transaction
+// that fails to end is returned, joined with any other.
+func readAtACut(ctx context.Context, database *store.Store, reads []searchAtACutRead) ([]searchAtACutAnswer, error) {
 	answers := make([]searchAtACutAnswer, len(reads))
+	var ending sync.Mutex
+	var unended []error
 	cut, _ := asof.CutFrom(ctx)
 	var groups [][]int
 	bound := make([]string, len(reads))
@@ -3131,7 +3140,11 @@ func readAtACut(ctx context.Context, database *store.Store, reads []searchAtACut
 			var applied []string
 			end := func() {
 				if reading != nil {
-					_ = reading.Rollback(ctx)
+					if err := reading.Rollback(ctx); err != nil {
+						ending.Lock()
+						unended = append(unended, err)
+						ending.Unlock()
+					}
 					reading = nil
 				}
 			}
@@ -3185,5 +3198,5 @@ func readAtACut(ctx context.Context, database *store.Store, reads []searchAtACut
 		})
 	}
 	readers.Wait()
-	return answers
+	return answers, errors.Join(unended...)
 }
