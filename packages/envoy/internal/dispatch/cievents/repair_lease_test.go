@@ -1,6 +1,8 @@
 package cievents
 
 import (
+	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -10,7 +12,150 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+// beforeClaimLease is the last migration before the claim lease (20261227224900).
+const beforeClaimLease = 20261226082000
+
+// A claim the release before the claim lease took, whose read's answer the broker stored before the
+// migration ran, finds that answer once it lapses after the migration, so the object is not read
+// again. The database is migrated to just before the claim lease. The release before the lease reads
+// acme's one object: its claim writes claimed_through alone, the broker stores GitHub's answer, and
+// no CI intake applies it. More than the answer clock skew after the answer was stored, the
+// migration gives the claim its time; the claim lease and the skew are 1 s. Once the claim's lease
+// has lapsed a pass runs: it reads nothing, and the claim stays for the stored answer, which then
+// settles the receipt. The control: a search that starts at the time the migration gave the claim,
+// less the skew, finds nothing after it, releases the claim and reads the object again.
+func TestAClaimThePreviousReleaseTookFindsItsStoredAnswerAfterTheMigration(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.OpenFrom(t, fmt.Sprintf("this tree's runner through %d (before the claim lease)", beforeClaimLease),
+		func(databaseURL string) error {
+			earlier, err := store.Open(context.Background(), databaseURL)
+			if err != nil {
+				return fmt.Errorf("open the database: %w", err)
+			}
+			storetest.WithBuildDeadline(earlier)
+			defer earlier.Pool.Close()
+			return earlier.MigrateThrough(context.Background(), beforeClaimLease)
+		})
+	acme := &budgetAccount{name: "acme", id: 101, objects: 1, used: 1, reset: time.Now().Add(30 * time.Minute).Truncate(time.Second)}
+	rig := newBudgetRig(t, budgetSetup{store: database}, acme)
+	rig.seen(acme)
+	rig.step.ReadPace = time.Millisecond
+	rig.step.ClaimLease, rig.step.AnswerClockSkew = time.Second, time.Second
+	stored := rig.readAsThePreviousRelease()
+	rig.databaseAt("the database's clock past the stored answer by more than the answer clock skew",
+		stored.Add(rig.step.AnswerClockSkew+time.Second))
+	if err := database.Migrate(ctx); err != nil {
+		t.Fatalf("migrate through the claim lease: %v", err)
+	}
+	rig.databaseAt("the database's clock past the claim's lease", rig.claimTimeOf("budget-1").Add(rig.step.ClaimLease))
+	rig.step.Run(ctx, time.Now().Add(reconcileInterval))
+	reads, claim := rig.github.reads()["70000"], rig.claimOf("budget-1")
+	if settled := rig.applyStoredAnswer(acme.name); reads != 1 || claim == 0 || settled != 1 {
+		t.Errorf("after the migration the pass read the object %d times in all and the claim is %s (the stored answer"+
+			" settles %d receipts), want the previous release's one read and the claim kept: its answer was stored before"+
+			" the migration timed the claim", reads, claimState(claim), settled)
+	}
+}
+
+// A claim the release before the claim lease took after this release booted finds its read's stored
+// answer once it lapses, though this release timed the claim only after the answer was stored. The
+// release before the lease reads acme's one object: its claim writes claimed_through alone, so the
+// claim has no time and no lease of its own, the broker stores GitHub's answer, and no CI intake
+// applies it. More than the answer clock skew later, a pass gives the claim its time
+// (timeOlderClaims) and reads nothing; the claim lease and the skew are 1 s. Once the claim's lease
+// has lapsed a second pass runs: it reads nothing, and the claim stays for the stored answer, which
+// then settles the receipt. The control: a search that starts at the time the first pass gave the
+// claim, less the skew, finds nothing after it, releases the claim and reads the object again.
+func TestALateClaimOfThePreviousReleaseFindsItsStoredAnswer(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	acme := &budgetAccount{name: "acme", id: 101, objects: 1, used: 1, reset: time.Now().Add(30 * time.Minute).Truncate(time.Second)}
+	rig := newBudgetRig(t, budgetSetup{}, acme)
+	rig.seen(acme)
+	rig.step.ReadPace = time.Millisecond
+	rig.step.ClaimLease, rig.step.AnswerClockSkew = time.Second, time.Second
+	stored := rig.readAsThePreviousRelease()
+	rig.databaseAt("the database's clock past the stored answer by more than the answer clock skew",
+		stored.Add(rig.step.AnswerClockSkew+time.Second))
+	rig.step.Run(ctx, time.Now().Add(reconcileInterval))
+	if reads, claim := rig.github.reads()["70000"], rig.claimOf("budget-1"); reads != 1 || claim == 0 {
+		t.Fatalf("the pass that timed the older release's claim read the object %d times in all and the claim is %s, want"+
+			" no more reads and the claim kept: its lease starts there", reads, claimState(claim))
+	}
+	rig.databaseAt("the database's clock past the claim's lease", rig.claimTimeOf("budget-1").Add(rig.step.ClaimLease))
+	rig.step.Run(ctx, time.Now().Add(reconcileInterval))
+	reads, claim := rig.github.reads()["70000"], rig.claimOf("budget-1")
+	if settled := rig.applyStoredAnswer(acme.name); reads != 1 || claim == 0 || settled != 1 {
+		t.Errorf("the claim an older release took after this release booted: the pass read the object %d times in all"+
+			" and the claim is %s (the stored answer settles %d receipts), want the previous release's one read and the"+
+			" claim kept: its answer was stored before this release timed the claim", reads, claimState(claim), settled)
+	}
+}
+
+// readAsThePreviousRelease reads the rig's one object as the release before the claim lease does:
+// its claim writes claimed_through alone, and the broker stores the read's answer, which no CI intake
+// applies. It answers when the broker stored the answer.
+func (rig *budgetRig) readAsThePreviousRelease() time.Time {
+	t, ctx := rig.t, rig.t.Context()
+	t.Helper()
+	var o lanerepair.Object
+	if err := rig.pool.QueryRow(ctx, `select repo, head_sha, kind, object_id, context, attempt from ci_receipt_debts`).
+		Scan(&o.Repo, &o.HeadSHA, &o.Kind, &o.ID, &o.Name, &o.Attempt); err != nil {
+		t.Fatal(err)
+	}
+	read, sent, err := rig.step.Publisher.ReadInEpoch(ctx, o, RepairCaller, rig.epoch, func(boundary uint64) (bool, error) {
+		tag, err := rig.pool.Exec(ctx, `update ci_receipt_debts set claimed_through = $1
+			where object_id = $2 and claimed_through < raw_seq and raw_seq <= $1`, int64(boundary), o.ID)
+		return err == nil && tag.RowsAffected() > 0, err
+	})
+	if err != nil || !sent {
+		t.Fatalf("the previous release's read of object %d: sent %t, %v", o.ID, sent, err)
+	}
+	if _, err := rig.step.Publisher.PublishRead(ctx, read, lanerepair.Fields{Reason: contracts.RepairOverdue, Need: receiptNeed}); err != nil {
+		t.Fatalf("store the previous release's answer: %v", err)
+	}
+	answer, err := rig.step.Publisher.Bus.LastStoredMessage(ctx, contracts.GithubCIRepairSubject("acme", "app"))
+	if err != nil {
+		t.Fatalf("read the stored answer: %v", err)
+	}
+	return answer.Time
+}
+
+// databaseAt returns once the database's clock is at or past at.
+func (rig *budgetRig) databaseAt(what string, at time.Time) {
+	rig.t.Helper()
+	testwait.Until(rig.t, what, func() (time.Time, bool) {
+		var now time.Time
+		if err := rig.pool.QueryRow(rig.t.Context(), `select clock_timestamp()`).Scan(&now); err != nil {
+			rig.t.Fatalf("read the database's clock: %v", err)
+		}
+		return now, !now.Before(at)
+	})
+}
+
+// claimTimeOf is the time of the claim the receipt of delivery guid holds.
+func (rig *budgetRig) claimTimeOf(guid string) time.Time {
+	rig.t.Helper()
+	var at *time.Time
+	if err := rig.pool.QueryRow(rig.t.Context(), `select claimed_at from ci_receipt_debts where delivery_guid = $1`,
+		guid).Scan(&at); err != nil || at == nil {
+		rig.t.Fatalf("read the claim time of %s: %v, %v", guid, at, err)
+	}
+	return *at
+}
+
+func claimState(through int64) string {
+	if through == 0 {
+		return "released"
+	}
+	return fmt.Sprintf("kept through %d", through)
+}
 
 // A receipt that inherits its object's claim takes the claim's own lease, never another claim's: a
 // claim's boundary and its time come from one receipt. acme's object is read and its answer stored

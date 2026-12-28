@@ -724,6 +724,8 @@ type budgetSetup struct {
 	cuts    []int
 	order   []string
 	limits  githubapp.Limits
+	// store, where set, is the rig's database in place of a fresh one at this tree's last migration.
+	store *store.Store
 }
 
 type budgetRig struct {
@@ -741,7 +743,11 @@ type budgetRig struct {
 func newBudgetRig(t *testing.T, setup budgetSetup, accounts ...*budgetAccount) *budgetRig {
 	t.Helper()
 	ctx := t.Context()
-	rig := &budgetRig{t: t, pool: storetest.Open(t).Pool, logs: &logtest.Buffer{}, metrics: metrics.New()}
+	database := setup.store
+	if database == nil {
+		database = storetest.Open(t)
+	}
+	rig := &budgetRig{t: t, pool: database.Pool, logs: &logtest.Buffer{}, metrics: metrics.New()}
 	_, url := testnats.Start(t)
 	busClient := bustest.Client(t, url, bustest.Answered(t, bus.WithEnvironment(testnats.SeedOnly("")))...)
 	js, err := busClient.Connection().JetStream()
