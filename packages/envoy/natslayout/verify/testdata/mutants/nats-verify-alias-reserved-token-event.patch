@@ -3,9 +3,10 @@
 # must fail: TestTheVerifierRefuses/alias-reserved-token-event
 --- a/packages/envoy/natslayout/verify/rules.go
 +++ b/packages/envoy/natslayout/verify/rules.go
-@@ -869,6 +869,6 @@
+@@ -863,7 +863,7 @@
+ }
+ 
  func jsapiAlias(j *judge) {
- 	// No domain is reserved: the hub's chart refuses every JetStream domain (infra/core/chart_domain.go).
 -	reserved := []string{"ACK", "FC", "SNAPSHOT", "EVENT"}
 +	reserved := []string{"ACK", "FC", "SNAPSHOT"}
  	for _, a := range j.l.Accounts {
