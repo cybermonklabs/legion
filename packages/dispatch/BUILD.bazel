@@ -275,47 +275,22 @@ mv typecheck_declarations .tsbuild
 chmod -R u+w .tsbuild
 """
 
-bun_build(
-    name = "typecheck_app_checkpoint",
-    srcs = _TYPECHECK_WEB_DATA,
-    command = [
-        "bun",
-        "x",
-        "--bun",
-        "tsc",
-        "-p",
-        "web/tsconfig.app.json",
-        "--noEmit",
-        "--tsBuildInfoFile",
-        "typecheck_app_checkpoint/app.tsbuildinfo",
-    ],
-    memory = 2700,
-    out_dir = "typecheck_app_checkpoint",
-    overlay = API_GENERATED,
-)
-
 bun_script_test(
     name = "typecheck_app",
     size = "small",
-    before = """
-cd packages/dispatch
-chmod u+w typecheck_app_checkpoint/app.tsbuildinfo
-bun scripts/rebase-app-checkpoint.mjs
-""",
     command = [
         "bun",
         "x",
-        "--bun",
-        "tsc",
+        "--no-install",
+        "tsgo",
         "-p",
         "web/tsconfig.app.json",
         "--noEmit",
-        "--tsBuildInfoFile",
-        "typecheck_app_checkpoint/app.tsbuildinfo",
     ],
-    data = _TYPECHECK_WEB_DATA + [":typecheck_app_checkpoint"],
+    data = _TYPECHECK_WEB_DATA,
     overlay = API_GENERATED,
     tags = ["resources:memory:2700"],
+    tools = ["node"],
 )
 
 bun_script_test(
@@ -342,8 +317,8 @@ bun_script_test(
     command = [
         "bun",
         "x",
-        "--bun",
-        "tsc",
+        "--no-install",
+        "tsgo",
         "-p",
         "web/tsconfig.test.json",
         "--noEmit",
@@ -351,6 +326,7 @@ bun_script_test(
     data = _TYPECHECK_WEB_DATA + [":typecheck_declarations"],
     overlay = API_GENERATED,
     tags = ["resources:memory:4400"],
+    tools = ["node"],
 )
 
 bun_script_test(
@@ -359,8 +335,8 @@ bun_script_test(
     command = [
         "bun",
         "x",
-        "--bun",
-        "tsc",
+        "--no-install",
+        "tsgo",
         "-p",
         "e2e/tsconfig.json",
         "--noEmit",
@@ -368,6 +344,7 @@ bun_script_test(
     data = _TYPECHECK_DATA + [":typecheck_declarations"],
     overlay = API_GENERATED,
     tags = ["resources:memory:3200"],
+    tools = ["node"],
 )
 
 _ROUTE_BUDGET_DATA = [
@@ -502,6 +479,7 @@ filegroup(
         "e2e/harness-signin.ts",
         "e2e/harness-start.ts",
         "e2e/http-relay.ts",
+        "e2e/issue-page-option.ts",
         "e2e/keyed-writes.ts",
         "e2e/local-instance-support.ts",
         "e2e/loopback-listener.ts",
@@ -519,6 +497,7 @@ filegroup(
         "e2e/seed.ts",
         "e2e/session-ids.ts",
         "e2e/settled.ts",
+        "e2e/subject-matches.ts",
         "e2e/testdata/github-provider/graphql/private-not-visible-to-token.live.json",
         "e2e/testdata/github-provider/graphql/public-text-at-branch.live.json",
         "e2e/tools/dispatch-browser-built-inputs.sh",
@@ -632,7 +611,7 @@ filegroup(
         "web/tsconfig.test.json",
         "//packages/cipher-client:srcs",
         "//packages/contracts:srcs",
-        "//packages/design:contrast_inputs",
+        "//packages/design:srcs",
         "//packages/envoy-client:srcs",
         "//packages/envoy/internal/dispatch/pmdoc:reads_dispatch",
         "//packages/proof-editor:srcs",
@@ -1284,7 +1263,7 @@ e2e_import_closure(
     stack = "real",
 )
 
-_MULTIPROCESS_DASHBOARD_SHARDS = 21
+_MULTIPROCESS_DASHBOARD_SHARDS = 28
 
 _MULTIPROCESS_DASHBOARD_SPECS = glob(
     ["e2e/**/*.multiprocess.e2e.ts"],
@@ -1353,8 +1332,11 @@ _MULTIPROCESS_PHASES = [
             "dashboard",
             "--shard=%d/%d" % (shard, _MULTIPROCESS_DASHBOARD_SHARDS),
         ],
-        _MULTIPROCESS_DASHBOARD_SPECS + ["e2e/multiprocess-shard-weights.json"],
-        [],
+        _MULTIPROCESS_DASHBOARD_SPECS + [
+            "e2e/multiprocess-shard-weights.json",
+            ":layout_postgres_template",
+        ],
+        ["tar"],
     )
     for shard in range(
         1,
@@ -1606,7 +1588,7 @@ e2e_import_closure(
 
 _CROSS_BUILD_ROLLBACK = "a rollback:|saved edits \\(c-pages|saved edits \\(rollback\\):|safe delete: (pages|rollback|unknown event type)\\b"
 
-_CROSS_BUILD_COMPATIBILITY = "an already-loaded page|a document holding newer content|a comment edit |sends a comment naming a session and a role|reads its references as their targets' names|saved edits \\((c-text-404|hidden project|login)\\):|residual R-[12]:"
+_CROSS_BUILD_COMPATIBILITY = "an already-loaded page|a comment edit |sends a comment naming a session and a role|reads its references as their targets' names|saved edits \\((c-text-404|hidden project|login)\\):|residual R-[12]:"
 
 _CROSS_BUILD_SAFE_DELETE = "safe delete: flag and capability: (?!returning tab:)"
 
@@ -1621,6 +1603,10 @@ _CROSS_BUILD_TRANSPORT = "works against the server"
 _CROSS_BUILD_STORE = "while a writer holds the document|safe delete: store across processes:"
 
 _CROSS_BUILD_RELOAD = "a kept write a page of|a tab of a retired build keeps its refused write"
+
+# This test needs this tree's build as both processes and skips itself beside an earlier one. The
+# dashboard phases above run it.
+_CROSS_BUILD_ONE_BUILD = "a document holding newer content shows that state and no replace drop zone"
 
 _CROSS_BUILD_MOVED = [
     (
@@ -1643,7 +1629,7 @@ _CROSS_BUILD_PHASES = [
     (
         "",
         "--grep-invert",
-        "|".join([pattern for _, pattern in _CROSS_BUILD_MOVED]),
+        "|".join([_CROSS_BUILD_ONE_BUILD] + [pattern for _, pattern in _CROSS_BUILD_MOVED]),
     ),
 ] + [(suffix, "--grep", pattern) for suffix, pattern in _CROSS_BUILD_MOVED]
 
@@ -1937,6 +1923,7 @@ filegroup(
         "e2e/fake-envoy-publish.ts",
         "e2e/loopback-listener.ts",
         "e2e/playwright-argv.ts",
+        "e2e/subject-matches.ts",
         "package.json",
         ":pg_url",
     ],
