@@ -439,6 +439,12 @@
 #       (/work/copy/delivery-settings.json, loadgen run -merge-settings); a refusal stops the run,
 #       naming its message. The arms: --fault-delay and
 #       --fault-plant set the server's two test hooks (DISPATCH_TEST_HOOKS=1) before the run;
+#       --fault-delay's duration is any Go time.ParseDuration takes above 0 (250ms, 1.5s). Before
+#       anything of the run is made (tenfold: right after up, unless --seed-image builds the seed),
+#       the run stops, naming the image and the setting, when the image's settings table
+#       (state.json's settings_table, its probe's envoy-dispatch settings) lists no
+#       DISPATCH_TEST_ROUTE_DELAY for --fault-delay or no DISPATCH_TEST_PLANT_ITEM for
+#       --fault-plant, since a server that does not read them runs with no delay and no item;
 #       --kill-at deletes, with --grace-period=0, one Dispatch pod (--kill dispatch-pod) or the pod
 #       holding the outbox publisher's lease dispatch-outbox (--kill outbox-holder, the Dispatch
 #       process whose /healthz reports outbox_publisher true, read per pod); --rollout-at releases
@@ -1059,7 +1065,8 @@
 # the Dispatch the run renders: layout and deployments (each {name, roles, replicas, cpu, memory,
 # pools}), grace_seconds and prestop_seconds, migrate_step (whether the running image carries
 # envoy-dispatch migrate), final_metrics_log (whether its envoy-dispatch settings lists
-# DISPATCH_FINAL_METRICS_LOG), migrate_job (false under --no-migrate-job), seed_image (tenfold
+# DISPATCH_FINAL_METRICS_LOG), settings_table (the names its envoy-dispatch settings lists, null
+# for a build with no settings subcommand), migrate_job (false under --no-migrate-job), seed_image (tenfold
 # --seed-image's build, else null), stub_chat (the answerer's stand-in's answer time, as loadgen
 # stub-chat -describe gives it for --chat-sample or --chat-no-record), stub_model_gateway (Rewrite
 # and Define's stand-in's, for --gateway-sample or --gateway-no-record, likewise), stub_broker (the
@@ -1453,7 +1460,7 @@ declare -A REPLAY_POD_DEPLOYMENT=() REPLAY_POD_ADDRESS=()
 REPLAY_POD_WATCH_PID="" REPLAY_POD_PARSE_PID=""
 declare -A PG_LOG_FOLLOW_PIDS=() PG_LOG_FOLLOW_RESTARTS=()
 MANIFEST_OVERRIDES=()
-MIGRATE_CARRIES=false FINAL_METRICS_LOG="" MIGRATE_JOB=null MIGRATE_ERROR="" ROLLOUT_WATCHER=""
+MIGRATE_CARRIES=false FINAL_METRICS_LOG="" PROBE_SETTINGS=null MIGRATE_JOB=null MIGRATE_ERROR="" ROLLOUT_WATCHER=""
 REPLAY_MANIFEST=""
 REPLAY_TEMPLATE=dispatch_replay
 REPLAY_POD_DUMP=/var/lib/postgresql/copy/replay-seed.dump
@@ -3210,7 +3217,9 @@ migrate_probe_result() {
   settings=$(sed -n 's/^settings: exit \([0-9][0-9]*\)$/\1/p' <<<"$out")
   why=$(sed -n '/^settings: exit /d; s/^settings: //p' <<<"$out" | tr '\n' ' ')
   why=${why% }
+  PROBE_SETTINGS=null
   if [ "$settings" = 0 ] && ((listed > 0)); then
+    PROBE_SETTINGS=$(sed -n 's/^setting //p' <<<"$out" | jq -Rsc 'split("\n") | map(select(. != ""))')
     if grep -qx 'setting DISPATCH_FINAL_METRICS_LOG' <<<"$out"; then
       FINAL_METRICS_LOG=1
     else
@@ -3433,9 +3442,9 @@ dispatch_rollout() {
       return 1
     fi
   fi
-  # shellcheck disable=SC2016 # $c, $i, $s and $f are jq's variables
-  state_set '.dispatch_commit = $c | .images.dispatch = $i | .migrate_step = $s | .final_metrics_log = ($f != "")' \
-    --arg c "$commit" --arg i "$image" --argjson s "$MIGRATE_CARRIES" --arg f "$FINAL_METRICS_LOG"
+  # shellcheck disable=SC2016 # $c, $i, $s, $f and $t are jq's variables
+  state_set '.dispatch_commit = $c | .images.dispatch = $i | .migrate_step = $s | .final_metrics_log = ($f != "") | .settings_table = $t' \
+    --arg c "$commit" --arg i "$image" --argjson s "$MIGRATE_CARRIES" --arg f "$FINAL_METRICS_LOG" --argjson t "$PROBE_SETTINGS"
   order=$(dispatch_roll_order) || die "the roll to $image: reading the order of the run's Dispatch Deployments from state.json failed"
   for i in $order; do dispatch_roll "$i"; done
   rollout_watch_stop "$record.pods"
@@ -6220,8 +6229,8 @@ up_run() {
   apply_manifest oidc-issuer.yaml
   apply_manifest listener.yaml
   migrate_probe_result "$dispatch_image"
-  # shellcheck disable=SC2016 # $s and $f are jq's variables
-  state_set '.migrate_step = $s | .final_metrics_log = ($f != "")' --argjson s "$MIGRATE_CARRIES" --arg f "$FINAL_METRICS_LOG"
+  # shellcheck disable=SC2016 # $s, $f and $t are jq's variables
+  state_set '.migrate_step = $s | .final_metrics_log = ($f != "") | .settings_table = $t' --argjson s "$MIGRATE_CARRIES" --arg f "$FINAL_METRICS_LOG" --argjson t "$PROBE_SETTINGS"
   sign_in_issuer_place
   apply_dispatch
   apply_manifest runner.yaml create -f -
@@ -6410,9 +6419,9 @@ redeploy_apply() {
   dispatch_stop
   migrate_probe_start "$image"
   migrate_probe_result "$image"
-  # shellcheck disable=SC2016 # $c, $i, $s and $f are jq's variables
-  state_set '.dispatch_commit = $c | .images.dispatch = $i | .migrate_step = $s | .final_metrics_log = ($f != "")' \
-    --arg c "$commit" --arg i "$image" --argjson s "$MIGRATE_CARRIES" --arg f "$FINAL_METRICS_LOG"
+  # shellcheck disable=SC2016 # $c, $i, $s, $f and $t are jq's variables
+  state_set '.dispatch_commit = $c | .images.dispatch = $i | .migrate_step = $s | .final_metrics_log = ($f != "") | .settings_table = $t' \
+    --arg c "$commit" --arg i "$image" --argjson s "$MIGRATE_CARRIES" --arg f "$FINAL_METRICS_LOG" --argjson t "$PROBE_SETTINGS"
   apply_dispatch
   note "Dispatch now runs $image (commit $commit)"
 }
@@ -6621,11 +6630,28 @@ cmd_replay_mix() {
   replay_mix_run "$name" "$mix" "$rate" "$sess" "$hour" "$duration" "$probe"
 }
 
+go_duration_positive() {
+  local d=${1#+}
+  [[ $d =~ ^(([0-9]+(\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+$ ]] || return 1
+  awk -v d="$d" 'BEGIN {
+    f["ns"] = 1e-9; f["us"] = 1e-6; f["µs"] = 1e-6; f["μs"] = 1e-6; f["ms"] = 1e-3; f["s"] = 1; f["m"] = 60; f["h"] = 3600
+    while (match(d, /^([0-9]+(\.[0-9]*)?|\.[0-9]+)/)) {
+      n = substr(d, 1, RLENGTH) + 0
+      d = substr(d, RLENGTH + 1)
+      match(d, /^[^0-9.]+/)
+      total += n * f[substr(d, 1, RLENGTH)]
+      d = substr(d, RLENGTH + 1)
+    }
+    exit !(total > 0 && total <= 9223372036.854775807)
+  }'
+}
+
 replay_mix_validate_arms() {
   local delay=${OPT[fault-delay]:-} plant=${OPT[fault-plant]:-} fleet=${OPT[fleet]:-}
   if [ -n "$delay" ]; then
-    [[ $delay =~ ^[A-Z]+\ [^=]+=[0-9]+(ns|us|ms|s|m|h)$ ]] ||
-      die "replay-mix: --fault-delay '$delay' is not '<METHOD> <route>=<Go duration>' (for example 'GET /api/v1/issues/{key}=250ms')"
+    if ! [[ $delay =~ ^[A-Z]+\ [^=]+=(.+)$ ]] || ! go_duration_positive "${BASH_REMATCH[1]}"; then
+      die "replay-mix: --fault-delay '$delay' is not '<METHOD> <route>=<duration>', a duration Go's time.ParseDuration takes and above 0 (for example 'GET /api/v1/issues/{key}=250ms' or '...=1.5s')"
+    fi
   fi
   if [ -n "$plant" ]; then
     [[ $plant =~ ^[A-Z]+\ [^=]+=[A-Z][A-Z0-9]*-[0-9]+$ ]] ||
@@ -6729,6 +6755,22 @@ replay_logs_stop() {
     wait "$pid" 2>/dev/null || true
   done
   REPLAY_LOG_PIDS=()
+}
+
+settings_lacking() {
+  # shellcheck disable=SC2016 # $want is jq's variable
+  jq -r --argjson want "$(printf '%s\n' "$@" | jq -Rsc 'split("\n") | map(select(. != ""))')" \
+    '$want - (.settings_table // []) | join(" ")' "$STATE"
+}
+
+replay_mix_hooks_check() {
+  local want=() lacks
+  [ -z "${OPT[fault-delay]:-}" ] || want+=(DISPATCH_TEST_ROUTE_DELAY)
+  [ -z "${OPT[fault-plant]:-}" ] || want+=(DISPATCH_TEST_PLANT_ITEM)
+  ((${#want[@]} > 0)) || return 0
+  lacks=$(settings_lacking "${want[@]}") || die "$CMD: reading the run's settings table from state.json failed"
+  [ -z "$lacks" ] ||
+    die "$CMD: the image $(state .images.dispatch) lists no $lacks in its settings table (envoy-dispatch settings, read by its probe), so its server would read none of the test hooks --fault-delay and --fault-plant set and the run's controls would pass with no delay and no planted item; stopped before any load"
 }
 
 replay_mix_hooks() {
@@ -7274,6 +7316,7 @@ replay_mix_run() {
   local dir=$RUN_DIR/steps/$name base=${mix##*/}
   local schedule=${OPT[schedule]:-} schedule_path=""
   [ ! -e "$dir" ] || die "$dir exists: name another replay-mix, or remove it"
+  replay_mix_hooks_check
   local claim
   claim=$(state ".hub_claim_gi // $HUB_CLAIM_DEFAULT_GI") || die "replay-mix $name: reading the hub's claim from $STATE failed"
   hub_claim_inputs
@@ -7488,9 +7531,9 @@ replay_rollback_after_ddl() {
   fi
   copy_is_ours "deployment dispatch" ||
     die "refusing to render deployment dispatch in $NS with $image: the lock does not give this run that deployment (above), and rendering it would replace another run's copy under it"
-  # shellcheck disable=SC2016 # $c, $i, $s and $f are jq's variables
-  state_set '.dispatch_commit = $c | .images.dispatch = $i | .migrate_step = $s | .final_metrics_log = ($f != "")' \
-    --arg c "$commit" --arg i "$image" --argjson s "$MIGRATE_CARRIES" --arg f "$FINAL_METRICS_LOG"
+  # shellcheck disable=SC2016 # $c, $i, $s, $f and $t are jq's variables
+  state_set '.dispatch_commit = $c | .images.dispatch = $i | .migrate_step = $s | .final_metrics_log = ($f != "") | .settings_table = $t' \
+    --arg c "$commit" --arg i "$image" --argjson s "$MIGRATE_CARRIES" --arg f "$FINAL_METRICS_LOG" --argjson t "$PROBE_SETTINGS"
   note "replay-mix $name: --rollback-after-ddl: starting the server of $commit ($image) on the head-migrated copy"
   apply_dispatch_one 0
   if "$MIGRATE_CARRIES"; then
@@ -8021,6 +8064,7 @@ cmd_tenfold() {
   trap tenfold_exit EXIT
   exit_on_signal
   up_run
+  [ -n "$seed_image" ] || replay_mix_hooks_check
   if [ -n "$reuse" ]; then
     reuse_copy_run "$reuse"
   else

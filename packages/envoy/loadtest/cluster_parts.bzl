@@ -50,6 +50,7 @@ CLUSTER_TEST_PARTS = [
     "replay-mix-pod",
     "replay-mix-fault-delay",
     "replay-mix-fault-plant",
+    "replay-mix-hook-settings",
     "replay-mix-kill",
     "replay-mix-kill-outbox-holder",
     "replay-mix-rollout",

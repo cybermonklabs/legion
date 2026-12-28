@@ -1596,10 +1596,11 @@ EOF
 cat >"$bin/probe-envoy-dispatch" <<'EOF'
 #!/usr/bin/env bash
 # The fake envoy-dispatch a migrate probe's script runs (the fake kubectl's logs): settings writes
-# the settings JSON, indented as cmd/dispatch/settings.go writes it, of three settings and, where
-# PROBE_LISTS_FINAL is set, DISPATCH_FINAL_METRICS_LOG; FAKE_SETTINGS=fail exits 1, empty lists
-# none, and unknown refuses settings as a build from before its settings table does. migrate
-# --help answers migrate's usage where PROBE_CARRIES is set, else refuses migrate.
+# the settings JSON, indented as cmd/dispatch/settings.go writes it, of three settings, the two test
+# hooks, DISPATCH_ROLES and the eight pool sizes but each of FAKE_SETTINGS_OMIT's space-separated
+# names and, where PROBE_LISTS_FINAL is set, DISPATCH_FINAL_METRICS_LOG; FAKE_SETTINGS=fail exits
+# 1, empty lists none, and unknown refuses settings as a build from before its settings table does.
+# migrate --help answers migrate's usage where PROBE_CARRIES is set, else refuses migrate.
 case ${1:-} in
   settings)
     case ${FAKE_SETTINGS:-} in
@@ -1615,7 +1616,11 @@ case ${1:-} in
       *)
         printf '{\n  "settings": ['
         sep=""
-        for name in DISPATCH_LISTEN_HOST DISPATCH_PPROF_PORT DISPATCH_MIGRATE_STEP ${PROBE_LISTS_FINAL:+DISPATCH_FINAL_METRICS_LOG}; do
+        for name in DISPATCH_LISTEN_HOST DISPATCH_PPROF_PORT DISPATCH_MIGRATE_STEP DISPATCH_TEST_ROUTE_DELAY DISPATCH_TEST_PLANT_ITEM DISPATCH_ROLES \
+          DISPATCH_POOL_SIZE_SHARED DISPATCH_POOL_SIZE_ROOMS DISPATCH_POOL_SIZE_ROOM_APPENDS DISPATCH_POOL_SIZE_COMPACTION \
+          DISPATCH_POOL_SIZE_EVENT_HORIZON DISPATCH_POOL_SIZE_OUTBOX DISPATCH_POOL_SIZE_TEXT_TREES DISPATCH_POOL_SIZE_LEASES \
+          ${PROBE_LISTS_FINAL:+DISPATCH_FINAL_METRICS_LOG}; do
+          [[ " ${FAKE_SETTINGS_OMIT:-} " != *" $name "* ]] || continue
           printf '%s\n    {\n      "name": "%s",\n      "required": false,\n      "description": "the fake build'"'"'s setting"\n    }' "$sep" "$name"
           sep=,
         done
@@ -2197,7 +2202,7 @@ unset FAKE_SAMPLE FAKE_CP_GROWING FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER
   FAKE_POD_WATCH_FAIL FAKE_POD_WATCH_ERROR FAKE_SAMPLE_FILTER_REFUSE FAKE_DELIVERY_SETTINGS_FAIL \
   FAKE_CI_LANE FAKE_CI_LANE_VIEW FAKE_CI_LANE_OWNERS FAKE_CI_LANE_FAIL FAKE_CI_LANE_SERVE_READS FAKE_CI_LANE_BACKFILL_RUNS \
   FAKE_CI_BACKFILL_RC FAKE_CI_LANE_EMPTY_BY_WINDOW FAKE_CI_LANE_MODE_BY_WINDOW FAKE_CI_LANE_GUARD FAKE_FIXTUREBUCKETS_FAIL \
-  FAKE_HEALTHZ_COMMIT FAKE_CI_REPAIRS LOADTEST_CLUSTER_COMMIT FAKE_DRIVE_PARTIAL FAKE_SETTINGS
+  FAKE_HEALTHZ_COMMIT FAKE_CI_REPAIRS LOADTEST_CLUSTER_COMMIT FAKE_DRIVE_PARTIAL FAKE_SETTINGS FAKE_SETTINGS_OMIT
 unset OMP_SESSION_ID DISPATCH_SESSION_ID PI_SESSION_ID
 export DISPATCH_URL=http://dispatch.invalid DISPATCH_TOKEN_FILE=$fake/token
 export LOADTEST_REPLAY_ISSUE=INFRA-639
@@ -4870,6 +4875,42 @@ run_at=$(rline 'run -source mix')
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after replay-mix --fault-plant exited $RC: $(cat "$tmp/out")"
 pass "replay-mix --fault-plant: the plant hook set on Dispatch with DISPATCH_TEST_HOOKS=1 before the run, and no route-delay hook"
+}
+
+part_replay_mix_hook_settings() {
+local bad case_ name flag value image late
+local mix_args=(--mix "$replay_mix_file" "${embed_args[@]}" --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m)
+replay_mix_setup "$tmp/root-replay-mix-hook-settings"
+jq -e '.settings_table | index("DISPATCH_TEST_ROUTE_DELAY") and index("DISPATCH_TEST_PLANT_ITEM")' "$run_dir/state.json" >/dev/null ||
+  fail "state.json does not keep the image's settings table: $(jq -c .settings_table "$run_dir/state.json")"
+for bad in 1.5 -1s 0s 0.0h 2562048h 1.5sec; do
+  run_cluster replay-mix --namespace "$ns" hb "${mix_args[@]}" --fault-delay "GET /api/v1/issues/{key}=$bad"
+  { ((RC != 0)) && grep -qF -- "--fault-delay 'GET /api/v1/issues/{key}=$bad' is not '<METHOD> <route>=<duration>'" "$tmp/out"; } ||
+    fail "replay-mix took --fault-delay ...=$bad, a duration Go refuses or not above 0: $(tail -n 3 "$tmp/out")"
+done
+run_cluster replay-mix --namespace "$ns" fd "${mix_args[@]}" --fault-delay 'GET /api/v1/issues/{key}=1.5s'
+((RC == 0)) || fail "replay-mix --fault-delay ...=1.5s on an image that lists the hook exited $RC: $(tail -n 5 "$tmp/out")"
+[ -n "$(rline2 'set env deployment/dispatch' 'DISPATCH_TEST_ROUTE_DELAY=GET /api/v1/issues/{key}=1.5s')" ] ||
+  fail "--fault-delay ...=1.5s did not reach the Deployment's env unchanged: $(grep 'set env' "$fake/kubectl.log")"
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down after replay-mix --fault-delay exited $RC: $(cat "$tmp/out")"
+pass "--fault-delay takes 1.5s, which reaches the Deployment's env unchanged on an image that lists the hook, and refuses 1.5, -1s, 0s, 0.0h, 2562048h and 1.5sec by name"
+
+for case_ in "DISPATCH_TEST_ROUTE_DELAY|--fault-delay|GET /api/v1/issues/{key}=250ms" "DISPATCH_TEST_PLANT_ITEM|--fault-plant|GET /api/v1/issues/{key}/references=ACME-1"; do
+  IFS='|' read -r name flag value <<<"$case_"
+  export FAKE_SETTINGS_OMIT=$name
+  replay_mix_setup "$tmp/root-replay-mix-hook-settings-$name"
+  unset FAKE_SETTINGS_OMIT
+  image=$(jq -r .images.dispatch "$run_dir/state.json")
+  run_cluster replay-mix --namespace "$ns" h "${mix_args[@]}" "$flag" "$value"
+  { ((RC != 0)) && grep -qF "replay-mix: the image $image lists no $name in its settings table" "$tmp/out"; } ||
+    fail "replay-mix $flag on an image whose settings table lacks $name did not stop naming the image and the setting: exit $RC: $(tail -n 3 "$tmp/out")"
+  late=$(awk -v b="$base" 'NR > b && (/ (apply|create) / || / set env / || /\/work\/loadgen /)' "$fake/kubectl.log")
+  { [ -z "$late" ] && [ ! -e "$run_dir/steps/h" ]; } || fail "replay-mix $flag went on to the run's steps on an image that lacks $name: $late"
+  run_cluster down --namespace "$ns"
+  ((RC == 0)) || fail "down after the refused replay-mix exited $RC: $(cat "$tmp/out")"
+done
+pass "replay-mix --fault-delay or --fault-plant on an image whose settings table lacks its hook stops before any step of the run, naming the image and the setting"
 }
 
 part_replay_mix_kill() {
