@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A `!` command in `envoy.json` that a signal ends is now reported as `was killed by signal 36` or
+  `was killed by signal SIGTERM`, not `exited with 36`. Bun reports some signals, such as real-time
+  signals, by number, so the old words read as an exit status.
+time: 2026-12-28T15:49:24Z
+custom:
+    Issue: INFRA-9398

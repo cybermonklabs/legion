@@ -176,6 +176,7 @@ const stackDirectory = useEnvoyStackDirectory();
 
 interface StalledSession {
   readonly sessionID: string;
+  readonly pid: number;
   readonly role: string;
   messages(): readonly string[];
   freeze(): void;
@@ -225,6 +226,7 @@ function startStalledSession(
   }).catch(() => undefined);
   const session: StalledSession = {
     sessionID: config.sessionID,
+    pid: child.pid,
     role: config.role,
     messages: () => messages,
     freeze: () => child.kill("SIGSTOP"),
@@ -264,6 +266,42 @@ function startStalledSession(
   ).then(() => undefined);
   return { session, started };
 }
+
+test.if(process.platform === "linux")(
+  "a stalled session that a real-time signal ends before its claim is said to have exited by that signal",
+  async () => {
+    const nowhere = "127.0.0.1:9";
+    const stack: EnvoyStack = {
+      envoyUrl: `http://${nowhere}`,
+      natsUrl: `nats://${nowhere}`,
+      natsHostPort: nowhere,
+      monitorUrl: `http://${nowhere}`,
+      exited: () => undefined,
+      stop: async () => undefined,
+    };
+    const { session, started } = startStalledSession(
+      {
+        envoyUrl: stack.envoyUrl,
+        natsUrl: stack.natsUrl,
+        sessionID: "ses_stall_signalled",
+        role: "stall-signalled",
+        directory: "/test/session-stall",
+        title: "Signalled session",
+        heartbeatMs: HEARTBEAT_MS,
+      },
+      stack
+    );
+    const outcome = started.then(
+      () => "claimed",
+      (error: Error) => error.message
+    );
+    process.kill(session.pid, 36);
+    expect(await outcome).toStartWith(
+      "the stalled session exited (signal 36) before it claimed stall-signalled"
+    );
+  },
+  20_000
+);
 
 interface Sighting {
   readonly state: SessionState;

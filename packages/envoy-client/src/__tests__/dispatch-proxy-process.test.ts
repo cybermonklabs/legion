@@ -412,6 +412,29 @@ test("exits with 192 when real-time signal 64, which Bun names by its number, en
   expect(existsSync(run.socket)).toBe(false);
 }, 45_000);
 
+test.if(process.platform === "linux")(
+  "its waits say that a real-time signal ended the proxy before it served",
+  async () => {
+    useRowGuard(TEST_MAIN_GUARD_MS);
+    const broker = stubBroker(3600);
+    const dispatch = stubDispatch();
+    const run = spawnProxy(podProxyEnvironment(broker.url, dispatch.url), () => [
+      "bash",
+      "-c",
+      "exit 0",
+    ]);
+    process.kill(run.child.pid, 36);
+    await expect(untilAccepting(run)).rejects.toThrow(
+      `dispatch proxy exited (signal 36) before its socket ${run.socket} accepted a connection`
+    );
+    const never = join(makeDirectory(), "never");
+    await expect(untilMade(never, run)).rejects.toThrow(
+      `dispatch proxy exited (signal 36) before ${never} was made`
+    );
+  },
+  45_000
+);
+
 test(
   "answers 127 for a command that does not exist and 126 for one that is not executable",
   async () => {
