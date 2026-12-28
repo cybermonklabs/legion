@@ -154,7 +154,7 @@ func (s *Store) Subjects(ctx context.Context, of rolemailbox.Name) ([]string, er
 
 // End implements rolemailbox.Store.
 func (s *Store) End(ctx context.Context, subject string, sequence uint64) error {
-	if _, _, ok := rolemailbox.Parse(subject); !ok || sequence == 0 {
+	if !rolemailbox.Literal(subject) || sequence == 0 {
 		return fmt.Errorf("%w: a delete of %q at %d", rolemailbox.ErrInvalid, subject, sequence)
 	}
 	s.mu.Lock()

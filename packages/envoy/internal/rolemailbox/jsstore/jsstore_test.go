@@ -49,10 +49,41 @@ func TestStoreContract(t *testing.T) {
 			return mend
 		}
 		asker := connect(t, cluster.URL())
-		rig.Aim = func(t *testing.T, subject string) {
-			if err := asker.PublishRequest("$JS.API.STREAM.INFO."+stream, subject, nil); err != nil {
+		other := stream + "_OTHER"
+		cluster.CreateStream(t, nats.StreamConfig{Name: other, Subjects: []string{"other." + prefix + ">"}, Replicas: 1, AllowDirect: true})
+		rig.Aim = func(t *testing.T, subject, answer string) {
+			ask, request := "$JS.API.DIRECT.GET."+other, `{"last_by_subj":"other.`+subject+`"}`
+			block := "NATS/1.0\r\nEnvoy-Role-Copy: record\r\n\r\n"
+			switch answer {
+			case rolemailboxtest.NoCopy:
+				ask, request = "$JS.API.STREAM.INFO."+stream, ""
+			case rolemailboxtest.HiddenHeaders:
+				block += "After: the empty line\r\n\r\n"
+			case rolemailboxtest.NoHeader:
+				request = strings.Replace(request, "}", `,"no_hdr":true}`, 1)
+			}
+			last := streamState(t, cluster.JetStream(t), other).LastSeq
+			testnats.PublishHeaderBlock(t, cluster.Servers[0].URL(), "", "other."+subject, []byte(block), []byte("planted"))
+			testwait.Until(t, "the message to be stored that the answer copies", func() (uint64, bool) {
+				now := streamState(t, cluster.JetStream(t), other).LastSeq
+				return now, now > last
+			})
+			if err := asker.PublishRequest(ask, subject, []byte(request)); err != nil {
 				t.Fatal(err)
 			}
+		}
+		rig.Pull = func(t *testing.T) string {
+			subject, js := "other."+prefix+"pulled", cluster.JetStream(t)
+			if _, err := js.Publish(subject, []byte("pulled")); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := js.AddConsumer(other, &nats.ConsumerConfig{Durable: "pull", AckPolicy: nats.AckNonePolicy, DeliverPolicy: nats.DeliverLastPolicy}); err != nil {
+				t.Fatal(err)
+			}
+			if err := asker.PublishRequest("$JS.API.CONSUMER.MSG.NEXT."+other+".pull", prefix+"a.b.pulled", []byte("1")); err != nil {
+				t.Fatal(err)
+			}
+			return subject
 		}
 		rig.StopLeader = func(t *testing.T) func() {
 			info := testnats.AwaitStreamCopies(t, cluster.JetStream(t), stream, 3)

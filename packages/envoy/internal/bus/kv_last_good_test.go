@@ -2,9 +2,12 @@ package bus
 
 import (
 	"errors"
+	"fmt"
+	"strconv"
 	"testing"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -17,7 +20,8 @@ func TestLastGoodPassesOverWhatTheServerStored(t *testing.T) {
 		stream = "KV_" + bucket
 		key    = "group.small"
 	)
-	client, err := Connect([]string{testnats.URL(t)})
+	url := testnats.URL(t)
+	client, err := Connect([]string{url})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,7 +61,33 @@ func TestLastGoodPassesOverWhatTheServerStored(t *testing.T) {
 	copyOf := func(key string) func() {
 		return answer("$JS.API.DIRECT.GET."+stream, `{"last_by_subj":"$KV.`+bucket+`.`+key+`"}`)
 	}
-	good := func(value string) func() { return func() { t.Helper(); put(key, value, nil) } }
+	good := func(value string) func() {
+		return func() {
+			t.Helper()
+			info, err := js.StreamInfo(stream, &nats.StreamInfoRequest{SubjectsFilter: "$KV." + bucket + "." + key})
+			if err != nil {
+				t.Fatal(err)
+			}
+			replaced := uint64(0)
+			if len(info.State.Subjects) > 0 {
+				replaced = last()
+			}
+			put(key, value, nats.Header{nats.ExpectedLastSubjSeqHdr: {strconv.FormatUint(replaced, 10)}})
+		}
+	}
+	plain := func() { t.Helper(); put(key, "good plain", nil) }
+	hidden := func(operation string) func() {
+		return func() {
+			t.Helper()
+			before := last()
+			block := fmt.Sprintf("NATS/1.0\r\n%s%s: %d\r\n%s: $KV.%s.%s\r\n\r\nAfter: the empty line\r\n\r\n",
+				operation, nats.ExpectedLastSubjSeqHdr, before, jetstream.ExpectedLastSubjSeqSubjHeader, bucket, key)
+			testnats.PublishHeaderBlock(t, url, "", "$KV."+bucket+".hidden", []byte(block), []byte("good other"))
+			testwait.Until(t, "the raw message to be stored", func() (uint64, bool) { now := last(); return now, now > before })
+			copyOf("hidden")()
+		}
+	}
+	bare := answer("$JS.API.DIRECT.GET."+stream, `{"last_by_subj":"$KV.`+bucket+`.copied.value","no_hdr":true}`)
 	deleted := func() { t.Helper(); put(key, "", nats.Header{kvOperationHeader: {kvDeleteMarker}}) }
 	failure, notFound := answer("$JS.API.STREAM.INFO.NOBODY", ""), copyOf("nobody")
 
@@ -67,16 +97,19 @@ func TestLastGoodPassesOverWhatTheServerStored(t *testing.T) {
 		value  string
 		err    error
 	}{
-		"a key without a value":                  {},
-		"the newest value is good":               {stored: []func(){good("good one"), good("good two")}, kind: LeaderPut, value: "good two"},
-		"a good value under two answers":         {stored: []func(){good("good one"), failure, notFound}, kind: LeaderPut, value: "good one"},
-		"the newest of two good values":          {stored: []func(){good("good one"), good("good two"), failure}, kind: LeaderPut, value: "good two"},
-		"a deletion under an answer":             {stored: []func(){good("good one"), deleted, failure}, kind: LeaderMarker},
-		"answers under a key that had no value":  {stored: []func(){failure, notFound}},
-		"as many answers as the bucket keeps":    {stored: []func(){good("good one"), failure, notFound, failure}, err: ErrNoGoodValue},
-		"an answer that copies a good value":     {stored: []func(){good("good one"), copyOf("copied.value")}, kind: LeaderPut, value: "good one"},
-		"an answer that copies a deletion":       {stored: []func(){good("good one"), copyOf("copied.deletion")}, kind: LeaderPut, value: "good one"},
-		"an answer that rolled up what was good": {stored: []func(){good("good one"), copyOf("copied.rollup")}, err: ErrNoGoodValue},
+		"a key without a value":                 {},
+		"the newest value is good":              {stored: []func(){good("good one"), good("good two")}, kind: LeaderPut, value: "good two"},
+		"a good value under two answers":        {stored: []func(){good("good one"), failure, notFound}, kind: LeaderPut, value: "good one"},
+		"the newest of two good values":         {stored: []func(){good("good one"), good("good two"), failure}, kind: LeaderPut, value: "good two"},
+		"a delete marker":                       {stored: []func(){good("good one"), deleted, failure}, kind: LeaderPut, value: "good one"},
+		"answers under a key that had no value": {stored: []func(){failure, notFound}},
+		"as many answers as the bucket keeps":   {stored: []func(){good("good one"), failure, notFound, failure}, err: ErrNoGoodValue},
+		"an answer that copies a good value":    {stored: []func(){good("good one"), copyOf("copied.value")}, kind: LeaderPut, value: "good one"},
+		"an answer that copies a deletion":      {stored: []func(){good("good one"), copyOf("copied.deletion")}, kind: LeaderPut, value: "good one"},
+		"an answer that hides its headers":      {stored: []func(){good("good one"), hidden("")}, kind: LeaderPut, value: "good one"},
+		"a deletion that hides its headers":     {stored: []func(){good("good one"), hidden(kvOperationHeader + ": " + kvDeleteMarker + "\r\n")}, kind: LeaderPut, value: "good one"},
+		"an answer without a header":            {stored: []func(){good("good one"), bare}, kind: LeaderPut, value: "good one"},
+		"a put that names no revision":          {stored: []func(){good("good one"), plain}, kind: LeaderPut, value: "good one"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if err := js.PurgeStream(stream); err != nil {
@@ -84,7 +117,6 @@ func TestLastGoodPassesOverWhatTheServerStored(t *testing.T) {
 			}
 			put("copied.value", "good other", nil)
 			put("copied.deletion", "", nats.Header{kvOperationHeader: {kvDeleteMarker}})
-			put("copied.rollup", "good other", nats.Header{nats.MsgRollup: {nats.MsgRollupSubject}})
 			for _, store := range c.stored {
 				store()
 			}

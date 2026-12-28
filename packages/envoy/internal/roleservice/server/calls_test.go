@@ -43,7 +43,7 @@ func inMemory(url string, side roleservice.Side) *Shifts {
 	world.Serve(roleservice.Groups{Small: roleservice.Group{Side: side}, Rest: roleservice.Group{Side: side}})
 	return &Shifts{
 		Calls: dial, Stores: dial, Left: leaves(time.Hour),
-		Open: func(context.Context, *nats.Conn, *roleservice.Signals, *slog.Logger) (roleservice.Stores, func(), error) {
+		Open: func(context.Context, *nats.Conn, *rolestore.SeenLeases, *roleservice.Signals, *slog.Logger) (roleservice.Stores, func(), error) {
 			return world.Stores(), func() {}, nil
 		},
 	}
@@ -331,7 +331,7 @@ func fill(t *testing.T, s *service, role string, messages int) {
 	t.Helper()
 	logger := slog.New(slog.DiscardHandler)
 	signals := roleservice.NewSignals(metrics.New())
-	stores, end, err := rolestore.Open(testwait.Context(t), s.admin, signals, logger)
+	stores, end, err := rolestore.Open(testwait.Context(t), s.admin, &rolestore.SeenLeases{}, signals, logger)
 	require.NoError(t, err)
 	defer end()
 	engine := roleservice.New(stores, roleservice.Options{Now: time.Now, Logger: logger, Signals: signals})
@@ -421,8 +421,8 @@ func startHeldPass(t *testing.T, life time.Duration) *heldPass {
 			return left(ctx, conn)
 		}
 		open, opened := shifts.Open, false
-		shifts.Open = func(ctx context.Context, conn *nats.Conn, signals *roleservice.Signals, logger *slog.Logger) (roleservice.Stores, func(), error) {
-			stores, end, err := open(ctx, conn, signals, logger)
+		shifts.Open = func(ctx context.Context, conn *nats.Conn, seen *rolestore.SeenLeases, signals *roleservice.Signals, logger *slog.Logger) (roleservice.Stores, func(), error) {
+			stores, end, err := open(ctx, conn, seen, signals, logger)
 			if opened {
 				stores.Mail = heldMail{stores.Mail, p}
 			}
@@ -522,8 +522,8 @@ func TestANextShiftWhoseStoresCloseAtOnceEndsNothing(t *testing.T) {
 	opened := make(chan struct{}, 64)
 	s := startChangedService(t, nil, leaves(8*time.Second), func(_ *service, shifts *Shifts) {
 		open, opens := shifts.Open, 0
-		shifts.Open = func(ctx context.Context, conn *nats.Conn, signals *roleservice.Signals, logger *slog.Logger) (roleservice.Stores, func(), error) {
-			stores, end, err := open(ctx, conn, signals, logger)
+		shifts.Open = func(ctx context.Context, conn *nats.Conn, seen *rolestore.SeenLeases, signals *roleservice.Signals, logger *slog.Logger) (roleservice.Stores, func(), error) {
+			stores, end, err := open(ctx, conn, seen, signals, logger)
 			if opens++; opens == 2 {
 				conn.Close()
 			}

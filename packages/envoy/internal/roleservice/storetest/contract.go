@@ -6,17 +6,17 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/roleservice"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // Record is a value that a store takes for one of the service's own, since it has a version.
 func Record(text string) []byte { return fmt.Appendf(nil, `{"v":1,"text":%q}`, text) }
 
-// TestBucket runs the cases of a bucket. open gives an empty one for each case, and brief makes the markers
-// of its deletions end as soon as the store can.
-func TestBucket(t *testing.T, open func(t *testing.T) roleservice.Bucket, brief func(roleservice.Bucket)) {
-	const key = "ACME.reviewer"
-	for name, run := range map[string]func(*bucketCase){
+const bucketKey = "ACME.reviewer"
+
+// TestBucket runs the cases of a bucket whose records are only written. open gives an empty one for each case.
+func TestBucket(t *testing.T, open func(t *testing.T) roleservice.Bucket) {
+	const key = bucketKey
+	runBucket(t, open, map[string]func(*bucketCase){
 		"a key that was never written has no record": func(c *bucketCase) {
 			c.reads(key, "")
 		},
@@ -40,11 +40,24 @@ func TestBucket(t *testing.T, open func(t *testing.T) roleservice.Bucket, brief 
 			c.write(key, "two", 0, false)
 			c.reads(key, "one")
 		},
+		"two keys do not touch each other": func(c *bucketCase) {
+			c.write(key, "one", 0, true)
+			c.write("reviewer", "two", 0, true)
+			c.reads(key, "one")
+			c.reads("reviewer", "two")
+		},
+	})
+}
+
+// TestDeletes runs the cases of a bucket whose records are deleted too.
+func TestDeletes(t *testing.T, open func(t *testing.T) roleservice.Bucket) {
+	const key = bucketKey
+	runBucket(t, open, map[string]func(*bucketCase){
 		"a deleted record is gone, and its key can be written again": func(c *bucketCase) {
 			c.write(key, "one", 0, true)
 			c.delete(key, c.reads(key, "one"), true)
-			gone := c.reads(key, "")
-			c.write(key, "two", gone, true)
+			c.reads(key, "")
+			c.write(key, "two", 0, true)
 			c.reads(key, "two")
 		},
 		"a delete under an old revision deletes nothing": func(c *bucketCase) {
@@ -61,38 +74,33 @@ func TestBucket(t *testing.T, open func(t *testing.T) roleservice.Bucket, brief 
 			c.write(key, "two", old, false)
 			c.reads(key, "")
 		},
-		"two keys do not touch each other": func(c *bucketCase) {
-			c.write(key, "one", 0, true)
-			c.write("reviewer", "two", 0, true)
-			c.reads(key, "one")
-			c.reads("reviewer", "two")
-		},
 		"a delete that expects no record deletes none that is there": func(c *bucketCase) {
 			c.write(key, "one", 0, true)
 			c.delete(key, 0, false)
 			c.reads(key, "one")
 		},
 		"a deleted record leaves nothing behind": func(c *bucketCase) {
-			brief(c.bucket)
 			c.write(key, "one", 0, true)
 			c.write(key, "two", c.reads(key, "one"), true)
 			c.write(key, "three", c.reads(key, "two"), true)
 			record := c.reads(key, "three")
 			c.delete(key, record, true)
-			testwait.Until(c.t, "the marker of the deletion to end", func() (uint64, bool) {
-				revision := c.reads(key, "")
-				return revision, revision == 0
-			})
+			if revision := c.reads(key, ""); revision != 0 {
+				c.t.Errorf("then the key has revision %d", revision)
+			}
 			if keys, err := c.bucket.Keys(c.ctx, ">"); err != nil || len(keys) > 0 {
 				c.t.Fatalf("then the bucket lists %q (%v), want none", keys, err)
 			}
-			marker := record + 1
 			c.write(key, "four", record, false)
-			c.write(key, "four", marker, false)
+			c.write(key, "four", record+1, false)
 			c.write(key, "four", 0, true)
 			c.reads(key, "four")
 		},
-	} {
+	})
+}
+
+func runBucket(t *testing.T, open func(t *testing.T) roleservice.Bucket, cases map[string]func(*bucketCase)) {
+	for name, run := range cases {
 		t.Run(name, func(t *testing.T) {
 			run(&bucketCase{t: t, ctx: t.Context(), bucket: open(t)})
 		})

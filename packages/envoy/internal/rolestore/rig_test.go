@@ -3,6 +3,7 @@ package rolestore_test
 import (
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 
@@ -42,6 +43,9 @@ func rights() []string {
 		storetest.NoticeSubject,
 		storetest.PushSubject,
 	}
+	for _, stream := range []string{leasesStream, linksStream, groupsStream} {
+		allow = append(allow, "$JS.API.STREAM.PURGE."+stream)
+	}
 	for _, bucket := range rolestoretest.Buckets() {
 		allow = append(allow, "$JS.API.STREAM.INFO.KV_"+bucket, "$JS.API.STREAM.MSG.GET.KV_"+bucket)
 	}
@@ -54,20 +58,24 @@ type rig struct {
 	js      nats.JetStreamContext
 	service string
 	reader  string
+	blind   string
 }
 
 func start(t *testing.T) *rig {
 	serviceSeed, service := testnats.User(t)
 	readerSeed, reader := testnats.User(t)
+	blindSeed, blind := testnats.User(t)
 	_, all := testnats.User(t)
-	r := &rig{service: serviceSeed, reader: readerSeed, cluster: testnats.StartClusterConfig(t, 3, fmt.Sprintf(`
+	sightless := slices.DeleteFunc(rights(), func(subject string) bool { return subject == "$JS.API.STREAM.MSG.GET."+leasesStream })
+	r := &rig{service: serviceSeed, reader: readerSeed, blind: blindSeed, cluster: testnats.StartClusterConfig(t, 3, fmt.Sprintf(`
 authorization { users = [
   { nkey: %q, permissions: { publish: { allow: ["%s"] }, subscribe: { allow: ["_INBOX.>"] } } },
   { nkey: %q, permissions: { publish: { allow: ["$JS.API.INFO", "$JS.API.STREAM.INFO.%s", "$JS.API.STREAM.MSG.GET.%s"] }, subscribe: { allow: ["_INBOX.>"] } } },
+  { nkey: %q, permissions: { publish: { allow: ["%s"] }, subscribe: { allow: ["_INBOX.>"] } } },
   { nkey: %q }
 ] }
 no_auth_user: %q
-`, service, strings.Join(rights(), `", "`), reader, groupsStream, groupsStream, all, all))}
+`, service, strings.Join(rights(), `", "`), reader, groupsStream, groupsStream, blind, strings.Join(sightless, `", "`), all, all))}
 	r.conn = testnats.Connect(t, r.cluster.Servers[0].URL())
 	t.Cleanup(r.conn.Close)
 	var err error
@@ -119,7 +127,7 @@ func (r *rig) open(t *testing.T, client *nats.Conn) roleservice.Stores {
 
 func (r *rig) openWith(t *testing.T, client *nats.Conn, signals *roleservice.Signals, logger *slog.Logger) roleservice.Stores {
 	t.Helper()
-	stores, end, err := rolestore.Open(testwait.Context(t), client, signals, logger)
+	stores, end, err := rolestore.Open(testwait.Context(t), client, &rolestore.SeenLeases{}, signals, logger)
 	if err != nil {
 		t.Fatal(err)
 	}

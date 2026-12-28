@@ -21,15 +21,15 @@ import (
 //
 // It makes no store. It is an error if one is missing, if one would drop a message or an outcome before
 // its time, or if one could not put back a value that was spoiled.
-func Open(ctx context.Context, conn *nats.Conn, signals *roleservice.Signals, logger *slog.Logger) (roleservice.Stores, func(), error) {
-	stores, end, err := open(ctx, conn, signals, logger)
+func Open(ctx context.Context, conn *nats.Conn, seen *SeenLeases, signals *roleservice.Signals, logger *slog.Logger) (roleservice.Stores, func(), error) {
+	stores, end, err := open(ctx, conn, seen, signals, logger)
 	if err != nil {
 		return roleservice.Stores{}, nil, fmt.Errorf("open the stores of the role service: %w", err)
 	}
 	return stores, end, nil
 }
 
-func open(ctx context.Context, conn *nats.Conn, signals *roleservice.Signals, logger *slog.Logger) (roleservice.Stores, func(), error) {
+func open(ctx context.Context, conn *nats.Conn, seen *SeenLeases, signals *roleservice.Signals, logger *slog.Logger) (roleservice.Stores, func(), error) {
 	js, err := jetstream.New(conn)
 	if err != nil {
 		return roleservice.Stores{}, nil, err
@@ -43,21 +43,25 @@ func open(ctx context.Context, conn *nats.Conn, signals *roleservice.Signals, lo
 			return roleservice.Stores{}, nil, err
 		}
 	}
-	for _, name := range []string{bus.RoleLeasesBucket, bus.RoleSuccessionBucket, bus.RoleGroupsBucket} {
+	var leasesID string
+	for _, name := range []string{bus.RoleLeasesBucket, bus.RoleSuccessionBucket, bus.RoleGroupsBucket, bus.RoleOutcomesBucket} {
 		info, err := buckets[name].info(ctx)
 		if err != nil {
 			return roleservice.Stores{}, nil, err
 		}
 		switch config := info.Config; {
-		case config.MaxMsgsPerSubject < KeptValues:
+		case config.MaxMsgsPerSubject < KeptValues && name != bus.RoleOutcomesBucket:
 			err = fmt.Errorf("bucket %s keeps %d values of a key, not %d (max_msgs_per_subject)", name, config.MaxMsgsPerSubject, KeptValues)
-		case !config.AllowMsgTTL:
-			err = fmt.Errorf("bucket %s allows no message a life of its own (allow_msg_ttl)", name)
-		case !config.AllowRollup:
-			err = fmt.Errorf("bucket %s allows no roll-up (allow_rollup_hdrs)", name)
+		case config.AllowRollup:
+			err = fmt.Errorf("bucket %s lets one message delete others (allow_rollup_hdrs)", name)
+		case config.AllowMsgTTL:
+			err = fmt.Errorf("bucket %s lets a message end before its time (allow_msg_ttl)", name)
 		}
 		if err != nil {
 			return roleservice.Stores{}, nil, err
+		}
+		if name == bus.RoleLeasesBucket {
+			leasesID = info.Config.Metadata[bus.StreamIDMetadataKey]
 		}
 	}
 	outcomes, err := buckets[bus.RoleOutcomesBucket].info(ctx)
@@ -89,7 +93,7 @@ func open(ctx context.Context, conn *nats.Conn, signals *roleservice.Signals, lo
 	if _, err := streamInfo(ctx, conn, bus.Stream); err != nil {
 		return roleservice.Stores{}, nil, err
 	}
-	held, err := follow(ctx, buckets[bus.RoleLeasesBucket], logger)
+	held, err := follow(ctx, buckets[bus.RoleLeasesBucket], leasesID, seen, logger)
 	if err != nil {
 		return roleservice.Stores{}, nil, err
 	}

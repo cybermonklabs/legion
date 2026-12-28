@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -29,8 +28,6 @@ const (
 
 // Bucket is a roleservice.Bucket on a KV bucket.
 type Bucket struct {
-	MarkerLife time.Duration
-
 	conn    *nats.Conn
 	kv      bus.KeyValue
 	signals *roleservice.Signals
@@ -48,7 +45,7 @@ func openBucket(ctx context.Context, conn *nats.Conn, bucket string, signals *ro
 	if err != nil {
 		return nil, fmt.Errorf("open bucket %s: %w", bucket, err)
 	}
-	return &Bucket{MarkerLife: time.Hour, conn: conn, kv: kv, signals: signals, logger: logger}, nil
+	return &Bucket{conn: conn, kv: kv, signals: signals, logger: logger}, nil
 }
 
 func (b *Bucket) stream() string { return "KV_" + b.kv.Bucket() }
@@ -57,7 +54,7 @@ func (b *Bucket) info(ctx context.Context) (jetstream.StreamInfo, error) {
 	return streamInfo(ctx, b.conn, b.stream())
 }
 
-// Read puts the last good value of a spoiled key back before it answers. That write expects the spoiled
+// Read puts the last good value of a spoiled key back before it answers, or leaves the key empty if it had none. That write expects the spoiled
 // revision, so a read that asks again after a lost answer does nothing twice.
 func (b *Bucket) Read(ctx context.Context, key string) (roleservice.Record, error) {
 	record, err := atLeader(ctx, func(ctx context.Context) (roleservice.Record, error) {
@@ -79,7 +76,7 @@ func (b *Bucket) Read(ctx context.Context, key string) (roleservice.Record, erro
 				return roleservice.Record{}, err
 			}
 			if landed {
-				b.logger.ErrorContext(ctx, "a stored value was spoiled, and the last good one stands again", "bucket", b.kv.Bucket(), "key", key)
+				b.logger.ErrorContext(ctx, "a stored value was spoiled, and the key is as it was before", "bucket", b.kv.Bucket(), "key", key)
 				b.signals.Foreign()
 			}
 		}
@@ -120,7 +117,7 @@ func (b *Bucket) Write(ctx context.Context, key string, value []byte, read uint6
 func (b *Bucket) Delete(ctx context.Context, key string, read uint64) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, storeLimit)
 	defer cancel()
-	return landed(b.kv.PurgeWithin(ctx, key, read, b.MarkerLife))
+	return b.kv.DeleteThrough(ctx, key, read)
 }
 
 func landed(err error) (bool, error) {

@@ -155,8 +155,8 @@ envoy-probe role-send: sending publish.6a5e0007d684146c0b8148abbd12f177 as sessi
 
 **A repeat with the same `--id` is the same message.** The stream drops the second copy, and the answer names the event id of the first.
 So after exit 4, or after `unavailable`, send it again with the printed id: the role gets the message once.
-If another session took the role in between, that session gets it too, as a message with an event id of its own.
 That holds for 72 hours after the first send, after which the stream no longer knows the id.
+If another session took the role in between, that session gets the message too, with an event id of its own, unless it is the sender itself.
 An id that another session's message holds is refused with `key_taken`.
 
 ## The observation build

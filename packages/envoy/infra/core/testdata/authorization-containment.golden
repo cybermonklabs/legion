@@ -253,6 +253,7 @@ accounts {
       {"accounts": ["CLIENTS", "ROLE"], "service": "$JS.FC.KV_envoy_role_leases.>"}
       {"accounts": ["ROLE"], "service": "$JS.API.STREAM.INFO.KV_envoy_role_leases"}
       {"accounts": ["ROLE"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_role_leases"}
+      {"accounts": ["ROLE"], "service": "$JS.API.STREAM.PURGE.KV_envoy_role_leases"}
       {"accounts": ["ROLE"], "service": "$JS.API.CONSUMER.CREATE.KV_envoy_role_leases.>"}
       {"accounts": ["ROLE"], "service": "$JS.API.CONSUMER.DELETE.KV_envoy_role_leases.>"}
       {"accounts": ["ROLE"], "service": "$KV.envoy_role_leases.>"}
@@ -274,6 +275,7 @@ accounts {
       {"accounts": ["CLIENTS"], "service": "$JS.FC.KV_envoy_role_succession.>"}
       {"accounts": ["ROLE"], "service": "$JS.API.STREAM.INFO.KV_envoy_role_succession"}
       {"accounts": ["ROLE"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_role_succession"}
+      {"accounts": ["ROLE"], "service": "$JS.API.STREAM.PURGE.KV_envoy_role_succession"}
       {"accounts": ["ROLE"], "service": "$KV.envoy_role_succession.>"}
       {"accounts": ["READER_ROLESUCCESSION"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.INFO"}
       {"accounts": ["READER_ROLESUCCESSION"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.STREAM.NAMES"}
@@ -423,6 +425,7 @@ accounts {
       {"accounts": ["ROLE"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_role_groups"}
       {"accounts": ["ROLE"], "service": "$JS.API.STREAM.INFO.KV_envoy_role_outcomes"}
       {"accounts": ["ROLE"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_role_outcomes"}
+      {"accounts": ["ROLE"], "service": "$JS.API.STREAM.PURGE.KV_envoy_role_groups"}
       {"accounts": ["ROLE"], "service": "$KV.envoy_role_groups.group.*"}
       {"accounts": ["ROLE"], "service": "$KV.envoy_role_outcomes.>"}
       {"accounts": ["READER_STORE"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.INFO"}
@@ -840,6 +843,9 @@ accounts {
       {"service": {"account": "PRESENCE", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_presence"}}
       {"service": {"account": "CISTATE", "subject": "$JS.API.STREAM.INFO.KV_envoy_private_projects"}}
       {"service": {"account": "CISTATE", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_private_projects"}}
+      {"service": {"account": "ROLELEASES", "subject": "$JS.API.STREAM.PURGE.KV_envoy_role_leases"}}
+      {"service": {"account": "ROLESUCCESSION", "subject": "$JS.API.STREAM.PURGE.KV_envoy_role_succession"}}
+      {"service": {"account": "STORE", "subject": "$JS.API.STREAM.PURGE.KV_envoy_role_groups"}}
       {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES"}}
       {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES"}}
       {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES"}}

@@ -559,7 +559,14 @@ func TestStoreContract(t *testing.T) {
 				store.Break(damaged, true)
 				return func() { store.Break(unopenable, false) }
 			},
-			Aim: func(_ *testing.T, subject string) { store.Aim(subject) },
+			Aim: func(_ *testing.T, subject, _ string) { store.Aim(subject) },
+			Pull: func(t *testing.T) string {
+				const subject = "notifications.agent.ses_1"
+				if err := store.Put(t.Context(), subject, nil, []byte("pulled")); err != nil {
+					t.Fatal(err)
+				}
+				return subject
+			},
 			StopLeader: func(*testing.T) func() {
 				store.StopLeader(true)
 				return func() { store.StopLeader(false) }

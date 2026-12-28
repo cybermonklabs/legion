@@ -1201,6 +1201,9 @@ func TestROLEImportsExactlyTheRoleStorageGrant(t *testing.T) {
 		"notifications.legion.*.wake":                    "ENVOY_NOTIFICATIONS",
 		"private.*.notifications.legion.*.wake":          "ENVOY_NOTIFICATIONS",
 	}
+	for _, stream := range []string{"KV_envoy_role_leases", "KV_envoy_role_succession", "KV_envoy_role_groups"} {
+		want["$JS.API.STREAM.PURGE."+stream] = stream
+	}
 	for _, stream := range []string{
 		"KV_envoy_role_leases", "KV_envoy_role_succession", "KV_envoy_role_groups", "KV_envoy_role_outcomes",
 		"KV_envoy_presence", "KV_envoy_private_projects",

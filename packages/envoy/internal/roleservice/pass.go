@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -96,6 +97,13 @@ func (e *Engine) passMail(ctx context.Context) error {
 			e.signals.Foreign()
 		}
 	}
+	unreadable := 0
+	boxes = slices.DeleteFunc(boxes, func(box rolemailbox.Mailbox) bool {
+		if box.Name == "" {
+			unreadable = box.Unreadable
+		}
+		return box.Name == ""
+	})
 	sights := make([]mailSight, len(boxes))
 	err = e.each(ctx, len(boxes), func(i int) error {
 		role, err := rolelease.RoleOfMailbox(string(boxes[i].Name))
@@ -109,7 +117,7 @@ func (e *Engine) passMail(ctx context.Context) error {
 			return err
 		})
 	})
-	unreadable, now := 0, e.now()
+	now := e.now()
 	var oldest, suspended, live time.Duration
 	for _, sight := range sights {
 		unreadable += sight.unreadable
