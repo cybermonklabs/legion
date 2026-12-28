@@ -105,8 +105,11 @@ func TestSideBySideRecord(t *testing.T) {
 				steps[step.route()] = append(steps[step.route()], step)
 			}
 		}
+		toured := share(building, slices.Sorted(maps.Keys(steps)))
+		maps.DeleteFunc(steps, func(route string, _ []tourStep) bool { return !slices.Contains(toured, route) })
 	}
 	sent, unsent := sideBySideSends(selection, building.server, building.reads, mounts)
+	sent = share(building, sent)
 	for _, mount := range slices.Sorted(maps.Keys(unsent)) {
 		record.Unbuilt = append(record.Unbuilt, sidebyside.Unbuilt{World: name, Mount: mount, Reason: unsent[mount]})
 	}

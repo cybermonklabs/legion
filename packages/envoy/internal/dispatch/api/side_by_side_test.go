@@ -34,17 +34,43 @@ var (
 )
 
 // sideBySideWorld is a world the recorder can build: one of the reads and one of the writes for each
-// of callerServers.
+// of callerServers, or a part of one that sends its share of the routes (share).
 type sideBySideWorld struct {
-	server callerServer
-	reads  bool
+	server      callerServer
+	reads       bool
+	part, parts int
 }
 
 func (w sideBySideWorld) String() string {
+	name := "writes, " + w.server.String()
 	if w.reads {
-		return "reads, " + w.server.String()
+		name = "reads, " + w.server.String()
 	}
-	return "writes, " + w.server.String()
+	if w.parts > 1 {
+		name += fmt.Sprintf(", part %d of %d", w.part+1, w.parts)
+	}
+	return name
+}
+
+// share answers the routes the world sends of those its server's worlds send together: a world's
+// requests go one after the other, so the worlds that send the most are parted, and the parts run
+// side by side.
+func share[T any](w sideBySideWorld, routes []T) []T {
+	if w.parts < 2 {
+		return routes
+	}
+	var dealt []T
+	for at := w.part; at < len(routes); at += w.parts {
+		dealt = append(dealt, routes[at])
+	}
+	return dealt
+}
+
+// sideBySideParts is how many worlds the routes of a setting are dealt to: one for each it does not
+// name.
+var sideBySideParts = map[sideBySideWorld]int{
+	{}:                                   4,
+	{server: callerServer{public: true}}: 4,
 }
 
 // tours is whether the world runs the steps of the v2 tour: the writes world of the default server,
@@ -58,7 +84,13 @@ func (w sideBySideWorld) tours() bool {
 func sideBySideWorlds() []sideBySideWorld {
 	var worlds []sideBySideWorld
 	for _, server := range callerServers {
-		worlds = append(worlds, sideBySideWorld{server: server, reads: true}, sideBySideWorld{server: server})
+		for _, world := range []sideBySideWorld{{server: server, reads: true}, {server: server}} {
+			parts := max(sideBySideParts[world], 1)
+			for part := range parts {
+				world.part, world.parts = part, parts
+				worlds = append(worlds, world)
+			}
+		}
 	}
 	return worlds
 }

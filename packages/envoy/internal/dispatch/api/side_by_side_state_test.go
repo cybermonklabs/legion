@@ -168,7 +168,7 @@ func TestTheRecorderToursAWorldThatServesASessionNoProjectHolds(t *testing.T) {
 	service, iap := newServiceTokenIssuer(t), newCallerIAP(t)
 	served := map[bool]int{}
 	for _, building := range sideBySideWorlds() {
-		if !building.tours() {
+		if !building.tours() || building.part > 0 {
 			continue
 		}
 		world := newCallerWrites(t, building.server, service, iap, callerQuiet)
@@ -179,5 +179,29 @@ func TestTheRecorderToursAWorldThatServesASessionNoProjectHolds(t *testing.T) {
 	if served[false] != http.StatusNotFound || served[true] != http.StatusCreated {
 		t.Errorf("the upload answers %d on the toured world whose projects are private and %d on the one whose are public, want 404 and 201 (0: no such world tours)",
 			served[false], served[true])
+	}
+}
+
+// The parts of a world share its routes out: each route goes to one part, whatever their number.
+func TestTheRecorderSendsEachRouteOnOnePartOfItsWorld(t *testing.T) {
+	t.Parallel()
+	routes := []string{"a", "b", "c", "d", "e", "f", "g"}
+	sent, names := map[sideBySideWorld][]string{}, map[string]bool{}
+	for _, world := range sideBySideWorlds() {
+		if names[world.String()] {
+			t.Errorf("two worlds are named %q", world)
+		}
+		names[world.String()] = true
+		whole := sideBySideWorld{server: world.server, reads: world.reads}
+		sent[whole] = append(sent[whole], share(world, routes)...)
+	}
+	if len(sent) != 2*len(callerServers) {
+		t.Errorf("the worlds are of %d settings, want the reads and the writes of each of %d", len(sent), len(callerServers))
+	}
+	for world, dealt := range sent {
+		slices.Sort(dealt)
+		if !slices.Equal(dealt, routes) {
+			t.Errorf("%s: its parts send %q, want each of %q once", world, dealt, routes)
+		}
 	}
 }
