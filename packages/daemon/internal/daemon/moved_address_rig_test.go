@@ -274,20 +274,28 @@ func (m *movedAddressRig) awaitTurn() uint64 {
 
 // awaitHeld waits for the role's stored claim to hold a state and returns the generation the same
 // row records, once that generation is the one the process itself registered last
-// (LEGION_GENERATION): the generation that holds the state, not one a launch only wrote.
+// (LEGION_GENERATION): the generation that holds the state, not one a launch only wrote. A timeout
+// names the stored and the registered generation.
 func (m *movedAddressRig) awaitHeld(what string, holds func(supervise.Claim) bool) uint64 {
-	m.t.Helper()
-	var generation uint64
-	idleRigEventually(m.t, "the "+string(m.issue.role)+" of "+m.issue.key+" "+what, func() bool {
-		c := m.claim()
+	t := m.t
+	t.Helper()
+	var last supervise.Claim
+	var registered, want uint64
+	var seen bool
+	if testwait.Holds(testwait.Remaining(t), idleRigPoll, func() bool {
+		last = m.claim()
 		registrations := m.agents.role(m.issue.key, string(m.issue.role)).Registrations
-		if !holds(c) || len(registrations) == 0 || registrations[len(registrations)-1].Generation != c.Generation {
-			return false
+		if seen = len(registrations) > 0; seen {
+			registered = registrations[len(registrations)-1].Generation
 		}
-		generation = c.Generation
-		return true
-	})
-	return generation
+		want = registered
+		return holds(last) && seen && last.Generation == want
+	}) {
+		return last.Generation
+	}
+	t.Fatalf("timed out waiting for the %s of %s %s: the stored claim reads generation %d in state %v, the process registered generation %d (any registration: %t); want the stored generation to be %d",
+		m.issue.role, m.issue.key, what, last.Generation, last.State, registered, seen, want)
+	return 0
 }
 
 // awaitHold waits for the restarted daemon's decision on the moved address: the hold for the turn,
@@ -360,10 +368,12 @@ func (m *movedAddressRig) awaitReplacedOnce(pod string, generation uint64, regis
 	t := m.t
 	t.Helper()
 	starts := m.pods.starts(m.issue.pod)
+	var replaced uint64
 	idleRigEventually(t, "the process of "+m.issue.key+" replaced at the current "+m.kind.name+" and registered again", func() bool {
 		c := m.claim()
 		replacedPod := m.podUID(m.issue) != pod && m.podUID(m.issue) != ""
 		later := m.registeredAfter(generation)
+		replaced = c.Generation
 		return m.sinceMove(movedRepointLine) > 0 && replacedPod == m.kind.podLevel &&
 			len(later) > 0 && later[len(later)-1] == c.Generation &&
 			m.agents.role(m.issue.key, string(m.issue.role)).Registered > registered &&
@@ -379,10 +389,11 @@ func (m *movedAddressRig) awaitReplacedOnce(pod string, generation uint64, regis
 	}
 	after := m.podUID(m.issue)
 	if testwait.Holds(movedWindow, idleRigPoll, func() bool {
-		return m.sinceMove(movedRepointLine) != 1 || m.podUID(m.issue) != after || len(m.registeredAfter(generation)) != 1
+		return m.sinceMove(movedRepointLine) != 1 || m.podUID(m.issue) != after || len(m.registeredAfter(generation)) != 1 ||
+			m.claim().Generation != replaced
 	}) {
-		t.Fatalf("the moved %s of %s was replaced more than once: %d replacement lines, pod %s then %s, generations registered after %d: %v",
-			m.kind.name, m.issue.key, m.sinceMove(movedRepointLine), after, m.podUID(m.issue), generation, m.registeredAfter(generation))
+		t.Fatalf("the moved %s of %s was replaced more than once: %d replacement lines, pod %s then %s, generations registered after %d: %v, the claim on generation %d then %d",
+			m.kind.name, m.issue.key, m.sinceMove(movedRepointLine), after, m.podUID(m.issue), generation, m.registeredAfter(generation), replaced, m.claim().Generation)
 	}
 }
 

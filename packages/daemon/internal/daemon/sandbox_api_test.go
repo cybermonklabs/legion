@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -46,9 +47,12 @@ type issueSandboxAPI struct {
 	projected             map[string]string
 	projectSecretsOnWrite bool
 	starting              map[string]startingPod
-	// evictions runs one eviction at a time; evicting names the pods one is stopping.
-	evictions sync.Mutex
-	evicting  map[string]bool
+	// evictions runs one eviction at a time; evicting names the pods one is stopping. onEvict is
+	// told of an eviction as it reaches the handler, onEvictTurn once it takes its turn.
+	evictions   sync.Mutex
+	evicting    map[string]bool
+	onEvict     func(pod string)
+	onEvictTurn func(pod string)
 }
 
 type kubeEvent struct {
@@ -807,8 +811,17 @@ func (a *issueSandboxAPI) evict(w http.ResponseWriter, r *http.Request, name str
 		uid, _ := meta["uid"].(string)
 		return uid, ok
 	}
+	a.mu.Lock()
+	enter, turn := a.onEvict, a.onEvictTurn
+	a.mu.Unlock()
+	if enter != nil {
+		enter(name)
+	}
 	a.evictions.Lock()
 	defer a.evictions.Unlock()
+	if turn != nil {
+		turn(name)
+	}
 	a.mu.Lock()
 	uid, ok := uidOf()
 	stale := ok && eviction.DeleteOptions != nil && eviction.DeleteOptions.Preconditions != nil &&
@@ -1227,11 +1240,13 @@ func TestTheSandboxAPIStandInRefusesTheEvictionOfAStalePod(t *testing.T) {
 	url := a.serve(t)
 	var mu sync.Mutex
 	var stopped []string
+	a.mu.Lock()
 	a.onPodGone = func(name string) {
 		mu.Lock()
 		defer mu.Unlock()
 		stopped = append(stopped, name)
 	}
+	a.mu.Unlock()
 	stops := func() []string {
 		mu.Lock()
 		defer mu.Unlock()
@@ -1277,9 +1292,9 @@ func postEviction(url, pod, uid string) (int, error) {
 	return response.StatusCode, nil
 }
 
-// Two evictions of one pod that overlap stop it once: the second, which read the same UID, waits
-// for the first, then finds the pod gone or the controller stand-in's next pod in its place, and
-// stops nothing.
+// Two evictions of one pod that overlap stop it once. The second, which read the same UID, reaches
+// the handler while the first stops the pod's containers; it takes no turn until the first ends, then
+// finds the pod gone or the controller stand-in's next pod in its place, and stops nothing.
 func TestTheSandboxAPIStandInsOverlappingEvictionsStopOnlyThePodTheyRead(t *testing.T) {
 	t.Parallel()
 	const pod = "legion-evicted"
@@ -1296,10 +1311,24 @@ func TestTheSandboxAPIStandInsOverlappingEvictionsStopOnlyThePodTheyRead(t *test
 		uid, _ := meta["uid"].(string)
 		return uid
 	}
+	var entered, turns atomic.Int32
+	secondIn, secondTurn := make(chan struct{}), make(chan struct{})
 	var mu sync.Mutex
 	stops := 0
-	second := make(chan int, 1)
 	var first string
+	overlapped, crossed := false, false
+	second := make(chan int, 1)
+	a.mu.Lock()
+	a.onEvict = func(string) {
+		if entered.Add(1) == 2 {
+			close(secondIn)
+		}
+	}
+	a.onEvictTurn = func(string) {
+		if turns.Add(1) == 2 {
+			close(secondTurn)
+		}
+	}
 	a.onPodGone = func(string) {
 		mu.Lock()
 		stops++
@@ -1315,8 +1344,22 @@ func TestTheSandboxAPIStandInsOverlappingEvictionsStopOnlyThePodTheyRead(t *test
 			}
 			second <- code
 		}()
-		time.Sleep(200 * time.Millisecond)
+		select {
+		case <-secondIn:
+		case <-time.After(10 * time.Second):
+			return
+		}
+		took := false
+		select {
+		case <-secondTurn:
+			took = true
+		case <-time.After(500 * time.Millisecond):
+		}
+		mu.Lock()
+		overlapped, crossed = true, took
+		mu.Unlock()
 	}
+	a.mu.Unlock()
 	a.run(t)
 	testwait.Eventually(t, "the controller stand-in's first pod", func() bool { return uidOf() != "" })
 	mu.Lock()
@@ -1328,10 +1371,13 @@ func TestTheSandboxAPIStandInsOverlappingEvictionsStopOnlyThePodTheyRead(t *test
 	code := testwait.Receive(t, "the overlapping second eviction", second)
 	testwait.Eventually(t, "the controller stand-in's next pod", func() bool { return uidOf() != "" && uidOf() != first })
 	mu.Lock()
-	stopped := stops
+	stopped, overlap, cross := stops, overlapped, crossed
 	mu.Unlock()
-	if (code != http.StatusNotFound && code != http.StatusConflict) || stopped != 1 {
-		t.Fatalf("the second eviction of pod %s answered %d and the pod was stopped %d times, want 404 or 409 and one stop, so the next pod %s runs",
-			first, code, stopped, uidOf())
+	if !overlap {
+		t.Fatalf("the second eviction of pod %s never reached the handler while the first stopped the pod, want the two to overlap", first)
+	}
+	if cross || (code != http.StatusNotFound && code != http.StatusConflict) || stopped != 1 {
+		t.Fatalf("the second eviction of pod %s took its turn while the first stopped the pod: %t; it answered %d and the pod was stopped %d times, want no turn, 404 or 409 and one stop, so the next pod %s runs",
+			first, cross, code, stopped, uidOf())
 	}
 }
