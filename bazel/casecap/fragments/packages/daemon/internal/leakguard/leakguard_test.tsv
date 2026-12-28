@@ -71,6 +71,7 @@
 ["TestAPushReadWhosePromisorSendsSlowlyIsNotStopped"]	300
 ["TestAPushReadsItsPathsAsPaths"]	300
 ["TestAPushThatAddsNoCommitReadsNoCommit"]	300
+["TestAPushTheCheckRefusesUnderTheReadGrantReportsTheChecksLinesAlone"]	300
 ["TestAPushToAForkCountsWhatItsPublicParentsTipsReachAsHeld"]	300
 ["TestAPushUnderGitTraceIsJudgedAsWithoutIt"]	300
 ["TestAPushUnderNoLazyFetchFetchesNothing"]	300
@@ -314,6 +315,7 @@
 ["TestTransportPathLeavesTheCallersStopAnError"]	300
 ["TestTransportTokenWithALineBreakIsNeverSent"]	300
 ["TestUnderTheAirlockTheForkLookupStillSendsTheCallersPlaceholder"]	300
+["TestUnderTheAirlockThePushChecksReadsCarryAReadGrantWhenTheCallerHasNoToken"]	300
 ["TestUnderTheAirlockTheVisibilityReadSendsThePodsTokenInPlaceOfACallersPlaceholder"]	300
 ["TestVisibilityAfterAGhTransportFailureIsReadThroughCurl"]	300
 ["TestVisibilityKeepsAPrivateAnswerForItsBound"]	300

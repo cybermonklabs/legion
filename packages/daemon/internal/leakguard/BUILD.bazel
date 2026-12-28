@@ -127,6 +127,7 @@ go_test(
         "promisor_test.go",
         "push_moved_ref_test.go",
         "push_test.go",
+        "read_grant_test.go",
         "repository_test.go",
         "rulefile_test.go",
         "rules_test.go",
