@@ -130,6 +130,9 @@ func (d Deps) lookupPathRecipients(event *batchEvent) []eventRecipient {
 // or, where dest is a session, another subject of that session (subjectnames.SessionOfSubject): the
 // build that recorded a copy can have sent it on another form than this one selects.
 func reachedAddressee(subjects []string, dest destination) bool {
+	if slices.Contains(subjects, dest.subject) {
+		return true
+	}
 	own := subjectnames.OldForm(dest.subject)
 	if slices.ContainsFunc(subjects, func(subject string) bool { return subjectnames.OldForm(subject) == own }) {
 		return true

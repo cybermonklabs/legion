@@ -637,6 +637,8 @@ linters:
             - "**/internal/dispatch/specgraph/specgraphtest/*.go"
             - "**/internal/dispatch/specreport/*.go"
             - "**/internal/dispatch/specsource/*.go"
+            - "**/internal/dispatch/subjectnames/*.go"
+            - "**/internal/dispatch/subjectnames/subjectnamestest/*.go"
             - "**/internal/dispatch/telemetry/*.go"
             - "**/internal/dispatch/telemetry/telemetrytest/cmd/storestate/*.go"
             - "**/internal/dispatch/text/*.go"
