@@ -193,7 +193,7 @@ The log line of a send has the same `caller_kind`, `outcome` and `reason`, and t
 | `unavailable`, `unreadable_answer` | A listener's answer, a refusal among them, is one that this release cannot read or pass on. | Compare the releases of the two. |
 | `unavailable`, `sender_rate_limited` | One sender spent its limit at the listener. | Find the `caller` in the log. The service itself needs nothing. |
 | `unavailable`, `listener_unavailable` | The listener answered `503`: it is at its own bound, it stops, or NATS did not answer it. | Read which in the listener's log line. A few at a listener's restart are normal. |
-| `unavailable`, `listener_maybe_stored` | NATS did not confirm the listener's write. | Check JetStream. The callers repeat the send under the same id. |
+| `unavailable`, `listener_maybe_stored` | NATS did not confirm the listener's write, or the listener kept the message and could not tell whether the role's new holder has it. | Check JetStream, and read the listener's `kept role drain` lines for the role. The callers repeat the send under the same id. |
 | `unavailable`, `listener_failed` | The listener answered another `5xx`, such as `500` for a role record that it cannot read and `504` for a message that was not stored in time. | Read the listener's log line. |
 | `unavailable`, `listener_publish_denied` | NATS denied the listener's own publish. | Check the listener's entry in `BROKER_NATS_SERVICES` and the release of the auth service. |
 | `error`, `invalid_request` | The request, its envelope or its id is wrong, or its source is not the caller's own. | Correct the caller's program. The log's `error` says what is wrong. |

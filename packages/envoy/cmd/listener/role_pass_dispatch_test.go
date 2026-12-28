@@ -106,7 +106,12 @@ func TestDispatchsEnvelopeIsStoredAsItWasSent(t *testing.T) {
 func TestACopyThatDispatchStoredItselfIsNotStoredAgain(t *testing.T) {
 	t.Parallel()
 	rig := newPassRig(t)
-	kept := passEvent(passRole)
+	hoursOld := func(role string) contracts.Envelope {
+		item := passEvent(role)
+		item.IssuedAt -= (3 * time.Hour).Milliseconds()
+		return item
+	}
+	kept := hoursOld(passRole)
 	if err := rig.harness.client.PublishStoredAs(testwait.Context(t), bus.KeptRoleSubject(passRole), kept, bus.KeptAttemptMsgID(kept.DedupeKey, passRole, 1)); err != nil {
 		t.Fatalf("keep the event as Dispatch's outbox does: %v", err)
 	}
@@ -115,7 +120,7 @@ func TestACopyThatDispatchStoredItselfIsNotStoredAgain(t *testing.T) {
 
 	const heldRole = "legion-infra-infra-10-reviewer"
 	rig.claimed(t, passHolder, heldRole, "INFRA")
-	forwarded := passEvent(heldRole)
+	forwarded := hoursOld(heldRole)
 	sent, subject := forwarded, contracts.LegacyAgentSubject(passHolder)
 	sent.DedupeKey = contracts.RoleForwardDedupeKey(forwarded, passHolder)
 	if err := rig.harness.client.PublishStoredAs(testwait.Context(t), subject, sent, bus.ForwardMsgID(sent.DedupeKey, subject)); err != nil {
@@ -123,6 +128,9 @@ func TestACopyThatDispatchStoredItselfIsNotStoredAgain(t *testing.T) {
 	}
 	rig.send(t, passOf(t, passDispatch(), forwarded)).requireOwnRepeat(t, "the forwarded event", forwarded.EventID)
 	rig.one(t, subject)
+	if again := rig.keptCopies(t, heldRole); len(again) != 0 {
+		t.Fatalf("the listener stored the forwarded event again, on the role's kept lane: %+v", again)
+	}
 }
 
 func TestAnEventUnderAMentionsKeyIsAnsweredWithTheMentionThatIsStored(t *testing.T) {
@@ -537,6 +545,9 @@ func TestAKeptEventWhoseHolderIsNotSettledIsAnsweredMaybeStored(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newPassRig(t)
+			delivery := *rig.deps.delivery
+			delivery.clock = clocktest.New(time.Now())
+			rig.deps.delivery = &delivery
 			bucket := registryRoleKV(t, rig.deps.registry)
 			claim := rig.claimedBeforeTheKeep(t, func() { row.unsettle(t, rig, bucket) })
 			item := passEvent(passRole)
