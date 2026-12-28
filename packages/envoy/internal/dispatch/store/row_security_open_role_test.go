@@ -169,11 +169,10 @@ func TestTheOpenRoleReachesWhatARequestMayAndNoMore(t *testing.T) {
 			[]string{"session_tuple_marks keeps a right that its class does not declare", "the roles differ on session_tuple_marks/SELECT"}},
 		{"one column of a closed table", `grant select (session_id) on public.session_tuple_marks to dispatch_open`,
 			[]string{"session_tuple_marks keeps a right that its class does not declare", "the roles differ on session_tuple_marks.session_id/SELECT"}},
-		{"every column but the last in place of a table", `revoke select on public.comments from dispatch_open;
+		{"every column but one in place of a table", `revoke select on public.comments from dispatch_open;
 			do $$ begin execute (select format('grant select (%s) on public.comments to dispatch_open', string_agg(quote_ident(attname), ', '))
-				from pg_attribute a where attrelid = 'public.comments'::regclass and attnum > 0 and not attisdropped
-					and attnum < (select max(attnum) from pg_attribute last where last.attrelid = a.attrelid and not last.attisdropped)); end $$`,
-			[]string{"the roles differ on comments/SELECT"}},
+				from pg_attribute where attrelid = 'public.comments'::regclass and attnum > 0 and not attisdropped and attname <> 'project_key'); end $$`,
+			[]string{"the roles differ on comments.project_key/SELECT", "the roles differ on comments/SELECT"}},
 		{"a default right that dispatch_app alone has", `alter default privileges in schema public revoke insert on tables from dispatch_open`,
 			[]string{"the default rights differ on tables"}},
 		{"a member of dispatch_app", `grant dispatch_app to dispatch_open with inherit true, set false`,
