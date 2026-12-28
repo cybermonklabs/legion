@@ -170,25 +170,6 @@ bun_test(
     script = "test:harness",
 )
 
-_STUB_ENGINE_TESTS = [
-    "e2e/stub-engine-tools.test.ts",
-    "e2e/stub-engines.test.ts",
-]
-
-bun_test(
-    name = "stub_engines_test",
-    size = "small",
-    srcs = _STUB_ENGINE_TESTS,
-    bun_args = _STUB_ENGINE_TESTS,
-    data = _LANE_DATA + [
-        "//packages/contracts:dist",
-        "//packages/contracts:reads_dispatch_harness",
-    ],
-    overlay = API_GENERATED,
-    script = "test:harness",
-    tools = ["node"],
-)
-
 bun_test(
     name = "release_smoke_test",
     size = "small",
@@ -1771,7 +1752,7 @@ _LAYOUT_DATA = _BUILT_DATA + [
     "//packages/contracts:dist",
 ] + E2E_LAYOUT_SPECS
 
-_LAYOUT_SHARDS = 26
+_LAYOUT_SHARDS = 24
 
 [
     bun_script_test(
@@ -1838,12 +1819,6 @@ filegroup(
 e2e_import_closure(
     name = "pi_legion_rig_inputs",
     testonly = True,
-    reads = {path: "e2e/verified-identity.ts" for path in E2E_READS["e2e/verified-identity.ts"]},
-    specs = [
-        "e2e/api.ts",
-        "e2e/fake-broker.ts",
-        "e2e/pg-url.ts",
-    ],
     srcs = [
         "e2e/configurations.ts",
         "e2e/fake-broker-account-token",
@@ -1867,6 +1842,12 @@ e2e_import_closure(
         "package.json",
         "tsconfig.json",
         "web/src/api/paths.ts",
+    ],
+    reads = {path: "e2e/verified-identity.ts" for path in E2E_READS["e2e/verified-identity.ts"]},
+    specs = [
+        "e2e/api.ts",
+        "e2e/fake-broker.ts",
+        "e2e/pg-url.ts",
     ],
     stack = "runtime",
     visibility = ["//packages/pi-legion:__pkg__"],

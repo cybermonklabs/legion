@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -378,7 +379,32 @@ func watchCIPositionHolding(ctx context.Context, pool *store.Pool, positionKey s
 	if !watchLoss {
 		finding.gaps = nil
 	}
+	receiptFloor := positionKey == cievidence.ReceiptsDurable
+	restart := false
+	if receiptFloor {
+		var ledgerFrom *int64
+		if stored.stored {
+			if err := tx.QueryRow(ctx, `select ledger_from from ci_event_positions where durable = $1 and worker = 0`, positionKey).Scan(&ledgerFrom); err != nil {
+				return ciGapFinding{}, nil, err
+			}
+		}
+		replaced := stored.stored && !finding.recreated && stored.consumerCreated != reading.consumerCreated
+		if replaced {
+			finding.position.lastAppliedSeq, finding.position.fetchedSeq = reading.ackFloor, reading.ackFloor
+		}
+		restart = finding.first || finding.recreated || replaced || ledgerFrom == nil
+	}
 	ackAdvance := !watchLoss && reading.ackFloor > finding.position.lastAppliedSeq
+	floorUnproved := false
+	if ackAdvance && receiptFloor && !restart {
+		if from := max(finding.position.lastAppliedSeq+1, reading.firstSeq); from <= reading.ackFloor {
+			if err := tx.QueryRow(ctx, `select exists (select 1 from generate_series($2::bigint, $3::bigint) s
+				where not exists (select 1 from ci_receipt_commits c where c.stream_epoch = $1 and c.seq = s))`,
+				reading.epoch, int64(from), int64(reading.ackFloor)).Scan(&floorUnproved); err != nil {
+				return ciGapFinding{}, nil, err
+			}
+		}
+	}
 	if ackAdvance {
 		finding.position.lastAppliedSeq = reading.ackFloor
 		finding.position.fetchedSeq = max(finding.position.fetchedSeq, reading.ackFloor)
@@ -496,6 +522,18 @@ func watchCIPositionHolding(ctx context.Context, pool *store.Pool, positionKey s
 	if err != nil {
 		return finding, nil, err
 	}
+	if receiptFloor {
+		if _, err := tx.Exec(ctx, `update ci_event_positions set
+				ledger_from = case when $2 then $4 else ledger_from end,
+				ack_unproved_at = case when $2 then null when $3 then coalesce(ack_unproved_at, clock_timestamp()) else ack_unproved_at end
+			where durable = $1 and worker = 0`, positionKey, restart, floorUnproved, int64(finding.position.lastAppliedSeq)); err != nil {
+			return ciGapFinding{}, nil, err
+		}
+		if _, err := tx.Exec(ctx, `delete from ci_receipt_commits where stream_epoch <> $1 or seq <= $2`,
+			finding.position.epoch, int64(finding.position.lastAppliedSeq)); err != nil {
+			return ciGapFinding{}, nil, err
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return finding, nil, err
 	}
@@ -528,58 +566,56 @@ const ciGapRecordedOutside = "recorded_outside_the_intake"
 // storeCIGaps writes each finding's gap. A range the durable proved is its own row: merged into
 // another open row it would name sequences the durable delivered. Observing a proved range again
 // does not change its time or invalidate status reads made after it. Every other reason extends
-// the epoch's latest open row.
+// the epoch's latest open row of its kind.
 func storeCIGaps(ctx context.Context, tx pgx.Tx, finding ciGapFinding) (map[int64]string, []ciGap, bool, error) {
 	inserted := map[int64]string{}
 	var counted []ciGap
 	changed := false
-	insert := func(gap ciGap) (int64, error) {
-		var id int64
-		err := tx.QueryRow(ctx, `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, durable_proved)
-			values ($1, $2, $3, $4, $5, $6) returning id`,
-			gap.epoch, int64(gap.firstSeq), int64(gap.lastSeq), gap.from, gap.to, gap.reason == ciGapRetentionPrefix).Scan(&id)
-		return id, err
-	}
 	for _, gap := range finding.gaps {
 		var id int64
 		var updated bool
-		if gap.reason == ciGapRetentionPrefix {
-			err := tx.QueryRow(ctx, `select id from ci_event_gaps
+		proved := gap.reason == ciGapRetentionPrefix
+		// Only a retention prefix names the lost sequences; the age alarm's fetched_seq+1 is a guess.
+		unmeasured := !proved
+		insert := func() error {
+			err := tx.QueryRow(ctx, `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, durable_proved, unmeasured)
+				values ($1, $2, $3, $4, $5, $6, $7) returning id`,
+				gap.epoch, int64(gap.firstSeq), int64(gap.lastSeq), gap.from, gap.to, proved, unmeasured).Scan(&id)
+			if err == nil {
+				inserted[id] = gap.reason
+				updated = true
+			}
+			return err
+		}
+		var err error
+		if proved {
+			err = tx.QueryRow(ctx, `select id from ci_event_gaps
 				where stream_epoch = $1 and first_seq = $2 and last_seq = $3 and closed_at is null and durable_proved
 				order by id desc limit 1 for update`,
 				gap.epoch, int64(gap.firstSeq), int64(gap.lastSeq)).Scan(&id)
 			if errors.Is(err, pgx.ErrNoRows) {
-				if id, err = insert(gap); err == nil {
-					inserted[id] = gap.reason
-					updated = true
-				}
+				err = insert()
 			}
-			if err != nil {
-				return nil, nil, false, err
+		} else {
+			err = tx.QueryRow(ctx, `with prior as materialized (
+				select id from ci_event_gaps where stream_epoch = $1 and closed_at is null and not durable_proved and unmeasured = $6
+					and ($6 or (first_seq <= $3::bigint + 1 and last_seq + 1 >= $2::bigint))
+				order by id desc limit 1 for update
+			), extended as (
+				update ci_event_gaps set
+					first_seq = least(first_seq, $2), last_seq = greatest(last_seq, $3),
+					gap_from = least(gap_from, $4), gap_to = greatest(gap_to, $5)
+				where id = (select id from prior)
+				returning id
+			)
+			select id, exists (select 1 from extended) from prior`,
+				gap.epoch, int64(gap.firstSeq), int64(gap.lastSeq), gap.from, gap.to, unmeasured).Scan(&id, &updated)
+			switch {
+			case errors.Is(err, pgx.ErrNoRows):
+				err = insert()
+			case err == nil && gap.reason != ciGapOldestUncommitted:
+				counted = append(counted, gap)
 			}
-			changed = changed || updated
-			continue
-		}
-		err := tx.QueryRow(ctx, `with prior as materialized (
-			select id from ci_event_gaps where stream_epoch = $1 and closed_at is null and not durable_proved
-			order by id desc limit 1 for update
-		), extended as (
-			update ci_event_gaps set
-				first_seq = least(first_seq, $2), last_seq = greatest(last_seq, $3),
-				gap_from = least(gap_from, $4), gap_to = greatest(gap_to, $5)
-			where id = (select id from prior)
-			returning id
-		)
-		select id, exists (select 1 from extended) from prior`,
-			gap.epoch, int64(gap.firstSeq), int64(gap.lastSeq), gap.from, gap.to).Scan(&id, &updated)
-		switch {
-		case errors.Is(err, pgx.ErrNoRows):
-			if id, err = insert(gap); err == nil {
-				inserted[id] = gap.reason
-				updated = true
-			}
-		case err == nil && gap.reason != ciGapOldestUncommitted:
-			counted = append(counted, gap)
 		}
 		if err != nil {
 			return nil, nil, false, err
