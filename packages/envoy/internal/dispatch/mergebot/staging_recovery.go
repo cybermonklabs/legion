@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 )
 
+// Recovery names cancelled work that needs a new push of the same staging commit.
 type Recovery struct {
 	Restart bool
 	Works   []string
@@ -137,10 +138,12 @@ var oneJobStagingSetupSteps = [...]string{
 	"Run actions/upload-artifact",
 }
 
+// StagingSetupStep recognizes infrastructure steps of the split CI workflow.
 func StagingSetupStep(name string) bool {
 	return slices.Contains(stagingSetupSteps[:], stagingStepName(name))
 }
 
+// OneJobStagingSetupStep recognizes infrastructure steps of the one-job CI workflow.
 func OneJobStagingSetupStep(name string) bool {
 	return slices.Contains(oneJobStagingSetupSteps[:], stagingStepName(name))
 }

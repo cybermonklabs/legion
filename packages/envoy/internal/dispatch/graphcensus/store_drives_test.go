@@ -26,17 +26,28 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
+// StoredKind is one kind of tuple a writer of the store appends: the kind of the node the tuple is
+// out of, and the tuple's own kind.
 type StoredKind struct{ From, Kind string }
 
+// StoreDrive is one run of writers of the store whose tuples TestTheSizingCountsEveryTupleTheWritersAppend
+// reads off graph_tuples (writeTheStore). It is exported, with its fields, for this package's
+// external test (imported_drives_test.go), which drives the sites of the API and the document
+// service.
 type StoreDrive struct {
-	Name     string
-	Sites    []string
+	Name string
+	Sites []string
 	Database *store.Store
-	Ready    func(*testing.T)
-	Drive    func(*testing.T)
-	Counts   map[StoredKind][]string
+	Ready func(*testing.T)
+	Drive func(*testing.T)
+	Counts map[StoredKind][]string
 }
 
+// ImportedDrives builds the drives this package's external test package runs on one rig: the
+// API's and the document service's. Its value is set by this package's external test package as
+// it starts (imported_drives_test.go), and writeTheStore runs the drives it builds beside its own;
+// while it is nil, every site only those drives run is listed and not driven, and the test fails
+// naming it.
 var ImportedDrives func(*testing.T) []StoreDrive
 
 func requireEveryListedSiteDriven(t *testing.T, drives []StoreDrive) {
@@ -348,6 +359,12 @@ const (
 	askFollowerBatchDrive = "graphcensus/backfill_asks.go#writeAskFollowerBatch"
 )
 
+// askBackfillDrives are the drives of the boot step's two ask passes, over a database of their
+// own: an ask of ASKS-1 that a session asked and the person bob answered, written by a build
+// before the store, whose node the object pass writes first (backfillObjectNodes), as the boot
+// step's first phase runs it (BackfillAsks), and then a follow of it that build recorded. The asks
+// pass states who asked it, its answer and its answerer's node; the follower pass the follower's
+// node and its followed_by.
 func askBackfillDrives(t *testing.T) []StoreDrive {
 	t.Helper()
 	database := storetest.Open(t)

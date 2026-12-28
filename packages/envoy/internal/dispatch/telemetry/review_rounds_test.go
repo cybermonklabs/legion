@@ -81,6 +81,16 @@ const roundsQuery = "SELECT round, repo, number, review_id, reviewer, state, hea
 	"formatDateTime(dismissed_at, '%H:%i'), footer_state, session, phase, footer_head, entry, body_truncated, lengthUTF8(body) " +
 	"FROM events.review_rounds WHERE project = 'TL' AND issue_key = '%s' ORDER BY round"
 
+// Each review GitHub took on a pull request credited to an issue is one of its review rounds, in
+// order of submission, with its reviewer, state, the commit GitHub took it at, its dismissal, and
+// what its Legion footer names where the stored body holds it (reviewRoundsFixture). TL-1 has
+// three rounds: 601 with its footer read, 602 with its footer cut off by the GitHub lane's cap and
+// dismissed, and 600, two deliveries of one review, last though its id is the smallest. TL-2 has
+// 604, from the pull request moved to it; #9's review is no issue's. Nothing GitHub did not take
+// as a review is a round: no dismissal of a review the store holds no submission of, no edit and no
+// comment. Each rule's control is the view made again with it broken, which gives a different
+// answer: the dismissal-only review counted, the two deliveries of 600 counted apart, the rounds
+// ordered by review id, and a cut footer read as none.
 func TestTheReviewRoundsOfAnIssue(t *testing.T) {
 	store, bodies := reviewRoundsStore(t, migratedStore(t))
 	runes := func(id int) int { return utf8.RuneCountInString(bodies[id]) }
@@ -123,10 +133,16 @@ func TestTheReviewRoundsOfAnIssue(t *testing.T) {
 	}
 }
 
+// One issue's review rounds read its own pull requests' reviews from the narrow table: on a store
+// of 200,000 other review deliveries of 20,000 pull requests, the read of TL-1 as
+// legion_dispatch_reader answers within its limits and reads under a tenth of the bytes of the same
+// join over events.github_deliveries (its control), which a view of the raw deliveries would read.
+// ClickHouse filters the table by the join's keys as it reads: it reads the repository column of
+// every row, a byte a review, and the other columns only of the issue's own pull requests.
+// The store runs on 2 GiB (//bazel/clickhouse:server_volume_timeline): the fill, one insert into
+// events.github_deliveries, went past the 819 MiB cap of a 1 GiB server in CI (run 51155846925).
 func TestOneIssuesReviewRoundsReadItsOwnPullRequests(t *testing.T) {
-	options := telemetrytest.EnvOptions()
-	options.ClickHouseMemory = volumeClickHouseMemory
-	store, _ := reviewRoundsStore(t, migratedStoreWith(t, options))
+	store, _ := reviewRoundsStore(t, migratedStoreWith(t, telemetrytest.EnvOptions()))
 	admin := store.Client(telemetrytest.Admin)
 	if err := admin.Exec(t.Context(), `INSERT INTO events.github_deliveries (fact_key, delivery_id, event_id, repository, kind, action, number, received_at, payload, subject, project_key, written_at)
 SELECT concat('github.r', toString(number)), toString(number), '', concat('theorem-labs/machcsl-riscv-proofs-', toString(number % 50)), 'review', 'submitted',
@@ -150,6 +166,14 @@ FROM numbers(200000)`); err != nil {
 	}
 }
 
+// legion_reader reads the review rounds only through events.review_rounds_public, which keeps a
+// project marked public and keeps out one that is not, and keeps out every review until Dispatch's
+// first snapshot and a review of a repository a private project names after it. In order: before
+// TL is marked public it reads none of TL-1's rounds; once a stream event marks TL public, still
+// none, as no snapshot says which repositories are private; once a snapshot names acme/widgets as
+// public TL's alone, its three (the control, which shows the guard lets them through); and once a
+// newer snapshot names acme/widgets as private PV's too, none again. legion_reader is refused the
+// view and the table themselves.
 func TestLegionReaderReadsTheReviewRoundsOfAPublicProjectAlone(t *testing.T) {
 	store, _ := reviewRoundsStore(t, migratedStore(t))
 	const rounds = "SELECT count() FROM events.review_rounds_public WHERE project = 'TL' AND issue_key = 'TL-1'"
@@ -189,6 +213,18 @@ const reviewDeliveriesFill = "INSERT INTO events.pull_request_reviews (repositor
 	"SELECT repository, number, toUInt64OrZero(JSONExtractString(payload, 'review_id')) AS review_id, action, fact_key, received_at, payload " +
 	"FROM events.github_deliveries WHERE kind = 'review' AND action IN ('submitted', 'dismissed') AND number != 0 AND review_id != 0"
 
+// A merge keeps each review's earliest delivery, whichever was inserted last. Review 602's dismissal
+// is delivered at 13:00 and again at 14:00 (another delivery id, a later insert), review 600's
+// submission at 13:30 and again at 13:31, and review 607's submission (on #9) at 1970-01-01
+// 00:00:00.001 and then, in a later insert, at 1969-12-31 23:59:59.999, a time before the epoch,
+// whose milliseconds are negative. Before the merge the table holds two rows of each; after
+// OPTIMIZE ... FINAL it holds one, the earliest (13:00, 13:30, 1969-12-31 23:59:59.999), and
+// events.review_rounds still gives 602's dismissal at 13:00. Each control is the table made again
+// with one rule broken and filled by the agent's statement in two inserts. Without its version, the
+// 13:00 dismissal in one insert and the 14:00 one in a later insert, its merge keeps the last
+// inserted row, and the view then gives 14:00. With the version of the unsigned milliseconds,
+// which wraps a negative count, the 1970 delivery in one insert and the 1969 one in a later insert,
+// its merge keeps the 1970 delivery.
 func TestAMergeKeepsTheEarliestDeliveryOfAReview(t *testing.T) {
 	store, _ := reviewRoundsStore(t, migratedStore(t))
 	for _, delivery := range []struct{ id, at string }{

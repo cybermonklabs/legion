@@ -25,6 +25,8 @@ import (
 
 func standInTokens(text string) int { return max(utf8.RuneCountInString(text)/4, 1) }
 
+// A reply that is not the object its schema names is asked again, and the call holds every try:
+// their number, their tokens and their cost summed, and the last reply's model.
 func TestAMalformedReplyIsAskedAgainAndEachTryIsRecorded(t *testing.T) {
 	const notJSON = "I will rewrite the text first, then write the object."
 	good := rewriteReply(t, keptRewrite())
@@ -66,6 +68,8 @@ func TestAMalformedReplyIsAskedAgainAndEachTryIsRecorded(t *testing.T) {
 	}
 }
 
+// A call makes three tries at most: a reply malformed on each ends the call on that fault, with
+// the three tries recorded.
 func TestAMalformedReplyIsAskedAgainTwiceAtMost(t *testing.T) {
 	stand := modeltest.New(t, modeltest.Rule{Reply: modeltest.Reply{Text: "No object here."}})
 	rewritten, err := Rewrite(t.Context(), chatModel(stand.URL, "rewriter"), []RuleSet{RuleNoslop}, askRecord(), Answer{}, "", nil)
@@ -93,6 +97,9 @@ func TestAMalformedReplyIsAskedAgainTwiceAtMost(t *testing.T) {
 	}
 }
 
+// A try whose Anthropic stream a proxy ended before its message_stop is a stream that broke, not
+// a refusal, so it is asked again as a malformed reply is, and the second try's answer is the
+// call's.
 func TestAStreamThatBrokeIsAskedAgain(t *testing.T) {
 	stand := modeltest.New(t,
 		modeltest.Rule{Contains: rewriteMarker, Once: true, Reply: modeltest.Reply{Text: `{"rewritten":`, CutBeforeStop: true}},
@@ -107,6 +114,9 @@ func TestAStreamThatBrokeIsAskedAgain(t *testing.T) {
 	}
 }
 
+// A call whose first try streamed part of its reply and broke, and whose retry streamed too, keeps
+// the first try's first piece: the run's first words are its first draft's (first_text_at), so
+// the model's first piece is that try's too, and never later than those words.
 func TestACallKeepsTheFirstPieceOfItsFirstTry(t *testing.T) {
 	full := rewriteReply(t, keptRewrite())
 	stand := modeltest.New(t,
@@ -130,6 +140,8 @@ func TestACallKeepsTheFirstPieceOfItsFirstTry(t *testing.T) {
 	}
 }
 
+// Only a malformed reply or a stream that broke is asked again: a provider's error status, a
+// refusal, a reply cut at its length or a call past its bound ends the call on the first try.
 func TestOnlyAMalformedReplyIsAskedAgain(t *testing.T) {
 	for _, test := range []struct {
 		name  string
@@ -158,6 +170,8 @@ func TestOnlyAMalformedReplyIsAskedAgain(t *testing.T) {
 	}
 }
 
+// Every try runs inside the call's one time bound: a second try gets what time the first left,
+// and the call ends at the bound.
 func TestATryAgainEndsAtTheCallsBound(t *testing.T) {
 	stand := modeltest.New(t,
 		modeltest.Rule{Contains: rewriteMarker, Once: true, Reply: modeltest.Reply{Text: "No object here.", Delay: 600 * time.Millisecond}},
@@ -180,6 +194,8 @@ func TestATryAgainEndsAtTheCallsBound(t *testing.T) {
 	}
 }
 
+// A try again that the pacer cannot serve inside the call's bound is not made: the call ends on
+// the malformed reply before it, and only the try made is recorded.
 func TestATryAgainThatCannotStartInsideTheBoundIsNotMade(t *testing.T) {
 	notJSON := strings.Repeat("No object here. ", DefaultOutputTokens*4/len("No object here. "))
 	stand := modeltest.New(t, modeltest.Rule{Reply: modeltest.Reply{Text: notJSON}})
@@ -258,6 +274,9 @@ func serve(t *testing.T, handler http.Handler) string {
 	return server.URL
 }
 
+// A try records how long it waited for the pacer and how long its model call took, apart, on the
+// model's clock: a try that waits for half a minute's tokens records half a minute of queue, and a
+// reply the model takes 200 ms to give that much of model time.
 func TestATryRecordsItsQueueAndModelTimes(t *testing.T) {
 	const held = 200 * time.Millisecond
 	fake := clocktest.New(time.Now())
@@ -286,6 +305,8 @@ func TestATryRecordsItsQueueAndModelTimes(t *testing.T) {
 	}
 }
 
+// A try the pacer refuses after it waited records that wait as queue too: a settlement's debt,
+// 10 s into the try's wait, makes the wait longer than the time the call has left.
 func TestATryRefusedAfterItWaitedRecordsItsQueue(t *testing.T) {
 	stand := modeltest.New(t, modeltest.Rule{Reply: modeltest.Reply{Text: rewriteReply(t, keptRewrite())}})
 	charge := rewriteCharge(t)
@@ -320,6 +341,8 @@ func TestATryRefusedAfterItWaitedRecordsItsQueue(t *testing.T) {
 	}
 }
 
+// A try whose usage the provider reported settles its reservation to that usage: what the
+// deployment holds after it is the quota less the tokens the stand-in counted, exactly.
 func TestAMeteredTrySettlesToItsUsage(t *testing.T) {
 	good := rewriteReply(t, keptRewrite())
 	stand := modeltest.New(t, modeltest.Rule{Reply: modeltest.Reply{Text: good}})
@@ -366,6 +389,9 @@ func anthropicStream(t *testing.T, reply string, start, delta map[string]int) st
 	}))
 }
 
+// A metered try on Anthropic Messages, the kind Rewrite and Define's group speaks in production,
+// settles to all four counts it reported: input, cache writes, cache reads and output. The
+// deployment holds the quota less their sum after it, exactly.
 func TestAnAnthropicTrySettlesToItsCacheCountsToo(t *testing.T) {
 	charge := rewriteCharge(t)
 	url := anthropicStream(t, rewriteReply(t, keptRewrite()),
@@ -390,6 +416,9 @@ func TestAnAnthropicTrySettlesToItsCacheCountsToo(t *testing.T) {
 	}
 }
 
+// A try settles only to usage the provider reported: a report of zero tokens is a free call, which
+// gives back the whole charge, and a try the provider reported no usage for, or whose stream broke
+// before its usage came, keeps its whole reservation, since what it used is unknown.
 func TestATrySettlesOnlyToReportedUsage(t *testing.T) {
 	good := rewriteReply(t, keptRewrite())
 	for _, row := range []struct {
@@ -422,6 +451,8 @@ func TestATrySettlesOnlyToReportedUsage(t *testing.T) {
 	}
 }
 
+// A try the pacer served when the call's time was spent is never sent, so it gives back its whole
+// charge: the try waits the whole minute of its bound for the deployment to refill.
 func TestATryThatIsNeverSentGivesBackItsCharge(t *testing.T) {
 	stand := modeltest.New(t, modeltest.Rule{Reply: modeltest.Reply{Text: rewriteReply(t, keptRewrite())}})
 	charge := rewriteCharge(t)
@@ -473,6 +504,9 @@ func endedOnItsBound(t *testing.T, err error) {
 	}
 }
 
+// A call's time bound runs on the model's clock: under a fake clock, a call whose model holds its
+// reply ends on its bound as soon as the test moves the clock past it, and does not wait for the
+// wall clock to get there.
 func TestACallsDeadlineFollowsTheInjectedClock(t *testing.T) {
 	stand := heldStandIn(t)
 	fake := clocktest.New(time.Now())
@@ -491,6 +525,9 @@ func TestACallsDeadlineFollowsTheInjectedClock(t *testing.T) {
 	}
 }
 
+// A call the pacer cannot serve before the call's deadline is refused at once under a fake clock
+// too, whose deadline contexts report no deadline: the pacer weighs the call's own deadline, and
+// never sleeps on the fake for a wait that would pass it.
 func TestAReservationPastTheCallsDeadlineIsRefusedUnderAFakeClock(t *testing.T) {
 	stand := modeltest.New(t, modeltest.Rule{Reply: modeltest.Reply{Text: rewriteReply(t, keptRewrite())}})
 	charge := rewriteCharge(t)
@@ -520,6 +557,9 @@ func TestAReservationPastTheCallsDeadlineIsRefusedUnderAFakeClock(t *testing.T) 
 	}
 }
 
+// A try gives its model run the time the call has left on the model's clock: after a pacer wait of
+// 10 s on a fake clock, the run's own bound, which it arms on that clock, ends with the call's
+// deadline, the call's Timeout less those 10 s after the run starts.
 func TestATriesTimeLeftIsTheCallsDeadlineUnderAFakeClock(t *testing.T) {
 	const timeout, wait = 2 * time.Minute, 10 * time.Second
 	stand := heldStandIn(t)
@@ -548,6 +588,10 @@ func TestATriesTimeLeftIsTheCallsDeadlineUnderAFakeClock(t *testing.T) {
 	endedOnItsBound(t, testwait.Receive(t, "the rewrite's end on its time bound", done).err)
 }
 
+// Each try first hands the draft callback the zero value, so words a try streamed before it failed
+// never stay: a first try whose stream breaks after part of its rewrite, and a second that writes
+// the whole, hand on the zero rewrite, the first try's part, the zero rewrite again, and then only
+// the second try's drafts, the last of them the rewrite itself.
 func TestADraftStartsAgainWithEachTry(t *testing.T) {
 	stand := modeltest.New(t,
 		modeltest.Rule{Contains: rewriteMarker, Once: true, Reply: modeltest.Reply{Text: `{"body":"MARK-FIRST-TRY`, CutBeforeStop: true}},
@@ -579,6 +623,9 @@ func TestADraftStartsAgainWithEachTry(t *testing.T) {
 	}
 }
 
+// A draft is read as the final reply is: a reply that writes the message's escape of a tag, as a
+// model copies the text's words, reads back the text's own words, in the last draft as in the
+// answer, for a rewrite and for a definition.
 func TestADraftIsReadAsTheFinalReplyIs(t *testing.T) {
 	const words = "The page writes </text> for </words>."
 	reply := keptRewrite()

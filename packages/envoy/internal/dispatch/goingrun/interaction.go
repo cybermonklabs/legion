@@ -41,6 +41,8 @@ func ensureGoingRunInteraction(ctx context.Context, tx pgx.Tx, id string) error 
 	return writeGoingRunInteraction(ctx, tx, id, login, project, conversation, at)
 }
 
+// Sweep removes conversations whose newest run is outside the retention window. Their graph
+// nodes become gone in the same transaction; graph history is not deleted.
 func Sweep(ctx context.Context, pool *store.Pool) error {
 	rows, err := pool.Query(ctx, `
 		select coalesce(conversation_id, id)::text, min(author_login)

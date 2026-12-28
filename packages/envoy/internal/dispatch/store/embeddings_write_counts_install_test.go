@@ -129,6 +129,12 @@ func (r *raceTracer) seen() []string {
 	return slices.Clone(r.duplicates)
 }
 
+// TestTheCoverageStartComesAfterEveryWriteTheTriggersMiss pauses an install attempt after its
+// transaction began and before it requests its lock (lockGate, on a pool of the test's own), and
+// meanwhile commits a write of embeddings in a transaction of its own, as a writer of any build
+// may: once the install completes, that write is counted or its transaction started before the
+// recorded coverage start, so the counts hold every committed write of a transaction that started
+// at or after the coverage start. A write whose transaction starts after the install is counted.
 func TestTheCoverageStartComesAfterEveryWriteTheTriggersMiss(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -200,6 +206,11 @@ func triggerComments(t *testing.T, database *Store) map[string]string {
 	return comments
 }
 
+// TestAMissingOrDisagreeingCoverageStartIsAnIncompleteInstallThatTheNextAttemptRepairs installs the
+// triggers, then breaks the record of the coverage start two ways, a trigger with no comment and a
+// trigger whose comment records another time: each makes EmbeddingsWriteCountsTriggersInstalled
+// answer false, and the next attempt records one new coverage start, later than the one before, on
+// all three, and creates no trigger.
 func TestAMissingOrDisagreeingCoverageStartIsAnIncompleteInstallThatTheNextAttemptRepairs(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -233,6 +244,12 @@ func TestAMissingOrDisagreeingCoverageStartIsAnIncompleteInstallThatTheNextAttem
 	}
 }
 
+// TestTheMigrationsLeaveTheWriteCountsTriggersToTheServer: a migrated database holds the table and
+// the function of the write counts and no trigger of them, so no migration waits for a lock on
+// embeddings, and nothing is counted: a write to embeddings adds no row. One install adds the
+// three and records its time, between the database's clock before and after it, as each trigger's
+// comment; a second finds them, changes nothing and answers the same time; and from the install on
+// a write is counted.
 func TestTheMigrationsLeaveTheWriteCountsTriggersToTheServer(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -288,6 +305,10 @@ func TestTheMigrationsLeaveTheWriteCountsTriggersToTheServer(t *testing.T) {
 	}
 }
 
+// TestTheWriteCountsTriggersInstallGivesUpBehindAHolderAndSucceedsOnceItLeaves: behind a holder of
+// embeddings (holdEmbeddings) the install gives up within its lock timeout and a second, answering
+// ErrEmbeddingsWriteCountsTriggersHeld, and adds no trigger. Once the holder commits, the install
+// adds the three.
 func TestTheWriteCountsTriggersInstallGivesUpBehindAHolderAndSucceedsOnceItLeaves(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -323,6 +344,10 @@ const refuseTheUpdateTrigger = `
 	create event trigger test_refuse_write_counts_update on ddl_command_end when tag in ('CREATE TRIGGER')
 	  execute function test_refuse_write_counts_update()`
 
+// TestAnInstallThatFailsAfterItsFirstTriggerLeavesNone makes the database refuse the UPDATE
+// trigger (refuseTheUpdateTrigger): the attempt creates the INSERT trigger, then fails at the
+// UPDATE trigger and answers that error; embeddings is left with no write-count trigger and no
+// coverage start, since the attempt is one transaction.
 func TestAnInstallThatFailsAfterItsFirstTriggerLeavesNone(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -340,6 +365,17 @@ func TestAnInstallThatFailsAfterItsFirstTriggerLeavesNone(t *testing.T) {
 	}
 }
 
+// TestInstallsThatRaceEndWithTheThreeTriggersAndOneTime starts eight installs at once, as the
+// servers of a roll and of two builds would at their boots, and makes them meet just before their
+// lock: a tracer on the test's pool (raceTracer) holds each install's LOCK TABLE until all eight
+// have read the catalog before their transaction and reached it, then lets them all request the
+// lock together, with all of their lock timeout left. One installs, and each other one waits for
+// the lock and reads the triggers under it, or gives up at its lock timeout behind the ones ahead
+// of it, as an attempt does in production: no statement of any of them ends in duplicate_object,
+// answered or not, exactly one created them, at least one other found them under the lock, every
+// one that is done answers the same coverage start, and embeddings ends with the three triggers,
+// each once. Without the eight meeting there, the first would commit before the others' catalog
+// read, and an install that never reads the catalog again under its lock would pass.
 func TestInstallsThatRaceEndWithTheThreeTriggersAndOneTime(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -418,6 +454,12 @@ func TestInstallsThatRaceEndWithTheThreeTriggersAndOneTime(t *testing.T) {
 	}
 }
 
+// TestWritesBehindAHolderOfEmbeddingsAreCountedAndTheRollbackScriptGivesUp: with the triggers in
+// place and embeddings held (holdEmbeddings), as a vacuum to prevent wraparound holds it, an insert,
+// an update that replaces a vector and a delete by a session that knows nothing of the counts, as a
+// process of the build rolled back to writes, commit within two seconds and are counted: the
+// triggers and the table stay whatever build serves. The rollback script, run then, gives up at its
+// own lock_timeout within two seconds, with the lock-timeout error, and drops nothing.
 func TestWritesBehindAHolderOfEmbeddingsAreCountedAndTheRollbackScriptGivesUp(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

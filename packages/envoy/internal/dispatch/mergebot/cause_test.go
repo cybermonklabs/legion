@@ -71,6 +71,8 @@ func reachers(t *testing.T, c mergebot.Cause, label string) []int {
 	return nil
 }
 
+// A failed test that no pull request of the group reaches is not the group's: the group lands.
+// A bot that holds the group here fails.
 func TestMergeBotRedGroupLandsWhenNoMemberReachesTheFailedTest(t *testing.T) {
 	t.Parallel()
 	c := mergebot.FindCause(failureEntries(failedTargets(t, true, aTest)), []mergebot.MemberChange{change(1, "b/b.go"), change(2, "a/README.md")})
@@ -80,6 +82,8 @@ func TestMergeBotRedGroupLandsWhenNoMemberReachesTheFailedTest(t *testing.T) {
 	wantVerdict(t, c, mergebot.CauseLands, nil)
 }
 
+// A failed test that exactly one pull request reaches names it: it leaves and the group does not
+// split. A bot that always splits fails here.
 func TestMergeBotRedGroupOneMemberReachingTheFailedTestLeaves(t *testing.T) {
 	t.Parallel()
 	c := mergebot.FindCause(failureEntries(failedTargets(t, true, aTest)), []mergebot.MemberChange{change(1, "b/b.go"), change(2, "a/a.go")})
@@ -112,6 +116,8 @@ func TestFailedTargetsWithEmptyGlobalDirsCanNameALeavingMember(t *testing.T) {
 	}
 }
 
+// A failed test that several pull requests reach names none alone: the group splits in halves. A
+// bot that never splits fails here.
 func TestMergeBotRedGroupTwoMembersReachingTheFailedTestSplit(t *testing.T) {
 	t.Parallel()
 	c := mergebot.FindCause(failureEntries(failedTargets(t, true, aTest)), []mergebot.MemberChange{change(1, "a/BUILD.bazel"), change(2, "a/a.go"), change(3, "b/b.go")})
@@ -121,6 +127,8 @@ func TestMergeBotRedGroupTwoMembersReachingTheFailedTestSplit(t *testing.T) {
 	wantVerdict(t, c, mergebot.CauseSplits, nil)
 }
 
+// With no artifact there is no build graph to name a cause: the cause is unknown, and the group
+// splits. So does an artifact the reader cannot read, and a failed job that wrote none.
 func TestMergeBotRedGroupSplitsWhenTheCauseIsUnknown(t *testing.T) {
 	t.Parallel()
 	members := []mergebot.MemberChange{change(1, "a/a.go"), change(2, "b/b.go")}
@@ -147,6 +155,9 @@ func TestMergeBotRedGroupSplitsWhenTheCauseIsUnknown(t *testing.T) {
 	}
 }
 
+// A job whose Bazel commands stopped before every target they asked for ran (a run cut or crashed
+// before them) cannot show that the group's change breaks nothing: a failed test no member reaches does
+// not land the group, which splits. A member that a failed target names alone still leaves.
 func TestMergeBotRedGroupAnIncompleteFileDoesNotLand(t *testing.T) {
 	t.Parallel()
 	c := mergebot.FindCause(failureEntries(failedTargets(t, false, aTest)), []mergebot.MemberChange{change(1, "b/b.go")})
@@ -158,6 +169,9 @@ func TestMergeBotRedGroupAnIncompleteFileDoesNotLand(t *testing.T) {
 	wantVerdict(t, c, mergebot.CauseLeaves, []int{2})
 }
 
+// A version-1 file said complete without asking whether each failed test ran in Bazel's sandbox
+// with no server the job's tests share, so the reader reads it as incomplete: a member that a
+// failed target names alone still leaves, and a failure no member reaches splits the group.
 func TestMergeBotRedGroupReadsAVersionOneFileAsIncomplete(t *testing.T) {
 	t.Parallel()
 	current := fmt.Sprintf(`"version":%d`, mergebot.FailedTargetsVersion)
@@ -174,6 +188,10 @@ func TestMergeBotRedGroupReadsAVersionOneFileAsIncomplete(t *testing.T) {
 	wantVerdict(t, c, mergebot.CauseLeaves, []int{2})
 }
 
+// A target whose status says it did not fail (a test that never ran has none) is no failed target:
+// a member its inputs reach caused nothing the file shows, so it names no member, and the file
+// reads as incomplete. A file whose targets all did not fail names no cause. //a:a_test failed to
+// build on a compile error, with its class and log line, so it names the member that reaches it.
 func TestMergeBotRedGroupATargetThatDidNotFailNamesNoMember(t *testing.T) {
 	t.Parallel()
 	file := func(status string) []byte {
@@ -198,6 +216,9 @@ func TestMergeBotRedGroupATargetThatDidNotFailNamesNoMember(t *testing.T) {
 	}
 }
 
+// A file of Bazel's own configuration that no graph edge reaches (the artifact's global names
+// and suffixes), and any file under a global directory (the workflows, which set every job's
+// flags and services and are no input of any target), reaches every failed target.
 func TestMergeBotRedGroupAGlobalFileReachesEveryFailedTest(t *testing.T) {
 	t.Parallel()
 	for _, global := range []string{"MODULE.bazel", "packages/x/go.mod", "bazel/go/defs.bzl", ".github/workflows/ci-job-x.yaml"} {
@@ -216,6 +237,9 @@ func TestMergeBotRedGroupAGlobalFileReachesEveryFailedTest(t *testing.T) {
 	}
 }
 
+// A removed file is in no target's inputs at the group's commit, but a glob of its package could
+// have read it: it reaches each failed target that reads the BUILD file of the nearest package
+// that holds it, and no target that reads only an outer package's BUILD file.
 func TestMergeBotRedGroupARemovedFileReachesTheTargetsOfItsPackage(t *testing.T) {
 	t.Parallel()
 	targets := map[string][]string{
@@ -240,6 +264,10 @@ func TestMergeBotRedGroupARemovedFileReachesTheTargetsOfItsPackage(t *testing.T)
 	wantVerdict(t, c, mergebot.CauseLeaves, []int{1})
 }
 
+// A BUILD file added in a directory makes a package of it, which takes the directory's files out
+// of the globs of the package above: the change reaches each failed target that reads the BUILD
+// file of that package above, and no target that reads only another package's. A BUILD file
+// changed in place moves no file between packages.
 func TestMergeBotRedGroupAnAddedBuildFileReachesTheTargetsOfThePackageAbove(t *testing.T) {
 	t.Parallel()
 	targets := map[string][]string{
@@ -264,6 +292,8 @@ func TestMergeBotRedGroupAnAddedBuildFileReachesTheTargetsOfThePackageAbove(t *t
 	wantVerdict(t, c, mergebot.CauseLeaves, []int{1})
 }
 
+// A truncated partial list leaves the cause unknown even when its known paths touch no input
+// of the failed target. The missing remainder cannot prove that no member reaches it.
 func TestMergeBotRedGroupATruncatedFileListLeavesTheCauseUnknown(t *testing.T) {
 	t.Parallel()
 	c := mergebot.FindCause(failureEntries(failedTargets(t, true, aTest)), []mergebot.MemberChange{change(1, "b/b.go"), {Number: 2, Files: []string{"b/c.go"}, Truncated: true}})
@@ -273,6 +303,9 @@ func TestMergeBotRedGroupATruncatedFileListLeavesTheCauseUnknown(t *testing.T) {
 	wantVerdict(t, c, mergebot.CauseSplits, nil)
 }
 
+// Each failed target of every failed job counts: the members each names alone leave, and the
+// rest is built again with no split, since a target several members reach may be the work of one
+// that leaves. A target several members reach and none names alone splits the group.
 func TestMergeBotRedGroupTheFailedTargetsOfEveryJobCount(t *testing.T) {
 	t.Parallel()
 	legA := failedTargets(t, true, map[string][]string{"//a:a_test": {"a/BUILD.bazel", "a/a.go"}})
@@ -285,6 +318,11 @@ func TestMergeBotRedGroupTheFailedTargetsOfEveryJobCount(t *testing.T) {
 	wantVerdict(t, c, mergebot.CauseSplits, nil)
 }
 
+// The fixture follows FailedTargetsFile: a complete entry with one failed target,
+// //:fail_test, and stand-in inputs for its runner. It models the file a producer
+// must emit, not evidence that CI has a producer. A change to fail_test.sh is the
+// cause, and one to pass_test.sh is not. A change to a runner file or a workflow
+// reaches the failed target too.
 func TestMergeBotRedGroupReadsTheFileTheStepWrites(t *testing.T) {
 	t.Parallel()
 	written, err := os.ReadFile("testdata/cause-failed-targets.json")
@@ -318,6 +356,17 @@ func buildFailure(t *testing.T, class string, infrastructure bool, log string) [
 	return data
 }
 
+// A target that failed to build for a cause of infrastructure (every class but the action's own
+// error, such as a remote cache's eviction), or with no log line or failure class to show the
+// failure is its action's own, names no member, even one whose change alone reaches it: the cause
+// is unknown, and the group splits rather than a member leaving, whatever the other failed targets
+// say. So does a file the writer marks infrastructure, for a Bazel exit none of 0, 1 and 3 or a
+// build failure of the verdict that names no member, kept in the file or not. A member's own
+// compile error still names that member, with its log line, and a failed test needs no log line.
+// On a staging, the infrastructure failure leaves no departure, and the compile error's departure
+// keeps its log line for R8's comment. A one-member staging whose run exited 36 with a failed test
+// that no member reaches, or that its member alone reaches, ends with an unknown cause, not that
+// member's departure.
 func TestMergeBotRedGroupNamesNoMemberForAnInfrastructureBuildFailure(t *testing.T) {
 	t.Parallel()
 	const line = "a/a.go:3:2: undefined: b"

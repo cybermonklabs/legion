@@ -55,8 +55,21 @@ type originTemplate struct {
 	err  error
 }
 
+// Main runs the package's tests with a shared origin per object format.
+// A package whose tests call NewOrigin or NewHarness uses it as its TestMain:
+// func TestMain(m *testing.M) { os.Exit(mergewindowtest.Main(m)) }.
 func Main(m *testing.M) int { return Run(func() int { return testwait.Run(m) }) }
 
+// Run is Main for a package whose tests also need another harness's Main, which runs the tests
+// itself, through testwait.Run: run runs the package's tests through that Main, which can make
+// origins while Run runs, as Main does:
+// func TestMain(m *testing.M) { os.Exit(mergewindowtest.Run(func() int { return testnats.Main(m) })) }.
+// A package can as well give Main to the other harness's Run, as the merge window's own tests do:
+// os.Exit(storetest.Run(func() int { return mergewindowtest.Main(m) })).
+//
+// The first test that needs a given format builds it in a directory of its own
+// under TMPDIR. Tests that need no origins build none. Once run returns, Run
+// removes every template it made; a removal error changes a zero exit code to 1.
 func Run(run func() int) int {
 	built := &originTemplates{}
 	templates = built

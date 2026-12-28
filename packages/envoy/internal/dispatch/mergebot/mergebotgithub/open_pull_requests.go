@@ -22,6 +22,10 @@ const openPullRequestsQuery = `query MergeBotOpenPullRequests($owner:String!,$na
 
 const openPullRequestPages = 100
 
+// OpenPullRequests lists every open pull request of repo, by its number and its head now, with the
+// merge-bot check of the App that posts the bot's check (checkApp) at that head as the list's page
+// holds it (mergeBotCheckOf). A list it cannot read whole is an error: the start sweep that asks
+// for it must reach every open head.
 func (r Reads) OpenPullRequests(ctx context.Context, repo string) ([]mergebot.HeadCheck, error) {
 	app, err := r.checkApp()
 	if err != nil {

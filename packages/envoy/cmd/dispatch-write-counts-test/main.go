@@ -1,3 +1,16 @@
+// Command dispatch-write-counts-test checks the write counts of embeddings against a real
+// envoy-dispatch process, and writes the overlays of the wrong builds that check must reject.
+//
+// Cases mode makes one scratch database for each case it runs, on the loopback PostgreSQL 18 server
+// that DATABASE_URL names (with pgvector, and pg_textsearch preloaded; its login creates databases
+// and extensions), starts the envoy-dispatch binary --binary names on it, which migrates it at
+// boot, and drives the case through SQL, reading only the database. Each case writes its verdict,
+// with every predicate it failed, to <output>/<case>/verdict.json and prints it; a case whose step
+// failed for any other cause, a build, a boot, an SQL error or a server that exited before the
+// driver stopped it, records that error, which is never taken for a rejected wrong build. A case's
+// database is dropped when it passes and kept when it fails. Mutants mode writes each wrong build's
+// changed sources and its go build -overlay file under <output>. scripts/e2e/write-counts.sh runs
+// both modes in a builds Job.
 package main
 
 import (
@@ -263,6 +276,9 @@ func driveCaseOn(ctx context.Context, o options, server url.URL, admin *pgx.Conn
 
 const serverReadiness = 10 * time.Minute
 
+// triggersInstallBound bounds the wait for a server's line that the write counts' triggers are in
+// place: the maintenance pass makes its first attempt a minute after the boot, and one a minute
+// after, so three minutes leave two attempts to spare.
 const triggersInstallBound = 3 * time.Minute
 
 const (
@@ -295,6 +311,9 @@ type serverProcess struct {
 
 var errNotServing = errors.New("the server did not serve")
 
+// signingKey is the one cookie signing key every server of the run is given, 32 random bytes in
+// hex: servers sharing a database refuse to start beside a live process that signs with another
+// key, and case i boots two at once. It is never printed.
 var signingKey = func() string {
 	key := make([]byte, 32)
 	if _, err := rand.Read(key); err != nil {

@@ -19,8 +19,15 @@ import (
 
 var stepKeyForm = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
 
+// StepJoin is what a plan's step word writes between the words of two steps of one task that run
+// together, as the Legion daemon's plan grammar writes it (`tester+reviewer`, plan.JoinMark in
+// packages/daemon/internal/plan): the word names each of those steps, one role at each place.
 const StepJoin = "+"
 
+// JoinedSteps is the steps one step word of a plan names: the word cut at each StepJoin into the
+// words of the steps it joins, each `role` or `role:key`, and the word alone where it joins none.
+// Every reader of a plan's step words reads each word through it, so a joined word reads as its
+// steps.
 func JoinedSteps(word string) []string {
 	return strings.Split(word, StepJoin)
 }
@@ -29,8 +36,38 @@ var planSources = []string{PlanSourceDefault, PlanSourceOwner}
 
 var planFact = []string{AttributeSource, AttributeArtifactID, AttributeVersion, AttributeTasks}
 
+// PlansChannel is the Postgres notification channel a write of a plan signals its issue on, with
+// the issue's key as its payload. A plan is an input of the issue's stored Legion facts, since the
+// metrics' fallback timeline orders the issue's phases by it, and the rows its write appends carry
+// no source event (NoEvent), so the Legion facts consumer listens on this channel to compute the
+// issue's row again (legionfacts.WorkflowSignals); the plan's own event, `plan.recorded`, is the
+// route's (api/plans.go). PutPlan sends it as PutStep sends RunsChannel: inside the write's
+// own transaction, so Postgres delivers it at the commit, to every Dispatch process that listens,
+// and never for a write rolled back; and only where the write appended a tuple, so a write that
+// arrives late, twice or out of order, which changes nothing, sends nothing.
 const PlansChannel = "dispatch_workflow_plans"
 
+// PutPlan records one generation's plan inside the caller's transaction and returns it as stored.
+// The Legion daemon writes it under one ID for the run, at the start and at each later version
+// of the owner's plan it takes. The first write links the node to the issue and fixes its maker.
+// The issue, project and generation are set by the first write that names them. An ID already
+// tied to another issue is refused ErrPlanOtherIssue.
+//
+// A higher document version replaces the source, document, version and tasks together (planFact).
+// A default plan has no document and counts as version zero, so an owner's plan replaces it
+// and a default plan cannot replace an owner's plan. A lower version leaves the fact intact.
+// A write of the same version, source and document can fill a recorded task's missing block ID
+// or attesters without changing its other fields (fillPlanTaskMetadata). This lets the daemon
+// record missing metadata without taking a new plan version.
+//
+// Every write names the generation, source and tasks, and an owner's plan also names its
+// document and version. A task's needs and its attesters each name tasks of the plan, and an
+// attester's place counts from 1. Invalid input is refused ErrPlanInput before writing.
+//
+// Only a write that appends a tuple signals PlansChannel. It sends the signal in the caller's
+// transaction so it reaches listeners at commit, not if the write rolls back. It answers the
+// fields it set beside the plan, as PutStep answers a run's, so its caller can append its event
+// for them; a write that set none answers none.
 func PutPlan(ctx context.Context, tx pgx.Tx, write PlanWrite, actor model.Actor, at time.Time) (Plan, []string, error) {
 	id, stated, err := write.attributes()
 	if err != nil {

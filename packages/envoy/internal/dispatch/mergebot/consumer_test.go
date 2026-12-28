@@ -32,6 +32,8 @@ type runnerEventStore interface {
 	ApplyRunnerEvent(ctx context.Context, streamID string, sequence uint64, runID, event string, apply func(context.Context, pgx.Tx) error) (bool, error)
 }
 
+// A lost acknowledgement and a republish after the server's duplicate window must not repeat
+// the handler's database write. The second publish is checked to have reached the stream.
 func TestRunnerEventTransactionDeduplicatesRedeliveryAndRepublish(t *testing.T) {
 	requireDatabaseInCI(t)
 	pool := storetest.Open(t).Pool
@@ -340,6 +342,9 @@ func (r *runnerConsumerRig) awaitWrites(t *testing.T, want int, running func()) 
 	})
 }
 
+// A process that dies after committing but before acknowledging leaves the durable and its
+// creation time unchanged. The next process binds it and applies the redelivery and later event
+// once each.
 func TestRunnerConsumerRestartsWithoutReplacingDurable(t *testing.T) {
 	r := newRunnerConsumerRig(t)
 	first := r.consumer(t, "acme/widgets")
@@ -396,6 +401,7 @@ func TestRunnerConsumerRestartsWithoutReplacingDurable(t *testing.T) {
 	}
 }
 
+// A failed handler must leave neither its write nor its identity and must not be acknowledged.
 func TestRunnerConsumerRollsBackAndRedeliversHandlerFailure(t *testing.T) {
 	t.Parallel()
 	r := newRunnerConsumerRig(t)
@@ -440,6 +446,8 @@ func TestRunnerConsumerRollsBackAndRedeliversHandlerFailure(t *testing.T) {
 	}
 }
 
+// Taking the durable over with a different repository list preserves the consumer and retained
+// messages. The control deletes and recreates it and must change its creation time.
 func TestRunnerConsumerTakeoverKeepsDurableAndMessages(t *testing.T) {
 	r := newRunnerConsumerRig(t)
 	first := r.consumer(t, "acme/widgets")
@@ -483,6 +491,9 @@ func TestRunnerConsumerTakeoverKeepsDurableAndMessages(t *testing.T) {
 	}
 }
 
+// The durable's one filter is the deployment's run subject: it overlaps no GitHub subject, CI's
+// included, and lies under the keeper's Legion subjects. The control, the runner-results.yaml
+// workflow filter that INFRA-6469 root plan v301 cut, overlaps GitHub's subjects.
 func TestRunnerConsumerFilterIsTheRunSubjectAlone(t *testing.T) {
 	r := newRunnerConsumerRig(t)
 	c := r.consumer(t, "acme/widgets")
@@ -509,6 +520,11 @@ func TestRunnerConsumerFilterIsTheRunSubjectAlone(t *testing.T) {
 	}
 }
 
+// The durable reads the runner's run events alone (INFRA-6469 root plan v301: test output reaches
+// its readers through Bazel's Build Event Protocol upload). The consumer refuses a handler for a
+// runner-results.yaml workflow envelope or a published event; such an envelope on the stream never
+// reaches the durable, and a published event on the run subject is refused as an unknown kind and
+// not applied.
 func TestRunnerConsumerReadsNoWorkflowEnvelopeAndNoPublishedEvent(t *testing.T) {
 	r := newRunnerConsumerRig(t)
 	c := r.consumer(t, "acme/widgets")
@@ -561,6 +577,9 @@ func (r *runnerConsumerRig) publishWorkflow(t *testing.T, owner, repo, run, atte
 	}
 }
 
+// A run event's repository is matched without its case against the lowercased setting: events of
+// Acme/Widgets and of the dotted acme/Dot.Repo reach the handler once each, and an event of a
+// repository with no shadow or runner setting is acknowledged and not applied.
 func TestRunnerConsumerSelectsMixedCaseAndDottedRepositories(t *testing.T) {
 	r := newRunnerConsumerRig(t)
 	c, err := mergebot.NewRunnerConsumer(r.js, mergebotstore.New(r.pool), mergebot.RunnerConsumerSettings{
@@ -602,6 +621,7 @@ func TestRunnerConsumerSelectsMixedCaseAndDottedRepositories(t *testing.T) {
 	}
 }
 
+// An idle pull expires at the JetStream client's wait, but the reader must remain running.
 func TestRunnerConsumerRunSurvivesIdlePulls(t *testing.T) {
 	r := newRunnerConsumerRig(t)
 	js, err := r.conn.JetStream(natsgo.MaxWait(250 * time.Millisecond))
@@ -656,6 +676,9 @@ func TestRunnerConsumerRunSurvivesIdlePulls(t *testing.T) {
 	}
 }
 
+// A consumer leader change on a three-member cluster answers the reader's pull in flight with
+// nats.go's ErrConsumerLeadershipChanged; the reader binds again and commits the next event.
+// Regression test from Review11351Deep's probe.
 func TestRunnerConsumerRunKeepsReadingThroughAConsumerLeaderChange(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
@@ -690,6 +713,9 @@ func TestRunnerConsumerRunKeepsReadingThroughAConsumerLeaderChange(t *testing.T)
 	r.awaitWrites(t, 2, running)
 }
 
+// A NATS reconnect, as a hub member's restart causes, ends the reader's pull in flight with
+// nats.go's ErrFetchDisconnected; the reader binds again and commits the next event. Regression
+// test from Review11351Deep's probe.
 func TestRunnerConsumerRunKeepsReadingThroughAReconnect(t *testing.T) {
 	_, url := testnats.Start(t)
 	r := newReconnectingRunnerConsumerRig(t, []string{url}, url, testnatsstream.Settings{})
@@ -707,6 +733,8 @@ func TestRunnerConsumerRunKeepsReadingThroughAReconnect(t *testing.T) {
 	r.awaitWrites(t, 1, running)
 }
 
+// Dispatch's actual grant can create the pull consumer and acknowledge its delivery, but the
+// server refuses its request to delete that same durable.
 func TestRunnerConsumerUsesDispatchGrantWithoutDelete(t *testing.T) {
 	requireDatabaseInCI(t)
 	pool := storetest.Open(t).Pool

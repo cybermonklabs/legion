@@ -12,6 +12,22 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
+// TestAMentionThatSettlesAfterItsCommentsBatchIsRecordedWhenItSettles is the defect
+// the check c-person-graph found in production: a mention whose attempt settled
+// sent after the outbox had published its comment was recorded nowhere - no delivered_to tuple,
+// no page of the session and no part_of under it - because the comment's batch reads the
+// attempts as they stand when it runs, and nothing holds a comment back for a mention of a
+// session it sends no copy to. The delivery is recorded under the attempt's own comment.delivery
+// receipt (deliveredGraph, mentionReached), whenever the outbox reads that receipt.
+//
+// The run publishes the comment while both of its mentions are still being sent, which records
+// nothing of either. It then settles one attempt sent and the other failed, as the API's sender
+// settles them (settleMention), and scans again. The sent attempt is the comment's delivered_to
+// tuple into its session, the session's node, the session's page and the page's part_of, and the
+// tuples and the page are caused by that attempt's receipt. The failed attempt is nothing at
+// all. A third scan sends all three events again: the comment's batch now reads its attempt
+// sent, as an attempt that settled before its comment was read leaves it, and the receipt's
+// batch states its delivery once more. The store gains no row.
 func TestAMentionThatSettlesAfterItsCommentsBatchIsRecordedWhenItSettles(t *testing.T) {
 	t.Parallel()
 	const reached, unreached = "session-late-reader", "session-never-reached"
@@ -64,6 +80,10 @@ func TestAMentionThatSettlesAfterItsCommentsBatchIsRecordedWhenItSettles(t *test
 	}
 }
 
+// TestAMentionThatSettlesBeforeItsCommentsBatchIsRecordedOnce is the other order: the attempt
+// settled sent before the outbox read its comment, so the batch reads the comment with that
+// attempt sent and the receipt beside it. The delivery is stated once, under the receipt, and the
+// comment's own event states no second row of it.
 func TestAMentionThatSettlesBeforeItsCommentsBatchIsRecordedOnce(t *testing.T) {
 	t.Parallel()
 	const reached = "session-early-reader"
@@ -86,6 +106,15 @@ func TestAMentionThatSettlesBeforeItsCommentsBatchIsRecordedOnce(t *testing.T) {
 	requireMentionRecorded(t, database, commentID, reached, sent.ID)
 }
 
+// TestALateMentionOfASessionThatClaimedARoleGivesItNoPageOfItsOwn is the other half of
+// c-person-graph's "a session that claimed no role carries its own page and no part_of tuple": a
+// session that claimed a role carries no page of its own, the role's page being its page. An
+// earlier batch resolved the role to the session - a message on another issue routed to the role
+// - so the batch that records the mention's receipt resolves no role itself, and what it knows of
+// the claim is what the store holds (sessionsInARole). The mention settles sent after its
+// comment's batch, as in TestAMentionThatSettlesAfterItsCommentsBatchIsRecordedWhenItSettles, and
+// its receipt records the delivered_to tuple and no page of the session: the session stays
+// part_of its role and nothing else.
 func TestALateMentionOfASessionThatClaimedARoleGivesItNoPageOfItsOwn(t *testing.T) {
 	t.Parallel()
 	const role, holder = "late-mention-role", roleHolder

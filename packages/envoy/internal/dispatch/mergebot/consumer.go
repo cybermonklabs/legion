@@ -23,6 +23,10 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
+// RunnerEventStore commits the handlers, identity and stream position in one transaction. The
+// position is a sequence of the stream whose identity (bus.StreamIDMetadataKey) streamID is, and a
+// parked event is named by its stream's identity and its sequence there, since a stream created
+// again numbers its messages from 1.
 type RunnerEventStore interface {
 	CountRunnerEventFailure(ctx context.Context, streamID string, sequence uint64) (int, error)
 	ApplyRunnerEvent(ctx context.Context, streamID string, sequence uint64, runID, event string, apply func(context.Context, pgx.Tx) error) (bool, error)
@@ -31,6 +35,9 @@ type RunnerEventStore interface {
 	ReplayParkedRunnerEvent(ctx context.Context, streamID string, sequence uint64, runID, event string, apply func(context.Context, pgx.Tx) error) (bool, error)
 }
 
+// RunnerConsumerSettings supplies the deployment's project token and repositories whose runner
+// setting is shadow or runner. Repository names are matched case-insensitively against payloads.
+// Parked counts the events parked after their last failed apply; nil counts nothing.
 type RunnerConsumerSettings struct {
 	ProjectToken string
 	Repositories []string
@@ -49,13 +56,18 @@ const (
 	pullRetryMax   = 5 * time.Second
 )
 
+// RunnerConsumerEvent is one of the runner's run events: started, finished or unavailable. Test
+// output reaches its readers through Bazel's Build Event Protocol upload, so the durable reads no
+// runner-results.yaml workflow envelope and no published event (INFRA-6469 root plan v301).
 type RunnerConsumerEvent struct {
 	Envelope listenerwire.Envelope
 	Runner   *runner.Event
 }
 
+// RunnerEventHandler writes its effects through tx. It must not commit or roll back tx.
 type RunnerEventHandler func(context.Context, pgx.Tx, RunnerConsumerEvent) error
 
+// RunnerConsumer binds the merge bot's durable pull consumer and applies registered handlers.
 type RunnerConsumer struct {
 	js             natsgo.JetStreamContext
 	store          RunnerEventStore
@@ -73,6 +85,7 @@ type RunnerConsumer struct {
 	streamID string
 }
 
+// NewRunnerConsumer builds the filter without contacting NATS.
 func NewRunnerConsumer(js natsgo.JetStreamContext, store RunnerEventStore, settings RunnerConsumerSettings) (*RunnerConsumer, error) {
 	if js == nil || store == nil || !runner.ValidProjectToken(settings.ProjectToken) {
 		return nil, errors.New("runner consumer needs a JetStream client, store and project token")
@@ -99,6 +112,8 @@ func NewRunnerConsumer(js natsgo.JetStreamContext, store RunnerEventStore, setti
 	}, nil
 }
 
+// Register adds a handler for started, finished or unavailable. All handlers for one message run
+// in registration order in the same transaction.
 func (c *RunnerConsumer) Register(kind string, handler RunnerEventHandler) error {
 	switch runner.EventKind(kind) {
 	case runner.EventStarted, runner.EventFinished, runner.EventUnavailable:
@@ -114,6 +129,9 @@ func (c *RunnerConsumer) Register(kind string, handler RunnerEventHandler) error
 	return nil
 }
 
+// Bind creates the durable only when absent, updates changed filters in place and binds to it. It
+// never deletes the durable, including at a restart or a takeover. The durable delivers a message
+// without limit (MaxDeliver -1), so a failed apply is retried until ReadOne parks it.
 func (c *RunnerConsumer) Bind(ctx context.Context) error {
 	info, err := c.js.ConsumerInfo(bus.Stream, bus.DispatchMergeBotRunnerDurable, natsgo.Context(ctx))
 	if errors.Is(err, natsgo.ErrConsumerNotFound) {
@@ -163,6 +181,7 @@ func (c *RunnerConsumer) Bind(ctx context.Context) error {
 	return nil
 }
 
+// Close unbinds this client without deleting the durable.
 func (c *RunnerConsumer) Close() error {
 	c.mu.Lock()
 	sub := c.sub
@@ -188,6 +207,12 @@ var errAck = errors.New("acknowledge the runner event")
 
 var errStream = errors.New("the runner durable's stream")
 
+// ReadOne reads one message, applies it and acknowledges it only after the apply commits. A message
+// of a stream whose identity is not the bound one, which another reader's bind on a stream created
+// again can serve, goes back to the durable at once and answers errStream. A failed apply returns the
+// message to the durable, to be delivered again after applyRetryDelay, and answers an applyError;
+// once poisonBound of its applies failed in its decode or a handler, counted in the store across
+// every reader, the message is parked with its last error and acknowledged, and ReadOne answers nil.
 func (c *RunnerConsumer) ReadOne(ctx context.Context) error {
 	c.mu.RLock()
 	sub, streamID := c.sub, c.streamID
@@ -258,6 +283,11 @@ func (c *RunnerConsumer) applyFailed(ctx context.Context, msg *natsgo.Msg, apply
 	return nil
 }
 
+// ReplayParked applies the event parked at streamSequence of the stream whose identity is streamID
+// again, through the same handlers, once its cause is removed: its identity row, the handlers'
+// writes and the parked row's removal commit in one transaction, and a failure leaves it parked. It
+// answers false, with the parked row removed, for an event whose identity is applied already. Its
+// HTTP route is t-re-shadow's, where the server first holds a RunnerConsumer.
 func (c *RunnerConsumer) ReplayParked(ctx context.Context, streamID string, streamSequence uint64) (bool, error) {
 	subject, payload, err := c.store.ParkedRunnerEvent(ctx, streamID, streamSequence)
 	if err != nil {
@@ -313,6 +343,14 @@ func storeFailure(tx pgx.Tx, err error) bool {
 	return false
 }
 
+// Run binds and reads until ctx ends, and answers ctx's error. A failed apply is retried and parked
+// by ReadOne, and Run reads on at once; a bound reader's pull that ends with no message is no
+// failure. Any other failure, of the bind or the pull or an acknowledgement, or a message of another
+// stream (a consumer leader change, a lost or reconnecting connection, a durable deleted or created
+// again with its stream), is logged once at WARN and followed by a wait and a new bind: the wait is
+// pullRetryFirst, doubled after each failure up to pullRetryMax, and pullRetryFirst again after a
+// message. A bind creates the durable when it is absent, never deletes it, and reads the stream's
+// identity again.
 func (c *RunnerConsumer) Run(ctx context.Context) error {
 	defer c.Close()
 	wait, bound := pullRetryFirst, false
@@ -356,6 +394,8 @@ func (c *RunnerConsumer) Run(ctx context.Context) error {
 	}
 }
 
+// Apply commits the matching handlers and the durable's position and event identity together.
+// It does not acknowledge the message; ReadOne acknowledges after this method returns.
 func (c *RunnerConsumer) Apply(ctx context.Context, msg *natsgo.Msg) error {
 	if msg == nil {
 		return errors.New("runner consumer received a nil message")

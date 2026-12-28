@@ -13,6 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
+// Every row statement must derive project visibility once from the request credential, not
+// take permission decisions from another statement's snapshot.
 func TestEachRowStatementResolvesInboxAccess(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
@@ -61,6 +63,10 @@ func TestEachRowStatementResolvesInboxAccess(t *testing.T) {
 	}
 }
 
+// TestAKeptStatementIsTheStatementBuiltForItsRequest holds statementOf's kept templates to build:
+// over requests that vary every field build reads, the statement statementOf answers each, from
+// the template the first request of its shape left, is the statement built for that request
+// alone, in text and in arguments.
 func TestAKeptStatementIsTheStatementBuiltForItsRequest(t *testing.T) {
 	ctx := context.Background()
 	const reader, other = "alice@example.com", "bob@example.com"

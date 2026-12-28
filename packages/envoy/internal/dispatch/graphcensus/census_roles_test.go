@@ -223,6 +223,10 @@ func (w addressingWrites) mentionRole(t *testing.T, key, role, reader string, by
 	return id, event
 }
 
+// settleMention settles a comment's first attempt at a role sent, as the relay's settle
+// does: the row, naming the session it reached where the attempt named none yet, the
+// comment.delivery receipt, and the session the attempt reached under that receipt, queued right
+// after it (graphstore.QueueReached).
 func (w addressingWrites) settleMention(t *testing.T, key, commentID, role, reader string, by model.Actor) model.Event {
 	t.Helper()
 	target := "role:" + role
@@ -247,6 +251,14 @@ func (w addressingWrites) settleMention(t *testing.T, key, commentID, role, read
 	})
 }
 
+// editAddingRoleMention edits a comment that mentions the role mentioned so that its body names
+// the role added too, as the API's editCommentAs writes an edit that adds a mention
+// (dispatch://INFRA-7343, plan v9, W3): the body, the added mention in mode steer naming no
+// session, as a role target names none, its first attempt pending and claimed with no session, and
+// the comment.edited event whose payload is the comment after the edit, listing its mentions, the
+// added one among them. It leaves out what the census reads none of and the base has none of: the
+// added mention's delivery intent (delivery_intents) and its comment_mentions.added_at, the table
+// and the column of that issue's W2.
 func (w addressingWrites) editAddingRoleMention(t *testing.T, key, commentID, mentioned, added, reader string, by model.Actor) model.Event {
 	t.Helper()
 	target := "role:" + added
@@ -392,6 +404,37 @@ func watchOutboxCommits(t *testing.T, database *store.Store) *pgx.Conn {
 	return conn
 }
 
+// The store census holds the people and agents of the store to every role a row addresses now and
+// every role an event of the log ever addressed (R19), and the outbox writes a role's node and its
+// page for every role an event it publishes addresses. A node is history and never goes, so this
+// drives the six ways a role is addressed through the writes that address it, and requires the
+// census to read zero differences over the roles and pages they named, and each of those roles
+// and pages to stand in the store.
+//
+//   - An issue routed to a role, published, then re-routed to another and published again: the
+//     measured case of CORE-12, where the census read the first role as a live node no row
+//     projects, because it read the issue's current route alone and the issue names only the
+//     second now. The issue's two issue.updated events name both.
+//   - A message targeted at a role (POST /api/v1/issues/{key}/messages, target "role:X"), which
+//     reaches no route: messages.target names the role, and so does the event, from which the
+//     outbox writes its node.
+//   - A comment's @role: mention on an issue routed to another role: comment_deliveries.target
+//     names the role, and so does the comment.created event's mention.
+//   - A route an agent's session sets, whose event wakes nobody (events.Broker.Notify), so the
+//     outbox routes nothing to it: issues.route names the role, and so does the event.
+//   - An answer whose text names a role: the outbox sends the answer to it (addAnswerParties) and
+//     so writes its node, and no row names the role, only the ask.answered event's named_targets.
+//   - A role mention an edit adds (dispatch://INFRA-7343, plan v9, W3's edit and its shapes
+//     table): comment_deliveries.target names the role, as the edit opens the added mention's
+//     attempt, and of the events only the edit's comment.edited does, whose payload lists the
+//     comment's mentions after the edit. So the outbox writes the role's node and its page from
+//     that event, before the backfill fills in anything, and the census dates the role by it: the
+//     first event its row side (addressedRoles) reads naming the role.
+//
+// The rows and events are written as the API's handlers write them (addressingWrites), since this
+// package cannot run the API; the events are published by the real outbox (outbox.New, Run). A
+// comment's own node is written by the backfill (Backfill), the one writer of a comment this
+// package reaches, so that the census's comment kind agrees as well.
 func TestTheRoleCensusReadsEveryRoleTheLogEverAddressed(t *testing.T) {
 	t.Parallel()
 	const (
@@ -402,7 +445,7 @@ func TestTheRoleCensusReadsEveryRoleTheLogEverAddressed(t *testing.T) {
 		agentRouted = "census-agent-route"
 		answered    = "census-answer-named"
 		editAdded   = "census-edit-added"
-		reader      = "ses_census_mention_reader"
+		reader = "ses_census_mention_reader"
 	)
 	ctx := context.Background()
 	rig := newRoleCensusRig(t)

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+
 func settleReadCredited(t *testing.T, service *Service, artifactID string, edit func(*pmdoc.Node) *pmdoc.Node) (release func()) {
 	t.Helper()
 	release = holdPeerEdit(t, service, artifactID, &service.beforeObserveUpdate, edit)
@@ -127,6 +128,10 @@ func blockInvalidEventsAfter(t *testing.T, database *store.Store, after int64, b
 	return refused
 }
 
+// An open issue's approval request moves to the version of a settlement in the name of the
+// person whose edit that settlement stored, as it moves when the room stored the edit first: here
+// bob's edit, read by the settlement before its update observer ran, over a pending row that
+// names alice, whose committed write is in the same version.
 func TestASettlementMovesAnApprovalRequestInTheNameOfTheEditItStores(t *testing.T) {
 	t.Parallel()
 	service, artifactID, _, bob := aliceEditFixture(t, "First.\n\nSecond.\n")
@@ -145,6 +150,12 @@ func TestASettlementMovesAnApprovalRequestInTheNameOfTheEditItStores(t *testing.
 	release()
 }
 
+// A closed issue's settlement that finds no pending row, and stores a browser's update itself
+// with a credit numbered above its bound, keeps that update's editor as the document's closed
+// edit source, as it keeps them when the room stored the update first: the update's own append,
+// queued in the settlement's transaction, writes the row the settlement then deletes. alice's
+// edit inside the close margin was settled already, which kept her and deleted the row; bob's
+// edit is held before its update observer runs, so the settlement's read credits it.
 func TestASettlementWithNoPendingRowKeepsTheEditorOfTheUpdateItStores(t *testing.T) {
 	t.Parallel()
 	service, artifactID, _ := settleEditWhileClosed(t)
@@ -165,6 +176,16 @@ func TestASettlementWithNoPendingRowKeepsTheEditorOfTheUpdateItStores(t *testing
 	release()
 }
 
+// A closed issue's settlement that finds no pending row, and stores itself a browser's update
+// credited to no one - bob deletes the paragraph's text and types it again as it was, which the
+// room renders as no change - keeps the editor the settlement before it kept, as it keeps her when
+// the room stored the update first: the update's own append, queued in the settlement's
+// transaction, inserts the row naming the document's closed edit source
+// (settlementPendingStatement), which the settlement then deletes. alice's edit inside the close
+// margin was settled already, which kept her and deleted the row; bob's update is held before its
+// update observer runs, so the settlement's read meets it first. The reopen then moves the
+// document's approval request, opened over the version before the closed issue's, in alice's
+// name (FollowClosedIssueVersions).
 func TestASettlementWithNoPendingRowKeepsTheKeptEditorOverAnUpdateCreditedToNoOne(t *testing.T) {
 	t.Parallel()
 	service, artifactID, alice := settleEditWhileClosed(t)
@@ -206,6 +227,15 @@ func TestASettlementWithNoPendingRowKeepsTheKeptEditorOverAnUpdateCreditedToNoOn
 	}
 }
 
+// A settlement that stores a browser's update itself, with a credit numbered above its bound that
+// names no single editor - bob and carol were both connected as the room took it - names the
+// editor the room-stored case names: nobody. Over a pending row that names alice, whose edit came
+// before, the version, its edit notice and the settlement's derived events on an open issue name
+// no person: the version and the events are SettlementActor's, and the notice keeps the last
+// editor its window had - none where no window was open, alice where her version opened one. A
+// closed issue's settlement keeps no editor for the reopen. An edit that adds a check block the
+// settlement repairs is read again for the version, whose read holds its credit within the bound,
+// so the check block's case checks the refusal's event alone.
 func TestAStoredEditNoOnePersonCanBeCreditedWithNamesNoEditor(t *testing.T) {
 	t.Parallel()
 	twoEditors := func(t *testing.T) (*Service, string, model.Actor) {
@@ -296,6 +326,16 @@ func TestAStoredEditNoOnePersonCanBeCreditedWithNamesNoEditor(t *testing.T) {
 	})
 }
 
+// A settlement that runs at the room's current generation while a live write is open, as an
+// issue's close settles its documents (settleOwedNow), can read the room once the write has
+// committed and its publish has reached the room, before the publish's own update observer has
+// drained it, with a browser's update from before the publish still undelivered. Its read's drain
+// then credits that update above the settlement's bound and closes the write's shadow window, so
+// the publish arms no settlement, and once the write has finished the settlement goes on and stores
+// the update itself. Bob typed into the paragraph the agent's replacement removes, so the shadow
+// measures his update as no change (storedClasses), and the room's own append of it would write no
+// author and name no editor. The version names the agent alone, as when the room stored the update
+// first.
 func TestASettlementNamesNoEditorOfAnUpdateItStoresAsNoChange(t *testing.T) {
 	t.Parallel()
 	service, artifactID := storedOrderService(t)
@@ -374,6 +414,12 @@ func TestASettlementNamesNoEditorOfAnUpdateItStoresAsNoChange(t *testing.T) {
 	}
 }
 
+// An edit a browser commits after a settlement's read, before that read's drain delivers what the
+// room committed (OnReadPointDrainForTest), is past the read's commit position: the version holds
+// none of it and names its author neither among its authors, nor as its editor, nor on its edit
+// notice, although the edit's update observer credits it before the settlement takes the authors
+// it lists. The observer is held once it has credited the edit (afterCreditUpdate), so it arms no
+// settlement, which would leave the running one no version to write.
 func TestAnEditCommittedAfterASettlementsReadIsInNoneOfItsVersion(t *testing.T) {
 	t.Parallel()
 	service, artifactID, alice, bob := aliceEditFixture(t, "First.\n\nSecond.\n")
@@ -431,6 +477,11 @@ func agentWriteVersion(t *testing.T, service *Service, artifactID string) model.
 	return named.Version
 }
 
+// An agent's snapshot with no write of its own reads the room at a read point whose drain credits
+// bob's edit, held before its update observer ran (beforeObserveUpdate), above the credit bound
+// the snapshot loaded before that read, and the snapshot stores the edit and lists bob. Its edit
+// notice names bob as the last editor, as it does when the room stored his edit first, and not
+// alice, whose write came before his edit.
 func TestASnapshotsNoticeNamesTheEditorOfAnEditItsReadCredits(t *testing.T) {
 	t.Parallel()
 	service, artifactID, _, bob := aliceEditFixture(t, "First.\n\nSecond.\n")
@@ -445,6 +496,11 @@ func TestASnapshotsNoticeNamesTheEditorOfAnEditItsReadCredits(t *testing.T) {
 	release()
 }
 
+// An agent's named version of its own write lists bob when the write's fork read credits bob's
+// edit, held before its update observer ran (beforeObserveUpdate), above the credit bound the
+// write loaded before that read, and the transaction stores the edit ahead of the write. The
+// version's edit notice names bob as the last editor: the agent, whose write is newer, is no
+// person, and alice's write came before his edit.
 func TestAWritesVersionNoticeNamesTheEditorOfAnEditItsForkReadCredits(t *testing.T) {
 	t.Parallel()
 	service, artifactID, _, bob := aliceEditFixture(t, "First.\n\nSecond.\n")
@@ -459,6 +515,10 @@ func TestAWritesVersionNoticeNamesTheEditorOfAnEditItsForkReadCredits(t *testing
 	release()
 }
 
+// As above, with bob's edit made once the write has loaded its credit bound and before its fork
+// read (afterForkAuthorsTake), its update observer held once it has credited the edit
+// (afterCreditUpdate): the credit is numbered above the bound, the fork read holds the edit, and
+// the version's edit notice names bob as the last editor.
 func TestAWritesVersionNoticeNamesTheEditorOfAnEditMadeBetweenItsCreditBoundAndForkRead(t *testing.T) {
 	t.Parallel()
 	service, artifactID, _, bob := aliceEditFixture(t, "First.\n\nSecond.\n")
@@ -506,6 +566,11 @@ func requireNoneOfBob(t *testing.T, service *Service, artifactID string, alice, 
 	}
 }
 
+// An edit a browser commits after a write's fork read, before that read's drain delivers what the
+// room committed (OnReadPointDrainForTest), is past the read's commit position: the write's named
+// version holds none of it and names its author neither among its authors, nor as its editor, nor
+// on its edit notice, although the edit's update observer credits it before the version takes the
+// authors it lists.
 func TestAnEditCommittedAfterAWritesForkReadIsInNoneOfItsVersion(t *testing.T) {
 	t.Parallel()
 	service, artifactID, alice, bob := aliceEditFixture(t, "First.\n\nSecond.\n")
@@ -517,6 +582,8 @@ func TestAnEditCommittedAfterAWritesForkReadIsInNoneOfItsVersion(t *testing.T) {
 	requireNoneOfBob(t, service, artifactID, alice, bob, "First, alice and the agent.\n\nSecond.\n")
 }
 
+// As above, for an agent's snapshot with no write of its own: an edit a browser commits after the
+// snapshot's read and before that read's drain is in none of the snapshot.
 func TestAnEditCommittedAfterASnapshotsReadIsInNoneOfItsVersion(t *testing.T) {
 	t.Parallel()
 	service, artifactID, alice, bob := aliceEditFixture(t, "First.\n\nSecond.\n")
@@ -616,6 +683,13 @@ func raceAnAgentWrite(t *testing.T, service *Service, gated *gatedAppends, artif
 	return bob
 }
 
+// A version that stores a browser's update itself, which the room measured as no change and a live
+// write's shadow as a change, names the update's editor as the room's own append of it would: that
+// append writes the credit the room recorded for the shadow (documentUpdateClass.roomCredit), whose
+// edit source becomes the document's latest editor and latest person sender. Over
+// underAnAgentWrite with retypedUnderAReplacement, an agent's snapshot with no write of its own
+// names bob as its edit notice's last editor, and a settlement names bob on its version and its
+// notice.
 func TestAVersionOfAnUpdateTheShadowMeasuresAsAChangeNamesItsEditor(t *testing.T) {
 	t.Parallel()
 	t.Run("a snapshot with no write of its own", func(t *testing.T) {
@@ -646,6 +720,16 @@ func TestAVersionOfAnUpdateTheShadowMeasuresAsAChangeNamesItsEditor(t *testing.T
 	})
 }
 
+// A version that stores a browser's update itself, which the room measured as a change and a live
+// write's shadow measures as no change, takes no credit for it, even the one its update observer
+// gave within the version's credit bound: it takes the credit it stores the update with, none, as
+// the room's own append of the update would, which writes no author and leaves the row's editor
+// as it was, while the update's in-flight credit lands with it (storedClasses, markStored). Over
+// underAnAgentWrite with typedUnderARemoval, the version lists the agent and alice, the authors
+// the committed writes left pending, and its edit notice names alice, the document's latest person
+// sender, as its last editor; a settlement's artifact.version event names the agent, the editor
+// the row names, whose write came last (a snapshot writes no artifact.version event). None of them
+// names bob, whose typing the agent's write removed.
 func TestAVersionTakesNoCreditWithinItsBoundForAnUpdateItStoresAsNoChange(t *testing.T) {
 	t.Parallel()
 	t.Run("a snapshot with no write of its own", func(t *testing.T) {
@@ -686,6 +770,21 @@ func requireAVersionOfAnUpdateStoredAsNoChange(t *testing.T, service *Service, a
 	}
 }
 
+// A browser's update the room commits once a version's capture has read the updates its
+// transaction stores itself and let go of the room's state lock (beforeCaptureMeasure) is past the
+// version's read, as an edit committed after the read and before the capture is
+// (TestAnEditCommittedAfterASettlementsReadIsInNoneOfItsVersion). The read's commit position and
+// credit sequence were fixed before the read, and the capture took the updates its transaction
+// stores before it let the lock go (readCreditBound), so the new update is none of them, its
+// credit, observed after the bound, is not taken (takenCreditsLocked), and the transaction does
+// not store it (Ledger.flushThrough stores through the read's position). Over underAnAgentWrite
+// with retypedUnderAReplacement, carol's update, committed in that window of the settlement's
+// first capture, is in none of the version: it lists the agent, alice and bob - the authors the
+// committed writes left pending and the credit bob's stored update is stored with - and names bob,
+// whose update it stores last, on its artifact.version event and as its edit notice's last
+// editor; its text lacks carol's. Her update's observer is held once it has credited her
+// (afterCreditUpdate), so it arms no settlement, which would leave the running one no version to
+// write.
 func TestAnUpdateCommittedBeforeACaptureMeasuresIsInNoneOfItsVersion(t *testing.T) {
 	t.Parallel()
 	service, artifactID, bob := underAnAgentWrite(t, retypedUnderAReplacement)
@@ -754,6 +853,16 @@ func uploadHoldingRemoval(t *testing.T, service *Service, artifactID, markdown, 
 	return person, changed
 }
 
+// A write that changes nothing stores none of the room's updates, so its read of the room's
+// pending authors for its removals (pendingRoomAuthors, holdRoomRemovals) meets an update its read
+// holds whose own append has written no row yet: here bob's browser deletion of an answered ask's
+// block, committed between the write's credit bound and its fork read (afterForkAuthorsTake), so
+// credited above that bound. That read takes the update's credit as a capture of the same read
+// takes it (readCreditBound, takenCreditsLocked), so the removal is held as bob's, as it is once
+// the room has stored his deletion, and not as carol's, whose committed write the pending row
+// names. The write is the agent's upload of the document as it stands, a write that changes
+// nothing, as the decisions step's restore reads the decisions document
+// (holdDecisionsRoomRemovals). The room's own append of bob's deletion is held (gatedAppends).
 func TestAWriteThatChangesNothingHoldsARemovalCreditedAboveItsBoundAsItsEditors(t *testing.T) {
 	t.Parallel()
 	service, gated, artifactID, ask := answeredAskDocument(t)
@@ -779,6 +888,14 @@ func TestAWriteThatChangesNothingHoldsARemovalCreditedAboveItsBoundAsItsEditors(
 	}
 }
 
+// A write's read of the room's pending authors for its removals takes, for each update its
+// transaction stores, the credit it stores the update with, as a capture of the same read does:
+// none for an update an earlier write's shadow measures as no change, whose in-flight credit,
+// observed before the write's credit bound, names someone the room's own append of the update
+// would not. Here carol's browser deleted an answered ask's block and her append landed, so the
+// pending row names her; then bob typed into the paragraph an agent's write removes
+// (raceAnAgentWrite with typedUnderARemoval), and his update is still unstored. The agent's next
+// upload stores it, and holds carol's removal as hers, not as bob's, whose typing changed nothing.
 func TestAWriteHoldsNoRemovalAsTheEditorOfAnUpdateItStoresAsNoChange(t *testing.T) {
 	t.Parallel()
 	service, gated, artifactID, ask := answeredAskDocument(t)

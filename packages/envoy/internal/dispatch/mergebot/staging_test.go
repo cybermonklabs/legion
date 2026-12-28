@@ -108,6 +108,10 @@ func (g *stagingReads) runState(run int64) (bool, string) {
 	return true, conclusion
 }
 
+// EventRuns is GitHub's listing of ci.yaml's push runs at the staged commit: the nth push the
+// worker sent started run n*100 on its branch (stagingPushRuns). A test that scripts runs sets
+// which exist and whether each ended; a run it marks completed without a conclusion ends as
+// GitHub ends it from its jobs.
 func (g *stagingReads) EventRuns(_ context.Context, _, sha, event string) ([]mergebot.StagingRun, error) {
 	if event == "workflow_dispatch" {
 		g.mu.Lock()

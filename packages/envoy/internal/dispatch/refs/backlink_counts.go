@@ -62,6 +62,13 @@ func BacklinkCounts(
 
 const backlinkCountStatementTimeout = 170 * time.Second
 
+// QueueBacklinkCounts is the batched half: it queues BacklinkCounts's statement in b and reads its
+// rows into counts, for a caller that counts beside its other reads instead of spending a round
+// trip on it (the issue read's own count, api.getIssue). No id queues
+// nothing and leaves counts as it is, so a caller need not ask whether it has any. A kind the arm
+// table does not declare is refused here as BacklinkCounts refuses it, before anything is queued.
+// ctx is the read's, which names the statement a test reads the count under (WithCountStatement).
+//
 // The statement runs under backlinkCountStatementTimeout, set by a statement queued before it and
 // given back by one queued after it (store.QueueStatementTimeout), so b's other statements keep
 // the bound they have.
@@ -101,6 +108,11 @@ func backlinkCountStatement(ctx context.Context, who model.Actor, toKind string,
 	return statement, args, nil
 }
 
+// BacklinkCountRead is the count's statement over many addresses of toKind, as BacklinkCounts sends
+// it for two or more, with what it binds at $2 and, where excludeKinds names any, at $4: $1 is the
+// addresses (text[]) and $3 the acting credential (VisibilityArg). The Inbox's one read (package
+// inbox) splices it in over the asks of its page, which may be one ask or none, so it binds the
+// array form whatever the count.
 func BacklinkCountRead(toKind string, excludeKinds []string) (statement string, kinds, excluded any, err error) {
 	statement, ok := backlinkCountSQL(toKind, excludeKinds, false)
 	if !ok {
@@ -112,10 +124,19 @@ func BacklinkCountRead(toKind string, excludeKinds []string) (statement string, 
 	return statement, nodeKinds, excluded, nil
 }
 
+// CountStatement is a test's rewrite of a count's statement: given the statement this build sends
+// for toKind's addresses (backlinkCountSQL), with the kinds it excludes and whether it binds one
+// address as itself, it answers the statement to send in its place, which binds the same
+// parameters. Tests compare route answers against frozen statements from main at 16d6d3e2 and
+// 1c54deae, and use statements with a count or an arm doubled as negative controls. They also
+// use the frozen statements as slow controls for count plan checks.
 type CountStatement func(statement, toKind string, excludeKinds []string, one bool) string
 
 type countStatementKey struct{}
 
+// WithCountStatement is ctx with rewrite, which every count read under it (BacklinkCounts,
+// QueueBacklinkCounts) sends its statement through. Only a test sets it: no code of Dispatch
+// does, so every count a deployment reads is backlinkCountSQL's.
 func WithCountStatement(ctx context.Context, rewrite CountStatement) context.Context {
 	return context.WithValue(ctx, countStatementKey{}, rewrite)
 }
@@ -230,6 +251,30 @@ func blockRefCarries(fromKind, alias string) string {
 			and projected.to_id = ` + alias + `.to_id)`
 }
 
+// TupleKinds is every relation kind this build writes as tuples and graph_edges answers from
+// them, sorted: a block's in_document and mentions, the pointer kinds the installed block schema
+// declares (pmdoc.LinkKinds), a comment's and an ask's anchored_to and owned_by, an ask's
+// followed_by, and a decision block's from_ask and decided_by, which the
+// arm renders through the block_refs row of the pair as it renders a block's every other link, and
+// the kinds the view answers from the tuples alone, with no projection row behind them (its store
+// class, migration 20261126050002), which the graph read's store arm reads by the same lists
+// (keyedStoreArm): storeArmPointers out of any node, and storeArmPlacements and authored_by out of
+// a node of the kinds cybermonklabs/legion#4193 adds (graphstore.KindInteraction and the three
+// beside it). It is the list the view's tuple arm renders (migrations 20261109215947,
+// 20261125163554 and 20261126050002) and
+// the list the announcer writes into server_build_announcements.tuple_kinds (startup.Deps), which
+// is how the release that deletes an old arm of the view reads whether the release a rollback
+// would reach writes that arm's kinds as tuples too. A child that moves another relation into the
+// store adds its kinds here, so the arm and the announcement read one list; a relation the view
+// answers from the tuples alone goes into graphstore's pointerRules instead: a pointer there
+// alone, which storeArmPointers (graph.go) reads from graphstore.PointerKinds, and a placement
+// there and then in storeArmPlacements (graph.go). A kind with no pointer
+// rule, such as changed_by_run, goes into storeArmPointers itself.
+//
+// The announcement names a kind alone, and part_of in it is no claim about every part_of the store
+// holds: this build writes a part_of the view answers only out of a lens, a lens_block, a risk or
+// a constraint. A session's, a page's and a block's placement are part_of tuples no arm renders,
+// and a block's membership of its document stays in_document.
 func TupleKinds() []string {
 	kinds := slices.Concat([]string{
 		TupleInDocument, "mentions", graphstore.TupleAnchoredTo, graphstore.TupleOwnedBy,
@@ -249,6 +294,38 @@ func currentRelationsFrom(toKind, toIDIs, fromKind, narrow string) string {
 	return currentRelations(toKind, toIDIs, `t.from_kind = '`+fromKind+`' collate "C" and `+narrow)
 }
 
+// liveVisibleNode is the two tests a tuple arm makes of the node an edge comes from, answered
+// by one read of that node's row.
+//
+// The first is the view's: the store answers an edge only for a node it holds whose current
+// state is not gone, which is what keeps the tuples level with a projection row that is really
+// deleted - a block a version no longer holds. The state is the node row's, the projection of
+// its own state tuples, so a block a later version restores holds its edges again. The second
+// is that node kind's predicate from the registry, which keeps an edge whose source the acting
+// person may not see out of the count exactly as it is out of the list (visibility.go). Both are
+// made on every arm, the second whole, whatever the source's kind (backlinkCountStatement).
+//
+// Written apart - an `exists` over the node's primary key for the state, and the predicate's
+// own scalar subquery over the same key - the arm read that one row twice for every candidate
+// tuple: two index probes and eight buffer hits a row, which on a node with 5,000 inbound
+// tuples is 10,000 probes and 40,000 hits for 5,000 edges. The row the predicate needs is the
+// row the state test has already found, so both tests are made of one read of it. A node the
+// store holds no row for answers false here, as it did before: the state test refuses it, and
+// the registry's rule that such a node is visible is never reached for an edge this arm can
+// answer, since the tuples are the store's own and a node of the store has a row.
+//
+// It is keyed as the view's join is, over the node's own primary key, so the count and the
+// view cannot read one tuple differently.
+//
+// The `exists` ends in `offset 0`, which keeps the planner from pulling it up into a join of the
+// arm (simplify_EXISTS_query refuses a subquery with an offset), so it stays a subplan probed by
+// graph_nodes_pkey on (kind, id) once for each candidate tuple whatever the statistics say.
+// Pulled up, it is a semi-join the planner may drive from either side: under statistics taken
+// before the store held a block, which read `kind = 'block'` as about one row, a plan would drive
+// it from graph_nodes read by its primary key on the kind alone, the id left to a join filter,
+// and run the arm's other side once for each block node in the database.
+// TestAskBacklinkCountStaysKeyedUnderStaleStatistics holds the count to its keys under those
+// statistics.
 func liveVisibleNode(kind, address string) string {
 	return liveNode(`'`+kind+`'`, address, VisibleKindRow(kind, "live", backlinkSeen))
 }
@@ -377,14 +454,21 @@ var backlinkArms = map[string][]backlinkArm{
 			fromKind: "issue", fromID: `l.issue_key`},
 		{kind: "attached_to", from: `artifacts a`, where: `a.issue_key is not null`, toID: `a.issue_key`,
 			fromKind: "artifact", fromID: `a.ref_key`},
+		// graph_tuples_as_of_in: a lens invoked on the issue, and a constraint written under it,
+		// each placed there by its part_of tuple (lensStandsOn).
 		{kind: graphstore.TuplePartOf, storedFrom: []string{graphstore.KindConstraint, graphstore.KindLens}},
 	},
 	"artifact": {
+		// asks_anchor_artifact, on the same coalesce the join makes; the store states the same
+		// fact as an ask's anchored_to, answered while the ask's row carries its node. It goes
+		// with graph_edges' arm over asks, and the store's reading of an ask's anchored_to then
+		// joins no asks row, as the view's tuple arm does then.
 		// kept for one release: asks-arms
 		{kind: "anchored_to", from: `artifacts a join asks k on coalesce(k.block_artifact_id, (k.anchor->>'artifact_id')::uuid) = a.id`, toID: `a.ref_key`,
 			fromKind: "ask", fromID: `k.id::text`, projected: `k.node_kind`, tupleKind: graphstore.TupleAnchoredTo, projectedIn: "asks"},
 		{kind: "anchored_to", from: `artifacts a join comments c on (c.anchor->>'artifact_id')::uuid = a.id`, toID: `a.ref_key`,
 			fromKind: graphstore.KindComment, fromID: `c.id::text`, projected: `c.node_kind`, tupleKind: graphstore.TupleAnchoredTo, projectedIn: "comments"},
+		// asks_artifact_id, and the ask's owned_by in the store, which go as an ask's anchored_to does.
 		// kept for one release: asks-arms
 		{kind: "owned_by", from: `artifacts a join asks k on k.artifact_id = a.id`, toID: `a.ref_key`,
 			fromKind: "ask", fromID: `k.id::text`, projected: `k.node_kind`, tupleKind: graphstore.TupleOwnedBy, projectedIn: "asks"},
@@ -392,6 +476,8 @@ var backlinkArms = map[string][]backlinkArm{
 			fromKind: graphstore.KindComment, fromID: `c.id::text`, projected: `c.node_kind`, tupleKind: graphstore.TupleOwnedBy, projectedIn: "comments"},
 		{kind: "part_of", from: `artifacts a join document_blocks d on d.artifact_id = a.id`, toID: `a.ref_key`,
 			fromKind: "block", fromID: `d.node_id`, projected: `d.node_kind`, tupleKind: TupleInDocument, projectedIn: "document_blocks"},
+		// graph_tuples_as_of_in: a lens invoked on the document, its part_of at the document's
+		// ref_key; a block's membership is in_document, so this arm counts none of it.
 		lensStandsOn,
 	},
 	"ask": {
@@ -426,9 +512,15 @@ var backlinkArms = map[string][]backlinkArm{
 			fromKind: "issue", fromID: `m.issue_key`},
 	},
 	"session": {
+		// ask_followers_session_id (migration 20261101182419), which exists for this arm; the
+		// store states the same fact as an ask's followed_by, answered while the follower row of
+		// that ask and that session carries the ask's node (projectionCarries' session test). It
+		// goes as the artifact's arms over asks do.
 		// kept for one release: asks-arms
 		{kind: "followed_by", from: `ask_followers f`, toID: `f.session_id`,
 			fromKind: "ask", fromID: `f.ask_id::text`, projected: `f.node_kind`, tupleKind: graphstore.TupleFollowedBy, projectedIn: "ask_followers"},
+		// graph_tuples_as_of_in: what a session wrote of the kinds the view answers its
+		// authored_by from.
 		authoredByReasoning,
 	},
 	// A person is pointed at by mentions and by the authored_by tuples the view answers from the
@@ -536,6 +628,11 @@ func blockTupleArm(target backlinkTarget, excludeKinds []string) string {
 		`(r.kind = 'mentions' or block_ref_listed(block_pointer_targets(r.from_id, r.kind), r.to_id))`)
 }
 
+// askShapedArm is an answered ask's shaped in the store, read as blockTupleArm reads a block's
+// links: the current relations of that kind from an ask pointing at the node, read once for it
+// (currentRelations), each kept while its newest tuple asserts, while the block_refs row of its
+// pair, marked with the ask's node, carries it (blockRefCarries), and while the ask's node is live
+// and the acting person may see it (liveVisibleNode).
 func askShapedArm(target backlinkTarget, excludeKinds []string) string {
 	return carriedTupleArm(target, excludeKinds, graphstore.KindAsk, `t.kind = '`+TupleShaped+`'`, "")
 }

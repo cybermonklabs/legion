@@ -1,3 +1,16 @@
+// Package sessionanswers is the read model of what people wrote that Dispatch delivered to one
+// session: the read of GET /api/v1/agents/{session_id}/answers and of GET
+// /api/v2/agents/{session_id}/answers alike (List), which the outbox's tests read back through
+// too, so each route reads what the publisher records. On a database of production's size and
+// shape, the read finds the session's events in the window through the partial GIN index
+// events_person_words_destinations, of published_destinations and created_at, so it reads no
+// event that only other sessions' topics received, and no event that the session's topic
+// received before the window. Where the window holds far fewer of a person's events, the planner
+// can read them all through events_person_words_with_declines and keep the session's, which costs
+// fewer buffers there and is still bounded by the window (query). Dispatch's forms of the
+// session's copy are read in a statement of their own (formsProbeQuery), so the read of the
+// session's topic keeps its plan. An after read (Changes) answers what changed in that list since
+// an earlier read's position, rendering the items the events after it name as List renders them.
 package sessionanswers
 
 import (
@@ -6,6 +19,8 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -16,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const declinedResolution = `resolution->>'kind' = '` + model.AskResolutionDeclined + `'`
@@ -23,6 +39,8 @@ const declinedResolution = `resolution->>'kind' = '` + model.AskResolutionDeclin
 const ownsAsk = `((a.author->>'kind' = 'session' and a.author->>'id' = $1) is true
 	       or exists (select 1 from ask_followers f where f.ask_id = a.id and f.session_id = $1))`
 
+// destinationColumns are the columns that the destination arm of query and cutQuery reads of each
+// event: its type, the id its payload names, and the resolution an ask.resolved carries.
 const destinationColumns = `select e.type, e.payload->>'id' as id, e.payload->'resolution' as resolution`
 
 const personWords = `e.actor->>'kind' = 'user'
@@ -40,6 +58,158 @@ func destinationPredicate(since, topic string) string {
 		where ` + destinationTest(since, topic)
 }
 
+const projectKeysQuery = `select key from public.projects order by key`
+
+func dispatchForms(session string, projects []string) []string {
+	forms := []string{}
+	for _, project := range append([]string{contracts.NoProject}, projects...) {
+		if form, err := native.DispatchAgentSubject(project, session); err == nil {
+			forms = append(forms, form)
+		}
+	}
+	return forms
+}
+
+func readDispatchForms(ctx context.Context, q store.Queryer, session string) ([]string, error) {
+	rows, err := q.Query(ctx, projectKeysQuery)
+	if err != nil {
+		return nil, fmt.Errorf("read the project keys: %w", err)
+	}
+	projects, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read the project keys: %w", err)
+	}
+	return dispatchForms(session, projects), nil
+}
+
+func onForms(forms string) string {
+	return personWords + `
+			  and e.published_destinations && ` + forms + `::text[]`
+}
+
+func formsDestination(columns, since, forms, extra string) string {
+	return `select ` + columns + ` from (
+			select e.id as event, e.type, e.payload->>'id' as id, e.payload->'resolution' as resolution,
+			       e.created_at, e.published_at
+			from events e
+			where ` + onForms(forms) + `
+			offset 0
+		) f
+		where f.created_at >= ` + since + extra
+}
+
+const formsProbeKinds = `distinct case f.type when 'ask.answered' then 'answer' when 'ask.resolved' then 'declined'
+		when 'comment.created' then 'comment' else 'message' end, f.id`
+
+const formsProbeItems = ` and f.id is not null and (f.type <> 'ask.resolved' or ` + declinedResolution + `)`
+
+var formsProbeQuery = formsDestination(formsProbeKinds, "$2", "$1", formsProbeItems)
+
+var formsCutProbeQuery = formsDestination(formsProbeKinds, "$2", "$1", formsProbeItems+` and f.published_at <= $3::timestamptz`)
+
+var formsSources = sourceFilter{mentions: ` and false`, deliveries: ` and false`}
+
+var formsQuery = `
+	with reached_by_destination as (
+		` + formsDestination("f.type, f.id, f.resolution", "$2", "$3", "") + `
+	), ` + itemSources(presentAnswerEvents, false, formsSources) + itemRows("$4", false) + itemOrder
+
+var formsCutQuery = `
+	with reached_by_destination as (
+		` + formsDestination("f.type, f.id, f.resolution", "$2", "$3", ` and f.published_at <= $4::timestamptz`) + `
+	), ` + itemSources(cutAnswerEvents, false, formsSources) + itemRows("$5", true) + itemOrder
+
+// query reads, in one statement, every item a person wrote that Dispatch delivered to the session
+// $1 since $2, $3 being the session's own topic (contracts.LegacyAgentSubject). Its three sources:
+//
+//   - S1 (reached_by_destination): events a person wrote of a type that carries a person's words
+//     to a session - ask.answered, comment.created, message.created, message.answered (a reply to
+//     a message) and ask.resolved, of which the list takes the declines alone (an ask a person
+//     chose not to answer) - created since the window's start, whose published_destinations hold
+//     the session's topic: the outbox's own record of each topic it published the event to
+//     (outbox.recordBatch), so the list holds what the follower, author and session routes
+//     delivered, and never what an issue's role: route delivered to a role topic, which names no
+//     session. On a database of production's size and shape it finds them through the partial
+//     GIN index events_person_words_destinations: it holds a person's events of these five types
+//     by (published_destinations, created_at), so one index condition holds both the session's
+//     topic and the window's start, and the read reads only the session's events in the window.
+//     Where the window holds far fewer of a person's events, the planner can instead read all of
+//     them through events_person_words_with_declines, by time alone, and keep the session's: that
+//     read costs fewer buffers there, and it too reads no event before the window. The test is
+//     published_destinations @> array[$3], because GIN's array_ops serves @> and not = any.
+//     published_destinations is not null (0020_outbox_retry), and for an array that is not null
+//     the two tests hold for the same rows. events_person_words_with_declines stays for two
+//     reasons: this read takes it on such a window, as above, and a pod of the release before,
+//     whose text still tests = any, reads through it while the new release rolls out.
+//   - S2 (message_ids' second arm): the session's message deliveries the listener took: targeted
+//     messages, direct or on an issue, and broadcast copies. `sent` is one it handed to the
+//     running session, `queued` one it stored for a session that is not running and hands over
+//     when it runs again (api/envoy_resolve.go, deliveryOutcome); both are words a person wrote
+//     that reach the session, so both are read (model.DeliveryTakenStatesSQL). It is an index-only
+//     scan of message_deliveries_session_taken (20261114081435, which replaced 0147's
+//     message_deliveries_session_created), whose predicate holds both states and which carries
+//     `state` beside message_id: Postgres drops a predicate's clause from a scan only where it can
+//     prove it, and over two states it keeps the arm's own state test, which the carried column
+//     answers from the index. message_id is the one column the arm returns, so a cached generic
+//     plan chooses it over message_deliveries_session (0051, session_id alone) too.
+//     Readers that declare commandOutcomes also list failed accepted commands with an explicit
+//     outcome or the exact stopped receipt. Their failed_receipt_ids arm reads session-authored
+//     failures through events_session_failed_message_deliveries. Other readers omit this source.
+//   - S3 (mentioned): the session's comment deliveries the listener took, a mention's
+//     (comment_deliveries_session, 0146), by the same two states.
+//
+// A delivery row's created_at is its transaction's now(), which for a first attempt can precede the
+// comment's or message's own clock_timestamp() created_at by as long as that transaction ran, so
+// the window is applied to the comment or message and not to its delivery. Each delivery arm still
+// reads only the session's rows created since an hour before the window, a range of its index on
+// (session_id, created_at desc), so a long-lived session's earlier deliveries - a session that
+// receives every broadcast copy holds tens of thousands - are not read on every request: a
+// delivery of an item in the window was created in or after the transaction that wrote the item,
+// and no such transaction runs for an hour.
+//
+// Each source names a row by its id, and each kind's ids are a set, so an item reached several ways
+// is one row. Every row is then read at its current words: an ask's current answer as every read
+// of an answer shows it (R3, asks.NodeAnswerJSONOf) - the answer its node holds on an ask it holds
+// answered, null on an ask it holds otherwise, and the row's own answer where the row names no
+// node, its answer's one record until the boot step's backfill marks it - when that answer's own
+// time is in the window; a comment or message's current body, with its edit time and deletion
+// mark. The answer is read in the statement rather than through the decoder every reader in Go
+// shares (asks.NodeAnswer), since the window and the order take its time (the answer arm's
+// `(n.answer->>'at')::timestamptz`), whose cast refuses an answered_at that is no time and so
+// fails the read as that decoder fails it. A decline is read from its ask.resolved event, whose
+// published_destinations hold the session's topic. The asks row supplies the question, owner and
+// whether the session owns the ask. The read excludes agent and system posts. IDs are compared as
+// text through the asks_id_text, comments_id_text and messages_id_text indexes, so an event with a
+// non-UUID payload ID cannot fail the read.
+//
+// owns, on the three arms that name an ask, says whether the session owns that ask (ownsAsk): the
+// answer's ask, the decline's ask, and the ask whose thread a comment is in (none outside one).
+// scan tells the session that an ask is its own only then. The follower route reaches the ask's
+// followers, but the session route, the claimant route, a credit on the issue's primary document
+// and a mention reach other sessions too, and each of those reads the item by its own reason.
+//
+// replaced counts an ask's real answers as api's answerEventsQuery does: the ask.answered events
+// whose actor is the user the answer names, one per answer time (a settlement that restores an
+// answered block writes the same answer again under its editor). answer_events reads the listed
+// asks' ask.answered events by their payload id alone (presentAnswerEvents, through
+// events_ask_payload_id; cutAnswerEvents at a cut) and is materialized, so the actor check runs on
+// those few rows: with it inside the scan, the planner ANDs in events_person_words_with_declines,
+// whose predicate the check implies, and reads every entry of that index for each ask. row_answer
+// is the row's own answer beside it, whose act scan lays on the node's answer; it is null on every
+// other arm.
+//
+// targeted, on the message arm, holds where the message has a target (m.target is not null),
+// whatever that target names. The outbox gives a message that has a target no route, claim or
+// author copy (outbox.eventDestinations), so such a message reaches a session only through a
+// delivery attempt to it, which the session's own delivery (S2) lists: a person's direct message,
+// a message on an issue sent to the session, a message sent to a role the session holds
+// (role:<name>), which the attempt resolved to the role's holder, a person's reply that continues
+// any of those threads, which takes its root's target (api's createStoredMessage), and a broadcast
+// copy, whose target is its recipient (api's broadcasts.go). A failed command that a receipt lists
+// (failed_receipt_ids) is a direct Send to the session, so it holds there too. The test reads a
+// column of the row the arm already reads rather than one more probe of message_deliveries. It is
+// false on every other row: a message with no target, which reached the session only through its
+// issue's route, its claim or its author route, and every answer, comment and decline.
 var query = currentQuery(false)
 var commandQuery = currentQuery(true)
 
@@ -50,10 +220,15 @@ func currentQuery(commandOutcomes bool) string {
 	), ` + itemSources(presentAnswerEvents, commandOutcomes, sourceFilter{}) + itemRows("$4", false) + itemOrder
 }
 
-var cutPublicationQuery = `
+var cutPublicationQuery = cutPublicationOf(`select e.type, e.payload->>'id' as id, e.payload->'resolution' as resolution, e.published_at
+		` + destinationPredicate("$1", "$2"))
+
+var cutFormsPublicationQuery = cutPublicationOf(formsDestination("f.type, f.id, f.resolution, f.published_at", "$1", "$2", ""))
+
+func cutPublicationOf(destinationEvents string) string {
+	return `
 	with destination_events as materialized (
-		select e.type, e.payload->>'id' as id, e.payload->'resolution' as resolution, e.published_at
-		` + destinationPredicate("$1", "$2") + `
+		` + destinationEvents + `
 	)
 	select exists (
 		select 1 from destination_events x
@@ -74,6 +249,7 @@ var cutPublicationQuery = `
 		    )
 		    else false end)
 	)`
+}
 
 var cutQuery = queryAtCut(false)
 var commandCutQuery = queryAtCut(true)
@@ -142,6 +318,11 @@ func itemSources(answerEvents string, commandOutcomes bool, filter sourceFilter)
 	)`
 }
 
+// sourceFilter narrows the delivery arms of itemSources, each to a condition appended to its where
+// clause: mentions to the mention arm's comment_deliveries cd, deliveries to the message arm's
+// message_deliveries md, and failedReceipts to the failed receipts' events e. The zero value
+// narrows nothing, which every statement of List takes; an after read narrows each to the items it
+// touched (touchedFilter).
 type sourceFilter struct {
 	mentions, deliveries, failedReceipts string
 }
@@ -332,23 +513,75 @@ func itemRows(viewer string, atCut bool) string {
 
 const itemOrder = ` order by at desc, id desc`
 
+func compareItems(a, b model.SessionAnswer) int {
+	if order := b.At.Compare(a.At); order != 0 {
+		return order
+	}
+	return strings.Compare(b.ID, a.ID)
+}
+
+// ErrPublicationAtCutUnknown means an event in the window names the session's topic, but
+// the outbox's settlement does not confirm its publication by the cut (cutPublicationQuery). No
+// items are returned.
 var ErrPublicationAtCutUnknown = errors.New("session answers publication at the cut is unknown")
 
+// Window is the window a full read of a session's answers reads when it names no start (api's
+// sessionAnswersWindow). An after read re-reads the publications it may have missed
+// (touchedQuery's destination arm) from no further back than Window before its cursor's event:
+// an event the outbox has not settled for longer reads as one the session's default list no
+// longer holds.
 const Window = 72 * time.Hour
 
+// List lists what people wrote that Dispatch delivered to session since since, newest first by
+// time, then by id descending: an ask's current answer, a comment or a message at its current
+// body with the mark of a delete, or a person's decline of an ask, each (kind, id) once (query).
+// At a cut it first reads cutPublicationQuery, then cutFormsPublicationQuery. Where either answers
+// true, List answers ErrPublicationAtCutUnknown and reads no item; else it reads cutQuery.
+// Dispatch's forms of the session's copy (dispatchForms) are read apart from its topic: a probe of
+// the window's events on them (formsProbeQuery), and, only where it finds an item the read of the
+// topic did not list, a read of those events alone (formsQuery), whose items join the list in its
+// order. An item both reads list keeps the row of the read of the topic, which also reads the
+// session's mentions and message deliveries.
+// Readers that declare commandOutcomes also receive failed accepted commands with a recorded
+// outcome or the exact stopped receipt. Other readers omit them unless another source lists them.
+// A message that has a target, which reaches a session only through a delivery attempt to it, is
+// marked Targeted, whatever its target names and however else it reached the list, at the present
+// and at a cut alike (model.SessionAnswer.Targeted).
+//
+// An item reached several ways carries one relation, the most specific to the session, in this
+// order of precedence. A session owns an ask when it wrote the ask or follows it (ownsAsk), and
+// only an owner is told that an ask is its own. A comment is replied_on_your_ask when it is in the
+// thread of an ask the session owns, else mentioned_you when a mention delivered it to the session
+// (it named this session in particular), else replied_in_a_comment_thread when it replies to
+// another comment, else commented_on_a_document when it is on a document (anchored on one, or on
+// a project document), else commented_on_an_issue. A message is replied_to_your_message when it
+// replies to a message the session wrote, else sent_you_a_message. An answer is answered_your_ask
+// for an owner and answered_an_ask for any other session. A decline is declined_your_ask for an
+// owner, with the words Dispatch wrote for the asking agent, and declined_an_ask, without those
+// words, for any other session. The follower route delivers an ask's answer, decline and replies
+// to its followers; the session route, the claimant route and a credit on the issue's primary
+// document each deliver some of them to sessions that do not own the ask.
 func List(ctx context.Context, pool *store.Pool, viewer model.Viewer, session string, since time.Time, commandOutcomes bool) ([]model.SessionAnswer, error) {
 	topic := contracts.LegacyAgentSubject(session)
+	forms, err := readDispatchForms(ctx, pool, session)
+	if err != nil {
+		return nil, fmt.Errorf("read session %q answers: %w", session, err)
+	}
 	seen := access.VisibilityArgument(viewer)
 	var rows pgx.Rows
-	var err error
-	if cut, atCut := asof.CutFrom(ctx); atCut {
-		var unknown bool
-		row := pool.QueryRow(ctx, cutPublicationQuery, since, topic, cut.Time(), seen)
-		if err := row.Scan(&unknown); err != nil {
-			return nil, fmt.Errorf("read session %q answers: %w", session, err)
-		}
-		if unknown {
-			return nil, fmt.Errorf("read session %q answers: %w", session, ErrPublicationAtCutUnknown)
+	cut, atCut := asof.CutFrom(ctx)
+	if atCut {
+		for _, check := range []struct {
+			statement   string
+			destination any
+		}{{cutPublicationQuery, topic}, {cutFormsPublicationQuery, forms}} {
+			var unknown bool
+			if err := pool.QueryRow(ctx, check.statement, since, check.destination, cut.Time(), seen).Scan(&unknown); err != nil {
+				return nil, fmt.Errorf("read session %q answers: %w", session, err)
+			}
+			if unknown {
+				return nil, fmt.Errorf("read session %q answers: %w", session, ErrPublicationAtCutUnknown)
+			}
 		}
 		statement := cutQuery
 		if commandOutcomes {
@@ -371,8 +604,62 @@ func List(ctx context.Context, pool *store.Pool, viewer model.Viewer, session st
 	if err != nil {
 		return nil, fmt.Errorf("read session %q answers: %w", session, err)
 	}
+	probe, probeArguments := formsProbeQuery, []any{forms, since}
+	render, renderArguments := formsQuery, []any{session, since, forms, seen}
+	if atCut {
+		probe, probeArguments = formsCutProbeQuery, []any{forms, since, cut.Time()}
+		render, renderArguments = formsCutQuery, []any{session, since, forms, cut.Time(), seen}
+	}
+	if items, err = withFormsItems(ctx, pool, session, items, probe, probeArguments, render, renderArguments); err != nil {
+		return nil, fmt.Errorf("read session %q answers on Dispatch's forms: %w", session, err)
+	}
 	if items == nil {
 		items = []model.SessionAnswer{}
+	}
+	return items, nil
+}
+
+type itemKey struct{ kind, id string }
+
+func withFormsItems(ctx context.Context, pool *store.Pool, session string, items []model.SessionAnswer, probe string, probeArguments []any, render string, renderArguments []any) ([]model.SessionAnswer, error) {
+	listed := make(map[itemKey]bool, len(items))
+	for _, item := range items {
+		listed[itemKey{item.Kind, item.ID}] = true
+	}
+	rows, err := pool.Query(ctx, probe, probeArguments...)
+	if err != nil {
+		return nil, err
+	}
+	var key itemKey
+	unlisted := false
+	if _, err := pgx.ForEachRow(rows, []any{&key.kind, &key.id}, func() error {
+		unlisted = unlisted || !listed[key]
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	if !unlisted {
+		return items, nil
+	}
+	rows, err = pool.Query(ctx, render, renderArguments...)
+	if err != nil {
+		return nil, err
+	}
+	reached, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.SessionAnswer, error) {
+		return scan(row, session)
+	})
+	if err != nil {
+		return nil, err
+	}
+	added := false
+	for _, item := range reached {
+		if !listed[itemKey{item.Kind, item.ID}] {
+			items = append(items, item)
+			added = true
+		}
+	}
+	if added {
+		slices.SortStableFunc(items, compareItems)
 	}
 	return items, nil
 }
@@ -420,6 +707,8 @@ func scan(row pgx.Row, session string) (model.SessionAnswer, error) {
 			item.Relation = model.SessionAnswerRelationAnsweredYourAsk
 		}
 		item.At = current.At
+		// The answer's own act, which a comment's or a message's author carries in its stored
+		// JSON: the person answered, and the agent that answered for them is named beside them.
 		item.Author = model.Actor{Kind: "user", ID: current.User, Act: current.Act}
 		if current.Text != nil {
 			item.Text = *current.Text
@@ -475,6 +764,10 @@ func scan(row pgx.Row, session string) (model.SessionAnswer, error) {
 	return item, nil
 }
 
+// place is where an item lives: its owner, its dispatch:// address and its relative deep link, in
+// the shapes DISPATCH_HREF_REFERENCES (packages/contracts/src/dispatch-href.ts) lists - under its
+// issue, or under the project document holding it. A message on no issue is a direct message to
+// the session: it has no owner and no address, and links to the session's conversation.
 func place(kind, id, session string, issueKey, issueTitle, docProject, docSlug, docName *string) (*model.OpenAskOwner, *string, string) {
 	var segment string
 	switch kind {

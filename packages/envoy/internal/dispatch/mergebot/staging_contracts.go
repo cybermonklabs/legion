@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 )
 
+// CauseReads is the exact run evidence used by both outcome and staging attribution.
 type CauseReads interface {
 	FailedTargets(context.Context, string, GroupRun) (RunFailures, error)
 	Changes(context.Context, string, int, string) (MemberChange, error)
@@ -23,6 +24,7 @@ type StagingReads interface {
 	MainRunInputs(context.Context, string, string, int64) (json.RawMessage, error)
 }
 
+// StagingStore is the staging loop's conditional transitions and selection reads.
 type StagingStore interface {
 	StagingSelectionReader
 	StagingWindowInput(ctx context.Context, repo string) (string, error)

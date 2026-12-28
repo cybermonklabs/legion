@@ -157,6 +157,8 @@ func BenchmarkKeystrokeBesideReads(b *testing.B) {
 						})
 					}
 					latencies := make([]time.Duration, 0, keystrokesPerRun)
+					// Open-loop: a typist that waited a fixed span after each keystroke returned would
+					// arrive at a fixed point of the read it last waited behind.
 					arrival := time.Now()
 					for range keystrokesPerRun {
 						arrival = arrival.Add(time.Duration(arrivals.ExpFloat64() * float64(keystrokeArrivalMean)))

@@ -1,5 +1,6 @@
 package store
 
+
 import (
 	"context"
 	"io/fs"
@@ -59,6 +60,12 @@ func revertRecorded(t *testing.T, store *Store) bool {
 	return recorded
 }
 
+// The rollback shipped as a revert's one forward migration: the revert build's set keeps the three
+// partitioning files and adds one migration, above every other, whose text is their down files in a
+// rollback's order. The runner finds the three partitioning versions recorded, runs the rollback -
+// its first lock among it - and records it; text_trees is the plain table again with no CHECK and
+// the three versions stay recorded, so a later boot of a build that holds them does not partition
+// the table behind the revert's back.
 func TestTheRollbackRunsAsOneForwardMigrationOfARevert(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -87,6 +94,13 @@ func TestTheRollbackRunsAsOneForwardMigrationOfARevert(t *testing.T) {
 	}
 }
 
+// pgmigrate applies a transactional migration's text and records its version in one transaction
+// (Store.applyMigrationOnce), so a revert's one forward migration takes back all of the rollback or
+// none of it. Here its text fails after the three down files' (a division by zero appended to it):
+// text_trees stays partitioned, with its legacy partition attached, M1's CHECK on it and its rows,
+// and the revert's version is not recorded. The control is the same rollback shipped as three
+// forward migrations, one a file, with the failure appended to the last: the runner commits the
+// first two, and text_trees is left plain with M1's CHECK, a rollback taken back in part.
 func TestARevertsOneForwardMigrationThatFailsTakesBackNoneOfTheRollback(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -130,6 +144,13 @@ func TestARevertsOneForwardMigrationThatFailsTakesBackNoneOfTheRollback(t *testi
 	}
 }
 
+// pgmigrate's first lock covers a revert's one forward migration as it covers every migration of
+// the set. Applied after the whole set on an empty database through
+// pgmigratetest.CheckFirstLocksAgainstLocks, every table it locks in a mode an autovacuum blocks -
+// text_trees and text_trees_legacy, which it detaches, drops and renames - is one the first lock
+// takes SHARE UPDATE EXCLUSIVE on before its statements run, its DO blocks read too, so none of its
+// statements waits behind a routine autovacuum. The control is a migration whose lock the patterns
+// cannot read, a table name passed to format: the same check refuses it.
 func TestTheFirstLockOfARevertsForwardMigrationTakesEachTableItLocks(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -149,6 +170,12 @@ func TestTheFirstLockOfARevertsForwardMigrationTakesEachTableItLocks(t *testing.
 	}
 }
 
+// A revert's forward migration ran, and then a process of this build boots - a pod recreated during
+// the revert's roll, or a rollback of the revert. Its migrations run nothing, the three versions
+// being recorded, so text_trees stays the plain table the revert serves, and its boot's check
+// refuses that state, naming it and printing the command after which this build's next migrations
+// partition the table again.
+// The revert build, booting again, still stores at a version no partition would cover.
 func TestABootOfThisBuildAfterARevertRefusesAndLeavesTheRevertServing(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -187,6 +214,15 @@ func TestABootOfThisBuildAfterARevertRefusesAndLeavesTheRevertServing(t *testing
 	}
 }
 
+// A rollback that took back only part of the partitioning - M3's down file alone, as a revert
+// shipped as several forward migrations leaves where its boot commits the first and stops, or as an
+// operator who ran one file leaves; or M3's and then M2's - leaves text_trees plain with M1's
+// CHECK. This build's boot refuses that state, and the command its refusal prints, read from the
+// refusal as an operator reads it and run as psql -1 runs it, takes back the rest and deletes the
+// three versions: the next boot's migrations partition text_trees again, its check passes, and its
+// ensure and a store at its version land in a partition. The control ran all three down files, the
+// state a whole revert leaves. The refusal names where the files are and the database's URL, and
+// says the command is only to start this build, never while a revert build is deployed.
 func TestTheRefusalAfterAPartRollbackPrintsACommandAfterWhichTheNextBootPartitions(t *testing.T) {
 	t.Parallel()
 	const commit = "0123456789abcdef0123456789abcdef01234567"
@@ -262,6 +298,11 @@ func TestTheRefusalAfterAPartRollbackPrintsACommandAfterWhichTheNextBootPartitio
 	}
 }
 
+// A real revert keeps the three partitioning migrations' up files beside its forward migration:
+// pgmigrate.CheckEdits, which CI's edit check runs over Dispatch's store under StatementRule with
+// both sets read by pgmigrate.Load, refuses a head that lacks a version its base holds ("keep the
+// file"). With this build's set as the base and revertSet as the head it refuses nothing. The
+// control is a head that leaves out M1's files, up and down, which it refuses.
 func TestTheEditCheckAcceptsTheRevertsSet(t *testing.T) {
 	t.Parallel()
 	base, err := pgmigrate.Load(migrationsThrough(t, math.MaxInt), "migrations")
@@ -293,6 +334,15 @@ func TestTheEditCheckAcceptsTheRevertsSet(t *testing.T) {
 	}
 }
 
+// After this build rolls forward from a revert, a later redeploy of the revert runs the three down
+// files without the recovery's delete. This build partitions text_trees; the revert's set runs its
+// forward migration, so the table is plain; rolling forward, the recovery command (the down files
+// and the delete) and this build's migrations partition it again. To deploy the revert again, its
+// three down files run by hand without the delete: the table is plain, and the revert's migrations
+// run nothing, the three partitioning versions and the revert's own all recorded. The control runs
+// the three down files with the delete, the whole recovery command: the revert's migrations then
+// run its three up files again and partition text_trees under the revert, which is why the delete
+// is only for starting a build that holds those migrations.
 func TestARedeployOfTheRevertRunsTheDownFilesWithoutTheDelete(t *testing.T) {
 	t.Parallel()
 	recovery, _ := psqlStatements(t, strings.TrimPrefix(TextTreesRecoveryCommand, "psql "))

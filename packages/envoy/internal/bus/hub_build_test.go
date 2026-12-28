@@ -96,6 +96,10 @@ func servingAcrossAReconnect(t *testing.T, serving func(*nats.Conn) func(context
 	return atStart, gate(testwait.Context(t))
 }
 
+// A service on the hub stops serving once its connection reconnects from a server whose build is
+// listed to one whose build is not: the gate reads the INFO of the server the connection is on,
+// which the bus kept when it dialled it. The control is a gate that checks only at start, which
+// keeps serving after that reconnect, so the test's assertion fails it.
 func TestAServiceStopsServingAfterAReconnectToAnUnlistedBuild(t *testing.T) {
 	t.Parallel()
 	gate := func(conn *nats.Conn) func(context.Context) error {
@@ -132,6 +136,9 @@ func TestAServiceStopsServingAfterAReconnectToAnUnlistedBuild(t *testing.T) {
 	})
 }
 
+// A gate of a service with two connections to the hub refuses while the server either one is on
+// does not pass, though the first is on a listed build. The control is a gate that reads only the
+// first connection, which serves, so the assertion fails it. A gate with no connection refuses.
 func TestAGateRefusesWhereAnyOfItsConnectionsIsOnAServerThatDoesNotPass(t *testing.T) {
 	t.Parallel()
 	rule := natsversion.HubRule{Minimum: "2.15.5", Patched: []natsversion.HubBuild{listed}}
@@ -174,6 +181,14 @@ func passesOnly(rule natsversion.HubRule, service natsversion.Service, passes fu
 	}
 }
 
+// A gate serves on a fixture server whose INFO names a build the rule passes, and refuses the rest
+// with natsversion.ErrHubNotFixed: a release at or above the minimum by semver that the rule does
+// not refuse, or a patched build listed by version and commit both. A cut of a release line
+// announces the version of the release it patches, so only its commit tells it from stock. A
+// listed patched build checks no service by itself: its general value has it check every service,
+// and a hold the services it names, ahead of the minimum, so a gate of a service neither names is
+// not checked until a minimum is set. Eleven planted checks a looser reading would write each take
+// the row named beside it the wrong way, so the rows fail each one.
 func TestAGateServesOnlyTheBuildsTheRulePasses(t *testing.T) {
 	t.Parallel()
 	const commitA, commitB = "abc1234", "def5678"
@@ -308,6 +323,8 @@ func TestAGateServesOnlyTheBuildsTheRulePasses(t *testing.T) {
 	}
 }
 
+// The first line of a socket is kept as its INFO however the reads split it, and nothing is kept
+// of a first line that is not an INFO, such as a TLS record, or that passes infoLineMax.
 func TestTheFirstINFOOfASocketIsReadAcrossReads(t *testing.T) {
 	t.Parallel()
 	const line = `INFO {"server_id":"hub-1","version":"2.15.4-envoy.1","git_commit":"abc1234","proto":1}` + "\r\nPONG\r\n"
@@ -335,6 +352,10 @@ func TestTheFirstINFOOfASocketIsReadAcrossReads(t *testing.T) {
 
 const stampFlag = "-ldflags=-X=github.com/nats-io/nats-server/v2/server.gitCommit=e2e7cb1"
 
+// A server whose INFO names no git_commit is refused while its version is listed at its commit:
+// the server is a stamped one, served directly under the same rule, and its commit is removed only
+// by testnats.StripCommitRelay, so the refusal is the missing commit's and never an unstamped
+// build's.
 func TestAGateRefusesAStampedServerReadWithoutItsCommit(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)

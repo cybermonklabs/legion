@@ -35,6 +35,15 @@ func newReportingProcess(t *testing.T, fake *limitGitHub, database *store.Store,
 	return reportingProcess{limits: limits, holds: holds, client: fake.newClient(t, WithLimits(limits), WithRateCounter(counter))}
 }
 
+// A hold is reported once, by the process that set it. Two Dispatch processes share one row of
+// github_rate_limits per scope; process A meets GitHub's primary limit on installation 7 and
+// writes the row, and process B, which only reads it before its own call under installation 7
+// and so sends GitHub nothing, reports nothing: a hold every reader reported would read as many
+// holds as there are processes. When both write the one live row, at different moments and to
+// different ends, their reports name one hold: its id is the scope and the row's start
+// (githubrate.HoldID, github_rate_limits.started_at), which every write of the hold's cause keeps
+// while it lasts, and each report carries the row's latest end. B's later end makes B the row's
+// setter; A's shorter write after it leaves B's end, cause and process.
 func TestTwoDispatchProcessesReadingOneHoldReportOneHold(t *testing.T) {
 	fake := startLimitGitHub(t)
 	database := storetest.Open(t)
@@ -115,6 +124,13 @@ func deref(s *string) string {
 	return *s
 }
 
+// Each scope a client records a limit under is named for the github_rate message that carries the
+// hold (heldScope): the message's scope, the hold's own scope, and what the hold stops. An App's
+// own scope and the App's GraphQL scope are the App's, by the id the Counter counts its calls
+// under (its numeric id, else its client ID); an installation's scopes are the installation's; a
+// user's are that user's, carried in the process's none message. A GraphQL scope holds that one
+// rate resource; every other holds every call of its scope. A scope another client records, or
+// one the client never writes, is not its to name.
 func TestEachLimitScopeIsNamedForTheMessageThatCarriesItsHold(t *testing.T) {
 	_, pemText := githubtest.Key(t)
 	primary, err := New(&auth.AppConfig{ID: 4242, ClientID: "Iv1.limits", PEM: pemText}, "")
@@ -184,12 +200,22 @@ func causeGitHub(t *testing.T, answer http.HandlerFunc) string {
 	}})
 }
 
+// Each limit GitHub answers is held for the cause GitHub's answer names, in the row of
+// github_rate_limits and in the hold the process reports: no request remaining is GitHub's primary
+// limit, and GitHub's secondary-limit wording, or a Retry-After or 429 with requests remaining, is
+// its secondary limit (githubrate.ClassifyLimit), for a REST read (restAnswer.primary) and for a GraphQL
+// query alike (recordGraphQLLimit). A REST read's primary limit holds the installation's REST calls
+// alone, not its queries, which read past it (Limits.SharedWait): its hold stops each REST rate
+// resource the REST transport refuses a call of under it, core, search and code_search, each a hold
+// of its own. A query's primary limit, its RATE_LIMITED entry, holds the GraphQL
+// points of the installation whose token met it; a query's secondary limit met with a token that
+// names no installation holds the App's GraphQL scope, which every query reads.
 func TestEachAnswerIsHeldForTheCauseGitHubNamed(t *testing.T) {
 	const notMinted = "ghs_not_minted_here"
 	reset := strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10)
 	app := githubrate.AppKey("4242")
 	for _, row := range []struct {
-		name            string
+		name string
 		answer          http.HandlerFunc
 		graphQL, minted bool
 		scope, key      string
@@ -292,6 +318,12 @@ func TestEachAnswerIsHeldForTheCauseGitHubNamed(t *testing.T) {
 	}
 }
 
+// A REST-only hold (ratelimit.Limit's RESTOnly: a REST call's primary limit that holds past the
+// hold of every transport) is reported for the calls it stops alone, each REST rate resource a
+// hold of its own under an id of the scope and the resource: on an installation, its REST calls of
+// each rate resource the REST transport counts a refused call under (restResource), core, search
+// and code_search; on a user and on an App's own scope, their core calls, which are all the REST
+// calls an App's JWT signs.
 func TestARESTOnlyHoldIsReportedForTheCallsItStops(t *testing.T) {
 	_, pemText := githubtest.Key(t)
 	started := time.Now().UTC().Truncate(time.Millisecond)
@@ -343,6 +375,10 @@ func TestARESTOnlyHoldIsReportedForTheCallsItStops(t *testing.T) {
 	}
 }
 
+// Two holds of one App scope that start in one millisecond have two ids: the REST-only hold of a
+// REST call's primary limit and the hold of every transport that a REST call's secondary limit set
+// beside it. The first stops the App's core calls and names that resource in its id; the second
+// stops every call of the scope.
 func TestTwoHoldsOfOneAppScopeThatStartInOneMillisecondHaveTwoIDs(t *testing.T) {
 	_, pemText := githubtest.Key(t)
 	started := time.Now().UTC().Truncate(time.Millisecond)
@@ -385,6 +421,15 @@ func wantRESTOnlyHolds(t *testing.T, got []githubrate.Hold, scope, id string, st
 	}
 }
 
+// A call the shared ledger's hold refused before it was sent is counted in the process's next
+// github_rate message, and there alone: under its installation, or under its App for a call the
+// App's JWT signs, by its caller kind, as status class refused, never error, which is a call
+// GitHub did not answer, and under the rate resource it would have spent: core for a REST call,
+// search for a search, graphql for a query. GitHub was asked nothing, so the recorder behind
+// envoy_dispatch_github_requests_total is told nothing. Each place the client refuses a call is a
+// row: a REST read and a REST search under its installation's hold, a query under its
+// installation's hold (send), a query under its installation's GraphQL hold, which the query
+// reads before it is sent, and an App call under the App's hold.
 func TestACallRefusedUnderAHoldIsCountedInItsMessageAlone(t *testing.T) {
 	fake := startLimitGitHub(t)
 	database := storetest.Open(t)

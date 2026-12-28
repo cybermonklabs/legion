@@ -44,6 +44,14 @@ func registerForTest(t *testing.T, entries map[string]nodeKind) {
 	})
 }
 
+// TestTheKindsThatTakeAuthorAreThisChildsRegisteredKinds holds the registry's flag - every read of
+// the kind binds its predicate, so the kind may hold a node reserved for its author - and the
+// kinds cybermonklabs/legion#4193 registers to one list: the flagged kinds are exactly that child's
+// author kinds the registry holds, so a flag on any other kind and a registered author kind with
+// no flag each fail here, named, and neither list grows alone. A lens_kind is never flagged. The
+// registry's init handed the store every flagged kind (graphstore.AdmitAuthorOnly), and the store
+// admits no other kind but the two this test binary hands it itself. Only the two constructors of
+// a kind that takes `author` set the flag, each with the comparison its name says.
 func TestTheKindsThatTakeAuthorAreThisChildsRegisteredKinds(t *testing.T) {
 	t.Parallel()
 	flagged := authorOnlyKinds()
@@ -113,6 +121,28 @@ func TestTheKindsThatTakeAuthorAreThisChildsRegisteredKinds(t *testing.T) {
 	}
 }
 
+// TestAKindComparesTheAuthorOrTheCredentialItsEntryStates holds each rendered predicate to the
+// comparison the kind's registry entry states (spec requirement r-author, R19). A kind
+// that compares the author a credential proved (authoredKind), the one rule every kind
+// cybermonklabs/legion#3178 registers compares too (graphstore.AuthorIsSQL), answers a node reserved
+// for its author to every credential of that author and to no other: to each credential that
+// proves the person who wrote it - alice's cookie, her personal token and a session the broker
+// verified as hers read what any of them wrote, under any spelling of her login, a capital outside
+// ASCII among them, whose stored form and acting form go through one canonical form
+// (user_threads_login) - and, where the author is no person, to each credential that proves that
+// same session or that same workload: a session the broker proved (model.Actor's Proven) by its
+// own id, and a session a pod's body named beside the workload its token proved as that workload.
+// A session id only a body named, not proven and with no workload, proves nobody. A kind that
+// compares the whole credential (credentialAuthoredKind), an interaction's, answers the node to
+// the credential that wrote it alone, so alice's cookie reads nothing of what her token recorded,
+// and a session's credential that names a workload too reads nothing that session wrote without
+// it. A node whose author is nobody is answered to nobody under either comparison, and a project
+// node to everybody.
+//
+// Every form the registry renders is read for each node and each reader - the loader's own read
+// (Node, which binds VisibleRow), VisibleKind, VisibleKindRow, VisibleEnd and VisibleNode - and
+// each answers the same.
+//
 //nolint:paralleltest // it adds two kinds to the process's node registry (registerForTest), which every read of this package reads.
 func TestAKindComparesTheAuthorOrTheCredentialItsEntryStates(t *testing.T) {
 	registerForTest(t, map[string]nodeKind{
@@ -165,8 +195,8 @@ func TestAKindComparesTheAuthorOrTheCredentialItsEntryStates(t *testing.T) {
 		}
 	}
 	nodes := []struct {
-		name   string
-		node   graphstore.Node
+		name string
+		node graphstore.Node
 		readBy []string
 	}{
 		{"a project node of the author kind", node(authorComparedTestKind, "project", graphstore.VisibilityProject, aliceCookie),
@@ -217,12 +247,12 @@ func TestAKindComparesTheAuthorOrTheCredentialItsEntryStates(t *testing.T) {
 	}
 
 	forms := []struct {
-		name       string
+		name string
 		storeKinds bool
-		read       func(t *testing.T, who model.Actor, kind, stored, id string) bool
+		read func(t *testing.T, who model.Actor, kind, stored, id string) bool
 	}{
 		{"the loader's read (Node)", true, func(t *testing.T, who model.Actor, kind, _, id string) bool {
-			_, found, err := Node(ctx, tx, who, kind, id, true)
+			_, found, err := Node(ctx, tx, recordedReader(t, tx, who), kind, id, true)
 			if err != nil {
 				t.Fatalf("read %s %s: %v", kind, id, err)
 			}
@@ -307,7 +337,7 @@ func TestRunInteractionVisibilityUsesPersonScopeAndShortAnswersUseTheWholeCreden
 				id   string
 				want bool
 			}{{run, tc.run}, {short, tc.short}} {
-				_, found, err := Node(ctx, tx, tc.reader, graphstore.KindInteraction, test.id, true)
+				_, found, err := Node(ctx, tx, recordedReader(t, tx, tc.reader), graphstore.KindInteraction, test.id, true)
 				if err != nil || found != test.want {
 					t.Errorf("load %s: found %t (%v), want %t", test.id, found, err, test.want)
 				}

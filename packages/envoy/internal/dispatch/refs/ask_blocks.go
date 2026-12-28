@@ -24,6 +24,21 @@ const (
 
 const askOptionJoin = " — "
 
+// AskParts is the parts of the ask in order: its question, then each option in the ask's row
+// order, then its current answer, which it has only while the ask holds one. A part's text is the
+// ask row's own text: the question, an option as "<label> — <description>" or its label alone,
+// and the answer as its one line (model.AskAnswer.Line).
+//
+// A part's identity hash, which the ids align on (itemblocks.Align), is salted with the part's
+// type: itemblocks.matchKey matches on the hash alone, so an option whose text is the question's
+// would otherwise take the question's id. An answer part's hash is salted with the answerer as
+// well, since its maker is part of what it is: the same answer from another person is another
+// answer, which takes a part of its own (askAnswerPart).
+//
+// A part is a text of its own, not a span of one body, since an ask has no body to take offsets
+// into: every part's From and To are zero, a range no offset falls in (innermostBlocks), and
+// nothing reads them. A part's mentions are read from the part's own text and paired to it
+// (askPartPairs), where a comment's are placed by their offsets into its body.
 func AskParts(ask model.Ask) []itemblocks.Block {
 	parts := make([]itemblocks.Block, 0, len(ask.Options)+2)
 	parts = append(parts, askPart(AskQuestionPart, ask.Question))
@@ -36,6 +51,10 @@ func AskParts(ask model.Ask) []itemblocks.Block {
 	return parts
 }
 
+// AskPartsAt is the time a write that did not change the ask's question or options records its
+// parts at: the answer's own time when the ask holds one, since the answer is the part that
+// write added, and now otherwise. It is what a transition and a restoration of a retracted ask
+// index at, where a create and an edit index at the time their own write of the row carries.
 func AskPartsAt(ask model.Ask) time.Time {
 	if ask.Answer != nil {
 		return ask.Answer.At
@@ -226,6 +245,37 @@ func askPartPairs(parts []itemblocks.Block, ids []string, indexed AskText, r, an
 	return pairs
 }
 
+// PlanAskParts plans the parts the ask holds, written at `at` (the created_at of the insert, the
+// edited_at of an edit, the time of the answer), against index, what the ask's part index holds
+// (ReadItemIndex): each part's id (itemblocks.Align, where an answer is replaced rather than
+// reworded), the part rows and their texts at the new revision, the links the parts hold and the
+// targets they move. It reads nothing and writes nothing, as PlanItemIndex does for a comment's
+// blocks, so a transaction that decides before it writes plans here in its read phase and queues
+// the index in its write phase (ItemIndexing.Queue), after the insert of the ask row its part
+// rows reference. It bumps the revision only when the parts changed.
+//
+// The parts are read through r, the Reader of the write that holds the ask's text, which the
+// write that reconciled the ask's own question through it passes on (PlanReplace, ReindexOwed),
+// so one write asks the database once per kind for the question and its parts together. Each
+// part's stored excerpt is cut around the dashboard URLs of r's deployment (BlockExcerpt).
+//
+// The parts are the rest of the ask's text beside its question, so the write that queues them
+// is where it settles what the forms queue holds for the ask (RefsFormsOwed), after the parts'
+// own delete from ask_block_refs, which owes that queue the ask (migration 20261117025910), and
+// after the question's delete from refs (20261117025906). A write that queued the question's
+// reconciliation before the parts settles it in the statement that ends the parts' index
+// (ItemIndexing.SettlingForms); one that writes the parts alone - an answer, a resolution, a
+// restoration, the block index of an owed ask - reconciles the question's own references after
+// them, dated `at`, and settles it there (Replacement.SettlingForms). Either way the ask is left
+// owing nothing once this build has indexed its whole text, and no write of it leaves the
+// question's references to a build that read the ask with another grammar.
+//
+// An ask whose row carries an edited_at is planned as edited (ItemIndex.Edited), which is read
+// from the row rather than from the index: an edit's own update of edited_at is queued and has
+// not run when it plans, so the index it planned against shows the ask unedited. It matters at a
+// first indexing alone, where it is the difference between parts made at the time of the edit and
+// parts that record no making time, which is what an ask edited before the index first reached it
+// has.
 func PlanAskParts(index ItemIndex, r *Reader, ask model.Ask, indexed AskText, at time.Time) (ItemIndexing, error) {
 	if ask.EditedAt != nil {
 		index = index.Edited()
@@ -407,12 +457,35 @@ func asksCitingTheDocument(param, seen string) string {
 		group by r.kind, r.ask_id, r.to_id`
 }
 
+// AskIDs is the part ids one read of an ask shows: the revision its parts have reached, the id
+// of each of its options in the ask's order and the id of its answer. An option or an answer no
+// current part stands for carries "", as every part of an ask the index has not reached does,
+// whose revision is 0 as well.
 type AskIDs struct {
 	Revision int
 	Options  []string
 	Answer   string
 }
 
+// QueueAskPartIDs queues in b the read of the part ids of each of asks, in the order they were
+// given, in one statement over the part rows PlanAskParts plans and ItemIndexing.Queue writes, and
+// reads its rows into ids once the batch is closed. A reader shows them beside each option and the
+// answer, so a reference to either can be written: `dispatch://<key>/ask/<id>#b-<part id>`, pinned
+// to the ask's revision with `@v<N>`. The same ask may be given twice - two event payloads of one
+// ask - and each is matched on its own.
+//
+// A part is matched to the option or the answer it stands for by what identifies it: its type
+// and the identity hash of its own text (AskParts, which salts an answer's with its answerer),
+// never by its place among the parts. Each stored part stands for one of them, so an ask
+// holding one option twice gives its two parts' ids in order, as the index gave them
+// (itemblocks.Align). An option or an answer no stored part stands for - the index is behind the
+// ask's row, or the options are an event payload's and the ask has moved past them - carries no
+// id rather than another part's; the revision the ask's parts have reached is still its own. An
+// ask with no state row, which no build with the part index has written, carries no id and
+// revision 0, so a read of an ask never depends on the index being current.
+//
+// ids holds one entry per ask; no ask queues nothing and leaves ids as it is, so a caller need not
+// ask whether it has any.
 func QueueAskPartIDs(b *pgx.Batch, asks []*model.Ask, ids []AskIDs) {
 	if len(asks) == 0 {
 		return
@@ -472,6 +545,10 @@ func (stored storedAskParts) idsOf(parts []itemblocks.Block) []string {
 	return ids
 }
 
+// AskPartRowsStatement reads the indexed parts of each ask, one row per ask with a state row,
+// with the parts of each as arrays in position order, as a comment's blocks are read; an ask
+// whose state row holds no part yet reads as an empty list. One statement for the whole list
+// (QueueAskPartIDs, and the Inbox's one read, which splices it in over the asks of its page).
 const AskPartRowsStatement = `
 		select s.ask_id::text, s.revision,
 		       coalesce(array_agg(b.block_id order by b.position) filter (where b.block_id is not null), '{}') as ids,
@@ -483,8 +560,10 @@ const AskPartRowsStatement = `
 		group by s.ask_id, s.revision
 	`
 
+// AskPartRows is AskPartRowsStatement's rows keyed by ask id, read one row at a time (Scan).
 type AskPartRows map[string]storedAskParts
 
+// Scan reads one row of AskPartRowsStatement into parts.
 func (parts AskPartRows) Scan(row pgx.Row) error {
 	var askID string
 	var stored storedAskParts
@@ -495,6 +574,7 @@ func (parts AskPartRows) Scan(row pgx.Row) error {
 	return nil
 }
 
+// IDs is the part ids of each of asks from parts, as QueueAskPartIDs matches them.
 func (parts AskPartRows) IDs(asks []*model.Ask) []AskIDs {
 	ids := make([]AskIDs, len(asks))
 	askPartIDsOf(asks, parts, ids)

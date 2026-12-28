@@ -234,6 +234,8 @@ func TestReconcileFindsALostEvent(t *testing.T) {
 	w.require(t, "after the reconcile", create(x.p, "failure", "Held by #2"), create(x.q, "success", freeTitle(2)))
 }
 
+// P names a priority in its title, its branch and its label, and its issue is below Q's on the
+// board: it is held by Q, as any issue below Q's would be.
 func TestNoSignalPasses(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -319,6 +321,18 @@ func TestPostsAreBoundedPerPass(t *testing.T) {
 	}
 }
 
+// Past the hourly cap, a pass posts the successes by delivery rank first and then the holds that
+// revoke no pass, never more than the hour leaves. #5 and #6 have no Dispatch issue and change
+// s.txt, as #1 does, so #1 holds both, though neither had a run to revoke; #1 to #4 change files of
+// their own and are at places 10 to 40 on the board, ranked in the reverse of their heads' order,
+// which is the order Evaluate answers and the order a pass without ranks posts in. With four posts
+// left in the hour, the pass posts places 10 to 40, and the pass an hour later the two holds.
+// Negative controls: posting the successes in that arrival order posts place 40 first; posting
+// failures first posts the two holds first. Either fails the test.
+// Its rows leave one or two posts in the hour for two merge groups, the front one at queue
+// position 1 and the back one at 2, beside an ordinary success and a failure where a row has them:
+// one post goes to the front group before the back group, the ordinary success and the failure;
+// two posts go to the front group and then the back group.
 func TestEvaluatorPostOrderWithinTheHourlyCap(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -443,6 +457,8 @@ func TestEvaluatorPostOrderWithinTheHourlyCap(t *testing.T) {
 	}
 }
 
+// A group destroyed while its acknowledgement waits for a budget slot is no longer a subject.
+// The retry reloads live groups rather than publishing the old pass's success.
 func TestEvaluatorDoesNotPostAGroupDestroyedDuringBudgetWait(t *testing.T) {
 	t.Parallel()
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
@@ -473,6 +489,19 @@ func TestEvaluatorDoesNotPostAGroupDestroyedDuringBudgetWait(t *testing.T) {
 	}
 }
 
+// Two repositories of one installation share its hourly cap, so a pass posts the successes of both
+// first, in one delivery-rank order, and then the holds of both that revoke no pass. The pass's
+// first repository, o/r, has only successes, at places 20 and 30 on the board; its second, o/q,
+// has two failures, pull requests whose Dispatch issue was not read and which have no run yet, and
+// successes at places 10 and 40. No pull request is ready (ci-ok failed at each head), so none
+// holds another and the conflict worker is asked nothing. The heads run against the ranks and
+// o/q's name sorts before o/r's, so neither the heads' order, the repositories' order in the pass
+// nor their names' order is the delivery order. With three posts left in the hour, the pass posts
+// o/q's place 10 and o/r's places 20 and 30, and the pass an hour later o/q's deferred place 40
+// first and then its two failures.
+// Negative controls: posting each repository's own plan in turn posts o/r's places 20 and 30
+// before o/q's place 10; posting failures first posts o/q's two failures in the first pass. Either
+// fails the test.
 func TestEvaluatorPostOrderAcrossRepositoriesOfOneInstallation(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -519,6 +548,13 @@ func TestEvaluatorPostOrderAcrossRepositoriesOfOneInstallation(t *testing.T) {
 	}
 }
 
+// An installation's posts wait for its own repositories and for the installations judged before
+// it, never for those after it: a pass judges the repositories of one installation, posts their
+// verdicts, and only then judges the next installation's. o/r is the pass's first repository, on
+// installation 1, and x/r its second, on installation 2; o/r's one pull request is free and asks
+// the worker nothing, and x/r's two ask it one question. When the worker is asked x/r's question,
+// o/r's run is on GitHub already. Negative control: judging every repository of every
+// installation before any post asks x/r's question before o/r's run is posted, and the test fails.
 func TestEvaluatorPostOrderOfTwoInstallations(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -595,6 +631,22 @@ func TestEvaluatorPostOrderOfTwoInstallations(t *testing.T) {
 	}
 }
 
+// A repository of an installation that a pass cannot plan holds back no post of another of its
+// repositories, whatever keeps it out: a retry backoff, a read that fails, a judgement that settles
+// it, or a check-token mint that fails. The window judges each repository from its own snapshot,
+// so no hold of one stands for another's pull request. o/r and o/q are of one installation. o/r's
+// one verdict is a failure (#1's Dispatch issue is not read); o/q, empty until then, opens a pull
+// request that is free a second later. Where GitHub answers o/r's first post 502, o/r waits out its
+// pass backoff, and o/q's success posts a second later, with or without o/r's load failing then;
+// o/r's failure posts once its backoff ends. Where o/r's failure was posted and o/r, changed a
+// second later, cannot have its posted verdicts read, o/q's success and then its new failure post a
+// second later, and o/r's new failure once its backoff ends. Where o/r's check-token mint fails,
+// o/q's success takes the one place left in the installation's hour a second later, and o/r's
+// failure, minted past its retry time, waits for the hour; where o/q's success is already planned
+// at the pass that cannot mint, it posts in that pass, and o/r's failure after o/r's backoff.
+// Negative control: holding back the ordinary successes of an installation while one of its
+// repositories cannot be planned, as before, posts none of o/q's success in the pass a second
+// later, or in the pass that cannot mint, and each row fails.
 func TestEvaluatorPostOrderHoldsNothingBackForARepositoryInItsBackoff(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -602,12 +654,12 @@ func TestEvaluatorPostOrderHoldsNothingBackForARepositoryInItsBackoff(t *testing
 		first, second = "POST failure o/r #1", "POST success o/q #1"
 	)
 	for _, row := range []struct {
-		name                   string
-		refused                bool
-		mintRefused            bool
-		placesLeft             int
-		siblingFirst           bool
-		fault                  string
+		name string
+		refused bool
+		mintRefused bool
+		placesLeft  int
+		siblingFirst bool
+		fault string
 		unminted, later, after []string
 	}{
 		{name: "the held repository", refused: true, later: []string{second}, after: []string{first}},
@@ -745,12 +797,17 @@ func refuseVerdictReads(t *testing.T, h *mergewindowtest.Harness, repo string) (
 	}
 }
 
+// A failed check-token mint is retried at the repository's stored retry time, not at every pass.
+// Five passes a second apart make one installation lookup and one refused mint; the pass at the
+// retry time makes one more. A fresh replica asks GitHub nothing for a completed input, and an
+// unread window mints nothing until it recovers. Minting before classification makes the completed
+// and unread rows fail; minting held input makes the new-input row fail inside its backoff.
 func TestEvaluatorPostOrderTriesAFailingMintOncePerBackoff(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
 	for _, row := range []struct {
-		name       string
-		complete   bool
+		name string
+		complete bool
 		unreadable bool
 	}{
 		{name: "a repository whose input is new"},
@@ -827,6 +884,13 @@ func TestEvaluatorPostOrderTriesAFailingMintOncePerBackoff(t *testing.T) {
 	}
 }
 
+// A replica without a held repository's check token neither mints it nor reads the repository's
+// installation before its stored retry time, changed input included, and holds back no post of
+// another repository: o/q's success posts at once, and its patch a second later. At the retry time
+// the replica mints o/r's token and posts o/r's failures.
+// Negative controls: minting a held repository fails the mint count; reading its installation, as
+// the pass did to hold back the other's successes, fails the lookup count; holding back o/q's
+// success until o/r is planned posts nothing before the retry. Each fails the test.
 func TestEvaluatorPostOrderHoldsNothingBackForARepositoryWithoutAToken(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -939,6 +1003,12 @@ func TestEvaluatorPostOrderHoldsNothingBackForARepositoryWithoutAToken(t *testin
 	}
 }
 
+// A repository of the installation that a pass cannot plan, unread or without its check token,
+// holds back no post of another: beside it, a live merge group's acknowledgement and an ordinary
+// success are both written, by create or by summary patch, through the real evaluator's planning
+// and publication path, and the other repository's pass completes.
+// Negative control: deferring ordinary successes while a sibling cannot be planned, as before,
+// writes the group's alone and leaves the pass incomplete, and the test fails.
 func TestEvaluatorPostsEveryChangeBesideAnUnavailableSibling(t *testing.T) {
 	t.Parallel()
 	for _, sibling := range []string{"unread_sibling", "token_held_sibling"} {
@@ -1031,6 +1101,11 @@ func TestEvaluatorPostsEveryChangeBesideAnUnavailableSibling(t *testing.T) {
 	}
 }
 
+// An unread repository is never minted, and its installation is never read, even when a sibling's
+// changing input makes the pass judge at every pass: an unread repository holds back nothing, so
+// the pass has no use for its installation.
+// Negative control: reading an unread repository's installation to group it, as the pass did to
+// hold back the others' successes, makes a lookup at the first pass, and the test fails.
 func TestEvaluatorPostOrderReadsNoUnreadRepositorysInstallation(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -1079,6 +1154,8 @@ func (d *mintRefusalDelay) RoundTrip(request *http.Request) (*http.Response, err
 	return response, err
 }
 
+// A slow failed mint starts its local backoff when the refusal returns, not before HTTP.
+// An unreadable pending write leaves no stored retry time, and changing input must not mint early.
 func TestEvaluatorPostOrderStartsMintBackoffAfterTheRefusal(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -1185,6 +1262,11 @@ func newGapWindow(t *testing.T, readAge time.Duration) *gapWindow {
 
 func failedChecks(p *mergewindow.PullRequest) { p.FailedChecks = []string{"ci-ok"} }
 
+// A repository whose post GitHub refused holds only the same input's next publication back, at its
+// stored retry time. Another replica, which holds no check token, mints and posts changed input in
+// its first pass, however far off that retry time is. Negative control: holding a repository
+// without a token to its publication retry time whatever its input makes the replica wait, and the
+// test fails.
 func TestEvaluatorPostOrderPostsChangedInputOnAFreshReplicaAfterARefusedPost(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -1207,6 +1289,10 @@ func TestEvaluatorPostOrderPostsChangedInputOnAFreshReplicaAfterARefusedPost(t *
 	}
 }
 
+// At the bound a repository's changed input is its give-way, and a fresh replica mints and posts it
+// at that moment although a refused post's retry time is still ahead. Negative control: holding a
+// repository without a token to its publication retry time whatever its input posts nothing at the
+// bound, and the test fails.
 func TestEvaluatorPostOrderGivesWayOnAFreshReplicaAfterARefusedPost(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -1224,6 +1310,10 @@ func TestEvaluatorPostOrderGivesWayOnAFreshReplicaAfterARefusedPost(t *testing.T
 	requireHeads(t, "the fresh replica's pass at the bound", g.w, g.held+" success")
 }
 
+// A refused mint holds the next fresh mint on every replica, and the bound lets one more through
+// although it is still held: GitHub has recovered by then, so a fresh replica mints and posts the
+// give-way at the bound, and the mint's success ends the hold. Negative control: letting no mint
+// through the hold at the bound posts nothing there, and the test fails.
 func TestEvaluatorPostOrderGivesWayThroughAMintBackoff(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -1244,6 +1334,10 @@ func TestEvaluatorPostOrderGivesWayThroughAMintBackoff(t *testing.T) {
 	}
 }
 
+// The give-way mint is one for each unread gap. When it is refused, the new retry time holds every
+// replica again, changed input included, and no replica tries again until it passes. Negative
+// control: not recording the gap's attempt lets the next replica through at once, and the test
+// fails.
 func TestEvaluatorPostOrderTriesTheGiveWayMintOncePerGap(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -1279,6 +1373,9 @@ func TestEvaluatorPostOrderTriesTheGiveWayMintOncePerGap(t *testing.T) {
 	requireMints("a replica's pass at the new retry time", 3)
 }
 
+// A publication with a cached token neither ends nor moves another replica's mint cooldown, so a
+// replica with no token still waits for it. Negative control: clearing the mint retry time where
+// a pass completes lets the last replica mint at once, and the test fails.
 func TestEvaluatorPostOrderKeepsAMintBackoffThroughAnotherReplicasPublication(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -1309,11 +1406,15 @@ func TestEvaluatorPostOrderKeepsAMintBackoffThroughAnotherReplicasPublication(t 
 	}
 }
 
+// A refused mint is held for the wait GitHub names, or for the pass backoff when it names none,
+// and never for longer than either: a wait shorter than the pass backoff is not stretched to it,
+// and an App without Checks write is tried again at the pass backoff, not a minute on. Negative
+// controls: the longer of the two, or a fixed minute for a missing grant, fails its row.
 func TestEvaluatorPostOrderHoldsAMintForTheWaitGitHubNames(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
 	for _, row := range []struct {
-		name   string
+		name string
 		refuse func(h *mergewindowtest.Harness)
 		wait   time.Duration
 	}{
@@ -1544,6 +1645,7 @@ func TestPostAttemptsShareInstallationBudget(t *testing.T) {
 	}
 }
 
+// A conflict answer and a decided carry answer survive a wake that changes neither question.
 func TestWorkerRepliesSurviveUnrelatedWakes(t *testing.T) {
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
 	conflictCalls, carryCalls, changed := 0, 0, false
@@ -1655,6 +1757,8 @@ func TestAKnownBaseConflictAsksTheWorkerNothing(t *testing.T) {
 	}
 }
 
+// A mint refused when an expired token is renewed for patches must establish the same
+// repository-wide mint cooldown as a mint refused at the beginning of a pass.
 func TestEvaluatorPostOrderKeepsRenewalMintBackoffAcrossReplicas(t *testing.T) {
 	requireDatabaseInCI(t)
 	x := newTwoRepositories(t)

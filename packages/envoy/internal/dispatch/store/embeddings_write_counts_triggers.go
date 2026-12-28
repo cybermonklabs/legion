@@ -11,8 +11,15 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
+
+// EmbeddingsWriteCountsTriggersLockTimeout bounds every lock wait of an attempt: every write of
+// embeddings queues behind its request while it waits, so it waits no longer than the migrations
+// that lock a written table for a moment do (they set `lock_timeout` to 500 ms for their own
+// statements, as internal/pgmigrate/doc.go describes).
 const EmbeddingsWriteCountsTriggersLockTimeout = 500 * time.Millisecond
 
+// ErrEmbeddingsWriteCountsTriggersHeld is an attempt giving up within its lock timeout behind
+// another session's lock on embeddings.
 var ErrEmbeddingsWriteCountsTriggersHeld = errors.New("another session holds a lock on embeddings that the write counts' triggers wait for (an autovacuum, a manual VACUUM or an index build), so this attempt installs none")
 
 type writeCountsTrigger struct{ name, create string }
@@ -65,6 +72,10 @@ func complete(present []string, start time.Time) bool {
 	return len(present) == len(writeCountsTriggerSet) && !start.IsZero()
 }
 
+// EmbeddingsWriteCountsTriggersInstalled reports whether embeddings carries the three triggers with
+// one recorded coverage start, and that start: the counts hold every committed write of a
+// transaction that started at or after it. It reads the catalog alone and takes no lock on
+// embeddings.
 func EmbeddingsWriteCountsTriggersInstalled(ctx context.Context, pool *Pool) (coverageStart time.Time, installed bool, err error) {
 	present, start, err := writeCountsTriggers(ctx, pool)
 	if err != nil || !complete(present, start) {
@@ -73,6 +84,24 @@ func EmbeddingsWriteCountsTriggersInstalled(ctx context.Context, pool *Pool) (co
 	return start, true, nil
 }
 
+// InstallEmbeddingsWriteCountsTriggers is one attempt to install the three triggers, and answers
+// their coverage start and whether this attempt changed them. A read of the catalog before any lock
+// that finds them complete (complete) ends it with nothing changed. Otherwise the attempt is one
+// transaction: it first takes SHARE ROW EXCLUSIVE on embeddings explicitly, under a lock_timeout of
+// EmbeddingsWriteCountsTriggersLockTimeout; then reads pg_trigger again; then, where they are still
+// not complete, reads clock_timestamp(), creates each trigger that read did not find, and records
+// that time as the comment of all three, the coverage start, replacing a missing or disagreeing
+// record. The time is read once the lock is held, and the lock holds every write of embeddings
+// until the commit, so a write of a transaction that starts at or after it waits for the triggers
+// and is counted; now(), the transaction's start, would precede writes that commit while the
+// attempt waits for its lock. The lock mode conflicts with itself, so of two attempts that race,
+// from the processes of a roll or of two builds, the second waits for the first to commit and then
+// reads its triggers under READ COMMITTED, and creates none: the attempts converge through that
+// transaction, with no duplicate_object. A read before the lock, or CREATE TRIGGER's own lock,
+// would race. An attempt that fails at any statement, or gives up behind another session's lock
+// (ErrEmbeddingsWriteCountsTriggersHeld), rolls back whole and leaves none of its own changes. The
+// lock holds writes of embeddings, never its reads, for the catalog writes; no statement reads a
+// row of embeddings.
 func InstallEmbeddingsWriteCountsTriggers(ctx context.Context, pool *Pool) (coverageStart time.Time, created bool, err error) {
 	if present, start, err := writeCountsTriggers(ctx, pool); err != nil || complete(present, start) {
 		return start, false, err

@@ -3,16 +3,31 @@ package outbox
 import (
 	"context"
 	"encoding/json"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// TestAPendingAttemptAnOldBuildLeftIsFinishedOnce: the relay finishes, once each, the attempts a
+// build before delivery intents left pending (dispatch://INFRA-7343, R3, "the new relay finishes
+// once each attempt an old build left"; plan v9, W1 and W6's adoption). A comment's mention of
+// s-old and a message to s-old are seeded as that build writes them: the post, its event, which
+// that build's outbox published, and attempt 1, pending, its claim lapsed and opened more than
+// model.DeliveryClaimLapse ago (the sweep owes it), with no delivery intent. The relay's intent
+// pass adopts each: an intent of attempt 1 carrying the attempt's own idempotency key, the
+// mention's and the message's in its mode. It sends each once under that key and settles it sent;
+// a later pass, which a later event of the issue wakes, sends nothing more and adopts nothing
+// again.
 func TestAPendingAttemptAnOldBuildLeftIsFinishedOnce(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -109,6 +124,18 @@ func TestAPendingAttemptAnOldBuildLeftIsFinishedOnce(t *testing.T) {
 	}
 }
 
+// TestAnAttemptAnOldBuildLeftIsAdoptedOnceItsClaimLapses is R3 for the attempt whose sender still
+// held it when the holder's first intent pass ran. The adoption takes an attempt only once no
+// sender does (model.OwedMentionAttemptSQL and owedMessageAttemptSQL, both on
+// model.DeliveryClaimFreeSQL), so a sender that wrote its claim and then died leaves an attempt
+// the first pass must pass over. Nothing is written to this database after the seed - no post, no
+// event, no delivery intent - so none of the pass's other wakes can come: a
+// dispatch_delivery_intents notice, a batch that recorded an event carrying intents and a new
+// LISTEN connection are all of them (Outbox.signalIntents). The pass must therefore arm its own
+// timer for its next adoption, and adopt and send each attempt then, once, under the attempt's
+// own key. The timer is on the outbox's clock, which this test moves past every
+// deadline the outbox armed (awaitFiring); the lapse itself is on the database's clock, which
+// runs on its own.
 func TestAnAttemptAnOldBuildLeftIsAdoptedOnceItsClaimLapses(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -248,6 +275,8 @@ func TestAnAttemptAnOldBuildLeftIsAdoptedOnceItsClaimLapses(t *testing.T) {
 	}
 }
 
+// An old sweep can take an attempt that already has a new build's intent. If the new
+// publisher takes over before that claim lapses, its intent pass must wake at the lapse.
 func TestAnExistingIntentWaitsForAnOldSendersClaimToLapse(t *testing.T) {
 	t.Parallel()
 	for _, kind := range []string{"comment", "message"} {
@@ -286,7 +315,7 @@ func TestAnExistingIntentWaitsForAnOldSendersClaimToLapse(t *testing.T) {
 			if sends := listener.sendsUnder(intent.DedupeID); len(sends) != 0 {
 				t.Fatalf("the relay sent while the old claim was live: %v", sends)
 			}
-			due := box.nextIntentPass(ctx, false, time.Time{})
+			due := box.nextIntentPass(ctx, false)
 			if !due.relaying || due.relay <= 0 || due.relay > model.DeliveryClaimLapse {
 				t.Fatalf("the next intent pass is %+v, want a timer at the old claim's lapse", due)
 			}
@@ -298,7 +327,7 @@ func TestAnExistingIntentWaitsForAnOldSendersClaimToLapse(t *testing.T) {
 				}
 				return free
 			})
-			due = box.nextIntentPass(ctx, false, time.Time{})
+			due = box.nextIntentPass(ctx, false)
 			if !due.relaying || due.relay <= 0 {
 				t.Fatalf("the next intent pass is %+v after the claim lapsed, want a retry timer", due)
 			}
@@ -312,5 +341,181 @@ func TestAnExistingIntentWaitsForAnOldSendersClaimToLapse(t *testing.T) {
 				t.Fatalf("the intent after the claim lapsed = %+v, want sent", got)
 			}
 		})
+	}
+}
+
+// seedMessageAttempt writes a message to session and the pending first attempt that a build before
+// the delivery intents leaves: claimed age ago, with no intent. It returns the message's id.
+func seedMessageAttempt(t *testing.T, database *store.Store, session string, age time.Duration) string {
+	t.Helper()
+	author, err := json.Marshal(model.Actor{Kind: "user", ID: "alice"})
+	if err != nil {
+		t.Fatalf("encode the message's author: %v", err)
+	}
+	message := uuid.NewString()
+	if _, err := database.Pool.Exec(t.Context(), `
+		insert into messages (id, issue_key, author, body, target) values ($1, $2, $3, 'A message.', $4)
+	`, message, relayIssue, author, "session:"+session); err != nil {
+		t.Fatalf("seed a message: %v", err)
+	}
+	if _, err := database.Pool.Exec(t.Context(), `
+		insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by, created_at, claimed_at)
+		values ($1, 1, 'steer', $2, 'pending', $3, now() - $4::interval, now() - $4::interval)
+	`, message, session, author, age); err != nil {
+		t.Fatalf("seed the message's pending attempt: %v", err)
+	}
+	return message
+}
+
+// TestSteadyWakesDoNotPutOffTheAdoption: every pass arms the timer again, so an adoption that only
+// the timer could start would wait for ever behind wakes that come faster. The clock is moved
+// without firing a timer, so what adopts here is a woken pass.
+func TestSteadyWakesDoNotPutOffTheAdoption(t *testing.T) {
+	t.Parallel()
+	const session = "s-old-under-load"
+	listener := newStandInListener(t, map[string]string{session: answersStored}, nil)
+	rig := newRelayRig(t, listener)
+	// While an intent waits on its back-off, each pass reports the wait it read, which is how this
+	// test reads that a pass has ended (afterIntentPassArmed).
+	const later = "s-later"
+	waiting := seedMessageAttempt(t, rig.database, later, 0)
+	if _, err := rig.database.Pool.Exec(t.Context(), `
+		insert into delivery_intents (
+			post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id, next_attempt_at
+		)
+		values ('message', $1, $2, 1, $3, 'direct', 'steer', $4, now() + interval '1 hour')
+	`, waiting, "session:"+later, later, waiting+":steer"); err != nil {
+		t.Fatalf("seed the intent that is due in an hour: %v", err)
+	}
+
+	timers := clocktest.New(time.Time{})
+	outbox := New(rig.deps(t))
+	outbox.clock = timers
+	ended := make(chan struct{}, 1)
+	outbox.afterIntentPassArmed = func(time.Duration) {
+		select {
+		case ended <- struct{}{}:
+		default:
+		}
+	}
+	awaitPass := func(what string) {
+		t.Helper()
+		waitFor(t, what, func() bool {
+			select {
+			case <-ended:
+				return true
+			default:
+				return false
+			}
+		})
+	}
+	atRest := restReading(t, outbox)
+	t.Cleanup(runOn(t, outbox))
+	atRest("the holder resting after the pass of its first hold")
+	awaitPass("the hold's first pass, which adopts, to end")
+
+	old := seedMessageAttempt(t, rig.database, session, model.DeliveryClaimLapse+model.DeliveryClaimLapse/2)
+	const wakes = 6
+	for range wakes {
+		select {
+		case <-ended:
+		default:
+		}
+		outbox.signalIntents()
+		awaitPass("a woken pass to end")
+		timers.StepWall(adoptEvery / 4)
+	}
+	waitFor(t, "the attempt an old build left to be adopted under steady wakes", func() bool {
+		return len(intentsOfPost(t, rig.database, old)) == 1
+	})
+	awaitIntentSettled(t, rig.database, intentsOfPost(t, rig.database, old)[0].ID)
+	if sends := listener.sendsUnder(old + ":steer"); len(sends) != 1 {
+		t.Fatalf("the stand-in took %v for the adopted attempt, want one send", sends)
+	}
+}
+
+// slowAdoptionRead is a statementTracer under which each adoption's read takes took of timers.
+type slowAdoptionRead struct {
+	statementTracer
+	timers *clocktest.Fake
+	took   time.Duration
+}
+
+func (s *slowAdoptionRead) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(data.SQL, adoptionRead) {
+		s.timers.StepWall(s.took)
+	}
+	return s.statementTracer.TraceQueryStart(ctx, conn, data)
+}
+
+// TestAFailedAdoptionRunsAgainSoonAndHoldsUpNoSend: a pass whose adoption fails relays nothing. So
+// while the adoption keeps failing, passes between its tries still send what is due, also when each
+// failure takes longer than adoptRetry, as one that ends at a statement timeout does. Once it can
+// work again, the old attempt waits for adoptRetry and not for adoptEvery.
+func TestAFailedAdoptionRunsAgainSoonAndHoldsUpNoSend(t *testing.T) {
+	t.Parallel()
+	const oldSession, newSession = "s-old-after-failure", "s-new-beside-failure"
+	listener := newStandInListener(t, map[string]string{oldSession: answersStored, newSession: answersStored}, nil)
+	rig := newRelayRig(t, listener)
+	old := seedMessageAttempt(t, rig.database, oldSession, 2*model.DeliveryClaimLapse)
+	due := seedMessageAttempt(t, rig.database, newSession, 2*model.DeliveryClaimLapse)
+
+	// The adoption's read names comment_mentions. Neither the send of a message nor its settle does.
+	rename := func(from, to string) {
+		t.Helper()
+		if _, err := rig.database.Pool.Exec(t.Context(), `alter table `+from+` rename to `+to); err != nil {
+			t.Fatalf("rename %s: %v", from, err)
+		}
+	}
+	rename("comment_mentions", "comment_mentions_away")
+
+	timers := clocktest.New(time.Time{})
+	deps := rig.deps(t)
+	deps.IntentStore = tracedStore(t, rig.database, &slowAdoptionRead{timers: timers, took: 30 * time.Second})
+	outbox := New(deps)
+	outbox.clock = timers
+	failed := make(chan struct{})
+	var once sync.Once
+	outbox.afterIntentPassArmed = func(time.Duration) { once.Do(func() { close(failed) }) }
+	atRest := restReading(t, outbox)
+	t.Cleanup(runOn(t, outbox))
+	waitFor(t, "the first pass, whose adoption fails, to end", func() bool {
+		select {
+		case <-failed:
+			return true
+		default:
+			return false
+		}
+	})
+
+	atRest("the holder resting, whose start wakes the pass no more")
+
+	// The insert's notice wakes one pass, a retry.BaseDelay after the failure.
+	timers.StepWall(retry.BaseDelay)
+	if _, err := rig.database.Pool.Exec(t.Context(), `
+		insert into delivery_intents (
+			post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id, next_attempt_at
+		)
+		values ('message', $1, $2, 1, $3, 'direct', 'steer', $4, now())
+	`, due, "session:"+newSession, newSession, due+":steer"); err != nil {
+		t.Fatalf("seed the intent that is due: %v", err)
+	}
+	awaitIntentSettled(t, rig.database, intentsOfPost(t, rig.database, due)[0].ID)
+	if sends := listener.sendsUnder(due + ":steer"); len(sends) != 1 {
+		t.Fatalf("the stand-in took %v for the due intent while the adoption fails, want one send", sends)
+	}
+	if got := intentsOfPost(t, rig.database, old); len(got) != 0 {
+		t.Fatalf("the old attempt has the intents %+v while the adoption cannot read, want none", got)
+	}
+
+	rename("comment_mentions_away", "comment_mentions")
+	timers.StepWall(adoptRetry - retry.BaseDelay)
+	outbox.signalIntents()
+	waitFor(t, "the old attempt to be adopted adoptRetry after the failure", func() bool {
+		return len(intentsOfPost(t, rig.database, old)) == 1
+	})
+	awaitIntentSettled(t, rig.database, intentsOfPost(t, rig.database, old)[0].ID)
+	if sends := listener.sendsUnder(old + ":steer"); len(sends) != 1 {
+		t.Fatalf("the stand-in took %v for the adopted attempt, want one send", sends)
 	}
 }

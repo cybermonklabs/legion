@@ -15,6 +15,20 @@ import (
 	"github.com/sjawhar/envoy/natsversion"
 )
 
+// HubGate is whether a service on the hub serves, by the build of the server its connection is on
+// (natsversion.HubRefusal): nil while the hub's rule does not check the service, which reads
+// nothing, and otherwise nil only while the rule passes that server's build; an error wraps
+// natsversion.ErrHubNotFixed or natsversion.ErrHubUnread. It checks once per server the connection
+// is on: at the first Serving, and again once a reconnect, or a client's replacement connection,
+// puts it on another server. It reads no other server, so during a hub rollout a service can serve
+// while a server that is not fixed leads the streams it uses.
+//
+// It reads the build from the INFO the server sent first when the bus dialled it, which the bus's
+// dialer keeps for each socket it hands nats.go (severableConn), since nats.go keeps no git_commit
+// of the INFO it reads. Every connection of Connect, ConnectOwningStream and Dial is dialled so,
+// and its INFO comes before any TLS, since the bus never sets nats.go's TLSHandshakeFirst. A
+// connection the bus did not dial has no such INFO, and is refused once the rule checks the
+// service.
 type HubGate struct {
 	refusal func(context.Context, func(context.Context) (natsversion.HubBuild, error)) error
 
@@ -31,12 +45,19 @@ type gateLink struct {
 
 var errNoConnection = fmt.Errorf("%w: the gate has no connection to the hub to check", natsversion.ErrHubUnread)
 
+// NewHubGate is the gate of service, whose connections to the hub connections answer, each a
+// Client's Connection, which the client replaces after a close, or a connection Dial returned. A
+// service with more than one connection to the hub passes each one, and serves only while the
+// server every one of them is on passes.
 func NewHubGate(service natsversion.Service, connections ...func() *nats.Conn) *HubGate {
 	return newHubGate(func(ctx context.Context, read func(context.Context) (natsversion.HubBuild, error)) error {
 		return natsversion.HubRefusal(ctx, service, read)
 	}, connections)
 }
 
+// NewHubGateForTest is NewHubGate checking rule in place of the hub's own rule, which is unset
+// until a release hold or the first fixed build, for a test of a service on the hub. t keeps it
+// out of a service's own code.
 func NewHubGateForTest(t testing.TB, service natsversion.Service, rule natsversion.HubRule, connections ...func() *nats.Conn) *HubGate {
 	t.Helper()
 	return newHubGate(func(ctx context.Context, read func(context.Context) (natsversion.HubBuild, error)) error {
@@ -52,6 +73,10 @@ func newHubGate(refusal func(context.Context, func(context.Context) (natsversion
 	return g
 }
 
+// Serving answers nil while the service may serve, and otherwise the refusal it stops serving on:
+// the first of its connections whose server does not pass. The service asks it at start, and
+// again whenever it would serve after a connection event. A check waits out a reconnect, up to
+// natsversion.VersionWait or the end of ctx, and then answers natsversion.ErrNotConnected, wrapped.
 func (g *HubGate) Serving(ctx context.Context) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()

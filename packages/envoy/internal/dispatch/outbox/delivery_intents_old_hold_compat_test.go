@@ -31,6 +31,16 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
+// TestAnOldPublisherHoldingPastAClaimLapseSharesTheNewRelaysKey models an old sweep with the
+// current OwedMentionAttemptSQL predicate; it does not execute an old binary or freeze the old
+// predicate. A real duty.Hold renews on the test database's clock, and a real new outbox stands by.
+// The listener's HTTP and registry are a stand-in, but its send publishes to real JetStream with
+// the same message ID as the listener's keyed send. JetStream decides whether a second copy is stored.
+//
+// The old sweep sends after the claim lapses and dies before recording its answer. Once that claim
+// lapses too, the new holder retries the intent. The key-mismatch control changes only the intent's
+// key after the old send and requires the same one-copy oracle to reject the resulting two copies.
+// The unclaimed-write control exercises the old selection inside a rolled-back transaction.
 func TestAnOldPublisherHoldingPastAClaimLapseSharesTheNewRelaysKey(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

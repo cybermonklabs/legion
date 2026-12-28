@@ -282,6 +282,14 @@ func (f owedWindowFixture) writeFillers(t *testing.T, kind ItemKind, state windo
 	}
 }
 
+// writeWindowItems writes count items of kind in state and answers their ids: the items, a
+// block row of each, the state rows their kind's trigger made (settled to state.sum and to the
+// marker the state carries, as an index that cleared owed_at and a write of the windows that
+// cleared windows_owed_at leave them), the stamp of the state their windows were written from,
+// and one window row each. Each table is written by one statement however many items there
+// are: every row trigger fires for each row as it would for an item written alone, and the
+// statement triggers on embeddings, which record search coverage, fire once for the statement,
+// so the coverage delta of count window rows is one row counting them all.
 func writeWindowItems(t *testing.T, tx pgx.Tx, kind ItemKind, writer itemWriter, state windowState, count int) []string {
 	t.Helper()
 	ctx := context.Background()
@@ -341,6 +349,11 @@ func (f owedWindowFixture) owedIDs(kind ItemKind) []string {
 	return owed
 }
 
+// Every item whose windows do not stand for its blocks is listed, and every item whose windows
+// do stand for them is not: the stamp missing, the stamp standing at another state, the window
+// row gone, the only block removed and the item indexed to no block at all are each owed, and
+// one the block index has not reached and one whose null sum the stamp reads as the empty
+// string are each not.
 func TestItemsOwedWindowsListsTheItemsWhoseWindowsDoNotStandForTheirBlocks(t *testing.T) {
 	t.Parallel()
 	fixture := newOwedWindowFixture(t, windowStates)
@@ -365,6 +378,9 @@ func (f owedWindowFixture) describe(kind ItemKind, listed []string) string {
 	return lines.String()
 }
 
+// The answer is paged by id past after, limit ids at a time, and walking it a page at a time
+// reaches every owed item once and in id order, which is the walk the window arm makes
+// (docs.windowDrift).
 func TestItemsOwedWindowsPagesTheOwedItemsByID(t *testing.T) {
 	t.Parallel()
 	fixture := newOwedWindowFixture(t, windowStates)
@@ -396,6 +412,13 @@ func TestItemsOwedWindowsPagesTheOwedItemsByID(t *testing.T) {
 
 var windowPlanSettings = []string{"set local enable_seqscan = off"}
 
+// Each kind's listing of the items owed their windows, held to that kind's own partial index.
+//
+// Each kind is read in a parallel subtest of its own, on a database of its own holding that
+// kind's states and windowFixtureFillers more items whose windows stand. A subtest reads its
+// plans on a connection of its own, since a connection runs one transaction at a time and each
+// plan is read in a transaction on it, and keeps IndexKeys of its own, whose cache is a map no
+// two subtests may write at once.
 func TestItemsOwedWindowsReadsThePartialIndex(t *testing.T) {
 	t.Parallel()
 	for _, kind := range []ItemKind{ItemComment, ItemMessage, ItemAsk} {

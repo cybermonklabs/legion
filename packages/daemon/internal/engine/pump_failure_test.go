@@ -14,6 +14,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+// A failed backoff write must delay another delivery even if another commit wakes the pump: the
+// handler runs again no sooner than PumpRetryFirst after it failed, though a wake came between.
 func TestFailedBackoffStillWaitsBeforeRetrying(t *testing.T) {
 	t.Parallel()
 	st := storeRig(t, `create function refuse_message_backoff() returns trigger language plpgsql as $$ begin raise exception 'refused'; end $$;

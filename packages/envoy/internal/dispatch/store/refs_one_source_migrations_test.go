@@ -8,6 +8,12 @@ import (
 
 const beforeRefsOneSource = 20261224031500
 
+// Every delete from refs_forms_owed relays what it removes into refs_one_source_owed, whoever
+// sends it: the release before settles a source's row of the first queue as soon as it has indexed
+// the text by its own rule, clears what the Decisions, store forms and result forms relays wrote in
+// the statement after it, and knows nothing of the one source queue, so the row relayed there
+// stays. Only a source that still exists is relayed, an issue message needs its issue, a delete
+// that removes nothing relays nothing, and a row already owed keeps its enqueued_at.
 func TestTheRefsFormsDeleteRelaysToTheOneSourceQueue(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -73,6 +79,13 @@ func TestTheRefsFormsDeleteRelaysToTheOneSourceQueue(t *testing.T) {
 		owedSource{"message", fixture.message})
 }
 
+// The migrations owe nothing at migrate time: on a database holding text the one source rule can
+// change, a comment writing a key in a code span and an ask a document block holds, migrating
+// leaves the bootstrap queue and the live queue empty, and creates the seed's cursor at the start
+// of every kind, in the order the forms duty seeds them (refs.SeedOneSourceBatch): ask, comment,
+// message, artifact, each with no key read and not finished. The duty seeds in batches of its own
+// (INFRA-4847's ruling on #10408); a scan of the source tables here would hold the deploy's
+// migrate step for a time that grows with the data.
 func TestTheRefsOneSourceMigrationsOweNothingAndStartTheSeedsCursor(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -118,6 +131,9 @@ func TestTheRefsOneSourceMigrationsOweNothingAndStartTheSeedsCursor(t *testing.T
 	}
 }
 
+// The drain's reads of both queues, exactly as refs.ListOwedAfter runs them, go through each
+// queue's own index in the order the index holds, as the forms queue's do
+// (TestTheRefsFormsDrainReadsItsIndexInOrder).
 func TestTheRefsOneSourceDrainsReadTheirIndexesInOrder(t *testing.T) {
 	t.Parallel()
 	store := openMigratedTestStore(t, latestVersion)

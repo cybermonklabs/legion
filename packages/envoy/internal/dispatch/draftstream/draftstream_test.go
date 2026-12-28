@@ -73,6 +73,8 @@ func frames(t *testing.T, response *http.Response) []string {
 	return got
 }
 
+// Serve sends the whole draft so far each time it changes, and not again while it stays the same;
+// a draft that goes back to null, as a new try's does, is sent too.
 func TestServeSendsTheWholeDraftEachTimeItChanges(t *testing.T) {
 	t.Parallel()
 	got, _ := served(t, time.Minute,
@@ -84,6 +86,7 @@ func TestServeSendsTheWholeDraftEachTimeItChanges(t *testing.T) {
 	}
 }
 
+// A run that is already done answers one end frame, and nothing after it.
 func TestServeEndsWithOneEndFrame(t *testing.T) {
 	t.Parallel()
 	got, returned := served(t, time.Minute, read{draft: `null`, done: true})
@@ -93,6 +96,8 @@ func TestServeEndsWithOneEndFrame(t *testing.T) {
 	testwait.Receive(t, "Serve's return", returned)
 }
 
+// A run that ends with its draft cleared, or with any draft, sends no draft frame as it ends: the
+// reader keeps the last draft it got until it reads the run's final state.
 func TestServeSendsNoDraftOnceTheRunIsDone(t *testing.T) {
 	t.Parallel()
 	for _, last := range []string{`null`, `{"body":"Hold"}`} {
@@ -103,6 +108,7 @@ func TestServeSendsNoDraftOnceTheRunIsDone(t *testing.T) {
 	}
 }
 
+// A run that never ends ends its stream at the stream's bound, with one end frame.
 func TestServeEndsAtItsBound(t *testing.T) {
 	t.Parallel()
 	got, _ := served(t, time.Second, read{draft: `{"body":"Ship"}`})
@@ -111,6 +117,7 @@ func TestServeEndsAtItsBound(t *testing.T) {
 	}
 }
 
+// A reader that goes ends Serve, which reads the run no more.
 func TestServeEndsWhenTheReaderGoes(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC))

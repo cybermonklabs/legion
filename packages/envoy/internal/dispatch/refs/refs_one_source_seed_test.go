@@ -19,9 +19,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
+// unbatchedOneSourceSeed is the one-statement seed #10408 carried before the batched one, the
+// reference the batched seed is held to.
+//
 //go:embed testdata/unbatched_one_source_seed.sql
 var unbatchedOneSourceSeed string
 
+// oneSourceSeedSample is the read-only sampled count an operator runs on production.
+//
 //go:embed testdata/refs_one_source_seed_sample.sql
 var oneSourceSeedSample string
 
@@ -127,6 +132,16 @@ func seedInBatches(t *testing.T, tx pgx.Tx, limit int, clk clock.Clock) []OneSou
 	return nil
 }
 
+// The batched seed owes exactly the corpus's own list of rows (seedCorpus) whatever its batch
+// size: one source a batch, two, three, or more than any kind holds. Its pre-filter holds for
+// those and three more, a comment and an ask whose key stands in prose beside a code span and a
+// block ask whose block left its document, which it parses and does not owe: the control that the
+// parse decides. The one-statement seed this one
+// replaced (unbatchedOneSourceSeed) owed every one of those and two more besides, texts whose
+// edges the rule does not move. Each batch reads one kind, in the cursor's order (ask, comment,
+// message, artifact), and the batch that reads a kind to its end says so; the last says the seed
+// is done, and a batch after it reads nothing and says done again. Each batch's held time is read
+// on the clock it is given, from its begin to its commit.
 func TestTheBatchedSeedOwesWhatTheOneStatementSeedOwed(t *testing.T) {
 	t.Parallel()
 	tx := formsOwedFixture(t)
@@ -224,6 +239,14 @@ func sampledCounts(t *testing.T, tx pgx.Tx, section string) map[string]string {
 	return counts
 }
 
+// The sampled count an operator runs on production (testdata/refs_one_source_seed_sample.sql)
+// reads the seed's own pre-filter, so what it counts is what the seed parses, the most it can owe.
+// With its sample taken to every block, its count of each kind is the number of sources the
+// batched seed parsed and its sampled count the table's. A control drops the indented block's
+// marker from its comment predicate and the counts no longer agree, so the comparison can fail.
+// The file is read only: it begins a read-only transaction and rolls back, it holds no statement
+// that writes, and it runs whole on a database; a write in such a transaction is refused (25006),
+// which is the guard it relies on.
 func TestTheSampledCountReadsTheSeedsOwnPredicates(t *testing.T) {
 	t.Parallel()
 	section := sampleSection(t, oneSourceSeedSample)

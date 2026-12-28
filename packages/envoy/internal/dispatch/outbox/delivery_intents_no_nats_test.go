@@ -8,6 +8,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
+// TestARelayWithNoNATSDeliversIntents: where NATS is off, the outbox's relay-only loop - the same
+// publisher hold, the intent pass alone, no event published - relays every due intent whatever its
+// event's state (dispatch://INFRA-7343, plan v9, W1 and W4's "No NATS"). The outbox is built with
+// no publisher (Deps.Publisher nil). s-quiet holds issue T-1, and a person's earlier message on
+// it, which no outbox there ever publishes, owes s-quiet's subject the claimant's copy: under the
+// copy rule of a deployment that publishes it would hold s-quiet's mention back for ever. A
+// comment mentions s-quiet and the role r-quiet, held by s-quiet-holder: the relay sends the
+// session's intent to s-quiet and the role's to s-quiet-holder, marked with the role, while the
+// outbox holds the publisher hold, and settles both sent; the comment's event and the earlier
+// message stay unpublished.
 func TestARelayWithNoNATSDeliversIntents(t *testing.T) {
 	t.Parallel()
 	const session, role, holder = "s-quiet", "r-quiet", "s-quiet-holder"

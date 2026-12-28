@@ -1,3 +1,4 @@
+
 package bus
 
 import (
@@ -8,6 +9,8 @@ import (
 	"github.com/nats-io/nats.go"
 )
 
+// StreamConsumerNamesSubject is the subject of a request for one page of the notification stream's
+// consumer names (consumerNamesOn).
 const StreamConsumerNamesSubject = "$JS.API.CONSUMER.NAMES." + Stream
 
 type consumerNamesPage struct {

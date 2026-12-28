@@ -23,6 +23,17 @@ func contractsFixture(name string) string {
 
 var workerKinds = []string{"launch", "prompt", "prompt_result", "prompt_confirmed", "prompt_refused", "release", "end", "notice", "send_back", "tick"}
 
+// The worker-events case publishes the message the daemon's outbox publishes for a worker row:
+// through the listener's publish route, on the worker subject of the daemon's token
+// (contracts.LegionWorkerSubject, which the daemon's notify.WorkerTopic is held to through
+// fixtures/subject-project.json), under a timed outbox key (record.OutboxPublishKey, held to
+// fixtures/dedupe-keys.json), with the daemon's payload, byte for byte as JSON, from its
+// golden. So a change of the daemon's worker event that the case does not follow fails here, rather
+// than the case testing a message the daemon no longer sends. The golden holds every kind of worker
+// event, a fresh launch and a resumed one, and a sent result and a timed-out one.
+//
+// The controls are a golden whose events moved, a wrong topic, a renamed payload field, a
+// foreign key, a legacy key without a timestamp, and a timestamp in a noncanonical form.
 func TestTheWorkerEventsCaseIsTheMessageTheDaemonPublishes(t *testing.T) {
 	t.Parallel()
 	loaded, err := telemetrytest.LoadCase(workerEventsCase)

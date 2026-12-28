@@ -1,3 +1,10 @@
+// Package lanerepair reads a repository's named CI objects from GitHub and publishes each answer
+// on notifications.github.<owner>.<repo>.ci.repair. Dispatch's CI intake applies each answer.
+// A read and its publish are two calls (Publisher.Read and Publisher.PublishRead), so a caller
+// sees the answers before the last message goes out; Publisher.Repair runs both. The package keeps
+// no store, queue or timer: a caller names each object and decides when to read it.
+//
+// Only publisher.go touches the hub; this file holds the read's types and its readers.
 package lanerepair
 
 import (
@@ -16,8 +23,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 )
 
+// SuiteRuns is the Object kind of one check suite's newest-attempt runs, listed with
+// filter=latest: each listed run is its own Answer of kind check_run, and the listing's last
+// message carries listing_last and the step's listing_result.
 const SuiteRuns = "suite_runs"
 
+// Object is the one object a read names: its kind (a CI-lane kind, or SuiteRuns), its repository
+// as owner/repo, its head commit, its id (0 for a status), the attempt it is read at (0 where none
+// applies; for SuiteRuns the counted newest attempt), and for a status its context.
 type Object struct {
 	Kind, Repo, HeadSHA string
 	ID                  int64
@@ -32,6 +45,10 @@ func (o Object) answerKind() string {
 	return o.Kind
 }
 
+// Answer is one answer of a read: its kind and id, GitHub's HTTP status, the phase it failed in
+// (contracts.RepairPhaseToken where minting the installation's token failed, else
+// contracts.RepairPhaseObject), whether GitHub's body was past what the hub or the client takes
+// (TooLarge), and GitHub's body, nil where GitHub answered none or the read failed.
 type Answer struct {
 	Kind     string
 	ID       int64
@@ -50,6 +67,8 @@ type Answer struct {
 // which publishes nothing.
 type Reader func(ctx context.Context, client *githubapp.Client, token string, o Object) ([]Answer, error)
 
+// Read is one read of an object: the object, the notification stream's last sequence when the read
+// began and the stream's epoch (bus.StreamEpoch: microseconds), the read's time, and its answers.
 type Read struct {
 	Object        Object
 	Boundary      uint64
@@ -58,6 +77,10 @@ type Read struct {
 	Answers       []Answer
 }
 
+// Fields are what a caller adds to every message of a read: its reason (one of contracts' repair
+// reasons), the need of D7 that started it ("1" to "10"), the listing's outcome (on a SuiteRuns
+// read's last message alone), and W1-D's marker delivery and cuts (reason
+// contracts.RepairBodyOmitted alone).
 type Fields struct {
 	Reason, Need, ListingResult, Delivery string
 	Cut                                   []contracts.Cut

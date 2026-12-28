@@ -18,25 +18,41 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+// KeptCounts is one process's worker of the ask's kept count. Each unit of its work is one
+// REPEATABLE READ transaction: the pending rows turned into marks of the asks they reach, then the
+// marked asks counted again, then the asks with no count under this build's definition and the
+// current storage counted, the newest first. A count is written with the marks of its ask that its
+// snapshot holds deleted; a worker whose snapshot is older than another's count of the same ask
+// fails on the ask's row (40001), so it never replaces a newer count, and the marks it did not see
+// stay for the next unit. After each unit it waits as long as the unit took, so it holds at most
+// half of one connection, as the comment lists' warm-up does. It stores nothing while the storage
+// identity is empty or the triggers are not this build's, says so once, and then runs a unit only
+// at a wake or after keptCountRetry. Every transaction it opens begins with keptCountBegin, so none
+// holds a migration's concurrent index build, which waits for every older snapshot, for long: a
+// unit its bounds end rolls back, the pending rows and marks it read stay for a later unit, and a
+// batch of asks to fill, taken off the list before its unit began, waits for the next read of that
+// list. From the first unit a bound ends, each unit counts one ask (countBatchSize), and a recount
+// that cannot count its one ask within the bounds leaves it marked and goes on with the marked asks
+// after it (recountAfter), so an ask that cannot be counted within the bounds holds back no other.
 type KeptCounts struct {
-	Pool         *store.Pool
-	Clock        clock.Clock
+	Pool *store.Pool
+	Clock clock.Clock
 	BeforeCommit func(asks []string)
 
-	manifest     string
-	fill         []string
-	fillAfter    time.Time
-	warned       bool
-	unstored     bool
-	singleCount  bool
+	manifest  string
+	fill      []string
+	fillAfter time.Time
+	warned    bool
+	unstored bool
+	singleCount bool
 	recountAfter string
 }
 
 const (
-	keptCountBatch            = 10
-	keptCountFillList         = 1000
-	keptCountRoll             = 10 * time.Minute
-	keptCountRetry            = 5 * time.Second
+	keptCountBatch = 10
+	keptCountFillList = 1000
+	keptCountRoll = 10 * time.Minute
+	keptCountRetry = 5 * time.Second
 	keptCountStatementBound   = 3500 * time.Millisecond
 	keptCountTransactionBound = 4500 * time.Millisecond
 )
@@ -63,6 +79,12 @@ func (w *KeptCounts) trustedStorage(ctx context.Context, q store.Queryer) (strin
 	return storage, nil
 }
 
+// Run runs the worker until ctx ends: a unit at once, then the next one when the last has waited
+// as long as it took, or, after a unit that failed, keptCountRetry where that is longer; once no
+// unit has work it waits for wake, which the marking triggers' channel (KeptCountsChannel) signals
+// at each writer's commit and after each LISTEN of the process's hub, or for the next read of what
+// is left to fill, or, after a unit that stored nothing because the storage was not trusted, for
+// keptCountRetry.
 func (w *KeptCounts) Run(ctx context.Context, wake <-chan struct{}) {
 	clk := w.clock()
 	for ctx.Err() == nil {
@@ -106,6 +128,9 @@ func (w *KeptCounts) wait(ctx context.Context, clk clock.Clock, wake <-chan stru
 	}
 }
 
+// Pass runs one unit: the pending rows if any, else the marked asks if any, else the next asks
+// to fill. worked says it did one; a unit another transaction's commit refused worked too, since
+// a later one takes the same work.
 func (w *KeptCounts) Pass(ctx context.Context) (worked bool, err error) {
 	w.unstored = false
 	for _, unit := range []func(context.Context) (bool, error){w.expand, w.recount, w.fillNext} {
@@ -396,6 +421,23 @@ func keptAskCountAs(ctx context.Context, q store.Queryer, statement, ask string,
 	return count, nil
 }
 
+// keptCountKeysSQL is the reader keys whose count of ask $1 can differ from the first part, the
+// kinds whose predicate compares the whole credential bound as $2: the key (graphstore.AuthorKeySQL,
+// or graphstore.CredentialKeySQL for those kinds) of each node reserved for its author that a row
+// of an arm names as its source, at the ask or at a part of it, whatever else the arm asks of the
+// row. Each arm gates a row on its one source's visibility, so the count of a reader is the first
+// part plus what that reader's author key adds and what its credential key adds.
+//
+// Every arm reads its table by an index on the target, and each source is looked up in graph_nodes
+// by its key, so one ask's read costs its links, not the tables' size, and stays within the unit's
+// bounds. The graph_tuples arm says to_kind <> 'value', always true of a target, since that proves
+// the predicate of graph_tuples_as_of_in, the one index on the target whose predicate the arm can
+// prove: the planner proves no partial index's predicate from the targets' kinds, and without it
+// scans the whole table. Its test of from_kind is in byte order, written on the literal, so that no
+// index keys it, as currentRelationsFrom's is: under statistics that read block tuples as rare a
+// plan could otherwise key graph_tuples_as_of_out on the kind and read every block tuple. The
+// lateral lookup's offset 0 keeps the sources the outer side: a planner that estimates few nodes
+// reserved for their author would otherwise read the sources once for each such node.
 var keptCountKeysSQL = func() string {
 	sources := []string{
 		`select case r.from_kind when 'lens_block' then 'block' else r.from_kind end,
@@ -429,6 +471,16 @@ var keptCountKeysSQL = func() string {
 		order by 1`
 }()
 
+// keptPendingReach is the common table expressions that name, as pending_reached (ask), each ask
+// the pending rows taken selects (kind, key) reach in the snapshot of the statement they are part
+// of: a graph node by every link whose source it is, a block row of an item by its links, a
+// document block by its tuples, by each tuple whose target it is and by each block_refs row whose
+// target it is and whose types block_ref_listed reads, an artifact by its links, and a link to a
+// part by the part's ask. The worker marks what they name (keptCountExpandSQL), and a read takes
+// an ask they name for marked (keptAskCountStatement), so the two reach the same asks. With no
+// pending row taken, the joins run under a one-time filter that is false, so a read of exact stored
+// counts reads no row of the counted tables whatever join the planner picks: a join can read its
+// other side before it finds the taken side empty.
 func keptPendingReach(taken string) string {
 	linked := []string{
 		`select r.to_kind, r.to_id from pending_node n join refs r on r.from_kind = n.kind and r.from_id = n.id`,

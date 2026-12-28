@@ -3,12 +3,10 @@ package graphcensus
 import (
 	"context"
 	"fmt"
-	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -159,6 +157,49 @@ func storedOwners(authors string) string {
 	where owner.asserted`
 }
 
+// recordedSessions are the sessions a row of the store names or an event of the log has named,
+// each once, with the first event that named it (null for a session only a row names) and the
+// earliest time a row or an event names it. They are every write R14 records a session from: a
+// comment a session wrote (graphstore.AuthorOf), as its row names it (commentWriters); every
+// session a delivery reached - a comment mention's and a targeted message's attempt alike,
+// whether the outbox's record states it (outbox.deliveredGraph) or the attempt's own settle does
+// (graphstore.QueueReached), and a fallback copy the outbox published to a session's own topic or
+// on Dispatch's form of its copy (outbox.fallbackDelivered, model.SessionOfTopicSQL); an ask
+// a session opened, every session that follows an ask now, and every session an ask.follower_added event
+// ever named (asks.Follow), so a follower added and removed before the store existed is held to a
+// node as well. A node is history and never goes, so a session that once followed still owes it.
+// The same holds of a session that asked: every session an ask.opened event named as the ask's
+// author is read too, so a session that asked still owes its node whatever becomes of the ask's
+// row, and the log keeps addressing it. And every session that wrote a decision, a reading or an
+// ask the store names an author of (storedAuthors).
+//
+// A comment mention's attempt is read twice for the same reason: as its row, and as the
+// comment.delivery receipt its settle appends in the transaction that records the session
+// (api's settleRelayIntent), from which the outbox records that session as well
+// (outbox.mentionReached). The attempt's row cannot exist without its comment, and the receipt
+// keeps its state and its session id in the log whatever becomes of either, so a session only a
+// mention reached stays held to that receipt. A fallback copy's row carries no foreign key to its
+// comment, and it holds its session as the attempt's receipt does.
+//
+// R14 is exact about which attempt is a delivery: an attempt the listener took is one, and a
+// pending or failed one is not. So this binds the two states that mean it
+// (model.DeliveryTakenStatesSQL), on an attempt's row and on its receipt alike, the test the
+// writers bind too (graphstore.QueueReached, outbox.mentionReached): an attempt still pending has
+// reached nobody yet and a failed one never will, and counting either here would hold the store to
+// a node no writer is meant to have written. A queued attempt later answered is read by the same
+// test before and after, so the flip to sent owes no node the settle did not already write.
+//
+// Only the comments the store holds name a session here (commentWriters), for the reason
+// commentWriterPeople binds the same: a comment left out of the store records no author at all.
+// The author of a run going_requests holds is a session here where the row's author is one, and
+// the author of a reasoning node, or of a run whose row is gone, where its authored_by names one
+// (storedAuthors).
+//
+// It is one definition read by two: the census's session row side and the backfill's session
+// pass (backfillSessions), so the sessions the backfill gives a node are exactly the sessions the
+// census holds to one, as addressedRoles is for roles. authors is the relation storedAuthors is
+// read as: the census binds what it read once (censusAuthors), the backfill reads it in its own
+// statement (inlineAuthors).
 func recordedSessions(authors string) string {
 	return `
 	select id, min(event) as event, min(at) as at from (
@@ -175,9 +216,9 @@ func recordedSessions(authors string) string {
 		select d.session_id, null, d.created_at from message_deliveries d
 		where coalesce(d.session_id, '') <> '' and d.state in ` + model.DeliveryTakenStatesSQL + `
 		union all
-		select substring(f.destination from ` + strconv.Itoa(len(contracts.AgentTopicPrefix)+1) + `), null, f.created_at
+		select ` + model.SessionOfTopicSQL("f.destination") + `, null, f.created_at
 		from comment_fallback_copies f
-		where f.published and f.destination like '` + contracts.AgentTopicPrefix + `%'
+		where f.published
 		union all
 		select a.author->>'id', null, a.created_at from asks a
 		where a.author->>'kind' = 'session' and coalesce(a.author->>'id', '') <> ''

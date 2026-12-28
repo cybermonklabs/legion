@@ -60,6 +60,43 @@ func TestNextStoredMessageReadsByFilterAfterASequence(t *testing.T) {
 	}
 }
 
+func TestAStoredMessageKeepsItsDirectGetHeaders(t *testing.T) {
+	t.Parallel()
+	client, err := ConnectOwningStream([]string{testnats.URL(t)})
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(client.Close)
+	const bucket, key, reply = "stored_header_reads", "answered", "notifications.agent.ses_direct_get_answer"
+	kv, err := client.JS().CreateKeyValue(&nats.KeyValueConfig{Bucket: bucket})
+	if err != nil {
+		t.Fatalf("create the bucket: %v", err)
+	}
+	if _, err := kv.Put(key, []byte(`{"topic":"notifications.agent.ses_direct_get_answer"}`)); err != nil {
+		t.Fatalf("write the key: %v", err)
+	}
+	directGetAnswerOnto(t, client.Conn, bucket, key, reply)
+	stored := storedAnswerOn(t, client, reply)
+	decoded, err := nats.DecodeHeadersMsg(stored.HeaderBlock)
+	if err != nil {
+		t.Fatalf("decode the stored header block %q: %v", stored.HeaderBlock, err)
+	}
+	for header, want := range map[string]string{nats.JSStream: "KV_" + bucket, nats.JSSubject: "$KV." + bucket + "." + key, nats.JSSequence: "1"} {
+		if got := decoded.Get(header); got != want {
+			t.Errorf("the stored block %q holds %s %q, want %q", stored.HeaderBlock, header, got, want)
+		}
+	}
+	if stamp := decoded.Get(nats.JSTimeStamp); stamp == "" {
+		t.Errorf("the stored block %q holds no %s", stored.HeaderBlock, nats.JSTimeStamp)
+	}
+}
+
+// StoredMessageExists reads the one sequence it is given: true for a message the stream holds,
+// false for one a DeleteMsg removed from inside the stream, though the stream holds the message
+// after it, and false for a sequence past the stream's last. The stream's state counts that hole
+// (sessionStreamState.numDeleted), and counted none before the delete, and so does the read the
+// presence observer makes of it (SessionConsumers.StreamPresence). A read the stream does not
+// answer with a message or its absence proves nothing, and is an error: here, with no stream.
 func TestStoredMessageExistsReadsOneSequence(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)

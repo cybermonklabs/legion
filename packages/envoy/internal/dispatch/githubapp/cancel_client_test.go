@@ -235,6 +235,13 @@ func setHeaders(w http.ResponseWriter, headers map[string]string) {
 	}
 }
 
+// The cancel's two tokens are minted by the repository's name for that repository alone, with
+// exactly their permission set, and with no installation-wide token minted first. GitHub's answer
+// is proved before a token is used: another repository, every repository, a permission past the
+// request or short of it, and an expired token are each refused, and a refused token is neither
+// registered nor cached. An answer that omits the repository list is read under the new token,
+// bounded to two rows. A grant short of a set mints nothing, and a grant without Actions write
+// sends no force-cancel.
 func TestCancelTokensAreRepositoryScoped(t *testing.T) {
 	t.Parallel()
 	const (
@@ -260,16 +267,16 @@ func TestCancelTokensAreRepositoryScoped(t *testing.T) {
 		return func(answer map[string]any) { answer[field] = value }
 	}
 	for _, row := range []struct {
-		name    string
-		grant   map[string]string
-		answer  func(map[string]any)
-		list    string
-		call    func(context.Context, *CancelClient) error
+		name   string
+		grant  map[string]string
+		answer func(map[string]any)
+		list   string
+		call   func(context.Context, *CancelClient) error
 		token   string
 		refusal error
-		minted  string
-		bodies  []string
-		sent    []string
+		minted string
+		bodies []string
+		sent   []string
 	}{
 		{name: "the read token names the repository and asks for Actions and Contents read", call: readToken,
 			token: "ghs_88_read_1", bodies: []string{readBody}, sent: []string{lookup, mint}},
@@ -370,6 +377,12 @@ func TestCancelTokensAreRepositoryScoped(t *testing.T) {
 	}
 }
 
+// Each verified token is cached until tokenExpirySlack before GitHub's expiry, one per repository
+// and set, so a second use within that makes no token call, and the token past it is minted again.
+// A use GitHub refuses with a 401, or with a 403 that is no rate limit, drops the token and makes
+// the next use read the installation's grant again before it mints; a rate-limited 403 drops
+// nothing. A grant taken away stops the write token's mint, and is found again once the grant read
+// lapses, so no token or grant becomes a permanent no-op.
 func TestCancelTokenCacheAndExpiry(t *testing.T) {
 	t.Parallel()
 	fake := startCancelGitHub(t)
@@ -504,6 +517,9 @@ func isRateLimit(err error) bool {
 	return ok
 }
 
+// The cancel App's JWT calls are held and recorded under its own scope, app:<id>, and the primary
+// App's under AppScope, so a limit either App meets holds that App alone, across processes. Calls
+// made with a token stay under the token's installation, each App's installation apart.
 func TestCancelAppLimitsAreIndependent(t *testing.T) {
 	fake := startCancelGitHub(t)
 	fake.change(func(f *cancelGitHub) {
@@ -591,6 +607,13 @@ func TestCancelAppLimitsAreIndependent(t *testing.T) {
 	}
 }
 
+// Every attempt the cancel client makes is observed with its endpoint's template, never its path or
+// query, the cancel App's ID, the installation, GitHub's status and the rate-limit headers the
+// answer carried, absent ones absent: the installation lookup and the mints its JWT signs, each
+// kind of read with the read token, a conditional read GitHub answers 304, and force-cancels
+// answered 202 and 409 with the write token. Each request carries the headers its kind needs and
+// no other, and each call made with a token is counted on the process's rate counter under the
+// caller kind its context carries.
 func TestCancelRequestHeadersAndKinds(t *testing.T) {
 	t.Parallel()
 	const (
@@ -741,6 +764,11 @@ func TestCancelRequestHeadersAndKinds(t *testing.T) {
 	}
 }
 
+// The cancel client's installation reaches the process's github_rate set: each token it mints is
+// of its App's installation on the repository's owner, which it tells the counter of
+// (githubrate.Counter.SeeInstallation), and its reads and force-cancels are counted under that
+// installation, the message the set now holds. No list of the process names the cancel App's
+// installations, so without the word its calls reach no message.
 func TestTheCancelClientsInstallationIsSeenWithItsCalls(t *testing.T) {
 	t.Parallel()
 	fake := startCancelGitHub(t)
@@ -782,6 +810,10 @@ func TestTheCancelClientsInstallationIsSeenWithItsCalls(t *testing.T) {
 	}
 }
 
+// A short page still follows its next link, using the original repository path and
+// filters rather than the link's URL. Cancellation alone requires consecutive pages;
+// malformed, repeated, skipped, foreign and oversized next links fail without another
+// request. A caller splitting an oversized window can stop after its first page.
 func TestCancelListingFollowsOnlyConsecutiveLinks(t *testing.T) {
 	t.Parallel()
 	const (

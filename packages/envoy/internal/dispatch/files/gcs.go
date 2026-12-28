@@ -17,6 +17,10 @@ import (
 	htransport "google.golang.org/api/transport/http"
 )
 
+// GCS is a Store over one Google Cloud Storage bucket, through the JSON API. It needs exactly two
+// permissions on the bucket, storage.objects.create and storage.objects.get (roles/storage.objectCreator
+// and roles/storage.objectViewer cover them), and never overwrites or deletes an object: every
+// write carries a create-only precondition, and no call it makes deletes.
 type GCS struct {
 	bucket *storage.BucketHandle
 }
@@ -25,6 +29,10 @@ var _ Store = (*GCS)(nil)
 
 var healthProbeSHA = strings.Repeat("0", 64)
 
+// NewGCS stores files in bucket with Application Default Credentials: on GKE, the pod's Workload
+// Identity principal; elsewhere GOOGLE_APPLICATION_CREDENTIALS or a gcloud login. Dispatch finds
+// the credentials here and the client fetches a token on the first request. opts let tests point
+// the HTTP client at a loopback bucket (filestest.ServeGCS); a deployment passes none.
 func NewGCS(ctx context.Context, bucket string, opts ...option.ClientOption) (*GCS, error) {
 	if err := CheckGCSBucket(bucket); err != nil {
 		return nil, err
@@ -50,6 +58,12 @@ func NewGCS(ctx context.Context, bucket string, opts ...option.ClientOption) (*G
 	return &GCS{bucket: client.Bucket(bucket)}, nil
 }
 
+// Put writes body under its hash unless the bucket already holds it, within WriteTimeout. It reads
+// the key's metadata first, so the bytes of a file uploaded again are not sent again; then it
+// writes in one request with ifGenerationMatch=0, so a concurrent writer that stored the key in
+// between makes GCS answer 412, which is the object already held, and nothing is ever
+// overwritten. The write carries the body's CRC32C and MD5 in its metadata, which GCS checks
+// before it stores the object. The object's content type is the media type alone, as S3's.
 func (s *GCS) Put(ctx context.Context, sha, mime string, body []byte) error {
 	if len(body) > MaxObjectSize {
 		return fmt.Errorf("put file %s: %d bytes, limit %d", sha, len(body), MaxObjectSize)
@@ -81,6 +95,9 @@ func (s *GCS) Put(ctx context.Context, sha, mime string, body []byte) error {
 	return fmt.Errorf("put file %s: %w", sha, err)
 }
 
+// Get opens the object under sha. The request that fetches its headers is bounded by
+// OpenTimeout; the body is read at the caller's pace and bounded by ctx alone, and closing it ends
+// the request. The body is verified as it is read (VerifyingReader).
 func (s *GCS) Get(ctx context.Context, sha string) (*Object, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	timer := time.AfterFunc(OpenTimeout, cancel)
@@ -110,6 +127,11 @@ func (s *GCS) Get(ctx context.Context, sha string) (*Object, error) {
 	}, nil
 }
 
+// Healthy reads the metadata of a key no upload writes, within HealthTimeout, which needs only
+// storage.objects.get: GCS answering that the object does not exist is a healthy bucket, while a
+// bucket that does not exist, a missing grant or a credential that does not work each fail here
+// rather than on the next upload alone. Reading the bucket's own metadata would need
+// storage.buckets.get, which the store's grant does not carry.
 func (s *GCS) Healthy(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, HealthTimeout)
 	defer cancel()

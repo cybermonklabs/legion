@@ -8,6 +8,16 @@ import (
 	"time"
 )
 
+// rules.go is the reading of R1 itself: every issue the project has Legion phase work for, open
+// or closed, with its hours by phase, its work time, its review rounds, whether it is its tree's
+// root and which tree it is in, and beside them the hours on the bar of each role its plan
+// defines that it stood at a step of, which dispatch://INFRA-5577's R2 has this reading follow.
+//
+// The words each rule is read from are quoted above it. Where R1 names a thing the Legion
+// requirements define elsewhere — what a phase is, when an hour counts as waiting on a person,
+// what the queue is — the quoted words are those requirements', and the reading of them is this
+// file's own.
+
 const (
 	phaseAdmitted         = "admitted"
 	phaseAwaitingPerson   = "awaiting_person"
@@ -52,6 +62,17 @@ const (
 	partOther  = "other"
 )
 
+// parts is "hours by phase": one part per column of the board, each holding the daemon's phases
+// that fall in it, and `other` for an hour of the work time in a phase no column names. Retro has a
+// column of its own, merging holds merging and awaiting merge alone (dispatch://INFRA-1077's
+// b74df7a79b), `verifying` has a column of its own after merging for a merged issue whose close
+// waits for its checks, `awaiting_children` has a column of its own for a parent waiting on its
+// open children (dispatch://INFRA-3320), and `step` has a column of its own between reviewing and
+// accepting for an issue at a step of a role the issue's plan defines, giving the board fourteen
+// columns. Such a step is a phase the daemon reports, so an hour at it is the step's and never
+// `other`, of whichever type the deployment gave the step: neither testing nor reviewing holds it.
+// Any hour of `awaiting_children` while a child is working is already removed with the root's child
+// wait, so that part holds the rest.
 var parts = []struct {
 	id     string
 	phases []string
@@ -71,6 +92,12 @@ var parts = []struct {
 	{"held", []string{phaseHeld}},
 }
 
+// childWorkingPhases are the phases "from planning to awaiting merge": a root with a child in
+// one of them is waiting on that child. `step` is one of them: a role the issue's plan defines
+// works the child there, at a place among its task's steps. `awaiting_children` is one of them
+// too: a child enters it while waiting on children of its own that are still at work, so its root
+// waits on it. `verifying` is none of them, as `held` is none: nothing of a merged child that
+// waits for its checks is at work, so those hours are its own, under its own part.
 var childWorkingPhases = []string{
 	phasePlanning, phaseImplementing, phaseTesting, phaseReviewing, phaseStep, phaseAccepting,
 	phaseRetro, phaseMerging, phaseAwaitingMerge, phaseAwaitingChildren,
@@ -83,7 +110,7 @@ type phaseSpan struct {
 }
 
 type timeline struct {
-	spans         []phaseSpan
+	spans []phaseSpan
 	firstObserved int
 }
 
@@ -115,6 +142,11 @@ func newReading(held *population) *reading {
 }
 
 func (r *reading) factsOf(key string) Facts {
+	// "Work time to merge: hours from the issue's first worker event to its close, minus any
+	// time in `backlog` or `icebox` and any time back in the queue after it", and since
+	// dispatch://INFRA-1077's 9f994275a7 minus any hour out of the workflow before the close
+	// too. The stretches it leaves are the hours shared out by phase: "an hour that work time
+	// leaves out is on no bar of phase time", and the queue is on none either.
 	bars := r.workedOf(key)
 	return Facts{
 		PhaseHours:   r.phaseHours(key, bars),
@@ -149,6 +181,12 @@ func (r *reading) phaseHours(key string, bars []span) map[string]float64 {
 	return hours
 }
 
+// stepBars is the hours on the bar of each role an issue's plan defines that the issue stood at a
+// step of, by role: a step of such a role and its runs "give that role a bar of its own"
+// (dispatch://INFRA-5577's spec, R2). A bar holds every hour of the work time its phase holds,
+// whatever else held the issue through it, so the bar of such a role is the work time the issue
+// stood at that role's step, a person's turns and the children's work that phaseHours takes first
+// among it. A role whose bar holds no measured time is left out, as a part with none is.
 func (r *reading) stepBars(key string, worked []span) map[string]float64 {
 	stood := map[string][]span{}
 	for _, one := range r.timelineOf(key).spans {
@@ -195,6 +233,11 @@ func (r *reading) childrenStretches(key string) []span {
 	return stretches
 }
 
+// reviewRounds is "entries into `reviewing`, or into status `needs_review` before observations":
+// the entries into `needs_review` of the statuses written before the sampler's part of the
+// timeline begins, and the entries into reviewing of that part, a reviewing stretch the sampler
+// first saw being no new entry where the event log's part ends in reviewing too (dispatch://
+// INFRA-1077's spec, "Statuses before observations", as the base settled it in 8beac41a07).
 func (r *reading) reviewRounds(key string) int {
 	drawn := r.timelineOf(key)
 	statuses := r.population.issues[key].statusMarks
@@ -232,6 +275,14 @@ func (r *reading) workedOf(key string) []span {
 	return worked
 }
 
+// outOfWorkflow is when the issue was out of the workflow before its close, which the work time
+// leaves out as it leaves out a park, so no part holds it (dispatch://INFRA-1077's spec version 50,
+// "Out of the workflow before the close", 9f994275a7): "With observations, that is every stretch
+// whose observed phase is `done` before the close ... Before observations, it is the stretch from
+// an `issue.closed` that a reopen follows, or from a `triage` status write, to the next status
+// write." The sampler's part of the timeline gives the first, and the statuses its event log's
+// part covers give the second. The close is the issue's last move to `done`, so the `done` its
+// status history ends with, and any snapshot of it after, is the close and no stretch.
 func (r *reading) outOfWorkflow(key string) []span {
 	held := r.population.issues[key]
 	end := held.end(r.population.window)
@@ -375,6 +426,17 @@ func phaseMarks(marks []mark) []mark {
 	return named
 }
 
+// slotStretches is when the issue held an admission slot of its own, from the slot the sampler
+// recorded of it. A row naming a slot holds it, and a row that names none releases it in a read
+// that still carries the issue. A read that no longer carries the issue writes `null` for every
+// field of it at one moment, its phase among them, so a `null` slot row beside a `null` phase row
+// is the daemon dropping the issue, not the issue giving its slot up: the slot is held on through
+// it, to the first read that carries the issue again, its next row that names a phase, which
+// releases the slot unless the same read names one (dispatch://INFRA-1077's e2a409a4f5, "an issue
+// the daemon drops keeps the slot it held").
+//
+// It is measured once per issue and kept, as the timeline and the work time are: two rules read
+// it.
 func (r *reading) slotStretches(key string) []span {
 	if kept, measured := r.slots[key]; measured {
 		return kept
@@ -448,6 +510,12 @@ type logMark struct {
 	rank   int
 }
 
+// rolePhase is the phase each role's first event on the issue starts, until the issue is first
+// sent back (phaseSteps). The merger's first event starts merging: retro is the implementer's,
+// and the event log tells it from merging by the `retro` status the workflow writes as retro
+// starts (statusPhase; the base's rule since 8beac41a07). The architect is not here: its design
+// phase may open at the issue's first slot instead (logMarks). Nor is a role the issue's plan
+// defines: the run of its step starts the step, and names the step's role (logMarks).
 var rolePhase = map[string]string{
 	"planner":     phasePlanning,
 	"implementer": phaseImplementing,
@@ -536,6 +604,8 @@ func (i *issue) lineAt(at time.Time) []string {
 	return inForce.line
 }
 
+// otherSteps is whether the reading reads the issue by a plan whose steps are not the default
+// steps: a version of its plan puts the phases on a line of its own (planLine).
 func (i *issue) otherSteps() bool {
 	return slices.ContainsFunc(i.plans, func(version plan) bool { return version.line != nil })
 }
@@ -589,6 +659,12 @@ func (r *reading) logMarks(key string) []logMark {
 		}
 		previous = recorded.value
 	}
+	// A step of a role the issue's plan defines "names the phase `step` in the plan's order, and its
+	// runs ... mark the timeline, count as moments of work, make a send-back where a run returned"
+	// (dispatch://INFRA-5577's spec, R2): a run starts its role's step at its start, and a run that
+	// failed and returned its task sends the issue back to implementing at its end. No handoff says
+	// either, and no status does: the workflow writes `in_progress` as such a step starts, as it
+	// does for implementing, and the run's moments tell that status from a send-back (stepStatus).
 	for _, ran := range held.runs {
 		add(ran.start, fromRunStart, held.lineAt(ran.start), phaseStep, ran.role)
 		if ran.returned && ran.end != nil {

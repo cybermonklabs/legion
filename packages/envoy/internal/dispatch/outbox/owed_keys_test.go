@@ -17,11 +17,24 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 )
 
+// What an event still owes, as the record writes it to events.owed_keys, for each kind of
+// destination its list can hold: the owner's topic family as model.OwedTopicFamily; a session's
+// own subject as itself; a role route as its role topic, whichever holder it resolved to, so a
+// holder that changes before the next record is still asked about; a copy that waits on a mention
+// as its key; and nothing for a destination already reached, by an earlier batch or this one, a
+// destination NATS refused for good, by an earlier batch (refused_destinations, which the batch
+// reads into batchEvent.delivered) or this one, a copy a fallback row owns, or a role route
+// reached with nothing to send. An event whose recipient read failed owes model.OwedAnySession
+// besides; one whose row scanned but whose payload does not decode owes nothing, as does a row
+// that did not scan (TestAnEventTheOutboxCannotReadOwesNothing records both). Whether the record
+// writes the answer is the outcome's owedKnown, so an answer that owes nothing may be nil or empty
+// alike.
 func TestOwedKeysRecordWhatEachDestinationStillOwes(t *testing.T) {
 	t.Parallel()
 	topic := "notifications.dispatch.issue.T-1.message.created"
 	projectTopic := contracts.DispatchIssueSubject("TT", "T-1", "message.created")
 	s1 := contracts.LegacyAgentSubject("s1")
+	noProjectForm, projectForm := dispatchForm(t, contracts.NoProject, "s1"), dispatchForm(t, "TT", "s1")
 	roleTopic := contracts.RoleTopicPrefix + "reviewer"
 	for _, row := range []struct {
 		name    string
@@ -38,10 +51,36 @@ func TestOwedKeysRecordWhatEachDestinationStillOwes(t *testing.T) {
 		{
 			name: "the legacy subject reached but the project subject still owed",
 			event: batchEvent{
-				delivered:      map[string]struct{}{topic: {}},
+				delivered:      recordedSetOf([]string{topic}),
 				destinationsOf: []destination{{subject: topic}, {subject: projectTopic}},
 			},
 			want: []string{model.OwedTopicFamily},
+		},
+		{
+			name:  "Dispatch's form with no project and the topic family, neither reached",
+			event: batchEvent{destinationsOf: []destination{{subject: topic}, {subject: noProjectForm}}},
+			want:  []string{model.OwedTopicFamily, s1},
+		},
+		{
+			name:  "Dispatch's form under a project beside the session's own subject, neither reached",
+			event: batchEvent{destinationsOf: []destination{{subject: projectForm}, {subject: s1}}},
+			want:  []string{s1},
+		},
+		{
+			name: "the session's own subject, reached on Dispatch's form by an earlier batch",
+			event: batchEvent{
+				delivered:      recordedSetOf([]string{topic, noProjectForm}),
+				destinationsOf: []destination{{subject: topic}, {subject: s1}},
+			},
+			want: []string{},
+		},
+		{
+			name: "Dispatch's form under a project, reached on the session's own subject by an earlier batch",
+			event: batchEvent{
+				delivered:      recordedSetOf([]string{s1}),
+				destinationsOf: []destination{{subject: projectForm}},
+			},
+			want: []string{},
 		},
 		{
 			name: "a role route resolved to a holder, recorded as its role topic",
@@ -65,7 +104,7 @@ func TestOwedKeysRecordWhatEachDestinationStillOwes(t *testing.T) {
 		{
 			name: "reached by an earlier batch, and by this one",
 			event: batchEvent{
-				delivered:      map[string]struct{}{topic: {}},
+				delivered:      recordedSetOf([]string{topic}),
 				destinationsOf: []destination{{subject: topic}, {subject: s1}},
 			},
 			reached: []string{s1},
@@ -113,10 +152,27 @@ func TestOwedKeysRecordWhatEachDestinationStillOwes(t *testing.T) {
 	}
 }
 
+// An earlier event of T-1 is routed to role:reviewer, whose holder is not answering: its topic
+// family is reached, its forward waits for the holder, and the event backs off, its record owing
+// the role's topic. The role then moves to a live session, next, before the event's next record. A
+// later comment of T-1 mentions next. next's copy waits behind the earlier event, on the fallback
+// pass's road (copyHolder) as on the API's (TestTheAPIsMentionWaitsForARoleRouteItsSessionHoldsNow),
+// because the event's next try forwards it to the role's holder now, next.
+//
+// The first row moves the role after a record made as of the comment, while the old holder still
+// resolved, and the move writes no event of T-1 (a role's claim is the session registry's): that
+// record is current, so only what it owes decides, and it owes the role's topic, whoever holds the
+// role now. A record that named the holder it resolved to would owe the old holder alone, and
+// next's copy would wait behind nothing while the earlier event's retry reaches next first. The
+// second row moves the role before the comment, so the record made as of the comment reads next as
+// the holder, and the run shows the retry: next's first copy is the earlier event.
+//
+// Controls in the same run: a copy for a session that does not hold the role waits for nothing,
+// and the outbox's own order holds the comment's forward to next behind the earlier event.
 func TestARoleHolderChangeKeepsAMentionCopyBehindAnEarlierForward(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name        string
+		name string
 		afterRecord bool
 	}{
 		{name: "the role moves after the record made as of the comment, with no event of the issue", afterRecord: true},
@@ -218,6 +274,11 @@ func eventRecord(t *testing.T, database *store.Store, id int64) (owed []string, 
 	return owed, next, attempts, version
 }
 
+// An event that is not due is read by every batch of its owner as a blocker, and the record
+// writes what it owes now and nothing else: a stale owed_keys - here a session it no longer goes
+// to - is replaced by its list as this batch read it, while its back-off and attempt count stay as
+// they were. A batch that finds what it owes unchanged writes nothing to it: the row's version is
+// the same after it, which is the control that the test can tell a write from none.
 func TestAnEventNotDueHasWhatItOwesWrittenAgain(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -238,8 +299,12 @@ func TestAnEventNotDueHasWhatItOwesWrittenAgain(t *testing.T) {
 		t.Fatalf("the earlier event has next_attempt_at %v and %d attempts, want it backed off", next, attempts)
 	}
 	t.Logf("backed off: owed_keys %v, next_attempt_at %v, %d attempts", owed, next, attempts)
-	if _, err := database.Pool.Exec(ctx, `update events set owed_keys = array['notifications.agent.ses_gone'] where id = $1`, earlier.ID); err != nil {
-		t.Fatalf("make the earlier event's owed_keys stale: %v", err)
+	// The back-off lasts about a second, which the scans below can outlive.
+	if err := database.Pool.QueryRow(ctx, `
+		update events set owed_keys = array['notifications.agent.ses_gone'], next_attempt_at = now() + interval '1 hour'
+		where id = $1 returning next_attempt_at
+	`, earlier.ID).Scan(&next); err != nil {
+		t.Fatalf("make the earlier event's owed_keys stale and its back-off far: %v", err)
 	}
 
 	commentID := seedComment(t, database, "T-1", alice, "a later comment", nil)
@@ -265,6 +330,13 @@ func TestAnEventNotDueHasWhatItOwesWrittenAgain(t *testing.T) {
 	}
 }
 
+// An earlier event of T-1 that the outbox cannot read owes nothing, as the spec says, and so holds
+// no later copy of a mention: a row whose published_destinations holds a null, which the batch
+// reads and cannot publish, and a row that fails the batch's scan - a created_at of infinity,
+// which no time.Time holds, as an operator's write or a restore can leave one. Each is backed off
+// with the read's failure, and the record writes it owing nothing ('{}') as of T-1's last_seq as
+// the batch read it, so s1's copy of a later comment waits behind nothing. Before the batch the
+// same event, never recorded (null), holds the copy: the control that the rig sees a hold.
 func TestAnEventTheOutboxCannotReadOwesNothing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

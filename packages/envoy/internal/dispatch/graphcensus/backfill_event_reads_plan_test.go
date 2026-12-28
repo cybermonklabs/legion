@@ -32,6 +32,30 @@ type eventPlanRead struct {
 	probes      float64
 }
 
+// TestTheBackfillsEventReadsProbeTheirIndexes holds the two reads of events the backfill makes for
+// each batch to a probe of an index of their own: the block batch's read of the artifact.version
+// event of each (document, version) of its rows (BlockRowsStatement, through
+// events_artifact_version_number, migration 20261119020700), and the comment batch's read of the
+// comment.created event of each of its comments (CommentRowsStatement, through
+// events_comment_created_id, migration 20261119020800). Without them each such read is a read of
+// events whole, once per document version or comment of the run, which took the block pass 43.9
+// minutes over a seeded database of 270,529 blocks and 64,460 events, against 20.7 seconds over a
+// tenth of that.
+//
+// The seed is read first, and each read must answer every block and comment it seeded with the
+// event that recorded it, so the plans below are of reads that find their events. So must the role
+// pass's read of the roles the log addressed (readRoleRows), which shares the census's row side
+// (addressedRoles) and reads every event of the types that name a role, the comment.edited of an
+// edit that adds a mention among them (dispatch://INFRA-7343, plan v9, W3's edit): it must answer
+// each role an edit of the seed mentioned with that edit's event. No index narrows that read, so
+// it has no plan held below. Then, with hash and merge joins off and under each plan-cache mode,
+// every read of events in the analyzed plan must be a probe of the read's index by its first key,
+// run once for each event the batch resolves (relationReads). The control is the same read with
+// that index dropped inside the explaining transaction, as the database stood before its
+// migration: it must plan, run, and fail the check under both modes with a read of events that
+// ran. The block batch is explained from the empty address, as the backfill starts it, which
+// explaintest once wrote as null, an empty batch whose events read never ran: the count of probes
+// is what tells the two apart.
 func TestTheBackfillsEventReadsProbeTheirIndexes(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)

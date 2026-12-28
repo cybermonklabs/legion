@@ -130,6 +130,13 @@ func (s probeHookSender) Probe(timeout time.Duration) error {
 	return s.Sender.Probe(timeout)
 }
 
+// An issue's events each go to its topic family and to session S. S's destination fails for the
+// first event, and the first event is backed off. Two later events written while it waits reach
+// the topic family at once, but S only after the first one does, and S takes all three in order.
+// S is reached two ways: as a session route on its own subject, which fails when the stream stops
+// capturing agent subjects, so NATS answers its publish with no responders; and as the holder of
+// the issue's role, whose first forward fails because the stream, capturing no agent subject,
+// acknowledges nothing of it.
 func TestABackedOffEventHoldsBackOnlyItsDestination(t *testing.T) {
 	t.Parallel()
 	t.Run("a session route the stream does not take", holdsBackASessionRouteTheStreamRefuses)
@@ -338,6 +345,17 @@ func stageBlockedRetry(t *testing.T, outbox *Outbox, id int64, driveAck func()) 
 	}
 }
 
+// Session S holds issue T-1's route and follows T-1's topic family, so its relay hands it its own
+// subject and T-1's topic family together, in stream order, and it drops a second copy of an event
+// by its id: S takes T-1's events in the order sessionOrderRig.views reads them. Event 1 is an
+// agent's message, which goes to the topic family alone, and the stream refuses its topic publish
+// (no responders), so it backs off; event 2 is a person's message, which goes to the topic family
+// and to S's own subject. S takes them in issue order, event 1 first, because event 2 reaches S's
+// subject only once event 1 has reached the topic family: when event 2 is written while event 1
+// waits out its back-off, and when both are due in one batch, where event 1's topic send is in
+// flight beside it. The control sends both events to S's own subject, which refuses event 1 first,
+// and S takes them in order there with or without the hold, which shows the rig reads S's view in
+// stream order.
 func TestASessionTakesAnOwnersEventsInOrderThroughAFailedTopicPublish(t *testing.T) {
 	t.Parallel()
 	t.Run("a later event written while the first backs off", func(t *testing.T) {
@@ -527,6 +545,26 @@ func keepsTheOrderOnTheSessionsOwnSubject(t *testing.T) {
 	}
 }
 
+// In one batch, an owner's send to a session is held back behind the owner's earlier topic send
+// that failed (chainSend.after), whichever route makes it: the issue's session route, its
+// claimant, or a role route's forward to the role's holder. The earlier events are agents'
+// messages, which go to the topic family alone, and the last a person's, which goes to the topic
+// family and to the session, all due in one scan's batch. The first event's topic send fails, so
+// the last event's send to the session is never made: the first event backs off, and every later
+// one is blocked behind it, with no attempt of its own and a next attempt, rather than sent or
+// released. Once the topic family takes sends again, the retry reaches the session only after every
+// earlier event reached the topic family. The last event's own two copies may go either way round:
+// the order asked for is that each session takes an event once, a second copy dropped by its
+// dedupe key, and takes one issue's events in order, so the session takes that event once
+// whichever copy comes first and drops the other. Every copy the outbox sends of one event carries
+// the event's event_id (dispatch-<event id>), which a host's dedupe (createDeliveryDedupe in
+// envoy-client) drops a repeat by whatever its key. Its dedupe key names its event
+// (contracts.DedupeKeyNamesTheUpstreamEvent) but is not always that one: it is dispatch-<event id>
+// here, on the topic copy and on the session's, and on a role forward that key behind the forward
+// prefix, while a new comment's copy for a session whose mention of it failed carries that
+// mention's key (destinations.addSession), as do the forwards resolveRoleHolders keys by a
+// holder's own mention. The last row has two earlier events, so the session send waits on the
+// second's topic send, which the first's failure held back and which was never made.
 func TestASendToASessionIsHeldBackBehindAFailedTopicSendOfItsBatch(t *testing.T) {
 	t.Parallel()
 	const topic = "notifications.dispatch.issue.T-1.message.created"
@@ -627,6 +665,16 @@ func TestASendToASessionIsHeldBackBehindAFailedTopicSendOfItsBatch(t *testing.T)
 	}
 }
 
+// In one batch, an owner's send to a session waits for the owner's earlier topic send
+// (chainSend.after). A topic send that NATS refuses for good ends that wait, as a topic send that
+// reached the topic family does. NATS refused the envelope and then its stand-in
+// (standInEnvelope), and the outbox never sends that subject again, so nothing of it can reach the
+// session after the later event. The earlier events are agents' messages, which go to the topic
+// family alone. The last is a person's message, which goes to the topic family and to S's own
+// subject. All of them are due in one scan's batch, and NATS refuses every envelope to the
+// legacy issue subject. That one scan sends the project copies and the last event to S. Each event
+// records the legacy subject in its refused_destinations and not in its published_destinations.
+// With two earlier events, the session send waits for both earlier events' issue sends to settle.
 func TestASendToASessionGoesOnPastARefusedTopicSendOfItsBatch(t *testing.T) {
 	const topic = "notifications.dispatch.issue.T-1.message.created"
 	projectTopic := contracts.DispatchIssueSubject("TT", "T-1", "message.created")
@@ -685,6 +733,9 @@ func TestASendToASessionGoesOnPastARefusedTopicSendOfItsBatch(t *testing.T) {
 	}
 }
 
+// In one batch, an owner's send to a session waits for the answers to the owner's earlier topic
+// sends (chainSend.after). The first event goes to both issue subjects in order. The second
+// event's topic and session sends wait until NATS has answered both first-event sends.
 func TestASendToASessionWaitsForTheAnswerToAnEarlierTopicSendOfItsBatch(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -789,6 +840,12 @@ func storeWithClock(t *testing.T, database *store.Store, setup string, initializ
 
 const windowAckWait = 5 * time.Second
 
+// NATS that does not acknowledge an event's envelope on a connection still current backs it off:
+// no responders (no stream captures the subject) and a stream that never answers (the relay
+// frozen, the connection still current) each count an attempt and record the error, and the
+// event's next attempt is set on the database's clock, so it is not sent again before then. A
+// connection that is lost instead releases the event with no attempt, and it is sent once NATS is
+// back.
 func TestAnEventNATSNeverAcknowledgesIsBackedOffAndRecorded(t *testing.T) {
 	t.Parallel()
 	seed := func(t *testing.T, database *store.Store) model.Event {
@@ -933,6 +990,30 @@ func (c *countingQueryer) Query(ctx context.Context, sql string, args ...any) (p
 	return c.Queryer.Query(ctx, sql, args...)
 }
 
+// A batch of events of every kind whose destinations need a lookup - replies to comments that
+// mention their thread's author, resolutions of those threads, ask answers, replies to messages,
+// comments on documents and a person's settled edits of documents, on an issue a session holds the
+// claim of, and comments on an issue nobody routes or claims, whose primary document a session
+// wrote - runs ten lookup statements, one per kind and two for the mention read, and publishes
+// every one of them. The statements are the ask followers, the thread root authors a resolution
+// reads, the message authors, the document authors, the mention deliveries a new comment whose
+// mentions resolved to a session reads and the comment_fallback_copies rows that already own a
+// destination of one (loadMentionDeliveries, its two statements), #2366's two: the sessions of
+// the threads the replies are in (loadCommentRecipients) and the sessions of the unclaimed issues'
+// primary documents (loadPrimaryDocumentAuthors), and the leaves of the threads the replies and
+// resolutions are in (loadThreadLeaves), and the delivery intents of the events that can carry
+// one - a comment with a mention, a targeted message - which is what tells an event a build
+// that commits them wrote from an older build's (loadEventIntents, dispatch://INFRA-7343). The
+// claimant costs no statement: the batch's own
+// read carries the issue's claim (readBatch). A document's writers are one kind, whether a comment
+// on it or an edit of it asks for them, so the edits add no statement. The statements are counted
+// twice. Once where loadLookups hands each one to its queryer, for the batch the scan reads, so
+// that count is of every statement one call of loadLookups runs, whatever its SQL: one more, or a
+// kind the batch stops reading, fails it. And once among every statement a real scan of that
+// batch runs (tracedStore), counting each whose SQL is one of the statements loadLookups ran,
+// the comment_fallback_copies read among them: a scan that read the lookups more than once - per
+// event, per owner, or once again - fails it. The second issue's events ask a kind the first's
+// ask too (a reply to a message on it), so a read per owner runs that kind's statement twice.
 func TestABatchThatAsksEveryLookupKindRunsTenLookupStatements(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -1057,6 +1138,16 @@ func TestABatchThatAsksEveryLookupKindRunsTenLookupStatements(t *testing.T) {
 			claimant++
 		}
 	}
+	// Each comment reply whose mention failed reaches its thread's author, each resolution its
+	// thread root's author, each ask answer its two followers, each message reply its parent's
+	// sender, each person's edit the edited document's author, and each comment on the unclaimed
+	// issue its spec's author, and the one reply on it its parent's sender; and every reply,
+	// resolution, answer, message and comment on the claimed issue - a person's - reaches the
+	// claimant, which an edit, no claimant event, does not. Each comment on a document of the
+	// claimed issue reaches that document's author no
+	// more: on an issue a session claims, the credits of a document are no second reason to
+	// deliver what the claimant already hears on its own topic (addAuthorRoutes). The read of
+	// those credits is made all the same, so the statement count above is unchanged.
 	if want := each * 5; claimant != want {
 		t.Fatalf("the batch reached the claimant %d times, want %d", claimant, want)
 	}
@@ -1065,6 +1156,10 @@ func TestABatchThatAsksEveryLookupKindRunsTenLookupStatements(t *testing.T) {
 	}
 }
 
+// One row no recipient read can take, among a batch's many ids of that read, fails only the event
+// that asked it, and costs the batch a run of each half of the refused statement's ids, and of each
+// refused half's halves down to that id alone (loadRecipients): at most 2*ceil(log2(n)) more
+// statements for n ids, where a run of each id alone would cost n.
 func TestOneBrokenRowOfARecipientReadCostsTheBatchAboutTwoStatementsPerHalving(t *testing.T) {
 	t.Parallel()
 	const n = 64
@@ -1141,6 +1236,9 @@ func eventUpdates(t *testing.T, database *store.Store) int64 {
 	return count
 }
 
+// An event is written once, when its batch records it: reading the batch writes nothing, so however
+// many destinations it has, a published event costs its row exactly one update. Each event goes to
+// both of T-1's issue subjects first, then to its routes.
 func TestAPublishedEventIsWrittenOnce(t *testing.T) {
 	t.Parallel()
 	alice := model.Actor{Kind: "user", ID: "alice"}
@@ -1255,6 +1353,49 @@ type claimCost struct {
 	fastest     float64
 }
 
+// claimReads measures one run of the claim on conn, inside a transaction it rolls back: the rows
+// Postgres read from events, all of them and the ones a sequential scan read, the blocks the
+// claim's scans of events fetched from events and its indexes as it ran, and the ids it returned.
+// The counted statement is one EXPLAIN (ANALYZE, BUFFERS) of the claim, and the ids come from a run
+// of the claim after it, since EXPLAIN discards the rows. The rows are what
+// pg_stat_xact_user_tables counted across that statement: a counter counts for the whole backend
+// until the backend reports it, which it does only between transactions, so each figure is the
+// counter's difference across the statement rather than the counter itself. The blocks are the
+// shared hits and reads of each node of the statement's plan that scans events
+// (planNode.eventsBlocks), which EXPLAIN counts apart from the reads of planning
+// (explain.c:348-369): the figure is the claim's run and nothing of its planning, and it adds a hit
+// and a read alike, so whether a block was in the shared buffers does not move it.
+//
+// No reset of this backend's caches reaches the blocks. Postgres resets the caches of a backend that
+// falls too far behind the server's one queue of catalog changes, which holds 4,096 of them and
+// takes every database's (SICleanupQueue, sinvaladt.c:599-621), and the backend takes the reset
+// where it next accepts invalidation messages (sinval.c:100-105, inval.c:916-918 and 791). A reset
+// drops every index's copy of its btree metapage (relcache.c:3084-3087 and 3143-3149, then
+// 2585-2588), so the next descent into the index reads the metapage again (nbtpage.c:361-402).
+// Taken before the statement's planning, a reset costs planning alone: the planner reads the
+// metapage of each btree index of each table the claim names where the backend holds no copy, and
+// keeps one (plancat.c:491-494, nbtree.c:1788-1791, nbtpage.c:679-703), so the run's descents read
+// none. After its parse, the claim's planning and run accept invalidation messages only where they
+// take a lock on a relation (lmgr.c:107-305), which passes by a lock the transaction holds already
+// (lmgr.c:134, lock.c:939-945), and where they call a function whose calls are tracked
+// (pgstat_function.c:79-84 and 110-112), which no built-in function is (fmgr.c:174), the only kind
+// the claim calls. The transaction holds each such lock before the statement. An explain of the
+// claim takes its tables, at parse analysis, and every index of each, in planning
+// (plancat.c:240-256), which the run opens under the same locks (execUtils.c:851,
+// nodeIndexscan.c:977-978, nodeBitmapIndexscan.c:276-277); it plans the claim without running it,
+// and the counted statement's own planning leaves the caches and metapage copies as the explain
+// does, so the figure does not depend on it. claimLocksSQL takes each catalog and each of its
+// indexes, which a cache miss in planning or in the run opens and closes again
+// (catcache.c:1554-1598, genam.c:400 and 614), and the toast tables this role may read. A role that
+// is not a superuser may not read a catalog's toast table, which a miss opens only for a catalog
+// value stored out of line: after a reset taken just before it, the counted statement read no row
+// of a toast table, on this pod's PostgreSQL 18.7 on 2026-12-19. Before planning, parse analysis
+// accepts invalidation messages whatever locks the transaction holds (relation.c:181-182, from
+// parse_relation.c:1473), and so does a backend reading from the client (postgres.c:512-513), so a
+// reset is taken there or after the statement.
+//
+// A reset moves neither row figure: what it makes the backend read again is catalogs and btree
+// metapages, and neither is a row of events.
 func claimReads(t *testing.T, conn *pgxpool.Conn, claim tracedStatement) (rowsRead, seqRead, blocks int64, kept []int64) {
 	t.Helper()
 	ctx := context.Background()
@@ -1462,6 +1603,37 @@ func someIDs(ids []int64) string {
 	return fmt.Sprintf("%d events: [%s%s]", len(ids), strings.Join(text, " "), tail)
 }
 
+// The statement that chooses a batch reads neither the pending subscription commands, which are
+// never published, nor the backed-off events of owners that have nothing due: with 1,000 of each
+// in the table it reads three rows of events for each event it returns and nothing else, no node
+// of its plan that reads events removes a row by filter or recheck, none scans events in full,
+// and with 16,000 of each it reads the same number of rows and fetches about as many blocks from
+// events and its indexes as it runs. Three a row is what it reads today, and the row allows up to
+// eight, so a plan that reads one more of each event still passes.
+//
+// The row counts two things, because each is blind to work the other sees.
+//
+// seq_tup_read + idx_tup_fetch of pg_stat_xact_user_tables counts the heap tuples the claim read,
+// taken inside the claim's own transaction, as api/suggestion_outcomes_test.go's
+// TestOldPendingSuggestionsOnOtherIssuesCostAPassNothing counts them. It misses a scan that walks
+// a btree and fetches no heap row, which is what an index whose leading column is not the one the
+// claim's predicate names gives: rebuild events_outbox_retry as (id, next_attempt_at) and the
+// claim's retry node becomes an index scan of it with next_attempt_at <= now() as its index
+// condition, which walks every entry of the index, returns none of them and touches no heap row.
+// On 2026-12-19 in this pod that claim read the same 30 rows at both sizes, removed no row by
+// filter or recheck and returned the right ten ids, so every other clause here passed it.
+//
+// The blocks the claim's scans of events fetched from events and its indexes as it ran
+// (claimReads) see that walk, and the bound below gives the counts at both sizes. The tuples an
+// index returned do not separate the two cases: the access method skips the entries without
+// returning them.
+//
+// A count is the same on a loaded machine as on an idle one, which no wall clock is: on
+// 2026-11-08 the claim, unchanged and healthy, ran in 0.434 to 0.448 ms on an idle pod and in
+// 0.749 to 0.799 ms on the same pod under 48 busy loops. No one wall-clock bound separates a
+// healthy claim from a broken one on every machine that runs this row, so the row asserts the
+// counts and only logs the time.
+//
 //nolint:paralleltest // building both backlogs occupies the same Postgres server as the other tests. Run this fixture before the parallel tests resume.
 func TestTheClaimSkipsPendingCommandsAndBackedOffRows(t *testing.T) {
 	costs := make([]claimCost, 2)
@@ -1477,6 +1649,8 @@ func TestTheClaimSkipsPendingCommandsAndBackedOffRows(t *testing.T) {
 	if t.Failed() {
 		return
 	}
+	// A skipped subtest does not fail its parent, so a size that skipped leaves its zero claimCost
+	// here: no plan to log and no figure to compare.
 	if measured < len(costs) {
 		t.Skipf("measured %d of the %d backlog sizes, so there are no two figures to compare: each size that did not measure skipped, and its own skip says why",
 			measured, len(costs))
@@ -1505,6 +1679,14 @@ func TestTheClaimSkipsPendingCommandsAndBackedOffRows(t *testing.T) {
 		t.Errorf("the claim read %d rows of events to return %d events, want at most %d: it reads three of each event it returns, and the row allows eight",
 			small.rowsRead, len(small.kept), bound)
 	}
+	// The blocks the claim's run fetches from events and its indexes must not grow with the
+	// backlog: work that grows with the rows it skips is the regression this figure is here for.
+	// Measured on 2026-12-19 in a Legion pod (PostgreSQL 18.7, CI's version), not a build Job: 39
+	// blocks at 1,000 rows of each population and 37 at 16,000, in the 6 readings of 3 runs of the
+	// healthy claim at each size, against 42 and 98 for a claim whose retry index leads on id. The
+	// half is for a btree that gains a level as the table grows, which costs one more block for each
+	// descent the claim makes, around a dozen of them; half of 39 is 19, and the mutated claim is 35
+	// blocks past its own bound of 63.
 	if bound := small.blocks + small.blocks/2; big.blocks > bound {
 		t.Errorf("the claim fetched %d blocks from events and its indexes as it ran with a backlog of %d and %d with a backlog of %d, want at most %d at the larger size: what the claim does inside an index must not grow with the rows it skips",
 			big.blocks, big.backlog, small.blocks, small.backlog, bound)
@@ -1524,6 +1706,9 @@ func TestTheClaimSkipsPendingCommandsAndBackedOffRows(t *testing.T) {
 	}
 }
 
+// A process that lost the publisher hold mid-batch records what is true whoever holds it - the
+// destinations its events reached, and the events that reached all of them published - and
+// schedules nothing: no back-off, no attempt, no error, no hold-back.
 func TestARecordFromAProcessThatLostTheHoldWritesNoBackOff(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

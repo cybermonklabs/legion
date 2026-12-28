@@ -11,8 +11,14 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
+// Reader reads the views whose numbers Dispatch shows, as the read login (Config.Read), a user of
+// the role legion_dispatch_reader: Dispatch computes no flow number of its own, so each number its
+// Legion board shows is a column of one of these reads. Each read is
+// one project's, for one viewer (Scope), and reads its view by the sort key of the table under it.
 type Reader struct{ client *Client }
 
+// NewReader is a reader of the deployment's store as its read login, or nil where the deployment
+// configures no ClickHouse or no read login (Config.Reads): Dispatch then shows no flow number.
 func NewReader(cfg Config) *Reader {
 	if !cfg.Reads() {
 		return nil
@@ -20,11 +26,17 @@ func NewReader(cfg Config) *Reader {
 	return &Reader{client: NewClient(cfg.URL, cfg.Read)}
 }
 
+// Scope is one project's read for one viewer: Visible is the viewer's projects as
+// access.VisibleProjectsSQL computes them (model.Viewer.Sees). Every statement keeps the rows of
+// Project alone and only where Visible holds it (scopeClause), so a read of a project the viewer
+// does not see answers no row.
 type Scope struct {
 	Project string
 	Visible []string
 }
 
+// IssueSegment is a row of events.issue_segment_figures: one issue's segments of one kind and
+// name, as its stored timeline holds them.
 type IssueSegment struct {
 	Project    string    `json:"project"`
 	IssueKey   string    `json:"issue_key"`
@@ -37,6 +49,8 @@ type IssueSegment struct {
 	ComputedAt time.Time `json:"computed_at"`
 }
 
+// IssueStage is a row of events.issue_stage_figures: one issue's visits of one stage, as its
+// stored timeline holds them.
 type IssueStage struct {
 	Project       string     `json:"project"`
 	IssueKey      string     `json:"issue_key"`
@@ -52,6 +66,8 @@ type IssueStage struct {
 	ComputedAt    time.Time  `json:"computed_at"`
 }
 
+// StageStat is a row of events.stage_stats: where the time of one issue type's issues went in the
+// window, for one stage or wait.
 type StageStat struct {
 	Project    string   `json:"project"`
 	IssueType  string   `json:"issue_type"`
@@ -64,6 +80,7 @@ type StageStat struct {
 	Share      *float64 `json:"share"`
 }
 
+// TypeSummary is a row of events.issue_type_summaries: one issue type's summary over the window.
 type TypeSummary struct {
 	Project                string    `json:"project"`
 	IssueType              string    `json:"issue_type"`
@@ -78,6 +95,9 @@ type TypeSummary struct {
 	LargestShare           *float64  `json:"largest_share"`
 }
 
+// CIRun is a row of events.project_ci_runs: the workflow runs of one repository, workflow and
+// event that started in one UTC day (period "day") or in the whole window (period "window").
+// PeriodStart is the day, YYYY-MM-DD.
 type CIRun struct {
 	Project     string   `json:"project"`
 	Repository  string   `json:"repository"`
@@ -94,6 +114,8 @@ type CIRun struct {
 	P90Minutes  *float64 `json:"p90_minutes"`
 }
 
+// CIJob is a row of events.project_ci_jobs: the results of one job of one repository's workflow
+// that completed in the window.
 type CIJob struct {
 	Project         string     `json:"project"`
 	Repository      string     `json:"repository"`
@@ -109,6 +131,9 @@ type CIJob struct {
 	LastFailedRunID *uint64    `json:"last_failed_run_id"`
 }
 
+// LeadTime is a row of events.project_lead_times: the pull requests credited to the project's
+// issues that merged in one UTC day (period "day") or in the whole window (period "window"), from
+// opened to merged. PeriodStart is the day, YYYY-MM-DD.
 type LeadTime struct {
 	Project     string   `json:"project"`
 	Period      string   `json:"period"`
@@ -119,6 +144,8 @@ type LeadTime struct {
 	MaxMinutes  *float64 `json:"max_minutes"`
 }
 
+// IssueSegments reads events.issue_segment_figures for issues, each an issue key of the scope's
+// project, by the stored rows' key (project, issue_key). No issue is no read.
 func (r *Reader) IssueSegments(ctx context.Context, scope Scope, issues []string) ([]IssueSegment, error) {
 	if len(issues) == 0 {
 		return nil, nil
@@ -144,6 +171,8 @@ func (r *Reader) IssueSegments(ctx context.Context, scope Scope, issues []string
 	return segments, nil
 }
 
+// IssueStages reads events.issue_stage_figures for issues, each an issue key of the scope's
+// project, by the stored rows' key (project, issue_key). No issue is no read.
 func (r *Reader) IssueStages(ctx context.Context, scope Scope, issues []string) ([]IssueStage, error) {
 	if len(issues) == 0 {
 		return nil, nil
@@ -172,6 +201,8 @@ func (r *Reader) IssueStages(ctx context.Context, scope Scope, issues []string) 
 	return stages, nil
 }
 
+// StageStats reads events.stage_stats over the scope's project's issues (issues = '<project>-%')
+// for the window [since, until).
 func (r *Reader) StageStats(ctx context.Context, scope Scope, since, until time.Time) ([]StageStat, error) {
 	from, err := issuesWindowView("events.stage_stats", scope, since, until)
 	if err != nil {
@@ -182,6 +213,8 @@ func (r *Reader) StageStats(ctx context.Context, scope Scope, since, until time.
 			"\nORDER BY issue_type, kind, segment")
 }
 
+// TypeSummaries reads events.issue_type_summaries over the scope's project's issues (issues =
+// '<project>-%') for the window [since, until).
 func (r *Reader) TypeSummaries(ctx context.Context, scope Scope, since, until time.Time) ([]TypeSummary, error) {
 	from, err := issuesWindowView("events.issue_type_summaries", scope, since, until)
 	if err != nil {
@@ -193,6 +226,8 @@ func (r *Reader) TypeSummaries(ctx context.Context, scope Scope, since, until ti
 			"\nORDER BY issue_type")
 }
 
+// CIRuns reads events.project_ci_runs for the scope's project and the window [since, until): a
+// row for each UTC day and one for the whole window.
 func (r *Reader) CIRuns(ctx context.Context, scope Scope, since, until time.Time) ([]CIRun, error) {
 	from, err := projectWindowView("events.project_ci_runs", scope, since, until)
 	if err != nil {
@@ -203,6 +238,8 @@ func (r *Reader) CIRuns(ctx context.Context, scope Scope, since, until time.Time
 			"FROM "+from+"\nWHERE "+scopeClause(scope)+"\nORDER BY period, period_start, repository, workflow, event")
 }
 
+// CIJobs reads events.project_ci_jobs for the scope's project and the jobs that completed in the
+// window [since, until).
 func (r *Reader) CIJobs(ctx context.Context, scope Scope, since, until time.Time) ([]CIJob, error) {
 	from, err := projectWindowView("events.project_ci_jobs", scope, since, until)
 	if err != nil {
@@ -226,6 +263,8 @@ func (r *Reader) CIJobs(ctx context.Context, scope Scope, since, until time.Time
 	return jobs, nil
 }
 
+// LeadTimes reads events.project_lead_times for the scope's project and the pull requests merged
+// in the window [since, until): a row for each UTC day and one for the whole window.
 func (r *Reader) LeadTimes(ctx context.Context, scope Scope, since, until time.Time) ([]LeadTime, error) {
 	from, err := projectWindowView("events.project_lead_times", scope, since, until)
 	if err != nil {
@@ -262,6 +301,8 @@ var viewerClause = func(visible []string) string {
 	return "has(CAST([" + strings.Join(quoted, ", ") + "] AS Array(String)), project)"
 }
 
+// scopeIssuesClause is the filter of a read of issues of the scope's project by the stored rows'
+// key: the scope's clause and the issue keys, each of which must be an issue key of that project.
 func scopeIssuesClause(scope Scope, issues []string) (string, error) {
 	if err := checkScope(scope); err != nil {
 		return "", err

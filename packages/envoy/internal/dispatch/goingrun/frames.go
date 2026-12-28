@@ -14,12 +14,15 @@ import (
 const frameEnd = "end"
 const framePlan = "plan"
 
+// Frame is an event and its stored sequence. Writers supply Name and Data; the store assigns Sequence.
 type Frame struct {
 	Sequence int64
 	Name     string
 	Data     []byte
 }
 
+// Frames reads the run's state and up to FrameBatch frames after the cursor in one snapshot.
+// A terminal state cannot be observed before the frames of the transaction that ended it.
 func Frames(ctx context.Context, pool *store.Pool, id, login string, after int64) (string, []Frame, error) {
 	rows, err := pool.Query(ctx, `
 		select r.state, e.sequence, e.name, e.data

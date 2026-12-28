@@ -106,6 +106,8 @@ func TestAPollTheFactsAnswerMakesNoGitHubCall(t *testing.T) {
 	}
 }
 
+// The proxy keeps no stored answer: each poll asks the facts again, so the poll after an event's
+// write answers what the event wrote.
 func TestEachPollAsksTheFactsAgain(t *testing.T) {
 	client, fake := newProxyRig(t)
 	now := time.Now()
@@ -123,6 +125,9 @@ func TestEachPollAsksTheFactsAgain(t *testing.T) {
 	}
 }
 
+// A read the facts cannot answer goes to GitHub once, and a later poll revalidates it under the same
+// installation token with the ETag GitHub gave, which a 304 answers at no cost. An issue is never
+// asked of the facts: Dispatch stores no issue.
 func TestAPollTheFactsCannotAnswerMakesOneConditionalGitHubRead(t *testing.T) {
 	for _, read := range []struct {
 		path  string
@@ -181,6 +186,10 @@ func TestAPollWhoseFactsFailIsReadFromGitHub(t *testing.T) {
 	}
 }
 
+// A stored answer is served only under a token that holds the permission GitHub's read of it
+// needs, and a head's check runs or workflow runs only under one that holds both lists'
+// permissions, since the dashboard joins them: an installation that grants Checks read and no
+// Actions read gets GitHub's answer to both, never the store's.
 func TestAStoredAnswerNeedsTheGrantGitHubsReadNeeds(t *testing.T) {
 	client, fake := newProxyRig(t)
 	fake.permissions = map[string]string{"pull_requests": "read", "checks": "read"}
@@ -208,6 +217,8 @@ func TestAStoredAnswerNeedsTheGrantGitHubsReadNeeds(t *testing.T) {
 	}
 }
 
+// A read the dashboard pins to GitHub (X-Dispatch-Source: github), as it does when one poll's
+// answers came from both sources, is GitHub's answer whatever the facts hold.
 func TestAReadPinnedToGitHubIsReadFromGitHub(t *testing.T) {
 	client, fake := newProxyRig(t)
 	now := time.Now()

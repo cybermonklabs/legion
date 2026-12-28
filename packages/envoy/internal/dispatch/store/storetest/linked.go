@@ -14,6 +14,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+// LinkedStore is a store on database's own database whose statements tracer sees, and whose
+// connections all cross link: those of its pool, and those of each pool opened from its
+// configuration or a copy of it (store.Pool.Leases, store.Pool.Listener, the registry's pool
+// processes.Register opens). Each connection is dialed by database's own dial function, with the
+// context, network and address pgx hands it, so a database reached over TCP or over a unix socket
+// is reached as it is for database. Its pools keep no idle connection of their own, so a pool's
+// count is the connections its callers left there.
 func LinkedStore(t testing.TB, database *store.Store, tracer pgx.QueryTracer) (*store.Store, *Link) {
 	t.Helper()
 	link := &Link{}
@@ -31,11 +38,21 @@ func LinkedStore(t testing.TB, database *store.Store, tracer pgx.QueryTracer) (*
 	}), link
 }
 
+// Link is the network between a store LinkedStore opened and its database. Freeze silences it, as
+// a network that stops carrying packets does, so the database receives nothing the store's
+// connections send, and they receive nothing it sends: each read and each write a connection
+// starts from then on waits until Restore, and ends as a read or write of a socket whose peer is
+// silent ends, at the deadline set on the connection (net.Conn.SetDeadline, which pgx sets once a
+// statement's context ends), with os.ErrDeadlineExceeded, or at the connection's Close, which
+// closes its socket at once, with net.ErrClosed. A read or write already under way when the freeze
+// comes is not held. Restore lets each waiting read and write go on, so a caller still waiting at a
+// freeze returns once the database answers it.
 type Link struct {
-	mu     sync.Mutex
+	mu sync.Mutex
 	frozen chan struct{}
 }
 
+// Freeze stops the link carrying bytes until Restore.
 func (l *Link) Freeze() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -44,6 +61,7 @@ func (l *Link) Freeze() {
 	}
 }
 
+// Restore ends a Freeze: the link carries bytes again, those of the reads and writes that waited.
 func (l *Link) Restore() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -53,6 +71,9 @@ func (l *Link) Restore() {
 	}
 }
 
+// Hold stops reads and writes on conn alone until the returned release runs. Like Freeze, it
+// leaves an operation already under way alone; a StatementGate can hold before a statement sends
+// its first byte. Other connections, including new dials, keep carrying bytes.
 func (l *Link) Hold(t testing.TB, conn *pgx.Conn) func() {
 	t.Helper()
 	raw := conn.PgConn().Conn()
@@ -97,15 +118,15 @@ func (l *Link) frozenUntil() chan struct{} {
 
 type linkedConn struct {
 	net.Conn
-	link    *Link
+	link *Link
 	network string
 	closed  chan struct{}
 	closing sync.Once
 
-	mu          sync.Mutex
+	mu sync.Mutex
 	read, write time.Time
-	moved       chan struct{}
-	held        chan struct{}
+	moved chan struct{}
+	held chan struct{}
 }
 
 func (c *linkedConn) Read(p []byte) (int, error) {

@@ -13,6 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
+// The comment-block arm must not probe every block's visibility separately.
+// The unrelated references keep the target selective under the planner's statistics.
 func TestIssueCountReadsCommentBlockVisibilityAsASet(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

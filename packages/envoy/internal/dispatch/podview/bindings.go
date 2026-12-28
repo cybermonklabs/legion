@@ -25,12 +25,16 @@ var (
 	fanSessionKey = regexp.MustCompile(`^[a-z0-9-]{1,16}$`)
 )
 
+// Binding locates a pod using the recorded session on its Sandbox, not the listener's host.
+// Owner is an email only when the Sandbox and the pod both attest the same owner handle.
 type Binding struct {
 	Pod string
 	Location
 	Owner string
 }
 
+// Bindings returns a read-only snapshot keyed by the exact recorded session id. A refresh that
+// fails cannot authorize reads from an expired snapshot.
 func (r *Reader) Bindings(ctx context.Context) (map[string]Binding, error) {
 	if len(r.cfg.Locations) == 0 {
 		return nil, ErrNoLocations

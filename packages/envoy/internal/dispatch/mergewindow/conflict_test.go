@@ -16,6 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 )
 
+// The lower request itself outranks the protected head; only the upper run asks about the
+// lower change. Both requests can use the worker's answer about that same landing.
 func TestFullyReadStackUsesBaseConflictFoundByAnUpperRun(t *testing.T) {
 	t.Parallel()
 	o := mergewindowtest.NewOrigin(t)
@@ -74,7 +76,12 @@ type scriptVerdict struct {
 	About                    string
 }
 
+// TestConflictWorkerMatchesTheScript holds the worker to the answers CI's former priority check,
+// .github/scripts/priority-conflicts.sh, gave on its own test cases. The expectations are the
+// script's, captured by testdata/gen-script-verdicts.sh, never computed by the port.
+//
 // Not parallel: its subtest "runs nothing from the pull request's tree" sets HOME and
+// GIT_CONFIG_GLOBAL for the whole process, as a worker's own environment would carry them.
 func TestConflictWorkerMatchesTheScript(t *testing.T) {
 	origin := mergewindowtest.NewOrigin(t)
 	server := httptest.NewServer(conflicts.NewHandler(t.TempDir(), origin.URL(), 4))
@@ -189,6 +196,16 @@ func TestConflictWorkerMatchesTheScript(t *testing.T) {
 	})
 }
 
+// TestForwardMergeOnly reads both carry rules from the HTTP worker. ForwardMergeOnly accepts
+// only clean base merges with their clean trees. BaseMergesOnly accepts every two-parent base
+// merge, in either parent order, whatever tree it records: a conflict resolution and a merge that
+// adds an edit too, but not ordinary edits or octopus merges. A two-parent commit whose base-held
+// parent From already holds brings no base commit in: both rules accept it with From's tree, and
+// neither does with an edit of its own.
+// Each successful answer also lists its conflict merges, including when an ordinary commit
+// prevents carry or From is not an ancestor of To. Repeating a range reuses each merge's verdict.
+// Asked at the head of a stacked layer's lower layer, a merge of that layer is judged as a merge
+// of main is, and the request moves none of the clone's base.
 func TestForwardMergeOnly(t *testing.T) {
 	t.Parallel()
 	o := mergewindowtest.NewOrigin(t)
@@ -296,6 +313,8 @@ func TestForwardMergeOnly(t *testing.T) {
 	})
 }
 
+// TestStackedQuestions asks about stacks: Below is the head of the lower layer, L1, and Head the
+// head of the upper layer, L2. Protected is never in the stack.
 func TestStackedQuestions(t *testing.T) {
 	t.Parallel()
 	o := mergewindowtest.NewOrigin(t)

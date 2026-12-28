@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+
 var askRowsOwed = `
 	from asks k
 	join graph_nodes node on node.kind = 'ask' and node.id = k.id::text
@@ -345,29 +346,49 @@ func writeAskFollowerBatch(ctx context.Context, database *store.Store, batch []a
 
 var askPasses = []func(context.Context, *store.Store) (KindBackfill, error){backfillAsks, backfillAskFollowers}
 
+// askBackfillLoggerKey keys the askBackfillLog a context carries (WithAskBackfillLogger).
+//
 // kept for one release: decisions-step
 type askBackfillLoggerKey struct{}
 
+// askObjectPassKey keys the name of the object pass a context runs, backfillObjectNodes or
+// WriteOwedObjectNodes, which each ask line it logs carries as object_pass.
+//
 // kept for one release: decisions-step
 type askObjectPassKey struct{}
 
+// askBackfillLog is the logger the ask batch lines go to and the start of the decisions tick
+// they belong to, zero off a tick (WithAskBackfillLogger).
+//
 // kept for one release: decisions-step
 type askBackfillLog struct {
 	logger      *slog.Logger
 	tickStarted time.Time
 }
 
+// WithAskBackfillLogger sends the ask batch read and committed-write evidence to logger.
+// A nonzero tickStarted identifies the caller's decisions tick. Batches are logged as they
+// finish, not retained across the pass. Nil resolves the default logger at each line.
+//
 // kept for one release: decisions-step
 func WithAskBackfillLogger(ctx context.Context, logger *slog.Logger, tickStarted time.Time) context.Context {
 	return context.WithValue(ctx, askBackfillLoggerKey{}, askBackfillLog{logger: logger, tickStarted: tickStarted})
 }
 
+// askDecisionsTick reports whether ctx names a decisions tick: a nonzero tickStarted given to
+// WithAskBackfillLogger. The object pass logs its ask reads, and runs the statement that reads an
+// ask batch's transaction, only on such a tick, so the block-index tick's pass, which runs the
+// same loop for good and names no tick, pays for neither.
+//
 // kept for one release: decisions-step
 func askDecisionsTick(ctx context.Context) bool {
 	trace, _ := ctx.Value(askBackfillLoggerKey{}).(askBackfillLog)
 	return !trace.tickStarted.IsZero()
 }
 
+// askBackfillLogger is the logger of ctx's ask lines (WithAskBackfillLogger), with the tick they
+// belong to and the object pass that runs them where ctx names either.
+//
 // kept for one release: decisions-step
 func askBackfillLogger(ctx context.Context) *slog.Logger {
 	trace, _ := ctx.Value(askBackfillLoggerKey{}).(askBackfillLog)
@@ -384,6 +405,9 @@ func askBackfillLogger(ctx context.Context) *slog.Logger {
 	return logger
 }
 
+// logAskBatchRead records this read alone, including an empty or failed read, before any write.
+// IDs are bounded by backfillBatch; neither rows nor document content survive the batch.
+//
 // kept for one release: decisions-step
 func logAskBatchRead[T any](ctx context.Context, pass string, at time.Time, after string, rows []T, id func(T) string, err error) {
 	var ids strings.Builder
@@ -399,6 +423,10 @@ func logAskBatchRead[T any](ctx context.Context, pass string, at time.Time, afte
 		"ask_ids", ids.String(), "rows", len(rows), "succeeded", err == nil, "error", err)
 }
 
+// askBatchTransaction reads the identity SQL witnesses of this transaction can also record:
+// its backend, which costs no statement, and its transaction ID, which costs one. Its writes
+// have already assigned the transaction an ID.
+//
 // kept for one release: decisions-step
 func askBatchTransaction(ctx context.Context, tx pgx.Tx) (pid uint32, xid string, err error) {
 	if err := tx.QueryRow(ctx, `select pg_current_xact_id()::text`).Scan(&xid); err != nil {
@@ -407,6 +435,11 @@ func askBatchTransaction(ctx context.Context, tx pgx.Tx) (pid uint32, xid string
 	return tx.Conn().PgConn().PID(), xid, nil
 }
 
+// logAskBatchWrite is called only after commit. Backend and transaction together join this
+// source path to a committed SQL witness, even when independent loops share a pool. An empty
+// xid - an object pass batch off a decisions tick, which reads no transaction ID - leaves
+// transaction_id out, and the line joins its witness by backend and commit time alone.
+//
 // kept for one release: decisions-step
 func logAskBatchWrite(ctx context.Context, writer string, ids []string, pid uint32, xid string) {
 	line := []any{"writer", writer, "ask_ids", strings.Join(ids, ","), "backend_pid", pid}
@@ -417,12 +450,31 @@ func logAskBatchWrite(ctx context.Context, writer string, ids []string, pid uint
 		append(line, "committed_at", time.Now())...)
 }
 
+// AsksBackfill is what one run of BackfillAsks did: what each of its passes did (Kinds), and
+// every row its object pass left because the store holds the row's node in another project
+// (Moved, nil where there is none), as ObjectPass answers them.
+//
 // kept for one release: decisions-step
 type AsksBackfill struct {
 	Kinds []KindBackfill
 	Moved error
 }
 
+// BackfillAsks is the boot step's first phase (docs' decision step): the object nodes of every
+// issue, document, ask and message written before their writers wrote one (backfillObjectNodes),
+// so every ask a build before this release wrote has its node before a mark names it, then the
+// asks and the ask_followers rows that name no node, each in committed batches of backfillBatch.
+// It answers what each pass did. A row the object pass leaves because the store holds its node in
+// another project (graphstore.ErrProjectMoved) is one no run cures, so it holds back neither the
+// rest of that pass nor the asks passes after it, as backfillAt runs them past it: the run answers
+// every such row in Moved, after all of them, and no error. Any other error stops it where it
+// stands, and every batch committed before it stays. Where it stops the asks pass or the follower
+// pass, that pass is still answered, with the rows, nodes and tuples of its committed batches, but
+// it counted nothing left: it is not Complete, and its Remaining is a zero no count gave
+// (KindBackfill). Where it stops an object kind, neither that kind nor any pass after it is
+// answered (backfillObjectNodes). Every pass that ends counts, and is Complete exactly when its
+// Remaining is zero.
+//
 // kept for one release: decisions-step
 func BackfillAsks(ctx context.Context, database *store.Store) (AsksBackfill, error) {
 	objects, err := backfillObjectNodes(ctx, database)
@@ -443,6 +495,17 @@ func BackfillAsks(ctx context.Context, database *store.Store) (AsksBackfill, err
 	return done, nil
 }
 
+// AsksOwed reports whether BackfillAsks has anything to do: a row of an object kind that names no
+// node and that its pass can write (writableRowLeft), or an asks or ask_followers row the passes
+// would mark. A row the object pass leaves - one whose node the store holds in another project,
+// or one naming a party the store refuses (writableRows) - is owed nothing, since no run cures it:
+// owed, it would have the decisions step run the backfill again at every boot and on every tick,
+// and the project census names it until a person reads it. Each read stops at its first batch
+// that holds an owed row, so a store that owes one costs little, but a store that owes nothing is
+// read to the end: an anti-join of issues, artifacts, asks and messages to graph_nodes, then asks
+// and ask_followers, which no index keys on a null marker. The decisions step reads it only where
+// another build can have written such a row (docs' decision step, probe).
+//
 // kept for one release: decisions-step
 func AsksOwed(ctx context.Context, database *store.Store) (bool, error) {
 	for _, kind := range objectKinds {

@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+
 type objectKind struct {
 	kind, start string
 	// read is one batch of its rows its marker does not mark (unmarked), after the id $1 and at
@@ -107,6 +108,11 @@ var objectKinds = []objectKind{
 		rows: `select id::text, id::text from messages where id = any($1::text[]::uuid[])`},
 }
 
+// ObjectRowStands answers whether a row of kind stands at id, for a kind the backfill writes a
+// node for from its rows (objectKinds), and false for any other kind. The sweep of an orphaned
+// document's node reads it under the node's lock (StateOrphanedGone). An ask's and a message's row
+// is keyed by a uuid, so an id that is no uuid names no row of them; it answers false for it rather
+// than let the cast in objectKind.rows abort its caller's transaction.
 func ObjectRowStands(ctx context.Context, q store.Queryer, kind, id string) (bool, error) {
 	for _, known := range objectKinds {
 		if known.kind != kind {
@@ -186,12 +192,35 @@ func objectRead(sql string, args []any, read func(pgx.Rows) error) *pgx.Batch {
 	return batch
 }
 
+// ObjectPass is what one run of WriteOwedObjectNodes did: how many rows it wrote a node for,
+// whether it stopped at its batch budget with rows of its kinds still to read (More), and every
+// row it left because the store holds its node in another project (Moved, nil where there is
+// none).
 type ObjectPass struct {
 	Rows  int64
 	More  bool
 	Moved error
 }
 
+// WriteOwedObjectNodes is the backfill's object pass (backfillObjectNodes) without its count of
+// the rows that remain, for docs' block-index tick, which runs it where a build before this one
+// may have written rows with no node (docs' readEventsAfterCursor): on every tick while a process
+// of another build serves and the first tick after one did, on a tick whose events leave the store
+// a row with no node or a node with no row (EventsOweObjectPass), on each process's first tick,
+// and once a process has finished no pass for docs' objectPassInterval. That build
+// creates an issue, a document, an ask and a message with no node, and a conversation's file with
+// no event either, so the pass reads rows, not events: it writes, through writeObjectBatch alone,
+// the node of every row its marker does not mark, as the backfill does.
+//
+// It writes at most batches batches across the four kinds, zero being no bound, so one tick never
+// holds the block-index lease for the whole backlog a first deploy leaves: it answers More where it
+// stopped with rows left, and the next run reads on, from the start of each kind's key, past the
+// rows the last one marked. A kind that fails holds back none of the others: the run goes on to
+// them and answers every failure joined, and the next run reads the failed kind's rows again. A
+// row the store refuses because it holds the row's node in another project is left, before any
+// transaction opens, and answered in Moved, and every other row of its batch is written
+// (writeObjectKind): no second run cures it, so it holds back no run, and the census names that
+// row until a person reads it.
 func WriteOwedObjectNodes(ctx context.Context, database *store.Store, batches int) (ObjectPass, error) {
 	// kept for one release: decisions-step
 	ctx = context.WithValue(ctx, askObjectPassKey{}, "WriteOwedObjectNodes")
@@ -223,6 +252,8 @@ func writeObjectKind(ctx context.Context, database *store.Store, kind objectKind
 		report.Tuples += written.Tuples
 		report.Skipped += written.Skipped
 	}
+	// logReads is whether the walk logs each read of a batch of asks (logAskBatchRead): only on a
+	// decisions tick, so the block-index tick's pass, which names none, logs no read.
 	// kept for one release: decisions-step
 	logReads := kind.kind == graphstore.KindAsk && askDecisionsTick(ctx)
 	for {
@@ -437,6 +468,7 @@ func writeObjectBatch(ctx context.Context, database *store.Store, kind objectKin
 		ids[index] = node.ID
 	}
 	var written KindBackfill
+	// askIDs, pid and xid name a batch of ask nodes in its committed-write line (logAskBatchWrite).
 	// kept for one release: decisions-step
 	var askIDs []string
 	var xid string

@@ -101,6 +101,7 @@ func extractTree(tree *pmdoc.Node, where string) Extracted {
 	return e.out
 }
 
+// SameTermDefinitions compares the definitions of two parsed documents without their locations.
 func SameTermDefinitions(first, second *pmdoc.Node) bool {
 	terms := func(tree *pmdoc.Node) []Term {
 		if tree == nil {

@@ -10,6 +10,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 )
 
+// Response is the status and body returned by the write route. It is not a
+// request to execute a change.
 type Response struct {
 	Status int
 	Body   json.RawMessage
@@ -58,6 +60,9 @@ type askFollower struct {
 	SessionID string `json:"session_id"`
 }
 
+// Observe reads the proposed change through the person's lookups when answer is
+// nil. Otherwise it takes the actual after value from the write's response and
+// retains the preflight observation; it never reads another writer's later state.
 func Observe(ctx context.Context, lookups Lookups, row Row, answer *Response) (Observation, error) {
 	tool, args, err := fieldArguments(row)
 	if err != nil {
@@ -114,6 +119,7 @@ func Observe(ctx context.Context, lookups Lookups, row Row, answer *Response) (O
 	return observationAfter(shown, after)
 }
 
+// FilterRelationships limits displayed values, never the arguments used by Translate.
 func (shown *Observation) FilterRelationships(ctx context.Context, visible func(context.Context, []string) (map[string]bool, error)) error {
 	if !slices.ContainsFunc(shown.Fields, func(field string) bool {
 		return field == "issue" || field == "parent" || field == "blocked_by" || field == "priority"

@@ -410,6 +410,8 @@ func clusterInKeyOrder(ctx context.Context, databaseURL string) error {
 	return nil
 }
 
+// publicSchema is what a cut reads of schema public, which the dump writes nothing of unless it
+// changed: its owner, its privileges and its comment.
 type publicSchema struct {
 	owner, privileges, comment string
 }

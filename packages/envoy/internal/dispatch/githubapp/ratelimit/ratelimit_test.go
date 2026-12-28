@@ -41,6 +41,8 @@ func strikeNow(t *testing.T, store *Store) Limit {
 	return limit
 }
 
+// The backoff doubles while the strikes keep coming: a minute, two, four. This is the behaviour
+// the reset below must leave alone, and it is written out here because nothing else held it.
 func TestStrikesDoubleTheWaitWhileTheyKeepComing(t *testing.T) {
 	store := New(storetest.Open(t).Pool)
 	waits := []time.Duration{time.Minute, 2 * time.Minute, 4 * time.Minute}
@@ -67,6 +69,11 @@ func TestTheLedgerDoesNotWrapTheLargestWait(t *testing.T) {
 	}
 }
 
+// A strike after an hour of quiet starts the run again: one strike, one minute. Without the
+// reset the count only ever rose -- Clear is reached only by a sweep that found GitHub willing
+// again within the pass that was already backing off -- so a scope struck seven times over a
+// month met its next limit, unrelated to any of them, with a 64-minute wait: an hour of webhook
+// redeliveries not made because of a limit weeks old.
 func TestAStrikeAfterAnHourOfQuietStartsTheCountAgain(t *testing.T) {
 	store := New(storetest.Open(t).Pool)
 	for range 7 {
@@ -91,6 +98,8 @@ func TestAStrikeAfterAnHourOfQuietStartsTheCountAgain(t *testing.T) {
 	}
 }
 
+// A strike just inside the hour keeps the run going: the reset is a quiet hour, not a timer that
+// forgives a scope being struck every few minutes.
 func TestAStrikeInsideTheHourKeepsTheCountGoing(t *testing.T) {
 	store := New(storetest.Open(t).Pool)
 	strikeNow(t, store)
@@ -106,6 +115,13 @@ func TestAStrikeInsideTheHourKeepsTheCountGoing(t *testing.T) {
 	}
 }
 
+// The reset is an hour with no strike, not an hour with no write of any kind: a limit Record
+// wrote on the scope meanwhile does not keep the run of strikes going. One scope takes both
+// writes -- an installation's, where a secondary limit its queries meet is struck because
+// GitHub shares that limit with its REST calls, and where every ordinary REST limit of that
+// installation is recorded -- so a busy installation's REST limits would have held its run open
+// for ever, and a secondary limit days later would have waited the full 64 minutes for limits
+// unrelated to it.
 func TestARecordedLimitDoesNotKeepTheStrikeCountGoing(t *testing.T) {
 	store := New(storetest.Open(t).Pool)
 	strikeNow(t, store)
@@ -124,6 +140,8 @@ func TestARecordedLimitDoesNotKeepTheStrikeCountGoing(t *testing.T) {
 	}
 }
 
+// A limit still in force outlives the reset: a strike after a quiet hour never shortens a limit
+// GitHub has already given, because the wait the row carries is the later of the two.
 func TestTheResetNeverShortensALimitStillInForce(t *testing.T) {
 	store := New(storetest.Open(t).Pool)
 	if _, err := store.Strike(t.Context(), scope, 2*time.Hour, githubrate.CauseOwnBackoff); err != nil {
@@ -140,6 +158,8 @@ func TestTheResetNeverShortensALimitStillInForce(t *testing.T) {
 	}
 }
 
+// PreviewStrike answers what Strike would write and writes nothing, the reset included: the
+// sweep reads it to log the wait it would take without taking it.
 func TestPreviewStrikeReadsTheResetAndWritesNothing(t *testing.T) {
 	store := New(storetest.Open(t).Pool)
 	strikeNow(t, store)
@@ -174,6 +194,10 @@ func rowHeldBy(t *testing.T, store *Store) (cause, setBy string) {
 	return *c, *s
 }
 
+// The row names the hold in force and the process that set it: a write whose end is the one the
+// row holds after it, Record's or Strike's, writes its cause and its process, and a write that
+// leaves an end already recorded later leaves both as they were. A row an older build wrote, which
+// names neither, takes the first write's however short its end.
 func TestTheRowNamesTheCauseAndTheProcessOfTheHoldInForce(t *testing.T) {
 	database := storetest.Open(t)
 	a := New(database.Pool, SetBy("dispatch-a/1"))
@@ -211,6 +235,11 @@ func TestTheRowNamesTheCauseAndTheProcessOfTheHoldInForce(t *testing.T) {
 	}
 }
 
+// A hold keeps its start while it lasts, so one continuous hold has one id (githubrate.HoldID)
+// whichever process extends it: A's record sets the row's start, and B's later end of the same
+// cause, and A's shorter one, keep it, each write answering the same start. A write of another
+// cause that sets the end starts a new hold, as does a write on a row whose hold has ended; a row
+// an older build wrote, with no start, takes the start of the first write of this build.
 func TestALiveHoldKeepsItsStartWhileItsCauseExtendsIt(t *testing.T) {
 	database := storetest.Open(t)
 	a := New(database.Pool, SetBy("dispatch-a/1"))
@@ -266,6 +295,9 @@ func TestALiveHoldKeepsItsStartWhileItsCauseExtendsIt(t *testing.T) {
 	}
 }
 
+// The hold a write left is named by its row's scope and start and runs to the row's end, with the
+// row's cause and what its writer says it stops (HoldOf), and a strike's detail names its run of
+// strikes. A previewed strike writes no row, so its writer has no hold of it to report.
 func TestTheHoldAWriteLeftIsNamedByItsRowsScopeAndStart(t *testing.T) {
 	store := New(storetest.Open(t).Pool)
 	backoff := Held{Key: githubrate.AppKey("4242"), Kind: githubrate.ScopeApp, ID: "4242", Stops: githubrate.StopsCaller, StopsName: "webhook_redelivery"}
@@ -285,6 +317,12 @@ func TestTheHoldAWriteLeftIsNamedByItsRowsScopeAndStart(t *testing.T) {
 	}
 }
 
+// A GraphQL query waits for the part of a scope's hold that holds every transport (SharedWait),
+// and a REST call for the whole of it (Wait). A REST primary limit, which GitHub counts apart from
+// GraphQL points, is the only part a query does not wait for: a secondary limit holds a query for
+// its own wait, however long a REST primary limit beside it lasts, and a limit the release before
+// this one recorded or struck holds a query as long as the whole row does, since nothing says
+// which it is. Once such a limit has passed, a REST primary limit after it holds no query.
 func TestSharedWaitLeavesOutOnlyTheRESTPrimaryPartOfAHold(t *testing.T) {
 	const installation = "installation:7"
 	type write = func(*testing.T, *Store, *store.Store)
@@ -326,9 +364,9 @@ func TestSharedWaitLeavesOutOnlyTheRESTPrimaryPartOfAHold(t *testing.T) {
 		ratelimittest.HoldLimits(t, database, 3*time.Hour)
 	}
 	for _, row := range []struct {
-		name                   string
-		writes                 []write
-		wait, shared           time.Duration
+		name   string
+		writes []write
+		wait, shared time.Duration
 		exactWait, exactShared bool
 	}{
 		{name: "a REST primary limit", writes: []write{primary}, wait: time.Hour, exactWait: true},
@@ -385,6 +423,14 @@ func TestSharedWaitLeavesOutOnlyTheRESTPrimaryPartOfAHold(t *testing.T) {
 	}
 }
 
+// Each of a row's two holds keeps its own cause and start: the hold a REST call's primary limit
+// set, which holds the scope's REST calls alone (until), and the hold that holds every transport
+// (shared_until). A's REST primary limit of an hour, then B's secondary strike of a minute and B's
+// secondary record of three minutes: the strike and the record each answer the hold they set or
+// extend, B's secondary limit from the strike's own start to its own end, and the row's REST hold
+// stays A's primary limit, set by A, from A's start to A's end. A record that then holds past the
+// REST hold makes the row one hold, which keeps the secondary limit's start: one continuous hold
+// has one id (githubrate.HoldID).
 func TestEachHoldOfARowKeepsItsOwnCauseAndStart(t *testing.T) {
 	const installation = "installation:7"
 	database := storetest.Open(t)
@@ -438,6 +484,11 @@ func TestEachHoldOfARowKeepsItsOwnCauseAndStart(t *testing.T) {
 	}
 }
 
+// A shared hold that a build before shared_started_at started inside a REST-only hold has no start
+// of its own: that build moves shared_until and counts the write (shared_until_writes), as its
+// strike of a secondary limit shorter than the REST hold does, and writes no start. The next write
+// of this build that extends it starts a hold of its own at that write's time, rather than take
+// the REST hold's start, which names A's primary limit; the write after it keeps that start.
 func TestASharedHoldWithNoStartOfItsOwnStartsAtTheNextWrite(t *testing.T) {
 	const installation = "installation:7"
 	database := storetest.Open(t)
@@ -472,6 +523,11 @@ func TestASharedHoldWithNoStartOfItsOwnStartsAtTheNextWrite(t *testing.T) {
 	}
 }
 
+// Clear deletes a row only as it was read. Two writes in one transaction share its now(), and so
+// one updated_at, which is how each row here makes the write after the read land in the read's
+// microsecond: a strike of this release, a strike of the release before, which counts no writes,
+// and a strike after the row was deleted, which starts the row again. Each stands. Clear of the
+// row as last read deletes it.
 func TestClearLeavesAWriteMadeAfterItsReadInTheSameMicrosecond(t *testing.T) {
 	for _, row := range []struct {
 		name  string

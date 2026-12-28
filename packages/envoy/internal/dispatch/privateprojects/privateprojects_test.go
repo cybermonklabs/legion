@@ -124,6 +124,7 @@ func (r *rig) exec(t *testing.T, statement string) {
 	require.NoError(t, err, statement)
 }
 
+// A provisioned bucket receives the private project's key and no key for the public project.
 func TestAPrivateProjectGetsItsKeyInTheProvisionedBucket(t *testing.T) {
 	r := newRig(t, dispatchAnswer())
 	r.provision(t)
@@ -145,6 +146,8 @@ func TestAPrivateProjectGetsItsKeyInTheProvisionedBucket(t *testing.T) {
 	})
 }
 
+// A project made public by a statement alone, which appends no event and wakes no pass, loses its
+// key at the writer's next timed pass.
 func TestAProjectSwitchedPublicLosesItsKey(t *testing.T) {
 	r := newRig(t, dispatchAnswer())
 	r.provision(t)
@@ -155,6 +158,8 @@ func TestAProjectSwitchedPublicLosesItsKey(t *testing.T) {
 	logtest.AwaitLogged(t, r.logs, "the line naming the key removed", "removed a project that is not private", "project=PRIV")
 }
 
+// In a bucket that is already there, the writer deletes the key of a project that is public and the
+// key of one the database does not hold, and keeps the private project's.
 func TestAKeyOfAProjectThatIsNotPrivateIsRemoved(t *testing.T) {
 	r := newRig(t, dispatchAnswer())
 	r.provision(t)
@@ -169,6 +174,8 @@ func TestAKeyOfAProjectThatIsNotPrivateIsRemoved(t *testing.T) {
 	r.awaitKeys(t, "PRIV")
 }
 
+// A wake brings a switch to the bucket at once: with the timed pass an hour away, a project made
+// private after the first pass gets its key on the wake that follows.
 func TestAWakeBringsASwitchToTheBucket(t *testing.T) {
 	r := newRig(t, dispatchAnswer())
 	r.provision(t)
@@ -180,6 +187,7 @@ func TestAWakeBringsASwitchToTheBucket(t *testing.T) {
 	r.awaitKeys(t, "PRIV", "PUB")
 }
 
+// A deleted bucket stays missing until the provisioner creates it again.
 func TestADeletedBucketWaitsForProvisioning(t *testing.T) {
 	r := newRig(t, dispatchAnswer())
 	r.provision(t)
@@ -197,6 +205,7 @@ func TestADeletedBucketWaitsForProvisioning(t *testing.T) {
 	r.awaitKeys(t, "PRIV")
 }
 
+// A writer whose NATS user holds only Dispatch's static grant logs the refusal once.
 func TestARefusedBucketIsLoggedOnceAndTheWriterRunsOn(t *testing.T) {
 	r := newRig(t, natsgrant.Dispatch("example-dispatch"))
 	writer := r.writer(time.Hour, nil)
@@ -212,6 +221,7 @@ func TestARefusedBucketIsLoggedOnceAndTheWriterRunsOn(t *testing.T) {
 	require.False(t, ok, "a refused writer made the bucket")
 }
 
+// Missing provisioning is logged once per state change, and a later provision lets the writer run.
 func TestAMissingBucketIsRetriedAndLoggedOncePerChange(t *testing.T) {
 	r := newRig(t, dispatchAnswer())
 	writer := r.writer(time.Hour, nil)

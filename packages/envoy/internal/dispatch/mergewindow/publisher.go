@@ -130,6 +130,9 @@ type PublishOutcome struct {
 	Complete                                    bool
 }
 
+// Publish consumes one repository's decisions under the caller's publication lease. An owed
+// decision remains retryable until its write and journal agree, even if another head was posted.
+// Each head must occur at most once: planning reads each head's journal before any runs are sent.
 func (p *CheckPublisher) Publish(ctx context.Context, lease *pgxpool.Conn, repo string, posts []HeadPost) (PublishOutcome, error) {
 	if len(posts) == 0 {
 		return PublishOutcome{Complete: true}, nil

@@ -7,6 +7,39 @@ import (
 	"unicode/utf8"
 )
 
+// ts_headline does not write every character of the window it cuts. PostgreSQL's default
+// text-search parser (src/backend/tsearch/wparser_def.c, PostgreSQL 18) reads anything shaped like
+// an HTML or XML tag as one tag token, and generateHeadline (ts_parse.c) writes each tag token as a
+// single space; a tag that hlparsetext leaves out (headlineTagMaxBytes) leaves nothing at all. So
+// "zqai <img src=x> kept", searched for zqai, comes back as "zqai   kept" (measured on
+// PostgreSQL 18.7 with headlineOptions), which is no substring of its source, and SearchSnippet
+// finds such a headline in the source as ts_headline writes it instead (placeTaggedHeadline).
+//
+// Everything else ts_headline writes as the source has it, but for any other token it leaves out
+// (the view, which holds that token, does not hold a headline across one at that place): a URL or
+// a hyphenated word is skipped as a whole, but its parts cover the same text.
+// Every `<` the parser meets outside a tag starts a tag of its own, since the base state
+// (TPS_Base) tries a tag first at a `<`, the blank state (TPS_InSpace) stops at one, and no other
+// token reads one; a `<` that opens no tag is blank text, written as it stands. So a scan from the
+// left that tries a tag at each `<` and steps past each tag it reads finds the tags the parser
+// reads, and nothing else is a tag.
+//
+// Outside ASCII the parser asks the database's ctype what a character is, and this port reads a
+// character as the ctype of Dispatch's own database does. infra/gcp/dispatch_cloud.go declares
+// the `dispatch` database with sql.NewDatabase and no charset or collation, and Cloud SQL gives
+// such a database character set UTF8 and collation en_US.UTF8 ("Create and manage databases",
+// https://cloud.google.com/sql/docs/postgres/create-manage-databases), a glibc locale. Under it a
+// non-ASCII character of glibc's alpha class, Unicode's Alphabetic and its digits, continues a
+// tag's name, one of glibc's space class (glibcSpace) stands in a tag where whitespace does, and
+// any other stands in a tag only inside a quoted value or a comment. The pod's test server's
+// ctype is C, which reads every non-ASCII character as a letter and none as a space, and a glibc
+// whose Unicode is older than Go's does not know the newest letters (glibc 2.41 reads none of the
+// eight letters Unicode 17 added to the BMP, such as U+A7CE, as a letter). Where a server's ctype
+// reads a character otherwise, it writes a space the view does not hold or text where the view
+// holds a space, so a headline across that place stands nowhere in the view and SearchSnippet
+// reads it alone, its fallback for a headline it cannot place: a disagreement only ever costs the
+// tags' placement, never puts other text in the snippet.
+
 const headlineTagMaxBytes = 2047
 
 type headlineTag struct {
@@ -121,7 +154,7 @@ func headlineSourceOffset(tags []headlineTag, at int, late bool) int {
 }
 
 type headlineTagReader struct {
-	source      string
+	source string
 	uncommented int
 }
 
@@ -129,6 +162,17 @@ func newHeadlineTagReader(source string) headlineTagReader {
 	return headlineTagReader{source: source, uncommented: len(source)}
 }
 
+// tagEnd is where the tag the default parser reads at source[at], a `<`, ends: the
+// offset past its last byte, or -1 when the parser reads no tag there and the `<` is blank text.
+// It is TPS_InTagFirst and the states that state pushes. Each of them pops at the end of the
+// text, so a tag the text ends inside is no tag, with one exception: a text that ends right after
+// a character a backslash escapes in a quoted value (`<a t="\x`). TPS_InTagBackSleshed merges
+// back to TPS_InTagEscapeK or TPS_InTagEscapeKK with its place in their tests kept, so their next
+// test starts past their end-of-text test and their default A_NEXT matches at the end of the
+// text: TParserGet answers false, and the parser reads no token at all from that `<` on
+// (measured: ts_debug('english', E'a b <a t="\\x') reads only `a`, ` `, `b` and ` `). The port
+// answers no tag there too, and the snippet does not change for it, since the headline ends
+// before that `<`.
 func (reader *headlineTagReader) tagEnd(at int) int {
 	source := reader.source
 	next := at + 1
@@ -137,12 +181,19 @@ func (reader *headlineTagReader) tagEnd(at int) int {
 	}
 	switch char := source[next]; {
 	case char == '/':
+		// TPS_InTagCloseFirst: a closing tag's name starts with an ASCII letter.
 		if next+1 < len(source) && isASCIILetter(source[next+1]) {
 			return headlineTagName(source, next+2)
 		}
 	case char == '!':
+		// TPS_InCommentFirst: `<!--` opens a comment and `<!D` or `<!d` a declaration, read as a
+		// tag's attributes.
 		switch {
 		case strings.HasPrefix(source[next+1:], "--"):
+			// TPS_InCommentLast, then TPS_InComment, TPS_InCloseCommentFirst and
+			// TPS_InCloseCommentLast: the comment ends at TPS_InCommentEnd, the first `-->`
+			// past its `<!--`. The dashes of the opener are no part of a closer, so `<!-->` and
+			// `<!--->` do not close the comment they open.
 			if closer := reader.commentCloser(next + 3); closer >= 0 {
 				return closer + len("-->")
 			}
@@ -150,6 +201,7 @@ func (reader *headlineTagReader) tagEnd(at int) int {
 			return headlineTagBody(source, next+2)
 		}
 	case char == '?':
+		// TPS_InXMLBegin: `<?x` opens a processing instruction, read as a tag's attributes.
 		if next+1 < len(source) && source[next+1] == 'x' {
 			return headlineTagBody(source, next+2)
 		}

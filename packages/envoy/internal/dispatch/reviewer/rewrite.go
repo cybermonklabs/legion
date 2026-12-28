@@ -6,10 +6,16 @@ import (
 	"github.com/sjawhar/envoy/agentloop"
 )
 
+// Answer is the writer session's answer to Dispatch's one side question: the
+// question Dispatch sent (RewriteQuestion, DefineQuestion) and the text the agent wrote for a
+// person in answer. It is no session text. The zero Answer is none: the session was not running,
+// its host answers no side question, or no answer came in time, and the call reads the record
+// alone.
 type Answer struct {
 	Question, Text string
 }
 
+// Rewritten is what one rewrite answered.
 type Rewritten struct {
 	// Text is the rewrite.
 	Text Text
@@ -59,6 +65,11 @@ func Rewrite(ctx context.Context, m Model, rules []RuleSet, record Record, answe
 	return rewritten, nil
 }
 
+// rewriteEffort is the effort a Rewrite asks of its model group, whose effort Define shares: where
+// the group asks for no reasoning ("off", thinking disabled at effort low), a Rewrite asks for no
+// thinking alone (agentloop.EffortThinkingOff), so its request is the one it made before effort
+// low: at effort low claude-opus-5-5's rewrites buried the decision, Rewrite's first rule
+// (dispatch://INFRA-1588/artifact/effort-low-quality-md). Every other effort is kept.
 func rewriteEffort(effort string) string {
 	if effort == "off" {
 		return agentloop.EffortThinkingOff
@@ -85,6 +96,9 @@ type questionData struct {
 	Words    []string
 }
 
+// RewriteQuestion is the side question Dispatch sends the writer session of text, whose id is id,
+// before a person's Rewrite of it: what the reader needs to answer it, or to
+// understand it, without the session's conversation.
 func RewriteQuestion(id string, text Text) (string, error) {
 	return render("rewrite-question", questionData{ID: id, Kind: text.Kind.spoken(), Ask: text.Kind.asks(), Text: spokenText(text)})
 }

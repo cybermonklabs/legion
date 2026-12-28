@@ -7,6 +7,13 @@ import (
 	"github.com/sjawhar/envoy/internal/weborigin"
 )
 
+// Origins is the web origins of one Dispatch whose dashboard URLs text reads as references: the
+// canonical origin (DISPATCH_SERVER_URL) first, then each other address it serves
+// (DISPATCH_SERVED_ORIGINS) and each it served before (DISPATCH_FORMER_ORIGINS). A link written on
+// one origin is a reference whichever origin reads it, a former origin's included, so a link keeps
+// its target after its address stops serving. Origins reads links and decides nothing else: which
+// address a request is answered at is the router's. The zero value names none, so text read with it
+// reads only `dispatch://` references.
 type Origins struct {
 	urls []*url.URL
 	// key is urls spelled out, one per line: what a cut kept for later reads keys these origins by
@@ -49,6 +56,8 @@ func parseOrigins(raw []string) Origins {
 	return origins
 }
 
+// Key is the origins spelled out, one URL per line, in their order: two Origins of one key read
+// every text alike. The zero value's is "".
 func (o Origins) Key() string { return o.key }
 
 func (o Origins) base(page *url.URL) *url.URL {

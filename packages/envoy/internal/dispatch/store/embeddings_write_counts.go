@@ -8,16 +8,30 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// EmbeddingsWriteCountsRollUpAge is how old a row of embeddings_write_counts is before the sweep
+// folds it with the other rows of its UTC hour and class: until then the counts of the last two
+// hours keep one row for each write statement and class.
 const EmbeddingsWriteCountsRollUpAge = 2 * time.Hour
 
+// EmbeddingsWriteCountsRetention is how long the hourly write counts are kept: 35 days, five weeks
+// of hours, so the same hour of each of the seven days before any day of the last four weeks is
+// still there to compare it with. An hour's rows go together, once the whole hour is older than
+// this, since a fold stamps them all at the hour's start.
 const EmbeddingsWriteCountsRetention = 35 * 24 * time.Hour
 
+// EmbeddingsWriteCountsSweepLimit is the most rows one pass of the sweep consumes in its fold, and
+// the most it deletes past retention. The triggers append at most one row for each class a write
+// statement wrote, so a pass a minute (api.MaintenanceSweepInterval) folds up to 10,000 of the rows
+// they append each minute, and drains a backlog left while no pass ran.
 const EmbeddingsWriteCountsSweepLimit = 10000
 
 const embeddingsWriteCountsClasses = 5
 
 const embeddingsWriteCountsGroups = embeddingsWriteCountsClasses * (int(EmbeddingsWriteCountsRetention/time.Hour) + 2)
 
+// sweepExpiredWriteCounts deletes the limit oldest rows of the hours that ended more than
+// retention before the database's clock, by their row addresses (a TID scan), which no statement
+// changes: the table takes inserts and deletes alone, and only the sweep deletes.
 const sweepExpiredWriteCounts = `
 	delete from embeddings_write_counts
 	where ctid = any(array(
@@ -59,6 +73,14 @@ const rollUpWriteCounts = `
 	)
 	select count(*) from rolled`
 
+// SweepEmbeddingsWriteCounts is one pass of the write counts' sweep, which the maintenance sweep
+// runs: it deletes at most limit rows of the hours past EmbeddingsWriteCountsRetention, the oldest
+// first, then folds the rows older than EmbeddingsWriteCountsRollUpAge of each UTC hour and class
+// into one, consuming at most limit rows (rollUpWriteCounts). It answers how many rows the fold
+// consumed and how many it deleted. A limit below two is refused: a fold of one row changes
+// nothing. The caller holds the maintenance sweep's lease, so no two passes run at once; if two
+// did, each delete returns only the rows it deleted, so each hour's total would still hold, and
+// the next pass folds what both left.
 func SweepEmbeddingsWriteCounts(ctx context.Context, pool *Pool, limit int) (rolled, expired int64, err error) {
 	if limit < 2 {
 		return 0, 0, fmt.Errorf("sweep the write counts: a limit of %d folds no pair of rows; give 2 or more", limit)

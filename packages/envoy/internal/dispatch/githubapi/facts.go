@@ -8,11 +8,17 @@ import (
 	"strings"
 )
 
+
+// Facts is what Dispatch stores from GitHub's events, read for the proxy (githubfacts.Store).
+// Each method answers false where the store holds no answer it can stand behind, and the proxy
+// then reads GitHub.
 type Facts interface {
 	PullRequest(ctx context.Context, repository string, number int) (PullRequest, bool, error)
 	Head(ctx context.Context, repository, sha string) (Head, bool, error)
 }
 
+// PullRequest is a pull request as the proxy answers it from Facts: the fields the dashboard reads
+// of GitHub's pull request, as GitHub writes them (state open or closed, and merged).
 type PullRequest struct {
 	Head   PullRequestHead `json:"head"`
 	Merged bool            `json:"merged"`
@@ -20,10 +26,13 @@ type PullRequest struct {
 	Title  string          `json:"title"`
 }
 
+// PullRequestHead is the commit a pull request's branch stands at.
 type PullRequestHead struct {
 	SHA string `json:"sha"`
 }
 
+// Head is a commit's check runs and workflow runs as Facts holds them, each in the order the proxy
+// pages them.
 type Head struct {
 	CheckRuns    []CheckRun
 	WorkflowRuns []WorkflowRun

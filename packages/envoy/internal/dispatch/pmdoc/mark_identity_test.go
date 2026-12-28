@@ -86,6 +86,12 @@ func coreVariants(t *testing.T) []Mark {
 	return marks
 }
 
+// Two marks get one identity key exactly when sameMark finds them equal, for every pair of
+// generated marks: each equality sameMark makes beside its near miss, each typed field of each
+// mark type, and an unrecognized value of each kind a reader gives under a mark with typed fields,
+// one without and one the manifest does not name, under one name and under a second name beside
+// another value, and nested maps holding one value under two names. A lookup then answers
+// containsSameMark by keys alone.
 func TestMarkIdentityKeysEqualExactlyWhenSameMarkDoes(t *testing.T) {
 	t.Parallel()
 	for _, pair := range identityPairs {
@@ -144,6 +150,9 @@ func TestMarkIdentityKeysEqualExactlyWhenSameMarkDoes(t *testing.T) {
 	}
 }
 
+// A mark holding a value of a kind no reader gives, or of a named type that is not Yjs's BigInt,
+// or a core of another type than its mark type's codec decodes, has a key that is not exact, and a
+// lookup of a list holding such a mark, or one seeking it, answers as containsSameMark does.
 func TestMarkLookupScansWhereAKeyIsNotExact(t *testing.T) {
 	t.Parallel()
 	type local string

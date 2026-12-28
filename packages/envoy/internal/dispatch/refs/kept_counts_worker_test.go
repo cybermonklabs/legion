@@ -19,6 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// A transaction the worker opens runs under keptCountBegin's two bounds from its first statement.
+// Control: a begin that sets neither leaves the session's own values.
 func TestKeptCountUnitBoundsItsWholeTransaction(t *testing.T) {
 	t.Parallel()
 	w := newKeptWorld(t)
@@ -39,6 +41,13 @@ func TestKeptCountUnitBoundsItsWholeTransaction(t *testing.T) {
 	}
 }
 
+// A unit that a bound ends switches the worker to one-ask units, and a one-ask recount that a
+// bound ends leaves its ask marked and goes on with the marked asks after it, so one ask that
+// cannot be counted within the bounds holds back no other. Each row holds the slower of two marked
+// asks past one bound: its count's statement past the statement_timeout (57014), or the unit's
+// client stalled before its commit past the transaction_timeout (25P04). Controls: with every unit
+// counting a whole batch, the worker fails on the slow ask's batch on each pass and never counts
+// the quick one; with keptCountTimedOut blind to a row's code, that row does the same.
 func TestKeptCountsDoesNotLetOneTimedOutAskHoldBackTheOthers(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -100,6 +109,11 @@ func TestKeptCountsDoesNotLetOneTimedOutAskHoldBackTheOthers(t *testing.T) {
 	}
 }
 
+// A worker that stores nothing, because the triggers are not the ones it trusts, while a mark
+// stands and its next read of what is left to fill is already due, waits keptCountRetry after each
+// such unit, and runs the next unit only when that wait ends: the units never reach the read of
+// what is left to fill, which alone moves that read's moment. Once it trusts the storage again
+// and has counted what was left, its idle wait is that read's moment again.
 func TestTheWorkerWaitsAfterAUnitThatStoresNothing(t *testing.T) {
 	t.Parallel()
 	w := newKeptWorld(t)
@@ -155,6 +169,16 @@ func TestTheWorkerWaitsAfterAUnitThatStoresNothing(t *testing.T) {
 
 const keptUnitGuard = 10 * time.Second
 
+// Each of the worker's transactions begins with keptCountBegin, so a unit something holds ends at a
+// bound, leaves the ask's mark, and the worker's next unit counts the ask once nothing holds it.
+// In the first row a transaction of the test locks the ask's stored count, and the unit that counts
+// the ask again waits on that lock in its write of the count until its statement_timeout ends the
+// statement (57014). In the second the unit's client stalls in BeforeCommit, between two of its
+// statements, where no statement's timer runs, until a session of the test is granted the advisory
+// lock the unit took on the ask: only the end of the unit's transaction frees it, which its
+// transaction_timeout brings while the client stalls (25P04). Control: with no bound the first
+// row's unit waits on the lock and the second row's lock stays held, each until keptUnitGuard, and
+// each row fails on its own line.
 func TestAUnitHeldPastItsBoundEndsThereAndTheNextUnitCountsTheAsk(t *testing.T) {
 	t.Parallel()
 	t.Run("a statement past its statement_timeout", func(t *testing.T) {
@@ -213,6 +237,14 @@ func TestAUnitHeldPastItsBoundEndsThereAndTheNextUnitCountsTheAsk(t *testing.T) 
 
 const keptIndexBuildLockTimeout = 8 * time.Second
 
+// A concurrent index build, as Dispatch's migrations run one (20261221100612's on user_threads),
+// waits for each transaction whose snapshot is older than the build, a unit of the worker's among
+// them, and gives up at its lock_timeout. Under the unit's bounds the build completes while the
+// worker counts an ask whose statement cannot end: a session of the test holds refs, which the
+// count reads, in access exclusive mode, so the unit's statement waits until its statement_timeout
+// ends the unit, and the build completes once it has. Once the holder lets go the worker counts the
+// ask, and every read of the world's asks answers as the live count does. Control: with no bound
+// the unit waits until keptUnitGuard, and the build gives up at its lock_timeout (55P03) first.
 func TestAConcurrentIndexBuildCompletesWhileTheWorkerCountsASlowAsk(t *testing.T) {
 	t.Parallel()
 	w := newKeptWorld(t)
@@ -280,6 +312,16 @@ const keptKeysUnrelatedTuples = 20000
 
 const keptKeysCommentTuples = 1000
 
+// The reader-keys read of one ask reads only the ask's own links from graph_tuples, under a generic
+// plan and under a custom one, while the planner's statistics are those of a store whose tuples all
+// came from comments and that held no node reserved for its author beyond the world's one, so they
+// read `from_kind = 'block'` as about one row and such nodes as few. A read that scans the table,
+// or keys graph_tuples_as_of_out on the kind of source, reads every block tuple, and one that reads
+// the sources once for each such node reads the ask's links that many times; at production's size,
+// tens of millions of tuples, either outlasts the unit's bounds. Controls: the statement now in
+// production reads every block tuple once for each such node; without the graph_tuples arm's
+// to_kind <> 'value' alone, the table once; without the byte order of its from_kind test, every
+// block tuple; without the lateral lookup alone, the ask's links once for each such node.
 func TestTheReaderKeysReadOfAnAskReadsOnlyItsOwnLinks(t *testing.T) {
 	t.Parallel()
 	w := newKeptWorld(t)

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
+
 const mainEdgesInDocument = `select kind, other_kind, other_id, created_at, source_seq, at_block from (select g.kind, g.from_kind, g.from_id, g.created_at, g.source_seq, null::text
 			from graph_edges g where g.to_kind = $1 and g.to_id = $2 and not (g.kind = 'mentions' and ((g.from_kind = 'artifact' and exists (
 		select 1 from block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
@@ -43,6 +44,10 @@ const mainEdgesInDocument = `select kind, other_kind, other_id, created_at, sour
 		and b.ask_id::text = g.from_id)))))
 		as e (kind, other_kind, other_id, created_at, source_seq, at_block) where true and not (kind = any($3)) order by created_at desc, kind, other_kind, other_id, at_block`
 
+// mainEdgesInWholeDocument is readEdgeRows' in read of a document by its ref_key as
+// refs.ReferencedBy sends it, Query{Direction: "in", Kind: "artifact", WholeDocuments: true,
+// Kinds: ["mentions"]}, for GET /api/v1/artifacts/{id}/references. It binds $1 the kind
+// "artifact", $2 the document's ref_key and $3 the kinds.
 const mainEdgesInWholeDocument = `select kind, other_kind, other_id, created_at, source_seq, at_block from (select g.kind, g.from_kind, g.from_id, g.created_at, g.source_seq, null::text
 			from graph_edges g where g.to_kind = $1 and g.to_id = $2 and g.from_kind not in ('block', 'comment_block', 'message_block', 'ask_block')
 			union all
@@ -64,6 +69,11 @@ const mainEdgesInWholeDocument = `select kind, other_kind, other_id, created_at,
 		group by r.kind, r.ask_id, r.to_id)
 		as e (kind, other_kind, other_id, created_at, source_seq, at_block) where true and kind = any($3) order by created_at desc, kind, other_kind, other_id, at_block`
 
+// mainEdgesInMessage is readEdgeRows' in read of a message by its uuid, Query{Direction: "in",
+// Kind: "message", ExcludeKinds: ["part_of"]}: the Query GET /api/v1/references?to=<message>
+// sends with no ?kind=, which the issue page's Referenced by panel and `dispatch read` read. It
+// binds $1 the kind "message", $2 the message's id, $3 the same id, which the statement casts to
+// the uuid the message's blocks are keyed by, and $4 the excluded kinds.
 const mainEdgesInMessage = `select kind, other_kind, other_id, created_at, source_seq, at_block from (select g.kind, g.from_kind, g.from_id, g.created_at, g.source_seq, null::text
 			from graph_edges g where g.to_kind = $1 and g.to_id = $2 and not (g.kind = 'mentions' and ((g.from_kind = 'artifact' and exists (
 		select 1 from block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
@@ -88,6 +98,12 @@ const mainEdgesInMessage = `select kind, other_kind, other_id, created_at, sourc
 		and b.ask_id::text = g.from_id)))))
 		as e (kind, other_kind, other_id, created_at, source_seq, at_block) where true and not (kind = any($4)) order by created_at desc, kind, other_kind, other_id, at_block`
 
+// mainEdgesInComment is readEdgeRows' in read of a comment by its uuid, Query{Direction: "in",
+// Kind: "comment", ExcludeKinds: ["part_of"]}: the Query GET /api/v1/references?to=<comment>
+// sends with no ?kind=, which the issue page's Referenced by panel and `dispatch read` read; with
+// replies_to neither asked for nor excluded, it folds a reply's answers edge into its replies_to
+// edge (foldsAnswers). It binds $1 the kind "comment", $2 the comment's id, $3 the same id, which
+// the statement casts to the uuid the comment's blocks are keyed by, and $4 the excluded kinds.
 const mainEdgesInComment = `select kind, other_kind, other_id, created_at, source_seq, at_block from (select g.kind, g.from_kind, g.from_id, g.created_at, g.source_seq, null::text
 			from graph_edges g where g.to_kind = $1 and g.to_id = $2 and not (g.kind = 'mentions' and ((g.from_kind = 'artifact' and exists (
 		select 1 from block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
@@ -242,6 +258,29 @@ const mainLoadBlockNodes = `
 	) first on true
 		where d.node_id = any($1)`
 
+// TestEdgesIntoANodesBlocksAnswerWhatMainsStatementDid is c-graph-edges. refs.Edges' in read of a
+// document (WholeDocuments false, and true with Kinds mentions), a message, a comment and an ask
+// (with no exclusion, and with AskBacklinkExclusions as its panel reads it) answers, row for row
+// and in order, what main's statement answered over the same data: the raw rows of the statement
+// Edges sends first, run again, against main's text held above. The rows are compared before Edges
+// resolves them, because a source block with no position resolves to no node, so a comparison of
+// resolved edges would miss a statement that lists one.
+//
+// The fixture writes a link of each arm of graph_edges that can end at a block into each read
+// node's blocks. The plan of each of the six statements, read under explain (analyze)
+// with sequential scans off and under the default settings, reads every link table that it ran a
+// scan of by target, with an Index Cond on to_id; reads no blocks table whole, and none into a
+// hash join but by an index probe; and reads comments and messages by replies_to_block wherever
+// it tests it. The count case holds the plan's reads of each link table to the rows of that table
+// the fixture holds whose target is the node read or one of its current blocks. heldByABlock's
+// probe of block_refs, in every plan the test reads, keys the source document: its Index Cond
+// holds to_kind, to_id and (artifact_id)::text, and it removes no row by a filter. The probe case
+// reads the in read of an issue that edgesProbeDocuments documents mention in their text and in
+// two of their blocks each, the kinds case the in read of a node of every kind that carries the
+// probe, and the index case block_refs' indexes. Every table the plans read holds at least
+// edgesOutsideNodes rows, written by COPY and analyzed, so the default settings plan from real
+// sizes. With -v the test logs the head's in statement of a document, on one line that starts
+// "head in statement, document:", for c-production-load.
 func TestEdgesIntoANodesBlocksAnswerWhatMainsStatementDid(t *testing.T) {
 	t.Parallel()
 	fixture := newEdgesFixture(t)
@@ -421,8 +460,11 @@ func sortedEdgeKeys(keys []edgeKey) []edgeKey {
 type edgesProbes int
 
 const (
+	// probesAnyNumber: the rule holds of each probe that ran.
 	probesAnyNumber edgesProbes = iota
+	// probesAtLeastOne: the read's rows show a probe hid a mention, so one ran.
 	probesAtLeastOne
+	// probesNone: the read writes no probe, as the whole-document read does not.
 	probesNone
 )
 
@@ -440,7 +482,7 @@ type edgesRead struct {
 func edgesStatement(t *testing.T, q store.Queryer, query Query) recordedStatement {
 	t.Helper()
 	recorder := &statementRecorder{Queryer: q}
-	if _, err := readEdgeRows(context.Background(), recorder, model.Actor{}, query); err != nil {
+	if _, err := readEdgeRows(context.Background(), recorder, model.ServerReader, query); err != nil {
 		t.Fatalf("read the edge rows of %+v: %v", query, err)
 	}
 	if len(recorder.statements) != 1 {
@@ -869,6 +911,15 @@ func planScans(t *testing.T, plan json.RawMessage) string {
 	return lines.String()
 }
 
+// requireBlockRefsTargetIndex holds block_refs' indexes to the index case: block_refs_to_source is
+// the B-tree on (to_kind, to_id, ((artifact_id)::text)), block_refs' one index of targets, which the
+// edge read and every equality read of block_refs by its target read. The one other index of
+// block_refs that starts with to_kind it admits is block_refs_to_block_range, by its name and its
+// exact definition, the B-tree on (to_kind, to_id COLLATE "C") partial on the block kinds of
+// to_kind: the range index of the closure's in statement (linksInQuery, migration 20261215080458),
+// which reads the links into the blocks of each of the issue's own documents and items by a range
+// of their node ids in "C", and which an equality in the database's collation cannot read. Any
+// other index of block_refs that starts with to_kind is refused.
 func requireBlockRefsTargetIndex(t *testing.T, q store.Queryer) {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `
@@ -1074,6 +1125,9 @@ func (w *edgesFixtureWriter) documentBlock(document edgesDocument, blockID, bloc
 	return node, at
 }
 
+// edgesItem is what the fixture writes of an ask, a comment or a message beside its id and its
+// time: its owner, an issue or (an ask's, a comment's) a document; the document it is anchored
+// to; and, for a reply, what it answers.
 type edgesItem struct {
 	issue, artifact, anchor                          *string
 	replyTo, answers, ask, inReplyTo, repliesToBlock *string
@@ -1159,6 +1213,19 @@ func (w *edgesFixtureWriter) itemBlockRef(kind ItemKind, itemID, blockID string,
 	return node, at
 }
 
+// outsideGraph writes edgesOutsideNodes issues of OUT, and under them as many documents, asks,
+// comments and messages, each with one current block, b1, whose links no read of the test
+// lists: a mention in the text of one item for each issue, and one from each block, each to a
+// block of another of them or to an issue. The targets turn through the block kinds, so every
+// link table holds thousands of links into blocks of each kind, as Dispatch's database does, and
+// a read of a link table by to_kind alone reads all of them. Replies name blocks too: a third of
+// the comments reply to a block of the comment before them, a third answer a part of an ask in its
+// thread, and every other message replies to a block of the message before it. Each issue is also
+// blocked by the next, has a component that is part of the one before and depends on the next,
+// and a session follows each ask, so the arms an issue's, a component's and a session's in read
+// reads hold as many rows. A document's block's link is one this build's block index writes, its
+// row naming the block's node beside the node and its tuple (tupleLink), so graph_nodes and
+// graph_tuples, which the reads' predicates and graph_edges' tuple arm read, hold as many rows.
 func (w *edgesFixtureWriter) outsideGraph() {
 	const n = edgesOutsideNodes
 	documents := make([]edgesDocument, n)
@@ -1421,6 +1488,14 @@ func (w *edgesFixtureWriter) subjectDocument() (edgesSubject, edgesSubject) {
 	return subject, whole
 }
 
+// subjectItem writes the ask, comment or message of a read, of CORE-1, with two current blocks, a
+// block a later revision removed and the links of cite into them. Beside them it writes three
+// replies: one to its first block, which is listed under that block and not by its replies_to
+// edge to the item; one to the item alone; and one to the removed block, which is listed by its
+// edge to the item alone. A comment's replies also name it as the comment they answer, which the
+// read folds into their replies_to edges (foldsAnswers). It writes a typed pointer into its second
+// block too, which is listed: block_ref_listed reads document_blocks alone, so it hides no pointer
+// into an item's block.
 func (w *edgesFixtureWriter) subjectItem(kind ItemKind) edgesSubject {
 	id, _ := w.item(kind, edgesItem{issue: new("CORE-1")})
 	subject := edgesSubject{node: Target{Kind: string(kind), ID: id}, blockKind: kind.BlockKind()}
@@ -1499,6 +1574,17 @@ func (w *edgesFixtureWriter) kindsComponent() Target {
 	return Target{Kind: "component", ID: "CORE/kinds-component"}
 }
 
+// kindsMembers writes a node n for each read of edgesProbeCarryingReads, with a document D that
+// mentions n in its own text and from its current block b1, and a document E that mentions n in
+// its text alone; for a document, an ask, a comment and a message, D and E also mention a current
+// block of n in the same two ways. Each read is the Query GET /api/v1/references?to=<n> sends with
+// no ?kind= (api.parseReferencesQuery), a session's, which no reference names, with no filter, and
+// the whole-document read as refs.ReferencedBy sends it. Each is held to main's statement for that
+// Query: mainEdgesInIssue with n's kind bound as $1 for kinds with no arm over
+// blocks, and the held text of its read for a document, an ask, a comment, a message and the whole
+// document. Main lists E's mentions and those of D's block, and hides D's own behind its block's,
+// which a probe of D's block links found; the whole-document read lists D and E by their own
+// mentions and no block.
 func (w *edgesFixtureWriter) kindsMembers(t *testing.T) []edgesRead {
 	t.Helper()
 	members := make([]edgesRead, 0, len(edgesProbeCarryingReads))

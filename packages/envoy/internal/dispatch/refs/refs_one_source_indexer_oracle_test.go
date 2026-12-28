@@ -105,6 +105,22 @@ func allResolve(body string, questions map[string]text.Ref) bool {
 	return true
 }
 
+// The seed's parse (OneSourceCodeRuleMoves) owes a text exactly where the real indexer stores
+// different edges under the code rule than the rule before read: over a sample of the predicate
+// corpus, with an issue made for every key the sample writes and a question block of CORE-1's
+// spec for every `#id` it writes, each text is stored as a comment on CORE-1 and indexed by the
+// forms drain (ReindexOwed, this build's rule, through the database's resolver and write path),
+// and its stored edges are compared with what the rule before read of the same text through the
+// same resolver (mentions.Mentions with no code rule, its text.Refs). The seed owes the text
+// where, and only where, the two differ. This oracle shares no resolver with the seed's parse,
+// which counts every candidate as resolved, and reads the indexer's own stored rows, so a
+// difference between the seed and what the drain would write fails it. A text whose `#id` the
+// spec's question map does not answer is left out, since the seed owes it on purpose (every
+// candidate counts as resolved) and the stored edges cannot move.
+//
+// The controls: a seed that owed every text holding a backtick disagrees with the stored edges
+// on texts of the sample, and the hashed texts' `#id`s resolve to asks in the stored edges, so
+// a seed that read no `#id` would disagree too.
 func TestTheSeedsParseAgreesWithTheRealIndexersStoredEdges(t *testing.T) {
 	t.Parallel()
 	tx := formsOwedFixture(t)

@@ -10,6 +10,7 @@ import (
 	"time"
 )
 
+
 type writeCountRow struct {
 	at    time.Time
 	class string
@@ -63,6 +64,12 @@ func sweepWriteCounts(t *testing.T, database *Store, limit int, wantRolled, want
 	}
 }
 
+// TestTheSweepFoldsTheCountsPastTwoHoursAndDeletesTheHoursPastThirtyFiveDays stages rows around
+// both bounds, by the database's clock, and runs one pass: each UTC hour and class older than two
+// hours that held more than one row holds one, at the hour's start, with its total, a row an
+// earlier pass folded among them; one that held a single row keeps it as it was; the rows of the
+// last two hours are as they were; and the rows of the hours that ended more than 35 days ago are
+// gone. Each hour and class the sweep keeps holds the total it held before the pass.
 func TestTheSweepFoldsTheCountsPastTwoHoursAndDeletesTheHoursPastThirtyFiveDays(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
@@ -111,6 +118,10 @@ func TestTheSweepFoldsTheCountsPastTwoHoursAndDeletesTheHoursPastThirtyFiveDays(
 	}
 }
 
+// TestTheSweepFoldsRowsOfOneHourAndClassWhereverTheyAreStamped stages, more than two hours ago,
+// two rows of one class both stamped at their hour's start, as two passes that overlapped leave
+// them or as two statements of a transaction whose now() is that instant write them, and a third
+// such row of another class: one pass folds the two into one, and leaves the single row.
 func TestTheSweepFoldsRowsOfOneHourAndClassWhereverTheyAreStamped(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
@@ -124,6 +135,11 @@ func TestTheSweepFoldsRowsOfOneHourAndClassWhereverTheyAreStamped(t *testing.T) 
 	sweepWriteCounts(t, database, EmbeddingsWriteCountsSweepLimit, 0, 0)
 }
 
+// TestTheSweepFoldsRowsJustPastTwoHoursAndLeavesThoseJustInside stages, by the database's clock,
+// two inserts of one statement time two hours and a minute ago, and two deletes of one time two
+// hours less a minute ago: the pass folds the inserts into one row and leaves both deletes. A try
+// in which the deletes' time passed two hours before the pass ended, by the database's clock read
+// after it, asserts nothing and stages again.
 func TestTheSweepFoldsRowsJustPastTwoHoursAndLeavesThoseJustInside(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
@@ -170,6 +186,11 @@ func rowsAFoldReads(t *testing.T, database *Store, limit int) (read, folded int6
 	return read, folded
 }
 
+// TestAFoldReadsABoundedPrefixOfABacklog stages a backlog of 100,000 rows of one hour five hours
+// ago, with no statistics on the table yet, the state in which the planner would read all of them,
+// and folds with a limit of 10: the fold consumes 10 rows and reads no more than its prefix, its
+// limit and embeddingsWriteCountsGroups more, and the rows it deletes, however long the backlog.
+// The fold's planner settings (foldWriteCounts) keep it on the index on at.
 func TestAFoldReadsABoundedPrefixOfABacklog(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
@@ -197,6 +218,12 @@ func checkedClasses(t *testing.T, database *Store) []string {
 	return classes
 }
 
+// TestAFoldPastManySingleRowGroupsStillFolds stages one row in each class the table's check admits
+// (checkedClasses), whose count must be embeddingsWriteCountsClasses, for each hour from four hours
+// ago back to 839 hours ago, 4,180 groups the fold leaves as they are with today's five classes,
+// and two rows of one group three hours ago: a fold of limit 2 folds those two, however many
+// single-row groups come before them, since it reads at least one row more than retention can hold
+// groups.
 func TestAFoldPastManySingleRowGroupsStillFolds(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
@@ -217,6 +244,12 @@ func TestAFoldPastManySingleRowGroupsStillFolds(t *testing.T) {
 	}
 }
 
+// TestOnePassOfTheWriteCountsSweepConsumesAtMostItsLimit gives the sweep a limit of 3. Every row a
+// pass deletes counts under it, a row an earlier pass folded included: of an hour holding three
+// rows at its start and one after it, one pass folds the three oldest and the next folds the
+// other two that are left; of five rows of another, later hour, the pass after that folds three
+// and the next the rest. Of four rows of hours past retention, one pass deletes the three oldest
+// and the next the last. A last pass finds nothing.
 func TestOnePassOfTheWriteCountsSweepConsumesAtMostItsLimit(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
@@ -251,6 +284,12 @@ func TestOnePassOfTheWriteCountsSweepConsumesAtMostItsLimit(t *testing.T) {
 	sweepWriteCounts(t, database, 3, 0, 0)
 }
 
+// TestTheSweepKeepsEveryRowOfAnHourUntilTheWholeHourIsPastRetention stages a row at the start of
+// the hour the 35-day cutoff falls in, and one a microsecond before it: the pass deletes the
+// second, whose hour has ended by the cutoff, and keeps the first, which a fold stamped at its
+// hour's start may hold writes of that hour younger than 35 days in. A try whose cutoff moved to
+// the next hour between the staging and the pass, by the database's clock read on either side,
+// asserts nothing and stages again.
 func TestTheSweepKeepsEveryRowOfAnHourUntilTheWholeHourIsPastRetention(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
@@ -276,6 +315,8 @@ func TestTheSweepKeepsEveryRowOfAnHourUntilTheWholeHourIsPastRetention(t *testin
 	}
 }
 
+// TestTheWriteCountsSweepRefusesALimitBelowTwo: a fold of fewer than two rows of one hour and class
+// changes nothing, so a limit of one would never fold a pair.
 func TestTheWriteCountsSweepRefusesALimitBelowTwo(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)

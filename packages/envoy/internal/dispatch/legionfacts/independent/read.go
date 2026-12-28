@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+
 type mark struct {
 	at    time.Time
 	value string
@@ -48,10 +49,10 @@ type issue struct {
 	handoffs       []handoff
 
 	statusMarks []mark
-	observed    map[string][]mark
-	askTurns    []span
-	plans       []plan
-	runs        []stepRun
+	observed map[string][]mark
+	askTurns []span
+	plans []plan
+	runs []stepRun
 
 	tree     string
 	reported bool
@@ -72,8 +73,8 @@ type population struct {
 	scope  Scope
 	window Window
 	issues map[string]*issue
-	keys   []string
-	asks   []askTurn
+	keys []string
+	asks []askTurn
 }
 
 type txBeginner interface {
@@ -297,6 +298,8 @@ func (p *population) takeAskTurns(read []eventRow, titles map[string]string) {
 	}
 }
 
+// readHandoffs reads every phase handed on, oldest first. A handoff is Legion phase work of its
+// own: an issue whose only Legion record is a handoff is still an issue the project worked.
 func (p *population) readHandoffs(ctx context.Context, db store.Queryer) error {
 	rows, err := db.Query(ctx, `
 		select h.issue_key, h.phase, h.created_at
@@ -436,6 +439,18 @@ func (p *population) readRuns(ctx context.Context, db store.Queryer) error {
 	return nil
 }
 
+// readObservations reads what the daemon's sampler recorded of the project, oldest first within
+// each field: the phase of each issue, the slot it held, each role's claim and the wait the
+// daemon reported. The rows under the empty issue key belong to the project and to no issue, so
+// they say nothing about any issue.
+//
+// It takes two more facts from the same rows, each a fact of the project rather than of a
+// window: which issues the daemon reports at all, and the tree root it named for each, which is
+// the newest `tree` row of that issue. The daemon reports an issue that is in its state or that
+// Dispatch observed a phase of (dispatch://INFRA-1077's spec, "The top issue of a tree", as the
+// base reads it since 2eed8f979e): an issue one of whose fields still holds a value at its newest
+// row, or that has a `phase` row at all. An issue that left the daemon's state has every field
+// written `null`, so it keeps being reported only through a phase Dispatch once observed.
 func (p *population) readObservations(ctx context.Context, db store.Queryer) error {
 	rows, err := db.Query(ctx, `
 		select issue_key, field, value::text, observed_at

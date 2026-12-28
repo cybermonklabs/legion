@@ -27,6 +27,13 @@ func spendHourBut(t *testing.T, h *mergewindowtest.Harness, left int) {
 		select 'installation:1', $1 from generate_series(1, $2)`, h.Clock.Now().Add(-59*time.Minute), mergewindow.PostsPerHour-made-left)
 }
 
+// While the repository gives way, a pull request that comes changes the summary of each head that
+// gives way, which names every conflict question the window could not ask, and nothing else of its
+// run: the conclusion stays success and the title names the same unread time. #1 and #2 give way;
+// #3 comes, ranked above both and ready, and adds a question to each of their summaries, so only
+// #3's head gets a run. When the unread time moves, the title does, and each run is patched.
+// Negative control: patching every changed summary, as before, patches #1's and #2's runs when #3
+// comes, and the test fails.
 func TestEvaluatorPatchesNoGiveWaySummaryAlone(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -61,6 +68,15 @@ func TestEvaluatorPatchesNoGiveWaySummaryAlone(t *testing.T) {
 	w.require(t, "the unread time moves", retitle(one, gaveWayPrefix+later), retitle(two, gaveWayPrefix+later), retitle(three, gaveWayPrefix+later))
 }
 
+// When an installation's hour has fewer check writes left than its changes, the changes that free
+// a pull request post first, and the holds no freed pull request causes wait behind them: here
+// two Not judged failures, #4 and #5, whose Dispatch issues were not read, and three successes, #1
+// to #3 at places 10 to 30 on the board. No pull request is ready (ci-ok failed at each head), so
+// none holds another. With two writes left the pass posts places 10 and 20; the retry, once the
+// hour frees, posts the deferred place 30 first and then the two holds. The holds' heads sort first
+// and the places run against their heads, so neither order alone gives the posts.
+// Negative control: posting failures first, as before, posts #4's and #5's holds in the two
+// writes, and the test fails.
 func TestEvaluatorPostsFreeingChangesFirst(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -106,15 +122,28 @@ func unansweringWorker(t *testing.T) *conflicts.Client {
 	return conflicts.NewClient(server.URL, server.Client())
 }
 
+// A hold that revokes a pass at GitHub posts before the changes of its repository that free a pull
+// request, so GitHub never shows passing both a pull request just freed and one that change now
+// holds. P (#1) passes; Q (#2), ranked above P, is approved, which frees Q and turns P's pass into
+// a hold of one of three kinds: held by Q, whose change conflicts with P's; waiting for the queue
+// cap of 1, whose one place now goes to Q; or Not judged, the worker unable to say whether P's
+// change conflicts with Q's. With one write left in the hour the pass posts P's hold and leaves
+// Q's success; the retry, once the hour frees, posts Q's. In the last row GitHub takes P's first
+// success but its answer is lost, so P has no posted row, only a write not yet settled, while
+// GitHub shows P passing: its hold revokes that pass all the same.
+// Negative controls: posting every freeing change before every hold posts Q's success in the one
+// write while P still passes, and each row fails; putting a hold only before the freeing change of
+// a holder its verdict names fails the queue cap's and the Not judged rows, which name none;
+// counting as revoking only a hold at a head with a posted row fails the last row.
 func TestEvaluatorPostsARevokingHoldBeforeItsRepositorysFreeingChanges(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
 	for _, row := range []struct {
-		name                   string
-		pFile                  string
+		name string
+		pFile string
 		queueCap               int
 		unanswered, lostAnswer bool
-		hold                   string
+		hold string
 	}{
 		{name: "held_by_the_pull_request_it_frees", pFile: "s.txt", hold: "Held by #2"},
 		{name: "waiting_for_the_queue_cap_place_it_takes", pFile: "p.txt", queueCap: 1, hold: "Waiting for the queue cap: "},

@@ -1,3 +1,11 @@
+// Package modeltest is the stand-in model of Dispatch's Go tests: one httptest
+// server that answers both protocols a model group speaks, Anthropic Messages (POST /v1/messages)
+// and OpenAI Chat Completions (POST <any path>/chat/completions), each whole or streamed as the
+// request asks, from the replies a test scripts, and that keeps every request it got. A test
+// points a model group at its URL, as DISPATCH_TEST_MODEL_URL points a test server's groups, so
+// the code under test calls it over HTTP as it calls a deployment. It is kept out of the packages
+// it serves so no test-only type ships in the production binary;
+// packages/dispatch/e2e/fake-model.ts is its browser-harness counterpart.
 package modeltest
 
 import (
@@ -15,43 +23,52 @@ import (
 	"unicode/utf8"
 )
 
+// The protocols a Request names.
 const (
+	// Anthropic is Anthropic Messages, POST /v1/messages.
 	Anthropic = "anthropic"
-	Chat      = "chat"
+	// Chat is OpenAI Chat Completions, POST <any path>/chat/completions, which an Azure AI Foundry
+	// chat deployment speaks.
+	Chat = "chat"
 )
 
 const unscripted = "the stand-in model has no reply scripted for this request"
 
 const pieceRunes = 20
 
+// Reply is what the stand-in answers one request with.
 type Reply struct {
-	Text          string
-	Status        int
-	Delay         time.Duration
-	Hold          <-chan struct{}
+	Text string
+	Status int
+	Delay time.Duration
+	Hold <-chan struct{}
 	CutBeforeStop bool
-	ChunkDelay    time.Duration
+	ChunkDelay time.Duration
 }
 
+// Rule answers the requests it matches with its Reply. A request is matched by the first rule,
+// in the order they were scripted, whose fields that are set all hold.
 type Rule struct {
-	Model    string
+	Model string
 	Contains string
-	Match    func(Request) bool
-	Once     bool
-	Reply    Reply
+	Match func(Request) bool
+	Once  bool
+	Reply Reply
 }
 
+// Request is one request the stand-in got.
 type Request struct {
 	Protocol string
 	Path     string
-	Query    string
-	Header   http.Header
-	Model    string
-	Text     string
-	Stream   bool
-	Body     []byte
+	Query  string
+	Header http.Header
+	Model string
+	Text string
+	Stream bool
+	Body   []byte
 }
 
+// Model is one stand-in model, serving from its rules until the test ends.
 type Model struct {
 	URL string
 
@@ -60,6 +77,7 @@ type Model struct {
 	requests []Request
 }
 
+// New starts a stand-in that answers by rules, and stops it when t ends.
 func New(t testing.TB, rules ...Rule) *Model {
 	t.Helper()
 	m := &Model{rules: rules}
@@ -69,12 +87,14 @@ func New(t testing.TB, rules ...Rule) *Model {
 	return m
 }
 
+// Script adds rules after those the stand-in holds.
 func (m *Model) Script(rules ...Rule) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.rules = append(m.rules, rules...)
 }
 
+// Requests are the requests the stand-in got, in the order they arrived.
 func (m *Model) Requests() []Request {
 	m.mu.Lock()
 	defer m.mu.Unlock()

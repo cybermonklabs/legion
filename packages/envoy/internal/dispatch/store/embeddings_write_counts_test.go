@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+
 const embeddingsWriteCountsVersion = 20261224022140
 
 var embeddingsWriteCountsMigrationFiles = []migrationLockSpec{
@@ -37,6 +38,9 @@ const writeCountsUpsert = `insert into embeddings (kind, id, text_snapshot, cont
 	    confirmed_failures = 0, next_attempt_at = now(), dead = false
 	where embeddings.content_hash is distinct from excluded.content_hash`
 
+// seedWriteCountRows inserts, in one committed statement of its own, the rows the writes below
+// change: comments' rows, a kind no meaning-vector trigger copies. It answers the start of the
+// seed's transaction and how many rows it inserted.
 func seedWriteCountRows(t *testing.T, database *Store) (time.Time, int64) {
 	t.Helper()
 	started := countedTx(t, database, `
@@ -144,6 +148,10 @@ func hourOf(at time.Time) time.Time {
 	return at.UTC().Truncate(time.Hour)
 }
 
+// TestEmbeddingsCarriesThreeStatementTriggersThatKeepTheWriteCounts reads pg_trigger: embeddings
+// carries the three triggers of the write counts, each an AFTER trigger for each statement, one
+// for INSERT with a NEW TABLE, one for UPDATE with both tables and one for DELETE with an OLD
+// TABLE, all enabled and all calling the one function.
 func TestEmbeddingsCarriesThreeStatementTriggersThatKeepTheWriteCounts(t *testing.T) {
 	t.Parallel()
 	database := openWriteCountsStore(t)
@@ -182,11 +190,21 @@ func TestEmbeddingsCarriesThreeStatementTriggersThatKeepTheWriteCounts(t *testin
 	}
 }
 
+// TestTheWriteCountsMigrationTakesNoAccessExclusiveLockOnReadTables proves that applying the
+// migration waits for no reader or writer of embeddings: it locks no existing table above ACCESS
+// SHARE (requireMigrationsTakeNoAccessExclusiveLock says how), since the triggers, which need
+// SHARE ROW EXCLUSIVE on embeddings, are the server's to install.
 func TestTheWriteCountsMigrationTakesNoAccessExclusiveLockOnReadTables(t *testing.T) {
 	t.Parallel()
 	requireMigrationsTakeNoAccessExclusiveLock(t, embeddingsWriteCountsVersion, embeddingsWriteCountsMigrationFiles, nil)
 }
 
+// TestTheWriteCountsRemovalScriptDropsEverythingAndTheServerRestoresIt runs the migration's
+// by-hand removal script as an operator would, in one transaction, with the triggers installed:
+// embeddings then carries no trigger of the write counts, the function and the table are gone,
+// schema_migrations no longer records the version, and a write to embeddings still commits. The
+// next run of the migration runner applies the migration again, with no trigger, and the next
+// install puts the three back, which count a write.
 func TestTheWriteCountsRemovalScriptDropsEverythingAndTheServerRestoresIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -250,6 +268,14 @@ func sameRows(a, b []writeCountRow) bool {
 	return slices.EqualFunc(a, b, func(x, y writeCountRow) bool { return x.at.Equal(y.at) && x.class == y.class && x.n == y.n })
 }
 
+// TestEachCommittedWriteToEmbeddingsCountsOnceInItsClassAtItsTransactionsStart commits each class
+// of write in a transaction of its own, and reads every row the commit added: one row for each
+// class the statement wrote, with its count, stamped at the transaction's start, and no other row.
+// An update that gives a row with no vector its first one is update_embed; one that replaces a
+// vector, or sets one to null, is update_vector; the queue's settle, which sets embedded_at and
+// leaves the vector null, is an update that keeps the vector; and an upsert that inserts one row
+// and updates another adds one insert and one update. The seed's one statement of eight rows adds
+// one row of eight inserts.
 func TestEachCommittedWriteToEmbeddingsCountsOnceInItsClassAtItsTransactionsStart(t *testing.T) {
 	t.Parallel()
 	database := openWriteCountsStore(t)
@@ -282,6 +308,11 @@ func TestEachCommittedWriteToEmbeddingsCountsOnceInItsClassAtItsTransactionsStar
 	}
 }
 
+// TestAWriteThatChangesNoRowOfEmbeddingsCountsNothing makes, each in a transaction of its own,
+// each write that its statement's triggers fire for with empty transition tables: an upsert whose
+// every row conflicts and whose update writes nothing, an insert that conflicts on every row with
+// do nothing, an update and a delete that match no row. Each commits and adds no row: no row of a
+// count of 0, which the table refuses, and no row at all.
 func TestAWriteThatChangesNoRowOfEmbeddingsCountsNothing(t *testing.T) {
 	t.Parallel()
 	database := openWriteCountsStore(t)
@@ -302,6 +333,9 @@ func TestAWriteThatChangesNoRowOfEmbeddingsCountsNothing(t *testing.T) {
 	}
 }
 
+// updateRowsOfSeveralKinds seeds rows of four kinds that share one id, then updates them in one
+// statement: it changes the vector of two (one where there was none) and keeps the vector of two.
+// It answers the statement's transaction start and the rows it added (countedStatement).
 func updateRowsOfSeveralKinds(t *testing.T, database *Store) (time.Time, []writeCountRow) {
 	t.Helper()
 	countedTx(t, database, `insert into embeddings (kind, id, text_snapshot, content_hash, embedding)
@@ -319,6 +353,10 @@ func updateRowsOfSeveralKinds(t *testing.T, database *Store) (time.Time, []write
 		where id = 'wc-mixed'`)
 }
 
+// TestOneUpdateOfRowsOfSeveralKindsCountsEachRowInItsClass updates, in one statement, rows of four
+// kinds that share one id (updateRowsOfSeveralKinds): the statement adds one row of one update that
+// gives a row its first vector, one of one update that replaces a vector, and one of two updates
+// that keep it, each row paired with its own old row by kind and id.
 func TestOneUpdateOfRowsOfSeveralKindsCountsEachRowInItsClass(t *testing.T) {
 	t.Parallel()
 	database := openWriteCountsStore(t)
@@ -328,6 +366,9 @@ func TestOneUpdateOfRowsOfSeveralKindsCountsEachRowInItsClass(t *testing.T) {
 	}
 }
 
+// TestAWriteToEmbeddingsThatRollsBackCountsNothing makes every class of write in one transaction
+// and rolls it back: embeddings_write_counts holds no row more than before. The same writes then
+// committed are counted, so the read sees these writes when they commit.
 func TestAWriteToEmbeddingsThatRollsBackCountsNothing(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -369,6 +410,12 @@ func TestAWriteToEmbeddingsThatRollsBackCountsNothing(t *testing.T) {
 	}
 }
 
+// TestEachVectorChangeAndTheDeleteCountInTheHourTheirTransactionStarted replaces one row's vector
+// in two transactions and then deletes the row in a third. Each count is stamped with its own
+// transaction's start, exactly, so the hourly read puts each in the hour its transaction started:
+// a test cannot move the database's clock across an hour, so it reads the stored times, and the
+// real-process check (scripts/e2e/write-counts.sh) waits for a real hour boundary. The two vector
+// changes stay where they were after the delete.
 func TestEachVectorChangeAndTheDeleteCountInTheHourTheirTransactionStarted(t *testing.T) {
 	t.Parallel()
 	database := openWriteCountsStore(t)
@@ -399,6 +446,8 @@ func TestEachVectorChangeAndTheDeleteCountInTheHourTheirTransactionStarted(t *te
 	}
 }
 
+// TestTwoWritersThatCommitAtOnceAreBothCounted opens two transactions that each replace the vector
+// of a row of their own, and commits them at once: each is counted at its own start.
 func TestTwoWritersThatCommitAtOnceAreBothCounted(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -492,6 +541,9 @@ func classifyVectorShapes(t *testing.T, database *Store) map[string]map[string]i
 	return got
 }
 
+// TestAnUpdateCountsAVectorChangeExactlyWhenTheVectorDiffers makes each shape of update: an update
+// counts as one that changes the vector exactly when its old and new vector are distinct, null
+// included, whether the comparison could take both from one TOAST value or had to read them.
 func TestAnUpdateCountsAVectorChangeExactlyWhenTheVectorDiffers(t *testing.T) {
 	t.Parallel()
 	database := openWriteCountsStore(t)
@@ -526,6 +578,11 @@ func replaceWriteCountsTest(t *testing.T, database *Store, replacement string) {
 
 const firstVector = "when o.embedding is null and n.embedding is not null then 'update_embed'"
 
+// TestTheVectorShapesCatchAFirstVectorCountedAsAChange is the control of update_embed: with the
+// trigger function's test of a first vector removed, as a wrong build of it would be, a first
+// vector counts as an update that changes the vector, and of the vector shapes
+// (TestAnUpdateCountsAVectorChangeExactlyWhenTheVectorDiffers) the one that gives a row with no
+// vector its first one is miscounted, and no other.
 func TestTheVectorShapesCatchAFirstVectorCountedAsAChange(t *testing.T) {
 	t.Parallel()
 	database := openWriteCountsStore(t)
@@ -542,6 +599,12 @@ func TestTheVectorShapesCatchAFirstVectorCountedAsAChange(t *testing.T) {
 	}
 }
 
+// TestTheExactRowsCatchAFunctionThatCountsWrongly is the control of the exact-row reads: a
+// function that appends one row for each row an insert wrote, in place of one row of their count,
+// keeps every class's total but adds three rows for a statement of three, which the read refuses;
+// one that pairs an updated row with its old row by id alone counts the update of four kinds'
+// rows of one id wrongly; and a function that appends a count of 0 for an insert of no row fails
+// that write, which TestAWriteThatChangesNoRowOfEmbeddingsCountsNothing refuses.
 func TestTheExactRowsCatchAFunctionThatCountsWrongly(t *testing.T) {
 	t.Parallel()
 	const insertBranch = "select 'insert', pg_catalog.count(*) from n having pg_catalog.count(*) > 0;"
@@ -576,6 +639,11 @@ func TestTheExactRowsCatchAFunctionThatCountsWrongly(t *testing.T) {
 	})
 }
 
+// TestTheVectorShapesCatchATestThatTakesANullToastValueAsKept is the control of the shapes: a
+// function that took a null TOAST value as a kept vector would read neither vector of a row whose
+// new vector is not yet stored, or whose vector is or becomes null, and count it as kept. Each
+// such wrong test, put in the function's place on a database of its own, counts the shapes it
+// cannot see wrongly, so TestAnUpdateCountsAVectorChangeExactlyWhenTheVectorDiffers fails on it.
 func TestTheVectorShapesCatchATestThatTakesANullToastValueAsKept(t *testing.T) {
 	t.Parallel()
 	for _, wrong := range []struct {
@@ -648,6 +716,23 @@ func toastBlocksOfAKeptVectorUpdate(t *testing.T, database *Store) (int64, map[s
 	return blocks, statementCounts(started, added)
 }
 
+// TestTheWriteCountsTouchNoToastBlockOfAnUpdateThatKeepsTheVector updates 50 rows that each hold a
+// vector, which lives in embeddings' TOAST table, and changes no vector, once with the write
+// counts' update trigger and once with it disabled, and counts the blocks of that TOAST table each
+// update touched: read from disk or found in shared buffers, the two summed. The two updates touch
+// the same number, so the trigger touches none, and the first counts 50 updates that keep the
+// vector. The update itself touches each row's vector once, without the trigger too: the update is
+// not HOT (next_attempt_at is a key of embeddings_pending), so it adds an entry for the new row
+// version to every index of embeddings, embeddings_cosine's HNSW graph among them, and that insert
+// detoasts the vector. Autovacuum is off on embeddings and its TOAST table in the test's database,
+// so no vacuum or analyze touches that table between two readings. The count does not tell a read
+// from a hit: on a large, cold table, a detoast that follows the index insert's finds its pages in
+// shared buffers.
+//
+// Its control is the comparison without the test of a kept TOAST value, which detoasts both
+// vectors of each row to compare them: put in the function's place on the same database, the same
+// update touches more blocks of the TOAST table than the update without the trigger, and counts
+// the same classes.
 func TestTheWriteCountsTouchNoToastBlockOfAnUpdateThatKeepsTheVector(t *testing.T) {
 	t.Parallel()
 	database := openWriteCountsStore(t)

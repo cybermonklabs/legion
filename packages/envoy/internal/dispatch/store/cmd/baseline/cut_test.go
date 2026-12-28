@@ -35,6 +35,8 @@ func cutSet(t *testing.T) crafted {
 	})
 }
 
+// afterTheIndexes puts the statements after the run of index entries, whatever stands before
+// the run, and refuses a text in which they could come before an index or after a trigger.
 func TestTheRecomputeStatementsFollowTheRunOfIndexes(t *testing.T) {
 	t.Parallel()
 	entry := func(name, kind, sql string) string {

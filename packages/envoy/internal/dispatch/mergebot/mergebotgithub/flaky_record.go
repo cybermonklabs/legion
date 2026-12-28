@@ -13,6 +13,9 @@ import (
 
 const MainRecordWorkflow = ".github/workflows/ci-main-record.yaml"
 
+// RecordPublication binds one main-record artifact to its producer's GitHub
+// facts. The caller lists every page and supplies the producer's head repository,
+// not the repository containing the workflow run (which can run fork code).
 type RecordPublication struct {
 	ID                                           int64
 	CreatedAt                                    time.Time
@@ -24,6 +27,9 @@ func (p RecordPublication) producedMainRecord(repo string) bool {
 	return p.Workflow == MainRecordWorkflow && p.Branch == "main" && p.HeadRepository == repo
 }
 
+// SelectMainRecord selects afresh on every call. A nonzero asOf excludes later
+// uploads, for historical goal readings. load reads exactly main-record.json;
+// callers may cache immutable decoded bytes by artifact id, never eligibility.
 func SelectMainRecord(ctx context.Context, repo string, publications []RecordPublication, asOf time.Time, load func(context.Context, RecordPublication) ([]byte, error)) (MainRecord, error) {
 	candidates := make([]RecordPublication, 0, len(publications))
 	for _, p := range publications {

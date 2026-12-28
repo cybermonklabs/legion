@@ -16,6 +16,45 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
+// The pre-filter of the one source seed: which stored text the rule that gives each mention one
+// source can index differently from the release before (RefsOneSourceSeedOwed). Each predicate is
+// a superset of the texts whose edges move, cheap to run in the batch's own read; the seed then
+// parses each text a predicate holds for and owes only the ones whose edges do move
+// (oneSourceMoves). The sampled count an operator runs on production reads the same words
+// (testdata/refs_one_source_seed_sample.sql, TestTheSampledCountReadsTheSeedsOwnPredicates), so it
+// counts the texts the seed parses, and TestTheSeedsPredicatesHoldEveryTextWhoseEdgesTheCodeRuleMoves
+// holds the predicates to the readers.
+//
+// The code rule (text.Indexed) moves an edge of a text only where the text writes a bare key or a
+// bare `#id` inside a code context, since an address written there is a reference still
+// (text.Located.Address). So a text can owe the index only where it holds both a code marker and a
+// bare candidate (OneSourceCodeOwed):
+//
+//   - OneSourceCodeMarker: what opens each of the three code contexts text.CodeRanges reads. A
+//     backtick anywhere opens a code span or a backtick fence. A tilde fence and an indented
+//     block open only at a line's start past its containers' markers (codeBlocks): spaces and
+//     tabs, a quote's `>`, a list item's `-`, `+`, `*` or digits and `.` or `)`, and a footnote
+//     definition's `[^label]:`, after the byte order mark the text may start with. There a fence
+//     is `~~~`, and an indented block is four columns of indentation, which is four spaces in a
+//     row or a tab, a tab reaching the next four-column stop. Four spaces after any other
+//     character open nothing.
+//   - OneSourceBareToken: what every bare candidate of mentions.Mentions holds, an issue key's
+//     shape (an uppercase letter, one to nine uppercase letters or digits, `-` and a digit from
+//     1) or `#` and a block-id character, standing where a candidate may start, which is never
+//     after an ASCII letter or digit (mentionStart). A key need not name an issue here: one the
+//     resolver finds today may have been written when it named none, and the reverse.
+//   - OneSourceJSONCodeMarker and OneSourceJSONBareToken: the same of an ask's text, read as its
+//     question followed by the JSON text of its options and answer, where each part's text starts
+//     after a `"`, a line feed is written `\n` and a tab `\t`, and a candidate may follow an
+//     escape, so the token stands anywhere.
+//   - OneSourceAskOpener: a document's markdown that can hold an old ask opener's answer, the two
+//     tests DocumentIndexed makes before it scans any block. Any reference written in an opener's
+//     answer moves, an address included, so it is not narrowed by a token.
+//
+// An ask whose block its document still holds (AskBlockHeldSQL) is owed whatever its text: the
+// release before indexed its question and options as the ask's own edges beside the document's
+// (AskIndexedText). An ask whose block has left its document is read whole by both rules, so only
+// its code can move its edges, and it is parsed as any other ask is.
 // kept for one release: one-source-ref-repair
 const (
 	OneSourceCodeMarker     = "'`|(^|\\n)\\ufeff?([ \\t>*+.)0-9-]|\\[\\^[^]\\n]*\\]:)*( {4}|\\t|~~~)'"
@@ -25,12 +64,16 @@ const (
 	OneSourceAskOpener      = "strpos(%[1]s, ':::') > 0 and (strpos(%[1]s, 'selected=') > 0 or strpos(%[1]s, 'answer=') > 0)"
 )
 
+// OneSourceCodeOwed is the code rule's test of the text column holds: a code marker and a bare
+// candidate.
 func OneSourceCodeOwed(column string) string {
 	return "(" + column + " ~ " + OneSourceCodeMarker + " and " + column + " ~ " + OneSourceBareToken + ")"
 }
 
 const oneSourceAskJSON = "(coalesce(options::text, '') || coalesce(answer::text, ''))"
 
+// OneSourceAskOwed is the seed's test of an ask: held by a document block, or holding a code
+// marker in its question or in its options and answer and a bare candidate anywhere in them.
 const OneSourceAskOwed = "block_id is not null or ((question ~ " + OneSourceCodeMarker + " or " +
 	oneSourceAskJSON + " ~ " + OneSourceJSONCodeMarker + ") and (question || " + oneSourceAskJSON +
 	") ~ " + OneSourceJSONBareToken + ")"
@@ -101,6 +144,8 @@ func (r oneSourceEveryCandidate) Issues(keys []string) (map[string]bool, error) 
 	return found, nil
 }
 
+// Questions answers each run of block-id bytes after a `#` in the text as a question block, the
+// run mentions.Mentions reads as a `#id` (bareCandidates).
 func (r oneSourceEveryCandidate) Questions() (map[string]text.Ref, error) {
 	ids := map[string]text.Ref{}
 	for index := 0; index < len(r.body); index++ {
@@ -122,6 +167,10 @@ func (r oneSourceEveryCandidate) Questions() (map[string]text.Ref, error) {
 
 func (r oneSourceEveryCandidate) Items([]mentions.Prefix) (map[int]string, error) { return nil, nil }
 
+// OneSourceCodeRuleMoves reports whether the code rule moves an edge of body: whether its scan, as
+// the indexer scans it (mentions.Mentions) with every candidate resolved (oneSourceEveryCandidate),
+// holds a reference written bare in code, the one kind text.Indexed drops that the rule before
+// indexed.
 func OneSourceCodeRuleMoves(body string, origins text.Origins) (bool, error) {
 	located, err := mentions.Mentions(body, origins, oneSourceEveryCandidate{body: body})
 	if err != nil {
@@ -167,14 +216,48 @@ const moveOneSourceSeedCursorQuery = `
 
 const oneSourceSeedLeftQuery = `select exists (select 1 from refs_one_source_seed_cursor where done_at is null)`
 
+// OneSourceSeedBatch is what one batch of the one source seed did (SeedOneSourceBatch).
 type OneSourceSeedBatch struct {
-	Kind             string
+	Kind string
 	Read, Candidates int
 	Owed             int64
-	NewKind, Done    bool
-	Held             time.Duration
+	NewKind, Done bool
+	Held time.Duration
 }
 
+// SeedOneSourceBatch runs one batch of the one source seed in a transaction of its own and commits
+// it: it takes the cursor of the first kind not yet seeded, reads up to limit sources of that kind past the cursor's key in primary key
+// order, parses each the kind's pre-filter holds for (oneSourceMoves, reading with origins as the
+// indexer does), inserts into RefsOneSourceSeedOwed each one whose edges this build's rule moves,
+// and moves the cursor to the last key it read. A batch that reads fewer than limit has read the
+// kind to its end and marks it finished. It answers what it did and how long its transaction ran on
+// clk.
+//
+// Why batches by primary key, and why here. One statement over every stored text would hold the
+// deploy's migrate step for as long as the corpus takes to read, regex tests and detoasting
+// included, which grows with the data and which no bound of the migration runner covers safely
+// (INFRA-4847's ruling on #10408). A batch is one short transaction that reads its rows by the
+// primary key's index from where the last stopped, so its time is set by its limit, which the
+// caller sizes by the time the batches before it held (docs.Service.seedOneSource). It writes
+// only RefsOneSourceSeedOwed, which no writer of either build inserts into, and its cursor row, so
+// no write waits for it, and it takes no lock on a source table beyond its read.
+//
+// Why parse. The drain indexes each owed source again, a write of its edges, its blocks and its
+// queues' rows, and the pre-filter held for most stored comments (INFRA-4847's production sample).
+// The write is many times the parse: measured on this repository's markdown, a 2.4 KB comment
+// parses in 0.19 ms and its re-index writes in 5.76 ms, and a 6.9 KB document in 0.52 ms against
+// 11.35 ms; the parse owed 200 of the 2,330 comments and 149 of the 1,387 documents the pre-filter
+// held. The parse reads the text with the indexer's own scanner (OneSourceCodeRuleMoves) and needs no
+// read beyond the batch's, so a text the pre-filter holds for whose code holds no bare candidate is
+// owed nothing: a key or a `#id` written in prose beside a code span, one glued to a word, a code
+// span holding an address alone. Resolution is the one thing it does not narrow: every bare
+// candidate counts as resolved (oneSourceEveryCandidate), since an issue or a block made or gone
+// since the text was written moves nothing the seed can see.
+//
+// A source written after its kind's cursor passed its key is not read again, nor need it be: the
+// relay owes each text the release before indexes and settles, and this
+// build indexes its own writes by its own rule. A source read twice, by the seed and the relay, is
+// indexed once, and a complete index clears its row of each queue (settleRelayedFormsStatement).
 func SeedOneSourceBatch(ctx context.Context, pool Pool, limit int, origins text.Origins, clk clock.Clock) (OneSourceSeedBatch, error) {
 	if limit < 1 {
 		limit = 1

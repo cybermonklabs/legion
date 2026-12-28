@@ -250,6 +250,9 @@ func TestAReadJoinsEachSessionsPodSeriesSpendAndLastTurn(t *testing.T) {
 	}
 }
 
+// A finished answer with no schema is no result: the read keeps nothing, so the view shows the
+// spend and the last turn as not read rather than as zero, and the next read starts no sooner
+// than its ttl after the failed one.
 func TestAnAnswerWithNoSchemaLeavesTheValuesUnread(t *testing.T) {
 	var seriesCalls, queries atomic.Int32
 	prometheus := fakePrometheus(t, map[string][]map[string]any{}, &seriesCalls)
@@ -358,6 +361,9 @@ func TestKubeletEvictionsUseThePodResourceLabels(t *testing.T) {
 	}
 }
 
+// A pod reads as killed for memory when the kill counter names one of its containers' runtime ids;
+// the read joins the kills to the pod by kube_pod_container_info's container_id, never by the pod
+// alone, so a restart of another container counts for nothing.
 func TestTheOOMKillCounterNamesThePodByItsContainersID(t *testing.T) {
 	var calls atomic.Int32
 	prometheus := fakePrometheus(t, map[string][]map[string]any{
@@ -398,6 +404,8 @@ func TestTheOOMKillCounterNamesThePodByItsContainersID(t *testing.T) {
 	}
 }
 
+// With a disk volume named, the disk reads select that volume's claim alone, an ephemeral one
+// included, so a Docker sidecar's claim beside it counts for nothing.
 func TestTheDiskIsTheNamedVolumesClaim(t *testing.T) {
 	var calls atomic.Int32
 	work := located(podA)
@@ -549,6 +557,7 @@ func TestReadKeepsSameNamedPodsInDifferentLocationsSeparate(t *testing.T) {
 	}
 }
 
+// A Reader whose Config names no Location reads no pod and asks Monitoring nothing.
 func TestAReaderWithNoLocationsReadsNoPod(t *testing.T) {
 	var calls atomic.Int32
 	prometheus := fakePrometheus(t, map[string][]map[string]any{}, &calls)
@@ -566,6 +575,7 @@ type roundTrip func(*http.Request) (*http.Response, error)
 
 func (f roundTrip) RoundTrip(request *http.Request) (*http.Response, error) { return f(request) }
 
+// Refusals names each field a query cannot hold, so the boot can name each setting.
 func TestRefusalsNameEachFieldAQueryCannotHold(t *testing.T) {
 	for _, row := range []struct {
 		config Config

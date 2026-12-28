@@ -120,6 +120,8 @@ func TestTheRunTablesHoldTheirRules(t *testing.T) {
 	})
 }
 
+// The only existing-table locks above AccessShare are for the grant foreign key and the
+// registration column. The latter must not rewrite the registry while it is locked.
 func TestGoingRunMigrationLocks(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

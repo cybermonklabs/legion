@@ -1,3 +1,20 @@
+// Package startup announces on the bus the build the whole Dispatch server fleet serves: one
+// server.started envelope each time the commit every live server process serves changes. "Every
+// live process" is the registry's (internal/dispatch/processes): a rolling update that has
+// replaced some pods but not all is not yet serving the new build, and a pod that restarts on the
+// build the fleet already serves announces nothing.
+//
+// The announcement is a row of server_build_announcements before it is an envelope: whichever
+// process finds the fleet agreeing on the commit it serves itself, and the latest row does not
+// name, inserts the row with the relation kinds its build writes as tuples; whichever process
+// has a connected bus publishes every row not yet published. So a process whose NATS is down
+// announces into the table and leaves the publish to the first process whose bus answers. It
+// goes directly through the bus client rather than the outbox: it is no issue's, document's or
+// project's event, and the outbox publishes only those.
+//
+// The pass that finds the fleet agreeing on its own commit is also where a change that must wait
+// for every live process to serve one build happens (Deps.Agreed): cmd/dispatch's delivery-rank
+// cutover, which commits with that agreement in the same transaction.
 package startup
 
 import (
@@ -18,20 +35,44 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+// Subject is where Dispatch publishes its fleet's build. The TypeScript constant is
+// DISPATCH_SERVER_STARTED_SUBJECT in packages/contracts/src/dispatch-api-limits.ts.
+// JetStream acknowledges the publish because the notification stream serves this subject
+// (bus.StreamSubjects). The stream's duplicate window recognizes a second publish of one announcement.
 const Subject = "notifications.dispatch.server.started"
 
+// Source is the envelope source of every Dispatch publish, this one included.
 const Source = "dispatch"
 
+// AnnouncedChannel is the Postgres channel a statement that inserted an announcement notifies at
+// its commit, whichever build wrote it (migration 20261222175302_build_announcements_notify): with
+// processes.MembershipChannel, the wake of every process's announcer (Run), so a process whose bus
+// answers publishes what a process whose bus was down announced, and every process's FleetCommit
+// reads the new announcement.
 const AnnouncedChannel = "dispatch_build_announced"
 
 const fleetRead = "dispatch: read whether every live server process serves one build"
 
+// Payload holds the commit every live server process serves and when the database clock
+// showed the fleet serving it (announced_at), in UTC to the second, and the build's lists
+// (BuildLists): the event kinds it publishes for the Legion daemon's step and plan writes and the
+// fields it adds to events that existed before it. A list the row holds as null, a build of an
+// earlier release's, is left out; an empty one is written as []. The server.started envelope uses
+// started_at for that time, as DispatchServerStartedPayload defines in
+// packages/contracts/src/dispatch-api-events.ts.
 type Payload struct {
 	Commit    string    `json:"commit"`
 	StartedAt time.Time `json:"started_at"`
 	BuildLists
 }
 
+// BuildLists is what an announced build says it emits, each list as its row of
+// server_build_announcements holds it, nil for a row that holds none. Emits is the event kinds the
+// build publishes for the Legion daemon's step and plan writes (step.recorded and plan.recorded
+// for a build that publishes them); EmitsFields the fields it adds to events that existed before
+// it, each `<event type>:<field>` (`result.recorded:observed`, say). A nil list means none, and so
+// does an empty one; a build that knows the list writes it even when empty, so a reader tells it
+// from a build of an earlier release, which writes none.
 type BuildLists struct {
 	Emits       []string `json:"emits,omitzero"`
 	EmitsFields []string `json:"emits_fields,omitzero"`
@@ -47,35 +88,42 @@ const publishPassTimeout = 30 * time.Second
 
 const announceLock int64 = 0x44414E4E4F554E43
 
+// Publisher is what an Announcer publishes through: the bus client.
 type Publisher interface {
 	Connected() bool
 	PublishReportingDuplicateWithin(context.Context, contracts.Envelope) (bool, error)
 }
 
+// Deps is what an Announcer reads and publishes through.
 type Deps struct {
-	Pool                     *store.Pool
-	Publisher                Publisher
-	Commit                   string
-	TupleKinds               func() []string
-	MembershipWake           <-chan struct{}
-	AnnouncedWake            <-chan struct{}
-	Lists                    BuildLists
+	Pool *store.Pool
+	Publisher Publisher
+	Commit string
+	TupleKinds func() []string
+	MembershipWake <-chan struct{}
+	AnnouncedWake  <-chan struct{}
+	Lists BuildLists
 	Agreed                   func(ctx context.Context, tx pgx.Tx) (committed func(), err error)
 	TestCutoverHoldDirectory string
 }
 
+// Announcer announces the fleet's build (Run) and remembers the latest announcement's commit
+// (FleetCommit) for /healthz.
 type Announcer struct {
-	deps    Deps
-	fleet   atomic.Pointer[string]
-	clock   clock.Clock
+	deps  Deps
+	fleet atomic.Pointer[string]
+	clock clock.Clock
 	settled bool
 	cutoff  time.Time
 }
 
+// New returns an Announcer over deps; nothing runs until Run.
 func New(deps Deps) *Announcer {
 	return &Announcer{deps: deps, clock: clock.Real()}
 }
 
+// FleetCommit is the commit of the latest announcement as of this process's last pass, nil when
+// there is none yet, or before the first pass has read one. It is nil on a nil Announcer.
 func (a *Announcer) FleetCommit() *string {
 	if a == nil {
 		return nil
@@ -83,6 +131,19 @@ func (a *Announcer) FleetCommit() *string {
 	return a.fleet.Load()
 }
 
+// Run passes at once, then at each change of the registry's members (processes.MembershipChannel)
+// and at each announcement inserted (AnnouncedChannel), and at the due time a pass asks for, until
+// ctx ends. Each whole pass (pass) announces the fleet's build when the live processes agree on
+// one the latest announcement does not name, then publishes every announcement not yet published.
+// The listener hub signals both wakes after each LISTEN too (pglisten.Hub.Wake), so a change whose
+// notification reached no process while the hub had no connection still earns a pass.
+//
+// A process that dies without deregistering leaves its row, and no notification says when its
+// heartbeat lapses (processes.LiveWindow) and it stops counting as live. So a whole pass arms the
+// next pass at the earliest lapse of a live process's heartbeat, and that pass asks, in one read of
+// the index of heartbeat_at, whether a heartbeat the whole pass read live has lapsed since (lapsed):
+// it runs the whole pass where one has, and arms the next lapse where none has. While nothing
+// changes the announcer's cost is that one read a lapse, and nothing while no process is live.
 func (a *Announcer) Run(ctx context.Context) {
 	duty.RunWoken(ctx, a.loop(ctx, a.wake(ctx)))
 }
@@ -163,10 +224,10 @@ func (a *Announcer) lapseAt(now time.Time, earliest *time.Time) time.Time {
 }
 
 type announced struct {
-	decided     bool
+	decided bool
 	unpublished bool
-	cutoff      time.Time
-	lapse       time.Time
+	cutoff time.Time
+	lapse time.Time
 }
 
 func (a *Announcer) announce(ctx context.Context) (announced, error) {
@@ -314,6 +375,14 @@ func (a *Announcer) publish(ctx context.Context) (bool, error) {
 	return true, failed
 }
 
+// Envelope is the server.started envelope of announcement seq, which found every live process
+// serving commit at announcedAt, whose build says lists: its event
+// id, source event id and dedupe key dispatch-server-started-<commit>-<seq>, source dispatch,
+// topic Subject, issued at announcedAt, the summary `dispatch serves <sha7> on every server
+// process`, the event id as its trace id (as the outbox's envelopes carry theirs), and Payload as
+// JSON text. Every field is a function of the announcement's row, so every process builds the
+// same envelope for it, and a second publish is the same message the stream already holds. Every
+// field the daemon's envelope check requires is set; Validate holds it to the contract.
 func Envelope(commit string, seq int64, announcedAt time.Time, lists BuildLists) (contracts.Envelope, error) {
 	announcedAt = announcedAt.UTC().Truncate(time.Second)
 	payload, err := json.Marshal(Payload{Commit: commit, StartedAt: announcedAt, BuildLists: lists})

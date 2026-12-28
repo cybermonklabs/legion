@@ -29,9 +29,16 @@ type relayKillMarker struct {
 }
 
 const (
+	// killAtFirstRelay: the copy holds the publisher hold and its first pass has reached the
+	// intent, and the relay is killed as the outbox calls it, before it does anything: after the
+	// write's commit, before the relay's first act on the intent.
 	killAtFirstRelay = "the relay's first call"
-	killAfterSend    = "afterIntentSend"
-	killAfterSettle  = "afterIntentSettle"
+	// killAfterSend: the listener has answered the relay's send, and its settle has not run
+	// (Outbox.afterIntentSend).
+	killAfterSend = "afterIntentSend"
+	// killAfterSettle: the relay's settle has committed, and the batch's record has not run
+	// (Outbox.afterIntentSettle).
+	killAfterSettle = "afterIntentSettle"
 )
 
 const (
@@ -41,6 +48,11 @@ const (
 
 const relayKillGuard = 3 * time.Minute
 
+// TestAKillAfterTheCommitDeliversTheMentionOnce: a process killed after a comment's write
+// committed its mention's delivery intent, and before its relay did anything with it, leaves the
+// mention to the next relay, which delivers it once (dispatch://INFRA-7343, R2, "a kill at any
+// point delivers each intent once"; plan v9, W1). The copy of this binary holds the publisher hold
+// and is killed as its outbox first calls its relay.
 func TestAKillAfterTheCommitDeliversTheMentionOnce(t *testing.T) {
 	t.Parallel()
 	if encoded := os.Getenv(relayKillCopyEnv); encoded != "" {
@@ -50,6 +62,11 @@ func TestAKillAfterTheCommitDeliversTheMentionOnce(t *testing.T) {
 	killTheRelay(t, "TestAKillAfterTheCommitDeliversTheMentionOnce", killAtFirstRelay, []string{sendStored})
 }
 
+// TestAKillAfterTheSendBeforeItsOutcomeDeliversTheMentionOnce: a process killed after the listener
+// answered its relay's send of a mention and before the settle recorded that answer leaves the
+// attempt pending under its claim, and the next relay sends it again under the same idempotency
+// key, which the listener answers duplicate: the session holds one copy, and the attempt and the
+// intent settle once (dispatch://INFRA-7343, R2; plan v9, W1, Decision 1's one key per delivery).
 func TestAKillAfterTheSendBeforeItsOutcomeDeliversTheMentionOnce(t *testing.T) {
 	t.Parallel()
 	if encoded := os.Getenv(relayKillCopyEnv); encoded != "" {
@@ -59,6 +76,10 @@ func TestAKillAfterTheSendBeforeItsOutcomeDeliversTheMentionOnce(t *testing.T) {
 	killTheRelay(t, "TestAKillAfterTheSendBeforeItsOutcomeDeliversTheMentionOnce", killAfterSend, []string{sendStored, sendDuplicate})
 }
 
+// TestAKillAfterTheOutcomeSendsNothingMore: a process killed after its relay's settle committed a
+// mention's outcome, and before the batch recorded its event, leaves the event to the next relay,
+// whose batch finds the intent settled and sends the mention nothing more (dispatch://INFRA-7343,
+// R2; plan v9, W1).
 func TestAKillAfterTheOutcomeSendsNothingMore(t *testing.T) {
 	t.Parallel()
 	if encoded := os.Getenv(relayKillCopyEnv); encoded != "" {

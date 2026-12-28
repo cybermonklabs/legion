@@ -8,11 +8,23 @@ import (
 )
 
 const (
-	planTaskNeedsVersion       = 20261222135742
+	planTaskNeedsVersion = 20261222135742
 	planTaskWorkspaceMigration = "20261222142100_graph_supertags_plan_task_workspace"
 	planTaskWorkspaceVersion   = 20261222142100
 )
 
+// The way back of the workspace migration, its .down.sql, leaves the block schema a reader reads
+// as the needs migration before it left it, and the up file applies again after it. The store is
+// append-only, so the down file deletes no node and no tuple, and the history it appends to
+// stays: the reading is the current one, as pmdoc/schemanodes.Read takes it, every supertag and
+// attribute node the store holds at any state but gone, and out of each the newest tuple of each
+// relation while it asserts and the newest of each value. The test migrates a database through
+// the needs migration and reads, migrates it through the workspace migration and reads, runs the
+// down file, and reads again: that reading equals the first line for line. Then it deletes the
+// workspace version from schema_migrations, as the operator does, applies the up file again, and
+// reads once more: that reading equals the second, plan_task's workspace attribute live and tied
+// to plan_task again. Control: the second reading differs from the first, so each comparison can
+// fail.
 func TestTheWorkspaceMigrationsWayBackLeavesTheSchemaAsTheNeedsMigrationLeftIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

@@ -31,6 +31,13 @@ func inTx(t *testing.T, database *store.Store, write func(tx pgx.Tx) error) erro
 	return nil
 }
 
+// TestEveryAccessWriteAppendsItsEvent: each write of a project's owner, visibility or access list
+// appends one project.access_changed on that project, carrying the project, the change and the
+// project's visibility as the write left it alone, with the server's own record of the event
+// (project_access_changes) naming the person or group the change named - for an owner change, the
+// person the project was taken from - and the owner and visibility as the write left them; each
+// write of a group appends one access_group.changed, and a group's delete also takes it off every
+// list that named it, with that list's own event.
 func TestEveryAccessWriteAppendsItsEvent(t *testing.T) {
 	ctx := context.Background()
 	database := seedAccess(t)
@@ -163,6 +170,9 @@ func groupChange(t *testing.T, appended []model.Event, name, change string) {
 	}
 }
 
+// Each write refuses what the rule cannot hold, and writes nothing when it does: an owner who is
+// not a full member, a group member who is restricted, a group no row holds, a project no row
+// holds, and a principal that is no email or no group name.
 func TestAccessWritesRefuseWhatTheRuleCannotHold(t *testing.T) {
 	ctx := context.Background()
 	database := seedAccess(t)
@@ -251,6 +261,9 @@ func countEvents(t *testing.T, database *store.Store) int {
 	return count
 }
 
+// MemberKind and the membership answer read a person as the people table holds them: a full or
+// restricted member, and none for a login nobody has signed in as. The answer says whether the
+// person sees the project.
 func TestTheMembershipAnswerReadsTheRule(t *testing.T) {
 	ctx := context.Background()
 	database := seedAccess(t)

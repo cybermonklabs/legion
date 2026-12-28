@@ -39,12 +39,68 @@ var (
 	stepResults = []string{ResultPassed, ResultFailed, ResultStopped}
 )
 
+// RunsChannel is the Postgres notification channel a write of a run signals its issue on, with the
+// issue's key as its payload. The rows a run's write appends carry no source event (NoEvent), and
+// the run's own event is the route's (`step.recorded`, api/steps.go), so inside Dispatch a run
+// write is heard here: the live hub listens on this channel to mark an open view of the issue's
+// Legion state owed, whose body carries the count IssueRunsRevision reads, and the Legion facts
+// consumer listens on it to compute the issue's stored row again, since a run of a step of a role
+// the issue's plan defines is an input of that row (legionfacts.WorkflowSignals). PutStep sends it
+// inside the write's own transaction, so Postgres delivers it at the commit, to every Dispatch
+// process that listens, and never for a write rolled back; and only where the write set a field,
+// so a write sent again, which sets nothing, sends nothing, and each signal comes with a rise of
+// that count. A plan's write (PutPlan) signals PlansChannel instead, so this channel keeps its one
+// meaning: a plan is no run.
 const RunsChannel = "dispatch_workflow_runs"
 
+// PutStep writes one run of one step inside the caller's transaction and answers its node as it
+// stands after the write. It sets each field the write states that the node does not hold yet,
+// appending one value tuple for each, and leaves each field the node holds as it is, appending
+// nothing for it. So a start and an end merge in either order, a write that runs again changes
+// nothing, and a later end never replaces an earlier one. The one field taken otherwise is
+// returned_to: the result of a run and the step it returned to are one fact, the outcome one end
+// reported, so only the write that sets the result sets it, and a node that holds a result keeps
+// the destination its own end named, none included.
+//
+// The write that finds no node makes it, whichever of the two it is, and states the `part_of`
+// relation to the issue; it must name the step's whole identity (task, kind, step, role and
+// generation), or it is refused ErrStepInput and writes nothing. A write that names a type for a
+// node of kind retro or merge is refused ErrStepInput too, since neither has one. The write that
+// sets the report states the `reports` relation to that handoff. A type and a rating are judged
+// against the kind the write names and against the kind the node holds (typeOfKind,
+// ratingOfKind), so a run made as a step never takes a rating, whatever kind a later write calls
+// it, and so is a fix_check (fixCheckOfKind), which a run made as a retro or a merge never takes.
+// The commits and the fix_check are set once, as every other field is.
+//
+// A write that appends a tuple signals its issue on RunsChannel inside tx, so the signal goes at
+// the commit and a write rolled back sends none; a write that sets nothing sends nothing. It
+// answers the fields it set beside the run, each named as the store names it and in the order the
+// store states them, so its caller can say what this write moved and append its event for it; a
+// write that set none answers none.
 func PutStep(ctx context.Context, tx pgx.Tx, write StepWrite, actor model.Actor, at time.Time) (Step, []string, error) {
 	return putStep(ctx, tx, write, actor, at, nil)
 }
 
+// PutOwnAcceptance writes one run of role acceptance as PutStep writes a run, for a writer that may
+// touch only a run it made itself: the issue's assignee, or a session acting with the assignee's
+// person-scoped token, recording that it accepted a pull request. The route has held actor to that
+// writer. A write of an id whose node another actor made, the daemon's run among them, is refused
+// ErrStepOtherWriter and writes nothing, so such a writer never sets a field of another writer's
+// run; actors are the same where model.Actor.SameAs says so (a person by the canonical login,
+// whatever session it acted through). A write that names another role than RoleAcceptance or
+// another kind than StepKindStep is refused ErrStepOtherWriter too: such a run is the daemon's
+// record alone, and so is a write that states a field an acceptance does not have
+// (ownAttributes), each field only the daemon's run of an agent has among them. It answers the
+// fields it set beside the run, as PutStep does.
+//
+// Its id is a random (version 4) uuid, or the acceptance id of the record's own pull request and
+// head (AcceptanceStepID), a version 5 uuid, so a client's retry of one acceptance is the same
+// record. Any other id is refused ErrStepInput and writes nothing: the daemon derives each run's id
+// as a version 5 uuid of public values in its own namespace, so a person who made a node at that id
+// first would be the maker of the daemon's later run, which keeps the attributes its node holds. The
+// acceptance id is judged against the pull request and the head the record holds after the write,
+// each the node's where it holds it and else the write's, so the write that makes the run names
+// both (ownAcceptanceID).
 func PutOwnAcceptance(ctx context.Context, tx pgx.Tx, write StepWrite, actor model.Actor, at time.Time) (Step, []string, error) {
 	if parsed, err := uuid.Parse(write.ID); err == nil && parsed.Version() != 4 && parsed.Version() != 5 {
 		return Step{}, nil, refusal(ErrStepInput, "id %s is a version %d uuid: an acceptance a person records takes a random (version 4) uuid, or its acceptance id, a version 5 uuid (AcceptanceStepID)", parsed, parsed.Version())
@@ -442,6 +498,12 @@ func (write StepWrite) attributes() (string, []attribute, error) {
 		}
 		stated = append(stated, answers)
 	}
+	if write.StartOrdinal != nil {
+		if *write.StartOrdinal < 1 {
+			return "", nil, refusal(ErrStepInput, "start_ordinal counts from 1")
+		}
+		number(AttributeStartOrdinal, *write.StartOrdinal)
+	}
 	if err := moment(AttributeStartedAt, write.StartedAt); err != nil {
 		return "", nil, err
 	}
@@ -709,6 +771,7 @@ type stepAttributes struct {
 	Profile      string        `json:"profile"`
 	Answers      *[]StepAnswer `json:"answers"`
 	StartedAt    *time.Time    `json:"started_at"`
+	StartOrdinal *int64        `json:"start_ordinal"`
 	EndedAt      *time.Time    `json:"ended_at"`
 	Result       string        `json:"result"`
 	ReturnedTo   *int          `json:"returned_to"`
@@ -738,7 +801,7 @@ func stepFrom(id string, attributes, madeBy []byte, madeAt time.Time) (Step, err
 		Role: held.Role, Type: held.Type, Agent: held.Agent, Session: held.Session, Model: held.Model,
 		SetModel: held.SetModel, Profile: held.Profile, Answers: held.Answers, Result: held.Result, Report: held.Report,
 		Generation: held.Generation, Place: held.Step, ReturnedTo: held.ReturnedTo,
-		StartedAt: held.StartedAt, EndedAt: held.EndedAt, MadeAt: madeAt,
+		StartedAt: held.StartedAt, StartOrdinal: held.StartOrdinal, EndedAt: held.EndedAt, MadeAt: madeAt,
 		StartCommit: held.StartCommit, EndCommit: held.EndCommit, FixCheck: held.FixCheck, MadeBy: maker,
 	}
 	if held.Rating != 0 {

@@ -17,11 +17,30 @@ func QuestionBlocks(markdown string) []QuestionBlock {
 	return scanBlocks(markdown, false).blocks
 }
 
+// AnswerSpan is one byte range of a document's markdown, half-open [Start, End): the value of an
+// answer attribute of an ask block's opening line (AnswerAttributeSpans). Its one reader drops
+// each mention of the markdown that starts inside one (refs.DocumentIndexed).
 type AnswerSpan struct {
 	Start int
 	End   int
 }
 
+// AnswerAttributeSpans is the byte range in markdown of the value of each `selected` and
+// `answer` attribute an ask block's opening line carries, in the order the lines write them.
+// Those two attributes hold the words a person's answer was given in, which a version written
+// while a build that kept an answered ask's words in its opener served keeps there and only a new
+// write of the document takes off: the ask is the one source of its own answer, so a document's
+// index reads no reference written in one of them (refs.DocumentIndexed). Every other attribute of
+// the line stays read: `answered_by` holds a login, and `copied_from` names the ask a block was
+// copied from.
+//
+// It reads the document's blocks with the block scan QuestionBlocks reads them with, so it finds
+// exactly the ask openers that scan opens, and reads each opener's attributes with the one reader
+// of that grammar (parseTypedDirectiveOpenAt, which records each value's range). A range is of the
+// raw text between the value's quotes, so a caller compares it with the offset of a mention into
+// the same markdown. An attribute holding the empty string writes no range, since no mention falls
+// in one. An id the document declares twice writes a range for each of its openers, where
+// QuestionBlocks keeps the first alone: a mention in either opener is the answer's all the same.
 func AnswerAttributeSpans(markdown string) []AnswerSpan {
 	return scanBlocks(markdown, true).answers
 }
@@ -87,8 +106,8 @@ type blockScan struct {
 	unclosedFrontMatter               bool
 	blocks                            []QuestionBlock
 	seen                              map[string]struct{}
-	readAnswers                       bool
-	answers                           []AnswerSpan
+	readAnswers bool
+	answers     []AnswerSpan
 }
 
 type scanKind uint8

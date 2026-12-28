@@ -141,6 +141,12 @@ func openerOf(objects files.Store) FileObjectOpener {
 	}
 }
 
+// TestFileTextReachesFilesFromBeforeTheChange: files stored before the migration, one with its
+// bytes in its version rows (a server with no bucket) and one with them in the file store, are
+// owed the text of their latest version by the migration, and the extractor writes it, and
+// writes not_text for a binary file; an image and a document are owed nothing. After the
+// migration, a version the previous build inserts, writing no file text, is owed by the trigger,
+// and the extractor's next batch writes its text.
 func TestFileTextReachesFilesFromBeforeTheChange(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -185,6 +191,10 @@ func TestFileTextReachesFilesFromBeforeTheChange(t *testing.T) {
 	requireFileText(t, store, "the version the previous build inserted", inStore, 2, "text", "a phrase the previous build stored\n")
 }
 
+// TestAFileTextRowTakesOnlyAVersionAtLeastItsOwn: the trigger owes a file the text of a version
+// it inserts only when that version is at least the one its row holds, and then clears the row's
+// text and its claim, so the newer version is extracted at once; a version below the row's leaves
+// the row as it is.
 func TestAFileTextRowTakesOnlyAVersionAtLeastItsOwn(t *testing.T) {
 	t.Parallel()
 	store := openTestStore(t)
@@ -210,6 +220,8 @@ func TestAFileTextRowTakesOnlyAVersionAtLeastItsOwn(t *testing.T) {
 	requireFileText(t, store, "version 4", file, 4, "text", "version four\n")
 }
 
+// gatedObjects is a file store whose Get of any object first says it was reached, then waits for
+// release: an extractor held between its claim of a row and its write.
 type gatedObjects struct {
 	*filestest.Memory
 	once    sync.Once
@@ -227,6 +239,11 @@ func (g *gatedObjects) Get(ctx context.Context, sha string) (*files.Object, erro
 	return g.Memory.Get(ctx, sha)
 }
 
+// TestAnExtractorThatReadAnOlderVersionDoesNotWriteItsText: an extractor that claimed version 1
+// and read its bytes while the previous build inserted version 2 writes nothing, since its write
+// names version 1; the row stays owed at version 2, whose text the next batch writes. With no
+// version in the write's condition, version 1's text would stand for a file whose latest version
+// is binary.
 func TestAnExtractorThatReadAnOlderVersionDoesNotWriteItsText(t *testing.T) {
 	t.Parallel()
 	store := openTestStore(t)
@@ -255,6 +272,10 @@ func TestAnExtractorThatReadAnOlderVersionDoesNotWriteItsText(t *testing.T) {
 	requireFileText(t, store, "the binary version 2", file, 2, "not_text", "")
 }
 
+// TestAClaimedFileTextIsTakenAgainOnlyAfterItsClaimLapses: a row whose bytes the extractor could
+// not read (here, its object is not in the file store) stays owed and claimed, so the next batch,
+// in this process or another, passes it over rather than reading it again at once; once its claim
+// is older than a minute, as a claim a stopped process left is, a batch takes it again.
 func TestAClaimedFileTextIsTakenAgainOnlyAfterItsClaimLapses(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -285,6 +306,10 @@ func TestAClaimedFileTextIsTakenAgainOnlyAfterItsClaimLapses(t *testing.T) {
 	requireFileText(t, store, "the row taken again", file, 1, "text", string(body))
 }
 
+// TestAFileWhoseBytesCannotBeReadIsReadLessOftenEachTime: each failed read of a row's bytes waits
+// twice as long as the one before, 1, 2, 4 minutes and so on up to a day, before any batch reads
+// it again (fileTextFailedQuery), so a file whose object is gone for good costs about a read a
+// day; and a new version of the file starts the count again, since its bytes are other bytes.
 func TestAFileWhoseBytesCannotBeReadIsReadLessOftenEachTime(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -328,6 +353,12 @@ func TestAFileWhoseBytesCannotBeReadIsReadLessOftenEachTime(t *testing.T) {
 	requireFileText(t, store, "the new version", file, 2, "text", "a new version, in its row\n")
 }
 
+// TestAVersionOwedNowIsClaimedBeforeTheBackfill: while the rows the migration owes for files
+// stored before it are still pending, more of them than one batch claims, two versions inserted
+// now by the release before this one are claimed by the extractor's next batch and get their
+// text, though one file comes before every backfilled file in key order and the other after: an
+// upload during the first deploy's backfill waits for one batch, not for the whole backfill. A
+// claim in key order, either way, leaves one of the two owed.
 func TestAVersionOwedNowIsClaimedBeforeTheBackfill(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -363,6 +394,10 @@ func TestAVersionOwedNowIsClaimedBeforeTheBackfill(t *testing.T) {
 	}
 }
 
+// TestTheBackfillReadsTheNewestFilesFirst: the migration owes each file stored before it at the
+// time its latest version was created, so the extractor's first batch over more files than one
+// batch claims takes the newest of them and leaves the oldest owed, whatever their key order: here
+// the oldest files come first in key order, and a backfill owed all at one time would take them.
 func TestTheBackfillReadsTheNewestFilesFirst(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -393,6 +428,10 @@ func TestTheBackfillReadsTheNewestFilesFirst(t *testing.T) {
 	}
 }
 
+// TestAFileAnAgentSessionOwnsHasNoFileText: search reads the files of issues and projects alone
+// (INFRA-9261's decision d-scope), so a file an agent session owns is owed no file text, neither
+// by the migration, for one stored before it, nor by the trigger, for a version inserted after it,
+// while a project's file stored beside it is.
 func TestAFileAnAgentSessionOwnsHasNoFileText(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

@@ -28,6 +28,68 @@ type resolvedRole struct {
 	resolvedAt time.Time
 }
 
+// deliveredGraph is what the settled events of one record state about the people and agents of
+// the store (graphstore): the role each event routed to with the session resolveRoleHolders
+// found holding it, the session each sent mention attempt reached, and one delivered_to tuple
+// per delivery of something this tree gives a node.
+//
+// A node and a tuple are separate facts here, and the two requirements part them.
+//
+// The node side is R19's: the row a store census holds a node against is "the set of distinct
+// actors and sessions the tables this child projects hold", which for a session is a comment
+// whose author it is and a delivery attempt the listener took against it. So a session is
+// recorded here only where such a row exists - the receipt of a mention attempt the listener
+// took (mentionReached) is that row's own record - and a destination this batch reached over the
+// bus is not: a route delivery leaves no row in `comment_deliveries` or `message_deliveries`,
+// so no table this child projects holds that session and a node for it would be a node the
+// census rightly reports as projected by no row. The two writers that do see such a row record
+// it there: graphstore.QueueAuthored for a comment's author, and graphstore.QueueReached where an
+// attempt settles in a state the listener took it in.
+//
+// The tuple side is R1's: a tuple's far end is an address and never a foreign key, and a tuple
+// may point at an address a later child writes. So the delivered_to tuple of a destination this
+// batch reached is stated whatever node that session has yet. Only a comment's delivery is
+// recorded from the near end today (deliveredItem), so an event that delivered anything else
+// appends no tuple at all. An issue, a document, an ask and a message are nodes of their project
+// from their own create on, but the change that records their deliveries is a later one.
+//
+// A delivery is a destination this batch reached, and a mention attempt the listener took. A
+// mention's is recorded under the comment.delivery receipt its settle appended (mentionReached),
+// by the batch that reads that receipt: the receipt is the one event that says the listener took
+// the attempt, and an attempt carries exactly one (api's settleDeliveryAttempt), so each taken
+// attempt is recorded once, however long after its comment it settled. The comment's own event
+// cannot record it. Its batch reads the attempt as it stands then, and nothing holds the comment back
+// for a mention of a session it sends no copy to, so that batch commonly runs before the send is
+// answered and a delivery that settled after it would be recorded nowhere; and stated by both
+// events, one delivery would be two rows of the log. The outbox sends a session a mention
+// delivered nothing, the mention having delivered it. An attempt still pending or failed
+// delivered nothing, and its receipt states nothing here. A delivery to a role ends at the role
+// node: the session it was forwarded to is what the role's held_by tuple names.
+//
+// A session's own page, and that page's part_of the session, are written only for a session that
+// claimed no role (R14): a session that claimed one is part_of that role, and the role's page is
+// its page. Whether it claimed one is what this batch resolved (held, below) or, for a role an
+// earlier batch resolved, what the store already holds (inARole, which sessionsInARole reads
+// before the record), since a receipt is commonly recorded in a batch that resolves no role at
+// all. The session's node is written either way: the attempt's row names it.
+//
+// The roles and their pages are written whatever a row says of their holders, because their own
+// row side is there: `comment_deliveries.target`, `messages.target` and `issues.route` each hold
+// the role something was addressed to now, and the event log holds every role an event ever
+// addressed (graphcensus's addressedRoles). A node is history and never goes, so each event's
+// own roles are written beside the routes the batch resolved (addressedRoles): the route an
+// issue event records, which an agent's write wakes nobody for and a re-route read in the same
+// batch would leave unrouted, the target of a targeted message, which no route reaches, the
+// role a comment's mention names on an issue routed elsewhere, and each role an answer's text
+// names, which the answer's own batch routes to (addAnswerParties). Nothing read the claim of a
+// role no destination names, so it is written with its page and the page's part_of and no
+// held_by; a role a destination of the batch resolved keeps that resolution.
+//
+// at dates every row the record states but two: a role's held_by and its holder's part_of the
+// role are dated by when the batch resolved the role's holder (resolvedRole.resolvedAt), because
+// the store orders those claims by that time (graphstore's claimArms). A record is written once
+// its owner's sends are answered, and owners publish independently, so the order records land in
+// is neither the order of their events nor the order their resolutions were made in.
 func deliveredGraph(events []*batchEvent, inARole map[string]struct{}, at time.Time) graphWrite {
 	roles := map[string]resolvedRole{}
 	var roleOrder []string
@@ -180,8 +242,8 @@ func partOf(fromKind, fromID, toKind, toID string, at time.Time, event int64) gr
 }
 
 func nodeOfSubject(subject string) (kind, id string, ok bool) {
-	if session, found := strings.CutPrefix(subject, contracts.AgentTopicPrefix); found {
-		return graphstore.KindSession, session, session != ""
+	if session, found := sessionOfSubject(subject); found {
+		return graphstore.KindSession, session, true
 	}
 	if role, found := strings.CutPrefix(subject, contracts.RoleTopicPrefix); found {
 		return graphstore.KindRole, role, role != ""
@@ -189,6 +251,11 @@ func nodeOfSubject(subject string) (kind, id string, ok bool) {
 	return "", "", false
 }
 
+// deliveredItem is the node an event delivered, as the store records a delivery today: a
+// comment, the one thing a delivery is recorded from (mentionReached is the other reading of it),
+// whose id its payload carries. An event about anything else reaches its destinations all the
+// same: an issue, an ask and a message are nodes of their project, and the tuple that records
+// their delivery waits for the later change that records it.
 func deliveredItem(event model.Event) (kind, id string, ok bool) {
 	if !strings.HasPrefix(event.Type, "comment.") {
 		return "", "", false

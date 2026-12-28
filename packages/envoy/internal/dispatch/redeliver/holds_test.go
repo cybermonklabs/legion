@@ -50,6 +50,32 @@ func installationsGitHub(t *testing.T) string {
 	}})
 }
 
+// Every hold a Dispatch process sets reaches its next github_rate message with why it was set,
+// the scope it holds and what it stops, and the row it wrote in github_rate_limits says the same:
+// its cause, the process that set it, and when it began, which with the scope is the hold's id.
+// The process's clients are built as main builds them, each with the limits every process shares
+// and the process's Counter, whose Accumulator the messages are taken from (SetAccumulator, holds
+// false: each writer of the shared ledger reports the holds it writes, not the Counter), and the
+// sweep reports its own holds through its App's client (githubapp.Client.ReportCallerHold):
+//
+//   - GitHub refusing a read with installation 7's token with its primary limit holds
+//     installation 7's REST calls alone, for primary_limit, in installation 7's message: a hold of
+//     each REST rate resource it stops, core, search and code_search, under an id of the scope and
+//     the resource (githubapp.Client's report of a REST-only hold);
+//   - GitHub refusing a query with installation 8's token with its secondary limit holds
+//     installation 8, all of it, for secondary_limit, in installation 8's message, and, as a
+//     precaution, the App's GraphQL queries (the graphql resource) for the same cause, in the App's
+//     message (githubapp's recordGraphQLLimit);
+//   - the webhook redelivery sweep stopping at the floor of the App's budget (holdForBudget) holds
+//     the App's webhook redelivery calls alone, for budget_floor, in the App's message;
+//   - a hold of twenty seconds that has ended before the next message is still in it;
+//   - 50 writes of one live hold of installation 10 for one cause, each moving its end later by
+//     the milliseconds between them, are one hold in the next message, under the id of its first
+//     start, from that start to the last end.
+//
+// A hold Dispatch sets stops every call of its scope, its REST calls of one rate resource (a REST
+// call's primary limit, which a query on the same token reads past), its GraphQL queries alone (the
+// graphql resource), or the sweep's calls alone.
 func TestEachHoldCarriesItsCauseScopeAndWhatItStops(t *testing.T) {
 	t.Parallel()
 	const appID = 4242
@@ -203,6 +229,16 @@ func TestEachHoldCarriesItsCauseScopeAndWhatItStops(t *testing.T) {
 	}
 }
 
+// The sweep's own back-off is a hold of its own cause on its own calls: GitHub refusing the sweep's
+// listing with its secondary limit holds the App, all of it, for secondary_limit (the client's
+// record of GitHub's answer under the App's scope), and the sweep's strike of its backoff holds
+// the App's webhook_redelivery calls alone for own_backoff, both in the App's message. A dry run
+// strikes nothing (PreviewStrike), so it sets no hold of the sweep's: only the client's record of
+// GitHub's answer, which is GitHub's whatever the sweep's mode, reaches the App's message. The
+// test ends the dry run's hold in the database alone (PassLimits), so the sweep's refusal, which
+// comes before the end the dry run's message carried, is that hold to the process: the next
+// message carries it again under the id the dry run's message gave it, ending where the row now
+// ends.
 func TestTheSweepsOwnBackoffHoldsItsCallsAloneForItsOwnCause(t *testing.T) {
 	t.Parallel()
 	const appID = 4242

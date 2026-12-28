@@ -26,6 +26,7 @@ type BazelRun struct {
 	Summaries map[string]string
 }
 
+// BazelBEPFrame is the part of each event that describes the invocation's bounds.
 type BazelBEPFrame struct {
 	Started *struct {
 		UUID    string
@@ -67,6 +68,7 @@ type bazelCommandLineEvent struct {
 	CommandLine *BazelCommandLine `json:"structuredCommandLine"`
 }
 
+// ReadBazelBEPCommandLines lets callers describe an aborted invocation without treating it as complete.
 func ReadBazelBEPCommandLines(r io.Reader, visit func(*BazelCommandLine) error) (BazelInvocation, error) {
 	return ScanBazelBEP[bazelCommandLineEvent](r, func(event *bazelCommandLineEvent) error {
 		if event.CommandLine == nil {
@@ -98,6 +100,7 @@ func (s *BazelTestSummary) Record(id *struct{ Label string }, summaries map[stri
 	}
 }
 
+// ReadBazelBEP reads one invocation without keeping its command-line, output paths or other events.
 func ReadBazelBEP(r io.Reader) (BazelRun, error) {
 	summaries := map[string]string{}
 	run, err := ScanBazelBEP[bazelTestEvent](r, func(event *bazelTestEvent) error {
@@ -113,6 +116,7 @@ func ReadBazelBEP(r io.Reader) (BazelRun, error) {
 	return BazelRun{Command: run.Command, ExitCode: run.ExitCode, Summaries: summaries}, nil
 }
 
+// ScanBazelBEP decodes the frame and the caller's projection together, without reparsing events.
 func ScanBazelBEP[T any, P interface {
 	*T
 	frame() *BazelBEPFrame
@@ -160,6 +164,7 @@ func ScanBazelBEP[T any, P interface {
 	return out, nil
 }
 
+// ValidBazelLabel accepts only a target in the local repository.
 func ValidBazelLabel(label string) bool {
 	local, ok := strings.CutPrefix(label, "//")
 	pkg, target, split := strings.Cut(local, ":")

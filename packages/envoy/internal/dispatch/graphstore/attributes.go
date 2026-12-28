@@ -10,10 +10,12 @@ import (
 	"strings"
 )
 
+// Attributes is the shape of the JSON object stored for a node's supertag.
 type Attributes interface {
 	HasSupertag(string) bool
 }
 
+// NoAttributes covers supertags whose node rows store an empty attributes object.
 type NoAttributes struct{}
 
 func (NoAttributes) HasSupertag(name string) bool {
@@ -28,6 +30,11 @@ func (NoAttributes) HasSupertag(name string) bool {
 	}
 }
 
+// LensAttributes is what a lens's row carries, as migration 20261123174710 declares both on the
+// lens type: its verdict, where the write that invoked it names one (api's newLens), and the
+// artifacts.id of the row of the document it stands on, which the store's write of its part_of
+// records on a lens placed on a document or on a block of one and drops where a write moves it
+// off one (queueLensArtifactIDs). A lens carrying neither holds the empty object.
 type LensAttributes struct {
 	Verdict    string `json:"verdict,omitzero"`
 	ArtifactID string `json:"artifact_id,omitzero"`
@@ -35,6 +42,9 @@ type LensAttributes struct {
 
 func (LensAttributes) HasSupertag(name string) bool { return name == KindLens }
 
+// RiskAttributes is what a risk's row carries, as migration 20261123174710 declares the three on
+// the risk type: the failure it names, the sign it is seen coming by and what keeps it from
+// happening. Every write of a risk (api's newRisk) carries all three.
 type RiskAttributes struct {
 	Heading      string `json:"heading"`
 	EarlyWarning string `json:"early_warning"`
@@ -43,6 +53,10 @@ type RiskAttributes struct {
 
 func (RiskAttributes) HasSupertag(name string) bool { return name == KindRisk }
 
+// ConstraintAttributes is what a constraint's row carries, as migration 20261123174710 declares
+// the five on the constraint type: a standard with its reference - a catalogue constraint's
+// primary source (AddLensKind) - or a measurement with its value and where it was taken. A write
+// carries each field it names that is not blank (api's constraintAttributes) and no other.
 type ConstraintAttributes struct {
 	Standard    string `json:"standard,omitzero"`
 	Reference   string `json:"reference,omitzero"`
@@ -53,12 +67,16 @@ type ConstraintAttributes struct {
 
 func (ConstraintAttributes) HasSupertag(name string) bool { return name == KindConstraint }
 
+// LensKindAttributes is what a lens_kind node of the catalogue carries: the words a person reads
+// for that kind of lens (migration 20261123174710, AddLensKind).
 type LensKindAttributes struct {
 	Words string `json:"words"`
 }
 
 func (LensKindAttributes) HasSupertag(name string) bool { return name == KindLensKind }
 
+// InteractionAttributes carries the source of an interaction, and either the words and expiry
+// of a short answer or the conversation of a command-bar run. Frames are not node attributes.
 type InteractionAttributes struct {
 	Words        string `json:"words,omitzero"`
 	EndsAt       string `json:"ends_at,omitzero"`
@@ -88,11 +106,18 @@ func (attributeShapeOf[A]) decode(raw []byte, allowUnknown bool) (Attributes, er
 	return decoded, nil
 }
 
+// storeAttributeShapes is every attribute struct of this package, each declaring its own
+// supertags: what a read of a node of any supertag (ReadAnyNode, ScanAnyNode) decodes it into. No
+// supertag of the migrated store is declared by two of them, nor by one of them and one of
+// pmdoc/schemanodes' (that package's TestEverySupertagHasATypedStruct, which counts these through
+// AttributeStructsDeclaring).
 var storeAttributeShapes = [...]attributeShape{
 	attributeShapeOf[NoAttributes]{}, attributeShapeOf[LensAttributes]{}, attributeShapeOf[RiskAttributes]{},
 	attributeShapeOf[ConstraintAttributes]{}, attributeShapeOf[LensKindAttributes]{}, attributeShapeOf[InteractionAttributes]{},
 }
 
+// AttributeStructsDeclaring answers how many of this package's attribute structs declare supertag
+// (storeAttributeShapes): one for a supertag ReadAnyNode decodes, none for one it refuses.
 func AttributeStructsDeclaring(supertag string) int {
 	count := 0
 	for _, shape := range storeAttributeShapes {
@@ -131,10 +156,15 @@ func decodeNodeAttributes(pick shapePick, supertag string, raw []byte, allowUnkn
 	return shape.decode(raw, allowUnknown)
 }
 
+// AttributeReadOption changes how graph reads decode the attributes column.
 type AttributeReadOption uint8
 
+// AllowUnknownAttributes lets a build read type nodes from a newer block schema.
+// It does not allow a known attribute to change type.
 const AllowUnknownAttributes AttributeReadOption = 1
 
+// DecodeAttributes reads a stored object without accepting unknown names or null in
+// non-nullable fields. Attribute structs use exact JSON names.
 func DecodeAttributes[A Attributes](raw []byte, into *A) error {
 	return decodeAttributes(raw, into, false)
 }

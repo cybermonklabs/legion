@@ -71,6 +71,13 @@ func countAtVersion(t *testing.T, store *Store, version int) int {
 	return count
 }
 
+// TestMigrationsPartitionTextTreesByVersionAndAttachTheTableAsItStands runs the three shipped files
+// over a table holding versions 8, 9 and 10, with rows of the serving build's version inserted
+// between them, as a deployment's roll does. M1 bounds the versions at one above the highest the
+// table or text_tree_builds holds (11) without reading a row; M2 validates that bound, reading the
+// heap once; M3 makes text_trees a parent partitioned by version and attaches the old table, renamed
+// text_trees_legacy, for every version below 11, reading none of its rows. Every row reads at its
+// version after M3, and a store at version 11, which no partition covers yet, is refused.
 func TestMigrationsPartitionTextTreesByVersionAndAttachTheTableAsItStands(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -174,6 +181,11 @@ func TestMigrationsPartitionTextTreesByVersionAndAttachTheTableAsItStands(t *tes
 	}
 }
 
+// TestTheSwapsRollbackLeavesTextTreesAsItWas runs the three down files one at a time, as an
+// operator or a revert's forward migrations would, over the partitioned table with a partition of
+// version 11 beside the legacy one. M3's leaves text_trees the plain table again, with its oid, its
+// rows, its key's name and M1's CHECK as M2 left it, validated, and the version-11 partition, a
+// cache, is gone; M2's makes the CHECK NOT VALID again; M1's drops it.
 func TestTheSwapsRollbackLeavesTextTreesAsItWas(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -232,6 +244,12 @@ func TestTheSwapsRollbackLeavesTextTreesAsItWas(t *testing.T) {
 	}
 }
 
+// TestTheValidationsRollbackMakesTheCheckNotValidAgainReadingNoRow runs M2's .down.sql over a plain
+// text_trees whose CHECK M2 validated. Postgres cannot take back a validation, so the file drops the
+// CHECK and adds it again NOT VALID with its name and expression, in one transaction: a change of
+// the catalog that reads no row, so the table's seq_scan count does not move across it. The control
+// is M2 itself over the same table, whose validation scans it and moves the count. The NOT VALID
+// CHECK still refuses a new row at or above its bound.
 func TestTheValidationsRollbackMakesTheCheckNotValidAgainReadingNoRow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -487,6 +505,14 @@ func partitioningVersionsRecorded(t *testing.T, store *Store) []int64 {
 	return versions
 }
 
+// Once retention has dropped text_trees_legacy - which a fresh database's first pass does, its
+// legacy partition covering no version, and production's once its bound passes H - M3's .down.sql
+// still takes text_trees back: it drops the partitioned parent with its partitions, and a
+// standalone text_trees_v<N> a pass left, and makes text_trees as 20261105121325 made it, empty,
+// since its rows are a cache, with M1's CHECK validated under the bound M1 would add now: one above
+// the highest version of the parent's rows and of text_tree_builds, here 15. M2's and M1's down
+// files then leave the table as it was before M1. None deletes a version row: only the by-hand
+// procedure does.
 func TestTheSwapsRollbackMakesTextTreesAgainOnceRetentionDroppedTheLegacyPartition(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -533,6 +559,12 @@ func TestTheSwapsRollbackMakesTextTreesAgainOnceRetentionDroppedTheLegacyPartiti
 	}
 }
 
+// The by-hand rollback end to end, as M3's .down.sql header gives it, parsed from the header and
+// run as psql -1 runs it: the lock_timeout, M3's, M2's and M1's down files in that order and the
+// delete of the three versions, in one transaction. text_trees is afterwards the plain table with
+// no CHECK and the legacy rows, and no partitioning version is recorded; the next migrations of a
+// build that holds the partitioning migrations run them again and a store lands in a partition. The
+// header's command is the one the refusal prints (TextTreesRecoveryCommand).
 func TestARollbackByHandThenTheNextBootPartitionsTextTreesAgain(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -589,6 +621,9 @@ func TestARollbackByHandThenTheNextBootPartitionsTextTreesAgain(t *testing.T) {
 	}
 }
 
+// The three down files over a text_trees that is already the plain table with no CHECK - the
+// rollback run a second time by hand, or shipped by a revert on a database whose boot already took
+// it back - change nothing: the table, its rows and the old build's cache stay.
 func TestTheSwapsRollbackChangesNothingOnAPlainTextTrees(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -646,6 +681,15 @@ func textTreesLocksHeldAfter(t *testing.T, store *Store, statements ...string) [
 	return modes
 }
 
+// Over a plain text_trees - a second run by hand, or a revert's migration on a database already
+// taken back - no down file run by hand takes a lock on text_trees in any mode where it has nothing
+// to change: M3's whether or not the table holds M1's CHECK, and M2's and M1's once the CHECK is
+// gone. Its transaction holds none once the file has run. A lock of any mode would queue behind, or
+// hold back, the reads and stores of text_trees. The control takes SHARE, a mode reads do not wait
+// on, and the same check finds it. Run as a revert's forward migration, each file still gets
+// pgmigrate's first lock, SHARE UPDATE EXCLUSIVE, on text_trees, which it names in its DO block:
+// pgmigrate.FirstLockTables answers text_trees for each, and nothing for a migration that names no
+// table, the control.
 func TestTheSwapsRollbackTakesNoLockOnAPlainTextTreesWithoutM1sCheck(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -693,6 +737,11 @@ func TestTheSwapsRollbackTakesNoLockOnAPlainTextTreesWithoutM1sCheck(t *testing.
 	}
 }
 
+// M3's .down.sql over a partitioned text_trees whose legacy partition retention detached and could
+// not drop, because another session holds it - an anti-wraparound autovacuum, which Postgres never
+// cancels, holds SHARE UPDATE EXCLUSIVE. The file waits on that table before it locks text_trees,
+// so a reader of text_trees answers while it waits, and under the by-hand command's lock_timeout it
+// gives up holding nothing. Once the holder is gone it runs.
 func TestTheSwapsRollbackWaitsOnALeftoverHoldingNoLockOnTextTrees(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -753,6 +802,12 @@ func TestTheSwapsRollbackWaitsOnALeftoverHoldingNoLockOnTextTrees(t *testing.T) 
 	}
 }
 
+// The down files over each state a retention pass can leave beside an attached partition of version
+// 12: text_trees_legacy detached and not yet dropped, whose index still holds the name
+// text_trees_version that the remade table's index takes; a standalone text_trees_v10 left the same
+// way; and text_trees_legacy left detach-pending. In each, M3's leaves text_trees the plain table as
+// M2 left it, with M1's CHECK validated, its bound read from the legacy table, and no other
+// text_trees_ table; M2's and M1's then leave it as 20261105121325 made it.
 func TestTheSwapsRollbackTakesBackEveryStateARetentionPassLeaves(t *testing.T) {
 	t.Parallel()
 	original := textTreesShape(t, openMigratedTestStore(t, textTreesLegacyCheckVersion-1))
@@ -802,6 +857,11 @@ func TestTheSwapsRollbackTakesBackEveryStateARetentionPassLeaves(t *testing.T) {
 	}
 }
 
+// M1 committed and M2 or M3 failed, so text_trees is still the plain table and carries the CHECK
+// M1 added, NOT VALID. The rollback by hand drops that CHECK in M1's down file - M3's and M2's find
+// nothing to change - and touches nothing else: the table keeps its oid, its rows and its shape from
+// before M1, so a store at a version at or above M1's bound lands, and the next boot runs M1 again
+// rather than failing on the CHECK's name (42710).
 func TestTheSwapsRollbackDropsM1sCheckFromAPlainTextTrees(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

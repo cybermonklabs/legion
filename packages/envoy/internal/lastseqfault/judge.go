@@ -129,37 +129,75 @@ func lost(stored map[string][]string, contenders []standing) []string {
 type rule int
 
 const (
+	// ruleShape: the trial's hook events show another shape than its case's.
 	ruleShape rule = iota
+	// ruleHubRuleInvalid: under Envoy's code, the hub's rule is one no release may carry.
 	ruleHubRuleInvalid
+	// ruleVariesNotLanded: Envoy's code is declared to vary, and the fault did not land.
 	ruleVariesNotLanded
+	// ruleVariesOtherKind: Envoy's code is declared to vary, and shows harm of a kind it does not
+	// name.
 	ruleVariesOtherKind
+	// ruleEnvoyHarm: Envoy's code shows other harm than the case declares.
 	ruleEnvoyHarm
+	// ruleFixedBuild: harm of Envoy's code is declared, and the run's nats-server carries the fix.
 	ruleFixedBuild
+	// ruleAskUnrecorded: a declared harm's ask is one no record holds.
 	ruleAskUnrecorded
+	// ruleMinimumPage: a declared harm rests on a minimum record under another link than its
+	// release's page.
 	ruleMinimumPage
+	// rulePatchNotHeld: in a row a service writes, a declared harm rests on a patch while the hub's
+	// rule does not hold that service on a listed patched build.
 	rulePatchNotHeld
+	// ruleMinimumNotPassed: in a row a service writes, or once the hub's rule sets a minimum, a
+	// declared harm rests on a minimum record whose release that minimum does not pass.
 	ruleMinimumNotPassed
+	// ruleAskUnanswered: a declared harm's record holds no answer of the person's.
 	ruleAskUnanswered
+	// ruleKindUnrecorded: a declared harm is of a kind its ask's record does not name.
 	ruleKindUnrecorded
+	// ruleCheckNotTaken: under the transient fault the second writer wrote, and the check did not
+	// take the fault.
 	ruleCheckNotTaken
+	// ruleReadNotMet: the faulted read of a case whose second writer reads met no read.
 	ruleReadNotMet
+	// ruleReadMetNoRead: the faulted read of a case whose second writer makes no read met one.
 	ruleReadMetNoRead
+	// ruleReadCheckTook: the faulted read's failure was taken by the check.
 	ruleReadCheckTook
+	// ruleReadHarm: the faulted read shows other harm than its expectation.
 	ruleReadHarm
+	// ruleControlNoneHarmed: a control expected to show no harm shows harm.
 	ruleControlNoneHarmed
+	// ruleControlNoHarm: a control expected to show harm shows none.
 	ruleControlNoHarm
+	// ruleControlHarm: a control shows another kind of harm than it expects.
 	ruleControlHarm
+	// ruleNoShape: a case names no shape.
 	ruleNoShape
+	// ruleNoNamedOutcome: a case names no outcome of its owner's, or no source for it.
 	ruleNoNamedOutcome
+	// ruleCaseWriter: a case's writer is none of the four.
 	ruleCaseWriter
+	// ruleOwnEnvoy: a case's own Expect names Envoy's code.
 	ruleOwnEnvoy
+	// ruleOwnFaultedRead: a case's own Expect names the faulted read.
 	ruleOwnFaultedRead
+	// ruleDeclaredWriter: a declaration for the case's row names a writer that is none of the four.
 	ruleDeclaredWriter
+	// ruleDeclaredNoTrial: a declaration for the case names no trial of it.
 	ruleDeclaredNoTrial
+	// ruleDeclaredVaries: a declaration for the case varies with harms of its own or no file of
+	// recorded runs.
 	ruleDeclaredVaries
+	// ruleDeclaredTwice: two declarations for the case name one trial.
 	ruleDeclaredTwice
+	// ruleExpectNoTrial: an expectation names no trial of the case.
 	ruleExpectNoTrial
+	// ruleExpectHarmName: an expectation names a harm that is none of harmNames.
 	ruleExpectHarmName
+	// ruleExpectNoneHarms: an expectation gives None and harms both.
 	ruleExpectNoneHarms
 
 	ruleCount

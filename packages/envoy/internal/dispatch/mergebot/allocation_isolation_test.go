@@ -11,6 +11,11 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
+// A mode-off repository's window pass takes no bot judgement from merge_window_judgements. The
+// sequence also numbers the window's stack lending passes (mergewindow.StackLendingChangedPayload),
+// and the harness's project names the repository, so the pass's first lending event takes one:
+// every value the pass takes must be a lending pass's. The control: the same count sees the one
+// judgement a print-mode pass takes.
 func TestModeOffWindowPassAllocatesNoBotJudgement(t *testing.T) {
 	t.Parallel()
 	w := newBotWindow(t, mergebot.ModeOff)

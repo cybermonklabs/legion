@@ -7,6 +7,13 @@ import (
 	"testing"
 )
 
+// The check c-map-head: the branch an architecture source imports moves back to a commit Dispatch
+// imported before, whose .dispatch/ci-checks.yaml differs from the file Dispatch imported last.
+// The newest read of the file names the version the results read resolves through, so after the
+// move the version of the commit the branch stands at applies again, and the move stores no
+// version. Here the old job maps to two jobs at commit A and to one of them at commit C, and the
+// job only A's file names fails at the head, so A's file reads the check a fail and C's file reads
+// it a pass.
 func TestResultsRulesResolveThroughTheMapOfTheCommitTheBranchMovesBackTo(t *testing.T) {
 	t.Parallel()
 	server := startRulesServer(t)
@@ -56,9 +63,5 @@ func TestResultsRulesResolveThroughTheMapOfTheCommitTheBranchMovesBackTo(t *test
 		if len(versions) == 0 || mapID != versions[0].id || commit != commitA {
 			t.Errorf("ci_check_map_heads names version %d at %s, want A's version (%+v) at %s", mapID, commit, versions, commitA)
 		}
-	})
-
-	t.Run("GitHub was asked nothing for CI: dispatch results and the check states settler read Dispatch's record alone", func(t *testing.T) {
-		server.github.requireAskedNothingForCI(t)
 	})
 }

@@ -10,6 +10,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
+// The group's record keeps reason codes alone (LeftOutReason), so the bot's log is where an
+// operator reads what to fix when the gate fails a check no result can pass: the stored and asked
+// heads of a stale head, and each check whose ci_repo Dispatch cannot read, with that value.
 func TestTheBotLogsTheCausesTheGateNames(t *testing.T) {
 	t.Parallel()
 	pr := mergewindow.PullRequest{Number: 70, Head: "aaaa", Rank: mergewindow.DeliveryRank{HasIssue: true, IssueKey: "GATE-1"}}
@@ -19,7 +22,7 @@ func TestTheBotLogsTheCausesTheGateNames(t *testing.T) {
 			Results: func(context.Context, string, string, string, string, int) (IssueResults, error) {
 				return answer, nil
 			}}
-		if _, err := b.readIssue(t.Context(), "acme/widgets", pr, "aaaa", ""); err != nil {
+		if _, err := b.readIssue(t.Context(), "acme/widgets", false, pr, "aaaa", ""); err != nil {
 			t.Fatalf("read the issue's results: %v", err)
 		}
 		return logged.String()

@@ -10,6 +10,19 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
+// TestADirectMessageBehindABackedOffOneWaitsForItsRetry: the intent pass keeps a lane's order
+// across passes: an intent waits while an earlier intent of its lane - its owner, its target -
+// waits out a back-off, so a later message never reaches the session before an earlier one
+// (dispatch://INFRA-7343, R2: the owner's order). Two direct messages to s-behind are written
+// before the outbox runs, and the stand-in answers s-behind's sends with an outage (a transport
+// failure the relay retries); the outbox runs resting on a timer clock nothing moves but the
+// test. A direct message's event has no owner, so no batch chain carries its intent: the intent
+// pass relays both, on s-behind's lane. The first message's send is taken and its intent backed
+// off. The pass is then woken, as a batch's record or a new intent's notice wakes it, with the
+// first intent still backed off and the second due: the listener takes no send under the second
+// message's key, and its intent stays pending with no try counted. Once the stand-in takes sends
+// and the first intent is due, s-behind's subject holds the two sends in the order of their
+// writes, each once, and both intents read sent.
 func TestADirectMessageBehindABackedOffOneWaitsForItsRetry(t *testing.T) {
 	t.Parallel()
 	const session = "s-behind"
@@ -29,6 +42,8 @@ func TestADirectMessageBehindABackedOffOneWaitsForItsRetry(t *testing.T) {
 	t.Cleanup(runOn(t, outbox))
 
 	awaitFailedTry(t, rig.database, intents[0].ID, 1)
+	// The first back-off is retry.BaseDelay on the database's clock, which no clock of the test
+	// moves: it is lengthened, so the first intent is still backed off when the pass below reads.
 	if _, err := rig.database.Pool.Exec(t.Context(), `
 		update delivery_intents set next_attempt_at = now() + interval '1 hour' where id = $1
 	`, intents[0].ID); err != nil {

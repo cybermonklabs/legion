@@ -12,19 +12,43 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
+// RequestDurationMetric is the histogram of the server's time for each answered request, by
+// method, route and status class.
 const RequestDurationMetric = "envoy_dispatch_http_request_duration_seconds"
 
+// OtherMethod is the method label of a request whose method no mount of the router takes, so a
+// caller that sends made-up methods cannot grow the series without bound.
 const OtherMethod = "other"
 
+// Observer times each request a route's line is written for into RequestDurationMetric. The
+// time runs from the moment the line's handler took the request (serveLogged) to the end of the
+// reply's last write - the last Write, ReadFrom or Flush, or the WriteHeader of a reply with no
+// body - observed once the handler returns, so work a handler does after its answer is written
+// is not counted. A response that streams is observed at its first byte instead (the 101 of an
+// upgrade, or the first Write, ReadFrom or Flush), at the moment it is sent, and not again: a
+// hijack, a text/event-stream, or an attachment (Content-Disposition: attachment), which every
+// file version and download sets whatever type its bytes are stored as. The response decides,
+// not its route: one pattern answers a document version's JSON and a file version's bytes.
+//
+// Labels stay bounded: route is the mounted pattern the line names ("unmatched" and "refused"
+// included), method is one the router mounts or OtherMethod, and code is the class of the line's
+// status, 1xx to 5xx (a client's close, the line's 499, is 4xx; a panic is 5xx, unless the
+// response streams and was observed at its first byte, which keeps the class it had then).
+//
+// A request whose series exists takes no lock and allocates nothing: it reads the series from a
+// snapshot of every series made so far. The first request of a method, route and status class
+// makes its series under mu and stores a new snapshot that holds it.
 type Observer struct {
 	histogram *metrics.Histogram
-	methods   atomic.Pointer[map[string]bool]
-	series    atomic.Pointer[map[seriesKey]*metrics.HistogramSeries]
-	mu        sync.Mutex
+	methods atomic.Pointer[map[string]bool]
+	series atomic.Pointer[map[seriesKey]*metrics.HistogramSeries]
+	mu sync.Mutex
 }
 
 type seriesKey struct{ method, route, code string }
 
+// NewObserver registers RequestDurationMetric on registry, with metrics.LimitBuckets, and
+// answers its observer. methods are the methods the router mounts (Mount).
 func NewObserver(registry *metrics.Registry, methods []string) *Observer {
 	observer := &Observer{
 		histogram: registry.NewHistogram(RequestDurationMetric,
@@ -36,6 +60,11 @@ func NewObserver(registry *metrics.Registry, methods []string) *Observer {
 	return observer
 }
 
+// Mount sets the methods the router mounts: a request of every other method is timed under
+// OtherMethod. A server that listens before its router is built, as cmd/dispatch's step-on server
+// does while its readiness gate is shut, makes its observer with no methods and mounts them before
+// the gate hands a request to a route. Mount may run concurrently with observations; each
+// observation uses one complete method-set snapshot.
 func (o *Observer) Mount(methods []string) {
 	mounted := make(map[string]bool, len(methods))
 	for _, method := range methods {
@@ -46,6 +75,11 @@ func (o *Observer) Mount(methods []string) {
 
 type observerKey struct{}
 
+// WithObserver is ctx carrying observer, so each route's line (Handler, Refused) of a request
+// whose context is built on it also times that request. A server sets it once, as the base
+// context every request's context is built on (cmd/dispatch's newHTTPServer), so a request costs
+// nothing to carry it. A request whose context carries none is timed by nothing, which is how
+// this package's tests and every handler outside cmd/dispatch run.
 func WithObserver(ctx context.Context, observer *Observer) context.Context {
 	return context.WithValue(ctx, observerKey{}, observer)
 }

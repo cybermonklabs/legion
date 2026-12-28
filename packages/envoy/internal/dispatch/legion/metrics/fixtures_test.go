@@ -153,6 +153,8 @@ func windowOf(population *Population, cut Scope) window {
 	return w
 }
 
+// timed is the finished issues of the cut that have a work time, the ones legion-work-time
+// counts: an issue with no first worker event has none.
 func (w window) timed() []string {
 	return slices.DeleteFunc(slices.Clone(w.finished), func(key string) bool { return w.facts[key].StartedAt == nil })
 }

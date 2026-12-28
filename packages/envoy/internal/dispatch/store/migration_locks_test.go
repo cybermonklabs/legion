@@ -62,6 +62,16 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		t.Fatalf("testdata/older_migration_bodies.txt names %d files that testdata/older_migrations.txt does not", extra)
 	}
 
+	// The comment of 20261125125702_after_merge_states.up.sql was corrected after the fixture's
+	// commit: it printed the drops and the delete of its down file as separate statements to copy.
+	// A database of the older release recorded the identity the fixture lists and applied that text,
+	// and the runner accepts that row against the corrected file, through the file's replaces line
+	// (pgmigrate.Reconcile), so it applies the file nowhere. The test prepares
+	// the file with the rest rather than selecting it: selected, it would be missing from the
+	// preparation when 20261203074731_deploy_fan_out, which the fixture lists unchanged, alters its
+	// deploys. olderFixtureKeeps keeps it as it keeps every file whose replaces lines accept the
+	// listed identity and whose body is the listed one; a text of the file whose body changed would
+	// be selected, as every changed file is, so the test stops here instead.
 	afterMergeStatesListed := pgmigrate.Identity{Name: "20261125125702_after_merge_states.up.sql", Checksum: "a8befc85b8bc53b6679e2d6f7829ca99018c6492df49baeaeaf04facbd61bd1c"}
 	if older[afterMergeStatesListed.Name] != afterMergeStatesListed.Checksum {
 		t.Fatalf("testdata/older_migrations.txt does not list %s", afterMergeStatesListed)
@@ -526,6 +536,8 @@ func migrationBodyChecksum(text string) string {
 	return pgmigrate.Checksum([]byte(directives.String()))
 }
 
+// TestMigrationLockFixtureKeepsSQLChangesPending checks the same predicate the lock test uses,
+// loading edited migration files without a database.
 func TestMigrationLockFixtureKeepsSQLChangesPending(t *testing.T) {
 	t.Parallel()
 	rows := []struct {

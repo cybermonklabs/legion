@@ -88,10 +88,18 @@ func readWithProjections(t *testing.T, store *telemetrytest.Store, login telemet
 	return read
 }
 
+// INFRA-9398's read of the pull requests merged in a window reads its rows from
+// events.github_deliveries' projection by_kind_time, which holds them ordered by (repository, kind,
+// received_at): through events.github_deliveries_public it reads fewer granules, rows and bytes than
+// the same read of the table's own order, with the same answer, and legion_reader reads it the
+// same way and none of the private repository's rows. Control: the same read with the projections
+// off (optimize_use_projections = 0) reads the table in its own order. The store holds
+// kindTimeDeliveries, inserted in one block, so its part has the projection from its insert. The
+// migration's statements run again over what they made. The store runs on 2 GiB
+// (//bazel/clickhouse:server_volume_timeline): the insert of one block went past the 819 MiB cap of a 1 GiB server in
+// CI (runs 51085437231 and 51155846925).
 func TestAClosedPullRequestReadReadsTheKindTimeProjection(t *testing.T) {
-	options := telemetrytest.EnvOptions()
-	options.ClickHouseMemory = volumeClickHouseMemory
-	store := migratedStoreWith(t, options)
+	store := migratedStoreWith(t, telemetrytest.EnvOptions())
 	ctx := t.Context()
 	if err := telemetry.StoreSnapshot(ctx, store.Client(telemetrytest.Schema), []telemetry.Visibility{
 		{Project: "PV", Visibility: model.ProjectPrivate, EventID: 2, Repositories: []string{"acme/private"}},

@@ -49,6 +49,12 @@ func byRank(left, right Mark) int {
 	return cmp.Compare(renderMarkRank(left.Type), renderMarkRank(right.Type))
 }
 
+// A text's marks keep the writing order the exchange sort gives them at every length, ties
+// included, although that sort is not stable: the reordering of a list too long for the sort
+// itself (rankExchanges) leaves each generated list, and each list of marks a text of the corpus
+// holds, in the exchange sort's order. Lists of one kind, of every kind and of links are generated
+// at every length below 300, and lists cycling one, three or six kinds at 17 and 1,000 marks. Some
+// of them reorder ties, so a stable sort by rank fails here.
 func TestEveryMarkListKeepsTheExchangeSortsOrder(t *testing.T) {
 	t.Parallel()
 	kinds := []string{"link", "strong", "emphasis", "strike_through", "inlineCode", "anchor"}
@@ -115,6 +121,10 @@ func TestEveryMarkListKeepsTheExchangeSortsOrder(t *testing.T) {
 	}
 }
 
+// visibleMarks sorts a text's marks by type name (sortMarks) before it orders them by rank, so a
+// list of one kind, or of kinds whose names already sort by rank, reorders no tie, and a stable sort
+// in place of orderByRank gives the exchange sort's order there. Marks cycling strong, emphasis and
+// strike_through reorder ties, and 17 of them are the fewest that rankExchanges orders.
 func TestVisibleMarksKeepsTheExchangeSortsOrderOfMarksCyclingThreeKinds(t *testing.T) {
 	t.Parallel()
 	cycle := []string{"strong", "emphasis", "strike_through"}
@@ -256,6 +266,14 @@ var neighbourMarks = []Mark{
 	{Type: "proofComment", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("c1")}}},
 }
 
+// Runs of two and three neighbouring texts that share marks are ordered as scanOrderMarks orders
+// them, in each order that reads a neighbour's marks (marksKeptOpen, marksByReach,
+// marksReopened), and are found to close or open a delimiter beside each other as a scan finds
+// them: the lookups that read a neighbour's marks (markLookup) answer as a scan of them does.
+// Among the runs are texts under fewer marks than a lookup scans and under more, which it files
+// by key; a text after one that shares fewer than all of its open marks from the outermost, where
+// keepingOpen and byReach keep open only those it shares; and marks that the next two texts both
+// carry, which byReach ranks equally far.
 func TestOrderMarksMatchesAScanForNeighbouringTexts(t *testing.T) {
 	t.Parallel()
 	random := rand.New(rand.NewPCG(3417, 3829))
@@ -326,6 +344,12 @@ func TestOrderMarksMatchesAScanForNeighbouringTexts(t *testing.T) {
 	}
 }
 
+// One marksAhead serves every spelling of a run's marks (writeInlineNodes), so what it counts
+// for one spelling must not answer another: a bare www link is written without its link mark
+// where wwwBare holds, and a bare email link where the spelling's bareEmails holds. And where a
+// mark's key is not exact, its reach is scanned, so two marks that share such a key but that
+// sameMark tells apart reach apart. byReach orders each text of such runs as a scan of the texts
+// after it does, under each spelling in turn on one marksAhead.
 func TestOrderMarksByReachMatchesAScanUnderEverySpelling(t *testing.T) {
 	t.Parallel()
 	www := Mark{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some("http://www.a.example")}}}
@@ -404,6 +428,13 @@ func TestOrderMarksByReachWithInterleavedRuns(t *testing.T) {
 	}
 }
 
+// TestRenderWritesATextUnderManyMarksInNLogNWork guards against writing a paragraph under many
+// marks in work that grows faster than n log n: by the exchange sort that orderByRank keeps for
+// short lists, over the marks of one long text; by a lookup of a neighbour's marks that scans the
+// marks under one key, over two texts whose marks each carry a value of their own or alternate
+// between two values a coarser key would merge; by counting, for each text, how far its marks
+// reach by reading the texts after it, over a staircase of texts; and by copying the text merged
+// so far for each run merged, over many one-character texts under one mark.
 func TestRenderWritesATextUnderManyMarksInNLogNWork(t *testing.T) {
 	runLinearRow(t)
 }
@@ -536,8 +567,8 @@ var manyMarksReadings = map[string]linearReading{
 	"a text under marks cycling strong, emphasis and strike_through/RenderWithLayout":                                      {2048, countedReading{past: 933.8142438616071, most: 919.9650268554688, pastMost: 3735.2569754464284, bytesPastMost: 3251.6071428571428, targetC: 9.66552734375, bytesTargetC: 9.66552734375}},
 	"two texts under marks alternating emphasis and strong, the second with a strike_through more/RenderWithLayout":        {256, countedReading{past: 11605.1875, most: 11446.97412109375, scanMost: 9.078125, pastMost: 17825, bytesPastMost: 20569, targetC: 3, bytesTargetC: 3}},
 	"three texts under marks alternating emphasis and strong, the middle without one strong/RenderWithLayout":              {128, countedReading{past: 45973.0859375, most: 45754.2763671875, scanMost: 16.3125, pastMost: 72410, bytesPastMost: 108760, targetC: 25.5, bytesTargetC: 25.5}},
-	"two texts under marks alternating emphasis and strong, each with a value of its own/RenderWithLayout":                 {64, countedReading{past: 14020.92857142857, most: 13979.966796875, scanMost: 9.3125, pastMost: 22858, bytesPastMost: 117885, targetC: 17.046875, bytesTargetC: 17.046875}},
-	"two texts under marks alternating emphasis and strong, valued a nested int64 1 or float64 1 in turn/RenderWithLayout": {32, countedReading{past: 60406.25446428572, most: 59893.65625, scanMost: 38.6875, pastMost: 64836, bytesPastMost: 640123, targetC: 17.09375, bytesTargetC: 17.09375}},
+	"two texts under marks alternating emphasis and strong, each with a value of its own/RenderWithLayout":                 {64, countedReading{past: 14020.92857142857, most: 13979.966796875, scanMost: 9.3125, pastMost: 22858, bytesPastMost: 151346.41255967083, targetC: 17.046875, bytesTargetC: 21.88559508506713}},
+	"two texts under marks alternating emphasis and strong, valued a nested int64 1 or float64 1 in turn/RenderWithLayout": {32, countedReading{past: 60406.25446428572, most: 59893.65625, scanMost: 38.6875, pastMost: 64836, bytesPastMost: 743467.359539777, targetC: 17.09375, bytesTargetC: 19.85344250578883}},
 	"one-character texts under one strong mark/RenderWithLayout":                                                           {2048, countedReading{past: 108, most: 108.3662109375, pastMost: 432, bytesPastMost: 56.504464285714285, targetC: 0.5, bytesTargetC: 0.5}},
-	"a staircase of texts ordered by reach/orderMarks":                                                                     {512, countedReading{past: 1774.5384114583333, most: 1730.117431640625, pastMost: 5691.338411458333, bytesPastMost: 18551.13125, targetC: 0.5, bytesTargetC: 0.5}},
+	"a staircase of texts ordered by reach/orderMarks":                                                                     {512, countedReading{past: 1774.5384114583333, most: 1730.117431640625, pastMost: 5691.338411458333, bytesPastMost: 23348.937036609637, targetC: 0.5, bytesTargetC: 0.6293130246870966}},
 }

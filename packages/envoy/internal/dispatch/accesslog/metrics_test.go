@@ -129,6 +129,11 @@ func (rig observedRig) serve(w http.ResponseWriter, request *http.Request, route
 	HandlerOn(route, handler, rig.clock, nil, nil).ServeHTTP(w, request.WithContext(WithObserver(request.Context(), rig.observer)))
 }
 
+// The state table of the request series (envoy_dispatch_http_request_duration_seconds): each
+// answered request is observed once, a reply at the end of its last write and a response that
+// streams at its first byte, before it ends, on the clock its line reads; the labels stay
+// bounded. Every moment is one the row moves the fake clock to, and a streaming row holds its
+// handler on a barrier while it reads the series, so nothing here sleeps.
 func TestEachAnsweredRequestIsObservedOnceAtItsBoundary(t *testing.T) {
 	t.Run("a reply is timed to the end of its last write, not to its handler's return", func(t *testing.T) {
 		rig := newObservedRig()
@@ -191,6 +196,26 @@ func TestEachAnsweredRequestIsObservedOnceAtItsBoundary(t *testing.T) {
 			w.WriteHeader(http.StatusInternalServerError)
 		})
 		requireObserved(t, rig.registry, http.MethodGet, "/r", "4xx", 0.075)
+	})
+	t.Run("a panic after its client closed stays a 4xx rather than a server fault", func(t *testing.T) {
+		rig := newObservedRig()
+		closed, cancel := context.WithCancel(context.Background())
+		cancel()
+		func() {
+			defer func() { _ = recover() }()
+			rig.serve(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil).WithContext(closed), "/r", func(w http.ResponseWriter, _ *http.Request) {
+				rig.clock.Advance(75 * time.Millisecond)
+				if !ClosedByClient(w, context.Canceled) {
+					t.Errorf("the closed request did not read as closed by its client")
+				}
+				w.WriteHeader(http.StatusInternalServerError)
+				panic(http.ErrAbortHandler)
+			})
+		}()
+		requireObserved(t, rig.registry, http.MethodGet, "/r", "4xx", 0.075)
+		if _, found := requestSeries(t, rig.registry, http.MethodGet, "/r", "5xx"); found {
+			t.Fatalf("the client-closed request was observed as a server fault:\n%s", rig.registry.Text(RequestDurationMetric))
+		}
 	})
 	t.Run("an event stream is timed to its first flush, before it ends", func(t *testing.T) {
 		rig := newObservedRig()
@@ -338,6 +363,8 @@ func TestEachAnsweredRequestIsObservedOnceAtItsBoundary(t *testing.T) {
 	})
 }
 
+// Once a method, route and status class has a series, observing another request in it allocates
+// nothing, so timing a request adds no allocation to the request.
 func TestAWarmObservationAllocatesNothing(t *testing.T) {
 	observer := NewObserver(metrics.New(), []string{http.MethodGet})
 	observer.observe(http.MethodGet, "/r", http.StatusOK, time.Millisecond)
@@ -347,6 +374,9 @@ func TestAWarmObservationAllocatesNothing(t *testing.T) {
 	}
 }
 
+// Once a method, route and status class has a series, observing another request in it takes no
+// lock of the observer's: it returns while another goroutine holds the observer's lock, as the
+// first request of a new series does while it adds that series.
 func TestAWarmObservationDoesNotWaitOnTheObserversLock(t *testing.T) {
 	registry := metrics.New()
 	observer := NewObserver(registry, []string{http.MethodGet})
@@ -368,6 +398,10 @@ func TestAWarmObservationDoesNotWaitOnTheObserversLock(t *testing.T) {
 	}
 }
 
+// The first observations of several series at once each make their own series, and every
+// observation is counted: the goroutines race on the snapshot, and one that copies the snapshot
+// while another stores its own must not drop either series. Some observe one key together, so
+// the row also covers two first observations of one series.
 func TestFirstObservationsAtOnceKeepEverySeriesAndItsCount(t *testing.T) {
 	registry := metrics.New()
 	observer := NewObserver(registry, []string{http.MethodGet})
@@ -398,6 +432,9 @@ func TestFirstObservationsAtOnceKeepEverySeriesAndItsCount(t *testing.T) {
 	}
 }
 
+// Mount is safe beside concurrent observations: every request is counted once, under OtherMethod
+// or under its own method, and one observed after Mount returns is under its own method. Under
+// -race, a Mount that mutates a published set is reported.
 func TestMountWhileRequestsAreObservedCountsEveryRequest(t *testing.T) {
 	t.Parallel()
 	registry := metrics.New()
@@ -434,6 +471,9 @@ func TestMountWhileRequestsAreObservedCountsEveryRequest(t *testing.T) {
 	}
 }
 
+// A handler can write any status net/http takes, 100 to 999, and each is labelled one of the five
+// classes: a status of 600 and above, which no standard names, is 5xx, so no status a handler
+// writes adds a code label of its own.
 func TestEveryStatusAHandlerCanWriteIsOneOfTheFiveClasses(t *testing.T) {
 	for status := 100; status <= 999; status++ {
 		want := "5xx"

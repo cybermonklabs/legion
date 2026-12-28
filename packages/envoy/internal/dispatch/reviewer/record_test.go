@@ -103,6 +103,9 @@ func entriesOf(entries []Entry) []string {
 	return out
 }
 
+// The record of a held reply on an ask, at its time: the ask with its replies before it, the
+// issue's primary document at the version current then, its title and decisions document, the
+// writer's comments and messages on the issue, and the reader's words recorded before it.
 func TestBuildRecordReadsTheRecordBeforeTheText(t *testing.T) {
 	database := storetest.Open(t)
 	s := seedRecords(t, database)
@@ -149,6 +152,10 @@ func TestBuildRecordReadsTheRecordBeforeTheText(t *testing.T) {
 	}
 }
 
+// A person's Rewrite of a stored ask reads the ask's own wording and leaves the ask out of its
+// thread, and a rewrite of it that keeps its labels, their number and order and its choice keeps
+// what a rewrite keeps; a decision block's record holds its document, by which a rewrite of an
+// option line the document holds more of is not applied.
 func TestAskSubjectReadsAStoredAsk(t *testing.T) {
 	database := storetest.Open(t)
 	s := seedRecords(t, database)
@@ -201,6 +208,9 @@ func TestAskSubjectReadsAStoredAsk(t *testing.T) {
 	}
 }
 
+// A reply in a comment thread reads the thread from its first comment, and the document that
+// comment quotes; a reply to a direct message reads its message thread; a project document's
+// record names its project.
 func TestBuildRecordReadsEachThread(t *testing.T) {
 	database := storetest.Open(t)
 	s := seedRecords(t, database)
@@ -257,6 +267,9 @@ func TestAuthor(t *testing.T) {
 	}
 }
 
+// A decision block's record holds its question as the document holds it, picture and link with
+// it, which the ask's row leaves out; every other kind's text, a block the version does not
+// hold yet, and a version the parser cannot read keep the text they were given.
 func TestBlockQuestionReadsTheDecisionBlocksMarkdown(t *testing.T) {
 	const (
 		markdown = "# Rollout\n\n:::ask{#flip urgency=\"med\" multiple=\"false\" state=\"open\"}\n" +

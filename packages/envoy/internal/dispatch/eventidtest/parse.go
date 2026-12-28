@@ -13,6 +13,7 @@ import (
 	pgparser "github.com/wasilibs/go-pgquery/parser"
 )
 
+// FindingKind is a condition the event-id guards must account for in a parsed SQL tree.
 type FindingKind string
 
 const (
@@ -26,6 +27,19 @@ const (
 	DerivedEventTable        FindingKind = "derived event table"
 )
 
+// Finding is one unsafe SQL construct. Name identifies a called function where there is one, and
+// otherwise says what was found, as a phrase that reads on its own; it is empty for an
+// EventWriteWithoutColumns, EventWriteExplicitID or DerivedEventTable finding, whose Kind says
+// what was found. Statement is the top-level statement of the analysed text that contains it,
+// with Location its byte offset in that text: a sequence function's own call where the call is in
+// that statement's text, else the statement's start, so a finding inside a routine body, an
+// EXECUTE it reads or a ts_stat query names the statement that holds it. Safe is a sequence call
+// that draws no event id: the one pg_catalog.currval read of the latest event id
+// (store.LatestEventID), or a nextval or setval of one plain string literal naming another
+// sequence. A SequenceFunctionNamed finding is nextval or setval named other than as the function
+// a call calls, where no call shows which sequence it draws from. A TextReadingSetting finding is
+// SQL that sets, or may set, one of TextReadingSettings, by its name or by a change whose setting
+// no literal names.
 type Finding struct {
 	Kind      FindingKind
 	Name      string
@@ -34,6 +48,7 @@ type Finding struct {
 	Location  int
 }
 
+// Analysis is the parser's account of SQL relevant to the event-id guards.
 type Analysis struct {
 	Findings []Finding
 }
@@ -50,11 +65,15 @@ type parsedStatement struct {
 // and constant ts_stat and ts_rewrite queries it holds. Findings with Safe set draw no event id;
 // every other finding is an offence for its caller to report.
 func Analyze(sql string) (Analysis, error) {
+	return analyzeSQL(sql, nil)
+}
+
+func analyzeSQL(sql string, visitor *Visitor) (Analysis, error) {
 	statements, err := parseStatements(sql)
 	if err != nil {
 		return Analysis{}, err
 	}
-	walker := sqlWalker{seen: map[Finding]bool{}}
+	walker := sqlWalker{seen: map[Finding]bool{}, visitor: visitor}
 	for _, statement := range statements {
 		walker.statement, walker.location = statementText(sql, statement)
 		walker.statementKind = nodeKind(statement.stmt)
@@ -143,6 +162,8 @@ type sqlWalker struct {
 	// integerVars is each variable name of the PL/pgSQL routine being walked whose every
 	// declaration there is of an integer type (formatOfIntegers).
 	integerVars map[string]bool
+	visitor     *Visitor
+	plpgsqlTree json.RawMessage
 }
 
 func (w *sqlWalker) add(kind FindingKind, name string) {
@@ -157,7 +178,7 @@ func (w *sqlWalker) addFinding(finding Finding) {
 }
 
 func (w *sqlWalker) readNestedSQL(sql string) error {
-	analysis, err := Analyze(sql)
+	analysis, err := analyzeSQL(sql, w.visitor)
 	if err != nil {
 		return err
 	}
@@ -171,10 +192,10 @@ func (w *sqlWalker) readNestedSQL(sql string) error {
 
 func (w *sqlWalker) readNestedSQLOrFlag(sql, unreadable string) error {
 	if err := w.readNestedSQL(sql); err != nil {
-		if isFatalParserError(err) {
+		if terminalWalkError(err) {
 			return err
 		}
-		w.add(DynamicSQL, unreadable)
+		return w.unreadable(unreadable, sql, nil, false)
 	}
 	return nil
 }
@@ -182,6 +203,15 @@ func (w *sqlWalker) readNestedSQLOrFlag(sql, unreadable string) error {
 func (w *sqlWalker) walkSQLValue(raw json.RawMessage) error {
 	if object, ok := objectFields(raw); ok {
 		for kind, body := range object {
+			if w.visitor != nil {
+				if err := w.visitNode(kind, body); err != nil {
+					return err
+				}
+				if err := w.walkSQLValue(body); err != nil {
+					return err
+				}
+				continue
+			}
 			var err error
 			switch kind {
 			case "FuncCall":
@@ -287,6 +317,17 @@ func (w *sqlWalker) walkCallArguments(raw json.RawMessage) error {
 
 var sequenceFunctions = []string{"nextval", "setval"}
 
+// TextReadingSettings are the settings under which PostgreSQL's scanner reads the same bytes of
+// SQL text differently, where libpg_query reads every text under one fixed value of each:
+// standard_conforming_strings off makes a backslash escape the quote after it, so a literal runs
+// on and text libpg_query reads as a string or an alias runs as statements; backslash_quote
+// decides whether a \' in a literal is taken. client_encoding converts only text that arrives from
+// the client, not a body already stored in the server's encoding, but under backslash_quote's
+// default, safe_encoding, the scanner refuses a \' whenever client_encoding is one that is not
+// safe for it (SJIS, BIG5, GBK, UHC, GB18030), so it too decides how a literal reads. PL/pgSQL
+// reads a routine's body when it runs, under the session's values or the routine's own SET clause,
+// so a value set anywhere can reach a body read later. The scanner takes no other setting:
+// escape_string_warning only warns. The catalog guard reads the same list.
 var TextReadingSettings = []string{"standard_conforming_strings", "backslash_quote", "client_encoding"}
 
 var settingFunctions = []string{"set_config", "pg_reload_conf", "lo_export", "pg_file_write", "pg_file_rename",
@@ -347,6 +388,10 @@ func definedAggregate(body json.RawMessage) string {
 	return name
 }
 
+// readStringConstant refuses a string constant that holds the name nextval or setval anywhere in
+// it, or a name readSettingAndSQLTextNames refuses, such as a regproc literal or set_config's first
+// argument: the guard does not read what a string is for, so it refuses one that holds such a name
+// whatever its use.
 func (w *sqlWalker) readStringConstant(raw json.RawMessage) {
 	fields, _ := objectFields(raw)
 	value, _ := objectFields(fields["sval"])
@@ -449,13 +494,11 @@ func (w *sqlWalker) readFunction(raw json.RawMessage) error {
 func (w *sqlWalker) readQueryArgument(fields map[string]json.RawMessage, index int, name string) error {
 	args, _ := rawList(fields["args"])
 	if index >= len(args) {
-		w.add(DynamicSQL, name)
-		return nil
+		return w.unreadable(name, "", nil, false)
 	}
 	query, ok := plainStringConstant(args[index])
 	if !ok {
-		w.add(DynamicSQL, name)
-		return nil
+		return w.unreadable(name, "", args[index], false)
 	}
 	return w.readNestedSQLOrFlag(query, "unreadable "+name)
 }
@@ -702,13 +745,12 @@ func (w *sqlWalker) readRoutine(raw json.RawMessage, isDo bool) error {
 	language, bodies, asLocation, ok := routineParts(options)
 	if body, present := fields["sql_body"]; !isDo && present && len(body) > 0 && string(body) != "null" {
 		if language != "" && !strings.EqualFold(language, "sql") {
-			w.add(DynamicSQL, "unreadable "+language+" routine")
+			return w.unreadable("unreadable "+language+" routine", "", nil, false)
 		}
 		return nil
 	}
 	if !ok {
-		w.add(DynamicSQL, "unreadable routine")
-		return nil
+		return w.unreadable("unreadable routine", "", nil, false)
 	}
 	if isDo && language == "" {
 		language = "plpgsql"
@@ -743,7 +785,9 @@ func (w *sqlWalker) readRoutine(raw json.RawMessage, isDo bool) error {
 				return err
 			}
 		default:
-			w.add(DynamicSQL, "unreadable "+language+" routine")
+			if err := w.unreadable("unreadable "+language+" routine", body, nil, false); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -761,6 +805,11 @@ func (w *sqlWalker) readPLpgSQLBody(body string) error {
 	return w.readPLpgSQL("create function event_id_guard() returns trigger language plpgsql as "+tag+rewritten+tag, body)
 }
 
+// dollarQuotedBody answers where body stands in statement as the content of the routine's AS
+// string: the first string token libpg_query's scanner reads at or after from, the AS option's own
+// offset in statement, where that string is dollar-quoted and holds exactly body. So the rewritten
+// body replaces the routine's own body and nothing else, such as a parameter default holding the
+// same text. Any other case is not found, and the routine is parsed as written.
 func dollarQuotedBody(statement, body string, from int) (int, bool, error) {
 	if from < 0 || from > len(statement) {
 		return 0, false, nil
@@ -859,8 +908,7 @@ func (w *sqlWalker) readPLpgSQL(source, body string) error {
 		if isFatalParserError(err) {
 			return err
 		}
-		w.add(DynamicSQL, "unreadable PL/pgSQL routine")
-		return nil
+		return w.unreadable("unreadable PL/pgSQL routine", body, nil, false)
 	}
 	var functions []struct {
 		Function plpgsqlFunction `json:"PLpgSQL_function"`
@@ -880,9 +928,9 @@ func (w *sqlWalker) readPLpgSQL(source, body string) error {
 	if holdsWholeName(strings.ToLower(body), "alias") {
 		vars = nil
 	}
-	outer := w.integerVars
-	w.integerVars = vars
-	defer func() { w.integerVars = outer }()
+	outer, outerTree := w.integerVars, w.plpgsqlTree
+	w.integerVars, w.plpgsqlTree = vars, json.RawMessage(tree)
+	defer func() { w.integerVars, w.plpgsqlTree = outer, outerTree }()
 	return w.walkPLValue(json.RawMessage(tree))
 }
 
@@ -933,16 +981,14 @@ func (w *sqlWalker) readRecordDefaults(lines []int, body string) error {
 		if isFatalParserError(err) {
 			return err
 		}
-		w.add(DynamicSQL, "unreadable PL/pgSQL routine")
-		return nil
+		return w.unreadable("unreadable PL/pgSQL routine", body, nil, false)
 	}
 	var tokens []lineToken
 	line, at := 1, 0
 	for _, token := range scan.GetTokens() {
 		start := int(token.GetStart())
 		if start < at || start > len(body) {
-			w.add(DynamicSQL, "unreadable PL/pgSQL routine")
-			return nil
+			return w.unreadable("unreadable PL/pgSQL routine", body, nil, false)
 		}
 		line += strings.Count(body[at:start], "\n")
 		at = start
@@ -954,8 +1000,7 @@ func (w *sqlWalker) readRecordDefaults(lines []int, body string) error {
 	}
 	for _, recordLine := range lines {
 		if declaresDefault(tokens, recordLine) {
-			w.add(DynamicSQL, "a PL/pgSQL record variable's default")
-			return nil
+			return w.unreadable("a PL/pgSQL record variable's default", body, nil, false)
 		}
 	}
 	return nil
@@ -1078,8 +1123,7 @@ func (w *sqlWalker) walkPLValue(raw json.RawMessage) error {
 func (w *sqlWalker) readDynamicField(raw json.RawMessage, name string, execute bool) error {
 	fields, ok := objectFields(raw)
 	if !ok {
-		w.add(DynamicSQL, "unreadable execute")
-		return nil
+		return w.unreadable("unreadable execute", "", nil, execute)
 	}
 	value, present := fields[name]
 	if execute || (present && string(value) != "null") {
@@ -1105,13 +1149,11 @@ func (w *sqlWalker) readDynamicField(raw json.RawMessage, name string, execute b
 func (w *sqlWalker) readDynamicExpression(raw json.RawMessage, execute bool) error {
 	body, ok := namedNode(raw, "PLpgSQL_expr")
 	if !ok {
-		w.add(DynamicSQL, "unreadable execute")
-		return nil
+		return w.unreadable("unreadable execute", "", nil, execute)
 	}
 	fields, ok := objectFields(body)
 	if !ok {
-		w.add(DynamicSQL, "unreadable execute")
-		return nil
+		return w.unreadable("unreadable execute", "", nil, execute)
 	}
 	value, ok, err := selectedValue(rawString(fields["query"]))
 	if err != nil {
@@ -1128,8 +1170,7 @@ func (w *sqlWalker) readDynamicExpression(raw json.RawMessage, execute bool) err
 		}
 	}
 	if !ok || !readable {
-		w.add(DynamicSQL, "execute")
-		return nil
+		return w.unreadable("execute", rawString(fields["query"]), value, execute)
 	}
 	return w.readNestedSQLOrFlag(statement, "unreadable execute")
 }
@@ -1146,8 +1187,7 @@ func (w *sqlWalker) readPLExpression(raw json.RawMessage) error {
 			if isFatalParserError(err) {
 				return err
 			}
-			w.add(DynamicSQL, "unreadable PL/pgSQL expression")
-			return nil
+			return w.unreadable("unreadable PL/pgSQL expression", query, nil, false)
 		}
 		if found {
 			if err := w.readExpressionText(target); err != nil {
@@ -1182,9 +1222,8 @@ func (w *sqlWalker) readExpressionText(query string) error {
 	if _, syntaxError := err.(*pgparser.Error); syntaxError {
 		return w.readNestedSQLOrFlag("/* event-id guard */ select "+query, "unreadable PL/pgSQL expression")
 	}
-	if err != nil && !isFatalParserError(err) {
-		w.add(DynamicSQL, "unreadable PL/pgSQL expression")
-		return nil
+	if err != nil && !terminalWalkError(err) {
+		return w.unreadable("unreadable PL/pgSQL expression", query, nil, false)
 	}
 	return err
 }
@@ -1553,6 +1592,11 @@ var sequenceNameLiteral = func() *regexp.Regexp {
 	return regexp.MustCompile(`^` + space + `(?:` + identifier + space + `\.` + space + `)?` + identifier + space + `$`)
 }()
 
+// otherSequenceLiteral reports a call of Postgres's own nextval or setval, bare or as
+// pg_catalog's, whose sequence is one plain string literal naming a sequence other than
+// events_id_seq: such a call draws no event id. A sequence named any other way (a cast, an
+// expression, a parameter, an OID) is not one the guard can read, and a function of that name in
+// another schema can draw in its body, so neither is safe.
 func otherSequenceLiteral(fields map[string]json.RawMessage, name string) bool {
 	if !functionIs(fields["funcname"], name) && !functionIs(fields["funcname"], "pg_catalog", name) {
 		return false

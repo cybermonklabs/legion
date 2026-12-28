@@ -41,6 +41,9 @@ func textCases() []textCase {
 	}
 }
 
+// TestATextFileIsValidUTF8WithNoNULAndItsTextIsItsFirstMiBCutAtACharacter: a file is text when
+// all of its bytes are valid UTF-8 and none is NUL, and its file text is its first 1 MiB, cut back
+// to the last whole character.
 func TestATextFileIsValidUTF8WithNoNULAndItsTextIsItsFirstMiBCutAtACharacter(t *testing.T) {
 	t.Parallel()
 	if filetext.TextLimit != mib {
@@ -55,6 +58,10 @@ func TestATextFileIsValidUTF8WithNoNULAndItsTextIsItsFirstMiBCutAtACharacter(t *
 	}
 }
 
+// TestReadTextAnswersAsTextDoesWhateverPiecesTheBytesArriveIn: the text test of a stream (a file
+// read from the file store) answers what the test of its bytes answers, whether the reader hands
+// the bytes over at once, one at a time, so that every character arrives split, half a buffer at
+// a time, or with its end of file beside its last bytes.
 func TestReadTextAnswersAsTextDoesWhateverPiecesTheBytesArriveIn(t *testing.T) {
 	t.Parallel()
 	readers := []struct {
@@ -80,6 +87,8 @@ func TestReadTextAnswersAsTextDoesWhateverPiecesTheBytesArriveIn(t *testing.T) {
 	}
 }
 
+// TestReadTextAnswersTheReadersFailure: a read that fails is no answer about the file, text or
+// not, so ReadText answers the failure.
 func TestReadTextAnswersTheReadersFailure(t *testing.T) {
 	t.Parallel()
 	failure := errors.New("the bucket went away")

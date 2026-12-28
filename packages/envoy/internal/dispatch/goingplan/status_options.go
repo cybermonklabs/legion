@@ -10,11 +10,14 @@ import (
 	"github.com/sjawhar/envoy/going/agentwire"
 )
 
+// StatusOptions names the ordinary status plan to read as the person.
 type StatusOptions struct {
 	Issue, Status                   string
 	IncludeChildren, UnlinkChildren bool
 }
 
+// StatusStep is one ordinary status plan step. An empty Status identifies an
+// unlink; ParentBefore names the parent used to order this change with its neighbours.
 type StatusStep struct{ Issue, ParentBefore, Status string }
 
 func statusOptionsOf(args map[string]any) StatusOptions {

@@ -4,6 +4,7 @@ import "strings"
 
 var stringLiteral = strings.NewReplacer(`\`, `\\`, `"`, `\"`)
 
+// String quotes a Git ref for a Jujutsu expression or name pattern.
 func String(name string) string { return `"` + stringLiteral.Replace(name) + `"` }
 
 func Origin(branch string) string {

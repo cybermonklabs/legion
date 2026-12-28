@@ -18,6 +18,7 @@ const (
 	metricsDBTimeout  = 2 * time.Second
 )
 
+// MetricsDB is the part of the Dispatch database used by the shared snapshot.
 type MetricsDB interface {
 	Query(context.Context, string, ...any) (pgx.Rows, error)
 	QueryRow(context.Context, string, ...any) pgx.Row

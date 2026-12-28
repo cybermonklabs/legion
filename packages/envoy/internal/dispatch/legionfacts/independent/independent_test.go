@@ -25,8 +25,28 @@ func TestMain(m *testing.M) { os.Exit(storetest.MainEager(m)) }
 
 const hourTolerance = 0.1
 
+// issueFloor is the least number of issues one comparison proves anything over, which R1's check
+// states: below it the fixture is too small to have reached the shapes the rules differ on.
 const issueFloor = 200
 
+// TestEveryFactEqualsTheIndependentReadingOfTheRequirement is the check of R1 itself: the one
+// computation of the per-issue facts, as the stored rows hold them (metrics.ProjectFactsClosed)
+// grown to the read's end, against a reading written from the requirement's words (package
+// independent), over one history of more than 200 issues with Legion phase work.
+//
+// The history holds one tree the sampler never saw whose issues ran a plan of the steps
+// `implementer reviewer acceptance:owner` (legiontest.Spec's PlannedTree), so the two sides also
+// meet where an issue's plan orders its phases before observations (k28). It holds another whose
+// plan has a step of `checker`, a role the issue's plan defines, between the implementer's and the
+// reviewer's, and whose implemented child ran that step once, the run returning the task to the
+// implementer's step (legiontest.Spec's CheckedTree), so the two sides also meet where such a run
+// moves an issue's phases and puts hours on that role's bar.
+//
+// It fails where the two disagree on any fact, below the floor of issues, where the history's
+// issue with no measured work is missing from either side, where no issue of the planned tree has
+// hours that the order of the default steps would put in another phase, and where no issue of the
+// checked tree holds hours on the bar of a role the issue's plan defines on both sides and was sent
+// back by a run that returned.
 func TestEveryFactEqualsTheIndependentReadingOfTheRequirement(t *testing.T) {
 	database := storetest.Open(t)
 	now := time.Date(2026, 11, 11, 12, 0, 0, 0, time.UTC)
@@ -123,6 +143,13 @@ func TestEveryFactEqualsTheIndependentReadingOfTheRequirement(t *testing.T) {
 		checkedCompared, returned)
 }
 
+// computedFacts is the computation's facts of every issue of project at now, as the stored rows
+// hold them (metrics.ProjectFactsClosed) grown to now, beside the same facts under the default
+// steps and the population they were computed from. The defaults are computed from that one
+// population with every issue's plans taken out, so each issue reads the order of the default
+// steps: what that order makes of the same history, including runs of roles the plans defined.
+// The computation does not write to its input (metrics.Population.at), so the second computation
+// reads the same input without the plans, and the returned population has no plan.
 func computedFacts(t *testing.T, pool *store.Pool, project string, now time.Time) (computed, defaults map[string]metrics.IssueFacts, population *metrics.Population) {
 	t.Helper()
 	population, err := metrics.ReadProject(t.Context(), pool, project, now)
@@ -253,6 +280,21 @@ func (c *planCase) stepRan(role string, place int, from, to float64, returned bo
 	}
 }
 
+// TestTheIndependentReadingFollowsEachPlanRuleAsTheComputationDoes: before an issue's first
+// observation its phases are ordered by its plan, and the reading states that rule in its own code
+// and reads the plan rows with a statement of its own. A step of a role the issue's plan defines
+// stands in that order as `step`, and the runs of such a step move the issue's phases and put its
+// hours on that role's bar, which the reading reads with a statement of its own as well. One row
+// for each case of those rules: each seeds one issue that is never observed, writes the plan of
+// each of its runs and the runs of such steps as the daemon does (workflowstore.PutPlan and
+// PutStep) and its events, and compares the reading with metrics.ProjectFactsClosed to a tenth of
+// an hour and each count exactly.
+//
+// Each row also computes the same history with every plan taken away, which reads the default
+// steps' order, and says whether the plan moves hours into another phase. Where the rule falls
+// back to the default steps (no plan, a plan of two tasks, a step that names no phase) nothing
+// moves, though the plan's steps differ from the default ones; in every other row hours move, so a
+// reading that kept the default order there differs from the computation.
 func TestTheIndependentReadingFollowsEachPlanRuleAsTheComputationDoes(t *testing.T) {
 	database := storetest.Open(t)
 	start := time.Date(2026, 11, 10, 0, 0, 0, 0, time.UTC)
@@ -271,7 +313,7 @@ func TestTheIndependentReadingFollowsEachPlanRuleAsTheComputationDoes(t *testing
 		closed float64
 		write  func(c *planCase)
 		moves  bool
-		bars   map[string]float64
+		bars map[string]float64
 	}{
 		{"no plan reads the default steps", 10, throughEveryStep, false, nil},
 		{"a plan of two tasks reads the default steps", 10, func(c *planCase) {
@@ -382,6 +424,24 @@ func TestTheIndependentReadingFollowsEachPlanRuleAsTheComputationDoes(t *testing
 	}
 }
 
+// TestAStepOfAPlanRoleReadsAlikeOnBothSides is R1's check over the phase `step`, which the
+// history of the check above never reaches: the two sides compared over issues the sampler saw
+// at a step of a role the issue's plan defines, `checker`, which is none of Legion's six. STEP-1, a
+// root with no children, implements for 2 h, stands at the checker's step for 3 h and is reviewed
+// for 3 h, so 3 h are under `step` on both sides and none is under `other`. STEP-2 waits in
+// `awaiting_children` from hour 2 to hour 6 while its child STEP-3 stands at the checker's step,
+// so those 4 h are STEP-3's own work and on no part of STEP-2: a root waits on a child at such a
+// step as on a child at any phase from planning to awaiting merge. STEP-4's task is `checker
+// implementer`: the checker's session writes first, at hour 0, so its work time starts there and
+// its first 3 h are the checker's step. STEP-5 stands at the checker's step from hour 4, and the
+// checker's session is the only one that has written on it, which is Legion phase work as an
+// implementer's would be.
+//
+// It fails where the two sides disagree on any fact of the five issues, the hours on the checker's
+// bar that the sampler's `step_role` rows name among them, where either side holds facts the other
+// does not, and where either side does not put an issue's step hours under `step` or starts its
+// work time elsewhere, so a fixture that never reached the step, or a computation that lost it,
+// cannot pass as an agreement.
 func TestAStepOfAPlanRoleReadsAlikeOnBothSides(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := t.Context()
@@ -509,6 +569,17 @@ func TestAStepOfAPlanRoleReadsAlikeOnBothSides(t *testing.T) {
 	}
 }
 
+// TestAWaitInVerifyingReadsAlikeOnBothSides is R1's check over the phase `verifying`, which the
+// history of the first check above never reaches: an issue whose pull request merged and whose
+// close waits for the checks of its Verification document stands there, and both sides put those
+// hours under a part of their own. VER-1 implements for 3 h, merges for 1 h and waits in
+// `verifying` from hour 4 to the read's end at hour 8. VER-2 implements for 2 h, waits in
+// `verifying` from hour 2 and closes on its checks at hour 5, so 3 h are under `verifying` and
+// its work time ends at its close.
+//
+// It fails where the two sides disagree on any fact of the two issues, where either side holds
+// facts the other does not, and where either side does not put an issue's hours in verifying
+// under `verifying`, so two sides that both lost the phase to `other` cannot pass as agreeing.
 func TestAWaitInVerifyingReadsAlikeOnBothSides(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := t.Context()
@@ -756,6 +827,12 @@ func union[Left, Right any](left map[string]Left, right map[string]Right) map[st
 	return keys
 }
 
+// TestIndependentReadLeavesOutTheEventsAndObservationsAfterTo: Read stands its events and its
+// observations as of Window.To, as Window says. AFTR-1's only Legion work is a role event an hour
+// after To, by a session that took its Legion title before To on another project's issue, so as of
+// To no Legion work of AFTR-1 is recorded and it has no facts. AFTR-2's `tree` row, written an hour
+// after To, names AFTR-1, so as of To AFTR-2 is still in a tree of its own. A read past both rows
+// sees each of them, so the two answers at To are the bound's and not a rule's.
 func TestIndependentReadLeavesOutTheEventsAndObservationsAfterTo(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := t.Context()

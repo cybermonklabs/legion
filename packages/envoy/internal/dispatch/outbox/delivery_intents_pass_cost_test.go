@@ -16,9 +16,16 @@ import (
 
 const (
 	adoptionRead = "order by 11"
-	passRead     = "from delivery_intents newer"
+	passRead = "from delivery_intents newer"
 )
 
+// TestAnOrdinaryPassRunsNoAdoptionRead: the adoption is not what an ordinary pass costs. Every
+// batch that got as far as its record wakes the pass (publishBatch), and so does every insert of
+// intents, so a deployment under load runs passes constantly; the adoption's read goes over the
+// pending rows of both attempt tables and the posts behind them, and finds something only where a
+// build before the delivery intents left an attempt behind. So it runs at the hold's first pass,
+// where what such a build left is already there to be found, and afterwards once in adoptEvery:
+// this test's clock stands still, so no later pass owes it.
 func TestAnOrdinaryPassRunsNoAdoptionRead(t *testing.T) {
 	t.Parallel()
 	const session = "s-pass-cost"
@@ -54,6 +61,13 @@ func TestAnOrdinaryPassRunsNoAdoptionRead(t *testing.T) {
 	}
 }
 
+// TestAPassThatCanSettleNothingWaitsRatherThanRunningAgainAtOnce: a pass that settled nothing
+// arms its timer for a wait, never for no wait at all. An intent can be due and stay due - its
+// attempt is another sender's while that sender's claim is live (relayAttemptState.heldByOther in
+// internal/dispatch/api), or the copy rule holds its key behind an earlier event - and the pass
+// records no new back-off for either, so the earliest due next_attempt_at it reads afterwards is
+// the one in the past it just read. Armed for that, the pass would run again at once, and again,
+// each time over the same rows: it waits retry.BaseDelay instead, as a scan that failed does.
 func TestAPassThatCanSettleNothingWaitsRatherThanRunningAgainAtOnce(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

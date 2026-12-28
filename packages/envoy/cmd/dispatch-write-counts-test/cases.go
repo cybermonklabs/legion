@@ -280,6 +280,7 @@ func checkTriggers(ctx context.Context, c *caseRun, prefix string) (time.Time, e
 	if err := c.record(prefix+"-pg-trigger", map[string]any{"triggers": got, "comments": slices.Sorted(maps.Keys(comments))}); err != nil {
 		return time.Time{}, err
 	}
+	// tgtype: 4 INSERT, 8 DELETE, 16 UPDATE; no row (1), BEFORE (2) or INSTEAD OF (64) bit.
 	want := map[string]string{
 		"embeddings_write_counts_insert": "type=4 enabled=O old= new=n function=embeddings_write_counts_append",
 		"embeddings_write_counts_update": "type=16 enabled=O old=o new=n function=embeddings_write_counts_append",

@@ -11,18 +11,39 @@ import (
 	"unicode/utf8"
 )
 
+// referenceEnd is every character that ends a reference: whitespace (the Unicode space separators
+// a no-break or ideographic space belongs to as well), an angle or square bracket, a quote, a
+// backtick or a pipe. No Dispatch reference holds one, so a reference in a code span ends at its
+// closing backtick, one in a table cell at the cell's `|` however the cell is padded, and the link
+// a document stores for the autolink `<dispatch://CORE-1>`,
+// `[dispatch://CORE-1](dispatch://CORE-1)`, is two references to CORE-1 rather than one
+// unparseable one. The whitespace is spelled out rather than written `\s`, which means another set
+// in each language: JavaScript's also matches a vertical tab and U+FEFF. The dashboard composer
+// reads text by the same rule, and `testdata/dispatch-text-references.json` is the table both are
+// tested against.
 const referenceEnd = `\t\n\f\r \p{Z}<>"'` + "`" + `\[\]|`
 
 var referencePattern = regexp.MustCompile(`(?:dispatch://|https?://(?:\[[0-9A-Fa-f:.]+\])?)[^` + referenceEnd + `]+`)
 
+// ReferenceSpans is the byte span, [start, end), of each reference candidate in body, in order:
+// referencePattern's matches. A package outside text reads the pattern through it, so it cannot
+// reassign the pattern.
 func ReferenceSpans(body string) [][]int { return referencePattern.FindAllStringIndex(body, -1) }
 
+// IssueNumberShape is an issue key's number: from 1 up, with no leading zero, as Dispatch numbers
+// its issues.
 const IssueNumberShape = `[1-9][0-9]*`
 
+// IssueKeyShape is an issue's key as Dispatch writes one, unanchored: a project key of two to ten
+// capital letters and digits, a letter first, a hyphen and its number (IssueNumberShape). Go's
+// regular expressions and Postgres's read it alike, so a Postgres pattern takes it as it is
+// (api's duplicateTitleKeyPattern); and lower-casing its text changes its letters alone, so the
+// lower-cased text matches a key lower-cased (api's duplicateIssueKeyLexeme).
 const IssueKeyShape = `[A-Z][A-Z0-9]{1,9}-` + IssueNumberShape
 
 var issueKeyPattern = regexp.MustCompile(`^` + IssueKeyShape + `$`)
 
+// IsIssueKey reports whether key is a whole issue key as Dispatch writes one (IssueKeyShape).
 func IsIssueKey(key string) bool { return issueKeyPattern.MatchString(key) }
 
 var projectKeyPattern = regexp.MustCompile(`^[A-Z][A-Z0-9]{1,9}$`)
@@ -30,30 +51,54 @@ var artifactSlugPattern = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
 
 var versionPattern = regexp.MustCompile(`^[1-9][0-9]*$`)
 
+// The kinds of node a reference names by the node's own id in the store, with no issue key or
+// project in the address (graphstore.KindInteraction and the kinds beside it). An interaction,
+// a lens, a risk, a constraint and a recorded result are `dispatch://<kind>/<uuid>`, the uuid as
+// the store writes it (storeUUIDPattern). A standing node's location is a part_of tuple, so a move
+// changes no address; a result's location is recorded in check_results instead. A lens kind is
+// `dispatch://lens_kind/<slug>`, its slug as an artifact's is written. A finding of a lens
+// is a block of the lens, `dispatch://lens/<uuid>#b-<block id>` (parseBlock). The dashboard's
+// twin is storeAddressReference in `web/src/features/refs/store-address.ts`, which
+// text-references.ts and the composer read text through.
 var uuidAddressedKinds = []string{"interaction", "lens", "risk", "constraint", "result"}
 
 const lensKindAddressed = "lens_kind"
 
 var storeUUIDPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
+// ComponentIDPattern is the component id charset (a lowercase slug), the regexp
+// IsComponentID matches; the architecture importer quotes it in its file-name error.
 const ComponentIDPattern = `^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`
 
 var componentIDPattern = regexp.MustCompile(ComponentIDPattern)
 
+// roleTokenPattern is a role as a reference names one, `dispatch://role/<token>`: the charset a
+// `role:<token>` delivery route is written in (model.ParseRoute).
 var roleTokenPattern = regexp.MustCompile(`^[a-z0-9-]+$`)
 
+// personLoginPattern is a person as a reference names one, `dispatch://person/<login>`: their
+// email lowercased, the stored form of a login (model.CanonicalLogin) and the form a person's
+// owner tag is written in (policy.ValidPersonOwner). A login written any other way - with an
+// upper-case letter, or without a domain - is no login Dispatch holds, so it names nobody.
 var personLoginPattern = regexp.MustCompile(`^[a-z0-9._%+'-]+@[a-z0-9-]+(\.[a-z0-9-]+)+$`)
 
+// IsPersonLogin reports whether login is a bare canonical Dispatch person login.
 func IsPersonLogin(login string) bool { return personLoginPattern.MatchString(login) }
 
 func hasControl(value string) bool {
 	return strings.ContainsFunc(value, unicode.IsControl)
 }
 
+// IsComponentID reports whether value is a component id: a lowercase slug of
+// [a-z0-9] with single-character-bounded hyphens, such as web or dispatch-server.
 func IsComponentID(value string) bool {
 	return componentIDPattern.MatchString(value)
 }
 
+// IsSessionID reports whether value can own an artifact: an Envoy session id as the Agents page
+// shows it, which a reference carries as written. It is not empty and holds no `/`, `?` or `#`,
+// no whitespace or control character, and none of the characters that end a reference in text
+// (referenceEnd), so every owner the API accepts is one a reference can name.
 func IsSessionID(value string) bool {
 	return value != "" && !strings.ContainsFunc(value, func(r rune) bool {
 		return strings.ContainsRune(`/?#<>"'`+"`"+`[]|`, r) || r == '\ufeff' ||
@@ -61,6 +106,23 @@ func IsSessionID(value string) bool {
 	})
 }
 
+// Ref is a parsed Dispatch target. ID is the issue key for issue references,
+// an artifact slug for artifacts, the item identifier for asks and comments, the
+// component id for components, the uuid of an interaction, a lens, a risk, a constraint or a result, the
+// slug of a lens kind, and the party's own name - a session id, a role token or a login - for
+// the three parties (Kind "session", "role" and "person"), which name a reader rather than a
+// record and are the kinds the graph stores nothing for (refs.TargetOf). Project is set instead
+// of IssueKey for unlinked project-document references and for components, and Session instead
+// of both for an artifact an agent's conversation owns (`agent/<session id>/artifact/<slug>`);
+// none of the three is set for the kinds a reference names by their store id alone.
+// Document is the slug of the project document an ask or a comment is written on
+// (`dispatch://<PROJECT>/artifact/<slug>/ask/<id>`, and the dashboard address of the same item),
+// the owner such an item has in place of an issue; it is empty for every other reference,
+// an item of an issue's document included, since that item's reference names the issue alone.
+// A block (Kind "block") carries the block's id as written in Block, and in Pin the version or
+// revision a pinned reference (`@v<N>` after the fragment) names, or 0. A block of a document
+// carries its document's fields; a block of an ask, a comment or a message, or a finding of a
+// lens, carries the item's kind in Item and the item's fields, its id in ID.
 type Ref struct {
 	Kind     string
 	Item     string
@@ -93,10 +155,17 @@ type Located struct {
 	PersonMention bool
 }
 
+// Extract parses Dispatch links from body. A dashboard URL of any of origins is the reference its
+// page names; links at any other address stay URL references so a post never loses an ordinary
+// external link. It reads what text cites, which the graph indexes, so a reference past the bounds
+// the index keys (InBound) names nothing there: a `dispatch://` one is dropped, a dashboard page
+// whose block is past them names its document (pageInBound), and one whose document or item is past
+// them is the URL it is, as one that names no page is.
 func Extract(body string, origins Origins) []Ref {
 	return Refs(ExtractAt(body, origins))
 }
 
+// Refs is the references of located, without their offsets.
 func Refs(located []Located) []Ref {
 	refs := make([]Ref, len(located))
 	for index, item := range located {
@@ -144,15 +213,28 @@ func (l Located) indexed() bool {
 	return !l.InCode || l.Address
 }
 
+// ExtractAt is Extract with each reference's byte offset into body, so a caller can find the
+// block a mention sits in. Trailing punctuation the grammar trims never moves the start.
 func ExtractAt(body string, origins Origins) []Located {
 	return extractAt(body, origins, true)
 }
 
+// ExtractAtWithReferenceImages extracts references as ExtractAt does, with the positions of
+// drawn reference images supplied by the renderer when a picker link might be in image alt text.
 func ExtractAtWithReferenceImages(body string, origins Origins, drawnImages func(string) map[int]struct{}) []Located {
 	located, _ := extractSpans(body, origins, referencePattern.FindAllStringIndex(body, -1), true, drawnImages)
 	return located
 }
 
+// ParseRef reads value, the one reference a request names - an API route's `?to=` or `?from=`, or
+// a block-links document - by the grammar Extract reads text by, without the bounds: they decide
+// only which references text indexes, so a node whatever the length of its name, and a block
+// whatever the length of its id, is read by its own reference (a block no index keys is simply
+// no node). value names a reference when it starts with one and holds no other, as Extract would
+// find it in text; an external URL or a dashboard URL that names no page is none. It answers a
+// Ref and never the code fact: a request parameter is no markdown, and the one reference it
+// names starts at its first byte, which every code context would have taken for a fence, an
+// indent or a backtick.
 func ParseRef(value string, origins Origins) (Ref, bool) {
 	located := extractAt(value, origins, false)
 	if len(located) != 1 || located[0].Offset != 0 || located[0].Kind == "url" {
@@ -393,6 +475,11 @@ func pickerPunctuation(b byte) bool {
 	return '!' <= b && b <= '/' || ':' <= b && b <= '@' || '[' <= b && b <= '`' || '{' <= b && b <= '~'
 }
 
+// LocateSpan is what raw, one reference span as SpanReference leaves it, names as Extract reads
+// it: a `dispatch://` address that parses, held to the bounds the index keys when bounded
+// (InBound), else nothing; a page of the dashboard at one of origins (parseServer), held to the
+// bounds when bounded (pageInBound); and any other URL as itself, Kind "url", so a post never
+// loses an ordinary link.
 func LocateSpan(raw string, origins Origins, bounded bool) (Ref, bool) {
 	if rest, dispatch := strings.CutPrefix(raw, "dispatch://"); dispatch {
 		ref, ok := parseDispatch(rest)
@@ -423,6 +510,16 @@ func pageInBound(ref Ref) (Ref, bool) {
 	return ref, targetFits(ref)
 }
 
+// SpanReference is the reference body writes at [start, end), one reference span
+// (referencePattern), as text reads it. A span that stands as an inline link's or a picture's
+// address - it starts right after the `](` of `[words](` or `![caption](` - ends at the link's
+// own `)`, the first in it that no `(` in it opened, as CommonMark reads a link's address
+// (linkAddress): a word written straight after the link, `[@Bob](dispatch://agent/abc)hello`,
+// is the link's next word to every renderer, never more of its address. What is left of a span
+// is trimmed as any span is (trimReference), so `[w](dispatch://CORE-1.)` reads CORE-1 as
+// `(see dispatch://CORE-1.)` does. Every reader of a span reads it here: Extract and mentions.Mentions,
+// the head cuts (mentions.HeadRefs' cutReferences) and the address spans pmdoc keeps whole (DispatchSpans). Its twin
+// is `spanReference` in @legion/contracts' `reference-spans.ts`.
 func SpanReference(body string, start, end int) string {
 	raw := body[start:end]
 	if strings.HasSuffix(body[:start], "](") {
@@ -477,6 +574,10 @@ var trimmedBytes atomic.Uint64
 
 func trimWork() uint64 { return trimmedBytes.Load() }
 
+// ReferenceAt is the reference that starts at offset of body, cut as Extract cuts one: the span of
+// the reference grammar there (referencePattern), cut where a link's address ends and less what
+// trails it in prose (SpanReference). offset is a Located.Offset of body. Where no reference
+// starts at offset, it is empty.
 func ReferenceAt(body string, offset int) string {
 	span := referencePattern.FindStringIndex(body[offset:])
 	if span == nil || span[0] != 0 {
@@ -485,6 +586,12 @@ func ReferenceAt(body string, offset int) string {
 	return SpanReference(body, offset, offset+span[1])
 }
 
+// DispatchSpans is where each `dispatch://` address stands in value, as text reads one: each
+// reference span (referencePattern) that starts with `dispatch://`, from its first byte to the end
+// of what SpanReference leaves of it, in order, whether or not the address names anything. It is
+// the span pmdoc keeps an address whole over, so no email or URL autolink starts inside it. Its
+// twin is `referenceSpans(text, "dispatch://")` in @legion/contracts, the span the browser
+// editor's engine keeps whole, read by the same rule.
 func DispatchSpans(value string) [][2]int {
 	if !strings.Contains(value, "dispatch://") {
 		return nil
@@ -498,6 +605,15 @@ func DispatchSpans(value string) [][2]int {
 	return spans
 }
 
+// parseDispatch reads a `dispatch://` reference, without its scheme, by the grammar the dashboard's
+// `parseDispatchReference` reads: a slug as written, an `@v` version, an agent's session id as
+// written, an item id decoded as `itemSegment` decodes it, a node of a kind addressed by its store
+// id alone as parseStoreAddress reads it, a `#b-` block of a document, an ask, a comment or a
+// message, or a finding of a lens, as parseBlock reads it, and the three parties, `agent/<session
+// id>`, `role/<token>` and `person/<login>`. An issue's key with nothing after it, a trailing
+// slash, or a tab of its page by its page's segment or by its reference's (issueTabPages,
+// issueTabReferences: `plan`, `conversation`, and `log`, the conversation's older name) is the
+// issue. A reference holding a control character names nothing.
 func parseDispatch(value string) (Ref, bool) {
 	if hasControl(value) {
 		return Ref{}, false
@@ -581,6 +697,11 @@ func parseDispatch(value string) (Ref, bool) {
 	return Ref{}, false
 }
 
+// IsParty reports whether the reference names a party rather than a record: an agent's session,
+// a role or a person, the three kinds parseDispatch reads out of `agent/<session id>`,
+// `role/<token>` and `person/<login>`. A party is a reader, so the graph keys no node for one
+// (refs.TargetOf) and a comment's delivering parties are read out of these alone
+// (api.commentPartiesOf). Its twin on the web is isPartyRoute in `party-references.ts`.
 func (r Ref) IsParty() bool {
 	return r.Kind == "session" || r.Kind == "role" || r.Kind == "person"
 }
@@ -626,6 +747,9 @@ func parseArtifactSlug(value string) (string, bool) {
 	return slug, true
 }
 
+// DocumentReferenceVersion reads a version pin from an artifact reference, not
+// an API request. Callers first use ParseRef to resolve the referenced artifact.
+// A link with no pin returns zero; a supplied pin must be a positive integer.
 func DocumentReferenceVersion(ref string) (int, bool) {
 	parsed, err := url.Parse(ref)
 	if err != nil {
@@ -648,10 +772,42 @@ func DocumentReferenceVersion(ref string) (int, bool) {
 	return number, err == nil && number > 0
 }
 
+// MaxBlockIDBytes bounds a block id, decoded, in UTF-8 bytes. The reference graph keys a block by
+// it in B-tree keys - document_blocks', document_block_texts' and block_refs' primary keys, and a
+// reference's refs.to_id - and a Postgres B-tree key holds at most 2704 bytes, so an unbounded id
+// fails every write that indexes it. (A block's node id `<ref_key>#<block id>` holds the
+// document's unbounded ref_key too, so it is hash indexed, never a B-tree key.) Text citing a
+// longer id cites nothing (InBound), and the index makes no node of a block carrying one
+// (refs.PlanBlocks). It decides only which blocks the graph keys: a block whose id is longer is
+// written, stored, read and rendered as any other, and a request naming it (ParseRef) finds no
+// node. Its twin is MAX_BLOCK_ID_BYTES in @legion/contracts.
 const MaxBlockIDBytes = 256
 
+// MaxTargetBytes bounds a reference's target id in text, in bytes: TargetID, which refs.to_id and
+// block_refs.to_id store in B-tree keys (refs_pkey, refs_to, block_refs_pkey, block_refs_to_source)
+// of at most 2704 bytes. The grammar bounds no part of that id but a project key, and text no part
+// but a block id (MaxBlockIDBytes), so text citing a target whose id is past this cites nothing
+// (InBound): Extract finds no reference there, and a live document page whose fragment names a
+// block past it names the document. The bound decides only what text indexes: data stored under
+// a longer name - a document whose ref_key is longer - is read and written all the same, and a
+// request naming it reads it (ParseRef). At the bound the widest of those keys, block_refs_pkey
+// with a citing block id of MaxBlockIDBytes, is about 2360 bytes, block_refs_to_source with the
+// citing document's uuid as text about 2130, and refs_pkey with a uuid source and a `component`
+// target about 2120. Its twin is MAX_REFERENCE_TARGET_BYTES in @legion/contracts.
 const MaxTargetBytes = 2048
 
+// TargetID is the durable id the reference graph stores an edge to ref under, refs.to_id and
+// block_refs.to_id: an issue's key; a document's ref_key, `<issue key or project>/<slug>` (`spec`
+// for an issue's spec) or `agent/<session id>/<slug>`; a document block's `<document's
+// ref_key>#<block id>`; an ask's, a comment's or a message's block's `<item kind>/<item id>#<block
+// id>` (`comment/<uuid>#b2`, a lowercase kind no issue key, project or `agent/` can be), and a
+// finding's `lens/<uuid>#<block id>` the same way; a component's `<project>/<id>` node address;
+// an ask's, a comment's or a message's id; and the uuid of an interaction, a lens, a risk, a
+// constraint or a result and the slug of a lens kind, each the id the store keys that node by. A document's
+// version and a block's pin are not part of it: a pinned and an unpinned reference to one block
+// are one target. A party's id is its own name, and the graph stores no edge under it
+// (refs.TargetOf): it is read only to hold a party reference to the same bound as any other
+// (targetFits).
 func TargetID(ref Ref) string {
 	switch ref.Kind {
 	case "artifact":
@@ -680,10 +836,18 @@ func targetFits(ref Ref) bool {
 	return len(TargetID(ref)) <= MaxTargetBytes
 }
 
+// InBound reports whether ref fits the bounds the index keys: its block id at most
+// MaxBlockIDBytes and its whole target id at most MaxTargetBytes. Text that cites a reference
+// past them cites nothing.
 func InBound(ref Ref) bool {
 	return len(ref.Block) <= MaxBlockIDBytes && targetFits(ref)
 }
 
+// EncodeBlockID writes a block id as a reference's `#b-` fragment carries it: every UTF-8 byte
+// percent-encoded in upper-case hex except ASCII letters, digits and `-`, so no character a
+// reference ends at or the grammar trims, and no `@` a pin could be read from, is written bare.
+// Its twin is encodeBlockId in @legion/contracts; both are tested against
+// `testdata/dispatch-block-id-encodings.json`.
 func EncodeBlockID(id string) string {
 	const digits = "0123456789ABCDEF"
 	var b strings.Builder
@@ -701,6 +865,14 @@ func EncodeBlockID(id string) string {
 	return b.String()
 }
 
+// FormatBlockRef writes a block of a document as every writer writes one:
+// `dispatch://<ISSUE>/spec` for a block of an issue's primary document,
+// `dispatch://<ISSUE or PROJECT>/artifact/<slug>` for any other document of an issue or a project
+// (a project's document whose slug is spec included), then `#b-` and the id as EncodeBlockID
+// writes it, then `@v<Pin>` when the reference is pinned. It is false for a reference that is not
+// to a block, for a block of a comment or a message (Item set), and for a block of an agent
+// conversation's document, which no block reference names. Its twin is formatBlockReference in
+// @legion/contracts.
 func FormatBlockRef(ref Ref) (string, bool) {
 	if ref.Kind != "block" || ref.Item != "" || ref.Session != "" || ref.ID == "" || (ref.IssueKey == "") == (ref.Project == "") {
 		return "", false
@@ -721,6 +893,13 @@ func FormatBlockRef(ref Ref) (string, bool) {
 	return written, true
 }
 
+// CanonicalBlockRef reads value as one block of a document written exactly as FormatBlockRef
+// writes it - the one way a typed block's `block[]` attribute holds a pointer: value is the one
+// reference text would cite there (ExtractAt with no origins, so a dashboard URL is never one),
+// it starts at value's first byte, it is a block, and FormatBlockRef writes it back as value. That
+// last check refuses what the reader alone accepts: lower-case or needless percent-encoding, an
+// issue's primary document spelled `artifact/spec`, anything trailing the reference, and a block
+// of a comment or a message.
 func CanonicalBlockRef(value string) (Ref, bool) {
 	located := ExtractAt(value, Origins{})
 	if len(located) != 1 || located[0].Offset != 0 || located[0].Kind != "block" {
@@ -854,6 +1033,14 @@ func parseServer(raw string, origins Origins) (Ref, bool) {
 	return documentPage(Ref{Kind: "artifact", Project: parts[1], ID: slug}, query, "version", value)
 }
 
+// documentPage reads a document page of an issue or a project: the item its query names, as
+// documentItem reads it, else the block of the document its `#b-<block id>` fragment names
+// (pageBlock), else the document. A `?comment=` or an `?ask=` names that item whatever the
+// fragment: the dashboard writes a document block's fragment beside it, so the fragment there is
+// never a block of the item. A version page (`versionParam` set) is the document whatever its
+// fragment: a version's stored markdown carries no block ids to land on. Extract holds what this
+// names to the bounds in text (pageInBound): a block past them is the document, a document or
+// item past them nothing.
 func documentPage(document Ref, query url.Values, versionParam string, page *url.URL) (Ref, bool) {
 	ref, ok := documentItem(document, query)
 	if !ok || ref.Kind != "artifact" || query.Get(versionParam) != "" {
@@ -862,6 +1049,9 @@ func documentPage(document Ref, query url.Values, versionParam string, page *url
 	return pageBlock(ref, page), true
 }
 
+// pageBlock is what a dashboard page showing ref - a document, or an ask, a comment or a message
+// - names: the block its `#b-<block id>` fragment names (blockID; a raw `@` is no pin here, since
+// pins are written only as `dispatch://` references), else ref itself.
 func pageBlock(ref Ref, page *url.URL) Ref {
 	encoded, found := strings.CutPrefix(page.EscapedFragment(), "b-")
 	if !found {
@@ -916,6 +1106,8 @@ func documentItem(document Ref, query url.Values) (Ref, bool) {
 	if !ok {
 		return Ref{}, false
 	}
+	// A project document's item is addressed under that document, as its `dispatch://` form
+	// writes it; an issue's document's item is addressed under the issue, which names no slug.
 	slug := ""
 	if document.Project != "" {
 		slug = document.ID

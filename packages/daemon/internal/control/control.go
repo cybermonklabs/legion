@@ -1,3 +1,4 @@
+// Package control serves an identity-checked local stop endpoint.
 package control
 
 import (

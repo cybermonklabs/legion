@@ -63,6 +63,17 @@ func afterMergeStatesVersionRecorded(t *testing.T, store *Store) bool {
 	return recorded
 }
 
+// TestAfterMergeStatesRollbackIsAtomicWhenVersionDeleteFails: run as psql runs it (runDownScript),
+// whether psql goes on past a failed statement or stops at it, a down migration whose delete of its
+// version row fails leaves every table, index and column the migration added, and the version row.
+// A release that carries the migration then still finds what it reads, rather than a recorded
+// version whose schema is gone, which no boot would add back.
+//
+// Control: with the script's DO block split into its statements and no begin or commit around
+// them, each drop commits on its own before the refused delete, and the test fails naming the
+// objects gone. The same statements between begin and commit pass, since psql runs them as one
+// transaction. The runner before runDownScript sent each statement through store.Pool, where the
+// begin ended with its connection, and failed that script too.
 func TestAfterMergeStatesRollbackIsAtomicWhenVersionDeleteFails(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -94,6 +105,14 @@ func TestAfterMergeStatesRollbackIsAtomicWhenVersionDeleteFails(t *testing.T) {
 	}
 }
 
+// TestAfterMergeStatesRollbackDropsObjectsAndReapplies: run as psql runs it (runDownScript), the
+// down migration drops every table, index and column the migration added and deletes the version
+// row, so the next migrate applies the migration again and all of them are back.
+//
+// Control: with the script's statements between begin and rollback, psql's run changes nothing,
+// and the test fails at its first check. The runner before runDownScript sent each statement
+// through store.Pool, where the begin ended with its connection and each statement committed on its
+// own, and passed that script.
 func TestAfterMergeStatesRollbackDropsObjectsAndReapplies(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -123,6 +142,17 @@ func TestAfterMergeStatesRollbackDropsObjectsAndReapplies(t *testing.T) {
 	}
 }
 
+// TestAfterMergeStatesRollbackRefusesWhileALaterMigrationOnDeploysIsRecorded: with only
+// 20261203080541 rolled back, as its .up.sql prints it, and 20261203074732 and 20261203074731 still
+// recorded, the down migration, run as psql runs it (runDownScript), refuses before it drops
+// anything, whether psql goes on past the refusal or stops at it. Without the refusal it dropped
+// deploys and those two versions' columns with it, and the next migrate, finding both recorded, put
+// back a deploys without them.
+//
+// Control: with the script's DO block split into its statements and no begin or commit around
+// them, psql's default run goes on past the refusal and drops what the migration added, and the
+// test fails naming the objects gone. The runner before runDownScript stopped at the refusal and
+// passed that script.
 func TestAfterMergeStatesRollbackRefusesWhileALaterMigrationOnDeploysIsRecorded(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -160,6 +190,13 @@ func TestAfterMergeStatesRollbackRefusesWhileALaterMigrationOnDeploysIsRecorded(
 	}
 }
 
+// TestAfterMergeStatesRollbackGivesUpOnALockWaitAndChangesNothing: while another transaction holds a
+// lock on delivery_runs, the last table the down migration locks, the down migration run on a
+// connection with no lock_timeout, as psql's is by default, fails on its own 5 s lock_timeout
+// (SQLSTATE 55P03) and leaves every object and the version row. Without that timeout it held
+// check_results, deploys, commit_holds and pull_request_heads for as long as the holder held
+// delivery_runs, and every read of them waited behind it. The timeout it sets must be at most
+// 30 s; the test reads it from the server rather than timing the wait.
 func TestAfterMergeStatesRollbackGivesUpOnALockWaitAndChangesNothing(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

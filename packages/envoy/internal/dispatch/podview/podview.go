@@ -1,3 +1,8 @@
+// Package podview reads what the Agents page shows of a session that runs in a pod: the pod's
+// state and its CPU, memory and disk against its limits from Google Cloud Managed Service for
+// Prometheus, the session's model spend and the time of its last model call from BigQuery, and the
+// address of the pod's logs in Cloud Logging. Each source is one the deployment already writes;
+// this package only reads them, with the server's own Google credential.
 package podview
 
 import (
@@ -18,20 +23,30 @@ import (
 const (
 	defaultMonitoringAPI = "https://monitoring.googleapis.com"
 	defaultBigQueryAPI   = "https://bigquery.googleapis.com"
-	Scope                = "https://www.googleapis.com/auth/cloud-platform"
+	// Scope is the OAuth scope the reader's credential asks for: reading series and running
+	// BigQuery jobs both fall under it, and IAM bounds what the credential may do.
+	Scope = "https://www.googleapis.com/auth/cloud-platform"
 
-	SeriesTTL     = time.Minute
-	TurnsTTL      = 5 * time.Minute
-	SpendTTL      = time.Hour
+	// SeriesTTL is how long one read of a pod's series serves. Cloud Monitoring samples the
+	// Kubernetes system metrics once a minute, so a younger read could show nothing newer.
+	SeriesTTL = time.Minute
+	// TurnsTTL is the minimum interval between deployment-wide last-turn scans. The gateway's
+	// calls reach BigQuery in loads about ten minutes apart.
+	TurnsTTL = 5 * time.Minute
+	// SpendTTL is the minimum interval between deployment-wide spend scans. The spend view is
+	// refreshed hourly, and each scan reads about 100 GB whatever its session filter.
+	SpendTTL = time.Hour
+	// TurnsLookback bounds the read of the gateway's calls to their newest partitions: a session
+	// whose last model call is older reads as none in that time.
 	TurnsLookback = 7 * 24 * time.Hour
 
 	restartWindow = "15m"
-	endWindow     = "1h"
-	rateWindow    = "5m"
+	endWindow = "1h"
+	rateWindow = "5m"
 
 	seriesTimeout   = 30 * time.Second
 	bigQueryTimeout = 15 * time.Minute
-	askedFor        = 24 * time.Hour
+	askedFor = 24 * time.Hour
 )
 
 var tableName = regexp.MustCompile(`^[a-z][a-z0-9-]{4,61}[a-z0-9]\.[A-Za-z0-9_]+\.[A-Za-z0-9_$-]+$`)
@@ -42,33 +57,40 @@ var seriesName = regexp.MustCompile(`^[a-zA-Z_:][a-zA-Z0-9_:]*$`)
 
 var volumeName = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$`)
 
+// Location is a cluster and a namespace whose pods the view reads.
 type Location struct {
 	Cluster, Namespace string
 }
 
+// ErrNoLocations prevents a pod read when the deployment has not bounded its locations.
 var ErrNoLocations = errors.New("the pod view names no cluster and namespace to read pods in")
 
+// Config is what the server reads pods with. A zero Project reads none.
 type Config struct {
-	Project      string
-	Locations    []Location
+	Project string
+	Locations []Location
 	PersonDomain string
-	Evictions    []string
-	OOMKills     string
-	DiskVolume   string
-	SpendTable   string
-	CallsTable   string
+	Evictions []string
+	OOMKills string
+	DiskVolume string
+	SpendTable string
+	CallsTable string
 
 	MonitoringAPI string
 	BigQueryAPI   string
 }
 
+// Enabled says the deployment reads pods at all.
 func (c Config) Enabled() bool { return c.Project != "" }
 
+// Refusal is one field of a Config whose name a query cannot hold. Field is the Config field's
+// name: Project, Locations, Evictions, OOMKills, DiskVolume, SpendTable or CallsTable.
 type Refusal struct {
 	Field string
 	Err   error
 }
 
+// Refusals lists each field of c whose names a query cannot hold, in field order.
 func (c Config) Refusals() []Refusal {
 	var refusals []Refusal
 	refuse := func(field string, err error) { refusals = append(refusals, Refusal{Field: field, Err: err}) }
@@ -115,6 +137,7 @@ func (c Config) Refusals() []Refusal {
 	return refusals
 }
 
+// State is what a pod is doing, as the view names it.
 type State string
 
 const (
@@ -124,31 +147,36 @@ const (
 	StateEvicted         State = "evicted"
 	StatePending         State = "pending"
 	StateEnded           State = "ended"
-	StateUnknown         State = "unknown"
+	// StateUnknown is a pod Cloud Monitoring holds no phase of.
+	StateUnknown State = "unknown"
 )
 
+// Session pairs a visible session id with its recorded pod binding.
 type Session struct {
 	ID string
 	Binding
 }
 
+// Reading is what the view shows of one session's pod. A nil figure is one its source did not
+// give; a zero read time is a source not read yet, or not configured.
 type Reading struct {
-	SessionID                   string
-	Pod                         string
+	SessionID string
+	Pod       string
 	Project, Cluster, Namespace string
 	State                       State
 	Restarts                    *int64
 	CPUCores, CPULimitCores     *float64
 	MemoryBytes, MemoryLimit    *float64
 	DiskBytes, DiskLimit        *float64
-	MeasuredAt                  time.Time
-	LastTurnAt                  *time.Time
-	TurnsReadAt                 time.Time
-	SpendUSD                    *float64
-	SpendReadAt                 time.Time
-	LogsURL                     string
+	MeasuredAt time.Time
+	LastTurnAt  *time.Time
+	TurnsReadAt time.Time
+	SpendUSD    *float64
+	SpendReadAt time.Time
+	LogsURL string
 }
 
+// Reader reads pods for the view. Its zero value is not usable; New makes one.
 type Reader struct {
 	cfg      Config
 	client   *http.Client
@@ -165,6 +193,8 @@ type Reader struct {
 	metrics *sharedMetrics
 }
 
+// New uses client for the server's authorized Google requests. BigQuery sources require db,
+// the Dispatch database shared by all replicas. Refreshes run on lifetime.
 func New(lifetime context.Context, cfg Config, client *http.Client, now func() time.Time, db MetricsDB) *Reader {
 	cfg.MonitoringAPI = cmp.Or(cfg.MonitoringAPI, defaultMonitoringAPI)
 	cfg.BigQueryAPI = cmp.Or(cfg.BigQueryAPI, defaultBigQueryAPI)
@@ -178,6 +208,9 @@ func New(lifetime context.Context, cfg Config, client *http.Client, now func() t
 	return r
 }
 
+// Read answers one Reading for each session, in order. It reads expired pod series from
+// Cloud Monitoring. BigQuery metrics come from the saved snapshot; no request waits for its
+// refresh.
 func (r *Reader) Read(ctx context.Context, sessions []Session) ([]Reading, error) {
 	if len(r.cfg.Locations) == 0 {
 		return nil, ErrNoLocations

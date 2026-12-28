@@ -12,6 +12,16 @@ import (
 
 const storeTokenSecret = "store-token-secret"
 
+// A role of a warm pod cannot read the git cache's token its launcher wrote at adoption into the
+// store-token volume, which the pod's roles container mounts under the roles directory
+// (StoreTokenDirName) and role-init covers with the rest of that directory in every role's
+// namespace. The case runs in a microVM stage (microVMStageReport), which stands for the pod's
+// container and its launcher: it writes the token into <roles-dir>/.store-token, as the launcher
+// does, and into a provision directory beside the roles directory, which is the same volume
+// mounted without role-init's mask, where the vws sidecar mounts it in its own container. Role A's
+// agent reads neither from under the cover. The controls: the stage, as the launcher, reads the
+// token where it wrote it; and the agent reads the copy outside the cover, so the agent's read
+// does reach a file that is there.
 func TestRoleCannotReadTheStoreToken(t *testing.T) {
 	t.Parallel()
 	requireRoleNamespaces(t)

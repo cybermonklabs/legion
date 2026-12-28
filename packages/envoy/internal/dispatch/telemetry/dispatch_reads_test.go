@@ -19,6 +19,21 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 )
 
+// The fixture of Dispatch's reads: two projects, DR marked public and DH private, whose boot
+// snapshot names their repositories (DR acme/app, acme/lib and acme/shared; DH acme/secret and
+// acme/shared, so acme/shared is a private project's repository too), with every time set by hand
+// so each number below is a hand count. The window is 2026-12-14 to 2026-12-21.
+//
+//   - Stored timelines (events.issue_timeline_rows, as the refresh writes them): DR-1, a feature
+//     still open, its tester sent back once and visiting again now; DR-2, a bug done, its reviewer
+//     sent back once; DH-1, a bug done.
+//   - CI rows of DR's repositories, each run attempt and job with the rows of its earlier actions
+//     too: runs that succeeded, failed, timed out, were cancelled or skipped, a run still in
+//     progress, a run attempted twice, and a run and a job before the window; and DH's run and job.
+//   - Pull requests credited to DR's issues: acme/app#7 (opened 12-15 08:00, merged 10:00),
+//     acme/app#8 (opened 12-14 08:00, a later copy of that opening, merged 12-16 08:00),
+//     acme/shared#3 (opened 12-17 08:00, merged 09:00), acme/app#9 merged before the window and
+//     acme/app#10 not merged; and DH's acme/secret#5.
 const (
 	readsProject  = "DR"
 	hiddenProject = "DH"
@@ -460,6 +475,13 @@ func dispatchHiddenBoardWithoutFilter(t *testing.T, reader *telemetry.Reader) {
 	}
 }
 
+// The reader's statements, sent to a server of the test's own that records each and answers a row
+// of events.issue_stage_figures as ClickHouse's JSONEachRow writes it: every statement keeps the
+// scope's project and the viewer's projects (has(...)), each a quoted literal, and asks for
+// JSONEachRow; the window views take the project's issues as 'DR-%' and the window to the
+// millisecond; a DateTime64 column decodes as a UTC time and NULL as nil. A scope whose project or
+// visible project is no project key, and an issue of another project, are refused before any
+// statement; no issue is no statement; and a deployment with no read login has no reader.
 func TestTheReadersStatementsKeepTheViewersProjects(t *testing.T) {
 	t.Parallel()
 	var (

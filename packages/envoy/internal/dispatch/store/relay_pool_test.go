@@ -35,6 +35,10 @@ func backendOf(t *testing.T, database *Store, ctx context.Context) string {
 	return name
 }
 
+// The relay mark (OnRelayPool) is what sends a statement to the relay's pool, and it sends
+// nothing else there: a statement of a context without it runs on the shared pool, as every
+// request's does. A transaction is marked the same way, because the relay's claim and its settle
+// are transactions and every statement of them must run where the relay's reads run.
 func TestAMarkedStatementRunsOnTheRelayPoolAndAnUnmarkedOneOnTheShared(t *testing.T) {
 	t.Parallel()
 	database := openRelayTestStore(t)
@@ -82,6 +86,12 @@ func TestAMarkedStatementRunsOnTheRelayPoolAndAnUnmarkedOneOnTheShared(t *testin
 	}
 }
 
+// The case the relay's own pool exists for. With every connection of the shared pool held, as
+// under a burst of requests that is itself growing that pool, a statement of the relay still
+// runs: it waits for a connection of its own pool, which the requests cannot take, where a
+// request's statement waits for one of theirs. Queued behind the shared pool, the relay's reads,
+// its claim transactions and its settle wait as long as the requests ahead of them do, and the
+// create that waits a second for its delivery's outcome answers pending.
 func TestTheRelayAnswersWhileRequestsHoldEverySharedConnection(t *testing.T) {
 	t.Parallel()
 	database := openRelayTestStore(t)

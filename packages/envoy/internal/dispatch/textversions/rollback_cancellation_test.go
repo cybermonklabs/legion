@@ -18,6 +18,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
+// TestKeywordTransactionRollbackHonorsCallerCancellation ends the caller's context at the entry of
+// the rollback of each keyword transaction a serving process's shutdown, or a restore run, waits
+// on, before pgx sends it (storetest.StatementGate), with the transaction open and holding the
+// fill's cursor row: a batch of the fill (filler.batch) and of the spec vector pass
+// (filler.sweep), each on the raw lease pool a serving process writes it through and refused with
+// duty.ErrHoldLost, and a batch of the restore (filler.restoreTx, through RestoreSpecVectors), on
+// the shared pool, refused with *RestoreRefusedError. Each runs with the store's link frozen at
+// the rollback (storetest.LinkedStore), as a database that stops answering, and with it carrying
+// bytes, as a row of storetest.CancelAtRollback.
 func TestKeywordTransactionRollbackHonorsCallerCancellation(t *testing.T) {
 	t.Parallel()
 	holdLost := func(err error) bool { return errors.Is(err, duty.ErrHoldLost) }

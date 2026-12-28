@@ -17,6 +17,20 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// Register's wait ends with its context's error when the context ends while one of the wait's
+// statements is being written, not only between two tries. pgx's context watcher then sets a
+// deadline on the socket and the write fails with a timeout; cmd/dispatch tells a SIGTERM during
+// the wait from a failure by the context's error, so a write error that wraps no context error
+// turns a stop into a logged failure and exit 1. That happened in #2733's CI run 43596122521
+// (TestRegistersWaitEndsWithItsContext, "write failed: … i/o timeout") on pgx 5.11, which
+// returned a failed write's error as it was; pgx 5.12 reports it as the context's error, and
+// this row holds that for the registry's statements. The row forces the moment: the registry
+// lock statement's write is held until the context has ended and the watcher has set its
+// deadline, and only then goes to the socket. TestRegistersWaitEndsWithItsContext ends the wait
+// between two tries; this row ends it during one.
+//
+// Register opens the registry's pool from its caller's pool's configuration, so the row hands it
+// a pool whose configuration dials through the hold; that pool itself never connects.
 func TestRegistersWaitEndsWithItsContextDuringAStatementsWrite(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

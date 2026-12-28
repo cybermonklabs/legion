@@ -22,11 +22,20 @@ import (
 
 const serverVisibility = `{"all":true}`
 
+// TestMain runs the package's tests storetest.DefaultParallel at a time (SetDefaultParallel), under
+// storetest.MainEager, which makes the answers fixture's template (answersTemplate) and the message
+// deliveries' template (messageDeliveriesTemplate) before the tests, so the tests that clone them
+// pay for none of their writes.
 func TestMain(m *testing.M) {
 	storetest.SetDefaultParallel()
+	storetest.SetDefaultDecorators(asof.Decorate)
 	os.Exit(storetest.MainEager(m, answersTemplate, messageDeliveriesTemplate))
 }
 
+// A message the listener stored for a session that is not running (state 'queued') is a person's
+// words the session owes an answer for exactly as a sent one is: it reaches that session when it
+// runs again, so both delivery arms read the two states alike (INFRA-626). An attempt that
+// failed, and one still pending, reach nobody and are left out.
 func TestAQueuedDeliveryIsListedAsASentOneIs(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -63,51 +72,144 @@ func TestAQueuedDeliveryIsListedAsASentOneIs(t *testing.T) {
 
 func TestSessionAnswersAtCutUseProjectOfOwnerMissingFromShadow(t *testing.T) {
 	t.Parallel()
-	f := newCommandAnswersFixture(t)
-	f.exec(`insert into projects (key, name, default_assignee, visibility) values ('AN', 'Answers', 'alice', 'private')`)
-	topic := agentTopic(answersReader)
-	at := f.now.Add(-time.Hour)
-	f.issue("AN-1", 1, "An issue from a seed", nil, nil)
-	issue := f.ask(issueOwner("AN-1"), alice, "What did the issue import find?", at)
-	document := f.document(nil, "imported", "Imported notes", answersReader)
-	doc := f.ask(document.owner(), alice, "What did the document import find?", at)
-	const fileID = "48e00fd9-1ee1-489a-b4e8-8bebf3827e63"
-	f.exec(`insert into artifacts (id, session_id, slug, name, kind, created_by)
+	for _, topic := range []string{agentTopic(answersReader), "notifications.dispatch.agent.AN.session-reader"} {
+		t.Run(topic, func(t *testing.T) {
+			f := newCommandAnswersFixture(t)
+			f.exec(`insert into projects (key, name, default_assignee, visibility) values ('AN', 'Answers', 'alice', 'private')`)
+			at := f.now.Add(-time.Hour)
+			f.issue("AN-1", 1, "An issue from a seed", nil, nil)
+			issue := f.ask(issueOwner("AN-1"), alice, "What did the issue import find?", at)
+			// The import keeps older post history; the document row itself has the import time.
+			document := f.document(nil, "imported", "Imported notes", answersReader)
+			doc := f.ask(document.owner(), alice, "What did the document import find?", at)
+			const fileID = "48e00fd9-1ee1-489a-b4e8-8bebf3827e63"
+			f.exec(`insert into artifacts (id, session_id, slug, name, kind, created_by)
 		values ($1, $2, 'notes-png', 'notes.png', 'image', jsonb_build_object('kind', 'session', 'id', $2::text))`,
-		fileID, answersReader)
-	conversation := f.ask(eventOwner{artifactID: new(fileID), key: fileID}, alice, "What did the conversation import find?", at)
-	f.answer(issue, alice, "A private issue report.", at.Add(time.Second), topic)
-	f.answer(doc, alice, "A private document report.", at.Add(time.Second), topic)
-	f.answer(conversation, alice, "A conversation report.", at.Add(time.Second), topic)
-	f.send()
+				fileID, answersReader)
+			conversation := f.ask(eventOwner{artifactID: new(fileID), key: fileID}, alice, "What did the conversation import find?", at)
+			f.answer(issue, alice, "A private issue report.", at.Add(time.Second), topic)
+			f.answer(doc, alice, "A private document report.", at.Add(time.Second), topic)
+			f.answer(conversation, alice, "A conversation report.", at.Add(time.Second), topic)
+			f.send()
 
-	cut := asof.CutAt(at.Add(2 * time.Second))
-	for _, tc := range []struct {
-		name   string
-		viewer model.Viewer
-		want   map[string]string
-	}{
-		{"member", model.Viewer{Person: "alice", Open: true, AnyPrivate: true, Sees: []string{"AN"}},
-			map[string]string{issue.ID: "A private issue report.", doc.ID: "A private document report.", conversation.ID: "A conversation report."}},
-		{"nonmember", model.Viewer{Person: "bob", Open: true, AnyPrivate: true},
-			map[string]string{conversation.ID: "A conversation report."}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			items, err := List(asof.WithCut(t.Context(), cut), f.database.Pool, tc.viewer, answersReader, at.Add(-time.Minute), false)
-			if err != nil {
-				t.Fatal(err)
+			cut := asof.CutAt(at.Add(2 * time.Second))
+			for _, tc := range []struct {
+				name   string
+				viewer model.Viewer
+				want   map[string]string
+			}{
+				{"member", model.Viewer{Person: "alice", Open: true, AnyPrivate: true, Sees: []string{"AN"}},
+					map[string]string{issue.ID: "A private issue report.", doc.ID: "A private document report.", conversation.ID: "A conversation report."}},
+				{"nonmember", model.Viewer{Person: "bob", Open: true, AnyPrivate: true},
+					map[string]string{conversation.ID: "A conversation report."}},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					items, err := List(asof.WithCut(t.Context(), cut), f.database.Pool, tc.viewer, answersReader, at.Add(-time.Minute), false)
+					if err != nil {
+						t.Fatal(err)
+					}
+					got := make(map[string]string, len(items))
+					for _, item := range items {
+						got[item.ID] = item.Text
+					}
+					if len(items) != len(tc.want) || !maps.Equal(got, tc.want) {
+						t.Fatalf("got answers %v, want %v", got, tc.want)
+					}
+				})
 			}
-			got := make(map[string]string, len(items))
-			for _, item := range items {
-				got[item.ID] = item.Text
-			}
-			if len(items) != len(tc.want) || !maps.Equal(got, tc.want) {
-				t.Fatalf("got answers %v, want %v", got, tc.want)
+			f.exec(`update events set published_at = $1 where type = 'ask.answered' and payload->>'id' in ($2, $3)`,
+				cut.Time().Add(time.Second), issue.ID, doc.ID)
+			f.send()
+			for _, viewer := range []struct {
+				person string
+				sees   []string
+				want   error
+			}{
+				{"alice", []string{"AN"}, ErrPublicationAtCutUnknown},
+				{"bob", nil, nil},
+			} {
+				_, err := List(asof.WithCut(t.Context(), cut), f.database.Pool,
+					model.Viewer{Person: viewer.person, Open: true, AnyPrivate: true, Sees: viewer.sees},
+					answersReader, at.Add(-time.Minute), false)
+				if !errors.Is(err, viewer.want) {
+					t.Errorf("%s's publication check answered %v, want %v", viewer.person, err, viewer.want)
+				}
 			}
 		})
 	}
 }
 
+// The read at the present shows the caller's viewer only the items it sees, whether they reached
+// the session on its topic or only on Dispatch's form of its copy: a member of the private project
+// lists the answers on its issue, on its document and on the session's conversation file, and the
+// message on its issue, and a viewer outside the project lists only the conversation file's
+// answer, which names no project.
+func TestTheListShowsAViewerOnlyTheItemsItSeesOnDispatchsFormAsOnTheTopic(t *testing.T) {
+	t.Parallel()
+	for _, topic := range []string{agentTopic(answersReader), "notifications.dispatch.agent.AN.session-reader"} {
+		t.Run(topic, func(t *testing.T) {
+			t.Parallel()
+			f := newCommandAnswersFixture(t)
+			f.exec(`insert into projects (key, name, default_assignee, visibility) values ('AN', 'Answers', 'alice', 'private')`)
+			at := f.now.Add(-time.Hour)
+			f.issue("AN-1", 1, "The queue's database", nil, nil)
+			issue := f.ask(issueOwner("AN-1"), alice, "Which database backs the queue?", at)
+			document := f.document(nil, "queue-notes", "Queue notes", answersReader)
+			doc := f.ask(document.owner(), alice, "Should the notes list each queue?", at)
+			const fileID = "8d0b5f0e-7c1a-4b8e-9f43-2a6d1c5e7b90"
+			f.exec(`insert into artifacts (id, session_id, slug, name, kind, created_by)
+		values ($1, $2, 'queue-png', 'queue.png', 'image', jsonb_build_object('kind', 'session', 'id', $2::text))`,
+				fileID, answersReader)
+			conversation := f.ask(eventOwner{artifactID: new(fileID), key: fileID}, alice, "What does the screenshot show?", at)
+			f.answer(issue, alice, "A private issue report.", at.Add(time.Second), topic)
+			f.answer(doc, alice, "A private document report.", at.Add(time.Second), topic)
+			f.answer(conversation, alice, "A conversation report.", at.Add(time.Second), topic)
+			message := f.message(fixtureMessage{issue: "AN-1", author: alice, body: "A private message.", at: at.Add(2 * time.Second)})
+			f.messageCreated(message, topic)
+			f.send()
+
+			for _, tc := range []struct {
+				name   string
+				viewer model.Viewer
+				want   map[string]string
+			}{
+				{"member", model.Viewer{Person: "alice", Open: true, AnyPrivate: true, Sees: []string{"AN"}}, map[string]string{
+					issue.ID: "A private issue report.", doc.ID: "A private document report.", conversation.ID: "A conversation report.",
+					message.ID: "A private message.",
+				}},
+				{"nonmember", model.Viewer{Person: "bob", Open: true, AnyPrivate: true},
+					map[string]string{conversation.ID: "A conversation report."}},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					items, err := List(t.Context(), f.database.Pool, tc.viewer, answersReader, at.Add(-time.Minute), false)
+					if err != nil {
+						t.Fatal(err)
+					}
+					got := make(map[string]string, len(items))
+					for _, item := range items {
+						got[item.ID] = item.Text
+					}
+					if len(items) != len(tc.want) || !maps.Equal(got, tc.want) {
+						t.Fatalf("got answers %v, want %v", got, tc.want)
+					}
+				})
+			}
+		})
+	}
+}
+
+// Targeted (model.SessionAnswer.Targeted) marks every message the session's own delivery reached,
+// whatever its target names: a person's direct message the listener sent, a message on an issue
+// sent to the session that the listener stored while the session did not run (queued), the
+// session's broadcast copy, whose target is its recipient, a message sent to a role the session
+// holds (role:<name>), on an issue and on none, with a person's reply in each of those threads,
+// which takes its root's target, and a message whose target is another session that a delivery
+// to this one lists all the same. No route stores a message on no issue for a role, but the list
+// reads a delivery whatever its message's target, so the rows stand for one. A message on the
+// issue routed to the session that names no target, and a comment, reached it through the route
+// alone and carry no mark. Each session's list marks its own: the other recipient's copy is marked
+// in that recipient's list and is in none of the reader's. The read at a cut marks each item as
+// the read of the present does.
 func TestTheListMarksEveryMessageTheSessionsOwnDeliveryReached(t *testing.T) {
 	t.Parallel()
 	f := newCommandAnswersFixture(t)
@@ -496,6 +598,10 @@ func TestCommandAnswersRespectTheCut(t *testing.T) {
 	}
 }
 
+// Each statement of the read at a cut can use the same destination index as the present read, but
+// with both bounds of the window: the read of the publication evidence (cutPublicationQuery) and
+// the read of the items (cutQuery). A server viewer can read all projects and sessions, so the
+// evidence needs no owner lookups for such a viewer.
 func TestTheCutAnswersReadBoundsPublicationEvidenceByTopicAndWindow(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -634,6 +740,13 @@ func writeMessageDeliveries(ctx context.Context, database *store.Store) error {
 	return nil
 }
 
+// The read of a session's message deliveries (S2) is an index-only scan of
+// message_deliveries_session_taken (20261114081435) over the window's range, the session's entries
+// created since an hour before the window's start, never a read of every delivery the session ever
+// received: through message_deliveries_session (0051), or through the window's own index by the
+// session alone. It is explained twice: as the custom plan a statement's first runs get, and as
+// the generic plan Postgres caches for it afterwards, which knows neither the session nor the
+// window's start.
 func TestTheReadOfASessionsMessageDeliveriesReadsItsWindowsRange(t *testing.T) {
 	t.Parallel()
 	database := storetest.OpenFilled(t, messageDeliveriesTemplate)

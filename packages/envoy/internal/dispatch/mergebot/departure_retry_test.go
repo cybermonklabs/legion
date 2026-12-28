@@ -56,6 +56,11 @@ func (g *finalReviewReads) Changes(context.Context, string, int, string) (Member
 	return MemberChange{Number: 1, Files: []string{"a/a.go"}}, nil
 }
 
+// The two phases establish ordering by actual calls, not by comparing clocks:
+// a complete queue history proves removal and the first full GitHub listing has
+// no run. Only after that observation does the fixture create a failed run.
+// Failure of the outcome write must not let that later-created run cause the
+// already observed removal. The control commits the same original observation.
 func TestFinalRecheckLaterRunCannotBecomeTheCauseAfterARecordRetry(t *testing.T) {
 	t.Parallel()
 	for _, retry := range []bool{false, true} {

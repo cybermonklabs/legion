@@ -157,6 +157,7 @@ type Attempt struct {
 	Completed bool
 }
 
+// Whole reports whether no gap touches any name of the head.
 func (h Head) Whole() bool { return len(h.Missing) == 0 }
 
 // Touched is the first gap that touches the check-run name or status context name, and whether one

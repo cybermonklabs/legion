@@ -1,3 +1,24 @@
+// Command coldmigration measures one cold migration of Dispatch's whole migration set: it makes an
+// empty database on the Postgres server --database-url names, opens a store on it, runs
+// Store.Migrate, counts the shared-buffer blocks the database's backends hit or read
+// (pg_stat_database's blks_hit and blks_read), prints that count against --bound, and drops the
+// database.
+//
+// Why it is measured, and how: the store's tests build their templates from one cold migration
+// (storetest's Open, and the store package's own templates), so each of their runs pays the
+// migration before the tests that need the schema start. The package's test coldmigration_test
+// calls the command's run against a PostgreSQL server of its own. It counts work, not time: wall
+// time and CPU time both stretch on a loaded machine (CPU time grew from 18 s to 46 s beside 32
+// busy loops on 16 CPUs), where the block count of the same migrations moves by under 3%. So the
+// test runs beside other tests, and its result is reused until the migrations or the store change.
+//
+// It prints two lines on stdout: the count of migrations the migration applies
+// (store.MigrationCount: the set's baseline as one and each file it does not cover), the blocks
+// and the bound, then "cold migration: ok" or "cold migration: OVER THE BOUND: <blocks> blocks is
+// above <bound>". It exits 0 at or under the bound and 1 above it. It exits 2 when it cannot take
+// the measurement (a flag missing or wrong, a server it cannot reach, a migration refused or
+// failed) or cannot drop the database it made, with a line on stderr that names the cause. No line
+// names the URL, which carries the server's password.
 package main
 
 import (
@@ -99,6 +120,10 @@ func verdict(migrations int, blocks, bound int64) (bool, [2]string) {
 	return false, [2]string{measured, fmt.Sprintf("cold migration: OVER THE BOUND: %d blocks is above %d", blocks, bound)}
 }
 
+// serverOf is the server serverURL names, which the database's own URL is built from
+// (testdb.DatabaseURL). It refuses, before anything connects, a URL pgdsn refuses (one a driver
+// would print part of the credential of) and one that is no postgres:// URL. No refusal quotes the
+// URL: url.Parse's error does, so it is not printed.
 func serverOf(serverURL string) (url.URL, error) {
 	if err := pgdsn.Refusal(urlFlag, serverURL); err != nil {
 		return url.URL{}, err

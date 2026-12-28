@@ -5,22 +5,35 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const destinationsIndex = "events_person_words_destinations"
 
 const askPayloadIndex = "events_ask_payload_id"
 
+// TestTheAnswersReadAnswersMainsRows holds the answers read (query) to the rows main's read
+// (mainQuery) answers, over the answers fixture.
+//
+// It first takes the inventory of the fixture: the list the reader reads over it must hold an
+// item of each kind and of each relation the list holds, so the rows compared below hold every
+// kind of item. Then, over the fixture as written and after each edit of an item, the two
+// statements must answer the same rows, column for column and in the same order, for the reader
+// and for two other sessions, with the window's start 72 hours and 7 days back. A window of 7
+// days holds the reader's deliveries 4 to 6 days old too.
 func TestTheAnswersReadAnswersMainsRows(t *testing.T) {
 	t.Parallel()
 	f := newAnswersFixture(t)
@@ -144,6 +157,214 @@ func TestTheAnswersReadAnswersMainsRows(t *testing.T) {
 		})
 		requireMainsRows(t, f, step.name)
 	}
+
+	type listing struct {
+		session string
+		since   time.Time
+	}
+	listed := map[listing][]model.SessionAnswer{}
+	for _, session := range []string{answersReader, answersAsker, noiseSession(3)} {
+		for _, window := range []time.Duration{72 * time.Hour, 7 * 24 * time.Hour} {
+			read := listing{session: session, since: f.now.Add(-window)}
+			items, err := List(ctx, f.database.Pool, *model.ServerViewer, session, read.since, false)
+			if err != nil {
+				t.Fatalf("list %s's answers since %v: %v", session, read.since, err)
+			}
+			listed[read] = items
+		}
+	}
+	recordOnDispatchsForm(f)
+	f.send()
+	for read, before := range listed {
+		items, err := List(ctx, f.database.Pool, *model.ServerViewer, read.session, read.since, false)
+		if err != nil {
+			t.Fatalf("list %s's answers since %v on Dispatch's form: %v", read.session, read.since, err)
+		}
+		if !reflect.DeepEqual(items, before) {
+			t.Errorf("with its deliveries recorded on Dispatch's form, %s's list since %v holds %d items, want the %d it held before, each once, in the same order",
+				read.session, read.since, len(items), len(before))
+		}
+	}
+}
+
+func TestAnItemBothReadsListKeepsTheRowOfTheReadOfTheSessionsTopic(t *testing.T) {
+	t.Parallel()
+	f := newAnswersFixture(t)
+	form, err := native.DispatchAgentSubject("AN", answersReader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := f.now.Add(-10 * time.Minute)
+	mentioned := f.comment(fixtureComment{issue: "AN-2", author: alice, body: "@session-reader, the pool again.", at: at})
+	f.commentCreated(mentioned, form)
+	f.commentDelivery(mentioned, answersReader, "sent", at)
+	onForm := f.comment(fixtureComment{issue: "AN-1", author: alice, body: "Only on Dispatch's form.", at: at.Add(time.Minute)})
+	f.commentCreated(onForm, form)
+	f.send()
+
+	items, err := List(context.Background(), f.database.Pool, *model.ServerViewer, answersReader, f.now.Add(-72*time.Hour), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	relations := map[string]string{}
+	for _, item := range items {
+		if item.Kind == model.SessionAnswerKindComment && (item.ID == mentioned.ID || item.ID == onForm.ID) {
+			relations[item.ID] = item.Relation
+		}
+	}
+	want := map[string]string{
+		mentioned.ID: model.SessionAnswerRelationMentionedYou,
+		onForm.ID:    model.SessionAnswerRelationCommentedOnIssue,
+	}
+	if !reflect.DeepEqual(relations, want) {
+		t.Errorf("the list holds the two comments on Dispatch's form with relations %v, want %v: the mention keeps its relation", relations, want)
+	}
+}
+
+// TestAnEventOnDispatchsFormThatNamesNoItemLeavesTheOthers holds each read to a person's event on
+// Dispatch's form of the session's copy whose payload names no id, a comment.created of payload
+// {}: the full read, at the present and at a cut, and the after read each list the comment beside
+// it.
+func TestAnEventOnDispatchsFormThatNamesNoItemLeavesTheOthers(t *testing.T) {
+	t.Parallel()
+	form, err := native.DispatchAgentSubject(contracts.NoProject, answersReader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const namesNoItem = `
+		insert into events (seq, type, actor, payload, notify, created_at, published_at, published_destinations)
+		values (0, 'comment.created', '{"kind": "user", "id": "alice"}', '{}', false, $1, $1, $2)`
+	t.Run("the full read", func(t *testing.T) {
+		t.Parallel()
+		f := newCommandAnswersFixture(t)
+		at := f.now.Add(-time.Hour)
+		f.exec(`insert into projects (key, name, default_assignee) values ('AN', 'Answers', 'alice')`)
+		f.issue("AN-1", 1, "The queue's database", nil, nil)
+		comment := f.comment(fixtureComment{issue: "AN-1", author: alice, body: "The index is in.", at: at})
+		f.commentCreated(comment, form)
+		f.exec(namesNoItem, at.Add(time.Second), []string{form})
+		f.send()
+		for _, read := range []struct {
+			name string
+			ctx  context.Context
+		}{
+			{"at the present", t.Context()},
+			{"at a cut", asof.WithCut(t.Context(), asof.CutAt(at.Add(time.Minute)))},
+		} {
+			items, err := List(read.ctx, f.database.Pool, *model.ServerViewer, answersReader, at.Add(-time.Minute), false)
+			if err != nil {
+				t.Fatalf("list the reader's answers %s: %v", read.name, err)
+			}
+			if len(items) != 1 || items[0].Kind != model.SessionAnswerKindComment || items[0].ID != comment.ID {
+				t.Errorf("the reader's list %s holds %+v, want the comment %s alone", read.name, items, comment.ID)
+			}
+		}
+	})
+	t.Run("the after read", func(t *testing.T) {
+		t.Parallel()
+		f := afterReadFixture(t)
+		at := time.Now()
+		comment := f.comment(fixtureComment{issue: "AN-1", author: alice, body: "The index is in.", at: at})
+		f.commentCreated(comment)
+		f.exec(`
+			update events set published_at = null, published_destinations = '{}'
+			where type = 'comment.created' and payload->>'id' = $1
+		`, comment.ID)
+		f.exec(namesNoItem, at, []string{form})
+		f.send()
+		cursor := f.position(t)
+		if cursor.Unsettled.IsZero() {
+			t.Fatalf("the position %+v names no unsettled publication, want the comment's", cursor)
+		}
+		f.exec(`
+			update events set published_at = now(), published_destinations = array[$2, $3]
+			where type = 'comment.created' and payload->>'id' = $1
+		`, comment.ID, comment.owner.topicStem+"comment.created", form)
+		f.send()
+
+		change := f.changesSince(t, answersReader, cursor)
+		f.requireChanged(t, answersReader, change.Changed, model.SessionAnswerRef{Kind: model.SessionAnswerKindComment, ID: comment.ID})
+	})
+}
+
+// TestTheAnswersReadListsACopyOnDispatchsFormForTheSessionTheSQLReadersName holds the forms the
+// answers read reads (dispatchForms) to the session model.DispatchFormSessionSQL names on each,
+// which every other reader of a recorded subject reads: a person's comment recorded on Dispatch's
+// form of a session's copy under a registered project's key of five characters, one of ten and one
+// with a digit after its first letter, and for a session id with an equals sign, is listed for the
+// session the builder names. A comment on the form under a well-formed key that no project holds
+// is listed for no session, though the builder names one: the answers read builds the forms of the
+// registered projects alone.
+func TestTheAnswersReadListsACopyOnDispatchsFormForTheSessionTheSQLReadersName(t *testing.T) {
+	t.Parallel()
+	f := newCommandAnswersFixture(t)
+	for _, project := range []string{"AN", "INFRA", "ABCDEFGHIJ", "A1"} {
+		f.exec(`insert into projects (key, name, default_assignee) values ($1, $1, 'alice')`, project)
+	}
+	f.issue("AN-1", 1, "The queue's database", nil, nil)
+	at := f.now.Add(-time.Hour)
+	copies := []struct {
+		project, session string
+		listed           bool
+	}{
+		{project: "INFRA", session: "session-five", listed: true},
+		{project: "ABCDEFGHIJ", session: "session-ten", listed: true},
+		{project: "A1", session: "session-digit", listed: true},
+		{project: "AN", session: "session=equals", listed: true},
+		{project: "TT", session: "session-unregistered"},
+	}
+	subjects, comments := make([]string, len(copies)), make([]string, len(copies))
+	for i, c := range copies {
+		subject, err := native.DispatchAgentSubject(c.project, c.session)
+		if err != nil {
+			t.Fatalf("build Dispatch's form of %s under %s: %v", c.session, c.project, err)
+		}
+		comment := f.comment(fixtureComment{issue: "AN-1", author: alice, body: fmt.Sprintf("Copy %d.", i), at: at.Add(time.Duration(i) * time.Second)})
+		f.commentCreated(comment, subject)
+		subjects[i], comments[i] = subject, comment.ID
+	}
+	f.send()
+	for i, c := range copies {
+		var named *string
+		if err := f.database.Pool.QueryRow(t.Context(), `select `+model.DispatchFormSessionSQL("$1::text"), subjects[i]).Scan(&named); err != nil {
+			t.Fatalf("read the session %s names: %v", subjects[i], err)
+		}
+		if named == nil || *named != c.session {
+			t.Errorf("model.DispatchFormSessionSQL reads %s as session %v, want %q", subjects[i], named, c.session)
+		}
+		items, err := List(t.Context(), f.database.Pool, *model.ServerViewer, c.session, at.Add(-time.Minute), false)
+		if err != nil {
+			t.Fatalf("list %s's answers: %v", c.session, err)
+		}
+		listed := []string{}
+		for _, item := range items {
+			listed = append(listed, item.Kind+" "+item.ID)
+		}
+		want := []string{}
+		if c.listed {
+			want = append(want, model.SessionAnswerKindComment+" "+comments[i])
+		}
+		if !slices.Equal(listed, want) {
+			t.Errorf("%s's list holds %v, want %v: the comment is recorded on %s", c.session, listed, want, subjects[i])
+		}
+	}
+}
+
+func recordOnDispatchsForm(f *answersFixture) {
+	f.exec(`
+		update events e set published_destinations = array(
+			select recorded
+			from unnest(e.published_destinations) with ordinality d (subject, place)
+			cross join lateral unnest(case
+				when d.subject not like $1::text || '%' then array[d.subject]
+				when e.id % 3 = 0 then array[$2::text || '_.' || substr(d.subject, length($1::text) + 1)]
+				when e.id % 3 = 1 then array[$2::text || 'AN.' || substr(d.subject, length($1::text) + 1)]
+				else array[d.subject, $2::text || '_.' || substr(d.subject, length($1::text) + 1)]
+			end) recorded
+			order by d.place
+		)
+		where exists (select 1 from unnest(e.published_destinations) d (subject) where d.subject like $1::text || '%')
+	`, contracts.AgentTopicPrefix, native.DispatchAgentPrefix)
 }
 
 func requireMainsRows(t *testing.T, f *answersFixture, step string) {
@@ -295,6 +516,29 @@ func queryAnswerRows(database *store.Store, statement, session string, since tim
 	return answered, nil
 }
 
+// TestTheAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex holds both answers reads (query
+// and commandQuery) to reading only the reader's deliveries in the window through destinationsIndex.
+// The plans are the generic plan that a prepared statement settles on
+// (explaintest.AnalyzedGenericPlan) and a plan made for the values of the read
+// (explaintest.AnalyzedPlanUnder), both run and measured, with sequential scans off and no other
+// setting.
+//
+// Under each plan, the read must read events through destinationsIndex alone, but for
+// answer_events' read through askPayloadIndex (readsTheSessionsWindow). That Bitmap Index Scan
+// must answer exactly the events the fixture delivered to the reader in the window that are a
+// person's and of the five types, and the Bitmap Heap Scan must answer each of them: so the read
+// reads none of the agents' events and none of the issue.updated events delivered to the reader
+// in the window, none of the 4,000 events delivered to other sessions in the window, and none of
+// the reader's 300 deliveries before it. No scan of the plan may read a relation without an index
+// condition (explaintest.ScansWithoutIndexCond).
+// Only commandQuery reads failed receipts: each plan must scan that window once; query must not.
+//
+// The control is main's text, which reads events_person_words_with_declines and filters the
+// array on its rows: the check of the read of events, run on it, must fail under each plan, and
+// the test fails when it passes, since the check would then be one that cannot fail. That check
+// reads each node's type, relation, index and index condition, never what a run measured, so the
+// control's two plans are the same plans explained and not run (explaintest.GenericPlan,
+// explainedUnder): a run of main's read filters every person's event in the window.
 func TestTheAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex(t *testing.T) {
 	t.Parallel()
 	f := newAnswersFixture(t)
@@ -379,6 +623,85 @@ func TestTheAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex(t *testing.T) {
 			}
 			requireKeyedAnswersPlan(t, plan.plan, subject)
 		}
+	}
+}
+
+func TestTheReadsOfDispatchsFormsReadEventsThroughTheDestinationsIndex(t *testing.T) {
+	t.Parallel()
+	f := newAnswersFixture(t)
+	ctx := context.Background()
+	recordOnDispatchsForm(f)
+	f.send()
+	if _, err := f.database.Pool.Exec(ctx, `analyze events`); err != nil {
+		t.Fatalf("analyze events: %v", err)
+	}
+	forms, err := readDispatchForms(ctx, f.database.Pool, answersReader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var last int64
+	if err := f.database.Pool.QueryRow(ctx, `select max(id) from events`).Scan(&last); err != nil {
+		t.Fatal(err)
+	}
+	since := f.now.Add(-72 * time.Hour)
+	connection, err := f.database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire a connection for the generic plans: %v", err)
+	}
+	defer connection.Release()
+	for number, text := range []struct {
+		name, statement string
+		args            []any
+	}{
+		{"the probe of Dispatch's forms", formsProbeQuery, []any{forms, since}},
+		{"the read of Dispatch's forms", formsQuery, []any{answersReader, since, forms, serverVisibility}},
+		{"an after read's probe of Dispatch's forms", formsTouchedQuery, []any{forms, since, last}},
+	} {
+		parameters, literals := benchtime.PreparedArguments(t, text.name, text.args...)
+		for _, plan := range []struct {
+			name string
+			plan json.RawMessage
+		}{
+			{"the generic plan", explaintest.AnalyzedGenericPlan(t, ctx, connection, fmt.Sprintf("forms_read_%d", number),
+				text.statement, parameters, literals, "set local enable_seqscan = off")},
+			{"the plan for its values", explaintest.AnalyzedPlanUnder(t, ctx, f.database.Pool, text.statement,
+				[]string{"set local enable_seqscan = off"}, text.args...)},
+		} {
+			subject := fmt.Sprintf("%s under %s", text.name, plan.name)
+			readsDispatchsForms(t, plan.plan, subject)
+			requireKeyedAnswersPlan(t, plan.plan, subject)
+		}
+	}
+}
+
+func readsDispatchsForms(t testing.TB, plan json.RawMessage, subject string) {
+	t.Helper()
+	for _, node := range explaintest.Nodes(t, plan) {
+		if node.Relation != "events" || node.Type == "Bitmap Heap Scan" {
+			continue
+		}
+		if (node.Type == "Index Scan" || node.Type == "Index Only Scan") && node.Index == askPayloadIndex {
+			continue
+		}
+		t.Errorf("%s reads events by %s, want a Bitmap Heap Scan through %s or an indexed read by ask:\n%s",
+			subject, node, destinationsIndex, plan)
+	}
+	reads := 0
+	for _, scan := range explaintest.BitmapHeapScans(t, plan, "events") {
+		if len(scan.BitmapIndexScans) > 0 && !slices.ContainsFunc(scan.BitmapIndexScans, func(index explaintest.Node) bool {
+			return index.Index != askPayloadIndex
+		}) {
+			continue
+		}
+		reads++
+		if scan.Bitmap.Type != "Bitmap Index Scan" || scan.Bitmap.Index != destinationsIndex ||
+			!strings.Contains(scan.Bitmap.IndexCond, "published_destinations &&") {
+			t.Errorf("%s reads events by a Bitmap Heap Scan through %s on `%s`, want one Bitmap Index Scan of %s by published_destinations &&:\n%s",
+				subject, scan.Bitmap, scan.Bitmap.IndexCond, destinationsIndex, plan)
+		}
+	}
+	if reads != 1 {
+		t.Errorf("%s reads events through %s %d times, want once:\n%s", subject, destinationsIndex, reads, plan)
 	}
 }
 

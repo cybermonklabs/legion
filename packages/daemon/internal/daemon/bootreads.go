@@ -142,7 +142,7 @@ func readBoot(cfg config.Config, environ []string, getenv func(string) string, h
 		if credential.Transition, err = config.ReadSecretPointer("dispatch_token_transition_file", cfg.DispatchTokenTransitionFile); err != nil {
 			return bootReads{}, err
 		}
-	case cfg.DispatchURL != "" && cfg.Runtime.Name == "tmux":
+	case cfg.DispatchURL != "" && cfg.Runtime.Name == "tmux" && !runtime.TmuxDispatchUsesOnlyBroker(cfg.Backends()):
 		if r.paneDispatchToken, err = config.ReadSecretPointer("dispatch_token_file", cfg.DispatchTokenFile); err != nil {
 			return bootReads{}, err
 		}
@@ -320,6 +320,7 @@ type CheckedNATS struct {
 	PaneUser, DaemonUser, DaemonServiceAccount string
 }
 
+// Where a separate tmux pane user is configured, paneLegion is the legion its sudo rule permits.
 func CheckStart(cfg config.Config, environ []string, paneLegion string) (CheckedNATS, []string, error) {
 	return checkStartWith(cfg, environ, os.Getenv, thisHost(), paneLegion)
 }

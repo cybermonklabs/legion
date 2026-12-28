@@ -81,6 +81,27 @@ func deliveriesWake(t *testing.T, c *consumer) <-chan struct{} {
 	return wake
 }
 
+// TestARollEndsWithEveryRowTheNewerBuildsAndNoBuildWritesWithNoInput is how a roll ends with no
+// timer (R27, otherBuildsRows, otherBuildsFilings): two loops of two builds on one database,
+// sharing its cursors as two processes of a roll do, the newer started after the older read the
+// project whole.
+//
+//  1. The newer process's first pass reads the project whole, since the record names a build
+//     recorded before it started, and records its own build.
+//  2. The older process, still serving, writes rows by its own rule for an event its feed reads,
+//     and neither reads the project whole nor takes the record back, since the record names a
+//     build recorded after it started.
+//  3. The newer process's next pass, which the older write's change wakes - the newer process's
+//     Deps.Deliveries is a real LISTEN on delivery.ChangesChannel (pglisten.Hub), as the server
+//     wires it, and the pass runs once that wake arrives - computes every row and filing the
+//     older wrote again, so none is left that another build wrote.
+//  4. The older process meets a row and a filing its rule computes none for and the newer
+//     build's keeps. It deletes neither, since one it deleted would leave the newer build
+//     nothing to compute again, and stamps both with its own build; the newer process's next
+//     pass computes them again and decides them by its own rule, as it does a filing the older
+//     build wrote that no row another build wrote names.
+//  5. The older process's next pass rewrites nothing of the newer's, and with no input moving
+//     neither process writes a row, however far the clock moves.
 func TestARollEndsWithEveryRowTheNewerBuildsAndNoBuildWritesWithNoInput(t *testing.T) {
 	older := newConsumer(t, 3)
 	project := older.fixture.Project
@@ -255,6 +276,21 @@ func register(t *testing.T, c *consumer, commit string) func() {
 	return stop
 }
 
+// TestAPreviousReleaseThatStartsAgainDuringARollDoesNotKeepItsRowsAfterItStops is k30 (R3): a
+// process yields to a record of another build written after it started, and stops yielding once
+// no live process serves that build (processes.Live), so a process of the previous release that
+// starts again during a roll and takes the record leaves no row of its rule once it stops.
+//
+// Two stamped releases share one database, each process registered as the server registers it.
+// The new release reads the project whole and records itself. A process of the previous release
+// starts, reads the project whole, takes the record and keeps it while the new release yields to
+// it. It stops, and the new release's next pass reads the project whole once, takes the record
+// and leaves every row its own; the pass after it reads nothing whole.
+//
+// Two builds no release stamped register no commit, so the registry cannot say whether the build
+// a record names still runs: the process that yields keeps yielding, as before, and the two never
+// trade whole reads however many passes each makes. The run records the whole reads of each
+// process.
 func TestAPreviousReleaseThatStartsAgainDuringARollDoesNotKeepItsRowsAfterItStops(t *testing.T) {
 	t.Run("two stamped releases", func(t *testing.T) {
 		seeded := seed(t, 3)
@@ -356,6 +392,30 @@ func TestAPreviousReleaseThatStartsAgainDuringARollDoesNotKeepItsRowsAfterItStop
 	})
 }
 
+// TestTheRunningBuildReadsEachProjectWholeOnceAfterTheLastProcessOfAnotherBuildStops is k35 (R2,
+// R3). This build's inserts into legion_observations take the observations' lock (6901) before
+// they draw their ids, and the previous release's intake takes none. So while a process of that
+// release serves, one of its inserts can commit an id below one the consumer's cursor has passed,
+// and that issue's row misses the observation. Once no live process serves another stamped build
+// (processes.Live), the running build reads each project whole once and takes the record, and a
+// process of the running build that finds the record written after the other build left reads
+// nothing whole. Which process of the build makes the read does not matter: the moment of the
+// last pass that found the other build serving is a row of issue_facts_cursor (rollCursor), so a
+// process that starts after the other build's last process stopped owes the read as much as one
+// that served beside it.
+//
+// Each case starts from the same roll (startMissedRoll), whose row of one issue misses an
+// observation the previous release's intake committed below the cursor.
+//
+//   - A process that served beside it: the previous release's process stops, the first process's
+//     next pass reads the project whole and the row holds the observation, and the second
+//     process's next pass and the first process's pass after that read nothing whole.
+//   - A process that starts after it stopped: the running build's two processes stop, and then
+//     the previous release's, so no process that found it serving still runs. A third process of
+//     the running build starts, its first pass reads the project whole and the row holds the
+//     observation, and its next pass reads nothing whole.
+//
+// The run records the whole reads of each process.
 func TestTheRunningBuildReadsEachProjectWholeOnceAfterTheLastProcessOfAnotherBuildStops(t *testing.T) {
 	t.Parallel()
 	t.Run("a process that served beside it", func(t *testing.T) {

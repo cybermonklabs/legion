@@ -33,6 +33,9 @@ const (
 
 var crowdedInboxKinds = []string{"replies_to", "mentions", "answers", "part_of", "anchored_to"}
 
+// The supertag node that states one tuple into the crowded node under a kind crowdedInboxKinds
+// lacks, at a time after every tuple the seed appends there, so it heads the crowded node's
+// inbox: an inbox read that named the seed's own list would answer every row but that one.
 const (
 	crowdedSupertagID   = "decision"
 	crowdedSupertagKind = "exemplified_by"
@@ -62,6 +65,72 @@ const inboxLimit = 50
 
 var planCacheModes = []string{"force_custom_plan", "force_generic_plan"}
 
+// TestEveryCurrentStoreReadRunsThroughTheTupleIndexes holds the four read indexes of the first
+// migration to carrying every read the package states, against a log of about 10,800 tuples on
+// which each read held to them keeps the plan it has on a log of a million (planSeedFloor). It
+// explains each read as the package itself sends it (recordedQueryer), so a statement that is
+// edited is explained as edited rather than against a copy of it kept here; it checks
+// each read's answer against a reference that walks the whole log in Go, so an index that
+// answers fewer rows than the log holds fails here rather than passing as a faster plan; and it
+// reads the migration files and the catalog, so an index moved to a later migration - where an
+// existing deployment would build it on a full table - fails too, and so does a dropped one, and
+// so does any index outside the set that a migration's create index statement declares on
+// graph_tuples, however that statement spells the index and the table (indexDeclaration), but for
+// the ones laterGraphTuplesIndexes admits by name, each in its own migration. The scan of the
+// files reads create index statements alone: an index a constraint makes, a primary key or a
+// unique constraint of a create table or an alter table, is not one it reads.
+//
+// Each read is explained under both plan-cache modes (planCacheModes), and each plan of each
+// mode is held to one rule: it reads graph_tuples through one of the four read indexes, that
+// scan carries an index condition, and no plan scans that table sequentially. The index
+// condition is the whole of it. An index that exists, and is even named for the column a read
+// binds, can still fail to serve that read - through the expression it is keyed on, or through
+// the order columns it lacks - and the scan then reads the index whole and drops what it does
+// not want with a filter. A node that reads as an index scan and narrows on nothing is the
+// whole-table read under a better name, so the rule is read off the plan and never off the
+// index list.
+//
+// The current value of one attribute is held to more than that: to graph_tuples_values alone,
+// the one read index partial on to_kind = 'value'. The current reads out of and into one node
+// are held to graph_tuples_as_of_out and graph_tuples_as_of_in alone, and so is the walk of the
+// nodes beneath one node, every step of it a read into a node it reached (storeReads says why).
+//
+// The one read held to the opposite is the inbox read naming no kind (requireWholeInbox), the
+// control: with no kind to scan by it reads the crowded node's whole inbox under either mode,
+// which is what naming the kinds buys. Under the generic plan it still reads that inbox through
+// an index and not by a scan of the log, and the run prints the rows it read.
+//
+// It also prints the bytes a row the store costs at this test's own size (reportBytesARow), a
+// figure the sizing's growth projection does not read.
+//
+// The seed's floor (planSeedFloor) is proven only for the 16 plans this test reads, the 8 reads
+// of storeReads under both modes, each compared with its plan on the reference seed of 1,050,322
+// tuples. A read added to this test must have its plans compared with its plans on that
+// seed in the same way. Copy this file, multiply each seed count of the copy by 100
+// (seedInboxBlocks too), and take requirePlanSeedSize's bound of ANALYZE's sample out of it,
+// since a million rows is past that bound. Name the copy in an overlay file,
+// {"Replace":{"<this file's absolute path>":"<the copy's absolute path>"}}, so that go test builds
+// it in place of this file and the tree stays as it is. Run the test both ways with -v (both runs
+// need DISPATCH_TEST_DATABASE_URL), and compare the plans of the two runs with the shape function
+// below, which keeps the plan nodes and drops their costs, times and conditions:
+//
+//	cd packages/envoy
+//	run='^TestEveryCurrentStoreReadRunsThroughTheTupleIndexes$'
+//	go test -count=1 -v -run "$run" ./internal/dispatch/graphstore/ >small.txt
+//	go test -overlay overlay.json -count=1 -v -run "$run" ./internal/dispatch/graphstore/ >million.txt
+//	shape() {
+//		grep -E 'under force|->|^\s+(Limit|Sort|Merge Append|Gather|Index|Bitmap|Seq|Parallel|Incremental|Unique|Hash|Nested|Result|Subquery|Append|WindowAgg|Aggregate)' "$1" |
+//			grep -v -E 'Sort Key|Sort Method|Index Cond|Index Searches|Recheck|Filter|Buffers|Workers|Rows Removed|Full-sort|Presorted' |
+//			sed -E 's/\(cost[^)]*\)//g; s/\(actual[^)]*\)//g; s/^ *index_plan_test.go:[0-9]+: //; s/[[:space:]]+$//; s/^[[:space:]]+//'
+//	}
+//	diff <(shape million.txt) <(shape small.txt)
+//
+// The diff must show no line of the new read; a read whose plan differs is not checked at this
+// size, and needs a larger seed found the same way. For the 16 plans the diff shows two things:
+// the control under force_custom_plan, which read the whole inbox by a parallel sequential scan
+// of the log on the seed of a million and reads it by a bitmap scan of graph_tuples_as_of_in at
+// this size (requireWholeInbox), and the count of rows the control read under each mode, which is
+// the size of the inbox.
 func TestEveryCurrentStoreReadRunsThroughTheTupleIndexes(t *testing.T) {
 	ctx := context.Background()
 	requireIndexSetOfTheFirstMigration(t)
@@ -114,6 +183,9 @@ func requireReadRunsThroughTheIndexes(
 	scans := readIndexScans(t, plan)
 	switch {
 	case read.wantMergedInTime && len(scans) != read.wantIndexScans:
+		// A read merged in time order reads one index scan for each kind it names and no
+		// more: a scan more than that is a branch reading graph_tuples for nothing the
+		// answer holds, and the count of branches is the count of kinds.
 		t.Errorf("%s reads graph_tuples through %d index scans, want exactly %d, one for each kind it names:\n%s",
 			subject, len(scans), read.wantIndexScans, text)
 	case len(scans) < read.wantIndexScans:
@@ -264,6 +336,10 @@ func storeReads(t *testing.T, ctx context.Context, pool *store.Pool, reference l
 	return reads
 }
 
+// inboxKindsInTheStore is the kinds of every tuple the store holds into the crowded node, which
+// is the kind list the inbox read names. It is read off graph_tuples rather than written out
+// here, and held to holding both the seed's own kinds and the supertag's, which the seed's list
+// lacks: a list that missed the supertag's kind would read an inbox without its newest row.
 func inboxKindsInTheStore(t *testing.T, ctx context.Context, pool *store.Pool) []string {
 	t.Helper()
 	if slices.Contains(crowdedInboxKinds, crowdedSupertagKind) {
@@ -330,6 +406,17 @@ func (r *recordedQueryer) last(t *testing.T) recordedStatement {
 	return statement
 }
 
+// explainRecorded explains one recorded statement under one plan-cache mode, as JSON for the
+// checks and as text for the report, under EXPLAIN (ANALYZE, BUFFERS) with every plan type left
+// enabled: the plans read here are the ones the planner really takes at this size, not ones a
+// pin forced on it.
+//
+// The statement is prepared and executed rather than explained with the read's arguments bound,
+// because a plan-cache mode is what Postgres does with a prepared statement and an EXPLAIN that
+// binds its own parameters has no plan cache to set a mode on. The parameter types are the ones
+// Postgres infers from the statement itself, which is what pgx's own parse leaves it to; EXECUTE
+// binds no parameter, so the arguments the read sent are written into it as literals. The
+// transaction is rolled back, which is what deallocates the prepared statement.
 func explainRecorded(
 	t *testing.T, ctx context.Context, pool *store.Pool, name, mode string, statement recordedStatement,
 ) (json.RawMessage, string) {
@@ -505,6 +592,7 @@ func reportBytesARow(t *testing.T, ctx context.Context, pool *store.Pool, rows i
 	t.Logf("graph_tuples: %d rows, pg_total_relation_size %d bytes (%.1f MiB), %d bytes a row",
 		rows, total, float64(total)/float64(1<<20), total/rows)
 }
+
 
 func seedTupleLog(t *testing.T, ctx context.Context, pool *store.Pool) {
 	t.Helper()
@@ -724,6 +812,9 @@ const (
 	subtreeUnderMoved    = "GRAPH-tree-under-moved"
 )
 
+// subtreeBeneath is what nodesBeneath answers of the subtree's root, each node as `<kind>/<id>`,
+// sorted: every node under it but the gone lens, which the walk goes on through, and the moved
+// lens with the lens under it, which stand under the root no more.
 func subtreeBeneath() []string {
 	beneath := []string{
 		"block/" + subtreeFinding, "block/" + subtreeDeepFinding, KindLens + "/" + subtreeOnRoot,
@@ -803,6 +894,7 @@ func writeInOneTransaction(t *testing.T, ctx context.Context, pool *store.Pool, 
 		t.Fatalf("commit %s: %v", what, err)
 	}
 }
+
 
 type logReference struct {
 	currentOut        []int64
@@ -1015,6 +1107,11 @@ func requireSameTuples(t *testing.T, name string, answered []Tuple, want []int64
 	}
 }
 
+// nodesBeneathInTheLog is nodesBeneath's answer for the subtree's root as a walk in Go computes
+// it: the current part_of relations, each the newest part_of tuple of its relation where that one
+// asserts, walked breadth first from the root to every node they reach, each once, a node reached
+// through the tuples into it under its own kind and under its address kind (AddressKind); and of
+// those, each node graph_nodes holds and not gone, but for the root, as `<kind>/<id>`, sorted.
 func nodesBeneathInTheLog(t *testing.T, ctx context.Context, pool *store.Pool, partOf newestOfEachGroup) []string {
 	t.Helper()
 	under := map[[2]string][][2]string{}
@@ -1085,6 +1182,7 @@ func requireSameOrder(t *testing.T, name string, answered []Tuple, want []int64)
 		t.Errorf("%s answers the log rows %v in that order, and a walk of the whole log answers %v", name, got, want)
 	}
 }
+
 
 var graphTupleReadIndexes = []string{
 	"graph_tuples_current",
@@ -1174,6 +1272,22 @@ type laterGraphTuplesIndex struct {
 	migration string
 }
 
+// laterGraphTuplesIndexes are the indexes of graph_tuples a migration after the first declares,
+// each admitted by its name and by the migration that declares it: with them the index set is
+// still the whole of graph_tuples' indexes, and any other index a migration declares on that
+// table is refused (requireIndexSetOfTheFirstMigration). A deployment's log holds every tuple by
+// then, so each is held, as laterGraphNodesIndexes are, to the one build that does not stop the
+// store's writers while it scans: `create index concurrently` in a migration of its own that runs
+// outside the runner's transaction. graph_tuples_current_in is the index the two tuple arms of
+// graph_edges read the tuples into one node through, as an in-direction edge read sends it
+// (dispatch://INFRA-7284, api's
+// TestTheEdgeReadIntoANodeOfEveryKindReadsTheTupleLogThroughItsInDirectionIndex). Its predicate is
+// the list of the kinds of node the graph resolves and those arms' own tests of kinds, word for
+// word, which the edge read's own text proves and a read that names none of those tests or binds
+// the node's kind cannot, so it is no read index of this package: CurrentIn and AsOfIn read every
+// kind into a node and keep graph_tuples_as_of_in (storeReads). Its key list is written as
+// indexesOf reads it: the scan cuts a key list at the bracket before `where`, so the columns the
+// index includes are read with the keys they follow.
 var laterGraphTuplesIndexes = []laterGraphTuplesIndex{
 	{
 		requiredGraphIndex: requiredGraphIndex{
@@ -1450,6 +1564,9 @@ var indexPredicateStart = regexp.MustCompile(`(?is)\)\s*where\b`)
 
 var graphNodesCreateTable = regexp.MustCompile(`(?is)\bcreate\s+table\s+graph_nodes\s*\((.*?)\n\);`)
 
+// lineComment matches a whole line of SQL comment, which the migrations write their reasoning
+// in: one of them spells out `create index concurrently` in prose, and reading the prose as a
+// declaration would hold the tree to an index nobody built.
 var lineComment = regexp.MustCompile(`(?m)^[ \t]*--.*$`)
 
 func withoutLineComments(body string) string { return lineComment.ReplaceAllString(body, "") }

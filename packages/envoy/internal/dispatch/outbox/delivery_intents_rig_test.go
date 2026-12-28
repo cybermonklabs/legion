@@ -43,6 +43,17 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
+// The rig of dispatch://INFRA-7343's outbox tests of the delivery intents (plan v9, W1, "In
+// outbox"). Each test runs an API server of its own on its database (relayAPI), as cmd/dispatch
+// runs one beside the outbox: its writes commit their delivery intents, and its relay
+// (api.Background.RelayIntent) is the outbox's Deps.Intents, as cmd/dispatch hands it over. The
+// server reaches a stand-in Envoy listener (standInListener), which
+// stores each send on its session's agent subject under the listener's rule, one copy per
+// agent.<session>.<idempotency key> and a repeat answered duplicate. The outbox publishes through
+// a publisher (lanePublisher) whose copies to an agent subject land on those same subjects
+// (agentLanes), so a test reads one session's subject in the order its copies arrived, whichever
+// of the two ways each came.
+
 const relayIssue = "T-1"
 
 func relayAPI(
@@ -260,6 +271,15 @@ func requireCommittedIntents(t *testing.T, database *store.Store, post string, c
 	return intents
 }
 
+func ageIntent(t *testing.T, database *store.Store, id string) {
+	t.Helper()
+	if _, err := database.Pool.Exec(t.Context(), `
+		update delivery_intents set created_at = created_at - interval '1 day' where id = $1
+	`, id); err != nil {
+		t.Fatalf("move the commit of the delivery intent %s a day back: %v", id, err)
+	}
+}
+
 func intentByID(t *testing.T, database *store.Store, id string) model.DeliveryIntent {
 	t.Helper()
 	intents, err := readDeliveryIntents(context.Background(), database, `id = $1`, id)
@@ -455,6 +475,7 @@ func (p *lanePublisher) WindowUntil(deadline func() time.Time) bus.Sender {
 	return deadlineWindow{Sender: p, deadline: deadline}
 }
 
+// PublishAsync answers a topic the stream does not capture as a window does (bus.ErrNotCaptured).
 func (p *lanePublisher) PublishAsync(item contracts.Envelope) <-chan error {
 	if !bus.StreamCaptures(item.Topic) {
 		return answered(fmt.Errorf("%w: %q", bus.ErrNotCaptured, item.Topic))
@@ -501,9 +522,9 @@ func (p *lanePublisher) tookOn(topic string, event int64) bool {
 }
 
 const (
-	answersStored      = ""
+	answersStored = ""
 	answersModeRefused = "mode refused"
-	answersOutage      = "outage"
+	answersOutage = "outage"
 )
 
 const standInLastSeen = 1762000000000
@@ -516,9 +537,9 @@ type standInListener struct {
 	answers     map[string]string
 	holders     map[string]string
 	roleOutages map[string]bool
-	held        map[string]chan struct{}
-	sends       []standInSend
-	envelopes   int
+	held      map[string]chan struct{}
+	sends     []standInSend
+	envelopes int
 }
 
 type standInSend struct {
@@ -533,7 +554,7 @@ const (
 	sendModeRefused = "refused"
 	sendOutage      = "outage"
 	sendKeptPrefix  = "kept for "
-	sendHeld        = "held"
+	sendHeld = "held"
 )
 
 func (s standInSend) String() string {

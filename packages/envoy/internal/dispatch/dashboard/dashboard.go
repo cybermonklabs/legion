@@ -1,3 +1,10 @@
+// Package dashboard keeps the dashboard builds Dispatch's server processes run in Dispatch's own
+// database, so that every process can answer every build's assets. A rolling update or a rollback
+// runs two builds behind one load balancer, and each image carries one build's web dist alone: a
+// tab holding one build's page asks for that build's content-hashed chunks, and whichever process
+// answers must have them. The migrate step (or boot with the step off) publishes the build
+// (Publish) and prunes the builds no process needs (Prune). Every process answers a local miss
+// from the database (Store, the router's routes.AssetStore). The tables are migration 0136's.
 package dashboard
 
 import (
@@ -24,10 +31,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
+// KeepNewest is how many of the most recently published or started builds Prune keeps beside the
+// live ones: a tab may hold the page of a build no process runs any more, and a rollback starts
+// an earlier build again.
 const KeepNewest = 20
 
 const lockName = "dispatch-dashboard-assets"
 
+// ErrNoBuild is the answer for a web dist with no index.html: there is no build to publish. The Go
+// test rigs serve an empty directory.
 var ErrNoBuild = errors.New("no build: the web dist holds no index.html")
 
 var (
@@ -35,6 +47,11 @@ var (
 	entryChunk   = regexp.MustCompile(contracts.DashboardEntryChunkPattern)
 )
 
+// BuildID returns the build id of the web dist at distDir — routes.DashboardBuild's name for it,
+// the one each process records in the registry of live server processes — and the entry chunk
+// its page names (`/assets/index-*.js`, contracts.DashboardEntryChunkPattern: the path a tab
+// compares to tell builds apart and names its build by, as web/src/api/build.ts reads it), or an
+// empty entry when the page names none. It returns ErrNoBuild when there is no index.html.
 func BuildID(distDir string) (build, entry string, err error) {
 	page, err := os.ReadFile(filepath.Join(distDir, "index.html"))
 	if errors.Is(err, fs.ErrNotExist) {
@@ -57,6 +74,7 @@ func BuildID(distDir string) (build, entry string, err error) {
 	return build, entry, nil
 }
 
+// Published is what a Publish stored.
 type Published struct {
 	Build, Entry string
 	// Assets is how many files the build's assets and source-maps directories hold.
@@ -70,6 +88,19 @@ type asset struct {
 	key, file string
 }
 
+// Publish stores the build at distDir: every file below its assets and source-maps directories
+// under its key (`assets/<relative path>` or `source-maps/<relative path>`), the build's row, and
+// the build's link to each file. Its transaction holds lockName shared, so publishes run together
+// and a prune waits for them. A build already stored with all its files only has its retention
+// time renewed, and no file of it is read or sent. A file another build stored first is linked,
+// not written; one stored with other bytes than this build's is a content-hash collision, logged
+// at ERROR naming its path, and the stored bytes are kept. Two files named for an asset rather
+// than their own bytes are exceptions when that asset is stored with this build's bytes
+// (storeAssets): a compressed copy (routes.CompressedCopyOf), whose bytes differ by compressor,
+// and a source map (sourceMapOf), whose line mappings can differ even when the chunk's code does
+// not; both keep the stored bytes with no log. A file over routes.MaxRetainedAssetSize refuses the
+// whole publish, naming it, since that is the most memory the router reserves for one store read.
+// Every time is the database's clock. A dist with no index.html is ErrNoBuild and stores nothing.
 func Publish(ctx context.Context, pool *store.Pool, distDir string) (Published, error) {
 	build, entry, err := BuildID(distDir)
 	if err != nil {
@@ -123,6 +154,8 @@ func Publish(ctx context.Context, pool *store.Pool, distDir string) (Published, 
 	return published, nil
 }
 
+// ListAssets returns the sorted asset keys a publish of distDir would link to its build: the
+// files of its assets and source-maps directories (listAssets).
 func ListAssets(distDir string) ([]string, error) {
 	files, err := listAssets(distDir)
 	if err != nil {
@@ -250,10 +283,14 @@ func storeAssets(ctx context.Context, tx pgx.Tx, build string, missing []asset) 
 	return written, nil
 }
 
+// Pruned is what a Prune deleted.
 type Pruned struct {
 	Builds, Assets int64
 }
 
+// Prune deletes builds neither live nor among the KeepNewest published or started most recently,
+// then deletes assets no build links. It takes lockName exclusively to wait for publishes, then
+// the registry lock to keep the live build read and any registration in separate transactions.
 func Prune(ctx context.Context, pool *store.Pool) (Pruned, error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -304,16 +341,24 @@ func lockAssets(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
+// Store is the router's asset store (routes.AssetStore) over the published assets.
 type Store struct {
 	pool *store.Pool
 }
 
 var _ routes.AssetStore = (*Store)(nil)
 
+// NewStore reads published assets through pool.
 func NewStore(pool *store.Pool) *Store {
 	return &Store{pool: pool}
 }
 
+// GetAsset returns the first of keys, in order, that a build published, with its bytes, in one
+// statement, or routes.ErrAssetNotFound when no build published any of them. A key is a Postgres
+// text value, which cannot hold a NUL byte or invalid UTF-8: Postgres refuses such a parameter
+// (SQLSTATE 22021) rather than finding no row, and that refusal would be a store failure for a
+// name no build can hold, since every stored path is a text value. Such a key is left out of the
+// statement, and a list of nothing else is answered as missing without asking.
 func (s *Store) GetAsset(ctx context.Context, keys []string) (string, []byte, error) {
 	unstorable := func(key string) bool { return !text.Storable(key) }
 	if slices.ContainsFunc(keys, unstorable) {

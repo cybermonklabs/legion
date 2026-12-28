@@ -23,6 +23,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// Refusing a publication read says nothing against a failure justified by current facts.
+// It must not preserve the accepted, unrecorded success over either a known hold or an
+// explicit Not judged failure. Queue stays have a separate, stronger preservation rule.
 func TestAnUnreadPublicationCannotPreventAConservativeFailure(t *testing.T) {
 	for _, factsUnread := range []bool{false, true} {
 		t.Run(fmt.Sprintf("current facts unread %t", factsUnread), func(t *testing.T) {
@@ -80,6 +83,8 @@ func TestAnUnreadPublicationStillPreservesTheConfirmedQueueStay(t *testing.T) {
 	}
 }
 
+// A repository earlier in the pass may consume its read deadline. That elapsed time must not
+// cancel the next repository's independent observation before it even makes its first read.
 func TestEachRepositoryGetsItsOwnPublicationObservationDeadline(t *testing.T) {
 	x := newPair(t)
 	h := x.h
@@ -113,6 +118,8 @@ func TestEachRepositoryGetsItsOwnPublicationObservationDeadline(t *testing.T) {
 	}
 }
 
+// The trigger is an observable write counter, not an assertion about a private flag. Its first
+// count proves it sees the same pass invalidation/completion writes that a hot wake would make.
 func TestANonSubjectIntentSleepsUntilExactHeadReentry(t *testing.T) {
 	for _, draft := range []bool{false, true} {
 		t.Run(fmt.Sprintf("draft %t", draft), func(t *testing.T) {
@@ -203,6 +210,9 @@ func (c completedAtTransport) RoundTrip(r *http.Request) (*http.Response, error)
 	return http.DefaultTransport.RoundTrip(r)
 }
 
+// GitHub documents filter=latest in completed_at order, not acceptance/id order. This fake
+// regression is not hosted required-check evidence. It proves the observer does not call a
+// response complete while an already accepted, later-created write is absent from that filter.
 func TestACompletionFilteredReadDoesNotConfirmAnUnseenLateCreate(t *testing.T) {
 	x := newPair(t)
 	h := x.h
@@ -257,6 +267,8 @@ func TestACompletionFilteredReadDoesNotConfirmAnUnseenLateCreate(t *testing.T) {
 	}
 }
 
+// A page limit is not a pass request limit. Many uncertain heads on two repositories share
+// the same HTTP/decode budget, and a head outside the bounded probe list stays unread.
 func TestPublicationObservationRequestsAreBoundedAcrossHeadsAndRepositories(t *testing.T) {
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
 	h.Evaluator.Repos = []string{"o/r", "o/other"}
@@ -292,6 +304,8 @@ func TestPublicationObservationRequestsAreBoundedAcrossHeadsAndRepositories(t *t
 	}
 }
 
+// A refused read must not suppress the first corrective failure, but the same unresolved
+// send must not consume another installation write on every retry or unrelated input wake.
 func TestARefusedPublicationReadDoesNotRepeatAConfirmedFailure(t *testing.T) {
 	x := newPair(t)
 	h := x.h
@@ -341,6 +355,8 @@ func TestARefusedPublicationReadDoesNotRepeatAConfirmedFailure(t *testing.T) {
 	}
 }
 
+// A late receipt is new evidence, unlike another refusal of the same read. It must wake the
+// exact head and permit a fresh failure even while the earlier observation is backed off.
 func TestALatePublicationReceiptReassertsFailureOnce(t *testing.T) {
 	x := newPair(t)
 	h := x.h
@@ -396,6 +412,13 @@ func TestALatePublicationReceiptReassertsFailureOnce(t *testing.T) {
 	}
 }
 
+// GitHub's check-run API takes no idempotency key, so each create names its attempt in the run's
+// external_id (<head>:<attempt id>), and the read of a head whose create went unanswered looks for
+// that id before anything is created again. A create whose answer is lost and the next pass make
+// one run: the pass takes the lost create's run as the head's posted run, confirmed, retires its
+// attempt and writes nothing to GitHub, neither a second run of the same verdict nor a patch. The
+// answer is lost where it cannot be read, and where it is a 408, which says GitHub could not answer
+// in time and so whether it took the create is not known.
 func TestALostCreateAndTheNextPassMakeOneRun(t *testing.T) {
 	for _, row := range []struct {
 		name  string
@@ -466,6 +489,11 @@ func requireLostCreateAdopted(t *testing.T, h *mergewindowtest.Harness, logged *
 	}
 }
 
+// GitHub orders filter=latest by completed_at, so a lost create's run can be GitHub's latest while
+// another run of the App at the head has a higher id. The adoption then writes the run unconfirmed
+// in its own transaction, so a failed write after it cannot leave the head confirmed: the pass
+// makes its conservative failure again. Here the write that would unconfirm the row afterwards
+// fails; adopting the run confirmed makes no new run, and the test fails.
 func TestARunAdoptedBesideAHigherRunIsNotConfirmed(t *testing.T) {
 	x := newPair(t)
 	h := x.h
@@ -497,6 +525,11 @@ func TestARunAdoptedBesideAHigherRunIsNotConfirmed(t *testing.T) {
 	requireCreatedLines(t, logged, createdLine(x.p, "posted run not confirmed", again.ID))
 }
 
+// A lost create's run that is not GitHub's latest at its head, as one that completed before the run
+// GitHub shows, gets only its receipt: the head keeps its posted run, which the higher id leaves
+// unconfirmed, and the pass's own rules decide the rest. Here P's held failure is posted, then its
+// success is created with a completion an hour earlier and the answer lost; the next pass finds that
+// run, does not adopt it, and creates P's success again because the conclusion changed.
 func TestALostCreateThatIsNotGitHubsLatestGetsOnlyItsReceipt(t *testing.T) {
 	x := newPair(t)
 	h := x.h
@@ -524,6 +557,15 @@ func TestALostCreateThatIsNotGitHubsLatestGetsOnlyItsReceipt(t *testing.T) {
 	requireCreatedLines(t, logged, createdLine(x.p, "conclusion changed", again.ID))
 }
 
+// A write whose answer GitHub did not give leaves its attempt unresolved, since GitHub may have
+// taken it. post sends a write only until a minute after its reservation (postSendBy), and GitHub
+// ends its work on a request within ten seconds, so a complete read of the head two minutes after
+// the reservation (postSettled) settles the attempt, and the head is read no more for it. A create
+// whose external_id that read does not list is taken as having made no run, and the pass posts the
+// verdict once. Rows: a create GitHub answered 502, or 408, without taking it, and a patch it
+// answered 502 without applying. Negative control: settling only a create whose run a read lists
+// leaves each row's attempt unresolved, and the head is read again every PassInterval for as long
+// as the window judges it.
 func TestAWriteGitHubNeverTookIsSettledByOneRead(t *testing.T) {
 	for _, row := range []struct {
 		name   string
@@ -591,6 +633,12 @@ func requireNoRunLines(t *testing.T, logged *logtest.Buffer, want ...string) {
 	}
 }
 
+// A create of a success whose answer is lost fast, as a hop's 502 is, may still be becoming a run
+// at GitHub for the ten seconds GitHub works on a request. For fifteen seconds after the answer its
+// head is not read and gets no new success, so a second success does not race GitHub's work: a
+// failure still posts at once, and once that time is past the success posts once. Rows: P's verdict
+// stays a success, or Q holds P again. Negative control: no hold makes P's success again ten
+// seconds after the lost one, and the first row fails.
 func TestAFastLostCreateHoldsBackOnlyASuccessForFifteenSeconds(t *testing.T) {
 	for _, heldAgain := range []bool{false, true} {
 		t.Run(fmt.Sprintf("held again %t", heldAgain), func(t *testing.T) {
@@ -620,6 +668,15 @@ func TestAFastLostCreateHoldsBackOnlyASuccessForFifteenSeconds(t *testing.T) {
 	}
 }
 
+// The hold after a lost success lasts its fifteen seconds whatever else happens at the head in
+// them: P leaving the judged heads and coming back, or a second lost create there, a failure, which
+// makes the head due for a read. Five seconds after the lost success the pass makes no success at
+// P. Where P came back, a lost failure at seven seconds brings a read at ten, which the hold P's
+// absence kept leaves without a success too. The read a hold leaves unread keeps the lost success's
+// next read at the hold's end, and that read makes P's success once. Negative controls: without the
+// hold after the answer, the second row makes P's success at five seconds; with the hold dropped
+// in P's absence, the first does; with every next read five minutes on, neither makes it when the
+// hold ends.
 func TestAHoldOnALostSuccessOutlastsItsHeadsAbsenceAndASecondLostCreate(t *testing.T) {
 	for _, absent := range []bool{true, false} {
 		t.Run(fmt.Sprintf("P leaves the window %t", absent), func(t *testing.T) {
@@ -693,6 +750,11 @@ func TestAHoldOnALostSuccessOutlastsItsHeadsAbsenceAndASecondLostCreate(t *testi
 	}
 }
 
+// Only a lost success holds a head that comes back to the judged heads: a lost failure holds no
+// success there. Here GitHub takes P's failure create but answers 502, and P leaves the window two
+// seconds later; three seconds after that P comes back, free. The pass reads P, adopts the lost
+// failure's run, and makes P's success at once. Negative control: a hold on P's return until 75
+// seconds after the failure's reservation leaves P unread, and the pass makes no success.
 func TestALostFailureHoldsNoSuccessAtAReturningHead(t *testing.T) {
 	x := newPair(t)
 	h, w := x.h, x.w
@@ -730,6 +792,11 @@ func TestALostFailureHoldsNoSuccessAtAReturningHead(t *testing.T) {
 	w.require(t, "P back, free", create(x.p, "success", freeTitle(1)), patch(x.q))
 }
 
+// A read of a head that is due again later holds no success there, however soon that read falls
+// due: only a lost success holds one. Here P's failure create is answered 502 and the read of P after
+// it is refused, so the window reads P again five minutes later; 3m50s on, P's verdict is a success,
+// and a patch of P answered 502 makes P due. That pass reads P and makes P's success. Negative
+// control: a hold taken from the time of P's next read holds the success, and the test fails.
 func TestAReadDueAgainHoldsNoSuccess(t *testing.T) {
 	x := newPair(t)
 	h, w := x.h, x.w
@@ -768,6 +835,16 @@ func TestAReadDueAgainHoldsNoSuccess(t *testing.T) {
 	w.require(t, "P due again in 70 s", create(x.p, "success", freeTitle(1)), patch(x.q))
 }
 
+// A create of a success holds its head from before it is sent, so a pass cut off while GitHub
+// holds the create leaves the hold behind. Here GitHub holds P's success create. The old pass's send
+// then ends by its client's timeout, by the cancel of the pass that a rolling update's SIGTERM
+// makes, or with the loss of its lease; a successor pass runs five seconds later, inside
+// createLands, and GitHub takes the old create after it. The successor makes no success while the
+// create is in flight, and a read after the hold adopts the old create's run, so P has one success
+// run. With its lease lost, the old session records GitHub's late answer as a receipt, and the read
+// adopts the receipt's run, which is GitHub's latest at P with no higher run. Negative controls: a
+// hold written only once the answer is back lets the successor make P's success in the last two
+// rows; a read that adopts no receipt's run makes P's success a second time in the last row.
 func TestAPassCutOffMidCreateLeavesItsHold(t *testing.T) {
 	for _, row := range []string{"client timeout", "pass cancelled", "lease lost"} {
 		t.Run(row, func(t *testing.T) {
@@ -838,6 +915,12 @@ func TestAPassCutOffMidCreateLeavesItsHold(t *testing.T) {
 	}
 }
 
+// post sends a write only until PostSendBy after its reservation, counted from the reservation and
+// not from the send. Here the reservation waits on the installation's lock (publicationJournal.reserveCheckWrite) while the
+// clock moves half of PostSendBy, then GitHub holds P's create unanswered: half of PostSendBy more
+// ends the request, and the pass ends with the create's attempt unresolved. Negative controls:
+// sending the create under the pass's own context, or counting PostSendBy from the send, leaves
+// the pass waiting on GitHub, and the test fails at its give-up.
 func TestAWriteIsSentOnlyUntilPostSendByAfterItsReservation(t *testing.T) {
 	x := newPair(t)
 	h := x.h

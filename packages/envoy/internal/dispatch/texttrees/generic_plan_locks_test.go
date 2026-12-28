@@ -49,6 +49,10 @@ func readInTransaction(t *testing.T, ctx context.Context, conn *pgx.Conn, versio
 	return lockedPartitions(t, ctx, tx)
 }
 
+// Once a detach's first step commits, a cached generic read binding the version as $1 locks only the
+// attached partitions, not the detaching one, so no read of this release waits on a partition
+// retention is dropping. Before the detach the same cached statement locks every partition: a generic
+// plan locks them all before it prunes.
 func TestAGenericReadLocksOnlyAttachedPartitionsOnceADetachsFirstStepCommits(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)

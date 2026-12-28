@@ -43,6 +43,10 @@ func useTestBlockSchema(t testing.TB, value BlockSchema) {
 	t.Cleanup(restore)
 }
 
+// A block[] attribute's name is the kind of the links it makes, so it is one `?kind=` can name and
+// never a structural edge kind; its targets are types whose blocks the link graph holds; only it
+// carries targets. The shipped schema declares five: a plan task's serves, needs, attests and parent,
+// the first of which a check shares, and the shaped a decision and an ask share.
 func TestABlockPointerSchemaDeclaresANameAndTargets(t *testing.T) {
 	wantKinds := []string{"attests", "needs", "parent", "serves", "shaped"}
 	if kinds := LinkKinds(); !slices.Equal(kinds, wantKinds) {
@@ -95,6 +99,12 @@ func TestABlockPointerSchemaDeclaresANameAndTargets(t *testing.T) {
 	}
 }
 
+// A block[] value is decided by the one table @legion/contracts holds, the same way whether it is
+// read from markdown or checked in a tree, and a refused one with the reason its row's problem
+// names, where it names one: `testdata/block-pointer-values.json` is generated from
+// DISPATCH_BLOCK_POINTER_VALUES, which `packages/contracts/src/dispatch-block-ref.test.ts` holds
+// this file to. A row that names an attribute holds a well-formed value and tests that
+// attribute's own rule (parentCount), on the attribute it names.
 func TestABlockPointerAttributeDecidesTheSharedCorpus(t *testing.T) {
 	t.Parallel()
 	attr := BlockAttributeSchema{Kind: "block[]", Targets: []string{"requirement"}}
@@ -169,6 +179,9 @@ func sharedPointerRows(t *testing.T) []sharedPointerRow {
 	return rows
 }
 
+// A block[] attribute's targets name built-in blocks the link graph holds: each type the block list
+// (RenderWithBlockOffsets, which GET /api/v1/artifacts/{id}/blocks lists) holds for the corpus is
+// one, and a list item or a table's row or cell, which it never holds, is not.
 func TestBuiltInBlockTargetsAreTheBlocksTheBlockListHolds(t *testing.T) {
 	t.Parallel()
 	paths, err := filepath.Glob("testdata/corpus/*.md")
@@ -212,6 +225,8 @@ func TestBuiltInBlockTargetsAreTheBlocksTheBlockListHolds(t *testing.T) {
 	}
 }
 
+// A claim's pointers are written in its opening line as markdown reads them, refused by name when
+// malformed, and kept through the browser's Yjs document.
 func TestABlockPointerAttributeRoundTripsThroughMarkdownAndYjs(t *testing.T) {
 	useTestBlockSchema(t, blockPointerTestSchema(nil))
 	const (
@@ -264,6 +279,11 @@ func TestABlockPointerAttributeRoundTripsThroughMarkdownAndYjs(t *testing.T) {
 	}
 }
 
+// A pointer a write introduces is refused, naming what is wrong, when it names a block of a type
+// its attribute does not allow, a block no document holds, a block of an issue neither the
+// writing document's own nor above it, or, under needs, a block of another document; one at an
+// allowed block of its own issue or of an issue above it is accepted, and one the tree before the
+// write already held is never refused, whatever its target has become.
 func TestCheckBlockPointersRefusesATargetItMayNotName(t *testing.T) {
 	value := blockPointerTestSchema(nil)
 	value.Types = append(value.Types,
@@ -323,9 +343,9 @@ func TestCheckBlockPointersRefusesATargetItMayNotName(t *testing.T) {
 		return parse(":::plan_task{#t2 needs=\"" + ref + "\"}\nDo it.\n:::\n")
 	}
 	for _, test := range []struct {
-		name    string
-		tree    *Node
-		prior   *Node
+		name  string
+		tree  *Node
+		prior *Node
 		refusal []string
 	}{
 		{name: "a requirement", tree: claim(requirement)},

@@ -9,10 +9,13 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 )
 
+// The bounds of the outcome step (recordOutcomes).
 const (
-	OutcomeReach      = 24 * time.Hour
+	// OutcomeReach is how far back a process's first step reads a repository's queue reads: a
+	// head that ended before it, while no process's bot read the queue, gets no outcome.
+	OutcomeReach = 24 * time.Hour
 	queueReadsPerStep = 500
-	endsPerStep       = 20
+	endsPerStep = 20
 )
 
 type outcomeState struct {
@@ -345,6 +348,10 @@ func (b *Bot) cause(ctx context.Context, repo string, run GroupRun, members []Qu
 	return cause, err
 }
 
+// FailedConclusion is whether a run's conclusion is a failure that removes its merge group's pull
+// requests from the queue: a conclusion of the fail class of the one table of conclusion classes
+// (cievidence.Conclusion.Class). A run still going, cancelled, skipped, neutral or passed did not
+// fail. The bot's outcomes and the shadow route's comparison read a run's failure by it alone.
 func FailedConclusion(conclusion string) bool {
 	return cievidence.Conclusion(conclusion).Class() == cievidence.ClassFail
 }

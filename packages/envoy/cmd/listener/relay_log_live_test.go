@@ -101,7 +101,13 @@ func startHeartbeat(t *testing.T) *sessionBeat {
 			}
 			h.mu.Lock()
 			if h.port != 0 && !h.silence {
-				if status, err := beatRegistration(ctx, client, h.port, h.body); (err != nil || status != http.StatusOK) && ctx.Err() == nil {
+				answer, err := beatRegistration(ctx, client, h.port, h.body)
+				var status int
+				if err == nil {
+					status = answer.StatusCode
+					_ = answer.Body.Close()
+				}
+				if (err != nil || status != http.StatusOK) && ctx.Err() == nil {
 					t.Errorf("a heartbeat to port %d answered %d: %v", h.port, status, err)
 				}
 			}
@@ -129,19 +135,14 @@ func (h *sessionBeat) quiet(on bool) {
 	h.silence = on
 }
 
-func beatRegistration(ctx context.Context, client *http.Client, port int, body string) (int, error) {
+func beatRegistration(ctx context.Context, client *http.Client, port int, body string) (*http.Response, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://127.0.0.1:"+strconv.Itoa(port)+"/v1/interests/subscribe", strings.NewReader(body))
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	request.Header.Set("Authorization", "Bearer "+listenerTestToken)
 	request.Header.Set("Content-Type", "application/json")
-	answer, err := client.Do(request)
-	if err != nil {
-		return 0, err
-	}
-	_ = answer.Body.Close()
-	return answer.StatusCode, nil
+	return client.Do(request)
 }
 
 type splitSession struct {
@@ -186,6 +187,26 @@ func (s *splitSession) nextOf(t *testing.T, text string) listenertest.Frame {
 	}
 }
 
+// The relay log records of listeners at this head split by listener, process, relay and run. The
+// first listener, A, with the setting on, relays two sessions whose events interleave: a relay
+// start, a run replaced by a new epoch, a pause that forgets frames and keeps its probe, a
+// reconnect within the new run, a registration of the same epoch that adds a topic, whose probe
+// finds the filter changed and starts the run's new pass at once, which recreates the consumer,
+// and a relay end by a move to the second listener, B, with the setting off, while a receipt is
+// open. A marker stored for the first session then reaches it through B, and a registration
+// through A takes the session back from B: A's new relay start names a machine move, which A's
+// /metrics counts, and the session moves on to B again. A third process, C, of A's machine id
+// takes the binding from A, its bind record naming holder
+// with the evidence of the test's own read of the durable while A held it, and relays a third
+// session. A fourth, tagged D, of that machine id makes a first bind that finds no holder and, once
+// its durable is deleted, binds again; the relay start its first gain makes for a fifth session is
+// held after its judgment until D's second bind and that bind's start of the session are
+// written, and its record still names the first bind. Every relay start names its move kind:
+// none for a start a gain did not make of a session no other machine relayed before it, machine
+// for A's start of the session back from B, and binding or none for a gain start as the
+// binding-move rule counts it or not. Every gain start joined to its bind by bind id gives, by
+// that rule, each process's binding series, and the starts that name a machine move its machine
+// series; B writes none of these records.
 func TestTheRelayLogRecordsSplitByListenerRelayAndRun(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -357,7 +378,7 @@ func TestTheRelayLogRecordsSplitByListenerRelayAndRun(t *testing.T) {
 	fourthInfo, fifthInfo := sessionConsumerInfo(t, publisher, fourth), sessionConsumerInfo(t, publisher, fifth)
 	unbound := awaitDurableInfo(t, publisher, durable, false)
 	startedFrom := serverNow(t, publisher)
-	d := startMoveListener(t, uri, machineA, true, relayLogOn)
+	d := startMoveListenerOf(t, fastHealthMoveListenerBinary(t), uri, machineA, true, relayLogOn)
 	startedTo := serverNow(t, publisher)
 	registerMoveSession(t, d, fourth)
 	registerMoveSession(t, d, fifth)

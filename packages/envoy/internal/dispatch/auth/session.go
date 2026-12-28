@@ -17,19 +17,29 @@ import (
 	"time"
 )
 
+// SessionMaxAgeSeconds is the lifetime in seconds of a newly issued session cookie.
 const SessionMaxAgeSeconds = 30 * 24 * 60 * 60
 
 const (
 	sessionCookieName = "dsession"
-	sessionFormat     = "2"
+	sessionFormat = "2"
 )
 
 const fingerprintLabel = "dispatch signing key fingerprint v1"
 
+// SigningKeys is the set of keys session cookies are signed with and the refresh tokens Dispatch
+// stores are sealed under (DISPATCH_SIGNING_KEY): the current key first, which signs every new
+// cookie and seals every new refresh token, then the keys still accepted, each of which verifies a
+// cookie and opens a seal. A rotation adds the new key second, moves it first, and later drops the
+// old one, so a cookie or a seal made under either key stays good while every process moves. The
+// zero value is the empty set, which BuildAppContext refuses.
 type SigningKeys struct {
 	keys []string
 }
 
+// ParseSigningKeys parses DISPATCH_SIGNING_KEY: one key, or several separated by whitespace, the
+// first the current key, refused as the shared agent token setting is refused (an empty or
+// repeated entry, named by its position and never its value).
 func ParseSigningKeys(setting string) (SigningKeys, error) {
 	entries, err := parseSettingEntries(setting)
 	if err != nil {
@@ -38,6 +48,8 @@ func ParseSigningKeys(setting string) (SigningKeys, error) {
 	return SigningKeys{keys: entries}, nil
 }
 
+// SingleSigningKey is the set of the one key key, read whole (a key kept in a file, or one
+// generated for this process), or the empty set when key is empty.
 func SingleSigningKey(key string) SigningKeys {
 	if key == "" {
 		return SigningKeys{}
@@ -45,10 +57,14 @@ func SingleSigningKey(key string) SigningKeys {
 	return SigningKeys{keys: []string{key}}
 }
 
+// Empty reports whether the set holds no key.
 func (k SigningKeys) Empty() bool {
 	return len(k.keys) == 0
 }
 
+// Derive returns, for each key of the set, the current one first, the 32-byte key HKDF-SHA256
+// derives from it with info and no salt: a key for info's one purpose that reveals no signing key.
+// The refresh-token seal derives its keys here, as SignFor derives its own.
 func (k SigningKeys) Derive(info string) [][]byte {
 	derived := make([][]byte, 0, len(k.keys))
 	for _, key := range k.keys {
@@ -65,6 +81,9 @@ func deriveKey(key, info string) []byte {
 	return derived
 }
 
+// Fingerprints names each key of the set, the current one first, without revealing it: the
+// lowercase hex of the first 16 bytes of HMAC-SHA256 under the key of fingerprintLabel. Two
+// processes compare them to tell whether they hold the same keys.
 func (k SigningKeys) Fingerprints() []string {
 	fingerprints := make([]string, 0, len(k.keys))
 	for _, key := range k.keys {
@@ -73,6 +92,8 @@ func (k SigningKeys) Fingerprints() []string {
 	return fingerprints
 }
 
+// LoadOrCreateSigningKey reads the per-server HMAC key, a set of the one key the file holds. If
+// missing, a fresh 32-byte base64url key is generated and written with mode 0600.
 func LoadOrCreateSigningKey(path string) (SigningKeys, error) {
 	data, err := os.ReadFile(path)
 	if err == nil {
@@ -91,6 +112,9 @@ func LoadOrCreateSigningKey(path string) (SigningKeys, error) {
 	return SingleSigningKey(key), nil
 }
 
+// NewSigningKey returns a fresh 32-byte key as base64url text. LoadOrCreateSigningKey calls it to
+// make the key it keeps in the data directory, and cmd/dispatch's dev sign-in calls it for a key
+// of its own process.
 func NewSigningKey() string {
 	return RandomToken("", 32)
 }
@@ -101,10 +125,17 @@ func mac(payload, key string) []byte {
 	return hash.Sum(nil)
 }
 
+// SignFor returns the lowercase hex HMAC-SHA256 of payload under a key derived from the set's
+// current key for purpose alone (purposeMAC). A value signed for one purpose therefore verifies
+// neither for another purpose nor as a session cookie, whose MAC is made under the signing key
+// itself, and a session cookie verifies for no purpose. Each caller names its own purpose, a
+// label no other use of the signing key shares. keys must not be empty.
 func (k SigningKeys) SignFor(purpose, payload string) string {
 	return hex.EncodeToString(purposeMAC(purpose, payload, k.keys[0]))
 }
 
+// VerifyFor reports whether signature is SignFor(purpose, payload) under any key of the set, so a
+// value signed before a rotation stays good while its own lifetime lasts.
 func (k SigningKeys) VerifyFor(purpose, payload, signature string) bool {
 	return k.anyKeySigned(signature, func(key string) []byte { return purposeMAC(purpose, payload, key) })
 }
@@ -134,6 +165,9 @@ func purposeMAC(purpose, payload, key string) []byte {
 	return hash.Sum(nil)
 }
 
+// IssueSessionCookie returns a Set-Cookie header value for a 30-day session of the person named
+// by email, signed with keys' current key, Secure when secure is true (cmd/dispatch:
+// DISPATCH_INSECURE_COOKIE unset). keys must not be empty.
 func IssueSessionCookie(email string, generation int64, keys SigningKeys, secure bool) string {
 	return sessionCookieHeader(sessionCookieValue(email, generation, keys), secure)
 }
@@ -152,16 +186,24 @@ func sessionPayload(encodedEmail, generation, expiry string) string {
 	return strings.Join([]string{sessionFormat, encodedEmail, generation, expiry}, ".")
 }
 
+// ClearSessionCookie returns a Set-Cookie header value that immediately
+// invalidates the dsession cookie, Secure when secure is true.
 func ClearSessionCookie(secure bool) string {
 	return cookieHeader(sessionCookieName, "", 0, secure)
 }
 
+// Session is the signed browser session identity, the person's email, its server-revocable
+// generation, and when the cookie stops verifying: the expiry it signs, 30 days after the sign-in
+// that issued it.
 type Session struct {
 	Login      string
 	Generation int64
 	Expires    time.Time
 }
 
+// VerifySession validates the dsession cookie value and returns its signed session generation on
+// success. A cookie signed with any key of keys verifies, so one signed before a rotation stays
+// good until it expires.
 func VerifySession(value string, keys SigningKeys) (Session, bool) {
 	parts := strings.Split(value, ".")
 	if len(parts) != 5 || parts[0] != sessionFormat {
@@ -187,6 +229,8 @@ func VerifySession(value string, keys SigningKeys) (Session, bool) {
 	return Session{Login: string(email), Generation: generation, Expires: time.UnixMilli(expiry)}, true
 }
 
+// SessionFromRequest returns the valid signed session identity, its cookie signed with any key of
+// keys. Identity implementations verify the generation against their server-side store.
 func SessionFromRequest(r *http.Request, keys SigningKeys) (Session, bool) {
 	cookie, err := r.Cookie(sessionCookieName)
 	if err != nil || cookie.Value == "" {
@@ -195,12 +239,15 @@ func SessionFromRequest(r *http.Request, keys SigningKeys) (Session, bool) {
 	return VerifySession(cookie.Value, keys)
 }
 
+// SessionStore persists the generation that makes signed browser sessions
+// revocable. Login ensures a row; authentication reads only.
 type SessionStore interface {
 	EnsureSession(ctx context.Context, login string) (int64, error)
 	CurrentSessionGeneration(ctx context.Context, login string) (generation int64, found bool, err error)
 	RevokeSessions(ctx context.Context, login string) error
 }
 
+// HasSessionCookie reports whether a request selected cookie authentication.
 func HasSessionCookie(r *http.Request) bool {
 	cookie, err := r.Cookie(sessionCookieName)
 	return err == nil && cookie.Value != ""

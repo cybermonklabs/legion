@@ -1,3 +1,7 @@
+// Package filetext is the text test of an uploaded file: whether its bytes are a text file, and
+// the file text Dispatch search reads of it (INFRA-9261). It imports nothing beyond the standard
+// library, so the store, which packages/envoy/infra builds as a module of its own, can run it
+// without linking the S3 and Cloud Storage clients of the file store's package (files).
 package filetext
 
 import (
@@ -6,8 +10,17 @@ import (
 	"unicode/utf8"
 )
 
+// TextLimit is the most bytes of a text file that Dispatch search reads, its file text: 1 MiB,
+// the cap on a Markdown document (MARKDOWN_DOCUMENT_MAX_BYTES), so a file is searched no further
+// than the largest document is (INFRA-9261's decision d-cap).
 const TextLimit = 1 << 20
 
+// Text says whether content is a text file and answers its file text where it is. A file is text
+// when all of its bytes are valid UTF-8 and none is NUL, whatever type its client declared
+// (INFRA-9261's decision d-text): a declared type misses .jsonl, .py and files with no extension,
+// and http.DetectContentType reads 512 bytes only and calls Latin-1 text. The file text is the
+// first TextLimit bytes, cut back to the end of the last whole character, so a character that
+// crosses the limit is left out whole. An empty file is text, with an empty text.
 func Text(content []byte) (string, bool) {
 	if bytes.IndexByte(content, 0) >= 0 || !utf8.Valid(content) {
 		return "", false
@@ -17,6 +30,16 @@ func Text(content []byte) (string, bool) {
 
 const textReadBuffer = 32 << 10
 
+// ReadText is Text of the bytes r holds, read to their end: the text test of a file read from the
+// file store, which holds no more of the file than its first TextLimit bytes and one read's
+// buffer, where reading the whole file first would hold up to files.MaxObjectSize. size is the
+// length the store declares (files.Object.Size), which sizes the text's buffer and nothing else.
+//
+// It stops at the first NUL byte or invalid character and answers not text without reading the
+// rest, so for such a file the reader's own check of the whole body against its hash
+// (files.VerifyingReader) never runs, and the answer rests on the bytes read. That is accepted: the text
+// test checks no file's integrity, and every download of the file still checks its hash. A read
+// that fails answers its error, which is no answer about the file.
 func ReadText(r io.Reader, size int64) (string, bool, error) {
 	head := make([]byte, 0, min(max(size, 0), TextLimit+1))
 	buffer := make([]byte, textReadBuffer)

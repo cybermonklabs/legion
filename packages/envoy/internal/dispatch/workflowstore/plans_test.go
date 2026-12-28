@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
+
 var defaultSteps = []string{"planner", "implementer", "tester", "reviewer", "acceptance:owner"}
 
 func defaultPlan(id, issue string, generation int64) PlanWrite {
@@ -72,6 +73,8 @@ func heldPlan(t *testing.T, pool *store.Pool, id string) Plan {
 	return plan
 }
 
+// A plan is one node of kind plan, part of its issue by one relation tuple, holding its source, its
+// run and its tasks, each attribute stated by one value tuple.
 func TestAPlanIsANodePartOfItsIssue(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	id := uuid.NewString()
@@ -109,6 +112,8 @@ func TestAPlanIsANodePartOfItsIssue(t *testing.T) {
 	}
 }
 
+// PlanOfIssue reads the plan an issue holds under an id as the write answered it, and no plan for
+// an id no plan has, nor for the id of another issue's plan.
 func TestPlanOfIssueReadsThePlanItsIssueHolds(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	id := uuid.NewString()
@@ -128,6 +133,12 @@ func TestPlanOfIssueReadsThePlanItsIssueHolds(t *testing.T) {
 	}
 }
 
+// The source, the document, the version and the tasks of a plan are one fact. A write of a version
+// above the one the node holds replaces all four in one write, appending a value tuple for each,
+// and a write at or below it changes nothing, appends nothing and answers the node as it stands,
+// whatever generation, source and tasks it names. A default plan, which has no version, counts as
+// version 0. The issue, the project and the generation are each set once, whatever the version.
+// Each write is read back from the node.
 func TestAPlanWriteOfAHigherVersionReplacesItsFact(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	document := uuid.NewString()
@@ -309,6 +320,12 @@ func TestAPlanWriteAtTheSameVersionFillsMissingTaskMetadata(t *testing.T) {
 	}
 }
 
+// A plan made with the source default holds its document and version empty, and holds no
+// document, so a later owner's write of the same id leaves no part of the default beside its own
+// fact: the owner's version, above the default's 0, replaces the source, the document, the version
+// and the tasks whole (TestAPlanWriteOfAHigherVersionReplacesItsFact), and the write, a later write
+// of the same default plan and the read of the project all answer the owner's plan as it was
+// written, with no default task and no default source left in it.
 func TestADefaultPlanTakesALaterOwnersPlanWhole(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	closed := t0.Add(time.Hour)
@@ -356,6 +373,7 @@ func planLog(t *testing.T, pool *store.Pool, id string) []loggedTuple {
 	return stated
 }
 
+// A value outside its form is refused ErrPlanInput, naming the field, and writes nothing.
 func TestAPlanWriteRefusesAValueOutsideItsForm(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	for name, change := range map[string]func(*PlanWrite){
@@ -399,6 +417,10 @@ func TestAPlanWriteRefusesAValueOutsideItsForm(t *testing.T) {
 	}
 }
 
+// A step of a plan names the role of the step records its runs make, the part before its `:key`,
+// so a plan takes a step where a record takes its role and refuses it where a record refuses that
+// role: a role of 32 characters is taken by both, one of 33 or one outside the record's grammar
+// is refused by both, the plan's refusal ErrPlanInput naming the step and its role.
 func TestAPlanStepTakesTheRolesAStepRecordTakes(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	longest, over := strings.Repeat("r", 32), strings.Repeat("r", 33)
@@ -435,6 +457,7 @@ func TestAPlanStepTakesTheRolesAStepRecordTakes(t *testing.T) {
 	}
 }
 
+// An id the plan of one issue holds is refused ErrPlanOtherIssue to a write naming another issue.
 func TestAPlanIDOfAnotherIssueIsRefused(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	id := uuid.NewString()
@@ -450,6 +473,8 @@ func TestAPlanIDOfAnotherIssueIsRefused(t *testing.T) {
 	}
 }
 
+// A plan is part of its issue as each step record is, and the read of the issue's steps lists the
+// records alone: the plan of each of its two runs is no step.
 func TestTheStepsOfAnIssueListNoPlan(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	putPlan(t, pool, defaultPlan(uuid.NewString(), "LEG-1", 1), minute(0))
@@ -543,6 +568,14 @@ func variantText(drawn *StepExperiment) string {
 	return drawn.Experiment + "/" + drawn.Variant
 }
 
+// The read of a project lists each issue of it that is done and closed, newest close first, with
+// its plan, the rating of its retro, the first start and the last end of its records, its count of
+// failed steps of kind step, and the experiment and the variant the records of its newest run name,
+// all in one statement: a failed retro and a failed merge are no failed step, and no record here
+// names an experiment, so each issue reads none. An issue still open, an issue done with no close,
+// an issue closed that is not done, an issue of another project, LEGX's among them though its key
+// starts with LEG, and a record of another issue are not read into it; a finished issue Legion
+// never ran is listed with no plan, no rating, no time and no failed step.
 func TestProjectPlansListsEachFinishedIssueInOneStatement(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	closedFirst, closedSecond, closedThird := t0.Add(time.Hour), t0.Add(2*time.Hour), t0.Add(3*time.Hour)
@@ -619,6 +652,12 @@ func TestProjectPlansListsEachFinishedIssueInOneStatement(t *testing.T) {
 	}
 }
 
+// Two issues of one project that closed at one moment are each listed once and whole: each with
+// its own plan, its own rating, its own time and its own count of failed steps, however the rows of
+// the two come out of the statement. The read is compared by issue, since the contract orders only
+// by the close. The owner's plan of LEG-2 names its document at version 1, the first version, and
+// three tasks in neither order of their ids, which the write answers and the read lists as they were
+// written; each expected plan is written out here, not taken from what the store answered.
 func TestProjectPlansListsTwoIssuesClosedAtOneMomentWhole(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	closed := t0.Add(5 * time.Hour)
@@ -669,6 +708,11 @@ func TestProjectPlansListsTwoIssuesClosedAtOneMomentWhole(t *testing.T) {
 	}
 }
 
+// The plan is the newest node of the issue, the one of the highest generation, whatever its source,
+// whatever order the plans were made and written in and however their generations sort as text and
+// their ids sort, and every retro's rating is listed, in the order the retros ran: three, whose
+// scores and reasons are each in neither ascending nor descending order that way, so no sort of
+// the ratings by either is the run order.
 func TestProjectPlansTakesTheNewestPlanAndEveryRating(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	closed := t0.Add(5 * time.Hour)
@@ -715,6 +759,18 @@ func TestProjectPlansTakesTheNewestPlanAndEveryRating(t *testing.T) {
 	}
 }
 
+// Of plans of one generation the read takes the one made last, and of those made at one moment
+// the one of the greatest id. The daemon writes one plan of a generation, under the id it derives
+// from the issue and the generation (the workflow's PlanID), so it never writes two; the route
+// takes any uuid, so the read holds to one plan of a generation whatever the store holds, and these
+// plans, each with the default plan's body (defaultPlan) under an id no derivation gives, are the
+// store's case and not the daemon's. LEG-1's four plans were made at minutes in neither ascending
+// nor descending order as written, and its plan made last has neither the least nor the greatest
+// id, so a read that took the plan made first, or the least or the greatest id where the moments
+// differ, lists another plan; LEG-2's four, made at one moment, have ids in neither order as
+// written, so a read that took the least id lists another. The order the statement answers the
+// rows in is the database's, so this test cannot set which plan is the first or the last row;
+// TestAPlanIsNewerByGenerationThenMadeThenID holds the comparison for every pair of plans.
 func TestProjectPlansTakesThePlanMadeLastThenTheGreatestID(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	seedIssues(t, pool, "LEG",
@@ -750,6 +806,14 @@ func TestProjectPlansTakesThePlanMadeLastThenTheGreatestID(t *testing.T) {
 	}
 }
 
+// A plan is newer than one of a lower generation, then, of one generation, than one made earlier,
+// then, made at one moment, than one of a lesser id, whatever the keys after the first that differs
+// say and whatever the plans' sources. Of these plans, listed oldest first, each is newer than
+// every plan before it, than none after it and not than itself, and newer than nil, the read's plan
+// before its first row; so the read takes one plan of an issue whatever order its rows come in. The
+// oldest plan and the one of generation 2 made at minute 30 with the lesser id are owners' plans,
+// the rest default plans, so a rule that took an owner's plan over a default one, before the
+// generation or as a tie of it, finds an owner's plan newer than a plan after it.
 func TestAPlanIsNewerByGenerationThenMadeThenID(t *testing.T) {
 	plans := []MadePlan{
 		{Plan: Plan{ID: "9c000000-0000-4000-8000-000000000000", Generation: 1, Source: PlanSourceOwner}, Made: minute(50)},
@@ -773,6 +837,12 @@ func TestAPlanIsNewerByGenerationThenMadeThenID(t *testing.T) {
 	}
 }
 
+// A finished issue names the experiment and the variant the records of its newest run name, its
+// highest generation, and none where those records name none. LEG-1's first run names planning/a
+// and its second planning/b, the second's record written first, so a read that took the variant of
+// an older run, or of the first record it met, answers planning/a. LEG-2's records name none, and
+// LEG-3's first run names one while its newest names none yet, as a run whose variant still waits
+// for Dispatch's route does: it names none, never the older run's.
 func TestAFinishedIssueNamesItsVariant(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	seedIssues(t, pool, "LEG", seededIssue{"LEG-1", "done", new(t0.Add(5 * time.Hour))},
@@ -803,6 +873,9 @@ func TestAFinishedIssueNamesItsVariant(t *testing.T) {
 	}
 }
 
+// The read of some issues' plans answers each issue's plans with the moment each node was made,
+// oldest first, and nothing for an issue Legion never ran or one it was not asked about. It counts
+// every tuple of the issue's plan nodes, the two plans of LEG-1 and none of LEG-2's.
 func TestIssuesPlansAnswersEachIssuesPlansOldestFirst(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	second := putPlan(t, pool, defaultPlan(uuid.NewString(), "LEG-1", 2), minute(10))
@@ -826,6 +899,12 @@ func TestIssuesPlansAnswersEachIssuesPlansOldestFirst(t *testing.T) {
 	}
 }
 
+// One run keeps one plan node, whose made_at is its first write's, and a later version replaces the
+// node's tasks whole, with a value tuple of the new tasks at the moment of its write. So the read
+// answers each version of the run's plan at the moment its own write made it, oldest first: the
+// metrics' fallback timeline then reads each mark by the version in force at its time, not the
+// whole run by the newest. The count of the node's tuples rises with the second version's value
+// tuples, and equals what the log holds of the node.
 func TestIssuesPlansAnswersEachVersionOfARunsPlanAtItsOwnTime(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	id, document := uuid.NewString(), uuid.NewString()
@@ -867,6 +946,8 @@ func TestIssuesPlansAnswersEachVersionOfARunsPlanAtItsOwnTime(t *testing.T) {
 	}
 }
 
+// since and until bound the close: an issue closed at since is listed and one closed at until is
+// not.
 func TestProjectPlansFiltersOnClosedAt(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	early, middle, late := t0.Add(time.Hour), t0.Add(2*time.Hour), t0.Add(3*time.Hour)
@@ -900,6 +981,10 @@ func TestProjectPlansFiltersOnClosedAt(t *testing.T) {
 	}
 }
 
+// A bound finer than the microsecond PostgreSQL holds a close to keeps its meaning for every caller
+// of the read, not the route alone: an issue closed at …00.123456 is before …00.123456001, so a
+// since at that bound leaves it out and an until at it keeps it. pgx encodes a timestamptz by
+// truncating it to the microsecond, which would move each comparison onto the close itself.
 func TestProjectPlansKeepsASubMicrosecondBoundsMeaning(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	closed := time.Date(2026, time.November, 3, 0, 0, 0, 123456000, time.UTC)
@@ -995,6 +1080,14 @@ func seedLearnedFrom(t *testing.T, pool *store.Pool) []IssuePlan {
 	}
 }
 
+// With PlannedOrRated and a Limit the read lists the newest Limit of a project's finished issues
+// that have a plan or a rating, each whole, and the statement keeps them itself: one statement
+// whose rows are those of the listed issues alone, the two nodes of LEG-11, the three of LEG-7 and
+// the one of LEG-5, beside Total, the four issues of the window with a plan or a rating, and
+// FinishedTotal, its twelve finished issues. The newest finished issue has neither a plan nor a
+// rating, and so do most of the others, so a read that cut the issues to the limit before it kept
+// those with a plan or a rating lists others, and one that read every issue and kept them after
+// answers more rows.
 func TestProjectPlansKeepsTheNewestPlannedOrRatedUpToTheLimitInTheStatement(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	kept := seedLearnedFrom(t, pool)
@@ -1027,6 +1120,11 @@ func TestProjectPlansKeepsTheNewestPlannedOrRatedUpToTheLimitInTheStatement(t *t
 	}
 }
 
+// PlannedOrRated and Limit each narrow the read alone, and the window narrows the two counts as it
+// narrows the issues: Total counts the issues of the window the filter keeps, which with no filter
+// is every finished one, and FinishedTotal every finished issue of the window. A window that holds
+// no issue with a plan or a rating lists none and still counts its finished issues. The zero
+// filter lists every finished issue, as the read did before it had one.
 func TestProjectPlansFilterAndLimitEachNarrowTheRead(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	seedLearnedFrom(t, pool)

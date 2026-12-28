@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/testgo"
 )
 
+
 const (
 	countedRowEnv   = "SPECFORM_COUNTED_ROW"
 	countedSizeEnv  = "SPECFORM_COUNTED_SIZE"
@@ -136,6 +137,8 @@ func countedLine(row string, n int, judging, answer string) string {
 	return fmt.Sprintf("%s|%d|%s: %s", row, n, judging, answer)
 }
 
+// findingsAnswer is what a judgment answered, as a counted run writes it and as this build compares
+// it: how many findings, and a digest of every field of each, in their order.
 func findingsAnswer(found []Finding) string {
 	digest := fnv.New64a()
 	for _, finding := range found {
@@ -177,6 +180,10 @@ func profileCounts(path string) (countedJudgment, error) {
 	return counted, lines.Err()
 }
 
+// TestCountedWorkOfOneJudgment is the run of the counted build that the work table counts: it
+// builds the text of the row countedRowEnv names at the n countedSizeEnv names, judges it when
+// countedJudgeEnv is "1", and writes countedMark with what it answered. With no row named it
+// skips.
 func TestCountedWorkOfOneJudgment(t *testing.T) {
 	name := os.Getenv(countedRowEnv)
 	if name == "" {

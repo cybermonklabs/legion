@@ -26,6 +26,12 @@ type lookup interface {
 	commentRecipients(commentID string) ([]threadRecipient, error)
 	primaryDocumentAuthors(issueKey string) ([]string, error)
 	mentionDeliveries(commentID string) (mentionDeliveries, error)
+	// mentionFallbackKeys answers the failed mentions of one comment alone
+	// (mentionDeliveries.fallbackKeys, keyed by session), which is all a comment's edit asks of
+	// its mentions: whether the session a document credits was named by the comment and never
+	// reached by that mention (addAuthorRoutes). It adds no reading of that comment anywhere
+	// else: a comment only an edit asked for is left out of the batch's readings
+	// (lookups.editOnly, lookups.readings).
 	mentionFallbackKeys(commentID string) (map[string]string, error)
 	threadLeaves(commentID string) ([]string, error)
 	intentsOfEvent(eventID int64) []eventIntent
@@ -112,8 +118,8 @@ type lookups struct {
 	mentions     map[string]mentionDeliveries
 	leaves       map[string][]string
 	eventIntents map[int64][]eventIntent
-	editOnly     map[string]struct{}
-	failed       map[string]error
+	editOnly map[string]struct{}
+	failed   map[string]error
 }
 
 func (l *lookups) followers(askID string) ([]string, error) {
@@ -218,6 +224,38 @@ func decodeAuthor(raw []byte, kind, id string) (model.Actor, bool, error) {
 	return author, true, nil
 }
 
+// loadLookups reads what want asks for, one statement per kind that asks anything, so a batch costs
+// at most ten reads however many events it holds: ask followers, thread root authors, message
+// authors, document credits (loadDocumentSessionAuthors), mention deliveries and the fallback
+// copies that own a destination of one (loadMentionDeliveries, two statements), comment recipients
+// (loadCommentRecipients), primary document authors (loadPrimaryDocumentAuthors), the leaves of
+// the batch's threads (loadThreadLeaves) and the delivery intents of the batch's events
+// (loadEventIntents, dispatch://INFRA-7343). Each read is
+// the per-id read the outbox made before, over a set of ids: the same rows, in the same order for
+// each id. Every kind but the issues' is a uuid, read and answered in its canonical form
+// (validIDs, canonicalID); an id that is no uuid is never sent to Postgres, which would refuse the
+// whole statement over it, and is recorded failed, as the per-id read failed on it before - but a
+// reply's reply_to, which then names no thread, has no recipients and fails nothing. The mention
+// read is of two sets of comments at once - the new comments whose destinations read what their
+// mentions did (wanted.mentions) and the comments whose edits ask which of their mentions failed
+// (wanted.editMentions, mentionFallbackKeys) - so it costs its two statements whatever either set
+// holds, and the reading of a comment only an edit asked for is left out of the batch's readings
+// (editOnlyIDs, lookups.readings).
+//
+// A read of ask followers, thread root authors, message authors, mention deliveries or the
+// delivery intents of the batch's events (loadEventIntents, dispatch://INFRA-7343) that fails
+// fails the batch, which is then left unrecorded and read again. A recipient read - document
+// credits, comment recipients, primary document authors or thread leaves - that Postgres refuses
+// is run again
+// over halves of its ids until each refused row is run alone (loadRecipients), and an id whose own
+// run fails fails only the events that asked it: each such event's destinations end at the step
+// that needed it, after its owner topic, route and claimant (eventDestinations), the event's
+// owner's later events are held back from every session key its list neither names nor the event
+// already reached or refused (planChains), and the batch's other events, those that asked the same
+// statement for other ids among them, are untouched. So a row no recipient read can take - a
+// credit list jsonb_array_elements refuses - backs off the events that read it and holds back
+// their owners' later session copies, and nothing else. A recipient read that fails for the stop
+// or for the connection fails every event that asked it, as each run alone would.
 func loadLookups(ctx context.Context, db store.Queryer, want *wanted) (*lookups, error) {
 	found := &lookups{
 		asks: map[string][]string{}, roots: map[string]json.RawMessage{},
@@ -486,6 +524,21 @@ func (m settledMention) beats(current settledMention) bool {
 	return m.target < current.target
 }
 
+// loadMentionDeliveries reads what the mentions of every comment in ids did and which of their
+// destinations fallback rows own (mentionDeliveries), in two statements. Two events ask for a
+// comment: a comment.created that names a mentioned session, which takes the whole reading, both
+// the destinations it adds and the routes a mention's target suppresses (eventDestinations), and
+// a comment.edited whose payload names a mention, which takes that reading's failed mentions
+// alone (lookup.mentionFallbackKeys) and adds no reading to the batch's (editOnlyIDs,
+// lookups.readings). Every other event, resolutions and reopenings included, asks for no comment
+// and suppresses nothing. A comment no attempt was recorded for answers empty sets, so it
+// suppresses nothing either.
+//
+// An attempt that names no session is read under its target alone, as every reading here is, and
+// its target's role is recorded beside it with the state the attempt is in
+// (unpinnedRoleMentions.record), for as long as its send is still coming: that role is all there
+// is to say whose copies of the comment the attempt decides, and its holder is resolved once the
+// batch has read every comment (resolveUnpinnedRoleMentions).
 func loadMentionDeliveries(ctx context.Context, db store.Queryer, ids []string, found *lookups) error {
 	if len(ids) == 0 {
 		return nil
@@ -558,7 +611,7 @@ func loadMentionDeliveries(ctx context.Context, db store.Queryer, ids []string, 
 	}
 	var destination string
 	if _, err := pgx.ForEachRow(held, []any{&commentID, &destination}, func() error {
-		of(commentID).held[destination] = struct{}{}
+		of(commentID).held.add(destination)
 		return nil
 	}); err != nil {
 		return fmt.Errorf("load the batch's fallback copies: %w", err)

@@ -13,6 +13,20 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// TestRegistersWaitEndsWithItsContextAtARefusedAdmissionsRollback ends Register's context at the
+// entry of the rollback of an admission a live peer refused (tryRegister), before pgx sends it
+// (storetest.StatementGate), with the admission's transaction open and holding the registry's
+// lock. Register opens the registry's pool from the configuration of the pool it is handed, so the
+// row hands it a store whose connections the link carries (storetest.LinkedStore), and runs with
+// the link frozen at the rollback, as a database that stops answering while a deploy stops the
+// process, and with it carrying bytes. Register's wait runs on a fake clock the test never moves
+// (Instance.Clock), so only its context's end can end it, and cmd/dispatch reads a Register that
+// answers that context's cancellation as a clean stop. A rollback on a context the stop cannot end
+// waits at the freeze until the test ends, so the frozen row fails at the shared wait for Register,
+// and the carrying row fails on how the rollback ended: the database answers it, where the
+// cancellation must end it unsent. Its row is its own rather than storetest.CancelAtRollback's: a
+// refused admission has written nothing, so what it holds at its rollback is the registry's lock,
+// not a transaction id, and what Register answers is its context's end, not the refusal.
 func TestRegistersWaitEndsWithItsContextAtARefusedAdmissionsRollback(t *testing.T) {
 	t.Parallel()
 	storetest.LinkRows(t, func(t *testing.T, frozen bool) {

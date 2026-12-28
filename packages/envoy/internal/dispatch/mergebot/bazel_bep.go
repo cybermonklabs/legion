@@ -43,6 +43,8 @@ type bazelTestEvidence struct {
 	signal  int32
 }
 
+// FailedTargetsFromBEP keeps labels for failed tests or failed target builds.
+// Without source inputs, the labels cannot name a member or clear the group.
 func FailedTargetsFromBEP(r io.Reader) (*FailedTargetsFile, error) {
 	tests := map[configuredBazelTest]bazelTestEvidence{}
 	var failedBuilds map[string]FailedTarget

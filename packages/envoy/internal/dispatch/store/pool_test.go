@@ -20,6 +20,10 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
+// The pool refuses a second connection to a caller that already holds one of its transactions:
+// that acquisition is what deadlocks the pool once every connection is held by a writer waiting
+// on a lock. A caller that needs a connection of its own opens it elsewhere - the document
+// rooms pool - and a caller that only needs to read does it through its transaction.
 func TestPoolRefusesASecondConnectionInsideATransaction(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
@@ -85,6 +89,8 @@ func TestPoolRefusesASecondConnectionInsideATransaction(t *testing.T) {
 	}
 }
 
+// An open cursor is a held connection too: pgx hands it back when the rows close, so work
+// inside the loop competes with the caller's own cursor for the pool.
 func TestPoolRefusesASecondConnectionInsideAnOpenCursor(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
@@ -142,6 +148,9 @@ func TestPoolRefusesASecondConnectionInsideAnOpenCursor(t *testing.T) {
 	}
 }
 
+// A cursor releases its connection once. A drained cursor closed later must not clear the mark
+// of whatever holds a connection by then - here a transaction opened after the drain, which
+// would otherwise be free to take a second connection and wedge the pool.
 func TestClosingADrainedCursorLeavesALaterHolderMarked(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
@@ -171,6 +180,9 @@ func TestClosingADrainedCursorLeavesALaterHolderMarked(t *testing.T) {
 	}
 }
 
+// A durable document append holds its connection directly, outside any transaction of this
+// pool's, and takes the room's advisory lock on it. A second connection under that is the same
+// deadlock, so the same refusal covers it.
 func TestPoolRefusesASecondConnectionWhileOneIsHeld(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
@@ -187,6 +199,9 @@ func TestPoolRefusesASecondConnectionWhileOneIsHeld(t *testing.T) {
 	}
 }
 
+// Reads a caller runs side by side each take one connection: each read's context carries a hold
+// mark of its own, so one read's open cursor does not refuse the other, while each is still
+// refused a second connection of its own, and a caller already holding one is refused them all.
 func TestConcurrentReadsEachHoldOneConnection(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
@@ -230,6 +245,11 @@ func TestConcurrentReadsEachHoldOneConnection(t *testing.T) {
 	}
 }
 
+// ReadSideBySide answers the first error, and ends the reads beside it: a read still running is
+// handed the group's cancelled context, and the call waits for it before it answers. A delivery
+// route that read through it with the error dropped would answer an empty window as if it were
+// read, and one whose failed read left its sibling running would hold the request until the
+// sibling's own end.
 func TestReadSideBySideAnswersTheFirstErrorAndEndsTheOtherReads(t *testing.T) {
 	t.Parallel()
 	failed := errors.New("the first read failed")
@@ -253,6 +273,8 @@ func TestReadSideBySideAnswersTheFirstErrorAndEndsTheOtherReads(t *testing.T) {
 	}
 }
 
+// ReadSideBySide refuses a caller that already holds a connection before any read starts, as
+// ForConcurrentRead refuses it.
 func TestReadSideBySideRefusesACallerHoldingAConnectionBeforeAnyRead(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
@@ -272,6 +294,8 @@ func TestReadSideBySideRefusesACallerHoldingAConnectionBeforeAnyRead(t *testing.
 	}
 }
 
+// Each read ReadSideBySide runs holds a mark of its own: one read's open cursor refuses the other
+// read no connection, where reads that shared the caller's mark would refuse it ErrNestedAcquire.
 func TestReadSideBySideGivesEachReadAMarkOfItsOwn(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
@@ -310,6 +334,10 @@ func TestReadSideBySideGivesEachReadAMarkOfItsOwn(t *testing.T) {
 	}
 }
 
+// A goroutine that runs on beside the caller that started it - room sync's lanes, a broadcast's
+// detached delivery - takes a hold mark of its own, which nothing its starter does can set: a
+// transaction the starter opens later, on the mark the goroutine would otherwise have shared,
+// must not refuse that goroutine a connection.
 func TestAConcurrentWorkerKeepsAMarkOfItsOwn(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
@@ -338,6 +366,11 @@ func TestAConcurrentWorkerKeepsAMarkOfItsOwn(t *testing.T) {
 	}
 }
 
+// Listener hands out a connection of its own, outside the shared pool: one taken while every shared
+// connection is held is still served, it receives notifications, and once it is closed the next
+// call is served too. The shared pool here holds four connections rather than store.sharedPoolSize:
+// the property is the same at any size, and holding every connection of the shared pool while
+// the other packages' tests share the server would push a default Postgres past its hundred.
 func TestListenerIsServedWhileTheSharedPoolIsFullyAcquired(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -390,6 +423,11 @@ func TestListenerIsServedWhileTheSharedPoolIsFullyAcquired(t *testing.T) {
 	}
 }
 
+// RoomAppends hands out connections of a pool of its own: a connection taken there is not one of
+// the shared pool's, names itself dispatch-room-appends to Postgres, and is counted by Use, which
+// the process drain waits on (cmd/dispatch's waitUntilIdle) before it closes the pool. A rooms
+// connection names itself dispatch-rooms, so pg_stat_activity tells a load from a room's append
+// and both from a request.
 func TestRoomAppendsIsAPoolOfItsOwnThatUseCounts(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
@@ -449,6 +487,10 @@ func TestRoomAppendsIsAPoolOfItsOwnThatUseCounts(t *testing.T) {
 	}
 }
 
+// Close waits for every connection in use to come back, and the health probe answers for as long
+// as it waits: a caller waiting on Close (cmd/dispatch's closePool) asks it whether the connection
+// it waits on will ever come back. Use keeps counting that connection, and once Close has returned
+// the health probe's pool has closed too.
 func TestHealthyAnswersWhileCloseWaitsForAConnectionInUse(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
@@ -493,6 +535,12 @@ func TestHealthyAnswersWhileCloseWaitsForAConnectionInUse(t *testing.T) {
 	}
 }
 
+// The event log's safe horizon observes on a pool of its own: with every shared connection held,
+// as under request load, an observation - the shape of the batch events.Horizon sends, one short
+// transaction that takes a transaction id and then reads pg_locks for the event writers - and the
+// stall diagnosis's single-row read are still served. Queued behind the shared pool, the
+// observation holds back every live reader of the event log for as long as the requests ahead of
+// it take.
 func TestHorizonIsServedWhileTheSharedPoolIsFullyAcquired(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -560,6 +608,13 @@ func TestHorizonIsServedWhileTheSharedPoolIsFullyAcquired(t *testing.T) {
 	}
 }
 
+// A refusal is keyed and logged by the call site that asked for the connection: one caller
+// tripping the guard in a loop logs its stack once, and another caller still logs its own.
+// Leaving Begin's guard to BeginTx, instead of to the unexported begin both entry points share,
+// records Begin's own frame instead, which is no call site at all - every caller the compiler
+// gives no inlined copy of Begin, a transaction opened through an interface (refs.Pool) among
+// them, then shares that single key and only the first of them ever logs a stack.
+//
 //nolint:paralleltest // it clears and reads the process's loggedSites and swaps the default logger (logtest.SetDefault) to count the refusal lines, both of which every refusal in the process writes.
 func TestEachBeginRefusalIsKeyedToItsCaller(t *testing.T) {
 	database := openTestStore(t)
@@ -699,6 +754,9 @@ func TestAFailedCommitStepIsToldFromACommitThatRan(t *testing.T) {
 	}
 }
 
+// A layer that installs its commit step inside another's keeps both: the step already on the
+// context runs first, an error from it ends the commit before the later step, and
+// WithoutBeforeCommit takes every step off.
 func TestWithBeforeCommitKeepsTheStepAlreadyOnTheContext(t *testing.T) {
 	t.Parallel()
 	var ran []string
@@ -739,6 +797,8 @@ func TestWithBeforeCommitKeepsTheStepAlreadyOnTheContext(t *testing.T) {
 	}
 }
 
+// begin composes request-write steps, in installation order, before ordinary steps.
+// WithoutRequestWriteCommit removes only the request-write steps; WithoutBeforeCommit removes both.
 func TestBeforeCommitOfOrdersRequestWriteStepsFirst(t *testing.T) {
 	t.Parallel()
 	var ran []string

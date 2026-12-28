@@ -12,6 +12,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
+// Each row catches a change in what may protect another pull request: stale approvals, each
+// required check's own result at the head (failed, still running, with no passing run, or
+// passed), missing reads, GitHub's conflict answer, and the queue exception are independent
+// inputs. The repository requires the window's own check run too, which never counts, and a check
+// it does not require holds nothing, failed or running. A ready row's basis names the head where
+// an approval at the head stands, whatever its place among the approvals, else the commit of its
+// first standing approval: an approval of an earlier head counts at every later one, whatever
+// commits follow it, as GitHub counts it, and the required checks still decide at the head.
 func TestReadyPullRequest(t *testing.T) {
 	t.Parallel()
 	const head, older = "abcdef0123456789", "fedcba9876543210"
@@ -219,6 +227,9 @@ func TestReadyPullRequest(t *testing.T) {
 	})
 }
 
+// A pull request ready on its approval is ready since the earliest standing approval that makes
+// it ready was given, at its head or at an earlier one. The queued basis, or an approval whose time
+// no record holds, gives no time.
 func TestReadySinceIsWhenTheApprovalThatMakesItReadyWasGiven(t *testing.T) {
 	t.Parallel()
 	const head = "abcdef0123456789"

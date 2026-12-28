@@ -14,8 +14,12 @@ import (
 	"github.com/google/go-github/v93/github"
 )
 
+// ErrNoActionsWrite means the merge-group cancel App's installation has not granted Actions
+// write, so no run can be force-cancelled with it.
 var ErrNoActionsWrite = errors.New("the installation lacks actions: write")
 
+// ActionsGrantError identifies the installation whose grant lacks actions: write. The cancel
+// client sends no mint and no force-cancel for it.
 type ActionsGrantError struct {
 	InstallationID int64
 }
@@ -54,6 +58,16 @@ type cancelToken struct {
 	installation int64
 }
 
+// CancelClient is the merge-group cancel's own GitHub App client: a second App, apart from the one
+// every other part of Dispatch calls GitHub as, built by New for that App and offering the cancel's
+// reads and its force-cancel and nothing else. Every token it holds names one repository by its
+// name and holds one of two permission sets: Actions read with Contents read, or Actions write
+// alone, never the installation-wide token the primary App's Token mints. It sends no GraphQL
+// query. Its App JWT calls (installation lookups, grant reads and mints) are held and recorded
+// under the App's own scope, AppIDScope, so a limit either App meets holds that App alone; its
+// calls with a token are held and recorded under the token's installation (InstallationScope).
+//
+// Its tokens are cached in this process alone (token). A nil *CancelClient answers ErrNoAppKey.
 type CancelClient struct {
 	client *Client
 
@@ -61,16 +75,34 @@ type CancelClient struct {
 	tokens map[cancelTokenKey]cancelToken
 }
 
+// ReadToken takes the cancel's read token for owner/repo and answers GitHub's expiry for it:
+// Actions read and Contents read on that repository alone, which read its workflows' runs, one
+// run, a branch's ref and a compare (token). The token itself stays in the client. An
+// installation whose grant lacks either read mints nothing, and is ErrNoActionsRead or
+// ErrNoContentsRead.
 func (c *CancelClient) ReadToken(ctx context.Context, owner, repo string) (time.Time, error) {
 	token, err := c.token(ctx, owner, repo, cancelReads)
 	return token.expires, err
 }
 
+// WriteToken takes the cancel's write token for owner/repo and answers GitHub's expiry for it:
+// Actions write on that repository alone, which force-cancels its runs (token). The token itself
+// stays in the client. An installation whose grant lacks Actions write mints nothing, and is an
+// *ActionsGrantError.
 func (c *CancelClient) WriteToken(ctx context.Context, owner, repo string) (time.Time, error) {
 	token, err := c.token(ctx, owner, repo, cancelWrites)
 	return token.expires, err
 }
 
+// ForceCancel force-cancels run runID of owner/repo (POST
+// /repos/{owner}/{repo}/actions/runs/{run_id}/force-cancel) with the write token and answers
+// GitHub's status: 202 where GitHub took the cancel and 409 where the run had already completed,
+// both of which leave the run ended, and any other status for the caller to judge. The error is a
+// call that got no answer; a limit the shared ledger holds the installation to (a held
+// *RateLimitError, with nothing sent) or one GitHub answered (a *RateLimitError beside its
+// status); or the write token's own failure, where an installation whose grant lacks Actions write
+// is an *ActionsGrantError and sends no force-cancel. A 401, and a 403 that is no rate limit, drop
+// the token (refused).
 func (c *CancelClient) ForceCancel(ctx context.Context, owner, repo string, runID int64) (int, error) {
 	token, err := c.token(ctx, owner, repo, cancelWrites)
 	if err != nil {
@@ -90,6 +122,14 @@ func (c *CancelClient) ForceCancel(ctx context.Context, owner, repo string, runI
 	return status, nil
 }
 
+// Read is GET path, an API path with its query under /repos/{owner}/{repo}/ (owner and repo
+// path-escaped), with owner/repo's read token: GitHub's complete answer within the client's
+// response limit of 1 MiB, past which it is a *ResponseTooLargeError. A non-empty etag is sent as
+// If-None-Match, so GitHub answers 304 with no body where nothing changed, at no cost to the rate
+// limit. A path outside that repository, or with an empty, `.` or `..` segment, is refused and
+// sends nothing. Every status is the caller's to read, as Client.Read's is: a limit GitHub answers
+// is recorded under the installation's scope, and a 401, or a 403 that is no rate limit, drops the
+// token (refused).
 func (c *CancelClient) Read(ctx context.Context, owner, repo, path, etag string) ([]byte, int, http.Header, error) {
 	if c == nil {
 		return nil, 0, nil, ErrNoAppKey
@@ -106,7 +146,7 @@ func (c *CancelClient) read(ctx context.Context, owner, repo, target, etag strin
 	if err != nil {
 		return nil, 0, nil, nil, err
 	}
-	body, status, header, response, err := c.client.readRESTResponse(ctx, http.MethodGet, target, token.token,
+	body, status, header, response, err := c.client.readRESTResponse(Unconditional(ctx), http.MethodGet, target, token.token,
 		restOptions{scope: InstallationScope(token.installation), etag: etag, limit: responseLimit, raw: true}, nil)
 	if err == nil {
 		c.refused(owner, repo, cancelReads, token, status, rateLimitAt(status, header, body, c.client.limitNow()) != nil)
@@ -114,6 +154,13 @@ func (c *CancelClient) read(ctx context.Context, owner, repo, target, etag strin
 	return body, status, header, response, err
 }
 
+// ReadListPages visits each HTTP 200 page of path with owner/repo's scoped read token.
+// The shared paginator keeps path and its filters, taking only consecutive page numbers
+// from GitHub's links, even when they name /repositories/{id}/ instead of /repos/{owner}/{repo}/.
+// Each attempt resolves its token inside retry's context, so a retry can mint a fresh
+// token and observes those calls too. A nil retry sends each page once.
+// Returning true from visit stops before following or validating another page's link,
+// so a caller can split a creation window after its first page reports too many runs.
 func (c *CancelClient) ReadListPages(ctx context.Context, owner, repo, path string, perPage int, retry PageRetry, visit func([]byte, int) (bool, error)) error {
 	if c == nil {
 		return ErrNoAppKey

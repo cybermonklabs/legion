@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+// StoreSource serves one issue for one reader and a single database snapshot.
 type StoreSource struct {
 	q          store.Queryer
 	issue      string
@@ -30,6 +32,24 @@ func NewStoreSource(q store.Queryer, issue string, who model.Actor, viewer model
 	return &StoreSource{q: q, issue: issue, actor: refs.VisibilityArg(who), viewer: access.VisibilityArgument(viewer)}
 }
 
+// Visibility or retirement may change after a page, but its checkpoint must keep its place.
+func (s *StoreSource) ResolveArtifactOrder(ctx context.Context, artifactID string) (string, bool, error) {
+	id, err := uuid.Parse(artifactID)
+	if err != nil {
+		return "", false, nil
+	}
+	var order string
+	err = s.q.QueryRow(ctx, `select '3' || a.created_at::text || '/' || a.ref_key
+		from artifacts a where a.id=$1::uuid and a.issue_key=$2 and a.kind='doc'`, id.String(), s.issue).Scan(&order)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("read the document checkpoint: %w", err)
+	}
+	return order, true, nil
+}
+
 func visible(kind, id string) string { return refs.VisibleKind(kind, id, "$4") }
 
 func visibleDocumentWith(a, actor, viewer string) string {
@@ -40,11 +60,14 @@ func visibleDocumentWith(a, actor, viewer string) string {
 
 func (s *StoreSource) Before(at time.Time, id string) { s.beforeTime = &at; s.beforeID = id }
 
+// CommentPosition orders root comments with equal timestamps by their IDs.
 type CommentPosition struct {
 	MadeAt time.Time
 	ID     string
 }
 
+// CommentWindow bounds the root comments of one issue page. A root cursor
+// carries these endpoints so a new comment cannot shift an in-progress page.
 type CommentWindow struct {
 	Oldest   *CommentPosition
 	Newest   *CommentPosition

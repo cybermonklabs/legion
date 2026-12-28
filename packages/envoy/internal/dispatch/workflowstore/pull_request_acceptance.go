@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+// MadeByDaemon requires proof from the credential that first wrote the run.
 func (s Step) MadeByDaemon() bool {
 	return s.MadeBy.Proven && s.madeByDaemonSession()
 }
@@ -17,6 +18,7 @@ func (s Step) madeByDaemonSession() bool {
 	return s.MadeBy.Kind == "session" && contracts.IsLegionDaemonSession(s.MadeBy.ID)
 }
 
+// IsLegionPR reports whether the head is on the issue's Legion branch or a proven daemon run names it.
 func IsLegionPR(ctx context.Context, q store.Queryer, issueKey, repo string, number int, headBranch string) (bool, error) {
 	if IsLegionBranch(issueKey, headBranch) {
 		return true, nil
@@ -28,6 +30,7 @@ func IsLegionPR(ctx context.Context, q store.Queryer, issueKey, repo string, num
 	return hasProvenDaemonRun(runs, repo, number), nil
 }
 
+// IsLegionBranch reports whether headBranch is the issue's default or task branch.
 func IsLegionBranch(issueKey, headBranch string) bool {
 	branch, ok := strings.CutPrefix(headBranch, "legion/")
 	if !ok || issueKey == "" {
@@ -51,6 +54,8 @@ func namesPullRequest(pr *StepPullRequest, repo string, number int) bool {
 	return pr != nil && pr.Number == number && strings.EqualFold(pr.Repo, repo)
 }
 
+// AcceptanceForPR returns the newest acceptance of the kind the pull request requires.
+// The caller uses AcceptedCommit to judge whether that run actually accepted a commit.
 func AcceptanceForPR(ctx context.Context, q store.Queryer, issueKey, repo string, number int, headBranch string) (Step, bool, error) {
 	runs, err := IssueSteps(ctx, q, issueKey)
 	if err != nil {
@@ -91,6 +96,7 @@ func laterAssigneeAcceptance(run, newest *Step) bool {
 	return run.ID > newest.ID
 }
 
+// AcceptedCommit reports the commit accepted by a passing run with a valid end commit.
 func AcceptedCommit(s Step) (string, bool) {
 	if s.Result != ResultPassed || !commitid.Valid(s.EndCommit) {
 		return "", false

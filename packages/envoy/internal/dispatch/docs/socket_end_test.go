@@ -321,6 +321,11 @@ func TestAnEndedSocketsFilterCompletesNoMessageAfterTheEnd(t *testing.T) {
 	}
 }
 
+// ygo ends a socket it sent a close frame by shutting its write side and reading on until the page
+// closes, so a reset does not lose the frame, and closes at once where the connection cannot shut
+// its write side alone (the pinned fork's peer.go, lingerClose). Each connection Dispatch puts
+// under a document socket shuts the write side of the TCP connection beneath it: the page reads
+// the end of the stream and can still send, and the server still reads what it sends.
 func TestADocumentSocketsConnectionsShutTheirWriteSideAlone(t *testing.T) {
 	t.Parallel()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -332,14 +337,14 @@ func TestADocumentSocketsConnectionsShutTheirWriteSideAlone(t *testing.T) {
 		name string
 		wrap func(net.Conn) net.Conn
 	}{
-		{"the upgrade's process header", func(conn net.Conn) net.Conn { return &processHeaderConn{Conn: conn} }},
+		{"the upgrade's process header", func(conn net.Conn) net.Conn { return &upgradeHeaderConn{Conn: conn} }},
 		{"the awareness filter", func(conn net.Conn) net.Conn { return &awarenessLimitConn{Conn: conn} }},
 		{"the socket's end", func(conn net.Conn) net.Conn {
 			return &socketEndConn{Conn: conn, end: newSocketEnd(context.Background(), context.Background())}
 		}},
 		{"all three, as ServeHTTP stacks them", func(conn net.Conn) net.Conn {
 			return &socketEndConn{
-				Conn: &awarenessLimitConn{Conn: &processHeaderConn{Conn: conn}},
+				Conn: &awarenessLimitConn{Conn: &upgradeHeaderConn{Conn: conn}},
 				end:  newSocketEnd(context.Background(), context.Background()),
 			}
 		}},

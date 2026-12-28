@@ -34,6 +34,8 @@ const (
 	AttributeVerdict         = "verdict"
 )
 
+// The three verdicts of an attestation, the daemon's words. VerdictRead is a reviewer's completed
+// read of the work, which is no approval: only a pass is.
 const (
 	VerdictPass = "pass"
 	VerdictFail = "fail"
@@ -46,6 +48,10 @@ var attestationFact = []string{
 	AttributeRun, AttributeEntry, AttributeAttempt, AttributeSourceHead, AttributeReadHead, AttributeVerdict, AttributeReport,
 }
 
+// AttestationWrite states the whole fact for one key (AttestationID). Step is the attesting run's
+// step record id, a UUID. Entry and Attempt are its entry and join attempt, zero or more.
+// SourceHead and ReadHead are commits. Report is the handoff UUID or "" where none was named.
+// The route takes Project from the issue's row, not the request.
 type AttestationWrite struct {
 	Issue, Project                        string
 	Generation                            int64
@@ -59,6 +65,12 @@ type AttestationWrite struct {
 	SourceHead, ReadHead, Verdict, Report string
 }
 
+// Attestation is one attestation as its node holds it, with Writer and WrittenAt, the actor and
+// the moment of the write that last set its fact (the newest of its value tuples). Report is ""
+// where the attesting completion named no handoff.
+//
+// Attestation nodes keep evidence even after a task leaves the plan. With both block IDs in
+// the key, a late report can update its own fact without replacing evidence for a recreated task.
 type Attestation struct {
 	ID, Issue, Project                    string
 	Generation                            int64
@@ -74,6 +86,8 @@ type Attestation struct {
 	WrittenAt                             time.Time
 }
 
+// Record is the attestation as the routes give it: a Report of "" is none, which the record
+// carries as null.
 func (attestation Attestation) Record() model.AttestationRecord {
 	record := model.AttestationRecord{
 		Issue: attestation.Issue, Generation: attestation.Generation, Task: attestation.Task,
@@ -482,6 +496,8 @@ func heldNumber(held map[string]json.RawMessage, name string) (int64, bool, erro
 	return number, true, nil
 }
 
+// heldValueText is the attribute name of a node's held attributes as its value tuple's text holds
+// it: a text as it is and a whole number in decimal, "" where the node holds none.
 func heldValueText(held map[string]json.RawMessage, name string) (string, error) {
 	raw, holds := held[name]
 	if !holds {

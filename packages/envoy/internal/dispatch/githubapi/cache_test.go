@@ -34,6 +34,11 @@ func TestProxyCacheSharesIdenticalReads(t *testing.T) {
 	}
 }
 
+// readTogether sends readers identical reads of path through the proxy and the cache, and lets
+// GitHub answer, by closing release, only once every reader waits in the cache for the shared
+// answer: none can then be answered from an entry another reader's read left, so the upstream
+// count shows whether they shared one read. It warms the repository's token first, so that a
+// reader's first wait on its context is the cache's (joinedCacheContext).
 func readTogether(t *testing.T, client *githubapp.Client, cache *responseCache, path string, readers int, release chan struct{}) []*httptest.ResponseRecorder {
 	t.Helper()
 	var once sync.Once
@@ -208,6 +213,30 @@ func TestProxyCacheReplacesAChangedAnswer(t *testing.T) {
 	}
 }
 
+func TestAProxyMissReadSendsNoClientETag(t *testing.T) {
+	t.Parallel()
+	client, fake := newProxyRig(t)
+	var validators []string
+	fake.read = func(w http.ResponseWriter, r *http.Request) {
+		validators = append(validators, r.Header.Get("If-None-Match"))
+		w.Header().Set("ETag", `"pull-706"`)
+		if r.Header.Get("If-None-Match") == `"pull-706"` {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		_, _ = fmt.Fprint(w, `{"title":"unchanged"}`)
+	}
+	path := "repos/acme/web/pulls/706"
+	for i := range 2 {
+		if got := cacheRequest(client, newResponseCache(), path); got.Code != http.StatusOK || got.Body.String() != `{"title":"unchanged"}` {
+			t.Fatalf("read %d: status %d body %q, want GitHub's 200", i+1, got.Code, got.Body.String())
+		}
+	}
+	if len(validators) != 2 || validators[0] != "" || validators[1] != "" {
+		t.Fatalf("the two reads GitHub was sent carried If-None-Match %q, want none on either", validators)
+	}
+}
+
 func TestProxyCacheEvictsTheLeastRecentlyUsedEntry(t *testing.T) {
 	client, fake := newProxyRig(t)
 	now := time.Now()
@@ -308,6 +337,10 @@ func TestProxyCacheCoalescesAnExpiredEntry(t *testing.T) {
 	}
 }
 
+// A commit with many check runs has a page larger than the cache keeps of any one answer as GitHub
+// sends it (each run carries its App, about 1.4 KB, and its output), and those are the busiest
+// heads. The proxy trims the page to the members the web app reads, so it is kept and forwarded
+// trimmed, and a second read asks GitHub nothing.
 func TestProxyCacheKeepsATrimmedPageOfManyCheckRuns(t *testing.T) {
 	client, fake := newProxyRig(t)
 	app := `{"id":15368,"slug":"github-actions","node_id":"MDM6QXBwMTUzNjg=","name":"GitHub Actions",` +
@@ -358,6 +391,9 @@ func TestProxyCacheKeepsATrimmedPageOfManyCheckRuns(t *testing.T) {
 	}
 }
 
+// The bodies the cache keeps are bounded together, not only by count and each by size: answers
+// near the per-answer bound reach the byte bound with far fewer entries than the count allows, and
+// the least recently used then leaves.
 func TestProxyCacheBoundsTheBytesItKeeps(t *testing.T) {
 	client, fake := newProxyRig(t)
 	fake.read = answering(strings.Repeat("x", proxyCacheBodyLimit))
@@ -386,6 +422,11 @@ func TestProxyCacheBoundsTheBytesItKeeps(t *testing.T) {
 	}
 }
 
+// The web app reads a commit's check runs, then the workflow runs it joins them to by check suite.
+// A 200 that changes the check runs marks that commit's kept workflow runs stale, so their next
+// read asks GitHub with their ETag rather than answering from before the change, when a new run's
+// check would be keyed without its workflow. An unchanged answer (a 304) leaves them fresh, and so
+// does a change of another commit's check runs.
 func TestProxyCacheStalesTheWorkflowRunsOfChangedCheckRuns(t *testing.T) {
 	for _, changed := range []bool{true, false} {
 		t.Run(fmt.Sprintf("check runs changed %v", changed), func(t *testing.T) {
@@ -443,6 +484,9 @@ func TestProxyCacheStalesTheWorkflowRunsOfChangedCheckRuns(t *testing.T) {
 	}
 }
 
+// A workflow-runs read already out when the check runs change may bring runs from before the
+// change. Its answer still reaches its readers, but is kept due for validation, not fresh for 15 s:
+// the next read asks GitHub with its ETag.
 func TestProxyCacheStalesAWorkflowRunsReadInFlight(t *testing.T) {
 	client, fake := newProxyRig(t)
 	now := time.Now()
@@ -630,6 +674,8 @@ func (*stallingLimits) Strike(context.Context, string, time.Duration, ratelimit.
 	return ratelimit.Limit{}, nil
 }
 
+// No caller's cancellation ends a shared read, so the read ends at a bound of its own: one stalled
+// before the client's GitHub request timeout applies must not hold its path for later readers.
 func TestProxyCacheBoundsASharedReadNoCallerEnds(t *testing.T) {
 	limits := &stallingLimits{released: make(chan struct{})}
 	client, fake := newProxyRig(t, githubapp.WithLimits(limits))

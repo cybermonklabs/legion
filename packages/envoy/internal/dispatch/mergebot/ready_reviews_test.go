@@ -63,6 +63,12 @@ func approvalBy(reviewer, commit string) mergewindow.Approval {
 	return mergewindow.Approval{Reviewer: reviewer, Commit: commit, At: botPassAt.Add(-30 * time.Minute)}
 }
 
+// A change to a file the base's CODEOWNERS file gives an owner joins a group only with a standing
+// approval of one of that file's owners, of its head or of an earlier head, whatever commits
+// followed it, as GitHub counts it. For a file a team owns, whose members the window does not
+// read, GitHub's review decision at the head answers: APPROVED joins, any other leaves it out, and
+// none read leaves it unread. An unreadable CODEOWNERS file leaves the pull request out, and a
+// required check named Legion merge order, the window's check by its other name, is no head fact.
 func TestMergeBotReadyRequiresTheCodeOwnersApproval(t *testing.T) {
 	t.Parallel()
 	const old = "head0000000000000000000000000000000old"
@@ -92,6 +98,11 @@ func TestMergeBotReadyRequiresTheCodeOwnersApproval(t *testing.T) {
 	})
 }
 
+// The other review rules of the base hold too: as many standing approvals as the rules require,
+// counted by reviewer, whichever head each approved; no writer's request for changes standing,
+// which GitHub holds until that writer approves; and a parameter Ready does not enforce, which the
+// rules turn on, leaves the pull request out as not read, in review mode the last push and thread
+// rules, in check mode, where Ready reads no review, any review rule.
 func TestMergeBotReadyHoldsEveryReviewRule(t *testing.T) {
 	t.Parallel()
 	head := botHead(7)

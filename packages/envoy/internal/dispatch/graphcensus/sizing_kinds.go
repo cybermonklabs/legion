@@ -23,18 +23,90 @@ const (
 	movedWithBlocks = "blocks-child"
 )
 
+// StoreKind is one term of the projection: a kind of graph write, the change that projects it,
+// how many nodes and tuples one such write appends, and how many such writes the window holds.
+// Rows a day is the sum over the terms of writes a day times tuples a write (R4).
+//
+// Every term a table can count reads tables that exist before this branch's first migration, so
+// the sizing reads the same history on a database the store does not exist in yet, which is the
+// database R4 takes its readings from. Where a writer's tuples vary from one write to the next,
+// each fact is a term of its own, counted over the writes that state it: a comment states its
+// node and three base attributes always - its visibility, its state, and its project or the
+// parties it is between - and an authored_by, an anchored_to, an owned_by and its
+// author's aliases only where its row names each. A person, a session, a role and a role's page
+// are each written once, by the write that first records them, so each is a term counted over
+// the ones the window records for the first time.
+//
+// A kind production writes no row of before its child ships - a decision and a reading of
+// the asks child, a criterion of the blocks child and every kind of the lenses child - has no
+// history to read, so its term carries an assumed rate (Assumed),
+// which its Driver states with the reason for it and the report marks as assumed, rather than
+// reading zero and leaving the kind out of the sum. A decision, a reading and a criterion are
+// blocks of a document, whose node and placement the block terms count already, so each of their
+// terms counts only the tuples it states beyond a block's.
 type StoreKind struct {
-	Name, MovedBy, Driver                     string
-	Nodes, Tuples                             int
-	Writes                                    int64
+	Name, MovedBy, Driver string
+	Nodes, Tuples         int
+	Writes int64
 	RowsADay, TuplesADay, NodeRowsADay, Share float64
-	Replayed, Unreadable                      int64
-	Assumed                                   int64
-	count                                     string
+	Replayed, Unreadable int64
+	Assumed int64
+	count string
 }
 
 const movedParents = "block_parent_moved"
 
+// storeKinds are the terms R4 states, each beside the writer or the requirement whose tuples it
+// counts:
+//   - a comment's node and its visibility, state and project or parties (graphstore.Write), the
+//     authored_by and the aliases of whoever wrote it (graphstore.AuthorFacts), and the artifacts
+//     it is anchored to and owned by (api's commentStored);
+//   - a delivery to a comment's mention, one delivered_to (outbox.deliveredGraph), and the same
+//     one tuple for each session or role the bus reached with a comment event
+//     (outbox.deliveredGraph) and for each fallback copy the outbox published
+//     (outbox.fallbackDelivered);
+//   - a version's blocks as refs.IndexBlocks states them: a block it inserts afresh, its node, its
+//     three base attributes (its project being its document's), its in_document and its part_of;
+//     a block it restores, its state and its in_document, with at most the retraction and the
+//     assertion of a parent the restore moved; a block it drops, its state gone; a block whose
+//     parent moved, the retraction of the old parent and the assertion of the new; and a block
+//     reference, the pair's assertion and, at most, the retraction that ends it, which no table
+//     records once the pair is gone;
+//   - the node and three base attributes of an issue, an artifact, an ask and a message, each
+//     written by this build's own create, and the gone state of the node of a document a removal
+//     took away, which the build that removed it or this build's block-index tick states;
+//   - the blocks child's text value and rank value of each block whose text a version wrote;
+//   - the inbox child's delivered_to of a message, and one tuple for each read mark, clear,
+//     dismissal and snooze. Each of the tables those four are written to keeps the newest mark of
+//     a key and no earlier one, so its term counts every key marked inside the window once;
+//   - the person, session, role and page nodes the first write that records each makes
+//     (graphstore.AuthorFacts, graphstore.QueueReached, outbox.deliveredGraph), each with its two
+//     base attributes: a page's part_of its role, and a session's part_of the role it claimed,
+//     with that role's held_by and the retraction that ends it, or else a page of its own with
+//     that page's base attributes and its part_of the session (R14);
+//   - the inbox child's message's author and parent, and the tuples its target and its
+//     broadcast become, a reply's meaning tuple and its part_of, a comment's mentions, a
+//     person's part in a thread, the delivered_to of each write to every other participant and of
+//     an ask to the person it waits on, the move of that person, the body blocks of a comment, a
+//     message and an ask with their links, and a delivery attempt's node (its spec's
+//     #b-r-kinds-move, #b-r-delivery-written, #b-r-participation and #b-r-mentions);
+//   - the blocks child's document version node, an artifact's part_of its issue, an issue's
+//     child_of and needs, a result's node with its values and tuples, its screenshots and its
+//     retraction, a component's node with its part_of, depends_on and affects, and a criterion's
+//     authored_by (#b-r-issue-relations, #b-r-result-node, #b-r-artifacts-in-tree,
+//     #b-r-reasoning-tree);
+//   - the asks child's ask's answer_state, question, options, authored_by, anchored_to and
+//     owned_by, and what its other events state - an edit, an answer, a resolution, a follower - a
+//     Keep, and an agent's decision and its reading (#b-r-ask-node, #b-r-decision-node,
+//     #b-r-reading);
+//   - the lenses child's interaction and its frames, a lens and its finding blocks, a lens
+//     kind, a constraint and a risk (#b-r-interaction, #b-r-lens, #b-r-lens-catalogue,
+//     #b-r-constraint-risk), every one of them assumed.
+//
+// Every node of an issue, a document, an ask, a message, a comment and a block states its project
+// or its parties beside its visibility and state, written by the create that makes it: each of
+// those kinds' terms counts that tuple, and none has a second term for its node, which its own
+// term counts already.
 func storeKinds() []StoreKind {
 	return []StoreKind{{
 		Name: "comment", MovedBy: movedHere, Nodes: 1, Tuples: 3,
@@ -427,12 +499,16 @@ func storeKinds() []StoreKind {
 
 const sizingAuthors = `(select null::text, null::text, null::timestamptz where false) stored (kind, id, at)`
 
+// reachesANode is true of a topic the outbox reads as a node of the store (outbox's
+// nodeOfSubject): a role's topic with a name after the prefix, or a session's topic on either form
+// of its copy that names a session (model.SessionOfTopicSQL), and that name inside the store's
+// address bound, since the outbox leaves out a delivered_to whose far end is past it
+// (outbox.deliveredGraph, outbox.fallbackDelivered). topic is the SQL expression that holds the
+// topic. The role prefix is ASCII, so the bytes past it are the name's.
 func reachesANode(topic string) string {
-	names := func(prefix string) string {
-		return `(` + topic + ` like '` + prefix + `_%' and octet_length(` + topic + `) - ` +
-			strconv.Itoa(len(prefix)) + ` <= ` + addressBound + `)`
-	}
-	return `(` + names(contracts.AgentTopicPrefix) + ` or ` + names(contracts.RoleTopicPrefix) + `)`
+	role := `(` + topic + ` like '` + contracts.RoleTopicPrefix + `_%' and octet_length(` + topic + `) - ` +
+		strconv.Itoa(len(contracts.RoleTopicPrefix)) + ` <= ` + addressBound + `)`
+	return `(` + role + ` or coalesce(octet_length(` + model.SessionOfTopicSQL(topic) + `) between 1 and ` + addressBound + `, false))`
 }
 
 var sizingWritesWith = `

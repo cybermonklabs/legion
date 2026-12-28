@@ -39,6 +39,15 @@ func migrationEventIDOffences(path, sql string) []string {
 	return offences
 }
 
+// TestNoMigrationDrawsAnEventIDOutsideTheInsertDefault refuses, in each embedded migration the
+// store runs, an up file, what events/horizon.go's coverage statement lists for it. pgmigrate keeps
+// a down file only as the text of a rollback an operator runs by hand and applies none, so a down
+// file is review's, as the statement says. A baseline is left out, as the statement says too: the
+// store runs it only where the version table records nothing, and the files it covers, which this
+// guard reads, built what it holds.
+// A migration can define a function, view or trigger that draws an id before an event writer holds
+// RowExclusiveLock on events, so each migration is parsed whole, with the routine bodies and
+// constant query strings eventidtest.Analyze reads.
 func TestNoMigrationDrawsAnEventIDOutsideTheInsertDefault(t *testing.T) {
 	t.Parallel()
 	var offences []string

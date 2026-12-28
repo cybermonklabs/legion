@@ -25,8 +25,8 @@ import (
 )
 
 const (
-	repairRepo    = "octo-org/octo-repo"
-	repairSHA     = "6dcb09b5b57875f334f61aebed695e2e4193db5e"
+	repairRepo = "octo-org/octo-repo"
+	repairSHA  = "6dcb09b5b57875f334f61aebed695e2e4193db5e"
 	repairSubject = "notifications.github.octo-org.octo-repo.ci.repair"
 )
 
@@ -171,6 +171,14 @@ func checkRunAnswer(id int64) string {
 		`"app":{"id":15368,"slug":"github-actions"},"check_suite":{"id":900}}`, id, repairSHA)
 }
 
+// Each read the repair publisher makes is published under its own id: one GET of the check run
+// under the caller kind given, one message on the repository's repair subject whose id ends in the
+// read's time and whose payload holds GitHub's answer without output.text, with the stream's last
+// sequence when the read began as its boundary: the stand-in stores one more message on the lane
+// while it answers the read, so a boundary read after GitHub's answer names that message instead.
+// A second read of the same answer publishes a second message. A read GitHub answers 404 publishes
+// one message with status 404, reason read_failed and no body. A reader that answers three
+// answers publishes three messages.
 func TestTheRepairPublisherPublishesEachReadUnderItsOwnID(t *testing.T) {
 	rig := newRepairRig(t, nil)
 	rig.runs[7001] = checkRunAnswer(7001)
@@ -265,6 +273,9 @@ func TestTheRepairPublisherPublishesEachReadUnderItsOwnID(t *testing.T) {
 	}
 }
 
+// A listing is read with nothing published, then published by PublishRead with the need on each
+// message and the boundary's epoch, and only the last message carries listing_last true and the
+// listing's outcome.
 func TestPublishReadSetsNeedOnEachAnswerAndTheListingOutcomeOnTheLast(t *testing.T) {
 	rig := newRepairRig(t, nil)
 	rig.seed(t, 2)
@@ -319,6 +330,9 @@ func listing(n int) Read {
 	return read
 }
 
+// Every check run Publish puts on the lane is without its output.text, whoever read it: a read the
+// backfill made itself, handed to Publish as it stands, is stored without the text and with the
+// rest of GitHub's answer, and the read the caller holds is left as it was.
 func TestEveryPublishedCheckRunLeavesOutItsOutputText(t *testing.T) {
 	rig := newRepairRig(t, nil)
 	read := listing(1)
@@ -344,6 +358,9 @@ func TestEveryPublishedCheckRunLeavesOutItsOutputText(t *testing.T) {
 	}
 }
 
+// A publish that fails partway is published again from the first answer not acknowledged, under
+// the same ids, so all 120 answers land once; a bus that refuses every publish returns the error
+// after the three more tries, 1, 2 and 4 s apart.
 func TestPublishReadRetriesTheRemainingAnswersUnderTheirIDs(t *testing.T) {
 	t.Run("the bus fails after 50 of 120 answers", func(t *testing.T) {
 		rig := newRepairRig(t, func(config *nats.StreamConfig) { config.MaxMsgs, config.Discard = 50, nats.DiscardNew })

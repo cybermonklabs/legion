@@ -13,10 +13,19 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/filetext"
 )
 
+
+// WriteFileText writes the text test's result for version $2 of file $1: state $3, text or
+// not_text, and the file text $4 in state text, null otherwise (FileTextColumns). It writes only a
+// row that still owes that version, so a result read from an older version's bytes, written after
+// the trigger moved the row to a newer one, writes nothing. An upload queues it after its
+// version's insert, in the version's transaction (api's storeArtifact), and the extractor runs it
+// after it has read a claimed version's bytes (ExtractFileTexts).
 const WriteFileText = `
 	update file_text set state = $3, text = $4, claimed_at = null
 	 where artifact_id = $1 and number = $2 and state = 'pending'`
 
+// FileTextColumns is WriteFileText's state and text for a file's bytes: text and its file text
+// where they are a text file (filetext.Text), and not_text and no text where they are not.
 func FileTextColumns(content []byte) (state string, text *string) {
 	if text, isText := filetext.Text(content); isText {
 		return "text", &text
@@ -24,8 +33,18 @@ func FileTextColumns(content []byte) (state string, text *string) {
 	return "not_text", nil
 }
 
+// FileObjectOpener opens the object a file store holds under the hash sha: its body, which the
+// caller closes, and the length the store declares for it. api's RunFileTextExtractor makes one
+// of the deployment's files.Store, or passes nil where none is configured. It is a function here
+// rather than that store, so this package, which packages/envoy/infra builds as a module of its
+// own, links none of the S3 and Cloud Storage clients that the file store's package does.
 type FileObjectOpener func(ctx context.Context, sha string) (io.ReadCloser, int64, error)
 
+// FileTextBatch is how many owed rows one batch of the extractor claims. The worker runs a batch
+// every second and runs another at once while one comes back full, so the size bounds a batch and
+// not the rate. Each row is a read of its version's bytes, up to 25 MiB (files.MaxObjectSize),
+// from the row or from the file store, one at a time, so 16 rows keep a batch to seconds and well inside the
+// claim's minute (claimFileTextsQuery) even for files near that size.
 const FileTextBatch = 16
 
 const claimFileTextsQuery = `
@@ -54,6 +73,22 @@ type fileTextClaim struct {
 	number     int
 }
 
+// ExtractFileTexts runs one batch of the file text extractor: it claims up to FileTextBatch owed
+// rows of file_text (claimFileTextsQuery), and for each one reads its version's bytes as serving
+// the version reads them - from the row where the row holds them, and otherwise from objects by
+// the row's hash - applies the text test (filetext.Text, filetext.ReadText) and writes the result
+// (WriteFileText), which writes nothing where the row has moved to a newer version since the
+// claim. It answers how many rows it claimed, so the loop that calls it runs again at once while
+// a batch comes back full.
+//
+// No transaction is open, and no connection held, while it reads a file: the claim is a statement
+// of its own, the read of the row's bytes another, and each write a third, and the read from the
+// file store, bounded by fileReadTimeout, holds none. A row whose bytes it cannot read - no bytes
+// in the row and no file store (objects nil) or no hash, an object missing from the store or of
+// the wrong size, a failed read - stays owed, and after its nth failed read its claim keeps every
+// batch from reading it again for 2^(n-1) minutes, at most a day (fileTextFailedQuery): its first failure is logged
+// as an error, and each later one as a warning. A failure of the claim or of a write is the
+// batch's, answered as its error.
 func (s *Store) ExtractFileTexts(ctx context.Context, objects FileObjectOpener) (int, error) {
 	claims, err := s.claimFileTexts(ctx)
 	if err != nil {

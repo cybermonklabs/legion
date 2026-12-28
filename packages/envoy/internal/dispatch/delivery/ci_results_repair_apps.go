@@ -12,6 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 )
 
+// AppCheckInterval is how often at most a repair pass compares the repositories projects default
+// to with the repositories the App is installed on (checkApp).
 const AppCheckInterval = time.Hour
 
 func (r *CIResultsRepair) checkApp(ctx context.Context) {

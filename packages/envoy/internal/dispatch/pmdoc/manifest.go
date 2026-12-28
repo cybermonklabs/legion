@@ -25,6 +25,8 @@ const (
 	ChoiceElement     ElementKind = "value"
 )
 
+// Element names one element of the manifest. Name is its own name. Block is the typed block of an
+// attribute or of a choice, and Attribute is the enum attribute of a choice.
 type Element struct {
 	Kind      ElementKind
 	Block     string
@@ -32,6 +34,8 @@ type Element struct {
 	Name      string
 }
 
+// String names e as a refusal names it: `typed block "ask"`, `attribute "urgency" of typed block
+// "ask"`, `value "low" of attribute "urgency" of typed block "ask"`.
 func (e Element) String() string {
 	switch e.Kind {
 	case AttributeElement:
@@ -50,29 +54,31 @@ func (e Element) unknownName() string {
 	return e.Name
 }
 
+// Versions is e's since and creatable_since in the installed manifest, each 1 where the manifest
+// says none, and false when the manifest does not declare e.
 func (e Element) Versions() (BlockElementVersions, bool) {
 	versions, declared := active.Load().versions[e]
 	return versions, declared
 }
 
 type compiledManifest struct {
-	schema                   BlockSchema
-	types                    map[string]BlockTypeSchema
-	waitingTypes             map[string]bool
-	waitingOrder             []string
-	nodes                    map[string]bool
-	marks                    map[string]bool
-	versions                 map[Element]BlockElementVersions
-	uncreatable              map[Element]bool
-	creatable                int
-	linkKinds                []string
-	pointerAttributes        map[string][]string
+	schema       BlockSchema
+	types        map[string]BlockTypeSchema
+	waitingTypes map[string]bool
+	waitingOrder []string
+	nodes        map[string]bool
+	marks        map[string]bool
+	versions     map[Element]BlockElementVersions
+	uncreatable  map[Element]bool
+	creatable    int
+	linkKinds         []string
+	pointerAttributes map[string][]string
 	serverAttributes         map[string][]string
 	markdownServerAttributes map[string][]string
-	admitted                 map[string]map[string]bool
-	placed                   map[string]bool
-	maxSince                 int
-	json                     []byte
+	admitted map[string]map[string]bool
+	placed   map[string]bool
+	maxSince int
+	json []byte
 }
 
 var active atomic.Pointer[compiledManifest]
@@ -95,6 +101,15 @@ func (m *compiledManifest) install() {
 	active.Store(m)
 }
 
+// Install makes value, read from the node store, the installed manifest. The store holds the
+// typed blocks alone: the nodes and marks of the Proof schema are this build's own, the ones its
+// parser and renderer know, so value is installed with the embedded manifest's. A value whose
+// version is above the embedded one is a store a newer build migrated: it is installed at this
+// build's own version, with the elements whose since is at or below that version and nothing
+// else (asOfVersion), and the process keeps serving, as every build does while two builds serve
+// one database: a document holding an element it does not know answers DOC_NEWER_CONTENT, and a
+// write never adds an element it may not create. A value compileManifest refuses installs
+// nothing, and the process keeps the manifest it has.
 func Install(value BlockSchema) error {
 	if built := embedded.schema.Version; value.Version > built {
 		value = asOfVersion(value, built)
@@ -200,6 +215,9 @@ func enumDefaultThisBuildReads(typeName, attribute string, attr BlockAttributeSc
 	return nil
 }
 
+// embeddedElements is the nodes and marks the embedded manifest declares, as blocks.json writes
+// them: compileManifest writes 1 for every version an element leaves out, which the served
+// manifest leaves out as the file does.
 func embeddedElements() (nodes, marks []BlockSchemaElement) {
 	var declared BlockSchema
 	if err := json.Unmarshal(embedded.json, &declared); err != nil {
@@ -212,22 +230,33 @@ func BuiltSchemaVersion() int {
 	return embedded.schema.Version
 }
 
+// TypeWaitsOnPerson reports whether the installed manifest treats this type as an ask.
 func TypeWaitsOnPerson(typeName string) bool {
 	return active.Load().waitingTypes[typeName]
 }
 
+// WaitingTypes returns the types that wait on a person's answer, in manifest order.
+// Callers must not modify the returned slice.
 func WaitingTypes() []string {
 	return active.Load().waitingOrder
 }
 
 func waitingOpenerMark(typeName string) string { return ":" + typeName + "{" }
 
+// HoldsWaitingOpener reports whether markdown might hold the opening line of a block of a type
+// that waits on a person (WaitingTypes). A match elsewhere, such as in a code block or a sentence,
+// counts too: a caller that must know reads the markdown through the parser.
 func HoldsWaitingOpener(markdown string) bool {
 	return slices.ContainsFunc(WaitingTypes(), func(name string) bool {
 		return strings.Contains(markdown, waitingOpenerMark(name))
 	})
 }
 
+// WaitingOpeners is how the opening line of a block that holds id, of each type that waits on a
+// person (WaitingTypes, in manifest order), starts from the fence's last colon: the type's mark
+// (waitingOpenerMark), the id as the markdown writes it (TypedBlockIDAttribute), then a space
+// before another attribute or the closing brace. The last character keeps a longer id from
+// matching. As in HoldsWaitingOpener, a match outside an opening line counts too.
 func WaitingOpeners(id string) []string {
 	written := TypedBlockIDAttribute(id)
 	waiting := WaitingTypes()
@@ -239,6 +268,9 @@ func WaitingOpeners(id string) []string {
 	return openers
 }
 
+// EmbeddedWaitingTypes returns the waiting types this build's migrations will flag on
+// a store that has not yet recorded which types wait on a person's answer.
+// Callers must not modify the returned slice.
 func EmbeddedWaitingTypes() []string {
 	return embedded.waitingOrder
 }
@@ -485,10 +517,19 @@ func validateElementVersions(element Element, versions BlockElementVersions, ver
 	return nil
 }
 
+// SchemaVersion returns V, the installed manifest's schema version: the version a client presents
+// during document admission. This build reads every element whose since is V or less, and
+// creates every element whose creatable_since is V or less.
 func SchemaVersion() int {
 	return active.Load().schema.Version
 }
 
+// AdmitDeclared admits a stored document version by the schema version it declares, before any
+// parse of its text: nil for a declaration of 0, which a version written before the record makes
+// and which leaves the version to its parse, and for one this build reads, at most SchemaVersion.
+// A declaration above it is a version a newer build wrote while two builds serve one database, and
+// its error is a schema refusal of an element this build does not know (ErrSchema and
+// ErrUnknownElement), naming both versions, so a reader answers it as it answers such an element.
 func AdmitDeclared(declared int) error {
 	if reads := SchemaVersion(); declared > reads {
 		return fmt.Errorf("%w: %w: the version declares schema version %d, and this build reads schema version %d and below",
@@ -497,6 +538,8 @@ func AdmitDeclared(declared int) error {
 	return nil
 }
 
+// SchemaCreatable returns R, the highest since among the elements this build may create: a build
+// whose SchemaVersion is R or more reads everything this build writes.
 func SchemaCreatable() int {
 	return active.Load().creatable
 }
@@ -513,6 +556,10 @@ func bridgesMinutes(element Element) bool {
 	return active.Load().minutesAttribute(element) && !createsElement(element)
 }
 
+// DocumentSince returns D, the highest since among the declared elements doc holds: a client
+// whose schema version is D or more can represent all of doc. An element this build's manifest
+// does not declare counts for nothing, and a nil doc is 0. The walk stops at the first element
+// whose since is the manifest's highest (maxSince), since no later one can raise D.
 func DocumentSince(doc *Node) int {
 	if doc == nil {
 		return 0

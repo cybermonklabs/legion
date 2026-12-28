@@ -152,6 +152,13 @@ func (a *schemaAdmissions) revokeUnless(fleet schemaFleet) []*schemaAdmission {
 	return revoked
 }
 
+// RunSchemaAdmission checks, every live window of the registry (processes.LiveWindow), each
+// writable document socket this process serves against the live fleet again, and closes each one
+// the fleet no longer admits, until ctx ends (recheckSchemaAdmissions). A roll that follows the
+// manifest's rule never changes a decision, so editors do not flip; a process that creates what an
+// open page cannot represent, or that cannot read what it creates, ends that page's edits within
+// a window. Each pass is counted (schemaRecheckCounts), which a test reads through the test hooks
+// (SchemaRechecks) where it would otherwise wait out a window it cannot see end.
 func (s *Service) RunSchemaAdmission(ctx context.Context) {
 	ticker := clock.NewTicker(s.clock, processes.LiveWindow, false)
 	defer ticker.Stop()
@@ -197,6 +204,8 @@ func (schemaRevoked) Error() string {
 	return "the live server processes no longer admit this document socket's page"
 }
 
+// CloseCode is the close frame ygo sends the peer: the Dispatch code on which the provider
+// reconnects, and the reconnect is admitted again.
 func (schemaRevoked) CloseCode() (int, string) {
 	return contracts.DocumentAdmissionRevokedCloseCode, contracts.DocumentAdmissionRevokedCloseReason
 }

@@ -20,6 +20,7 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -39,6 +40,7 @@ import (
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	envoystore "github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestMain(m *testing.M) {
@@ -73,10 +75,14 @@ func (r *recorder) PublishAsync(item contracts.Envelope) <-chan error {
 	return accepted
 }
 
+// Request takes a role forward to the role's holder, recording the envelope, whose topic is still
+// the role's.
 func (r *recorder) Request(_ string, item contracts.Envelope, _ bus.RequestOptions) <-chan error {
 	return r.PublishAsync(item)
 }
 
+// PublishStoredAsync takes a role route kept on the role's kept lane, recording the envelope,
+// whose topic is still the role's.
 func (r *recorder) PublishStoredAsync(_ string, item contracts.Envelope, _ string) <-chan error {
 	return r.PublishAsync(item)
 }
@@ -108,8 +114,12 @@ type rig struct {
 	database *store.Store
 	broker   *events.Broker
 	sent     *recorder
-	relay    model.RelayFunc
+	// relay is the API server's relay of the delivery intents its writes commit
+	// (api.Background.RelayIntent), which this rig's outbox is given as cmd/dispatch gives it.
+	relay model.RelayFunc
 }
+
+const leaseNoRunOutlasts = "1 hour"
 
 func newRig(t *testing.T) *rig {
 	t.Helper()
@@ -142,7 +152,9 @@ func newRig(t *testing.T) *rig {
 	}))
 	t.Cleanup(listener.Close)
 
-	database := storetest.Open(t)
+	database := storetest.Reopened(t, storetest.Open(t), func(config *pgxpool.Config) {
+		config.ConnConfig.RuntimeParams[model.DeliveryClaimLapseSetting] = leaseNoRunOutlasts
+	})
 	broker := events.NewBroker()
 	documents := docs.New(docs.Deps{Store: database, Events: broker, Origins: text.NewOrigins("https://dispatch.example"), Settle: 20 * time.Millisecond})
 	t.Cleanup(func() {
@@ -163,15 +175,19 @@ func newRig(t *testing.T) *rig {
 		t.Fatalf("write Dispatch's test account token: %v", err)
 	}
 	deps, err := api.NewDeps(api.DepsInput{
-		Store:                  database,
-		Identity:               identity.HeaderIdentity{People: people},
-		AgentTokens:            tokens,
-		ServerURL:              "https://dispatch.example",
-		EnvoyURL:               listener.URL,
-		EnvoyAccountTokenFile:  accountToken,
-		Docs:                   documents,
-		Events:                 broker,
-		Clock:                  clocktest.Held(),
+		Store:                 database,
+		Identity:              identity.HeaderIdentity{People: people},
+		AgentTokens:           tokens,
+		ServerURL:             "https://dispatch.example",
+		EnvoyURL:              listener.URL,
+		EnvoyAccountTokenFile: accountToken,
+		Docs:                  documents,
+		Events:                broker,
+		Clock: clocktest.Held(),
+		// A take-over's backoff is a timer on that clock, so a send that waited one would wait for
+		// good: a window shorter than the first backoff (250 ms) starts no retry, and a send that
+		// fails in a way a later try could outlast settles at once, so the test fails on its row
+		// rather than at its binary's timeout.
 		ListenerTakeoverWindow: time.Millisecond,
 	})
 	if err != nil {
@@ -231,6 +247,9 @@ func (r *rig) comment(t *testing.T, target, login, actor string, body map[string
 	return r.call(t, http.MethodPost, target, login, actor, body, http.StatusCreated)["id"].(string)
 }
 
+// publishAll runs the real outbox until every event is published and every delivery intent is
+// settled. The events alone do not say so: an attempt that waited behind a newer one settles after
+// its event is published.
 func (r *rig) publishAll(t *testing.T) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -247,23 +266,17 @@ func (r *rig) publishAll(t *testing.T) {
 		cancel()
 		<-stopped
 	}()
-	deadline := time.Now().Add(20 * time.Second)
-	for {
-		var unpublished int
+	testwait.Until(t, "the outbox to publish every event and settle every delivery intent (unpublished, pending)", func() ([2]int, bool) {
+		var unpublished, pending int
 		if err := r.database.Pool.QueryRow(context.Background(), `
-			select count(*) from events
-			where published_at is null and coalesce(payload ->> 'pending', 'false') <> 'true'
-		`).Scan(&unpublished); err != nil {
-			t.Fatalf("count unpublished events: %v", err)
+			select (select count(*) from events
+			        where published_at is null and coalesce(payload ->> 'pending', 'false') <> 'true'),
+			       (select count(*) from delivery_intents where state = 'pending')
+		`).Scan(&unpublished, &pending); err != nil {
+			t.Fatalf("count unpublished events and pending delivery intents: %v", err)
 		}
-		if unpublished == 0 {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the outbox left %d events unpublished", unpublished)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+		return [2]int{unpublished, pending}, unpublished == 0 && pending == 0
+	})
 }
 
 func (r *rig) query(t *testing.T, statement string, args ...any) ([]string, []map[string]string) {
@@ -413,6 +426,13 @@ func expect(t *testing.T, row map[string]string, want map[string]string) {
 	}
 }
 
+// expectAddressedAsRecorded checks that the row's addressed column says whether its target's
+// subject is a destination the outbox recorded on the comment's event, and that every topic the
+// outbox sent the event to is recorded and every destination it recorded was reached. Two of
+// them are reached without a publish (dispatch://INFRA-7343): a delivery intent, recorded under
+// its `intent:<id>` subject, which the relay sends through the Envoy listener, and the subject
+// of a session one of the comment's mentions delivered the comment to, whose copy of the event
+// D4's mention rule skips (decidePostIntentCopy in internal/dispatch/outbox).
 func (r *rig) expectAddressedAsRecorded(t *testing.T, row map[string]string) {
 	t.Helper()
 	var recorded []string
@@ -474,18 +494,18 @@ func (r *rig) mentionedSubjects(t *testing.T, commentID string) []string {
 func agent(session string) string { return "session:" + session }
 
 type history struct {
-	from                                         time.Time
+	from time.Time
 	threadIssue, root, sessionReply, personReply string
-	mention                                      string
-	askReply                                     string
-	routedIssue, routed                          string
-	releasedIssue, released                      string
-	document, documentComment                    string
-	unpublished                                  string
-	heardReply                                   string
-	roleMention                                  string
-	claimantMention                              string
-	keptMention                                  string
+	mention string
+	askReply string
+	routedIssue, routed string
+	releasedIssue, released string
+	document, documentComment string
+	unpublished string
+	heardReply string
+	roleMention string
+	claimantMention string
+	keptMention string
 }
 
 func seedHistory(t *testing.T) (*rig, history) {
@@ -785,6 +805,12 @@ var traceSections = []struct {
 	{"thread", []string{"section", "kind", "id", "is_comment", "author", "created_at", "resolved", "resolved_by", "resolved_at", "ask_state"}},
 }
 
+// trace.sql, run as `envoy-dispatch delivery-audit trace` runs it (deliveryaudit.Run), writes its
+// five results one after the other, each with its header, as psql does: a result with no row is
+// its header alone, and every row stands under the header of its own section. Over the history
+// the comments test reads, the person's reply that reopened its thread shows its transaction, the
+// claimant it was owed to and its thread, and the refused mention shows its mention and both of
+// its refused attempts.
 func TestTheTraceWritesItsFiveSectionsInOrder(t *testing.T) {
 	r, h := seedHistory(t)
 	trace := func(t *testing.T, comment string) map[string][]map[string]string {
@@ -862,6 +888,9 @@ func TestTheTraceWritesItsFiveSectionsInOrder(t *testing.T) {
 	})
 }
 
+// TestCommentsSQLRoleMentionSessionFallsBackToLatestAttempt verifies that comments.sql reads
+// mention_session_id from the latest comment_deliveries attempt when comment_mentions.resolved_session_id
+// is null (a role mention written without a pre-commit listener lookup, dispatch://INFRA-7343 W3).
 func TestCommentsSQLRoleMentionSessionFallsBackToLatestAttempt(t *testing.T) {
 	r := newRig(t)
 	from := time.Now().Add(-time.Minute)
@@ -900,6 +929,17 @@ func TestCommentsSQLRoleMentionSessionFallsBackToLatestAttempt(t *testing.T) {
 
 const psqlFixture = `select null::text as a, ''::text as b, ' s'::text as c, 't '::text as d, 'x,y'::text as e, 'q"q'::text as f, E'l\nl'::text as g, true as h, 1.5 as i, array['a','b'] as j, array['a b','c,d'] as k, '2026-10-01T00:00:00Z'::timestamptz at time zone 'UTC' as l, ''::text as "m n"`
 
+// The runner writes a result in the bytes psql --csv writes. testdata/psql-csv.csv is what the
+// real psql (PostgreSQL 18.7) wrote for psqlFixture over a test Postgres, run as
+//
+//	psql "$LEGION_TEST_PG_DSN" -X -q --csv -c "select null::text as a, ''::text as b, ' s'::text as c, 't '::text as d, 'x,y'::text as e, 'q\"q'::text as f, E'l\nl'::text as g, true as h, 1.5 as i, array['a','b'] as j, array['a b','c,d'] as k, '2026-10-01T00:00:00Z'::timestamptz at time zone 'UTC' as l, ''::text as \"m n\""
+//
+// A NULL and an empty text are both an empty field; a leading or a trailing space is written bare;
+// a comma, a double quote or a line break quotes its field, a double quote doubled; true is t, and
+// a number, an array and a timestamp are the server's text form. psql also quotes a field that is
+// exactly \. and no other backslash, and a CR: the second row is what the same psql wrote for
+//
+//	psql "$LEGION_TEST_PG_DSN" -X -q --csv -c "select '\\.' as x, 'a\\b' as y, E'c\\rd' as z"
 func TestTheAuditWritesCSVAsPsqlDoes(t *testing.T) {
 	databaseURL := storetest.Open(t).Pool.Config().ConnString()
 	fixture, err := os.ReadFile(filepath.Join("testdata", "psql-csv.csv"))
@@ -923,6 +963,9 @@ func TestTheAuditWritesCSVAsPsqlDoes(t *testing.T) {
 	}
 }
 
+// The runner runs a script in one read-only transaction: a statement that writes is refused with
+// SQLSTATE 25006 (read_only_sql_transaction), the error the runner returns unwraps to it, the
+// result of the statement before it stays written, and the write is not made.
 func TestTheAuditRunsInAReadOnlyTransaction(t *testing.T) {
 	database := storetest.Open(t)
 	var out bytes.Buffer
@@ -943,6 +986,8 @@ func TestTheAuditRunsInAReadOnlyTransaction(t *testing.T) {
 	}
 }
 
+// A statement that fails after Postgres has sent its header and its first row writes nothing of
+// its result to out; the result of the statement before it stays written, as psql's does.
 func TestAStatementThatFailsWritesNothingOfItsResult(t *testing.T) {
 	database := storetest.Open(t)
 	var out bytes.Buffer

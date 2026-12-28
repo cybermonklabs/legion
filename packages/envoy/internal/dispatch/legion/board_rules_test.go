@@ -20,6 +20,10 @@ var (
 	rulesAnswered = time.Date(2026, 11, 3, 10, 0, 0, 0, time.UTC)
 )
 
+// TestEachPhaseIsInOneColumn: PhaseColumns gives every phase of Columns the one column that lists
+// it, and phaseColumns panics on a table that lists one phase in two columns, naming the phase
+// and both columns, so such a table stops the package at start (PhaseColumns is read off Columns
+// then) rather than put a card in one column and its hours under another.
 func TestEachPhaseIsInOneColumn(t *testing.T) {
 	t.Parallel()
 	listed := 0
@@ -54,6 +58,17 @@ func TestEachPhaseIsInOneColumn(t *testing.T) {
 	}
 }
 
+// TestTheWaitForAMergedIssuesChecksHasAColumnOfItsOwn: `verifying`, the phase a merged issue waits
+// in while its close waits for the checks of its Verification document, stands in a column of its
+// own, between Merging and Waiting on children. The phase words are written out here rather than
+// read from the constants, since what this holds is the table, not the spelling.
+//
+// A phase no column holds is a phase the board shows nowhere: its issue is on no card and its
+// hours are under no column. For `done` that is the point, the issue having left the workflow.
+// `verifying` is the one state this change creates, the state where work now waits that never
+// waited before, so a board that drew it under Merging would tell the operator the story before
+// this change — an issue in the merger's hands — and a board that drew it nowhere would hide the
+// change's whole effect from the one view an operator watches.
 func TestTheWaitForAMergedIssuesChecksHasAColumnOfItsOwn(t *testing.T) {
 	t.Parallel()
 	column, named := PhaseColumns["verifying"]
@@ -110,6 +125,10 @@ var slotUseRows = []slotUseRow{
 	{"a P0 holder above the cap waits on a person", PhaseAwaitingPerson, nil, aboveTheCap, false, SlotUseHeldPerson},
 }
 
+// TestSlotUseAnswersOneUsePerSlotState: the five uses a slot an issue holds of its own is put to,
+// and the empty answer for an issue that holds no slot, a parent waiting on its children among
+// them, over a row for every phase; a P0 holder above the cap answers as every slot holder does
+// (slotUseRows).
 func TestSlotUseAnswersOneUsePerSlotState(t *testing.T) {
 	t.Parallel()
 	for _, want := range slotUseRows {
@@ -119,6 +138,13 @@ func TestSlotUseAnswersOneUsePerSlotState(t *testing.T) {
 	}
 }
 
+// TestARootInAcceptingHoldsItsSlotForAChildAtAStep: a root in `accepting` with nobody of it in a
+// turn holds its slot for its children, and a child of its tree at a step of a role its plan or
+// its repository's .legion/roles defines works, so the slot is busy (held_children) rather than
+// idle. The child's
+// phase reaches SlotUse through ChildWork, as the board route reads it for each card of the
+// root's tree but the root's own (placeCards in internal/dispatch/api/legion_board.go), so a
+// ChildWork that leaves the step out answers held_idle here.
 func TestARootInAcceptingHoldsItsSlotForAChildAtAStep(t *testing.T) {
 	t.Parallel()
 	childWorks := ChildWork[PhaseStep]
@@ -237,6 +263,11 @@ var cardWaitingRows = []waitingRow{
 	},
 }
 
+// TestCardWaitingAnswersOneReasonPerWait: the four reasons an issue waits for, and the nil answer
+// for an issue that waits for nothing, over a row for every phase (cardWaitingRows). A parent in
+// `awaiting_children` waits as blocked on its open children from its phase entry, though neither
+// the line nor the Queue holds it. The issues a blocker link holds, and a parent's open children,
+// are on every wait, whatever the reason the rule answers.
 func TestCardWaitingAnswersOneReasonPerWait(t *testing.T) {
 	t.Parallel()
 	for _, want := range cardWaitingRows {
@@ -302,6 +333,11 @@ var columnRows = []columnRow{
 	{"the line names nobody of a P0 holder above the cap at work", PhaseImplementing, aboveTheCap, QueuedNo, ColumnImplementing},
 }
 
+// TestColumnAnswersTheQueueForEachStateOfTheWaitingLine: the column rule over the three things a
+// reader can know of the daemon's waiting line (columnRows). A read that recorded no admission
+// block knows no line at all (QueuedUnread), and the Queue is then the issues that are still
+// `admitted` and hold no slot, which is the fallback both the board and the stored facts read
+// here.
 func TestColumnAnswersTheQueueForEachStateOfTheWaitingLine(t *testing.T) {
 	t.Parallel()
 	for _, want := range columnRows {

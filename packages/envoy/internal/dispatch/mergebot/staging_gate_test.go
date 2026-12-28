@@ -326,6 +326,8 @@ func TestMergeBotReadyStillReadsTheDesignGateWhenTheRulesetRequiresTheDispatchCh
 	}
 }
 
+// The bot rereads the design gate before merging, so a gate that closes after staging prevents
+// the merge even when the required Dispatch check still passes.
 func TestMergeBotReadyRereadsTheDesignGateBeforeTheMerge(t *testing.T) {
 	for _, row := range []struct {
 		gc     gateCase

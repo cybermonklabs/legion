@@ -15,6 +15,14 @@ func gate(step string, old, new any) map[string]any {
 	return c
 }
 
+// A designGate change that names no step ends every design-gate span of the issue that is still
+// open, and a span ends no later than the issue's move to done. TL-21's spec gate, closed by an
+// older daemon's change of the step, ends at the stepless open that follows it. TL-22's stepless
+// closed and open give one design-gate wait, whose ref is `gate` with no step after it. TL-23's
+// spec gate, closed with no stepless change after it, ends when its phase moves to done. The
+// controls: the view as the timeline migration writes it, which leaves TL-21's and TL-23's spans
+// open and extends TL-21's wait to its Dispatch close; the views that drop one of the two ends;
+// and the intervals' view that gives every gate `gate/<step>`, which gives TL-22's wait `gate/`.
 func TestADesignGateChangeOfNoStepEndsEveryStepsGateSpan(t *testing.T) {
 	store := migratedStore(t)
 	f := newTimelineFixture(t)
@@ -38,6 +46,10 @@ func TestADesignGateChangeOfNoStepEndsEveryStepsGateSpan(t *testing.T) {
 	const wantSpans = "TL-21\tspec\tclosed\t09:10\t09:40\nTL-21\t\topen\t09:40\t\\N\n" +
 		"TL-22\t\tclosed\t10:10\t10:40\nTL-22\t\topen\t10:40\t\\N\n" +
 		"TL-23\tspec\tclosed\t11:10\t11:50"
+	// Each issue's segments are read on their own, as a reader names one issue, and as the admin
+	// login: a live read of events.issue_intervals takes about a second of 2 CPUs, and on a busy
+	// machine passed legion_dispatch_reader's 5 s. This test checks the rules; the reader's limits
+	// are TestTheTimelineReadsOneIssueInUnderASecond's.
 	const waitsQuery = "SELECT issue_key, formatDateTime(from_at, '%H:%i'), formatDateTime(to_at, '%H:%i'), segment, detail, ref FROM events.issue_intervals " +
 		"WHERE project = 'TL' AND issue_key = '%s' AND segment = 'design gate' ORDER BY position"
 	waits := func() string {
@@ -64,6 +76,10 @@ func TestADesignGateChangeOfNoStepEndsEveryStepsGateSpan(t *testing.T) {
 	}
 	check("as migrated")
 
+	// The end rule as 20261222201500_issue_state_spans_linear writes it: a design gate ends at the
+	// earlier of its own end and its other end (the next designGate change that names no step, or
+	// the next move of the phase to done). The timeline migration's view ended it at its own end
+	// alone: the next change of the same field, role and step.
 	const ends = "if(x.1 = 'designGate' AND gate IS NOT NULL AND (own IS NULL OR gate < own), gate, own)"
 	const timelineEnds = "own"
 	for _, control := range []struct {

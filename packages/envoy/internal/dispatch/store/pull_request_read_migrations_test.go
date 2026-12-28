@@ -37,6 +37,17 @@ const catalogOfTheSchema = `
 		where not g.tgisinternal and k.relnamespace = current_schema()::regnamespace
 	) catalog`
 
+// TestThePullRequestReadMigrationsApplyOverAStoreAtTheMigrationBeforeThem: the runner applies
+// every version its version table does not record, whatever its number, so a migration numbered
+// below one a store already applied runs there after it, out of version order. No migration of
+// another set is numbered among pullRequestReadMigrations, so a store migrated through the newest
+// migration below them applies them in the order a store migrated from empty does. Such a store,
+// holding an issue, its link to a pull request, the pull request's head row and its timeline row,
+// applies them all, keeps every row, writes no owed read and ends with the schema of a store
+// migrated from empty file by file. That store leaves out the set's baselines
+// (pgmigrate.WithoutBaselines), since the subject is the order the files run in: a store built
+// from a baseline holds some triggers' conditions as pg_dump writes them back, the same meaning in
+// another text.
 func TestThePullRequestReadMigrationsApplyOverAStoreAtTheMigrationBeforeThem(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

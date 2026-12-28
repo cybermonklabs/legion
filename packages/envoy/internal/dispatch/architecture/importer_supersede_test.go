@@ -59,6 +59,11 @@ const reSave = `
 
 var reSaveArgs = []any{"CORE", archRepo, "main", int64(11), `{"kind":"user","id":"alice"}`}
 
+// A process loads a freshly saved source (last_sync_at null) and is held in its blob reads at the
+// older head; another process imports the newer head; the person then re-saves the same repository
+// and branch, which sets last_sync_at back to null. Once released, the held process must not
+// record the older head it read before both of those writes: the row, the components and the
+// events must stay at the newer head.
 func TestASettingsReSaveDuringTwoSyncsNeverLeavesTheEarlierHead(t *testing.T) {
 	t.Parallel()
 	branch := newMovingBranch(t, commitOne, map[string]map[string]string{commitOne: validFiles(), commitTwo: infraFiles()})
@@ -107,6 +112,10 @@ func TestASettingsReSaveDuringTwoSyncsNeverLeavesTheEarlierHead(t *testing.T) {
 	}
 }
 
+// A source whose every sync is held by a GitHub rate limit recorded in github_rate_limits fails
+// the same way each time; the importer's rule is that the same failure over and over emits one
+// architecture.sync_failed event, not one per sync. The second sync runs after a minute has passed
+// on the database's clock (the recorded limit's end moved one minute closer), as a later tick does.
 func TestAHeldGitHubRateLimitEmitsOneSyncFailedEvent(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -162,6 +171,10 @@ func TestAHeldGitHubRateLimitEmitsOneSyncFailedEvent(t *testing.T) {
 	}
 }
 
+// A leased import pass whose sync meets a 503 GitHub answered, finds as it records the failure that
+// a settings save wrote the source's row since its load (errSuperseded), and then reads the source
+// on the flight's retry, records succeeded with no cause: the flight asks again, so the last try
+// that reached GitHub counts, and the superseded try's failures are dropped (githubreads.Hold).
 func TestALeasedImportPassRecordsTheRetryOfASupersededTryNotItsFailure(t *testing.T) {
 	t.Parallel()
 	branch := newMovingBranch(t, commitOne, map[string]map[string]string{commitOne: validFiles()})
@@ -198,6 +211,20 @@ func TestALeasedImportPassRecordsTheRetryOfASupersededTryNotItsFailure(t *testin
 	}
 }
 
+// A leased import pass whose sync meets GitHub not answering its head lookup until the flight's
+// own bound ends, and finds as it records that failure that a settings save wrote the source's row
+// since its load (errSuperseded), retries on the spent bound, so the retry fails at its load of
+// the row and asks GitHub nothing. The pass records failed with the superseded try's cause: no
+// later try reached GitHub, so nothing replaced that try's failure, and dropping it would record
+// a read GitHub never answered as succeeded.
+//
+// The save comes between the first try's load and its record of the failure whatever the timing.
+// It is written, holding the row's lock, before the pass begins, so that load reads the row
+// without it, and it commits once the try's head lookup has arrived, after that load. The record
+// takes the row's lock (lockSourceRow), so it waits for the commit however late the commit comes,
+// and then finds the row written since the load. The flight's bound runs on the importer's clock
+// (Importer.Clock), a fake that the test moves past syncTimeout once the flight has armed it, so
+// the bound ends when the test says and not when the machine has waited it out.
 func TestALeasedImportPassKeepsASupersededTrysFailureWhenItsRetryAsksGitHubNothing(t *testing.T) {
 	t.Parallel()
 	branch := newMovingBranch(t, commitOne, map[string]map[string]string{commitOne: validFiles()})

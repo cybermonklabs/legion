@@ -108,6 +108,15 @@ func predicateCorpus() []string {
 	return corpus
 }
 
+// The seed's narrowed predicates owe every text whose edges the code rule moves: over every
+// container a line can stand in, every way a text writes code, every candidate shape and fuzzed
+// markdown, each text whose scan with every candidate resolved holds a reference written bare in
+// code (codeRuleMoves) is held by the code marker and the bare token together, as a comment's,
+// a message's and a document's text (OneSourceCodeOwed), and as an ask's option label read in
+// its column's JSON text. The narrowed predicates owe no text the old one did not, and fewer.
+//
+// The control is a predicate too narrow, a backtick alone: it misses texts whose edges move (a
+// tilde fence, an indented block), so the check can fail.
 func TestTheSeedsPredicatesHoldEveryTextWhoseEdgesTheCodeRuleMoves(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -191,6 +200,13 @@ func TestTheSeedsPredicatesHoldEveryTextWhoseEdgesTheCodeRuleMoves(t *testing.T)
 	}
 }
 
+// The seed's parse (OneSourceCodeRuleMoves) owes a text exactly where the code rule moves an edge
+// of it: over the same corpus it agrees with the test's own reading (codeRuleMoves, every
+// candidate resolved from a map of its own) on every text, and it owes none of four texts the
+// pre-filter holds for whose code holds no bare candidate: a key in prose beside a code span, an
+// address in a code span, a key after a fence, a key glued to a word. The seed's own control, a
+// planted text the pre-filter holds for that the seed does not owe, is
+// TestTheBatchedSeedOwesWhatTheOneStatementSeedOwed's.
 func TestTheSeedsParseOwesExactlyTheTextsWhoseEdgesTheCodeRuleMoves(t *testing.T) {
 	t.Parallel()
 	corpus := predicateCorpus()

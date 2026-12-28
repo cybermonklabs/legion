@@ -201,6 +201,8 @@ func asksAgreeWithTheirNodes(ctx context.Context, tx pgx.Tx, artifactID string, 
 
 type copiedCarryActorsKey struct{}
 
+// CopiedCarryActors names the people whose decisions a carry is applying to a copy.
+// These are not document authors. The caller must not modify the slice.
 func CopiedCarryActors(ctx context.Context) []model.Actor {
 	actors, _ := ctx.Value(copiedCarryActorsKey{}).([]model.Actor)
 	return actors

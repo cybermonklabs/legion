@@ -36,6 +36,10 @@ func childRule(output string) string {
 	return ""
 }
 
+// The edges of a rule's semver order and its patched builds, beside the rows that
+// internal/bus's TestAGateServesOnlyTheBuildsTheRulePasses runs on fixture servers: a later line
+// passes, a prerelease of the minimum and a version that cannot be read do not, and neither does a
+// build whose INFO names no commit, even against a patched entry that names none either.
 func TestAHubRuleOrdersVersionsBySemver(t *testing.T) {
 	t.Parallel()
 	rule := HubRule{Minimum: "2.15.5", Patched: []HubBuild{{Version: "2.15.4-envoy.1"}}}
@@ -55,6 +59,8 @@ func TestAHubRuleOrdersVersionsBySemver(t *testing.T) {
 	}
 }
 
+// An unset rule refuses nothing and reads nothing. A set one passes what it passes, and refuses the
+// rest with ErrHubNotFixed, and a build it cannot read with ErrHubUnread, wrapping the read's error.
 func TestAHubRuleRefusesWithErrHubNotFixedOrErrHubUnread(t *testing.T) {
 	t.Parallel()
 	rule := HubRule{Minimum: "2.15.5", Refused: []string{"2.15.7"}}
@@ -84,6 +90,13 @@ func TestAHubRuleRefusesWithErrHubNotFixedOrErrHubUnread(t *testing.T) {
 	}
 }
 
+// A listed patched build checks no service by itself: General has it check every service, and a
+// hold the services it names, ahead of the minimum; a minimum has every service checked. A held
+// service with no minimum passes only a listed patched build, by version and commit; once the
+// minimum is set it passes a release from the minimum too, with General set as well. Five planted
+// readings each take a row the wrong way, so the rows fail each: a hold that refuses every hub to a
+// held service, a hold that ignores the minimum, a list alone read as general, a check that
+// ignores General, and a combined branch that passes only listed patched builds.
 func TestAHeldServiceIsCheckedAheadOfTheMinimum(t *testing.T) {
 	t.Parallel()
 	listed, stock := HubBuild{Version: "2.15.4-envoy.1", GitCommit: "abc1234"}, HubBuild{Version: "2.15.4", GitCommit: "a1b2c3d"}
@@ -159,6 +172,9 @@ func TestAHeldServiceIsCheckedAheadOfTheMinimum(t *testing.T) {
 	}
 }
 
+// No release may carry a rule whose hold or general value rests on no patched build, whose hold
+// names a service that is none of the hub's, or names one of catch-up and fan-out without the
+// other, and this build's own rule is none of those.
 func TestARuleNoReleaseMayCarryIsInvalid(t *testing.T) {
 	t.Parallel()
 	listed := []HubBuild{{Version: "2.15.4-envoy.1", GitCommit: "abc1234"}}

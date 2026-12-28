@@ -322,6 +322,12 @@ func restReading(t *testing.T, outbox *Outbox) func(what string) {
 	}
 }
 
+// An idle outbox scans nothing: no claim runs while no event is written and no retry falls due.
+// An event another process commits - which reaches this one only through the database, not its
+// broker - is claimed at once by the LISTEN on dispatch_events, and a back-off is claimed when it
+// falls due, by the one timer armed to it, with nothing else waking the outbox in between. Every
+// step is read from what the outbox and the database recorded - the waits armed, the claims made,
+// the moment the database marked the event published - and never from how long a step took.
 func TestTheOutboxDoesNotScanWhileIdle(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -463,6 +469,8 @@ func backOffState(t *testing.T, database *store.Store, eventID int64) (published
 	return published, ahead != nil && *ahead
 }
 
+// Two processes' outboxes on one database: exactly one publishes at every moment, and every event
+// either process writes is sent once, by whichever holds the publisher hold.
 func TestOnlyOneOutboxPublishesAtATime(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
@@ -531,6 +539,9 @@ func TestOnlyOneOutboxPublishesAtATime(t *testing.T) {
 	}
 }
 
+// A process that stops gracefully releases the publisher hold, and the other takes it over at once
+// rather than when the hold would have lapsed.
+//
 //nolint:paralleltest // neither process's timer clock moves; only a wake can let the standby try before its lapse timer.
 func TestAStoppedOutboxHandsThePublisherToTheOtherAtOnce(t *testing.T) {
 	_, url := testnats.Start(t)
@@ -613,7 +624,7 @@ func requireTakenOverAfterCut(t *testing.T, recorder *logtest.Recorder, cut, wor
 
 type probeClock struct {
 	clock.Clock
-	fake   *clocktest.Fake
+	fake *clocktest.Fake
 	holder atomic.Pointer[Outbox]
 
 	mu          sync.Mutex
@@ -712,6 +723,10 @@ func requireSilentStandby(t *testing.T, silent, working *process) {
 	}
 }
 
+// A holder whose NATS connection is cut releases the publisher hold once it has been without NATS
+// for natsLossGrace, and the other process, whose NATS works, takes the hold and publishes what is
+// written after the cut.
+//
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestAnOutboxThatLosesNATSReleasesThePublisher(t *testing.T) {
 	recorder := &logtest.Recorder{}
@@ -750,6 +765,14 @@ func TestAnOutboxThatLosesNATSReleasesThePublisher(t *testing.T) {
 	requireTakenOverAfterCut(t, recorder, cut, working, event)
 }
 
+// A holder whose NATS connection goes silent - still connected, nothing answering - finds out when
+// a batch's sends go unanswered and a probe of their connection fails, and gives the publisher hold
+// up for NATS lost. It does not take the hold back while its connection stays silent, although the
+// connection still reports itself connected, also once the other process, whose NATS works, has
+// taken the hold, published the event and stopped. How soon the other process publishes is
+// TestAPublisherCutFromNATSHandsOverWithin10Seconds's subject (cmd/dispatch/multiprocess_test.go),
+// which bounds it at 10 s across two processes.
+//
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestAnOutboxWhoseNATSGoesSilentGivesThePublisherToTheOther(t *testing.T) {
 	recorder := &logtest.Recorder{}
@@ -791,6 +814,8 @@ func TestAnOutboxWhoseNATSGoesSilentGivesThePublisherToTheOther(t *testing.T) {
 	requireNoTakeBackWhileSilent(t, recorder, silent, working, probes)
 }
 
+// A killed holder cannot notify the standby. The standby must arm its own timer
+// to the lapse it reads and try again when that timer fires.
 func TestAStandbyTakesTheHoldOfAHolderThatStoppedRenewingOnceItsRowLapses(t *testing.T) {
 	t.Parallel()
 	database, frozen := frozenDatabaseClock(t, storetest.Open(t))
@@ -837,6 +862,8 @@ func TestAStandbyTakesTheHoldOfAHolderThatStoppedRenewingOnceItsRowLapses(t *tes
 	}
 }
 
+// A standby waits for the hold to be released or to lapse, or for its NATS connection
+// to change. With those wakes excluded, 100 commits must cause no take or expiry read.
 func TestAStandbyDoesNotTryTheHoldForEveryEventTheHolderWrites(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
@@ -904,6 +931,11 @@ func (p *fenceAfterFirstSend) Deadline() time.Time {
 	return openDeadline
 }
 
+// A batch checks the publisher hold's deadline before every send: once a send has met it the
+// batch sends nothing more, counts no attempt, writes nothing, and reports the hold lost. The
+// record is not checked against the in-process clock a second time - a batch whose sends all
+// went out under the hold records what they came to - and whether its back-offs may still be
+// scheduled is the record's own check, on the database's clock (recordBatch).
 func TestABatchPastThePublisherHoldsDeadlineSendsAndRecordsNothingMore(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -952,6 +984,9 @@ func (p *reconnectedQuietly) WindowUntil(deadline func() time.Time) bus.Sender {
 	return deadlineWindow{Sender: p, deadline: deadline}
 }
 
+// A holder whose client reads connected again when natsLossGrace runs out serves on, though no
+// connection event came: it reads the client's status as the grace ends, keeps the hold and scans,
+// rather than giving the hold up for a loss that is over.
 func TestAHolderConnectedAgainWhenTheGraceEndsKeepsTheHold(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -1005,6 +1040,16 @@ func TestAHolderConnectedAgainWhenTheGraceEndsKeepsTheHold(t *testing.T) {
 	}
 }
 
+// A record that finds the publisher hold another's ends the holder as one that lost the hold,
+// with the hold's loss deadline still ahead. The holder stops that hold's renewal there and then:
+// its Lost is closed, it sends no renewal across the first tick that follows, and the other's row
+// is left alone. This is also the one path that touches the hold not at all, so its deadline says
+// nothing about when the process stopped publishing: the line that ends the turn has to date the
+// stop at serve's return rather than at a deadline still seconds ahead. That makes it the one
+// path in this package's rows where the line's two bounds, stopped and stopped_by, are not both
+// that deadline but bracket the store that turned Publishing() false, so this is the row that
+// holds their order.
+//
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestAHolderWhoseRecordFindsTheHoldAnothersStopsItsRenewal(t *testing.T) {
 	recorder := &logtest.Recorder{}
@@ -1061,6 +1106,16 @@ func TestAHolderWhoseRecordFindsTheHoldAnothersStopsItsRenewal(t *testing.T) {
 		t.Fatalf("no record of the log says %q; it says %q", "lost the publisher hold", loggedMessages(recorder))
 	}
 	stoppedBy, _ := timeIn(t, recorder, "lost the publisher hold", "stopped_by")
+	// On the stepping clock, began < stopped < stopped_by < returned, and stopped_by
+	// is short of the hold's deadline. A wrong order cannot hide in equal timestamps.
+	//
+	// What no comparison here can catch is which side of o.hold.Store(nil) each clock was read
+	// on. Moving the second read above the store, and leaving it after the first, keeps the two
+	// in order and every bound below holding; the line is written after both reads and after the
+	// store, so nothing it carries says where the store fell between them. No row holds that
+	// placement: publish's doc comment records it, and the one reader that compares /healthz with
+	// stopped_by, the two-process row, sees only turns that end at the hold's deadline, where
+	// stopped_by is the deadline wherever the read sits.
 	if !began.Before(stopped) {
 		t.Errorf("the line dates the stop at %s, before publish was called at %s",
 			stopped.Format(time.RFC3339Nano), began.Format(time.RFC3339Nano))
@@ -1148,6 +1203,13 @@ func loggedMessages(recorder *logtest.Recorder) []string {
 	return messages
 }
 
+// A holder whose row is taken from under it loses the hold at once: the deadline is pulled back
+// to that moment, and the line that ends the turn says so. The line is written before the
+// release, which is a database round trip the job this came from took a second over, so it is
+// already in the log while the release's own statement is still running, and its stopped
+// attribute names the moment the process stopped publishing rather than the moment it was
+// written.
+//
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestTheLostLineIsWrittenBeforeTheReleaseAndDatesTheStop(t *testing.T) {
 	recorder := &logtest.Recorder{}
@@ -1231,6 +1293,11 @@ func publishedCopies(t *testing.T, database *store.Store, commentID string) int 
 	return count
 }
 
+// A pass whose claim filled its batch leaves the holder due again. A row held back by a batch has
+// no next_attempt_at, so no retry timer is armed to it (Outbox.nextRetry): were the pass to report
+// nothing, the rows past the first batchSize its claim took would wait for an unrelated event's
+// insert to wake the holder. The holder scans and passes again instead, as it does after a full
+// batch, until nothing is left.
 func TestAFallbackPassThatFilledItsClaimLeavesTheHolderDueAgain(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(poolguard.WithTransactionTracking(context.Background()))
@@ -1288,6 +1355,19 @@ func failedClaims(logged *lockedBuffer) int {
 	return count
 }
 
+// The holder passes again retry.BaseDelay after a pass whose claim failed, rather than waiting
+// for a wake that never comes. A row the claim never reached keeps the next_attempt_at it had -
+// none at all, for a row a batch has just held back - so no retry timer is armed to it
+// (Outbox.nextRetry), and nothing in this test inserts an event or changes a connection: a serve
+// that read the failed claim as an idle pass would leave the held copy unpublished until some
+// unrelated event woke it. The pass writes one Error line for every claim that fails, so a
+// second such line is the second pass and one line alone is a holder that armed nothing.
+//
+// The claim fails on a trigger of this test's own database rather than on a table nothing can
+// read at all, because nextRetry reads comment_fallback_copies too: a read of it that fails arms
+// the timer by itself, its error path answering retry.BaseDelay, whatever serve made of the
+// pass's failure.
+//
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestAFallbackPassWhoseClaimFailedHasTheHolderPassAgain(t *testing.T) {
 	var logged lockedBuffer

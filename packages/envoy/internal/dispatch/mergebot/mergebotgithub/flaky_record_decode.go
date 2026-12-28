@@ -8,6 +8,7 @@ import (
 	"time"
 )
 
+// MainRecord is the public retry record. Only this file knows its JSON schema.
 type MainRecord struct {
 	Version        int           `json:"version"`
 	Repository     string        `json:"repository"`
@@ -44,6 +45,8 @@ type MainFailure struct {
 	SinceRun int64  `json:"since_run"`
 }
 
+// DecodeMainRecord decodes one main-record.json, including a readable but
+// unsupported or incomplete publication so it can supersede an older cutoff.
 func DecodeMainRecord(data []byte) (MainRecord, error) {
 	var r MainRecord
 	if err := json.Unmarshal(data, &r); err != nil {

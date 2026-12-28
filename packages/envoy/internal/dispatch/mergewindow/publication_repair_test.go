@@ -20,6 +20,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// The old per-head journal must not suppress F's failure after an accepted replacement G
+// whose response or journal write was lost. Read GitHub's latest run, not just that journal.
 func TestAnUnrecordedReplacementCannotHideStaleSuccess(t *testing.T) {
 	for _, lost := range []string{"response", "journal"} {
 		t.Run(lost, func(t *testing.T) {
@@ -63,6 +65,8 @@ func TestAnUnrecordedReplacementCannotHideStaleSuccess(t *testing.T) {
 	}
 }
 
+// An acknowledged create logs GitHub's run even when its verdict cannot be saved locally.
+// A refused create and an output patch log no new run.
 func TestACreateLogsItsRunBeforeRecordingTheVerdict(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -193,6 +197,8 @@ func TestALocallyRefusedReplacementKeepsTheConfirmedRun(t *testing.T) {
 	}
 }
 
+// Terminate only the test database's current merge-window lock session while its callback is
+// held at HTTP. The callback's context stays live; a successor can enter the released gate.
 func TestALostPublicationLeaseCannotOverwriteItsSuccessor(t *testing.T) {
 	for _, schedule := range []struct{ accepted, lost bool }{{true, false}, {false, false}, {false, true}} {
 		t.Run(fmt.Sprintf("accepted before successor %t response lost %t", schedule.accepted, schedule.lost), func(t *testing.T) {

@@ -15,6 +15,8 @@ import (
 
 const repositoryTokenAcquisitionTimeout = 20 * time.Second
 
+// NewRepositoryReader holds one direct installation token for repository. Building the source
+// makes no broker call: result reads must be able to fail without holding up Dispatch's boot.
 func NewRepositoryReader(brokerURL string, identity cipherclient.ProjectedToken, service, profile string, target cipherclient.GitHubRepositoryTarget) (githubapp.RepositoryTokenSource, error) {
 	if profile == "" {
 		return nil, errors.New("a GitHub comparison reader needs a broker profile")

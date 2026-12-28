@@ -57,7 +57,7 @@ type tableInfo struct {
 	schema, name string
 	sql          string
 	columns      []columnInfo
-	key          []int
+	key []int
 }
 
 type columnInfo struct {
@@ -659,6 +659,14 @@ func postgresClient(ctx context.Context, program, shown string, args ...string) 
 	return stdout.String(), nil
 }
 
+// roundTrip is the schema of the database databaseURL names, labelled label, after one dump and
+// load: pg_dump --schema-only with dumpFlags, its own session lines kept, check_function_bodies
+// off among them, loaded whole into a scratch database by psql in one transaction, whose
+// dbcompare.SchemaDump it answers. A load parses back some expressions pg_dump prints in another
+// form of the same meaning (a row-wise `is distinct from` as flat ORs), and a dump of a database
+// loaded from a dump equals that dump, so two databases compare equal after one trip each where
+// they hold the same schema. It logs every line of the database's own SchemaDump the trip
+// absorbed, and every line it added, the version table's among them.
 func roundTrip(ctx context.Context, log io.Writer, label, databaseURL string) (string, error) {
 	dump, err := pgDump(ctx, databaseURL, "--schema-only")
 	if err != nil {

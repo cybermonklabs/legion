@@ -391,6 +391,9 @@ func TestAnOlderBuildsAnswerLeavesTheAskOwed(t *testing.T) {
 	}
 }
 
+// A forms drain must index a present ask's parts regardless of whether its document holds its
+// block. An unheld ask indexes the option and the answer; a held ask indexes only the answer.
+// Treating the block-held result as the row-exists result skips the unheld ask's parts.
 func TestFormsDrainIndexesPartsOfBothHeldAndUnheldAsks(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
