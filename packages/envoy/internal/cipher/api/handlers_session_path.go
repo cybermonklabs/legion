@@ -143,6 +143,8 @@ type pathState struct {
 	Path string `json:"path"`
 	// The paths that the session's program said it can run; null where it has not said so.
 	ProgramPaths []string `json:"program_paths"`
+	// Whether the stack offers native to this session. Where it does not, a move there is refused.
+	Offered bool `json:"offered"`
 	// Each change of the session's path by its place; empty when there is none.
 	Changes []recordedPathChange `json:"changes"`
 }
@@ -193,10 +195,26 @@ func refusePathRequest(w http.ResponseWriter, message string) {
 	writePathRefusal(w, http.StatusBadRequest, sessionpath.RefusedInvalid, message, sessionpath.Changed{})
 }
 
+func refusePathForNow(w http.ResponseWriter, why string) {
+	w.Header().Set("Retry-After", "5")
+	writePathRefusal(w, http.StatusServiceUnavailable, sessionpath.RefusedTryAgain, why+": send the same request again after Retry-After", sessionpath.Changed{})
+}
+
 func refusePathUnread(w http.ResponseWriter, op string, err error, attrs ...any) {
 	logUnavailable(op, err, attrs...)
-	w.Header().Set("Retry-After", "5")
-	writePathRefusal(w, http.StatusServiceUnavailable, "try_again", "the broker could not read or store the paths of the sessions: send the same request again after Retry-After", sessionpath.Changed{})
+	refusePathForNow(w, "the broker could not read or store the paths of the sessions")
+}
+
+const pathsRestoring = "a restore of the broker's database is not finished"
+
+// holdsReader refuses a read of the move tool while a restore is not finished: it would judge its
+// moves by paths that the restore still changes. The operator's command reads them to end it.
+func (p SessionPaths) holdsReader(w http.ResponseWriter, who pathCaller) bool {
+	if p.Rules.Offer != sessionpath.Restoring || who.operator {
+		return false
+	}
+	refusePathForNow(w, pathsRestoring)
+	return true
 }
 
 func pathSession(w http.ResponseWriter, r *http.Request) (string, bool) {
@@ -290,12 +308,8 @@ func (s *server) changeSessionPath(w http.ResponseWriter, r *http.Request, who p
 		refusePathRequest(w, fault)
 		return
 	}
-	if body.From == sessionpath.FromAny && !who.operator {
-		code := sessionpath.RefusedNotOperator
-		if paths.Rules.Offer != sessionpath.Restoring {
-			code = sessionpath.RefusedInvalid
-		}
-		writeChangeRefused(w, sessionpath.ChangeRefused{Code: code})
+	if body.From == sessionpath.FromAny && !who.operator && paths.Rules.Offer != sessionpath.Restoring {
+		writeChangeRefused(w, sessionpath.ChangeRefused{Code: sessionpath.RefusedInvalid})
 		return
 	}
 	changed, refused, err := paths.Store.Change(r.Context(), paths.Rules, body.request(session, who))
@@ -312,39 +326,48 @@ func (s *server) changeSessionPath(w http.ResponseWriter, r *http.Request, who p
 }
 
 func writeChangeRefused(w http.ResponseWriter, refused sessionpath.ChangeRefused) {
+	why := func(reason string) string {
+		if refused.Before {
+			return "this move was refused before, for the same reason, and stays refused: a new try is a new move, with another transfer"
+		}
+		return reason
+	}
 	switch refused.Code {
+	case sessionpath.RefusedTryAgain:
+		refusePathForNow(w, pathsRestoring)
 	case sessionpath.RefusedInvalid:
 		writePathRefusal(w, http.StatusBadRequest, sessionpath.RefusedInvalid, `"from": "any" is taken only while the stack's setting says that a restore is not finished, and to "legacy" without a "transfer" only where the session's newest change is not to native`, refused.Changed)
 	case sessionpath.RefusedNotOperator:
-		writePathRefusal(w, http.StatusForbidden, sessionpath.RefusedNotOperator, `only the operator may send "from": "any"`, refused.Changed)
+		writePathRefusal(w, http.StatusForbidden, sessionpath.RefusedNotOperator, "the caller is none that may change a session's path", refused.Changed)
 	case sessionpath.RefusedNoPath:
-		writePathRefusal(w, http.StatusNotFound, sessionpath.RefusedNoPath, "no path is stored for the session, and its newest change is not to native", refused.Changed)
+		writePathRefusal(w, http.StatusNotFound, sessionpath.RefusedNoPath, why("no path is stored for the session, and its newest change is not to native"), refused.Changed)
 	case sessionpath.RefusedOtherPath:
-		writePathRefusal(w, http.StatusConflict, sessionpath.RefusedOtherPath, `the session is on another path than "from"`, refused.Changed)
+		writePathRefusal(w, http.StatusConflict, sessionpath.RefusedOtherPath, why(`the session is on another path than "from"`), refused.Changed)
 	case sessionpath.RefusedChangeOpen:
 		writePathRefusal(w, http.StatusConflict, sessionpath.RefusedChangeOpen, "another move changed the session's path, and from_path_ended is still false: send the request again later", refused.Changed)
 	case sessionpath.RefusedTransferUsed:
 		writePathRefusal(w, http.StatusConflict, sessionpath.RefusedTransferUsed, "the transfer is the id of another session's move", refused.Changed)
 	case sessionpath.RefusedProgramTooOld:
-		writePathRefusal(w, http.StatusConflict, sessionpath.RefusedProgramTooOld, `the session's last token request did not say that its program can run "to", or there was none: start or update the program`, refused.Changed)
+		writePathRefusal(w, http.StatusConflict, sessionpath.RefusedProgramTooOld, why(`the session's last token request did not say that its program can run "to", or there was none: start or update the program`), refused.Changed)
 	case sessionpath.RefusedNotOffered:
-		writePathRefusal(w, http.StatusConflict, sessionpath.RefusedNotOffered, "the stack does not offer native to this session", refused.Changed)
+		writePathRefusal(w, http.StatusConflict, sessionpath.RefusedNotOffered, why("the stack does not offer native to this session"), refused.Changed)
 	default:
 		writeInternal(w, "change the session's path", fmt.Errorf("the store refused with the unknown code %q", refused.Code))
 	}
 }
 
-func (s *server) readSessionPath(w http.ResponseWriter, r *http.Request, _ pathCaller) {
+func (s *server) readSessionPath(w http.ResponseWriter, r *http.Request, who pathCaller) {
 	session, ok := pathSession(w, r)
-	if !ok {
+	paths := s.deps.SessionPaths
+	if !ok || paths.holdsReader(w, who) {
 		return
 	}
-	state, err := s.deps.SessionPaths.Store.Read(r.Context(), session)
+	state, err := paths.Store.Read(r.Context(), session)
 	if err != nil {
 		refusePathUnread(w, "read the session's path", err, "session", session)
 		return
 	}
-	answer := pathState{Path: state.Path, Changes: []recordedPathChange{}}
+	answer := pathState{Path: state.Path, Offered: paths.Rules.Offers(session), Changes: []recordedPathChange{}}
 	if state.Programs != nil {
 		answer.ProgramPaths = make([]string, 0, len(state.Programs))
 	}
@@ -362,7 +385,7 @@ func (s *server) readSessionPath(w http.ResponseWriter, r *http.Request, _ pathC
 
 const changedSessionsPage = 500
 
-func (s *server) readChangedSessions(w http.ResponseWriter, r *http.Request, _ pathCaller) {
+func (s *server) readChangedSessions(w http.ResponseWriter, r *http.Request, who pathCaller) {
 	query, err := url.ParseQuery(r.URL.RawQuery)
 	known := err == nil
 	for name, values := range query {
@@ -382,7 +405,11 @@ func (s *server) readChangedSessions(w http.ResponseWriter, r *http.Request, _ p
 		refusePathRequest(w, "after is the next of the page before")
 		return
 	}
-	page, next, err := s.deps.SessionPaths.Store.ChangedSince(r.Context(), since, after, changedSessionsPage)
+	paths := s.deps.SessionPaths
+	if paths.holdsReader(w, who) {
+		return
+	}
+	page, next, err := paths.Store.ChangedSince(r.Context(), since, after, changedSessionsPage)
 	if err != nil {
 		refusePathUnread(w, "read the sessions whose path changed", err)
 		return

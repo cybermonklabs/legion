@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -284,7 +285,7 @@ func TestEachRefusalOfASessionsPathHasItsStatusAndError(t *testing.T) {
 	}{
 		{"invalid", "invalid", sessionpath.Changed{}, http.StatusBadRequest, pathInvalidAny},
 		{"not_operator", "not_operator", sessionpath.Changed{}, http.StatusForbidden,
-			`{"error":"not_operator","message":"only the operator may send \"from\": \"any\""}`},
+			`{"error":"not_operator","message":"the caller is none that may change a session's path"}`},
 		{"no_path", "no_path", sessionpath.Changed{Path: "none"}, http.StatusNotFound,
 			`{"error":"no_path","message":"no path is stored for the session, and its newest change is not to native","path":"none"}`},
 		{"no_path_after_a_change", "no_path", sessionpath.Changed{Path: "none", Change: &change, FromPathEnded: true}, http.StatusNotFound,
@@ -376,20 +377,77 @@ func TestAnInvalidChangeReachesNoStore(t *testing.T) {
 	}
 }
 
-func TestOnlyTheOperatorMovesFromAnyPath(t *testing.T) {
+func TestAKeptRefusalSaysThatANewTryIsANewMove(t *testing.T) {
+	t.Parallel()
+	const message = `"message":"this move was refused before, for the same reason, and stays refused: a new try is a new move, with another transfer"`
+	for code, status := range map[string]int{
+		"no_path": http.StatusNotFound, "other_path": http.StatusConflict, "program_too_old": http.StatusConflict, "not_offered": http.StatusConflict,
+	} {
+		t.Run(code, func(t *testing.T) {
+			t.Parallel()
+			store := servingPaths()
+			store.change = func(sessionpath.ChangeRequest) (sessionpath.Changed, *sessionpath.ChangeRefused, error) {
+				return sessionpath.Changed{}, &sessionpath.ChangeRefused{Code: code, Before: true, Changed: sessionpath.Changed{Path: "legacy"}}, nil
+			}
+			rig := newPathRig(t, store, nil)
+			answeredExactly(t, "a move that was refused before", rig.call(t, http.MethodPut, pathRoute, rig.token(t, pathMoverAccount), pathMove), status, "",
+				`{"error":"`+code+`",`+message+`,"path":"legacy"}`)
+		})
+	}
+}
+
+func TestTheMoveToolMovesNoSessionFromAnyPath(t *testing.T) {
 	t.Parallel()
 	store := servingPaths()
-	rig := newPathRig(t, store, func(d *api.Deps) { d.SessionPaths.Rules.Offer = sessionpath.Restoring })
-	for _, body := range []string{pathRestore, `{"from":"any","to":"legacy"}`} {
-		answeredExactly(t, "the move tool's "+body, rig.call(t, http.MethodPut, pathRoute, rig.token(t, pathMoverAccount), body),
-			http.StatusForbidden, "", `{"error":"not_operator","message":"only the operator may send \"from\": \"any\""}`)
-	}
-	store.requireUntouched(t)
-
-	closed := newPathRig(t, store, nil)
-	answeredExactly(t, "the move tool's request, outside a restore", closed.call(t, http.MethodPut, pathRoute, closed.token(t, pathMoverAccount), pathRestore),
+	rig := newPathRig(t, store, nil)
+	answeredExactly(t, "the move tool's request", rig.call(t, http.MethodPut, pathRoute, rig.token(t, pathMoverAccount), pathRestore),
 		http.StatusBadRequest, "", pathInvalidAny)
 	store.requireUntouched(t)
+}
+
+func TestDuringARestoreTheMoveToolTriesAgain(t *testing.T) {
+	t.Parallel()
+	const tryAgain = `{"error":"try_again","message":"a restore of the broker's database is not finished: send the same request again after Retry-After"}`
+	store := servingPaths()
+	store.change = func(sessionpath.ChangeRequest) (sessionpath.Changed, *sessionpath.ChangeRefused, error) {
+		return sessionpath.Changed{}, &sessionpath.ChangeRefused{Code: "try_again"}, nil
+	}
+	rig := newPathRig(t, store, func(d *api.Deps) { d.SessionPaths.Rules.Offer = sessionpath.Restoring })
+	for name, call := range pathCalls() {
+		answeredExactly(t, "the move tool's "+name, rig.call(t, call.method, call.path, rig.token(t, pathMoverAccount), call.body), http.StatusServiceUnavailable, "5", tryAgain)
+	}
+	if len(store.reads)+len(store.lists) != 0 {
+		t.Fatalf("the store was asked for %v and %v; want no read for the move tool", store.reads, store.lists)
+	}
+	answeredExactly(t, "the move tool's senseless request", rig.call(t, http.MethodGet, pathListRoute+"&example=1", rig.token(t, pathMoverAccount), ""), http.StatusBadRequest, "",
+		`{"error":"invalid","message":"the query takes changed_since and after, each at most once"}`)
+	for _, read := range []string{"read", "list"} {
+		call := pathCalls()[read]
+		if got := rig.call(t, call.method, call.path, rig.token(t, holdOperatorAccount), ""); got.status != http.StatusOK {
+			t.Errorf("the operator's %s = %d %s, want 200", read, got.status, got.body)
+		}
+	}
+}
+
+func TestTheStoredPathSaysWhetherNativeIsOffered(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		rules sessionpath.Rules
+		want  bool
+	}{
+		{"to-nobody", sessionpath.Rules{}, false},
+		{"to-everybody", sessionpath.Rules{Offer: sessionpath.Offered}, true},
+		{"to-this-session", sessionpath.Rules{Offer: sessionpath.Offered, OfferedTo: []string{pathSession}}, true},
+		{"to-another-session", sessionpath.Rules{Offer: sessionpath.Offered, OfferedTo: []string{"example-other"}}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPathRig(t, servingPaths(), func(d *api.Deps) { d.SessionPaths.Rules = tc.rules })
+			answeredExactly(t, "GET "+pathRoute, rig.call(t, http.MethodGet, pathRoute, rig.token(t, pathMoverAccount), ""), http.StatusOK, "",
+				`{"path":"native","program_paths":null,"offered":`+strconv.FormatBool(tc.want)+`,"changes":[]}`)
+		})
+	}
 }
 
 const pathInvalidAny = `{"error":"invalid","message":"\"from\": \"any\" is taken only while the stack's setting says that a restore is not finished, and to \"legacy\" without a \"transfer\" only where the session's newest change is not to native"}`
@@ -473,13 +531,13 @@ func TestTheStoredPathOfASessionAnswersEachChangeWithItsOwnTimes(t *testing.T) {
 	}{
 		{"there and back", sessionpath.State{Path: "legacy", Programs: []sessionpath.Path{sessionpath.Legacy, sessionpath.Native},
 			Changes: []sessionpath.RecordedChange{{Change: first, FromPathEnded: true}, {Change: back}}},
-			`{"path":"legacy","program_paths":["legacy","native"],"changes":[` +
+			`{"path":"legacy","program_paths":["legacy","native"],"offered":true,"changes":[` +
 				`{"place":1,"link":"` + pathLink + `","at":"2026-01-02T03:04:05.123456Z","transfer":"` + pathTransfer + `","from":"legacy","to":"native","from_path_ends":"2026-01-02T03:16:05.123456Z","from_path_ended":true},` +
 				`{"place":2,"link":"` + strings.Repeat("ab", 32) + `","at":"2026-01-03T03:04:05.123456Z","transfer":"` + pathTransfer + `","from":"native","to":"legacy","from_path_ends":"2026-01-03T03:16:05.123456Z","from_path_ended":false}]}`},
 		{"never moved", sessionpath.State{Path: "native", Programs: []sessionpath.Path{sessionpath.Native}},
-			`{"path":"native","program_paths":["native"],"changes":[]}`},
+			`{"path":"native","program_paths":["native"],"offered":true,"changes":[]}`},
 		{"no stored path", sessionpath.State{Path: "none"},
-			`{"path":"none","program_paths":null,"changes":[]}`},
+			`{"path":"none","program_paths":null,"offered":true,"changes":[]}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

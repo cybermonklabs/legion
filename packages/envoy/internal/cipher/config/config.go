@@ -1176,15 +1176,15 @@ type Config struct {
 	// signs ClickHouse's NATS user JWTs, whose seed the deployment holds: the service admits a JWT
 	// it signed, presented as the password of the CONNECT user clickhouse (natscred.ClickHouseUser),
 	// with ClickHouse's grant (natsgrant.ClickHouse) in the account BROKER_NATS_ACCOUNT names, until
-	// the JWT's expiry, at most 30 days after its issue, or 900 seconds after the decision began,
+	// the JWT's expiry, at most 30 days after its issue, or 900 seconds after the hub's request,
 	// whichever comes first (natscallout's userLife). Changing the setting ends no connection
 	// already admitted, and from then every JWT the old key signed is refused, the reader's
 	// included: once the reader connects again or restarts, it is refused until a JWT the new key
 	// signed is in its Secret. To revoke a leaked JWT or the old key, take both steps. First, set
 	// the new key and have the deployment's job that mints the reader's JWTs write one the new key
 	// signed to the reader's Secret at once and restart the reader. Second, end the old JWT's live
-	// connections, each of which stays open until its user expires, at most 900 seconds after its
-	// decision began and no later than that JWT's expiry, unless the hub's servers restart
+	// connections, each of which stays open until its user expires, at most 900 seconds after the
+	// hub's request and no later than that JWT's expiry, unless the hub's servers restart
 	// in turn or the connection is kicked (nats-server's $SYS.REQ.SERVER.<id>.KICK); a connection
 	// ended either way connects again and is refused unless it presents a JWT the new key signed.
 	// Any value but an account public key, or the public key of BROKER_NATS_ISSUER_SEED_FILE's

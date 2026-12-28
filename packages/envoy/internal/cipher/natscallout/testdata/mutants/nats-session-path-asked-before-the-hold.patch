@@ -4,7 +4,7 @@
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
 @@ -467,14 +467,17 @@
- 	if longest := loginEnd(now, req.IssuedAt); expires.After(longest) {
+ 	if longest := now.Add(sessionLife); expires.After(longest) {
  		expires = longest
  	}
 -	decision, err := outsideTheHold(ctx, deps, Decision{Name: sessionNamePrefix + caller.Session, Grant: grant, Expires: expires})

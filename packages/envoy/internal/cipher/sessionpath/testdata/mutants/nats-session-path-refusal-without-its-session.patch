@@ -1,0 +1,14 @@
+# nats-session-path-refusal-without-its-session: a kept refusal is found by the id of the move alone, so a request that names another session blocks the way back.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestARefusalOfOneSessionEndsNoMoveOfAnother
+--- a/packages/envoy/internal/cipher/sessionpath/change.go
++++ b/packages/envoy/internal/cipher/sessionpath/change.go
+@@ -231,7 +231,7 @@
+ func (s Store) refusedBefore(ctx context.Context, tx pgx.Tx, r ChangeRequest) (*ChangeRefused, error) {
+ 	refused := ChangeRefused{Before: true}
+ 	err := tx.QueryRow(ctx, `select error from `+s.table("session_path_refusals")+`
+-		where session = $1 and transfer = $2`, r.Session, r.Transfer).Scan(&refused.Code)
++		where $1 <> '' and transfer = $2`, r.Session, r.Transfer).Scan(&refused.Code)
+ 	switch {
+ 	case errors.Is(err, pgx.ErrNoRows):
+ 		return nil, nil

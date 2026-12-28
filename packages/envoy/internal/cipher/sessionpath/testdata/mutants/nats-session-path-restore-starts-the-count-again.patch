@@ -4,9 +4,9 @@
 # must fail: TestAfterARestoreEachRequestSetsThePathThatItNames/there-and-back
 --- a/packages/envoy/internal/cipher/sessionpath/change.go
 +++ b/packages/envoy/internal/cipher/sessionpath/change.go
-@@ -120,7 +120,7 @@
+@@ -155,7 +155,7 @@
  	case newest != nil && r.Place <= newest.Place:
- 		return stands, nil, false, nil
+ 		return verdict{changed: stands}, nil
  	}
 -	next.Place, next.From, next.FromPathEnds = r.Place, Legacy, now
 +	next.Place, next.From, next.FromPathEnds = 1, Legacy, now

@@ -31,6 +31,18 @@ create table session_path_changes (
 );
 create index session_path_changes_at on session_path_changes (at);
 
+-- Each refusal that ended a move of a session, in both directions. No row is ever deleted: a program
+-- that hung can still send the request.
+create table session_path_refusals (
+	session text collate "C" not null,
+	transfer text not null,
+	to_path text not null,
+	error text not null,
+	at timestamptz not null,
+	asked_by text not null,
+	primary key (session, transfer)
+);
+
 -- The one key of the labels on a connection at the hub. gen_random_uuid has 122 random bits, so
 -- three of them fill the key's 32 bytes.
 create table connection_label_key (
