@@ -63,7 +63,7 @@ func cachedOf(st State, revision uint64, verdictApp string) cachedRecord {
 		row.readDues = readPlan(st)
 	case row.rerun:
 		// A re-run whose only holds are short suites asks on its own schedule (oweReadLocked).
-	case !row.ready && st.Webhook && ready:
+	case !row.ready && st.Webhook && ready && st.Overflowed:
 		if dues := suiteEndPlan(st, verdictApp); dues != nil {
 			row.waiting, row.readDues = true, dues
 		}
