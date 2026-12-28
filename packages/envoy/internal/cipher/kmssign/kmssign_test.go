@@ -1,7 +1,6 @@
 package kmssign_test
 
 import (
-	"cmp"
 	"context"
 	"crypto"
 	"crypto/rand"
@@ -135,9 +134,8 @@ func TestEachCallEndsAtItsClientsTimeout(t *testing.T) {
 		client := &kmssign.Client{Timeout: testwait.PastTheRun}
 		deadline := kmssign.DeadlineForTest(client)
 		call(client)
-		for _, timeout := range []time.Duration{0, 200 * time.Millisecond} {
+		for timeout, want := range map[time.Duration]time.Duration{0: 10 * time.Second, 200 * time.Millisecond: 200 * time.Millisecond} {
 			client.Timeout = timeout
-			want := cmp.Or(timeout, kmssign.DefaultTimeout)
 			earliest := time.Now().Add(want)
 			call(client)
 			if end := deadline(); end.Before(earliest) || end.After(time.Now().Add(want)) {
