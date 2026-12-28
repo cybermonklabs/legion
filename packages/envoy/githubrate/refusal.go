@@ -77,9 +77,6 @@ func ruleKind(status int, header http.Header, body ruleBody) LimitKind {
 	switch status {
 	case http.StatusTooManyRequests:
 	case http.StatusForbidden:
-		if body.read && body.permission && body.said == NoLimit {
-			return NoLimit
-		}
 	case http.StatusOK:
 		if !body.read || body.said == NoLimit {
 			return NoLimit
