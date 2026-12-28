@@ -12,7 +12,7 @@ bash scripts/e2e/claude-plugin-layout-kind.sh
 The head boot runs a published worker image, which the script resolves by digest through `kind_sandbox_worker_image`.
 When the checkout differs from an ancestor only in the driver package's Go tests (`packages/daemon/internal/daemon/*_test.go`) and under `scripts/e2e`, set `CLAUDE_PLUGIN_LAYOUT_KIND_IMAGE_COMMIT=<commit>` to that ancestor, and the head boot uses the ancestor's image; no image is built.
 Otherwise the script uses the image of the checkout's own commit, which must be published first: `gh workflow run release.yaml --repo cybermonklabs/legion --ref main -f source_commit=<full-commit-sha>` starts that build, for those allowed to run it, and its test image publisher pushes the image.
-In both cases the commits between the image's commit and `HEAD`, compared with renames split into deletion and addition, may change only those paths.
+In both cases the committed trees of the image's commit and `HEAD`, compared with renames split into deletion and addition, may differ only in those paths.
 The script also refuses every change Git reports in a tracked file and every untracked or ignored file of the checkout outside a `node_modules/` directory, so its receipt names the checked-out commit.
 It allows untracked and ignored paths under `node_modules/`, where the broker step's `bun install` writes from the tracked lockfiles; it matches the path only and does not inspect what those directories hold, which the fake broker can bundle.
 It also refuses an image commit that is not an ancestor of `HEAD`, and a driver package that embeds files by a pattern that could take in a test file.
