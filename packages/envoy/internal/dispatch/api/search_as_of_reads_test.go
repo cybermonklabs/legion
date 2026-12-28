@@ -411,28 +411,34 @@ func loadCutReadsWindows(t *testing.T, database *store.Store, corpus *asOfSynthe
 	kinds := corpus.windowKinds()
 	random := rand.New(rand.NewPCG(asOfSyntheticSeed, cutReadsWindowStream))
 	components := make([]float64, embed.Dimension-1)
-	vector := make([]byte, 4+4*embed.Dimension)
-	binary.BigEndian.PutUint16(vector, embed.Dimension)
-	kind, index := 0, 0
-	rows := pgx.CopyFromFunc(func() ([]any, error) {
-		for kind < len(kinds) && index == kinds[kind].count {
-			kind, index = kind+1, 0
+	// Drawing the rows takes longer than sending them, so a goroutine draws them, in order from the
+	// one random stream, while the COPY sends the rows before them. Each row holds a vector of its
+	// own: the COPY encodes a row after the next one is drawn.
+	drawn, stop := make(chan []any, 256), make(chan struct{})
+	defer close(stop)
+	go func() {
+		defer close(drawn)
+		for _, of := range kinds {
+			for index := range of.count {
+				window := of.window(index%of.owners, index/of.owners+1, random)
+				similarity := 0.3 + 0.65*random.Float64()
+				asOfSyntheticUnit(random, components)
+				vector := make([]byte, 4+4*embed.Dimension)
+				binary.BigEndian.PutUint16(vector, embed.Dimension)
+				binary.BigEndian.PutUint32(vector[4:], math.Float32bits(float32(similarity)))
+				rest := math.Sqrt(1 - similarity*similarity)
+				for component, value := range components {
+					binary.BigEndian.PutUint32(vector[8+4*component:], math.Float32bits(float32(rest*value)))
+				}
+				select {
+				case drawn <- corpus.windowRow(random, of.kind, window, identity, vector):
+				case <-stop:
+					return
+				}
+			}
 		}
-		if kind == len(kinds) {
-			return nil, nil
-		}
-		of := kinds[kind]
-		window := of.window(index%of.owners, index/of.owners+1, random)
-		index++
-		similarity := 0.3 + 0.65*random.Float64()
-		asOfSyntheticUnit(random, components)
-		binary.BigEndian.PutUint32(vector[4:], math.Float32bits(float32(similarity)))
-		rest := math.Sqrt(1 - similarity*similarity)
-		for component, value := range components {
-			binary.BigEndian.PutUint32(vector[8+4*component:], math.Float32bits(float32(rest*value)))
-		}
-		return corpus.windowRow(random, of.kind, window, identity, vector), nil
-	})
+	}()
+	rows := pgx.CopyFromFunc(func() ([]any, error) { return <-drawn, nil })
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the load of the windows: %v", err)
