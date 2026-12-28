@@ -22,8 +22,13 @@ import (
 // on one bucket, each with its own clock: real time plus an offset. A pass runs every 5 seconds and
 // a scan every 30, as in production.
 
-// heartbeatKey is the key each scan writes once; the reader reads only its revision.
-const heartbeatKey = "merge_heartbeat"
+// listening is reader r after a look that saw the listeners' heartbeat change at now: a scan
+// completed then, so a subscribed record is readable for StopAfter of the reader's clock from now.
+// A test whose listener does not scan between the reader's passes builds its reader with it.
+func listening(r *Reader, now time.Time) *Reader {
+	r.beat = look{at: now, seen: true, change: now, changed: true}
+	return r
+}
 
 // The offsets the red team's counterexamples use: a listener up to 55 seconds either side of real
 // time, and Dispatch up to 5 minutes 30 seconds.
@@ -161,7 +166,7 @@ func (w *interestWorld) run(d time.Duration, scanning bool) []time.Duration {
 
 func (w *interestWorld) heartbeat() (uint64, bool) {
 	w.t.Helper()
-	_, revision, err := w.bucket.memBucket.Get(heartbeatKey)
+	_, revision, err := w.bucket.memBucket.Get(HeartbeatKey)
 	if errors.Is(err, nats.ErrKeyNotFound) {
 		return 0, false
 	}
@@ -191,7 +196,7 @@ func TestMergeStateScanWritesInterestOnlyOnChange(t *testing.T) {
 	if got := w.bucket.writes[Key(testPR)] - before[Key(testPR)]; got != 0 {
 		t.Errorf("a scan that found the same session wrote the record %d times, want none", got)
 	}
-	if got := w.bucket.writes[heartbeatKey] - before[heartbeatKey]; got != 1 {
+	if got := w.bucket.writes[HeartbeatKey] - before[HeartbeatKey]; got != 1 {
 		t.Errorf("a scan wrote the heartbeat %d times, want once", got)
 	}
 }

@@ -19,7 +19,7 @@ func TestReviewCloseWithoutSubscriberBlocksStaleStandingCopy(t *testing.T) {
 		t.Fatal(err)
 	}
 	r, _ := readRecord(t, bucket, testPR)
-	if !r.Owed || r.Due(now) {
+	if !r.Owed || r.Due(now, true) {
 		t.Fatalf("inactive close neither blocked the old copy nor suspended its read: %+v", r)
 	}
 	listener.Subscribers = staticSubscribers{testPR: {"s2"}}
@@ -33,7 +33,7 @@ func TestReviewCloseWithoutSubscriberBlocksStaleStandingCopy(t *testing.T) {
 		t.Fatal(err)
 	}
 	r, _ = readRecord(t, bucket, testPR)
-	if !r.Due(now) {
+	if !r.Due(now, true) {
 		t.Fatalf("S2 did not renew terminal cleanup's read interest: %+v", r)
 	}
 	r.Apply(Answer{State: "CLOSED", Seq: r.OwedSeq}, now)

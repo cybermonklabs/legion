@@ -24,7 +24,7 @@ func TestRereviewMoveBackMustBecomeReadable(t *testing.T) {
 	l, bucket, stream := newTestListener(nil)
 	now := time.Unix(100, 0)
 	for _, p := range []PullRequest{a, b} {
-		if _, _, err := update(bucket, p, true, func(r *Record) error { r.Owe("main"); return nil }); err != nil {
+		if _, _, err := update(bucket, p, true, func(r *Record) error { r.Owe("main"); r.setInterest(Subscribed, false); return nil }); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -73,7 +73,7 @@ func TestRereviewMoveBackMustBecomeReadable(t *testing.T) {
 		t.Fatal(err)
 	}
 	restored, _ := readRecord(t, bucket, a)
-	if !restored.Due(now) {
+	if !restored.Due(now, true) {
 		t.Fatalf("returned canonical A remains permanently unreadable: MovedTo=%+v MoveCommitted=%t Owed=%t", restored.MovedTo, restored.MoveCommitted, restored.Owed)
 	}
 	frozen, _ := readRecord(t, bucket, b)
@@ -95,7 +95,7 @@ func TestRereviewMoveBackMustBecomeReadable(t *testing.T) {
 		}
 	}
 	github := &afterInactiveTriggerGitHub{head: "new-head-after-return", mergeable: Conflicting}
-	reader := &Reader{Bucket: func() (Bucket, error) { return bucket, nil }, GitHub: github, Now: l.Now}
+	reader := listening(&Reader{Bucket: func() (Bucket, error) { return bucket, nil }, GitHub: github, Now: l.Now}, now)
 	reader.Pass(t.Context())
 	now = now.Add(ConfirmWait)
 	reader.Pass(t.Context())

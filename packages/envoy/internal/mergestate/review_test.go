@@ -11,12 +11,12 @@ func TestReviewStaleTerminalAnswerKeepsReopen(t *testing.T) {
 	for _, state := range []string{"CLOSED", "MERGED"} {
 		t.Run(state, func(t *testing.T) {
 			now := time.Unix(100, 0)
-			r := Record{PullRequest: testPR}
+			r := Record{PullRequest: testPR, Interest: Subscribed}
 			r.Owe("main")
 			claim := r.Take(now)
 			r.Owe("main")
 			r.Apply(Answer{State: state, Seq: claim.Seq}, now)
-			if r.Closed || !r.Owed || !r.Due(now) {
+			if r.Closed || !r.Owed || !r.Due(now, true) {
 				t.Fatalf("reopened trigger lost: %+v", r)
 			}
 		})
@@ -75,7 +75,7 @@ func TestReviewUnknownNeverAbandonsInterestedRead(t *testing.T) {
 	for _, first := range []bool{false, true} {
 		t.Run(fmt.Sprint(first), func(t *testing.T) {
 			now := time.Unix(100, 0)
-			r := Record{PullRequest: testPR}
+			r := Record{PullRequest: testPR, Interest: Subscribed}
 			r.Owe("main")
 			if first {
 				r.Apply(Answer{State: "OPEN", Head: "h", Base: "main", Mergeable: Conflicting, Seq: r.OwedSeq}, now)
@@ -86,7 +86,7 @@ func TestReviewUnknownNeverAbandonsInterestedRead(t *testing.T) {
 				if !r.Owed && r.First == nil {
 					t.Fatalf("abandoned after %d UNKNOWN answers", i+1)
 				}
-				if r.Due(at) || !r.Due(at.Add(LadderWait)) {
+				if r.Due(at, true) || !r.Due(at.Add(LadderWait), true) {
 					t.Fatalf("retry is not bounded at UNKNOWN %d: %+v", i+1, r)
 				}
 			}
@@ -127,7 +127,7 @@ func (g *clockedGitHub) MergeStates(_ context.Context, owner, repo string, numbe
 	if g.calls > 1 {
 		for _, n := range numbers {
 			p := PullRequest{Owner: owner, Repo: repo, Number: n}
-			if _, taken, err := take(g.b, p, *g.now); err != nil || taken {
+			if _, taken, err := take(g.b, p, *g.now, true); err != nil || taken {
 				g.t.Fatalf("second reader took freshly claimed PR %s (taken=%t err=%v)", n, taken, err)
 			}
 		}
@@ -143,13 +143,17 @@ func TestReviewLaterChunksHaveFreshClaims(t *testing.T) {
 	now := time.Unix(100, 0)
 	b := newMemBucket()
 	for n := 1; n <= 6; n++ {
-		_, _, err := update(b, PullRequest{Owner: "o", Repo: "r", Number: fmt.Sprint(n)}, true, func(r *Record) error { r.Owe("main"); return nil })
+		_, _, err := update(b, PullRequest{Owner: "o", Repo: "r", Number: fmt.Sprint(n)}, true, func(r *Record) error {
+			r.Owe("main")
+			r.setInterest(Subscribed, false)
+			return nil
+		})
 		if err != nil {
 			t.Fatal(err)
 		}
 	}
 	gh := &clockedGitHub{b: b, now: &now, t: t}
-	reader := Reader{Bucket: func() (Bucket, error) { return b, nil }, GitHub: gh, Now: func() time.Time { return now }}
+	reader := listening(&Reader{Bucket: func() (Bucket, error) { return b, nil }, GitHub: gh, Now: func() time.Time { return now }}, now)
 	reader.Pass(context.Background())
 	if gh.calls != 2 {
 		t.Fatalf("read %d chunks, want 2", gh.calls)

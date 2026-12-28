@@ -20,8 +20,8 @@ func TestReviewUnresolvableTopicWaitsUnresolvedWaitBeforeItsNextResolution(t *te
 		t.Fatal(err)
 	}
 	catalog := &mergeCatalog{}
-	reader := &Reader{Bucket: func() (Bucket, error) { return bucket, nil }, GitHub: &namespaceGitHub{}, Now: listener.Now,
-		NewResolver: func() RepositoryResolver { return NewRepositoryResolver(catalog) }}
+	reader := listening(&Reader{Bucket: func() (Bucket, error) { return bucket, nil }, GitHub: &namespaceGitHub{}, Now: listener.Now,
+		NewResolver: func() RepositoryResolver { return NewRepositoryResolver(catalog) }}, now)
 	start := now
 	for now.Before(start.Add(UnresolvedWait)) {
 		if now.Sub(start)%ScanInterval == 0 {
@@ -59,8 +59,8 @@ func TestReviewNewSessionEndsAnUnresolvedTopicsWait(t *testing.T) {
 		t.Fatal(err)
 	}
 	catalog := &mergeCatalog{}
-	reader := &Reader{Bucket: func() (Bucket, error) { return bucket, nil }, GitHub: &namespaceGitHub{}, Now: listener.Now,
-		NewResolver: func() RepositoryResolver { return NewRepositoryResolver(catalog) }}
+	reader := listening(&Reader{Bucket: func() (Bucket, error) { return bucket, nil }, GitHub: &namespaceGitHub{}, Now: listener.Now,
+		NewResolver: func() RepositoryResolver { return NewRepositoryResolver(catalog) }}, now)
 	reader.Pass(context.Background())
 	if catalog.installationLists != 1 {
 		t.Fatalf("the first discovery listed the installations %d times, want 1", catalog.installationLists)
@@ -99,11 +99,11 @@ func TestReviewFailedTopicListingRetriesAfterLadderWait(t *testing.T) {
 		t.Fatal(err)
 	}
 	catalog := &mergeCatalog{err: errors.New("injected listing failure")}
-	reader := &Reader{Bucket: func() (Bucket, error) { return bucket, nil }, GitHub: &namespaceGitHub{}, Now: listener.Now,
-		NewResolver: func() RepositoryResolver { return NewRepositoryResolver(catalog) }}
+	reader := listening(&Reader{Bucket: func() (Bucket, error) { return bucket, nil }, GitHub: &namespaceGitHub{}, Now: listener.Now,
+		NewResolver: func() RepositoryResolver { return NewRepositoryResolver(catalog) }}, now)
 	reader.Pass(context.Background())
 	record, _ := readRecord(t, bucket, subject)
-	if record.Due(now.Add(LadderWait-time.Second)) || !record.Due(now.Add(LadderWait)) {
+	if record.Due(now.Add(LadderWait-time.Second), true) || !record.Due(now.Add(LadderWait), true) {
 		t.Fatalf("a failed listing is retried at %d, want %s after %s", record.NextReadAt, LadderWait, now)
 	}
 }

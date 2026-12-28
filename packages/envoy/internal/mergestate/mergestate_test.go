@@ -96,6 +96,9 @@ func TestABasePushEnablesReadsOnlyForSubscribedPullRequestsOnThatBase(t *testing
 	for p, base := range map[PullRequest]string{onMain: "main", onRelease: "release", closed: "main", gone: "main"} {
 		if _, _, err := update(b, p, true, func(r *Record) error {
 			r.Base, r.Closed = base, p == closed
+			if len(subs[p]) != 0 {
+				r.setInterest(Subscribed, false)
+			}
 			return nil
 		}); err != nil {
 			t.Fatal(err)
@@ -107,7 +110,7 @@ func TestABasePushEnablesReadsOnlyForSubscribedPullRequestsOnThatBase(t *testing
 	}
 	for p, want := range map[PullRequest]bool{onMain: true, onRelease: false, closed: false, gone: false} {
 		r, _ := readRecord(t, b, p)
-		if due := r.Due(l.now()); due != want {
+		if due := r.Due(l.now(), true); due != want {
 			t.Errorf("pull request %s has an enabled read %t after a push to main, want %t", p.Number, due, want)
 		}
 		if wantOwed := p == onMain || p == gone; r.Owed != wantOwed {
@@ -148,26 +151,26 @@ func TestTheRecordDecidesOneEventForEachConfirmedHead(t *testing.T) {
 
 func TestTheRecordKeepsATriggerAndWaitsOnUnknown(t *testing.T) {
 	t0 := time.Date(2026, 11, 29, 0, 0, 0, 0, time.UTC)
-	var r Record
+	r := Record{Interest: Subscribed}
 	r.Owe("main")
 	claim := r.Take(t0)
 	r.Owe("")
 	r.Apply(Answer{PullRequest: testPR, State: "OPEN", Head: "h", Mergeable: Mergeable, Seq: claim.Seq}, t0)
-	if !r.Owed || !r.Due(t0) {
+	if !r.Owed || !r.Due(t0, true) {
 		t.Fatalf("an answer read before the push cleared the push's read: %+v", r)
 	}
-	r = Record{}
+	r = Record{Interest: Subscribed}
 	r.Owe("main")
 	for i := range 25 {
 		if !r.Owed {
 			t.Fatalf("the read was given up after %d unknown answers", i)
 		}
 		now := t0.Add(time.Duration(i) * LadderWait)
-		if !r.Due(now) {
+		if !r.Due(now, true) {
 			t.Fatalf("the read is not due %s after the last unknown answer", LadderWait)
 		}
 		r.Apply(Answer{PullRequest: testPR, State: "OPEN", Head: "h", Mergeable: Unknown, Seq: r.Take(now).Seq}, now)
-		if r.Due(now.Add(LadderWait - time.Second)) {
+		if r.Due(now.Add(LadderWait-time.Second), true) {
 			t.Fatal("a read is due before LadderWait after an unknown answer")
 		}
 	}
@@ -176,7 +179,7 @@ func TestTheRecordKeepsATriggerAndWaitsOnUnknown(t *testing.T) {
 	}
 	r.Owe("")
 	r.Apply(Answer{PullRequest: testPR, State: "MERGED", Head: "h", Seq: r.Take(t0).Seq}, t0)
-	if !r.Closed || r.Due(t0.Add(time.Hour)) {
+	if !r.Closed || r.Due(t0.Add(time.Hour), true) {
 		t.Fatalf("a merged pull request is read again: %+v", r)
 	}
 }
@@ -214,18 +217,18 @@ func TestTheReaderReadsDueRecordsFiveToAQuery(t *testing.T) {
 	for n := 1; n <= 12; n++ {
 		p := PullRequest{Owner: "cybermonklabs", Repo: "legion", Number: strconv.Itoa(n)}
 		numbers = append(numbers, p.Number)
-		if _, _, err := update(b, p, true, func(r *Record) error { r.Owe("main"); return nil }); err != nil {
+		if _, _, err := update(b, p, true, func(r *Record) error { r.Owe("main"); r.setInterest(Subscribed, false); return nil }); err != nil {
 			t.Fatal(err)
 		}
 	}
 	gh := &countingGitHub{fail: numbers[0]}
-	reader := &Reader{Bucket: func() (Bucket, error) { return b, nil }, GitHub: gh, Now: func() time.Time { return now }, Log: slog.New(slog.DiscardHandler)}
+	reader := listening(&Reader{Bucket: func() (Bucket, error) { return b, nil }, GitHub: gh, Now: func() time.Time { return now }, Log: slog.New(slog.DiscardHandler)}, now)
 	reader.Pass(context.Background())
 	if !slices.Equal(gh.sizes, []int{5, 5, 2}) {
 		t.Fatalf("query sizes %v, want [5 5 2]", gh.sizes)
 	}
 	failed, _ := readRecord(t, b, PullRequest{Owner: "cybermonklabs", Repo: "legion", Number: numbers[0]})
-	if !failed.Owed || failed.Due(now) || !failed.Due(now.Add(LadderWait)) || failed.Claim != nil {
+	if !failed.Owed || failed.Due(now, true) || !failed.Due(now.Add(LadderWait), true) || failed.Claim != nil {
 		t.Fatalf("the record GitHub did not answer: %+v", failed)
 	}
 	read, _ := readRecord(t, b, PullRequest{Owner: "cybermonklabs", Repo: "legion", Number: numbers[1]})
@@ -405,7 +408,12 @@ func TestAStartupRefreshReadsOnlySubscribedCanonicalRecords(t *testing.T) {
 				r.OwedSeq, r.Closed, r.Resolved = 9, tc.closed, tc.topic
 				r.Told = []string{"old-head"}
 				r.Delivered = map[string][]string{"old-head": {"s1"}}
-				r.InterestUntil = now.Add(-time.Minute).UnixMilli()
+				// The interest the listener's scans wrote before it restarted.
+				if tc.subscribed {
+					r.setInterest(Subscribed, false)
+				} else {
+					r.setInterest(Ended, false)
+				}
 				if tc.standing {
 					r.Standing = &Event{Head: "old-head", Base: "main"}
 				}
@@ -424,8 +432,8 @@ func TestAStartupRefreshReadsOnlySubscribedCanonicalRecords(t *testing.T) {
 			}
 			r, kept := readRecord(t, bucket, p)
 			wantRead := tc.subscribed && !tc.moved && !tc.topic
-			if !kept || r.Owed != wantRead || r.Due(now) != wantRead {
-				t.Fatalf("kept=%t owed=%t due=%t, want a fresh read=%t", kept, r.Owed, r.Due(now), wantRead)
+			if !kept || r.Owed != wantRead || r.Due(now, true) != wantRead {
+				t.Fatalf("kept=%t owed=%t due=%t, want a fresh read=%t", kept, r.Owed, r.Due(now, true), wantRead)
 			}
 			wantSeq := uint64(9)
 			if wantRead {

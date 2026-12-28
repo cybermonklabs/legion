@@ -41,6 +41,10 @@ type Listener struct {
 	Now         func() time.Time
 	scanned     map[PullRequest]bool
 	retired     map[PullRequest]bool
+
+	// id and scans name the listener and count its heartbeats, for logs only (heartbeat.go).
+	id    string
+	scans uint64
 }
 
 const (
@@ -101,14 +105,9 @@ func (l *Listener) Observe(ctx context.Context, event string, body map[string]an
 
 func (l *Listener) headPushed(p PullRequest, base string) error {
 	interested := len(l.Subscribers.Sessions(p)) > 0
-	now := l.now()
 	_, _, err := update(l.Bucket, p, interested, func(r *Record) error {
 		r.Owe(base)
-		until := now
-		if interested {
-			until = until.Add(3 * ScanInterval)
-		}
-		r.InterestUntil = ms(until)
+		r.webhookOwed(interested)
 		r.PullRequest = p
 		r.ClosedAt, r.Merged = 0, false
 		return nil
@@ -126,11 +125,7 @@ func (l *Listener) closePushed(p PullRequest, base string, merged bool) error {
 		if r.ClosedAt == 0 {
 			r.ClosedAt = ms(now)
 		}
-		until := now
-		if interested {
-			until = until.Add(3 * ScanInterval)
-		}
-		r.InterestUntil = ms(until)
+		r.webhookOwed(interested)
 		return nil
 	})
 	return err
@@ -147,14 +142,9 @@ func (l *Listener) basePushed(ctx context.Context, owner, repo, branch string) e
 			continue
 		}
 		interested := len(l.Subscribers.Sessions(r.PullRequest)) > 0
-		now := l.now()
 		if _, _, err := update(l.Bucket, r.PullRequest, false, func(r *Record) error {
 			r.Owe("")
-			until := now
-			if interested {
-				until = until.Add(3 * ScanInterval)
-			}
-			r.InterestUntil = ms(until)
+			r.webhookOwed(interested)
 			return nil
 		}); err != nil {
 			errs = append(errs, err)
@@ -173,10 +163,9 @@ func (l *Listener) RefreshSubscribed(ctx context.Context) error {
 		if r.TopicOnly || r.MovedTo != nil || len(l.Subscribers.Sessions(r.PullRequest)) == 0 {
 			continue
 		}
-		now := l.now()
 		_, _, err := update(l.Bucket, r.PullRequest, false, func(current *Record) error {
 			current.Owe("")
-			current.InterestUntil = ms(now.Add(3 * ScanInterval))
+			current.unscanned()
 			return nil
 		})
 		if err != nil {
@@ -186,6 +175,13 @@ func (l *Listener) RefreshSubscribed(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
+// Scan is the read interest's one writer. It lists the registry and the records once, and checks
+// each target once against the sessions it reads just before that target's write (scanOne): each
+// listed record that is its own, each record a subscription joins, and the topic record of each
+// topic subscription and each listed topic record. It writes a record only when its interest, its
+// observed sessions or its owed read change. A record an earlier release kept under another letter
+// case is read-only history: the scan neither writes it nor writes the canonical record for it.
+// Once the listings and every interest write succeeded, the scan writes the heartbeat once.
 func (l *Listener) Scan() error {
 	subscriptions, err := l.Subscribers.Subscriptions()
 	if err != nil {
@@ -200,9 +196,23 @@ func (l *Listener) Scan() error {
 		return err
 	}
 	byTopic := map[string][]PullRequest{}
+	var listed []PullRequest
+	var topics []PullRequest
+	joined := map[PullRequest]bool{}
+	join := func(p PullRequest) {
+		if !joined[p] {
+			joined[p] = true
+			listed = append(listed, p)
+			byTopic[Topic(p)] = append(byTopic[Topic(p)], p)
+		}
+	}
 	for _, r := range recs {
-		if !r.TopicOnly && r.MovedTo == nil {
-			byTopic[Topic(r.PullRequest)] = append(byTopic[Topic(r.PullRequest)], r.PullRequest)
+		switch {
+		case r.MovedTo != nil:
+		case r.TopicOnly:
+			topics = append(topics, r.PullRequest)
+		default:
+			join(r.PullRequest)
 		}
 	}
 	for p := range l.retired {
@@ -212,20 +222,39 @@ func (l *Listener) Scan() error {
 			byTopic[Topic(p)] = append(byTopic[Topic(p)], p)
 		}
 	}
-	var errs []error
+	// The scan writes the interest of every record it lists once, whether a subscription names it or
+	// not, so a record whose sessions left is ended at this scan.
+	checked := map[PullRequest]bool{}
+	var interestErrs, errs []error
+	check := func(p PullRequest) {
+		if !checked[p] {
+			checked[p] = true
+			interestErrs = append(interestErrs, l.scanOne(p))
+		}
+	}
 	for _, s := range subscriptions {
 		targets := byTopic[Topic(s.PullRequest)]
 		if s.TopicOnly {
-			errs = append(errs, l.scanOne(s.PullRequest))
+			check(s.PullRequest)
 		} else {
 			targets = []PullRequest{s.PullRequest}
 		}
 		for _, p := range targets {
-			errs = append(errs, l.scanOne(p), l.copyOne(p, s.Sessions))
+			check(p)
+			errs = append(errs, l.copyOne(p, s.Sessions))
 		}
 	}
+	for _, p := range topics {
+		check(p)
+	}
+	for _, p := range listed {
+		check(p)
+	}
 	errs = append(errs, l.pruneRecords(recs))
-	return errors.Join(errs...)
+	if err := errors.Join(interestErrs...); err != nil {
+		return errors.Join(err, errors.Join(errs...))
+	}
+	return errors.Join(append(errs, l.beat())...)
 }
 
 func (l *Listener) pruneRecords(recs []Record) error {
@@ -305,33 +334,40 @@ func (l *Listener) copyOne(p PullRequest, sessions []string) error {
 	return l.publishQueued(r)
 }
 
+// scanOne checks pull request p's record against the sessions the registry names now. With a
+// session the record is subscribed, observes the sessions and owes a read where main owed one: no
+// read yet, a new session with no standing conflict, or this listener's first scan of the record.
+// With none it ends (endOne). The record is written only when that changes it.
 func (l *Listener) scanOne(p PullRequest) error {
 	if l.retired[p] {
 		return nil
 	}
 	sessions := l.Subscribers.Sessions(p)
 	if len(sessions) == 0 {
-		return nil
+		return l.endOne(p)
 	}
 	if l.scanned == nil {
 		l.scanned = map[PullRequest]bool{}
 	}
-	now := l.now()
 	_, _, err := update(l.Bucket, p, true, func(r *Record) error {
 		fresh := !l.scanned[p]
+		changed := false
 		for _, session := range sessions {
 			if !slices.Contains(r.Observed, session) {
-				fresh = true
+				fresh, changed = true, true
 				r.Observed = append(r.Observed, session)
 			}
 		}
-		r.InterestUntil = ms(now.Add(3 * ScanInterval))
 		if r.OwedSeq == 0 || (fresh && r.Standing == nil) {
 			r.Owe("")
 			r.Resolved = false
 			if p.TopicOnly {
 				r.NextReadAt = 0
 			}
+			changed = true
+		}
+		if !r.setInterest(Subscribed, false) && !changed {
+			return ErrUnchanged
 		}
 		return nil
 	})
@@ -339,6 +375,46 @@ func (l *Listener) scanOne(p PullRequest) error {
 		l.scanned[p] = true
 	}
 	return err
+}
+
+// endOne ends the read interest of pull request p, for which a scan found no session. An ended
+// record is never read again until a scan finds a session; neither a webhook nor a resolution can
+// make it readable. A topic record is deleted: nothing resolves a topic no session names. A read a
+// webhook holds stays held.
+func (l *Listener) endOne(p PullRequest) error {
+	if p.TopicOnly {
+		return l.deleteRecord(p)
+	}
+	_, _, err := update(l.Bucket, p, false, func(r *Record) error {
+		if !r.setInterest(Ended, r.AwaitsScan) {
+			return ErrUnchanged
+		}
+		return nil
+	})
+	return err
+}
+
+// deleteRecord deletes pull request p's record at the revision it reads.
+func (l *Listener) deleteRecord(p PullRequest) error {
+	key := Key(p)
+	for range updateAttempts {
+		_, revision, err := l.Bucket.Get(key)
+		if errors.Is(err, nats.ErrKeyNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		err = l.Bucket.Delete(key, revision)
+		if bus.IsCASConflict(err) {
+			continue
+		}
+		if errors.Is(err, nats.ErrKeyNotFound) {
+			return nil
+		}
+		return err
+	}
+	return fmt.Errorf("delete merge-state record %s: %d writers moved it first", key, updateAttempts)
 }
 
 func (l *Listener) PublishPending(ctx context.Context) error {

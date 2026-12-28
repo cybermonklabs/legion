@@ -145,10 +145,10 @@ func TestReviewInterestExpiryStopsUnknownAndFailedReads(t *testing.T) {
 			} else {
 				r.Fail(now)
 			}
-			if !r.Due(now.Add(LadderWait)) {
+			if !r.Due(now.Add(LadderWait), true) {
 				t.Fatal("interested retry was abandoned")
 			}
-			if r.Due(now.Add(3 * ScanInterval)) {
+			if r.Due(now.Add(3*ScanInterval), true) {
 				t.Fatal("reader continues after subscriber lease expires")
 			}
 		})

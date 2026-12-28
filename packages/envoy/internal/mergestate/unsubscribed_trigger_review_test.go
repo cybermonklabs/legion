@@ -93,7 +93,7 @@ func TestReviewUnsubscribedObservedReopenCancelsRetirement(t *testing.T) {
 		t.Fatal(err)
 	}
 	r, kept := readRecord(t, bucket, testPR)
-	if !kept || r.ClosedAt != 0 || r.Due(now) {
+	if !kept || r.ClosedAt != 0 || r.Due(now, true) {
 		t.Fatalf("observed unsubscribed reopen did not cancel retirement without a read: kept=%t record=%+v", kept, r)
 	}
 	now = now.Add(ClosedRetention)

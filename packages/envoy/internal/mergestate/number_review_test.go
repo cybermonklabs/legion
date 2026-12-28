@@ -35,15 +35,15 @@ func (g *numberBoundaryGitHub) MergeStates(_ context.Context, owner, repo string
 func TestReviewInvalidNumberCannotPoisonValidReadOrStartDiscovery(t *testing.T) {
 	b := newMemBucket()
 	for _, p := range []PullRequest{{Owner: "acme", Repo: "repo", Number: "1"}, {Owner: "acme", Repo: "repo", Number: "2147483648"}, {Owner: "acme", Repo: "repo", Number: "2147483648", TopicOnly: true}} {
-		if _, _, err := update(b, p, true, func(r *Record) error { r.Owe("main"); return nil }); err != nil {
+		if _, _, err := update(b, p, true, func(r *Record) error { r.Owe("main"); r.setInterest(Subscribed, false); return nil }); err != nil {
 			t.Fatal(err)
 		}
 	}
 	gh := &numberBoundaryGitHub{}
 	discoveries := 0
-	reader := &Reader{Bucket: func() (Bucket, error) { return b, nil }, GitHub: gh, Now: func() time.Time { return time.Unix(100, 0) }, NewResolver: func() RepositoryResolver {
+	reader := listening(&Reader{Bucket: func() (Bucket, error) { return b, nil }, GitHub: gh, Now: func() time.Time { return time.Unix(100, 0) }, NewResolver: func() RepositoryResolver {
 		return func(context.Context, PullRequest) ([]PullRequest, error) { discoveries++; return nil, nil }
-	}}
+	}}, time.Unix(100, 0))
 	reader.Pass(t.Context())
 	if !slices.Equal(gh.numbers, []string{"1"}) || discoveries != 0 {
 		t.Fatalf("read numbers=%v discoveries=%d, want only [1] and zero invalid discoveries", gh.numbers, discoveries)

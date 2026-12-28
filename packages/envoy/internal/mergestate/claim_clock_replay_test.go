@@ -20,13 +20,17 @@ func TestMergeStateClaimClockAgreesWithTheModel(t *testing.T) {
 	}
 	b := newMemBucket()
 	for n := 1; n <= 11; n++ {
-		_, _, err := update(b, PullRequest{Owner: "o", Repo: "r", Number: fmt.Sprint(n)}, true, func(r *Record) error { r.Owe("main"); return nil })
+		_, _, err := update(b, PullRequest{Owner: "o", Repo: "r", Number: fmt.Sprint(n)}, true, func(r *Record) error {
+			r.Owe("main")
+			r.setInterest(Subscribed, false)
+			return nil
+		})
 		if err != nil {
 			t.Fatal(err)
 		}
 	}
 	g := &claimClockReplay{t: t, b: b, states: traces[0].States, epoch: time.Unix(100, 0), now: time.Unix(100, 0)}
-	reader := Reader{Bucket: func() (Bucket, error) { return b, nil }, GitHub: g, Now: func() time.Time { return g.now }}
+	reader := listening(&Reader{Bucket: func() (Bucket, error) { return b, nil }, GitHub: g, Now: func() time.Time { return g.now }}, g.now)
 	reader.Pass(context.Background())
 	if g.calls != 3 {
 		t.Fatalf("claim-clock replay read %d chunks, want 3", g.calls)
@@ -75,7 +79,7 @@ func (g *claimClockReplay) MergeStates(_ context.Context, owner, repo string, nu
 			if toInt(mapGet(final["owner"], "B")) != 1 {
 				g.t.Fatal("model let the competitor steal the final chunk")
 			}
-			if _, taken, err := take(g.b, p, g.now); err != nil || taken {
+			if _, taken, err := take(g.b, p, g.now, true); err != nil || taken {
 				g.t.Fatalf("step competing-final-chunk: production claim taken=%t err=%v, model refuses it", taken, err)
 			}
 		}

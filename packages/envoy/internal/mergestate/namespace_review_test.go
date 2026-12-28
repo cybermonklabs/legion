@@ -88,9 +88,13 @@ func TestReviewTopicResolutionKeepsCanonicalStorage(t *testing.T) {
 		t.Fatal(err)
 	}
 	github := &namespaceGitHub{}
-	reader := &Reader{Bucket: func() (Bucket, error) { return bucket, nil }, GitHub: github, Now: listener.Now,
-		NewResolver: resolverForPass(func(context.Context, PullRequest) ([]PullRequest, error) { return []PullRequest{canonical}, nil })}
+	reader := listening(&Reader{Bucket: func() (Bucket, error) { return bucket, nil }, GitHub: github, Now: listener.Now,
+		NewResolver: resolverForPass(func(context.Context, PullRequest) ([]PullRequest, error) { return []PullRequest{canonical}, nil })}, now)
 	reader.Pass(context.Background())
+	// The resolution owes the canonical record a read; the next scan grants it.
+	if err := listener.Scan(); err != nil {
+		t.Fatal(err)
+	}
 	reader.Pass(context.Background())
 	if len(github.seen) != 1 || github.seen[0] != canonical {
 		t.Fatalf("queried %v, want exactly canonical %v", github.seen, canonical)
@@ -142,7 +146,7 @@ func TestReviewNewGenerationDuringTopicResolution(t *testing.T) {
 			}
 			before, _ := readRecord(t, bucket, subject)
 			github := &namespaceGitHub{}
-			reader := &Reader{Bucket: func() (Bucket, error) { return bucket, nil }, GitHub: github, Now: listener.Now}
+			reader := listening(&Reader{Bucket: func() (Bucket, error) { return bucket, nil }, GitHub: github, Now: listener.Now}, now)
 			reader.NewResolver = resolverForPass(func(context.Context, PullRequest) ([]PullRequest, error) {
 				now = now.Add(time.Second)
 				listener.Subscribers = namespaceSubscribers{subject: subject, session: "s2"}
@@ -156,7 +160,7 @@ func TestReviewNewGenerationDuringTopicResolution(t *testing.T) {
 			})
 			reader.Pass(context.Background())
 			newer, _ := readRecord(t, bucket, subject)
-			if newer.OwedSeq <= before.OwedSeq || newer.Resolved || !newer.Due(now) {
+			if newer.OwedSeq <= before.OwedSeq || newer.Resolved || !newer.Due(now, true) {
 				t.Fatalf("old resolution delayed or settled the new request: before=%+v after=%+v", before, newer)
 			}
 			reader.NewResolver = resolverForPass(func(context.Context, PullRequest) ([]PullRequest, error) { return []PullRequest{canonical}, nil })
@@ -167,8 +171,8 @@ func TestReviewNewGenerationDuringTopicResolution(t *testing.T) {
 				t.Fatal("the current generation did not resolve")
 			}
 			canon, _ := readRecord(t, bucket, canonical)
-			if canon.InterestUntil < newer.InterestUntil {
-				t.Fatal("the new interest lease was lost")
+			if canon.Due(now, true) {
+				t.Fatalf("the resolution made the canonical record readable before a scan: %+v", canon)
 			}
 			sawNewSession := false
 			for _, session := range canon.Observed {
@@ -187,14 +191,14 @@ func TestReviewNewGenerationDuringTopicResolution(t *testing.T) {
 				t.Fatalf("retirement lost the canonical record: %v", err)
 			}
 			reader.Pass(context.Background())
-			if len(github.seen) != 2 {
-				t.Fatalf("got %d reads, want the resolution read and first canonical-scan read", len(github.seen))
+			if len(github.seen) != 1 {
+				t.Fatalf("got %d reads, want one: the read the resolution owed and the first canonical scan's read, which the scan granted together", len(github.seen))
 			}
 			if err := listener.Scan(); err != nil {
 				t.Fatal(err)
 			}
 			reader.Pass(context.Background())
-			if len(github.seen) != 2 {
+			if len(github.seen) != 1 {
 				t.Fatal("a steady scan invented a fresh session")
 			}
 		})
@@ -215,7 +219,7 @@ func TestReviewTopicRequestRetiredDuringResolutionMakesNoUnsubscribedRead(t *tes
 		t.Fatal(err)
 	}
 	github := &namespaceGitHub{}
-	reader := &Reader{Bucket: func() (Bucket, error) { return bucket, nil }, GitHub: github, Now: listener.Now,
+	reader := listening(&Reader{Bucket: func() (Bucket, error) { return bucket, nil }, GitHub: github, Now: listener.Now,
 		NewResolver: resolverForPass(func(context.Context, PullRequest) ([]PullRequest, error) {
 			listener.Subscribers = staticSubscribers{}
 			now = now.Add(3*ScanInterval + time.Second)
@@ -223,7 +227,7 @@ func TestReviewTopicRequestRetiredDuringResolutionMakesNoUnsubscribedRead(t *tes
 				t.Fatal(err)
 			}
 			return []PullRequest{canonical}, nil
-		})}
+		})}, now)
 	reader.Pass(context.Background())
 	reader.Pass(context.Background())
 	if _, _, err := bucket.Get(Key(subject)); !errors.Is(err, nats.ErrKeyNotFound) {
@@ -256,12 +260,16 @@ func TestReviewAmbiguousTopicDiscoveryTellsEveryRepository(t *testing.T) {
 			}
 			github := &namespaceGitHub{conflicts: true}
 			resolutions := 0
-			reader := &Reader{Bucket: func() (Bucket, error) { return w.bucket, nil }, GitHub: github, Now: w.listener.Now,
+			reader := listening(&Reader{Bucket: func() (Bucket, error) { return w.bucket, nil }, GitHub: github, Now: w.listener.Now,
 				NewResolver: resolverForPass(func(context.Context, PullRequest) ([]PullRequest, error) {
 					resolutions++
 					return []PullRequest{a, b}, nil
-				})}
+				})}, w.clock)
 			reader.Pass(context.Background())
+			// The resolution owes both canonical records a read; the next scan grants them.
+			if err := w.listener.Scan(); err != nil {
+				t.Fatal(err)
+			}
 			reader.Pass(context.Background())
 			w.clock = w.clock.Add(ConfirmWait)
 			if err := w.listener.Scan(); err != nil {
@@ -396,13 +404,20 @@ func TestReviewLaterSessionRefreshesCanonicalDiscovery(t *testing.T) {
 	github := &namespaceGitHub{}
 	catalog := []PullRequest{first}
 	resolutions := 0
-	reader := &Reader{Bucket: func() (Bucket, error) { return bucket, nil }, GitHub: github, Now: listener.Now,
+	reader := listening(&Reader{Bucket: func() (Bucket, error) { return bucket, nil }, GitHub: github, Now: listener.Now,
 		NewResolver: resolverForPass(func(context.Context, PullRequest) ([]PullRequest, error) {
 			resolutions++
 			return catalog, nil
-		})}
-	reader.Pass(context.Background())
-	reader.Pass(context.Background())
+		})}, time.Now())
+	// Each resolution owes the canonical records a read; the scan after it grants them.
+	pass := func() {
+		reader.Pass(context.Background())
+		if err := listener.Scan(); err != nil {
+			t.Fatal(err)
+		}
+		reader.Pass(context.Background())
+	}
+	pass()
 	if resolutions != 1 || len(github.seen) != 1 {
 		t.Fatalf("initial discovery: resolutions=%d reads=%v", resolutions, github.seen)
 	}
@@ -411,8 +426,7 @@ func TestReviewLaterSessionRefreshesCanonicalDiscovery(t *testing.T) {
 	if err := listener.Scan(); err != nil {
 		t.Fatal(err)
 	}
-	reader.Pass(context.Background())
-	reader.Pass(context.Background())
+	pass()
 	if resolutions != 2 {
 		t.Fatalf("new session kept an older session's resolved catalog: resolutions=%d, want 2", resolutions)
 	}

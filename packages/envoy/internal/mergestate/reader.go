@@ -19,6 +19,9 @@ type Reader struct {
 	Now         func() time.Time
 	Log         *slog.Logger
 	NewResolver func() RepositoryResolver
+
+	// beat is the reader's view of the listeners' heartbeat, kept across passes (heartbeat.go).
+	beat look
 }
 
 func (r *Reader) Pass(ctx context.Context) time.Time {
@@ -34,9 +37,10 @@ func (r *Reader) Pass(ctx context.Context) time.Time {
 		r.log().Warn("merge state pass could not list the records", slog.String("error", err.Error()))
 		return next
 	}
+	live := r.look(b)
 	var resolve RepositoryResolver
 	for i, rec := range recs {
-		if !validNumber(rec.Number) || !rec.TopicOnly || r.NewResolver == nil || !rec.Due(r.now()) {
+		if !validNumber(rec.Number) || !rec.TopicOnly || r.NewResolver == nil || !rec.Due(r.now(), live) {
 			continue
 		}
 		if resolve == nil {
@@ -49,12 +53,14 @@ func (r *Reader) Pass(ctx context.Context) time.Time {
 		if err == nil {
 			for _, canonical := range canonicals {
 				canonical.TopicOnly = false
+				// Resolution owes the read and adds the observed sessions. It writes no interest:
+				// a record it creates waits for the scan (unscanned).
 				_, _, err = update(b, canonical, true, func(current *Record) error {
 					if !current.Merged {
 						if current.Standing == nil {
 							current.Owe("")
 						}
-						current.InterestUntil = max(current.InterestUntil, rec.InterestUntil)
+						current.unscanned()
 						for _, session := range rec.Observed {
 							if !slices.Contains(current.Observed, session) {
 								current.Observed = append(current.Observed, session)
@@ -92,19 +98,21 @@ func (r *Reader) Pass(ctx context.Context) time.Time {
 			})
 		}
 	}
-	for _, chunk := range dueChunks(recs, now) {
-		if err := r.readChunk(ctx, b, chunk); err != nil {
+	// The reader looks at the heartbeat again before each chunk, so a pass that spends its time on
+	// GitHub queries keeps its looks one query apart.
+	for _, chunk := range dueChunks(recs, now, live) {
+		if err := r.readChunk(ctx, b, chunk, r.look(b)); err != nil {
 			r.log().Warn("merge state read failed", slog.String("repo", chunk[0].Owner+"/"+chunk[0].Repo), slog.String("error", err.Error()))
 		}
 	}
 	return next
 }
 
-func dueChunks(recs []Record, now time.Time) [][]PullRequest {
+func dueChunks(recs []Record, now time.Time, live bool) [][]PullRequest {
 	byRepo := map[[2]string][]PullRequest{}
 	var repos [][2]string
 	for _, rec := range recs {
-		if !validNumber(rec.Number) || rec.TopicOnly || !rec.Due(now) {
+		if !validNumber(rec.Number) || rec.TopicOnly || !rec.Due(now, live) {
 			continue
 		}
 		repo := [2]string{rec.Owner, rec.Repo}
@@ -139,13 +147,13 @@ func compareNumbers(a, b string) int {
 	return 0
 }
 
-func (r *Reader) readChunk(ctx context.Context, b Bucket, chunk []PullRequest) error {
+func (r *Reader) readChunk(ctx context.Context, b Bucket, chunk []PullRequest, live bool) error {
 	ctx, cancel := context.WithTimeout(ctx, ClaimWait-5*time.Second)
 	defer cancel()
 	claims := map[string]Claim{}
 	var numbers []string
 	for _, p := range chunk {
-		claim, ok, err := take(b, p, r.now())
+		claim, ok, err := take(b, p, r.now(), live)
 		if err != nil {
 			return err
 		}
@@ -184,10 +192,10 @@ func (r *Reader) readChunk(ctx context.Context, b Bucket, chunk []PullRequest) e
 	return errors.Join(errs...)
 }
 
-func take(b Bucket, p PullRequest, now time.Time) (Claim, bool, error) {
+func take(b Bucket, p PullRequest, now time.Time, live bool) (Claim, bool, error) {
 	var claim Claim
 	_, taken, err := update(b, p, false, func(r *Record) error {
-		if !r.Due(now) {
+		if !r.Due(now, live) {
 			return ErrUnchanged
 		}
 		claim = r.Take(now)

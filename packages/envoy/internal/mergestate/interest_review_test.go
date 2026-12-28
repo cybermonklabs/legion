@@ -19,7 +19,7 @@ func TestReviewDepartureBeforeFirstScanStopsRetries(t *testing.T) {
 		t.Fatalf("probe recorded no head trigger: %+v", r)
 	}
 	r.Apply(Answer{State: "OPEN", Head: "h", Base: "main", Mergeable: Unknown, Seq: r.OwedSeq}, now)
-	if r.Due(now.Add(3 * ScanInterval)) {
+	if r.Due(now.Add(3 * ScanInterval), true) {
 		t.Fatalf("head-triggered read has no interest expiry before its first scan: %+v", r)
 	}
 }
@@ -39,7 +39,7 @@ func TestReviewBaseTriggerRenewsReadInterest(t *testing.T) {
 	if !r.Owed || r.OwedSeq == 0 {
 		t.Fatalf("probe recorded no base trigger: %+v", r)
 	}
-	if !r.Due(now) {
+	if !r.Due(now, true) {
 		t.Fatalf("fresh subscribed base trigger kept the expired lease: %+v", r)
 	}
 }
