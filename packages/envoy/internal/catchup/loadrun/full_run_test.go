@@ -151,7 +151,7 @@ var fullSeenBy = map[string]struct {
 }{
 	"search":    {"2", []string{"requests that search the mailbox by subject"}},
 	"hold":      {"1", []string{"a copy's write", "the way from the store"}},
-	"number":    {"2", []string{"longest wait of a session for a copy whose live text was lost"}},
+	"number":    {"2", []string{"longest wait for one whose number was held back on purpose"}},
 	"pace":      {"4", []string{"time until each of"}},
 	"condition": {"5", []string{"copies that stand twice", "copies out of order"}},
 	"message":   {"5", []string{"copies that stand twice"}},
@@ -195,7 +195,7 @@ func (r *fullRun) runControl(name, setting string, away []int) {
 		r.end()
 		r.setBack(away)
 		// Each read waits for as long as it takes, since the replica answers it only at its end.
-		r.askWait, r.stopAfter = 10*time.Minute, fullPaceLook
+		r.askWait, r.stopAfter = 10*time.Minute, r.c.Look
 		r.begin("control "+name, setting, name, nil)
 		r.partAway(away)
 	case "condition", "message":
@@ -342,7 +342,7 @@ func (r *fullRun) writeReport() {
 // nothing, and says what the run is worth. unshown is the controls that no call has shown at full size.
 func (r *fullRun) finish(unshown []string) {
 	r.t.Helper()
-	judged, broken := 0, 0
+	judged, broken, twice := 0, 0, 0
 	for _, check := range r.checks {
 		if !check.Judged {
 			continue
@@ -353,6 +353,7 @@ func (r *fullRun) finish(unshown []string) {
 		}
 		measured := check.Unit == "s" || check.Unit == "CPUs" || check.Unit == "GiB"
 		if measured && check.Got > 0.8*check.Limit && check.Got < 1.2*check.Limit {
+			twice++
 			fmt.Printf("FULL_TWICE %s: %s: %.3f %s lies within a fifth of its bound of %g, so this has to run twice\n", check.Question, check.What, check.Got, check.Unit, check.Limit)
 		}
 	}
@@ -361,7 +362,7 @@ func (r *fullRun) finish(unshown []string) {
 		r.t.Errorf("no result: %s", reason)
 	}
 	fmt.Printf("FULL_BOUNDS %d judged, %d did not hold, %d NOT JUDGED at this size\n", judged, broken, r.unjudged)
-	text, sound := r.worth(*fullParts, *fullSync, *fullControls, unshown, judged, broken)
+	text, sound := r.worth(*fullParts, *fullSync, *fullControls, unshown, judged, broken, twice)
 	fmt.Println("FULL_RESULT " + text)
 	if !sound {
 		r.t.Error(text)
@@ -370,7 +371,7 @@ func (r *fullRun) finish(unshown []string) {
 
 // worth says what the run proves. One at full size is sound only with every part, every setting, every bound
 // and every control shown, or where it runs all controls and nothing else.
-func (r *fullRun) worth(parts, settings, controls string, unshown []string, judged, broken int) (text string, sound bool) {
+func (r *fullRun) worth(parts, settings, controls string, unshown []string, judged, broken, twice int) (text string, sound bool) {
 	switch {
 	case len(r.missing) != 0:
 		return "none: " + strings.Join(r.missing, "; "), false
@@ -389,6 +390,10 @@ func (r *fullRun) worth(parts, settings, controls string, unshown []string, judg
 	case len(unshown) != 0:
 		return fmt.Sprintf("NOT PASSED: %d bounds hold, but no call has shown the controls %s at full size", judged, strings.Join(unshown, ", ")), false
 	default:
-		return fmt.Sprintf("it holds: %d bounds, and each control was seen", judged), true
+		text = fmt.Sprintf("it holds: %d bounds, and each control was seen", judged)
+		if twice != 0 {
+			text += fmt.Sprintf("; %d of them lie within a fifth of their limit and have to run twice before that counts", twice)
+		}
+		return text, true
 	}
 }

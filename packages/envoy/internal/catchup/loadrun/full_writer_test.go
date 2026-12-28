@@ -32,6 +32,8 @@ const (
 	fullBatchMost = 500
 	fullSendWait  = 5 * time.Second
 
+	fullConditionFails = "the condition does not hold"
+
 	fullWrongLast = 10071
 	fullUnderWay  = 10164
 	fullTooMany   = 10210
@@ -703,10 +705,11 @@ func (t *fullTerm) write(target *fullTarget) {
 // forgets is the planted fault in which the number of one in ten of the copies whose live text is lost is
 // not stored.
 func (t *fullTerm) forgets(target *fullTarget, message uint64) bool {
-	if t.w.fault != "number" {
-		return false
-	}
-	lost, second := fullLot("live", target.name, message, t.w.c.Lose)
+	return t.w.fault == "number" && fullHeldBack(target.name, message, t.w.c.Lose)
+}
+
+func fullHeldBack(name string, message uint64, lose int) bool {
+	lost, second := fullLot("live", name, message, lose)
 	return lost && second%10 == 0
 }
 
@@ -756,7 +759,7 @@ func (t *fullTerm) store(target *fullTarget, owed []fullOwed, newest fullNumber)
 				refused("a refusal without a number: "+err.Error(), 0)
 				continue
 			}
-			refused("the condition does not hold", named)
+			refused(fullConditionFails, named)
 			if named > before {
 				newest = t.learn(target, named)
 				condition, before = named, named

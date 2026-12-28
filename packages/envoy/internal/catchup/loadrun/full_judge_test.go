@@ -52,9 +52,58 @@ type fullReceived struct {
 }
 
 type fullLostText struct {
+	session         int
+	number, message uint64
+	at              time.Time
+}
+
+// fullCopied is one message for one session.
+type fullCopied struct {
 	session int
-	number  uint64
-	at      time.Time
+	message uint64
+}
+
+// stored is every copy that a writer stored: those whose answer came, and those that it found stored since no
+// answer had come. The second ones waited for longest where the mailbox stood still, so a time that is judged
+// has to take both. The writer does not know the number of such a copy, which ledger has.
+func (s *fullSeen) stored(ledger *fullLedger) []fullAppended {
+	found := make(map[fullCopied]*fullAppended, len(s.found))
+	all := slices.Concat(s.appends, s.found)
+	for i := range all[len(s.appends):] {
+		each := &all[len(s.appends)+i]
+		each.sent = each.queued
+		found[fullCopied{each.session, each.message}] = each
+	}
+	for session, got := range ledger.got {
+		for _, copied := range got {
+			if each := found[fullCopied{session, copied.message}]; each != nil {
+				each.number, each.before = copied.number, copied.before
+			}
+		}
+	}
+	return all
+}
+
+// judgeKnown says that the run proves nothing where the mailbox holds a copy of which no writer says when it was
+// stored: its wait would be in no bound.
+func (r *fullRun) judgeKnown(phase string, seen *fullSeen, ledger *fullLedger) {
+	known := map[uint64]bool{}
+	for _, each := range seen.stored(ledger) {
+		known[each.number] = true
+	}
+	without := 0
+	for session, got := range ledger.got {
+		for _, copied := range got {
+			if !known[copied.number] {
+				if without++; without <= 5 {
+					r.event("%s: no writer says when it stored copy %d of %s", phase, copied.number, r.c.name(session))
+				}
+			}
+		}
+	}
+	if without != 0 {
+		r.lacks(true, "%s: of %d copies no writer says when it stored them", phase, without)
+	}
 }
 
 // see reads the rows of what happened since from. The other processes write theirs once a second.
@@ -106,7 +155,7 @@ func (r *fullRun) see(from time.Time) *fullSeen {
 	})
 	each("lost", func(row fullCells) {
 		if at := row.time("at"); !at.Before(from) {
-			seen.lost = append(seen.lost, fullLostText{index(row), row.number("number"), at})
+			seen.lost = append(seen.lost, fullLostText{index(row), row.number("number"), row.number("message"), at})
 		}
 	})
 	return seen
@@ -247,14 +296,37 @@ func (r *fullRun) judgeEveryServer(part, phase string, from, until time.Time, pr
 
 // judgeLost compares how long each session waited for a copy whose live text was lost on purpose with the
 // bound, from the store of the copy. A minute in which none was lost holds no bound, but in a run so small
-// that it has to be expected.
+// that it has to be expected. The session of the bursts is only reported: each answer that is lost on purpose
+// holds up its thousand copies for two seconds, so it falls behind without any fault. Where the control holds
+// back numbers, the texts whose number it held back have a line of their own.
 func (r *fullRun) judgeLost(phase string, seen *fullSeen, from, until time.Time, within time.Duration) {
+	r.judgeLostSince(phase, seen, nil, from, until, within)
+}
+
+// fullLostBehind is what a new owner of the slices, or a mailbox that stands still, may add to the time of a
+// heartbeat until a session has a copy whose live text was lost.
+const fullLostBehind = 17 * time.Second
+
+// judgeLostStill is judgeLost where the mailbox stood still. The leader gives a copy its time when it takes it
+// from the queue, so a copy that waited there counts from the moment at which the writer had its message.
+func (r *fullRun) judgeLostStill(phase string, seen *fullSeen, from, until time.Time) {
+	since := map[fullCopied]time.Time{}
+	for _, each := range slices.Concat(seen.appends, seen.found) {
+		copied := fullCopied{each.session, each.message}
+		if at, ok := since[copied]; !ok || each.queued.Before(at) {
+			since[copied] = each.queued
+		}
+	}
+	r.judgeLostSince(phase, seen, since, from, until, r.c.Heartbeat+fullLostBehind)
+}
+
+func (r *fullRun) judgeLostSince(phase string, seen *fullSeen, since map[fullCopied]time.Time, from, until time.Time, within time.Duration) {
 	question := r.question("2")
 	got := map[uint64]fullReceived{}
 	for _, each := range seen.received {
 		got[each.number] = each
 	}
-	longest, by := 0.0, map[string]int{}
+	longest, busiest, planted, by := 0.0, 0.0, 0.0, map[string]int{}
 	var times []plainTime
 	for _, each := range seen.lost {
 		if each.at.Before(from) || each.at.After(until) {
@@ -262,15 +334,27 @@ func (r *fullRun) judgeLost(phase string, seen *fullSeen, from, until time.Time,
 		}
 		took := math.Inf(1)
 		if found, ok := got[each.number]; ok {
-			took = between(found.stored, found.got)
+			begins := found.stored
+			if at, ok := since[fullCopied{found.session, found.message}]; ok && at.Before(begins) {
+				begins = at
+			}
+			took = between(begins, found.got)
 			by[found.how]++
+		}
+		if each.session == fullBusySession {
+			busiest = max(busiest, took)
+			continue
+		}
+		if r.control == "control number: " && fullHeldBack(r.c.name(each.session), each.message, r.c.Lose) {
+			planted = max(planted, took)
 		}
 		times = append(times, plainTime{each.at, took})
 		if longest = max(longest, took); took > within.Seconds() {
 			r.event("%s: %s waited %.1f s for copy %d, whose live text was lost", phase, r.c.name(each.session), took, each.number)
 		}
 	}
-	r.report(question, fmt.Sprintf("%s: live texts lost on purpose, found %v", phase, by), float64(len(times)), "texts")
+	r.report(question, fmt.Sprintf("%s: live texts lost on purpose, found %v with those of the session of the bursts", phase, by), float64(len(times)), "texts")
+	r.report(r.question("busy"), phase+": longest wait of the session of the bursts for a copy whose live text was lost", busiest, "s")
 	for i, minute := range fullMinutes(times, from, until) {
 		long := math.Inf(1)
 		if len(minute) != 0 {
@@ -288,6 +372,9 @@ func (r *fullRun) judgeLost(phase string, seen *fullSeen, from, until time.Time,
 		r.event("%s: no live text was lost in minute %d, so part 2 has no sample there", phase, i)
 	}
 	r.atMost(question, phase+": longest wait of a session for a copy whose live text was lost", longest, within.Seconds(), "s")
+	if r.control == "control number: " {
+		r.atMost(question, phase+": longest wait for one whose number was held back on purpose", planted, within.Seconds(), "s")
+	}
 }
 
 // judgeSearches counts the requests that had a server look for a subject in the mailbox.
@@ -422,7 +509,7 @@ func (r *fullRun) judgeNATSLast(phase string, from time.Time) {
 
 // judgeCold joins what the leader read from its files with the copies that the writer was storing then,
 // and compares how many blocks it opened for them with the least that a run needs to be one.
-func (r *fullRun) judgeCold(phase string, seen *fullSeen, from, until time.Time, least float64, judged bool) {
+func (r *fullRun) judgeCold(phase string, seen *fullSeen, ledger *fullLedger, from, until time.Time, least float64, judged bool) {
 	question := r.question("1")
 	loads, all := r.files[0].loadsBetween(from, until)
 	if !all {
@@ -445,7 +532,7 @@ func (r *fullRun) judgeCold(phase string, seen *fullSeen, from, until time.Time,
 		return firsts[i-1]
 	}
 	behind := map[uint64][]fullAppended{}
-	for _, each := range seen.appends {
+	for _, each := range seen.stored(ledger) {
 		if each.before != 0 {
 			block := blockOf(each.before)
 			behind[block] = append(behind[block], each)

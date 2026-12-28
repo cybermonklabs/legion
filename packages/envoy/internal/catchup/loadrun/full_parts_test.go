@@ -42,20 +42,8 @@ func (r *fullRun) begin(label, sync, fault string, empties []int) {
 	r.openRows(label)
 	r.outOfMemory(label+" restart", false)
 	r.startWriters(fault)
-	for range r.c.Replicas {
-		r.started++
-		name := fmt.Sprintf("replica%02d", r.started)
-		replica := startPlainProcess(r.t, name, "TestFullReplicaProcess", r.artifacts, append(r.environment(fault), "FULL_REPLICA="+name)...)
-		r.replicasMu.Lock()
-		r.replicas = append(r.replicas, replica)
-		r.replicasMu.Unlock()
-	}
-	r.started++
-	name := fmt.Sprintf("reader%02d", r.started)
-	reader := startPlainProcess(r.t, name, "TestFullReaderProcess", r.artifacts, append(r.environment(fault), "FULL_READER="+name)...)
-	r.missingMu.Lock()
-	r.reader = reader
-	r.missingMu.Unlock()
+	r.fault = fault
+	r.startReaders()
 	present := empties
 	for session := range r.c.Present {
 		present = append(present, session)
@@ -64,11 +52,28 @@ func (r *fullRun) begin(label, sync, fault string, empties []int) {
 	r.event("%s: %d sessions are connected, after %d refused connects", label, len(r.present), r.connectRetries.Swap(0))
 }
 
-// end has every session go and every process but the servers stop.
-func (r *fullRun) end() {
+// startReaders starts the replicas of the read service and the reader of old copies.
+func (r *fullRun) startReaders() {
 	r.t.Helper()
-	letOut(r.present)
-	r.present = nil
+	for range r.c.Replicas {
+		r.started++
+		name := fmt.Sprintf("replica%02d", r.started)
+		replica := startPlainProcess(r.t, name, "TestFullReplicaProcess", r.artifacts, append(r.environment(r.fault), "FULL_REPLICA="+name)...)
+		r.replicasMu.Lock()
+		r.replicas = append(r.replicas, replica)
+		r.replicasMu.Unlock()
+	}
+	r.started++
+	name := fmt.Sprintf("reader%02d", r.started)
+	reader := startPlainProcess(r.t, name, "TestFullReaderProcess", r.artifacts, append(r.environment(r.fault), "FULL_READER="+name)...)
+	r.missingMu.Lock()
+	r.reader = reader
+	r.missingMu.Unlock()
+}
+
+// stopReaders ends them with every read that they still have under way.
+func (r *fullRun) stopReaders() {
+	r.t.Helper()
 	r.replicasMu.Lock()
 	replicas := r.replicas
 	r.replicas = nil
@@ -77,12 +82,24 @@ func (r *fullRun) end() {
 		replica.stop(r.t)
 	}
 	r.missingMu.Lock()
-	reader, writers := r.reader, r.writers
-	r.reader, r.writers = nil, nil
+	reader := r.reader
+	r.reader = nil
 	r.missingMu.Unlock()
 	if reader != nil {
 		reader.stop(r.t)
 	}
+}
+
+// end has every session go and every process but the servers stop.
+func (r *fullRun) end() {
+	r.t.Helper()
+	letOut(r.present)
+	r.present = nil
+	r.stopReaders()
+	r.missingMu.Lock()
+	writers := r.writers
+	r.writers = nil
+	r.missingMu.Unlock()
 	for _, writer := range writers {
 		writer.stop(r.t)
 	}
@@ -115,13 +132,28 @@ func (r *fullRun) settled(part, phase string, heartbeat bool) *fullLedger {
 	return r.ledgerOf(0)
 }
 
+// mailboxInfo is what the mailbox says of itself. The server answers that only when no read of a copy is queued
+// before it, so after many reads at once it takes as long as those do.
+func (r *fullRun) mailboxInfo() *jetstream.StreamInfo {
+	r.t.Helper()
+	for began := time.Now(); ; time.Sleep(200 * time.Millisecond) {
+		info, err := r.info(plainMail)
+		if err == nil {
+			if waited := time.Since(began); waited > 5*time.Second {
+				r.event("the mailbox said after %s what it holds", waited.Round(time.Millisecond))
+			}
+			return info
+		}
+		if time.Since(began) > 10*time.Minute {
+			r.t.Fatalf("the mailbox does not say what it holds: %v", err)
+		}
+	}
+}
+
 // ledgerOf reads the ledger from the files of server, and keeps these openings out of what the servers read.
 func (r *fullRun) ledgerOf(server int) *fullLedger {
 	r.t.Helper()
-	info, err := r.info(plainMail)
-	if err != nil {
-		r.t.Fatal(err)
-	}
+	info := r.mailboxInfo()
 	r.files[server].setBlind(true)
 	defer r.files[server].setBlind(false)
 	for deadline := time.Now().Add(time.Minute); ; time.Sleep(200 * time.Millisecond) {
@@ -159,6 +191,8 @@ func (r *fullRun) partLoad(empties []int) {
 	r.outOfMemory(r.label+" load", false)
 	r.event("the load waits %s for the servers' passes over their files", r.c.Passes)
 	time.Sleep(r.c.Passes)
+	now := time.Now()
+	r.reportBefore(r.label+" load", now.Add(-min(fullBefore, now.Sub(r.restarted))), now)
 	r.who.wide = r.c.Scale == 1
 	ctx, stop := context.WithCancel(r.ctx)
 	var besides sync.WaitGroup
@@ -213,8 +247,8 @@ func (r *fullRun) partLoad(empties []int) {
 	}
 	warm := min(3*time.Minute, r.c.Steady/3)
 	// Right after a restart every block is read for the first time, which says nothing of the load.
-	r.judgeCold(windows[0].phase, seen, windows[0].from.Add(warm), windows[0].until, 1.5, true)
-	r.judgeCold(windows[1].phase, seen, windows[1].from, windows[1].until, 3, true)
+	r.judgeCold(windows[0].phase, seen, ledger, windows[0].from.Add(warm), windows[0].until, 1.5, true)
+	r.judgeCold(windows[1].phase, seen, ledger, windows[1].from, windows[1].until, 3, true)
 	r.judgeGrowth(windows[0].phase, plainPosition, "places", windows[0].from, windows[0].until)
 	r.judgeGrowth(windows[0].phase, fullFanout, "newest numbers", windows[0].from, windows[0].until)
 	r.judgeSearches(whole.phase, began)
@@ -223,8 +257,9 @@ func (r *fullRun) partLoad(empties []int) {
 	r.judgeAlerts("1", whole.phase, began)
 	r.judgeLoadShares(whole.phase, seen, ledger)
 	r.judgeFaults("1", whole.phase, ledger)
+	r.judgeKnown(whole.phase, seen, ledger)
 	r.judgeBursts(whole.phase, seen, ledger, bursts)
-	r.judgeEmpty(whole.phase, seen, empties)
+	r.judgeEmpty(whole.phase, seen, ledger, empties)
 	r.judgeGaps(whole.phase, began, map[int]int{})
 }
 
@@ -313,10 +348,10 @@ func (r *fullRun) judgeBursts(phase string, seen *fullSeen, ledger *fullLedger, 
 
 // judgeEmpty looks at the sessions whose copies had all left the mailbox: their new copy is stored at once
 // and names the one before it, which only fan-out still knows.
-func (r *fullRun) judgeEmpty(phase string, seen *fullSeen, empties []int) {
+func (r *fullRun) judgeEmpty(phase string, seen *fullSeen, ledger *fullLedger, empties []int) {
 	question := r.question("empty")
 	longest, wrong, stored := 0.0, 0, map[int]bool{}
-	for _, each := range seen.appends {
+	for _, each := range seen.stored(ledger) {
 		if seen.kinds[each.message] != "empty" {
 			continue
 		}
@@ -507,6 +542,8 @@ func (r *fullRun) partTakeover() {
 	stood := time.Now()
 	r.event("%s: %s stands still", phase, owner.name)
 	time.Sleep(r.c.Pause)
+	other := r.ownerBut(owner)
+	woken := time.Now()
 	r.wake(owner)
 	r.event("%s: %s goes on after %s", phase, owner.name, time.Since(stood).Round(time.Millisecond))
 	time.Sleep(time.Until(stood.Add(90 * time.Second)))
@@ -532,10 +569,11 @@ func (r *fullRun) partTakeover() {
 		r.t.Fatal(err)
 	}
 	sort.Strings(steps)
+	r.judgeTaken(phase, owner.name, other, woken)
 	r.event("%s: since the writer stood still: %s", phase, strings.Join(steps, "; "))
 	r.judgeFaults("5", phase, ledger)
 	r.judgeNumbersKept(phase, ledger, numbers, stood.Add(30*time.Second), until)
-	r.judgeLost(phase, seen, from, until, r.c.Heartbeat+17*time.Second)
+	r.judgeLost(phase, seen, from, until, r.c.Heartbeat+fullLostBehind)
 	r.judgeSearches(phase, began)
 	r.judgeAlerts("5", phase, began)
 	r.judgeOdd("5", phase)
@@ -546,6 +584,39 @@ func (r *fullRun) partTakeover() {
 	r.judgePublishes("5", phase, seen, from, until)
 	r.judgeAppends("5", phase, seen, from, until)
 	r.comparing = comparing
+}
+
+// ownerBut is the name of the writer beside but that says that it owns the slices, or nothing.
+func (r *fullRun) ownerBut(but *plainProcess) string {
+	for _, writer := range r.writers {
+		if writer != but {
+			if said, err := r.tell(writer, fullOrder{Do: "say"}); err == nil && said.Owner {
+				return writer.name
+			}
+		}
+	}
+	return ""
+}
+
+// judgeTaken says that part 5 proves nothing where no other writer owned the slices when the first one went on,
+// or where the store then refused none of the first one's writes for its condition: it had nothing late.
+func (r *fullRun) judgeTaken(phase, first, other string, woken time.Time) {
+	r.t.Helper()
+	if other == "" {
+		r.lacks(true, "%s: nobody had taken over when %s went on", phase, first)
+	}
+	refused := 0
+	if err := fullEachRow(r.rowsDir, "refusals", func(process string, row fullCells) {
+		if process == first && !row.time("at").Before(woken) && row.text("reason") == fullConditionFails {
+			refused++
+		}
+	}); err != nil {
+		r.t.Fatal(err)
+	}
+	r.report(r.question("5"), phase+": writes of the first writer that the store refused for their condition after it went on", float64(refused), "writes")
+	if refused == 0 {
+		r.lacks(true, "%s: the store refused no late write of %s for its condition", phase, first)
+	}
 }
 
 // judgeNumbersKept says, from the moment since on, for each copy that was stored, whether the session's number
@@ -657,36 +728,8 @@ func (r *fullRun) partStill() {
 	ledger := r.settled("6", phase, true)
 	seen := r.see(began)
 	question := r.question("6")
-
-	// The leader gives a copy its time before it stores it, so the writer's answers say when it stood still.
-	answers := make([]time.Time, 0, len(seen.appends))
-	for _, each := range seen.appends {
-		if !each.answered.IsZero() {
-			answers = append(answers, each.answered)
-		}
-	}
-	slices.SortFunc(answers, time.Time.Compare)
-	stood := 0.0
-	for i := 1; i < len(answers); i++ {
-		if answers[i].After(from) && answers[i-1].Before(ended.Add(time.Second)) {
-			stood = max(stood, answers[i].Sub(answers[i-1]).Seconds())
-		}
-	}
-	r.report(question, phase+": longest time in which the mailbox confirmed no copy", stood, "s")
-	if stood < 5 {
-		r.lacks(r.c.Scale == 1, "%s: the mailbox stood still for %.1f s, and part 6 asks for at least 5", phase, stood)
-	}
-	longest, waited := 0.0, 0
-	for _, each := range seen.appends {
-		if each.queued.Before(ended) && each.answered.After(ended) {
-			waited++
-			longest = max(longest, each.answered.Sub(ended).Seconds())
-		}
-	}
-	if stood >= 5 {
-		r.atLeast(question, phase+": copies that waited when the search ended", float64(waited), 1, "copies")
-	}
-	r.atMost(question, phase+": time from the end of the search until every copy that waited was stored", longest, 30, "s")
+	r.judgeStill(phase, seen, ledger, from, ended)
+	r.judgeKnown(phase, seen, ledger)
 	other := 0.0
 	for _, each := range seen.publishes {
 		if each.sent.After(from) && each.sent.Before(ended) {
@@ -698,8 +741,41 @@ func (r *fullRun) partStill() {
 	r.judgeFaults("6", phase, ledger)
 	r.judgeOdd("6", phase)
 	r.judgeAlerts("6", phase, began)
-	r.judgeLost(phase, seen, began, until, r.c.Heartbeat+2*time.Second+time.Duration(stood*float64(time.Second))+30*time.Second)
+	r.judgeLostStill(phase, seen, began, until)
 	r.judgeGaps(phase, began, map[int]int{})
+}
+
+// judgeStill compares how long the copies that waited when the search ended took from then on until they were
+// stored, and answers for how long the mailbox had confirmed none.
+func (r *fullRun) judgeStill(phase string, seen *fullSeen, ledger *fullLedger, from, ended time.Time) (stood float64) {
+	question := r.question("6")
+	stored := seen.stored(ledger)
+	// The leader gives a copy its time before it stores it, so the writer's answers say when it stood still.
+	answers := make([]time.Time, 0, len(stored))
+	longest, waited := 0.0, 0
+	for _, each := range stored {
+		if !each.answered.IsZero() {
+			answers = append(answers, each.answered)
+		}
+		if each.queued.Before(ended) && (each.answered.IsZero() || each.answered.After(ended)) {
+			waited++
+			longest = max(longest, between(ended, each.answered))
+		}
+	}
+	slices.SortFunc(answers, time.Time.Compare)
+	for i := 1; i < len(answers); i++ {
+		if answers[i].After(from) && answers[i-1].Before(ended.Add(time.Second)) {
+			stood = max(stood, answers[i].Sub(answers[i-1]).Seconds())
+		}
+	}
+	r.report(question, phase+": longest time in which the mailbox confirmed no copy", stood, "s")
+	if stood < 5 {
+		r.lacks(r.c.Scale == 1, "%s: the mailbox stood still for %.1f s, and part 6 asks for at least 5", phase, stood)
+	} else {
+		r.atLeast(question, phase+": copies that waited when the search ended", float64(waited), 1, "copies")
+	}
+	r.atMost(question, phase+": time from the end of the search until every copy that waited was stored", longest, 30, "s")
+	return stood
 }
 
 // partStop is part 7: the server that leads the mailbox stops while the load goes on, cleanly or by a kill,
@@ -710,6 +786,7 @@ func (r *fullRun) partStop(kill bool) {
 	if kill {
 		phase = r.label + " server is killed"
 	}
+	r.place()
 	r.outOfMemory(phase, false)
 	began := time.Now()
 	finish := r.beside(phase)
@@ -723,9 +800,11 @@ func (r *fullRun) partStop(kill bool) {
 	r.report(question, phase+": time from the stop until the server started again", started.Sub(stopped).Seconds(), "s")
 	r.report(question, phase+": time from its start until it held every copy", current.Sub(started).Seconds(), "s")
 	longest := 0.0
-	for _, each := range slices.Concat(seen.appends, seen.found) {
+	stored := seen.stored(ledger)
+	for _, each := range stored {
 		longest = max(longest, between(each.queued, each.answered))
 	}
+	r.judgeKnown(phase, seen, ledger)
 	r.atMost(question, phase+": longest wait of a copy to be stored", longest, 120, "s")
 	r.report(question, phase+": copies whose answer never came and that the writer found stored", float64(len(seen.found)), "copies")
 	comparing := r.comparing
@@ -747,14 +826,14 @@ func (r *fullRun) partStop(kill bool) {
 			}
 		}
 		missing := 0
-		for _, each := range seen.appends {
+		for _, each := range stored {
 			if found, ok := at[each.number]; !ok || found.message != each.message || int(found.session) != each.session {
 				if missing++; missing <= 5 {
 					r.event("%s: %s holds %+v at %d, and message %d of %s was confirmed there", phase, plainMember(server), found, each.number, each.message, r.c.name(each.session))
 				}
 			}
 		}
-		r.atMost(question, fmt.Sprintf("%s: of %d confirmed copies those that %s does not hold at their number", phase, len(seen.appends), plainMember(server)), float64(missing), 0, "copies")
+		r.atMost(question, fmt.Sprintf("%s: of %d confirmed copies those that %s does not hold at their number", phase, len(stored), plainMember(server)), float64(missing), 0, "copies")
 	}
 	r.judgeOdd("7", phase)
 	r.judgeAlerts("7", phase, began)
@@ -880,6 +959,33 @@ func (r *fullRun) awaited(phase string, sessions []int, back map[int]*fullSessio
 	return longest, late
 }
 
+// judgeUnread compares the unread copies of the session that has the fewest with what the part has each come
+// back for, 40 after an hour away and 116 for those that were away for long, less a tenth. It compares also
+// what of them the mailbox still holds, less a fifth: while the run goes on 5 of the 116 end on average before
+// the second setting, and for some session of the 1,400 up to 15.
+func (r *fullRun) judgeUnread(part, phase string, sessions []int, unread map[int][]uint64, oldest uint64) {
+	question := r.question(part)
+	fewest, fewestHeld, most := math.MaxInt, math.MaxInt, 0
+	for _, session := range sessions {
+		all := unread[session]
+		held := len(all) - sort.Search(len(all), func(i int) bool { return all[i] >= oldest })
+		fewest, fewestHeld, most = min(fewest, len(all)), min(fewestHeld, held), max(most, len(all))
+	}
+	least, leastHeld := 0.9*fullAwayUnread, 0.8*fullAwayUnread
+	if part == "3" {
+		least, leastHeld = float64(r.c.Outage), float64(r.c.Outage)
+	}
+	r.atLeast(question, phase+": fewest unread copies of one of these sessions", float64(fewest), least, "copies")
+	what := phase + ": fewest of them that the mailbox still holds"
+	if float64(fewestHeld) < leastHeld && !r.c.whole() {
+		r.report(question, what, float64(fewestHeld), "copies")
+		r.lacks(false, "%s: the mailbox is so small that a session has only %d unread copies left in it, and the part asks for %g", phase, fewestHeld, leastHeld)
+	} else {
+		r.atLeast(question, what, float64(fewestHeld), leastHeld, "copies")
+	}
+	r.report(question, phase+": most unread copies of one of these sessions", float64(most), "copies")
+}
+
 // returned lets sessions in at once while the load goes on, and judges how long it takes until each has all.
 func (r *fullRun) returned(part, phase string, sessions []int, within time.Duration) {
 	r.t.Helper()
@@ -887,12 +993,11 @@ func (r *fullRun) returned(part, phase string, sessions []int, within time.Durat
 	places := r.placesOf()
 	question := r.question(part)
 	unread := r.unread(sessions, places)
-	fewest, most := math.MaxInt, 0
-	for _, session := range sessions {
-		fewest, most = min(fewest, len(unread[session])), max(most, len(unread[session]))
+	oldest, _, err := r.bounds()
+	if err != nil {
+		r.t.Fatal(err)
 	}
-	r.report(question, phase+": fewest unread copies of one of these sessions", float64(fewest), "copies")
-	r.report(question, phase+": most unread copies of one of these sessions", float64(most), "copies")
+	r.judgeUnread(part, phase, sessions, unread, oldest)
 	r.outOfMemory(phase, true)
 	began := time.Now()
 	finish := r.beside(phase)
@@ -910,8 +1015,17 @@ func (r *fullRun) returned(part, phase string, sessions []int, within time.Durat
 	}
 	close(dropping)
 	from, until := finish()
-	r.settled(part, phase, false)
-	letOut(back)
+	if late != 0 {
+		// Hundreds of reads can still be under way, and each request to the mailbox waits behind them.
+		letOut(back)
+		r.stopReaders()
+	}
+	r.judgeFaults(part, phase, r.settled(part, phase, false))
+	if late == 0 {
+		letOut(back)
+	} else {
+		r.startReaders()
+	}
 	r.atMost(question, fmt.Sprintf("%s: time until each of %d sessions has all of its copies", phase, len(sessions)), longest, within.Seconds(), "s")
 
 	// What came to these sessions while they were connected counts as well, so the ledger ends here.

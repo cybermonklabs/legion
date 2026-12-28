@@ -49,6 +49,8 @@ type fullRun struct {
 	// firsts is the number that each block's file begins with, so that a full mailbox is not opened block by
 	// block each time that its end is read.
 	firsts map[string]uint64
+	// fault is what the processes of this setting break on purpose.
+	fault string
 	// restarted is when the servers last began anew.
 	restarted time.Time
 	blocks    []fullBlock

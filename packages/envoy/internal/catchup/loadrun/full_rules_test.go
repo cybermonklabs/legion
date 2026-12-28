@@ -341,13 +341,14 @@ func TestFullWorth(t *testing.T) {
 		parts, settings   string
 		controls          string
 		unshown, unseen   []string
-		broken            int
+		broken, twice     int
 		lacks             bool
 		text              string
 		sound             bool
 		missing, unjudged int
 	}{
 		{name: "whole", parts: fullAllParts, settings: fullAllSettings, text: "it holds: 9 bounds", sound: true},
+		{name: "whole, two numbers near their bound", parts: fullAllParts, settings: fullAllSettings, twice: 2, text: "2 of them lie within a fifth of their limit and have to run twice", sound: true},
 		{name: "whole, above the rate", rate: 1.5, parts: fullAllParts, settings: fullAllSettings, lacks: true, text: "none: too small", missing: 1},
 		{name: "whole, a bound left out", parts: fullAllParts, settings: fullAllSettings, lacks: true, text: "none: too small", missing: 1},
 		{name: "whole, two bounds broken", parts: fullAllParts, settings: fullAllSettings, broken: 2, text: "it does not hold: 2 of 9"},
@@ -367,7 +368,7 @@ func TestFullWorth(t *testing.T) {
 		if row.lacks {
 			r.lacks(false, "too small")
 		}
-		text, sound := r.worth(row.parts, row.settings, row.controls, row.unshown, 9, row.broken)
+		text, sound := r.worth(row.parts, row.settings, row.controls, row.unshown, 9, row.broken, row.twice)
 		if !strings.Contains(text, row.text) || sound != row.sound {
 			t.Errorf("%s: %q, sound %t", row.name, text, sound)
 		}
@@ -551,9 +552,9 @@ func TestFullAllAlerts(t *testing.T) {
 }
 
 func TestFullOwnDisk(t *testing.T) {
-	usage := "rchar: 9\nread_bytes: 4096\nwrite_bytes: 8192\ncancelled_write_bytes: 7\n"
+	usage := "rchar: 9\nsyscw: 33\nread_bytes: 4096\nwrite_bytes: 8192\ncancelled_write_bytes: 7\n"
 	for _, name := range []string{"loadrun.test", "a b) c"} {
-		if got := fullOwnOf(usage, "12 ("+name+") S 1 2 3 4 5 6 70 80 90 100 110"); got != (fullOwn{4096, 8192, 90}) {
+		if got := fullOwnOf(usage, "12 ("+name+") S 1 2 3 4 5 6 70 80 90 100 110"); got != (fullOwn{4096, 8192, 90, 33}) {
 			t.Errorf("%q: %+v, want 4096 read, 8192 written and 90 major faults", name, got)
 		}
 	}
@@ -621,5 +622,230 @@ func TestFullPasses(t *testing.T) {
 		if got != sessions*each || reads > row.most || first > row.first || longest > row.longest {
 			t.Errorf("%s: %d of %d copies after %d blocks, want at most %d; the first ten waited for %d, want %d; the longest %d, want %d", row.name, got, sessions*each, reads, row.most, first, row.first, longest, row.longest)
 		}
+	}
+}
+
+// fullSeconds is n seconds after from.
+func fullSeconds(from time.Time, n float64) time.Time {
+	return from.Add(time.Duration(n * float64(time.Second)))
+}
+
+// TestFullBusyLost has part 2 judge the wait of a quiet session for a lost live text, and not that of the
+// session of the bursts, which its lost answers hold up. The control that holds back numbers is seen by a text
+// whose number it held back alone.
+func TestFullBusyLost(t *testing.T) {
+	from := time.Now()
+	r := fullRulesRun(t)
+	r.c.Lose = 20
+	held, other := uint64(0), uint64(0)
+	for message := uint64(1); held == 0 || other == 0; message++ {
+		if lost, _ := fullLot("live", r.c.name(7), message, r.c.Lose); !lost {
+			continue
+		}
+		if fullHeldBack(r.c.name(7), message, r.c.Lose) {
+			held = message
+		} else {
+			other = message
+		}
+	}
+	for _, row := range []struct {
+		name         string
+		session      int
+		message      uint64
+		waits        float64
+		holds, shows bool
+	}{
+		{"the busy session waits for 28 s", fullBusySession, other, 28, true, false},
+		{"a quiet one waits for 28 s", 7, other, 28, false, false},
+		{"a quiet one waits for 28 s, and its number was held back", 7, held, 28, false, true},
+		{"a quiet one waits for 12 s, and its number was held back", 7, held, 12, true, false},
+	} {
+		seen := &fullSeen{}
+		for i, each := range []struct {
+			session int
+			message uint64
+			waits   float64
+		}{{9, other, 3}, {row.session, row.message, row.waits}} {
+			number := uint64(100 + i)
+			seen.lost = append(seen.lost, fullLostText{each.session, number, each.message, fullSeconds(from, 5)})
+			seen.received = append(seen.received, fullReceived{session: each.session, message: each.message, number: number, stored: fullSeconds(from, 5), got: fullSeconds(from, 5+each.waits), how: "read"})
+		}
+		r.checks, r.control, r.comparing, r.label = nil, "", false, "2m"
+		r.judgeLost("2m steady", seen, from, fullSeconds(from, 60), 20*time.Second)
+		if held := len(r.failed("2")) == 0; held != row.holds {
+			t.Errorf("%s: part 2 holds: %t, want %t", row.name, held, row.holds)
+		}
+		r.checks, r.control, r.comparing, r.label = nil, "control number: ", true, "control number"
+		r.judgeLost("control number steady", seen, from, fullSeconds(from, 60), 20*time.Second)
+		if failed, _ := r.sees("number", "2m", 0); (len(failed) != 0) != row.shows {
+			t.Errorf("%s: the control is seen by %v, want %t", row.name, failed, row.shows)
+		}
+	}
+}
+
+// fullStoredRun is a run whose mailbox holds three copies of one session behind each other: the answer to the
+// first two came, and the writer found the third stored late seconds after the search had ended.
+func fullStoredRun(t *testing.T, from time.Time, late float64) (*fullRun, *fullSeen, *fullLedger) {
+	r := fullRulesRun(t)
+	seen := &fullSeen{kinds: map[uint64]string{}, appends: []fullAppended{
+		{7, 1, 11, 10, from, from, fullSeconds(from, 0.01), 1},
+		{7, 2, 12, 11, fullSeconds(from, 1), fullSeconds(from, 1), fullSeconds(from, 8.5), 1},
+	}, found: []fullAppended{{session: 7, message: 3, queued: fullSeconds(from, 2), answered: fullSeconds(from, 8+late)}}}
+	ledger := newFullLedger(r.c, "log", r.newest)
+	for i := range uint64(3) {
+		ledger.copied(fullStored{number: 11 + i, session: 7, log: "log", message: 1 + i, before: 10 + i, at: from.UnixNano()})
+	}
+	return r, seen, ledger
+}
+
+// TestFullStill has part 6 look at a copy whose answer never came and that the writer found stored, and no
+// copy may be without a time.
+func TestFullStill(t *testing.T) {
+	begins := time.Now()
+	for _, row := range []struct {
+		name          string
+		answered      bool
+		stored, waits float64
+		holds         bool
+	}{
+		{"it was stored at once, and came after 106 s", true, 0, 106, true},
+		{"it was stored after 9 s, and came 97 s later", true, 9, 106, true},
+		{"it was stored after 9 s, and came 99 s later", true, 9, 108, false},
+		{"the same, and the writer found it stored", false, 9, 108, false},
+	} {
+		r, at := fullRulesRun(t), fullSeconds(begins, 5)
+		r.c.Heartbeat = 90 * time.Second
+		seen, copied := &fullSeen{}, []fullAppended{{session: 7, message: 40, queued: at, answered: fullSeconds(begins, 5+row.stored)}}
+		if seen.found = copied; row.answered {
+			seen.appends, seen.found = copied, nil
+		}
+		seen.lost = []fullLostText{{7, 100, 40, fullSeconds(begins, 5+row.stored)}}
+		seen.received = []fullReceived{{session: 7, message: 40, number: 100, stored: fullSeconds(begins, 5+row.stored), got: fullSeconds(begins, 5+row.waits), how: "read"}}
+		r.judgeLostStill("2m stands still", seen, begins, fullSeconds(begins, 60))
+		if held := len(r.failed("2")) == 0; held != row.holds {
+			t.Errorf("%s: a lost live text of part 6 holds: %t, want %t", row.name, held, row.holds)
+		}
+	}
+	from := time.Now()
+	for _, row := range []struct {
+		late  float64
+		holds bool
+	}{{1, true}, {31, false}} {
+		r, seen, ledger := fullStoredRun(t, from, row.late)
+		stood := r.judgeStill("2m stands still", seen, ledger, fullSeconds(from, 0.5), fullSeconds(from, 8))
+		if held := len(r.failed("6")) == 0; held != row.holds || stood < 8 {
+			t.Errorf("a copy found %g s after the search: part 6 holds: %t, want %t; it stood still for %.1f s", row.late, held, row.holds, stood)
+		}
+		if r.judgeKnown("2m stands still", seen, ledger); len(r.missing) != 0 {
+			t.Errorf("each copy has its time, and the run lacks %v", r.missing)
+		}
+		seen.found = nil
+		if r.judgeKnown("2m stands still", seen, ledger); len(r.missing) != 1 {
+			t.Errorf("a copy has no time, and the run lacks %v", r.missing)
+		}
+	}
+}
+
+// TestFullEmpty has the new copy of an empty mailbox count also where its answer never came.
+func TestFullEmpty(t *testing.T) {
+	from := time.Now()
+	for _, row := range []struct {
+		name           string
+		late           float64
+		newest, before uint64
+		holds          bool
+	}{{"found after 0.5 s", 0.5, 12, 12, true}, {"found after 3 s", 3, 12, 12, false}, {"behind another copy", 0.5, 9, 12, false}} {
+		r, seen, ledger := fullStoredRun(t, from, 0)
+		seen.found[0].answered = seen.found[0].queued.Add(time.Duration(row.late * float64(time.Second)))
+		seen.kinds[3], r.newest[7] = "empty", row.newest
+		if r.judgeEmpty("2m load", seen, ledger, []int{7}); len(r.failed("empty")) == 0 != row.holds {
+			t.Errorf("%s: %+v", row.name, r.failed("empty"))
+		}
+	}
+}
+
+// TestFullUnread has a part that sessions come back to with little to read not pass.
+func TestFullUnread(t *testing.T) {
+	copies := func(count int) (numbers []uint64) {
+		for i := range count {
+			numbers = append(numbers, uint64(100+i))
+		}
+		return numbers
+	}
+	for _, row := range []struct {
+		name             string
+		part             string
+		fewest           int
+		oldest           uint64
+		scale            float64
+		failed, unjudged int
+	}{
+		{"40 after an hour", "3", 40, 1, 1, 0, 0},
+		{"39 after an hour", "3", 39, 1, 1, 2, 0},
+		{"39 after an hour in a small mailbox", "3", 39, 1, 0.1, 1, 1},
+		{"116 of the long absent, 15 of them ended", "4", 116, 115, 1, 0, 0},
+		{"104 of the long absent", "4", 104, 1, 1, 1, 0},
+		{"116 of the long absent, 24 of them ended", "4", 116, 124, 1, 1, 0},
+		{"the same in a small mailbox", "4", 116, 124, 0.1, 0, 1},
+	} {
+		r := fullRulesRun(t)
+		r.c = fullConfigOf(row.scale, 1, 1)
+		r.judgeUnread(row.part, "2m come back", []int{1, 2}, map[int][]uint64{1: copies(500), 2: copies(row.fewest)}, row.oldest)
+		if failed := len(r.failed(row.part)); failed != row.failed || r.unjudged != row.unjudged {
+			t.Errorf("%s: %d bounds failed and %d not judged, want %d and %d", row.name, failed, r.unjudged, row.failed, row.unjudged)
+		}
+	}
+}
+
+// TestFullBefore reports each disk by its own writes of the minutes before the load, and ends nothing.
+func TestFullBefore(t *testing.T) {
+	r, from := fullRulesRun(t), time.Now()
+	probe := func(server string, writes int, took time.Duration, begins time.Time) {
+		for i := range writes {
+			r.currentRows().row("disk-probe", begins.Add(time.Duration(i)*200*time.Millisecond), server, int64(took))
+		}
+	}
+	probe("n1", 1500, 2*time.Millisecond, from)
+	probe("n2", 500, 90*time.Millisecond, from.Add(-2*time.Minute))
+	probe("n2", 1000, 40*time.Millisecond, from)
+	r.reportBefore("2m load", from, from.Add(fullBefore))
+	r.currentRows().flush()
+	got := ""
+	if err := fullEachRow(r.rowsDir, "disk-before", func(_ string, row fullCells) {
+		got += row.text("server") + " " + row.text("writes") + " " + row.text("p99_ms") + "; "
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if want := "n1 1500 2.000000; n2 1000 40.000000; n3 0 ; "; got != want || len(r.missing) != 0 || len(r.failed("store")) != 0 {
+		t.Errorf("the disks are %q, want %q; the run lacks %v", got, want, r.missing)
+	}
+}
+
+// TestFullTaken has part 5 prove nothing where no other writer took over, or where the first one had no late
+// write that the store had to refuse.
+func TestFullTaken(t *testing.T) {
+	woken := time.Now()
+	for _, row := range []struct {
+		name, other, process, reason string
+		at                           time.Time
+		missing                      int
+	}{
+		{"another took over, and a late write is refused", "writer02", "writer01", fullConditionFails, woken.Add(time.Second), 0},
+		{"nobody took over", "", "writer01", fullConditionFails, woken.Add(time.Second), 1},
+		{"nobody took over, and nothing is refused", "", "writer01", "another write is under way", woken.Add(time.Second), 2},
+		{"only the new owner's write is refused", "writer02", "writer02", fullConditionFails, woken.Add(time.Second), 1},
+		{"the write was refused before the pause ended", "writer02", "writer01", fullConditionFails, woken.Add(-time.Second), 1},
+	} {
+		r := fullRulesRun(t)
+		rows := newFullRows(r.rowsDir, row.process)
+		rows.row("refusals", row.at, "present000001", row.reason, 5, 7, 1)
+		rows.close()
+		if r.judgeTaken("2m takeover", "writer01", row.other, woken); len(r.missing) != row.missing {
+			t.Errorf("%s: the run lacks %v, want %d", row.name, r.missing, row.missing)
+		}
+	}
+	c := fullConfigOf(1, 1, 1)
+	if c.Look = 15 * time.Second; c.whole() {
+		t.Error("a full run takes a look after 15 seconds")
 	}
 }

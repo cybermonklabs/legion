@@ -97,6 +97,7 @@ var (
 	fullControls = flag.String("full.control", "", "what is broken on purpose, separated by commas, each run after the parts on the same store: "+fullAllControls+". The last one is part 5 with sound writers and the condition on the first copy of a batch alone, which is reported and need not be seen")
 	fullPasses   = flag.Duration("full.passes", fullTwoPasses, "time between a restart and the steady load, long enough for two of the server's passes over its files, which it makes every 2 minutes whatever the length of a part")
 	fullSeenFile = flag.String("full.seen", "", "the controls.tsv that the call with the controls wrote; without one that has each of them seen at full size, a full run does not end as passed")
+	fullLook     = flag.Duration("full.look", fullPaceLook, "time after which the control of the pace ends where less than a quarter of the sessions are through; a full run takes no shorter one")
 	fullSlices   = flag.Int("full.slices", 64, "slices of fan-out, each with one batch of numbers a second and at most 8 open batches of copies")
 	fullReplicas = flag.Int("full.replicas", 12, "replicas of the read service")
 	fullReceipts = flag.String("full.receipts", "copy", "what a session confirms of a page that it read: copy, each of its copies one after the other, or page, its last one alone")
@@ -129,6 +130,7 @@ type fullConfig struct {
 	OldBack                    int
 	Drop                       time.Duration
 	Passes, Pause, AwayFor     time.Duration
+	Look                       time.Duration
 }
 
 func fullConfigOf(scale, duration, rate float64) fullConfig {
@@ -146,7 +148,7 @@ func fullConfigOf(scale, duration, rate float64) fullConfig {
 		Heartbeat: long(plainHeartbeat), Follow: long(fullFollowFor), Lease: fullLease, Renew: fullRenew,
 		BurstEvery: long(5 * time.Minute), BurstFor: 10 * time.Second, Burst: max(20, int(1000*rate)),
 		OldBlocks: fullOldBlocks, OldBack: size(fullOldBlocks*120, 20), Drop: 10 * time.Second,
-		Passes: *fullPasses, Pause: 20 * time.Second, AwayFor: 40 * time.Minute,
+		Passes: *fullPasses, Pause: 20 * time.Second, AwayFor: 40 * time.Minute, Look: *fullLook,
 	}
 }
 
@@ -191,7 +193,7 @@ func fullHasAll(given, all string) bool {
 
 // whole says that nothing of the run is made smaller.
 func (c fullConfig) whole() bool {
-	return c.Scale >= 1 && c.Time >= 1 && c.Rate >= 1 && c.Passes >= fullTwoPasses
+	return c.Scale >= 1 && c.Time >= 1 && c.Rate >= 1 && c.Passes >= fullTwoPasses && c.Look >= fullPaceLook
 }
 
 func (c fullConfig) sessions() int { return c.Present + c.Away + c.Long + c.Empty }

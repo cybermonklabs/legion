@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -383,9 +384,31 @@ func (r *fullRun) probeDisk(server int) {
 	}
 }
 
-// reportDisks says how long the disks took for a synced write while a part ran, what each disk wrote then for
-// everybody, and what each server itself read and wrote.
-func (r *fullRun) reportDisks(question, phase string, from, until time.Time) {
+// fullBefore is how long before the load the disks are looked at. The servers have just begun anew on full
+// stores then, so what this shows has no limit.
+const fullBefore = 5 * time.Minute
+
+// reportBefore says how long the driver's own synced writes to each disk took between from and until.
+func (r *fullRun) reportBefore(phase string, from, until time.Time) {
+	r.t.Helper()
+	took := r.probesOf(from, until)
+	for server := range 3 {
+		name, times := plainMember(server), took[plainMember(server)]
+		var disk plainDisk
+		if server < len(r.disks) {
+			disk = r.disks[server]
+		}
+		p99, longest := math.Inf(1), math.Inf(1)
+		if len(times) != 0 {
+			p99, longest = measure(slices.Clone(times), 0, nil).P99Seconds, slices.Max(times)
+		}
+		r.currentRows().row("disk-before", name, disk.Path, disk.Device, from, until, len(times), fullNumberOf(p99*1000), fullNumberOf(longest*1000))
+		r.report("store", fmt.Sprintf("%s: p99 of %d bare synced writes to the disk of %s (%s) in the %s before", phase, len(times), name, disk.Device, until.Sub(from).Round(time.Second)), p99*1000, "ms")
+	}
+}
+
+// probesOf is how long the driver's synced writes to each server's disk took between from and until.
+func (r *fullRun) probesOf(from, until time.Time) map[string][]float64 {
 	r.t.Helper()
 	r.currentRows().flush()
 	took := map[string][]float64{}
@@ -396,6 +419,14 @@ func (r *fullRun) reportDisks(question, phase string, from, until time.Time) {
 	}); err != nil {
 		r.t.Fatal(err)
 	}
+	return took
+}
+
+// reportDisks says how long the disks took for a synced write while a part ran, what each disk wrote then for
+// everybody, and what each server itself read and wrote.
+func (r *fullRun) reportDisks(question, phase string, from, until time.Time) {
+	r.t.Helper()
+	took := r.probesOf(from, until)
 	type stretch struct{ first, last fullOwn }
 	own, device := map[string]*stretch{}, map[string]*stretch{}
 	each := func(table string, into map[string]*stretch, of func(row fullCells) fullOwn) {
@@ -415,15 +446,17 @@ func (r *fullRun) reportDisks(question, phase string, from, until time.Time) {
 		}
 	}
 	each("disk-own", own, func(row fullCells) fullOwn {
-		return fullOwn{row.number("read_bytes"), row.number("write_bytes"), row.number("major_faults")}
+		return fullOwn{read: row.number("read_bytes"), written: row.number("write_bytes"), faults: row.number("major_faults"), calls: row.number("write_calls")}
 	})
-	each("disks", device, func(row fullCells) fullOwn { return fullOwn{written: row.number("bytes")} })
+	each("disks", device, func(row fullCells) fullOwn { return fullOwn{written: row.number("bytes"), calls: row.number("writes")} })
 	seconds := until.Sub(from).Seconds()
 	for server := range 3 {
 		if a, b := own[plainMember(server)], device[plainMember(server)]; a != nil && b != nil {
 			r.report(question, fmt.Sprintf("%s: read by %s from its disk", phase, plainMember(server)), float64(a.last.read-a.first.read)/seconds/1e6, "MB a second")
 			r.report(question, fmt.Sprintf("%s: major faults of %s", phase, plainMember(server)), float64(a.last.faults-a.first.faults), "faults")
 			r.report(question, fmt.Sprintf("%s: written by %s, while its disk wrote %.1f MB a second for everybody", phase, plainMember(server), float64(b.last.written-b.first.written)/seconds/1e6), float64(a.last.written-a.first.written)/seconds/1e6, "MB a second")
+			r.report(question, fmt.Sprintf("%s: writes that the disk of %s completed for everybody", phase, plainMember(server)), float64(b.last.calls-b.first.calls)/seconds, "a second")
+			r.report(question, fmt.Sprintf("%s: calls of %s to write to anything", phase, plainMember(server)), float64(a.last.calls-a.first.calls)/seconds, "a second")
 		}
 		times := took[plainMember(server)]
 		r.report(question, fmt.Sprintf("%s: p99 of %d synced writes of the driver to the disk of %s", phase, len(times), plainMember(server)), measure(slices.Clone(times), 0, nil).P99Seconds, "s")
@@ -431,8 +464,8 @@ func (r *fullRun) reportDisks(question, phase string, from, until time.Time) {
 	}
 }
 
-// fullOwn is what a process has read from its disk and written to it, and its major faults.
-type fullOwn struct{ read, written, faults uint64 }
+// fullOwn is what a process has read from its disk and written to it, its major faults and its calls to write.
+type fullOwn struct{ read, written, faults, calls uint64 }
 
 func fullOwnDisk(pid int) fullOwn {
 	usage, _ := os.ReadFile(fmt.Sprintf("/proc/%d/io", pid))
@@ -449,6 +482,8 @@ func fullOwnOf(usage, stat string) (own fullOwn) {
 			own.read = number
 		case "write_bytes":
 			own.written = number
+		case "syscw":
+			own.calls = number
 		}
 	}
 	if fields := strings.Fields(stat[strings.LastIndex(stat, ")")+1:]); len(fields) > 9 {
@@ -470,7 +505,7 @@ func (r *fullRun) look() {
 			sample.cpu[i], sample.resident[i] = member.usage()
 			note(plainMember(i), sample.cpu[i], sample.resident[i])
 			own := fullOwnDisk(member.cmd.Process.Pid)
-			rows.row("disk-own", now, phase, plainMember(i), own.read, own.written, own.faults)
+			rows.row("disk-own", now, phase, plainMember(i), own.read, own.written, own.faults, own.calls)
 		}
 	}
 	r.replicasMu.Lock()

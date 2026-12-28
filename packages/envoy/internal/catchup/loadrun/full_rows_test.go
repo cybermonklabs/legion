@@ -69,11 +69,15 @@ var fullTables = map[string]string{
 	// driver syncs there five times a second, which says what the disk itself was like.
 	"disks": "at\tphase\tserver\twrites\tbytes\tflushes",
 	// What each server itself has read from its disk and written to it since it began, and how often it had to
-	// wait for a page: what comes out of the machine's memory is in neither.
-	"disk-own":   "at\tphase\tserver\tread_bytes\twrite_bytes\tmajor_faults",
+	// wait for a page: what comes out of the machine's memory is in neither. write_calls is its calls to write
+	// anything, also to its connections, and no writes of the disk: those are in disks, for everybody.
+	"disk-own":   "at\tphase\tserver\tread_bytes\twrite_bytes\tmajor_faults\twrite_calls",
 	"disk-probe": "at\tserver\ttook_ns",
-	"processes":  "at\tphase\tprocess\tcpu_seconds\tresident_bytes",
-	"stores":     "at\tphase\tstream\tserver\tblocks\tfile_bytes\tfirst\tlast\tmessages\tbytes",
+	// One row for the disk under each server's store: how long the writes of disk-probe took in the last minutes
+	// before the load.
+	"disk-before": "server\tpath\tdevice\tfrom\tuntil\twrites\tp99_ms\tlongest_ms",
+	"processes":   "at\tphase\tprocess\tcpu_seconds\tresident_bytes",
+	"stores":      "at\tphase\tstream\tserver\tblocks\tfile_bytes\tfirst\tlast\tmessages\tbytes",
 	// One row for each time that a server read a block of its mailbox from its file, with the copy that a
 	// writer was storing then behind one that lies in it, if any.
 	"block-loads": "server\tblock\tfirst\topened\tclosed\tfor_an_append",

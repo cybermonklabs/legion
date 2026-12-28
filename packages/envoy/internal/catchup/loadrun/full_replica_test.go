@@ -231,7 +231,8 @@ func (r *fullReplica) receipt(ctx context.Context, msg *natsgo.Msg) any {
 		return plainReceiptAnswer{Replica: r.name, Error: err.Error()}
 	}
 	answer := r.move(ctx, plainReceiptRequest{SID: request.SID, plainCopy: plainCopy{Seq: request.Number, ID: fullPlaceID(request.Number)}})
-	if answer.Error == "" && answer.Took != 0 {
+	// A write without an answer has its time as well: it is the one that waited for longest.
+	if answer.Took != 0 {
 		r.rows.row("places", request.SID, request.Number, time.Now(), int64(answer.Took), answer.Before.Seq, answer.After.Seq, answer.Revision)
 	}
 	return answer
