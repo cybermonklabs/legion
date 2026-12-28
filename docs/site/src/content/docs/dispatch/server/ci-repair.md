@@ -32,8 +32,13 @@ Denied, rate-limited or unusable answers leave the receipt unread.
 The receipt of a copy on `ENVOY_CI_COPIES` is covered only by a matching answer or by its own delivery, applied by the CI intake; a full backfill does not cover it.
 
 A read GitHub refuses with a rate limit reaches the repair as that limit and not as GitHub's answer, so the repair publishes nothing for it.
-Such a refusal is a 403 or 429 whose headers or body name the limit, or a status query answered 200 whose errors entries name it, whether its body was read whole or cut off after what names the limit.
-The client records the refusal's wait as a hold that later requests under the same limit check before they go out: its `Retry-After`, else the time to its `X-RateLimit-Reset` when no request is left, else a minute.
+Such a refusal is any 429, with or without rate-limit headers, a 403 whose headers or body name the limit, or a status query answered 200 whose errors entries name the limit or whose headers ask for a wait while it holds no status.
+A 403 or 429 counts whether its body arrived whole or was cut off, once what names the limit has arrived, and a cut-off 200 counts once a whole type or message of an errors entry names the limit.
+The error of a cut-off 403 or 429 says how many bytes of its body arrived, and no reader takes those bytes for GitHub's whole refusal.
+The client records a hold that later requests under the same limit check before they go out.
+The hold lasts the refusal's `Retry-After`, else the time to its `X-RateLimit-Reset` when no request is left, else a minute.
+A secondary limit that a query sent with an installation token meets also holds the App's queries for that wait, and strikes the installation: the installation's requests are held for at least a minute, even when `Retry-After` names less.
+Each further strike within an hour of the last doubles that minute, up to 64 minutes, and a strike never shortens a hold already recorded.
 A status query GitHub answers with its data while asking for a wait before the next query, as it answers the query that spends the last point, is read, and the wait holds the next query.
 
 ## Logs and metrics

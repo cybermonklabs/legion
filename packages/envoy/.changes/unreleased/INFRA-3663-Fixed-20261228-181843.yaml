@@ -3,17 +3,19 @@ body: |-
   A CI repair read that GitHub refuses with a rate limit no longer reaches the repair as GitHub's
   answer. Dispatch's GitHub client now returns the rate limit, with no body and no status, for a
   check run, check suite, workflow run, workflow run attempt or workflow job read, and for a page
-  of a suite's check-run listing, that GitHub answers 403 with no requests remaining, 403 with
-  its secondary-limit wording, or 429. Before, the receipt repair published such a refusal of an
-  object read on the CI lane as GitHub's answer for the object, and logged a 403 refusal as
-  `denied` in `dispatch ci loss recovery: receipt remains unread`; now it publishes nothing for it
-  and the log names it `rate_limited`. A REST refusal whose status and headers name a rate limit,
-  and a GraphQL query refused with a rate limit, by its status and headers or by an `errors` entry
-  GitHub sent whole, are now that limit even when GitHub cut the body off after what names the
-  limit: the client records the wait as the hold it records for the same refusal served whole,
-  under the same scope, where it returned a read error and recorded no hold before. A commit
-  status query that GitHub answers 200 with the requested status and no points remaining, as it
-  answers the query that spends the installation's last GraphQL point, is now read; the client
+  of a suite's check-run listing, that GitHub answers 429, or 403 whose headers or body name the
+  limit. Before, the receipt repair published such a refusal of an object read on the CI lane as
+  GitHub's answer for the object, and logged a 403 refusal as `denied` in
+  `dispatch ci loss recovery: receipt remains unread`; now it publishes nothing for it and the log
+  names it `rate_limited`. A REST or GraphQL refusal whose body GitHub cut off is now that limit
+  once what names the limit has arrived: its status and headers, or a whole `type` or `message` of
+  an `errors` entry, also in an entry GitHub cut off. The client records the hold it records for
+  the same refusal served whole, under the same scope, and the read's attempt records the limit;
+  before, it returned a read error and recorded no hold. Such a limit is marked `Incomplete`: its
+  text names how many bytes of the body arrived and its `Message` is empty, so no reader takes
+  those bytes for GitHub's whole refusal. A commit status query that GitHub answers 200 with the
+  requested status and no points remaining, as it answers the query that spends the
+  installation's last GraphQL point, is now read, and its attempt records no failure; the client
   still records the wait for the next query. Before, the answer was dropped as a rate limit.
 time: 2026-12-28T18:18:43Z
 custom:
