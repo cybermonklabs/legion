@@ -9,8 +9,6 @@ Exit 0 means the census passed, 1 means the report found a refusal, and 2 means 
 The store census and optional sizing report run in one `repeatable read, read only` transaction on their own connection.
 The read sequence is the highest `graph_tuples.seq` visible in that snapshot, or 0 if the store holds no tuple.
 All store and sizing counts use that snapshot, not the state of the log when the command finishes.
-The supplementary `census: decisions` counts are read afterward on a separate connection in another `repeatable read, read only` transaction (`cmd/dispatch/census.go`, `readDecisionsCensus`).
-Those counts do not share the store census's snapshot or read sequence.
 The summary line after the kinds prints it last, `census: store rows_checked=<rows> differences=<differences> read_seq=<seq>`, in plain digits where the counts carry thousands separators, since it is a position to hold against `graph_tuples.seq` and not a count.
 
 For each projected kind it counts every node whose `state` is not `gone` against the projection rows, in both directions, and reports each difference by its cause and by the row it was found at.
