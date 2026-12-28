@@ -12,8 +12,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -115,15 +113,7 @@ func TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository(t *testing
 	eventStore.StartReader(t)
 	ctx := t.Context()
 	admin := eventStore.Client(telemetrytest.Admin)
-	database, err := store.Open(ctx, telemetrytest.DispatchDatabaseURL(t))
-	if err != nil {
-		t.Fatalf("open Dispatch's database: %v", err)
-	}
-	storetest.WithTestDeadline(t, database)
-	t.Cleanup(database.Pool.Close)
-	if err := database.Migrate(ctx); err != nil {
-		t.Fatalf("apply Dispatch's migrations: %v", err)
-	}
+	database := openEventStorePostgres(t)
 	if _, err := database.Pool.Exec(ctx, `
 		insert into people (email, member_kind) values ('olga@example.com', 'full');
 		insert into projects (key, name, default_assignee, owner, visibility) values
@@ -242,16 +232,8 @@ const repositoryNamedAfterBootHiddenWithin = 15 * time.Second
 func TestLegionReaderReadsNoRowOfARepositoryAPrivateProjectNamesAfterBoot(t *testing.T) {
 	eventStore := telemetrytest.Start(t, telemetrytest.EnvOptions())
 	ctx := t.Context()
-	databaseURL := telemetrytest.DispatchDatabaseURL(t)
-	database, err := store.Open(ctx, databaseURL)
-	if err != nil {
-		t.Fatalf("open Dispatch's database: %v", err)
-	}
-	storetest.WithTestDeadline(t, database)
-	t.Cleanup(database.Pool.Close)
-	if err := database.Migrate(ctx); err != nil {
-		t.Fatalf("apply Dispatch's migrations: %v", err)
-	}
+	database := openEventStorePostgres(t)
+	databaseURL := database.Pool.Config().ConnString()
 	booted := uniqueProjectKey(t, "PB")
 	if _, err := database.Pool.Exec(ctx, `insert into people (email, member_kind) values ('olga@example.com', 'full') on conflict do nothing`); err != nil {
 		t.Fatalf("seed a person before Dispatch boots: %v", err)
