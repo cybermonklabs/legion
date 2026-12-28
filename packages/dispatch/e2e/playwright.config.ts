@@ -467,8 +467,16 @@ export default defineConfig({
           timeout: 60_000,
           wait: { stdout: stubListening },
         },
+  ...(process.env.LINE615_FAULT === undefined
+    ? {}
+    : { retries: 0 }),
   projects: heldFromHostNetwork(
-    harnessProcessCount === 2
+    process.env.LINE615_FAULT !== undefined
+      ? parallelProjects.map((project) => ({
+          ...project,
+          grep: project.name === ({ chromium: "chromium", webkit: "webkit" }[process.env.LINE615_FAULT ?? ""] ?? "firefox") ? /a reader who opens the live view while a long turn streams/ : /(?!)/,
+        }))
+      : harnessProcessCount === 2
       ? multiprocessProjects
       : [
           ...parallelProjects,

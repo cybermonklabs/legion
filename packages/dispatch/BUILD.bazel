@@ -863,9 +863,11 @@ _BROWSER_BUILT_RUNFILES = {
     "BUN_RUNNER_RUNFILE_ONLY_WEB_DIST": "$(rlocationpath :web_dist)",
 }
 
+_LINE615 = [("", 0)] + [(fault, turn) for turn in range(3) for fault in ["slow", "late", "none", "both", "chromium", "webkit", "never", "blank", "stuck"]]
+
 [
     bun_script_test(
-        name = "e2e_full_shard_%d" % group["number"],
+        name = "e2e_full_shard_%d" % group["number"] + ("_%s_%d" % (fault, turn) if fault else ""),
         size = group.get("size", "medium"),
         command = [
             "e2e/run-browser-shard.sh",
@@ -880,7 +882,7 @@ _BROWSER_BUILT_RUNFILES = {
         ] if group["mode"] == "stub" else []) + ([
             "--split",
             group["split"],
-        ] if group["split"] else []) + ["--"] + group["specs"],
+        ] if group["split"] else []) + ["--"] + (["e2e/heavy-streamed-turn.e2e.ts"] if fault else group["specs"]),
         data = [":e2e_group_command"] + (
             glob(
                 [
@@ -905,7 +907,7 @@ _BROWSER_BUILT_RUNFILES = {
             "DISPATCH_E2E_CPU_BUDGET": str(group.get("workers", _FULL_SHARD_WORKERS)),
         } | ({
             "BUN_RUNNER_RUNFILE_ONLY_BINARIES": "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
-        } if group["mode"] == "real" else {}),
+        } if group["mode"] == "real" else {}) | ({"LINE615_FAULT": fault} if fault else {}),
         env_inherit = [
             "DISPATCH_E2E_FILE_STORE_ENDPOINT",
             "DISPATCH_E2E_PG_CONNECTIONS",
@@ -928,6 +930,8 @@ _BROWSER_BUILT_RUNFILES = {
         ] if group["mode"] == "real" else ["playwright_chromium"]),
     )
     for group in _BROWSER_GROUPS_RUN
+    for fault, turn in _LINE615
+    if not fault or "e2e/heavy-streamed-turn.e2e.ts" in group["specs"]
 ]
 
 test_suite(

@@ -822,7 +822,7 @@ export function useRenderedMarkdown(
           const hasPaint =
             painted.current !== undefined &&
             (runner === undefined || blockPaint.current?.element === element);
-          if (hasPaint || replacingPaint.current !== undefined || runner?.busy === true) {
+          if (hasPaint || replacingPaint.current !== undefined) {
             return;
           }
           showSource();
