@@ -45,18 +45,20 @@ var currentSpecSQL = `with owned as materialized (` + CurrentTupleRead(
 		left join graph_node_heads h on h.kind=n.kind and h.id=n.id
 		where o.asserted and n.state in ('settled','proposed')
 	), facts as materialized (
-		select distinct on (t.from_kind,t.from_id,t.kind,t.to_kind,case when t.to_kind='value' then '' else t.to_id end)
-		       t.from_kind,t.from_id,t.kind,t.to_kind,t.to_id,t.asserted
-		from members m join graph_tuples t on t.from_kind=m.kind and t.from_id=m.id
-		where t.to_kind='value' or t.kind in ('part_of','serves')
-		order by t.from_kind,t.from_id,t.kind,t.to_kind,case when t.to_kind='value' then '' else t.to_id end,t.seq desc
+		select m.*, f.kind as attribute_kind,f.to_kind,f.to_id
+		from members m left join lateral (
+			select distinct on (t.kind,t.to_kind,case when t.to_kind='value' then '' else t.to_id end)
+			       t.kind,t.to_kind,t.to_id,t.asserted
+			from graph_tuples t
+			where t.from_kind=m.kind and t.from_id=m.id and (t.to_kind='value' or t.kind in ('part_of','serves'))
+			order by t.kind,t.to_kind,case when t.to_kind='value' then '' else t.to_id end,t.seq desc
+		) f on f.asserted
 	)
-	select m.kind,m.id,m.state,m.revision,m.made_at,m.visibility='project' and coalesce(m.same_project,false),
-	       coalesce(f.kind,''),coalesce(f.to_kind,''),coalesce(f.to_id,''),p.made_at
-	from members m
-	left join facts f on f.from_kind=m.kind and f.from_id=m.id and f.asserted
-	left join graph_nodes p on f.kind='part_of' and p.kind=f.to_kind and p.id=f.to_id
-	order by m.kind,m.id,f.kind,f.to_id collate "C"`
+	select f.kind,f.id,f.state,f.revision,f.made_at,f.visibility='project' and coalesce(f.same_project,false),
+	       coalesce(f.attribute_kind,''),coalesce(f.to_kind,''),coalesce(f.to_id,''),p.made_at
+	from facts f
+	left join graph_nodes p on f.attribute_kind='part_of' and p.kind=f.to_kind and p.id=f.to_id
+	order by f.kind,f.id,f.attribute_kind,f.to_id collate "C"`
 
 func ReadSpec(ctx context.Context, q store.Queryer, issue string) (SpecQuery, error) {
 	rows, err := q.Query(ctx, currentSpecSQL, issue)
