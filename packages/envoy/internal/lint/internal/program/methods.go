@@ -9,10 +9,11 @@ import (
 )
 
 // PoolStatementReceivers are the types whose statement methods run SQL outside any transaction of
-// the shared pool: the shared pool's own bare statements, and those of pgx's pools and
-// connections.
+// the shared pool: the shared pool's own bare statements, and those of the lease pool's raw handle
+// and of pgx's pools and connections.
 var PoolStatementReceivers = []string{
 	SharedPool,
+	"github.com/sjawhar/envoy/internal/dispatch/store.RawLeasePool",
 	"github.com/jackc/pgx/v5/pgxpool.Pool",
 	"github.com/jackc/pgx/v5/pgxpool.Conn",
 	"github.com/jackc/pgx/v5.Conn",
