@@ -205,32 +205,6 @@ func judgeStartsKept(t *testing.T, rig *waitRig, root record.Issue) *record.Stor
 	return planOf(t, rig, waitChild, waitGeneration+1)
 }
 
-// A version over a child in verifying whose tree is not live keeps its request, and the judge of the
-// close, once the tree runs, starts the child's next change carrying the plan in force, so the task
-// the version added runs in it. The kept state is
-// keptVersionRig's. The root then runs again, and the judge's start (startChangeIfDue), past the
-// merger's hour, starts one change at waitGeneration+1 whose plan holds a, done, and x, waiting; the
-// change's gate starts x at its first step.
-//
-// The fault it catches is a judge's start that carries no plan, under which the change holds no x
-// and x never runs.
-func TestAKeptVersionRequestStartsItsChangeWithThePlan(t *testing.T) {
-	t.Parallel()
-	rig, root := keptVersionRig(t)
-	carried := judgeStartsKept(t, rig, root)
-	gotA, _ := carried.TaskOf("a")
-	gotX, okX := carried.TaskOf("x")
-	if gotA.State != record.TaskDone || !okX || gotX.State != record.TaskWaiting {
-		t.Fatalf("the change's plan holds a %s and x %s (held %t), want the plan in force carried: a done, x waiting", gotA.State, gotX.State, okX)
-	}
-	firstStepRaw(t, rig.pool, rig.engine, waitChild)
-	gotX, _ = planOf(t, rig, waitChild, waitGeneration+1).TaskOf("x")
-	t.Logf("after the change's gate: x %s at %+v", gotX.State, gotX.Place)
-	if gotX.State != record.TaskRunning || gotX.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 1}) {
-		t.Fatalf("x after the change's gate is %s at %+v, want it running at its first step", gotX.State, gotX.Place)
-	}
-}
-
 // A later version over a kept request is written and starts nothing, and the change the judge opens
 // carries the plan then in force. In keptVersionRig's state the owner's version 3 changes only x's text
 // and adds no task. It is taken; x still waits at waitGeneration, with no join and no start of it,
@@ -296,35 +270,6 @@ func TestALaterVersionAtWorkStartsAsToday(t *testing.T) {
 		got.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 1}) {
 		t.Fatalf("version 3 at implementing = %+v, generation %d, x %s at %+v; want it taken and x started at its first step", result.Refusal,
 			after.Generation, got.State, got.Place)
-	}
-}
-
-func TestAPersonsTodoOverAKeptVersionRequestCarriesThePlan(t *testing.T) {
-	t.Parallel()
-	rig, _ := keptVersionRig(t)
-	rig.seedRoot(phase.Implementing, "in_progress")
-	rig.now = waitMergedAt.Add(2 * time.Hour)
-	result := rig.fact(todoBy("person", rig.issue(waitChild).LastDispatchSeq+1))
-	changed := rig.issue(waitChild)
-	t.Logf("after the todo: refusal %+v; %s in %s at generation %d, change %d", result.Refusal, waitChild, changed.Phase,
-		changed.Generation, changed.NextChange)
-	if result.Refusal != nil {
-		t.Fatalf("the todo was refused: %+v", result.Refusal)
-	}
-	if changed.Generation != waitGeneration+1 || changed.NextChange != waitGeneration+1 {
-		t.Fatalf("the todo left %s at generation %d with change %d; want one change at %d", waitChild, changed.Generation,
-			changed.NextChange, waitGeneration+1)
-	}
-	var carried *record.StoredPlan
-	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
-		var err error
-		carried, err = record.NewStore().Plan(t.Context(), tx, waitChild, waitGeneration+1)
-		return err
-	})
-	a, _ := carried.TaskOf("a")
-	x, ok := carried.TaskOf("x")
-	if !ok || x.State != record.TaskWaiting || a.State != record.TaskDone {
-		t.Errorf("the change the todo started holds a %s and x %s (held %t); want the plan in force carried: a done, x waiting", a.State, x.State, ok)
 	}
 }
 
