@@ -244,8 +244,8 @@ func markSeededDeleted(t *testing.T, database *store.Store, document refstest.Se
 	}
 }
 
-// TestEachBlockHistoryStatementReadsThroughItsKeys holds each statement of this package that reads
-// document_block_history to its plan, before the contract migrations and after them: the
+// TestEachBlockHistoryStatementReadsThroughItsKeys holds each statement blockHistoryReads lists to
+// its plan over document_block_history, before the contract migrations and after them: the
 // statement the reader itself sends, with the arguments it bound (explaintest.RecordedTx), under
 // each plan a prepared statement is held to (explaintest.PlanCacheModes) and the planner's own
 // settings, over a history of refstest.SeededDocuments documents, analyzed, which is large enough
@@ -254,6 +254,10 @@ func markSeededDeleted(t *testing.T, database *store.Store, document refstest.Se
 // plan reads that table through document_block_texts_pkey and no row of document_block_spans;
 // after them (refstest.ApplyContract) it reads document_block_spans, a held row's holder
 // included, through document_block_spans_pkey (refstest.RequireReadThroughItsKey).
+//
+// The list leaves out five readers of this package: PinnedParent and loadReasoningNodes (through
+// pinnedParentSQL), OwedBlockNode and loadAskNodes (through blockFirstVersion), and the writer's
+// readVersionRows.
 //
 // The seeded history is a copied one: its spans hold every key the old table does, with the same
 // text and in each version's stored form, which is what lets the contract migrations commit. So
