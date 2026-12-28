@@ -42,8 +42,12 @@ type PrivateProjectsSync struct {
 }
 
 func ConnectPrivateProjects(name string, urls []string, environment func(string) (string, bool)) (*PrivateProjects, error) {
-	writer, err := bus.ConnectPrivateProjects(urls, bus.WithName(name), bus.WithEnvironment(environment),
-		bus.WithConnectInBackground(), bus.WithSilentCutDetection())
+	return connectPrivateProjects(name, urls, environment)
+}
+
+func connectPrivateProjects(name string, urls []string, environment func(string) (string, bool), options ...bus.ConnectOption) (*PrivateProjects, error) {
+	writer, err := bus.ConnectPrivateProjects(urls, append(options, bus.WithName(name), bus.WithEnvironment(environment),
+		bus.WithConnectInBackground(), bus.WithSilentCutDetection())...)
 	if err != nil {
 		return nil, err
 	}

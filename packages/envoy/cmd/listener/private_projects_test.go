@@ -709,7 +709,7 @@ func TestTheListenerListsAgainAfterARewindWithEqualCounters(t *testing.T) {
 		}
 		return js
 	}
-	put := func(js natsgo.JetStreamContext, key string) natsgo.StreamState {
+	put := func(js natsgo.JetStreamContext, key string) *natsgo.StreamInfo {
 		t.Helper()
 		if _, err := js.Publish("$KV."+bus.PrivateProjectsBucket+"."+key, []byte("1 committed")); err != nil {
 			t.Fatalf("put %s: %v", key, err)
@@ -718,7 +718,7 @@ func TestTheListenerListsAgainAfterARewindWithEqualCounters(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return info.State
+		return info
 	}
 	js := admin()
 	if err := bustest.ProvisionPrivateProjects(js, 1); err != nil {
@@ -745,10 +745,11 @@ func TestTheListenerListsAgainAfterARewindWithEqualCounters(t *testing.T) {
 	kept := put(js, bus.PrivateProjectsSyncedKey)
 	listed := put(js, "BB")
 	requireRead("AA", "BB")
-	server.CutStream(t, stream, func(int64) int64 { return int64(kept.Bytes) })
+	server.CutStream(t, stream, func(int64) int64 { return int64(kept.State.Bytes) })
 	again := put(admin(), "CC")
-	if again.FirstSeq != listed.FirstSeq || again.LastSeq != listed.LastSeq || again.Msgs != listed.Msgs {
-		t.Fatalf("control: the stream holds %+v, want the counters of %+v", again, listed)
+	if !again.Created.Equal(listed.Created) || again.State.FirstSeq != listed.State.FirstSeq ||
+		again.State.LastSeq != listed.State.LastSeq || again.State.Msgs != listed.State.Msgs {
+		t.Fatalf("control: the stream of %v holds %+v, want that of %v with the counters of %+v", again.Created, again.State, listed.Created, listed.State)
 	}
 	requireRead("AA", "CC")
 }

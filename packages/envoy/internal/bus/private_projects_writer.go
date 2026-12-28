@@ -20,6 +20,11 @@ import (
 
 const PrivateProjectsSyncedKey = "synced"
 
+// PrivateProjectsListedFor is how long a Sync trusts the list of an earlier one whose stream reads
+// as unmoved. Where NATS loses a message that the list read, the stream can read as it did before
+// the list, so only another list shows the loss.
+const PrivateProjectsListedFor = 3 * time.Second
+
 const (
 	switchPreparing = "preparing"
 	switchCommitted = "committed"
@@ -37,6 +42,7 @@ type PrivateProjects struct {
 }
 
 type privateProjectsListed struct {
+	began    time.Time
 	named    map[string]int64
 	projects map[string]ProjectPrivacy
 	state    StreamState
@@ -127,7 +133,8 @@ type privateProjectsPass struct {
 
 func (p *PrivateProjects) sync(ctx context.Context, read ReadPrivacy) (privateProjectsPass, error) {
 	var pass privateProjectsPass
-	if last := p.listed; last != nil {
+	began := p.client.ownClock().Now()
+	if last := p.listed; last != nil && began.Sub(last.began) < PrivateProjectsListedFor {
 		projects, err := read(ctx, last.named)
 		if err != nil {
 			pass.readFailed = true
@@ -195,7 +202,7 @@ func (p *PrivateProjects) sync(ctx context.Context, read ReadPrivacy) (privatePr
 		return pass, nil
 	}
 	if len(pass.Unexplained) == 0 {
-		p.listed = &privateProjectsListed{named: standing.named(), projects: standing.projects, state: standing.state}
+		p.listed = &privateProjectsListed{began: began, named: standing.named(), projects: standing.projects, state: standing.state}
 	}
 	return pass, nil
 }
