@@ -233,9 +233,9 @@ func (r *parentWaitsLive) releaseMovesTheRoot() {
 		t.Fatalf("%s holds slot %s, admission.active %v, admission.waiting %v; want it to keep its slot, in admission.active and not admission.waiting, while it waits on %s (R58)",
 			r.key, slotOf(root), state.Admission.Active, state.Admission.Waiting, r.child)
 	}
-	if child := state.Issues[r.child]; child.Tree != r.key {
-		t.Fatalf("%s is recorded in the tree of %q, want %s's", r.child, child.Tree, r.key)
-	}
+	r.waitForState(r.child+" recorded in the tree of "+r.key, func(state api.State) bool {
+		return state.Issues[r.child].Tree == r.key
+	})
 	r.note("read back: %s in %s, status %s, keeping slot %s, in admission.blocked waiting on %v and in admission.active %v, not in admission.waiting %v",
 		r.key, root.Phase, root.Status, slotOf(root), blockedBy(state, r.key), state.Admission.Active, state.Admission.Waiting)
 
