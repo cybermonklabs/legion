@@ -1806,9 +1806,12 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 		return
 	}
 	s.pauseContentWrite(r.Context(), artifact.ID)
+	onLine := accesslog.StartEdit(r.Context())
 	release := func() {}
 	if input.Precondition != nil {
+		answered := onLine.AwaitTurn()
 		acquired, err := s.deps.Docs.AcquireConditionalEdit(r.Context(), artifact.ID)
+		answered()
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -1816,7 +1819,6 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 		release = sync.OnceFunc(acquired)
 		defer release()
 	}
-	onLine := accesslog.StartEdit(r.Context())
 	s.noteStoredHistory(r.Context(), onLine, artifact.ID)
 	begun, err := s.begin(r.Context())
 	if err != nil {

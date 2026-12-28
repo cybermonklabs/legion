@@ -26,6 +26,7 @@ A handler that panics before it writes a status logs `500` with `aborted=true`, 
 
 The line of a `POST` to a document's `edits` route also has these fields:
 
+- `edit_queue_wait_ms`: the wait of an edit with a `precondition` for its turn among the other such edits of its document in this process.
 - `edit_lock_wait_ms`: its wait for the lock that all writes to the document's issue share, or all writes to the document where it has no issue.
 - `edit_lock_held_ms`: how long it held that lock, to the end of its commit or its rollback.
 - `edit_load_ms`: its load of the document from the database, with the decode.
@@ -36,10 +37,7 @@ The line of a `POST` to a document's `edits` route also has these fields:
 A missing field is a step that the edit did not need or did not reach, so a `0` is a measured 0.
 An edit of an open document loads nothing: `edit_document_open=true` beside an `edit_load_ms` means that the open copy was behind the database.
 The load and the wait for the other processes are part of `edit_lock_held_ms` when they happen under the lock, so do not add them to it.
-Two waits are in `elapsed_ms` alone:
-
-- Before it asks for the lock, an edit with a `precondition` waits for the other such edits of its document in this process.
-- After its commit, an edit that added text asks the other processes once more and can load the document again.
+After its commit, an edit that added text asks the other processes once more and can load the document again: that time is in `elapsed_ms` alone.
 
 ### Formats that readers depend on
 

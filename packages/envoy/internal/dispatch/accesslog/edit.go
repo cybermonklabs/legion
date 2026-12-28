@@ -9,19 +9,18 @@ import (
 // names, after the fields a stream reports, what the edit reached and leaves out what it did not:
 // a 0 is a measured 0, and a refused edit's line shows how far it came. The load and the wait for
 // the other servers are also in edit_lock_held_ms where the edit makes them under its lock, so the
-// fields do not add up to elapsed_ms. A conditional edit's wait for the other conditional edits of
-// its document in this process, before its transaction, shows in elapsed_ms alone. So does what the
-// document service does once the edit's commit is through, which runs on a context of its own. Each
-// time is read on the clock the request is timed on (HandlerOn). The zero Edit, which a context that
-// carries no edit gets, records nothing.
+// fields do not add up to elapsed_ms. What the document service does once the edit's commit is
+// through runs on a context of its own and shows in elapsed_ms alone. Each time is read on the clock
+// the request is timed on (HandlerOn). The zero Edit, which a context that carries no edit gets,
+// records nothing.
 type Edit struct{ rec *recorder }
 
 type editFacts struct {
-	started                              bool
-	lockWait, lockHeld, load, serverWait *time.Duration
-	locked                               time.Time
-	documentOpen                         *bool
-	historyBytes                         *int64
+	started                                         bool
+	queueWait, lockWait, lockHeld, load, serverWait *time.Duration
+	locked                                          time.Time
+	documentOpen                                    *bool
+	historyBytes                                    *int64
 }
 
 // StartEdit says that ctx's request edits a document, and gives the edit its hand on the line. The
@@ -51,6 +50,12 @@ func EditOf(ctx context.Context) Edit {
 		return Edit{}
 	}
 	return Edit{rec: rec}
+}
+
+// AwaitTurn records that a conditional edit joins the queue of its document's conditional edits now,
+// for edit_queue_wait_ms. The caller calls answered once the edit has its turn or gave up.
+func (e Edit) AwaitTurn() (answered func()) {
+	return e.timed(func(facts *editFacts) **time.Duration { return &facts.queueWait })
 }
 
 // AwaitLock records that the edit asks for its document owner's lock now, for edit_lock_wait_ms.
@@ -146,6 +151,7 @@ func (e Edit) ReadHistory(bytes int64) {
 }
 
 const (
+	fieldEditQueueWaitMS   = "edit_queue_wait_ms"
 	fieldEditLockWaitMS    = "edit_lock_wait_ms"
 	fieldEditLockHeldMS    = "edit_lock_held_ms"
 	fieldEditLoadMS        = "edit_load_ms"
@@ -159,6 +165,7 @@ func (facts editFacts) attrs(attrs []any) []any {
 		field string
 		spent *time.Duration
 	}{
+		{fieldEditQueueWaitMS, facts.queueWait},
 		{fieldEditLockWaitMS, facts.lockWait},
 		{fieldEditLockHeldMS, facts.lockHeld},
 		{fieldEditLoadMS, facts.load},
