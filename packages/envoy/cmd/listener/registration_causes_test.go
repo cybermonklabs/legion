@@ -1,6 +1,10 @@
+//go:build testhooks
+
 package main
 
-import "testing"
+import (
+	"testing"
+)
 
 // If this test fails because it is brittle, delete it.
 func TestEveryCauseOfAFullRegistrationTakesTheFullPath(t *testing.T) {
