@@ -994,7 +994,10 @@ name's live session binding (the table `oauth_session_bindings`) is held by an i
 another person: one whose exchange entry names that person, a pod's account among them, or that
 person's own principal or Dispatch sign-in. A holder that last claimed the name through a pane's
 trade acts for the person the name's registration records, whatever its entry names now, since a
-pane's trade is admitted only while its machine acts for that person. The WARN line then names
+pane's trade is admitted only while its machine acts for that person; where the registration
+records none (a name registered before migration 0073), it acts for the person the entry of the
+machine that first registered the name names now, if that entry still lets panes trade, and
+otherwise for none. The WARN line then names
 that identity as `holder`, with `binding` true. A binding that has lapsed refuses nothing. A pod
 whose account no `BROKER_EXCHANGE_ACCOUNTS` entry lists acts for no person the broker knows, so its
 binding refuses no registration: another person's machine can still register a pane for that
@@ -1016,8 +1019,10 @@ registration's `machine` as its `subject_token`, its `session` and a DPoP proof 
 key. The exchange admits that trade only under a live, unreleased registration of that machine and
 session bound to that key, only while an exchange entry lists the machine, names a person and gives
 no job list, only when no exchange entry fixes the pane's session, and only while that person is
-the one the name belongs to, so a registration a machine wrote while its entry named another person
-admits nothing once the entry changes. The trade then claims the name as every trade does, under
+the one the name belongs to. So once the name records a person, a registration a machine wrote
+while its entry named another person admits nothing after the entry changes; a name registered
+before migration 0073 that records no person belongs to the person its machine's entry names now
+(above), so no person is compared for it. The trade then claims the name as every trade does, under
 the machine's principal; where another machine holds the name and last claimed it through a pane's
 trade (the column `pane` of `oauth_session_bindings`, migration 0074, which each trade that makes
 or keeps its own principal the holder sets), the trade takes it from that machine when the name
