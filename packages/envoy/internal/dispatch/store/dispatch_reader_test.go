@@ -157,6 +157,21 @@ func readerSQL(t *testing.T, tx pgx.Tx, sql string) {
 	}
 }
 
+// grantReaderUnread grants dispatch_reader each of names in tx and requires that it could not read
+// them there before, so that a later census of tx finds the other unread columns alone.
+func grantReaderUnread(t *testing.T, tx pgx.Tx, names []string) {
+	t.Helper()
+	unread := unreadColumns(readColumnCensus(t, tx))
+	for _, name := range names {
+		if !slices.Contains(unread, name) {
+			t.Errorf("before its grant the census finds %v unread, want %s among them", unread, name)
+			continue
+		}
+		table, column, _ := strings.Cut(name, ".")
+		readerSQL(t, tx, "grant select ("+column+") on "+table+" to dispatch_reader")
+	}
+}
+
 func readerTx(t *testing.T, st *Store) pgx.Tx {
 	t.Helper()
 	tx, err := st.Pool.Begin(t.Context())
@@ -201,10 +216,9 @@ func TestTheReadRoleReadsEveryColumnButTheWithheldAtItsMigration(t *testing.T) {
 		t.Fatal(err)
 	}
 	tx := readerTx(t, st)
+	grantReaderUnread(t, tx, readerLegionFenceColumns)
 	columns := readColumnCensus(t, tx)
 	want := []string{readerEventHourColumn, readerColumnBeforeTheCutover}
-	want = append(want, readerLegionFenceColumns...)
-	slices.Sort(want)
 	if unread := unreadColumns(columns); !slices.Equal(unread, want) {
 		t.Errorf("reader cannot read %v at the cutover, want %v alone; name non-secret columns in the grant migration", unread, want)
 	}
@@ -248,7 +262,7 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 				t.Fatal(err)
 			}
 			tx := readerTx(t, st)
-			wantUnread := append(slices.Concat(readerRunReportColumns, readerLegionFenceColumns),
+			wantUnread := append(slices.Clone(readerRunReportColumns),
 				"artifact_version_forms.task_run_starts",
 				"issue_folds.key",
 				"issue_folds.key_folded",
@@ -263,6 +277,7 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 				"pull_request_heads.commit_trailer_keys",
 				"pull_request_heads.read_inputs_digest",
 			)
+			wantUnread = append(wantUnread, readerLegionFenceColumns...)
 			slices.Sort(wantUnread)
 			if unread := unreadColumns(readColumnCensus(t, tx)); !slices.Equal(unread, wantUnread) {
 				t.Errorf("before the additive grant the census finds %v unread, want %v", unread, wantUnread)

@@ -1522,6 +1522,7 @@ func registerWith(mux RouteMux, lifetime context.Context, deps Deps, registries 
 		deps.Notices.Handle(events.SessionAccessChannel, invalidate)
 		deps.Notices.OnConnected(s.socketAccess.Invalidate)
 	}
+	s.legionFenceChecks, s.legionFenceRaises = registerLegionFenceMetrics(deps.Metrics)
 	// A test process's hold or rollback of every delivery write (Deps.BeforeDeliveryCommit) is
 	// the server's own seam, with the write's transaction dropped: the setting that sets it names
 	// the post alone, and the seam's other callers are this package's tests, which read the
@@ -1538,7 +1539,6 @@ func registerWith(mux RouteMux, lifetime context.Context, deps Deps, registries 
 	s.resultRolesNamed = registerResultRolesNamed(deps.Metrics)
 	s.authSeconds = registerAuthSeconds(deps.Metrics)
 	s.searchRecordFailures = registerSearchRecordFailures(deps.Metrics)
-	s.legionFenceChecks, s.legionFenceRaises = registerLegionFenceMetrics(deps.Metrics)
 	s.deliveryAcceptLatency = registerDeliveryAcceptLatency(deps.Metrics)
 	s.agentFrameRelayLatency = registerAgentFrameRelayLatency(deps.Metrics)
 	s.registerInstruments(deps.Metrics)
@@ -1780,7 +1780,7 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		handler = s.readV2Body(decoder, handler)
 	}
 	if route.Method != http.MethodGet {
-		// A write made for a run of the command bar: the one check of its header, inside the
+		// A write made for a run of the command bar: the one reader of its header, inside the
 		// checks below, so a caller they refuse is told that first, and outside the keyed
 		// layer and the upload's spool, so a run it refuses claims no key and costs no body
 		// (withinGoingRun). A refused request whose key already holds an answer still reaches
@@ -1791,6 +1791,11 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		// the same intent sent again without the header would be answered the key reused.
 		handler = s.withinGoingRun(handler, keyedWrite)
 		handler = s.gateDelegatedWrite(route, decoder, handler)
+		// Just inside the project check, once the project the row writes is known and a
+		// credential named for another project was refused it, and outside the keyed layer, so a
+		// row that names the controller rule admits its project's controller there, or refuses
+		// a credential that lacks the row's scopes before it claims an idempotency key
+		// (gateControllerRule).
 		handler = s.gateControllerRule(route, handler)
 		handler = s.fenceDaemonWrites(route, handler)
 		handler = s.withinProjectScope(route, handler)
