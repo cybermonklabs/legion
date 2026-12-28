@@ -92,13 +92,13 @@ go test -tags testhooks -count=1 -run '^TestName$' ./internal/bus/
 gofmt -l .
 go vet -tags testhooks ./...
 go vet ./...
-bazel test //packages/envoy/checks/subject-order:subject_order_test
+bazel test //packages/envoy/checks/subject-order:all
 bash scripts/code-rules-vet.sh
 ```
 
 Bazel's `dispatchboundary` Go analyzer checks Dispatch's imports of Envoy internals and raw bus handles when it compiles each package.
 `checks/subject-order/depguard.yml` holds the order of Dispatch's subjects, the wire families' imports, lib's, and the independent evaluation's, which golangci-lint's depguard checks over every tree of Dispatch's code, generated files included.
-CI runs it as `//packages/envoy/checks/subject-order:subject_order_test`, with golangci-lint at the version `.github/ci-tools.yaml` pins.
+CI runs it as `//packages/envoy/checks/subject-order:subject_order_test`, and over the files that build under `testhooks` as `subject_order_testhooks_test`, with golangci-lint at the version `.github/ci-tools.yaml` pins.
 
 `internal/dispatch/api` alone takes close to `go test`'s ten-minute default deadline, so a
 run that includes it passes `-timeout 20m` (`docs/testing/gos-package-deadline.md` at the
