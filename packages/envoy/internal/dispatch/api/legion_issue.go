@@ -148,16 +148,9 @@ func childStartWait(answer *legionIssueResponse, admission *legion.Admission) (w
 	case answer.Read != nil && !answer.Read.OK:
 		return "daemon_unreachable", ""
 	}
-	var blocked, queued bool
-	if answer.State != nil {
-		blocked = len(answer.State.BlockedBy) != 0
-		queued = answer.State.WaitingLine != nil
-	} else {
-		blocked = len(admission.BlockersOf(answer.Issue)) != 0
-		_, _, queued = admission.Place(answer.Issue)
-	}
+	_, _, queued := admission.Place(answer.Issue)
 	switch {
-	case blocked:
+	case len(admission.BlockersOf(answer.Issue)) != 0:
 		return "dependency", ""
 	case queued:
 		return "capacity", ""
