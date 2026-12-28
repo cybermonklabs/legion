@@ -1,8 +1,9 @@
+//go:build testhooks
+
 package api
 
 import (
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -10,14 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 )
-
-func sightHiddenDaemon(t *testing.T) string {
-	daemon := httptest.NewServer(http.NotFoundHandler())
-	testcleanup.Add(t, daemon.Close)
-	return daemon.URL
-}
 
 func sightTourRig(tour *routeTour) *brokerTokenRig {
 	return &brokerTokenRig{handler: tour.handler, deps: tour.served.deps, database: tour.database, broker: tour.brokerTokens, served: tour.served}
@@ -130,12 +124,6 @@ func seedHiddenReads(t *testing.T, tour *routeTour, f *sightFixture) {
 }
 
 var sightWalkSeeds []func(t *testing.T, tour *routeTour, f *sightFixture)
-
-const (
-	sightSnippetRepository = "example-org/hidden-snippets"
-	sightSnippetCommit     = "0123456789abcdef0123456789abcdef01234567"
-	sightSnippetPath       = "notes.md"
-)
 
 func init() { sightWalkSeeds = append(sightWalkSeeds, seedHiddenSnippet) }
 

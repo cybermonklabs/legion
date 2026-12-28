@@ -145,6 +145,12 @@ const (
 	DeliveryStateFailed  = "failed"
 )
 
+// MessageSupersededByModeChange is the error of a message's attempt that a Retry in another mode
+// superseded, in its row and in its message.delivery receipt: the message is still on its way, by a
+// later attempt, where every other failure ends its delivery (sessionanswers.pendingIntents). Two
+// builds serve one store while a release rolls, so its words are a stored format.
+const MessageSupersededByModeChange = "superseded by a retry in another mode; it may already have been delivered"
+
 // DeliveryStates are the states a comment or message delivery attempt may hold.
 var DeliveryStates = []string{DeliveryStatePending, DeliveryStateSent, DeliveryStateQueued, DeliveryStateFailed}
 
@@ -251,6 +257,14 @@ func mentionAttemptPastClaimLapseSQL(row string) string {
 // internal/dispatch/outbox); the delivery sweep's settle passes read it too.
 func OwedMentionAttemptSQL(row string) string {
 	return `(` + mentionAttemptPastClaimLapseSQL(row) + ` and ` + DeliveryClaimFreeRowSQL(row) + `)`
+}
+
+// OwnerlessCommentSQL is true of the comments row named alias when it has no issue and no
+// document: a post a later release writes to one session, which this build answers no comment route
+// of and resolves no node of. Each Dispatch statement that tells such a comment apart spells it
+// here, so none of them can come to a different answer.
+func OwnerlessCommentSQL(alias string) string {
+	return `(` + alias + `.issue_key is null and ` + alias + `.artifact_id is null)`
 }
 
 // MentionAbandonedSQL is true of a pending mention attempt no send is coming for while it reads
