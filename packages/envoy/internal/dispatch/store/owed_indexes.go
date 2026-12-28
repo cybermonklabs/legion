@@ -386,14 +386,18 @@ type owedOutcome struct {
 // no retry fixes is such a failure too. An index leftAlone names gets that drop and no build, and
 // each of those failures defers it instead. Any other is built with the migration's own statement
 // through pgmigrate.Locking.ExecNonTransactionalWith under buildOutlivingContext, so a build whose
-// statement was sent runs on past ctx's end, holding the key, and the call answers ctx's error. A
-// leftover that arrives at the executor's own read defers the build without a drop. Right before the
-// statement, once the executor has set the session up, it reads the index's state again
-// (pgmigrate.ExecOptions.Before): a deferral, or an index of its name that arrived since the earlier
-// read, defers the build, and a table that now resolves elsewhere fails it, with nothing sent. The
-// INVALID index a build left whose statement was sent and failed in a way no retry fixes is dropped
-// at once where no other build of its table is in progress (dropFailedOwedBuild), else at a later
-// round; a build that failed before its statement was sent left none, and nothing is dropped.
+// statement was sent and not yet answered runs on past ctx's end, holding the key, and the call
+// answers ctx's error; a build Postgres has answered (pgmigrate.ExecOptions.Answered) waits out the
+// executor's bounded settings restore and is told as it would be with ctx live. A failure of a
+// class no retry fixes is an *IndexBuildFailure whether or not ctx has ended, since no cancel
+// raises such a class. A leftover that arrives at the executor's own read defers the build without
+// a drop. Right before the statement, once the executor has set the session up, it reads the
+// index's state again (pgmigrate.ExecOptions.Before): a deferral, or an index of its name that
+// arrived since the earlier read, defers the build, and a table that now resolves elsewhere fails
+// it, with nothing sent. The INVALID index a build left whose statement was sent and failed in a
+// way no retry fixes is dropped at once where no other build of its table is in progress
+// (dropFailedOwedBuild), else at a later round; a build that failed before its statement was sent
+// left none, and nothing is dropped.
 //
 // *IndexBuildFailure and *OwedIndexRetry come back unjoined, ahead of a deferral of an earlier index
 // in the same call, which the next round reads again; where only deferrals came, the call answers
@@ -499,7 +503,7 @@ func (s *Store) buildOwedIndex(ctx context.Context, round owedRound, index OwedI
 }
 
 func owedIndexFailed(ctx context.Context, index OwedIndex, alone bool, err error) (owedOutcome, error) {
-	if ctx.Err() == nil && permanentIndexBuildFailure(err) {
+	if permanentIndexBuildFailure(err) {
 		return owedIndexRefused(index, alone, err)
 	}
 	return owedOutcome{}, owedIndexError(ctx, index, err)
@@ -521,7 +525,8 @@ func (s *Store) buildOwed(ctx context.Context, round owedRound, index OwedIndex)
 	migration := round.set[at]
 	var refused, deferred error
 	var started time.Time
-	options := pgmigrate.ExecOptions{DeferLeftover: true, Before: func(ctx context.Context, session *pgx.Conn) error {
+	answered := make(chan struct{})
+	options := pgmigrate.ExecOptions{DeferLeftover: true, Answered: func() { close(answered) }, Before: func(ctx context.Context, session *pgx.Conn) error {
 		state, err := readOwedIndexState(ctx, session, index)
 		if err != nil {
 			return fmt.Errorf("its last check before the build, which sent no build: %w", err)
@@ -541,7 +546,7 @@ func (s *Store) buildOwed(ctx context.Context, round owedRound, index OwedIndex)
 		return nil
 	}}
 	var sent bool
-	outlived, err := s.buildOutlivingContext(ctx, round.pooled, index.Index, pgx.Identifier{index.Schema, index.Table}.Sanitize(), func(signal func()) error {
+	outlived, err := s.buildOutlivingContext(ctx, round.pooled, index.Index, pgx.Identifier{index.Schema, index.Table}.Sanitize(), answered, func(signal func()) error {
 		if err := round.build.PinSession(ctx, round.conn); err != nil {
 			return fmt.Errorf("pin the owed index build's settings: %w", err)
 		}

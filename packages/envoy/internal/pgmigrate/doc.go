@@ -272,6 +272,13 @@
 // A marked concurrent drop needs no leftover-index check: IF EXISTS skips an index already
 // gone, and another attempt finishes a drop that failed after marking the index INVALID.
 //
+// [Locking.ExecNonTransactionalWith] adds [ExecOptions] for a caller that builds in the
+// background. With Sent set, ctx's cancel no longer cancels a build's statement once it is sent,
+// so the build runs on in its backend. Answered, where set, is called once Postgres has answered
+// the statement, before the settings restore, which then has a bound, so that caller tells a build
+// still running from one with only that restore left. A caller that sets no option runs as
+// [ExecNonTransactional] does.
+//
 // # Lock waits and retries
 //
 // Once the advisory lock is held, [Exec] sets [LockTimeout] for each transactional statement's

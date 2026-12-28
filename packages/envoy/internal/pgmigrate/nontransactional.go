@@ -171,6 +171,12 @@ type ExecOptions struct {
 	// longer cancels the statement, which runs on in its backend, and the settings restore runs on
 	// ctx without its cancellation. A drop ignores it.
 	Sent func()
+	// Answered, where set, is called once Postgres has answered the build's statement, with success
+	// or an error, and before the settings restore; it is not called where the statement was never
+	// sent or its connection broke before an answer. So a caller that lets a build outlive ctx (Sent)
+	// tells a build still running in its backend from one with only that restore left, which then
+	// runs under diagnosisCleanupTimeout or l's Deadline. A drop ignores it.
+	Answered func()
 	// Before, where set, runs on conn's session right before the statement: after the pin, the
 	// statement's bounds, the build settings and the leftover's drop or deferral. Its error comes
 	// back unchanged, with the statement unsent; settings are restored on every return, so a setting
@@ -276,9 +282,9 @@ func (l Locking) ExecNonTransactionalWith(ctx context.Context, conn *pgx.Conn, m
 }
 
 func (l Locking) execConcurrent(ctx context.Context, conn *pgx.Conn, migration Migration, statement concurrentStatement, signIn func(context.Context, *pgx.ConnConfig) error, options ExecOptions) (err error) {
-	sent := options.Sent
+	sent, answered := options.Sent, options.Answered
 	if statement.Drop {
-		sent = nil
+		sent, answered = nil, nil
 	}
 	pinned := l.pinSettings()
 	names := make([]string, 0, len(pinned)+len(resetSettings)+len(indexBuildSettingNames))
@@ -341,7 +347,7 @@ func (l Locking) execConcurrent(ctx context.Context, conn *pgx.Conn, migration M
 			return err
 		}
 	}
-	execErr := l.execWatched(ctx, conn, migration, signIn, sent)
+	execErr := l.execWatched(ctx, conn, migration, signIn, sent, answered)
 	var timedOut *LockTimeoutError
 	if statement.Drop && errors.As(execErr, &timedOut) {
 		timedOut.Drop = true
@@ -438,7 +444,7 @@ func (l Locking) dropOwnLeftover(ctx context.Context, conn *pgx.Conn, migration 
 	slog.Warn("pgmigrate: dropping an INVALID index of this migration's own name, then building it again",
 		"migration", migration.Name, "index", qualified, "table", target)
 	drop := Migration{Name: migration.Name, SQL: "drop index concurrently if exists " + qualified, NonTransactional: true}
-	if err := l.execWatched(ctx, conn, drop, signIn, nil); err != nil {
+	if err := l.execWatched(ctx, conn, drop, signIn, nil, nil); err != nil {
 		return fmt.Errorf("drop the INVALID index %s of this migration's own name, left by a build that failed or is still running: %w", qualified, err)
 	}
 	return nil

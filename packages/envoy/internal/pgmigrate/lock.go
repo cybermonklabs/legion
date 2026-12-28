@@ -587,7 +587,7 @@ func (l Locking) Exec(ctx context.Context, tx pgx.Tx, migration Migration, signI
 			return fmt.Errorf("migration %s: set its declared statement_timeout: %w", migration.Name, err)
 		}
 	}
-	if err := l.execWatched(ctx, tx.Conn(), migration, signIn, nil); err != nil {
+	if err := l.execWatched(ctx, tx.Conn(), migration, signIn, nil, nil); err != nil {
 		return err
 	}
 	if err := l.Pin(ctx, tx); err != nil {
@@ -637,7 +637,7 @@ func (l Locking) takeFirstLocks(ctx context.Context, tx pgx.Tx, migration Migrat
 	return nil
 }
 
-func (l Locking) execWatched(ctx context.Context, conn *pgx.Conn, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error, sent func(), opts ...watchOption) error {
+func (l Locking) execWatched(ctx context.Context, conn *pgx.Conn, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error, sent, answered func(), opts ...watchOption) error {
 	timeout := l.timeout()
 	if migration.NonTransactional {
 		timeout = l.indexBuildTimeout()
@@ -655,6 +655,9 @@ func (l Locking) execWatched(ctx context.Context, conn *pgx.Conn, migration Migr
 				sent()
 			}
 			_, err = conn.Exec(statementCtx, migration.SQL)
+			if _, fromPostgres := errors.AsType[*pgconn.PgError](err); answered != nil && (err == nil || fromPostgres) {
+				answered()
+			}
 		} else {
 			_, err = conn.Exec(ctx, migration.SQL)
 		}

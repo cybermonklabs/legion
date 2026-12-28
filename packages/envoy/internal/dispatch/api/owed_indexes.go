@@ -33,8 +33,9 @@ const OwedIndexBuildRetry = time.Minute
 // indexes each later round builds last, until a round builds it, so an index whose failure comes
 // back each round holds no other owed index behind it. ctx ending is no failure: it is how the
 // server stops the task, and a build whose statement was sent runs on in its backend, holding the
-// job's key, until it ends. A failure the store classified before ctx ended still writes its line,
-// even where the stop ended the drop of the INVALID index the build left.
+// job's key, until it ends. A failure the store classified, or PostgreSQL answered, before ctx
+// ended still writes its line, even where the stop lands in the session's settings restore or ends
+// the drop of the INVALID index the build left.
 func RunOwedIndexBuild(ctx context.Context, database *store.Store, retry time.Duration, serving <-chan struct{}) {
 	runOwedIndexBuildOn(ctx, clock.Real(), database.BuildOwedIndexes, retry, serving)
 }

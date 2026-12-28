@@ -364,6 +364,11 @@ type postgresProxy struct {
 	statementArmed         atomic.Uint32
 	statementText          []byte
 	statementAnswerDropped chan struct{}
+	holdArmed              atomic.Bool
+	holdText               []byte
+	messageHeld            chan struct{}
+	heldReleased           chan struct{}
+	stopped                chan struct{}
 	mu                     sync.Mutex
 	open                   []net.Conn
 	served                 sync.WaitGroup
@@ -376,11 +381,13 @@ func newPostgresProxy(t *testing.T, deps Deps) *postgresProxy {
 	if err != nil {
 		t.Fatalf("listen for the proxy to Postgres: %v", err)
 	}
-	proxy := &postgresProxy{listener: listener, commitAnswerDropped: make(chan struct{}), statementAnswerDropped: make(chan struct{})}
+	proxy := &postgresProxy{listener: listener, commitAnswerDropped: make(chan struct{}), statementAnswerDropped: make(chan struct{}),
+		messageHeld: make(chan struct{}), heldReleased: make(chan struct{}), stopped: make(chan struct{})}
 	proxy.network, proxy.address = pgconn.NetworkAddress(config.Host, config.Port)
 	proxy.served.Go(proxy.accept)
 	testcleanup.Add(t, func() {
 		_ = listener.Close()
+		close(proxy.stopped)
 		proxy.mu.Lock()
 		for _, conn := range proxy.open {
 			_ = conn.Close()
@@ -401,6 +408,11 @@ func (p *postgresProxy) dropNextCommitAnswerOf(pid uint32) { p.armed.Store(pid) 
 func (p *postgresProxy) dropAnswersFromStatementOf(pid uint32, text string) {
 	p.statementText = []byte(text)
 	p.statementArmed.Store(pid)
+}
+
+func (p *postgresProxy) holdMessageAfterStatement(text string) {
+	p.holdText = []byte(text)
+	p.holdArmed.Store(true)
 }
 
 func (p *postgresProxy) accept() {
@@ -446,10 +458,20 @@ func (p *postgresProxy) serve(client net.Conn) {
 		defer func() { _ = client.Close() }()
 		p.answer(upstream, client, &pid, &dropping)
 	})
+	holdNext := false
 	for {
 		message, err := readTypedMessage(reader)
 		if err != nil {
 			return
+		}
+		if holdNext {
+			holdNext = false
+			close(p.messageHeld)
+			select {
+			case <-p.heldReleased:
+			case <-p.stopped:
+				return
+			}
 		}
 		backend := pid.Load()
 		if message[0] == 'Q' && isCommitQuery(message[5:]) {
@@ -462,6 +484,10 @@ func (p *postgresProxy) serve(client net.Conn) {
 			bytes.Contains(message[5:], p.statementText) && p.statementArmed.CompareAndSwap(backend, 0) {
 			dropping.Store(true)
 			close(p.statementAnswerDropped)
+		}
+		if (message[0] == 'Q' || message[0] == 'P') && p.holdArmed.Load() && bytes.Contains(message[5:], p.holdText) &&
+			p.holdArmed.CompareAndSwap(true, false) {
+			holdNext = true
 		}
 		if _, err := upstream.Write(message); err != nil {
 			return

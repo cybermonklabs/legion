@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"slices"
 	"testing"
 	"testing/fstest"
@@ -29,11 +30,16 @@ func markedIndexBuild(index, on string) string {
 func owingStores(t *testing.T, files map[string]string, opts ...store.OpenOption) (earlier, later *store.Store) {
 	t.Helper()
 	earlier = storetest.Open(t)
+	return earlier, owingStoreAt(t, earlier.Pool.Config().ConnString(), files, opts...)
+}
+
+func owingStoreAt(t *testing.T, databaseURL string, files map[string]string, opts ...store.OpenOption) *store.Store {
+	t.Helper()
 	fsys := fstest.MapFS{}
 	for name, text := range files {
 		fsys[name] = &fstest.MapFile{Data: []byte(text)}
 	}
-	later, err := store.Open(context.Background(), earlier.Pool.Config().ConnString(),
+	later, err := store.Open(context.Background(), databaseURL,
 		append([]store.OpenOption{store.WithLargeTableBytes(1), store.WithExtraMigrations(fsys)}, opts...)...)
 	if err != nil {
 		t.Fatalf("open the later build's store: %v", err)
@@ -44,7 +50,7 @@ func owingStores(t *testing.T, files map[string]string, opts ...store.OpenOption
 	if err := later.Migrate(context.Background()); err != nil {
 		t.Fatalf("migrate the later build's set: %v", err)
 	}
-	return earlier, later
+	return later
 }
 
 func owedHoursAgo(t *testing.T, database *store.Store, version int64, hours int) time.Time {
@@ -330,6 +336,57 @@ func TestTheOwedIndexBuildWritesTheFailedLineOfARoundTheStopEnds(t *testing.T) {
 	}
 	if value, ok := attrOf(failed[0], "index"); !ok || value.String() != "public.ib_x" {
 		t.Errorf("the failed line's index is %v (present %t); want public.ib_x", value, ok)
+	}
+}
+
+// A stop that lands once Postgres has answered an owed build with a failure no retry fixes, while
+// the runner restores the build session's settings, still gets the failed line: the job waits for
+// that restore, which the stop does not end, and tells the failure it received. The test's proxy
+// holds the first message the build's session sends after u.k's statement, which fails with
+// SQLSTATE 23505: the first statement of that restore. The test stops the loop, then lets the
+// restore through, and the loop writes one failed line, with SQLSTATE 23505, before it ends.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the loop's lines.
+func TestTheOwedIndexBuildWritesTheFailedLineOfAnAnswerTheStopFollows(t *testing.T) {
+	earlier := storetest.Open(t)
+	proxy := newPostgresProxy(t, Deps{Store: earlier})
+	proxied, err := url.Parse(earlier.Pool.Config().ConnString())
+	if err != nil {
+		t.Fatalf("read the test database's URL: %v", err)
+	}
+	proxied.Host = proxy.listener.Addr().String()
+	query := proxied.Query()
+	query.Set("sslmode", "disable")
+	proxied.RawQuery = query.Encode()
+	later := owingStoreAt(t, proxied.String(), map[string]string{
+		"29991231000001_u.up.sql":   "create table u (k integer); insert into u select generate_series(1, 4000); insert into u values (1)",
+		"29991231000002_u_k.up.sql": "-- pgmigrate:non-transactional\ncreate unique index concurrently if not exists \"u.k\" on u (k);",
+	})
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
+	proxy.holdMessageAfterStatement(`create unique index concurrently if not exists "u.k"`)
+	ctx, stop := context.WithCancel(context.Background())
+	t.Cleanup(stop)
+	serving := make(chan struct{})
+	close(serving)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runOwedIndexBuildOn(ctx, clocktest.New(time.Now()), later.BuildOwedIndexes, time.Minute, serving)
+	}()
+	testwait.Receive(t, "the proxy to hold the first message the build's session sends after its statement", proxy.messageHeld)
+	stop()
+	close(proxy.heldReleased)
+	testwait.Receive(t, "the loop to end once stopped", done)
+	failed := linesOf(records, slog.LevelError, indexBuildFailedLine)
+	if len(failed) != 1 {
+		t.Fatalf("the loop wrote %d failed lines for the build the stop followed; want 1", len(failed))
+	}
+	want := map[string]string{"index": "public.u.k", "table": "public.u", "sqlstate": "23505"}
+	for key, value := range want {
+		if got, ok := attrOf(failed[0], key); !ok || got.String() != value {
+			t.Errorf("the failed line's %s is %v (present %t); want %q", key, got, ok, value)
+		}
 	}
 }
 
