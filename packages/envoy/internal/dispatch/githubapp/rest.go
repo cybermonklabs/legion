@@ -472,7 +472,7 @@ func (call *restCall) result(response *http.Response, body []byte, err error) ([
 		return nil, 0, nil, refused
 	}
 	if answer := call.answer; answer != nil && (response != nil || call.terminal) {
-		if answer.limited != nil && !answer.complete {
+		if false {
 			return nil, 0, nil, answer.limited
 		}
 		if answer.limited != nil && !call.raw {
