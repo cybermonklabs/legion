@@ -1,0 +1,581 @@
+diff --git a/packages/dispatch/web/src/features/ask-body/useAskCardMenu.tsx b/packages/dispatch/web/src/features/ask-body/useAskCardMenu.tsx
+index 41df81691954e202286965c530367d05bf3f5365..0c8e134c4d0bd17d5a6d65d63bdad564b0857830 100644
+--- a/packages/dispatch/web/src/features/ask-body/useAskCardMenu.tsx
++++ b/packages/dispatch/web/src/features/ask-body/useAskCardMenu.tsx
+@@ -12,7 +12,6 @@ import { askWaitingOnPerson } from "../inbox/list-row";
+ import type { AskAnswerForm } from "../inbox/useAskAnswerForm";
+ import { type AskHandOnWrite, useCardAskHandOn } from "../inbox/useAskHandOn";
+ import { ariaKeyshortcuts, useActionKeys } from "../shell/keymap";
+-import { KeyHints } from "../shell/ShortcutHelp";
+ import { stepAsideFromSelection } from "../threads/SelectedWordsBar";
+ import { ASK_FORM_WORDS, ASK_HAND_ON_WORDS, ASK_MENU_WORDS } from "./ask-body-words";
+ import type { AskPalette, TextMarks } from "./ask-text";
+@@ -277,7 +276,6 @@ export function useAskCardMenu({
+           {...marks?.pageChrome}
+         >
+           {ASK_MENU_WORDS.decline}
+-          <span aria-hidden="true"><KeyHints keys={declineKeys} /></span>
+         </button>
+       ) : null}
+     </div>
+diff --git a/packages/dispatch/web/src/features/inbox/ApprovalPaneControls.tsx b/packages/dispatch/web/src/features/inbox/ApprovalPaneControls.tsx
+index d53f109e7bb7aeb1c4a4856b5bb99f28995f8bd5..90c5491f64eaa4aa3b15ccda4e59b9759e5fd874 100644
+--- a/packages/dispatch/web/src/features/inbox/ApprovalPaneControls.tsx
++++ b/packages/dispatch/web/src/features/inbox/ApprovalPaneControls.tsx
+@@ -1,9 +1,11 @@
+-import { type ReactNode, useContext } from "react";
++import { type ReactNode, useContext, useState } from "react";
+ 
+ import type { Artifact, InboxRow } from "../../api/types";
+ import { EarlierApproval } from "../ask-body/EarlierApproval";
+ import { ApprovalChip } from "../doc/ApprovalChip";
+ import { useActionKeys } from "../shell/keymap";
++import { KeyHints } from "../shell/ShortcutHelp";
++import { useAnswerDraft } from "./answer-drafts";
+ import {
+   ApprovalRequestReview,
+   requestDocumentsApproved,
+@@ -11,6 +13,7 @@ import {
+ } from "./ApprovalRequestReview";
+ import { rowApprovalGate } from "./list-row";
+ import { ApprovalLines, HeadReviewsContext } from "./ReadingPaneHead";
++import { useAnswerWords } from "./useAskAnswerForm";
+ 
+ /** The request's own review controls, kept in the card body rather than a second head. */
+ export function ApprovalPaneControls({
+@@ -25,6 +28,9 @@ export function ApprovalPaneControls({
+   onAnswered: (askId: string) => void;
+ }): ReactNode {
+   const reviews = useContext(HeadReviewsContext);
++  const [noteFor, setNoteFor] = useState<string>();
++  const note = useAnswerWords(useAnswerDraft(ask.id));
++  const approveKeys = useActionKeys("inbox.approve");
+   const requestChangesKeys = useActionKeys("inbox.request-changes");
+   const approval = ask.kind === "approval" ? ask.approval : undefined;
+   const documents = useRequestDocuments(approval, artifact !== undefined);
+@@ -35,6 +41,7 @@ export function ApprovalPaneControls({
+       <ApprovalChip
+         approve={false}
+         artifact={lead}
++        layout={documentsShown ? "contents" : "inline"}
+         onReviewFailed={() => reviews?.failed(ask.id)}
+         onReviewSent={() => reviews?.sent(ask.id)}
+         onReviewed={() => onAnswered(ask.id)}
+@@ -52,6 +59,16 @@ export function ApprovalPaneControls({
+ 
+   return (
+     <div className="flex flex-wrap items-center gap-x-2 gap-y-1" data-inbox-approval-controls="">
++      {documentsShown && lead !== undefined ? (
++        <button
++          aria-expanded={noteFor === ask.id}
++          data-review-note=""
++          onClick={() => setNoteFor(noteFor === ask.id ? undefined : ask.id)}
++          type="button"
++        >
++          {noteFor === ask.id ? "Hide note" : note.length > 0 ? "Edit note" : "Add note"}
++        </button>
++      ) : null}
+       {lead === undefined ? null : (
+         <ApprovalRequestReview
+           artifact={lead}
+@@ -66,6 +83,14 @@ export function ApprovalPaneControls({
+       {!documentsShown && lead !== undefined && ask.approval !== undefined && requestDocumentsApproved(documents) ? (
+         <EarlierApproval approval={ask.approval} />
+       ) : null}
++      {documentsShown ? (
++        <span aria-hidden="true" data-review-hints="">
++          {approveKeys.length > 0 ? <>Approve <KeyHints keys={approveKeys} /></> : null}
++          {requestChangesKeys.length > 0 ? (
++            <>Request changes <KeyHints keys={requestChangesKeys} /></>
++          ) : null}
++        </span>
++      ) : null}
+     </div>
+   );
+ }
+diff --git a/packages/dispatch/web/src/features/inbox/ApprovalRequestReview.tsx b/packages/dispatch/web/src/features/inbox/ApprovalRequestReview.tsx
+index e0c84fcbdc0ea4530a27243aa07f7a70c109eb39..5026f1eca74c73a0cb65635162762fcdd52b936f 100644
+--- a/packages/dispatch/web/src/features/inbox/ApprovalRequestReview.tsx
++++ b/packages/dispatch/web/src/features/inbox/ApprovalRequestReview.tsx
+@@ -46,7 +46,6 @@ import {
+ } from "../doc/form-refusals";
+ import { reviewReadKeys } from "../doc/review-reads";
+ import { ariaKeyshortcuts, useActionKeys } from "../shell/keymap";
+-import { KeyHints } from "../shell/ShortcutHelp";
+ import { KeptWriteNotice } from "../writes/KeptWriteNotice";
+ import { LateStatus } from "../writes/LateStatus";
+ import { keptNote, stoppedNote } from "../writes/useKeyedWrite";
+@@ -488,11 +487,6 @@ export function ApprovalRequestReview({
+           type="button"
+         >
+           {pending ? APPROVAL_REQUEST_WORDS.approving : APPROVAL_REQUEST_WORDS.approve}
+-          {approveKeys.length === 0 ? null : (
+-            <span aria-hidden="true" className="ms-1 inline-flex">
+-              <KeyHints keys={approveKeys} />
+-            </span>
+-          )}
+         </button>
+       ) : null}
+       {approve.late === undefined ? null : (
+diff --git a/packages/dispatch/web/src/features/inbox/AskFrameHead.tsx b/packages/dispatch/web/src/features/inbox/AskFrameHead.tsx
+index 2c1ed19b3d49beeb84b91a14f05674f030b61cd4..c2e684515681051ab3598df37506ba6d597c3b33 100644
+--- a/packages/dispatch/web/src/features/inbox/AskFrameHead.tsx
++++ b/packages/dispatch/web/src/features/inbox/AskFrameHead.tsx
+@@ -29,7 +29,6 @@ import { issuePriority } from "../issue/issue-priority";
+ import { askResolutionBadge } from "../refs/actor";
+ import { CopyRefButton } from "../refs/CopyRefButton";
+ import { ariaKeyshortcuts, useActionKeys } from "../shell/keymap";
+-import { KeyHints } from "../shell/ShortcutHelp";
+ import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
+ import { referenceTriggerProps } from "../refs/reference-trigger";
+ import {
+@@ -343,7 +342,6 @@ export function AskMoreMenu({
+   const inInbox = useContext(InboxOwnSendContext) !== null;
+   const openKeys = useActionKeys("inbox.open");
+   const sectionKeys = useActionKeys("inbox.open-at-section");
+-  const copyKeys = useActionKeys("inbox.copy-ref");
+   const skipKeys = useActionKeys("inbox.skip-to-answer");
+   const [open, setOpen] = useState(false);
+   const panelId = useId();
+@@ -443,7 +441,6 @@ export function AskMoreMenu({
+             type="button"
+           >
+             Skip to the answer
+-            {inInbox ? <span aria-hidden="true"><KeyHints keys={skipKeys} /></span> : null}
+           </button>
+         )}
+         {openPage === undefined ? null : (
+@@ -456,14 +453,12 @@ export function AskMoreMenu({
+             to={openPage}
+           >
+             Open page
+-            {inInbox ? <span aria-hidden="true"><KeyHints keys={[...openKeys, ...sectionKeys]} /></span> : null}
+           </WorkspaceLink>
+         )}
+         {reference === undefined ? null : (
+           <>
+             <span className="flex items-center justify-between gap-2 px-2">
+               Copy reference
+-              {inInbox ? <span aria-hidden="true"><KeyHints keys={copyKeys} /></span> : null}
+               <CopyRefButton
+                 copiedMark={open}
+                 failureIn={failureHost}
+@@ -526,8 +521,6 @@ export function AskFrameHead({
+   snoozeState: AskSnoozeState;
+ }): ReactNode {
+   const inReadingView = useContext(ReadingViewSlotsContext) !== null;
+-  const priorityKeys = useActionKeys("inbox.priority");
+-  const snoozeKeys = useActionKeys("inbox.snooze");
+   const tooltips = useTooltips();
+   const frame = useRef<HTMLDivElement>(null);
+   const controls = useRef<HTMLSpanElement>(null);
+@@ -761,7 +754,6 @@ export function AskFrameHead({
+                 urgentMark={head.priority?.urgentMark}
+                 variant="design"
+               />
+-              {actions?.snoozes ? <span aria-hidden="true"><KeyHints keys={priorityKeys} /></span> : null}
+             </span>
+           )}
+           {state === "open" ? (
+@@ -802,15 +794,12 @@ export function AskFrameHead({
+             {actions?.snoozes === true && state === "open" ? (
+               <span className="relative inline-flex shrink-0 items-center">
+                 {snoozeState.state === "ready" ? (
+-                  <>
+                   <SnoozeControl
+                     askId={ask.id}
+                     label={label}
+                     look="design"
+                     snoozedUntil={snoozedUntil}
+                   />
+-                    <span aria-hidden="true"><KeyHints keys={snoozeKeys} /></span>
+-                  </>
+                 ) : (
+                   <>
+                     <button aria-disabled="true" className={dsGhostControl} type="button">
+diff --git a/packages/dispatch/web/src/features/inbox/ReadingPane.tsx b/packages/dispatch/web/src/features/inbox/ReadingPane.tsx
+index bd2e1fddce2d12af79122c6e6240b48d15309957..eb50864c2ebb558b17b30b022899ee9b3c3cbecb 100644
+--- a/packages/dispatch/web/src/features/inbox/ReadingPane.tsx
++++ b/packages/dispatch/web/src/features/inbox/ReadingPane.tsx
+@@ -11,6 +11,9 @@ import {
+   useRef,
+   useState,
+ } from "react";
++import { Link } from "react-router-dom";
++import { buildIssuePath } from "../refs/page-routes";
++import "./inbox-document-review.css";
+ import { artifactVersionKey, isText } from "../../api/artifact-version";
+ import { api } from "../../api/client";
+ import { inboxRowSnapshotAt, whoAmIQuery } from "../../api/queries";
+@@ -34,7 +37,6 @@ import { VersionView } from "../doc/VersionView";
+ import { MarkdownBody } from "../refs/MarkdownBody";
+ import { WHOLE_TEXT } from "../refs/task-comments";
+ import { ariaKeyshortcuts, useActionKeys } from "../shell/keymap";
+-import { KeyHints } from "../shell/ShortcutHelp";
+ import { PANE_APPROVAL_REVISION, PANE_APPROVAL_VERSION } from "./ReadingView";
+ import { textSourceOf } from "../refs/text-references";
+ import { quoteInto, useQuoteTargetRef } from "../threads/quote-reply";
+@@ -228,6 +230,11 @@ function ApprovalBody({
+   const scroller = useRef<HTMLElement>(null);
+   const content = useRef<HTMLDivElement>(null);
+   const panel = useRef<HTMLDivElement>(null);
++  const [managed, setManaged] = useState<string>();
++  const managing = managed === ask.id;
++  const decision = useRef<HTMLElement>(null);
++  const title = ask.issue?.title ?? ask.document?.name ?? approval.name;
++  const issueName = `${ask.issue_key ?? ""} ${title}`.trim();
+   const [pick, setPick] = useState<{ ask: string; artifact: string; version?: number }>();
+   const selection = pick?.ask === ask.id ? pick : undefined;
+   const artifactId = selection?.artifact ?? leadId;
+@@ -333,12 +340,6 @@ function ApprovalBody({
+     scrollElementToTop(block, column);
+   }, [versionKey]);
+ 
+-  const approvalControls = (
+-    <div className="max-h-[45%] shrink-0 overflow-y-auto px-3 pb-2" data-ask-pinned-answer="">
+-      <ApprovalPaneControls artifact={lead} ask={ask} documentsShown onAnswered={onAnswered} />
+-    </div>
+-  );
+-
+   const body = (): ReactNode => {
+     /** The request's own words about the document, rendered with their Markdown and links. */
+     const question = (
+@@ -388,26 +389,42 @@ function ApprovalBody({
+             <RequestAwaits documents={documents} />
+           </div>
+         ) : null}
+-        <RequestDocumentList
+-          documents={documents}
+-          onPick={(id) => setPick({ ask: askId, artifact: id })}
+-          selectedId={artifactId}
+-        />
+-        {latestVersion === undefined ? null : (
+-          <div className="my-2 flex flex-wrap items-center gap-2" data-approval-marking="">
+-            <select
+-              aria-label={`Version ${latestVersion}`}
+-              className={`min-h-11 rounded-md border px-2 text-sm ${borderDefault}`}
+-              data-approval-version=""
+-              onChange={(event) =>
+-                setPick({ ask: askId, artifact: artifactId, version: Number(event.currentTarget.value) })
+-              }
+-              value={latestVersion}
+-            >
+-              {versions.map(({ number }) => (
+-                <option key={number} value={number}>{`Version ${number}`}</option>
+-              ))}
+-            </select>
++        {documents.length > 1 ? (
++          <RequestDocumentList
++            documents={documents}
++            onPick={(id) => setPick({ ask: askId, artifact: id })}
++            selectedId={artifactId}
++          />
++        ) : null}
++        <section
++          aria-label="Document review"
++          className="review-decision"
++          ref={decision}
++          tabIndex={-1}
++        >
++          <div className="review-source" data-approval-marking="">
++            <strong data-request-document={documents.length === 1 ? artifactId : undefined}>
++              {selected?.document.name ?? approval.name}
++            </strong>
++            {latestVersion === undefined ? null : (
++              <select
++                aria-label={`Version ${latestVersion}`}
++                className={`min-h-11 rounded-md border px-2 text-sm ${borderDefault}`}
++                data-approval-version=""
++                onChange={(event) =>
++                  setPick({
++                    ask: askId,
++                    artifact: artifactId,
++                    version: Number(event.currentTarget.value),
++                  })
++                }
++                value={latestVersion}
++              >
++                {versions.map(({ number }) => (
++                  <option key={number} value={number}>{`Version ${number}`}</option>
++                ))}
++              </select>
++            )}
+             {approvedVersion == null ? null : (
+               <span className="text-xs">
+                 {`${marked} ${marked === 1 ? "change" : "changes"} since v${approvedVersion}`}
+@@ -422,11 +439,11 @@ function ApprovalBody({
+                 type="button"
+               >
+                 Next change
+-                <span aria-hidden="true"><KeyHints keys={changeKeys} /></span>
+               </button>
+             )}
+           </div>
+-        )}
++          <ApprovalPaneControls artifact={lead} ask={ask} documentsShown onAnswered={onAnswered} />
++        </section>
+         <div ref={panel} data-approval-panel="">
+         <ApprovalDocumentFloor per={versionKey}>
+           {selected?.state === "failed" || versionQuery.isError || baselineQuery.isError ? (
+@@ -475,7 +492,6 @@ function ApprovalBody({
+   return (
+     <PaneFrame
+       content={content}
+-      footer={failed ? null : approvalControls}
+       head={null}
+       scroller={scroller}
+     >
+@@ -487,16 +503,62 @@ function ApprovalBody({
+           viewer={viewer}
+         />
+       ) : (
+-        <AskCard
+-          ask={ask}
+-          documentReading={{ content: body() }}
+-          head={head}
+-          initialThread={{ ask, ...ask.thread }}
+-          initialThreadUpdatedAt={inboxRowSnapshotAt(ask)}
+-          key={ask.id}
+-          onAnswered={onAnswered}
+-          variant="full"
+-        />
++        <div
++          className="review-reading"
++          data-managing={managing}
++          onClickCapture={(event) => {
++            if ((event.target as Element).closest("[data-ask-card-head]")) setManaged(ask.id);
++          }}
++        >
++          <div className="review-context">
++            {ask.issue_key === null ? (
++              <span>{ask.document?.project}</span>
++            ) : (
++              <Link
++                aria-label={issueName}
++                data-issue-unit={ask.issue_key}
++                title={issueName}
++                to={buildIssuePath({ key: ask.issue_key, kind: "issue" })}
++                {...{ elementtiming: "inbox-content" }}
++              >
++                <span data-ask-issue-key="">{ask.issue_key}</span>
++              </Link>
++            )}
++            <button
++              className={dsGhostControl}
++              data-review-jump=""
++              onClick={() => {
++                decision.current?.scrollIntoView({ block: "start" });
++                decision.current?.focus({ preventScroll: true });
++              }}
++              type="button"
++            >
++              Review document
++            </button>
++            <button
++              aria-expanded={managing}
++              className={dsGhostControl}
++              onClick={() => setManaged(managing ? undefined : ask.id)}
++              type="button"
++            >
++              Inbox actions
++              <svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16">
++                <path d="m4 6 4 4 4-4" stroke="currentColor" fill="none" strokeWidth="1.6" />
++              </svg>
++            </button>
++          </div>
++          <h1 data-review-title="">{title}</h1>
++          <AskCard
++            ask={ask}
++            documentReading={{ content: body() }}
++            head={{ ...head, issue: { ...head.issue, placement: "host" } }}
++            initialThread={{ ask, ...ask.thread }}
++            initialThreadUpdatedAt={inboxRowSnapshotAt(ask)}
++            key={ask.id}
++            onAnswered={onAnswered}
++            variant="full"
++          />
++        </div>
+       )}
+     </PaneFrame>
+   );
+diff --git a/packages/dispatch/web/src/features/inbox/inbox-document-review.css b/packages/dispatch/web/src/features/inbox/inbox-document-review.css
+new file mode 100644
+index 0000000000000000000000000000000000000000..e5c8069ec6414fa09057e29e620ad759e0353c1c
+--- /dev/null
++++ b/packages/dispatch/web/src/features/inbox/inbox-document-review.css
+@@ -0,0 +1,175 @@
++.review-reading {
++  --review-pad: clamp(1rem, 4%, 2rem);
++  container: approval / inline-size;
++  background: var(--color-page-paper);
++  color: var(--color-page-ink);
++  border: 1px solid var(--color-page-hair);
++  border-radius: 0.75rem;
++  padding-bottom: 2rem;
++}
++
++.review-context {
++  display: flex;
++  align-items: center;
++  justify-content: space-between;
++  padding: 0.75rem var(--review-pad) 0.25rem;
++  font-size: 0.875rem;
++  color: var(--color-page-muted);
++}
++.review-context > a { font-weight: 600; }
++.review-context > button:first-of-type { margin-left: 0.5rem; margin-right: auto; }
++.review-reading:not(:has([data-reply])) [data-review-jump] { display: none; }
++.review-context > a:hover { text-decoration: underline; }
++.review-context > button { gap: 0.375rem; }
++.review-context > button[aria-expanded="true"] svg { transform: rotate(180deg); }
++.review-reading [data-review-title] {
++  padding: 0 var(--review-pad);
++  text-wrap: pretty;
++  overflow-wrap: anywhere;
++  font-size: 1.375rem;
++  line-height: 1.3;
++  letter-spacing: -0.02em;
++  font-weight: 650;
++}
++.review-reading > article[data-ask-card] {
++  border: 0;
++  background: transparent;
++}
++.review-reading > article > div:last-child {
++  padding: 0.75rem var(--review-pad) 0;
++}
++.review-reading [data-byline-badge-room]:has(> span:last-child:empty) { display: none; }
++.review-reading [data-byline-provenance] { align-items: center; }
++.review-reading [data-byline-line] { align-items: center; }
++.review-reading[data-managing="false"] > article > div:first-child:not(:focus-within):not(:has([aria-expanded="true"])) {
++  display: none;
++}
++.review-reading [data-inbox-approval-question] {
++  margin: 0.5rem 0;
++  border: 0;
++  padding-bottom: 0;
++}
++.review-reading [data-thread-box="foot"] > div:first-child {
++  display: flex;
++  align-items: end;
++  flex-wrap: wrap;
++  gap: 0.5rem;
++}
++.review-reading [data-thread-box="foot"] label {
++  flex: 1 1 10rem;
++  min-width: 0;
++  margin: 0;
++}
++.review-reading [data-thread-box="foot"] button[type="submit"] { align-self: end; }
++.review-reading [data-thread-box="foot"] textarea,
++.review-decision textarea {
++  min-height: 2.75rem;
++  max-height: 8rem;
++  height: auto;
++  field-sizing: content;
++  padding: 0.625rem 0.75rem;
++}
++.review-reading [data-inbox-approval-content] > .flow-root {
++  margin: 0 0 1rem;
++  border: 0;
++  padding: 0;
++}
++
++/* The document's tools travel with its text. Navigation and Inbox actions stay outside. */
++.review-decision {
++  position: sticky;
++  top: 0;
++  z-index: 1;
++  display: flex;
++  flex-wrap: wrap;
++  align-items: center;
++  gap: 0.5rem;
++  padding: 0.75rem 0;
++  margin-bottom: 1.5rem;
++  background: var(--color-page-paper);
++  border-block: 1px solid var(--color-page-line);
++  font-size: 0.875rem;
++}
++.review-source {
++  display: flex;
++  align-items: center;
++  flex-wrap: wrap;
++  gap: 0.5rem;
++  min-width: 0;
++  overflow-wrap: anywhere;
++  margin-right: auto;
++}
++.review-source select { min-height: 2rem; color: var(--color-page-muted); }
++.review-decision [data-inbox-approval-controls] { display: contents; }
++.review-decision [data-inbox-approval-lines]:has(> li:only-child),
++.review-decision [data-inbox-approval-lines] > li:only-child { display: contents; }
++.review-decision button[aria-haspopup="dialog"]:not([data-approval-action]) { order: 1; }
++.review-decision [data-review-note] {
++  order: 2;
++  color: var(--color-page-muted);
++  padding-inline: 0.5rem;
++  min-height: 2rem;
++  font-weight: 500;
++}
++.review-decision [data-review-note]:hover { text-decoration: underline; }
++.review-decision [data-approval-action="request-changes"] { order: 3; }
++.review-decision [data-approval-request-approve] { order: 4; }
++.review-decision [data-inbox-approval-controls] > label { order: 5; }
++.review-decision [data-review-note][aria-expanded="false"] ~ label,
++.review-decision [data-inbox-approval-controls]:not(:has(> label)) [data-review-note] {
++  display: none;
++}
++.review-reading [data-approval-panel] section[aria-label^="Document version"] > h2:first-child {
++  position: absolute;
++  width: 1px;
++  height: 1px;
++  overflow: hidden;
++  clip-path: inset(50%);
++}
++.review-reading .dispatch-doc :is(h1,h2,h3,p) { scroll-margin-top: 9rem; }
++
++@container approval (width < 42rem) {
++  .review-source { flex: 1 0 calc(100% - 8.5rem); }
++  .review-decision { gap: 0.375rem; }
++  .review-decision [data-review-note] { margin-right: auto; }
++}
++@container approval (width < 31rem) {
++  .review-reading [data-review-title] { font-size: 1.125rem; }
++  .review-decision { margin-bottom: 1rem; }
++  .review-decision [data-approval-action="request-changes"] { margin-left: auto; }
++  .review-decision [data-review-note] { padding-inline: 0; }
++  .review-decision :is([data-approval-action], [data-approval-request-approve]) {
++    padding-inline: 0.625rem;
++  }
++  .review-source { gap: 0.25rem; }
++  .review-source select { padding-inline: 0.25rem; }
++  .review-context { gap: 0.25rem; padding-block: 0.25rem; }
++  .review-context > button { padding-inline: 0.25rem; font-size: 0.875rem; }
++  .review-context > button:first-of-type { margin-left: 0; }
++  .review-reading > article > div:last-child { padding-top: 0.5rem; }
++}
++@media (pointer: coarse) {
++  .review-context > button,
++  .review-decision :is(button, select),
++  .review-reading [data-thread-box="foot"] button[type="submit"] { min-height: 2.75rem; }
++}
++
++/* Key bindings and help still use the reader's keymap. */
++body:has(.review-reading) :is(button, [data-ask-card-head], [data-inbox-head], [data-inbox-phone-bar]) :is(kbd, span[aria-hidden="true"]:has(kbd)) {
++  display: none;
++}
++.review-decision [data-review-hints] { display: none; }
++body[data-review-peek] .review-decision [data-review-hints] {
++  position: absolute;
++  inset-block-start: calc(100% + 0.25rem);
++  inset-inline-end: 0;
++  display: flex;
++  flex-wrap: wrap;
++  align-items: center;
++  gap: 0.5rem;
++  background: var(--color-page-pane);
++  color: var(--color-page-ink);
++  border: 1px solid var(--color-page-line);
++  border-radius: 0.5rem;
++  padding: 0.5rem 0.75rem;
++}

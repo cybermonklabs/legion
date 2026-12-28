@@ -1,0 +1,886 @@
+diff --git a/packages/dispatch/web/src/features/doc/ApprovalChip.tsx b/packages/dispatch/web/src/features/doc/ApprovalChip.tsx
+index b94327d6e978991764f6a865c9e2084df049e6af..ca1588e44ff214241893c601026669dcd9972b56 100644
+--- a/packages/dispatch/web/src/features/doc/ApprovalChip.tsx
++++ b/packages/dispatch/web/src/features/doc/ApprovalChip.tsx
+@@ -60,7 +60,6 @@ import { WHOLE_TEXT } from "../refs/task-comments";
+ import { documentSourceOf } from "../refs/text-references";
+ import { ariaKeyshortcuts } from "../shell/keymap";
+ import { focusIsLoose } from "../shell/roving";
+-import { KeyHints } from "../shell/ShortcutHelp";
+ import { useDialog } from "../shell/useDialog";
+ import { KeptWriteNotice } from "../writes/KeptWriteNotice";
+ import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+@@ -384,12 +383,14 @@ export interface ApprovalChipProps {
+   actionsDocument?: string;
+   approve?: boolean;
+   artifact: Artifact;
++  canRequestChanges?: () => boolean;
+   variant?: "header" | "list";
+   showActions?: boolean;
+   /** False when the request's document list already names the scope beside the chip. */
+   showScope?: boolean;
+   layout?: "contents" | "inline";
+   keepActionsTogether?: boolean;
++  requestChangesHeld?: boolean;
+   requestChangesKeys?: readonly string[];
+   reviewRequest?: Pick<Ask, "edited_at" | "id">;
+   size?: "compact" | "default";
+@@ -410,11 +411,13 @@ export function ApprovalChip({
+   actionsDocument,
+   approve = true,
+   artifact,
++  canRequestChanges,
+   keepActionsTogether = false,
+   layout = "inline",
+   onReviewFailed,
+   onReviewSent,
+   onReviewed,
++  requestChangesHeld = false,
+   requestChangesKeys = [],
+   reviewRequest,
+   size = "default",
+@@ -585,7 +588,9 @@ export function ApprovalChip({
+               : `${approveLabel} ${actionsDocument}`,
+           requestChanges: `${requestChangesLabel} ${page.CONTROL_LABELS.approval_request_changes_to} ${actionsDocument}`,
+         };
+-  const requestChangesPress = heldPress(pending, () => {
++  const changesHeld = pending || requestChangesHeld;
++  const requestChangesPress = heldPress(changesHeld, () => {
++    if (canRequestChanges?.() === false) return;
+     settledAction.current = null;
+     sentWatch.take();
+     if (page === null) clearChangeRequestRefusal();
+@@ -722,18 +727,13 @@ export function ApprovalChip({
+             aria-disabled={requestChangesPress["aria-disabled"]}
+             data-approval-action="request-changes"
+             onClick={(event) => {
+-              if (event.detail > 0 && !pending) event.currentTarget.focus();
++              if (event.detail > 0 && !changesHeld) event.currentTarget.focus();
+               requestChangesPress.onClick(event);
+             }}
+             ref={requestChangesButton}
+             type="button"
+           >
+             {requestChangesLabel}
+-            {requestChangesKeys.length === 0 ? null : (
+-              <span aria-hidden="true" className="ms-1 inline-flex">
+-                <KeyHints keys={requestChangesKeys} />
+-              </span>
+-            )}
+           </button>
+         </ActionsGroup>
+       ) : null}
+diff --git a/packages/dispatch/web/src/features/inbox/ApprovalPaneControls.tsx b/packages/dispatch/web/src/features/inbox/ApprovalPaneControls.tsx
+index 90c5491f64eaa4aa3b15ccda4e59b9759e5fd874..47f70ebb90526e2d83fb3133241096d124a7c916 100644
+--- a/packages/dispatch/web/src/features/inbox/ApprovalPaneControls.tsx
++++ b/packages/dispatch/web/src/features/inbox/ApprovalPaneControls.tsx
+@@ -19,13 +19,17 @@ import { useAnswerWords } from "./useAskAnswerForm";
+ export function ApprovalPaneControls({
+   artifact,
+   ask,
++  canActivateReview,
+   documentsShown = false,
+   onAnswered,
++  reviewReady,
+ }: {
+   artifact: Artifact | undefined;
+   ask: InboxRow;
++  canActivateReview: () => boolean;
+   documentsShown?: boolean;
+   onAnswered: (askId: string) => void;
++  reviewReady: boolean;
+ }): ReactNode {
+   const reviews = useContext(HeadReviewsContext);
+   const [noteFor, setNoteFor] = useState<string>();
+@@ -41,10 +45,12 @@ export function ApprovalPaneControls({
+       <ApprovalChip
+         approve={false}
+         artifact={lead}
++        canRequestChanges={canActivateReview}
+         layout={documentsShown ? "contents" : "inline"}
+         onReviewFailed={() => reviews?.failed(ask.id)}
+         onReviewSent={() => reviews?.sent(ask.id)}
+         onReviewed={() => onAnswered(ask.id)}
++        requestChangesHeld={!reviewReady}
+         requestChangesKeys={requestChangesKeys}
+         reviewRequest={ask}
+         variant="header"
+@@ -73,9 +79,11 @@ export function ApprovalPaneControls({
+         <ApprovalRequestReview
+           artifact={lead}
+           ask={ask}
++          canActivateReview={canActivateReview}
+           documents={documents}
+           documentsShown={documentsShown}
+           onAnswered={onAnswered}
++          reviewReady={reviewReady}
+         />
+       )}
+       {reviewDocument === undefined ? review : null}
+diff --git a/packages/dispatch/web/src/features/inbox/ApprovalRequestReview.tsx b/packages/dispatch/web/src/features/inbox/ApprovalRequestReview.tsx
+index 5026f1eca74c73a0cb65635162762fcdd52b936f..013ac322cd97f5748483589b059e33f02eb1753e 100644
+--- a/packages/dispatch/web/src/features/inbox/ApprovalRequestReview.tsx
++++ b/packages/dispatch/web/src/features/inbox/ApprovalRequestReview.tsx
+@@ -109,7 +109,7 @@ export function useRequestDocuments(
+ }
+ 
+ function awaitsReview(documents: readonly RequestDocument[]): boolean {
+-  return documents.some(({ state }) => state === "awaiting" || state === "failed");
++  return documents.some(({ state }) => state !== "approved");
+ }
+ 
+ export function requestDocumentsApproved(documents: readonly RequestDocument[]): boolean {
+@@ -357,15 +357,19 @@ export function RequestDocumentList({
+ export function ApprovalRequestReview({
+   artifact,
+   ask,
++  canActivateReview,
+   documents,
+   documentsShown = false,
+   onAnswered,
++  reviewReady = true,
+ }: {
+   artifact: Artifact;
+   ask: InboxRow;
++  canActivateReview?: () => boolean;
+   documents: readonly RequestDocument[];
+   documentsShown?: boolean;
+   onAnswered: (askId: string) => void;
++  reviewReady?: boolean;
+ }): ReactNode {
+   const approveKeys = useActionKeys("inbox.approve");
+   const queryClient = useQueryClient();
+@@ -471,7 +475,8 @@ export function ApprovalRequestReview({
+           className={`min-h-11 rounded-lg px-3 py-2 text-sm font-medium md:min-h-8 md:py-1 ${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}`}
+           data-approval-request-approve=""
+           ref={approveButton}
+-          {...heldPress(pending, () =>
++          {...heldPress(pending || !reviewReady, () => {
++            if (canActivateReview?.() === false) return;
+             submitGuard.guard(() => {
+               setKeptRefusal(null);
+               setFormRefusal(formRefusalKey, undefined);
+@@ -482,8 +487,8 @@ export function ApprovalRequestReview({
+                 names: documents.map(({ document }) => document.name).join(" and "),
+                 note: draft.read(),
+               });
+-            })
+-          )}
++            });
++          })}
+           type="button"
+         >
+           {pending ? APPROVAL_REQUEST_WORDS.approving : APPROVAL_REQUEST_WORDS.approve}
+diff --git a/packages/dispatch/web/src/features/inbox/AskCard.tsx b/packages/dispatch/web/src/features/inbox/AskCard.tsx
+index a65ba82ef0930a7df94bb62279c85bed22042469..17fcd380aaabd85062f4c8946781aa88d8d944c5 100644
+--- a/packages/dispatch/web/src/features/inbox/AskCard.tsx
++++ b/packages/dispatch/web/src/features/inbox/AskCard.tsx
+@@ -347,6 +347,8 @@ export function AskCard({
+         aria-label={`${ASK_CARD_WORDS.urgency} ${ASK_SHARED_WORDS.urgency[urgency]}`}
+         className={inBlock ? "relative mt-3" : ASK_CARD_FRAME}
+         data-ask-card={displayedAsk.id}
++        data-ask-approval-revision={displayedAsk.approval === undefined ? undefined : displayedAsk.edited_at}
++        data-ask-approval-version={displayedAsk.approval?.version}
+         data-ask-options-pending={documentLoading ? "" : undefined}
+         data-testid={completed === null ? `ask-${displayedAsk.id}` : undefined}
+         ref={setArticle}
+diff --git a/packages/dispatch/web/src/features/inbox/Inbox.tsx b/packages/dispatch/web/src/features/inbox/Inbox.tsx
+index 3b263384464381bd64b9ec81fa7d3a3debffea40..91b2b415dba0c4627209c5f2efcbdfd53fd98773 100644
+--- a/packages/dispatch/web/src/features/inbox/Inbox.tsx
++++ b/packages/dispatch/web/src/features/inbox/Inbox.tsx
+@@ -258,10 +258,11 @@ import {
+   approvalButtonSelector,
+   type ApprovalKeyAction,
+   INBOX_REPLY_FIELD_SELECTOR,
++  PANE_APPROVAL_REVISION,
++  PANE_APPROVAL_VERSION,
+   PANE_SCROLLER_SELECTOR,
+   renderedApprovalVersion,
+   type ReadingViewTarget,
+-  useAnswerFocusAcrossInboxSplit,
+   useReadingViewLanding,
+ } from "./ReadingView";
+ import { RowApprovalMark, RowKindIcon } from "./RowMarks";
+@@ -2271,7 +2272,6 @@ function InboxBody({
+         ? "list"
+         : "reading";
+   const phoneReading = mode === "reading";
+-  useAnswerFocusAcrossInboxSplit(columns, paneSelection.paneId, paneRef);
+   useSearchFocusAcrossLayouts(
+     phonePage,
+     searchRef,
+@@ -2526,8 +2526,7 @@ function InboxBody({
+    *      `j` or `k`, the reader's own answer. Where the commit has nothing shown at all the
+    *      column itself goes and `holdPane` drops the record first - a snooze of theirs and a
+    *      question the server withdraws both take the selected row off the list before the next
+-   *      one is handed the selection - and that is also the only drop for the Inbox falling
+-   *      below the column's width, where the selection stands and the column goes.
++   *      one is handed the selection. The effect also drops the record below the split width.
+    *  (b) The reader's focus has not left the column. The document's `focusin` below drops the
+    *      record wherever the focus lands outside the wrapper, which is every route out at once:
+    *      `f` to the search box, Escape to the row, a Tab onto a row's checkbox, a click into
+@@ -2612,6 +2611,7 @@ function InboxBody({
+   // unless the step selected this question (`readerStep`): a pick, an address or a read that
+   // selects another row replaces it, before the column's hand-off reads the commit.
+   useLayoutEffect(() => {
++    if (!columns) paneReturn.current = null;
+     if (shownQuestion.current === paneSelection.paneId) return;
+     shownQuestion.current = paneSelection.paneId;
+     paneReturn.current = null;
+@@ -2623,13 +2623,8 @@ function InboxBody({
+    *  null each time, and would drop a record the reader is still owed. */
+   const holdPane = useCallback((node: HTMLDivElement | null) => {
+     paneRef.current = node;
+-    // The column has gone, taking the question the record was made on off the screen and the
+-    // focus the scroller held to `document.body` with it. Nothing else reports that: no blur
+-    // fires for a node React removes and `body` takes no `focusin`. So this is the drop that
+-    // covers the commit a snooze or a withdrawal of the selected question leaves with nothing
+-    // shown, before the next question is handed the selection - it is first there, ahead of the
+-    // layout effect above - and the only one that covers the Inbox falling below the column's
+-    // width, where the selection stands and the column goes.
++    // The reader can go away before the next row is handed the selection, with no blur for the
++    // removed control and no focusin on the body.
+     if (node === null) paneReturn.current = null;
+   }, []);
+   // Fact (b), stated as itself: wherever the focus lands, the record stands only while that
+@@ -2937,7 +2932,8 @@ function InboxBody({
+   // (`components/focus-place.ts`'s doc has the rule).
+   const wasTightHead = useRef(tightHead);
+   useLayoutEffect(() => {
+-    const changedStrip = columns && wasTightHead.current !== tightHead;
++    const changedStrip =
++      columns && modeNow.current === "columns" && wasTightHead.current !== tightHead;
+     wasTightHead.current = tightHead;
+     const noted = paneFocus.current;
+     if (noted === null) return;
+@@ -3309,21 +3305,28 @@ function InboxBody({
+   ];
+   // The lead goes in with the card's other keys, in the help's order.
+   useAskCardKeys(cardHand, cardLead, cardScope);
+-  const approvalInHand = (action: ApprovalKeyAction) => {
++  const closedDrawerApproval = () => {
++    if (mode !== "cards" || !outsideAskCard() || !drawerRowClosed()) return undefined;
++    const row = handRow();
++    return row?.kind === "ask" && row.ask.state === "open" ? row.ask.approval : undefined;
++  };
++  const approvalInHand = (action: ApprovalKeyAction, drawerCard?: HTMLElement) => {
++    const option = `[data-ask-approval="${action}"]:not([aria-disabled="true"], :disabled)`;
++    if (drawerCard !== undefined) return askAnswerControl(drawerCard, option);
+     if (!outsideAskCard()) return null;
+     const row = handRow();
+-    if (
+-      keysOnShownRow &&
+-      row?.kind === "ask" &&
+-      row.ask.approval !== undefined &&
+-      renderedApprovalVersion(hand()) === undefined
+-    ) {
+-      return null;
++    if (keysOnShownRow && row?.kind === "ask" && row.ask.approval !== undefined) {
++      const rendered = hand();
++      if (
++        renderedApprovalVersion(rendered) === undefined ||
++        rendered
++          ?.querySelector(`[${PANE_APPROVAL_VERSION}]`)
++          ?.getAttribute(PANE_APPROVAL_REVISION) !== row.ask.edited_at
++      ) {
++        return null;
++      }
+     }
+-    return (
+-      inHand(approvalButtonSelector(action)) ??
+-      inAnswerHand(`[data-ask-approval="${action}"]:not([aria-disabled="true"], :disabled)`)
+-    );
++    return inHand(approvalButtonSelector(action)) ?? inAnswerHand(option);
+   };
+   const openApproval = (action: ApprovalKeyAction, event: KeyboardEvent) => {
+     if (event.repeat) return;
+@@ -3338,7 +3341,27 @@ function InboxBody({
+       openFocused(target, event);
+       return;
+     }
+-    const control = approvalInHand(action);
++    const closed = closedDrawerApproval();
++    const row = handRow();
++    let drawerCard: HTMLElement | undefined;
++    if (closed !== undefined && row?.kind === "ask") {
++      const { id, edited_at: revision } = row.ask;
++      // A press on a closed card may use controls drawn in this commit. It must never
++      // wait for a later card or a different version to become available.
++      flushSync(() => setOpenInDrawer(id));
++      const opened = listedRow(id);
++      const card = opened?.querySelector<HTMLElement>(`[data-ask-card="${CSS.escape(id)}"]`);
++      opened?.focus({ preventScroll: true });
++      if (
++        card == null ||
++        card.getAttribute("data-ask-approval-version") !== String(closed.version) ||
++        card.getAttribute("data-ask-approval-revision") !== revision
++      ) {
++        return;
++      }
++      drawerCard = card;
++    }
++    const control = approvalInHand(action, drawerCard);
+     if (control === null) return;
+     if (!(control instanceof HTMLInputElement)) {
+       control.click();
+@@ -3438,7 +3461,9 @@ function InboxBody({
+         run: (event) => openApproval(action, event),
+         suppressRepeat: true,
+         when: () => {
+-          if (mode !== "list") return approvalInHand(action) !== null;
++          if (mode !== "list") {
++            return closedDrawerApproval() !== undefined || approvalInHand(action) !== null;
++          }
+           const row = handRow();
+           return row?.kind === "ask" && row.ask.kind === "approval";
+         },
+@@ -5121,12 +5146,8 @@ function InboxBody({
+   // same reason (`useInboxFillsViewport`); the list and the header stay mounted, hidden, so the
+   // reader comes back to them as they left them.
+   //
+-  // One root, selection or none: the column is what appears and disappears beside the list,
+-  // never the list itself. A selection empties for a commit whenever the selected row leaves
+-  // the rendered bands - the reader's own bulk snooze of that row does it, before the effect
+-  // above hands the selection on - and a root that changed shape there would have React
+-  // unmount the whole list, taking the keyboard's focus, the bulk bar and every row's state
+-  // with it and mounting a fresh one a commit later.
++  // Keep the list and reader at the same positions in the tree across layouts. Replacing the
++  // reader would remove the focused field and close disclosures even when their drafts survive.
+   const page = (
+     listColumn: ReactNode,
+     subject: InboxListRow | undefined,
+@@ -5224,64 +5245,52 @@ function InboxBody({
+                   </div>
+                   {loaded === undefined ? null : notices(loaded.someLeft)}
+                 </div>
+-                {mode === "columns" ? (
+-                  <>
+-                    <div className="col-start-1 row-start-3 flex min-h-0 min-w-0 flex-col">
+-                      {listColumn}
+-                    </div>
+-                    {subject === undefined ? null : (
+-                      <>
+-                        <PaneDivider onWidthChange={setListWidth} width={listWidth} />
+-                        {/* biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the handler only reads where the focus has already gone, so the column needs no role of its own. */}
+-                        <div
+-                          className={`col-start-3 flex min-h-0 min-w-0 flex-col ${
+-                            tightHead
+-                              ? "row-span-2 row-start-2 [&_[data-inbox-pane-body]>[data-inbox-thread-body]]:pt-0 [&_[data-inbox-thread-body]_[data-inbox-thread]]:mt-0"
+-                              : "row-start-3"
+-                          } ${show === "done" ? "[&_[data-ask-answer-result]+time]:whitespace-nowrap" : ""}`}
+-                          onBlur={forgetPaneReturn}
+-                          onFocusCapture={(event) => {
+-                            if (
+-                              savedEntry.inboxDefaultPick &&
+-                              event.target instanceof HTMLTextAreaElement &&
+-                              event.target.matches(`[data-ask-answer], ${INBOX_REPLY_FIELD_SELECTOR}`)
+-                            ) {
+-                              paneSelection.select(rowId(subject));
+-                            }
+-                          }}
+-                          ref={holdPane}
+-                        >
+-                          <PhoneReadingView
+-                            itemControlsHost={null}
+-                            row={subject}
+-                            selectionShown={false}
+-                            steps={phoneItem.steps}
+-                            strip={tightHead}
+-                          >
+-                            {readingPane}
+-                          </PhoneReadingView>
+-                        </div>
+-                      </>
+-                    )}
+-                  </>
+-                ) : (
+-                  <>
+-                    <div hidden={readingView}>{listColumn}</div>
+-                    {readingView ? (
+-                      <div className="inbox-phone-item" ref={phoneItem.ref}>
+-                        <PhoneReadingView
+-                          itemControlsHost={phoneItemControlsHost}
+-                          onBack={paneSelection.close}
+-                          row={subject}
+-                          selectionShown={bulkBarShown}
+-                          steps={phoneItem.steps}
+-                          viewRef={holdPane}
+-                        >
+-                          {readingPane}
+-                        </PhoneReadingView>
+-                      </div>
+-                    ) : null}
+-                  </>
++                <div
++                  className={columns ? "col-start-1 row-start-3 flex min-h-0 min-w-0 flex-col" : undefined}
++                  hidden={readingView}
++                >
++                  {listColumn}
++                </div>
++                {columns && subject !== undefined ? (
++                  <PaneDivider onWidthChange={setListWidth} width={listWidth} />
++                ) : null}
++                {subject === undefined ? null : (
++                  // biome-ignore lint/a11y/noStaticElementInteractions: These handlers only observe focus within the reader.
++                  <div
++                    className={columns
++                      ? `col-start-3 flex min-h-0 min-w-0 flex-col ${
++                          tightHead
++                            ? "row-span-2 row-start-2 [&_[data-inbox-pane-body]>[data-inbox-thread-body]]:pt-0 [&_[data-inbox-thread-body]_[data-inbox-thread]]:mt-0"
++                            : "row-start-3"
++                        } ${show === "done" ? "[&_[data-ask-answer-result]+time]:whitespace-nowrap" : ""}`
++                      : "inbox-phone-item"}
++                    onBlur={columns ? forgetPaneReturn : undefined}
++                    onFocusCapture={(event) => {
++                      if (
++                        columns &&
++                        savedEntry.inboxDefaultPick &&
++                        event.target instanceof HTMLTextAreaElement &&
++                        event.target.matches(
++                          `[data-ask-answer], ${INBOX_REPLY_FIELD_SELECTOR}, [data-ask-thread] textarea, [data-inbox-approval-controls] textarea`
++                        )
++                      ) {
++                        paneSelection.select(rowId(subject));
++                      }
++                    }}
++                    ref={readingView ? phoneItem.ref : undefined}
++                  >
++                    <PhoneReadingView
++                      itemControlsHost={readingView ? phoneItemControlsHost : null}
++                      onBack={readingView ? paneSelection.close : undefined}
++                      row={subject}
++                      selectionShown={readingView && bulkBarShown}
++                      steps={phoneItem.steps}
++                      strip={readingView || tightHead}
++                      viewRef={holdPane}
++                    >
++                      {readingPane}
++                    </PhoneReadingView>
++                  </div>
+                 )}
+               </section>
+             </BulkSnoozingContext>
+diff --git a/packages/dispatch/web/src/features/inbox/ReadingPane.test.tsx b/packages/dispatch/web/src/features/inbox/ReadingPane.test.tsx
+index 67fa362458a0c8d2534ba7f59b6b6aab1420db28..cbb07cb8ff3b8d7f33b8511398251c56e9827465 100644
+--- a/packages/dispatch/web/src/features/inbox/ReadingPane.test.tsx
++++ b/packages/dispatch/web/src/features/inbox/ReadingPane.test.tsx
+@@ -433,7 +433,13 @@ test("Approve hands the focus on once its write lands", async () => {
+             <main>
+               <button type="button">Resize reading pane</button>
+               {selected ? (
+-                <ApprovalPaneControls artifact={artifact} ask={ask} onAnswered={onAnswered} />
++                <ApprovalPaneControls
++                  artifact={artifact}
++                  ask={ask}
++                  canActivateReview={() => true}
++                  onAnswered={onAnswered}
++                  reviewReady
++                />
+               ) : null}
+             </main>
+           </AskAssignWritesProvider>
+diff --git a/packages/dispatch/web/src/features/inbox/ReadingPane.tsx b/packages/dispatch/web/src/features/inbox/ReadingPane.tsx
+index eb50864c2ebb558b17b30b022899ee9b3c3cbecb..1975ea8e3ef82e93a3445d3d1a88ae152c5cb1f8 100644
+--- a/packages/dispatch/web/src/features/inbox/ReadingPane.tsx
++++ b/packages/dispatch/web/src/features/inbox/ReadingPane.tsx
+@@ -14,7 +14,7 @@ import {
+ import { Link } from "react-router-dom";
+ import { buildIssuePath } from "../refs/page-routes";
+ import "./inbox-document-review.css";
+-import { artifactVersionKey, isText } from "../../api/artifact-version";
++import { artifactVersionKey, isText, RENDERED_DOCUMENT_VERSION } from "../../api/artifact-version";
+ import { api } from "../../api/client";
+ import { inboxRowSnapshotAt, whoAmIQuery } from "../../api/queries";
+ import type { Artifact, ArtifactVersionContent, AskApproval, InboxRow } from "../../api/types";
+@@ -37,7 +37,6 @@ import { VersionView } from "../doc/VersionView";
+ import { MarkdownBody } from "../refs/MarkdownBody";
+ import { WHOLE_TEXT } from "../refs/task-comments";
+ import { ariaKeyshortcuts, useActionKeys } from "../shell/keymap";
+-import { PANE_APPROVAL_REVISION, PANE_APPROVAL_VERSION } from "./ReadingView";
+ import { textSourceOf } from "../refs/text-references";
+ import { quoteInto, useQuoteTargetRef } from "../threads/quote-reply";
+ import { useThreadOrder } from "../threads/thread-order";
+@@ -63,6 +62,7 @@ import {
+ } from "./PaneDocument";
+ import { holdSection, type SectionHold } from "./pane-placement";
+ import { ApprovalLines, openPagePath } from "./ReadingPaneHead";
++import { PANE_APPROVAL_REVISION, PANE_APPROVAL_VERSION, renderedApprovalVersion } from "./ReadingView";
+ import { ReadingViewSlotsContext } from "./reading-view-slots";
+ import { isUnassigned } from "./sections";
+ import { ThreadPane } from "./ThreadPane";
+@@ -110,21 +110,10 @@ function columnHead({ ask, viewer }: PaneFlowProps, sectionBlockId?: string) {
+   };
+ }
+ 
+-function QuestionCard({
+-  approvalArtifact,
+-  ask,
+-  onAnswered,
+-  viewer,
+-}: PaneFlowProps & { approvalArtifact?: Artifact | undefined }): ReactNode {
++function QuestionCard({ ask, onAnswered, viewer }: PaneFlowProps): ReactNode {
+   return (
+     <AskCard
+-      approvalState={
+-        approvalArtifact === undefined ? (
+-          <ApprovalLines gate={rowApprovalGate({ ask, kind: "ask" })} />
+-        ) : (
+-          <ApprovalPaneControls artifact={approvalArtifact} ask={ask} onAnswered={onAnswered} />
+-        )
+-      }
++      approvalState={<ApprovalLines gate={rowApprovalGate({ ask, kind: "ask" })} />}
+       ask={ask}
+       head={columnHead({ ask, onAnswered, viewer })}
+       initialThread={{ ask, ...ask.thread }}
+@@ -144,25 +133,35 @@ function CardBody(flow: PaneFlowProps): ReactNode {
+   );
+ }
+ 
+-function useMarkedBlocks(content: RefObject<HTMLDivElement | null>, version: string): number {
+-  const [marked, setMarked] = useState(0);
++function useRenderedApproval(content: RefObject<HTMLDivElement | null>, version: string) {
++  const [state, setState] = useState({ version: "", marked: 0, rendered: null as string | null });
+   useEffect(() => {
+     const drawn = content.current;
+     if (drawn === null) {
+       return;
+     }
+-    const read = () => setMarked(drawn.querySelectorAll(`.${CHANGED_BLOCK_CLASS}`).length);
++    const read = () => {
++      const marked = drawn.querySelectorAll(`.${CHANGED_BLOCK_CLASS}`).length;
++      const rendered =
++        drawn.querySelector(`[${RENDERED_DOCUMENT_VERSION}]`)?.getAttribute(RENDERED_DOCUMENT_VERSION) ??
++        null;
++      setState((previous) =>
++        previous.version === version && previous.marked === marked && previous.rendered === rendered
++          ? previous
++          : { version, marked, rendered }
++      );
++    };
+     read();
+     const watching = new MutationObserver(read);
+     watching.observe(drawn, {
+-      attributeFilter: ["class"],
++      attributeFilter: ["class", RENDERED_DOCUMENT_VERSION],
+       attributes: true,
+       childList: true,
+       subtree: true,
+     });
+     return () => watching.disconnect();
+   }, [content, version]);
+-  return marked;
++  return state.version === version ? state : { marked: 0, rendered: null };
+ }
+ 
+ export function ApprovalExchange({ ask }: { ask: InboxRow }): ReactNode {
+@@ -212,12 +211,13 @@ export function readInboxApprovalVersion(
+ ): number | undefined {
+   const id = ask.approval?.artifact_id;
+   if (id === undefined) return undefined;
+-  const artifact = queryClient.getQueryData(artifactQueryOptions(id).queryKey);
++  const read = queryClient.getQueryState<Artifact>(artifactQueryOptions(id).queryKey);
++  const artifact = read?.status === "success" ? read.data : undefined;
+   const latest =
+     artifact === undefined ? undefined : versionsNewestFirst(artifact.versions)[0]?.number;
+   if (latest === undefined || requestedInboxVersion(ask, id) !== latest) return undefined;
+-  const content = queryClient.getQueryData<ArtifactVersionContent>(artifactVersionKey(id, latest));
+-  return content === undefined ? undefined : latest;
++  const text = queryClient.getQueryState<ArtifactVersionContent>(artifactVersionKey(id, latest));
++  return text?.status === "success" && isText(text.data) ? latest : undefined;
+ }
+ 
+ function ApprovalBody({
+@@ -319,7 +319,7 @@ function ApprovalBody({
+   }, [opened]);
+ 
+   const versionKey = `${artifactId}:${latestVersion}`;
+-  const marked = useMarkedBlocks(panel, versionKey);
++  const { marked, rendered } = useRenderedApproval(panel, versionKey);
+ 
+   const askId = ask.id;
+   const nextChange = useCallback(() => {
+@@ -365,20 +365,27 @@ function ApprovalBody({
+       user === undefined ||
+       latestVersion === undefined ||
+       (approvedVersion != null && baselineQuery.isPending);
+-    // The request and its summary stay above the reply exchange even when it wraps on a phone.
+-    // Keep the document's own loading floor independent of the height of those replies.
++    const versionFailed =
++      failed || selected?.state === "failed" || versionQuery.isError || baselineQuery.isError;
++    const matchesRequest =
++      !opening &&
++      !versionFailed &&
++      versionQuery.isSuccess &&
++      isText(versionQuery.data) &&
++      artifactId === leadId &&
++      latestVersion === versions[0]?.number &&
++      latestVersion === requestedInboxVersion(ask, artifactId) &&
++      documents.every(({ state }) => state === "approved" || state === "awaiting");
++    const reviewReady = matchesRequest && rendered === String(latestVersion);
++    // The editor may tear down its text before the mutation observer updates the controls.
++    const canActivateReview = () =>
++      reviewReady && renderedApprovalVersion(scroller.current) === String(latestVersion);
+     return (
+       <div
+         data-inbox-approval-content=""
+         {...{
+           [PANE_APPROVAL_REVISION]: ask.edited_at,
+-          [PANE_APPROVAL_VERSION]:
+-            !opening &&
+-            versionQuery.isSuccess &&
+-            artifactId === leadId &&
+-            latestVersion === requestedInboxVersion(ask, artifactId)
+-              ? latestVersion
+-              : undefined,
++          [PANE_APPROVAL_VERSION]: matchesRequest ? latestVersion : undefined,
+         }}
+       >
+         {question}
+@@ -442,47 +449,55 @@ function ApprovalBody({
+               </button>
+             )}
+           </div>
+-          <ApprovalPaneControls artifact={lead} ask={ask} documentsShown onAnswered={onAnswered} />
++          <ApprovalPaneControls
++            artifact={lead}
++            ask={ask}
++            canActivateReview={canActivateReview}
++            documentsShown
++            onAnswered={onAnswered}
++            reviewReady={reviewReady}
++          />
+         </section>
+         <div ref={panel} data-approval-panel="">
+-        <ApprovalDocumentFloor per={versionKey}>
+-          {selected?.state === "failed" || versionQuery.isError || baselineQuery.isError ? (
+-            <QueryError
+-              message="Could not read the selected document version."
+-              onRetry={() => {
+-                if (selected?.state === "failed") selected.retry?.();
+-                if (versionQuery.isError) void versionQuery.refetch();
+-                if (baselineQuery.isError) void baselineQuery.refetch();
+-              }}
+-            />
+-          ) : opening ? (
+-            <LoadingSkeleton label={`Opening ${approval.name}`} />
+-          ) : (
+-            <VersionView
+-              key={versionKey}
+-              artifactId={artifact.id}
+-              // The pane names no asker over a stored version, so it passes no ask rows. Each
+-              // block's answer is the server's read of its ask (`servedAsk`).
+-              asks={[]}
+-              changeBaseline={changeBaseline}
+-              createdAt={
+-                (artifact.versions ?? []).find((version) => version.number === latestVersion)
+-                  ?.created_at
+-              }
+-              definePlace={documentPlace(artifact)}
+-              highlight={undefined}
+-              issueKey={artifact.issue_key}
+-              keyScope="inbox"
+-              owner={
+-                artifact.issue_key === null
+-                  ? { project: artifact.project, slug: artifact.slug }
+-                  : undefined
+-              }
+-              servedAsk={servedAsk}
+-              version={latestVersion}
+-            />
+-          )}
+-        </ApprovalDocumentFloor>
++          <ApprovalDocumentFloor per={versionKey}>
++            {versionFailed ? (
++              <QueryError
++                message="Could not read the selected document version."
++                onRetry={() => {
++                  if (failed) void artifactQuery.refetch();
++                  if (selected?.state === "failed") selected.retry?.();
++                  if (versionQuery.isError) void versionQuery.refetch();
++                  if (baselineQuery.isError) void baselineQuery.refetch();
++                }}
++              />
++            ) : opening ? (
++              <LoadingSkeleton label={`Opening ${approval.name}`} />
++            ) : (
++              <VersionView
++                key={versionKey}
++                artifactId={artifact.id}
++                // The pane names no asker over a stored version, so it passes no ask rows. Each
++                // block's answer is the server's read of its ask (`servedAsk`).
++                asks={[]}
++                changeBaseline={changeBaseline}
++                createdAt={
++                  (artifact.versions ?? []).find((version) => version.number === latestVersion)
++                    ?.created_at
++                }
++                definePlace={documentPlace(artifact)}
++                highlight={undefined}
++                issueKey={artifact.issue_key}
++                keyScope="inbox"
++                owner={
++                  artifact.issue_key === null
++                    ? { project: artifact.project, slug: artifact.slug }
++                    : undefined
++                }
++                servedAsk={servedAsk}
++                version={latestVersion}
++              />
++            )}
++          </ApprovalDocumentFloor>
+         </div>
+       </div>
+     );
+@@ -495,14 +510,6 @@ function ApprovalBody({
+       head={null}
+       scroller={scroller}
+     >
+-      {failed ? (
+-        <QuestionCard
+-          approvalArtifact={artifact}
+-          ask={ask}
+-          onAnswered={onAnswered}
+-          viewer={viewer}
+-        />
+-      ) : (
+         <div
+           className="review-reading"
+           data-managing={managing}
+@@ -559,7 +566,6 @@ function ApprovalBody({
+             variant="full"
+           />
+         </div>
+-      )}
+     </PaneFrame>
+   );
+ }
+diff --git a/packages/dispatch/web/src/features/inbox/ReadingView.tsx b/packages/dispatch/web/src/features/inbox/ReadingView.tsx
+index 653871d80ae6c234581bb61e08705282b7c1384b..730e670dd27b3000cdae5abe157229e79a14a869 100644
+--- a/packages/dispatch/web/src/features/inbox/ReadingView.tsx
++++ b/packages/dispatch/web/src/features/inbox/ReadingView.tsx
+@@ -1,7 +1,6 @@
+-import { type RefObject, useLayoutEffect, useRef, useState } from "react";
++import { type RefObject, useLayoutEffect, useState } from "react";
+ 
+ import { RENDERED_DOCUMENT_VERSION } from "../../api/artifact-version";
+-import { focusLost } from "../../components/focus-place";
+ import { PRIORITY_TRIGGER_SELECTOR } from "../../components/list/priority";
+ import { openListMenu } from "../../components/MultiSelect";
+ import { useLeavingWatch } from "../../hooks/useFocusHandOff";
+@@ -108,80 +107,6 @@ function landingIn(view: HTMLElement, askId: string, target: ReadingViewTarget):
+   }
+ }
+ 
+-export function useAnswerFocusAcrossInboxSplit(
+-  columns: boolean,
+-  openId: string | undefined,
+-  viewRef: RefObject<HTMLElement | null>
+-): void {
+-  const lastColumns = useRef(columns);
+-  const pending = useRef<{
+-    readonly openId: string;
+-    readonly source: HTMLTextAreaElement;
+-    readonly selector: string;
+-    readonly start: number;
+-    readonly end: number;
+-    readonly direction: "backward" | "forward" | "none";
+-  } | undefined>(undefined);
+-
+-  if (lastColumns.current !== columns) {
+-    lastColumns.current = columns;
+-    const source = document.activeElement;
+-    pending.current = undefined;
+-    if (
+-      source instanceof HTMLTextAreaElement &&
+-      viewRef.current?.contains(source) === true &&
+-      openId !== undefined
+-    ) {
+-      const card = source.closest("[data-ask-card]")?.getAttribute("data-ask-card");
+-      const selector =
+-        card !== undefined && card !== null && source.matches("[data-ask-answer]")
+-          ? `[data-ask-card="${CSS.escape(card)}"] [data-ask-answer]`
+-          : source.matches(INBOX_REPLY_FIELD_SELECTOR)
+-            ? INBOX_REPLY_FIELD_SELECTOR
+-            : undefined;
+-      if (selector !== undefined) {
+-        pending.current = {
+-          direction: source.selectionDirection,
+-          end: source.selectionEnd,
+-          openId,
+-          selector,
+-          source,
+-          start: source.selectionStart,
+-        };
+-      }
+-    }
+-  }
+-
+-  useLayoutEffect(() => {
+-    const held = pending.current;
+-    if (held === undefined) return;
+-    if (held.openId !== openId || held.source.isConnected) {
+-      pending.current = undefined;
+-      return;
+-    }
+-    const view = viewRef.current;
+-    if (view === null) return;
+-    const land = () => {
+-      if (!focusLost() && !document.activeElement?.matches(PANE_SCROLLER_SELECTOR)) {
+-        pending.current = undefined;
+-        return true;
+-      }
+-      const answer = view.querySelector<HTMLTextAreaElement>(held.selector);
+-      if (answer === null) return false;
+-      pending.current = undefined;
+-      answer.focus({ preventScroll: true });
+-      answer.setSelectionRange(held.start, held.end, held.direction);
+-      return true;
+-    };
+-    if (land()) return;
+-    const observer = new MutationObserver(() => {
+-      if (land()) observer.disconnect();
+-    });
+-    observer.observe(view, { childList: true, subtree: true });
+-    return () => observer.disconnect();
+-  });
+-}
+-
+ export function usePendingLanding<T>({
+   rootRef,
+   openId,
+diff --git a/packages/dispatch/web/src/features/inbox/useInboxLayout.ts b/packages/dispatch/web/src/features/inbox/useInboxLayout.ts
+index 77910be904b12101e2bca2441f6b9349e72d77ec..769f7cd7d5f193be257896cff792e4a5fc86ced1 100644
+--- a/packages/dispatch/web/src/features/inbox/useInboxLayout.ts
++++ b/packages/dispatch/web/src/features/inbox/useInboxLayout.ts
+@@ -14,6 +14,7 @@
+ import { type RefObject, useLayoutEffect, useRef, useState } from "react";
+ 
+ import { putTheBoxAt } from "../doc/readers-place";
++import { focusOnDocument } from "../shell/roving";
+ import {
+   INBOX_PHONE_VIEWPORT_QUERY,
+   INBOX_TIGHT_HEAD_QUERY,
+@@ -112,8 +113,23 @@ export function useSearchFocusAcrossLayouts(
+     layoutWas.current = phonePage;
+     heldFocus.current = search.current !== null && document.activeElement === search.current;
+   }
++  // A new press takes precedence even if its control has not received focus yet.
++  useLayoutEffect(() => {
++    const cancel = () => {
++      heldFocus.current = false;
++    };
++    const listening = new AbortController();
++    const options = { capture: true, signal: listening.signal };
++    document.addEventListener("pointerdown", cancel, options);
++    document.addEventListener("click", cancel, options);
++    return () => listening.abort();
++  }, []);
+   useLayoutEffect(() => {
+     if (!heldFocus.current) return;
++    if (!focusOnDocument() && document.activeElement !== search.current) {
++      heldFocus.current = false;
++      return;
++    }
+     if (fallbackFocus !== undefined) {
+       const stop = fallbackFocus();
+       if (stop === null) return;

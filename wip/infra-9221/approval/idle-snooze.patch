@@ -1,0 +1,18 @@
+diff --git a/packages/dispatch/web/src/features/inbox/Inbox.tsx b/packages/dispatch/web/src/features/inbox/Inbox.tsx
+index 8452348388289b229182aa275ae33810aaa51458..3b263384464381bd64b9ec81fa7d3a3debffea40 100644
+--- a/packages/dispatch/web/src/features/inbox/Inbox.tsx
++++ b/packages/dispatch/web/src/features/inbox/Inbox.tsx
+@@ -3696,6 +3696,13 @@ function InboxBody({
+         }
+         const row = rowAround(document.activeElement);
+         if (row === focusedRow()) {
++          // The Snooze shortcut returns to its row. While the write is pending, Escape
++          // goes to the selection bar so the next Escape can clear the marks.
++          const id = row?.dataset.inboxRow;
++          if (id !== undefined && bulkSnoozing.has(id)) {
++            bulkBarRef.current?.focus();
++            return;
++          }
+           // The focus falls to the body, which takes no `focusin`, so `rowFocus` is cleared here.
+           row?.blur();
+           rowFocus.current = null;
