@@ -934,7 +934,7 @@ func taskLifecycleStops(snapshot dispatch.WorkflowSnapshot, change intake.TaskIs
 }
 
 func missedEventSnapshot(snapshot dispatch.WorkflowSnapshot, fact intake.DispatchIssue) dispatch.WorkflowSnapshot {
-	snapshot.Status, snapshot.Labeled = fact.Status, fact.HandedOver
+	snapshot.Status, snapshot.Labeled, snapshot.Open = fact.Status, fact.HandedOver, snapshot.Open && fact.Status != record.DoneStatus
 	return snapshot
 }
 
