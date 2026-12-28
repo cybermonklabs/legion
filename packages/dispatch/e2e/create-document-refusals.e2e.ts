@@ -15,9 +15,14 @@ import {
   getProjectArtifact,
   listIssueArtifacts,
   patchIssue,
+  renameArtifact,
 } from "./api";
 import { barAction } from "./filters";
+import { watchLiveSockets } from "./live-socket-watch";
+import { sql } from "./psql";
 import { resetDatabase } from "./reset";
+import { expectMountedRows, readsOf, WINDOW_VIEWPORT } from "./row-window";
+import { expectQueriesSettled, watchApiRequests } from "./traffic";
 import { signIn } from "./users";
 
 test.beforeEach(async ({ context }) => {
@@ -175,4 +180,203 @@ test("a project refuses a title it already holds and takes one whose slug is a r
   await form.getByRole("button", { name: "Create" }).click();
   await expect(page).toHaveURL("/projects/CORE/documents/plan-md");
   expect((await getProjectArtifact("CORE", "plan-md")).name).toBe("Plan.md");
+});
+
+const DOCUMENT_ROW_FLOOR_PX = 40;
+
+const OVERSCAN = 12;
+
+const DOCUMENT_PAGE_ROWS = 50;
+
+const MOST_DOCUMENT_ROWS = Math.ceil(WINDOW_VIEWPORT.height / DOCUMENT_ROW_FLOOR_PX) + 2 * OVERSCAN;
+
+// SLOW(>=2s): 1,000 project documents seeded in SQL and three pages scrolled through.
+test("project Documents mount one window of a thousand documents, and a title held beyond the first page is refused", async ({
+  page,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  await sql(`
+    insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by, created_at)
+    select ('00000000-0000-4000-8000-' || lpad(n::text, 12, '0'))::uuid, null, 'CORE',
+           'note-' || n || '-md', 'Note ' || n, 'doc', '{"kind":"user","id":"alice"}',
+           timestamptz '2026-01-01 00:00:00Z' + make_interval(secs => n)
+      from generate_series(1, 1000) n
+  `);
+  await page.setViewportSize(WINDOW_VIEWPORT);
+  const cursors: string[] = [];
+  const order: string[] = [];
+  const listRead = (url: URL) =>
+    url.pathname === "/api/v2/projects/CORE/artifacts" &&
+    url.searchParams.get("issue") === "none" &&
+    !url.searchParams.has("slug") &&
+    !url.searchParams.has("name");
+  const pageRead = (url: URL) =>
+    listRead(url) && url.searchParams.get("limit") === String(DOCUMENT_PAGE_ROWS);
+  page.on("response", async (response) => {
+    if (response.request().method() !== "GET" || !pageRead(new URL(response.url()))) return;
+    const body = (await response.json()) as { after: string; items: { id: string }[] };
+    cursors.push(body.after);
+    order.push(...body.items.map((item) => item.id));
+  });
+  const reads = readsOf(
+    page,
+    (request) => request.method() === "GET" && listRead(new URL(request.url()))
+  );
+
+  await page.goto("/projects/CORE/documents");
+  const mounted = page.locator('section[aria-label="Project documents"] li[aria-label^="Note "]');
+  await expect(mounted.first()).toBeVisible();
+  expect(await mounted.count(), "Documents mount more than one window of rows").toBeLessThanOrEqual(
+    MOST_DOCUMENT_ROWS
+  );
+  const list = page.getByRole("list", { name: "1000 project documents" });
+  await expect.poll(() => order.length).toBe(50);
+  const rows = { key: "data-window-row", rows: '[aria-label="1000 project documents"] > li' };
+  await expectMountedRows(page, { ...rows, max: MOST_DOCUMENT_ROWS, order });
+  expect(reads, "a page was read before the reader reached the end").toHaveLength(1);
+
+  for (const pages of [2, 3]) {
+    const after = cursors.at(-1);
+    expect(after, "the preceding response omitted its continuation").toBeTruthy();
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    await expect.poll(() => reads.length).toBe(pages);
+    await expect.poll(() => order.length).toBe(pages * 50);
+    const request = reads.at(-1);
+    if (!request) throw new Error("no document page was read");
+    expect(new URL(request.url()).searchParams.get("after")).toBe(after);
+    expect(new Set(order).size, "a document appeared on two pages").toBe(order.length);
+    await expectMountedRows(page, { ...rows, max: MOST_DOCUMENT_ROWS, order });
+  }
+  await expect(list.locator(`[data-window-row="${order[0]}"]`)).toHaveCount(0);
+
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await page.getByRole("button", { name: "New document" }).click();
+  const form = newDocumentForm(page);
+  await form.getByRole("textbox", { name: "Title" }).fill("Note 999");
+  await form.getByRole("button", { name: "Create" }).click();
+  await expect(form.getByRole("alert")).toHaveText(
+    "A document on this project already holds that title: Note 999."
+  );
+});
+
+async function openLaterDocument(page: Page, removeEarlier = false) {
+  await createProject({ key: "CORE", name: "Core" });
+  await sql(`
+    insert into artifacts (issue_key, project_key, slug, name, kind, created_by, created_at)
+    select null, 'CORE', 'entry-' || n, 'Entry ' || n,
+           case when n = 55 then 'file' else 'doc' end, '{"kind":"user","id":"alice"}',
+           timestamptz '2026-01-01 00:00:00Z' + make_interval(secs => n)
+      from generate_series(1, 55) n
+  `);
+  await page.setViewportSize(WINDOW_VIEWPORT);
+  const sockets = watchLiveSockets(page);
+  await page.goto("/projects/CORE/documents");
+  await expect.poll(() => sockets.received.includes("events_start")).toBe(true);
+  const later = page.getByRole("link", { exact: true, name: "Entry 55" });
+  await expect(page.getByRole("list", { name: "55 project documents" })).toBeVisible();
+  if (removeEarlier) {
+    const removed = await sql(`
+      with removed as (
+        delete from artifacts where project_key = 'CORE' and slug = 'entry-1' returning name
+      ) select name from removed
+    `);
+    expect(removed).toBe("Entry 1");
+  }
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  await expect(later, "the last project artifact must be reachable on page two").toBeVisible();
+  return later;
+}
+
+test("Documents keeps a focus stop when a write trims the focused page", async ({ page }) => {
+  const later = await openLaterDocument(page);
+  await later.focus();
+  await expect(later).toBeFocused();
+  await createProjectDocument("CORE", { content: "# New\n", name: "New" });
+  const list = page.getByRole("list", { name: "56 project documents" });
+  await expect(list).toBeVisible();
+  await expect(list, "a refresh removed the focused document without a handoff").toBeFocused();
+});
+
+test("Documents reaches a second page and checks a file title with the preceding server", async ({
+  page,
+}) => {
+  await openLaterDocument(page, true);
+  const first = page.getByRole("link", { exact: true, name: "Entry 51" });
+  await expect(first, "deleting Entry 1 skipped Entry 51 at the page boundary").toBeVisible();
+  await page.getByRole("button", { name: "New document" }).click();
+  const form = newDocumentForm(page);
+  await form.getByRole("textbox", { name: "Title" }).fill("Entry 55");
+  await form.getByRole("button", { name: "Create" }).click();
+  await expect(form.getByRole("alert")).toHaveText(
+    "An artifact on this project already holds that title: Entry 55."
+  );
+});
+
+test("the project document cursor grants no access and cannot change the project or owner", async ({
+  page,
+  playwright,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  await createProject({ key: "OTHER", name: "Other" });
+  const issue = await createIssue({ project: "CORE", title: "Issue owner" });
+  await sql(`
+    insert into artifacts (issue_key, project_key, slug, name, kind, created_by, created_at)
+    select owner, project, 'note-' || n, 'Note ' || n, 'doc', '{"kind":"user","id":"alice"}',
+           timestamptz '2026-01-01 00:00:00Z' + make_interval(secs => n)
+      from (values (1, 'CORE', null), (2, 'OTHER', null),
+                   (3, 'CORE', '${issue.key}'), (4, 'CORE', null)) as notes(n, project, owner)
+  `);
+  const list = "/api/v2/projects/CORE/artifacts?issue=none&limit=1";
+  const first = await page.request.get(list);
+  expect(first.status()).toBe(200);
+  const { after, items } = await first.json();
+  expect(items.map((row: { name: string }) => row.name)).toEqual(["Note 1"]);
+  expect(after).toBeTruthy();
+  const next = `${list}&after=${encodeURIComponent(after)}`;
+  const guest = await playwright.request.newContext({ baseURL: dashboardOrigin });
+  try {
+    expect((await guest.get(next)).status()).toBe(401);
+  } finally {
+    await guest.dispose();
+  }
+  expect((await page.request.get(`${list}&after=invalid`)).status()).toBe(400);
+  const second = await page.request.get(next);
+  expect(second.status()).toBe(200);
+  expect(await second.json()).toMatchObject({ items: [{ name: "Note 4" }], total: 2 });
+});
+
+test("open Documents reflects the server's create and rename without a second version", async ({
+  page,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const traffic = watchApiRequests(page);
+  const sockets = watchLiveSockets(page);
+  const reads = readsOf(page, (request) => {
+    const url = new URL(request.url());
+    return (
+      request.method() === "GET" &&
+      url.pathname === "/api/v2/projects/CORE/artifacts" &&
+      url.searchParams.get("issue") === "none"
+    );
+  });
+  await page.goto("/projects/CORE/documents");
+  await expect.poll(() => sockets.received.includes("events_start")).toBe(true);
+  await expectQueriesSettled(page, traffic, () =>
+    expect(page.getByText("No documents yet.")).toBeVisible()
+  );
+  expect(reads).toHaveLength(1);
+  const { artifact } = await createProjectDocument("CORE", {
+    content: "# Notes\n\nBefore review.\n",
+    name: "Draft",
+  });
+  const draft = page.getByRole("link", { exact: true, name: "Draft" });
+  await expectQueriesSettled(page, traffic, () => expect(draft).toBeVisible());
+  expect(reads).toHaveLength(2);
+  await renameArtifact(artifact.id, { name: "Approved" });
+  await expectQueriesSettled(page, traffic, () =>
+    expect(page.getByRole("link", { exact: true, name: "Approved" })).toBeVisible()
+  );
+  await expect(draft).toHaveCount(0);
+  expect(reads).toHaveLength(3);
+  expect((await getProjectArtifact("CORE", artifact.slug)).versions).toHaveLength(1);
 });
