@@ -1,7 +1,6 @@
 package api
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"crypto/hmac"
@@ -1803,7 +1802,8 @@ func (s *server) runMeaningSearchWithFallback(ctx context.Context, parameters se
 		accesslog.NoteSearchFallback(ctx, searchFallbackKeyword)
 	}
 	trace := searchTraceOf(ctx)
-	fallback := trace.handOffStatement(searchOutcomeTimedOut, searchStepKeywordFallback)
+	trace.endStatement(ctx, searchFailed(ctx, err))
+	fallback := trace.start(searchStepKeywordFallback)
 	response, fallbackErr := s.runKeywordSearch(fallbackCtx, parameters, bound)
 	fallback.end(searchKeywordFallbackOutcome(ctx, fallbackCtx, fallbackErr))
 	trace.noteMeaningTimeout()
@@ -1882,7 +1882,8 @@ func (s *server) runHedgedMeaningSearch(ctx context.Context, parameters searchPa
 		accesslog.NoteSearchFallback(ctx, searchFallbackKeyword)
 	}
 	trace := searchTraceOf(ctx)
-	fallback := trace.handOffStatement(searchOutcomeTimedOut, searchStepKeywordFallback)
+	trace.endStatement(ctx, searchFailed(ctx, err))
+	fallback := trace.start(searchStepKeywordFallback)
 	keyword := <-read
 	fallback.end(keyword.outcome)
 	trace.noteMeaningTimeout()

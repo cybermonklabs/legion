@@ -351,14 +351,6 @@ func (t *searchTrace) endStatement(ctx context.Context, err error) {
 	}
 }
 
-func (t *searchTrace) handOffStatement(outcome, next string) searchStepClock {
-	if t != nil && t.statement.trace != nil {
-		t.statement.end(outcome)
-		t.statement = searchStepClock{}
-	}
-	return t.start(next)
-}
-
 func (c searchStepClock) endEmbedding(reason string, calls *embed.CallLog) {
 	us := c.end(embeddingOutcome(reason))
 	if c.trace != nil {

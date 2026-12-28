@@ -319,16 +319,24 @@ func TestASearchThatLosesItsTransactionToAnItemAnswersByKeywords(t *testing.T) {
 	w := newForcedWalkWorld(t)
 	w.served.meaningArmsInline = true
 	target := "/api/v1/search/results?" + url.Values{"q": {"meridian"}, "kind": {"issue"}}.Encode()
-	for _, state := range []string{pgerrcode.LockNotAvailable, pgerrcode.DivisionByZero} {
-		w.served.beforeMeaningItem = func(context.Context, meaningItemSeen) []string {
-			return []string{meaningItemRelease, `do $$ begin raise exception using errcode = '` + state + `'; end $$`}
-		}
-		response := dispatchRequest(t, w.handler, http.MethodGet, target, nil, walkTwinReader)
-		w.served.detached.Wait()
-		wantStatus(t, "the search whose item failed with "+state+" and no savepoint", response, http.StatusOK)
-		if degraded := armsDegraded(t, response); degraded != contracts.SearchDegradedMeaningTimeout {
-			t.Errorf("the search whose item failed with %s and no savepoint answered marked %q, want the keyword fallback's %s",
-				state, degraded, contracts.SearchDegradedMeaningTimeout)
+	for _, hedge := range []time.Duration{0, time.Hour} {
+		w.served.deps.SearchHedgeAfter = hedge
+		for _, state := range []string{pgerrcode.LockNotAvailable, pgerrcode.DivisionByZero} {
+			w.served.beforeMeaningItem = func(context.Context, meaningItemSeen) []string {
+				return []string{meaningItemRelease, `do $$ begin raise exception using errcode = '` + state + `'; end $$`}
+			}
+			response := dispatchRequest(t, w.handler, http.MethodGet, target, nil, walkTwinReader)
+			w.served.detached.Wait()
+			what := fmt.Sprintf("the search (hedge %v) whose item failed with %s and no savepoint", hedge, state)
+			wantStatus(t, what, response, http.StatusOK)
+			if degraded := armsDegraded(t, response); degraded != contracts.SearchDegradedMeaningTimeout {
+				t.Errorf("%s answered marked %q, want the keyword fallback's %s", what, degraded, contracts.SearchDegradedMeaningTimeout)
+			}
+			steps := oneSearchRecord(t, w.database, `id = $1::uuid`, searchIDOf(t, what, response)).Steps
+			at := slices.Index(searchStepNames(steps), searchStepStatement)
+			if at < 0 || steps[at].Outcome != searchOutcomeFailed {
+				t.Errorf("%s records the steps %+v, want its statement %s, since no bound ended it", what, steps, searchOutcomeFailed)
+			}
 		}
 	}
 }
