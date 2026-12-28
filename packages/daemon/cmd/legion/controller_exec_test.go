@@ -21,6 +21,7 @@ import (
 const controllerExecPath = "/api/v1/namespaces/legion/pods/issue/exec"
 
 func TestControllerExecStreams(t *testing.T) {
+	t.Parallel()
 	upgrader := websocket.Upgrader{Subprotocols: []string{"v5.channel.k8s.io"}}
 	argv := []string{"sh", "-c", "cat; echo stderr >&2; exit 42"}
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -72,6 +73,7 @@ func TestControllerExecStreams(t *testing.T) {
 }
 
 func TestControllerExecCancelsConnection(t *testing.T) {
+	t.Parallel()
 	upgrader := websocket.Upgrader{Subprotocols: []string{"v5.channel.k8s.io"}}
 	ctx, cancel := context.WithCancelCause(t.Context())
 	defer cancel(nil)
@@ -107,6 +109,7 @@ func TestControllerExecCancelsConnection(t *testing.T) {
 }
 
 func TestControllerExecReportsServerRefusal(t *testing.T) {
+	t.Parallel()
 	const message = `pods "foreign" is forbidden: controller cannot create resource "pods/exec"`
 	methods := make(chan string, 3)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -139,6 +142,7 @@ func TestControllerExecReportsServerRefusal(t *testing.T) {
 }
 
 func TestControllerExecRejectsSPDYRedirect(t *testing.T) {
+	t.Parallel()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != controllerExecPath {
 			t.Errorf("unexpected %s request to %s", r.Method, r.URL.Path)
@@ -167,6 +171,7 @@ func TestControllerExecRejectsSPDYRedirect(t *testing.T) {
 }
 
 func TestControllerExecRequiresExplicitTargetAndCommand(t *testing.T) {
+	t.Parallel()
 	var stdout, stderr bytes.Buffer
 	args := []string{"legion", "controller", "exec", "--namespace", "legion", "--pod", "issue", "--container", "roles"}
 	if status := run(t.Context(), append(args, "true"), &stdout, &stderr); status != 2 || !strings.Contains(stderr.String(), "follows --") {
