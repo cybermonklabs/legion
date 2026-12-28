@@ -682,6 +682,9 @@ func readerFills(columns []readerColumn) map[string][]readerFill {
 			fill.unasked = strings.NewReplacer("coalesce("+own+" = any(", "coalesce(null = any(", "coalesce(substring("+own+" from ", "coalesce(substring(null from ").Replace
 		case slices.Contains(keys, column.name()):
 			fill.unasked = noRule
+			if column.Column == table.KeyColumn() && RowSecurityClasses.HoldsOwner(column.Table) {
+				fill.set += ", owner = null, " + table.PartiesColumn() + " = null"
+			}
 		default:
 			continue
 		}
@@ -702,6 +705,9 @@ func readerReason(t *testing.T, column readerColumn) string {
 	case !column.text() && !column.json() && column.Type != "bytea":
 		return "a number, a time, a yes or no, or a random id"
 	case slices.ContainsFunc(rowSecurityStoredColumns(RowSecurityClasses, column.Table), func(key RowSecurityColumn) bool { return key.Name == column.Column }):
+		if RowSecurityClasses[column.Table].Unkeyed {
+			return "the class list holds its table as unkeyed, so ReadLoginSQL refuses to render the login's rule for it"
+		}
 		return "what the server stores to say who may read the row"
 	case readerKey.MatchString(column.Column) && !column.Closed:
 		return "an issue that a foreign key keeps in the row's own project"
@@ -821,7 +827,8 @@ func TestTheReadLoginJudgesEachColumnByItself(t *testing.T) {
 	fills := readerFills(columns)
 	for _, column := range columns {
 		name := column.name()
-		if column.Readable && !readerReadsNoRow(t, column.Table) && (column.Closed && !column.vector() || len(fills[name]) > 0) {
+		judged := len(fills[name]) > 0 && !RowSecurityClasses[column.Table].Unkeyed
+		if column.Readable && !readerReadsNoRow(t, column.Table) && (column.Closed && !column.vector() || judged) {
 			if column.Closed {
 				closed++
 				readerExec(t, tx, `savepoint fill`)
