@@ -70,11 +70,22 @@ const (
 	msgidUpdateAsk msgidFamily = "update_ask"
 )
 
-func msgidCases(t *testing.T, each func(t *testing.T, family msgidFamily, caller msgidCaller)) {
+// msgidCases runs a test's four cases: both key families, each with both other callers. With
+// atOnce the four run at the same time; each case has its own rig (its own JetStream server,
+// broker, listener processes and PostgreSQL databases), so they share nothing.
+func msgidCases(t *testing.T, atOnce bool, each func(t *testing.T, family msgidFamily, caller msgidCaller)) {
 	for _, family := range []msgidFamily{msgidOutbox, msgidUpdateAsk} {
 		t.Run(string(family), func(t *testing.T) {
+			if atOnce {
+				t.Parallel()
+			}
 			for _, caller := range []msgidCaller{msgidSharedBearer, msgidNoIdentity} {
-				t.Run(string(caller), func(t *testing.T) { each(t, family, caller) })
+				t.Run(string(caller), func(t *testing.T) {
+					if atOnce {
+						t.Parallel()
+					}
+					each(t, family, caller)
+				})
 			}
 		})
 	}
@@ -82,10 +93,11 @@ func msgidCases(t *testing.T, each func(t *testing.T, family msgidFamily, caller
 
 // TestMsgIDClosureControlFirstCallerWins is the control: with the strict refusal absent on one
 // listener, another caller who gives the exact inputs of a daemon publish stores first, and the
-// daemon's own publish through the other listener on the same stream is answered as a duplicate
-// and stores nothing: the stream keeps the first caller's copy, at its sequence, and no second copy.
+// daemon's own publish through the other listener on the same stream is answered as a duplicate of
+// that caller's copy (the listener's record of the publish names it) and stores nothing: the
+// stream keeps the first caller's copy, at its sequence, and no second copy under any key.
 func TestMsgIDClosureControlFirstCallerWins(t *testing.T) {
-	msgidCases(t, func(t *testing.T, family msgidFamily, caller msgidCaller) {
+	msgidCases(t, false, func(t *testing.T, family msgidFamily, caller msgidCaller) {
 		r := newMsgidRig(t)
 		permissive := r.listener(msgidObserve, caller)
 		fixed := r.listener(msgidEnforce, caller)
@@ -107,7 +119,22 @@ func TestMsgIDClosureControlFirstCallerWins(t *testing.T) {
 		if !slices.EqualFunc(first, after, sameCopy) {
 			t.Fatalf("after the daemon's publish the stream holds %+v, before it %+v: the control expects the first caller's copy alone", after, first)
 		}
-		t.Logf("control holds: %s stored %s first at %+v, and the daemon's publish stored no copy of its own", caller, send.key, first)
+		// Each check below reports on its own. The answer carries no stream sequence, so the copy it
+		// is about is read from the listener's record of the daemon's publish.
+		if named := fixed.daemonAnswerCopy(t); named != first[0].eventID {
+			t.Errorf("the enforcing listener's record of the daemon's publish names the copy %q, want the first caller's copy %s at sequence %d", named, first[0].eventID, first[0].seq)
+		}
+		sent := publishes(daemon)
+		if len(sent) == 0 {
+			t.Fatalf("the daemon's publish made no publish request through the enforcing listener's front: %+v", daemon)
+		}
+		_, payload := sentPublish(t, sent[len(sent)-1].request)
+		if all := r.copiesOf(t, send.key, payload); len(all) != 1 || !sameCopy(all[0], first[0]) {
+			t.Errorf("after the daemon's publish the stream holds %d copies of the message under any key: %+v; the control expects the first caller's copy %+v alone", len(all), all, first)
+		}
+		if !t.Failed() {
+			t.Logf("control holds: %s stored %s first at %+v; the daemon's publish was answered as a duplicate of that copy and stored no copy of its own under any key", caller, send.key, first)
+		}
 	})
 }
 
@@ -115,7 +142,7 @@ func TestMsgIDClosureControlFirstCallerWins(t *testing.T) {
 // calls get the reserved-key refusal and leave no frame under the key; an ordinary publish of the
 // same caller still stores, and the verified daemon then stores one copy, not as a duplicate.
 func TestMsgIDClosureRefusedCallersLeaveNoFrame(t *testing.T) {
-	msgidCases(t, func(t *testing.T, family msgidFamily, caller msgidCaller) {
+	msgidCases(t, false, func(t *testing.T, family msgidFamily, caller msgidCaller) {
 		r := newMsgidRig(t)
 		fixed := r.listener(msgidEnforce, caller)
 		r.listener(msgidObserve, caller) // the second listener on the stream, as in production
@@ -163,8 +190,11 @@ func TestMsgIDClosureRefusedCallersLeaveNoFrame(t *testing.T) {
 // of that answer names the original copy, the one it read at JetStream's sequence; and the stream
 // keeps that one copy of the message under any key. A caller refused in between stores nothing
 // under the key, while its publish under an ordinary key still stores.
+//
+// Its four cases run at once: one after another they took 32.6 s of Go time on a slow build node,
+// where the part's 60 s deadline leaves its waits about 33 s, and its last case ran out of time.
 func TestMsgIDClosureRestartAcksOriginalSequence(t *testing.T) {
-	msgidCases(t, func(t *testing.T, family msgidFamily, caller msgidCaller) {
+	msgidCases(t, true, func(t *testing.T, family msgidFamily, caller msgidCaller) {
 		r := newMsgidRig(t)
 		ctx := t.Context()
 		cfg := workflowConfig(t, r.natsURL)
