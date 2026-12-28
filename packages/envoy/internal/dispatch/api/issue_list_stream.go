@@ -241,8 +241,7 @@ func (stream *issueStream) fail(ctx context.Context, cause string, err error) {
 		cause = accesslog.StreamEndTimeout
 	}
 	slog.Warn("dispatch: a streamed issue listing ended before its last byte", "cause", cause, "error", err)
-	stream.line.End(cause)
-	panic(http.ErrAbortHandler)
+	_, _ = stream.w.Write([]byte("]\n"))
 }
 
 func wholeMilliseconds(d time.Duration) int64 {
