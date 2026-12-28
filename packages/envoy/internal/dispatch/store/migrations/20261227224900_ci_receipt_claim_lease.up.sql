@@ -28,5 +28,5 @@
 alter table ci_receipt_debts add column claimed_at timestamptz;
 alter table ci_receipt_debts add column lease_through bigint;
 alter table ci_receipt_debts add column answer_after timestamptz;
-update ci_receipt_debts set claimed_at = now(), lease_through = claimed_through where claimed_through > answered_through;
+update ci_receipt_debts set claimed_at = now(), lease_through = claimed_through, answer_after = now() where claimed_through > answered_through;
 grant select (claimed_at, lease_through, answer_after) on ci_receipt_debts to dispatch_reader;
