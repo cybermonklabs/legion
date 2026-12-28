@@ -366,11 +366,17 @@ func TestARepeatOverTheHandOverIsKnownAsItsCallersOwnOnlyByWhatThatCallerWrote(t
 		rig := newPassRig(t)
 		rig.claimed(t, passHolder, passRole, "INFRA")
 		item := passEnvelope(passRole, "agent", "", "unsigned-"+id.New(), "the first sender's words")
+		item.InReplyTo, item.Supersedes, item.Urgency, item.ExpectsReply = "an-earlier-event", "an-older-event", "high", contracts.ExpectsReplyOptional
 		first := rig.send(t, passOf(t, passSession(passSender, "INFRA"), item)).require(t, "the send", http.StatusOK)
 		rig.send(t, passOf(t, passSession(passSender, "INFRA"), item)).requireOwnRepeat(t, "the same send again", first.taken.EventID)
 		for name, change := range map[string]func(item *contracts.Envelope){
 			"other words":                          func(item *contracts.Envelope) { item.PayloadSummary = "other words" },
 			"another payload":                      func(item *contracts.Envelope) { item.Payload = `{"other":true}` },
+			"an answer to another message":         func(item *contracts.Envelope) { item.InReplyTo = "another-event" },
+			"no answer to any message":             func(item *contracts.Envelope) { item.InReplyTo = "" },
+			"another message replaced":             func(item *contracts.Envelope) { item.Supersedes = "another-event" },
+			"another urgency":                      func(item *contracts.Envelope) { item.Urgency = "low" },
+			"no reply expected":                    func(item *contracts.Envelope) { item.ExpectsReply = contracts.ExpectsReplyUnset },
 			"the same words from a session's name": func(item *contracts.Envelope) { item.SourceSession = passOther },
 		} {
 			next := item
