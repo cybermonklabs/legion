@@ -8,6 +8,17 @@
   ],
   "routes": [
     {
+      "route": "POST /legion/v1/reviews/pull-creation",
+      "change": "add",
+      "addFieldPaths": [
+        "base",
+        "bootToken",
+        "branch",
+        "generation",
+        "repository"
+      ]
+    },
+    {
       "route": "POST /legion/v1/reviews/retained-input",
       "change": "add",
       "addFieldPaths": [
