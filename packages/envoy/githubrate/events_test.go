@@ -162,11 +162,15 @@ func (h counterHold) String() string {
 // whose body mentions a rate limit. A refusal of no rate (a 401, a 403 of a non-rate message) holds
 // by the first two alone, and a 401 by neither, since its headers describe the caller's address. A
 // hold that ends at a reset names the primary limit as its cause, and any other the secondary
-// limit. No answer is held for less than it was before this rule (today, in each row), and the
-// rule's census of each answer is unchanged: a permission's 403 is still counted as one, whatever
-// its hold. The named reverts: githubrate-counter-hold-by-its-own-classifier,
-// githubrate-counter-hold-ignores-retry-after, githubrate-counter-hold-drops-the-reset-floor,
-// githubrate-counter-hold-floors-take-401 and githubrate-counter-hold-drops-the-unclassified-floor.
+// limit. Only a hold of the secondary limit holds the rate readings (SecondaryUntil), since they
+// read past a primary limit: a primary 403 with no request remaining and a reset leaves it zero,
+// and a secondary 403 with Retry-After sets it to the hold's end. No answer is held for less than
+// it was before this rule (today, in each row), and the rule's census of each answer is
+// unchanged: a permission's 403 is still counted as one, whatever its hold. The named reverts:
+// githubrate-counter-hold-by-its-own-classifier, githubrate-counter-hold-ignores-retry-after,
+// githubrate-counter-hold-drops-the-reset-floor, githubrate-counter-hold-floors-take-401,
+// githubrate-counter-hold-drops-the-unclassified-floor and
+// githubrate-counter-primary-hold-holds-the-readings.
 func TestTheCountersHoldTakesTheRulesReading(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 12, 19, 3, 41, 30, 0, time.UTC)
@@ -250,25 +254,26 @@ func TestTheCountersHoldTakesTheRulesReading(t *testing.T) {
 			counter.SetAccumulator(accumulator, true)
 			client := &http.Client{Transport: counter.Transport("", nil)}
 			call(t, client, url+"/repos/acme/widgets", "Bearer ghs_seven", "ci_reconcile")
-			var got counterHold
-			if until := counter.SecondaryUntil("7"); !until.IsZero() {
-				got.wait = until.Sub(now)
-			}
 			_, taken := accumulator.Take("7")
-			switch {
-			case len(taken) > 1:
+			if len(taken) > 1 {
 				t.Fatalf("the counter took the holds %+v for one answer; want one at most", taken)
-			case len(taken) == 1:
-				got.cause = taken[0].Cause
-				if !taken[0].Until.Equal(now.Add(got.wait)) || !taken[0].StartedAt.Equal(now) {
-					t.Errorf("the counter's hold %+v runs from %s to %s; want it from %s to the installation's SecondaryUntil, %s",
-						taken[0], taken[0].StartedAt, taken[0].Until, now, now.Add(got.wait))
+			}
+			var got counterHold
+			if len(taken) == 1 {
+				got = counterHold{taken[0].Until.Sub(now), taken[0].Cause}
+				if !taken[0].StartedAt.Equal(now) {
+					t.Errorf("the counter's hold %+v starts at %s; want %s, when GitHub answered", taken[0], taken[0].StartedAt, now)
 				}
-			case got.wait != 0:
-				t.Errorf("the counter holds installation 7 until %s and took no hold", now.Add(got.wait))
 			}
 			if got != row.after {
 				t.Errorf("the counter holds installation 7 by %s; want %s (before this rule, %s)", got, row.after, row.today)
+			}
+			var readings time.Time
+			if got.cause == CauseSecondaryLimit {
+				readings = now.Add(got.wait)
+			}
+			if until := counter.SecondaryUntil("7"); !until.Equal(readings) {
+				t.Errorf("the rate readings' hold of installation 7 (SecondaryUntil) ends at %s; want %s, for %s", until, readings, got)
 			}
 			if row.censusPending {
 				return

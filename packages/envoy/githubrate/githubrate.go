@@ -90,6 +90,7 @@ type Counter struct {
 	tokens           map[[sha256.Size]byte]registration
 	counts           map[window]*counted
 	secondary        map[string]time.Time
+	primary          map[string]time.Time
 	appJWT           map[string]int
 	recorder         atomic.Pointer[func(Call)]
 	accumulator      atomic.Pointer[Accumulator]
@@ -132,7 +133,7 @@ func NewCounter() *Counter {
 func NewCounterWithClock(now func() time.Time) *Counter {
 	return &Counter{
 		now: now, tokens: map[[sha256.Size]byte]registration{}, counts: map[window]*counted{},
-		secondary: map[string]time.Time{}, appJWT: map[string]int{},
+		secondary: map[string]time.Time{}, primary: map[string]time.Time{}, appJWT: map[string]int{},
 	}
 }
 
@@ -336,8 +337,10 @@ func mayHold(status int) bool {
 // noteSecondary holds the installation of the registered installation token whose hash the call
 // carried, after GitHub answered it response, for the hold of HoldOf: the refusal rule's reading
 // of the answer over the body the counter peeks, the body of a 403 or a 422 that names no content
-// encoding (holdReadsBody; any other answer's hold is read from its headers alone). The hold names
-// the primary limit as its cause where it ends at a reset, and the secondary limit otherwise.
+// encoding (holdReadsBody; any other answer's hold is read from its headers alone). A hold that
+// ends at a reset names the primary limit as its cause and reaches the accumulator alone, so the
+// rate readings, which read past a primary limit, still read; any other names the secondary limit
+// and also holds the readings (SecondaryUntil).
 func (c *Counter) noteSecondary(hash [sha256.Size]byte, response *http.Response) {
 	c.mu.Lock()
 	held, registered := c.tokens[hash]
@@ -355,15 +358,15 @@ func (c *Counter) noteSecondary(hash [sha256.Size]byte, response *http.Response)
 	if kind == NoLimit {
 		return
 	}
-	cause := CauseSecondaryLimit
-	if kind == PrimaryLimit {
-		cause = CausePrimaryLimit
-	}
 	until := at.Add(wait)
+	holds, cause := c.secondary, CauseSecondaryLimit
+	if kind == PrimaryLimit {
+		holds, cause = c.primary, CausePrimaryLimit
+	}
 	c.mu.Lock()
-	extends := until.After(c.secondary[held.installation])
+	extends := until.After(holds[held.installation])
 	if extends {
-		c.secondary[held.installation] = until
+		holds[held.installation] = until
 	}
 	c.mu.Unlock()
 	if accumulator := c.accumulator.Load(); extends && accumulator != nil && c.secondaryHolds.Load() {
