@@ -618,10 +618,10 @@ func (r *Reconcile) enumerateCheckGaps(ctx context.Context, owner, repo string, 
 				order by earlier.run_id, earlier.requested_at desc
 			) as owed
 			where (owed.outcome is null or owed.outcome = 'unavailable')
-				and not exists (
+				and exists (
 					select from delivery_runs r
-					where r.repo = $5 and r.run_id = owed.run_id and r.workflow_path is not null
-						and not `+workflowPathIsSQL("r.workflow_path", "$4")+`)
+					where r.repo = $5 and r.run_id = owed.run_id
+						and (r.workflow_path is null or `+workflowPathIsSQL("r.workflow_path", "$4")+`))
 			on conflict (repo, requested_at, run_id) do update set attempt = greatest(g.attempt, excluded.attempt)`,
 			request.repo, request.RequestedAt, now, workflowPath, repoFull); err != nil {
 			return fmt.Errorf("carry the gaps earlier requests still owe: %w", err)
@@ -1148,6 +1148,7 @@ func (r *Reconcile) dropCheckGapOfOtherWorkflow(ctx context.Context, request *De
 			settings.DeployRepo, runID).Scan(&storedPath)
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
+			return nil
 		case err != nil:
 			return fmt.Errorf("read the stored run %d: %w", runID, err)
 		case storedPath == nil:
@@ -1157,7 +1158,7 @@ func (r *Reconcile) dropCheckGapOfOtherWorkflow(ctx context.Context, request *De
 				return fmt.Errorf("record workflow %s on the stored run %d: %w", path, runID, err)
 			}
 		case *storedPath == path:
-			stored = true
+			return nil
 		default:
 			return nil
 		}
