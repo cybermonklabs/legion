@@ -55,6 +55,19 @@ func TestSpansFindsEachTokenOfARun(t *testing.T) {
 	}
 }
 
+func TestSpansRetainsGenericMatchAtAnIndependentPosition(t *testing.T) {
+	t.Parallel()
+	token := "Xk29" + "Lm7Qa4" + "Zr81Vw"
+	const assignment = "auth="
+	const header = " Authorization: Bearer "
+	longer := "prefix-" + token
+	other := len(assignment) + len(token) + len(header)
+	want := [][]int{{len(assignment), len(assignment) + len(token)}, {other, other + len(longer)}}
+	if got := Spans(assignment + token + header + longer); !reflect.DeepEqual(got, want) {
+		t.Errorf("Spans = %v, want %v", got, want)
+	}
+}
+
 // TestSpansFindsRandomOpenAIKeysThatEndInADash: an OpenAI project, service account or admin key
 // whose last character is -, and a legacy sk- key that a - follows, are found whole, for keys
 // drawn at random of each length gitleaks' rule names. gitleaks' rule needs a word boundary or a

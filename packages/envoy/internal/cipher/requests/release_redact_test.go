@@ -55,6 +55,9 @@ func TestACommandHoldingAKnownCredentialShapeIsRedacted(t *testing.T) {
 	aws := credentialstest.SecretOf("an AWS access key id")
 	google := credentialstest.SecretOf("a Google OAuth access token")
 	pem := credentialstest.SecretOf("a PEM private key")
+	const opening = ` password="`
+	const visibleWords = "correct horse "
+	prefix := strings.Repeat("a", record.MaxCommandArgumentBytes-len(opening)-len(visibleWords)) + opening
 	for _, row := range []struct {
 		name          string
 		command, want []string
@@ -67,6 +70,8 @@ func TestACommandHoldingAKnownCredentialShapeIsRedacted(t *testing.T) {
 		{"a PEM private key", []string{"sh", "-c", "key=" + pem + " tail"}, []string{"sh", "-c", "key=[redacted] tail"}},
 		{"a PEM private key a cut ended before its END line", []string{"printf", pem[:100]}, []string{"printf", "[redacted]"}},
 		{"a GitHub token the cut ran through", []string{"echo", strings.Repeat("word ", 50) + github[:6]}, []string{"echo", strings.Repeat("word ", 50) + "[redac"}},
+		{"a quoted password cut at a blank", []string{"sh", "-c", prefix + visibleWords + `battery staple"`},
+			[]string{"sh", "-c", prefix + "[redacted]"}},
 		{"control: an argument of the cut's length that ends in a blank", []string{"echo", strings.Repeat("word ", 51)}, []string{"echo", strings.Repeat("word ", 51)}},
 		{"text that only begins like a credential", []string{"echo", "ghp_short", "AKIA", "xoxb", "ya29"}, []string{"echo", "ghp_short", "AKIA", "xoxb", "ya29"}},
 	} {
@@ -99,6 +104,8 @@ func TestTheArgumentACurlReadsAsACredentialIsRedacted(t *testing.T) {
 	login := shaped("deploy:", "Vq8mZt2", "Lk5")
 	bearer := shaped("Xk29", "Lm7Qa4", "Zr81Vw")
 	const url = "https://app.example/api"
+	const attachedCookie = "Cookie: sid=" + "demoonly"
+	const publicHeader = "-HAccept: application/json"
 	for _, row := range []struct {
 		name          string
 		command, want []string
@@ -128,6 +135,9 @@ func TestTheArgumentACurlReadsAsACredentialIsRedacted(t *testing.T) {
 		{"curl -H Authorization", []string{"curl", "-H", "Authorization: Bearer " + bearer, url},
 			[]string{"curl", "-H", "Authorization: Bearer [redacted]", url}},
 		{"curl --header Cookie", []string{"curl", "--header", "Cookie: " + cookie, url}, []string{"curl", "--header", "Cookie: [redacted]", url}},
+		{"curl -H with Cookie attached", []string{"curl", "-H" + attachedCookie, url}, []string{"curl", "-HCookie: [redacted]", url}},
+		{"curl -sH with Cookie attached", []string{"curl", "-sH" + attachedCookie, url}, []string{"curl", "-sHCookie: [redacted]", url}},
+		{"control: curl -H with Accept attached", []string{"curl", publicHeader, url}, []string{"curl", publicHeader, url}},
 		{"control: the -b of git", []string{"git", "checkout", "-b", "fix/session-cookie"}, []string{"git", "checkout", "-b", "fix/session-cookie"}},
 		{"control: a curl option that takes no credential", []string{"curl", "-sSLo", "out.bin", url}, []string{"curl", "-sSLo", "out.bin", url}},
 		{"control: curl -s -o", []string{"curl", "-s", "-o", "out.bin", url}, []string{"curl", "-s", "-o", "out.bin", url}},

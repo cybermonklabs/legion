@@ -10,6 +10,8 @@
 // walks the text's line breaks to place it, and a rule's allowlist can read the finding's whole
 // line, so a text of many findings costs about the findings times the text. Spans therefore reads
 // at most the first ScanBytes of a text.
+// Generic API key findings keep their own positions, including when another rule finds a
+// containing value elsewhere on the same line.
 package credentials
 
 import (
@@ -127,6 +129,11 @@ func newDetector(extra string) (*detect.Detector, error) {
 		}
 		rule.Allowlists = append(rule.Allowlists, allowlist)
 		cfg.Rules[a.rule] = rule
+	}
+	if rule, ok := cfg.Rules["generic-api-key"]; ok {
+		rule.RuleID = "publication-api-key"
+		delete(cfg.Rules, "generic-api-key")
+		cfg.Rules[rule.RuleID] = rule
 	}
 	d := detect.NewDetector(cfg)
 	d.IgnoreGitleaksAllow = true
