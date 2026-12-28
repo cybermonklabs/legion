@@ -376,10 +376,15 @@ function ActionsGroup({
   );
 }
 
+export type ApprovalChipArtifact = Pick<
+  Artifact,
+  "approval" | "id" | "issue_key" | "name" | "project" | "slug"
+>;
+
 export interface ApprovalChipProps {
   actionsDocument?: string;
   approve?: boolean;
-  artifact: Artifact;
+  artifact: ApprovalChipArtifact;
   variant?: "header" | "list";
   showActions?: boolean;
   layout?: "contents" | "inline";
@@ -391,7 +396,7 @@ export interface ApprovalChipProps {
 }
 
 interface DocumentReview {
-  readonly artifact: Artifact;
+  readonly artifact: ApprovalChipArtifact;
   readonly input: CreateArtifactReviewInput;
   readonly refusalKey: string;
   readonly at?: FormRefusalPress;

@@ -176,7 +176,10 @@ function schedulerFor(queryClient: QueryClient): SchedulerState {
     ) {
       state.settled.set(hash, Date.now());
     }
-    if (action.type === "error") {
+    if (
+      action.type === "error" ||
+      (action.type === "setState" && action.state.fetchStatus === "idle")
+    ) {
       // A first load that failed has no body to judge: the query shows its error and retries on
       // its own terms. A refetch that failed leaves the data it would have replaced on screen,
       // which is judged instead.
