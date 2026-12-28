@@ -58,6 +58,9 @@ func TestLiveRemovalNamesOnlyVisibleAncestorsOfTheFormerParent(t *testing.T) {
 					if payload.Child != leaf || !slices.Equal(payload.Ancestors, want) {
 						t.Errorf("removal = %+v, want child %s and ancestors %v", payload, leaf, want)
 					}
+					if len(want) == 0 && strings.Contains(string(e.Payload.(json.RawMessage)), `"ancestors"`) {
+						t.Errorf("removal with no visible ancestors must omit the field: %s", e.Payload)
+					}
 				}
 				check(event, middle, root)
 				limited := event

@@ -5,7 +5,7 @@ import type { IssueChild } from "../../api/types";
 import { HolderLine } from "../../components/list/holder";
 import { StatusWord } from "../../components/list/status";
 import { pageKindTag } from "../../theme/classes";
-import { pageQuietText } from "../../theme/shell-classes";
+import { pageInkText, pageQuietText } from "../../theme/shell-classes";
 import { ChildBlockers } from "../issue/ChildRows";
 import { buildIssuePath } from "../refs/page-routes";
 import { PAGE_WORDS } from "./NoTooltips";
@@ -45,8 +45,15 @@ export function ChildIssueFacts({
       data-child-status={child.status}
     >
       <StatusWord status={child.status} wording="page" words={PAGE_WORDS} {...pageChrome} />
-      <ChildBlockers child={child} tabStops={tabStops} />
-      {}
+      {" · "}
+      <span>
+        {child.subtree_done}/{child.subtree_total} done
+      </span>
+      <ChildBlockers
+        child={child}
+        linkClass={`dispatch-inline-link underline decoration-page-bullet underline-offset-[3px] ${pageInkText}`}
+        tabStops={tabStops}
+      />
       {child.claim == null ? null : <HolderLine claim={child.claim} words={PAGE_WORDS} />}
     </span>
   );

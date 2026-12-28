@@ -218,10 +218,11 @@ describe("the child branches a live event reads again", () => {
     expect(stale("OLD-1")).toBe(false);
   });
 
-  test("a change that is not a move reads the issue and the chain above it", () => {
+  test("renaming an issue reads the chain above it and leaves its child page alone", () => {
     const retitled = issueUpdated({ ancestors: ["CORE-2", "CORE-1"], changed: ["title"] });
     expect(keysOf(retitled)).toContain(JSON.stringify([...childBranchKey, "CORE-2"]));
     expect(keysOf(retitled)).toContain(JSON.stringify([...childBranchKey, "CORE-1"]));
+    expect(keysOf(retitled)).not.toContain(JSON.stringify([...childBranchKey, "CORE-3"]));
     expect(keysOf(retitled)).not.toEqual([JSON.stringify(childBranchKey)]);
   });
 });

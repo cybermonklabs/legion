@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -132,10 +133,142 @@ func TestGlobalChildEventsConcealPrivateParent(t *testing.T) {
 	}
 }
 
+func TestSocketChildEventsRespectTheChildsProject(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{lifetime: t.Context()})
+	parent := rig.issue(t, brokerTestProject, "Visible parent", nil)
+	hidden := rig.issue(t, privateTestProject, "Hidden child", nil)
+	allowed := rig.issue(t, brokerTestProject, "Visible child", nil)
+	rig.makePrivate(t)
+	requireTaken(t, "read the visible parent with the scoped login",
+		rig.send(t, scopedToken, http.MethodGet, "/api/v1/issues/"+parent, nil), http.StatusOK)
+	requireTaken(t, "read the hidden child with the scoped login",
+		rig.send(t, scopedToken, http.MethodGet, "/api/v1/issues/"+hidden, nil), http.StatusNotFound)
+
+	server := httptest.NewServer(rig.handler)
+	testcleanup.Add(t, server.Close)
+	dial := func(t *testing.T) *socketClient {
+		t.Helper()
+		header := rig.caller.presenting(t, http.MethodGet, "/ws/live", scopedToken, nil).Header
+		return openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/live?web_build=private-read-test", header).
+			servedBy(rig.database).read()
+	}
+	live := dial(t)
+	after := subscribeEvents(t, live, "events", nil)
+	for _, child := range []string{hidden, allowed} {
+		for _, write := range []struct {
+			action string
+			fields map[string]any
+		}{
+			{"link", map[string]any{"parent": parent}},
+			{"change status of", map[string]any{"status": "in_progress"}},
+			{"unlink", map[string]any{"parent": nil}},
+		} {
+			requireTaken(t, write.action+" "+child,
+				rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+child, write.fields), http.StatusOK)
+		}
+	}
+	records, err := rig.served.readEventRows(withHeldViewer(t.Context(), *model.ServerViewer), model.Actor{}, eventSelect+`
+		where e.issue_key = $1 and e.type in ('child.added', 'child.status', 'child.removed') and e.id > $2
+		order by e.id
+	`, parent, after)
+	kinds := []string{"child.added", "child.status", "child.removed"}
+	if err != nil || len(records) != 2*len(kinds) {
+		t.Fatalf("fixture must write %d child events on %s after %d: got %d, err %v", 2*len(kinds), parent, after, len(records), err)
+	}
+	requireChild := func(t *testing.T, kind string, payload json.RawMessage, want string) {
+		t.Helper()
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(payload, &fields); err != nil || string(fields["child_key"]) != fmt.Sprintf("%q", want) {
+			t.Fatalf("%s payload = %s, want child_key %q (decode error: %v)", kind, payload, want, err)
+		}
+	}
+	hiddenEvents, allowedEvents := records[:len(kinds)], records[len(kinds):]
+	hiddenByID := make(map[int64]model.Event, len(kinds))
+	for i, kind := range kinds {
+		if hiddenEvents[i].Type != kind || allowedEvents[i].Type != kind {
+			t.Fatalf("fixture did not write %s for both children: %s, %s", kind, hiddenEvents[i].Type, allowedEvents[i].Type)
+		}
+		requireChild(t, kind, hiddenEvents[i].Payload.(json.RawMessage), hidden)
+		requireChild(t, kind, allowedEvents[i].Payload.(json.RawMessage), allowed)
+		hiddenByID[hiddenEvents[i].ID] = hiddenEvents[i]
+	}
+	markerID := allowedEvents[len(allowedEvents)-1].ID
+	hiddenKey := fmt.Sprintf("%q", hidden)
+
+	readThroughMarker := func(t *testing.T, client *socketClient) []feedEvent {
+		t.Helper()
+		var leaked []feedEvent
+		for _, want := range allowedEvents {
+			for {
+				frame, event := nextEvent(t, client, "events")
+				_, knownHidden := hiddenByID[event.ID]
+				if knownHidden || slices.Contains(kinds, event.Type) && strings.Contains(string(frame.Event), hiddenKey) {
+					leaked = append(leaked, event)
+				}
+				if event.ID < want.ID {
+					continue
+				}
+				if event.ID != want.ID || event.Type != want.Type || event.IssueKey == nil || *event.IssueKey != parent {
+					t.Fatalf("expected the visible %s marker %d on %s, got %s", want.Type, want.ID, parent, frame.Event)
+				}
+				requireChild(t, want.Type, event.Payload, allowed)
+				break
+			}
+		}
+		return leaked
+	}
+	requireHidden := func(t *testing.T, leaked []feedEvent) {
+		t.Helper()
+		for _, event := range leaked {
+			t.Errorf("delivered hidden %s event %d for %s before visible marker %d: %s", event.Type, event.ID, hidden, markerID, event.Payload)
+		}
+	}
+	liveLeak := readThroughMarker(t, live)
+	_ = live.conn.Close()
+	t.Run("live", func(t *testing.T) {
+		requireHidden(t, liveLeak)
+	})
+	t.Run("replay", func(t *testing.T) {
+		client := dial(t)
+		if start := subscribeEventsStart(t, client, "events", &after); !start.ReplayComplete || start.Since != fmt.Sprint(after) {
+			t.Fatalf("resume did not replay from %d: %+v", after, start)
+		}
+		requireHidden(t, readThroughMarker(t, client))
+	})
+	t.Run("reread", func(t *testing.T) {
+		var frames []queuedLiveEvent
+		for _, event := range records {
+			encoded, err := encodeLiveEvent(event)
+			if err != nil {
+				t.Fatal(err)
+			}
+			frames = append(frames, liveEventFrameAt("events", relayedEvent{Event: event, Encoded: encoded}, nil))
+		}
+		visibleFrames := append([]queuedLiveEvent(nil), frames[len(kinds):]...)
+		delivery := socketEventDelivery{
+			server: rig.served,
+			ctx:    withHeldViewer(t.Context(), model.Viewer{Sees: []string{brokerTestProject}}),
+		}
+		if err := delivery.rereadDiscarded(after, frames); err != nil {
+			t.Fatal(err)
+		}
+		for i, kind := range kinds {
+			if got, want := frames[i+len(kinds)].wire, visibleFrames[i].wire; got.ID != want.ID || string(got.Event) != string(want.Event) {
+				t.Errorf("reread changed the visible %s marker %s: %+v", kind, want.ID, got)
+			}
+			if frames[i].wire.Event != nil {
+				t.Errorf("reread retained hidden %s event %d for %s: %s", kind, hiddenEvents[i].ID, hidden, frames[i].wire.Event)
+			}
+		}
+	})
+}
+
 func TestChildRemovalReplaysAndRereadsAfterAccessChanges(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{lifetime: t.Context()})
 	root := rig.issue(t, brokerTestProject, "Visible ancestor", nil)
+	newRoot := rig.issue(t, brokerTestProject, "New visible ancestor", nil)
 	middle := rig.issue(t, privateTestProject, "Private ancestor", map[string]any{"parent": root})
 	parent := rig.issue(t, brokerTestProject, "Visible parent", map[string]any{"parent": middle})
 	child := rig.issue(t, brokerTestProject, "Departing child", map[string]any{"parent": parent})
@@ -160,6 +293,9 @@ func TestChildRemovalReplaysAndRereadsAfterAccessChanges(t *testing.T) {
 	if len(frames) != 1 || !strings.Contains(string(frames[0].wire.Event), middle) {
 		t.Fatalf("expected one queued removal naming %s before revocation, got %+v", middle, frames)
 	}
+	requireTaken(t, "move the private ancestor after the removal was queued",
+		rig.asPerson(t, http.MethodPatch, "/api/v2/issues/"+middle,
+			map[string]any{"parent": newRoot}), http.StatusOK)
 	rig.makePrivate(t)
 	requireTaken(t, "read the ancestor after revocation",
 		rig.send(t, scopedToken, http.MethodGet, "/api/v1/issues/"+middle, nil), http.StatusNotFound)
@@ -176,8 +312,8 @@ func TestChildRemovalReplaysAndRereadsAfterAccessChanges(t *testing.T) {
 			t.Fatal(err)
 		}
 		if event.IssueKey != parent || event.Payload.Child != child || len(event.Payload.Ancestors) != 1 ||
-			event.Payload.Ancestors[0] != root || strings.Contains(string(frame.Event), middle) {
-			t.Fatalf("removal must name parent %s, child %s and only ancestor %s: %s", parent, child, root, frame.Event)
+			event.Payload.Ancestors[0] != newRoot || strings.Contains(string(frame.Event), middle) {
+			t.Fatalf("removal must name parent %s, child %s and only the current visible ancestor %s: %s", parent, child, newRoot, frame.Event)
 		}
 	}
 	t.Run("replay", func(t *testing.T) {

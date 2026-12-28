@@ -206,7 +206,8 @@ func TestAnAccessChangeLosesNoPublicFrame(t *testing.T) {
 	})
 	reread := make(chan model.Actor, 1)
 	gate.Arm(func(query pgx.TraceQueryStartData) bool {
-		if !strings.HasPrefix(query.SQL, eventSelect) || len(query.Args) != 4 || !strings.Contains(query.SQL, "c.id = $2") {
+		if !strings.HasPrefix(query.SQL, liveEventSelect) || len(query.Args) != 4 ||
+			!strings.Contains(query.SQL, "c.id = $2") || !strings.Contains(query.SQL, "e.id = any($4)") {
 			return false
 		}
 		after, afterOK := query.Args[0].(int64)
@@ -234,6 +235,7 @@ func TestAnAccessChangeLosesNoPublicFrame(t *testing.T) {
 	}
 	select {
 	case reader := <-reread:
+		t.Log("access-change barrier intercepted the queued frame reread")
 		if reader.ID != "bob@example.com" || reader.Viewer == nil || reader.Viewer.Person != reader.ID {
 			t.Errorf("the reread used %q without Bob's viewer, want the socket's authenticated reader", reader.ID)
 		}
@@ -314,6 +316,10 @@ func TestSocketReplayRefusesResetBetweenChecks(t *testing.T) {
 	since := int64(90)
 	sendEventsSubscribe(t, client, "events", &since)
 	point := testwait.Receive(t, "the replay to pass its cursor check and reach the reset gate", gate.at)
+	if point != "replay query" {
+		t.Fatalf("reset barrier intercepted %s, want the replay query", point)
+	}
+	t.Log("reset barrier intercepted the live replay query")
 
 	tx, err := database.Pool.Begin(t.Context())
 	if err != nil {
@@ -370,7 +376,7 @@ func (gate *socketReplayResetGate) TraceQueryStart(ctx context.Context, _ *pgx.C
 	switch {
 	case data.SQL == access.VisibleProjectsSQL:
 		point = "viewer resolution"
-	case strings.HasPrefix(data.SQL, eventSelect):
+	case strings.HasPrefix(data.SQL, liveEventSelect) && strings.Contains(data.SQL, "order by e.id asc limit $4"):
 		point = "replay query"
 	}
 	if point != "" && gate.used.CompareAndSwap(false, true) {

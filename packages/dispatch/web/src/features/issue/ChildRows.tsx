@@ -20,9 +20,11 @@ export const ChildBranchOwner = createContext<string | undefined>(undefined);
 
 export function ChildBlockers({
   child,
+  linkClass = `${linkText} ${linkHoverText}`,
   tabStops = true,
 }: {
   child: IssueChild;
+  linkClass?: string;
   tabStops?: boolean;
 }): ReactNode {
   const blockers = openChildBlockers(child);
@@ -37,14 +39,16 @@ export function ChildBlockers({
         <span className="inline-flex flex-wrap items-baseline gap-x-1" key={key}>
           {index === 0 ? null : ", "}
           <Link
-            className={`min-w-0 [overflow-wrap:anywhere] ${linkText} ${linkHoverText}`}
+            className={`min-w-0 [overflow-wrap:anywhere] ${linkClass}`}
             tabIndex={tabStops ? undefined : -1}
             to={buildIssuePath({ key, kind: "issue" })}
             {...referenceTriggerProps({ key, kind: "issue" })}
           >
             {title === undefined ? key : `${key} · ${title}`}
           </Link>
-          {status === undefined ? null : <StatusPill>{statusText(status)}</StatusPill>}
+          {status === undefined ? null : (
+            <StatusPill status={status}>{statusText(status)}</StatusPill>
+          )}
         </span>
       ))}
     </span>
@@ -127,12 +131,13 @@ export function ChildRows({
   return (
     <ul
       aria-label="Child issues"
-      className={
-        level === 0 ? "min-w-0 space-y-2" : "ml-3 min-w-0 border-l border-page-line pl-2"
-      }
+      className={level === 0 ? "min-w-0 space-y-2" : "ml-3 min-w-0 border-l border-page-line pl-2"}
     >
       {items.map((child, index) => (
-        <li className={level === 0 ? `min-w-0 rounded-lg p-3 ${card}` : "min-w-0 py-2"} key={child.key}>
+        <li
+          className={level === 0 ? `min-w-0 rounded-lg p-3 ${card}` : "min-w-0 py-2"}
+          key={child.key}
+        >
           <div
             className={`flex flex-wrap gap-x-3 gap-y-1 ${level === 0 ? "items-center" : "items-baseline"}`}
           >
@@ -148,14 +153,14 @@ export function ChildRows({
               <span
                 className={`flex shrink-0 items-center gap-x-3 text-sm whitespace-nowrap ${textSecondaryOnSurface}`}
               >
-                <StatusPill>{statusText(child.status)}</StatusPill>
+                <StatusPill status={child.status}>{statusText(child.status)}</StatusPill>
                 <span>
                   {child.subtree_done}/{child.subtree_total} done
                 </span>
               </span>
             ) : (
               <>
-                <StatusPill>{statusText(child.status)}</StatusPill>
+                <StatusPill status={child.status}>{statusText(child.status)}</StatusPill>
                 <span className={`text-sm ${textSecondaryOnSurface}`}>
                   {child.subtree_done}/{child.subtree_total} done
                 </span>

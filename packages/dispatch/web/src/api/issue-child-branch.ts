@@ -1,5 +1,5 @@
 import type { IssueTreeRead } from "@legion/contracts/dispatch-api-v2";
-import { type QueryClient, useInfiniteQuery } from "@tanstack/react-query";
+import { type InfiniteData, type QueryClient, useInfiniteQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 
 import { api } from "./client";
@@ -94,6 +94,66 @@ function formerChain(client: QueryClient, key: string): ReadonlySet<string> {
   return chain;
 }
 
+export function removeCachedChildRow(
+  client: QueryClient,
+  event: Extract<DispatchEvent, { type: "child.removed" }>
+): void {
+  const child = event.payload.child_key;
+  if (event.issue_key === null || typeof child !== "string") return;
+  for (const branch of client.getQueryCache().findAll({
+    queryKey: [...childBranchKey, event.issue_key],
+  })) {
+    if (branch.state.fetchStatus !== "idle") void branch.cancel({ revert: true });
+    if (!pagesHold(branch.state.data, child)) continue;
+    const pages = branch.state.data as InfiniteData<IssueTreeRead>;
+    const stale = branch.state.isInvalidated;
+    client.setQueryData<InfiniteData<IssueTreeRead>>(branch.queryKey, {
+      ...pages,
+      pages: pages.pages.map((page) => ({
+        ...page,
+        nodes: page.nodes.filter((node) => node.child?.key !== child),
+      })),
+    });
+    if (stale) branch.invalidate();
+  }
+}
+
+export async function readLegacyChildRemovalAncestors(
+  client: QueryClient,
+  event: Extract<DispatchEvent, { type: "child.removed" }>,
+  signal: AbortSignal
+): Promise<RefreshTarget[]> {
+  const key = event.issue_key;
+  if (key === null || Array.isArray(event.payload.ancestors)) return [];
+  const cached = client.getQueryCache().findAll({ queryKey: childBranchKey });
+  if (cached.length === 0) return [];
+  const chain = formerChain(client, key);
+  const visited = new Set(chain);
+  const targets: RefreshTarget[] = [];
+  let item = [...chain].at(-1);
+  while (item !== undefined && !signal.aborted) {
+    const detail = client.getQueryState<IssueDetails>(["issue", item]);
+    if (detail?.data?.parent === null && !detail.isInvalidated) break;
+    const response = await api
+      .get(
+        "/api/v2/issues/{key}",
+        { key: item },
+        { exclude: ["artifacts"] },
+        { signal, trees: false }
+      )
+      .catch(() => undefined);
+    const parent = response?.parent;
+    if (typeof parent !== "string" || visited.has(parent)) break;
+    for (const ancestor of formerChain(client, parent)) {
+      if (visited.has(ancestor)) continue;
+      visited.add(ancestor);
+      item = ancestor;
+      targets.push({ queryKey: [...childBranchKey, ancestor] });
+    }
+  }
+  return targets;
+}
+
 export function refreshChildIssuePages(event: DispatchEvent): RefreshTarget[] {
   const key = event.issue_key;
   if (
@@ -110,13 +170,15 @@ export function refreshChildIssuePages(event: DispatchEvent): RefreshTarget[] {
   // A move also emits child.removed on the former parent, including a move that closes
   // the child. No child page needs to contain the moved key for that event to reach us.
   const removed = event.type === "child.removed";
-  const moved =
-    (event.type === "issue.updated" || event.type === "issue.closed") &&
-    event.payload.changed?.includes("parent") === true;
+  const issueWrite = event.type === "issue.updated" || event.type === "issue.closed";
+  const changed = issueWrite ? event.payload.changed : undefined;
+  const moved = changed?.includes("parent") === true;
   const ancestors = Array.isArray(event.payload.ancestors) ? event.payload.ancestors : undefined;
+  const titleOnly =
+    event.type === "issue.updated" && changed?.length === 1 && changed[0] === "title";
   if (!removed && ancestors === undefined) return [{ queryKey: childBranchKey }];
   const parents = new Set([
-    key,
+    ...(titleOnly ? [] : [key]),
     ...(ancestors ?? []).filter((item): item is string => typeof item === "string"),
   ]);
   const targets: RefreshTarget[] = [...parents].map((parent) => ({
@@ -137,7 +199,10 @@ export function refreshChildIssuePages(event: DispatchEvent): RefreshTarget[] {
       },
     });
   }
-  if (event.type === "issue.updated" || event.type === "issue.closed") {
+  if (
+    issueWrite &&
+    (!Array.isArray(changed) || changed.includes("title") || changed.includes("status"))
+  ) {
     targets.push({
       queryKey: childBranchKey,
       when: (data) =>

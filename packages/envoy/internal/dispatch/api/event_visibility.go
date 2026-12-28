@@ -22,6 +22,26 @@ func (s *server) eventSeesUnknownReplySource(ctx context.Context, viewer model.V
 	})
 }
 
+func socketChildEventVisible(event model.Event, viewer model.Viewer) bool {
+	if !contracts.IsDispatchChildEvent(event.Type) {
+		return true
+	}
+	raw, ok := event.Payload.(json.RawMessage)
+	if !ok {
+		return false
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return false
+	}
+	var child string
+	if err := json.Unmarshal(fields[contracts.DispatchChildKeyField], &child); err != nil {
+		return false
+	}
+	project, valid := contracts.IssueProject(child)
+	return valid && slices.Contains(viewer.Sees, project)
+}
+
 func projectEventRelationships(event *model.Event, viewer model.Viewer, seesUnknownReplySource func() bool) (bool, error) {
 	if contracts.IsDispatchChildEvent(event.Type) {
 		hidden := projectChildEventParent(event, viewer)
@@ -32,26 +52,39 @@ func projectEventRelationships(event *model.Event, viewer model.Viewer, seesUnkn
 		if !ok {
 			return false, fmt.Errorf("event %d has no JSON payload to project", event.ID)
 		}
-		var removal struct {
-			Child     string   `json:"child_key"`
-			Ancestors []string `json:"ancestors,omitzero"`
-		}
-		if err := json.Unmarshal(raw, &removal); err != nil {
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &fields); err != nil {
 			return false, fmt.Errorf("decode removal %d: %w", event.ID, err)
 		}
-		count := len(removal.Ancestors)
+		chain, hasChain := fields["ancestors"]
+		if !hasChain {
+			return hidden, nil
+		}
+		var ancestors []string
+		if err := json.Unmarshal(chain, &ancestors); err != nil {
+			return false, fmt.Errorf("decode removal %d ancestors: %w", event.ID, err)
+		}
+		count := len(ancestors)
 		if hidden {
-			removal.Ancestors = nil
+			ancestors = nil
 		} else {
-			removal.Ancestors = slices.DeleteFunc(removal.Ancestors, func(key string) bool {
+			ancestors = slices.DeleteFunc(ancestors, func(key string) bool {
 				project, valid := contracts.IssueProject(key)
 				return !valid || !slices.Contains(viewer.Sees, project)
 			})
 		}
-		if len(removal.Ancestors) == count {
+		if len(ancestors) == 0 {
+			delete(fields, "ancestors")
+		} else if len(ancestors) == count {
 			return hidden, nil
+		} else {
+			encoded, err := json.Marshal(ancestors)
+			if err != nil {
+				return false, fmt.Errorf("project removal %d ancestors: %w", event.ID, err)
+			}
+			fields["ancestors"] = encoded
 		}
-		projected, err := json.Marshal(removal)
+		projected, err := json.Marshal(fields)
 		if err != nil {
 			return false, fmt.Errorf("project removal %d: %w", event.ID, err)
 		}

@@ -2,6 +2,7 @@
 import type { Page } from "@playwright/test";
 
 import { claimIssue, createIssue, createProject, getIssue, patchIssue } from "./api";
+import { isLiveSocketUrl } from "./live-socket-watch";
 import { expect, test } from "./test";
 import { expectNothingLater, watchLoad } from "./traffic";
 
@@ -25,9 +26,25 @@ for (const newPage of [false, true]) {
       project: "CORE",
       title: "Grandchild issue",
     });
+    const sibling = await createIssue({
+      parent: parent.key,
+      project: "CORE",
+      title: "Sibling issue",
+    });
+    const finished = await createIssue({
+      parent: sibling.key,
+      project: "CORE",
+      title: "Completed descendant",
+    });
+    await createIssue({
+      parent: sibling.key,
+      project: "CORE",
+      title: "Open descendant",
+    });
     await patchIssue(child.key, { status: "todo" });
     await patchIssue(open.key, { status: "in_progress" });
     await patchIssue(done.key, { status: "done" });
+    await patchIssue(finished.key, { status: "done" });
     expect((await getIssue(parent.key)).children).toMatchObject([
       {
         blockers: [
@@ -36,7 +53,13 @@ for (const newPage of [false, true]) {
         ],
         key: child.key,
         status: "todo",
+        subtree_done: 0,
         subtree_total: 2,
+      },
+      {
+        key: sibling.key,
+        subtree_done: 1,
+        subtree_total: 3,
       },
     ]);
     if (newPage) {
@@ -53,17 +76,28 @@ for (const newPage of [false, true]) {
       if (/^\/assets\/IssueMap-[\w-]+\.js$/.test(path)) chunks.push(path);
     });
     await page.goto(`/issues/${parent.key}/children`);
-    const childRow = page
-      .locator(newPage ? "[data-node-row]" : "#issue-children-panel li")
-      .filter({ hasText: child.title });
-    await expectNothingLater(page, traffic, () => expect(childRow).toHaveCount(1));
+    const childRow = directChildRow(page, child.key, newPage);
+    const siblingRow = directChildRow(page, sibling.key, newPage);
+    await expectNothingLater(page, traffic, async () => {
+      await expect(childRow).toHaveCount(1);
+      await expect(childRow).toContainText(child.title);
+      await expect(siblingRow).toHaveCount(1);
+      await expect(siblingRow).toContainText(sibling.title);
+    });
     expect(traffic.requests.filter(({ path }) => /\/issues\/[^/]+\/map$/.test(path))).toEqual([]);
     expect(chunks).toEqual([]);
+    await expect(childRow.getByText("Todo", { exact: true })).toBeVisible();
     const blocker = childRow.getByRole("link", { name: new RegExp(open.key) });
     await expect(blocker).toHaveAttribute("href", `/issues/${open.key}`);
     await expect(childRow).toContainText("In progress");
     await expect(childRow.getByRole("link", { name: new RegExp(done.key) })).toHaveCount(0);
     await expect(page.getByRole("link", { name: new RegExp(grandchild.title) })).toHaveCount(0);
+    await expect
+      .soft(childRow.getByText("0/2 done", { exact: true }), "direct child shows 0/2 done")
+      .toBeVisible({ timeout: 1_000 });
+    await expect
+      .soft(siblingRow.getByText("1/3 done", { exact: true }), "sibling child shows 1/3 done")
+      .toBeVisible({ timeout: 1_000 });
     const expand = childRow.getByRole("button", { name: `Show the children of ${child.key}` });
     await expect(expand).toHaveAttribute("aria-expanded", "false");
     await expand.click();
@@ -150,6 +184,14 @@ for (const newPage of [false, true]) {
 const address = (key: string) => `a[href="/issues/${key}"]`;
 const linkedRow = (key: string) => `li:has(> div > ${address(key)})`;
 
+function directChildRow(page: Page, key: string, newPage: boolean) {
+  return page.locator(
+    newPage
+      ? `[data-node-row][data-node-id="${key}"]`
+      : `#issue-children-panel > ul > ${linkedRow(key)}`
+  );
+}
+
 async function watchBranches(page: Page, root: string, newPage: boolean) {
   if (newPage) {
     await page.goto("/settings");
@@ -159,12 +201,7 @@ async function watchBranches(page: Page, root: string, newPage: boolean) {
       .check();
   }
   const traffic = await watchLoad(page);
-  const rootRow = (key: string) =>
-    page.locator(
-      newPage
-        ? `[data-node-row][data-node-id="${key}"]`
-        : `#issue-children-panel > ul > ${linkedRow(key)}`
-    );
+  const rootRow = (key: string) => directChildRow(page, key, newPage);
   const reads = () =>
     traffic.requests
       .filter(({ method }) => method === "GET")
@@ -197,12 +234,19 @@ for (const newPage of [false, true]) {
       title: "Unrelated branch",
     });
     const moved = await createIssue({ project: "CORE", parent: source.key, title: "Moved issue" });
+    const movedChild = await createIssue({
+      project: "CORE",
+      parent: moved.key,
+      title: "Child of the moved blocker",
+    });
+    await patchIssue(movedChild.key, { status: "done" });
     await createIssue({
       project: "CORE",
       parent: source.key,
       title: "Source branch keeps a child",
     });
     const leaf = await createIssue({
+      blocked_by: [moved.key],
       project: "CORE",
       parent: unrelated.key,
       title: "Unrelated leaf",
@@ -216,13 +260,18 @@ for (const newPage of [false, true]) {
     await expectNothingLater(page, traffic, () =>
       expect(nested.locator(address(moved.key))).toBeVisible()
     );
-    const unrelatedLeaf = rootRow(unrelated.key).locator(address(leaf.key));
+    const dependent = rootRow(unrelated.key).locator(linkedRow(leaf.key));
+    const unrelatedLeaf = dependent.locator(address(leaf.key));
+    const blocker = dependent.getByTestId("issue-child-blocked-by").locator(address(moved.key));
     await expect(unrelatedLeaf).toHaveCount(0);
     traffic.reset();
     await rootRow(unrelated.key)
       .getByRole("button", { name: `Show the children of ${unrelated.key}`, exact: true })
       .click();
-    await expectNothingLater(page, traffic, () => expect(unrelatedLeaf).toBeVisible());
+    await expectNothingLater(page, traffic, async () => {
+      await expect(unrelatedLeaf).toBeVisible();
+      await expect(blocker).toHaveText(`${moved.key} · ${moved.title}`);
+    });
     expect(reads(), "opening the unrelated branch reads its first page").toEqual([
       { branch: unrelated.key, cursor: null },
     ]);
@@ -234,6 +283,9 @@ for (const newPage of [false, true]) {
     await documentRoot.evaluate((element) =>
       element.setAttribute("data-outline-move", "same-document")
     );
+    const movedRowLink = page
+      .getByRole("main")
+      .locator(`${address(moved.key)}:not([data-testid="issue-child-blocked-by"] a)`);
     for (const destination of [root.key, source.key]) {
       traffic.reset();
       await patchIssue(moved.key, { parent: destination });
@@ -245,9 +297,10 @@ for (const newPage of [false, true]) {
         await expect(next).toContainText(moved.title);
         await expect(previous).toHaveCount(0);
       });
-      await expect(page.locator(address(moved.key))).toHaveCount(1);
+      await expect(movedRowLink).toHaveCount(1);
       await expect(documentRoot).toHaveAttribute("data-outline-move", "same-document");
       await expect(unrelatedLeaf).toBeVisible();
+      await expect(blocker).toHaveText(`${moved.key} · ${moved.title}`);
       const actual = reads();
       console.log(
         `W16 unrelated branch ${testInfo.project.name} ${pageName} moved to ${destination}: ${JSON.stringify(actual)}`
@@ -259,6 +312,45 @@ for (const newPage of [false, true]) {
           { branch: source.key, cursor: null },
         ]);
     }
+
+    traffic.reset();
+    await nested
+      .getByRole("button", { name: `Show the children of ${moved.key}`, exact: true })
+      .click();
+    await expectNothingLater(page, traffic, () =>
+      expect(nested.locator(address(movedChild.key))).toBeVisible()
+    );
+    expect(reads(), "opening the blocker branch reads its own children").toEqual([
+      { branch: moved.key, cursor: null },
+    ]);
+
+    traffic.reset();
+    await patchIssue(moved.key, { title: "Renamed blocker" });
+    await expectNothingLater(page, traffic, async () => {
+      await expect(nested.locator(address(moved.key))).toHaveText(`${moved.key} · Renamed blocker`);
+      await expect(blocker).toHaveText(`${moved.key} · Renamed blocker`);
+    });
+    const withDependent = [root.key, source.key, unrelated.key].map((branch) => ({
+      branch,
+      cursor: null,
+    }));
+    expect
+      .soft(reads(), "renaming the blocker leaves its own child page alone")
+      .toEqual(withDependent);
+    await expect(nested.locator(address(movedChild.key))).toBeVisible();
+
+    traffic.reset();
+    await patchIssue(moved.key, { status: "done" });
+    await expectNothingLater(page, traffic, async () => {
+      await expect(nested.getByText("2/2 done", { exact: true })).toBeVisible();
+      await expect(blocker).toHaveCount(0);
+    });
+    expect(reads(), "closing the blocker refreshes the dependent branch").toEqual([
+      ...withDependent,
+      { branch: moved.key, cursor: null },
+    ]);
+    await expect(documentRoot).toHaveAttribute("data-outline-move", "same-document");
+    await expect(unrelatedLeaf).toBeVisible();
   });
 
   // SLOW(>=2s): settle each live move before measuring the next event's reads.
@@ -311,9 +403,32 @@ for (const newPage of [false, true]) {
     };
     await expectReads(root.key, left.key, source.key, right.key, target.key, unrelated.key);
 
+    const releaseFrom = Promise.withResolvers<void>();
+    const held = new Set<string>();
+    await page.route(
+      (url) =>
+        url.pathname === `/api/v2/issues/${root.key}/tree` &&
+        url.searchParams.get("kind") === "issue" &&
+        [left.key, source.key].includes(url.searchParams.get("branch") ?? ""),
+      async (route) => {
+        held.add(new URL(route.request().url()).searchParams.get("branch") ?? "");
+        await releaseFrom.promise;
+        await route.continue();
+      }
+    );
     traffic.reset();
-    await patchIssue(moved.key, { parent: target.key });
     const arrived = to.locator(address(moved.key));
+    try {
+      await patchIssue(moved.key, { parent: target.key });
+      await expect.poll(() => [...held].sort()).toEqual([left.key, source.key].sort());
+      await expect(arrived).toHaveText(`${moved.key} · ${moved.title}`);
+      expect(
+        await page.locator(address(moved.key)).count(),
+        "the moved child appears once while both former-branch responses are held"
+      ).toBe(1);
+    } finally {
+      releaseFrom.resolve();
+    }
     await expectNothingLater(page, traffic, async () => {
       await expect(arrived).toHaveText(`${moved.key} · ${moved.title}`);
       await expect(from.locator(address(moved.key))).toHaveCount(0);
@@ -367,6 +482,35 @@ for (const newPage of [false, true]) {
     const last = keys.sort().at(-1);
     if (!last) throw new Error("No second page");
 
+    let oldRemovals = 0;
+    await page.routeWebSocket(isLiveSocketUrl, (socket) => {
+      const server = socket.connectToServer();
+      server.onMessage((message) => {
+        const frame = JSON.parse(String(message)) as {
+          type: string;
+          event?: {
+            type: string;
+            issue_key: string;
+            payload: { child_key?: string; ancestors?: string[] };
+          };
+        };
+        const event = frame.event;
+        if (
+          frame.type === "event" &&
+          event?.type === "child.removed" &&
+          event.issue_key === hidden.key &&
+          event.payload.child_key === unseen.key &&
+          event.payload.ancestors?.includes(folded.key)
+        ) {
+          oldRemovals += 1;
+          delete event.payload.ancestors;
+          socket.send(JSON.stringify(frame));
+          return;
+        }
+        socket.send(message);
+      });
+    });
+
     const { rootRow, reads, traffic } = await watchBranches(page, root.key, newPage);
     const from = rootRow(left.key).locator(linkedRow(source.key));
     const to = rootRow(right.key).locator(linkedRow(target.key));
@@ -405,8 +549,14 @@ for (const newPage of [false, true]) {
 
     traffic.reset();
     await patchIssue(unseen.key, { parent: outside.key });
+    await expect
+      .poll(() => oldRemovals, { message: "the signed removal had its older shape" })
+      .toBe(1);
     await expectNothingLater(page, traffic, () =>
-      expect(closed.getByText("0/2 done", { exact: true })).toBeVisible()
+      expect(
+        closed.getByText("0/2 done", { exact: true }),
+        "the old-socket removal refreshes the unread former parent's visible ancestors"
+      ).toBeVisible()
     );
     await expect(show(folded.key)).toHaveAttribute("aria-expanded", "false");
     only(root.key, left.key);
