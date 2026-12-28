@@ -948,7 +948,7 @@ func pooledByName(t *testing.T, pool *Pool, name string) *pgxpool.Pool {
 	case "leases":
 		var leases *LeaseCallers
 		if leases, err = pool.Leases(); err == nil {
-			opened = leases.pool.pool
+			opened, err = leases.pool.Pool()
 		}
 	default:
 		t.Fatalf("the test acquires from no pool named %q", name)
