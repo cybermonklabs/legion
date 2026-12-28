@@ -1,18 +1,21 @@
 package cistore
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -68,19 +71,15 @@ func (s *Store) requestRead(ctx context.Context, head contracts.CIHead) (bool, e
 }
 
 func (w *Writer) ReadRequests(ctx context.Context) ([]contracts.CIReadRequest, error) {
-	ctx, cancel := w.store.clock.WithTimeout(ctx, RecordWait)
+	ctx, cancel := clock.WithShownTimeout(w.store.clock, ctx, RecordWait)
 	defer cancel()
-	watcher, err := w.store.kv().WatchKeys(ctx, readRequestKeys, jetstream.IgnoreDeletes())
+	_, entries, err := w.store.kv().HeldEntries(ctx, readRequestKeys)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("cistore: list the read requests: %w", err)
 	}
+	slices.SortFunc(entries, func(a, b nats.KeyValueEntry) int { return cmp.Compare(a.Revision(), b.Revision()) })
 	var requests []contracts.CIReadRequest
-	for entry := range watcher.Updates() {
-		if entry == nil {
-			_ = watcher.Stop()
-			go bus.DrainWatcher(watcher)
-			return requests, nil
-		}
+	for _, entry := range entries {
 		var request readRequest
 		if err := json.Unmarshal(entry.Value(), &request); err != nil ||
 			entry.Key() != readKey(request.Owner, request.Repo, request.Number, request.SHA) {
@@ -92,7 +91,7 @@ func (w *Writer) ReadRequests(ctx context.Context) ([]contracts.CIReadRequest, e
 			Created:  entry.Created(),
 		})
 	}
-	return nil, fmt.Errorf("cistore: the watch of the read requests ended before it delivered them all: %w", ctx.Err())
+	return requests, nil
 }
 
 func (w *Writer) DoneReading(ctx context.Context, head contracts.CIHead, revision uint64) error {

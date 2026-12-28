@@ -1,7 +1,6 @@
 package telemetrytest
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -18,7 +17,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
-	"github.com/sjawhar/envoy/internal/eventstoreimage/helper"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -34,8 +32,7 @@ const readerStartDeadline = time.Minute
 const readerStopDeadline = 45 * time.Second
 
 type readerSetup struct {
-	binary, image             string
-	store                     string
+	binary                    string
 	natsURL, clickHouseNative string
 	log                       string
 }
@@ -57,12 +54,7 @@ func (s *Store) StartReaderOn(t testing.TB, config []byte) {
 
 func (s *Store) StartReaderAt(t testing.TB, name string) {
 	t.Helper()
-	server := s.server(t, name)
-	address := server.Native
-	if s.reader.store != "" {
-		address = net.JoinHostPort(server.Name, "9000")
-	}
-	s.startReader(t, telemetry.ReaderConfig, address)
+	s.startReader(t, telemetry.ReaderConfig, s.server(t, name).Native)
 }
 
 func (s *Store) grantWriter(t testing.TB) {
@@ -83,21 +75,19 @@ func (s *Store) startReader(t testing.TB, config []byte, clickHouse string) {
 	if s.running != nil {
 		t.Fatal("start the store's reader: it already runs")
 	}
+	if s.reader.binary == "" {
+		t.Fatal("start the store's reader: neither TELEMETRY_READER_BIN nor TELEMETRY_READER_RUNFILE names a Redpanda Connect; the nats_event_store service of the test's bazel target gives one")
+	}
 	s.grantWriter(t)
 	path := filepath.Join(t.TempDir(), "redpanda-connect.yaml")
 	if err := os.WriteFile(path, config, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	var reader *runningReader
-	if s.reader.binary != "" {
-		log, err := os.OpenFile(s.reader.log, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
-		if err != nil {
-			t.Fatal(err)
-		}
-		reader = s.startReaderProcess(t, path, clickHouse, log)
-	} else {
-		reader = s.startReaderContainer(t, path, clickHouse)
+	log, err := os.OpenFile(s.reader.log, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		t.Fatal(err)
 	}
+	reader := s.startReaderProcess(t, path, clickHouse, log)
 	s.running = reader
 	t.Cleanup(func() {
 		if s.running == reader {
@@ -205,37 +195,9 @@ func (s *Store) startReaderProcess(t testing.TB, config, clickHouse string, log 
 	return &runningReader{stop: stop, kill: kill, address: address}
 }
 
-func (s *Store) startReaderContainer(t testing.TB, config, clickHouse string) *runningReader {
-	t.Helper()
-	address := "0.0.0.0:4195"
-	if s.reader.store == "" {
-		var reservation int
-		address, reservation = reserveReaderAddress(t)
-		defer func() { _ = syscall.Close(reservation) }()
-	}
-	image := cmp.Or(s.reader.image, "the store image helper's reader image")
-	started := startContainers(t, helper.StartArgs{Kind: helper.KindReader, Store: s.reader.store, ReaderImage: s.reader.image,
-		ReaderConfig: config, Env: s.readerEnv(t, address, clickHouse), Log: s.reader.log}, "the reader's container from "+image)
-	stop := func(t testing.TB) {
-		t.Helper()
-		stopContainers(t, started.ID, "the reader's container")
-	}
-	kill := func(t testing.TB) {
-		t.Helper()
-		actContainers(t, helper.StartArgs{Kind: helper.KindReader, Store: started.ID, Action: helper.ActionKill})
-		stop(t)
-	}
-	if started.Address != "" {
-		address = started.Address
-	}
-	if err := awaitReader(t, address, nil, nil); err != nil {
-		stop(t)
-		t.Fatalf("start the reader's container from %s: %v\nits log:\n%s", image, err, s.ReaderLog(t))
-	}
-	return &runningReader{stop: stop, kill: kill, address: address}
-}
+const pipelineFilterPath = `path="root.pipeline.processors.0"`
 
-func (s *Store) inputCounts(t testing.TB) map[string]uint64 {
+func (s *Store) readerCounts(t testing.TB) (received map[string]uint64, dropped uint64) {
 	t.Helper()
 	if s.running == nil {
 		t.Fatal("read delivery counters: the reader is not running")
@@ -258,22 +220,31 @@ func (s *Store) inputCounts(t testing.TB) map[string]uint64 {
 	if err := json.NewDecoder(resp.Body).Decode(&metrics); err != nil {
 		t.Fatalf("decode reader metrics: %v", err)
 	}
-	counts := map[string]uint64{}
+	received = map[string]uint64{}
+	filter := map[string]uint64{}
 	for key, value := range metrics {
-		if !strings.HasPrefix(key, "input_received{") {
+		name, labels, _ := strings.Cut(key, "{")
+		counter, counters := "", received
+		switch {
+		case name == "input_received":
+			for _, label := range []string{"clickhouse_notifications", "clickhouse_ci"} {
+				if strings.Contains(labels, `label="`+label+`"`) {
+					counter = label
+				}
+			}
+		case (name == "processor_received" || name == "processor_sent") && strings.Contains(labels, pipelineFilterPath):
+			counter, counters = name, filter
+		}
+		if counter == "" {
 			continue
 		}
-		for _, label := range []string{"clickhouse_notifications", "clickhouse_ci"} {
-			if strings.Contains(key, `label="`+label+`"`) {
-				var count uint64
-				if err := json.Unmarshal(value, &count); err != nil {
-					t.Fatalf("read %s: %v", key, err)
-				}
-				counts[label] += count
-			}
+		var count uint64
+		if err := json.Unmarshal(value, &count); err != nil {
+			t.Fatalf("read %s: %v", key, err)
 		}
+		counters[counter] += count
 	}
-	return counts
+	return received, filter["processor_received"] - filter["processor_sent"]
 }
 
 func awaitReader(t testing.TB, address string, ended <-chan struct{}, waited *error) error {

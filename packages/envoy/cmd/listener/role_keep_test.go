@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 type keptPublishAnswer struct {
@@ -356,7 +357,7 @@ func TestAPublishPastTheMaxPayloadToAnUnheldRoleIs413WhateverItsKeep(t *testing.
 
 func TestABandMessageToAnUnheldRoleIsKeptAndReachesItsNextHolderAsTheNotice(t *testing.T) {
 	t.Parallel()
-	rig, _ := newRelayRigOnFakeClock(t)
+	rig, _ := newRelayRigOnFakeClockWith(t, answeredPublishes(t))
 	withPublishRoute(t, rig.deps)
 	const sender, firstLine = "ses_band_keep_sender", "a kept message\n"
 	maxPayload := int(rig.harness.client.Conn.MaxPayload())
@@ -401,6 +402,7 @@ func TestABandMessageToAnUnheldRoleIsKeptAndReachesItsNextHolderAsTheNotice(t *t
 		t.Fatalf("read the forward at stream sequence %d: %v", frame.seq, err)
 	}
 	overhead := len(frame.msg.Data) - len(text)
+	stored.Header.Del(native.HeaderOriginSubject)
 	forwardRoom := maxPayload - bus.MessageBytes(&natsgo.Msg{Header: stored.Header})
 	frameRoom := maxPayload - (bus.MessageBytes(frame.msg) - len(frame.msg.Data))
 	answer(fits, frame, fitsHolder)
@@ -829,7 +831,7 @@ func TestTheRoleLaneKeepsAMessageNoLiveHolderTakesWithNoException(t *testing.T) 
 				t.Fatalf("start the durable subscription: %v", err)
 			}
 			t.Cleanup(func() { _ = durable.Unsubscribe() })
-			if err := harness.client.Conn.Flush(); err != nil {
+			if err := harness.client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 				t.Fatalf("flush the probes: %v", err)
 			}
 
@@ -1173,7 +1175,7 @@ func TestAKeptCopyReachesTheHolderThatClaimedTheRoleUnderTheKeep(t *testing.T) {
 	}
 
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "kept-under-claim-1")
-	if !keepRoleLaneMessage(cfg, role, item, roleKeptUnclaimed, "") {
+	if !keepRoleLaneMessage(cfg, role, item, item.Topic, roleKeptUnclaimed, "") {
 		t.Fatalf("keep the role message; the listener log says why:\n%s", harness.logs.String())
 	}
 	forwarded := testwait.Receive(t, "the copy kept for "+holder+", which held the role already, to reach it", forwards)
@@ -1207,7 +1209,7 @@ func TestTheRoleLaneKeepsAMessageForAClaimTheRestartGraceRetained(t *testing.T) 
 		t.Fatalf("subscribe to the role topic's exception lane: %v", err)
 	}
 	t.Cleanup(func() { _ = probe.Unsubscribe() })
-	if err := harness.client.Conn.Flush(); err != nil {
+	if err := harness.client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the probe: %v", err)
 	}
 

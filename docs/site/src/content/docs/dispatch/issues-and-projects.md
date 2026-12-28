@@ -114,6 +114,9 @@ Only a person or the project's controller can park a Legion child, or move a Leg
 The controller can do this without permission to set priority P0.
 The daemon still records the work and its completion, but cannot start or resume a child in Triage, Icebox or Backlog.
 Removing the `legion` label from any issue also needs a person or the project's controller.
+In a project whose proven sessions are on, listed or not, only a person or the project's controller can take work away from Legion.
+That means moving an issue Legion runs to Triage, Icebox, Backlog or Done, or changing its parent in any way, clearing it included, and so each open child that **Unlink them** would take off when its parent closes.
+Three exceptions remain: in a project that is not listed, the managing architect can move its child in Todo, In progress, Testing, Needs review or Retro to Backlog; the managing architect can move work under another issue of its own tree; and only the listed-project rule above judges the daemon's status writes, so outside a listed project the daemon still makes them all, among them the controller's and the operator's moves to Backlog and Icebox.
 To see why a Todo child has not started, read `start_wait` in `GET /api/v2/issues/{key}?include=legion`.
 When the daemon reports a hold, `start_hold_reason` gives its reason, such as `design_gate` for a hold on approval.
 
@@ -366,7 +369,8 @@ changes it. It stays open or closed as you left it, on every issue, in this brow
   that says what the route is for.
 - **Subscribers** lists the agent sessions subscribed to the issue. **Unsubscribe** stops delivery
   to one and tells it so.
-- **Referenced by** lists every issue, document, ask, comment, and message that links here.
+- **Referenced by** lists every issue, document, ask, comment, and message that links here. Its
+  button opens the list, and then shows how many there are.
 - **Parent** shows the parent issue or **None**. You can edit it to move the issue under another.
 - **Repository**: the repository the issue's work lands in.
 - **Due date**: the day the issue is due, or none. Pick a day in the box, or clear it, and the

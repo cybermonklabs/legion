@@ -8,8 +8,8 @@
 ["TestAClaimOfAnIssuesRowRefreshesNothing"]	900
 ["TestACoveragePassWhoseReportRunsPastItsBoundFailsNothing"]	900
 ["TestAFailedFoldLogsAndTheNextOneCatchesUp"]	900
-["TestAFailedRecountBacksOffAsTheFillDoes"]	900
-["TestAFillBesideLiveWritesLosesAndDoublesNothing"]	900
+["TestAFailedRecountBacksOffExponentiallyWithFullJitter"]	900
+["TestAFirstRecountBesideLiveWritesLosesAndDoublesNothing"]	900
 ["TestAFoldAndARecountTakeTurnsOnOneTransactionLock"]	900
 ["TestAFoldBesideLiveWritesLosesAndDoublesNothing"]	900
 ["TestAFullBatchOfDenseTextIsEmbeddedWithinTheByteBudgetWithoutBisection"]	900
@@ -60,7 +60,6 @@
 ["TestEnqueueNotifiesOnlyWhenItWritesARow"]	900
 ["TestEveryCountedTableCarriesItsCountingTrigger"]	900
 ["TestEveryWriteKeepsTheCounts"]	900
-["TestFillFailedTellsATimeoutFromAStoppedLoop"]	900
 ["TestForeignRowsAnswersWhatMainsStatementAnswers"]	900
 ["TestForeignRowsReadsEmbeddingsThroughTheModelIndexes"]	900
 ["TestMergeBisectResultsCopiesIntoFreshSlicesNotTheSharedBackingArray"]	900
@@ -100,7 +99,6 @@
 ["TestTheCoveragePassDoesNotRestoreRetiredWholeTextRows"]	900
 ["TestTheCoverageReadScansNoTableWithoutAnIndexCondition"]	900
 ["TestTheCoverageRouteSendsNoStatementOfMains"]	900
-["TestTheFillBacksOffExponentiallyWithFullJitter"]	900
 ["TestTheFoldRunsEveryTenSecondsPlusItsJitter"]	900
 ["TestTheIdentityRecheckDropsAVectorCommittedAfterAPassThatFoundNone"]	900
 ["TestTheIdentityRecheckDropsAVectorTheOldConfigurationCommitsAfterTheBootPass"]	900

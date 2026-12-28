@@ -1,0 +1,59 @@
+diff --git a/go/private/rules/library.bzl b/go/private/rules/library.bzl
+--- a/go/private/rules/library.bzl
++++ b/go/private/rules/library.bzl
+@@ -37,6 +37,7 @@ load(
+ )
+ load(
+     "//go/private/rules:transition.bzl",
++    "go_library_transition",
+     "non_go_transition",
+ )
+ 
+@@ -80,6 +81,7 @@ def _go_library_impl(ctx):
+ 
+ go_library = go_rule(
+     _go_library_impl,
++    cfg = go_library_transition,
+     attrs = {
+         "data": attr.label_list(
+             allow_files = True,
+diff --git a/go/private/rules/transition.bzl b/go/private/rules/transition.bzl
+--- a/go/private/rules/transition.bzl
++++ b/go/private/rules/transition.bzl
+@@ -179,6 +179,27 @@ go_transition = transition(
+     ] + TRANSITIONED_GO_SETTING_KEYS + _SETTING_KEY_TO_ORIGINAL_SETTING_KEY.values(),
+ )
+ 
++# The start of the import path of every package of the main repository. No other
++# package can import the library that a control patches.
++_MAIN_IMPORTPATHS = ("github.com/cybermonklabs/legion/", "github.com/sjawhar/")
++
++# Every setting that a control of the main repository's //bazel:controls.bzl
++# changes, at its default value.
++_CONTROL_DEFAULTS = {
++    "@@//bazel/control:library": "",
++    "@@//bazel/control:patch": Label("@@//bazel/control:no_patch"),
++}
++
++def _go_library_transition_impl(settings, attr):
++    """Builds a third-party package as without a control."""
++    return settings if attr.importpath.startswith(_MAIN_IMPORTPATHS) else _CONTROL_DEFAULTS
++
++go_library_transition = transition(
++    implementation = _go_library_transition_impl,
++    inputs = _CONTROL_DEFAULTS.keys(),
++    outputs = _CONTROL_DEFAULTS.keys(),
++)
++
+ # Every Go setting at its default value. The tool transitions below start from
+ # this so that their configurations differ from the default one in as few
+ # settings as possible, as each difference forks the configuration of
+@@ -193,7 +214,7 @@ _reset_transition_dict = dict({
+     "//go/config:linkmode": "auto",
+     "//go/config:tags": [],
+     "//go/config:pgoprofile": Label("//go/config:empty"),
+-}, **{setting: "" for setting in _SETTING_KEY_TO_ORIGINAL_SETTING_KEY.values()})
++}, **(_CONTROL_DEFAULTS | {setting: "" for setting in _SETTING_KEY_TO_ORIGINAL_SETTING_KEY.values()}))
+ 
+ _reset_transition_keys = sorted(_reset_transition_dict.keys())
+ 

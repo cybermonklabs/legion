@@ -515,6 +515,7 @@ func newTakeoverRace(t *testing.T, rig *lastseqfault.Rig, subject, holder string
 	second := lastSeqListener(t, rig.ContenderURL(2), lastSeqSecondListener)
 	claimRoleWith(t, first, holder, lsfTakenRole, liveRoleActEntry)
 	race := &takeoverRace{subject: subject, first: first.config, second: second.config}
+	race.first.clock, race.second.clock = nil, nil
 	race.first.known = openKnownSessionsOn(t, first.client.Conn, time.Now)
 	race.second.known = openKnownSessionsOn(t, second.client.Conn, time.Now)
 	registerAs(t, race.first.known, lsfPrincipal, lsfPrevious, lsfSuccessor)

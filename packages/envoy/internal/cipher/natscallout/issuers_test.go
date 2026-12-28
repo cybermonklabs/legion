@@ -73,6 +73,32 @@ func TestAServiceTokenIsTakenFromTheIssuersItsEntryNames(t *testing.T) {
 	}
 }
 
+func TestAScopedDaemonsProjectsAreThoseOfItsTokensIssuer(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	services, err := config.ParseNATSServices("daemon/-/-="+daemonAccount+"=first,second", namedIssuers(t))
+	require.NoError(t, err)
+	deps := Deps{
+		ServiceToken: serviceTokens(map[string]platformToken{
+			"of-first":  {account: daemonAccount, issuer: "first", issued: now, expiry: now.Add(time.Hour)},
+			"of-second": {account: daemonAccount, issuer: "second", issued: now, expiry: now.Add(time.Hour)},
+		}),
+		DaemonProjects: func(account, issuer string) ([]string, bool) {
+			return []string{"ACME"}, account == daemonAccount && issuer == "first"
+		},
+	}
+	decision, err := Decide(t.Context(), deps, services, serviceRequest("of-first"))
+	require.NoError(t, err)
+	want, err := natsgrant.WithinProjects(natsgrant.Daemon(), []string{"ACME"}, daemonAccount)
+	require.NoError(t, err)
+	require.Equal(t, want, decision.Grant)
+
+	_, err = Decide(t.Context(), deps, services, serviceRequest("of-second"))
+	var refused *Refusal
+	require.True(t, errors.As(err, &refused), "the daemon of another cluster was admitted: %v", err)
+	require.Equal(t, labelHeldToProjects, refused.Label)
+}
+
 func TestAnEdgeListenersTokenIsTakenFromTheIssuersItsEntryNames(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
@@ -87,7 +113,7 @@ func TestAnEdgeListenersTokenIsTakenFromTheIssuersItsEntryNames(t *testing.T) {
 	require.NoError(t, err)
 	want, err := natsgrant.Edge("edge-a", []string{"PRIV"})
 	require.NoError(t, err)
-	require.Equal(t, Decision{Name: "edge-listener/edge-a", Grant: want, Expires: now.Add(time.Hour)}, decision)
+	require.Equal(t, Decision{Name: "edge-listener/edge-a", Grant: want, Owner: natsgrant.ListenerPairOwner("edge-a"), Expires: now.Add(time.Hour)}, decision)
 	_, err = Decide(t.Context(), deps, services, serviceRequest("edge-of-second"))
 	requireNotListed(t, err, "service not listed: "+edgeAccount)
 }

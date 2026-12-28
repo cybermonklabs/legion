@@ -12,7 +12,7 @@ async function boardAtRest(page: Page): Promise<void> {
   });
 }
 
-async function clicksDelivered(page: Page): Promise<void> {
+export async function clicksDelivered(page: Page): Promise<void> {
   await page.evaluate(async () => {
     const probe = document.body.appendChild(document.createElement("div"));
     let delivered = false;

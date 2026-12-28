@@ -401,28 +401,29 @@ func (r *dispatchBrokerRig) roleMention(issue string) (string, string, int) {
 		r.t.Fatalf("Dispatch answered the comment mentioning %s on %s with %+v, want an id and one attempt for that mention", target, issue, comment)
 	}
 	attempt := comment.Deliveries[0].Attempt
-	deadline := time.Now().Add(2 * time.Minute)
-	for {
+	var deliveries []rigDelivery
+	if !testwait.Holds(2*time.Minute, 250*time.Millisecond, func() bool {
 		var read struct {
 			Comment struct {
 				Deliveries []rigDelivery `json:"deliveries"`
 			} `json:"comment"`
 		}
 		r.call(http.MethodGet, "/api/v1/comments/"+comment.ID, true, nil, http.StatusOK, &read)
-		for _, delivery := range read.Comment.Deliveries {
+		deliveries = read.Comment.Deliveries
+		for _, delivery := range deliveries {
 			if delivery.Target != target || delivery.Attempt != attempt || delivery.State == "pending" {
 				continue
 			}
 			if delivery.SessionID != daemon {
 				r.t.Fatalf("attempt %d of the mention of %s in comment %s settled %s for session %q, want it recorded for %s", attempt, target, comment.ID, delivery.State, delivery.SessionID, daemon)
 			}
-			return comment.ID, target, attempt
+			return true
 		}
-		if time.Now().After(deadline) {
-			r.t.Fatalf("attempt %d of the mention of %s in comment %s had not settled two minutes after the comment: %+v", attempt, target, comment.ID, read.Comment.Deliveries)
-		}
-		time.Sleep(250 * time.Millisecond)
+		return false
+	}) {
+		r.t.Fatalf("attempt %d of the mention of %s in comment %s had not settled two minutes after the comment: %+v", attempt, target, comment.ID, deliveries)
 	}
+	return comment.ID, target, attempt
 }
 
 func (r *dispatchBrokerRig) picture() string {

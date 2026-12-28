@@ -29,6 +29,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/cipheraddr",
+        "//packages/envoy/clock",
         "//packages/envoy/internal/cipher/githubname",
         "//packages/envoy/internal/cipher/jws",
         "//packages/envoy/internal/cipher/oauthwire",
@@ -90,6 +91,7 @@ go_test(
         "signinstore_test.go",
         "stub_test.go",
         "testhooks_test.go",
+        "timeouts_test.go",
         "tokenfile_test.go",
         "tokentransport_test.go",
         "urlcredential_test.go",
@@ -101,6 +103,7 @@ go_test(
     embedsrcs = ["testhooks.go"],
     deps = [
         "//packages/envoy/cipheraddr",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/cipher/api/unreadablekeysettest",
         "//packages/envoy/internal/cipher/jws/jwstest",
         "//packages/envoy/internal/cipher/oauthwire",

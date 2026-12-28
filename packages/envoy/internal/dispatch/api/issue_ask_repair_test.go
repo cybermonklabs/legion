@@ -54,29 +54,42 @@ func newRepairFixture(t *testing.T) repairFixture {
 
 func newRepairFixtureSettlingAfter(t *testing.T, settle time.Duration) repairFixture {
 	t.Helper()
-	return newRepairFixtureWith(t, settle, nil, "")
+	return newRepairFixtureWith(t, settle, nil, "", nil)
 }
 
-func newRepairFixtureFrom(t *testing.T, settle time.Duration, specRoots string) repairFixture {
+func newRepairFixtureFrom(t *testing.T, specRoots string, documentClock *clocktest.Fake) repairFixture {
 	t.Helper()
-	return newRepairFixtureWith(t, settle, nil, specRoots)
+	return newRepairFixtureWith(t, 0, nil, specRoots, documentClock)
 }
 
 const repairRoomsNeverIdleOut = time.Duration(1<<63 - 1)
 
 func newRepairFixtureOn(t *testing.T, settle time.Duration, tracer pgx.QueryTracer) repairFixture {
 	t.Helper()
-	return newRepairFixtureWith(t, settle, tracer, "")
+	return newRepairFixtureWith(t, settle, tracer, "", nil)
 }
 
-func newRepairFixtureWith(t *testing.T, settle time.Duration, tracer pgx.QueryTracer, specRoots string) repairFixture {
+func newRepairFixtureWith(t *testing.T, settle time.Duration, tracer pgx.QueryTracer, specRoots string, documentClock *clocktest.Fake) repairFixture {
 	t.Helper()
 	database := storetest.Open(t)
 	if tracer != nil {
 		database = &store.Store{Pool: storetest.Traced(t, database.Pool, tracer, nil)}
 	}
-	documents := docs.New(docs.Deps{Store: database, Identity: headerIdentity(database), Settle: settle, RoomIdleTimeout: repairRoomsNeverIdleOut})
-	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documents) })
+	documentDeps := docs.Deps{Store: database, Identity: headerIdentity(database), Settle: settle, RoomIdleTimeout: repairRoomsNeverIdleOut, TestHooks: true}
+	if documentClock != nil {
+		if settle != 0 {
+			t.Fatalf("newRepairFixtureWith sets settle %s beside a fake document clock: a fixture on a fake settle clock runs production's settle, so leave settle zero", settle)
+		}
+		documentDeps.Clock = documentClock
+	}
+	documents := docs.New(documentDeps)
+	testcleanup.Add(t, func() {
+		if documentClock != nil {
+			_ = docstest.Shutdown(t, testwait.Context(t), documents)
+			return
+		}
+		_ = docstest.Shutdown(t, context.Background(), documents)
+	})
 	runDocumentRoomSync(t, database, documents)
 	seedPeople(t, database, "alice", "bob")
 	deps, err := NewDeps(DepsInput{
@@ -92,7 +105,7 @@ func newRepairFixtureWith(t *testing.T, settle time.Duration, tracer pgx.QueryTr
 	}
 	mux := http.NewServeMux()
 	served := register(mux, t.Context(), deps)
-	registerQuietServer(t, database, served, documents)
+	registerQuietServerUntil(cleanupsOf(t), database, served, documents, documentClock, nil, false)
 	testcleanup.Add(t, served.waitBackground)
 	return repairFixture{handler: mux, database: database, documents: documents, deps: deps, served: served}
 }
@@ -112,6 +125,7 @@ func repairActor(id string) model.Actor {
 
 func closeWithoutWithdrawing(t *testing.T, f repairFixture, issue string, actor *model.Actor, closedAt time.Time) {
 	t.Helper()
+	handled := handledIssueWakes(t, f, issue)
 	ctx := poolguard.WithTransactionTracking(context.Background())
 	if _, err := f.database.Pool.Exec(ctx, `update issues set status = 'done', closed_at = $2, updated_at = now() where key = $1`, issue, closedAt); err != nil {
 		t.Fatalf("close %s: %v", issue, err)
@@ -119,20 +133,21 @@ func closeWithoutWithdrawing(t *testing.T, f repairFixture, issue string, actor 
 	if actor != nil {
 		appendIssueEvent(t, f, issue, "issue.closed", "done", *actor)
 	}
-	awaitIssueRoomsClosed(t, f, issue)
+	awaitIssueWake(t, f, issue, handled)
 }
 
 func reopenWithoutRestoring(t *testing.T, f repairFixture, issue, status string, actor model.Actor) {
 	t.Helper()
+	handled := handledIssueWakes(t, f, issue)
 	ctx := poolguard.WithTransactionTracking(context.Background())
 	if _, err := f.database.Pool.Exec(ctx, `update issues set status = $2, closed_at = null, updated_at = now() where key = $1`, issue, status); err != nil {
 		t.Fatalf("reopen %s: %v", issue, err)
 	}
 	appendIssueEvent(t, f, issue, "issue.updated", status, actor)
-	awaitIssueRoomsClosed(t, f, issue)
+	awaitIssueWake(t, f, issue, handled)
 }
 
-func awaitIssueRoomsClosed(t *testing.T, f repairFixture, issue string) {
+func handledIssueWakes(t *testing.T, f repairFixture, issue string) map[string]int64 {
 	t.Helper()
 	rows, err := f.database.Pool.Query(poolguard.WithTransactionTracking(context.Background()),
 		`select id::text from artifacts where issue_key = $1 and kind = 'doc'`, issue)
@@ -143,10 +158,94 @@ func awaitIssueRoomsClosed(t *testing.T, f repairFixture, issue string) {
 	if err != nil {
 		t.Fatalf("list the documents of %s: %v", issue, err)
 	}
-	testwait.Until(t, fmt.Sprintf("every room of %s's documents %v to leave residency (the rooms resident)", issue, documents), func() ([]string, bool) {
-		resident := f.documents.ResidentRooms()
-		return resident, !slices.ContainsFunc(documents, func(document string) bool { return slices.Contains(resident, document) })
+	handled := make(map[string]int64, len(documents))
+	for _, document := range documents {
+		handled[document] = notifiedIssueCloses(t, f, document)
+	}
+	return handled
+}
+
+func notifiedIssueCloses(t *testing.T, f repairFixture, document string) int64 {
+	t.Helper()
+	counters, err := f.documents.RoomCounters(document)
+	if err != nil {
+		t.Fatalf("read the room counters of document %s: %v", document, err)
+	}
+	return counters.NotifiedIssueCloses
+}
+
+func issueWakeHandledSince(t *testing.T, f repairFixture, before map[string]int64) (map[string]int64, bool) {
+	t.Helper()
+	handled, every := make(map[string]int64, len(before)), true
+	for document, count := range before {
+		handled[document] = notifiedIssueCloses(t, f, document)
+		every = every && handled[document] > count
+	}
+	return handled, every
+}
+
+func awaitIssueWake(t *testing.T, f repairFixture, issue string, before map[string]int64) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("the wake of %s to be handled for each of its documents, past the counts %v (the counts handled)", issue, before), func() (map[string]int64, bool) {
+		return issueWakeHandledSince(t, f, before)
 	})
+}
+
+func closeIssueUnheard(t *testing.T, f repairFixture, issue string) {
+	t.Helper()
+	ctx := poolguard.WithTransactionTracking(context.Background())
+	tx, err := f.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the close of %s: %v", issue, err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `alter table issues disable trigger issues_open_notify`); err != nil {
+		t.Fatalf("turn off the issue-open notification: %v", err)
+	}
+	closed, err := tx.Exec(ctx, `update issues set status = 'done', closed_at = now(), updated_at = now() where key = $1`, issue)
+	if err != nil || closed.RowsAffected() != 1 {
+		t.Fatalf("close %s: %v (%d rows)", issue, err, closed.RowsAffected())
+	}
+	if _, err := tx.Exec(ctx, `set constraints all immediate`); err != nil {
+		t.Fatalf("run the deferred triggers of the close of %s: %v", issue, err)
+	}
+	if _, err := tx.Exec(ctx, `alter table issues enable trigger issues_open_notify`); err != nil {
+		t.Fatalf("turn on the issue-open notification: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the close of %s: %v", issue, err)
+	}
+}
+
+func TestTheIssueWakeWaitNeedsEachWakeHandledAndNoRoomGone(t *testing.T) {
+	t.Parallel()
+	f := newRepairFixtureSettlingAfter(t, time.Hour)
+	issue := createInteractionIssue(t, f.handler, "TEST", "Closed before its room loads", closeDecision)
+	document := issue.PrimaryArtifactID
+	if err := f.documents.Evict(context.Background(), document); err != nil {
+		t.Fatalf("evict the spec: %v", err)
+	}
+	closeIssueUnheard(t, f, issue.Key)
+	if !documentOwesSettlement(t, f.database, document) {
+		t.Fatal("the spec owes no settlement after the close, so settling the issue's documents loads no room")
+	}
+	if err := f.documents.SettleIssueDocuments(context.Background(), issue.Key); err != nil {
+		t.Fatalf("settle the closed issue's documents: %v", err)
+	}
+	if rooms := f.documents.ResidentRooms(); !slices.Contains(rooms, document) {
+		t.Fatalf("the settlement of the closed issue left the rooms %v, want the spec's %s among them", rooms, document)
+	}
+	for _, wake := range []string{"first", "repeated"} {
+		before := handledIssueWakes(t, f, issue.Key)
+		if handled, every := issueWakeHandledSince(t, f, before); every {
+			t.Fatalf("the wait for the %s wake ends before it is sent: counts %v past %v", wake, handled, before)
+		}
+		notifyChannel(t, f.database, "dispatch_issue_open_changed", issue.Key)
+		awaitIssueWake(t, f, issue.Key, before)
+		if rooms := f.documents.ResidentRooms(); !slices.Contains(rooms, document) {
+			t.Fatalf("the %s wake left the rooms %v, want the spec's %s among them", wake, rooms, document)
+		}
+	}
 }
 
 func appendIssueEvent(t *testing.T, f repairFixture, issue, eventType, status string, actor model.Actor) {
@@ -246,7 +345,7 @@ func TestTheIssueAskRepairRunsItsFirstLeasedPassWhenItsLoopStarts(t *testing.T) 
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		RunIssueAskRepair(ctx, f.deps, leases, time.Minute)
+		RunIssueAskRepair(ctx, f.deps, leases, time.Minute, 0)
 	}()
 	testwait.Eventually(t, "the first pass to take the issue ask repair lease", func() bool {
 		held, err := duty.LeaseHeld(ctx, f.database.Pool, IssueAskRepairLease)
@@ -266,10 +365,6 @@ func TestTheIssueAskRepairRunsItsFirstLeasedPassWhenItsLoopStarts(t *testing.T) 
 	testwait.Receive(t, "the issue ask repair loop to stop", stopped)
 }
 
-// A closed issue still holding a plain ask, an ask block and an approval request has each
-// withdrawn by the repair, naming the issue's latest closer with every field the close event
-// stores, dated when the repair ran. A second repair changes nothing, and a later reopen restores
-// them.
 func TestRepairWithdrawsTheOpenAsksOfAnIssueClosedWithoutWithdrawing(t *testing.T) {
 	t.Parallel()
 	f := newRepairFixture(t)
@@ -353,7 +448,6 @@ func TestRepairWithdrawsTheOpenAsksOfAnIssueClosedWithoutWithdrawing(t *testing.
 	requireLiveText(t, f.handler, issue.PrimaryArtifactID, `#close-decision state="open"`)
 }
 
-// Two repairs started together serialise on the issue's row: each ask is withdrawn once.
 func TestTwoRepairsAtOnceWithdrawEachAskOnce(t *testing.T) {
 	t.Parallel()
 	f := newRepairFixture(t)
@@ -398,8 +492,6 @@ func TestTwoRepairsAtOnceWithdrawEachAskOnce(t *testing.T) {
 	}
 }
 
-// A closed issue with no issue.closed event has no closer to name: the repair logs it and leaves
-// its asks open, writing nothing.
 func TestRepairSkipsAClosedIssueWithNoClosingEvent(t *testing.T) {
 	t.Parallel()
 	f := newRepairFixture(t)
@@ -426,9 +518,6 @@ func TestRepairSkipsAClosedIssueWithNoClosingEvent(t *testing.T) {
 	}
 }
 
-// An open issue still holding the asks its close withdrew - reopened by a release older than the
-// restoration - gets them back, credited to the actor of the event that reopened it, not to a
-// later editor.
 func TestRepairRestoresTheWithdrawnAsksOfAnIssueReopenedWithoutRestoring(t *testing.T) {
 	t.Parallel()
 	f := newRepairFixture(t)
@@ -439,9 +528,11 @@ func TestRepairRestoresTheWithdrawnAsksOfAnIssueReopenedWithoutRestoring(t *test
 		createSessionAsk(t, f.handler, issue.Key, "Which region?"),
 	}
 	awaitSettled(t, f.database, issue.PrimaryArtifactID)
+	handled := handledIssueWakes(t, f, issue.Key)
 	if closed := dispatchRequest(t, f.handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]string{"status": "done"}, "alice"); closed.Code != http.StatusOK {
 		t.Fatalf("close: status=%d body=%s", closed.Code, closed.Body.String())
 	}
+	awaitIssueWake(t, f, issue.Key, handled)
 	for _, ask := range asks {
 		requireWithdrawn(t, f.handler, issue.Key, ask, model.Actor{Kind: "user", ID: "alice", Proven: true})
 	}
@@ -489,16 +580,6 @@ func TestRepairRestoresTheWithdrawnAsksOfAnIssueReopenedWithoutRestoring(t *test
 	}
 }
 
-// A browser on another process's room - one that never hears of the close, as a process of an
-// older build does not, or has not yet when its room stores the write - writes an ask block into a
-// closed issue's document, leaving it owing a settlement that the other process, whose settle
-// delay is an hour, does not run here. The repair gives that issue the close's final sweep, so the
-// block reads resolved, and the sweep's write arms this process's settlement of the document,
-// which runs on the closed issue as on an open one and saves what the sweep wrote: the block still
-// has no ask, the latest version shows it resolved, and the one event the issue gains is that
-// version's artifact.version, which notifies nobody. A closed issue whose document owes no
-// settlement is not touched. The sweep writes the state only while another build serves, for that
-// build's pages (docs.WriteIssueAskStates), so the test registers a process of each of two builds.
 func TestRepairSweepsAClosedIssuesDocumentWrittenByAnotherProcess(t *testing.T) {
 	t.Parallel()
 	f := newRepairFixture(t)
@@ -559,11 +640,6 @@ func TestRepairSweepsAClosedIssuesDocumentWrittenByAnotherProcess(t *testing.T) 
 	}
 }
 
-// TestAnIntervalRepairSweepsOnlyTheDocumentsMarkedSinceItsLastPass proves the interval pass
-// does not read every closed issue's documents again each interval: a document whose owed
-// settlement was marked before the pass's bound is left for a full pass, while one marked after
-// it is swept. The sweep writes only while another build serves (docs.WriteIssueAskStates), so
-// the test registers a process of each of two builds.
 func TestAnIntervalRepairSweepsOnlyTheDocumentsMarkedSinceItsLastPass(t *testing.T) {
 	t.Parallel()
 	f := newRepairFixture(t)
@@ -615,15 +691,6 @@ func TestAnIntervalRepairSweepsOnlyTheDocumentsMarkedSinceItsLastPass(t *testing
 	requireLiveTree(t, f.documents, stale.PrimaryArtifactID, `#other-room urgency="low" multiple="false" state="resolved"`)
 }
 
-// A repair pass that finds nothing to change writes nothing, so the interval passes' bound keeps
-// what it swept out of the next sweep. One issue is closed by this release, its document owing
-// the settlement its close's own block-state write left and its ask block reading resolved;
-// another is closed by an older release, holding a plain ask and an ask block a browser wrote
-// that no settlement indexed, which the first pass withdraws and sweeps. A second full pass, and
-// then an interval pass bounded one interval back, each change nothing, append no update to
-// either document, and leave each document's owed settlement marked when it was. The close and
-// the sweep write block states only while another build serves (docs.WriteIssueAskStates), so the
-// test registers a process of each of two builds.
 func TestARepairThatChangesNothingAppendsNoUpdateAndMarksNoDocument(t *testing.T) {
 	t.Parallel()
 	f := newRepairFixtureSettlingAfter(t, time.Hour)
@@ -709,15 +776,6 @@ func (d *issueAskFailingDocs) takeWrites() map[string]int {
 	return writes
 }
 
-// One issue whose repair fails every pass does not hold the interval passes' window back: the pass
-// it fails in still moves the window to one interval before its own start, so the next pass sweeps
-// only the documents marked owing since, and the failed issue, carried into that pass, is tried
-// again. Three closed issues' documents owe a settlement marked a day ago: one issue's repair
-// fails, one document is marked again after the first pass, and one is left as it is. The first
-// pass, bounded by nothing, reaches all three issues; the second reaches the failed issue and the
-// one marked again, never the third. A close leaves its documents owing a settlement by writing
-// its block states, which it does only while another build serves (docs.WriteIssueAskStates), so
-// the test registers a process of each of two builds.
 func TestARepairPassThatFailsOneIssueStillMovesTheWindowAndRetriesIt(t *testing.T) {
 	t.Parallel()
 	f := newRepairFixtureSettlingAfter(t, time.Hour)
@@ -870,18 +928,6 @@ func TestAnAskRepairDeadlineKeepsItsRefusalAndDeadlineInTheLog(t *testing.T) {
 	}
 }
 
-// The deploy of the block index: migration 0121 marks every document owed a block index, with no
-// block indexed. This test runs one ask repair pass before starting the block-index loop
-// (RunBlockIndexReconciliation) to exercise that ordering.
-// An issue an older release closed without withdrawing still holds an open ask block,
-// which the repair withdraws, writing its state into the live document and no version - while
-// another build serves, for that build's pages (docs.WriteIssueAskStates), so the test registers
-// a process of each of two builds. That write leaves the document owing a settlement, which runs
-// on the closed issue as on an open one: it writes the version after the latest, showing the block
-// resolved, and changes no ask. The loop leaves the document to that settlement while its live
-// text is ahead of its version, as it leaves an open issue's, so the document ends indexed at the
-// new version with nothing owed, the ask is still withdrawn with its one ask.resolved, and every
-// block of the document resolves by its dispatch://KEY/spec#b- reference.
 func TestTheBlockIndexAfterTheBootRepairIndexesAClosedIssuesDocument(t *testing.T) {
 	t.Parallel()
 	f := newRepairFixture(t)
@@ -920,16 +966,18 @@ func TestTheBlockIndexAfterTheBootRepairIndexesAClosedIssuesDocument(t *testing.
 
 	leases := storetest.Leases(t, f.database.Pool)
 	loopCtx, stopLoop := context.WithCancel(ctx)
+	wake := make(chan struct{}, 1)
 	loopDone := make(chan struct{})
 	go func() {
 		defer close(loopDone)
-		f.documents.RunBlockIndexReconciliation(loopCtx, leases)
+		f.documents.RunBlockIndexReconciliationOnWake(loopCtx, leases, wake)
 	}()
 	defer func() {
 		stopLoop()
 		<-loopDone
 	}()
 	testwait.UntilPolling(t, 20*time.Millisecond, "the block-index loop to index the closed issue's document, with no document owed (its indexed version and the count owed)", func() (string, bool) {
+		signal(wake)
 		var indexed *int
 		var owed int
 		if err := f.database.Pool.QueryRow(ctx, `
@@ -970,7 +1018,7 @@ func TestTheBlockIndexAfterTheBootRepairIndexesAClosedIssuesDocument(t *testing.
 		if !ok {
 			t.Fatalf("%s is no reference", reference)
 		}
-		node, found, err := refs.Node(ctx, f.database.Pool, model.Actor{}, "block", text.TargetID(ref), true)
+		node, found, err := refs.Node(ctx, f.database.Pool, model.ServerReader, "block", text.TargetID(ref), true)
 		if err != nil || !found || node.BlockID != block.ID {
 			t.Fatalf("%s resolves to %#v, found %v (%v), want block %s", reference, node, found, err, block.ID)
 		}

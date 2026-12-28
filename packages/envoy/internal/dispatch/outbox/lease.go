@@ -104,9 +104,9 @@ const (
 	holdLost holdEnd = "lost"
 )
 
-// Outbox publishes durable Dispatch events to NATS, one process at a time. Every process runs one;
-// the one holding the publisher hold (publisherHold) reads and sends events, and the others stand
-// by to take the hold over.
+// Outbox publishes durable Dispatch events to NATS, one process at a time. Each process whose roles
+// include worker runs one; the one holding the publisher hold (publisherHold) reads and sends
+// events, and the others stand by to take the hold over.
 type Outbox struct {
 	deps Deps
 	// clock is Deps.Clock, or the real clock when that is nil. A test of this package can
@@ -142,11 +142,12 @@ type Outbox struct {
 	// wait it armed, and when - rather than measuring the wall clock the publish landed on. Set
 	// it only before Run starts, so nothing races it.
 	afterRetryArmed func(wait time.Duration)
-	// afterIntentPassArmed is given the wait the intent pass armed its back-off timer for, each
-	// time it arms one (intentPasses, intentPassDue.relay); the adoption's timer beside it is no
-	// part of it. Nil in production; a test uses it to read what the pass decided to wait for, a
-	// pass that arms no wait at all being one that runs again at once, over and over. Set it
-	// only before Run starts, so nothing races it.
+	// afterIntentPassArmed is given the wait until the earliest back-off of a pending intent, each
+	// time the intent pass arms its timer while an intent waits on one (intentPasses,
+	// intentPassDue.relay). The timer itself ends sooner where the next adoption is due before
+	// that. Nil in production; a test uses it to read what the pass decided to wait for, a pass
+	// that arms no wait at all being one that runs again at once, over and over. Set it only
+	// before Run starts, so nothing races it.
 	afterIntentPassArmed func(wait time.Duration)
 	// afterIntentSend and afterIntentSettle are the relay's two kill points
 	// (dispatch://INFRA-7343, plan v9 Decision 2), each given the delivery intent the relay is
@@ -194,8 +195,7 @@ type Outbox struct {
 // record of the fallback copies its passes find held behind an earlier event (heldCopies) and
 // registers that record's gauges on deps.Metrics when it is set, it runs the timers that
 // Deps.Clock names on deps.Clock (the real clock when that is nil), and it bounds each read
-// through deps.KeptLanes and deps.KeptExpiryNotices at probeTimeout (boundedKeptLanes,
-// boundedKeptExpiryNotices).
+// through deps.KeptLanes at probeTimeout (boundedKeptLanes).
 func New(deps Deps) *Outbox {
 	host, err := os.Hostname()
 	if err != nil {
@@ -222,9 +222,6 @@ func New(deps Deps) *Outbox {
 	}
 	if deps.KeptLanes != nil {
 		o.deps.KeptLanes = boundedKeptLanes{reader: deps.KeptLanes, clock: &o.clock}
-	}
-	if deps.KeptExpiryNotices != nil {
-		o.deps.KeptExpiryNotices = boundedKeptExpiryNotices{reader: deps.KeptExpiryNotices, clock: &o.clock}
 	}
 	return o
 }
@@ -270,8 +267,9 @@ func (o *Outbox) Publishing() bool {
 // connection redials), the NATS connection changing (the prompt resend of the events a lost
 // connection released), and the holder's one retry timer, armed to the earliest back-off due
 // (nextRetry), which the intent pass beside it is no part of (nextIntentPass). Nothing scans on
-// a period: the one read on a period is the expiry notices'
-// (keptExpiryReadEvery, passKeptExpiries), which the listeners write to NATS and no insert wakes.
+// a period. Two other reads run on one: the expiry notices' (keptExpiryReadEvery,
+// passKeptExpiries), which the listeners write to NATS and no insert wakes, and the intent pass's
+// of the attempts an older build left (adoptEvery).
 //
 // On ctx's end the holder takes no further batch. In each batch in flight it makes no further
 // send, settles the sends still in flight as lost (sendChains), records what NATS already
@@ -653,10 +651,10 @@ func (o *Outbox) serve(ctx context.Context, hold *duty.Hold, passLost <-chan str
 				switch {
 				case ctx.Err() != nil:
 					return stopping
-				case end.fenced:
-					return holdLost
 				case end.natsLost:
 					return natsLost
+				case end.fenced:
+					return holdLost
 				}
 				fullPass, failedPass, passLostNATS := o.publishFallbackCopies(ctx, hold)
 				if ctx.Err() != nil {
@@ -757,7 +755,8 @@ type scanEnd struct {
 // another process is not held by a send waiting out a connection that will not come back; each
 // settles the sends it had in flight as lost, records what NATS answered and releases the rest,
 // as a stopping process's batch does. It returns why it stopped, once every batch it started
-// has returned, each fenced by the hold's deadline itself. A wake it took and did not use is
+// has returned, each fenced by the hold's deadline itself, and, where a batch's own failure ended
+// it, once a probe one of the others left unanswered has answered (probeFails). A wake it took and did not use is
 // given back (signal), so the scan serve starts next sees it. Every batch that sent anything is
 // logged as a sent batch with this process's instance, the span of event ids it sent, how many
 // events it sent at least one envelope of (sent) and how many it marked published (published).
@@ -774,6 +773,7 @@ func (o *Outbox) scan(ctx context.Context, hold fence) scanEnd {
 	defer endBatches()
 	done := make(chan ranBatch, concurrentBatches)
 	var end scanEnd
+	var unansweredProbes []*lateProbe
 	inflight, due, stop, missed := 0, true, false, false
 	for {
 		if due && !stop && inflight < concurrentBatches {
@@ -803,6 +803,9 @@ func (o *Outbox) scan(ctx context.Context, hold fence) scanEnd {
 				missed, due = false, true
 				continue
 			}
+			if end.failed && !end.natsLost && !end.fenced && !o.pastDeadline(hold) {
+				end.natsLost = probeFails(ctx, unansweredProbes)
+			}
 			if due {
 				o.signal()
 			}
@@ -814,25 +817,28 @@ func (o *Outbox) scan(ctx context.Context, hold fence) scanEnd {
 		case ran := <-done:
 			inflight--
 			batch := ran.batch
+			if batch.unansweredProbe != nil {
+				unansweredProbes = append(unansweredProbes, batch.unansweredProbe)
+			}
 			if batch.sent > 0 {
 				slog.Info("dispatch outbox: sent batch", "instance", o.instance,
 					"sent", batch.sent, "published", batch.published, "first_id", batch.firstID, "last_id", batch.lastID, "started", batch.started)
 			}
+			// A batch this scan ended, or the process's stop ended, reports that end and not
+			// a failure of its own.
+			if ran.err != nil && batches.Err() == nil {
+				slog.Error("dispatch outbox: scan", "instance", o.instance, "error", ran.err)
+				end.failed = true
+			}
 			switch {
+			case batch.natsLost:
+				end.natsLost, stop = true, true
+				endBatches()
 			case ran.err != nil:
-				// A batch this scan ended, or the process's stop ended, reports that end and not
-				// a failure of its own.
-				if batches.Err() == nil {
-					slog.Error("dispatch outbox: scan", "instance", o.instance, "error", ran.err)
-					end.failed = true
-				}
 				stop = true
 				endBatches()
 			case batch.fenced:
 				end.fenced, stop = true, true
-				endBatches()
-			case batch.natsLost:
-				end.natsLost, stop = true, true
 				endBatches()
 			case batch.blocked:
 				stop = true

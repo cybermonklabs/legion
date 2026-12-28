@@ -309,14 +309,14 @@ func (m *moModel) batchEvents(s *moState) []*batchEvent {
 		}
 		be := &batchEvent{
 			pendingEvent: pendingEvent{event: model.Event{ID: int64(k + 1)}, owner: "T-1", due: e.due},
-			delivered:    map[string]struct{}{},
+			delivered:    recordedSet{},
 		}
 		if !e.due {
 			be.nextAttempt = &moNotDue
 		}
 		for _, bit := range moBitsInOrder {
 			if e.reached&bit != 0 {
-				be.delivered[moSubjects[bit]] = struct{}{}
+				be.delivered.add(moSubjects[bit])
 			}
 		}
 		d := m.dests(s, e.kind)

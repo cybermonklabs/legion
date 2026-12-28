@@ -38,6 +38,8 @@ single_version_override(
         "//patches:rules_go-test-archive-nogo.patch",
         "//patches:rules_go-sdk-license.patch",
         "//bazel/patches:rules_go-test-binary.patch",
+        "//bazel/patches:rules_go-control-patch-config.patch",
+        "//bazel/patches:rules_go-nogo-types-in-facts.patch",
     ],
     version = "0.65.0",
 )
@@ -86,30 +88,22 @@ go_module_proxy_repository = use_repo_rule("//bazel/go:module_proxy.bzl", "go_mo
 
 go_module_proxy_repository(
     name = "go_module_proxy",
-    srcs = [
-        "@@//:go_work",
-        "@@//bazel/tools:nats-server-modules/v2.10.29/go.mod",
-        "@@//bazel/tools:nats-server-modules/v2.10.29/go.sum",
-    ],
+    kind = "workspace",
 )
 
 go_module_proxy_repository(
     name = "go_module_proxy_served",
-    srcs = [
-        "@@//bazel/tools:served-modules/36267ca7f326fe9dc622d65c27a76e24c028df27/go.mod",
-        "@@//bazel/tools:served-modules/36267ca7f326fe9dc622d65c27a76e24c028df27/go.sum",
-    ],
+    kind = "served",
 )
 
 go_module_proxy_repository(
     name = "go_module_proxy_go_licenses",
-    srcs = ["@@//tools:pinned_go_licenses"],
+    kind = "go_licenses",
 )
 
 go_module_proxy_repository(
     name = "go_module_proxy_graph",
-    srcs = ["@@//:go_work"],
-    graph = True,
+    kind = "graph",
 )
 
 pinned_go_module_proxy = use_repo_rule("//bazel/go:module_proxy.bzl", "pinned_go_module_proxy")
@@ -123,11 +117,34 @@ pinned_go_module_proxy(
 )
 
 pinned_go_module_proxy(
+    name = "go_jsonschema_proxy",
+    srcs = [
+        "//tools:pinned/go-jsonschema/go.mod",
+        "//tools:pinned/go-jsonschema/go.sum",
+    ],
+)
+
+pinned_go_module_proxy(
     name = "pmdoc_head_proxy",
     srcs = [
         "//packages/envoy:go.mod",
         "//packages/envoy:go.sum",
     ],
+)
+
+baseline_history_repository = use_repo_rule(
+    "//packages/envoy/internal/dispatch/store/cmd/baseline:history_fixture.bzl",
+    "baseline_history_repository",
+)
+
+baseline_history_repository(
+    name = "baseline_history_inputs",
+    depth = 11,
+    main = "055ea8883d68512432aa89faf5919e96b39781fa",
+    release = "b53a7a8dc62853ee41df9f9dcbaef6381964a919",
+    release_sha256 = "9bdcc6bc66b4e5af5deaae555084bcd04bf6942f9c619b59b9847b4605773826",
+    source = "7c48ad0bb8411ccfb5e97c869093519b7da4fb32",
+    source_sha256 = "dfe7bc8a9fbd7b034adb9fdba6a95b96a04be65c76bf06779e7c0e7da33e8a95",
 )
 
 go_deps = use_extension("@gazelle//:extensions.bzl", "go_deps")
@@ -157,8 +174,23 @@ go_deps.gazelle_override(
 )
 go_deps.module_override(
     patch_strip = 1,
-    patches = ["//patches:pg_query_go-parser-headers.patch"],
+    patches = ["//patches:onepassword-sdk-go-linux-cgo-linkopts.patch"],
+    path = "github.com/1password/onepassword-sdk-go",
+)
+go_deps.module_override(
+    patch_strip = 1,
+    patches = [
+        "//patches:pg_query_go-parser-headers.patch",
+        "//patches:pg_query_go-protobuf-without-native.patch",
+    ],
     path = "github.com/pganalyze/pg_query_go/v6",
+)
+# The upstream native parser tests need HuJSON; no workspace package imports it.
+go_deps.module(
+    indirect = True,
+    path = "github.com/tailscale/hujson",
+    sum = "h1:SJy1Pu0eH1C29XwJucQo73FrleVK6t4kYz4NVhp34Yw=",
+    version = "v0.0.0-20221223112325-20486734a56a",
 )
 use_repo(
     go_deps,
@@ -183,6 +215,7 @@ use_repo(
     "com_github_blang_semver",
     "com_github_coder_acp_go_sdk",
     "com_github_coreos_go_oidc_v3",
+    "com_github_distribution_reference",
     "com_github_docker_docker",
     "com_github_docker_go_connections",
     "com_github_go_jose_go_jose_v4",
@@ -249,6 +282,7 @@ use_repo(
     "io_k8s_api",
     "io_k8s_apimachinery",
     "io_k8s_client_go",
+    "io_k8s_streaming",
     "io_opentelemetry_go_otel",
     "io_opentelemetry_go_otel_exporters_otlp_otlptrace_otlptracehttp",
     "io_opentelemetry_go_otel_sdk",
@@ -333,6 +367,10 @@ use_repo(
     "pgbouncer_x86_64",
     "postgresql16_aarch64",
     "postgresql16_x86_64",
+    "postgresql17_aarch64",
+    "postgresql17_textsearch_aarch64",
+    "postgresql17_textsearch_x86_64",
+    "postgresql17_x86_64",
     "postgresql_aarch64",
     "postgresql_x86_64",
 )
@@ -486,6 +524,7 @@ change_base(
         "packages/envoy/internal/testwait/",
         "packages/envoy/internal/weborigin/",
         "packages/envoy/listenerwire/",
+        "packages/envoy/logtest/",
         "packages/envoy/testcheckout/",
         "packages/envoy/testwait/",
     ],
@@ -548,10 +587,7 @@ deb_package(
 
 dispatch_build_pins = use_repo_rule("//bazel:dispatch_pins.bzl", "dispatch_build_pins")
 
-dispatch_build_pins(
-    name = "dispatch_build_pins",
-    pins = "//packages/envoy/scripts:dispatch-build-pins.txt",
-)
+dispatch_build_pins(name = "dispatch_build_pins")
 
 dispatch_release_sources = use_extension("//bazel:dispatch_release_sources.bzl", "dispatch_release_sources")
 dispatch_release_sources.release(
@@ -604,6 +640,7 @@ use_repo(
     "dispatch_issue_create_source",
     "dispatch_owner_source",
     "dispatch_previous_release_source",
+    "dispatch_release_recipes",
     "dispatch_rank_first_release_source",
     "dispatch_retry_rollback_release_source",
     "dispatch_rollback_floor_release_source",
@@ -612,6 +649,10 @@ use_repo(
 workspace_packages_repository = use_repo_rule("//bazel/go:workspace_packages_repository.bzl", "workspace_packages_repository")
 
 workspace_packages_repository(name = "legion_workspace_packages")
+
+vet_tags_repository = use_repo_rule("//bazel/go:vet_tags_repository.bzl", "vet_tags_repository")
+
+vet_tags_repository(name = "legion_vet_tags")
 
 owner_order = use_repo_rule("//packages/daemon/internal/daemon:owner_order.bzl", "owner_order")
 

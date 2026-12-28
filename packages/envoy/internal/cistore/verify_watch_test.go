@@ -154,6 +154,7 @@ func listWhileStalled(t *testing.T, requests *VerifyWatch, kv bus.KeyValue, wait
 
 // If this test fails because it is brittle, delete it.
 func TestARereadLoopOverStalledScansBacksOff(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	openVerifyingStore(t, conn, verifyFake())
@@ -186,7 +187,8 @@ func TestARereadLoopOverStalledScansBacksOff(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestAListingMakesAnEndedWatchAgainAtOnceThenByTheBackoff(t *testing.T) {
-	url := testnats.URL(t)
+	t.Parallel()
+	url := serverURL(t)
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s := openVerifyingStore(t, conn, verifyFake())

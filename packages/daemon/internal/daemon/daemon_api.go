@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net"
 	"net/http"
-	"net/netip"
 	"sync/atomic"
 	"time"
 
@@ -22,7 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"golang.org/x/sync/errgroup"
@@ -58,6 +56,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	var acceptance api.AcceptanceJudge
 	var issueLocks *issuelock.Locks
 	var claimTasks api.ClaimTaskReader
+	var claimTaskWorkingCopy func(context.Context, supervise.Claim, string) (string, error)
 	var completions workflowcore.CompletionRunner
 	var workingCopyArg func(record.Issue, string) string
 	var repositoryRoles func(ctx context.Context, issue string, names []string) ([]stepplan.PlanRole, map[string]stepplan.Refusal, error)
@@ -83,6 +82,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		stateRun = workflow.stateRun
 		acceptance, issueLocks, completions = workflow.engine, workflow.issueLocks, workflow.runner
 		claimTasks = workflow.engine
+		claimTaskWorkingCopy = workflow.taskWorkingCopy
 		workingCopyArg = workflow.engine.WorkingCopyArg
 		repositoryRoles = workflow.repositoryRoleDefinitions()
 	}
@@ -91,6 +91,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		keeper = newControllerKeeper(s.supervisor.ctx, s.supervisor, p.project, p.controllerRetry, cfg.ControllerTurnBound, s.log)
 		keeper.release = p.release
 		keeper.recordLaunchesIn(s.runtime, st)
+		keeper.ticks = p.keeperTicks
 	}
 	var issuePods runtime.IssuePodReader
 	if reader, ok := s.runtime.(runtime.IssuePodReader); ok {
@@ -107,7 +108,6 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		State:                   state,
 		ConsumerLag:             consumerLag,
 		Intake:                  giveUps,
-		CallerPod:               callerPodOf(s.runtime),
 		Ready:                   ready.serving,
 		Supervisor:              s.supervisor,
 		AwaitStream:             s.awaitStream,
@@ -128,7 +128,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		ControllerLaunched:      keeper != nil,
 		ControllerRegistered:    s.recorder.Registered,
 		PluginRelaunchable:      p.pluginRelaunchable,
-		NoPluginInstall:         noPluginInstall(cfg),
+		NoPluginInstall:         noPluginInstallWithAdmission(cfg, s.plan.codexIssues),
 		Backend:                 cfg.BackendFor,
 		Stopping:                s.stopping,
 		Drained:                 s.draining,
@@ -150,7 +150,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		GitHubAPI:               githubAPI,
 		Grants:                  grants,
 		Releaser:                s.supervisor.deps.Runtime,
-		Trees:                   st,
+		Trees:                   codexOperatorTrees{TreeLifecycles: st, policy: s.plan.codexIssues},
 		Experiments:             cfg.ExperimentsDeclared(),
 		ClaimReady:              claimReadyHook(keeper, claimReady),
 		HandoffCompleted:        handoffCompleted,
@@ -167,6 +167,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		AfterSignOffStatusWrite: p.afterSignOffStatusWrite,
 		Acceptance:              acceptance,
 		ClaimTasks:              claimTasks,
+		ClaimTaskWorkingCopy:    claimTaskWorkingCopy,
 		Completions:             completions,
 		IssueLocks:              issueLocks,
 		Pause:                   pauses,
@@ -261,11 +262,4 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	err := group.Wait()
 	stopRates()
 	return err
-}
-
-func callerPodOf(rt runtime.Runtime) func(netip.Addr) (runtime.CallerPod, bool) {
-	if pods, ok := rt.(*sandbox.Runtime); ok {
-		return pods.PodAt
-	}
-	return nil
 }

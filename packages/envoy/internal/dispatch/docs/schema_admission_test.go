@@ -23,6 +23,8 @@ import (
 	"github.com/reearth/ygo/provider/websocket"
 	ygsync "github.com/reearth/ygo/sync"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -204,6 +206,7 @@ func newAdmissionServer(t *testing.T, future bool) (*Service, string, *httptest.
 	artifactID := createDocument(t, database, "# First")
 	seeding := New(testServiceDeps(database))
 	seedServiceText(t, seeding, artifactID, markdown)
+	drainToGiveUp(t, seeding)
 	if err := seeding.Shutdown(context.Background()); err != nil {
 		t.Fatalf("shutdown the seeding document service: %v", err)
 	}
@@ -637,7 +640,7 @@ type documentStall struct {
 	took  time.Duration
 }
 
-const revokedPageReadsAfter = ygoCloseFrameTimeout / 4
+const revokedPageReadsAfter = 250 * time.Millisecond
 
 func waitForAStalledDocumentWrite(t *testing.T, socket *serverSocket, dialed time.Time) documentStall {
 	t.Helper()
@@ -650,31 +653,40 @@ func waitForAStalledDocumentWrite(t *testing.T, socket *serverSocket, dialed tim
 		}
 		read, err := readServerStream(streamOf(writes))
 		stall = documentStall{write: last, since: writes[last].startedAt, took: time.Since(dialed)}
-		return fmt.Sprintf("%d writes, %d whole frames of the document, its SyncStep2 among them=%t, reading the stream gave %v", len(writes), read.documentFrames, read.answered, err),
-			err == nil && read.documentFrames > 0 && !read.answered
+		reading := fmt.Sprintf("%d writes, %d whole frames of the document, its SyncStep2 among them=%t, reading the stream gave %v", len(writes), read.documentFrames, read.answered, err)
+		if err != nil || read.documentFrames == 0 || read.answered {
+			return reading, false
+		}
+		return reading, socket.holdReturn(t, last)
 	})
 	return stall
 }
 
 // A revoke ends the socket with a close frame of ygo's own, which gorilla's WriteControl puts on
-// the connection between two of ygo's frames: it waits up to a second for the frame already going
-// out and never cuts into one (docs/site/src/content/docs/dispatch/server/processes.md, "Two builds at once"). ygo sends a page the
-// document in frames of at most 64 KiB, so here the document is sized past what the server's send
-// buffer and the page's receive buffer hold together, and the page reads nothing until the
-// re-check has revoked its socket: the server's writer stops inside a frame of the document, and
-// the revoke arrives while that frame is going out. The page goes on reading nothing for a quarter
-// of ygo's one-second wait, so the revoke has that frame stalled in front of it, and then reads:
+// the connection between two of ygo's frames: it waits for the frame already going out and never
+// cuts into one (docs/site/src/content/docs/dispatch/server/processes.md, "Two builds at once"). ygo sends a page the document in
+// frames of at most 64 KiB, so here the document is sized past what the server's send buffer and
+// the page's receive buffer hold together, and the page reads nothing until the re-check has
+// revoked its socket: the server's writer stops inside a frame of the document, and the revoke
+// arrives while that frame is going out. The page goes on reading nothing for
+// revokedPageReadsAfter, so the revoke has that frame stalled in front of it, and then reads:
 // every frame whole, that one included, and the close with the admission-revoked code after them -
 // never a protocol error from a frame cut in half, and never the bare 1006 of a connection closed
-// without a frame. The socket's record shows the revoke did arrive while a frame was going out:
-// a write began before the revoke and returned after it.
+// without a frame.
 //
 // A write seen stalled is not stalled for good: the page's kernel goes on taking bytes the page
-// never reads, so that write can return a while later and the writer stall again on a later one.
-// A CI run saw it: the write seen stalled returned while the fleet's new process was being written
-// to the database, 618 ms before the revoke. So the database work is done before the stall is
-// waited for, the revoke is taken the moment the stall is seen, and the write in flight at the
-// revoke is read off the record afterwards rather than taken to be the one seen stalled.
+// never reads, so that write can return before the revoke, and the revoke then comes between two
+// of the writer's writes with no frame going out. So the database work is done before the stall
+// is waited for, and the write seen stalled is held from returning (serverSocket.holdReturn) from
+// that moment until the page reads: it is the write in flight at the revoke, by the order of the
+// test's own steps.
+//
+// How long the close waits for that frame is how long the page takes to drain it once it reads,
+// which a loaded runner can stretch past the fork's one second, after which ygo closes the
+// connection with no close frame. That second is production's bound on a page too slow to take
+// its frames, and the page then reads 1006 (docs/site/src/content/docs/dispatch/server/processes.md,
+// "Two builds at once"). This row is about the order of the frames and the close, so it hands the
+// close frame the test's give-up instead, as Deps.CloseFrameDeadline does.
 //
 //nolint:paralleltest // it stages a block in pmdoc's schema manifest for the whole process (pmdoc.UseStagedBlockForTest). Both buffers are read back before anything is seeded, and the document is sized from them.
 func TestARevokeWaitsForTheMessageTheServerHasInFlight(t *testing.T) {
@@ -690,6 +702,7 @@ func TestARevokeWaitsForTheMessageTheServerHasInFlight(t *testing.T) {
 	testcleanup.Add(t, restore)
 	version, creatable := pmdoc.SchemaVersion(), pmdoc.SchemaCreatable()
 	service, artifactID := newTestService(t)
+	service.srv.CloseFrameTimeout = socketWriteTimeout(clock.DeadlineAt(testwait.GiveUpAt(t)), 0)
 	seedServiceText(t, service, artifactID, sizedMarkdown(size))
 	server := newRecordingServer(t, service)
 
@@ -708,7 +721,9 @@ func TestARevokeWaitsForTheMessageTheServerHasInFlight(t *testing.T) {
 	if len(revoked) != 1 || revoked[0].key.room != artifactID {
 		t.Fatalf("the re-check revoked %d sockets, want the page's alone", len(revoked))
 	}
-	time.Sleep(revokedPageReadsAfter)
+	testwait.Span(t, revokedPageReadsAfter,
+		"a close that does not wait for the frame in flight cuts it at a moment of ygo's own: no state the test reads shows that close coming, synctest.Wait cannot hold the real sockets and ygo goroutines it would run on, and no later step of the test's brings it on, so the frame is held this long for such a close to come")
+	serverConn.releaseReturn()
 
 	documentFrames := 0
 	_ = reader.SetReadDeadline(rowDeadline(t))
@@ -717,8 +732,8 @@ func TestARevokeWaitsForTheMessageTheServerHasInFlight(t *testing.T) {
 		if err != nil {
 			var closed *gws.CloseError
 			if !errors.As(err, &closed) || closed.Code != contracts.DocumentAdmissionRevokedCloseCode {
-				t.Fatalf("the revoked page's socket ended with %v after %d whole frames of the document, want a close with %d once the frame in flight at the revoke is out, which ygo waits up to %v for and the page began taking %v after the revoke",
-					err, documentFrames, contracts.DocumentAdmissionRevokedCloseCode, ygoCloseFrameTimeout, revokedPageReadsAfter)
+				t.Fatalf("the revoked page's socket ended with %v after %d whole frames of the document, want a close with %d once the frame in flight at the revoke is out, which ygo waits for until the test's give-up, and the page began taking %v after the revoke",
+					err, documentFrames, contracts.DocumentAdmissionRevokedCloseCode, revokedPageReadsAfter)
 			}
 			break
 		}
@@ -727,13 +742,7 @@ func TestARevokeWaitsForTheMessageTheServerHasInFlight(t *testing.T) {
 		}
 	}
 	writes, _ := serverConn.record()
-	inFlight := slices.IndexFunc(writes, func(write socketWrite) bool {
-		return write.startedAt.Before(revokedAt) && write.returnedAt.After(revokedAt)
-	})
-	if inFlight < 0 {
-		t.Fatalf("no write to the page's socket began before the revoke at %v and returned after it, though write %d of %d was seen stalled %v after the dial: the revoke came between two frames, and this test needs it to arrive while one is going out",
-			revokedAt, stall.write+1, len(writes), stall.took)
-	}
+	inFlight := stall.write
 	before, err := readServerStream(streamOf(writes[:inFlight]))
 	if err != nil {
 		t.Fatalf("read the bytes the server wrote to the page before the write in flight at the revoke: %v", err)
@@ -742,8 +751,8 @@ func TestARevokeWaitsForTheMessageTheServerHasInFlight(t *testing.T) {
 		t.Fatalf("the page read %d whole frames of the document before the close, want at least %d: the %d the server had written before the write in flight at the revoke and the one that write carries",
 			documentFrames, want, before.documentFrames)
 	}
-	t.Logf("the server's writer stalled %v after the dial and the revoke came %v after the write seen stalled began; the write in flight at the revoke is write %d of %d (the one seen stalled: %t), begun %v before the revoke, with %d frames of the document written whole before it; the page read %d frames of the document whole, then the admission-revoked close",
-		stall.took, revokedAt.Sub(stall.since), inFlight+1, len(writes), inFlight == stall.write, revokedAt.Sub(writes[inFlight].startedAt), before.documentFrames, documentFrames)
+	t.Logf("the server's writer stalled %v after the dial and the revoke came %v after the write seen stalled began; that write, write %d of %d, was held until the page read, with %d frames of the document written whole before it; the page read %d frames of the document whole, then the admission-revoked close",
+		stall.took, revokedAt.Sub(stall.since), inFlight+1, len(writes), before.documentFrames, documentFrames)
 }
 
 const ygoCloseFrameTimeout = time.Second
@@ -826,7 +835,12 @@ func TestARevokedSlowPageEndsOnACodeItReconnectsOnAndSyncsWhole(t *testing.T) {
 	version, creatable := pmdoc.SchemaVersion(), pmdoc.SchemaCreatable()
 	slowPage := schemaPage{version: version - 1, creatable: creatable, valid: true}
 	slowQuery := page(slowPage.version, slowPage.creatable)
-	service, artifactID := newTestService(t)
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "# First")
+	deps := testServiceDeps(database)
+	deps.Clock = clocktest.TimeoutsAtGiveUp(t, clock.Real())
+	service := newSeamService(t, deps)
+	service.SetFormGate(formKept)
 	seedServiceText(t, service, artifactID, markdown)
 	server := newRecordingServer(t, service)
 

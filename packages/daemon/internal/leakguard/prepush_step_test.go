@@ -1315,6 +1315,27 @@ func TestPushStepEndsADescendantInASessionOfItsOwn(t *testing.T) {
 	})
 }
 
+func TestPushStepEndsTheSessionWherePsNamesAProcessTwice(t *testing.T) {
+	t.Parallel()
+	kit := harnessKit(t)
+	eachClient(t, func(t *testing.T, client prepushClient) {
+		r := newPrepushRig(t, kit)
+		repo := r.repo(t, "repo", r.qURL, true)
+		commit := r.commit(t, repo, r.tree(map[string]string{"WRAPPER": "x\n"}), "a commit whose check leaves a wrapper of an action in a session of its own", r.main[2])
+		r.branch(t, repo, "twice", commit)
+		twice := standInBin(t, filepath.Join(r.root, "ps-twice"), map[string]func(string) string{"ps": func(real string) string {
+			return "#!/bin/sh\n" +
+				"out=$(" + shellprefix.Literal(real) + " \"$@\") || exit\n" +
+				"printf '%s\\n%s\\n' \"$out\" \"$out\"\n"
+		}})
+		res := r.push(t, repo, prepushPush{args: client.push("twice"), path: []string{twice}})
+		r.landed(t, res, r.q, "twice", commit)
+		saysLine(t, res, "prepush "+commit+": pass")
+		if _, err := os.Stat(filepath.Join(res.runs[0].dir, "wrapped")); err != nil {
+			t.Errorf("the stand-in's child started no grandchild in a session of its own: %v", err)
+		}
+	})
+}
 func TestPushStepKeepsAFailItPrinted(t *testing.T) {
 	t.Parallel()
 	kit := boundKit(t)

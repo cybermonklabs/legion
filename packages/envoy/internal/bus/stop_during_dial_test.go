@@ -4,10 +4,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// The client's connect timeout is longer than the test, so only the stop can end the dial.
+//
 // If this test fails because it is brittle, delete it.
 func TestARecoveryStoppedMidDialInstallsNothingAndLogsNoError(t *testing.T) {
 	t.Parallel()
@@ -15,7 +19,7 @@ func TestARecoveryStoppedMidDialInstallsNothingAndLogsNoError(t *testing.T) {
 	relay := startRelayProxy(t, uri)
 	clientLogs := captureBusLogs()
 	const name = "recovery-stopped-mid-dial"
-	client, err := bus.ConnectOwningStream([]string{relay.url()}, bus.Answered(t, bus.WithName(name), bus.WithLogger(clientLogs.logger))...)
+	client, err := bus.ConnectOwningStream([]string{relay.url()}, bus.Answered(t, bus.WithName(name), bus.WithLogger(clientLogs.logger), bus.WithCredential(nats.Timeout(time.Hour), nil))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -26,15 +30,19 @@ func TestARecoveryStoppedMidDialInstallsNothingAndLogsNoError(t *testing.T) {
 	relay.hold()
 	client.Conn.Close()
 	testwait.Receive(t, "the recovery to dial", relay.held)
+	dialled := relay.newestClient()
+	ended := make(chan error, 1)
+	go func() {
+		_, err := dialled.Read(make([]byte, 1))
+		ended <- err
+	}()
 	_ = client.Drain(5 * time.Second)
-	relay.open()
 
-	waitFor(t, "the connection the abandoned dial made to be closed or installed, and the stopped recovery to end", func() bool {
-		if client.Connected() {
-			return true
-		}
-		return logs.count(name, "envoy nats connection closed") >= 2 &&
-			logs.count(name, "envoy nats recovery cancelled") > 0
+	if err := testwait.Receive(t, "the connection the stopped recovery was making to end", ended); err == nil {
+		t.Fatal("the stopped recovery went on with the connection it was making")
+	}
+	waitFor(t, "the stopped recovery to log its cancellation", func() bool {
+		return logs.count(name, "envoy nats recovery cancelled") > 0
 	})
 
 	if client.Connected() {

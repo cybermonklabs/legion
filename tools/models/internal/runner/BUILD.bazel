@@ -112,7 +112,10 @@ go_test(
         ] + MODEL_RUN_TESTS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:tools/models/internal/runner/runner_test.tsv",
-    data = glob(["testdata/**"]) + ["//tests/models:manifest.json"],  # keep
+    data = glob(["testdata/**"]) + [
+        "replacements_test.go",
+        "//tests/models:manifest.json",
+    ],  # keep
     deadline = 120,  # keep
     embed = [":runner"],
     shared_inner = True,  # keep

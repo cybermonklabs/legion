@@ -369,6 +369,9 @@ func TestAnUnknownAnswerReadsTheBaseBatchAgainOnTheLadder(t *testing.T) {
 	if got := rig.queries.Load(); got != mark || !rig.ended() {
 		t.Fatalf("GitHub was queried %d times after the batch ended (ended %t), want none", got-mark, rig.ended())
 	}
+	if testwait.Holds(2*mergeStateFollowWaits*readRigWait, testwait.Poll, func() bool { return rig.queries.Load() != mark }) {
+		t.Fatalf("GitHub was queried %d times after the batch ended, want none", rig.queries.Load()-mark)
+	}
 }
 
 func TestABatchAnswerIsStampedWithItsOwnChunksTime(t *testing.T) {
@@ -692,6 +695,9 @@ func TestAOneReadWhoseQueryReadNothingIsMadeByTheNextQuery(t *testing.T) {
 			laddersReturned(t, "the ladder of main's batch to return")
 			if got := rig.queries.Load(); got != 2 || !rig.ended() {
 				t.Fatalf("GitHub was queried %d times (the batch ended %t), want twice: the first read nothing of the pull request, the second was its one read", got, rig.ended())
+			}
+			if testwait.Holds(2*mergeStateFollowWaits*rig.w.mergeStateWait(), testwait.Poll, func() bool { return rig.queries.Load() != 2 }) {
+				t.Fatalf("GitHub was queried %d times, want twice: the first read nothing of the pull request, the second was its one read", rig.queries.Load())
 			}
 			if got := recordedPull(t, pool, "CAPTURE-1").MergeState; got != record.MergeStateUnknown {
 				t.Fatalf("the record holds merge state %s, want unknown from the second query", got)
@@ -1161,6 +1167,9 @@ func TestA200SecondaryLimitHoldsTheInstallationBeforeAnySplit(t *testing.T) {
 		})
 		if got := rig.queries.Load(); got != 1 {
 			t.Fatalf("GitHub was queried %d times, want once: the message alone holds the installation a minute", got)
+		}
+		if testwait.Holds(300*time.Millisecond, testwait.Poll, func() bool { return rig.queries.Load() != 1 }) {
+			t.Fatalf("GitHub was queried %d times, want once: the message alone holds the installation a minute", rig.queries.Load())
 		}
 	})
 }

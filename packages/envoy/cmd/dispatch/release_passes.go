@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/projectowners"
-	dispatchversions "github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -39,11 +38,8 @@ type releasePassEnv struct {
 }
 
 const (
-	documentSearchReleasePass = iota
-	sessionTitlesReleasePass
+	issueLastEventReleasePass = iota
 	versionCountsReleasePass
-	taskRunStartsReleasePass
-	issueSessionsReleasePass
 	decisionsReleasePass
 	parentStatusReleasePass
 	projectOwnersReleasePass
@@ -51,24 +47,17 @@ const (
 )
 
 var releasePasses = [...]releasePass{
-	documentSearchReleasePass: {
-		Name: readiness.PassDocumentSearchFill,
+	issueLastEventReleasePass: {
+		Name: readiness.PassIssueLastEventFill,
 		Run: func(ctx context.Context, env releasePassEnv) error {
-			filled, err := env.Database.FillDocumentSearch(ctx, dispatchversions.HeadForm)
-			if err == nil && filled > 0 {
-				slog.Info("dispatch: filled document_search for the documents stored before this release", "rows", filled)
+			filled, err := env.Database.FillIssueLastEventIDs(ctx)
+			if err != nil {
+				return err
 			}
-			return err
-		},
-	},
-	sessionTitlesReleasePass: {
-		Name: readiness.PassSessionTitlesFill,
-		Run: func(ctx context.Context, env releasePassEnv) error {
-			filled, err := env.Database.FillSessionTitles(ctx)
-			if err == nil && filled > 0 {
-				slog.Info("dispatch: filled session_titles for the events stored before this release", "rows", filled)
+			if filled > 0 {
+				slog.Info("dispatch: filled issue_last_event for the events stored before this release", "rows", filled)
 			}
-			return err
+			return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassIssueLastEventFill, env.Build)
 		},
 	},
 	versionCountsReleasePass: {
@@ -82,29 +71,6 @@ var releasePasses = [...]releasePass{
 				slog.Info("dispatch: filled artifact_version_counts for the artifacts stored before this release", "rows", filled)
 			}
 			return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassVersionCountsFill, env.Build)
-		},
-	},
-	taskRunStartsReleasePass: {
-		Name: readiness.PassTaskRunStartsFill,
-		Run: func(ctx context.Context, env releasePassEnv) error {
-			filled, err := store.FillReadableTaskRunStarts(poolguard.WithTransactionTracking(ctx), env.Database.Pool)
-			if err != nil {
-				return err
-			}
-			if filled > 0 {
-				slog.Info("dispatch: filled task run starts for stored document versions", "rows", filled)
-			}
-			return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassTaskRunStartsFill, env.Build)
-		},
-	},
-	issueSessionsReleasePass: {
-		Name: readiness.PassIssueSessionsFill,
-		Run: func(ctx context.Context, env releasePassEnv) error {
-			filled, err := env.Database.FillIssueSessions(ctx)
-			if err == nil && filled > 0 {
-				slog.Info("dispatch: filled issue_sessions", "rows", filled)
-			}
-			return err
 		},
 	},
 	decisionsReleasePass: {

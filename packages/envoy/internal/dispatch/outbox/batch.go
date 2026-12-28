@@ -91,24 +91,34 @@ type destination struct {
 	// and records nothing.
 	postIntentComment string
 	postIntentTargets []string
+	// followsThread is whether this copy of a comment event goes to a session because it follows
+	// the comment's thread, which the copy says (followerFrame).
+	followsThread bool
 }
 
 const ownerTopicKey = "owner"
 
 // destinationKey names the family a subject belongs to (planChains). The outbox keeps an owner's
-// events in order within each family. All subjects under notifications.dispatch. belong to that
-// owner's topic family, including both forms of an issue's subject and every event type.
-// Each notifications.agent.<session> subject is one family, whichever
-// route reaches it: the issue's session route, an author or follower route, a previous claimant's
-// notice. A role route's key is its holder's (destination.key). The topic family is the one key
-// that reaches sessions the outbox does not name, every session that follows the owner, so a send
-// to it that has not gone holds back the owner's later events on every key, where a send to any
-// other key holds back that key alone (planChains, chainSend.after).
+// events in order within each family. Each notifications.agent.<session> subject is one family,
+// whichever route reaches it: the issue's session route, an author or follower route, a previous
+// claimant's notice. Every other form of that subject (subjectnames.OldForm), Dispatch's form
+// included, is that session's family too, read before the owner's topic family, so it joins its
+// session's chain and holds back no owner's chain. Every other subject under
+// notifications.dispatch. belongs to that owner's topic family, including both forms of an
+// issue's subject and every event type. A role route's key is its holder's (destination.key). The
+// topic family is the one key that reaches sessions the outbox does not name, every session that
+// follows the owner, so a send to it that has not gone holds back the owner's later events on
+// every key, where a send to any other key holds back that key alone (planChains,
+// chainSend.after).
 func destinationKey(subject string) string {
-	if strings.HasPrefix(subject, dispatchTopicPrefix) {
+	return recordedKeyLane(subjectnames.OldForm(subject))
+}
+
+func recordedKeyLane(key string) string {
+	if strings.HasPrefix(key, dispatchTopicPrefix) {
 		return ownerTopicKey
 	}
-	return subjectnames.OldForm(subject)
+	return key
 }
 
 // key is the destination's key (destinationKey). A role route's forward goes to its holder's agent
@@ -132,8 +142,30 @@ func (d destination) key() string {
 
 type batchEvent struct {
 	pendingEvent
-	item           contracts.Envelope
-	delivered      recordedSubjects
+	item contracts.Envelope
+	// delivered is the set of the event's published_destinations and of its refused_destinations
+	// (recordedSet): every subject the event sends nothing to again.
+	// destinationsOf are every destination the event has; resolveErr is why the list ends short,
+	// when it does, and resolveLost that the error is the batch's context ending (a
+	// recipient read the process's stop cancelled), which releases the event rather than backing
+	// it off; mentionPending is a copy of the event a mention still being sent holds back, which
+	// blocks the event (eventDestinations, settleEvent): a mentioned session's own copy, left out
+	// of the list by the mention rule (destinations.leftTo), or a copy that stays in the list
+	// marked waiting - a role route's (destination.waiting, resolveRoleHolders), and the copy of
+	// a session the owner's own work names while an attempt that names no session yet may yet be
+	// pinned to it (destinations.addWorkingSession).
+	//
+	// The two differ because what else delivers the comment differs. A mentioned session's copy
+	// is left out and holds none of the owner's later events back: the mention is on its way to
+	// that very session - its own attempt names it, or an unpinned attempt this read resolved to
+	// it does - so the session has the comment before the owner's later events reach it,
+	// whichever way the send ends. A role copy is nobody else's to deliver - a keep waits up to
+	// its hour for the role's next live holder, and a forward is the holder's one copy - and a
+	// copy waiting on an attempt whose holder could not be named is nobody else's either, that
+	// mention being as likely to be pinned elsewhere, so leaving either out would let the
+	// owner's next event overtake it at that session, and it stays in the list holding its key
+	// instead (planChains).
+	delivered      recordedSet
 	destinationsOf []destination
 	resolveErr     error
 	resolveLost    bool
@@ -515,10 +547,7 @@ func planChains(events []*batchEvent) []*chain {
 				hold.named[dest.key()] = struct{}{}
 			}
 			for key := range event.delivered {
-				if strings.HasPrefix(key, dispatchTopicPrefix) {
-					key = ownerTopicKey
-				}
-				hold.named[key] = struct{}{}
+				hold.named[recordedKeyLane(key)] = struct{}{}
 			}
 			unknown[event.owner] = append(unknown[event.owner], hold)
 		}
@@ -657,6 +686,9 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		routed.Topic = send.dest.subject
 		if send.dest.dedupeKey != "" {
 			routed.DedupeKey = send.dest.dedupeKey
+		}
+		if send.dest.followsThread {
+			routed.Payload = followerFrame(routed.Payload)
 		}
 		// D4: for a copy of an event whose comment has delivery intents, evaluate the comment's
 		// mention attempts right now, after any mention intent ahead of it on this chain settled.
@@ -882,13 +914,6 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 	}
 }
 
-func publishCopy(sender bus.Sender, item contracts.Envelope) <-chan error {
-	if old := subjectnames.OldForm(item.Topic); old != item.Topic {
-		return sender.PublishStoredAsync(item.Topic, item, bus.EnvelopeMsgIDOn(item, old))
-	}
-	return sender.PublishAsync(item)
-}
-
 // forwardUnanswered reports whether a role forward NATS took is left unanswered rather than
 // failed: it was a forward, its publish was confirmed, and the stream gave no answer to the copy
 // it took (bus.ErrNotAcknowledged), so a copy may yet stand for the holder's consumer. An error
@@ -975,4 +1000,19 @@ func standInEnvelope(item contracts.Envelope) contracts.Envelope {
 	encoded, _ := json.Marshal(event)
 	item.Payload = string(encoded)
 	return item
+}
+
+// followerFrame is an event's frame as the copy sent to a follower of its comment's thread carries
+// it: the frame, a JSON object with at least one member (envelope, standInEnvelope), and
+// follows_thread, from which the recipient's card says why it got the comment.
+func followerFrame(frame string) string {
+	return strings.TrimSuffix(frame, "}") + `,"follows_thread":true}`
+}
+
+func publishCopy(sender bus.Sender, item contracts.Envelope) <-chan error {
+	old := item
+	if old.Topic = subjectnames.OldForm(item.Topic); old.Topic != item.Topic {
+		return sender.PublishStoredAsync(item.Topic, item, bus.StoredMsgID(old))
+	}
+	return sender.PublishAsync(item)
 }

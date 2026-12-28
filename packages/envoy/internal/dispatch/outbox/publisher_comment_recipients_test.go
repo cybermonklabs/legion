@@ -834,7 +834,6 @@ func TestAnEventBehindAnotherThatIsNotDueIsHeldOnlyOnTheKeysTheOtherCouldStillOw
 			name: "the earlier event's recipient read fails after it refused a session address the stack refuses",
 			arrange: func(t *testing.T, database *store.Store, broker *events.Broker) (model.Event, model.Event) {
 				spec := seedDocument(t, database, new("T-1"), "spec", reached, []model.Actor{reached})
-				breakDocumentCredits(t, database, spec)
 				earlier := reply(t, database, broker, spec, reached)
 				waitOut(t, database, earlier, topic, "notifications.dispatch.issue.TT.T-1.comment.created", contracts.LegacyAgentSubject(reached.ID))
 				if _, err := database.Pool.Exec(context.Background(), `
@@ -842,7 +841,9 @@ func TestAnEventBehindAnotherThatIsNotDueIsHeldOnlyOnTheKeysTheOtherCouldStillOw
 				`, earlier.ID, contracts.LegacyAgentSubject("TT."+twinOfRefused.ID), invalidDirectSubject); err != nil {
 					t.Fatalf("record the earlier event's refusal: %v", err)
 				}
-				return earlier, reply(t, database, broker, "", reached, twinOfRefused)
+				later := reply(t, database, broker, "", reached, twinOfRefused)
+				breakDocumentCredits(t, database, spec)
+				return earlier, later
 			},
 			want: []string{topic, "notifications.dispatch.issue.TT.T-1.comment.created", contracts.LegacyAgentSubject(reached.ID)},
 		},

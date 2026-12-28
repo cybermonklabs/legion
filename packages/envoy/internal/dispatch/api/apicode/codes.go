@@ -88,8 +88,8 @@ var (
 	// the gate resolved: a route that reads the document by its id runs its handler marked
 	// (markedByID), whose read by id gives the 404 of an id no document has, and the other
 	// is answered from the caller's own spelling of the path (withinSeenDocument,
-	// missingDocumentAnswer). A read whose query or body names a document answers it the same way
-	// (hiddenDocumentRefs, all in api's document_project.go). A short id that only such items carry
+	// missingDocumentAnswer, in api's document_project.go). A graph read whose query names a
+	// document answers it the same way, by the access rules of refs. A short id that only such items carry
 	// answers as one that names none, and no candidates list names an item of a project the caller
 	// cannot see.
 	ArtifactNotFound = both("ARTIFACT_NOT_FOUND", http.StatusNotFound)
@@ -611,17 +611,11 @@ var (
 	RouteChanged             = both("ROUTE_CHANGED", http.StatusConflict)
 	RouteInvalid             = both("ROUTE_INVALID", http.StatusBadRequest)
 	SearchCoverageFoldBehind = both("SEARCH_COVERAGE_FOLD_BEHIND", http.StatusServiceUnavailable)
-	SearchCoverageNotFilled  = both("SEARCH_COVERAGE_NOT_FILLED", http.StatusServiceUnavailable)
 	SearchCoverageTimeout    = both("SEARCH_COVERAGE_TIMEOUT", http.StatusServiceUnavailable)
 	SearchBusy               = both("SEARCH_BUSY", http.StatusServiceUnavailable)
-	// SearchItemsNotFilled refuses a search of the present before its search statements when
-	// searchItemsReady finds the search_items fill unfinished or its record missing. The search
-	// reads around indexes still being built (prepareSearchOfThePresent). A search at a past
-	// time reads none of this table and is never refused with it.
-	SearchItemsNotFilled = both("SEARCH_ITEMS_NOT_FILLED", http.StatusServiceUnavailable)
-	SearchTimeout        = both("SEARCH_TIMEOUT", http.StatusServiceUnavailable)
-	SessionIDInput       = both("SESSION_ID_INPUT", http.StatusBadRequest)
-	SessionRequired      = both("SESSION_REQUIRED", http.StatusBadRequest)
+	SearchTimeout            = both("SEARCH_TIMEOUT", http.StatusServiceUnavailable)
+	SessionIDInput           = both("SESSION_ID_INPUT", http.StatusBadRequest)
+	SessionRequired          = both("SESSION_REQUIRED", http.StatusBadRequest)
 	// SessionScope refuses a caller whose credential proved one session a write addressed to
 	// another session's own rows.
 	SessionScope    = both("SESSION_SCOPE", http.StatusForbidden)

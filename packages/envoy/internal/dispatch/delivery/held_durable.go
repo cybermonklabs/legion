@@ -90,19 +90,18 @@ func (t *bindThrottle) reportStandby(logger *slog.Logger, name, message string) 
 }
 
 type heldDurable struct {
-	nats           *bus.Client
-	leases         DurableLeases
-	holder         uuid.UUID
-	throttle       *bindThrottle
-	config         func(*intakeTuning) natsgo.ConsumerConfig
-	name           string
-	tuning         *intakeTuning
-	key            func(*natsgo.Msg) (string, *contracts.Envelope, bool)
-	handle         func(delivery *intakeDelivery, message intakeMessage)
-	beforeTakeOver func(ctx context.Context) error
-	fallback       func(config natsgo.ConsumerConfig) natsgo.ConsumerConfig
-	createdAtTip   func(ctx context.Context) error
-	missed         func(missed, after, at uint64)
+	nats         *bus.Client
+	leases       DurableLeases
+	holder       uuid.UUID
+	throttle     *bindThrottle
+	config       func(*intakeTuning) natsgo.ConsumerConfig
+	name         string
+	tuning       *intakeTuning
+	key          func(*natsgo.Msg) (string, *contracts.Envelope, bool)
+	handle       func(delivery *intakeDelivery, message intakeMessage)
+	fallback     func(config natsgo.ConsumerConfig) natsgo.ConsumerConfig
+	createdAtTip func(ctx context.Context) error
+	missed       func(missed, after, at uint64)
 
 	hold        *duty.Hold
 	settled     *atomic.Bool
@@ -313,6 +312,15 @@ const durableDeliversElsewhere = "dispatch delivery: the NATS consumer no longer
 
 const durableLost = "dispatch delivery: the NATS consumer this intake had bound is gone; the next take-over creates it again at start_seq"
 
+const handlingFenced = "dispatch delivery: the hold's generation moved past this intake's while it still holds the hold; it stops delivering, and the next take-over advances the generation again"
+
+func (d *heldDurable) fenced() bool {
+	d.mu.Lock()
+	delivery := d.delivering
+	d.mu.Unlock()
+	return delivery != nil && errors.Is(context.Cause(delivery.handling), duty.ErrFenced)
+}
+
 func (d *heldDurable) check(ctx context.Context) {
 	if d.subject == "" {
 		return
@@ -327,10 +335,16 @@ func (d *heldDurable) check(ctx context.Context) {
 		if !deliveredNothing(info) {
 			d.resumeAt = bus.AckFloor(consumerPosition(info)) + 1
 		}
-		if !d.onFallback || d.refusalFresh() {
+		switch {
+		case d.fenced():
+			if d.holds() {
+				d.tuning.log.Warn(handlingFenced, "name", d.name)
+			}
+		case !d.onFallback || d.refusalFresh():
 			return
+		default:
+			d.tuning.log.Info(fallbackRetried, "name", d.name, "generation", consumerConfigGeneration)
 		}
-		d.tuning.log.Info(fallbackRetried, "name", d.name, "generation", consumerConfigGeneration)
 	default:
 		d.tuning.log.Warn(durableDeliversElsewhere, "name", d.name)
 	}

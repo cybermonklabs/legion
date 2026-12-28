@@ -227,7 +227,6 @@ var validNoticeKinds = []NoticeKind{
 	WorkspaceKeptNotice, WorkspaceTakenNotice,
 	WorkspaceNoReaderNotice,
 	HookPromptUndeliveredNotice,
-	CoreObligationOwnerNotice,
 	OwnerStepNotice,
 }
 
@@ -265,7 +264,6 @@ var controllerNoticeClasses = map[NoticeKind]NoticeClass{
 	"session-store-fault":          ClassAlert,
 	"worker-stalled":               ClassAlert,
 	StallStoppedNotice:             ClassAlert,
-	CoreObligationAlertNotice:      ClassAlert,
 }
 
 type OutboxRow struct {
@@ -281,6 +279,7 @@ type OutboxRow struct {
 	LeaseUntil     *time.Time
 	HeldByPause    int64
 	AwaitsPodSince *time.Time
+	Refusals       int
 	StateSeq       int64
 	StateAt        time.Time
 	StateTx        int64

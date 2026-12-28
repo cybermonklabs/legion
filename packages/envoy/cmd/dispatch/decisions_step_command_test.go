@@ -223,6 +223,27 @@ func decisionsStepCommand(t *testing.T, database *store.Store) func(args ...stri
 	}
 }
 
+//nolint:paralleltest // the commands install pmdoc's process-wide block schema.
+func TestDecisionDryRunLeavesEventIDsLowAndTheRealRunRaisesThem(t *testing.T) {
+	database := storetest.Open(t)
+	seedDryRunIssue(t, database)
+	migrateSQL(t, database, `select setval('public.events_id_seq', 1000, true)`)
+	run := decisionsStepCommand(t, database)
+	if code, out, errOut := run("restore-answered-asks", "--project", "DRY", "--dry-run"); code != 0 {
+		t.Fatalf("dry run: exit %d:\n%s%s", code, out, errOut)
+	}
+	if value := migrateRead[int64](t, database, `select last_value from public.events_id_seq`); value >= 1_000_000 {
+		t.Fatalf("dry run raised event ids to %d, want them far below the clock", value)
+	}
+	floor := migrateRead[int64](t, database, `select (extract(epoch from clock_timestamp()) * 1000)::bigint`)
+	if code, out, errOut := run("restore-answered-asks", "--project", "DRY"); code != 0 {
+		t.Fatalf("real run: exit %d:\n%s%s", code, out, errOut)
+	}
+	if value := migrateRead[int64](t, database, `select last_value from public.events_id_seq`); value < floor {
+		t.Fatalf("real run left event ids at %d, below the database clock %d", value, floor)
+	}
+}
+
 func TestBackfillBlockIDsSaysWhenNoDocumentWasOwed(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)

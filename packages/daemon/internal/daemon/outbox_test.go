@@ -1721,6 +1721,7 @@ type listenerStandIn struct {
 	mu        sync.Mutex
 	status    int
 	body      string
+	serve     func(http.ResponseWriter, listenerwire.PublishRequest)
 	holders   map[string]string
 	published []listenerwire.PublishRequest
 }
@@ -1754,6 +1755,10 @@ func (l *listenerStandIn) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	l.published = append(l.published, request)
+	if l.serve != nil {
+		l.serve(w, request)
+		return
+	}
 	w.WriteHeader(l.status)
 	_, _ = io.WriteString(w, l.body)
 }
@@ -4000,7 +4005,7 @@ func TestOutboxClaimWritesLeaveTheStoredStepAlone(t *testing.T) {
 			if err := s.PutDelivery(ctx, c.Token, supervise.Delivery{ID: "delivery", Task: "work the phase"}); err != nil {
 				t.Fatal(err)
 			}
-			c.State, c.Over = supervise.StateWorking, true
+			c.State, c.Over = supervise.StateQueued, true
 			if over, err := tc.write(s, c); err != nil || !over {
 				t.Fatalf("write the claim = %t, %v, want true, nil", over, err)
 			}
@@ -4008,7 +4013,7 @@ func TestOutboxClaimWritesLeaveTheStoredStepAlone(t *testing.T) {
 			if err != nil || !known {
 				t.Fatalf("read the updated claim = known %t, %v", known, err)
 			}
-			if stored.State != supervise.StateWorking || !stored.Over {
+			if stored.State != supervise.StateQueued || !stored.Over {
 				t.Fatalf("the stored claim = %+v, want its ordinary state and over mark updated", stored)
 			}
 			if stored.Step != fresh {

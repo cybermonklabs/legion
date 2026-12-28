@@ -1,0 +1,148 @@
+import { expect, spyOn, test } from "bun:test";
+import { fireEvent, render, screen } from "@testing-library/react";
+import { type KeyboardEvent, useState } from "react";
+import { Listbox, ListboxOption, ListboxSearch } from "./index";
+
+const ROWS = ["api", "docs", "web"];
+
+function Picker({ multiple }: { multiple: boolean }) {
+  const [active, setActive] = useState(0);
+  const [picked, setPicked] = useState<string[]>(["docs"]);
+  const toggle = (row: string) =>
+    setPicked((was) =>
+      was.includes(row) ? was.filter((other) => other !== row) : multiple ? [...was, row] : [row]
+    );
+  const keys = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.key === "ArrowDown") setActive((at) => (at + 1) % ROWS.length);
+    if (event.key === "ArrowUp") setActive((at) => (at - 1 + ROWS.length) % ROWS.length);
+    if (event.key === "Enter") toggle(ROWS[active] ?? "");
+  };
+  return (
+    <>
+      <ListboxSearch
+        aria-activedescendant={`row-${active}`}
+        aria-controls="rows"
+        aria-label="Search labels"
+        onKeyDown={keys}
+      />
+      <Listbox aria-label="Labels options" id="rows" multiple={multiple}>
+        {ROWS.map((row, at) => (
+          <ListboxOption
+            active={at === active}
+            {...(row === "api" ? { detail: "3" } : {})}
+            id={`row-${at}`}
+            key={row}
+            mark={multiple ? "box" : "check"}
+            onClick={() => toggle(row)}
+            selected={picked.includes(row)}
+          >
+            {row}
+          </ListboxOption>
+        ))}
+        <ListboxOption active={false} mark="plus" selected={false}>
+          Create "dev"
+        </ListboxOption>
+      </Listbox>
+    </>
+  );
+}
+
+test("the listbox, its search box and its options carry their roles and the list's state", () => {
+  const view = render(<Picker multiple />);
+  try {
+    const list = screen.getByRole("listbox", { name: "Labels options" });
+    expect(list.getAttribute("aria-multiselectable")).toBe("true");
+    const search = screen.getByRole("combobox", { name: "Search labels" });
+    expect(search.getAttribute("type")).toBe("search");
+    expect(search.getAttribute("aria-autocomplete")).toBe("list");
+    expect(search.getAttribute("aria-expanded")).toBe("true");
+    expect(search.getAttribute("aria-controls")).toBe(list.id);
+    const options = screen.getAllByRole("option");
+    expect(options.map((option) => option.tagName)).toEqual([
+      "BUTTON",
+      "BUTTON",
+      "BUTTON",
+      "BUTTON",
+    ]);
+    expect(options.map((option) => option.getAttribute("type"))).toEqual([
+      "button",
+      "button",
+      "button",
+      "button",
+    ]);
+    expect(options.map((option) => option.textContent)).toEqual([
+      "api3",
+      "✓docs",
+      "web",
+      '+Create "dev"',
+    ]);
+    expect(options.map((option) => option.getAttribute("aria-selected"))).toEqual([
+      "false",
+      "true",
+      "false",
+      "false",
+    ]);
+    expect(options.map((option) => option.hasAttribute("data-active"))).toEqual([
+      true,
+      false,
+      false,
+      false,
+    ]);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a single list is not multiselectable", () => {
+  const view = render(<Picker multiple={false} />);
+  try {
+    expect(screen.getByRole("listbox").hasAttribute("aria-multiselectable")).toBe(false);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("the caller's keys move the active option the search box names, pick it, and nothing scrolls", () => {
+  const scrolls = spyOn(Element.prototype, "scrollIntoView");
+  const view = render(<Picker multiple />);
+  try {
+    const search = screen.getByRole("combobox", { name: "Search labels" });
+    const active = () =>
+      document.getElementById(search.getAttribute("aria-activedescendant") ?? "");
+    expect(active()?.textContent).toBe("api3");
+    fireEvent.keyDown(search, { key: "ArrowDown" });
+    fireEvent.keyDown(search, { key: "ArrowDown" });
+    expect(active()?.textContent).toBe("web");
+    expect(active()?.hasAttribute("data-active")).toBe(true);
+    fireEvent.keyDown(search, { key: "Enter" });
+    expect(active()?.getAttribute("aria-selected")).toBe("true");
+    expect(active()?.textContent).toBe("✓web");
+    fireEvent.keyDown(search, { key: "ArrowUp" });
+    expect(active()?.textContent).toBe("✓docs");
+    const docs = screen.getByRole("option", { name: "docs" });
+    expect(docs.getAttribute("aria-selected")).toBe("true");
+    fireEvent.click(docs);
+    expect(docs.getAttribute("aria-selected")).toBe("false");
+    expect(scrolls).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    scrolls.mockRestore();
+  }
+});
+
+test("a held option says so and its mark and words stay", () => {
+  const view = render(
+    <Listbox aria-label="Owners options">
+      <ListboxOption active={false} aria-disabled="true" mark="check" selected>
+        Nobody
+      </ListboxOption>
+    </Listbox>
+  );
+  try {
+    const held = screen.getByRole("option");
+    expect(held.getAttribute("aria-disabled")).toBe("true");
+    expect(held.textContent).toBe("✓Nobody");
+  } finally {
+    view.unmount();
+  }
+});

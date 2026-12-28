@@ -491,13 +491,13 @@ pin_commit_for() {
   pin_message="ci(dispatch): the two-build tests' previous release is $tag"
   blob=$(printf '%s\n' "$text" | sed "s/^PREVIOUS_RELEASE_COMMIT=.*/PREVIOUS_RELEASE_COMMIT=$release_commit/" |
     git hash-object -w --stdin) || fail_error "writing the moved $pins_file failed"
-  scratch=$(mktemp -d)
+  scratch=$(mktemp -d) || fail_error "making a directory for the pin commit's index failed"
   on_exit_remove "$scratch"
   GIT_INDEX_FILE=$scratch/index git read-tree "$release_commit" || fail_error "reading the tree of $release_commit failed"
   GIT_INDEX_FILE=$scratch/index git update-index --cacheinfo "$mode,$blob,$pins_file" || fail_error "moving $pins_file in the index failed"
-  tree=$(GIT_INDEX_FILE=$scratch/index git write-tree) || fail_error "writing the tree failed"
+  tree=$(GIT_INDEX_FILE=$scratch/index git write-tree --missing-ok) || fail_error "writing the tree failed"
   # Gone before any push, so nothing of this command is on disk while it pushes.
-  rm -rf -- "$scratch"
+  rm -rf -- "$scratch" || fail_error "removing the pin commit's index failed"
   date=$(git -c log.showSignature=false log -1 --format=%cI "$release_commit") || fail_error "reading the date of $release_commit failed"
   # The identity as environment variables, which git takes over any user.name or GIT_AUTHOR_* of
   # the reader's own, so pin-commit in an agent's pane prints the commit push-pin pushed.
@@ -509,15 +509,40 @@ pin_commit_for() {
 }
 
 # genuine_pin <head> <held>: true when <head> is the commit pin-commit gives a $pin_tag_prefix tag
-# of this clone that names <held>, as push-pin pushed it; a head anyone else wrote is not.
+# that names <held> on origin, as push-pin pushed it; a head anyone else wrote is not. The tags are
+# origin's because the publish job's checkout holds none. push-pin replaces a head this is false
+# for, so a tag or source it cannot read, or a tag this clone holds at another object, refuses the
+# push instead. ls-remote matches a pattern at the end of a ref, so a row counts only where its ref
+# starts with the tag prefix.
 genuine_pin() {
-  local head=$1 held=$2 candidate expected
-  while IFS= read -r candidate; do
+  local head=$1 held=$2 prefix="refs/tags/$pin_tag_prefix" listed row object ref expected
+  local -A objects=() commits=()
+  listed=$(git ls-remote --tags origin "$prefix*" 2> /dev/null) ||
+    fail_error "reading the release tags from origin failed, so $pin_branch stays at $head"
+  while IFS= read -r row; do
+    [[ $row =~ ^([0-9a-f]{40})$'\t'(refs/tags/.+)$ ]] ||
+      fail_error "origin's list of release tags is malformed, so $pin_branch stays at $head"
+    object=${BASH_REMATCH[1]} ref=${BASH_REMATCH[2]}
+    [[ $ref == "$prefix"* ]] || continue
+    if [[ $ref == *'^{}' ]]; then
+      ref=${ref%'^{}'}
+      [ -n "${objects[$ref]:-}" ] ||
+        fail_error "origin's list of release tags is malformed, so $pin_branch stays at $head"
+    else
+      objects[$ref]=$object
+    fi
+    commits[$ref]=$object
+  done <<< "$listed"
+  for ref in "${!objects[@]}"; do
+    [ "${commits[$ref]}" = "$held" ] || continue
+    git fetch -q --no-tags --no-write-fetch-head origin "${objects[$ref]}:$ref" > /dev/null 2>&1 ||
+      fail_error "fetching a release tag that names $held from origin failed, so $pin_branch stays at $head"
     # An empty exit list in the subshell: pin_commit_for's on_exit_remove sets the EXIT trap over
-    # the list it holds, and a copy holding push-pin's key directory would delete the key on exit.
-    expected=$( (exit_removes=(); pin_commit_for "$candidate" && printf '%s\n' "$pin_commit") 2> /dev/null) || continue
+    # the list it holds, and the subshell's exit must remove none of the caller's directories.
+    expected=$( (exit_removes=(); pin_commit_for "${ref#refs/tags/}" "$held" && printf '%s\n' "$pin_commit") 2> /dev/null) ||
+      fail_error "making the pin commit of a release tag that names $held failed, so $pin_branch stays at $head"
     [ "$expected" = "$head" ] && return 0
-  done < <(git tag --points-at "$held" --list "$pin_tag_prefix*")
+  done
   return 1
 }
 
@@ -818,34 +843,43 @@ case "$command" in
     # this write puts on GitHub beside the moved line.
     leak_guard 'the pin push' -- "$pin_branch" "$pin_message"
     commit=$pin_commit
-    deploy_key_env
     # A re-run of an older release's job must not move the pin back. main is protected, so a main
     # that already pins a commit this release's commit is an ancestor of (as after the pin pull
     # request merged and the branch was deleted) means no move. The branch is not protected, so it
     # is believed only when its head is the pin commit of the release it names (genuine_pin);
-    # any other head is replaced.
-    main_head=$(git ls-remote "$remote" refs/heads/main | cut -f1) || fail_error "reading main's head failed"
+    # any other head is replaced, but one that cannot be checked is left and the push refused.
+    # Both heads are read from origin, never from the address the push goes to: the job's clone lacks
+    # the folders of other commits, and git fetches a missing one from origin alone.
+    main_head=$(git ls-remote origin refs/heads/main | cut -f1) || fail_error "reading main's head failed"
     if [ -n "$main_head" ]; then
-      git fetch -q --no-tags --no-write-fetch-head "$remote" "$main_head" ||
+      git fetch -q --no-tags --no-write-fetch-head origin "$main_head" ||
         fail_error "fetching main's head $main_head failed"
-      main_pin=$(git cat-file blob "$main_head:$pins_file" 2> /dev/null | sed -n 's/^PREVIOUS_RELEASE_COMMIT=//p') || main_pin=
+      main_pin=$(git cat-file blob "$main_head:$pins_file" 2> /dev/null | sed -n 's/^PREVIOUS_RELEASE_COMMIT=//p') ||
+        fail_error "reading $pins_file at main's head $main_head failed"
       if is_commit_sha "$main_pin" && git merge-base --is-ancestor "$GITHUB_SHA" "$main_pin" 2> /dev/null; then
         echo "::notice::main already pins $main_pin, which holds this release's $GITHUB_SHA, so $pin_branch is left as it is"
         exit 0
       fi
     fi
-    branch_head=$(git ls-remote "$remote" "refs/heads/$pin_branch" | cut -f1) ||
+    branch_head=$(git ls-remote origin "refs/heads/$pin_branch" | cut -f1) ||
       fail_error "reading the head of $pin_branch failed"
     if [ -n "$branch_head" ]; then
-      git fetch -q --no-tags --no-write-fetch-head "$remote" "$branch_head" ||
+      git fetch -q --no-tags --no-write-fetch-head origin "$branch_head" ||
         fail_error "fetching $pin_branch's head $branch_head failed"
-      held=$(git cat-file blob "$branch_head:$pins_file" 2> /dev/null | sed -n 's/^PREVIOUS_RELEASE_COMMIT=//p') || held=
+      held_file=$(git ls-tree "$branch_head" -- "$pins_file") ||
+        fail_error "reading $pins_file at $pin_branch's head $branch_head failed"
+      held=''
+      if [[ $held_file =~ ^(100644|100755)\ blob\ [0-9a-f]{40}$'\t' ]]; then
+        held=$(git cat-file blob "$branch_head:$pins_file" 2> /dev/null | sed -n 's/^PREVIOUS_RELEASE_COMMIT=//p') ||
+          fail_error "reading $pins_file at $pin_branch's head $branch_head failed"
+      fi
       if is_commit_sha "$held" && [ "$held" != "$GITHUB_SHA" ] &&
         git merge-base --is-ancestor "$GITHUB_SHA" "$held" 2> /dev/null && genuine_pin "$branch_head" "$held"; then
         echo "::notice::$pin_branch already pins $held, a later release than this release's $GITHUB_SHA, so it stays at $branch_head"
         exit 0
       fi
     fi
+    deploy_key_env
     # One branch for every release, moved to each, so no release leaves a branch nobody merges:
     # INFRA's controller opens or updates the one pull request from it (INFRA-7803's spec, "Who
     # moves the pins").

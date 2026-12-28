@@ -38,8 +38,8 @@ import (
 // first, then the object's node, written before the row that holds the object, the event,
 // appended after that row, and the facts the node write stated, appended after the event that
 // causes them. The id of each object is drawn inside its own transaction, so no other transaction
-// can hold its node or its row before they exist: those steps are held as the tables they are
-// written to.
+// can hold its node or its row before they exist: those steps are held at their tables' writes
+// (holdTableWrites).
 //
 // Its controls are the ask create's node write skipped (api/asks.go): held at the ask's node, the
 // path then waits at the author follow's node write rather than its own, or at none; the session
@@ -78,28 +78,28 @@ func TestEveryObjectNodeWriterTakesTheStoreLockOrder(t *testing.T) {
 	}
 }
 
-func objectNodeSteps(object, table, insert string) []storeStep {
+func (r *storeWriterRig) objectNodeSteps(object, table, insert string) []storeStep {
 	node := object + "'s node"
 	return []storeStep{
 		{
 			name: node, order: nodeStep,
-			hold: holdTableWrites("graph_nodes"), at: nodeWriteStatement,
+			hold: holdTableWrites(r, "graph_nodes"), at: nodeWriteStatement,
 			takes: []tableLock{{"graph_nodes", rowExclusiveMode}},
 		},
 		{
 			name: object + "'s row", order: projectionStep, names: node,
-			hold: holdTableWrites(table), at: insert,
+			hold: holdTableWrites(r, table), at: insert,
 			takes: []tableLock{{table, rowExclusiveMode}},
 		},
-		eventAppendStep(),
-		tupleAppendStep(),
+		r.eventAppendStep(),
+		r.tupleAppendStep(),
 	}
 }
 
 func (r *storeWriterRig) objectCreate(name, object, table, insert string, owner []storeStep, route string, body map[string]any) storeWriter {
 	return storeWriter{
 		name:  name,
-		steps: append(append([]storeStep(nil), owner...), objectNodeSteps(object, table, insert)...),
+		steps: append(append([]storeStep(nil), owner...), r.objectNodeSteps(object, table, insert)...),
 		ready: func(t *testing.T, _ context.Context) storeWriterRun {
 			return storeWriterRun{write: func() error {
 				return statusOrError(dispatchRequest(t, r.call, http.MethodPost, route, body, "alice"), http.StatusCreated)
@@ -112,7 +112,7 @@ func (r *storeWriterRig) approvalRequest() storeWriter {
 	return storeWriter{
 		name: "openApprovalAsk",
 		steps: append([]storeStep{ownerLockStep(store.IssueOwner(r.issue))},
-			objectNodeSteps("the approval request", "asks", "insert into asks (")...),
+			r.objectNodeSteps("the approval request", "asks", "insert into asks (")...),
 		ready: func(t *testing.T, _ context.Context) storeWriterRun {
 			document := uploadDocument(t, r.handler, "/api/v1/issues/"+r.issue, r.fresh("approval")+".md",
 				"# Approval\n\nWhat the request asks about.\n").Artifact.ID
@@ -130,7 +130,7 @@ func (r *storeWriterRig) askBlockSettle(t *testing.T) storeWriter {
 	return storeWriter{
 		name: "createAskBlock",
 		steps: append([]storeStep{ownerLockStep(store.IssueOwner(r.issue))},
-			objectNodeSteps("the ask", "asks", "insert into asks (")...),
+			r.objectNodeSteps("the ask", "asks", "insert into asks (")...),
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
 			block := r.fresh("lock-block")
 			document := uploadDocument(t, r.handler, "/api/v1/issues/"+r.issue, block+".md",
@@ -165,9 +165,9 @@ func (r *storeWriterRig) broadcastCopy() storeWriter {
 		name: "writeBroadcast",
 		steps: append([]storeStep{{
 			name: "the broadcast's row", order: ownerStep,
-			hold: holdTableWrites("broadcasts"), at: "insert into broadcasts (",
+			hold: holdTableWrites(r, "broadcasts"), at: "insert into broadcasts (",
 			takes: []tableLock{{"broadcasts", rowExclusiveMode}},
-		}}, objectNodeSteps("the copy", "messages", "insert into messages (")...),
+		}}, r.objectNodeSteps("the copy", "messages", "insert into messages (")...),
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
 			actor := model.Actor{Kind: "user", ID: "alice"}
 			return storeWriterRun{write: func() error {
@@ -195,7 +195,7 @@ func (r *storeWriterRig) sessionReply() storeWriter {
 				at:    attemptRowStatement,
 				takes: []tableLock{{"message_deliveries", rowShareMode}},
 			},
-		}, objectNodeSteps("the reply", "messages", "insert into messages (")...),
+		}, r.objectNodeSteps("the reply", "messages", "insert into messages (")...),
 		ready: func(t *testing.T, _ context.Context) storeWriterRun {
 			parent = createIssueMessage(t, r.handler, r.issue, map[string]any{
 				"body": "Does the reply take the lock order?", "target": "session:s1", "delivery": "steer",
@@ -215,7 +215,7 @@ func (r *storeWriterRig) documentRemoval() storeWriter {
 	return storeWriter{
 		name: "removeArtifact",
 		steps: append([]storeStep{ownerLockStep(store.IssueOwner(r.issue))},
-			objectNodeSteps("the document", "artifacts", "delete from artifacts where id = $1")...),
+			r.objectNodeSteps("the document", "artifacts", "delete from artifacts where id = $1")...),
 		ready: func(t *testing.T, _ context.Context) storeWriterRun {
 			document := emptyDocument(t, r.handler, r.issue, r.fresh("Lock steps removal")+".md")
 			return storeWriterRun{write: func() error {
@@ -230,7 +230,7 @@ const keptCauseMoveStatement = "with incoming as ("
 
 func (r *storeWriterRig) lensedDocumentRemoval() storeWriter {
 	var refKey, lens, finding string
-	removal := objectNodeSteps("the document", "artifacts", "delete from artifacts where id = $1")
+	removal := r.objectNodeSteps("the document", "artifacts", "delete from artifacts where id = $1")
 	node, row, event, gone := removal[0], removal[1], removal[2], removal[3]
 	gone.hold = holdGoneTupleUnderTheNextEvents(&refKey)
 	return storeWriter{
@@ -249,7 +249,7 @@ func (r *storeWriterRig) lensedDocumentRemoval() storeWriter {
 			},
 			{
 				name: "the lens's and the finding's state tuples", order: tupleStep,
-				hold: holdTableWrites("graph_tuples"), at: keptCauseMoveStatement,
+				hold: holdTableWrites(r, "graph_tuples"), at: keptCauseMoveStatement,
 				takes: []tableLock{{"graph_tuples", rowExclusiveMode}},
 			},
 			event, gone,

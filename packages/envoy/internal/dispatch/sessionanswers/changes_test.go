@@ -240,36 +240,42 @@ func TestAChangeForAnotherSessionIsNotTouched(t *testing.T) {
 // reader's topic after it: its destinations grow until the outbox settles it. The position keeps
 // the time of the oldest such event (Position.Unsettled), and the next after read reads the
 // reader's events from that time again, so a comment whose publication reached the reader after
-// the cursor, below the cursor's event, is named changed.
+// the cursor, below the cursor's event, is named changed, whether the publication reached the
+// session's topic or Dispatch's form of its copy.
 func TestAnAfterReadCarriesACommentPublishedAfterTheCursor(t *testing.T) {
 	t.Parallel()
-	f := afterReadFixture(t)
-	comment := f.comment(fixtureComment{issue: "AN-1", author: alice, body: "The index is in.", at: time.Now()})
-	f.commentCreated(comment)
-	f.exec(`
-		update events set published_at = null, published_destinations = '{}'
-		where type = 'comment.created' and payload->>'id' = $1
-	`, comment.ID)
-	f.send()
-	cursor := f.position(t)
-	if cursor.Unsettled.IsZero() {
-		t.Fatalf("the position %+v names no unsettled publication, want the comment's", cursor)
-	}
-	if listed := f.rendered(t, answersReader); len(listed) == 0 {
-		t.Fatal("the reader's list is empty")
-	} else if _, ok := listed[model.SessionAnswerRef{Kind: model.SessionAnswerKindComment, ID: comment.ID}]; ok {
-		t.Fatal("the reader's list holds the comment before its publication reached the reader")
-	}
-	f.exec(`
-		update events set published_at = now(), published_destinations = array[$2, $3]
-		where type = 'comment.created' and payload->>'id' = $1
-	`, comment.ID, comment.owner.topicStem+"comment.created", agentTopic(answersReader))
-	f.send()
+	for _, topic := range []string{agentTopic(answersReader), "notifications.dispatch.agent.AN.session-reader"} {
+		t.Run(topic, func(t *testing.T) {
+			t.Parallel()
+			f := afterReadFixture(t)
+			comment := f.comment(fixtureComment{issue: "AN-1", author: alice, body: "The index is in.", at: time.Now()})
+			f.commentCreated(comment)
+			f.exec(`
+				update events set published_at = null, published_destinations = '{}'
+				where type = 'comment.created' and payload->>'id' = $1
+			`, comment.ID)
+			f.send()
+			cursor := f.position(t)
+			if cursor.Unsettled.IsZero() {
+				t.Fatalf("the position %+v names no unsettled publication, want the comment's", cursor)
+			}
+			if listed := f.rendered(t, answersReader); len(listed) == 0 {
+				t.Fatal("the reader's list is empty")
+			} else if _, ok := listed[model.SessionAnswerRef{Kind: model.SessionAnswerKindComment, ID: comment.ID}]; ok {
+				t.Fatal("the reader's list holds the comment before its publication reached the reader")
+			}
+			f.exec(`
+				update events set published_at = now(), published_destinations = array[$2, $3]
+				where type = 'comment.created' and payload->>'id' = $1
+			`, comment.ID, comment.owner.topicStem+"comment.created", topic)
+			f.send()
 
-	change := f.changesSince(t, answersReader, cursor)
-	f.requireChanged(t, answersReader, change.Changed, model.SessionAnswerRef{Kind: model.SessionAnswerKindComment, ID: comment.ID})
-	if !change.Next.Unsettled.IsZero() {
-		t.Fatalf("the next position %+v names an unsettled publication, want none once the outbox settled the comment", change.Next)
+			change := f.changesSince(t, answersReader, cursor)
+			f.requireChanged(t, answersReader, change.Changed, model.SessionAnswerRef{Kind: model.SessionAnswerKindComment, ID: comment.ID})
+			if !change.Next.Unsettled.IsZero() {
+				t.Fatalf("the next position %+v names an unsettled publication, want none once the outbox settled the comment", change.Next)
+			}
+		})
 	}
 }
 
@@ -488,9 +494,8 @@ func readsTheTouchedItemsByID(t testing.TB, plan json.RawMessage, subject string
 // under the plan made for its values, both run, the render and the reach read events only through
 // the indexes of the touched items' payload ids (readsTheTouchedItemsByID), over the answers
 // fixture, whose window holds 4,000 events delivered to other sessions and the reader's own
-// deliveries of a week, each statement bound with every form of the reader's topic, as an after
-// read binds them (sessionForms). The control is the full read (query), which reads the session's
-// window through its topic: the same check must fail on it.
+// deliveries of a week. The control is the full read (query), which reads the session's window
+// through its topic: the same check must fail on it.
 func TestAnAfterReadRendersTheTouchedItemsByTheirIDs(t *testing.T) {
 	t.Parallel()
 	f := afterReadFixture(t)
@@ -501,18 +506,18 @@ func TestAnAfterReadRendersTheTouchedItemsByTheirIDs(t *testing.T) {
 	}
 	defer connection.Release()
 	since := time.Now().Add(-7 * 24 * time.Hour)
-	forms, err := sessionForms(ctx, f.database.Pool, answersReader)
+	forms, err := readOtherForms(ctx, f.database.Pool, answersReader)
 	if err != nil {
 		t.Fatal(err)
 	}
 	comments := []string{f.items.onIssue.ID, f.items.mention.ID, f.items.inAnswersThread.ID}
 	messages := []string{f.items.onIssueMessage.ID, f.items.aimed.ID}
 	touched := []any{
-		answersReader, since, forms,
+		answersReader, since, agentTopic(answersReader),
 		[]string{f.items.answered.ID, f.items.declined.ID}, comments, messages, comments, messages,
-		serverVisibility,
+		serverVisibility, forms,
 	}
-	full := []any{answersReader, since, forms, serverVisibility}
+	full := []any{answersReader, since, agentTopic(answersReader), serverVisibility}
 	for number, text := range []struct {
 		name, statement string
 		arguments       []any

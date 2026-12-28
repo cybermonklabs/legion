@@ -78,6 +78,12 @@ Once admitted, review, reversal and replay recheck the current cookie session an
 Reversal also refuses any request body at that point, including JSON `null`.
 These pre-key refusals do not echo the key.
 
+A v1 agent upload whose complete body cannot establish its actor keeps ordinary keyed parser failures: a fresh parser `400` or `413` echoes the key and is stored, an identical retry replays it, and corrected bytes under that key receive `422 KEY_REUSED`.
+Ordinary and discarded inspection apply the same complete request Content-Type, ordinary multipart byte and count eligibility, typed JSON and text-validity checks before establishing the actor.
+An established wrong actor is refused before the key is claimed.
+Without an established actor, a request cannot release a saved or recovered success or execute an upload.
+A matching active request still receives `409 KEY_IN_FLIGHT`; a multipart temporary-file `5xx` releases its key so the same request can be tried again.
+
 Every other answer Dispatch gives before it has read a request's body - `KEY_INVALID`, the closed-issue upload refusal, `LOGIN_CHANGED`, a refused path parameter, a refusal before decoding - is written only once the rest of the body has been read and discarded, never spooled, up to the route's limit listed below.
 A browser that sends a whole upload before it reads the answer (WebKit, Firefox) otherwise met the connection's close as a reset and never saw the answer.
 A body past the limit replaces that answer with `413 CAP_EXCEEDED` on v1 uploads, the v1 handoff write and both v1 round trips, or `413 REQUEST_TOO_LARGE` on other routes, and the connection closes;
@@ -91,6 +97,7 @@ Each item below names a status and code, then its meaning.
 
   When a repeat is answered by replaying a stored answer (with the same run named in `Dispatch-Going-Run` or none, method, route, path values, query, media type and body), the layer returns the stored status, headers and body without running the handler again.
   The stored headers leave out those of the first answer's connection (RFC 9110 section 7.6.1, [`hopheader`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/hopheader/hopheader.go)): `Connection`, each header it names, `Keep-Alive` and the other hop-by-hop headers, so the `Connection: close` of a first answer on a connection past its age (`maxConnAge`) does not close the connection that asks again, and a row that holds them is replayed without them.
+  They leave out `Dispatch-Token-Expires` too: a key is its person's whichever of their credentials sends it, so a repeat's answer names the expiry of the personal token that sent the repeat, and none where the repeat presents no personal token.
   A repeat of an array or bodiless answer that sends the recipients preference gets the object described above instead, its audience read again from the stored event ids (`replayedWriteRecipients`, `deliverWriteAnswer`).
   Before replaying a successful command plan review, Dispatch checks that the signed-in person still owns the run and can see every part of the saved plan, including the issue relationships it shows.
   If any part has become hidden, Dispatch answers `404 GOING_PLAN_NOT_FOUND` instead of sending the saved response.
@@ -136,7 +143,7 @@ Each item below names a status and code, then its meaning.
   Only the browser's sign-in and a person's own token, acting for the person it names, press a write.
   A broker-issued token, the shared agent token and a service token are answered `409` (`refuseChangedLogin`, `pressesOnAPage`):
   nothing ran and the key was not read, so it is untouched.
-  A caller that resolves to nobody (a lapsed cookie) gets the `401` written further in instead, the keyed layer's for a keyed write and the handler's for any other, and a write without the header is not checked.
+  A caller that resolves to nobody (a lapsed cookie) gets the `401` of the route's caller gate instead, which answers it before this check, and a write without the header is not checked.
   The page drops every write that login pressed.
 
 - `400 REQUEST_BODY_UNREADABLE`
@@ -154,7 +161,8 @@ A repeat of a write that committed can answer from its recovery point; if the ke
 This build's `test` handoff waits for nothing (the check states settler); the layer keeps the rule for a release whose handoff waits.
 Four kinds of write that deliver to sessions keep their own recovery point beside the key, so a repeat of `POST /api/v1/agents/{session_id}/messages`, `POST /api/v1/broadcasts`, `POST /api/v1/issues/{key}/messages`, or a comment (`POST /api/v1/issues/{key}/comments`, `POST /api/v1/artifacts/{id}/comments`), and of the same paths under `/api/v2`, answers what it made as it stands now, under the first's `201`, however the first request ended, and puts on its way whatever delivery a dead process left owed;
 a broadcast's repeat answers at once and sends what it owes behind the answer.
-A comment's or an issue message's replay reads every member fresh and keeps from the first answer only its `advice` and `ask_waiting_on`, and only when that answer was a 2xx.
+A comment's or an issue message's replay reads every member fresh and keeps from the first answer only its `advice`, `ask_waiting_on` and `people`, and only when that answer was a 2xx.
+A session's comment keeps `joined_thread`, the thread the write made it follow, in its recovery point, so its replay names that thread even where the first answer was lost.
 Neither send route takes a body `idempotency_key` any more.
 
 The issue, project and agent upload routes (`POST /api/v1/issues/{key}/artifacts`, `/projects/{key}/artifacts` and `/agents/{session_id}/artifacts`, and the same paths under `/api/v2`) keep the artifact id and version number in their recovery point.
@@ -169,14 +177,14 @@ A status change (`POST /api/v1/issues/{key}/status-change`) keeps a recovery poi
 The recovery point and [`status_change.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/status_change.go) determine what a repeat writes and returns.
 
 A delivery a dead process left owed is made whether anyone asks again or not.
-Every write that delivers to sessions claims each attempt before its send and settles it after, on a context its client's cancellation does not reach.
-The maintenance loop's pass, once a minute, first settles `failed`, with its receipt, every owed attempt nothing can send:
+Every write that delivers to sessions commits its attempt `pending` beside one delivery intent, and the outbox's relay sends that intent after the commit, on a context its client's cancellation does not reach.
+An attempt a dead process left pending is sent by the relay of whichever process takes the publisher hold next, under its own attempt number and idempotency key, so the listener drops a frame that did land (see [Processes](/legion/dispatch/server/processes/)).
+The delivery resume's pass (`api.RunDeliveryResume`, lease `delivery-resume`), once a minute across the processes whose roles include `worker`, sends no delivery attempt.
+It clears the side questions whose wait of 60 seconds has ended without a send, hands the owed ones to its four send workers, at most 100 a pass and none after the pass's cutoff, and, while those sends run, settles `failed`, with its receipt, every owed attempt nothing can send:
 a mention attempt whose comment no longer holds the mention (`not sent: the comment no longer mentions this target`) or whose document is no longer a project's (`not sent: the document is gone`), each checked again under its owner's lock so a comment that holds its mention again keeps its attempt owed.
 A closed issue is not one of them: a message and a comment on a closed issue are delivered like any other, so an attempt stranded on an issue that closed under it is sent, not settled.
-A document that is no longer a project's owns no receipt, so that settle fails and each pass logs one `level=ERROR msg="dispatch: settle an owed delivery nothing can send"` per such attempt, which stays pending and out of every send batch until an operator restores its document or deletes its rows.
-It then sends each attempt that is still pending under a claim that has lapsed, is its message's or mention's latest, and was opened over a minute ago and inside the 72-hour duplicate window (`DELIVERY_DUPLICATE_WINDOW_MS`), the exact attempt it found under its own attempt number, so the listener drops a frame that did land;
-and the first attempt of a keyed send whose process died between committing its message and opening that attempt.
-An attempt that cannot be sent never takes a place in a send batch.
+A document that is no longer a project's owns no receipt, so that settle fails and each pass logs one `level=ERROR msg="dispatch: settle an owed delivery nothing can send"` per such attempt, which stays pending until an operator restores its document or deletes its rows.
+A pass starts no side-question send, settlement or statement once one interval has passed since it began, other than the record of a send that started, and a settlement the cutoff interrupts rolls back and leaves its attempt to a later pass.
 A session send records a delivery attempt for its stored message; the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/) and [`message_delivery.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/message_delivery.go) define when it answers and how delivery continues.
 A broadcast answers once its messages are committed, with its deliveries behind the answer.
 
@@ -197,7 +205,8 @@ A first attempt whose body cannot be read is answered `400 REQUEST_BODY_UNREADAB
 A repeat whose body cannot be read while its key's first request is still running is answered `409 KEY_IN_FLIGHT`.
 A body Dispatch cannot spool to its temporary directory is Dispatch's own failure, a 5xx with the key echoed, which the client asks again.
 
-Every answer the layer judged echoes the key back (`Idempotency-Key: <key>`) - not the `400 KEY_INVALID`, the refusal of a caller it could not resolve, or the `413` of a body past its route's limit, each of which it answers before it judges the key, nor, on any route, the `400 REQUEST_BODY_UNREADABLE` it answers itself for a body it could not read; none of these four runs the handler - and `/healthz` answers `idempotency_keys: true` on every build that judges the header - a fact of the binary, so it is true whatever the database or NATS answer, on a `503` too.
+Every answer the layer judged echoes the key back (`Idempotency-Key: <key>`) - not the `400 KEY_INVALID` or the `413` of a body past its route's limit, each of which it answers before it judges the key, nor, on any route, the `400 REQUEST_BODY_UNREADABLE` it answers itself for a body it could not read; none of these three runs the handler - and `/healthz` answers `idempotency_keys: true` on every build that judges the header - a fact of the binary, so it is true whatever the database or NATS answer, on a `503` too.
+A refusal the router's caller gate gives in front of this layer, in the handler's place - the route's caller rule refusing a caller for its credential or for the writer its body names - is made before the key is claimed: it names no key, and Dispatch keeps nothing under the key for it, so a repeat under the same key is judged again ([Credentials and scopes](/legion/dispatch/server/credentials-and-scopes/)).
 A check tells a Dispatch that runs this layer from one that ignores the header, and would run a retried write a second time, by one or the other: the deploy check reads `/healthz` (`scripts/e2e/lib/dispatch-keyed-comment.ts`).
 The agents' client reads no `/healthz`: every Dispatch at or above the rollback floor (`91be99d7ce57`, [Running more than one process](/legion/dispatch/server/processes/)) runs this layer on keyed routes, so it sends a failed keyed write again under its key and asks nothing first, whatever the echo says.
 [`answerEvent`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy-client/src/dispatch-http.ts) decides which refusals are final, and each needs the exact key echo.

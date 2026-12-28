@@ -33,10 +33,10 @@ func TestEveryAskTransitionAndKeepTakesTheStoreLockOrder(t *testing.T) {
 
 const settledRowStatement = "update asks set state = $2,"
 
-func askRowWrittenStep() storeStep {
+func (r *storeWriterRig) askRowWrittenStep() storeStep {
 	return storeStep{
 		name: "the ask's row written", order: projectionStep,
-		hold: holdTableWrites("asks"), at: settledRowStatement,
+		hold: holdTableWrites(r, "asks"), at: settledRowStatement,
 		takes: []tableLock{{"asks", rowExclusiveMode}},
 	}
 }
@@ -62,9 +62,9 @@ func (r *storeWriterRig) askAnswer() storeWriter {
 				hold: holdNewNode, at: nodeWriteStatement,
 				takes: []tableLock{{"graph_nodes", rowExclusiveMode}},
 			},
-			askRowWrittenStep(),
-			eventAppendStep(),
-			tupleAppendStep(),
+			r.askRowWrittenStep(),
+			r.eventAppendStep(),
+			r.tupleAppendStep(),
 		},
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
 			ask := decodeBody[model.Ask](t, created(t, "open the ask the run answers", dispatchRequest(t, r.handler, http.MethodPost,
@@ -93,12 +93,12 @@ func (r *storeWriterRig) plainIssueWithAsk(t *testing.T) string {
 	return issue
 }
 
-func patchIssueSteps(issue *string) []storeStep {
-	return []storeStep{runOwnerLockStep(issue), askRowWrittenStep(), eventAppendStep(), plainTupleAppendStep()}
+func (r *storeWriterRig) patchIssueSteps(issue *string) []storeStep {
+	return []storeStep{runOwnerLockStep(issue), r.askRowWrittenStep(), r.eventAppendStep(), r.plainTupleAppendStep()}
 }
 
-func plainTupleAppendStep() storeStep {
-	step := tupleAppendStep()
+func (r *storeWriterRig) plainTupleAppendStep() storeStep {
+	step := r.tupleAppendStep()
 	step.at = plainTupleAppendStatement
 	return step
 }
@@ -107,7 +107,7 @@ func (r *storeWriterRig) issueCloseWithdrawing() storeWriter {
 	var issue string
 	return storeWriter{
 		name: "recordWithdrawnAsksTx closing", projectKeyShare: true,
-		steps: patchIssueSteps(&issue),
+		steps: r.patchIssueSteps(&issue),
 		ready: func(t *testing.T, _ context.Context) storeWriterRun {
 			issue = r.plainIssueWithAsk(t)
 			closing := issue
@@ -123,7 +123,7 @@ func (r *storeWriterRig) issueReopenRestoring() storeWriter {
 	var issue string
 	return storeWriter{
 		name: "queueRestoredAskEvents reopening", projectKeyShare: true,
-		steps: patchIssueSteps(&issue),
+		steps: r.patchIssueSteps(&issue),
 		ready: func(t *testing.T, _ context.Context) storeWriterRun {
 			issue = r.plainIssueWithAsk(t)
 			if closed := dispatchRequest(t, r.handler, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "done"}, "alice"); closed.Code != http.StatusOK {
@@ -163,11 +163,11 @@ func (r *storeWriterRig) decisionKeep(t *testing.T, ctx context.Context) storeWr
 			},
 			{
 				name: "the Keep's row", order: projectionStep, names: "the keeper's node",
-				hold: holdTableWrites("decision_keeps"), at: "insert into decision_keeps (",
+				hold: holdTableWrites(r, "decision_keeps"), at: "insert into decision_keeps (",
 				takes: []tableLock{{"decision_keeps", rowExclusiveMode}},
 			},
-			eventAppendStep(),
-			tupleAppendStep(),
+			r.eventAppendStep(),
+			r.tupleAppendStep(),
 		},
 		ready: func(t *testing.T, _ context.Context) storeWriterRun {
 			login := r.fresh("lock-keeper")

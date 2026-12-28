@@ -979,9 +979,12 @@ const RESULT_ARGV = [
 ];
 
 describe("the dispatch CLI", () => {
-  test.each([false, true])(
+  test.each([
+    ["no", false],
+    ["yes", true],
+  ] as const)(
     "stderr reports the run wait once, after silence alone: %s",
-    async (silent) => {
+    async (_alone, silent) => {
       jest.useFakeTimers();
       try {
         const keys: string[] = [];

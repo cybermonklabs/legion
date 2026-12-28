@@ -54,8 +54,9 @@ func runFrontDoorScript(t *testing.T, script string, env ...string) (stdout, std
 	cmd.Env = append(os.Environ(), env...)
 	cmd.Stdout, cmd.Stderr = &out, &errOut
 	err = cmd.Run()
+	t.Logf("the script ended with error %v and printed:\n%s%s", err, out.String(), errOut.String())
 	if killedBySignal(cmd) {
-		t.Fatalf("the script did not finish:\n%s\n%s", out.String(), errOut.String())
+		t.Fatal("the script did not finish")
 	}
 	return out.String(), errOut.String(), err
 }

@@ -74,6 +74,25 @@ type tourMissing struct {
 	Code  apicode.Code
 }
 
+func (missing tourMissing) naming(route apiRoute, request tourRequest) tourRequest {
+	request.Path = maps.Clone(request.Path)
+	request.Path[missing.Param] = missing.Value
+	if body, ok := request.Body.(map[string]any); ok && judgesItsWriterByBody(route.Caller.Kind) && missing.Param == "key" {
+		body = maps.Clone(body)
+		body["actor"] = map[string]any{"kind": "session", "id": legionDaemonSessionOf(missing.Value)}
+		request.Body = body
+	}
+	return request
+}
+
+func judgesItsWriterByBody(kind callerKind) bool {
+	switch kind {
+	case callerLegionDaemon, callerRoleHolderDaemon, callerStepWriter:
+		return true
+	}
+	return false
+}
+
 type tourCaller struct {
 	Login  string
 	Token  string
@@ -126,6 +145,9 @@ func tourSteps() []tourStep {
 //     route does not declare is answered the status the step names, as it is without it (R4).
 //   - missing-objects: each step whose path names a stored object, sent naming one that does not
 //     exist, is answered 404 with that object's code (decision 11, R7).
+//   - refused-writer-on-a-key-of-no-issue: each step of a Legion daemon's write, sent by its own
+//     writer naming an issue key no issue has, is answered the rule's 403, and every /api/v2 such
+//     write is sent.
 //   - unauthenticated: each step of a route that is not public, sent with no credential, is
 //     answered 401 with the identity layer's code.
 //   - replays: each write step sent twice under one Idempotency-Key is answered the same body the
@@ -137,17 +159,10 @@ func tourSteps() []tourStep {
 //     naming each read's ETag in If-None-Match (requireConditionalReads): a JSON answer carries a
 //     strong ETag and Cache-Control: private, no-cache, or its route's own, and answers 304 with no
 //     body to its own tag, and a row that names NoETag carries no ETag.
-//
-// Each subtest runs beside the others, on a tour of its own (newRouteTour) with steps of its own
-// (tourSteps): unknown-keys fingerprints the whole database around each write step and replays
-// counts the whole event log, so a write a subtest beside them made on a shared tour would read
-// as the step's own.
-func TestV2RouteTour(t *testing.T) {
-	t.Parallel()
-
+func v2RouteTour(t *testing.T, table []apiRoute) {
 	t.Run("contract", func(t *testing.T) {
 		t.Parallel()
-		tour := newRouteTour(t)
+		tour := newRouteTour(t).walking(table)
 		steps := tourSteps()
 		contract := newTourContract(t)
 		for _, step := range steps {
@@ -165,7 +180,7 @@ func TestV2RouteTour(t *testing.T) {
 
 	t.Run("unknown-keys", func(t *testing.T) {
 		t.Parallel()
-		tour := newRouteTour(t)
+		tour := newRouteTour(t).walking(table)
 		steps := tourSteps()
 		for _, step := range steps {
 			t.Run(step.name(), func(t *testing.T) {
@@ -181,10 +196,13 @@ func TestV2RouteTour(t *testing.T) {
 				if write {
 					awaitBackgroundWrites(t, tour.served)
 					awaitRelayAndOutboxIdle(t, tour.database)
+					if _, err := tour.database.Pool.Exec(t.Context(), `update agent_tokens set last_used_at = now()`); err != nil {
+						t.Fatalf("stamp the personal tokens' last use: %v", err)
+					}
 					before, proofsBefore, ownersBefore = databaseFingerprint(t, tour.database), dpopProofRows(t, tour.database), sessionOwnerRows(t, tour.database)
 				}
 				response := tour.serve(sending)
-				refusal := decodeBody[queryKeyUnknownBody](t, response)
+				refusal := decodeBody[QueryKeyUnknownBody](t, response)
 				if want := declaredQueryKeys(route.Query); response.Code != http.StatusBadRequest || refusal.Code != "QUERY_KEY_UNKNOWN" ||
 					refusal.Key != "zz_undeclared" || !slices.Equal(refusal.Declared, want) {
 					t.Fatalf("answered %d %s, want 400 QUERY_KEY_UNKNOWN naming zz_undeclared and %v", response.Code, response.Body.String(), want)
@@ -204,7 +222,7 @@ func TestV2RouteTour(t *testing.T) {
 
 	t.Run("undeclared-members", func(t *testing.T) {
 		t.Parallel()
-		tour := newRouteTour(t)
+		tour := newRouteTour(t).walking(table)
 		steps := tourSteps()
 		for _, step := range steps {
 			if step.Method == http.MethodGet {
@@ -245,13 +263,13 @@ func TestV2RouteTour(t *testing.T) {
 
 	t.Run("missing-objects", func(t *testing.T) {
 		t.Parallel()
-		tour := newRouteTour(t)
+		tour := newRouteTour(t).walking(table)
 		steps := tourSteps()
 		for _, step := range steps {
 			for _, missing := range step.Missing {
 				t.Run(step.name()+" "+missing.Param, func(t *testing.T) {
 					route := tour.stepRoute(t, step)
-					if !slices.Contains(patternWildcards(route.Pattern), missing.Param) {
+					if !slices.Contains(PatternWildcards(route.Pattern), missing.Param) {
 						t.Fatalf("names {%s}, which is no wildcard of %s", missing.Param, route.Pattern)
 					}
 					tour, request := step.setup(t, tour)
@@ -259,8 +277,7 @@ func TestV2RouteTour(t *testing.T) {
 						t.Fatalf("names {%s} of %s, which names no object Dispatch stores: it keeps today's answer (ruling A)",
 							missing.Param, route.Pattern)
 					}
-					request.Path = maps.Clone(request.Path)
-					request.Path[missing.Param] = missing.Value
+					request = missing.naming(route, request)
 					response := tour.send(t, route, request, "")
 					if route.ProjectScopedCallers {
 						existing := maps.Clone(request.Path)
@@ -284,12 +301,49 @@ func TestV2RouteTour(t *testing.T) {
 		}
 	})
 
-	t.Run("unauthenticated", func(t *testing.T) {
+	t.Run("refused-writer-on-a-key-of-no-issue", func(t *testing.T) {
 		t.Parallel()
 		tour := newRouteTour(t)
+		sent := map[string]bool{}
+		for _, step := range tourSteps() {
+			for _, missing := range step.Missing {
+				route := tour.stepRoute(t, step)
+				if !judgesItsWriterByBody(route.Caller.Kind) || missing.Param != "key" {
+					continue
+				}
+				request := step.Setup(t, tour)
+				if request.As != tourBearer("agent-token") {
+					continue
+				}
+				request.Path = maps.Clone(request.Path)
+				request.Path[missing.Param] = missing.Value
+				answer := tour.send(t, route, request, "")
+				sent[route.Method+" "+route.Pattern] = true
+				if code, _ := refusalOf(t, answer); answer.Code != http.StatusForbidden || code != route.Caller.refusalCode().Name() {
+					t.Errorf("%s: a writer the rule refuses, on a key of no issue %q: answered %d %s, want 403 %s", step.name(), missing.Value,
+						answer.Code, answer.Body.String(), route.Caller.refusalCode().Name())
+				}
+			}
+		}
+		var daemonWrites []string
+		for _, route := range readOnlyTable() {
+			if strings.HasPrefix(route.Pattern, "/api/v2/") && judgesItsWriterByBody(route.Caller.Kind) && PatternNames(route.Pattern, "key") {
+				daemonWrites = append(daemonWrites, route.Method+" "+route.Pattern)
+			}
+		}
+		slices.Sort(daemonWrites)
+		if reached := slices.Sorted(maps.Keys(sent)); !slices.Equal(reached, daemonWrites) {
+			t.Errorf("sent a refused writer on a key of no issue to %d writes:\n\t%s\nwant every /api/v2 write of a Legion daemon's rule, %d:\n\t%s",
+				len(reached), strings.Join(reached, "\n\t"), len(daemonWrites), strings.Join(daemonWrites, "\n\t"))
+		}
+	})
+
+	t.Run("unauthenticated", func(t *testing.T) {
+		t.Parallel()
+		tour := newRouteTour(t).walking(table)
 		steps := tourSteps()
 		for _, step := range steps {
-			if tour.stepRoute(t, step).Auth == authPublic {
+			if tour.stepRoute(t, step).Caller.Kind == callerNone {
 				continue
 			}
 			t.Run(step.name(), func(t *testing.T) {
@@ -307,7 +361,7 @@ func TestV2RouteTour(t *testing.T) {
 
 	t.Run("replays", func(t *testing.T) {
 		t.Parallel()
-		tour := newRouteTour(t)
+		tour := newRouteTour(t).walking(table)
 		steps := tourSteps()
 		for _, step := range steps {
 			route := tour.stepRoute(t, step)
@@ -350,7 +404,7 @@ func TestV2RouteTour(t *testing.T) {
 	})
 	t.Run("conditional-reads", func(t *testing.T) {
 		t.Parallel()
-		tour := newRouteTour(t)
+		tour := newRouteTour(t).walking(table)
 		steps := tourSteps()
 		held := 0
 		for _, step := range steps {
@@ -382,6 +436,21 @@ func TestV2RouteTour(t *testing.T) {
 	})
 }
 
+func (tour *routeTour) walking(table []apiRoute) *routeTour {
+	tour.routes = v2BoundRoutes(table)
+	return tour
+}
+
+func v2BoundRoutes(table []apiRoute) map[string]apiRoute {
+	routes := map[string]apiRoute{}
+	for _, route := range table {
+		if route.v2Bound() {
+			routes[route.Method+" "+route.Pattern] = route
+		}
+	}
+	return routes
+}
+
 func (tour *routeTour) stepRoute(t *testing.T, step tourStep) apiRoute {
 	t.Helper()
 	return tour.requireMounted(t, step.Method, step.Pattern)
@@ -408,7 +477,7 @@ func (tour *routeTour) send(t *testing.T, route apiRoute, request tourRequest, k
 func (tour *routeTour) request(t *testing.T, route apiRoute, request tourRequest, key string) *http.Request {
 	t.Helper()
 	target := route.Pattern
-	for _, name := range patternWildcards(route.Pattern) {
+	for _, name := range PatternWildcards(route.Pattern) {
 		value, named := request.Path[name]
 		if !named {
 			t.Fatalf("the request names no {%s} of %s", name, route.Pattern)

@@ -6,6 +6,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -81,15 +82,16 @@ func seedThroughTheEarlierBuild(t *testing.T, p *dispatchProcess, url string) {
 		jsonBody(t, map[string]string{"body": "A comment a person wrote on the project's own document."}), http.StatusCreated)
 	p.call(t, http.MethodPatch, "/api/v1/issues/"+issue, `{"status":"todo"}`, http.StatusOK)
 
-	testwait.Until(t, "the earlier build to publish every event the seed's writes appended", func() (withOutput[int], bool) {
+	reading := testwait.ReadingContext(t)
+	testwait.Until(t, "the earlier build to publish every event the seed's writes appended", func() (withOutput[string], bool) {
 		var unpublished int
-		if err := conn.QueryRow(ctx, `
+		if err := conn.QueryRow(reading, `
 			select count(*) from events
 			where published_at is null and (payload ->> 'pending') is distinct from 'true'
 		`).Scan(&unpublished); err != nil {
-			t.Fatalf("count the lane database's unpublished events: %v", err)
+			return readWith("count the lane database's unpublished events: "+err.Error(), p.Output), false
 		}
-		return readWith(unpublished, p.Output), unpublished == 0
+		return readWith(strconv.Itoa(unpublished)+" unpublished", p.Output), unpublished == 0
 	})
 
 	after := tableRowCounts(t, conn)

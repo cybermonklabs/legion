@@ -747,9 +747,9 @@ func loadMentionDeliveries(ctx context.Context, db store.Queryer, ids []string, 
 	var published bool
 	if _, err := pgx.ForEachRow(held, []any{&commentID, &destination, &published}, func() error {
 		if published {
-			of(commentID).held.reached(destination)
+			of(commentID).held.reach(destination)
 		} else {
-			of(commentID).held.unsent(destination)
+			of(commentID).held.add(destination)
 		}
 		return nil
 	}); err != nil {

@@ -14,6 +14,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -216,6 +217,23 @@ type privateProjects struct {
 
 func newPrivateProjects(conn func() *nats.Conn, logger *logging.Logger) *privateProjects {
 	return &privateProjects{conn: conn, logger: logger, now: time.Now, stale: privateProjectsStale}
+}
+
+func privateProjectsFor(cfg config.Service, conn func() *nats.Conn, logger *logging.Logger, lookup func(string) (string, bool)) *privateProjects {
+	if len(cfg.EdgeProjects) != 0 || cfg.NoSessionConsumerGrant {
+		return nil
+	}
+	private := newPrivateProjects(conn, logger)
+	private.static = bus.ConnectsAsStaticUser(lookup)
+	return private
+}
+
+func validateNoSessionConsumerGrant(cfg config.Service, broker listenerBrokerConfig) error {
+	if cfg.NoSessionConsumerGrant && broker.configured() {
+		return fmt.Errorf("%s=true with %s set: the listener reads no list of private projects, so it may take no broker token",
+			bus.NoSessionConsumerGrantEnvVar, EnvBrokerURL)
+	}
+	return nil
 }
 
 func (p *privateProjects) fresh() *privateProjectsView {
@@ -532,7 +550,7 @@ func (h *privateHold) topicRefused(sessionID, topic string) (bool, error) {
 	if strings.HasPrefix(topic, contracts.AgentTopicPrefix) {
 		return false, nil
 	}
-	if named := topicNamedProjects(topic); len(named) > 0 {
+	if named := contracts.SubjectProjects(topic); len(named) > 0 {
 		for _, project := range named {
 			if refused, err := h.refuses(project); err != nil || refused {
 				return refused, err
@@ -565,31 +583,6 @@ func (h *privateHold) refusedTopics(sessionID string, topics []string) ([]string
 		}
 	}
 	return refused, edgeTopicNotInProject, nil
-}
-
-func topicNamedProjects(topic string) []string {
-	var named []string
-	add := func(project string) {
-		if project != "" && project != contracts.NoProject && !slices.Contains(named, project) {
-			named = append(named, project)
-		}
-	}
-	if project, _, ok := contracts.SubjectProject(topic); ok {
-		add(project)
-	}
-	if rest, isIssue := strings.CutPrefix(topic, contracts.DispatchIssueTopicPrefix); isIssue {
-		if first, after, found := strings.Cut(rest, "."); found && first == "*" {
-			key, _, _ := strings.Cut(after, ".")
-			if project, isKey := contracts.IssueProject(key); isKey {
-				add(project)
-			}
-		}
-	}
-	if lane, isRole := strings.CutPrefix(topic, contracts.RoleTopicPrefix); isRole && !strings.ContainsAny(lane, "*>") {
-		claim, _ := contracts.RoleClaimOf(lane)
-		add(claim.Project)
-	}
-	return named
 }
 
 func reachesProject(topic, project string) bool {

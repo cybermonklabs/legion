@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -89,39 +88,31 @@ type gatedLanes struct {
 	gate    *passGate
 }
 
-func (g gatedLanes) NextStoredMessage(ctx context.Context, subject string, seq uint64) (_ bus.StoredMessage, err error) {
+func (g gatedLanes) NextStoredMessage(ctx context.Context, subject string, seq uint64) (stored bus.StoredMessage, err error) {
+	err = g.gated(ctx, subject, func() error {
+		stored, err = g.KeptLaneReader.NextStoredMessage(ctx, subject, seq)
+		return err
+	})
+	return stored, err
+}
+
+func (g gatedLanes) NextKeptMessage(ctx context.Context, subject string, after uint64, searched bus.KeptSearch) (stored bus.StoredMessage, crossed bus.KeptSearch, err error) {
+	crossed = searched
+	err = g.gated(ctx, subject, func() error {
+		stored, crossed, err = g.KeptLaneReader.NextKeptMessage(ctx, subject, after, searched)
+		return err
+	})
+	return stored, crossed, err
+}
+
+func (g gatedLanes) gated(ctx context.Context, subject string, read func() error) (err error) {
 	if subject == g.subject && g.gate.takes() {
 		defer func() { g.gate.ended <- err }()
 		if err := g.gate.wait(ctx); err != nil {
-			return bus.StoredMessage{}, err
+			return err
 		}
 	}
-	return g.KeptLaneReader.NextStoredMessage(ctx, subject, seq)
-}
-
-type gatedNotices struct {
-	KeptExpiryNoticeReader
-	gate *passGate
-}
-
-func (g gatedNotices) Next(ctx context.Context, sequence uint64) (_ envoybus.KeptExpiryEvent, err error) {
-	if g.gate.takes() {
-		defer func() { g.gate.ended <- err }()
-		if err := g.gate.wait(ctx); err != nil {
-			return envoybus.KeptExpiryEvent{}, err
-		}
-	}
-	return g.KeptExpiryNoticeReader.Next(ctx, sequence)
-}
-
-type storedNotices struct{ reader *bus.KeptExpiryReader }
-
-func (n storedNotices) Next(ctx context.Context, sequence uint64) (envoybus.KeptExpiryEvent, error) {
-	stored, err := n.reader.Next(ctx, sequence)
-	if err != nil {
-		return envoybus.KeptExpiryEvent{}, err
-	}
-	return envoybus.KeptExpiryEvent{DeliveryID: stored.MsgID, Sequence: stored.Sequence, Subject: stored.Subject, Data: stored.Data}, nil
+	return read()
 }
 
 type gatedClaims struct {
@@ -174,22 +165,20 @@ type expiryPassCall struct {
 	recorded bool
 	keep     bool
 	stored   bool
-	notices  bool
 }
 
 var expiryPassCalls = []expiryPassCall{
 	{
 		name: "the read of the expiry notices",
 		gateOn: func(deps *Deps, gate *passGate) {
-			deps.KeptExpiryNotices = gatedNotices{KeptExpiryNoticeReader: deps.KeptExpiryNotices, gate: gate}
+			deps.KeptLanes = gatedLanes{KeptLaneReader: deps.KeptLanes, subject: keptExpiryNotices, gate: gate}
 		},
-		stored:  true,
-		notices: true,
+		stored: true,
 	},
 	{
 		name: "the read of an expired copy",
 		gateOn: func(deps *Deps, gate *passGate) {
-			deps.KeptLanes = gatedLanes{KeptLaneReader: deps.KeptLanes, subject: bus.KeptRoleSubject(expiryPassRole), gate: gate}
+			deps.KeptLanes = gatedLanes{KeptLaneReader: deps.KeptLanes, subject: bus.KeptTopicPrefix + ">", gate: gate}
 		},
 		skip:     1,
 		recorded: true,
@@ -213,25 +202,16 @@ var expiryPassCalls = []expiryPassCall{
 }
 
 type expiryPassRow struct {
-	proxy        *testnats.Proxy
-	database     *store.Store
-	counter      *sendCounter
-	recorder     *logtest.Recorder
-	gate         *passGate
-	held         *process
-	client       *bus.Client
-	notices      *bus.Client
-	working      *process
-	probes       atomic.Int64
-	window       *probeClock
-	noticeWindow *probeClock
-}
-
-func (r *expiryPassRow) readWindow(call expiryPassCall) *probeClock {
-	if call.notices {
-		return r.noticeWindow
-	}
-	return r.window
+	proxy    *testnats.Proxy
+	database *store.Store
+	counter  *sendCounter
+	recorder *logtest.Recorder
+	gate     *passGate
+	held     *process
+	client   *bus.Client
+	working  *process
+	probes   atomic.Int64
+	window   *probeClock
 }
 
 func startExpiryPassRow(t *testing.T, name string, call expiryPassCall, fake *clocktest.Fake, silent bool) *expiryPassRow {
@@ -246,22 +226,11 @@ func startExpiryPassRow(t *testing.T, name string, call expiryPassCall, fake *cl
 		windows = clocktest.New(time.Time{})
 	}
 	row.window = &probeClock{Clock: windows, fake: windows}
-	row.noticeWindow = &probeClock{Clock: windows, fake: windows}
 	seedIssue(t, row.database, "T-1", nil)
 	row.held = startProcessWith(t, name, row.database, row.proxy.URL(), row.counter, func(client *bus.Client, deps *Deps) {
 		row.client = client
 		holders := roles.NewBuckets(client, roles.Windows{})
 		deps.RoleClaims, deps.Sessions, deps.KeptLanes = holders, holders, client
-		notices, err := bus.ConnectKeptExpiryReader([]string{row.proxy.URL()}, bus.WithName(name+"-notices"),
-			bus.WithWindowClock(row.noticeWindow), bus.WithStartCheck(func(client *bus.Client) error {
-				row.notices = client
-				return nil
-			}))
-		if err != nil {
-			t.Fatalf("connect %s's notice reader: %v", name, err)
-		}
-		t.Cleanup(notices.Close)
-		deps.KeptExpiryNotices = storedNotices{reader: notices}
 		call.gateOn(deps, row.gate)
 		deps.Publisher = &probeHook{Publisher: deps.Publisher, probing: func() { row.probes.Add(1) }}
 	}, func(o *Outbox) {
@@ -310,7 +279,6 @@ func TestAnOutboxCutFromNATSInItsExpiryPassReleasesThePublisher(t *testing.T) {
 			row.proxy.Cut()
 			graceEnd := fake.Now().Add(natsLossGrace)
 			waitFor(t, "the cut process's client reporting itself disconnected", func() bool { return !row.client.Connected() })
-			waitFor(t, "the cut process's notice reader reporting itself disconnected", func() bool { return !row.notices.Connected() })
 			row.gate.release()
 			if !call.keep {
 				err := testwait.Receive(t, "the held read ending at the cut", row.gate.ended)
@@ -354,7 +322,7 @@ func TestAnOutboxWhoseNATSGoesSilentInItsExpiryPassGivesThePublisherToTheOther(t
 				row.requireStillHeld(t, event)
 				row.gate.release()
 				if call.stored {
-					row.readWindow(call).awaitConfirmedReadFlush(t)
+					row.window.awaitConfirmedReadFlush(t)
 				}
 			})
 			probeEnd := due.Add(probeTimeout)

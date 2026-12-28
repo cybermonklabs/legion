@@ -6,6 +6,7 @@ go_library(
         "claude.go",
         "gitlocks.go",
         "gitpack.go",
+        "homelayers.go",
         "launcher.go",
         "layout.go",
         "leakcheck.go",
@@ -79,6 +80,36 @@ filegroup(
     }),
 )
 
+# keep
+genrule(
+    name = "testpg_cluster",
+    outs = ["testpg_cluster.tar"],
+    cmd = """
+        set -euo pipefail
+        out="$$PWD/$@"
+        script="$$PWD/$(execpath //packages/daemon:docker/legion-testpg)"
+        PGBIN="$$PWD/$$(dirname "$(execpath //bazel/postgres:bin_postgres)")"
+        locale="$$PWD/$$(dirname "$(execpath testdata/testpg-locale/locale)")"
+        work=$$(mktemp -d)
+        export PGBIN LOCPATH="$$PGBIN/../share/locale" TZ=UTC PATH="$$locale:$$PGBIN:$$PATH"
+        export LEGION_TESTPG_DIR="$$work" LEGION_TEST_PG_DSN="postgres://legion_test@/legion_test?host=$$work/sockets"
+        trap '[ ! -f "$$work/data/postmaster.pid" ] || "$$script" stop || true; rm -rf "$$work"' EXIT
+        "$$script" ensure > /dev/null || { cat "$$work/server.log" >&2; exit 1; }
+        "$$script" stop > /dev/null
+        "$(execpath @tar)" --sparse --mtime=@0 --owner=0 --group=0 --numeric-owner -C "$$work" -cf "$$out" $$(ls -A "$$work" | grep -vxF server.log)
+    """,
+    tags = ["block-network"],
+    tools = [
+        "testdata/testpg-locale/locale",
+        ":postgres_locale",
+        "//bazel/postgres",
+        "//bazel/postgres:bin_postgres",
+        "//packages/daemon:docker/legion-testpg",
+        "@tar",
+        "@tar//:files",
+    ],
+)
+
 go_test(
     name = "launcher_test",
     size = "medium",  # keep
@@ -93,6 +124,7 @@ go_test(
         "gitlocks_jj_test.go",
         "gitlocks_test.go",
         "gitpack_test.go",
+        "homelayers_test.go",
         "issue_disk_test.go",
         "launcher_test.go",
         "leak_check_test.go",
@@ -112,6 +144,7 @@ go_test(
         "packrefs_test.go",
         "pool_test.go",
         "process_linux_test.go",
+        "readiness_test.go",
         "reaporphans_test.go",
         "redial_test.go",
         "roleinit_admin_test.go",
@@ -121,6 +154,7 @@ go_test(
         "roleinit_microvm_stop_test.go",
         "roleinit_microvm_test.go",
         "roleinit_mounts_test.go",
+        "roleinit_refused_call_test.go",
         "roleinit_review_runner_test.go",
         "roleinit_review_test.go",
         "roleinit_storetoken_test.go",
@@ -158,12 +192,16 @@ go_test(
     case_caps = "//bazel/casecap/fragments:packages/daemon/internal/launcher/launcher_test.tsv",
     data = glob(["testdata/**"]) + [
         ":postgres_locale",
+        ":testpg_cluster",  # keep
         "//packages/daemon:docker/legion-testpg",  # keep
         "//packages/daemon:docker/worker.Dockerfile",  # keep
         "//packages/daemon/internal/leakguard:all_files",  # keep
     ],
     embed = [":launcher"],
-    env = {"LEGION_TEST_LAUNCHER_SHORT_SCRATCH": "1"},  # keep
+    env = {
+        "LEGION_TEST_LAUNCHER_SHORT_SCRATCH": "1",
+        "LEGION_TEST_TESTPG_CLUSTER": "$(rlocationpath :testpg_cluster)",
+    },  # keep
     race = "on",  # keep
     services = ["postgres"],  # keep
     shards = 8,  # keep
@@ -175,6 +213,7 @@ go_test(
         "git",
         "jj",
         "postgresql_server",
+        "tar",
         "watchman",
     ],  # keep
     deps = [
@@ -199,6 +238,7 @@ go_test(
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/workspace",
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/fixtureenv",
         "//packages/envoy/testexec",
         "//packages/envoy/tlstimeout",
         "//packages/envoy/tlstimeout/tlstimeouttest",

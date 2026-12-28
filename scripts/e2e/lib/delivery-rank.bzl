@@ -48,7 +48,7 @@ def delivery_rank_tests():
             env = env,
             services = ["postgres", "nats_jetstream"],
             test = ":e2e/delivery-rank.sh",
-            tools = tools,
+            tools = tools + ["loopback_libpq"],
         )
 
     native.test_suite(

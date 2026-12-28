@@ -242,7 +242,15 @@ func (d *durableNames) close() {
 func (d *durableNames) open(ctx context.Context, config jetstream.ConsumerConfig, checkExistingGap bool) (jetstream.Consumer, error) {
 	logical := config.Durable
 	defer d.opened(logical)()
-	sel, created, err := d.names.Ensure(ctx, logical, consumernames.CreateRequest{Create: d.create(config), First: d.first})
+	first := func(context.Context) (consumernames.Start, error) {
+		if config.OptStartSeq != 0 {
+			return consumernames.Start{Seq: config.OptStartSeq}, nil
+		}
+		return consumernames.Start{Native: consumernames.NativeNew}, nil
+	}
+	sel, created, err := d.names.Ensure(ctx, logical, consumernames.CreateRequest{
+		Create: d.create(config), First: first, ExactFirst: config.OptStartSeq != 0,
+	})
 	if err != nil {
 		d.drop(sel.Record)
 		return nil, d.failed(logical, sel, consumernames.OperationCreate, err)
@@ -294,9 +302,9 @@ func (d *durableNames) info(ctx context.Context, logical string) (*jetstream.Con
 	case err != nil:
 		return nil, d.failed(logical, sel, consumernames.OperationSelect, err)
 	case sel.Record.Current == "":
-		return nil, d.failed(logical, sel, consumernames.OperationSelect, fmt.Errorf("the selection record of %s selects no consumer", logical))
+		return nil, fmt.Errorf("%w: %s", errNoConsumerSelection, logical)
 	case sel.Missing:
-		return nil, d.failed(logical, sel, consumernames.OperationSelect, fmt.Errorf("the selection record of %s selects %s, which the stream does not hold", logical, sel.Record.Current))
+		return nil, d.failed(logical, sel, consumernames.OperationSelect, fmt.Errorf("%w: %s selects %s", errSelectedConsumerMissing, logical, sel.Record.Current))
 	}
 	return sel.Info, nil
 }
@@ -322,9 +330,10 @@ func (d *durableNames) failed(logical string, sel consumernames.Selection, call 
 	return err
 }
 
-func (d *durableNames) first(context.Context) (consumernames.Start, error) {
-	return consumernames.Start{Native: consumernames.NativeNew}, nil
-}
+var (
+	errNoConsumerSelection     = errors.New("intake: no consumer selected")
+	errSelectedConsumerMissing = errors.New("intake: the selected consumer is missing from the stream")
+)
 
 var errNoStreamID = errors.New("intake_consumers' sentinel records no stream identity (stream_id): the operator's convert or enroll writes it, with the identity of ENVOY_NOTIFICATIONS")
 
@@ -373,6 +382,7 @@ func (d *durableNames) create(config jetstream.ConsumerConfig) consumernames.Cre
 			return nil, err
 		}
 		physical := d.physicalConfig(config, name)
+		physical.OptStartSeq = 0
 		switch start.Native {
 		case consumernames.NativeNew:
 			physical.DeliverPolicy = jetstream.DeliverNewPolicy
@@ -389,7 +399,7 @@ func (d *durableNames) create(config jetstream.ConsumerConfig) consumernames.Cre
 		if d.githubGap != nil && config.Durable == githubConsumerName(d.project) {
 			gap := start.Native == consumernames.NativeNew
 			if start.Seq > 0 && start.Native == "" {
-				stream, err := d.own.Stream(ctx, notificationStream)
+				stream, err := readNotificationStream(ctx, d.own)
 				if err != nil {
 					return nil, fmt.Errorf("read %s info before recreating the GitHub consumer: %w", notificationStream, err)
 				}

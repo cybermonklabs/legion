@@ -2,6 +2,7 @@ import { constants } from "node:fs";
 import { open, readFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { lazySchema } from "@legion/contracts/lazy-schema";
 import { z } from "zod";
 import type { RequestCredential } from "./bearer";
 import { type BrokerSessionName, sessionName } from "./broker-credential";
@@ -19,11 +20,13 @@ export interface CodexRoleEnvironment {
   readonly LEGION_GENERATION?: string | undefined;
 }
 
-const receipt = z.object({
-  session: z.string().uuid(),
-  generation: z.number().int().positive(),
-  registrar: z.string().trim().min(1),
-});
+const receipt = /* @__PURE__ */ lazySchema("receipt", () =>
+  z.object({
+    session: z.string().uuid(),
+    generation: z.number().int().positive(),
+    registrar: z.string().trim().min(1),
+  })
+);
 
 type CodexBroker =
   | { readonly error: string }
@@ -86,12 +89,16 @@ async function codexPaneBroker(
   };
 }
 
-const nativeThread = z.string().uuid();
-const nativeMarker = z.object({
-  threadId: nativeThread,
-  transcriptPath: z.string().refine(isAbsolute),
-});
-const nativeReceipt = z.object({ threadId: nativeThread, claimToken: z.string().trim().min(1) });
+const nativeThread = /* @__PURE__ */ lazySchema("nativeThread", () => z.string().uuid());
+const nativeMarker = /* @__PURE__ */ lazySchema("nativeMarker", () =>
+  z.object({
+    threadId: nativeThread,
+    transcriptPath: z.string().refine(isAbsolute),
+  })
+);
+const nativeReceipt = /* @__PURE__ */ lazySchema("nativeReceipt", () =>
+  z.object({ threadId: nativeThread, claimToken: z.string().trim().min(1) })
+);
 
 async function codexPodBroker(
   marker: string,

@@ -312,6 +312,13 @@ func (h *harness) replica() *Reconciler {
 	}
 }
 
+func (h *harness) restart() {
+	h.t.Helper()
+	fresh := h.replica()
+	fresh.Logger, fresh.now = h.reconciler.Logger, h.reconciler.now
+	h.reconciler = fresh
+}
+
 var longAgo = time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 
 func (h *harness) databaseTime(ago time.Duration) time.Time {
@@ -398,6 +405,13 @@ func (h *harness) firstRunReads(from int, pulls ...fakePull) []int64 {
 func (h *harness) pass() {
 	h.t.Helper()
 	h.reconciler.Pass(h.ctx)
+}
+
+func (h *harness) clearLimits() {
+	h.t.Helper()
+	if _, err := h.pool.Exec(h.ctx, `delete from github_rate_limits`); err != nil {
+		h.t.Fatalf("clear the rate limits: %v", err)
+	}
 }
 
 func (h *harness) subscribe() *nats.Subscription {

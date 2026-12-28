@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func seedFinishResolve(t *testing.T, args ...string) (seedFinishFlags, error) {
@@ -78,5 +80,17 @@ func TestSeedFinishReadsItsCredentialsFromFiles(t *testing.T) {
 	_, err = seedFinishResolve(t, "-pg-file", pgFile, "-url", dispatchURL)
 	if err == nil || !strings.Contains(err.Error(), "-token-file is required with -url") {
 		t.Errorf("-url with no bearer file: refusal %v, want one naming -token-file", err)
+	}
+}
+
+func TestSeedFinishEndsWithTheCommitTimeTrigger(t *testing.T) {
+	db := storetest.Open(t)
+	pgFile := credentialFileAt(t, "pg-url", db.Pool.Config().ConnString()+"\n")
+	if err := runSeedFinish([]string{"-pg-file", pgFile, "-timeout", "1ms"}); err != nil {
+		t.Fatalf("seed-finish waited for work that a migrated database does not owe: %v", err)
+	}
+	var recorder bool
+	if err := db.Pool.QueryRow(t.Context(), "select to_regclass('public.loadtest_event_commits') is not null").Scan(&recorder); err != nil || !recorder {
+		t.Errorf("seed-finish ended without its last step, the commit-time trigger (%v)", err)
 	}
 }

@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func TestTheReviewersRepositoryPermissionDecidesWhoMayEndARound(t *testing.T) {
@@ -293,7 +294,14 @@ func TestAReviewersPermissionIsReadOncePerWindow(t *testing.T) {
 		w.permissionTTL = time.Millisecond
 		for range 2 {
 			read(t, w, "a-reader", false)
-			time.Sleep(2 * w.permissionTTL)
+			latest := time.Now().Add(2 * w.permissionTTL)
+			w.permissionsMu.Lock()
+			until, kept := w.permissions[permissionKey{repository: "acme/widgets", login: "a-reader"}]
+			w.permissionsMu.Unlock()
+			if !kept || until.After(latest) {
+				t.Fatalf("a-reader's kept answer ends at %s, want a window ending by %s", until, latest)
+			}
+			testwait.Eventually(t, "a-reader's kept answer to pass its window", func() bool { return noKeptPermissionStands(w) })
 		}
 		if got := count(); got != 2 {
 			t.Fatalf("GitHub was asked %d times for two reviews a window apart, want twice", got)
@@ -323,12 +331,35 @@ func TestAReviewersPermissionIsReadOncePerWindow(t *testing.T) {
 		if got := count(); got != 1 {
 			t.Fatalf("GitHub was asked %d times while its limit stood, want once: the limit itself", got)
 		}
-		time.Sleep(1100 * time.Millisecond)
+		latest := time.Now().Add(1100 * time.Millisecond)
+		w.permissionsMu.Lock()
+		until := w.limitedUntil
+		w.permissionsMu.Unlock()
+		if until.After(latest) {
+			t.Fatalf("GitHub's rate limit ends at %s, want the one-second hold to end by %s", until, latest)
+		}
+		testwait.Until(t, "GitHub's rate limit to pass; the reading is when it ends", func() (time.Time, bool) {
+			w.permissionsMu.Lock()
+			defer w.permissionsMu.Unlock()
+			return w.limitedUntil, !time.Now().Before(w.limitedUntil)
+		})
 		read(t, w, "a-writer", true)
 		if got := count(); got != 2 {
 			t.Fatalf("GitHub was asked %d times once the wait had passed, want twice", got)
 		}
 	})
+}
+
+func noKeptPermissionStands(w *workflowRuntime) bool {
+	w.permissionsMu.Lock()
+	defer w.permissionsMu.Unlock()
+	now := time.Now()
+	for _, until := range w.permissions {
+		if now.Before(until) {
+			return false
+		}
+	}
+	return true
 }
 
 func TestAReviewMintThatFailsTransientlyHoldsTheLimitWithoutMintingAgain(t *testing.T) {

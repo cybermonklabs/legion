@@ -393,22 +393,24 @@ func holdsReadAndNotApprove(answer map[string]any) string {
 	return ""
 }
 
-var getRows = sync.OnceValue(func() *http.ServeMux {
+var getRows = sync.OnceValue(func() *http.ServeMux { return getRowsOf(readOnlyTable()) })
+
+func getRowsOf(table []apiRoute) *http.ServeMux {
 	mux := http.NewServeMux()
-	for _, route := range readOnlyTable() {
+	for _, route := range table {
 		if route.Method == http.MethodGet {
 			mux.HandleFunc(route.Method+" "+route.Pattern, func(http.ResponseWriter, *http.Request) {})
 		}
 	}
 	return mux
-})
+}
 
-func sendsItsRow(pattern, target string) bool {
+func sendsItsRow(rows *http.ServeMux, pattern, target string) bool {
 	request, err := http.NewRequest(http.MethodGet, target, nil)
 	if err != nil {
 		return false
 	}
-	_, matched := getRows().Handler(request)
+	_, matched := rows.Handler(request)
 	return matched == http.MethodGet+" "+pattern
 }
 
@@ -558,8 +560,8 @@ func TestAgentStreamHistoryWritesNothingToPostgres(t *testing.T) {
 // read-only credential is sent first, so nothing its writer writes is what the read-only request
 // read. Before the personal pair, P's read-only token is left with no last use and P's writer with
 // one staged past the run (startPersonalPair, runLeft): the read-only request makes its last-use
-// write, under both answers, and the writer's request makes none however late in the run it
-// comes, so no row of the drive checks agentTokenUse's minute.
+// write where the server sent none of that token's in the minute, under both answers, and the
+// writer's request makes none however late in the run, so no row checks agentTokenUse's minute.
 //
 // A tracer on the whole pool the server and the broker-token verifier share records every
 // statement on any context (poolStatements), and each read-only request is sent in a window: it
@@ -723,7 +725,7 @@ func (w *driveWorld) driveRead(t *testing.T, name string, drive rowDrive, tally 
 	t.Helper()
 	target := w.fill(t, drive.target)
 	pattern := strings.TrimPrefix(name, http.MethodGet+" ")
-	if !sendsItsRow(pattern, target) {
+	if !sendsItsRow(getRows(), pattern, target) {
 		t.Fatalf("the filled target %s is no request of %s", target, name)
 	}
 	status := drive.status

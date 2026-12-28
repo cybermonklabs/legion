@@ -257,6 +257,7 @@ func newDurableFixture(tb testing.TB, database *store.Store, history *costBenchH
 		RoomIdleTimeout: time.Hour, Logger: slog.New(slog.DiscardHandler),
 	})
 	testcleanup.Add(tb, func() {
+		drainToGiveUp(tb, service)
 		if err := docstest.Shutdown(tb, context.Background(), service); err != nil {
 			tb.Errorf("shut down the cost benchmark's service: %v", err)
 		}

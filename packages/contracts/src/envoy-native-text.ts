@@ -37,6 +37,15 @@ export function textBytes(text: string): Uint8Array {
 
 const STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
+/** Go orders strings by their bytes, and `<` orders them by their UTF-16 units. */
+export function compareBytes(a: Uint8Array, b: Uint8Array): number {
+  for (let i = 0; i < a.length && i < b.length; i++) {
+    const difference = (a[i] as number) - (b[i] as number);
+    if (difference !== 0) return difference;
+  }
+  return a.length - b.length;
+}
+
 export function wireText(value: string | Uint8Array, what: string): string {
   if (typeof value !== "string") return STRICT_UTF8.decode(value);
   if (!isWellFormedText(value)) throw new TypeError(`${what} has no UTF-8 encoding`);

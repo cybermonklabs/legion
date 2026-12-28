@@ -79,7 +79,7 @@ func podVariables(pod Pod, launchSecrets []string, exchange PodExchange) map[str
 	for _, name := range runtime.CodexRuntimeVariables {
 		add(name, "Legion's runtime sets for a role it launches on Codex (worker_backends)", false)
 	}
-	add(runtime.SessionExclusiveVariable, "Legion's runtime sets on every launch that resumes a recorded Oh My Pi session, to hold it to that session", false)
+	add(runtime.SessionExclusiveVariable, "Legion sets when assigning an ID to a fresh Oh My Pi session or resuming a recorded one", false)
 	for _, name := range slices.Sorted(maps.Keys(composed)) {
 		add(name, composed[name], true)
 	}
@@ -125,7 +125,7 @@ func podVariables(pod Pod, launchSecrets []string, exchange PodExchange) map[str
 	return set
 }
 
-func CheckPod(pod Pod, issueRoles []claim.Role, providerKeys map[string]string, tools Tools, launchSecrets, providersSecrets []string, store ompsessions.Store, exchange PodExchange) error {
+func CheckPod(pod Pod, issueRoles []claim.Role, providerKeys map[string]string, tools Tools, launchSecrets, providersSecrets []string, store ompsessions.Store, exchange PodExchange, blockWork bool) error {
 	sessionDSNKey := store.DSNSecretKey()
 	if slices.Contains(providersSecrets, sessionDSNKey) {
 		return fmt.Errorf("runtime.kubernetes.session_dsn_secret %s is the providers Secret's key the pod mounts as the launch secret %s: name a key of its own for the session database's URL",
@@ -146,9 +146,12 @@ func CheckPod(pod Pod, issueRoles []claim.Role, providerKeys map[string]string, 
 		}
 	}
 	carriesIdentity := exchange != NoExchange
-	volumes := legionVolumeNames(append(slices.Clone(issueRoles), claim.RoleController), carriesIdentity)
+	volumes := legionVolumeNames(append(slices.Clone(issueRoles), claim.RoleController), carriesIdentity, blockWork)
 	for i, volume := range pod.Volumes {
 		if slices.Contains(volumes, volume.Name) {
+			if volume.Name == workDiskMountVolume || volume.Name == workDiskStateVolume {
+				return fmt.Errorf("runtime.kubernetes.pod.volumes[%d].name %s is reserved for Block work", i, volume.Name)
+			}
 			return fmt.Errorf("runtime.kubernetes.pod.volumes[%d].name %s is a volume Legion puts in every pod", i, volume.Name)
 		}
 		if claim := volume.PersistentVolumeClaim; claim != nil && legionClaim(claim.ClaimName) {
@@ -159,11 +162,14 @@ func CheckPod(pod Pod, issueRoles []claim.Role, providerKeys map[string]string, 
 	if tools.AgentSecrets != "" {
 		imageOwned = append(imageOwned, tools.AgentSecrets)
 	}
+	if blockWork {
+		imageOwned = append(imageOwned, workDiskLauncher, workDiskSeedTool)
+	}
 	owners := []struct {
 		paths           []string
 		owns, forbidden string
 	}{
-		{legionMountPaths(carriesIdentity), "Legion mounts in every pod", "one of Legion's"},
+		{legionMountPaths(carriesIdentity, blockWork), "Legion mounts in every pod", "one of Legion's"},
 		{imageOwned, "the worker image owns", "one of the image's"},
 		{[]string{xdgStateHome}, "Legion reserves in the image's home directory", "Legion's reserved state home"},
 	}
@@ -171,6 +177,9 @@ func CheckPod(pod Pod, issueRoles []claim.Role, providerKeys map[string]string, 
 		for _, owner := range owners {
 			for _, owned := range owner.paths {
 				if spelled, ok := throughImageLinks(mount.MountPath, owned, overlaps); ok {
+					if blockWork && owned == workDiskPath {
+						return fmt.Errorf("runtime.kubernetes.pod.volume_mounts[%d].mount_path %s overlaps %s%s, which Legion reserves for Block work", i, mount.MountPath, owned, spelled)
+					}
 					return fmt.Errorf("runtime.kubernetes.pod.volume_mounts[%d].mount_path %s overlaps %s%s, which %s: a mount may be neither at, under, nor above %s",
 						i, mount.MountPath, owned, spelled, owner.owns, owner.forbidden)
 				}

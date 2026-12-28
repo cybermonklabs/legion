@@ -1,0 +1,75 @@
+package frameprojects
+
+import (
+	"bytes"
+	"encoding/json"
+	"maps"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/roleframe"
+)
+
+// Cut returns the message without what its Dispatch event holds of the projects that sees refuses,
+// and the text itself where there is nothing to cut.
+// seesUnknownReplySource says whether the reader may see a quoted reply whose project the event
+// does not name; nil is no.
+//
+// On an error the message is not to be shown: it can hold what the reader may not see.
+func (t Text) Cut(sees func(project string) bool, seesUnknownReplySource func() bool) ([]byte, error) {
+	if t.SourceErr != nil {
+		return nil, t.SourceErr
+	}
+	if t.EventErr != nil {
+		return nil, t.EventErr
+	}
+	kind := roleframe.JSONText(t.Event["type"])
+	projection := contracts.ProjectableDispatchEvent(kind)
+	if !projection.Needed() {
+		return t.Data, nil
+	}
+	payload, err := roleframe.JSONObject(t.Event["payload"])
+	if err != nil {
+		return nil, err
+	}
+	if payload == nil {
+		return t.Data, nil
+	}
+	originalBody := payload["body"]
+	projected, err := projection.Apply(payload, sees, seesUnknownReplySource)
+	if err != nil {
+		return nil, ErrDispatchProjectUnread
+	}
+	if projected == nil {
+		return t.Data, nil
+	}
+	shown := maps.Clone(t.Event)
+	shown["payload"] = projected
+	event, err := json.Marshal(shown)
+	if err == nil && t.Delivery != nil {
+		event, err = json.Marshal(map[string]json.RawMessage{"event": event, "delivery": t.Delivery})
+	}
+	if err != nil {
+		return nil, ErrDispatchProjectUnread
+	}
+	envelope, err := roleframe.JSONObject(roleframe.TrimBOM(t.Data))
+	if err != nil {
+		return nil, err
+	}
+	if envelope == nil {
+		return nil, ErrDispatchProjectUnread
+	}
+	envelope["payload"], _ = json.Marshal(string(event))
+	if body := payload["body"]; !bytes.Equal(body, originalBody) {
+		owner := roleframe.JSONText(t.Event["issue_key"])
+		if slug := roleframe.JSONText(payload["artifact_slug"]); slug != "" {
+			owner = roleframe.JSONText(t.Event["project"]) + "/" + slug
+		}
+		summary := contracts.DispatchPayloadSummary(owner, kind, roleframe.JSONText(body))
+		envelope["payload_summary"], _ = json.Marshal(summary)
+	}
+	cut, err := json.Marshal(envelope)
+	if err != nil {
+		return nil, ErrDispatchProjectUnread
+	}
+	return cut, nil
+}

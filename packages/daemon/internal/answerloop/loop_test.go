@@ -880,19 +880,59 @@ func TestAForwardIsHeldUntilTheRoleIsHeldAndReturnsWhenTheClaimStops(t *testing.
 	if q := r.only(); q.State != store.QuestionForwarded || q.ForwardDelivered || r.answerCount() != 0 {
 		t.Fatalf("question = %s, delivered %t; want a held forward, nothing answered", q.State, q.ForwardDelivered)
 	}
+	forwards := func() []string {
+		var keys []string
+		for _, published := range r.listener.posts() {
+			if published.Path == "/v1/messages/publish" {
+				keys = append(keys, fmt.Sprint(published.Body["dedupe_key"]))
+			}
+		}
+		return keys
+	}
 	if got := notices(); len(got) != 0 {
 		t.Fatalf("worker lane = %+v while the forward is held; want no notice for a message the listener did not take", got)
 	}
-	r.held = false
+	refused := forwards()
+	r.held, r.busDown = false, true
+	r.drain()
+	if q := r.only(); q.ForwardDelivered {
+		t.Fatalf("UNKNOWN: the forward was delivered while the listener's bus did not answer, so the 503 tests nothing")
+	}
+	r.busDown = false
 	r.drain()
 	q := r.only()
 	if !q.ForwardDelivered || len(r.dispatch.posts()) != 0 {
 		t.Fatalf("question = %s, delivered %t; want delivered to the agent alone", q.State, q.ForwardDelivered)
 	}
+	keys := forwards()
+	if len(refused) == 0 || len(keys) < len(refused)+2 {
+		t.Fatalf("forwards under %v, %d of them refused; want the refused ones, then at least one the 503 met and the delivered one", keys, len(refused))
+	}
+	base := "legion-answer:" + r.only().ID
+	for i, key := range keys {
+		want := fmt.Sprintf("%s:r%d", base, min(i, len(refused)))
+		if i == 0 {
+			want = base
+		}
+		if key != want {
+			t.Fatalf("forwards under %v; want the first under %s, each after a refusal under the count of the refusals before it, and each after the 503 under the key the 503 met", keys, base)
+		}
+	}
+	delivered := keys[len(keys)-1]
+	for _, tc := range []struct {
+		key string
+		own bool
+	}{{delivered, true}, {strings.TrimPrefix(delivered, "legion-"), false}} {
+		verdict, err := Classify(r.ctx, envoyHandoff(notify.RoleTopicPrefix+string(testerToken), "ses_tester", "evt-forward", tc.key, "A question for the tester"),
+			store.AgentConversation{Session: "ses_tester"}, reads{})
+		if err != nil || (verdict.Because == "the loop's own answer") != tc.own || (tc.own && verdict.Question != nil) {
+			t.Fatalf("a hand-off under %s is classified %+v (%v); want the loop's own forward: %t", tc.key, verdict, err, tc.own)
+		}
+	}
 	publishes := r.listener.posts()
-	delivered := publishes[len(publishes)-1]
+	last := publishes[len(publishes)-1]
 	want := workerevent.Event{Kind: workerevent.Notice, Issue: q.Issue, Role: string(claim.RoleTester), Session: "ses_tester",
-		Notice: "agent-question", Reason: "question forwarded", TextSHA256: workerevent.TextDigest(forwardedText(t, delivered))}
+		Notice: "agent-question", Reason: "question forwarded", TextSHA256: workerevent.TextDigest(forwardedText(t, last))}
 	if got := notices(); len(got) != 1 || got[0] != want {
 		t.Fatalf("worker lane = %+v; want the one notice %+v of the delivered forward", got, want)
 	}

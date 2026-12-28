@@ -51,7 +51,7 @@ func otherIssuerAnswers(t *testing.T) map[string]string {
 	for _, route := range api.KeySetRoutes() {
 		path := concretePath(route.Pattern)
 		switch route.Class {
-		case api.KeySetOperator:
+		case api.KeySetOperator, api.KeySetHoldRead:
 			answers[route.Method+" "+route.Pattern] = bearer(hold.url, route.Method, path, tokenOf(holdOperatorAccount, "", holdNATSAudience))
 		case api.KeySetService:
 			answers[route.Method+" "+route.Pattern] = bearer(ts.URL, route.Method, path, tokenOf(daemonAccount, "", podAudience))

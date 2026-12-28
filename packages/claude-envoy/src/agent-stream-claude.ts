@@ -22,6 +22,7 @@ import {
   type ModContentBlock,
   type ModEffort,
   type ModEvent,
+  personRowWords,
 } from "../hooks/mod-protocol"
 import {
   claudeBashCommandLine,
@@ -155,7 +156,7 @@ export interface ClaudeAgentStream {
 export function partOf(block: ModContentBlock): ClaudeStreamPart {
   const text = block["text"]
   if (block.type === "text" && typeof text === "string") {
-    return { type: "text", text: claudeMidTurnMessage(text) ?? text }
+    return { type: "text", text: claudeMidTurnMessage(text) ?? personRowWords(text) ?? text }
   }
   const thinking = block["thinking"]
   if (block.type === "thinking" && typeof thinking === "string") {

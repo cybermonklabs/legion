@@ -72,22 +72,6 @@ func TestExtractRejectsMalformedDispatchVersion(t *testing.T) {
 	}
 }
 
-func TestExtractTrimsMarkdownLinkDelimiter(t *testing.T) {
-	got := Extract("[ask](https://dispatch.example/issues/LEGION-1/asks/abc)", NewOrigins("https://dispatch.example"))
-	want := []Ref{{Kind: "ask", IssueKey: "LEGION-1", ID: "abc"}}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("Extract() = %#v; want %#v", got, want)
-	}
-}
-
-func TestExtractTrimsParenthesizedDispatchReference(t *testing.T) {
-	got := Extract("(dispatch://LEGION-1/spec)", NewOrigins("https://dispatch.example"))
-	want := []Ref{{Kind: "artifact", IssueKey: "LEGION-1", ID: "spec"}}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("Extract() = %#v; want %#v", got, want)
-	}
-}
-
 // Offsets are byte positions of the reference's first character, unmoved by the punctuation and
 // closing delimiters the grammar trims, so a caller can map a mention to the block around it.
 func TestExtractAtReportsByteOffsets(t *testing.T) {

@@ -115,7 +115,7 @@ func (s *Service) addAdmittedConnection(room string, id uint64, actor model.Acto
 	if _, registered := state.connected[id]; !registered && !s.reserveConnection() {
 		panic(fmt.Sprintf("register connection %d on room %s: the connection cap (%d) is reached", id, room, s.connectionCap))
 	}
-	s.registerConnectionLocked(state, id, actor, writable)
+	s.registerConnectionLocked(state, id, actor, writable, !state.closed, nil)
 }
 
 func refuseSpelling(t *testing.T, serverURL, spelling, canonical, what string) {
@@ -152,7 +152,7 @@ func TestASocketNamingADocumentByAnotherSpellingOfItsIdIsRefused(t *testing.T) {
 		t.Fatalf("the process holds the rooms %v, want the one room %s", rooms, artifactID)
 	}
 	typeOver(t, alice, "Shared.", "Alice typed this.")
-	if err := bob.WaitForText(peerMarkdown, "Alice typed this.\n", roomWait(t)); err != nil {
+	if err := bob.AwaitText(t, peerMarkdown, "Alice typed this.\n"); err != nil {
 		t.Fatalf("bob's browser, on the canonical id %s, never saw what alice typed in the same room: %v", artifactID, err)
 	}
 
@@ -421,6 +421,7 @@ func TestConcurrentSocketOpensStayWithinTheCapsAndAreRefusedWith503(t *testing.T
 			MaxDocConnections: connections,
 		})
 		testcleanup.Add(t, func() {
+			drainToGiveUp(t, service)
 			if err := service.Shutdown(context.Background()); err != nil {
 				t.Errorf("shutdown document service: %v", err)
 			}
@@ -550,7 +551,7 @@ func TestTheUpgradeThroughTheProcessHeaderWriterNamesTheProcess(t *testing.T) {
 		t.Fatalf("listen: %v", err)
 	}
 	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w = &processHeaderWriter{ResponseWriter: w, line: []byte(ProcessHeader + ": task-a\r\n")}
+		w = WithUpgradeHeader(w, ProcessHeader, "task-a")
 		connection, err := (&gws.Upgrader{}).Upgrade(w, r, nil)
 		if err != nil {
 			return

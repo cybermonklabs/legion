@@ -64,19 +64,27 @@ notifications.github.<owner>.<repo>.default_branch.workflow.<file>.<action>.<eve
 notifications.github.<owner>.<repo>.job.<run_id>.completed    a finished Actions job on the default branch, of a run with no pull request
 notifications.github.<owner>.<repo>.ci.<event>.<action>       a CI delivery whole, GitHub's body as its payload
 notifications.github.<owner>.<repo>.stream.<n>.<type>         a watched pull request's GitHub Event Streams event (cipher's)
+notifications.github.<owner>.<repo>.body                     a pull request, review or push delivery once more, with its github_body
 ```
 
-An agent session receives `ci` and `stream` topics only when its subscription names that kind.
-For example, `notifications.github.<owner>.<repo>.>` takes repository events other than those two
-kinds. To follow one, use `notifications.github.<owner>.<repo>.ci.>` or `….stream.>`. A wildcard
-in the owner or repository position does not replace the kind name. The Legion daemon names
-`stream.>` for each repository it reads; Dispatch's intake excludes both kinds.
+An agent session receives `ci`, `stream` and `body` topics only when its subscription names that
+kind. For example, `notifications.github.<owner>.<repo>.>` takes repository events other than those
+kinds. To follow one, use `notifications.github.<owner>.<repo>.ci.>`, `….stream.>` or `….body`. A
+wildcard in the owner or repository position does not replace the kind name. The Legion daemon names
+`stream.>` for each repository it reads; Dispatch's intake excludes those kinds. While its NATS grant
+refuses those filters, Dispatch's intake uses the one filter `notifications.github.>`; it then
+receives the `body` copies too and acknowledges each without reading it.
 
 With `ENVOY_GITHUB_BODIES=on`, pull request, review and push envelopes carry `github_event` and
 `github_body`. The body keeps the fields Dispatch decodes and uses to check the delivery's identity.
 It keeps push commit entries intact because Dispatch reads them as raw JSON.
 If the projection does not fit, `github_body_omitted` identifies the delivery's object instead.
 Other events do not carry these fields. The capped `payload` is unchanged.
+The listener then publishes each of those deliveries once more, last, on its repository's `body`
+subject: the same envelope, with the same `github_body` or `github_body_omitted`. A reader that
+needs the whole body reads that subject. A copy that would not fit within the hub's max payload
+less 8 KiB goes as the `github_body_omitted` marker, and the listener logs `github body copy
+omitted` with the delivery, the topic, `body_bytes` and the reason.
 
 With `ENVOY_GITHUB_CI_COPIES=on`, the webhook listener stores the full body of a continuous integration (CI) delivery in `ENVOY_CI_COPIES` for up to 12 hours.
 It copies `workflow_job`, `workflow_run`, `check_run`, `check_suite`, `merge_group`, `status` (using its state in place of the action), and a pull request's `enqueued` and `dequeued` actions.
@@ -290,15 +298,26 @@ Its payload carries `channel_id`, `user_id`, `text`, `ts`, `thread_ts` (inside a
 
 An agent in one of Legion's own pods (the daemon's controllers and workers) replies in a thread, or
 posts a new message in a channel, with the `slack_post` tool, as the same Slack app. The listener
-holds no Slack token: the tool asks the [Secrets Broker](/legion/broker/) for the agent secret
-`LEGION_SLACK_BOT_TOKEN`, the app's bot token (`xoxb-…`), through the broker's own client
-(`agent-secrets LEGION_SLACK_BOT_TOKEN --reason … --wait 0s -- <poster>`), which puts it in the
-environment of the one process that calls Slack's `chat.postMessage`, never the session's. Store
-the token in the broker's store with owner `shared` and tier `agent`, so the broker grants it at
-once to the Legion daemon's pods, its controller's included. The tool and this token serve Legion's
-own pods: any other agent session posts with the Slack secret and the tool its deployment's
-instructions name. The app needs the `chat:write` bot scope and must be added to each channel it
-answers in. A request still waiting
+holds no Slack token: the tool asks the [Secrets Broker](/legion/broker/) for the agent secret that
+`SLACK_POST_SECRET_NAME` names, the app's bot token (`xoxb-…`), through the broker's own client
+(`agent-secrets <secret>=SLACK_POST_BOT_TOKEN --reason … --wait 0s -- <poster>`), which puts it in
+`SLACK_POST_BOT_TOKEN` of the one process that calls Slack's `chat.postMessage`, never the
+session's. That `NAME=VARIABLE` form needs `agent-secrets` from cybermonklabs/legion#6752 on: an
+older client asks the broker for the whole word, and the tool reports that nothing was posted.
+The operator sets the variable in the daemon's pods under `runtime.kubernetes.pod.env`, as in
+`SLACK_POST_SECRET_NAME: LEGION_SLACK_BOT_TOKEN` (under the tmux runtime, in
+`runtime.tmux.pane_env`), and stores the token in the broker's store with owner `shared`, tier
+`agent` and `--requesters` naming the service the daemon's pods prove, such as
+`--requesters legion-daemon`, so the broker grants it at once to that service's sessions, the
+Legion daemon's pods and its controller's among them, and to no other. Under the tmux runtime a
+pane's token acts for the person its box's exchange entry names and proves no service, so there
+the list names that person, which also admits that person's other sessions. Without that list, the
+broker grants a shared agent-tier secret to any session that asks. Where the variable is unset,
+empty or not an uppercase secret name (capital letters and digits joined by single underscores),
+the tool asks the broker nothing and posts nothing. The app's token serves Legion's own pods: a
+deployment sets `SLACK_POST_SECRET_NAME` in any other agent session to its own Slack bot's secret,
+or leaves it unset there and names another Slack tool in its instructions. The app needs the
+`chat:write` bot scope and must be added to each channel it answers in. A request still waiting
 for approval, or denied, posts nothing, and the tool says which; Slack's own refusal comes back as
 Slack's error code, such as `not_in_channel`. A message is at most 4,000 characters, and the tool
 sends each one once, because a message whose answer was lost may already be in Slack. A session
@@ -308,6 +327,22 @@ to: the tool does not know which project a channel belongs to. Once the token ca
 the broker's airlock, which spends it on `POST /api/chat.postMessage` to a channel that project's
 owner named and on nothing else, so such a session posts only to its project's channels and cannot
 read a thread with the token
+([A private project's secrets](/legion/broker/concepts/#a-private-projects-secrets)).
+
+Legion posts only in Slack channels and never sends a person a direct message. The tool refuses a
+`channel` that is not a channel's id, one starting with `C`, before it asks the broker for
+anything: a direct message's id (`D…`), a person's (`U…` or `W…`, which Slack delivers as a direct
+message), a `G` id, which Slack gives a group direct message, or a channel's name. It then reads
+the conversation with Slack's `conversations.info` and posts nothing when Slack calls it a direct
+message or a group direct message (`is_im` or `is_mpim`) or the read fails, since Slack says only
+those fields, and not the id's prefix, tell a group direct message from a channel. The one failed
+read it posts after is the airlock's `403 CHANNEL_NOT_ALLOWED`, which a private project's grant
+answers to every call but its post; the proxy then asks Slack about the post's channel itself.
+Behind the airlock, the broker's proxy carries only a short list of exact calls of
+`LEGION_SLACK_BOT_TOKEN`, whoever's grant it is: a few reads, this post to a `C` id, which it too
+checks with `conversations.info` first, and a file's download.
+So a session that spends the token through `agent-secrets` with its own call cannot send a direct
+message either
 ([A private project's secrets](/legion/broker/concepts/#a-private-projects-secrets)).
 
 ## How Dispatch's events arrive
@@ -361,7 +396,9 @@ All of them are kept in the stream. Some are also delivered straight to an agent
   inbox topic.
 - A person's reply to a comment reaches every session that wrote a comment in its thread, and
   every session that wrote the document the thread is on. A person's new comment on a document
-  reaches every session that wrote the document. Each arrives on the session's own inbox topic.
+  reaches every session that wrote the document. Each arrives on the session's own inbox topic. A
+  copy sent to a session because it follows the thread carries `follows_thread: true` beside the
+  event, and the session's card says why it got the comment and how to leave.
   A session leaves a thread with `dispatch unfollow --comment <id>` (`DELETE
   /api/v1/comments/{id}/followers/{session_id}`, where `{id}` is any comment of the thread): the
   thread's later replies, their edits and deletes, the edit and delete of its first comment, and,
@@ -424,11 +461,22 @@ takes its priority from it, since their priority stays P0. The event is quiet: i
 shown it. The stream keeps it, so a reader that follows each issue's priority, such as the Legion
 daemon, reads it there.
 
-Dispatch appends one `check.state_changed` on an issue each time the state of one of its
-`before_merge` checks at a head changes or the failed CI runs to report change. The optional
+Dispatch appends one `check.state_changed` whenever the settled state, the supporting result
+references or the failed CI runs to report of a `before_merge` check at a head change. The optional
 `failed_ci_run_ids` lists completed job failures for the notice. `results` names only the
 results that determine the check's standing. The daemon uses the failed run IDs, not the results,
 to avoid sending the same failure to the same worker twice for one task and head.
+
+A failed read of continuous integration (CI) leaves that check's last published state in place.
+If a check has no published state, a failed read leaves it without one. Events for other checks
+can still list it in the set. When repositories share the same commit, a failed read in one
+also preserves the published state of that check at the commit in the others.
+Dispatch retries the read.
+A CI record that is missing or overflowed is no failed read: it is an answer, and Dispatch publishes
+the check as `unknown` for `read_failed`.
+The results routes report failures they encounter when they read CI, regardless of the last state published.
+A reset of the event log publishes no state again: until a check's next event, only a change of its
+state counts as a change.
 
 A release of Dispatch that withheld the event still stored
 each state, and the first start of a release that appends it publishes one event for each of
@@ -444,11 +492,11 @@ or `unknown`, or that follows a CI run that ended proving nothing (`neutral`, `s
 check a version of the Verification document adds is, carries `quiet: true` too, since a check
 added alone makes no head ready; its fail and its `unknown` do not. Where a version removes a
 check and no check's own event at a head carries the head's new set, Dispatch publishes the set
-form (`check: null`) there, and it carries `quiet: true` unless the removal made that head ready:
-every state the head still holds is `yes`, and a check it lost was not `yes` there. At a head a
-removal made ready no event is quiet, whichever carries its new set. No other state that
-changes after that start is quiet. The stream keeps every one, so a reader that follows each
-issue's check states, such as the Legion daemon, reads them there.
+form (`check: null`) there. The form is quiet unless the removal can make the head ready.
+Dispatch wakes followers if every remaining check has a pass and a removed check lacked a pass.
+For an unread check, Dispatch uses the last published state when deciding whether to wake
+followers. The results routes still read current evidence. The stream keeps quiet events for
+readers that follow check states, such as the Legion daemon.
 
 Every `ask.*` event payload (`ask.opened`, `ask.edited`, `ask.answered`, `ask.resolved`,
 `ask.handed_back`, `ask.asked_of`, `ask.anchor_refreshed`, `ask.follower_added`,
@@ -538,8 +586,12 @@ dropped it. A dead letter quotes nothing of a message from Dispatch. A comment o
 named by its id and its `dispatch://` reference, where its event carries them, because its author
 can edit or delete it; any other message from Dispatch, such as an ask's, an issue's or a delivery
 receipt, is named by its event id alone. The listener also sends one when it drops a kept message
-inside its hour because the live holder does not take the message's delivery mode, and
-`envoy_role_dead_letters_total` counts both. A kept message is dropped one hour after it was first
+inside its hour because the live holder does not take the message's delivery mode, and when its
+copy fits the server's payload limit only without the `Envoy-Origin-Subject` header, and a reader
+needs that header to tell whose message it is. `envoy_role_dead_letters_total` counts each of these. A
+message that a listener ends for that last reason before it keeps it, or while it takes over or hands
+over its session's messages, also sends one, which quotes nothing of the message;
+`envoy_origin_copies_too_large_total` counts those. A kept message is dropped one hour after it was first
 kept, also when a takeover copied it from a holder that did not read it: the copy keeps that time.
 A Legion daemon's role publish under its own session also asks for a receipt: once the role
 holder's session answers the message done to the listener that relays it, which is the message
@@ -566,6 +618,10 @@ role, the listener raises the role's wake report again every five minutes, so a 
 role comes back to take it. A sender that keeps its own queue can send `keep: false`.
 With no live holder and no successful handoff, the listener then returns `404` with reason
 `unclaimed` or `holder_lapsed`. A keep that fails usually returns the same refusal.
+For `keep: false`, the listener confirms with the leaders of the role and session buckets that no
+live session holds the role. When it cannot read them, or they name a live holder that it had not
+seen, it hands nothing to the role's daemon and returns `503` with `Retry-After: 1`, and the sender
+can send the message again. A sender that may not see the holder still gets the `404`.
 By default, an otherwise eligible role publish receives `404` when no live session holds the role,
 no handoff succeeds, and the request names no `source_session`, no `dispatch_post` and no `keep_for`.
 The error says why the listener kept nothing: no session could receive a dead letter.
@@ -780,8 +836,9 @@ only what that process received. To check one message:
 
 Every message a session gets comes from a durable consumer the listener keeps for it on the
 stream: one per Oh My Pi session (`@sjawhar/pi-envoy`) and per Claude Code session
-(`claude-envoy`), filtered on the session's inbox and on each topic it follows
-that the stream keeps. The listener that owns the session sends it those messages in the order
+(`claude-envoy`), filtered on the session's inbox, on the four subjects that name that one session
+(Dispatch's, the merge state's, the broker's wake and the notice), and on each topic it follows that
+the stream keeps. The listener that owns the session sends it those messages in the order
 they were published, on `notifications.envoy.deliver.<session_id>`, a subject the stream does not
 keep, and marks each one delivered only when the session answers that it has it. No session takes
 its messages from a NATS subscription of its own, so a message published while the session was not
@@ -802,11 +859,12 @@ own topic, under the same headers and reply subject, whose summary begins
 `a message too large to deliver:` and whose payload names the message's stream sequence, its size,
 its delivery's size and the limit, and its event id, topic, source, sender session, summary and
 GitHub repository where they fit. The topic is kept whole up to the longest subject NATS takes,
-and one that is empty or longer gives way to the subject the message was stored on. The event id,
+and one that is empty or longer gives way to the subject the message was stored on, or to the
+session's inbox for a message stored on one of the four subjects that name the session. The event id,
 source, sender session and summary are each cut to one line of 160 characters. A repository
 longer than GitHub allows and a role the notice would have to cut are left out, and each is kept
 whole otherwise. A notice that is still too large is sent bare: with none of the message's texts,
-and the subject the message was stored on as its topic. The payload's `cut` names each text the
+and that same subject as its topic. The payload's `cut` names each text the
 notice does not carry as the message held it. The session answers the notice as it would the
 message: its `done` marks the message delivered, and a `nak` has the message sent again, and so
 the notice again. The listener marks nothing delivered on its own, and logs one warning for each
@@ -1129,10 +1187,14 @@ daemon at its start.
 For those consumers, the NATS user the daemon connects as needs these permissions:
 
 When `envoy-infra:gcp:NatsHub` or `envoy-infra:gcp:ClusteredNatsHub` renders this user, its
-`daemon` field set to `true` selects `core.DaemonPermissions()`, which is this table and nothing
-more. That set cannot hold the delete of the daemon's earlier consumers (below), so a daemon user
-of either hub that should delete them sets `permissions` instead: the table's entries and that
-delete.
+`daemon` field set to `true` selects `core.DaemonPermissions()`, which is this table, and the hub
+adds the publish denies of the protected consumers that a daemon does not own. That set cannot hold
+the delete of the daemon's earlier consumers (below), so a daemon user of either hub that should
+delete them sets `permissions` instead: the table's entries, that delete, and a copy of those
+publish denies. A hub adds none of those denies to a `permissions` user's rules.
+Without the copy, the user can create, drain and acknowledge every consumer of the stream. Take the
+list from the configuration that the hub renders for a `daemon: true` user, and copy it again when
+the hub's `protectedConsumers` or its `envoy-infra` release changes.
 
 | Publish | Subscribe |
 | --- | --- |
@@ -1148,15 +1210,19 @@ The `$JS.ACK` row is the subject a consumer acknowledges a message on. The `gith
 daemon's publish of its GitHub API use, each minute ([Running
 Legion](/legion/legion/running-legion/)), and no other notification subject; the notification
 stream acknowledges each such message on `_INBOX.>`. Replies to the API requests come
-back on `_INBOX.>`. The stored-message get (`STREAM.MSG.GET`) is how `legion state` reads each
-consumer's oldest waiting message, whose time is the consumer's lag, and how the daemon confirms
+back on `_INBOX.>`. The stored-message get (`STREAM.MSG.GET`) is how `legion state` reads the
+stored time of a consumer's oldest waiting message where the daemon does not hold that message
+itself, and how the daemon confirms
 its Dispatch consumer has nothing waiting before admission releases the roots it held for that
 consumer to catch up; it only reads, one message at a time. A daemon whose user lacks it still
-runs. NATS does not answer a request it refuses, so the daemon's state shows each consumer with
-messages waiting as `unavailable: read the oldest waiting message: context deadline exceeded`, its
+runs. NATS does not answer a request it refuses, so the daemon's state shows such a consumer
+as `unavailable: read the oldest waiting message: context deadline exceeded`, its
 waiting count still shown and the other consumers unchanged; a reconcile reads the Dispatch
 consumer as not idle and holds the roots its listing shows behind their log, the hold poller
-releases them on the consumer's own count, and the daemon's log names the refused subject.
+releases them on the consumer's own count, and the daemon's log names the refused subject. A daemon
+with `scoped_nats_intake` sends no such get: it confirms the Dispatch consumer through a short-lived
+probe consumer, its hold poller holds the roots until a probe answers, and its state gives the age
+of a consumer's oldest waiting message only where the daemon holds that message.
 
 Once its consumers are open, the daemon also deletes at each start the consumers its earlier
 releases made for its project and the running release no longer opens: today
@@ -1166,10 +1232,12 @@ request for each name and nothing before it, and a delete answered "consumer not
 done. The table holds no consumer delete, since the delete names the project and
 `core.DaemonPermissions()` takes none. So a `gcp:NatsHub` or `gcp:ClusteredNatsHub` user with
 `daemon: true` is refused the delete at every start, and so is a daemon the NATS auth service
-admits by its service token, which the service answers with the same set. A user of either hub
+admits by its service token under a `daemon/-/*` entry, which the service answers with the same set;
+a `daemon/-/-` entry grants the delete for the account's own projects. A user of either hub
 that should delete sets `permissions` in place of `daemon` (both hubs refuse a user that sets
-both): the table's entries, and
-`$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-<project>-dispatch-server` for its project.
+both): the table's entries,
+`$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-<project>-dispatch-server` for its project,
+and a copy of the publish denies that the hub renders for `daemon: true`, as above.
 A daemon whose user lacks the delete still starts. NATS does not answer the delete it refuses, so
 the daemon waits two seconds for it, logs `NATS refused the daemon a permission` with the subject
 at error and `intake: an earlier release's durable consumer's delete was not answered in time` at
@@ -1178,10 +1246,15 @@ subject, which an `aws:NatsService`'s `auth-error` log filter counts into its `A
 A release that renames one of the daemon's consumers adds the old name to those deletes, so its
 delete goes into the grant before that release reaches the daemon.
 
-The consumer subjects end in `>`, so the grant reaches every consumer of `ENVOY_NOTIFICATIONS`,
-not just the daemon's three: a holder of the daemon's seed can read, recreate with another filter,
-and drain any consumer of the stream, every host's listener consumer and another project's daemon
-consumers included. It can also create a push consumer whose delivery subject is any subject at
+The builder's consumer subjects end in `>`, but the auth service and the GCP hubs add literal
+denies for each configured protected durable that the daemon does not own.
+The broker requires `BROKER_NATS_LEGION_PROJECTS` and `BROKER_NATS_LISTENER_MACHINE_IDS`, nonempty
+space- or comma-separated lists of the hub's project keys and configured listener machine ids.
+For static listener ids with interior spaces or characters a service entry cannot carry, give the machine-id list as `json=` followed by a JSON string array.
+Render both before deploying a broker that requires them; it refuses absent, malformed, repeated
+or inconsistent lists.
+A daemon still reaches every project's daemon durables and unlisted consumers on the stream.
+It can also create a push consumer whose delivery subject is any subject at
 all, so it can send the stream's messages to subjects it may not publish to itself: role lanes,
 other clients' inboxes, `agentstream.*.control`. Treat the daemon's seed as a credential of the
 whole stream and of every subject a push consumer can deliver to. Its `_INBOX.>` subscription
@@ -1190,7 +1263,8 @@ included, such as the listener's `envoy_roles` and `envoy_sessions` watchers.
 
 When `envoy-infra:gcp:NatsHub` or `envoy-infra:gcp:ClusteredNatsHub` renders this user,
 `daemon: true` selects `core.DaemonPermissions()`, the table without the earlier consumers'
-delete, and `permissions` names the table's entries with that delete; a user sets one of the two.
+delete, with the hub's denies of protected consumers. `permissions` names the table's entries, that
+delete and a copy of those denies. A user sets one of the two.
 
 The `$JS.API` subjects are chosen by the NATS client library, not by Legion's code: the same
 consumers written against another client library ask for different ones. So a grant is proven by
@@ -1214,7 +1288,7 @@ drops the message at the ack wait, with no redelivery, so a session never receiv
 
 | Setting | What it is |
 | --- | --- |
-| `ENVOY_MACHINE_ID` | Required. Names this listener; its durable consumer is `listener-<machine id>`. A space in the id is a hyphen in the name, and a `.`, `*`, `>`, `/` or `\` is `%` and two hex digits, so `host.example.internal` names `listener-host%2Eexample%2Einternal`. The listener refuses to start with an id that holds `%`, since that id can name another machine's durable. |
+| `ENVOY_MACHINE_ID` | Required. Names this listener; its durable consumer is `listener-<machine id>`. A space in the id is a hyphen in the name, and a `.`, `*`, `>`, `/` or `\` is `%` and two hex digits, so `host.example.internal` names `listener-host%2Eexample%2Einternal`. The listener refuses to start with an id that holds `%`, since that id can name another machine's durable, or whose durable is the reserved `listener-ci-repairs`. |
 | `ENVOY_INSTANCE_ID` | Names this process among the listeners that run for one machine id. Every JSON line the listener writes carries it as `instance`, beside `machine_id`, and the listener's main NATS client is named `envoy-listener <instance>`. Unset or empty, the listener takes the host name, which in Kubernetes is the pod's name, and refuses to start when the host name is empty or cannot be read. |
 | `NATS_URLS` | Required. Comma-separated NATS addresses, such as `nats://<nats-host>:4222`. A URL after the first that carries a user name or password names its scheme (`nats://`, `tls://`, `ws://` or `wss://`), and a comma in a credential is written `%2C`. |
 | `NATS_NKEY_SEED_FILE` | The NATS user to connect as, as a file holding its seed. |
@@ -1408,10 +1482,9 @@ update that changes `MaxConsumers` with
 v2.12.0). That stops the listener's start with an error naming `max_consumers` and that version.
 A create carries the cap on
 every version, and a stream already at the cap needs no change. So a deployment whose NATS is
-older than v2.12.5 and whose stream holds a positive cap below 24000 upgrades the NATS server
-first, keeping its store, and the next listener start sets the cap; a deployment whose stream
-carries no cap is refused nothing and takes the cap at the first start or pass after its server
-reaches 2.15.
+older than v2.12.5 upgrades the NATS server first, keeping its store, since the listener starts
+against no earlier release (below), and the next listener start sets a positive cap below 24000; a
+stream that carries no cap takes it at the first start or pass after its server reaches 2.15.
 
 During a rollout with mixed settings the stream can therefore sit below the setting for up to 30
 seconds after the last start. To lower the copies, or to lower or remove the limit, change the
@@ -1689,14 +1762,25 @@ which starts 2.15.4 on the same volume, and the listener's next start sets the c
 written by nats-server 2.10.29 opens on 2.15.4 with its stream, its messages and its consumers
 intact.
 
-**The listener and the Legion daemon need nats-server v2.11.12, v2.12.4, or v2.14.0 and later**,
-and refuse to start against any other, naming its version and those releases. From v2.10.26, and
-in 2.11 before v2.11.12 and 2.12 before v2.12.4, nats-server can skip a message on a consumer that
-filters on a wildcard and a literal at the same token, and a session's consumer does (its inbox in
-both forms of its name), so on such a server a session would lose messages with no error. No 2.10
-release has the fix, so every 2.10 is refused, and so are the first fixed releases' own
-candidates. The 2.15.4 this file pins is past all of them; a machine still on an earlier file's
-2.10 moves to it as above.
+**The listener starts on nats-server v2.12.5 or later in 2.12, or v2.14.0 and later, and the Legion
+daemon on v2.11.12, v2.12.4, or v2.14.0 and later.** Each refuses to start against any other, naming
+its version and the releases it takes. The release to run is v2.15.0 or later: an earlier server can
+lose a message while the listener restarts ([Running the listener](#running-the-listener)). From
+v2.10.26, and in 2.11 before v2.11.12 and 2.12 before v2.12.4, nats-server can skip a message on a
+consumer that filters on a wildcard and a literal at the same token, and a session's consumer does
+(its inbox in both forms of its name), so on such a server a session would lose messages with no
+error. No 2.10 release has the fix, so every 2.10 is refused, and so are the first fixed releases'
+own candidates.
+
+The listener takes no 2.11 release and not v2.12.4 either: they refuse a consumer two of whose
+filters overlap in part. A session that follows every kind of Dispatch event of a project
+(`notifications.dispatch.*.<project>.>`) has such a consumer, since the session's own subject there
+is another of its filters. On a cluster, v2.12.5 can also lose consumers when the stream is updated.
+Upgrade every server of the cluster before the listener: its start checks only the server it is
+connected to, and an older one that leads the cluster still refuses that consumer. At a rollback, take
+each listener back before NATS goes under the listener's limit.
+The 2.15.4 this file pins is past all of them; a machine still on an earlier file's 2.10 moves to it
+as above.
 
 1. Write the machine's settings:
 

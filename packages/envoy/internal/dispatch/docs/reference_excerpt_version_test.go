@@ -266,6 +266,7 @@ func TestAnExcerptReadOfAnOlderVersionIsDeferredAndRetriedUntilItCutsTheListedOn
 	default:
 	}
 
+	fake.AwaitArmedAt(t, "the loop's timer for the document's retry", retry)
 	fake.Advance(retry.Sub(fake.Now()) + time.Microsecond)
 	testwait.Next(t, "a pass of the loop's own retry to record the document", lines,
 		loggedLine("dispatch: reconciled reference excerpts", "documents=1"))
@@ -716,6 +717,7 @@ func TestAnEmptyReadOfAnOlderVersionIsDeferredAndRetriedUntilItCutsTheListedOne(
 	}
 	retry := backoffRetryAt(t, database, document)
 
+	fake.AwaitArmedAt(t, "the loop's timer for the document's retry", retry)
 	fake.Advance(retry.Sub(fake.Now()) + time.Microsecond)
 	testwait.Next(t, "a pass of the loop's own retry to record the document", lines,
 		loggedLine("dispatch: reconciled reference excerpts", "documents=1"))

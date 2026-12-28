@@ -5,12 +5,14 @@ import {
   primaryButtonDisabled,
   surfaceMutedHoverBg,
   tableFilterActive,
+  textSecondaryOnSurfaceMuted,
 } from "../theme/classes";
 import {
   focusVisibleRing,
   primaryButtonBg,
   primaryButtonEnabledHoverBg,
   secondaryButtonDisabledText,
+  surfaceMutedBg,
   textSecondaryOnCanvas,
 } from "../theme/shell-classes";
 import { type ControlSize, controlPadding, toolbarHeight } from "./control-names";
@@ -21,12 +23,13 @@ export interface BarLook {
   readonly joined?: boolean;
 }
 
-export type BarTone = "filled" | "quiet" | "tint";
+export type BarTone = "filled" | "pressed" | "quiet" | "tint";
 
-const BUTTON = `inline-flex shrink-0 items-center justify-center gap-1.5 text-sm whitespace-nowrap outline-none focus-visible:ring-2 ${focusVisibleRing} refused:cursor-not-allowed`;
+const BUTTON = `inline-flex shrink-0 items-center justify-center gap-2 text-sm whitespace-nowrap outline-none focus-visible:ring-2 ${focusVisibleRing} refused:cursor-not-allowed`;
 
 const TONES: Record<BarTone, string> = {
   filled: `font-semibold ${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}`,
+  pressed: `font-medium ${surfaceMutedBg} ${textSecondaryOnSurfaceMuted}`,
   quiet: `font-medium ${bgTransparent} ${textSecondaryOnCanvas} ${surfaceMutedHoverBg} ${secondaryButtonDisabledText}`,
   tint: `font-medium ${tableFilterActive}`,
 };
@@ -71,7 +74,7 @@ function Glyph({ children }: { children: ReactNode }): ReactNode {
 
 export function textGlyph(char: string): ReactNode {
   return (
-    <span aria-hidden="true" className="text-base leading-none">
+    <span aria-hidden="true" className="text-sm">
       {char}
     </span>
   );

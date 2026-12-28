@@ -75,7 +75,7 @@ Each item below names a function, then what it does.
 
 - `pane_rig_reads PATH…` and `pane_rig_ignores_sigterm ISSUE`
 
-  what every pane's stub from then on reads and reports on, and the issue whose stub from then on ignores SIGTERM and the end of its input, so that claim's stop has to fall back to killing its pane.
+  what every pane's stub from then on reads and reports on, and the issue whose stub from then on ignores SIGTERM and the end of its input, so that its shim's kill of the process tree ends that claim's stub at a stop, or the daemon's `kill-pane` once the stop grace is over.
   Both reach the stub through one file every user may read, because under a pane user the stub reads it as that user
 
 - `pane_rig_spawn TREE ISSUE ROLE`
@@ -107,4 +107,5 @@ Each item below names a function, then what it does.
 - `pane_rig_listed`, `pane_rig_stop_daemon`, `pane_rig_start_daemon`, `pane_rig_launch_daemon` and `pane_rig_config_check`
 
   every claim the daemon serves, bounded to a minute; the stop and start of the run's daemon over the same state directory, database and nats-server, and that start with no wait for the daemon to answer, for a caller that reads the boot while it runs; and `legion config check` as the daemon's user on the run's `legion.yaml`.
+  The start gives tmux the words `/bin/sh -c` and the command, with each path in single quotes, since tmux runs a command given as one string through the account's login shell when the environment names no `SHELL`, and that shell can refuse `-c`.
   Each start records the daemon's start time with the pid tmux names for it, and the stop and the teardown send each signal through `freeze_if` held to that start and wait on `proc_start`, so a daemon that has ended, or a process that took its pid since, gets no signal

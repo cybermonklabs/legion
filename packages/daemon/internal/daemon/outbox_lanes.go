@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 type outboxLane struct {
@@ -146,6 +147,7 @@ func (r *outbox) Run(ctx context.Context) {
 		r.lanes = map[record.LaneKey]*outboxLane{}
 	}
 	r.mu.Unlock()
+	r.expediteReleaseHeldStarts(ctx)
 	clock := r.timers()
 	poke := make(chan struct{}, 1)
 	for {
@@ -204,6 +206,10 @@ func (r *outbox) wake(issue string, kind record.OutboxKind) {
 func (r *outbox) runsLane(lane record.OutboxLane) bool {
 	return r.runs == nil || r.runs(lane)
 }
+
+func gatewayClassLaneOnly(lane record.OutboxLane) bool { return lane == record.LaneGatewayClass }
+
+func everyLaneButGatewayClass(lane record.OutboxLane) bool { return lane != record.LaneGatewayClass }
 
 func (r *outbox) wakeLane(key record.LaneKey) {
 	if !r.runsLane(key.Lane) {
@@ -448,17 +454,39 @@ func (r *outbox) releaseHolds(row record.OutboxRow) bool {
 }
 
 func (r *outbox) holdForRelease(ctx context.Context, row record.OutboxRow) {
-	cause := fmt.Errorf("outbox row %d: %w", row.ID, errProjectReleased)
+	held := record.ReleaseHoldText(row.ID, errProjectReleased.Error())
 	level := slog.LevelDebug
-	if row.LastError != cause.Error() {
+	if row.LastError != held {
 		level = slog.LevelInfo
 	}
-	r.logWait(ctx, level, row, cause.Error())
+	r.logWait(ctx, level, row, held)
 	nextAt := r.now().UTC().Add(releaseHoldSpacing)
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.HoldOutbox(ctx, tx, row.ID, row.LeaseToken, nextAt, cause.Error())
+		return r.records.HoldOutbox(ctx, tx, row.ID, row.LeaseToken, nextAt, held)
 	}); err != nil {
 		r.log.Error("outbox row hold not recorded; it runs again when its lease expires", "row", row.ID, "error", err)
+	}
+}
+
+func (r *outbox) expediteReleaseHeldStarts(ctx context.Context) {
+	if !r.runsLane(record.LaneOf(record.OutboxKindSupervise)) {
+		return
+	}
+	write, cancel := context.WithTimeout(ctx, outboxSettleTimeout)
+	defer cancel()
+	var due int64
+	if err := store.TransactScoped(write, r.pool, "make due the starts a project release held", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		due, err = r.records.ExpediteReleaseHeldStarts(ctx, tx, r.dispatchProject, errProjectReleased.Error(), r.now().UTC())
+		return err
+	}); err != nil {
+		if ctx.Err() == nil {
+			r.log.Error("outbox: the boot could not confirm that it made due the starts a project release held", "error", err)
+		}
+		return
+	}
+	if due > 0 {
+		r.log.Info("outbox: the boot made due the starts a project release held", "rows", due)
 	}
 }
 

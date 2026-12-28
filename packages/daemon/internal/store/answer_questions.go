@@ -42,6 +42,7 @@ type AnswerQuestion struct {
 	ReplyText        string
 	PassReason       string
 	ForwardDelivered bool
+	ForwardRefusals  int
 	Wake             bool
 	HoldsDecision    bool
 	DecisionRelayed  bool
@@ -52,7 +53,7 @@ type AnswerQuestion struct {
 }
 
 const questionColumns = `id, project, identity, session, token, issue, role, kind, may_ask_nothing, handoff, state, reply_kind,
-	reply_text, pass_reason, forward_delivered, wake, holds_decision, decision_relayed, deliveries, received_at, last_seen_at, updated_at`
+	reply_text, pass_reason, forward_delivered, forward_refusals, wake, holds_decision, decision_relayed, deliveries, received_at, last_seen_at, updated_at`
 
 var ErrQuestionMoved = errors.New("the question is no longer in the state the update expects")
 
@@ -164,6 +165,16 @@ func (s *Store) updateQuestion(ctx context.Context, q AnswerQuestion, notice *wo
 	}
 	if !updated {
 		return fmt.Errorf("move the question %s to %s from %v: %w", q.ID, q.State, from, ErrQuestionMoved)
+	}
+	return nil
+}
+
+func (s *Store) NoteForwardRefusal(ctx context.Context, id string) error {
+	if err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `update answer_questions set forward_refusals = forward_refusals + 1 where id = $1`, id)
+		return err
+	}); err != nil {
+		return fmt.Errorf("count the listener's refusal of the forward of the question %s: %w", id, err)
 	}
 	return nil
 }
@@ -307,8 +318,8 @@ func scanQuestions(rows pgx.Rows, inserted *bool) ([]AnswerQuestion, error) {
 		var token, role, state string
 		var handoff []byte
 		dest := []any{&q.ID, &q.Project, &q.Identity, &q.Session, &token, &q.Issue, &role, &q.Kind, &q.MayAskNothing, &handoff,
-			&state, &q.ReplyKind, &q.ReplyText, &q.PassReason, &q.ForwardDelivered, &q.Wake, &q.HoldsDecision, &q.DecisionRelayed, &q.Deliveries,
-			&q.ReceivedAt, &q.LastSeenAt, &q.UpdatedAt}
+			&state, &q.ReplyKind, &q.ReplyText, &q.PassReason, &q.ForwardDelivered, &q.ForwardRefusals, &q.Wake, &q.HoldsDecision, &q.DecisionRelayed,
+			&q.Deliveries, &q.ReceivedAt, &q.LastSeenAt, &q.UpdatedAt}
 		if inserted != nil {
 			dest = append(dest, inserted)
 		}

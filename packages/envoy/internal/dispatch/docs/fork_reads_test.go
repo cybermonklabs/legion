@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type forkReads struct {
@@ -678,9 +679,10 @@ func TestForkReadsEveryReuseOfAWritesRenderingDescribesItsFork(t *testing.T) {
 			t.Fatalf("arm the pause after the commit: %v", err)
 		}
 		stored := make(chan error, 1)
-		go func(wait time.Duration) {
-			stored <- storeBeforePublish(service, artifactID, fmt.Sprintf("Paragraph %d then opens", section), wait)
-		}(roomWait(t))
+		ctx := testwait.Context(t)
+		go func() {
+			stored <- storeBeforePublish(ctx, service, artifactID, fmt.Sprintf("Paragraph %d then opens", section))
+		}()
 		browserCommitBetweenOperations(t, section, "s-stored")
 		if err := <-stored; err != nil {
 			t.Fatalf("the room did not store the browser's update before the write's publish, so nothing here is tested: %v", err)
@@ -688,9 +690,7 @@ func TestForkReadsEveryReuseOfAWritesRenderingDescribesItsFork(t *testing.T) {
 	})
 }
 
-func storeBeforePublish(service *Service, artifactID, text string, wait time.Duration) error {
-	ctx, cancel := context.WithTimeout(context.Background(), wait)
-	defer cancel()
+func storeBeforePublish(ctx context.Context, service *Service, artifactID, text string) error {
 	err := service.AwaitLiveWriteParked(ctx, artifactID, PauseAfterCommit)
 	if err == nil {
 		err = service.waitForPendingUpdates(ctx, artifactID)

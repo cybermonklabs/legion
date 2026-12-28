@@ -139,6 +139,7 @@ func TestTheControllerStopsAnAgentAndRetriesIt(t *testing.T) {
 }
 
 func TestTheControllerStopsTheArchitectOfABacklogOrDoneRoot(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		at     phase.Phase

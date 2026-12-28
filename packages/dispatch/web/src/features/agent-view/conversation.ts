@@ -9,6 +9,8 @@ import type {
   AgentStreamTurnFrame,
 } from "@legion/contracts";
 import {
+  AGENT_STREAM_TRUNCATION_SUFFIX,
+  type AgentStreamBackgroundJob,
   agentStreamDeliveredHeading,
   compareAgentStreamHistoryPosition,
   completedShellOutput,
@@ -16,6 +18,7 @@ import {
   isAgentStreamEventId,
   isAgentStreamHistoryTie,
   isAgentStreamPiCardId,
+  readAgentStreamBackgroundJob,
   readAgentStreamDeliveredMessage,
   splitAgentStreamPiCardText,
 } from "@legion/contracts/agent-stream";
@@ -206,6 +209,46 @@ export function applyFrames(
   return conversation;
 }
 
+function isTypedBackgroundNotice(message: AgentStreamMessage): boolean {
+  return (
+    message.id.startsWith("e:omp:") &&
+    message.role === "user" &&
+    !message.streaming &&
+    message.sender === undefined &&
+    message.dispatchMessageId === undefined &&
+    Array.isArray(message.backgroundJobs)
+  );
+}
+
+export function isTruncatedBackgroundNotice(message: AgentStreamMessage): boolean {
+  if (!isTypedBackgroundNotice(message) || message.parts.length < 2) return false;
+  const last = message.parts.at(-1);
+  return last?.type === "text" && last.text.endsWith(AGENT_STREAM_TRUNCATION_SUFFIX);
+}
+
+function completesBackgroundNotice(
+  previous: AgentStreamMessage,
+  incoming: AgentStreamMessage
+): boolean {
+  if (
+    previous.id !== incoming.id ||
+    !isTruncatedBackgroundNotice(previous) ||
+    !isTypedBackgroundNotice(incoming) ||
+    isTruncatedBackgroundNotice(incoming) ||
+    incoming.parts.length < previous.parts.length
+  ) {
+    return false;
+  }
+  const last = previous.parts.length - 1;
+  return previous.parts.every((part, index) => {
+    const whole = incoming.parts[index];
+    if (part.type !== "text" || whole?.type !== "text") return false;
+    return index === last
+      ? whole.text.startsWith(part.text.slice(0, -AGENT_STREAM_TRUNCATION_SUFFIX.length))
+      : whole.text === part.text;
+  });
+}
+
 export function mergeReplay(
   previousState: AgentConversation,
   frames: readonly unknown[]
@@ -229,10 +272,26 @@ export function mergeReplay(
   let byID: Map<string, AgentStreamMessage> | undefined;
   let messagesChanged = false;
   for (const message of replay.messages) {
-    if (!accept(`m:${message.id}`)) continue;
+    const key = `m:${message.id}`;
+    const newer = accept(key);
+    if (!newer) {
+      const seq = replay.applied[key];
+      if (
+        seq === undefined ||
+        seq !== state.applied[key] ||
+        seq <= (state.applied.conversation ?? 0) ||
+        !isTypedBackgroundNotice(message)
+      )
+        continue;
+    }
     byID ??= new Map(state.messages.map((known) => [known.id, known]));
     const previous = byID.get(message.id);
-    if (previous === undefined || previous.streaming || !message.streaming) {
+    if (!newer) {
+      if (previous !== undefined && completesBackgroundNotice(previous, message)) {
+        byID.set(message.id, { ...previous, parts: message.parts });
+        messagesChanged = true;
+      }
+    } else if (previous === undefined || previous.streaming || !message.streaming) {
       byID.set(message.id, message);
       messagesChanged = true;
     }
@@ -251,13 +310,13 @@ export function mergeReplay(
     replay.turn !== undefined && (state.turn === undefined || replay.turn.seq > state.turn.seq)
       ? replay.turn
       : state.turn;
-  if (applied === undefined) {
+  if (applied === undefined && !messagesChanged) {
     return turn === undefined || turn === state.turn ? state : { ...state, turn };
   }
   const { context: _context, ...previous } = state;
   return {
     ...previous,
-    applied,
+    applied: applied ?? state.applied,
     commands,
     messages:
       messagesChanged && byID !== undefined
@@ -277,18 +336,34 @@ export function mergeHistory(
   state: AgentConversation,
   frames: readonly unknown[]
 ): AgentConversation {
-  const known = new Set(state.messages.map((message) => message.id));
+  const known = new Map(state.messages.map((message) => [message.id, message]));
+  let completions: Map<string, AgentStreamMessage["parts"]> | undefined;
   let older = EMPTY_CONVERSATION;
   for (const frame of frames) {
-    if (
-      isRenderableFrame(frame) &&
-      ((frame.kind === "message" && !known.has(frame.message.id)) ||
-        (frame.kind === "tool-result" && !Object.hasOwn(state.results, frame.result.toolCallId)))
+    if (!isRenderableFrame(frame)) continue;
+    if (frame.kind === "message") {
+      const previous = known.get(frame.message.id);
+      if (previous === undefined) {
+        older = applyRenderableFrame(older, frame);
+      } else if (completesBackgroundNotice(previous, frame.message)) {
+        completions ??= new Map();
+        completions.set(previous.id, frame.message.parts);
+      }
+    } else if (
+      frame.kind === "tool-result" &&
+      !Object.hasOwn(state.results, frame.result.toolCallId)
     ) {
       older = applyRenderableFrame(older, frame);
     }
   }
-  if (older === EMPTY_CONVERSATION) return state;
+  if (older === EMPTY_CONVERSATION && completions === undefined) return state;
+  const kept =
+    completions === undefined
+      ? state.messages
+      : state.messages.map((message) => {
+          const parts = completions?.get(message.id);
+          return parts === undefined ? message : { ...message, parts };
+        });
   let historyMessages = state.historyMessages;
   if (older.messages.length !== 0) {
     const ids = new Set(historyMessages);
@@ -299,9 +374,7 @@ export function mergeHistory(
     ...state,
     ...(historyMessages === undefined ? {} : { historyMessages }),
     messages:
-      older.messages.length === 0
-        ? state.messages
-        : [...older.messages, ...state.messages].sort(compareMessages),
+      older.messages.length === 0 ? kept : [...older.messages, ...kept].sort(compareMessages),
     results:
       Object.keys(older.results).length === 0
         ? state.results
@@ -325,6 +398,8 @@ export interface AgentEventData {
   readonly source: string;
   readonly body: string;
   readonly code: boolean;
+  readonly backgroundJobs?: readonly AgentStreamBackgroundJob[];
+  readonly backgroundJobsTruncated?: boolean;
 }
 
 function fencedCardWords(text: string): string | undefined {
@@ -374,7 +449,25 @@ function eventParts(message: AgentStreamMessage): ThreadPart[] | undefined {
       const words = body === "" ? rest : [fenced ?? body, ...rest];
       data = { body: words.join("\n"), code: fenced !== undefined, source: heading };
     } else {
-      data = { body: rest.join("\n"), code: false, source: first || "Conversation event:" };
+      const body = rest.join("\n");
+      const source = first || "Conversation event:";
+      const jobs = Array.isArray(message.backgroundJobs) ? message.backgroundJobs : undefined;
+      if (
+        message.id.startsWith("e:omp:") &&
+        (jobs !== undefined || first === "Oh My Pi background result:")
+      ) {
+        const backgroundJobs =
+          jobs?.flatMap((job) => readAgentStreamBackgroundJob(job) ?? []) ?? [];
+        data = {
+          backgroundJobs,
+          backgroundJobsTruncated: message.backgroundJobsTruncated === true,
+          body,
+          code: false,
+          source,
+        };
+      } else {
+        data = { body, code: false, source };
+      }
     }
   }
   return [{ data, name: AGENT_EVENT_PART, type: "data" }];

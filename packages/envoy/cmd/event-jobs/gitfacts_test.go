@@ -848,7 +848,6 @@ func TestAScheduledGitFactsRunTestsNoPairOfPullRequests(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Both files sit in a directory whose name holds a single quote, so the script's quoting is tested on every run.
 	dir := filepath.Join(t.TempDir(), "it's")
 	if err := os.Mkdir(dir, 0o755); err != nil {
 		t.Fatal(err)
@@ -899,8 +898,6 @@ func TestAScheduledGitFactsRunTestsNoPairOfPullRequests(t *testing.T) {
 	}
 }
 
-// shellQuote quotes s as one POSIX shell word: inside single quotes, each single quote of s closes the quote,
-// adds an escaped quote and opens a new one.
 func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
@@ -1150,6 +1147,9 @@ func TestGitFactsRefusesAStoreThatLacksWhatItUses(t *testing.T) {
 		{lacks: []string{"git_merges.second_parent_on_base"}, want: []string{"events.git_merges has no column second_parent_on_base, which the job writes"}},
 		{lacks: []string{"github_pull_items"}, want: []string{"no events.github_pull_items"}},
 		{lacks: []string{"git_pr_runs.state_at"}, want: []string{"events.git_pr_runs has no column state_at, which the job writes"}},
+		{lacks: []string{"git_merge_proofs"}, want: []string{"no events.git_merge_proofs"}},
+		{lacks: []string{"github_pull_items.merged_at", "github_pull_items.repository_id"},
+			want: []string{"events.github_pull_items has no column merged_at, which the job reads", "events.github_pull_items has no column repository_id, which the job reads"}},
 		{lacks: []string{"review_app_list.kind", "git_runs"}, want: []string{"events.review_app_list has no column kind", "no events.git_runs"}},
 	} {
 		t.Run(strings.Join(row.lacks, " "), func(t *testing.T) {

@@ -22,6 +22,7 @@ import { type ConsumerDeliveryOptions, createConsumerDelivery } from "../consume
 import { DedupeIdentitySchema, renderInbound } from "../delivery";
 import { createDeliveryLedger, type FailureNotice } from "../delivery-ledger";
 import { subscriptionRemovedTopics } from "../dispatch-subscribe";
+import { LoggableError } from "../errors";
 import {
   type InboundOutageKind,
   inboundUnavailable,
@@ -3299,7 +3300,7 @@ describe("EnvoyClient", () => {
   test("a credential this machine could not mint leaves a listener that asks for none working", async () => {
     const unmintable: RequestCredential = {
       scheme: "DPoP",
-      headers: () => Promise.reject(new Error("the secrets broker did not answer")),
+      headers: () => Promise.reject(new LoggableError("the secrets broker did not answer")),
       secret: () => "",
     };
     const open = recordFetch([new Response(null, { status: 200 })]);
@@ -3336,7 +3337,7 @@ describe("EnvoyClient", () => {
     async (_, baseUrl, secret) => {
       const unmintable: RequestCredential = {
         scheme: "DPoP",
-        headers: () => Promise.reject(new Error("the secrets broker did not answer")),
+        headers: () => Promise.reject(new LoggableError("the secrets broker did not answer")),
         secret: () => "",
       };
       const refused = recordFetch([new Response("no such route", { status: 404 })]);
@@ -3660,6 +3661,31 @@ describe("EnvoyClient", () => {
       await call;
     }
     expect(retryDraw).toHaveBeenCalledTimes(draws.length);
+  });
+
+  test("waits the retry delay its configuration names", async () => {
+    jest.useFakeTimers();
+    const attempts: number[] = [];
+    const client = createEnvoyClient({
+      baseUrl: "http://listener",
+      retryDelayMs: 40,
+      retryDraw: () => 1,
+      fetch: async () => {
+        attempts.push(Date.now());
+        return new Response(attempts.length === 1 ? "down" : "ok", {
+          status: attempts.length === 1 ? 503 : 200,
+        });
+      },
+    });
+    const call = client.unsubscribe({ sessionID: "ses_sender", topics: [] });
+    await turn();
+    jest.advanceTimersByTime(39);
+    await turn();
+    expect(attempts).toHaveLength(1);
+    jest.advanceTimersByTime(1);
+    await turn();
+    expect(attempts).toHaveLength(2);
+    await call;
   });
 
   test("gives up a call at the deadline its configuration names", async () => {

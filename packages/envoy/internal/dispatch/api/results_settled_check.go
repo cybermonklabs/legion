@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -342,7 +343,7 @@ func storedCheckVersionTree(ctx context.Context, q versions.Querier, artifactID 
 	}
 	stored.Text = *markdown
 	if !indexed {
-		stored.Text = pmdoc.LineFeeds(stored.Text)
+		stored.Text = lineending.ToLF(stored.Text)
 	}
 	tree, err := docs.ReadStoredVersion(stored)
 	if err != nil {

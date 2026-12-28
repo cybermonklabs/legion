@@ -134,6 +134,8 @@ TOOLS = {
     "go_sdk": struct(path = ["//bazel/tools:go"]),
     "gofmt": struct(path = ["//bazel/tools:gofmt"]),
     "go_licenses": struct(files = {"GO_LICENSES": "//bazel/tools:go-licenses"}),
+    "go_jsonschema": struct(files = {"LEGION_GO_JSONSCHEMA": "//bazel/tools:go-jsonschema"}),
+    "golangci_lint": struct(path = ["//bazel/tools:golangci_lint"]),
     "helm": struct(path = ["//bazel/tools:helm"]),
     "jj": struct(path = ["//bazel/tools:jj"]),
     "jq": struct(path = ["//bazel/tools:jq"]),
@@ -142,6 +144,7 @@ TOOLS = {
         files = {"MODELS_LAKE": "//bazel/tools:lake"},
         data = ["//bazel/tools:lean_toolchain"],
     ),
+    "loopback_libpq": struct(files = {"LOOPBACK_LIBPQ": "@postgresql//:libpq"}),
     "nats_servers": struct(files = {
         "TESTNATS_SERVER_2_10_29": "//bazel/tools:nats_server_2_10_29",
         "TESTNATS_SERVER_2_15_4": "//bazel/tools:nats_server_2_15_4",
@@ -186,9 +189,15 @@ TOOLS = {
         dirs = {"PGBIN": "//bazel/postgres:bin_postgres"},
         data = ["//bazel/postgres:postgres"],
     ),
-    "postgresql16_server": struct(
-        dirs = {"PGBIN": "//bazel/postgres:bin_postgres16"},
-        data = ["//bazel/postgres:postgres16"],
+    "dispatch_script_postgres": struct(
+        dirs = {
+            "PGBIN": "//bazel/postgres:bin_postgres17_textsearch",
+            "PGBIN16": "//bazel/postgres:bin_postgres16",
+        },
+        data = [
+            "//bazel/postgres:postgres17_textsearch",
+            "//bazel/postgres:postgres16",
+        ],
     ),
     "prepush_strace": struct(files = {"LEGION_PREPUSH_STRACE": "//bazel/tools:prepush_strace"}),
     "pulumi": struct(path = ["//bazel/tools:pulumi"]),

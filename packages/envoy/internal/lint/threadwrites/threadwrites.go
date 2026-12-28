@@ -57,7 +57,16 @@ var Sites = []string{
 	"docs/ask_row.go#WriteRestoredAsks asks.Reopened",
 	"docs/decision_step_catch_up.go#applyCaughtUpEvent asks.Recorded",
 	"graphcensus/backfill_asks.go#writeAskBatch asks.AnswerFacts",
-	"store/storetest/send_request_key_column.go#(package level) insert messages",
+	"store/storetest/issuelistseed/issuelistseed.go#writeBoard insert asks",
+	"store/storetest/listseed/listseed.go#answersAgainStatement insert messages",
+	"store/storetest/listseed/listseed.go#answersStatement insert messages",
+	"store/storetest/listseed/listseed.go#asksStatement insert asks",
+	"store/storetest/listseed/listseed.go#documentCommentsStatement insert comments",
+	"store/storetest/listseed/listseed.go#issueCommentsStatement insert comments",
+	"store/storetest/listseed/listseed.go#ownRepliesStatement insert messages",
+	"store/storetest/listseed/listseed.go#rootsStatement insert messages",
+	"store/storetest/listseed/listseed.go#threadAsksStatement insert asks",
+	"store/storetest/send_request_key_column.go#SendRequestKeyColumnInsert insert messages",
 }
 
 const (
@@ -92,26 +101,24 @@ func run(pass *analysis.Pass, sites []string) error {
 		files[name] = file
 		directory = path.Dir(name)
 		for _, declaration := range file.Decls {
-			function := packageLevel
-			if fn, ok := declaration.(*ast.FuncDecl); ok {
-				function = fn.Name.Name
+			for _, part := range declarationParts(declaration) {
+				ast.Inspect(part.node, func(node ast.Node) bool {
+					for _, write := range writesAt(node) {
+						key := name + "#" + part.function + " " + write
+						if at, seen := first[key]; seen {
+							report.Reportf(pass, node.Pos(), "%s writes into a thread a second time (its first write is at line %d): one site names one write, so give each write a function of its own and each its entry in threadwrites.Sites",
+								key, pass.Fset.Position(at).Line)
+							continue
+						}
+						first[key] = node.Pos()
+						if !slices.Contains(sites, key) {
+							report.Reportf(pass, node.Pos(), "%s writes into a thread, and threadwrites.Sites does not list it: list it there, and give it a row of ownDismissInventory (internal/dispatch/api/own_dismiss_test.go) that names the route reaching it and whether it dismisses the writer's thread",
+								key)
+						}
+					}
+					return true
+				})
 			}
-			ast.Inspect(declaration, func(node ast.Node) bool {
-				for _, write := range writesAt(node) {
-					key := name + "#" + function + " " + write
-					if at, seen := first[key]; seen {
-						report.Reportf(pass, node.Pos(), "%s writes into a thread a second time (its first write is at line %d): one site names one write, so give each write a function of its own and each its entry in threadwrites.Sites",
-							key, pass.Fset.Position(at).Line)
-						continue
-					}
-					first[key] = node.Pos()
-					if !slices.Contains(sites, key) {
-						report.Reportf(pass, node.Pos(), "%s writes into a thread, and threadwrites.Sites does not list it: list it there, and give it a row of ownDismissInventory (internal/dispatch/api/own_dismiss_test.go) that names the route reaching it and whether it dismisses the writer's thread",
-							key)
-					}
-				}
-				return true
-			})
 		}
 	}
 	if directory == "" {
@@ -133,6 +140,29 @@ func run(pass *analysis.Pass, sites []string) error {
 			entry)
 	}
 	return nil
+}
+
+type declarationPart struct {
+	function string
+	node     ast.Node
+}
+
+func declarationParts(declaration ast.Decl) []declarationPart {
+	switch declaration := declaration.(type) {
+	case *ast.FuncDecl:
+		return []declarationPart{{declaration.Name.Name, declaration}}
+	case *ast.GenDecl:
+		var parts []declarationPart
+		for _, spec := range declaration.Specs {
+			if value, ok := spec.(*ast.ValueSpec); ok && len(value.Names) > 0 {
+				parts = append(parts, declarationPart{value.Names[0].Name, value})
+				continue
+			}
+			parts = append(parts, declarationPart{packageLevel, spec})
+		}
+		return parts
+	}
+	return []declarationPart{{packageLevel, declaration}}
 }
 
 func siteFile(module string) (string, bool) {

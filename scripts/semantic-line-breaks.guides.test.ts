@@ -59,13 +59,16 @@ function guideFiles() {
 
 const ROLLBACKS = "docs/rollbacks";
 
-function architectureFiles() {
-  const packages = readdirSync(resolve(REPO_ROOT, "packages"), { withFileTypes: true })
-    .filter((entry) => entry.isDirectory())
-    .map((entry) => `packages/${entry.name}/ARCHITECTURE.md`)
-    .filter((file) => existsSync(resolve(REPO_ROOT, file)))
+const UNWALKED = new Set([".git", ".jj", ".lake", ".worktrees", "node_modules"]);
+
+function architectureFiles(directory = "."): string[] {
+  return readdirSync(resolve(REPO_ROOT, directory), { withFileTypes: true })
+    .flatMap((entry) => {
+      const path = directory === "." ? entry.name : `${directory}/${entry.name}`;
+      if (entry.isDirectory()) return UNWALKED.has(entry.name) ? [] : architectureFiles(path);
+      return entry.name === "ARCHITECTURE.md" ? [path] : [];
+    })
     .sort();
-  return ["ARCHITECTURE.md", ...packages];
 }
 
 function run(args: string[]) {

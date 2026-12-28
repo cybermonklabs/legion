@@ -11,6 +11,28 @@ export function inboxPane(page: Page): Locator {
   return page.getByTestId("inbox-pane");
 }
 
+export async function columnWidths(page: Page): Promise<{ list: number; pane: number }> {
+  const list = inboxList(page);
+  const [listBox, paneBox, reach] = await Promise.all([
+    list.boundingBox(),
+    inboxPane(page).boundingBox(),
+    list.evaluate((element) => Number.parseFloat(getComputedStyle(element).marginLeft)),
+  ]);
+  if (listBox === null || paneBox === null) throw new Error("the Inbox drew one column");
+  return { list: listBox.width + reach, pane: paneBox.width };
+}
+
+export async function expectOpeningWidths(page: Page): Promise<{ list: number; pane: number }> {
+  const opened = await columnWidths(page);
+  expect(opened.list, "the list's width as it opens").toBeLessThanOrEqual(521);
+  expect(opened.pane, "the pane's width as it opens").toBeGreaterThanOrEqual(479);
+  expect(
+    opened.list >= 519 || opened.pane <= 481,
+    `the list (${opened.list} px) is at its default or the pane (${opened.pane} px) at its minimum`
+  ).toBe(true);
+  return opened;
+}
+
 export function readingView(page: Page): Locator {
   return page.getByTestId("inbox-reading-view");
 }
@@ -40,6 +62,15 @@ export async function selectRow(page: Page, askId: string): Promise<void> {
     await expect(row).toHaveAttribute("data-inbox-selected", "true");
     return;
   }
+  await expect
+    .poll(
+      async () => (await readingView(page).isVisible()) || !(await inboxPane(page).isVisible()),
+      {
+        intervals: [20, 50, 100, 100, 500],
+        message: `the Inbox still draws its reading column beside the list below the split width, before ${askId} is opened`,
+      }
+    )
+    .toBe(true);
   const open = readingViewOf(page, askId);
   await expect(page.getByTestId("inbox-pane-divider")).toHaveCount(0);
   const state = await settledState(`the Inbox before ${askId} is opened`, [
@@ -133,4 +164,16 @@ export function answerEntries(page: Page, askId: string, kind?: "answer" | "repl
 export async function pressChangeAnswer(page: Page, askId: string): Promise<Locator> {
   await inboxRow(page, askId).locator(`[data-done-change="${askId}"]`).click();
   return answerCard(page, askId);
+}
+
+export async function dragDividerTo(page: Page, x: number): Promise<void> {
+  const divider = page.getByTestId("inbox-pane-divider");
+  await expect(divider, "the divider between the list and the pane").toBeVisible();
+  const box = await divider.boundingBox();
+  if (box === null) throw new Error("the divider between the list and the pane is not drawn");
+  const y = box.y + box.height / 2;
+  await page.mouse.move(box.x + box.width / 2, y);
+  await page.mouse.down();
+  await page.mouse.move(x, y, { steps: 8 });
+  await page.mouse.up();
 }

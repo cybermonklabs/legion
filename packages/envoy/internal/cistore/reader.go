@@ -5,17 +5,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/kvwatch"
 )
 
 type Reader struct {
@@ -144,8 +145,8 @@ func (r *Reader) Head(ctx context.Context, owner, repo, number, sha string) (Sta
 }
 
 func (r *Reader) settlerHead(ctx context.Context, owner, repo, number, sha string) (State, bool, error) {
-	scanned, err := headKeys(ctx, r.clock, r.bucket, number, sha, Key(owner, repo, number, sha))
-	if err != nil || len(scanned) == 0 {
+	keys, err := headKeys(ctx, r.clock, r.bucket, number, sha, Key(owner, repo, number, sha))
+	if err != nil || len(keys) == 0 {
 		return State{}, false, err
 	}
 	maxAge, err := r.bucketMaxAge(ctx)
@@ -156,9 +157,9 @@ func (r *Reader) settlerHead(ctx context.Context, owner, repo, number, sha strin
 	var states []State
 	var earliest, latest time.Time
 	overflowed := false
-	for _, found := range scanned {
+	for _, key := range keys {
 		countRead(ctx, 0, 1)
-		entry, err := r.bucket.GetFromLeader(ctx, found.Key())
+		entry, err := kvwatch.ReadListed(ctx, r.bucket, key)
 		if errors.Is(err, nats.ErrKeyNotFound) {
 			continue
 		}
@@ -203,16 +204,17 @@ func (r *Reader) settlerHead(ctx context.Context, owner, repo, number, sha strin
 	return merged, true, nil
 }
 
-// ReadCount counts the requests a Reader sends on the bucket under a context that carries it
-// (WithReadCount): one for each WatchKeys of a head's keys (headKeys) and one for each
-// GetFromLeader of a key, whatever each answered. The merge gate writes the count of its read at a
-// head in a log line, so the line shows what one read of the record cost.
+// ReadCount counts what a Reader asks of the bucket under a context that carries it (WithReadCount):
+// one for each listing of a head's keys (headKeys) and one for each key it then reads, whatever each
+// answered. It leaves out the listings and the second read that kvwatch.ReadListed sends where the
+// first read of a listed key finds none. The merge gate writes the count of its read at a head in a
+// log line.
 type ReadCount struct {
-	watches, gets atomic.Int64
+	listings, gets atomic.Int64
 }
 
-// Watches is the count of watches of a head's keys.
-func (c *ReadCount) Watches() int64 { return c.watches.Load() }
+// Listings is the count of listings of a head's keys.
+func (c *ReadCount) Listings() int64 { return c.listings.Load() }
 
 // Gets is the count of gets of a key.
 func (c *ReadCount) Gets() int64 { return c.gets.Load() }
@@ -225,9 +227,9 @@ func WithReadCount(ctx context.Context) (context.Context, *ReadCount) {
 	return context.WithValue(ctx, readCountKey{}, count), count
 }
 
-func countRead(ctx context.Context, watches, gets int64) {
+func countRead(ctx context.Context, listings, gets int64) {
 	if count, ok := ctx.Value(readCountKey{}).(*ReadCount); ok {
-		count.watches.Add(watches)
+		count.listings.Add(listings)
 		count.gets.Add(gets)
 	}
 }
@@ -250,24 +252,13 @@ func (r *Reader) bucketMaxAge(ctx context.Context) (time.Duration, error) {
 	return state.MaxAge, nil
 }
 
-func headKeys(ctx context.Context, c clock.Clock, kv bus.KeyValue, number, sha, key string) ([]jetstream.KeyValueEntry, error) {
-	ctx, cancel := c.WithTimeout(ctx, RecordWait)
+func headKeys(ctx context.Context, c clock.Clock, kv bus.KeyValue, number, sha, key string) ([]string, error) {
+	ctx, cancel := clock.WithShownTimeout(c, ctx, RecordWait)
 	defer cancel()
 	countRead(ctx, 1, 0)
-	watcher, err := kv.WatchKeys(ctx, "*.*.pr"+cievidence.Segment(number)+"."+cievidence.Segment(sha), jetstream.MetaOnly(), jetstream.IgnoreDeletes())
+	listed, err := kv.StoredKeys(ctx, "*.*.pr"+cievidence.Segment(number)+"."+cievidence.Segment(sha), 0)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("cistore: list the records of #%s at %s: %w", number, sha, err)
 	}
-	var matched []jetstream.KeyValueEntry
-	for entry := range watcher.Updates() {
-		if entry == nil {
-			_ = watcher.Stop()
-			go bus.DrainWatcher(watcher)
-			return matched, nil
-		}
-		if strings.EqualFold(key, entry.Key()) {
-			matched = append(matched, entry)
-		}
-	}
-	return nil, fmt.Errorf("cistore: the watch of the keys of #%s at %s ended before it delivered them all: %w", number, sha, ctx.Err())
+	return slices.DeleteFunc(listed, func(stored string) bool { return !strings.EqualFold(stored, key) }), nil
 }

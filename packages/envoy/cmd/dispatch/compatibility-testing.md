@@ -10,6 +10,11 @@ To compare against a different release, set `TWO_BUILDS_PREVIOUS` to its full co
 Without that override, Bazel reads `PREVIOUS_RELEASE_COMMIT` from `packages/envoy/scripts/dispatch-build-pins.txt`.
 
 Use `//packages/envoy/cmd/dispatch:dispatch_twobuild_same_test` to run both sides from this tree.
+CI runs the small `//packages/envoy/cmd/dispatch:dispatch_previous_schema_test` on a pull request.
+It starts the previous release on this tree's schema, creates a project, a priority and an issue with a comment and an ask through that release, and reads its main pages.
+A failure names the route, and prints that release's log.
+If that release does not start, the failure names no route: read the release's log in it.
+CI's browser targets `//packages/dispatch:e2e_cross_build_previous*` migrate the database to this tree's schema while the previous release serves, but never open its priorities, search or broadcasts.
 See [Two builds at once](../../../../docs/site/src/content/docs/dispatch/server/processes.md#two-builds-at-once) for the release roles.
 
 ## Forward repair
@@ -42,7 +47,7 @@ An empty path, an unusable parent or a nonregular output fails the test.
 A successful transition atomically writes JSON with all four input commits and digests, the actual checkout commit, migrations, surviving data, auth refusals and cumulative publication counts.
 Optional `DISPATCH_HARNESS_COMMIT` is only an expectation: it must equal this checkout's `git rev-parse HEAD`.
 
-`//packages/envoy/cmd/dispatch:dispatch_basebuild_test` runs `TestNoReadReachesTheDecisionsDocument`. Bazel builds the pinned `BASE_COMMIT` and the runner links it at `$TMPDIR/base-dispatch`. The test writes data through that release, then cold-boots this tree's stamped candidate over the upgraded database. It runs the held-step checks against this tree's HTTP routes without starting two more candidate processes.
+`//packages/envoy/cmd/dispatch:dispatch_basebuild_test` runs `TestNoReadReachesTheDecisionsDocument`. Bazel builds the pinned `BASE_COMMIT` and the runner links it at `$TMPDIR/base-dispatch`. The test applies one migration baseline (`baseReleaseSchema`) to an empty database, since the release is older than every baseline and would otherwise apply its migrations one file at a time. It writes data through that release, applies the migrations that the baseline does not name over that data, then cold-boots this tree's stamped candidate. It runs the held-step checks against this tree's HTTP routes without starting two more candidate processes.
 No other `basebuild` test runs in CI.
 
 `TestTwoBuildsPassMessagesBothWays` observes complete `delivery-events` binding decisions in each restarted process's own output rather than treating a quiet interval as an attempt.
