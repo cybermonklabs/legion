@@ -251,8 +251,7 @@ func (r *passLossRig) lose(t *testing.T, method, prefix string, pass func() erro
 		return r.conn.Status().String(), r.conn.IsConnected()
 	})
 	resume()
-	err := testwait.Receive(t, "the pass's answer", answer)
-	return err
+	return testwait.Receive(t, "the pass's answer", answer)
 }
 
 func (r *passLossRig) requireLostPass(t *testing.T, method, prefix string, pass func() error) {

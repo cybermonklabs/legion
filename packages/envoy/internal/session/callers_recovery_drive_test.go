@@ -123,18 +123,16 @@ func TestAChunkMarkerPurgeLostWithItsConnectionKeepsItsMarkersForTheNextPass(t *
 	t.Parallel()
 	r := newKnownLossRig(t)
 	const sessionID = "ses_known_purge_lost"
-	replaced := 0
-	for _, label := range []string{"first", "second"} {
-		if err := r.known.RecordWithin(testwait.Context(t), KnownSession{SessionID: sessionID, Topics: kvchunktest.Topics(label, 400)}, nil); err != nil {
-			t.Fatalf("record the %s record: %v", label, err)
-		}
-		if label == "first" {
-			row, _ := r.known.cached(sessionID)
-			replaced = row.stored().Chunks
-		}
+	if err := register(t, r.known, KnownSession{SessionID: sessionID, Topics: kvchunktest.Topics("first", 400)}); err != nil {
+		t.Fatalf("record the first record: %v", err)
 	}
+	first, _ := r.known.cached(sessionID)
+	replaced := first.stored().Chunks
 	if replaced == 0 {
 		t.Fatal("the first record was stored with no chunk, so its rewrite replaced none")
+	}
+	if err := r.known.RecordWithin(testwait.Context(t), KnownSession{SessionID: sessionID, Topics: kvchunktest.Topics("second", 400)}, nil); err != nil {
+		t.Fatalf("record the second record: %v", err)
 	}
 	testwait.Until(t, "the store to be delivered the marker of every replaced chunk", func() (int, bool) {
 		due := r.due()
@@ -144,10 +142,10 @@ func TestAChunkMarkerPurgeLostWithItsConnectionKeepsItsMarkersForTheNextPass(t *
 	row, _ := r.known.cached(sessionID)
 	live := row.stored().Chunks
 
-	first := r.timers.Now().Add(kvchunk.MarkerGrace)
-	r.timers.AwaitArmedAt(t, "the sweep's marker tick", first)
+	tick := r.timers.Now().Add(kvchunk.MarkerGrace)
+	r.timers.AwaitArmedAt(t, "the sweep's marker tick", tick)
 	r.cutAt(t, "$JS.API.STREAM.PURGE.KV_"+bus.KnownSessionBucket, kvchunk.MarkerGrace)
-	r.timers.AwaitArmedAt(t, "the sweep's marker tick after the pass whose purge the drop lost, armed once that pass returned", first.Add(kvchunk.MarkerGrace))
+	r.timers.AwaitArmedAt(t, "the sweep's marker tick after the pass whose purge the drop lost, armed once that pass returned", tick.Add(kvchunk.MarkerGrace))
 	r.requireLine(t, "the known-session store could not purge the markers of its replaced chunks",
 		"markers_purged=0", fmt.Sprintf("markers_due=%d", replaced))
 	if kept := r.due(); kept != replaced {
@@ -156,7 +154,7 @@ func TestAChunkMarkerPurgeLostWithItsConnectionKeepsItsMarkersForTheNextPass(t *
 
 	r.restore(t)
 	r.timers.Advance(kvchunk.MarkerGrace)
-	r.timers.AwaitArmedAt(t, "the sweep's marker tick after the next pass, armed once that pass returned", first.Add(2*kvchunk.MarkerGrace))
+	r.timers.AwaitArmedAt(t, "the sweep's marker tick after the next pass, armed once that pass returned", tick.Add(2*kvchunk.MarkerGrace))
 	if subjects, kept := chunkSubjects(t, r.conn), r.due(); subjects != live || kept != 0 {
 		t.Fatalf("after the next marker pass the bucket holds %d chunk subjects and the store keeps %d markers, want the record's %d live chunks and none", subjects, kept, live)
 	}

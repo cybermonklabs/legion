@@ -85,7 +85,7 @@ func TestAKnownRecordLastSeenWriteTheDropLostIsAnsweredAndEachCallerActsAgain(t 
 		registry := reapingRegistry(t, r.client, stamp.Now, WithSessionLogger(slog.New(slog.NewTextHandler(logs, nil))))
 		known := openKnownOn(t, r.client.Connection(), stamp.Now, WithKnownSessionTimers(clocktest.New(stamp.Now())),
 			WithKnownSessionTouches(KnownSessionTouches{Sessions: func() []ListedSession { return nil }, Ready: func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }}))
-		if err := known.RecordWithin(r.ctx, KnownSession{SessionID: sessionID, Topics: []string{"notifications.team.reap"}}, nil); err != nil {
+		if err := register(t, known, KnownSession{SessionID: sessionID, Topics: []string{"notifications.team.reap"}}); err != nil {
 			t.Fatal(err)
 		}
 		stamp.Advance(45 * time.Minute)
