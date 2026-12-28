@@ -52,6 +52,7 @@ func insertRefusedPastTheDecodeCap(t *testing.T, conditional bool) {
 	seeder := New(testServiceDeps(database))
 	seeder.SetFormGate(formKept)
 	seedServiceText(t, seeder, document, markdown)
+	drainToGiveUp(t, seeder)
 	if err := seeder.Shutdown(ctx); err != nil {
 		t.Fatal(err)
 	}
