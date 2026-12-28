@@ -11,6 +11,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   `ci` is the required check for `main`.
 
 - On a pull request, the `ci` job builds the affected targets and runs their tests in Bazel's `small` size category.
+  It compiles an affected medium or large Go test but links its binary only if another affected target needs it, so the merge bot's staging run is the first to find a fault that only the linker finds.
   Explicit timeouts already in the budget ledger still apply.
   GitHub checks the merge of the pull request and its base, and Bazel compares it with that merge commit's first parent.
   The job takes its helper scripts from that parent too, once it has found the parent in the target branch's history.

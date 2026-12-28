@@ -144,6 +144,7 @@ tool_harness_test(
     ],
     data = [
         ".github/scripts/ci-build-and-test.sh",
+        ".github/scripts/ci-build-selection.sh",
         ".github/scripts/ci-failed-targets.py",
         ".github/scripts/ci-oom-kills.sh",
         ".github/scripts/main-cache-parts.py",
@@ -192,6 +193,18 @@ tool_harness_test(
         "pyyaml",
         "shellcheck",
     ],
+)
+
+# keep
+harness_test(
+    name = "ci_build_selection_test",
+    size = "small",
+    src = ".github/scripts/ci-build-selection.test.sh",
+    data = [
+        ".github/scripts/ci-build-selection.sh",
+        "//bazel/sh:test-lib.sh",
+    ],
+    tags = ["block-network"],
 )
 
 # keep

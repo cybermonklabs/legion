@@ -130,7 +130,7 @@ class MainCacheWorkflowTest(unittest.TestCase):
             (origin / path).mkdir(parents=True)
         for path in ("BUILD.bazel", "lint/BUILD.bazel", "packages/daemon/BUILD.bazel"):
             (origin / path).touch()
-        for name in ("main-cache-parts.py", "ci-build-and-test.sh", "ci-failed-targets.py", "ci-oom-kills.sh"):
+        for name in ("main-cache-parts.py", "ci-build-and-test.sh", "ci-build-selection.sh", "ci-failed-targets.py", "ci-oom-kills.sh"):
             (origin / ".github/scripts" / name).write_bytes(SCRIPT.with_name(name).read_bytes())
             (origin / ".github/scripts" / name).chmod(0o755)
         identity = {f"GIT_{who}_{what}": "test" for who in ("AUTHOR", "COMMITTER") for what in ("NAME", "EMAIL")}
@@ -147,7 +147,9 @@ class MainCacheWorkflowTest(unittest.TestCase):
         bazel = cls.bin / "bazel"
         bazel.write_text(
             "#!/usr/bin/env bash\n"
+            'if [[ $1 == query ]]; then printf %s "$BAZEL_KINDS"; exit; fi\n'
             'status=$BAZEL_BUILD_EXIT\n[[ $1 == build ]] || status=$BAZEL_TEST_EXIT\n'
+            '[[ " $* " != *" --output_groups=compilation_outputs "* ]] || status=$BAZEL_COMPILE_EXIT\n'
             'started="{\\"id\\":{\\"started\\":{}},\\"started\\":{\\"command\\":\\"$1\\"}}"\n'
             'finished="{\\"id\\":{\\"buildFinished\\":{}},\\"finished\\":{\\"exitCode\\":{\\"name\\":\\"EXIT\\",\\"code\\":$status}},\\"lastMessage\\":true}"\n'
             'for arg in "$@"; do case $arg in\n'
@@ -222,12 +224,13 @@ class MainCacheWorkflowTest(unittest.TestCase):
         self.assertEqual(JOBS["main-cache"]["strategy"]["matrix"]["part"], "${{ fromJSON(needs.select.outputs.parts) }}")
         return temp / "selection", json.loads(parts)
 
-    def take(self, selection, part, test_exit=0, build_exit=0, event="push"):
+    def take(self, selection, part, test_exit=0, build_exit=0, event="push", kinds="", compile_exit=0):
         self.git(self.tree, "fetch", "-q", "--depth=1", "origin")
         exits = dict(BAZEL_TEST_EXIT=str(test_exit), BAZEL_BUILD_EXIT=str(build_exit), GITHUB_EVENT_NAME=event)
+        exits.update(BAZEL_KINDS=kinds, BAZEL_COMPILE_EXIT=str(compile_exit))
         if event is None:
             del exits["GITHUB_EVENT_NAME"]
-        machine = self.machine(f"{part}-{test_exit}-{build_exit}-{event}", PART=part, **exits, **JOBS["main-cache"]["env"])
+        machine = self.machine(f"{part}-{test_exit}-{build_exit}-{compile_exit}-{event}", PART=part, **exits, **JOBS["main-cache"]["env"])
         (Path(machine["RUNNER_TEMP"]) / "selection").symlink_to(selection)
         return self.step("main-cache", "Take this part of the selection", machine), machine
 
@@ -290,6 +293,24 @@ class MainCacheWorkflowTest(unittest.TestCase):
                     record = json.loads(saved.read_text())
                     self.assertEqual((record["command"], record["termination"], record["exit_code"]), ("test", *tests))
                 saved.unlink(missing_ok=True)
+
+    def test_the_record_of_a_build_in_two_commands_describes_the_last_one(self):
+        selection, _ = self.select()
+        for compile_exit, build_exit, want, build in (
+            (0, 0, 0, ("exited", 0)),
+            (1, 0, 1, ("exited", 1)),
+            (0, 1, 1, ("exited", 1)),
+            (0, "killed", -9, ("interrupted", None)),
+            ("killed", 0, -9, ("interrupted", None)),
+        ):
+            with self.subTest(compile_exit=compile_exit, build_exit=build_exit):
+                kinds = "sh_test rule //lint:x_test\ngo_test_binary rule //lint:x_test_inner\n"
+                _, machine = self.take(selection, "rest", 0, build_exit, "pull_request", kinds, compile_exit)
+                self.assertEqual(self.step("main-cache", "Build and test", machine).returncode, want)
+                ran = self.step("main-cache", "Record failed targets and how Bazel ended", machine)
+                self.assertEqual(ran.returncode, 0, ran.stderr)
+                record = json.loads(Path(machine["RUNNER_TEMP"], "bazel-bep/ci-failed-targets-build.json").read_text())
+                self.assertEqual((record["command"], record["termination"], record["exit_code"]), ("build", *build))
 
     def test_a_part_refuses_the_selection_of_another_commit(self):
         selection, _ = self.select("//lint:x")

@@ -583,7 +583,10 @@ jobs:
           for phase in "${phases[@]}"; do
             status=0
             if [[ $phase == build ]]; then
-              bazel build "${bazel_flags[@]}" "$patterns" --build_tag_filters=-manual "--keep_going=$keep_going" \
+              # A comparison base from before ci-build-selection.sh links every selected test.
+              declare -F ci_build_selection > /dev/null || ci_build_selection() { "$@"; }
+              ci_build_selection \
+                bazel build "${bazel_flags[@]}" "$patterns" --build_tag_filters=-manual "--keep_going=$keep_going" \
                 --config=test-env "${sandbox_line#test }" --config=ci-test-env \
                 --build_event_json_file="$BEP_DIR/build.json" \
                 --execution_log_compact_file="$BEP_DIR/build-exec.binpb.zst" || status=$?

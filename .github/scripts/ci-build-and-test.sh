@@ -4,6 +4,8 @@ set -euo pipefail
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 BEP_DIR=${BEP_DIR:-${RUNNER_TEMP:?}/bazel-bep}
 state=$RUNNER_TEMP/ci-build-and-test
+# shellcheck source=.github/scripts/ci-build-selection.sh
+source "$script_dir/ci-build-selection.sh"
 
 ci_bazel_prepare() {
   local deadline_seconds=$1
@@ -16,6 +18,7 @@ ci_bazel_prepare() {
 ci_bazel_run() {
   local command=$1 status=0 remaining=$((ci_bazel_deadline - SECONDS))
   if (( remaining > 0 )); then
+    rm -f -- "$state/$command.exit" || return
     printf '%s\n' "$command" > "$state/command" || return
     timeout --kill-after=5s "${remaining}s" "$ci_bazel_binary" "$@" || status=$?
   else

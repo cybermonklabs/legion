@@ -2,8 +2,13 @@
 
 On a GitHub pull request, `ci` runs affected small tests and then builds the other affected targets, until the first failure.
 A merge-bot staging push and a push to `main` build first, and run the tests only after a build without a failure.
+On a pull request, the build compiles and vets the packages of each selected medium or large Go test, but it links the test's binary only if another selected target needs it (`.github/scripts/ci-build-selection.sh`).
+A fault that only the linker finds in such a test, such as a missing symbol, does not fail the pull request.
+A merge-bot staging push, a push to `main` and the merge train link every selected test.
+`LEGION_TEST_LINKS=all` makes a pull request's build do the same.
 The `bazel-bep` artifact contains Bazel's Build Event Protocol (BEP) records: `bep.json` for the tests and `build.json` for the build.
 After a build that let no test start, `bep.json` holds the build's records.
+A pull request's build is two Bazel commands, first the tests that it only compiles and then the rest, and `build.json` holds the records of the last one that ran.
 Each `testSummary` event names the target and its overall status.
 Each `testResult` event names the target, run, shard and attempt.
 `cachedLocally` and `executionInfo.cachedRemotely` distinguish cached results from tests that executed.
