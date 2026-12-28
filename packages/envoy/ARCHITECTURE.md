@@ -258,6 +258,7 @@ The three share one module, which pins their dependency versions, and one image;
   For the tie, only that first wait lets a request go on without it: every other failure of the tie refuses the request.
   Each session-use transaction also has a PostgreSQL transaction limit of at most five seconds, preserving a stricter active limit, so a hung caller cannot retain its first-use lock indefinitely.
   Listener registration and claims that hold or replace a registration store the receiving credential and report its use independently, without delaying or refusing the operation for the report; a non-broker claim on an existing own registration keeps the registration's scope and credential unchanged and reports no use.
+  A listener reports no use until it has read a stored privacy answer, because until then the Dispatch on its hub can be a build that answers no listener.
   A failed report leaves the use unsettled, so a later registration or claim that stores a credential reports it again.
   Registration reports neither fence direct-NATS producers nor reconstruct unreported uses.
   Changes to the recorded person or held-project facts announce `events.SessionAccessChannel` in that transaction.
@@ -568,6 +569,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Every listener reads Dispatch's stored privacy answer from the stream leader every two seconds, including edge and static-user listeners.
   A fresh `open` answer, or a never-stored answer, preserves delivery without a running Dispatch; `restricted` requires an item verdict, and unknown answers hold Dispatch items for retry.
+  A never-stored answer says nothing of the list of private projects, which then holds as it stands.
   A transient hub failure keeps the last valid answer until 30 seconds after its read started, on either the monotonic or wall clock; a reconnection neither ends nor extends it.
   A refused read, an invalid or server-written record, and a missing answer after a stored one was seen make the answer unknown at once.
   Only Dispatch writes the answer, in its own provisioned bucket, which an older private-projects writer cannot erase.
