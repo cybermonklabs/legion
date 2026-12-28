@@ -4,6 +4,7 @@ package holddriver
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -14,15 +15,20 @@ import (
 	"github.com/sjawhar/envoy/internal/streamset"
 )
 
+// placementTry bounds one try of a create while the stack places its first stores. The answer to a
+// create can be lost while nats-server closes doubled routes, so an unanswered try is made again:
+// the server answers a create of a stream that has the same configuration with that stream.
+const placementTry = 10 * time.Second
+
 // qualifyBootstrapPlacement creates the first required bucket, not a readiness
-// probe resource. AddStream sends once; CreateCopiedBucket retries unanswered
-// requests, and CreateKeyValue can turn an already-in-use refusal into an update.
+// probe resource. It sends AddStream itself: CreateKeyValue can turn an
+// already-in-use refusal into an update.
 func (s *stack) qualifyBootstrapPlacement(ctx context.Context, js nats.JetStreamContext) error {
 	bucket, _ := bus.CopiedBucketConfig(bus.InterestBucket, 3)
 	config := streamset.BucketStreamConfig(&bucket)
 	condition := "first required R3 copied bucket " + config.Name + " placement"
 	// Preserve the copied-bucket open's existing 36-second hang guard as one
-	// stage limit, not a fresh allowance for each typed refusal.
+	// stage limit, not a fresh allowance for each try.
 	placementEnds := time.Now().Add(36 * time.Second)
 	if s.bootstrapEnds.Before(placementEnds) {
 		placementEnds = s.bootstrapEnds
@@ -30,7 +36,7 @@ func (s *stack) qualifyBootstrapPlacement(ctx context.Context, js nats.JetStream
 	placementCtx, cancelPlacement := context.WithDeadline(ctx, placementEnds)
 	defer cancelPlacement()
 	placementEnds, _ = placementCtx.Deadline()
-	var lastRefusal error
+	var last error
 	err := waitUntil(placementCtx, 150*time.Millisecond, condition, func() (bool, error) {
 		if err := placementCtx.Err(); err != nil {
 			return false, fmt.Errorf("%s: %w", condition, context.Cause(placementCtx))
@@ -39,12 +45,11 @@ func (s *stack) qualifyBootstrapPlacement(ctx context.Context, js nats.JetStream
 		if !time.Now().Before(placementEnds) {
 			return false, fmt.Errorf("%s: %w", condition, context.DeadlineExceeded)
 		}
-		// An explicit nats.Context replaces the legacy MaxWait; keep its shorter
-		// 30-second request limit as well as both absolute stage deadlines.
-		requestCtx, cancelRequest := context.WithTimeout(placementCtx, 30*time.Second)
+		requestCtx, cancelRequest := context.WithTimeout(placementCtx, placementTry)
 		_, _, err := bus.Bounded(requestCtx, nil, func() (*nats.StreamInfo, error) {
 			return js.AddStream(&config, nats.Context(requestCtx))
 		})
+		again := placementTriedAgain(requestCtx, err)
 		cancelRequest()
 		if err == nil {
 			if err := placementCtx.Err(); err != nil {
@@ -55,37 +60,46 @@ func (s *stack) qualifyBootstrapPlacement(ctx context.Context, js nats.JetStream
 			}
 			return true, nil
 		}
-		if !bootstrapPlacementOffline(err) {
+		if !again {
 			return false, fmt.Errorf("%s: %w", condition, err)
 		}
-		lastRefusal = err
+		last = err
 		return false, nil
 	})
-	if err != nil && lastRefusal != nil {
-		err = fmt.Errorf("%w; last typed offline placement refusal: %w", err, lastRefusal)
+	if err != nil && last != nil {
+		err = fmt.Errorf("%w; the last try before: %w", err, last)
 	}
 	return s.bootstrapError(err)
 }
 
-// untilPlaced runs create again while the server refuses its placement because it counts a peer as
-// offline, until bootstrapEnds. nats-server closes doubled routes after the metadata group has its
-// leader, and counts a peer as offline until it hears it on a route that stays.
-func (s *stack) untilPlaced(ctx context.Context, what string, create func() error) error {
+// untilPlaced runs create again while a try draws no answer or the server refuses its placement
+// because it counts a peer as offline, until bootstrapEnds. nats-server closes doubled routes after
+// the metadata group has its leader, and counts a peer as offline until it hears it on a route that
+// stays.
+func (s *stack) untilPlaced(ctx context.Context, what string, create func(context.Context) error) error {
 	placementCtx, cancel := context.WithDeadline(ctx, s.bootstrapEnds)
 	defer cancel()
-	var refused error
+	var last error
 	err := waitUntil(placementCtx, 150*time.Millisecond, "the placement of "+what, func() (bool, error) {
-		err := create()
-		if err == nil || !bootstrapPlacementOffline(err) {
+		tryCtx, cancelTry := context.WithTimeout(placementCtx, placementTry)
+		defer cancelTry()
+		err := create(tryCtx)
+		if err == nil || !placementTriedAgain(tryCtx, err) {
 			return err == nil, err
 		}
-		refused = err
+		last = err
 		return false, nil
 	})
-	if err != nil && refused != nil {
-		return fmt.Errorf("%w; last offline placement refusal: %w", err, refused)
+	if err != nil && last != nil {
+		return fmt.Errorf("%w; the last try before: %w", err, last)
 	}
 	return err
+}
+
+// placementTriedAgain says whether a create that ended with err under tryCtx is made again: the
+// server refused it because it counts a peer as offline, or the try ended with no answer.
+func placementTriedAgain(tryCtx context.Context, err error) bool {
+	return bootstrapPlacementOffline(err) || tryCtx.Err() != nil && errors.Is(err, context.DeadlineExceeded)
 }
 
 // bootstrapPlacementOffline accepts only the pre-assignment refusal observed on

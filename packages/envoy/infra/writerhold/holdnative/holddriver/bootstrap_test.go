@@ -127,8 +127,8 @@ func TestBootstrapPlacementSucceedsAfterTypedOfflineRefusalsWithinTheRemainingDe
 	})
 }
 
-// An ambiguous outcome, or any refusal other than the typed offline one, ends the stage with its
-// own cause and no further create, whether it answers the first create or one after a typed
+// An error that comes before the try's own limit, other than the typed offline refusal, ends the
+// stage with its own cause and no further create, whether it answers the first create or one after a typed
 // offline refusal. A create after it would succeed, so a retry shows as a nil error or an extra call.
 func TestBootstrapPlacementDoesNotRetryAmbiguousOrOtherRefusals(t *testing.T) {
 	t.Parallel()
@@ -174,9 +174,9 @@ func TestBootstrapPlacementDoesNotRetryAmbiguousOrOtherRefusals(t *testing.T) {
 	}
 }
 
-// Every later store of the setup is created again after the offline refusal alone, up to the
-// bootstrap's deadline, and any other answer ends it.
-func TestUntilPlacedCreatesAgainOnlyWhileAPeerIsOffline(t *testing.T) {
+// Every later store of the setup is created again after the offline refusal and after a try with no
+// answer, up to the bootstrap's deadline, and any other answer ends it.
+func TestUntilPlacedCreatesAgainAfterAnOfflinePeerOrNoAnswer(t *testing.T) {
 	t.Parallel()
 	offline := &jetstream.APIError{Code: 400, ErrorCode: 10005, Description: "no suitable peers for placement, peer offline"}
 	storage := &nats.APIError{Code: 400, ErrorCode: 10005, Description: "no suitable peers for placement, insufficient storage"}
@@ -193,7 +193,7 @@ func TestUntilPlacedCreatesAgainOnlyWhileAPeerIsOffline(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				calls := 0
 				s := &stack{bootstrapEnds: time.Now().Add(45 * time.Second)}
-				err := s.untilPlaced(t.Context(), "a bucket", func() error {
+				err := s.untilPlaced(t.Context(), "a bucket", func(context.Context) error {
 					calls++
 					if answer := row.answers[calls-1]; answer != nil {
 						return fmt.Errorf("create: %w", answer)
@@ -206,11 +206,27 @@ func TestUntilPlacedCreatesAgainOnlyWhileAPeerIsOffline(t *testing.T) {
 			})
 		})
 	}
+	t.Run("no answer, then placed", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			start, calls := time.Now(), 0
+			s := &stack{bootstrapEnds: start.Add(45 * time.Second)}
+			err := s.untilPlaced(t.Context(), "a bucket", func(ctx context.Context) error {
+				if calls++; calls > 1 {
+					return nil
+				}
+				<-ctx.Done()
+				return fmt.Errorf("create: %w", ctx.Err())
+			})
+			if took := time.Since(start); err != nil || calls != 2 || took != placementTry+150*time.Millisecond {
+				t.Fatalf("untilPlaced = %v after %d creates and %s, want the second create once the first try ended", err, calls, took)
+			}
+		})
+	})
 	t.Run("offline until the deadline", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			start := time.Now()
 			s := &stack{bootstrapEnds: start.Add(45 * time.Second)}
-			err := s.untilPlaced(t.Context(), "a bucket", func() error { return offline })
+			err := s.untilPlaced(t.Context(), "a bucket", func(context.Context) error { return offline })
 			if took := time.Since(start); !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, offline) || took != 45*time.Second {
 				t.Fatalf("untilPlaced = %v after %s, want the deadline and the last refusal after 45s", err, took)
 			}
@@ -282,27 +298,38 @@ func TestBootstrapPlacementKeepsTheEarliestAbsoluteDeadline(t *testing.T) {
 	}
 }
 
-// A create that draws no answer ends at its 30-second request limit, inside the 36-second stage
-// and the 45-second bootstrap deadline, and is not sent again: a missing answer is no evidence
-// that the stream was not created. The count is atomic because the abandoned send may still be
-// running when the qualifier returns.
-func TestBootstrapPlacementEndsAnUnansweredSendAtItsRequestBound(t *testing.T) {
+// A create that draws no answer is sent again once its try ended, and the stage succeeds on the
+// create that is answered. Creates that all draw no answer end with the stage. The count is atomic
+// because an abandoned send may still be running when the qualifier returns.
+func TestBootstrapPlacementSendsAnUnansweredCreateAgain(t *testing.T) {
 	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		start := time.Now()
-		s := &stack{bootstrapEnds: start.Add(45 * time.Second)}
-		var calls atomic.Int32
-		js := bootstrapJS{add: func(ctx context.Context) (*nats.StreamInfo, error) {
-			calls.Add(1)
-			if deadline, ok := ctx.Deadline(); !ok || !deadline.Equal(start.Add(30*time.Second)) {
-				t.Errorf("request deadline = %v, %t; want original 30-second request cap", deadline, ok)
-			}
-			<-ctx.Done()
-			return nil, ctx.Err()
-		}}
-		err := s.qualifyBootstrapPlacement(t.Context(), js)
-		if !errors.Is(err, context.DeadlineExceeded) || calls.Load() != 1 || time.Since(start) != 30*time.Second {
-			t.Fatalf("unanswered qualifier = %v, calls=%d, elapsed=%s; want one failed 30-second request", err, calls.Load(), time.Since(start))
-		}
-	})
+	for _, row := range []struct {
+		name     string
+		answered int32 // the create that is answered, 0 for none
+		want     error
+		calls    int32
+		took     time.Duration
+	}{
+		{"the second is answered", 2, nil, 2, placementTry + 150*time.Millisecond},
+		{"none is answered", 0, context.DeadlineExceeded, 4, 36 * time.Second},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				s := &stack{bootstrapEnds: start.Add(45 * time.Second)}
+				var calls atomic.Int32
+				js := bootstrapJS{add: func(ctx context.Context) (*nats.StreamInfo, error) {
+					if calls.Add(1) == row.answered {
+						return &nats.StreamInfo{}, nil
+					}
+					<-ctx.Done()
+					return nil, ctx.Err()
+				}}
+				err := s.qualifyBootstrapPlacement(t.Context(), js)
+				if took := time.Since(start); !errors.Is(err, row.want) || calls.Load() != row.calls || took != row.took {
+					t.Fatalf("qualifier = %v after %d creates and %s, want %v after %d and %s", err, calls.Load(), took, row.want, row.calls, row.took)
+				}
+			})
+		})
+	}
 }
