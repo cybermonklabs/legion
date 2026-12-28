@@ -88,6 +88,7 @@ func withRoleClaimDrain(t *testing.T, d *listenerDeps) *listenerDeps {
 		roleKeptUndecodable: metrics.New().NewCounter("test_role_kept_undecodable", "test"),
 		publishDeadLetter:   d.client.PublishStoredAs,
 		publishExpiryNotice: d.client.PublishKeptCopyExpiry,
+		publishForwarded:    d.client.PublishKeptCopyForwarded,
 		keepPublish:         d.client.PublishStoredAckKeptFor,
 		roleKeepDrains:      newRoleKeepGuards(),
 		followedWakes:       &followedWakeMemo{},

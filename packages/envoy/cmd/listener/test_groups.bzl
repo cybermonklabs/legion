@@ -760,6 +760,7 @@ GROUPS = [
         "TestAFollowedWakeTheStreamDidNotStoreSendsTheMessageBack",
         "TestAForwardPastAWithdrawnFrameKeepsTheFramesEventID",
         "TestAForwardTheStreamStoredInTimeAndAcknowledgedLateIsNotWithdrawn",
+        "TestAForwardWhoseNoticeFailsLeavesItsCopyUnconfirmed",
         "TestAFrameTakenAtItsFirstDeliveryWritesNoRefusedFrameLine",
         "TestAFrameTheReplicaRefusesLeavesNothingOnItsPerson",
         "TestAFreshDurableWithNoRecordIsCreatedAtDeliverPolicyNew",

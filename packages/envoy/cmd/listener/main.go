@@ -1419,6 +1419,7 @@ func main() {
 		roleKeptSweepHoldAge:  roleKeptSweepHoldAge,
 		publishDeadLetter:     client.PublishStoredAs,
 		publishExpiryNotice:   client.PublishKeptCopyExpiry,
+		publishForwarded:      client.PublishKeptCopyForwarded,
 		keepPublish:           client.PublishStoredAckKeptFor,
 		laneRefused:           laneRefused,
 		originCopiesTooLarge:  originCopiesTooLarge,

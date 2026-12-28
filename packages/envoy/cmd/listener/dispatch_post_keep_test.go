@@ -698,6 +698,45 @@ func TestAReleasedForwardClaimStillSaysItsForwardMayHaveReachedAHolder(t *testin
 	}
 }
 
+func TestAForwardWhoseNoticeFailsLeavesItsCopyUnconfirmed(t *testing.T) {
+	t.Parallel()
+	harness := newListenerDeliveryHarness(t)
+	const role, holder = "forward-notice-refused", "ses_forward_notice_refused_holder"
+	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, bus.PublishDedupePrefix+role)
+	item.Source, item.SourceEventID, item.SourceSession = "dispatch", bus.DispatchPostEventID(deliveredPost), ""
+	kept, err := keepRoleMessage(harness.config, role, item, bus.Keep{})
+	if err != nil {
+		t.Fatalf("keep the copy: %v; the listener log says why:\n%s", err, harness.logs.String())
+	}
+	claimRoleWith(t, harness, holder, role, liveRoleActEntry)
+	ctx := testwait.Context(t)
+	lane := keptLane{role: role}
+	head, err := readKeptLaneHead(ctx, harness.client, lane)
+	if err != nil || !head.left {
+		t.Fatalf("read role %s's kept lane head: %+v, %v; want the copy left on it", role, head, err)
+	}
+	refused := errors.New("the notice stream refused the publish")
+	cfg := harness.config
+	forwards := 0
+	cfg.forwardRole = inlineForward(func(string, contracts.Envelope, string, time.Duration) error {
+		forwards++
+		return nil
+	})
+	cfg.publishForwarded = func(context.Context, bus.KeptCopyForwarded) error { return refused }
+	result, err := walkKeptRole(ctx, cfg, lane, holder, liveRoleActEntry, head, func() time.Time { return time.Now().Add(bus.KeptRoleClaimWindow + time.Minute) }, reportsInline)
+	if forwards != 1 || !errors.Is(err, refused) || result.end != roleKeepDrainFailed || !result.unconfirmed {
+		t.Fatalf("the walk whose forward landed and whose notice failed forwarded %d times and ended %+v, %v; want one forward, the notice's failure and a failed drain whose copy may have reached the holder",
+			forwards, result, err)
+	}
+	released, err := harness.client.ReadKeptRoleCursor(ctx, role)
+	if err != nil {
+		t.Fatalf("read role %s's drain cursor: %v", role, err)
+	}
+	if want := (bus.KeptRoleCursor{ForwardUnconfirmed: kept.sequence}); released.Cursor != want {
+		t.Fatalf("the walk's release left the drain cursor %+v, want %+v: the copy named as one whose forward may have reached the holder", released.Cursor, want)
+	}
+}
+
 type storedForward struct {
 	stored bus.StoredMessage
 	notice bus.KeptCopyForwarded

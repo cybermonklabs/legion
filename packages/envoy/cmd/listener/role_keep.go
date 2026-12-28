@@ -1046,6 +1046,7 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 				slog.String("source_session", item.SourceSession),
 				slog.String("dedupe_key", forward.DedupeKey),
 				slog.Int64("kept_at", keptAt))
+			result.unconfirmed = true
 			result.end = roleKeepDrainFailed
 			return result, lane.release(ctx, kept, stored.Sequence, err)
 		}
@@ -1740,7 +1741,7 @@ func tellDispatchForwarded(ctx context.Context, cfg listenerDeliveryHandlerConfi
 		return nil
 	}
 	notice := bus.KeptCopyForwarded{NoticedCopy: noticedCopyOf(role, stored, item), Session: holder, ForwardedAt: at.UnixMilli()}
-	if err := cfg.client.PublishKeptCopyForwarded(ctx, notice); err != nil {
+	if err := cfg.publishForwarded(ctx, notice); err != nil {
 		return fmt.Errorf("tell Dispatch role %s's kept message %s reached %s: %w", role, item.EventID, holder, err)
 	}
 	cfg.logger.Info("listener told Dispatch a kept role message reached the role's holder",
