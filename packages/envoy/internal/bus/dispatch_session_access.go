@@ -114,7 +114,7 @@ func (s *DispatchSessionAccess) Request(ctx context.Context, request DispatchSes
 	if err != nil {
 		return DispatchSessionAccessAnswer{}, err
 	}
-	message, err := askOnOwnReply(ctx, s.client, s.replies, &nats.Msg{Subject: s.subject, Data: data})
+	message, err := askOnOwnReply(ctx, s.client, repliesUnder(s.replies), &nats.Msg{Subject: s.subject, Data: data})
 	if err != nil {
 		return DispatchSessionAccessAnswer{}, err
 	}
@@ -177,11 +177,11 @@ func ServeDispatchSessionAccess(ctx context.Context, client *Client, handle func
 		}
 		respond(msg, request.AtEdge, answer)
 	}
-	begin := func(msg *nats.Msg, request DispatchSessionAccessRequest) bool {
+	begin := func(msg *nats.Msg, request DispatchSessionAccessRequest) (busy bool) {
 		mu.Lock()
 		defer mu.Unlock()
 		if stopped {
-			return true
+			return false
 		}
 		pool := slots[sessionAccessPool{atEdge: request.AtEdge, item: request.Item != nil}]
 		select {
@@ -190,9 +190,9 @@ func ServeDispatchSessionAccess(ctx context.Context, client *Client, handle func
 				defer func() { <-pool }()
 				serve(msg, request)
 			})
-			return true
-		default:
 			return false
+		default:
+			return true
 		}
 	}
 	sub, err := client.SubscribeCore(DispatchSessionAccessSubjects, func(msg *nats.Msg) {
@@ -206,7 +206,7 @@ func ServeDispatchSessionAccess(ctx context.Context, client *Client, handle func
 			return
 		}
 		request.AtEdge = atEdge
-		if !begin(msg, request) {
+		if busy := begin(msg, request); busy {
 			respond(msg, atEdge, DispatchSessionAccessAnswer{Error: "session access busy"})
 		}
 	}, DispatchSessionAccessQueue)

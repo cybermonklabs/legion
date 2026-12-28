@@ -5,18 +5,15 @@ import (
 	"crypto/rand"
 
 	"github.com/nats-io/nats.go"
-
-	"github.com/sjawhar/envoy/clock"
 )
 
-func (c *Client) withinBucketRead(ctx context.Context) (context.Context, context.CancelFunc) {
-	if _, bounded := ctx.Deadline(); bounded || c == nil {
-		return ctx, func() {}
-	}
-	return clock.WithShownTimeout(c.ownClock(), ctx, c.ownBucketReadTimeout())
-}
+type replyPrefix func(conn *nats.Conn) string
 
-func askOnOwnReply(ctx context.Context, client *Client, prefix string, request *nats.Msg) (*nats.Msg, error) {
+func repliesUnder(prefix string) replyPrefix { return func(*nats.Conn) string { return prefix } }
+
+func repliesOnOwnInbox(conn *nats.Conn) string { return conn.NewInbox() + "." }
+
+func askOnOwnReply(ctx context.Context, client *Client, prefix replyPrefix, request *nats.Msg) (*nats.Msg, error) {
 	if client == nil {
 		return nil, ErrReconnecting
 	}
@@ -28,7 +25,7 @@ func askOnOwnReply(ctx context.Context, client *Client, prefix string, request *
 			if conn == nil {
 				return nil, ErrReconnecting
 			}
-			return askOnce(ctx, conn, prefix, request)
+			return askOnce(ctx, conn, prefix(conn), request)
 		})
 	})
 }

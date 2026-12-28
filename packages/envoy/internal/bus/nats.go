@@ -1126,6 +1126,13 @@ func (c *Client) ownBucketReadTimeout() time.Duration {
 	return c.bucketReadTimeout
 }
 
+func (c *Client) withinBucketRead(ctx context.Context) (context.Context, context.CancelFunc) {
+	if _, bounded := ctx.Deadline(); bounded {
+		return ctx, func() {}
+	}
+	return clock.WithShownTimeout(c.ownClock(), ctx, c.ownBucketReadTimeout())
+}
+
 func (c *Client) Connection() *nats.Conn {
 	c.mu.Lock()
 	defer c.mu.Unlock()

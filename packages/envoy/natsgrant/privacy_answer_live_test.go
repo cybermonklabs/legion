@@ -81,6 +81,17 @@ func TestEveryListenerModeReadsThePrivacyAnswerButOnlyDispatchWritesIt(t *testin
 	require.Zero(t, info.Config.MaxAge, "the privacy answer must not expire")
 	require.Equal(t, []string{"$KV.envoy_privacy_answer.>"}, info.Config.Subjects)
 	ctx := testnats.Context(t)
+	readers := make([]*bus.Client, len(rows))
+	for i, row := range rows {
+		readers[i], err = bus.Connect([]string{server.URL()}, append([]bus.ConnectOption{
+			bus.WithName(row.name), bus.WithEnvironment(testnats.SeedOnly(row.seed)),
+		}, row.options...)...)
+		require.NoError(t, err)
+		t.Cleanup(readers[i].Close)
+		entry, err := row.read(ctx, readers[i])
+		require.NoError(t, err, "%s reads a bucket that holds no answer", row.name)
+		require.Equal(t, bus.LeaderAbsent, entry.Kind, "%s reads a bucket that holds no answer", row.name)
+	}
 	writer := privateProjectsClient(t, server.URL(), dispatchSeed, "dispatch")
 	zero := uint64(0)
 	first, err := bus.WritePrivacyAnswer(ctx, writer, bus.PrivacyAnswerRestricted, &zero)
@@ -92,21 +103,16 @@ func TestEveryListenerModeReadsThePrivacyAnswerButOnlyDispatchWritesIt(t *testin
 	current, err := bus.WritePrivacyAnswer(ctx, writer, bus.PrivacyAnswerRestricted, nil)
 	require.NoError(t, err)
 	require.Greater(t, current, second)
-	for _, row := range rows {
+	for i, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(testnats.Context(t), time.Second)
 			defer cancel()
-			reader, err := bus.Connect([]string{server.URL()}, append([]bus.ConnectOption{
-				bus.WithName(row.name), bus.WithEnvironment(testnats.SeedOnly(row.seed)),
-			}, row.options...)...)
-			require.NoError(t, err)
-			t.Cleanup(reader.Close)
-			entry, err := row.read(ctx, reader)
+			entry, err := row.read(ctx, readers[i])
 			require.NoError(t, err)
 			require.Equal(t, bus.LeaderPut, entry.Kind)
 			require.Equal(t, current, entry.Revision)
 			require.Equal(t, "restricted", string(entry.Value))
-			_, err = bus.WritePrivacyAnswer(ctx, reader, bus.PrivacyAnswerOpen, nil)
+			_, err = bus.WritePrivacyAnswer(ctx, readers[i], bus.PrivacyAnswerOpen, nil)
 			requireRefused(t, err, "$KV.envoy_privacy_answer.answer", row.name)
 		})
 	}
@@ -124,9 +130,7 @@ func TestEveryListenerModeReadsThePrivacyAnswerButOnlyDispatchWritesIt(t *testin
 		require.ErrorContains(t, denied, subject)
 	}
 	require.NoError(t, bustest.ProvisionPrivateProjects(js, 1))
-	old, err := bus.ConnectPrivateProjects([]string{server.URL()}, bus.WithEnvironment(func(key string) (string, bool) {
-		return dispatchSeed, key == bus.NkeySeedEnvVar
-	}))
+	old, err := bus.ConnectPrivateProjects([]string{server.URL()}, bus.WithEnvironment(testnats.SeedOnly(dispatchSeed)))
 	require.NoError(t, err)
 	t.Cleanup(old.Close)
 	_, err = old.Sync(ctx, func(context.Context) ([]string, error) { return []string{"PRIV"}, nil })

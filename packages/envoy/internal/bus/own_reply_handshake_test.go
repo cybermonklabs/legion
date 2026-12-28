@@ -24,17 +24,17 @@ var ownReplyAsks = map[string]func(context.Context, *Client) error{
 		_, err := ReadPrivacyAnswer(ctx, client)
 		return err
 	},
+	"a read of the privacy answer on the own inbox": func(ctx context.Context, client *Client) error {
+		_, err := ReadPrivacyAnswerOnOwnInbox(ctx, client)
+		return err
+	},
 	"a write of the privacy answer": func(ctx context.Context, client *Client) error {
 		_, err := WritePrivacyAnswer(ctx, client, PrivacyAnswerRestricted, nil)
 		return err
 	},
 }
 
-type ownReplySends struct {
-	asked *nats.Subscription
-}
-
-func watchOwnReplySends(t *testing.T, url string) ownReplySends {
+func watchOwnReplySends(t *testing.T, url string) (asked *nats.Subscription) {
 	t.Helper()
 	conn := testnats.Connect(t, url)
 	t.Cleanup(conn.Close)
@@ -45,17 +45,17 @@ func watchOwnReplySends(t *testing.T, url string) ownReplySends {
 	if _, err := js.CreateKeyValue(&nats.KeyValueConfig{Bucket: PrivacyAnswerBucket, Storage: nats.MemoryStorage}); err != nil {
 		t.Fatal(err)
 	}
-	asked, err := conn.SubscribeSync(DispatchSessionAccessSubject)
+	asked, err = conn.SubscribeSync(DispatchSessionAccessSubject)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := conn.Flush(); err != nil {
 		t.Fatal(err)
 	}
-	return ownReplySends{asked: asked}
+	return asked
 }
 
-func (s ownReplySends) requireNone(t *testing.T, client *Client) {
+func requireNoOwnReplySend(t *testing.T, asked *nats.Subscription, client *Client) {
 	t.Helper()
 	ctx := testwait.Context(t)
 	stored, err := WritePrivacyAnswer(ctx, client, PrivacyAnswerOpen, nil)
@@ -68,7 +68,7 @@ func (s ownReplySends) requireNone(t *testing.T, client *Client) {
 	if err := client.Connection().Publish(DispatchSessionAccessSubject, []byte("live")); err != nil {
 		t.Fatal(err)
 	}
-	message, err := s.asked.NextMsgWithContext(ctx)
+	message, err := asked.NextMsgWithContext(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,7 +86,7 @@ func TestARequestWhoseCallerHasGivenUpIsNotSent(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { closeClient(t, client) })
-	sends := watchOwnReplySends(t, url)
+	asked := watchOwnReplySends(t, url)
 	ended, cancel := context.WithCancel(context.Background())
 	cancel()
 	for range 20 {
@@ -96,7 +96,7 @@ func TestARequestWhoseCallerHasGivenUpIsNotSent(t *testing.T) {
 			}
 		}
 	}
-	sends.requireNone(t, client)
+	requireNoOwnReplySend(t, asked, client)
 }
 
 // TestARequestThatWaitedForTheConnectionPastItsCallerIsNotSent: the caller gives up while the request waits for nats.go's
@@ -104,7 +104,7 @@ func TestARequestWhoseCallerHasGivenUpIsNotSent(t *testing.T) {
 func TestARequestThatWaitedForTheConnectionPastItsCallerIsNotSent(t *testing.T) {
 	t.Parallel()
 	client, hold := heldHandshakeClient(t)
-	sends := watchOwnReplySends(t, testnats.URL(t))
+	asked := watchOwnReplySends(t, testnats.URL(t))
 	release := hold.HoldWriteLock(t, client.Connection())
 	ctx, cancel := context.WithCancel(context.Background())
 	looked := &lookedContext{Context: ctx, looked: make(chan struct{})}
@@ -119,7 +119,7 @@ func TestARequestThatWaitedForTheConnectionPastItsCallerIsNotSent(t *testing.T) 
 	if err := testwait.Receive(t, "the request's end once the lock is free", ended); !errors.Is(err, context.Canceled) {
 		t.Fatalf("the request = %v, want context.Canceled", err)
 	}
-	sends.requireNone(t, client)
+	requireNoOwnReplySend(t, asked, client)
 }
 
 type lookedContext struct {
@@ -134,28 +134,43 @@ func (c *lookedContext) Err() error {
 	return err
 }
 
-// TestARequestOnItsOwnReplyEndsWithItsContextDuringAHeldHandshake: nats.go holds its connection lock through a reconnect's
-// handshake. Control: call askOnce in the caller's own goroutine.
-func TestARequestOnItsOwnReplyEndsWithItsContextDuringAHeldHandshake(t *testing.T) {
+// TestARequestOnItsOwnReplyEndsWithItsContextWhileALockIsHeld: nats.go holds its connection lock through a reconnect's
+// handshake, and a client holds its own while it waits for that one. Controls: call askOnce in the caller's own goroutine;
+// take the connection's inbox before askOnOwnReply.
+func TestARequestOnItsOwnReplyEndsWithItsContextWhileALockIsHeld(t *testing.T) {
 	t.Parallel()
-	for name, ask := range ownReplyAsks {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			client, hold := heldHandshakeClient(t)
-			sends := watchOwnReplySends(t, testnats.URL(t))
+	for held, hold := range map[string]func(*testing.T, *Client, *testnats.HandshakeHold) (release func()){
+		"a reconnect's handshake": func(t *testing.T, client *Client, hold *testnats.HandshakeHold) func() {
 			testnats.OwnConnectTimeout(t, client.Connection())
 			heard := heardReconnects(client)
 			hold.HoldReconnect(t, client.Connection())
-			ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
-			defer cancel()
-			var err error
-			testwait.Returns(t, name+" under a context of 200 ms while the handshake is held", func() { err = ask(ctx, client) })
-			if err == nil {
-				t.Fatal("the request was answered through a held handshake")
+			return func() {
+				hold.Release()
+				testwait.Receive(t, "the client's reconnect once the handshake is released", heard)
 			}
-			hold.Release()
-			testwait.Receive(t, "the client's reconnect once the handshake is released", heard)
-			sends.requireNone(t, client)
-		})
+		},
+		"the client's lock": func(_ *testing.T, client *Client, _ *testnats.HandshakeHold) func() {
+			client.mu.Lock()
+			return client.mu.Unlock
+		},
+	} {
+		for name, ask := range ownReplyAsks {
+			t.Run(name+" and "+held, func(t *testing.T) {
+				t.Parallel()
+				client, handshake := heldHandshakeClient(t)
+				asked := watchOwnReplySends(t, testnats.URL(t))
+				release := sync.OnceFunc(hold(t, client, handshake))
+				t.Cleanup(release)
+				ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+				defer cancel()
+				var err error
+				testwait.Returns(t, name+" under a context of 200 ms beside "+held, func() { err = ask(ctx, client) })
+				if err == nil {
+					t.Fatal("the request was answered past a held lock")
+				}
+				release()
+				requireNoOwnReplySend(t, asked, client)
+			})
+		}
 	}
 }

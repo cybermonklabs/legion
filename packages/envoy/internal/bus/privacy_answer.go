@@ -32,20 +32,17 @@ const (
 // ReadPrivacyAnswer reads the existing answer from the bucket's leader without creating storage. LeaderAbsent means that
 // there is no bucket, or that the leader lists no answer in it: one that it lists and cannot read is an error.
 func ReadPrivacyAnswer(ctx context.Context, client *Client) (LeaderEntry, error) {
-	return readPrivacyAnswer(ctx, client, PrivacyAnswerReplyPrefix)
+	return readPrivacyAnswer(ctx, client, repliesUnder(PrivacyAnswerReplyPrefix))
 }
 
 // ReadPrivacyAnswerOnOwnInbox is ReadPrivacyAnswer for a listener whose grant does not reach PrivacyAnswerReplyPrefix. An
 // edge listener alone sees its inbox. The user of every host sees the inbox of a host's listener, so a session on any host
 // can answer in the server's place.
 func ReadPrivacyAnswerOnOwnInbox(ctx context.Context, client *Client) (LeaderEntry, error) {
-	if client == nil || client.Connection() == nil {
-		return LeaderEntry{}, fmt.Errorf("read the stored privacy answer: %w", ErrReconnecting)
-	}
-	return readPrivacyAnswer(ctx, client, client.Connection().NewInbox()+".")
+	return readPrivacyAnswer(ctx, client, repliesOnOwnInbox)
 }
 
-func readPrivacyAnswer(ctx context.Context, client *Client, replies string) (LeaderEntry, error) {
+func readPrivacyAnswer(ctx context.Context, client *Client, replies replyPrefix) (LeaderEntry, error) {
 	ctx, cancel := client.withinBucketRead(ctx)
 	defer cancel()
 	entry, err := readPrivacyAnswerOnce(ctx, client, replies)
@@ -69,7 +66,7 @@ func readPrivacyAnswer(ctx context.Context, client *Client, replies string) (Lea
 	return entry, nil
 }
 
-func readPrivacyAnswerOnce(ctx context.Context, client *Client, replies string) (LeaderEntry, error) {
+func readPrivacyAnswerOnce(ctx context.Context, client *Client, replies replyPrefix) (LeaderEntry, error) {
 	request, err := json.Marshal(lastStoredMessageRequest{LastFor: privacyAnswerSubject})
 	if err != nil {
 		return LeaderEntry{}, err
@@ -96,7 +93,7 @@ func readPrivacyAnswerOnce(ctx context.Context, client *Client, replies string) 
 
 type ownReplyRequests struct {
 	client  *Client
-	replies string
+	replies replyPrefix
 }
 
 func (r ownReplyRequests) RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
@@ -109,7 +106,7 @@ func WritePrivacyAnswer(ctx context.Context, client *Client, value string, previ
 	if previous != nil {
 		put.Header = nats.Header{nats.ExpectedLastSubjSeqHdr: {strconv.FormatUint(*previous, 10)}}
 	}
-	answer, err := askOnOwnReply(ctx, client, PrivacyAnswerReplyPrefix, put)
+	answer, err := askOnOwnReply(ctx, client, repliesUnder(PrivacyAnswerReplyPrefix), put)
 	if err != nil {
 		return 0, fmt.Errorf("write the privacy answer: %w", err)
 	}
