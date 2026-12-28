@@ -526,6 +526,9 @@ func TestARerunSettlesOnceGitHubListsItsJobsAgain(t *testing.T) {
 			if asked, listed := h.readRequests(), h.github.countPath(rerunJobsPath); len(asked) != 1 || listed != rerunJobsTries {
 				t.Fatalf("%d read requests wait for the end of the limit after %d reads of the list, want 1 after %d", len(asked), listed, rerunJobsTries)
 			}
+			if strings.Contains(h.logs.String(), "did not read the jobs of a head's re-run") {
+				t.Fatal("a rate limit after two failures passed the list over")
+			}
 			if _, err := h.pool.Exec(h.ctx, `update github_rate_limits set until = now() - interval '1 second'`); err != nil {
 				t.Fatalf("end the rate limit: %v", err)
 			}
