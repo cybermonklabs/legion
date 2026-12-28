@@ -238,7 +238,7 @@ func TestKeepTimeLanesDrainAndSweepEachLane(t *testing.T) {
 			t.Fatalf("connect the sweeping listener through the relay: %v", err)
 		}
 		t.Cleanup(func() { faulty.Close() })
-		relay.pause(fmt.Sprintf(`{"seq":%d,"next_by_subj":"notifications.envoy.kept.role.`, before.sequence+1), 1, faulty.Conn.Close)
+		relay.pause(fmt.Sprintf(`{"seq":%d,"next_by_subj":"notifications.envoy.kept.`, before.sequence+1), 1, faulty.Conn.Close)
 		cfg := listener.cfg
 		cfg.client = faulty
 		sweep := newKeptRoleSweep()

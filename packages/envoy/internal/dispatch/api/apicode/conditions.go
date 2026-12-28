@@ -31,11 +31,14 @@ var (
 	CommentMissing           = Condition{"comment missing"}
 	MessageMissing           = Condition{"message missing"}
 	HandoffMissing           = Condition{"handoff missing"}
+	RunReportInputInvalid    = Condition{"run report input invalid"}
+	RunReportCallerWrong     = Condition{"caller is not the issue daemon or the launch's worker as required"}
+	RunReportAbsent          = Condition{"run, launch binding, or report receipt missing"}
+	RunReportDoesNotStand    = Condition{"launch is stale or the receipt state does not permit this write"}
 	BroadcastMissing         = Condition{"broadcast missing"}
 	PriorityMissing          = Condition{"priority missing"}
 	ResultMissing            = Condition{"result missing"}
 	AgentTokenMissing        = Condition{"agent token missing"}
-	SessionGroupMissing      = Condition{"session group missing"}
 	NearCopyCheckMissing     = Condition{"near-copy check missing"}
 	GoingRequestMissing      = Condition{"going request missing"}
 	BlockMissing             = Condition{"block missing"}
@@ -59,9 +62,6 @@ var (
 	// a member of POST /api/v2/projects/{key}/architecture-syncs's repos) that the project has no
 	// source from, before the route acts or while it runs.
 	ArchitectureSourceMissing = Condition{"architecture source missing"}
-	// DeployRunMissing is the {id} of a deploy run (GET /api/v2/deploy-runs/{id}) that names no
-	// run of the deployment's deploy repository Dispatch holds.
-	DeployRunMissing = Condition{"deploy run missing"}
 	// SearchRecordMissing is the {id} of a search record (POST
 	// /api/v2/search-records/{id}/opened-hits) that names no record: no search made it, or the
 	// search's record is not stored yet, which a hit opened before that store ends meets.
@@ -81,9 +81,6 @@ var (
 
 // The conditions of a path value written in no form the object it names takes.
 var (
-	// RunIDMalformed is the {id} of a deploy run (GET /api/v2/deploy-runs/{id}) that is no
-	// positive integer, the form of a GitHub run id.
-	RunIDMalformed = Condition{"run id malformed"}
 	// SessionIDMalformed is a {session_id} that is no session id: empty, or holding /, ?, #,
 	// whitespace, a control character or <>"'`[]| (text.IsSessionID).
 	SessionIDMalformed = Condition{"session id malformed"}
@@ -370,6 +367,8 @@ var (
 	// does not take, or a list of deploys whose repository is no owner/repo (recordDeploy,
 	// currentDeploysIn).
 	DeployInputInvalid = Condition{"deploy input invalid"}
+	// DeployRecorderRowNotGranted is a deploy-only credential writing outside its assigned rows.
+	DeployRecorderRowNotGranted = Condition{"deploy recorder is not granted the requested repository and program"}
 	// DeployCommitAbsent is a deploy of a commit GitHub proves its repository does not hold.
 	DeployCommitAbsent = Condition{"deploy commit absent from its repository"}
 	// DeployOlderThanCurrent is a deploy older than the program's current deploy.
@@ -607,7 +606,7 @@ var (
 	CarrySourceWithoutStandingPass   = Condition{"no standing pass at the earlier commit"}
 	CarryCommitsNotOnSamePullRequest = Condition{"commits not on the same open or merged pull request"}
 	CarryOfLiveCheck                 = Condition{"carry of a check that reads a live system"}
-	// ResultPassWithoutNegativeControl is a before_merge pass whose negative_control
+	// ResultPassWithoutNegativeControl is a pass, of a check of any when, whose negative_control
 	// is absent, empty or whitespace alone.
 	ResultPassWithoutNegativeControl = Condition{"pass with no negative control"}
 	CheckReworded                    = Condition{"check reworded while its result was written"}
@@ -652,9 +651,6 @@ var (
 	NumberProjectMalformed = Condition{"number project malformed"}
 	// SearchCoverageTimedOut is a search coverage whose one statement ran past its bound.
 	SearchCoverageTimedOut = Condition{"search coverage timed out"}
-	// SearchCoverageCountsUnfilled is a search coverage asked before the server's first fill of
-	// the counts it reads has ended.
-	SearchCoverageCountsUnfilled = Condition{"search coverage counts unfilled"}
 	// SearchCoverageCountsBehind is a search coverage asked while more writes wait to be folded
 	// into the counts it reads than the read reads.
 	SearchCoverageCountsBehind = Condition{"search coverage counts behind"}
@@ -665,10 +661,6 @@ var (
 	// SearchAtCapacity is a search that waited for a meaning slot, found none free, and whose
 	// keyword search alone found nothing, so its result is unknown.
 	SearchAtCapacity = Condition{"meaning search at capacity"}
-	// SearchItemsUnfilled is a search of the present asked while search_items, the table it
-	// reads, is not ready to read: its fill has not finished, or the fill's record is missing. A
-	// search index still being built is no refusal: the search reads around it.
-	SearchItemsUnfilled = Condition{"search items unfilled"}
 	// SearchTimedOut is a search whose keyword or meaning statement ran past its bound.
 	SearchTimedOut = Condition{"search timed out"}
 	// CredentialNamesNobody is a going request from a credential that names nobody, whose run
@@ -711,19 +703,9 @@ var (
 	SearchRecordsWindowOverADay = Condition{"search records window over 24 hours"}
 )
 
-// The conditions of what a session group, a project, an architecture source and a priority write
+// The conditions of what a project, an architecture source and a priority write
 // refuses.
 var (
-	// SessionGroupInvalid is a session group's name or sessions the write refuses, or an edit
-	// that would leave it empty.
-	SessionGroupInvalid = Condition{"session group invalid"}
-	// SessionAlreadyGrouped is a session another group holds.
-	SessionAlreadyGrouped = Condition{"session already grouped"}
-	// SessionGroupNameHeld is a session group's name another group has.
-	SessionGroupNameHeld = Condition{"session group name held"}
-	// SessionGroupNameTitled is a session group's name that is the title of a session outside
-	// the group.
-	SessionGroupNameTitled = Condition{"session group name is a session title"}
 	// ProjectInputInvalid is a project's key, name, default assignee, gated steps or default
 	// repository the write refuses, or a patch that names none of them.
 	ProjectInputInvalid = Condition{"project input invalid"}
@@ -923,11 +905,6 @@ var (
 	// WorkflowChangesDayInvalid is GET /api/v2/workflow-changes's day that is missing or no UTC
 	// date, YYYY-MM-DD.
 	WorkflowChangesDayInvalid = Condition{"workflow changes day invalid"}
-	// ProjectTelemetryQueryInvalid is a project's telemetry read whose query names no window it
-	// reads: GET /api/v2/projects/{key}/delivery's from or to that is no RFC3339 time, a from not
-	// before its to, or a window wider than 84 days, and GET /api/v2/projects/{key}/pipeline's at
-	// that is no RFC3339 time.
-	ProjectTelemetryQueryInvalid = Condition{"project telemetry query invalid"}
 )
 
 // The conditions of what the caller's credential covers.
@@ -939,12 +916,13 @@ var (
 	DeploymentMemberScoped = Condition{"deployment member written under a project scope"}
 	// CallerProvesNoService is a read only a service may make, from an authenticated caller whose
 	// credential its rule does not admit: GET /api/v2/covered-repositories, whose set holds the
-	// repositories of private projects. The handler decides it from the caller it resolves, by
-	// the api package's provesServiceAlone, before it reads anything.
+	// repositories of private projects. The route's caller rule (callerServiceAlone) decides it
+	// in front of every layer that reads the request.
 	CallerProvesNoService = Condition{"caller proves no service"}
 	// CallerReadsNoProjectRepositories is a read of a project's repositories by an authenticated
-	// caller that is no listed reader: GET /api/v2/access/projects/{key}/repositories. The handler
-	// checks the resolved caller with listsServiceAccount before reading anything.
+	// caller that is no listed reader: GET /api/v2/access/projects/{key}/repositories. The
+	// route's caller rule (callerProjectRepositoryReader) decides it in front of every layer that
+	// reads the request.
 	CallerReadsNoProjectRepositories = Condition{"caller reads no project repositories"}
 	// CallerConsumesNoSessionMoves is a move assignment or consume by an authenticated caller
 	// that is not a listed session watch.
@@ -1003,9 +981,6 @@ var (
 	// BrokerUnconfigured is a request to a route that relays to the secrets broker, on a Dispatch
 	// configured with none (DISPATCH_AGENT_SECRETS_URL unset).
 	BrokerUnconfigured = Condition{"secrets broker unconfigured"}
-	// DeliveryUnconfigured is a request to a route that reads the deployment's delivery settings,
-	// on a Dispatch that holds none (no delivery_settings row).
-	DeliveryUnconfigured = Condition{"delivery settings unconfigured"}
 	// MergeBotUnconfigured is a request to a merge-bot read, GET /api/v2/merge-bot/groups or
 	// /shadow, on a Dispatch that holds no merge bot records (api.Deps.MergeBot nil).
 	MergeBotUnconfigured = Condition{"merge bot unconfigured"}
