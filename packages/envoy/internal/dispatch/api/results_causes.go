@@ -132,7 +132,7 @@ func notRecordedCause(key causeKey, err error) *readCause {
 func unreadCause(key causeKey, unread delivery.EarlierRead) *readCause {
 	if unread.Reason == delivery.ReadRefused {
 		refusal := fmt.Errorf("%w: %s", delivery.ErrFactRefused, unread.Cause)
-		return &readCause{key: key, err: notKnownErr(unread.Refusal, earlierReadErr(refusal, unread))}
+		return &readCause{key: key, err: notKnownErr(model.ReasonRepositoryUnreadable, earlierReadErr(refusal, unread))}
 	}
 	if unread.Reason == delivery.UnreadReadBound {
 		return &readCause{key: key, err: notKnownErr(model.ReasonNotRecorded, &delivery.EarlierReadError{Err: errReadBound, Read: unread})}
