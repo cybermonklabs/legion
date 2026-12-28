@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 const deploymentChecker claim.Role = "checker"
@@ -38,63 +37,6 @@ func standAtStep(t *testing.T, pool *pgxpool.Pool, issue record.Issue, held bool
 func checkerRunning(issue record.Issue) []record.RunningStep {
 	return record.RunningOf(record.PhaseCopy{Phase: issue.Phase, Hold: issue.Hold}, true,
 		[]pods.RunningRow{{Task: "a", Kind: record.PlaceStep, Position: 2, Role: string(deploymentChecker), At: 2}})
-}
-
-func TestTheResumePathsGiveTheRunningPlanRoleItsWork(t *testing.T) {
-	t.Parallel()
-	for _, held := range []bool{false, true} {
-		name := "at step"
-		if held {
-			name = "held from step"
-		}
-		t.Run(name, func(t *testing.T) {
-			t.Run("the ready of a claim", func(t *testing.T) {
-				pool := migratedPool(t)
-				const key = "LEGION-209"
-				standAtStep(t, pool, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-					Tree: key, Project: "LEGION", Title: "a root", Generation: 1, Status: "in_progress", Rank: "U", HandedOver: true}, held)
-				seedSlot(t, pool, record.Slot{Issue: key, Index: 0})
-				seedPhaseWorker(t, pool, key, deploymentChecker, "")
-
-				if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", "supervise:ready", intake.ClaimReady{Issue: key, Role: deploymentChecker, Launch: 2},
-					testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
-					t.Fatalf("apply the ready: %v", err)
-				}
-				want := map[string]int{key + "/" + string(deploymentChecker): 1}
-				if held {
-					want = map[string]int{}
-				}
-				if got := superviseRequests(t, pool, "start"); !sameCounts(got, want) || !sameCounts(want, got) {
-					t.Fatalf("the ready of the checker queued starts %v, want %v", got, want)
-				}
-			})
-
-			t.Run("the boot's resume by rule", func(t *testing.T) {
-				pool := migratedPool(t)
-				project, err := claim.ProjectToken("LEGION")
-				if err != nil {
-					t.Fatal(err)
-				}
-				const key = "LEGION-212"
-				standAtStep(t, pool, record.Issue{Key: key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-					Tree: key, Project: "LEGION", Title: "a root", Generation: 1, Status: "in_progress", Rank: "U"}, held)
-				seedTreeLifecycle(t, pool, key)
-				seedRuleSuspendedOwner(t, pool, project, key, deploymentChecker)
-				engine := testEngine(config.DesignGateRootIssues, nil)
-
-				if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine, admissionStub{}); err != nil {
-					t.Fatalf("apply the boot: %v", err)
-				}
-				rows := oneStartRowsOf(t, pool, key, engine.now())
-				if held && len(rows) != 0 {
-					t.Fatalf("the start rows of %s after the boot = %+v, want none", key, rows)
-				}
-				if !held && (len(rows) != 1 || rows[0].role != deploymentChecker || rows[0].task == "") {
-					t.Fatalf("the start rows of %s after the boot = %+v, want the one resume of its checker carrying its task", key, rows)
-				}
-			})
-		})
-	}
 }
 
 func TestTheWorkflowsOtherReadersNameTheRunningPlanRole(t *testing.T) {

@@ -410,7 +410,6 @@ func TestVerifiedTaskCloseKeepsOnlyItsLiveNativeRetro(t *testing.T) {
 			t.Cleanup(server.Close)
 			client := dispatch.New(server.URL, api.DaemonAPIVersion(), nil)
 			engine := workflow.New(records, workflow.Config{Project: project, Repositories: testRepositories, Linger: time.Hour}, quietLogger(), workflowtest.Core)
-			engine.UseTaskSynchronize()
 			admission := admit.New(records, engine, 1, project, quietLogger())
 			work := &workflowRuntime{pool: pool, bootStore: st, records: records, dispatch: client, dispatchProject: project, log: quietLogger()}
 			queue, err := newTaskIssueQueue(work, client, func(context.Context, dispatch.WorkflowSnapshot, intake.IssueHint) error { return nil })

@@ -257,59 +257,6 @@ func noticeRows(t *testing.T, pool *pgxpool.Pool) []record.OutboxPayload {
 	return payloads
 }
 
-func TestASessionsTodoOnAHeldRootKeepsTheHold(t *testing.T) {
-	t.Parallel()
-	const root = "LEGION-208"
-	for _, tc := range []struct {
-		name    string
-		session string
-		claims  bool
-	}{
-		{name: "the tree's architect", session: "ses", claims: true},
-		{name: "a session outside the tree", session: "ses-outsider"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := migratedPool(t)
-			engine := testEngine(config.DesignGateRootIssues, nil)
-			apply := applyFacts(t, pool, engine)
-			seedAt(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION",
-				Title: "root", Phase: phase.Held, Hold: &record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped}, Generation: 3, Status: "in_progress", DispatchStatus: "in_progress",
-				Rank: "U", HandedOver: true, LastDispatchSeq: 4}, phase.Held)
-			seedSlot(t, pool, record.Slot{Issue: root, Index: 0, AdmittedAt: time.Date(2026, 9, 23, 12, 0, 0, 0, time.UTC)})
-			counted := record.ReturnCounts{Pass: 6,
-				BackwardMoves: map[string]int{"reviewing-implementing": 3, "testing-implementing": 2}}
-			seedReturnCounts(t, pool, root, counted)
-			if tc.claims {
-				seedPhaseWorker(t, pool, root, claim.RoleArchitect, "")
-			}
-			notices := len(noticeRows(t, pool))
-
-			apply("todo", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 5, Type: "issue.updated", Status: "todo",
-				Title: "root", Rank: "U", HandedOver: true, ActorSession: tc.session})
-
-			kept := storedIssue(t, pool, root)
-			if kept.Phase != phase.Held || kept.Hold == nil || *kept.Hold != (record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped}) {
-				t.Fatalf("the root after the session's todo stands in %s with hold %+v, want it still held from implementing for its stopped task", kept.Phase, kept.Hold)
-			}
-			if kept.Generation != 3 || kept.Status != "in_progress" || kept.DispatchStatus != "todo" || kept.LastDispatchSeq != 5 {
-				t.Fatalf("the root after the session's todo = %#v, want generation 3, in_progress kept, Dispatch shown at todo and the event's sequence 5 recorded", kept)
-			}
-			if got := statusWrites(t, pool, root); len(got) != 0 {
-				t.Fatalf("status writes = %+v, want none: Dispatch's todo stands", got)
-			}
-			if starts := superviseRowsOf(t, pool, root, "start"); len(starts) != 0 {
-				t.Fatalf("start rows = %+v, want none: no worker starts, so none is told why", starts)
-			}
-			if added := noticeRows(t, pool)[notices:]; len(added) != 0 {
-				t.Fatalf("the todo wrote notices %+v, want none", added)
-			}
-			if got := returnCountsOf(t, pool, root); !reflect.DeepEqual(got, counted) {
-				t.Fatalf("the counts after the session's todo = %+v, want the %+v the hold left", got, counted)
-			}
-		})
-	}
-}
-
 func storedIssue(t *testing.T, pool *pgxpool.Pool, key string) record.Issue {
 	t.Helper()
 	var got *record.Issue

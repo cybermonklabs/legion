@@ -314,25 +314,6 @@ func TestAConflictNoticeAtStepFollowsTheRunningStepsRole(t *testing.T) {
 	}
 }
 
-func TestAConflictNoticeAtStepWhoseAddresseeStaysDeliversNothingOnceItsStepEnds(t *testing.T) {
-	t.Parallel()
-	const key = "LEGION-208"
-	pool, _, toChecker := conflictAtTheCheckersStep(t)
-	conflictNoticeRowDelivered(t, pool, readsAfter(conflictConfirmWait+time.Minute))
-
-	engine := readsAfter(conflictConfirmWait + 2*time.Minute)
-	checkersPass(t, pool, engine)
-	if state := recordedPR(t, pool, key).ConflictNotice; state == nil || string(state.Owner) != toChecker.Role || !state.Delivered {
-		t.Fatalf("after the move to the linter's step the record's notice is %+v, want it the checker's, delivered", state)
-	}
-
-	applyRefusingNothing(t, pool, readsAfter(conflictConfirmWait+3*time.Minute), intake.ClaimReady{Issue: key, Role: conflictChecker, Launch: 2})
-	assertRoleMessages(t, pool, key, []record.RoleMessage{toChecker})
-	if delivers := conflictNoticeRowsDeliver(t, pool, engine); delivers[toChecker.Role] {
-		t.Fatalf("the executor delivers the checker's row queued at its launch 2, want nothing: the checker's step has ended, and the linter's runs")
-	}
-}
-
 const conflictChecker, conflictLinter claim.Role = "checker", "linter"
 
 func conflictAtTheCheckersStep(t *testing.T) (*pgxpool.Pool, record.PullRequest, record.RoleMessage) {

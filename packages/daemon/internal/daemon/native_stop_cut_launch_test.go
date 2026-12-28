@@ -187,7 +187,6 @@ func newNativeCutRig(t *testing.T) *nativeCutRig {
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, project: "legion",
 		now: time.Now, stateDir: t.TempDir(), handlers: []intake.Handler{&claimFailures{}}}
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
-	engine.UseTaskSynchronize()
 	admission := admit.New(records, engine, 1, "LEGION", quietLogger())
 	r := &nativeCutRig{t: t, ctx: ctx, pool: pool, records: records, claims: claims, sup: sup, m: m, token: token, runner: runner,
 		engine: engine, admission: admission, onSpawn: func(f func(context.Context) error) { rt.OnSpawn = f }}

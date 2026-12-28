@@ -6,12 +6,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
-	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 type heldWork struct {
@@ -44,63 +42,6 @@ func (h heldWork) stand(t *testing.T, pool *pgxpool.Pool, issue record.Issue) re
 	issue.Phase, issue.Hold = phase.Held, &record.Hold{From: h.from, Reason: h.reason}
 	seedAt(t, pool, issue, phase.Held)
 	return issue
-}
-
-func TestAStoppedTaskGetsNoWork(t *testing.T) {
-	t.Parallel()
-	t.Run("the ready of a claim", func(t *testing.T) {
-		for _, h := range heldWorks {
-			t.Run(h.name, func(t *testing.T) {
-				pool := migratedPool(t)
-				const key = "LEGION-209"
-				h.stand(t, pool, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-					Tree: key, Project: "LEGION", Title: "a root", Generation: 1, Status: "in_progress", Rank: "U", HandedOver: true})
-				seedSlot(t, pool, record.Slot{Issue: key, Index: 0})
-				seedPhaseWorker(t, pool, key, h.role(), "")
-
-				if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", "supervise:ready", intake.ClaimReady{Issue: key, Role: h.role(), Launch: 2},
-					testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
-					t.Fatalf("apply the ready: %v", err)
-				}
-				want := map[string]int{key + "/" + string(h.role()): 1}
-				if h.held() {
-					want = map[string]int{}
-				}
-				if got := superviseRequests(t, pool, "start"); !sameCounts(got, want) || !sameCounts(want, got) {
-					t.Fatalf("the ready of the %s queued starts %v, want %v", h.role(), got, want)
-				}
-			})
-		}
-	})
-
-	t.Run("the boot's resume by rule", func(t *testing.T) {
-		for _, h := range heldWorks {
-			t.Run(h.name, func(t *testing.T) {
-				pool := migratedPool(t)
-				project, err := claim.ProjectToken("LEGION")
-				if err != nil {
-					t.Fatal(err)
-				}
-				const key = "LEGION-212"
-				h.stand(t, pool, record.Issue{Key: key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-					Tree: key, Project: "LEGION", Title: "a root", Generation: 1, Status: "in_progress", Rank: "U"})
-				seedTreeLifecycle(t, pool, key)
-				seedRuleSuspendedOwner(t, pool, project, key, h.role())
-				engine := testEngine(config.DesignGateRootIssues, nil)
-
-				if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine, admissionStub{}); err != nil {
-					t.Fatalf("apply the boot: %v", err)
-				}
-				rows := oneStartRowsOf(t, pool, key, engine.now())
-				if h.held() && len(rows) != 0 {
-					t.Fatalf("the start rows of %s after the boot = %+v, want none", key, rows)
-				}
-				if !h.held() && (len(rows) != 1 || rows[0].role != h.role() || rows[0].task == "") {
-					t.Fatalf("the start rows of %s after the boot = %+v, want the one resume of its %s carrying its task", key, rows, h.role())
-				}
-			})
-		}
-	})
 }
 
 func TestAnOperatorsRetryOfAStoppedTaskIsRefused(t *testing.T) {

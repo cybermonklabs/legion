@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
-	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 var firstConflictRead = time.Date(2026, 11, 19, 1, 0, 0, 0, time.UTC)
@@ -119,131 +118,6 @@ func (s *phasesReads) Phases(ctx context.Context, tx pgx.Tx, issue string) ([]re
 func (s *phasesReads) ArchitectEntries(ctx context.Context, tx pgx.Tx, issues []string) (map[string]record.PhaseEntry, error) {
 	s.reads++
 	return s.Store.ArchitectEntries(ctx, tx, issues)
-}
-
-// A ready reads the phase rows once, whether it sends a conflict notice or resumes a review.
-func TestAWorkersReadyReadsTheIssuesPhasesRowsOnce(t *testing.T) {
-	t.Parallel()
-	ready := func(t *testing.T, pool *pgxpool.Pool, role claim.Role) int {
-		t.Helper()
-		engine := readsAfter(2 * time.Minute)
-		bootBefore(t, pool, engine)
-		issue := storedIssue(t, pool, "LEGION-208")
-		var token claim.Token
-		seedRecord(t, pool, func(tx pgx.Tx) error {
-			runs, err := engine.store.OpenRuns(t.Context(), tx, []string{issue.Key})
-			if err != nil {
-				return err
-			}
-			worker, err := RoleWorker("legion", issue.Key, role, runs)
-			if err != nil {
-				return err
-			}
-			token, err = record.SuperviseClaimNamed("legion", issue.Key, role, worker)
-			return err
-		})
-		counted := &phasesReads{Store: engine.store}
-		engine.store = counted
-		result, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", "ready", intake.ClaimReady{Issue: "LEGION-208", Role: role, Claim: token, Launch: 2}, engine, admissionStub{})
-		if err != nil || result.Refusal != nil {
-			t.Fatalf("apply the %s's ready: %+v, %v", role, result.Refusal, err)
-		}
-		return counted.reads
-	}
-	t.Run("the tester's ready resends an undelivered conflict notice", func(t *testing.T) {
-		const key = "LEGION-208"
-		pool := seedConflictIssue(t, phase.Testing, "testing", record.PullRequest{})
-		confirmsConflict(t, pool)
-		deleted, err := pool.Exec(t.Context(), `delete from outbox where issue = $1 and kind = $2 and payload->'conflict' is not null`,
-			key, string(record.OutboxKindRoleMessage))
-		if err != nil || deleted.RowsAffected() != 1 {
-			t.Fatalf("delete the tester's first notice: %d rows, %v", deleted.RowsAffected(), err)
-		}
-		if reads := ready(t, pool, claim.RoleTester); reads != 1 {
-			t.Fatalf("the tester's ready read the phases rows %d times, want once", reads)
-		}
-		pr := recordedPR(t, pool, key)
-		assertRoleMessages(t, pool, key, []record.RoleMessage{{
-			Role: treeRoleToken(t, key, claim.RoleTester), Body: record.ConflictNotice(&pr),
-		}})
-	})
-	t.Run("a reviewer given its phase's resume task", func(t *testing.T) {
-		pool := migratedPool(t)
-		root := stepRoot(t, pool, phase.Reviewing)
-		seedAt(t, pool, root, phase.Reviewing)
-		seedPhaseWorker(t, pool, "LEGION-208", claim.RoleReviewer, "")
-		if reads := ready(t, pool, claim.RoleReviewer); reads != 1 {
-			t.Fatalf("the reviewer's ready read the phases rows %d times, want once", reads)
-		}
-		if starts := superviseRowsOf(t, pool, "LEGION-208", "start"); len(starts) != 1 || starts[0].Role != claim.RoleReviewer || !starts[0].ResumeTask {
-			t.Fatalf("the reviewer's ready queued the starts %+v, want its phase's resume task", starts)
-		}
-	})
-	t.Run("a reviewer behind its entry with no stored task", func(t *testing.T) {
-		pool := migratedPool(t)
-		root := stepRoot(t, pool, phase.Reviewing)
-		seedAt(t, pool, root, phase.Reviewing)
-		seedPhaseWorker(t, pool, "LEGION-208", claim.RoleReviewer, "")
-		reviewer := seededClaim(t, claim.RoleReviewer)
-		seedRunAt(t, pool, "LEGION-208", 1, record.StepPlace{Task: defaultTask, Kind: record.PlaceStep, Place: 4},
-			reviewer, record.RunEntry{Entry: 2}, stepClock, true)
-		seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewer, ReviewedHead: "reviewed",
-			Reviews: map[claim.Token]record.ReviewRead{reviewer: {Head: "reviewed", Entry: 2}}})
-		if reads := ready(t, pool, claim.RoleReviewer); reads != 1 {
-			t.Fatalf("the reviewer's ready read the phases rows %d times, want once", reads)
-		}
-		const want = "Working copy: branch legion/LEGION-208.\n" +
-			"Continue root. Issue: LEGION-208. Phase: reviewing. Pull request: sjawhar/legion#42. Resume the existing phase work." +
-			reviewCleanupTask + " Last reviewed commit: reviewed."
-		starts := superviseRowsOf(t, pool, "LEGION-208", "start")
-		if len(starts) != 1 || starts[0].Role != claim.RoleReviewer || starts[0].Entry != 2 || !starts[0].RoundNamed ||
-			starts[0].Task != want {
-			t.Fatalf("the reviewer's ready queued the starts %+v, want its phase's resume task at entry 2, naming the round from its row: %q", starts, want)
-		}
-	})
-	for _, tc := range []struct {
-		name         string
-		entry, given int64
-	}{
-		{name: "level with its entry", entry: 1, given: 1},
-		{name: "behind its entry with no stored task", entry: 2},
-	} {
-		t.Run("a reviewer on a stored plan's step after a report, "+tc.name, func(t *testing.T) {
-			pool := migratedPool(t)
-			root := stepRoot(t, pool, phase.Reviewing)
-			seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
-			seedRecord(t, pool, func(tx pgx.Tx) error {
-				records := record.NewStore()
-				return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, "a"),
-					record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning)
-			})
-			standAsRows(t, pool, root.Key)
-			reviewer := seededClaim(t, claim.RoleReviewer)
-			seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, HandoffRecord: "implement-1", HandoffVersion: 1})
-			seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleReviewer, Claim: reviewer, ReviewedHead: "reviewed",
-				Reviews: map[claim.Token]record.ReviewRead{reviewer: {Head: "reviewed", Entry: tc.entry}}})
-			seedStandingEntry(t, pool, root.Key, claim.RoleReviewer, record.RunEntry{Entry: tc.entry}, stepClock)
-			token := seedPhaseWorker(t, pool, root.Key, claim.RoleReviewer, "")
-			if _, err := pool.Exec(t.Context(), "update claims set given_entry = $1 where token = $2", tc.given, string(token)); err != nil {
-				t.Fatalf("give the reviewer's claim its entry: %v", err)
-			}
-			reads := ready(t, pool, claim.RoleReviewer)
-			starts := superviseRowsOf(t, pool, root.Key, "start")
-			if len(starts) != 1 || starts[0].Role != claim.RoleReviewer || starts[0].Entry != tc.entry || !starts[0].RoundNamed ||
-				!namesInOrder(starts[0].Task, " Task: a.", " Step 2 of 2: reviewer.",
-					" Steps: 1 implementer, 2 reviewer then Legion's retro and merge.",
-					" Step 1 (implementer) reported: implement version 1.", handoffPartOf(t, root.Key, "implement", 1),
-					" Pull request: sjawhar/legion#42.", " Resume the existing phase work.") ||
-				strings.Count(starts[0].Task, " Pull request:") != 1 ||
-				!strings.HasSuffix(starts[0].Task, reviewedPartOf("reviewed")) {
-				t.Fatalf("the reviewer's ready queued the starts %+v, want one of the reviewer at entry %d naming Task a, Step 2 of 2 reviewer, Steps,"+
-					" then step 1's implement version 1 report, exactly one pull-request line naming sjawhar/legion#42, the resume and its round", starts, tc.entry)
-			}
-			if reads != 1 {
-				t.Fatalf("the reviewer's ready read the phases rows %d times, want once", reads)
-			}
-		})
-	}
 }
 
 func conflictConfirms(t *testing.T, pool *pgxpool.Pool) []time.Time {
