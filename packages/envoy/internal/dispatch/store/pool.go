@@ -1074,12 +1074,16 @@ const HealthRetirementConnections = healthRetirementAllowance
 // most that budget instead (ScaledPoolSizes). The server's start check multiplies ConnectionsFor
 // of its roles at its pool sizes by DISPATCH_CONNECTION_PROCESSES and refuses to start when the
 // product passes
-// DISPATCH_CONNECTION_BUDGET (cmd/dispatch, collectConnectionBudget). One connection is not in
-// it: while a migration runs, the migration runner's lock watch (pgmigrate's Locking.watchExec)
-// dials a connection of its own beside the migration's, to read what the migration's backend
-// waits for, and closes it when the migration's statement returns. So the infra component's
-// connection budget counts the lock watch as a process kind of its own, of one connection, beside
-// the server's processes.
+// DISPATCH_CONNECTION_BUDGET (cmd/dispatch, collectConnectionBudget). Three kinds of connection
+// are not in it. A connection whose session-level advisory lock could not be released leaves its
+// pool and is closed within 15 s (duty.FreeSessionLock), and until then the pool can open another.
+// The connection of an index build that still runs when its server stops leaves the shared pool
+// (buildOutlivingContext), and Postgres keeps that session until the build ends, also after the
+// server has exited. And while a migration runs, the migration runner's lock watch (pgmigrate's
+// Locking.watchExec) dials a connection of its own beside the migration's, to read what the
+// migration's backend waits for, and closes it when the migration's statement returns. So the
+// infra component's connection budget counts the lock watch as a process kind of its own, of one
+// connection, beside the server's processes.
 const ConnectionsPerProcess = sharedPoolSize + RoomsPoolSize + roomAppendsPoolSize + healthPoolSize + healthRetirementAllowance + LeasePoolSize + outboxPoolSize + relayPoolSize + compactionPoolSize + textTreePoolSize + registryPoolSize + horizonPoolSize + ListenerConnections + HNSWFreezeConnections + 2*githubGraphQLLanePoolSize
 
 // PoolLimits is how many connections each of a Dispatch process's own pools may hold: the shared
@@ -1560,7 +1564,12 @@ func (p *Pool) TakeGraphQLSlot(ctx context.Context, installation int64, bulk boo
 		return nil, err
 	}
 	index := p.trackGraphQLConnection(lane, installation)
-	if err := ExecLockWait(ctx, conn, `select pg_advisory_lock(`+graphQLSlotSQLKey+`)`, installation, bulk); err != nil {
+	batch := &pgx.Batch{}
+	batch.Queue(SaveStatementTimeout)
+	batch.Queue(LiftDefaultStatementTimeout)
+	batch.Queue(`select pg_advisory_lock(`+graphQLSlotSQLKey+`)`, installation, bulk)
+	batch.Queue(RestoreStatementTimeout)
+	if err := conn.SendBatch(ctx, batch).Close(); err != nil {
 		// Cancellation can race the server granting the lock. Do not reuse that session.
 		cleanup, cancel := duty.LeaseCall()
 		defer cancel()

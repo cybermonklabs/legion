@@ -120,8 +120,8 @@ func lockSessionGroups(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
-func writeSessionGroup(ctx context.Context, tx pgx.Tx, id string, queue func(*pgx.Batch)) (SessionGroup, error) {
-	batch := &pgx.Batch{}
+func writeSessionGroup(ctx context.Context, tx pgx.Tx, id string, queue func(*store.LockBatch)) (SessionGroup, error) {
+	batch := &store.LockBatch{}
 	queueLockChanges(batch)
 	queue(batch)
 	var group SessionGroup
@@ -130,7 +130,7 @@ func writeSessionGroup(ctx context.Context, tx pgx.Tx, id string, queue func(*pg
 		group, err = scanSessionGroup(row)
 		return err
 	})
-	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+	if err := store.SendBatch(ctx, tx, batch); err != nil {
 		return SessionGroup{}, err
 	}
 	return group, nil
@@ -226,7 +226,7 @@ func CreateSessionGroup(ctx context.Context, tx pgx.Tx, name string, sessions []
 		return SessionGroup{}, fmt.Errorf("encode session group author: %w", err)
 	}
 	id := uuid.NewString()
-	return writeSessionGroup(ctx, tx, id, func(batch *pgx.Batch) {
+	return writeSessionGroup(ctx, tx, id, func(batch *store.LockBatch) {
 		batch.Queue(`
 			insert into delivery_session_groups (id, name, created_by, updated_by) values ($1::uuid, $2, $3, $3)
 		`, id, name, actorJSON)
@@ -293,7 +293,7 @@ func UpdateSessionGroup(ctx context.Context, tx pgx.Tx, id string, update Sessio
 	if err != nil {
 		return SessionGroup{}, fmt.Errorf("encode session group editor: %w", err)
 	}
-	return writeSessionGroup(ctx, tx, id, func(batch *pgx.Batch) {
+	return writeSessionGroup(ctx, tx, id, func(batch *store.LockBatch) {
 		batch.Queue(`
 			update delivery_session_groups
 			set name = $2, updated_by = $3,
@@ -318,7 +318,7 @@ func DeleteSessionGroup(ctx context.Context, tx pgx.Tx, id string) error {
 	if err := lockSessionGroups(ctx, tx); err != nil {
 		return err
 	}
-	batch := &pgx.Batch{}
+	batch := &store.LockBatch{}
 	queueLockChanges(batch)
 	batch.Queue(`delete from delivery_session_groups where id = $1::uuid returning id::text`, id).QueryRow(func(row pgx.Row) error {
 		err := row.Scan(new(string))
@@ -327,5 +327,5 @@ func DeleteSessionGroup(ctx context.Context, tx pgx.Tx, id string) error {
 		}
 		return err
 	})
-	return tx.SendBatch(ctx, batch).Close()
+	return store.SendBatch(ctx, tx, batch)
 }
