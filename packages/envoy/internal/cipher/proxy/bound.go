@@ -653,6 +653,16 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	// The GitHub App installation whose token the call carries, from the slot the call was
 	// handled for (requests.AirlockSecret.Installations), and zero for a call of any other value.
 	installation := secret.Installations[chosen.slot].ID
+	// A call to a GitHub host that carries no placeholder of its grant leaves with nothing
+	// swapped into it (choosePair): it carries no installation's token, whatever slot it fell to,
+	// so neither its line nor broker_airlock_github_calls_total names that slot or its
+	// installation, and its line says instead which credential it carried and which client sent
+	// it. lined is the pair its line names.
+	lined := chosen
+	unswapped := unswappedCredential(holdsPlaceholder, way, isGitHubHost(info.host, s.gitHubAPIHost), r.Header)
+	if unswapped != "" {
+		installation, lined.slot = 0, ""
+	}
 	result := &boundResult{}
 	transport = &boundStatusTransport{base: transport, result: result, github: info.host == s.gitHubAPIHost}
 	if info.host == s.gitHubAPIHost && s.githubCalls != nil {
@@ -777,12 +787,18 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		if streamed != nil {
 			info.route = graphqlRoute(streamed.call())
 		}
-		fields := append(s.callFields(id, info.callFor(chosen), r, served.status, ""), account.callFields()...)
+		fields := append(s.callFields(id, info.callFor(lined), r, served.status, ""), account.callFields()...)
 		if result.upstreamStatus != 0 {
 			fields = append(fields, "upstream_status", result.upstreamStatus)
 		}
 		if result.cache != "" {
 			fields = append(fields, "cache", result.cache)
+		}
+		// A call that carries no placeholder of its grant: the credential it left with, none or
+		// the command's own, and the client that sent it, which the grant does not name: any
+		// process of the session reaches the host under a live grant that binds it.
+		if unswapped != "" {
+			fields = append(fields, "credential", unswapped, "user_agent", r.UserAgent())
 		}
 		// The slot's installation, from the value generation's Installations, else from the
 		// GitHubScopes the account binding read (requests.AirlockSecret).
@@ -1420,6 +1436,29 @@ func choosePair(candidates []pair, grant requests.AirlockConnection, request *pr
 		}
 	}
 	return candidates[0], false
+}
+
+// The credential a call to a GitHub host that carries no placeholder of its grant leaves with, as
+// its line names it (credential): none, or the command's own Authorization header, which the swap
+// leaves as the command wrote it. GitHub reads a credential from that header alone.
+const (
+	credentialNone    = "none"
+	credentialCommand = "command"
+)
+
+// unswappedCredential is the credential a call leaves with when the swap put none of its grant's
+// values into it: a call to a GitHub host that carries no placeholder of the pair it fell to, of
+// a way that puts the value into a header (swap or mint), so nothing of the grant went out with
+// it. It is "" for every other call: one that carries its placeholder, one to another host, and
+// one of a way that signs or exchanges, whose credential does not come from a placeholder.
+func unswappedCredential(holdsPlaceholder bool, way string, github bool, header http.Header) string {
+	if holdsPlaceholder || !github || (way != proxyrules.WaySwap && way != proxyrules.WayMint) {
+		return ""
+	}
+	if header.Get("Authorization") != "" {
+		return credentialCommand
+	}
+	return credentialNone
 }
 
 // sniOf is the name the command asked for in its TLS handshake, "" for a client that sent none.

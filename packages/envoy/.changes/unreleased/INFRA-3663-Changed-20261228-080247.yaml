@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  The Airlock's call line for a request to a GitHub host that carries no placeholder of its grant
+  no longer names the slot it fell to or that slot's installation: the proxy forwards such a
+  request with nothing swapped into it, so it carries no installation's token. The line names
+  `credential` (`none`, or `command` for the command's own `Authorization` header) and
+  `user_agent`, the client that sent it, and `broker_airlock_github_calls_total` counts it under no
+  installation.
+time: 2026-12-28T08:02:47Z
+custom:
+    Issue: INFRA-3663

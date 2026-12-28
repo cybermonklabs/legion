@@ -4054,6 +4054,15 @@ A GitHub request bound to an App installation slot also logs `account`, the acco
 and `account_source`, where the account came from: `header`, `path`, `graphql`, `search`,
 `node-id`, `resource_url`, `subscription` or `only-installation`.
 
+A request to a GitHub host that carries no placeholder of its grant is still decided under the
+grant's first name that binds the host, and the proxy forwards it with nothing swapped into it, so
+GitHub reads it with no credential, or with the command's own. Its call line names no `slot` and
+no `installation`, and `broker_airlock_github_calls_total` counts it under no installation. The
+line names `credential`: `none` for a request with no `Authorization` header, or `command` for an
+`Authorization` header that the proxy left as the command wrote it. It also names `user_agent`,
+the request's `User-Agent`, because the grant does not name the client: any process of the session
+reaches the host under a live grant that binds it.
+
 When the proxy credential’s user has the form
 `agent-secrets+<session>+<machine>+<invocation>` (`cipheraddr.AirlockProxyUserFor`), the call log
 records those three fields. These fields are optional: the default user `agent-secrets` does
