@@ -511,6 +511,7 @@ var DispatchEventTypes = []string{
 	"issue.pull_request_closed",
 	"issue.released",
 	"issue.role_holders_changed",
+	"issue.stopped",
 	"issue.updated",
 	"merge_bot.group_recorded",
 	"merge_window.stack_lending_changed",

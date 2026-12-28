@@ -981,6 +981,7 @@ export const QUESTION_MAP_RULES: Record<
   "issue.pull_request_closed": "none",
   "issue.released": "none",
   "issue.role_holders_changed": "none",
+  "issue.stopped": "none",
   "issue.updated": "none",
   "merge_bot.group_recorded": "none",
   "merge_window.stack_lending_changed": "none",
@@ -1400,6 +1401,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     event.type === "issue.claimed" ||
     event.type === "issue.released" ||
     event.type === "issue.deployed" ||
+    event.type === "issue.stopped" ||
     event.type === "issue.role_holders_changed"
   ) {
     if (event.type === "issue.claimed" || event.type === "issue.released") {
