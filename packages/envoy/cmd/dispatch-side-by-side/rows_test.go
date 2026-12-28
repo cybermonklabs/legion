@@ -70,6 +70,39 @@ func TestRowsPairWhateverOrderEachSideWroteThemIn(t *testing.T) {
 	}
 }
 
+// Each side writes a document's two blocks, and a pending backlink naming each block, in the order
+// of its random block ids. The backlinks, alike but for those ids, sort first; the blocks differ in
+// their position and type, which pair them and teach the ids that pair the backlinks.
+func TestRowsAlikeButForIDsPairOnceAnotherTableTeachesTheirIDs(t *testing.T) {
+	t.Parallel()
+	run := onePlainRequest()
+	const heading, paragraph = "11b62dac-039d-4140-b0f0-7d8f0729c4c8", "9cd44c6f-1b00-4630-a138-d1ccf716880a"
+	const headHeading, headParagraph = "6c123686-4aae-4ba9-af6a-c4e8465e3a5f", "390d9ccc-31cf-42e2-99e9-0051eda78a87"
+	shapes := map[string]tableShape{
+		"backlink_pending": {Key: []string{"id"}, Serial: map[string]string{"id": "backlink_pending.id"}},
+		"document_blocks":  {Key: []string{"block_id"}},
+	}
+	got := run.rows(0, shapes,
+		[]change{
+			{Table: "backlink_pending", Op: "INSERT", New: row("id", float64(75), "key", "TOUR1-1/spec#"+heading)},
+			{Table: "backlink_pending", Op: "INSERT", New: row("id", float64(76), "key", "TOUR1-1/spec#"+paragraph)},
+			{Table: "document_blocks", Op: "INSERT", New: row("block_id", heading, "position", float64(0), "type", "heading")},
+			{Table: "document_blocks", Op: "INSERT", New: row("block_id", paragraph, "position", float64(1), "type", "paragraph")},
+		},
+		[]change{
+			{Table: "backlink_pending", Op: "INSERT", New: row("id", float64(75), "key", "TOUR1-1/spec#"+headParagraph)},
+			{Table: "backlink_pending", Op: "INSERT", New: row("id", float64(76), "key", "TOUR1-1/spec#"+headHeading)},
+			{Table: "document_blocks", Op: "INSERT", New: row("block_id", headParagraph, "position", float64(1), "type", "paragraph")},
+			{Table: "document_blocks", Op: "INSERT", New: row("block_id", headHeading, "position", float64(0), "type", "heading")},
+		})
+	if len(got) != 0 {
+		t.Fatalf("got %+v, want no difference", got)
+	}
+	if paired := run.ids[heading]; paired != headHeading {
+		t.Fatalf("the base's heading block is paired with %q, want the head's heading block", paired)
+	}
+}
+
 func TestAnUpdateIsComparedOnTheColumnsEitherSideChanged(t *testing.T) {
 	t.Parallel()
 	run := onePlainRequest()

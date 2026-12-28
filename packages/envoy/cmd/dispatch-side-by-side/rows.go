@@ -48,9 +48,13 @@ const eventsTable = "events"
 var opWords = map[string]string{"INSERT": "inserted", "UPDATE": "updated", "DELETE": "deleted", "TRUNCATE": "truncated"}
 
 // rows compares the rows each side wrote while it served request at, the work its settle waited for
-// included. A row pairs with a row of the other side that the same operation wrote to the same table
-// under the same key, ids made in the run matched, and that differs in the fewest columns; a row
-// that pairs with none is named by its table and key, an event by its type, number and owner.
+// included. A row pairs with a row of the other side that the same operation wrote to the same
+// table. Rows both sides name by the same key pair first. Then, round by round across all tables, a
+// row pairs where one row of the other side fits it best and it fits that row best, its ids still
+// unknown counting as fitting; each pair teaches the ids its columns name, which can settle the
+// pairing of rows alike but for those ids, such as rows that each side wrote in the order of its
+// own random ids. Rows still unsettled then pair where they fit best. A row that pairs with none is
+// named by its table and key, an event by its type, number and owner.
 func (c *comparer) rows(at int, shapes map[string]tableShape, left, right []change) []difference {
 	lefts, rights := byTable(left), byTable(right)
 	tables := map[string]bool{}
@@ -60,12 +64,26 @@ func (c *comparer) rows(at int, shapes map[string]tableShape, left, right []chan
 	for table := range rights {
 		tables[table] = true
 	}
-	var found []difference
+	var pairings []*pairing
 	for _, table := range slices.Sorted(maps.Keys(tables)) {
 		if _, out := leftOutTables[table]; out {
 			continue
 		}
-		found = append(found, c.table(at, table, shapes[table], lefts[table], rights[table])...)
+		pairings = append(pairings, newPairing(at, table, shapes[table], lefts[table], rights[table]))
+	}
+	for _, p := range pairings {
+		p.sameKeys(c)
+	}
+	for settled := true; settled; {
+		settled = false
+		for _, p := range pairings {
+			settled = p.certain(c) || settled
+		}
+	}
+	var found []difference
+	for _, p := range pairings {
+		p.rest(c)
+		found = append(found, p.differences(c)...)
 	}
 	return found
 }
@@ -78,48 +96,165 @@ func byTable(changes []change) map[string][]change {
 	return grouped
 }
 
-func (c *comparer) table(at int, table string, shape tableShape, left, right []change) []difference {
-	var found []difference
-	paired := make([]bool, len(right))
-	identity := rowIdentity(table, shape)
-	exact := map[string][]int{}
-	if len(identity) > 0 {
-		for k, r := range right {
-			key := r.Op + "\x00" + identityOf(identity, image(r))
-			exact[key] = append(exact[key], k)
+// pairing is the pairing of one table's rows: for each row of the base, the row of the head it
+// pairs with and the differences between them, found when they paired.
+type pairing struct {
+	at          int
+	table       string
+	shape       tableShape
+	identity    []string
+	left, right []change
+	pair        []int
+	paired      []bool
+	found       [][]difference
+}
+
+func newPairing(at int, table string, shape tableShape, left, right []change) *pairing {
+	p := &pairing{at: at, table: table, shape: shape, identity: rowIdentity(table, shape), left: left, right: right,
+		pair: make([]int, len(left)), paired: make([]bool, len(right)), found: make([][]difference, len(left))}
+	for k := range p.pair {
+		p.pair[k] = -1
+	}
+	return p
+}
+
+func (p *pairing) join(c *comparer, l, r int) {
+	p.pair[l], p.paired[r] = r, true
+	p.found[l] = c.columns(p.at, p.table, p.shape, p.left[l], p.right[r])
+}
+
+// sameKeys pairs rows that are alike: each row with the one row of the other side that holds the
+// same values in every column, and then with the one that the same operation wrote under the same
+// key, where no value of that key is one a side makes (a sequence's number or a generated id), since
+// such a key names different rows on the two sides whenever they wrote rows in different orders.
+func (p *pairing) sameKeys(c *comparer) {
+	p.joinAlike(c, func(written change) (string, bool) {
+		values := image(written)
+		return written.Op + "\x00" + identityOf(slices.Sorted(maps.Keys(values)), values), true
+	})
+	if len(p.identity) == 0 {
+		return
+	}
+	for _, column := range p.identity {
+		if _, serial := p.shape.Serial[column]; serial {
+			return
 		}
 	}
-	for _, l := range left {
-		best, bestScore := -1, 0
-		if len(identity) > 0 {
-			for _, k := range exact[l.Op+"\x00"+identityOf(identity, image(l))] {
-				if !paired[k] {
-					best = k
-					break
-				}
+	p.joinAlike(c, func(written change) (string, bool) {
+		key := identityOf(p.identity, image(written))
+		return written.Op + "\x00" + key, !generated.MatchString(key)
+	})
+}
+
+func (p *pairing) joinAlike(c *comparer, keyOf func(change) (string, bool)) {
+	lefts, rights := map[string][]int{}, map[string][]int{}
+	for l, written := range p.left {
+		if key, ok := keyOf(written); ok && p.pair[l] < 0 {
+			lefts[key] = append(lefts[key], l)
+		}
+	}
+	for r, written := range p.right {
+		if key, ok := keyOf(written); ok && !p.paired[r] {
+			rights[key] = append(rights[key], r)
+		}
+	}
+	for _, key := range slices.Sorted(maps.Keys(lefts)) {
+		if len(lefts[key]) == 1 && len(rights[key]) == 1 {
+			p.join(c, lefts[key][0], rights[key][0])
+		}
+	}
+}
+
+// fits answers the score of each unpaired row of the head that could be the same row as base row
+// l, or -1.
+func (p *pairing) fits(c *comparer, l int) []int {
+	scores := make([]int, len(p.right))
+	for r, written := range p.right {
+		scores[r] = -1
+		if !p.paired[r] && written.Op == p.left[l].Op && c.sameRow(p.identity, p.shape, p.left[l], written) {
+			scores[r] = c.score(p.shape, p.left[l], written)
+		}
+	}
+	return scores
+}
+
+// certain pairs each unpaired row whose best fit is one row whose best fit it is, and answers
+// whether it paired any.
+func (p *pairing) certain(c *comparer) bool {
+	scores := make([][]int, len(p.left))
+	for l := range p.left {
+		if p.pair[l] < 0 {
+			scores[l] = p.fits(c, l)
+		}
+	}
+	bestOf := func(values func(int) int, count int) (int, bool) {
+		best, score, unique := -1, 0, false
+		for k := range count {
+			value := values(k)
+			switch {
+			case value < 0:
+			case best < 0 || value < score:
+				best, score, unique = k, value, true
+			case value == score:
+				unique = false
 			}
 		}
-		for k, r := range right {
-			if best >= 0 && bestScore == 0 {
-				break
-			}
-			if paired[k] || r.Op != l.Op || !c.sameRow(identity, shape, l, r) {
-				continue
-			}
-			if score := c.score(shape, l, r); best < 0 || score < bestScore {
-				best, bestScore = k, score
-			}
-		}
-		if best < 0 {
-			found = append(found, c.unpaired(at, table, shape, l, base))
+		return best, unique
+	}
+	joined := false
+	for l := range p.left {
+		if scores[l] == nil {
 			continue
 		}
-		paired[best] = true
-		found = append(found, c.columns(at, table, shape, l, right[best])...)
+		r, unique := bestOf(func(k int) int { return scores[l][k] }, len(p.right))
+		if !unique {
+			continue
+		}
+		back, alone := bestOf(func(k int) int {
+			if scores[k] == nil {
+				return -1
+			}
+			return scores[k][r]
+		}, len(p.left))
+		if !alone || back != l || p.paired[r] {
+			continue
+		}
+		p.join(c, l, r)
+		joined = true
 	}
-	for k, r := range right {
-		if !paired[k] {
-			found = append(found, c.unpaired(at, table, shape, r, head))
+	return joined
+}
+
+// rest pairs each row still unpaired with the row of the other side it fits best, if any.
+func (p *pairing) rest(c *comparer) {
+	for l := range p.left {
+		if p.pair[l] >= 0 {
+			continue
+		}
+		best, bestScore := -1, 0
+		for r, score := range p.fits(c, l) {
+			if score >= 0 && (best < 0 || score < bestScore) {
+				best, bestScore = r, score
+			}
+		}
+		if best >= 0 {
+			p.join(c, l, best)
+		}
+	}
+}
+
+func (p *pairing) differences(c *comparer) []difference {
+	var found []difference
+	for l, written := range p.left {
+		if p.pair[l] < 0 {
+			found = append(found, c.unpaired(p.at, p.table, p.shape, written, base))
+			continue
+		}
+		found = append(found, p.found[l]...)
+	}
+	for r, written := range p.right {
+		if !p.paired[r] {
+			found = append(found, c.unpaired(p.at, p.table, p.shape, written, head))
 		}
 	}
 	return found

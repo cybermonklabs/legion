@@ -235,6 +235,17 @@ func sideBySide(ctx context.Context, opts options, progress io.Writer) (report, 
 	if err := b.compareLater(ctx, len(requests), log); err != nil {
 		return report{}, err
 	}
+	spans := map[string]any{}
+	for which := range b.cmp.windows {
+		var each [][2]time.Time
+		for _, span := range b.cmp.windows[which] {
+			each = append(each, [2]time.Time{span.start, span.end})
+		}
+		spans[side(which).String()] = map[string]any{"boot": [2]time.Time{b.cmp.boot[which].start, b.cmp.boot[which].end}, "requests": each}
+	}
+	if err := writeJSON(filepath.Join(opts.out, "windows.json"), spans); err != nil {
+		return report{}, err
+	}
 	found := newReport(selected, b.tables, log)
 	found.Base, found.Head = baseCommit, headCommit
 	found.Matched = matchedNotHeldEqual
