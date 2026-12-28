@@ -243,7 +243,7 @@ func (w *world) step(state modelreplay.State) error {
 			return fmt.Errorf("Observe(push): %w", err)
 		}
 	case "scan":
-		if err := w.listener.scanOne(pr(name)); err != nil {
+		if _, err := w.listener.scanOne(pr(name), false); err != nil {
 			return fmt.Errorf("scan %s: %w", name, err)
 		}
 	case "copyToLateSubscriber":

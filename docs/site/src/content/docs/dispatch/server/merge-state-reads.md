@@ -15,10 +15,13 @@ The listener's half is `internal/mergestate`, and `tests/models/stall-notice-env
   Dispatch opens the bucket once for each NATS connection, at the first pass that finds it (`mergestate.Bound`), and writes records through it, but creates no bucket and deletes no record.
 
 - A read is owed only for a pull request with a live subscriber.
-  A listener start owes one read of each retained record with a live subscriber that its interest cache then holds; a record that already owes a read keeps its owed read, so an answer already on its way still settles it, and a start retried after a partial failure skips the records it already owed.
-  Its first scan then owes no second read of a record that start owed and that already holds each of its sessions.
-  The first scan still sends each topic to discovery, since one repository's record cannot show that its topic names no other repository; discovery owes only a record it creates or one a session is new to.
-  A retained clean record the start missed, because its subscriber was not yet in the interest cache, owes one read at the first scan that sees the subscriber, and a session new to a record still owes it a read.
+  A listener start owes one read of each retained record with a live subscriber that its interest cache then holds; a record that already owes a read keeps its owed read, so an answer already on its way still settles it.
+  A record owed a read after the start first listed the bucket, by the start, a webhook or discovery, counts as covered: a start retried after a partial failure skips it, also when an earlier write was stored but not acknowledged.
+  The listener's scans owe no second read of a covered record that already holds each of its sessions, nor of a record discovery made after the start, which a scan first sees then.
+  A retained record the start missed, because its subscriber was not yet in the interest cache, owes one read at the first scan that sees the subscriber, also when it holds a confirmed conflict, since a push may have changed the pull request while the listener could record nothing; a read it already owes stays as it is.
+  The first scan also sends each topic to discovery once, since one repository's record cannot show that its topic names no other repository.
+  A session new to a record owes it a read, and so does a session that returns after its topic's record expired, when the record's own interest lapsed too; a confirmed conflict is copied to such a session instead.
+  A same-process NATS reconnect only moves the interest caches to the new connection: it owes no read.
   A second listener start owes again each record already read.
   The reader adds the second read that confirms a conflict, and the retries below.
   No pass reads a pull request no read is owed for, and no periodic read repairs a lost webhook.
@@ -71,7 +74,7 @@ The listener's half is `internal/mergestate`, and `tests/models/stall-notice-env
 
 - A subscription topic does not name a repository exactly: `site.io` and `site_io` are both `site_io` in a NATS subject.
   For each topic that owes a discovery, the reader lists the App's installations and each matching installation's repositories from GitHub (`githubapp.Client.ReadInstallations`, `githubapp.Client.ReadInstallationRepositoriesByID`), once for all of a pass's discoveries, past the client's ten-minute caches and leaving them as they were.
-  It records every installed repository whose owner and name, spelled as a subject spells them, match the topic's without regard to letter case, and owes each of them a read unless its record already holds a confirmed conflict.
+  It records every installed repository whose owner and name, spelled as a subject spells them, match the topic's without regard to letter case, and owes a read only to a repository it makes a new record for: the scan that owed the discovery has already owed the reads that the topic's existing records need for the sessions it sees, and a topic record can still hold sessions that left.
   A failed list records nothing and is tried again 30 seconds later (`mergestate.LadderWait`).
   A topic no repository matches records nothing and is tried again 10 minutes later (`mergestate.UnresolvedWait`), or at the next pass after a new session subscribes to it.
 
