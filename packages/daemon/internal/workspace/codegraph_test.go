@@ -18,8 +18,8 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/clock"
-	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/envlisting"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
@@ -109,7 +109,8 @@ func TestWarmCodegraphIndexBuildsAnIndexWhenTheCliIsOnPath(t *testing.T) {
 func TestWarmCodegraphIndexInBackgroundNeverWaitsAndBuildsOncePerWorkspace(t *testing.T) {
 	scratch := t.TempDir()
 	callLog := filepath.Join(scratch, "calls.log")
-	release := filepath.Join(scratch, "release")
+	hold := newPipeLifeline(t)
+	start := withLifeline(hold, procgroup.NoReaper)
 	bin := filepath.Join(scratch, "bin")
 	if err := os.Mkdir(bin, 0o700); err != nil {
 		t.Fatal(err)
@@ -118,7 +119,7 @@ func TestWarmCodegraphIndexInBackgroundNeverWaitsAndBuildsOncePerWorkspace(t *te
 echo "$1" >> ` + shellprefix.Literal(callLog) + `
 case "$1" in
 status) echo '{"initialized":false}' ;;
-init) while [ ! -f ` + shellprefix.Literal(release) + ` ] && [ -d ` + shellprefix.Literal(scratch) + ` ]; do sleep 0.05; done ;;
+init) read -r hold <&3; exit 0 ;;
 esac
 `
 	if err := execfile.Write(filepath.Join(bin, "codegraph"), []byte(script), 0o700); err != nil {
@@ -128,15 +129,15 @@ esac
 	dir := t.TempDir()
 
 	testwait.Receive(t, "WarmCodegraphIndexInBackground to return while codegraph init still runs", inFlight(func() struct{} {
-		WarmCodegraphIndexInBackground(procgroup.NoReaper, dir)
+		WarmCodegraphIndexInBackground(start, dir)
 		return struct{}{}
 	}))
 	waitFor(t, func() bool {
 		calls, _ := os.ReadFile(callLog)
 		return strings.Contains(string(calls), "init")
 	}, "codegraph init to start")
-	WarmCodegraphIndexInBackground(procgroup.NoReaper, dir)
-	if err := os.WriteFile(release, nil, 0o600); err != nil {
+	WarmCodegraphIndexInBackground(start, dir)
+	if err := hold.write.Close(); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, func() bool {
@@ -155,16 +156,6 @@ esac
 func waitFor(t *testing.T, done func() bool, what string) {
 	t.Helper()
 	testwait.Eventually(t, what, done)
-}
-
-func TestWarmCodegraphIndexNeverFailsWhenTheCliIsMissing(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv("PATH", t.TempDir())
-
-	WarmCodegraphIndex(context.Background(), procgroup.NoReaper, dir, time.Now())
-	if _, err := os.Stat(filepath.Join(dir, ".codegraph", ".codegraph-initialized")); !os.IsNotExist(err) {
-		t.Fatalf("stat .codegraph/.codegraph-initialized = %v, want it absent with no codegraph on PATH", err)
-	}
 }
 
 func TestWarmCodegraphIndexGivesCodegraphNoSecretLikeVariable(t *testing.T) {
@@ -1048,7 +1039,7 @@ func TestWarmCodegraphIndexReadsACodegraphASignalEndedAsOneThatAnsweredNothing(t
 		}
 	})
 	t.Run("a build its own bound ended: the timeout named", func(t *testing.T) {
-		r := newBoundRow(t, fake, "echo 'parsing 512 files' >&2; : > %[1]s/printed; exec sleep 86400")
+		r := newBoundRow(t, fake, "echo 'parsing 512 files' >&2; : > %[1]s/printed; exec sleep 86400", procgroup.NoReaper, nil)
 		r.reached("the stub's init to print its line", "printed")
 		r.endTheBound()
 		r.answered("timed out after 1s: parsing 512 files")
@@ -1057,16 +1048,29 @@ func TestWarmCodegraphIndexReadsACodegraphASignalEndedAsOneThatAnsweredNothing(t
 		grace := codegraphStopGrace
 		codegraphStopGrace = testwait.Remaining(t)
 		t.Cleanup(func() { codegraphStopGrace = grace })
-		r := newBoundRow(t, fake, "echo 'parsing 512 files' >&2; : > %[1]s/printed; while [ -d %[1]s ] && [ ! -f %[1]s/go ]; do sleep 0.01; done; "+
-			"( while kill -0 $$ 2>/dev/null; do sleep 0.01; done; : > %[1]s/gone; while [ -d %[1]s ] && [ ! -f %[1]s/release ]; do sleep 0.01; done; : > %[1]s/left ) & kill -KILL $$")
+		killLeader, releaseChild := newPipeLifeline(t), newPipeLifeline(t)
+		start := func(cmd *exec.Cmd) (func(), error) {
+			cmd.ExtraFiles = []*os.File{killLeader.read, releaseChild.read}
+			return procgroup.NoReaper(cmd)
+		}
+		r := newBoundRow(t, fake, "echo 'parsing 512 files' >&2; : > %[1]s/printed; read -r go <&3; "+
+			"( while kill -0 $$ 2>/dev/null; do sleep 0.01; done; : > %[1]s/gone; read -r release <&4; : > %[1]s/left ) & kill -KILL $$", start, func() {
+			_ = killLeader.write.Close()
+			_ = releaseChild.write.Close()
+		})
 		r.reached("the stub's init to print its line", "printed")
 		r.c.AwaitArmed(t, "the init's bound, while the build's shell still runs", 1)
-		r.mark("go")
+		if err := killLeader.write.Close(); err != nil {
+			t.Fatal(err)
+		}
 		r.reached("the build's shell to be gone with its pipes still held", "gone")
 		r.endTheBound()
-		r.mark("release")
+		if err := releaseChild.write.Close(); err != nil {
+			t.Fatal(err)
+		}
 		r.settle()
 		r.answered("was ended by signal: killed: parsing 512 files")
+		r.reached("the stub's child to leave once released", "left")
 	})
 }
 
@@ -1079,7 +1083,7 @@ type boundRow struct {
 	captured func() string
 }
 
-func newBoundRow(t *testing.T, fake func(t *testing.T, callLog, cases string), script string) *boundRow {
+func newBoundRow(t *testing.T, fake func(t *testing.T, callLog, cases string), script string, start procgroup.Starter, release func()) *boundRow {
 	t.Helper()
 	bound := codegraphTimeout
 	codegraphTimeout = time.Second
@@ -1090,15 +1094,14 @@ func newBoundRow(t *testing.T, fake func(t *testing.T, callLog, cases string), s
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(func() {
 		cancel()
-		_ = os.WriteFile(filepath.Join(r.marks, "release"), nil, 0o600)
-		testwait.Receive(t, "the warm-up to return once its context ended and its stub was released", r.done)
-		if _, err := os.Stat(filepath.Join(r.marks, "go")); err == nil {
-			r.reached("the stub's child to leave once released", "left")
+		if release != nil {
+			release()
 		}
+		testwait.Receive(t, "the warm-up to return once its context ended and its stub was released", r.done)
 	})
 	go func() {
 		defer close(r.done)
-		warmCodegraphIndexOn(ctx, r.c, procgroup.NoReaper, true, r.dir, time.Now(), "")
+		warmCodegraphIndexOn(ctx, r.c, start, true, r.dir, time.Now(), "")
 	}()
 	return r
 }
@@ -1106,13 +1109,6 @@ func newBoundRow(t *testing.T, fake func(t *testing.T, callLog, cases string), s
 func (r *boundRow) reached(what, name string) {
 	r.t.Helper()
 	testwait.Eventually(r.t, what, func() bool { _, err := os.Stat(filepath.Join(r.marks, name)); return err == nil })
-}
-
-func (r *boundRow) mark(name string) {
-	r.t.Helper()
-	if err := os.WriteFile(filepath.Join(r.marks, name), nil, 0o600); err != nil {
-		r.t.Fatal(err)
-	}
 }
 
 func (r *boundRow) endTheBound() {

@@ -20,7 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-func mainRecordExcerpts(ctx context.Context, q store.Queryer, fromID string, version int, excerpts map[Target]model.GraphExcerpt) ([]Target, error) {
+func mainRecordExcerpts(ctx context.Context, q BatchQueryer, fromID string, version int, excerpts map[Target]model.GraphExcerpt) ([]Target, error) {
 	kinds, ids, blockIDs, texts := mainExcerptColumns(excerpts)
 	moved, err := scanTargets(q.Query(ctx, `
 		with e(kind, id, block_id, text) as (select * from unnest($3::text[], $4::text[], $5::text[], $6::text[])),
@@ -219,7 +219,7 @@ func mainMarkStaleExcerpts(ctx context.Context, q Execer) (int64, error) {
 
 type excerptBuild struct {
 	previous    bool
-	record      func(context.Context, store.Queryer, string, int, map[Target]model.GraphExcerpt) ([]Target, error)
+	record      func(context.Context, BatchQueryer, string, int, map[Target]model.GraphExcerpt) ([]Target, error)
 	queueRecord func(*store.WriteBatch, string, int, map[Target]model.GraphExcerpt)
 	moved       func(context.Context, store.Queryer, string, int, []Target, map[Target]model.GraphExcerpt) ([]Target, error)
 	clear       func(*store.WriteBatch, string)
@@ -861,7 +861,7 @@ func (o *excerptOracle) each(step string, write func(excerptSide) any) {
 func (o *excerptOracle) routeEdges(s excerptSide, target Target, answered bool) []Edge {
 	o.t.Helper()
 	ctx := context.Background()
-	edges, err := Edges(ctx, s.database.Pool, privateAuthor, Query{Origins: testOrigins, Direction: "in", Kind: target.Kind, ID: target.ID})
+	edges, err := Edges(ctx, s.database.Pool, recordedReader(o.t, s.database.Pool, privateAuthor), Query{Origins: testOrigins, Direction: "in", Kind: target.Kind, ID: target.ID})
 	if err != nil {
 		o.t.Fatalf("%s's edges into %s/%s: %v", s.name, target.Kind, target.ID, err)
 	}

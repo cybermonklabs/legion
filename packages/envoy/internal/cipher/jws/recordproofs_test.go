@@ -22,8 +22,6 @@ import (
 
 var proofFixturesOut = flag.String("out", "", "directory for explicitly recorded synthetic proof serialization fixtures")
 
-// TestRecordProofSerializationFixtures runs only with the recordproofs build tag and an explicit
-// output directory. Normal authentication and ordinary tests never acquire recording behavior.
 func TestRecordProofSerializationFixtures(t *testing.T) {
 	if *proofFixturesOut == "" {
 		t.Fatal("set -out to a fixture directory under $TMPDIR")

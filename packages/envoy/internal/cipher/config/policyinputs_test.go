@@ -59,10 +59,6 @@ func TestPolicyInputsAndLoadShareOneResolvedDescriptor(t *testing.T) {
 	}
 }
 
-// TestAnImageDefaultChangesTheSharedPolicyDescriptor: BROKER_UPPERCASE_NAMES left unset takes the
-// image's default (uppercaseNamesDefault), and a changed default changes the descriptor, in
-// LoadPolicyInputs and in Load alike, since both read the one parse.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it writes the package variable uppercaseNamesDefault.

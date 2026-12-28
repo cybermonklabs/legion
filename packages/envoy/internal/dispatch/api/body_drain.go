@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
@@ -47,7 +47,8 @@ func (s *server) uploadRefusal(err error) error {
 	return err
 }
 
-var versionHeaders = [...]string{"Deprecation", "Link", "Sunset"}
+// any layer behind it answers (refuseLimitedToken).
+var drainKeptHeaders = [...]string{"Deprecation", "Link", "Sunset", tokenExpiresHeader}
 
 func (s *server) drainBeforeAnswer(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	version, limit, tooLarge := route.Version, route.BodyLimit.Bytes, route.BodyLimit.TooLarge
@@ -124,12 +125,12 @@ func (w *drainingWriter) begin(status int) {
 		return
 	}
 	header := w.ResponseWriter.Header()
-	var kept [len(versionHeaders)][]string
-	for index, name := range versionHeaders {
+	var kept [len(drainKeptHeaders)][]string
+	for index, name := range drainKeptHeaders {
 		kept[index] = header[name]
 	}
 	clear(header)
-	for index, name := range versionHeaders {
+	for index, name := range drainKeptHeaders {
 		if kept[index] != nil {
 			header[name] = kept[index]
 		}
@@ -153,11 +154,16 @@ func (w *drainingWriter) Write(p []byte) (int, error) {
 	return w.ResponseWriter.Write(p)
 }
 
-func (w *drainingWriter) Flush() {
+func (w *drainingWriter) FlushError() error {
 	w.begin(http.StatusOK)
-	if !w.replaced {
-		_ = http.NewResponseController(w.ResponseWriter).Flush()
+	if w.replaced {
+		return nil
 	}
+	return http.NewResponseController(w.ResponseWriter).Flush()
+}
+
+func (w *drainingWriter) Flush() {
+	_ = w.FlushError()
 }
 
 func (w *drainingWriter) Unwrap() http.ResponseWriter {

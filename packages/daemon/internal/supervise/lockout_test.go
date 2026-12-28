@@ -1,7 +1,6 @@
 package supervise
 
 import (
-	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -53,7 +52,7 @@ func TestALockedOutLaunchIsChargedNothingAndNotRelaunched(t *testing.T) {
 	h := newBareHarness(t)
 	lockOut := lockOutOf(h, true)
 	c := queuedClaim()
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)
@@ -70,7 +69,7 @@ func TestALockedOutLaunchIsChargedNothingAndNotRelaunched(t *testing.T) {
 		t.Fatalf("generation = %d, want the locked-out launch %d kept", h.generation(), generation)
 	}
 	h.wantCalls("Spawn", 1)
-	h.wantCalls("Suspend", 0)
+	h.wantCalls("Stop", 0)
 	h.wantCalls("Release", 0)
 
 	h.advance(testBoot)
@@ -79,10 +78,10 @@ func TestALockedOutLaunchIsChargedNothingAndNotRelaunched(t *testing.T) {
 	h.advance(deadline - time.Nanosecond)
 	h.wantState(StateLaunching)
 	h.wantBudgets(Budgets{})
-	h.wantCalls("Suspend", 0)
+	h.wantCalls("Stop", 0)
 	h.advance(time.Nanosecond)
 	h.wantBudgets(Budgets{LaunchFailures: 1})
-	h.wantCalls("Suspend", 1)
+	h.wantCalls("Stop", 1)
 	h.wantCalls("Spawn", 2)
 }
 
@@ -101,7 +100,7 @@ func TestALaunchReleasedFromALockOutHasItsWholeWindowFromTheRelease(t *testing.T
 			h := newBareHarness(t)
 			lockOut := lockOutOf(h, false)
 			c := queuedClaim()
-			if err := h.store.PutClaim(h.ctx, c); err != nil {
+			if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 				t.Fatal(err)
 			}
 			h.start(c)
@@ -121,11 +120,11 @@ func TestALaunchReleasedFromALockOutHasItsWholeWindowFromTheRelease(t *testing.T
 			if h.generation() != generation {
 				t.Fatalf("generation = %d, want the released launch %d kept through its window", h.generation(), generation)
 			}
-			h.wantCalls("Suspend", 0)
+			h.wantCalls("Stop", 0)
 
 			h.advance(time.Nanosecond)
 			h.wantBudgets(Budgets{LaunchFailures: 1})
-			h.wantCalls("Suspend", 1)
+			h.wantCalls("Stop", 1)
 		})
 	}
 }
@@ -134,7 +133,7 @@ func TestALockOutOfAnEarlierGenerationGivesALaunchNoMoreTime(t *testing.T) {
 	h := newBareHarness(t)
 	lockOut := lockOutOf(h, false)
 	c := queuedClaim()
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)
@@ -143,34 +142,6 @@ func TestALockOutOfAnEarlierGenerationGivesALaunchNoMoreTime(t *testing.T) {
 	lockOut.release(h.generation() - 1)
 	h.advance(time.Nanosecond)
 	h.wantBudgets(Budgets{LaunchFailures: 1})
-}
-
-func TestASuspensionHeldOverALockedOutLaunchStillEndsAtItsDeadline(t *testing.T) {
-	h := newHarness(t)
-	suspendedBy(h, SuspendedByDaemon)
-	lockOut := &streamLockOut{clock: h.clock, held: true}
-	h.m.deps.LockedOut = lockOut.read
-	h.must(RequestRuleResume{Claim: h.token, Reason: "it owns its issue's phase"})
-	if err := h.handle(RequestSuspend{Claim: h.token, Reason: "the operator suspended it", By: SuspendedByOperator}); !errors.Is(err, ErrSuspendHeld) {
-		t.Fatalf("operator suspend during launch = %v, want ErrSuspendHeld", err)
-	}
-	generation := h.generation()
-
-	h.advance(deadline - time.Nanosecond)
-	h.wantState(StateLaunching)
-	h.wantCalls("Suspend", 1)
-	h.advance(time.Nanosecond)
-
-	h.wantState(StateSuspended)
-	if got := h.claim(); got.SuspendedBy != SuspendedByOperator || got.SuspensionHeld {
-		t.Fatalf("after the deadline %+v, want the completed operator suspension", got)
-	}
-	h.wantBudgets(Budgets{})
-	if h.generation() != generation {
-		t.Fatalf("generation = %d, want the operator-suspended launch %d kept", h.generation(), generation)
-	}
-	h.wantCalls("Resume", 1)
-	h.wantCalls("Suspend", 2)
 }
 
 func TestAnOlderGenerationsCloseIsNotTheClaimsClose(t *testing.T) {

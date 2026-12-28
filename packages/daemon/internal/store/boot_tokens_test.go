@@ -10,8 +10,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// claimBootTokensVersion is the version of 20261224022101_claim_boot_tokens.
-const claimBootTokensVersion = 20261224022101
+// claimBootTokensVersion is the version of 20261228073802_claim_boot_tokens.
+const claimBootTokensVersion = 20261228073802
 
 // claimBootTokensRelease names the release whose way back the boot tokens migration's header
 // carries, as a failure to read that block names it.
@@ -32,14 +32,14 @@ func TestALaunchKeepsTheBootTokenOfTheLaunchItReplacesAcrossARestart(t *testing.
 	st := migratedStore(t)
 	c := tmuxClaim("claim-worker")
 	c.Generation, c.BootTokenHash = 1, nil
-	if err := st.PutClaim(ctx, c); err != nil {
+	if _, err := st.PutClaim(ctx, c); err != nil {
 		t.Fatalf("put the claim before its first token: %v", err)
 	}
 	c.BootTokenHash = supervise.HashBootToken("generation 1")
-	if err := st.PutClaim(ctx, c); err != nil {
+	if _, err := st.PutClaim(ctx, c); err != nil {
 		t.Fatalf("put the first launch: %v", err)
 	}
-	if err := st.PutClaim(ctx, c); err != nil {
+	if _, err := st.PutClaim(ctx, c); err != nil {
 		t.Fatalf("put the same launch again: %v", err)
 	}
 	if kept := keptBootTokens(t, st, c); kept != 0 {
@@ -48,7 +48,7 @@ func TestALaunchKeepsTheBootTokenOfTheLaunchItReplacesAcrossARestart(t *testing.
 	for generation := uint64(2); generation <= 11; generation++ {
 		c.Generation = generation
 		c.BootTokenHash = supervise.HashBootToken(fmt.Sprintf("generation %d", generation))
-		if err := st.PutClaim(ctx, c); err != nil {
+		if _, err := st.PutClaim(ctx, c); err != nil {
 			t.Fatalf("put launch %d: %v", generation, err)
 		}
 		if generation == 2 {
@@ -81,7 +81,7 @@ func TestALaunchWrittenByNoCodeOfThisReleaseStillKeepsTheTokenItReplaces(t *test
 	st := migratedStore(t)
 	c := tmuxClaim("claim-worker")
 	c.Generation, c.BootTokenHash = 4, supervise.HashBootToken("generation 4")
-	if err := st.PutClaim(ctx, c); err != nil {
+	if _, err := st.PutClaim(ctx, c); err != nil {
 		t.Fatalf("put the first launch: %v", err)
 	}
 	for generation := 5; generation <= 6; generation++ {
@@ -142,7 +142,7 @@ func TestTheBootTokensMigrationKeepsOnlyTheHashesReplacedAfterIt(t *testing.T) {
 		t.Fatalf("migration invented %d previous hashes, want none", kept)
 	}
 	c.Generation, c.BootTokenHash = 3, supervise.HashBootToken("generation 3")
-	if err := st.PutClaim(ctx, c); err != nil {
+	if _, err := st.PutClaim(ctx, c); err != nil {
 		t.Fatalf("put the launch after the migration: %v", err)
 	}
 	read, generation, found, err := st.ClaimByPriorBootTokenHash(ctx, supervise.HashBootToken("generation 2"))
@@ -162,7 +162,7 @@ func TestAClaimsDeletionTakesItsKeptBootTokens(t *testing.T) {
 	c := tmuxClaim("claim-worker")
 	for generation := uint64(1); generation <= 3; generation++ {
 		c.Generation, c.BootTokenHash = generation, supervise.HashBootToken(fmt.Sprintf("generation %d", generation))
-		if err := st.PutClaim(ctx, c); err != nil {
+		if _, err := st.PutClaim(ctx, c); err != nil {
 			t.Fatalf("put launch %d: %v", generation, err)
 		}
 	}

@@ -327,8 +327,8 @@ func (s *server) decodeInboxAsks(ctx context.Context, rows []inbox.AskRow, bound
 	_, atCut := asof.CutFrom(ctx)
 	for index, row := range rows {
 		var opened *int64
-		var rankID, rankTitle, rankRank *string
-		ask, err := scanInboxAsk(row.Row, &opened, &rankID, &rankTitle, &rankRank)
+		var rankID, rankTitle, rankRank, scope *string
+		ask, err := scanInboxAsk(row.Row, &opened, &rankID, &rankTitle, &rankRank, &scope)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -336,10 +336,11 @@ func (s *server) decodeInboxAsks(ctx context.Context, rows []inbox.AskRow, bound
 			return nil, nil, missingAskOpenedEvent(ask.ID)
 		}
 		ask.OpenedEventID = opened
+		ask.Scope = model.ScopeNamed(scope)
 		if rankID != nil {
 			ranks[index] = &meInboxPriorityRank{ID: *rankID, Name: derefString(rankTitle), Rank: derefString(rankRank)}
 		}
-		thread, err := decodeAskThreadParts(row)
+		thread, err := decodeAskThreadParts(ctx, row)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -376,14 +377,18 @@ func (s *server) decodeInboxAsks(ctx context.Context, rows []inbox.AskRow, bound
 	return reads, ranks, nil
 }
 
-func decodeAskThreadParts(row inbox.AskRow) (askThreadParts, error) {
+func decodeAskThreadParts(ctx context.Context, row inbox.AskRow) (askThreadParts, error) {
 	parts := askThreadParts{replies: []model.Comment{}, edits: []model.AskEdit{}, followers: []model.AskFollower{}}
+	replyScopes := make(map[string]model.TextScope, len(row.Replies))
 	for _, record := range row.Replies {
 		var askID string
-		comment, err := scanComment(record, &askID)
+		var bodyScope, blockScope *string
+		comment, err := scanComment(record, &askID, &bodyScope, &blockScope)
 		if err != nil {
 			return askThreadParts{}, fmt.Errorf("scan inbox ask reply: %w", err)
 		}
+		comment.Scope = model.ScopeNamed(bodyScope)
+		replyScopes[comment.ID] = model.ScopeNamed(blockScope)
 		parts.replies = append(parts.replies, comment)
 	}
 	sides := make(map[string]commentSideRows)
@@ -393,9 +398,13 @@ func decodeAskThreadParts(row inbox.AskRow) (askThreadParts, error) {
 		}
 	}
 	blocks := map[refs.ItemKind]map[string]*model.ReplyBlock{refs.ItemAsk: {}, refs.ItemComment: {}}
+	var seesStatusProject func(string) bool
+	if viewerHidesRows(ctx) {
+		seesStatusProject = projectSeen(ctx)
+	}
 	for kind, records := range map[refs.ItemKind][]inbox.Record{refs.ItemAsk: row.AskBlocks, refs.ItemComment: row.CommentBlocks} {
 		for _, record := range records {
-			replyID, block, err := refs.ScanReplyBlock(record, kind)
+			replyID, block, err := refs.ScanReplyBlock(record, kind, seesStatusProject)
 			if err != nil {
 				return askThreadParts{}, err
 			}
@@ -416,6 +425,9 @@ func decodeAskThreadParts(row inbox.AskRow) (askThreadParts, error) {
 			if block, read := blocks[replyBlockOwner(*comment.RepliesToBlock)][comment.ID]; read {
 				comment.ReplyBlock = block
 			}
+		}
+		if comment.ReplyBlock != nil {
+			comment.ReplyBlock.Scope = replyScopes[comment.ID]
 		}
 	}
 	for _, record := range row.Edits {

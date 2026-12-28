@@ -185,16 +185,14 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 		t.Fatalf("open the store: %v", err)
 	}
 	t.Cleanup(r.st.Close)
-	if _, err := r.st.Migrate(ctx); err != nil {
-		t.Fatalf("migrate the store: %v", err)
-	}
+	migrateTestStore(t, ctx, r.cfg.PostgresDSN, r.st)
 	root := proofCheckoutRoot(t)
 	if opts.dispatch {
 		var env []string
 		if opts.dispatchTokenFile != "" {
 			env = []string{"ENVOY_URL=" + r.front.url, "ENVOY_ACCOUNT_TOKEN_FILE=" + opts.dispatchTokenFile}
 		}
-		r.scratch = startScratchDispatchOn(t, scratchDispatchOptions{root: root, natsURL: r.nats.dispatchURL, binary: opts.dispatchBinary, env: append(env, opts.dispatchEnv...)})
+		r.scratch = startScratchDispatchOn(t, scratchDispatchOptions{root: root, natsURL: r.nats.dispatchURL, natsSetupURL: r.nats.fixtureURL, binary: opts.dispatchBinary, env: append(env, opts.dispatchEnv...)})
 	}
 
 	work := t.TempDir()

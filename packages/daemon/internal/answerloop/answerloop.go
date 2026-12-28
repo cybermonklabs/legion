@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math/rand/v2"
 	"slices"
 	"strings"
 	"sync"
@@ -31,6 +32,7 @@ type Store interface {
 	ReceiveQuestion(ctx context.Context, q store.AnswerQuestion) (store.AnswerQuestion, bool, error)
 	OpenQuestions(ctx context.Context, project string) ([]store.AnswerQuestion, error)
 	UpdateQuestion(ctx context.Context, q store.AnswerQuestion, from ...store.QuestionState) error
+	NoteForwardRefusal(ctx context.Context, id string) error
 	DeliverForward(ctx context.Context, q store.AnswerQuestion, notice workerevent.Event, from ...store.QuestionState) error
 	AnswerToolCalls(ctx context.Context, question string) ([]store.AnswerToolCall, error)
 	FinishAnswerToolCall(ctx context.Context, question string, seq int, result string, exit *int, at time.Time) error
@@ -42,6 +44,7 @@ type Dispatch interface {
 	Reader
 	ReplyToMessage(ctx context.Context, messageID string, attempt int, session, body string) error
 	ReplyToComment(ctx context.Context, commentID, target string, attempt int, session, body string) error
+	ReplyToDirectPost(ctx context.Context, commentID, target string, attempt int, session, body string) error
 	ReplyOnAsk(ctx context.Context, issue, askID, session, body string) error
 	ReplyInThread(ctx context.Context, issue, commentID, session, body string) error
 }
@@ -141,6 +144,7 @@ const (
 	ReasonNoPrice        Reason = Reason(answer.NoPrice)
 	ReasonUnmetered      Reason = Reason(answer.Unmetered)
 	ReasonPostRefused    Reason = "post_refused"
+	ReasonPostNoRoute    Reason = "post_no_route"
 )
 
 type Config struct {
@@ -162,6 +166,8 @@ type Config struct {
 	Answer          func(ctx context.Context, req answer.Request) (answer.Reply, error)
 	Paused          func() bool
 	Now             func() time.Time
+	Sleep           func(ctx context.Context, d time.Duration) error
+	Rand            func() float64
 	Log             *slog.Logger
 	Sweep           time.Duration
 }
@@ -197,6 +203,12 @@ func New(cfg Config) (*Loop, error) {
 	}
 	if cfg.Log == nil {
 		cfg.Log = slog.Default()
+	}
+	if cfg.Sleep == nil {
+		cfg.Sleep = sleep
+	}
+	if cfg.Rand == nil {
+		cfg.Rand = rand.Float64
 	}
 	return &Loop{cfg: cfg, wake: make(chan struct{}, 1), running: map[string]bool{}, kept: map[string]bool{}}, nil
 }

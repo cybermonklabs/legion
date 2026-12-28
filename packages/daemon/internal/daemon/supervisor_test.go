@@ -187,7 +187,7 @@ type relaunchingStore struct {
 	currentHash []byte
 	current     supervise.Claim
 	supervisetest.Holds
-	retirementMark int64
+	supervisetest.AnsweredMarks
 }
 
 func (s *relaunchingStore) ClaimByBootTokenHash(_ context.Context, hash []byte) (supervise.Claim, bool, error) {
@@ -199,16 +199,11 @@ func (s *relaunchingStore) ClaimByBootTokenHash(_ context.Context, hash []byte) 
 	return supervise.Claim{}, false, nil
 }
 
-// StampStop is the store's mark of a retired claim's stop, which no case here reads.
-func (s *relaunchingStore) StampStop(context.Context, claim.Token, int64) (bool, error) {
-	return false, nil
-}
-
 func (*relaunchingStore) ClaimByPriorBootTokenHash(context.Context, []byte) (supervise.Claim, uint64, bool, error) {
 	return supervise.Claim{}, 0, false, nil
 }
 
-func (s *relaunchingStore) PutClaim(_ context.Context, c supervise.Claim) error {
+func (s *relaunchingStore) PutClaim(_ context.Context, c supervise.Claim) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	held := s.current.PodReplacement
@@ -218,25 +213,19 @@ func (s *relaunchingStore) PutClaim(_ context.Context, c supervise.Claim) error 
 	}
 	s.currentHash = c.BootTokenHash
 	s.current = c
-	return nil
+	return c.Over, nil
 }
 
-func (s *relaunchingStore) ReleaseHolds(ctx context.Context, c supervise.Claim, holds []supervise.Hold) ([]supervise.Hold, error) {
+func (s *relaunchingStore) ReleaseHolds(ctx context.Context, c supervise.Claim, holds []supervise.Hold) ([]supervise.Hold, bool, error) {
 	return s.Holds.ReleaseWith(ctx, s.PutClaim, c, holds)
 }
 
 func (s *relaunchingStore) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Claim, error) {
-	return c, s.PutClaim(ctx, c)
+	_, err := s.PutClaim(ctx, c)
+	return c, err
 }
 
 func (s *relaunchingStore) CheckLaunch(context.Context, supervise.Claim) error { return nil }
-
-func (s *relaunchingStore) NextRetirementMark(context.Context) (int64, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.retirementMark++
-	return s.retirementMark, nil
-}
 
 func (s *relaunchingStore) HoldPodReplacement(_ context.Context, token claim.Token, round string, opened time.Time, hold supervise.PodReplacementHold) (bool, error) {
 	s.mu.Lock()
@@ -264,11 +253,11 @@ func (s *relaunchingStore) PutDelivery(context.Context, claim.Token, supervise.D
 	return nil
 }
 
-func (s *relaunchingStore) PutClaimAndDelivery(ctx context.Context, c supervise.Claim, _ supervise.Delivery) error {
+func (s *relaunchingStore) PutClaimAndDelivery(ctx context.Context, c supervise.Claim, _ supervise.Delivery) (bool, error) {
 	return s.PutClaim(ctx, c)
 }
 
-func (s *relaunchingStore) RetireDelivery(ctx context.Context, c supervise.Claim, _ string) error {
+func (s *relaunchingStore) RetireDelivery(ctx context.Context, c supervise.Claim, _ string) (bool, error) {
 	return s.PutClaim(ctx, c)
 }
 
@@ -301,12 +290,14 @@ func TestHelloResolverResolvesAgainAfterRestorationSoARelaunchDuringTheHoldIsNot
 		err   error
 	}
 	rewrite := func(ctx context.Context, recording supervise.Store, c supervise.Claim) error {
-		c.State = supervise.StateLaunchUncertain
-		return recording.PutClaim(ctx, c)
+		c.State = supervise.StateLaunching
+		_, err := recording.PutClaim(ctx, c)
+		return err
 	}
 	release := func(ctx context.Context, recording supervise.Store, c supervise.Claim) error {
 		c.State = supervise.StateQueued
-		return recording.PutClaim(ctx, c)
+		_, err := recording.PutClaim(ctx, c)
+		return err
 	}
 
 	for _, tc := range []struct {
@@ -316,7 +307,7 @@ func TestHelloResolverResolvesAgainAfterRestorationSoARelaunchDuringTheHoldIsNot
 	}{
 		{name: "generation 1 stored launching: restore's rewrite records it", seeded: supervise.StateLaunching, first: rewrite},
 		{name: "generation 1 stored queued after a release: restore's rewrite records it", seeded: supervise.StateQueued, first: rewrite},
-		{name: "generation 1 stored launch_uncertain: its release records it", seeded: supervise.StateLaunchUncertain, first: release},
+		{name: "generation 1 stored launching with no process: its release records it", seeded: supervise.StateLaunching, first: release},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			store := &relaunchingStore{}
@@ -329,7 +320,7 @@ func TestHelloResolverResolvesAgainAfterRestorationSoARelaunchDuringTheHoldIsNot
 				Token: claim.Token("a-claim"), Generation: 1, BootTokenHash: supervise.HashBootToken(boot1),
 				State: tc.seeded,
 			}
-			if err := store.PutClaim(ctx, generation1); err != nil {
+			if _, err := store.PutClaim(ctx, generation1); err != nil {
 				t.Fatalf("write generation 1's claim: %v", err)
 			}
 
@@ -353,7 +344,7 @@ func TestHelloResolverResolvesAgainAfterRestorationSoARelaunchDuringTheHoldIsNot
 			if err := tc.first(ctx, recording, generation1); err != nil {
 				t.Fatalf("write generation 1's claim: %v", err)
 			}
-			if err := recording.PutClaim(ctx, supervise.Claim{
+			if _, err := recording.PutClaim(ctx, supervise.Claim{
 				Token: claim.Token("a-claim"), Generation: 2, BootTokenHash: supervise.HashBootToken(boot2),
 			}); err != nil {
 				t.Fatalf("write generation 2's claim: %v", err)
@@ -461,7 +452,7 @@ func TestHelloResolverAnswersAReplacedTokenOfAnUnsupervisedClaimAsUnknown(t *tes
 	}
 }
 
-func TestHelloResolverAnswersAReplacedTokenOfAnEvictedRetiredClaimAsStale(t *testing.T) {
+func TestHelloResolverAnswersAReplacedTokenOfAStoppedClaimAsStale(t *testing.T) {
 	t.Parallel()
 	db := newObservedRig(t)
 	r := newIssueRig(t)
@@ -472,15 +463,15 @@ func TestHelloResolverAnswersAReplacedTokenOfAnEvictedRetiredClaimAsStale(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	retired := supervise.Claim{Token: token, Project: r.project, Tree: "LEGION-883", Issue: "LEGION-883", Role: claim.RoleTester, State: supervise.StateRetired, Generation: 2}
-	if err := db.claims.PutClaim(ctx, retired); err != nil {
+	stopped := supervise.Claim{Token: token, Project: r.project, Tree: "LEGION-883", Issue: "LEGION-883", Role: claim.RoleTester, State: supervise.StateQueued, Generation: 2}
+	if _, err := db.claims.PutClaim(ctx, stopped); err != nil {
 		t.Fatal(err)
 	}
 
-	resolve := r.sup.helloResolver(api.NewBootTokens(priorTokenStore{claim: retired, generation: 1}), time.Second)
+	resolve := r.sup.helloResolver(api.NewBootTokens(priorTokenStore{claim: stopped, generation: 1}), time.Second)
 	launched, generation, stale, known, err := resolve("an-older-boot-token")
 	if err != nil || !known || !stale || launched != token || generation != 1 {
-		t.Fatalf("the hello of the evicted retired claim's replaced generation = (%q, %d, stale=%t, known=%t, %v), want (%s, 1, stale, known, nil)", launched, generation, stale, known, err, token)
+		t.Fatalf("the hello of the stopped claim's replaced generation = (%q, %d, stale=%t, known=%t, %v), want (%s, 1, stale, known, nil)", launched, generation, stale, known, err, token)
 	}
 	if got := r.sup.count(); got != 0 {
 		t.Errorf("the stale hello left %d machines in the supervisor, want none", got)
@@ -561,8 +552,8 @@ func TestARegistrationInFlightWhenTheStopCutsItsLaunchShortIsRestoredAsAnUnfinis
 	if len(unfinished) != 1 || unfinished[0] != token {
 		t.Fatalf("the next boot's unfinished launches = %v, want %s", unfinished, token)
 	}
-	if restored, _ := next.Machine(token); restored.Claim().State != supervise.StateLaunchUncertain || restored.Claim().Locator != nil {
-		t.Fatalf("the next boot restored %+v, want launch_uncertain with no process", restored.Claim())
+	if restored, _ := next.Machine(token); restored.Claim().State != supervise.StateLaunching || restored.Claim().Locator != nil {
+		t.Fatalf("the next boot restored %+v, want launching with no process", restored.Claim())
 	}
 }
 
@@ -602,23 +593,23 @@ func TestALiveClaimStoredWithNoProcessIsRestoredAsAnUnfinishedLaunchAndRelaunche
 				t.Fatalf("the unfinished launches = %v, want %s", unfinished, token)
 			}
 			m, _ := sup.Machine(token)
-			if c := m.Claim(); c.State != supervise.StateLaunchUncertain || c.Locator != nil || len(c.CapabilityHash) != 0 || c.Enrollment != nil {
-				t.Fatalf("restored %+v, want launch_uncertain with no process, capability or enrollment", c)
+			if c := m.Claim(); c.State != supervise.StateLaunching || c.Locator != nil || len(c.CapabilityHash) != 0 || c.Enrollment != nil {
+				t.Fatalf("restored %+v, want launching with no process, capability or enrollment", c)
 			}
 			store.mu.Lock()
 			written := store.claims[token]
 			store.mu.Unlock()
-			if written.State != supervise.StateLaunchUncertain || len(written.CapabilityHash) != 0 || written.Enrollment != nil {
-				t.Fatalf("the store holds %+v, want launch_uncertain with no capability or enrollment", written)
+			if written.State != supervise.StateLaunching || len(written.CapabilityHash) != 0 || written.Enrollment != nil {
+				t.Fatalf("the store holds %+v, want launching with no capability or enrollment", written)
 			}
-			if claims[0].State != supervise.StateLaunchUncertain || len(claims[0].CapabilityHash) != 0 || claims[0].Enrollment != nil {
-				t.Fatalf("the boot's claims hold %+v, want launch_uncertain with no capability or enrollment for its later passes", claims[0])
+			if claims[0].State != supervise.StateLaunching || len(claims[0].CapabilityHash) != 0 || claims[0].Enrollment != nil {
+				t.Fatalf("the boot's claims hold %+v, want launching with no capability or enrollment for its later passes", claims[0])
 			}
 
 			testwait.Eventually(t, "the stale enrollment to be revoked", func() bool {
 				return slices.Equal(enroller.revocations(), []string{enrollment.ID})
 			})
-			if got := logs.String(); !strings.Contains(got, "restoring a launch the previous daemon did not finish as launch_uncertain") ||
+			if got := logs.String(); !strings.Contains(got, "restoring a launch the previous daemon did not finish as launching") ||
 				!strings.Contains(got, "stored="+string(state)) {
 				t.Errorf("logged %q, want the repair named with the state it was stored in", got)
 			}
@@ -705,7 +696,7 @@ func (r *issueRig) readyOn(issue string, role claim.Role, conn runtime.Conn) (cl
 		r.t.Fatalf("the token of %s: %v", role, err)
 	}
 	machine, _, err := createPinnedForTest(r.t, r.sup, r.ctx, supervise.Claim{Token: token, Project: r.project, Tree: "LEGION-208",
-		Issue: issue, Role: role, State: supervise.StateQueued}, "")
+		Issue: issue, Role: role, State: supervise.StateQueued})
 	if err != nil {
 		r.t.Fatalf("create %s: %v", token, err)
 	}
@@ -933,7 +924,7 @@ func TestSupervisedMachineFindsEachClaimAddedBeforeOrAfterAnother(t *testing.T) 
 	for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleImplementer, claim.RoleTester} {
 		token := mustClaimToken(t, "LEGION-208", role)
 		machine, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208",
-			Issue: "LEGION-208", Role: role, State: supervise.StateQueued}, "")
+			Issue: "LEGION-208", Role: role, State: supervise.StateQueued})
 		if err != nil {
 			t.Fatalf("create %s: %v", token, err)
 		}
@@ -957,7 +948,7 @@ func TestSupervisedReadersRaceWithNoAdd(t *testing.T) {
 		issue := fmt.Sprintf("LEGION-%d", 300+i)
 		token := mustClaimToken(t, issue, claim.RoleImplementer)
 		machine, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: issue, Issue: issue,
-			Role: claim.RoleImplementer, State: supervise.StateQueued}, "")
+			Role: claim.RoleImplementer, State: supervise.StateQueued})
 		if err != nil {
 			t.Errorf("create %s: %v", token, err)
 		}

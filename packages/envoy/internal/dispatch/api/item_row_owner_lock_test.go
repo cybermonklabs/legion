@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -13,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -208,6 +210,154 @@ func holdWriterBehindOwnerLock(t *testing.T, writer string, write lockedItemWrit
 	}
 	testwait.Receive(t, writer+"'s answer once the owner lock was released", answered)
 	write.wrote(t)
+}
+
+func TestACommentResolveQueuedBehindACloseIsRefused(t *testing.T) {
+	t.Parallel()
+	fixture := newItemRowFixture(t, testServerOptions{documentClock: clocktest.Held()}, "Closed meanwhile", "A spec.\n")
+	comment := createThreadComment(t, fixture.handler, fixture.issueKey, map[string]any{"body": "Resolve this."}, "alice")
+	write := fixture.routeWrite(t, "the comment row it resolves",
+		func(handler http.Handler) *httptest.ResponseRecorder {
+			return dispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/resolve", nil, "alice")
+		},
+		func(t *testing.T, answer *httptest.ResponseRecorder) {
+			assertRefusedOnClosedIssue(t, "a resolve that waited out the close", answer)
+			if fixture.commentResolved(t, comment.ID) {
+				t.Error("the refused resolve changed the comment")
+			}
+		})
+	write.meanwhile = func(t *testing.T, holder pgx.Tx) {
+		t.Helper()
+		if tag, err := holder.Exec(context.Background(),
+			`update issues set status = 'done', closed_at = now() where key = $1`, fixture.issueKey); err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("close the issue while resolve waits: %d rows, %v", tag.RowsAffected(), err)
+		}
+	}
+	holdWriterBehindOwnerLock(t, "the comment resolve route", write)
+	var closed bool
+	if err := fixture.database.Pool.QueryRow(t.Context(),
+		`select status = 'done' and closed_at is not null from issues where key = $1`, fixture.issueKey).Scan(&closed); err != nil || !closed {
+		t.Fatalf("the close did not commit: closed=%t, %v", closed, err)
+	}
+}
+
+func TestCurrentResolveAndLabelWritesTakeNoReadPhaseIssueRowLock(t *testing.T) {
+	t.Parallel()
+	for _, resolve := range []bool{true, false} {
+		name := "label addition"
+		if resolve {
+			name = "comment resolve"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			fixture := newItemRowFixture(t, testServerOptions{documentClock: clocktest.Held()}, "No read-phase row lock", "A spec.\n")
+			comment := createThreadComment(t, fixture.handler, fixture.issueKey, map[string]any{"body": "Resolve this."}, "alice")
+			write := fixture.routeWrite(t, name,
+				func(handler http.Handler) *httptest.ResponseRecorder {
+					if resolve {
+						return dispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/resolve", nil, "alice")
+					}
+					return dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+fixture.issueKey,
+						map[string]any{"labels_add": []string{"kept"}}, "alice")
+				},
+				func(t *testing.T, answer *httptest.ResponseRecorder) {
+					if answer.Code != http.StatusOK {
+						t.Fatalf("%s: status=%d body=%s, want 200", name, answer.Code, answer.Body.String())
+					}
+					if resolve {
+						if !fixture.commentResolved(t, comment.ID) {
+							t.Fatal("the successful resolve left the comment unresolved")
+						}
+					} else {
+						var kept bool
+						if err := fixture.database.Pool.QueryRow(t.Context(),
+							`select 'kept' = any(labels) from issues where key = $1`, fixture.issueKey).Scan(&kept); err != nil || !kept {
+							t.Fatalf("the successful PATCH did not keep its label: %t, %v", kept, err)
+						}
+					}
+				})
+			holder, err := fixture.database.Pool.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = holder.Rollback(context.Background()) }()
+			if _, err := holder.Exec(t.Context(),
+				`select 1 from issues where key = $1 for no key update`, fixture.issueKey); err != nil {
+				t.Fatal(err)
+			}
+			answered := make(chan string, 1)
+			finished := false
+			defer func() {
+				_ = holder.Rollback(context.Background())
+				if !finished {
+					testwait.Receive(t, name+" to finish after the owner row is released", answered)
+				}
+			}()
+			go func() { answered <- write.call() }()
+			var early string
+			early, finished = storetest.WaitForQueuedBehind(t, holder, write.pid, answered)
+			if !finished {
+				if _, err := holder.Exec(t.Context(), `select pg_stat_clear_snapshot()`); err != nil {
+					t.Fatal(err)
+				}
+				var statement, state, waitType, waitEvent, xid string
+				var direct, rowWait, commentWritten bool
+				if err := holder.QueryRow(t.Context(), `
+					select a.query, a.state, coalesce(a.wait_event_type, ''),
+						coalesce(a.wait_event, ''), coalesce(a.backend_xid::text, ''),
+						pg_backend_pid() = any(pg_blocking_pids(a.pid)),
+						exists (
+							select 1 from pg_locks waiting join pg_locks holding
+								on holding.locktype = waiting.locktype
+								and holding.transactionid = waiting.transactionid
+							where waiting.pid = a.pid and not waiting.granted
+								and waiting.locktype = 'transactionid' and waiting.mode = 'ShareLock'
+								and holding.pid = pg_backend_pid() and holding.granted
+								and holding.mode = 'ExclusiveLock'
+						),
+						exists (
+							select 1 from comments
+							where id = $2::uuid and xmax::text = a.backend_xid::text
+						)
+					from pg_stat_activity a where a.pid = $1
+				`, write.pid, comment.ID).Scan(&statement, &state, &waitType, &waitEvent, &xid,
+					&direct, &rowWait, &commentWritten); err != nil {
+					t.Fatalf("read %s's active wait before releasing its blocker: %v", name, err)
+				}
+				rig := storeWriterRig{database: fixture.database}
+				held := rig.locksHeld(t, t.Context(), write.pid)
+				waits, err := storetest.LockWaitsOf(t.Context(), holder, write.pid)
+				if err != nil {
+					t.Fatal(err)
+				}
+				statement = normalizedStatement(statement)
+				t.Logf("%s: statement=%q state=%s wait=%s/%s xid=%q direct_blocker=%t holder_xid_wait=%t comment_written=%t held=%v waiting=%s",
+					name, statement, state, waitType, waitEvent, xid, direct, rowWait, commentWritten, held, waits)
+				atWrite := strings.HasPrefix(statement, normalizedStatement(patchRowStatement)) &&
+					slices.Contains(held, tableLock{"issues", rowExclusiveMode})
+				if resolve {
+					atWrite = statement == normalizedStatement(
+						`select project_key, pg_current_xact_id() from issues where key = $1 for no key update`) &&
+						slices.Contains(held, tableLock{"issues", rowShareMode}) &&
+						slices.Contains(held, tableLock{"comments", rowExclusiveMode}) && commentWritten
+				}
+				if state != "active" || !direct || !rowWait || !atWrite {
+					t.Errorf("%s queued on the owner row outside its recognized write phase: statement=%q held=%v waiting=%s",
+						name, statement, held, waits)
+				}
+			}
+			if err := holder.Commit(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if !finished {
+				testwait.Receive(t, name+" to finish after the owner row is released", answered)
+				finished = true
+			} else {
+				t.Errorf("%s finished before queuing on the held owner row: %s", name, early)
+			}
+			write.wrote(t)
+		})
+	}
 }
 
 func holdsTransactionID(t *testing.T, holder pgx.Tx, pid uint32) bool {
@@ -859,7 +1009,11 @@ func (f itemRowFixture) anchorBlockID(t *testing.T, commentID string) string {
 
 func oneConnectionStore(t *testing.T, deps Deps) (*store.Store, uint32) {
 	t.Helper()
-	config := deps.Store.Pool.Config()
+	return oneConnectionStoreOn(t, deps.Store.Pool.Config())
+}
+
+func oneConnectionStoreOn(t *testing.T, config *pgxpool.Config) (*store.Store, uint32) {
+	t.Helper()
 	config.MaxConns = 1
 	config.MinConns = 0
 	config.MinIdleConns = 0

@@ -15,7 +15,7 @@ beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-const ASK_SOURCE = { id: "ask-1", issue: "CORE-1", kind: "ask" } as const;
+const ASK_SOURCE = { document: undefined, id: "ask-1", issue: "CORE-1", kind: "ask" } as const;
 
 function commentEvent(type: "comment.reopened" | "comment.edited"): DispatchEvent {
   return {
@@ -236,6 +236,15 @@ test("eventDescription says a session or a person with no role recorded with no 
   expect(eventDescription(recorded("", person))).toEqual([
     `Check k1 passed at ${payload.commit_sha}, recorded by a person with no role of CORE-9`,
   ]);
+  const hidden = recorded("tester", session);
+  if (hidden.type !== "result.recorded") throw new Error("expected a recorded result");
+  const { issue: _issue, ...visible } = hidden.payload;
+  expect(eventDescription({ ...hidden, payload: visible })).toEqual([
+    `Check k1 passed at ${payload.commit_sha}, recorded by tester`,
+  ]);
+  expect(eventDescription({ ...hidden, payload: { ...visible, role: "" } })).toEqual([
+    `Check k1 passed at ${payload.commit_sha}, recorded by a session with no role`,
+  ]);
 });
 
 test("eventDescription labels an edited ask with its new question", () => {
@@ -296,7 +305,7 @@ test("eventDescription reads a deleted post's events as who deleted it, with no 
   expect(eventDescription(post("message.created", {}))).toEqual([
     {
       prose: "Ship it on Friday.",
-      source: { id: "post-1", issue: "CORE-1", kind: "message" },
+      source: { document: undefined, id: "post-1", issue: "CORE-1", kind: "message" },
       taskComments: WHOLE_TEXT,
       tree: undefined,
     },
@@ -512,6 +521,24 @@ test("eventDescription names the phase and version of a recorded handoff", () =>
   };
 
   expect(eventDescription(event)).toEqual(["Recorded the implement handoff, version 2"]);
+});
+
+test.each([
+  ["issue history", eventDescription, "Run report accepted"],
+  ["activity", activityDescription, "submitted a run report"],
+] as const)("a run report acceptance has a sentence in %s", (_surface, describe, sentence) => {
+  const event: Extract<DispatchEvent, { type: "workflow.report.accepted" }> = {
+    actor: { id: "session-1", kind: "session" },
+    created_at: "2026-10-26T00:00:00Z",
+    id: 7,
+    issue_key: "OPS-52",
+    notify: false,
+    payload: { run: "run-1", receipt: "receipt-1" },
+    seq: 7,
+    type: "workflow.report.accepted",
+  };
+
+  expect(describe(event)).toEqual([sentence]);
 });
 
 test("eventDescription and the activity line name a person's spec edit by its versions", () => {

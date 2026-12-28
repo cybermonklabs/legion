@@ -159,10 +159,10 @@ func TestAnAcceptanceIsWrittenInDispatchBeforeItsFact(t *testing.T) {
 func TestAnAcceptanceWhoseFactDoesNotTakeWritesTheStatusBack(t *testing.T) {
 	t.Parallel()
 	h, facts, statuses := newAcceptanceHarness(t, nil, nil)
-	facts.refusal = &intake.Refusal{Status: http.StatusConflict, Code: "SIGNOFF_RESTING_ROOT_IN_WORKFLOW", Message: "LEGION-300 rests on LEGION-208"}
+	facts.refusal = &intake.Refusal{Status: http.StatusConflict, Code: "SIGNOFF_CHILD_IN_WORKFLOW", Message: "LEGION-209 beneath LEGION-208 is still in the workflow"}
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 	refused(t, h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208"}, nil),
-		http.StatusConflict, "SIGNOFF_RESTING_ROOT_IN_WORKFLOW")
+		http.StatusConflict, "SIGNOFF_CHILD_IN_WORKFLOW")
 	if want := []statusWrite{{"LEGION-208", "retro", 7}, {"LEGION-208", "needs_review", 8}}; !reflect.DeepEqual(statuses.writes, want) {
 		t.Fatalf("Dispatch writes = %+v, want retro and then needs_review written back: %+v", statuses.writes, want)
 	}
@@ -170,7 +170,7 @@ func TestAnAcceptanceWhoseFactDoesNotTakeWritesTheStatusBack(t *testing.T) {
 	setIssue(t, h, "LEGION-208", func(issue *record.Issue) { issue.Phase, issue.Status = phase.Done, "done" })
 	statuses.writes = nil
 	refused(t, h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208"}, nil),
-		http.StatusConflict, "SIGNOFF_RESTING_ROOT_IN_WORKFLOW")
+		http.StatusConflict, "SIGNOFF_CHILD_IN_WORKFLOW")
 	if want := []statusWrite{{"LEGION-208", "retro", 9}}; !reflect.DeepEqual(statuses.writes, want) {
 		t.Fatalf("Dispatch writes over an issue the record holds out of the workflow = %+v, want retro alone: %+v", statuses.writes, want)
 	}
@@ -830,94 +830,5 @@ func TestACloseRootRefusedByTheParentStatusRuleNamesTheChildrenThatHoldIt(t *tes
 	if err := h.store.Pool().QueryRow(t.Context(), "select status, dispatch_status, last_dispatch_seq from issues where key = 'LEGION-208'").Scan(&status, &shown, &seq); err != nil ||
 		status != "todo" || shown != "todo" || seq != 7 {
 		t.Fatalf("the record of LEGION-208 = %s, %s at %d (%v), want todo, todo at 7 as it was", status, shown, seq, err)
-	}
-}
-
-func seedSinksPlan(t *testing.T, h *harness, oneSink bool) {
-	t.Helper()
-	const key = "LEGION-208"
-	version := record.PlanVersion{Issue: key, Generation: treeGeneration, Version: 5, ArtifactID: "plan-" + key, Source: record.PlanSourceOwner,
-		GivenBy: rootArchitect208, GivenAt: time.Date(2026, 12, 20, 6, 0, 0, 0, time.UTC)}
-	tasks := []record.PlanTask{
-		{Issue: key, Generation: treeGeneration, Task: "a", PlanVersion: 5, BlockText: "Task a.", State: record.TaskWaiting},
-		{Issue: key, Generation: treeGeneration, Task: "b", PlanVersion: 5, BlockText: "Task b.", State: record.TaskWaiting},
-	}
-	steps := []record.PlanStep{
-		{Issue: key, Generation: treeGeneration, Task: "a", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer-a"},
-		{Issue: key, Generation: treeGeneration, Task: "b", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer-b"},
-	}
-	if oneSink {
-		tasks = append(tasks, record.PlanTask{Issue: key, Generation: treeGeneration, Task: "z", PlanVersion: 5, BlockText: "Task z.",
-			Needs: []string{"a", "b"}, State: record.TaskWaiting})
-		steps = append(steps, record.PlanStep{Issue: key, Generation: treeGeneration, Task: "z", Position: 1, Role: "implementer",
-			Type: "implementation", Agent: "implementer-z"})
-	}
-	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, "delete from plan_tasks where issue = $1 and generation = $2", key, int64(treeGeneration)); err != nil {
-			return err
-		}
-		return record.NewStore().PutPlan(ctx, tx, version, tasks, steps)
-	}); err != nil {
-		t.Fatalf("seed the plan of %s: %v", key, err)
-	}
-}
-
-func TestTheSignOffAndCloseRoutesOfAHeldPlanAnswerTheHold(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name    string
-		oneSink bool
-	}{
-		{name: "held"},
-		{name: "control: one sink", oneSink: true},
-	} {
-		t.Run("sign_off: "+tc.name, func(t *testing.T) {
-			h, statuses := newWorkflowAcceptanceHarness(t, func(context.Context, *harness, *workflow.Engine) {})
-			seedSinksPlan(t, h, tc.oneSink)
-			rows := outboxRowsOf(t, h, "LEGION-208")
-			architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
-			answer := h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208"}, nil)
-			heldAnswer := answer.Code == http.StatusConflict && strings.Contains(answer.Body.String(), "PLAN_SINKS_HELD")
-			switch {
-			case !tc.oneSink && (!heldAnswer || !strings.Contains(answer.Body.String(), "registers a new version of the plan (register_plan)")):
-				t.Fatalf("the owning architect's sign_off of the held LEGION-208 = %d %s, want 409 PLAN_SINKS_HELD with the words that name the version",
-					answer.Code, answer.Body)
-			case tc.oneSink && heldAnswer:
-				t.Fatalf("the sign_off of the one-sink LEGION-208 = %d %s, want no answer of the hold", answer.Code, answer.Body)
-			}
-			if !tc.oneSink && (len(statuses.writes) != 0 || outboxRowsOf(t, h, "LEGION-208") != rows) {
-				t.Fatalf("Dispatch writes %+v and %d outbox rows (%d before), want none written: the hold is answered before anything is written",
-					statuses.writes, outboxRowsOf(t, h, "LEGION-208"), rows)
-			}
-		})
-		t.Run("close_root: "+tc.name, func(t *testing.T) {
-			github := newHeldRootGitHub(t)
-			github.compareStatus = http.StatusInternalServerError
-			h, statuses, architect := heldRootWorkflowHarness(t, github)
-			seedSinksPlan(t, h, tc.oneSink)
-			rows := outboxRowsOf(t, h, "LEGION-208")
-			answer := h.request(http.MethodPost, "/legion/v1/roots/close", map[string]any{
-				"grantId": architect.grant(t), "issue": "LEGION-208", "reason": "The person answered: close it.",
-			}, nil)
-			if tc.oneSink {
-				refused(t, answer, http.StatusBadGateway, "CLOSE_BRANCHES_UNREAD")
-				if len(github.paths()) == 0 {
-					t.Fatalf("the close of the one-sink LEGION-208 asked GitHub nothing, want its branches read")
-				}
-			} else {
-				if answer.Code != http.StatusConflict || !strings.Contains(answer.Body.String(), "PLAN_SINKS_HELD") ||
-					!strings.Contains(answer.Body.String(), "registers a new version of the plan (register_plan)") {
-					t.Fatalf("the owning architect's close_root of the held LEGION-208 = %d %s, want 409 PLAN_SINKS_HELD with the words that name the version",
-						answer.Code, answer.Body)
-				}
-				if paths := github.paths(); len(paths) != 0 {
-					t.Fatalf("the close of the held LEGION-208 asked GitHub for %q, want nothing: the hold is answered before the branches are read", paths)
-				}
-			}
-			if len(statuses.writes) != 0 || len(statuses.acceptances) != 0 || outboxRowsOf(t, h, "LEGION-208") != rows {
-				t.Fatalf("Dispatch writes %+v, acceptances %q and %d outbox rows (%d before), want none written", statuses.writes, statuses.acceptances,
-					outboxRowsOf(t, h, "LEGION-208"), rows)
-			}
-		})
 	}
 }

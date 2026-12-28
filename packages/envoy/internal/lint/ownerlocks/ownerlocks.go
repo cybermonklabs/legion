@@ -19,7 +19,8 @@ var Analyzer = &analysis.Analyzer{
 }
 
 var OwnerRowLockSites = map[string][]string{
-	"internal/dispatch/events/broker.go": {"lockEventOwner"},
+	"internal/dispatch/events/broker.go":               {"lockEventOwner"},
+	"internal/dispatch/store/issue_last_event_fill.go": {"writeIssueLastEventIDs"},
 }
 
 var ownerLockTables = []string{"issues", "artifacts", "projects", "asks"}
@@ -33,7 +34,26 @@ var (
 	ownerRowTable  = regexp.MustCompile(`\b(?:` + strings.Join(ownerRowTables, "|") + `)\b`)
 )
 
+// Excluded names each package, with the packages under it, whose statements the rule does not
+// read, with the reason.
+var Excluded = map[string]string{
+	report.ModulePath + "/internal/lint": "the code-rule analyzers hold the statements their rules are about as data, such as " +
+		"lockwaits.Exemptions' row locks, and send no statement to Postgres",
+}
+
+func excluded(path string) bool {
+	for prefix := range Excluded {
+		if path == prefix || strings.HasPrefix(path, prefix+"/") {
+			return true
+		}
+	}
+	return false
+}
+
 func run(pass *analysis.Pass) (any, error) {
+	if excluded(strings.TrimSuffix(pass.Pkg.Path(), "_test")) {
+		return nil, nil
+	}
 	folded := pass.ResultOf[sqltext.Analyzer].(*sqltext.Result)
 	for _, file := range folded.Files {
 		if file.Test {
@@ -61,7 +81,7 @@ func run(pass *analysis.Pass) (any, error) {
 			}
 			if rowLockClause.MatchString(statement.Text) && ownerRowTable.MatchString(statement.Text) && !ownerRowLockSite(site.Path, statement) {
 				seen[offence] = true
-				report.Reportf(pass, statement.Expr.Pos(), "%s takes a row lock on %s outside the owner lock's own owner-row locks (ownerlocks.OwnerRowLockSites: events.lockEventOwner): %q. "+
+				report.Reportf(pass, statement.Expr.Pos(), "%s takes a row lock on %s outside the owner lock's own owner-row locks (ownerlocks.OwnerRowLockSites: events.lockEventOwner; store.writeIssueLastEventIDs): %q. "+
 					"Take the owner's advisory lock (store.LockOwner, LockOwners, LockOwnersShared or TryLockOwners) and read the row plainly in the statement after it",
 					place(statement), strings.Join(ownerRowTables, ", "), statement.Text)
 			}

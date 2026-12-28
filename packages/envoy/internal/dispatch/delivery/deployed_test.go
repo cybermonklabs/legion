@@ -170,6 +170,37 @@ func TestDeployedEventWaitsForAShippingRun(t *testing.T) {
 	pass("a failed deploy created after the merge")
 }
 
+// TestAPullRequestSpelledInCapitalsIsReadAsTheDeployRepository: a pull request row keeps GitHub's
+// spelling of its repository, Acme/Widgets, and the settings hold acme/widgets: the waiting line,
+// a deploy's earlier pull requests and the issue.deployed pass all read it.
+func TestAPullRequestSpelledInCapitalsIsReadAsTheDeployRepository(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	settings := seedDeliverySettings(t, ctx, pool)
+	seedDeployedIssues(t, ctx, pool)
+	merged := time.Date(2024, 1, 1, 1, 0, 0, 0, time.UTC)
+	seedMergedPullRequest(t, ctx, pool, "Acme/Widgets", 501, merged, deployedIssue)
+	waiting, err := ListPullRequestsWaitingAt(ctx, pool, settings.DeployRepo, merged.Add(30*time.Minute))
+	if err != nil || len(waiting) != 1 {
+		t.Errorf("the waiting line = %+v, %v; want Acme/Widgets#501", waiting, err)
+	}
+	seedDeployRun(t, ctx, pool, 900, merged.Add(time.Hour), merged.Add(70*time.Minute), DeliveryJobConclusionSuccess)
+	attributeLinearHistory(t, ctx, pool, settings.DeployRepo, settings.Production())
+	deploys, err := ReadDeploys(ctx, pool, settings, merged.Add(30*time.Minute), merged.Add(3*time.Hour))
+	if err != nil || len(deploys.Earlier) != 1 {
+		t.Errorf("the deploy's earlier pull requests = %+v, %v; want Acme/Widgets#501", deploys.Earlier, err)
+	}
+	if written, err := RecordDeployedEvents(ctx, pool, settings, events.NewBroker()); err != nil || written != 1 {
+		t.Errorf("RecordDeployedEvents wrote %d events, %v; want 1", written, err)
+	}
+}
+
+// TestDeployedEventIsWrittenOncePerPullRequest: a pull request attributed to the deploy of a run
+// created after the merge whose production job succeeded writes one issue.deployed on its issue,
+// with the payload the daemon decodes, and sets the marker to the database's now(), not the
+// calling process's clock (here two hours ahead of the database's); a second pass writes none and
+// leaves the marker; a pull request outside the deploy repository, merged before that run, writes
+// none.
 func TestDeployedEventIsWrittenOncePerPullRequest(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -223,19 +254,10 @@ func TestReconcileWritesTheDeployedEvent(t *testing.T) {
 	seedDeployedIssues(t, ctx, pool)
 	seedMergedPullRequest(t, ctx, pool, "acme/widgets", 501, time.Date(2024, 1, 1, 1, 0, 0, 0, time.UTC), deployedIssue)
 
+	seedDeployRun(t, ctx, pool, 900, time.Date(2024, 1, 1, 2, 0, 0, 0, time.UTC),
+		time.Date(2024, 1, 1, 2, 10, 0, 0, time.UTC), DeliveryJobConclusionSuccess)
 	fake := newFakeGitHub(t)
-	fake.handle("POST /graphql", func(w http.ResponseWriter, r *http.Request) {
-		mustEncode(t, w, searchResponseJSON(0, nil, false, ""))
-	})
-	fake.handle("GET /repos/acme/widgets/actions/workflows/.github%2Fworkflows%2Fdeploy.yml/runs", func(w http.ResponseWriter, r *http.Request) {
-		mustEncode(t, w, map[string]any{"total_count": 1, "workflow_runs": []map[string]any{shippedRun(900)}})
-	})
-	fake.handle("GET /repos/acme/widgets/actions/workflows/.github%2Fworkflows%2Fpr-checks.yml/runs", func(w http.ResponseWriter, r *http.Request) {
-		mustEncode(t, w, map[string]any{"total_count": 0, "workflow_runs": []any{}})
-	})
-	fake.handle("GET /repos/acme/widgets/actions/runs/900/jobs", func(w http.ResponseWriter, r *http.Request) {
-		mustEncode(t, w, shippedRunJobs())
-	})
+	answerGitHub(t, fake, nil)
 	fake.handle("GET /repos/acme/widgets/compare/{spec}", func(w http.ResponseWriter, r *http.Request) {
 		if want := fmt.Sprintf("%040d...%040x", 900, 501); r.PathValue("spec") != want {
 			t.Errorf("the attribution compared %s, want %s", r.PathValue("spec"), want)

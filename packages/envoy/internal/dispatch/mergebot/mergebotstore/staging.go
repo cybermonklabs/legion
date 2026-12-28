@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // stagingPassedAtSQL is when staging s's run passed: tested_at, or ended_at for a passing
@@ -120,8 +121,31 @@ func (s *Store) StartStaging(ctx context.Context, staging mergebot.Staging, drop
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	// Serialize starts even when the preceding in-flight row ends between reads.
-	if _, err = tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended($1,0))`, staging.Repo); err != nil {
+	if err = lockStagingStarts(ctx, tx, staging.Repo); err != nil {
 		return false, err
+	}
+	if staging.RequireCurrentGroup {
+		var current bool
+		err = tx.QueryRow(ctx, `select d.judgement > 0 and d.judgement = j.judgement
+			and coalesce(nullif(p.pending,''),p.completed) = d.input
+			from merge_window_decision_inputs d join merge_window_passes p on p.repo=d.repo
+			join merge_bot_judgements j on j.repo=d.repo
+			where d.repo=$1 for share of d,p,j`, staging.Repo).Scan(&current)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, nil
+		}
+		if err != nil || !current {
+			return false, err
+		}
+		var latest uuid.UUID
+		err = tx.QueryRow(ctx, `select id from merge_bot_groups where repo=$1
+			order by judgement desc,pass_at desc,id desc limit 1`, staging.Repo).Scan(&latest)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, nil
+		}
+		if err != nil || latest != staging.Group {
+			return false, err
+		}
 	}
 	// An ending active row may publish a unit hold. Observe that ending before
 	// checking holds, rather than waiting on the unique index after stale reads.
@@ -326,4 +350,8 @@ func (s *Store) RecordStagingRefsDeleted(ctx context.Context, repo string, id uu
 func (s *Store) ClaimStagingStep(ctx context.Context, repo string, interval time.Duration) (bool, error) {
 	tag, err := s.pool.Exec(ctx, `insert into merge_bot_staging_claims(repo,claimed_at) values($1,now()) on conflict(repo) do update set claimed_at=excluded.claimed_at where merge_bot_staging_claims.claimed_at <= excluded.claimed_at-$2::bigint*interval '1 microsecond'`, repo, interval.Microseconds())
 	return tag.RowsAffected() == 1, err
+}
+
+func lockStagingStarts(ctx context.Context, tx pgx.Tx, repo string) error {
+	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtextextended($1,0))`, repo)
 }

@@ -6,6 +6,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -105,8 +107,8 @@ func (s *Service) admitConditionalEdit(ctx context.Context, artifactID string, g
 		return fmt.Errorf("begin the conditional edit queue's admission: %w", err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, conditionalEditQueueLock, conditionalEditQueueLockNamespace, artifactID); err != nil {
-		return fmt.Errorf("lock the document's conditional edit queue: %w", err)
+	if err := lockConditionalEditQueue(ctx, tx, artifactID); err != nil {
+		return err
 	}
 	gate.write.Lock()
 	defer gate.write.Unlock()
@@ -136,6 +138,13 @@ func (s *Service) admitConditionalEdit(ctx context.Context, artifactID string, g
 	gate.mu.Lock()
 	gate.queued++
 	gate.mu.Unlock()
+	return nil
+}
+
+func lockConditionalEditQueue(ctx context.Context, tx pgx.Tx, artifactID string) error {
+	if err := store.ExecLockWait(ctx, tx, conditionalEditQueueLock, conditionalEditQueueLockNamespace, artifactID); err != nil {
+		return fmt.Errorf("lock the document's conditional edit queue: %w", err)
+	}
 	return nil
 }
 

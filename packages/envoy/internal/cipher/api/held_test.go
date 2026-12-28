@@ -71,8 +71,6 @@ type holdBroker struct {
 	client   *ciphertest.Client
 }
 
-// newHoldBroker is a holdBroker over a fresh test server; each of adjust is applied last to the
-// api.Deps it registers, for a test that wires one dependency otherwise.
 func newHoldBroker(t *testing.T, adjust ...func(*api.Deps)) *holdBroker {
 	t.Helper()
 	dispatch := projectaccesstest.NewServer(t, nil, map[string]string{heldAda: projectaccess.MemberFull, servedBob: projectaccess.MemberFull})
@@ -254,12 +252,6 @@ func expectRecordNames(t *testing.T, capture *logtest.Recorder, what string, bod
 	}
 }
 
-// TestHeldSessionRouteIsRefused: a session whose enrollment names a person Dispatch holds is
-// refused 403 MEMBERSHIP_HELD on a session route, before the route runs, and the broker's record of
-// the refusal names the session; bob's is served. While Dispatch refuses the broker's own account
-// every such session is 503 HOLD_UNCHECKABLE, and a pod's, whose enrollment names no person, is
-// asked nothing and served.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
@@ -292,16 +284,6 @@ func TestHeldSessionRouteIsRefused(t *testing.T) {
 	expectServed(t, "a pod's read of its own enrollment, which names no person, while Dispatch refuses the broker's account", status, body)
 }
 
-// TestHeldSessionRereadIsRefused: POST /v1/secrets/{name}/reread, which authenticates a session
-// that signs it itself (rereadSecret), refuses a session whose enrollment names a person Dispatch
-// holds 403 MEMBERSHIP_HELD, as every session route does, and the broker's record of the refusal
-// names the session; bob's session is answered what the broker serves, and a caller with no proof
-// is answered 202 as before, the same for every name. While Dispatch refuses the broker's own
-// account, ada's session is 503 HOLD_UNCHECKABLE.
-//
-// Control: rereadSecret asking no hold after the proof verifies, as it did: ada's reread answers
-// 200 with whether the broker serves the name, and the test fails there.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
@@ -333,8 +315,6 @@ func TestHeldSessionRereadIsRefused(t *testing.T) {
 	expectUncheckable(t, "ada's session's reread while Dispatch refuses the broker's account", heldAda, status, body)
 }
 
-// enrollmentReads is a pgx.QueryTracer over the broker's enrollment service that counts, while
-// armed, the statements that read the enrollments table.
 type enrollmentReads struct {
 	armed atomic.Bool
 	reads atomic.Int32
@@ -349,7 +329,6 @@ func (e *enrollmentReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data
 
 func (*enrollmentReads) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-// during counts the enrollment reads run makes, the tracer armed for run alone.
 func (e *enrollmentReads) during(run func()) int32 {
 	e.reads.Store(0)
 	e.armed.Store(true)
@@ -358,15 +337,6 @@ func (e *enrollmentReads) during(run func()) int32 {
 	return e.reads.Load()
 }
 
-// TestAHeldSessionRequestReadsItsEnrollmentOnce: a session's request whose person Dispatch holds
-// reads its enrollment row once, in its proof's verification (enroll.Service.Lookup), and the hold
-// step asks about the operator that one read found, on a session route (refuseHeldProof) and on a
-// reread the session signs (rereadSecret); each is refused 403 MEMBERSHIP_HELD all the same. The
-// broker's enrollment service runs on a traced store, armed for each request alone; the request
-// is answered before it writes anything, so no other statement of it reads the table.
-//
-// Control: the hold step reading the enrollment's operator a second time
-// (enroll.Service.EnrollmentOperator, as it did), and each row counts two reads.
 func TestAHeldSessionRequestReadsItsEnrollmentOnce(t *testing.T) {
 	t.Parallel()
 	tracer := &enrollmentReads{}
@@ -399,11 +369,6 @@ func TestAHeldSessionRequestReadsItsEnrollmentOnce(t *testing.T) {
 	}
 }
 
-// TestHeldLauncherRouteIsRefused: a machine login whose credential names a person Dispatch holds
-// is refused 403 MEMBERSHIP_HELD on a launcher route, enrolling nothing, and the broker's record
-// of the refusal names the machine login; bob's is served. While Dispatch refuses the broker's
-// own account, each is 503 HOLD_UNCHECKABLE.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).

@@ -14,12 +14,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-func TestARootTaskNarrowedOfEveryDecisionStillNamesTheRootsRestingOnIt(t *testing.T) {
+func TestARootTaskNarrowedOfEveryDecisionNamesNoRootRestingOnIt(t *testing.T) {
 	t.Parallel()
 	const resting = "LEGION-320"
-	restingTask := "These roots rest on the approval of LEGION-310 and are still in the workflow: LEGION-320 (its spec step, in implementing). " +
-		"The daemon refuses the sign-off and the close of LEGION-310, and holds its retro where its task has no acceptance step, while any of them is in the workflow (SIGNOFF_RESTING_ROOT_IN_WORKFLOW). " +
-		"Each root's own architect, or a person, moves it."
 	approval := record.KeptApproval{Step: record.DesignStepSpec, Approved: 2, Latest: 4}
 	root := record.Issue{Key: heldTaskRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: heldTaskProject, Tree: heldTaskRoot, Title: "Root", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "A"}
@@ -34,14 +31,14 @@ func TestARootTaskNarrowedOfEveryDecisionStillNamesTheRootsRestingOnIt(t *testin
 		want     string
 		kept     bool
 	}{
-		{name: "a resting root in the workflow", at: phase.Implementing, status: "in_progress", want: restingTask},
+		{name: "a resting root in the workflow", at: phase.Implementing, status: "in_progress", want: ""},
 		{name: "a resting root in the workflow beside the approval kept", at: phase.Implementing, status: "in_progress", approval: approval,
-			want: restingTask, kept: true},
+			want: "", kept: true},
 		{name: "a resting root that is done", at: phase.Done, status: "done", want: ""},
 		{name: "a resting root in the workflow, the task of an entry", at: phase.Implementing, status: "in_progress", entry: 2,
-			want: restingTask + "\n\n" + firstAct},
+			want: firstAct},
 		{name: "a resting root in the workflow beside the approval kept, the task of an entry", at: phase.Implementing, status: "in_progress",
-			approval: approval, entry: 2, want: restingTask + "\n\n" + firstAct, kept: true},
+			approval: approval, entry: 2, want: firstAct, kept: true},
 		{name: "a resting root that is done, the task of an entry", at: phase.Done, status: "done", entry: 2, want: firstAct},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -72,7 +69,10 @@ func TestARootTaskNarrowedOfEveryDecisionStillNamesTheRootsRestingOnIt(t *testin
 					t.Fatalf("kept approval = %s (%v), want %+v", kept, err, tc.approval)
 				}
 				notice, remaining, found := strings.Cut(task, "\n\n")
-				if !found || !strings.Contains(notice, "version 2") || !strings.Contains(notice, "version 4") {
+				if !found {
+					notice, remaining = task, ""
+				}
+				if !strings.Contains(notice, "version 2") || !strings.Contains(notice, "version 4") {
 					t.Fatalf("task does not start with the approval versions: %q", task)
 				}
 				task = remaining

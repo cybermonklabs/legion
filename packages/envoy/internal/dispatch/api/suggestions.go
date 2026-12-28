@@ -555,25 +555,15 @@ func (s *server) relatedMeaningSearch(
 	if err != nil {
 		return displaymodel.SearchResponse{}, err
 	}
-	filled := false
-	if project != "" {
-		if filled, err = s.embeddingProjectKeysFilled(ctx, tx); err != nil {
-			return displaymodel.SearchResponse{}, err
-		}
-	}
-	return s.relatedSearch(ctx, tx, relatedMeaningStatementFor(project, filled), project, viewer, picked, excluded, trees,
+	return s.relatedSearch(ctx, tx, relatedMeaningStatementFor(project), project, viewer, picked, excluded, trees,
 		embed.Literal(vector), searchMeaningFloor, s.deps.Embedder.Identity())
 }
 
-func relatedMeaningStatementFor(project string, filled bool) relatedStatement {
-	switch {
-	case project == "":
+func relatedMeaningStatementFor(project string) relatedStatement {
+	if project == "" {
 		return relatedMeaningStatement
-	case filled:
-		return relatedMeaningScopedStatement
-	default:
-		return relatedMeaningJoinedStatement
 	}
+	return relatedMeaningScopedStatement
 }
 
 func (s *server) relatedSearch(
