@@ -23,7 +23,7 @@
       "type": "string"
     },
     "ci_unread": {
-      "description": "True while the CI of at least one head of the check could not be read. Left out otherwise.",
+      "description": "True while the check's ci, or the CI of any of its heads, is unread. Left out otherwise.",
       "type": "boolean"
     },
     "compared_nothing": {

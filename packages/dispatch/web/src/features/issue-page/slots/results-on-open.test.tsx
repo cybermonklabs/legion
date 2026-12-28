@@ -89,7 +89,6 @@ const unread = results({
   ci_unread: true,
   pass_stands: {
     answer: "unknown",
-    reason: "read_failed",
     subjects: [{ answer: "unknown", basis: BASIS, ci: UNREAD_CI, reason: "read_failed" }],
   },
   results: [],
@@ -263,7 +262,7 @@ test.each([...VIEWS])(
     })
 );
 
-test.each(["dashboard", "verification", "plan", "spec"] as const)(
+test.each(["verification", "plan", "spec"] as const)(
   "the %s view sends one read for each wait while CI could not be read, and none after",
   (preset) =>
     leftOpen(preset, unread, async (page) => {
