@@ -1281,7 +1281,8 @@ func (l *launching) abandon() {
 
 func (l *launching) retire(down chan<- struct{}) {
 	<-l.returned
-	<-startStopOn(l.server, l.srv, time.Now(), (*natsserver.Server).Shutdown).down
+	l.srv.Shutdown()
+	l.srv.WaitForShutdown()
 	close(down)
 }
 
