@@ -160,7 +160,9 @@ func TestSessionRegistryRoundTripsRegistrationMetadata(t *testing.T) {
 
 // An entry leaves once its TTL has passed. The bucket has no maximum age of its own
 // (agelessSessionBucket) and the registry reads a clock the test holds, so the entry passes its
-// deadline when the test moves that clock past it.
+// deadline when the test moves that clock past it. The expiry timer's own clock stands still
+// (givenUpRegistryOptions), so the row is still in the cache and only Get's check of its deadline
+// can answer that it is gone.
 func TestSessionRegistry_TTLExpiry(t *testing.T) {
 	t.Parallel()
 	const ttl = 2 * time.Second
@@ -186,7 +188,12 @@ func TestSessionRegistry_TTLExpiry(t *testing.T) {
 
 // A second write moves the entry's deadline past the first one's. The bucket has no maximum age of
 // its own and the registry reads a clock the test holds, so the entry is read at a moment computed
-// from the two writes, past the first one's deadline and before the second one's.
+// from the two writes, past the first one's deadline and before the second one's. The expiry timer
+// runs on that clock too, so it fires for the first deadline before the read, and a refresh that
+// left that deadline in force loses the entry. The timer removes nothing until the registry follows
+// its bucket (expireDue), so the test waits for that first. The registry applies its own write a
+// second time when the watcher delivers it, which would put a removed entry back, so the test waits
+// for both deliveries before it moves the clock to the read.
 // If this test fails because it is brittle, delete it.
 func TestSessionRegistry_PutRefreshesTTL(t *testing.T) {
 	t.Parallel()
@@ -197,7 +204,8 @@ func TestSessionRegistry_PutRefreshesTTL(t *testing.T) {
 	clock := clocktest.New(time.Now())
 	client := setupNATS(t)
 	agelessSessionBucket(t, client)
-	reg := givenUpRegistry(t, client, WithSessionTTL(ttl), WithSessionClock(clock.Now))
+	reg := givenUpRegistry(t, client, WithSessionTTL(ttl), withSessionFakeClock(clock))
+	waitFollowing(t, reg)
 	kv := reg.watcher.KV().Legacy()
 
 	entry := SessionEntry{Port: 13381, MachineID: "test-machine", Dir: "/test"}
@@ -218,6 +226,14 @@ func TestSessionRegistry_PutRefreshesTTL(t *testing.T) {
 	if !refreshed.After(first) {
 		t.Fatalf("the refresh was written at %v and stored at %v, not both after the first record's %v, so no moment lies between their deadlines", written, second, first)
 	}
+	ctx := testwait.Context(t)
+	testwait.Until(t, "the watcher to apply both writes of "+id, func() (kvwatch.Progress, bool) {
+		progress, err := reg.watcher.WaitCaughtUp(ctx, 0)
+		if err != nil {
+			t.Fatalf("read the session bucket's stream: %v", err)
+		}
+		return progress, progress.CaughtUp
+	})
 	clock.Set(first.Add(ttl).Add(refreshed.Sub(first) / 2))
 	if _, err := reg.Get(id); err != nil {
 		t.Fatalf("expected entry to still exist after TTL refresh, got: %v", err)
@@ -566,6 +582,7 @@ func openRegistryForInstanceDelete(t *testing.T) *SessionRegistry {
 	t.Helper()
 	reg := givenUpRegistry(t, setupNATS(t))
 	cacheReady(t, "the session cache's first read to end", reg)
+	waitFollowing(t, reg)
 	return reg
 }
 
@@ -600,6 +617,7 @@ func TestSessionRegistry_RewatchRestartsStoppedWatcher(t *testing.T) {
 	client := setupNATS(t)
 	registry := givenUpRegistry(t, client)
 	cacheReady(t, "the session cache's first read to end", registry)
+	waitFollowing(t, registry)
 
 	url := client.Conn.ConnectedUrl()
 	client.Close()
@@ -645,6 +663,7 @@ func TestSessionRegistryWatcherEvictsMalformedValue(t *testing.T) {
 	client := setupNATS(t)
 	reg := givenUpRegistry(t, client, WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))
 	cacheReady(t, "the session cache's first read to end", reg)
+	waitFollowing(t, reg)
 
 	const sessionID = "ses_malformed"
 	if err := reg.Put(sessionID, SessionEntry{Port: 13381, MachineID: "example-host", Dir: "/example"}); err != nil {
@@ -732,6 +751,40 @@ func TestSessionRegistryDeleteHistoryFailureSuppressesStaleWatcherUpdate(t *test
 	}
 	if history.failed.Load() == 0 {
 		t.Fatal("the injected history failure never reached Delete's read of the key's history; the row says nothing about a history read that failed")
+	}
+
+	sessionCache{reg}.Apply(kvwatch.LegacyEntry(entry), kvwatch.Read{})
+	if _, err := reg.Get(sessionID); err == nil {
+		t.Fatal("Get returned a session restored by a stale watcher update")
+	}
+}
+
+// A delete whose read of the key's history answers takes the row out by the marker that it read. The
+// watcher is held, since its own delivery of the marker would take the row out too. A history read
+// that gives up on a stalled machine leaves the same answer: the delete then takes the row out itself.
+func TestSessionRegistryDeleteWhoseHistoryAnswersSuppressesStaleWatcherUpdate(t *testing.T) {
+	t.Parallel()
+	reg := givenUpRegistry(t, setupNATS(t))
+	waitFollowing(t, reg)
+
+	const sessionID = "ses_delete_answered"
+	item := SessionEntry{Port: 13381, MachineID: "example-host", Dir: "/example"}
+	if err := reg.Put(sessionID, item); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	kv := reg.watch().KV()
+	entry, err := kv.Get(sessionID)
+	if err != nil {
+		t.Fatalf("Get seeded entry: %v", err)
+	}
+	held := &holdingCache{Cache: sessionCache{reg}}
+	rebuildWatcher(t, reg, kv, held)
+	held.holdApply(t, sessionID)
+	if err := reg.Delete(context.Background(), sessionID); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	if _, err := reg.Get(sessionID); !errors.Is(err, natsgo.ErrKeyNotFound) {
+		t.Fatalf("Get after the delete = %v, want no session", err)
 	}
 
 	sessionCache{reg}.Apply(kvwatch.LegacyEntry(entry), kvwatch.Read{})

@@ -1,0 +1,117 @@
+load("//bazel/go:defs.bzl", "go_test")
+load("//bazel/go:static_binaries.bzl", "static_binaries")
+
+# gazelle:build_tags censusautomation
+
+# keep
+static_binaries(
+    name = "hubruletest_binaries",
+    testonly = True,
+    binaries = {
+        "//packages/envoy/infra/census/integration/operatorcensus": "operatorcensus",
+        "//packages/envoy/infra/cmd/envoy-infra": "envoy-infra",
+        "//packages/envoy/infra/cmd/pulumi-resource-envoy-infra:pulumi-resource-envoy-infra-live": "pulumi-resource-envoy-infra",
+    },
+    configuration_tags = ["hubruletest"],
+    visibility = [
+        "//packages/envoy/infra/cmd/envoy-infra:__pkg__",
+        "//packages/envoy/infra/provider:__pkg__",
+    ],
+)
+
+# keep
+go_test(
+    name = "integration_test",
+    size = "small",  # keep
+    srcs = [
+        "cli_output_test.go",
+        "hold_reader_test.go",
+        "operator_test.go",
+        "snapshot_test.go",
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
+    data = [
+        ":hubruletest_binaries",  # keep
+        "//packages/envoy/infra/census:test_files",  # keep
+        "//packages/envoy/infra/cmd/envoy-infra",  # keep
+    ],
+    deadline = 60,  # keep
+    env = {
+        "ENVOY_TEST_BINARIES": json.encode([
+            {
+                "binaries": [
+                    {
+                        "flags": [],
+                        "path": "$(rlocationpath //packages/envoy/infra/cmd/envoy-infra)",
+                    },
+                    {
+                        "flags": [
+                            "-tags",
+                            "hubruletest",
+                        ],
+                        "path": "$(rlocationpath :hubruletest_binaries)/envoy-infra",
+                    },
+                ],
+                "command": "envoy-infra",
+            },
+            {
+                "binaries": [{
+                    "flags": [
+                        "-tags",
+                        "hubruletest",
+                    ],
+                    "path": "$(rlocationpath :hubruletest_binaries)/operatorcensus",
+                }],
+                "command": "operatorcensus",
+            },
+        ]),
+        "ENVOY_TEST_HUB_RULE": json.encode({
+            "Marks": [{
+                "Build": {
+                    "GitCommit": "abc1234",
+                    "Version": "2.15.4",
+                },
+                "Members": ["fix-closed-client-teardown"],
+            }],
+            "Patched": [{
+                "GitCommit": "abc1234",
+                "Version": "2.15.4",
+            }],
+        }),
+    },  # keep
+    gotags = ["hubruletest"],  # keep
+    services = ["postgres"],  # keep
+    tagged = "censusautomation",
+    deps = [
+        "//packages/envoy/infra/census",
+        "//packages/envoy/infra/internal/censusfixturetest",
+        "//packages/envoy/infra/provider",
+        "//packages/envoy/internal/bus/signedrecord",
+        "//packages/envoy/internal/cipher/answer",
+        "//packages/envoy/internal/cipher/api",
+        "//packages/envoy/internal/cipher/config",
+        "//packages/envoy/internal/cipher/identity",
+        "//packages/envoy/internal/cipher/identity/boot",
+        "//packages/envoy/internal/cipher/identity/google",
+        "//packages/envoy/internal/cipher/identity/kubernetes",
+        "//packages/envoy/internal/cipher/natscallout",
+        "//packages/envoy/internal/cipher/natshold",
+        "//packages/envoy/internal/cipher/store/storetest",
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/oidc",
+        "//packages/envoy/internal/oidc/oidctest",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/natsholdwire",
+        "//packages/envoy/testpool",
+        "@com_github_blang_semver//:semver",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgxpool",
+        "@com_github_pulumi_pulumi_go_provider//:pulumi-go-provider",
+        "@com_github_pulumi_pulumi_go_provider//integration",
+        "@com_github_pulumi_pulumi_sdk_v3//go/common/resource",
+        "@com_github_pulumi_pulumi_sdk_v3//go/property",
+        "@com_github_stretchr_testify//assert",
+        "@com_github_stretchr_testify//require",
+        "@org_golang_google_api//iamcredentials/v1:iamcredentials",
+    ],
+)
