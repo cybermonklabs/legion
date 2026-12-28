@@ -59,6 +59,7 @@ export const registration = {
   secret: fixtureSecret("claim"),
   promptAgents: [],
 }
+export const neverEnds = new AbortController().signal
 
 const STATE_NEED = 8 * 1024 * 1024
 
@@ -209,6 +210,10 @@ export async function startPhaseFixture(options: {
     async send(...events: readonly object[]) {
       sent += events.length
       role.stdin.write(events.map((event) => `${JSON.stringify(event)}\n`).join(""))
+      await role.stdin.flush()
+    },
+    async sendLine(line: string) {
+      role.stdin.write(`${line}\n`)
       await role.stdin.flush()
     },
     async handled() {
@@ -615,7 +620,8 @@ Database.prototype.run = function (query, ...args) {
         inboxDirectory: (sessionId) => codexInboxDirectory(home, sessionId),
         sessionId: () => threadId,
         async managedHookTaken(sessionId, directory, entry) {
-          const confirmed = await hasConfirmedCodexHookTake(home, sessionId, directory, entry)
+          const source = { home, sessionID: sessionId, retryLockedUntil: neverEnds }
+          const confirmed = await hasConfirmedCodexHookTake(source, directory, entry)
           hookConfirmations.push({ entry, confirmed })
           return confirmed
         },
@@ -631,6 +637,7 @@ Database.prototype.run = function (query, ...args) {
               threadId,
               role.env.LEGION_CODEX_THREAD_FILE,
               active.generation,
+              neverEnds,
             )
             expect(prepared).toBeUndefined()
             await queueCodexRelayDelivery(
@@ -650,6 +657,7 @@ Database.prototype.run = function (query, ...args) {
               sessionID: threadId,
               claimToken: active.claimToken,
               generation: active.generation,
+              retryLockedUntil: neverEnds,
             }
             const { wait } = await readCodexPhaseNews(source, false)
             if (wait?.id == null) throw new Error("the native queue fixture needs a confirmed wait")
@@ -754,6 +762,7 @@ Database.prototype.run = function (query, ...args) {
                         sessionID: threadId,
                         claimToken: active.claimToken,
                         generation: active.generation,
+                        retryLockedUntil: neverEnds,
                       },
                       false,
                     )
@@ -780,6 +789,7 @@ Database.prototype.run = function (query, ...args) {
                   sessionID: threadId,
                   claimToken: active.claimToken,
                   generation: active.generation,
+                  retryLockedUntil: neverEnds,
                 }
                 const first = (await readCodexPhaseNews(source, false)).wait
                 if (first === null) throw new Error("the first wait was not recorded")
@@ -903,9 +913,10 @@ Database.prototype.run = function (query, ...args) {
             expect(nats.repliesOn(reply)).not.toContain("done")
             expect(await recordedTakes(home, threadId)).toEqual(new Set())
           }
+          const hookSource = { home, sessionID: threadId, retryLockedUntil: neverEnds }
           const expectHookAcknowledged = async (entry: string, reply: string) => {
             expect(await takenBy(inbox, entry)).toBe("hook")
-            expect(await hasConfirmedCodexHookTake(home, threadId, inbox, entry)).toBe(true)
+            expect(await hasConfirmedCodexHookTake(hookSource, inbox, entry)).toBe(true)
             expect(await recordedTakes(home, threadId)).toEqual(new Set([dispatchMessageId]))
             const receipt = await settled("the accepted Dispatch handoff to settle", nats.settled(reply))
             expect(receipt).toBe("done")
@@ -949,6 +960,7 @@ Bun.write = async (destination, value, ...options) => {
               sessionID: threadId,
               claimToken: registration.claimToken,
               generation: registration.generation,
+              retryLockedUntil: neverEnds,
             }
             const first = (await readCodexPhaseNews(source, false)).wait
             if (first === null) throw new Error("the first wait has no pending declaration")
@@ -1054,6 +1066,7 @@ Bun.write = async (destination, value, ...options) => {
                   sessionID: threadId,
                   claimToken: active.claimToken,
                   generation: active.generation,
+                  retryLockedUntil: neverEnds,
                 },
                 false,
               )
@@ -1363,6 +1376,7 @@ Bun.write = async (destination, value, ...options) => {
               sessionID: threadId,
               claimToken: active.claimToken,
               generation: active.generation,
+              retryLockedUntil: neverEnds,
             }
             if (interruptedHook) {
               const abandonedMessageId = "44444444-4444-4444-8444-444444444444"
@@ -1440,7 +1454,7 @@ process.stdout.write = (chunk, ...args) => {
                 take: { sessionId: threadId, messageId: dispatchMessageId },
               })
               expect(await takenBy(inbox, entry)).toBeUndefined()
-              expect(await hasConfirmedCodexHookTake(home, threadId, inbox, entry)).toBe(false)
+              expect(await hasConfirmedCodexHookTake(hookSource, inbox, entry)).toBe(false)
               await expectHookUnacknowledged(reply)
               await role.send({ event: "probe" })
               await role.handled()
@@ -1569,13 +1583,13 @@ process.stdout.write = (chunk, ...args) => {
                   Bun.file(confirmationStarted).exists(),
                 )
                 expect(await takenBy(inbox, entry)).toBe("hook")
-                expect(await hasConfirmedCodexHookTake(home, threadId, inbox, entry)).toBe(false)
+                expect(await hasConfirmedCodexHookTake(hookSource, inbox, entry)).toBe(false)
                 await expectHookUnacknowledged(reply)
                 expect(reports).toEqual([updateReport])
               } finally {
                 expect(await role.kill("SIGKILL")).toBe("SIGKILL")
               }
-              expect(await hasConfirmedCodexHookTake(home, threadId, inbox, entry)).toBe(false)
+              expect(await hasConfirmedCodexHookTake(hookSource, inbox, entry)).toBe(false)
               await recoverUnconfirmedHook()
               return
             }
