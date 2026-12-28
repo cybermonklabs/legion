@@ -3,6 +3,7 @@ import type { InfiniteData } from "@tanstack/react-query";
 import { act } from "@testing-library/react";
 
 import { userOnFakeClock } from "../../__tests__/user";
+import { removeReaderReads } from "../../api/query-client";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { type ReferencedByDrawing, referencedByDrawing } from "./referenced-by-drawing";
 import {
@@ -92,18 +93,23 @@ class ListDriver implements Driver {
   readonly #user = userOnFakeClock();
   readonly #form: Form;
   readonly #view: OpenedList;
-  readonly #read: ReferencedByRead;
+  #read: ReferencedByRead;
   #list: ReferencedByList | undefined;
 
   constructor(form: Form) {
     this.#form = form;
-    this.#read = referencedByRead(this.client, REFERENCE, form.surface);
-    const made = this.#read.list.bind(this.#read);
-    this.#read.list = (window, keep) => {
+    this.#read = this.#adopted();
+    this.#view = openList(form, this.reads, this.client, { margin: true });
+  }
+
+  #adopted(): ReferencedByRead {
+    const read = referencedByRead(this.client, REFERENCE, this.#form.surface);
+    const made = read.list.bind(read);
+    read.list = (window, keep) => {
       this.#list = made(window, keep);
       return this.#list;
     };
-    this.#view = openList(form, this.reads, this.client, { margin: true });
+    return read;
   }
 
   #window(): number {
@@ -275,7 +281,15 @@ class ListDriver implements Driver {
   }
 
   mount(): void {
+    if (referencedByRead(this.client, REFERENCE, this.#form.surface) !== this.#read) {
+      this.#read = this.#adopted();
+    }
     this.#view.mount();
+  }
+
+  signOut(): void {
+    removeReaderReads(this.client);
+    this.#view.unmount();
   }
 
   async press(): Promise<void> {

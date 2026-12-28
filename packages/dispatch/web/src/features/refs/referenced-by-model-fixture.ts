@@ -97,6 +97,7 @@ export interface Driver {
   close(): void;
   unmount(): void;
   mount(): void;
+  signOut(): void;
   press(): void | Promise<void>;
   retry(): void | Promise<void>;
   wholeReadTouched(): boolean;
@@ -121,6 +122,7 @@ export type ModelEvent =
   | { readonly kind: "remove-first" }
   | { readonly kind: "retry" }
   | { readonly kind: "refresh" }
+  | { readonly kind: "sign-out" }
   | { readonly kind: "unmount" }
   | { readonly kind: "answer" | "fail"; readonly seq: number; readonly read: string };
 
@@ -149,14 +151,15 @@ function lastCountOf(sent: readonly SentRead[]): number {
   return sent.reduce((last, read) => (read.kind === "count" ? read.seq : last), 0);
 }
 
-function editOf(row: number): DispatchEvent {
+function editOf(row: number, edit: number): DispatchEvent {
+  const editedAt = new Date(Date.parse(CREATED_AT) + edit * 1000).toISOString();
   return {
     actor: { id: "planner", kind: "session" },
     created_at: CREATED_AT,
     id: 13,
     issue_key: "CORE-2",
     notify: true,
-    payload: { anchor: null, ask_id: null, edited_at: CREATED_AT, id: comment(row).node.id },
+    payload: { anchor: null, ask_id: null, edited_at: editedAt, id: comment(row).node.id },
     project: "CORE",
     seq: 5,
     type: "comment.edited",
@@ -254,6 +257,7 @@ interface Press {
   readonly again: boolean;
   readonly seqBefore: number;
   readonly joined: boolean;
+  readonly margin: number;
   gone: boolean;
 }
 
@@ -297,6 +301,9 @@ export class Model {
   #stale: number | undefined;
   #sinceClose = { answered: false, refreshed: false };
   #lastRefresh = 0;
+  #edits = 0;
+  #reader = 0;
+  #margins = 0;
 
   constructor(driver: Driver, setup: Setup, rows: number) {
     this.driver = driver;
@@ -340,8 +347,11 @@ export class Model {
     events.push({ kind: "add-first" }, { kind: "add-last" });
     if (this.server.list.length > 1) events.push({ kind: "remove-first" });
     events.push({ kind: "count-refresh" });
-    if (pageReads(pending).length > 0) events.push({ kind: "edit" });
+    if (pageReads(pending).length > 0 && pages?.rows[0] !== undefined) {
+      events.push({ kind: "edit" });
+    }
     if (!observed.open && pages !== undefined) events.push({ kind: "evict" });
+    if (!observed.open) events.push({ kind: "sign-out" });
     for (const read of pending) {
       const name = readName(read);
       events.push({ kind: "answer", read: name, seq: read.seq });
@@ -397,9 +407,15 @@ export class Model {
         break;
       case "edit": {
         const row = before.pages?.rows[0];
-        if (row !== undefined) await this.driver.run(() => markCorrectedPost(client, editOf(row)));
+        if (row === undefined) fail("replay", "no held row is there to edit");
+        this.#edits += 1;
+        const edit = editOf(row, this.#edits);
+        await this.driver.run(() => markCorrectedPost(client, edit));
         break;
       }
+      case "sign-out":
+        await this.driver.run(() => this.driver.signOut());
+        break;
       case "evict":
         await this.driver.run(() =>
           client.removeQueries({ exact: true, queryKey: pagesKey(this.setup.form) })
@@ -440,7 +456,8 @@ export class Model {
         ? (this.#latestPage.get(settledRead.offset ?? 0) ?? 0)
         : 0;
     const pressBefore = this.#press;
-    const replaced = event.kind === "edit" && pageReads(before.pending).length > 0;
+    const replaced = event.kind === "edit";
+    if (event.kind === "sign-out") this.#signedOut(before.sent.length);
 
     if (REFRESHES.includes(event.kind) || replaced) {
       this.#owePage = before.sent.length;
@@ -457,8 +474,10 @@ export class Model {
       this.#joinedWalk = undefined;
       this.#upTo = undefined;
     }
-    if (event.kind === "close" && this.#press !== undefined) this.#press.gone = true;
-    if (event.kind === "unmount") this.#press = undefined;
+    if ((event.kind === "close" || event.kind === "unmount") && this.#press !== undefined) {
+      this.#press.gone = true;
+    }
+    if (event.kind === "mount") this.#margins += 1;
     if (event.kind === "mount" && details) this.#window = ROWS;
     if (event.kind === "open" && !details) this.#window = ROWS;
     if ((event.kind === "press" || event.kind === "retry") && pressBefore === undefined) {
@@ -478,7 +497,8 @@ export class Model {
       this.#refetch = undefined;
       this.#walkOffsets = new Set();
       this.#again = undefined;
-      if (this.#failure !== undefined) this.#failure = { ...this.#failure, restart: 0 };
+      if (this.#failure?.refresh === true) this.#failure = undefined;
+      else if (this.#failure !== undefined) this.#failure = { ...this.#failure, restart: 0 };
     }
     for (const read of pageReads(before.pending)) {
       if (this.#sentAt(after, read.seq).outcome !== "aborted") continue;
@@ -490,7 +510,7 @@ export class Model {
     }
 
     let countAnswer: { readonly seq: number; readonly value: number } | undefined;
-    if (settledRead !== undefined) {
+    if (settledRead !== undefined && settledRead.seq > this.#reader) {
       const read = settledRead;
       this.#sinceClose.answered ||= event.kind === "answer";
       if (read.kind === "count" && event.kind === "answer") {
@@ -555,8 +575,7 @@ export class Model {
     const walk = refreshWalkBefore;
     const refreshRead = walk !== undefined && read.seq >= walk && before.pages !== undefined;
     const pressOut =
-      (pressBefore !== undefined && (!pressBefore.gone || before.observed.open)) ||
-      (this.#joinedWalk !== undefined && read.seq >= this.#joinedWalk);
+      pressBefore !== undefined || (this.#joinedWalk !== undefined && read.seq >= this.#joinedWalk);
     const openWaiting = before.observed.open && !covers(before.pages, this.#window);
     const silent = refreshRead && !pressOut && !openWaiting;
     if (check && silent && !sameList(before.observed.rows, after.observed.rows)) {
@@ -568,16 +587,20 @@ export class Model {
     const inWalk = this.#refetch !== undefined && read.seq >= this.#refetch.seq;
     const loud = this.#failure !== undefined && !this.#failure.refresh;
     this.#upTo = undefined;
+    const restart = refreshRead || inWalk || read.offset === 0 ? 0 : (read.offset ?? 0);
     this.#failure = {
       again: this.#again !== undefined,
       refresh: silent && !loud,
-      restart: refreshRead || inWalk || read.offset === 0 ? 0 : (read.offset ?? 0),
+      restart,
       seq: read.seq,
-      target: Math.max(
-        this.#window,
-        pressOut ? (pressBefore?.target ?? 0) : 0,
-        this.#failure?.target ?? 0
-      ),
+      target:
+        restart === 0
+          ? Math.max(
+              this.#window,
+              pressOut ? (pressBefore?.target ?? 0) : 0,
+              this.#failure?.target ?? 0
+            )
+          : restart + ROWS,
     };
     this.#refetch = undefined;
     this.#walkOffsets = new Set();
@@ -686,7 +709,6 @@ export class Model {
     if (!pending) {
       if (press.gone) {
         this.#press = undefined;
-        this.#follow(press, after);
         return;
       }
       if (check) {
@@ -705,17 +727,43 @@ export class Model {
   #done(press: Press, after: Snapshot, answered: boolean, check: boolean): void {
     this.#press = undefined;
     if (press.gone) {
-      this.#follow(press, after);
+      if (
+        answered &&
+        this.setup.form === DETAILS &&
+        after.observed.open &&
+        press.margin === this.#margins
+      ) {
+        this.#window = Math.max(this.#window, press.target);
+      }
       return;
     }
     if (answered) this.#window = Math.max(this.#window, press.target);
     if (check) this.#checkPress(press, after);
   }
 
-  #follow(press: Press, after: Snapshot): void {
-    if (this.setup.form === DETAILS && after.observed.window === press.target) {
-      this.#window = press.target;
-    }
+  #signedOut(reader: number): void {
+    this.#reader = reader;
+    this.#window = ROWS;
+    this.#latestCount = undefined;
+    this.#countAnswers.clear();
+    this.#countFailed = undefined;
+    this.#latestPage.clear();
+    this.#failure = undefined;
+    this.#refreshWalk = undefined;
+    this.#joinedWalk = undefined;
+    this.#upTo = undefined;
+    this.#refetch = undefined;
+    this.#walkOffsets = new Set();
+    this.#press = undefined;
+    this.#again = undefined;
+    this.#end = undefined;
+    this.#lifted = false;
+    this.#acted = undefined;
+    this.#owePage = undefined;
+    this.#oweCount = undefined;
+    this.#stale = undefined;
+    this.#sinceClose = { answered: false, refreshed: false };
+    this.#lastRefresh = 0;
   }
 
   #sentAt(snapshot: Snapshot, seq: number): SentRead {
@@ -740,6 +788,7 @@ export class Model {
       again,
       gone: false,
       joined: this.#refreshWalk !== undefined,
+      margin: this.#margins,
       retry: kind === "retry",
       rowsBefore: rows,
       seqBefore: before.sent.length,
@@ -1190,6 +1239,7 @@ export class Model {
       this.#oweCount,
       this.#stale,
       this.#lastRefresh,
+      this.#reader,
       lastCountOf(sent),
       sent.length,
       ...this.#latestPage.values(),
@@ -1237,6 +1287,7 @@ export class Model {
             press.again,
             press.joined,
             press.gone,
+            press.margin === this.#margins,
             rank(press.seqBefore),
           ],
       end === undefined
@@ -1253,6 +1304,7 @@ export class Model {
               .map(([seq, value]) => [rank(seq), value]),
           ],
       [rank(this.#owePage), rank(this.#oweCount), rank(this.#stale), rank(this.#lastRefresh)],
+      rank(this.#reader),
       [rank(lastCountOf(sent)), rank(sent.length)],
       [...this.#latestPage.entries()]
         .sort(([a], [b]) => a - b)

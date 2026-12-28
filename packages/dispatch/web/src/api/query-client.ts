@@ -20,6 +20,7 @@ import {
   type Updater,
 } from "@tanstack/react-query";
 
+import { removeReferencedByReads } from "../features/refs/referenced-by-pages";
 import { SEND_DEADLINE_MS } from "../features/writes/keyed-write";
 import {
   ApiError,
@@ -356,6 +357,7 @@ export async function askSignInAgain(client: QueryClient): Promise<void> {
 
 export function removeReaderReads(client: QueryClient): void {
   client.removeQueries({ predicate: (query) => query.queryKey[0] !== "whoami" });
+  removeReferencedByReads(client);
 }
 
 export function replaceQueryData<T>(
