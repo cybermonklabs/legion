@@ -29,33 +29,45 @@ type nullAnything struct{}
 
 func (nullAnything) Schema(huma.Registry) *huma.Schema { return &huma.Schema{} }
 
+type nullEpoch int64
+
+func (nullEpoch) Schema(huma.Registry) *huma.Schema {
+	return &huma.Schema{Type: huma.TypeInteger, Format: "epoch"}
+}
+
 type nullForms struct {
-	Plain    *nullOwner     `json:"plain"`
-	Noted    *nullOwner     `json:"noted" doc:"who holds it"`
-	Omitted  *nullOwner     `json:"omitted,omitempty"`
-	Zeroed   *nullOwner     `json:"zeroed,omitzero"`
-	Kept     *nullOwner     `json:"kept" nullable:"false"`
-	Value    nullOwner      `json:"value"`
-	Counts   map[string]int `json:"counts"`
-	Sparse   map[string]int `json:"sparse,omitempty"`
-	Lazy     map[string]int `json:"lazy,omitzero"`
-	Full     map[string]int `json:"full" nullable:"false"`
-	Provided *nullProvided  `json:"provided"`
-	Count    *int           `json:"count"`
-	Skipped  *int           `json:"skipped,omitempty"`
-	Unset    *int           `json:"unset,omitzero"`
-	Counted  *int           `json:"counted" nullable:"false"`
-	Union    *nullUnion     `json:"union"`
-	Anything *nullAnything  `json:"anything"`
-	Unnamed  *nullOwner
-	Lists    []*nullOwner `json:"lists"`
+	Plain     *nullOwner     `json:"plain"`
+	Noted     *nullOwner     `json:"noted" doc:"who holds it"`
+	Omitted   *nullOwner     `json:"omitted,omitempty"`
+	Zeroed    *nullOwner     `json:"zeroed,omitzero"`
+	Kept      *nullOwner     `json:"kept" nullable:"false"`
+	Value     nullOwner      `json:"value"`
+	Counts    map[string]int `json:"counts"`
+	Sparse    map[string]int `json:"sparse,omitempty"`
+	Lazy      map[string]int `json:"lazy,omitzero"`
+	Full      map[string]int `json:"full" nullable:"false"`
+	Provided  *nullProvided  `json:"provided"`
+	Count     *int           `json:"count"`
+	Skipped   *int           `json:"skipped,omitempty"`
+	Unset     *int           `json:"unset,omitzero"`
+	Counted   *int           `json:"counted" nullable:"false"`
+	Wide      *int64         `json:"wide"`
+	Ratio     *float64       `json:"ratio,omitempty"`
+	Stamped   *int64         `json:"stamped" format:"int64"`
+	ValueWide int64          `json:"value_wide"`
+	Own       *nullEpoch     `json:"own"`
+	Union     *nullUnion     `json:"union"`
+	Anything  *nullAnything  `json:"anything"`
+	Unnamed   *nullOwner
+	Lists     []*nullOwner `json:"lists"`
 	*NullHead
 }
 
-// TestTheNullRuleReadsTheGoField holds the rule of FinishSchemas to each form of field: a pointer and
-// a map can be null where encoding/json writes them empty, and the tag nullable:"false" says that the
-// server never does. An embedded pointer has no member of its own.
-func TestTheNullRuleReadsTheGoField(t *testing.T) {
+// TestThePassReadsTheGoField holds what FinishSchemas reads of a field to each form of it. A pointer
+// and a map can be null where encoding/json writes them empty, and the tag nullable:"false" says that
+// the server never does. A pointer to a number has no format but the one that its tag gives. An
+// embedded pointer has no member of its own.
+func TestThePassReadsTheGoField(t *testing.T) {
 	for _, version := range []int{1, 2} {
 		registry := NewRegistry(nil)
 		registry.Schema(reflect.TypeFor[nullForms](), true, "")
@@ -76,6 +88,11 @@ func TestTheNullRuleReadsTheGoField(t *testing.T) {
 			"skipped": {"type": "integer"},
 			"unset": {"type": "integer"},
 			"counted": {"type": "integer"},
+			"wide": {"type": ["integer", "null"]},
+			"ratio": {"type": "number"},
+			"stamped": {"type": ["integer", "null"], "format": "int64"},
+			"value_wide": {"type": "integer", "format": "int64"},
+			"own": {"type": ["integer", "null"], "format": "epoch"},
 			"union": {"anyOf": [{"oneOf": [{"type": "string"}, {"type": "boolean"}]}, {"type": "null"}]},
 			"anything": {},
 			"Unnamed": {"anyOf": [{"$ref": "#/components/schemas/NullOwner"}, {"type": "null"}]},

@@ -70,14 +70,13 @@ type formats struct {
 	Precise float64   `json:"precise"`
 	Maybe   *int64    `json:"maybe"`
 	Size    uint      `json:"size"`
+	Small   uint8     `json:"small"`
+	Large   uint64    `json:"large"`
 	Data    []byte    `json:"data"`
 	At      time.Time `json:"at"`
 }
 
 func (formats) TransformSchema(_ huma.Registry, s *huma.Schema) *huma.Schema {
-	for _, name := range []string{"maybe", "size"} {
-		s.Properties[name].Format = ""
-	}
 	s.Properties["data"].ContentEncoding = ""
 	s.Properties["data"].Format = "base64"
 	return s
@@ -98,7 +97,6 @@ type integers struct {
 }
 
 func (integers) TransformSchema(_ huma.Registry, s *huma.Schema) *huma.Schema {
-	s.Properties["maybe_wide"].Format = ""
 	s.Properties["level"].Format = ""
 	return s
 }
@@ -330,6 +328,7 @@ func TestTheRegistryKeepsTodaysSchemaRules(t *testing.T) {
 	t.Run("Formats", func(t *testing.T) {
 		registry := NewRegistry(nil)
 		registry.Schema(reflect.TypeFor[formats](), true, "")
+		FinishSchemas(registry, 1, SchemaSets{})
 		requireJSON(t, "the formats", component(t, registry, "Formats")["properties"], `{
 			"count": {"type": "integer"},
 			"wide": {"type": "integer", "format": "int64"},
@@ -338,6 +337,8 @@ func TestTheRegistryKeepsTodaysSchemaRules(t *testing.T) {
 			"precise": {"type": "number", "format": "double"},
 			"maybe": {"type": ["integer", "null"]},
 			"size": {"type": "integer", "minimum": 0},
+			"small": {"type": "integer", "minimum": 0},
+			"large": {"type": "integer", "minimum": 0},
 			"data": {"type": "string", "format": "base64"},
 			"at": {"type": "string", "format": "date-time"}
 		}`)
