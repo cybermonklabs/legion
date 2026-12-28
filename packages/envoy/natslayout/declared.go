@@ -86,7 +86,9 @@ func stores() []store {
 		{bus.Stream, JetStreamAccount, true},
 		{natsgrant.HoldBarrierStream, JetStreamAccount, false},
 		{native.MailboxStream, MailboxesAccount, false},
-		{native.RoleMailboxStream, MailboxesAccount, false},
+	}
+	for n := range topology.RoleMailStreams {
+		rows = append(rows, store{n.Name(), MailboxesAccount, false})
 	}
 	bucket := func(name, account string, today bool) {
 		rows = append(rows, store{kvStream + name, account, today})
@@ -283,7 +285,10 @@ func declare(step Step, in Inputs) (Layout, error) {
 			b.service(JetStreamAccount, ClientsAccount, subject, readResponse)
 		}
 		withoutClientFlow := append(catchupStores(), contextStream, deliveries, bodies, topology.ControlStream,
-			kvStream+native.MarksBucket, native.RoleMailboxStream, kvStream+bus.RoleGroupsBucket, kvStream+bus.RoleOutcomesBucket)
+			kvStream+native.MarksBucket, kvStream+bus.RoleGroupsBucket, kvStream+bus.RoleOutcomesBucket)
+		for n := range topology.RoleMailStreams {
+			withoutClientFlow = append(withoutClientFlow, n.Name())
+		}
 		for _, st := range table {
 			if !slices.Contains(withoutClientFlow, st.stream) {
 				b.service(holder(st.stream), ClientsAccount, jsFlow+st.stream+".>", Response{})
@@ -589,19 +594,23 @@ type writerFamily struct{ account, stream, subject string }
 // writerFamilies are the protected families that fan-out and the role service's storage identity
 // write, each crossing into its writer's account: fan-out's session mailboxes and their fences, its
 // own lane, its authority records and its retirement records; the role service's copies of role
-// mail, by their three tokens, so that the barrier of their stream does not cross; its kept lane of
+// mail in each of their streams, by their three tokens, so that no barrier crosses; its kept lane of
 // daemons; and the kept lane's expiry notices, which CLIENTS' listeners write too.
 func writerFamilies() []writerFamily {
-	return []writerFamily{
+	families := []writerFamily{
 		{FanoutAccount, native.MailboxStream, native.SessionMailboxPrefix + ">"},
 		{FanoutAccount, native.MailboxStream, native.MailboxFencePrefix + ">"},
 		{FanoutAccount, bus.Stream, bus.FanoutTopicPrefix + ">"},
 		{FanoutAccount, bus.Stream, bus.AuthorityTopicPrefix + ">"},
 		{FanoutAccount, bus.Stream, native.RetirePrefix + ">"},
-		{RoleAccount, native.RoleMailboxStream, native.RoleMailboxPrefix + "*.*.*"},
-		{RoleAccount, bus.Stream, bus.KeptDaemonPrefix + ">"},
-		{RoleAccount, bus.Stream, bus.KeptExpiredSubjectPrefix + ">"},
 	}
+	for n := range topology.RoleMailStreams {
+		families = append(families, writerFamily{RoleAccount, n.Name(), n.Prefix() + "*.*.*"})
+	}
+	return append(families,
+		writerFamily{RoleAccount, bus.Stream, bus.KeptDaemonPrefix + ">"},
+		writerFamily{RoleAccount, bus.Stream, bus.KeptExpiredSubjectPrefix + ">"},
+	)
 }
 
 // clientsKeyWrites are the buckets whose keys CLIENTS' grants write: the listener's buckets, the

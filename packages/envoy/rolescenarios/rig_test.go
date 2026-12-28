@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/marks"
 	"github.com/sjawhar/envoy/presence"
 	"github.com/sjawhar/envoy/rolelease"
+	"github.com/sjawhar/envoy/topology"
 )
 
 var reviewer = rolelease.Role{Project: "ACME", Name: "reviewer"}
@@ -541,11 +542,15 @@ func (r *rig) inMailbox() int {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	info, err := js.StreamInfo(native.RoleMailboxStream)
-	if err != nil {
-		r.t.Fatal(err)
+	copies := 0
+	for n := range topology.RoleMailStreams {
+		info, err := js.StreamInfo(n.Name())
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		copies += int(info.State.Msgs)
 	}
-	return int(info.State.Msgs)
+	return copies
 }
 
 func (r *rig) pushesTo(a *agent) <-chan *nats.Msg {

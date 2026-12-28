@@ -118,6 +118,12 @@ A connection that the hub never ends, or ends later than that, serves no role: e
 The service creates no store.
 While a bucket or a stream is missing or has a form that could lose a message, each call hears `unavailable`, each send goes to a listener, and an error in the log names what is wrong.
 
+Role mail lies in four streams, `ENVOY_ROLE_MAILBOXES_0` to `ENVOY_ROLE_MAILBOXES_3`, and all mail of one role in one of them (`topology.RoleMailStreamOf`).
+The metadata of each says which one it is and that they are four (`topology.RoleMailStream`): a stream without it, or with another count, has a form that could lose a message.
+While one of them has no leader, the roles whose mail lies there hear `unavailable`, and every other role is served.
+A minute pass does its work for the others and is not whole.
+After a loss or a restore of one stream, set `restored_at` in the record of both groups: every holder then hears of a gap, also one whose mail lies in another stream.
+
 ## Which side serves a role
 
 The roles are in two groups, the small one, whose record lists its roles, and the rest.
@@ -295,7 +301,7 @@ The engine has these series, and each replica reports its own:
 | `envoy_role_service_pass_completed_timestamp_seconds` | When the last whole minute pass ended. It stands still while a pass fails, and the log says why. |
 | `envoy_role_service_oldest_unread_seconds` | The age of the oldest unread role message. |
 | `envoy_role_service_live_oldest_unread_seconds` | The age of the oldest one that a holder that runs may see. Above an hour, that agent's library is stuck, or the session does not know that it holds the role. |
-| `envoy_role_service_suspended_oldest_unread_seconds` | The age of the oldest one whose holder is suspended. Its owner reads `waits` and starts the agent, so above a few minutes, look at the owner. |
+| `envoy_role_service_suspended_oldest_unread_seconds` | The age of the oldest one whose holder is suspended. Its owner reads `waits` and starts the agent, so above a few minutes, look at the owner. Above an hour the alert `envoy_suspended_role_mail_waits` fires (`alerts/README.md`). |
 | `envoy_role_service_marks_read` | 1 while the last pass could read every suspend mark, else 0. The log names each mark that cannot be read. |
 | `envoy_role_service_roles_held_back` | How many held roles no soft claim can take, since the marks of the holder's `owner` are not complete. Above 0 for 10 minutes: let that owner complete its marks, or do it for an owner that is gone (`envoy-infra fanout marks complete`). |
 | `envoy_role_service_unreadable_copies` | Role messages that cannot be read. Each keeps its place until an operator deletes it, and the log names its role. |

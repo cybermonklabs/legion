@@ -73,6 +73,12 @@ func (r *rig) lastOn(stream, subject string) *nats.RawStreamMsg {
 	})
 }
 
+func (a *agent) lastMail() *nats.RawStreamMsg {
+	a.r.t.Helper()
+	n := topology.RoleMailStreamOf(a.role.Project, a.role.Name)
+	return a.r.lastOn(n.Name(), n.Prefix()+a.role.Project+"."+a.role.Name+".>")
+}
+
 func (a *agent) told() (answer *native.Answer, stored *nats.RawStreamMsg) {
 	a.r.t.Helper()
 	key, err := native.RolesKey(owner, a.by.identity)
@@ -337,7 +343,7 @@ func TestASuspendedHolderIsWoken(t *testing.T) {
 		half.ownerHears("a role that names no owner", noAnswer)
 		shared.ownerHears("a role that names another owner", noAnswer)
 		if answer, stored := busy.told(); answer != nil {
-			if first := r.lastOn(native.RoleMailboxStream, busy.role.Mailbox()+".>").Time; !answer.Since.Equal(first) {
+			if first := busy.lastMail().Time; !answer.Since.Equal(first) {
 				t.Errorf("mail waits since %v, and the message was stored at %v", answer.Since, first)
 			}
 			for _, name := range []string{"ACME", busy.role.Name, "one"} {
@@ -466,7 +472,7 @@ func TestASuspendedHolderIsWoken(t *testing.T) {
 				answer, stored := a.told()
 				return stored, answer != nil && answer.State == mailWaits
 			})
-			message := r.lastOn(native.RoleMailboxStream, a.role.Mailbox()+".>")
+			message := a.lastMail()
 			if took := answer.Time.Sub(message.Time); took > 2*time.Second {
 				t.Errorf("the owner hears of the message %v after it was stored", took)
 			}
@@ -548,7 +554,7 @@ func TestASuspendedHolderIsWokenWithinTwoSeconds(t *testing.T) {
 				t.Errorf("after the send of %q the owner of %s hears %+v", text, a.by.identity, answer)
 				return
 			}
-			message := r.lastOn(native.RoleMailboxStream, a.role.Mailbox()+".>")
+			message := a.lastMail()
 			mu.Lock()
 			took = append(took, stored.Time.Sub(message.Time))
 			mu.Unlock()

@@ -19,7 +19,9 @@ const earlyFamilyStream = "EARLY_FAMILIES"
 
 func earlyFamilySubjects() map[string][]string {
 	return map[string][]string{
-		"notifications.envoy.mailbox.>":          {"notifications.envoy.mailbox.fence.0", "notifications.envoy.mailbox.session.a.b", "notifications.envoy.mailbox.role.INFRA.r.c", "notifications.envoy.mailbox.role.hold.barrier"},
+		"notifications.envoy.mailbox.>": append([]string{
+			"notifications.envoy.mailbox.fence.0", "notifications.envoy.mailbox.session.a.b", "notifications.envoy.mailbox.role.1.INFRA.r.c",
+		}, roleBarriers...),
 		"notifications.envoy.agentinput.cut":     {"notifications.envoy.agentinput.cut"},
 		"notifications.envoy.context.>":          {"notifications.envoy.context.r.k", "notifications.envoy.context.sync"},
 		"notifications.envoy.retire.>":           {"notifications.envoy.retire.s", "notifications.envoy.retire.a.b"},
@@ -181,11 +183,15 @@ func TestEarlyFamilyServer(t *testing.T) {
 	for name, written := range map[string][]string{
 		"Operator(held)": {
 			"notifications.envoy.agentinput.cut", "notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier",
-			"notifications.envoy.mailbox.role.hold.barrier", "$KV.envoy_role_leases.accounts.moved",
+			"notifications.envoy.mailbox.role.0.hold.barrier",
+			"notifications.envoy.mailbox.role.1.hold.barrier",
+			"notifications.envoy.mailbox.role.2.hold.barrier",
+			"notifications.envoy.mailbox.role.3.hold.barrier",
+			"$KV.envoy_role_leases.accounts.moved",
 		},
 		"OperatorHeldIn": {"notifications.envoy.agentinput.cut", "notifications.envoy.hold.barrier"},
 		"RoleStorage": {
-			"notifications.envoy.mailbox.role.INFRA.r.c", "notifications.envoy.kept.daemon.a.b", notice,
+			"notifications.envoy.mailbox.role.1.INFRA.r.c", "notifications.envoy.kept.daemon.a.b", notice,
 			"notifications.legion.INFRA.wake", "private.INFRA.notifications.legion.INFRA.wake",
 			"$KV.envoy_role_leases.INFRA.r", "$KV.envoy_role_succession.INFRA.r", "$KV.envoy_role_groups.group.small", "$KV.envoy_role_outcomes.o",
 		},

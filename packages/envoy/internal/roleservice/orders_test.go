@@ -29,9 +29,9 @@ var (
 )
 
 const (
-	orderSeeds  = 10_000
-	orderShards = 16
-	noticeID    = "notice.role."
+	orderSeeds   = 10_000
+	orderWorkers = 16
+	noticeID     = "notice.role."
 )
 
 // Two engines share one world, which lets one store call go at a time, in the order of the seed. Each
@@ -54,19 +54,28 @@ func TestTwoEnginesInEveryOrder(t *testing.T) {
 	if n, err := fmt.Sscanf(*orderPart, "%d/%d", &part, &parts); n != 2 || err != nil || part < 1 || part > parts {
 		t.Fatalf("-order-part=%s is no part, such as 2/4", *orderPart)
 	}
-	if seed, problem, order := firstProblem(t, nil, part, parts); seed != 0 {
+	if seed, problem, order := firstProblem(t, nil, 1, part, parts); seed != 0 {
 		t.Fatalf("seed %d: %s\n%s\nrun it again with -order-seed=%d", seed, problem, strings.Join(order[max(0, len(order)-60):], "\n"), seed)
 	}
 }
 
-func firstProblem(t *testing.T, plant planted, part, parts uint64) (seed uint64, problem string, order []string) {
+// firstProblem plays a part of the seeds, from the one that it is given and round to the one before it. All
+// workers take from one count: go test starts them in any order, so a seed that belonged to one worker could
+// come last.
+func firstProblem(t *testing.T, plant planted, from, part, parts uint64) (seed uint64, problem string, order []string) {
 	var found sync.Once
 	var over atomic.Bool
+	var taken atomic.Uint64
 	t.Run("seeds", func(t *testing.T) {
-		for shard := range uint64(orderShards) {
-			t.Run(fmt.Sprintf("shard %d", shard), func(t *testing.T) {
+		for worker := range orderWorkers {
+			t.Run(fmt.Sprintf("worker %d", worker), func(t *testing.T) {
 				t.Parallel()
-				for next := part + shard*parts; next <= orderSeeds && !over.Load(); next += orderShards * parts {
+				for !over.Load() {
+					at := part - 1 + (taken.Add(1)-1)*parts
+					if at >= orderSeeds {
+						return
+					}
+					next := (from-1+at)%orderSeeds + 1
 					if p, o := playSeed(t, next, plant); p != "" {
 						found.Do(func() { seed, problem, order = next, p, o })
 						over.Store(true)
@@ -89,6 +98,14 @@ func TestASeedGivesTheSameOrderAgain(t *testing.T) {
 			t.Errorf("seed %d gives two orders:\n%s\n%s", seed+1, strings.Join(first[max(0, at-3):min(len(first), at+2)], "\n"), strings.Join(second[max(0, at-3):min(len(second), at+2)], "\n"))
 		}
 	}
+}
+
+// rareOrders has a seed that finds each fault which few seeds find. The search for it starts there: from seed 1
+// these three take most of the minute that a test target has.
+var rareOrders = map[string]uint64{
+	"a pass that reads the leases before the marks":        7958,
+	"a send that judges by the mark from before its store": 7792,
+	"an answer without its revision":                       1248,
 }
 
 // Each fault is planted between an engine and its stores. A set of seeds that did not find it would
@@ -160,7 +177,7 @@ func TestPlantedOrdersAreFound(t *testing.T) {
 	} {
 		t.Run(what, func(t *testing.T) {
 			t.Parallel()
-			seed, problem, _ := firstProblem(t, plant, 1, 1)
+			seed, problem, _ := firstProblem(t, plant, max(rareOrders[what], 1), 1, 1)
 			if seed == 0 {
 				t.Fatalf("%d seeds do not find it", orderSeeds)
 			}
@@ -1232,17 +1249,15 @@ func (r *orders) handleAll(a *client) {
 }
 
 func (r *orders) lastPageWasEmpty(a *client) bool {
-	subjects, _ := r.world.Mail.Subjects(context.Background(), "")
-	return len(a.unread) >= len(subjects)
+	return len(a.unread) >= len(r.world.Mail.Stored())
 }
 
 func (r *orders) checkMessages() {
 	if r.problem != "" {
 		return
 	}
-	subjects, err := r.world.Mail.Subjects(context.Background(), "")
-	if err != nil || len(subjects) > 0 {
-		r.fail("mail stands still: %d copies are left (%v)", len(subjects), err)
+	if left := len(r.world.Mail.Stored()); left > 0 {
+		r.fail("mail stands still: %d copies are left", left)
 	}
 	for _, m := range r.messages {
 		if m.accepted && !m.handled && !m.told && !m.excused {

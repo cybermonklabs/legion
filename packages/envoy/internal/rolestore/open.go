@@ -70,23 +70,8 @@ func open(ctx context.Context, conn *nats.Conn, owners marks.Owners, signals *ro
 	if age := outcomes.Config.MaxAge; age != rolelease.CopyAge {
 		return roleservice.Stores{}, nil, fmt.Errorf("bucket %s keeps an outcome for %s, not for %s", bus.RoleOutcomesBucket, age, rolelease.CopyAge)
 	}
-	mail, err := streamInfo(ctx, conn, native.RoleMailboxStream)
-	if err != nil {
-		return roleservice.Stores{}, nil, err
-	}
-	switch config := mail.Config; {
-	case config.MaxAge != 0:
-		err = fmt.Errorf("stream %s drops an unread message after %s", native.RoleMailboxStream, config.MaxAge)
-	case config.Discard != jetstream.DiscardNew:
-		err = fmt.Errorf("stream %s drops an unread message to make room", native.RoleMailboxStream)
-	case config.MaxMsgsPerSubject != 1:
-		err = fmt.Errorf("stream %s keeps %d messages of a subject, not 1 (max_msgs_per_subject)", native.RoleMailboxStream, config.MaxMsgsPerSubject)
-	case !config.DiscardNewPerSubject:
-		err = fmt.Errorf("stream %s drops an unread message for a newer one on its subject (discard_new_per_subject)", native.RoleMailboxStream)
-	case config.AllowRollup:
-		err = fmt.Errorf("stream %s lets a message roll up unread ones (allow_rollup_hdrs)", native.RoleMailboxStream)
-	}
-	if err != nil {
+	mail := jsstore.New(conn)
+	if err := mail.Check(ctx); err != nil {
 		return roleservice.Stores{}, nil, err
 	}
 	for _, stream := range []string{bus.Stream, "KV_" + native.MarksBucket} {
@@ -107,7 +92,7 @@ func open(ctx context.Context, conn *nats.Conn, owners marks.Owners, signals *ro
 		Links:     buckets[bus.RoleSuccessionBucket],
 		Outcomes:  buckets[bus.RoleOutcomesBucket],
 		Held:      held,
-		Mail:      jsstore.New(conn, native.RoleMailboxStream),
+		Mail:      mail,
 		MaxAnswer: int(conn.MaxPayload()),
 		Groups:    groups{buckets[bus.RoleGroupsBucket]},
 		Presence:  presences{buckets[native.PresenceBucket], js, logger},

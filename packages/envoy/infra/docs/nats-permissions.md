@@ -38,7 +38,7 @@ A deny that Dispatch's grant gains goes there and not in `natsgrant.Dispatch`, w
 No other grant takes any of them: the edge listener, session, daemon, operator, proof-frontier, topology and reader grants keep their own lists.
 Every subject of the kept lane that a listener or Dispatch writes, `kept.role.>`, `kept.cursor.>`, `kept.for.>` and `kept.expired.>`, stays allowed.
 The role service's storage identity, `natsgrant.RoleStorage`, writes `kept.expired.>` too.
-It is the one writer of `kept.daemon.>`, writes role mail, `mailbox.role.>`, but for its stream's barrier, and is one of the writers of `notice.>` and of both project wake lanes.
+It is the one writer of `kept.daemon.>`, writes role mail, `mailbox.role.>`, but for the barrier of each of its four streams, and is one of the writers of `notice.>` and of both project wake lanes.
 Its four buckets are families too: `$KV.envoy_role_leases.>`, of which the held operator writes three keys, `$KV.envoy_role_succession.>`, `$KV.envoy_role_groups.>` and `$KV.envoy_role_outcomes.>`.
 No grant built on the listener grant allows a subject of them, so none takes their deny.
 Nothing writes `context.>`, `mark.*.*`, `deadletter.r.*.*` or `kept.session.>`.
@@ -246,8 +246,9 @@ other set built on these entries:
   auth service issues it. Every other grant `natsgrant` builds either cannot publish them or denies
   both. A hub refuses to render a static user whose publish rules admit
   either unless it denies it explicitly ([The hub's users](nats-hub.md#the-hubs-users)).
-  The barrier of the role mailboxes' stream, `notifications.envoy.mailbox.role.hold.barrier`, is the
-  held operator's alone too: the protected families deny it with all role mail.
+  The barriers of the four streams of role mail, `notifications.envoy.mailbox.role.<n>.hold.barrier`
+  for `<n>` from 0 to 3, are the held operator's alone too: the protected families deny them with all
+  role mail.
 
 The Legion daemon trusts an event on Dispatch's lane as Dispatch's, and it applies a merge and a
 deciding review from an event on GitHub's lane. The deny refuses a direct publish on each lane by
@@ -916,14 +917,18 @@ operator connects with that inbox prefix, which sits under the one reply root `_
   `ENVOY_CI_COPIES`, which `envoy-dispatch ci-purge` uses to inspect and then record each range
   `dispatch-ci` may still need before purging
   ([Purging the CI copy stream](nats-hub.md#purging-the-ci-copy-stream)); the snapshot and restore
-  of every other protected stream; and last the publishes of the three stream barriers,
-  `notifications.envoy.hold.barrier`, `notifications.envoy.mailbox.hold.barrier` and
-  `notifications.envoy.mailbox.role.hold.barrier`, and of the agent-input cut, `notifications.envoy.agentinput.cut`, the stored-message get of
-  `ENVOY_NOTIFICATIONS`, `$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS`, with which the hold reads
-  the last message of a family it moves and the storage scrub reads the stream, and the put of the
-  role-lease bucket's key `$KV.envoy_role_leases.accounts.moved`, which records that a step's stores
-  sit in their new accounts. Every snapshot, and so every backup of a copied bucket (`envoy-infra
-  buckets backup`), and every purge of the CI copy stream is taken under a hold.
+  of every other protected stream; and last the publishes of the six stream barriers,
+  `notifications.envoy.hold.barrier`, `notifications.envoy.mailbox.hold.barrier` and, for each `<n>`
+  from 0 to 3, `notifications.envoy.mailbox.role.<n>.hold.barrier`, and of the agent-input cut,
+  `notifications.envoy.agentinput.cut`, the purge of each stream of role mail,
+  `$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES_<n>`, which takes away the barrier of an earlier hold,
+  since the stream refuses a second one beside it (NATS cannot narrow the right to that subject, so
+  it reaches the mail of the stream too), the stored-message get of `ENVOY_NOTIFICATIONS`,
+  `$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS`, with which the hold reads the last message of a
+  family it moves and the storage scrub reads the stream, and the put of the role-lease bucket's key
+  `$KV.envoy_role_leases.accounts.moved`, which records that a step's stores sit in their new
+  accounts. Every snapshot, and so every backup of a copied bucket (`envoy-infra buckets backup`),
+  and every purge of the CI copy stream is taken under a hold.
 
 Every phase's grant also takes the flow-control deny and the role-lease deny every grant
 `natsgrant` builds takes: an explicit deny of each flow-control form of the context records and of
@@ -941,8 +946,8 @@ server's step gives JetStream, which the auth service admits only while the row 
 that account, refusing it `operator_user_not_held` otherwise. Each holds `natsgrant.OperatorHeldIn`
 of the streams its account stores: every `held` entry that names one of those streams, a publish
 going with the stream that captures it (the notification stream's barrier and the agent-input cut
-with `ENVOY_NOTIFICATIONS`, the mailbox barrier with `ENVOY_MAILBOXES`, the role mailboxes' barrier
-with `ENVOY_ROLE_MAILBOXES`), and the entries that name
+with `ENVOY_NOTIFICATIONS`, the mailbox barrier with `ENVOY_MAILBOXES`, the barrier of each stream of role
+mail with that stream, `ENVOY_ROLE_MAILBOXES_<n>`), and the entries that name
 no stream, `$JS.API.INFO`, `STREAM.LIST`, `STREAM.NAMES`, `CONSUMER.LIST.*`, `STREAM.DELETE.*` and
 `CONSUMER.DELETE.*.*`, which reach that account's own store alone. Of the
 [protected consumers](#permission-sets), each keeps the delete of the ones the held `service` user

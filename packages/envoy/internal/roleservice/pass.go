@@ -91,20 +91,20 @@ type mailSight struct {
 }
 
 func (e *Engine) passMail(ctx context.Context) error {
-	boxes, err := twice(func() ([]rolemailbox.Mailbox, error) { return e.mail.Waiting(ctx, "") })
-	if err != nil {
-		return fmt.Errorf("list the waiting mail: %w", err)
-	}
-	for _, box := range boxes {
-		if box.Foreign > 0 {
-			e.logger.ErrorContext(ctx, "messages that are no copies are deleted from a mailbox", "mailbox", box.Name, "messages", box.Foreign)
+	boxes, listErr := twice(func() ([]rolemailbox.Mailbox, error) {
+		boxes, err := e.mail.Waiting(ctx, "")
+		for _, box := range boxes {
+			if box.Foreign > 0 {
+				e.logger.ErrorContext(ctx, "messages that are no copies are deleted from a mailbox", "mailbox", box.Name, "messages", box.Foreign)
+			}
+			for range box.Foreign {
+				e.signals.Foreign()
+			}
 		}
-		for range box.Foreign {
-			e.signals.Foreign()
-		}
-	}
+		return boxes, err
+	})
 	sights := make([]mailSight, len(boxes))
-	err = e.each(ctx, len(boxes), func(i int) error {
+	err := e.each(ctx, len(boxes), func(i int) error {
 		role, err := rolelease.RoleOfMailbox(string(boxes[i].Name))
 		if err != nil {
 			e.logger.ErrorContext(ctx, "a mailbox belongs to no role", "mailbox", boxes[i].Name, "error", err)
@@ -116,6 +116,9 @@ func (e *Engine) passMail(ctx context.Context) error {
 			return err
 		})
 	})
+	if listErr != nil {
+		return errors.Join(fmt.Errorf("list the waiting mail: %w", listErr), err)
+	}
 	unreadable, now := 0, e.now()
 	var oldest, suspended, live time.Duration
 	for _, sight := range sights {

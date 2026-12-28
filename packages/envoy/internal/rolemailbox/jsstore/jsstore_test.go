@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -20,6 +21,8 @@ import (
 	"github.com/sjawhar/envoy/internal/rolemailbox/rolemailboxtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/topology"
 )
 
 func TestMain(m *testing.M) { os.Exit(testnats.Main(m)) }
@@ -27,22 +30,28 @@ func TestMain(m *testing.M) { os.Exit(testnats.Main(m)) }
 func TestStoreContract(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
-	streams := 0
 	rolemailboxtest.Run(t, func(t *testing.T) rolemailboxtest.Rig {
-		streams++
-		stream := fmt.Sprintf("MAILBOXES_%d", streams)
-		prefix := fmt.Sprintf("notifications.envoy.mailbox.case%d.", streams)
-		cluster.CreateStream(t, streamConfig(stream, prefix, 3))
-		testnats.AwaitStreamCopies(t, cluster.JetStream(t), stream, 3)
-		rig := rolemailboxtest.Rig{Store: jsstore.New(connect(t, cluster.URL()), stream), Prefix: prefix}
+		t.Cleanup(func() {
+			for n := range topology.RoleMailStreams {
+				if err := cluster.JetStream(t).DeleteStream(n.Name()); err != nil {
+					t.Error(err)
+				}
+			}
+		})
+		for n := range topology.RoleMailStreams {
+			cluster.CreateStream(t, streamConfig(n, 3))
+			testnats.AwaitStreamCopies(t, cluster.JetStream(t), n.Name(), 3)
+		}
+		stream := ofAB.Name()
+		rig := rolemailboxtest.Rig{Store: jsstore.New(connect(t, cluster.URL()))}
 		for _, server := range cluster.Servers {
-			rig.Others = append(rig.Others, jsstore.New(connect(t, server.URL()), stream))
+			rig.Others = append(rig.Others, jsstore.New(connect(t, server.URL())))
 		}
 		rig.Break = func(t *testing.T, unopenable, damaged string) func() {
 			const broken = 2
 			last := streamState(t, cluster.JetStream(t), stream).LastSeq
 			cluster.AwaitStreamStored(t, "$G", stream, 3, last)
-			mend := breakCopies(t, cluster.Servers[broken], stream, unopenable, damaged)
+			mend := breakCopies(t, cluster.Servers[broken], stream, placed(unopenable), placed(damaged))
 			cluster.AwaitReady(t)
 			cluster.AwaitStreamStored(t, "$G", stream, 3, last)
 			cluster.MoveStreamLeader(t, stream, broken)
@@ -50,9 +59,28 @@ func TestStoreContract(t *testing.T) {
 		}
 		asker := connect(t, cluster.URL())
 		rig.Aim = func(t *testing.T, subject string) {
-			if err := asker.PublishRequest("$JS.API.STREAM.INFO."+stream, subject, nil); err != nil {
+			if err := asker.PublishRequest("$JS.API.STREAM.INFO."+stream, placed(subject), nil); err != nil {
 				t.Fatal(err)
 			}
+		}
+		rig.Barriers = func(t *testing.T) {
+			for n := range topology.RoleMailStreams {
+				if _, err := cluster.JetStream(t).Publish(n.HoldBarrier(), nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		rig.Stored = func(t *testing.T) []string {
+			var stored []string
+			for n := range topology.RoleMailStreams {
+				info, err := cluster.JetStream(t).StreamInfo(n.Name(), &nats.StreamInfoRequest{SubjectsFilter: ">"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				stored = slices.AppendSeq(stored, maps.Keys(info.State.Subjects))
+			}
+			slices.Sort(stored)
+			return stored
 		}
 		rig.StopLeader = func(t *testing.T) func() {
 			info := testnats.AwaitStreamCopies(t, cluster.JetStream(t), stream, 3)
@@ -61,13 +89,15 @@ func TestStoreContract(t *testing.T) {
 			for _, member := range stopped {
 				cluster.Servers[member].Stop(t)
 			}
-			testwait.Until(t, "the server left alone to answer although nobody leads", func() (string, bool) {
-				info, err := left.StreamInfo(stream, nats.MaxWait(200*time.Millisecond))
-				if err != nil {
-					return err.Error(), false
-				}
-				return "led by " + info.Cluster.Leader, info.Cluster.Leader == ""
-			})
+			for n := range topology.RoleMailStreams {
+				testwait.Until(t, "the server left alone to answer although nobody leads "+n.Name(), func() (string, bool) {
+					info, err := left.StreamInfo(n.Name(), nats.MaxWait(200*time.Millisecond))
+					if err != nil {
+						return err.Error(), false
+					}
+					return "led by " + info.Cluster.Leader, info.Cluster.Leader == ""
+				})
+			}
 			return func() {
 				for _, member := range stopped {
 					cluster.Servers[member].Start(t)
@@ -90,11 +120,21 @@ func TestStoreContract(t *testing.T) {
 	})
 }
 
-func streamConfig(name, prefix string, replicas int) nats.StreamConfig {
+const mailboxAB = native.RoleMailboxPrefix + "a.b"
+
+var ofAB = topology.RoleMailStreamOf("a", "b")
+
+func placed(subject string) string {
+	return ofAB.Prefix() + strings.TrimPrefix(subject, native.RoleMailboxPrefix)
+}
+
+func streamConfig(n topology.RoleMailStream, replicas int) nats.StreamConfig {
+	metadata := n.Metadata()
+	metadata[bus.StreamIDMetadataKey] = n.Name() + "-identity"
 	return nats.StreamConfig{
-		Name: name, Subjects: []string{prefix + ">"}, Replicas: replicas, Storage: nats.FileStorage,
+		Name: n.Name(), Subjects: []string{n.Prefix() + ">"}, Replicas: replicas, Storage: nats.FileStorage,
 		MaxBytes: rolemailboxtest.Room, Discard: nats.DiscardNew, AllowDirect: true, MaxMsgsPerSubject: 1, DiscardNewPerSubject: true,
-		Metadata: map[string]string{bus.StreamIDMetadataKey: name + "-identity"},
+		Metadata: metadata,
 	}
 }
 
@@ -162,14 +202,14 @@ func breakCopies(t *testing.T, server *testnats.Server, stream, unopenable, dama
 
 func TestALostAnswerIsNeverARefusal(t *testing.T) {
 	t.Parallel()
-	const stream, prefix = "MAILBOXES", "notifications.envoy.mailbox.lost."
-	const subject = prefix + "a.b.1"
+	const subject = mailboxAB + ".1"
+	stream := ofAB.Name()
 	_, url := testnats.Start(t)
 	direct := connect(t, url)
-	testnats.CreateStreamOn(t, direct, streamConfig(stream, prefix, 1))
-	store := jsstore.New(direct, stream)
+	testnats.CreateStreamOn(t, direct, streamConfig(ofAB, 1))
+	store := jsstore.New(direct)
 	proxy := testnats.StartProxy(t, url)
-	through := jsstore.New(connect(t, proxy.URL()), stream)
+	through := jsstore.New(connect(t, proxy.URL()))
 
 	const second, limit, busyMachine = time.Second, 5 * time.Second, 500 * time.Millisecond
 	withheld := proxy.WithholdPublishAck(stream, 1)
@@ -186,7 +226,7 @@ func TestALostAnswerIsNeverARefusal(t *testing.T) {
 	}
 
 	read := func(s *jsstore.Store) error { _, err := s.Read(t.Context(), subject); return err }
-	list := func(s *jsstore.Store) error { _, err := s.Subjects(t.Context(), ""); return err }
+	list := func(s *jsstore.Store) error { return s.Parts(t.Context())[ofAB].Err }
 	end := func(s *jsstore.Store) error { return s.End(t.Context(), subject, 1) }
 	var group sync.WaitGroup
 	for _, row := range []struct {
@@ -202,7 +242,7 @@ func TestALostAnswerIsNeverARefusal(t *testing.T) {
 		{"an end whose answer is lost", "STREAM.PURGE.", end, 1, 1, limit, rolemailbox.ErrTryAgain},
 	} {
 		relay := testnats.StartUnansweredRelayOn(t, url, "$JS.API."+row.api+stream)
-		lossy := jsstore.New(connect(t, relay.URL()), stream)
+		lossy := jsstore.New(connect(t, relay.URL()))
 		relay.Arm(row.lost)
 		group.Go(func() {
 			began := time.Now()
@@ -220,18 +260,17 @@ func TestALostAnswerIsNeverARefusal(t *testing.T) {
 
 func TestWhatTheServerRefuses(t *testing.T) {
 	t.Parallel()
-	const stream, prefix = "MAILBOXES", "notifications.envoy.mailbox.refused."
-	const subject = prefix + "a.b.1"
+	const subject = mailboxAB + ".1"
 	_, url := testnats.Start(t)
 	conn := connect(t, url)
-	store := jsstore.New(conn, stream)
-	if _, err := store.Identity(t.Context()); !errors.Is(err, rolemailbox.ErrTryAgain) {
+	store := jsstore.New(conn)
+	if _, err := store.Identity(t.Context(), mailboxAB); !errors.Is(err, rolemailbox.ErrTryAgain) {
 		t.Errorf("a stream that is not there: %v", err)
 	}
-	config := streamConfig(stream, prefix, 1)
-	config.MaxBytes, config.MaxMsgSize, config.Metadata = -1, 1000, nil
+	config := streamConfig(ofAB, 1)
+	config.MaxBytes, config.MaxMsgSize, config.Metadata = -1, 1000, ofAB.Metadata()
 	testnats.CreateStreamOn(t, conn, config)
-	if identity, err := store.Identity(t.Context()); !errors.Is(err, rolemailbox.ErrTryAgain) {
+	if identity, err := store.Identity(t.Context(), mailboxAB); !errors.Is(err, rolemailbox.ErrTryAgain) {
 		t.Errorf("a stream without an identity calls itself %q, %v", identity, err)
 	}
 	for name, body := range map[string]int{"the stream's limit": 2_000, "the server's limit": int(conn.MaxPayload()) + 1} {
@@ -248,6 +287,75 @@ func TestWhatTheServerRefuses(t *testing.T) {
 	conn.Close()
 	if err := store.Put(t.Context(), subject, nil, nil); !errors.Is(err, rolemailbox.ErrTryAgain) {
 		t.Errorf("a closed connection: %v", err)
+	}
+}
+
+func TestAStreamWithoutAnAnswerStopsItsOwnRoles(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	conn := connect(t, url)
+	for n := range topology.RoleMailStreams {
+		testnats.CreateStreamOn(t, conn, streamConfig(n, 1))
+	}
+	silence := func(url string, n topology.RoleMailStream) string {
+		relay := testnats.StartUnansweredRelayOn(t, url, "$JS.API.STREAM.INFO."+n.Name())
+		relay.Arm(1000)
+		return relay.URL()
+	}
+	store := jsstore.New(connect(t, silence(url, ofAB)))
+	var group sync.WaitGroup
+	group.Go(func() {
+		if err := store.Check(t.Context()); err != nil {
+			t.Errorf("the check with one silent stream: %v", err)
+		}
+	})
+	group.Go(func() {
+		if err := store.Put(t.Context(), mailboxAB+".1", nil, nil); !errors.Is(err, rolemailbox.ErrTryAgain) {
+			t.Errorf("a put into the silent stream: %v", err)
+		}
+	})
+	for n := range topology.RoleMailStreams {
+		if n == ofAB {
+			continue
+		}
+		if err := store.Put(t.Context(), native.RoleMailboxPrefix+roleIn(n)+".1", nil, nil); err != nil {
+			t.Errorf("a put into %s: %v", n.Name(), err)
+		}
+	}
+	group.Wait()
+	for n, part := range store.Parts(t.Context()) {
+		if topology.RoleMailStream(n) == ofAB {
+			if !errors.Is(part.Err, rolemailbox.ErrTryAgain) {
+				t.Errorf("the silent stream lists %+v", part)
+			}
+		} else if part.Err != nil || len(part.Subjects) != 1 {
+			t.Errorf("stream %d lists %+v", n, part)
+		}
+	}
+
+	for n := range topology.RoleMailStreams {
+		url = silence(url, n)
+	}
+	none := jsstore.New(connect(t, url))
+	group.Go(func() {
+		if err := none.Check(t.Context()); !errors.Is(err, rolemailbox.ErrTryAgain) {
+			t.Errorf("the check with four silent streams: %v", err)
+		}
+	})
+	const oneAlone = 5 * time.Second
+	began := time.Now()
+	none.Parts(t.Context())
+	if took := time.Since(began); took > 3*oneAlone {
+		t.Errorf("four silent streams are listed after %v, want them asked side by side", took)
+	}
+	group.Wait()
+}
+
+func roleIn(n topology.RoleMailStream) string {
+	for i := 0; ; i++ {
+		if role := fmt.Sprintf("role%d", i); topology.RoleMailStreamOf("ACME", role) == n {
+			return "ACME." + role
+		}
 	}
 }
 

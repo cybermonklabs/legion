@@ -7,30 +7,162 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/rolemailbox"
+	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/topology"
 )
 
-// Store keeps the copies of one stream. It uses the requests that only the stream's leader
-// answers, and never the direct get, which a server that is behind answers too. The stream must
-// refuse new messages when it is full, and must end none by age. The connection needs the right
-// to purge the stream. A stream can stand still for some seconds while its server deletes, so no
-// call fails because one answer took longer than a second. A write is sent once and waits. A read
-// is sent again after a try, since its answer may be lost.
+// Store keeps each copy in the stream of its role (topology.RoleMailStreamOf), on a subject that also has
+// the number of that stream. Nobody outside sees the number. It uses the requests that only a stream's
+// leader answers, and never the direct get, which a server that is behind answers too. The connection needs
+// the right to purge the streams. A stream can stand still for some seconds while its server deletes, so no
+// call fails because one answer took longer than a second. A write is sent once and waits. A read is sent
+// again after a try, since its answer may be lost.
 type Store struct {
-	conn   *nats.Conn
-	stream string
+	streams [topology.RoleMailStreams]stream
 }
 
-// New returns the store on a stream that exists.
-func New(conn *nats.Conn, stream string) *Store {
-	return &Store{conn: conn, stream: stream}
+type stream struct {
+	conn   *nats.Conn
+	number topology.RoleMailStream
+	name   string
+	prefix string
+}
+
+// New returns the store on the streams of role mail, which it does not make.
+func New(conn *nats.Conn) *Store {
+	s := &Store{}
+	for n := range topology.RoleMailStreams {
+		s.streams[n] = stream{conn, n, n.Name(), n.Prefix()}
+	}
+	return s
+}
+
+// Check asks each stream whether it can hold role mail. It is an error if one is missing or would lose a
+// copy, if one says that it is another one or one of another number of streams, or if none of them answers.
+// A stream without a leader is none: its roles have to wait, and the others do not. What it says is judged
+// with each later answer.
+func (s *Store) Check(ctx context.Context) error {
+	var silent [topology.RoleMailStreams]error
+	var group errgroup.Group
+	for n := range s.streams {
+		group.Go(func() error {
+			_, err := s.streams[n].info(ctx, infoRequest{})
+			if errors.Is(err, errUnfit) || refusedWith(err, nats.JSErrCodeStreamNotFound) {
+				return err
+			}
+			silent[n] = err
+			return nil
+		})
+	}
+	if err := group.Wait(); err != nil {
+		return err
+	}
+	if slices.Contains(silent[:], nil) {
+		return nil
+	}
+	return errors.Join(silent[:]...)
+}
+
+func (s *Store) holds(of rolemailbox.Name) (*stream, string, error) {
+	mailbox, ofRole := strings.CutPrefix(string(of), native.RoleMailboxPrefix)
+	project, role, whole := strings.Cut(mailbox, ".")
+	if !ofRole || !whole {
+		return nil, "", fmt.Errorf("%w: %q is the mailbox of no role", rolemailbox.ErrInvalid, of)
+	}
+	at := &s.streams[topology.RoleMailStreamOf(project, role)]
+	return at, at.prefix + mailbox, nil
+}
+
+func (s *Store) place(subject string) (*stream, string, error) {
+	of, id, ok := rolemailbox.Parse(subject)
+	if !ok {
+		return nil, "", fmt.Errorf("%w: %q is not the subject of one copy", rolemailbox.ErrInvalid, subject)
+	}
+	at, mailbox, err := s.holds(of)
+	return at, mailbox + "." + string(id), err
+}
+
+// Identity implements rolemailbox.Store.
+func (s *Store) Identity(ctx context.Context, of rolemailbox.Name) (string, error) {
+	at, _, err := s.holds(of)
+	if err != nil {
+		return "", err
+	}
+	a, err := at.info(ctx, infoRequest{})
+	if err != nil {
+		return "", err
+	}
+	identity := a.Config.Metadata[bus.StreamIDMetadataKey]
+	if identity == "" {
+		return "", fmt.Errorf("%w: stream %s has no %s", rolemailbox.ErrTryAgain, at.name, bus.StreamIDMetadataKey)
+	}
+	return identity, nil
+}
+
+// Put implements rolemailbox.Store. It lists the subject before it writes: a leader that cannot open the block
+// of a stored copy takes the subject for empty, and would store a second one.
+func (s *Store) Put(ctx context.Context, subject string, meta map[string]string, body []byte) error {
+	at, placed, err := s.place(subject)
+	if err != nil {
+		return err
+	}
+	return at.put(ctx, placed, meta, body)
+}
+
+// Read implements rolemailbox.Store.
+func (s *Store) Read(ctx context.Context, subject string) (rolemailbox.Copy, error) {
+	at, placed, err := s.place(subject)
+	if err != nil {
+		return rolemailbox.Copy{}, err
+	}
+	return at.read(ctx, placed)
+}
+
+// Subjects implements rolemailbox.Store.
+func (s *Store) Subjects(ctx context.Context, of rolemailbox.Name) ([]string, error) {
+	at, mailbox, err := s.holds(of)
+	if err != nil {
+		return nil, err
+	}
+	return at.subjects(ctx, mailbox+".*")
+}
+
+// Parts implements rolemailbox.Store. It asks each stream for a small answer first, so that a missing leader
+// shows within the limit of a read. One answer of a list holds at most 100,000 subjects: a copy that ends
+// between two answers can hide another one, which the next call lists. What is no copy, such as the barrier of
+// a hold, is left out.
+func (s *Store) Parts(ctx context.Context) []rolemailbox.Part {
+	parts := make([]rolemailbox.Part, len(s.streams))
+	var group sync.WaitGroup
+	for n := range s.streams {
+		group.Go(func() { parts[n].Subjects, parts[n].Err = s.streams[n].all(ctx) })
+	}
+	group.Wait()
+	return parts
+}
+
+// End implements rolemailbox.Store. It is one purge with the copy's subject and the sequence after its own,
+// which the server compares and deletes in one step. A purge of 0 messages also stands for a copy whose bytes
+// are damaged, so the subject is read again before it counts as gone.
+func (s *Store) End(ctx context.Context, subject string, sequence uint64) error {
+	at, placed, err := s.place(subject)
+	if err != nil {
+		return err
+	}
+	if sequence == 0 {
+		return fmt.Errorf("%w: a delete of %q at 0", rolemailbox.ErrInvalid, subject)
+	}
+	return at.end(ctx, placed, sequence)
 }
 
 const (
@@ -60,15 +192,45 @@ type answer struct {
 	} `json:"message"`
 	Total   int               `json:"total"`
 	Cluster *nats.ClusterInfo `json:"cluster"`
-	Config  struct {
-		Metadata map[string]string `json:"metadata"`
-	} `json:"config"`
-	State struct {
+	Config  config            `json:"config"`
+	State   struct {
 		Subjects map[string]uint64 `json:"subjects"`
 	} `json:"state"`
 }
 
-func (s *Store) send(ctx context.Context, msg *nats.Msg) (answer, error) {
+type config struct {
+	Metadata             map[string]string `json:"metadata"`
+	MaxAge               time.Duration     `json:"max_age"`
+	Discard              string            `json:"discard"`
+	MaxMsgsPerSubject    int64             `json:"max_msgs_per_subject"`
+	DiscardNewPerSubject bool              `json:"discard_new_per_subject"`
+	AllowRollup          bool              `json:"allow_rollup_hdrs"`
+}
+
+var errUnfit = errors.New("the stream cannot hold role mail")
+
+func (s *stream) judge(c config) error {
+	for key, want := range s.number.Metadata() {
+		if got := c.Metadata[key]; got != want {
+			return fmt.Errorf("%w: %s has the %s %q, want %q", errUnfit, s.name, key, got, want)
+		}
+	}
+	switch {
+	case c.MaxAge != 0:
+		return fmt.Errorf("%w: %s drops an unread message after %s", errUnfit, s.name, c.MaxAge)
+	case c.Discard != "new":
+		return fmt.Errorf("%w: %s drops an unread message to make room", errUnfit, s.name)
+	case c.MaxMsgsPerSubject != 1:
+		return fmt.Errorf("%w: %s keeps %d messages of a subject, not 1 (max_msgs_per_subject)", errUnfit, s.name, c.MaxMsgsPerSubject)
+	case !c.DiscardNewPerSubject:
+		return fmt.Errorf("%w: %s drops an unread message for a newer one on its subject (discard_new_per_subject)", errUnfit, s.name)
+	case c.AllowRollup:
+		return fmt.Errorf("%w: %s lets a message roll up unread ones (allow_rollup_hdrs)", errUnfit, s.name)
+	}
+	return nil
+}
+
+func (s *stream) send(ctx context.Context, msg *nats.Msg) (answer, error) {
 	reply, err := s.conn.RequestMsgWithContext(ctx, msg)
 	if errors.Is(err, nats.ErrMaxPayload) {
 		return answer{}, fmt.Errorf("%w: %v", rolemailbox.ErrTooLarge, err)
@@ -103,18 +265,18 @@ func refusedWith(err error, codes ...nats.ErrorCode) bool {
 	return errors.As(err, &refusal) && slices.Contains(codes, refusal.ErrorCode)
 }
 
-func (s *Store) request(api string, body any) *nats.Msg {
+func (s *stream) request(api string, body any) *nats.Msg {
 	data, _ := json.Marshal(body)
-	return &nats.Msg{Subject: "$JS.API." + api + "." + s.stream, Data: data}
+	return &nats.Msg{Subject: "$JS.API." + api + "." + s.name, Data: data}
 }
 
-func (s *Store) write(ctx context.Context, msg *nats.Msg) (answer, error) {
+func (s *stream) write(ctx context.Context, msg *nats.Msg) (answer, error) {
 	ctx, cancel := context.WithTimeout(ctx, writeLimit)
 	defer cancel()
 	return s.send(ctx, msg)
 }
 
-func (s *Store) ask(ctx context.Context, try time.Duration, msg *nats.Msg) (answer, error) {
+func (s *stream) ask(ctx context.Context, try time.Duration, msg *nats.Msg) (answer, error) {
 	for {
 		trying, cancel := context.WithTimeout(ctx, try)
 		a, err := s.send(trying, msg)
@@ -133,7 +295,7 @@ type infoRequest struct {
 	Offset   int    `json:"offset,omitempty"`
 }
 
-func (s *Store) info(ctx context.Context, request infoRequest) (answer, error) {
+func (s *stream) info(ctx context.Context, request infoRequest) (answer, error) {
 	try, limit := readTry, readLimit
 	if request.Subjects == wholeStream {
 		try, limit = listTry, listLimit
@@ -145,27 +307,15 @@ func (s *Store) info(ctx context.Context, request infoRequest) (answer, error) {
 		return answer{}, err
 	}
 	if a.Cluster == nil || a.Cluster.Leader == "" || slices.ContainsFunc(a.Cluster.Replicas, func(peer *nats.PeerInfo) bool { return peer.Name == a.Cluster.Leader }) {
-		return answer{}, fmt.Errorf("%w: a server that does not lead the stream answered", rolemailbox.ErrTryAgain)
+		return answer{}, fmt.Errorf("%w: a server that does not lead %s answered", rolemailbox.ErrTryAgain, s.name)
+	}
+	if err := s.judge(a.Config); err != nil {
+		return answer{}, fmt.Errorf("%w: %w", rolemailbox.ErrTryAgain, err)
 	}
 	return a, nil
 }
 
-// Identity implements rolemailbox.Store.
-func (s *Store) Identity(ctx context.Context) (string, error) {
-	a, err := s.info(ctx, infoRequest{})
-	if err != nil {
-		return "", err
-	}
-	identity := a.Config.Metadata[bus.StreamIDMetadataKey]
-	if identity == "" {
-		return "", fmt.Errorf("%w: stream %s has no %s", rolemailbox.ErrTryAgain, s.stream, bus.StreamIDMetadataKey)
-	}
-	return identity, nil
-}
-
-// Put implements rolemailbox.Store. It lists the subject before it writes: a leader that cannot open
-// the block of a stored copy takes the subject for empty, and would store a second one.
-func (s *Store) Put(ctx context.Context, subject string, meta map[string]string, body []byte) error {
+func (s *stream) put(ctx context.Context, subject string, meta map[string]string, body []byte) error {
 	listed, err := s.info(ctx, infoRequest{Subjects: subject})
 	if err != nil {
 		return err
@@ -185,16 +335,15 @@ func (s *Store) Put(ctx context.Context, subject string, meta map[string]string,
 	return err
 }
 
-func (s *Store) standing(ctx context.Context, subject string) error {
-	_, err := s.Read(ctx, subject)
+func (s *stream) standing(ctx context.Context, subject string) error {
+	_, err := s.read(ctx, subject)
 	if errors.Is(err, rolemailbox.ErrGone) {
 		return fmt.Errorf("%w: the copy on %s ended during the put", rolemailbox.ErrTryAgain, subject)
 	}
 	return err
 }
 
-// Read implements rolemailbox.Store.
-func (s *Store) Read(ctx context.Context, subject string) (rolemailbox.Copy, error) {
+func (s *stream) read(ctx context.Context, subject string) (rolemailbox.Copy, error) {
 	ctx, cancel := context.WithTimeout(ctx, readLimit)
 	defer cancel()
 	get := s.request("STREAM.MSG.GET", struct {
@@ -234,42 +383,39 @@ func copyOf(a answer) (rolemailbox.Copy, error) {
 			meta[name] = fields.Get(name)
 		}
 	}
-	_, id, _ := rolemailbox.Parse(m.Subject)
-	return rolemailbox.Copy{Ref: rolemailbox.Ref{ID: id, Sequence: m.Sequence}, First: m.Time, Meta: meta, Body: m.Data}, nil
+	id := m.Subject[strings.LastIndexByte(m.Subject, '.')+1:]
+	return rolemailbox.Copy{Ref: rolemailbox.Ref{ID: rolemailbox.ID(id), Sequence: m.Sequence}, First: m.Time, Meta: meta, Body: m.Data}, nil
 }
 
-// Subjects implements rolemailbox.Store. One answer holds at most 100,000 subjects. A copy that ends
-// between two answers can hide another one, which the next call lists. Before the list of a whole
-// stream it asks for a small answer, so that a missing leader shows within the limit of a read.
-func (s *Store) Subjects(ctx context.Context, of rolemailbox.Name) ([]string, error) {
-	filter := string(of) + ".*"
-	if of == "" {
-		if _, err := s.info(ctx, infoRequest{}); err != nil {
-			return nil, err
-		}
-		filter = wholeStream
+func (s *stream) all(ctx context.Context) ([]string, error) {
+	if _, err := s.info(ctx, infoRequest{}); err != nil {
+		return nil, err
 	}
+	return s.subjects(ctx, wholeStream)
+}
+
+func (s *stream) subjects(ctx context.Context, filter string) ([]string, error) {
 	var subjects []string
-	for {
-		listed, err := s.info(ctx, infoRequest{filter, len(subjects)})
+	for read := 0; ; {
+		listed, err := s.info(ctx, infoRequest{filter, read})
 		if err != nil {
 			return nil, err
 		}
-		subjects = slices.AppendSeq(subjects, maps.Keys(listed.State.Subjects))
-		if len(listed.State.Subjects) == 0 || len(subjects) >= listed.Total {
+		for placed := range listed.State.Subjects {
+			subject := native.RoleMailboxPrefix + strings.TrimPrefix(placed, s.prefix)
+			if _, _, ok := rolemailbox.Parse(subject); ok {
+				subjects = append(subjects, subject)
+			}
+		}
+		read += len(listed.State.Subjects)
+		if len(listed.State.Subjects) == 0 || read >= listed.Total {
 			slices.Sort(subjects)
 			return slices.Compact(subjects), nil
 		}
 	}
 }
 
-// End implements rolemailbox.Store. It is one purge with the copy's subject and the sequence after its
-// own, which the server compares and deletes in one step. A purge of 0 messages also stands for a
-// copy whose bytes are damaged, so the subject is read again before it counts as gone.
-func (s *Store) End(ctx context.Context, subject string, sequence uint64) error {
-	if _, _, ok := rolemailbox.Parse(subject); !ok || sequence == 0 {
-		return fmt.Errorf("%w: a delete of %q at %d", rolemailbox.ErrInvalid, subject, sequence)
-	}
+func (s *stream) end(ctx context.Context, subject string, sequence uint64) error {
 	a, err := s.write(ctx, s.request("STREAM.PURGE", struct {
 		Subject string `json:"filter"`
 		Below   uint64 `json:"seq"`
@@ -277,7 +423,7 @@ func (s *Store) End(ctx context.Context, subject string, sequence uint64) error 
 	if err != nil || a.Purged > 0 {
 		return err
 	}
-	left, err := s.Read(ctx, subject)
+	left, err := s.read(ctx, subject)
 	switch {
 	case err != nil:
 		return err

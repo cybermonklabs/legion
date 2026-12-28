@@ -5,12 +5,12 @@
 # must fail: TestEachStepRendersItsGolden/containment
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -261,7 +261,7 @@
+@@ -285,7 +285,7 @@
  			b.service(JetStreamAccount, ClientsAccount, subject, readResponse)
  		}
  		withoutClientFlow := append(catchupStores(), contextStream, deliveries, bodies, topology.ControlStream,
--			kvStream+native.MarksBucket, native.RoleMailboxStream, kvStream+bus.RoleGroupsBucket, kvStream+bus.RoleOutcomesBucket)
-+			native.RoleMailboxStream, kvStream+bus.RoleGroupsBucket, kvStream+bus.RoleOutcomesBucket)
- 		for _, st := range table {
- 			if !slices.Contains(withoutClientFlow, st.stream) {
- 				b.service(holder(st.stream), ClientsAccount, jsFlow+st.stream+".>", Response{})
+-			kvStream+native.MarksBucket, kvStream+bus.RoleGroupsBucket, kvStream+bus.RoleOutcomesBucket)
++			kvStream+bus.RoleGroupsBucket, kvStream+bus.RoleOutcomesBucket)
+ 		for n := range topology.RoleMailStreams {
+ 			withoutClientFlow = append(withoutClientFlow, n.Name())
+ 		}

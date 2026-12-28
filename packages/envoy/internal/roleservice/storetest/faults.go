@@ -86,8 +86,8 @@ type aroundMail struct {
 	hook Hook
 }
 
-func (m aroundMail) Identity(ctx context.Context) (string, error) {
-	return around(ctx, m.hook, Call{Name: "Mail.Identity"}, func() (string, error) { return m.Store.Identity(ctx) })
+func (m aroundMail) Identity(ctx context.Context, of rolemailbox.Name) (string, error) {
+	return around(ctx, m.hook, Call{"Mail.Identity", string(of)}, func() (string, error) { return m.Store.Identity(ctx, of) })
 }
 
 func (m aroundMail) Put(ctx context.Context, subject string, meta map[string]string, body []byte) error {
@@ -100,6 +100,14 @@ func (m aroundMail) Read(ctx context.Context, subject string) (rolemailbox.Copy,
 
 func (m aroundMail) Subjects(ctx context.Context, of rolemailbox.Name) ([]string, error) {
 	return around(ctx, m.hook, Call{"Mail.Subjects", string(of)}, func() ([]string, error) { return m.Store.Subjects(ctx, of) })
+}
+
+func (m aroundMail) Parts(ctx context.Context) []rolemailbox.Part {
+	parts, err := around(ctx, m.hook, Call{Name: "Mail.Parts"}, func() ([]rolemailbox.Part, error) { return m.Store.Parts(ctx), nil })
+	if err != nil {
+		return []rolemailbox.Part{{Err: err}}
+	}
+	return parts
 }
 
 func (m aroundMail) End(ctx context.Context, subject string, sequence uint64) error {

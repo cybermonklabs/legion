@@ -395,10 +395,16 @@ The four share one module, which pins their dependency versions, and one image; 
   The next try of the caller, or the next pass, finishes what is missing, so a role message can come twice and never ends in silence.
 
 - Whoever may ask the server something can have its answer stored under a key of the role stores, over the record that stood there.
-  So the leases, the links and the groups keep three values of a key, and a read at the leader writes the last good one again before anybody judges by it; the mailboxes' stream refuses a second message on a subject.
+  So the leases, the links and the groups keep three values of a key, and a read at the leader writes the last good one again before anybody judges by it; each stream of role mail refuses a second message on a subject.
   The list of held leases comes from a watch, which cannot tell a copied record from the record: it can miss such a role until an act or the holder's next `read` repairs its lease.
   A record counts as ours by its version alone, of whatever release, so that an older release does not undo a newer one's record.
   The answer to a suspend mark has no version, and counts by its `id` and its `state`.
+
+- Role mail lies in four streams, and all mail of one role in one of them, by a number that `topology.RoleMailStreamOf` makes from the project and the role.
+  With each write synced to the disk, one stream made a send wait a second at ten times today's load.
+  The number stays inside `internal/rolemailbox/jsstore`: a mailbox, a copy's id and what a client sees do not have it.
+  Each stream says in its metadata which one it is and of how many, and the service serves no role with another count, since mail that waits would not be found.
+  Each stands and fails alone: while one has no leader, its own roles hear `unavailable`, and a pass does the work of the others and is not whole.
 
 - The role service serves no role on a connection that the hub ends later than `natsgrant.MailLoginLife` or never.
   When a project turns private, an answer that was judged before can still wait in a replica that stands still, so everybody else waits until the last older login of each service that hands out mail has ended.

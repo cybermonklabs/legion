@@ -4,6 +4,7 @@ package rolestoretest
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -36,9 +37,6 @@ func Buckets() []string {
 // Configs are the streams of all stores, as the provisioning has to make them.
 func Configs() map[string]nats.StreamConfig {
 	configs := map[string]nats.StreamConfig{
-		native.RoleMailboxStream: {
-			Subjects: []string{"notifications.envoy.mailbox.role.>"}, MaxMsgsPerSubject: 1, Discard: nats.DiscardNew, DiscardNewPerSubject: true, AllowDirect: true,
-		},
 		bus.Stream: {
 			Subjects: []string{
 				"notifications.agent.>", "notifications.legion.>", "notifications.envoy.notice.>",
@@ -46,6 +44,12 @@ func Configs() map[string]nats.StreamConfig {
 			},
 			MaxAge: 72 * time.Hour, Duplicates: 72 * time.Hour,
 		},
+	}
+	for n := range topology.RoleMailStreams {
+		configs[n.Name()] = nats.StreamConfig{
+			Subjects: []string{n.Prefix() + ">"}, MaxMsgsPerSubject: 1, Discard: nats.DiscardNew, DiscardNewPerSubject: true, AllowDirect: true,
+			Metadata: n.Metadata(),
+		}
 	}
 	for _, bucket := range Buckets() {
 		config := nats.StreamConfig{
@@ -77,7 +81,11 @@ func Configs() map[string]nats.StreamConfig {
 func Make(t testing.TB, cluster *testnats.Cluster, conn *nats.Conn, config nats.StreamConfig) {
 	t.Helper()
 	config.Replicas = len(cluster.Servers)
-	config.Metadata = map[string]string{bus.StreamIDMetadataKey: id.New()}
+	config.Metadata = maps.Clone(config.Metadata)
+	if config.Metadata == nil {
+		config.Metadata = map[string]string{}
+	}
+	config.Metadata[bus.StreamIDMetadataKey] = id.New()
 	testnats.CreateStreamOn(t, conn, config)
 	testnats.AwaitStreamCopies(t, jetStream(t, conn), config.Name, config.Replicas)
 }

@@ -45,9 +45,7 @@ type Name string
 type ID string
 
 // Parse splits the subject of a copy into its mailbox and its id. A copy has seven words,
-// notifications.envoy.mailbox.role.<project>.<role>.<id>. Every other subject is no copy, such as
-// the operator's message notifications.envoy.mailbox.role.hold.barrier, which stands in the same
-// stream during a maintenance stop.
+// notifications.envoy.mailbox.role.<project>.<role>.<id>. Every other subject is no copy.
 func Parse(subject string) (of Name, id ID, ok bool) {
 	words := 0
 	for word := range strings.SplitSeq(subject, ".") {
@@ -139,30 +137,37 @@ type Reader interface {
 
 // Ender does what has to happen before a copy without a receipt is deleted. An error keeps the
 // copy. An error that is ErrUnreadable says that the owner cannot read its own record of the copy.
-// Each method can be called more than once for one copy. Neither writes into the stream
-// whose copies it ends: once that stream is full, nothing could end there any more, and only an
+// Each method can be called more than once for one copy. Neither writes into the store
+// whose copies it ends: once that is full, nothing could end there any more, and only an
 // end makes room.
 type Ender interface {
 	Tell(ctx context.Context, c Copy, e End) error
 	NoteGap(ctx context.Context, c Copy) error
 }
 
-// Store is the stream that holds the copies. Every answer comes from its leader, and a call ends within five
-// seconds while there is none. A stream that stands still for three seconds makes a call late and does nothing
-// twice. rolemailboxtest holds the cases that each Store passes.
+// Store holds the copies in one or more parts, all copies of a mailbox in the same one. Every answer comes from
+// the leader of the part, and a call ends within five seconds while there is none. A part that stands still for
+// three seconds makes a call late and does nothing twice. rolemailboxtest holds the cases that each Store passes.
 //
-// Identity is a random value that names the stream since it was made or restored. Put stores a message if its
-// subject holds none. One that is there stays as it is, and that is a success if it can be read. Subjects
-// lists the subjects one word below a name, or every subject for an empty name, in the order of the text. End
-// deletes the message of one subject, unless the message there now has a higher sequence. It is ErrGone if
-// there was nothing to delete, and ErrInvalid for a subject that Parse refuses or a sequence of 0: that
-// request could empty every mailbox.
+// Identity is a random value that names the mailbox's part since it was made or restored. Put stores a message
+// if its subject holds none. One that is there stays as it is, and that is a success if it can be read. Subjects
+// lists the copies of a mailbox, and Parts all copies, each list in the order of the text. End deletes the
+// message of one subject, unless the message there now has a higher sequence. It is ErrGone if there was nothing
+// to delete. A subject that Parse refuses is ErrInvalid, and so is an End with a sequence of 0: that request
+// could empty every mailbox.
 type Store interface {
-	Identity(ctx context.Context) (string, error)
+	Identity(ctx context.Context, of Name) (string, error)
 	Put(ctx context.Context, subject string, meta map[string]string, body []byte) error
 	Read(ctx context.Context, subject string) (Copy, error)
 	Subjects(ctx context.Context, of Name) ([]string, error)
+	Parts(ctx context.Context) []Part
 	End(ctx context.Context, subject string, sequence uint64) error
+}
+
+// Part is the list of one part of a Store, or why there is none.
+type Part struct {
+	Subjects []string
+	Err      error
 }
 
 // Box stores, reads and ends the copies of one Store. Set each exported field before the first call.
@@ -191,13 +196,13 @@ type memo struct {
 }
 
 const (
-	pageCopies  = 100
-	readsAtOnce = 16
+	pageCopies         = 100
+	readsAtOncePerPart = 16
 )
 
-// Identity is the random value that names this stream since it was made or restored.
-func (b *Box) Identity(ctx context.Context) (string, error) {
-	return b.Store.Identity(ctx)
+// Identity is the random value that names the part of the store with this mailbox since it was made or restored.
+func (b *Box) Identity(ctx context.Context, of Name) (string, error) {
+	return b.Store.Identity(ctx, of)
 }
 
 // Put stores a copy once. A copy with the same id that is still there stays as it is.
@@ -230,7 +235,7 @@ func (b *Box) Page(ctx context.Context, of Name, r Reader, after uint64) (Page, 
 	if err := r.MayAct(ctx); err != nil {
 		return Page{}, err
 	}
-	boxes, err := b.look(ctx, of, false)
+	boxes, err := b.waiting(ctx, of, false)
 	if err != nil {
 		return Page{}, err
 	}
@@ -292,30 +297,63 @@ func inStoredOrder(a, b Waits) int { return cmp.Compare(a.Sequence, b.Sequence) 
 // what it could not read before, and what looks due. Nothing may be ended by what Waiting says. No
 // call takes from another one a copy that it listed: the memory saves reads, and each call answers
 // from what it listed itself. It deletes each message that is no copy.
-func (b *Box) Waiting(ctx context.Context, of Name) ([]Mailbox, error) { return b.look(ctx, of, true) }
+//
+// For an empty name the parts of the store are read side by side, and an error can come beside mailboxes: then
+// those of a part that gave no answer are missing.
+func (b *Box) Waiting(ctx context.Context, of Name) ([]Mailbox, error) {
+	if of != "" {
+		return b.waiting(ctx, of, true)
+	}
+	parts := b.Store.Parts(ctx)
+	if !slices.ContainsFunc(parts, func(p Part) bool { return p.Err != nil }) {
+		b.forget("", parts...)
+	}
+	found, failed := make([][]Mailbox, len(parts)), make([]error, len(parts))
+	var group sync.WaitGroup
+	for i, part := range parts {
+		if failed[i] = part.Err; part.Err == nil {
+			group.Go(func() { found[i], failed[i] = b.look(ctx, part.Subjects, true) })
+		}
+	}
+	group.Wait()
+	return slices.Concat(found...), errors.Join(failed...)
+}
 
-func (b *Box) look(ctx context.Context, of Name, cleans bool) ([]Mailbox, error) {
-	subjects, err := b.list(ctx, of)
+func (b *Box) waiting(ctx context.Context, of Name, cleans bool) ([]Mailbox, error) {
+	subjects, err := b.Store.Subjects(ctx, of)
 	if err != nil {
 		return nil, err
 	}
-	now := b.Now()
-	sights := make([]memo, len(subjects))
-	var unknown []string
-	var places []int
+	b.forget(of, Part{Subjects: subjects})
+	return b.look(ctx, subjects, cleans)
+}
+
+func (b *Box) forget(of Name, listed ...Part) {
 	b.mu.Lock()
+	defer b.mu.Unlock()
 	for name, box := range b.known {
 		if of != "" && of != name {
 			continue
 		}
 		maps.DeleteFunc(box, func(id ID, _ memo) bool {
-			_, stays := slices.BinarySearch(subjects, string(name)+"."+string(id))
-			return !stays
+			subject := string(name) + "." + string(id)
+			return !slices.ContainsFunc(listed, func(p Part) bool {
+				_, stays := slices.BinarySearch(p.Subjects, subject)
+				return stays
+			})
 		})
 		if len(box) == 0 {
 			delete(b.known, name)
 		}
 	}
+}
+
+func (b *Box) look(ctx context.Context, subjects []string, cleans bool) ([]Mailbox, error) {
+	now := b.Now()
+	sights := make([]memo, len(subjects))
+	var unknown []string
+	var places []int
+	b.mu.Lock()
 	for i, subject := range subjects {
 		name, id, _ := Parse(subject)
 		sights[i] = b.known[name][id]
@@ -325,7 +363,7 @@ func (b *Box) look(ctx context.Context, of Name, cleans bool) ([]Mailbox, error)
 	}
 	b.mu.Unlock()
 	unreadable, foreign := map[int]bool{}, map[int]uint64{}
-	err = b.read(ctx, unknown, func(i int, c Copy, m memo, err error) {
+	err := b.read(ctx, unknown, func(i int, c Copy, m memo, err error) {
 		sights[places[i]] = m
 		unreadable[places[i]] = errors.Is(err, ErrUnreadable)
 		if cleans && errors.Is(err, ErrForeign) {
@@ -364,17 +402,9 @@ func (b *Box) look(ctx context.Context, of Name, cleans bool) ([]Mailbox, error)
 	return boxes, nil
 }
 
-func (b *Box) list(ctx context.Context, of Name) ([]string, error) {
-	subjects, err := b.Store.Subjects(ctx, of)
-	return slices.DeleteFunc(subjects, func(subject string) bool {
-		_, _, ok := Parse(subject)
-		return !ok
-	}), err
-}
-
 func (b *Box) read(ctx context.Context, subjects []string, take func(i int, c Copy, m memo, err error)) error {
 	group, reading := errgroup.WithContext(ctx)
-	group.SetLimit(readsAtOnce)
+	group.SetLimit(readsAtOncePerPart)
 	for i, subject := range subjects {
 		if reading.Err() != nil {
 			break
@@ -480,7 +510,7 @@ func (b *Box) end(ctx context.Context, e Ender, subject string, c Copy, how End)
 // then deletes. It goes on after a copy that fails, and returns the first error at the end. A copy
 // that the store or its owner cannot read stays and counts as unreadable: nobody knows whom to tell.
 func (b *Box) Expire(ctx context.Context, of Name, e Ender) (ended, unreadable int, err error) {
-	subjects, err := b.list(ctx, of)
+	subjects, err := b.Store.Subjects(ctx, of)
 	if err != nil {
 		return 0, 0, err
 	}
