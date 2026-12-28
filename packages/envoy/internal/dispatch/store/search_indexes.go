@@ -151,9 +151,7 @@ func (s *Store) acquireIndexBuildSession(ctx context.Context, conns connAcquirer
 
 func (s *Store) finishIndexBuildSession(ctx context.Context, pooled *pgxpool.Conn, key int64, keyName string, err error, taken ...indexBuildKey) error {
 	errs := []error{err}
-	for _, other := range taken {
-		errs = append(errs, s.unlockKey(pooled.Conn(), other.key, other.name))
-	}
+	_ = taken
 	errs = append(errs, s.freeKeyThenClose(ctx, pooled, key, keyName))
 	pgmigrate.DiagnoseLockTimeout(ctx, err)
 	return errors.Join(errs...)
