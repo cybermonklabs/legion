@@ -31,9 +31,8 @@ func unstorableTextReader(field string, value interface {
 	buffered, _ := value.(*bufio.Reader)
 	for {
 		if buffered != nil {
-			refusal, err := unstorableBufferedRunes(field, buffered, &units)
-			if refusal != nil || err != nil {
-				return refusal, err
+			if err := unstorableBufferedRunes(buffered, &units); err != nil {
+				return nil, err
 			}
 		}
 		char, width, err := value.ReadRune()
@@ -45,7 +44,8 @@ func unstorableTextReader(field string, value interface {
 		}
 		switch {
 		case char == 0:
-			return unstorableNUL(field, units), nil
+			return errorf(apicode.NULCharacter,
+				"%s holds a NUL character (U+0000) at character %d, which Dispatch cannot store", field, units+1), nil
 		case char == utf8.RuneError && width == 1:
 			if err := value.UnreadRune(); err != nil {
 				return nil, err
@@ -54,54 +54,41 @@ func unstorableTextReader(field string, value interface {
 			if err != nil {
 				return nil, err
 			}
-			return unstorableByte(field, invalid, units), nil
+			return errorf(apicode.InvalidUTF8,
+				"%s holds a byte that is not UTF-8 (0x%02X) at character %d, which Dispatch cannot store", field, invalid, units+1), nil
 		}
 		units += text.RuneUnits16(char)
 	}
 }
 
-// unstorableBufferedRunes reads the runes value already holds, in place, as ReadRune would answer
-// them one call per rune, and stops where ReadRune would read value's source first: where fewer
-// than utf8.UTFMax bytes are left and they do not make a whole rune. The caller's next ReadRune
-// then reads the source as it would have after the same runes read one by one, so the reads of
-// the source and where a refusal stops in it are unchanged. It adds the UTF-16 units it reads
-// before any refusal to units.
-func unstorableBufferedRunes(field string, value *bufio.Reader, units *int) (*apiError, error) {
+// unstorableBufferedRunes reads in place the runes value already holds, as ReadRune reads them one
+// call per rune, and adds their UTF-16 units to units. It leaves to the caller's ReadRune the last
+// rune value holds, a NUL, a byte that is not UTF-8 and a rune not yet whole. So ReadRune reads
+// value's source exactly when it would have after the same runes read one by one, each refusal
+// comes from the ReadRune it came from before, and the calls on value that end the scan are the
+// ones that ended it before, so value answers UnreadRune and UnreadByte as it did.
+func unstorableBufferedRunes(value *bufio.Reader, units *int) error {
+	if value.Buffered() == 0 {
+		return nil // Peek would forget the last byte read, which UnreadByte gives back
+	}
 	held, err := value.Peek(value.Buffered())
 	if err != nil {
-		return nil, err
+		return err
 	}
-	read, counted := 0, *units
-	for read < len(held) && (len(held)-read >= utf8.UTFMax || utf8.FullRune(held[read:])) {
+	read := 0
+	for {
 		char, width := rune(held[read]), 1
 		if char >= utf8.RuneSelf {
 			char, width = utf8.DecodeRune(held[read:])
 		}
-		switch {
-		case char == 0:
-			_, err := value.Discard(read + width)
-			return unstorableNUL(field, counted), err
-		case char == utf8.RuneError && width == 1:
-			invalid := held[read]
-			_, err := value.Discard(read + width)
-			return unstorableByte(field, invalid, counted), err
+		if char == 0 || char == utf8.RuneError && width == 1 || read+width == len(held) {
+			break
 		}
-		counted += text.RuneUnits16(char)
+		*units += text.RuneUnits16(char)
 		read += width
 	}
-	*units = counted
 	_, err = value.Discard(read)
-	return nil, err
-}
-
-func unstorableNUL(field string, units int) *apiError {
-	return errorf(apicode.NULCharacter,
-		"%s holds a NUL character (U+0000) at character %d, which Dispatch cannot store", field, units+1)
-}
-
-func unstorableByte(field string, invalid byte, units int) *apiError {
-	return errorf(apicode.InvalidUTF8,
-		"%s holds a byte that is not UTF-8 (0x%02X) at character %d, which Dispatch cannot store", field, invalid, units+1)
+	return err
 }
 
 func unstorableJSON(prefix string, data []byte) *apiError {
