@@ -37,7 +37,6 @@ Each of its transactions skips a deploy that another process has locked, so two 
 The settlement resumption stores each try in `doc_settlements_pending`, because the next pass can run in another process.
 It also settles a live, readable document that nobody opens, whether or not its issue is closed, because that document's last edits would otherwise stay unsettled.
 The comment-list warm-up starts after a random wait, to spread the work of processes that one deploy starts.
-The fold and the recount of the search coverage counts take one advisory lock in each transaction that writes counts, so that two processes take turns without a lease.
 At its start, a process moves the rows that wait in the outbox of the delivery change log, because a process that stopped between a commit and its own move leaves rows there.
 
 ## Embeddings and search
@@ -48,7 +47,6 @@ A row with text to embed that died under the configured embedder needs a new tex
 Then run `NOTIFY dispatch_embeddings`, because an idle queue sleeps until that notice and the change sends none.
 During a roll to another embedder, the vectors of the earlier one remain until no live process carries it.
 Nothing wakes the coverage loop when the last such process stops, so the loop looks for such vectors again about every `identityRecheckInterval`.
-The coverage counts are recounted on a timer as well as folded, because a write that the triggers missed leaves no delta row to fold.
 
 With `DISPATCH_SEARCH_FILL=off`, the boot reads whether the keyword table and its cursor table each hold a row.
 The read can still scan dead rows before it finds a live one, so it runs under a statement timeout as well as a lock timeout.
