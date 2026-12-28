@@ -1265,6 +1265,7 @@ func (r *orderRun) check(sequences []orderSequence) {
 	var previous []orderEvent
 	var failure *orderFailure
 	var fixture *orderFixture
+	played := 0
 	for _, s := range sequences {
 		shared := 0
 		for shared < min(len(previous), len(s.events)) && previous[shared] == s.events[shared] {
@@ -1285,10 +1286,11 @@ func (r *orderRun) check(sequences []orderSequence) {
 		}
 		previous = s.events
 		r.record(failure)
+		played++
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.played += len(sequences)
+	r.played += played
 }
 
 const (
