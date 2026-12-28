@@ -38,7 +38,7 @@ func TestTheGateCountsEveryCalloutKindWhoseGrantPublishesANotificationSubject(t 
 	want := classified{Kinds: map[string]bool{}, Session: mayPublishNotifications(sessionAnswer(t, newSession(t, "ses_a", time.Hour)))}
 	for _, kind := range config.NATSServiceKinds() {
 		admitted := admittedServiceGrants(t, kind, operatorPhases)
-		require.NotEmpty(t, admitted, kind)
+		require.Equal(t, kind == config.NATSSessionMove, len(admitted) == 0, "whether %s has no grant", kind)
 		want.Kinds[string(kind)] = slices.ContainsFunc(admitted, mayPublishNotifications)
 	}
 	raw, err := os.ReadFile(gatePublishersFile)

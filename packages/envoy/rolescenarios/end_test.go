@@ -111,6 +111,6 @@ func TestARefusedMessageEndsInTheOpen(t *testing.T) {
 		t.Errorf("a refusal of the message from outside the project hears %s", got)
 	}
 	if got := r.noticesFor("ses_outside", "three"); len(got) != 1 || len(r.stored("notifications.envoy.notice._.ses_outside")) != 1 {
-		t.Errorf("a sender whose token does not name the role's project reads %q, want one notice, of no project", got)
+		t.Errorf("a sender from outside the role's project, a public one, reads %q, want one notice, of no project", got)
 	}
 }

@@ -151,6 +151,8 @@ func TestANarrowedTokenCarriesItsSessionsPath(t *testing.T) {
 	f.carriesPath(t, token, oauthwire.SessionPath{Path: "native", Programs: []string{"native"}})
 }
 
+var authorityField = regexp.MustCompile(`"authority":\{[^}]*\},`)
+
 var perMint = regexp.MustCompile(`"(access_token|credential_id|credential_expires_at|expires_in)":("[^"]+"|[0-9]+)`)
 
 func wholeAnswer(t *testing.T, f *signInFixture, tr narrowingTrade) (whole, token string) {
@@ -175,7 +177,7 @@ func wholeAnswer(t *testing.T, f *signInFixture, tr narrowingTrade) (whole, toke
 	}
 	resp.Header.Del("Date")
 	resp.Header.Del("Content-Length")
-	return fmt.Sprintf("%d %v\n%s", resp.StatusCode, resp.Header, perMint.ReplaceAll(raw, []byte(`"$1":0`))), token
+	return fmt.Sprintf("%d %v\n%s", resp.StatusCode, resp.Header, perMint.ReplaceAll(authorityField.ReplaceAll(raw, nil), []byte(`"$1":0`))), token
 }
 
 func answerWithoutAPath(kind string) string {

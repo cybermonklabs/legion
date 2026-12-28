@@ -99,7 +99,7 @@ func (s *passScene) stores(role, id string, projects ...string) string {
 func (s *passScene) recordOf(role, id string, projects ...string) string {
 	s.Helper()
 	record, err := rolelease.NewCopy(rolelease.Message{
-		To: acme(role), From: storedSender, ID: id, Origin: "envoy.roles.v1.send.session.ses_sender.c", Mentions: rolelease.Mentions{Projects: projects, Placed: true},
+		To: acme(role), Public: func(string) rolelease.Answer { return rolelease.No }, From: storedSender, ID: id, Origin: "envoy.roles.v1.send.session.ses_sender.c", Mentions: rolelease.Mentions{Projects: projects, Placed: true},
 		NoticeID: randomID(role + id), NoticeEventID: randomID(role + id + "event"),
 	})
 	if err != nil {

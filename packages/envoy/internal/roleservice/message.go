@@ -28,7 +28,7 @@ type message struct {
 	record  rolelease.CopyRecord
 }
 
-func (e *Engine) message(by rolelease.Caller, role rolelease.Role, ask SendRequest) (message, error) {
+func (e *Engine) message(by rolelease.Caller, role rolelease.Role, public rolelease.Public, ask SendRequest) (message, error) {
 	var stated contracts.Envelope
 	if err := json.Unmarshal(native.StatedEnvelope(ask.Envelope), &stated); err != nil {
 		return message{}, fmt.Errorf("%w: its envelope cannot be read: %w", ErrInvalidSend, err)
@@ -53,7 +53,7 @@ func (e *Engine) message(by rolelease.Caller, role rolelease.Role, ask SendReque
 	}
 	projects, placed := projectsOf(ask.Origin, body)
 	m.record, err = rolelease.NewCopy(rolelease.Message{
-		To: role, From: from, Outside: by.Kind == rolelease.CallerSession && !by.Names(role.Project),
+		To: role, Public: public, From: from,
 		ID: ask.ID, Origin: ask.Origin, Mentions: rolelease.Mentions{Projects: projects, Placed: placed},
 		NoticeID: id.New(), NoticeEventID: id.New(), DaemonLane: lane,
 	})

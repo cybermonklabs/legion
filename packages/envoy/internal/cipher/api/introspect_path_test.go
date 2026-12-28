@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -18,6 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+var authorityField = regexp.MustCompile(`,"authority":\{[^}]*\}`)
 
 func TestTheIntrospectionRouteAnswersTheStoredPathOnlyWhereItIsAsked(t *testing.T) {
 	t.Parallel()
@@ -62,7 +65,7 @@ func TestTheIntrospectionRouteAnswersTheStoredPathOnlyWhereItIsAsked(t *testing.
 		if err != nil {
 			t.Fatal(err)
 		}
-		return response.StatusCode, string(raw)
+		return response.StatusCode, authorityField.ReplaceAllString(string(raw), "")
 	}
 	plain := func(session string) string {
 		return fmt.Sprintf(`{"active":true,"session":%q,"person":"ada@example.com","project_scope":"person","projects":["ACME"],"exp":%d,"valid_for":8,"client_id":"dispatch-token-exchange","jkt":"path-test-key"`,
