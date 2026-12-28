@@ -9,6 +9,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
@@ -388,7 +389,11 @@ func (m *Machine) launchBudgetSpent() bool {
 }
 
 func (m *Machine) launchBudgetSpentAt(failures int) bool {
-	return failures >= m.deps.Limits.LaunchFailures
+	return m.exhausts() && failures >= m.deps.Limits.LaunchFailures
+}
+
+func (m *Machine) exhausts() bool {
+	return m.claim.Role != claim.RoleArchitect
 }
 
 func (m *Machine) relaunchSpends(o runtime.Outcome) bool {
@@ -417,7 +422,7 @@ func (m *Machine) chargeDeath(o runtime.Outcome) bool {
 	m.closeEndedTurn()
 	m.log.Warn("supervise: the agent died with work outstanding", "outcome", string(o), "deaths", m.claim.Budgets.Deaths,
 		"limit", m.deps.Limits.LaunchFailures, "pending", pendingID(m.claim.Pending), "turnOpen", open)
-	return m.claim.Budgets.Deaths >= m.deps.Limits.LaunchFailures
+	return m.exhausts() && m.claim.Budgets.Deaths >= m.deps.Limits.LaunchFailures
 }
 
 func (m *Machine) turnOpen() bool {
@@ -442,7 +447,7 @@ func (m *Machine) chargePrompt(ctx context.Context, o runtime.Outcome) error {
 		return err
 	}
 	retires := m.claim.Budgets.PromptRetires + 1
-	last := retires >= m.deps.Limits.PromptRetires
+	last := m.exhausts() && retires >= m.deps.Limits.PromptRetires
 	if task {
 		if err := m.endTaskProcessForRecovery(ctx, endRetired); err != nil {
 			return fmt.Errorf("retire %s after %d prompt failures: %w", m.claim.Token, failures, err)
