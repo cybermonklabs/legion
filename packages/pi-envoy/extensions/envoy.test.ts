@@ -21784,6 +21784,170 @@ describe("envoy OMP extension", () => {
     });
   });
 
+  describe("a session's to-do list and subagents", () => {
+    const decoder = new TextDecoder();
+    const workKinds = new Set(["plan", "subagents"]);
+    const work = (
+      subjects: readonly { readonly subject: string; readonly data: Uint8Array }[],
+      session: string
+    ) =>
+      subjects
+        .filter((each) => each.subject === `agentstream.${session}.frames`)
+        .map((each) => JSON.parse(decoder.decode(each.data)) as AgentStreamFrame)
+        .filter((frame) => workKinds.has(frame.kind));
+    const lastOf = <Kind extends "plan" | "subagents">(kind: Kind, session = "ses_delivery") =>
+      work(natsState.published, session).findLast(
+        (frame): frame is Extract<AgentStreamFrame, { kind: Kind }> => frame.kind === kind
+      );
+    const control = (session: string) => {
+      const found = natsState.controls.get(`agentstream.${session}.control`);
+      if (found === undefined) throw new Error("the agent stream's control was not subscribed");
+      return found;
+    };
+    let asks = 0;
+    const replay = async (session = "ses_delivery") => {
+      const inbox = `inbox-work-${asks++}`;
+      const answered = Promise.withResolvers<void>();
+      natsState.onPublish = (subject) => {
+        if (subject === inbox) answered.resolve();
+      };
+      control(session).push(JSON.stringify({ type: "replay", v: 1 }), inbox);
+      await answered.promise;
+      const at = natsState.published.findLastIndex((each) => each.subject === inbox);
+      const answer = JSON.parse(decoder.decode(natsState.published[at]?.data)) as AgentStreamReplay;
+      return { answer, after: work(natsState.published.slice(at + 1), session) };
+    };
+    const watched = async (session = "ses_delivery") => {
+      control(session).push(JSON.stringify({ type: "watch", v: 1 }));
+      let answered = await replay(session);
+      await until("both lists follow a replay answer", async () => {
+        answered = await replay(session);
+        return answered.after.length === 2;
+      });
+      return answered;
+    };
+    const todo = (status: string) => ({
+      role: "toolResult",
+      toolCallId: "call-todo",
+      toolName: "todo",
+      content: [{ type: "text", text: "Updated." }],
+      details: {
+        op: "update",
+        phases: [{ name: "Ship", tasks: [{ content: "Write the publisher", status }] }],
+      },
+      timestamp: 30,
+    });
+
+    test("follow each replay answer, the empty ones of a new session too, and are never in it", async () => {
+      await bootDirectSession("work-after-replay");
+      const { answer, after } = await watched();
+
+      expect(
+        answer.frames.map((frame) => frame.kind).filter((kind) => workKinds.has(kind))
+      ).toEqual([]);
+      expect(after).toEqual([
+        { entries: [], kind: "plan", seq: expect.any(Number), v: 1 },
+        { kind: "subagents", seq: expect.any(Number), subagents: [], v: 1 },
+      ]);
+    });
+
+    test("a todo result reaches the viewer as it ends", async () => {
+      const { context, fixture } = await bootDirectSession("work-todo-live");
+      await watched();
+      await fixture.handlers.get("message_end")?.({ message: todo("in_progress") }, context);
+
+      expect(lastOf("plan")?.entries).toEqual([
+        { content: "Write the publisher", phase: "Ship", status: "in_progress" },
+      ]);
+    });
+
+    test("a subagent's start and end reach the viewer at once", async () => {
+      const { fixture } = await bootDirectSession("work-subagent-live");
+      await watched();
+      fixture.pi.events.emit("task:subagent:lifecycle", {
+        id: "Scout",
+        agent: "task",
+        status: "started",
+      });
+      expect(lastOf("subagents")?.subagents).toEqual([
+        {
+          agent: "task",
+          id: "Scout",
+          startedAt: expect.any(Number),
+          state: "running",
+          title: "Scout",
+        },
+      ]);
+
+      fixture.pi.events.emit("task:subagent:lifecycle", {
+        id: "Scout",
+        agent: "task",
+        description: "Read the relay",
+        status: "aborted",
+      });
+      expect(lastOf("subagents")?.subagents).toEqual([
+        {
+          agent: "task",
+          endedAt: expect.any(Number),
+          id: "Scout",
+          startedAt: expect.any(Number),
+          state: "incomplete",
+          title: "Read the relay",
+        },
+      ]);
+    });
+
+    test("a finished list stays until the agent's next turn starts", async () => {
+      const branch = [{ type: "message", id: "todo-1", message: todo("completed") }];
+      const { context, fixture } = await bootDirectSession("work-finished-plan", { branch });
+      const { after } = await watched();
+      expect(after[0]).toMatchObject({ entries: [{ status: "completed" }], kind: "plan" });
+
+      await fixture.handlers.get("agent_start")?.({}, context);
+      expect(lastOf("plan")?.entries).toEqual([]);
+      expect((await replay()).after[0]).toMatchObject({ entries: [], kind: "plan" });
+    });
+
+    test("a move to another branch of the same session reads that branch's list", async () => {
+      const branch: unknown[] = [];
+      const { context, fixture } = await bootDirectSession("work-branch-moved", { branch });
+      await watched();
+      branch.push({ type: "message", id: "todo-2", message: todo("pending") });
+      await fixture.handlers.get("session_tree")?.({}, context);
+
+      expect(lastOf("plan")?.entries).toEqual([
+        { content: "Write the publisher", phase: "Ship", status: "pending" },
+      ]);
+    });
+
+    test("a session moved to lists none of the subagents of the session it left", async () => {
+      const { fixture } = await bootDirectSession("work-session-moved");
+      await watched();
+      fixture.pi.events.emit("task:subagent:lifecycle", {
+        id: "Scout",
+        agent: "task",
+        status: "started",
+      });
+      expect(lastOf("subagents")?.subagents).toHaveLength(1);
+
+      await fixture.handlers.get("session_switch")?.(
+        { reason: "new" },
+        sessionContext("ses_work_moved")
+      );
+      const { after } = await watched("ses_work_moved");
+      expect(after.at(-1)).toMatchObject({ kind: "subagents", subagents: [] });
+    });
+
+    test("a session that shuts down stops listening for subagents", async () => {
+      const { context, fixture } = await bootDirectSession("work-shutdown");
+      const channels = ["task:subagent:lifecycle", "task:subagent:progress"];
+      expect(channels.map((channel) => fixture.pi.events.listeners(channel))).toEqual([1, 1]);
+
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+      expect(channels.map((channel) => fixture.pi.events.listeners(channel))).toEqual([0, 0]);
+    });
+  });
+
   describe("a session's pictures", () => {
     const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2]);
     const image = {
@@ -22565,21 +22729,40 @@ describe("envoy OMP extension", () => {
       );
     });
 
+    const messageFieldsInMemory = new Set([
+      "role",
+      "timestamp",
+      "toolCallId",
+      "toolName",
+      "isError",
+    ]);
     const withBody = (
       entry: Record<string, unknown>,
       field: "message" | "content",
       body: unknown,
       reads: string[],
       cut: () => boolean = () => true
-    ): Record<string, unknown> =>
-      Object.defineProperty(entry, field, {
-        enumerable: true,
-        get: () => {
-          if (!cut()) return body;
-          reads.push(`${String(entry.id)}.${field}`);
-          throw new Error(`the ${field} of ${String(entry.id)}, before the cut, was read`);
-        },
-      });
+    ): Record<string, unknown> => {
+      const read = (name: string, value: unknown) => () => {
+        if (!cut()) return value;
+        reads.push(`${String(entry.id)}.${name}`);
+        throw new Error(`the ${name} of ${String(entry.id)}, before the cut, was read`);
+      };
+      if (field === "content" || typeof body !== "object" || body === null) {
+        return Object.defineProperty(entry, field, { enumerable: true, get: read(field, body) });
+      }
+      const shell: Record<string, unknown> = {};
+      for (const [key, value] of Object.entries(body)) {
+        if (messageFieldsInMemory.has(key)) shell[key] = value;
+        else
+          Object.defineProperty(shell, key, {
+            enumerable: true,
+            get: read(`message.${key}`, value),
+          });
+      }
+      entry.message = shell;
+      return entry;
+    };
 
     const pictureTurn = (address: string) => ({
       role: "user",
