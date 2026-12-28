@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -278,7 +279,7 @@ func projectVisibility(ctx context.Context, q queryer, key string) (private, fou
 		return false, false, nil
 	}
 	if err != nil {
-		return false, false, err
+		return false, false, fmt.Errorf("read whether project %s is private: %w", key, err)
 	}
 	return private, true, nil
 }

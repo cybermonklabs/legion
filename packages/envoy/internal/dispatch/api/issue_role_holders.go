@@ -189,7 +189,7 @@ func readIssueActorRole(ctx context.Context, q queryer, issueKey string, actor m
 		return issueActorRole{}, nil
 	}
 	if err != nil {
-		return issueActorRole{}, err
+		return issueActorRole{}, fmt.Errorf("read the role that a session holds on %s: %w", issueKey, err)
 	}
 	switch {
 	case provenSessions && !actor.Proven:

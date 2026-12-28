@@ -202,12 +202,16 @@ func readDependencyKeys(ctx context.Context, q queryer, keys []string) ([]depend
 		order by named.position
 	`, keys)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("read the projects of the parent and the targets: %w", err)
 	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (dependencyKey, error) {
+	named, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (dependencyKey, error) {
 		var target dependencyKey
 		return target, row.Scan(&target.key, &target.project, &target.private)
 	})
+	if err != nil {
+		return nil, fmt.Errorf("read the projects of the parent and the targets: %w", err)
+	}
+	return named, nil
 }
 
 func parentNotFound(parent string) error {

@@ -758,11 +758,11 @@ func externalIssueForImport(ctx context.Context, q queryer, ref, project, repo, 
 		select distinct issue_key from issue_external_links where lower(url) = any($1) order by issue_key
 	`, externalURLs(repo, number))
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("read the issues that hold %s: %w", ref, err)
 	}
 	keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("read the issues that hold %s: %w", ref, err)
 	}
 	key, err := oneIssueRefKey(ref, keys)
 	if err != nil {
@@ -770,7 +770,7 @@ func externalIssueForImport(ctx context.Context, q queryer, ref, project, repo, 
 	}
 	var ownerProject string
 	if err := q.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&ownerProject); err != nil {
-		return "", err
+		return "", fmt.Errorf("read the project of %s, which holds %s: %w", key, ref, err)
 	}
 	if ownerProject == project {
 		return key, nil
