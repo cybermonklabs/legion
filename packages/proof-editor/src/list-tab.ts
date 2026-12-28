@@ -28,10 +28,6 @@ function withoutShortcut(shortcuts: string | string[], key: string): string | st
   return shortcuts.filter((shortcut) => shortcut !== key);
 }
 
-/**
- * Removes the preset's Tab and Shift+Tab bindings. Otherwise the preset's sink and lift
- * bindings could still move list items when `listTabPlugin` declines either key.
- */
 export function configureListTab(ctx: Ctx): void {
   ctx.update(listItemKeymap.key, (prev) => ({
     ...prev,
@@ -55,8 +51,6 @@ function hasOuterList($pos: ResolvedPos, depth: number, itemType: NodeType): boo
 }
 
 function countsTowardNesting(node: Node): boolean {
-  // The other block containers are quotes, typed blocks and footnote definitions. Table
-  // structure does not count, and its cells cannot hold any of those containers.
   return node.isBlock && !node.isTextblock && !node.isLeaf && !node.type.spec.tableRole;
 }
 
@@ -78,7 +72,6 @@ function touchesParagraph(item: Node, pos: number, from: number, to: number): bo
     if (block.type.name === "paragraph") {
       const contentStart = pos + 1;
       const contentEnd = end - 1;
-      // A caret and an empty paragraph can touch the boundary without overlapping text.
       const selected =
         from === to || contentStart === contentEnd
           ? from <= contentEnd && contentStart <= to
@@ -111,10 +104,8 @@ function moveSelectedItems(
 
   function moveRun(first: number, last: number): boolean {
     const mapping = relocated ?? tr.mapping;
-    // Anchor inside each item's first paragraph, not at a wrapper boundary that can be replaced.
     const $first = tr.doc.resolve(mapping.map(first + 2));
     const depth = $first.depth - 2;
-    // Never use the native command's other mode, which turns list items into blocks.
     if (outdent && !hasOuterList($first, depth, itemType)) return false;
     const $last = first === last ? $first : tr.doc.resolve(mapping.map(last + 2));
 
@@ -123,8 +114,6 @@ function moveSelectedItems(
     const itemDepth = depth - 1;
     const list = $last.node(depth);
     const appendLift = (lifted: Transaction) => {
-      // Native lift copies the old list's start; a newly formed sublist starts at 1.
-      // An existing sublist that receives the later items keeps its own numbering.
       if (
         list.type.name === "ordered_list" &&
         list.attrs.order !== 1 &&
@@ -143,8 +132,6 @@ function moveSelectedItems(
     const end = $first.end(itemDepth);
     if (start === end) return command(group, appendLift);
 
-    // Native lift would leave following blocks in a new item, or refuse if they cannot
-    // start an item. Lift with the list as the last child, then reattach the original blocks.
     const following = group.doc.slice(start, end);
     const trim = group.tr.step(new ReplaceStep(start, end, Slice.empty));
     const trimmed = EditorState.create({ doc: trim.doc, selection: trim.selection });
@@ -158,7 +145,6 @@ function moveSelectedItems(
       appendLift(lifted);
       const at = lifted.selection.$to.end(itemDepth);
       tr.step(new ReplaceStep(at, at, following));
-      // Pair the deletion and insertion so anchors inside those blocks keep their offsets.
       relocated.appendMap(tr.mapping.maps[tr.steps.length - 1], removed);
     });
   }
@@ -166,7 +152,6 @@ function moveSelectedItems(
   function visitList(list: Node, start: number, depth: number): void {
     const left = Math.max(0, from - start);
     const right = Math.min(list.content.size, to - start);
-    // Sinking adds a containing item and a sublist to this item's path.
     const indent = depth + 2;
     const moved: { first: number; end: number }[] = [];
     let first = -1;
@@ -196,8 +181,6 @@ function moveSelectedItems(
     movePendingRun();
     if (moved.length === 1 && moved[0].first <= from && to <= moved[0].end) return;
 
-    // Revisit only original branches that did not move. A sink may have appended items to
-    // one of those branches; mapping its original anchors never selects the new siblings.
     let run = 0;
     list.nodesBetween(
       left,
@@ -216,7 +199,6 @@ function moveSelectedItems(
       Math.max(0, from - start),
       Math.min(container.content.size, to - start),
       (node, pos) => {
-        // A decision's list contains options, not items the reader can indent.
         if (node.type.name === "ask") return false;
         if (isList(node)) {
           visitList(node, pos + 1, depth + 1);
@@ -236,7 +218,6 @@ function moveSelectedItems(
   return tr.scrollIntoView();
 }
 
-/** No input method is composing the key, and the editor is editable and focused. */
 function editorTakesKey(view: EditorView, event: KeyboardEvent): boolean {
   return (
     event.keyCode !== 229 &&
@@ -257,11 +238,6 @@ function canHandleTab(view: EditorView, event: KeyboardEvent): boolean {
   );
 }
 
-/**
- * Enter's input rules, such as a code fence typed before the caret, which Milkdown's input rules
- * plugin runs ahead of every keymap (`customInputRules`). The plugin dispatches on the view it is
- * given, so it is given one whose `dispatch` is the command's.
- */
 function enterInputRules(event: KeyboardEvent): Command {
   return (state, dispatch, view) => {
     const rules = customInputRulesKey.get(state);
@@ -271,12 +247,6 @@ function enterInputRules(event: KeyboardEvent): Command {
   };
 }
 
-/**
- * Enter right after a box at the start of a list item's first paragraph: the task the box asks for
- * where the manifest allows it (`taskFromBox`), as an Undo step of its own in both histories, with
- * the typing of the box before it and what is typed next after it, as a space typed after the box
- * makes it (./outliner-actions.ts).
- */
 const taskOnEnter: Command = (state, dispatch, view) => {
   const { selection } = state;
   const at = selection instanceof TextSelection ? selection.$cursor?.pos : undefined;
@@ -289,15 +259,6 @@ const taskOnEnter: Command = (state, dispatch, view) => {
   return true;
 };
 
-/**
- * For Enter in a list item, Enter's input rules, the task a box before the caret asks for
- * (`taskOnEnter`) and then the command the commonmark preset's list item keymap runs
- * (`NextListItem`); for Backspace at an item's start, `LiftFirstListItem`'s command. Only with no
- * modifier held and when the editor takes the key; null for any other key, place or state.
- * `listTabPlugin` runs it ahead of the input rules plugin and that keymap, so that its edit is a
- * list key's own undo step (`dispatchListKey`). Where the command declines, the keymaps take the
- * key.
- */
 function listItemKeyCommand(
   view: EditorView,
   event: KeyboardEvent,
@@ -309,14 +270,12 @@ function listItemKeyCommand(
   if (!editorTakesKey(view, event)) return null;
   const { selection } = view.state;
   if (event.key === "Enter") {
-    // A block whose parent is an item, where `splitListItem` acts; Enter elsewhere stays native.
     const { $from } = selection;
     const inItem = $from.depth > 0 && $from.node(-1).type === itemType;
     return inItem ? chainCommands(enterInputRules(event), taskOnEnter, split) : null;
   }
   if (!(selection instanceof TextSelection)) return null;
   const { $cursor } = selection;
-  // The start of the item's first block, which the schema makes a paragraph.
   const atItemStart =
     $cursor !== null &&
     $cursor.parentOffset === 0 &&
@@ -335,8 +294,6 @@ export const listTabPlugin = $prose((ctx) => {
       handleDOMEvents: {
         keydown(view, event) {
           if (isListTabExit(event)) return true;
-          // The DOM caret can move before selectionchange reaches ProseMirror. Read it
-          // before any keymap reads the selection, including the table's cell navigation.
           if (canHandleTab(view, event)) {
             readThePage(view);
           }
@@ -348,9 +305,6 @@ export const listTabPlugin = $prose((ctx) => {
           armListTabExit(view.dom);
           return true;
         }
-        // Each list key is an undo step of its own, never joined to the edits before it, in
-        // either of the editor's undo managers: `closeHistory` closes the local step, and
-        // `dispatchListKey` the shared one (./shared-undo.ts).
         const itemKey = listItemKeyCommand(view, event, itemType, split);
         if (itemKey !== null) {
           return itemKey(view.state, (tr) => dispatchListKey(view, closeHistory(tr)), view);

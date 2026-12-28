@@ -11,24 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// A link the release before this one adds during a roll reaches the store even when this build
-// writes the document's next version before any tick of this build reads the event of that
-// release's version, and the census reaches zero with no second backfill.
-//
-// The release before this one writes a version whose index pass inserts the new link's row naming
-// no node and states nothing in the store. This build then writes the next version of the same
-// document, keeping that link, with the edit route's own write (api's editArtifact): the edit and
-// the named version in one transaction, the version's artifact.version event, and what the
-// version's index pass stated appended under that event (api's commitArtifactVersionEvent). That
-// pass states the version and moves store_version to it, so this build's next tick, which reads
-// the event of the previous release's version, finds the document's store_version equal to its
-// version and marks nothing. A pass that named a link row the render keeps only on the drain of a
-// mark would therefore leave the row the previous release wrote naming no node, and the census
-// would refuse it until someone ran the backfill again, which nothing tells anyone to do. While
-// the previous release holds every period of the block-index lease, this build ticks not at all,
-// so the window is the whole roll. The tester drove the same sequence against
-// legion-envoy-v32.11.1 beside this build on one database (census: `difference at block_ref ...:
-// the row names no node`).
 func TestALinkThePreviousReleaseAddsBeforeThisBuildsNextVersionReachesTheStore(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
@@ -37,8 +19,6 @@ func TestALinkThePreviousReleaseAddsBeforeThisBuildsNextVersionReachesTheStore(t
 	appendIssueEvent(t, database)
 	document := createOwedDocument(t, database, service, "CORE-1", "", "overwritten", nestedSpec("overwritten"), "")
 	settle(t, database, document)
-	// Rows of every other kind the census reads, as TestAVersionThePreviousReleaseWritesAfterTheDrainReachesTheStore
-	// seeds them, so the census can pass only on agreement and never refuses an empty kind here.
 	if _, err := database.Pool.Exec(ctx, `
 		insert into comments (issue_key, author, body) values
 			('CORE-1', '{"kind":"user","id":"Alice"}', 'A remark written before the store existed.'),
@@ -56,19 +36,14 @@ func TestALinkThePreviousReleaseAddsBeforeThisBuildsNextVersionReachesTheStore(t
 	requireCensusReadsZero(t, database, "after this build drained the backfill's mark, before any version of the previous release")
 	awaitedBlockIndexTick(t, service)
 
-	// A roll: a process of this build and one of the release before serve side by side.
 	registerProcess(t, database, "")
 	previousLeaves := registerProcess(t, database, previousReleaseCommit)
 
-	// The release before this one moves the mention onto the middle paragraph: its index pass
-	// inserts that link's row naming no node.
 	added := moveLinkAsThePreviousRelease(t, database, service, document, "overwritten")
 	if blocks, links := rowsNamingNoNode(t, database, document); links == 0 {
 		t.Fatalf("the previous release's link row of %s names its node (%d block row(s) name none), so this test proves nothing", document, blocks)
 	}
 
-	// Before any tick of this build reads that version's event, this build writes the next
-	// version of the document with the edit route's write, keeping the link.
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -81,14 +56,11 @@ func TestALinkThePreviousReleaseAddsBeforeThisBuildsNextVersionReachesTheStore(t
 	}}, model.Actor{Kind: "user", ID: "alice"}, nil); err != nil {
 		t.Fatalf("edit %s through this build: %v", document, err)
 	}
-	// The edit route's named version (api's editArtifact), in the edit's own transaction.
 	before := latestVersionNumber(t, service, document)
 	written, err := service.NamedVersion(joined, document, "This build's version after the previous release's", model.Actor{Kind: "user", ID: "alice"})
 	if err != nil {
 		t.Fatalf("write this build's version of %s: %v", document, err)
 	}
-	// The version's artifact.version event, and what the version's index pass stated appended
-	// under it, in the same transaction, as the route's commitArtifactVersionEvent queues them.
 	payload, err := json.Marshal(map[string]any{
 		"artifact_id": document,
 		"version":     map[string]any{"number": written.Version.Number},
@@ -110,7 +82,6 @@ func TestALinkThePreviousReleaseAddsBeforeThisBuildsNextVersionReachesTheStore(t
 		t.Fatalf("this build's version moved the mention to block %s, want it kept on %s: this test proves nothing", holder, added.blockID)
 	}
 
-	// This build's ticks while the previous release serves, then once it has left.
 	awaitedBlockIndexTick(t, service)
 	drainBlockIndex(t, service, "after the previous release's version and this build's next one")
 	previousLeaves()

@@ -19,12 +19,6 @@ import (
 
 const followedTopicWayBackSQL = "followed_topic_way_back.sql"
 
-// The way back rewrites a queued followed-topic start only for the project rolling back.
-// The earlier release refuses that start before the rewrite. Afterward it decodes the start
-// as an agent-message wake for the same claim, with the same task and detail. A finished start
-// stays absent, an existing agent-message start stays intact, and a followed-topic start of
-// another project keeps its kind and detail for that project's newer daemon. The second run
-// updates no rows and leaves all four cases in the same state.
 func TestTheFollowedTopicWayBackLeavesStartsTheReleaseBeforeDecodes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -63,7 +57,6 @@ func TestTheFollowedTopicWayBackLeavesStartsTheReleaseBeforeDecodes(t *testing.T
 		}
 		return row
 	}
-	// The earlier strict decoder differs for these starts only in which wake kinds it accepts.
 	unknownWake := errors.New("the earlier release does not recognize followed_topic")
 	decodeBefore := func(row record.OutboxRow) (record.SuperviseRequest, error) {
 		payload, err := record.DecodeOutboxPayload(row)
@@ -109,7 +102,6 @@ func TestTheFollowedTopicWayBackLeavesStartsTheReleaseBeforeDecodes(t *testing.T
 				t.Errorf("run %d: the start for %s changed: before %s, after %s", run, before.Issue, before.Payload, after.Payload)
 			}
 		}
-		// The outbox deletes a finished row rather than retaining it with a completion flag.
 		var id int64
 		if err := st.Pool().QueryRow(ctx, `select id from outbox where issue = $1`, finished.Issue).Scan(&id); !errors.Is(err, pgx.ErrNoRows) {
 			t.Errorf("read the finished start after run %d: id %d, error %v; want no row", run, id, err)

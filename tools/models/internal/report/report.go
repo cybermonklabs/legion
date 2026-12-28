@@ -1,4 +1,3 @@
-// Package report renders a model run as verdict lines, Go test events, and a Markdown summary.
 package report
 
 import (
@@ -31,7 +30,6 @@ type Row struct {
 	Shard, Shards          int
 }
 
-// GoTime splits a go test command's time: compiling and linking the test binary, then running it.
 type GoTime struct{ Build, Run time.Duration }
 
 func (r Row) Line() string {
@@ -74,33 +72,25 @@ func (r Row) measurements() string {
 	return text
 }
 
-// Span is when a stage or a check ran on the wall clock. A zero span was not measured.
 type Span struct{ Start, End time.Time }
 
-// Usage is what one check used beside its checker time: when it ran; the CPU time of the checker
-// processes it started (user and system, each process with the children it waited for); the part
-// of its time an exhaustive check spent transpiling its entry to TLA+; and for a go test its build
-// and test run. A nil field was not measured.
 type Usage struct {
 	At             Span
 	CPU, Transpile *time.Duration
 	Go             *GoTime
 }
 
-// Timing is one check's checker time and what it used.
 type Timing struct {
 	Label   string
 	Elapsed time.Duration
 	Usage
 }
 
-// Stage is when one of a model's stages ran, from its start to its end.
 type Stage struct {
 	Name string
 	At   Span
 }
 
-// WallTime measures the checks against their model's limit, without tool installation.
 type WallTime struct {
 	Elapsed      time.Duration
 	Depth, Limit string
@@ -108,12 +98,10 @@ type WallTime struct {
 }
 
 type Run struct {
-	Models    []selection.Model
-	Rows      []Row
-	Timings   map[string][]Timing
-	WallTimes map[string]WallTime
-	// When each model's checks began, and when each of its stages ran: the summary gives each
-	// stage's and each check's start and end from the model's beginning.
+	Models      []selection.Model
+	Rows        []Row
+	Timings     map[string][]Timing
+	WallTimes   map[string]WallTime
 	Began       map[string]time.Time
 	Stages      map[string][]Stage
 	GoEvents    []string
@@ -136,7 +124,6 @@ func (r *Run) Record(stdout io.Writer, row Row) {
 	r.Rows = append(r.Rows, row)
 }
 
-// Time records a check that ran a checker; a check with no elapsed time ran none.
 func (r *Run) Time(model, stage, bounds string, elapsed *time.Duration, used Usage) {
 	if elapsed == nil {
 		return
@@ -245,7 +232,6 @@ func (r Run) events(yield func(event) bool) {
 			var elapsed time.Duration
 			var calls []*time.Duration
 			for _, row := range testRows {
-				// Fault rows are printed later, but still count toward this property's end.
 				if row.Fault == "" && !rowEvents(test, row, yield) {
 					return
 				}
@@ -255,8 +241,6 @@ func (r Run) events(yield func(event) bool) {
 					hasPass = hasPass || status == verdict.Pass
 					failed = failed || status == verdict.Fail
 				}
-				// The rows of one checker call share its time, as the faults of one fault module call
-				// do, so the property's end counts the call once rather than once per row.
 				if row.Elapsed != nil && !slices.Contains(calls, row.Elapsed) {
 					calls = append(calls, row.Elapsed)
 					elapsed += *row.Elapsed
@@ -339,7 +323,6 @@ func (r Run) total(model string) (elapsed, cpu time.Duration, measured bool) {
 	return elapsed, cpu, measured
 }
 
-// usage gives a check's CPU, transpile and go test times, or nothing when none was measured.
 func usage(check Timing) string {
 	var parts []string
 	if check.CPU != nil {
@@ -357,7 +340,6 @@ func usage(check Timing) string {
 	return " (" + strings.Join(parts, "; ") + ")"
 }
 
-// when gives a span from the model's beginning, or nothing when either was not measured.
 func (r Run) when(model string, at Span) string {
 	began, ok := r.Began[model]
 	if !ok || at.Start.IsZero() {

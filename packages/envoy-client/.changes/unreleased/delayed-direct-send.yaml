@@ -1,0 +1,4 @@
+kind: Fixed
+body: A relay can prove a Dispatch Send or Aside is being handled for the first time after a pause. The client uses the same acceptance key on every retry and sends ordinary receipts to older listeners.
+custom:
+    Issue: INFRA-6722

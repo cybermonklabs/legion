@@ -3,19 +3,9 @@ import { createServer, type Socket } from "node:net";
 import { dirname, join } from "node:path";
 import type { Server } from "bun";
 
-/**
- * The session archive as message-wait.test.ts hands it to the script: a directory laid out as the
- * archive job's copy to a directory lays it out, the Cloud Storage JSON API and the metadata
- * server over the same objects, and a proxy that must never be dialled. Every name here is made
- * up, since this repository is public.
- */
-
 const sha256 = (bytes: Uint8Array): string =>
   new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
 
-/** One row of a session group as the archive job copies it: the path the store held it at, the
- *  object its bytes go to, its own content and the one part beside it ("" for none), its last
- *  write and the whole text's length. */
 interface CopiedRow {
   readonly key: string;
   readonly object: string;
@@ -25,8 +15,6 @@ interface CopiedRow {
   readonly byteLen: number;
 }
 
-/** One copy of a one-row session group: the database and session it is of, the row, when the copy
- *  finished by the store's clock, and the generation its object was written at. */
 interface Copy {
   readonly database: string;
   readonly sessionId: string;
@@ -35,11 +23,6 @@ interface Copy {
   readonly generation: number;
 }
 
-/**
- * An archive in a directory, and every generation of each object it was handed, by name, which
- * the stand-in bucket serves. A directory keeps one generation of an object, the last one written,
- * as the job's directory copy does; `.meta/<name>.json` holds its generation and metadata.
- */
 export class StandInArchive {
   readonly objects = new Map<string, Map<number, Uint8Array>>();
 
@@ -66,14 +49,6 @@ export class StandInArchive {
     }
   }
 
-  /**
-   * One copy of a session group: the row's bytes, its own content and then its part, at its
-   * object, and the group's manifest,
-   * `manifests/<database>/<session id>/<newest mtime_ms>-<version>-<content>.json`, which names the
-   * row and the object and generation holding its bytes. The two version strings in the
-   * manifest's name are digests, which is all that name asks of them: the reader reads the group's
-   * newest write from the name and everything else from the manifest's own fields.
-   */
   async copy({ database, sessionId, row, finishedAtUs, generation }: Copy): Promise<void> {
     const own = Buffer.from(row.content);
     const part = Buffer.from(row.part);
@@ -98,7 +73,6 @@ export class StandInArchive {
       content_len: own.length,
       content_sha256: sha256(own),
       parts: part.length === 0 ? 0 : 1,
-      // Each part's offset, its length and its SHA-256, a line each, digested.
       parts_digest: sha256(
         Buffer.from(part.length === 0 ? "" : `${own.length} ${part.length} ${sha256(part)}\n`)
       ),
@@ -133,19 +107,10 @@ export class StandInArchive {
   }
 }
 
-/** The bucket a run names for the archive itself, and the token its metadata server mints. */
 export const BUCKET = "example-session-archive";
 const BUCKET_TOKEN = "example-access-token";
-/** Buckets whose listing is malformed: `items` that is no list, and a next page token that is no
- *  string. */
-export const BAD_ITEMS_BUCKET = "example-bad-items-archive";
-export const BAD_TOKEN_BUCKET = "example-bad-token-archive";
-/** A bucket that holds no object: its listing is `{}`, a page with no `items`. */
-export const EMPTY_BUCKET = "example-empty-archive";
 const TOKEN_PATH = "/computeMetadata/v1/instance/service-accounts/default/token";
 
-/** One request the stand-in took: the bucket it named ("" for the token), the object it read
- *  ("" for the token and for a listing), and its query. */
 export interface Requested {
   readonly bucket: string;
   readonly object: string;
@@ -154,20 +119,10 @@ export interface Requested {
 
 export interface BucketStandIn {
   readonly port: number;
-  /** Every request it took, in order. */
   readonly requests: readonly Requested[];
   stop(): Promise<void>;
 }
 
-/**
- * The Cloud Storage JSON API and the metadata server, over `archive`'s objects, so that the read a
- * pod makes — a `gs://` archive, with the token of the account the pod runs as — is a read a test
- * makes too. The script takes both hosts from the environment (`GCE_METADATA_HOST`,
- * `STORAGE_EMULATOR_HOST`). It mints one token and refuses a request that does not carry it; it
- * lists one object per page, so a reader that reads no further page misses objects; and it serves
- * an object that is no manifest only at a generation it holds, so a reader that names none, or the
- * wrong one, reads nothing. A manifest is read with no generation, as every reader reads it.
- */
 export function serveBucket(archive: StandInArchive): BucketStandIn {
   const requests: Requested[] = [];
   const server: Server<undefined> = Bun.serve({
@@ -190,9 +145,6 @@ export function serveBucket(archive: StandInArchive): BucketStandIn {
       }
       if (bucket === "") return new Response("no such path", { status: 404 });
       if (rest === "") {
-        if (bucket === BAD_ITEMS_BUCKET) return Response.json({ items: { name: "an object" } });
-        if (bucket === BAD_TOKEN_BUCKET) return Response.json({ items: [], nextPageToken: 7 });
-        if (bucket === EMPTY_BUCKET) return Response.json({});
         const prefix = url.searchParams.get("prefix") ?? "";
         const names = [...archive.objects.keys()].sort().filter((name) => name.startsWith(prefix));
         const from = Number(url.searchParams.get("pageToken") ?? "0");
@@ -221,53 +173,12 @@ export function serveBucket(archive: StandInArchive): BucketStandIn {
   };
 }
 
-/** How often the trickling server below sends its next byte. */
-const TRICKLE_MS = 10;
-const SPACE = new Uint8Array([0x20]);
-
-export interface TrickleServer {
-  readonly port: number;
-  stop(): Promise<void>;
-}
-
-/**
- * A server that answers every request at once with a status and headers, then sends one byte of
- * its body every TRICKLE_MS and never ends it: a connection that is never idle and never done, so
- * only a deadline on the whole exchange ends a request to it.
- */
-export function serveTrickle(): TrickleServer {
-  const server: Server<undefined> = Bun.serve({
-    port: 0,
-    hostname: "127.0.0.1",
-    fetch(): Response {
-      const body = new ReadableStream<Uint8Array>({
-        // A real wait: the reader is another process, which no fake clock reaches.
-        async pull(controller) {
-          await Bun.sleep(TRICKLE_MS);
-          controller.enqueue(SPACE);
-        },
-      });
-      return new Response(body, { headers: { "Content-Type": "application/json" } });
-    },
-  });
-  return {
-    port: server.port ?? 0,
-    stop: async () => {
-      await server.stop(true);
-    },
-  };
-}
-
 export interface ProxyCanary {
-  /** The proxy URL a run's proxy variables name. */
   readonly url: string;
-  /** How many connections reached it. */
   connections(): number;
   stop(): Promise<void>;
 }
 
-/** A proxy that counts each connection made to it and drops it unanswered: a run whose requests
- *  go through no proxy leaves its count at 0. */
 export async function proxyCanary(): Promise<ProxyCanary> {
   let count = 0;
   const sockets = new Set<Socket>();

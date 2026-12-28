@@ -12,8 +12,6 @@ def _quote(value):
     return "'" + value.replace("'", "'\\''") + "'"
 
 def _runfile(ctx, file):
-    # A test's check runs from its runfiles, where a file of this repository is under the
-    # workspace's directory of TEST_SRCDIR.
     return "\"${TEST_SRCDIR:?Bazel sets TEST_SRCDIR for a test}\"/" + _quote(ctx.workspace_name + "/" + file.short_path)
 
 def _is_variable(name):

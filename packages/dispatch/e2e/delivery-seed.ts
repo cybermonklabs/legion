@@ -1,8 +1,3 @@
-// The delivery pages' e2e fixture, written directly in Postgres: the timeline, the measures and
-// the Pipeline page read only stored facts, so these are the rows intake and reconcile would have
-// written, without a live GitHub App. One module so the timeline rows, the measures rows, the
-// Pipeline rows and the docs screenshots read the same data. acme/widgets-shaped placeholders
-// throughout (AGENTS.md: "This repository is public").
 import { sql } from "./psql";
 
 const SEED_ACTOR = `'{"kind":"system","id":"e2e-seed"}'`;
@@ -15,33 +10,12 @@ const SETTINGS = `INSERT INTO delivery_settings (
      '.github/workflows/pr-checks.yml', ARRAY['octocat'], ARRAY[]::text[], ${SEED_ACTOR}
    )`;
 
-/** The hex digit of each fixture that seeds delivery runs, so that one run id in two fixtures
- *  (run 501 of the timeline and of the measures) gives two shas. */
 const RUN_SHA_PREFIX = { live: "d", measures: "b", pipeline: "c", timeline: "a" } as const;
 
-/** The head sha of a seeded run: its fixture's hex digit, then its run id in hex, padded with
- *  zeros to 40 lower-case hex digits in all. A whole commit sha, because the delivery reconcile
- *  records each production deploy's run under its head sha, and the `deploys` table takes only
- *  40 lower-case hex there (`deploys_commit_sha_check`): a short sha such as `deadbeef` failed
- *  every reconcile pass that ran during a row. One run, one sha, shared with no other run. */
 export function seededRunSha(fixture: keyof typeof RUN_SHA_PREFIX, runId: number): string {
   return RUN_SHA_PREFIX[fixture] + runId.toString(16).padStart(39, "0");
 }
 
-/** Each production apply of the deploy repository's runs on main as the deploy the delivery
- *  timeline records of it, and each merged pull request of the deploy repository attributed to the
- *  first of them, by completion, whose run GitHub created after the merge. These fixtures' main is
- *  linear, so that is the first deploy whose commit holds the merge: the row the reconcile's
- *  attribution step stores in pull_request_deploys, which every reader of a pull request's deploy
- *  reads. deliverytest.ShipAsALinearHistory writes the same for the Go tests. Each deploy is the
- *  row RecordProductionDeploys writes for its run: the run's head (seededRunSha, a whole commit,
- *  as deploys_commit_sha_check requires), its production job's completion and its url, so a
- *  reconcile pass that runs during a row finds nothing of it to rewrite. A pull request whose
- *  merge commit is none or empty is attributed under its number in hexadecimal, padded with zeros
- *  to 40. Both statements skip what an earlier fixture of the same database recorded, so two
- *  fixtures can be seeded together, and the second logs the change of each pull request it
- *  attributes (delivery_change_log), as the reconcile's attribution step does, so a live view
- *  reads the pull request again. */
 const SHIP_AS_A_LINEAR_HISTORY = [
   `INSERT INTO deploys (repo, program, commit_sha, deployed_at, source, run_id, url, recorded_by, run_completed_at, fanned_out_at)
    SELECT lower(s.deploy_repo), 'delivery', r.head_sha,
@@ -79,27 +53,10 @@ const SHIP_AS_A_LINEAR_HISTORY = [
    JOIN delivery_pull_requests pr ON lower(pr.repo) = a.repo AND pr.number = a.number`,
 ];
 
-/** Records the deploy of each production apply the database holds and the attributions they
- *  give (SHIP_AS_A_LINEAR_HISTORY): what the delivery timeline's record of a deploy and the
- *  reconcile's attribution step write once a production job has succeeded, for a row that adds a
- *  run after its fixture was seeded. */
 export async function shipAsALinearHistory(): Promise<void> {
   await sql(...SHIP_AS_A_LINEAR_HISTORY);
 }
 
-/** A deploy of the deploy repository from the route (`POST /api/v2/deploys`) a day before
- *  `firstMerge`, the seed's first merge, which ships nothing: a pull request merged before its
- *  repository's first recorded deploy, of any source, reads deployed all the same but counts no
- *  lead time to production (delivery.PullRequestDeploy.LeadTimed), so a seed whose lead times a
- *  page reads records one before its first merge, as the Go fixtures' recordDeployBefore
- *  (api/delivery_deployed_test.go) does. A route's row has no run, so neither
- *  SHIP_AS_A_LINEAR_HISTORY's attribution nor the timeline's deploys, which are runs, read it.
- *  Its program is not the timeline's `delivery`; it is recorded when it deployed, before every
- *  merge, so no pull request's attribution can take it; and it is written fanned out, so the
- *  fan-out worker owes no deploy.recorded events for it, as for SHIP_AS_A_LINEAR_HISTORY's rows.
- *  Its commit is `commit` in hexadecimal, padded with zeros to 40 (deploys_commit_sha_check), as
- *  the Go fixture writes its own; each seed gives its own commit and time, since review-seed.ts
- *  and the docs harness seed two of these fixtures into one database. */
 function routeDeployADayBefore(firstMerge: string, commit: number): string {
   const deployedAt = new Date(Date.parse(firstMerge) - 24 * 60 * 60_000).toISOString();
   return `INSERT INTO deploys (repo, program, commit_sha, deployed_at, source, recorded_at, recorded_by, fanned_out_at)
@@ -107,15 +64,9 @@ function routeDeployADayBefore(firstMerge: string, commit: number): string {
      '${deployedAt}', ${SEED_ACTOR}, '${deployedAt}')`;
 }
 
-/** The slice 1 timeline's fixture, in 2024-06-01: two population pull requests (#1 shipped by
- *  deploy run 500 and attributed to ACME-1, a P0 issue; #2 waiting, a rework, with no issue),
- *  the deploy run with its jobs, a failed run (501), and a deploy from the route the day before
- *  #1's merge (routeDeployADayBefore). */
 export async function seedDeliveryFixture(): Promise<void> {
   await sql(
     SETTINGS,
-    // Every project names a default assignee, so the column takes none of these rows without
-    // one; alice is the person every row of this fixture is read as.
     `INSERT INTO projects (key, name, default_assignee) VALUES ('ACME', 'Acme', 'alice') ON CONFLICT DO NOTHING`,
     `INSERT INTO issues (key, project_key, number, title, status, priority, created_by, rank)
      VALUES ('ACME-1', 'ACME', 1, 'Ship the widgets', 'todo', 0, ${SEED_ACTOR}, 'U')`,
@@ -144,19 +95,8 @@ export async function seedDeliveryFixture(): Promise<void> {
   );
 }
 
-/** The window `/delivery` is opened on to see `seedDeliveryFixture()`'s rows, as a query string
- *  without the leading "?": it spans the day that fixture writes its pull requests and runs in.
- *  It is read from here by `e2e/delivery.e2e.ts` and by `e2e/review-seed.ts`, which hands it to
- *  the review layers, rather than written out in each, because a window that no longer spans the
- *  rows fails nothing: `/delivery` still draws its heading, so a readiness locator passes and the
- *  baseline silently becomes an empty chart. */
 export const TIMELINE_FIXTURE_QUERY = "from=2024-06-01T00%3A00%3A00Z&to=2024-06-02T00%3A00%3A00Z";
 
-/** The session-groups fixture, relative to now so the window control's presets see it: two
- *  population pull requests merged in the last seven days, first written by sessions
- *  `e2e-planner-1` and `e2e-planner-2`, and one merged 20 days ago, first written by
- *  `e2e-reviewer`. Each session carries the title Dispatch learns it by: an event the session
- *  wrote with its origin's `session_title` (delivery/agents.go's ResolveSessionTitles). */
 export async function seedSessionGroupsFixture(): Promise<void> {
   await sql(
     SETTINGS,
@@ -182,17 +122,8 @@ export async function seedSessionGroupsFixture(): Promise<void> {
   );
 }
 
-/** The measures fixture's window (packages/envoy/internal/dispatch/delivery/measures/testdata/
- *  dora-fixture.json, the prototype's own web/fixtures/dataset.json with its names replaced). */
 export const FIXTURE_WINDOW = { from: "2026-08-30T00:00:00Z", to: "2026-09-27T20:00:00Z" } as const;
 
-/** The measures fixture: the prototype fixture's 14 population pull requests and 8 deploy runs,
- *  each run's production job (`widgets-release / widgets-release`) and failed jobs, and project
- *  ACME's four issues, ACME-103 the one open P0 with neither a claim nor a route. Every run is a
- *  push on main. Its expected measures are the prototype's own computeDora with each deploy derived
- *  by its own containment, which counts every deployed pull request's lead time: a deploy from the
- *  route the day before #101's merge, the fixture's first (routeDeployADayBefore), lets Dispatch
- *  count #101's too. */
 export async function seedMeasuresFixture(): Promise<void> {
   await sql(
     SETTINGS,
@@ -267,12 +198,8 @@ export async function seedMeasuresFixture(): Promise<void> {
   );
 }
 
-/** The Pipeline page's pinned "today" (`?at=`): the e2e rows and the docs screenshot show the
- *  seven days ending on its day, 2026-09-26 to 2026-10-02. */
 export const PIPELINE_AT = "2026-10-02T12:00:00Z";
 
-/** A time on 2026-09-<day> (a day past 30 rolls into October), as the prototype's
- *  collector/tests/test_pipeline.py `_ts` writes it. */
 function fixtureTime(day: number, hour: number, minute = 0): string {
   return new Date(Date.UTC(2026, 8, day, hour, 0, 0) + minute * 60_000).toISOString();
 }
@@ -283,8 +210,6 @@ interface PipelineJob {
   conclusion: string | null;
 }
 
-/** One stored run and its jobs as VALUES rows: each job starts at `jobStart` and lasts its
- *  minutes; a null conclusion is a job still running. */
 function pipelineRun(run: {
   id: number;
   kind: "pr_checks" | "deploy";
@@ -308,19 +233,6 @@ function pipelineRun(run: {
   };
 }
 
-/** The Pipeline page's rows: the ones the prototype's collector/tests/test_pipeline.py builds in
- *  code, with placeholder job names (the API test `api/delivery_pipeline_test.go` seeds the same
- *  rows), dated so `?at=PIPELINE_AT` shows them, and the three job names set on the stored
- *  settings row. PR checks: the failing-jobs runs (today, two failures and a cancelled run;
- *  yesterday, a success and a failure before the 24 hours) and 50 build / unit results to rank
- *  among the slowest jobs, every one a `pull_request` run, plus a `merge_group` run no card
- *  counts. Deploys (run ids 601-606, clear of the measures fixture's 501-508, so the docs harness
- *  seeds both): four push runs on main naming the three settings' jobs, plus a workflow_dispatch
- *  run and a push on feature/x no card counts. The settings name `staging-e2e / run`,
- *  `staging-release / apply` and the roll-up `checks-complete`. Two pull requests merged today:
- *  one shipped by run 601 (created 08:00, after its 07:10 merge), one still waiting; and a deploy
- *  from the route the day before that 07:10 merge (routeDeployADayBefore), so the one shipped
- *  counts its merge-to-production time. */
 export async function seedPipelineRows(): Promise<void> {
   const job = (name: string, minutes: number, conclusion: string | null = "success") => ({
     conclusion,
@@ -425,7 +337,6 @@ export async function seedPipelineRows(): Promise<void> {
   );
 }
 
-/** The Pipeline page's fixture on a reset database: the delivery settings, then its rows. */
 export async function seedPipelineFixture(): Promise<void> {
   await sql(SETTINGS);
   await seedPipelineRows();

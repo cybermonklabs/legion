@@ -5,22 +5,12 @@ import { loadDocumentTransport } from "../features/doc/connection";
 import { type CreateEditor, createEditor, type EditorHandle } from "../features/doc/editor";
 import type { DocumentRuntimeValue } from "../features/doc/runtime";
 
-/** The documents' own editor, each handle it built, and the lookup of one by its name. */
 export interface RecordedEditors {
-  /** Every handle the editor built, in the order it built them. */
   readonly handles: EditorHandle[];
-  /** The editor named `name` once it holds its text, among the elements of `scope` (the whole
-   *  document where none is given), with the handle that built it. */
   named(name: string, scope?: HTMLElement): Promise<{ box: HTMLElement; handle: EditorHandle }>;
-  /** The runtime a test provides (`DocumentRuntime`) in place of the page's own. */
   readonly runtime: DocumentRuntimeValue;
 }
 
-/**
- * The documents' own editor (`features/doc/editor.ts`'s `createEditor`), keeping each handle it
- * builds: for a test of a field drawn in the real editor, which it drives through the editor's
- * own transactions, since happy-dom delivers no keystroke to ProseMirror.
- */
 export function recordedEditors(): RecordedEditors {
   const handles: EditorHandle[] = [];
   const recording: CreateEditor = async (root, options) => {
@@ -40,7 +30,6 @@ export function recordedEditors(): RecordedEditors {
   };
 }
 
-/** Where the editor's last text block ends: the caret a click after its last word leaves. */
 function endOfText(handle: EditorHandle): number {
   let end = 0;
   handle.view.state.doc.descendants((node, pos) => {
@@ -50,11 +39,6 @@ function endOfText(handle: EditorHandle): number {
   return end;
 }
 
-/** Writes `text` after the editor's last word as a keystroke reaches the editor - every
- *  plugin's `handleTextInput` is offered it first, as the authorship tracker of the documents'
- *  editor reads it, and the text goes in as the browser puts it in where none takes it - and
- *  makes the run `bold` of it bold through the editor's own strong mark, as its Mod-b does over
- *  a selection. */
 export function writeAtEnd(handle: EditorHandle, text: string, bold?: string): void {
   const { view } = handle;
   const end = endOfText(handle);
@@ -71,7 +55,6 @@ export function writeAtEnd(handle: EditorHandle, text: string, bold?: string): v
   view.dispatch(view.state.tr.addMark(from, from + bold.length, strong.create()));
 }
 
-/** Selects the first run of the editor's text that reads `quote`, as a drag over it does. */
 export function selectText(handle: EditorHandle, quote: string): void {
   const { view } = handle;
   let from: number | undefined;

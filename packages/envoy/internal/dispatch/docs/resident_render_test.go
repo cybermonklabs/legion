@@ -15,8 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
+//nolint:paralleltest // countRenders installs documentRenders
 func TestAResidentRoomRendersOncePerVersion(t *testing.T) {
-	// Not parallel: countRenders installs documentRenders
 	prose := residentLead + proseFixture100KiB(t)
 
 	for _, row := range []struct {
@@ -32,7 +32,7 @@ func TestAResidentRoomRendersOncePerVersion(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			markdown := prose
 			if row.fill {
-				markdown = residentLead // Keep the cache fill to a few small documents.
+				markdown = residentLead
 			}
 			service, id := newResidentReadService(t, markdown)
 			var fill func()
@@ -75,10 +75,7 @@ func TestAResidentRoomRendersOncePerVersion(t *testing.T) {
 	for _, row := range []struct {
 		name, replacement string
 		change            func(t *testing.T, peer *roomPeer, replacement string) (afterReads func())
-		// loads says the change is the room's new load, whose own render is counted apart, as
-		// the first load of any room's is: the load keeps that rendering on roomRendering, and
-		// the reads after it build and render at most once each.
-		loads bool
+		loads             bool
 	}{
 		{"browser edit", "The browser changed the target.", func(t *testing.T, peer *roomPeer, replacement string) func() {
 			peer.editTree(replaceRun(residentTarget, replacement))
@@ -148,25 +145,14 @@ func TestAResidentRoomRendersOncePerVersion(t *testing.T) {
 				beforeBuild, beforeRender = builds(), len(renders())
 			}
 			if afterReads != nil {
-				// Release even if a read fails, but only after trying all four reads.
 				func() {
 					defer afterReads()
 					want.check(t, service, id)
 				}()
 			} else {
-				// The change's appends land before the reads, as in
-				// TestConcurrentFirstReadsOfOneVersionShareOneBuild: a browser's append raises the
-				// stored head as it commits and takes that version into the room's cursor only after
-				// (appendRoomTx), and a read between the two answers the stored document merged with
-				// the room's updates (heldDocument) and renders it, so two reads that land there break
-				// the bound below. The append lingers roomAppendLinger of real time first, so where it
-				// lands depends on the machine. The held row above has no append to wait for: its
-				// update reaches the room's persistence only once the reads release it.
 				waitForLandedAppends(t, service, id)
 				want.check(t, service, id)
 			}
-			// The version has one rendering and one entry: a build that takes the rendering the
-			// change made renders nothing, and a build that renders is that version's one render.
 			built, rendered := builds()-beforeBuild, len(renders())-beforeRender
 			if built > 1 || rendered > 1 {
 				t.Errorf("change and four resident reads built %d resident entries and rendered %d times, want at most 1 of each", built, rendered)
@@ -200,12 +186,11 @@ func residentReadBuildCounter(t *testing.T, service *Service) func() int64 {
 	read, ok := residentReadCounter(t, service, name)
 	if !ok {
 		t.Errorf("missing %s counter on *Service", name)
-		return func() int64 { return 0 } // Still check renders and read answers on the base.
+		return func() int64 { return 0 }
 	}
 	return read
 }
 
-// Look up counters by name so the tests also compile before Service exposes them.
 func residentReadCounter(t *testing.T, service *Service, name string) (func() int64, bool) {
 	t.Helper()
 	method := reflect.ValueOf(service).MethodByName(name)
@@ -235,8 +220,6 @@ func prepareResidentColdCacheFill(t *testing.T, service *Service, id, markdown s
 		}
 		return entry
 	}
-	// The cache admits weights up to an eighth of its budget. Allow for the stamp's varying
-	// length like TestColdReadCacheEvictsTheLeastRecentlyReadDocument; nine copies still exceed it.
 	budget := 8 * (readColdEntry(id).weight + 16)
 	service.reads = newDocumentReads(budget)
 	seed := readColdEntry(id)
@@ -264,7 +247,6 @@ func rollbackResidentEdit(t *testing.T, peer *roomPeer, target string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The explicit rollback below reports its error; this one only ends a transaction a failure left open.
 	defer func() { _ = tx.Rollback(ctx) }()
 	joined, ledger := peer.service.Join(ctx, tx)
 	defer ledger.Discard()
@@ -283,7 +265,6 @@ const (
 	residentTarget = "Delete this prefix from the target."
 )
 
-// residentTargetBlockID returns the ID of the paragraph that residentLead puts second.
 func residentTargetBlockID(t *testing.T, peer *roomPeer) string {
 	t.Helper()
 	tree, err := treeOf(peer.doc)
@@ -303,8 +284,6 @@ type residentReadExpected struct {
 	path                                model.BlockPath
 }
 
-// Render the expected markdown independently of the service and its render recorder. Only the
-// target needs the room's block ID: document and block tokens do not hash block IDs.
 func residentReadOracle(t *testing.T, markdown, blockID string) residentReadExpected {
 	t.Helper()
 	tree, err := pmdoc.ParseRendering(markdown)
@@ -336,7 +315,6 @@ func residentReadOracle(t *testing.T, markdown, blockID string) residentReadExpe
 	return residentReadExpected{text, docToken, blockToken, offsets[index], modelBlockPath(path)}
 }
 
-// checkBlock returns the target's index if the read returned it, even if its range or token is wrong.
 func (want residentReadExpected) checkBlock(t *testing.T, read string, blocks []model.ArtifactBlock, err error) (int, bool) {
 	t.Helper()
 	if err != nil {

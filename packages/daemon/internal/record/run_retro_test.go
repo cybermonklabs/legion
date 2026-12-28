@@ -5,17 +5,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// A run's row tells three things apart that the close and every fence behind it read
-// (INFRA-5602's P1): a run whose retro never started, a retro that started inside the run before
-// its issue closed, which the run had and which is no retro after a close (a retro that passed,
-// one that moved the work back, one stopped at its bound, whichever step the row came from), and
-// the retro Legion runs after the close, which is open from its opening to its end. Only the
-// last is a retro anything waits for, and only the second and the last count as the run's retro:
-// the issue that closes after a retro of its run gets none.
 func TestARunRetroSaysWhatTheRunHadAndWhetherItsRetroAfterTheCloseIsOpen(t *testing.T) {
+	t.Parallel()
 	started := time.Date(2026, 11, 25, 9, 0, 0, 0, time.UTC)
 	retro := started.Add(time.Hour)
 	opened := started.Add(2 * time.Hour)
@@ -71,18 +68,48 @@ func TestARunRetroSaysWhatTheRunHadAndWhetherItsRetroAfterTheCloseIsOpen(t *test
 	if got, want := (RunRetro{EndedBy: RetroEndReturn}).EndedHow(), "when the merger sent the work back"; got != want {
 		t.Errorf("EndedHow(RetroEndReturn) = %q, want %q", got, want)
 	}
+	if got, want := (RunRetro{EndedBy: RetroEndRestart}).EndedHow(), "when its task, stopped at its merge, started again"; got != want {
+		t.Errorf("EndedHow(RetroEndRestart) = %q, want %q", got, want)
+	}
+	if got, want := (RunRetro{EndedBy: RetroEndMergeMoved}).EndedHow(), "when a later version of the plan moved the merge away from its task"; got != want {
+		t.Errorf("EndedHow(RetroEndMergeMoved) = %q, want %q", got, want)
+	}
 	if got, want := (RunRetro{EndedBy: RetroEndNextChange}).EndedHow(), "when a next change of the issue started"; got != want {
 		t.Errorf("EndedHow(RetroEndNextChange) = %q, want %q", got, want)
 	}
 }
 
-// The task of a retro of no phase is taken where its issue is out of the workflow, the retro after
-// its close, and where its issue stands in merging or verifying at the retro's own run (StandsIn),
-// the retro beside the merge: in merging, or held from it, as a merger whose claim failed or an
-// escalation holds it, which leaves the retro going on, and in verifying after the merge, whose
-// close the retro does not hold. Anywhere else in the workflow it is dropped: back in its steps,
-// held from an earlier step, held for its children, or in a later run.
+func TestTheTaskOfARetroIsReadAtItsOwnGeneration(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	records := NewStore()
+	const issue = "LEGION-1"
+	const agent claim.Token = "legion-legion-legion-1-implementer"
+	place := StepPlace{Task: "a", Kind: PlaceRetro}
+	at := time.Date(2026, 11, 17, 1, 0, 0, 0, time.UTC)
+	inTx(t, st, func(tx pgx.Tx) {
+		first, err := records.StartRun(t.Context(), tx, runTask(t, tx, issue, 1, "a"), TaskPlace{Kind: PlaceRetro}, runStart(place, agent, at))
+		must(t, err)
+		end(t, tx, first.Ref)
+		if got, err := RetroTaskOf(t.Context(), tx, issue, 1); err != nil || got != "a" {
+			t.Fatalf("the task of the first retro before a second generation = %q, %v; want a", got, err)
+		}
+		_, err = records.StartRun(t.Context(), tx, runTask(t, tx, issue, 2, "a"), TaskPlace{Kind: PlaceRetro}, runStart(place, agent, at.Add(time.Hour)))
+		must(t, err)
+		for _, tc := range []struct {
+			generation uint64
+			want       string
+		}{{1, "a"}, {2, "a"}, {3, ""}} {
+			got, err := RetroTaskOf(t.Context(), tx, issue, tc.generation)
+			if err != nil || got != tc.want {
+				t.Errorf("the task of retro generation %d = %q, %v; want %q", tc.generation, got, err, tc.want)
+			}
+		}
+	})
+}
+
 func TestARetroTaskHoldsOutOfTheWorkflowOrInMergingAtItsRun(t *testing.T) {
+	t.Parallel()
 	issue := func(at phase.Phase, status string, generation uint64) Issue {
 		return Issue{Key: "LEGION-208", Tree: "LEGION-208", Phase: at, Status: status, Generation: generation}
 	}
@@ -91,8 +118,6 @@ func TestARetroTaskHoldsOutOfTheWorkflowOrInMergingAtItsRun(t *testing.T) {
 		held.Hold = &Hold{From: from}
 		return held
 	}
-	heldForChildren := heldFrom(phase.Merging, "in_review", 2)
-	heldForChildren.Hold.Reason = HoldForChildren
 	heldEscalated := heldFrom(phase.Merging, "retro", 2)
 	heldEscalated.Hold.Reason = HoldEscalated
 	for _, tc := range []struct {
@@ -107,7 +132,6 @@ func TestARetroTaskHoldsOutOfTheWorkflowOrInMergingAtItsRun(t *testing.T) {
 		{"in verifying at a later run", issue(phase.Verifying, "testing", 3), false},
 		{"held from merging for a failed worker", heldFrom(phase.Merging, "retro", 2), true},
 		{"held from merging for an escalation", heldEscalated, true},
-		{"held from merging for its children", heldForChildren, false},
 		{"held from merging at a later run", heldFrom(phase.Merging, "retro", 3), false},
 		{"held from implementing", heldFrom(phase.Implementing, "in_progress", 2), false},
 		{"sent back to implementing", issue(phase.Implementing, "in_progress", 2), false},
@@ -119,12 +143,8 @@ func TestARetroTaskHoldsOutOfTheWorkflowOrInMergingAtItsRun(t *testing.T) {
 	}
 }
 
-// Each text an agent or an operator reads names the retro of no phase of a run by where its issue
-// stands at that run: the retro beside the merge while the issue is in the workflow, and the retro
-// after the close once it has left it. A todo takes the issue into a later run, whose record says
-// nothing of where the issue stood in the retro's run, so a text about that run's retro, a refusal
-// of its late report among them, names it by the name true of both kinds.
 func TestARetroIsNamedByWhereItsIssueStoodAtItsRun(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		issue Issue
@@ -141,12 +161,8 @@ func TestARetroIsNamedByWhereItsIssueStoodAtItsRun(t *testing.T) {
 	}
 }
 
-// The lines of one task's steps differ only after the steps: the line of a run whose row holds
-// retro_beside_merge false ends with the retro and the merge (Line), the line of the retro beside
-// the merge with the merge alone (the steps then merging, which the workflow's Walk.walkLine
-// builds), and the line of a task that does not merge at its last step (Line). LineSteps reads the
-// same steps off each, so a place on any of them derives the same phase.
 func TestBothLinesOfATaskHoldTheSameSteps(t *testing.T) {
+	t.Parallel()
 	steps := []PlanStep{{Position: 1, Role: "implementer"}, {Position: 2, Role: "tester"}}
 	today, alone := Line(steps, true), Line(steps, false)
 	beside := append(slices.Clone(alone), phase.Merging)

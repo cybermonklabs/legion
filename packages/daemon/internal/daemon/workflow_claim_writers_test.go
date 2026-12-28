@@ -41,8 +41,6 @@ func TestAKeyedAgentsLookTaskEndsOnItsClaimWhenItsIssueRunsAgain(t *testing.T) {
 	assertClaimTarget(t, lookEndsChild, rows[0], worker, worker)
 }
 
-// The task stop must use the claim recorded when the task stopped, not the claim on the
-// role's phase row when the outbox runs it after a restart.
 func TestAStepStopSuspendsTheAgentThatRanTheStoppedStep(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -66,7 +64,7 @@ func TestAStepStopSuspendsTheAgentThatRanTheStoppedStep(t *testing.T) {
 	}
 	seedStepWorker(t, pool, key, role, worker)
 	for _, token := range []claim.Token{worker, other} {
-		m, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: key, Issue: key, Role: role,
+		m, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: key, Issue: key, Role: role,
 			State: supervise.StateQueued}, "")
 		if err != nil {
 			t.Fatal(err)

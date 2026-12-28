@@ -92,7 +92,7 @@ A pod for which no node has room and no NodePool may add one stays `Pending`, un
 once it has been for longer than `worker_boot_timeout_seconds` the boot watchdog reads it dead ([Liveness rules](liveness-rules.md#liveness-rules)), one launch failure, its relaunch meets the same nodes, and the claim fails once its launch failures run out
 — no later than its registration deadline.
 Two pods beside the issue pods count against the same limits:
-the image probe pod, its own 500m / 1Gi, present at every boot and daemon restart for as long as the probe runs;
+the image probe pod, its own 500m / 1Gi, present during a preflight or a live boot probe;
 and, under `controller: daemon`, the controller's pod, 1 CPU / 4Gi at the default, for as long as the daemon runs.
 Size the NodePool's limits for the nodes that bound needs, three default issue pods to a floor node, plus room for those two pods.
 An issue in `accepting`, `retro` or `merging` can keep its pod with no slot if the effective review approval of its head does not bind one.

@@ -12,16 +12,11 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// The two migrations of the newest-event pair: the columns, then the fill
-// (newestEventFillMigration).
 const (
 	issuesLastEventAtVersion     = 20261125143901
 	issuesLastEventAtFillVersion = 20261125144002
 )
 
-// TestTheLastEventMigrationsFillIssuesWithEvents migrates a store whose issues have events
-// through the newest-event pair's column and fill migrations. Each seeded issue must then hold
-// last_event_at_seq = last_seq and the created_at of its event of last_seq as last_event_at.
 func TestTheLastEventMigrationsFillIssuesWithEvents(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -94,8 +89,6 @@ func TestTheLastEventMigrationsFillIssuesWithEvents(t *testing.T) {
 	t.Logf("after the two migrations, each of the %d seeded issues holds the pair of its event of last_seq", filled)
 }
 
-// migrationBefore is the version of the embedded migration that sorts right before version: the
-// store a release that does not carry version left.
 func migrationBefore(t *testing.T, version int) int {
 	t.Helper()
 	entries, err := fs.ReadDir(migrationFiles, "migrations")
@@ -119,7 +112,6 @@ func migrationBefore(t *testing.T, version int) int {
 	return before
 }
 
-// pointed is what p points to as a failure prints it, and "null" for nil.
 func pointed[T any](p *T) string {
 	if p == nil {
 		return "null"

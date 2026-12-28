@@ -29,7 +29,6 @@ func TestARetryQueuedBehindADeleteOpensNoAttemptOfTheDeletedPost(t *testing.T) {
 	}
 }
 
-// readyRetryOfADeletedMention is readyMentionRetry with the comment deleted while the Retry waits.
 func readyRetryOfADeletedMention(t *testing.T, base routeFixture) lockedItemWrite {
 	t.Helper()
 	listener := itemRowSessionListener(t, "steer")
@@ -63,11 +62,10 @@ func readyRetryOfADeletedMention(t *testing.T, base routeFixture) lockedItemWrit
 	return write
 }
 
-// readyRetryOfADeletedMessage is readyMessageRetry with the message deleted while the Retry waits.
 func readyRetryOfADeletedMessage(t *testing.T, base routeFixture) lockedItemWrite {
 	t.Helper()
 	listener := itemRowSessionListener(t, "btw")
-	base.options.envoyURL = listener.URL
+	base.options.envoyURL, base.options.relay = listener.URL, true
 	fixture := base.issue(t, "Message retry behind a delete")
 	message := createIssueMessage(t, fixture.handler, fixture.issueKey, map[string]any{
 		"body": "The withdrawn message the Retry must not send again.", "target": "session:s1", "delivery": "btw",

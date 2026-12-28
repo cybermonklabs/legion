@@ -37,9 +37,6 @@ go_binary(
     visibility = ["//visibility:public"],
 )
 
-# The variable the release_build job stamps the release tag into, and the tag of each stamped
-# build the tests start (TestTheHelperAnswersItsRunningVersion, TestVersionNamesTheStampedRelease),
-# by the name of its go_binary.
 _TAG = "github.com/sjawhar/envoy/internal/buildversion.tag"
 
 _STAMPED = {
@@ -51,7 +48,6 @@ _STAMPED = {
 go_binary(
     name = "cipher-helper_test_release",
     embed = [":cipher-helper_lib"],
-    visibility = ["//packages/envoy:__pkg__"],
     x_defs = {_TAG: _STAMPED["cipher-helper_test_release"]},
 )
 
@@ -59,12 +55,12 @@ go_binary(
 go_binary(
     name = "cipher-helper_test_tag",
     embed = [":cipher-helper_lib"],
-    visibility = ["//packages/envoy:__pkg__"],
     x_defs = {_TAG: _STAMPED["cipher-helper_test_tag"]},
 )
 
 go_test(
     name = "cipher-helper_test",
+    size = "small",
     srcs = [
         "brokerurl_test.go",
         "helperversion_test.go",
@@ -82,8 +78,6 @@ go_test(
         ":cipher-helper_test_tag",  # keep
     ],
     embed = [":cipher-helper_lib"],
-    # Its tests start the helper Bazel built (cmdtest's ENVOY_TEST_BINARIES), not a host go build:
-    # the plain build as agent-secrets-helper, and each stamped build as stamped.
     env = {"ENVOY_TEST_BINARIES": json.encode([
         {
             "command": "agent-secrets-helper",
@@ -114,7 +108,6 @@ go_test(
             "//packages/envoy/internal/cipher/helper",
             "//packages/envoy/internal/cipher/proof",
             "//packages/envoy/internal/cipherclient",
-            "//packages/envoy/internal/fixtureenv",
             "//packages/envoy/internal/logtest",
             "//packages/envoy/internal/redact",
             "//packages/envoy/internal/shellword",
@@ -127,7 +120,6 @@ go_test(
             "//packages/envoy/internal/cipher/helper",
             "//packages/envoy/internal/cipher/proof",
             "//packages/envoy/internal/cipherclient",
-            "//packages/envoy/internal/fixtureenv",
             "//packages/envoy/internal/logtest",
             "//packages/envoy/internal/redact",
             "//packages/envoy/internal/shellword",

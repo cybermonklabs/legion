@@ -11,10 +11,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// seedRuleSuspendedOwner records the phase owner of issue as a claim the daemon's own rule
-// suspended, the one state the boot's resume acts on (booted).
 func seedRuleSuspendedOwner(t *testing.T, pool *pgxpool.Pool, project string, issue string, role claim.Role) {
 	t.Helper()
 	token, err := claim.NewToken(project, issue, role)
@@ -29,17 +28,6 @@ func seedRuleSuspendedOwner(t *testing.T, pool *pgxpool.Pool, project string, is
 	}
 }
 
-// The boot's resume by rule marks its one start row for a slot when StartOrOwe finds the issue
-// needs a slot in the phase it resumes (record.SlotRule.KeepsSlotAt). In accepting, retro and
-// merging, that requires a live binding. The merger in this fixture has no live binding, so
-// its start is unmarked and runnable as soon as the boot writes it. The other issue needs a
-// slot but holds none. Its start waits for the slot rather than putting a worker to work on
-// an issue admission has not admitted.
-//
-// The unbound merger can work without a slot. Its own merge ends the phase.
-//
-// The two issues differ in their phase and in the mark their resume carries: each is a root of
-// its own running tree whose phase owner the daemon's rule suspended.
 func TestTheBootsResumeRunsPastAReviewAndWaitsWhereTheIssueHoldsNoRow(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -59,10 +47,9 @@ func TestTheBootsResumeRunsPastAReviewAndWaitsWhereTheIssueHoldsNoRow(t *testing
 	seedRuleSuspendedOwner(t, pool, project, merging, claim.RoleMerger)
 	engine := testEngine(config.DesignGateRootIssues, nil)
 	now := engine.now()
-	// The merging issue has no live binding. Open its tree's lifecycle without seeding a slot.
 	seedTreeLifecycle(t, pool, merging)
 
-	if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine, admissionStub{}); err != nil {
+	if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine, admissionStub{}); err != nil {
 		t.Fatalf("apply the boot: %v", err)
 	}
 
@@ -96,13 +83,6 @@ func TestTheBootsResumeRunsPastAReviewAndWaitsWhereTheIssueHoldsNoRow(t *testing
 	}
 }
 
-// The boot's resume by rule leaves a root's architect alone, at admitted as in accepting, though
-// the architect works both: admitted is its own, and accepting is the owner's acceptance, the step
-// its claim works (record.PlaceRole). The architect's claim
-// is started with its tree by admission and sent the work of its entry by admission's sweep, so
-// the phase owners the boot reads (suspendedPhaseOwners) name no architect, and the boot writes
-// no start for one whatever source suspended its claim. The control is a phase worker of a
-// running tree, which the same boot resumes.
 func TestTheBootsResumeStartsNoArchitectAtAdmittedOrAccepting(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -129,7 +109,7 @@ func TestTheBootsResumeStartsNoArchitectAtAdmittedOrAccepting(t *testing.T) {
 	engine := testEngine(config.DesignGateRootIssues, nil)
 	now := engine.now()
 
-	if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine, admissionStub{}); err != nil {
+	if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine, admissionStub{}); err != nil {
 		t.Fatalf("apply the boot: %v", err)
 	}
 
@@ -143,12 +123,6 @@ func TestTheBootsResumeStartsNoArchitectAtAdmittedOrAccepting(t *testing.T) {
 	}
 }
 
-// The boot resumes both suspended agents when two open steps have the same role. The role's
-// current phases row deliberately belongs to b, not a. Each start must name its own claim, task
-// and entry work. Two steps sharing keyed agent k remain one owner and one start.
-//
-// Negative control: keep only the first open step before resolving suspended workers. Task b
-// then gets no start in the distinct-agents case.
 func TestTheBootResumesEachTasksSuspendedClaimOfOneRole(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -166,7 +140,8 @@ func TestTheBootResumesEachTasksSuspendedClaimOfOneRole(t *testing.T) {
 			seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
 			seedTasks(t, pool, root.Key, root.Generation,
 				planTask{id: "a", steps: []string{"implementer" + tc.key}, agents: tc.agents[:1], state: record.TaskRunning, place: stepPlace(1)},
-				planTask{id: "b", steps: []string{"implementer" + tc.key}, agents: tc.agents[1:], state: record.TaskRunning, place: stepPlace(1)})
+				planTask{id: "b", steps: []string{"implementer" + tc.key}, agents: tc.agents[1:], state: record.TaskRunning, place: stepPlace(1)},
+				planTask{id: "z", steps: []string{"reviewer"}, agents: []claim.Agent{"reviewer-z"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
 			type resumed struct {
 				token claim.Token
 				task  string
@@ -183,7 +158,6 @@ func TestTheBootResumesEachTasksSuspendedClaimOfOneRole(t *testing.T) {
 					want = append(want, resumed{token: token, task: task})
 				}
 			}
-			// This suspended role-level claim works neither task.
 			seedSuspendedAgent(t, pool, root.Key, claim.RoleImplementer, "implementer")
 			engine := testEngine(config.DesignGateRootIssues, nil)
 			var got []resumed
@@ -197,7 +171,7 @@ func TestTheBootResumesEachTasksSuspendedClaimOfOneRole(t *testing.T) {
 				t.Fatalf("the boot's owners = %+v, want %+v: each distinct task claim once", got, want)
 			}
 
-			if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine, admissionStub{}); err != nil {
+			if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine, admissionStub{}); err != nil {
 				t.Fatalf("apply the boot: %v", err)
 			}
 

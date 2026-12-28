@@ -3,26 +3,36 @@
 # (AirlockValues) and its checks: a grant a lowered max-grant ends is carried on another's values.
 # Applied with patch -p1 from a copy.
 # must fail: TestALoweredMaxGrantEndsTheLongerGrantOfAScopeAndTheShorterKeepsItsToken
-# must fail: TestTwoGrantsOfOneScopeShareOneTokenAndItsRevalidations
+# must fail: TestTwoGrantsOfOneScopeShareOneToken
 
---- a/packages/envoy/internal/cipher/proxy/bound.go
-+++ b/packages/envoy/internal/cipher/proxy/bound.go
-@@ -182,7 +182,8 @@
- 	// lock held, and every later request of every grant behind it.
- 	now := s.clock.Now()
- 	s.valuesMu.Lock()
--	held, ok := s.values[grant.GrantID]
-+	heldBy := strings.Join(slices.Sorted(maps.Keys(grant.Names)), " ") // MUTANT: held by the names, not the grant.
-+	held, ok := s.values[heldBy]
- 	if !ok {
- 		for id, other := range s.values {
- 			if !other.ends.IsZero() && !now.Before(other.ends) {
-@@ -193,7 +194,7 @@
- 		if grant.Expires != nil {
- 			held.ends = *grant.Expires
- 		}
--		s.values[grant.GrantID] = held
-+		s.values[heldBy] = held
+--- a/packages/envoy/internal/cipher/proxy/value_cache.go
++++ b/packages/envoy/internal/cipher/proxy/value_cache.go
+@@ -13,7 +13,9 @@
+ 	"errors"
+ 	"maps"
+ 	"net/http"
++	"slices"
+ 	"strconv"
++	"strings"
+ 	"sync"
+ 	"sync/atomic"
+ 	"time"
+@@ -419,7 +421,8 @@
+ 	if c.closed {
+ 		return &grantValues{grant: grant.GrantID, used: now, gone: true, at: -1}
  	}
- 	s.valuesMu.Unlock()
- 
+-	if held, ok := c.grants[grant.GrantID]; ok {
++	heldBy := strings.Join(slices.Sorted(maps.Keys(grant.Names)), " ") // MUTANT: held by the names, not the grant.
++	if held, ok := c.grants[heldBy]; ok {
+ 		if now.After(held.used) {
+ 			held.used = now
+ 		}
+@@ -430,7 +433,7 @@
+ 		held.ends = *grant.Expires
+ 	}
+ 	held.due = held.deadline()
+-	c.grants[grant.GrantID] = held
++	c.grants[heldBy] = held
+ 	heap.Push(&c.index, held)
+ 	c.settleLocked(now)
+ 	return held

@@ -11,11 +11,13 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -29,6 +31,7 @@ type proofWriter struct {
 	afterRequests func()
 	deleteRequest func(context.Context, contracts.CIHead, uint64) error
 	afterCarriage func(cistore.Carriage)
+	afterCarries  func(cistore.Carriage)
 	afterClear    func(bool)
 }
 
@@ -53,6 +56,14 @@ func (w *proofWriter) DoneVerifying(ctx context.Context, head contracts.CIHead, 
 		return w.deleteRequest(ctx, head, revision)
 	}
 	return w.Writer.DoneVerifying(ctx, head, revision)
+}
+
+func (w *proofWriter) CarriesHead(owner, repo, number, sha string) (cistore.Carriage, error) {
+	carriage, err := w.Writer.CarriesHead(owner, repo, number, sha)
+	if err == nil && w.afterCarries != nil {
+		w.afterCarries(carriage)
+	}
+	return carriage, err
 }
 
 func (w *proofWriter) ReadHead(owner, repo, number, sha string) (cistore.HeadRecord, error) {
@@ -219,7 +230,7 @@ type proofPullTimeout struct {
 }
 
 func (p proofPullTimeout) RoundTrip(request *http.Request) (*http.Response, error) {
-	if request.URL.Path != namedPullPath {
+	if githubtest.Path(request.URL.Path) != namedPullPath {
 		return p.base.RoundTrip(request)
 	}
 	ctx, cancel := p.clock.WithTimeout(request.Context(), githubapp.RequestTimeout)
@@ -288,7 +299,7 @@ func (h *harness) closeProofGate(gate string, cancel context.CancelFunc) {
 	if gate == "installation" {
 		scope = githubapp.InstallationScope(h.github.installationID())
 	}
-	if err := h.reconciler.Limits.Record(h.ctx, scope, time.Hour); err != nil {
+	if _, err := h.reconciler.Limits.Record(h.ctx, scope, time.Hour, githubrate.CausePrimaryLimit); err != nil {
 		h.t.Fatalf("record the %s budget limit: %v", gate, err)
 	}
 }

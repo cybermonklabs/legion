@@ -17,14 +17,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A running sweep owns its lease until Sweep returns. Shutdown may close the
-// publisher after that lease is released, so the index consumer's Stop must
-// finish before the pass returns, just as the record listing's does.
 func TestAContinuousSweepWaitsForItsFilteredScanStopBeforeItReturns(t *testing.T) {
 	t.Parallel()
 	testwait.Bubble(t, func(t testing.TB) {
-		// Keep the core transport and every connection inside the bubble. The empty
-		// stream response and held watcher isolate the sweep's ownership boundary.
 		server, err := natsserver.NewServer(&natsserver.Options{
 			DontListen: true, NoSigs: true, NoLog: true,
 		})
@@ -44,7 +39,6 @@ func TestAContinuousSweepWaitsForItsFilteredScanStopBeforeItReturns(t *testing.T
 		defer conn.Close()
 		const bucket = "filtered_stop"
 		_, err = conn.Subscribe("$JS.API.STREAM.INFO.KV_"+bucket, func(m *natsgo.Msg) {
-			// Both the stream-state read and every filtered key-list page are empty.
 			if err := m.Respond([]byte(`{"config":{"name":"KV_filtered_stop"},"created":"2026-01-01T00:00:00Z","total":0,"state":{"messages":0,"first_seq":0,"last_seq":0,"subjects":{}},"cluster":{"leader":"empty-stream"}}`)); err != nil {
 				t.Errorf("answer the empty stream read: %v", err)
 			}
@@ -79,7 +73,6 @@ func TestAContinuousSweepWaitsForItsFilteredScanStopBeforeItReturns(t *testing.T
 			done <- err
 		}()
 		testwait.Receive(t, "the filtered scan's Stop to begin", watch.entered)
-		// At quiescence Sweep either returned or waits for the held Stop.
 		synctest.Wait()
 		select {
 		case err := <-done:
@@ -99,8 +92,6 @@ func TestAContinuousSweepWaitsForItsFilteredScanStopBeforeItReturns(t *testing.T
 	})
 }
 
-// The dry run reads only the cursor through the legacy handle. An absent cursor
-// chooses the continuous window; the stream response and watcher supply the index.
 type noSweepCursor struct {
 	natsgo.KeyValue
 	bucket string

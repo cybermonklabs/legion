@@ -233,7 +233,6 @@ test("B11: taps open the menu and run an action on the cell, restoring editor fo
     };
     tap(tableButton(view));
     const action = items(view).find((item) => item.textContent === "Add column right");
-    // A touch browser may move focus even though the editor's selection survives the tap.
     view.dom.blur();
     expect(view.hasFocus()).toBe(false);
     tap(action);

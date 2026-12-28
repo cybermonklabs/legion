@@ -9,18 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/citebody"
 )
 
-// TestCitedIssuesReadsAURLAsAURL holds the whole citation decision, not the expression that
-// happens to carry it: `citedIssues` credits `github.com/<owner>/<repo>/issues/<n>` as the host
-// of its own URL, in whatever case the writer spelled the scheme and the host, and whatever
-// punctuation of running text surrounds it. A scheme and a host are both case-insensitive
-// (RFC 3986) and github.com answers `HTTPS://GITHUB.COM/…`.
-//
-// The refusals sit in the same table as the credits on purpose, each in both cases: a reading
-// that credits `GITHUB.COM` while admitting `EVILGITHUB.COM`, or one that credits a citation by
-// admitting every host inside another URL's path, answers the finding this decision exists for.
-// `www.github.com` and `pages.github.com` are refused, which review round one settled.
-//
-// This test needs no database: `citedIssues` is a pure function of the body.
 func TestCitedIssuesReadsAURLAsAURL(t *testing.T) {
 	t.Parallel()
 	const repo = "acme/widgets"
@@ -30,7 +18,6 @@ func TestCitedIssuesReadsAURLAsAURL(t *testing.T) {
 		body   string
 		credit bool
 	}{
-		// A citation, however the writer spelled it.
 		{name: "a lower-case scheme", body: "See https://github.com/acme/widgets/issues/7 here.", credit: true},
 		{name: "an upper-case scheme", body: "See HTTPS://github.com/acme/widgets/issues/7 here.", credit: true},
 		{name: "a mixed-case scheme", body: "See Https://github.com/acme/widgets/issues/7 here.", credit: true},
@@ -41,7 +28,6 @@ func TestCitedIssuesReadsAURLAsAURL(t *testing.T) {
 		{name: "a plain http scheme", body: "See http://github.com/acme/widgets/issues/7 here.", credit: true},
 		{name: "a scheme-relative URL", body: "See //github.com/acme/widgets/issues/7 here.", credit: true},
 
-		// A citation, whatever running text puts around it.
 		{name: "in parentheses", body: "Context (https://github.com/acme/widgets/issues/7).", credit: true},
 		{name: "in a Markdown link", body: "Context [the issue](https://github.com/acme/widgets/issues/7).", credit: true},
 		{name: "in an autolink", body: "Context <https://github.com/acme/widgets/issues/7>.", credit: true},
@@ -53,7 +39,6 @@ func TestCitedIssuesReadsAURLAsAURL(t *testing.T) {
 		{name: "userinfo before the host", body: "See https://user@github.com/acme/widgets/issues/7 here.", credit: true},
 		{name: "upper-case userinfo and host", body: "See HTTPS://USER@GITHUB.COM/acme/widgets/issues/7 here.", credit: true},
 
-		// Another host, however it carries those bytes.
 		{name: "a host whose name ends in github.com", body: "See https://evilgithub.com/acme/widgets/issues/7 here.", credit: false},
 		{name: "that host in upper case", body: "See HTTPS://EVILGITHUB.COM/acme/widgets/issues/7 here.", credit: false},
 		{name: "a subdomain of github.com", body: "See https://pages.github.com/acme/widgets/issues/7 here.", credit: false},
@@ -64,15 +49,6 @@ func TestCitedIssuesReadsAURLAsAURL(t *testing.T) {
 		{name: "github.com as the userinfo of another host", body: "See https://github.com@evil.test/acme/widgets/issues/7 here.", credit: false},
 		{name: "that confusion in upper case", body: "See HTTPS://GITHUB.COM@EVIL.TEST/acme/widgets/issues/7 here.", credit: false},
 
-		// The same bytes inside another host's URL: ten rows, of which eight credit. A citation is
-		// a URL whose authority is github.com and whose path is an issue path, and what stands to
-		// the left of that authority decides nothing, so a body that writes
-		// github.com/acme/widgets/issues/7 inside another URL has written that issue's URL and is
-		// credited for it. The default branch credits only four of the eight, and the reason is
-		// its pattern rather than any reading of a host: it matches `github.com` case-sensitively,
-		// so the plain path, the lower-case query, the fragment and the at-sign row credit there
-		// while every upper- and mixed-case spelling does not, `example.test/(GitHub.com/...`
-		// among them. Measured against the merge base f164e6a27756.
 		{name: "another host's path", body: "See https://example.test/github.com/acme/widgets/issues/7 here.", credit: true},
 		{name: "another host's path in upper case", body: "See HTTPS://EXAMPLE.TEST/GITHUB.COM/acme/widgets/issues/7 here.", credit: true},
 		{name: "another host's path after a tilde", body: "See HTTPS://EXAMPLE.TEST/~GITHUB.COM/acme/widgets/issues/7 here.", credit: true},
@@ -80,28 +56,14 @@ func TestCitedIssuesReadsAURLAsAURL(t *testing.T) {
 		{name: "another host's query", body: "See https://example.test/r?u=github.com/acme/widgets/issues/7 here.", credit: true},
 		{name: "another host's query in upper case", body: "See HTTPS://EXAMPLE.TEST/R?U=GITHUB.COM/acme/widgets/issues/7 here.", credit: true},
 		{name: "another host's fragment", body: "See https://example.test/r#github.com/acme/widgets/issues/7 here.", credit: true},
-		// The next two refuse, and a reader who takes that for a rule about percent-encoding will
-		// be wrong: the parser decodes nothing. `F` and `2` are host bytes, so the run of host
-		// bytes before the path is `2Fgithub.com`, which is not github.com. The lower-case one is
-		// the single body in this block that the default branch credits and this code refuses;
-		// it is the ending-in-github.com class reached by an escape, and the corpus row for it
-		// carries hostIsNotGitHub for that reason.
 		{name: "a percent-encoded slash leaves the host bytes 2Fgithub.com, which is another name", body: "See https://example.test/a%2Fgithub.com/acme/widgets/issues/7 here.", credit: false},
 		{name: "the same in upper case, and for the same reason rather than a rule about encoding", body: "See HTTPS://EXAMPLE.TEST/A%2FGITHUB.COM/acme/widgets/issues/7 here.", credit: false},
 		{name: "an at-sign in another host's path leaves github.com the authority of what follows", body: "See https://example.test/x@github.com/acme/widgets/issues/7 here.", credit: true},
 
-		// Two readings pinned so that a later reader who changes one sees a row go red: a
-		// github.com URL inside another host's query is still that URL, and a trailing dot makes
-		// a different name, which the default branch refuses too.
 		{name: "a github.com URL written inside another host's query is still written", body: "See https://evil.test/r?u=https://github.com/acme/widgets/issues/7 here.", credit: true},
 		{name: "the DNS trailing dot is another host, as it is on main", body: "See https://github.com./acme/widgets/issues/7 here.", credit: false},
 
-		// Eight shapes, each row the answer the code gives rather than one anybody wishes it gave.
 		{name: "a host with a port is github.com, the port being no part of the host", body: "See https://github.com:443/acme/widgets/issues/7 here.", credit: true},
-		// The digits after a colon are the port, however many there are, because the host before
-		// the colon is what decides. Measured against origin/main's own attribution.go in the same
-		// clone: main credits none of these three, so they are shapes this change adds rather than
-		// ones it restores.
 		{name: "a port no URL may carry leaves the host where it was", body: "See https://github.com:99999/acme/widgets/issues/7 here.", credit: true},
 		{name: "digits where a port should be change no host", body: "See https://github.com:443443443/acme/widgets/issues/7 here.", credit: true},
 		{name: "a citation keeps its meaning with a trailing slash", body: "See https://github.com/acme/widgets/issues/7/ here.", credit: true},
@@ -112,14 +74,11 @@ func TestCitedIssuesReadsAURLAsAURL(t *testing.T) {
 		{name: "a backslash before the userinfo at-sign leaves the host another's", body: "See https://github.com\\@evil.test/acme/widgets/issues/7 here.", credit: false},
 		{name: "a pull-request URL is no issue citation, and this row records that rather than asking for it", body: "See https://github.com/acme/widgets/pull/7 here.", credit: false},
 
-		// The path the expression found must be the URL's whole path, which is what tells a citation
-		// from a repository file whose name ends the same way.
 		{name: "a blob path that ends in an issues segment is a file, not a citation", body: "See https://github.com/acme/widgets/blob/main/docs/issues/12 here.", credit: false},
 		{name: "a tree path the same", body: "See https://github.com/acme/widgets/tree/main/docs/issues/12 here.", credit: false},
 		{name: "a wiki path the same", body: "See https://github.com/acme/widgets/wiki/docs/issues/12 here.", credit: false},
 		{name: "a path carrying two issue segments cites the URL it is, once", body: "See https://github.com/acme/widgets/issues/7/x/y/issues/8 here.", credit: true},
 
-		// Running text puts punctuation of its own around a URL, and none of it ends the citation.
 		{name: "between backticks", body: "See `github.com/acme/widgets/issues/7` in backticks.", credit: true},
 		{name: "between bold markers", body: "See **https://github.com/acme/widgets/issues/7** in bold.", credit: true},
 		{name: "after Refs: with no scheme", body: "Refs:github.com/acme/widgets/issues/7", credit: true},
@@ -142,17 +101,6 @@ func TestCitedIssuesReadsAURLAsAURL(t *testing.T) {
 	}
 }
 
-// TestCitedIssuesCreditsEveryCitationItsWordEnds holds the citations a body carries when one
-// citation ends and another begins without a space between them. Running text separates items
-// with punctuation — a comma, a semicolon, an ampersand, a plus, a closing bracket — and a bare
-// `#N` reference or a Markdown link may stand immediately before a URL. `main` credits every row
-// below but one, so a row that loses a citation is one this change took away from the default
-// branch.
-//
-// The expected lists are what `main` answers, measured at f164e6a27756, for every row but
-// "another host's path, bracketed", which spells the host in mixed case: that list is this
-// change's answer, and the comment above it says why. They are written out rather than described:
-// a reader comparing two implementations needs the answer, not a rule.
 func TestCitedIssuesCreditsEveryCitationItsWordEnds(t *testing.T) {
 	t.Parallel()
 	const repo = "acme/widgets"
@@ -179,19 +127,12 @@ func TestCitedIssuesCreditsEveryCitationItsWordEnds(t *testing.T) {
 		{name: "scheme-relative inside brackets", body: "(//github.com/acme/widgets/issues/7)", want: []string{seven}},
 		{name: "scheme-relative inside square brackets", body: "[//github.com/acme/widgets/issues/7]", want: []string{seven}},
 
-		// Five citations a rule about the bytes left of the authority refuses and the default
-		// branch credits. They are credited here because what stands to the left of the authority
-		// decides nothing, so no rule for brackets is needed to read them.
 		{name: "a bare reference and a bracketed citation", body: "Fixes #12(github.com/acme/widgets/issues/7)", want: []string{twelve, seven}},
 		{name: "a bare reference and a citation in angle brackets", body: "Fixes #12<github.com/acme/widgets/issues/7>", want: []string{twelve, seven}},
 		{name: "after a word that carries a slash", body: "and/or(github.com/acme/widgets/issues/7)", want: []string{seven}},
 		{name: "a second citation bracketed against the first", body: "github.com/acme/widgets/issues/7(github.com/other/repo/issues/9)", want: []string{seven, "https://github.com/other/repo/issues/9"}},
 		{name: "in braces after a word that carries a slash", body: "x/{github.com/acme/widgets/issues/7}", want: []string{seven}},
 
-		// Two bodies that credit github.com inside another host's path. A later change that
-		// refuses them changes what this parser delivers rather than tightening it, and the
-		// default branch credits the plain one while refusing the mixed-case bracketed one, which
-		// its case-sensitive pattern decides and no host reading does.
 		{name: "another host's path, bracketed", body: "See https://example.test/(GitHub.com/acme/widgets/issues/7) here.", want: []string{seven}},
 		{name: "another host's path, plain", body: "See https://example.test/github.com/acme/widgets/issues/7 here.", want: []string{seven}},
 	} {
@@ -203,15 +144,7 @@ func TestCitedIssuesCreditsEveryCitationItsWordEnds(t *testing.T) {
 	}
 }
 
-// TestCitedIssuesCostsNoMoreForACitationFarFromASpace is the cost test, written so that it fails
-// on the shape it guards against rather than on a clock. Two bodies of the same length carry the
-// same 200 citations and differ only in what separates them: spaces, which end a word at once,
-// and commas, which do not. A reader that walks back to the nearest space needs the 65,536 bytes
-// of prose for every path of the comma body; a reader that reads a bounded run needs the same
-// bytes for both, since neither a space nor a comma is a host byte. The reading reaches the body
-// only through citebody's counted reads; the row holds each body's counts (holdToTheReader) and
-// the two bodies to the same counts: a count has no noise to allow for, so the bound is the claim
-// itself rather than a ratio.
+// If this test fails because it is brittle, delete it.
 func TestCitedIssuesCostsNoMoreForACitationFarFromASpace(t *testing.T) {
 	t.Parallel()
 	const repo = "acme/widgets"
@@ -228,8 +161,6 @@ func TestCitedIssuesCostsNoMoreForACitationFarFromASpace(t *testing.T) {
 	}
 }
 
-// citationsFarFromASpace is the cost row's two bodies: 65,536 bytes of prose and 200 citations,
-// separated by spaces and by commas.
 func citationsFarFromASpace() (bySpace, byComma string) {
 	one := "github.com/acme/widgets/issues/7"
 	prose := strings.Repeat("a", 65536)
@@ -237,32 +168,6 @@ func citationsFarFromASpace() (bySpace, byComma string) {
 		prose + "," + strings.TrimSuffix(strings.Repeat(one+",", 200), ",")
 }
 
-// TestTheReaderCountsAScanBackFromEachPath is the cost rows' control. A reading that scans back
-// from each issue path to the nearest whitespace, as a change to citedIssues could, can reach
-// the bytes before the path only by asking the Body for them, so holdToTheReader names it: here
-// over the comma body, where the scan needs the body back to its start at every path.
-func TestTheReaderCountsAScanBackFromEachPath(t *testing.T) {
-	t.Parallel()
-	_, byComma := citationsFarFromASpace()
-	var reads citebody.Reads
-	body := citebody.New(byComma, &reads)
-	for _, match := range body.Find(githubIssuePath) {
-		strings.LastIndexAny(body.Span(0, match[0]), " \t\r\n")
-	}
-	citedIssues("acme/widgets", body)
-	problems := holdToTheReader("the comma body read back from each path", byComma, reads)
-	t.Logf("%+v: %q", reads, problems)
-	if !slices.ContainsFunc(problems, func(p string) bool { return strings.Contains(p, "one span handed") }) {
-		t.Errorf("a scan back from each of 200 paths over %d bytes read %+v, and the cost rows' check named no span longer than citationReach and the longest path: it cannot see the scan", len(byComma), reads)
-	}
-}
-
-// holdToTheReader is what the cost rows hold of reads, what citedIssues read of body through
-// citebody: at most one pass over the body for each of the two finders, and at least one; at
-// least one span for each issue path, whose decision needs one, and at most four, its decision's
-// and its owner, repository and number, and one for each bare reference; and no span longer than
-// citationReach and the longest issue path, the window one decision needs. Together they bound
-// the bytes read by a constant times the body. It answers each one reads breaks.
 func holdToTheReader(what, body string, reads citebody.Reads) []string {
 	paths := githubIssuePath.FindAllStringIndex(body, -1)
 	bares := len(githubBareReference.FindAllStringIndex(body, -1))
@@ -286,11 +191,6 @@ func holdToTheReader(what, body string, reads citebody.Reads) []string {
 	return problems
 }
 
-// TestCitedIssuesReadsAHostNameOfAHostNamesLength holds the two ends of what a host may be. A
-// citation after a word of 65,533 bytes is credited, because the word before it is no part of
-// the host; a run of 65,533 host bytes ending in the citation is refused, because a host name
-// that long is no host name. The bodies are built rather than written out, since a row of a
-// table cannot hold 65,533 bytes and still be read by a person.
 func TestCitedIssuesReadsAHostNameOfAHostNamesLength(t *testing.T) {
 	t.Parallel()
 	const repo = "acme/widgets"

@@ -18,9 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// seedTaskBranch writes branch on the row of task of key's plan at the issue's generation, as the
-// task's first start gives it one (record.Store.AssignTaskBranch), and fails the test where the
-// plan holds no such task.
 func seedTaskBranch(t *testing.T, pool *pgxpool.Pool, key, task, branch string) {
 	t.Helper()
 	tag, err := pool.Exec(t.Context(), `update plan_tasks t set branch = $3 from issues i
@@ -30,8 +27,6 @@ func seedTaskBranch(t *testing.T, pool *pgxpool.Pool, key, task, branch string) 
 	}
 }
 
-// pullRequestsOf is each pull request of key as the store reads it back whole
-// (record.Store.TaskPullRequests), by its number.
 func pullRequestsOf(t *testing.T, pool *pgxpool.Pool, key string) map[int]record.PullRequest {
 	t.Helper()
 	var prs []record.PullRequest
@@ -46,8 +41,6 @@ func pullRequestsOf(t *testing.T, pool *pgxpool.Pool, key string) map[int]record
 	return byNumber
 }
 
-// assertOtherRowsKept fails unless each pull request of before but number stands in after as it
-// stood in before: a fact of pull request number writes its own row and no other task's.
 func assertOtherRowsKept(t *testing.T, what string, number int, before, after map[int]record.PullRequest) {
 	t.Helper()
 	for other, was := range before {
@@ -61,20 +54,6 @@ func assertOtherRowsKept(t *testing.T, what string, number int, before, after ma
 	}
 }
 
-// The facts of the pull request on the issue's branch reach the task that holds that branch,
-// whatever task its row was recorded under: #42 is recorded on legion/LEGION-208, as the release
-// before recorded every row, and task a holds legion/LEGION-208 (its row names it, as the first task
-// to start takes it; or its row names none, as a task started at the release, while z, which
-// waits, names none either). a stands at its reviewer's step, b at its tester's on
-// legion/LEGION-208.b, whose pull request is #45. The issue stands in testing, b's phase. A CI
-// settlement of #42 is told to a's reviewer, the implementer and the architect, and never to b's
-// tester; a person's request for changes on #42 returns a to its implementer's step, leaves b
-// testing, and is recorded on #42's row. Neither fact changes #45's row.
-//
-// The fault it catches is a fact of a pull request read on the issue's own standing rather than on
-// the task whose branch the pull request is on (its control reads the issue's first running task),
-// and a write of a pull request row keyed by the issue alone (its control, under which #45's row
-// takes #42's writes).
 func TestAFactOfThePullRequestOnTheIssuesBranchReachesTheTaskThatHoldsIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -127,24 +106,6 @@ func TestAFactOfThePullRequestOnTheIssuesBranchReachesTheTaskThatHoldsIt(t *test
 	}
 }
 
-// Each fact of a task's pull request reaches that task, and a fact of a done task's pull request
-// moves no task. Task a stands at its tester's step and b at its reviewer's, each with its own pull
-// request on its own branch (a's #44, b's #45); c is done and keeps its pull request #46 open, on
-// the issue's branch, which it took; z needs all three and waits. The issue stands in reviewing, b's
-// phase. A CI settlement of a's head is told to a's tester, the implementer whose code it ran on and
-// the architect, each message naming a's pull request and head, and never to b's reviewer. A
-// person's request for changes on b's pull request returns b to its implementer's step and leaves
-// a testing. A request for changes on c's pull request is recorded on c's row and moves no task.
-// Each fact writes its own pull request's row and leaves the other two as they were.
-//
-// Each of a and b runs a step of its own role: two tasks whose steps share a role share that
-// role's phases row, which is keyed by the issue and the role.
-//
-// The fault it catches is a fact of one task's pull request read as the issue's, or as another
-// task's (its control: the read of a pull request fact's task answers the issue's first running
-// task, a, so the request for changes on b's pull request is read at a's testing and returns
-// nothing), and a write keyed by the issue alone (its control, under which the other rows take
-// each fact's writes).
 func TestAReviewOfOneTasksPullRequestMovesThatTask(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -200,7 +161,6 @@ func TestAReviewOfOneTasksPullRequestMovesThatTask(t *testing.T) {
 	assertTask(t, tasks, "a", record.TaskRunning, stepPlace(2))
 }
 
-// assertOpen fails unless key stands short of done and out of status done: no fact closed it.
 func assertOpen(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, after string) {
 	t.Helper()
 	if issue := issueOf(t, pool, engine, key); issue.Phase == phase.Done || issue.Status == "done" {
@@ -208,21 +168,6 @@ func assertOpen(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, after str
 	}
 }
 
-// A fact of a stopped task's pull request moves no task, and the merge of the pull request of the
-// task that merges is the issue's merge even where that task was stopped at its merge: the merge is
-// the one fact GitHub never sends again, and it puts the work on main. So a is done and the issue
-// stands in verifying, where its close waits as after any merge (closeMerged), not in merging. Task
-// a needs b, so a is the plan's one task that merges (record.StoredPlan.MergingTask); a's pull
-// request is #42 on the issue's branch and b's is #45 on legion/LEGION-208.b.
-//   - b stopped at its review while a waits on it: a person's request for changes on #45, a push
-//     to its head and its merge each leave a waiting and b stopped at its review, and the issue
-//     open.
-//   - a stopped at its merge, b done: the merge of #42 moves the issue into verifying, at status
-//     testing, and a is done.
-//
-// The fault it catches is a merge handler that drops the merge of a stopped task, so an issue whose
-// task was stopped at its merge never reaches its close (its control: the handler drops that merge,
-// under which the second subtest's issue stays in merging).
 func TestAStoppedTasksPullRequestMovesNoTaskAndItsMergeIsTheIssuesMerge(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 11, 17, 9, 0, 0, 0, time.UTC)
@@ -279,19 +224,6 @@ func TestAStoppedTasksPullRequestMovesNoTaskAndItsMergeIsTheIssuesMerge(t *testi
 	})
 }
 
-// A CI settlement of one task's pull request wakes the released workers of that task's steps, and
-// the owner of that task's acceptance, and no worker of another task. Task a stands at its step
-// `acceptance:owner` on the issue's branch, whose pull request is #42; task b at its implementer's
-// step on legion/LEGION-208.b, whose pull request is #45; c needs both and waits. A settlement of
-// #42 wakes the root's released architect, which owns a's acceptance, and not b's implementer; a
-// settlement of #45 wakes b's implementer and not the architect, since b stands at no acceptance.
-// TestASettlementWakesTheOwnerOfATasksAcceptanceAndTheOtherTasksWorker holds the settlement of a
-// pull request no one task holds, which wakes every step of the issue as before.
-//
-// The fault it catches is a settlement that wakes the steps of every task of its issue (its
-// control: passing the issue's aggregate running steps to settlementWakeRoles instead of the
-// task-filtered steps settlementReach reads, so every open step's worker and the owner of any
-// acceptance are woken, under which each settlement wakes both).
 func TestASettlementOfOneTasksPullRequestWakesThatTaskAlone(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -330,14 +262,6 @@ func TestASettlementOfOneTasksPullRequestWakesThatTaskAlone(t *testing.T) {
 	}
 }
 
-// Tasks a and b run reviewer steps under different claims. Both role rows deliberately name b's
-// agents. A settlement of a's pull request must tell a's reviewer (running or stopped), a's
-// implementer and the architect, never either of b's agents. A reviewer woken by this settlement
-// gets its wake task instead of a second notice.
-//
-// Negative control: replace taskWorker's result in tellChecks with the empty claim. addressRoles
-// then resolves both workers through b's role rows: reviewer-b and implementer-b replace a's
-// recipients, including after reviewer-a was woken.
 func TestASettlementTellsItsOwnTasksAgentsOfTheSameRole(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

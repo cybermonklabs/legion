@@ -17,15 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// largeRefusal is a body GitHub could answer a refused request with: a JSON object that names its
-// message first, filled to responseLimit, 1 MiB, the bound a call that names no other reads within.
 var largeRefusal = `{"message":"Server Error","filler":"` + strings.Repeat("x", 1<<20-len(`{"message":"Server Error","filler":""}`)) + `"}`
 
-// An error's text shows GitHub's body to a bound, and names the body's size where it cut it, at
-// every place this package puts a body GitHub answered into an error: a line that logs the error
-// writes it whole, and a body may be 1 MiB or more, so a WARN line carried 1,048,697 bytes in one
-// field. The start of the body, where GitHub writes its message, is kept. Message reads the whole
-// body, not the text.
 func TestAnErrorShowsGitHubsBodyToABound(t *testing.T) {
 	ctx := context.Background()
 	failing := refusingGitHub(t, false)
@@ -76,9 +69,6 @@ func TestAnErrorShowsGitHubsBodyToABound(t *testing.T) {
 	}
 }
 
-// A body is shown whole up to 512 runes and cut at 512 past that, at a rune and never inside one,
-// naming the whole body's bytes, whether the body is a string or bytes; a byte that is no UTF-8
-// counts as one rune.
 func TestShownBodyCutsAtTheBoundOfRunesAndNeverInsideOne(t *testing.T) {
 	for _, body := range []struct {
 		name, body, want string
@@ -100,9 +90,6 @@ func TestShownBodyCutsAtTheBoundOfRunesAndNeverInsideOne(t *testing.T) {
 	}
 }
 
-// refusingGitHub is a client of a GitHub that answers every request with a 500 and largeRefusal;
-// where the App answers, its installation lookup and token mint of acme/widgets answer as GitHub
-// does, so a call gets to the read after them.
 func refusingGitHub(t *testing.T, appAnswers bool) *githubapp.Client {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -1,19 +1,4 @@
 #!/usr/bin/env bash
-# The graph target //packages/pi-envoy:pack and the release's pack (release.yaml's
-# pi_envoy_build job): the manifest pointed at the one bundle, then scripts/pi-plugin-prepack.sh,
-# which bundles envoy.ts, writes dist/THIRD_PARTY_NOTICES (failing the pack on a bundled package
-# whose license cannot be determined) and stages this plugin's skills. The listing shows
-# the tarball ships those and nothing of the Legion plugin's: no legion.js, no agents/, none of
-# its skills. Then scripts/host-imports.ts checks the shipped bundle's imports from @oh-my-pi/*
-# against what upstream Oh My Pi serves an extension (scripts/host-exports.json), since upstream
-# refuses to load the whole extension for one import it does not serve.
-#
-# It rewrites package.json, so it runs in a copy of the package (the target's). The tarball goes
-# to <destination>, by default the target's undeclared outputs. The test-x86_64 leg retains it
-# in bazel-bep-<job>-<leg>: find //packages/pi-envoy:pack in ordinary/bep.json, then test.outputs
-# beside that result's test.log, rather than assuming a leg number.
-#
-# Usage: scripts/pack-check.sh [destination]
 set -euo pipefail
 
 destination=${1:-${TEST_UNDECLARED_OUTPUTS_DIR:?pack-check.sh: name a destination directory}}
@@ -29,7 +14,7 @@ tarballs=("$destination"/*.tgz)
 [ "${#tarballs[@]}" -eq 1 ] && [ -f "${tarballs[0]}" ] ||
   { echo "pack-check.sh: $destination holds no one tarball after the pack" >&2; exit 1; }
 tar tzf "${tarballs[0]}" > "$scratch/listing"
-for shipped in package/dist/envoy.js package/dist/THIRD_PARTY_NOTICES package/dist/skills/using-dispatch/SKILL.md package/dist/skills/asking-well/SKILL.md package/dist/session-front-door.js package/dist/omp-session-import.js package/bin/omp-session-import; do
+for shipped in package/dist/envoy.js package/dist/THIRD_PARTY_NOTICES package/dist/skills/using-dispatch/SKILL.md package/dist/skills/asking-well/SKILL.md package/dist/session-front-door.js package/bin/omp-session-store-canary package/bin/omp-session-store-check package/bin/omp-session-store-lease-check; do
   grep -qxF "$shipped" "$scratch/listing" || { echo "::error::the pi-envoy tarball does not ship $shipped" >&2; exit 1; }
 done
 for legion in package/dist/legion.js package/agents/ package/dist/skills/legion-fast-feedback/ package/dist/skills/legion-stalled-work/ package/dist/skills/legion-retro/; do

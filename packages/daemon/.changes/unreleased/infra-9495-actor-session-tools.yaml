@@ -1,0 +1,3 @@
+kind: Added
+body: |-
+  The worker image puts the actor's session-store lease check, canary, and staging check on PATH.

@@ -13,15 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The secrets broker's airlock proxy URL carries the grant `agent-secrets` opened for the daemon,
-// as its password, and every process of the host can read a tmux client's argv while it runs. A
-// daemon started inside `agent-secrets NAME -- legion start` holds that URL in HTTPS_PROXY and
-// https_proxy, and each such start opens a grant of its own, so the private server an earlier
-// daemon forked holds another. Neither the scrub of that server's tables nor a launch puts the
-// URL on tmux's command line, and the server's global table, which every pane inherits, holds
-// neither name: the pane's agent is given the proxy as a file (config.MaterializeProviderKeys,
-// read by the shim's --provider-env-dir). The rig records every argv the runtime hands tmux, and
-// a scrub and a launch hand it some.
 func TestRealTmuxPutsTheAirlockProxyOnNoTmuxArgv(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
@@ -64,15 +55,6 @@ func TestRealTmuxPutsTheAirlockProxyOnNoTmuxArgv(t *testing.T) {
 	}
 }
 
-// The daemon's own tmux clients, and the private server one of them forks, run as the daemon's
-// own Unix user, so they carry that user's HOME, USER and LOGNAME and never the pane user's: tmux
-// runs the bootstrap window's command under its default-shell, which it takes from the SHELL of
-// the client that starts the server, and such a shell reads startup files under HOME — files the
-// pane user writes. The bootstrap window is given its command as argv words (`/bin/sh -c
-// 'sleep 3600'`), so no user shell runs it at all.
-//
-// The row stands a shell of its own in for the operator's: it records the HOME it ran under and
-// then execs /bin/sh, so a bootstrap window that ran it leaves the file behind.
 func TestRealTmuxTheBootstrapWindowRunsAsTheDaemonsOwnUser(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
@@ -123,11 +105,6 @@ func TestRealTmuxTheBootstrapWindowRunsAsTheDaemonsOwnUser(t *testing.T) {
 	}
 }
 
-// A server forked by a daemon whose environment lacked one of tmux's `update-environment` names
-// records `unset NAME;` in the session it makes: a marker that carries no value and keeps every
-// pane the session opens from inheriting what the global table holds. The scrub clears each
-// marker of a name the pane environment carries, so a pane of a daemon that holds the name is
-// told the daemon's own value.
 func TestRealTmuxScrubClearsTheSessionsUnsetMarkers(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
@@ -136,9 +113,6 @@ func TestRealTmuxScrubClearsTheSessionsUnsetMarkers(t *testing.T) {
 	without := slices.DeleteFunc(slices.Clone(r.environ), func(entry string) bool {
 		return strings.HasPrefix(entry, "DISPLAY=")
 	})
-	// The daemon that forked the server carried no DISPLAY, so the session it made holds the
-	// marker: tmux copies each `update-environment` name from the client that creates a session,
-	// and marks the ones that client does not carry.
 	older := r.newRuntime(func(o *Options) { o.Environ = without })
 	if _, err := older.ensureSession(ctx); err != nil {
 		t.Fatalf("make the private session: %v", err)
@@ -162,14 +136,6 @@ func TestRealTmuxScrubClearsTheSessionsUnsetMarkers(t *testing.T) {
 	}
 }
 
-// A daemon Bazel starts holds the exported bash function Bazel's test setup gives every test
-// (bazelRlocation), and so does every pane it opens. tmux 3.4 and 3.5a print the function's `$SUB`
-// differently (valueEscape), and the scrub reads it back at the daemon's own value from either.
-// The row carries the function itself rather than counting on the runner's environment to: the
-// server is forked under an environment whose function an earlier daemon changed, so the scrub
-// sets it and checks the table it reads back; then a daemon that holds one more name scrubs the
-// same server again, setting that name and checking the function it leaves alone. A window opened
-// afterwards, whose command tmux runs with no shell between, holds the function byte for byte.
 func TestRealTmuxScrubKeepsAnExportedBashFunctionAtTheDaemonsValue(t *testing.T) {
 	t.Parallel()
 	const name = "BASH_FUNC_rlocation%%"
@@ -220,10 +186,6 @@ func TestRealTmuxScrubKeepsAnExportedBashFunctionAtTheDaemonsValue(t *testing.T)
 	}
 }
 
-// paneProcessEnviron is the environment of the pane process pid once it runs its own command,
-// whose argv[0] is one of commands: tmux reports a pane's pid at the fork, and until that child
-// execs it is a copy of the server, carrying the environment the client that started the server
-// carried (the launch waits the same wait, awaitPaneCommand).
 func paneProcessEnviron(t *testing.T, pid int, commands ...string) map[string]string {
 	t.Helper()
 	testwait.Until(t, "pane process "+strconv.Itoa(pid)+" to run its own command", paced(costlyPace, func() (int, bool) {

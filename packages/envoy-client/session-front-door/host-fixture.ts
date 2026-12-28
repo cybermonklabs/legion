@@ -45,7 +45,6 @@ export interface Backend {
   remove(paths: string[], dir?: string): Promise<void>;
   move(src: string, dst: string, mtimeMs: number, noReplace?: boolean): Promise<void>;
   findPathsById?(id: string): Promise<Entry[] | undefined>;
-  findPathsByIdPrefix?(prefix: string): Promise<Entry[] | undefined>;
   claimsPath?(path: string): boolean;
 }
 
@@ -57,6 +56,7 @@ type AcquireOptions = ClaimOptions & { waitMs?: number; onWait?: (holder: ClaimH
 export interface BlobTier {
   store(hash: string, data: Buffer, mimeType: string | undefined): void;
   sizes(hashes: readonly string[]): Promise<Map<string, number>>;
+  readToFile(hash: string, destination: string): Promise<number>;
   read(
     hashes: readonly string[],
     visit: (hash: string, data: Buffer) => Promise<void>
@@ -136,6 +136,10 @@ export class FakeIndexedSessionStorage {
     if (!this.backend.readFrom) throw new Error("backend has no readFrom");
     return this.backend.readFrom(path, offset, maxBytes, titled);
   }
+  readRange(path: string, start: number, bytes: number) {
+    if (!this.backend.readRange) throw new Error("backend has no readRange");
+    return this.backend.readRange(path, start, bytes);
+  }
   append(path: string, line: string, mtimeMs: number, expectedSize?: number) {
     return this.backend.append(path, line, mtimeMs, expectedSize);
   }
@@ -158,10 +162,6 @@ export class FakeIndexedSessionStorage {
   findPathsById(id: string) {
     if (!this.backend.findPathsById) throw new Error("backend has no id lookup");
     return this.backend.findPathsById(id);
-  }
-  findPathsByIdPrefix(prefix: string) {
-    if (!this.backend.findPathsByIdPrefix) throw new Error("backend has no id prefix lookup");
-    return this.backend.findPathsByIdPrefix(prefix);
   }
 }
 
@@ -295,7 +295,7 @@ export function testHost(
 
 type Provider = (
   host: TestHost,
-  options?: { lease?: { expiryMs: number; heartbeatMs: number } }
+  options?: { lease?: { expiryMs: number; heartbeatMs: number }; ca?: string }
 ) => Promise<FakeIndexedSessionStorage>;
 
 /** The provider's default export, from source or from the packed bundle the packed test names. */

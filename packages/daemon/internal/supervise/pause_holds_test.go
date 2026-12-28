@@ -5,16 +5,6 @@ import (
 	"testing"
 )
 
-// A suspension that holds — the operator's or the controller's — that reaches an
-// agent whose turn a project pause's stop is held for takes that hold over, and the hold is its own
-// from then on: it names no pause, so the project's resume drops nothing of it
-// (dropEndedPauseHold), and the turn's end suspends the agent by that source, with no record of the
-// pause's stop. Each hold keeps its source, and lifting the pause brings back only what the pause
-// suspended (holdSuspension).
-//
-// The negative control is the takeover keeping the pause's id on the hold (holdSuspension's
-// `m.held.Pause = 0` undone): the resume's event drops the hold as the ended pause's, and the
-// claim runs on, idle, at its turn's end.
 func TestASuspensionThatHoldsTakesOverAPausesHeldStopAndKeepsItThroughTheResume(t *testing.T) {
 	t.Parallel()
 	for _, by := range []SuspendSource{SuspendedByOperator, SuspendedByController} {
@@ -50,17 +40,6 @@ func TestASuspensionThatHoldsTakesOverAPausesHeldStopAndKeepsItThroughTheResume(
 	}
 }
 
-// An agent a pause stopped and the operator then suspended, whose operator's suspension is lifted
-// while the project is still paused, does not start: the operator's hold is gone and the pause's is
-// not, and main's gate holds every launch of a claim that is not the controller's while the project
-// is paused, whatever asked for it and whatever the claim's own holds (reserveWake's pauseHolds,
-// checked before the exempt return). The launch runs nothing, and the next decision on the claim
-// stops its agent for the pause with a launch owed, so the project's resume brings that agent back
-// through the wake pacing. The route refuses the operator's resume itself while paused (api's
-// refusedWhilePaused); this is the machine under it, as a resume that reached it would be decided.
-//
-// The negative control is the gate's pause check undone (reserveWake's `pauseHolds` branch): the
-// operator's resume starts the agent while the project is paused.
 func TestAClaimWhoseOperatorsHoldIsLiftedWhileThePauseStandsDoesNotStart(t *testing.T) {
 	t.Parallel()
 	c := wakeClaim(testToken, StateSuspended)

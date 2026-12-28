@@ -14,11 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// devSignInOrigin is the loopback dashboard origin the e2e harness serves on.
 const devSignInOrigin = "http://127.0.0.1:8777"
 
-// newDevSignInRouter builds a cookie-identity router with the dev sign-in route mounted and the
-// shared e2e bearer configured, as cmd/dispatch builds it: no membership to confirm.
 func newDevSignInRouter(t *testing.T, serverURL string, sessions *memorySessionStore) http.Handler {
 	t.Helper()
 	handler, _ := newDevSignInRouterWithPeople(t, serverURL, sessions)
@@ -47,9 +44,6 @@ func newDevSignInRouterWithPeople(t *testing.T, serverURL string, sessions *memo
 	return handler, people
 }
 
-// devSignInRequest is a request as a browser on this machine sends it to the dashboard origin.
-// httptest.NewRequest's own defaults (a 192.0.2.1 peer, Host example.com) are what the fence
-// refuses, so the negative tests change one of these two fields.
 func devSignInRequest(t *testing.T, target string) *http.Request {
 	t.Helper()
 	request := httptest.NewRequest(http.MethodGet, target, nil)
@@ -79,7 +73,6 @@ func errorCodeOf(t *testing.T, response *httptest.ResponseRecorder) string {
 	return body.Code
 }
 
-// whoamiAs answers GET /auth/whoami for a browser carrying cookie.
 func whoamiAs(t *testing.T, handler http.Handler, cookie *http.Cookie) *httptest.ResponseRecorder {
 	t.Helper()
 	request := devSignInRequest(t, devSignInOrigin+"/auth/whoami")
@@ -89,12 +82,11 @@ func whoamiAs(t *testing.T, handler http.Handler, cookie *http.Cookie) *httptest
 	return response
 }
 
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault).
 func TestDevSignInIssuesTheSessionCookieAndRecordsThePerson(t *testing.T) {
-	// Not parallel: it replaces the process's default logger (logtest.SetDefault).
 	var logs logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logs, nil))
 
-	// A generation other than the first proves the cookie carries the store's, not a constant.
 	sessions := &memorySessionStore{generations: map[string]int64{"alice@d.example": 3}}
 	handler, people := newDevSignInRouterWithPeople(t, devSignInOrigin, sessions)
 	response := httptest.NewRecorder()
@@ -124,7 +116,6 @@ func TestDevSignInIssuesTheSessionCookieAndRecordsThePerson(t *testing.T) {
 	}
 }
 
-// The dev sign-in names a person as the production identities do: trimmed and lowercased.
 func TestDevSignInMintsTheLowercasedEmail(t *testing.T) {
 	t.Parallel()
 	handler := newDevSignInRouter(t, devSignInOrigin, &memorySessionStore{generations: map[string]int64{}})
@@ -158,10 +149,6 @@ func TestDevSignInRequiresALogin(t *testing.T) {
 	}
 }
 
-// A return address off the dashboard origin is refused before any cookie is minted: another
-// host, another port or scheme of this host, a network-path reference, a path a browser reads as
-// another host, and an address that dresses another host up in userinfo. The route mints a cookie
-// and sends the browser on, so it never sends it anywhere but its own origin.
 func TestDevSignInRefusesAReturnAddressOffItsOrigin(t *testing.T) {
 	t.Parallel()
 	sessions := &memorySessionStore{generations: map[string]int64{}}
@@ -174,8 +161,6 @@ func TestDevSignInRefusesAReturnAddressOffItsOrigin(t *testing.T) {
 		`/\evil.example`,
 		"http://127.0.0.1:8778/issues/CORE-1",
 		"https://127.0.0.1:8777/issues/CORE-1",
-		// The dashboard origin dressed up as userinfo in front of another host; two literals, so
-		// the push's credential check does not read the test value as a password in a URL.
 		devSignInOrigin + "@evil.example/",
 		"//127.0.0.1:8777/issues/CORE-1",
 		"javascript:alert(1)",
@@ -195,10 +180,6 @@ func TestDevSignInRefusesAReturnAddressOffItsOrigin(t *testing.T) {
 	}
 }
 
-// A return address on the dashboard origin is where the sign-in sends the browser: a path, with
-// its query and fragment, or an absolute URL naming the dashboard origin, in any case. No address
-// at all is the dashboard's root. The Location always names the configured origin itself, so no
-// page a request names can move the browser to another host.
 func TestDevSignInReturnsToAnAddressOnItsOrigin(t *testing.T) {
 	t.Parallel()
 	handler := newDevSignInRouter(t, devSignInOrigin, &memorySessionStore{generations: map[string]int64{}})
@@ -241,7 +222,6 @@ func TestDevSignInRefusesANonLoopbackPeer(t *testing.T) {
 		}
 	}
 
-	// An IPv6 loopback peer is this machine: a server listening on [::1] serves it.
 	request := devSignInRequest(t, devSignInOrigin+"/auth/_dev/signin?login=alice")
 	request.RemoteAddr = "[::1]:40000"
 	response := httptest.NewRecorder()
@@ -251,8 +231,6 @@ func TestDevSignInRefusesANonLoopbackPeer(t *testing.T) {
 	}
 }
 
-// Every fence item that takes a URL decides on LoopbackURL, so the spellings that dress another host
-// up as this machine are refused in one place.
 func TestLoopbackURL(t *testing.T) {
 	t.Parallel()
 	for _, raw := range []string{
@@ -262,7 +240,6 @@ func TestLoopbackURL(t *testing.T) {
 		"http://LocalHost",
 		"http://[::1]:9022",
 		"http://127.0.0.1:9022/path?next=x#frag",
-		// No scheme but a host: net/http refuses such a request before dialling anything.
 		"//127.0.0.1:9022",
 	} {
 		if !LoopbackURL(raw) {
@@ -323,8 +300,6 @@ func TestDevSignInRouterRefusesAnotherHost(t *testing.T) {
 		handler.ServeHTTP(response, request)
 		return response
 	}
-	// The fixed e2e bearer skips the cookie-origin check, so only the Host check stands between
-	// it and a DNS-rebinding page.
 	bearerWhoami := func(host string) *httptest.ResponseRecorder {
 		request := devSignInRequest(t, devSignInOrigin+"/api/v1/whoami")
 		request.Host = host
@@ -348,7 +323,6 @@ func TestDevSignInRouterRefusesAnotherHost(t *testing.T) {
 		t.Fatalf("bearer whoami with the dashboard Host: %d %s", response.Code, response.Body.String())
 	}
 
-	// A host name is compared without regard to case.
 	named := newDevSignInRouter(t, "http://localhost:8777", &memorySessionStore{generations: map[string]int64{}})
 	request := devSignInRequest(t, "http://localhost:8777/auth/_dev/signin?login=alice")
 	request.Host = "LocalHost:8777"
@@ -433,7 +407,6 @@ func TestBuildAppContextDevSignInRefusesAPublicOrigin(t *testing.T) {
 			t.Errorf("ServerURL %q: error %v, want a refusal naming DISPATCH_SERVER_URL", serverURL, err)
 		}
 	}
-	// The host DevSignInOrigin hands back is the one the router then requires as every Host.
 	for serverURL, host := range map[string]string{
 		"http://127.0.0.1:8777": "127.0.0.1:8777",
 		"http://LOCALHOST:8777": "LOCALHOST:8777",

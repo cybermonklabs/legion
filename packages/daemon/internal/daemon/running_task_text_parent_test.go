@@ -14,18 +14,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// TestALaterVersionChangesTheTextOfAHeldParentTestingTask runs check c-text-parent through the whole daemon.
-// The implementer of a parent with a done child completes but keeps its turn open. The tester's
-// start waits with "Text one". The owner changes only the text to "Text two", then the implementer's
-// turn ends and the daemon sends the tester's task. The stored task's line after the closing fence
-// is the daemon's base-merge sentence, which workflow's
-// TestAHeldStartTakesTheNewTaskTextAndKeepsTheDaemonsLastLine checks word for word; the sent task
-// keeps that line unchanged.
 func TestALaterVersionChangesTheTextOfAHeldParentTestingTask(t *testing.T) {
 	t.Parallel()
 	natsURL := testnats.URL(t)
@@ -50,17 +45,13 @@ func TestALaterVersionChangesTheTextOfAHeldParentTestingTask(t *testing.T) {
 		t.Fatalf("the implementer's completion = %d %s, want 200", status, body)
 	}
 	r.waitPhase(phase.Testing)
-	tester := r.worker(claim.RoleTester)
+	tester := r.tokenOf(r.key, claim.RoleTester)
+	r.awaitLaunch(tester)
 	var queued *api.DeliveryView
 	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the tester's start task to queue", func() bool {
-		queued = r.d.claim(tester.token).Pending
+		queued = r.d.claim(tester).Pending
 		return queued != nil && queued.Phase == phase.Testing
 	})
-	select {
-	case prompt := <-tester.prompts:
-		t.Fatalf("the tester was sent %q while the implementer's turn was open, want no prompt", prompt.Message)
-	case <-time.After(liveSettle):
-	}
 	stored := r.entryTask(claim.RoleTester)
 	holdsText(t, "stored tester", stored, one, two)
 	storedLine := lineAfterFence(t, "stored tester", stored, one)
@@ -73,20 +64,26 @@ func TestALaterVersionChangesTheTextOfAHeldParentTestingTask(t *testing.T) {
 	if got, want := running["a"], []runningAct{{Kind: "step", Place: 2, Role: string(claim.RoleTester)}}; !slices.Equal(got, want) {
 		t.Fatalf("register_plan of version 2 names task a running at %+v, want %+v: step 2, the tester", got, want)
 	}
-	if pending := r.d.claim(tester.token).Pending; pending == nil || pending.ID != queued.ID || pending.DeliveredAt != nil {
+	if pending := r.d.claim(tester).Pending; pending == nil || pending.ID != queued.ID || pending.DeliveredAt != nil {
 		t.Fatalf("after version 2 the tester holds %+v, want delivery %s still queued and unsent", pending, queued.ID)
 	}
 
-	implementer.endTurn()
-	sent := takeText(tester)
-	holdsText(t, "tester", sent, two, one)
-	if sentLine := lineAfterFence(t, "sent tester", sent, two); sentLine != storedLine {
+	agent := r.worker(claim.RoleTester)
+	var prompt shimwire.Prompt
+	select {
+	case prompt = <-agent.prompts:
+	case <-time.After(stepRecordsWait):
+		t.Fatalf("the tester was sent nothing within %s of its ready while the implementer's turn was open, want its start task at once", stepRecordsWait)
+	}
+	if state := r.d.claim(implementer.token).State; state != string(supervise.StateWorking) {
+		t.Fatalf("the implementer is %s once the tester's start task went, want its turn still open", state)
+	}
+	holdsText(t, "tester", prompt.Message, two, one)
+	if sentLine := lineAfterFence(t, "sent tester", prompt.Message, two); sentLine != storedLine {
 		t.Fatalf("the sent tester's start task line after the closing fence = %q, want the stored line %q", sentLine, storedLine)
 	}
 }
 
-// lineAfterFence is what task holds after the closing fence of text. The task text in this test
-// has no backticks, so the fence has three.
 func lineAfterFence(t *testing.T, who, task, text string) string {
 	t.Helper()
 	_, after, found := strings.Cut(task, "\n"+text+"\n```\n")
@@ -96,8 +93,6 @@ func lineAfterFence(t *testing.T, who, task, text string) string {
 	return after
 }
 
-// addDoneChildForParentTesting creates and closes a child as a person in scratch Dispatch. It
-// waits for the daemon's mirror to see the child as done before the parent's first step starts.
 func addDoneChildForParentTesting(r *ownerStepsRig) {
 	t := r.t
 	t.Helper()

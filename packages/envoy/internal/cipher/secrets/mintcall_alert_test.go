@@ -8,10 +8,6 @@ import (
 	"github.com/sjawhar/envoy/tlsalert/tlsalerttest"
 )
 
-// TestATLSAlertReadsAsTheUpstreamAnswering: a mint's call that met a real TLS alert over TCP - the
-// upstream's own, or the one this side sent on a record it could not take - names the upstream as
-// having answered, since Go's TLS client returns the alert as a *net.OpError a dial's failure is
-// also one of. Control: a refused dial is still an upstream that could not be reached.
 func TestATLSAlertReadsAsTheUpstreamAnswering(t *testing.T) {
 	for _, row := range []struct{ name, addr, want string }{
 		{"the upstream's TLS alert", tlsalerttest.Remote(t), "answered, but the TLS exchange failed"},

@@ -5,9 +5,6 @@ import (
 	"time"
 )
 
-// computedWholeAt is when each project was last computed whole, by project key: the mark the
-// pass writes in the transaction that wrote that computation's rows (markComputedWhole). A
-// project with no mark has an entry in neither the answer nor the table.
 func computedWholeAt(t *testing.T, run *consumer) map[string]time.Time {
 	t.Helper()
 	rows, err := run.database.Pool.Query(t.Context(), `select project_key, computed_at from issue_facts_computed`)
@@ -30,16 +27,6 @@ func computedWholeAt(t *testing.T, run *consumer) map[string]time.Time {
 	return marks
 }
 
-// TestAProjectWhoseIssuesCarryNoWorkIsComputedWholeOnceAndNotAgain: a project the daemon reports
-// and no Legion role has worked is computed whole on the pass that first meets it, and on no
-// pass after that.
-//
-// It is the case R8 names: a project whose cards the daemon reports while no issue of it holds
-// phase work. Its whole computation answers no row, so the pass writes none, and a loop that
-// read "never computed" from "holds no stored row" would read the whole project again on every
-// pass for as long as the project held no worked issue. The mark is what clears the
-// condition, and this check reads the mark's own moment: the second pass leaves it where the
-// first pass wrote it.
 func TestAProjectWhoseIssuesCarryNoWorkIsComputedWholeOnceAndNotAgain(t *testing.T) {
 	run := newConsumer(t, 2)
 	const quiet = "QUIET"
@@ -75,10 +62,11 @@ func TestAProjectWhoseIssuesCarryNoWorkIsComputedWholeOnceAndNotAgain(t *testing
 		t.Errorf("the second pass computed %s whole again, marking it as of %s, and it had been computed whole at %s",
 			quiet, again[quiet], at)
 	}
-	projects, _, err := legionProjects(t.Context(), run.database.Pool, process{build: run.deps.Build, started: run.sched.started}, run.at, time.Time{}, false)
+	judged, err := legionProjects(t.Context(), run.database.Pool, process{build: run.deps.Build, started: run.sched.started}, run.at, time.Time{}, false)
 	if err != nil {
 		t.Fatalf("read the projects Legion works: %v", err)
 	}
+	projects := judged.projects
 	if standing, known := projects[quiet]; !known || standing.whole {
 		t.Errorf("%s stands as a whole read after two passes (known %t, whole %t)", quiet, known, standing.whole)
 	}
@@ -86,21 +74,9 @@ func TestAProjectWhoseIssuesCarryNoWorkIsComputedWholeOnceAndNotAgain(t *testing
 		quiet, len(stored), at, projects[quiet].whole)
 }
 
-// TestALostChangeCursorCostsOneWholeProjectPass: a change cursor whose own row has been pruned
-// out of the log costs one pass that computes every project whole, and not one every pass.
-//
-// delivery.PruneChanges deletes every change older than its retention, the newest included, so
-// in a quiet deployment the cursor can stand below the oldest change the log holds while no
-// newer change exists. That loss is answered by computing every project whole, which covers
-// every change the log ever held, so the pass leaves the cursor at the log's head: a pass that
-// wrote the pruned position back would read lost again on every pass until some change
-// committed.
 func TestALostChangeCursorCostsOneWholeProjectPass(t *testing.T) {
 	run := newConsumer(t, 2)
 	run.pass(t)
-	// The second pass moves the change cursor above the changes the first pass's own writes
-	// logged, so the pruning below leaves the cursor pointing at a change the log no longer
-	// holds.
 	run.pass(t)
 	run.exec(t, "prune the whole change log", `delete from delivery_changes`)
 	if at := run.cursors(t)[changesCursor].position; at == 0 {

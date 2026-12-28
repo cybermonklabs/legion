@@ -1,8 +1,3 @@
-// result_entry_digest_test.go drives REAL compiled brokers on one database with a result grant
-// made under another results entry than theirs: a grant records the digest of the profile
-// DISPATCH_RESULTS_TOKEN and the private destination it was made under (result_grants.entry_digest),
-// and a broker whose own differs serves it nothing (requests.MintedKind.EntryDigest). The
-// helpers are result_write_test.go's, result_entry_start_test.go's and main_test.go's.
 package main
 
 import (
@@ -27,16 +22,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// entryRefusal is the words of the refusal a broker gives a result grant of another entry, and
-// entryRefusalUntrue the words of an ended grant, which that refusal must not say: the grant is
-// live, and a broker of its own entry serves it.
 const (
 	entryRefusal       = "the grant is refused by this broker: it was made under another dpop block or private destination"
 	entryRefusalUntrue = "expired"
 )
 
-// startEntryBroker starts binary with env, a broker with an airlock, and answers its proxy port and
-// the thumbprint of the pod key it logged.
 func startEntryBroker(t *testing.T, binary string, env []string) *resultsBroker {
 	t.Helper()
 	process := startBroker(t, brokerOptions{Binary: binary, Env: env})
@@ -47,8 +37,6 @@ func startEntryBroker(t *testing.T, binary string, env []string) *resultsBroker 
 	return &resultsBroker{brokerProcess: process, proxyAddr: airlockProxyAddr(t, process), thumbprint: thumbprint}
 }
 
-// connectAt is one CONNECT to host:443 through b's proxy with password as the proxy password,
-// answering the proxy's answer and its body.
 func connectAt(t *testing.T, b *resultsBroker, host, password string) (*http.Response, string) {
 	t.Helper()
 	conn, err := net.Dial("tcp", b.proxyAddr)
@@ -72,9 +60,6 @@ func connectAt(t *testing.T, b *resultsBroker, host, password string) (*http.Res
 	return answer, string(body)
 }
 
-// tryWrite is a command's result write of g to host through b's proxy, answering the status
-// (0 when the proxy took no request, as a client whose CONNECT was refused gets an error) and the
-// error's words.
 func tryWrite(t *testing.T, g resultGrant, b *resultsBroker, host string) (int, string) {
 	t.Helper()
 	request, err := http.NewRequest(http.MethodPost, "https://"+host+resultWritePath, strings.NewReader(`{"verdict":"pass"}`))
@@ -91,8 +76,6 @@ func tryWrite(t *testing.T, g resultGrant, b *resultsBroker, host string) (int, 
 	return answer.StatusCode, string(body)
 }
 
-// tokensBoundTo is how many access-token sessions of the database at databaseURL carry
-// thumbprint, the key a minted results token is bound to.
 func tokensBoundTo(t *testing.T, databaseURL, thumbprint string) int {
 	t.Helper()
 	if thumbprint == "" {
@@ -110,22 +93,6 @@ func tokensBoundTo(t *testing.T, databaseURL, thumbprint string) int {
 	return bound
 }
 
-// TestABrokerOfAnotherResultsEntryServesNoGrant: broker A, with a result entry, grants run 7 a
-// placeholder. Each broker below shares A's database and passes its own start check. Each holds
-// another policy configuration or profiles file than the one before it, so each serves its
-// profiles at the next profile generation, as a deployment's must: B at 1, C at 2, and D, which
-// serves A's again, at 3.
-//
-//   - B holds the profile DISPATCH_RESULTS_TOKEN bound to evil.ci-results.test and the private
-//     destination of that host: A's placeholder through B to that host is answered 407
-//     GRANT_NOT_LIVE with Cipher-Proxy-Forwarded: false, in words that say the grant is refused by
-//     this broker for another dpop block or private destination, and not that it expired; the
-//     command's write gets no answer from a service, the stand-in of evil.ci-results.test receives
-//     nothing, and no access-token session carries B's key.
-//   - C holds A's profile and a destination of another URL, another loopback address and port: it
-//     is refused the same way, and the stand-in at that URL receives nothing.
-//   - Control: D, of A's profile and destination, stores A's write at Dispatch's stand-in (201),
-//     and the token it minted is found by the same count of D's key.
 func TestABrokerOfAnotherResultsEntryServesNoGrant(t *testing.T) {
 	t.Parallel()
 	e := newResultsEnvironment(t)
@@ -143,8 +110,6 @@ func TestABrokerOfAnotherResultsEntryServesNoGrant(t *testing.T) {
 		})
 		return service
 	}
-	// Each stand-in on a loopback address of its own: BROKER_AIRLOCK_TEST_RESOLVE refuses one
-	// address given two ports, and Dispatch's stand-in has 127.0.0.1.
 	evil := standIn("127.0.0.2:0", otherResultsHost)
 	elsewhere := standIn("127.0.0.3:0", "127.0.0.3")
 	a := e.start(t)
@@ -197,7 +162,6 @@ func TestABrokerOfAnotherResultsEntryServesNoGrant(t *testing.T) {
 		})
 	}
 
-	// Control: D, of A's own profile and destination, serves A's grant, and its token is counted.
 	later := *e
 	later.env = append(withoutSettings(e.env, "BROKER_PROFILES_FILE"), "BROKER_PROFILES_FILE="+profilesFile(t, atGeneration(t, resultsProfiles, 3)))
 	d := later.start(t)
@@ -211,14 +175,6 @@ func TestABrokerOfAnotherResultsEntryServesNoGrant(t *testing.T) {
 	}
 }
 
-// TestTheEntryDigestHoldsTheDestinationsSchemeHostAndPort: resultEntryDigest is the SHA-256 of
-// the profile DISPATCH_RESULTS_TOKEN's fingerprint, a newline, and the scheme, "://" and host with
-// its port of the destination of the profile's host (config.MintedEntryDigest), so two brokers of
-// one profile whose destinations differ in the scheme alone, the port alone or the host alone are
-// two entries and refuse each other's grants. The real-broker test above moves address and port
-// together, so it holds neither part alone. The URL's root path is no part of the entry, and a
-// broker with no destination, with destinations of other hosts alone, or with no results profile
-// has none.
 func TestTheEntryDigestHoldsTheDestinationsSchemeHostAndPort(t *testing.T) {
 	t.Parallel()
 	profiles, err := policy.ParseProfiles([]byte(`{"profiles": [{"name": "DISPATCH_RESULTS_TOKEN", "proxy": {"hosts": ["dispatch.ci-results.test"], "headers": ["Authorization"], "kind": "dpop", "allow": [{"method": "POST", "pathPrefix": "/api/v1/projects/"}]}}]}`))

@@ -1,6 +1,3 @@
-/** `Promise.allSettled` over `items`, at most `limit` of them running at a time, answering in
- *  the order the items came in. A bulk action is as large as a project, so the work it starts
- *  is a bounded stream rather than every request at once. */
 export async function settledWithLimit<T, R>(
   items: readonly T[],
   limit: number,

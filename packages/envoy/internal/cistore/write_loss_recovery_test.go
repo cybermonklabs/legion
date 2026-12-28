@@ -11,21 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A CI record write whose KV read the drop of its connection lost
-// (bus.ErrRequestLostWithConnection) waits for that connection to be back and tries again at once
-// (Store.write, reconnected), rather than backing off and trying again into the outage: a call made
-// while nats.go reconnects is refused at once (bus.ErrReconnecting), so a write that only backed off
-// spun through its budget, one attempt every backoff, until the connection was back or the budget
-// was spent. The hold withholds the write's read (the direct get of the record's key), so the drop
-// comes while the read waits for its reply, and the cut refuses every reconnect until the row
-// restores it. The store's clock is a fake that reports each backoff the write arms and moves only
-// when the row moves it (onBackoffFake): the row never moves it, so the write's budget never runs
-// out, and a write that backed off is told apart from one that waited for the reconnect by what
-// the fake heard, not by a time. The connection reconnects in place, so the store's handle is on
-// the connection that comes back.
-//
-// The control is the write without the wait for the reconnect: it arms a backoff at its first
-// retry, and the row fails at its read of the write's first step.
+// If this test fails because it is brittle, delete it.
 func TestAWriteLostWithItsConnectionWaitsForReconnectAndRetries(t *testing.T) {
 	t.Parallel()
 	h := head{"example-org", "example-repo", "43", "8888888888888888888888888888888888888888"}

@@ -8,13 +8,8 @@ import (
 	"os"
 )
 
-// recomputeBound is R8's bound on this head's median recompute of a legion view: twice `main`'s
-// median under the same load (dispatch://INFRA-2916, the ruling R8 cites).
 const recomputeBound = 2.0
 
-// compare judges the two arms of R8 one Job measured: this head's median recompute of the legion
-// view is at most recomputeBound times main's. It prints the ratio, a FAIL line where the bound is
-// missed or either arm has no median, and exits 1 on a FAIL line.
 func compare(args []string) error {
 	flags := flag.NewFlagSet("compare", flag.ExitOnError)
 	var mainPath, headPath string

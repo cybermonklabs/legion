@@ -6,12 +6,6 @@ import (
 	"time"
 )
 
-// TestTheFillsFailureAndRereadWaitsKeepTheirSchedules: a serving fill (runner.fillUnder) whose
-// passes keep failing waits 1 s after the first failed pass, twice as long after each one after
-// it, and a minute after every one once the doubling reaches it; one whose passes keep finding
-// the horizon held below an id a read of it saw waits 1 s, doubling to 8 s, before each read of it
-// again. Each is read as fillUnder reads it: failRetryBackoff's and rereadBackoff's Next of
-// nothing, then Next of the wait it last used.
 func TestTheFillsFailureAndRereadWaitsKeepTheirSchedules(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

@@ -12,9 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// defaultTaskWorkedBack is a database where the default task of an issue whose owner gave no plan
-// (seedWorkBackIssue's plan of the one task default) went back once, at its tester's fail, under a
-// work-back hook that fires at every move back and prompts the implementer and the tester.
 func defaultTaskWorkedBack(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 	pool := migratedPool(t)
@@ -25,15 +22,6 @@ func defaultTaskWorkedBack(t *testing.T) *pgxpool.Pool {
 	return pool
 }
 
-// The returns of a task are counted on that task (record.Store.ReturnCounts), so what the counts
-// tell names the task: each prompt a work-back hook sends starts `task <id>: `, since a run with
-// plan rows can hold more than one task and the owner must know which one went round. The default
-// task of an issue whose owner gave no plan is named too: a work-back hook's prompt reads
-// `task default: `.
-//
-// The fault this holds: a prompt that names no task, which with two tasks at one time cannot say
-// whose review went round. Its control is taskLabel answering "" for every run, under which the
-// prompt is the hook's own text alone.
 func TestTheHookPromptNamesTheTask(t *testing.T) {
 	t.Parallel()
 	t.Run("a plan of task a", func(t *testing.T) {
@@ -71,11 +59,6 @@ func TestTheHookPromptNamesTheTask(t *testing.T) {
 	})
 }
 
-// twoTasksAtReview is the plan of tasks a and b, each `implementer reviewer` with agents of its own,
-// named on its plan steps (seedTasks; a: implementer-2 and reviewer-2, b: implementer-3 and
-// reviewer-3), both running at their review, and c, needing both, waiting. Each step of a and b is
-// of its agent's own role, so it starts on the claim of its own agent's name (record.StepRunClaim),
-// and neither task's start waits for the other's agent.
 func twoTasksAtReview() []planTask {
 	return []planTask{
 		{id: "a", steps: []string{"implementer:a", "reviewer:ar"}, agents: []claim.Agent{"implementer-2", "reviewer-2"}, state: record.TaskRunning, place: stepPlace(2)},
@@ -84,9 +67,6 @@ func twoTasksAtReview() []planTask {
 	}
 }
 
-// Two tasks of one issue keep their own return counts and hook recipients. Task b returns once
-// and task a returns three times before a reaches the review-round cap. Before a's fifth return,
-// b starts the role's newest reviewer run: that run must not receive a's hook prompt.
 func TestTwoTasksOfOneIssueKeepTheirOwnCounts(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -110,7 +90,6 @@ func TestTwoTasksOfOneIssueKeepTheirOwnCounts(t *testing.T) {
 		t.Fatalf("task b counts %d passes, want 1: its own one return", b.Pass)
 	}
 
-	// A role-wide lookup would select b's reviewer, whose start raised the highest entry.
 	taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
 	taskMoves(t, pool, engine, root.Key, "a", TriggerReviewRejected, changesBody)
 	taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
@@ -139,16 +118,6 @@ func TestTwoTasksOfOneIssueKeepTheirOwnCounts(t *testing.T) {
 	}
 }
 
-// The messages a task's counts post on the issue name that task too: of tasks a and b, each
-// `implementer reviewer` with agents of their own, both at their review, b's review requests
-// changes once and a's five times, so its fifth return fires the hook a deployment runs that
-// names none (config.DefaultHooks). The firing's message keeps the fixed start a reader of a
-// fleet greps them out by, and ends `Task: a.`: a's counts, said as a's and not b's. The firing's
-// message of the default task of an issue whose owner gave no plan ends `Task: default.`.
-//
-// The fault it catches is a message that tells the count of one task of several as the issue's,
-// so its reader cannot say whose returns they were (its control: the task's sentence left off
-// each message).
 func TestTheIssuesMessagesOfATasksCountsNameTheTask(t *testing.T) {
 	t.Parallel()
 	t.Run("a plan of tasks a and b", func(t *testing.T) {

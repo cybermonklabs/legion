@@ -5,13 +5,10 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/dispatchbody"
 )
 
-// A check's block id is any text Dispatch takes but a control character, a backtick among them, so
-// close-wait.md renders each id as one code span whose fence is longer than every run of backticks
-// inside it, padded with a space where the id starts or ends with one. Fenced by a single
-// backtick, an id holding one ended its span early and the rest of it read as markdown. The
-// control is a plain id, which keeps its single-backtick span.
 func TestCloseWaitDocumentKeepsEachCheckIdInOneCodeSpan(t *testing.T) {
 	t.Parallel()
 	since := time.Date(2026, 11, 27, 9, 0, 0, 0, time.UTC)
@@ -35,12 +32,6 @@ func TestCloseWaitDocumentKeepsEachCheckIdInOneCodeSpan(t *testing.T) {
 	}
 }
 
-// Every word close-wait.md takes from Dispatch renders as text, never as markdown: a check's `when`,
-// its answer and its reason each in a code span, and the reason a read does not count, which keeps
-// Dispatch's own words and a list of them, as an indented code block (writeAgentText, the
-// document's rule for text of more than one line it does not write itself). Written raw, a reason
-// or a cause holding a link, emphasis or a backtick rendered as markup in the issue's own document.
-// The control is the daemon's own words around them, which stay plain.
 func TestCloseWaitDocumentRendersDispatchsWordsAsText(t *testing.T) {
 	t.Parallel()
 	since := time.Date(2026, 11, 27, 9, 0, 0, 0, time.UTC)
@@ -61,5 +52,42 @@ func TestCloseWaitDocumentRendersDispatchsWordsAsText(t *testing.T) {
 		if !strings.Contains(document, want) {
 			t.Errorf("close-wait.md holds no %q:\n%s", want, document)
 		}
+	}
+}
+
+func TestCloseWaitDocumentNormalizesLineEndingsLikeDispatch(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, input, normalized, block string
+	}{
+		{"CRLF", "first\r\n## Closed", "first\n## Closed", "\n    first\n    ## Closed\n\n"},
+		{"lone CR", "first\r## Closed", "first\n## Closed", "\n    first\n    ## Closed\n\n"},
+		{"mixed", "first\r\n## Closed\rmiddle\nlast", "first\n## Closed\nmiddle\nlast", "\n    first\n    ## Closed\n    middle\n    last\n\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			render := func(cause string) string {
+				wait, err := json.Marshal(StoredWait{Unread: &WaitUnread{Cause: cause}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				doc, err := CloseWaitDocument(Issue{Key: "LEGION-208", CloseWait: wait})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return doc
+			}
+			normalized := dispatchbody.LineFeeds(tc.input)
+			if normalized != tc.normalized {
+				t.Fatalf("Dispatch normalizes to %q, want %q", normalized, tc.normalized)
+			}
+			got, want := render(tc.input), render(normalized)
+			if got != want {
+				t.Fatalf("record renders %q, want the same document as Dispatch-normalized input: %q", got, want)
+			}
+			if !strings.Contains(got, tc.block) {
+				t.Errorf("record renders %q, want indented text %q", got, tc.block)
+			}
+		})
 	}
 }

@@ -1,68 +1,4 @@
 #!/usr/bin/env bun
-/**
- * claude-client.ts — the `claude` process of one Claude Code session, for
- * `scripts/smoke-role-takeover.sh` and `scripts/e2e/nats-callout-sessions.sh`.
- *
- * It spawns the real channel server (`packages/claude-envoy/bin/envoy-channel.ts`) as its child,
- * exactly as Claude Code spawns its stdio MCP server, and speaks MCP to it over that pipe. Being
- * the server's parent is the point: the server watches
- * `${CLAUDE_PLUGIN_DATA}/sessions/<its parent's pid>/session-id` for the id Claude Code mints on
- * `/clear` (`sessionHandoffFile`), and this process is that parent, so `{"op":"clear"}` writes
- * that file the way the SessionStart hook does and the server adopts the handoff on its own.
- *
- * Nothing of the server is faked: it registers, heartbeats, claims and deregisters over HTTP to
- * the smoke's recording proxy, and over NATS to the smoke's natsd. One process is one client
- * instance, which is what the listener's rule turns on (R5, R6 of dispatch://INFRA-404/spec).
- *
- * Usage:
- *   bun claude-client.ts --server <bin/envoy-channel.ts> --session <id> --state-dir <dir>
- *                        --config-dir <dir> --heartbeat-ms <n> [--stderr <file>]
- *                        [--env-file <file>] [--inbox <socket path>] [--withhold-inbox-answers true]
- *                        [--startup-stage identity-ready|transport-initialized]
- *
- * `--env-file` names a file of NAME=VALUE lines added to the server's environment, which is
- * otherwise only the variables below: a session that trades for a broker token is given the
- * variables the trade reads that way (AGENT_SECRETS_URL, the machine identity, NATS_AUTH), and
- * nothing of this process's own environment reaches the server. `--inbox` plays the inbox of
- * `legion claude-bridge` (LEGION_CLAUDE_INBOX): this process serves that unix socket, takes each
- * delivery the server writes there (`{id, content}`) and answers it taken (`{id, ok: true}`), as
- * the bridge does once Claude Code took it, so the server writes every delivery there.
- * `--withhold-inbox-answers true` takes each delivery and never answers it, so the server never
- * tells the listener the delivery was taken and the listener acks nothing.
- *
- * Startup defaults to identity-ready. The seedless negative control requests transport-initialized instead,
- * so its local commands and inbox remain available when the server cannot obtain an admitted identity.
- *
- * When input ends, the driver closes the channel server's stdin and allows 10 s for deregistration and exit.
- * After that allowance, it kills the server before exiting.
- *
- * Protocol: one JSON object per line on stdin, one answer per line on stdout, matched by `id`.
- * Startup emits `{"ready":true,"pid":...,"serverPid":...,"session":...}` only after a successful identity probe.
- * Transport-only startup emits `{"transportInitialized":true,"pid":...,"serverPid":...,"session":...}` after the MCP handshake.
- * That signal does not assert identity readiness and never includes `ready:true`.
- * A server response succeeds only with `"jsonrpc":"2.0"` and a result object, never by its id alone.
- * Startup failure emits `{"ready":false,"ok":false,"error":...,"result":...}` to stdout and stderr, then exits 1.
- * Commands emit `{"id":...,"ok":true,...}` on success or `{"id":...,"ok":false,"error":...,"result":...}` on failure.
- * Tool answers retain the full JSON-RPC response in `result`, including JSON-RPC errors, MCP `isError` results
- * and responses without a JSON-RPC 2.0 result object.
- * Other failures omit `result`.
- *
- *   {"id":"1","op":"tool","name":"envoy_role_set","args":{"role":"reviewer"}}
- *   {"id":"2","op":"clear","session":"<the id Claude Code minted>"}
- *   {"id":"3","op":"kill"}          a crash: the registration outlives the process
- *   {"id":"4","op":"deliveries"}    every delivery the inbox took, its content, in order
- *   {"id":"5","op":"repeat","name":"envoy_subscribe","args":{...},"everyMs":250}
- *   {"id":"6","op":"repeat-stop"}
- *   {"id":"7","op":"repeat-wait"}
- *
- * `repeat` calls one tool again and again, each call after the last has been answered and
- * `everyMs` later, on this process's own timers, and is answered at once. `repeat-stop` says no
- * call is to follow the one in flight, and is answered at once. `repeat-wait` waits for the
- * repeat to end, after the call in flight, and answers `{"calls":N}`, the calls that succeeded. A
- * repeated call that fails ends the repeat there, and `repeat-wait` answers `ok: false` with that
- * failure and the calls before it. A row uses it to have a channel server answer for its claim
- * through a span the row's own script cannot time: its renewals go on while that script stalls.
- */
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
@@ -91,8 +27,6 @@ interface Command {
   readonly everyMs?: number;
 }
 
-/** The repeat `repeat` started, which `repeat-stop` stops and `repeat-wait` waits for: whether
- *  it is to stop, the calls that succeeded, the failure that ended it, and the loop itself. */
 interface Repeat {
   stop: boolean;
   calls: number;
@@ -158,7 +92,6 @@ function parseOptions(argv: readonly string[]): Options {
   };
 }
 
-/** The NAME=VALUE lines of `file`, blank lines and `#` comments skipped. */
 function readEnvFile(file: string | undefined): Record<string, string> {
   if (file === undefined) return {};
   const variables: Record<string, string> = {};
@@ -172,13 +105,8 @@ function readEnvFile(file: string | undefined): Record<string, string> {
   return variables;
 }
 
-/** Every delivery the inbox took, its content, in the order the server wrote them. */
 const delivered: string[] = [];
 
-/**
- * Serves `path` as the bridge's inbox does: one JSON line `{id, content}` per delivery, each
- * answered `{id, ok: true}` on the connection it came on.
- */
 function serveInbox(path: string): Promise<void> {
   const inbox = createServer((connection) => {
     let buffered = "";
@@ -191,8 +119,6 @@ function serveInbox(path: string): Promise<void> {
         };
         buffered = buffered.slice(newline + 1);
         delivered.push(line.content);
-        // Withheld, the server is never told the delivery was taken: it sends no `done`, and
-        // the listener acks nothing (nats-callout-sessions.sh's withhold-ack control).
         if (!options.withholdInboxAnswers) {
           connection.write(`${JSON.stringify({ id: line.id, ok: true })}\n`);
         }
@@ -209,7 +135,7 @@ const options = parseOptions(process.argv.slice(2));
 const { PATH } = process.env;
 if (options.inbox !== undefined) await serveInbox(options.inbox);
 
-const child: Subprocess<"pipe", "pipe", "pipe"> = Bun.spawn(["bun", options.server], {
+const child: Subprocess<"pipe", "pipe", "pipe"> = Bun.spawn([process.execPath, options.server], {
   cwd: options.stateDirectory,
   env: {
     ...bunCacheOff,
@@ -253,7 +179,6 @@ void (async () => {
 
 let nextRequestID = 0;
 
-/** Sends one MCP request and resolves with the server's answer to it. */
 async function request(method: string, params: unknown): Promise<ChannelResponse> {
   nextRequestID += 1;
   const id = nextRequestID;
@@ -269,7 +194,6 @@ async function request(method: string, params: unknown): Promise<ChannelResponse
   try {
     const response = await settled.promise;
     if (response.error !== undefined) throw new ChannelResponseError(method, response);
-    // A matching id alone is no success: initialize and tools/call answer a result object.
     if (
       response.jsonrpc !== "2.0" ||
       typeof response.result !== "object" ||
@@ -285,7 +209,6 @@ async function request(method: string, params: unknown): Promise<ChannelResponse
   }
 }
 
-/** The handoff file Claude Code's SessionStart hook writes for this process's children. */
 function writeHandoff(sessionID: string): string {
   const directory = join(options.stateDirectory, "sessions", String(process.pid));
   mkdirSync(directory, { recursive: true });
@@ -313,8 +236,6 @@ async function run(command: Command): Promise<Record<string, unknown>> {
       return { handoff: writeHandoff(command.session) };
     }
     case "kill": {
-      // A crash: SIGKILL leaves the server no chance to deregister, so its registration outlives
-      // the process it was made by.
       child.kill("SIGKILL");
       return { exit: await child.exited };
     }
@@ -390,7 +311,6 @@ async function start(): Promise<void> {
       await run({ op: "tool", name: "envoy_whoami", args: {} });
       return;
     } catch (error) {
-      // Only this probe's explicit protocol refusal means that initialization is not finished.
       const rpcError = error instanceof ChannelResponseError ? error.response.error : undefined;
       if (
         !(error instanceof ChannelResponseError) ||
@@ -416,7 +336,6 @@ async function stopServer(): Promise<void> {
   }
 }
 
-// The shell gives startup 120 s, including initialization and all readiness probes.
 const startup = Promise.withResolvers<void>();
 const startupDeadline = setTimeout(() => {
   startup.reject(new Error(`the channel server did not start within 120s: ${serverStderr}`));

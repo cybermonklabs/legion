@@ -25,15 +25,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// The guard reads a push's destination at the deployment's git server with the CA bundle the
-// daemon names for that server's base URL alone: with both values in its environment it reads the
-// selected base; the same bundle makes it trust no URL outside that base, neither the same server
-// under another host name (localhost for 127.0.0.1, the one certificate valid for both) nor
-// another server on another port, each signed by the bundle's own authority, and each read when
-// its own base is selected, so what refused it was the base's scope and not its server or its
-// name; without the values it trusts the system's authorities alone; and a bundle with no base, a
-// base that is no https URL, or a base that carries user information refuses the read rather than
-// reading under a trust nobody configured.
 func TestTheGuardReadsTheDestinationWithTheOriginsBundleForItsBaseAlone(t *testing.T) {
 	t.Parallel()
 	authority := newGuardAuthority(t)
@@ -57,7 +48,8 @@ func TestTheGuardReadsTheDestinationWithTheOriginsBundleForItsBaseAlone(t *testi
 		return envWith(workspace.GitBaseURLVariable+"="+base, workspace.GitOriginCAFileVariable+"="+authority.file)
 	}
 	read := func(env []string, url string) ([]string, error) {
-		return New(Options{Env: env}).destinationTips(bound(t), work, url)
+		ids, _, err := New(Options{Env: env}).advertised(bound(t), PushRequest{Dir: work, URL: url})
+		return ids, err
 	}
 
 	for base, outside := range map[string][]string{selected: {otherHost, otherPort}, otherHost: {selected, otherPort}, otherPort: {selected, otherHost}} {
@@ -86,7 +78,6 @@ func TestTheGuardReadsTheDestinationWithTheOriginsBundleForItsBaseAlone(t *testi
 	}
 }
 
-// guardAuthority is a certificate authority of the test's own, its certificate's PEM in file.
 type guardAuthority struct {
 	certificate *x509.Certificate
 	key         *ecdsa.PrivateKey
@@ -117,9 +108,6 @@ func newGuardAuthority(t *testing.T) guardAuthority {
 	return guardAuthority{certificate: certificate, key: key, file: file}
 }
 
-// serveGuardOrigin serves bare as acme/widgets under a real git http-backend over https at
-// 127.0.0.1, its certificate for 127.0.0.1 and for localhost signed by authority, and returns the
-// base URL at 127.0.0.1.
 func serveGuardOrigin(t *testing.T, authority guardAuthority, bare string) string {
 	t.Helper()
 	git, err := exec.LookPath("git")
@@ -153,8 +141,6 @@ func serveGuardOrigin(t *testing.T, authority guardAuthority, bare string) strin
 	return "https://" + server.Listener.Addr().String() + "/git"
 }
 
-// guardAtLocalhost is base, a URL serveGuardOrigin returned, with its host 127.0.0.1 named
-// localhost: the same server, port and path, which its certificate is valid for under either name.
 func guardAtLocalhost(t *testing.T, base string) string {
 	t.Helper()
 	rest, found := strings.CutPrefix(base, "https://127.0.0.1:")

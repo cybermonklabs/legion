@@ -68,14 +68,11 @@ func TestTheWholeDaemonKeepsPauseHoldsAndOwedLaunches(t *testing.T) {
 			t.Fatalf("the held pod was deleted: %v", deleted)
 		}
 		r.resumeProject()
-		// The first role owns the pod-start gate until its shim reports ready.
-		// Let it report ready so the other role can start in the same pod.
 		if len(r.rt.launchesOf(first)) > beforeFirst {
 			r.ready(first)
 		} else {
 			r.ready(second)
 		}
-		// Registration arms the pod-start gate's settle timer on the rig's clock.
 		r.clock.advance(time.Minute)
 		r.awaitLaunch(first, beforeFirst+1)
 		r.awaitLaunch(second, beforeSecond+1)
@@ -102,11 +99,6 @@ func TestTheWholeDaemonKeepsPauseHoldsAndOwedLaunches(t *testing.T) {
 		worker := inPodRound(r.running(issue, claim.RoleArchitect, supervise.StateIdle), r.clock.Now())
 		r.seed(r.root(issue, phase.Implementing), worker)
 		r.rt.ScriptIssuePod(issue, worker.Locator.Sandbox.PodUID)
-		// After the resume the hold stands on a pod no role still needs (the owner's stop owed it no
-		// launch), so the round over the pod's drift may replace it once the read of every head finds
-		// no work, and the replacement ends the hold. That is the product's rule; the check below reads
-		// the hold right after the resume, so a sweep that came first would fail it. Until this daemon
-		// stops, the sweep reads the pod as unread and decides nothing; the next boot reads the drift.
 		r.rt.FailPodDrift(errors.New("the pod is unread until the first daemon stops"))
 		r.boot()
 		r.pauseProject()
@@ -115,8 +107,6 @@ func TestTheWholeDaemonKeepsPauseHoldsAndOwedLaunches(t *testing.T) {
 		if !r.openPodHold(issue) {
 			t.Fatal("the resumed pause did not leave its pod hold")
 		}
-		// A never-launched claim remains queued across the restart. The stopped
-		// architect keeps the existing round's identity without keeping a process.
 		r.d.stop()
 		r.rt.FailPodDrift(nil)
 		queued := supervise.Claim{Token: token, Project: r.project, Tree: issue, Issue: issue,

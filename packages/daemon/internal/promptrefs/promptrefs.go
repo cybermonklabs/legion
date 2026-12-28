@@ -1,8 +1,3 @@
-// Package promptrefs reads what Legion's prompts name that Oh My Pi resolves only when a worker
-// uses it: the task agents they dispatch and the skills they load, each with the prompt files that
-// name it. The boot gate and the image probe hand these names to the load probe (probe.mjs), and the
-// daemon hands its own role prompts' references to a Sandbox pod's probe as `legion probe-image
-// --role-references` (Encode, Decode).
 package promptrefs
 
 import (
@@ -18,28 +13,21 @@ import (
 	"strings"
 )
 
-// Kind is one form in which a prompt names something.
 type Kind int
 
 const (
-	// TaskAgents are the agents a prompt dispatches as `task(agent="<name>")`.
 	TaskAgents Kind = iota
-	// Skills are the skills a prompt loads as `skill://<name>`, whose name ends on a letter or
-	// digit, so a sentence's closing period is not read as part of it.
 	Skills
 	kinds
 )
 
-// Kinds are every kind, in order.
 var Kinds = [kinds]Kind{TaskAgents, Skills}
 
-// namePattern is each kind's name as a prompt can write it.
 var namePattern = [kinds]string{
 	TaskAgents: `[a-z0-9][a-z0-9._-]*`,
 	Skills:     `[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?`,
 }
 
-// reference finds each kind's names in a prompt, and whole is a kind's name alone.
 var (
 	reference = [kinds]*regexp.Regexp{
 		TaskAgents: regexp.MustCompile(`agent="(` + namePattern[TaskAgents] + `)"`),
@@ -53,15 +41,10 @@ var (
 
 var variable = [kinds]string{TaskAgents: "LEGION_PROMPT_AGENTS", Skills: "LEGION_PROMPT_SKILLS"}
 
-// Variable is the load probe's input listing a kind's names, and the prefix of its answers on them
-// (probe.mjs); it also keys the kind in Encode's encoding.
 func (k Kind) Variable() string { return variable[k] }
 
-// Names holds, for each kind, every name the prompts read so far write in that form, each with the
-// prompt files that write it.
 type Names [kinds]map[string][]string
 
-// New holds no name of any kind. Unlike the zero Names, it holds every kind.
 func New() Names {
 	var names Names
 	for i := range names {
@@ -70,14 +53,12 @@ func New() Names {
 	return names
 }
 
-// add records that file names name in the form kind, once.
 func (names Names) add(kind Kind, name, file string) {
 	if !slices.Contains(names[kind][name], file) {
 		names[kind][name] = append(names[kind][name], file)
 	}
 }
 
-// Text adds the references in body, a prompt named file.
 func (names Names) Text(file string, body []byte) {
 	for _, kind := range Kinds {
 		for _, match := range reference[kind].FindAllSubmatch(body, -1) {
@@ -86,9 +67,6 @@ func (names Names) Text(file string, body []byte) {
 	}
 }
 
-// Collect adds every reference in a Markdown file under dir, each file named by its path relative
-// to base. dir may be a link to a directory, which the walk follows; filepath.WalkDir alone would
-// report the link and read nothing under it.
 func (names Names) Collect(base, dir string) error {
 	under, err := filepath.Rel(base, dir)
 	if err != nil {
@@ -115,7 +93,6 @@ func (names Names) Collect(base, dir string) error {
 	})
 }
 
-// Merge adds every name other holds, with the files that name it.
 func (names Names) Merge(other Names) {
 	for _, kind := range Kinds {
 		for name, files := range other[kind] {
@@ -126,7 +103,6 @@ func (names Names) Merge(other Names) {
 	}
 }
 
-// Zero reports whether names is the zero Names, which holds no kind at all, as New's never is.
 func (names Names) Zero() bool {
 	for _, named := range names {
 		if named != nil {
@@ -136,24 +112,15 @@ func (names Names) Zero() bool {
 	return true
 }
 
-// Encode is names as `legion probe-image --role-references` takes them, and Decode reads: an
-// object of each kind's Variable, holding its names, each with the files that name it.
 func (names Names) Encode() string {
 	encoded := map[string]map[string][]string{}
 	for _, kind := range Kinds {
 		encoded[kind.Variable()] = names[kind]
 	}
-	// Maps of strings to string slices always marshal.
 	raw, _ := json.Marshal(encoded)
 	return string(raw)
 }
 
-// Decode reads the references Encode wrote, refusing anything but that encoding: one JSON
-// object holding every kind once and no other key, each kind an object of its names (possibly
-// none), each name once, as a prompt can write it, with the files that name it. An encoding that
-// read as fewer references than it holds, or as names the load probe's input cannot carry, would
-// let the probe pass without resolving the role prompts, so a daemon and an image that disagree on
-// it refuse instead.
 func Decode(raw string) (Names, error) {
 	read := New()
 	seen := map[Kind]bool{}
@@ -207,8 +174,6 @@ func Decode(raw string) (Names, error) {
 	return read, nil
 }
 
-// members reads one JSON object from dec, calling member with each of its keys while dec stands at
-// that key's value, which member reads. what names the object in a refusal of anything else.
 func members(dec *json.Decoder, what string, member func(key string) error) error {
 	open, err := dec.Token()
 	if err != nil {
@@ -230,10 +195,6 @@ func members(dec *json.Decoder, what string, member func(key string) error) erro
 	return err
 }
 
-// scalarKind names value's JSON type rather than its content: null, a string, a boolean, a
-// number, or an array, the only shapes a fresh Token can read where members expects an object
-// (Decode never calls UseNumber, and Token never returns a stray delimiter or a partial value).
-// Decode's own refusal already quotes the whole raw input, so naming the shape is what this adds.
 func scalarKind(value any) string {
 	if value == nil {
 		return "null"

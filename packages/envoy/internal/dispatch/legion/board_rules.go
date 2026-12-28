@@ -32,7 +32,7 @@ import (
 // the line on its card. Design holds the `admitted` issues on a card that Queue does not hold —
 // the slot holders, whose architect runs at the design gate, and the ones no card stands above,
 // which are on no other issue's count (WaitingLine.Column); Step the issues at a step of a role
-// the deployment defines, whatever its type; Retro `retro` alone; Merging `merging` and
+// the issue's plan defines, whatever its type; Retro `retro` alone; Merging `merging` and
 // `awaiting_merge`; Verifying `verifying`, a merged issue whose close waits for its checks;
 // Waiting on children the parents in `awaiting_children`, whether or not the daemon's blocked
 // list names them (ColumnOf); and Held the phase metric 2 puts on the "no role" bar beside
@@ -70,7 +70,7 @@ type Column struct {
 // has a column of its own, as it has a word of its own in the spec's tables ("Phase words in
 // tables"), Merging holds the two phases those tables name merging, `merging` and `awaiting_merge`
 // (dispatch://INFRA-1077's b74df7a79b), `step` has a column of its own, since a step of a role the
-// deployment defines is of any type its settings name, which neither Testing nor Reviewing would
+// issue's plan defines is of any type its plan gives it, which neither Testing nor Reviewing would
 // say, and stands after Reviewing, where a task of the default steps would put a step of its own,
 // though a plan can name one at any place, and `awaiting_children` has a column of its own: a
 // parent in it keeps no slot and waits on its open children rather than for a slot, and no role
@@ -227,7 +227,7 @@ var heldForChildren = map[string]bool{
 
 // ChildWork are the phases of a child that keep its root's held slot busy: the phases in which
 // the child's change is being built or checked (implementing, testing, reviewing), and a step of
-// a role the deployment defines (PhaseStep). A reader of SlotUse answers its childWorks from this
+// a role the issue's plan defines (PhaseStep). A reader of SlotUse answers its childWorks from this
 // set over the children of the tree it holds.
 var ChildWork = map[string]bool{
 	PhaseImplementing: true,

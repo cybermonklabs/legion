@@ -1,2 +1,0 @@
-exit 0
-invocation	bun test	.github/workflows/w.yaml#client / Test the client	packages/client		bun test --timeout 5000	1 test files	a step of .github/workflows/w.yaml: bun run test -> packages/client/package.json scripts.test

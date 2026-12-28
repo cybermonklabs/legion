@@ -1,9 +1,5 @@
 package policy_test
 
-// A profile and a Google group meet in three places: a profile's requesters may name a group, a
-// profile of a group-owned source is the group's, and a full load names every group to the group
-// reader, the profiles' among them.
-
 import (
 	"slices"
 	"testing"

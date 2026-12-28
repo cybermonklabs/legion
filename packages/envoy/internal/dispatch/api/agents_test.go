@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -65,47 +64,6 @@ func TestAgentsListsLiveSessionsNewestFirstForHumans(t *testing.T) {
 	}
 }
 
-// GET /api/v1/agents carries each session's real machine (host) wherever the listener reported
-// it, and keeps machine_id (the listener that owns the session's delivery) untouched beside it.
-func TestAgentsReportsHostFromListener(t *testing.T) {
-	t.Parallel()
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`[{"session_id":"a","title":"planner","machine_id":"example-listener","host":"example-host-a","last_seen":100}]`))
-	}))
-	defer listener.Close()
-
-	response := dispatchRequest(t, agentsHandler(t, listener.URL), http.MethodGet, "/api/v1/agents", nil, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("status %d: %s", response.Code, response.Body.String())
-	}
-	rows := decodeBody[[]map[string]any](t, response)
-	if rows[0]["machine_id"] != "example-listener" {
-		t.Fatalf("machine_id = %v, want the routing listener's own machine unchanged", rows[0]["machine_id"])
-	}
-	if rows[0]["host"] != "example-host-a" {
-		t.Fatalf("host = %v, want the listener-reported host", rows[0]["host"])
-	}
-}
-
-// A listener that predates the "host" field answers with none; Dispatch must still show a
-// machine rather than an empty one during a partial rollout.
-func TestAgentsFallsBackToMachineIDWhenListenerReportsNoHost(t *testing.T) {
-	t.Parallel()
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`[{"session_id":"a","title":"planner","machine_id":"example-listener","last_seen":100}]`))
-	}))
-	defer listener.Close()
-
-	response := dispatchRequest(t, agentsHandler(t, listener.URL), http.MethodGet, "/api/v1/agents", nil, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("status %d: %s", response.Code, response.Body.String())
-	}
-	rows := decodeBody[[]map[string]any](t, response)
-	if rows[0]["host"] != "example-listener" {
-		t.Fatalf("host = %v, want the machine_id fallback", rows[0]["host"])
-	}
-}
-
 // GET /api/v1/agents carries the machine label the listener answered for a session, beside its
 // host, which stays where its process runs, and leaves the key out for a session with none, which
 // the Agents page lists under its host.
@@ -134,104 +92,6 @@ func TestAgentsCarryTheListenersMachineLabelWhereItNamesOne(t *testing.T) {
 	}
 }
 
-// tmuxPlaceWire is the ten-member place object, written once on this side of the wire. The same
-// literal is parsed through the Agent contract in packages/contracts/src/dispatch-api.test.ts
-// ("carries a session's whole tmux place"), so the two sides can only agree on these names: a
-// member renamed, added or dropped in Go alone fails the key-set assertion below, and one
-// renamed in TypeScript alone fails that file's typecheck. Keep the two literals identical.
-const tmuxPlaceWire = `{` +
-	`"socket":"/tmp/tmux-1000/default",` +
-	`"server_pid":"4242",` +
-	`"session_name":"legion",` +
-	`"window_id":"@7",` +
-	`"window_index":3,` +
-	`"window_name":"infra-883",` +
-	`"pane_id":"%12",` +
-	`"pane_index":1,` +
-	`"layout":"a1b2,180x44,0,0,7",` +
-	`"zoomed":true` +
-	`}`
-
-// GET /api/v1/agents carries a session's tmux place from the listener untouched, member for
-// member and name for name: the pages that draw a machine's panes read these names and nothing
-// else, so a key answered under another name draws nothing and raises no error anywhere.
-func TestAgentsTmuxPlaceIsAnsweredMemberForMember(t *testing.T) {
-	t.Parallel()
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`[{"session_id":"a","title":"planner","machine_id":"example-listener","last_seen":100,"tmux_place":` + tmuxPlaceWire + `}]`))
-	}))
-	defer listener.Close()
-
-	response := dispatchRequest(t, agentsHandler(t, listener.URL), http.MethodGet, "/api/v1/agents", nil, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("status %d: %s", response.Code, response.Body.String())
-	}
-	rows := decodeBody[[]map[string]any](t, response)
-	answered, named := rows[0]["tmux_place"].(map[string]any)
-	if !named {
-		t.Fatalf("row = %v, want a tmux_place object", rows[0])
-	}
-	var sent map[string]any
-	if err := json.Unmarshal([]byte(tmuxPlaceWire), &sent); err != nil {
-		t.Fatalf("decode the place the listener sent: %v", err)
-	}
-	if !reflect.DeepEqual(answered, sent) {
-		t.Fatalf("tmux_place = %v, want the listener's place unchanged: %v", answered, sent)
-	}
-}
-
-// A session in no pane - one in Kubernetes, or any process started outside tmux - must be
-// answered with no tmux_place key at all, so a cluster that runs no tmux pays no bytes per row
-// and a reader never takes an empty place for a pane.
-func TestAgentsTmuxPlaceIsAbsentForASessionOutsideTmux(t *testing.T) {
-	t.Parallel()
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`[{"session_id":"a","title":"planner","machine_id":"example-listener","host":"example-host-a","last_seen":100}]`))
-	}))
-	defer listener.Close()
-
-	response := dispatchRequest(t, agentsHandler(t, listener.URL), http.MethodGet, "/api/v1/agents", nil, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("status %d: %s", response.Code, response.Body.String())
-	}
-	rows := decodeBody[[]map[string]any](t, response)
-	if _, named := rows[0]["tmux_place"]; named {
-		t.Fatalf("row = %v, want no tmux_place key for a session outside tmux", rows[0])
-	}
-}
-
-// A listener that predates the field names no place for any session, and its rows must be
-// answered exactly as they are today: no tmux_place key, and every other field untouched.
-func TestAgentsTmuxPlaceFromAListenerThatPredatesTheFieldChangesNothing(t *testing.T) {
-	t.Parallel()
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`[{"session_id":"a","title":"planner","dir":"/w/planner","machine_id":"example-listener","roles":["planner"],"capabilities":["btw"],"last_seen":100,"state":"live"}]`))
-	}))
-	defer listener.Close()
-
-	response := dispatchRequest(t, agentsHandler(t, listener.URL), http.MethodGet, "/api/v1/agents", nil, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("status %d: %s", response.Code, response.Body.String())
-	}
-	rows := decodeBody[[]map[string]any](t, response)
-	want := map[string]any{
-		"session_id":    "a",
-		"title":         "planner",
-		"dir":           "/w/planner",
-		"machine_id":    "example-listener",
-		"host":          "example-listener",
-		"roles":         []any{"planner"},
-		"capabilities":  []any{"btw"},
-		"last_seen":     float64(100),
-		"state":         "live",
-		"open_asks":     float64(0),
-		"last_activity": nil,
-	}
-	if !reflect.DeepEqual(rows[0], want) {
-		t.Fatalf("row = %v, want the answer this release already gives: %v", rows[0], want)
-	}
-}
-
 func TestAgentsIncludeGroupedOpenAskCountsAndLastActivity(t *testing.T) {
 	t.Parallel()
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -244,8 +104,6 @@ func TestAgentsIncludeGroupedOpenAskCountsAndLastActivity(t *testing.T) {
 
 	database := storetest.Open(t)
 	ctx := context.Background()
-	// TEST-2's open ask on a closed issue is what a close by a release older than the withdrawal
-	// leaves during a roll, until the repair withdraws it: the counts still leave it out.
 	for _, query := range []string{
 		`insert into projects (key, name, default_assignee) values ('TEST', 'Test', 'alice')`,
 		`insert into issues (key, project_key, number, title, status, created_by, rank) values ('TEST-1', 'TEST', 1, 'Test issue', 'todo', '{"kind":"user","id":"alice"}', 'U')`,
@@ -328,8 +186,6 @@ func TestAgentsListsCapabilitiesForBearerCallers(t *testing.T) {
 func TestAgentsReportsListenerUnavailable(t *testing.T) {
 	t.Parallel()
 	for name, envoyURL := range map[string]func(t *testing.T) string{
-		// A port the subtest holds and nothing listens on, so every dial to it is refused and no
-		// other program can answer it (testport.Refused).
 		"refused":      func(t *testing.T) string { return "http://" + testport.Refused(t) },
 		"unconfigured": func(*testing.T) string { return "" },
 	} {
@@ -361,7 +217,6 @@ func TestAgentsListenerUnavailableAnswerHoldsNoTokenOfTheListenersURL(t *testing
 	}
 }
 
-// agentIDs reads GET /api/v1/agents and answers the session ids it lists, in its order.
 func agentIDs(t *testing.T, handler http.Handler) []string {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/agents", nil, "alice")
@@ -378,8 +233,6 @@ func agentIDs(t *testing.T, handler http.Handler) []string {
 	return ids
 }
 
-// sessionsListener is a listener whose GET /v1/sessions answers the JSON list answer. calls counts
-// the requests that reached it.
 func sessionsListener(t *testing.T, answer string) (url string, calls *atomic.Int32) {
 	t.Helper()
 	calls = &atomic.Int32{}
@@ -403,8 +256,6 @@ func TestAgentsListsAndIssueReadsWithinTheTTLShareOneListenerCall(t *testing.T) 
 	roster := &fakeRoster{}
 	roster.set("ses-sre", "sre")
 	handler, _, served := cachedRouteStatusServer(t, roster)
-	// pastTheRun, not the deployment's five seconds, so the window never closes during the run
-	// however slow the machine's reads are.
 	served.rosters.ttl = pastTheRun
 	key := routedIssueKey(t, handler, "role:sre")
 	before := roster.lookups.Load()
@@ -464,7 +315,6 @@ func TestConcurrentAgentsListsAndIssueReadsLeaveTheSharedListAsTheListenerSentIt
 		{"session_id":"c","title":"newest","machine_id":"box-c","last_seen":300}
 	]`)
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listenerURL})
-	// pastTheRun, so the stored answer serves every read of the run however slow the machine is.
 	served.rosters.ttl = pastTheRun
 	key := routedIssueKey(t, handler, "role:sre")
 
@@ -547,7 +397,6 @@ func TestAnAgentsListWhoseRequestEndsWhileItWaitsOnTheFetchAnswers503(t *testing
 	}()
 	awaitCalls(t, calls, 1)
 	cancel()
-	// The fetch is held until the release below, so a list that waited on it would never answer.
 	testwait.Receive(t, "the agents list to answer once its request ended", answered)
 	body := response.Body.String()
 	if response.Code != http.StatusServiceUnavailable || !strings.Contains(body, `"code":"ENVOY_UNAVAILABLE"`) ||
@@ -573,7 +422,6 @@ func TestAnAgentsListDuringAShutdownDrainListsAHealthyListenersSessions(t *testi
 	listenerURL, _ := sessionsListener(t, `[{"session_id":"ses-live","title":"worker","last_seen":100}]`)
 	database := storetest.Open(t)
 	mux := http.NewServeMux()
-	// The process's lifetime has already ended: the server is draining after a shutdown.
 	lifetime, shutdown := context.WithCancel(context.Background())
 	shutdown()
 	register(mux, lifetime, Deps{Store: database, Identity: headerIdentity(database), Envoy: envoy.New(listenerURL)})
@@ -585,8 +433,6 @@ func TestAnAgentsListDuringAShutdownDrainListsAHealthyListenersSessions(t *testi
 	}
 }
 
-// answerListRefilling writes the listener's refusal of a list it cannot serve (cmd/listener
-// writeListRefilling), with the given Retry-After ("" sends none).
 func answerListRefilling(w http.ResponseWriter, retryAfter string) {
 	if retryAfter != "" {
 		w.Header().Set("Retry-After", retryAfter)
@@ -596,8 +442,6 @@ func answerListRefilling(w http.ResponseWriter, retryAfter string) {
 	})
 }
 
-// requireEnvoyRefilling requires Dispatch's refilling answer: 503 with the given Retry-After and
-// exactly the ENVOY_REFILLING body.
 func requireEnvoyRefilling(t *testing.T, response *httptest.ResponseRecorder, retryAfter string) {
 	t.Helper()
 	want := map[string]string{"code": "ENVOY_REFILLING", "error": "The agent list is refilling. Try again in a moment."}

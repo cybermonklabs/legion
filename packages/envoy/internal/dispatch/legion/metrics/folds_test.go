@@ -8,7 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 )
 
-// sampleDay is a hand-built sample part of series on day 2026-11-<day>: values, and their sum.
 func sampleDay(day int, series string, values ...float64) measures.DayPart {
 	sum := 0.0
 	for _, value := range values {
@@ -22,7 +21,6 @@ func sampleDay(day int, series string, values ...float64) measures.DayPart {
 	}
 }
 
-// showFold is a sample fold as `n=… sum=… median=… p90=…`, or `no value`.
 func showFold(fold *SampleFold) string {
 	if fold == nil {
 		return "no value"
@@ -36,18 +34,12 @@ func showFold(fold *SampleFold) string {
 	return fmt.Sprintf("n=%d sum=%g median=%s p90=%s", fold.N, fold.Sum, show(fold.Median), show(fold.P90))
 }
 
-// TestFoldSlotWaitMergesTheDaysSamplesOfItsCut: FoldSlotWait over hand-built parts of two days
-// sums the hours and reads the median and p90 off the merge of both days' samples (4 and 8.8
-// here, where the mean of the two days' medians would be 6), reads each cut's own series alone,
-// passes over a series of another name, and answers no value for a cut no part holds and for no
-// part at all; a zero part (a cut with no issue on its day) answers zero issues and no quantile.
 func TestFoldSlotWaitMergesTheDaysSamplesOfItsCut(t *testing.T) {
 	parts := []measures.DayPart{
 		sampleDay(3, SeriesHours, 4, 0),
 		sampleDay(4, SeriesHours, 10),
 		sampleDay(3, CutSeries(SeriesHours, ScopeRoots), 4),
 		sampleDay(4, CutSeries(SeriesHours, ScopeRoots)),
-		// Another eval's series, which a caller that hands over a mixed set must not see counted.
 		sampleDay(3, "architect", 100),
 	}
 	for _, one := range []struct {
@@ -68,11 +60,6 @@ func TestFoldSlotWaitMergesTheDaysSamplesOfItsCut(t *testing.T) {
 	}
 }
 
-// TestFoldIdleTimeAnswersEachRoleItsPartsHold: FoldIdleTime over hand-built parts answers each
-// role whose series the parts hold, its hours summed across the days and its median and p90 read
-// off the merged samples; a role no part holds (the tester's here) has no entry rather than a
-// zero; the no-role bar, which has no idle time, is never read; and a set holding no role of the
-// cut answers no value at all.
 func TestFoldIdleTimeAnswersEachRoleItsPartsHold(t *testing.T) {
 	parts := []measures.DayPart{
 		sampleDay(3, "architect", 2, 0, 5),
@@ -116,10 +103,6 @@ func TestFoldIdleTimeAnswersEachRoleItsPartsHold(t *testing.T) {
 	}
 }
 
-// TestTheIdleAndSlotWaitBuildersCutEachIssueByItsRoot: the day builders put every finished
-// issue's value in the all cut and in its own cut, roots or children, a zero where a role had no
-// idle hour, so the folds of the built parts read what the issues hold; the builders of a day with
-// no issue build zero parts in every cut.
 func TestTheIdleAndSlotWaitBuildersCutEachIssueByItsRoot(t *testing.T) {
 	day := time.Date(2026, 11, 3, 0, 0, 0, 0, time.UTC)
 	finished := []IssueFacts{
@@ -167,9 +150,6 @@ func TestTheIdleAndSlotWaitBuildersCutEachIssueByItsRoot(t *testing.T) {
 	}
 }
 
-// TestSplittingDayBuildsEachRootFigureInTheAllAndRootsCuts: RootFigures names the splitting eval's
-// series that count finished roots alone, and SplittingDay builds each of them in the all and the
-// roots cut and in no children cut, so the list and the builder cannot drift apart.
 func TestSplittingDayBuildsEachRootFigureInTheAllAndRootsCuts(t *testing.T) {
 	day := time.Date(2026, 11, 3, 0, 0, 0, 0, time.UTC)
 	started := day

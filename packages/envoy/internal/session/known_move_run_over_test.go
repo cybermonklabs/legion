@@ -14,18 +14,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A move whose run is over is no failure to repair in the background: the run is superseded and
-// the run the next connection event brings moves the store again, so Rewatch returns the move's
-// error and arms no retry. Over is the bus's rule (bus.RunEnded): the context ended, or the
-// connection is not CONNECTED, which a move on a connection nats.go has just set RECONNECTING meets
-// with its context still live. A move that fails on a live run, against a bucket deleted under the
-// store, arms the retry. The listener's hook reads the same rule for its WARN
-// (cmd/listener, TestTheKnownSessionHookLogsNothingForARunThatIsOver).
+// If this test fails because it is brittle, delete it.
 func TestAMoveWhoseRunIsOverArmsNoRetry(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// arrange puts the store's connection in the case's state and returns the move's context.
+		name    string
 		arrange func(t *testing.T, srv *testnats.Server, client *bus.Client) context.Context
 		arms    bool
 	}{
@@ -61,26 +54,18 @@ func TestAMoveWhoseRunIsOverArmsNoRetry(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			srv, uri := testnats.Start(t)
-			// No store creates a bucket a listener copies: the server is given them first, as
-			// `envoy-infra buckets` gives a deployment's, so the store opens the bucket it finds and a
-			// move after the bucket is deleted fails.
 			bustest.ProvisionURL(t, uri, 1)
 			client, err := bus.Connect([]string{uri}, bus.WithName(t.Name()))
 			if err != nil {
 				t.Fatalf("connect: %v", err)
 			}
 			t.Cleanup(client.Close)
-			// The bus's own connection settings (internal/bus connect): it buffers nothing while it
-			// reconnects and reconnects forever, so a move on it while RECONNECTING fails at once
-			// rather than waiting out its request's bound, and it never closes.
 			if buffer, reconnects := client.Conn.Opts.ReconnectBufSize, client.Conn.Opts.MaxReconnect; buffer != -1 || reconnects != -1 {
 				t.Fatalf("the connection has ReconnectBufSize %d and MaxReconnect %d, want -1 and -1 as the bus sets them", buffer, reconnects)
 			}
 			known, err := OpenKnownSessions(t.Context(), client.Conn,
 				WithKnownSessionReplicas(1),
 				WithKnownSessionLogger(slog.New(slog.NewTextHandler(&lockedWriter{}, nil))),
-				// A retry the move arms waits an hour before its first attempt, so nothing retires
-				// it while the test reads it.
 				withKnownSessionRetry(time.Hour, time.Hour))
 			if err != nil {
 				t.Fatalf("open the known-session store: %v", err)

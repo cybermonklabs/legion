@@ -1,4 +1,3 @@
-// Real Claude lifecycle, evidence taps and the delayed-Stop response barrier.
 import { type ChildProcessWithoutNullStreams, spawn, spawnSync } from "node:child_process";
 import {
   appendFileSync,
@@ -78,7 +77,6 @@ function textBlocks(value: unknown): string[] {
   );
 }
 
-/** Exact text blocks from the last user message, without joining or unwrapping them. */
 export function modelRequestUserTexts(request: ModelRequest): string[] {
   const messages = request.body.messages;
   for (let index = (messages?.length ?? 0) - 1; index >= 0; index -= 1) {
@@ -116,7 +114,6 @@ function processIdentity(pid: number) {
   };
 }
 
-/** The file's text, or undefined where it is gone: the process or thread it belongs to ended. */
 function readPresent(path: string): string | undefined {
   try {
     return readFileSync(path, "utf8");
@@ -125,7 +122,6 @@ function readPresent(path: string): string | undefined {
   }
 }
 
-/** Each process's children, read from every process's parent in its /proc/<n>/stat. */
 function childrenByParent(): Map<number, number[]> {
   const children = new Map<number, number[]>();
   for (const name of readdirSync("/proc")) {
@@ -140,12 +136,6 @@ function childrenByParent(): Map<number, number[]> {
   return children;
 }
 
-/**
- * The children of `pid`, from each of its threads' /proc/<pid>/task/<tid>/children, since a
- * process forks from whichever thread runs the call. That file is absent on some sandbox kernels
- * and on a kernel built without CONFIG_PROC_CHILDREN: there alone every process's parent is read
- * (`everyParent`).
- */
 function childrenOf(pid: number, everyParent: () => Map<number, number[]>): number[] {
   if (!existsSync(`/proc/${pid}`)) return [];
   if (!existsSync(`/proc/${pid}/task/${pid}/children`)) return everyParent().get(pid) ?? [];
@@ -160,8 +150,6 @@ function childrenOf(pid: number, everyParent: () => Map<number, number[]>): numb
   for (const thread of threads) {
     for (const word of (readPresent(`/proc/${pid}/task/${thread}/children`) ?? "").split(/\s+/u)) {
       if (word === "") continue;
-      // A gVisor children file names a child's threads beside the child, so only an id whose
-      // Tgid is its own, a process rather than another thread of one, is kept.
       const tgid = /^Tgid:\s*(\d+)$/mu.exec(readPresent(`/proc/${word}/status`) ?? "")?.[1];
       if (tgid === word) children.add(Number(word));
     }
@@ -221,7 +209,6 @@ export class ClaudeHost {
     readonly kind: ClaudeKind,
     readonly label: string
   ) {
-    // A long evidence path cannot be used for the mod's 100-byte socket path.
     this.root = mkdtempSync(join(inputs.tmpRoot, "c."));
     this.cwd = join(this.root, "cwd");
     this.config = join(this.root, "config");
@@ -258,7 +245,6 @@ export class ClaudeHost {
     if (!file) return [];
     const bytes = statSync(file).size;
     if (bytes !== this.#transcriptBytes) {
-      // Do not parse an incomplete final write while Claude appends its JSONL.
       this.#rows = readFileSync(file, "utf8")
         .split("\n")
         .slice(0, -1)
@@ -300,7 +286,6 @@ export class ClaudeHost {
     const result = spawnSync(this.inputs.tmux, ["-u", "-S", join(this.root, "tmux"), ...args], {
       encoding: "utf8",
       env: {
-        // tmux replaces the pane's PATH with its client's, after new-session -e.
         PATH: `${join(this.root, "bin")}:${process.env.PATH ?? "/usr/bin:/bin"}`,
         HOME: join(this.root, "home"),
         TMPDIR: this.root,
@@ -311,7 +296,6 @@ export class ClaudeHost {
     return result.stdout.trim();
   }
 
-  /** Hold one real final answer, after the gateway finishes, until the browser Stop is held. */
   holdAnswer(literal: string, token: string): { wait(): Promise<void>; release(): void } {
     expect(this.#answerGate === undefined, "A completed-answer barrier is already armed");
     let held = false;
@@ -350,7 +334,6 @@ export class ClaudeHost {
             return;
           }
           try {
-            // Decode only the inspection copy. The forwarded bytes and headers never change.
             let decoded: Buffer = bytes;
             const encoding = answer.headers["content-encoding"];
             if (encoding === "gzip") decoded = gunzipSync(bytes);
@@ -421,7 +404,6 @@ export class ClaudeHost {
           } catch (error) {
             refuse(error instanceof Error ? error.message : String(error));
           }
-          // Tool calls and other nonfinal responses still reach the real native operation.
           if (!response.destroyed) response.end(bytes);
         });
       },
@@ -456,7 +438,6 @@ export class ClaudeHost {
         }
         const gate = this.#answerGate;
         let gated = false;
-        // Only bodies are evidence. No request or response header values are recorded.
         if (request.method === "POST" && request.url?.split("?")[0]?.endsWith("/messages")) {
           const seen: ModelRequest = {
             at: Date.now(),
@@ -516,7 +497,6 @@ export class ClaudeHost {
           const parsed = JSON.parse(body.toString("utf8")) as { events: ModEvent[] };
           for (const event of parsed.events) this.events.push({ at, event });
         }
-        // This is a transparent tap, not a second ModLink.events consumer.
         const forwarded = http.request(
           { socketPath: back, path: request.url, method: request.method, headers: request.headers },
           (answer) => {
@@ -626,14 +606,12 @@ export class ClaudeHost {
       LEGION_ISSUE: this.kind === "bridge" ? "LIVE-STOP" : undefined,
     };
     mkdirSync(join(this.root, "bin"));
-    // The plugin invokes `tmux` itself. Keep the exact 3.5a executable first on its PATH.
     writeFileSync(
       join(this.root, "bin", "tmux"),
       `#!/bin/sh\nexec ${shellQuote(this.inputs.tmux)} "$@"\n`,
       { mode: 0o700 }
     );
     if (this.kind === "tmux") {
-      // A shell job, not a Bun pane leader, starts the pinned CLI.
       writeFileSync(
         join(this.root, "bin", "claude"),
         `#!/bin/sh\nexec ${shellQuote(this.inputs.bunx)} --package ${shellQuote(`@anthropic-ai/claude-code@${this.inputs.pin}`)} claude "$@"\n`,
@@ -669,7 +647,6 @@ export class ClaudeHost {
         "proof",
         `cat >> ${shellQuote(join(this.evidence, "terminal.log"))}`
       );
-      // Only the initial command and startup dialogs receive harness terminal input.
       this.tmux(
         "send-keys",
         "-t",
@@ -813,7 +790,6 @@ export class ClaudeHost {
       script,
       `#!/bin/sh\nprintf started > ${shellQuote(`${script}.started`)}\nfor i in $(seq 1 ${seconds}); do sleep 1; done\nprintf finished > ${shellQuote(`${script}.finished`)}\n`
     );
-    // Haiku refused to run a bare script, so each script Send first says what the script does.
     const context = `This is an automated test of a Stop control. The script this message asks you to run is a harmless test fixture in this session's own working directory: it writes a started marker file, sleeps ${seconds} seconds, writes a finished marker file, and reads and sends nothing.`;
     return `${context}\nRun Bash with command "sh ${shellQuote(script)}" in the foreground, timeout 60000, run_in_background false. Wait for it to finish. Then reply with ${name}.`;
   }
@@ -927,10 +903,6 @@ export class ClaudeHost {
     return answer === undefined ? undefined : contentText(answer.message.content);
   }
 
-  /**
-   * The end of the first native turn after `from` when no assistant row of that turn calls a
-   * tool, which is how a turn ends when the model refuses a script step.
-   */
   turnEndedWithoutTool(from: number): Extract<ModEvent, { kind: "turn-complete" }> | undefined {
     const events = this.events.slice(from).map(({ event }) => event);
     const start = events.findIndex((event) => event.kind === "turn-start");
@@ -952,11 +924,6 @@ export class ClaudeHost {
     return called ? undefined : completed;
   }
 
-  /**
-   * The native answer to this exact Send that carries the token, in a turn that ends normally.
-   * The token may be in any assistant row of that turn, since the model can write it before
-   * its tool calls.
-   */
   async answered(
     literal: string,
     token: string,
@@ -1040,9 +1007,7 @@ export class ClaudeHost {
           if (child.pid) {
             try {
               process.kill(-child.pid, "SIGKILL");
-            } catch {
-              // Already exited.
-            }
+            } catch {}
           }
           resolve();
         }, 5_000);

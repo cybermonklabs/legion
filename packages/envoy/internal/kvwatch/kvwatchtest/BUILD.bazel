@@ -6,6 +6,8 @@ go_library(
         "following.go",
         "held_stream_read.go",
         "kvwatchtest.go",
+        "read_wait.go",
+        "window.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest",
     visibility = ["//packages/envoy:__subpackages__"],

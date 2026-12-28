@@ -1,34 +1,17 @@
-// The backstop under every rule of `log-text.ts`: the secrets this process holds, and the scrub the
-// clients pass their printed surfaces through (each client's changelog names which: envoy-client's
-// error and reason texts, pi-envoy's logger, notices and tool answers, claude-envoy's process
-// streams, cipher-client's refusal text). The rules name nothing a peer or a setting wrote; the
-// scrub catches what a rule let through anyway, such as a server at the wrong URL that echoes the
-// bearer it was sent inside a refusal the client prints as guidance. A line that holds no held
-// secret comes back as the same string, byte for byte.
-
 export const WITHHELD = "<withheld>";
 
 export const SCRUB_RUN = 10;
 
-/** The shortest value held: a shorter one cannot be told from ordinary words of a line, and the
- *  secrets held (tokens, keys, seeds) are far longer. */
 const SHORTEST_HELD = SCRUB_RUN;
 
-/** How long a value held with a lapse is held past it: a server that echoes a token it was sent
- *  (a broker at the wrong URL, in a refusal printed as guidance) answers within this of the
- *  token's lapse, and a process that trades a new token every few minutes holds each one this long
- *  rather than for its whole life. */
 export const HELD_PAST_LAPSE_MS = 60 * 60_000;
 
 interface Held {
   readonly values: Set<string>;
-  /** Every run of {@link SCRUB_RUN} characters of every held value: a run of 10 or more of a held
-   *  value's characters stands in a line only where one of these does. */
   readonly windows: Set<string>;
   readonly forgets: Map<string, number>;
 }
 
-/** One registry per process, whichever copy of this module a bundle carries. */
 const KEY = Symbol.for("@legion/contracts/held-secrets");
 
 function held(): Held {
@@ -43,8 +26,6 @@ function addWindows(windows: Set<string>, value: string): void {
   }
 }
 
-/** Forgets each value whose time `forgets` names has come, and builds the windows again from the
- *  values left: two values can share a window, so one value's windows cannot be taken out alone. */
 function forgetLapsed(registry: Held, now: number): void {
   let forgot = false;
   for (const [value, at] of registry.forgets) {
@@ -58,18 +39,6 @@ function forgetLapsed(registry: Held, now: number): void {
   for (const value of registry.values) addWindows(registry.windows, value);
 }
 
-/**
- * Holds `value`, a secret this process read or was handed (a broker token, a Dispatch token, an
- * identity token, a session's JWT, the contents of a secret file), so the scrub takes it out of
- * every line printed from now on. A value shorter than 10 characters is left as it is. Returns
- * `value`, so a reader can hold what it answers in one step.
- *
- * A value that stops being good at `lapsesAt` (a token's expiry, as a `Date` or epoch
- * milliseconds) is held {@link HELD_PAST_LAPSE_MS} past it and then forgotten, so a process that
- * trades for tokens all its life holds the few of the last hours, not every one. One held with no
- * lapse is held for the process's life. Holding a value again holds it for the longer of the two:
- * for life where either says so. Each call forgets what has lapsed by then.
- */
 export function holdSecret(value: string, lapsesAt?: Date | number): string {
   if (value.length < SHORTEST_HELD) return value;
   const registry = held();
@@ -96,13 +65,6 @@ function decoded(text: string): string {
   }
 }
 
-/**
- * Holds what a configured URL's user info is: its user and its password as written and as
- * decoded, and the `Authorization: Basic` value Bun's fetch builds of them and sends to that URL
- * where no header of the caller's replaces it (the base64 of the decoded `user:password`). A
- * server at that URL that echoes the header, or the URL, prints none of them. A URL with no user
- * info, or a value that is no URL, holds nothing. Returns `url`.
- */
 export function holdUrlUserinfo(url: string): string {
   let parsed: URL;
   try {
@@ -127,14 +89,6 @@ export function forgetHeldSecrets(): void {
   registry.forgets.clear();
 }
 
-/**
- * `text` with every held secret, and every run of 10 or more characters of one, replaced by
- * `<withheld>`. A run of 10 or more of a held value's characters stands in a line only where one of
- * that value's 10-character windows does, so the scan looks each of the line's windows up in the
- * one set every held value's windows were put in when it was held: linear in the line's length,
- * whatever the secrets' length. Each window found is withheld, and overlapping or touching ones
- * are one stretch. A text with none comes back as itself.
- */
 export function scrub(text: string): string {
   const { windows } = held();
   if (windows.size === 0 || text.length < SCRUB_RUN) return text;
@@ -158,13 +112,6 @@ export function scrub(text: string): string {
 
 const SCRUB_DEPTH = 8;
 
-/**
- * `error` with its message, stack and every string field of its own scrubbed in place, the
- * fields of a plain object or array it holds (an `EnvoyApiError`'s `details.responseBody`), and
- * every error it holds, its cause among them, for an error a host prints whole: Bun's console
- * prints an error's own fields beside its message. Anything that is no error is left as it is. A
- * field that cannot be written (a frozen object's) is left as it is.
- */
 export function scrubError<T>(error: T): T {
   scrubErrorIn(error, new WeakSet(), 0);
   return error;
@@ -215,11 +162,6 @@ function scrubFields(value: object, seen: WeakSet<object>, depth: number): void 
 
 type Write = (chunk: unknown, ...rest: unknown[]) => boolean;
 
-/**
- * Passes every write to this process's stdout and stderr through the scrub, for a process of its
- * own (Claude Code's channel server and hooks): a string or a UTF-8 chunk that holds no held
- * secret is written as it came, byte for byte. Installing twice installs once.
- */
 export function scrubProcessStreams(): void {
   for (const stream of [process.stdout, process.stderr]) {
     const marked = stream as typeof stream & { [KEY]?: true };

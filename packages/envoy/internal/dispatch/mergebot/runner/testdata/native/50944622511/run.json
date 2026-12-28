@@ -1,0 +1,9 @@
+{
+  "id": 50944622511,
+  "run_attempt": 1,
+  "event": "pull_request",
+  "head_branch": "infra-6469/least-ci",
+  "head_sha": "7cce7e776e7c22138159ad387142005e4ea56dd0",
+  "status": "completed",
+  "conclusion": "failure"
+}

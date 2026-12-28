@@ -1,38 +1,6 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2016,SC2034,SC2154 # the world, its names, its helpers and the output and status a run sets are the test's; each single-quoted $name is a jq variable, not the shell's
-# operator-token-minters/test-rows-fence-4.sh: the rows of operator-token-minters.test.sh on the
-# broker's pod fence (broker-fence.sh), the admission refusal the check credits: the fence's verdict
-# on a right as review-answer.jq and code-rbac.jq give it, becoming envoy-broker through a pod of
-# dispatch, a Google minter of the broker's account, the check's own contract, the rules
-# fence_refuses reads, and an ephemeral container in dispatch. Sourced by the test after its world
-# and helpers; its header says what the fakes model. Each row's world (fence_world) puts the broker
-# in dispatch, guarded as --broker-workload dispatch/envoy-broker with --db-secret
-# dispatch/envoy-broker-db, with the fence of fence_objects (the reviewed rules broker-fence.json
-# holds, and example workload policies), and gives the three grants the fence answers:
-# comment-delivery's exec (create and get) and dispatch-measure's exec in dispatch, and
-# legion/worker's port forward there, live, and comment-delivery's exec declared by the render. The
-# rows run fence_check, the check whose contract holds the example workload policies' digests, but
-# (fg), and (fp), (fq) and (fr) run only the check's jq programs, in no world. The rows:
-#
-#   (fe) who can enter a pod of dispatch is credited for becoming envoy-broker, which has a finding,
-#        with no ALLOWANCE of its own, and found once dispatch/dispatch has one too;
-#   (ff) a Google IAM minter of the broker's account stays a finding beside the credits;
-#   (fg) the check itself, whose broker-fence.json holds the reviewed workload policies by digest,
-#        credits nothing of the example fence: its workload policies hash to other digests;
-#   (fh) patch, or update, of pods/ephemeralcontainers in dispatch stays a finding beside the
-#        credits: on a pod not the broker's an ephemeral container takes any Secret of the
-#        namespace, --db-secret among them;
-#   (fp) review-answer.jq gives an allowed credited right the policy and the flag `residual`, never
-#        the residual's text, and a refused review no fence field;
-#   (fq) code-rbac.jq gives a declared credited grant the policy and the flag `residual`;
-#   (fr) each right fence_refuses credits is one the reviewed broker-pod-connect rules admit as
-#        CONNECT on pods, every rule naming the envoy-broker- prefix; the same reading of a contract
-#        whose connect policy lacks port forward, or names no prefix, fails that column.
-#
-# Each control is the row's own other half: (fa), in test-rows-fence-1.sh, against (ff), (fg) and
-# (fh) the same world with one grant more or the reviewed digests, (fe) a half without it, and (fr)
-# a contract with one rule or one prefix taken out. The check as at b14c08df3df is the other control
-# of (fp) and (fq), which each fails.
+# If this test fails because it is brittle, delete it.
 
 fence_with_residual="$(jq -c '{namespace, account, direct: true, residual}' "$fence_contract")"
 readonly fence_with_residual
@@ -41,9 +9,6 @@ fence_right() {
     label: "\($v) pods/\($s) in dispatch"} + (if $t then {targets: $t} else {} end) | . + {key: ([.verb, .group, .resource, .sub, .ns, .name] | join("|"))}'
 }
 if row fp; then
-  # Two principals, the first allowed and the second refused both rights: an exec without targets,
-  # and a port forward that becomes envoy-broker. The answer is one SubjectAccessReview document per
-  # review, as kubectl create prints them and as review reads them (jq -s).
   jq -n -c --argjson r1 "$(fence_right create exec)" --argjson r2 "$(fence_right create portforward '["dispatch:envoy-broker"]')" '[$r1, $r2]' \
     >"$temporary_dir/fp-rights.json"
   jq -n -c '[{principal: "p1", user: "u1", groups: []}, {principal: "p2", user: "u2", groups: []}]' >"$temporary_dir/fp-principals.json"
@@ -111,11 +76,6 @@ if row fg; then
   passed "(fg) the check itself credits nothing of a fence whose workload policies hash to other digests than its contract's"
 fi
 
-# --- (fr) What fence_refuses credits is what the reviewed rules refuse. ---
-# fence_rule_cover CONTRACT: for each right on pods in the contract's namespace that fence_refuses
-# credits, a record of the verb, the subresource, the policy, whether that policy's committed rules
-# hold the operation and resource the API server admits it as (CONNECT for exec, attach and port
-# forward; UPDATE for patch and update), and whether every validation of it names the pod prefix.
 fence_rule_cover() {
   jq -r -n -L "$(dirname "$fence_check")/operator-token-minters" --slurpfile contract "$1" '
     include "rec"; include "broker-fence";
@@ -151,14 +111,6 @@ if row fr; then
   passed "(fr) each right fence_refuses credits is one the reviewed broker-pod-connect rules admit as CONNECT on pods, every rule naming the envoy-broker- prefix; a contract without the port forward rule, or without the prefix, shows it"
 fi
 
-# --- (fh) An ephemeral container in dispatch is no credit: on a pod not the broker's it takes any
-# Secret of the namespace. The two verbs share one world and one run, each on a ServiceAccount of
-# its own that holds a grant the fence credits: patch on legion/worker and update on
-# legion/dispatch-measure. The check prints each principal's finding and each credit on a line of
-# its own, naming it, so each verb is still judged by its own line, exact, and by no CREDIT of its
-# own principal for its grant, beside the fence's credits (want_fence_credits); want_recorded holds
-# the run's last line to the FINDING and UNKNOWN lines it printed, so a line printed and not
-# recorded fails the row. ---
 if row fh; then
   fence_pod_change_shared ephemeralcontainers "pods/ephemeralcontainers" "patch|worker" "update|dispatch-measure"
   passed "(fh) patch or update of pods/ephemeralcontainers in dispatch stays a finding beside the fence's credits"

@@ -1,8 +1,3 @@
-/** The one reference the hover-preview rows read: a comment on one issue naming another.
- *
- *  Two spec files share it: `hover-preview.stub.e2e.ts`, whose rows read only what the page
- *  draws, and `hover-preview.e2e.ts`, which holds the phone row the `iphone` project runs.
- */
 import { createComment, createIssue, createProject, patchIssue } from "./api";
 
 const agent = {

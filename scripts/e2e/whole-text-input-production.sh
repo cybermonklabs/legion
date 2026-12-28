@@ -1,15 +1,6 @@
 #!/usr/bin/env bash
-# Runs the whole-text browser rows at the commit production reports, without addressing production.
-# Needs a full commit SHA, an absolute writable TMPDIR, DISPATCH_E2E_PG_BIN naming a local
-# Postgres installation with pgvector, and bash, git, bun, bunx, node, go, psql, python3,
-# openssl, flock and standard coreutils. Run as a non-root user with Chromium's system libraries.
-# The pinned Playwright Chromium must already be downloaded (bun run e2e:install).
-# Fetches one commit from the public repository and installs its frozen Bun dependencies.
-# Playwright's existing globalSetup starts the real Go Dispatch and a Postgres of the run's own.
-# Keeps reports and saved-Markdown attachments under TMPDIR, and removes only its own checkout.
-#
-#   DISPATCH_E2E_PG_BIN=<absolute Postgres bin directory> TMPDIR=<absolute scratch directory> \
-#     bash scripts/e2e/whole-text-input-production.sh <full commit SHA>
+
+
 set -euo pipefail
 
 refuse() {
@@ -65,8 +56,6 @@ tree=$work/repo
 
 stage=fetch
 repository=https://github.com/cybermonklabs/legion.git
-# `git -C` does not override these: an inherited one would point the commands below at the
-# caller's repository, index or object store instead of the fresh checkout.
 unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_OBJECT_DIRECTORY \
   GIT_ALTERNATE_OBJECT_DIRECTORIES
 git init --quiet "$tree"
@@ -81,8 +70,6 @@ printf 'commit=%s\ndriver=%s\ncheckout=%s\n' "$actual" "$driver" "$tree" > "$evi
 [ -f "$tree/$driver" ] || refuse "$commit does not hold $driver"
 cmp -s "$self" "$tree/$driver" || refuse "run the copy of $driver from $commit, not a different revision"
 
-# A shell's database, deployed server, prebuilt server or stack manifest must not redirect this run.
-# Keep only the explicitly supplied Postgres installation and browser cache from those namespaces.
 mapfile -t inherited < <(compgen -e)
 for name in "${inherited[@]}"; do
   case "$name" in
@@ -101,8 +88,6 @@ required_bun=$(< .bun-version)
 bun install --frozen-lockfile --ignore-scripts
 cd packages/dispatch
 
-# These rows seed nine inserted-text shapes and seven single-line compositions in the outer item.
-# Escape literal titles before joining them, rather than maintaining a regex beside the titles.
 titles=(
   'words put in as one inserted text in the outer item of - - Bravo keep every character @firefox @webkit'
   'words with no line break an input method composes in the outer item of - - Bravo keep every character'
@@ -116,18 +101,15 @@ pattern=$(node -e '
 export PLAYWRIGHT_JSON_OUTPUT_FILE="$evidence/report.json"
 stage=browser-rows
 status=0
-# The spec file goes first: Playwright's --project takes a list, and reads a file written after it
-# without `=` as one more project name.
-# Under pipefail a failure of Bun or of tee leads to the `||`: keep Bun's status where it failed,
-# else tee's, so a log tee could not write fails the run too.
-bun run e2e -- 'e2e/whole-text-input\.e2e\.ts$' --project=chromium --workers=1 --retries=0 \
-  -g "$pattern" \
-  --reporter=list,json,./e2e/failure-reporter.ts --output="$evidence/test-results" \
-  2>&1 | tee "$evidence/playwright.log" ||
+{
+  bun run build:contracts &&
+    bun --bun run build:web &&
+    bunx playwright test --config e2e/playwright.config.ts 'e2e/whole-text-input\.e2e\.ts$' --project=chromium --workers=1 --retries=0 \
+      -g "$pattern" \
+      --reporter=list,json,./e2e/failure-reporter.ts --output="$evidence/test-results"
+} 2>&1 | tee "$evidence/playwright.log" ||
   status=$((PIPESTATUS[0] ? PIPESTATUS[0] : PIPESTATUS[1]))
 
-# Playwright fails an empty selection itself. Also read the report, so skipped rows, a changed
-# title or a successful exit without any executed row cannot be recorded as a successful check.
 stage=report
 report_status=0
 node - "$evidence/report.json" "${titles[@]}" <<'JS' || report_status=$?

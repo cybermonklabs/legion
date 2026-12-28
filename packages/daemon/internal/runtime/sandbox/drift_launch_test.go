@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// movedControllerReservation is the controller pod's reservation with another CPU request, the
-// kind's own and nothing the daemon derives (movedReservation is the issue pod's).
 func movedControllerReservation(o *Options) {
 	resources := reservations()
 	resources.Controller.Requests[corev1.ResourceCPU] = resource.MustParse("5")
@@ -26,7 +24,6 @@ func movedControllerReservation(o *Options) {
 	o.Resources = resources
 }
 
-// microVMChanged is a microvm project under testMicroVM's block, with edit applied to that block.
 func microVMChanged(edit func(*MicroVM)) func(*Options) {
 	return func(o *Options) {
 		sandboxBlock(SandboxMicroVM)(o)
@@ -34,49 +31,14 @@ func microVMChanged(edit func(*MicroVM)) func(*Options) {
 	}
 }
 
-// A pod no round covers (roundCovers) is replaced by its next launch for every kind of drift, as
-// every launch did before the round existed. Every facet of the pod itself but the account reaches
-// that launch as a moved address (movedInPod,
-// TestTheControllersPodIsNotLeftBehindByAConfigurationItCannotCarry); the kinds of drift that do
-// not are the account, which the launch reads itself (accountDrift,
-// TestALaunchKeepsAnAccountDriftedPodARoundCoversAndReplacesOneNoRoundCovers), and the shape its
-// template was built from — the image, the kind's own reservation, an operator volume or mount,
-// the disk size and the sandbox, each a key of podShapeRecord — which the launch reads through the
-// same one computation the round's reasons are named from (shapeDrift). Nothing else would:
-// PodDrift answers nothing for such a pod, so no round is ever opened over it, and a launch that
-// kept it would leave the project controller running for ever in a pod the deployment has moved
-// away from, on the image, reservation, volumes, mounts, disk and sandbox it was created with.
-//
-// The controller's pod runs in the project's sandbox (SandboxConfig.Controller), so the sandbox key
-// of its shape moves with the project's type and with the microvm block it runs in, and with
-// nothing else: a project moved to microvm has the controller's next launch replace its gVisor pod
-// with a microVM one, and a project moved back has it replace its microVM pod with a gVisor one; a
-// microvm block or a canary list added to a gVisor project moves nothing, and nor does a change of
-// the block's storage class, which the controller's disk is not on (diskSpec), where a change of
-// the block's metadata endpoint, runtime class or guest memory replaces a microVM controller's pod.
-//
-// A launch that installs a stale-plugin pair into such a pod (spec.Plugins, LEGION-164) reads the
-// image of its shape alone (podImageDrift). A pod built on another image is replaced: the install
-// reaches neither the legion launcher that runs as the pod's process 1 nor its Oh My Pi, so the
-// launch's agent is started plain in a fresh pod on the configured image, whose own plugins are
-// already current, and nothing is installed. A pod whose reservation alone moved is kept, as it
-// always was, and the pair is installed into it: the install, not a fresh pod, is what brings that
-// agent onto the current plugin. So is a gVisor pod after the project moved to microvm on the same
-// image, and on another image that launch replaces it with a microVM pod. And a daemon restarted
-// on the configuration its pod was built from replaces nothing — the failure that would matter
-// most here, since it would rebuild the controller's pod at every launch of it.
 func TestALaunchReplacesAPodNoRoundCoversWhoseShapeHasDrifted(t *testing.T) {
 	t.Parallel()
 	plugins := &runtime.PluginInstall{PiLegion: "9.7.0", PiEnvoy: "9.6.1", Contract: 24}
 	for name, tc := range map[string]struct {
-		// was is the configuration the controller's pod is built on, testOptions' where nil, and
-		// now the one the daemon is restarted on.
 		was, now func(*Options)
 		plugins  *runtime.PluginInstall
 		replaced bool
-		// key is the shape the pod the launch leaves is built from: the configuration now reads,
-		// in the sandbox the project's type now gives the controller.
-		key podShapeKey
+		key      podShapeKey
 	}{
 		"the same configuration":   {now: func(*Options) {}, key: controllerInGVisor},
 		"another image":            {now: func(o *Options) { o.Image = nextImage }, replaced: true, key: controllerInGVisor},
@@ -137,6 +99,7 @@ func TestALaunchReplacesAPodNoRoundCoversWhoseShapeHasDrifted(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			var options []rigOption
 			if tc.was != nil {
 				options = append(options, withOptions(tc.was))
@@ -177,9 +140,6 @@ func TestALaunchReplacesAPodNoRoundCoversWhoseShapeHasDrifted(t *testing.T) {
 				t.Errorf("the kept pod's template records %s, want the shape that pod was built from, %s", shape(), built)
 			}
 			if tc.replaced {
-				// The launch itself ended the pod it found: the Sandbox names that pod as the one
-				// the daemon replaced, the pod of the Sandbox's name is now another, and the claim
-				// runs in that one, on the configured image.
 				if named := g.sandbox(loc.Sandbox.Name).Annotations[displacedAnnotation]; named != loc.Sandbox.PodUID {
 					t.Errorf("the Sandbox names %q as the pod the daemon replaced, want the controller's old pod %s", named, loc.Sandbox.PodUID)
 				}
@@ -203,8 +163,6 @@ func TestALaunchReplacesAPodNoRoundCoversWhoseShapeHasDrifted(t *testing.T) {
 				}
 			}
 			if tc.plugins != nil {
-				// A kept pod's installing launch starts through the install wrapper; a replaced
-				// pod's starts the agent plain, since its fresh copies are already current.
 				start := lastStart(t, g, controllerToken)
 				if start.Generation != spec.Generation {
 					t.Fatalf("the controller's last start is generation %d, want this launch's %d", start.Generation, spec.Generation)
@@ -224,15 +182,6 @@ func TestALaunchReplacesAPodNoRoundCoversWhoseShapeHasDrifted(t *testing.T) {
 	}
 }
 
-// The same five keys over a pod a round does cover: an issue pod whose shape has moved is kept by
-// every launch into it, whatever moved, and keeps working until a release of it, since every key
-// of the shape drains. This is the direction that must never break — replacing an issue pod where
-// it stands ends every role's turn in it and deletes the disk they work on, with everything
-// unpushed (INFRA-484) — and the four keys beside the image reach a launch through nothing but
-// shapeDrift, which a pod a round covers is never read by (relaunch, roundCovers). A launch
-// installing a stale-plugin pair into an issue pod on another image keeps it too, and installs the
-// pair into it, where the same launch into the controller's pod replaces that pod (podImageDrift,
-// TestALaunchReplacesAPodNoRoundCoversWhoseShapeHasDrifted).
 func TestALaunchKeepsAnIssuePodWhateverOfItsShapeMoved(t *testing.T) {
 	t.Parallel()
 	plugins := &runtime.PluginInstall{PiLegion: "9.7.0", PiEnvoy: "9.6.1", Contract: 24}
@@ -282,14 +231,6 @@ func TestALaunchKeepsAnIssuePodWhateverOfItsShapeMoved(t *testing.T) {
 	}
 }
 
-// An installing launch into the controller's pod reads one key of that pod's shape alone, the
-// image it was built from (podImageDrift), and reads it as the data the shape holds: from the
-// recorded shape where the template records one, and from the template's own containers where it
-// records none, as a Sandbox written before shapes were recorded is compared (templateImageDrift).
-// A shape whose other keys alone moved has drifted (podShapeDrift), but not in its image. A
-// recorded shape this daemon cannot read names no image, so it answers no image drift either:
-// what the launch does with such a pod is keptBy's, which cannot read that record and replaces
-// the pod.
 func TestPodImageDriftReadsTheImageAPodWasBuiltFrom(t *testing.T) {
 	t.Parallel()
 	shapeOn := func(image, cpu string) string {
@@ -339,27 +280,6 @@ func TestPodImageDriftReadsTheImageAPodWasBuiltFrom(t *testing.T) {
 	}
 }
 
-// A launch into a live drifted pod keeps the pod (relaunch) and starts the role in it. Two of the
-// drift facets that reach a round are configuration the role's own start command is built from,
-// not only configuration the pod carries: the secrets broker's enrollment, which puts the shim's
-// three agent-secrets flags in the start (launcher.go, launcherCommand), and a named role's
-// overlay, which puts the file in the generation's PI_CONFIG_FILES (roleOperatorEnv). A pod
-// created before either moved carries neither the token volume and key directory those flags name
-// nor the mount that overlay file is under, so the role is started against a pod it is not in:
-// `legion worker-shim` stats --agent-secrets-key-dir and --pod-token-file and exits 1 when either
-// is absent (shim.ReadAgentSecretsFlags), and Oh My Pi refuses to start on a PI_CONFIG_FILES entry
-// that is not there.
-//
-// That process never registers, so its claim never answers the round it was started for, and a
-// round waits for every claim of its pod with a session that it asks, a launching claim among
-// them (daemon's sessionClaims, roundAsks). The round that would have replaced the pod is
-// therefore blocked by the pod it is replacing — a resume or a relaunch starts a claim into that
-// pod while the round is open — and only an operator drain ends it, which is the outage this
-// issue exists to end.
-//
-// The launch must therefore not start a role against configuration its pod cannot carry: either it
-// starts the role as the pod it is in was built (no new flag, no new overlay), or it does not
-// start that role in that pod at all.
 func TestARoleStartedInAKeptDriftedPodIsStartedAsItsPodWasBuilt(t *testing.T) {
 	t.Parallel()
 	const overlay = "/etc/legion-operator-roles/fallback.yml"
@@ -367,8 +287,7 @@ func TestARoleStartedInAKeptDriftedPodIsStartedAsItsPodWasBuilt(t *testing.T) {
 		LocalObjectReference: corev1.LocalObjectReference{Name: "legion-operator-roles"},
 	}}}
 	for name, tc := range map[string]struct {
-		now func(*Options)
-		// check reports what the start names that the pod the role runs in cannot carry.
+		now   func(*Options)
 		check func(t *testing.T, start map[string]string, argv []string, pod *corev1.Pod)
 	}{
 		"the secrets broker's enrollment": {
@@ -434,31 +353,14 @@ func TestARoleStartedInAKeptDriftedPodIsStartedAsItsPodWasBuilt(t *testing.T) {
 	}
 }
 
-// A covered issue pod built in gVisor is kept by a launch after its issue goes on the canary list
-// (relaunch, roundCovers), and the role that launch starts in it is started as that pod was built:
-// by the very start command a configuration that never named the canary sends into that pod.
-// Nothing the daemon sends a generation is built from the sandbox — the launcher's --microvm and
-// metadata flags and the projected token are the pod's own, fixed when it was created
-// (podKind.launcherContainer, workloadIdentityVolumes), and the metadata endpoint's variables are
-// the launcher's to set — so a start into the kept gVisor pod names nothing of a microVM. Nor does
-// the launch write one onto the pod: it patches no template, so the Sandbox still records the
-// gVisor pod it runs, which keeps working until a release of it (the sandbox kind drains), and the
-// issue's next pod is built in the microVM.
 func TestARoleStartedInAKeptPodWhoseSandboxMovedIsStartedAsItsPodWasBuilt(t *testing.T) {
 	t.Parallel()
-	// Each start's credential wait follows the runtime's boot timeout (below), so the case runs
-	// under the rig's own, what is left of the binary's deadline, and under a fixed one above an
-	// hour, which no -timeout the binary runs under changes.
 	for name, options := range map[string][]rigOption{
 		"under the rig's boot timeout":       nil,
 		"under a boot timeout above an hour": {withOptions(func(o *Options) { o.BootTimeout = 2 * time.Hour })},
 	} {
 		t.Run(name, func(t *testing.T) {
 			spec := workerSpec(t)
-			// resumed is a resume of the tester at generation 2 into its issue pod, built under no
-			// sandbox block, by a daemon restarted with move: what PodDrift read of the pod first,
-			// the start command the resume sent, the start bound its launch gave the role launcher
-			// (startBound of that Sandbox), the writes it made, and the Sandbox it left.
 			resumed := func(move func(*Options)) (drifted []string, start shimwire.LauncherStart, bound time.Duration, writes []action, s *sandbox) {
 				t.Helper()
 				g := newRig(t, nil, options...)
@@ -483,17 +385,6 @@ func TestARoleStartedInAKeptPodWhoseSandboxMovedIsStartedAsItsPodWasBuilt(t *tes
 			if want := "sandbox null, now " + testMicroVMSandboxShape; !slices.Equal(drifted, []string{want}) {
 				t.Fatalf("PodDrift = %q, want %q alone, or this case proves nothing", drifted, want)
 			}
-			// The time left when the daemon builds each start varies. Compare the two credentials
-			// without that number, after checking each launch supplied a positive wait within its
-			// start bound. The wait is the time left to the deadline the wait for the role launcher
-			// stopped at (awaitRoleLauncher, passed to writeLaunchCredential): the start bound after
-			// that wait began until it first saw the pod provisioning, then no later than the boot
-			// timeout after it last saw it (launcherDeadline). Both moments come before the start is
-			// built, and the start bound is never below the boot timeout (startBound), so the wait is
-			// at most the start bound. A fixed span such as an hour bounds nothing of the launch's:
-			// the rig's boot timeout is what is left of the binary's deadline
-			// (withWaitsToTheDeadline), above an hour under a longer -timeout and a day under
-			// -timeout 0, and the row with a fixed boot timeout puts it at two hours at every run.
 			for _, sent := range []struct {
 				start *shimwire.LauncherStart
 				bound time.Duration

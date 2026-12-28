@@ -9,7 +9,8 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/artifacts/{id}/versions/{number}", Auth: authAny, Versions: onlyV2,
-		Read: declaredRead("GET /api/v1/artifacts/{id}/versions/{number}"),
+		Sight: sightPath,
+		Read:  declaredRead("GET /api/v1/artifacts/{id}/versions/{number}"),
 		Description: "One version of a document, a file or an image, of any owner. A document version answers as JSON" +
 			"; a file or an image version answers " +
 			"its bytes under its own content type, or text/plain; charset=utf-8 where that type is a JavaScript type, " +
@@ -22,22 +23,19 @@ var _ = declareRow(func(s *server) routeRow {
 			".md when the stored name has no Markdown extension. A version's author carries proven: true only when the " +
 			"credential of every write that author made to the version proved it. include=blocks adds to a document " +
 			"version's JSON that version's typed blocks, each under the id its opening line writes, with byte ranges into " +
-			"the markdown of the same answer: the version as this build renders it. 404 VERSION_NOT_FOUND for a number " +
+			"the markdown of the same answer: the version as this build renders it. With include=blocks, " +
+			"task-identities=true also adds block_id to plan_task blocks only: the graph address plus @ and " +
+			"the first version of the task's uninterrupted run up to the requested version. 404 VERSION_NOT_FOUND for a number " +
 			"that names no version of it, 404 ARTIFACT_NOT_FOUND.",
 		Handler:  s.getArtifactVersionV2,
 		Resource: "versions", Kind: kindBytes, Key: "{number}",
 		Query: artifactVersionV2Query{},
 		Shape: routeShape{
 			Status: http.StatusOK, Response: artifactVersionText{},
-			Opaque: "a file version answers that file's bytes under its own content type, or text/plain; charset=utf-8 where that type is a JavaScript type, named by Content-Disposition (serveFileVersion); with download=true a document version answers its Markdown as text/markdown; only a document version read without that parameter carries the JSON above",
-			// A file's own content type is any type: `*/*`, the media range OpenAPI keys such
-			// an answer by.
+			Opaque:             "a file version answers that file's bytes under its own content type, or text/plain; charset=utf-8 where that type is a JavaScript type, named by Content-Disposition (serveFileVersion); with download=true a document version answers its Markdown as text/markdown; only a document version read without that parameter carries the JSON above",
 			OpaqueContentTypes: []string{"*/*", "text/markdown"},
 		},
 		IDs: v2DocumentIDs(),
-		// include=blocks parses the version (docs.VersionBlocks), and writeHandlerError names
-		// its refusal: an element a newer build wrote, or another tree outside the schema. The
-		// route never reaches the document service.
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, documentMissingRefusal, documentDeletedRefusal, versionMissingRefusal, fileStoreDownRefusal,
 			documentNewerContentRefusal, documentOutsideSchemaRefusal,

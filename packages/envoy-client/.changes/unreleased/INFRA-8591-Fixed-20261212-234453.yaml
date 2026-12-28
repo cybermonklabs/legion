@@ -1,0 +1,5 @@
+kind: Fixed
+body: Exercise command, request and NATS deadlines with controlled timers and ordered process/socket observations.
+time: 2026-12-12T23:44:53.413441Z
+custom:
+    Issue: INFRA-8591

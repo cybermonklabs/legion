@@ -10,18 +10,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
-// results_rows.go holds the table of results, check_results: its column list, its one writer
-// (insertCheckResult), and the read that loads the results of one Verification document's checks
-// (loadCheckResults), in one shape (scanCheckResult).
-
-// checkResultColumns is the column list every check_results read scans, in scanCheckResult's
-// order.
 const checkResultColumns = `id::text, issue_key, check_issue_key, check_artifact_id::text, check_block_id,
 	check_version, check_sha256, role, surface, run, observed, commit_sha, negative_control,
 	failed, skipped, excluded, verdict, screenshots, session, actor, created_at, event_seq, commit_repo`
 
-// insertCheckResult writes one result's row and fills in the created_at the row takes, which
-// the record route answers with: the pointer is the caller's own value, not a copy of it.
 func insertCheckResult(ctx context.Context, tx pgx.Tx, result *displaymodel.CheckResult) error {
 	actorJSON, err := encodeJSON(result.Actor)
 	if err != nil {
@@ -43,10 +35,6 @@ func insertCheckResult(ctx context.Context, tx pgx.Tx, result *displaymodel.Chec
 	).Scan(&result.CreatedAt)
 }
 
-// loadCheckResults is every result recorded against the checks of one Verification document,
-// from any issue, by the block id of the check each names, newest first within each. One query
-// serves the whole document: a Verification document holding twenty checks is one round trip,
-// not twenty.
 func loadCheckResults(ctx context.Context, q queryer, artifactID string) (map[string][]displaymodel.CheckResult, error) {
 	rows, err := q.Query(ctx, `
 		select `+checkResultColumns+`

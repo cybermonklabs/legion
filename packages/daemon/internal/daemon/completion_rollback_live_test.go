@@ -31,14 +31,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+//nolint:paralleltest // the real hosts need fixtureenv.Live's process environment.
 func TestStepRunRollbackAndReapplyWithTheNewPaneLive(t *testing.T) {
-	// Not parallel: the real hosts need fixtureenv.Live's process environment.
 	fixtureenv.Live(t)
 	proveCompletionRollback(t, runtime.BackendOmp)
 }
 
+//nolint:paralleltest // the real hosts need fixtureenv.Live's process environment.
 func TestStepRunRollbackAndReapplyWithTheNewClaudePaneLive(t *testing.T) {
-	// Not parallel: the real hosts need fixtureenv.Live's process environment.
 	fixtureenv.Live(t)
 	proveCompletionRollback(t, runtime.BackendClaude)
 }
@@ -85,7 +85,7 @@ func proveCompletionRollbackTrace(t *testing.T, backend runtime.Backend, input *
 	if control != "" && control != "omit-step-runs" && control != "restart-pane-at-support" {
 		t.Fatal("unknown COMPLETION_ROLLBACK_CONTROL")
 	}
-	r := newLateCompletionLive(t, backend, input, subcase)
+	r := newLateCompletionLive(t, backend, input, subcase, "")
 	if r.twoTree == nil || r.twoTreeInputs == nil {
 		t.Fatal("rollback requires the separate-process two-tree harness")
 	}
@@ -221,8 +221,7 @@ func proveCompletionRollbackTrace(t *testing.T, backend runtime.Backend, input *
 			r.rollbackRecord(claim.RoleTester, phase.Testing, "r-served-test-record")
 			r.testRecord = r.rollbackReleaseCompletion(r.testerCall, claim.RoleTester, held.Session, "test", phase.Reviewing, claim.RoleReviewer)
 			reviewerToken := r.token(claim.RoleReviewer)
-			// Native pacing precedes registration; a queued launch can outlast its registration bound.
-			if !testwait.Holds(testwait.Remaining(t), time.Second, func() bool {
+			if !testwait.Holds(testwait.Remaining(t, testwait.Span(15*time.Minute)), time.Second, func() bool {
 				select {
 				case <-r.twoTree.exited:
 					t.Fatalf("r-served-next-start: R exited before launching %s\n%s", reviewerToken, r.twoTree.logs.String())
@@ -543,8 +542,6 @@ func (r *lateCompletionLive) rollbackRecord(role claim.Role, want phase.Phase, n
 	})
 }
 
-// rollbackReleaseCompletion releases call, a completion of role carrying its word report, and
-// answers the record the daemon wrote for it under session.
 func (r *lateCompletionLive) rollbackReleaseCompletion(call *paneCall, role claim.Role, session, word string, next phase.Phase, started claim.Role) handoffRecord {
 	r.t.Helper()
 	before := r.claim(r.token(role))
@@ -583,9 +580,6 @@ func (r *lateCompletionLive) rollbackReleaseCompletion(call *paneCall, role clai
 	return handoff
 }
 
-// DeliveredAt is the prompt's acknowledgement, not proof that the task arrived
-// (supervise.Delivery): the daemon leaves it unset when the turn's start reaches it first, so it
-// is recorded as observed and not required.
 func (r *lateCompletionLive) rollbackDelivered(role claim.Role, want phase.Phase) {
 	r.t.Helper()
 	c := r.claim(r.token(role))
@@ -678,7 +672,6 @@ func (r *lateCompletionLive) stopHeadForCompletionRollback() {
 	r.twoTree.stop()
 }
 
-// The documentation, rather than a version cutoff or a second SQL inventory, selects this chain.
 func (r *lateCompletionLive) applyDocumentedCompletionRollback(target twoTreeBuild, omitStepRuns bool) []migrations.Migration {
 	r.t.Helper()
 	t := r.t

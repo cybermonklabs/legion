@@ -3,6 +3,7 @@ package cipherclient
 import (
 	"context"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -13,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// sessionAccount is the account the rig's broker maps to accountsessiontest.WriterService.
 const sessionAccount = "account-session@example.iam.gserviceaccount.com"
 
 func newAccountSession(t *testing.T, rig *accountsessiontest.Rig) *AccountSession {
@@ -26,16 +26,12 @@ func newAccountSession(t *testing.T, rig *accountsessiontest.Rig) *AccountSessio
 	return session
 }
 
-// renewalDue makes session's next call renew its session first, as one does once half its lease
-// has passed.
 func renewalDue(session *AccountSession) {
 	session.mu.Lock()
 	defer session.mu.Unlock()
 	session.current.renewAt = time.Time{}
 }
 
-// The session sends the account's identity token to the broker and takes a grant's placeholder and
-// the proxy's password back, so a broker URL in plain http is taken on a loopback host alone.
 func TestAnAccountSessionRefusesAPlainHTTPBrokerOnTheNetwork(t *testing.T) {
 	t.Parallel()
 	for broker, refused := range map[string]bool{
@@ -51,12 +47,8 @@ func TestAnAccountSessionRefusesAPlainHTTPBrokerOnTheNetwork(t *testing.T) {
 	}
 }
 
-// A release says Registered where its call registered the session: the first call, and the first
-// after the broker ended the session, whether the request or the renewal found that out, and
-// beside the error of a request that failed on the new session. A release from the live session
-// does not say it, renewed or not.
+//nolint:paralleltest // t.Setenv of GCE_METADATA_HOST through accountsessiontest.NewRig
 func TestAnAccountSessionReleaseSaysWhetherItRegisteredTheSession(t *testing.T) {
-	// Not parallel: t.Setenv of GCE_METADATA_HOST through accountsessiontest.NewRig
 	const name = "PROFILE_A"
 	rig := accountsessiontest.NewRig(t, sessionAccount)
 	session := newAccountSession(t, rig)
@@ -103,12 +95,8 @@ func TestAnAccountSessionReleaseSaysWhetherItRegisteredTheSession(t *testing.T) 
 	require.Len(t, slices.Compact(enrollments), 4, "each later request on a session registered for it")
 }
 
-// The credential a trade mints ends with the Google identity token it was traded for, while the
-// session it enrolled stays live until its lease lapses, and the broker refuses that session's
-// renewal ENROLLMENT_NOT_LIVE. So the grant after the credential ended trades again with a new key,
-// which mints a new credential, registers a session under it, and is released.
+//nolint:paralleltest // t.Setenv of GCE_METADATA_HOST through accountsessiontest.NewRig
 func TestAnAccountSessionRegistersAgainOnceItsCredentialEnds(t *testing.T) {
-	// Not parallel: t.Setenv of GCE_METADATA_HOST through accountsessiontest.NewRig
 	const name = "PROFILE_A"
 	rig := accountsessiontest.NewRig(t, sessionAccount)
 	session := newAccountSession(t, rig)
@@ -128,10 +116,8 @@ func TestAnAccountSessionRegistersAgainOnceItsCredentialEnds(t *testing.T) {
 	require.NotEqual(t, requests[0].Enrollment, requests[1].Enrollment, "the second request is on the new session")
 }
 
-// A request the broker holds for an approver is cancelled by the session that made it, and the
-// grant is an error saying so; a request the broker grants is not cancelled.
+//nolint:paralleltest // t.Setenv of GCE_METADATA_HOST through accountsessiontest.NewRig
 func TestAnAccountSessionCancelsARequestTheBrokerHoldsForAnApprover(t *testing.T) {
-	// Not parallel: t.Setenv of GCE_METADATA_HOST through accountsessiontest.NewRig
 	rig := accountsessiontest.NewRig(t, sessionAccount)
 	rig.Hold("PROFILE_HELD")
 	session := newAccountSession(t, rig)
@@ -149,12 +135,8 @@ func TestAnAccountSessionCancelsARequestTheBrokerHoldsForAnApprover(t *testing.T
 	require.True(t, requests[1].Cancelled, "the held request was cancelled by the session that made it")
 }
 
-// A call waits for the session, which another call holds through a trade, only while its own
-// context lives: once that ends it answers its context's error, holding nothing, long before the
-// holder's trade could give up (tradeTimeout), and the call that holds the session is released
-// once the broker answers its trade.
+//nolint:paralleltest // t.Setenv of GCE_METADATA_HOST through accountsessiontest.NewRig
 func TestAnAccountSessionWaiterGivesUpWithItsContext(t *testing.T) {
-	// Not parallel: t.Setenv of GCE_METADATA_HOST through accountsessiontest.NewRig
 	rig := accountsessiontest.NewRig(t, sessionAccount)
 	session := newAccountSession(t, rig)
 	taken, resume := rig.StallTrades()
@@ -165,20 +147,32 @@ func TestAnAccountSessionWaiterGivesUpWithItsContext(t *testing.T) {
 	}()
 	testwait.Receive(t, "the broker taking the holder's trade", taken)
 
-	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
+	waiting := &waitContext{Context: ctx, waiting: make(chan struct{})}
 	waiter := make(chan error, 1)
-	began := time.Now()
 	go func() {
-		_, err := session.AirlockGrant(ctx, "PROFILE_B")
+		_, err := session.AirlockGrant(waiting, "PROFILE_B")
 		waiter <- err
 	}()
-	err := testwait.Receive(t, "the waiter's answer once its own context ended", waiter)
-	require.Less(t, time.Since(began), tradeTimeout/3, "the waiter answered at its own context's end, not once the holder's trade gave up")
-	require.ErrorIs(t, err, context.DeadlineExceeded)
+	testwait.Receive(t, "the waiter to reach the held lock", waiting.waiting)
+	cancel()
+	err := testwait.Receive(t, "the waiter's answer while the broker still holds the trade", waiter)
+	require.ErrorIs(t, err, context.Canceled)
 	require.Empty(t, rig.Requests(), "the waiter asked for nothing")
 
 	resume()
 	require.NoError(t, testwait.Receive(t, "the holder's grant once its trade was answered", holder))
 	require.Equal(t, 1, rig.Trades())
+}
+
+type waitContext struct {
+	context.Context
+	waiting chan struct{}
+	once    sync.Once
+}
+
+func (c *waitContext) Done() <-chan struct{} {
+	c.once.Do(func() { close(c.waiting) })
+	return c.Context.Done()
 }

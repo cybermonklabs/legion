@@ -22,6 +22,8 @@ import (
 	"strconv"
 	"strings"
 
+	"golang.org/x/mod/modfile"
+
 	"github.com/sjawhar/legion/tools/moves/internal/gitx"
 )
 
@@ -51,14 +53,17 @@ func (e *extraction) analyze(ctx context.Context) error {
 	}
 	var external *types.Package
 	var externalUses map[*ast.Ident]types.Object
+	var unbound []unboundName
 	pass := func(standard types.Importer) {
 		conf := e.typeConfig(ctx, standard)
 		e.info = &types.Info{
-			Defs:  map[*ast.Ident]types.Object{},
-			Uses:  map[*ast.Ident]types.Object{},
-			Types: map[ast.Expr]types.TypeAndValue{},
+			Defs:   map[*ast.Ident]types.Object{},
+			Uses:   map[*ast.Ident]types.Object{},
+			Scopes: map[ast.Node]*types.Scope{},
+			Types:  map[ast.Expr]types.TypeAndValue{},
 		}
 		e.pkg, _ = conf.Check(e.x.SourcePackage, e.fset, syntax, e.info)
+		unbound = e.recoverUses()
 		external, externalUses = e.externalTypeUses(conf)
 	}
 	pass(nil)
@@ -82,6 +87,14 @@ func (e *extraction) analyze(ctx context.Context) error {
 				e.fwdIDs[obj.Name()] = true
 			}
 		}
+	}
+	for _, u := range unbound {
+		if !e.moved(u.obj.Pos()) || e.moved(u.id.Pos()) || e.x.Aliases && e.fwd[u.obj] {
+			continue
+		}
+		g := e.files[e.fset.File(u.id.Pos())]
+		e.findings = append(e.findings, g.finding("unresolved-reference", u.id.Pos(), fmt.Sprintf("%s uses %s %s rather than the declaration map %s moves to %s",
+			declName(g, u.id.Pos()), u.id.Name, u.why, e.x.ID, e.x.DestPackage)))
 	}
 	e.refs, e.inner, e.local = map[*goFile][]*ast.Ident{}, map[*goFile]map[string]bool{}, map[*goFile]map[string]string{}
 	for id, obj := range e.info.Uses {
@@ -111,6 +124,91 @@ func (e *extraction) analyze(ctx context.Context) error {
 	return nil
 }
 
+func (e *extraction) recoverUses() []unboundName {
+	var unbound []unboundName
+	top := e.pkg.Scope()
+	for _, g := range e.pkgFiles {
+		ast.PreorderStack(g.f, nil, func(n ast.Node, ancestors []ast.Node) bool {
+			id, ok := n.(*ast.Ident)
+			if !ok || e.info.Uses[id] != nil {
+				return true
+			}
+			if _, ok := e.info.Defs[id]; ok {
+				return true
+			}
+			parent := ancestors[len(ancestors)-1]
+			kv, _ := parent.(*ast.KeyValueExpr)
+			key := kv != nil && kv.Key == id
+			if !key && !mayRefer(id, parent) {
+				return true
+			}
+			obj, reached := e.binding(id, ancestors)
+			switch {
+			case !reached:
+				if obj := top.Lookup(id.Name); obj != nil {
+					unbound = append(unbound, unboundName{id, obj, "inside a function literal the type check did not reach, so it may name a local declaration"})
+				}
+			case key:
+				if obj != nil && obj.Parent() == top {
+					unbound = append(unbound, unboundName{id, obj, "as the key of a literal whose type the type check could not read, so it may name a field"})
+				}
+			case obj != nil:
+				e.info.Uses[id] = obj
+			}
+			return true
+		})
+	}
+	return unbound
+}
+
+type unboundName struct {
+	id  *ast.Ident
+	obj types.Object
+	why string
+}
+
+func mayRefer(id *ast.Ident, parent ast.Node) bool {
+	switch p := parent.(type) {
+	case *ast.File, *ast.ImportSpec, *ast.LabeledStmt, *ast.BranchStmt:
+		return false
+	case *ast.FuncDecl:
+		return p.Name != id
+	case *ast.TypeSpec:
+		return p.Name != id
+	case *ast.ValueSpec:
+		return !slices.Contains(p.Names, id)
+	case *ast.Field:
+		return !slices.Contains(p.Names, id)
+	case *ast.SelectorExpr:
+		return p.Sel != id
+	case *ast.AssignStmt:
+		return p.Tok != token.DEFINE || !slices.Contains(p.Lhs, ast.Expr(id))
+	case *ast.RangeStmt:
+		return p.Tok != token.DEFINE || p.Key != id && p.Value != id
+	}
+	return true
+}
+
+func (e *extraction) binding(id *ast.Ident, ancestors []ast.Node) (types.Object, bool) {
+	for i := len(ancestors) - 1; i >= 0; i-- {
+		node, function := ancestors[i], false
+		switch n := node.(type) {
+		case *ast.FuncDecl:
+			node, function = n.Type, true
+		case *ast.FuncLit:
+			node, function = n.Type, true
+		}
+		if scope := e.info.Scopes[node]; scope != nil {
+			_, obj := scope.LookupParent(id.Name, id.Pos())
+			return obj, true
+		}
+		if function {
+			return nil, false
+		}
+	}
+	return nil, true
+}
+
 func (e *extraction) standardTypes(ctx context.Context) types.Importer {
 	exports := e.standardExports(ctx)
 	return importer.ForCompiler(token.NewFileSet(), "gc", func(p string) (io.ReadCloser, error) {
@@ -121,8 +219,6 @@ func (e *extraction) standardTypes(ctx context.Context) types.Importer {
 	})
 }
 
-// Use the installed Go tool, not the build path of this executable. A binary
-// built with -trimpath or copied from another machine may have no usable GOROOT.
 func (e *extraction) standardExports(ctx context.Context) map[string]string {
 	e.standardUnavailable = false
 	blocked := map[string]bool{"GOCACHEPROG": true, "GOOS": true, "GOARCH": true, "GOEXPERIMENT": true, "GOROOT": true}
@@ -339,8 +435,6 @@ func (e *extraction) externalTypeUses(conf types.Config) (*types.Package, map[*a
 	return external, info.Uses
 }
 
-// A source-package test helper is unavailable across the move unless it is a
-// method that moves with its receiver and the external test also moves.
 func (e *extraction) checkExternalTestUses(external *types.Package, uses map[*ast.Ident]types.Object) {
 	for id, obj := range uses {
 		useMoves, declMoves := e.moved(id.Pos()), e.moved(obj.Pos())
@@ -383,7 +477,6 @@ func (e *extraction) receiverMovesWithTest(obj types.Object) bool {
 	return named != nil && e.fwd[named.Origin().Obj()]
 }
 
-// namedOf is the named type t or the pointer t points to, through aliases, else nil.
 func namedOf(t types.Type) *types.Named {
 	t = types.Unalias(t)
 	if ptr, ok := t.(*types.Pointer); ok {
@@ -393,8 +486,6 @@ func namedOf(t types.Type) *types.Named {
 	return named
 }
 
-// declareInner records name as declared in g below package scope, where the name g refers to the
-// destination package by must not reach.
 func (e *extraction) declareInner(g *goFile, name string) {
 	if e.inner[g] == nil {
 		e.inner[g] = map[string]bool{}
@@ -402,11 +493,6 @@ func (e *extraction) declareInner(g *goFile, name string) {
 	e.inner[g][name] = true
 }
 
-// checkSignatures handles, with aliases, the text a forwarder copies from a moved declaration:
-// an exported func's signature and an exported type's type parameters. Each name they declare
-// is one the name for the destination package must not take in their file, and each unexported
-// moved name they use is refused: the forwarder copies it into the source package, which no
-// longer has it.
 func (e *extraction) checkSignatures() {
 	type copied struct {
 		owner string
@@ -450,7 +536,6 @@ type importerFunc func(string) (*types.Package, error)
 
 func (f importerFunc) Import(p string) (*types.Package, error) { return f(p) }
 
-// declared lists the top-level names d declares: none for a method.
 func declared(d ast.Decl) []*ast.Ident {
 	switch d := d.(type) {
 	case *ast.FuncDecl:
@@ -472,7 +557,6 @@ func declared(d ast.Decl) []*ast.Ident {
 	return nil
 }
 
-// moved reports whether p is in what moves.
 func (e *extraction) moved(p token.Pos) bool {
 	_, found := slices.BinarySearchFunc(e.spans, p, func(s [2]token.Pos, p token.Pos) int {
 		switch {
@@ -486,7 +570,6 @@ func (e *extraction) moved(p token.Pos) bool {
 	return found
 }
 
-// movedTest is the moved test file that holds p, or nil.
 func (e *extraction) movedTest(p token.Pos) *goFile {
 	for _, g := range e.tests {
 		if g.contains(p) {
@@ -496,7 +579,6 @@ func (e *extraction) movedTest(p token.Pos) *goFile {
 	return nil
 }
 
-// checkUse records the use of obj at id where the move breaks it.
 func (e *extraction) checkUse(id *ast.Ident, obj types.Object) {
 	g := e.files[e.fset.File(id.Pos())]
 	if g == nil || obj == nil {
@@ -536,7 +618,6 @@ func (e *extraction) checkUse(id *ast.Ident, obj types.Object) {
 	}
 }
 
-// receiverName is the name of the type a method is declared on.
 func receiverName(f *types.Func) string {
 	sig, ok := f.Type().(*types.Signature)
 	if !ok || sig.Recv() == nil {
@@ -552,8 +633,6 @@ func receiverName(f *types.Func) string {
 	return t.String()
 }
 
-// An unkeyed literal can no longer set private fields of a moved type.
-// Even when every field is exported, go vet rejects the cross-package literal.
 func (e *extraction) checkUnkeyedLiterals() {
 	for expr, tv := range e.info.Types {
 		lit, ok := expr.(*ast.CompositeLit)
@@ -576,8 +655,6 @@ func (e *extraction) checkUnkeyedLiterals() {
 	}
 }
 
-// checkMethods records methods which depend on an unexported method name continuing to belong to
-// the source package.
 func (e *extraction) checkMethods() {
 	movedMethods := map[string]string{}
 	movedInterfaces := map[string]string{}
@@ -646,8 +723,6 @@ func (e *extraction) checkMethods() {
 	}
 }
 
-// checkPrivateConversions records a conversion whose identical private fields cease to be
-// identical once one named struct crosses the package boundary.
 func (e *extraction) checkPrivateConversions() {
 	for expr, result := range e.info.Types {
 		call, ok := expr.(*ast.CallExpr)
@@ -716,9 +791,6 @@ func privateStructField(st *types.Struct) bool {
 	return false
 }
 
-// readPackageNames learns the package name and imports of every local package. A local package's
-// imports are type-checked recursively, so its standard-library dependencies are available to
-// the source package's second type-check pass.
 func (e *extraction) readPackageNames(ctx context.Context) error {
 	e.names = map[string]pkgName{}
 	addName := func(p string) {
@@ -753,7 +825,7 @@ func (e *extraction) readPackageNames(ctx context.Context) error {
 		en := &e.entries[i]
 		switch {
 		case path.Base(en.Path) == "go.mod":
-			if mod := modulePath(blobs[en.OID]); mod != "" {
+			if mod := modfile.ModulePath(blobs[en.OID]); mod != "" {
 				modules[mod] = path.Dir(en.Path)
 			}
 		case en.Type == "blob" && en.Mode != "120000" && strings.HasSuffix(en.Path, ".go") && !strings.HasSuffix(en.Path, "_test.go"):
@@ -815,8 +887,6 @@ func (e *extraction) readPackageNames(ctx context.Context) error {
 	return nil
 }
 
-// checkDestinationPackage refuses a destination package that already declares a name the move
-// brings, or whose imports would make the destination package reach itself after the move.
 func (e *extraction) checkDestinationPackage(ctx context.Context) {
 	destName := e.destName
 	brought := map[string]map[string]bool{destName: {}, destName + "_test": {}}

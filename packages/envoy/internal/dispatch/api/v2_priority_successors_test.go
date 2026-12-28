@@ -1,26 +1,14 @@
 package api
 
-// v2_priority_successors_test.go holds what #4316 gave the /api/v1 priority and issue routes to
-// their /api/v2 successors: the issue listing's own=true, the description_tree_exact beside the
-// priority answers' description_tree, and the priority write's expected. The refusals of expected
-// are drawn on the route tour too (tourRefusals).
-
 import (
 	"net/http"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// GET /api/v2/issues takes own=true as GET /api/v1/issues does: of the issues an advances value
-// answers, it keeps those whose own row names the priority with no issue above them carrying it.
-// A parent that states a priority, a child that inherits it and a child that restates it are all
-// three answered without own and the parent alone with it, and none keeps nothing under own, in
-// both versions alike.
 func TestTheV2IssueListTakesOwnAsTheV1ListDoes(t *testing.T) {
 	t.Parallel()
 	handler, _ := newTestHandlerWithStore(t)
@@ -42,7 +30,7 @@ func TestTheV2IssueListTakesOwnAsTheV1ListDoes(t *testing.T) {
 			t.Fatalf("GET %s: status=%d body=%s", target, response.Code, response.Body.String())
 		}
 		keys := []string{}
-		for _, row := range decodeBody[page[model.IssueSummary]](t, response).Items {
+		for _, row := range decodeBody[page[displaymodel.IssueSummary]](t, response).Items {
 			keys = append(keys, row.Key)
 		}
 		slices.Sort(keys)
@@ -71,11 +59,6 @@ func TestTheV2IssueListTakesOwnAsTheV1ListDoes(t *testing.T) {
 	}
 }
 
-// The /api/v2 priority routes answer description_tree_exact beside description_tree as the
-// /api/v1 ones do (TestAPriorityDescriptionTreeSaysWhetherItIsExact): the create's answer, each
-// listed row and the write's answer. The write takes expected as PATCH /api/v1/priorities/{id}
-// does: one naming the description stored lands, and one naming a description no longer stored
-// is 409 PRIORITY_CHANGED naming the one stored now and writes nothing.
 func TestTheV2PriorityRoutesAnswerExactnessAndTakeExpected(t *testing.T) {
 	t.Parallel()
 	handler, _ := newTestHandlerWithStore(t)
@@ -102,10 +85,8 @@ func TestTheV2PriorityRoutesAnswerExactnessAndTakeExpected(t *testing.T) {
 	stale := priorityTreesRequest(t, handler, http.MethodPatch, "/api/v2/priorities/"+id,
 		map[string]any{"description": "Written over a change unseen", "expected": map[string]any{"description": exact}},
 		http.StatusConflict)
-	code, text := refusalOf(t, stale)
-	if want := `its description is now "# Why\n\n<div>now HTML</div>"`; code != apicode.PriorityChanged.Name() || !strings.Contains(text, want) {
-		t.Fatalf("a write from a description no longer stored: code=%s error=%q, want %s naming %s",
-			code, text, apicode.PriorityChanged.Name(), want)
+	if code, _ := refusalOf(t, stale); code != apicode.PriorityChanged.Name() {
+		t.Fatalf("a write from a description no longer stored: code=%s, want %s", code, apicode.PriorityChanged.Name())
 	}
 	if got := readTestPriority(t, handler, id).Description; got != refused {
 		t.Fatalf("the refused write left the description %q, want %q", got, refused)

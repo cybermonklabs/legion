@@ -1,0 +1,30 @@
+FROM docker.io/oven/bun:1.4.4-slim@sha256:1846adf22496bd711036aae8be147e57bdebbaea2e5264e3e0b5af1db187d9a4 AS provider-build
+WORKDIR /repo
+COPY package.json bun.lock ./
+COPY patches patches
+COPY packages/contracts/package.json packages/contracts/package.json
+COPY packages/cipher-client/package.json packages/cipher-client/package.json
+COPY packages/envoy-client/package.json packages/envoy-client/package.json
+COPY packages/pi-envoy/package.json packages/pi-envoy/package.json
+COPY packages/pi-legion/package.json packages/pi-legion/package.json
+COPY packages/pi-shared/package.json packages/pi-shared/package.json
+COPY packages/claude-envoy/package.json packages/claude-envoy/package.json
+COPY packages/proof-editor/package.json packages/proof-editor/package.json
+COPY packages/proof-editor/proof-sdk-*.tgz packages/proof-editor/
+COPY packages/design/package.json packages/design/package.json
+COPY packages/dispatch/package.json packages/dispatch/package.json
+COPY packages/dispatch/e2e/package.json packages/dispatch/e2e/package.json
+COPY packages/test-fixtures/package.json packages/test-fixtures/package.json
+COPY packages/envoy/internal/dispatch/pmdoc/gen/package.json packages/envoy/internal/dispatch/pmdoc/gen/package.json
+COPY docs/site/package.json docs/site/package.json
+COPY scripts/package.json scripts/package.json
+RUN --mount=type=cache,target=/root/.bun/install/cache \
+    bun install --frozen-lockfile --ignore-scripts --filter @legion/envoy-client
+COPY packages/contracts packages/contracts
+COPY packages/cipher-client packages/cipher-client
+COPY packages/envoy-client packages/envoy-client
+RUN bun build packages/envoy-client/session-front-door/provider-fault-fullbuffer.ts \
+    --outfile /out/session-front-door-fault-fullbuffer.js --target bun --format esm
+
+FROM scratch AS provider-fault-fullbuffer
+COPY --from=provider-build --chmod=0444 /out/session-front-door-fault-fullbuffer.js /session-front-door-fault-fullbuffer.js

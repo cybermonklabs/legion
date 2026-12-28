@@ -2,14 +2,16 @@ package store
 
 import (
 	"context"
+	"errors"
+	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// retiredAtWriteMark reads the mark putClaim stamps a claim with when it records a retirement:
-// the number outbox_write_mark_seq handed that write.
 func retiredAtWriteMark(t *testing.T, store *Store, token claim.Token) int64 {
 	t.Helper()
 	var mark int64
@@ -20,10 +22,6 @@ func retiredAtWriteMark(t *testing.T, store *Store, token claim.Token) int64 {
 	return mark
 }
 
-// enqueueOutboxRow writes one outbox row and answers the write mark it took, which is what the
-// claims of this test are ordered against: a row takes its number from outbox_write_mark_seq
-// through the column's own default, a retirement takes one from the same sequence, and the
-// sequence hands its numbers out in the order the statements ask for them.
 func enqueueOutboxRow(t *testing.T, store *Store, issue string) int64 {
 	t.Helper()
 	var mark int64
@@ -36,21 +34,6 @@ func enqueueOutboxRow(t *testing.T, store *Store, issue string) int64 {
 	return mark
 }
 
-// The mark a stop is ordered against is taken by the write that records the retirement, and by no
-// other write of that claim. It is what tells an owed start row written before the stop from one
-// the workflow wrote after it (admit's stopOutlivedStart), so a mark taken early would end a row
-// the workflow still means to run and one taken late would start a stopped worker.
-//
-// Every read here is of the order one sequence puts those writes in and never of a number itself:
-// what the mark says is which write came first (store's putClaim, for what that order covers).
-//
-// The five reads are the whole of that rule: a claim written in a live state carries no mark at
-// all, the write that records it retired takes a number above every outbox write made before it,
-// a row enqueued after that write takes one above the mark — which is what makes it a row written
-// after the stop — a second write of the already-retired claim leaves the mark where the stop put
-// it, so a later state write of a stopped worker never moves the stop's own moment, and a claim
-// whose first write is already retired is marked by that insert, the other half of the one upsert
-// that records a state.
 func TestTheRetirementMarkIsTakenWhenTheRetirementIsWritten(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -87,9 +70,6 @@ func TestTheRetirementMarkIsTakenWhenTheRetirementIsWritten(t *testing.T) {
 			after, mark)
 	}
 
-	// The writes that follow a stop — the machine persisting its retired claim again — leave the
-	// stop's own moment alone, or every one of them would move the split past the rows the
-	// workflow wrote after the stop.
 	c.UncertainStreak++
 	if err := store.PutClaim(ctx, c); err != nil {
 		t.Fatalf("put the retired claim a second time: %v", err)
@@ -99,9 +79,6 @@ func TestTheRetirementMarkIsTakenWhenTheRetirementIsWritten(t *testing.T) {
 			mark, again)
 	}
 
-	// A claim whose first write is already retired — a fixture, a migration's historical row —
-	// is marked by that insert, from the same sequence: the mark goes with the state, whichever
-	// half of the upsert writes it.
 	born := tmuxClaim("legion-LEGION-209-tester")
 	born.Role = claim.RoleTester
 	born.State = supervise.StateRetired
@@ -110,5 +87,76 @@ func TestTheRetirementMarkIsTakenWhenTheRetirementIsWritten(t *testing.T) {
 	}
 	if got := retiredAtWriteMark(t, store, born.Token); got <= after {
 		t.Fatalf("a claim inserted retired is marked at write %d, want one above %d, the newest write before it", got, after)
+	}
+}
+
+func writeMarkSequenceAt(t *testing.T, store *Store) int64 {
+	t.Helper()
+	var last int64
+	if err := store.Pool().QueryRow(context.Background(), `select last_value from outbox_write_mark_seq`).Scan(&last); err != nil {
+		t.Fatalf("read where outbox_write_mark_seq stands: %v", err)
+	}
+	return last
+}
+
+func TestAGatedStoreReservesTheStopsOrderInAWriteThatReadsTheLeaderEpochFirst(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	base := migratedStore(t)
+	dsn := base.Pool().Config().ConnString()
+	sent := &sentStatements{}
+	var deposed atomic.Int32
+	gated, err := OpenGated(ctx, dsn, pg.Gate{Project: testProject, Deposed: func(*pg.DeposedError) { deposed.Add(1) }}, sent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(gated.Close)
+	if _, err := gated.PG().TakeEpoch(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	before := len(sent.statements())
+	mark, err := gated.NextRetirementMark(ctx)
+	if err != nil {
+		t.Fatalf("reserve the stop's order on a gated store = %v, want a mark: a stop with no reserved order cannot cut an in-flight launch, and drops a start queued while it waits for the claim", err)
+	}
+	if at := writeMarkSequenceAt(t, base); mark <= 0 || mark != at {
+		t.Fatalf("the reserved mark is %d with outbox_write_mark_seq at %d, want the sequence's own newest number", mark, at)
+	}
+	reserved := sent.statements()[before:]
+	want := []string{"begin", "pg_advisory_xact_lock_shared(1208002", "from leader", "nextval('outbox_write_mark_seq')", "commit"}
+	next := 0
+	for _, sql := range reserved {
+		if next < len(want) && strings.Contains(strings.ToLower(sql), want[next]) {
+			next++
+		}
+	}
+	if next != len(want) {
+		t.Fatalf("the reserve sent %q; want, in this order, statements holding %q: a write takes the leader gate and reads the epoch before its body", reserved, want)
+	}
+
+	newer, err := OpenGated(ctx, dsn, pg.Gate{Project: testProject}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(newer.Close)
+	if _, err := newer.PG().TakeEpoch(ctx); err != nil {
+		t.Fatal(err)
+	}
+	at := writeMarkSequenceAt(t, base)
+	before = len(sent.statements())
+	if _, err := gated.NextRetirementMark(ctx); !errors.Is(err, pg.ErrDeposed) {
+		t.Fatalf("a reserve after a newer boot took the epoch = %v, want ErrDeposed", err)
+	}
+	if got := writeMarkSequenceAt(t, base); got != at {
+		t.Fatalf("the deposed reserve moved outbox_write_mark_seq from %d to %d, want it unmoved", at, got)
+	}
+	for _, sql := range sent.statements()[before:] {
+		if strings.Contains(sql, "nextval") {
+			t.Fatalf("the deposed reserve sent %q", sql)
+		}
+	}
+	if n := deposed.Load(); n != 1 {
+		t.Fatalf("the gated store was deposed %d times, want once", n)
 	}
 }

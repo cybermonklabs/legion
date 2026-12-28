@@ -1,345 +1,30 @@
-import { afterEach, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
+  AGENT_STREAM_INTERRUPT_ANSWER_MS,
+  AGENT_STREAM_INTERRUPT_LATE_ANSWER_MS,
   AGENT_STREAM_PROTOCOL,
-  type AgentStreamInterruptAnswer,
-  type AgentStreamTurnFrame,
-  agentStreamControlSubject,
-  agentStreamFramesSubject,
-  isAgentStreamTurnFrame,
-  legacyAgentSubject,
-  parseAgentStreamInterruptAnswer,
 } from "@legion/contracts";
 import {
-  type Block,
-  type Cleanup,
   call,
-  deleteRelayCapturingStreams,
-  deliveryFor,
-  messageStream,
   newestMessage,
-  ompNatsGuard,
-  ompRoot,
   ownMessages,
-  type Request,
-  sendRelayFrame,
-  serveStandin,
-  spawnRpc,
   transcriptRecordsIn,
-  writeStandinProfile,
 } from "@legion/pi-shared/test/omp-harness";
-import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
-import { settled, until } from "@legion/test-fixtures/wait";
-import { connect, headers, StringCodec } from "nats";
-import { z } from "zod";
 import { STOP_WITHDRAWN_ENTRY } from "../src/stop-withdrawn";
+import {
+  AssistantEntry,
+  createLiveStopFixture,
+  stopped,
+  UserEntry,
+} from "../test/live-stop-omp-fixture";
 
-// Run these rows on their own: bun run test extensions/live-stop-omp.test.ts.
-// The model and Dispatch are stand-ins. Only the pinned host and real NATS can show that Stop
-// withdraws queued Sends without recording them or passing them to a later model request.
-const { skip, setup } = ompNatsGuard();
-const STOP_LIMIT_MS = 2_000;
-const cleanup: Cleanup = [];
-const stopped: AgentStreamInterruptAnswer = {
-  outcome: "stopped",
-  v: AGENT_STREAM_PROTOCOL,
-  withdrawn: [],
-};
-
-afterEach(async () => {
-  for (const step of cleanup.splice(0).reverse()) await step();
-});
-
-const RpcState = z.object({
-  isSettled: z.boolean(),
-  queuedMessages: z.object({ steering: z.array(z.string()) }),
-  sessionFile: z.string(),
-  sessionId: z.string(),
-});
-
-const AssistantEntry = z.object({
-  type: z.literal("message"),
-  message: z.object({ role: z.literal("assistant"), stopReason: z.string().optional() }),
-});
-
-const UserEntry = z.object({
-  type: z.literal("message"),
-  message: z.object({
-    role: z.literal("user"),
-    tag: z.string().optional(),
-    content: z.unknown(),
-  }),
-});
-
-interface ModelTurn {
-  readonly request: Request;
-  reply(blocks: readonly Block[]): void;
-  stream(text: string): void;
-}
-
-async function startSession() {
-  const { binary, nats } = setup();
-  const { root, home, workspace, sessions } = await ompRoot(binary, "live-stop-omp-", cleanup);
-  const modelTurns: ModelTurn[] = [];
-  const releaseModel: (() => void)[] = [];
-  const stored = new Map<string, string>();
-  const { requests, base } = serveStandin(cleanup, async (url, body) => {
-    if (url.pathname === "/anthropic/v1/messages") {
-      const id = `msg_${modelTurns.length}`;
-      const response = Promise.withResolvers<string | ReadableStream<Uint8Array>>();
-      modelTurns.push({
-        request: { path: url.pathname, body },
-        reply: (blocks) => response.resolve(messageStream(blocks, id)),
-        stream: (text) => {
-          // Send a real SSE delta, but never finish the block or message. The host cannot
-          // settle this request normally while the test holds the rest of the stream.
-          const wire = messageStream([{ type: "text", text }], id);
-          const prefix = wire.slice(0, wire.indexOf("event: content_block_stop"));
-          response.resolve(
-            new ReadableStream<Uint8Array>({
-              start: (stream) => stream.enqueue(new TextEncoder().encode(prefix)),
-            })
-          );
-        },
-      });
-      releaseModel.push(() => response.resolve(messageStream([], id)));
-      return new Response(await response.promise, {
-        headers: { "content-type": "text/event-stream" },
-      });
-    }
-    if (url.pathname.startsWith("/anthropic/")) return Response.json({ data: [] });
-    // Do not arm the stop-time open-ask nudge: every model request is from the tested run.
-    if (url.pathname === "/api/v1/asks/open") return new Response("unavailable", { status: 503 });
-    const answers = /^\/api\/v1\/agents\/([^/]+)\/answers$/.exec(url.pathname);
-    if (answers?.[1] !== undefined) {
-      return Response.json({
-        session_id: decodeURIComponent(answers[1]),
-        since: new Date(Date.now() - 72 * 3_600_000).toISOString(),
-        total: 0,
-        items: [],
-      });
-    }
-    const accept = /^\/api\/v1\/messages\/([^/]+)\/deliveries\/(\d+)\/accept$/.exec(url.pathname);
-    if (accept?.[1] !== undefined) {
-      const message = stored.get(accept[1]);
-      if (message === undefined) return Response.json({ code: "NOT_FOUND" }, { status: 404 });
-      return Response.json({
-        message_id: accept[1],
-        body: message,
-        delivery: "steer",
-        accepted_as: "user_turn",
-        attempt: Number(accept[2]),
-      });
-    }
-    const sid = typeof body.session_id === "string" ? body.session_id : "";
-    return Response.json({
-      session_id: sid,
-      machine_id: "live-stop-machine",
-      dir: workspace,
-      topics: [],
-      ...deliveryFor(url.pathname, body, sid),
-    });
-  });
-  cleanup.push(async () => {
-    for (const release of releaseModel) release();
-  });
-  await writeStandinProfile(home, base);
-
-  const waiting = new Map<string, (frame: Record<string, unknown>) => void>();
-  const events: object[] = [];
-  const closed: { error?: unknown } = {};
-  const rpc = spawnRpc(
-    binary,
-    {
-      extensions: [join(import.meta.dir, "envoy.ts")],
-      home,
-      workspace,
-      sessions,
-      env: {
-        ENVOY_URL: base,
-        ENVOY_NATS_URL: nats,
-        DISPATCH_URL: base,
-        DISPATCH_TOKEN: fixtureSecret("dsp"),
-      },
-      onFrame: (frame) => {
-        if ("type" in frame && frame.type === "response" && "id" in frame) {
-          waiting.get(String(frame.id))?.(frame as Record<string, unknown>);
-        } else {
-          events.push(frame);
-        }
-      },
-    },
-    cleanup
-  );
-  void rpc.closed.catch((error: unknown) => {
-    closed.error = error;
-  });
-  function observe<T>(what: string, probe: () => T | Promise<T>) {
-    return until(what, () => {
-      if (closed.error !== undefined) throw closed.error;
-      return probe();
-    });
-  }
-  const sid = await observe("the session's registration", () => {
-    const id = requests.find((request) => request.path === "/v1/interests/subscribe")?.body
-      .session_id;
-    return typeof id === "string" && id !== "" ? id : undefined;
-  });
-  const connection = await connect({ servers: nats });
-  cleanup.push(() => connection.close());
-  await deleteRelayCapturingStreams(connection);
-  const codec = StringCodec();
-  const control = agentStreamControlSubject(sid);
-  const subject = legacyAgentSubject(sid);
-  const frames: AgentStreamTurnFrame[] = [];
-  let invalidFrame: unknown;
-  const subscription = connection.subscribe(agentStreamFramesSubject(sid), {
-    callback(error, message) {
-      if (error !== null) {
-        invalidFrame = error;
-        return;
-      }
-      const frame: unknown = JSON.parse(codec.decode(message.data));
-      if (
-        typeof frame !== "object" ||
-        frame === null ||
-        !("kind" in frame) ||
-        frame.kind !== "turn"
-      ) {
-        return;
-      }
-      if (isAgentStreamTurnFrame(frame)) frames.push(frame);
-      else invalidFrame = frame;
-    },
-  });
-  await connection.flush();
-  // Arm the publisher as Dispatch does. The separate host uses its real clock, so send
-  // real watch pings too. The tests await events rather than wait for a ping to pass.
-  await connection.request(
-    control,
-    codec.encode(JSON.stringify({ type: "replay", v: AGENT_STREAM_PROTOCOL }))
-  );
-  const ping = setInterval(() => {
-    connection.publish(
-      control,
-      codec.encode(JSON.stringify({ type: "watch", v: AGENT_STREAM_PROTOCOL }))
-    );
-  }, 5_000);
-  cleanup.push(async () => {
-    clearInterval(ping);
-    subscription.unsubscribe();
-  });
-  let seq = 0;
-  let modelIndex = 0;
-  const state = async () => {
-    const id = randomUUID();
-    const answer = Promise.withResolvers<Record<string, unknown>>();
-    waiting.set(id, answer.resolve);
-    try {
-      rpc.send({ id, type: "get_state" });
-      const response = await settled("get_state", Promise.race([answer.promise, rpc.closed]));
-      if (response.success !== true)
-        throw new Error(`get_state failed: ${JSON.stringify(response)}`);
-      return RpcState.parse(response.data);
-    } finally {
-      waiting.delete(id);
-    }
-  };
-
-  return {
-    events,
-    frames,
-    requests,
-    observe,
-    root,
-    sid,
-    state,
-    async send(body: string) {
-      const id = randomUUID();
-      const label = `send-${id.slice(0, 8)}`;
-      stored.set(id, body);
-      const actor = { id: "alice", kind: "user" };
-      const envelope = {
-        dedupe_key: label,
-        event_id: `dispatch-${label}`,
-        issued_at: Date.now(),
-        payload: JSON.stringify({
-          event: {
-            actor,
-            issue_key: null,
-            payload: {
-              author: actor,
-              body,
-              created_at: new Date().toISOString(),
-              deliveries: [],
-              id,
-              in_reply_to: null,
-              issue_key: null,
-              target: `session:${sid}`,
-            },
-            type: "message.created",
-          },
-          delivery: { attempt: 1, mode: "steer" },
-        }),
-        payload_summary: body,
-        source: "dispatch",
-        source_event_id: "1",
-        topic: subject,
-        trace_id: label,
-      };
-      seq += 1;
-      await sendRelayFrame({
-        connection,
-        newHeaders: headers,
-        sessionID: sid,
-        subject,
-        payload: codec.encode(JSON.stringify(envelope)),
-        seq,
-        stopped: closed,
-      });
-      return id;
-    },
-    async nextModel(what: string) {
-      const turn = await observe(what, () => modelTurns[modelIndex]);
-      modelIndex += 1;
-      return turn;
-    },
-    async runningAfter(index: number) {
-      return await observe("the live view's running turn", () => {
-        if (invalidFrame !== undefined) {
-          throw new Error(`Invalid turn frame: ${JSON.stringify(invalidFrame)}`);
-        }
-        const frame = frames[index];
-        if (frame === undefined) return undefined;
-        if (!frame.running || !frame.stoppable)
-          throw new Error(`Expected a stoppable turn: ${JSON.stringify(frame)}`);
-        return frame.turnId;
-      });
-    },
-    async interrupt(turnId: string) {
-      // The extension publishes its settled turn frame before answering this request. A
-      // successful answer therefore bounds both settlement and the reply from the real host.
-      const data = codec.encode(
-        JSON.stringify({ type: "interrupt", turnId, v: AGENT_STREAM_PROTOCOL })
-      );
-      const answer = await connection.request(control, data, { timeout: STOP_LIMIT_MS });
-      const parsed = parseAgentStreamInterruptAnswer(JSON.parse(codec.decode(answer.data)));
-      if (parsed === null) throw new Error(`Invalid stop answer: ${codec.decode(answer.data)}`);
-      return parsed;
-    },
-    async waitForIdle() {
-      return await observe("the host to settle", async () => {
-        const current = await state();
-        return current.isSettled ? current : undefined;
-      });
-    },
-  };
-}
+const { cleanup, extensionDirectory, skip, startSession } = createLiveStopFixture();
 
 test.skipIf(skip)(
-  "an interrupt during a sleeping bash tool ends the turn within 2 s and the same session takes the next Dispatch message",
+  "an interrupt during a sleeping bash tool ends the turn and the same session takes the next Dispatch message",
   async () => {
     const session = await startSession();
     const firstLine = "Run a command that waits.";
@@ -379,27 +64,54 @@ test.skipIf(skip)(
   }
 );
 
+test.skipIf(skip)("an interrupt during a streaming model reply ends the turn", async () => {
+  const session = await startSession();
+  await session.send("Stream a reply and wait.");
+  const model = await session.nextModel("the streaming request");
+  const turnId = await session.runningAfter(1);
+  const partial = "This is only the beginning.";
+  model.stream(partial);
+  await session.observe("the host's partial text event", () =>
+    session.events.find(
+      (event) =>
+        "type" in event &&
+        event.type === "message_update" &&
+        JSON.stringify(event).includes(partial)
+    )
+  );
+  expect(await session.interrupt(turnId)).toEqual(stopped);
+  await session.waitForIdle();
+  await session.observe("the stopped turn frame", () => session.frames[2]);
+  expect(session.frames.map((frame) => frame.running)).toEqual([false, true, false]);
+});
+
 test.skipIf(skip)(
-  "an interrupt during a streaming model reply ends the turn within 2 s",
+  "a stop whose turn end a blocked event loop holds past Dispatch's 5 s wait, withdrawing nothing, is still answered within the late window",
   async () => {
-    const session = await startSession();
-    await session.send("Stream a reply and wait.");
-    const model = await session.nextModel("the streaming request");
-    const turnId = await session.runningAfter(1);
-    const partial = "This is only the beginning.";
-    model.stream(partial);
-    await session.observe("the host's partial text event", () =>
-      session.events.find(
-        (event) =>
-          "type" in event &&
-          event.type === "message_update" &&
-          JSON.stringify(event).includes(partial)
-      )
+    const blockMs = AGENT_STREAM_INTERRUPT_ANSWER_MS + 3_000;
+    const blocker = join(extensionDirectory(), "block-after-abort.ts");
+    await writeFile(
+      blocker,
+      `export default function blockAfterAbort(pi) {
+  pi.on("message_end", (event) => {
+    if (event.message?.role !== "assistant" || event.message.stopReason !== "aborted") return;
+    const end = performance.now() + ${blockMs};
+    while (performance.now() < end);
+  });
+}
+`
     );
-    expect(await session.interrupt(turnId)).toEqual(stopped);
-    await session.waitForIdle();
-    await session.observe("the stopped turn frame", () => session.frames[2]);
-    expect(session.frames.map((frame) => frame.running)).toEqual([false, true, false]);
+    const session = await startSession({ extensions: [blocker] });
+    await session.send("Hold this turn until stopped.");
+    await session.nextModel("the request the stop will abort");
+    const turnId = await session.runningAfter(1);
+    const pressed = performance.now();
+    const answer = await session.interrupt(
+      turnId,
+      AGENT_STREAM_INTERRUPT_ANSWER_MS + AGENT_STREAM_INTERRUPT_LATE_ANSWER_MS
+    );
+    expect(performance.now() - pressed).toBeGreaterThan(AGENT_STREAM_INTERRUPT_ANSWER_MS);
+    expect(answer).toEqual(stopped);
   }
 );
 
@@ -443,7 +155,6 @@ test.skipIf(skip)(
       (await session.state()).queuedMessages.steering.some((message) => message.includes(queued))
     );
     const before = await session.state();
-    // The host can keep the first turn in memory until it has an assistant message.
     let beforeEntries: unknown[] = [];
     try {
       beforeEntries = (await readFile(before.sessionFile, "utf8"))
@@ -523,7 +234,6 @@ test.skipIf(skip)(
     );
     expect(modelRequests).toHaveLength(2);
     for (const request of modelRequests) {
-      // Read the whole request too: private entries must not leak through system context.
       const serialized = JSON.stringify(request.body);
       expect(serialized).not.toContain(queued);
       expect(serialized).not.toContain(STOP_WITHDRAWN_ENTRY);

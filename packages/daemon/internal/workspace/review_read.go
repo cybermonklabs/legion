@@ -13,9 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 )
 
-// ReadReviewFile returns the verified blob at name in commit, the recorded review head or its base
-// tip, read from the shared object store of the workspace dir with the Git executable git, each Git
-// started with start (reviewReaderRunner).
 func ReadReviewFile(ctx context.Context, start procgroup.Starter, git, dir, commit, name string) ([]byte, error) {
 	if !reviewround.IsHead(commit) {
 		return nil, fmt.Errorf("review requires a full recorded commit ID, got %q", commit)
@@ -56,13 +53,6 @@ func ReadReviewFile(ctx context.Context, start procgroup.Starter, git, dir, comm
 	}
 }
 
-// ReadReviewPaths lists every path of the tree of commit, the recorded review head or its base tip,
-// one a line, as `git ls-tree -r --name-only` prints them with core.quotePath off: each file, and
-// each submodule by its path, a path with a byte outside ASCII as its own bytes, which `legion
-// review-read file` takes back as it is (Git still quotes one that holds a control character, `"`
-// or `\`). Each tree is verified into the read's own object store (importTree), and Git lists them
-// from there, its output stopped at reviewLimits.patchBytes. It reads the shared object store of
-// the workspace dir with the Git executable git, each Git started with start (reviewReaderRunner).
 func ReadReviewPaths(ctx context.Context, start procgroup.Starter, git, dir, commit string) ([]byte, error) {
 	if !reviewround.IsHead(commit) {
 		return nil, fmt.Errorf("review requires a full recorded commit ID, got %q", commit)
@@ -80,9 +70,9 @@ func ReadReviewPaths(ctx context.Context, start procgroup.Starter, git, dir, com
 	if err := store.importTree(ctx, root); err != nil {
 		return nil, err
 	}
-	result, err := store.gitOKBounded(ctx, store.own(), "", reviewLimits.patchBytes, "-c", "core.quotePath=false", "ls-tree", "-r", "--name-only", root)
+	result, err := store.gitOKBounded(ctx, store.own(), "", store.limits.patchBytes, "-c", "core.quotePath=false", "ls-tree", "-r", "--name-only", root)
 	if errors.Is(err, errCommandStdoutTooLarge) {
-		return nil, reviewTooLarge("the rendered listing's bytes", reviewLimits.patchBytes, "bytes")
+		return nil, reviewTooLarge("the rendered listing's bytes", store.limits.patchBytes, "bytes")
 	}
 	if err != nil {
 		return nil, fmt.Errorf("list the verified tree: %w", err)
@@ -90,9 +80,6 @@ func ReadReviewPaths(ctx context.Context, start procgroup.Starter, git, dir, com
 	return result.stdoutBytes, nil
 }
 
-// importTree verifies, into the read's own object store, the tree root and every tree under it, a
-// level at a time, each tree once wherever it repeats; their entries count against the bound a
-// diff's do (parseTree).
 func (store *reviewObjectStore) importTree(ctx context.Context, root string) error {
 	level, walked := []string{root}, map[string]bool{root: true}
 	for len(level) != 0 {
@@ -131,11 +118,8 @@ type reviewEntry struct {
 	mode, oid string
 }
 
-// reviewTreeMode is the Git tree entry mode of a directory.
 const reviewTreeMode = "40000"
 
-// isReviewFileMode is whether a Git tree entry of mode is a file the reader reads as a blob: a
-// regular or executable file, or a symbolic link.
 func isReviewFileMode(mode string) bool {
 	switch mode {
 	case "100644", "100755", "120000":

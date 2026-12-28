@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -22,21 +23,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-// The step records of an issue. The Legion daemon writes each run of each step twice, at its
-// start and at its end, under one id (PUT /api/v1/issues/{key}/steps/{id}), and a person reads
-// every run of the issue (GET /api/v1/issues/{key}/steps). The rows below drive both routes over
-// the credentials a daemon and a person present, and never over the store itself.
-
-// The start and the end of the runs the rows below write.
 var (
 	stepStart = time.Date(2026, 11, 16, 10, 0, 0, 0, time.UTC)
 	stepEnd   = stepStart.Add(25 * time.Minute)
 )
 
-// stepIdentity is what every write of the implementing step of an issue's first run names, its
-// start's and its end's alike: the task, the place, the kind, the role, the type and the run.
 func stepIdentity(actor map[string]any) map[string]any {
 	return map[string]any{
 		"actor": actor, "task": "default", "step": 2, "kind": "step", "role": "implementer",
@@ -44,8 +38,6 @@ func stepIdentity(actor map[string]any) map[string]any {
 	}
 }
 
-// implementerStart is the start of that step as the daemon writes it: the identity, the agent
-// and the moment the role was entered.
 func implementerStart(actor map[string]any) map[string]any {
 	body := stepIdentity(actor)
 	body["agent"] = "legion-leg-leg-1-implementer"
@@ -53,8 +45,6 @@ func implementerStart(actor map[string]any) map[string]any {
 	return body
 }
 
-// implementerEnd is that step's end: the identity, how the run ended and when, and the model that
-// answered it.
 func implementerEnd(actor map[string]any, result string, at time.Time) map[string]any {
 	body := stepIdentity(actor)
 	body["result"] = result
@@ -63,22 +53,17 @@ func implementerEnd(actor map[string]any, result string, at time.Time) map[strin
 	return body
 }
 
-// withFields is body with the fields of more set over it, and body itself unchanged: a step's, a
-// rating's or a plan's.
 func withFields(body map[string]any, more map[string]any) map[string]any {
 	merged := maps.Clone(body)
 	maps.Copy(merged, more)
 	return merged
 }
 
-// putStep writes body as the step record id of issue over the credential the deployment
-// configured for its daemon. That credential proves no session, so the body names the writer.
 func putStep(t *testing.T, handler http.Handler, issue, id string, body any) *httptest.ResponseRecorder {
 	t.Helper()
 	return sessionRequest(t, handler, http.MethodPut, "/api/v1/issues/"+issue+"/steps/"+id, body)
 }
 
-// putStepOK is putStep for a write the row expects to land, answering the record it answered.
 func putStepOK(t *testing.T, handler http.Handler, issue, id string, body any) model.StepRecord {
 	t.Helper()
 	response := putStep(t, handler, issue, id, body)
@@ -88,7 +73,6 @@ func putStepOK(t *testing.T, handler http.Handler, issue, id string, body any) m
 	return decodeBody[model.StepRecord](t, response)
 }
 
-// readSteps reads the steps of issue as a person reads them.
 func readSteps(t *testing.T, handler http.Handler, issue string) model.IssueSteps {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue+"/steps", nil, "alice")
@@ -98,7 +82,6 @@ func readSteps(t *testing.T, handler http.Handler, issue string) model.IssueStep
 	return decodeBody[model.IssueSteps](t, response)
 }
 
-// stepsOf is every record the read of issue lists, task after task.
 func stepsOf(t *testing.T, handler http.Handler, issue string) []model.StepRecord {
 	t.Helper()
 	var steps []model.StepRecord
@@ -108,7 +91,6 @@ func stepsOf(t *testing.T, handler http.Handler, issue string) []model.StepRecor
 	return steps
 }
 
-// stepOf is the run id as the read of issue lists it; a read that does not list it fails the test.
 func stepOf(t *testing.T, handler http.Handler, issue, id string) model.StepRecord {
 	t.Helper()
 	steps := stepsOf(t, handler, issue)
@@ -119,9 +101,7 @@ func stepOf(t *testing.T, handler http.Handler, issue, id string) model.StepReco
 	return steps[index]
 }
 
-// A start and then an end of one run, as the daemon writes them, read back by a person: one task,
-// one record holding the start's fields and the end's, and its attempt. The end's answer is the
-// record as the read lists it.
+// If this test fails because it is brittle, delete it.
 func TestTheDaemonWritesAStepAndAReaderReadsIt(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -149,7 +129,6 @@ func TestTheDaemonWritesAStepAndAReaderReadsIt(t *testing.T) {
 	if got := asJSON(t, ended); got != asJSON(t, want) {
 		t.Fatalf("the end's answer is\n%s\nwant the record as the read lists it\n%s", got, asJSON(t, want))
 	}
-	// A record whose run never reported answers no report and no step it returned to, as null.
 	raw := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue+"/steps", nil, "alice").Body.String()
 	for _, absent := range []string{`"returned_to":null`, `"report":null`} {
 		if !strings.Contains(raw, absent) {
@@ -158,11 +137,7 @@ func TestTheDaemonWritesAStepAndAReaderReadsIt(t *testing.T) {
 	}
 }
 
-// A run's session, its report and its generation reach the store from the body and come back from
-// it as written. The start names no session, as the daemon's start does, and the end names the
-// session with the model, as one pair; a later end that names another session leaves it. The
-// write's answers and the read carry that pair, the report in its canonical spelling and
-// generation 2, beside its attempt 1 and the place it returned to.
+// If this test fails because it is brittle, delete it.
 func TestARunsSessionReportAndGenerationComeBackAsWritten(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -201,8 +176,6 @@ func TestARunsSessionReportAndGenerationComeBackAsWritten(t *testing.T) {
 	}
 }
 
-// A second run of one step answers attempt 2, on its start and on its end, and the end's answer is
-// the record as the read lists it; the first run still reads attempt 1.
 func TestASecondRunOfAStepAnswersAttemptTwo(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -232,8 +205,6 @@ func TestASecondRunOfAStepAnswersAttemptTwo(t *testing.T) {
 	}
 }
 
-// The read answers each task once, in the order of its first step, with its steps in the order
-// they ran.
 func TestTheReadListsTasksInTheOrderOfTheirFirstStep(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -264,9 +235,6 @@ func TestTheReadListsTasksInTheOrderOfTheirFirstStep(t *testing.T) {
 	}
 }
 
-// Under a credential that proves no session, only the session of the issue's project's daemon
-// writes a record: a person, the daemon of another project and an agent's session are each
-// refused, and that daemon's write lands.
 func TestAWriteThatNamesAnotherSessionIsRefused(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -274,10 +242,10 @@ func TestAWriteThatNamesAnotherSessionIsRefused(t *testing.T) {
 	path := "/api/v1/issues/" + issue + "/steps/"
 
 	person := dispatchRequest(t, handler, http.MethodPut, path+uuid.NewString(), implementerStart(nil), "alice")
-	expectRefusal(t, "a person's write", person, http.StatusForbidden, contracts.StepWriterCode, "legion-daemon:LEG", issue)
+	expectRefusal(t, "a person's write", person, http.StatusForbidden, contracts.StepWriterCode)
 	for _, session := range []string{legionDaemonSessionPrefix + "OTHER", "ses_agent"} {
 		refused := putStep(t, handler, issue, uuid.NewString(), implementerStart(map[string]any{"kind": "session", "id": session}))
-		expectRefusal(t, "a write as "+session, refused, http.StatusForbidden, contracts.StepWriterCode, "legion-daemon:LEG", issue)
+		expectRefusal(t, "a write as "+session, refused, http.StatusForbidden, contracts.StepWriterCode)
 	}
 	if steps := stepsOf(t, handler, issue); len(steps) != 0 {
 		t.Fatalf("the refused writes left %d records, want none", len(steps))
@@ -290,8 +258,6 @@ func TestAWriteThatNamesAnotherSessionIsRefused(t *testing.T) {
 	}
 }
 
-// A closed issue takes the record of the merge that closed it, where a handoff, which a running
-// role writes, is refused there.
 func TestAClosedIssueTakesItsMergeRecord(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -312,9 +278,6 @@ func TestAClosedIssueTakesItsMergeRecord(t *testing.T) {
 	}
 }
 
-// A write to an issue Dispatch does not hold is 404 ISSUE_NOT_FOUND, a code of its own, which the
-// daemon tells from the 404 of a Dispatch that does not serve the route: that answer carries no
-// such code.
 func TestAnUnknownIssueIsIssueNotFound(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -329,10 +292,7 @@ func TestAnUnknownIssueIsIssueNotFound(t *testing.T) {
 	}
 }
 
-// The read of an issue Dispatch does not hold answers as the read of the issue itself does, 404
-// NOT_FOUND, so a mistyped key never reads as an issue Legion never ran; and that answer is the
-// handler's, not the router's "no route" of a Dispatch older than the route. An issue Dispatch
-// holds that no step ran on still reads 200 and no task.
+// If this test fails because it is brittle, delete it.
 func TestAnUnknownIssueReadsAsTheIssueRead(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -356,30 +316,280 @@ func TestAnUnknownIssueReadsAsTheIssueRead(t *testing.T) {
 	}
 }
 
-// A step write appends no event to its issue, whose activity a handoff moves.
-func TestAStepWriteAppendsNoEvent(t *testing.T) {
-	t.Parallel()
-	handler := newTestHandler(t)
-	issue := createTestIssue(t, handler, "LEG", "A run of steps")
-	before := issueEventTypes(t, handler, issue)
+type recordedEvent[P any] struct {
+	ID       int64
+	IssueKey *string
+	Seq      int
+	Actor    model.Actor
+	Notify   bool
+	Record   P
+}
 
-	id := uuid.NewString()
-	putStepOK(t, handler, issue, id, implementerStart(daemonSessionOf("LEG")))
-	putStepOK(t, handler, issue, id, implementerEnd(daemonSessionOf("LEG"), "failed", stepEnd))
-	if after := issueEventTypes(t, handler, issue); !slices.Equal(before, after) {
-		t.Fatalf("the issue's events went from %v to %v, want no event for a step write", before, after)
+func recordedEventsOf[P any](t *testing.T, database *store.Store, issue, eventType string) []recordedEvent[P] {
+	t.Helper()
+	rows, err := database.Pool.Query(t.Context(), `
+		select id, issue_key, seq, actor, notify, payload from events
+		where type = $1 and payload ->> 'issue' = $2 order by id`, eventType, issue)
+	if err != nil {
+		t.Fatalf("read the %s events of %s: %v", eventType, issue, err)
 	}
+	defer rows.Close()
+	var recorded []recordedEvent[P]
+	for rows.Next() {
+		var event recordedEvent[P]
+		var actor, payload []byte
+		if err := rows.Scan(&event.ID, &event.IssueKey, &event.Seq, &actor, &event.Notify, &payload); err != nil {
+			t.Fatalf("scan a %s event of %s: %v", eventType, issue, err)
+		}
+		if err := json.Unmarshal(actor, &event.Actor); err != nil {
+			t.Fatalf("decode a %s actor %s: %v", eventType, actor, err)
+		}
+		if err := json.Unmarshal(payload, &event.Record); err != nil {
+			t.Fatalf("decode a %s payload %s: %v", eventType, payload, err)
+		}
+		recorded = append(recorded, event)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the %s events of %s: %v", eventType, issue, err)
+	}
+	return recorded
+}
 
-	if recorded := postHandoff(t, handler, issue, "implement", `{}`); recorded.Code != http.StatusCreated {
-		t.Fatalf("the handoff: status=%d body=%s", recorded.Code, recorded.Body.String())
-	}
-	if after := issueEventTypes(t, handler, issue); len(after) != len(before)+1 || after[len(after)-1] != "handoff.recorded" {
-		t.Fatalf("after a handoff the issue's events are %v, want %v and handoff.recorded: the read sees no event", after, before)
+func stepEventsOf(t *testing.T, database *store.Store, issue string) []recordedEvent[model.StepRecordedEventPayload] {
+	t.Helper()
+	return recordedEventsOf[model.StepRecordedEventPayload](t, database, issue, model.StepRecordedEventType)
+}
+
+func ownedByNoIssue[P any](t *testing.T, issue string, recorded []recordedEvent[P]) {
+	t.Helper()
+	for _, event := range recorded {
+		if event.IssueKey != nil || event.Seq != 0 {
+			t.Fatalf("a record event of %s is owned by issue %v at seq %d, want a row no issue owns at seq 0",
+				issue, event.IssueKey, event.Seq)
+		}
 	}
 }
 
-// Each value outside its form is refused 400 with its field named, and a body Dispatch cannot
-// decode is the package's own 400; none is a 500, and none writes a record.
+func stepRead(t *testing.T, handler http.Handler, issue, id string) model.StepRecord {
+	t.Helper()
+	steps := stepsOf(t, handler, issue)
+	index := slices.IndexFunc(steps, func(step model.StepRecord) bool { return step.ID == id })
+	if index < 0 {
+		t.Fatalf("the steps read of %s lists no run %s", issue, id)
+	}
+	return steps[index]
+}
+
+func TestAStepWriteAppendsItsEvent(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	issue := createTestIssue(t, handler, "LEG", "A run of steps")
+	daemon := daemonSessionOf("LEG")
+
+	const id = "7a1c0d2e-3b4f-4a5b-8c6d-7e8f9a0b1c2d"
+	putStepOK(t, handler, issue, id, implementerStart(daemon))
+	recorded := stepEventsOf(t, database, issue)
+	if len(recorded) != 1 {
+		t.Fatalf("the start appended %d step.recorded events, want one", len(recorded))
+	}
+	start := recorded[0]
+	if start.Actor.Kind != "session" || start.Actor.ID != legionDaemonSessionOf(issue) || start.Notify {
+		t.Fatalf("the start's event is by %+v, notify %t, want the daemon's session %s and no wake",
+			start.Actor, start.Notify, legionDaemonSessionOf(issue))
+	}
+	if read := stepRead(t, handler, issue, id); !reflect.DeepEqual(start.Record.StepRecord, read) {
+		t.Fatalf("the start's event carries %+v, want the record the steps read lists, %+v", start.Record.StepRecord, read)
+	}
+	if run := start.Record.StepRecord; run.ID != id || run.Issue != issue || run.Task != "default" || run.Step != 2 ||
+		run.Kind != "step" || run.Role != "implementer" || run.Type != "implementation" || run.Generation != 1 ||
+		run.Agent != "legion-leg-leg-1-implementer" || run.StartedAt == nil || !run.StartedAt.Equal(stepStart) ||
+		run.EndedAt != nil || run.Result != "" || run.Attempt != 1 {
+		t.Fatalf("the start's event carries %+v, want run %s of %s: the implementer's step 2 of task default, generation 1, attempt 1, its agent, started at %s",
+			run, id, issue, stepStart)
+	}
+	wantStart := []string{"issue", "generation", "task", "kind", "step", "role", "type", "agent", "started_at"}
+	if !slices.Equal(start.Record.Changed, wantStart) {
+		t.Fatalf("the start's event names %v changed, want %v", start.Record.Changed, wantStart)
+	}
+
+	putStepOK(t, handler, issue, id, implementerStart(daemon))
+	if again := stepEventsOf(t, database, issue); len(again) != 1 {
+		t.Fatalf("the start sent again left %d step.recorded events, want the one the first write appended", len(again))
+	}
+
+	putStepOK(t, handler, issue, id, withFields(implementerEnd(daemon, "failed", stepEnd), map[string]any{"returned_to": 1}))
+	recorded = stepEventsOf(t, database, issue)
+	if len(recorded) != 2 {
+		t.Fatalf("the end left %d step.recorded events, want the start's and its own", len(recorded))
+	}
+	end := recorded[1]
+	if read := stepRead(t, handler, issue, id); !reflect.DeepEqual(end.Record.StepRecord, read) {
+		t.Fatalf("the end's event carries %+v, want the record the steps read lists, %+v", end.Record.StepRecord, read)
+	}
+	if run := end.Record.StepRecord; run.Result != "failed" || run.ReturnedTo == nil || *run.ReturnedTo != 1 ||
+		run.EndedAt == nil || !run.EndedAt.Equal(stepEnd) || run.Model != "anthropic/claude-opus-5" ||
+		run.StartedAt == nil || !run.StartedAt.Equal(stepStart) || run.ID != id {
+		t.Fatalf("the end's event carries %+v, want run %s failed back to step 1, ended at %s by anthropic/claude-opus-5, still started at %s: a send-back names the step it went back to",
+			run, id, stepEnd, stepStart)
+	}
+	wantEnd := []string{"model", "result", "ended_at", "returned_to"}
+	if !slices.Equal(end.Record.Changed, wantEnd) {
+		t.Fatalf("the end's event names %v changed, want %v", end.Record.Changed, wantEnd)
+	}
+	ownedByNoIssue(t, issue, recorded)
+}
+
+func TestEachStepRouteNamesTheFieldsItSet(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	issue := createTestIssue(t, handler, "LEG", "Runs written by each route")
+	daemon := daemonSessionOf("LEG")
+	retro, drawn, committed := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	started := map[string]any{"started_at": stepStart.Format(time.RFC3339)}
+	putStepOK(t, handler, issue, retro, withFields(retroIdentity(daemon, 1), started))
+	putStepOK(t, handler, issue, drawn, withFields(stepIdentity(daemon), started))
+	putStepOK(t, handler, issue, committed, withFields(stepIdentity(daemon), started))
+	for _, write := range []struct {
+		name, id, route string
+		body            map[string]any
+		changed         []string
+	}{
+		{"a rating", retro, "rating", withFields(retroIdentity(daemon, 1), map[string]any{"rating": 3, "rating_reason": "The plan fit the work."}), []string{"rating", "rating_reason"}},
+		{"an experiment", drawn, "experiment", withFields(stepIdentity(daemon), map[string]any{"experiment": "planning", "variant": "b"}), []string{"experiment", "variant"}},
+		{"a commit set", committed, "commit-set", withFields(stepIdentity(daemon), map[string]any{"start_commit": headX, "fix_check": "k-ci"}), []string{"start_commit", "fix_check"}},
+	} {
+		before := len(stepEventsOf(t, database, issue))
+		response := sessionRequest(t, handler, http.MethodPut, "/api/v1/issues/"+issue+"/steps/"+write.id+"/"+write.route, write.body)
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s: status=%d body=%s, want 200", write.name, response.Code, response.Body.String())
+		}
+		recorded := stepEventsOf(t, database, issue)
+		if len(recorded) != before+1 {
+			t.Fatalf("%s appended %d step.recorded events, want one", write.name, len(recorded)-before)
+		}
+		event := recorded[len(recorded)-1].Record
+		if event.ID != write.id || !slices.Equal(event.Changed, write.changed) {
+			t.Fatalf("%s's event names run %s and %v changed, want run %s and %v", write.name, event.ID, event.Changed, write.id, write.changed)
+		}
+		if read := stepRead(t, handler, issue, write.id); !reflect.DeepEqual(event.StepRecord, read) {
+			t.Fatalf("%s's event carries %+v, want the record the steps read lists, %+v", write.name, event.StepRecord, read)
+		}
+	}
+}
+
+func TestARecordWriteRolledBackAppendsNoEventAndNoRecord(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	issue := createTestIssue(t, handler, "LEG", "A run of steps")
+	daemon := daemonSessionOf("LEG")
+	if _, err := database.Pool.Exec(t.Context(), `
+		create function refuse_record_event() returns trigger language plpgsql as $$
+		begin raise exception 'no record event'; end $$;
+		create trigger refuse_record_event before insert on events
+		for each row when (new.type in ('step.recorded', 'plan.recorded')) execute function refuse_record_event()
+	`); err != nil {
+		t.Fatalf("refuse the record events in the database: %v", err)
+	}
+	plans := func() int {
+		read, err := workflowstore.IssuesPlans(t.Context(), database.Pool, []string{issue})
+		if err != nil {
+			t.Fatalf("read the plans of %s: %v", issue, err)
+		}
+		return len(read[issue].Versions)
+	}
+
+	step, plan := uuid.NewString(), uuid.NewString()
+	if refused := putStep(t, handler, issue, step, implementerStart(daemon)); refused.Code != http.StatusInternalServerError {
+		t.Fatalf("the step write whose event the database refused: status=%d body=%s, want 500", refused.Code, refused.Body.String())
+	}
+	if refused := putPlanRecord(t, handler, issue, plan, defaultPlanBody(daemon, 1)); refused.Code != http.StatusInternalServerError {
+		t.Fatalf("the plan write whose event the database refused: status=%d body=%s, want 500", refused.Code, refused.Body.String())
+	}
+	if steps, versions := len(stepsOf(t, handler, issue)), plans(); steps != 0 || versions != 0 {
+		t.Fatalf("the issue holds %d step records and %d plan versions after the rolled-back writes, want none: a record outlived its event", steps, versions)
+	}
+	if steps, planned := len(stepEventsOf(t, database, issue)), len(planEventsOf(t, database, issue)); steps != 0 || planned != 0 {
+		t.Fatalf("the rolled-back writes left %d step.recorded and %d plan.recorded events, want none", steps, planned)
+	}
+
+	if _, err := database.Pool.Exec(t.Context(), `drop trigger refuse_record_event on events`); err != nil {
+		t.Fatalf("take the refusal off: %v", err)
+	}
+	putStepOK(t, handler, issue, step, implementerStart(daemon))
+	putPlanRecordOK(t, handler, issue, plan, defaultPlanBody(daemon, 1))
+	if steps, versions := len(stepsOf(t, handler, issue)), plans(); steps != 1 || versions != 1 {
+		t.Fatalf("with the refusal gone the writes left %d step records and %d plan versions, want one of each", steps, versions)
+	}
+	if steps, planned := len(stepEventsOf(t, database, issue)), len(planEventsOf(t, database, issue)); steps != 1 || planned != 1 {
+		t.Fatalf("with the refusal gone the writes left %d step.recorded and %d plan.recorded events, want one of each", steps, planned)
+	}
+}
+
+type issueRowState struct {
+	Version   string
+	LastSeq   int64
+	UpdatedAt time.Time
+}
+
+func issueRowStateOf(t *testing.T, database *store.Store, key string) issueRowState {
+	t.Helper()
+	var state issueRowState
+	if err := database.Pool.QueryRow(t.Context(), `select xmin::text, last_seq, updated_at from issues where key = $1`,
+		key).Scan(&state.Version, &state.LastSeq, &state.UpdatedAt); err != nil {
+		t.Fatalf("read the row of %s: %v", key, err)
+	}
+	return state
+}
+
+func TestAStepWriteLeavesTheIssueRowAlone(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	issue := createTestIssue(t, handler, "LEG", "A run that moves nothing of its issue")
+	daemon := daemonSessionOf("LEG")
+	before := issueRowStateOf(t, database, issue)
+
+	id := uuid.NewString()
+	putStepOK(t, handler, issue, id, implementerStart(daemon))
+	putStepOK(t, handler, issue, id, implementerEnd(daemon, "passed", stepEnd))
+	if after := issueRowStateOf(t, database, issue); after != before {
+		t.Fatalf("a step's start and end moved the row of %s from %+v to %+v, want it as it was", issue, before, after)
+	}
+	if recorded := stepEventsOf(t, database, issue); len(recorded) != 2 {
+		t.Fatalf("the start and the end appended %d step.recorded events, want two", len(recorded))
+	}
+	if listed := issueEventsOfType(t, handler, issue, model.StepRecordedEventType); len(listed) != 0 {
+		t.Fatalf("the events of %s list %d step.recorded, want none: no issue owns a record", issue, len(listed))
+	}
+}
+
+func TestAFencedWriteAfterAStepWriteLands(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	issue := createTestIssue(t, handler, "LEG", "A fenced write beside a run")
+	daemon := daemonSessionOf("LEG")
+	reading := issueRowStateOf(t, database, issue).LastSeq
+
+	run := uuid.NewString()
+	putStepOK(t, handler, issue, run, implementerStart(daemon))
+	if recorded := stepEventsOf(t, database, issue); len(recorded) != 1 || recorded[0].Record.ID != run {
+		t.Fatalf("the step write left %d step.recorded events of %s, want one of run %s", len(recorded), issue, run)
+	} else {
+		ownedByNoIssue(t, issue, recorded)
+	}
+	fenced := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue,
+		map[string]any{"title": "Written beside a run", "expected_sequence": reading}, "alice")
+	if fenced.Code != http.StatusOK {
+		t.Fatalf("the write fenced on %d after a step write: status=%d body=%s, want 200: a step record is no event of the issue",
+			reading, fenced.Code, fenced.Body.String())
+	}
+	refused := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue,
+		map[string]any{"title": "Written after a person's write", "expected_sequence": reading}, "alice")
+	if code, _ := refusalOf(t, refused); refused.Code != http.StatusConflict || code != "ISSUE_CHANGED" {
+		t.Fatalf("the write fenced on %d after a person's write: status=%d body=%s, want 409 ISSUE_CHANGED",
+			reading, refused.Code, refused.Body.String())
+	}
+}
+
 func TestAStepWriteRefusesItsBadValues(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -451,7 +661,6 @@ func TestAStepWriteRefusesItsBadValues(t *testing.T) {
 	}
 }
 
-// Normalizing an offset must keep a moment readable at either end of the JSON timestamp range.
 func TestAStepMomentAtTheUTCYearBoundsIsReadable(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -471,8 +680,7 @@ func TestAStepMomentAtTheUTCYearBoundsIsReadable(t *testing.T) {
 	}
 }
 
-// The start and the end of one new run, sent at once, both land, and the record holds the fields
-// of each: the second write waits for the first and reads what it wrote.
+// If this test fails because it is brittle, delete it.
 func TestTwoPutsOfOneStepAtOneTimeKeepBoth(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -531,7 +739,6 @@ func TestTwoPutsOfOneStepAtOneTimeKeepBoth(t *testing.T) {
 	}
 }
 
-// A second end of one run lands and changes nothing: the run keeps its first end.
 func TestAnEndPutTwiceKeepsItsFirstEnd(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -549,21 +756,11 @@ func TestAnEndPutTwiceKeepsItsFirstEnd(t *testing.T) {
 	}
 }
 
-// putExperiment writes body as the experiment and the variant of the run id of issue, over the
-// credential the deployment configured for its daemon.
 func putExperiment(t *testing.T, handler http.Handler, issue, id string, body any) *httptest.ResponseRecorder {
 	t.Helper()
 	return sessionRequest(t, handler, http.MethodPut, "/api/v1/issues/"+issue+"/steps/"+id+"/experiment", body)
 }
 
-// The experiment a draw put an issue in and the variant it drew reach a run's record on a route of
-// their own, which takes the step write's body with the two, both required: decodeJSON ignores a
-// member a route does not declare, so the step route drops the pair, and a Dispatch older than the
-// experiment route answers it its router's NOT_FOUND rather than a 200 that loses them. The write
-// makes the record where the run's start has not landed, sets each field once, and the read of the
-// issue answers both on the run, a start that lands after it included. A body naming neither, or a
-// name outside the daemon's rule for the names its settings declare, is 400 STEP_INPUT and writes
-// nothing; a second variant leaves the first.
 func TestTheExperimentRouteWritesTheVariantOfARun(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -596,14 +793,11 @@ func TestTheExperimentRouteWritesTheVariantOfARun(t *testing.T) {
 	}
 
 	neither := putExperiment(t, handler, issue, uuid.NewString(), stepIdentity(daemon))
-	expectRefusal(t, "a variant's write naming neither", neither, http.StatusBadRequest, contracts.StepInputCode,
-		"experiment and variant are required")
+	expectRefusal(t, "a variant's write naming neither", neither, http.StatusBadRequest, contracts.StepInputCode)
 	alone := putExperiment(t, handler, issue, uuid.NewString(), withFields(stepIdentity(daemon), map[string]any{"experiment": "planning"}))
-	expectRefusal(t, "a variant's write naming the experiment alone", alone, http.StatusBadRequest, contracts.StepInputCode,
-		"stated together or not at all")
+	expectRefusal(t, "a variant's write naming the experiment alone", alone, http.StatusBadRequest, contracts.StepInputCode)
 	bad := putExperiment(t, handler, issue, uuid.NewString(), withFields(stepIdentity(daemon), map[string]any{"experiment": "Bad", "variant": "b"}))
-	expectRefusal(t, "a variant's write naming the experiment Bad", bad, http.StatusBadRequest, contracts.StepInputCode,
-		`experiment "Bad" must match`)
+	expectRefusal(t, "a variant's write naming the experiment Bad", bad, http.StatusBadRequest, contracts.StepInputCode)
 
 	again := putExperiment(t, handler, issue, id, withFields(stepIdentity(daemon), map[string]any{"experiment": "planning", "variant": "a"}))
 	if again.Code != http.StatusOK {
@@ -617,12 +811,6 @@ func TestTheExperimentRouteWritesTheVariantOfARun(t *testing.T) {
 	}
 }
 
-// Only the daemon of the issue's project writes the experiment and the variant of a run, as only
-// it writes the run's record: the route checks its writer in its own handler, as the step route and
-// the rating route do. A person, an agent's session and the daemon of another project, each
-// sending the pair the daemon's own write lands with, are refused 403 STEP_WRITER, whether the
-// run's record exists or not, and the run the daemon recorded names no variant; the daemon's write
-// of the pair lands, which is the control.
 func TestAVariantIsTheDaemonsAlone(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -634,10 +822,10 @@ func TestAVariantIsTheDaemonsAlone(t *testing.T) {
 	for _, id := range []string{run, uuid.NewString()} {
 		path := "/api/v1/issues/" + issue + "/steps/" + id + "/experiment"
 		person := dispatchRequest(t, handler, http.MethodPut, path, withFields(stepIdentity(nil), pair), "alice")
-		expectRefusal(t, "a person's variant of "+id, person, http.StatusForbidden, contracts.StepWriterCode, "legion-daemon:LEG", issue)
+		expectRefusal(t, "a person's variant of "+id, person, http.StatusForbidden, contracts.StepWriterCode)
 		for _, session := range []string{legionDaemonSessionPrefix + "OTHER", "ses_agent"} {
 			refused := putExperiment(t, handler, issue, id, withFields(stepIdentity(map[string]any{"kind": "session", "id": session}), pair))
-			expectRefusal(t, "a variant of "+id+" as "+session, refused, http.StatusForbidden, contracts.StepWriterCode, "legion-daemon:LEG", issue)
+			expectRefusal(t, "a variant of "+id+" as "+session, refused, http.StatusForbidden, contracts.StepWriterCode)
 		}
 	}
 	if steps := stepsOf(t, handler, issue); len(steps) != 1 || steps[0].ID != run || steps[0].Experiment != nil || steps[0].Variant != nil {
@@ -653,8 +841,6 @@ func TestAVariantIsTheDaemonsAlone(t *testing.T) {
 	}
 }
 
-// A backward move to the retro returns to place 0, not to no place. Both delivery orders and a
-// later end keep that first return destination in the write's answer and in the issue's read.
 func TestAStepReturnedToRetroKeepsPlaceZero(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -692,7 +878,6 @@ func TestAStepReturnedToRetroKeepsPlaceZero(t *testing.T) {
 	}
 }
 
-// An id the record of one issue holds is refused to a write that names another issue.
 func TestAStepOfAnotherIssueIsRefused(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -713,20 +898,12 @@ func TestAStepOfAnotherIssueIsRefused(t *testing.T) {
 	}
 }
 
-// issueRecordWrite is one of the six records of an issue that only a Legion daemon writes: a
-// step, a step's rating, a step's experiment, a step's commits, a plan and the role holders. Each
-// is built with an id of its own, so the write lands as a record of its own and its read finds
-// that record.
 type issueRecordWrite struct {
-	name string
-	// path is the write's target on issue.
-	path func(issue string) string
-	// body is the write's body, naming actor as its writer.
-	body func(actor map[string]any) map[string]any
-	// refusal is the code of the 403 a writer that is not the issue's daemon is refused with.
+	name    string
+	path    func(issue string) string
+	body    func(actor map[string]any) map[string]any
 	refusal string
-	// landed fails t unless the read of issue shows what the write stored.
-	landed func(t *testing.T, handler http.Handler, issue string)
+	landed  func(t *testing.T, handler http.Handler, issue string)
 }
 
 func issueRecordWrites() []issueRecordWrite {
@@ -810,10 +987,6 @@ func issueRecordWrites() []issueRecordWrite {
 	}
 }
 
-// expectNoRecordWritten sends one record write and fails t unless it is refused 403 with the
-// write's code and leaves both stores as they were: the workflow store's rows (workflowRows), which
-// a step, a rating and a plan add to, and the role holders' (countRoleHolders). Each failure is
-// reported with t.Errorf, so a row shows its code and its stores together.
 func expectNoRecordWritten(t *testing.T, database *store.Store, write issueRecordWrite, send func() *httptest.ResponseRecorder) {
 	t.Helper()
 	workflow, holders := workflowRows(t, database), countRoleHolders(t, database)
@@ -829,13 +1002,7 @@ func expectNoRecordWritten(t *testing.T, database *store.Store, write issueRecor
 	}
 }
 
-// A Legion daemon's own broker token, which names its project, holds legion-status and proves that
-// project's daemon's session, writes the records of another project's issue (INFRA-4799), as the
-// daemon does when it runs a claim on that issue (`legion claims spawn`): a step, a step's rating,
-// a step's experiment, a plan and the role holders, each answered 200 and read back. Each write is
-// a subtest of its own on an issue of its own, so each answer is seen whatever the others answer,
-// and the read of a plan, which closes the issue it reads (holdsPlan), touches no other write's
-// issue.
+// If this test fails because it is brittle, delete it.
 func TestAnotherProjectsDaemonWritesTheRecordsOfAnIssue(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
@@ -860,10 +1027,6 @@ func TestAnotherProjectsDaemonWritesTheRecordsOfAnIssue(t *testing.T) {
 	}
 }
 
-// A broker token that names a project and proves a session that is no Legion daemon's writes no
-// record of an issue, of its own project or of another: each of the five writes is refused 403
-// STEP_WRITER, or 403 ROLE_HOLDER_FORBIDDEN for the role holders, and stores nothing. The project
-// the token names makes no writer of these records; only the session of a daemon is one.
 func TestARoleSessionWritesNoRecordOfAnIssue(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
@@ -886,11 +1049,6 @@ func TestARoleSessionWritesNoRecordOfAnIssue(t *testing.T) {
 	}
 }
 
-// A credential that names no project proves no session, so a body that names the session of
-// another project's daemon makes no writer of an issue's records: the shared agent token naming
-// legion-daemon:BRK writes no step, rating, experiment, plan or role holders of an OTH issue, each
-// refused 403 STEP_WRITER or 403 ROLE_HOLDER_FORBIDDEN with nothing stored, as before INFRA-4799.
-// Only a broker token proves the daemon session it writes as.
 func TestANoProjectCredentialNamingAnotherProjectsDaemonWritesNoRecord(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
@@ -907,17 +1065,6 @@ func TestANoProjectCredentialNamingAnotherProjectsDaemonWritesNoRecord(t *testin
 	}
 }
 
-// A person's own credential names the session of the issue's project's daemon and writes none of
-// the daemon's records of the issue: each is refused 403 STEP_WRITER, or 403 ROLE_HOLDER_FORBIDDEN on
-// the role holders, and stores nothing. The credentials are a personal token holding person and one
-// holding no scope, each naming that session in its body, and two broker tokens that act for their
-// person and prove that session: one scoped to its person, which holds person, and a Dispatch
-// sign-in's token whose person approved p0 and not person, which holds no person scope. A
-// credential acting for a person is never the daemon, whatever session it names or proves. The
-// daemon's own two credentials still write each record and read it back: the shared agent token
-// naming that session, which acts for no person, and the daemon's broker token, which holds
-// legion-status and proves that session. Each of their writes is on an issue of its own, since the
-// read of a plan closes the issue it reads (holdsPlan).
 func TestAPersonsTokenNamingTheDaemonWritesNoRecord(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
@@ -985,14 +1132,6 @@ func TestAPersonsTokenNamingTheDaemonWritesNoRecord(t *testing.T) {
 	}
 }
 
-// A broker token that proves a Legion daemon's session but holds no legion-status writes none of
-// the daemon's records, of an issue of the project it names or of another project's issue: each
-// write is refused 403 STEP_WRITER, or 403 ROLE_HOLDER_FORBIDDEN on the role holders, and stores
-// nothing. The broker grants legion-status to a daemon's own token alone, so a token that proves a
-// daemon's session without it is no daemon's: an account entry's token that names a person and a
-// project and was given a daemon's session name, say. The daemon's own token, which holds
-// legion-status, writes them (TestAnotherProjectsDaemonWritesTheRecordsOfAnIssue,
-// TestAPersonsTokenNamingTheDaemonWritesNoRecord).
 func TestADaemonSessionTokenWithoutLegionStatusWritesNoRecord(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)

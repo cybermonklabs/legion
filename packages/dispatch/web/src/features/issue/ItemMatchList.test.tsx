@@ -14,11 +14,6 @@ beforeAll(async () => {
 
 afterEach(cleanup);
 
-// A link's words hold no markup, so each match's first line is read as its plain-text
-// projection: the bold goes and a `dispatch://` address to an issue reads as the issue's key - the
-// reading list's `item-match-first-line`. CORE-2's summary is in the cache before the list draws,
-// so the issue is read at once. Drawn as the characters it is, the link would read
-// `**Warm** dispatch://CORE-2 first.`.
 test("a match's first line reads its plain-text projection", async () => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["issue-summary", "CORE-2"], {
@@ -53,10 +48,6 @@ test("a match's first line reads its plain-text projection", async () => {
   );
 });
 
-// A match's first line is the head of the match's own text, so it reads a `#id` against that
-// record, and it is drawn from the reading the server sends with it: the link shows the tree's
-// words, never a parse of the line. Handed no record, `#q2` would stay as written; drawn from the
-// line's markdown, the link would read `now` where the tree reads `later`.
 test("a match's first line is drawn from its tree and reads a #id against its own record", async () => {
   const answers = answerQuestionOf("comment", "c0ffee00-0000-4000-8000-000000000002");
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -89,9 +80,6 @@ test("a match's first line is drawn from its tree and reads a #id against its ow
   }
 });
 
-// A document's first line is its file's name, which the server sends no tree of: the link draws
-// the name as the characters it is and parses nothing, so `*draft*.md` keeps its asterisks. Read
-// as markdown, the link would read `draft.md`, and the page would have parsed a stored name.
 test("a document match's first line is its file's name, drawn as its characters", async () => {
   const parses = countEngineParses();
   try {

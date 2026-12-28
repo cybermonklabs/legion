@@ -8,25 +8,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// heldSetBackWorld boots a rig whose outbox holds what held holds and builds one pending run in it:
-// R's spec step registered on P's open approval request, P a live root of its own tree, and none of
-// either issue's Dispatch rows left in the outbox. It then holds P's status lane and has a session
-// that holds no claim in P's tree write retro on P, which the daemon sets back
-// (workflow's sessionStatusWrite): the set-back over retro, observed at that write's sequence,
-// stays queued behind the hold. R's pending-basis seed the session's retro cued reads P in retro
-// while that set-back stands, changes nothing and is left unspent, and R still waits. It answers
-// the session's retro as Dispatch's event log holds it.
 func heldSetBackWorld(t *testing.T, held *outboxHold, names []string) (*personHandoverRig, pendingRun, scratchEvent) {
 	t.Helper()
 	r := newPersonHandoverRig(t, 16)
 	r.tune = func(o *overrides) { o.holdOutbox = held.holds }
 	r.boot()
-	// The record of what the daemon writes to the outbox (writtenNotices, which pendingEnded reads)
-	// starts before any issue of the proof exists, and stays on the database across a boot.
 	recordOutboxWrites(t, r.pool)
 	run := r.pendingWorld(names, pendingOptions{place: ancestorLive})
 	r.registerOn(run.basisRun)
-	r.pendingRegistered(run.basisRun, run.ask, true, phase.Admitted)
+	r.pendingRegistered(run.basisRun, run.ask, phase.Admitted)
 	r.dispatchRowsDone(run.root.Key)
 	r.dispatchRowsDone(run.parent.Key)
 
@@ -43,8 +33,6 @@ func heldSetBackWorld(t *testing.T, held *outboxHold, names []string) (*personHa
 	return r, run, retro
 }
 
-// setBacksAt is every set-back (record.ReassertStatusRow) of key still in the outbox that undoes
-// the write at seq.
 func (r *personHandoverRig) setBacksAt(key string, seq int64) []record.StatusWrite {
 	r.t.Helper()
 	var setBacks []record.StatusWrite
@@ -56,8 +44,6 @@ func (r *personHandoverRig) setBacksAt(key string, seq int64) []record.StatusWri
 	return setBacks
 }
 
-// stillPending fails the proof unless run's root still waits on its request after what, as the
-// daemon's state serves the step.
 func (r *personHandoverRig) stillPending(run pendingRun, what string) {
 	r.t.Helper()
 	state, body := settled(r.t, r.d, "answer its state", func(api.State) bool { return true })
@@ -66,22 +52,8 @@ func (r *personHandoverRig) stillPending(run pendingRun, what string) {
 	}
 }
 
-// A person's retro of P, after the person moved P back from a session's retro the daemon sets
-// back, ends R's wait on P's request at the retro's own event, while P's status lane still holds
-// the set-back: the person's in_progress is a status change after the session's write, so it
-// retires the set-back in its own transaction (workflow's retireSupersededSetBacks), and the
-// person's retro then finds no set-back over retro. The end needs no seed: R's seeds are held
-// before the retro, and none is queued once the wait has ended. The retired set-back is gone before
-// P's status lane is released, so it never writes over the person's retro.
-//
-// The restart case stops the daemon once the set-back is queued, has the person make both moves
-// while no daemon runs, and boots with P's status lane still held. The boot applies the events the
-// stream kept, whatever its listing recorded of P first: once the person's retro is applied, the
-// set-back is gone, before P's status lane runs, and R's wait then ends across the restart. R's
-// seed lane is not held here, so this case does not say whether the retro's event or a seed of the
-// boot ends the wait; the running case proves the end at the event, with no seed.
+//nolint:paralleltest // the scratch-Dispatch rig holds its boot (1 min), Dispatch's readiness (2 min) and each reply (10 s) to fixed spans, which rigs beside it can push it past.
 func TestAPersonsRetroAfterAHeldSessionSetBackEndsTheWait(t *testing.T) {
-	// Not parallel: the scratch-Dispatch rig holds its boot (1 min), Dispatch's readiness (2 min) and each reply (10 s) to fixed spans, which rigs beside it can push it past.
 	t.Run("running", func(t *testing.T) {
 		held := &outboxHold{}
 		r, run, retro := heldSetBackWorld(t, held, []string{"Harbour crane anemometer", "Port logistics refit"})
@@ -95,7 +67,7 @@ func TestAPersonsRetroAfterAHeldSessionSetBackEndsTheWait(t *testing.T) {
 
 		held.hold(run.root.Key, record.OutboxKindPendingBasisSeed)
 		r.setStatus(run.parent.Key, "retro")
-		r.pendingEnded(run.basisRun, run.ask, "", true, phase.Admitted)
+		r.pendingEnded(run.basisRun, run.ask, "", phase.Admitted)
 		if seeds := r.outboxCount(run.root.Key, record.OutboxKindPendingBasisSeed); seeds != 0 {
 			t.Fatalf("the outbox holds %d pending-basis seeds of %s once the person's retro ended its wait, want none: the end at the event needs no seed", seeds, run.root.Key)
 		}
@@ -125,7 +97,7 @@ func TestAPersonsRetroAfterAHeldSessionSetBackEndsTheWait(t *testing.T) {
 		if setBacks := r.setBacksAt(run.parent.Key, retro.Seq); len(setBacks) != 0 {
 			t.Fatalf("the set-backs of %s observed at seq %d after the boot applied the person's moves = %+v, want none, before its status lane runs", run.parent.Key, retro.Seq, setBacks)
 		}
-		r.pendingEnded(run.basisRun, run.ask, "", true, phase.Admitted)
+		r.pendingEnded(run.basisRun, run.ask, "", phase.Admitted)
 
 		held.release(run.parent.Key)
 		r.dispatchRowsDone(run.parent.Key)

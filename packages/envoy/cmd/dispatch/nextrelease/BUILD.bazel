@@ -11,15 +11,13 @@ go_library(
 go_binary(
     name = "nextrelease",
     embed = [":nextrelease_lib"],
-    visibility = [
-        "//packages/envoy:__pkg__",  # //packages/envoy:go_tree_srcs lists it
-        "//packages/envoy/cmd/dispatch:__pkg__",
-    ],
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )
 
 go_test(
     name = "nextrelease_test",
     srcs = ["main_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/nextrelease/nextrelease_test.tsv",
     embed = [":nextrelease_lib"],
     deps = ["//packages/envoy/internal/pgmigrate"],
 )

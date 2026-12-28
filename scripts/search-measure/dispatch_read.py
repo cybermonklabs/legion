@@ -32,7 +32,7 @@ SEARCH_USER_AGENT = f"dispatch-search-quality/{SEARCH_QUALITY_VERSION}"
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        # A redirect is not a 200 answer, and must not send the bearer to another route.
+
         return None
 
 
@@ -86,9 +86,15 @@ class ReadOnlyDispatch:
             raise RuntimeError("DISPATCH_URL is required")
         self.base = base.rstrip("/")
         proxy_socket = os.environ.get("DISPATCH_PROXY_SOCKET")
+        if (os.environ.get("DISPATCH_TOKEN_BROKER") == "1" and not proxy_socket
+                and dispatch_url and self.base == dispatch_url.rstrip("/")
+                and not token and not os.environ.get("DISPATCH_TOKEN_FILE")
+                and not os.environ.get("DISPATCH_TOKEN", "").strip()):
+            raise RuntimeError('this session uses a broker token; run under '
+                               '`dispatch proxy --socket "$(mktemp -d)/socket" -- <command>`')
         if not token and proxy_socket and dispatch_url and self.base == dispatch_url.rstrip("/"):
-            # The proxy sends to the session's Dispatch alone, so any other server is read with a
-            # bearer, and so is this one when the caller names a token.
+
+
             self.proxy_socket, self.token = proxy_socket, None
         else:
             self.proxy_socket, self.token = None, token or _token()
@@ -126,7 +132,7 @@ class ReadOnlyDispatch:
 
     def _send(self, path, headers, decode):
         request = urllib.request.Request(self.base + path, headers=headers, method="GET")
-        # urllib does not copy unredirected headers into a new request.
+
         request.add_unredirected_header("Authorization", "Bearer " + self.token)
         with self.opener.open(request, timeout=self.timeout) as answer:
             return decode(answer)
