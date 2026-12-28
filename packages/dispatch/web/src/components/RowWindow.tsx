@@ -318,7 +318,7 @@ export function useWindowFocus(
   listRef: RefObject<HTMLElement | null>,
   keys: readonly string[],
   focusSelector?: string,
-  handOff?: (key: string, lost: Element, list: HTMLElement) => boolean
+  handOff?: (key: string, lost: Element, list: HTMLElement, focus: () => void) => void
 ): {
   readonly onBlur: (event: FocusEvent<HTMLElement>) => void;
   readonly onFocus: (event: FocusEvent<HTMLElement>) => void;
@@ -361,11 +361,8 @@ export function useWindowFocus(
     if (noted.element.isConnected || list === null) return;
     held.current = null;
     if (!focusLost() || mountedRow(noted.key) !== null) return;
-    if (handOff?.(noted.key, noted.element, list)) {
-      if (keys.includes(noted.key)) held.current = { key: noted.key, list };
-      return;
-    }
-    focusOwnStop(list);
+    if (handOff === undefined) focusOwnStop(list);
+    else handOff(noted.key, noted.element, list, () => focusOwnStop(list));
     if (document.activeElement === list) held.current = { key: noted.key, list };
   });
 
