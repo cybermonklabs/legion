@@ -23,6 +23,8 @@ CODE_RULES = [
     "eventinsert",
     "eventtypes",
     "expectsreply",
+    "fencewrite",
+    "fencewriter",
     "fixtureimports",
     "flusherror",
     "formgate",
