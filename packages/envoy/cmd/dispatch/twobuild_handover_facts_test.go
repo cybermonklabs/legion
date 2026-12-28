@@ -527,12 +527,14 @@ const handoverRollDisagreements = `
 // TestTheHandoverFactsFillFitsTheMigrateStepAtProductionVolume). 40% of the events are
 // issue.updated with a payload of about 1 KB and 60% comments; a third of the issues carry legion.
 // It writes as a replica (no trigger runs) and leaves each issue's row as its newest issue.* event
-// left it.
+// left it. Each project gets the owner projects_owner_from_default gives an insert, its default
+// assignee, since a replica's insert runs no trigger and every build refuses to start over a
+// project with no owner.
 func handoverRollSeed(issues, spread int) []string {
 	return []string{
 		`set session_replication_role = replica`,
-		`insert into projects (key, name, default_assignee, next_number)
-		 select 'SC' || p, 'Scale ' || p, 'alice', 100000 from generate_series(1, 20) p`,
+		`insert into projects (key, name, default_assignee, owner, next_number)
+		 select 'SC' || p, 'Scale ' || p, 'alice', 'alice', 100000 from generate_series(1, 20) p`,
 		fmt.Sprintf(`create temporary table scale_issues as
 		 select n, 'SC' || (n %% 20 + 1) || '-' || n as key, 'SC' || (n %% 20 + 1) as project,
 		        10 + floor(%d * power(((n::bigint * 7919) %% 1000) / 1000.0, 3))::int as events
