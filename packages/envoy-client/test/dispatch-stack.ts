@@ -214,7 +214,26 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
     };
   } catch (error) {
     reportStartFailure("Dispatch stack", error, options.reportStartFailure);
-    await stop();
-    throw error;
+    throw await failureAfterStop(error, stop);
   }
+}
+
+const STOP_FAILED = "Stopping the Dispatch stack failed after its start failed";
+
+export async function failureAfterStop(
+  failure: unknown,
+  stop: () => Promise<void>
+): Promise<unknown> {
+  try {
+    await stop();
+  } catch (stopError) {
+    return new AggregateError(
+      [failure, new Error(STOP_FAILED, { cause: stopError })],
+      STOP_FAILED,
+      {
+        cause: failure,
+      }
+    );
+  }
+  return failure;
 }
