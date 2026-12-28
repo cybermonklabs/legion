@@ -174,6 +174,13 @@ test("EB-C2 a push past the hub's max payload is stored as its marker with the c
         repo: fullName,
       });
     }
+    if (githubBodiesRun) {
+      const [own, copy] = stored;
+      expect(
+        { ...copy.envelope, topic: own.envelope.topic },
+        "the body copy's marker envelope beside its push's, past their subjects"
+      ).toEqual(own.envelope);
+    }
   } finally {
     await nc.close();
   }

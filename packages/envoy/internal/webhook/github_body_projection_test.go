@@ -133,8 +133,16 @@ func TestTheProjectionPreservesRepositoryFallbackAndFoldedKeys(t *testing.T) {
 			publisher := &bodyPublisher{}
 			handler := GitHubHandler("s", "@legion", "", publisher, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithBodies(true))
 			rec := serveSigned(handler, row.event, uuid.NewString(), []byte(row.raw), "", "")
-			if rec.Code != http.StatusOK || len(publisher.published) != 1 {
-				t.Fatalf("status = %d, published %d envelopes, want 200 and one envelope", rec.Code, len(publisher.published))
+			if rec.Code != http.StatusOK || len(publisher.published) != 2 {
+				t.Fatalf("status = %d, published %d envelopes, want 200, the delivery's envelope and its body copy", rec.Code, len(publisher.published))
+			}
+			bodyCopy := publisher.published[1]
+			if want := "notifications.github.acme.widgets." + contracts.GithubBodyKind; bodyCopy.Topic != want {
+				t.Errorf("the body copy went to %s, want %s", bodyCopy.Topic, want)
+			}
+			bodyCopy.Topic = publisher.published[0].Topic
+			if !reflect.DeepEqual(bodyCopy, publisher.published[0]) {
+				t.Errorf("the body copy differs from the delivery's envelope beyond its subject:\n copy %+v\n own  %+v", bodyCopy, publisher.published[0])
 			}
 			decode := func(item contracts.Envelope) (any, error) {
 				body, err := githubbody.Of(item)
