@@ -115,8 +115,6 @@ export function retriesUnderItsKey(refusal: Error | undefined): boolean {
   return refusal instanceof SendStoppedError && !(refusal instanceof SendAnewError);
 }
 
-/** A send of a write may have reached Dispatch, and this page saw no answer to it: `under-key` where
- *  each such send carried the write's key, `elsewhere` where one carried another key or none. */
 export type Unseen = "elsewhere" | "under-key";
 
 const unseenBefore = new WeakMap<Error, Unseen>();
@@ -130,11 +128,6 @@ function refusedByItsHandler(ending: Error): boolean {
   );
 }
 
-/** The one place that says what a write's ending leaves open, which `endedWithoutVerdict` and
- *  `retryNote` read back. A send that went unseen may have been saved, whatever a later answer
- *  says, but for one kind: Dispatch looks a request's key up before its handler runs, and answers a
- *  saved send from there, so a handler's own refusal proves that no send under that key was saved.
- *  A refusal with no code came with a cut body, so it can be the key's own answer and proves nothing. */
 export function endingOf<E>(ending: E, unseen: Unseen | undefined): E {
   if (unseen === undefined || !(ending instanceof Error)) return ending;
   return unseen === "under-key" && refusedByItsHandler(ending)
@@ -163,7 +156,6 @@ export function refusedByDispatch(refusal: unknown): boolean {
   return refusal instanceof ApiError && !endedWithoutVerdict(refusal);
 }
 
-/** A kind's own words for a Retry that is a new write, and for one that can be. */
 export interface RetryWords {
   readonly anew: string;
   readonly perhaps: string;

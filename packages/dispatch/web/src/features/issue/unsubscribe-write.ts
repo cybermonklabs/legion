@@ -8,7 +8,6 @@ import {
 
 const EARLIER_PATH = /^\/api\/v1(\/(?:artifacts|issues)\/([^/]+)\/subscribers\/[^/]+)$/u;
 
-/** The subject of each unsubscribe from the issue or document `id`: its list reads them by it. */
 export function subscribersOf(id: string): string {
   return `subscribers:${id}`;
 }
@@ -29,7 +28,6 @@ function adoptEarlierWrite(kept: KeptWrite): KeptWrite | undefined {
   };
 }
 
-/** What each place that sends an unsubscribe gives `useKeyedWrite`, beside its own request. */
 export const unsubscribeWrite = {
   detail: () => null,
   kind: defineWriteKind<null>({

@@ -35,8 +35,6 @@ function pinnedCommit(): string {
   return commit;
 }
 
-/** The web app of the last release before unsubscribe requests: the build that
- *  DISPATCH_E2E_EARLIER_WEB_DIST names, else one made here from the pinned commit. */
 export async function earlierRelease(): Promise<EarlierRelease> {
   const commit = pinnedCommit();
   const given = process.env[webDistVariable];

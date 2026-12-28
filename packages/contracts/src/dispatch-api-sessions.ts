@@ -20,13 +20,6 @@ export const WrittenSubscriptionRemovedEventPayloadSchema = /* @__PURE__ */ lazy
   () => z.strictObject(subscriptionRemovedEventPayloadFields).readonly()
 );
 
-/**
- * The payload of `subscription.remove_requested` and `subscription.removed`.
- * `subscription.remove_requested` without `pending: true` is a request to the session's own program
- * to end the subscription, and `subscription.removed` with `reported: true` is that program's
- * report of the request that `request_event_id` names. `subscription.removed` without
- * `reported: true` is a request too.
- */
 export type SubscriptionRemovedEventPayload = z.output<
   typeof WrittenSubscriptionRemovedEventPayloadSchema
 >;

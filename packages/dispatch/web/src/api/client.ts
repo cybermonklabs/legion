@@ -175,8 +175,6 @@ export class ApiError extends Error {
 
   readonly body: Record<string, unknown>;
   readonly retryAfter: string | undefined;
-  /** Something before the request's handler answered, such as a proxy or the caller's rule: Dispatch
-   *  had not looked the request's key up, which it says by naming the key on its answer. */
   readonly beforeKey: boolean;
 
   constructor(

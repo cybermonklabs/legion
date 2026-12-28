@@ -10,7 +10,6 @@ export type SubscriptionOwner =
 
 type OpenRequests = Result<"/api/v2/agents/{session_id}/unsubscribe-requests", "get">;
 
-/** The path of a person's press, which removes one session's subscription. */
 export function subscriberPath(owner: SubscriptionOwner, sessionId: string): string {
   return owner.kind === "issue"
     ? routeUrl("/api/v2/issues/{key}/subscribers/{session_id}", {
@@ -23,7 +22,6 @@ export function subscriberPath(owner: SubscriptionOwner, sessionId: string): str
       });
 }
 
-/** Another person's press, made through the API and not on a page. */
 export async function requestElsewhere(owner: SubscriptionOwner, sessionId: string): Promise<void> {
   const path = subscriberPath(owner, sessionId);
   const response = await fetch(new URL(path, baseUrl), {
@@ -38,7 +36,6 @@ const asProgram = {
   "Content-Type": "application/json",
 } as const;
 
-/** What the session's own program is asked to end, as it reads it from Dispatch. */
 export async function openUnsubscribeRequests(
   sessionId: string
 ): Promise<NonNullable<OpenRequests["items"]>> {
@@ -53,7 +50,6 @@ export async function openUnsubscribeRequests(
   return answer.items ?? [];
 }
 
-/** The session's own program reads its one open request and reports it. */
 export async function reportUnsubscribeRequest(sessionId: string): Promise<void> {
   const open = await openUnsubscribeRequests(sessionId);
   expect(open, `the open unsubscribe requests of ${sessionId}`).toHaveLength(1);
@@ -77,8 +73,6 @@ function ownerColumns(owner: SubscriptionOwner) {
     : { column: "artifact_id", id: `${sqlLiteral(owner.id)}::uuid`, key: "id", table: "artifacts" };
 }
 
-/** The subscription events that the log holds for the owner, oldest first, a program's report
- *  told apart from an event that only an older build of Dispatch writes. */
 export async function subscriptionEvents(owner: SubscriptionOwner): Promise<string[]> {
   const { column, id } = ownerColumns(owner);
   const rows = await sql(
@@ -88,7 +82,6 @@ export async function subscriptionEvents(owner: SubscriptionOwner): Promise<stri
   return rows === "" ? [] : rows.split("\n");
 }
 
-/** The two events that a build from before unsubscribe requests stores for one press. */
 export async function plantOlderBuildRemoval(
   owner: SubscriptionOwner,
   sessionId: string,

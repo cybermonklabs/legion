@@ -573,8 +573,6 @@ export class Writes {
     this.#pressAgain(id, press, false);
   }
 
-  /** A new press that takes the refused write's place: under a new key even where a Retry would keep
-   *  the old one, since Dispatch answers a saved key with what it did for the first press. */
   pressAnew(id: number, press?: WritePress): void {
     this.#pressAgain(id, press, true);
   }

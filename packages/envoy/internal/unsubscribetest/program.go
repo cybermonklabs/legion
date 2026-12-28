@@ -41,20 +41,15 @@ type Saved struct {
 // Program is an agent's own program: a client of the listener and of Dispatch's two routes for a
 // session's unsubscribe requests. Each method is one step of the program, and the test orders them.
 type Program struct {
-	Session  string
-	Listener string
-	Dispatch string
-	NATS     *natsgo.Conn
-	// Credential puts the program's credential on a request to Dispatch.
-	Credential func(*http.Request)
-	// ProvesNoSession says that the credential proves no session, so a report names it in actor.
+	Session         string
+	Listener        string
+	Dispatch        string
+	NATS            *natsgo.Conn
+	Credential      func(*http.Request)
 	ProvesNoSession bool
-	// PredatesTheRule is a program from before unsubscribe requests: it drops a topic at the
-	// message, asks nothing and reports nothing.
 	PredatesTheRule bool
-	// HoldsReports keeps each report until SendReports.
-	HoldsReports bool
-	Saved        Saved
+	HoldsReports    bool
+	Saved           Saved
 
 	epoch    string
 	messages *listenertest.StandIn

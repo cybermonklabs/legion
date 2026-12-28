@@ -67,8 +67,6 @@ type SubscriptionEvent = Extract<
   { type: "subscription.remove_requested" | "subscription.removed" }
 >;
 
-/** The line of a request, or of the program's report: a `subscription.removed` with no
- *  `reported: true` is a request that an older build of Dispatch took. */
 export function unsubscribeEventLine({ payload, type }: SubscriptionEvent): SentencePart[] {
   const agent = { sessionId: payload.session_id, storedTitle: undefined };
   return type === "subscription.removed" && payload.reported === true
