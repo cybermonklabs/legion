@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
@@ -10,9 +11,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -521,4 +524,62 @@ func TestARenewerHandleRefusesAProcessItsIdentityCheckRefuses(t *testing.T) {
 		t.Fatalf("renewalPIDFD(%d) when the identity check accepts the process: %v", pid, err)
 	}
 	_ = unix.Close(fd)
+}
+
+func TestAPIDTheReaperReportsStartedAgainIsLiveWithNoExit(t *testing.T) {
+	t.Parallel()
+	const pid = 4242
+	reports := []string{fmt.Sprintf("started %d", pid), fmt.Sprintf("exited %d 3", pid), fmt.Sprintf("started %d", pid)}
+	var reaped reapedChildren
+	for _, line := range reports {
+		reaped.record(line)
+	}
+	if stops, exited, code, failure := reaped.of(pid); stops != 0 || exited || failure != "" {
+		t.Fatalf("after the reports %q the reaper's record of %d = %d stops, exited %v with code %d, failure %q; want the command started second live, with no stop and no exit", reports, pid, stops, exited, code, failure)
+	}
+	if live := reaped.live(); !slices.Equal(live, []int{pid}) {
+		t.Fatalf("after the reports %q the reaper's live processes = %v; want [%d], the command started second", reports, live, pid)
+	}
+}
+
+func TestTheRigsTeardownKillsARenewerThatOutlivesSIGTERM(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	rig := &renewalRig{t: t, executable: os.Args[0], machine: &chainRig{home: home}}
+	ready, readyWrite, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ready.Close()
+	standIn := &exec.Cmd{Path: os.Args[0], Args: []string{rig.executable, "renew", "--sign-in"}, Env: []string{"HOME=" + home, renewerStandInVar + "=1"}, Stdout: readyWrite}
+	hold, err := standIn.StdinPipe()
+	if err != nil {
+		readyWrite.Close()
+		t.Fatal(err)
+	}
+	err = standIn.Start()
+	readyWrite.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	waited := make(chan struct{})
+	go func() { defer close(waited); _ = standIn.Wait() }()
+	t.Cleanup(func() {
+		_ = standIn.Process.Kill()
+		_ = hold.Close()
+		testwait.ReceiveInCleanup(t, "the renewer stand-in to exit", waited)
+	})
+	if line, err := bufio.NewReader(ready).ReadString('\n'); err != nil || line != "ignoring SIGTERM\n" {
+		t.Fatalf("the renewer stand-in wrote %q (%v); want it to say that it ignores SIGTERM", line, err)
+	}
+	if pids := rig.renewerProcesses(); !slices.Equal(pids, []int{standIn.Process.Pid}) {
+		t.Fatalf("the rig finds the renewers %v; want the stand-in %d", pids, standIn.Process.Pid)
+	}
+	if killed, ended := rig.endRenewers(testwait.Poll, testwait.CleanupShare()); !killed || !ended {
+		t.Fatalf("the rig's end of a renewer that ignores SIGTERM: killed %v, ended %v; want it killed and ended", killed, ended)
+	}
+	testwait.Receive(t, "the killed renewer stand-in to exit", waited)
+	if status, ok := standIn.ProcessState.Sys().(syscall.WaitStatus); !ok || !status.Signaled() || status.Signal() != syscall.SIGKILL {
+		t.Fatalf("the renewer stand-in ended with %v; want it killed by SIGKILL", standIn.ProcessState)
+	}
 }

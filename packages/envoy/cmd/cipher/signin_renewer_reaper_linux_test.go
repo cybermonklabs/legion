@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"slices"
 	"strings"
 	"sync"
@@ -20,10 +21,18 @@ import (
 
 const renewalReaperVar = "AGENT_SECRETS_RENEWAL_REAPER"
 
+const renewerStandInVar = "AGENT_SECRETS_RENEWER_STAND_IN"
+
 func init() {
 	renewalReaperMain = func() {
 		if os.Getenv(renewalReaperVar) != "" {
 			os.Exit(runRenewalReaper())
+		}
+		if os.Getenv(renewerStandInVar) != "" {
+			signal.Ignore(syscall.SIGTERM)
+			fmt.Fprintln(os.Stdout, "ignoring SIGTERM")
+			_, _ = io.Copy(io.Discard, os.Stdin)
+			os.Exit(0)
 		}
 	}
 }
@@ -45,7 +54,6 @@ func runRenewalReaper() int {
 		return failed("to start %s: %v", os.Args[1], err)
 	}
 	fmt.Fprintf(reports, "started %d\n", cmd.Process.Pid)
-	// The rig reads the command's output to its end, which a copy the reaper kept would hold off.
 	null, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
 	if err != nil {
 		return failed("to open %s: %v", os.DevNull, err)
@@ -66,7 +74,6 @@ func runRenewalReaper() int {
 		switch {
 		case errors.Is(err, syscall.EINTR):
 		case errors.Is(err, syscall.ECHILD):
-			// With no child it has no descendant either, so no process can become its child.
 			_ = reports.Close()
 			select {}
 		case err != nil:
@@ -97,6 +104,7 @@ func (c *reapedChildren) record(line string) (started int) {
 	var pid, code int
 	if _, err := fmt.Sscanf(line, "started %d", &pid); err == nil {
 		c.stops[pid] = 0
+		delete(c.exits, pid)
 		return pid
 	} else if _, err := fmt.Sscanf(line, "stopped %d", &pid); err == nil {
 		c.stops[pid]++
@@ -172,15 +180,10 @@ func (r *renewalRig) runReaped(args ...string) (code int, stdout, stderr string)
 	command := r.machine.command(args...)
 	cmd := exec.Command(os.Args[0], append([]string{command.Path}, command.Args[1:]...)...)
 	cmd.Env = append(command.Env, renewalReaperVar+"=1")
-	control, err := cmd.StdinPipe()
-	if err != nil {
-		r.t.Fatal(err)
-	}
 	var reads, writes [3]*os.File
 	owned := false
 	defer func() {
 		if !owned {
-			_ = control.Close()
 			for i := range reads {
 				if reads[i] != nil {
 					_ = reads[i].Close()
@@ -189,12 +192,17 @@ func (r *renewalRig) runReaped(args ...string) (code int, stdout, stderr string)
 			}
 		}
 	}()
+	var err error
 	for i := range reads {
 		if reads[i], writes[i], err = os.Pipe(); err != nil {
 			r.t.Fatal(err)
 		}
 	}
 	cmd.Stdout, cmd.Stderr, cmd.ExtraFiles = writes[0], writes[1], []*os.File{writes[2]}
+	control, err := cmd.StdinPipe()
+	if err != nil {
+		r.t.Fatal(err)
+	}
 	err = cmd.Start()
 	for _, write := range writes {
 		write.Close()

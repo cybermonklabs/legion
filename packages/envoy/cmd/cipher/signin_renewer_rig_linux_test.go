@@ -360,13 +360,30 @@ func (r *renewalRig) ownsProcess(pid int) bool {
 func (r *renewalRig) stopRenewers() {
 	r.t.Helper()
 	defer r.closeReapers()
-	if !testwait.Holds(testwait.CleanupShare(), testwait.Poll, func() bool {
+	share := testwait.CleanupShare()
+	switch killed, ended := r.endRenewers(share*3/4, share/4); {
+	case !ended:
+		r.t.Errorf("the rig's renewers and their reaper reports did not end within %s of cleanup", share)
+	case killed:
+		r.t.Errorf("the rig's renewers and their reaper reports did not end within %s of SIGTERM and had to be killed", share*3/4)
+	}
+}
+
+func (r *renewalRig) endRenewers(term, kill time.Duration) (killed, ended bool) {
+	if r.signalRenewers(unix.SIGTERM, term) {
+		return false, true
+	}
+	return true, r.signalRenewers(unix.SIGKILL, kill)
+}
+
+func (r *renewalRig) signalRenewers(signal unix.Signal, within time.Duration) bool {
+	return testwait.Holds(within, testwait.Poll, func() bool {
 		pids := r.renewerProcesses()
 		for _, pid := range pids {
-			r.terminateProcess(pid, r.isRenewer)
+			r.signalProcess(pid, r.isRenewer, signal)
 		}
 		for _, pid := range r.reaped.live() {
-			r.terminateProcess(pid, r.ownsProcess)
+			r.signalProcess(pid, r.ownsProcess, signal)
 		}
 		ended := len(pids) == 0
 		for _, reaper := range r.reapers {
@@ -377,18 +394,16 @@ func (r *renewalRig) stopRenewers() {
 			}
 		}
 		return ended
-	}) {
-		r.t.Errorf("the rig's renewers and their reaper reports did not end within %s of cleanup", testwait.CleanupShare())
-	}
+	})
 }
 
-func (r *renewalRig) terminateProcess(pid int, matches func(int) bool) {
+func (r *renewalRig) signalProcess(pid int, matches func(int) bool, signal unix.Signal) {
 	fd, err := renewalPIDFD(pid, matches)
 	if err != nil {
 		return
 	}
 	defer unix.Close(fd)
-	_ = unix.PidfdSendSignal(fd, unix.SIGTERM, nil, 0)
+	_ = unix.PidfdSendSignal(fd, signal, nil, 0)
 	_ = unix.PidfdSendSignal(fd, unix.SIGCONT, nil, 0)
 }
 
