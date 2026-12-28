@@ -613,6 +613,12 @@ const allowances: Allowances = {
       ],
     },
   },
+  [`${clientTests}dispatch-document-request.ts`]: {
+    reason: "The fixture builds expected inventory URLs independently of the client.",
+    scopes: {
+      projectDocumentInventory: [`\`/api/v2/projects/\${project}/artifacts?\${query}\``],
+    },
+  },
   [`${clientTests}dispatch-document-selection-boundary.test.ts`]: {
     reason:
       "The recording HTTP fixture alone serves exact-ID reads and receives deliberately premature, wrong-ID and DELETE controls.",
@@ -622,7 +628,7 @@ const allowances: Allowances = {
         "client.readRoute(body)",
         'client.sendRoute("DELETE", metadata)',
       ],
-      "{ result: heldRead, served, refused }.beforeResolve": ["client.readRoute(body)"],
+      "heldRead.beforeResolve": ["client.readRoute(body)"],
       "{ result, refused }.beforeResolve": ["client.readRoute(path)"],
       "{ result, refused, served }.beforeResolve": ["client.readRoute(path)"],
       "<module>": ["client.readRoute(`/api/v1/artifacts/${raw}/text`)"],

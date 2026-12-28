@@ -229,6 +229,7 @@ const stubDispatch = keyedLayer(async (input: string | URL | Request, init?: Req
     }
     if (request.method === "DELETE" && byId[2] === undefined) {
       if (deleteAnswer !== undefined) return deleteAnswer();
+      if (document.deleted !== undefined) return new Response(null, { status: 204 });
       if (document.primary || (!markedDeleteEnabled && document.markdown !== undefined)) {
         return Response.json(
           {
@@ -241,15 +242,13 @@ const stubDispatch = keyedLayer(async (input: string | URL | Request, init?: Req
           { status: 409 }
         );
       }
-      if (document.deleted === undefined) {
-        if (markedDeleteEnabled) {
-          document.deleted = { at: DELETED_AT, by: { kind: "session", id: SESSION } };
-          document.deleteCount = (document.deleteCount ?? 0) + 1;
-        } else {
-          documents = documents.filter((candidate) => candidate.id !== document.id);
-        }
-        afterDelete?.();
+      if (markedDeleteEnabled) {
+        document.deleted = { at: DELETED_AT, by: { kind: "session", id: SESSION } };
+        document.deleteCount = (document.deleteCount ?? 0) + 1;
+      } else {
+        documents = documents.filter((candidate) => candidate.id !== document.id);
       }
+      afterDelete?.();
       return new Response(null, { status: 204 });
     }
     if (request.method === "POST" && byId[2] === "/restores") {
