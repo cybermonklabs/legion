@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/rolenotice"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -116,9 +117,9 @@ func (e endedOriginCopy) end(ctx context.Context, cfg listenerDeliveryHandlerCon
 
 func (e endedOriginCopy) deadLetter(at time.Time) (contracts.Envelope, string) {
 	eventID := cmp.Or(e.item.EventID, "at "+strconv.FormatUint(e.sequence, 10)+" on "+e.origin)
-	key := deadLetterKeyPrefix + "origin." + keyedEventID(e.sentTo+"\x00"+eventID)
+	key := rolenotice.KeyPrefix + "origin." + id.Keyed(e.sentTo+"\x00"+eventID)
 	return contracts.Envelope{
-		EventID:        keyedEventID(key),
+		EventID:        id.Keyed(key),
 		Source:         "envoy",
 		SourceEventID:  e.item.EventID,
 		Topic:          contracts.LegacyAgentSubject(e.item.SourceSession),

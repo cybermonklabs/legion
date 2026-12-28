@@ -54,7 +54,7 @@ func protectedTestNames() []protectedTestName {
 		pair("listener-"+machine.spelling, "listener", machine.id)
 	}
 	for _, project := range []struct{ key, token string }{{"INFRA", "infra"}, {"AB2", "ab2"}} {
-		for _, kind := range []string{"dispatch", "github", "wake", "ready"} {
+		for _, kind := range []string{"dispatch", "github", "wake", "kept", "ready"} {
 			pair("legion-go-"+project.key+"-"+kind, "daemon", project.key)
 		}
 		pair("legion-go-"+project.token+"-answers", "daemon", project.key)

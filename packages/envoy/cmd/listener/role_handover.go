@@ -343,7 +343,7 @@ func handoverPendingNotice(previous, successor string, at, endsAt time.Time) (co
 		"Any message that " + previous + " did not read waits. Envoy hands such messages to you only when a record of " + previous + " shows that you and " + previous + " are the same principal.",
 		"The record of this handover ends at " + endsAt.UTC().Format(time.RFC3339) + ". After it ends, Envoy hands you no message of " + previous + ".",
 	}, "\n")
-	eventID := keyedEventID(key)
+	eventID := id.Keyed(key)
 	return contracts.Envelope{
 		EventID:        eventID,
 		Source:         "envoy",

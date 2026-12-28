@@ -274,6 +274,7 @@ type Store interface {
 	TreeMembersRun(ctx context.Context, tx pgx.Tx, tree string) (bool, error)
 
 	KeepReadmittedApproval(ctx context.Context, tx pgx.Tx, root string, approval KeptApproval) error
+	OweApprovalAgain(ctx context.Context, tx pgx.Tx, root string, approval KeptApproval) error
 
 	DropReadmittedApproval(ctx context.Context, tx pgx.Tx, root string) error
 	ReadmittedApproval(ctx context.Context, tx pgx.Tx, root string) (approved, latest int, err error)

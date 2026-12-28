@@ -40,8 +40,8 @@ func TestTheLagSearchesTheStreamForNoSubject(t *testing.T) {
 	}
 	awaitWaiting(t, stream, github, 1)
 	reads.taken(t)
-	if lags := consumers.Lag(ctx); len(lags) != 3 {
-		t.Fatalf("Lag = %+v, want all three consumers", lags)
+	if lags := consumers.Lag(ctx); len(lags) != 4 {
+		t.Fatalf("Lag = %+v, want all four consumers", lags)
 	}
 	undelivered := reads.taken(t)
 	if len(undelivered) != 1 || undelivered[0].NextFor != "" || undelivered[0].Seq == 0 {
