@@ -273,7 +273,7 @@ for (const [name, pressRetry] of [
   ["with no press on Retry", false],
   ["after Enter on the Retry that this read holds", true],
 ] as const) {
-  // SLOW(>=2s): Open the document beside its comment, then wait for the real write and two reads.
+  // SLOW(>=2s): Open the document beside its comment, then wait for the real write and two live events.
   test(`Resolve on a comment gives the focus back to the margin once the live event's read answers, ${name}`, async ({
     page,
   }) => {
@@ -285,6 +285,7 @@ for (const [name, pressRetry] of [
     });
     const held = Promise.withResolvers<void>();
     let written = 0;
+    let refuses = true;
     let reads = 0;
     await page.route(
       ({ pathname }) => pathname.startsWith("/api/v1/"),
@@ -295,13 +296,13 @@ for (const [name, pressRetry] of [
           if (pathname.startsWith("/api/v1/comments/")) written += 1;
           return route.fulfill({ response });
         }
-        if (written === 0 || !/^\/api\/v1\/artifacts\/[^/]+\/comments$/.test(pathname)) {
+        if (written === 0 || pathname !== `/api/v1/issues/${key}/comments`) {
           return route.fallback();
         }
-        reads += 1;
-        if (reads === 1) {
+        if (refuses) {
           return route.fulfill({ json: { code: "FORBIDDEN", error: "not yours" }, status: 403 });
         }
+        reads += 1;
         await held.promise;
         return route.fallback();
       }
@@ -315,7 +316,9 @@ for (const [name, pressRetry] of [
     await page.keyboard.press("Enter");
     const retry = margin.getByRole("button", { name: /^Retry/ });
     await expectFocus(retry, { message: "the error's Retry takes the focus", timeout: 5000 });
-    await expect.poll(() => reads, { message: "the live event reads the comments" }).toBe(2);
+    refuses = false;
+    await createComment(key, { body: "And the date?" });
+    await expect.poll(() => reads, { message: "the live event reads the comments" }).toBe(1);
     await expect(retry).toHaveText("Retrying…");
     if (pressRetry) await page.keyboard.press("Enter");
     held.resolve();
@@ -326,6 +329,6 @@ for (const [name, pressRetry] of [
       })
       .toBe(true);
     expect(written, "Resolve sends one write").toBe(1);
-    expect(reads, "a Retry that is held sends no read").toBe(2);
+    expect(reads, "a Retry that is held sends no read").toBe(1);
   });
 }

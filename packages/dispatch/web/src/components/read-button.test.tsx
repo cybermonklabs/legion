@@ -177,7 +177,7 @@ async function focusOfRetry(
 ): Promise<string> {
   jest.useFakeTimers();
   const stop = emulateChromiumFocusFixup();
-  notifyManager.setScheduler(oneTaskNotifications());
+  notifyManager.setScheduler(oneTaskNotifications((run) => setTimeout(() => act(run))));
   const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   let out = Promise.withResolvers<string>();
   const read = () => {
@@ -212,12 +212,11 @@ async function focusOfRetry(
       <Page />
     </QueryClientProvider>
   );
-  const taken: Record<Extract<PageStep, string>, () => void | Promise<void>> = {
+  const taken: Record<Exclude<Extract<PageStep, string>, "press">, () => void> = {
     "another read of the page": () => void client.refetchQueries({ queryKey: ["page"] }),
     "no answer": () => out.reject(new ApiError(503, { error: "busy" })),
     offline: () => onlineManager.setOnline(false),
     online: () => onlineManager.setOnline(true),
-    press: () => user.keyboard("{Enter}"),
     "the answer": () => out.resolve("text"),
   };
   const user = userOnFakeClock();
@@ -227,8 +226,10 @@ async function focusOfRetry(
     await tick(200, 50);
     act(() => screen.getByRole("button", { name: landing ? "Again" : "Retry" }).focus());
     for (const step of steps) {
-      if (typeof step === "string") await act(async () => taken[step]());
-      await tick(typeof step === "string" ? 200 : step.after, typeof step === "string" ? 50 : 1_000);
+      if (step === "press") await user.keyboard("{Enter}");
+      else if (typeof step === "string") await act(async () => taken[step]());
+      if (typeof step === "string") await tick(200, 50);
+      else await tick(step.after, 1_000);
     }
     const { activeElement } = document;
     return activeElement === document.body ? "the body" : (activeElement?.textContent ?? "nothing");
@@ -244,7 +245,7 @@ async function focusOfRetry(
 
 const PLACES = [
   ["the button's own place", true, "Named"],
-  ["a control nearby", false, "Tab"],
+  ["a control nearby", false, "Row"],
 ] as const;
 
 for (const [where, landing, name] of PLACES) {
