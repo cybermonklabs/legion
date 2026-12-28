@@ -55,6 +55,10 @@ func runCopyCensus(ctx context.Context, pool *store.Pool, recoveryPoint, writeTa
 	if err != nil {
 		return nil, err
 	}
+	liveSessions, err := countLiveSessions(ctx, pool, recoveryPoint.Add(-24*time.Hour), recoveryPoint)
+	if err != nil {
+		return nil, err
+	}
 
 	var dbBytes int64
 	if err := pool.QueryRow(ctx, `select pg_database_size(current_database())::bigint`).Scan(&dbBytes); err != nil {
@@ -80,7 +84,8 @@ func runCopyCensus(ctx context.Context, pool *store.Pool, recoveryPoint, writeTa
 			Sizes: copySizes{
 				Clone: dists,
 			},
-			EventTypes: copyEventTypes{Clone: eventTypes},
+			EventTypes:   copyEventTypes{Clone: eventTypes},
+			LiveSessions: &copyLiveSessions{Clone: liveSessions},
 		},
 		WriteTargets: writeTargets,
 		Disk: copyDisk{
@@ -177,6 +182,18 @@ func countEventTypes(ctx context.Context, pool *store.Pool) (copyEventTypeCounts
 		out.ByType[typ], out.Total = n, out.Total+n
 	}
 	return out, rows.Err()
+}
+
+func countLiveSessions(ctx context.Context, pool *store.Pool, from, to time.Time) (copyLiveSessionCount, error) {
+	out := copyLiveSessionCount{From: from.UTC(), To: to.UTC()}
+	if err := pool.QueryRow(ctx, `
+		select count(distinct actor->>'id')::bigint
+		from events
+		where actor->>'kind' = 'session' and created_at >= $1 and created_at < $2
+	`, out.From, out.To).Scan(&out.Count); err != nil {
+		return copyLiveSessionCount{}, fmt.Errorf("census live sessions: %w", err)
+	}
+	return out, nil
 }
 
 func countSearchWindows(ctx context.Context, pool *store.Pool) ([]copyKindCount, error) {

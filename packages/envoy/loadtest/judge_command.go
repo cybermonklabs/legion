@@ -185,9 +185,9 @@ func judgeReport(in judgeInput, run reportRun, measures []measure) report {
 	if notes == nil {
 		notes = []string{}
 	}
-	return report{Schema: reportSchema, Run: run, Notes: notes, Measures: measures, Fleet: in.Fleet, CPU: reportCPUOf(in.CPU, in.CPUFile),
-		Layout: in.Layout, Background: in.Background, Rollout: in.Rollout, Minutes: in.Minutes, StandIns: in.StandIns,
-		DisturbedPods: in.DisturbedPods, Sizing: sizingOf(in, measures), FixturePreparation: in.FixturePreparation}
+	return report{Schema: reportSchema, Run: run, Notes: notes, Production: reportProduction{AtSnapshot: productionAtSnapshot(in.Copy)}, Measures: measures,
+		Fleet: in.Fleet, CPU: reportCPUOf(in.CPU, in.CPUFile), Layout: in.Layout, Background: in.Background, Rollout: in.Rollout, Minutes: in.Minutes,
+		StandIns: in.StandIns, DisturbedPods: in.DisturbedPods, Sizing: sizingOf(in, measures), FixturePreparation: in.FixturePreparation}
 }
 
 const (

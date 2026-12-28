@@ -43,12 +43,16 @@ type copyFacts struct {
 	MultipleRule     string             `json:"multiple_rule,omitempty"`
 	SourceKind       string             `json:"source_kind,omitempty"`
 	SnapshotTime     *time.Time         `json:"snapshot_time,omitempty"`
+	RecoveryPoint    *time.Time         `json:"recovery_point,omitempty"`
 	BuildStartedAt   *time.Time         `json:"build_started_at,omitempty"`
 	ReadyAt          *time.Time         `json:"ready_at,omitempty"`
 	SourceOpenChecks *int64             `json:"source_open_checks,omitempty"`
 	CopyOpenChecks   *int64             `json:"copy_open_checks,omitempty"`
 	OneSourceSeed    *copyOneSourceSeed `json:"one_source_seed,omitempty"`
 	EventTypes       *copyEventTypes    `json:"event_types,omitempty"`
+	Issues           *copyKindCount     `json:"issues,omitempty"`
+	Events           *copyKindCount     `json:"events,omitempty"`
+	LiveSessions     *copyLiveSessions  `json:"live_sessions,omitempty"`
 	projectSpans     []copyProjectSpan
 }
 

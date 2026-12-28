@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -14,8 +15,9 @@ import (
 )
 
 type judgedStep struct {
-	Run      reportRun `json:"run"`
-	Measures []measure `json:"measures"`
+	Run        reportRun        `json:"run"`
+	Measures   []measure        `json:"measures"`
+	Production reportProduction `json:"production"`
 }
 
 func judgeStep(t *testing.T, dir string) (judgedStep, string, int) {
@@ -722,4 +724,93 @@ func TestTheTextTreeFillIsReportedAtTheWindowsStart(t *testing.T) {
 			t.Errorf("with no background count, %s is %+v, want unmeasured naming %s", startID, e, backgroundStartFile)
 		}
 	})
+}
+
+// TestTheReportSetsProductionAtTheSnapshotBesideTheCopy: REPORT.md's line after the run's gives the
+// source's issues, events and live sessions at the dump's snapshot (copy.json's
+// source.snapshot_time), the copy's count and its multiple of each to two significant digits, and
+// says what a live session is and that one that only polls is not counted; report.json's
+// production.at_snapshot holds the same and no measure comes of it. A copy.json from before the
+// sessions were counted, which names no source either, gives its clone's recovery point, the other
+// two counts and the sessions not counted. A seed's copy and a step with no copy.json each give a
+// line saying why there is no number.
+func TestTheReportSetsProductionAtTheSnapshotBesideTheCopy(t *testing.T) {
+	t.Parallel()
+	snapshot := time.Date(2026, 12, 19, 3, 0, 0, 0, time.UTC)
+	started := time.Date(2026, 12, 19, 9, 30, 0, 0, time.UTC)
+	kinds := []copyKindCount{{Kind: copyKindIssues, Clone: 41_230, Copy: 412_300}, {Kind: copyKindComments, Clone: 7, Copy: 70},
+		{Kind: copyKindEvents, Clone: 3_100_000, Copy: 30_450_000}}
+	sessions := &copyLiveSessions{
+		Clone: copyLiveSessionCount{From: snapshot.Add(-24 * time.Hour), To: snapshot, Count: 1234},
+		Copy:  copyLiveSessionCount{From: started.Add(-24 * time.Hour), To: started, Count: 1250},
+	}
+	judged := func(t *testing.T, rec *copyRecord) (reportAtSnapshot, string, []measure) {
+		t.Helper()
+		dir := judgeInputFixture(t)
+		if rec != nil {
+			writeJudgeStepJSON(t, dir, copyRecordFile, rec)
+		}
+		readAssembledInput(t, dir)
+		rep, md, _ := judgeStep(t, dir)
+		var line string
+		for l := range strings.SplitSeq(md, "\n") {
+			if strings.HasPrefix(l, "Production at the snapshot") {
+				if line != "" {
+					t.Errorf("REPORT.md gives production at the snapshot twice:\n%s", md)
+				}
+				line = l
+			}
+		}
+		return rep.Production.AtSnapshot, line, rep.Measures
+	}
+	const definition = " A live session is a session that wrote an event in the 24 hours before the snapshot (a distinct actor id of the events whose actor is a session;" +
+		" on the copy, those 24 hours moved by its time shift); a session that only polls and writes no event is not counted."
+
+	got, line, measures := judged(t, &copyRecord{Schema: copySchema, Multiple: 10, Kinds: kinds,
+		Clone:  copyClone{RecoveryPoint: snapshot},
+		Source: copySource{Kind: copySourceDump, SnapshotTime: snapshot, BuildStartedAt: snapshot.Add(time.Hour)},
+		Census: copyCensus{LiveSessions: sessions}})
+	want := reportAtSnapshot{Snapshot: new(snapshot), SnapshotField: "source.snapshot_time",
+		Issues: &reportSnapshotCount{Source: new(int64(41_230)), Copy: new(int64(412_300)), Multiple: new(10.0)},
+		Events: &reportSnapshotCount{Source: new(int64(3_100_000)), Copy: new(int64(30_450_000)), Multiple: new(9.8)},
+		LiveSessions: &reportSnapshotCount{Source: new(int64(1234)), Copy: new(int64(1250)), Multiple: new(1.0),
+			Window: &reportWindow{From: snapshot.Add(-24 * time.Hour), To: snapshot}, CopyWindow: &reportWindow{From: started.Add(-24 * time.Hour), To: started},
+			Definition: liveSessionsDefinition}}
+	if !reflect.DeepEqual(got, want) {
+		gotJSON, _ := json.Marshal(got)
+		wantJSON, _ := json.Marshal(want)
+		t.Errorf("report.json's production.at_snapshot is\n%s\nwant\n%s", gotJSON, wantJSON)
+	}
+	if want := "Production at the snapshot (2026-12-19T03:00:00Z, copy.json source.snapshot_time), reported and deciding nothing:" +
+		" issues 41230, the copy 412300 (10×); events 3100000, the copy 30450000 (9.8×); live sessions 1234, the copy 1250 (1.0×)." + definition; line != want {
+		t.Errorf("REPORT.md's production line is\n%s\nwant\n%s", line, want)
+	}
+	for _, m := range measures {
+		if strings.HasPrefix(m.ID, "production") {
+			t.Errorf("production at the snapshot gives the measure %+v, want none", m)
+		}
+	}
+
+	got, line, _ = judged(t, &copyRecord{Schema: copySchema, Multiple: 10, Kinds: kinds, Clone: copyClone{RecoveryPoint: snapshot}})
+	if got.LiveSessions == nil || got.LiveSessions.Unread != "copy.json from before the count" || got.LiveSessions.Source != nil || got.SnapshotField != "clone.recovery_point" {
+		t.Errorf("a copy.json from before the count gives production.at_snapshot %+v, want the live sessions unread and the clone's recovery point", got)
+	}
+	if want := "Production at the snapshot (2026-12-19T03:00:00Z, copy.json clone.recovery_point), reported and deciding nothing:" +
+		" issues 41230, the copy 412300 (10×); events 3100000, the copy 30450000 (9.8×); live sessions not counted (copy.json from before the count)." + definition; line != want {
+		t.Errorf("REPORT.md's production line of a copy.json from before the count is\n%s\nwant\n%s", line, want)
+	}
+
+	for _, c := range []struct {
+		name, line string
+		rec        *copyRecord
+	}{
+		{"a seed", "Production at the snapshot: none; the copy is of a seed, which holds no dump of production.", &copyRecord{Schema: copySchema, Multiple: 1, Kinds: kinds,
+			Source: copySource{Kind: copySourceSeed, SnapshotTime: snapshot, BuildStartedAt: snapshot}, Census: copyCensus{LiveSessions: sessions}}},
+		{"no copy.json", "Production at the snapshot: none; the step holds no copy.json.", nil},
+	} {
+		got, line, _ := judged(t, c.rec)
+		if line != c.line || got.Issues != nil || got.LiveSessions != nil {
+			t.Errorf("%s gives REPORT.md's production line %q and report.json's %+v, want %q and no count", c.name, line, got, c.line)
+		}
+	}
 }

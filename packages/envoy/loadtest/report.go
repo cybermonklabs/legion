@@ -19,6 +19,7 @@ type report struct {
 	Schema             int                  `json:"schema"`
 	Run                reportRun            `json:"run"`
 	Notes              []string             `json:"notes"`
+	Production         reportProduction     `json:"production"`
 	Measures           []measure            `json:"measures"`
 	Fleet              *reportFleet         `json:"fleet,omitempty"`
 	CPU                *reportCPU           `json:"cpu,omitempty"`
