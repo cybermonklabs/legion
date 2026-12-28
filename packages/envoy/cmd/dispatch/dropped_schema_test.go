@@ -12,6 +12,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -274,9 +275,10 @@ func droppedSchemaName(shape storetest.MessageShape, index int) string {
 }
 
 // droppedSchemaContent is the content of what side answered request, in a form that two sides share:
-// the ids of the seed, of direct and of take by name, and any other id, time and envelope by its
-// kind alone.
-func droppedSchemaContent(side *droppedSchemaSide, direct, take string, request droppedSchemaRequest, answer httpAnswer) string {
+// the ids of the seed, of direct and of take by name, any other id, time and envelope by its kind
+// alone, and a write's events by their types (nameDroppedSchemaEvents).
+func droppedSchemaContent(t *testing.T, side *droppedSchemaSide, direct, take string, request droppedSchemaRequest, answer httpAnswer) any {
+	t.Helper()
 	names := []string{side.project, "[project]", direct, "[direct post]", take, "[taken post]"}
 	for index, session := range side.sessions {
 		names = append(names, session, fmt.Sprintf("[session %d]", index+1))
@@ -294,7 +296,40 @@ func droppedSchemaContent(side *droppedSchemaSide, direct, take string, request 
 	if err := json.Unmarshal([]byte(text), &value); err != nil {
 		return text
 	}
-	return droppedSchemaText(droppedSchemaComparable(value, request.method != http.MethodGet))
+	written := request.method != http.MethodGet
+	if object, ok := value.(map[string]any); ok && written {
+		if recipients, ok := object["write_recipients"].(map[string]any); ok {
+			nameDroppedSchemaEvents(t, side, recipients)
+		}
+	}
+	return droppedSchemaComparable(value, written)
+}
+
+// nameDroppedSchemaEvents puts the types of the events that recipients, the write_recipients of a
+// write's answer, names in place of their ids, which count every event of the database. An attempt's
+// receipt (comment.delivery) is among them only where the relay was done within the request's wait.
+// So it is left out, and so are the items of an answer that names no other event; the row compares
+// the receipts once the relay is done.
+func nameDroppedSchemaEvents(t *testing.T, side *droppedSchemaSide, recipients map[string]any) {
+	t.Helper()
+	listed, ok := recipients["event_ids"].([]any)
+	if !ok {
+		return
+	}
+	ids := make([]int64, len(listed))
+	for index, id := range listed {
+		number, ok := id.(float64)
+		if !ok {
+			return
+		}
+		ids[index] = int64(number)
+	}
+	types := releaseOneStrings(t, side.database, side.name+": read the types of a write's events",
+		`select type from events where id = any($1::bigint[]) and type <> 'comment.delivery' order by id`, ids)
+	recipients["event_ids"] = types
+	if len(types) == 0 {
+		delete(recipients, "items")
+	}
 }
 
 // droppedSchemaComparable is value without what differs between two runs of one build: how long a
@@ -330,6 +365,72 @@ func droppedSchemaText(value any) string {
 		return err.Error()
 	}
 	return string(encoded)
+}
+
+// droppedSchemaNothing stands for a member or an element that one side's content does not hold.
+const droppedSchemaNothing = "(nothing)"
+
+// droppedSchemaDifferences is a line for each member below path in which dropped and full, the
+// contents of the two sides' answers, differ. An element of a list that both hold is no difference,
+// wherever it stands.
+func droppedSchemaDifferences(path string, dropped, full any) []string {
+	var differences []string
+	switch got := dropped.(type) {
+	case map[string]any:
+		want, ok := full.(map[string]any)
+		if !ok {
+			break
+		}
+		member := func(object map[string]any, name string) any {
+			if value, held := object[name]; held {
+				return value
+			}
+			return droppedSchemaNothing
+		}
+		names := maps.Clone(got)
+		maps.Copy(names, want)
+		for _, name := range slices.Sorted(maps.Keys(names)) {
+			differences = append(differences, droppedSchemaDifferences(path+"."+name, member(got, name), member(want, name))...)
+		}
+		return differences
+	case []any:
+		want, ok := full.([]any)
+		if !ok {
+			break
+		}
+		element := func(list []any, index int) any {
+			if index < len(list) {
+				return list[index]
+			}
+			return droppedSchemaNothing
+		}
+		onlyGot, onlyWant := droppedSchemaWithout(got, want), droppedSchemaWithout(want, got)
+		for index := range max(len(onlyGot), len(onlyWant)) {
+			differences = append(differences, droppedSchemaDifferences(path+"[]", element(onlyGot, index), element(onlyWant, index))...)
+		}
+		return differences
+	}
+	if got, want := droppedSchemaText(dropped), droppedSchemaText(full); got != want {
+		differences = append(differences, fmt.Sprintf("%s: the dropped schema %s, the full schema %s", path, got, want))
+	}
+	return differences
+}
+
+// droppedSchemaWithout is list without the elements that other holds too, one for one.
+func droppedSchemaWithout(list, other []any) []any {
+	held := map[string]int{}
+	for _, element := range other {
+		held[droppedSchemaText(element)]++
+	}
+	var without []any
+	for _, element := range list {
+		if text := droppedSchemaText(element); held[text] > 0 {
+			held[text]--
+			continue
+		}
+		without = append(without, element)
+	}
+	return without
 }
 
 // keyedAs is the test's person under the Idempotency-Key key.
@@ -400,7 +501,8 @@ func droppedSchemaLogLines(t *testing.T, path string) []string {
 // droppedSchemaRequests, and then each read of droppedSchemaReads, on the dropped schema with the
 // status and the content it answers on the full one, its search finding the moved issue message and
 // the session's answer at the v2 message reply route under its broker-delegated token stored on
-// both; the forms-index settle, the path of refs_result_forms_relay, runs with no error; the head
+// both; each delivery intent ends with the receipt it ends with on the full schema; the
+// forms-index settle, the path of refs_result_forms_relay, runs with no error; the head
 // holds the block-index lease and the moved posts' (docs.MovedPostsLease) for a tick each, which log
 // no error; and no undefined_table error for comment_block_texts_owed joins the test server's
 // Postgres log. Production changes that fail it: a copy pass that reads a message table before its
@@ -432,7 +534,7 @@ func TestTheHeadServesOnTheDroppedSchema(t *testing.T) {
 		forgetReleaseOnePasses(t, side.database)
 	}
 
-	answers, contents := map[string][]httpAnswer{}, map[string][]string{}
+	answers, contents := map[string][]httpAnswer{}, map[string][]any{}
 	for _, side := range sides {
 		env := releaseOneEnv(listener.env(map[*droppedSchemaSide]string{full: "full", dropped: "dropped"}[side]), releaseOneBrokerEnv(t, broker))
 		side.process = startDispatchProcessWith(t, databaseURLOf(t, side.database), dispatchOptions{Binary: binary, Env: env})
@@ -450,7 +552,7 @@ func TestTheHeadServesOnTheDroppedSchema(t *testing.T) {
 			for _, request := range requests {
 				answer := releaseOneCall(t, side.process, request.method, request.path, request.body, request.header)
 				answers[side.name] = append(answers[side.name], answer)
-				contents[side.name] = append(contents[side.name], droppedSchemaContent(side, direct, take, request, answer))
+				contents[side.name] = append(contents[side.name], droppedSchemaContent(t, side, direct, take, request, answer))
 			}
 		}
 		delegated := droppedSchemaDelegatedToken(t, broker, caller, side.sessions[0], side.project, http.MethodPost, "/api/v2/messages/"+take+"/replies")
@@ -461,15 +563,26 @@ func TestTheHeadServesOnTheDroppedSchema(t *testing.T) {
 		got, want := answers[dropped.name][index], answers[full.name][index]
 		if got.status != want.status {
 			t.Errorf("%s: the dropped schema answered %s, the full schema %s", request.what, got, want)
-		} else if got, want := contents[dropped.name][index], contents[full.name][index]; got != want {
-			t.Errorf("%s: the dropped schema answered\n%s\nthe full schema\n%s", request.what, got, want)
+		} else {
+			for _, difference := range droppedSchemaDifferences("answer", contents[dropped.name][index], contents[full.name][index]) {
+				t.Errorf("%s: %s", request.what, difference)
+			}
 		}
 		if request.what == droppedSchemaDelegatedAnswer && want.status != http.StatusCreated {
 			t.Errorf("%s: the full schema answered the session's delegated answer %s, want 201", request.what, want)
 		}
-		if moved := droppedSchemaName(storetest.ShapeIssueMessage, 0); request.what == droppedSchemaSearch && !strings.Contains(contents[full.name][index], moved) {
-			t.Errorf("%s on the full schema does not find %s: %s", request.what, moved, contents[full.name][index])
+		if moved, found := droppedSchemaName(storetest.ShapeIssueMessage, 0), droppedSchemaText(contents[full.name][index]); request.what == droppedSchemaSearch && !strings.Contains(found, moved) {
+			t.Errorf("%s on the full schema does not find %s: %s", request.what, moved, found)
 		}
+	}
+	receipts := func(side *droppedSchemaSide) []string {
+		return releaseOneStrings(t, side.database, side.name+": read the receipt of each delivery intent", `
+			select coalesce(e.type || ' ' || (e.payload ->> 'state'), 'none')
+			from delivery_intents i left join events e on e.id = i.receipt_event_id
+			order by 1`)
+	}
+	if got, want := receipts(dropped), receipts(full); !slices.Equal(got, want) {
+		t.Errorf("the receipts of the delivery intents: the dropped schema %q, the full schema %q", got, want)
 	}
 
 	settled := dropped.shapes[storetest.ShapeIssueMessage][0]
