@@ -895,7 +895,7 @@ func (e *notServed) Unwrap() []error { return []error{e.kind, ErrUnknownSecret} 
 // gives it, with its reason and detail; the profiles of name that s serves, to ask for in its
 // place, or, where s refuses each of them, that each is refused, naming them, so a caller is never
 // sent to a name it would be refused again for; or ErrUnknownSecret, its words led by name, so a
-// session that asked for several names is told which one no secret carries.
+// session that asked for several names is told which one s does not serve.
 func (s *Set) unservedError(name string) error {
 	if refusal, refused := s.profileRefused[name]; refused {
 		why := refusal.Reason
