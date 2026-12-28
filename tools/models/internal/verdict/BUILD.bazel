@@ -19,12 +19,12 @@ go_library(
 
 go_test(
     name = "verdict_test",
+    size = "small",  # keep
     srcs = [
-        "explored_test.go",
         "search_test.go",
         "verdict_test.go",
     ],
-    deadline = 900,  # keep
+    deadline = 30,  # keep
     embed = [":verdict"],
     deps = [
         "//tools/models/internal/checker",

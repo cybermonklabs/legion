@@ -6,8 +6,6 @@ import (
 	"strings"
 )
 
-// CodeOwners is a CODEOWNERS file as GitHub reads it (ParseCodeOwners): its lines in order, each
-// a pattern and the owners it names.
 type CodeOwners struct {
 	lines []codeOwnersLine
 }
@@ -17,12 +15,6 @@ type codeOwnersLine struct {
 	owners  []string
 }
 
-// ParseCodeOwners reads content as GitHub reads a CODEOWNERS file
-// (https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners):
-// one pattern and its owners on each line, the first `#` that no `\` escapes starting a comment
-// (an escaped `\#` is a literal `#` of the pattern), and a blank line or a comment
-// alone nothing. A line GitHub cannot read is skipped, as GitHub skips it: one whose pattern
-// negates (`!`) or holds a character range (`[ ]`), neither of which CODEOWNERS supports.
 func ParseCodeOwners(content string) CodeOwners {
 	var c CodeOwners
 	for line := range strings.Lines(content) {
@@ -45,14 +37,6 @@ func ParseCodeOwners(content string) CodeOwners {
 	return c
 }
 
-// codeOwnersPattern is the regular expression of a CODEOWNERS pattern, by gitignore's rules as
-// GitHub applies them (the rules github.com/hmarr/codeowners implements): a pattern with no slash
-// but a trailing one matches at any depth, as a leading `**/` does, and any other is anchored at
-// the root, a leading slash dropped; a trailing slash matches everything under a directory of
-// that name; `**` alone as a segment matches any run of segments; a last segment `*` matches one
-// path segment and nothing under it, while any other last segment matches a file of that name and
-// everything under a directory of that name; within a segment `*` matches any run of characters
-// but `/` and `?` one character but `/`; and `\` takes the next character as it is.
 func codeOwnersPattern(pattern string) string {
 	segments := strings.Split(pattern, "/")
 	if segments[0] == "" {
@@ -115,9 +99,6 @@ func codeOwnersPattern(pattern string) string {
 	return re.String()
 }
 
-// Owners is the owners of path, a path from the repository's root: those of the last line whose
-// pattern matches it, as written, and none where no line matches or the last that matches names no
-// owner.
 func (c CodeOwners) Owners(path string) []string {
 	for _, line := range slices.Backward(c.lines) {
 		if line.pattern.MatchString(path) {
@@ -130,11 +111,6 @@ func (c CodeOwners) Owners(path string) []string {
 	return nil
 }
 
-// Sets is, of files, one CodeOwnerSet for each distinct set of owners the files' last matching
-// lines name, files no line owns left out: Path is the first file in path order with those owners,
-// Owners the line's owners as written, Members the login of each user it names (@login),
-// lower-cased and sorted, and Team whether it names a team (@org/team); an email names no login.
-// The sets are in the order of their paths.
 func (c CodeOwners) Sets(files []string) []CodeOwnerSet {
 	files = slices.Sorted(slices.Values(files))
 	var sets []CodeOwnerSet

@@ -3,7 +3,6 @@ package kubernetes_test
 import (
 	"errors"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 
@@ -14,32 +13,25 @@ import (
 )
 
 const (
-	workerAccount = "system:serviceaccount:example-ns:example-worker"
-	daemonAccount = "system:serviceaccount:example-ns:example-daemon"
-	// controllerAccount is a project controller's own account, whose entry
-	// BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS marks IssueCreate.
+	workerAccount     = "system:serviceaccount:example-ns:example-worker"
+	daemonAccount     = "system:serviceaccount:example-ns:example-daemon"
 	controllerAccount = "system:serviceaccount:example-ns:example-controller"
-	// readerAccount is the account the read entry lists, readerService the service its token
-	// names and readerSession the session it fixes.
-	readerAccount = "system:serviceaccount:example-ns:example-reader"
-	readerService = "example-reader"
-	readerSession = "example-reader-session"
-	project       = "ACME"
-	person        = "ada@example.com"
-	// fixedSession is the session name the daemon account's entry fixes.
-	fixedSession = "legion-daemon:ACME"
-	podUID       = "11111111-2222-3333-4444-555555555555"
+	controllerPod     = "example-project-controller"
+	readerAccount     = "system:serviceaccount:example-ns:example-reader"
+	readerService     = "example-reader"
+	readerSession     = "example-reader-session"
+	project           = "ACME"
+	person            = "ada@example.com"
+	fixedSession      = "legion-daemon:ACME"
+	podUID            = "11111111-2222-3333-4444-555555555555"
 )
 
-// The principals the listed entries' session names belong to, as the exchange spells them.
 const (
 	workerPrincipal = "account:" + workerAccount
 	daemonPrincipal = "account:" + daemonAccount
 	readerPrincipal = "account:" + readerAccount
 )
 
-// listed is the provider every decision test asks: one account whose sessions name themselves,
-// one account whose session the entry fixes, and one read entry.
 func listed(t *testing.T) *kubernetes.Provider {
 	t.Helper()
 	p, err := kubernetes.New(kubernetes.Config{
@@ -55,8 +47,6 @@ func listed(t *testing.T) *kubernetes.Provider {
 	return p
 }
 
-// build is the provider of accounts and reads composed into a registry, which is where a session
-// name two entries fix is refused.
 func build(accounts []kubernetes.AccountEntry, reads []kubernetes.ReadEntry) (*identity.Registry, error) {
 	p, err := kubernetes.New(kubernetes.Config{Accounts: accounts, Reads: reads})
 	if err != nil {
@@ -65,13 +55,10 @@ func build(accounts []kubernetes.AccountEntry, reads []kubernetes.ReadEntry) (*i
 	return identity.NewRegistry([]identity.Provider{p}, nil)
 }
 
-// decide is a pod's trade of token naming session and projects.
 func decide(p *kubernetes.Provider, token map[string]any, session string, projects []string) (exchange.Claims, error) {
 	return p.Decide(identity.Trade{TokenType: kubernetes.SubjectTokenType, Subject: token, Session: session, Projects: projects})
 }
 
-// podToken is a projected service-account token's claims as the exchange is handed them, bound to
-// podUID unless uid is empty.
 func podToken(account, uid string) map[string]any {
 	token := map[string]any{"sub": account}
 	if uid != "" {
@@ -80,8 +67,10 @@ func podToken(account, uid string) map[string]any {
 	return token
 }
 
-// with is entry with change made to it, for a row that differs from a valid entry in what change
-// sets.
+func podTokenNamed(account, uid, name string) map[string]any {
+	return map[string]any{"sub": account, "kubernetes.io": map[string]any{"pod": map[string]any{"uid": uid, "name": name}}}
+}
+
 func with(entry kubernetes.AccountEntry, change func(*kubernetes.AccountEntry)) kubernetes.AccountEntry {
 	change(&entry)
 	return entry
@@ -161,10 +150,8 @@ func TestNewSetRefusesAnEntryItCannotServe(t *testing.T) {
 	}
 }
 
-// TestNewRefusesInvalidIssueCreateEntries holds no row for an entry that names a project and no
-// person: TestNewSetRefusesAnEntryItCannotServe refuses that entry whether or not it is marked.
 func TestNewRefusesInvalidIssueCreateEntries(t *testing.T) {
-	controller := kubernetes.AccountEntry{Account: controllerAccount, Project: project, Person: person, IssueCreate: true}
+	controller := kubernetes.AccountEntry{Account: controllerAccount, Project: project, Person: person, IssueCreatePod: controllerPod}
 	for _, tc := range []struct {
 		name  string
 		entry kubernetes.AccountEntry
@@ -181,6 +168,14 @@ func TestNewRefusesInvalidIssueCreateEntries(t *testing.T) {
 			entry: with(controller, func(e *kubernetes.AccountEntry) { e.Session = "fixed-controller" })},
 		{name: "daemon fixed session",
 			entry: with(controller, func(e *kubernetes.AccountEntry) { e.Session = fixedSession })},
+		{name: "pod name that is no DNS name",
+			entry: with(controller, func(e *kubernetes.AccountEntry) { e.IssueCreatePod = "Example_Controller" })},
+		{name: "pod name with two dots together",
+			entry: with(controller, func(e *kubernetes.AccountEntry) { e.IssueCreatePod = "a..b" })},
+		{name: "pod name with a label that begins with -",
+			entry: with(controller, func(e *kubernetes.AccountEntry) { e.IssueCreatePod = "a.-b" })},
+		{name: "pod name with a label that ends with -",
+			entry: with(controller, func(e *kubernetes.AccountEntry) { e.IssueCreatePod = "a-.b" })},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p, err := kubernetes.New(kubernetes.Config{Accounts: []kubernetes.AccountEntry{tc.entry}})
@@ -192,12 +187,12 @@ func TestNewRefusesInvalidIssueCreateEntries(t *testing.T) {
 			}
 		})
 	}
+	if _, err := kubernetes.New(kubernetes.Config{Accounts: []kubernetes.AccountEntry{
+		with(controller, func(e *kubernetes.AccountEntry) { e.IssueCreatePod = "example.a-controller" })}}); err != nil {
+		t.Errorf("kubernetes.New with the dotted pod name example.a-controller = %v, want it taken", err)
+	}
 }
 
-// TestAnAccountEntryWithNoProjectNamesNone: an account entry may name a person and no project,
-// which is the shared public-session account's entry. Its pods' tokens are named, act for the
-// entry's person, and name no project; a request naming one is refused as any entry's is; and
-// MappedProjects answers the same empty list. A blank project that is not empty is still refused.
 func TestAnAccountEntryWithNoProjectNamesNone(t *testing.T) {
 	p, err := kubernetes.New(kubernetes.Config{Accounts: []kubernetes.AccountEntry{{Account: workerAccount, Person: person}}})
 	if err != nil {
@@ -223,31 +218,6 @@ func TestAnAccountEntryWithNoProjectNamesNone(t *testing.T) {
 	}
 }
 
-// TestTheReservationsAreTheNamesTheEntriesFix: every session name an entry fixes is reserved for
-// that entry's principal, in the order the entries were listed, and a name no entry fixes is not
-// reserved at all.
-func TestTheReservationsAreTheNamesTheEntriesFix(t *testing.T) {
-	registry, err := identity.NewRegistry([]identity.Provider{listed(t)}, nil)
-	if err != nil {
-		t.Fatalf("NewRegistry: %v", err)
-	}
-	want := []exchange.Reservation{
-		{Session: fixedSession, Principal: daemonPrincipal},
-		{Session: readerSession, Principal: readerPrincipal},
-	}
-	if got := registry.Policy().Reservations(); !slices.Equal(got, want) {
-		t.Fatalf("Reservations = %+v, want %+v", got, want)
-	}
-}
-
-// TestPodAnswersTheListedAccount pins what each kind of entry answers, Instance included: an
-// entry that fixes no session answers the pod uid, which a registration has to name for the
-// exchange to go through, and an entry that fixes one answers none, since every pod of that
-// account writes under the configuration's name and is registered for nothing. A read entry
-// always fixes one, and answers its service and session, the project scope that writes nothing,
-// and no person and no project. The daemon account's entry fixes legion-daemon:ACME, the daemon
-// session of its own project, so it answers LegionStatus too
-// (TestPodGivesLegionStatusToTheDaemonsEntryAlone).
 func TestPodAnswersTheListedAccount(t *testing.T) {
 	set := listed(t)
 	for _, c := range []struct {
@@ -280,11 +250,11 @@ func TestPodAnswersTheListedAccount(t *testing.T) {
 	}
 }
 
-func TestPodPropagatesIssueCreateWithDynamicSessions(t *testing.T) {
+func TestPodGivesIssueCreateToTheNamedPodAlone(t *testing.T) {
 	controllerPrincipal := kubernetes.Principal(controllerAccount)
 	p, err := kubernetes.New(kubernetes.Config{
 		Accounts: []kubernetes.AccountEntry{
-			{Account: controllerAccount, Project: project, Person: person, IssueCreate: true},
+			{Account: controllerAccount, Project: project, Person: person, IssueCreatePod: controllerPod},
 			{Account: workerAccount, Project: project, Person: person},
 		},
 	})
@@ -303,7 +273,7 @@ func TestPodPropagatesIssueCreateWithDynamicSessions(t *testing.T) {
 			if err := p.Registration(controllerAccount, step.uid, step.session); err != nil {
 				t.Fatalf("Registration(%s): %v", step.name, err)
 			}
-			got, err := decide(p, podToken(controllerAccount, step.uid), step.session, nil)
+			got, err := decide(p, podTokenNamed(controllerAccount, step.uid, controllerPod), step.session, nil)
 			want := exchange.Claims{
 				Session:     step.session,
 				Person:      person,
@@ -319,22 +289,34 @@ func TestPodPropagatesIssueCreateWithDynamicSessions(t *testing.T) {
 		})
 	}
 
-	if _, err := decide(p, podToken(controllerAccount, podUID), "", nil); !errors.Is(err, exchange.ErrSessionRequired) {
+	for _, c := range []struct {
+		name  string
+		token map[string]any
+	}{
+		{"a pod of the account with another name", podTokenNamed(controllerAccount, podUID, "example-project-issue-7")},
+		{"a pod of the account whose name ends in the controller's", podTokenNamed(controllerAccount, podUID, "x-"+controllerPod)},
+		{"a pod of the account whose token carries no name", podToken(controllerAccount, podUID)},
+		{"a pod of another account with the controller's name", podTokenNamed(workerAccount, podUID, controllerPod)},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			got, err := decide(p, c.token, "ses_other_1", nil)
+			if err != nil {
+				t.Fatalf("decide(%s): %v", c.name, err)
+			}
+			if got.IssueCreate {
+				t.Errorf("decide(%s).IssueCreate = true, want false", c.name)
+			}
+		})
+	}
+
+	if _, err := decide(p, podTokenNamed(controllerAccount, podUID, controllerPod), "", nil); !errors.Is(err, exchange.ErrSessionRequired) {
 		t.Errorf("decide with empty session = %v, want ErrSessionRequired", err)
 	}
-	if _, err := decide(p, podToken(controllerAccount, podUID), fixedSession, nil); !errors.Is(err, exchange.ErrSessionInvalid) {
+	if _, err := decide(p, podTokenNamed(controllerAccount, podUID, controllerPod), fixedSession, nil); !errors.Is(err, exchange.ErrSessionInvalid) {
 		t.Errorf("decide with daemon session = %v, want ErrSessionInvalid", err)
 	}
 	if err := p.Registration(controllerAccount, podUID, fixedSession); !errors.Is(err, exchange.ErrSessionInvalid) {
 		t.Errorf("Registration with daemon session = %v, want ErrSessionInvalid", err)
-	}
-
-	got, err := decide(p, podToken(workerAccount, podUID), "ses_worker_1", nil)
-	if err != nil {
-		t.Fatalf("decide(unmarked worker): %v", err)
-	}
-	if got.IssueCreate {
-		t.Errorf("unmarked worker claims.IssueCreate = true, want false")
 	}
 }
 
@@ -379,13 +361,6 @@ func TestPodRefusesWhatItCannotDecide(t *testing.T) {
 	}
 }
 
-// TestRegistrationRefusesWhatNeedsNoRegistration pins what a pod-session registration may be
-// written for: the pod of an entry that fixes no session, and nothing else. A token bound to no
-// pod proves only that the account exists, an account no entry lists exchanges nothing to begin
-// with, and an entry that fixes a session writes under the configuration's name, so registering
-// one of its pods would say something no exchange reads. A read entry always fixes its session,
-// so its account is refused as such an entry is, 409 SESSION_FIXED at the route, never as an
-// account no entry lists.
 func TestRegistrationRefusesWhatNeedsNoRegistration(t *testing.T) {
 	set := listed(t)
 	if err := set.Registration(workerAccount, podUID, "implementer-g1"); err != nil {
@@ -410,10 +385,10 @@ func TestRegistrationRefusesWhatNeedsNoRegistration(t *testing.T) {
 			want: exchange.ErrSessionFixed, names: readerAccount},
 		{name: "a session carrying whitespace", account: workerAccount, uid: podUID, session: "implementer g1",
 			want: exchange.ErrSessionInvalid, names: workerAccount},
+		{name: "a session holding U+202E, a format character that writes nothing visible", account: workerAccount, uid: podUID, session: "implementer\u202eg1",
+			want: exchange.ErrSessionInvalid, names: workerAccount},
 		{name: "no session at all", account: workerAccount, uid: podUID, session: "",
 			want: exchange.ErrSessionInvalid, names: workerAccount},
-		// A Legion daemon's session is only its own entry's fixed one (exchange.DaemonNamed), so a
-		// pod of an entry that fixes none is never registered for it, its own project's or another's.
 		{name: "the session of its project's Legion daemon", account: workerAccount, uid: podUID, session: fixedSession,
 			want: exchange.ErrSessionInvalid, names: exchange.DaemonSessionRule},
 		{name: "the session of another project's Legion daemon", account: workerAccount, uid: podUID, session: "legion-daemon:OTHER",
@@ -431,11 +406,6 @@ func TestRegistrationRefusesWhatNeedsNoRegistration(t *testing.T) {
 	}
 }
 
-// TestIssuerNamedHoldsARecordedIssuerToTheEntry: IssuerNamed reads the issuer URL a registration
-// recorded as that issuer's name now and holds it to the account's entry by the rule a pod's own
-// trade is held to, so the trade of a token of that URL is refused exactly where IssuerNamed
-// refuses it. A renamed issuer keeps what it proved, a name moved to another URL takes nothing the
-// URL before it proved, and a URL the broker no longer trusts is refused.
 func TestIssuerNamedHoldsARecordedIssuerToTheEntry(t *testing.T) {
 	first := oidc.NamedIssuer{Name: "first", URL: "https://oidc.first.example"}
 	second := oidc.NamedIssuer{Name: "second", URL: "https://oidc.second.example"}

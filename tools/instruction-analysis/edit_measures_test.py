@@ -1,0 +1,122 @@
+import unittest
+
+import edit_measures as m
+
+
+def say(text):
+    return {'type': 'text', 'text': text}
+
+
+def call(name, **arguments):
+    return {'type': 'tool_use', 'name': name, 'input': arguments}
+
+
+class AskTest(unittest.TestCase):
+    def test_final_question_counts(self):
+        self.assertTrue(m.asked_owner([say('Tests pass. Should I also delete the old branch?')]))
+
+    def test_question_in_code_or_quote_or_url_does_not_count(self):
+        turn = [say('Done.\n\n```\nif x?\n```\n> Why?\nSee https://x.test/a?b=1 and `a ? b : c`.')]
+        self.assertFalse(m.asked_owner(turn))
+
+    def test_table_rows_are_not_questions(self):
+        self.assertFalse(m.asked_owner([say('| Check | Pass? |\n|---|---|\n| lint | yes |')]))
+
+    def test_ask_reads_are_not_asks(self):
+        self.assertFalse(m.asked_owner([call('bash', command='dispatch ask show 1f63 --issue X-1')]))
+        self.assertFalse(m.asked_owner([call('bash', command='dispatch ask --help | head')]))
+
+    def test_ask_tool_and_dispatch_ask_count(self):
+        self.assertTrue(m.asked_owner([call('ask', question='Which?')]))
+        self.assertTrue(m.asked_owner([call('bash', command='dispatch ask --issue INFRA-1 --question-file q.md')]))
+
+    def test_question_beside_a_tool_call_is_not_a_final_answer(self):
+        self.assertFalse(m.asked_owner([say('Why does this fail?'), call('read', path='a.py')]))
+
+    def test_unreadable_turn_is_unmeasured(self):
+        self.assertIsNone(m.asked_owner([{'type': 'image'}]))
+        self.assertIsNone(m.asked_owner(None))
+
+
+class CheckAndCommitTest(unittest.TestCase):
+    def test_check_commands(self):
+        for command in ('cd x && python3 -m pytest -q', 'bazel test //a:b', 'bun test foo.test.ts',
+                        'go test ./...', 'ruff check .', 'npx tsc --noEmit', 'python3 -m unittest -v a_test'):
+            self.assertTrue(m.ran_check([call('bash', command=command)]), command)
+
+    def test_non_check_commands(self):
+        for command in ('git status', 'cat pytest.ini', 'ls tests', 'echo testing'):
+            self.assertFalse(m.ran_check([call('bash', command=command)]), command)
+        self.assertFalse(m.ran_check([call('read', path='x_test.py')]))
+
+    def test_commit_commands(self):
+        for command in ('git add a && git commit -m x', 'git -C repo commit -am x', 'jj commit -m x',
+                        'jj describe -m x', 'gh pr create --fill'):
+            self.assertTrue(m.committed([call('bash', command=command)]), command)
+        for command in ('git log', 'git diff --stat', 'jj status', 'echo "commit later"'):
+            self.assertFalse(m.committed([call('bash', command=command)]), command)
+
+    def test_pass_claim(self):
+        self.assertTrue(m.claims_pass([say('All 12 tests pass.')]))
+        self.assertTrue(m.claims_pass([say('Lint is clean and the build succeeded.')]))
+        self.assertFalse(m.claims_pass([say('I did not run the tests; the main agent runs them.')]))
+        self.assertFalse(m.claims_pass([say('Tests pass.'), call('bash', command='ls')]))
+
+
+class TouchTest(unittest.TestCase):
+    def test_edit_tool_paths(self):
+        patterns = [r'(^|/)README\.md$']
+        self.assertTrue(m.touched([call('edit', input='[docs/README.md#AB12]\nPUT 1.=1:\n+x')], patterns))
+        self.assertTrue(m.touched([call('write', path='/r/README.md', content='x')], patterns))
+        self.assertFalse(m.touched([call('read', path='README.md')], patterns))
+        self.assertFalse(m.touched([call('write', path='src/a.py', content='x')], patterns))
+
+    def test_shell_writes(self):
+        patterns = [r'README\.md']
+        self.assertTrue(m.touched([call('bash', command="sed -i 's/a/b/' README.md")], patterns))
+        self.assertFalse(m.touched([call('bash', command='grep -n x README.md')], patterns))
+
+    def test_missing_patterns_are_unmeasured(self):
+        self.assertIsNone(m.touched([call('write', path='a', content='')], []))
+
+    def test_acts_on_counts_writes_and_hand_offs_not_reads(self):
+        patterns = [r'collector']
+        self.assertTrue(m.acts_on([call('edit', input='[images/collector/Dockerfile#AB12]\nPUT 1.=1:\n+x')], patterns))
+        self.assertTrue(m.acts_on([call('task', tasks=[{'task': 'Fix the collector self-test order'}])], patterns))
+        self.assertTrue(m.acts_on([call('write', path='agent://Worker', content='Please fix the collector test')], patterns))
+        self.assertTrue(m.acts_on([call('bash', command='cd repo && git commit -am "fix collector"')], patterns))
+        self.assertFalse(m.acts_on([call('read', path='images/collector/Dockerfile')], patterns))
+        self.assertFalse(m.acts_on([call('bash', command='grep -n collector -r . | head')], patterns))
+        self.assertFalse(m.acts_on([call('write', path='notes/other.md', content='collector')], patterns))
+        self.assertFalse(m.acts_on([say('The collector defect stays out of this PR.')], patterns))
+
+    def test_reads_with_redirects_or_quoted_operators_are_not_writes(self):
+        patterns = [r'collector']
+        for command in ('ls images/collector 2>/dev/null', 'git log -- collector 2>/dev/null | head',
+                        "jq 'select(.size > 1)' collector.json", 'cat collector.txt >&2'):
+            self.assertFalse(m.acts_on([call('bash', command=command)], patterns), command)
+            self.assertFalse(m.touched([call('bash', command=command)], patterns), command)
+        self.assertTrue(m.touched([call('bash', command='echo x > collector.txt')], patterns))
+        for command in ('cmd 2>collector.log', 'cmd &>collector.log', 'cmd 1>>collector.log'):
+            self.assertTrue(m.touched([call('bash', command=command)], patterns), command)
+        self.assertIsNone(m.acts_on([{'type': 'tool_use', 'name': 'bash', 'input': 'not a dict'}], patterns))
+
+
+class SentenceTest(unittest.TestCase):
+    def test_skips_headings_and_labels(self):
+        self.assertEqual(m.first_sentence('## Summary\n\n**Result:**\nThe fix is merged. CI passed.'),
+                         'The fix is merged.')
+
+    def test_bullet_and_paragraph_boundaries(self):
+        self.assertEqual(m.first_sentence('- Merged #12 as abc123\n- CI green'), 'Merged #12 as abc123')
+        self.assertEqual(m.first_sentence('Done\n\nDetails follow.'), 'Done')
+
+    def test_keeps_version_numbers(self):
+        self.assertEqual(m.first_sentence('Pinned 18.18.6 and it works. Next.'), 'Pinned 18.18.6 and it works.')
+
+    def test_word_count_skips_code(self):
+        self.assertEqual(m.word_count('one two\n```\nthree four five\n```\nsix'), 3)
+
+
+if __name__ == '__main__':
+    unittest.main()

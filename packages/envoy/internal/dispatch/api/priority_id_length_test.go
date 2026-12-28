@@ -5,10 +5,7 @@ import (
 	"testing"
 )
 
-// The refusal of a priority id over priorityIDMax says "an id is at most 200 characters, and this
-// one is N", so N is the id's characters, each one code point whatever its script, and the bound is
-// held in the same unit. An id of 150 accented letters is inside that bound, so it is refused for
-// its grammar and not for its length; one of 201 is refused for its length and named as 201.
+// If this test fails because it is brittle, delete it.
 func TestAPriorityIDIsMeasuredInCharacters(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

@@ -1,8 +1,3 @@
-// results_each_head_test.go holds GET /api/v1/issues/{key}/results to the rule of each open head
-// for a `before_merge` check: each open head has one state, that state comes only from the
-// results at its own commit, and a pass of the check stands only when each open head reads yes.
-// Each test reads the route's answer as JSON into the types of this file, not into the server's
-// own, so it builds at a commit before the rule and fails there on its own assertion.
 package api
 
 import (
@@ -12,22 +7,18 @@ import (
 	"testing"
 )
 
-// The heads of these tests: each a commit that one pull request of the rig's issue is open at.
 const (
-	eachHeadH1 = "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
-	eachHeadH2 = "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
-	eachHeadH3 = "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3"
-	eachHeadH4 = "d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4"
-	// eachHeadMerged is the head of a merged pull request of the issue.
+	eachHeadH1     = "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+	eachHeadH2     = "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+	eachHeadH3     = "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3"
+	eachHeadH4     = "d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4"
 	eachHeadMerged = "e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5"
 )
 
-// eachHeadAnswer is the results read, with only the members these tests read.
 type eachHeadAnswer struct {
 	Checks []eachHeadCheck `json:"checks"`
 }
 
-// eachHeadCheck is one check of the read and its pass_stands.
 type eachHeadCheck struct {
 	BlockID    string `json:"block_id"`
 	PassStands struct {
@@ -39,7 +30,6 @@ type eachHeadCheck struct {
 	} `json:"pass_stands"`
 }
 
-// eachHeadSubject is one subject of a check's pass_stands: one head and its state.
 type eachHeadSubject struct {
 	Basis struct {
 		Kind        string `json:"kind"`
@@ -55,8 +45,6 @@ type eachHeadSubject struct {
 	CI      json.RawMessage `json:"ci"`
 }
 
-// eachHeadRead is check blockID as GET /api/v1/issues/{issue}/results answers it, read at commit
-// at where at is not empty.
 func eachHeadRead(t *testing.T, handler http.Handler, issue, blockID, at string) eachHeadCheck {
 	t.Helper()
 	target := "/api/v1/issues/" + issue + "/results"
@@ -80,7 +68,6 @@ func eachHeadRead(t *testing.T, handler http.Handler, issue, blockID, at string)
 	return eachHeadCheck{}
 }
 
-// eachHeadAt is the subject of check at commit, failing the test where the answer names none.
 func eachHeadAt(t *testing.T, check eachHeadCheck, commit string) eachHeadSubject {
 	t.Helper()
 	for _, subject := range check.PassStands.Subjects {
@@ -92,8 +79,6 @@ func eachHeadAt(t *testing.T, check eachHeadCheck, commit string) eachHeadSubjec
 	return eachHeadSubject{}
 }
 
-// eachHeadResult records role's verdict of check at commit on issue, failing the test unless the
-// route takes it, and answers the stored result's id.
 func eachHeadResult(t *testing.T, handler http.Handler, issue, check, role, verdict, commit string) string {
 	t.Helper()
 	fields := map[string]any{"role": role}
@@ -115,7 +100,6 @@ func eachHeadResult(t *testing.T, handler http.Handler, issue, check, role, verd
 	return recorded.Result.ID
 }
 
-// eachHeadWants fails the test unless subject reads answer for reason.
 func eachHeadWants(t *testing.T, what string, subject eachHeadSubject, answer, reason string) {
 	t.Helper()
 	if subject.Answer != answer || subject.Reason != reason {
@@ -124,14 +108,10 @@ func eachHeadWants(t *testing.T, what string, subject eachHeadSubject, answer, r
 	}
 }
 
-// eachHeadSame reports whether got and want hold the same ids or roles, in any order.
 func eachHeadSame(got, want []string) bool {
 	return slices.Equal(slices.Sorted(slices.Values(got)), slices.Sorted(slices.Values(want)))
 }
 
-// TestEachOpenHeadHoldsTheStateOfItsOwnResults: R2. #70 is open at H1 and #71 at H2. The tester's
-// pass of k1 at H1 makes H1 yes, and H2, which holds no result, no for no_result. The tester's
-// fail at H2 then makes H2 no for its fail, and H1 stays yes.
 func TestEachOpenHeadHoldsTheStateOfItsOwnResults(t *testing.T) {
 	t.Parallel()
 	rig := newHeadRuleRig(t)
@@ -152,16 +132,12 @@ func TestEachOpenHeadHoldsTheStateOfItsOwnResults(t *testing.T) {
 	}
 }
 
-// TestTheStateAtAHeadComesOnlyFromItsCommit: R3. The state belongs to the commit: two pull
-// requests at one head share it, a pull request that moves to a new head takes that head's state,
-// and the old commit keeps its own, which a read at that commit still gives.
 func TestTheStateAtAHeadComesOnlyFromItsCommit(t *testing.T) {
 	t.Parallel()
 	rig := newHeadRuleRig(t)
 	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
 	writeHead(t, rig.database, ciJobRepository, 71, eachHeadH2, "open", rig.issue)
 
-	// 1. A pass at H1 and nothing at H2.
 	eachHeadResult(t, rig.handler, rig.issue, "k1", "tester", "pass", eachHeadH1)
 	check := eachHeadRead(t, rig.handler, rig.issue, "k1", "")
 	eachHeadWants(t, "nothing at H2", eachHeadAt(t, check, eachHeadH2), "no", "no_result")
@@ -169,7 +145,6 @@ func TestTheStateAtAHeadComesOnlyFromItsCommit(t *testing.T) {
 		t.Fatalf("with no result at H2, k1 answers %+v, want no", check.PassStands)
 	}
 
-	// 2. #71 moves to H1, so the two pull requests share one head and its state.
 	writeHead(t, rig.database, ciJobRepository, 71, eachHeadH1, "open", rig.issue)
 	check = eachHeadRead(t, rig.handler, rig.issue, "k1", "")
 	for _, subject := range check.PassStands.Subjects {
@@ -179,13 +154,11 @@ func TestTheStateAtAHeadComesOnlyFromItsCommit(t *testing.T) {
 		t.Fatalf("with both pull requests at H1, which holds a pass, k1 answers %+v, want yes at each head", check.PassStands)
 	}
 
-	// 3. A fail at a new commit H3, and #70 moves there.
 	eachHeadResult(t, rig.handler, rig.issue, "k1", "tester", "fail", eachHeadH3)
 	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH3, "open", rig.issue)
 	check = eachHeadRead(t, rig.handler, rig.issue, "k1", "")
 	eachHeadWants(t, "#70 at H3, which holds a fail", eachHeadAt(t, check, eachHeadH3), "no", "fail")
 
-	// 4. #70 moves to H4, where the tester then passes: H4 reads yes, and H3 keeps its no.
 	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH4, "open", rig.issue)
 	eachHeadResult(t, rig.handler, rig.issue, "k1", "tester", "pass", eachHeadH4)
 	check = eachHeadRead(t, rig.handler, rig.issue, "k1", "")
@@ -195,11 +168,6 @@ func TestTheStateAtAHeadComesOnlyFromItsCommit(t *testing.T) {
 	}
 }
 
-// TestAPassStandsForTheCheckOnlyWhenEachOpenHeadReadsYes: R7. Three open heads and one merged
-// head. Passes at two open heads leave the third at no, a pass at the third makes the check's
-// answer yes, and a pass at the merged head alone stands for nothing. Each case has a rig of its
-// own, so a fault in one case reads as that case's failure, and the passes at the open heads are
-// read with no pass at the merged head beside them.
 func TestAPassStandsForTheCheckOnlyWhenEachOpenHeadReadsYes(t *testing.T) {
 	t.Parallel()
 	open := []string{eachHeadH1, eachHeadH2, eachHeadH3}
@@ -260,10 +228,6 @@ func TestAPassStandsForTheCheckOnlyWhenEachOpenHeadReadsYes(t *testing.T) {
 	})
 }
 
-// TestTheRolesOfAHeadAreThePassesAtThatHead: R6. The implementer's pass is at H1 and the tester's
-// at H2. Each head names the one role whose pass counts there and that pass's id, and the check
-// answers yes with no role, since no role passed at each head. The tester's pass at H1 too makes
-// the check's answer name the tester, and H1's results then hold both passes.
 func TestTheRolesOfAHeadAreThePassesAtThatHead(t *testing.T) {
 	t.Parallel()
 	rig := newHeadRuleRig(t)

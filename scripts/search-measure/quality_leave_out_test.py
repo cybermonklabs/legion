@@ -1,18 +1,30 @@
 """The gate leaves out of its scoring each query a measurement scored, by id or by folded text."""
 
 import hashlib
+import io
 import itertools
 import json
+import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from unittest.mock import patch
 
 from quality_gate import GATE_RECORD, case_wordings, compare, fold_query, leave_out_queries
-from quality_gate_test import BAD, CHANGE, GateCase
+from quality_gate_test import CHANGE, DispatchFixture
 from quality_judge_test import OTHER_MODEL
-from quality_run import MODES
+from quality_run import MODES, SavedRun, write_saved_run
 from quality_score import ScoreRefused
-from quality_score_test import answer, judgments, request, run
+from quality_score_test import answer, request
 from quality_set import ClassRule, classify, read_set
 from quality_set_test import CLASS_RULE, ISSUE, ITEM, agent, data, held_out, person
+from score_set import main
+
+BAD = "issue:ACME-2"
+
+
+def run(*answers):
+    return SavedRun({"mode": "full", "set_version": 1}, list(answers))
 
 
 def sha256_of(ids):
@@ -89,7 +101,8 @@ class LeaveOutTest(unittest.TestCase):
         main_run = run(*(answer(qid, ITEM) for qid in ids))
         change_run = run(*(answer(qid, *((BAD, ITEM) if qid in left_out else (ITEM,)),
                                   requests=[request(status=500)] if qid in failing else None) for qid in ids))
-        grades = judgments(query_set, {(qid, BAD): 0 for qid in ids})
+        grades = {(q.id, key): grade for q in query_set.queries for key, grade in q.pool.items()}
+        grades.update({(qid, BAD): 0 for qid in ids})
         for listed, agents_n, lost, failed in ((left_out, {"failed_as_misses": 1, "failed_left_out": 1}, 0,
                                                 {"tuning": [], "held_out": 0}),
                                                (frozenset(), {"failed_as_misses": 3, "failed_left_out": 2}, 2,
@@ -123,7 +136,49 @@ class LeaveOutTest(unittest.TestCase):
             self.assertIn("ACME-7/cases.json@1", str(refused.exception))
 
 
-class LeaveOutGateTest(GateCase):
+class GateDispatch(DispatchFixture):
+    def set_rows(self, rows):
+        super().set_rows(rows)
+        self.routes[f"/api/v1/issues/{CHANGE}/artifacts"] = []
+        self.routes[f"/api/v1/issues/{ITEM.split(':', 1)[1]}"] = {
+            "status": "todo", "title": "Parcel label", "created_at": "2026-11-01T00:00:00Z"}
+
+
+class LeaveOutGateTest(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        ids = (f"H{n:04d}" for n in itertools.count())
+        self.held = list(itertools.islice(filter(held_out, ids), 100))
+        tuning = next(qid for n in itertools.count() if not held_out(qid := f"T{n:04d}"))
+        self.ids = [*self.held, tuning]
+        self.client = GateDispatch([agent(qid, pool={ITEM: 3, BAD: 0}) for qid in self.ids])
+        self.records = {}
+        self.enterContext(patch("score_set.ReadOnlyDispatch", return_value=self.client))
+        self.enterContext(patch("quality_gate.ReadOnlyDispatch", return_value=self.client))
+
+        def write_artifact(issue, name, path, **_):
+            self.records.setdefault((issue, name), []).append(Path(path).read_bytes())
+
+        self.enterContext(patch("quality_gate.write_artifact", side_effect=write_artifact))
+        self.enterContext(patch("score_set.write_artifact", side_effect=write_artifact))
+        self.run_options = []
+        for mode, suffix in zip(MODES, ("full", "keywords"), strict=True):
+            for side in ("main", "change"):
+                path = self.root / f"{side}-{suffix}.jsonl.gz"
+                write_saved_run(path, {"label": f"{side}-{suffix}", "mode": mode, "set_version": 2},
+                                [answer(qid, ITEM) for qid in self.ids])
+                self.run_options.extend((f"--{side}-{suffix}", str(path)))
+
+    def gate(self, *extras, status=0):
+        args = ["gate", "--issue", CHANGE, "--commit", "deadbeef", "--set-issue", ISSUE,
+                "--cache", str(self.root / "cache"), "--model-under-test", "none",
+                "--no-judge", "--aim", "short", *self.run_options, *extras]
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            result = main(args)
+        self.assertEqual(result, status, err.getvalue() + out.getvalue())
+        return out.getvalue(), err.getvalue()
+
     def test_gate_reads_the_list_prints_and_records_the_scored_count_and_hash(self):
         rule = ClassRule.parse(CLASS_RULE)
         repeat, prior = self.held[0], self.held[1]
@@ -150,7 +205,7 @@ class LeaveOutGateTest(GateCase):
             self.assertNotIn(qid, out)
         full = out.split("Whole change: full\n")[1].split("Whole change: keywords_only\n")[0]
         self.assertIn("(n=98; scored held-out size=98)", full)
-        record = self.client.history(CHANGE, GATE_RECORD)[-1]
+        record = json.loads(self.records[CHANGE, GATE_RECORD][-1])
         self.assertEqual(record["numbers"]["leave_out"], {
             "sources": ["set version 1 (1 queries)", f"{cases_issue}/ruling-cases.json@1 (1 queries)"],
             "left_out": 2, "scored": {"count": 98, "by_part": {"a": 98}, "sha256": digest}})
@@ -162,7 +217,7 @@ class LeaveOutGateTest(GateCase):
     def test_gate_without_a_list_records_every_held_out_query_as_scored(self):
         out, _ = self.gate()
         self.assertIn("Left out of scoring: 0 queries\n", out)
-        record = self.client.history(CHANGE, GATE_RECORD)[-1]
+        record = json.loads(self.records[CHANGE, GATE_RECORD][-1])
         self.assertEqual(record["numbers"]["leave_out"]["scored"]["count"], 100)
         self.assertEqual(record["numbers"]["leave_out"]["sources"], [])
 
@@ -170,7 +225,7 @@ class LeaveOutGateTest(GateCase):
         out, err = self.gate("--leave-out-cases", "ACME-7/ruling-cases.json", status=1)
         self.assertEqual(out, "")
         self.assertEqual(err, "--leave-out-cases: expected ISSUE/FILE@VERSION, got 'ACME-7/ruling-cases.json'\n")
-        self.assertEqual(self.client.records, {})
+        self.assertEqual(self.records, {})
 
     def test_gate_refuses_a_list_that_leaves_nothing_scored_before_any_write(self):
         for version, message in (
@@ -183,7 +238,7 @@ class LeaveOutGateTest(GateCase):
             with self.subTest(version=version):
                 out, err = self.gate("--leave-out-set-version", version, status=1)
                 self.assertEqual((out, err), ("", message))
-                self.assertEqual(self.client.records, {})
+                self.assertEqual(self.records, {})
 
 
 if __name__ == "__main__":

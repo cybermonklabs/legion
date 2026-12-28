@@ -1,12 +1,3 @@
-// packages/envoy/internal/cipher/proxyrules/proxyrulestest/castand.go
-// The stand-in of Certificate Authority Service, for the one call a broker pod makes of it:
-// projects.locations.caPools.certificates.create, which signs the intermediate the pod's
-// proxy signs its leaves with. It signs with a test root of its own under a policy as a pool's
-// issuance policy is one: at most 7 days, starting 5 minutes before its issue, an authority of
-// path length 0 for servers alone (serverAuth its one extended key usage), the policy's names in
-// place of whatever the request asked for, and every IPv4 and IPv6 address excluded, the
-// constraints critical. BROKER_PROXY_TEST_CA_URL points a broker at it, and cmd/dev-proxy-stands
-// serves it to the local stack as the `ca` stand.
 package proxyrulestest
 
 import (

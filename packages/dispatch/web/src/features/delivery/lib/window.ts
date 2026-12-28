@@ -1,18 +1,10 @@
-// The Delivery page's window: a rolling preset (the URL keeps `window=7d`, so a shared link always
-// shows the latest days) or a custom range of whole UTC days (the URL keeps `from` and `to`). A
-// preset is subscribed by its days, so Dispatch keeps its end at the present; the page reads the
-// range it resolved from the answer's `window`. The server refuses a window over 84 days
-// (`maxDeliveryWindow`, api/delivery.go); a custom range longer than that is refused here first,
-// with the limit stated. Pure: no React.
 import type { DeliveryLiveWindow } from "../../../api/types";
 
 export const WINDOW_PRESETS = ["7d", "14d", "28d", "84d"] as const;
 export type WindowPreset = (typeof WINDOW_PRESETS)[number];
 
-/** The preset the page shows when its URL names none: the prototype's 28 days. */
 export const DEFAULT_WINDOW_PRESET: WindowPreset = "28d";
 
-/** The longest window the server reads (`maxDeliveryWindow`). */
 export const MAX_WINDOW_DAYS = 84;
 
 export type WindowChoice =
@@ -33,8 +25,6 @@ export const PRESET_LABELS: Record<WindowPreset, string> = {
   "84d": "Last 84 days",
 };
 
-/** Whether `value` names one of the presets (`WINDOW_PRESETS`): read from the address, and from
- *  the Window list's options (`WindowControl`). */
 export function isPreset(value: string | null): value is WindowPreset {
   return WINDOW_PRESETS.some((preset) => preset === value);
 }
@@ -50,9 +40,6 @@ function isCustomWindow(from: string, to: string): boolean {
   );
 }
 
-/** Whether the address names a malformed window. A valid custom range wins over an accompanying
- *  preset for backward compatibility; partial, unparseable, inverted and overlong custom values
- *  are malformed, as is an unknown preset with no valid custom range. */
 export function hasMalformedWindowParams(params: URLSearchParams): boolean {
   const from = params.get("from");
   const to = params.get("to");
@@ -63,8 +50,6 @@ export function hasMalformedWindowParams(params: URLSearchParams): boolean {
   return preset !== null && !isPreset(preset);
 }
 
-/** The window the URL names: a valid `from` and `to` together are a custom range, else `window`
- *  names a preset, else (absent or malformed) the 28-day preset. */
 export function readWindow(params: URLSearchParams): WindowChoice {
   const from = params.get("from");
   const to = params.get("to");
@@ -75,12 +60,6 @@ export function readWindow(params: URLSearchParams): WindowChoice {
   return { kind: "preset", preset: isPreset(preset) ? preset : DEFAULT_WINDOW_PRESET };
 }
 
-/** The brush window a drag on the chart set, as the address names its two ends (`ws`, `we`), or
- *  none. Both ends are times and the end is no earlier than the start; any other pair - one end
- *  alone, a word that is no time, an end before its start - would leave no merge inside it and
- *  filter every pull request out of the chart, the list and the count, so it is no brush and the
- *  page shows its whole window. Takes the two texts rather than the parameters so a caller can
- *  memoize on them. */
 export function readBrush(
   start: string | null,
   end: string | null
@@ -93,18 +72,12 @@ export function readBrush(
     : null;
 }
 
-/** The live socket's window for a choice: a preset by its days, whose end Dispatch keeps at the
- *  present, or a custom range by its exact ends. */
 export function liveWindow(choice: WindowChoice): DeliveryLiveWindow {
   return choice.kind === "custom"
     ? { from: choice.from, to: choice.to }
     : { preset: PRESET_DAYS[choice.preset] };
 }
 
-/** A custom range from two `YYYY-MM-DD` dates read as whole UTC days: it starts at the first
- *  day's midnight and ends at the midnight after the last, so the last day is included. Refused,
- *  with the reason, when a date is missing, the end comes before the start, or it spans more
- *  than MAX_WINDOW_DAYS. */
 export function customRange(
   fromDate: string,
   toDate: string
@@ -124,12 +97,10 @@ export function customRange(
   return { from: new Date(fromMs).toISOString(), to: new Date(lastMs + DAY_MS).toISOString() };
 }
 
-/** A `YYYY-MM-DD` date input's value for an instant, in UTC. */
 export function utcDate(iso: string): string {
   return new Date(iso).toISOString().slice(0, 10);
 }
 
-/** The last day a custom range's exclusive `to` includes, as a date input's value. */
 export function lastUtcDate(toIso: string): string {
   return new Date(Date.parse(toIso) - DAY_MS).toISOString().slice(0, 10);
 }

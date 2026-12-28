@@ -12,48 +12,22 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// blockCutInput is the body of POST /api/v1/artifacts/{id}/_test/block-cut and of POST
-// /api/v2/_test/artifacts/{id}/block-cut.
 type blockCutInput struct {
-	// BlockID is a block of the document's latest indexed version: a row of document_blocks.
-	BlockID string `json:"block_id" required:"true"`
-	// Excerpt is the cut a reference read shows for the block, byte for byte.
-	Excerpt *string `json:"excerpt" required:"true"`
-	// Text, where given, is the block's text the cut was made from: it replaces the text the
-	// block's latest recorded version holds, and its SHA-256 becomes the block's text_sha256. It is
-	// refused where no text of the block is recorded, as after text_gone.
-	Text *string `json:"text,omitempty"`
-	// TextGone deletes every text recorded of the block, so the text the cut was made from is gone.
-	// It is refused beside Text.
-	TextGone bool `json:"text_gone,omitempty"`
+	BlockID  string  `json:"block_id" required:"true"`
+	Excerpt  *string `json:"excerpt" required:"true"`
+	Text     *string `json:"text,omitempty"`
+	TextGone bool    `json:"text_gone,omitempty"`
 }
 
-// blockCutAnswer is what the block-cut hook answers: the block and the text_sha256 its row holds.
 type blockCutAnswer struct {
 	BlockID    string `json:"block_id"`
 	TextSHA256 string `json:"text_sha256"`
 }
 
-// errNoIndexedBlock is a block_id the document's latest indexed version holds no row of.
 var errNoIndexedBlock = errors.New("the document's latest indexed version holds no such block")
 
-// errNoRecordedText is a text for a block of which no text is recorded, so none for it to replace.
 var errNoRecordedText = errors.New("no text of the block is recorded for the body's text to replace")
 
-// seedBlockCut is POST /api/v1/artifacts/{id}/_test/block-cut and POST
-// /api/v2/_test/artifacts/{id}/block-cut: it sets, with no event and no version, the excerpt
-// document_blocks holds for one block of the document to the body's excerpt byte for byte, the cut
-// a reference read shows for the block, and answers 200 {block_id, text_sha256}. With text it also
-// writes text as the block's latest recorded text and its SHA-256 (refs.BlockTextSum) as the
-// block's text_sha256, so the cut stands beside the text it was made from; with text_gone it
-// deletes every text recorded of the block, so that text is gone. Either way it is a fixture
-// writer: a cut that is no prefix of the block's text, and a block with no text, are states no
-// writer of the index stores, which the reference graph's read of a task-form comment must answer
-// all the same (graphExcerptsHidden). The document is read before the body, so an id that names
-// none is answered 404 as on every route of a document, and a block_id its index holds no row of is
-// 404 (apicode.BlockNotFound). A body with no block_id or no excerpt, or with text beside text_gone,
-// is 400 INVALID_BODY, and so is a text for a block of which no text is recorded, as after
-// text_gone; none of them stores anything. Test-only: mounted only under Deps.TestHooksEnabled.
 func (s *server) seedBlockCut(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -90,9 +64,6 @@ func (s *server) seedBlockCut(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// writeBlockCut writes input's cut, and its text or the loss of it, for the block of artifactID it
-// names, in one transaction, and answers the text_sha256 the block's row then holds. A text that
-// replaces no recorded text rolls the cut and its sum back (errNoRecordedText).
 func (s *server) writeBlockCut(ctx context.Context, artifactID string, input blockCutInput) (string, error) {
 	tx, err := s.begin(ctx)
 	if err != nil {

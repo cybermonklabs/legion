@@ -14,12 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// markWhileAWriteHolds runs mark while write, run in a transaction of its own, holds every lock it
-// took: it waits until mark's own connection waits on the write's (pg_blocking_pids), then commits
-// write, and answers mark's error. mark runs on a pool of one connection over config, st's own
-// pool's where config is nil, so the connection its statements wait on is the one the wait reads.
-// what names mark in the waits' failures. A write that fails, or that ends before it holds its
-// locks, fails the test.
 func markWhileAWriteHolds(t *testing.T, st *Store, what string, config *pgxpool.Config, write func(context.Context, pgx.Tx) error, mark func(*Pool) error) error {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -79,16 +73,6 @@ func markWhileAWriteHolds(t *testing.T, st *Store, what string, config *pgxpool.
 	return testwait.Receive(t, what+"'s answer", marked)
 }
 
-// A message mark answers the mark that stands once its update has ended, read after that update
-// (MarkClaimMessageTx), never the claim as it stood when the update began. Here the claim holds a
-// standing mark, and the machine's write that retires the claim holds the claim's row while a mark
-// at an earlier time, which would replace the standing one, waits on it. The retirement clears the
-// mark, and the waiting update, which reads the row again once the retirement commits, writes
-// nothing to a retired claim. The mark then answers none, as the claim holds none. Its caller tells
-// the claim's machine the mark it answers (supervise.MessageMarked), and a retired claim told the
-// cleared mark would put its next run's first wake in the message queue. A read in the update's
-// own statement would answer the cleared mark, since it reads the rows as they stood when the
-// statement began, before the retirement committed.
 func TestAMessageMarkThatWaitsOnTheClaimsRetirementAnswersNoMark(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -126,12 +110,6 @@ func TestAMessageMarkThatWaitsOnTheClaimsRetirementAnswersNoMark(t *testing.T) {
 	}
 }
 
-// A sign-off mark answers the mark the claim holds once its update has ended, read after that
-// update (markClaimSignOffTx). Here the claim holds the mark of start row 45, and the mark of row 47
-// holds the claim's row while the mark of row 46 waits on it. Once row 47's mark commits, row 46's
-// update reads the row again, finds a newer row's mark and writes nothing, and answers row 47's
-// mark, the one the claim holds. A read in the update's own statement would answer row 45's mark,
-// which the claim no longer holds.
 func TestASignOffMarkThatWaitsOnANewerMarkAnswersTheNewerMark(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -162,12 +140,6 @@ func TestASignOffMarkThatWaitsOnANewerMarkAnswersTheNewerMark(t *testing.T) {
 	}
 }
 
-// MarkClaimMessage and MarkClaimSignOff each run their update and its read in a transaction that
-// names read committed, whatever level the database gives a transaction that names none
-// (default_transaction_isolation): at repeatable read an update that waited on another
-// transaction's write of the claim fails to serialize once that write commits. Here every
-// transaction that names no level runs at repeatable read, and each mark waits on a machine's write
-// of its claim, which then commits: each mark writes, and answers the mark it wrote.
 func TestAMarkOfAClaimRunsAtReadCommittedWhateverTheDatabasesDefault(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -176,8 +148,6 @@ func TestAMarkOfAClaimRunsAtReadCommittedWhateverTheDatabasesDefault(t *testing.
 	repeatable.ConnConfig.RuntimeParams["default_transaction_isolation"] = "repeatable read"
 	at := time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC)
 
-	// aMachinesWriteOf stores c and answers a machine's write of it that changes its row: the write
-	// each mark waits on.
 	aMachinesWriteOf := func(c supervise.Claim) func(context.Context, pgx.Tx) error {
 		t.Helper()
 		if err := st.PutClaim(ctx, c); err != nil {
@@ -186,8 +156,6 @@ func TestAMarkOfAClaimRunsAtReadCommittedWhateverTheDatabasesDefault(t *testing.
 		c.LastTurnStart = at.Add(-time.Hour)
 		return func(ctx context.Context, tx pgx.Tx) error { return st.PutClaimTx(ctx, tx, c) }
 	}
-	// atRepeatableRead answers an error where pool's transactions do not default to repeatable
-	// read, which would leave this test proving nothing.
 	atRepeatableRead := func(pool *Pool) error {
 		var level string
 		if err := pool.QueryRow(ctx, `show transaction_isolation`).Scan(&level); err != nil || level != "repeatable read" {

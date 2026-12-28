@@ -9,12 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 )
 
-// echoesTheToken answers a command whose argv holds word as a git does that echoed its credentialed
-// URL and then failed: stderr naming the token, with exit 128, or with exit -1 and end, the error
-// of a signal's death. Every other command succeeds, `jj config get` with `false`.
 type echoesTheToken struct {
 	word, token string
 	end         error
@@ -36,10 +33,6 @@ func (r echoesTheToken) Run(_ context.Context, command Command) (Result, error) 
 	return Result{}, nil
 }
 
-// What a run under the one-shot credential returns carries no token, whether the run exited or a
-// signal ended it: the shared clone's fetch (ensureFetchConfiguration) and its clone from GitHub
-// (ensureRepoClone's `jj git clone`) scrub their stderr, as Fetch's transfers do, before an error
-// is made from it, through commandFailure for an exit and through runFailure for a signal's death.
 func TestARunUnderTheProvisioningCredentialReturnsItsTokenScrubbed(t *testing.T) {
 	t.Parallel()
 	const token = "ghs_provisioningTokenThatMustNotLeak"

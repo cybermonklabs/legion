@@ -1,4 +1,3 @@
-/** Captured document parsing and live text and block reads for replay-memory.ts. */
 import {
   anchoredTo,
   anchorOf,
@@ -26,9 +25,6 @@ type AnchoredIssues = ReadonlyMap<
   { readonly comments: readonly Json[]; readonly asks: readonly Json[] }
 >;
 
-/** What the capture holds of a captured document's live text (`capturedParsed`): its read of the
- *  text, its restored stored markdown and parser reading, and captured block metadata by id.
- *  Text members are undefined where the capture holds none. */
 export type CapturedParse = {
   readonly live: Json | undefined;
   readonly markdown: string | undefined;
@@ -36,17 +32,12 @@ export type CapturedParse = {
   readonly blockReads: ReadonlyMap<string, CapturedBlockRead>;
 };
 
-/** Captured index metadata, with the original renderings that can still use its embedding. */
 type CapturedBlockRead = {
   readonly row: Json;
   stored?: string;
   served?: string;
 };
 
-/** What the run's memory (replay-memory.ts RunMemory) shares with its document reads: the
- *  capture by path, the case's parser, the documents and the issue states the run holds, the
- *  captured ask rows (captured-lookups.ts capturedAsks), and its lookups of a captured read's
- *  body, of the document a block pointer names and of a captured artifact. */
 export type DocumentReadsOf = {
   readonly byPath: ReadonlyMap<string, CapturedRead>;
   readonly parser: DispatchParser;
@@ -61,7 +52,6 @@ export type DocumentReadsOf = {
   ) => { artifact: Json; issueKey: string } | undefined;
 };
 
-/** Document reads share the run's lookups and keep only captured parse and anchor caches. */
 export class ReplayDocumentReads {
   readonly #byPath: ReadonlyMap<string, CapturedRead>;
   readonly #parser: DispatchParser;
@@ -72,12 +62,8 @@ export class ReplayDocumentReads {
   readonly #pointedNamed: (key: string, document: string) => (artifact: Json) => boolean;
   readonly #capturedArtifact: DocumentReadsOf["capturedArtifact"];
 
-  /** The capture's read of each captured document's live text, by artifact id (`#liveRead`). */
   readonly #liveReads = new Map<string, Json | undefined>();
-  /** What the capture holds of each captured document's live text, by artifact id, which the
-   *  case's parser reads once (`capturedParsed`). */
   readonly #capturedParses = new Map<string, CapturedParse>();
-  /** Captured reference counts by kind, artifact id and block id (`#anchoredReferences`). */
   readonly #anchored = new Map<"comments" | "asks", Map<string, Map<string, number>>>();
 
   constructor(of: DocumentReadsOf) {
@@ -91,9 +77,6 @@ export class ReplayDocumentReads {
     this.#capturedArtifact = of.capturedArtifact;
   }
 
-  /** The capture's read of document `id`'s live text, its plain read of the text, else its
-   *  `?blocks=true` read, where that read is a JSON object; undefined where it is none. A
-   *  captured read is the same all run, so each is looked up once. */
   #liveRead(id: string): Json | undefined {
     if (!this.#liveReads.has(id)) {
       const read =
@@ -104,16 +87,6 @@ export class ReplayDocumentReads {
     return this.#liveReads.get(id);
   }
 
-  /** What the capture holds of document `id`'s live text (CapturedParse): its plain read of the
-   *  text, else its `?blocks=true` read (`#liveRead`); and that read's markdown, read by the case's
-   *  parser with each block named by the id the `?blocks=true` read gives the block that stands
-   *  where it stands, and a table's rows and cells by the ids that read lists under the table
-   *  (captured-reads.ts capturedListed), or its refusal. A captured read is the same all run, so
-   *  each is read once, and every reader of it meets the same block ids, the ids a block the
-   *  capture does not name is given being new each time the parser reads the text: a read of its
-   *  blocks before any write over it (`capturedBlocks`), a text read of it that holds asks
-   *  (`capturedText`), its build for each write over it (replay-memory.ts `#capturedDocument`) and
-   *  the pointer check (`#pointedDocument`). */
   capturedParsed(id: string): CapturedParse {
     let captured = this.#capturedParses.get(id);
     if (captured === undefined) {
@@ -159,8 +132,6 @@ export class ReplayDocumentReads {
     return captured;
   }
 
-  /** A captured text read with ask metadata, rendered by the served parser before any write.
-   *  Other text reads keep their captured answer, including its version and token. */
   capturedText(pathname: string, query: URLSearchParams): ServedRead | undefined {
     const segments = goPathSegments(pathname);
     if (segments === undefined) return undefined;
@@ -180,8 +151,6 @@ export class ReplayDocumentReads {
       id = text(this.#capturedArtifact(named, owner)?.artifact.id);
     }
     if (id === undefined || this.#documents.has(id)) return undefined;
-    // The ask check comes before the parser reads the text, so a document whose captured text
-    // holds no asks is never parsed for a text read.
     const live = this.#liveRead(id);
     if (live === undefined || !Array.isArray(live.asks) || live.asks.length === 0) return undefined;
     const parsed = this.capturedParsed(id).text;
@@ -197,16 +166,6 @@ export class ReplayDocumentReads {
     });
   }
 
-  /**
-   * The answer the case's parser gives a read of `pathname` with `query` that reads the blocks of
-   * a document the case captured and the run has not written, `GET /api/v1/artifacts/{id}/blocks`,
-   * rendered from the capture's text as the served build reads it (`capturedParsed`), even where
-   * the capture holds a blocks answer rendered by a newer build. They are listed as held blocks
-   * (`blocksOf`), each by the id the capture's `?blocks=true` read gives it where the capture
-   * holds that read, so a later write over the document names the same blocks. Undefined for any
-   * other read, for a document the run holds, and where the capture holds no text of the document
-   * or the parser refuses it. The CLI reads it before an edit and before an approval request.
-   */
   capturedBlocks(pathname: string, query: URLSearchParams): ServedRead | undefined {
     const segments = goPathSegments(pathname);
     if (segments === undefined) return undefined;
@@ -226,12 +185,6 @@ export class ReplayDocumentReads {
     return blocks === undefined ? undefined : jsonRead(blocks);
   }
 
-  /** The blocks of document `id`, whose live text the case's parser reads as `text`, as Dispatch's
-   *  blocks reads list them (api/artifacts.go getArtifactBlocks, describeBlocks): each block of
-   *  `text` (captured-reads.ts blocksOf), with captured and run-written anchored comments and asks
-   *  (`#anchoredReferences`), or captured reference totals plus run-written anchors where a listing
-   *  already supplies totals, and captured embedding state; undefined where the stand-in holds
-   *  no text of it or the parser refused it. */
   blocksOf(
     id: string,
     text: Pick<ParsedText, "blocks"> | ParserRefusal | undefined
@@ -271,8 +224,6 @@ export class ReplayDocumentReads {
     });
   }
 
-  /** Anchored rows in any state, counted once by id across captured reads. Run-written rows
-   *  are added at each read so an earlier blocks read cannot leave the count stale. */
   #anchoredReferences(id: string, kind: "comments" | "asks"): ReadonlyMap<string, number> {
     let captured = this.#anchored.get(kind);
     if (captured === undefined) {
@@ -292,8 +243,6 @@ export class ReplayDocumentReads {
     return counts.get(id) ?? new Map();
   }
 
-  /** A document's live text (ArtifactText), with its blocks for `?blocks=true` where the case's
-   *  parser reads it (`blocksOf`). */
   text(doc: HeldDocument, query: URLSearchParams): ServedRead | undefined {
     if (doc.markdown === undefined || doc.token === undefined) return undefined;
     const blocks = query.get("blocks") === "true";
@@ -314,15 +263,10 @@ export class ReplayDocumentReads {
   }
 }
 
-/** A held document's live text as the case's parser reads it; undefined where the stand-in holds
- *  no text of it, or the parser refused the captured one. */
 export function parsedText(doc: HeldDocument): ParsedText | undefined {
   return doc.text !== undefined && !isRefusal(doc.text) ? doc.text : undefined;
 }
 
-/** Whether `parsed`, a captured text the case's parser read, answers a text read's asks: it holds
- *  the text route's asks member (`textAsks`), or, where the route answers none, a block of an
- *  entry the capture answered, whose state the parser wrote onto it. */
 function answersAsks(parsed: ParsedText): boolean {
   if (parsed.textAsks !== undefined) return true;
   const ids = new Set(

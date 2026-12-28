@@ -18,6 +18,37 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+func TestPgPeopleStoreRecordsLastRequestAtMostHourly(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	people := NewPgPeopleStore(database.Pool, testSigningKey(), nil)
+	ctx := t.Context()
+	const login = "request-activity@example.test"
+	for _, age := range []time.Duration{0, 15 * time.Minute, 2 * time.Hour} {
+		var old time.Time
+		var oldLock string
+		if age != 0 {
+			if err := database.Pool.QueryRow(ctx, `update people set last_request_at = now() - $2::bigint * interval '1 second' where email = $1 returning last_request_at, xmax::text`, login, int64(age/time.Second)).Scan(&old, &oldLock); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := people.Record(ctx, login); err != nil {
+			t.Fatal(err)
+		}
+		var got *time.Time
+		var lock string
+		if err := database.Pool.QueryRow(ctx, `select last_request_at, xmax::text from people where email = $1`, login).Scan(&got, &lock); err != nil {
+			t.Fatal(err)
+		}
+		if got == nil || (age == 15*time.Minute && !got.Equal(old)) || (age == 2*time.Hour && !got.After(old.Add(time.Hour))) {
+			t.Errorf("last_request_at after a request, prior age %s: got %v, previous %v", age, got, old)
+		}
+		if age == 15*time.Minute && lock != oldLock {
+			t.Errorf("a fresh row took a tuple lock: xmax changed from %s to %s", oldLock, lock)
+		}
+	}
+}
+
 // A sign-in and a confirmation are each dated by the database's now(), and Membership answers the
 // confirmation's age by the database's clock: a row aged ninety minutes in SQL reads ninety minutes
 // old, and the confirmation that follows reads new again. Each age is held to the span between two
@@ -192,8 +223,9 @@ func TestPgPeopleStoreSealsTheRefreshTokenAtRest(t *testing.T) {
 // text. Each read answers none, so the person signs in again, and logs that, naming the person and
 // never the value; the read writes nothing and asks the pool nothing. The person's next sign-in
 // replaces the value, revoking one in plain text first; a sealed value is never sent to the pool.
+//
+//nolint:paralleltest // it swaps the default logger (captureLogs, logtest.SetDefault) to read the line the people store logs for a token that does not open.
 func TestPgPeopleStoreReadsARefreshTokenThatDoesNotOpenAsNone(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLogs, logtest.SetDefault) to read the line the people store logs for a token that does not open.
 	ctx := context.Background()
 	database := storetest.Open(t)
 	for name, unopened := range map[string]struct {
@@ -268,8 +300,9 @@ func TestPgPeopleStoreReadsARefreshTokenThatDoesNotOpenAsNone(t *testing.T) {
 // A boot retires every refresh token people holds in plain text: it revokes each at the sign-in
 // pool, then forgets it with its confirmation, keeping the person. A sealed token is never sent to
 // the pool and stays, as does a person holding none, and a second boot finds nothing to do.
+//
+//nolint:paralleltest // it swaps the default logger (captureLogs, logtest.SetDefault) to read that the retirement logs no token.
 func TestRetirePlainRefreshTokensRevokesEachThenForgetsIt(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLogs, logtest.SetDefault) to read that the retirement logs no token.
 	ctx := context.Background()
 	database := storetest.Open(t)
 	pool, flow := revokingPool(t)
@@ -285,7 +318,7 @@ func TestRetirePlainRefreshTokensRevokesEachThenForgetsIt(t *testing.T) {
 	}
 
 	logs := captureLogs(t)
-	retired, failed, err := people.RetirePlainRefreshTokens(ctx)
+	retired, failed, err := people.RetirePlainRefreshTokens(ctx, nil)
 	if err != nil || retired != 2 || failed != 0 {
 		t.Fatalf("RetirePlainRefreshTokens = %d retired, %d failed, %v; want 2, 0", retired, failed, err)
 	}
@@ -308,7 +341,7 @@ func TestRetirePlainRefreshTokensRevokesEachThenForgetsIt(t *testing.T) {
 		t.Errorf("the log carries a token:\n%s", logs.String())
 	}
 
-	if retired, failed, err := people.RetirePlainRefreshTokens(ctx); err != nil || retired != 0 || failed != 0 {
+	if retired, failed, err := people.RetirePlainRefreshTokens(ctx, nil); err != nil || retired != 0 || failed != 0 {
 		t.Errorf("a second boot = %d retired, %d failed, %v; want nothing to do", retired, failed, err)
 	}
 	if got := pool.RevocationRequests(); len(got) != 2 {
@@ -319,8 +352,9 @@ func TestRetirePlainRefreshTokensRevokesEachThenForgetsIt(t *testing.T) {
 // A token the sign-in pool does not revoke stays in its row, for the next boot to try again: the
 // boot logs one ERROR naming the person and the pool's HTTP status, never the value, and counts
 // it. The next boot the pool answers retires it.
+//
+//nolint:paralleltest // it swaps the default logger (captureLogs, logtest.SetDefault) to read the ERROR the retirement logs.
 func TestRetirePlainRefreshTokensLeavesATokenThePoolDidNotRevoke(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLogs, logtest.SetDefault) to read the ERROR the retirement logs.
 	ctx := context.Background()
 	database := storetest.Open(t)
 	pool, flow := revokingPool(t)
@@ -330,7 +364,7 @@ func TestRetirePlainRefreshTokensLeavesATokenThePoolDidNotRevoke(t *testing.T) {
 	pool.FailRevocation(http.StatusServiceUnavailable, "")
 
 	logs := captureLogs(t)
-	if retired, failed, err := people.RetirePlainRefreshTokens(ctx); err != nil || retired != 0 || failed != 1 {
+	if retired, failed, err := people.RetirePlainRefreshTokens(ctx, nil); err != nil || retired != 0 || failed != 1 {
 		t.Fatalf("a boot the pool refuses = %d retired, %d failed, %v; want 0, 1", retired, failed, err)
 	}
 	if kept := storedRefreshToken(t, database, email); kept == nil || *kept != "plain-token" {
@@ -345,7 +379,7 @@ func TestRetirePlainRefreshTokensLeavesATokenThePoolDidNotRevoke(t *testing.T) {
 	}
 
 	pool.FailRevocation(0, "")
-	if retired, failed, err := people.RetirePlainRefreshTokens(ctx); err != nil || retired != 1 || failed != 0 {
+	if retired, failed, err := people.RetirePlainRefreshTokens(ctx, nil); err != nil || retired != 1 || failed != 0 {
 		t.Fatalf("the next boot = %d retired, %d failed, %v; want 1, 0", retired, failed, err)
 	}
 	if kept := storedRefreshToken(t, database, email); kept != nil {
@@ -364,7 +398,7 @@ func TestRetirePlainRefreshTokensRetiresATokenStoredAfterTheLastBoot(t *testing.
 	people := NewPgPeopleStore(database.Pool, testSigningKey(), flow)
 	boot := func() (retired, failed int) {
 		t.Helper()
-		retired, failed, err := people.RetirePlainRefreshTokens(ctx)
+		retired, failed, err := people.RetirePlainRefreshTokens(ctx, nil)
 		if err != nil {
 			t.Fatalf("RetirePlainRefreshTokens: %v", err)
 		}
@@ -391,8 +425,9 @@ func TestRetirePlainRefreshTokensRetiresATokenStoredAfterTheLastBoot(t *testing.
 // not revoke it, the sign-in proceeds (the person just signed in at the pool) and logs a line of its
 // own, apart from the boot's, naming the person to sign out at the pool and the status, never the
 // value: no later boot will see that token.
+//
+//nolint:paralleltest // it swaps the default logger (captureLogs, logtest.SetDefault) to read the line a sign-in logs for a token the pool did not revoke.
 func TestPgPeopleStoreSignInRetiresThePlainTokenItReplaces(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLogs, logtest.SetDefault) to read the line a sign-in logs for a token the pool did not revoke.
 	ctx := context.Background()
 	database := storetest.Open(t)
 	for _, status := range []int{0, http.StatusBadRequest} {
@@ -462,8 +497,9 @@ func sessionGeneration(t *testing.T, sessions *PgSessionStore, login string) (in
 // given to a new account) ends every session of the address and records the new subject, logging
 // the address. A sign-in under a group neither reads nor writes the subject, and ending a sign-in
 // keeps it, so the next account's sign-in is still compared with it.
+//
+//nolint:paralleltest // it swaps the default logger (captureLogs, logtest.SetDefault) to read the WARN a sign-in under another subject logs.
 func TestPgPeopleStoreEndsTheSessionsOfAnAddressAnotherGoogleAccountSignsInTo(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLogs, logtest.SetDefault) to read the WARN a sign-in under another subject logs.
 	ctx := context.Background()
 	database := storetest.Open(t)
 	people := NewPgPeopleStore(database.Pool, testSigningKey(), nil)

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -26,20 +27,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// etcdThrottle is the message etcd's throttle reaches a Kubernetes client with.
 const etcdThrottle = "rpc error: code = ResourceExhausted desc = etcdserver: throttle: too many requests"
 
-// etcdThrottled is the answer etcd's throttle reaches a Kubernetes client as: a 500 naming no
-// reason, carrying etcdThrottle.
 func etcdThrottled() error {
 	return &apierrors.StatusError{ErrStatus: metav1.Status{Status: metav1.StatusFailure, Code: http.StatusInternalServerError, Message: etcdThrottle}}
 }
 
-// Only a launch's requests wait an overloaded server out: the same read on a context no launch
-// made is sent once and fails with the server's answer, for its own caller to try again, and on a
-// launch's context it is sent again until the server answers it. The server's overloaded answer
-// is etcd's throttle as a 500, or a 408 a proxy in front of the server answered, which client-go
-// reads as a status naming no reason (TestAProxysRequestTimeoutReachesTheRuntimeWithNoReason).
 func TestOnlyALaunchsRequestsAreSentAgainWhileTheServerIsOverloaded(t *testing.T) {
 	t.Parallel()
 	for answerName, overloaded := range map[string]func(name string) error{
@@ -83,12 +76,6 @@ func TestOnlyALaunchsRequestsAreSentAgainWhileTheServerIsOverloaded(t *testing.T
 	}
 }
 
-// A proxy in front of the API server that answers 408 Request Timeout, with a body that is no
-// Kubernetes status, reaches the runtime as client-go reads such an answer
-// (apierrors.NewGenericServerResponse): code 408 and no reason, since client-go names a reason for
-// each code it knows and has none for 408. The API server itself answers no 408 (its own timeout
-// is a 504). The read here goes through a real client-go clientset to a stand-in proxy, so the row
-// holds client-go to the answer the launch resend policy reads as busy.
 func TestAProxysRequestTimeoutReachesTheRuntimeWithNoReason(t *testing.T) {
 	t.Parallel()
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -111,81 +98,64 @@ func TestAProxysRequestTimeoutReachesTheRuntimeWithNoReason(t *testing.T) {
 	}
 }
 
-// A launch's request the server keeps answering overloaded is sent again only while the launch's
-// deadline for it allows a further wait, and then fails with the server's last answer, saying how
-// often and how long it was waited out. The deadline is its context's when it has one, and
-// otherwise the boot timeout from its first send: the bound each wait of a launch has, never a
-// multiple of it.
 func TestALaunchsRequestStopsWaitingAtItsDeadline(t *testing.T) {
-	// Not parallel: it holds a read's wall-clock wait to its deadline plus one recheck interval,
-	// and to 600 ms under a 400 ms boot timeout, bounds other tests' load would move.
+	t.Parallel()
+	const bootTimeout = 400 * time.Millisecond
 	for name, tc := range map[string]struct {
-		// bootTimeout is the rig's boot timeout, 0 for the rig's own; deadline is the request's
-		// context's, 0 for none.
-		bootTimeout, deadline time.Duration
-		// least and most bound how long the request is waited out.
-		least, most time.Duration
+		deadline time.Duration
+		least    time.Duration
 	}{
-		"a deadline on its context":  {deadline: 50 * time.Millisecond, most: 50*time.Millisecond + recheckInterval},
-		"no deadline on its context": {bootTimeout: 400 * time.Millisecond, least: 200 * time.Millisecond, most: 600 * time.Millisecond},
+		"a deadline on its context":  {deadline: 50 * time.Millisecond},
+		"no deadline on its context": {least: 200 * time.Millisecond},
 	} {
 		t.Run(name, func(t *testing.T) {
-			var options []rigOption
-			if tc.bootTimeout != 0 {
-				options = append(options, withOptions(func(o *Options) { o.BootTimeout = tc.bootTimeout }))
-			}
-			g := newRig(t, nil, options...)
-			ctx := launching(g.ctx)
-			if tc.deadline != 0 {
-				var cancel context.CancelFunc
-				ctx, cancel = context.WithTimeout(ctx, tc.deadline)
-				defer cancel()
-			}
-			var sent atomic.Int32
-			g.kube.PrependReactor("get", "secrets", func(k8stesting.Action) (bool, k8sruntime.Object, error) {
-				sent.Add(1)
-				return true, nil, apierrors.NewInternalError(errors.New(etcdThrottle))
+			g := newRig(t, nil, withOptions(func(o *Options) { o.BootTimeout = bootTimeout }))
+			synctest.Test(t, func(t *testing.T) {
+				ctx := launching(context.Background())
+				start := time.Now()
+				bound := start.Add(bootTimeout)
+				if tc.deadline != 0 {
+					bound = start.Add(tc.deadline)
+					var cancel context.CancelFunc
+					ctx, cancel = context.WithDeadline(ctx, bound)
+					defer cancel()
+				}
+				sent := 0
+				g.kube.PrependReactor("get", "secrets", func(k8stesting.Action) (bool, k8sruntime.Object, error) {
+					sent++
+					if !time.Now().Before(bound) {
+						t.Errorf("read %d was sent after waiting %s, want before %s", sent, time.Since(start), bound.Sub(start))
+					}
+					return true, nil, apierrors.NewInternalError(errors.New(etcdThrottle))
+				})
+				_, err := g.r.kube.CoreV1().Secrets(testNamespace).Get(ctx, "a-secret", metav1.GetOptions{})
+				if !apierrors.IsInternalError(err) || !strings.Contains(err.Error(), "the API server answered get secrets a-secret overloaded") {
+					t.Fatalf("get through a throttle that never clears = %v, want the server's last answer saying how long it was waited out", err)
+				}
+				if sent < 2 {
+					t.Fatalf("the read was sent %d times, want it sent again inside its deadline", sent)
+				}
+				if took, budget := time.Since(start), bound.Sub(start); took < tc.least || took > budget {
+					t.Fatalf("the read was waited out for %s, want between %s and %s", took, tc.least, budget)
+				}
 			})
-			start := time.Now()
-			_, err := g.r.kube.CoreV1().Secrets(testNamespace).Get(ctx, "a-secret", metav1.GetOptions{})
-			took := time.Since(start)
-			if !apierrors.IsInternalError(err) || !strings.Contains(err.Error(), "the API server answered get secrets a-secret overloaded") {
-				t.Fatalf("get through a throttle that never clears = %v, want the server's last answer saying how long it was waited out", err)
-			}
-			if took < tc.least || took > tc.most {
-				t.Fatalf("the read was waited out for %s, want between %s and %s", took, tc.least, tc.most)
-			}
-			if sent.Load() < 2 {
-				t.Fatalf("the read was sent %d times, want it sent again inside its deadline", sent.Load())
-			}
 		})
 	}
 }
 
-// A boot onto a new contract relaunches every live role at once (the daemon's stale-plugin pass,
-// which relaunches through the same launch a stale address does), and an API server under that load
-// answers a share of the launches' requests overloaded instead of acting on them: API Priority and
-// Fairness's 429 and the 500 etcd's throttle reaches a client as.
-// Here 24 roles of eight issue pods relaunch at once while every fifth request a launch sends is
-// answered so. Half the pods run the layout before one container, whose launchers this daemon
-// cannot ask to push first, so the first relaunch into each replaces it (movedLayout) and every
-// kind of request a launch makes meets the throttle: the Sandbox's
-// suspension and its Running patch, the wait for the old pod's end, the launcher Secrets' writes
-// and binding, their reads, and the address record. The informers meet it too: their watches end as
-// the burst begins, and the server refuses their next lists and watches for half a second, so every
-// store's feed is failing while the launches wait for their launchers. The burst converges: every
-// claim is launched, and none is charged a launch failure.
 func TestABurstOfRelaunchesThroughAThrottlingAPIServerConvergesUncharged(t *testing.T) {
 	t.Parallel()
 	for name, refusal := range map[string]error{
 		"the feeds refused with 429":        apierrors.NewTooManyRequests("the request has been limited by the API server's flow control", 1),
 		"the feeds refused with etcd's 500": apierrors.NewInternalError(errors.New(etcdThrottle)),
 	} {
-		t.Run(name, func(t *testing.T) { burstOfRelaunches(t, refusal) })
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			burstOfRelaunches(t, refusal)
+		})
 	}
 }
 
-// burstOfRelaunches is the burst, the informers' lists and watches refused with feedRefusal.
 func burstOfRelaunches(t *testing.T, feedRefusal error) {
 	const issues = 8
 	roles := []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer}
@@ -290,8 +260,6 @@ func burstOfRelaunches(t *testing.T, feedRefusal error) {
 		tooMany.Load(), serverError.Load(), sent.Load(), feedRefusals)
 }
 
-// A write the server applied and answered timed out (a 504) is sent again and refused as already
-// done: the launch reads what the write left and goes on from it, and is launched, charged nothing.
 func TestAWriteTheServerAppliedButAnsweredTimedOutIsLaunchedUncharged(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
@@ -324,11 +292,6 @@ func TestAWriteTheServerAppliedButAnsweredTimedOutIsLaunchedUncharged(t *testing
 	}
 }
 
-// relabelSandbox is a Sandbox an issue's old tree left, Suspended and labelled with that tree, which
-// a launch of the issue in testTree relabels (ensureSandbox); answer answers each relabel patch sent,
-// counted from 1. It already carries the controller's Suspended condition, so the controller
-// stand-in writes no status that moves its resourceVersion during the relabel (reportSuspended),
-// and still makes its pod once the launch sets it Running.
 func relabelSandbox(t *testing.T, answer func(sent int32, a k8stesting.Action) (bool, k8sruntime.Object, error)) (*rig, *atomic.Int32) {
 	t.Helper()
 	name := SandboxName(workerToken)
@@ -349,14 +312,10 @@ func relabelSandbox(t *testing.T, answer func(sent int32, a k8stesting.Action) (
 	return g, &sent
 }
 
-// fenceRefused is the API server's answer to a JSON patch whose test operation failed.
 func fenceRefused(name string) error {
 	return apierrors.NewInvalid(sandboxGVR.GroupVersion().WithKind("Sandbox").GroupKind(), name, nil)
 }
 
-// A relabel the server applied and answered timed out is sent again, and its own fence refuses the
-// resend, since the resourceVersion it tests has moved: the launch reads the Sandbox again, finds it
-// relabelled, and goes on.
 func TestARelabelTheServerAppliedButAnsweredTimedOutGoesOn(t *testing.T) {
 	t.Parallel()
 	var g *rig
@@ -378,9 +337,6 @@ func TestARelabelTheServerAppliedButAnsweredTimedOutGoesOn(t *testing.T) {
 	}
 }
 
-// A relabel the server refuses as invalid for a reason of its own, which another read does not
-// change, fails the try after one patch: the Sandbox read again still holds the resourceVersion the
-// refused patch tested.
 func TestALastingRefusalOfTheRelabelFailsTheTryAfterOnePatch(t *testing.T) {
 	t.Parallel()
 	g, sent := relabelSandbox(t, func(int32, k8stesting.Action) (bool, k8sruntime.Object, error) {
@@ -395,14 +351,6 @@ func TestALastingRefusalOfTheRelabelFailsTheTryAfterOnePatch(t *testing.T) {
 	}
 }
 
-// A relabel is fenced to the resourceVersion its launch read, so a write of the Sandbox between
-// that read and the patch, as the controller's status write that reports it Suspended is
-// (reportSuspended), fails the fence's test: the API server refuses the patch (422) and writes
-// nothing, and the launch reads the Sandbox again and relabels it at the version it read now,
-// keeping the Sandbox. The write lands once the launch's read has returned and before its relabel
-// is sent (sandboxHooks.afterGet), on the launch's own goroutine, and stamps the version such a
-// write leaves (setResourceVersion); no controller stand-in runs to write the Sandbox at a moment of
-// its own. The refusal is the rig's answer to the real patch (applySandboxPatches).
 func TestARelabelReadsAgainAfterAConcurrentStatusUpdate(t *testing.T) {
 	t.Parallel()
 	name := SandboxName(workerToken)
@@ -455,12 +403,8 @@ func TestARelabelReadsAgainAfterAConcurrentStatusUpdate(t *testing.T) {
 	}
 }
 
-// A request inside a launch's wait ends with the wait's budget: the old pod stays in the store for
-// most of awaitPodGone's budget, then the confirming read of it is answered overloaded, and the wait
-// still ends at its budget rather than a boot timeout after that read began.
+//nolint:paralleltest // it holds awaitPodGone's wall-clock span to 1.3 s of its 1 s budget, a bound other tests' load would move.
 func TestARequestInsideALaunchsWaitEndsWithTheWaitsBudget(t *testing.T) {
-	// Not parallel: it holds awaitPodGone's wall-clock span to 1.3 s of its 1 s budget, a bound
-	// other tests' load would move.
 	const boot = time.Second
 	name := SandboxName(workerToken)
 	labels := map[string]string{labelProject: testProject, labelTree: testTree, labelIssue: testTree}

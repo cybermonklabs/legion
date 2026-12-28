@@ -3,7 +3,7 @@
 Under the Go coordinator, `runtime: kubernetes` runs every issue as one Agent Sandbox:
 an `agents.x-k8s.io` `Sandbox` (kubernetes-sigs/agent-sandbox, LEGION-206) named for the issue, `legion-<project>-<issue>`, whose one pod runs under gVisor on the cluster's general nodes, or in a GKE Sandbox microVM where `runtime.kubernetes.sandbox` puts the issue there ([Pods in microVMs](pods-in-microvms.md#pods-in-microvms)).
 The pod holds one init container, `workspace-init`, and one container, `roles`, whose PID 1 is one `legion launcher`, a supervisor with no workflow policy that runs every role of the issue
-— each of `architect`, `planner`, `implementer`, `tester`, `reviewer` and `merger`, and each role of the deployment's `roles`:
+— each of `architect`, `planner`, `implementer`, `tester`, `reviewer` and `merger`, and each agent of the issue's plan whose name none of those six has, the agent of a role the plan defines among them:
 it holds one connection to the daemon's worker stream per role, each authenticated with that role's own token, and starts or stops that role's `legion worker-shim` and Oh My Pi when the daemon tells it to, each role's generation in Linux namespaces of its own.
 Every role of the issue shares the issue's checkout, the pod's own disk it sits on, the temporary directory every role's agent is told (`TMPDIR=/legion/scratch/tmp`, one directory of the issue's scratch in [Anatomy of a Sandbox pod](anatomy-of-a-sandbox-pod.md#anatomy-of-a-sandbox-pod)) and the pod's network.
 Every Oh My Pi session is a row in the session database, while a Claude Code role's transcript and phase record are files on the disk that its launcher also keeps as rows.
@@ -33,7 +33,7 @@ A pod is replaced after it dies, when it was not made by this runtime, or when a
 Releasing a role ends only its process.
 The issue owns its Sandbox, its role Secrets and its provisioning Secret, `<sandbox>-boot`, and nothing else:
 its disk belongs to its pod, as a generic ephemeral volume the pod's own template declares, so the Sandbox owns no `volumeClaimTemplates` entry and the disk is created and deleted with the pod ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
-The one exception is a microVM pod under `keep_volume`: its Sandbox owns one `issue` claim template, and the claim made from it outlives the pod ([A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)).
+The exception is a non-virtual microVM issue pod under `keep_volume`: its Sandbox owns one `issue` claim template, and the claim made from it outlives the pod ([A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)).
 Each Sandbox carries the tree's `legion.dev/tree` label, which is how the tree's cleanup finds them.
 Each tree also has one durable lifecycle record (`tree_lifecycles`, keyed by the normalized project token and the tree):
 an epoch that is open, cleanup-reserved, or cleanup-confirmed, and the authority that opened it.
@@ -47,7 +47,8 @@ the operator's claims and pod carry the root's tokens and names, so the workflow
 
 A workflow close or withdrawal queues a separate `issue_suspend` effect for each affected issue after its per-role stops, unless the close spares a claim: the checking role of a merged child whose close opens a production check or records a wait for one, or the agent of a retro after the close (`leave`, `beginLinger`, `internal/workflow/linger.go`).
 A checker waiting between looks stays live and messageable.
-Ordinary idle release checks its workspace, stops its processes and frees its pod after the configured idle period, including for a done issue or a lingering tree.
+The pod stays up while the issue verifies.
+For a done issue or a lingering tree that is not verifying, ordinary idle release can free the pod after checking its workspace and stopping its processes.
 Role-topic publishes, direct Envoy messages and human comments or answers routed by Dispatch reach the live session or resume its saved session after release.
 They open no look and change no schedule or verdict.
 Another active role and unpushed workspace work keep the pod.
@@ -147,7 +148,7 @@ The project controller's owns exactly the one named `issue`, so a controller San
 The refusal names every such Sandbox, each with its reason, and how many there are.
 That catches every per-claim Sandbox of the layout before issue pods, running or suspended, the controller Sandbox a `controller: daemon` daemon made before the controller ran in a launcher pod (`role=controller`, one `worker` container), and the tree-volume layout's own Sandboxes that own a `tree` template
 — the tree root's and that layout's controller.
-The census accepts one kind of issue Sandbox rather than refuse it: one whose disk shape is not the one its issue's launch renders (`diskShapeChange`, `internal/runtime/sandbox/relaunch.go`).
+The census accepts an issue Sandbox whose disk shape differs from the configured shape for its stored workspace mode (`diskShapeChange`, `internal/runtime/sandbox/relaunch.go`).
 That is a Sandbox that still owns the `issue` template the release before the pod-owned disk gave it, or one that a change of `keep_volume`, of the issue's sandbox, or of the volume's class, size or access modes left behind.
 `spec.volumeClaimTemplates` is immutable in the CRD, so the only way to the launch's shape is the delete-and-create of the issue's next launch that starts a pod, and a refusal would stop the daemon until an operator had deleted one Sandbox per open issue by hand.
 So the census logs the Sandbox instead, and the launch replaces it ([Cutting over to the pod-owned disk](cutting-over-to-the-pod-owned-disk.md#cutting-over-to-the-pod-owned-disk), [A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)):

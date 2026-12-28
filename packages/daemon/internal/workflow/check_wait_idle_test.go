@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-func TestAnInterLookWaitUsesOrdinaryIdleReleaseWithoutBypassingItsFences(t *testing.T) {
+func TestTheIdlePassKeepsAVerifyingPodAndRespectsFencesAfterClose(t *testing.T) {
 	t.Parallel()
 	for _, at := range []string{"verifying", "done", "lingering"} {
 		t.Run(at, func(t *testing.T) {
@@ -39,8 +39,6 @@ func TestAnInterLookWaitUsesOrdinaryIdleReleaseWithoutBypassingItsFences(t *test
 							want = IdleHoldTreeNotLive
 						}
 					case "paused-active-look":
-						// A verifying pod's open look is held after the project's pause, as every
-						// hold of the idle rule is; a left pod's look is its close's.
 						view.CheckLookOpen, view.Paused, want = true, true, IdleHoldPaused
 						if at != "verifying" {
 							want = IdleHoldTreeNotLive
@@ -51,10 +49,6 @@ func TestAnInterLookWaitUsesOrdinaryIdleReleaseWithoutBypassingItsFences(t *test
 							want = IdleHoldTreeNotLive
 						}
 					case "operator-holds-another-role", "controller-holds-another-role", "retro-with-operator-hold":
-						// Another role is under a suspension that holds. Only the open check
-						// keeps a done or lingering issue's pod eligible, unless a retro also
-						// uses it. A retro's pod, like a verifying issue's, uses the ordinary
-						// rule without the checker-only suspension hold.
 						by := supervise.SuspendedByOperator
 						if name == "controller-holds-another-role" {
 							by = supervise.SuspendedByController
@@ -84,6 +78,9 @@ func TestAnInterLookWaitUsesOrdinaryIdleReleaseWithoutBypassingItsFences(t *test
 						want = IdleHoldUnpushedWork
 					case "delivery":
 						view.Waiting, want = true, IdleHoldDelivery
+					}
+					if at == "verifying" && !view.CheckLookOpen && !view.Paused && !view.PauseHeld {
+						want = IdleHoldVerifying
 					}
 					decision := IdleRelease(view, idleNow, idlePeriod, runtime.PodImageConfigured, false)
 					if decision.Hold != want || decision.Release != (want == IdleHoldNone) || decision.Close {

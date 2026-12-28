@@ -2,9 +2,6 @@ package xdgstate
 
 import "testing"
 
-// StateHome is the XDG base directory specification's state home: XDG_STATE_HOME where it is an
-// absolute path, else `.local/state` under HOME, and "" with neither. The specification takes a
-// relative XDG_STATE_HOME as invalid, so it is read as unset.
 func TestStateHomeIsTheXDGRule(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

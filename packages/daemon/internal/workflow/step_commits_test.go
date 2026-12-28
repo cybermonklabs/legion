@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// commitOf is the commit a record's field names, "" for none.
 func commitOf(commit *string) string {
 	if commit == nil {
 		return ""
@@ -21,8 +20,6 @@ func commitOf(commit *string) string {
 	return *commit
 }
 
-// runRecords is the start and the end record of run starts of the step at place of LEGION-208's
-// task a, generation 1, each nil where none was written.
 func runRecords(t *testing.T, pool *pgxpool.Pool, place int, starts int64) (start, end *record.StepRecord) {
 	t.Helper()
 	id := StepID("LEGION-208", 1, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: place}, starts)
@@ -40,8 +37,6 @@ func runRecords(t *testing.T, pool *pgxpool.Pool, place int, starts int64) (star
 	return start, end
 }
 
-// reviewEndCommit is the end commit of the record of the review step's first run, the task's third
-// step; the test fails where no end was written.
 func reviewEndCommit(t *testing.T, pool *pgxpool.Pool) string {
 	t.Helper()
 	_, end := runRecords(t, pool, 3, 1)
@@ -51,8 +46,6 @@ func reviewEndCommit(t *testing.T, pool *pgxpool.Pool) string {
 	return commitOf(end.EndCommit)
 }
 
-// reviewingRun is LEGION-208 on `implementer tester reviewer`, its pull request #42 open at head
-// (stepRoot), its reviewer at work: the implementer's step and the tester's moved it there.
 func reviewingRun(t *testing.T) (*pgxpool.Pool, *Engine) {
 	t.Helper()
 	pool := migratedPool(t)
@@ -65,10 +58,6 @@ func reviewingRun(t *testing.T) (*pgxpool.Pool, *Engine) {
 	return pool, engine
 }
 
-// A planner that starts before the issue has a pull request names no start commit: the daemon
-// reads no branch head at a start, and the first implementation step opens the pull request. The
-// control, kept: a step that starts while the pull request is open names its start commit, the
-// pull request's head.
 func TestAPlannerBeforeAnyPullRequestNamesNoStartCommit(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -96,12 +85,6 @@ func TestAPlannerBeforeAnyPullRequestNamesNoStartCommit(t *testing.T) {
 	})
 }
 
-// A review step that a review decision ends ends at the commit the review read, whatever the pull
-// request's head is then: a person's request for changes that read X, delivered after a push moved
-// the head to Y, ends the review step at X, before the reviewer's completion names any commit. The
-// controls, kept: a review step that the review App's approval of its own head ends keeps that
-// head; and a stop of the review step after that push, which no review decided and no completion
-// reported, ends it at the task's head, Y.
 func TestAReviewDecisionEndsItsStepAtTheReviewedCommit(t *testing.T) {
 	t.Parallel()
 	pushed := intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42, Branch: claim.IssueBranch("LEGION-208"), Before: "head", HeadSHA: headTwo}
@@ -124,9 +107,6 @@ func TestAReviewDecisionEndsItsStepAtTheReviewedCommit(t *testing.T) {
 		t.Parallel()
 		pool, engine := reviewingRun(t)
 		seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
-		// GitHub reads the head, headOne, clean and mergeable, so the approval ends the round with no
-		// wait on the merge state; the review App's footer names that head, which it must name as a
-		// commit.
 		seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42,
 			Branch: claim.IssueBranch("LEGION-208"), HeadSHA: headOne, Failing: []string{}, Cancelled: []string{},
 			Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateClean})
@@ -147,9 +127,6 @@ func TestAReviewDecisionEndsItsStepAtTheReviewedCommit(t *testing.T) {
 	})
 }
 
-// Every run names the commits of its steps: the end of a step names the commit its completion
-// reports (EndCommit), and the start of the next the head of the task's open pull request
-// (StartCommit). Its red is the commits written for no run: the end and the start then name none.
 func TestARunNamesItsStepsCommits(t *testing.T) {
 	t.Parallel()
 	const ended = "3333333333333333333333333333333333333333"
@@ -171,13 +148,6 @@ func TestARunNamesItsStepsCommits(t *testing.T) {
 	}
 }
 
-// A step of a role the plan defines ends at the commit its completion reports, as a step of one
-// of Legion's roles does (TestARunNamesItsStepsCommits), whatever the pull request's head is when
-// the move ends it: the plan defines prober, of the type testing, and task a is `implementer
-// prober`; a push moves the head from X to Y while the prober works, and the prober's pass at X
-// ends its step at X, not at Y. Such a role runs its step in phase step, which names no role,
-// so the end takes the completion's commit from the row of the role the step at the task's place
-// names (Walk.endingRole).
 func TestAStepOfARoleOfAPlanEndsAtTheCommitItsCompletionReports(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -202,12 +172,6 @@ func TestAStepOfARoleOfAPlanEndsAtTheCommitItsCompletionReports(t *testing.T) {
 	}
 }
 
-// A merge ends the merge step at the merged head: the merge's move names no commit (closeMerged),
-// so the end reads the task's head, the head of the pull request the issue's own merge merged (the
-// child's #43 at head-43), in a live tree, where the move is a transition, and in a lingering one,
-// where closeMerged names the end itself (nameMoveEnd). The controls, kept: the task has no head
-// once its pull request closed without a merge or merged into another issue's branch, neither of
-// which is the issue's merge (record.IssueMerged).
 func TestAMergeEndsTheMergeStepAtTheMergedHead(t *testing.T) {
 	t.Parallel()
 	for _, lingering := range []bool{false, true} {
@@ -237,11 +201,13 @@ func TestAMergeEndsTheMergeStepAtTheMergedHead(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		pr   record.PullRequest
+		want string
 	}{
-		{name: "a pull request closed without a merge", pr: record.PullRequest{State: record.PullRequestClosed}},
-		{name: "a merge into another issue's branch", pr: record.PullRequest{State: record.PullRequestMerged, MergeSHA: "merge", MergedIntoIssueBase: true}},
+		{name: "a pull request closed without a merge leaves the task no head", pr: record.PullRequest{State: record.PullRequestClosed}},
+		{name: "a merge into another issue's branch leaves the task at its merged head",
+			pr: record.PullRequest{State: record.PullRequestMerged, MergeSHA: "merge", Base: claim.IssueBranch("LEGION-300")}, want: "head"},
 	} {
-		t.Run(tc.name+" leaves the task no head", func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
 			stepRoot(t, pool, phase.Merging)
@@ -255,8 +221,8 @@ func TestAMergeEndsTheMergeStepAtTheMergedHead(t *testing.T) {
 				head = headOf(own)
 				return err
 			})
-			if head != "" {
-				t.Fatalf("the task's head with %s = %q, want none", tc.name, head)
+			if head != tc.want {
+				t.Fatalf("the task's head with %s = %q, want %q", tc.name, head, tc.want)
 			}
 		})
 	}

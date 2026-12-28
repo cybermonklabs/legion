@@ -18,13 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// The size of the largest deployed project's records at a boot whose catch-up of check states
-// read every issue not done one after another, about a second a read: its issues, those not done,
-// and the 13 issues whose logs held its 126 state events. A third of the issues not done moved since
-// the boot before (scaleMoved), which is the share of that project's open issues Dispatch showed
-// updated across the same hours. The stand-in answers each read after scaleReadLatency, a fiftieth
-// of that second, so the serial catch-up's time here is at least scaleNotDone reads of it
-// (scaleSerialFloor).
 const (
 	scaleIssues      = 6131
 	scaleNotDone     = 891
@@ -35,16 +28,11 @@ const (
 	scaleSerialFloor = scaleNotDone * scaleReadLatency
 )
 
-// scaleEvent is one event of a scaleLogs log: its sequence and the event as Dispatch serves it.
 type scaleEvent struct {
 	seq int64
 	raw json.RawMessage
 }
 
-// scaleLogs is the stand-in Dispatch of the scale test (awaitingDispatch): each issue's event log,
-// served past the sequence asked for as Dispatch's events route serves a log shorter than a page,
-// after latency, as a read's round trip takes; it records, under mu, each sequence it was asked to
-// read each issue's log after, and the most reads it answered at once.
 type scaleLogs struct {
 	awaitingDispatch
 	logs     map[string][]scaleEvent
@@ -82,28 +70,14 @@ func (d *scaleLogs) EventsPage(ctx context.Context, key string, after int64) (di
 	return page, nil
 }
 
-// readsAndPeak is every read the stand-in answered, by issue, and the most it answered at once.
 func (d *scaleLogs) readsAndPeak() (map[string][]int64, int) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return maps.Clone(d.reads), d.peak
 }
 
-// The boot's catch-up of check states over a store the size of the largest deployed project's
-// records (scaleIssues, scaleNotDone): of the issues not done, scaleMoved have a log the listing
-// shows past their cursor, scaleStateIssues of those holding scaleStateEvents state events between
-// them and the others one comment each, and two of them the listing does not name; every other
-// issue not done stands at the sequence the listing shows. The catch-up reads each moved issue's
-// log once, from its cursor, and no other log, holds every state event and moves each moved
-// issue's cursor to the last sequence of its log; it reads more than one log at a time and never
-// more than checkStatesReaders; and it ends within a quarter of scaleSerialFloor, the least time
-// the catch-up that reads every issue not done one after another takes at the stand-in's latency.
-// The test logs the catch-up's time beside that floor. Controls: with the catch-up reading every
-// issue whatever the listing shows, the test fails at its reads of the issues that did not move;
-// with one reader, at its time.
+//nolint:paralleltest // it holds the catch-up to a quarter of scaleSerialFloor's wall-clock time, which the parallel tests' load could make it miss.
 func TestTheCheckStatesCatchUpAtTheLargestProjectsScale(t *testing.T) {
-	// Not parallel: it holds the catch-up to a quarter of scaleSerialFloor's wall-clock time, which
-	// the parallel tests' load could make it miss.
 	ctx := context.Background()
 	client := &scaleLogs{logs: map[string][]scaleEvent{}, latency: scaleReadLatency, reads: map[string][]int64{}}
 	pool, w := checkStatesRig(t, client)

@@ -7,7 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 )
 
-// Counting is Store with its Describe calls counted: the reads a reread or a reload makes.
 type Counting struct {
 	secretstore.Store
 	Describes atomic.Int64
@@ -18,9 +17,6 @@ func (c *Counting) Describe(ctx context.Context, id string, opts secretstore.Rea
 	return c.Store.Describe(ctx, id, opts)
 }
 
-// Held is Store with each Describe held until Release closes, the id sent on Entered before it
-// waits, so a test controls exactly when a reread's metadata read returns. A Describe whose ctx
-// ends first answers ctx's error.
 type Held struct {
 	secretstore.Store
 	Entered chan<- string
@@ -37,9 +33,6 @@ func (h Held) Describe(ctx context.Context, id string, opts secretstore.ReadOpti
 	return h.Store.Describe(ctx, id, opts)
 }
 
-// Failing is Store with each call whose error is set answering that error, and every other call
-// answered by Store. A Describe answers DescribeErr for every id, or, when DescribeID is set, for
-// that id alone and by Store for every other.
 type Failing struct {
 	secretstore.Store
 	ListErr, DescribeErr, ReadErr error

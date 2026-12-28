@@ -234,7 +234,7 @@ stub	shell.stub.e2e.ts	a page whose main stylesheet fails once reloads and rende
 stub	shell.stub.e2e.ts	a page whose entry chunk fails while the browser is offline does not reload @pr	0.575	passed	1
 stub	shell.stub.e2e.ts	a script from another origin that fails under an /assets/ path leaves the page alone @pr	1.383	passed	1
 stub	shell.stub.e2e.ts	the sidebar scrolls, so Sign out is reachable with a navigation taller than the viewport @pr	1.146	passed	1
-stub	shell.stub.e2e.ts	a route with no margin reserves no gutter for a margin rail @pr	1.962	passed	1
+stub	shell.stub.e2e.ts	a route with no margin reserves no gutter for a margin rail, and fetches neither the margin's chunks nor the Markdown engine's; on a Markdown route the engine's chunk is requested before the issue read; on the Architecture view of a component the engine is requested before the architecture read; the margin draws on an issue opened after the Inbox	1.962	passed	1
 stub	smoke.stub.e2e.ts	an authenticated user sees their empty inbox @pr	1.388	passed	1
 stub	spec-primary.stub.e2e.ts	issue landing keeps Spec primary and puts open asks in Needs you @pr	1.821	passed	1
 stub-phone	spec-primary.stub.e2e.ts	on a phone the issue's open asks come up behind the review panel toggle @phone @phone-only @pr	1.916	passed	1

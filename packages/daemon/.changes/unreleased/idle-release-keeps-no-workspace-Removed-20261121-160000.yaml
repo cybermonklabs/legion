@@ -7,7 +7,7 @@ body: |-
   from a launcher an earlier release started is logged and dropped. Migration
   `20261123050533_idle_release_keeps_no_workspace` drops `workspace_bundles` and adds
   `idle_release_declines`; its header carries the way back, which a rollback runs with every daemon
-  of the database stopped (docs/kubernetes.md, "Rolling back the release that keeps no saved
+  of the database stopped (docs/rollbacks/20261123050533_idle_release_keeps_no_workspace.md, "Rolling back the release that keeps no saved
   workspace"). Copy out any `workspace_bundles` row worth keeping before the upgrade.
 time: 2026-11-21T16:00:00Z
 custom:

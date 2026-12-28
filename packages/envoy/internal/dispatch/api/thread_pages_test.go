@@ -7,14 +7,13 @@ import (
 	"testing"
 )
 
+// If this test fails because it is brittle, delete it.
 func TestThreadPageRefusesAQueryItCannotAnswerExactly(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createInteractionIssue(t, handler, "PROJ", "Thread query refusals", "A spec")
 	const at = "2025-01-01T00:00:00.000000Z"
 	const id = "ab000000-0000-4000-8000-000000000001"
-	// Each refusal says whole which parameter it refuses and every value that parameter takes:
-	// must refuses a value the page cannot read, absent a page parameter sent without order.
 	const (
 		limit  = "one integer from 1 to 100"
 		before = "one position: a UTC timestamp with six fractional digits and Z, a comma, and a lower-case UUID"

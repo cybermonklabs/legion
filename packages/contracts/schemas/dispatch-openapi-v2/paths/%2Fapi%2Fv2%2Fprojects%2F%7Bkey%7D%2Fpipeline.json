@@ -1,0 +1,97 @@
+{
+  "get": {
+    "description": "A project's Pipeline numbers over the 7 UTC days ending on at's day (at RFC3339, default now; days lists them, YYYY-MM-DD, oldest first), each as the telemetry store's views compute it, which Dispatch serves as it reads it and computes none of; it picks and orders rows only. ci_runs: the workflow runs of the project's repositories started in the shown days, for each repository, workflow and event a row for each day and one for the whole of them (period day or window: runs, success, failure, cancelled, success_rate, p50 and p90 minutes; events.project_ci_runs). slowest_jobs: the 5 jobs over the shown days with the highest p50_minutes, highest first, a job with no timed result left out (events.project_ci_jobs). failing_jobs: the jobs that completed in the 24 hours before at with at least one failure, most failures first, each with last_failed_at and last_failed_run_id. lead_times: the pull requests credited to the project's issues that merged in the shown days, opened to merged, a row for each merge day and one for the whole of them (events.project_lead_times). telemetry says whether the store was read: state configured with a null note; not_configured with the note \"telemetry not configured\" on a deployment with no telemetry reader; failed with the note \"telemetry read failed: \" and the read's error. Every list is empty unless it is configured. 400 INVALID_QUERY for an at that is no RFC3339 time; 404 PROJECT_NOT_FOUND for a project that does not exist or that the caller does not see.",
+    "operationId": "getApiV2ProjectsByKeyPipeline",
+    "parameters": [
+      {
+        "name": "key",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "at",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "responses": {
+      "default": {
+        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            }
+          }
+        }
+      },
+      "200": {
+        "description": "OK",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ProjectPipelineResponse"
+            }
+          }
+        }
+      },
+      "400": {
+        "description": "Bad Request",
+        "content": {
+          "application/json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                },
+                {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "any",
+    "x-refusal-codes": {
+      "APPROVE_ONLY_TOKEN": 403,
+      "AS_OF_TOKEN_NOT_SERVED": 403,
+      "BROKER_TOKEN_KEY_MISMATCH": 401,
+      "BROKER_TOKEN_NOT_ACTIVE": 401,
+      "BROKER_TOKEN_NOT_A_SESSION": 401,
+      "BROKER_TOKEN_PROOF_INVALID": 401,
+      "BROKER_TOKEN_RATE_LIMITED": 429,
+      "BROKER_UNAVAILABLE": 503,
+      "IDENTITY_ERROR": 500,
+      "INTERNAL": 500,
+      "INVALID_QUERY": 400,
+      "INVALID_UTF8": 400,
+      "NO_IDENTITY": 401,
+      "NUL_CHARACTER": 400,
+      "OIDC_ISSUER_UNAVAILABLE": 503,
+      "OIDC_TOKEN_INVALID": 401,
+      "PROJECT_NOT_FOUND": 404,
+      "PROOF_STORE_UNAVAILABLE": 503,
+      "QUERY_KEY_UNKNOWN": 400,
+      "RESULTS_ONLY_TOKEN": 403,
+      "SIGNIN_UNAVAILABLE": 503,
+      "TOKEN_EXPIRED": 401,
+      "TOKEN_REVOKED": 401,
+      "UNAUTHORIZED": 401
+    }
+  }
+}

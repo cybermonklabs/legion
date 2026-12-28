@@ -20,32 +20,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-// The daemon's own retries of a claim in a new session meet the hold's refusal of that new session
-// (supervise's mayForget, review rounds 18 and 19 of #4220), and they log it by its cause. The
-// controller keeper asks for that new session when its retry's resume of the recorded session is
-// refused because another claim recorded that session first (claim.SessionHeldRefusal, R5 of
-// dispatch://INFRA-4508), which is how each keeper row here reaches the hold. While the Envoy
-// listener names the recorded session, which another claim's live process runs under, as the
-// claim's role holder, the retry waits until that process stops, which in the case the refusal
-// exists for is an operator's suspend of that claim: the controller keeper writes it once per
-// episode at Warn, naming the claim to suspend and the bound, and each later retry's Warn carries
-// the reason; a start row answers it as a wait (wait.ErrWaiting, the one wait contract), which
-// settle raises to Warn from waitWarnAttempts. A lookup the listener refuses the same way every
-// time, a wrong bearer's 401 among them, is a fault no suspend fixes: the keeper writes it once per
-// episode at Error with the listener's status, and a start row answers it as a failure. Neither
-// returns anything the keeper's loop logs at Error at each retry.
-//
-// The controls (the pull request records each run): the containment line written at Info fails
-// the Warn row; the refused lookup written at Warn, as a wait, fails the Error row; forgetWait not
-// matching wait.ErrWaiting fails the start row's wait.
 func TestARetryHeldForItsRoleIsAWait(t *testing.T) {
 	t.Parallel()
 	const taken = "ses-taken"
-	// shared is a supervisor whose session taken another claim, legion-943's implementer,
-	// recorded first, and whose listener answers every role lookup with lookup.
 	shared := func(t *testing.T, lookup func(context.Context, string) (string, string, error)) *supervisor {
 		t.Helper()
 		sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
@@ -60,14 +41,11 @@ func TestARetryHeldForItsRoleIsAWait(t *testing.T) {
 	unauthorized := func(context.Context, string) (string, string, error) {
 		return "", "", fmt.Errorf("look up the holder: %w", &notify.RoleLookupRefused{Status: 401, Reason: `listener returned 401 Unauthorized: {"error":"unauthorized"}`})
 	}
-	// keeper runs a failed daemon controller that records taken, a session legion-943's
-	// implementer recorded first, through the keeper's first look and three retries, an hour apart:
-	// each retry's resume is refused, and the keeper asks for a new session, which the hold refuses.
 	keeper := func(t *testing.T, lookup func(context.Context, string) (string, string, error)) string {
 		t.Helper()
 		sup := shared(t, lookup)
 		token := claim.ControllerToken("legion")
-		if _, _, err := sup.Create(context.Background(), supervise.Claim{Token: token, Project: "legion", Role: claim.RoleController,
+		if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Role: claim.RoleController,
 			Generation: 1, State: supervise.StateFailed, Session: taken, SessionFile: "/tmp/controller.jsonl"}, ""); err != nil {
 			t.Fatalf("create the failed controller: %v", err)
 		}
@@ -153,12 +131,6 @@ func TestARetryHeldForItsRoleIsAWait(t *testing.T) {
 		})
 	}
 
-	// The episode ends at its way out, not only once the claim is seen running (leaveHeld, review
-	// round 19 of #4220): the role is freed, the next retry is admitted, and the launch fails, so
-	// the claim fails again before the keeper ever sees it running. The retry after that is no
-	// longer held, and its Warn names no reason, so it sends the operator to suspend no claim.
-	// The control (the pull request records the run): the reason cleared only where the claim is
-	// seen running; the later retry's Warn still names the freed role's holder.
 	t.Run("the controller keeper, a retry admitted and then a launch that fails", func(t *testing.T) {
 		var mu sync.Mutex
 		freed := false
@@ -173,7 +145,7 @@ func TestARetryHeldForItsRoleIsAWait(t *testing.T) {
 		runtime := sup.deps.Runtime.(*fake.Runtime)
 		sup.deps.Limits.LaunchFailures = 1
 		token := claim.ControllerToken("legion")
-		if _, _, err := sup.Create(context.Background(), supervise.Claim{Token: token, Project: "legion", Role: claim.RoleController,
+		if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Role: claim.RoleController,
 			Generation: 1, State: supervise.StateFailed, Session: taken, SessionFile: "/tmp/controller.jsonl"}, ""); err != nil {
 			t.Fatalf("create the failed controller: %v", err)
 		}
@@ -197,7 +169,6 @@ func TestARetryHeldForItsRoleIsAWait(t *testing.T) {
 		freed = true
 		mu.Unlock()
 		runtime.ScriptSpawn(fake.SpawnResult{Err: errors.New("pull the controller's image: not found")})
-		// The admitted retry's failed launch is an error of the request, not a held retry.
 		if err := k.keep(); err == nil || errors.Is(err, supervise.ErrForgetWaitsForRole) {
 			t.Logf("the admitted retry answered %v", err)
 		}
@@ -232,7 +203,7 @@ func TestARetryHeldForItsRoleIsAWait(t *testing.T) {
 				putOutboxIssue(t, pool, records, issue)
 				sup := shared(t, tc.lookup)
 				tester := mustClaimToken(t, issue.Key, claim.RoleTester)
-				if _, _, err := sup.Create(context.Background(), supervise.Claim{Token: tester, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleTester,
+				if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: tester, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleTester,
 					Generation: 1, State: supervise.StateFailed, Session: taken, SessionFile: "/tmp/tester.jsonl"}, ""); err != nil {
 					t.Fatalf("create the failed tester: %v", err)
 				}
@@ -257,23 +228,14 @@ func TestARetryHeldForItsRoleIsAWait(t *testing.T) {
 	})
 }
 
-// The controller keeper asks for a new session in one case alone (controllerKeeper.keep, R5 of
-// dispatch://INFRA-4508): its retry's resume of the recorded session is refused because one of the
-// session's names is held for another claim or for none (supervise.IsSessionHeldElsewhere). A
-// retry whose resume is not refused resumes the recorded session, and one refused for another
-// cause — here a session file no hold can cover (claim.SessionNameUnheldRefusal), a 409 of the
-// same type as the held refusal — asks for no new session: that refusal is the retry's answer, as
-// before R5, and the claim keeps the session it records.
 func TestTheControllerKeeperAsksForANewSessionOnlyForASessionHeldElsewhere(t *testing.T) {
 	t.Parallel()
 	const recorded = "ses-controller"
 	token := claim.ControllerToken("legion")
-	// retried is a failed daemon controller recording recorded and file, after the keeper's first
-	// look and its first retry, an hour later: the supervisor, its runtime, and that retry's answer.
 	retried := func(t *testing.T, file string) (*supervisor, *fake.Runtime, error) {
 		t.Helper()
 		sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
-		if _, _, err := sup.Create(context.Background(), supervise.Claim{Token: token, Project: "legion", Role: claim.RoleController,
+		if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Role: claim.RoleController,
 			Generation: 1, State: supervise.StateFailed, Session: recorded, SessionFile: file}, ""); err != nil {
 			t.Fatalf("create the failed controller: %v", err)
 		}
@@ -286,7 +248,7 @@ func TestTheControllerKeeperAsksForANewSessionOnlyForASessionHeldElsewhere(t *te
 		clock = clock.Add(time.Hour)
 		err := k.keep()
 		m, _ := sup.Machine(token)
-		m.Wait()
+		testwait.Returns(t, "the controller's machine's decisions in flight to end", m.Wait)
 		return sup, rt, err
 	}
 

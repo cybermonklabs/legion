@@ -8,22 +8,15 @@ import (
 	"testing"
 
 	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// vectorUpdateVersion moves the extension vector to vectorUpdateTarget where the database holds an
-// older version and the server offers vectorUpdateTarget, and does nothing anywhere else.
 const vectorUpdateVersion = 20261220063613
 
-// vectorUpdateTarget is the version vectorUpdateVersion moves vector to.
 const vectorUpdateTarget = "0.8.7"
 
-// vectorState is what these tests read of vector in a database: the version and the owner
-// pg_extension records, both empty where the database holds no vector, and how many of the
-// extension's objects carry a comment. pgvector's update script from 0.8.6 to 0.8.7 adds the
-// comments, so the count tells an update that ran its scripts from one that only moved the
-// recorded version.
 type vectorState struct {
 	Version   string
 	Owner     string
@@ -46,10 +39,6 @@ func readVectorState(t *testing.T, s *Store) vectorState {
 	return state
 }
 
-// requireVectorTarget fails the test where the server s runs on offers no vectorUpdateTarget. Every
-// server the store's tests run on offers it (Bazel's //bazel/postgres:server and CI's Postgres
-// image, testpg.Image), and on one that does not, the migration's update cannot be shown, so the
-// test fails there rather than pass having shown nothing.
 func requireVectorTarget(t *testing.T, s *Store) {
 	t.Helper()
 	var offered bool
@@ -65,9 +54,6 @@ func requireVectorTarget(t *testing.T, s *Store) {
 	}
 }
 
-// requireSuperuser skips the test where s's login is no superuser, and fails it on GitHub Actions,
-// whose login, postgres, is one (testdb.SkipOutsideCI). Only a superuser writes the system catalogs
-// these tests stage a database in, and runs a program on the server.
 func requireSuperuser(t *testing.T, s *Store) {
 	t.Helper()
 	var superuser bool
@@ -79,15 +65,6 @@ func requireSuperuser(t *testing.T, s *Store) {
 	}
 }
 
-// recordVectorAt makes s's vector read as version: it sets the version pg_extension records and
-// deletes the comment of each function, aggregate, type and operator of the extension. pgvector
-// ships one full install script, that of its newest version, so no server makes an older vector by
-// create extension. Its update scripts from 0.8.5 hold no statement but the 147 comments
-// vector--0.8.6--0.8.7.sql adds, one on each function, aggregate, type and operator, so a vector
-// created at 0.8.7 without those comments holds the objects of a vector created at 0.8.5; the
-// comments of its two access methods, which the full script has and that update does not add,
-// stay. With the version 0.8.5 recorded, it is that vector as the catalogs read it, and its owner
-// stays the login that created it.
 func recordVectorAt(t *testing.T, s *Store, version string) {
 	t.Helper()
 	if _, err := s.Pool.Exec(context.Background(), `
@@ -105,7 +82,6 @@ func recordVectorAt(t *testing.T, s *Store, version string) {
 	}
 }
 
-// requireVectorRecorded fails the test unless schema_migrations records vectorUpdateVersion.
 func requireVectorRecorded(t *testing.T, s *Store) {
 	t.Helper()
 	var recorded bool
@@ -117,7 +93,6 @@ func requireVectorRecorded(t *testing.T, s *Store) {
 	}
 }
 
-// requireRefused fails the test unless err is Postgres's error code, with a message holding want.
 func requireRefused(t *testing.T, err error, code, want, what string) {
 	t.Helper()
 	refusal := ReadSQLState(err)
@@ -127,10 +102,6 @@ func requireRefused(t *testing.T, err error, code, want, what string) {
 	t.Logf("%s: %s (SQLSTATE %s)", what, refusal.PgError().Message, refusal.PgError().Code)
 }
 
-// unguardedVectorUpdate is the migration's one statement without its block: what an unguarded
-// migration would run on every database. The tests run it as a control, in a transaction they roll
-// back, where the block must not run it, to show that each database they stage is one where it
-// fails, for the reason the block's guard names.
 const unguardedVectorUpdate = `alter extension vector update to '` + vectorUpdateTarget + `'`
 
 func runUnguardedVectorUpdate(t *testing.T, s *Store) error {
@@ -145,30 +116,17 @@ func runUnguardedVectorUpdate(t *testing.T, s *Store) error {
 	return err
 }
 
-// The migration on a vector its migrating login owns, as on production, where the login dispatch
-// created it in 0072 at 0.8.5. The login here is the test server's superuser, since on plain
-// Postgres vector is no trusted extension and only a superuser may update it, as only a member of
-// cloudsqlsuperuser that owns it may on Cloud SQL. Each row stages a database migrated through the
-// migration before vectorUpdateVersion, then applies vectorUpdateVersion alone, as a deploy does.
-//
-// At 0.8.5 the migration moves vector to 0.8.7, and its update scripts give back every comment the
-// staging deleted. A version above 0.8.7 that sorts below it as text, 0.10.0 or 0.8.10, stays: a
-// comparison of text would run the update and fail, since no script goes from either to 0.8.7. A
-// version that is not three numbers stays, as does a database that holds no vector at all.
 func TestTheVectorMigrationOnAVectorItsMigratingLoginOwns(t *testing.T) {
 	t.Parallel()
 	before := migrationBefore(t, vectorUpdateVersion)
 	for _, row := range []struct {
 		name    string
-		version string // the version the row records; "" drops vector instead
+		version string
 		updated bool
 	}{
 		{name: "at 0.8.5 it moves to 0.8.7", version: "0.8.5", updated: true},
 		{name: "at 0.10.0 it stays", version: "0.10.0"},
 		{name: "at 0.8.10 it stays", version: "0.8.10"},
-		// 0.7.9 sorts below 0.8.7 and the server offers 0.8.7, but no update script of the server
-		// starts at 0.7.9, so no path leads from it: the block does nothing rather than fail every
-		// boot for an update that changes no query, and the database keeps the version it holds.
 		{name: "at 0.7.9, with no update path to 0.8.7, it stays", version: "0.7.9"},
 		{name: "at a version that is not three numbers it stays", version: "0.8.5rc1"},
 		{name: "with no vector there is none after it"},
@@ -209,12 +167,6 @@ func TestTheVectorMigrationOnAVectorItsMigratingLoginOwns(t *testing.T) {
 	}
 }
 
-// The migration on a vector at 0.8.7 that a role other than its migrating login created, as in a
-// database whose extensions an administrative role created before Dispatch's login migrated it.
-// The login is no superuser and does not own vector, and may read and record schema_migrations as
-// the login that migrated the rest of the database would. The control shows the update itself is
-// refused that login, SQLSTATE 42501, "must be owner of extension vector": a migration that ran it
-// here would fail every boot. The migration succeeds and changes nothing.
 func TestTheVectorMigrationLeavesAVectorAnotherRoleOwns(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -264,14 +216,6 @@ func TestTheVectorMigrationLeavesAVectorAnotherRoleOwns(t *testing.T) {
 	t.Logf("%d ran as %s and left vector %+v", vectorUpdateVersion, login, created)
 }
 
-// The migration on a server that offers no 0.8.7, as a development server built before pgvector
-// 0.8.7 does, over a vector at 0.8.5 its superuser login owns. The test makes the server read so
-// for this database alone: the server writes a directory of its own (copy ... to program, under its
-// data directory) holding a vector.control whose default version is 0.8.6 and an empty
-// vector--0.8.6.sql, and the database's extension_control_path names that directory alone, so a
-// new session there finds vector at 0.8.6 and no 0.8.7. The control shows the update itself fails
-// there, "no update path from version "0.8.5" to version "0.8.7"": a migration that ran it would
-// fail every boot on such a server. The migration succeeds and changes nothing.
 func TestTheVectorMigrationLeavesVectorOnAServerWithoutTheTarget(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -288,8 +232,6 @@ func TestTheVectorMigrationLeavesVectorOnAServerWithoutTheTarget(t *testing.T) {
 	if strings.ContainsAny(directory, `'\`) {
 		t.Fatalf("the server's data directory %q holds a quote or a backslash, which the commands below cannot carry", dataDirectory)
 	}
-	// Each program below reads the copy's row before its command runs: the server writes the row
-	// into the program's pipe, and fails the copy with a broken pipe where the program has exited.
 	if _, err := s.Pool.Exec(ctx, `copy (select 1) to program 'cat > /dev/null && mkdir -p ''`+directory+`/extension'''`); err != nil {
 		t.Fatalf("make the directory %s on the server: %v", directory, err)
 	}
@@ -332,4 +274,39 @@ func TestTheVectorMigrationLeavesVectorOnAServerWithoutTheTarget(t *testing.T) {
 		t.Fatalf("vector was %+v before %d, and is %+v after it; want it unchanged", staged, vectorUpdateVersion, after)
 	}
 	t.Logf("on a server whose pgvector stops at 0.8.6, %d left vector %+v", vectorUpdateVersion, staged)
+}
+
+func dropRoleAfterTestDatabase(t *testing.T, s *Store, role string) {
+	t.Helper()
+	ctx := context.Background()
+	database := s.Pool.Config().ConnConfig.Database
+	exec := s.Pool.Exec
+	dropped := false
+	config := s.Pool.Config().ConnConfig.Copy()
+	config.Database = "postgres"
+	if admin, err := pgx.ConnectConfig(ctx, config); err != nil {
+		t.Errorf("connect to the test server's postgres database to drop the database %s and then the role %s: %v", database, role, err)
+	} else {
+		t.Cleanup(func() {
+			if err := admin.Close(ctx); err != nil {
+				t.Errorf("close the test server's postgres database connection: %v", err)
+			}
+		})
+		exec = admin.Exec
+		statement := "drop database if exists " + database + " with (force)"
+		if _, err := admin.Exec(ctx, statement); err != nil {
+			t.Errorf("%s: %v", statement, err)
+		} else {
+			dropped = true
+		}
+	}
+	if !dropped {
+		if _, err := s.Pool.Exec(ctx, "drop owned by "+role); err != nil {
+			t.Errorf("drop owned by %s: %v", role, err)
+		}
+	}
+	statement := "drop role if exists " + role
+	if _, err := exec(ctx, statement); err != nil {
+		t.Errorf("%s: %v", statement, err)
+	}
 }

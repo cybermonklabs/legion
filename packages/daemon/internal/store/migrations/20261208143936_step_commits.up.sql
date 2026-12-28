@@ -29,7 +29,7 @@
 -- this header, its last paragraph (migrations.WayBack). Run it with every project's daemon on that
 -- database stopped, in a rollback to a release that does not hold this migration, through
 -- PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1, in its place among the
--- ways back of the rollback ("The ways back a rollback runs" in docs/kubernetes.md).
+-- ways back of the rollback ("The ways back a rollback runs" in docs/kubernetes/the-ways-back-a-rollback-runs.md).
 -- The step-run conversion preserves the kept record and any commit columns that are present,
 -- so either recorded application order can undo the two conversions without recreating columns.
 -- The first update takes the two keys off each queued step_record row that holds either, and the

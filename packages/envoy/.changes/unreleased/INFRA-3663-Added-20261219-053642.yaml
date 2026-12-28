@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  Dispatch reads GitHub's CI copies from `ENVOY_NOTIFICATIONS` through the `dispatch-ci`
+  durable and applies them in batches to its own CI record. It stores check runs, acknowledges
+  workflow jobs, and parks workflow runs, check suites and statuses until their handlers are
+  available. It records uncommitted messages that may have left the stream as gaps. Repair
+  answers use `notifications.github.<owner>.<repo>.ci.repair` and the `dispatch-repair`
+  envelope source. Dispatch's NATS grant holds the info, unfiltered create, pull and
+  acknowledgements of `dispatch-ci`, and no delete of it; it is not in `DispatchDurables()`.
+  `natsgrant.DispatchReservedDurables()` (and `core.DispatchReservedDurables()`) lists every
+  durable Dispatch binds, `DispatchDurables()` then `dispatch-ci` and `merge-bot-runner-events`,
+  and a `gcp:NatsHub` reserves that list for its `dispatchMachineId` user.
+time: 2026-12-19T05:36:42Z
+custom:
+  Issue: INFRA-3663

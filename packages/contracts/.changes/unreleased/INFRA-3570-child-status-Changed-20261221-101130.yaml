@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  Dispatch status writes can return `STATUS_WRITE_NOT_PERMITTED`, and removing the `legion` label
+  can return `LEGION_LABEL_NOT_PERMITTED`. A status event can carry `status_rights: true` or
+  `status_role: controller`. The v2 issue read with `include=legion` reports `start_wait`
+  and, for a hold the daemon reported, `start_hold_reason`.
+time: 2026-12-21T10:11:30Z
+custom:
+  Issue: INFRA-3570

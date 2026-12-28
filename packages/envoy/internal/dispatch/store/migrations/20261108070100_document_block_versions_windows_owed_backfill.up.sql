@@ -5,9 +5,9 @@
 -- 0122's trigger set it from then on. That marks nothing already stored: a document whose
 -- windows stopped standing for the blocks the index holds before the column existed is marked
 -- by no later write, so the window arm would pass over it for ever. This marks every such
--- document once, and the predicate it marks by is the arm's own (refs.DocumentsOwedWindows,
--- refs/blocks.go:463): the document's windows no longer stand - no stamp at the version its
--- blocks are indexed at (embedding_window_states, 20261104010400), or no window row at all -
+-- document once for refs.DocumentsOwedWindows (refs/blocks.go), which reads windows_owed_at: the
+-- document's windows no longer stand - no stamp at the version its blocks are indexed at
+-- (embedding_window_states, 20261104010400), or no window row at all -
 -- and the arm would take it, which is a document the block index has reached (its row carries
 -- the version its blocks are indexed at) or one holding a block.
 --
@@ -46,6 +46,7 @@
 -- bounded as every migration's are (pgmigrate.LockTimeout): a writer holding a row it wants for
 -- longer than that fails that attempt, which the runner then makes again.
 -- replaces: 20261108070100_document_block_versions_windows_owed_backfill.up.sql sha256:9062e77a827597bfd645104bd9d3794823936c75360786cf31adc6344d7b280d
+-- replaces: 20261108070100_document_block_versions_windows_owed_backfill.up.sql sha256:3b1f906e361542bd1db0b1e69d3d5e71c8d9d2db4430301a9ef4c9b02300b991
 --
 -- This file was edited after it had been applied, which a runner never re-reads (it records a
 -- migration by its version, store.Migrate), so an edit reaches only databases that have not

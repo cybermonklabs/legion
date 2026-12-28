@@ -1,9 +1,3 @@
-/** The editor rows declared in `task-comment-drawing.e2e.ts`: the live editor, the current
- *  document read-only, a stored version drawn from its tree and from its Markdown, the editor's
- *  parse of a definition of the box after a task, and a selection dragged across a form in the
- *  read-access views. Each reads the editor's own tree and selection through its ProseMirror view.
- */
-
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 
 import { createIssue, createProject, patchIssue } from "../api";
@@ -16,14 +10,10 @@ import { readStored, type StoredState, sameStored, storedForRecord } from "../wi
 import { formFixtures, negativeFixtures } from "./fixtures";
 import { openLiveDocument, openReadOnlyDocument, openVersion } from "./mounts";
 import { expectEditorDrawing, expectKept, PROJECT } from "./rows";
-import { latestText, seedDocument, storedVersion, storeVersion } from "./seed";
+import { latestText, seedDocument, storedVersion, storeUncountedVersion } from "./seed";
 import { type EditorState, RowEvidence, settledEditor, watchAnswers } from "./surfaces";
 import { blockIdsOf, COMMENT, comparableDifferences, treeDifferences } from "./trees";
 
-/** What the live row records of a document whose stored tree never became its editor's: the last
- *  stored state read, and the editor's tree as it opened and as it stands now, each with its
- *  differences from the stored tree (`comparableDifferences`, the editor's value first). An
- *  editor that moved on after it opened reads apart from a store that never caught up. */
 async function liveTreeMismatch(
   page: Page,
   opened: DocumentJSON,
@@ -44,8 +34,6 @@ async function liveTreeMismatch(
   };
 }
 
-/** The live editor: each form and negative shape written, opened in the editor and held to the
- *  stored Yjs tree it opened from, and its drawing read through the editor's own view. */
 export async function liveRow(browser: Browser, testInfo: TestInfo): Promise<void> {
   await createProject({ key: PROJECT, name: "Drawing" });
   const mount = "/issues/<key>/spec, the live editor (taskFormCommentPlugin)";
@@ -58,10 +46,6 @@ export async function liveRow(browser: Browser, testInfo: TestInfo): Promise<voi
       const latest = await latestText(seeded.artifactId);
       expectKept(latest.tree, fixture, `${fixture.name}: /text`);
       const { root, state } = await openLiveDocument(page, seeded.issueKey);
-      // The drawing writes nothing: the editor's tree as it opened is the stored Yjs tree of the
-      // document, read until the store holds what the editor derives as it loads (a heading's id,
-      // `DERIVED_ATTRIBUTES` of `@legion/proof-editor/sync-wire`), which the server stores
-      // without a version. A tree that never matches is recorded whole before the row fails.
       const last: { stored?: StoredState } = {};
       try {
         await expect
@@ -100,8 +84,6 @@ export async function liveRow(browser: Browser, testInfo: TestInfo): Promise<voi
   await evidence.attach();
 }
 
-/** A closed issue's current document opened read-only: each drawing read, and the stored
- *  history the same before and after it. */
 export async function latestReadOnlyRow(browser: Browser, testInfo: TestInfo): Promise<void> {
   await createProject({ key: PROJECT, name: "Drawing" });
   const evidence = new RowEvidence(testInfo, "task drawing/latest-readonly");
@@ -135,8 +117,6 @@ export async function latestReadOnlyRow(browser: Browser, testInfo: TestInfo): P
   await evidence.attach();
 }
 
-/** Each stored version opened in the version view, drawn from the DisplayVersion tree its read
- *  carried. */
 export async function versionTreeRow(browser: Browser, testInfo: TestInfo): Promise<void> {
   await createProject({ key: PROJECT, name: "Drawing" });
   const evidence = new RowEvidence(testInfo, "task drawing/version-tree");
@@ -192,8 +172,6 @@ export async function versionTreeRow(browser: Browser, testInfo: TestInfo): Prom
   await evidence.attach();
 }
 
-/** Each form's stored version opened with the display trees taken out of every answer, so the
- *  version view parses its Markdown with the editor's setMarkdown. */
 export async function versionBrowserParseRow(browser: Browser, testInfo: TestInfo): Promise<void> {
   await createProject({ key: PROJECT, name: "Drawing" });
   const evidence = new RowEvidence(testInfo, "task drawing/version-browser-parse");
@@ -251,15 +229,11 @@ export async function versionBrowserParseRow(browser: Browser, testInfo: TestInf
   await evidence.attach();
 }
 
-/** A link reference definition of the box after a task: the two texts the every-offset Go test
- *  cuts, which `TestADefinitionOfTheBoxAfterATaskReadsAsNoLink` reads in Go. */
 const DEFINITIONS = [
   { checked: true, markdown: "- [x] <!-- -->\n  # KEEP\n\n[x]: /url\n" },
   { checked: false, markdown: "- [ ] <!-- -->\n  # KEEP\n\n[ ]: /url\n" },
 ] as const;
 
-/** How a parse read a definition text's first item: whether it is a task and in what state, what
- *  its first paragraph holds, and how many links the whole tree holds. */
 function definitionReading(doc: DocumentJSON): Record<string, unknown> {
   let links = 0;
   const visit = (node: DocumentJSON): void => {
@@ -281,8 +255,6 @@ function definitionReading(doc: DocumentJSON): Record<string, unknown> {
   };
 }
 
-/** The editor's parse of each definition text, read from the version view with the display
- *  trees taken out. */
 export async function definitionBrowserParseRow(
   browser: Browser,
   testInfo: TestInfo
@@ -295,7 +267,7 @@ export async function definitionBrowserParseRow(
     await serveWithoutDisplayTrees(alice);
     for (const { checked, markdown } of DEFINITIONS) {
       const issue = await createIssue({ force: true, project: PROJECT, title: "Drawn definition" });
-      const stored = await storeVersion(issue.primary_artifact_id, markdown);
+      const stored = await storeUncountedVersion(issue.primary_artifact_id, markdown);
       const page = await alice.newPage();
       const { state } = await openVersion(page, issue.key, stored.version.number);
       const counts = await readParseCounts(page);
@@ -328,10 +300,6 @@ export async function definitionBrowserParseRow(
   await evidence.attach();
 }
 
-/** Drags a selection with the mouse across the first paragraph of the first task `root` draws, as
- *  a reader selects it, from the task's box into the block after the paragraph. The drag starts
- *  just past the box, in its end margin, where the paragraph and its comment start: Chromium
- *  starts no selection from a press on a checkbox. */
 async function dragAcrossTask(page: Page, root: Locator): Promise<void> {
   const item = root.locator('li[data-item-type="task"]').first();
   const box = item.locator('input[type="checkbox"]').first();
@@ -353,8 +321,6 @@ async function dragAcrossTask(page: Page, root: Locator): Promise<void> {
   await page.mouse.up();
 }
 
-/** A selection dragged across each form in a stored version and in a closed document, and the
- *  comment's element read: selected, with no mark and no glyph. */
 export async function readAccessSelectionRow(browser: Browser, testInfo: TestInfo): Promise<void> {
   await createProject({ key: PROJECT, name: "Drawing" });
   const evidence = new RowEvidence(testInfo, "task drawing/read-access selection");
@@ -392,7 +358,6 @@ export async function readAccessSelectionRow(browser: Browser, testInfo: TestInf
             { message: `${what}: the dragged selection covers the comment's element` }
           )
           .toEqual([true]);
-        // A poll whose row has already ended passes without reading, and leaves no state behind.
         if (state === undefined) throw new Error(`${what}: the editor's state was never read`);
         expect(
           state.html.map(({ mark, shown }) => ({ mark, shown })),

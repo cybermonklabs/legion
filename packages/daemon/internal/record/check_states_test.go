@@ -16,10 +16,6 @@ const (
 	checkStatesH3   = "3333333333333333333333333333333333333333"
 )
 
-// Each test of this file holds the store as a Store, the interface a reader outside this package
-// reads it through, so a check-state method Store does not carry fails the build of these tests.
-
-// headStatesOf is what the store holds of issue's checks at head of checkStatesRepo.
 func headStatesOf(t *testing.T, st *store.Store, issue, head string) HeadStates {
 	t.Helper()
 	var records Store = NewStore()
@@ -32,10 +28,8 @@ func headStatesOf(t *testing.T, st *store.Store, issue, head string) HeadStates 
 	return held
 }
 
-// HeadStates reads each check of a head with its own roles and CI case: three checks of one head,
-// each with roles of its own, one with none, come back each as it was put, so no read of one row
-// carries into the state of another.
 func TestHeadStatesReadsEachCheckAsItWasPut(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	var records Store = NewStore()
@@ -59,12 +53,8 @@ func TestHeadStatesReadsEachCheckAsItWasPut(t *testing.T) {
 	}
 }
 
-// The store keeps, for each check at each head of an issue, the state of the newest Dispatch event:
-// a state at a lower sequence than the one it holds changes nothing, and one at a higher sequence
-// replaces it. A state of the same check at another head, or of another issue at the same head,
-// is a row of its own. A head's set of checks is kept behind the same guard, and a head with no
-// set held reads as none, apart from a set of no checks.
 func TestTheDaemonKeepsTheNewestStateOfEachCheckAtEachHead(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	var records Store = NewStore()
@@ -164,10 +154,6 @@ func TestTheDaemonKeepsTheNewestStateOfEachCheckAtEachHead(t *testing.T) {
 	}
 }
 
-// The cursor of the boot's catch-up of check states reads 0 for an issue whose cursor was never
-// set, and for one that holds no value, which the migration's nullable column lets a release that
-// names no cursor leave. A raise lifts it from no value, a raise to a lower sequence leaves it where
-// it stands, and a negative sequence is refused.
 func TestTheCheckStatesCursorIsRaisedAndNeverLowered(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

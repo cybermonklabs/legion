@@ -10,13 +10,11 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	. "github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
-// A parent's wait on its open children round-trips whole: the held start it keeps in
-// awaiting_children (its phase, task, reason, when the wait began and the children that held it),
-// and the mark that outlives the phase, when the last wait began. Leaving the phase takes the held
-// start with it and keeps the outliving mark; a plain issue carries neither.
 func TestStoreRoundTripsAParentsChildrenWait(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -49,8 +47,6 @@ func TestStoreRoundTripsAParentsChildrenWait(t *testing.T) {
 		}
 	})
 
-	// A parent that returned from the wait keeps the outliving mark and carries no held start: the
-	// return clears the held-start columns, the children among them.
 	returned := waiting
 	returned.Phase = phase.Implementing
 	returned.ChildrenWait = nil
@@ -77,15 +73,70 @@ func TestStoreRoundTripsAParentsChildrenWait(t *testing.T) {
 	})
 }
 
-// SetChildrenWait is the one writer of a parent's wait on its children. A wait written on an issue
-// that holds none is a move into it, so the mark that outlives the phase takes the wait's moment; a
-// wait written where the parent waits already, which adds a child, and a clear leave the mark as it
-// stands, whatever phase the issue stands in: a copy of a waiting parent read for another of its
-// tasks stands where that task stands. The faults it catches are a move that leaves the mark of an
-// earlier wait (its control: the mark written only where none stood before), and a child added or
-// a clear that moves the mark, which would let the workflow core's leftItsPhase take a completion of a phase the wait
-// stopped (its controls: the mark written at every write of a wait, and the mark written wherever
-// the issue stands outside awaiting_children, under which the copy at testing moves it).
+func TestChildrenFirstDoesNotNameAFinishedAncestorAsACycle(t *testing.T) {
+	t.Parallel()
+	ctx, st := t.Context(), migratedStore(t)
+	const parent, child = "LEGION-220", "LEGION-230"
+	const project, repo = "LEGION", "acme/widgets"
+	at := time.Unix(100, 0).UTC()
+	now := at
+	records := NewStoreWithBlockerMerges(project, time.Minute, func() time.Time { return now })
+	inTx(t, st, func(tx pgx.Tx) {
+		ancestor, dependent := issueFixture(parent), issueFixture(child)
+		ancestor.Parent, dependent.Parent, dependent.Tree = nil, ParentOf(parent), parent
+		dependent.LastDispatchSeq, dependent.Phase = 1, phase.Admitted
+		must(t, recordtest.WriteIssue(ctx, tx, records, dependent))
+		mirrorParent := func(seq int64, status string) {
+			t.Helper()
+			must(t, records.PutDispatchIssue(ctx, tx, DispatchReading{Key: parent, Project: project,
+				Seq: seq, Status: Carry(status)}))
+		}
+		mirrorParent(1, "in_progress")
+		must(t, records.PutDispatchIssue(ctx, tx, DispatchReading{Key: child, Project: project,
+			Seq: 1, Status: Carry("todo"), Parent: Carry(parent), Blockers: Carry([]string{parent})}))
+		readCycle := func(store Store, want string) {
+			t.Helper()
+			children, err := store.DispatchChildren(ctx, tx, []string{parent})
+			must(t, err)
+			waits, err := OpenChildWaits(ctx, tx, store, project, []Issue{ancestor}, children, nil)
+			must(t, err)
+			open := waits[parent].Open
+			if len(open) != 1 || open[0].Key != child || open[0].Cycle != want {
+				t.Fatalf("open children = %+v, want %s with cycle %q", open, child, want)
+			}
+		}
+		readCycle(records, parent)
+		must(t, records.PutBlockerMergeReads(ctx, tx, []BlockerMerge{{
+			Issue: parent, Seq: 1, ReadAt: at, Known: true, Repo: repo, CreatedAt: at.Add(-time.Minute),
+			Pulls: []BlockerPull{{Repo: repo, HeadRepo: repo, Number: 1, Branch: "feature/one", Base: "main",
+				DefaultBranch: "main", State: PullRequestMerged, Attributed: true,
+				CreatedAt: at.Add(-time.Minute), MergedAt: at, ClosedAt: at}},
+		}}))
+		readCycle(records, "")
+		readCycle(NewStore(), parent)
+		mirrorParent(2, "in_progress")
+		readCycle(records, parent)
+		_, err := records.AcceptBlockerMerges(ctx, tx, child, dependent.Generation, "merge", []string{parent})
+		must(t, err)
+		readCycle(records, "")
+		readCycle(NewStore(), parent)
+		dependent.Generation++
+		must(t, recordtest.WriteIssue(ctx, tx, records, dependent))
+		readCycle(records, parent)
+		mirrorParent(3, DoneStatus)
+		readCycle(records, "")
+
+		now = at.Add(time.Second)
+		mirrorParent(4, "in_progress")
+		must(t, records.PutBlockerMergeReads(ctx, tx, []BlockerMerge{{
+			Issue: parent, Seq: 4, ReadAt: now, Known: true, Repo: repo, Reopened: []time.Time{now},
+		}}))
+		readCycle(records, parent)
+		ancestor.Status = DoneStatus
+		readCycle(NewStore(), "")
+	})
+}
+
 func TestSetChildrenWaitMarksTheMoveIntoTheWaitAlone(t *testing.T) {
 	t.Parallel()
 	earlier := time.Date(2026, 11, 13, 9, 0, 0, 0, time.UTC)
@@ -98,7 +149,6 @@ func TestSetChildrenWaitMarksTheMoveIntoTheWaitAlone(t *testing.T) {
 	if issue.ChildrenWait != &wait || issue.ChildrenWaitedAt == nil || !issue.ChildrenWaitedAt.Equal(moved) {
 		t.Fatalf("after the move into the wait: wait %+v, waited at %v; want the wait, at %s", issue.ChildrenWait, issue.ChildrenWaitedAt, moved)
 	}
-	// A copy of the waiting parent read for another of its tasks, which stands at testing.
 	issue.Phase = phase.Testing
 
 	kept := wait
@@ -114,10 +164,8 @@ func TestSetChildrenWaitMarksTheMoveIntoTheWaitAlone(t *testing.T) {
 	}
 }
 
-// A parent in awaiting_children holds none of the cap's slots, reads as not at work, and carries
-// its run. The three reads are what admit's releaseSlots, blockers.waitsOf and the engine's close
-// read of the phase, and the one thing that must be true of each is stated here.
 func TestAwaitingChildrenHoldsNoSlotIsNotAtWorkAndCarriesItsRun(t *testing.T) {
+	t.Parallel()
 	waiting := Issue{Key: "LEGION-231", Tree: "LEGION-230", Project: "LEGION", Phase: phase.AwaitingChildren,
 		Status: "in_progress", Parent: ParentOf("LEGION-230")}
 	if MainRule.PhaseKeepsSlot(phase.AwaitingChildren) {

@@ -8,21 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// A start queued for news of the approved design alone (record.SuperviseRequest.News) names its
-// member's phase only so that it finishes once the member has left that phase. It carries no task
-// of the phase, and it finishes without acting at a claim that failed (the daemon's
-// newsOnlyRefusal). So no rule that asks whether a queued start brings a role its phase's work
-// counts it (startsWork), and each reads a role with only such a start queued as it reads one
-// with nothing queued:
-//
-//   - a failed claim is one a start must bring back (StartFor, which the promotion and the report
-//     of the claims nothing will wake read);
-//   - a worker up and between turns, holding nothing, is silent (SilentPhaseWorker, the silence
-//     repair's rule);
-//   - an architect that holds nothing still to take owes nothing of the work it was given (owed,
-//     the root's wait on a person).
-//
-// A start of the phase that carries its task is counted, for each.
 func TestAStartQueuedForNewsAloneIsNoStartOfItsPhase(t *testing.T) {
 	t.Parallel()
 	silent := aSilentImplementer()
@@ -34,7 +19,6 @@ func TestAStartQueuedForNewsAloneIsNoStartOfItsPhase(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		queued []record.QueuedSupervise
-		// starts is whether the queued rows hold a start that brings the role its phase's work.
 		starts bool
 	}{
 		{name: "nothing queued"},

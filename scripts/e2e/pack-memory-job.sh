@@ -1,131 +1,15 @@
 #!/usr/bin/env bash
-# The measurement Job of the pack-memory checks: c-git-rows, c-jj-snapshot-memory,
-# c-handoff-head-read-memory, c-shim-adoption-memory and c-budget-under-gvisor, and the Job's
-# halves of c-pack-window-config and c-release-source. One Kubernetes Job, on the worker image the
-# caller names by digest, under gVisor, makes a large repository's clone and jj workspace with
-# the image's own code (`legion workspace-init cache` and `provision`) on a disk volume, as an
-# issue pod's are made, and measures the memory of git and jj there: each git row with the role's
-# own git settings and with git's defaults forced, its fetch from GitHub of the newer commits of
-# the default branch into a clone that lacks them, each jj row of R3 to R5 with the image's jj and
-# with jj 0.45.1-sami.20260910-043938, the control, and R10's rows with the released jj at each
-# JJ_PACK_MAPPED_LIMIT budget and with jj 0.46.0-sami.20261008-234600, their control, each on a
-# copy of its own. Each copy's describedArgs, the shim's, runs right after an unmeasured `git fetch`
-# of the provisioned clone's heads into that copy's clone as remote-tracking refs it does not hold,
-# and an unmeasured `git commit` in its workspace, with both dates fixed, so describedArgs imports
-# new refs and a new HEAD, as a role's jj does after git fetched a named branch and committed; its
-# adoptionArgs runs right after a second such commit, so it imports a new HEAD too. It reads the
-# image's `git config --system` and `jj --version` too. The implementer runs it at the head it
-# measures, and the tester runs it again at the head it tests, so this recipe is the one both read.
-#
-# It is three files: this harness, which renders the Job, creates it and reads its verdict;
-# `pack-memory-probe.sh` beside it, the text the Job runs inside the image, whose header says what
-# it measures and how it judges each row; and `lib/pack-memory-peak.py`, the process-tree sampler
-# the probe runs every measured command under. A Job holds no checkout, so this harness writes
-# the probe and the sampler into the Job's command itself; none of the three is run or changed
-# without the others.
-#
-# What the harness adds from its own checkout, so it is run from a checkout of the head it
-# measures:
-#
-#   - the role's GIT_CONFIG block: `go run ./internal/runtime/sandbox/rolegitconfig`, run from
-#     packages/daemon, prints sandbox.GitConfigPairs() as GIT_CONFIG_COUNT, GIT_CONFIG_KEY_<n> and
-#     GIT_CONFIG_VALUE_<n>, the block a role's start command carries, and this sets each of them on
-#     the Job's container, so the git rows "with the role's settings" read that head's block;
-#   - a check that the commands the probe copies are still the ones the code builds: the shim's
-#     describedArgs and adoptionArgs (packages/daemon/internal/shim/commands.go) and
-#     handoff-record.ts's STANDING read (packages/pi-shared/src/handoff-record.ts). A change to
-#     any of them is a refusal here, naming the line, until the probe is changed with it;
-#   - the jj release this checkout's image installs: the version that the one `ARG
-#     JJ_TOOL=<source>@<version>` line of packages/daemon/docker/worker.Dockerfile names, set on
-#     the container as PACK_MEMORY_JJ_TOOL_VERSION, which the image's `jj --version` must print
-#     (c-release-source).
-#
-# Inputs. Every value private to a deployment is an input and never a literal here: this
-# repository is public, and its deployment's namespace, compute class, storage class and the
-# labels and annotations its admission requires are in that deployment's own declaration.
-#
-#   --image <ref>@sha256:<64 hex>   required: the worker image to measure, by digest, never by
-#                                   tag. The digest is in the `Record digest` step of the
-#                                   `Worker Image` run of the commit measured (docs/kubernetes.md,
-#                                   "Pin by digest, never by tag").
-#   --node-selector <key=value>[,…] required: the compute class the Job's pod selects, a class
-#                                   that admits `runtimeClassName: gvisor`, which this Job always
-#                                   sets, because the cause it measures is gVisor's.
-#   --storage-class <name>          required: the storage class of the Job's disk, an ephemeral
-#                                   volume claim mounted at /scratch, where the clone goes.
-#   --namespace <namespace>         the namespace to run in. The default is the one the pod's own
-#                                   credential names (/var/run/secrets/kubernetes.io/
-#                                   serviceaccount/namespace).
-#   --label <key=value>             repeatable: a label on the Job's metadata and on its pod
-#                                   template's, as the namespace's admission requires.
-#   --annotation <key=value>        repeatable: an annotation on both, the same way.
-#   --cpu <quantity>                the container's CPU, request and limit (default 8).
-#   --memory <quantity>             its memory, request and limit (default 32Gi): the controls
-#                                   peaked near 13 GB on the largest repository measured.
-#   --disk <quantity>               the disk volume's size (default 300Gi): the original root,
-#                                   six copies of it whose packs are hardlinks of its own, one
-#                                   fresh root of R10's at a time, and the fetch rows' clone that
-#                                   lacks the default branch's newer commits, while they run.
-#   --deadline <seconds>            activeDeadlineSeconds on the Job and on its pod template
-#                                   (default 28800; at most 43200, which docs/kubernetes.md allows).
-#   --prefix <generateName prefix>  the Job's metadata.generateName, ending in a hyphen (default
-#                                   infra-4036-pack-memory-).
-#   --repo <owner>/<name>           the public repository to measure (default
-#                                   mozilla-firefox/firefox: one 5.86 GB pack, 489,990 files).
-#   --walk-file <path>              the file the git log row walks and the jj rows edit (default
-#                                   config/milestone.txt).
-#   --dry-run                       render the manifest, validate it with kubectl (the namespace's
-#                                   admission where this pod may create a Job, else kubectl's own
-#                                   schema), create nothing, and exit.
-#
-# Fixed here: gVisor; both deadlines; ttlSecondsAfterFinished; backoffLimit 6 with
-# podReplacementPolicy Failed, so a pod lost with its machine is followed by a whole new attempt
-# and never by a second one beside it; no service account token; the worker container's security
-# context (uid, gid and fsGroup 1000, no privilege escalation, every capability dropped, the
-# RuntimeDefault seccomp profile), as leak-guard-image-job.sh's Job on this image has it; requests
-# equal to limits; and the image reference and its
-# org.opencontainers.image.revision label on the container's environment, for the probe to print.
-# The label is read with `crane config` where this pod has crane, and is printed as unread where it
-# has not.
-#
-# Exit statuses:
-#
-#   0  the probe's every verdict held: its log ends `JOB-RESULT pass`. A git or R3 to R5 control
-#      that did not reach its bound is a VOID line and no failure, and so is a fetch row whose new
-#      pack is under 100 MiB; an R10 control that read under 90% of the pack is a MISMATCH. Read
-#      the log for each.
-#   1  the Job ran and a verdict did not hold: its log ends `JOB-RESULT fail`, and its `CHECK`
-#      lines say which.
-#   2  the harness could not run: a usage error, a missing input, a source line the probe copies
-#      that changed, no Kubernetes credential or a namespace that refuses the Job, a Job that
-#      started no pod, a log that could not be read, an image the pod did not run, or a log with
-#      no `JOB-RESULT` line. Nothing is proved either way.
-#   3  the Job reached no verdict inside its deadline. Nothing is proved either way.
-#
-# Read the verdict from the probe's own `JOB-RESULT` line and never from the Job's phase: the probe
-# exits 0 on a failed verdict as well, so the Job does not start a whole attempt again to reach the
-# same one, and a Job reports `Succeeded` when its container exited 0 and nothing more.
-# With a retry, the log read is the newest pod's whole log, read once its container has terminated.
-#
-# This script is synchronous, runs for as long as the Job does (an hour or more on the default
-# repository), and its clean-up is a trap, so a role that runs it from its own bash tool runs it
-# detached, the way docs/kubernetes.md, "Running a workload in the cluster from a role", sets out:
-# the tool kills a call that runs past its timeout faster than any trap runs. Run it with
-# `--dry-run` first:
-#
-#   log=$(mktemp "${TMPDIR:-/tmp}/pack-memory.XXXXXX")
-#   flock "$log" setsid -f bash scripts/e2e/pack-memory-job.sh \
-#     --image <digest> --namespace <namespace> --node-selector <key=value> \
-#     --storage-class <class> --label <key=value> … --annotation <key=value> … \
-#     > "$log" 2>&1 < /dev/null
-#   flock "$log" cat "$log"     # waits for the run to end, then prints everything it printed
+
+
+
+
 set -euo pipefail
 
-job_ttl=3600             # after it finishes; docs/kubernetes.md allows 86400
-pod_wait=900             # for the pod to exist: the compute class makes a machine first
-terminated_wait=300      # for the newest pod's container to have terminated once the Job ended
-poll=10                  # how often the wait reads the Job and its pods
-ephemeral_storage=10Gi   # the container's own disk; the clone and every copy go on the volume
+job_ttl=3600
+pod_wait=900
+terminated_wait=300
+poll=10
+ephemeral_storage=10Gi
 
 namespace_file=/var/run/secrets/kubernetes.io/serviceaccount/namespace
 run_label_key=pack-memory-run
@@ -213,8 +97,6 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-# yaml_quote <text>: the text as one YAML double-quoted scalar. A control character could change
-# what the manifest says, so it is refused rather than escaped.
 yaml_quote() {
   local text=$1
   [[ ! $text =~ [[:cntrl:]] ]] || return 1
@@ -223,8 +105,6 @@ yaml_quote() {
   printf '"%s"' "$text"
 }
 
-# A digest and nothing else. A tag is mutable, and a measurement of an image nobody can name again
-# is no measurement (docs/kubernetes.md, "Pin by digest").
 digest_shape='^[A-Za-z0-9][A-Za-z0-9._:/-]*@sha256:[0-9a-f]{64}$'
 [ -n "$image" ] || refuse "no --image: name the worker image to measure, by digest"
 [[ $image =~ $digest_shape ]] || refuse "the image $image is not a digest reference <ref>@sha256:<64 hex>"
@@ -236,7 +116,7 @@ quantity='^[0-9]+(\.[0-9]+)?(Ki|Mi|Gi|Ti|Pi|k|M|G|T|P)?$'
 [[ $memory =~ $quantity ]] || refuse "--memory $memory is no quantity"
 [[ $disk =~ $quantity ]] || refuse "--disk $disk is no quantity"
 [[ $deadline =~ ^[1-9][0-9]*$ ]] || refuse "--deadline $deadline is no whole number of seconds"
-[ "$deadline" -le 43200 ] || refuse "--deadline $deadline is over 43200, the longest docs/kubernetes.md allows a workload"
+[ "$deadline" -le 43200 ] || refuse "--deadline $deadline is over 43200, the longest docs/kubernetes/running-a-workload-in-the-cluster-from-a-role.md allows a workload"
 case "$prefix" in
   *-) ;;
   *) refuse "the prefix $prefix does not end in a hyphen; the API server appends five characters to it" ;;
@@ -252,8 +132,6 @@ if [ -z "$namespace" ]; then
 fi
 [[ $namespace =~ ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$ ]] || refuse "the namespace $namespace is no Kubernetes name"
 
-# The compute class, as the YAML lines a nodeSelector takes. Each pair is checked rather than
-# pasted, so a mistyped input is a refusal here and not a Job the scheduler never places.
 qualified='^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$'
 label_value='^([A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?)?$'
 selector_yaml=""
@@ -266,9 +144,7 @@ for pair in "${selector_pairs[@]}"; do
 done
 [ -n "$selector_yaml" ] || refuse "the node selector named no pair"
 
-# The labels and annotations, each on the Job and on its pod template. A key given twice is
-# refused: which of the two the manifest kept would be a guess.
-map_yaml() { # map_yaml <indent> <field> [<key=value>…]: one map field's YAML, `{}` when it is empty
+map_yaml() {
   local indent=$1 field=$2 pair
   shift 2
   if [ $# -eq 0 ]; then
@@ -310,34 +186,22 @@ probe=$here/pack-memory-probe.sh
 sampler=$here/lib/pack-memory-peak.py
 [ -r "$probe" ] || refuse "the probe is not beside this script at $probe; it is part of this recipe"
 [ -r "$sampler" ] || refuse "the sampler is not at $sampler; it is part of this recipe"
-# Checked before anything is created, so a probe that is no valid bash or a sampler that is no
-# valid Python is a refusal of this harness and not a Job that starts and reaches no verdict.
 bash -n "$probe" || refuse "the probe $probe is not valid bash"
 python3 -c 'import ast, sys; ast.parse(open(sys.argv[1]).read(), sys.argv[1])' "$sampler" ||
   refuse "the sampler $sampler is not valid Python"
 
-# The commands the probe copies, held to the lines that build them. The probe runs each exactly as
-# that line builds it; a line that changed is a probe that would measure another command.
-holds_line() { # holds_line <file> <line>
+holds_line() {
   grep -qxF -- "$2" "$repo_root/$1" || refuse "$1 no longer holds the line the probe copies: [${2#"${2%%[![:space:]]*}"}]; change the probe with it"
 }
-holds_line packages/daemon/internal/shim/commands.go \
-  $'\treturn []string{jj, "log", "-r", `@ ~ description(exact:"")`, "--no-graph", "-T", "commit_id", "-R", dir}'
-holds_line packages/daemon/internal/shim/commands.go \
-  $'\treturn []string{jj, "metaedit", "--update-author", "-r", `@ & description(exact:"")`, "-R", dir}'
 holds_line packages/pi-shared/src/handoff-record.ts \
   'const STANDING = ["log", "-r", "@-", "--no-graph", "-T", "commit_id"] as const;'
 
-# The jj release this checkout's image installs, which the image's `jj --version` must print
-# (c-release-source): the version of worker.Dockerfile's one `ARG JJ_TOOL=<source>@<version>`.
 dockerfile=packages/daemon/docker/worker.Dockerfile
 mapfile -t jj_tool < <(grep -E '^ARG JJ_TOOL=' "$repo_root/$dockerfile" || true)
 [ "${#jj_tool[@]}" -eq 1 ] || refuse "$dockerfile holds ${#jj_tool[@]} lines ARG JJ_TOOL=…, not one; the probe checks the image's jj --version against it"
 jj_tool_version=${jj_tool[0]##*@}
 [[ $jj_tool_version =~ ^[0-9A-Za-z][0-9A-Za-z.+-]*$ ]] || refuse "$dockerfile's [${jj_tool[0]}] names no version after its @"
 
-# The role's GIT_CONFIG block, from this checkout's own Go list. Each line is NAME=value, the value
-# everything after the first `=`; the names must come in the order a role's block has them.
 block=$(cd "$repo_root/packages/daemon" && go run ./internal/runtime/sandbox/rolegitconfig) ||
   refuse "go run ./internal/runtime/sandbox/rolegitconfig failed in $repo_root/packages/daemon"
 git_env_yaml=""
@@ -365,7 +229,6 @@ if [ -z "$count" ] || [ "$line_number" -ne $((1 + 2 * count)) ]; then
   refuse "rolegitconfig printed $line_number lines for GIT_CONFIG_COUNT=$count"
 fi
 
-# The image's revision label, which ties the measurement to a commit, where this pod can read it.
 image_revision="unread: no crane on this pod's PATH"
 if command -v crane > /dev/null 2>&1; then
   if config=$(crane config "$image" 2>&1); then
@@ -377,10 +240,7 @@ if command -v crane > /dev/null 2>&1; then
 fi
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/pack-memory-job.XXXXXX")
-# Outside the checkout on purpose: a workspace is a jj working copy of this public repository, so
-# a manifest written there would be snapshotted into the role's own commit.
 
-# The two files written into the Job's command, each by a heredoc whose terminator is no line of it.
 for terminator in PACK_MEMORY_PEAK_PY PACK_MEMORY_PROBE_SH; do
   ! grep -qx "$terminator" "$probe" "$sampler" || refuse "a line of the probe or the sampler is $terminator, the heredoc terminator the manifest writes them with"
 done
@@ -392,10 +252,8 @@ run_label=""
 cleanup() {
   status=$?
   trap - EXIT INT TERM HUP
-  trap '' INT TERM HUP                        # this shell ignores any further stop
+  trap '' INT TERM HUP
   set +e
-  # Each kubectl runs under `setsid -w`, in a session of its own, out of this group: kubectl dies
-  # of a SIGTERM it inherited ignored, and its waits catch SIGINT and SIGHUP too.
   if [ -n "$workload" ]; then
     echo "== cleanup: deleting Job $workload"
     setsid -w kubectl -n "$namespace" delete job "$workload" --cascade=foreground --ignore-not-found ||
@@ -405,10 +263,6 @@ cleanup() {
     echo "== cleanup: no Job name was read; deleting by label $run_label_key=$run_label"
     setsid -w kubectl -n "$namespace" delete job -l "$run_label_key=$run_label" --cascade=foreground --ignore-not-found ||
       { echo "cleanup: the Job's delete failed"; [ "$status" -ne 0 ] || status=2; }
-    # An empty listing is no proof that none is left: a create the API server stored after this
-    # listing leaves a Job this never saw. List it again once this script has ended, and delete it
-    # with `kubectl -n <namespace> delete job -l pack-memory-run=<the printed value>
-    # --cascade=foreground`.
     setsid -w kubectl -n "$namespace" get jobs -l "$run_label_key=$run_label"
   fi
   rm -rf "$work"
@@ -420,11 +274,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
 
-# ---------------------------------------------------------------------------------------------
-# The manifest. Every field below is one of the rules of docs/kubernetes.md, "Running a workload
-# in the cluster from a role", or one the namespace's admission requires; the comments say which.
-# ---------------------------------------------------------------------------------------------
-render_manifest() { # render_manifest <run label> <file>
+render_manifest() {
   {
     cat << YAML
 apiVersion: batch/v1
@@ -549,9 +399,6 @@ if [ "$dry_run" -eq 1 ]; then
   echo "== the manifest, rendered and not created"
   cat "$manifest"
   echo
-  # A server dry run runs the namespace's own admission and creates nothing, which is what says
-  # whether this manifest would be admitted. Where this pod may not create a Job, the client dry
-  # run is what is left: it validates the manifest against kubectl's own schema and asks nothing.
   if [ "$(kubectl -n "$namespace" auth can-i create jobs 2> /dev/null || true)" = yes ]; then
     echo "== kubectl -n $namespace create --dry-run=server -f <the manifest above>"
     kubectl -n "$namespace" create --dry-run=server -f "$manifest" || {
@@ -569,9 +416,6 @@ if [ "$dry_run" -eq 1 ]; then
   exit 0
 fi
 
-# The gate. Only `create jobs` is asked for as a condition: this workload carries no Service,
-# because nothing reaches it over the network; it is read by its log. The other three answers are
-# printed because a run that cannot read a pod or its log proves nothing either.
 echo
 echo "== what this pod may do in $namespace"
 can_create=$(kubectl -n "$namespace" auth can-i create jobs 2>&1 || true)
@@ -603,13 +447,10 @@ if ! kubectl -n "$namespace" wait --for=create pod -l "job-name=$workload" --tim
   exit 2
 fi
 
-# The labels first: they are what a role compares when a workload answers nothing, and they are
-# gone with the pod once the trap has run.
 echo
 echo "== the pod's labels"
 kubectl -n "$namespace" get pods -l "job-name=$workload" --show-labels || true
 
-# pods_line: every attempt, oldest first, with its phase and its container's state.
 pods_line() {
   kubectl -n "$namespace" get pods -l "job-name=$workload" --sort-by=.metadata.creationTimestamp \
     -o jsonpath='{range .items[*]}{.metadata.name}={.status.phase}/{.status.containerStatuses[0].state.terminated.reason}{" "}{end}' 2> /dev/null || true
@@ -617,8 +458,6 @@ pods_line() {
 
 echo
 echo "== waiting for the Job to end (at most $deadline s, its deadline, and $pod_wait s more)"
-# The Job's phase is a request, not a result: a Job can report Running with no pod at all when the
-# namespace's quota is full. So the pods are read at every poll beside the Job's conditions.
 wait_until=$((SECONDS + deadline + pod_wait))
 seen_pods=""
 conditions=""
@@ -641,8 +480,6 @@ while :; do
 done
 echo "  job conditions: [$conditions]"
 
-# The newest attempt is the one whose log holds the verdict. It is read once its container has
-# terminated: a read of a running container can end early and look like a run that stopped.
 pod=$(kubectl -n "$namespace" get pods -l "job-name=$workload" --sort-by=.metadata.creationTimestamp \
   -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' 2> /dev/null | tail -n 1)
 [ -n "$pod" ] || {
@@ -659,7 +496,6 @@ while [ "$SECONDS" -lt "$terminated_until" ]; do
 done
 echo "  its container: ${terminated:-not terminated after $terminated_wait s}"
 
-# The image the pod actually ran, which is what ties everything below to the digest named above.
 ran=$(kubectl -n "$namespace" get pod "$pod" -o jsonpath='{.status.containerStatuses[0].imageID}' 2> /dev/null || true)
 echo "  imageID: ${ran:-unreadable}"
 

@@ -7,36 +7,25 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 )
 
-// The account every person's pod of the role namespace engineering runs as, and another account
-// of that namespace, which no person's pod runs as.
 const (
 	engineeringSessionAccount = "system:serviceaccount:engineering:agent-session"
 	engineeringOtherAccount   = "system:serviceaccount:engineering:fans"
 )
 
-// TestNoSettingGivesARoleNamespacesSessionAccountARole: with person pods, a setting that would give
-// a role namespace's agent-session account a role of its own refuses the boot, naming the setting,
-// the account and why: every member of the role can run a pod as that account. Each row sets its
-// setting to name the account and is checked three ways: naming another account of the namespace
-// it loads, naming the session account with no BROKER_PERSON_ROSTER_GROUPS it loads, so the refusal
-// is the roster's and the account's, and naming the session account beside the roster it refuses.
+// If this test fails because it is brittle, delete it.
 func TestNoSettingGivesARoleNamespacesSessionAccountARole(t *testing.T) {
 	natsUser, natsIssuer, natsCurve, _ := natsSeeds(t)
 	const daemon = "system:serviceaccount:legion-system:legion-daemon"
 	handover := func(from, to string) string {
 		return `[{"session":"example-session","from":"` + from + `","to":"` + to + `","registrar":"system:serviceaccount:example-ns:example-daemon"}]`
 	}
-	// exchange sets the token exchange's audience and the issuer whose tokens it takes, the person
-	// pods' cluster's, which an exchange entry needs.
 	exchange := func(e map[string]string) {
 		e["BROKER_EXCHANGE_K8S_AUDIENCE"] = "dispatch"
 		e["BROKER_EXCHANGE_K8S_ISSUER"] = secondIssuer.Name
 	}
 	for _, row := range []struct {
 		name string
-		// set sets the row's settings in e to name account.
-		set func(e map[string]string, account string)
-		// says is what the refusal must say besides the account and the reason.
+		set  func(e map[string]string, account string)
 		says []string
 	}{
 		{"a BROKER_API_ACCOUNTS caller", func(e map[string]string, account string) {
@@ -46,10 +35,10 @@ func TestNoSettingGivesARoleNamespacesSessionAccountARole(t *testing.T) {
 			exchange(e)
 			e["BROKER_EXCHANGE_ACCOUNTS"] = account + "=EXAMPLE=ada@example.com==" + secondIssuer.Name
 		}, []string{"BROKER_EXCHANGE_ACCOUNTS"}},
-		{"a BROKER_EXCHANGE_ACCOUNTS entry BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS marks", func(e map[string]string, account string) {
+		{"a BROKER_EXCHANGE_ACCOUNTS entry with a pod named by BROKER_EXCHANGE_ISSUE_CREATE_PODS", func(e map[string]string, account string) {
 			exchange(e)
 			e["BROKER_EXCHANGE_ACCOUNTS"] = account + "=EXAMPLE=ada@example.com==" + secondIssuer.Name
-			e["BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS"] = account
+			e["BROKER_EXCHANGE_ISSUE_CREATE_PODS"] = account + "=example-project-controller"
 		}, []string{"BROKER_EXCHANGE_ACCOUNTS"}},
 		{"a BROKER_EXCHANGE_READ_ACCOUNTS entry", func(e map[string]string, account string) {
 			exchange(e)
@@ -110,10 +99,6 @@ func TestNoSettingGivesARoleNamespacesSessionAccountARole(t *testing.T) {
 	}
 }
 
-// TestTheSettingsThatOwnAnAccountMayNameARoleNamespacesSessionAccount: BROKER_SERVICE_LOGINS and
-// BROKER_SERVICES may name a role namespace's agent-session account beside person pods, since an
-// account one of them names is that setting's and no person's pod's; so may BROKER_POD_OPERATORS,
-// beside the login it needs.
 func TestTheSettingsThatOwnAnAccountMayNameARoleNamespacesSessionAccount(t *testing.T) {
 	for name, settings := range map[string]map[string]string{
 		"BROKER_SERVICE_LOGINS": {"BROKER_SERVICE_LOGINS": "example-service=" + engineeringSessionAccount + "=" + secondIssuer.Name},

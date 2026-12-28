@@ -11,12 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A fresh answer a reader gets is what the entry held while the cache's lock was held, so a
-// refresh of the same entry that writes it at the same moment races nothing. The clock goes back
-// after the refresh starts, so a reader finds the entry fresh while the refresh is in flight, and
-// the refresh is let go as that reader starts. Run under -race, a reader that copied the entry
-// after the unlock races the refresh's write whenever the reader takes the lock first, which
-// fifty rounds make all but certain.
 func TestAFreshReadIsTheEntryAsTheLockHeldIt(t *testing.T) {
 	for round := range 50 {
 		start := time.Now()

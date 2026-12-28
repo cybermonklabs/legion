@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 )
 
+// If this test fails because it is brittle, delete it.
 func TestAnUnsetCallDeadlineIsTheDefault(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {

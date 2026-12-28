@@ -52,7 +52,7 @@ func TestCoverageReadsNoWindowsTextAfterAnEmbedderChangeDropsEveryVector(t *test
 	if dropped == 0 {
 		t.Fatalf("the identity step dropped no vector; the corpus holds none of another identity than %s", newIdentity)
 	}
-	mustExec(t, database.Pool, `analyze embeddings`)
+	mustMaintain(t, database.Pool, `analyze embeddings`)
 
 	plan := explainPlanned(t, database)
 	if explaintest.SeqScansRelation(t, plan, "embeddings") {

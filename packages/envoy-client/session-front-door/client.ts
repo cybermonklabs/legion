@@ -1,34 +1,38 @@
-import type { BrokerEnvironment } from "@legion/cipher-client/environment";
-import {
-  RegistrationPendingError,
-  TradeRetryingError,
-  TradeUnansweredError,
-} from "@legion/cipher-client/token-errors";
+import { request } from "node:https";
+import type { TLSSocket } from "node:tls";
 import type { RequestCredential } from "../src/bearer";
-import { brokerCredential } from "../src/broker-credential";
+import {
+  DPOP_KEY_FILE_VAR,
+  fileTokenCredential,
+  TOKEN_FILE_VAR,
+  type TokenFiles,
+} from "../src/file-token-credential";
 
-/**
- * Whether the broker could give no token for now while its trade goes on (cipher-client's own
- * words for each: no answer, a refused connection, a 5xx, a pod session not registered yet): the
- * front door is then out of reach as surely as a refused connection. A final refusal is not one.
- */
-function isTradeGoingOn(error: unknown): boolean {
-  return (
-    error instanceof TradeRetryingError ||
-    error instanceof RegistrationPendingError ||
-    error instanceof TradeUnansweredError
-  );
-}
+export const CHUNK_BYTES = 4 * 1024 * 1024;
+export const ANSWER_MS = 10_000;
+
+export type Environment = Readonly<Record<string, string | undefined>>;
+export type Headers = Readonly<Record<string, string>>;
+export type Body = string | Buffer | AsyncIterable<Buffer>;
+export type PeerCertificate = { subject: string; subjectAltName: string; fingerprint256: string };
+export type Reply<T> = {
+  status: number;
+  code: string;
+  body: T;
+  servedBy: string | null;
+  peer: PeerCertificate | null;
+};
+export type LeaseAnswer = { held: boolean; mine: boolean; host: string; pid: number };
+
+export class FrontDoorConfigError extends Error {}
 
 export class FrontDoorError extends Error {
   constructor(
     readonly status: number,
     readonly code: string,
-    message: string,
-    /** The refusal's JSON answer, with the fields a code adds (a CONFLICT's sizes, a LEASE_LOST's session). */
-    readonly detail: Readonly<Record<string, unknown>> = {}
+    readonly detail: Readonly<Record<string, unknown>>
   ) {
-    super(`${code}: ${message}`);
+    super(code);
     this.name = "FrontDoorError";
   }
 }
@@ -40,90 +44,274 @@ export class FrontDoorTransportError extends Error {
   }
 }
 
-/**
- * The front door's refusal of a session file over its 64 MiB limit, as an error naming the file
- * (`path` in its answer, else `fallbackPath`), or none when `error` is any other. Its message keeps
- * the code first, as every refusal's does, so a reader of the importer's line still finds it.
- */
-export function fileTooLarge(error: unknown, fallbackPath?: string): Error | undefined {
-  if (!(error instanceof FrontDoorError) || error.status !== 413) return undefined;
-  if (error.code !== "FILE_TOO_LARGE") return undefined;
-  const path = typeof error.detail.path === "string" ? error.detail.path : fallbackPath;
-  const file = path === undefined ? "a session file" : `session file ${path}`;
-  return new Error(
-    `FILE_TOO_LARGE: ${file} is over the session store's 64 MiB limit for one file`,
-    {
-      cause: error,
+export function originFrom(env: Environment): URL {
+  const value = env.OMP_SESSION_FRONT_DOOR_URL?.trim();
+  const url = value ? URL.parse(value) : null;
+  if (
+    url?.protocol !== "https:" ||
+    url.username ||
+    url.password ||
+    url.pathname !== "/" ||
+    url.search ||
+    url.hash
+  ) {
+    throw new FrontDoorConfigError("Set OMP_SESSION_FRONT_DOOR_URL to an HTTPS origin.");
+  }
+  return url;
+}
+
+export function filesFrom(env: Environment): TokenFiles {
+  const tokenFile = env[TOKEN_FILE_VAR];
+  const keyFile = env[DPOP_KEY_FILE_VAR];
+  if (!tokenFile || !keyFile) {
+    throw new FrontDoorConfigError(`Set ${TOKEN_FILE_VAR} and ${DPOP_KEY_FILE_VAR}.`);
+  }
+  return { tokenFile, keyFile };
+}
+
+export function isStagingOrigin(url: URL): boolean {
+  const [, environment] = url.hostname.replace(/\.+$/, "").toLowerCase().split(".");
+  return url.port === "" && environment === "staging";
+}
+
+export function isFixtureOrigin(url: URL): boolean {
+  return isStagingOrigin(url) || ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+}
+
+export function uploadHeaders(uploadId: string, offset: number): Headers {
+  return {
+    "Omp-Op-Params": Buffer.from(JSON.stringify({ uploadId, offset })).toString("base64url"),
+  };
+}
+
+export async function stageUpload(
+  send: (uploadId: string, offset: number, chunk: Buffer) => Promise<{ size: number }>,
+  uploadId: string,
+  data: Buffer
+): Promise<void> {
+  let offset = 0;
+  do {
+    const end = Math.min(offset + CHUNK_BYTES, data.length);
+    const answer = await send(uploadId, offset, data.subarray(offset, end));
+    if (answer.size !== end) throw new Error("The store reported a different staged length.");
+    offset = end;
+  } while (offset < data.length);
+}
+
+export async function consumeTranscript<
+  T extends { status: number; body?: Readonly<Record<string, unknown>> },
+>(
+  path: string,
+  first: T,
+  from: (params: object) => Promise<T>,
+  visit?: (chunk: string | Buffer) => void
+): Promise<{ complete: boolean; bytes: number; reply: T }> {
+  const size = first.body?.size;
+  const content = first.body?.content;
+  if (
+    first.status !== 200 ||
+    first.body?.found !== true ||
+    typeof content !== "string" ||
+    typeof size !== "number" ||
+    !Number.isSafeInteger(size) ||
+    size < 0
+  ) {
+    return { complete: false, bytes: 0, reply: first };
+  }
+  let bytes = Buffer.byteLength(content);
+  visit?.(content);
+  while (bytes < size) {
+    const maxBytes = Math.min(size - bytes, CHUNK_BYTES);
+    const reply = await from({ path, offset: bytes, maxBytes, titled: { start: bytes, maxBytes } });
+    const page = reply.body;
+    if (reply.status !== 200 || !page || page.size !== size || typeof page.text !== "string") {
+      return { complete: false, bytes, reply };
     }
-  );
+    const data = Buffer.from(page.text, "base64");
+    if (data.length === 0 || data.length > maxBytes) return { complete: false, bytes, reply };
+    bytes += data.length;
+    visit?.(data);
+  }
+  return { complete: bytes === size, bytes, reply: first };
 }
 
 export class FrontDoorClient {
-  readonly #baseUrl: string;
-  readonly #credential: RequestCredential;
+  readonly #credential: RequestCredential | undefined;
 
-  constructor(baseUrl: string, env: BrokerEnvironment, session?: string) {
-    if (!baseUrl.trim()) throw new Error("OMP_SESSION_FRONT_DOOR_URL is required");
-    const url = new URL(baseUrl.trim());
-    // Each request carries a token; over plain http it would cross the network readable. Plain http
-    // goes only to the names a stand-in on this machine answers on, as slack-post's allowedAPIURL.
-    const loopback = ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname);
-    if (url.protocol !== "https:" && !(url.protocol === "http:" && loopback)) {
-      throw new Error(
-        `the session front door's URL must be https, or http to 127.0.0.1, localhost or [::1], not ${url.protocol}//${url.host}`
-      );
-    }
-    this.#baseUrl = url.toString().replace(/\/+$/, "");
-    this.#credential = brokerCredential(env, session);
+  constructor(
+    readonly origin: URL,
+    files?: TokenFiles,
+    readonly ca?: string
+  ) {
+    if (origin.protocol !== "https:") throw new FrontDoorConfigError("The store requires HTTPS.");
+    this.#credential = files && fileTokenCredential(files, origin.origin);
   }
 
-  /** One call; `signal` ends it, request and answer, as a transport failure. */
-  async post<T>(op: string, body: BodyInit, contentType: string, signal?: AbortSignal): Promise<T> {
-    const url = `${this.#baseUrl}/v1/${op}`;
-    let credentialHeaders: Awaited<ReturnType<RequestCredential["headers"]>>;
+  static fromEnv(env: Environment, ca?: string): FrontDoorClient {
+    return new FrontDoorClient(originFrom(env), filesFrom(env), ca);
+  }
+
+  url(op: string): string {
+    return `${this.origin.origin}/v1/${op}`;
+  }
+
+  async credential(op: string): Promise<Headers> {
+    if (!this.#credential) throw new FrontDoorConfigError("The store requires credential files.");
     try {
-      credentialHeaders = await this.#credential.headers("POST", url);
+      return await this.#credential.headers("POST", this.url(op));
     } catch (error) {
-      if (isTradeGoingOn(error)) throw new FrontDoorTransportError(error);
-      throw error;
-    }
-    let response: Response;
-    try {
-      response = await fetch(url, {
-        method: "POST",
-        headers: { ...credentialHeaders, "Content-Type": contentType },
-        body,
-        redirect: "error",
-        signal,
+      throw new FrontDoorConfigError("Cannot read the session token or proof key.", {
+        cause: error,
       });
-    } catch (error) {
-      throw new FrontDoorTransportError(error);
     }
-    if (!response.ok) {
-      const parsed: unknown = await response.json().catch(() => ({}));
-      const detail = (parsed && typeof parsed === "object" ? parsed : {}) as Record<
-        string,
-        unknown
-      >;
-      const code = typeof detail.code === "string" ? detail.code : `HTTP_${response.status}`;
-      if (response.status === 401 && code === "TOKEN_NOT_ACTIVE") {
-        this.#credential.stale?.(undefined, credentialHeaders);
-      }
-      throw new FrontDoorError(
-        response.status,
-        code,
-        typeof detail.message === "string" ? detail.message : response.statusText,
-        detail
+  }
+
+  async reply<T>(
+    op: string,
+    body: Body,
+    options: {
+      headers?: Headers;
+      credential?: Headers;
+      signal?: AbortSignal;
+      contentType?: string;
+      allowNonJson?: boolean;
+    } = {}
+  ): Promise<Reply<T>> {
+    const send = (credential: Headers) =>
+      this.#send<T>(
+        op,
+        body,
+        {
+          ...options.headers,
+          ...credential,
+          "Content-Type": options.contentType ?? "application/json",
+        },
+        options.signal,
+        options.allowNonJson
       );
+    if (options.credential !== undefined) return send(options.credential);
+    const first = await send(await this.credential(op));
+    if (
+      first.status === 401 &&
+      first.code === "PROOF_INVALID" &&
+      (typeof body === "string" || Buffer.isBuffer(body))
+    ) {
+      return send(await this.credential(op));
     }
+    return first;
+  }
+
+  async #send<T>(
+    op: string,
+    body: Body,
+    headers: Headers,
+    signal?: AbortSignal,
+    allowNonJson = false
+  ): Promise<Reply<T>> {
     try {
-      return (await response.json()) as T;
+      const { promise, resolve, reject } = Promise.withResolvers<Reply<T>>();
+      const scalar = typeof body === "string" || Buffer.isBuffer(body);
+      let answered = false;
+      const outgoing = request(
+        this.url(op),
+        {
+          method: "POST",
+          rejectUnauthorized: true,
+          ...(this.ca === undefined ? {} : { ca: this.ca }),
+          signal,
+          headers: scalar ? { ...headers, "Content-Length": Buffer.byteLength(body) } : headers,
+        },
+        (incoming) => {
+          answered = true;
+          const status = incoming.statusCode ?? 0;
+          const cert = (incoming.socket as TLSSocket).getPeerCertificate();
+          const commonName = cert?.subject?.CN;
+          const peer = cert?.fingerprint256
+            ? {
+                subject: Array.isArray(commonName) ? commonName.join(", ") : (commonName ?? ""),
+                subjectAltName: cert.subjectaltname ?? "",
+                fingerprint256: cert.fingerprint256,
+              }
+            : null;
+          const servedBy = incoming.headers["omp-served-by"];
+          incoming.on("error", reject);
+          incoming.on("aborted", () =>
+            reject(new Error("The store ended the response before sending its answer."))
+          );
+          incoming.setEncoding("utf8");
+          let text = "";
+          incoming.on("data", (chunk: string) => {
+            text += chunk;
+          });
+          incoming.on("end", () => {
+            let detail: Record<string, unknown> = {};
+            try {
+              const value: unknown = JSON.parse(text);
+              if (typeof value !== "object" || value === null || Array.isArray(value)) {
+                throw new Error("Expected a JSON object.");
+              }
+              detail = value as Record<string, unknown>;
+            } catch (error) {
+              if (!allowNonJson && status >= 200 && status < 300) {
+                reject(error);
+                return;
+              }
+            }
+            const code =
+              typeof detail.code === "string" && /^[A-Z][A-Z0-9_]*$/.test(detail.code)
+                ? detail.code
+                : status === 200
+                  ? "OK"
+                  : `HTTP_${status}`;
+            resolve({
+              status,
+              code,
+              body: detail as unknown as T,
+              peer,
+              servedBy: typeof servedBy === "string" ? servedBy : null,
+            });
+          });
+        }
+      );
+      outgoing.on("error", reject);
+      if (scalar) {
+        outgoing.end(body);
+      } else {
+        void (async () => {
+          for await (const chunk of body) {
+            if (answered || outgoing.destroyed) break;
+            const { promise, resolve, reject } = Promise.withResolvers<void>();
+            outgoing.write(chunk, (error) => (error ? reject(error) : resolve()));
+            await promise;
+          }
+          outgoing.end();
+        })().catch((error: Error) => outgoing.destroy(error));
+      }
+      return await promise;
     } catch (error) {
       throw new FrontDoorTransportError(error);
     }
+  }
+
+  async #ok<T>(reply: Promise<Reply<T>>): Promise<T> {
+    const result = await reply;
+    if (result.status === 200) return result.body;
+    if (result.status >= 300 && result.status < 400) {
+      throw new FrontDoorTransportError(new Error("The session store redirected the request."));
+    }
+    throw new FrontDoorError(result.status, result.code, result.body as Record<string, unknown>);
   }
 
   json<T>(op: string, body: object, signal?: AbortSignal): Promise<T> {
-    return this.post<T>(op, JSON.stringify(body), "application/json", signal);
+    return this.#ok(this.reply<T>(op, JSON.stringify(body), { signal }));
+  }
+
+  upload(uploadId: string, offset: number, chunk: Buffer): Promise<{ size: number }> {
+    return this.#ok(
+      this.reply<{ size: number }>("upload", chunk, {
+        headers: uploadHeaders(uploadId, offset),
+        contentType: "application/octet-stream",
+      })
+    );
   }
 }

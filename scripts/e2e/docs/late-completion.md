@@ -10,7 +10,7 @@
   the finished tester, given a second turn the same way, calls `handoff_complete` again with the same report, and the call is answered `409 HANDOFF_ALREADY_RECORDED` in one request;
   the reviewer the pass started submits its approval through the tool's `submit_review` in its turn, which the daemon posts as the review App and records, moving the issue to `accepting`, then completes in the same turn with its report, and the completion is taken and the daemon writes the review record, which `GET /legion/v1/state` shows on the reviewer's phases row, with the issue still in `accepting`;
   and the architect signs off through its real tool, starting the merger, whose first completion is held until the merge moves the issue to `verifying`, then taken without a handoff record, clearing the owed mark and recording its actual run/entry receipt; a repeat is refused `409 HANDOFF_ALREADY_RECORDED`, and a completion at another commit after the merger's step ended is refused `409 HANDOFF_NOT_CURRENT_PHASE`.
-  Needs an Oh My Pi (`LEGION_OMP_PATH`), `jj`, `git` and `bun`, and under `--claude` a Claude Code (`LEGION_TEST_CLAUDE`); no cluster, no GitHub and no tmux, and with no argument no Claude Code, so a Legion pod, a devbox and `e2e.yaml`'s hosted runner all run the default mode
+  Needs Oh My Pi (`LEGION_OMP_PATH`), `jj`, `git` and `bun`; `--claude` also needs Claude Code (`LEGION_TEST_CLAUDE`).
 
 ```sh
 LEGION_OMP_PATH=/opt/omp/bin/omp \
@@ -30,13 +30,16 @@ A finished implementer that completes again with its report while the issue is i
 A finished tester that completes again is answered the same in one request, and a reviewer whose own approval moved the issue to `accepting` before it completed has its completion taken, and the daemon writes its review record.
 Unit tests already hold each half: `packages/pi-shared/src/handoff-record.test.ts` the commit the tool sends for a phase its claim has left, and `internal/api/handoff_test.go` and `internal/workflow/handoff_test.go` what the route and the engine answer such a completion.
 None of them runs the tool a pane loads against the daemon a pane talks to, and that is what this proof is for.
-It runs on any Linux host with `go`, `awk`, `tar`, `jj`, `git`, `bun` (after `bun install` at the checkout's root) and `python3` (for [`lib/loopback-dsn.py`](./lib/loopback-dsn.md#libloopback-dsnpy)) — no Docker, no cluster, no kube context, no GitHub and no tmux, and with no argument no Claude Code, so a Legion pod, a devbox and `e2e.yaml`'s hosted runner all run the default mode.
+It runs on Linux with `go`, `awk`, `tar`, `jj`, `git`, Bun with the checkout's dependencies, and `python3`.
+It needs no Docker, cluster, GitHub or tmux.
 `LEGION_OMP_PATH` is required and means what it means for [`claim-compaction.sh`](./claim-compaction.md#claim-compactionsh).
 `--claude` also needs `LEGION_TEST_CLAUDE`, an executable Claude Code, and takes `LEGION_TEST_OMP` as `LEGION_OMP_PATH` only when `LEGION_OMP_PATH` is unset.
 `LEGION_TEST_PG_DSN` is required, its host must be loopback, and, as for [`handoff-records.sh`](./handoff-records.md#handoff-recordssh), the driver also creates Dispatch's own database on that server, so the DSN's role must be allowed to create databases and the server must offer `pgvector`.
 The broker is the run's own.
-In CI, `ci.yaml`'s `test-x86_64` job runs the test of the Claude Code mode through Bazel (`//packages/daemon/internal/daemon:daemon_step_models_chain_test`) and not through this script.
-There the job's PostgreSQL service is the store, the job's `install-omp` names `LEGION_TEST_OMP`, the target's declared `claude` tool names `LEGION_TEST_CLAUDE` (`bazel/tools/defs.bzl`; no job installs Claude Code), and, with `LEGION_E2E_NATS_URL` unset, the test takes the package's own broker (`workflowNATS`).
+The Bazel target `//packages/daemon/internal/daemon:daemon_step_models_chain_test` tests the Claude Code mode without this script.
+The target starts its own PostgreSQL store.
+The target's declared `omp` and `claude` tools name `LEGION_TEST_OMP` and `LEGION_TEST_CLAUDE` (`bazel/tools/defs.bzl`), so no job installs either for it.
+With `LEGION_E2E_NATS_URL` unset, the test takes the package's own broker (`workflowNATS`).
 The target's runner, `packages/daemon/internal/daemon/step-models-chain-run.sh`, sets `LEGION_E2E_DAEMON_LOG` to a file in the evidence directory it makes for `TestStepModelsLive`, which runs after this test, so this test makes `late-completion/` inside that directory first and writes its daemon, Dispatch and pane logs there, apart from that test's own.
 The proof waits on no clock of its own beyond the 3 s it watches after each completion for a second request.
 The four checks are [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md#liblive-daemon-proofsh)'s;
@@ -97,10 +100,9 @@ the run's work directory, the driver binary among it, is under `TMPDIR` too.
 
 ## Explicit server and plugin trees
 
-The default invocation keeps the same-tree, in-process daemon and local runtime used by the hosted runner.
+The default invocation uses a same-tree, in-process daemon and local runtime.
 An explicit `--server-ref REF` or `--plugins-ref OLD` selects the real-host Job route instead.
 These modes need a real `tmux` executable and use an isolated tmux socket, HOME, state directory and workspace under the run's `TMPDIR`.
-They do not change the hosted entry in `.github/e2e-scripts.json`.
 
 Explicit-tree runs require a clean committed client/driver checkout and independently supplied expected commits/trees before any build.
 Set `TWO_TREE_EXPECT_CLIENT_COMMIT` and `TWO_TREE_EXPECT_CLIENT_TREE` from the pushed H record.
@@ -194,7 +196,7 @@ It uses the same three build slots: `Old` is the actual OLD release, `Server` is
 The independent expected commit/tree declarations above still bind each slot.
 Without this flag, the existing two-boot and rollback routes keep their behavior.
 The seed input has no new field.
-Each selected release builds its native seed API adapter; its seed-source digest hashes the selected base and adapter, not a modern template substituted for OLD.
+Each selected release builds its native seed API adapter; its seed-source digest hashes the selected base, adapter and engine form, not a modern template substituted for OLD.
 
 On each of the two isolated stores, OLD starts the actual working turn.
 The driver retains that same OLD claim, generation, incarnation, session, pane, shim, host, process start, selected package paths/digests and pending delivery/run/entry through boot(R,R) and then boot(H,H).

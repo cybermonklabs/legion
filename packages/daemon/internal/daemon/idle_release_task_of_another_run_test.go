@@ -9,25 +9,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The first of dispatch://INFRA-2746 R1's two exceptions at the release of a pod (check
-// c-idle-keeps-nothing-for-a-claim-that-owes-nothing, holdsUndeliveredEntryTask): a released
-// claim behind its entry keeps its backstop only for an undelivered task of the issue's run and
-// phase that it still works (supervise.Delivery.StillWorked, which admission's owed-entry repair
-// reads too). The second, a task of news alone (holdsUndeliveredNewsTask), is the fifth control
-// of TestIdleOfAClaimThatOwesNothingStillGetsABackstopOnItsReleaseForAnUndeliveredTaskOfItsEntry,
-// whose rows hold a news task of another run or of another phase as well. A claim behind its
-// entry that holds an unconfirmed task of another phase or of no run is not passed over by that
-// repair, which sends it its row's entry's task, and that send is what brings its pod back: its
-// release arms no backstop. The two rows of another phase or of no run fail if the exception reads
-// the task's confirmation alone
-// (p.ConfirmedAt.IsZero()) in place of StillWorked, which no row of
-// TestIdleOfAClaimThatOwesNothingStillGetsABackstopOnItsReleaseForAnUndeliveredTaskOfItsEntry
-// tells apart.
 func TestIdleOfAClaimThatOwesNothingGetsNoBackstopForATaskOfAnotherRunOrPhase(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
-		name string
-		// generation and at are the run and the phase of the task the worker holds unconfirmed.
+		name       string
 		generation uint64
 		at         phase.Phase
 	}{
@@ -37,8 +22,6 @@ func TestIdleOfAClaimThatOwesNothingGetsNoBackstopForATaskOfAnotherRunOrPhase(t 
 		t.Run(c.name, func(t *testing.T) {
 			r := newPauseRig(t)
 			r.standAt(phase.Implementing)
-			// The worker took entry 1 and holds a task of entry 2 unconfirmed, while its row stands
-			// on entry 3: it is behind its entry.
 			worker := r.claim(claim.RoleImplementer, supervise.StateSuspended)
 			task := undeliveredTask(c.at, 2)
 			task.Generation = c.generation
@@ -48,8 +31,6 @@ func TestIdleOfAClaimThatOwesNothingGetsNoBackstopForATaskOfAnotherRunOrPhase(t 
 
 			runner := &outbox{pool: r.pool, records: r.pauses.records, trees: r.st, project: "legion", backstop: time.Hour,
 				now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
-			// The issue as the release's teardown reads it, in implementing at run 1 with its
-			// running step.
 			issue, err := runner.issue(r.ctx, pauseIssue)
 			if err != nil {
 				t.Fatalf("read %s as the teardown does: %v", pauseIssue, err)

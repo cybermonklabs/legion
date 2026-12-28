@@ -1,9 +1,5 @@
 #!/usr/bin/env bash
-# A stale registration does not stop an old reader, so its graph must outlive its registry row.
-# This proof resets only an explicitly supplied disposable loopback database.
-# See docs/dispatch-historical-search-two-builds.md for inputs and opt-in negative controls.
 set -euo pipefail
-# The agent bearer passes through printf's arguments, which an inherited xtrace would print.
 set +x
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -25,21 +21,19 @@ timeout_hook=''
 # shellcheck source-path=SCRIPTDIR source=lib/two-builds.sh
 . "$root/scripts/e2e/lib/two-builds.sh"
 
-base_port=${HISTORICAL_TWO_BUILDS_BASE_PORT:-19101}
-head_port=${HISTORICAL_TWO_BUILDS_HEAD_PORT:-19102}
-envoy_port=${HISTORICAL_TWO_BUILDS_ENVOY_PORT:-19103}
+base_port=${HISTORICAL_TWO_BUILDS_BASE_PORT:-}
+head_port=${HISTORICAL_TWO_BUILDS_HEAD_PORT:-}
+envoy_port=${HISTORICAL_TWO_BUILDS_ENVOY_PORT:-}
 control=${HISTORICAL_TWO_BUILDS_CONTROL:-}
 call_seconds=30
 two_builds_setup 'dispatch historical search two builds e2e' "$@"
 
-# psql_env reads the DSN through the variable's name, so no line here carries the password.
 sql() { psql_env database_url -X -q -v ON_ERROR_STOP=1 "$@"; }
 scalar() { sql -tA "$@"; }
 database_now() {
   scalar -c "select to_char(clock_timestamp() at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')"
 }
 
-# The registry counts a process live for processes.LiveWindow, 15 s, after its last heartbeat.
 live_window="interval '15 seconds'"
 
 historical_prerequisites() {
@@ -65,9 +59,6 @@ historical_prerequisites() {
   head_source=$head_sha
   [ "$control" != head-without-reader-change ] || head_source=$base_sha
   [ -z "$control" ] || note "negative control $control: this run must fail (the document names the line it fails with)"
-  # A head that lists embeddings_cosine among its retired indexes drops that graph once it serves
-  # (packages/envoy/internal/dispatch/store/retired_indexes.go), so this proof's graph checks could
-  # never pass there: it proves a pair of builds from before the retirement.
   local retired
   retired=$(git -C "$root" show "$head_source:packages/envoy/internal/dispatch/store/retired_indexes.go" 2>/dev/null) || retired=''
   if grep -q 'name: *"embeddings_cosine"' <<<"$retired"; then
@@ -75,7 +66,6 @@ historical_prerequisites() {
   fi
 }
 
-# Keeping each response separates a bad HTTP answer from a bad persisted search record.
 answer_count=0
 answer_status=''
 answer_file=''
@@ -88,7 +78,6 @@ fetch() {
   printf '%s\n' "$answer_status" >"$answer_file.status"
 }
 
-# The head-without-reader-change control runs the base source twice, under distinct instances.
 base_instance=''
 identify() {
   local name=$1 url=$2 commit=$3 served instance
@@ -106,7 +95,6 @@ identify() {
   note "the $name build serves commit $commit on $url as registry instance $instance"
 }
 
-# Exact scans can answer this tiny corpus even after a graph drop or replacement.
 graph_first=''
 graph_check() {
   local graph
@@ -127,7 +115,6 @@ graph_check() {
   note "embeddings_cosine is the index of its first reading, valid, ready and live: $graph"
 }
 
-# Coverage can precede the tick that creates windows, so require vectors for the seeded owners too.
 coverage_reading=''
 owners_lacking=''
 owners_embedded() {
@@ -169,7 +156,6 @@ cut_reached() {
 }
 report_fill() { note "the last search at the cut answered $answer_status: $(cat "$answer_file" 2>/dev/null)"; }
 
-# A search of the present reads the search engine, which indexes a new comment after its write.
 late_comment=''
 present_finds_late() {
   fetch "$head_url/api/v1/search/results?q=quasar%20drift&kind=comment&keywords_only=true&limit=50" present
@@ -229,7 +215,6 @@ if (statement === "keyword") {
 console.log(`record: shape ${record.shape}, steps ${steps.join(",")}, embed_us ${record.embed_us}, embedder ${record.embedder}`);
 '
 
-# Search records are stored after the HTTP response, so their reads need a bounded wait.
 record_file=''
 record_ready() {
   scalar -c "select row_to_json(r) from search_records r where r.id = '$1'" >"$record_file" && [ -s "$record_file" ]
@@ -289,7 +274,6 @@ registry_state() {
     from server_processes where instance = '$base_instance'), 'pruned')"
 }
 
-# Bracketing a successful request with registry reads proves it served in the requested state.
 serve_until_registry() {
   local want=$1 limit=$2 began=$SECONDS before after
   while :; do
@@ -316,9 +300,6 @@ two_builds_prerequisites \
 pass
 
 begin build
-# The shared build stamps each binary with the commit it is built from, which this proof reads back
-# from /healthz and from each build's registry row; the head is head_source's, this checkout's HEAD
-# or, for the head-without-reader-change control, the base commit's tree again.
 two_builds_build dispatch-historical-search-two-builds "$head_source"
 mkdir -p "$work/answers" "$work/records"
 {
@@ -340,7 +321,9 @@ begin fake-envoy
 two_builds_fake_envoy
 pass
 
+begin identity
 two_builds_identity
+pass
 
 begin base-build
 start_server base "$work/bin/dispatch-base" "$base_port" DISPATCH_DEV_EMBEDDER=1
@@ -357,7 +340,6 @@ owner=historical-owner@example.com
 sign_in "$owner" || fail "the base build did not sign $owner in"
 call POST /api/v1/projects "{\"key\":\"HIST\",\"name\":\"Historical search\",\"default_assignee\":\"$owner\",$actor}" >/dev/null ||
   fail "the base build refused the project HIST"
-# One shared word clears the dev cosine floor but not the keyword query's two-word AND.
 lexical_key=$(call POST /api/v1/issues "{\"project\":\"HIST\",\"title\":\"Quasar drift\",\"spec\":\"Quasar drift.\",$actor}" |
   json_field key) || fail "the base build refused the lexical issue"
 meaning_key=$(call POST /api/v1/issues "{\"project\":\"HIST\",\"title\":\"Quasar\",\"spec\":\"Quasar.\",$actor}" |
@@ -438,7 +420,6 @@ graph_check
 pass
 
 begin lapsed-registration
-# Only this instance's registry writes are suppressed; its request pool remains untouched.
 sql -v instance="$base_instance" >>"$work/registry-fixture.txt" <<'SQL'
 create function historical_proof_hold_registration() returns trigger language plpgsql as $$
 begin
@@ -462,7 +443,6 @@ sql -c "update server_processes set heartbeat_at = clock_timestamp() - interval 
   >>"$work/registry-fixture.txt"
 note "fixture: the base row's heartbeat moved 11 minutes back, past the prune age of 10; the servers' own prune deletes it"
 serve_until_registry pruned 180
-# Leave time for a post-prune heartbeat before proving the row is still absent.
 sleep 6
 base_reads
 head_reads

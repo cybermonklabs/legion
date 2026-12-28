@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bodybudget"
 )
 
-// recordingObserver keeps each delivery the route tells it of, and fails with err.
 type recordingObserver struct {
 	events []string
 	refs   []string
@@ -24,9 +23,7 @@ func (o *recordingObserver) Observe(_ context.Context, event string, body map[st
 	return o.err
 }
 
-// The GitHub route tells the merge-state requester of each delivery it published, as GitHub sent
-// it, after the publish; a requester that fails fails the delivery, so GitHub's redelivery sends it
-// again; a CI delivery, which the route records and does not publish, is not told.
+// If this test fails because it is brittle, delete it.
 func TestGitHubHandlerTellsTheMergeStateRequesterOfEachPublishedDelivery(t *testing.T) {
 	post := func(t *testing.T, observer *recordingObserver, pub *mockPublisher, event, delivery, body string) int {
 		t.Helper()

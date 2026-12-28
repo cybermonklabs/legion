@@ -15,7 +15,7 @@ At the next roll forward, `20261117064152_step_starts_roll_forward` copies the k
 Every image from the release that records each step on applies that migration, so a release older than this one would refuse such a row at every attempt.
 Run [step_variant_way_back.sql](../../../packages/daemon/internal/store/step_variant_way_back.sql) with the daemon of the project that rolls back stopped, before its earlier image is pinned, with `<PROJECT>` replaced by the project's key: `project` in its `legion.yaml`, the part of each of its issue keys before the hyphen, such as `LEGION`.
 
-From the repository root, print the procedure for inspection with the project's key in place of `LEGION`, then run it through the credential-free URL and `PGPASSFILE` described in [Reaching the daemon's database by hand](../../kubernetes.md#reaching-the-daemons-database-by-hand):
+From the repository root, print the procedure for inspection with the project's key in place of `LEGION`, then run it through the credential-free URL and `PGPASSFILE` described in [Reaching the daemon's database by hand](../../kubernetes/reaching-the-daemons-database-by-hand.md#reaching-the-daemons-database-by-hand):
 
 ```sh
 sed 's/<PROJECT>/LEGION/g' packages/daemon/internal/store/step_variant_way_back.sql

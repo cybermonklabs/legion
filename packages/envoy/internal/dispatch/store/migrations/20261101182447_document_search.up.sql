@@ -2,6 +2,7 @@
 -- replaces: 20261101182447_document_search.up.sql sha256:534f28766e534b767ca872828567973a4616a0496e30f407cc95a08e57378e17
 -- replaces: 20261101182447_document_search.up.sql sha256:2e1fdfe5dbb7e9f13287d0bf8094bcf85bf91145a4c8fc45f7bf3bb079e5d948
 -- replaces: 20261101182447_document_search.up.sql sha256:8fa604915a1c378399c69e9d34d79be5f9f8df050b781fce248374d04d5a8f59
+-- replaces: 20261101182447_document_search.up.sql sha256:e7ea01d05918bc2caea2bee6db466d28fb6083a4c2e96dd1313b20c9b9075ea8
 -- One row for each document, holding the search vector of its latest version, with a GIN index
 -- over that vector. Before it, search's document arm tested every document's latest version
 -- through a lateral join over artifacts, because artifact_versions.search has no
@@ -34,7 +35,7 @@
 --
 -- Both statements lock only the new table, which other sessions cannot reach before commit; they
 -- lock neither `artifacts` nor `artifact_versions`. The new table is empty and the migration
--- reads no other table. No operator action is needed:
+-- reads no other table, so its transaction takes milliseconds. No operator action is needed:
 -- `20261101182454_artifact_versions_document_search_trigger` keeps the table in step and the fill
 -- tracked by `20261101182501_document_search_backfill` covers stored documents, both in that boot.
 create table document_search (

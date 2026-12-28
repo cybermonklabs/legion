@@ -1,7 +1,9 @@
 package runner
 
 import (
+	"cmp"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -22,19 +24,105 @@ type treeOptions struct {
 	patched      map[string]bool
 	fault, warm  string
 	workspace    *manifest.GoWorkspace
+	sourceLinks  map[string]bool
 }
 
 func (s *session) inputs(model manifest.Model, use string) []string {
 	var paths []string
 	for _, input := range model.Inputs {
 		if input.Use == use && manifest.InputAt(input.Depth, s.options.Depth) {
-			paths = append(paths, input.Path)
+			paths = append(paths, filepath.Clean(input.Path))
 		}
 	}
 	return paths
 }
 
-// Quint callers can still enumerate their verdict rows without a tree when the limit ends.
+func (s *session) linkLeanBuild(ctx context.Context, m manifest.Model, exe, tree, mod string, env checker.Env) error {
+	if !m.Lean.Cgo {
+		return nil
+	}
+	if exe == "" {
+		return errors.New("Lean build did not pass")
+	}
+	out := s.capture(ctx, checker.Command{Args: []string{"go", "env", "CGO_ENABLED"}, Dir: mod, Env: env, SplitStderr: true})
+	if ctx.Err() != nil {
+		return context.Cause(ctx)
+	}
+	if out.Incomplete() || out.Code != 0 {
+		return fmt.Errorf("go env CGO_ENABLED: %s", cmp.Or(out.Problem, manifest.OneLine(out.Stderr), fmt.Sprintf("exit %d", out.Code)))
+	}
+	if strings.TrimSpace(out.Text) != "1" {
+		return errors.New("linked Lean comparison requires CGO_ENABLED=1")
+	}
+	build := filepath.Dir(filepath.Dir(exe))
+	dir := filepath.Dir(filepath.Dir(build))
+	source := filepath.Join(build, "cgo")
+	if info, err := os.Stat(source); err != nil || !info.IsDir() {
+		return errors.New("lake build did not produce .lake/build/cgo")
+	}
+	dest := filepath.Join(tree, m.Dir, ".lake", "build", "cgo")
+	if _, err := os.Lstat(dest); errors.Is(err, fs.ErrNotExist) {
+		if err := linkableCgo(source, dest); err != nil {
+			os.RemoveAll(dest)
+			return fmt.Errorf("hand Lake's cgo output to the Go link: %w", err)
+		}
+	} else if err != nil {
+		return err
+	}
+	hash := sha256.New()
+	add := func(path, name string) error {
+		f, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		sum := sha256.New()
+		if _, err := io.Copy(sum, f); err != nil {
+			return err
+		}
+		fmt.Fprintf(hash, "%q %x\n", name, sum.Sum(nil))
+		return nil
+	}
+	if err := filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			if path == filepath.Join(dir, ".lake") {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if entry.Type()&fs.ModeSymlink != 0 {
+			info, err := os.Stat(path)
+			if err != nil {
+				return err
+			}
+			if info.IsDir() {
+				return nil
+			}
+		}
+		name, err := filepath.Rel(dir, path)
+		if err != nil {
+			return err
+		}
+		return add(path, name)
+	}); err != nil {
+		return err
+	}
+	for _, input := range s.inputs(m, "lean-source") {
+		name, err := filepath.Rel(m.Dir, input)
+		if err != nil {
+			return err
+		}
+		if err := add(filepath.Join(dir, name), name); err != nil {
+			return err
+		}
+	}
+	env["CGO_CFLAGS"] = fmt.Sprintf("%s -DLEGION_LEAN_MODEL_BUILD=H%x", cmp.Or(env["CGO_CFLAGS"], "-O2 -g"), hash.Sum(nil))
+	return nil
+}
+
 func (s *session) quintTree(ctx context.Context, model manifest.Model, opts treeOptions) (string, error) {
 	tree, err := s.tree(ctx, model, opts)
 	if err != nil && limitDetail(ctx, "") != "" {
@@ -48,9 +136,21 @@ func (s *session) tree(ctx context.Context, model manifest.Model, opts treeOptio
 		return "", context.Cause(ctx)
 	}
 	paths := append([]string{model.Dir}, opts.extra...)
+	if opts.lean {
+		inputs := s.inputs(model, "lean-source")
+		targets := model.LinkTargets(inputs)
+		if len(targets) > 0 {
+			opts.sourceLinks = make(map[string]bool)
+			for _, p := range append(slices.Clone(inputs), targets...) {
+				if info, err := os.Lstat(filepath.Join(s.Root, p)); err == nil && info.Mode()&fs.ModeSymlink != 0 {
+					opts.sourceLinks[p] = true
+				}
+			}
+		}
+		paths = append(paths, inputs...)
+		paths = append(paths, targets...)
+	}
 	if model.Kind == "quint" {
-		// Each Quint file the model imports from outside its directory, which validation requires
-		// an inputs entry to name, goes into every stage's tree.
 		imports, err := manifest.QuintImportsOutside(s.Root, filepath.Join(s.Root, model.Dir))
 		if err != nil {
 			return "", err
@@ -89,7 +189,7 @@ func (s *session) tree(ctx context.Context, model manifest.Model, opts treeOptio
 				paths = append(paths, directory)
 			}
 		}
-		paths = append(paths, manifest.Path, manifest.ToolRows, ".github/actions/install-model-tools", ".github/scripts/ci-tools.sh", "go.work", "go.work.sum")
+		paths = append(paths, manifest.Path, ".bazelversion", "go.work", "go.work.sum")
 		if manifest.RegularFile(filepath.Join(s.Root, manifest.Path)) {
 			inputs, err := manifest.ValidationInputs(ctx, s.Root)
 			if err != nil {
@@ -138,12 +238,6 @@ func (s *session) tree(ctx context.Context, model manifest.Model, opts treeOptio
 	}
 	if opts.test != nil {
 		if opts.fault != "" {
-			// The copy plan came from the checkout before the patch. A patched
-			// go.mod or go.work may name a module no input names, so the
-			// patched workspace is read with the copy still open: each module
-			// it reaches that the tree lacks is copied now, over no patched
-			// file and without a path the patch removed. Selection reads the
-			// same workspace by the same walk (GoWorkspace.FaultWorkspace).
 			removed, err := s.patchRemovals(ctx, tree, opts.fault)
 			if err == nil {
 				workspace, err = workspace.InTree(ctx, tree, func(path string) ([]string, error) {
@@ -160,9 +254,6 @@ func (s *session) tree(ctx context.Context, model manifest.Model, opts treeOptio
 				return "", err
 			}
 		}
-		// The tree holds the members' go.mod files as the checkout does, so Go
-		// applies their replacements itself; Mirror points the absolute ones
-		// at the tree.
 		err := workspace.Write(tree, tree)
 		if err == nil {
 			err = workspace.Mirror(ctx, tree)
@@ -175,8 +266,6 @@ func (s *session) tree(ctx context.Context, model manifest.Model, opts treeOptio
 	return tree, nil
 }
 
-// patchRemovals names the paths a fault's patch deletes or renames away, as
-// git apply reads the patch (manifest.PatchRemovals).
 func (s *session) patchRemovals(ctx context.Context, tree, patch string) (map[string]bool, error) {
 	out := s.capture(ctx, checker.Command{Args: []string{"git", "apply", "--summary", "-p1", filepath.Join(s.Root, patch)}, Dir: tree, Env: s.env})
 	if out.Problem != "" {
@@ -190,16 +279,8 @@ func (s *session) patchRemovals(ctx context.Context, tree, patch string) (map[st
 
 func (s *session) populateTree(ctx context.Context, m manifest.Model, opts treeOptions, tree string, paths []string) error {
 	var links []string
-	mode := copyMode{}
+	mode := copyMode{sourceLinks: opts.sourceLinks}
 	if opts.workspace != nil {
-		// Copy what the kernel reads. os.Root follows at most eight links and
-		// refuses an absolute target inside the repository, where the walk
-		// follows the kernel's 40 and takes such a target. So the copy follows
-		// no link: it takes each listed path where the walk resolves it, and
-		// writes each link it meets inside a directory as a link, which the
-		// walk then follows, so that the copy takes what the link leads to.
-		// CopyLinks makes each link the walk passed through as the kernel
-		// reads it.
 		paths = slices.Clone(paths)
 		for i, p := range paths {
 			read, err := opts.workspace.Resolve(p)
@@ -217,9 +298,6 @@ func (s *session) populateTree(ctx context.Context, m manifest.Model, opts treeO
 		return err
 	}
 	if opts.workspace != nil {
-		// A link's target may hold what an earlier pass copied, as a link to
-		// an ancestor of an input does, so the later passes keep each path
-		// the tree holds: both copies come from one checkout.
 		mode.keep = true
 		copied := slices.Clone(paths)
 		for len(links) > 0 {
@@ -227,7 +305,7 @@ func (s *session) populateTree(ctx context.Context, m manifest.Model, opts treeO
 			for _, link := range links {
 				read, err := opts.workspace.Resolve(link)
 				if errors.Is(err, fs.ErrNotExist) {
-					continue // A link that leads nowhere stays one, as in the checkout.
+					continue
 				}
 				if err != nil {
 					return err
@@ -254,7 +332,11 @@ func (s *session) populateTree(ctx context.Context, m manifest.Model, opts treeO
 				return err
 			}
 			defer root.Close()
-			if err := copyPath(ctx, root, lake, filepath.Join(tree, lake), info, nil, copyMode{verbatim: true}); err != nil {
+			mode := copyMode{verbatim: true}
+			if m.Lean.Cgo {
+				mode.removed = map[string]bool{filepath.Join(lake, "build", "cgo"): true}
+			}
+			if err := copyPath(ctx, root, lake, filepath.Join(tree, lake), info, nil, mode); err != nil {
 				return err
 			}
 		} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -276,16 +358,22 @@ func (s *session) populateTree(ctx context.Context, m manifest.Model, opts treeO
 	return ctx.Err()
 }
 
-// copyMode says how the copy reads the source and what it leaves in the target.
 type copyMode struct {
-	verbatim bool            // copy a link as a link, and the build directories a warm tree needs
-	keep     bool            // leave a path the target holds already, such as one a fault's patch wrote
-	removed  map[string]bool // leave out a path a fault's patch deleted or renamed away
-	links    *[]string
+	verbatim    bool
+	keep        bool
+	removed     map[string]bool
+	links       *[]string
+	sourceLinks map[string]bool
 }
 
-// asLinks says whether the copy writes a link as a link, rather than copying
-// what os.Root reads through it.
+func (mode copyMode) belowSourceLink(path string) bool {
+	for dir := filepath.Dir(path); dir != "." && dir != string(filepath.Separator); dir = filepath.Dir(dir) {
+		if mode.sourceLinks[dir] {
+			return true
+		}
+	}
+	return false
+}
 func (mode copyMode) asLinks() bool { return mode.verbatim || mode.links != nil }
 
 func copyPaths(ctx context.Context, source, target string, paths []string, mode copyMode) error {
@@ -309,8 +397,11 @@ func copyPaths(ctx context.Context, source, target string, paths []string, mode 
 		if slices.ContainsFunc(directories, func(dir string) bool { return manifest.Within(dir, p) }) {
 			continue
 		}
+		if mode.belowSourceLink(p) {
+			continue
+		}
 		stat := root.Stat
-		if mode.asLinks() {
+		if mode.asLinks() || mode.sourceLinks[p] {
 			stat = root.Lstat
 		}
 		info, err := stat(p)
@@ -364,7 +455,7 @@ func copyPath(ctx context.Context, root *os.Root, source, target string, info fs
 			}
 			p := filepath.Join(source, name)
 			stat := root.Stat
-			if mode.asLinks() {
+			if mode.asLinks() || mode.sourceLinks[p] {
 				stat = root.Lstat
 			}
 			child, err := stat(p)
@@ -382,7 +473,7 @@ func copyPath(ctx context.Context, root *os.Root, source, target string, info fs
 	}
 	if mode.keep {
 		if _, err := os.Lstat(target); err == nil {
-			return nil // The tree holds this file; a fault's patch may have written it.
+			return nil
 		}
 	}
 	in, err := root.Open(source)
@@ -396,20 +487,34 @@ func copyPath(ctx context.Context, root *os.Root, source, target string, info fs
 	return os.Chtimes(target, info.ModTime(), info.ModTime())
 }
 
-// copyLink writes the link source at target with the text it holds in the
-// source, and adds it to the links the walk follows.
 func copyLink(root *os.Root, source, target string, mode copyMode) error {
 	if mode.links != nil {
 		*mode.links = append(*mode.links, source)
 	}
 	if mode.keep {
 		if _, err := os.Lstat(target); err == nil {
-			return nil // The tree holds this path; a fault's patch may have written it.
+			return nil
 		}
 	}
 	text, err := root.Readlink(source)
 	if err != nil {
 		return err
+	}
+	if mode.sourceLinks[source] {
+		base := filepath.Join(root.Name(), filepath.Dir(source))
+		full := text
+		if !filepath.IsAbs(full) {
+			full = filepath.Join(base, text)
+		}
+		if !manifest.Within(root.Name(), full) {
+			return fmt.Errorf("copy %s: Lean source link leaves the repository", source)
+		}
+		if filepath.IsAbs(text) {
+			text, err = filepath.Rel(base, full)
+			if err != nil {
+				return err
+			}
+		}
 	}
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 		return err

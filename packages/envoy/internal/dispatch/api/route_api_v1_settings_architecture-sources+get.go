@@ -10,6 +10,7 @@ var _ = declareRoute(routeDecl{
 	Method:      http.MethodGet,
 	Pattern:     "/api/v1/settings/architecture-sources",
 	Auth:        authAny,
+	Sight:       sightUntilPrivate,
 	Description: "List every project's architecture sources, by project and then in the order each project added them.",
 	Handler:     (*server).listArchitectureSources,
 	Successor:   deletedFor(http.MethodGet, "/projects/{key}/architecture-sources").whenNone("/projects"),

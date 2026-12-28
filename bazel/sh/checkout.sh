@@ -1,25 +1,4 @@
 #!/usr/bin/env bash
-# The src of a harness_test that runs in the checkout (bazel/sh/defs.bzl, checkout = True), and of
-# a step_test: a harness or a step that reads what no runfiles tree holds (git's index and HEAD,
-# the node_modules that bun install wrote, the tracked files of the whole tree, the binaries and
-# the Docker daemon a job's earlier steps left on the runner) runs from the checkout, as the job
-# runs it there. The checkout is where the .bazelversion runfile links to (//:bazel_pins), as in
-# bazel/bun/runner.sh's --checkout, or, for a target that names the source_tree tool
-# (bazel/tools/defs.bzl), the tree of its declared files that with-tools.sh made
-# (LEGION_TEST_CHECKOUT). Its data names every file it reads, which is what the tool hashes; a
-# no-sandbox target runs outside the sandbox, so only that list holds it to its inputs.
-#
-# Usage (the target's args):
-#   checkout.sh [--in <directory>] <script from the root> [<argument>...]
-#   checkout.sh [--in <directory>] -- <command> [<argument>...]
-# --in runs from that directory of the checkout (a step's working-directory), not its root; the
-# script is still named from the root. The second form runs a command found on PATH (bun, bash,
-# docker), as a step's run: line does.
-# An argument @<path> stands for the words of the file at <path> from the root, as a step's
-# $(<path>) does. Each ${NAME} in an argument stands for the value of the environment variable
-# NAME, which the unit passes with --test_env (a job's output, such as the connection limit a leg
-# reads, or the tag a build gives its image), and the run fails when it is unset; Bazel expands
-# make variables in args, so a BUILD file writes it $${NAME}.
 set -euo pipefail
 
 usage='usage: checkout.sh [--in <directory>] (<script from the root> | -- <command>) [<argument>...]'
@@ -28,12 +7,9 @@ if [ "${1:-}" = --in ]; then
   directory=${2:?$usage}
   shift 2
 fi
-# A target that names the source_tree tool (bazel/tools/defs.bzl) runs from its declared files,
-# which with-tools.sh copied into LEGION_TEST_CHECKOUT, not from the live checkout.
 if [ -n "${LEGION_TEST_CHECKOUT:-}" ]; then
   root=$LEGION_TEST_CHECKOUT
 else
-  # readlink -e fails on a missing runfile, where -f would answer the runfiles tree itself.
   pins=$(readlink -e "$TEST_SRCDIR/_main/.bazelversion") || { echo "checkout.sh: no .bazelversion runfile; the target holds //:bazel_pins" >&2; exit 2; }
   root=$(dirname "$pins")
 fi
@@ -45,9 +21,6 @@ else
 fi
 shift
 cd "$root/$directory"
-# Playwright keeps its transform cache at /tmp/playwright-transform-cache-<uid> on Linux, and the
-# steps Bazel runs at once from the checkout would share it (bazel/bun/runner.sh says why that
-# fails), so each run keeps its own.
 export PWTEST_CACHE_DIR="$TEST_TMPDIR/playwright-transform-cache"
 
 arguments=()

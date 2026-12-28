@@ -1,12 +1,8 @@
 load("@rules_itest//:itest.bzl", "itest_service")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+load("//bazel/go:defs.bzl", "all_files")  # keep
 load(":collection.bzl", "FILER_COLLECTION")
 
-# The S3-compatible server a file-store test can run: SeaweedFS 3.97, from the release archive
-# MODULE.bazel pins for each CPU type.
-
-# weed for the host's CPU type: the binary :server runs and a test that starts its own servers takes
-# into its runfiles (packages/envoy/internal/tests3, TESTS3_WEED).
 alias(
     name = "weed",
     actual = select({
@@ -22,15 +18,6 @@ sh_binary(
     data = [":weed"],
 )
 
-# The one server of a target that names bazel/go/services.bzl's seaweedfs service, which gives
-# the test its S3 endpoint (TESTS3_ENDPOINT), its master's and its filer's addresses, its log and
-# its filer's own collection (collection.bzl).
-# Each port is one svcinit assigns on 127.0.0.1, the gRPC ports among them (weed_server.sh says
-# why). The health check keeps rules_itest's GET /, 50 ms HTTP timeout and 200/204 success
-# statuses, and appends this process's timing before returning success. The service's 120 s
-# bound stays portDeadline in packages/envoy/internal/tests3/seaweedfs.go. The log
-# is in svcinit's socket directory, which the service and the test name alike ($${SOCKET_DIR}).
-# No generated hygiene test: a target that opts in starts the service itself.
 itest_service(
     name = "server",
     args = [
@@ -69,9 +56,4 @@ itest_service(
     visibility = ["//visibility:public"],
 )
 
-# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
-filegroup(
-    name = "all_files",
-    srcs = glob(["**"]),
-    visibility = ["//visibility:public"],
-)
+all_files()

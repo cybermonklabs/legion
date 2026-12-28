@@ -1,10 +1,17 @@
-import type { BrokerEnvironment } from "@legion/cipher-client/environment";
-import { FrontDoorBlobTier, isBlobHash, namedBlobHashes } from "./blobs";
-import { FrontDoorClient, FrontDoorError, FrontDoorTransportError, fileTooLarge } from "./client";
+import { randomUUID } from "node:crypto";
+import { FrontDoorBlobTier, namedBlobHashes, sha256 } from "./blobs";
+import {
+  CHUNK_BYTES,
+  type Environment,
+  FrontDoorClient,
+  FrontDoorError,
+  FrontDoorTransportError,
+} from "./client";
 import {
   type ClaimingStorage,
   type Fence,
   HEADER_PREFIX_BYTES,
+  holderFile,
   LEASE_TIMINGS,
   type LeaseHost,
   Leases,
@@ -21,29 +28,35 @@ type TitleFields = {
 type Entry = { path: string; size: number; mtimeMs: number };
 type Scope = { readonly dirs: readonly string[]; readonly paths: readonly string[] };
 type Window = { start: number; maxBytes: number | undefined };
+type Read = { found: boolean; size: number; mtimeMs: number } & TitleFields;
 type Host = LeaseHost & {
-  env: BrokerEnvironment;
+  env: Environment;
   IndexedSessionStorage: new (
     backend: FrontDoorBackend
-  ) => ClaimingStorage & { initialize(): Promise<void>; drain(path?: string): Promise<void> };
+  ) => ClaimingStorage & {
+    initialize(): Promise<void>;
+    drain(path?: string): Promise<void>;
+  };
   SessionWriteConflictError: new (
     path: string,
-    expectedSize: number | null,
-    actualSize: number | null
+    expected: number | null,
+    actual: number | null
   ) => Error;
   enoent(path: string): Error;
   eexist(path: string): Error;
-  /** The machine's blob store: bytes that hash to `hash`, else null (omp's `localBlob`). */
   localBlob(hash: string): Promise<Buffer | null>;
-  /** omp's log (pi-utils `logger`), where the release's stores warn. */
   logger: { warn(message: string, fields?: Record<string, unknown>): void };
-  /** One line the running omp mode shows its user as a warning. */
   warnUser(message: string): void;
-  /** omp's store outage: an error whose code omp's session manager counts as one (`ERR_SESSION_STORE_UNAVAILABLE`). */
   storeUnavailable(message: string, cause?: unknown): Error;
 };
-/** How a refusal maps to omp's errors: the path it names, a move's destination, and the leases the write was fenced under. */
+
 type Refusal = { path?: string; existingPath?: string; fences?: readonly Fence[] };
+const keepingBom = new TextDecoder("utf-8", { ignoreBOM: true });
+const removingBom = new TextDecoder("utf-8");
+
+export function appendID(path: string, expectedSize: number, content: string | Buffer): string {
+  return sha256(`${path}\0${expectedSize}\0${sha256(content)}`);
+}
 
 function readTitle(row: TitleFields): Title | undefined {
   if (!row.titleUpdatedAt) return undefined;
@@ -54,172 +67,149 @@ function readTitle(row: TitleFields): Title | undefined {
   };
 }
 
-const keepingBom = new TextDecoder("utf-8", { ignoreBOM: true });
-const removingBom = new TextDecoder("utf-8");
-const canonicalId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const idTemplate = "00000000-0000-0000-0000-000000000000";
+function missing(error: unknown): boolean {
+  return error instanceof FrontDoorError && error.status === 404 && error.code === "NOT_FOUND";
+}
 
-function isConflictSize(value: unknown): value is number | null {
+function conflictSize(value: unknown): value is number | null {
   return value === null || (typeof value === "number" && Number.isSafeInteger(value) && value >= 0);
 }
-
-/** The hashes a BLOBS_GONE or BLOB_PROOF_REQUIRED refusal names, or none when it names anything else. */
-function refusedHashes(error: FrontDoorError): string[] | undefined {
-  const { hashes } = error.detail;
-  return Array.isArray(hashes) && hashes.every(isBlobHash) ? hashes : undefined;
-}
-
-/** Answers of a front door whose store, or whose way to it, is down for now. */
-const OUTAGE_STATUSES = new Set([502, 503, 504]);
 
 class FrontDoorBackend {
   readonly scopeReads = "range" as const;
   readonly leases: Leases;
   readonly blobs: FrontDoorBlobTier;
   readonly #client: FrontDoorClient;
+  readonly #reserved = new Set<string>();
 
   constructor(
     readonly host: Host,
-    lease: LeaseTimings
+    timing: LeaseTimings,
+    ca?: string
   ) {
-    this.#client = new FrontDoorClient(host.env.OMP_SESSION_FRONT_DOOR_URL ?? "", host.env);
+    this.#client = FrontDoorClient.fromEnv(host.env, ca);
     this.leases = new Leases(
       host,
       {
-        call: (op, body, signal) => this.#request(op, body, signal),
+        call: (op, body, signal) => this.#call(op, body, {}, signal),
         head: async (path) => {
-          const { found, head } = await this.#call<{ found: boolean; head: string }>("slices", {
+          const { head } = (await this.#optionalRead<Read & { head: string }>("slices", {
             path,
             prefixBytes: HEADER_PREFIX_BYTES,
             suffixBytes: 0,
-          }).catch((error: unknown) => {
-            // A path that holds no row (or no row of this principal's) has no header.
-            if (error instanceof FrontDoorError && error.status === 404)
-              return { found: false, head: "" };
-            throw error;
-          });
-          return found ? removingBom.decode(Buffer.from(head, "base64")) : "";
+          })) ?? { head: "" };
+          return removingBom.decode(Buffer.from(head, "base64"));
         },
       },
-      lease
+      timing,
+      holderFile(host.env)
     );
     this.blobs = new FrontDoorBlobTier({
-      call: (op, body) => this.#request(op, body),
+      call: (op, body) => this.#call(op, body),
+      upload: (id, offset, chunk) => this.#upload(id, offset, chunk),
       localBlob: (hash) => host.localBlob(hash),
       logger: host.logger,
       warnUser: (message) => host.warnUser(message),
-      addReferences: (path, hashes) =>
-        this.#write("blob-reference", { path, hashes }, [path], { path }, new Set(hashes)),
+      addReference: (path, hash, uploadId) =>
+        this.#mutate("blob-reference", { path, hash, uploadId }, [path], { path }),
     });
   }
 
   async init(): Promise<void> {}
 
-  /**
-   * One call. A front door that cannot be reached, or that answers its store is down, is omp's
-   * store outage, as the SQL store's connection errors are: omp then keeps a session's entries
-   * until a later write lands, rather than losing them.
-   */
-  async #request<T>(op: string, body: object, signal?: AbortSignal): Promise<T> {
-    try {
-      return await this.#client.json<T>(op, body, signal);
-    } catch (error) {
-      const down =
-        error instanceof FrontDoorTransportError ||
-        (error instanceof FrontDoorError &&
-          (OUTAGE_STATUSES.has(error.status) || error.code === "STORE_UNAVAILABLE"));
-      if (down)
-        throw this.host.storeUnavailable(
-          `the session store is unavailable: ${error.message}`,
-          error
-        );
-      throw error;
+  #error(error: unknown, refusal: Refusal): unknown {
+    if (
+      error instanceof FrontDoorTransportError ||
+      (error instanceof FrontDoorError && [502, 503, 504].includes(error.status))
+    ) {
+      return this.host.storeUnavailable("The session store is unavailable.", error);
     }
+    if (!(error instanceof FrontDoorError)) return error;
+    const { path, existingPath, fences = [] } = refusal;
+    if (error.status === 409 && error.code === "LEASE_LOST") {
+      const lostPath = path ?? fences[0]?.file;
+      if (lostPath !== undefined) return this.leases.refusal(fences, error, lostPath);
+    }
+    if (path !== undefined && error.status === 409 && error.code === "SIZE_CONFLICT") {
+      if (existingPath !== undefined) return this.host.eexist(existingPath);
+      const { expectedSize, actualSize } = error.detail;
+      if (!conflictSize(expectedSize) || !conflictSize(actualSize)) {
+        return new Error("The store reported invalid conflict sizes.", { cause: error });
+      }
+      return new this.host.SessionWriteConflictError(path, expectedSize, actualSize);
+    }
+    return error;
   }
 
-  async #call<T>(op: string, body: object, refusal: Refusal = {}): Promise<T> {
-    try {
-      return await this.#request<T>(op, body);
-    } catch (error) {
-      if (!(error instanceof FrontDoorError)) throw error;
-      const tooLarge = fileTooLarge(error, refusal.path);
-      if (tooLarge) throw tooLarge;
-      const { path, existingPath = path, fences = [] } = refusal;
-      if (error.status === 409 && error.code === "LEASE_LOST") {
-        const lostPath = path ?? fences[0]?.file;
-        if (lostPath !== undefined) throw this.leases.refusal(fences, error, lostPath);
-      }
-      if (path !== undefined) {
-        if (error.status === 404 && error.code === "ENOENT") throw this.host.enoent(path);
-        if (error.status === 409 && error.code === "EEXIST")
-          throw this.host.eexist(existingPath ?? path);
-        if (error.status === 409 && error.code === "CONFLICT") {
-          const { expectedSize, actualSize } = error.detail;
-          if (!isConflictSize(expectedSize) || !isConflictSize(actualSize)) {
-            throw new Error("CONFLICT response has invalid expectedSize or actualSize", {
-              cause: error,
-            });
-          }
-          throw new this.host.SessionWriteConflictError(path, expectedSize, actualSize);
+  async #call<T>(
+    op: string,
+    body: object,
+    refusal: Refusal = {},
+    signal?: AbortSignal,
+    transportRetries?: { remaining: number }
+  ): Promise<T> {
+    for (;;) {
+      try {
+        return await this.#client.json<T>(op, body, signal);
+      } catch (error) {
+        if (
+          transportRetries &&
+          transportRetries.remaining > 0 &&
+          error instanceof FrontDoorTransportError
+        ) {
+          transportRetries.remaining--;
+          continue;
         }
+        throw this.#error(error, refusal);
       }
-      throw error;
     }
   }
 
-  /**
-   * A write of `paths`, fenced as the release fences it (behind each claim, under each path's
-   * lease), after the blobs it names land. It requires the named blobs this store landed or queued;
-   * when the front door finds one of them gone it lands it again from this machine and writes once
-   * more requiring none, and when it asks proof of holding a blob it uploads those this store or
-   * this machine holds and writes once more naming the rest unproven, as section 3c of the
-   * front door's contract has it.
-   */
-  async #write(
+  async #upload(uploadId: string, offset: number, chunk: Buffer): Promise<{ size: number }> {
+    try {
+      return await this.#client.upload(uploadId, offset, chunk);
+    } catch (error) {
+      throw this.#error(error, {});
+    }
+  }
+
+  async #mutationContext(paths: readonly string[]) {
+    const fences = this.leases.fencesOf(paths);
+    await this.leases.awaitClaims(fences);
+    return { fences, wire: this.leases.credentials(fences) };
+  }
+
+  async #reserve(path: string, wire: object, fences: readonly Fence[]): Promise<void> {
+    if (this.#reserved.has(path)) return;
+    await this.#call("reserve", { path, ...wire }, { path, fences });
+    this.#reserved.add(path);
+  }
+
+  async #mutate(
     op: string,
     body: object,
     paths: readonly string[],
-    refusal: Refusal,
-    named: ReadonlySet<string> = new Set()
+    refusal: Refusal
   ): Promise<void> {
-    await this.blobs.land(named);
-    const fences = this.leases.fencesOf(paths);
-    await this.leases.awaitClaims(fences);
-    const known = [...named].filter((hash) => this.blobs.knows(hash));
-    let requireBlobs = known.length > 0 ? known : undefined;
-    let allowUnproven: string[] | undefined;
-    for (let relanded = false, proved = false; ; ) {
-      const sent = { ...body, fence: this.leases.fenceBody(fences), requireBlobs, allowUnproven };
-      try {
-        await this.#call(op, sent, { ...refusal, fences });
-        return;
-      } catch (error) {
-        const hashes = error instanceof FrontDoorError ? refusedHashes(error) : undefined;
-        if (!(error instanceof FrontDoorError) || error.status !== 409 || !hashes) throw error;
-        if (error.code === "BLOBS_GONE" && !relanded) {
-          relanded = true;
-          const relanding = await this.blobs.reland(hashes);
-          const gone = hashes.filter((hash) => !relanding.includes(hash));
-          if (gone.length > 0) {
-            this.host.logger.warn(
-              "Session images this transcript names are gone from the session store and from this machine",
-              { path: refusal.path ?? paths[0], hashes: gone }
-            );
-          }
-          await this.blobs.land(relanding);
-          requireBlobs = undefined;
-        } else if (error.code === "BLOB_PROOF_REQUIRED" && !proved) {
-          proved = true;
-          const unproven = await this.blobs.prove(hashes);
-          allowUnproven = unproven;
-          // A required blob neither this store nor this machine can prove is written past, as the
-          // release writes past a blob that is gone; the store keeps no reference to it.
-          const still = requireBlobs?.filter((hash) => !unproven.includes(hash));
-          requireBlobs = still?.length ? still : undefined;
-        } else {
-          throw error;
-        }
-      }
+    const { fences, wire } = await this.#mutationContext(paths);
+    if (op === "blob-reference" && refusal.path !== undefined) {
+      await this.#reserve(refusal.path, wire, fences);
+    }
+    try {
+      await this.#call(op, { ...body, ...wire }, { ...refusal, fences });
+    } catch (error) {
+      if (refusal.path !== undefined && op !== "blob-reference" && missing(error))
+        throw this.host.enoent(refusal.path);
+      throw error;
+    }
+  }
+
+  async #optionalRead<T>(op: string, body: object): Promise<T | null> {
+    try {
+      return await this.#call<T>(op, body);
+    } catch (error) {
+      if (missing(error)) return null;
+      throw error;
     }
   }
 
@@ -228,19 +218,28 @@ class FrontDoorBackend {
   }
 
   async loadIndex(scope?: Scope): Promise<Entry[]> {
-    const result = await this.#call<{ entries: Entry[] }>("index", { scope });
-    return result.entries;
+    return (await this.#call<{ entries: Entry[] }>("index", { scope })).entries;
   }
 
   async readFull(
     path: string
-  ): Promise<{ text: string; title: Title | undefined; mtimeMs?: number } | null> {
-    const result = await this.#call<
-      { found: boolean; content: string; mtimeMs: number } & TitleFields
-    >("read", { path }, { path });
-    return result.found
-      ? { text: result.content, title: readTitle(result), mtimeMs: result.mtimeMs }
-      : null;
+  ): Promise<{ text: string; title: Title | undefined; mtimeMs: number } | null> {
+    const first = await this.#optionalRead<Read & { content: string }>("read", { path });
+    if (!first?.found) return null;
+    let text = first.content;
+    let offset = Buffer.byteLength(text);
+    if (offset < first.size) {
+      const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
+      while (offset < first.size) {
+        const maxBytes = Math.min(CHUNK_BYTES, first.size - offset);
+        const page = await this.#from(path, offset, maxBytes, { start: offset, maxBytes });
+        if (!page || page.bytes.length === 0) throw this.host.enoent(path);
+        text += decoder.decode(page.bytes, { stream: true });
+        offset += page.bytes.length;
+      }
+      text += decoder.decode();
+    }
+    return { text, title: readTitle(first), mtimeMs: first.mtimeMs };
   }
 
   async readSlices(
@@ -249,57 +248,140 @@ class FrontDoorBackend {
     suffixBytes: number,
     keepBom = false
   ): Promise<[string, string, Title | undefined]> {
-    const result = await this.#call<{ found: boolean; head: string; tail: string } & TitleFields>(
-      "slices",
-      { path, prefixBytes, suffixBytes },
-      { path }
-    );
-    if (!result.found) throw this.host.enoent(path);
+    const first = await this.#optionalRead<Read & { head: string; tail: string }>("slices", {
+      path,
+      prefixBytes: Math.min(prefixBytes, CHUNK_BYTES),
+      suffixBytes: Math.min(suffixBytes, Math.max(0, CHUNK_BYTES - prefixBytes)),
+    });
+    if (!first?.found) throw this.host.enoent(path);
+    const head = Buffer.from(first.head, "base64");
+    const tail = Buffer.from(first.tail, "base64");
+    const read = async (offset: number, length: number) => {
+      const result = await this.readRange(path, offset, length);
+      if (!result) throw this.host.enoent(path);
+      return result;
+    };
+    const wantedHead = Math.min(prefixBytes, first.size);
+    const wantedTail = Math.min(suffixBytes, first.size);
     return [
-      (keepBom ? keepingBom : removingBom).decode(Buffer.from(result.head, "base64")),
-      keepingBom.decode(Buffer.from(result.tail, "base64")),
-      readTitle(result),
+      (keepBom ? keepingBom : removingBom).decode(
+        head.length === wantedHead ? head : await read(0, wantedHead)
+      ),
+      keepingBom.decode(
+        tail.length === wantedTail ? tail : await read(first.size - wantedTail, wantedTail)
+      ),
+      readTitle(first),
     ];
   }
 
-  async readFrom(
-    path: string,
-    offset: number,
-    maxBytes: number | undefined,
-    titled: Window
-  ): Promise<{ bytes: Uint8Array; size: number; title: Title | undefined } | null> {
-    const result = await this.#call<{ found: boolean; size: number; text: string } & TitleFields>(
-      "from",
-      { path, offset, maxBytes, titled },
-      { path }
-    );
-    return result.found
-      ? { bytes: Buffer.from(result.text, "base64"), size: result.size, title: readTitle(result) }
+  async #from(path: string, offset: number, maxBytes: number | undefined, titled: Window) {
+    const part = await this.#optionalRead<Read & { text: string }>("from", {
+      path,
+      offset,
+      maxBytes,
+      titled,
+    });
+    return part?.found
+      ? { bytes: Buffer.from(part.text, "base64"), size: part.size, title: readTitle(part) }
       : null;
+  }
+
+  async readFrom(path: string, offset: number, maxBytes: number | undefined, titled: Window) {
+    const first = await this.#from(path, offset, maxBytes, titled);
+    if (!first) return null;
+    const window = first.title ? titled : { start: offset, maxBytes };
+    const start = Math.max(0, window.start);
+    const end = Math.min(
+      first.size,
+      window.maxBytes === undefined ? first.size : window.start + window.maxBytes
+    );
+    const size = end - start;
+    if (size <= first.bytes.length || first.bytes.length === 0) return first;
+    const bytes = Buffer.allocUnsafe(size);
+    let copied = first.bytes.copy(bytes);
+    while (copied < size) {
+      const start = Math.max(0, window.start) + copied;
+      const maxBytes = Math.min(CHUNK_BYTES, size - copied);
+      const page = await this.#from(path, start, maxBytes, { start, maxBytes });
+      if (!page || page.bytes.length === 0) throw this.host.enoent(path);
+      copied += page.bytes.copy(bytes, copied);
+    }
+    return { ...first, bytes };
   }
 
   async readRange(path: string, start: number, bytes: number): Promise<Uint8Array | null> {
     return (await this.readFrom(path, start, bytes, { start, maxBytes: bytes }))?.bytes ?? null;
   }
 
-  async writeFull(
+  async #content(
+    text: string
+  ): Promise<{ content: string } | { uploadId: string; length: number }> {
+    const length = Buffer.byteLength(text);
+    if (length <= CHUNK_BYTES) return { content: text };
+    const uploadId = randomUUID();
+    const encoder = new TextEncoder();
+    const data = Buffer.allocUnsafe(CHUNK_BYTES);
+    for (let cursor = 0, offset = 0; cursor < text.length; ) {
+      let end = Math.min(cursor + CHUNK_BYTES, text.length);
+      const last = text.charCodeAt(end - 1);
+      const next = text.charCodeAt(end);
+      if (last >= 0xd800 && last <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) end--;
+      const { read, written } = encoder.encodeInto(text.slice(cursor, end), data);
+      const answer = await this.#upload(uploadId, offset, data.subarray(0, written));
+      cursor += read;
+      offset += written;
+      if (answer.size !== offset) throw new Error("The store reported a different staged length.");
+    }
+    return { uploadId, length };
+  }
+
+  async #write(op: "write" | "append", path: string, text: string, fields: object): Promise<void> {
+    const { fences, wire } = await this.#mutationContext([path]);
+    await this.#reserve(path, wire, fences);
+    const hashes = [...namedBlobHashes(text)];
+    let linked = await this.blobs.link(path, hashes);
+    const content = await this.#content(text);
+    const transportRetries = op === "append" ? { remaining: 3 } : undefined;
+    for (let retry = false; ; retry = true) {
+      try {
+        await this.#call(
+          op,
+          {
+            path,
+            ...fields,
+            ...wire,
+            ...content,
+            requireBlobs: linked.length ? linked : undefined,
+          },
+          { path, fences },
+          undefined,
+          transportRetries
+        );
+        return;
+      } catch (error) {
+        if (
+          retry ||
+          !(error instanceof FrontDoorError) ||
+          (error.code !== "BLOB_PROOF_REQUIRED" && error.code !== "BLOBS_GONE")
+        )
+          throw error;
+        linked = await this.blobs.link(path, hashes);
+      }
+    }
+  }
+
+  writeFull(
     path: string,
     content: string,
     mtimeMs: number,
     title?: Title,
     expectedSize?: number | null
   ): Promise<void> {
-    await this.#write(
-      "write",
-      { path, content, mtimeMs, title, expectedSize },
-      [path],
-      { path },
-      namedBlobHashes(content)
-    );
+    return this.#write("write", path, content, { mtimeMs, title, expectedSize });
   }
 
-  async append(path: string, line: string, mtimeMs: number, expectedSize?: number): Promise<void> {
-    await this.appendBatch(path, [line], mtimeMs, expectedSize);
+  append(path: string, line: string, mtimeMs: number, expectedSize?: number): Promise<void> {
+    return this.appendBatch(path, [line], mtimeMs, expectedSize);
   }
 
   async appendBatch(
@@ -308,114 +390,80 @@ class FrontDoorBackend {
     mtimeMs: number,
     expectedSize?: number
   ): Promise<void> {
-    const named = new Set<string>();
-    for (const line of lines) for (const hash of namedBlobHashes(line)) named.add(hash);
-    await this.#write("append", { path, lines, mtimeMs, expectedSize }, [path], { path }, named);
+    const content = lines.join("");
+    const size =
+      expectedSize ??
+      (await this.#optionalRead<Read>("slices", { path, prefixBytes: 0, suffixBytes: 0 }))?.size ??
+      0;
+    await this.#write("append", path, content, {
+      mtimeMs,
+      expectedSize: size,
+      opId: appendID(path, size, content),
+    });
   }
 
-  async updateSessionTitle(path: string, title: Title, mtimeMs: number): Promise<void> {
-    await this.#write("title", { path, title, mtimeMs }, [path], { path });
+  updateSessionTitle(path: string, title: Title, mtimeMs: number): Promise<void> {
+    return this.#mutate("title", { path, title, mtimeMs }, [path], { path });
   }
 
-  async truncate(path: string, mtimeMs: number): Promise<void> {
-    await this.#write("truncate", { path, mtimeMs }, [path], { path });
+  truncate(path: string, mtimeMs: number): Promise<void> {
+    return this.#mutate("truncate", { path, mtimeMs }, [path], { path });
   }
 
-  async remove(paths: string[], dir?: string): Promise<void> {
-    await this.#write("remove", { paths, dir }, paths, {});
+  remove(paths: string[], dir?: string): Promise<void> {
+    return this.#mutate("remove", { paths, dir }, paths.length || !dir ? paths : [dir], {
+      path: paths[0] ?? dir,
+    });
   }
 
   async move(src: string, dst: string, mtimeMs: number, noReplace?: boolean): Promise<void> {
-    // As the release: a move onto itself only checks that the path is there, under no fence.
     if (src === dst) {
-      const { found } = await this.#call<{ found: boolean }>(
-        "slices",
-        { path: src, prefixBytes: 0, suffixBytes: 0 },
-        { path: src }
-      );
-      if (!found) throw this.host.enoent(src);
+      if (!(await this.#optionalRead("slices", { path: src, prefixBytes: 0, suffixBytes: 0 })))
+        throw this.host.enoent(src);
       return;
     }
-    await this.#write("move", { src, dst, mtimeMs, noReplace }, [src, dst], {
-      path: src,
-      existingPath: dst,
-    });
+    const { wire, fences } = await this.#mutationContext([src, dst]);
+    await this.#reserve(dst, wire, fences);
+    try {
+      await this.#call(
+        "move",
+        { src, dst, mtimeMs, noReplace, ...wire },
+        { path: src, existingPath: noReplace ? dst : undefined, fences }
+      );
+    } catch (error) {
+      if (missing(error)) throw this.host.enoent(src);
+      throw error;
+    }
     this.leases.moveLease(src, dst);
   }
 
   async findPathsById(id: string): Promise<Entry[]> {
-    if (
-      !id ||
-      id.length > 255 ||
-      id.includes("\0") ||
-      /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u.test(id)
-    )
-      return [];
-    const key = id.replace(/[A-Z]+/g, (letters) => letters.toLowerCase());
-    return (await this.#call<{ entries: Entry[] }>("find-by-id", { id: key })).entries;
-  }
-
-  async findPathsByIdPrefix(prefix: string): Promise<Entry[] | undefined> {
-    if (
-      !prefix ||
-      prefix.length > idTemplate.length ||
-      !canonicalId.test(prefix + idTemplate.slice(prefix.length))
-    )
-      return undefined;
-    return (await this.#call<{ entries: Entry[] }>("find-by-id-prefix", { prefix })).entries;
+    if (!id || Buffer.byteLength(id) > 255) return [];
+    for (const character of id) {
+      const code = character.codePointAt(0) ?? 0;
+      if (code < 0x20 || code === 0x7f || (code >= 0xd800 && code <= 0xdfff)) return [];
+    }
+    try {
+      return (await this.#call<{ entries: Entry[] }>("find-by-id", { id })).entries;
+    } catch (error) {
+      if (error instanceof FrontDoorError && error.code === "SESSION_FORBIDDEN") return [];
+      throw error;
+    }
   }
 }
 
-/**
- * The members of omp's host this module uses that `host` lacks, by name. Each is read through the
- * `Host` type, so a member renamed there fails to compile here; the names are only for the message.
- */
-function missingHostMembers(host: Partial<Host>): string[] {
-  const functions: Record<string, unknown> = {
-    IndexedSessionStorage: host.IndexedSessionStorage,
-    SessionWriteConflictError: host.SessionWriteConflictError,
-    SessionLeaseLostError: host.SessionLeaseLostError,
-    enoent: host.enoent,
-    eexist: host.eexist,
-    sessionLeaseId: host.sessionLeaseId,
-    sessionHeaderIdInPrefix: host.sessionHeaderIdInPrefix,
-    localBlob: host.localBlob,
-    warnUser: host.warnUser,
-    storeUnavailable: host.storeUnavailable,
-    "logger.warn": host.logger?.warn,
-    "postmortem.register": host.postmortem?.register,
-  };
-  const missing = Object.entries(functions)
-    .filter(([, member]) => typeof member !== "function")
-    .map(([name]) => name);
-  if (typeof host.env !== "object" || host.env === null) missing.unshift("env");
-  return missing;
-}
-
-/**
- * omp's storage module: an IndexedSessionStorage over the front door, which claims the sessions it
- * writes and keeps their blobs as the release's SQL store does. `options.lease` sets the lease
- * timings, as the SQL store's own option does; omp passes none.
- */
-export default async function createStorage(host: Host, options: { lease?: LeaseTimings } = {}) {
-  // Checked before anything runs, so an omp whose loading hands over less fails at start, naming
-  // what it lacks, rather than with a TypeError at the first outage.
-  const missing = missingHostMembers(host);
-  if (missing.length > 0) {
-    throw new Error(
-      `omp's session storage host lacks ${missing.join(", ")}, which the session front door's storage uses; run an omp whose module loading hands ${missing.length === 1 ? "it" : "them"} over`
-    );
+export default async function createStorage(
+  host: Host,
+  options: { lease?: LeaseTimings; ca?: string } = {}
+) {
+  if (typeof host.storeUnavailable !== "function" || typeof host.logger?.warn !== "function") {
+    throw new Error("The Oh My Pi storage host must provide storeUnavailable and logger.warn.");
   }
-  const backend = new FrontDoorBackend(host, options.lease ?? LEASE_TIMINGS);
+  const backend = new FrontDoorBackend(host, options.lease ?? LEASE_TIMINGS, options.ca);
   const { leases, blobs } = backend;
   class FrontDoorSessionStorage extends host.IndexedSessionStorage {
     readonly blobTier = blobs;
 
-    /**
-     * The indexed storage's drain, then the blob writes queued so far, then the claim releases in
-     * flight, so a closed session's lease is gone. A blob that still cannot land stays queued, and
-     * the drain does not reject for it.
-     */
     override async drain(path?: string): Promise<void> {
       try {
         await super.drain(path);

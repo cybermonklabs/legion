@@ -10,7 +10,7 @@
 -- claim, its phase and generation, and every queued delivery; only the launch's task id is lost.
 -- Run it with all daemons that share the database stopped, before any older daemon starts, only
 -- where recorded and absent from the destination release, in the reverse of the store's recorded
--- application order ("The ways back a rollback runs" in docs/kubernetes.md).
+-- application order ("The ways back a rollback runs" in docs/kubernetes/the-ways-back-a-rollback-runs.md).
 -- Rolling forward adds the blank column again; it cannot recover the task ids removed by the
 -- rollback.
 --

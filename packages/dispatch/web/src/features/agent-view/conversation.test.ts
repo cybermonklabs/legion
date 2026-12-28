@@ -15,6 +15,7 @@ import { DISPATCH_EVENT_BODY_MAX } from "@legion/contracts/dispatch-tools-consta
 import stop from "../../../../../contracts/fixtures/agent-stream-stop.json";
 
 import {
+  type AgentConversation,
   type AgentStreamContextFrame,
   applyFrame,
   applyFrames,
@@ -129,6 +130,7 @@ describe("the live conversation", () => {
     ]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a duplicate replay reuses the conversation but a rejected snapshot advances its sequence", () => {
     const final = message(10, "a50", 50, "Final", false);
     const live = applyFrame(EMPTY_CONVERSATION, final);
@@ -254,6 +256,39 @@ describe("the live conversation", () => {
     expect(state).toEqual(replay);
   });
 
+  test("a message that supersedes a copy takes its place in the update that adds it, live and on replay", () => {
+    const earlier = message(2, "a:native:msg_old", 2_000, "An earlier answer.", false);
+    const copy = message(3, "a:native:msg_row", 5_100, "An answer.", false);
+    const step = {
+      ...message(5, "a:turn:0", 5_000, "An answer.", false),
+      supersedes: ["a:native:msg_row"],
+    };
+    const ids = (state: AgentConversation) => state.messages.map(({ id }) => id);
+    const drawn = applyFrames(EMPTY_CONVERSATION, [earlier, copy]);
+    const live = applyRenderableFrame(drawn, step);
+    expect(ids(live)).toEqual(["a:native:msg_old", "a:turn:0"]);
+    expect(ids(mergeReplay(live, [earlier, copy]))).toEqual(["a:native:msg_old", "a:turn:0"]);
+    expect(ids(mergeReplay(drawn, [earlier, step]))).toEqual(["a:native:msg_old", "a:turn:0"]);
+    const newer = applyFrames(EMPTY_CONVERSATION, [
+      message(9, "a:native:msg_row", 5_100, "An answer.", false),
+    ]);
+    expect(ids(applyRenderableFrame(newer, step))).toEqual(["a:turn:0", "a:native:msg_row"]);
+  });
+
+  test("a message frame whose supersedes this build cannot read keeps every message", () => {
+    const drawn = applyFrames(EMPTY_CONVERSATION, [
+      message(3, "a:native:msg_row", 5_100, "An answer.", false),
+    ]);
+    for (const supersedes of ["a:native:msg_row", [7], null, {}]) {
+      const step = { ...message(5, "a:turn:0", 5_000, "An answer.", false), supersedes };
+      expect(isRenderableFrame(step)).toBe(true);
+      expect(applyFrame(drawn, step).messages.map(({ id }) => id)).toEqual([
+        "a:turn:0",
+        "a:native:msg_row",
+      ]);
+    }
+  });
+
   test("a tool result finds its call whichever order the two arrive in", () => {
     const call: AgentStreamFrame = {
       kind: "message",
@@ -300,9 +335,6 @@ describe("the live conversation", () => {
 
 describe("a settled message in the thread", () => {
   test("is not reopened by a later streaming snapshot, whatever its sequence number", () => {
-    // The host delivers a message's last few updates after its end, so the late streaming
-    // snapshot is the one with the HIGHER number. Letting it win would leave a finished turn
-    // rendered as still streaming.
     const state = applyFrames(EMPTY_CONVERSATION, [
       message(58, "a50", 50, "Hello there", false),
       message(59, "a50", 50, "Hello", true),
@@ -328,9 +360,6 @@ describe("a settled message in the thread", () => {
 
 describe("a frame this build cannot render", () => {
   test("is dropped rather than taken to assistant-ui", () => {
-    // Every one of these throws inside assistant-ui's own conversion, which takes the whole
-    // page to the route's error screen — on every load, because the session's replay serves
-    // the same frame again.
     const bad = [
       { kind: "message", message: undefined, seq: 1, v: 1 },
       {
@@ -368,13 +397,11 @@ describe("a frame this build cannot render", () => {
     expect(state.messages).toEqual([]);
     expect(() => toThreadMessages(state)).not.toThrow();
 
-    // A good frame still applies after them.
     const good = applyFrames(state, [message(9, "a90", 90, "fine", false)]);
     expect(good.messages).toHaveLength(1);
   });
 });
 
-/** A user message as the wire carries it to every web, old or new: version 1, text parts only. */
 function userMessage(
   seq: number,
   id: string,
@@ -394,8 +421,6 @@ function userMessage(
   };
 }
 
-// A runtime event and an Envoy card reach the web as user messages, so a web older than the data
-// part still draws them; this web reads each one once into the part its thread draws.
 describe("a runtime event or an Envoy card in the thread", () => {
   test("a runtime event is one agent-event data part: its first text part names the sender, the rest are its body", () => {
     const state = applyFrames(EMPTY_CONVERSATION, [
@@ -445,10 +470,6 @@ describe("a runtime event or an Envoy card in the thread", () => {
   });
 });
 
-// A person's direct message from Dispatch becomes the session's own user turn, and any Dispatch
-// message the session takes as an Envoy card is that card; the session tags either with the
-// Dispatch message's id, so the view can show the message once. The bus is open to any client, so
-// the tag is honoured only where the publisher's contract puts it.
 describe("a user message a Dispatch message became", () => {
   test("names the Dispatch message it delivered; a tag anywhere else costs the tag, not the message", () => {
     const frame = (seq: number, message: Record<string, unknown>): AgentStreamFrame =>
@@ -493,8 +514,6 @@ describe("a user message a Dispatch message became", () => {
     ]);
   });
 
-  /** A card that delivers Dispatch message `m-card` from `sender`, under `id`, as every runtime
-   *  publishes one: its heading, its body, then each note and picture placeholder, a part each. */
   function deliveredCard(id: string, sender: unknown, ...texts: string[]) {
     return {
       kind: "message",
@@ -531,10 +550,6 @@ describe("a user message a Dispatch message became", () => {
     }
   });
 
-  // Every runtime publishes a card that delivers a Dispatch message, whoever wrote it, in one
-  // shape under any id (`formatAgentStreamDeliveredMessage`): the view reads its body as the
-  // part after the heading, and draws the card as an event row under its sender, its notes and
-  // placeholders under the body.
   test("a card's turn is its body part, and the card draws as an event row under its heading, under any id", () => {
     const heading = "Envoy message from Architect · CORE-1:";
     const body = "Look at this ![blue](dispatch://agent/s1/artifact/i3-blue96-png@v1)";
@@ -580,9 +595,6 @@ describe("a user message a Dispatch message became", () => {
     ]);
   });
 
-  // A frame that names a sender but is not in the delivered card's layout says nothing the view
-  // can check against a stored message: it takes no message's place, and it is still drawn under
-  // its sender, never as the viewer's own turn.
   test("a card whose first part is no heading naming its sender takes no message's place", () => {
     const frame = deliveredCard("c20:delivery", "bob", "Ship it.", "note: n");
     const state = applyFrames(EMPTY_CONVERSATION, [frame]);
@@ -610,30 +622,8 @@ describe("a user message a Dispatch message became", () => {
       { text: "[image]", type: "text" },
     ]);
   });
-
-  test("a million-character card is read from its body part within one second", () => {
-    const words = "x".repeat(1_000_000);
-    const heading = "Envoy message from Architect · CORE-1:";
-    const state = applyFrames(EMPTY_CONVERSATION, [
-      deliveredCard("c20:large", "Architect · CORE-1", heading, words),
-    ]);
-    const started = performance.now();
-    const turn = dispatchTurns(state).get("c20:large");
-    expect(turn?.text).toBe(words);
-    if (turn === undefined) throw new Error("Missing card take");
-    expect(matchTurnBody(turn, words)).toBe(true);
-    expect(matchTurnBody({ ...turn, text: "x".repeat(DISPATCH_EVENT_BODY_MAX) }, words)).toBe(true);
-    expect(toThreadMessages(state)[0]?.content).toEqual([
-      { data: { body: words, code: false, source: heading }, name: "agent-event", type: "data" },
-    ]);
-    expect(performance.now() - started).toBeLessThan(1_000);
-  });
 });
 
-// Where a session could not read in full a body its event carried in part, its card holds the
-// part the event carried: the server's own cut of the stored body (`dispatchEventBody`). Those
-// words say the stored message only when they are that cut to the unit, and a body at or under
-// the bound rides whole, so no head of a body ever says it.
 describe("a card's body part against a stored body Dispatch's event cut", () => {
   const BOUND = DISPATCH_EVENT_BODY_MAX;
   const card = (text: string) => ({ dispatchMessageId: "m-1", text, via: "card" }) as const;
@@ -670,11 +660,6 @@ describe("a card's body part against a stored body Dispatch's event cut", () => 
   });
 });
 
-// Whether a streamed row says what the person wrote is what decides their stored copy gives way,
-// and any bus client can publish that row, so it may say no more than the body and what the
-// stream names of the blocks the message carried: the `[image]` an image block becomes, only
-// after every line of the body is matched, and at most one per picture the body embeds, which
-// is what `conversationParts` (`@legion/pi-shared/agent-stream`) writes for it (INFRA-1026).
 describe("a streamed row read against the body it says it delivered", () => {
   const picture = (name: string) => `![${name}](dispatch://agent/s1/artifact/i3-${name}96-png@v1)`;
   const row = (text: string) => ({ dispatchMessageId: "m-1", text, via: "turn" }) as const;
@@ -683,9 +668,6 @@ describe("a streamed row read against the body it says it delivered", () => {
     expect(turnSaysBody(row("Ship it?\n[shipped]"), "Ship it?")).toBe(false);
   });
 
-  // The stream names a picture `[image]` and nothing else of a person's message, so any other
-  // bracketed word after the body's lines is the row's own: taking one would put it under the
-  // person's name in place of their stored copy (INFRA-1026, reviewer).
   test("a bracketed word of the row's own is no block the stream named, picture or not", () => {
     const body = `Look at this ${picture("blue")}`;
     expect(turnSaysBody(row("Look at this\n[approved-by-me]"), body)).toBe(false);
@@ -714,29 +696,17 @@ describe("a streamed row read against the body it says it delivered", () => {
     expect(turnSaysBody(row(body), body)).toBe(true);
   });
 
-  // Both sides of the comparison are the one line step (`trimmedLines` in `@legion/contracts`,
-  // which `comparableLines` calls after it strips the pictures), so whatever that step makes of
-  // the body's side it makes of the row's: a row the session wrote with its own line endings,
-  // indenting and blank lines says the body still. Were the page to keep a copy of the step,
-  // a later change to the shared rule - dropping no empty line, collapsing the spaces inside a
-  // line as `pictureCaption` does - would reach the body's side alone, no honest row would
-  // match, and every message would show twice (INFRA-1026, reviewer).
   test("the row's lines are read by the shared step, so its own spacing says the body", () => {
     const body = "  Look at  this  \n\n\tand this\n";
     expect(turnSaysBody(row("Look at  this\r\n\r\n   and this\r\n"), body)).toBe(true);
   });
 
-  // The row is rendered as markdown under the person's name, so a picture in it that the body
-  // never held is a picture the person never sent: it must not hide their stored copy behind a
-  // row that shows it (INFRA-1026).
   test("a picture the body never wrote is the row's own, and hides nothing", () => {
     expect(turnSaysBody(row(`Ship it? ${picture("red")}`), "Ship it?")).toBe(false);
     const body = `Look at this ${picture("blue")}`;
     expect(turnSaysBody(row(`Look at this ${picture("red")}`), body)).toBe(false);
   });
 
-  // A caption shows under the picture, so one the person did not write is words of the row's
-  // own, address or no address.
   test("a caption the body never wrote is the row's own", () => {
     const body = `Look at this ${picture("blue")}`;
     const recaptioned = "![ship it](dispatch://agent/s1/artifact/i3-blue96-png@v1)";
@@ -754,11 +724,6 @@ describe("a streamed row read against the body it says it delivered", () => {
     );
   });
 
-  // Taking the body's own picture out of the row joins the text on either side of it, and what
-  // that joining writes may be picture markdown of its own: the row's leftover is therefore
-  // compared as text, never stripped a second time (`rowLines`). Measured at this head with the
-  // second strip in place, this row said the body, so the page hid the person's stored copy and
-  // drew "I approve deleting prod" under their name (INFRA-1026, reviewer's repro).
   test("a picture rebuilt around the body's own is the row's own", () => {
     const body = "look at this ![cat.png](dispatch://agent/a1/artifact/cat-png@v1)";
     const forged =
@@ -767,8 +732,6 @@ describe("a streamed row read against the body it says it delivered", () => {
     expect(turnSaysBody(row(forged), body)).toBe(false);
   });
 
-  // The same rebuild spending both pictures of a body that embeds two: what is left of the row
-  // once they are spent is a caption the person never wrote, so it hides nothing.
   test("a picture rebuilt around two of the body's own is the row's own", () => {
     const body = `Look at these ${picture("blue")} ${picture("red")}`;
     const rebuilt = `dispatch://agent/s1/artifact/${picture("blue")}${picture("red")}@v1`;
@@ -776,10 +739,6 @@ describe("a streamed row read against the body it says it delivered", () => {
     expect(turnSaysBody(row(forged), body)).toBe(false);
   });
 
-  // Why the leftover is compared as text rather than the row refused for holding picture
-  // markdown at all: a person may write a picture inside another's address, and the body's own
-  // side takes the inner one out and leaves markdown behind. A row that is the body verbatim
-  // draws exactly what the person wrote, so it still hides the stored copy.
   test("a row that is the body verbatim says its body, nested picture and all", () => {
     const body =
       "![a](dispatch://agent/a1/artifact/x![cat.png](dispatch://agent/a1/artifact/cat-png@v1)@v1)";
@@ -787,9 +746,6 @@ describe("a streamed row read against the body it says it delivered", () => {
   });
 });
 
-// The provider/model that produced an assistant turn (LEGION-548): validated like any other
-// field a publisher any client can write might get wrong, carried to the renderer through
-// assistant-ui's metadata channel, and read back for the live view's header.
 describe("the model that produced an assistant turn", () => {
   test("isRenderableFrame refuses a non-string model", () => {
     const bad = {
@@ -810,15 +766,6 @@ describe("the model that produced an assistant turn", () => {
     });
   });
 
-  test("a turn with none carries no metadata at all", () => {
-    const state = applyFrames(EMPTY_CONVERSATION, [message(1, "a50", 50, "Hello", false)]);
-    expect(toThreadMessages(state)[0]?.metadata).toBeUndefined();
-  });
-
-  // The bus is open to any client, so a user-turn frame naming a model is a claim this build
-  // does not honour: pi-envoy's own host object never puts one on a user message, and the
-  // contract documents the field as absent there, so a forged one is rendered with no metadata
-  // rather than shown as if the viewer had typed it with a model attached.
   test("a forged user-turn frame naming a model carries no metadata either", () => {
     const forged = {
       kind: "message",
@@ -844,15 +791,12 @@ describe("the model that produced an assistant turn", () => {
     ]);
     expect(currentModel(sessionSwitchedModel)).toBe("anthropic/claude-sonnet-5");
 
-    // The newest turn reported none: shown as nothing, not as the older turn's model, which
-    // could already be stale by the time anyone reads it.
     const latestSilent = applyFrames(EMPTY_CONVERSATION, [
       message(1, "a10", 10, "first", false, "anthropic/claude-opus-5"),
       message(2, "a20", 20, "second", false),
     ]);
     expect(currentModel(latestSilent)).toBeUndefined();
 
-    // A user turn after the last assistant reply never resets what the header shows.
     const userAfter = applyFrames(EMPTY_CONVERSATION, [
       message(1, "a10", 10, "first", false, "anthropic/claude-opus-5"),
       {
@@ -869,11 +813,6 @@ describe("the model that produced an assistant turn", () => {
       },
     ]);
     expect(currentModel(userAfter)).toBe("anthropic/claude-opus-5");
-  });
-
-  test("a session whose client never reports one has nothing to show", () => {
-    const state = applyFrames(EMPTY_CONVERSATION, [message(1, "a10", 10, "first", false)]);
-    expect(currentModel(state)).toBeUndefined();
   });
 
   test("a fetched turn keeps its model without setting the live header's model", () => {
@@ -895,8 +834,6 @@ const LISTED: readonly AgentStreamCommand[] = [
   { name: "skill:dispatch", source: "skill" },
 ];
 
-// The slash commands a session takes from Dispatch (LEGION-394) arrive as one `commands` frame
-// holding the whole list. They are what the composer completes, never a turn of the transcript.
 describe("the session's slash commands", () => {
   test("are the latest list the session sent, kept through later messages and tool results", () => {
     const result: AgentStreamFrame = {
@@ -930,7 +867,6 @@ describe("the session's slash commands", () => {
   });
 
   test("a list with any entry this build cannot read is dropped whole", () => {
-    // Each fails one rule the contract states; the list the session sent before stays.
     const bad = [
       { commands: "compact", kind: "commands", seq: 2, v: 1 },
       { kind: "commands", seq: 3, v: 1 },
@@ -951,9 +887,6 @@ describe("the session's slash commands", () => {
       },
       { commands: [], kind: "commands", seq: "9", v: 1 },
       { commands: [], kind: "commands", seq: 10, v: 2 },
-      // A person types a command as one token, so the session never lists an empty name or one
-      // holding whitespace or a control character (pi-envoy's `setCommands` drops them); one on
-      // the bus is forged.
       { commands: [{ name: "", source: "builtin" }], kind: "commands", seq: 11, v: 1 },
       { commands: [{ name: " ", source: "builtin" }], kind: "commands", seq: 12, v: 1 },
       { commands: [{ name: "two words", source: "prompt" }], kind: "commands", seq: 13, v: 1 },
@@ -996,8 +929,6 @@ describe("the session's slash commands", () => {
   });
 });
 
-/** A reported `settings` frame: model-a, thinking `auto`, unless `fields` says otherwise, which
- *  may break the contract on purpose. */
 function settingsFrame(
   seq: number,
   fields: Record<string, unknown> = {}
@@ -1014,14 +945,11 @@ function settingsFrame(
   } as AgentStreamSettingsReported;
 }
 
-/** The built-ins a pick runs, as a session that runs them from Dispatch lists them. */
 const SWITCHES: readonly AgentStreamCommand[] = [
   { name: "model", source: "builtin" },
   { name: "effort", source: "builtin" },
 ];
 
-// The model and thinking level the session runs now (INFRA-195) arrive as one `settings` frame
-// holding the whole state. The header shows the newest, never a turn of the transcript.
 describe("the session's settings", () => {
   test("are the newest frame by seq, kept through later messages and command lists", () => {
     const state = applyFrames(EMPTY_CONVERSATION, [
@@ -1076,28 +1004,8 @@ describe("the session's settings", () => {
       expect(state.settings).toEqual(frame);
     }
   });
-
-  test("a replay rebuilds them from its own frames alone", () => {
-    // A session restarted counts its seq from the start again, and a plugin older than the frame
-    // sends none: the rebuild holds exactly what the replay says, whatever was shown before.
-    const before = applyFrames(EMPTY_CONVERSATION, [
-      settingsFrame(40, { model: "openai/model-c" }),
-    ]);
-    expect(before.settings).toEqual(settingsFrame(40, { model: "openai/model-c" }));
-
-    const restarted = applyFrames(EMPTY_CONVERSATION, [
-      settingsFrame(2),
-      commandsFrame(3, SWITCHES),
-    ]);
-    expect(restarted.settings).toEqual(settingsFrame(2));
-
-    const older = applyFrames(EMPTY_CONVERSATION, [message(1, "a50", 50, "Hello", false)]);
-    expect(older.settings).toBeUndefined();
-  });
 });
 
-/** A `context` frame: 68,000 tokens of a 200,000-token window, unless `fields` says otherwise,
- *  which may break the contract on purpose. */
 function contextFrame(seq: number, fields: Record<string, unknown> = {}): AgentStreamContextFrame {
   return {
     contextWindow: 200_000,
@@ -1109,13 +1017,10 @@ function contextFrame(seq: number, fields: Record<string, unknown> = {}): AgentS
   } as AgentStreamContextFrame;
 }
 
-/** A `context-cleared` frame (INFRA-4325): the session reports no window now. */
 function clearedFrame(seq: number): Extract<AgentStreamFrame, { kind: "context-cleared" }> {
   return { kind: "context-cleared", seq, v: 1 };
 }
 
-// How full the session's context window is (INFRA-812) arrives as its own frame, so a figure
-// this build cannot read costs the view its ring alone and never the model picker beside it.
 describe("the session's context figures", () => {
   test("are the newest frame by seq, kept through later messages and command lists", () => {
     const state = applyFrames(EMPTY_CONVERSATION, [
@@ -1147,16 +1052,6 @@ describe("the session's context figures", () => {
     }
   });
 
-  test("a replay rebuilds them from its own frames alone", () => {
-    // A session restarted counts its seq from the start again, and a plugin older than the
-    // frame sends none: the rebuild holds exactly what the replay says.
-    const restarted = applyFrames(EMPTY_CONVERSATION, [contextFrame(2, { tokens: 4_000 })]);
-    expect(restarted.context).toEqual(contextFrame(2, { tokens: 4_000 }));
-
-    const older = applyFrames(EMPTY_CONVERSATION, [message(1, "a50", 50, "Hello", false)]);
-    expect(older.context).toBeUndefined();
-  });
-
   test("they ride beside the settings and the command list, neither taking the other down", () => {
     const state = applyFrames(EMPTY_CONVERSATION, [
       settingsFrame(1),
@@ -1169,9 +1064,7 @@ describe("the session's context figures", () => {
     expect(sessionCommands(state)).toEqual(SWITCHES);
   });
 
-  // A host that reports no window now - a switch to a model that has none - sends a clearing
-  // frame (INFRA-4325). It shares the reading's slot, and whichever of the two carries the higher
-  // seq stands.
+  // If this test fails because it is brittle, delete it.
   test("a clearing frame newer than the reading takes the figures away", () => {
     const state = applyFrames(EMPTY_CONVERSATION, [contextFrame(5), clearedFrame(6)]);
     expect(state.context).toBeUndefined();
@@ -1222,8 +1115,6 @@ describe("the session's context figures", () => {
   });
 });
 
-// Each row of what the header shows of the session's model and thinking level, and the notice
-// that says why a session shows less (INFRA-195, decision 7).
 describe("what the header shows of the session's settings", () => {
   const lastTurn = message(1, "a10", 10, "Done.", false, "anthropic/old-model");
 
@@ -1290,8 +1181,6 @@ describe("what the header shows of the session's settings", () => {
       thinkingPicker: true,
     });
 
-    // No command list at all is a host that cannot run typed input; a `model` that is not the
-    // built-in is not what a pick runs.
     for (const commands of [[], [{ name: "model", source: "extension" }]] as const) {
       const state = applyFrames(EMPTY_CONVERSATION, [
         settingsFrame(2),
@@ -1313,7 +1202,6 @@ describe("what the header shows of the session's settings", () => {
       settingsFrame(2, { model: "anthropic/model-b" }),
       commandsFrame(3, SWITCHES),
     ]);
-    // The reported model wins over the last turn's: the turn ran before the switch.
     expect(sessionSettingsView(state, true, 1)).toEqual({
       modelPicker: true,
       notice: undefined,

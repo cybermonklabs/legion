@@ -12,12 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A role's open resume is the resume of the claim its wake brought back (pod_resumes.claim), so
-// a read of the resume for another claim of the same role finds none, and a close for that other
-// claim leaves it open. Two claims can hold one role: the agent of key a, `…-implementer`, works
-// the tester's step, beside the tester's own claim of an earlier version of the plan. A paused
-// cancel of a release reads each released claim's resume (stopReleasedForPause), and a read by
-// role alone would mark the tester's own claim owed the launch the wake took for key a's agent.
 func TestAnOpenResumeIsTheClaimItsWakeBroughtBack(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -54,11 +48,6 @@ func TestAnOpenResumeIsTheClaimItsWakeBroughtBack(t *testing.T) {
 	}
 }
 
-// The wake pacing's let-out of a launch moves the stuck clock of that claim's own resume and of no
-// other claim's, so another claim of the same role is not hidden from the stuck rule by a launch
-// that is not its own. The agent of key a, `…-implementer`, works the tester's step beside the
-// tester's own claim; key a's wake took the tester's open resume. A let-out of the tester's own
-// claim finds no resume of its own and moves nothing; key a's let-out moves its clock.
 func TestALetOutMovesTheStuckClockOfItsOwnClaimsResumeAlone(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -99,11 +88,6 @@ func TestALetOutMovesTheStuckClockOfItsOwnClaimsResumeAlone(t *testing.T) {
 	}
 }
 
-// A claim has one open resume, its own, so two claims of one role each take a wake: the agent of
-// key a, `…-implementer`, on the tester's step, and the tester's own claim of an earlier version
-// of the plan, both released. While key a's resume is open, a wake of the tester's own claim — a
-// message to its session, a pause's owed launch of it — still takes a resume of its own; a second
-// wake of key a's agent takes none.
 func TestTwoClaimsOfOneRoleEachTakeAWakeOfTheirOwn(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -139,10 +123,6 @@ func TestTwoClaimsOfOneRoleEachTakeAWakeOfTheirOwn(t *testing.T) {
 	}
 }
 
-// A stored claim can change role without changing its token. A wake taken while the claim is the
-// implementer still belongs to that claim after PutClaim re-roles it to tester: the resume keeps
-// the role recorded at its wake, and token-based reads, clock updates and close find that same
-// resume. This exercises a stored role transition, not a plan with a forbidden cross-role key.
 func TestAReRoledClaimStillReachesTheResumeItsWakeTook(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -197,10 +177,6 @@ func TestAReRoledClaimStillReachesTheResumeItsWakeTook(t *testing.T) {
 	}
 }
 
-// A rejected checker wake leaves each newer start's own resume open: an explicitly named wake
-// of a re-roled claim, and a cancelled-release resume with no wake kind or named claim. Once the
-// named wake finishes, rejecting the older row closes only its claim's resume, not the own
-// claim's; the remaining no-claim release resume belongs to that own claim alone.
 func TestARejectedWakeKeepsTheResumeOfANewerWakeOrReleaseResume(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

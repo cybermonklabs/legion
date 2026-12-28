@@ -1,12 +1,36 @@
 import { randomBytes } from "node:crypto";
+import { open, rename, rm } from "node:fs/promises";
 import { hostname } from "node:os";
-import { FrontDoorError } from "./client";
+import { type Environment, FrontDoorConfigError, FrontDoorError, type LeaseAnswer } from "./client";
 
-// A port of the session claims of omp's SQL store (SqlSessionStorage, sql-session-storage.ts at
-// the release the sessions image pins) onto the front door's lease operations. The store keeps the
-// same lease rows, so a session written here and one written through the direct SQL path fence
-// each other. The front door's lease rows stand in for the release's `row` gate; there is no
-// SQLite lock gate.
+export const HOLDER_FILE = "OMP_SESSION_HOLDER_FILE";
+
+export function holderFile(env: Environment): string {
+  const file = env[HOLDER_FILE];
+  if (!file) throw new FrontDoorConfigError(`Set ${HOLDER_FILE}.`);
+  return file;
+}
+
+export function newHolder(): string {
+  return randomBytes(16).toString("hex");
+}
+
+export async function publishHolder(file: string, holder: string): Promise<void> {
+  const temporary = `${file}.${holder}.new`;
+  const opened = await open(temporary, "wx", 0o600);
+  try {
+    try {
+      await opened.chmod(0o600);
+      await opened.writeFile(`${holder}\n`);
+    } finally {
+      await opened.close();
+    }
+    await rename(temporary, file);
+  } catch (error) {
+    await rm(temporary, { force: true });
+    throw error;
+  }
+}
 
 /** The release's lease timings: 30 s expiry and 10 s heartbeat (`SESSION_LEASE_EXPIRY_MS`, `SESSION_LEASE_HEARTBEAT_MS`). */
 export interface LeaseTimings {
@@ -92,16 +116,7 @@ export interface Fence {
   readonly file: string;
 }
 
-/** A write's `fence` field. */
-export interface FenceBody {
-  holder: string;
-  leases: { sessionId: string; claimed: boolean }[];
-}
-
 type Settle = (paths: readonly string[]) => Promise<void>;
-type LeaseAnswer =
-  | { held: false }
-  | { held: true; host: string; pid: number; heartbeatAt: number; mine: boolean; stale: boolean };
 
 /** `work`'s outcome, or `"timeout"` once `ms` passed without one; `work` runs on. The timer keeps no process alive. */
 function withinBound(work: Promise<unknown>, ms: number): Promise<"done" | "timeout"> {
@@ -123,7 +138,8 @@ function withinBound(work: Promise<unknown>, ms: number): Promise<"done" | "time
 
 export class Leases {
   /** This store's lease holder token: 128 random bits, made once per store, never the host or the pid. */
-  readonly holder = randomBytes(16).toString("hex");
+  readonly holder = newHolder();
+  #holderPublished: Promise<void> | undefined;
   /** The sessions this store claimed, by lease id. */
   readonly #leases = new Map<string, Claim>();
   /** The claim each claimed path is written under. */
@@ -140,7 +156,8 @@ export class Leases {
   constructor(
     readonly host: LeaseHost,
     readonly calls: LeaseCalls,
-    readonly timings: LeaseTimings
+    readonly timings: LeaseTimings,
+    readonly holderPath: string
   ) {
     if (!(timings.heartbeatMs > 0 && timings.expiryMs > timings.heartbeatMs)) {
       throw new Error(
@@ -212,13 +229,13 @@ export class Leases {
       if (shared || claim.foreign || options.waitMs === undefined) return null;
       let lease: LeaseAnswer;
       try {
-        lease = await this.calls.call<LeaseAnswer>("lease", { sessionId: claim.sessionId });
+        lease = await this.calls.call<LeaseAnswer>("lease", this.#query(claim.sessionId));
       } catch {
         return null;
       }
       const remaining = deadline - performance.now();
       if (remaining <= 0) return null;
-      if (!lease.held || lease.stale) continue;
+      if (!lease.held) continue;
       if (!waiting) {
         waiting = true;
         options.onWait?.({ host: lease.host, pid: lease.pid });
@@ -332,7 +349,7 @@ export class Leases {
   /** The process that holds `sessionId`'s lease now, as its row names it. */
   async claimHolder(sessionId: string): Promise<ClaimHolder | undefined> {
     try {
-      const lease = await this.calls.call<LeaseAnswer>("lease", { sessionId });
+      const lease = await this.calls.call<LeaseAnswer>("lease", this.#query(sessionId));
       return lease.held ? { host: lease.host, pid: lease.pid } : undefined;
     } catch {
       return undefined;
@@ -355,13 +372,12 @@ export class Leases {
     return fences;
   }
 
-  /** The `fence` a write carries for `fences`; none for a write under no lease. */
-  fenceBody(fences: readonly Fence[]): FenceBody | undefined {
-    if (fences.length === 0) return undefined;
-    return {
-      holder: this.holder,
-      leases: fences.map(({ claim, sessionId }) => ({ sessionId, claimed: claim !== undefined })),
-    };
+  credentials(fences: readonly Fence[]): { sessionId?: string; holder: string } {
+    return { sessionId: fences[0]?.sessionId, holder: this.holder };
+  }
+
+  #query(sessionId: string) {
+    return { sessionId, holder: this.holder, clientTimeMs: Date.now() };
   }
 
   /**
@@ -389,10 +405,9 @@ export class Leases {
 
   /** The front door's `LEASE_LOST` refusal of a write fenced by `fences`: the refused claim, if held here, is lost. */
   refusal(fences: readonly Fence[], error: FrontDoorError, path: string): Error {
-    const { sessionId } = error.detail;
-    if (typeof sessionId !== "string") {
-      return new Error("LEASE_LOST answer names no sessionId", { cause: error });
-    }
+    const sessionId =
+      typeof error.detail.sessionId === "string" ? error.detail.sessionId : fences[0]?.sessionId;
+    if (!sessionId) return error;
     const fence = fences.find((candidate) => candidate.sessionId === sessionId);
     if (fence?.claim) this.#markLost(fence.claim);
     return new this.host.SessionLeaseLostError(fence?.file ?? path, sessionId);
@@ -441,24 +456,38 @@ export class Leases {
   async #runClaim(claim: Claim): Promise<boolean> {
     await claim.after;
     for (const file of claim.paths.keys()) {
-      const id = this.host.sessionHeaderIdInPrefix(await this.calls.head(file));
+      let head: string;
+      try {
+        head = await this.calls.head(file);
+      } catch (error) {
+        if (!(error instanceof FrontDoorError) || error.code !== "PATH_FORBIDDEN") throw error;
+        claim.foreign = true;
+        return false;
+      }
+      const id = this.host.sessionHeaderIdInPrefix(head);
       if (id !== undefined && id !== (claim.headers.get(file) ?? claim.sessionId)) {
         claim.foreign = true;
         return false;
       }
     }
+    this.#holderPublished ??= publishHolder(this.holderPath, this.holder).catch(
+      (error: unknown) => {
+        this.#holderPublished = undefined;
+        throw error;
+      }
+    );
+    await this.#holderPublished;
     const sentAt = performance.now();
     try {
       await this.calls.call("claim", {
-        sessionId: claim.sessionId,
-        holder: this.holder,
+        ...this.#query(claim.sessionId),
         host: hostname(),
         pid: process.pid,
       });
     } catch (error) {
       if (!(error instanceof FrontDoorError)) throw error;
       if (error.status === 409 && error.code === "LEASE_HELD") return false;
-      if (error.status === 404) {
+      if (error.status === 403 && error.code === "SESSION_FORBIDDEN") {
         claim.foreign = true;
         return false;
       }
@@ -506,7 +535,7 @@ export class Leases {
           this.calls
             .call(
               "heartbeat",
-              { sessionId: claim.sessionId, holder: this.holder },
+              this.#query(claim.sessionId),
               AbortSignal.timeout(this.timings.heartbeatMs)
             )
             .then(

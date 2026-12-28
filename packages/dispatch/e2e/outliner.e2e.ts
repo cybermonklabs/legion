@@ -1,7 +1,4 @@
-/** These scenarios need the live document server: two readers exchange structural moves,
- * peer edits and Undo/Redo, and assertions compare the persisted document with both editors.
- * Local folds must leave the server's document token unchanged, including on closed issues.
- * @stack real the live document room relays two readers' moves, peer edits and Undo/Redo, and
+/** @stack real the live document room relays two readers' moves, peer edits and Undo/Redo, and
  * stores the document whose token the rows read back */
 import { createIssue, createProject, getArtifactText, listComments, patchIssue } from "./api";
 import {
@@ -22,7 +19,6 @@ import { devices, expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
 async function keys(page: Page) {
-  // The context's user agent is fixed at creation; document loading cannot change this platform.
   const mac = await page.evaluate(() => navigator.userAgent.includes("Mac"));
   return {
     move: mac ? "Meta+Shift" : "Alt+Shift",
@@ -43,8 +39,6 @@ async function blockControl(
   name?: string,
   { click = true }: { click?: boolean } = {}
 ) {
-  // Clicking supplies the caret block on touch; hovering supplies the pointed-at block on desktop,
-  // where a row may leave the click out and keep the caret where it was.
   if (click) await source.click();
   await source.hover();
   const controls = page.locator(".proof-outline-controls:visible");
@@ -64,7 +58,6 @@ async function dragBlock(page: Page, source: Locator, target: Locator, edge: "be
   const start = await settledValue("source handle geometry", () => handle.boundingBox());
   const end = await settledValue("destination block geometry", () => target.boundingBox());
   if (!start || !end) throw new Error("Missing visible drag endpoints");
-  // This context's pointer capabilities are fixed at creation; document layout cannot change them.
   const coarse = await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches);
   expect(start.x).toBeGreaterThanOrEqual(0);
   expect(start.width).toBe(24);
@@ -75,7 +68,6 @@ async function dragBlock(page: Page, source: Locator, target: Locator, edge: "be
       return { top: rect.top, bottom: rect.bottom };
     })
   );
-  // The handle is entirely to the left of its text, not an overlay on the words.
   const text = await settledValue("source text geometry", () => source.boundingBox());
   if (!text) throw new Error("Missing source text");
   expect(start.x + start.width).toBeLessThanOrEqual(text.x);
@@ -390,7 +382,6 @@ test("heading and list folds are reader-local and preserve remote edits", async 
 });
 
 // SLOW(>=2s): One reader folds and unfolds two list items by the gutter and by key in the live
-// editor, then a second reader opens the stored document.
 test("a list item folded on its own by the gutter or by key shows its child list the moment it unfolds", async ({
   page,
   browser,
@@ -401,18 +392,12 @@ test("a list item folded on its own by the gutter or by key shows its child list
     title: "List item folds",
     spec: "# Section\n\nIntro words\n\n- Parent\n  - Child item\n- Second item\n\n# Alone\n\n- Only item\n  - Only child\n\n# End\n\nVisible tail\n",
   });
-  // A document change redraws a child list that an unfold left hidden, so the folds start once
-  // the server holds the heading ids the editor writes as it opens the document.
   await openSpecAndAwaitHeadingIds(page, issue.key, issue.primary_artifact_id, "Visible tail");
   const editor = documentEditor(page);
   const key = await keys(page);
   const before = await getArtifactText(issue.primary_artifact_id);
-  // The reader is alone until every unfold is read: a second reader's caret adds decorations of
-  // its own, and a change to them would redraw such a list too.
   for (const [parent, child] of [
-    // Beside a sibling item, after a paragraph of its section.
     ["Parent", "Child item"],
-    // Alone in its section, straight after the heading.
     ["Only item", "Only child"],
   ] as const) {
     const item = editor.locator("li > p", { hasText: parent });
@@ -421,7 +406,6 @@ test("a list item folded on its own by the gutter or by key shows its child list
       await expect(nested).toHaveAttribute("hidden", "until-found");
       await expect(item).toBeVisible();
     };
-    // Read straight after the unfold, with no edit or selection change between them.
     const unfolded = async () => {
       await expect(nested).not.toHaveAttribute("hidden");
       await expect(editor.locator("li > p", { hasText: child })).toBeVisible();
@@ -638,7 +622,6 @@ test("a coarse pointer keeps one 24 by 44 control on the caret block's first lin
       `# ${headingText}\n\n${paragraphText}\n\nEnd\n`,
       "End"
     );
-    // Context capabilities are fixed before the page opens, unlike the layout measured below.
     expect(await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches)).toBe(true);
     const heading = editor.locator("h1", { hasText: headingText });
     const paragraph = editor.locator(":scope > p", { hasText: paragraphText });
@@ -685,8 +668,6 @@ test("a coarse pointer keeps one 24 by 44 control on the caret block's first lin
         Math.abs(target.y + target.height / 2 - (text.firstTop + text.firstBottom) / 2)
       ).toBeLessThan(1);
       if (name === "Fold block") {
-        // The form follows the input in use: a mouse on a touch device serves the block under it,
-        // and a tap serves the caret's block again.
         await paragraph.hover();
         await expect(
           controls.getByRole("button", { name: "Move block", exact: true })
@@ -701,7 +682,6 @@ test("a coarse pointer keeps one 24 by 44 control on the caret block's first lin
         await expect(paragraph).not.toHaveAttribute("hidden");
       }
     }
-    // A tap is the input in use, so the caret's block, the empty line, decides the control.
     await editor.locator(":scope > p").last().tap();
     await placeCaret(page, "after", "End");
     await page.keyboard.press("Enter");
@@ -729,7 +709,6 @@ test("on a desktop pointer the block controls sit in the page column's margin, n
   );
   const text = await settledValue("heading text geometry", () => heading.boundingBox());
   if (!column || !controls || !text) throw new Error("Missing page column, controls or text");
-  // The navigation sidebar ends where the page column starts: no control is drawn over it.
   expect(controls.x).toBeGreaterThanOrEqual(column.x);
   expect(controls.x + controls.width).toBeLessThanOrEqual(text.x);
 });
@@ -769,8 +748,6 @@ test("a comment on a block a fold hides stands at the fold in the margin, not be
 
   await (await blockControl(page, folded, "Fold block")).click();
   await expect(item).not.toBeVisible();
-  // The fold closes above the next visible heading; the card stands there, not beside a block
-  // the reader sees below it, and its place is read from the fold rather than the hidden text.
   await expect.poll(async () => (await top(card)) <= (await top(next)) + 1).toBe(true);
 
   await (await blockControl(page, folded, "Unfold block")).click();

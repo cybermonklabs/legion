@@ -10,15 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 )
 
-// TestTheDatabaseRefusesAnyChangeOfACredentialsDispatchScopes: migration 0053's trigger refuses
-// every update that changes the Dispatch scopes a launcher credential was minted with, with
-// SQLSTATE 23514: a machine login's null made a list, a Dispatch sign-in's list made null, made
-// another list, or its empty list given a scope. A write that leaves them as they were (a
-// refresh's expiry, a revoke, the column restated) passes. And a record's dispatch_scopes, what a
-// machine-login record is, is never updated at all (credential_requests_no_update, 0005).
-//
-// Control, in the test: with the trigger dropped, every one of those changes succeeds, so it is
-// the trigger that refuses them.
 func TestTheDatabaseRefusesAnyChangeOfACredentialsDispatchScopes(t *testing.T) {
 	st := storetest.Open(t)
 	ctx := context.Background()
@@ -45,7 +36,6 @@ func TestTheDatabaseRefusesAnyChangeOfACredentialsDispatchScopes(t *testing.T) {
 		{"a revoke", `update launcher_credentials set revoked_at = clock_timestamp() where key_thumbprint = 'thumbprint-none'`},
 		{"the scopes restated", `update launcher_credentials set dispatch_scopes = dispatch_scopes, expires_at = expires_at`},
 	}
-	// attempt runs statement in a transaction of its own and rolls it back, answering its error.
 	attempt := func(statement string) error {
 		tx, err := st.Pool.Begin(ctx)
 		if err != nil {

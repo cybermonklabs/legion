@@ -23,31 +23,15 @@ const filterTrigger = (active: boolean, size: ControlSize) =>
 export interface ColumnFilterProps<TData> {
   readonly column: Column<TData, unknown>;
   readonly counts: ReadonlyMap<string, number>;
-  /** Which values `counts` has counted for the rows the reader's narrowing lists: every value
-   *  (`true`, and a filter given none), no value (`false`), or each value the function answers
-   *  true for. A value is not counted while `counts` is the previous answer's, kept on screen
-   *  while the read for a new narrowing is out, or while a read that the value's count counts
-   *  has not answered. A value that is not counted draws no count beside it, never a 0 that
-   *  would say no row holds it; every other value draws its count. */
   readonly counted?: boolean | ((value: string) => boolean);
   readonly noun: RowNoun;
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
   readonly size?: ControlSize;
-  /** The values whose rows are not loaded yet: each says `load` rather than count them as
-   *  none, as Status does for Done before the closed issues are read. */
   readonly unloaded: readonly string[];
-  /** When the filter applies, where the table's rows are still loading (`DataTable`'s `waits`):
-   *  words its trigger adds to its name, as `Filter Assignee once every issue is in`. */
   readonly waits?: string;
 }
 
-/**
- * The one filter a table's header holds: the funnel that opens either a search over the column's
- * values or, for a column of free text, a box to type what it must contain. Which of the two it
- * is comes from the column's `meta`, so a column says once how it filters and every table filters
- * it the same way.
- */
 export function ColumnFilter<TData>({
   column,
   counted = true,
@@ -119,8 +103,6 @@ export function ColumnFilter<TData>({
               : `${countOf(value)} ${countOf(value) === 1 ? noun.one : noun.many}`;
   return (
     <MultiSelect
-      // The funnel is the sign that it opens a panel, as it is on the text filter's `PanelTrigger`
-      // above: the header's one filter keeps one look, with no chevron after it.
       chevron={false}
       control={CONTROL.columnFilter}
       emptyMessage="No matching value."

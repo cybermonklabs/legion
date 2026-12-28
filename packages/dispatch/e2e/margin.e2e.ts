@@ -2,6 +2,7 @@
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import {
   acceptSuggestion,
+  answerAsk,
   createAsk,
   createComment,
   createIssue,
@@ -44,6 +45,58 @@ async function expandedConversationThread(page: Page, rootId: string): Promise<L
   return turn;
 }
 
+test("the Spec margin reads its thread and replies without downloading unanchored comments", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: initialMarkdown,
+    title: "Margin reads",
+  });
+  const root = await createComment(issue.key, {
+    anchor: { artifact: "spec", quote: "brown" },
+    body: "Visible margin thread",
+  });
+  await createComment(issue.key, { body: "Visible margin reply", reply_to: root.id });
+  for (let index = 0; index < 12; index += 1) {
+    await createComment(issue.key, {
+      body: `Unanchored comment ${index}\n\n${"This comment belongs in Conversation. ".repeat(256)}`,
+    });
+  }
+
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    const path = `/api/v1/issues/${issue.key}/comments`;
+    const reads: URL[] = [];
+    page.on("request", (request) => {
+      const url = new URL(request.url());
+      if (request.method() === "GET" && url.pathname === path) reads.push(url);
+    });
+    const [answer] = await Promise.all([
+      page.waitForResponse(
+        (response) =>
+          response.request().method() === "GET" && new URL(response.url()).pathname === path
+      ),
+      page.goto(`/issues/${issue.key}/spec`),
+    ]);
+    expect(answer.ok()).toBe(true);
+    const card = marginCard(page, root.id);
+    await expect(card.getByText("Visible margin thread", { exact: true })).toBeVisible();
+    await card.getByRole("button", { expanded: false }).click();
+    await expect(card.getByText("Visible margin reply", { exact: true })).toBeVisible();
+    const bytes = (await answer.body()).length;
+    console.log(`Spec margin: ${reads.length} comment reads, ${bytes} decoded body bytes`);
+    expect(reads.map((url) => url.searchParams.get("artifact"))).toEqual([
+      issue.primary_artifact_id,
+    ]);
+    expect(bytes).toBeLessThan(50_000);
+  } finally {
+    await context.close();
+  }
+});
+
 // SLOW(>=2s): two browser contexts, three document loads and three composer round trips.
 test("the selection bar comments, suggests, and asks on marks that both users see", async ({
   browser,
@@ -70,7 +123,6 @@ test("the selection bar comments, suggests, and asks on marks that both users se
     await expect(connectedDot(alicePage)).toHaveText("connected");
     await expect(connectedDot(bobPage)).toHaveText("connected");
 
-    // Cancelling a mark composer rejects the editor action and removes the provisional mark.
     await selectEditorText(alicePage, "brown");
     await expect(actionBar(alicePage).getByRole("button")).toHaveText([
       "Comment",
@@ -100,7 +152,6 @@ test("the selection bar comments, suggests, and asks on marks that both users se
       expectMark(alicePage, comment.anchor.mark_id, "brown"),
       expectMark(bobPage, comment.anchor.mark_id, "brown"),
     ]);
-    // A surface change, as a link does it: a cold load would prove nothing this row is about.
     await Promise.all([
       navigateInApp(alicePage, `/issues/${issue.key}/conversation`),
       navigateInApp(bobPage, `/issues/${issue.key}/conversation`),
@@ -111,11 +162,8 @@ test("the selection bar comments, suggests, and asks on marks that both users se
       expect(alicePage.locator(`[data-turn="comment:${comment.id}"]`)).toContainText("why?"),
       expect(bobPage.locator(`[data-turn="comment:${comment.id}"]`)).toContainText("why?"),
     ]);
-    // The comment quotes the spec, so its deep link opens the spec with the thread beside it.
     await alicePage.goto(`/issues/${issue.key}/comments/${comment.id}`);
     await expect(alicePage).toHaveURL(`/issues/${issue.key}/spec?comment=${comment.id}`);
-    // A load, not an in-app step: closing the thread the deep link opened beside the document is
-    // what leaves one composer on the page for the bar action below.
     await alicePage.goto(`/issues/${issue.key}/spec`);
     await navigateInApp(bobPage, `/issues/${issue.key}/spec`);
     await expect(documentEditor(alicePage)).toContainText(initialMarkdown);
@@ -142,8 +190,6 @@ test("the selection bar comments, suggests, and asks on marks that both users se
     await askComposer.locator('button[type="submit"]').click();
     const askCard = needsYouCards(alicePage).filter({ hasText: "Why fox?" });
     await expect(askCard).toBeVisible();
-    // A needs-you card carries `data-margin-item` beside its section (`CommentsTab.tsx`), so
-    // this read of the card the wait above saw is never null; the check only narrows the type.
     const askId = await askCard.getAttribute("data-margin-item");
     if (askId === null) {
       throw new Error("The selection-bar ask has no margin id.");
@@ -163,9 +209,6 @@ test("the selection bar comments, suggests, and asks on marks that both users se
   }
 });
 
-// A bar Comment mounts its composer before the margin has come back from its rail or its Pinned
-// tab, out of sight, where a field takes no focus; the composer takes focus once it is on screen.
-// On a phone the sheet opens for it, which `phone.e2e.ts` checks.
 test("a bar Comment focuses its composer from the margin's rail and from its Pinned tab", async ({
   browser,
 }) => {
@@ -375,8 +418,6 @@ test("accepting a suggestion changes the text in both browsers and names a versi
         .getByTestId(`margin-comment-${accepted.id}`)
         .getByRole("button", { name: "Accept suggestion" })
     ).toHaveCount(0);
-    // An accepted suggestion closes its thread: the card leaves Open and is listed under Closed,
-    // where a terminal suggestion still offers no Reopen.
     await conversationFilter(alicePage, "Open").click();
     await expect(alicePage.locator(`[data-turn="comment:${accepted.id}"]`)).toHaveCount(0);
     await conversationFilter(alicePage, "Closed").click();
@@ -423,8 +464,6 @@ test("accepting a suggestion changes the text in both browsers and names a versi
       throw new Error("The rejected suggestion was not created with an anchor.");
     }
 
-    // A load, not an in-app step: the accept above left the Conversation filtered to Closed, and
-    // the suggestion rejected below is an open thread.
     await alicePage.goto(`/issues/${issue.key}/conversation`);
     const rejectButton = alicePage
       .locator(`[data-turn="comment:${rejected.id}"]`)
@@ -460,8 +499,6 @@ test("accepting a suggestion changes the text in both browsers and names a versi
 });
 
 // SLOW(>=2s): both viewers are the claim, so the row pays two browser contexts and a Conversation
-// load in each - made together - and each page then draws the seeded anchored comment in its
-// conversation and in its margin before a second comment, made with both pages open, reaches them.
 test("anchored and unanchored comments reach Conversation for both viewers", async ({
   browser,
 }) => {
@@ -493,7 +530,6 @@ test("anchored and unanchored comments reach Conversation for both viewers", asy
       expect(bobPage.locator(`[data-turn="comment:${anchored.id}"]`)).toContainText(
         "anchored first"
       ),
-      // The margin keeps the anchored thread beside the document too.
       expect(
         alicePage.getByTestId("margin-sheet").locator(`[data-margin-item="${anchored.id}"]`)
       ).toContainText("anchored first"),
@@ -544,7 +580,6 @@ test("a document mark opens its thread in the margin and stays on the document",
     const span = markSpan(page, comment.anchor.mark_id);
     await expectMark(page, comment.anchor.mark_id, "brown");
     await span.click();
-    // Proof's model: the thread opens beside the document; the reader never leaves the document.
     const card = marginCard(page, comment.id);
     await expect(card).toHaveAttribute("aria-current", "true");
     await expect(card).toContainText("focus this");
@@ -556,8 +591,6 @@ test("a document mark opens its thread in the margin and stays on the document",
     await expect(page).toHaveURL(`/issues/${issue.key}/spec`);
     await expect(connectedDot(page)).toHaveText("connected");
 
-    // The comment is anchored, so its deep link lands on the document it quotes, with the
-    // thread open beside it — the same place clicking the mark just opened.
     await page.goto(`/issues/${issue.key}/comments/${comment.id}`);
     await expect(page).toHaveURL(`/issues/${issue.key}/spec?comment=${comment.id}`);
     const deepLinked = page.getByTestId("margin-sheet").getByTestId(`margin-comment-${comment.id}`);
@@ -649,11 +682,7 @@ test("margin ask composer sends option choices that the inbox records as a selec
     const createdCard = needsYouCards(page).filter({
       hasText: "Which direction should we take?",
     });
-    // Read once the card has drawn with the id of the ask it holds, so the poll below asks the
-    // server about the ask this card shows.
     await expect(createdCard).toHaveAttribute("data-margin-item", /./);
-    // The assertion above waited for a non-empty `data-margin-item`, so this read is never null
-    // and the check below only narrows the type.
     const askId = await createdCard.getAttribute("data-margin-item");
     if (askId === null) {
       throw new Error("The created ask has no margin id.");
@@ -668,8 +697,6 @@ test("margin ask composer sends option choices that the inbox records as a selec
         },
       });
 
-    // The Inbox as the reader reaches it, by the navigation rather than a reload: this row is
-    // about the answer it records, not about loading it cold.
     await navigateInApp(page, "/");
     const inboxCard = page.getByTestId(`ask-${askId}`);
     await inboxCard.getByRole("checkbox", { name: "Ship" }).check();
@@ -714,8 +741,6 @@ test("a viewer who opens the issue after an anchored ask is answered sees it in 
     await aliceCard.getByRole("button", { exact: true, name: "Answer" }).click();
     await expect.poll(() => getAsk(ask.id)).toMatchObject({ ask: { state: "answered" } });
 
-    // Bob's browser context has never had this issue open: no inbox history, no prior query
-    // cache. He still sees the answered anchored ask in the margin.
     const bobPage = await bob.newPage();
     await bobPage.goto(`/issues/${issue.key}`);
     await bobPage.getByRole("tab", { name: "Spec" }).click();
@@ -727,7 +752,6 @@ test("a viewer who opens the issue after an anchored ask is answered sees it in 
     await expect(bobCard).toContainText("Because it is precise.");
     const timestamps = bobCard.locator("time");
     await expect(timestamps).toHaveCount(2);
-    // The count of two above waited for both of the card's timestamps, so one read lists them.
     for (const timestamp of await timestamps.all()) {
       await expect(timestamp).toHaveAttribute("datetime", /.+/);
     }
@@ -737,6 +761,61 @@ test("a viewer who opens the issue after an anchored ask is answered sees it in 
     });
   } finally {
     await alice.close();
+    await bob.close();
+  }
+});
+
+test("on Dashboard the margin shows an answered ask from its document's read and reads every ask only once the reader reaches for the margin", async ({
+  browser,
+}) => {
+  await createProject({ key: "DASH", name: "Dashboard margin" });
+  const issue = await createIssue({
+    project: "DASH",
+    spec: initialMarkdown,
+    title: "Answered ask on Dashboard",
+  });
+  const ask = await createAsk(
+    issue.key,
+    { anchor: { artifact: "spec", quote: "brown" }, question: "Why brown?" },
+    session
+  );
+  await answerAsk(
+    ask.id,
+    { expected_edited_at: null, selected: [], text: "Because it is precise." },
+    { login: "alice" }
+  );
+  const bob = await asUser(browser, "bob");
+
+  try {
+    const page = await bob.newPage();
+    const everyAsk: string[] = [];
+    page.on("request", (request) => {
+      const url = new URL(request.url());
+      if (
+        request.method() === "GET" &&
+        url.pathname === `/api/v1/issues/${issue.key}/asks` &&
+        url.searchParams.get("state") === "all" &&
+        !url.searchParams.has("document")
+      ) {
+        everyAsk.push(`${url.pathname}${url.search}`);
+      }
+    });
+    await page.goto(`/issues/${issue.key}`);
+    const dashboard = page.getByRole("tab", { exact: true, name: "Dashboard" });
+    await dashboard.click();
+    await expect(dashboard).toHaveAttribute("aria-selected", "true");
+    const margin = page.getByRole("complementary", { name: "Review margin" });
+    const card = marginCard(page, ask.id);
+    await expect(card).toContainText("Why brown?");
+    await expect(card).toContainText("Answered by alice");
+    await expect(card).toContainText("Because it is precise.");
+    await page.waitForLoadState("networkidle");
+    expect(everyAsk, "the margin read every ask before the reader reached for it").toEqual([]);
+
+    await margin.getByRole("tab", { name: "Comments" }).click();
+    await expect.poll(() => everyAsk.length).toBe(1);
+    await expect(card).toContainText("Answered by alice");
+  } finally {
     await bob.close();
   }
 });
@@ -754,8 +833,6 @@ test("long option labels and descriptions wrap inside the margin ask card @phone
     "one table per model: a row per published result, a column per selected scorer, cells the score with its confidence interval";
   const perResult =
     "one small table per published result (rows = selected scorers, columns = the models in that engagement)";
-  // A single word wider than the card: a fieldset's UA `min-inline-size: min-content` would let
-  // it widen the whole option list past the card unless the fieldset is `min-w-0`.
   const unbroken =
     "Supercalifragilisticexpialidocious_unbroken_identifier_that_is_very_long_indeed";
   const ask = await createAsk(
@@ -792,16 +869,11 @@ test("long option labels and descriptions wrap inside the margin ask card @phone
       path: testInfo.outputPath(`margin-long-options-${testInfo.project.name}.png`),
     });
 
-    // The same rows the Inbox renders: radios named by label and description, each one inside
-    // the card's right edge and exactly as tall as its wrapped text plus the row padding - the
-    // failure this guards against is a control whose box grows beyond the words in it.
     const options = card.getByRole("group", { name: "Answer options" });
     await expect(options.getByRole("radio")).toHaveCount(4);
     await expect(card).toBeVisible();
-    // The wait above drew the card, and a drawn element has a box, so the box is there.
     const cardBox = await card.boundingBox();
     if (cardBox === null) throw new Error("the ask card has no layout box");
-    // The count of four radios above settled these rows: each radio stands inside its label.
     const rows = await options.locator("label").all();
     expect(rows).toHaveLength(4);
     for (const row of rows) {
@@ -812,8 +884,6 @@ test("long option labels and descriptions wrap inside the margin ask card @phone
       if (box === null || textBox === null) throw new Error("an option row has no layout box");
       expect(box.x + box.width).toBeLessThanOrEqual(cardBox.x + cardBox.width);
       expect(textBox.x + textBox.width).toBeLessThanOrEqual(box.x + box.width);
-      // A row is its text plus 12 px of padding above and below it and its 1 px border, never
-      // shorter than the 44 px touch minimum.
       expect(box.height).toBeLessThanOrEqual(Math.max(44, textBox.height + 26));
     }
     expect(
@@ -853,8 +923,6 @@ test("a comment a verified service token wrote names its service account in the 
       as: "agent",
     }
   );
-  // The server never accepts a body-supplied service subject, so the fixture is the persisted
-  // actor a verified token would have written.
   await setCommentAuthorService(comment.id, "system:serviceaccount:legion:legion-worker");
   const alice = await asUser(browser, "alice");
 
@@ -862,7 +930,6 @@ test("a comment a verified service token wrote names its service account in the 
     const page = await alice.newPage();
     await page.goto(`/issues/${issue.key}/spec`);
     const thread = marginCard(page, comment.id);
-    // Only an expanded thread carries the author line under each comment.
     await thread.locator('button[aria-expanded="false"]').click();
     await expect(thread).toContainText("Implementer (as legion/legion-worker)");
   } finally {
@@ -870,9 +937,6 @@ test("a comment a verified service token wrote names its service account in the 
   }
 });
 
-// A browser that was offline while a suggestion was accepted catches up on reconnect with one sync
-// update carrying both the replacement text and the marks entry that closes the suggestion. The
-// editor keeps the accepted text and writes nothing back over the server's.
 test("a browser reconnecting after an accept keeps the accepted text", async ({ browser }) => {
   await createProject({ key: "RCN", name: "Reconnect" });
   const issue = await createIssue({ project: "RCN", spec: initialMarkdown, title: "Reconnect" });
@@ -888,7 +952,6 @@ test("a browser reconnecting after an accept keeps the accepted text", async ({ 
   try {
     const page = await bob.newPage();
     const transport = await documentTransport(page);
-    // The reconnect draw the sever below arms is spent on the page's clock, not in real time.
     await page.clock.install();
     await page.goto(`/issues/${issue.key}/spec`);
     const connected = connectedDot(page);
@@ -904,9 +967,6 @@ test("a browser reconnecting after an accept keeps the accepted text", async ({ 
       .toBe("The quick red fox\n");
 
     await transport.release();
-    // The provider waits a draw from [0, RECONNECT_SPREAD_MS) set at the previous open
-    // (`packages/proof-editor/src/transport.ts`, `createDocumentConnection`) before it dials
-    // again; the close that armed it is already observed above, so one jump spends it.
     await page.clock.fastForward(RECONNECT_SPREAD_MS);
     await expect(connected).toHaveText("connected");
     await expect(documentEditor(page)).toHaveText("The quick red fox");

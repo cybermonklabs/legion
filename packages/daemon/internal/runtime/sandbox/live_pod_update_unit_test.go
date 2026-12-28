@@ -1,5 +1,3 @@
-// Ordinary, always-visible unit tests for the Stage 4a update-round check's pure logic that
-// live_pod_update_pure_test.go defines with no e2e build tag.
 package sandbox
 
 import (
@@ -9,9 +7,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// The live checks write belowTheFloor as the maker of a running pod and then hold the runtime's own
-// answer to one reason: a pod so recorded gives exactly one reason, of the floor's kind, which
-// breaks, under the floor every daemon of this release holds at the least, the first floor.
 func TestThePodUpdateChecksRecordReadsBelowTheFloorAlone(t *testing.T) {
 	t.Parallel()
 	if belowTheFloor >= api.DaemonAPIFirstFloor {

@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
 )
 
-// A whole answer includes live claims and retired claims only while their tree is
-// open or lingers. A linger ending at the snapshot's time has already ended.
 func TestShownClaimsKeepsOnlyOpenAndLingeringTrees(t *testing.T) {
 	t.Parallel()
 	const seed = `
@@ -67,7 +65,7 @@ analyze claims; analyze issues;`
 		t.Fatalf("paged claims = %v, want %v", paged, want)
 	}
 	f.meter.Reset()
-	before, err := f.st.EveryClaimOfProject(ctx, "legion")
+	before, err := f.st.projectClaimsForTest(ctx, "legion")
 	if err != nil {
 		t.Fatal(err)
 	}

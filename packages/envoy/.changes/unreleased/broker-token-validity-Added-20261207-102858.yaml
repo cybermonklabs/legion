@@ -1,0 +1,23 @@
+kind: Added
+body: |-
+  `scripts/revocation-check.sh tokens|airlock|tenfold` runs the runtime scenarios of the
+  revocation, airlock and tenfold-load checks against real `cipherd` processes on a test Postgres.
+  It takes the candidate and baseline binaries, each with the commit it must record, and a server
+  URL. It first runs the unit tests of its probe, which is built from this checkout under
+  `scripts/testdata`, so no CI inventory lists it, and stops when they fail. It then builds the
+  probe and creates and drops a database for each broker. The probe drives the brokers with
+  the module's production verifier, its own renewer of the batch route, the module's test
+  stand-ins and its own stand-in of Dispatch's hold answers. Each row is written as a JSON line and
+  as a PASS or FAIL line. `REVOCATION_CHECK_CONTROL` runs each check's negative control.
+  `scripts/revocation-check.sh production` checks a deployed broker as a client alone: it revokes
+  a dedicated test grant and requires the `407` that reports the removal of the grant's values on
+  the same proxy connection, and reads the airlock's metrics from Cloud Monitoring. It requires
+  every input, the proxy's port included, and has no local fallback. `production-proof` runs that
+  command against an isolated stack before a merge. A local
+  broker now also takes `BROKER_INTROSPECTION_TEST_CLOCK_OFFSET_FILE`, a file holding a Go
+  duration that is added to the clock an introspection answer's `valid_for` is counted on, read
+  again at each reading. It is refused in a cluster and on a production start, as
+  `BROKER_PROXY_TEST_CLOCK_OFFSET_FILE` is.
+time: 2026-12-07T10:28:58Z
+custom:
+    Issue: broker-token-validity

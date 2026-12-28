@@ -1,0 +1,151 @@
+package api
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/explaintest"
+)
+
+const mainListingProgressGrouped = `left join (
+		select c.parent_key, count(*) filter (where c.status = 'done') as children_done, count(*) as children_total
+		from issues c
+		where c.parent_key in (select key from subjects)
+		group by c.parent_key
+	) progress on progress.parent_key = i.key`
+
+func mainAtCutText(text string) string {
+	return strings.Replace(text, issueProgressLateralAtCut, mainListingProgressGrouped, 1)
+}
+
+func mainAtCutListing() string {
+	return mainAtCutText(listIssuesPageQueryAtCut)
+}
+
+func listingAtCutPageArgs(project string, limit, offset int) []any {
+	return []any{
+		project, []string{}, "", nil, []string{}, false, []int16{}, false,
+		nil, nil, []string{}, false, false, false, false, "", "",
+		limit, offset,
+	}
+}
+
+func atCutListingRows(t *testing.T, database *store.Store, statement string, args []any) []string {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), statement, args...)
+	if err != nil {
+		t.Fatalf("read the listing at the cut: %v", err)
+	}
+	defer rows.Close()
+	var answer [][]any
+	for rows.Next() {
+		values, err := rows.Values()
+		if err != nil {
+			t.Fatalf("read a row of the listing at the cut: %v", err)
+		}
+		answer = append(answer, values)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the rows of the listing at the cut: %v", err)
+	}
+	return rowTexts(answer)
+}
+
+var listingNoiseTables = []string{"issues", "events", "issue_links"}
+
+func vacuumCutTables(t *testing.T, database *store.Store) {
+	t.Helper()
+	if _, err := database.Pool.Exec(t.Context(), `vacuum (analyze) `+strings.Join(listingNoiseTables, ", ")); err != nil {
+		t.Fatalf("vacuum and analyze the tables the bulk writes: %v", err)
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestTheListingAtACutAnswersWhatMainsGroupedJoinAnswered(t *testing.T) {
+	t.Parallel()
+	handler, database, settle := newIssueAtCutServer(t)
+	world := writeCutWorld(t, handler, database, settle)
+	const project = "AOSM"
+	oracle := mainAtCutListing()
+	args := listingAtCutPageArgs(project, 50, 0)
+	for index, cut := range world.cuts {
+		head := atCutListingRows(t, database, boundAtCut(t, listIssuesPageQueryAtCut, cut), args)
+		main := atCutListingRows(t, database, boundAtCut(t, oracle, cut), args)
+		requireSameAnswers(t, fmt.Sprintf("the listing of %s at cut %d", project, index+1), head, main)
+		if len(head) == 0 {
+			t.Errorf("the listing of %s at cut %d answered no rows: the fixture did not reach the comparison", project, index+1)
+		}
+	}
+}
+
+func TestTheListingAtACutReadsBlocksInProportionToItsPage(t *testing.T) {
+	t.Parallel()
+	handler, database, settle := newIssueAtCutServer(t)
+	const project = "AOLB"
+	asOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": "A listing at a cut, bounded"}, "alice")
+	parentA := createAtCutIssue(t, handler, project, "A parent", nil)
+	parentB := createAtCutIssue(t, handler, project, "Another parent", nil)
+	createAtCutIssue(t, handler, project, "A child of the first parent", map[string]any{"parent": parentA})
+	createAtCutIssue(t, handler, project, "A child of the second parent", map[string]any{"parent": parentB})
+	moved := createAtCutIssue(t, handler, project, "A child moved to the second parent before the cut", map[string]any{"parent": parentA})
+	closed := createAtCutIssue(t, handler, project, "A closed child of the first parent", map[string]any{"parent": parentA})
+	asOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+moved, map[string]any{"parent": parentB}, "alice")
+	asOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+closed, map[string]any{"status": "done"}, "alice")
+	cut := cutAfterSettling(t, database, settle)
+
+	head := boundAtCut(t, listIssuesPageQueryAtCut, cut)
+	oracle := boundAtCut(t, mainAtCutListing(), cut)
+	args := listingAtCutPageArgs(project, 50, 0)
+
+	template := readCutBulkTemplate(t, database)
+	before := func(hours int) string { return fmt.Sprintf(`%s - interval '%d hours'`, cut.Literal(), hours) }
+	for _, key := range []string{"AOLN", "AOLM"} {
+		asOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": key, "name": "Unrelated " + key}, "alice")
+	}
+	seed := func(proj string, first, count int) {
+		last := first + count - 1
+		cutBulk{project: proj, first: first, count: count, title: `'An unrelated issue ' || n`, states: []cutBulkState{
+			{at: before(3), parent: groupParent(proj, first), blocked: nextBlocker(proj, first, last)},
+		}}.write(t, database, template)
+	}
+
+	seed("AOLN", 1, boundedSeedIssues)
+	vacuumCutTables(t, database)
+	issues := countRows(t, database, `select count(*) from issues`)
+	headBefore, _ := sharedBlocks(t, database, head, args...)
+	oracleBefore, _ := sharedBlocks(t, database, oracle, args...)
+	t.Logf("before the noise: %d issues; the listing read %.0f shared blocks, the grouped oracle %.0f", issues, headBefore, oracleBefore)
+
+	each := 5*int(issues) + 1
+	seed("AOLN", int(boundedSeedIssues)+1, each)
+	seed("AOLM", 1, each)
+	vacuumCutTables(t, database)
+	issuesAfter := countRows(t, database, `select count(*) from issues`)
+	if issuesAfter-issues < 10*issues {
+		t.Fatalf("the noise added %d issues, fewer than ten times the %d before it", issuesAfter-issues, issues)
+	}
+	headAfter, _ := sharedBlocks(t, database, head, args...)
+	oracleAfter, _ := sharedBlocks(t, database, oracle, args...)
+	t.Logf("after the noise: %d issues; the listing read %.0f shared blocks, the grouped oracle %.0f", issuesAfter, headAfter, oracleAfter)
+
+	requireSameAnswers(t, "the listing of "+project+" at the cut after the noise",
+		atCutListingRows(t, database, head, args), atCutListingRows(t, database, oracle, args))
+
+	bound := func(before float64) float64 { return before*2 + 1500 }
+	hold := func(tb testing.TB, name string, blocksBefore, blocksAfter float64) {
+		tb.Helper()
+		if limit := bound(blocksBefore); blocksAfter > limit {
+			tb.Errorf("%s read %.0f shared blocks after the noise, want at most %.0f (%.0f before it): it grows with the database, not with the page",
+				name, blocksAfter, limit, blocksBefore)
+		}
+	}
+	hold(t, "the listing at the cut", headBefore, headAfter)
+	explaintest.RequireControlFails(t, "the grouped oracle at the cut", "a control",
+		"a listing whose blocks grow with its page, from one that scans every issue in the database",
+		fmt.Appendf(nil, "the grouped oracle read %.0f shared blocks before the noise and %.0f after", oracleBefore, oracleAfter),
+		func(tb testing.TB) { hold(tb, "the grouped oracle at the cut", oracleBefore, oracleAfter) })
+}

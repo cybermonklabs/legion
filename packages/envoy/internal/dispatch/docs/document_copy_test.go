@@ -18,11 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// A browser whose client id is lower than the server's writes 150,000 blocks into a paragraph the
-// server created. A room's whole state lists its clients in ascending order, so the decoder meets
-// every one of the browser's blocks before the paragraph it lands in. The room holds and serves
-// that document, so every copy the service takes of it - the snapshot a read renders, and the fork
-// a write starts from - holds it too, item for item.
 func TestACopyHoldsEveryItemOneClientWroteAheadOfItsParent(t *testing.T) {
 	t.Parallel()
 	const blocks = 150_000
@@ -62,22 +57,11 @@ func TestACopyHoldsEveryItemOneClientWroteAheadOfItsParent(t *testing.T) {
 	}
 }
 
-// storedHistoryBlocks is how many paragraphs the browser of
-// TestAStoredHistoryLoadsEveryItemOneClientWroteAheadOfItsParent writes, in two updates.
 const storedHistoryBlocks = 150_000
 
-// The same shape of document, in a document's stored history rather than a copy of its room. A
-// server client writes a paragraph; a browser numbered lower writes storedHistoryBlocks paragraphs
-// ahead of it in two updates, each of which the store takes on its own, as a room persists them.
-// The merged history meets the browser's paragraphs before the one they lean on, and the room that
-// wrote it served it. That document is whole: a read with no room resident serves it, a room opens
-// on it, and a rebuild, which would replace its history with its latest saved version, refuses it
-// as a document that loads and leaves its history as it was.
 func TestAStoredHistoryLoadsEveryItemOneClientWroteAheadOfItsParent(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	// Settlement is not under test, and its stamp of every paragraph's block id would race the
-	// subtests' reads of the history.
 	service.settle = time.Hour
 	ctx := context.Background()
 	persist := NewPgVersioned(service.store)
@@ -96,8 +80,6 @@ func TestAStoredHistoryLoadsEveryItemOneClientWroteAheadOfItsParent(t *testing.T
 	browserFragment := browser.GetXmlFragment(fragmentName)
 	for range 2 {
 		before := browser.StateVector()
-		// Prepended, since ygo walks a fragment's children from its start to find an insert
-		// position; the first lands ahead of the server's paragraph and leans on it.
 		browser.Transact(func(txn *crdt.Transaction) {
 			for range storedHistoryBlocks / 2 {
 				browserFragment.InsertElement(txn, 0, crdt.NewYXmlElement("paragraph"))
@@ -157,23 +139,11 @@ func TestAStoredHistoryLoadsEveryItemOneClientWroteAheadOfItsParent(t *testing.T
 	})
 }
 
-// browserUpdateBlocks is how many paragraphs, each with its block id, the browser of
-// TestTheStoreTakesOneBrowserUpdateItsRoomTook sends in one update: two items each, 150,000 in
-// all, past ygo's default pending queue of 100,000.
 const browserUpdateBlocks = 75_000
 
-// A browser sends, in one update, paragraphs written ahead of one the document already holds, each
-// with its block id. The room holds that paragraph and applies the update. The room's own append
-// decodes the update alone, where the first paragraph's neighbour is missing, so ygo defers it and
-// parks every later item of the update behind it; at ygo's default queue that check refused the
-// update once 100,000 were parked, which failed the room and dropped the edit. The store takes it,
-// the room keeps it, and so does the room loaded again from the store. A transaction's append takes
-// the same update and reads its item count from the update's own header, deciding it without a
-// decode at all where one client wrote it (`refuseUpdateItemCap`, sjawhar/legion#2519).
 func TestTheStoreTakesOneBrowserUpdateItsRoomTook(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	// Settlement is not under test, and its stamp would race the reads below.
 	service.settle = time.Hour
 	ctx := context.Background()
 	seedServiceText(t, service, artifactID, "before")
@@ -189,8 +159,6 @@ func TestTheStoreTakesOneBrowserUpdateItsRoomTook(t *testing.T) {
 	fragment := browser.GetXmlFragment(fragmentName)
 	before := browser.StateVector()
 	browser.Transact(func(txn *crdt.Transaction) {
-		// Prepended, since ygo walks a fragment's children from its start to find an insert
-		// position; the first lands ahead of the seeded paragraph and leans on it.
 		for block := range browserUpdateBlocks {
 			paragraph := crdt.NewYXmlElement("paragraph")
 			fragment.InsertElement(txn, 0, paragraph)
@@ -221,8 +189,6 @@ func TestTheStoreTakesOneBrowserUpdateItsRoomTook(t *testing.T) {
 		if err := peer.Write(ygsync.EncodeUpdate(update)); err != nil {
 			t.Fatalf("send the browser's update: %v", err)
 		}
-		// The store holds the update once a version past head declares its items; the peer's
-		// sync, which changes nothing in the room, stores nothing.
 		stored := func() bool {
 			versions, err := persist.ListVersions(ctx, artifactID)
 			if err != nil {
@@ -233,7 +199,7 @@ func TestTheStoreTakesOneBrowserUpdateItsRoomTook(t *testing.T) {
 					return false
 				}
 				got, _, ok, err := persist.GetUpdate(ctx, artifactID, version.Version)
-				if items, counted := UpdateItems(got); err == nil && ok && counted && items == 2*browserUpdateBlocks {
+				if items, counted := updateItems(got); err == nil && ok && counted && items == 2*browserUpdateBlocks {
 					return true
 				}
 			}
@@ -267,16 +233,9 @@ func TestTheStoreTakesOneBrowserUpdateItsRoomTook(t *testing.T) {
 	})
 }
 
-// A browser's two edits reach the room out of order: the one that leans on the other lands first
-// and parks, waiting for it, and the one it waits for lands next. Read points and forks read the
-// live room directly (crdt.Doc.View), so both hold what the room holds, the structs and deletions
-// that commit parked included: caught up with the edit that fills the gap, as the room is, they
-// show the room's text with the parked edit integrated.
 func TestAReadPointAndForkHoldWhatACommitParked(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	// Settlement is not under test, and its stamp of the browser's blocks would commit into the
-	// room while the edit is parked.
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "First.\n")
 	if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
@@ -350,9 +309,6 @@ func TestAReadPointAndForkHoldWhatACommitParked(t *testing.T) {
 	}
 }
 
-// peerAppend appends markdown's blocks to peer's tree in one transaction, as a browser's edit
-// does. peerEdit makes one such edit on a document freshly synced from the room; a browser that
-// edits twice keeps its document and sends each edit on its own.
 func peerAppend(t *testing.T, peer *crdt.Doc, markdown string) {
 	t.Helper()
 	tree, err := treeOf(peer)
@@ -368,8 +324,6 @@ func peerAppend(t *testing.T, peer *crdt.Doc, markdown string) {
 	})
 }
 
-// renderedWith renders state in a document of its own, with later applied to it first unless it is
-// nil: what a copy taken from that state shows once the update that fills its gap arrives.
 func renderedWith(t *testing.T, state, later []byte) string {
 	t.Helper()
 	doc := newDocumentCopy()

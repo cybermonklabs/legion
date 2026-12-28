@@ -6,12 +6,10 @@ import { plannerAgentRow, replyRow } from "../threads/replies-fixture";
 import { issueAsk } from "./inbox-fixture";
 import { matchesInboxSearch } from "./inbox-search";
 
-/** Whether the ask row matches the query a reader typed, split the way the box splits it. */
 function matches(ask: InboxRow, query: string): boolean {
   return matchesInboxSearch({ ask, kind: "ask" }, searchWords(query));
 }
 
-/** The same for a thread row, the other kind the list holds. */
 function matchesThread(thread: MyReplyRow, query: string): boolean {
   return matchesInboxSearch({ kind: "thread", thread }, searchWords(query));
 }
@@ -43,7 +41,6 @@ test("the issue key, its title, the question and the author are each matched", (
     issue_key: "CORE-12",
     question: "Approve the plan for CORE-12?",
   });
-  // The key carries the project key, so typing either finds the row.
   expect(matches(ask, "core-12")).toBe(true);
   expect(matches(ask, "core")).toBe(true);
   expect(matches(ask, "ship migration")).toBe(true);
@@ -53,8 +50,6 @@ test("the issue key, its title, the question and the author are each matched", (
   expect(matches(ask, "ana@example.com")).toBe(true);
 });
 
-// An approval request's question holds the generated prefix as well as the requester's message,
-// so the prefix's own words narrow the list like any other word.
 test("an approval request matches the words of its generated question", () => {
   const ask = issueAsk({
     kind: "approval",
@@ -69,16 +64,12 @@ test("a document's name matches only where the row has no issue", () => {
   const documentAsk = issueAsk({ document, issue: undefined, issue_key: null });
   expect(matches(documentAsk, "rollout plan")).toBe(true);
 
-  // The server sets `document` on issue-owned rows too, so a row with an issue must not match
-  // its document's name: otherwise one word would pull in every approval request in the list.
   const onIssue = issueAsk({ document });
   expect(matches(onIssue, "rollout plan")).toBe(false);
   expect(matches(onIssue, "core-1")).toBe(true);
 });
 
 test("an agent title the ask does not carry never matches, whatever a registry knows", () => {
-  // The card resolves "Migration runner" from a later registry read at some widths only; the
-  // match reads the ask alone, so the same row answers the same words everywhere.
   const ask = issueAsk({ author: { id: "session-7", kind: "session" } });
   expect(matches(ask, "session-7")).toBe(true);
   expect(matches(ask, "migration runner")).toBe(false);
@@ -96,7 +87,6 @@ test("a Reply row matches its issue, its subject and whoever wrote in it last", 
   expect(matchesThread(thread, "s1")).toBe(true);
   expect(matchesThread(thread, "rollout")).toBe(false);
 
-  // The author as the row carries it, which for a session is its stamped title and owner too.
   const bySession = replyRow("c1", { reply: { ...thread.reply, author: sessionAuthor } });
   expect(matchesThread(bySession, "migration runner")).toBe(true);
   expect(matchesThread(bySession, "ana@example.com")).toBe(true);
@@ -109,7 +99,6 @@ test("a thread's document name matches only where the row has no issue, as an as
 });
 
 test("an Agent row matches the session it was sent to, by id and by the name Dispatch knows", () => {
-  // It belongs to no issue and no document, so the session stands where an issue's words would.
   const thread = plannerAgentRow();
   expect(matchesThread(thread, "planner")).toBe(true);
   expect(matchesThread(thread, "have a look")).toBe(true);

@@ -12,14 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 )
 
-// TestDeliveryRankOrderAnswersTheStackLendingTheCallerReads: the merge window's last pass of
-// acme/widgets stored that b2's layer #2 lends its rank to b1's layer #1, and that h's layer #3,
-// an issue of the private PRIV, lends to b1's layer #6; its last completed pass of acme/other
-// stored that b1's layer #5 lends to the layer #4 of other, an issue no request names. An order
-// of b1 and b2 answers the lending whose lower issue and lender the caller reads: a token that
-// names BRK alone, and a person with no access to PRIV, read b2's lending and nothing of h's,
-// and the owner of PRIV reads both. No answer holds the lending to other, and an unread answer
-// holds no stack_lending at all.
 func TestDeliveryRankOrderAnswersTheStackLendingTheCallerReads(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})

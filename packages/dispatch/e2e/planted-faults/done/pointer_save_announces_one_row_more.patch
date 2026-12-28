@@ -9,7 +9,7 @@ reads only the drawn window, which this keeps.
 
 --- a/packages/dispatch/web/src/features/inbox/Inbox.tsx
 +++ b/packages/dispatch/web/src/features/inbox/Inbox.tsx
-@@ -449,7 +449,12 @@
+@@ -414,7 +414,12 @@
      <li
        aria-current={selected ? "true" : undefined}
        aria-posinset={slot === undefined ? undefined : slot.index + 1}
@@ -23,12 +23,10 @@ reads only the drawn window, which this keeps.
        className={`group rounded-xl outline-none focus-visible:ring-2 ${focusVisibleRing} ${
          selected ? surfaceMutedBg : ""
        }`}
-@@ -2190,6 +2195,11 @@
+@@ -1790,6 +1795,9 @@
        true,
        (into) => fromRow?.contains(into) === true || paneRef.current?.contains(into) === true
      );
-+    // Planted fault (INFRA-8839 B5): after a press with the pointer, each row drawn from then on
-+    // announces one row more than the list holds.
 +    if ((window.event as MouseEvent | undefined)?.detail) {
 +      (window as unknown as { __plantedPointerSave?: boolean }).__plantedPointerSave = true;
 +    }

@@ -5,12 +5,10 @@ import (
 	"errors"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// Every registration the claim persists is told to Deps.Registered with the claim as written — the
-// first one and the recorded session registering again, which may have moved its file — and
-// nothing else is: a suspension and the issue's close tell it nothing, so the daemon's record of
-// the conversation outlives both.
 func TestEveryRegistrationAndNothingElseIsToldToRegistered(t *testing.T) {
 	h := newBareHarness(t)
 	var told []Claim
@@ -40,12 +38,6 @@ func TestEveryRegistrationAndNothingElseIsToldToRegistered(t *testing.T) {
 	}
 }
 
-// Deps.Registered writes the conversation's row while the machine decides and holds its lock, so it
-// runs under the claim-write bound as every store write of a decision does (Machine.write): a
-// database that has stopped answering holds the registration one bound, not the length of the
-// outage. The call is made once and its failure answers nothing: the claim's registration has
-// landed. Here Deps.Registered returns only when its context ends, and the registration still
-// answers within a small multiple of the bound.
 func TestARegisteredThatNeverAnswersEndsAtTheClaimWriteBound(t *testing.T) {
 	const bound = 200 * time.Millisecond
 	const answerWithin = 10 * bound
@@ -73,8 +65,7 @@ func TestARegisteredThatNeverAnswersEndsAtTheClaimWriteBound(t *testing.T) {
 	registration := RequestRegister{Claim: testToken, Generation: h.generation(), Session: session, SessionFile: sessionFile,
 		CapabilityHash: []byte("capability"), PluginContract: h.deps.PluginContract}
 	answered, done := make(chan error, 1), make(chan struct{})
-	// A registration that never answers is let go by the daemon's stop, so the test ends.
-	t.Cleanup(func() { h.shutdown(); <-done })
+	t.Cleanup(func() { h.shutdown(); testwait.Receive(t, "the registration's goroutine after the stop", done) })
 	go func() {
 		defer close(done)
 		answered <- h.handle(registration)
@@ -87,7 +78,7 @@ func TestARegisteredThatNeverAnswersEndsAtTheClaimWriteBound(t *testing.T) {
 	case <-time.After(answerWithin):
 		t.Fatalf("the registration did not answer within %s of a %s claim-write bound: Deps.Registered held the machine's lock past the bound", answerWithin, bound)
 	}
-	got := <-telling
+	got := testwait.Receive(t, "Deps.Registered's report", telling)
 	if got.left <= 0 || got.left > bound || !errors.Is(got.ended, context.DeadlineExceeded) {
 		t.Fatalf("Deps.Registered began with %s left on its deadline and ended with %v, want at most the %s claim-write bound and its deadline", got.left, got.ended, bound)
 	}

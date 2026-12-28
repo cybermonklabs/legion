@@ -10,6 +10,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPut, Pattern: "/issues/{key}/plans/{id}", Auth: authAny, Versions: onlyV2,
+		Sight: sightPath,
 		Description: "Write the plan one run of the issue ran from, " +
 			"a bearer naming its session in actor: the Legion daemon writes it under the " +
 			"uuid it derives for the run's plan, when the run's work starts and again at each later version of " +
@@ -21,12 +22,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"step is a record of that role; its needs are the ids of the tasks of the plan it needs, [] for none, and " +
 			"a task written without needs answers them null, as not recorded; its attesters are the steps of the plan " +
 			"that attest its work, each {task, place}, the attesting task and the step's place in it from 1, [] for " +
-			"none required, and a task written without attesters answers them null, as not recorded. source, " +
-			"artifact_id, version and tasks are one fact: a write whose version is above the one the plan holds " +
-			"replaces all, and so does a write at that version whose tasks carry attesters where none of the plan's " +
-			"tasks carries any; every other write leaves them, a " +
-			"default plan counting as version 0, so a write that arrives late, twice or out of order changes " +
-			"nothing; the generation is the first write's. A body every member of which the plan holds as sent " +
+			"none required, and a task written without attesters answers them null, as not recorded. An optional block_id " +
+			"distinguishes different occurrences of the same task slug. A newer version replaces the plan. A write of the same " +
+			"version can fill missing attesters and block identities without overwriting held values. The default plan counts as " +
+			"version 0. The first write sets the generation. An unchanged body " +
 			"answers the plan and writes nothing. The write makes the plan whatever id it names, so no plan is " +
 			"missing to it. The actor " +
 			"must be session legion-daemon:<PROJECT> of the issue's project, or session legion-daemon:<P> of another " +
@@ -35,7 +34,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"acts for no person, such as the shared token, can name the session of the issue's project's daemon; a " +
 			"credential that acts for a person, a sign-in, a personal agent token or a broker token that holds person, " +
 			"is 403 STEP_WRITER whatever session it names. A broker token that proves the session of the issue's " +
-			"project's daemon writes only while it holds legion-status. A closed issue takes it too, and no write appends an issue event. Answers 200 the plan " +
+			"project's daemon writes only while it holds legion-status. " + planEventText + " Answers 200 the plan " +
 			"as it stands after the write, artifact_id " +
 			"and version null for a default plan. A value outside its form, a need or an attester that names no task " +
 			"of the plan, an attester's place below 1 and an attester named twice among them, is 400 PLAN_INPUT naming the field, a " +

@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 )
 
-// A role working in one repository can use the other repositories its App is installed on,
-// including those of another owner which has no repository in the role's claim.
 func TestRoleCredentialReachesTheWholeInstallation(t *testing.T) {
 	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
 	var stderr bytes.Buffer

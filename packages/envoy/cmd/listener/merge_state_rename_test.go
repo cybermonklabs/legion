@@ -32,13 +32,13 @@ func (g *renameMergeGitHub) MergeStates(_ context.Context, owner, repo string, n
 	return out, nil
 }
 
+//nolint:paralleltest // formerNameNotice holds a 100 ms consumer.Fetch quiet window for a duplicate receipt.
 func TestMergeStateFormerNameSubscriberReceivesExactlyOneCanonicalNotice(t *testing.T) {
-	// Not parallel: formerNameNotice holds a 100 ms consumer.Fetch quiet window for a duplicate receipt.
 	formerNameNotice(t, "cybermonklabs/legion")
 }
 
+//nolint:paralleltest // formerNameNotice holds a 100 ms consumer.Fetch quiet window for a duplicate receipt.
 func TestMergeStateMixedCaseCurrentNameDeliversToFormerSubscriber(t *testing.T) {
-	// Not parallel: formerNameNotice holds a 100 ms consumer.Fetch quiet window for a duplicate receipt.
 	formerNameNotice(t, "CyberMonkLabs/Legion")
 }
 
@@ -115,7 +115,6 @@ func formerNameNotice(t *testing.T, current string) {
 	if more, err := consumer.Fetch(1, nats.MaxWait(100*time.Millisecond)); len(more) != 0 || err != nats.ErrTimeout {
 		t.Fatalf("notice repeated: messages=%d err=%v", len(more), err)
 	}
-	// Following both names must remain one session and one discovery target.
 	if _, err := registry.Upsert(store.Interest{SessionID: "ses_rename", MachineID: "machine-1"}, []string{oldTopic, mergestate.Topic(canonical)}); err != nil {
 		t.Fatal(err)
 	}

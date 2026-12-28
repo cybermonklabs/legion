@@ -37,24 +37,10 @@ var afterMergeStatesObjects = []string{
 	"delivery_runs.run_attempt",
 }
 
-// runAfterMergeStatesDownByStatement runs 20261125125702_after_merge_states.down.sql on store's
-// database as `psql -v ON_ERROR_STOP=1 -f` runs a file with autocommit: each statement on its own,
-// each its own transaction, stopping at the first that fails. It answers that statement's error.
-// Sending the whole file in one Exec would run it as one implicit transaction, which psql with
-// autocommit, run without --single-transaction, does not.
-func runAfterMergeStatesDownByStatement(t *testing.T, store *Store) error {
-	t.Helper()
-	down, err := migrationFiles.ReadFile("migrations/20261125125702_after_merge_states.down.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, statement := range pgmigrate.Statements(string(down)) {
-		if _, err := store.Pool.Exec(context.Background(), statement); err != nil {
-			return err
-		}
-	}
-	return nil
-}
+// afterMergeStatesDown names the migration's down script, migrations/<afterMergeStatesDown>.down.sql.
+// Each test here runs it as an operator runs it with psql: statement by statement on one session,
+// so only the script's own transaction, if it has one, groups its statements (runDownScript).
+const afterMergeStatesDown = "20261125125702_after_merge_states"
 
 // afterMergeStatesObjectsPresent is which of afterMergeStatesObjects store's database holds, in
 // that list's order, joined by ", ".
@@ -87,11 +73,17 @@ func afterMergeStatesVersionRecorded(t *testing.T, store *Store) bool {
 	return recorded
 }
 
-// TestAfterMergeStatesRollbackIsAtomicWhenVersionDeleteFails: run statement by statement, as psql
-// runs it with autocommit, a down migration whose delete of its version row fails leaves every
-// table, index and column the migration added, and the version row. A release that carries the
-// migration then still finds what it reads, rather than a recorded version whose schema is gone,
-// which no boot would add back.
+// TestAfterMergeStatesRollbackIsAtomicWhenVersionDeleteFails: run as psql runs it (runDownScript),
+// whether psql goes on past a failed statement or stops at it, a down migration whose delete of its
+// version row fails leaves every table, index and column the migration added, and the version row.
+// A release that carries the migration then still finds what it reads, rather than a recorded
+// version whose schema is gone, which no boot would add back.
+//
+// Control: with the script's DO block split into its statements and no begin or commit around
+// them, each drop commits on its own before the refused delete, and the test fails naming the
+// objects gone. The same statements between begin and commit pass, since psql runs them as one
+// transaction. The runner before runDownScript sent each statement through store.Pool, where the
+// begin ended with its connection, and failed that script too.
 func TestAfterMergeStatesRollbackIsAtomicWhenVersionDeleteFails(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -109,26 +101,33 @@ func TestAfterMergeStatesRollbackIsAtomicWhenVersionDeleteFails(t *testing.T) {
 		execute function refuse_after_merge_states_version_delete()`, afterMergeStatesVersion)); err != nil {
 		t.Fatalf("create the trigger that refuses the version row's delete: %v", err)
 	}
-	err := runAfterMergeStatesDownByStatement(t, store)
-	if refusal := fmt.Sprintf("refused the delete of version %d", afterMergeStatesVersion); !ReadSQLState(err).Is(pgerrcode.RaiseException) || !strings.Contains(err.Error(), refusal) {
-		t.Fatalf("run the down migration with its version delete refused = %v, want that refusal", err)
-	}
-	if present, want := afterMergeStatesObjectsPresent(t, store), strings.Join(afterMergeStatesObjects, ", "); present != want {
-		t.Fatalf("after the refused down migration the database holds %q of the migration's objects, want all: %q", present, want)
-	}
-	if !afterMergeStatesVersionRecorded(t, store) {
-		t.Fatalf("schema_migrations no longer records %d after the refused down migration", afterMergeStatesVersion)
+	for _, run := range psqlRuns {
+		err := runDownScript(t, store, afterMergeStatesDown, run)
+		if refusal := fmt.Sprintf("refused the delete of version %d", afterMergeStatesVersion); !ReadSQLState(err).Is(pgerrcode.RaiseException) || !strings.Contains(err.Error(), refusal) {
+			t.Fatalf("run the down migration by %s with its version delete refused = %v, want that refusal", run.name, err)
+		}
+		if present, want := afterMergeStatesObjectsPresent(t, store), strings.Join(afterMergeStatesObjects, ", "); present != want {
+			t.Fatalf("after the refused down migration, run by %s, the database holds %q of the migration's objects, want all: %q", run.name, present, want)
+		}
+		if !afterMergeStatesVersionRecorded(t, store) {
+			t.Fatalf("schema_migrations no longer records %d after the refused down migration, run by %s", afterMergeStatesVersion, run.name)
+		}
 	}
 }
 
-// TestAfterMergeStatesRollbackDropsObjectsAndReapplies: run statement by statement, the down
-// migration drops every table, index and column the migration added and deletes the version row,
-// so the next migrate applies the migration again and all of them are back.
+// TestAfterMergeStatesRollbackDropsObjectsAndReapplies: run as psql runs it (runDownScript), the
+// down migration drops every table, index and column the migration added and deletes the version
+// row, so the next migrate applies the migration again and all of them are back.
+//
+// Control: with the script's statements between begin and rollback, psql's run changes nothing,
+// and the test fails at its first check. The runner before runDownScript sent each statement
+// through store.Pool, where the begin ended with its connection and each statement committed on its
+// own, and passed that script.
 func TestAfterMergeStatesRollbackDropsObjectsAndReapplies(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openMigratedTestStore(t, afterMergeStatesVersion)
-	if err := runAfterMergeStatesDownByStatement(t, store); err != nil {
+	if err := runDownScript(t, store, afterMergeStatesDown, psqlStops); err != nil {
 		t.Fatalf("run the down migration: %v", err)
 	}
 	if present := afterMergeStatesObjectsPresent(t, store); present != "" {
@@ -155,9 +154,15 @@ func TestAfterMergeStatesRollbackDropsObjectsAndReapplies(t *testing.T) {
 
 // TestAfterMergeStatesRollbackRefusesWhileALaterMigrationOnDeploysIsRecorded: with only
 // 20261203080541 rolled back, as its .up.sql prints it, and 20261203074732 and 20261203074731 still
-// recorded, the down migration refuses before it drops anything. Without the refusal it dropped
+// recorded, the down migration, run as psql runs it (runDownScript), refuses before it drops
+// anything, whether psql goes on past the refusal or stops at it. Without the refusal it dropped
 // deploys and those two versions' columns with it, and the next migrate, finding both recorded, put
 // back a deploys without them.
+//
+// Control: with the script's DO block split into its statements and no begin or commit around
+// them, psql's default run goes on past the refusal and drops what the migration added, and the
+// test fails naming the objects gone. The runner before runDownScript stopped at the refusal and
+// passed that script.
 func TestAfterMergeStatesRollbackRefusesWhileALaterMigrationOnDeploysIsRecorded(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -171,25 +176,27 @@ func TestAfterMergeStatesRollbackRefusesWhileALaterMigrationOnDeploysIsRecorded(
 			t.Fatalf("roll back 20261203080541: %s: %v", statement, err)
 		}
 	}
-	err := runAfterMergeStatesDownByStatement(t, store)
-	if refusal := "schema_migrations records 20261203074732, 20261203074731, which build on deploys: run the rollback each one's .up.sql prints first, newest first, each with psql -v ON_ERROR_STOP=1 --single-transaction"; !ReadSQLState(err).Is(pgerrcode.RaiseException) || !strings.Contains(err.Error(), refusal) {
-		t.Fatalf("run the down migration with 20261203074732 and 20261203074731 recorded = %v, want the refusal %q", err, refusal)
-	}
-	if present, want := afterMergeStatesObjectsPresent(t, store), strings.Join(afterMergeStatesObjects, ", "); present != want {
-		t.Fatalf("after the refused down migration the database holds %q of the migration's objects, want all: %q", present, want)
-	}
-	if !afterMergeStatesVersionRecorded(t, store) {
-		t.Fatalf("schema_migrations no longer records %d after the refused down migration", afterMergeStatesVersion)
-	}
-	var laterColumns int
-	if err := store.Pool.QueryRow(ctx, `
-		select count(*) from pg_attribute
-		where attrelid = 'deploys'::regclass and not attisdropped
-			and attname in ('fanned_out_at', 'fan_out_cursor', 'generation', 'image_digest', 'config_fingerprint')`).Scan(&laterColumns); err != nil {
-		t.Fatalf("read the columns 20261203074731 and 20261203074732 add to deploys: %v", err)
-	}
-	if laterColumns != 5 {
-		t.Fatalf("after the refused down migration deploys holds %d of the 5 columns 20261203074731 and 20261203074732 add", laterColumns)
+	for _, run := range psqlRuns {
+		err := runDownScript(t, store, afterMergeStatesDown, run)
+		if refusal := "schema_migrations records 20261203074732, 20261203074731, which build on deploys: run the rollback each one's .up.sql prints first, newest first, each with psql -v ON_ERROR_STOP=1 --single-transaction"; !ReadSQLState(err).Is(pgerrcode.RaiseException) || !strings.Contains(err.Error(), refusal) {
+			t.Fatalf("run the down migration by %s with 20261203074732 and 20261203074731 recorded = %v, want the refusal %q", run.name, err, refusal)
+		}
+		if present, want := afterMergeStatesObjectsPresent(t, store), strings.Join(afterMergeStatesObjects, ", "); present != want {
+			t.Fatalf("after the refused down migration, run by %s, the database holds %q of the migration's objects, want all: %q", run.name, present, want)
+		}
+		if !afterMergeStatesVersionRecorded(t, store) {
+			t.Fatalf("schema_migrations no longer records %d after the refused down migration, run by %s", afterMergeStatesVersion, run.name)
+		}
+		var laterColumns int
+		if err := store.Pool.QueryRow(ctx, `
+			select count(*) from pg_attribute
+			where attrelid = 'deploys'::regclass and not attisdropped
+				and attname in ('fanned_out_at', 'fan_out_cursor', 'generation', 'image_digest', 'config_fingerprint')`).Scan(&laterColumns); err != nil {
+			t.Fatalf("read the columns 20261203074731 and 20261203074732 add to deploys: %v", err)
+		}
+		if laterColumns != 5 {
+			t.Fatalf("after the refused down migration, run by %s, deploys holds %d of the 5 columns 20261203074731 and 20261203074732 add", run.name, laterColumns)
+		}
 	}
 }
 
@@ -212,7 +219,7 @@ func TestAfterMergeStatesRollbackGivesUpOnALockWaitAndChangesNothing(t *testing.
 	if _, err := operator.Exec(ctx, `set lock_timeout = 0`); err != nil {
 		t.Fatalf("clear the operator's session lock_timeout: %v", err)
 	}
-	down, err := migrationFiles.ReadFile("migrations/20261125125702_after_merge_states.down.sql")
+	down, err := migrationFiles.ReadFile("migrations/" + afterMergeStatesDown + ".down.sql")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -255,17 +262,9 @@ func TestAfterMergeStatesRollbackGivesUpOnALockWaitAndChangesNothing(t *testing.
 	done := make(chan error, 1)
 	go func() {
 		defer close(done)
-		for _, statement := range statements {
-			if _, err := operator.Exec(ctx, statement); err != nil {
-				done <- err
-				return
-			}
-		}
-		done <- nil
+		done <- runStatements(ctx, operator, string(down), psqlStops)
 	}()
-	// The down migration uses the operator's connection until it ends, and a wait that gave up
-	// leaves it queued on delivery_runs: release the holder and let it end before that connection
-	// closes.
+	// Release the holder and wait for the script before closing the operator's session.
 	defer func() {
 		_ = held.Rollback(ctx)
 		if err := <-done; err != nil {

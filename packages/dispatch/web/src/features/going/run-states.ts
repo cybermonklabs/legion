@@ -1,0 +1,205 @@
+import {
+  GOING_ERROR_AGENT_UNAVAILABLE,
+  GOING_ERROR_ANSWER_WITHDRAWN,
+  GOING_ERROR_ANSWER_WITHDRAWN_BY_RUN,
+  GOING_ERROR_NO_MODEL_CONFIGURED,
+} from "@legion/contracts";
+
+import { clockWords } from "../search/blocks/block-cells";
+
+export type RunState =
+  | "idle"
+  | "working"
+  | "waiting"
+  | "done"
+  | "stopped_bound"
+  | "stopped_person"
+  | "failed";
+
+export type EndAction = "continue" | "retry" | "new" | undefined;
+
+export interface EndWords {
+  readonly text: string;
+  readonly action: EndAction;
+  readonly continueInDeep: boolean;
+  readonly noModel: boolean;
+}
+
+export function reasonCode(reason: string): string {
+  const code = reason.split(":", 1)[0]?.trim() ?? "";
+  return /^[A-Z][A-Z0-9_]*$/u.test(code) ? code : "";
+}
+
+const LEVEL_WORDS: Readonly<Record<string, string>> = {
+  deep: "Deep",
+  fast: "Fast",
+  standard: "Standard",
+};
+
+const BOUND_WORDS: Readonly<Record<string, string>> = {
+  CALL_BUDGET: "step limit",
+  OUTPUT_TOKEN_BUDGET: "reply length limit",
+  TIME_BUDGET: "time limit",
+};
+
+export function cutsReply(reason: string): boolean {
+  return reasonCode(reason) === "OUTPUT_TOKEN_BUDGET";
+}
+
+const BUSY_FOR = /, and the model was busy for (\S+) of it;/u;
+
+const GRANT_WORDS: Readonly<Record<string, string>> = {
+  MEMBERSHIP_ENDED: "you may no longer use Dispatch",
+  SESSION_ENDED: "you signed out",
+  SIGN_IN_EXPIRED: "your sign-in expired",
+  TOKEN_REVOKED: "the agent token it acted with was revoked",
+};
+
+const CONTENT_FILTER = "MODEL_CONTENT_FILTER";
+
+const REFUSED_WORDS_ALONE = /held nothing the run found/u;
+
+export function providerRefused(reason: string): boolean {
+  return reasonCode(reason) === CONTENT_FILTER;
+}
+
+export function providerRefusedWords(reason: string): string {
+  return REFUSED_WORDS_ALONE.test(reason)
+    ? "The model's provider refused to read what you asked"
+    : "The model's provider refused to read part of what this run found";
+}
+
+const EMPTY_REPLY = "MODEL_EMPTY_REPLY";
+
+const EMPTY_REPLY_WORDS = "The model sent no answer. Continue or a new question asks it again.";
+
+const FAILURE_WORDS: Readonly<
+  Record<string, { readonly text: string; readonly action?: EndAction }>
+> = {
+  AGENT_KILLED: { text: "Dispatch's agent stopped while it worked on this run." },
+  HISTORY_TOO_LARGE: {
+    action: "new",
+    text: "This conversation grew too long for the model to read.",
+  },
+  MODEL_CALL_TIME: { text: "The model took too long to answer." },
+  MODEL_FAILED: { text: "Dispatch could not reach the model." },
+  MODEL_REFUSED: { text: "The model refused to answer." },
+  MODEL_REPLY_TOO_LARGE: { text: "The model's reply was too long to read." },
+};
+
+export const NO_MODEL_WORDS = "Answers are off on this Dispatch: it has no answering model.";
+
+export type Withdrawal = "read_deleted" | "run_deleted";
+
+export const WITHDRAWN_WORDS: Readonly<Record<Withdrawal, string>> = {
+  read_deleted: "Dispatch withdrew this answer because a comment or message it read was deleted.",
+  run_deleted:
+    "Dispatch withdrew this answer because this run deleted a comment or message it read.",
+};
+
+export function withdrawalOf(reason: string): Withdrawal | undefined {
+  switch (reasonCode(reason)) {
+    case GOING_ERROR_ANSWER_WITHDRAWN:
+      return "read_deleted";
+    case GOING_ERROR_ANSWER_WITHDRAWN_BY_RUN:
+      return "run_deleted";
+    default:
+      return undefined;
+  }
+}
+
+export function waitUntil(until: unknown): string | undefined {
+  return typeof until === "string" && !Number.isNaN(Date.parse(until)) ? until : undefined;
+}
+
+export function waitWords(until: string): string {
+  return `Waiting for the model service until ${clockWords(Date.parse(until))}`;
+}
+
+export function endWords(
+  state: RunState,
+  reason: string,
+  level: string,
+  didSoFar: string
+): EndWords | undefined {
+  const code = reasonCode(reason);
+  const ended = state === "stopped_bound" || state === "stopped_person" || state === "failed";
+  const withdrawal = ended ? withdrawalOf(reason) : undefined;
+  if (withdrawal !== undefined) {
+    return {
+      action: undefined,
+      continueInDeep: false,
+      noModel: false,
+      text: WITHDRAWN_WORDS[withdrawal],
+    };
+  }
+  if (code === EMPTY_REPLY && (state === "stopped_bound" || state === "stopped_person")) {
+    return { action: "continue", continueInDeep: false, noModel: false, text: EMPTY_REPLY_WORDS };
+  }
+  switch (state) {
+    case "stopped_bound": {
+      if (code === CONTENT_FILTER) {
+        return {
+          action: "continue",
+          continueInDeep: false,
+          noModel: false,
+          text: `${providerRefusedWords(reason)}. Continue, or ask in other words.`,
+        };
+      }
+      const named = LEVEL_WORDS[level] ?? "its level";
+      const bound = BOUND_WORDS[code];
+      const busy = code === "TIME_BUDGET" ? BUSY_FOR.exec(reason)?.[1] : undefined;
+      const at =
+        bound === undefined ? `Stopped at a limit of ${named}` : `Stopped at ${named}'s ${bound}`;
+      const stopped = busy === undefined ? at : `${at} · the model was busy for ${busy} of it`;
+      return {
+        action: "continue",
+        continueInDeep: level !== "deep",
+        noModel: false,
+        text: didSoFar === "" ? stopped : `${stopped} · ${didSoFar} so far`,
+      };
+    }
+    case "stopped_person": {
+      if (code === CONTENT_FILTER) {
+        return {
+          action: undefined,
+          continueInDeep: false,
+          noModel: false,
+          text: `${providerRefusedWords(reason)}. Ask in other words.`,
+        };
+      }
+      const grant = GRANT_WORDS[code];
+      if (grant !== undefined) {
+        return {
+          action: undefined,
+          continueInDeep: false,
+          noModel: false,
+          text: `Stopped because ${grant} · kept what it did`,
+        };
+      }
+      return {
+        action: "continue",
+        continueInDeep: false,
+        noModel: false,
+        text: didSoFar === "" ? "Stopped · kept what it did" : `Stopped · ${didSoFar}`,
+      };
+    }
+    case "failed": {
+      if (code === "NO_MODEL" || code === GOING_ERROR_NO_MODEL_CONFIGURED) {
+        return { action: undefined, continueInDeep: false, noModel: true, text: NO_MODEL_WORDS };
+      }
+      if (code === GOING_ERROR_AGENT_UNAVAILABLE) {
+        return { action: undefined, continueInDeep: false, noModel: false, text: reason };
+      }
+      const failure = FAILURE_WORDS[code];
+      return {
+        action: failure?.action ?? "retry",
+        continueInDeep: false,
+        noModel: false,
+        text: failure?.text ?? "Dispatch's agent failed on this run.",
+      };
+    }
+    default:
+      return undefined;
+  }
+}

@@ -10,6 +10,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/artifacts/{id}/restores", Auth: authAny,
+		Sight: sightPath,
 		Description: "Restore a deleted document {actor?}. This Dispatch does not restore documents yet: every restore is " +
 			"409 RESTORE_NOT_AVAILABLE, a live document's included, and changes no mark, ask, version or event. A " +
 			"file, an image and a file of an agent's conversation are 400 ARTIFACT_KIND_MISMATCH; a read-only token " +
@@ -17,9 +18,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"ARTIFACT_NOT_FOUND.",
 		Handler:  s.restoreArtifact,
 		Resource: "restores", Kind: kindCollection,
-		Body: requestBody{Kind: bodyJSON, Type: actorInput{}, Optional: true},
-		// The success shape is an earlier build's restore contract, kept; this Dispatch answers the 409 beside it,
-		// which the document declares (routeShape.Also).
+		Body:  requestBody{Kind: bodyJSON, Type: actorInput{}, Optional: true},
 		Shape: routeShape{Status: http.StatusOK, Response: model.Artifact{}, Also: []routeAnswer{{Status: http.StatusConflict}}},
 		Scope: scopeProject, ProjectOf: projectPathArtifact,
 		IDs: v2DocumentIDs(),

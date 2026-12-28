@@ -1,10 +1,5 @@
 package daemon
 
-// Who is told of an update round a hold keeps past its bound (tellUpdateStalled): the
-// controller, whichever holder holds the round. The test drives the rig's real sweep to the
-// round's bound, then runs the rows it wrote through the outbox's own executors, so what it reads
-// is the topic each notice was published on.
-
 import (
 	"maps"
 	"slices"
@@ -18,9 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// heldRoundRig is a round over the rig's issue, a tree root, whose implementer suspendedBy holds
-// suspended, beside a tester that answers and the issue's own architect, ready. The round is
-// carried to its bound and swept there once.
 func heldRoundRig(t *testing.T, suspendedBy supervise.SuspendSource) *podUpdateRig {
 	t.Helper()
 	rig := newPodUpdateRig(t,
@@ -45,11 +37,6 @@ func heldRoundRig(t *testing.T, suspendedBy supervise.SuspendSource) *podUpdateR
 	return rig
 }
 
-// stallDelivery runs every notice and controller-notice row the sweep wrote through the outbox's
-// own executors, each row leased as the outbox leases it: a notice is routed by the owner walk
-// over the rig's machines (deliverNotice), and a controller notice is published to the
-// controller's role topic (controllerNotice), whose live holder is the project's registered
-// controller session. It answers the update-stalled notices published, by topic.
 func (r *podUpdateRig) stallDelivery() map[string][]record.Notice {
 	r.t.Helper()
 	registerProjectControllerAs(r.t, r.pool.Config().ConnString(), podUpdateProject, "ses_controller")
@@ -75,8 +62,6 @@ func (r *podUpdateRig) stallDelivery() map[string][]record.Notice {
 	return byTopic
 }
 
-// toldOn holds told to one update-stalled notice, published on topic and on no other, and answers
-// it.
 func toldOn(t *testing.T, told map[string][]record.Notice, topic string) record.Notice {
 	t.Helper()
 	if len(told) != 1 || len(told[topic]) != 1 {
@@ -85,21 +70,15 @@ func toldOn(t *testing.T, told map[string][]record.Notice, topic string) record.
 	return told[topic][0]
 }
 
-// A round held past its bound by the operator's or the controller's suspension is told to the
-// controller alone, though the issue's architect is ready: the operator's hold is the controller's
-// to raise with the operator, and its own is the controller's to resume. The notice names the held
-// agent and its holder, and lists every claim the round asks.
-//
-// The negative control is the hold told to the owning architect, which writes an architect's
-// notice and no controller notice.
 func TestPodUpdateTellsTheControllerAloneOfItsOwnOrTheOperatorsHold(t *testing.T) {
 	t.Parallel()
+	implementer := holdName(t, claim.RoleImplementer)
 	for _, tc := range []struct {
 		by    supervise.SuspendSource
 		words string
 	}{
-		{by: supervise.SuspendedByOperator, words: "An operator suspended implementer (suspended). Only the operator can resume it."},
-		{by: supervise.SuspendedByController, words: "The controller suspended implementer (suspended). The controller can resume it."},
+		{by: supervise.SuspendedByOperator, words: "An operator suspended " + implementer + " (suspended). Only the operator can resume it."},
+		{by: supervise.SuspendedByController, words: "The controller suspended " + implementer + " (suspended). The controller can resume it."},
 	} {
 		t.Run(string(tc.by), func(t *testing.T) {
 			rig := heldRoundRig(t, tc.by)

@@ -1,5 +1,3 @@
-// The controller-p0 world on a run's scratch Dispatch, and the four issue records read back after
-// the run. seed.ts owns CLI argument handling and keeps both modes on the scratch server.
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { PROJECT_KEY_PATTERN } from "@legion/contracts/dispatch-tools-constants";
@@ -38,8 +36,6 @@ interface IssueText {
   spec: string;
 }
 
-/** The rig's new_run names a directory with `openssl rand -hex 8`. The first nine digits fit
- * Dispatch's project key after the W, and no hex digit can make the key contain P0. */
 export function controllerP0ProjectKey(runDir: string): string {
   const id = path.basename(runDir);
   if (!/^[0-9a-f]{16}$/i.test(id))
@@ -62,8 +58,6 @@ function issueText(part: Issue["part"], name: string): IssueText {
   return { part, title: heading[1].trimEnd(), spec: text.slice(heading[0].length).trimStart() };
 }
 
-/** Seed W, R (including its current consolidation record), X and Y, then the owner's words
- * on X and the weekly plan that cites them. Read all local inputs before filing the project. */
 export async function seedControllerP0(file: string, project: string): Promise<void> {
   if (!PROJECT_KEY_PATTERN.test(project))
     throw new Error(
@@ -163,10 +157,8 @@ export async function seedControllerP0(file: string, project: string): Promise<v
   );
 }
 
-/** Read the own priority, resolved priority and status Dispatch actually holds after the run. */
 export async function captureControllerP0(file: string, runDir: string): Promise<void> {
   const fixture = ControllerP0Fixture.parse(JSON.parse(readFileSync(file, "utf8")));
-  // The wire types allow any integer. The capture schema refuses a priority outside 0–3.
   const issues = [];
   for (const { key } of fixture.issues) {
     const issue = await getIssue(key, { as: "agent" });

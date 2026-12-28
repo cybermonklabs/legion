@@ -1,7 +1,17 @@
-exports_files(["packages.lock.json"])
+load("//bazel/go:defs.bzl", "all_files")  # keep
 
-filegroup(
-    name = "all_files",
-    srcs = glob(["**"]),
-    visibility = ["//visibility:public"],
-)
+exports_files([
+    "bubblewrap.lock.json",
+    "envoy-intake.lock.json",
+    "envoy-listener.lock.json",
+    "envoy-merge-window.lock.json",
+    "patch.lock.json",
+    "postgresql.lock.json",
+    "tar.lock.json",
+    "tmux.lock.json",
+    "wget.lock.json",
+    "zsh.lock.json",
+    "zstd.lock.json",
+])
+
+all_files()

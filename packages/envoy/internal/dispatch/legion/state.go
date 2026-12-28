@@ -93,6 +93,9 @@ type Admission struct {
 	Blocked []BlockedIssue `json:"blocked,omitempty"`
 	// Rank is the last delivery rank read and whether the daemon can use it now.
 	Rank *AdmissionRank `json:"rank,omitempty"`
+	// Held is each issue the daemon keeps out of its waiting line, with its reason. The admission
+	// observation records it, and the public block leaves it out.
+	Held []HeldIssue `json:"-"`
 }
 
 // AdmissionRank records the daemon's delivery rank for the waiting line.
@@ -125,12 +128,37 @@ type BlockedIssue struct {
 	BlockedBy []string `json:"blockedBy,omitempty"`
 }
 
+// HeldIssue is one entry of `admission.held`: the issue, and the daemon's word for why it is held.
+type HeldIssue struct {
+	Issue  string `json:"issue"`
+	Reason string `json:"reason"`
+}
+
+const HoldDesignGate = "design_gate"
+
+type admissionFields Admission
+
+type admissionObservation struct {
+	*admissionFields
+	Held []HeldIssue `json:"held,omitempty"`
+}
+
+func (admission *Admission) UnmarshalJSON(value []byte) error {
+	wire := admissionObservation{admissionFields: (*admissionFields)(admission)}
+	if err := json.Unmarshal(value, &wire); err != nil {
+		return err
+	}
+	admission.Held = wire.Held
+	return nil
+}
+
 // Issue is one issue of the daemon's record, in the fields Dispatch observes.
 type Issue struct {
-	Key   string `json:"key"`
-	Phase string `json:"phase"`
-	// StepRole is the role of the step the issue's task runs at PhaseStep, a role the deployment
-	// defines, and of a hold taken from it; absent elsewhere, and from every daemon before it.
+	Key        string `json:"key"`
+	Phase      string `json:"phase"`
+	Generation int64  `json:"generation,omitempty"`
+	// StepRole is the built-in or plan-defined role that runs the issue's step, including
+	// while held from that step. It is absent elsewhere and from daemons before the field.
 	StepRole string `json:"stepRole,omitempty"`
 	// Tree is the issue's tree root (dispatch://INFRA-980), absent from every daemon before it: a
 	// pointer so "the daemon sent no tree field" and "the daemon named a root" stay apart.
@@ -174,6 +202,8 @@ const (
 	// observed only for an issue carrying one: a daemon that sends none leaves the reader to the
 	// parent chain rather than to a guess.
 	FieldTree = "tree"
+	// FieldGeneration records the issue's workflow generation even before it starts a step.
+	FieldGeneration = "generation"
 	// FieldAdmission is the daemon's whole admission block, observed once per read under
 	// AdmissionKey rather than on any issue: the waiting line's order, the blockers and the cap
 	// belong to the project, not to one issue.
@@ -192,7 +222,7 @@ const (
 // so the two never spell one of them differently. A daemon below API contract 86 serves
 // `awaiting_merge` and one at 86 or later never does (packages/daemon/internal/api/version.go, 86),
 // so the board and the metrics read PhaseAwaitingMerge in what the sampler observed of such an
-// earlier daemon. PhaseStep is the phase of a step whose role the deployment defines, of any type
+// earlier daemon. PhaseStep is the phase of a step whose role the issue's plan defines, of any type
 // its settings name, whose role the daemon reports as the issue's `stepRole`. PhaseAwaitingChildren
 // is a parent that an open Dispatch child of it holds (dispatch://INFRA-3320, R11): no worker of it
 // works, and it keeps no slot. PhaseVerifying is a merged issue whose close waits for the checks of
@@ -214,6 +244,7 @@ const (
 	PhaseVerifying        = "verifying"
 	PhaseDone             = "done"
 	PhaseHeld             = "held"
+	PhaseUnrecorded       = "unrecorded"
 )
 
 // JSONString is a JSON text's string value, or "" for a null, a number, or anything else: an
@@ -273,6 +304,9 @@ func (s State) Observations() []Observation {
 		}
 		add(FieldPhase, phaseValue(issue.Phase))
 		add(FieldStepRole, stepRoleValue(issue.StepRole))
+		if issue.Generation > 0 {
+			add(FieldGeneration, generationValue(issue.Generation))
+		}
 		if issue.Tree != nil {
 			add(FieldTree, treeValue(issue.Tree))
 		}
@@ -295,6 +329,14 @@ func (s State) Observations() []Observation {
 
 // phaseValue is an issue's phase.
 func phaseValue(phase string) json.RawMessage { return encodeValue(phase) }
+
+// generationValue is the issue's generation, or null when the daemon records none.
+func generationValue(generation int64) json.RawMessage {
+	if generation <= 0 {
+		return encodeValue(nil)
+	}
+	return encodeValue(generation)
+}
 
 // stepRoleValue is the role of the step an issue at PhaseStep runs, `null` where it runs none.
 func stepRoleValue(role string) json.RawMessage { return encodeValue(optional(role)) }
@@ -327,7 +369,12 @@ func claimValue(state string) json.RawMessage { return encodeValue(optional(stat
 
 // admissionValue is the admission block in the members Dispatch records (Admission), `null` for
 // none.
-func admissionValue(admission *Admission) json.RawMessage { return encodeValue(admission) }
+func admissionValue(admission *Admission) json.RawMessage {
+	if admission == nil {
+		return encodeValue(nil)
+	}
+	return encodeValue(admissionObservation{admissionFields: (*admissionFields)(admission), Held: admission.Held})
+}
 
 // settingsValue is the settings the daemon reports, `null` for none.
 func settingsValue(settings map[string]json.RawMessage) json.RawMessage {

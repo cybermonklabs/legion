@@ -9,6 +9,7 @@ go_library(
 
 go_test(
     name = "gitfs_test",
+    size = "small",  # keep
     srcs = ["gitfs_test.go"],
     embed = [":gitfs"],
     deps = ["//packages/envoy/internal/fixtureenv"],

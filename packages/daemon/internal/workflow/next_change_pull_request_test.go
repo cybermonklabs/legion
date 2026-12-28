@@ -9,12 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A next change opens its own pull request, and the record holds it as GitHub's opened writes it:
-// no CI settlement of it yet, so its row's settlement generation (record.PullRequest.Generation) is
-// 0, which names no issue generation. A read of the change's generation in which each check passes
-// then ends nothing: a change that opened its own pull request holds the close until that pull
-// request merges. The project runs no production check, so the open change is the one term that
-// holds the close, and an end there would close the issue with the change's work unmerged.
 func TestAChangeWhosePullRequestIsOpenDoesNotEndWhenItsChecksPass(t *testing.T) {
 	t.Parallel()
 	const opened = 44

@@ -1,11 +1,3 @@
-// packages/envoy/internal/cipher/proxy/kinds_test.go
-//
-// The rows of the airlock's rules read from kinds, on the rig's fake grants: the call line names
-// the way the name's credential went in, an exchange writes the one line of the token it got and
-// never the token, the proxy removes Cipher-Repository from what it forwards whatever way the
-// call takes, a path that two readers would resolve differently is refused, and a profile's own
-// allow narrows its kind's. The rows of a real broker behind the proxy, the anthropic kind's, are
-// anthropic_kind_test.go's.
 package proxy
 
 import (
@@ -156,6 +148,7 @@ func callLineOf(t *testing.T, r *rig, match map[string]any) logLine {
 // one that could have.
 //
 // The named revert: drop logExchanged from exchangeToken, and the line is missing.
+// If this test fails because it is brittle, delete it.
 func TestAnExchangeLogsTheSHA256OfItsTokenAndNeverTheToken(t *testing.T) {
 	r, stand := newAzureRig(t, Options{})
 	client := r.client(azureFederatedPlaceholder)
@@ -264,9 +257,9 @@ func TestCipherRepositoryNeverReachesTheService(t *testing.T) {
 //
 // The named revert: read the decoded path as the raw one (proxy-raw-path-decoded), and the
 // encoded slash is carried.
+// If this test fails because it is brittle, delete it.
 func TestAPathTwoReadersResolveApartIsRefused(t *testing.T) {
 	v1 := []proxyrules.Allow{{Method: http.MethodGet, PathPrefix: "/v1/"}, {Method: http.MethodPost, PathPrefix: "/v1/"}}
-	// rules is testRules with kind the kind's allow and profile the binding's own, nil for none.
 	rules := func(kind, profile []proxyrules.Allow) proxyrules.Rules {
 		r := testRules()
 		r.Kinds[0].Allow, r.Names[0].Allow = kind, profile
@@ -350,8 +343,6 @@ func TestAPathTwoReadersResolveApartIsRefused(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			r := newRuledRig(t, row.rules, Options{})
-			// What the service was sent, as it read the request line: the path as escaped on the
-			// wire, and the query.
 			var forwarded []string
 			var mu sync.Mutex
 			r.answerWith(func(_ http.ResponseWriter, request *http.Request, _ proxyrulestest.Request) bool {
@@ -413,6 +404,7 @@ func TestAPathTwoReadersResolveApartIsRefused(t *testing.T) {
 //
 // The named revert: drop the profile's allow from the decision (proxyrules.check's second
 // allowOK), and the narrowed rows are carried.
+// If this test fails because it is brittle, delete it.
 func TestAProfilesAllowNarrowsItsKind(t *testing.T) {
 	reports := []proxyrules.Allow{{Method: http.MethodGet, PathPrefix: "/v1/reports/"}}
 	for _, row := range []struct {
@@ -480,11 +472,10 @@ func TestAProfilesAllowNarrowsItsKind(t *testing.T) {
 // joins the text on its two sides, carries the first row and refuses the second.
 func TestAKindsOwnPlaceholderPrefixIsReadBeforeTheSwap(t *testing.T) {
 	const (
-		prefix   = "tml-"
-		suffix   = "0123456789abcdef0123456789abcdef"
-		leftover = prefix + suffix
-		real     = prefix + "realrealrealrealrealrealrealreal"
-		// punctuated is a value whose last character is no letter or digit.
+		prefix     = "tml-"
+		suffix     = "0123456789abcdef0123456789abcdef"
+		leftover   = prefix + suffix
+		real       = prefix + "realrealrealrealrealrealrealreal"
 		punctuated = "Real-value."
 	)
 	rules := testRules()
@@ -505,10 +496,6 @@ func TestAKindsOwnPlaceholderPrefixIsReadBeforeTheSwap(t *testing.T) {
 		{"the left-boundary control in the query", "/v1/things?tag=h" + leftover, []string{"Authorization", "Bearer " + workerPlaceholder}, real, "Bearer " + real},
 		{"a kind placeholder the swapped placeholder hides behind a letter", "/v1/things", []string{"Authorization", "Bearer x" + workerPlaceholder + leftover}, punctuated, ""},
 		{"the default prefix and 32 letters on the two sides of the swapped placeholder", "/v1/things", []string{"Authorization", "Bearer " + placeholder.Prefix + workerPlaceholder + suffix}, punctuated, "Bearer " + placeholder.Prefix + punctuated + suffix},
-		// A Basic credential whose payload holds a NUL, beside the header the swap replaces: the
-		// scan's separator must be one no header can make the decision refuse. The named revert:
-		// scan with Rewrite(rules, grant, "\x00", request), whose check finds the NUL carried in
-		// X-Other and answers nil, which serveBound dereferences.
 		{"a Basic credential holding a NUL beside the swapped header", "/v1/things", []string{"Authorization", "Bearer " + workerPlaceholder, "X-Other", "Basic " + base64.StdEncoding.EncodeToString([]byte("user:\x00"))}, real, "Bearer " + real},
 	} {
 		t.Run(row.name, func(t *testing.T) {

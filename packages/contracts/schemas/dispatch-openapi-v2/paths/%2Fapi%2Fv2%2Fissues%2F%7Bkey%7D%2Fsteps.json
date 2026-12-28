@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "The runs of the steps of the issue's workflow, as the Legion daemon wrote them, task by task - the tasks of the issue's newest plan first, in the plan's order, then each other task with a run, in the order of its first run - and each task's runs in the order they ran: each attempt its place among the issue's runs of the same task, step and kind from 1, rating and rating_reason a retro's alone, experiment and variant the experiment a draw put the issue in and the variant it drew there, start_commit, end_commit and fix_check the commits the run's task's head was at when it started and when it ended and the block id of the CI check a fix run fixes, and repo and pull_request the pull request the run worked on, its repository as owner/name and its number, each null where the run holds none. GET /api/v2/issues/{key}/step-tasks reads each task's needs and planned steps. A closed issue's read too; an issue no step ran on reads []. limit 1 to 200 (default 50) and offset; {items, total, limit, offset}. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
+    "description": "The runs of the steps of the issue's workflow, as the Legion daemon wrote them, task by task - the tasks of the issue's newest plan first, in the plan's order, then each other task with a run, in the order of its first run - and each task's runs in the order they ran: each attempt its place among the issue's runs of the same task, step and kind from 1, rating and rating_reason a retro's alone, experiment and variant the experiment a draw put the issue in and the variant it drew there, start_commit, end_commit and fix_check the commits the run's task's head was at when it started and when it ended and the block id of the CI check a fix run fixes, and repo and pull_request the pull request the run worked on, its repository as owner/name and its number, each null where the run holds none. Each run's plan_document is the plan's {artifact_id, version} in force when it started, or null if no plan was in force or it has no document; without a start it is the newest plan of that generation. GET /api/v2/issues/{key}/step-tasks reads each task's document, needs and planned steps. A closed issue's read too; an issue no step ran on reads []. limit 1 to 200 (default 50) and offset; {items, total, limit, offset}. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
     "operationId": "getApiV2IssuesByKeySteps",
     "parameters": [
       {
@@ -107,9 +107,11 @@
       "NUL_CHARACTER": 400,
       "OIDC_ISSUER_UNAVAILABLE": 503,
       "OIDC_TOKEN_INVALID": 401,
+      "PROOF_STORE_UNAVAILABLE": 503,
       "QUERY_KEY_UNKNOWN": 400,
       "RESULTS_ONLY_TOKEN": 403,
       "SIGNIN_UNAVAILABLE": 503,
+      "TOKEN_EXPIRED": 401,
       "TOKEN_REVOKED": 401,
       "UNAUTHORIZED": 401
     }

@@ -1,0 +1,11 @@
+.git
+.jj
+**/node_modules
+**/dist
+**/.env
+**/.env.*
+**/*.key
+**/*.pem
+**/*.tgz
+!packages/proof-editor/proof-sdk-*.tgz
+bazel-*

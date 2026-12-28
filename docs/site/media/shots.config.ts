@@ -1,24 +1,14 @@
-// The Dispatch screenshots `shots.ts` takes against the docs harness, from the seeded example
-// workspace. The set writes `docs/site/public/media/dispatch/<id>.png`, which a page embeds as
-// `![<alt>](/legion/media/dispatch/<id>.png)`. A section's own set lives in
-// `<section>/shots.config.ts` (the Legion section's: `legion/shots.config.ts`).
 import type { Locator, Page } from "@playwright/test";
 
 import { type DispatchWorkspace, expect, seedDispatchWorkspace } from "./harness";
 import type { Shot, ShotSet } from "./shot-runner";
 
-/** The widths the pages that fill the room beside navigation are shot at besides the desktop's
- *  1440 px: a 1024 px window, and a phone. */
 const NARROWER = [
   { suffix: "1024", size: { height: 900, width: 1024 }, viewport: "desktop" },
   { suffix: "phone", viewport: "phone" },
 ] as const;
 
-/** The machine login `agent-secrets machine login` opened, waiting on alice
- *  (`packages/dispatch/e2e/machine-login.e2e.ts`'s `pendingLogin`). */
 async function seedPendingMachineLogin(): Promise<void> {
-  // Imported late, as `harness.ts` imports every e2e module: it reads the harness's ports when
-  // first evaluated, which hold only once the harness has started.
   const { seedMachineLogins } = await import("@legion/dispatch-e2e/fake-broker-helpers");
   await seedMachineLogins([
     {
@@ -61,12 +51,8 @@ async function settingsReady(page: Page): Promise<void> {
 }
 
 async function deliveryReady(page: Page): Promise<void> {
-  await expect(page.getByLabel("KPI targets")).toBeVisible();
-}
-
-async function pipelineReady(page: Page): Promise<void> {
-  await expect(page.locator('[data-metric="staging_e2e"]')).toContainText("55m");
-  await expect(page.locator('[data-failing-job="build / unit"]')).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Delivery timeline" })).toBeVisible();
+  await expect(page.locator("tbody tr[data-pr-row]").first()).toBeVisible();
 }
 
 async function deliverySetupReady(page: Page): Promise<void> {
@@ -75,9 +61,7 @@ async function deliverySetupReady(page: Page): Promise<void> {
 
 const DELIVERY_ROUTE =
   "/delivery?mode=list&from=2026-08-30T00%3A00%3A00Z&to=2026-09-27T20%3A00%3A00Z";
-const PIPELINE_ROUTE = "/pipeline?at=2026-10-02T12%3A00%3A00Z";
 
-/** Each page that fills the room beside navigation, at 1024 px and on a phone. */
 const narrowerShots: readonly Shot<DispatchWorkspace>[] = NARROWER.flatMap((at) =>
   [
     { alt: "Settings", id: "settings", ready: settingsReady, route: "/settings" },
@@ -88,7 +72,6 @@ const narrowerShots: readonly Shot<DispatchWorkspace>[] = NARROWER.flatMap((at) 
       route: "/credentials/machine",
     },
     { alt: "The Delivery page", id: "delivery", ready: deliveryReady, route: DELIVERY_ROUTE },
-    { alt: "The Pipeline page", id: "pipeline-page", ready: pipelineReady, route: PIPELINE_ROUTE },
   ].map((shot) => ({
     ...shot,
     alt: `${shot.alt}, ${at.viewport === "phone" ? "on a phone" : "in a 1024 px window"}.`,
@@ -99,8 +82,6 @@ const narrowerShots: readonly Shot<DispatchWorkspace>[] = NARROWER.flatMap((at) 
   }))
 );
 
-/** Delivery's setup form, at each width, once delivery's settings are gone: it draws only before
- *  they are written. These run last, since every Delivery and Pipeline shot reads the settings. */
 const deliverySetupShots: readonly Shot<DispatchWorkspace>[] = [
   { suffix: "1440", viewport: "desktop" } as const,
   ...NARROWER,
@@ -110,7 +91,6 @@ const deliverySetupShots: readonly Shot<DispatchWorkspace>[] = [
   ...(index === 0
     ? {
         prepare: async () => {
-          // Imported late, as `harness.ts` imports every e2e module: it reads DATABASE_URL.
           const { sql } = await import("@legion/dispatch-e2e/psql");
           await sql("delete from delivery_settings");
         },
@@ -132,8 +112,6 @@ async function inboxPaneReady(page: Page): Promise<void> {
   await expect(page.getByRole("button", { name: /^Snoozed \(1\)/ })).toBeVisible();
 }
 
-/** The Inbox drawer, open over the project's issues: the Inbox that keeps each question's card in
- *  its own row at every width, under the same priority bands. */
 async function inboxDrawerReady(page: Page): Promise<Locator> {
   await expect(page.getByRole("button", { name: "Board" })).toBeVisible();
   await page.locator("body").focus();
@@ -144,12 +122,10 @@ async function inboxDrawerReady(page: Page): Promise<Locator> {
   return drawer;
 }
 
-/** The row of the spec's ask block, which the Inbox shots are of. */
 function signInRow(page: Page | Locator): Locator {
   return page.locator("[data-inbox-row]").filter({ hasText: "Which sign-in path?" });
 }
 
-/** The spec is live in the editor with its ask block hosted and the margin filled. */
 async function specReady(page: Page, seeded: DispatchWorkspace): Promise<void> {
   const editor = page.getByRole("textbox", { name: "Document editor" });
   await expect(editor).toContainText("Local testing workflow");
@@ -176,8 +152,6 @@ const dispatch: ShotSet<DispatchWorkspace> = {
       theme: "light",
       ready: inboxPaneReady,
       steps: async (page) => {
-        // The age is the one part of a short row that is neither the owner link nor a control,
-        // so the click reaches the row itself (`e2e/inbox-pane.ts`'s `selectRow`).
         await signInRow(page).locator("time").first().click();
         await expect(signInRow(page)).toHaveAttribute("data-inbox-selected", "true");
         const pane = page.getByTestId("inbox-pane");
@@ -192,8 +166,6 @@ const dispatch: ShotSet<DispatchWorkspace> = {
       alt: "An ask card in the Inbox drawer: the question, its two options and Other, a box for a question back, and Ask back.",
       route: "/projects/CORE/issues",
       viewport: "desktop",
-      // The drawer keeps each question's card in its own row at every width; the Inbox page draws
-      // a question's card in its reading column or view instead. This shot is of the drawer's.
       size: { height: 900, width: 1024 },
       theme: "light",
       ready: async (page) => {
@@ -253,11 +225,6 @@ const dispatch: ShotSet<DispatchWorkspace> = {
       theme: "light",
       ready: async (page) => {
         const agents = page.getByRole("region", { name: "Agents" });
-        // Every group is open when the page loads, so the whole seed is listed: the three
-        // sessions with Dispatch activity under `Active`, the one it has never heard from under
-        // `Idle`, and the one unseen for twenty minutes under `Quiet`
-        // (packages/dispatch/web/src/features/agents/agent-groups.ts). The list is windowed and a
-        // closed group's rows leave the page, so what is counted here is the rows drawn.
         await expect
           .poll(async () =>
             (await agents.locator("article:not([hidden]) h2").allTextContents()).sort()
@@ -337,32 +304,6 @@ const dispatch: ShotSet<DispatchWorkspace> = {
         await page.keyboard.press("?");
         const help = page.getByRole("dialog", { name: "Keyboard shortcuts" });
         await expect(help.getByRole("region", { name: "Inbox" })).toBeVisible();
-      },
-    },
-    {
-      id: "delivery-measures",
-      alt: "The Delivery page's measures panel: six target cards over a strip of headline numbers.",
-      route: "/delivery?mode=list&from=2026-08-30T00%3A00%3A00Z&to=2026-09-27T20%3A00%3A00Z",
-      viewport: "desktop",
-      theme: "light",
-      ready: async (page) => {
-        const kpis = page.getByLabel("KPI targets");
-        await expect(kpis).toBeVisible();
-        await expect(kpis.locator('[data-kpi="Deploys a day"]')).toContainText("5 deploys");
-      },
-      element: (page) => page.getByLabel("KPI targets").locator(".."),
-    },
-    {
-      id: "pipeline",
-      alt: "The Pipeline page: six timing cards over the slowest-jobs and failing-jobs tables.",
-      // The e2e seed's pinned day (e2e/delivery-seed.ts PIPELINE_AT), so the fixture's runs are
-      // the seven days shown.
-      route: "/pipeline?at=2026-10-02T12%3A00%3A00Z",
-      viewport: "desktop",
-      theme: "light",
-      ready: async (page) => {
-        await expect(page.locator('[data-metric="staging_e2e"]')).toContainText("55m");
-        await expect(page.locator('[data-failing-job="build / unit"]')).toBeVisible();
       },
     },
     {

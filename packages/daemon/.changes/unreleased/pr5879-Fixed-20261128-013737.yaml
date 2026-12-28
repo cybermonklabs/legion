@@ -17,7 +17,7 @@ body: |-
     table the daemon names yet (`42703`, `42P01`) now owe the write too. Before, the daemon kept the
     refused state in memory while the store kept the old row, so Dispatch's role holders and a
     restart disagreed with the daemon. Before you roll back below this release, delete the queued
-    notices of the new kind (`docs/kubernetes.md`, "Rolling back the release that reads a claim
+    notices of the new kind (`docs/rollbacks/sections/rolling-back-the-release-that-reads-a-claim-again-after-the-store-refuses-its-write.md`, "Rolling back the release that reads a claim
     again after the store refuses its write").
 time: 2026-11-28T01:37:37Z
 custom:

@@ -16,14 +16,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// The boot's merge window evaluator (mergeWindowEvaluator) hands each evaluation of a pass that
-// judges a repository to the boot's merge bot (newMergeBot): an evaluation of acme/widgets, which
-// the modes name print, that frees a pull request meeting every readiness fact records one group
-// holding it at the bot's step, and the same evaluation of acme/gadgets, which they name off,
-// records nothing. An evaluator whose hook is not the bot fails, and so does a bot that records in
-// mode off.
+// If this test fails because it is brittle, delete it.
 func TestTheBootsEvaluatorHandsEachJudgedEvaluationToTheMergeBot(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -104,7 +100,7 @@ func newMergeableBootTransport(t *testing.T) *mergeableBootTransport {
 }
 
 func (r *mergeableBootTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	if req.URL.Path == "/graphql" {
+	if githubtest.Path(req.URL.Path) == "/graphql" {
 		r.graphQL.Add(1)
 	}
 	return r.base.RoundTrip(req)

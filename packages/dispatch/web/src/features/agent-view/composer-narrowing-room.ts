@@ -6,9 +6,7 @@ export interface ComposerNarrowingRoom {
   readonly release: () => void;
 }
 
-/** Reserves the split's rendered draft height before its columns go. Without this room,
- *  unwrapping the draft gives the following transcript more viewport and moves its offset. */
-export function reserveComposerRoom(pane: HTMLElement): ComposerNarrowingRoom | null {
+function reserveComposerRoom(pane: HTMLElement): ComposerNarrowingRoom | null {
   const input = pane.querySelector<HTMLTextAreaElement>("textarea[data-agent-message]");
   if (input === null || input.value === "") return null;
   const height = input.getBoundingClientRect().height;
@@ -59,8 +57,6 @@ export function reserveComposerRoom(pane: HTMLElement): ComposerNarrowingRoom | 
     stop();
     floor.release();
   };
-  // A pointer's focus precedes its click. Keep the controls in place until activation finishes,
-  // including a second pointer press that starts before the first click's frame runs.
   const afterClick = () => {
     if (frame !== 0) return;
     frame = requestAnimationFrame(() => {
@@ -116,12 +112,6 @@ export function reserveComposerRoom(pane: HTMLElement): ComposerNarrowingRoom | 
   };
 }
 
-/** The room the pane area's measure leaves for its retained left composer, from the room it held
- *  (`room`). A changed width too narrow for two panes (`narrow`) while the right pane is drawn is
- *  a narrowing that will take that pane away, so the left pane's room is reserved anew. A width
- *  that fits two panes while the right pane is still drawn means React never committed the
- *  narrowing a held room was reserved for, as when the area narrows and widens again before that
- *  commit, so the room is let go: no commit would ever release it. Any other measure keeps it. */
 export function measuredComposerRoom(
   room: ComposerNarrowingRoom | null,
   area: HTMLElement,

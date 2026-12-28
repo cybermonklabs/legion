@@ -1,11 +1,4 @@
 #!/usr/bin/env bun
-/** Build the rig's files from a staged version-1 rebuild bundle. The recorded task is not
- * written. Its header may declare `Phase: <phase>` (a line by itself or after `Issue: <key>.`)
- * and `Step <i> of <n>: <role>.`. Only those declarations check the case's moment and role.
- * The phase of a notice or a special retro can be `retro`; a child-status task can name the
- * root's phase. A task with neither declaration is not a contradiction.
- * Keep the captured statuses even when the seeder starts a child in backlog or a
- * retro-closed issue in progress: the label daemon must replay the status change itself. */
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
@@ -21,11 +14,11 @@ import {
   REQUIREMENT_ANCHOR,
   requireCaseEvidence,
 } from "./forward-world";
+import { appLogin, identityRoutes } from "./github-identity";
 import { commitId, issueKey, nonEmpty } from "./record-values";
 import { GhRoute, RigDaemonRequest, repository } from "./scored-runs-contracts";
 import { capturedSeedDocuments } from "./seed-documents";
 
-// The version-1 wire format from rebuild.ts. The producer and this Job can run different heads.
 const ReadPath = z
   .string()
   .regex(/^\/api\/v1\/[!-~]+$/)
@@ -48,7 +41,6 @@ const StagedCase = z.strictObject({
   at: z.iso.datetime(),
   task: nonEmpty,
   dispatch: z.array(RecordedRead),
-  // The stage omits these reads from dispatch, so none is seeded into the forward world's tree.
   withheld: z.array(ReadPath).default([]),
   world: z
     .strictObject({
@@ -152,7 +144,6 @@ function parse<T>(schema: z.ZodType<T>, contents: string, field: string): T {
 function checkTask(bundle: StagedCase, rootPhase?: string): void {
   const { role, moment } = bundle.world;
   if (role !== ROLES[moment]) throw new Error(`world.role: ${moment} requires ${ROLES[moment]}`);
-  // Read the daemon's header, not a line quoted in the rest of the task.
   const header = bundle.task.split(/\r?\n\s*\r?\n/, 1)[0] ?? "";
   const phase = /(?:^|^.*?\bIssue: [A-Z][A-Z0-9]*-\d+\. )Phase:[ \t]*([\w-]+)/m.exec(header)?.[1];
   let phaseAlias: string | undefined;
@@ -282,7 +273,6 @@ function capturedDispatch(bundle: StagedCase): z.infer<typeof CaseDispatch> {
   return CaseDispatch.parse({ project: { key: projectKey, name: projectName }, issues, comments });
 }
 
-/** The case repository has the captured Git objects. Keep the rebuilt head on its PR branch. */
 async function materializeCaseHead(
   bundle: StagedCase,
   repository: string | undefined
@@ -331,12 +321,8 @@ async function writeCaseWorld(
   try {
     const { role, moment, steps, pull, anchors, github, input, evidence } = bundle.world;
     requireCaseEvidence({ world, evidence });
-    // Before anything is written: the label daemon must record a stacked case's base pull request
-    // before its boot, and refuses a world.json that lacks it (caseBasePull).
     const baseProblem = pullBaseProblem(world, bundle.issue.key, pull);
     if (baseProblem !== undefined) throw new Error(`world.pull: ${baseProblem}`);
-    // The label daemon takes the one anchor as the word test's path, and fails a run whose anchors
-    // hold more (rig_daemon_live_test.go, captureWordTestEvidence).
     if (world === "word-test-broken" && anchors.length !== 1)
       throw new Error("world.anchors: word-test-broken takes only the word test path");
     if (world === "accept-unmet" && !anchors.some((anchor) => REQUIREMENT_ANCHOR.test(anchor)))
@@ -408,8 +394,6 @@ async function writeCaseWorld(
       throw new Error(
         `dispatch: captured results of ${key} name checks without captured Verification text`
       );
-    // These results describe the captured commit. The daemon replays their standing passes
-    // at the case head, which can have a single synthetic commit on top of it.
     const passes = (checks ?? []).flatMap((check) =>
       manualPassAt(check, bundle.commit) ? [check.block_id] : []
     );
@@ -459,13 +443,13 @@ async function writeCaseWorld(
     });
     write("spec.md", issue.spec);
     if (verification !== undefined) write("verification.md", verification);
-    // After the case's own routes, one that matches every gh call answers each call they lack
-    // with GitHub's 404 and exit 1, as owner-walk's world does: the stand-in makes a call no route
-    // matches a rig error (gh-standin.ts, NO_ROUTE_EXIT).
+    const login = appLogin(role);
     json("fixtures.json", {
+      login,
       routes: [
         ...github,
-        { match: "^gh ", status: 404, stderr: "gh: Not Found (HTTP 404)\n", exit: 1 },
+        ...identityRoutes(login),
+        { match: "^gh ", writes: true, status: 404, stderr: "gh: Not Found (HTTP 404)\n", exit: 1 },
       ],
     });
     json("anchors.json", anchors);
@@ -475,8 +459,6 @@ async function writeCaseWorld(
   }
 }
 
-/** The scripted path test has no case census entry. It starts from the local label checkout and
- * still uses the same world and seeder as a scored run. */
 async function writePathCheckWorld(head: string, dir: string): Promise<void> {
   const issue = { key: "PATHCHECK-1", repository: "cybermonklabs/legion" };
   const issuePath = `/api/v1/issues/${issue.key}`;

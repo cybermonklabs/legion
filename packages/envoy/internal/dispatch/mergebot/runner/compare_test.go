@@ -2,22 +2,16 @@ package runner
 
 import (
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 )
 
-// The three captured GitHub group runs (testdata/native/README.md says how each was read and
-// trimmed).
 const (
-	// greenStaging is the merge bot's staging run of #7055 alone on main b53a7a8d: green.
 	greenStaging = "50503770135"
-	// redGroup is a staging run whose test-x86_64 (12) failed
-	// //packages/daemon/internal/daemon:daemon_group5_test; its untouched step said fail, so ci-ok
-	// failed.
-	redGroup = "50559890508"
-	// greenBrowser is a green staging run whose seven test-browser legs ran 22 browser targets.
+	redGroup     = "50559890508"
 	greenBrowser = "50554931514"
 )
 
@@ -41,9 +35,6 @@ func ciOkConclusion(t *testing.T, n NativeEvidence) string {
 	return ""
 }
 
-// runnerFromNative is a runner run that saw exactly what the GitHub run saw: each check the
-// runner records with GitHub's outcome, the same targets, and the canary and the Postgres contract
-// as targets.
 func runnerFromNative(n NativeEvidence) RunnerEvidence {
 	checks := maps.Clone(nativeCheckOutcomes(n))
 	r := RunnerEvidence{Verdict: "red", Selection: n.Selection, Checks: checks}
@@ -63,7 +54,6 @@ func runnerFromNative(n NativeEvidence) RunnerEvidence {
 	return r
 }
 
-// NativeVerdict reproduces GitHub's ci-ok conclusion of each captured run.
 func TestNativeVerdictReproducesCiOk(t *testing.T) {
 	for run, wantGreen := range map[string]bool{greenStaging: true, redGroup: false, greenBrowser: true} {
 		t.Run(run, func(t *testing.T) {
@@ -84,8 +74,433 @@ func TestNativeVerdictReproducesCiOk(t *testing.T) {
 	}
 }
 
-// A runner run that saw what the GitHub run saw agrees with it on every row, and the comparison
-// reads every check ID and every target of both sides.
+func TestNativeLoadsCapturedSingleJobCI(t *testing.T) {
+	dir := filepath.Join("testdata", "native", "50944622511")
+	if raw := os.Getenv("LEGION_NATIVE_CI_BEP"); raw != "" {
+		info, err := os.Stat(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !info.Mode().IsRegular() || info.Size() != 140011873 || !filepath.IsAbs(raw) {
+			t.Fatal("LEGION_NATIVE_CI_BEP must name the unpacked bep.json from run 50944622511 by absolute path")
+		}
+		capture := dir
+		dir = t.TempDir()
+		for _, name := range []string{"run.json", "ci.yaml", "jobs.json"} {
+			writeNativeFixtureFile(t, dir, name, readNativeFixtureFile(t, capture, name))
+		}
+		artifact := filepath.Join(dir, "bazel-bep")
+		if err := os.Mkdir(artifact, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(raw, filepath.Join(artifact, "bep.json")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	n, err := LoadNative(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n.RunID != 50944622511 || n.Attempt != 1 || n.Event != "pull_request" ||
+		len(n.Jobs) != 1 || n.Jobs[0].Job != "ci" || n.Jobs[0].Conclusion != "failure" {
+		t.Fatalf("did not load the captured CI job: %+v", n)
+	}
+	v := NativeVerdict(n)
+	reasons := strings.Join(v.Reasons, "\n")
+	if v.Green || !strings.Contains(reasons, "Build and test") ||
+		!strings.Contains(reasons, "bazel-bep") || !strings.Contains(reasons, "Bazel event stream is incomplete") {
+		t.Fatalf("want the failed Bazel step and the incomplete artifact, got %+v", v)
+	}
+	if n.Selection.Complete || len(n.Legs) != 0 || n.Untouched != "" || len(n.CiOkNeeds) != 0 || len(NativeTargets(n)) != 0 {
+		t.Fatalf("the run did not produce any per-leg evidence: %+v", n)
+	}
+	r := RunnerEvidence{Verdict: "red", Checks: map[string]Outcome{"browser-rows": Passed},
+		Targets: []TargetResult{{Label: "//:runner_only_test", Arch: "x86_64", Status: "PASSED"}}}
+	c := CompareGroup(n, r)
+	if !c.Agree || len(c.Checks) != 1 || c.Checks[0].Native != Failed || c.Checks[0].Runner != Failed || len(c.Targets) != 0 {
+		t.Fatalf("only the red job verdict is comparable, got %+v", c)
+	}
+	r.Verdict = "green"
+	if c := CompareGroup(n, r); c.Agree || len(c.Disagreements()) == 0 {
+		t.Fatalf("a green runner agreed with the captured failed job: %+v", c)
+	}
+}
+
+func TestRecordedSingleJobInventory(t *testing.T) {
+	text := readNativeFixtureFile(t, filepath.Join("testdata", "native", "50944622511"), "ci.yaml")
+	for _, row := range []struct {
+		name, text string
+		want       []string
+	}{
+		{"added step", text + "      - name: Check something new\n", []string{
+			`ci: step "Check something new" has no RequiredChecks entry`,
+		}},
+		{"renamed step", strings.Replace(text, "name: Build and test", "name: Replacement build", 1), []string{
+			`ci: step "Replacement build" has no RequiredChecks entry`,
+			`ci: RequiredChecks entry build-and-test names absent step "Build and test"`,
+		}},
+		{"selection continues", strings.Replace(text, "name: Select affected targets with bazel-diff", "name: Select affected targets with bazel-diff\n        continue-on-error: true", 1), []string{
+			`ci: RequiredChecks entry selection fails the group but step "Select affected targets with bazel-diff" continues on error`,
+		}},
+		{"build continues", strings.Replace(text, "name: Build and test", "name: Build and test\n        continue-on-error: true", 1), []string{
+			`ci: RequiredChecks entry build-and-test fails the group but step "Build and test" continues on error`,
+		}},
+		{"unmodified", text, nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if problems := singleJobInventoryProblems(t, row.text); !slices.Equal(problems, row.want) {
+				t.Fatalf("inventory problems %q, want %q", problems, row.want)
+			}
+		})
+	}
+}
+
+func singleJobInventoryProblems(t *testing.T, text string) []string {
+	t.Helper()
+	workflow, err := ParseWorkflow([]byte(text))
+	if err != nil {
+		t.Fatal(err)
+	}
+	jobs := workflow.GroupJobs()
+	if len(jobs) != 1 || jobs[0].Key != "ci" || len(jobs[0].Steps) == 0 {
+		t.Fatalf("the recorded group route has no sole ci job with steps: %+v", jobs)
+	}
+	entries := map[string]Check{}
+	var problems []string
+	for _, check := range RequiredChecks {
+		if check.Job != "ci" {
+			continue
+		}
+		if _, duplicate := entries[check.Step]; duplicate {
+			problems = append(problems, "ci: duplicate RequiredChecks entry for "+check.Step)
+		}
+		if (check.Runner == nil) == (check.NotNeeded == "") {
+			problems = append(problems, "ci: RequiredChecks entry "+check.ID+" needs exactly one runner or reason")
+		}
+		entries[check.Step] = check
+	}
+	for _, step := range jobs[0].Steps {
+		check, found := entries[step.Label]
+		delete(entries, step.Label)
+		switch {
+		case !found && !step.ContinueOnError:
+			problems = append(problems, `ci: step "`+step.Label+`" has no RequiredChecks entry`)
+		case step.ContinueOnError && check.FailsGroup:
+			problems = append(problems, `ci: RequiredChecks entry `+check.ID+` fails the group but step "`+step.Label+`" continues on error`)
+		}
+	}
+	for _, step := range slices.Sorted(maps.Keys(entries)) {
+		problems = append(problems, `ci: RequiredChecks entry `+entries[step].ID+` names absent step "`+step+`"`)
+	}
+	return problems
+}
+
+func TestPrivateNamesIsNotNeededForTheLegacyComparison(t *testing.T) {
+	found := false
+	for _, check := range RequiredChecks {
+		if check.Job != "private-names" {
+			continue
+		}
+		found = true
+		if check.Runner != nil || check.NotNeeded == "" {
+			t.Errorf("private-names step %q: want NotNeeded with a reason, got %+v", check.Step, check)
+		}
+	}
+	if !found {
+		t.Fatal("the legacy workflow has private-names but the inventory does not")
+	}
+}
+
+func TestNativeSingleJobCIRequiresCompleteEvidence(t *testing.T) {
+	capture := filepath.Join("testdata", "native", "50944622511")
+	workflow := readNativeFixtureFile(t, capture, "ci.yaml")
+	jobs := strings.ReplaceAll(readNativeFixtureFile(t, capture, "jobs.json"), `"failure"`, `"success"`)
+	run := strings.ReplaceAll(readNativeFixtureFile(t, capture, "run.json"), `"failure"`, `"success"`)
+	const start = `{"id":{"started":{}},"children":[{"buildFinished":{}}],"started":{"command":"test"}}` + "\n"
+	const finish = `{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"SUCCESS"}},"lastMessage":true}` + "\n"
+	const complete = start + finish
+	const failedSummary = `{"id":{"testSummary":{"label":"//:example_test"}},"testSummary":{"overallStatus":"FAILED"}}` + "\n"
+	const startWithSummary = `{"id":{"started":{}},"children":[{"buildFinished":{}},{"testSummary":{"label":"//:example_test"}}],"started":{"command":"test"}}` + "\n"
+	for _, row := range []struct {
+		name, jobs, bep string
+		green           bool
+	}{
+		{"complete", jobs, complete, true},
+		{"missing job", "[]", complete, false},
+		{"matrix alias is not ci", strings.Replace(jobs, `"name": "ci"`, `"name": "ci (1)"`, 1), complete, false},
+		{"pending job", strings.Replace(jobs, `"conclusion": "success"`, `"conclusion": null`, 1), complete, false},
+		{"job failed even though the workflow passed", strings.Replace(jobs, `"conclusion": "success"`, `"conclusion": "failure"`, 1), complete, false},
+		{"running job with a conclusion", strings.Replace(jobs, `"status": "completed"`, `"status": "in_progress"`, 1), complete, false},
+		{"missing steps", `[{"name":"ci","status":"completed","conclusion":"success","steps":[]}]`, complete, false},
+		{"skipped build", strings.Replace(jobs, `"Build and test", "status": "completed", "conclusion": "success"`,
+			`"Build and test", "status": "completed", "conclusion": "skipped"`, 1), complete, false},
+		{"missing setup conclusion", strings.Replace(jobs, `"Find the comparison base", "status": "completed", "conclusion": "success"`,
+			`"Find the comparison base", "status": "completed", "conclusion": null`, 1), complete, false},
+		{"missing artifact", jobs, "", false},
+		{"no finish", jobs, start, false},
+		{"no last marker", jobs, start + strings.Replace(finish, `,"lastMessage":true`, "", 1), false},
+		{"malformed suffix", jobs, complete + "{", false},
+		{"build-only artifact", jobs, strings.Replace(complete, `"command":"test"`, `"command":"build"`, 1), false},
+		{"nonzero Bazel exit", jobs, start + strings.Replace(finish, `"name":"SUCCESS"`, `"name":"BUILD_FAILURE","code":1`, 1), false},
+		{"no tests is not success for the recorded job", jobs, start + strings.Replace(finish, `"name":"SUCCESS"`, `"name":"NO_TESTS_FOUND","code":4`, 1), false},
+		{"failure name without exit code", jobs, start + strings.Replace(finish, `"name":"SUCCESS"`, `"name":"BUILD_FAILURE"`, 1), false},
+		{"failed summary despite recorded success", jobs, startWithSummary + failedSummary + finish, false},
+		{"zero exit with a flaky test", jobs, startWithSummary + strings.Replace(failedSummary, `"FAILED"`, `"FLAKY"`, 1) + finish, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeNativeFixtureFile(t, dir, "ci.yaml", workflow)
+			writeNativeFixtureFile(t, dir, "run.json", run)
+			writeNativeFixtureFile(t, dir, "jobs.json", row.jobs)
+			if row.bep != "" {
+				writeNativeFixtureFile(t, dir, "bazel-bep/bep.json", row.bep)
+			}
+			n, err := LoadNative(dir)
+			if err != nil {
+				if row.green {
+					t.Fatal(err)
+				}
+				return
+			}
+			if v := NativeVerdict(n); v.Green != row.green {
+				t.Fatalf("green=%v, want %v: %v", v.Green, row.green, v.Reasons)
+			}
+			if c := CompareGroup(n, RunnerEvidence{Verdict: "green"}); c.Agree != row.green {
+				t.Fatalf("agreement=%v, want %v: %+v", c.Agree, row.green, c)
+			}
+		})
+	}
+}
+
+func TestNativeReadsAffectedChecksForTheirOwnEvent(t *testing.T) {
+	const workflow = `on:
+  pull_request:
+  push:
+    branches: [main]
+jobs:
+  ci:
+    if: github.event_name == 'pull_request'
+    steps: &affected-checks
+      - name: Build and test
+  main-cache:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    steps: *affected-checks
+`
+	const ci = `{"name":"ci","status":"completed","conclusion":"success","steps":[{"name":"Build and test","status":"completed","conclusion":"success"}]}`
+	const mainCache = `{"name":"main-cache","status":"completed","conclusion":"success","steps":[{"name":"Build and test","status":"completed","conclusion":"success"}]}`
+	const skippedCI = `{"name":"ci","status":"completed","conclusion":"skipped","steps":[]}`
+	const skippedMainCache = `{"name":"main-cache","status":"completed","conclusion":"skipped","steps":[]}`
+	const start = `{"started":{"command":"test"}}` + "\n"
+	const success = `{"finished":{"exitCode":{"name":"SUCCESS"}},"lastMessage":true}` + "\n"
+	const noTests = `{"finished":{"exitCode":{"name":"NO_TESTS_FOUND","code":4}},"lastMessage":true}` + "\n"
+
+	for _, row := range []struct {
+		name, run, jobs, bep string
+		wantJob              string
+		want                 Outcome
+	}{
+		{"staging push refused", `{"event":"push","head_branch":"automation/merge-bot/test/1"}`, mainCache, start + success, "", Missing},
+		{"wrong job refused", `{"event":"push","head_branch":"main"}`, ci + "," + skippedMainCache, start + success, "", Missing},
+		{"both jobs ran", `{"event":"pull_request"}`, ci + "," + mainCache, start + success, "", Missing},
+		{"no artifact", `{"event":"push","head_branch":"main"}`, skippedCI + "," + mainCache, "", "main-cache", Missing},
+		{"build-only artifact", `{"event":"push","head_branch":"main"}`, mainCache, strings.Replace(start, `"test"`, `"build"`, 1) + success, "main-cache", Missing},
+		{"failed main job", `{"event":"push","head_branch":"main"}`, strings.Replace(mainCache, `"success"`, `"failure"`, 1), start + success, "main-cache", Failed},
+		{"pull request", `{"event":"pull_request"}`, ci + "," + skippedMainCache, start + success, "ci", Passed},
+		{"main push", `{"event":"push","head_branch":"main"}`, skippedCI + "," + mainCache, start + success, "main-cache", Passed},
+		{"unlisted skipped job and no affected tests", `{"event":"push","head_branch":"main"}`, mainCache, start + noTests, "main-cache", Passed},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeNativeFixtureFile(t, dir, "ci.yaml", workflow)
+			writeNativeFixtureFile(t, dir, "run.json", row.run)
+			writeNativeFixtureFile(t, dir, "jobs.json", "["+row.jobs+"]")
+			if row.bep != "" {
+				writeNativeFixtureFile(t, dir, "bazel-bep/bep.json", row.bep)
+			}
+			n, err := LoadNative(dir)
+			if row.wantJob == "" {
+				if err == nil {
+					t.Fatalf("loaded a job that does not belong to this event: %+v", n.Jobs)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			c := CompareGroup(n, RunnerEvidence{Verdict: "green"})
+			if c.Native.Green != (row.want == Passed) || c.Agree != (row.want == Passed) ||
+				len(c.Checks) != 1 || c.Checks[0].ID != row.wantJob || c.Checks[0].Native != row.want {
+				t.Fatalf("want %s %s, got %+v", row.wantJob, row.want, c)
+			}
+		})
+	}
+}
+
+func readNativeFixtureFile(t *testing.T, dir, name string) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(dir, name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func writeNativeFixtureFile(t *testing.T, dir, name, content string) {
+	t.Helper()
+	path := filepath.Join(dir, name)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestNativeVerdictJudgesEachGroupRouteAsCiOkDoes(t *testing.T) {
+	asMergeGroup := func(n *NativeEvidence) {
+		n.Event = "merge_group"
+		n.HeadBranch = "gh-readonly-queue/main/pr-7055-b53a7a8d"
+	}
+	for _, row := range []struct {
+		name   string
+		mutate func(t *testing.T, n *NativeEvidence)
+		reason string
+	}{
+		{
+			name:   "a merge group's second attempt",
+			mutate: func(t *testing.T, n *NativeEvidence) { asMergeGroup(n); n.Attempt = 2 },
+		},
+		{
+			name:   "a staging push's second attempt",
+			mutate: func(t *testing.T, n *NativeEvidence) { n.Attempt = 2 },
+			reason: "ci-ok: attempt 2 of a merge-bot staging run",
+		},
+		{
+			name: "a merge group whose private-names failed",
+			mutate: func(t *testing.T, n *NativeEvidence) {
+				asMergeGroup(n)
+				jobLeg(t, n, "private-names", "").Conclusion = "failure"
+			},
+			reason: "ci-ok: private-names ended failure",
+		},
+		{
+			name:   "a staging push whose private-names skipped",
+			mutate: func(t *testing.T, n *NativeEvidence) { jobLeg(t, n, "private-names", "").Conclusion = "skipped" },
+			reason: `ci-ok: private-names ended "skipped" on the merge bot's staging push`,
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			n := load(t, greenStaging)
+			row.mutate(t, &n)
+			v := NativeVerdict(n)
+			if row.reason == "" {
+				if !v.Green {
+					t.Fatalf("want green; reasons:\n%s", strings.Join(v.Reasons, "\n"))
+				}
+				return
+			}
+			if v.Green || !slices.Equal(v.Reasons, []string{row.reason}) {
+				t.Fatalf("want red for %q alone; green=%v, reasons:\n%s", row.reason, v.Green, strings.Join(v.Reasons, "\n"))
+			}
+		})
+	}
+}
+
+func TestNativeVerdictAdmitsWhatCiOkAdmits(t *testing.T) {
+	for _, row := range []struct {
+		name      string
+		untouched string
+		mutate    func(t *testing.T, n *NativeEvidence)
+		reason    string
+	}{
+		{name: "a failed leg the untouched step admitted", untouched: "pass"},
+		{name: "a failed leg the untouched step did not admit", untouched: "fail", reason: "ci-ok: test-x86_64 ended failure"},
+		{
+			name:      "a cancelled leg beside the failed one",
+			untouched: "pass",
+			mutate:    func(t *testing.T, n *NativeEvidence) { jobLeg(t, n, "test-x86_64", "1").Conclusion = "cancelled" },
+			reason:    "ci-ok: test-x86_64 ended failure",
+		},
+		{
+			name:      "an unfinished leg beside the failed one",
+			untouched: "pass",
+			mutate:    func(t *testing.T, n *NativeEvidence) { jobLeg(t, n, "test-x86_64", "1").Conclusion = "" },
+			reason:    "ci-ok: test-x86_64 ended failure",
+		},
+		{
+			name:      "a docker leg GitHub passed whose canary was skipped",
+			untouched: "pass",
+			mutate: func(t *testing.T, n *NativeEvidence) {
+				if !n.Selection.Legs["test-arm64"]["1"].Docker {
+					t.Fatal("test-arm64 (1) is no docker leg in the capture")
+				}
+				concludeStep(t, jobLeg(t, n, "test-arm64", "1"), "Check the test Docker's contract", "skipped")
+			},
+			reason: "test-arm64 (1): check ci-step missing",
+		},
+		{
+			name:      "a leg GitHub passed whose graph checks failed",
+			untouched: "pass",
+			mutate: func(t *testing.T, n *NativeEvidence) {
+				concludeStep(t, jobLeg(t, n, "test-arm64", "1"), "Check the graph, its inputs, the image triggers and the Go test name lists", "failure")
+			},
+			reason: "test-arm64 (1): check graph-checks failed",
+		},
+		{
+			name:      "the failed leg's own canary left no result",
+			untouched: "pass",
+			mutate: func(t *testing.T, n *NativeEvidence) {
+				leg := n.Selection.Legs["test-x86_64"]["12"]
+				leg.Docker = true
+				n.Selection.Legs["test-x86_64"]["12"] = leg
+			},
+			reason: "test-x86_64 (12): check ci-step missing",
+		},
+		{
+			name:      "a docker leg GitHub passed whose canary was skipped, beside a failed leg of its job",
+			untouched: "pass",
+			mutate: func(t *testing.T, n *NativeEvidence) {
+				if !n.Selection.Legs["test-arm64"]["1"].Docker {
+					t.Fatal("test-arm64 (1) is no docker leg in the capture")
+				}
+				failed := jobLeg(t, n, "test-arm64", "2")
+				concludeStep(t, failed, "Judge this leg", "failure")
+				failed.Conclusion = "failure"
+				concludeStep(t, jobLeg(t, n, "test-arm64", "1"), "Check the test Docker's contract", "skipped")
+			},
+			reason: "test-arm64 (1): check ci-step missing",
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			n := load(t, redGroup)
+			if n.Untouched != "fail" || jobLeg(t, &n, "test-x86_64", "12").Conclusion != "failure" {
+				t.Fatalf("the red run's untouched step said %q; want fail, over a failed test-x86_64 (12)", n.Untouched)
+			}
+			ci := jobLeg(t, &n, "ci-ok", "")
+			judge := slices.IndexFunc(ci.Steps, func(s NativeStep) bool { return s.Label == "Judge every job of this run" })
+			if judge < 0 {
+				t.Fatal("ci-ok has no step \"Judge every job of this run\"")
+			}
+			ci.Steps[judge].Conclusion = "success"
+			ci.Conclusion = "success"
+			n.Untouched = row.untouched
+			if row.mutate != nil {
+				row.mutate(t, &n)
+			}
+			v := NativeVerdict(n)
+			if row.reason == "" {
+				if !v.Green {
+					t.Fatalf("want green; reasons:\n%s", strings.Join(v.Reasons, "\n"))
+				}
+				return
+			}
+			if v.Green || !slices.Contains(v.Reasons, row.reason) {
+				t.Fatalf("want red for %q; green=%v, reasons:\n%s", row.reason, v.Green, strings.Join(v.Reasons, "\n"))
+			}
+		})
+	}
+}
+
 func TestCompareGroupAgreesWithAFaithfulRunner(t *testing.T) {
 	for _, run := range []string{greenStaging, redGroup, greenBrowser} {
 		t.Run(run, func(t *testing.T) {
@@ -96,7 +511,9 @@ func TestCompareGroupAgreesWithAFaithfulRunner(t *testing.T) {
 			}
 			ids := map[string]bool{}
 			for _, check := range RequiredChecks {
-				ids[check.ID] = true
+				if check.Job != "ci" {
+					ids[check.ID] = true
+				}
 			}
 			if len(c.Checks) != len(ids) {
 				t.Fatalf("%d check rows, want one for each of the %d RequiredChecks IDs", len(c.Checks), len(ids))
@@ -118,6 +535,18 @@ func TestCompareGroupAgreesWithAFaithfulRunner(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestCompareGroupKeepsCIOKWhenBothJobsArePresent(t *testing.T) {
+	n := load(t, greenStaging)
+	r := runnerFromNative(n)
+	n.Jobs = append(n.Jobs, NativeJob{
+		Job: "ci", Conclusion: "failure",
+		Steps: []NativeStep{{Label: "Find the comparison base", Conclusion: "failure"}},
+	})
+	if c := CompareGroup(n, r); !c.Native.Green || !c.Agree {
+		t.Fatalf("the extra job changed the ci-ok comparison: %v, %v", c.Native.Reasons, c.Disagreements())
 	}
 }
 
@@ -146,8 +575,6 @@ func concludeStep(t *testing.T, job *NativeJob, label, conclusion string) {
 	t.Fatalf("%s has no step %q", job.name(), label)
 }
 
-// firstLegLabel is the first label test-x86_64 (1) requested in the capture; empty where it has
-// none, which t (where given) fails.
 func firstLegLabel(t *testing.T, n NativeEvidence) string {
 	labels := n.Selection.Legs["test-x86_64"]["1"].Labels
 	if len(labels) == 0 {
@@ -159,21 +586,13 @@ func firstLegLabel(t *testing.T, n NativeEvidence) string {
 	return canonicalLabel(labels[0])
 }
 
-// The mutated-run controls: each a copy of a green captured run with one owed result broken.
-// Each makes the native verdict red for its own reason, and CompareGroup reports the disagreement
-// with a runner run that omitted the same check; one breaks the runner side while both verdicts
-// are green.
 var controls = []struct {
-	name   string
-	run    string
-	native func(t *testing.T, n *NativeEvidence)
-	runner func(t *testing.T, r *RunnerEvidence)
-	// reason is a native verdict reason the control must give; empty where the verdict stays green.
-	reason string
-	// id is the check row that must disagree.
-	id string
-	// label, where set, names the x86_64 target row that must disagree, and absentOn the side that
-	// has no result of it.
+	name     string
+	run      string
+	native   func(t *testing.T, n *NativeEvidence)
+	runner   func(t *testing.T, r *RunnerEvidence)
+	reason   string
+	id       string
 	label    func(n NativeEvidence) string
 	absentOn string
 }{
@@ -225,8 +644,6 @@ var controls = []struct {
 					delete(leg.Summaries, label)
 				}
 			}
-			// bazel-cache verdict fails a requested label with no judgment, so GitHub's verdict step
-			// concludes failure on such a stream.
 			concludeStep(t, jobLeg(t, n, "test-x86_64", "1"), "Judge this leg", "failure")
 		},
 		reason:   "test-x86_64 (1): check verdict failed",
@@ -271,6 +688,38 @@ var controls = []struct {
 		},
 		reason: `ci-ok concluded "failure"`,
 		id:     "judge",
+	},
+	{
+		name: "the build graph's step concluded failure on a run whose ci.yaml has it",
+		run:  greenStaging,
+		native: func(t *testing.T, n *NativeEvidence) {
+			const read, write = "Read whether this leg runs a test that reads the build graph", "Write the build graph for this leg's tests that read it"
+			legs := 0
+			for i := range n.Jobs {
+				job := &n.Jobs[i]
+				if job.Job != "test-arm64" {
+					continue
+				}
+				if slices.ContainsFunc(job.Steps, func(s NativeStep) bool { return s.Label == write }) {
+					t.Fatalf("the capture's ci.yaml already has %q", write)
+				}
+				at := slices.IndexFunc(job.Steps, func(s NativeStep) bool { return s.Label == "Set up Bazel" })
+				if at < 0 {
+					t.Fatalf("%s has no step \"Set up Bazel\"", job.name())
+				}
+				conclusion := "skipped"
+				if job.Leg == "1" {
+					conclusion = "failure"
+				}
+				job.Steps = slices.Insert(job.Steps, at+1, NativeStep{Label: read, Conclusion: "success"}, NativeStep{Label: write, Conclusion: conclusion})
+				legs++
+			}
+			if legs == 0 {
+				t.Fatal("the capture has no test-arm64 leg")
+			}
+		},
+		reason: "test-arm64 (1): check prepare failed",
+		id:     "prepare",
 	},
 }
 

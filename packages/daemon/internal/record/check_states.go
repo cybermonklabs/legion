@@ -8,23 +8,15 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// HeldCheckState is the newest state of one check at one head of an issue that the daemon took
-// from Dispatch's check.state_changed (intake.DispatchCheckState): its state (`yes`, `no` or
-// `unknown`), why it is not yes, the roles whose pass counts there, the `ci.case` of a check CI
-// proves, and Seq, the sequence of the event in the issue's Dispatch event log, which is what makes
-// it the newest.
 type HeldCheckState struct {
 	Issue, Repo, Head, Check, State, Reason, CICase string
 	Roles                                           []string
-	Seq                                             int64 // the Dispatch event's sequence
+	Seq                                             int64
 }
 
-// HeadStates is what the daemon holds of an issue's checks at one head: the head's set of checks,
-// nil where no event has told it yet and empty where the head has no check, and the newest state of
-// each check it holds one of, by check id.
 type HeadStates struct {
-	Checks []string                  // nil: no set held yet
-	States map[string]HeldCheckState // by check id
+	Checks []string
+	States map[string]HeldCheckState
 }
 
 func (s *Postgres) PutCheckState(ctx context.Context, tx pgx.Tx, state HeldCheckState) (bool, error) {

@@ -13,10 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// twoTestingTasks is a waitRig whose root, in a tree that runs, holds a plan of two
-// tasks that each ran the tester, the project's production check (seedTwoTestingTasks), its #42
-// being the pull request of the task that merges. It answers the rig and the claim of that task's
-// tester.
 func twoTestingTasks(t *testing.T) (*waitRig, claim.Token) {
 	t.Helper()
 	rig := newWaitRig(t, claim.RoleTester)
@@ -27,8 +23,6 @@ func twoTestingTasks(t *testing.T) (*waitRig, claim.Token) {
 	return rig, tester2
 }
 
-// twoTestingTasksUnder is twoTestingTasks for the child of the root, which stands in
-// implementing on its default plan: the child's #43 is the pull request of its task that merges.
 func twoTestingTasksUnder(t *testing.T) (*waitRig, claim.Token) {
 	t.Helper()
 	rig := newWaitRig(t, claim.RoleTester)
@@ -40,13 +34,6 @@ func twoTestingTasksUnder(t *testing.T) (*waitRig, claim.Token) {
 	return rig, tester2
 }
 
-// seedTwoTestingTasks records issue, its merger's row and its open pull request number at head on
-// its own branch, and a plan of two tasks that each ran the tester, as every plan of two tasks on
-// the default steps does: a, `implementer tester` on the issue's own branch and needing b, is the
-// task that merges, and stands at its merge; b, `implementer tester` on its own branch, is done.
-// a's tester step ran on the numbered claim tester-2, b's on the tester's own claim, which started
-// after a's, so the role's latest run is b's. The claims table holds tester-2, so a request for
-// every claim of the issue reaches it. It answers tester-2.
 func seedTwoTestingTasks(t *testing.T, rig *waitRig, issue record.Issue, number int, head string) claim.Token {
 	t.Helper()
 	seedIssue(t, rig.pool, issue)
@@ -81,8 +68,6 @@ func seedTwoTestingTasks(t *testing.T, rig *waitRig, issue record.Issue, number 
 	return tester2
 }
 
-// openedOnTwoTasks is twoTestingTasks merged, its close waiting in verifying, and its production
-// check opened by the first read of its checks there. It fails the test unless the check opened.
 func openedOnTwoTasks(t *testing.T) (*waitRig, claim.Token) {
 	t.Helper()
 	rig, tester2 := twoTestingTasks(t)
@@ -95,7 +80,6 @@ func openedOnTwoTasks(t *testing.T) (*waitRig, claim.Token) {
 	return rig, tester2
 }
 
-// lookStartsOn fails the test unless issue's newest look start names token.
 func lookStartsOn(t *testing.T, rig *waitRig, issue string, token claim.Token) {
 	t.Helper()
 	looks := rig.lookStarts(issue)
@@ -107,12 +91,6 @@ func lookStartsOn(t *testing.T, rig *waitRig, issue string, token claim.Token) {
 	}
 }
 
-// The production check of an issue whose plan has two tasks that each ran the tester opens, and
-// it records the task whose merge it reads, the task that merges: its looks run on that task's
-// tester, a's tester-2, though the role's latest run is b's. The fault: the check named no task,
-// and the read of its worker refused, since two tasks have runs of the tester, so the read in
-// verifying failed at each delivery and the check never opened (its control: openCheck recording
-// no task, under which the read's fact fails).
 func TestTheCheckOfAPlanOfTwoTestingTasksRunsOnTheMergingTasksTester(t *testing.T) {
 	t.Parallel()
 	rig, tester2 := openedOnTwoTasks(t)
@@ -122,12 +100,6 @@ func TestTheCheckOfAPlanOfTwoTestingTasksRunsOnTheMergingTasksTester(t *testing.
 	lookStartsOn(t, rig, waitRoot, tester2)
 }
 
-// The failure of the claim a check's looks run on ends the open look, and the failure of another
-// claim of the role does not. a's tester-2 runs the looks: the failure of the tester's own claim,
-// b's, leaves the look open, and tester-2's failure ends it, a failed look. The fault: the failure
-// was judged against the role's open run, else its own claim, so with no tester run open the
-// tester's own claim's failure ended the look and tester-2's was not recognised (its control:
-// claimFailed comparing the failed claim with the role's own token).
 func TestOnlyTheFailureOfTheClaimTheLooksRunOnEndsALook(t *testing.T) {
 	t.Parallel()
 	rig, tester2 := openedOnTwoTasks(t)
@@ -144,10 +116,6 @@ func TestOnlyTheFailureOfTheClaimTheLooksRunOnEndsALook(t *testing.T) {
 	}
 }
 
-// The end of the retro after the close spares the claim the open check's looks run on, the
-// merging task's tester-2, which the check's close stops. The fault: the retro's end read the
-// role's latest run of any task, b's, and closed tester-2 by its slot while the check still ran
-// on it (its control: stopIssueAfterRetro reading the role's last run of any task over the issue's runs).
 func TestTheRetrosEndSparesTheClaimTheChecksLooksRunOn(t *testing.T) {
 	t.Parallel()
 	rig, tester2 := openedOnTwoTasks(t)
@@ -167,11 +135,6 @@ func TestTheRetrosEndSparesTheClaimTheChecksLooksRunOn(t *testing.T) {
 	}
 }
 
-// A person's close of a merged child opens its check at the leave, which spares the claim the
-// check's looks run on, the merging task's tester-2: no issue_close or suspend of the close stops
-// it, and the first look starts on it. The fault: the leave spared the role's open run's claim,
-// else its own, so with no tester run open it closed tester-2 (its control: the leave reading the
-// spared claim from the role's open runs).
 func TestTheLeaveSparesTheClaimTheChecksLooksRunOn(t *testing.T) {
 	t.Parallel()
 	rig, tester2 := twoTestingTasksUnder(t)

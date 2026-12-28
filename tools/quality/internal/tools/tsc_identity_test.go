@@ -14,13 +14,10 @@ import (
 	"github.com/sjawhar/legion/tools/quality/internal/testgit"
 )
 
-// Computed destructuring prints the value of each key as a TS2339 property name. These are
-// source values, not paths, even when one looks exactly like a compiler-printed import type.
-// The dirty key.ts and untracked generated.ts must be copied from each checked tree, not Git.
 func TestIntegrationTscIdentityPreservesRootContainingValues(t *testing.T) {
 	requireTools(t, "bun", "git", "cp", "rm")
 	repo := prepareJSFixture(t, map[string]string{
-		"tsconfig.json": `{"compilerOptions":{"strict":true,"noEmit":true,"types":[]},"include":["*.ts"]}` + "\n",
+		"tsconfig.json": `{"compilerOptions":{"lib":["ES5"],"strict":true,"noEmit":true,"types":[]},"include":["*.ts"]}` + "\n",
 		"key.ts":        "export const key = 'known', importKey = 'known';\n",
 		"use.ts": "import { key, importKey } from './key';\n" +
 			"import { generatedKey } from './generated';\n" +
@@ -62,14 +59,10 @@ func TestIntegrationTscIdentityPreservesRootContainingValues(t *testing.T) {
 	}
 }
 
-// The compiler prints synthesized module names with string escaping, raw file arguments without
-// it, and the shared head libraries at one absolute location. The logical head root is a symlink;
-// its resolved path contains spaces, both quotes and Unicode. A sibling whose name starts with
-// that resolved root is external, so its TS2306 path must remain absolute and unchanged.
 func TestIntegrationTscIdentityEscapedRootsAndSymlinkBoundaries(t *testing.T) {
 	requireTools(t, "bun", "git", "cp", "rm")
 	repo := prepareJSFixture(t, map[string]string{
-		"tsconfig.json": `{"compilerOptions":{"strict":true,"noEmit":true,"types":[],"module":"ESNext","moduleResolution":"bundler"},"files":["use.ts"]}` + "\n",
+		"tsconfig.json": `{"compilerOptions":{"lib":["ES5"],"strict":true,"noEmit":true,"types":[],"module":"ESNext","moduleResolution":"bundler"},"files":["use.ts"]}` + "\n",
 		"mine.ts":       "export interface Values { mine: number }\n",
 		"other.ts":      "export interface Values { theirs: number }\n",
 	})
@@ -130,12 +123,10 @@ func TestIntegrationTscIdentityEscapedRootsAndSymlinkBoundaries(t *testing.T) {
 	}
 }
 
-// Exercise mismatches with actual compiler executions, not edited captures or echo compilers.
-// The snapshot is also an ordinary prepared directory with no .git administration.
 func TestIntegrationTscIdentityRefusesCounterfactualInputDifferences(t *testing.T) {
 	requireTools(t, "bun", "git", "cp", "rm")
 	repo := prepareJSFixture(t, map[string]string{
-		"tsconfig.json": `{"compilerOptions":{"strict":true,"noEmit":true,"types":[]},"include":["*.ts"]}` + "\n",
+		"tsconfig.json": `{"compilerOptions":{"lib":["ES5"],"strict":true,"noEmit":true,"types":[]},"include":["*.ts"]}` + "\n",
 		"value.ts":      "export const value: number = 'first';\n",
 	})
 	ctx := context.Background()
@@ -170,7 +161,6 @@ func TestIntegrationTscIdentityRefusesCounterfactualInputDifferences(t *testing.
 			if err != nil {
 				t.Fatal(err)
 			}
-			// First prove this plain-directory twin really checks and pairs at the pinned compiler.
 			identical, err := tscRunAt(ctx, compiler, twin, steps)
 			if err != nil {
 				t.Fatal(err)

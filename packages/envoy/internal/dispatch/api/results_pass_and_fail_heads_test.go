@@ -1,8 +1,3 @@
-// results_pass_and_fail_heads_test.go holds the reason of a `before_merge` check whose heads hold
-// a pass and a fail at one of them: the check names pass_and_fail whichever head comes first, in
-// the route's answer and in the gate's rule alone. These tests read names of the rule's own code,
-// so they live apart from results_pass_and_fail_test.go, whose test of R4 builds at a commit before
-// the rule and fails there on its own assertion.
 package api
 
 import (
@@ -16,16 +11,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The heads of TestTheCheckReasonIsTheSameWhateverTheOrderOfItsHeads: reasonOrderBoth holds a
-// pass and a fail of k1, and reasonOrderOther the one result each case gives it.
 const (
 	reasonOrderBoth  = "f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7"
 	reasonOrderOther = "f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8"
 )
 
-// learnedInOrder sets when Dispatch learned the head of each of numbers, pull requests of repo,
-// so delivery.Attributor.HeadsAttributedTo lists them in the order given: the first was learned
-// last. The times are fixed ones, a minute apart, and no clock's.
 func learnedInOrder(t *testing.T, database *store.Store, repo string, numbers ...int) {
 	t.Helper()
 	newest := time.Date(2026, 11, 19, 12, 0, 0, 0, time.UTC)
@@ -39,12 +29,6 @@ func learnedInOrder(t *testing.T, database *store.Store, repo string, numbers ..
 	}
 }
 
-// TestTheCheckReasonIsTheSameWhateverTheOrderOfItsHeads: k1's pass_stands names the reason
-// pass_and_fail where its answer is unknown because a head holds a pass and a fail, and no reason
-// where its answer is no, whichever of its two heads Dispatch learned last and so lists first. #70
-// is open at a head holding a pass and a fail, and #71 at a head holding the one result of each
-// case. Each case reads k1 with the heads in both orders, and first checks that the read lists
-// them in the order it set.
 func TestTheCheckReasonIsTheSameWhateverTheOrderOfItsHeads(t *testing.T) {
 	t.Parallel()
 	for _, each := range []struct {
@@ -77,10 +61,6 @@ func TestTheCheckReasonIsTheSameWhateverTheOrderOfItsHeads(t *testing.T) {
 	}
 }
 
-// TestTheReasonOfAnUnknownCheckNamesAPassAndAFailAtAnyOfItsHeads: the gate's rule alone
-// (passStandsOf), for the case a route read cannot set up at one head alone: a check CI proves
-// whose read failed at one head (read_failed) and whose other head holds a pass and a fail. The
-// check reads unknown for pass_and_fail with either head first.
 func TestTheReasonOfAnUnknownCheckNamesAPassAndAFailAtAnyOfItsHeads(t *testing.T) {
 	t.Parallel()
 	const unread, both = "e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1", "e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2"
