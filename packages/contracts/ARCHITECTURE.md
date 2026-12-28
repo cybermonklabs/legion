@@ -54,6 +54,8 @@ The assembled OpenAPI documents and `src/dispatch-api*.generated.ts` are not, so
   The shared schemas derive from it; the `dispatch_send_to_agent` spec, the listener's `isDeliveryMode`, the Dispatch server's `validDelivery` and the delivery checks of the server's tables spell the set by hand, so a new mode changes each of them too.
 
 - Dispatch, its clients and the plugins ship separately, so extend the envelope with backward-compatible additions.
+  A viewer counts a frame of a kind it does not know as an unreadable record when a replay holds it, and drops it when it arrives live.
+  So a session never puts a `plan` or `subagents` frame in a replay: it publishes the newest of each live, right after it answers one.
 
 - A role's claim token comes only from `roleToken` (`src/legion-roles.ts`), which matches the daemon's `claim.NewToken` byte for byte.
 
