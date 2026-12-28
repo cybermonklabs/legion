@@ -7,6 +7,7 @@ import { WsTransport } from "nats.ws/transport";
 import { LoggableError, natsFailureReason } from "./errors";
 import { natsAuthOptions } from "./nats-auth";
 import {
+  anotherListHeld,
   type BrokerNatsCredential,
   type FileNatsCredential,
   type NatsCredential,
@@ -246,6 +247,14 @@ export const NATS_MIN_REDIAL_BOUND_MS = 500;
 
 export class NatsDialBoundError extends LoggableError {}
 
+class NatsListHeldError extends LoggableError {
+  readonly code = ErrorCode.AuthorizationViolation;
+
+  constructor(listDiffers: string) {
+    super(`Authorization Violation: ${anotherListHeld(listDiffers)}`);
+  }
+}
+
 const AUTHORIZATION_REFUSALS: Record<string, true> = {
   [ErrorCode.AuthorizationViolation]: true,
   [ErrorCode.AuthenticationExpired]: true,
@@ -277,10 +286,13 @@ function errorCode(error: unknown): string | undefined {
 }
 
 interface BrokerDialRefusals {
-  readonly refused: (
-    code: string | undefined
-  ) =>
-    | { readonly waitMs: number; readonly dropped: boolean; readonly asksAgain: boolean }
+  readonly refused: (code: string | undefined) =>
+    | {
+        readonly waitMs: number;
+        readonly dropped: boolean;
+        readonly asksAgain: boolean;
+        readonly listDiffers: string | undefined;
+      }
     | undefined;
   readonly askAgain: (boundMs: number) => Promise<void>;
   readonly admitted: (dialedAt: number) => void;
@@ -297,7 +309,7 @@ function brokerDialRefusals(
     refused: (code) => {
       if (code === undefined || AUTHORIZATION_REFUSALS[code] !== true) return undefined;
       refusals += 1;
-      const refusal = broker.file ? undefined : broker.refused(code);
+      const refusal = broker.refused(code);
       const dropped = refusal?.dropped === true;
       if (dropped && !broker.file) {
         void broker.renew(AbortSignal.timeout(TRADE_DEADLINE_MS)).catch(() => {});
@@ -306,6 +318,7 @@ function brokerDialRefusals(
         waitMs: brokerRedialWaitMs(refusals, random),
         dropped,
         asksAgain: refusal?.asksAgain === true,
+        listDiffers: refusal?.listDiffers,
       };
     },
     askAgain: async (boundMs) => {
@@ -358,9 +371,11 @@ export async function connectNats(
       keepWholeTimeout(nc, timeout);
       brokerRefusals?.admitted(dialedAt);
       return nc;
-    } catch (error) {
+    } catch (thrown) {
+      const refusal = brokerRefusals?.refused(errorCode(thrown));
+      const error =
+        refusal?.listDiffers === undefined ? thrown : new NatsListHeldError(refusal.listDiffers);
       failed = error;
-      const refusal = brokerRefusals?.refused(errorCode(error));
       if (refusal?.dropped === true) hooks.onTokenDropped?.(error, attempt);
       const waitMs = refusal?.waitMs ?? delayMs;
       if (

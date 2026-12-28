@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, jest, spyOn, test } from "bun:
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { brokerNatsCredential, followNatsCredential } from "../nats-credential";
 import { natsBrokerStandIns } from "./broker-stand-ins";
-import { ending, fakeConnection } from "./nats-keeper-stand-ins";
+import { ending, fakeConnection, readerAtRest } from "./nats-keeper-stand-ins";
 
 const { podEnvironment, stubBroker } = natsBrokerStandIns("nats-credential-switch");
 
@@ -70,7 +70,7 @@ describe("followNatsCredential within a bound", () => {
     expect(fake.readerStopped()).toBe(true);
   });
 
-  async function failedSwitch(problem = "") {
+  async function switching() {
     const broker = stubBroker(600);
     const host = { session: "ses_from" };
     const credential = brokerNatsCredential(podEnvironment(broker.url), () => host.session);
@@ -88,6 +88,11 @@ describe("followNatsCredential within a bound", () => {
       );
       return follow;
     };
+    return { broker, host, credential, fake, following };
+  }
+
+  async function failedSwitch(problem = "") {
+    const { broker, host, credential, fake, following } = await switching();
     const failing = async () => {
       const follow = await following();
       jest.advanceTimersByTime(4_000);
@@ -102,8 +107,11 @@ describe("followNatsCredential within a bound", () => {
     return { broker, host, credential, fake, following, failing };
   }
 
-  for (const problem of ["", "try_again"]) {
-    const token = problem === "" ? "a token without a problem" : "a token to try again";
+  for (const [problem, token] of [
+    ["", "a token without a problem"],
+    ["try_again", "a token to try again"],
+    ["another_list", "a token of another list"],
+  ] as const) {
     test(`a follow after one that failed waits for an admission of ${token} too`, async () => {
       const { broker, fake, following, failing } = await failedSwitch(problem);
       await failing();
@@ -118,6 +126,46 @@ describe("followNatsCredential within a bound", () => {
       expect(broker.state.minted.map((one) => one.session)).toEqual(["ses_from", "ses_to"]);
     });
   }
+
+  async function landedDuringTheFollow(problem: string) {
+    const { broker, host, credential, fake, following } = await switching();
+    host.session = "ses_to";
+    broker.state.seconds = 2;
+    const follow = await following();
+    expect(fake.reconnects.length).toBe(1);
+    broker.state.pathProblem = problem;
+    broker.state.seconds = 600;
+    jest.advanceTimersByTime(1_000);
+    await credential.renew();
+    expect(credential.needsReconnect()).toBe(true);
+    fake.push("reconnect");
+    await readerAtRest(fake);
+    await turn();
+    expect(broker.state.minted.map((one) => one.session)).toEqual(["ses_from", "ses_to", "ses_to"]);
+    return { fake, follow, following };
+  }
+
+  for (const [problem, token] of [
+    ["try_again", "a token to try again"],
+    ["another_list", "a token of another list"],
+  ] as const) {
+    test(`a follow ends on its own session's admitted connection where ${token} landed since`, async () => {
+      const { fake, follow, following } = await landedDuringTheFollow(problem);
+      expect(follow.outcome()).toBe("followed");
+      expect((await following()).outcome()).toBe("followed");
+      expect(fake.reconnects.length).toBe(1);
+    });
+  }
+
+  test("a follow reconnects once more where a token without a problem landed since, and ends at its admission", async () => {
+    const { fake, follow } = await landedDuringTheFollow("");
+    expect(follow.outcome()).toBeUndefined();
+    expect(fake.reconnects.length).toBe(2);
+    fake.push("reconnect");
+    await turnsUntil("the follow's end", () => follow.outcome() !== undefined);
+    expect(follow.outcome()).toBe("followed");
+    expect(fake.reconnects.length).toBe(2);
+  });
 
   test("a follow after one that failed returns at once where the hub admitted the token meanwhile", async () => {
     const { credential, fake, following } = await failedSwitch();
