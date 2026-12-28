@@ -757,7 +757,7 @@ test.each(["the person's message", "another agent's message"] as const)(
     const identity = new SessionIdentity(SESSION, process.cwd())
     const handoffPid = kind === "the person's message" ? 786 : 787
     const answer = Promise.withResolvers<void>()
-    const { nats, session, written } = await openWaiting({
+    const { nats, observe, session, written } = await openWaiting({
       accepts: [],
       directory,
       firstAnswer: answer.promise,
@@ -772,6 +772,7 @@ test.each(["the person's message", "another agent's message"] as const)(
     try {
       nats.emitRelay(SESSION, { subject: DIRECT, seq: 1, raw, reply: "_INBOX.a" })
       await waitFor(async () => written.length === 1, "the first write")
+      observe({ kind: "session-end", reason: "clear" })
       await move("ses_cleared")
       expect(await nats.settled("_INBOX.a")).toBe("nak")
 
