@@ -9,6 +9,7 @@ go_library(
         "controller_dispatch_token.go",
         "merge_history_report.go",
         "probe_boot.go",
+        "probe_credentials.go",
         "terminal.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/app/admincmd",
@@ -63,6 +64,7 @@ go_test(
         "merge_history_report_candidates_test.go",
         "merge_history_report_test.go",
         "probe_boot_test.go",
+        "probe_credentials_test.go",
         "sibling_test.go",
     ],
     args = [
@@ -82,6 +84,7 @@ go_test(
         "//packages/daemon/internal/clicmd",
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/daemon",
+        "//packages/daemon/internal/dispatch",
         "//packages/daemon/internal/execfile",
         "//packages/daemon/internal/fixtureenv",
         "//packages/daemon/internal/ghconfig",
