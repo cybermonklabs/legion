@@ -24,10 +24,16 @@ BUN_REPORT = ('<testsuites name="bun test"><testsuite name="a.test.ts" time="61"
 
 
 ROWS_FILE = "bazel/slow-tests.tsv"  # the path the step must read, written here, not imported
+LAST_EVENT = {"id": {"buildMetrics": {}}, "buildMetrics": {}, "lastMessage": True}
+
+
+def result(label, shard=1, attempt=1, **fields):
+    return {"id": {"testResult": {"label": label, "run": 1, "shard": shard, "attempt": attempt}},
+            "testResult": {"testActionOutput": [{"name": "test.xml"}], **fields}}
 
 
 class CaseTimes(unittest.TestCase):
-    def judge(self, files, rows="", bep=None, bep_text=None, dirs=("logs",)):
+    def judge(self, files, rows="", bep=None, bep_text=None, dirs=("logs",), last=True):
         with tempfile.TemporaryDirectory() as top:
             for path, text in files.items():
                 Path(top, path).parent.mkdir(parents=True, exist_ok=True)
@@ -35,6 +41,7 @@ class CaseTimes(unittest.TestCase):
             events = None
             if bep is not None or bep_text is not None:
                 events = Path(top, "bep.json")
+                bep = [*(bep or []), *([LAST_EVENT] if last else [])]
                 events.write_text(bep_text if bep_text is not None else "".join(json.dumps(e) + "\n" for e in bep))
             output = io.StringIO()
             with contextlib.redirect_stdout(output):
@@ -103,7 +110,7 @@ class CaseTimes(unittest.TestCase):
         started = json.dumps({"id": {"started": {}}, "started": {"command": "test"}}) + "\n"
         status, output = self.judge({"logs/README": ""}, bep_text=started + '{"id": {"testResult": {"label"')
         self.assertEqual(status, 2)
-        self.assertIn("ends inside an event", output)
+        self.assertIn("ends before Bazel's last event", output)
 
     def test_one_report_under_two_directories_counts_once(self):
         def shard(number):
@@ -129,10 +136,59 @@ class CaseTimes(unittest.TestCase):
         self.assertEqual(status, 2)
         self.assertIn("1 of 1 attempt(s) ran and left no test.xml", output)
 
+    def test_a_build_event_file_without_its_last_event_is_unreadable(self):
+        started = {"id": {"started": {}}, "started": {"command": "test"},
+                   "children": [{"pattern": {"pattern": ["//pkg:go_test"]}}]}
+        status, output = self.judge({}, bep=[started], dirs=("absent",), last=False)
+        self.assertEqual(status, 2)
+        self.assertIn("ends before Bazel's last event", output)
 
-def rule(label, size=None, timeout=None, shards=None):
+    def test_a_row_under_60_s_is_the_case_limit(self):
+        rows = "//pkg:go_test\tTestSlow\t40\tINFRA-0 cuts it\n"
+        status, output = self.judge({"logs/pkg/go_test/test.xml": go_report(45, ("TestSlow", 45))}, rows)
+        self.assertEqual(status, 1)
+        self.assertIn("over the 40 s its row", output)
+
+    def test_of_two_reports_of_one_case_the_slower_counts(self):
+        fast, slow = go_report(4, ("TestSlow", 4)), go_report(90, ("TestSlow", 90))
+        status, output = self.judge({"fast/pkg/go_test/test.xml": fast, "slow/pkg/go_test/test.xml": slow}, LISTED,
+                                    bep=[result("//pkg:go_test")], dirs=("fast", "slow"))
+        self.assertEqual(status, 1)
+        self.assertIn("TestSlow took 90.0 s", output)
+
+    def test_a_time_that_is_no_finite_number_is_unreadable(self):
+        for time in ("NaN", "inf", "-1"):
+            with self.subTest(time=time):
+                status, output = self.judge({"logs/pkg/go_test/test.xml": go_report(time, ("TestSlow", time))}, LISTED)
+                self.assertEqual(status, 2)
+                self.assertIn("no finite number of seconds", output)
+
+    def test_a_report_in_an_unknown_encoding_is_unreadable(self):
+        report = '<?xml version="1.0" encoding="no-such-encoding"?>' + go_report(5, ("TestFast", 5))
+        status, output = self.judge({"logs/pkg/go_test/test.xml": report})
+        self.assertEqual(status, 2)
+        self.assertIn("does not parse", output)
+
+    def test_only_a_cached_attempt_is_called_cached(self):
+        files = {"logs/pkg/go_test/run-1-shard-1-attempt-1/test.xml": go_report(3, ("TestFast", 3)),
+                 "logs/pkg/go_test/run-1-shard-2-attempt-1/test.xml": go_report(90, ("TestSlow", 90))}
+        status, output = self.judge(files, LISTED, bep=[result("//pkg:go_test", 1, cachedLocally=True),
+                                                        result("//pkg:go_test", 2)])
+        self.assertEqual(status, 1)
+        refusal = next(line for line in output.splitlines() if "TestSlow took" in line)
+        self.assertNotIn("cache", refusal)
+
+    def test_a_timed_out_target_with_bazels_report_alone_is_unreadable(self):
+        report = ('<testsuites><testsuite name="pkg/go_test" tests="1"><testcase name="pkg/go_test" status="run" '
+                  'duration="300" time="300"></testcase></testsuite></testsuites>')
+        status, output = self.judge({"logs/pkg/go_test/test.xml": report}, bep=[result("//pkg:go_test", status="TIMEOUT")])
+        self.assertEqual(status, 2)
+        self.assertIn("timed out", output)
+
+
+def rule(label, size=None, timeout=None, shards=None, tags=()):
     attrs = [{"name": name, "stringValue": value} for name, value in (("size", size), ("timeout", timeout)) if value]
-    attrs.append({"name": "tags", "stringListValue": []})
+    attrs.append({"name": "tags", "stringListValue": list(tags)})
     if shards is not None:
         attrs.append({"name": "shard_count", "intValue": shards})
     return json.dumps({"type": "RULE", "rule": {"name": label, "ruleClass": "sh_test", "attribute": attrs}})
@@ -208,6 +264,34 @@ class Limits(unittest.TestCase):
                               {ROWS_FILE: rows})
         self.assertEqual(len(problems), 1)
         self.assertIn("TestRenamed moves with 90 s", problems[0])
+
+    def test_a_row_that_names_a_shard_part_is_refused(self):
+        base = "//pkg:go_test\tTestWait\t75\tslow\n//pkg:go_test\tTestOld\t140\tslow\n"
+        head = "//pkg:go_test\tTestWait\t75\tslow\n//pkg:go_test_shard_7\tTestWait\t140\tmoved from //pkg:go_test TestOld\n"
+        problems = self.check([rule("//pkg:go_test", "small")], [rule("//pkg:go_test", "small")],
+                              {ROWS_FILE: head}, {ROWS_FILE: base})
+        self.assertEqual(len(problems), 1)
+        self.assertIn("go_test_shard_7 names one part of a split target", problems[0])
+
+    def test_a_target_move_counts_its_timeout_not_a_deadline_tag(self):
+        rows = "//pkg:new_test\t-\t-\tmoved from //pkg:old_test\n"
+        problems = self.check([rule("//pkg:new_test", "medium", "long", tags=["deadline:70"])],
+                              [rule("//pkg:old_test", "medium", "moderate", tags=["deadline:70"])], {ROWS_FILE: rows})
+        self.assertEqual(len(problems), 1)
+        self.assertIn("//pkg:new_test (medium, 910 s) is above //pkg:old_test (medium, 310 s)", problems[0])
+
+    def test_a_test_timeout_raise_under_bazels_own_value_is_refused(self):
+        problems = self.check([rule("//pkg:a_test", "small")], [rule("//pkg:a_test", "small")],
+                              {".bazelrc": "test:ci --test_timeout=45,310,910,4300\n"},
+                              {".bazelrc": "test:ci --test_timeout=30,310,910,4300\n"})
+        self.assertIn("the CI limit of short tests rose from 30 s to 45 s (--test_timeout)", problems)
+
+    def test_a_new_bazelrc_on_a_workflow_line_is_refused(self):
+        workflow = "jobs:\n  t:\n    steps:\n      - run: bazel --bazelrc=slow.bazelrc test //...\n"
+        problems = self.check([rule("//pkg:a_test", "small")], [rule("//pkg:a_test", "small")],
+                              {".github/workflows/t.yaml": workflow})
+        self.assertEqual(len(problems), 1)
+        self.assertIn("--bazelrc=slow.bazelrc", problems[0])
 
 
 if __name__ == "__main__":
