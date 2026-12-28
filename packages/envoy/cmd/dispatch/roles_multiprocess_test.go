@@ -168,6 +168,17 @@ func TestEachRoleBootsAloneOnItsOwnPoolsAndCallers(t *testing.T) {
 		for path, status := range map[string]int{"/healthz": http.StatusOK, "/livez": http.StatusNoContent, "/metrics": http.StatusOK} {
 			p.call(t, http.MethodGet, path, "", status)
 		}
+		testwait.Eventually(t, "/metrics of DISPATCH_ROLES="+setting.value+" to serve "+store.DBXidNextMetric, func() bool {
+			return metricSample(t, scrapeMetrics(t, p), store.DBXidNextMetric) > 0
+		})
+		scrape := scrapeMetrics(t, p)
+		for name, want := range map[string]bool{
+			store.DBTableBytesMetric: setting.set&workerRole != 0,
+		} {
+			if got := strings.Contains(scrape, "# TYPE "+name+" "); got != want {
+				t.Errorf("DISPATCH_ROLES=%q serves %s: %t, want %t", setting.value, name, got, want)
+			}
+		}
 		fields := roleLogFields(t, p, roleBootLog)
 		wantDemand := store.ConnectionsFor(setting.set, store.DefaultPoolSizes(setting.set))
 		if fields["roles"] != setting.set.String() || fields["connections"] != strconv.Itoa(wantDemand) ||
@@ -215,6 +226,13 @@ func TestEachRoleBootsAloneOnItsOwnPoolsAndCallers(t *testing.T) {
 		}
 	}
 	for i, p := range processes {
+		faults := p.logLines("event horizon's pool")
+		if settings[i].set == roomsRole {
+			faults = p.logLines("level=ERROR")
+		}
+		if len(faults) != 0 {
+			t.Errorf("DISPATCH_ROLES=%q logged:\n%s", settings[i].value, strings.Join(faults, "\n"))
+		}
 		stopRepairBoot(t, p)
 		if roleRegistryHas(t, database, instances[i]) {
 			t.Errorf("registry still holds %s after %s exited", instances[i], tags[i])
@@ -2094,6 +2112,7 @@ var workerAloneWork = []workerAloneRow{
 		check: (*workerAloneRig).checkDecisionStep, unitTests: []string{"TestACatchUpWhoseApplyFailsOnTheFinalPassIsAppliedOnTheNextTick"}},
 	{job: jobRefsFormsReconciliation, seed: (*workerAloneRig).seedRefsForms, check: (*workerAloneRig).checkRefsForms},
 	{job: jobKeptCounts, seed: (*workerAloneRig).seedKeptCount, check: (*workerAloneRig).checkKeptCount},
+	{job: jobTableSizes, check: (*workerAloneRig).checkTableSizes},
 	{job: jobIssueAskRepair, wait: 2 * time.Second, after: (*workerAloneRig).seedAsk, check: workerAloneSQL(`select exists (
 		select from asks where issue_key = 'ACME-3' and state = 'resolved' and resolution->>'kind' = 'withdrawn')`)},
 	{job: jobGitHubReadsCopy, seed: (*workerAloneRig).seedGitHubReads, check: (*workerAloneRig).checkGitHubReads},
@@ -2119,6 +2138,7 @@ var workerAloneWork = []workerAloneRow{
 	{job: jobPushSender, seed: (*workerAloneRig).seedPush, check: (*workerAloneRig).checkPush},
 	{job: jobArchitectureImport, seed: (*workerAloneRig).seedArchitecture, check: (*workerAloneRig).checkArchitecture},
 	{job: jobGitHubRateReading, check: (*workerAloneRig).checkRateReading},
+	{job: jobHorizonObserver, check: (*workerAloneRig).checkHorizonObserver, unitTests: []string{"TestHorizonLagRisesWhileAnOlderWriterHoldsAndClears"}},
 	{job: jobDeliveryReconcile, seed: (*workerAloneRig).seedDeliverySettings, check: (*workerAloneRig).checkDeliveryReconcile},
 	{job: jobDeployFanOut, seed: (*workerAloneRig).seedDeployFanOut, check: workerAloneSQL(`select
 		(select count(*) from events where type = 'deploy.recorded' and issue_key = 'ACME-9'
@@ -2421,6 +2441,13 @@ func (r *workerAloneRig) seedLegacyReview() {
 	if err := tx.Commit(r.ctx); err != nil {
 		r.t.Fatal(err)
 	}
+}
+
+func (r *workerAloneRig) checkTableSizes() {
+	r.waitFor("/metrics to serve the size of a table and of an index", func() bool {
+		served := scrapeSizes(r.t, r.ctx, r.p)
+		return served.tables["issues"] > 0 && len(served.indexes) > 0
+	})
 }
 
 func (r *workerAloneRig) publishCICopy() {
@@ -3258,6 +3285,12 @@ func (r *workerAloneRig) publishDelivery() {
 	publishMergedPullRequests(r.t, r.js, "worker-alone", 9, 1, 0)
 	publishEnvelope(r.t, r.js, "github", contracts.GithubJobSubject("acme", "deploy", "500", "completed"), "alone-job",
 		`{"kind":"job","repo":"acme/deploy","run_id":"500","job_id":"9001","name":"production","status":"completed","conclusion":"success"}`)
+}
+
+func (r *workerAloneRig) checkHorizonObserver() {
+	r.waitFor("/metrics to serve the lag of the event horizon", func() bool {
+		return strings.Contains(scrapeMetrics(r.t, r.p), "\nenvoy_dispatch_horizon_lag_seconds ")
+	})
 }
 
 func (r *workerAloneRig) checkDeliveryIntakes() {

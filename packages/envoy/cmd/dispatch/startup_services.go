@@ -64,6 +64,7 @@ func (startup *startupState) prepareServices() {
 	requestIdentity := requestIdentityFor(boot, signingKey, people, sessions, signIn, identityCache)
 
 	broker := events.NewBroker()
+	broker.Count(startup.met)
 	documentService, documentOrigins := newDocumentService(boot, serverURL, docs.Deps{
 		Store:       database,
 		Events:      broker,
