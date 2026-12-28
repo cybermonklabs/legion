@@ -34,7 +34,9 @@ type readerRig struct {
 	sent   []readerRequest
 }
 
-func newReaderRig(t *testing.T, answer http.HandlerFunc) *readerRig {
+// newReaderRig starts a GitHub that answers every request with answer and a client of it, built
+// with options beside its request deadline.
+func newReaderRig(t *testing.T, answer http.HandlerFunc, options ...githubapp.Option) *readerRig {
 	t.Helper()
 	rig := &readerRig{}
 	base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
@@ -50,7 +52,7 @@ func newReaderRig(t *testing.T, answer http.HandlerFunc) *readerRig {
 	}})
 	_, key := githubtest.Key(t)
 	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.cievents", PEM: key}, base,
-		githubapp.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t)))
+		append([]githubapp.Option{githubapp.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t))}, options...)...)
 	if err != nil {
 		t.Fatalf("new GitHub client: %v", err)
 	}
