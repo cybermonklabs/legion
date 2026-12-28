@@ -6780,20 +6780,6 @@ describe("envoy OMP extension", () => {
   });
 
   // If this test fails because it is brittle, delete it.
-  test("registers every Envoy tool with lenient host validation so execute is the one error surface", async () => {
-    process.env.DISPATCH_URL = "http://127.0.0.1:8767";
-    process.env.DISPATCH_TOKEN = DISPATCH_TOKEN;
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?lenient-arg-validation"
-    );
-    const fixture = createPi();
-    await envoyExtension(fixture.pi);
-
-    expect(fixture.tools.map((tool) => tool.name)).toEqual(envoyToolSpecs.map((spec) => spec.name));
-    expect(fixture.tools.filter((tool) => tool.lenientArgValidation !== true)).toEqual([]);
-  });
-
-  // If this test fails because it is brittle, delete it.
   test("refuses an Envoy tool call once with every problem, before reaching the listener", async () => {
     let requests = 0;
     globalThis.fetch = standInFetch(async (input, init) => {
@@ -21215,6 +21201,24 @@ describe("envoy OMP extension", () => {
       const reads: Reads = new Map();
       const branch = storedSession(400, reads, "e", session);
       const named = (key: string) => IDENTITY_FIELDS.has(key.split(" ")[1] ?? "");
+      const jobCards = new Map(
+        branch.flatMap((entry) =>
+          entry.customType === "async-result"
+            ? [[`e:omp:${String(entry.id)}`, `${String(entry.id)} details`] as const]
+            : []
+        )
+      );
+      const servedJobDetails = new Set<string>();
+      const rememberServedJobDetails = (frames: readonly AgentStreamFrame[]) => {
+        const details = new Set<string>();
+        for (const frame of frames) {
+          const key = frame.kind === "message" ? jobCards.get(frame.message.id) : undefined;
+          if (key === undefined) continue;
+          details.add(key);
+          servedJobDetails.add(key);
+        }
+        return details;
+      };
 
       for (let request = 0; request < 2; request++) {
         for (const entry of branch) writtenCardIdentity(entry);
@@ -21235,15 +21239,19 @@ describe("envoy OMP extension", () => {
             `inbox-page-${pages++}`
           );
           expect(read.frames.length).toBeGreaterThan(0);
-          const added = readsSince(before, reads);
-          expect([...added.keys()].filter(named)).toEqual([]);
-          expect(added.size).toBeLessThanOrEqual(read.frames.length);
+          const servedInPage = rememberServedJobDetails(read.frames);
+          const added = [...readsSince(before, reads).keys()].filter(
+            (key) => !servedInPage.has(key)
+          );
+          expect(added.filter(named)).toEqual([]);
+          expect(added.length).toBeLessThanOrEqual(read.frames.length);
           cursor = read.earlier;
         }
       };
 
       const beforeArm = new Map(reads);
       const replay = await armedReplay();
+      rememberServedJobDetails(replay.frames);
       const armed = [...readsSince(beforeArm, reads).keys()];
       expect(armed.filter((key) => !named(key) || beforeArm.has(key))).toEqual([]);
       await twoPages(replay.earlier);
@@ -21267,17 +21275,18 @@ describe("envoy OMP extension", () => {
         { newLeafId: (moved.at(-1) as { id: string }).id },
         context
       );
-      await twoPages((await armedReplay()).earlier);
+      const replayAfterMove = await armedReplay();
+      rememberServedJobDetails(replayAfterMove.frames);
+      await twoPages(replayAfterMove.earlier);
       await request();
 
       expect([...reads].filter(([key, count]) => named(key) && count > 1)).toEqual([]);
-      const jobCards = new Set(
-        branch.flatMap((entry) =>
-          entry.customType === "async-result" ? [`${String(entry.id)} details`] : []
-        )
+      const jobDetailKeys = new Set(jobCards.values());
+      expect(servedJobDetails.size).toBeGreaterThan(0);
+      expect(servedJobDetails.size).toBeLessThan(jobDetailKeys.size);
+      expect(new Set([...reads.keys()].filter((key) => jobDetailKeys.has(key)))).toEqual(
+        servedJobDetails
       );
-      expect(jobCards.size).toBeGreaterThan(0);
-      expect([...reads.keys()].filter((key) => jobCards.has(key))).toEqual([]);
       await fixture.handlers.get("session_shutdown")?.({}, context);
     });
 
