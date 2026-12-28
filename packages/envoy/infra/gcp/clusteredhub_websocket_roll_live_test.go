@@ -397,7 +397,7 @@ func TestClusteredNatsHubWebsocketSequentialRollDurability(t *testing.T) {
 	admin := connectHub(t, cluster.URLs(), adminSeed, natsgo.Name("roll-publisher"), natsgo.Timeout(testwait.UntilGiveUp(t)),
 		natsgo.SetCustomDialer(giveUpDialer{testwait.Context(t)}),
 		natsgo.ReconnectHandler(func(*natsgo.Conn) { publisherReconnects.Add(1) }))
-	require.NoError(t, bustest.ProvisionOn(t, admin, 3))
+	bustest.ProvisionURL(t, cluster.URL(), 3, bus.WithEnvironment(testnats.SeedOnly(adminSeed)))
 	js, err := admin.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
 
