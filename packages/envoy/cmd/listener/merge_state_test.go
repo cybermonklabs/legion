@@ -3,9 +3,11 @@ package main
 import (
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/ghrename"
 	"github.com/sjawhar/envoy/internal/mergestate"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -95,5 +97,59 @@ func TestMergeStateSubscribersLeaveOutAStoppedRow(t *testing.T) {
 	}
 	if len(subscriptions) != 1 || !slices.Equal(subscriptions[0].Sessions, []string{live}) {
 		t.Fatalf("subscriptions %+v, want #6058 with only %s", subscriptions, live)
+	}
+}
+
+// TestMergeStateSubscribersMatchAPullRequestInAnyLetterCase: GitHub matches owner and repository
+// names without letter case, so a session subscribed to a pull request's topic in one spelling is a
+// session of the pull request in every spelling: directly, as cybermonklabs/legion for GitHub's
+// CyberMonkLabs/Legion and the reverse, and through a former name whose configured rename spells it
+// in another letter case, whose subscription then names the current repository. A topic of another
+// number or another repository is not.
+func TestMergeStateSubscribersMatchAPullRequestInAnyLetterCase(t *testing.T) {
+	t.Parallel()
+	client := setupTestNATS(t)
+	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
+	if err != nil {
+		t.Fatalf("open the interest registry: %v", err)
+	}
+	if err := registry.WaitForCacheReady(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for session, topic := range map[string]string{
+		"ses_lower":  "notifications.github.cybermonklabs.legion.pr.6058.>",
+		"ses_mixed":  "notifications.github.CyberMonkLabs.Legion.pr.6058.merge_state",
+		"ses_former": "notifications.github.sjawhar.legion.pr.6058.>",
+		"ses_number": "notifications.github.cybermonklabs.legion.pr.6204.>",
+		"ses_repo":   "notifications.github.cybermonklabs.legion2.pr.6058.>",
+	} {
+		if _, err := registry.Upsert(store.Interest{SessionID: session, MachineID: "machine-1"}, []string{topic}); err != nil {
+			t.Fatalf("subscribe %s: %v", session, err)
+		}
+	}
+	renames, err := ghrename.Parse("SJawhar/Legion=CyberMonkLabs/Legion")
+	if err != nil {
+		t.Fatal(err)
+	}
+	subs := &mergeStateSubscribers{renames: renames}
+	subs.set(registry)
+	want := []string{"ses_former", "ses_lower", "ses_mixed"}
+	for _, p := range []mergestate.PullRequest{
+		{Owner: "CyberMonkLabs", Repo: "Legion", Number: "6058"},
+		{Owner: "cybermonklabs", Repo: "legion", Number: "6058"},
+	} {
+		if got := subs.Sessions(p); !slices.Equal(got, want) {
+			t.Fatalf("sessions of %s/%s#%s %v, want %v", p.Owner, p.Repo, p.Number, got, want)
+		}
+	}
+	subscriptions, err := subs.Subscriptions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range subscriptions {
+		if strings.EqualFold(s.Owner, "sjawhar") {
+			t.Fatalf("subscription %s/%s#%s %v keeps the former name the rename SJawhar/Legion=CyberMonkLabs/Legion spells in another letter case; want it under cybermonklabs/legion",
+				s.Owner, s.Repo, s.Number, s.Sessions)
+		}
 	}
 }
