@@ -157,8 +157,8 @@ func (p *Provider) RegisterPaneSession(ctx context.Context, machine, session, jk
 		return oauthstore.PaneSessionRegistration{}, fmt.Errorf("%w: the registration of %s names a session %s", exchange.ErrSessionInvalid, machine, exchange.DaemonSessionRule)
 	case exchange.PersonPodNamed(session):
 		return oauthstore.PaneSessionRegistration{}, fmt.Errorf("%w: the registration of %s names a session %s", exchange.ErrSessionInvalid, machine, exchange.PersonPodSessionRule)
-	case p.fixedSession(session):
-		return oauthstore.PaneSessionRegistration{}, fmt.Errorf("%w: the registration of %s names %s, a session an exchange entry fixes, which only that entry's own exchange is granted", exchange.ErrSessionInvalid, machine, session)
+	case session == listing.Session:
+		return oauthstore.PaneSessionRegistration{}, fmt.Errorf("%w: the registration of %s names the session its own entry fixes, which no pane trades under", exchange.ErrSessionInvalid, machine)
 	}
 	if err := p.heldForAnotherPerson(ctx, session, listing.Person); err != nil {
 		return oauthstore.PaneSessionRegistration{}, err
@@ -256,7 +256,7 @@ func (p *Provider) paneDecision(ctx context.Context, request oauth2.Requester, p
 	form := request.GetRequestForm()
 	machine, session := form.Get("subject_token"), form.Get(oauthwire.FormSession)
 	refused := oauth2.ErrInvalidGrant.WithHint("No live pane session registration admits this trade's session for this machine and the key this trade proved: a pane trades only under the session its box's daemon registered for its key.")
-	if presented == "" || machine == "" || !exchange.ValidSession(session) || exchange.DaemonNamed(session) || p.isActorPilot(machine) || p.fixedSession(session) {
+	if presented == "" || machine == "" || !exchange.ValidSession(session) || exchange.DaemonNamed(session) || p.isActorPilot(machine) {
 		return exchange.Claims{}, refused
 	}
 	bound, person, err := p.store.PaneSessionRegistered(ctx, machine, session)
@@ -271,7 +271,7 @@ func (p *Provider) paneDecision(ctx context.Context, request oauth2.Requester, p
 		return exchange.Claims{}, refused
 	}
 	listing, listed := p.exchange.Registry.Policy().Listed(machine)
-	if !paneEntry(listing, listed) || (person != "" && fold.Login(person) != fold.Login(listing.Person)) {
+	if !paneEntry(listing, listed) || listing.Session == session || (person != "" && fold.Login(person) != fold.Login(listing.Person)) {
 		return exchange.Claims{}, refused
 	}
 	claims := exchange.Claims{Session: session, Principal: machine}
