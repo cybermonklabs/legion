@@ -321,8 +321,6 @@ export const STATE_LINES = joinWords("STATE_LINES", {
   closed: "This issue is closed.",
   no_pull_request_on_branches: NO_PULL_REQUEST_ON_BRANCHES_REASON,
   github_unreadable: "Details are unavailable for this repository.",
-  subscription_wider:
-    "Its subscription covers other issues and documents too, so it cannot be unsubscribed from this one alone.",
   names_unreadable: "Could not load the names this issue's rows cite.",
   coverage_unreadable: "Could not load which checks serve each statement.",
   issue_decisions_unreadable: "Could not load this issue's decisions.",

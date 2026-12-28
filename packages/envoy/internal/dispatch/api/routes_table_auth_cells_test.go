@@ -59,10 +59,13 @@ import (
 //   - callerFollower admits the cookie and the person's tokens, and the shared token naming the
 //     path's session in its body; it refuses the shared token naming another session with its
 //     code.
-//   - callerSubscriptionRemover admits the cookie and the person's tokens, and the shared token
-//     naming the path's session in its body. It refuses the shared token naming another session
-//     with its code on a document's removal; an issue's removal holds that caller to the issue it
-//     sees first, and the walk's TEST-1 is no issue, so the probe meets that issue's 404 there.
+//   - callerSubscriptionRemover admits the cookie and the person's tokens. It refuses the shared
+//     token, which proves no session, with its code on a document's removal, whichever session its
+//     body names; an issue's removal holds that caller to the issue it sees first, and the walk's
+//     TEST-1 is no issue, so the probe meets that issue's 404 there.
+//   - callerNamedSession refuses the cookie with its code, and admits the shared token and the
+//     person's tokens naming the path's session. It refuses the shared token whose body names
+//     another session with its code; a read takes no body, so there the probe names none.
 //   - callerBrowser refuses the shared token and the person's tokens with its code. Its admission
 //     of the cookie is the router test's to show (TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit):
 //     this walk's sign-in verifies no principal, and the one handler behind the rule refuses such a
@@ -226,12 +229,26 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 				expectAdmitted(t, route, cookie)
 				expectAdmitted(t, route, personal)
 				expectAdmitted(t, route, withP0)
-			case callerFollower, callerSubscriptionRemover:
+			case callerFollower:
 				expectAdmitted(t, route, cookie)
 				expectAdmitted(t, route, personal)
 				expectAdmitted(t, route, withP0)
 				expectAdmitted(t, route, bearer)
-				if rule.Kind == callerFollower || !patternNames(route.Pattern, "key") {
+				expectRefusedWith(t, route, another, http.StatusForbidden, rule.refusalCode())
+			case callerSubscriptionRemover:
+				expectAdmitted(t, route, cookie)
+				expectAdmitted(t, route, personal)
+				expectAdmitted(t, route, withP0)
+				if !patternNames(route.Pattern, "key") {
+					expectRefusedWith(t, route, bearer, http.StatusForbidden, rule.refusalCode())
+					expectRefusedWith(t, route, another, http.StatusForbidden, rule.refusalCode())
+				}
+			case callerNamedSession:
+				expectRefusedWith(t, route, cookie, http.StatusForbidden, rule.refusalCode())
+				for _, caller := range []authProbe{bearer, personal, withP0} {
+					expectAdmitted(t, route, caller)
+				}
+				if route.Method != http.MethodGet {
 					expectRefusedWith(t, route, another, http.StatusForbidden, rule.refusalCode())
 				}
 			case callerPersonalCredential:

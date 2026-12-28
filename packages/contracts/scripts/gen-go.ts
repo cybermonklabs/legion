@@ -157,6 +157,7 @@ import {
   WEB_CAPABILITIES_PARAM,
   WEB_CAPABILITY_DOCUMENT_DELETE,
   WEB_CAPABILITY_SEND_AT_COMMIT,
+  WEB_CAPABILITY_UNSUBSCRIBE_REQUEST,
 } from "../src/dispatch-api-limits";
 import {
   COMMIT_ID_PATTERN,
@@ -1147,6 +1148,11 @@ const WebCapabilityDocumentDelete = ${JSON.stringify(WEB_CAPABILITY_DOCUMENT_DEL
 
 // WebCapabilitySendAtCommit opts a direct browser Send in to the pending attempt at commit.
 const WebCapabilitySendAtCommit = ${JSON.stringify(WEB_CAPABILITY_SEND_AT_COMMIT)}
+
+// WebCapabilityUnsubscribeRequest names a page that shows an unsubscribe as requested until the
+// session's own program reports it. A page that names its build and not this one would say
+// "unsubscribed" for a request, so its press is refused.
+const WebCapabilityUnsubscribeRequest = ${JSON.stringify(WEB_CAPABILITY_UNSUBSCRIBE_REQUEST)}
 
 // DispatchTimingHeader opts a dashboard request in to browser timing. DispatchTimingIDHeader
 // returns the fresh ID the request's access-log line names as request_id.

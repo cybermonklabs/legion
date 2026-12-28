@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -125,11 +126,13 @@ func TestTheCopyRuleReadsTheNewestEventOfADocumentOrAProject(t *testing.T) {
 		}},
 	} {
 		for _, row := range []struct {
-			name   string
-			behind int
+			name     string
+			behind   int
+			reported bool
 		}{
 			{name: "recorded owing nothing before the owner's newest event", behind: 1},
 			{name: "control: recorded owing nothing as of the owner's newest event"},
+			{name: "recorded owing nothing before a program's report", reported: true},
 		} {
 			t.Run(owner.name+": "+row.name, func(t *testing.T) {
 				ctx := context.Background()
@@ -145,6 +148,12 @@ func TestTheCopyRuleReadsTheNewestEventOfADocumentOrAProject(t *testing.T) {
 					update events set owed_keys = '{}', owed_seq = (`+lastSeq+`) - $2 where id = $1
 				`, earlier.ID, row.behind); err != nil {
 					t.Fatalf("record the earlier event: %v", err)
+				}
+				if row.reported {
+					report := of
+					report.Type, report.Actor = "subscription.removed", model.Actor{Kind: "session", ID: "s9"}
+					report.Payload = map[string]any{"session_id": "s9", "reported": true, "request_event_id": 1}
+					appendEvent(t, database, broker, report)
 				}
 				by, err := copyHolder(ctx, Deps{Store: database}, comment.ID, contracts.LegacyAgentSubject("s1"), "s1")
 				if err != nil {
@@ -168,13 +177,35 @@ func seedProject(t *testing.T, database *store.Store) {
 
 func TestAPendingSubscriptionCommandLeavesAnEarlierEventsRecordCurrent(t *testing.T) {
 	t.Parallel()
+	session := model.Actor{Kind: "session", ID: "s9"}
+	subscription := func(more map[string]any) map[string]any {
+		payload := map[string]any{"session_id": "s9", "by": session, "topics": []string{"notifications.dispatch.issue.T-1.>"}}
+		maps.Copy(payload, more)
+		return payload
+	}
 	for _, tc := range []struct {
-		name    string
-		pending bool
-		holds   bool
+		name      string
+		newest    model.Event
+		published bool
+		holds     bool
 	}{
-		{name: "a pending subscription command", pending: true},
-		{name: "control: the same event, not pending", holds: true},
+		{name: "a pending subscription command", newest: model.Event{
+			Type: "subscription.remove_requested", Actor: session, Payload: subscription(map[string]any{"pending": true}),
+		}},
+		{name: "a program's report", newest: model.Event{
+			Type: "subscription.removed", Actor: session, Payload: subscription(map[string]any{"reported": true, "request_event_id": 1}),
+		}},
+		{name: "a message's withdrawal", newest: model.Event{
+			Type: "message.withdrawn", Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: model.MessageWithdrawnEventPayload{
+				MessageID: "6b1b1c5e-0d3a-4c38-9b7e-0a5f8a0c0102", Attempt: 1, SessionID: "s9", Target: "session:s9", TurnID: "turn",
+			},
+		}},
+		{name: "control: the same event, not pending", holds: true, newest: model.Event{
+			Type: "subscription.remove_requested", Actor: session, Payload: subscription(nil),
+		}},
+		{name: "control: the same event, published by the outbox", published: true, holds: true, newest: model.Event{
+			Type: "subscription.remove_requested", Actor: session, Payload: subscription(nil),
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -187,13 +218,14 @@ func TestAPendingSubscriptionCommandLeavesAnEarlierEventsRecordCurrent(t *testin
 			`, earlier.ID); err != nil {
 				t.Fatalf("record the earlier event as of the comment: %v", err)
 			}
-			payload := map[string]any{"session_id": "s9", "topics": []string{"notifications.dispatch.issue.T-1.>"}}
-			if tc.pending {
-				payload["pending"] = true
+			newest := tc.newest
+			newest.IssueKey = new("T-1")
+			newest = appendEvent(t, database, broker, newest)
+			if tc.published {
+				if _, err := database.Pool.Exec(ctx, `update events set published_at = now() where id = $1`, newest.ID); err != nil {
+					t.Fatalf("publish the newest event: %v", err)
+				}
 			}
-			appendEvent(t, database, broker, model.Event{
-				IssueKey: new("T-1"), Type: "subscription.remove_requested", Actor: model.Actor{Kind: "session", ID: "s9"}, Payload: payload,
-			})
 			by, err := copyHolder(ctx, Deps{Store: database}, comment.ID, contracts.LegacyAgentSubject("s1"), "s1")
 			if err != nil {
 				t.Fatalf("read the rule: %v", err)

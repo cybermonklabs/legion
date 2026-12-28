@@ -649,7 +649,7 @@ func (c *Client) ListInterests(ctx context.Context, subject string) ([]listenerw
 // for one outside nats.go's key alphabet or holding an empty token, a 413 for one too long), under
 // which no read finds a record. A subscriber removal names whatever id the dashboard listed, and
 // the listener lists an interest a direct bucket write stored under such a key until an operator
-// purges it, so a removal left pending on one completes once the interest is gone.
+// purges it.
 func (c *Client) Interest(ctx context.Context, sessionID string) (listenerwire.InterestRow, error) {
 	route := "/v1/interests/" + url.PathEscape(sessionID)
 	response, err := c.get(ctx, route, "")
@@ -844,7 +844,8 @@ func (c *Client) Session(ctx context.Context, sessionID string) (Session, error)
 // the record holds none, and a session that is not running has no address to be reached at, so
 // a caller that needs one of those needs a running session.
 //
-// A delivery reads this one, and nothing else does. The listener takes a message for a stopped
+// A delivery reads this one, and so does the subscriber list for a session with an open unsubscribe
+// request; nothing else does. The listener takes a message for a stopped
 // session it knows, stores it for the session's own consumer and hands it over when that session
 // runs again, so refusing such a session here would throw a person's message away for a session
 // that is only suspended. StateStopped is never a registry state: Session, Sessions and Role
