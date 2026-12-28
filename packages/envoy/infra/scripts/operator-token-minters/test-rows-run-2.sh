@@ -24,7 +24,7 @@ saw_nothing_row() {
       ;;
   esac
 }
-if row ba; then
+if matrix ba; then
   each saw_nothing_row ancestors accounts
   passed "(ba) a get-ancestors answer of [], and a cluster listing no ServiceAccount outside its system namespaces, each read UNKNOWN"
 fi
@@ -216,7 +216,7 @@ broken_rights_row() {
       ;;
   esac
 }
-if row cv; then
+if matrix cv; then
   each broken_rights_row custom-empty custom-error binding-empty binding-error
   passed "(cv) a part that builds the custom resources' rights or the binding namespaces' rights and fails, or prints nothing, reads UNKNOWN naming it, exits 2, and the RBAC step does not pass; a broken binding-rights.jq reads UNKNOWN in the code step too, which does not pass"
 fi
