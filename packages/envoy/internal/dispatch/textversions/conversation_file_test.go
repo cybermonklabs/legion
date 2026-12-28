@@ -9,12 +9,25 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 const fileSession = "session-0123456789abcdef"
+
+func storeConversationFile(t *testing.T, database *store.Store) string {
+	t.Helper()
+	var file string
+	if err := database.Pool.QueryRow(t.Context(), `
+		insert into artifacts (session_id, slug, name, kind, created_by)
+		values ($1, 'cover-png', 'cover.png', 'image', jsonb_build_object('kind', 'session', 'id', $1::text))
+		returning id::text`, fileSession).Scan(&file); err != nil {
+		t.Fatalf("store a file of the conversation of %s: %v", fileSession, err)
+	}
+	return file
+}
 
 // A post on a file an agent's conversation holds, written before such a post was refused, names
 // no project, since the file is in none. The present search lists it to the parties of the
@@ -27,26 +40,19 @@ func TestAFillWritesThePostsOfAConversationsFileAndGoesOn(t *testing.T) {
 		name, kind, text, write string
 	}{
 		{"an ask on the file", kindAsk, "Which photo goes on the cover?", `
-			with file as (
-				insert into artifacts (session_id, slug, name, kind, created_by)
-				values ($1, 'cover-png', 'cover.png', 'image', jsonb_build_object('kind', 'session', 'id', $1::text))
-				returning id
-			), asked as (
+			with asked as (
 				insert into asks (artifact_id, author, question)
-				select id, jsonb_build_object('kind', 'session', 'id', $1::text), $2 from file
+				select a.id, jsonb_build_object('kind', 'session', 'id', a.session_id), $2
+				from artifacts a where a.id = $1::uuid
 				returning *
 			)
 			insert into events (artifact_id, seq, type, actor, payload, notify, published_at)
 			select artifact_id, 1, 'ask.opened', author, to_jsonb(asked), true, now() from asked
 			returning payload->>'id', id`},
 		{"a comment on the file", kindComment, "The second photo is sharper.", `
-			with file as (
-				insert into artifacts (session_id, slug, name, kind, created_by)
-				values ($1, 'cover-png', 'cover.png', 'image', jsonb_build_object('kind', 'session', 'id', $1::text))
-				returning id
-			), commented as (
+			with commented as (
 				insert into comments (artifact_id, author, body)
-				select id, '{"kind":"user","id":"alice"}', $2 from file
+				values ($1::uuid, '{"kind":"user","id":"alice"}', $2)
 				returning *
 			)
 			insert into events (artifact_id, seq, type, actor, payload, notify, published_at)
@@ -61,7 +67,7 @@ func TestAFillWritesThePostsOfAConversationsFileAndGoesOn(t *testing.T) {
 			before := textversionstest.WriteIssue(t, database, broker, 1)
 			var post string
 			var event int64
-			if err := database.Pool.QueryRow(t.Context(), row.write, fileSession, row.text).Scan(&post, &event); err != nil {
+			if err := database.Pool.QueryRow(t.Context(), row.write, storeConversationFile(t, database), row.text).Scan(&post, &event); err != nil {
 				t.Fatalf("store %s and its event: %v", row.name, err)
 			}
 			after := textversionstest.WriteIssue(t, database, broker, 2)
@@ -108,18 +114,14 @@ func TestAReReadWritesTheDeletionOfAConversationsFileComment(t *testing.T) {
 	textversionstest.WriteIssue(t, database, broker, 1)
 	var comment string
 	if err := database.Pool.QueryRow(ctx, `
-		with file as (
-			insert into artifacts (session_id, slug, name, kind, created_by)
-			values ($1, 'cover-png', 'cover.png', 'image', jsonb_build_object('kind', 'session', 'id', $1::text))
-			returning id
-		), commented as (
+		with commented as (
 			insert into comments (artifact_id, author, body)
-			select id, '{"kind":"user","id":"alice"}', 'The second photo is sharper.' from file
+			values ($1::uuid, '{"kind":"user","id":"alice"}', 'The second photo is sharper.')
 			returning *
 		)
 		insert into events (artifact_id, seq, type, actor, payload, notify, published_at)
 		select artifact_id, 1, 'comment.created', author, to_jsonb(commented), true, now() from commented
-		returning payload->>'id'`, fileSession).Scan(&comment); err != nil {
+		returning payload->>'id'`, storeConversationFile(t, database)).Scan(&comment); err != nil {
 		t.Fatalf("store a comment on the file and its event: %v", err)
 	}
 	var deleted int64
@@ -158,30 +160,37 @@ func TestAReReadWritesTheDeletionOfAConversationsFileComment(t *testing.T) {
 	}
 }
 
-// An event whose text has no project stops the fill at it, as one whose payload the rules cannot
-// read: an ask's event that names no project and no file of a conversation, whose owner the rules
-// cannot tell, and an issue's event on a conversation's file, since an issue is always in a project.
+// The fill stops at an event whose version would name no project, unless it is the version of an
+// ask or a comment of no issue on a file of an agent's conversation: the rules name it an event
+// whose payload they cannot read. So an ask's event that names neither a project nor such a file
+// stops it, since the rules cannot tell whose its text is; so does an event on such a file that
+// names an issue, an issue's own or a comment's, since an issue is always in a project.
 func TestAFillStopsAtAnEventWhoseTextHasNoProject(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name, eventType, write string
-		args                   []any
+		onFile                 bool
 	}{
 		{"an ask's event that names no owner", "ask.opened", `
 			insert into events (seq, type, actor, payload, notify, published_at)
 			values (1, 'ask.opened', '{"kind":"user","id":"alice"}',
 			        jsonb_build_object('id', gen_random_uuid(), 'question', 'Which photo goes on the cover?'), true, now())
-			returning id`, nil},
+			returning id`, false},
 		{"an issue's event on a conversation's file", "issue.created", `
-			with file as (
-				insert into artifacts (session_id, slug, name, kind, created_by)
-				values ($1, 'cover-png', 'cover.png', 'image', jsonb_build_object('kind', 'session', 'id', $1::text))
-				returning id
+			insert into events (artifact_id, seq, type, actor, payload, notify, published_at)
+			values ($1::uuid, 1, 'issue.created', '{"kind":"user","id":"alice"}',
+			        jsonb_build_object('key', 'ACME-9', 'title', 'Choose the cover photo'), true, now())
+			returning id`, true},
+		{"a comment on a conversation's file whose event names an issue", "comment.created", `
+			with commented as (
+				insert into comments (artifact_id, author, body)
+				values ($1::uuid, '{"kind":"user","id":"alice"}', 'The second photo is sharper.')
+				returning *
 			)
 			insert into events (artifact_id, seq, type, actor, payload, notify, published_at)
-			select id, 1, 'issue.created', '{"kind":"user","id":"alice"}',
-			       jsonb_build_object('key', 'ACME-9', 'title', 'Choose the cover photo'), true, now() from file
-			returning id`, []any{fileSession}},
+			select artifact_id, 1, 'comment.created', author, to_jsonb(commented) || '{"issue_key":"ACME-9"}', true, now()
+			from commented
+			returning id`, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -189,15 +198,20 @@ func TestAFillStopsAtAnEventWhoseTextHasNoProject(t *testing.T) {
 			textversionstest.SeedProject(t, database)
 			broker := events.NewBroker()
 			before := textversionstest.WriteIssue(t, database, broker, 1)
+			var args []any
+			if row.onFile {
+				args = append(args, storeConversationFile(t, database))
+			}
 			var unreadable int64
-			if err := database.Pool.QueryRow(t.Context(), row.write, row.args...).Scan(&unreadable); err != nil {
+			if err := database.Pool.QueryRow(t.Context(), row.write, args...).Scan(&unreadable); err != nil {
 				t.Fatalf("store %s: %v", row.name, err)
 			}
 			after := textversionstest.WriteIssue(t, database, broker, 2)
 
 			err := FillToHorizon(t.Context(), database, events.NewHorizon(database.Pool), versions.HeadForm)
-			if named := fmt.Sprintf("event %d (%s)", unreadable, row.eventType); !errors.Is(err, errUnreadablePayload) || !strings.Contains(err.Error(), named) {
-				t.Fatalf("the fill answered %v; want the rules' unreadable payload, naming %s", err, named)
+			named := fmt.Sprintf("event %d (%s)", unreadable, row.eventType)
+			if !errors.Is(err, errUnreadablePayload) || !strings.Contains(err.Error(), named) || !strings.Contains(err.Error(), "the event names no project") {
+				t.Fatalf("the fill answered %v; want the rules' unreadable payload, naming %s and saying the event names no project", err, named)
 			}
 			textversionstest.RequireOnlyRowsOf(t, database, before)
 			if got := readCursorRow(t, database).eventID; got != before[len(before)-1].ID {

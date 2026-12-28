@@ -103,7 +103,7 @@ func isUUID(id string) bool {
 }
 
 func newVersion(e event, kind, id string, issueKey *string) (version, error) {
-	onConversationFile := e.FileSession != "" && kind != kindIssue && issueKey == nil
+	onConversationFile := e.FileSession != "" && issueKey == nil
 	if e.Project == "" && !onConversationFile {
 		return version{}, fmt.Errorf("%w: the event names no project", errUnreadablePayload)
 	}

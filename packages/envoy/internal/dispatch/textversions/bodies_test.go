@@ -656,34 +656,20 @@ func appendOwnedCommentEvent(t *testing.T, tx pgx.Tx, broker *events.Broker, own
 
 func readLoggedEvents(t *testing.T, database *store.Store, ids ...int64) []event {
 	t.Helper()
-	rows, err := database.Pool.Query(t.Context(), `
-		select e.id, e.type, e.issue_key, e.artifact_id::text, coalesce(e.project_key, i.project_key, ar.project_key, ''), e.seq,
-		       e.created_at, e.payload,
-		       case when e.type = any($2::text[]) then `+askBodySQL+` end
-		  from events e
-		  left join issues i on i.key = e.issue_key
-		  left join artifacts ar on ar.id = e.artifact_id
-		 where e.id = any($1) order by e.id
-	`, ids, askTypes)
-	if err != nil {
-		t.Fatalf("read the events: %v", err)
-	}
-	defer rows.Close()
-	var read []event
-	for rows.Next() {
-		var e event
-		var payload []byte
-		if err := rows.Scan(&e.ID, &e.Type, &e.IssueKey, &e.ArtifactID, &e.Project, &e.Seq, &e.CreatedAt, &payload, &e.AskBody); err != nil {
-			t.Fatalf("read an event: %v", err)
+	ctx := t.Context()
+	tx, _ := textversionstest.BeginTransaction(t, database)
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	reader := newFiller(database.Pool, nil, clock.Real(), 0, versions.HeadForm)
+	read := make([]event, 0, len(ids))
+	for _, id := range slices.Sorted(slices.Values(ids)) {
+		one, _, err := reader.readEvents(ctx, tx, id-1, id)
+		if err != nil {
+			t.Fatalf("read event %d: %v", id, err)
 		}
-		e.Payload = payload
-		read = append(read, e)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("read the events: %v", err)
-	}
-	if len(read) != len(ids) {
-		t.Fatalf("read %d of the %d events", len(read), len(ids))
+		if len(one) != 1 || one[0].ID != id {
+			t.Fatalf("the fill's read of event %d took %d events", id, len(one))
+		}
+		read = append(read, one[0])
 	}
 	return read
 }

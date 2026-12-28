@@ -120,7 +120,7 @@ func TestPastTimeSearchAppliesTheConversationFilesOwnerRule(t *testing.T) {
 			returning id, seq, created_at, payload
 		), written_versions as (
 			insert into search_text_versions (kind, id, project_key, event_id, event_seq, started_at, body, body_from, search)
-			select 'ask', a.id::text, '', e.id, e.seq, e.created_at, a.question, 'event', to_tsvector('english', a.question)
+			select 'ask', a.id::text, 'HOME', e.id, e.seq, e.created_at, a.question, 'event', to_tsvector('english', a.question)
 			from written a join written_events e on e.payload->>'id' = a.id::text
 			returning id
 		)

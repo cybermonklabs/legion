@@ -67,6 +67,10 @@ func (p TextVersionParts) Whole() string {
 // spec_artifact_id uuid, spec_version integer, search tsvector, deleted_at timestamptz and
 // match_search tsvector.
 //
+// project_key is the item's project, and the empty text for the version of an ask or a comment
+// of no issue on a file of an agent's conversation, which is in no project: a reader judges who
+// may read such a version by the file's session, never by project_key.
+//
 // search is the version's whole vector, which a reader ranks and rechecks a match on, and
 // match_search the vector the row stores, which the table's GIN index holds, so a reader that
 // matches through the index names match_search (migration 20261202072449). They differ only for
