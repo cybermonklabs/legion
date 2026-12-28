@@ -193,7 +193,7 @@ func (s *passScope) freshFirst(recs []Record) []Record {
 			rest = append(rest, topic)
 		}
 	}
-	return append(first, rest...)
+	return topics
 }
 
 func (r *Reader) resolveTopic(ctx context.Context, b Bucket, scope *passScope, resolve RepositoryResolver, rec Record) {
