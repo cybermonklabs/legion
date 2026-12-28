@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
@@ -401,6 +402,8 @@ func TestAFailedReadOfAPrivateIssuesAgentsReadsAsNoAgentToAnOutsider(t *testing.
 	noAgent := architect("ses_priv_nobody", "PRIV-8")
 	rig := newPrivateRig(t)
 	agents := withLegionAgent(t, rig.deps, faulty)
+	var logs logtest.Buffer
+	rig.deps.handoff.logger = logging.NewWithWriter("test-machine", &logs)
 	putLegionAgent(t, agents, sibling)
 	stateAnswering(t, agents, "priv", true)
 	outsider, insider := rig.namedToken(privIntruder, "INFRA"), rig.namedToken(privOwner, "PRIV")
@@ -529,7 +532,11 @@ func TestAFailedReadOfAPrivateIssuesAgentsReadsAsNoAgentToAnOutsider(t *testing.
 			if own := row.ask(t, insider, row.asked); own.Code != row.insider || !met() {
 				t.Errorf("a caller of the project answers %d %s, want %d and a read that met the fault", own.Code, own.Body.String(), row.insider)
 			}
+			logged := logs.Len()
 			answer := row.ask(t, outsider, row.asked)
+			if warned := strings.Contains(logs.String()[logged:], "registry entry that does not decode"); warned != (row.name == "the send, the agent's own record does not decode") {
+				t.Errorf("an outsider's %s: warned of a record that does not decode: %t, want it of the send alone", row.name, warned)
+			}
 			want := strings.NewReplacer(noAgent.SessionID, row.asked.SessionID, noAgent.RoleToken, row.asked.RoleToken).Replace(none.Body.String())
 			if answer.Code != none.Code || answer.Body.String() != want {
 				t.Errorf("an outsider answers %d %s, want the answer of an issue with no agent, %d %s", answer.Code, answer.Body.String(), none.Code, want)

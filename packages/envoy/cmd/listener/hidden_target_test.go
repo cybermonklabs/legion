@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/legionclaim"
@@ -303,8 +304,41 @@ func TestAHiddenTargetIsAnsweredAsAMissingOne(t *testing.T) {
 				}
 			}
 			requireNoWake(t, h.deps.wakes, h.wakes, wakeKindAgent, hiddenStopped)
+			h.requireNothingStored(t)
 		})
 	}
+}
+
+func (h *hiddenTargetRig) requireNothingStored(t *testing.T) {
+	t.Helper()
+	for _, id := range []string{hiddenRunning, hiddenRunningAgent, hiddenUnresponsive, hiddenStopped, hiddenStoppedAgent, hiddenAgentAlone, hiddenShownAgent, shownHiddenAgent} {
+		for _, address := range []string{id, taskSubagentOf(id)} {
+			if storedOn(t, h.privateRig, address) {
+				t.Errorf("the stream holds a message to %s, want none", address)
+			}
+		}
+	}
+}
+
+// TestADaemonsRoleMarkedSendReachesNoHiddenHolder: a send marked with a role is resolved to the role's
+// holder again, after its target was judged. A Legion daemon's token is refused the mark before that, so
+// no caller the private rule holds gets there.
+func TestADaemonsRoleMarkedSendReachesNoHiddenHolder(t *testing.T) {
+	t.Parallel()
+	const token, role = "access-token-of-the-infra-daemon", "legion-infra-infra-9-architect"
+	h := newHiddenTargetRig(t)
+	h.broker.Says(token, daemonAnswer("INFRA", "ada@example.com", h.caller.JKT()))
+	if _, _, err := h.deps.registry.SetRole(hiddenRunning, "shared-listener", role, false); err != nil {
+		t.Fatalf("give %s the role %s: %v", hiddenRunning, role, err)
+	}
+	for _, keep := range []string{"", `,"keep_for":"30m"`} {
+		sent := h.call(t, http.MethodPost, token, sendRoute, fmt.Sprintf(`{"target_session":%q,"source_session":%q,"role":%q,"message":"for the holder"%s}`,
+			hiddenRunning, ciphertoken.LegionDaemonSessionPrefix+"INFRA", role, keep))
+		if sent.Code != http.StatusForbidden || !strings.Contains(sent.Body.String(), "role is taken from Dispatch's own principal alone") {
+			t.Errorf("a daemon's send marked with a role%s answers %d %s, want 403 for the mark", keep, sent.Code, sent.Body.String())
+		}
+	}
+	h.requireNothingStored(t)
 }
 
 // TestACallerWhoMaySeeATargetPaysForNoReadOfAHiddenOne: the reads that make a hidden session answer as a
