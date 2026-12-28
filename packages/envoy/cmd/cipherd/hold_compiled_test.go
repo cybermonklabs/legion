@@ -103,6 +103,7 @@ type holdRig struct {
 	airlock         []string
 	profiles        string
 	generation      int64
+	settings        []string
 	booted          []string
 	upstream        *holdUpstream
 	client          *ciphertest.Client
@@ -176,18 +177,19 @@ func (r *holdRig) env(holdOn bool) []string {
 func (r *holdRig) boot(t *testing.T, holdOn bool) {
 	t.Helper()
 	if r.broker != nil {
-		r.broker.Terminate(t)
-		if err := r.broker.AwaitExit(t); err != nil {
-			t.Fatalf("the broker at %s exited %v when stopped:\n%s", r.broker.Addr, err, r.broker.Log())
-		}
+		r.broker.stop(t)
 	}
-	env := r.env(holdOn)
-	if r.booted != nil && !slices.Equal(env, r.booted) {
+	settings := r.env(holdOn)
+	raises := r.booted != nil && !slices.Equal(settings, r.settings)
+	if raises {
 		r.generation++
 	}
-	r.booted = env
-	profiles := "BROKER_PROFILES_FILE=" + profilesFile(t, atGeneration(t, r.profiles, r.generation))
-	r.broker = startBroker(t, brokerOptions{Binary: r.f.served, Env: append(slices.Clone(env), profiles, r.f.giveUp)})
+	env := append(slices.Clone(settings), "BROKER_PROFILES_FILE="+profilesFile(t, atGeneration(t, r.profiles, r.generation)), r.f.giveUp)
+	if raises {
+		raiseGeneration(t, r.f.served, r.booted, env)
+	}
+	r.settings, r.booted = settings, env
+	r.broker = startBroker(t, brokerOptions{Binary: r.f.served, Env: env})
 	r.public.route(t, r.broker)
 	r.proxyAddr = airlockProxyAddr(t, r.broker)
 	r.client.UIToken = r.f.dispatchToken(t)

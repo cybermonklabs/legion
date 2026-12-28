@@ -1,0 +1,16 @@
+# proxy-watch-gives-up-on-a-late-answer: a watch's read of a grant is given up after three seconds, so one that
+# would have said later that the grant ended ends no call.
+# must fail: TestAnEndedGrantsCallEndsAsAReadOfItAnswers
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/proxy/carried.go
++++ b/packages/envoy/internal/cipher/proxy/carried.go
+@@ -303,7 +303,7 @@
+ 	if !live {
+ 		return nil
+ 	}
+-	reads, endReads := s.grantReads(ctx)
++	reads, endReads := s.clock.WithTimeout(ctx, 3*time.Second) // MUTANT: a bound of the watch's own.
+ 	defer endReads()
+ 	reading := &grantReading{began: began, at: at}
+ 	s.readGrantOf(reads, reading, g.placeholder)

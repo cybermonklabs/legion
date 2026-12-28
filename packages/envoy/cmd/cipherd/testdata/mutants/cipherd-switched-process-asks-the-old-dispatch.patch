@@ -1,0 +1,17 @@
+# cipherd-switched-process-asks-the-old-dispatch: a process that switched in place goes on asking the Dispatch that the policy before
+# names, while its row records the access settings of the new one.
+# must fail: TestASwitchedProcessAsksTheDispatchItsNewPolicyNames
+# Applied with patch -p1 from a copy; the script asks for the Postgres BROKER_TEST_DATABASE_URL names.
+
+--- a/packages/envoy/cmd/cipherd/boot.go
++++ b/packages/envoy/cmd/cipherd/boot.go
+@@ -410,7 +410,8 @@
+ 	}
+ 	next := open(g.held.cfg, first)
+ 	return liveProjects{of: func() *projectaccess.Client {
+-		if g.of(live()) == g.held {
++		// MUTANT: the client the process was started with, whatever policy it serves now.
++		if false && g.of(live()) == g.held {
+ 			return next
+ 		}
+ 		return first

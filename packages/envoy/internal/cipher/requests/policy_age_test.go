@@ -411,12 +411,15 @@ func TestMatchingFollowersUseOnlyARealFullValidation(t *testing.T) {
 // TestPartialReadsNeverRefreshFullValidation: a pod's partial reread of a changed name commits a
 // new revision, which takes neither the previous revision's validation nor a fresh one: the
 // observation stays the previous revision's, at its time, and the reread lists nothing. A Create
-// on that revision runs with no load, being exempt from the age bound. An approval and a release
-// each find no full validation of the head, take the one catch-up load, exactly one listing, whose
-// own listing start validates the new revision, and run.
+// on that revision runs with no load, being exempt from the age bound, and so does the check of an open
+// call's grant, which releases nothing (AirlockReleasable). An approval and a release each find no full
+// validation of the head, take the one catch-up load, exactly one listing, whose own listing start
+// validates the new revision, and run.
+//
+// Control: requests-open-call-waits-for-a-listing, where that check needs what a release does.
 func TestPartialReadsNeverRefreshFullValidation(t *testing.T) {
 	t.Parallel()
-	for _, path := range []string{"create", "approval", "release"} {
+	for _, path := range []string{"create", "open call", "approval", "release"} {
 		t.Run(path, func(t *testing.T) {
 			t.Parallel()
 			m, enr, key, approver := newFixture(t)
@@ -443,6 +446,8 @@ func TestPartialReadsNeverRefreshFullValidation(t *testing.T) {
 			switch path {
 			case "create":
 				_, err = m.Create(t.Context(), fixturePrincipal(t, m, enr), signRequest(t, m, key, "read it", "SHARED_KEY"), "")
+			case "open call":
+				err = m.AirlockReleasable(t.Context(), grantID)
 			case "approval":
 				_, err = m.ApplyDecision(t.Context(), *req.RecordID, true, approver)
 			case "release":
@@ -452,13 +457,13 @@ func TestPartialReadsNeverRefreshFullValidation(t *testing.T) {
 				t.Fatalf("the %s on the partial revision: %v", path, err)
 			}
 			want := int64(1)
-			if path == "create" {
+			if path == "create" || path == "open call" {
 				want = 0
 			}
 			if got := view.ListCount.Load() - lists; got != want {
 				t.Fatalf("the %s on the partial revision listed the store %d times; want %d", path, got, want)
 			}
-			if path != "create" {
+			if want == 1 {
 				if head := headOf(t, m); head.Revision != partial.Revision || head.ValidatedRevision != partial.Revision || !head.ValidatedAt.Equal(atTheFake(fake)) {
 					t.Fatalf("the %s's catch-up left the head %d validated %d at %s; want revision %d validated at the catch-up's listing start %s", path, head.Revision, head.ValidatedRevision, head.ValidatedAt, partial.Revision, atTheFake(fake))
 				}

@@ -1,0 +1,17 @@
+# proxy-switch-reads-values-first: a call open at a switch is decided only once its grant's values have
+# been read again, so a provider that does not answer ends a call the new policy allows.
+# must fail: TestAStalledValueReadHoldsUpNoDecisionOfAnOpenCall
+# must fail: TestASwitchReadsEachOpenGrantOnce
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/proxy/follow.go
++++ b/packages/envoy/internal/cipher/proxy/follow.go
+@@ -325,7 +325,7 @@
+ // two grants waits for the read of the other. It asks whether a release of g is allowed and reads no
+ // value of it, which the next read of g's own watch does.
+ func (s *Server) decideGrantAgain(ctx context.Context, p *carriedPolicy, g *grantWatch) {
+-	for s.readGrant(ctx, g, askAllowed) && s.carried.undecided(p, g) {
++	for s.readGrant(ctx, g, askValues) && s.carried.undecided(p, g) { // MUTANT
+ 		if s.clock.Sleep(ctx, decideRetry) != nil {
+ 			return
+ 		}

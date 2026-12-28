@@ -15,8 +15,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
+	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc"
@@ -931,6 +934,18 @@ func TestASlotIsRefusedOffAPodAndWhenMalformed(t *testing.T) {
 	}
 }
 
+// listEnrollers gives svc a policy whose BROKER_SERVICE_ENROLLERS is enrollers.
+func listEnrollers(t *testing.T, svc *Service, enrollers map[string]string) {
+	t.Helper()
+	loader := policytest.Loader(memory.New())
+	loader.Configuration.ServiceEnrollers = enrollers
+	current, err := policy.NewCurrent(t.Context(), loader, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.Live = current
+}
+
 func TestADaemonLoginEnrolsItsWorkerPods(t *testing.T) {
 	const cachePodAccount = "system:serviceaccount:legion:legion-cache"
 	r := newPodRig(t)
@@ -940,19 +955,19 @@ func TestADaemonLoginEnrolsItsWorkerPods(t *testing.T) {
 
 	for _, control := range []struct {
 		name      string
-		enrollers map[string][]string
+		enrollers map[string]string
 	}{
 		{name: "unset"},
-		{name: "empty", enrollers: map[string][]string{}},
+		{name: "empty", enrollers: map[string]string{}},
 	} {
-		r.svc.ServiceEnrollers = control.enrollers
+		listEnrollers(t, r.svc, control.enrollers)
 		podUID := "pod-uid-worker-" + control.name
 		if enr, err := r.enrollSession(t, daemon, workerPodAccount, podUID, "worker-"+control.name); !errors.Is(err, ErrPodNotLaunched) {
 			t.Fatalf("Create(a worker pod under the daemon's login, the setting %s) = %+v, %v; want ErrPodNotLaunched", control.name, enr, err)
 		}
 	}
 
-	r.svc.ServiceEnrollers = map[string][]string{"legion-daemon": {"legion-worker"}}
+	listEnrollers(t, r.svc, map[string]string{"legion-daemon": "legion-worker"})
 	enr, err := r.enrollSession(t, daemon, workerPodAccount, "pod-uid-worker", "worker-g1")
 	if err != nil || enr.Subject == nil || *enr.Subject != workerPodAccount {
 		t.Fatalf("Create(a worker pod under the daemon's login, legion-daemon=legion-worker listed) = %+v, %v; want it enrolled with subject %s", enr, err, workerPodAccount)
@@ -970,7 +985,7 @@ func TestADaemonLoginEndsTheWorkerPodsItEnrolled(t *testing.T) {
 	ctx := context.Background()
 	r.svc.ServiceLogins = map[string]ServiceLogin{launcherAccount: {Service: "legion-daemon"}, otherLauncherAccount: {Service: "other-launcher"}}
 	r.svc.ServicesByAccount = map[string]string{workerPodAccount: "legion-worker"}
-	r.svc.ServiceEnrollers = map[string][]string{"legion-daemon": {"legion-worker"}}
+	listEnrollers(t, r.svc, map[string]string{"legion-daemon": "legion-worker"})
 
 	first := r.login(t, launcherAccount, "pod-uid-daemon-1")
 	worker, err := r.enrollSession(t, first, workerPodAccount, "pod-uid-worker", "worker-g1")

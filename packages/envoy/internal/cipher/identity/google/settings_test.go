@@ -339,6 +339,34 @@ func TestAKubernetesSubjectIsRefusedAsAVMAccount(t *testing.T) {
 	}
 }
 
+// One provider reads the tokens of both mounted policy generations, so a machine only the next one
+// lists has an entry before the switch. Two entries cannot fix one session name: the machine that
+// takes a dropped one's name is left out, and named.
+func TestAConfigurationAddsTheMachinesOfTheOtherGeneration(t *testing.T) {
+	account := func(name string) string { return name + "@example-project.iam.gserviceaccount.com" }
+	entry := func(name, service, session string) google.GoogleEntry {
+		return google.GoogleEntry{Account: account(name), Service: service, Session: session}
+	}
+	served := google.Config{Audience: "example-broker", Machines: []google.GoogleEntry{entry("kept", "kept", ""), entry("moved", "old", ""), entry("dropped", "dropped", "fleet-session")}}
+	before := slices.Clone(served.Machines)
+	next := google.Config{Audience: "example-broker", Machines: []google.GoogleEntry{entry("kept", "kept", ""), entry("moved", "new", ""), entry("added", "added", "own-session"), entry("takes-over", "dropped", "fleet-session")}}
+
+	merged, left := served.WithMachinesOf(next)
+	want := append(slices.Clone(before), entry("added", "added", "own-session"))
+	if got := merged.(google.Config); !slices.Equal(got.Machines, want) || !slices.Equal(left, []string{account("takes-over")}) {
+		t.Errorf("the machines of both = %+v, leaving out %v; want %+v, leaving out %s", got.Machines, left, want, account("takes-over"))
+	}
+	if !slices.Equal(served.Machines, before) {
+		t.Errorf("the served generation's own machines are now %+v; want %+v", served.Machines, before)
+	}
+	if _, err := google.New(merged.(google.Config)); err != nil {
+		t.Errorf("a provider over the machines of both = %v; want it built", err)
+	}
+	if same, left := served.WithMachinesOf(nil); !slices.Equal(same.(google.Config).Machines, before) || left != nil {
+		t.Errorf("the machines beside no other configuration = %+v, leaving out %v; want the served ones", same, left)
+	}
+}
+
 func TestWithNoGoogleAudienceEveryVMFieldIsEmpty(t *testing.T) {
 	c, err := google.LoadConfig(getenv(nil))
 	if err != nil {

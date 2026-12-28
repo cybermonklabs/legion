@@ -115,10 +115,16 @@ func (c *githubOwnerCache) keep(id int64, fullName, token string, now time.Time)
 // broker_airlock_github_calls_total (askRepositoryOwner) under call, the grant and the profile of
 // the call the lookup is sent for, and under the value generation's installation of the slot whose
 // token it carries (githubInstallation.valueInstallation), which the forwarded call counts by.
+//
+// A lookup carries a token of the grant, so it is sent under decided, the policy of the call it is
+// sent for, as the call itself is. unsent is where the errUnsent of one its last check refused is
+// written, for the call to be decided again: that lookup asked GitHub nothing.
 type githubOwnerLookup struct {
-	s    *Server
-	line func(ownerAsk)
-	call githubCall
+	s       *Server
+	line    func(ownerAsk)
+	call    githubCall
+	decided requests.AirlockPolicy
+	unsent  *error
 }
 
 // ownerAsk records one repository lookup under an installation slot of the bound App.
@@ -158,7 +164,11 @@ func (l githubOwnerLookup) OwnerOf(ctx context.Context, repositoryID int64, name
 	for _, value := range installations {
 		call := l.call
 		call.installation = value.valueInstallation
-		status, fullName, rate, err := l.s.askRepositoryOwner(ctx, repositoryID, value.token, call)
+		status, fullName, rate, err := l.s.askRepositoryOwner(ctx, repositoryID, value.token, call, l.decided)
+		if errors.Is(err, errUnsent) {
+			*l.unsent = err
+			return "", err
+		}
 		if l.line != nil {
 			asked := ownerAsk{slot: value.slot, account: value.account, installation: value.installation, repositoryID: repositoryID, status: status, rate: rate}
 			if err != nil {
@@ -186,16 +196,23 @@ func (l githubOwnerLookup) OwnerOf(ctx context.Context, repositoryID int64, name
 // askRepositoryOwner reads the status and rate headers of GET /repositories/{id}, and the
 // full_name of a 200 response. A failed request or a 200 without OWNER/REPO returns an error. An
 // answer GitHub gave counts on broker_airlock_github_calls_total under call, by the rule
-// githubCallTransport counts a forwarded call by; a request GitHub did not answer counts nothing.
-func (s *Server) askRepositoryOwner(ctx context.Context, repositoryID int64, token string, call githubCall) (int, string, githubRate, error) {
+// githubCallTransport counts a forwarded call by; a request GitHub did not answer counts nothing. One
+// the last check of decided refused was not sent, and answers errUnsent.
+func (s *Server) askRepositoryOwner(ctx context.Context, repositoryID int64, token string, call githubCall, decided requests.AirlockPolicy) (int, string, githubRate, error) {
+	ctx, end := context.WithCancel(ctx)
+	defer end()
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+s.gitHubAPIHost+"/repositories/"+strconv.FormatInt(repositoryID, 10), nil)
 	if err != nil {
 		return 0, "", githubRate{}, err
 	}
 	request.Header.Set("Authorization", "Bearer "+token)
 	request.Header.Set("Accept", "application/vnd.github+json")
+	request, last := s.beforeSend(nil, request, decided)
 	answer, err := s.upstream.RoundTrip(request)
 	if err != nil {
+		if refused := unsent(last); refused != nil {
+			return 0, "", githubRate{}, refused
+		}
 		return 0, "", githubRate{}, errors.New(upstreamReason(err))
 	}
 	if s.githubCalls != nil {

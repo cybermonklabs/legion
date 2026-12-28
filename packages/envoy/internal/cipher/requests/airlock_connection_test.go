@@ -446,6 +446,37 @@ func TestAirlockValuesEndsAGrantWhoseAirlockEntryChanged(t *testing.T) {
 	}
 }
 
+// TestAReleaseIsCheckedWithoutReadingAValue: the check the proxy makes of a call that is open when a
+// policy activates refuses what a release would, and ends the grant as one does, but reads no value,
+// so a provider that does not answer holds it up nowhere.
+//
+// Control: have AirlockReleasable call airlockValues, and each check reads the value once.
+func TestAReleaseIsCheckedWithoutReadingAValue(t *testing.T) {
+	t.Parallel()
+	m, enr, key, _ := newPlaceholderFixture(t, bound(rule("AUTO_TOKEN", "example")))
+	_, grantID := grantOf(t, m, enr, key, "read it", "AUTO_TOKEN")
+	check := func() error {
+		t.Helper()
+		before := fixtureStore(m).Calls("read")
+		err := m.AirlockReleasable(t.Context(), grantID)
+		if reads := fixtureStore(m).Calls("read") - before; reads != 0 {
+			t.Errorf("the check read the store %d times; want none", reads)
+		}
+		return err
+	}
+	if err := check(); err != nil {
+		t.Fatalf("AirlockReleasable of a grant that releases = %v; want nil", err)
+	}
+
+	rollProfiles(t, m, rulesProfiles(t, bound(rule("AUTO_TOKEN", "slack"))))
+	if err := check(); !errors.Is(err, ErrGrantNotLive) {
+		t.Fatalf("AirlockReleasable after the entry changed = %v; want ErrGrantNotLive", err)
+	}
+	if by, audits := endedForGood(t, m, grantID); by != GrantEndedActor || audits != 1 {
+		t.Fatalf("grant revoked_by = %q with %d grant.revoked rows by it; want %s and 1, as a release ends it", by, audits, GrantEndedActor)
+	}
+}
+
 // TestTheSweeperDeletesThePlaceholdersOfGrantsThatHaveEnded: the rows of a live grant stay; the
 // rows of a revoked one stay for endedPlaceholdersKept, so the refusal of its placeholder still
 // names the grant (EndedGrant), and go once the grant ended longer ago than that, so the table

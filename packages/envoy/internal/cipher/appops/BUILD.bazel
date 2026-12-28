@@ -19,12 +19,15 @@ go_test(
     size = "small",
     srcs = [
         "appops_test.go",
+        "athead_test.go",
         "callof_test.go",
     ],
     embed = [":appops"],
     deps = [
         "//packages/envoy/internal/cipher/policy",
         "//packages/envoy/internal/cipher/policy/policytest",
+        "//packages/envoy/internal/cipher/policyrev",
+        "//packages/envoy/internal/cipher/secrets",
         "//packages/envoy/internal/cipher/secretstore/memory",
         "//packages/envoy/internal/cipher/secretstore/secretstoretest",
         "//packages/envoy/internal/cipher/wire",

@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/policy"
 )
 
 var (
@@ -32,7 +33,9 @@ func (p *Provider) actorBindingForRegistrar(registrar string, b *oauthstore.Acto
 	return nil
 }
 
-func (p *Provider) RegisterActorBinding(ctx context.Context, registrar string, b oauthstore.ActorBinding) (oauthstore.ActorBinding, error) {
+// RegisterActorBinding registers b for registrar. under is the policy registrar was checked with
+// (registerUnder).
+func (p *Provider) RegisterActorBinding(ctx context.Context, under *policy.Set, registrar string, b oauthstore.ActorBinding) (stored oauthstore.ActorBinding, err error) {
 	if err := p.actorBindingForRegistrar(registrar, &b); err != nil {
 		return oauthstore.ActorBinding{}, err
 	}
@@ -45,7 +48,11 @@ func (p *Provider) RegisterActorBinding(ctx context.Context, registrar string, b
 	if b.Person != pilot.Person || b.ProjectScope != oauthwire.ProjectScopeNamed || !slices.Equal(b.Projects, []string{pilot.Project}) {
 		return oauthstore.ActorBinding{}, ErrActorGrantBeyondAuthority
 	}
-	return p.store.RegisterActorBinding(ctx, b)
+	err = p.registerUnder(ctx, under, func(tx context.Context) (err error) {
+		stored, err = p.store.RegisterActorBinding(tx, b)
+		return err
+	})
+	return stored, err
 }
 
 func (p *Provider) EndActorBinding(ctx context.Context, registrar string, b oauthstore.ActorBinding) error {
@@ -185,16 +192,28 @@ func (p *Provider) RenewActorBinding(w http.ResponseWriter, r *http.Request, tar
 	}
 	claims := oauthwire.Claims{Introspectors: p.exchange.introspectorsOf(pilot.Principal())}
 	stampActorClaims(&claims, b)
-	if err := p.heldRefusal(ctx, claims.Person); err != nil {
-		p.writeError(ctx, w, nil, err)
-		return
+	ask := func(ctx context.Context) error {
+		// A renewal presents no machine token, so no provider's decision asks whether the policy still
+		// lists the pilot's account, as the trade that began the binding did (decide). A process that
+		// started on a policy without the account has no entry of it, which is the same refusal.
+		set, err := p.policySet(ctx)
+		if err != nil {
+			return err
+		}
+		if listing, listed := p.exchange.Registry.Policy().Listed(pilot.Principal()); !listed || !machineListed(set, listing) {
+			return actorBindingRefusal()
+		}
+		if err := p.heldRefusal(ctx, claims.Person); err != nil {
+			return err
+		}
+		return p.projectAccess(ctx, oauthwire.SubjectTokenTypeGoogle, pilot.Principal(), claims)
 	}
-	if err := p.projectAccess(ctx, oauthwire.SubjectTokenTypeGoogle, pilot.Principal(), claims); err != nil {
+	if err := ask(ctx); err != nil {
 		p.writeError(ctx, w, nil, err)
 		return
 	}
 	at := p.exchange.lifetimeClock().Now()
-	request, response, err := p.renewActorBinding(ctx, b.ID, checked.Thumbprint, claims, at)
+	request, response, err := p.renewActorBinding(ctx, b.ID, checked.Thumbprint, claims, at, ask)
 	if err != nil {
 		p.writeError(ctx, w, request, err)
 		return
@@ -202,13 +221,13 @@ func (p *Provider) RenewActorBinding(w http.ResponseWriter, r *http.Request, tar
 	p.oauth.WriteAccessResponse(ctx, w, request, response)
 }
 
-func (p *Provider) renewActorBinding(ctx context.Context, id, jkt string, claims oauthwire.Claims, at time.Time) (oauth2.AccessRequester, oauth2.AccessResponder, error) {
+func (p *Provider) renewActorBinding(ctx context.Context, id, jkt string, claims oauthwire.Claims, at time.Time, ask func(context.Context) error) (oauth2.AccessRequester, oauth2.AccessResponder, error) {
 	fail := func(err error) (oauth2.AccessRequester, oauth2.AccessResponder, error) {
 		return nil, nil, oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
 	}
-	tx, err := p.store.BeginTX(ctx)
+	tx, err := p.beginUnder(ctx, "", ask)
 	if err != nil {
-		return fail(err)
+		return nil, nil, err
 	}
 	defer p.store.Rollback(tx)
 	b, err := p.lockActorBinding(tx, id)

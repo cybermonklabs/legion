@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"reflect"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"time"
 
@@ -73,7 +74,7 @@ type settingsResponse struct {
 }
 
 // fixedSettingsFields are the JSON names of settingsResponse's own fields, read from its tags as
-// encoding/json reads them, which no store's field may take (Register refuses one that does).
+// encoding/json reads them, which no store's field may take (CheckSettingsFields).
 var fixedSettingsFields = func() []string {
 	t := reflect.TypeFor[settingsResponse]()
 	var names []string
@@ -84,6 +85,18 @@ var fixedSettingsFields = func() []string {
 	}
 	return names
 }()
+
+// CheckSettingsFields refuses contributors' fields of GET /v1/settings (Deps.SettingsFields,
+// StoreSettings.Fields) that take the name of one of the answer's own. Register checks a broker of
+// one store; a broker that can switch stores checks each one's at its start.
+func CheckSettingsFields(fields map[string]string) error {
+	for key := range fields {
+		if slices.Contains(fixedSettingsFields, key) {
+			return fmt.Errorf("holds %s, a fixed field of GET /v1/settings", key)
+		}
+	}
+	return nil
+}
 
 // MarshalJSON writes r's fields, and then the store's own Fields, as one object.
 func (r settingsResponse) MarshalJSON() ([]byte, error) {
@@ -128,13 +141,14 @@ type settingsKind struct {
 // credential (machineSource), and the secret forms read the store, the prefix and the key under
 // the cloud credential alone, with no identity at the broker at all.
 func (s *server) readSettings(w http.ResponseWriter, r *http.Request) {
-	resp := settingsResponse{Store: s.deps.SecretsStore, SecretsPrefix: s.deps.SecretsPrefix,
-		SecretTypeTag: true, ApproverFields: true, Kinds: []settingsKind{}, Fields: s.deps.SettingsFields}
-	if s.deps.PersonContainers.Writer != nil {
+	set := s.livePolicy()
+	store := s.deps.storeOf(set)
+	resp := settingsResponse{Store: store.Name, SecretsPrefix: store.Prefix,
+		SecretTypeTag: true, ApproverFields: true, Kinds: []settingsKind{}, Fields: store.Fields}
+	if store.Writer != nil && len(s.deps.PersonContainers.Kinds) != 0 {
 		resp.PersonDomain, resp.PersonContainers = s.deps.PersonContainers.Domain, s.deps.PersonContainers.Kinds
 	}
-	if m := s.deps.Machine; m != nil && m.Policy != nil {
-		set := m.Policy.Get()
+	if set != nil {
 		for _, kind := range set.Kinds() {
 			variables := kind.Variables
 			if variables == nil {

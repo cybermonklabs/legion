@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/cipher/requests/machine_read.go
++++ b/packages/envoy/internal/cipher/requests/machine_read.go
+@@ -654,7 +654,6 @@
+ 	if err := m.auditGrantUsed(ctx, grantID, checked, use); err != nil {
+ 		// The row is what says the values left the broker, and a release whose row failed hands
+ 		// nothing over, so what it minted is given back.
+-		m.giveBack(ctx, read)
+ 		return Release{}, err
+ 	}
+ 	// A value the release minted for a check that must mint goes to this pod's proxy as the

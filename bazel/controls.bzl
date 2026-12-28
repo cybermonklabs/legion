@@ -18,6 +18,8 @@ binary the driver links.
 go_control_run_test: link a patched library into a test and its data binaries in a separate
 configuration, then require the named test to run and fail with its expected assertion.
 
+control_binary: link a patched library into a program, for a test that runs the program both ways.
+
 ts_control_test: one TypeScript control, its patch applied in a bun_script_test's copy of the tree
 and the mutant type-checked.
 
@@ -451,6 +453,54 @@ def go_control_run_test(name, library, patch, test, filter, message, test_args =
         expected_env = env,
         expected_env_inherit = env_inherit,
         **(budget | kwargs)
+    )
+
+def _mutant_binary_transition_impl(_settings, attr):
+    return {_LIBRARY_SETTING: attr.library, _PATCH_SETTING: attr.patch_label}
+
+_mutant_binary_transition = transition(
+    implementation = _mutant_binary_transition_impl,
+    inputs = [],
+    outputs = [_LIBRARY_SETTING, _PATCH_SETTING],
+)
+
+def _control_binary_impl(ctx):
+    binary = _one_target(ctx.attr.binary)[DefaultInfo]
+    out = ctx.actions.declare_file(ctx.label.name)
+    ctx.actions.symlink(output = out, target_file = binary.files_to_run.executable, is_executable = True)
+    return [
+        DefaultInfo(executable = out, files = depset([out]), runfiles = ctx.runfiles(files = [out]).merge(binary.default_runfiles)),
+        ControlPatchInfo(patch = ctx.file.patch),
+    ]
+
+_control_binary = rule(
+    implementation = _control_binary_impl,
+    attrs = {
+        "binary": attr.label(mandatory = True, cfg = _mutant_binary_transition),
+        "library": attr.string(mandatory = True),
+        "patch": attr.label(mandatory = True, allow_single_file = [".patch"]),
+        "patch_label": attr.string(mandatory = True),
+        "_allowlist_function_transition": attr.label(default = "@bazel_tools//tools/allowlists/function_transition_allowlist"),
+    },
+    executable = True,
+)
+
+def control_binary(name, binary, library, patch, **kwargs):
+    """The go_binary `binary`, linked with `patch` applied to the go_library `library`.
+
+    For a test that runs its control beside the unchanged program, in one run. A library that `binary`
+    does not link leaves it unchanged, so the test must require its control to fail."""
+    library = native.package_relative_label(library)
+    if library.workspace_name:
+        fail("%s: a control can only patch a library in the main repository" % name)
+    _control_binary(
+        name = name,
+        binary = binary,
+        library = "//%s:%s" % (library.package, library.name),
+        patch = patch,
+        patch_label = str(native.package_relative_label(patch)),
+        testonly = True,
+        **kwargs
     )
 
 def _control_must_fail_impl(ctx):

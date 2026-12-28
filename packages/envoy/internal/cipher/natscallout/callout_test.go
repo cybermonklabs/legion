@@ -4,6 +4,7 @@ package natscallout
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -525,6 +526,77 @@ func TestReadyNeedsNoDeadline(t *testing.T) {
 	url := testnats.StartWithCallout(t, keys)
 	service := startService(t, url, keys, Deps{}, Decide)
 	require.NoError(t, service.Ready(context.Background()))
+}
+
+// A broker prepares the service before it knows whether it may serve. A connection that the hub asks
+// about meanwhile is for the replicas that answer, and finds none here.
+func TestAPreparedServiceIsAskedNothingUntilItAnswers(t *testing.T) {
+	t.Parallel()
+	keys := testnats.NewCalloutKeys(t)
+	url := testnats.StartWithCallout(t, keys)
+	caller := newSession(t, "ses_a", 15*time.Minute)
+	var asked atomic.Int64
+	prepared, err := prepare(serviceSettings(t, url, keys), Deps{Introspect: introspector(caller)},
+		func(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
+			asked.Add(1)
+			return Decide(ctx, deps, services, req)
+		})
+	require.NoError(t, err)
+	require.NoError(t, prepared.service.Ready(testwait.Context(t)), "the prepared service never reached the hub")
+	_, err = connectSession(t, url, caller, nil)
+	require.Error(t, err, "the hub admitted a session with no service to ask")
+	require.Zero(t, asked.Load(), "the hub asked a service that is only prepared")
+
+	service, err := prepared.Answer()
+	require.NoError(t, err)
+	t.Cleanup(service.Close)
+	require.NoError(t, service.Ready(testwait.Context(t)))
+	_, err = connectSession(t, url, caller, nil)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, asked.Load())
+}
+
+// A process that has lost its record in the database may not serve until it is registered again. The
+// hub gets no answer of it meanwhile, so it refuses the connection, or asks another replica's.
+func TestTheHubGetsNoAnswerUntilTheProcessMayServe(t *testing.T) {
+	t.Parallel()
+	keys := testnats.NewCalloutKeys(t)
+	url := testnats.StartWithCallout(t, keys)
+	caller := newSession(t, "ses_a", 15*time.Minute)
+	allowed := make(chan struct{})
+	allow := sync.OnceFunc(func() { close(allowed) })
+	startService(t, url, keys, Deps{Introspect: introspector(caller), MayServe: func() bool { <-allowed; return false }}, Decide)
+	t.Cleanup(allow)
+	_, err := connectSession(t, url, caller, nil)
+	require.Error(t, err, "the hub admitted a session on the answer of a process that may not serve")
+	allow()
+	_, err = connectSession(t, url, caller, nil)
+	require.NoError(t, err)
+}
+
+// TestADecisionTheProcessWaitedAfterIsMadeAgain: a process loses its right to serve as it decides about a
+// connection, and has it back once a policy that refuses the caller has been activated. The answer is the
+// new policy's. The first decision alone would admit the caller.
+//
+// Control: testdata/mutants/natscallout-decision-kept-over-a-wait.patch.
+func TestADecisionTheProcessWaitedAfterIsMadeAgain(t *testing.T) {
+	t.Parallel()
+	keys := testnats.NewCalloutKeys(t)
+	url := testnats.StartWithCallout(t, keys)
+	caller := newSession(t, "ses_a", 15*time.Minute)
+	var decided, asked atomic.Int64
+	startService(t, url, keys, Deps{
+		Introspect: introspector(caller),
+		// The second question is the one between the first decision and its answer.
+		MayServe: func() bool { return asked.Add(1) == 2 },
+	}, func(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
+		if decided.Add(1) > 1 {
+			return Decision{}, errors.New("the policy activated meanwhile refuses the caller")
+		}
+		return Decide(ctx, deps, services, req)
+	})
+	_, err := connectSession(t, url, caller, nil)
+	require.Error(t, err, "the hub admitted a session on a decision of the policy before")
 }
 
 // If this test fails because it is brittle, delete it.

@@ -1,0 +1,15 @@
+# proxy-cut-outlives-its-decision: a request that was held back as the watch ended its call, and is then
+# decided again and answered, writes a completion line that names the end of the decision before.
+# must fail: TestACompletionLineNamesTheRevisionTheProxyDecidedUnder
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/proxy/record.go
++++ b/packages/envoy/internal/cipher/proxy/record.go
+@@ -215,7 +215,6 @@
+ 	}
+ 	w.carried = false
+ 	w.left.Store(w.lost != nil)
+-	w.cut.Store(nil)
+ 	w.policy.Deciding()
+ }
+ 

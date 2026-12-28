@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"sync"
 	"testing"
@@ -20,6 +21,13 @@ type heldReplicaStore struct {
 	landed  []store.PolicyReplica
 	hold    chan struct{}
 	entered chan struct{}
+}
+
+func (s *heldReplicaStore) RegisterPolicyReplica(_ context.Context, r store.PolicyReplica) (policyrev.Head, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.landed = append(s.landed, r)
+	return policyrev.Head{}, nil
 }
 
 func (s *heldReplicaStore) BeatPolicyReplica(_ context.Context, r store.PolicyReplica) error {
@@ -120,7 +128,7 @@ func TestPolicyAddressesListsAndRetiresAnAddress(t *testing.T) {
 		{Process: "a-1", Serves: "https://a.example", ProfileGeneration: 1, ProfileFileDigest: "one", ConfigurationDigest: "sha256:c", SnapshotDigest: "s1", Serving: true, LiveFor: time.Minute},
 		{Process: "b-2", Serves: "https://b.example", ProfileGeneration: 2, ProfileFileDigest: "two", ConfigurationDigest: "sha256:c", SnapshotDigest: "s2", LiveFor: time.Minute},
 	} {
-		if err := st.BeatPolicyReplica(t.Context(), r); err != nil {
+		if _, err := st.RegisterPolicyReplica(t.Context(), r); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -133,19 +141,34 @@ func TestPolicyAddressesListsAndRetiresAnAddress(t *testing.T) {
 		t.Fatalf("policy-addresses = exit %d, stdout %q, stderr %q; want exit 0 and both addresses", code, stdout, stderr)
 	}
 	retire := "--" + policyAddressesRetireFlag
-	if code, stdout, stderr := run(retire, "https://b.example"); code != 1 || stdout != "" || !strings.Contains(stderr, "1 live processes") || !strings.Contains(stderr, "--"+policyAddressesForceFlag) {
-		t.Fatalf("policy-addresses --retire https://b.example with b-2 live = exit %d, stdout %q, stderr %q; want exit 1 naming the live process and --force", code, stdout, stderr)
+	if code, stdout, stderr := run(retire, "https://b.example"); code != 1 || stdout != "" || !strings.Contains(stderr, "1 registered processes") {
+		t.Fatalf("policy-addresses --retire https://b.example with b-2 registered = exit %d, stdout %q, stderr %q; want exit 1 counting the registered process", code, stdout, stderr)
 	}
-	if code, stdout, stderr := run(retire, "https://b.example", "--"+policyAddressesForceFlag); code != 0 || stdout != "retired https://b.example\n" || stderr != "" {
-		t.Fatalf("policy-addresses --retire https://b.example --force = exit %d, stdout %q, stderr %q; want exit 0 and its retirement", code, stdout, stderr)
+	if err := st.EndPolicyReplica(t.Context(), "b-2"); err != nil {
+		t.Fatal(err)
+	}
+	if code, stdout, stderr := run(retire, "https://b.example"); code != 0 || stdout != "retired https://b.example\n" || stderr != "" {
+		t.Fatalf("policy-addresses --retire https://b.example with no process there = exit %d, stdout %q, stderr %q; want exit 0 and its retirement", code, stdout, stderr)
 	}
 	if code, stdout, _ := run(); code != 0 || stdout != a {
 		t.Fatalf("policy-addresses after b's retirement = exit %d, stdout %q; want a alone", code, stdout)
 	}
+	code, stdout, stderr := run("--" + policyAddressesJSONFlag)
+	var document policyInventory
+	if err := json.Unmarshal([]byte(stdout), &document); err != nil || code != 0 || stderr != "" {
+		t.Fatalf("policy-addresses --json = exit %d, stdout %q, stderr %q, %v; want exit 0 and one document", code, stdout, stderr, err)
+	}
+	if len(document.Ended) != 1 || document.Ended[0].Process != "b-2" || document.Ended[0].Serves != "https://b.example" || !document.Ended[0].Proved ||
+		document.Ended[0].RegisteredAt == "" || document.Ended[0].EndedAt == "" || document.Covered.From == "" || document.Covered.To == "" {
+		t.Fatalf("policy-addresses --json covers %+v and names the ends %+v; want both bounds and the proved end of b-2, whose address is gone", document.Covered, document.Ended)
+	}
+	if len(document.Addresses) != 1 || len(document.Addresses[0].Processes) != 1 || document.Addresses[0].Processes[0].RegisteredAt == "" {
+		t.Fatalf("policy-addresses --json names %+v; want a-1 alone, with the time it registered", document.Addresses)
+	}
 	if code, _, stderr := run(retire, "https://b.example"); code != 1 || !strings.Contains(stderr, "no address https://b.example") {
 		t.Fatalf("a second retirement of https://b.example = exit %d, stderr %q; want exit 1 saying there is no such address", code, stderr)
 	}
-	for _, args := range [][]string{{"extra"}, {retire, " "}, {"--" + policyAddressesForceFlag}} {
+	for _, args := range [][]string{{"extra"}, {retire, " "}, {retire, "https://a.example", "--force"}} {
 		if code, _, stderr := run(args...); code != 2 || !strings.Contains(stderr, policyAddressesUsage) {
 			t.Errorf("policy-addresses %q = exit %d, stderr %q; want exit 2 with the usage line", args, code, stderr)
 		}

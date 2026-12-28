@@ -134,6 +134,33 @@ func openStore(t *testing.T, url string) *store.Store {
 	return st
 }
 
+// TestASecondClientKeepsAndCountsWhereTheFirstDoes: a broker whose two policies name two Dispatches has a
+// client of each. The second keeps its answers in the same store, and both count in one series.
+func TestASecondClientKeepsAndCountsWhereTheFirstDoes(t *testing.T) {
+	st := openStore(t, storetest.URL(t))
+	first := projectaccesstest.NewServer(t, nil, keptKinds())
+	second := projectaccesstest.NewServer(t, nil, keptKinds())
+	r := keepingClientOf(first, st)
+	other := projectaccess.New(second.URL, second.Account, nil)
+	other.UseClock(r.clock.read)
+	other.KeepAs(r.client)
+	r.kindOf(t, keptAda, projectaccess.MemberFull, "while both answer")
+	if kind, err := other.MemberKind(t.Context(), keptBob); err != nil || kind != projectaccess.MemberRestricted {
+		t.Fatalf("the second client's MemberKind(%s) = %q, %v; want %s", keptBob, kind, err, projectaccess.MemberRestricted)
+	}
+	keptKind(t, st, keptBob, projectaccess.MemberRestricted, "the second client's read of bob")
+	first.SetDown(true)
+	second.SetDown(true)
+	r.clock.advance(projectaccess.CacheTTL)
+	r.kindOf(t, keptAda, projectaccess.MemberFull, "while the first is down, kept full")
+	if kind, err := other.MemberKind(t.Context(), keptAda); err != nil || kind != projectaccess.MemberFull {
+		t.Fatalf("the second client's MemberKind(%s) while it is down = %q, %v; want the kept %s", keptAda, kind, err, projectaccess.MemberFull)
+	}
+	if got := r.unchecked(t, "full"); got != 2 {
+		t.Errorf(`broker_member_kind_unchecked_total{kept="full"} after one such read by each client = %d; want 2`, got)
+	}
+}
+
 func TestAMemberKindReadDispatchDoesNotAnswerIsAnsweredFromTheKeptKind(t *testing.T) {
 	url := storetest.URL(t)
 	st := openStore(t, url)

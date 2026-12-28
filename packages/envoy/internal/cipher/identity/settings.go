@@ -93,6 +93,14 @@ type IssuerNamingConfig interface {
 
 type ServicingConfig interface {
 	Services() []string
+	// MachineServices is the service each machine's account proves, by the account's address.
+	MachineServices() map[string]string
+	// WithMachinesOf adds the machines that next, the configuration of the process's other policy
+	// generation, lists and this one does not, so one provider reads the tokens of both: which of them
+	// proves a service, and which one, is the deciding policy's to say (policy.Attribution). An
+	// account of both keeps its entry here. left is the accounts it cannot add: those whose entry
+	// fixes a session name that a machine here fixes, since a name belongs to one identity.
+	WithMachinesOf(next ProviderConfig) (merged ProviderConfig, left []string)
 }
 
 type NATSAudienceConfig interface {

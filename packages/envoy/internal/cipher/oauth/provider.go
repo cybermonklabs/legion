@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/policy"
 )
 
 type Config struct {
@@ -42,6 +43,10 @@ type Config struct {
 	Airlock         *AirlockSettings
 	Approve         *ApproveSettings
 	DispatchSignIn  bool
+	// Policy is the broker's policy, which says whether an exchange asks Dispatch about projects
+	// and which entry each minted capability is granted under (policySet). nil decides as one
+	// policy that never changes, which is a test's.
+	Policy *policy.Current
 }
 
 type Provider struct {
@@ -54,6 +59,7 @@ type Provider struct {
 	airlock        *AirlockSettings
 	approve        *ApproveSettings
 	accessLifetime time.Duration
+	policy         *policy.Current
 
 	introspectionNow func() time.Time
 
@@ -198,7 +204,7 @@ func New(c Config, store *oauthstore.Store) (*Provider, error) {
 	}
 	p := &Provider{
 		oauth: provider, store: store, strategy: strategy, exchange: c.Exchange,
-		airlock: c.Airlock, approve: c.Approve, accessLifetime: c.AccessLifetime,
+		airlock: c.Airlock, approve: c.Approve, accessLifetime: c.AccessLifetime, policy: c.Policy,
 		introspectionNow: c.IntrospectionNow,
 		verificationURL:  c.VerificationURL, dispatchSignIn: c.DispatchSignIn, grantTypes: grantTypes,
 		subjectTokenTypes: subjectTokenTypes(cfg.RFC8693TokenTypes, c.Exchange.Registry),
@@ -342,6 +348,7 @@ func (p *Provider) Token(w http.ResponseWriter, r *http.Request, hooks TokenHook
 		extra = session.Extra
 	}
 	var held error
+	var txCtx context.Context
 	if grant == oauth2.GrantTypeDeviceCode {
 		login, err := oauthwire.ReadClaims(extra)
 		var malformed *oauthwire.ClaimsError
@@ -349,10 +356,16 @@ func (p *Provider) Token(w http.ResponseWriter, r *http.Request, hooks TokenHook
 			p.writeError(ctx, w, request, oauth2.ErrServerError.WithWrap(err).WithDebugError(err))
 			return
 		}
-		held = p.heldRefusal(ctx, login.Operator)
-	}
-	txCtx, err := p.store.BeginTX(ctx)
-	if err != nil {
+		ask := func(ctx context.Context) error {
+			held = p.heldRefusal(ctx, login.Operator)
+			return nil
+		}
+		_ = ask(ctx)
+		if txCtx, err = p.beginUnder(ctx, "", ask); err != nil {
+			p.writeError(ctx, w, request, err)
+			return
+		}
+	} else if txCtx, err = p.store.BeginTX(ctx); err != nil {
 		p.writeError(ctx, w, request, oauth2.ErrServerError.WithWrap(err).WithDebugError(err))
 		return
 	}
@@ -448,7 +461,9 @@ func (p *Provider) writeRevocationError(ctx context.Context, w http.ResponseWrit
 	p.oauth.WriteRevocationResponse(ctx, w, err)
 }
 
-func (p *Provider) RegisterPodSession(ctx context.Context, registrar string, verified oauthstore.PodEvidence, podUID, session, jkt string, generation int64) (oauthstore.PodSessionRegistration, error) {
+// RegisterPodSession registers the pod for registrar. under is the policy registrar was checked with
+// (registerUnder).
+func (p *Provider) RegisterPodSession(ctx context.Context, under *policy.Set, registrar string, verified oauthstore.PodEvidence, podUID, session, jkt string, generation int64) (stored oauthstore.PodSessionRegistration, err error) {
 	pods := p.exchange.Registry.Pods()
 	if pods == nil {
 		return oauthstore.PodSessionRegistration{}, fmt.Errorf("%w: this broker serves no pod provider, so it registers no pod", exchange.ErrNoEntry)
@@ -456,7 +471,11 @@ func (p *Provider) RegisterPodSession(ctx context.Context, registrar string, ver
 	if err := pods.Registration(verified.Account, podUID, session); err != nil {
 		return oauthstore.PodSessionRegistration{}, err
 	}
-	return p.store.RegisterPodSession(ctx, registrar, verified, podUID, session, jkt, generation)
+	err = p.registerUnder(ctx, under, func(tx context.Context) (err error) {
+		stored, err = p.store.RegisterPodSession(tx, registrar, verified, podUID, session, jkt, generation)
+		return err
+	})
+	return stored, err
 }
 
 func (p *Provider) ReleasePodSessions(ctx context.Context, registrar string, sessions []string) (int, error) {
@@ -491,6 +510,11 @@ func (p *Provider) writeError(ctx context.Context, w http.ResponseWriter, reques
 		answer.FromContext(ctx).NoteHint(strings.ReplaceAll(refusal.HintField, `"`, "'"))
 	case errors.Is(ctx.Err(), context.Canceled):
 		answer.FromContext(ctx).NoteCallerEnded()
+	case errors.Is(err, policy.ErrPolicyStale):
+		// The answer names no cause (temporarily_unavailable), so the two lines that a count of refusals
+		// around an activation reads do: this one, as the API's routes write it, and the completion line.
+		answer.PolicyAnswerOf(w).NoteUndecided()
+		slog.Warn("broker: OAuth request: the policy is behind the committed revision", "error", oauth2.ErrorToDebugRFC6749Error(err))
 	default:
 		slog.Error("broker: OAuth request failed", "error", oauth2.ErrorToDebugRFC6749Error(err))
 	}

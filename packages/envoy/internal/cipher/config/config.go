@@ -273,6 +273,57 @@ type Config struct {
 	// headers the kind names. Empty (the default) is a deployment with no kinds, no profiles and
 	// no proxy, where every granted secret is released as its value.
 	ProfilesFile string
+	// BROKER_CANDIDATE_PROFILES_FILE: the path of the profiles file of the next profile generation,
+	// in the form of BROKER_PROFILES_FILE. The broker reads it once at start, serves the generation
+	// the committed policy head names, and holds this one ready beside it, so it switches with no
+	// restart once the head moves. A start while the head is already of this file serves this file.
+	// It says how a rollout goes and not what the policy is, so it is no input of the policy
+	// configuration's digest. Empty (the default) holds no next generation ready.
+	CandidateProfilesFile string
+	// BROKER_CANDIDATE_POLICY_SETTINGS_FILE: the path of the policy settings the next profile
+	// generation runs with, one JSON object naming each setting `policy-config settings` prints,
+	// as `policy-config descriptor` reads it. It needs BROKER_CANDIDATE_PROFILES_FILE, and the start
+	// is refused without it. Like that setting, it is no input of the policy configuration's
+	// digest. Every other setting is one for both generations, so set each one that either uses: the
+	// broker leaves the sign-in, judge, project-access and 1Password settings out of the generation
+	// whose own policy settings turn them off, and logs their names. It refuses one that neither
+	// generation uses, except beside a next generation it cannot read or load, whose use of it is
+	// unknown. Empty (the default) keeps this broker's own settings for the next generation.
+	CandidatePolicySettingsFile string
+	// BROKER_CANDIDATE_PROXY_CA_POOL: the pool the next profile generation's intermediate comes
+	// from, in the form of BROKER_PROXY_CA_POOL and under the same root. A pool whose policy names
+	// hosts signs for one generation's hosts alone, so a next generation that binds others needs a
+	// pool of its own. The broker refuses to start with it and no BROKER_CANDIDATE_PROFILES_FILE; one
+	// it cannot use beside this broker's own authority leaves the broker serving with no next
+	// generation ready. Empty (the default) uses BROKER_PROXY_CA_POOL for both.
+	CandidateProxyCAPool string
+	// BROKER_CANDIDATE_AIRLOCK_CA_CERT_FILE, BROKER_CANDIDATE_AIRLOCK_CA_KEY_FILE: the mounted pair
+	// the next profile generation signs with, in the form of BROKER_AIRLOCK_CA_CERT_FILE and
+	// BROKER_AIRLOCK_CA_KEY_FILE and under the same root, for a deployment that mounts an
+	// intermediate, which names one generation's hosts. The same rules hold for them as for
+	// BROKER_CANDIDATE_PROXY_CA_POOL. Empty (the default) uses this broker's own pair for both, as a
+	// deployment that mounts a root does.
+	CandidateAirlockCACertFile string
+	CandidateAirlockCAKeyFile  string
+	// BROKER_POLICY_ACTIVATION_FILE: the path of the activation request the deployment publishes,
+	// which names the next profile generation and every address that must hold it. A serving broker
+	// reads it every five seconds and activates that generation once every process holds it. While
+	// the file is absent, empty or refused, the broker activates nothing. Like the two settings
+	// above, it is no input of the policy configuration's digest. Empty (the default) never
+	// activates one.
+	PolicyActivationFile string
+	// BROKER_PROCESS_LOCK_DIR: a writable directory that lasts as long as the pod and that no other
+	// pod sees, such as an emptyDir mounted in the broker's container alone. Each process locks a
+	// file of its own there until it exits, so the process a crashed container restarts as can prove
+	// that the old one has exited, and takes its row off policy_replicas. Nothing else may write or
+	// delete there: a process whose file is gone cannot be proved to have exited. The start is
+	// refused where the directory cannot be used. Empty (the default) proves nothing, and the row of
+	// a process that crashed blocks every later activation.
+	ProcessLockDir string
+	// AccessDigest identifies the settings that say who may do what here and that no digest of the
+	// policy covers (accessSettings), as this generation holds them. The processes at one address must
+	// agree on it before an activation commits (store.PolicyReplica).
+	AccessDigest string
 	// BROKER_AIRLOCK_LISTEN_ADDR: the address the airlock's proxy port binds, default
 	// 127.0.0.1:13381. It is a second port of the same process, so it is bound and drained with
 	// the API's. Bound only when BROKER_PROFILES_FILE declares a kind or holds a dpop block; a
@@ -2947,6 +2998,14 @@ func Load(getenv func(string) string) (Config, error) {
 		EdgeURL:                          strings.TrimSpace(getenv("BROKER_EDGE_URL")),
 		EdgeMachineLoginURL:              strings.TrimSpace(getenv("BROKER_EDGE_MACHINE_LOGIN_URL")),
 		ProfilesFile:                     getenv("BROKER_PROFILES_FILE"),
+		CandidateProfilesFile:            strings.TrimSpace(getenv("BROKER_CANDIDATE_PROFILES_FILE")),
+		CandidatePolicySettingsFile:      strings.TrimSpace(getenv("BROKER_CANDIDATE_POLICY_SETTINGS_FILE")),
+		CandidateProxyCAPool:             strings.TrimSpace(getenv("BROKER_CANDIDATE_PROXY_CA_POOL")),
+		CandidateAirlockCACertFile:       strings.TrimSpace(getenv("BROKER_CANDIDATE_AIRLOCK_CA_CERT_FILE")),
+		CandidateAirlockCAKeyFile:        strings.TrimSpace(getenv("BROKER_CANDIDATE_AIRLOCK_CA_KEY_FILE")),
+		PolicyActivationFile:             strings.TrimSpace(getenv("BROKER_POLICY_ACTIVATION_FILE")),
+		ProcessLockDir:                   strings.TrimSpace(getenv("BROKER_PROCESS_LOCK_DIR")),
+		AccessDigest:                     accessDigest(getenv),
 		AirlockListenAddr:                orDefault(getenv("BROKER_AIRLOCK_LISTEN_ADDR"), "127.0.0.1:13381"),
 		AirlockTLSListenAddr:             strings.TrimSpace(getenv("BROKER_AIRLOCK_TLS_LISTEN_ADDR")),
 		AirlockTLSCertFile:               strings.TrimSpace(getenv("BROKER_AIRLOCK_TLS_CERT_FILE")),
@@ -3052,6 +3111,18 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 	if len(cfg.ProxyPrivateUpstreams) > 0 && cfg.ProfilesFile == "" {
 		return Config{}, fmt.Errorf("%s needs BROKER_PROFILES_FILE: a private destination takes the allowed requests of the dpop blocks that bind its host, and with no profiles file no proxy block binds it", privateUpstreamSetting)
+	}
+	if cfg.CandidatePolicySettingsFile != "" && cfg.CandidateProfilesFile == "" {
+		return Config{}, errors.New("BROKER_CANDIDATE_POLICY_SETTINGS_FILE needs BROKER_CANDIDATE_PROFILES_FILE: the settings are those the next generation's profiles file is loaded under, and alone they name no generation")
+	}
+	for _, own := range []struct{ setting, value string }{
+		{"BROKER_CANDIDATE_PROXY_CA_POOL", cfg.CandidateProxyCAPool},
+		{"BROKER_CANDIDATE_AIRLOCK_CA_CERT_FILE", cfg.CandidateAirlockCACertFile},
+		{"BROKER_CANDIDATE_AIRLOCK_CA_KEY_FILE", cfg.CandidateAirlockCAKeyFile},
+	} {
+		if own.value != "" && cfg.CandidateProfilesFile == "" {
+			return Config{}, fmt.Errorf("%s needs BROKER_CANDIDATE_PROFILES_FILE: it is what the next generation's certificates are signed with, and alone it names no generation", own.setting)
+		}
 	}
 	cfg.kubernetesServiceHost = getenv("KUBERNETES_SERVICE_HOST")
 	if err := loadProxyChain(&cfg, getenv("BROKER_PROXY_TEST_RENEWAL_MARGIN")); err != nil {

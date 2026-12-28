@@ -1,0 +1,17 @@
+# proxy-watch-interval-raised: the watch reads a grant every fourteen seconds, which leaves one second and
+# not two for the read after a revocation.
+# must fail: TestARevokedGrantsOpenWebSocketEndsWithinFifteenSeconds
+# must fail: TestAnEndedGrantsCallEndsAsAReadOfItAnswers
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/proxy/proxy.go
++++ b/packages/envoy/internal/cipher/proxy/proxy.go
+@@ -70,7 +70,7 @@
+ // a read of the policy version, which is a pointer: the values a pod holds are read again only
+ // once that version has moved. A policy generation that activates is another matter, with a bound of
+ // its own that a slow read does not move (decideWithin).
+-const watchInterval = 13 * time.Second
++const watchInterval = 14 * time.Second // MUTANT
+ 
+ // GrantSource is the reads of requests.Machine the proxy makes: one per connection, one per value
+ // generation of a grant on each pod, and the policy version that says whether what a pod holds was

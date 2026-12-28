@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 
+	"github.com/sjawhar/envoy/internal/cipher/lastcheck"
 	"github.com/sjawhar/envoy/internal/githubappjwt"
 	"github.com/sjawhar/envoy/internal/redirects"
 )
@@ -25,12 +26,20 @@ type AppRequest struct {
 	Path   string
 	Query  url.Values
 	Once   bool
+	// Check, where it is set, is asked once the App's JSON Web Token is signed and a connection to
+	// GitHub is open, and before a byte of the request is written there (lastcheck). Its error keeps
+	// the request from being written and is AppOperation's answer, as ErrAppUnsent.
+	Check func(context.Context) error
 }
 
 var (
 	ErrAppNotBound   = errors.New("the stored source is not the App the binding names")
 	ErrAppUnsigned   = errors.New("no App JSON Web Token could be signed and checked")
 	ErrAppUnanswered = errors.New("GitHub gave the App operation no answer")
+	// ErrAppUnsent is an App operation whose AppRequest.Check refused it where it was about to be
+	// written. GitHub got nothing, or it was a read whose kept connection ended with no answer, which
+	// net/http was about to send again itself, or one whose reused token GitHub had just refused.
+	ErrAppUnsent = errors.New("the App operation was not sent")
 )
 
 func (m GitHubApp) AppOperation(ctx context.Context, app AppSource, request AppRequest) (*http.Response, error) {
@@ -68,8 +77,11 @@ func (m GitHubApp) AppOperation(ctx context.Context, app AppSource, request AppR
 		m.logger().Warn(AppOperationUnrenewedMessage, "app", appID, "method", request.Method, "path", request.Path, "error", err)
 		return response, nil
 	}
+	// GitHub refused the first send, so it did nothing for it. Where the check refuses the second, the
+	// caller decides the operation again, as it does one of which nothing was sent.
+	again, err := m.sendAsApp(ctx, client, request, renewed)
 	response.Body.Close()
-	return m.sendAsApp(ctx, client, request, renewed)
+	return again, err
 }
 
 const AppOperationUnrenewedMessage = "broker: GitHub refused a reused App JSON Web Token and no new one could be signed, so its refusal is the App operation's answer"
@@ -116,11 +128,19 @@ func (m GitHubApp) sendAsApp(ctx context.Context, client *http.Client, request A
 		cancel()
 		return nil, fmt.Errorf("%w: %s %s: %w", ErrAppUnanswered, request.Method, request.Path, err)
 	}
+	var check *lastcheck.Check
+	if request.Check != nil {
+		outbound, check = lastcheck.Arm(outbound, request.Check)
+	}
 	response, err := client.Do(outbound)
 	if err != nil {
-		err = AppFailure(attempt, ErrAppUnanswered, request, err)
-		cancel()
-		return nil, err
+		defer cancel()
+		if check != nil {
+			if refusal, _ := check.Refusal(); refusal != nil {
+				return nil, fmt.Errorf("%w: %s %s: %w", ErrAppUnsent, request.Method, request.Path, refusal)
+			}
+		}
+		return nil, AppFailure(attempt, ErrAppUnanswered, request, err)
 	}
 	response.Body = attemptBody{ReadCloser: response.Body, cancel: cancel}
 	return response, nil

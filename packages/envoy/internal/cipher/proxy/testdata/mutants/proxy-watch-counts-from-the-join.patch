@@ -1,0 +1,16 @@
+# proxy-watch-counts-from-the-join: a grant's first watch read comes one interval after its call was sent,
+# however long before that the call's own read of the grant was.
+# must fail: TestAWatchCountsFromTheReadThatAdmittedItsCall
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/proxy/carried.go
++++ b/packages/envoy/internal/cipher/proxy/carried.go
+@@ -202,7 +202,7 @@
+ 	w.mu.Lock()
+ 	w.seq++
+ 	call.joined = w.seq
+-	call.presented = s.joinLocked(info.read, presented.GrantID, info.password, presented.Operator, call)
++	call.presented = s.joinLocked(now, presented.GrantID, info.password, presented.Operator, call)
+ 	call.handled = call.presented
+ 	if info.handledBy != "" {
+ 		call.handled = s.joinLocked(info.read, info.grant.GrantID, info.handledBy, info.grant.Operator, call)

@@ -93,6 +93,7 @@ func (f *fakeGrants) ProxyGrantsOfEnrollment(_ context.Context, enrollmentID, ex
 			return nil, err
 		}
 		seen[conn.GrantID] = true
+		conn.Policy = f.policyLocked()
 		live = append(live, conn)
 	}
 	slices.SortFunc(live, func(a, b requests.AirlockConnection) int { return strings.Compare(a.GrantID, b.GrantID) })

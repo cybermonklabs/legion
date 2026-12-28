@@ -499,6 +499,37 @@ func TestA401OnACachedJWTSignsAgainOnce(t *testing.T) {
 	}
 }
 
+// TestAnAppOperationWhosePolicyMovesAsItsTokenIsRenewedIsUnsent: GitHub refuses the reused token of a
+// read, and the policy has moved once a new one is signed. The answer is the check's refusal, by which
+// the caller decides the read again, and not GitHub's 401 to a token this process had yet to renew.
+//
+// Control: secrets-moved-policy-answers-the-old-401, which answers that 401.
+func TestAnAppOperationWhosePolicyMovesAsItsTokenIsRenewedIsUnsent(t *testing.T) {
+	t.Parallel()
+	r := newKMSRig(t)
+	minted, err := r.mint(t.Context(), kmsVersion(1), t)
+	mintedAcme(t, minted, err)
+	_, accepted := r.github.take()
+	r.github.revoke(accepted[0])
+	moved := errors.New("the policy moved")
+	checks := 0
+	source := kmsSecretOf(kmsVersion(1))
+	response, err := r.app.AppOperation(t.Context(),
+		secrets.AppSource{Name: source, Type: policy.TypeGitHubAppKMS, Value: kmsAppValue(t, kmsAppID, kmsVersion(1)), AppID: kmsAppID},
+		secrets.AppRequest{Method: http.MethodGet, Path: "/app", Check: func(context.Context) error {
+			if checks++; checks > 1 {
+				return moved
+			}
+			return nil
+		}})
+	if response != nil || !errors.Is(err, secrets.ErrAppUnsent) || !errors.Is(err, moved) {
+		t.Fatalf("a read whose policy moved as its token was renewed = %v, %v; want the check's refusal and no answer", response, err)
+	}
+	if calls, _ := r.github.take(); len(calls) != 1 || checks != 2 {
+		t.Fatalf("GitHub received %q over %d checks; want the refused read alone, and a check before each send", calls, checks)
+	}
+}
+
 func TestTheKMSSourceServesNoAppValue(t *testing.T) {
 	t.Parallel()
 	r := newKMSRig(t)

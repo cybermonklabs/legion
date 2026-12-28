@@ -607,10 +607,11 @@ func TestGoogleMintersRetryA503AndAnswerInvalidGrantAtOnce(t *testing.T) {
 	}
 	account := func(retry *secrets.Retry, up *scripted) (secrets.Minted, error) {
 		minter := &secrets.GoogleServiceAccount{
-			BaseURL: up.server.URL, HTTP: up.server.Client(), Source: brokerSource(),
-			Accounts: map[string]string{"GCP_FLEET": serviceAccountEmail}, Retry: retry,
+			BaseURL: up.server.URL, HTTP: up.server.Client(), Source: brokerSource(), Retry: retry,
 		}
-		return minter.Mint(t.Context(), secrets.MintRequest{Name: "GCP_FLEET", Source: "GCP_FLEET", Type: "google-service-account", Value: serviceAccountValue})
+		request := fleetRequest()
+		request.Type = "google-service-account"
+		return minter.Mint(t.Context(), request)
 	}
 	for _, tc := range []struct {
 		name       string

@@ -33,9 +33,10 @@ func (*issuerConfig) GetRotatedGlobalSecrets(ctx context.Context) ([][]byte, err
 // that generates or checks a token or a code calls it first, before the library reads a key: the
 // library answers a key getter's failure as an inactive token at introspection and as
 // invalid_request at a refresh, so an unreadable ring is refused here, as the broker being
-// unavailable, and never reaches it.
+// unavailable, and never reaches it. The context it answers also carries the policy the entry is
+// decided under (pinPolicy).
 func (p *Provider) pinIssuer(ctx context.Context) (context.Context, error) {
-	return p.store.PinIssuer(ctx)
+	return p.store.PinIssuer(p.pinPolicy(ctx))
 }
 
 // issuerRefusal is err as the OAuth error the token, device and revocation endpoints answer it

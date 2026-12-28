@@ -144,9 +144,9 @@ A repeat is a `GITHUB_READ` REST `GET` that GitHub answered `304`, or one of a U
 The operate page's "GitHub calls and repeats" has the rules.
 
 `envoy-broker` with no argument serves.
-It takes nine subcommands in place of serving; one of them, `envoy-broker versions`, is in the
-operate page's "A migration recorded under another file", and `envoy-broker policy-addresses` is
-with the policy head below.
+It takes eleven subcommands in place of serving; one of them, `envoy-broker versions`, is in the
+operate page's "A migration recorded under another file", and `envoy-broker policy-addresses` and
+`envoy-broker policy-activation` are with the policy head below.
 `envoy-broker end-sessions <login>` ends every browser session that login holds on the approval
 page and prints how many it ended;
 it reads the same configuration, binds no listener and applies no migration.
@@ -348,74 +348,155 @@ image's on the old settings file.
 Before serving, the broker commits its complete observed policy under one database head.
 The head binds each profile generation to the exact profile-file and configuration digests;
 a lower generation or equal-generation conflicting digest refuses startup and prints both identities.
-Only a successful complete full load may activate a greater generation, including a rollback.
+A profile generation above the head's, a rollback included, activates only in one explicit
+transaction, which a serving process runs for the activation request the deployment mounts
+(`BROKER_POLICY_ACTIVATION_FILE`); no start, refresh or reread raises the generation, and only a
+database that holds no head takes its first generation from a start's complete full load.
 Three first loads whose starting head moves all refuse startup with the moved-head reason.
-A greater generation activates only once every address the database records has a process ready
-to serve the very snapshot that activates it.
+The request names the candidate by its generation, profile-file digest and configuration digest,
+every address that must hold it, and the apply that asked.
+The activation commits only when the request names exactly the addresses the database records, every
+process registered at them holds that very candidate, a draining one included, one of them at each
+address serves, all of them hold one snapshot of it, and the candidate's full validation began under
+600 seconds ago; otherwise it commits nothing, and the active generation does not move.
+It commits nothing either while two processes at one address were started with different access
+settings: those that say which account, service or workflow may do what, who is in a group, who
+decides for a person, whose tokens the broker takes and what it may reach for a caller, and that
+neither digest covers.
+`BROKER_SERVICES`, `BROKER_POD_REGISTRARS`, `BROKER_API_ACCOUNTS`, `BROKER_SESSION_HANDOVERS`,
+`BROKER_SESSION_ACCOUNT_PAIRS` and `BROKER_SIGNIN_DOMAIN` are among them (`accessSettings` in
+`internal/cipher/config` is the list, and a test there holds every other setting to a reason).
+Each process records one digest of them, and a process keeps what it was started with until it exits,
+so an entry that a roll takes away is gone at an address only once every process of the roll before
+has stopped.
+The receipt keeps the digest of each process it counted.
+A process that starts after the commit, and whose deployment still gives it that policy as its
+candidate, must match the digest of its address there, or its start fails: it is of an earlier roll,
+and no activation compares it any more.
+A process given the policy as its own is not compared, so a deployment changes these settings freely
+from the apply that follows the activation.
+Two addresses are not compared, since two deployments of one policy can give different accounts
+access: a roll that takes an entry away must reach each deployment that has it.
+The database refuses a head of a higher generation that no receipt names, so a process of an earlier
+release that starts at one fails its start and raises nothing.
+It writes its receipt in the same transaction, and the same request again answers that receipt and
+commits nothing more.
 `policy_addresses` records each address a process has served the database at: the scheme and host
 of its `BROKER_PUBLIC_URL`, lowercased, the scheme's own port left out, and nothing else.
 An address stays until `envoy-broker policy-addresses --retire <address>` takes it off; a process
-that stops, or whose row ages out, takes no address off.
-Each process records its row in `policy_replicas` (its address, generation, profile-file digest,
-configuration digest and the snapshot digest of the load it holds or serves) as the last step
-before it serves, once everything of its start that can fail has succeeded: its listeners bound,
-the NATS auth service started, its proxy holding an intermediate.
-It beats the row every five seconds; the row is live for fifteen seconds after its last beat, and a
-process that stops deletes it.
-A commit of a greater generation waits while a recorded address has no live row of the candidate's
-generation, both digests and snapshot.
-A process whose first load would commit such a generation is staged instead: it keeps that load,
-its values and groups read, as its prepared candidate, publishes nothing of it (its catch-up after
-the LISTEN prepares it again), records its row, and logs `broker: waiting to activate this
-process's profile generation until every serving address has a process of it` with `generation`,
-`snapshot`, `addresses` and, for each address, the identities of its live processes (`running`),
-again whenever those change.
-It serves nobody and answers no health check on its API port; its metrics port answers, so its
-liveness and startup probes pass.
-It asks again every five seconds.
-Once no address waits, one staged process commits its prepared snapshot and every other adopts
-it, each publishing the load it holds with no read of the secret store, and serves.
-The exception: when a serving process of the new generation commits another revision (a reread,
-or its five-minute reload) before a staged process has adopted, that process holds a snapshot that
-is no longer the head and reloads from the secret store before it serves, as any serving process
-does when a peer moves the head; its address's old processes answer the retried `POLICY_STALE`
-until that reload succeeds.
-A staged process prepares a new candidate when its own is two minutes old (it offers and commits
-none older; a commit still waiting for the head's lock at that age is rolled back), when its own is
-no full load (the store answered from its last result), when the addresses offer different
-snapshots of one generation (the store moved between their loads; at most once a beat, until they
-meet), and when the head moves at the old generation.
-The two minutes are each process's own bound on what it offers and commits: the commit's gate
-checks that a peer's row is live and offers the snapshot, not how old the peer's load is, so a
-counted offer is bounded by the peer's own deadline and the moment its withdrawal takes.
-The head a commit validates carries the committer's own observation time.
-Before it loads, it withdraws its offer under the head's lock, so no commit counts a snapshot it is
-replacing, and it adopts the head with no load where that snapshot has already won; while a load
-fails its offer stays withdrawn.
-A withdrawal that fails leaves the offer and the candidate as they are: the process adopts the
-head where its snapshot won, and tries the withdrawal again after five seconds.
-Its first signal ends the wait, and it exits having served nobody, its row deleted.
-Until then the old processes go on deciding under the head they reach.
-Once the head moves, an old process answers each decision `503 POLICY_STALE`, which clients retry.
+that stops takes no address off.
+Each process records its row in `policy_replicas` (its pod, its address, and the generation,
+profile-file digest, configuration digest and snapshot digest of the policy it serves and of the
+candidate it holds) as the last step before it serves, once everything of its start that can fail
+has succeeded: its listeners bound, the NATS auth service's keys read and its connection opened, its
+proxy holding an intermediate.
+The NATS auth service subscribes only after that, so the hub asks no process that may still be refused.
+It beats the row every five seconds, and the row is live for fifteen seconds after its last beat.
+A beat writes no row that is gone: it proves then that the row is, and the process registers again
+with every check of a start before it takes another request, a proxied call or an answer to the hub
+included.
+It exits where it is refused, or where the database gives no answer within five seconds.
+A beat that fails otherwise says nothing of the row and changes nothing.
+A row that is not live refuses an activation, since its age does not prove that its process cannot
+still answer, and neither age nor an operator takes it off.
+It leaves in two ways only: its process stops cleanly, or the process is proved to have exited.
+A clean stop takes the row off once every handler of the process has returned; a process that stops
+while one still runs leaves its row and says so at ERROR.
+The proof of exit is a file lock: with `BROKER_PROCESS_LOCK_DIR` set, a process locks a file of its
+own there before it records its row, and holds the lock until the kernel ends it.
+The next process of the same pod, which a restarted container is, takes off each silent row of its
+pod whose lock it finds free, and leaves one whose lock is held, missing or replaced.
+The directory must be writable, last as long as the pod and be seen by no other pod or container, as
+an `emptyDir` mounted in the broker's container alone is; nothing else may write or delete there, and
+a broker that cannot use it does not start.
+Three rows cannot be proved, and each blocks every later activation: that of a process that ran
+without the setting, that of a pod that was lost or killed as a whole, since no process of it comes
+back, and that of a process whose file was deleted.
+Migration 0073 does not run while a recorded process is silent, since an older release's process
+holds no lock: the start that runs it fails and names the process, and the running release goes on
+unchanged.
+A process serves the active generation and holds the candidate beside it: a second complete policy,
+under the greater generation's profiles file and configuration, that it publishes nowhere and
+decides nothing by.
+Where the candidate reads the same secret store as the policy served, it is prepared from what that
+policy has listed, as the process starts and again at each later validation of the head, and lists
+nothing.
+A candidate of another store lists that store at the start, and again only while an activation
+request waits for it or another process holds another listing of it.
+A preparation that fails leaves the candidate the process holds and the policy it serves as they are.
+A candidate that cannot be read or loaded does not stop a process whose active generation is the
+head's: it serves, offers no candidate, and an activation waits for it.
+When the head moves to the candidate, each process switches to it with no restart and no refusal,
+and logs
+`broker: this process now serves the profile generation it had prepared`.
+Where the head is already a later revision of that generation, it takes the sources that changed from
+the head's own record, and asks the secret store for them only where that record does not give the
+head's digest, so it switches while the store is down.
+So a rollout stages no process and makes none answer `503 POLICY_STALE`: a process that does not
+hold the candidate keeps the activation from committing, and every process goes on deciding under
+the head.
+A process that cannot hold the committed head all the same, as when the load that would take it
+there fails, answers each decision `503 POLICY_STALE`, which clients retry, or `500 INTERNAL` on a
+route that does not declare that code, or `503 temporarily_unavailable` on an OAuth route.
 Its `GET /healthz` answers `503 POLICY_STALE` too once a beat reads, at its own address, a process
-of the new head marked `serving`: one whose API has answered its own `GET /healthz` 200, and that
-has not begun to drain.
-Readiness then moves its address's traffic to that process; a database row does not say when
-Kubernetes has added the new pod's endpoint, but the old pod leaves only after its own readiness
-probe has failed, which takes longer than the new pod's first probe.
-A Deployment rolled alone, with the other still at the lower generation, completes only once the
-other rolls too.
+of that head marked `serving`: one whose API has answered its own `GET /healthz` 200, and that has
+not begun to drain; readiness then hands its address's traffic to the processes that can serve.
+A Deployment rolled alone, with the other holding no candidate, activates nothing until the other
+holds it too.
 This holds once every serving process runs a release that records its row: a process of an earlier
-release records no address, so roll such a release with the profiles file and the configuration
-unchanged before a change that takes a greater generation.
+release records no address, so no activation counts it; roll such a release with the profiles file
+and the configuration unchanged before a change that takes a greater generation.
 `envoy-broker policy-addresses` prints each recorded address, `live=<n>` beside it, and an indented
-line for each of its live processes (`generation`, `profile_file`, `configuration`, `snapshot`,
-`serving`).
-With `--retire <address>` it takes that address and its rows off and exits 0; it exits 1 when the
-database holds no such address, or when the address has a live process, unless `--force` is also
-given, since that process records the address again at its next beat.
-It reads `BROKER_DATABASE_URL` alone, binds nothing and migrates nothing; a usage error exits 2
-and a database error 3.
+line for each process there: a live one with the policy it serves (`generation`, `profile_file`,
+`configuration`, `snapshot`, `serving`), and one that has stopped beating as `silent since <time>`,
+which an activation waits for until it is resolved.
+With `--json` it prints one RFC 8785 line in place of those: `identity_version` 1, `read_at` and
+`addresses`, each address's `serves` and `processes`, every process registered there, live or not.
+A process names `process`, `pod` (its pod's name, which its log lines carry as
+`resource.labels.pod_name`), `serves`, the policy it serves (`active_generation`,
+`active_profile_file_digest`, `active_configuration_digest`, `active_snapshot_digest`), the
+candidate it holds (`prepared_generation`, `prepared_profile_file_digest`,
+`prepared_configuration_digest`, `prepared_snapshot_digest`, `prepared_at`), `serving`, `draining`,
+`registered_at`, `seen_at` and `live`.
+The document also holds `ended`, every process whose row has left the table (`process`, `serves`,
+`pod`, `registered_at`, `ended_at` and `proved`, whether the process's clean stop or its free lock proved
+that it answers nothing any more), and `covered`, the time from `from` to `to`, on the database's clock,
+in which `ended` misses none.
+`from` is empty where the triggers that write that record are off, or on a standby.
+A proved end leaves the list after 48 hours, which moves `from` up; one that is not proved stays.
+Both generations are base-10 strings and each time is an RFC 3339 UTC time; the `prepared_` digests
+and `prepared_at` are `""` for a process that holds no candidate.
+With `--prepared-for <request file>`, the activation request the apply renders, it also answers
+whether every address the request names is prepared: a last line `request <id> prepared=<bool>`, or
+the members `request_id`, `prepared` and `waiting` of the `--json` line, `waiting` saying of each
+process and address that is not ready why it is not.
+It exits 0 when every address is prepared, and 1, saying the same on stderr, when one is not or
+when the database records other addresses than the request names.
+With `--served <request file>` it answers in the same form, `served` in place of `prepared`, whether
+every registered process, a draining and a silent one included, serves the generation and both
+digests the request names, and each address it names has a process: 0 when all do, 1 when one does not
+yet.
+An inventory that holds nothing never exits 0: with no address recorded, or no process at any
+recorded address, it says on stderr that the answer is UNKNOWN and which read found nothing, the
+addresses or the processes at them, and exits 3.
+The request file is held to exactly its members before any database read: a file that is not one
+JSON object, a missing, extra or mistyped member, another `request_version`, a `generation` that is
+not a base-10 string above zero, and `addresses` that is empty, holds an empty address or names one
+twice each exit 2 naming the member.
+With `--retire <address>` it takes that address off and exits 0; it exits 1 when the database holds
+no such address, or when any process is registered at it, a silent one included. No flag takes a
+process off.
+It reads no broker setting but `BROKER_DATABASE_URL`, binds nothing and migrates nothing; a usage
+error or a `BROKER_DATABASE_URL` it refuses exits 2 and a database error 3.
+`envoy-broker policy-activation --request <request id>`, or `--request-file <request file>` for the
+id that file holds, prints the receipt the activation of that request left, on one RFC 8785 line:
+`identity_version` 1, `request_id`, `generation`, `profile_file_digest`, `configuration_digest`,
+`snapshot_digest`, `revision`, `committed_at`, `apply` (`repository`, `commit`, `workflow_run`,
+`attempt`), `addresses`, and `processes`, the `process`, `pod`, `serves` and `snapshot_digest` of
+each process the activation counted; `generation` and `revision` are base-10 strings.
+It exits 0 with the receipt, 1 when no activation of that request has committed, 2 on a usage error
+or a request file it refuses, and 3 on a database error; it reads the one setting `policy-addresses`
+reads, binds nothing and migrates nothing.
 Each adoption writes `broker: policy revision` with one `identity` field holding the canonical
 nine-member identity string; a later validation of that same revision writes no new adoption line.
 `broker_policy_revision` is the exact integer revision this process adopted.
@@ -438,14 +519,20 @@ revision on each request it denies.
 A process that finds the head moved runs the operation again: with no load where the operation is
 neither an approval nor a release and the process already serves the head's revision, and otherwise
 after it loads once; one still behind after that load, or whose generation or configuration cannot
-reach the head, answers `503 POLICY_STALE` and commits nothing.
+reach the head, commits nothing and answers `503 POLICY_STALE`, or `500 INTERNAL` where its route does
+not declare that code, as a revoke, a dismissal and a cancel do not.
 The sweep's denial takes no load: a process behind the head, or one that cannot reach it, denies
 nothing in that sweep and logs `broker sweeper: denied no pending request, since this pod is behind
 the committed policy head; they are left to the pods at the head` at INFO.
+An operation that an activation overtakes on a process that holds the new policy ready is not
+refused for it: it starts again under that policy, with one load of its own there.
 Approvals and releases also refuse with `POLICY_STALE` at once, with no load, when the process
 holds the head's revision and the head's shared full validation began 600 seconds ago or more;
 a process behind the head takes its one catch-up load first, whose full load validates the head
 anew where the store did not hold its List, so its operation usually goes through.
+A process that has switched since that validation began takes the load in place of the refusal: an
+activation carries the time its candidate was loaded, which can be close to the bound, and each
+switch to one two minutes old or older starts a full load at once.
 When no full load validated the head, they take the one catch-up load and refuse only if the head
 is still unvalidated or moved again after it; creation, reuse and denials keep every other check
 but not that bound.
