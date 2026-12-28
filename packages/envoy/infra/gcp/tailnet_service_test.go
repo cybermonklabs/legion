@@ -339,7 +339,7 @@ func TestTailnetServiceIsReadyOnlyOnceApproved(t *testing.T) {
 func TestTailnetServiceRecoversAStuckAdvertisement(t *testing.T) {
 	t.Parallel()
 	r := newTailnetRig(t, tailnetRigNode)
-	pollsOf40s := fmt.Sprintf(`if [ "$1" = %d ]; then now=$((now + 35)); echo "$now" >"$d/clock"; fi`, tailnetAdvertiserPeriodSeconds)
+	pollsOf40s := fmt.Sprintf(`if [ "$1" = %d ] && [ -e "$d/advertised" ]; then now=$((now + 35)); echo "$now" >"$d/clock"; fi`, tailnetAdvertiserPeriodSeconds)
 	r.hook(t, pollsOf40s)
 	ev, out := r.run(t, 4*tailnetAdvertiseStuckSeconds+2*tailnetDrainPauseSeconds+60)
 	advertise := tailnetIndexOf(ev, 0, tailnetAdvertiseCall)

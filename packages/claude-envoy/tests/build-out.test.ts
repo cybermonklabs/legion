@@ -56,9 +56,8 @@ test("--out copies the skills as files, not links, and generates each role's plu
 
 test("--out ships the Codex role server apart from the dist copied into codex-envoy", async () => {
   const bundle = "codex-role-server.js"
-  const entry = join(copy, bundle)
+  const entry = join(copy, "legion", bundle)
   expect(existsSync(join(out, "dist", bundle))).toBe(false)
-  await cp(join(out, "legion", bundle), entry)
   const run = Bun.spawn([process.execPath, "--no-install", entry, "register"], {
     cwd: scratch,
     env: { ...NO_TRANSPILER_CACHE, HOME: scratch },

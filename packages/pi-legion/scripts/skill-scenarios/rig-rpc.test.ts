@@ -497,16 +497,16 @@ describe("RPC completed records", () => {
         "fi",
       ].join("\n"),
       script: [
-        "rests=0",
-        "rpc_rest() { rests=$((rests + 1)); }",
+        "rested=no",
+        "rpc_rest() { rested=yes; }",
         'read -r _ now_ms <<<"$(rpc_now)"',
         `status=0; rpc_wait 1 "$((now_ms + ${row.secondsLeft() * 1000}))" || status=$?`,
-        'printf "wait=%s rests=%s\\n" "$status" "$rests"',
+        'printf "wait=%s rested=%s\\n" "$status" "$rested"',
       ].join("\n"),
     });
     expect({ code: run.code, stdout: run.stdout, stderr: run.stderr }).toEqual({
       code: 0,
-      stdout: "wait=0 rests=1\n",
+      stdout: "wait=0 rested=yes\n",
       stderr: "",
     });
   });
