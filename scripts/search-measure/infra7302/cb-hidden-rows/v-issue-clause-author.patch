@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/dispatch/access/items.go
++++ b/packages/envoy/internal/dispatch/access/items.go
+@@ -3,7 +3,8 @@
+ import "fmt"
+ 
+ func IssueProjectClause(keyExpr, viewerParam string) string {
+-	return clause("IssueProjectClause", ProjectClause(issueProjectSQL(keyExpr), viewerParam))
++	return clause("IssueProjectClause", "("+ProjectClause(issueProjectSQL(keyExpr), viewerParam)+
++		" or exists (select from issues clause_author where clause_author.key = "+keyExpr+" and clause_author.created_by->>'kind' = 'user'))")
+ }
+ 
+ func ItemOwnerClause(issueExpr, artifactExpr, viewerParam string) string {
