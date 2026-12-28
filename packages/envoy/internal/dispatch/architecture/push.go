@@ -20,7 +20,7 @@ const (
 	eventRefusedMessage           = "dispatch architecture: an event reached the importer after it began to close; this process does not import the source for it"
 	importedAfterEventMessage     = "dispatch architecture: imported after an event"
 	importAfterEventFailedMessage = "dispatch architecture: import after an event failed"
-	importRetryMessage            = "dispatch architecture: import after an event failed on GitHub; trying it again"
+	importRetryMessage            = "dispatch architecture: import after an event failed on GitHub; trying once more"
 	eventsUncoveredMessage        = "dispatch architecture: the process stopped before an import covered these events; the next process's start pass imports a source whose push mark no import cleared"
 )
 
@@ -34,7 +34,7 @@ const markDueTimeout = 5 * time.Second
 
 const (
 	pushRetries   = 4
-	pushRetryWait = 30 * time.Second
+	pushRetryWait = 45 * time.Second
 )
 
 type pushedSource struct {
