@@ -25,6 +25,7 @@ import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
 import { captureEnvironment } from "@legion/test-fixtures/environment";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { processEnded } from "@legion/test-fixtures/process-end";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled, timeLeft } from "@legion/test-fixtures/wait";
 import { procmgr } from "@oh-my-pi/pi-utils";
 import {
@@ -41,6 +42,8 @@ import {
 function scratch(): string {
   return mkdtempSync(join(tmpdir(), "typed-shell-test-"));
 }
+
+const makeDirectory = temporaryDirectories("typed-shell-test");
 
 function alive(pid: number): boolean {
   try {
@@ -372,20 +375,15 @@ describe("running a person's command", () => {
   test.if(process.platform === "linux")(
     "names a signal Bun gives as a number, in a report Dispatch reads as complete",
     async () => {
-      const directory = scratch();
-      try {
-        const result = await runShellCommand("kill -36 $$", {
-          cwd: directory,
-          limitMs: deadlineLimitMs(),
-        });
-        expect(result.status).toBe("The command was killed by 36.");
-        const report = shellCommandReport("!kill -36 $$", result);
-        expect(completedShellOutput(report, "!kill -36 $$")).toBe(
-          "The command printed nothing.\n\nThe command was killed by 36."
-        );
-      } finally {
-        rmSync(directory, { recursive: true, force: true });
-      }
+      const result = await runShellCommand("kill -36 $$", {
+        cwd: makeDirectory(),
+        limitMs: deadlineLimitMs(),
+      });
+      expect(result.status).toBe("The command was killed by 36.");
+      const report = shellCommandReport("!kill -36 $$", result);
+      expect(completedShellOutput(report, "!kill -36 $$")).toBe(
+        "The command printed nothing.\n\nThe command was killed by 36."
+      );
     }
   );
 
