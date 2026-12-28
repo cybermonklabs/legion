@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/dispatch/api/delivery_settings_privacy_test.go	2026-12-28 10:33:50.529388293 +0000
++++ b/packages/envoy/internal/dispatch/api/delivery_settings_privacy_test.go	2026-12-28 10:34:25.196359429 +0000
+@@ -716,7 +716,6 @@
+ 	}
+ 	// Pull request 46 names the repository for CARDHIDE. A member outside CARDHIDE then reads the runs there only while a
+ 	// project they see holds the repository, and pull request 45's run only once its words are read.
+-	seedExec(t, f.database, "let CARDOPEN hold the repository", `update projects set default_repo = $1 where key = 'CARDOPEN'`, settings.DeployRepo)
+ 	for _, pull := range []struct {
+ 		number      int
+ 		head, issue string

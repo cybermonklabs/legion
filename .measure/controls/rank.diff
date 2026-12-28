@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/merge_bot.go	2026-12-28 10:34:24.277360194 +0000
++++ b/packages/envoy/internal/dispatch/api/merge_bot.go	2026-12-28 10:34:29.480355862 +0000
+@@ -193,7 +193,7 @@
+ }
+ 
+ func mergeBotSees(viewer model.Viewer, rank mergewindow.DeliveryRank) bool {
+-	if rank.IssueKey == "" && rank.Project == "" {
++	if rank.Project == "" {
+ 		return true
+ 	}
+ 	return viewer.All || slices.Contains(viewer.Sees, rank.Project)

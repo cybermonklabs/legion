@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/dispatch/api/delivery_settings_privacy_test.go	2026-12-28 10:33:50.529388293 +0000
++++ b/packages/envoy/internal/dispatch/api/delivery_settings_privacy_test.go	2026-12-28 10:34:27.283357691 +0000
+@@ -731,7 +731,6 @@
+ 	if err := delivery.UpsertPullRequest(t.Context(), f.database.Pool, delivery.DeliveryPullRequest{
+ 		Repo: settings.DeployRepo, Number: 45, Title: visible + ": check work", URL: "https://github.com/acme/widgets/pull/45",
+ 		Author: "octocat", CreatedAt: &started, MergedAt: new(started.Add(time.Hour)), IssueKey: &visible,
+-		Attribution: &delivery.AttributionInputs{TitleKeys: []string{visible}, HeadRepo: &settings.DeployRepo},
+ 	}); err != nil {
+ 		t.Fatal(err)
+ 	}

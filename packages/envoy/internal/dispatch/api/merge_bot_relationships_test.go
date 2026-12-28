@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/attributiontext"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -28,7 +29,7 @@ func TestAMergeBotAnswerListsNoHiddenPullRequest(t *testing.T) {
 	handler, database, deps := newTestServer(t, testServerOptions{mergeWindowRepos: []string{"acme/widgets"}})
 	seedPeople(t, database, "alice", "bob")
 	createTestProject(t, handler, "PRIV")
-	createTestProject(t, handler, "OPEN")
+	createPlainIssue(t, handler, "OPEN")
 	seedExec(t, database, "a visible project that holds the repository", `update projects set default_repo='acme/widgets' where key='OPEN'`)
 	seedExec(t, database, "private member snapshot", `update projects set owner='alice', visibility='private' where key='PRIV'`)
 	seedMember(t, database, deps, "limited-aggregates@example.com", "restricted", "PRIV")
@@ -112,29 +113,45 @@ func TestAMergeBotAnswerListsNoHiddenPullRequest(t *testing.T) {
 	}
 	read("bob", "repo=acme/widgets&day=not-a-day", http.StatusBadRequest)
 
-	batchesOf := func(login string) (batches int) {
+	readLog := func(login string) (batches, ofOpen int) {
 		t.Helper()
-		response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/events?project=OPEN&limit=200", nil, login)
+		response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/events", nil, login)
 		if response.Code != http.StatusOK {
-			t.Fatalf("read the events of OPEN as %s: %d %s", login, response.Code, response.Body)
+			t.Fatalf("read the event log as %s: %d %s", login, response.Code, response.Body)
 		}
 		var page struct {
+			Limit int `json:"limit"`
 			Items []struct {
-				Type string `json:"type"`
+				Type    string `json:"type"`
+				Project string `json:"project"`
 			} `json:"items"`
 		}
 		if err := json.Unmarshal(response.Body.Bytes(), &page); err != nil {
 			t.Fatal(err)
 		}
+		if len(page.Items) >= page.Limit {
+			t.Fatalf("%s's page of the log is full with %d events, so a batch can stand behind it", login, len(page.Items))
+		}
 		for _, event := range page.Items {
-			if event.Type == mergebotstore.GroupRecordedEventType {
+			switch {
+			case event.Type == mergebotstore.GroupRecordedEventType:
 				batches++
+			case event.Project == "OPEN":
+				ofOpen++
 			}
 		}
-		return batches
+		return batches, ofOpen
 	}
-	if outsider, member := batchesOf("bob"), batchesOf("alice"); outsider != 0 || member != 2 {
-		t.Errorf("the log of OPEN gives the outsider %d events of batches and the member of every project %d, want none, also of the batch that the outsider reads whole, and 2", outsider, member)
+	// An open transaction holds back the events after it from every reader, so the outsider reads the log once the member
+	// was given both batches.
+	var member int
+	horizontest.PollInProcess(t, "the event of each batch in the log of the member of every project", database, func() bool {
+		member, _ = readLog("alice")
+		return member >= 2
+	})
+	if outsider, ofOpen := readLog("bob"); outsider != 0 || ofOpen == 0 || member != 2 {
+		t.Errorf("the log gives the outsider %d events of batches beside %d others of OPEN, and the member of every project %d of batches; want none, also of the batch that the outsider reads whole, beside at least one, and 2",
+			outsider, ofOpen, member)
 	}
 
 	for minute, entries := range []string{
@@ -248,22 +265,23 @@ func TestARankThatNamesAnIssueAndNoProjectIsRedactedWhileAProjectIsPrivate(t *te
 		t.Fatalf("record the batch: %t, %v", recorded, err)
 	}
 	stagingDayRow(t, database, "acme/widgets", day, members)
-	requireKey := func(login, state, want string) {
+	requireNoKey := func(state string) {
 		t.Helper()
 		for route, rows := range map[string]string{"groups": "groups", "staging": "stagings"} {
-			found := botDayJSON(t, handler, route, login, "repo=acme/widgets&day=2026-12-07")[rows].([]any)
+			found := botDayJSON(t, handler, route, "bob", "repo=acme/widgets&day=2026-12-07")[rows].([]any)
 			if len(found) != 1 || len(found[0].(map[string]any)["members"].([]any)) != 1 {
-				t.Fatalf("%s, %s reads the %s %v, want one with its one member", state, login, rows, found)
+				t.Fatalf("%s, bob reads the %s %v, want one with its one member", state, rows, found)
 			}
 			rank := found[0].(map[string]any)["members"].([]any)[0].(map[string]any)["rank"].(map[string]any)
-			if rank["issue_key"] != want || rank["has_issue"] != true {
-				t.Errorf("%s, %s reads the rank %v of %s, want the issue key %q", state, login, rank, route, want)
+			if rank["issue_key"] != "" || rank["has_issue"] != true {
+				t.Errorf("%s, bob reads the rank %v of %s, want an issue without its key", state, rank, route)
 			}
 		}
 	}
-	requireKey("bob", "with every project public", "PRIV-8")
+	// A rank is judged by its project alone, so one that holds none gives its key to nobody, whatever is public.
+	requireNoKey("with every project public")
 	seedExec(t, database, "a private project", `update projects set owner = 'alice', visibility = 'private' where key = 'PRIV'`)
-	requireKey("bob", "with PRIV private", "")
+	requireNoKey("with PRIV private")
 }
 
 // Every input of the delivery row is set and names nothing, so the pull request counts as read and claims no issue.
