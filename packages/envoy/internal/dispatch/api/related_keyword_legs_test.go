@@ -81,7 +81,7 @@ func TestTheRelatedChecksKeywordMatchReadsAStatusCommentAsItsReaderReadsIt(t *te
 	}
 	match := func(word string) relatedMatches {
 		t.Helper()
-		matches, err := relatedMatchKeywords(t.Context(), rig.database.Pool, brokerTestProject, viewer, terms(word))
+		matches, err := relatedMatchKeywords(t.Context(), rig.database.Pool, brokerTestProject, viewer, terms(word), nil)
 		if err != nil {
 			t.Fatalf("match %q: %v", word, err)
 		}

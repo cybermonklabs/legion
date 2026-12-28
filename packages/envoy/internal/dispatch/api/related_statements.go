@@ -17,7 +17,7 @@ const (
 
 var (
 	relatedKeywordMatchesQuery = relatedMatchesQOpener(relatedMatchesSeen) + relatedTermWeights(3) +
-		relatedKeywordMatches(relatedMatchesSeen) + `select kind, id, written_at, r from keyword_matches`
+		relatedKeywordMatches(relatedMatchesSeen) + `select kind, id, issue_key, written_at, r from keyword_matches`
 	relatedKeywordQuery          = relatedOpener(9, relatedKeywordSeen) + searchQueryBody(relatedKeywordLegs, relatedFusedSQL, "", relatedKeywordSeen)
 	relatedKeywordExcludingQuery = relatedOpener(9, relatedKeywordExcludingSeen) +
 		searchQueryBody(relatedKeywordLegs, relatedFusedSQL, relatedExcludedOwners(13), relatedKeywordExcludingSeen)
@@ -46,7 +46,7 @@ with q as (select $1::tsquery as tsq, $%d::jsonb as viewer),
 
 func relatedKeywordMatches(seen int) string {
 	return `keyword_matches as (
-  select s.kind, s.id, s.written_at, s.c as r
+  select s.kind, s.id, s.issue_key, s.written_at, s.c as r
     from (` + relatedKeywordCoordination() + `) s, q
    where ` + searchBM25OwnerFilter(searchOneProject, searchViewer) + `
      and ` + refs.VisibleEnd(searchRowKinds, "s.node_kind", "s.node_id", true, searchParam(seen)) + `
@@ -55,14 +55,14 @@ func relatedKeywordMatches(seen int) string {
 }
 
 func relatedKeywordCoordination() string {
-	return `select s.kind, s.id, s.written_at, s.node_kind, s.node_id, sum(w.idf order by w.at) as c
+	return `select s.kind, s.id, s.issue_key, s.written_at, s.node_kind, s.node_id, sum(w.idf order by w.at) as c
       from term_weights w
-     cross join lateral (select s.kind, s.id, s.written_at, s.node_kind, s.node_id from search_items s
+     cross join lateral (select s.kind, s.id, s.issue_key, s.written_at, s.node_kind, s.node_id from search_items s
                           where s.search @@ w.tq and ` + searchOneProject.of("s.project_key") + relatedRawStatusCommentExclusion + `
                          offset 0) s
-     group by s.kind, s.id, s.written_at, s.node_kind, s.node_id
+     group by s.kind, s.id, s.issue_key, s.written_at, s.node_kind, s.node_id
     union all
-    select s.kind, s.id, s.written_at, s.node_kind, s.node_id, sum(w.idf order by w.at)
+    select s.kind, s.id, s.issue_key, s.written_at, s.node_kind, s.node_id, sum(w.idf order by w.at)
       from (select c.id, c.body from public.comments c
              where ` + searchStatusProjectFilterSQL(searchViewer) + `
                and c.deleted_at is null and ` + searchStatusCommentAuthorSQL("c.author") + `
@@ -74,7 +74,7 @@ func relatedKeywordCoordination() string {
                          offset 0) projected
       join term_weights w on projected.search @@ w.tq
      where ` + searchOneProject.of("s.project_key") + `
-     group by s.kind, s.id, s.written_at, s.node_kind, s.node_id
+     group by s.kind, s.id, s.issue_key, s.written_at, s.node_kind, s.node_id
     offset 0`
 }
 
