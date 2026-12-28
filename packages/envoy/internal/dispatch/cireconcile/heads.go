@@ -343,6 +343,9 @@ func (r *Reconciler) recordEvidence(ctx context.Context, writer Writer, head pul
 	if len(suites) == 0 && len(statuses) == 0 {
 		return changedRecord, ok
 	}
+	if ctx.Err() != nil {
+		return changedRecord, false
+	}
 	changed, err := writer.RecordHeadEvidence(ctx, contracts.CIHead{
 		Owner: head.owner, Repo: head.repo, Number: head.number, SHA: head.sha,
 	}, suites, statuses)
@@ -363,6 +366,9 @@ func (r *Reconciler) recordEvidence(ctx context.Context, writer Writer, head pul
 func (r *Reconciler) recordStatuses(ctx context.Context, writer Writer, head pullHead, items []contracts.StatusObservation) (changedRecord, ok bool) {
 	ok = true
 	for _, observation := range items {
+		if ctx.Err() != nil {
+			return changedRecord, false
+		}
 		changed, err := writer.RecordStatus(ctx, observation)
 		if err != nil {
 			ok = false
@@ -399,6 +405,9 @@ func (r *Reconciler) recordRuns(ctx context.Context, writer Writer, head pullHea
 func (r *Reconciler) recordSuites(ctx context.Context, writer Writer, head pullHead, items []contracts.CIObservation) (changedRecord, ok bool) {
 	ok = true
 	for _, observation := range items {
+		if ctx.Err() != nil {
+			return changedRecord, false
+		}
 		changed, err := writer.RecordSuite(ctx, observation)
 		if err != nil {
 			if !refused(err) {
