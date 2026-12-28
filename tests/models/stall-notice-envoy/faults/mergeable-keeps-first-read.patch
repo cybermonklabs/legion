@@ -1,9 +1,9 @@
 diff --git a/tests/models/stall-notice-envoy/stall_notice_envoy.qnt b/tests/models/stall-notice-envoy/stall_notice_envoy.qnt
 --- a/tests/models/stall-notice-envoy/stall_notice_envoy.qnt
 +++ b/tests/models/stall-notice-envoy/stall_notice_envoy.qnt
-@@ -189,7 +189,7 @@
-     else if (a.state != OPEN) { ...noRecord, kept: true, owed: false, closed: true, told: x.told,
-       history: x.history, observed: x.observed, prepared: x.prepared, closeAge: x.closeAge, merged: x.merged }
+@@ -198,7 +198,7 @@ module stall_notice_envoy {
+       history: x.history, observed: x.observed, prepared: x.prepared, closeAge: x.closeAge, merged: x.merged,
+       interest: x.interest }
      else if (a.mergeable == UNKNOWN) { ...x, ladder: true }
 -    else if (a.mergeable == MERGEABLE) { ...x, owed: owed, ladder: false, first: noFirst }
 +    else if (a.mergeable == MERGEABLE) { ...x, owed: owed, ladder: false }
