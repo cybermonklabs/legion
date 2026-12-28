@@ -101,6 +101,9 @@ func TestHealthzNamesAFailedGitHubReadAndItsCause(t *testing.T) {
 	}
 
 	failing.Store(false)
+	// The failed head waits verifyRetryAfter (a minute) before its next read; a second head is read
+	// by the next pass, whose answered requests record the success.
+	seedCIReconcileHeadOf(t, database, 8)
 	succeeded := process.waitForGitHubReads(t, func(answer healthzAnswer) string {
 		entry := answer.reads[string(githubreads.CIReconcile)]
 		if entry.State != "succeeded" || entry.At == nil || entry.Cause != nil {
