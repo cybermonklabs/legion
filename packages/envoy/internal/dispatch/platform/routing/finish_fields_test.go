@@ -139,13 +139,15 @@ func TestAnEnumThatCanBeNullListsNull(t *testing.T) {
 }
 
 type listForms struct {
-	Omitted []int `json:"omitted,omitempty"`
-	Zeroed  []int `json:"zeroed,omitzero"`
-	Always  []int `json:"always"`
+	Omitted []int           `json:"omitted,omitempty"`
+	Zeroed  []int           `json:"zeroed,omitzero"`
+	Always  []int           `json:"always"`
+	Raw     json.RawMessage `json:"raw,omitempty"`
+	Bytes   []byte          `json:"bytes,omitempty"`
 }
 
 // TestAListIsNullOnlyWhereItsEncodingWritesNull holds each form of a list to what encoding/json
-// writes for one that is nil and for one that is empty.
+// writes for one that is nil and for one that is empty. Raw JSON and bytes are no lists in a schema.
 func TestAListIsNullOnlyWhereItsEncodingWritesNull(t *testing.T) {
 	t.Parallel()
 	for want, value := range map[string]listForms{
@@ -162,6 +164,8 @@ func TestAListIsNullOnlyWhereItsEncodingWritesNull(t *testing.T) {
 	requireJSON(t, "the members", component(t, registry, "ListForms")["properties"], `{
 		"omitted": {"type": "array", "items": {"type": "integer"}},
 		"zeroed": {"type": "array", "items": {"type": "integer"}},
-		"always": {"type": ["array", "null"], "items": {"type": "integer"}}
+		"always": {"type": ["array", "null"], "items": {"type": "integer"}},
+		"raw": {},
+		"bytes": {"type": "string", "contentEncoding": "base64"}
 	}`)
 }
