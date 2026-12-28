@@ -545,8 +545,10 @@ func TestResolveStoresARefusalAndNoUnreadRow(t *testing.T) {
 
 // GitHub's refusal of a fact's read proves one of three things, and Resolve stores which in the
 // fact's home: the App cannot read the repository (a 403, or no installation), the pull request or
-// branch does not exist (the pull request's 404, or no branch of the name), or a commit of a compare
-// is not in the repository (the compare's 404, which GitHub answers for a readable repository too).
+// branch does not exist (the pull request's 404, or no branch of the name), or a commit is not in
+// the repository (a compare's or a commit's pull requests' 404). GitHub answers that 404 for a
+// repository the App cannot see too, so it is the commit's only where GitHub answers a read of the
+// repository itself; where GitHub refuses that read too, the App cannot read the repository.
 func TestResolveStoresWhatEachRefusalProves(t *testing.T) {
 	t.Parallel()
 	const (
@@ -565,17 +567,22 @@ func TestResolveStoresWhatEachRefusalProves(t *testing.T) {
 		storedTip bool
 		path      string
 		status    int
+		readable  bool
 		want      string
 	}{
-		{"a commit's pull requests answered 403", pulls, false, "/repos/acme/widgets/commits/" + commit + "/pulls", http.StatusForbidden, "repository_unreadable"},
-		{"a pull request answered 404", pull, false, "/repos/acme/widgets/pulls/91", http.StatusNotFound, "pull_request_or_branch_not_found"},
-		{"a pull request answered 403", pull, false, "/repos/acme/widgets/pulls/91", http.StatusForbidden, "repository_unreadable"},
-		{"a branch GitHub does not have", onBranch, false, "/repos/acme/widgets/git/ref/heads/main", http.StatusNotFound, "pull_request_or_branch_not_found"},
-		{"an on-branch compare answered 404", onBranch, true, "/repos/acme/widgets/compare/" + tip + "..." + commit, http.StatusNotFound, "commit_not_found"},
-		{"an on-branch compare answered 403", onBranch, true, "/repos/acme/widgets/compare/" + tip + "..." + commit, http.StatusForbidden, "repository_unreadable"},
-		{"a merge-hold compare answered 404", holds, false, "/repos/acme/widgets/compare/" + commit + "..." + merge, http.StatusNotFound, "commit_not_found"},
-		{"a merge-hold compare answered 403", holds, false, "/repos/acme/widgets/compare/" + commit + "..." + merge, http.StatusForbidden, "repository_unreadable"},
-		{"a merge-hold read of a repository with no installation", holds, false, "", 0, "repository_unreadable"},
+		{"a commit's pull requests answered 403", pulls, false, "/repos/acme/widgets/commits/" + commit + "/pulls", http.StatusForbidden, true, "repository_unreadable"},
+		{"a commit's pull requests answered 404 in a repository GitHub answers", pulls, false, "/repos/acme/widgets/commits/" + commit + "/pulls", http.StatusNotFound, true, "commit_not_found"},
+		{"a commit's pull requests answered 404 in a repository GitHub refuses too", pulls, false, "/repos/acme/widgets/commits/" + commit + "/pulls", http.StatusNotFound, false, "repository_unreadable"},
+		{"a pull request answered 404", pull, false, "/repos/acme/widgets/pulls/91", http.StatusNotFound, true, "pull_request_or_branch_not_found"},
+		{"a pull request answered 403", pull, false, "/repos/acme/widgets/pulls/91", http.StatusForbidden, true, "repository_unreadable"},
+		{"a branch GitHub does not have", onBranch, false, "/repos/acme/widgets/git/ref/heads/main", http.StatusNotFound, true, "pull_request_or_branch_not_found"},
+		{"an on-branch compare answered 404 in a repository GitHub answers", onBranch, true, "/repos/acme/widgets/compare/" + tip + "..." + commit, http.StatusNotFound, true, "commit_not_found"},
+		{"an on-branch compare answered 404 in a repository GitHub refuses too", onBranch, true, "/repos/acme/widgets/compare/" + tip + "..." + commit, http.StatusNotFound, false, "repository_unreadable"},
+		{"an on-branch compare answered 403", onBranch, true, "/repos/acme/widgets/compare/" + tip + "..." + commit, http.StatusForbidden, true, "repository_unreadable"},
+		{"a merge-hold compare answered 404 in a repository GitHub answers", holds, false, "/repos/acme/widgets/compare/" + commit + "..." + merge, http.StatusNotFound, true, "commit_not_found"},
+		{"a merge-hold compare answered 404 in a repository GitHub refuses too", holds, false, "/repos/acme/widgets/compare/" + commit + "..." + merge, http.StatusNotFound, false, "repository_unreadable"},
+		{"a merge-hold compare answered 403", holds, false, "/repos/acme/widgets/compare/" + commit + "..." + merge, http.StatusForbidden, true, "repository_unreadable"},
+		{"a merge-hold read of a repository with no installation", holds, false, "", 0, false, "repository_unreadable"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -584,6 +591,11 @@ func TestResolveStoresWhatEachRefusalProves(t *testing.T) {
 				mustRecordTip(t, ctx, pool, repo, "main", tip, time.Now())
 			}
 			fake := newFakeGitHub(t)
+			if tc.readable {
+				fake.handle("GET /repos/acme/widgets", func(w http.ResponseWriter, _ *http.Request) {
+					mustEncode(t, w, map[string]any{"full_name": repo, "default_branch": "main"})
+				})
+			}
 			if tc.path == "" {
 				fake.answerInstallation(repo, http.StatusNotFound)
 			} else {
