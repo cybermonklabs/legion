@@ -1,0 +1,16 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "unansweredrelay",
+    srcs = ["unansweredrelay.go"],
+    importpath = "github.com/sjawhar/envoy/internal/unansweredrelay",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "unansweredrelay_test",
+    size = "small",
+    srcs = ["unansweredrelay_test.go"],
+    embed = [":unansweredrelay"],
+    deps = ["//packages/envoy/internal/testwait"],
+)
