@@ -52,6 +52,8 @@ Change the source and regenerate; never edit these by hand.
   connection and the saved requests, from `schemas/launcher.schema.json`),
   and here `src/block-schema.generated.ts`, `src/envelope.generated.ts` and
   `src/launcher.generated.ts`.
+  `listenerwire/native/role_service_generated.go` and `token_generated.go` come from
+  `src/envoy-native-*.ts` in the same way.
 
 - `src/dashboard-pages.json`, the dashboard's pages file, is written from the dashboard's route
   table by `bun web/src/features/refs/dashboard-pages-file.ts --write` in `packages/dispatch`.
@@ -142,16 +144,25 @@ TypeScript accepts wire ids as `Uint8Array` as well as strings, and refuses lone
 
 `decodeDeadLetter` and `encodeDeadLetter` share the session, role and inherited forms with Go's `DeadLetter` codec.
 Every record carries `form`, `identity`, `recipient`, `mailbox_stream_id`, `reason` and `sender_routing`, never the refused payload.
-A role-form record also carries the holder pair of its refusal, `holder` (a session id of the native path), `holder_generation` and `holder_epoch`, each required; a session-form or inherited-form record that carries any of them is refused.
+A role-form record also carries the role's holder at its refusal, `holder` (a session id of the native path), and that holder's epoch, `holder_epoch`, each required; a session-form or inherited-form record that carries either of them is refused.
 `identity` names `mailbox_subject` and `mailbox_seq`, plus the refusing `context` for session and inherited forms.
 A session or inherited recipient names `session_id` and `context`; a role recipient names `project` and `role`, which both codecs hold to `roleDeadLetterSubject` (`notifications.envoy.deadletter.r.<project>.<role>`).
 `reason.kind` is the refusal reason, with a required `case` for `agent_input_refused` and no case for other reasons.
 Sender routing names `session_id` and the concrete notification `subject` on which to tell that sender.
 `deadLetterIdentity` and `DeadLetterIdentity` return the canonical JSON identity of the refused copy.
 A session or inherited form's is the refusing context with `mailbox_subject` and `mailbox_seq`, so two predecessor mailboxes at one sequence remain distinct, while a repeated report retains its identity.
-A role form's is `mailbox_stream_id`, `mailbox_subject` and `mailbox_seq`, with no part of the holder pair, so a record stored after a holder change names the same copy, and a reused subject and sequence under another stream identity names another.
+A role form's is `mailbox_stream_id`, `mailbox_subject` and `mailbox_seq`, with neither the holder nor its epoch, so a record stored after a holder change names the same copy, and a reused subject and sequence under another stream identity names another.
 
-Every decoder of a native record's body in `src/envoy-native-*.ts` (presence, positions, transfer states and topics, dead letters, role lease reads, the calls of a role holder, the catch-up forms, the role service's chain request and answer, and the context operation's JSON forms) reads it with one reader, `RecordReader` in `src/envoy-native-record-reader.ts`, the twin of Go's `readRecord` in `listenerwire/native/records.go`.
+`decodeRolePush` and `encodeRolePush`, with Go's `DecodeRolePush` and `EncodeRolePush`, are the codec of the push that tells the holder of a role that mail waits: `{"protocol":1,"role":"<role>","holder_epoch":<epoch>}`.
+The role is one subject token of at most `ENVOY_ROLE_MAX_BYTES`, and the epoch a whole number from 1 to `JSON_SEQUENCE_MAX`.
+The reader passes over each field that it does not know.
+A push is the body of a message on the session's live subject, which also carries the session's frames.
+A frame always has the header `Nats-Stream`, and a push has no header, so `Nats-Stream` alone tells them apart.
+A client reads a message with `Nats-Stream` as a frame (`decodeFrame`) and any other as a push.
+It never gives the push reader a message that has this header, not even one that `decodeFrame` refused: the push reader sees the body alone, and a session's mail can hold `role` and `holder_epoch` too, as `session_frames` in `role-push.json` shows.
+`Envoy-Frame` does not tell the two apart, because a republished frame has none.
+
+Every decoder of a native record's body in `src/envoy-native-*.ts` (presence, positions, transfer states and topics, dead letters, role lease reads, the calls of a role holder, role pushes, the catch-up forms, the role service's chain request and answer, a role send's request, answer and authority, a token's authority, and the context operation's JSON forms) reads it with one reader, `RecordReader` in `src/envoy-native-record-reader.ts`, the twin of Go's `readRecord` in `listenerwire/native/records.go`.
 Each takes the body's bytes, which it decodes strictly, or a string, which it refuses when it holds a lone surrogate, and refuses a body that is not UTF-8, as Go does, where a lenient decoder would read U+FFFD in place of the bytes.
 Of two fields a record does not name, the refusal names the first in the byte order of their UTF-8, as Go's does, so one body is refused alike in both languages.
 The shared vectors in `fixtures/envoy-native/` hold both readers to these refusals; a vector's `splice` puts raw bytes in place of a marker in its text, and its `reason` ends each decoder's refusal.
