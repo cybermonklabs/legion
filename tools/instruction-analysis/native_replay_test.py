@@ -254,6 +254,27 @@ class NativeSmokeTests(unittest.TestCase):
         with self.assertRaisesRegex(Uncaptured, '^content_sensitive$'):
             self.reconstruct(self.save())
 
+    def test_allow_sensitive_redacts_each_line_the_native_detector_flags(self):
+        header, claims = 'eyJhbGciOiJIUzI1NiJ9', 'eyJzdWIiOiIxMjM0NTY3ODkwIn0'
+        token = f'{header}.{claims}.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U'
+        self.rows[-2]['data']['patches'][0]['message']['content'] = f'Keep this line.\nsession {token}'
+        with self.assertRaisesRegex(Uncaptured, '^content_sensitive$'):
+            self.reconstruct(self.save())
+        body = self.reconstruct({**self.save(), 'allow_sensitive': True}).body.decode()
+        self.assertNotIn(token, body)
+        self.assertIn('Keep this line.', body)
+        self.assertIn('[redacted credential]', body)
+
+    def test_allow_sensitive_redacts_values_under_secret_named_keys(self):
+        call = next(row for row in self.rows if row.get('id') == 'call')
+        call['message']['content'][0]['arguments'] = {'signature': 'plainvalue', 'key': 'note'}
+        with self.assertRaisesRegex(Uncaptured, '^content_sensitive$'):
+            self.reconstruct(self.save())
+        body = self.reconstruct({**self.save(), 'allow_sensitive': True}).body.decode()
+        self.assertNotIn('plainvalue', body)
+        self.assertIn('[REDACTED:named_secret]', body)
+        self.assertIn('note', body)
+
     def test_native_strict_optional_budget_is_shared_by_active_and_deferred_tools(self):
         case = self.save()
         options = case['provider_options']

@@ -1,0 +1,14 @@
+# nats-floor-skips-rollout-end: the floor rule skips its check that the auth service's rollout has ended.
+# package: ./infra/barrierread/
+# must fail: TestTheStepReadRefusesBeforeTheRolloutEnds
+--- a/packages/envoy/infra/barrierread/floor.go
++++ b/packages/envoy/infra/barrierread/floor.go
+@@ -72,7 +72,7 @@
+ 		return time.Time{}, &Refusal{Rule: RuleFloorOffMain, Commits: []string{floor}, Compared: status,
+ 			message: fmt.Sprintf("the auth floor %s is no commit of main: main is %s it", floor, describe(status))}
+ 	}
+-	ended, err := rolloutEnd(auth)
++	ended, err := auth.deployment.Progressing.LastUpdateTime, error(nil)
+ 	if err != nil {
+ 		return time.Time{}, err
+ 	}

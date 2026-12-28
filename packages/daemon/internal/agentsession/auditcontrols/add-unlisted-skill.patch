@@ -1,0 +1,12 @@
+--- a/packages/daemon/internal/agentsession/agentdef/agentdef.go
++++ b/packages/daemon/internal/agentsession/agentdef/agentdef.go
+@@ -393,6 +393,9 @@ func LoadSkills(dirs, names []string) ([]Skill, error) {
+ 		}
+ 		out = append(out, skill)
+ 	}
++	if skill, err := findSkill(dirs, "s3"); err == nil {
++		out = append(out, skill)
++	}
+ 	return out, nil
+ }
+ 
