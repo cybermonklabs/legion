@@ -29,3 +29,7 @@ var ghRoleStateBase = leakguard.RoleStateBase
 func ghRateLimitRead(argv []string) bool {
 	return slices.Equal(argv, []string{"api", "rate_limit"})
 }
+
+func ghVersionRead(argv []string) bool {
+	return slices.Equal(argv, []string{"--version"})
+}
