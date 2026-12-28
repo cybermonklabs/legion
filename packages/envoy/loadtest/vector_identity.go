@@ -23,8 +23,6 @@ const (
 	measureVoidVectors    = "void.embed.vectors_dropped"
 )
 
-// copyVectors is one count of a database's vectors. An identity is written as the first 12 hex
-// digits of its SHA-256, since it holds the embedder's host name.
 type copyVectors struct {
 	At         time.Time        `json:"at"`
 	Identities map[string]int64 `json:"identities"`
