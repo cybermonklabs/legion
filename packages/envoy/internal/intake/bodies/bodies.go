@@ -9,6 +9,8 @@ import (
 	"strings"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/eventline"
 )
 
 const MaxAttemptID = 22
@@ -25,6 +27,7 @@ type Store struct {
 
 func Open(js nats.JetStreamContext, bucket string) (*Store, error) {
 	objects, err := js.ObjectStore(bucket)
+	eventline.APIError("Open", "STREAM.INFO", err)
 	if err != nil {
 		return nil, fmt.Errorf("intake bodies: open the body store %s: %w", bucket, err)
 	}
@@ -46,6 +49,7 @@ func (s *Store) Delete(ctx context.Context, name string) error {
 	stream := "OBJ_" + s.bucket
 	meta := "$O." + s.bucket + ".M." + base64.URLEncoding.EncodeToString([]byte(name))
 	record, err := s.js.GetLastMsg(stream, meta, nats.Context(ctx))
+	eventline.APIError("Store.Delete", "STREAM.MSG.GET", err)
 	if errors.Is(err, nats.ErrMsgNotFound) {
 		return nil
 	}
@@ -71,5 +75,7 @@ func (s *Store) purge(ctx context.Context, stream string, request *nats.StreamPu
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return s.js.PurgeStream(stream, request)
+	err := s.js.PurgeStream(stream, request)
+	eventline.APIError("Store.purge", "STREAM.PURGE", err)
+	return err
 }
