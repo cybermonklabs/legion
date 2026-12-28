@@ -142,39 +142,28 @@ describe("judge-omp command policy", () => {
     };
   }
 
-  const digestReference = /^[^\s@]+@sha256:([0-9a-f]{8})[0-9a-f]{56}$/;
-  let imageResult: typeof judgedCleanly;
-  let imageCalls: string[][];
-  beforeAll(() => {
+  const [, judgeImage, judgeImageRepository, judgeDigestStart] =
+    /^judge_image=(([^\s@]+)@sha256:([0-9a-f]{8})[0-9a-f]{56})$/m.exec(
+      readFileSync(rig, "utf8")
+    ) ?? [];
+  if (!judgeImage || !judgeImageRepository || !judgeDigestStart) {
+    throw new Error("rig.sh assigns judge_image no digest reference");
+  }
+
+  test("judge-image does not pull an image that is already present", () => {
     const docker = recordingDocker();
     const result = spawnWithin(
       { ...JUDGE_OMP, part: "rig.sh judge-image" },
       ["bash", rig, "judge-image"],
       { cwd: scratch, env: { ...childEnv, ...SHORT, PATH: docker.PATH } }
     );
-    imageResult = judged(result);
-    imageCalls = docker.calls();
+    expect(judged(result)).toEqual(judgedCleanly);
+    expect(docker.calls()).toEqual([["image", "inspect", judgeImage]]);
   });
-
-  test("judge-image does not pull an image that is already present", () => {
-    expect(imageResult).toEqual(judgedCleanly);
-    expect(imageCalls).toEqual([["image", "inspect", expect.stringMatching(digestReference)]]);
-  });
-
-  function defaultImage() {
-    const judgeImage = imageCalls[0]?.[2] ?? "";
-    const judgeDigestStart = digestReference.exec(judgeImage)?.[1];
-    if (!judgeDigestStart) {
-      const observed = JSON.stringify({ imageResult, imageCalls });
-      throw new Error(`Expected a digest reference from judge-image: ${observed}`);
-    }
-    return { judgeImage, judgeDigestStart };
-  }
 
   test("a judge inspects and runs the loaded tag SKILL_SCENARIOS_JUDGE_IMAGE names", () => {
     const docker = recordingDocker();
-    const { judgeDigestStart } = defaultImage();
-    const tag = `ghcr.io/cybermonklabs/legion/ci:ubuntu-${judgeDigestStart}`;
+    const tag = `${judgeImageRepository}:ubuntu-${judgeDigestStart}`;
     const dir = judgeDir();
     const result = judge("bare", dir, "answer.json", {
       ...SHORT,
@@ -220,9 +209,8 @@ describe("judge-omp command policy", () => {
 
   test("a SKILL_SCENARIOS_JUDGE_IMAGE that does not end in the start of judge_image's digest is refused before any Docker call", () => {
     const docker = recordingDocker();
-    const { judgeImage, judgeDigestStart } = defaultImage();
     const wrongDigest = judgeDigestStart.slice(0, 7) + (judgeDigestStart.endsWith("0") ? "1" : "0");
-    const tag = `ghcr.io/cybermonklabs/legion/ci:ubuntu-${wrongDigest}`;
+    const tag = `${judgeImageRepository}:ubuntu-${wrongDigest}`;
     const result = judge("bare", judgeDir(), "answer.json", {
       ...SHORT,
       PATH: docker.PATH,
