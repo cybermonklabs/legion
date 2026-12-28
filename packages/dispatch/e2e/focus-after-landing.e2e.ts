@@ -84,6 +84,10 @@ async function pressAndRelease(
   } = {}
 ) {
   const page = control.page();
+  await expect(control, "the control is free before its press").not.toHaveAttribute(
+    "aria-disabled",
+    "true"
+  );
   const pressed = await captureControl(control, "before the write");
   const held = await holdRequests(page, method, path);
   try {
