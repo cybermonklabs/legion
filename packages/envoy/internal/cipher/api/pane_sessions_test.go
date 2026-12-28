@@ -333,9 +333,9 @@ func TestAPaneSessionNameBoundToAMachineIsHeldByItsMachinesPerson(t *testing.T) 
 	}
 }
 
-// A write of a lower generation than the machine's live registration changes nothing, as the
-// route's comment says: it is answered the registration as it stands, and a name bound before
-// names were bound to a person still records no person after it.
+// A write of a lower generation than the machine's live registration leaves that registration as
+// it stands and is answered it. On a name bound before names were bound to a person it still
+// records the machine's person, as every write the name's person check lets through does.
 func TestALowerGenerationWriteLeavesTheRegistrationAndRecordsALegacyNamesPerson(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -348,8 +348,8 @@ func TestALowerGenerationWriteLeavesTheRegistrationAndRecordsALegacyNamesPerson(
 		t.Fatalf("take the person off %s, as a broker before migration 0073 left it: %v", session, err)
 	}
 	ts.registersPane(t, "the registration at generation 1", token, session, k1, 1, wirePaneSession{Machine: daemon, Session: session, Thumbprint: k2, Generation: 2})
-	if got := ts.column(t, `select coalesce(person, '') from pane_session_registrars where session_name = $1`, session); !slices.Equal(got, []string{""}) {
-		t.Fatalf("after the lower generation's write %s records the person %v, want none", session, got)
+	if got := ts.column(t, `select coalesce(person, '') from pane_session_registrars where session_name = $1`, session); !slices.Equal(got, []string{ciphertest.ExchangePerson}) {
+		t.Fatalf("after the lower generation's write %s records the person %v, want %s", session, got, ciphertest.ExchangePerson)
 	}
 }
 
@@ -399,10 +399,10 @@ func (ts *testServer) paneRefused(t *testing.T, what string, key *ecdsa.PrivateK
 	}
 }
 
-// A pane's trade takes a session name only from another machine of its person that holds it
-// through a pane's trade. A pod of that person holds its name through its own trade, so the pane
-// of a machine of that person is refused and the pod trades under the name again, whether or not
-// BROKER_PANE_REGISTRARS lists the pod's account.
+// A pane's trade takes a live session name from another machine of its person (the same-person
+// take) only while that machine holds it through a pane's trade. A pod of that person holds its
+// name through its own trade, so the pane of a machine of that person is refused and the pod trades
+// under the name again, whether or not BROKER_PANE_REGISTRARS lists the pod's account.
 func TestAPaneTakesNoNameAPodOfItsPersonHolds(t *testing.T) {
 	t.Parallel()
 	ts := newProfiledTestServer(t, "", func(*api.Deps) {}, ciphertest.WithPaneRegistrar(panePodAccount, ciphertest.ExchangePerson, ""))

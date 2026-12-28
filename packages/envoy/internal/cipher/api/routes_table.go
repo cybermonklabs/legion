@@ -519,9 +519,9 @@ func routes() []apiRoute {
 		// caller presents the box's machine subject token as its bearer and its type in
 		// X-Subject-Token-Type, verified as the exchange verifies a subject token, and must be
 		// listed in BROKER_PANE_REGISTRARS. A name's first registration binds it, for good, to the
-		// machine that wrote it, and another machine's registration of the name is 409
-		// SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR. Mounted only when the broker runs its OAuth
-		// provider.
+		// person the machine that wrote it acts for, and the registration of the name by a machine
+		// acting for another person is 409 SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR. Mounted only when
+		// the broker runs its OAuth provider.
 		{http.MethodPost, "/v1/oauth/exchange/pane-sessions", public((*server).registerPaneSession)},
 		// Release the caller's machine's registration of one pane session name at a generation
 		// at most the one named, so the token exchange admits no pane's trade under it; a

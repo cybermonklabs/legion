@@ -67,7 +67,7 @@ type PaneSessionRegistration struct {
 	// The generation of the write that last set it.
 	Generation int64
 	// Whether the write set it: false for a write of a lower generation than the live row's,
-	// which changed nothing.
+	// which left the row as it stood.
 	Applied bool
 	// The thumbprint of the key the write took off the row, empty when it kept the row's key,
 	// created the row or was not applied.
@@ -90,11 +90,11 @@ type PaneSessionRegistration struct {
 // (registrant.PersonOf), and the first write it lets through records registrant.Person on it; when
 // that machine's entry names no person now, only that machine writes it. Each machine's own row of
 // the name keeps the generation rule: a write of a lower generation than a live, unreleased row's
-// changes nothing and is answered the row as it stands, so a write an old incarnation of a role
-// sent that commits after the new incarnation's leaves the new key in place. Every other write
-// sets the row whole: its key, its generation and an expiry PodSessionRetention from now, never
-// earlier than the row's, and clears its release. A row that lapsed or was released carries
-// nothing over.
+// leaves that row as it stands and is answered it, though it still records registrant.Person on a
+// name that records none, so a write an old incarnation of a role sent that commits after the new
+// incarnation's leaves the new key in place. Every other write sets the row whole: its key, its
+// generation and an expiry PodSessionRetention from now, never earlier than the row's, and clears
+// its release. A row that lapsed or was released carries nothing over.
 //
 // It is one read-committed transaction of its own, for the reasons RegisterPodSession gives:
 // the binding's read must see the binding a write it waited on committed. So a ctx already
@@ -186,9 +186,9 @@ func (s *Store) writePaneSession(ctx context.Context, registrant PaneRegistrant,
 // PaneSessionRegistered answers the thumbprint of the key the machine machine's live, unreleased
 // registration of session is bound to, or "" when there is none, and the person the name belongs
 // to (pane_session_registrars), or "" for a name bound before names were bound to a person, which
-// belongs to the person its machine's entry names now. The exchange admits a trade of that machine
-// naming session only when this is the key the trade's DPoP proof presented and that person is
-// the one the machine's entry names now (oauth.Provider's pane admission). A name
+// records none. The exchange admits a trade of that machine naming session only when this is the
+// key the trade's DPoP proof presented and, where a person is answered, that person is the one the
+// machine's entry names now (oauth.Provider's pane admission). A name
 // exchange.ValidSession refuses is one the registration route never wrote a row of, so it is
 // answered "" without a query, which also keeps a NUL byte, which Postgres refuses in text, out of
 // it.
