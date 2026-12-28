@@ -140,46 +140,57 @@ func receiptAnswerMatches(kind string, id int64, attempt int, name, sha string, 
 		(attempt == 0 || answer.Attempt == attempt)
 }
 
-func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt, interior bool) error {
+// receiptRead is what one read of a receipt's object did: the boundary it claimed the receipt
+// to, 0 where it claimed nothing, whether a request of the read reached GitHub, and whether it
+// released its claim because none did.
+type receiptRead struct {
+	claimedTo int64
+	sent      bool
+	released  bool
+}
+
+func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt, interior bool) (receiptRead, error) {
 	o := d.object
-	var claimedTo int64
+	var read receiptRead
 	answer, sent, err := s.Publisher.ReadInEpoch(ctx, o, RepairCaller, d.epoch, func(boundary uint64) (bool, error) {
 		if boundary < uint64(d.rawSeq) || boundary > math.MaxInt64 {
 			return false, fmt.Errorf("CI receipt repair cannot prove the read's boundary")
 		}
 		claimed, err := s.claimExpiredReceipt(ctx, d, int64(boundary), interior)
 		if claimed {
-			claimedTo = int64(boundary)
+			read.claimedTo = int64(boundary)
 		}
 		return claimed, err
 	})
-	if !sent && claimedTo != 0 {
+	read.sent = sent
+	if !sent && read.claimedTo != 0 {
 		release, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
 		defer cancel()
-		_, releaseErr := s.Pool.Exec(release, `update ci_receipt_debts set claimed_through = 0
+		tag, releaseErr := s.Pool.Exec(release, `update ci_receipt_debts set claimed_through = 0
 			where repo = $1 and head_sha = $2 and kind = $3 and object_id = $4 and context = $5 and attempt = $6
 				and stream_epoch = $7 and claimed_through = $8 and raw_stream = $9`,
-			o.Repo, o.HeadSHA, o.Kind, o.ID, o.Name, o.Attempt, d.epoch, claimedTo, s.Publisher.CopyStream())
+			o.Repo, o.HeadSHA, o.Kind, o.ID, o.Name, o.Attempt, d.epoch, read.claimedTo, s.Publisher.CopyStream())
+		read.released = releaseErr == nil && tag.RowsAffected() > 0
 		err = errors.Join(err, releaseErr)
 	}
 	if err != nil {
-		return fmt.Errorf("%s: %w", unreadReceiptResult(0, err), err)
+		return read, fmt.Errorf("%s: %w", unreadReceiptResult(0, err), err)
 	}
 	if !sent {
-		return nil
+		return read, nil
 	}
 	if answer.BoundaryEpoch != d.epoch || answer.Boundary < uint64(d.rawSeq) || len(answer.Answers) != 1 {
-		return fmt.Errorf("CI receipt repair cannot prove the read's boundary or object")
+		return read, fmt.Errorf("CI receipt repair cannot prove the read's boundary or object")
 	}
 	a := answer.Answers[0]
 	if a.Status == http.StatusOK && !a.TooLarge && !receiptAnswerMatches(o.Kind, o.ID, o.Attempt, o.Name, o.HeadSHA, a.Body) {
-		return fmt.Errorf("unreadable: GitHub answer does not contain the receipted object")
+		return read, fmt.Errorf("unreadable: GitHub answer does not contain the receipted object")
 	}
 	_, err = s.Publisher.PublishRead(ctx, answer, lanerepair.Fields{Reason: contracts.RepairOverdue, Need: receiptNeed})
 	if a.Status != http.StatusOK || a.TooLarge {
-		return errors.Join(err, fmt.Errorf("%s: GitHub object HTTP %d", unreadReceiptResult(a.Status, nil), a.Status))
+		return read, errors.Join(err, fmt.Errorf("%s: GitHub object HTTP %d", unreadReceiptResult(a.Status, nil), a.Status))
 	}
-	return err
+	return read, err
 }
 
 func unreadReceiptResult(status int, err error) string {

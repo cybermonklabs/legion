@@ -1,3 +1,4 @@
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package cievents
 
 import (
@@ -8,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
@@ -58,22 +60,56 @@ func (s *RepairStep) log() *slog.Logger {
 	return slog.Default()
 }
 
+// Run runs one loss pass before deadline: under a register of its refusals (githubreads.Stops)
+// and its request budget, and, with a meter, only while the fence admits (RepairMeter.BeginPass).
+// Every pass logs its line, its stops and each key's budget line, whether it read or not.
 func (s *RepairStep) Run(ctx context.Context, deadline time.Time) {
 	if s == nil || s.Pool == nil || s.Publisher == nil {
 		return
 	}
 	ctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
-	if err := s.recoverLoss(githubreads.WithBudget(ctx, s.readsPerPass())); err != nil {
-		s.log().Error("dispatch ci loss recovery: pass failed", "error", err)
+	began := time.Now()
+	ctx, stops := githubreads.WithStops(ctx)
+	ctx = githubreads.WithBudget(ctx, s.readsPerPass())
+	p := s.newPass(stops)
+	var fence *githubapp.RepairFence
+	if s.Meter != nil {
+		f := s.Meter.BeginPass(ctx)
+		fence = &f
 	}
+	if fence == nil || fence.Closed == "" {
+		if err := s.recoverLoss(ctx, p); err != nil {
+			s.log().Error("dispatch ci loss recovery: pass failed", "error", err)
+		}
+	}
+	s.logPass(ctx, p, began, fence)
+}
+
+// newPass is a pass's state over the register stops, which may be nil.
+func (s *RepairStep) newPass(stops *githubreads.Stops) *lossPass {
+	p := &lossPass{stops: stops, scanPath: scanPathPrefix, log: s.log(), metrics: repairMetricsFor(s.Metrics)}
+	if s.Publisher.CopyStream() == bus.Stream {
+		p.scanPath = scanPathLegacy
+	}
+	return p
 }
 
 func (s *RepairStep) readsPerPass() int {
-	if s.ReadsPerPass > 0 {
+	switch {
+	case s.Shape.Reads > 0:
+		return s.Shape.Reads
+	case s.ReadsPerPass > 0:
 		return s.ReadsPerPass
 	}
 	return CIRepairReadsPerPass
+}
+
+func (s *RepairStep) scanPerPass() int {
+	if s.Shape.Scan > 0 {
+		return s.Shape.Scan
+	}
+	return CIRepairScanPerPass
 }
 
 var repairAnswers sync.Map
