@@ -1,6 +1,7 @@
 import type { BrokerToken, BrokerTokenClient } from "@legion/cipher-client/token-client";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
-import type { Status } from "nats";
+import type { Status } from "@nats-io/nats-core";
+import { ProtocolHandler } from "@nats-io/nats-core/internal";
 import {
   type BrokerNatsCredential,
   brokerTokenRefusals,
@@ -9,6 +10,9 @@ import {
   type NatsTokenFunctions,
   type RefusalCountedToken,
 } from "../nats-credential";
+
+export const VIOLATION = "Authorization Violation";
+export const EXPIRED = "User Authentication Expired";
 
 class StatusReader {
   stopped = false;
@@ -55,8 +59,11 @@ export function fakeConnection(onConnect: () => unknown) {
     reconnects,
     readerStopped: () => readers.every((reader) => reader.stopped),
     drained: () => readers.every((reader) => reader.drained()),
-    push: (type: string, data = "") => {
-      for (const reader of readers) reader.push({ type, data } as Status);
+    push: (type: Status["type"], text = "") => {
+      const status = (
+        type === "error" ? { type, error: ProtocolHandler.toError(text) } : { type, server: "fake" }
+      ) as Status;
+      for (const reader of readers) reader.push(status);
     },
     connection: {
       reconnect: async () => {
@@ -70,6 +77,8 @@ export function fakeConnection(onConnect: () => unknown) {
         readers.push(reader);
         return reader;
       },
+      flush: async () => {},
+      stats: () => ({ inBytes: 0, outBytes: 0, inMsgs: 0, outMsgs: 0 }),
     },
     close: () => {
       closed = true;
@@ -131,8 +140,8 @@ export function askedOf(credential: BrokerNatsCredential): {
         asked.push(Date.now());
         return credential.renew(signal, waitForReady);
       },
-      refused: (code) => {
-        const refusal = credential.refused(code);
+      refused: (error) => {
+        const refusal = credential.refused(error);
         if (refusal?.dropped === true) dropped.push(Date.now());
         return refusal;
       },

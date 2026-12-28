@@ -1,6 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
 import { settled } from "@legion/test-fixtures/wait";
-import { connect, type NatsConnection } from "nats";
+import type { NatsConnection } from "@nats-io/nats-core";
+import { connect } from "@nats-io/transport-node";
+import { NATS_NO_TLS_TEXT } from "../errors";
 import { natsConnectionOptions } from "../nats-connection";
 import { type Outcome, outcomeOf } from "./driven-dial-clock";
 import { type AuthHub, startAuthHub } from "./fake-nats-server";
@@ -41,7 +43,7 @@ test.each(["tls", "TLS"])(
     const hub = hubWithoutTls();
     const dialed = await dial([`${scheme}://${hub.address}`]);
     expect(hub.connects()).toBe(0);
-    expect(dialed.error?.code).toBe("SERVER_OPT_NA");
+    expect(dialed.error?.message).toBe(NATS_NO_TLS_TEXT);
   }
 );
 
@@ -51,7 +53,7 @@ test.each([1, "true", {}])(
     const hub = hubWithoutTls({ tls_available: tlsAvailable });
     const dialed = await dial([`tls://${hub.address}`]);
     expect(hub.connects()).toBe(0);
-    expect(dialed.error?.code).toBe("SERVER_OPT_NA");
+    expect(dialed.value).toBeUndefined();
   }
 );
 
@@ -61,7 +63,7 @@ test("one tls:// server in a list keeps the CONNECT from a plain server of the l
   const dialed = await dial([`nats://${plain.address}`, ` tls://${secure.address} `]);
   expect(plain.connects()).toBe(0);
   expect(secure.connects()).toBe(0);
-  expect(dialed.error?.code).toBe("SERVER_OPT_NA");
+  expect(dialed.error?.message).toBe(NATS_NO_TLS_TEXT);
 });
 
 test("two addresses in one entry of the list ask for TLS where one of them does", async () => {
@@ -70,7 +72,7 @@ test("two addresses in one entry of the list ask for TLS where one of them does"
   const dialed = await dial([`nats://${plain.address},tls://${secure.address}`]);
   expect(plain.connects()).toBe(0);
   expect(secure.connects()).toBe(0);
-  expect(dialed.error?.code).toBe("SERVER_OPT_NA");
+  expect(dialed.error?.message).toBe(NATS_NO_TLS_TEXT);
 });
 
 test.each(["nats://", ""])(

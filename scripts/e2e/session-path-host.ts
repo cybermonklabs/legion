@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { setImmediate } from "node:timers/promises";
-import { connect, ErrorCode, Events, type NatsConnection, NatsError, type Status } from "nats";
+import { errors, type NatsConnection, type Status } from "@nats-io/nats-core";
+import { connect } from "@nats-io/transport-node";
 import { z } from "zod";
 import { importDpopKey } from "../../packages/cipher-client/src/dpop";
 import { projectedToken } from "../../packages/cipher-client/src/projected-token";
@@ -9,6 +10,7 @@ import {
   BrokerTokenClient,
   sleep,
 } from "../../packages/cipher-client/src/token-client";
+import { natsRefusal } from "../../packages/envoy-client/src/errors";
 import {
   brokerRedialDelays,
   connectNats,
@@ -42,6 +44,8 @@ interface Presented {
   readonly tradedAtMs: number;
 }
 
+const REFUSED = "Authorization Violation";
+
 const NO_TOKEN: Presented = { path: "", trade: 0, tradedAtMs: 0 };
 
 function tell(event: HostEvent, details: object = {}): void {
@@ -57,8 +61,11 @@ async function publishes(connection: NatsConnection, subject: string): Promise<b
   } finally {
     statuses.stop?.();
   }
-  for await (const { permissionContext: refused } of statuses) {
-    if (refused?.operation === "publish" && refused.subject === subject) return false;
+  for await (const status of statuses) {
+    if (status.type !== "error") continue;
+    const { error: refused } = status;
+    if (!(refused instanceof errors.PermissionViolationError)) continue;
+    if (refused.operation === "publish" && refused.subject === subject) return false;
   }
   return true;
 }
@@ -132,9 +139,7 @@ const connection = await connectNats(
   {
     credential,
     onRetry: (error) => {
-      if (error instanceof NatsError && error.code === ErrorCode.AuthorizationViolation) {
-        tell("refused", presented);
-      }
+      if (natsRefusal(error) === REFUSED) tell("refused", presented);
     },
   }
 );
@@ -154,10 +159,8 @@ process.once("SIGTERM", () => {
 });
 tell("connected", await admission());
 for await (const status of statuses) {
-  if (status.type === Events.Reconnect) tell("reconnected", await admission());
-  if (status.type === Events.Error && status.data === ErrorCode.AuthorizationViolation) {
-    tell("refused", presented);
-  }
+  if (status.type === "reconnect") tell("reconnected", await admission());
+  if (status.type === "error" && natsRefusal(status.error) === REFUSED) tell("refused", presented);
 }
 await closed;
 client.close();

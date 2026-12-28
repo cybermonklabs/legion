@@ -4,8 +4,9 @@ import { join } from "node:path";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { settled } from "@legion/test-fixtures/wait";
+import { nkeys } from "@nats-io/nats-core";
+import { connect } from "@nats-io/transport-node";
 import type { Subprocess } from "bun";
-import { connect, nkeys } from "nats";
 import { connectNats, NATS_DIAL_PLAN, natsConnectionOptions } from "../src/nats-connection";
 import { awaitReady, stopProcess } from "./envoy-stack";
 import { type NatsWssRoute, startNatsWssRoute } from "./nats-wss-route";
@@ -381,6 +382,59 @@ describe("session NATS transports against nats-server", () => {
     const result = await probe(tcpUrl);
     expect(result).toEqual({ code: 0, stdout: "delivered\n", stderr: "" });
   }, 15_000);
+
+  test("a tls:// server that offers TLS without requiring it admits the client over TLS, again after a reconnect", async () => {
+    const path = join(work, "tls.conf");
+    const logPath = join(work, "tls.log");
+    writeFileSync(
+      path,
+      `
+      authorization { users = [{ nkey: ${JSON.stringify(user.getPublicKey())} }] }
+      http: "127.0.0.1:-1"
+      allow_non_tls: true
+      tls {
+        cert_file: ${JSON.stringify(cert)}
+        key_file: ${JSON.stringify(key)}
+      }
+    `
+    );
+    const fd = openSync(logPath, "w");
+    let offering: Subprocess;
+    try {
+      offering = Bun.spawn([natsBin, "-c", path, "-a", "127.0.0.1", "-p", "-1"], {
+        stdout: fd,
+        stderr: fd,
+      });
+    } finally {
+      closeSync(fd);
+    }
+    try {
+      let address = "";
+      let monitor = "";
+      await awaitReady(
+        "nats-server that offers TLS",
+        offering,
+        logPath,
+        { timeoutMs: 15_000, tailLines: 20 },
+        async () => {
+          const text = readFileSync(logPath, "utf8");
+          address =
+            text.match(/Listening for client connections on (127\.0\.0\.1:\d+)/)?.[1] ?? "";
+          monitor = text.match(/Starting http monitor on (127\.0\.0\.1:\d+)/)?.[1] ?? "";
+          return address !== "" && monitor !== "" && text.includes("Server is ready");
+        }
+      );
+      const result = await probe(`tls://${address}`, { reconnect: true });
+      expect(result).toEqual({ code: 0, stdout: "delivered\n", stderr: "" });
+      const listed = await fetch(`http://${monitor}/connz?state=closed`);
+      const { connections } = (await listed.json()) as {
+        connections: { readonly tls_version?: string }[];
+      };
+      expect(connections.map((one) => one.tls_version)).toEqual(["1.3", "1.3"]);
+    } finally {
+      await stopProcess(offering, "SIGTERM");
+    }
+  }, 30_000);
 
   test("a Pi session registers over WSS and TCP", async () => {
     await probeHost("pi", wssUrl);

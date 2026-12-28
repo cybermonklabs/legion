@@ -10,9 +10,16 @@ import {
   TradeRetryingError,
 } from "@legion/cipher-client/token-errors";
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
+import { ProtocolHandler } from "@nats-io/nats-core/internal";
 import { brokerNatsCredential, keepNatsCredential } from "../nats-credential";
 import { natsBrokerStandIns } from "./broker-stand-ins";
-import { askedOf, fakeConnection, standIn, tokenFunctionsOf } from "./nats-keeper-stand-ins";
+import {
+  askedOf,
+  fakeConnection,
+  standIn,
+  tokenFunctionsOf,
+  VIOLATION,
+} from "./nats-keeper-stand-ins";
 
 const { podEnvironment, stubBroker } = natsBrokerStandIns("nats-credential-keeper");
 
@@ -73,6 +80,28 @@ describe("keepNatsCredential", () => {
     } finally {
       stop();
     }
+  });
+
+  test("a keeper stopped while its flush is unanswered forces no reconnect", async () => {
+    const broker = stubBroker(2);
+    const credential = brokerNatsCredential(podEnvironment(broker.url), "ses_a");
+    await credential.ready();
+    credential.authenticator("nonce-1");
+    const fake = fakeConnection(() => credential.authenticator("nonce-again"));
+    const answer = Promise.withResolvers<void>();
+    let flushing = false;
+    fake.connection.flush = () => {
+      flushing = true;
+      return answer.promise;
+    };
+    const stop = keepNatsCredential(fake.connection, credential, () => {});
+    jest.advanceTimersByTime(1_000);
+    await turnsUntil("the renewal's flush asked for", () => flushing);
+    stop();
+    answer.resolve();
+    await turn();
+    expect(credential.needsReconnect()).toBe(true);
+    expect(fake.reconnects).toEqual([]);
   });
 
   test("a renewal that lands no new token is warned about, never naming the token", async () => {
@@ -428,8 +457,8 @@ describe("a broker credential on a token client of the host's own", () => {
       const first = await client.token();
       expect(credential.authenticator("nonce-1")).toMatchObject({ auth_token: first.accessToken });
       expect(credential.renewsAt?.()).toEqual(new Date(client.renewalOf(first) ?? 0));
-      credential.refused("AUTHORIZATION_VIOLATION");
-      credential.refused("AUTHORIZATION_VIOLATION");
+      credential.refused(ProtocolHandler.toError(VIOLATION));
+      credential.refused(ProtocolHandler.toError(VIOLATION));
       expect(dropped).toEqual([first.accessToken]);
       expect(client.inHand()).toBeUndefined();
       await credential.ready();
