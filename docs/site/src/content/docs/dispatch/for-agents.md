@@ -462,11 +462,10 @@ reaches you as a follower, an author or the issue's route arrives once.
 When an issue has no route and no session holds its claim, a person's comment on it, and its edit,
 reach every session that wrote the issue's spec, by the same mention rule.
 
-Two exceptions. When a mention's receipt times out, Dispatch records it as failed though it may have
+One exception. When a mention's receipt times out, Dispatch records it as failed though it may have
 reached you, so the comment can arrive twice: once as the mention and once directly. Treat the
-second copy as the same comment. And while a new comment waits until its mention has arrived or
-failed, its edit, resolution or reopening is not held back, so it can
-reach you before the comment itself; that is not a bug, and the comment follows.
+second copy as the same comment. While a new comment waits until its mention has arrived or failed,
+its edit, resolution or reopening waits behind it.
 
 Subscribe to `notifications.dispatch.issue.<PROJECT>.<KEY>.>` to receive every event on the issue.
 For example, `notifications.dispatch.issue.LEGION.LEGION-42.>` receives events for `LEGION-42`.

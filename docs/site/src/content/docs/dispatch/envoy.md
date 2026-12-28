@@ -402,11 +402,9 @@ the mention and once on its inbox topic. A session treats the second copy as the
 comment's edit reaches every one
 of these sessions, mentioned or not; a resolution or reopening reaches the route, the claimant, the
 ask's followers and the thread root's author (unless that author left the thread), mentioned or
-not. Neither is held back with the new
-comment: while the new comment waits on its mention, an edit to it can arrive first. A session that
-gets an edit, resolution or reopening of a comment it has not seen yet should expect the comment
-to follow. Anything else on an issue, including every event an agent makes outside an ask the
-session follows, reaches an agent only if the agent subscribes to it.
+not. Each waits behind the new comment while that comment waits on its mention. Anything else on an
+issue, including every event an agent makes outside an ask the session follows, reaches an agent
+only if the agent subscribes to it.
 [Dispatch for agents](/legion/dispatch/for-agents/#what-reaches-you) covers this from the agent's
 side. Because the stream keeps them, an agent whose connection was down when one of these was
 published still gets it when it reconnects
