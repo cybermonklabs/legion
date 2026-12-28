@@ -88,7 +88,9 @@ func retireSandboxChecksFor(t *testing.T, st *Store, project string) {
 	st.Pool().UseProject(project)
 	if err := TransactScoped(t.Context(), st.Pool(), "retire sandbox checks", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		var batch pgx.Batch
-		queueSandboxCheckRetirement(&batch, project)
+		if err := retireSandboxChecks(ctx, tx, project, &batch); err != nil {
+			return err
+		}
 		return tx.SendBatch(ctx, &batch).Close()
 	}); err != nil {
 		t.Fatal(err)

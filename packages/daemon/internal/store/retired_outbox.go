@@ -16,7 +16,9 @@ func (s *Store) RetireObsoleteWorkAtBoot(ctx context.Context, project string) er
 	}
 	err := TransactScoped(ctx, s.pool, "retire obsolete work", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		var batch pgx.Batch
-		queueSandboxCheckRetirement(&batch, project)
+		if err := retireSandboxChecks(ctx, tx, project, &batch); err != nil {
+			return err
+		}
 		batch.Queue(`with retired as (
 			delete from outbox where project = $1 and kind = 'merge_forward'
 		), cleared as (
@@ -42,24 +44,31 @@ func (s *Store) RetireObsoleteWorkAtBoot(ctx context.Context, project string) er
 	return nil
 }
 
-func queueSandboxCheckRetirement(batch *pgx.Batch, project string) {
-	batch.Queue(`delete from outbox where project = upper($1) and kind in ('notice', 'controller_notice')
+func retireSandboxChecks(ctx context.Context, tx pgx.Tx, project string, after *pgx.Batch) error {
+	var before pgx.Batch
+	before.Queue(`delete from outbox where project = upper($1) and kind in ('notice', 'controller_notice')
 		and payload->>'kind' in ('workspace-kept', 'workspace-taken', 'workspace-no-reader')`, project)
-	batch.Queue(`delete from outbox where project = upper($1) and kind = 'role_message'
+	before.Queue(`delete from outbox where project = upper($1) and kind = 'role_message'
 		and payload->>'body' like 'The daemon did not close this issue''s pod. Its workspace holds work that no branch or tag on origin holds.%'`, project)
-	batch.Queue(`delete from outbox where project = upper($1) and kind in ('notice', 'controller_notice') and payload->>'kind' = 'pod-wait-held'
+	before.Queue(`delete from outbox where project = upper($1) and kind in ('notice', 'controller_notice') and payload->>'kind' = 'pod-wait-held'
 		and (payload->>'reason' like '%No path in the pod can read its workspace%'
 			or payload->>'reason' like '%The last read of its workspace%')`, project)
-	batch.Queue(queueSandboxCheckCloses, project)
-	batch.Queue(retireSandboxCheckBundles, project)
-	batch.Queue(`update pod_holds set ended = true
+	if err := tx.SendBatch(ctx, &before).Close(); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, queueSandboxCheckCloses, project); err != nil {
+		return err
+	}
+	after.Queue(retireSandboxCheckBundles, project)
+	after.Queue(`update pod_holds set ended = true
 		where project = lower($1) and not ended and reason in (
 			'unpushed_work', 'workspace_unread', 'workspace_no_reader',
 			'unowned_unpushed_work', 'unowned_workspace_unread', 'unowned_workspace_no_reader'
 		)`, project)
-	batch.Queue(`update pod_replacements
+	after.Queue(`update pod_replacements
 		set record = record - array['at', 'role', 'head', 'changed', 'commits', 'count', 'failed', 'confirmed']
 		where project = lower($1) and record ?| array['at', 'role', 'head', 'changed', 'commits', 'count', 'failed', 'confirmed']`, project)
+	return nil
 }
 
 const retireSandboxCheckBundles = `delete from outbox where project = upper($1) and kind = 'issue_bundle'`

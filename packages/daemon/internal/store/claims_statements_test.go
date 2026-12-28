@@ -65,6 +65,13 @@ analyze issue_plans;
 analyze plan_tasks;
 analyze plan_steps`
 
+const retirementSeed = `insert into outbox (kind, issue, payload, attempts, next_at, last_error) values
+	('issue_bundle', 'LEGION-43', '{"tree":"LEGION-43","generation":0,"treeGeneration":0,"close":true,"closeRoles":["architect"]}', 0, now(), ''),
+	('hook_prompt', 'LEGION-43', '{"role":"architect"}', 0, now(), ''),
+	('issue_bundle', 'LEGION-1000', '{"tree":"LEGION-1000","generation":0,"treeGeneration":0,"close":true}', 0, now(), ''),
+	('issue_suspend', 'LEGION-1000', '{"tree":"LEGION-1000","generation":0}', 0, now(), '');
+analyze outbox`
+
 const (
 	planLive       = pgplan.FixtureLive + 3
 	planTreeLive   = 22
@@ -305,6 +312,9 @@ func TestEveryStoreStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 	})
 	t.Run("the launches", func(t *testing.T) {
 		keys = append(keys, runPlanRows(t, newPlanFixture(t, pgplan.ClaimsFixture, planSeed, launchSeed), launchReplayRows())...)
+	})
+	t.Run("the boot's retirement", func(t *testing.T) {
+		keys = append(keys, runPlanRows(t, newPlanFixture(t, pgplan.ClaimsFixture, retirementSeed), retirementRows())...)
 	})
 	if t.Failed() {
 		return
@@ -643,6 +653,14 @@ func writeRows() []planRow {
 		},
 		one("internal/store upsertClaim 1", pgplan.Bound{Allowance: 1}, upsert(existing)),
 		one("internal/store upsertClaim 1", pgplan.Bound{}, upsert(fresh)),
+	}
+}
+
+func retirementRows() []planRow {
+	return []planRow{
+		one("internal/store retireSandboxChecks 1", byIssue(5), func(ctx context.Context, f *planFixture) error {
+			return f.st.RetireObsoleteWorkAtBoot(ctx, "LEGION")
+		}),
 	}
 }
 
