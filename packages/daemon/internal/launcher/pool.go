@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/redial"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/stream/transport"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -110,9 +111,10 @@ func (p *poolLink) adopted() string {
 }
 
 // run serves the pool connection on a goroutine of its own until ctx ends, redialling between
-// connections as a role's launcher does (manager.serveUntil), and answers a channel closed once
-// that goroutine has returned.
-func (p *poolLink) run(ctx context.Context, address string) <-chan struct{} {
+// connections as a role's launcher does (manager.serveUntil), with the same dial, so a wss://
+// address reaches the daemon over TLS here too, and answers a channel closed once that goroutine
+// has returned.
+func (p *poolLink) run(ctx context.Context, address string, dial transport.Dial) <-chan struct{} {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -122,7 +124,7 @@ func (p *poolLink) run(ctx context.Context, address string) <-chan struct{} {
 		}
 		var failed redial.Log
 		for {
-			acknowledged, err := p.serve(ctx, address)
+			acknowledged, err := p.serve(ctx, address, dial)
 			if ctx.Err() != nil {
 				return
 			}
@@ -146,8 +148,8 @@ func (p *poolLink) run(ctx context.Context, address string) <-chan struct{} {
 	return done
 }
 
-func (p *poolLink) serve(ctx context.Context, address string) (acknowledged bool, err error) {
-	conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", address)
+func (p *poolLink) serve(ctx context.Context, address string, dial transport.Dial) (acknowledged bool, err error) {
+	conn, err := dial(ctx, address)
 	if err != nil {
 		return false, fmt.Errorf("dial %s: %w", address, err)
 	}
@@ -437,12 +439,12 @@ var errPoolNotReady = errors.New("launcher: the container stopped before the dae
 // servePool is Run's first step in a warm pod (Config.Pool): it serves the pool connection until
 // ctx ends and waits until an adoption's provision has succeeded, answering the workspace that
 // adoption named and a channel closed once the connection's goroutine has returned.
-func servePool(ctx context.Context, cfg Config, address string, guard *pidGuard) (workspace string, served <-chan struct{}, err error) {
+func servePool(ctx context.Context, cfg Config, address string, dial transport.Dial, guard *pidGuard) (workspace string, served <-chan struct{}, err error) {
 	link, err := newPoolLink(cfg, guard)
 	if err != nil {
 		return "", nil, err
 	}
-	served = link.run(ctx, address)
+	served = link.run(ctx, address, dial)
 	select {
 	case <-link.ready:
 		return link.adopted(), served, nil

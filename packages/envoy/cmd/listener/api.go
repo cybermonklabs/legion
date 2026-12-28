@@ -219,9 +219,9 @@ func writeBusUnavailable(w http.ResponseWriter, err error) int {
 	case errors.Is(err, errLateFrameUnsettled):
 		return writeRetryableStoredError(w, err, errLateFrameUnsettled, lateFrameUnsettledPrefix, true)
 	case errors.Is(err, errStoredCopyUnread):
-		return writeRetryableStoredError(w, err, errStoredCopyUnread, storedCopyUnreadablePrefix, mayHaveStored(err))
+		return writeRetryableStoredError(w, err, errStoredCopyUnread, storedCopyUnreadablePrefix, leavesStoreUnsettled(err))
 	}
-	if errors.Is(err, bus.ErrPublishDenied) {
+	if errors.Is(err, bus.ErrPublishDenied) && !leavesStoreUnsettled(err) {
 		writeJSONError(w, http.StatusForbidden, fmt.Sprintf("%s: %s", listenerwire.PublishDeniedPrefix, err))
 		return http.StatusForbidden
 	}
@@ -252,7 +252,7 @@ func writeBusUnavailable(w http.ResponseWriter, err error) int {
 
 func writeRetryableStoredError(w http.ResponseWriter, err, kind error, prefix string, maybeStored bool) int {
 	w.Header().Set("Retry-After", "1")
-	reason := strings.TrimPrefix(err.Error(), kind.Error()+": ")
+	reason := strings.Replace(err.Error(), kind.Error()+": ", "", 1)
 	answer := listenerwire.APIError{Error: fmt.Sprintf("%s: %s", prefix, reason)}
 	if maybeStored {
 		answer.Code = listenerwire.CodeMaybeStored
@@ -330,6 +330,9 @@ func validateMessageBody(body listenerwire.MessageBody) (string, string, listene
 		if field.value != nil && strings.TrimSpace(*field.value) == "" {
 			return field.name + " must not be empty", field.name, listenerwire.ExpectsReplyUnset
 		}
+	}
+	if body.SourceSession != "" && strings.TrimSpace(body.SourceSession) == "" {
+		return "source_session must not be blank", "source_session", listenerwire.ExpectsReplyUnset
 	}
 	if body.Urgency != nil {
 		if *body.Urgency == "" || (*body.Urgency != "low" && *body.Urgency != "med" && *body.Urgency != "high" && *body.Urgency != "blocking") {
@@ -608,7 +611,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		item := contracts.AgentSendEnvelope(targetSession, body.IdempotencyKey, listenerMessage(body, bodyExpectsReply))
 		item.Role = request.Role
 		record.item = &item
-		if err := item.Validate(); err != nil {
+		if err := item.ValidateSend(); err != nil {
 			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, err.Error())
 			return
 		}
@@ -1173,7 +1176,7 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			item.SourceEventID = bus.DispatchPostEventID(*request.DispatchPost)
 		}
 		record.item = &item
-		if err := item.Validate(); err != nil {
+		if err := item.ValidateSend(); err != nil {
 			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, err.Error())
 			return
 		}
