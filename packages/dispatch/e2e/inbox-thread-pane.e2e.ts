@@ -406,7 +406,7 @@ test("a reply the session takes as its own turn says so and links the live view"
     const turn = inboxPane(page).locator(`[data-inbox-thread-turn="${followUp.id}"]`);
     await expect(turn).toBeVisible();
     await expect(turn.getByTestId("agent-reply-accepted")).toHaveText(
-      "Taken as a turn of the live conversation."
+      "Accepted as a turn of the live conversation, not yet confirmed in it."
     );
     await expect(turn.getByRole("link", { name: "Live view" })).toHaveAttribute(
       "href",
