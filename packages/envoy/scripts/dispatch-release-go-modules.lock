@@ -1,13 +1,13 @@
-digest a7b0b4ff0ce222645e5f84fac64af5ffcc1069863a9fe7bbb5685e76bff46b3f
+digest dc5447a9f4148699f14fa3060cdecc4e69dfe3ff6608cca1a29e41b0b025a807
 commit 4803fa099a4d9cf439f8814daa4d8f76bdf4ff65
 commit 4cf2bd80d2bb68ead8850588867fa1cc707a0461
-commit 5d31354332e46caf706d01c6787d93132781d175
 commit 62110c253b58ea2c852b60b85a7cd371f4951eac
 commit 62dcd0c3176ca25911611e2bb32d07d3f7bd01de
 commit 6cece6d2631cdcae657df24b08c873a9acc6e08d
 commit 7e7470c1d1fd957c2e0db0681af8c98e9bfc1891
 commit 8d2eb38266121b187acf5710b430b5fb2e18a838
 commit 91be99d7ce574e3befc05583bf6e5f4df7208314
+commit 9d0d0e2da027bb7a16a9f7147ce09bb3d65a6596
 commit edb69e0d7588ec037847182e74a04a343a0664c9
 file c042c8760402c64db4219326fe2bcd9da322716f858bd10034f0071beb63dda5 authelia.com/provider/oauth2/@v/v0.3.3.mod
 file 3d71a7c58c25001f6c40d41baf1d497dc27009a84b1ec80d8c954a7e0a887186 authelia.com/provider/oauth2/@v/v0.3.3.zip
@@ -653,6 +653,8 @@ file e1310ce12712a1ff6c4a525da4c811b260dc28a3a51ea1ebd508b99bdbc444d9 github.com
 file e1310ce12712a1ff6c4a525da4c811b260dc28a3a51ea1ebd508b99bdbc444d9 github.com/cncf/xds/go/@v/v0.0.0-20251210132809-ee656c7534f5.mod
 file 6ca3a45f07732c4a65537a01eee4f8907d951bd7506401c693fca5eadb709e1b github.com/cncf/xds/go/@v/v0.0.0-20260202195803-dba9d589def2.mod
 file 6f1b8ceaaa6e773dba2595bfe7b75f54d98f901c8f1340d420138095b36778fa github.com/cncf/xds/go/@v/v0.0.0-20260202195803-dba9d589def2.zip
+file dfbacd788612fc9479a4257fa4ef7af8a5af88a64ebbc86d6f66145b22ddbbcf github.com/coder/acp-go-sdk/@v/v0.20.0.mod
+file 1a7711a2b97f6fab951ee95e6d5cab812c63b1fd61213ea5beb828293ab3a6c5 github.com/coder/acp-go-sdk/@v/v0.20.0.zip
 file 0cab443e389cef98e63828bd7ce82224bf192732a18795581314766eb14ea275 github.com/coder/websocket/@v/v1.8.15.mod
 file 4f1d890bc5131f335737bbb6241e3958758c8774b3e6d1c905f713f604af6209 github.com/coder/websocket/@v/v1.8.15.zip
 file 371ec2acc7c06d5f2fa41f245ce83fc49fb0f9ddc4ef613e8a62ea49008aa958 github.com/containerd/console/@v/v1.0.4-0.20230313162750-1ae8d489ac81.mod
@@ -1750,6 +1752,8 @@ file 3121a99215285ea7a8b3ac0a69ddcd8efca7f1e71d9e6efd7815bd508135d4c8 go.opentel
 file 0407ee999c6c4c1af03a6806d781f4eb85d893ceb2633f7f0da1f318605c2002 go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc/@v/v1.47.0.zip
 file 72cf1e223fb757f015051fd819efb9f5f36ab000467835d36deb5d4caaf94345 go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp/@v/v1.41.0.mod
 file db51fb341cfd54edf11f60d32fd7df9bf08c8eb42bcac6e35bf4f5e05d6f3bcd go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp/@v/v1.41.0.zip
+file b26c1a139704eb4f5594839fc4129530cfbae507b05c58622f980de704183397 go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp/@v/v1.47.0.mod
+file d60b7685919afb99a609954b98334203369eb6a9d2d5495262518401dd0fa665 go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp/@v/v1.47.0.zip
 file 23e664e959b92f60bf45d3f12dafad004c7c617cdb3ce7c1b50bc8c604296664 go.opentelemetry.io/otel/exporters/prometheus/@v/v0.57.0.mod
 file 497fe960686335299923c9bbd4758ca764f0363059420a8c3f5a0095011a74a5 go.opentelemetry.io/otel/exporters/stdout/stdoutmetric/@v/v1.43.0.mod
 file 6eff9369df3958c5a9d8056220dc08e8ddb54c27cdcf2fc5b864ca0838116d98 go.opentelemetry.io/otel/exporters/stdout/stdoutmetric/@v/v1.47.0.mod
@@ -1879,6 +1883,8 @@ file 4fa94ad41d9c4b097044b0b7fc21ca03d78e070e9ec10a6c9c311f05d0d51d00 golang.org
 file 4a44b498934a95e8f84e8374530de0cab38d81fcd558898d4880c3c5ce1efe47 golang.org/x/image/@v/v0.0.0-20190802002840-cff245a6509b.zip
 file a3b94118ccc2e42ba9ba8f5c72d746698d1e87bb6785e69f8a5a9daa106def1c golang.org/x/image/@v/v0.25.0.mod
 file b3b0dc8e5f05cc9cfa06533f1f59db3cae918943d7e9881745705f3ac74ef2d2 golang.org/x/image/@v/v0.25.0.zip
+file da1ffced6284850f2378b7c612cf13d5f5bb675cc5db216e6388fcc105b84e5a golang.org/x/image/@v/v0.49.0.mod
+file dcbbaf0e882973a4619a6222b5389a2c46ff8443880f01273f1b4f501fe84cc0 golang.org/x/image/@v/v0.49.0.zip
 file 169b05225c8e2729727e0679ae3911918dfe1c4b18bed5ee0fae29f9ed77b207 golang.org/x/lint/@v/v0.0.0-20181026193005-c67002cb31c3.mod
 file 8e86b5869db58a7659e485b07dbce3beb1170a153631579e50f4cbf544bb1342 golang.org/x/lint/@v/v0.0.0-20190227174305-5b3e6a55c961.mod
 file 169b05225c8e2729727e0679ae3911918dfe1c4b18bed5ee0fae29f9ed77b207 golang.org/x/lint/@v/v0.0.0-20190301231843-5614ed5bae6f.mod

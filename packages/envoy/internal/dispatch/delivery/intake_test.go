@@ -249,6 +249,11 @@ func captureIntakeLogs(t *testing.T) func() []map[string]any {
 	t.Helper()
 	var buffer lockedBuffer
 	tuningFor(t).log = slog.New(slog.NewJSONHandler(&buffer, nil))
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the intake's log:\n%s", buffer.String())
+		}
+	})
 	return func() []map[string]any { return loggedRecords(&buffer) }
 }
 
@@ -270,6 +275,11 @@ func loggedRecords(buffer *lockedBuffer) []map[string]any {
 }
 
 type lockedBuffer = logtest.Buffer
+
+func (d *heldDurable) subscribe(deliverSubject string) (*natsgo.Subscription, error) {
+	handling, abandon := context.WithCancel(context.Background())
+	return d.subscribeWith(handling, abandon, deliverSubject)
+}
 
 func pathBaseForTest(workflowPath string) string {
 	if i := strings.LastIndex(workflowPath, "/"); i >= 0 {
