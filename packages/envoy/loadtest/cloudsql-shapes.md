@@ -103,14 +103,17 @@ A database's factor is (1.05 × T − W) / (C − W), and at least 0: T is the w
 Within the hour, that factor moves from minute to minute (`minute_factors`), so that each minute's reads make up what its writes and unnamed calls leave of 1.05 times its own target, and at least 0: the writes keep production's calls in a minute whose CPU is high, so reads that alone followed the CPU would leave that minute short.
 With the factors, the profile records the CPU that a second of work cost in the trial and what the hour's CPU would then be of each group's target (`cpu_s_per_work_s`, `forecast`).
 Where the runs alone give a fit, the forecast costs the work and production's calls by it, times what the trial cost beside its own fitted cost, since a factor changes the work and not the number of calls.
-A forecast that falls short of its target in the hour, its p95 minute or its highest minute has the hour's reads raised by one common share: the work of each database goes to production's own, and the share brings the CPU of all the groups together to 1.05 of their targets.
-The share is at most 1.3: where 1.05 needs more, 1.3 stands if its forecast is within every CPU limit.
+A forecast that falls short of its target in the hour, its p95 minute or its highest minute has the hour's reads raised by one common share: the work of each database goes to production's own, and the share puts the lowest and the highest figure of the forecasts by both costs below equally far from 1.05.
+The share is at most 1.3: where that needs more, 1.3 stands if its forecast is within every CPU limit.
 The share is no part of a factor, and the profile records it with the forecast without it (`raised`).
-A minute's calls do not rise with its CPU, so its reads take what its calls leave of the minute's target, and every minute comes to the same share of its target; the hour's CPU stays what the common share gives.
-That needs what a call costs: the runs alone give one cost, at fewer calls a second than the hour's, and the least squares over the trial's own minutes another.
+A minute's calls do not rise with its CPU, so its work takes what its calls leave of the minute's target: by the costs that set it, all the groups together come to the same share of the target in every minute, and the hour's CPU stays what the common share gives.
+A group's CPU is its share of the work, so every database's work rises alike within a minute; a database's reads make up what its writes do not add, and rise by a little more than the common share where it writes much.
+That needs what a call costs: the runs alone give one cost, at fewer calls a second than the hour's, and the least squares over the trial's own minutes another, without a minute in which all of the server was slow.
+Query Insights' work of a minute covers part of the minute before, so there the trial's work is shared between its minutes by the server's own time in the statements (`minute_readings`).
 The minutes are set by the costs between the two that keep the forecast nearest 1.05 whichever is right (`costs`), and the profile records both with the forecast by each (`under`).
 Where no costs between them keep both forecasts within every CPU limit, the calibration stops.
-Where that takes more than 1.3, leaves a group outside its limits or has no fit to go by, the calibration stops before its hour.
+With no fit to go by, it stops too.
+A run alone may lie up to 10% from its fitted cost, and that of a database with under a tenth of the work up to 15%; past 10%, the hour runs only with every large database's factor from 0.65 to 1.6 and the forecast within every CPU limit by both costs.
 T, C and W are taken over the same minutes: the trial's from the first one from which on every minute reads at most 1% of the neighbour databases' blocks from disk, all of them together, since production's single databases read far more than that from disk in some minutes.
 Fewer than 5 such minutes stop the calibration before its hour, and so does a database whose blocks for each call are over 25% from production's or not known.
 A database's blocks for each call are those of its reads that ran, ours (`server_mean_blocks`) and production's (`production_mean_blocks`), each statement weighted in both by the calls the run sent of it, so that they compare what a call reads and not the mix.

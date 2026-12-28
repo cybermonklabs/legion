@@ -138,7 +138,10 @@ type neighbourTrial struct {
 	CPUPerWork        float64                  `json:"cpu_s_per_work_s"`
 	Forecast          []neighbourForecast      `json:"forecast"`
 	Databases         []neighbourTrialDatabase `json:"databases,omitempty"`
-	// MinuteReadings are the factors' minutes, one each, over every database whose reads are scheduled.
+	// MinuteReadings are the factors' minutes, one each but those in which all of the server was slow,
+	// over every database whose reads are scheduled. Cloud Monitoring's work of a minute covers part of
+	// the one before it, and the CPU and the calls do not, so each database's work is shared between the
+	// minutes by the server's time in its statements, which the driver reads at the minutes' ends.
 	MinuteReadings   []neighbourAloneMeans `json:"minute_readings,omitempty"`
 	Idle             *neighbourIdleMinute  `json:"idle,omitempty"`
 	Alone            []neighbourAloneRun   `json:"alone,omitempty"`
@@ -457,16 +460,12 @@ func readNeighbourTrial(path string, p neighbourProfile) (neighbourTrial, error)
 	if t.FactorMinutes < neighbourInMemoryMinutes {
 		return t, nil
 	}
-	t.MinuteReadings = make([]neighbourAloneMeans, t.FactorMinutes)
+	readingsBy := make([]neighbourAloneMeans, t.FactorMinutes)
 	for _, d := range p.Databases {
 		if !d.schedulesReads() {
 			continue
 		}
 		got := readings[d.Name]
-		for i := range t.MinuteReadings {
-			r, m := &t.MinuteReadings[i], t.FactorStartMinute+i
-			r.CPU, r.Work, r.Calls = r.CPU+got.CPU[m], r.Work+got.WorkUs[m]/60e6, r.Calls+got.CallsSent[m]
-		}
 		var cpu, work, calls, scheduled, unanswered, reads, writes float64
 		for m := t.FactorStartMinute; m < t.FactorStartMinute+t.FactorMinutes; m++ {
 			cpu, work = cpu+got.CPU[m]/float64(t.FactorMinutes), work+got.WorkUs[m]/60e6/float64(t.FactorMinutes)
@@ -480,8 +479,18 @@ func readNeighbourTrial(path string, p neighbourProfile) (neighbourTrial, error)
 		if got.CallBlocks == nil {
 			return refuse("it holds no blocks for each call of %s, whose reads ran", d.Name)
 		}
+		for i := range readingsBy {
+			r, m := &readingsBy[i], t.FactorStartMinute+i
+			r.CPU, r.Calls = r.CPU+got.CPU[m], r.Calls+got.CallsSent[m]
+			r.Work += work * float64(t.FactorMinutes) * (got.ReadsServerMs[m] + got.WritesServerMs[m]) / (reads + writes)
+		}
 		t.Databases = append(t.Databases, neighbourTrialDatabase{Name: d.Name, CPU: cpu, Work: work, WritesWork: work * writes / (reads + writes), Calls: calls, Blocks: *got.CallBlocks,
 			UnansweredShare: ratio(unanswered, scheduled), ListValues: got.ListValues})
+	}
+	for i, r := range readingsBy {
+		if !slices.ContainsFunc(f.SlowMinutes, func(s neighbourSlowMinute) bool { return s.Minute == t.FactorStartMinute+i }) {
+			t.MinuteReadings = append(t.MinuteReadings, r)
+		}
 	}
 	err = t.setFactors(p)
 	return t, err

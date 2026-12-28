@@ -148,6 +148,69 @@ func TestTheRunsAloneGiveTheCostOfWorkAndOfACall(t *testing.T) {
 	}
 }
 
+// TestASmallDatabasesRunMayMissTheFitByMore: the run alone of a database with under a tenth of the work
+// may lie up to 15% from its fitted cost, a larger one's 10%. The hour then runs only with every large
+// database's factor within its bounds and the forecast within its limits by the costs of the runs alone
+// and of the trial's minutes.
+func TestASmallDatabasesRunMayMissTheFitByMore(t *testing.T) {
+	small := func() []fitTestDatabase {
+		dbs := fitTestDatabases()
+		dbs[3].work = 0.8
+		return dbs
+	}
+	dear := small()
+	dear[1].factor = 1.7
+	same := neighbourCosts{1.5, 6e-4}
+	for _, c := range []struct {
+		what    string
+		dbs     []fitTestDatabase
+		perWork float64
+		run     int
+		off     float64
+		minutes *neighbourCosts
+		stop    []string
+		noFit   string
+	}{
+		{"legion_linux_k8s 13% off", small(), 2, 3, 1.17, &same, nil, ""},
+		{"legion_linux_k8s 17% off", small(), 2, 3, 1.24, &same, nil, "over 15%"},
+		{"legion_vlx 13% off", small(), 2, 2, 1.2, &same, nil, "over 10%"},
+		{"it and a large factor of 1.7", dear, 2, 3, 1.17, &same, []string{"legion_linux_k8s alone cost", "legion_infra's is 1.7"}, ""},
+		{"it and a trial of too few minutes to price a call", small(), 2, 3, 1.17, nil, []string{"legion_linux_k8s alone cost", "do not tell the two costs apart"}, ""},
+		{"it and a forecast outside by the trial's minutes", small(), 2.07, 3, 1.17, &neighbourCosts{2.2, 1e-5}, []string{"legion_linux_k8s alone cost", "by the trial's minutes it is"}, ""},
+	} {
+		p, base := fitTestTrial(t, c.perWork, c.dbs)
+		trial := base.ranAlone(1.5, 6e-4)
+		trial.Alone[c.run].CPU = 0.5 + c.off*(trial.Alone[c.run].CPU-0.5)
+		if c.minutes != nil {
+			for i := range 10 {
+				r := neighbourAloneMeans{Work: 8 + 0.3*float64(i), Calls: 9800 + 100*float64(i%3)}
+				r.CPU = 0.5 + c.minutes.of(r.Work, r.Calls)
+				trial.MinuteReadings = append(trial.MinuteReadings, r)
+			}
+		}
+		trial.fit(p)
+		trial.raise(p)
+		stop := trial.settle(p)
+		if c.noFit != "" {
+			if !strings.Contains(trial.Fit.NoFit, c.noFit) {
+				t.Errorf("%s: the fit is refused for %q, want %q", c.what, trial.Fit.NoFit, c.noFit)
+			}
+			continue
+		}
+		if m := trial.Alone[c.run].Miss; trial.Fit.NoFit != "" || m <= 0.1 || m > 0.15 {
+			t.Errorf("%s: the run lies %g from the fit, refused for %q, want it over 10%% and taken", c.what, m, trial.Fit.NoFit)
+		}
+		if (stop != "") != (c.stop != nil) {
+			t.Errorf("%s: the trial stops for %q, by %s", c.what, stop, neighbourForecastsText(trial.Forecast))
+		}
+		for _, want := range c.stop {
+			if !strings.Contains(stop, want) {
+				t.Errorf("%s stops for %q, want it to name %q", c.what, stop, want)
+			}
+		}
+	}
+}
+
 // TestTheFitWeighsEachRunByItsOwnCost: the two costs are the least squares of each run's relative
 // error, so a small database's run counts as a large one's: at the fit, moving either cost up or down
 // makes the sum of the squares larger.
@@ -428,7 +491,7 @@ func TestEveryReadIsRaisedByOneShareWhereTheCPUFallsShort(t *testing.T) {
 }
 
 // fitTestBusyMinutes is a load that falls short of its target, whose minutes 40 to 44 have half as much
-// work and CPU target again and no more calls. Its runs alone cost 1.5 CPU seconds a second of work and
+// work and CPU target again and no more calls. A quarter of broker's work is writes. Its runs alone cost 1.5 CPU seconds a second of work and
 // 600 µs a call, and ten of its trial's minutes the costs given.
 func fitTestBusyMinutes(t *testing.T, own neighbourCosts) (neighbourProfile, neighbourTrial) {
 	t.Helper()
@@ -445,6 +508,7 @@ func fitTestBusyMinutes(t *testing.T, own neighbourCosts) (neighbourProfile, nei
 	for i := range trial.Databases {
 		trial.Databases[i].CPU *= 0.88
 	}
+	trial.Databases[0].WritesWork = 0.25 * trial.Databases[0].Work
 	for i := range 10 {
 		r := neighbourAloneMeans{Work: 8 + 0.3*float64(i), Calls: 9800 + 100*float64(i%3)}
 		r.CPU = 0.5 + own.of(r.Work, r.Calls)
@@ -457,10 +521,12 @@ func fitTestBusyMinutes(t *testing.T, own neighbourCosts) (neighbourProfile, nei
 }
 
 // TestEachMinuteIsRaisedToOneShareOfItsTarget: a busy minute's calls do not rise with its CPU, so its
-// reads rise by more than a usual minute's, and the hour, the p95 minute and the highest come to 1.05 of
-// their targets alike. Where the trial's minutes give a call another cost than the runs alone, the
-// minutes are set by a cost between the two, and the forecast by either stays within the limits.
-// Costs so far apart that none between them does stop the calibration with both, as costs below zero do.
+// reads rise by more than a usual minute's, and the hour, the p95 minute and the highest come to one
+// share of their targets, in broker's group too, whose writes stay: its reads make up for them. Where
+// the trial's minutes give a call another cost than the runs alone, the minutes are set by a cost
+// between the two, and the lowest and the highest figure by either lie equally far from 1.05.
+// Costs so far apart that none between them does stop the calibration with both. A call costs nothing
+// where the trial's minutes would have it below that.
 func TestEachMinuteIsRaisedToOneShareOfItsTarget(t *testing.T) {
 	for _, c := range []struct {
 		what string
@@ -470,7 +536,7 @@ func TestEachMinuteIsRaisedToOneShareOfItsTarget(t *testing.T) {
 		{"the same costs by both", neighbourCosts{1.5, 6e-4}, nil},
 		{"calls at two thirds of the cost in the trial", neighbourCosts{1.7, 4e-4}, nil},
 		{"calls at nearly nothing in the trial, and in the runs alone dear", neighbourCosts{2.1, 1e-6}, []string{"the trial's minutes", "the runs alone", "and 1.0 µs a call", "and 600.0 µs a call"}},
-		{"calls below nothing in the trial", neighbourCosts{2.2, -1e-4}, []string{"-100.0 µs", "the trial's minutes"}},
+		{"calls below nothing in the trial", neighbourCosts{2.2, -1e-4}, []string{"and 0.0 µs a call", "the trial's minutes"}},
 	} {
 		p, trial := fitTestBusyMinutes(t, c.own)
 		trial.fit(p)
@@ -491,11 +557,14 @@ func TestEachMinuteIsRaisedToOneShareOfItsTarget(t *testing.T) {
 			t.Fatalf("%s: the trial stops for %q with the reads raised by %+v", c.what, stop, trial.Raised)
 		}
 		for _, f := range trial.Forecast {
-			if !nearRel(f.Hour, 1.05) || !nearRel(f.P95, 1.05) || !nearRel(f.Peak, 1.05) {
-				t.Errorf("%s: the forecast is %s, want 1.05 in each", c.what, f)
+			if !nearRel(f.Hour, f.P95) || !nearRel(f.Peak, f.P95) {
+				t.Errorf("%s: the forecast is %s, want one share in each", c.what, f)
 			}
 		}
 		r := trial.Raised
+		if lowest, highest := neighbourForecastEnds(r.Under); !nearRel(1.05-lowest+1, highest-1.05+1) {
+			t.Errorf("%s: the forecasts by both costs go from %g to %g, want the two equally far from 1.05", c.what, lowest, highest)
+		}
 		if low, high := min(c.own.CallCPU, 6e-4), max(c.own.CallCPU, 6e-4); r.Costs.CallCPU < low-1e-12 || r.Costs.CallCPU > high+1e-12 {
 			t.Errorf("%s: the minutes are set by %s, want a call's cost between the two", c.what, r.Costs)
 		}
@@ -506,24 +575,29 @@ func TestEachMinuteIsRaisedToOneShareOfItsTarget(t *testing.T) {
 				}
 			}
 		}
-		var usual, all float64
-		d := trial.Databases[1]
-		for m, k := range d.MinuteFactors {
-			work := 5.0
-			if m >= 40 && m < 45 {
-				work = 7.5
+		var raised, before float64
+		for _, d := range trial.Databases {
+			for m, k := range d.MinuteFactors {
+				work := d.WorkTarget
+				if m >= 40 && m < 45 {
+					work *= 1.5
+				}
+				reads := (d.Work - d.WritesWork) / d.WorkTarget * work
+				raised, before = raised+k*reads, before+work-d.WritesWork
 			}
-			usual, all = usual+k*work, all+d.Factor*work
 		}
-		if !nearRel(usual/all, r.Share) || d.MinuteFactors[42] <= 1.02*d.MinuteFactors[30] {
-			t.Errorf("%s: the reads rise by %g over the hour, %g in a usual minute and %g in a busy one, want the hour's share of %g and more in the busy one", c.what, usual/all, d.MinuteFactors[30]/d.Factor, d.MinuteFactors[42]/d.Factor, r.Share)
+		broker, infra := trial.Databases[0], trial.Databases[1]
+		if !nearRel(raised/before, r.Share) || infra.MinuteFactors[42] <= 1.02*infra.MinuteFactors[30] || broker.MinuteFactors[30]/broker.Factor <= infra.MinuteFactors[30]/infra.Factor {
+			t.Errorf("%s: the reads rise by %g over the hour, legion_infra's by %g in a usual minute and %g in a busy one and broker's by %g in a usual one, want the hour's share of %g, more in the busy one and more for broker", c.what, raised/before, infra.MinuteFactors[30]/infra.Factor, infra.MinuteFactors[42]/infra.Factor, broker.MinuteFactors[30]/broker.Factor, r.Share)
 		}
 	}
 }
 
 // TestAProfileHoldsTheMinutesItsTrialSet: neighbour-profile takes the costs of the trial's own minutes
 // from its file, writes each statement's calls at its minute's share, and recomputes them from what the
-// profile holds.
+// profile holds, a changed cost refused. Cloud Monitoring's work is even over minutes whose load is not,
+// since it covers parts of two, so the work of each is told by the server's time in it. Minute 9, in
+// which all of the server was slow, tells no cost.
 func TestAProfileHoldsTheMinutesItsTrialSet(t *testing.T) {
 	dir := fitTestSeries(t)
 	snapshots, _, _ := neighbourTestSnapshots(t, nil)
@@ -534,11 +608,15 @@ func TestAProfileHoldsTheMinutesItsTrialSet(t *testing.T) {
 	trial := neighbourTestTrial(t, given, func(f *neighbourCPUFile) {
 		fitTestWork(t, given, 55, nil)(f)
 		var work, calls neighbourMinutes
-		for _, d := range f.Databases {
+		for i := range f.Databases {
+			d := &f.Databases[i]
 			for m := 3; m < 10; m++ {
-				work[m], calls[m] = work[m]+d.WorkUs[m]/60e6*(1+0.03*float64(m-6)), calls[m]+d.CallsSent[m]
+				uneven := 1 + 0.03*float64(m-6)
+				work[m], calls[m] = work[m]+d.WorkUs[m]/60e6*uneven, calls[m]+d.CallsSent[m]
+				d.ReadsServerMs[m], d.WritesServerMs[m] = d.ReadsServerMs[m]*uneven, d.WritesServerMs[m]*uneven
 			}
 		}
+		f.SlowMinutes = []neighbourSlowMinute{{Minute: 9, OfOthers: 2.4, Statements: 12}}
 		var ran float64
 		for _, d := range f.Databases {
 			ran += d.CPU[5]
@@ -547,8 +625,8 @@ func TestAProfileHoldsTheMinutesItsTrialSet(t *testing.T) {
 			d := &f.Databases[i]
 			for m := 3; m < 10; m++ {
 				d.CPU[m] *= (2 + 44*work[m] + 0.1*calls[m]) / ran
-				d.WorkUs[m] *= 1 + 0.03*float64(m-6)
 			}
+			d.CPU[9] *= 1.2
 		}
 	})
 	p, out, err := runNeighbourTestProfile(t, dir, storedTestHour, append([]string{"-catalog-snapshots", snapshots, "-trial", trial}, fitTestRuns(t, given, nil)...)...)
@@ -565,6 +643,13 @@ func TestAProfileHoldsTheMinutesItsTrialSet(t *testing.T) {
 	}
 	if err := runNeighbourProfile([]string{"-series", dir, "-hour", storedTestHour.Format(time.RFC3339), "-check", out, "-catalog-snapshots", snapshots}); err != nil {
 		t.Errorf("the profile does not recompute: %v", err)
+	}
+	p.Trial.Raised.Under[1].Costs.CallCPU *= 2
+	if err := writeCompactJSON(out, p); err != nil {
+		t.Fatal(err)
+	}
+	if err := runNeighbourProfile([]string{"-series", dir, "-hour", storedTestHour.Format(time.RFC3339), "-check", out, "-catalog-snapshots", snapshots}); err == nil || !strings.Contains(err.Error(), "the CPU of a call by the trial's minutes") {
+		t.Errorf("a profile with another cost of a call answers %v, want it refused by that cost", err)
 	}
 }
 
@@ -787,7 +872,7 @@ func TestARunAloneLeavesOutOneMinuteInWhichTheServerWasSlow(t *testing.T) {
 			c.edit(alone["broker"])
 			c.other(alone["legion_bet_v2"])
 		})
-		p, out, err := runNeighbourTestProfile(t, dir, storedTestHour, append([]string{"-trial", trial, "-slow-minute-ruling", c.ruling}, runs...)...)
+		p, out, err := runNeighbourTestProfile(t, dir, storedTestHour, append([]string{"-trial", trial, "-slow-minute-ruling", c.ruling, "-catalog-snapshots", snapshots}, runs...)...)
 		if c.left == 0 {
 			if err == nil || !strings.Contains(err.Error(), "no fit") {
 				t.Errorf("%s answered %v, want no fit", c.what, err)
