@@ -25,6 +25,7 @@
 -- column, so this file runs over it as it runs after the way back: it keeps the column and its values
 -- and marks each project that has rows for a refill.
 --
+-- alter table dispatch_issues add column if not exists way_back_fault bigint;
 -- delete from schema_version where version = 20261228094204;
 insert into dispatch_issue_refills (project)
   select distinct project from dispatch_issues
