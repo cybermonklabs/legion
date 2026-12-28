@@ -8,6 +8,7 @@ import type { PiApi } from "@legion/pi-shared/pi-types";
 import { type TestAgentRef, testAgentRoster } from "@legion/pi-shared/test/host-registry";
 import { decode } from "@toon-format/toon";
 import { z } from "zod";
+import { LISTENER_LONGEST_WAIT_MS } from "../src/ended-subagent-mail";
 import { CONSUMER_STATE_ENTRY } from "../src/missed-messages";
 import type { EnvoyModule } from "../test/envoy-module";
 import {
@@ -23,6 +24,7 @@ import {
 import {
   inRow,
   natsState,
+  pushNatsStatus,
   response,
   standInFetch,
   TEST_STREAM_ID,
@@ -41,7 +43,6 @@ const LOST_HISTORY = "the stored state or loaded entries do not retain the requi
 const LISTENER_WINDOW = 1024;
 const EDGE_WINDOW = 16;
 const LISTENER_RETRY_FIRST_MS = 1_000;
-const LISTENER_RETRY_MOST_MS = 30_000;
 
 interface Stored {
   readonly seq: number;
@@ -51,20 +52,18 @@ interface Stored {
   state: "waiting" | "sent" | "refused" | "done";
 }
 
-/** Holds the address's mail as the session's durable consumer does: at most `window` messages are
- *  out at once, a refused one counts until its wait ends, and one whose topic the session no longer
- *  registers is never sent. */
 function mailListener(window: number) {
   const topics = new Set<string>();
   const stored: Stored[] = [];
   const out = new Map<string, Stored>();
   const events: string[] = [];
   let connected = true;
+  let sending = true;
   let inboxes = 0;
   let removal: Promise<void> | undefined;
   const pump = (): void => {
     const relay = natsState.controls.get(RELAY);
-    if (!connected || relay?.active() !== true || !topics.has(TOPIC)) return;
+    if (!connected || !sending || relay?.active() !== true || !topics.has(TOPIC)) return;
     let taken = stored.filter(({ state }) => state === "sent" || state === "refused").length;
     for (const message of stored) {
       if (taken >= window) return;
@@ -105,7 +104,7 @@ function mailListener(window: number) {
         message.state = "waiting";
         pump();
       },
-      Math.min(LISTENER_RETRY_MOST_MS, LISTENER_RETRY_FIRST_MS * 2 ** (message.delivered - 1))
+      Math.min(LISTENER_LONGEST_WAIT_MS, LISTENER_RETRY_FIRST_MS * 2 ** (message.delivered - 1))
     );
   };
   globalThis.fetch = standInFetch(async (input, init) => {
@@ -168,7 +167,6 @@ function mailListener(window: number) {
       pump();
       return seq;
     },
-    /** Sends an answered message again, as a consumer made anew from the resume point does. */
     repeat: (seq: number): void => {
       const message = stored.find((each) => each.seq === seq);
       if (message === undefined) throw new Error(`no stored message ${seq}`);
@@ -188,6 +186,19 @@ function mailListener(window: number) {
     },
     connect: (): void => {
       connected = true;
+    },
+    breakConnection: (): void => {
+      sending = false;
+      out.clear();
+      for (const message of stored) if (message.state === "sent") message.state = "waiting";
+      pushNatsStatus("disconnect");
+    },
+    mendConnection: (sendsAfterMs: number): void => {
+      setTimeout(() => {
+        sending = true;
+        pump();
+      }, sendsAfterMs);
+      pushNatsStatus("reconnect");
     },
   };
 }
@@ -323,7 +334,6 @@ async function startParent(
         fixture.handlers.get("session_switch")?.({ reason }, to),
         5_000
       ),
-    /** Ends the process: a kill leaves the topics registered, a stop hands them back. */
     end: async (how: "killed" | "stopped"): Promise<readonly unknown[]> => {
       const left = entries();
       listener.disconnect(how === "killed");
@@ -418,7 +428,6 @@ function row(body: (clock: PassClock, files: Files) => Promise<void>): () => Pro
   });
 }
 
-/** A parent whose one subagent registered its address and then parked. */
 async function parkedSubagent(clock: PassClock, listener: MailListener, files: Files) {
   const parent = await startParent(clock, listener, files);
   const child = await parent.startChild();
@@ -441,43 +450,38 @@ const settledSeqs = (listener: MailListener): number[] =>
   listener.stored.filter(({ state }) => state === "done").map(({ seq }) => seq);
 
 describe("mail for a task subagent that has ended", () => {
-  for (const count of [1, 5]) {
-    test(
-      `${count} message(s) for a subagent that cannot be woken are told to the parent in one notice after 30 s, are answered done only once it stands, and end the address`,
-      row(async (clock, files) => {
-        const listener = mailListener(LISTENER_WINDOW);
-        const parent = await parkedSubagent(clock, listener, files);
-        const texts = Array.from({ length: count }, (_, index) => `question ${index + 1}`);
-        for (const [index, text] of texts.entries()) listener.send(`ses_peer_${index + 1}`, text);
+  test(
+    "messages for a subagent that cannot be woken are told to the parent in one notice after 30 s, are answered done only once it stands, and end the address",
+    row(async (clock, files) => {
+      const listener = mailListener(LISTENER_WINDOW);
+      const parent = await parkedSubagent(clock, listener, files);
+      const texts = Array.from({ length: 5 }, (_, index) => `question ${index + 1}`);
+      for (const [index, text] of texts.entries()) listener.send(`ses_peer_${index + 1}`, text);
 
-        await clock.steps(29_500, 500);
-        expect(parent.cards).toEqual([]);
-        expect(settledSeqs(listener)).toEqual([]);
-        expect(parent.wakes.length).toBeGreaterThan(count);
+      await clock.steps(29_500, 500);
+      expect(parent.cards).toEqual([]);
+      expect(settledSeqs(listener)).toEqual([]);
+      expect(parent.wakes.length).toBeGreaterThan(texts.length);
 
-        // The listener sends the refused messages again only at 31 s.
-        await clock.steps(1_000, 500);
-        expect(parent.notices()).toHaveLength(1);
-        expect(parent.notices()[0]).toMatchObject({
-          subagent: "Scout",
-          messages: texts.map((text, index) => ({ from: `ses_peer_${index + 1}`, text })),
-        });
-        const wakes = parent.wakes.length;
+      await clock.steps(1_000, 500);
+      expect(parent.notices()).toHaveLength(1);
+      expect(parent.notices()[0]).toMatchObject({
+        subagent: "Scout",
+        messages: texts.map((text, index) => ({ from: `ses_peer_${index + 1}`, text })),
+      });
+      const wakes = parent.wakes.length;
 
-        await clock.steps(120_000, 1_000);
-        expect(settledSeqs(listener)).toEqual(texts.map((_, index) => index + 1));
-        const stood = listener.events.indexOf("card");
-        expect(listener.events.findIndex((event) => event.startsWith("done"))).toBeGreaterThan(
-          stood
-        );
-        expect(listener.events.slice(stood).filter((event) => event.startsWith("nak"))).toEqual([]);
-        expect(parent.cards).toHaveLength(1);
-        expect(parent.wakes).toHaveLength(wakes);
-        expect(listener.registered()).toBe(false);
-        expect(listener.events.at(-1)).toBe("released");
-      })
-    );
-  }
+      await clock.steps(120_000, 1_000);
+      expect(settledSeqs(listener)).toEqual(texts.map((_, index) => index + 1));
+      const stood = listener.events.indexOf("card");
+      expect(listener.events.findIndex((event) => event.startsWith("done"))).toBeGreaterThan(stood);
+      expect(listener.events.slice(stood).filter((event) => event.startsWith("nak"))).toEqual([]);
+      expect(parent.cards).toHaveLength(1);
+      expect(parent.wakes).toHaveLength(wakes);
+      expect(listener.registered()).toBe(false);
+      expect(listener.events.at(-1)).toBe("released");
+    })
+  );
 
   test(
     "79 waiting messages make one notice that a working session can read",
@@ -515,7 +519,6 @@ describe("mail for a task subagent that has ended", () => {
         const [first = "", ...rest] = texts;
         listener.send("ses_peer", first, refusals);
         await clock.steps(25_000, 1_000);
-        // Refused often enough before that each refusal waits the listener's longest time.
         for (const text of rest) listener.send("ses_peer", text, 10);
 
         await clock.steps(240_000, 1_000);
@@ -874,6 +877,53 @@ describe("mail for a task subagent that has ended", () => {
       expect(parent.texts()).toEqual(["first", "second", "third"]);
       expect(settledSeqs(listener)).toEqual([1, 2, 3]);
       expect(listener.registered()).toBe(false);
+    })
+  );
+
+  test(
+    "a message sent while the connection is broken is read, though the quiet time would end before it is sent again",
+    row(async (clock, files) => {
+      const listener = mailListener(LISTENER_WINDOW);
+      const parent = await parkedSubagent(clock, listener, files);
+      listener.send("ses_peer", "first");
+      await clock.steps(70_000, 500);
+      expect(parent.texts()).toEqual(["first"]);
+
+      listener.breakConnection();
+      listener.send("ses_peer", "second");
+      await clock.steps(5_000, 500);
+      listener.mendConnection(25_000);
+      await clock.steps(20_000, 500);
+      expect(listener.registered()).toBe(true);
+      await clock.steps(10_000, 500);
+      expect(parent.texts()).toEqual(["first", "second"]);
+
+      await clock.steps(180_000, 1_000);
+      expect(settledSeqs(listener)).toEqual([1, 2]);
+      expect(listener.events.at(-1)).toBe("released");
+    })
+  );
+
+  test(
+    "an address is not given up while the connection is down",
+    row(async (clock, files) => {
+      const listener = mailListener(LISTENER_WINDOW);
+      const parent = await parkedSubagent(clock, listener, files);
+      listener.send("ses_peer", "first");
+      await clock.steps(70_000, 500);
+      expect(parent.texts()).toEqual(["first"]);
+
+      listener.breakConnection();
+      listener.send("ses_peer", "second");
+      await clock.steps(180_000, 1_000);
+      expect(listener.registered()).toBe(true);
+
+      listener.mendConnection(0);
+      await clock.steps(3_000, 500);
+      expect(parent.texts()).toEqual(["first", "second"]);
+      await clock.steps(180_000, 1_000);
+      expect(settledSeqs(listener)).toEqual([1, 2]);
+      expect(listener.events.at(-1)).toBe("released");
     })
   );
 

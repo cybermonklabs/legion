@@ -418,7 +418,7 @@ So is one that ends for good while a message for it waits.
 The parent then gets one card with the subagent's name, each sender and what they wrote, and the plugin answers those messages as delivered only once the card is in the conversation.
 Later mail for the address reaches the parent in short cards.
 Mail that comes in the first 30 seconds after the end shares one card at the end of that time, because the listener can hold a refused message back that long.
-Once no mail has come for 60 seconds, the plugin takes the address out of the registration, and the listener answers a send to it with 404.
+Once no mail has come for 60 seconds of one unbroken connection, the plugin takes the address out of the registration, and the listener answers a send to it with 404.
 A subagent that comes back to work ends the count.
 One that comes back later takes its address back, and with it the mail its parent has not been told.
 A text the card had to cut is whole in the session file, in an `envoy-ended-subagent-mail` entry.

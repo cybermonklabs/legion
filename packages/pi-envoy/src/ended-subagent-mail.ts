@@ -10,9 +10,9 @@ export const ENDED_SUBAGENT_MAIL_ENTRY = "envoy-ended-subagent-mail";
 
 const SUBAGENT_LIMIT_MS = 30_000;
 
-const LISTENER_WAIT_MS = 30_000;
+export const LISTENER_LONGEST_WAIT_MS = 30_000;
 
-const QUIET_MS = 2 * LISTENER_WAIT_MS;
+const QUIET_MS = 2 * LISTENER_LONGEST_WAIT_MS;
 
 const GATHER_MS = 1_000;
 
@@ -110,7 +110,7 @@ export interface EndedSubagentMailHost {
   sessionFile(): string | undefined;
   tell(notice: EndedSubagentNotice, messages: readonly SubagentMessage[]): Promise<boolean>;
   delivered(identity: DedupeIdentity): boolean;
-  reader(): object | undefined;
+  connectedEpoch(): object | undefined;
   release(topic: string): void;
 }
 
@@ -332,7 +332,7 @@ export class EndedSubagentMail {
     mail.endsOnceWritten = mail.writing > 0;
     if (mail.endsOnceWritten) return;
     mail.ended = true;
-    mail.refusedUntil = performance.now() + LISTENER_WAIT_MS;
+    mail.refusedUntil = performance.now() + LISTENER_LONGEST_WAIT_MS;
     if (mail.waiting.size > 0) void this.#tell(mail);
     else this.#awaitQuiet(mail);
   }
@@ -371,9 +371,9 @@ export class EndedSubagentMail {
   }
 
   #awaitQuiet(mail: SubagentMail): void {
-    const reader = this.#host.reader();
+    const epoch = this.#host.connectedEpoch();
     this.#arm(mail, "quiet", QUIET_MS, () => {
-      if (reader === undefined || this.#host.reader() !== reader) this.#awaitQuiet(mail);
+      if (epoch === undefined || this.#host.connectedEpoch() !== epoch) this.#awaitQuiet(mail);
       else this.#host.release(mail.topic);
     });
   }

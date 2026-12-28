@@ -1005,6 +1005,7 @@ interface EnvoyExtensionLater {
   undoPendingFollows: () => void;
   PASS_AFTER_DIAL_MS: number;
   unanswered: Set<SessionInbound>;
+  disconnected: WeakSet<SessionInbound>;
   transcriptSessionID: () => string | undefined;
   ledger: DeliveryLedger | undefined;
   relayOpen: (owner: Relay) => boolean;
@@ -1862,11 +1863,16 @@ function installInboundDial(
     return vars.connection;
   };
 
+  const disconnected = new WeakSet<SessionInbound>();
+  later.disconnected = disconnected;
+
   const watchReconnects = async (watched: SessionInbound): Promise<void> => {
     try {
       for await (const status of watched.status()) {
         if (vars.connection !== watched) return;
+        if (status.type === Events.Disconnect) disconnected.add(watched);
         if (status.type !== Events.Reconnect) continue;
+        disconnected.delete(watched);
         later.unanswered.delete(watched);
         renewRelayEpoch();
       }
@@ -4817,10 +4823,15 @@ function installDelivery(
       for (const { identity } of messages) await ledger?.recordDeliveredFor(session, identity);
       return true;
     },
-    reader: () =>
-      later.registrationState.establishedFor() === vars.sessionID
-        ? vars.relay?.subscription
-        : undefined,
+    connectedEpoch: () => {
+      const { connection, relay } = vars;
+      return connection !== undefined &&
+        !later.disconnected.has(connection) &&
+        relay?.subscription !== undefined &&
+        later.registrationState.establishedFor() === vars.sessionID
+        ? relay.delivery.epoch()
+        : undefined;
+    },
     release: (topic) => later.releaseEndedSubagent(topic),
   });
 
