@@ -40,7 +40,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -96,34 +95,16 @@ func startTaggedRole(t *testing.T, database *store.Store, tag, setting string, o
 	return p
 }
 
-var roleLogField = regexp.MustCompile(`(?:^| )([^ =]+)=("(?:[^"\\]|\\.)*"|[^ ]*)`)
-
 func roleLogFields(t *testing.T, p *dispatchProcess, message string) map[string]string {
 	t.Helper()
-	p.WaitForOutput(t, "msg="+strconv.Quote(message))
-	for line := range strings.SplitSeq(p.Output.String(), "\n") {
-		if !strings.Contains(line, " msg="+strconv.Quote(message)) {
-			continue
-		}
-		fields := make(map[string]string)
-		for _, match := range roleLogField.FindAllStringSubmatch(line, -1) {
-			value := match[2]
-			if strings.HasPrefix(value, `"`) {
-				var err error
-				value, err = strconv.Unquote(value)
-				if err != nil {
-					t.Fatalf("decode %s field in %q: %v", match[1], line, err)
-				}
-			}
-			fields[match[1]] = value
-		}
-		if fields["msg"] == message {
-			delete(fields, "time")
-			return fields
-		}
+	p.awaitLog(t, logLine(message))
+	line := p.logLines(logLine(message))[0]
+	fields := make(map[string]string, len(line.Attrs))
+	for name := range line.Attrs {
+		fields[name], _ = line.Field(name)
 	}
-	t.Fatalf("no %q log line", message)
-	return nil
+	delete(fields, "time")
+	return fields
 }
 
 func roleProcessID(t *testing.T, p *dispatchProcess) string {
@@ -399,7 +380,7 @@ func requireRoleBootRefused(t *testing.T, p *dispatchProcess, database *store.St
 		t.Errorf("Dispatch exited %d, want a nonzero exit status", p.Cmd.ProcessState.ExitCode())
 	}
 	for _, message := range []string{roleBootLog, roleJobsLog, "dispatch: registered this server process", "dispatch: listening", "dispatch: pprof listening"} {
-		if strings.Contains(p.Output.String(), "msg="+strconv.Quote(message)) {
+		if p.logged(logLine(message)) {
 			t.Errorf("refused process logged %q", message)
 		}
 	}
@@ -568,7 +549,7 @@ func TestEachRoleServesOnlyItsRoutes(t *testing.T) {
 					t.Errorf("process %s GET %s = %s, want %d (with %q when mounted)", id, path, answer, wantStatus, wantBody)
 				}
 			}
-			var wantedLogs []string
+			var wantedLogs []lineWant
 			for _, route := range routes {
 				path := probe.ReplaceAllString(route.Path, "00000000-0000-4000-8000-000000000001")
 				if path == "/api/github/rest/" {
@@ -576,7 +557,7 @@ func TestEachRoleServesOnlyItsRoutes(t *testing.T) {
 				}
 				answer := roleRouteRequest(t, p, route.Method, path, "{", session)
 				if hasAPI {
-					wantedLogs = append(wantedLogs, fmt.Sprintf(" method=%s route=%s path=%s ", route.Method, route.Path, accesslog.Clip(path)))
+					wantedLogs = append(wantedLogs, logLine(accesslog.Message, "method", route.Method, "route", route.Path, "path", accesslog.Clip(path)))
 				} else if answer.status != http.StatusNotFound || string(answer.body) != "404 page not found\n" {
 					t.Errorf("process %s %s %s = %s, want the unmounted route's 404", id, route.Method, path, answer)
 				}
@@ -589,18 +570,18 @@ func TestEachRoleServesOnlyItsRoutes(t *testing.T) {
 				if logout.status != http.StatusOK {
 					t.Errorf("POST /auth/logout = %s, want 200", logout)
 				}
-				wantedLogs = append(wantedLogs, " method=POST route=/auth/logout path=/auth/logout ")
+				wantedLogs = append(wantedLogs, logLine(accesslog.Message, "method", http.MethodPost, "route", "/auth/logout", "path", "/auth/logout"))
 				session = roleRouteSession(t, p)
 			} else if logout.status != http.StatusNotFound {
 				t.Errorf("POST /auth/logout = %s, want 404", logout)
 			}
 			if hasAPI {
-				testwait.Until(t, "access logs for the API route probes", func() ([]string, bool) {
-					output := strings.Join(accesslogtest.Lines(p.Output.String()), "\n")
-					var missing []string
-					for _, route := range wantedLogs {
-						if !strings.Contains(output, route) {
-							missing = append(missing, route)
+				testwait.Until(t, "access logs for the API route probes", func() ([]lineWant, bool) {
+					lines := p.logLines(logLine(accesslog.Message))
+					var missing []lineWant
+					for _, want := range wantedLogs {
+						if !slices.ContainsFunc(lines, want.holds) {
+							missing = append(missing, want)
 						}
 					}
 					return missing, len(missing) == 0

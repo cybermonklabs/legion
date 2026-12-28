@@ -79,10 +79,6 @@ var TextReaders = map[string]map[string]Entry{
 	"cmd/dispatch/migrate_test.go": {
 		`msg="dispatch: parent status repair finished"`: mainAddedInMigrateStep,
 	},
-	"cmd/dispatch/roles_multiprocess_test.go": {
-		`path=/auth/logout`:  mainAddedServerRoles,
-		`route=/auth/logout`: mainAddedServerRoles,
-	},
 	"cmd/dispatch/shutdown_test.go": {
 		`msg="dispatch duty: leased pass cut short by shutdown"`:         exitReportFixture,
 		`msg="dispatch: register this server process"`:                   exitReportFixture,
@@ -311,8 +307,6 @@ var (
 		"and git log -S of the text over a159b46f..2367c40699b4 names 78c0322204, share POSIX shellQuote across Go and TS and quote executable paths (#8402), which git merge-base --is-ancestor finds on origin/main", 1}
 	mainAddedIssueListLoadTest = Entry{ChangesWithTheFormat, "main added it after a159b46f: the file is not in a159b46f's tree, " +
 		"and git log -S of the text over a159b46f..1a701dfbe2 names bd6b125e9f, the issue list within its read limits at ten times (#6938), which git merge-base --is-ancestor finds on origin/main", 1}
-	mainAddedServerRoles = Entry{ChangesWithTheFormat, "main added it after a159b46f: the file is not in a159b46f's tree, " +
-		"and git log -S of the text over a159b46f..6fa4814c97a8 names 6fa4814c97, the server runs as roles api, rooms and worker (#6931), which git merge-base --is-ancestor finds on origin/main", 1}
 	serverLatencyFixture = Entry{OwnLogger, "a parser's text fixtures: the test writes the request lines it feeds readLatencyLog and the serverLatency command (line, writeLatencyRequestLine) " +
 		"and changes one field of them (strings.Replace); it reads no server's output", 1}
 	routeCostFixture    = Entry{OwnLogger, "selects captured access lines in testdata/route-cost/dispatch.log and mutates text fields to exercise the report's accepted records and refusals; testdata/route-cost/README.md records the capture and selection", 1}
