@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
@@ -201,7 +202,11 @@ func (l *landing) landed(ctx context.Context, merges []MergeAction, unit []Membe
 	if run < len(unit) {
 		return unitPartial, layers[run-1].Commit, nil, nil
 	}
-	if reason := invalidLandTrailers(l.s, layers, commits); reason != "" {
+	reason, err = invalidLandTrailers(ctx, l.s, layers, commits)
+	if err != nil {
+		return unitOpen, "", nil, err
+	}
+	if reason != "" {
 		if l.s.Verdict == StagingLands {
 			if _, _, err := l.journalled(ctx, merges, unit, parent); err != nil {
 				return unitOpen, "", nil, err
@@ -228,19 +233,23 @@ func confirmedIn(merges []MergeAction, unit []Member) (MergeAction, bool) {
 	return merges[i], true
 }
 
-func invalidLandTrailers(s Staging, layers []MergeLayer, commits []Commit) string {
+func invalidLandTrailers(ctx context.Context, s Staging, layers []MergeLayer, commits []Commit) (string, error) {
 	run := landRun(s)
 	members := make([]Member, len(layers))
 	for i, layer := range layers {
 		members[i] = Member{Number: layer.Number, Head: layer.Head}
 	}
 	for i, commit := range commits {
-		if !hasLandTrailers(commit.Message, run, members...) {
-			layer := layers[i]
-			return fmt.Sprintf("#%d's squash %s has invalid Train-Run or Train-Member trailers for run %s", layer.Number, layer.Commit, run)
+		layer := layers[i]
+		ok, err := hasLandTrailers(ctx, commit.Message, run, members...)
+		if err != nil {
+			return "", fmt.Errorf("read Train trailers from #%d's squash %s: %w", layer.Number, layer.Commit, err)
+		}
+		if !ok {
+			return fmt.Sprintf("#%d's squash %s has invalid Train-Run or Train-Member trailers for run %s", layer.Number, layer.Commit, run), nil
 		}
 	}
-	return ""
+	return "", nil
 }
 
 func (l *landing) ownMerge(ctx context.Context, unit []Member, pulls []PullRequestState, layers []MergeLayer, parent string) (int, []Commit, string, error) {
@@ -422,8 +431,12 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 		return false, "", l.fail(ctx, fmt.Sprintf("the commit GitHub returned for #%d is not a squash: %s", top.Number, commit))
 	}
 	layers := []MergeLayer{{Number: top.Number, Head: top.Head, Commit: commit, LandedAt: squash.CommittedAt}}
-	if reason := invalidLandTrailers(l.s, layers, []Commit{squash}); reason != "" {
-		return false, "", l.fail(ctx, reason)
+	trailerReason, err := invalidLandTrailers(ctx, l.s, layers, []Commit{squash})
+	if err != nil {
+		return false, "", err
+	}
+	if trailerReason != "" {
+		return false, "", l.fail(ctx, trailerReason)
 	}
 	bindLayerCommits(layers, []Commit{squash})
 	if err := l.store.ConfirmMerge(ctx, id, layers, false); err != nil {
@@ -451,47 +464,29 @@ func landTrailers(run string, members []Member) string {
 	return message.String()
 }
 
-func hasLandTrailers(message, run string, members ...Member) bool {
+func hasLandTrailers(ctx context.Context, message, run string, members ...Member) (bool, error) {
 	want := landTrailers(run, members)
 	if want == "" {
-		return false
+		return false, nil
 	}
-	lines := strings.Split(strings.TrimRight(message, " \t\r\n"), "\n")
-	start := len(lines) - 1
-	for start >= 0 && strings.TrimSpace(lines[start]) != "" {
-		start--
-	}
-	if start < 1 {
-		return false
-	}
-	var footer []struct{ key, value string }
-	for _, line := range lines[start+1:] {
-		if strings.HasPrefix(line, " ") || strings.HasPrefix(line, "\t") {
-			if len(footer) == 0 {
-				return false
-			}
-			footer[len(footer)-1].value += " " + strings.TrimSpace(line)
-			continue
-		}
-		key, value, ok := strings.Cut(line, ":")
-		key = strings.TrimRight(key, " \t")
-		if !ok || key == "" || strings.ContainsFunc(key, func(c rune) bool {
-			return c != '-' && !(c >= 'A' && c <= 'Z') && !(c >= 'a' && c <= 'z') && !(c >= '0' && c <= '9')
-		}) {
-			return false
-		}
-		footer = append(footer, struct{ key, value string }{key, strings.TrimSpace(value)})
+	cmd := exec.CommandContext(ctx, "git", "--git-dir=/dev/null", "interpret-trailers", "--parse")
+	cmd.Env = []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "LC_ALL=C"}
+	cmd.Stdin = strings.NewReader(message)
+	out, err := cmd.Output()
+	if err != nil {
+		return false, fmt.Errorf("git interpret-trailers: %w", err)
 	}
 	var train []string
-	for _, trailer := range footer {
+	for line := range strings.SplitSeq(string(out), "\n") {
+		key, value, _ := strings.Cut(line, ":")
 		switch {
-		case strings.EqualFold(trailer.key, "Train-Run"):
-			train = append(train, "Train-Run: "+trailer.value)
-		case strings.EqualFold(trailer.key, "Train-Member"):
-			train = append(train, "Train-Member: "+trailer.value)
+		case strings.EqualFold(key, "Train-Run"):
+			train = append(train, "Train-Run:"+value)
+		case strings.EqualFold(key, "Train-Member"):
+			train = append(train, "Train-Member:"+value)
 		}
 	}
-	return strings.Join(train, "\n") == want
+	return strings.Join(train, "\n") == want, nil
 }
 
 func landRun(s Staging) string {
@@ -692,7 +687,10 @@ func (b *Bot) settleMerges(ctx context.Context, store LandStore, reads LandReads
 					reason = fmt.Sprintf("the staging %s for the merge's trailers is missing", a.Staging)
 				} else {
 					bindLayerCommits(layers, commits)
-					reason = invalidLandTrailers(staging, layers, commits)
+					reason, err = invalidLandTrailers(ctx, staging, layers, commits)
+					if err != nil {
+						return settlement{}, err
+					}
 				}
 			}
 			if reason == "" {
@@ -899,7 +897,11 @@ func (l *landing) recoverFinishedLanding(ctx context.Context) (bool, error) {
 		if err != nil || reason != "" || commits[len(commits)-1].Tree != l.s.Tree {
 			return false, err
 		}
-		if reason := invalidLandTrailers(l.s, layers, commits); reason != "" {
+		reason, err = invalidLandTrailers(ctx, l.s, layers, commits)
+		if err != nil {
+			return false, err
+		}
+		if reason != "" {
 			return true, l.fail(ctx, reason)
 		}
 		bindLayerCommits(layers, commits)

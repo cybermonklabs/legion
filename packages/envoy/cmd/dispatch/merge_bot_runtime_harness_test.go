@@ -626,6 +626,7 @@ func (h *mergeBotRuntime) startServer() {
 		"DISPATCH_BROKER_URL":                 h.broker.BrokerURL, "DISPATCH_BROKER_PROXY_URL": h.broker.ProxyURL, "DISPATCH_BROKER_CA_FILE": h.broker.CAFile,
 		"DISPATCH_TEST_BROKER_IAM_URL": h.broker.IAMURL, "GCE_METADATA_HOST": h.broker.MetadataHost, "DISPATCH_TEST_MERGE_BOT_FAST": "1"}
 	env["GOMAXPROCS"] = "4"
+	env["PATH"] = os.Getenv("PATH")
 	if h.scenario.BuildService {
 		credentials := filepath.Join(h.t.TempDir(), "adc.json")
 		if err := os.WriteFile(credentials, runtimeJSON(h.t, map[string]string{

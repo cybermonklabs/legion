@@ -370,6 +370,11 @@ func (r *buildRig) publishTargetReports(_ context.Context, repo, run, commit str
 // NewBuildLandingRigForTest lets the landing fixtures publish build-service results.
 func NewBuildLandingRigForTest(t *testing.T, journal BuildJournal, options []string, labels ...string) (*BuildTester, func(Staging, *FailedTargetsFile)) {
 	t.Helper()
+	return newBuildLandingRig(t, journal, options, "", labels...)
+}
+
+func newBuildLandingRig(t *testing.T, journal BuildJournal, options []string, missingOutput string, labels ...string) (*BuildTester, func(Staging, *FailedTargetsFile)) {
+	t.Helper()
 	r := newBuildRig(t)
 	r.tester.Journal = journal
 	r.tester.Settings.BazelOptions = options
@@ -398,6 +403,7 @@ func NewBuildLandingRigForTest(t *testing.T, journal BuildJournal, options []str
 				exit = 3
 			}
 			objects := r.partObjects(i+1, exit, results)
+			delete(objects, missingOutput)
 			if exit == 3 {
 				objects[BuildFailedObject] = mustJSON(failed)
 			}
@@ -406,6 +412,11 @@ func NewBuildLandingRigForTest(t *testing.T, journal BuildJournal, options []str
 		clear(r.tester.lastRead)
 	}
 	return r.tester, finish
+}
+
+func NewBuildLandingRigWithoutTestOutputForTest(t *testing.T, journal BuildJournal, label, output string) (*BuildTester, func(Staging, *FailedTargetsFile)) {
+	t.Helper()
+	return newBuildLandingRig(t, journal, nil, output, label)
 }
 
 func BuildPlanCheckoutForTest(t *testing.T, tester *BuildTester, name string) (ref, command string) {

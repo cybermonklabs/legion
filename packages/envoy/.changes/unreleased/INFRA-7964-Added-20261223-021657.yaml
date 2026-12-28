@@ -5,8 +5,8 @@ body: |-
   build run names the staging push whose result authorized the landing. Historical GitHub-tested
   squashes use a decimal Actions run ID. A stack sends the same trailer list to each squash
   through its top layer's `merge-async` request, with the members in stack order. The squash
-  title follows the repository's setting. The bot logs at Info when a confirmed squash lacks
-  a valid run and tested member, including merges GitHub's auto-merge made on the bot's post.
+  title follows the repository's setting. A squash with invalid Train trailers stays unconfirmed
+  and stops the landing, including when GitHub auto-merges in response to the bot's check post.
   Each staging commit's subject now names the member's whole head, `merge bot staging: <head>
   (#<number>)`, where it named the head's first 12 hex digits.
 time: 2026-12-23T02:16:57Z

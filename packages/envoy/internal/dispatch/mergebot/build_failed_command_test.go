@@ -66,6 +66,7 @@ test)
 		esac
 	done
 	jq -cn --argjson attempts "$SPECIMEN_ATTEMPTS" --argjson failure "${SPECIMEN_FAILURE:-null}" \
+		--argjson build_exit "${SPECIMEN_BUILD_EXIT:-1}" \
 		--arg stderr "file://$SPECIMEN_LOGS/action.stderr" --arg commit "$commit" --arg base "$base" --arg metadata_base "$metadata_base" --arg output "$test_output" '
 		{"id":{"started":{}},"started":{"command":"test","workspaceDirectory":"."}},
 		{"id":{"buildMetadata":{}},"buildMetadata":{"metadata":{"COMMIT_SHA":$commit,"BASE_SHA":$metadata_base}}},
@@ -86,16 +87,20 @@ test)
 			{"primaryOutput":"bazel-out/gazelle_test","label":"//:gazelle_test","configuration":{"id":"cfg"}} as $action |
 			{"id":{"actionCompleted":$action},"action":{"exitCode":1,"failureDetail":$failure,"stderr":{"uri":$stderr}}},
 			{"id":{"targetCompleted":{"label":"//:gazelle_test","configuration":{"id":"cfg"}}},"children":[{"actionCompleted":$action}],"completed":{"failureDetail":$failure}},
-			{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"BUILD_FAILURE","code":1},"failureDetail":$failure},"lastMessage":true}
+			{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":(if $build_exit == 1 then "BUILD_FAILURE" else "INFRASTRUCTURE_FAILURE" end),"code":$build_exit},"failureDetail":$failure},"lastMessage":true}
 		end)' >"$bep"
-	[[ ${SPECIMEN_FAILURE:-null} == null ]] || exit 1
+	[[ ${SPECIMEN_FAILURE:-null} == null ]] || exit "${SPECIMEN_BUILD_EXIT:-1}"
 	exit 3 ;;
 *) echo "unexpected bazel command: $command $*" >&2; exit 2 ;;
 esac
 `
 
-func TestBuildFailedPartUsesPinnedWriter(t *testing.T) {
-	t.Parallel()
+type failedPartCommandFixture struct {
+	dir, checkout, bin, commit, archive, digest string
+}
+
+func prepareFailedPartCommand(t *testing.T) failedPartCommandFixture {
+	t.Helper()
 	for _, tool := range []string{"bash", "git", "jq", "python3", "tar", "sha256sum"} {
 		if _, err := exec.LookPath(tool); err != nil {
 			t.Fatalf("the part needs %s: %v", tool, err)
@@ -148,6 +153,13 @@ https://releases.example.invalid/merge-bot-check.tgz)
 			t.Fatal(err)
 		}
 	}
+	return failedPartCommandFixture{dir: dir, checkout: checkout, bin: bin, commit: commit, archive: archive, digest: sha256Hex(archiveBytes)}
+}
+
+func TestBuildFailedPartUsesPinnedWriter(t *testing.T) {
+	t.Parallel()
+	fixture := prepareFailedPartCommand(t)
+	dir, checkout, bin, commit, archive, digest := fixture.dir, fixture.checkout, fixture.bin, fixture.commit, fixture.archive, fixture.digest
 
 	const rootLog = "--- BUILD.bazel\n+++ BUILD.bazel\n@@ -1 +1 @@\n-# before\n+# after\n"
 	const packageLog = "--- pkg/BUILD.bazel\n+++ pkg/BUILD.bazel\n@@ -1 +1 @@\n-# old\n+# new\n"
@@ -170,7 +182,6 @@ https://releases.example.invalid/merge-bot-check.tgz)
 		{1, 1, 1, "test_attempts/attempt_1.log", rootLog},
 		{1, 1, 2, "test.log", packageLog},
 	}
-	digest := sha256Hex(archiveBytes)
 
 	for _, tc := range []struct {
 		name, digest string
@@ -423,6 +434,103 @@ https://releases.example.invalid/merge-bot-check.tgz)
 			}
 		})
 	}
+}
+
+func TestBuildServicePartCarriesTheFailureDetailAndStderr(t *testing.T) {
+	t.Parallel()
+	fixture := prepareFailedPartCommand(t)
+	const label = "//:gazelle_test"
+	const failure = `{"message":"compile failed","spawn":{"code":"NON_ZERO_EXIT","spawnExitCode":7}}`
+	const stderr = "input.txt:2: invalid declaration"
+	req := buildJobRequest{Name: "mbb-1-part", Role: BuildRolePart, Arch: BuildArchNative, Part: 1, Parts: 1, Commit: fixture.commit, Base: strings.Repeat("b", 40)}
+	settings := BuildSettings{
+		Bucket: "bucket", Prefix: "out/legion/", BazelOptions: []string{"--test_output=errors"},
+		WriterPin: map[string]WriterPin{req.Arch: {URL: "https://releases.example.invalid/merge-bot-check.tgz", SHA256: fixture.digest}},
+	}
+	read := func(t *testing.T, path string) []byte {
+		t.Helper()
+		payload, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return payload
+	}
+	run := func(t *testing.T, exit string) (string, string, buildManifest) {
+		t.Helper()
+		tmp, uploads, logs := t.TempDir(), t.TempDir(), t.TempDir()
+		writePartFixture(t, logs, "action.stderr", "\n  "+stderr+"\nsecond line\n")
+		cmd := exec.CommandContext(t.Context(), "bash", "-c", settings.command(req))
+		cmd.Dir = fixture.checkout
+		cmd.Env = append(partFixtureGitEnv(), "PATH="+fixture.bin+":"+os.Getenv("PATH"), "RUNNER_TEMP="+tmp,
+			"FAKE_UPLOADS="+uploads, "SPECIMEN_LOGS="+logs, "SPECIMEN_ARCHIVE="+fixture.archive,
+			"SPECIMEN_EMPTY_INPUTS=false", "SPECIMEN_ATTEMPTS=[]", "SPECIMEN_FAILURE="+failure, "SPECIMEN_BUILD_EXIT="+exit)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("the part command: %v\n%s", err, out)
+		}
+		if got := strings.Fields(string(read(t, filepath.Join(uploads, BuildExitObject)))); len(got) == 0 || got[0] != exit {
+			t.Fatalf("published Bazel exit %q, want %s", got, exit)
+		}
+		var manifest buildManifest
+		if err := json.Unmarshal(read(t, filepath.Join(uploads, BuildManifestObject)), &manifest); err != nil {
+			t.Fatal(err)
+		}
+		return tmp, uploads, manifest
+	}
+	tmp, uploads, manifest := run(t, "1")
+	verdictPaths, err := filepath.Glob(filepath.Join(tmp, "mb-failure.*", "verdict.json"))
+	if err != nil || len(verdictPaths) != 1 {
+		t.Fatalf("part writer verdict paths = %v, %v, want one recorded verdict", verdictPaths, err)
+	}
+	var verdict struct {
+		Complete bool
+		Targets  []struct {
+			Label, Status string
+			Failure       struct {
+				Class string
+				Exit  int
+				Log   string
+			}
+		}
+	}
+	if err := json.Unmarshal(read(t, verdictPaths[0]), &verdict); err != nil {
+		t.Fatal(err)
+	}
+	if len(verdict.Targets) != 1 {
+		t.Fatalf("part writer received %d targets, want one", len(verdict.Targets))
+	}
+	target := verdict.Targets[0]
+	t.Run("real_part_command", func(t *testing.T) {
+		if !verdict.Complete || target.Label != label || target.Status != "FAILED_TO_BUILD" {
+			t.Fatalf("part writer verdict = %+v, want complete build failure for %s", verdict, label)
+		}
+		payload := read(t, filepath.Join(uploads, BuildFailedObject))
+		if !slices.ContainsFunc(manifest.Objects, func(object buildManifestObject) bool {
+			return object.Name == BuildFailedObject && object.Size == int64(len(payload)) && object.SHA256 == sha256Hex(payload)
+		}) {
+			t.Fatalf("manifest does not bind the posted %s: %+v", BuildFailedObject, manifest.Objects)
+		}
+		for _, exit := range []string{"34", "36", "39"} {
+			t.Run("bazel_exit_"+exit, func(t *testing.T) {
+				_, uploads, manifest := run(t, exit)
+				if slices.ContainsFunc(manifest.Objects, func(object buildManifestObject) bool { return object.Name == BuildFailedObject }) {
+					t.Fatalf("Bazel exit %s published failed-target evidence: %+v", exit, manifest.Objects)
+				}
+				if _, err := os.Stat(filepath.Join(uploads, BuildFailedObject)); !os.IsNotExist(err) {
+					t.Fatalf("Bazel exit %s left a failed-target upload, stat error = %v", exit, err)
+				}
+			})
+		}
+	})
+	t.Run("detail_kept", func(t *testing.T) {
+		if target.Failure.Class != "spawn.NON_ZERO_EXIT" || target.Failure.Exit != 7 {
+			t.Fatalf("part writer received class %q and spawn exit %d, want spawn.NON_ZERO_EXIT and 7", target.Failure.Class, target.Failure.Exit)
+		}
+	})
+	t.Run("stderr_kept", func(t *testing.T) {
+		if target.Failure.Log != stderr {
+			t.Fatalf("part writer received stderr %q, want %q", target.Failure.Log, stderr)
+		}
+	})
 }
 
 func assertFailedPartUpload(t *testing.T, uploads string, req buildJobRequest, usable, hasHook bool, wantPaths, wantRecords []string) {

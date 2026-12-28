@@ -697,7 +697,8 @@ each unit not merged yet it:
    carries one `Train-Run` line and one `Train-Member` line for each layer in stack order. GitHub lands one squash
    commit per layer, in stack order. The bot makes no call for a lower layer, and reads the request
    at each later step until GitHub answers `merged` or `failed`. Before confirming a unit, the
-   bot reads each layer's squash message. The `Train-Run` and `Train-Member` trailers must name
+   bot parses each layer's squash footer with `git interpret-trailers --parse`. Dispatch requires
+   `git` on its `PATH` for this step. The `Train-Run` and `Train-Member` trailers must name
    the staging run and the unit's full list at the tested heads, in stack order. Other Git
    trailers, such as `Signed-off-by`, may appear in that footer. A missing, extra or reordered
    train trailer keeps the squash unconfirmed and stops the landing. The same check applies

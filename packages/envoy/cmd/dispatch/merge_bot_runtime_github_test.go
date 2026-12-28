@@ -678,7 +678,7 @@ func (h *mergeBotRuntime) squash(i int, message string) (string, int, string) {
 	}
 	args := []string{"commit-tree", tree, "-p", main, "-m", fmt.Sprintf("ACME-%d: Runtime member (#%d)", p.Number, p.Number)}
 	if message != "" {
-		args = append(args, "-m", message)
+		args = append(args, "-m", "GitHub adds this explanation.\n"+message+"\nSigned-off-by: Fixture Person <person@example.invalid>")
 	}
 	commit, err := h.bareGit(args...)
 	if err != nil {

@@ -971,6 +971,8 @@ func TestMergeBotReadsOnlyTheAcceptedRunAndTestedMember(t *testing.T) {
 		{"stack_with_signoff", prefix + build + members + "\nSigned-off-by: Fixture Coworker <coworker@example.invalid>", build, stack, true},
 		{"signoff_with_an_extra_train_member", prefix + build + members + "\nSigned-off-by: Fixture Coworker <coworker@example.invalid>\nTrain-Member: #4 head-4", build, stack, false},
 		{"prose in footer", prefix + build + members + "\nThis is part of the commit body.", build, stack, false},
+		{"prose only", "A change\n\nI copied Train-Run: " + build + " and Train-Member: #3 head-3.", build, stack, false},
+		{"duplicate run", prefix + build + members + "\nTrain-Run: " + build, build, stack, false},
 		{"malformed build run", prefix + "build:invalid/0" + members, build, stack, false},
 		{"wrong build push", prefix + "build:01940000-0000-7000-8000-000000000001/3" + members, build, stack, false},
 		{"malformed numeric run", prefix + "41x\nTrain-Member: #3 head-3", "41", stack[1:], false},
@@ -979,10 +981,99 @@ func TestMergeBotReadsOnlyTheAcceptedRunAndTestedMember(t *testing.T) {
 		{"repeated member", prefix + build + members + "\nTrain-Member: #3 other-head", build, stack, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			if got := mergebot.HasLandTrailersForTest(row.message, row.run, row.members...); got != row.want {
+			got, err := mergebot.HasLandTrailersForTest(t.Context(), row.message, row.run, row.members...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != row.want {
 				t.Fatalf("accepted %q for %+v with run %q = %t, want %t", row.message, row.members, row.run, got, row.want)
 			}
 		})
+	}
+}
+
+func TestMergeBotLandTrailersAgreeWithGit(t *testing.T) {
+	t.Setenv("GIT_CONFIG_COUNT", "1")
+	t.Setenv("GIT_CONFIG_KEY_0", "trailer.separators")
+	t.Setenv("GIT_CONFIG_VALUE_0", ";")
+	dir := t.TempDir()
+	const run = "build:01940000-0000-7000-8000-000000000001/2"
+	const wantTrain = "train-run: " + run + "\ntrain-member: #2 head-2\ntrain-member: #3 head-3\n"
+	const runLine = "Train-Run: " + run
+	const member2 = "Train-Member: #2 head-2"
+	const member3 = "Train-Member: #3 head-3"
+	const signoff = "Signed-off-by: Fixture Person <person@example.invalid>"
+	members := []mergebot.Member{{Number: 2, Head: "head-2"}, {Number: 3, Head: "head-3"}}
+	type input struct {
+		name, text string
+	}
+	corpus := []input{
+		{"trailers only", "A change\n\n" + strings.Join([]string{runLine, member2, member3, signoff}, "\n")},
+		{"mixed recognized paragraph", "A change\n\nA short explanation.\n" + strings.Join([]string{runLine, member2, member3, signoff}, "\n")},
+	}
+	footers := [][]string{
+		{runLine, member2, member3},
+		{runLine, member2, member3, signoff},
+		{runLine, member3, member2, signoff},
+		{runLine, member2, member3, member3, signoff},
+		{member2, runLine, member2, member3, signoff},
+		{runLine, member2, signoff},
+		{runLine, "train-member : #2 head-2", member3, signoff},
+		{runLine, "Train-Member: #2", " head-2", member3, signoff},
+	}
+	for _, footer := range footers {
+		corpus = append(corpus, input{"without blank before footer", "Title\n" + strings.Join(footer, "\n")})
+		for _, line := range []string{"Explanation.", "", "\twrapped text", "Reviewed-by: Reviewer", "# a comment", "---"} {
+			for _, at := range []int{0, 2, len(footer)} {
+				lines := slices.Insert(slices.Clone(footer), at, line)
+				message := "Title\n\nEarlier: paragraph\n\n" + strings.Join(lines, "\n") + "\n"
+				corpus = append(corpus,
+					input{"LF", message},
+					input{"CRLF", strings.ReplaceAll(message, "\n", "\r\n")})
+			}
+		}
+	}
+	var accepted, refused, mismatches int
+	for i, item := range corpus {
+		cmd := exec.CommandContext(t.Context(), "git", "interpret-trailers", "--parse")
+		cmd.Dir = dir
+		cmd.Env = []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "LC_ALL=C"}
+		cmd.Stdin = strings.NewReader(item.text)
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("git interpret-trailers --parse: %v", err)
+		}
+		var train strings.Builder
+		for line := range strings.SplitAfterSeq(string(out), "\n") {
+			key, value, _ := strings.Cut(line, ":")
+			switch strings.ToLower(key) {
+			case "train-run", "train-member":
+				train.WriteString(strings.ToLower(key) + ":" + value)
+			}
+		}
+		want := train.String() == wantTrain
+		if i < 2 && !want {
+			t.Fatalf("Git did not recognize the %s control: %q", item.name, out)
+		}
+		if want {
+			accepted++
+		} else {
+			refused++
+		}
+		got, err := mergebot.HasLandTrailersForTest(t.Context(), item.text, run, members...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != want {
+			mismatches++
+			if mismatches <= 5 {
+				t.Errorf("case %d (%s): Dispatch accepted = %t, Git trailers %q, message %q", i, item.name, got, out, item.text)
+			}
+		}
+	}
+	t.Logf("compared %d messages against Git: %d accepted, %d refused, %d mismatches", len(corpus), accepted, refused, mismatches)
+	if accepted == 0 || refused == 0 {
+		t.Fatal("the corpus must exercise both accepted and refused Train trailers")
 	}
 }
 
