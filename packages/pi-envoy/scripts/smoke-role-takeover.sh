@@ -406,7 +406,9 @@ row1_claude() {
   expect "the first channel server holds the role" "$(role_holder "$role")" "$session"
   first="$(instance_id cc-restart-1 "$session")"
 
-  start_claude_held_off cc-restart-2 "$session" "$state" "$claude_heartbeat_ms" cc-restart-1
+  sleep "$((live_window_seconds + 2))" # PLANT P1: past the live window
+  launch_claude cc-restart-2 "$session" "$state" "$claude_heartbeat_ms"
+  claude_started cc-restart-2 120
   send cc-restart-1 '{"op":"kill"}'
   second="$(instance_id cc-restart-2 "$session")"
   expect "the restarted server is another client instance" \
@@ -441,6 +443,7 @@ row2_fork() {
   send omp-fork "$(jq -nc --arg r "$role" '{op:"tool",name:"envoy_role_set",args:{role:$r}}')"
   expect "the parent holds the role" "$(role_holder "$role")" "$parent"
   renew_omp omp-fork "$parent"
+  sleep "$((live_window_seconds + 2))" # PLANT P9a: past the live window
   send omp-fork "$(jq -nc --arg s "$child" '{op:"switch",session:$s,reason:"fork"}')"
   expect "the fork claims naming its parent" "$(claim_status omp-fork "$child" "$parent")" "200"
   expect "the fork holds the role" "$(role_holder "$role")" "$child"
@@ -462,6 +465,7 @@ row3_move() {
   send omp-move "$(jq -nc --arg r "$role" '{op:"tool",name:"envoy_role_set",args:{role:$r}}')"
   expect "the first session holds the role" "$(role_holder "$role")" "$held"
   renew_omp omp-move "$held"
+  sleep "$((live_window_seconds + 2))" # PLANT P9b: past the live window
   send omp-move "$(jq -nc --arg s "$moved" --arg r "$role" '{op:"switch",session:$s,reason:"resume",roles:[$r]}')"
   expect "the move claims naming the id the role was held under" "$(claim_status omp-move "$moved" "$held")" "200"
   expect "the session moved to holds the role" "$(role_holder "$role")" "$moved"
@@ -481,6 +485,7 @@ row4_handoff() {
   expect_true "the channel server registered" wait_for "$listener_wait_timeout" registered "$before"
   send cc-handoff "$(jq -nc --arg r "$role" '{op:"tool",name:"envoy_role_set",args:{role:$r}}')"
   expect "the session before the /clear holds the role" "$(role_holder "$role")" "$before"
+  sleep "$((live_window_seconds + 2))" # PLANT P9c: past the live window
   send cc-handoff "$(jq -nc --arg s "$after" '{op:"clear",session:$s}')"
   wait_for "$listener_wait_timeout" made_claim cc-handoff "$after" "$before" || true
   expect_true "the deregistration removed this process's own entry" unregistered "$before"
@@ -505,6 +510,7 @@ row5_omp() {
   instance_a="$(instance_id omp-a "$x")"
   start_omp omp-b
   renew_omp omp-a "$x"
+  sleep "$((live_window_seconds + 2))" # PLANT P2: past the live window
   send omp-b "$(jq -nc --arg s "$x" --arg r "$role" '{op:"start",session:$s,roles:[$r]}')"
   instance_b="$(instance_id omp-b "$x")"
   expect "process B is another client instance" \
@@ -567,9 +573,8 @@ row6_predecessor() {
   instance_c="$(instance_id omp-c "$p")"
   expect "process C is another client instance" \
     "$([[ -n "$instance_c" && "$instance_c" != "$instance_d" ]] && echo different || echo same)" "different"
-  tick_omp omp-d "$p"
+  sleep "$((live_window_seconds + 2))" # PLANT P3: past the live window
   send omp-c "$(jq -nc --arg s "$z" --arg r "$role" '{op:"switch",session:$s,reason:"fork",roles:[$r]}')"
-  tick_omp_stop omp-d
   expect "process C's fork claim naming P is refused" "$(claim_status omp-c "$z" "$p")" "409"
   expect "the refusal names P as the holder" "$(claim_holder omp-c "$z" "$p")" "$p"
   expect "process D keeps the role" "$(role_claim_holder "$role")" "$p"
@@ -619,7 +624,9 @@ row5_claude() {
   send cc-a "$(jq -nc --arg r "$role" '{op:"tool",name:"envoy_role_set",args:{role:$r}}')"
   expect "process A holds the role under X" "$(role_holder "$role")" "$x"
   instance_a="$(instance_id cc-a "$x")"
-  start_claude_held_off cc-b "$x" "$state" "$claude_quiet_heartbeat_ms" cc-a
+  sleep "$((live_window_seconds + 2))" # PLANT P5: past the live window
+  launch_claude cc-b "$x" "$state" "$claude_quiet_heartbeat_ms"
+  claude_started cc-b 120
   instance_b="$(instance_id cc-b "$x")"
   expect "process B is another client instance" \
     "$([[ -n "$instance_b" && "$instance_b" != "$instance_a" ]] && echo different || echo same)" "different"
@@ -819,6 +826,7 @@ row7_handback_mark() {
   unmarked() {
     [[ "$(role_claim_holder "$role")" == "$session" && "$(role_claim_field "$role" handed_back)" != true ]]
   }
+  sleep "$((live_window_seconds + 2))" # PLANT P10: past the live window
   renew_omp omp-handback "$session"
   expect_true "the holder claimed the role again on that heartbeat" \
     wait_for "$listener_wait_timeout" claimed_again
@@ -871,6 +879,9 @@ row8_handback_frees() {
     wait_for "$listener_wait_timeout" marked
   expect "it deleted nothing of the claim before the mark" "$(kv_deleted "$session" before)" "no"
   expect_marked_or_reaped "$role" "$session" "$instance"
+  kill -STOP "$old_registrar" # PLANT P8: the registrar pauses past the live window
+  sleep "$((live_window_seconds + 2))" # PLANT P8: past the live window
+  kill -CONT "$old_registrar"
 
   role_freed() {
     [[ "$(role_reason "$role")" == "unclaimed" ]]
@@ -902,6 +913,8 @@ row9_no_instance() {
   start_old_registrar "$session" "" "$registrations"
   held=held
   for ((index = 0; index < 3 * live_window_seconds; index++)); do
+    ((index != 2)) || kill -STOP "$old_registrar" # PLANT P7: the registrar pauses past the live window
+    ((index != 2 + live_window_seconds + 2)) || kill -CONT "$old_registrar"
     sleep 1
     [[ "$(role_holder "$role")" == "$session" ]] || held=lost
   done
