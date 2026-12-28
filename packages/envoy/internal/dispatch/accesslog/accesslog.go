@@ -8,10 +8,10 @@
 // a pooled connection and to reads of the listener's session list, and how many requests it sent
 // to GitHub (Timing). The Host is how an operator sees which of the server's addresses each caller
 // still uses before one is retired. [Refused] writes the same fields for a request whose forwarded
-// address the router rejects before routing. Each request's database time is charged to its
-// caller on the server's ledger ([Shares]), which counts it by caller kind on /metrics and logs,
-// once a minute, each caller that held more than a tenth of the database time the process
-// charged.
+// address the router rejects before routing. The database time of each request that writes a line
+// is charged to its caller on the server's ledger ([Shares]), which counts it by caller kind on
+// /metrics and logs, once a minute, each caller that held more than a tenth of the database time
+// the process charged.
 //
 // The line is an INFO write to the process logger, with no access-log setting. In the server the
 // write goes synchronously to stderr, so a blocked log pipe stalls the request. Match Message
