@@ -517,6 +517,7 @@ exports_files(
         "//packages/daemon/internal/daemon:__pkg__",
         "//packages/pi-envoy:__pkg__",
         "//packages/pi-legion:__pkg__",
+        "//plugins/pi-dispatch:__pkg__",
     ],
 )
 
@@ -537,6 +538,14 @@ exports_files(
 exports_files(
     ["process-tree.sh"],
     visibility = ["//packages/dispatch:__pkg__"],
+)
+
+exports_files(
+    [
+        "target-go-main.go.txt",
+        "target-go.go.txt",
+    ],
+    visibility = ["//packages/pi-legion:__pkg__"],
 )
 
 filegroup(
