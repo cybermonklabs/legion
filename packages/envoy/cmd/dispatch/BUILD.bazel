@@ -1,3 +1,4 @@
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_inner", "go_tagged_test", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_source_tree", "go_srcs")  # keep
@@ -1219,4 +1220,18 @@ go_control_test(
     driver = "//scripts:e2e/issue-create-receiver.sh",
     library = ":dispatch_lib",
     patch = "//scripts:e2e/testdata/issue-create-receiver-unknown-off.patch",
+)
+
+genrule(
+    name = "zz_exec",
+    outs = ["zz_exec.txt"],
+    cmd = "x=$(execpath //packages/envoy/cmd/dispatch/nextrelease); (wc -c $$x; grep -aoE 'gold [0-9]+[.][0-9]+' $$x | sort -u) > $@",
+    tools = ["//packages/envoy/cmd/dispatch/nextrelease"],
+)
+
+sh_test(
+    name = "zz_next_test",
+    srcs = ["zz_links.sh"],
+    args = ["$(rootpath //packages/envoy/cmd/dispatch/nextrelease)", "$(rootpath :zz_exec)"],
+    data = [":zz_exec", "//packages/envoy/cmd/dispatch/nextrelease"],
 )
