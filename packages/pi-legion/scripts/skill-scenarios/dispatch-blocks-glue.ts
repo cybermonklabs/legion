@@ -244,12 +244,6 @@ export function versionBlocksGlue(
 
 const ASK_DECLARATIONS = /^func (?:setAskServerAttributes|keptAskState|servedAskTree)\(.*$/gm;
 
-const SERVED_ASK_TREE =
-  /^func servedAskTree\(\w+ \*pmdoc\.Node, \w+ bool\) \(\*pmdoc\.Node, bool\)/;
-
-const SCHEMA_KEPT_ASK_STATE =
-  /^func keptAskState\(\w+ pmdoc\.SchemaContext, \w+ model\.Ask, \w+ string\) func\(\*pmdoc\.Node\) bool/;
-
 export const ASK_GLUE = {
   reads: "docs",
   placed: "internal/dispatch/docs/skill_scenarios_asks.go",
@@ -270,17 +264,14 @@ export const ASK_GLUE = {
       source: "dispatch-blocks-docs-with-node-asks.go",
       declares: {
         keptAskState: /^func keptAskState\(\w+ model\.Ask, \w+ string\) func\(\*pmdoc\.Node\) bool/,
-        servedAskTree: SERVED_ASK_TREE,
+        servedAskTree: /^func servedAskTree\(\w+ \*pmdoc\.Node, \w+ bool\) \(\*pmdoc\.Node, bool\)/,
       },
-    },
-    schemaNodes: {
-      source: "dispatch-blocks-docs-with-schema-node-asks.go",
-      declares: { keptAskState: SCHEMA_KEPT_ASK_STATE, servedAskTree: SERVED_ASK_TREE },
     },
     schemaTrees: {
       source: "dispatch-blocks-docs-with-schema-ask-trees.go",
       declares: {
-        keptAskState: SCHEMA_KEPT_ASK_STATE,
+        keptAskState:
+          /^func keptAskState\(\w+ pmdoc\.SchemaContext, \w+ model\.Ask, \w+ string\) func\(\*pmdoc\.Node\) bool/,
         servedAskTree:
           /^func servedAskTree\(\w+ pmdoc\.SchemaContext, \w+ \*pmdoc\.Node, \w+ bool\) \(\*pmdoc\.Node, bool\)/,
       },
@@ -314,8 +305,6 @@ export function askGlueForm(
 
 const VALIDATE_WRITTEN_ASK_BLOCKS = /^func validateWrittenAskBlocks\(\w+ \*pmdoc\.Node\) error/;
 
-const ASK_REFUSAL_INSTEAD = /^func askRefusalInstead\(\w+ string, \w+ error\) error/;
-
 export const WRITTEN_ASK_GLUE = {
   reads: "docs",
   placed: "internal/dispatch/docs/skill_scenarios_written_asks.go",
@@ -330,7 +319,7 @@ export const WRITTEN_ASK_GLUE = {
       declares: {
         readWrittenAskBlockStrictly: /^func readWrittenAskBlockStrictly\(\w+ \*pmdoc\.Node\) error/,
         validateWrittenAskBlocks: VALIDATE_WRITTEN_ASK_BLOCKS,
-        askRefusalInstead: ASK_REFUSAL_INSTEAD,
+        askRefusalInstead: /^func askRefusalInstead\(\w+ string, \w+ error\) error/,
       },
     },
     blocks: {
@@ -342,7 +331,8 @@ export const WRITTEN_ASK_GLUE = {
       declares: {
         validateWrittenAskBlocks:
           /^func validateWrittenAskBlocks\(\w+ pmdoc\.SchemaContext, \w+ \*pmdoc\.Node\) error/,
-        askRefusalInstead: ASK_REFUSAL_INSTEAD,
+        askRefusalInstead:
+          /^func askRefusalInstead\(\w+ pmdoc\.SchemaContext, \w+ string, \w+ error\) error/,
       },
     },
     contentErrors: { source: "dispatch-blocks-docs-with-ask-content-errors.go", declares: {} },
@@ -437,15 +427,6 @@ export const EDITED_TREE_GLUE = {
   },
   forms: {
     nodes: { source: "dispatch-blocks-docs-with-node-edits.go", declares: {} },
-    sparse: {
-      source: "dispatch-blocks-docs-with-sparse-edits.go",
-      declares: {
-        "editBatch.tree": /^tree\s+\*pmdoc\.SparseDocument\b/,
-        "batchTree.doc": /^doc\s+\*pmdoc\.SparseDocument\b/,
-        validateEditedAskBlocks:
-          /^func validateEditedAskBlocks\(\w+, \w+ \*pmdoc\.SparseDocument\) error/,
-      },
-    },
     schemaSparse: {
       source: "dispatch-blocks-docs-with-schema-sparse-edits.go",
       declares: {

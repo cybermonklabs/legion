@@ -493,6 +493,8 @@ const WRITTEN_ASK_DECLARATIONS = {
     'func askRefusalInstead(markdown string, err error) error { return errors.New("askRefusalInstead " + markdown + " " + err.Error()) }',
   schemaValidateWrittenAskBlocks:
     'func validateWrittenAskBlocks(schema pmdoc.SchemaContext, tree *pmdoc.Node) error { return errors.New("validateWrittenAskBlocks under " + schema.Name + " " + tree.Type) }',
+  schemaAskRefusalInstead:
+    'func askRefusalInstead(schema pmdoc.SchemaContext, markdown string, err error) error { return errors.New("askRefusalInstead under " + schema.Name + " " + markdown + " " + err.Error()) }',
 } as const;
 
 function writtenAskModule(...names: (keyof typeof WRITTEN_ASK_DECLARATIONS)[]): string {
@@ -543,7 +545,10 @@ test("the written-ask glue selects buildable forms and refuses a mix", () => {
     "askRefusalInstead"
   );
   const validating = writtenAskModule("validateWrittenAskBlocks");
-  const schemaReading = writtenAskModule("schemaValidateWrittenAskBlocks", "askRefusalInstead");
+  const schemaReading = writtenAskModule(
+    "schemaValidateWrittenAskBlocks",
+    "schemaAskRefusalInstead"
+  );
   const none = writtenAskModule();
   expect(
     [all, validating, schemaReading, none].map((module) => writtenAskGlue(module, commit))
@@ -555,10 +560,12 @@ test("the written-ask glue selects buildable forms and refuses a mix", () => {
   const docs = (module: string) => path.join(module, "internal", "dispatch", "docs");
   for (const mixed of [
     writtenAskModule("schemaValidateWrittenAskBlocks"),
+    writtenAskModule("schemaValidateWrittenAskBlocks", "askRefusalInstead"),
+    writtenAskModule("validateWrittenAskBlocks", "schemaAskRefusalInstead"),
     writtenAskModule(
       "readWrittenAskBlockStrictly",
       "schemaValidateWrittenAskBlocks",
-      "askRefusalInstead"
+      "schemaAskRefusalInstead"
     ),
   ]) {
     expect(() => writtenAskGlue(mixed, commit)).toThrow(
@@ -582,7 +589,7 @@ test("the written-ask glue selects buildable forms and refuses a mix", () => {
       [
         "writtenAskBlockReader under installed ask",
         "validateWrittenAskBlocks under installed ask",
-        "askRefusalInstead markdown parse",
+        "askRefusalInstead under installed markdown parse",
       ],
     ],
     [none, ["AskContentError ask", "AskContentError ask", "parse"]],
@@ -595,11 +602,17 @@ test("the written-ask glue selects buildable forms and refuses a mix", () => {
   expect(mismatched.exitCode).not.toBe(0);
   expect(mismatched.stderr).toContain("undefined: readWrittenAskBlockStrictly");
   const unpinned = probe(
-    writtenAskModule("validateWrittenAskBlocks", "askRefusalInstead"),
+    writtenAskModule("validateWrittenAskBlocks", "schemaAskRefusalInstead"),
     schemaReads.source
   );
   expect(unpinned.exitCode).not.toBe(0);
   expect(unpinned.stderr).toContain("validateWrittenAskBlocks");
+  const unpinnedRefusal = probe(
+    writtenAskModule("schemaValidateWrittenAskBlocks", "askRefusalInstead"),
+    schemaReads.source
+  );
+  expect(unpinnedRefusal.exitCode).not.toBe(0);
+  expect(unpinnedRefusal.stderr).toContain("askRefusalInstead");
 });
 
 const LAYOUT_DECLARATIONS = {
@@ -1023,23 +1036,25 @@ test(
   "the ask-state glue selects buildable forms, its ask oracle builds for each node form, and it refuses a mix",
   ...rowWithLimit(() => {
     const commit = "d".repeat(40);
-    const { attributes, nodes, schemaNodes, schemaTrees } = ASK_GLUE.forms;
+    const { attributes, nodes, schemaTrees } = ASK_GLUE.forms;
     const attributed = askStateModule("setAskServerAttributes");
     const kept = askStateModule("keptAskState", "servedAskTree");
     const schemaKept = askStateModule("schemaKeptAskState", "servedAskTree");
     const schemaServed = askStateModule("schemaKeptAskState", "schemaServedAskTree");
     expect(
-      [attributed, kept, schemaKept, schemaServed].map((module) => [
+      [attributed, kept, schemaServed].map((module) => [
         askGlueForm(module, commit),
         askGlue(module, commit),
       ])
     ).toEqual([
       ["attributes", attributes.source],
       ["nodes", nodes.source],
-      ["schemaNodes", schemaNodes.source],
       ["schemaTrees", schemaTrees.source],
     ]);
     const docs = (module: string) => path.join(module, "internal", "dispatch", "docs");
+    expect(() => askGlue(schemaKept, commit)).toThrow(
+      `dispatch-blocks.go does not build against ${schemaKept} at ${commit}: no one form of its ask-state glue matches what ${docs(schemaKept)} declares: ${ASK_STATE_DECLARATIONS.schemaKeptAskState}; ${ASK_STATE_DECLARATIONS.servedAskTree}`
+    );
     const unserved = askStateModule("schemaKeptAskState");
     expect(() => askGlue(unserved, commit)).toThrow(
       `dispatch-blocks.go does not build against ${unserved} at ${commit}: no one form of its ask-state glue matches what ${docs(unserved)} declares: ${ASK_STATE_DECLARATIONS.schemaKeptAskState}`
@@ -1061,7 +1076,6 @@ test(
     for (const [module, answered] of [
       [attributed, ["attributes answered copied", "attributes answered copied", false, false]],
       [kept, ["kept answered copied", "served", true, true]],
-      [schemaKept, ["kept at 7 answered copied", "served", true, true]],
       [schemaServed, ["kept at 7 answered copied", "served at 7", true, true]],
     ] as const) {
       const called = probe(module, askGlue(module, commit));
@@ -1070,7 +1084,6 @@ test(
     }
     for (const [module, state, read] of [
       [kept, "doc: kept answered copied", "served: kept answered copied"],
-      [schemaKept, "doc: kept at 7 answered copied", "served: kept at 7 answered copied"],
       [
         schemaServed,
         "doc (schema 7): kept at 7 answered copied",
@@ -1096,7 +1109,7 @@ test(
         read: { markdown: read, blocks: [{ id: "q1" }] },
       });
     }
-    const mismatched = probe(askStateModule("keptAskState", "servedAskTree"), schemaNodes.source);
+    const mismatched = probe(kept, schemaTrees.source);
     expect(mismatched.exitCode).not.toBe(0);
     expect(mismatched.stderr).toContain("keptAskState");
     const unpinnedServed = probe(schemaKept, schemaTrees.source);
@@ -1193,19 +1206,6 @@ const EDITED_TREE_DECLARATIONS = {
   bare: [],
 } as const;
 
-const SPARSE_PROBE = [
-  "func Probe() []any {",
-  '\tkept, refused := &pmdoc.Node{Type: "kept"}, &pmdoc.Node{Type: "refused"}',
-  '\tstart := &batchTree{doc: &pmdoc.SparseDocument{Doc: &pmdoc.Node{Type: "before"}}}',
-  "\terr := skillScenariosEditedTree(start, editBatch{tree: &pmdoc.SparseDocument{Doc: kept}})",
-  "\trefusal := skillScenariosEditedTree(start, editBatch{tree: &pmdoc.SparseDocument{Doc: refused}})",
-  "\tpartial := skillScenariosEditedTree(start, editBatch{tree: &pmdoc.SparseDocument{StandIn: true}})",
-  "\tvar invalid *ErrInvalidAskBlock",
-  '\tchecked := skillScenariosCheckSparseText(&pmdoc.Node{Type: "prior"}, &pmdoc.Node{Type: "written"}, nil)',
-  "\treturn []any{kept.Type, text(err), text(refusal), errors.As(refusal, &invalid), text(partial), errors.As(partial, &invalid), text(checked)}",
-  "}",
-];
-
 const EDITED_TREE_PROBES = {
   nodes: [
     "func Probe() []any {",
@@ -1217,8 +1217,18 @@ const EDITED_TREE_PROBES = {
     "\treturn []any{kept.Type, text(err), text(refusal), errors.As(refusal, &invalid), text(unknown)}",
     "}",
   ],
-  sparse: SPARSE_PROBE,
-  schemaSparse: SPARSE_PROBE,
+  schemaSparse: [
+    "func Probe() []any {",
+    '\tkept, refused := &pmdoc.Node{Type: "kept"}, &pmdoc.Node{Type: "refused"}',
+    '\tstart := &batchTree{doc: &pmdoc.SparseDocument{Doc: &pmdoc.Node{Type: "before"}}}',
+    "\terr := skillScenariosEditedTree(start, editBatch{tree: &pmdoc.SparseDocument{Doc: kept}})",
+    "\trefusal := skillScenariosEditedTree(start, editBatch{tree: &pmdoc.SparseDocument{Doc: refused}})",
+    "\tpartial := skillScenariosEditedTree(start, editBatch{tree: &pmdoc.SparseDocument{StandIn: true}})",
+    "\tvar invalid *ErrInvalidAskBlock",
+    '\tchecked := skillScenariosCheckSparseText(&pmdoc.Node{Type: "prior"}, &pmdoc.Node{Type: "written"}, nil)',
+    "\treturn []any{kept.Type, text(err), text(refusal), errors.As(refusal, &invalid), text(partial), errors.As(partial, &invalid), text(checked)}",
+    "}",
+  ],
 } as const;
 
 function editedTreeModule(declares: keyof typeof EDITED_TREE_DECLARATIONS): string {
@@ -1260,7 +1270,7 @@ function editedTreeModule(declares: keyof typeof EDITED_TREE_DECLARATIONS): stri
       "",
       ...EDITED_TREE_DECLARATIONS[declares],
     ],
-    ...(declares === "nodes" || declares === "sparse" || declares === "schemaSparse"
+    ...(declares === "nodes" || declares === "schemaSparse"
       ? {
           "internal/dispatch/docs/probe.go": [
             "package docs",
@@ -1277,14 +1287,19 @@ function editedTreeModule(declares: keyof typeof EDITED_TREE_DECLARATIONS): stri
 
 test("the edited-tree glue selects buildable forms and refuses a mix", () => {
   const commit = "e".repeat(40);
-  const { nodes, sparse, schemaSparse } = EDITED_TREE_GLUE.forms;
+  const { nodes, schemaSparse } = EDITED_TREE_GLUE.forms;
   const whole = editedTreeModule("nodes");
-  const sparsely = editedTreeModule("sparse");
   const schemaSparsely = editedTreeModule("schemaSparse");
   const bare = editedTreeModule("bare");
-  expect(
-    [whole, sparsely, schemaSparsely, bare].map((module) => editedTreeGlue(module, commit))
-  ).toEqual([nodes.source, sparse.source, schemaSparse.source, nodes.source]);
+  expect([whole, schemaSparsely, bare].map((module) => editedTreeGlue(module, commit))).toEqual([
+    nodes.source,
+    schemaSparse.source,
+    nodes.source,
+  ]);
+  const unpinned = editedTreeModule("sparse");
+  expect(() => editedTreeGlue(unpinned, commit)).toThrow(
+    `dispatch-blocks.go does not build against ${unpinned} at ${commit}: no one form of its edited-tree glue matches what ${path.join(unpinned, "internal", "dispatch", "docs")} declares of editBatch.tree, batchTree.doc, validateEditedAskBlocks: tree *pmdoc.SparseDocument; doc *pmdoc.SparseDocument; func validateEditedAskBlocks(before, after *pmdoc.SparseDocument) error {`
+  );
   const mixed = editedTreeModule("mixed");
   expect(() => editedTreeGlue(mixed, commit)).toThrow(
     `dispatch-blocks.go does not build against ${mixed} at ${commit}: no one form of its edited-tree glue matches what ${path.join(mixed, "internal", "dispatch", "docs")} declares of editBatch.tree, batchTree.doc, validateEditedAskBlocks: doc *pmdoc.SparseDocument; func validateEditedAskBlocks(before, after *pmdoc.SparseDocument) error { return nil }`
@@ -1307,18 +1322,6 @@ test("the edited-tree glue selects buildable forms and refuses a mix", () => {
       ],
     ],
     [
-      sparsely,
-      [
-        "kept stamped",
-        "",
-        "invalid ask block: an ask changed after before",
-        true,
-        "the document holds a stand-in",
-        false,
-        "check block written over prior",
-      ],
-    ],
-    [
       schemaSparsely,
       [
         "kept stamped",
@@ -1335,12 +1338,9 @@ test("the edited-tree glue selects buildable forms and refuses a mix", () => {
     expect(called.exitCode, called.stderr).toBe(0);
     expect(JSON.parse(called.stdout)).toEqual(answered);
   }
-  const mismatched = probe(editedTreeModule("sparse"), nodes.source);
+  const mismatched = probe(schemaSparsely, nodes.source);
   expect(mismatched.exitCode).not.toBe(0);
   expect(mismatched.stderr).toContain("start.node undefined");
-  const unpinned = probe(editedTreeModule("sparse"), schemaSparse.source);
-  expect(unpinned.exitCode).not.toBe(0);
-  expect(unpinned.stderr).toContain("validateEditedAskBlocks");
   const refused = probe(bare, editedTreeGlue(bare, commit));
   expect(refused.exitCode).not.toBe(0);
   expect(refused.stderr).toContain("undefined: batchTree");
@@ -1357,6 +1357,13 @@ const SCHEMA_ARGUMENT_DECLARATIONS = {
     'func refuseChangedAsks(before, after *pmdoc.Node, check func(*pmdoc.Node) error, fingerprint func(*pmdoc.Node) (string, error)) error { return check(&pmdoc.Node{Type: "refuseChangedAsks " + before.Type + " " + after.Type}) }',
   newBatchTree:
     'func newBatchTree(node *pmdoc.Node) *batchTree { return &batchTree{node: node, schema: "its own"} }',
+  newAskMarkdown: "func newAskMarkdown() func(*pmdoc.Node) (string, error) { return nil }",
+  refuseGrowth:
+    'func refuseGrowth(g growth) error { return errors.New("refuseGrowth " + g.before + " " + g.after) }',
+  markQuoteInTxn:
+    'func markQuoteInTxn(txn *crdt.Transaction, fragment *crdt.YXmlFragment, doc *pmdoc.Node, quote string, occurrence, near *int, spec MarkSpec) (*pmdoc.Node, error) { return nil, fmt.Errorf("markQuoteInTxn %s %s %s %s %d %t %s", txn.Name, fragment.Name, doc.Type, quote, *occurrence, near == nil, spec.ID) }',
+  renderTree:
+    'func renderTree(tree *pmdoc.Node) (string, error) { return "renderTree " + tree.Type, nil }',
   schemaDocumentBlocks:
     'func documentBlocks(schema pmdoc.SchemaContext, tree *pmdoc.Node) (string, []model.ArtifactBlock, error) { return "documentBlocks under " + schema.Name + " " + tree.Type, nil, nil }',
   schemaTreeOfUnshared:
@@ -1364,9 +1371,17 @@ const SCHEMA_ARGUMENT_DECLARATIONS = {
   parseWrittenReplacingSchema:
     'func parseWrittenReplacingSchema(schema pmdoc.SchemaContext, live *pmdoc.Node, markdown string, count pmdoc.WholeRenderCount) (*pmdoc.Node, pmdoc.WrittenReadBack, error) { return &pmdoc.Node{Type: fmt.Sprintf("parseWrittenReplacingSchema under %s %s %s counted %t", schema.Name, live.Type, markdown, count != nil)}, pmdoc.WrittenReadBack{}, nil }',
   schemaRefuseChangedAsks:
-    'func refuseChangedAsks(schema pmdoc.SchemaContext, before, after *pmdoc.Node, check func(*pmdoc.Node) error, fingerprint func(*pmdoc.Node) (string, error)) error { return check(&pmdoc.Node{Type: "refuseChangedAsks under " + schema.Name + " " + before.Type + " " + after.Type}) }',
+    'func refuseChangedAsks(schema pmdoc.SchemaContext, before, after *pmdoc.Node, check func(*pmdoc.Node) error, fingerprint func(*pmdoc.Node) (string, error)) error { fingerprinted, _ := fingerprint(before); return check(&pmdoc.Node{Type: "refuseChangedAsks under " + schema.Name + " " + before.Type + " " + after.Type + " " + fingerprinted}) }',
   batchTreeForSchema:
     "func batchTreeForSchema(schema pmdoc.SchemaContext, node *pmdoc.Node) *batchTree { return &batchTree{node: node, schema: schema.Name} }",
+  schemaNewAskMarkdown:
+    'func newAskMarkdown(schema pmdoc.SchemaContext) func(*pmdoc.Node) (string, error) { return func(*pmdoc.Node) (string, error) { return "fingerprinted under " + schema.Name, nil } }',
+  schemaRefuseGrowth:
+    'func refuseGrowth(schema pmdoc.SchemaContext, g growth) error { return errors.New("refuseGrowth under " + schema.Name + " " + g.before + " " + g.after) }',
+  schemaMarkQuoteInTxn:
+    'func markQuoteInTxn(txn *crdt.Transaction, fragment *crdt.YXmlFragment, valid pmdoc.ValidDocument, quote string, occurrence, near *int, spec MarkSpec) (*pmdoc.Node, error) { return nil, fmt.Errorf("markQuoteInTxn %s %s %s %s %d %t %s", txn.Name, fragment.Name, valid.Text, quote, *occurrence, near == nil, spec.ID) }',
+  renderTreeForSchema:
+    'func renderTreeForSchema(schema pmdoc.SchemaContext, tree *pmdoc.Node) (string, []pmdoc.BlockOffset, error) { return "renderTreeForSchema under " + schema.Name + " " + tree.Type, nil, nil }',
 } as const;
 
 const INSTALLED_SCHEMA = [
@@ -1375,6 +1390,10 @@ const INSTALLED_SCHEMA = [
   "parseWrittenReplacing",
   "refuseChangedAsks",
   "newBatchTree",
+  "newAskMarkdown",
+  "refuseGrowth",
+  "markQuoteInTxn",
+  "renderTree",
 ] as const;
 
 const PASSED_SCHEMA = [
@@ -1383,6 +1402,10 @@ const PASSED_SCHEMA = [
   "parseWrittenReplacingSchema",
   "schemaRefuseChangedAsks",
   "batchTreeForSchema",
+  "schemaNewAskMarkdown",
+  "schemaRefuseGrowth",
+  "schemaMarkQuoteInTxn",
+  "renderTreeForSchema",
 ] as const;
 
 function schemaArgumentModule(...names: (keyof typeof SCHEMA_ARGUMENT_DECLARATIONS)[]): string {
@@ -1396,7 +1419,15 @@ function schemaArgumentModule(...names: (keyof typeof SCHEMA_ARGUMENT_DECLARATIO
       "replace github.com/reearth/ygo => ./ygo",
     ],
     "ygo/go.mod": ["module github.com/reearth/ygo", "", "go 1.27.3"],
-    "ygo/crdt/crdt.go": ["package crdt", "", "type Doc struct{ Name string }"],
+    "ygo/crdt/crdt.go": [
+      "package crdt",
+      "",
+      "type Doc struct{ Name string }",
+      "",
+      "type Transaction struct{ Name string }",
+      "",
+      "type YXmlFragment struct{ Name string }",
+    ],
     "internal/dispatch/pmdoc/schema.go": [
       "package pmdoc",
       "",
@@ -1407,6 +1438,10 @@ function schemaArgumentModule(...names: (keyof typeof SCHEMA_ARGUMENT_DECLARATIO
       "type WrittenReadBack struct{}",
       "",
       "type WholeRenderCount func()",
+      "",
+      "func (c SchemaContext) ValidateDocument(doc *Node, operation string) (ValidDocument, error) {",
+      '\treturn ValidDocument{Text: operation + " under " + c.Name + " " + doc.Type}, nil',
+      "}",
     ],
     "internal/dispatch/model/blocks.go": [
       "package model",
@@ -1430,7 +1465,10 @@ function schemaArgumentModule(...names: (keyof typeof SCHEMA_ARGUMENT_DECLARATIO
       "\tschema string",
       "}",
       "",
-      "func newAskMarkdown() func(*pmdoc.Node) (string, error) { return nil }",
+      "type growth struct{ before, after string }",
+      "",
+      "type MarkSpec struct{ ID string }",
+      "",
       ...names.map((name) => SCHEMA_ARGUMENT_DECLARATIONS[name]),
     ],
     "internal/dispatch/docs/probe.go": [
@@ -1445,9 +1483,13 @@ function schemaArgumentModule(...names: (keyof typeof SCHEMA_ARGUMENT_DECLARATIO
       '\ttarget, parseErr := skillScenariosParseReplacement(&pmdoc.Node{Type: "live"}, "markdown")',
       '\trefused := skillScenariosRefuseChangedAsks(&pmdoc.Node{Type: "live"}, target, func(node *pmdoc.Node) error { return errors.New("checked " + node.Type) })',
       '\tstart := skillScenariosBatchTree(&pmdoc.Node{Type: "live"})',
+      '\tgrown := skillScenariosRefuseGrowth(growth{before: "before", after: "after"})',
+      "\toccurrence := 2",
+      '\tmarked := skillScenariosMarkQuote(&crdt.Transaction{Name: "txn"}, &crdt.YXmlFragment{Name: "fragment"}, &pmdoc.Node{Type: "live"}, "quote", &occurrence, MarkSpec{ID: "c-1"})',
+      '\trendered, renderErr := skillScenariosRenderTree(&pmdoc.Node{Type: "doc"})',
       "\t_ = fmt.Sprint",
       "\t_ = model.ArtifactBlock{}",
-      '\treturn []any{markdown, text(err), unshared.Text, text(unsharedErr), target.Type, text(parseErr), text(refused), start.node.Type + " under " + start.schema}',
+      '\treturn []any{markdown, text(err), unshared.Text, text(unsharedErr), target.Type, text(parseErr), text(refused), start.node.Type + " under " + start.schema, text(grown), text(marked), rendered, text(renderErr)}',
       "}",
     ],
   });
@@ -1487,6 +1529,10 @@ test("the schema-argument glue selects buildable forms and refuses a mix", () =>
         "",
         "checked refuseChangedAsks live parseWrittenReplacing live markdown",
         "live under its own",
+        "refuseGrowth before after",
+        "markQuoteInTxn txn fragment live quote 2 true c-1",
+        "renderTree doc",
+        "",
       ],
     ],
     [
@@ -1498,8 +1544,12 @@ test("the schema-argument glue selects buildable forms and refuses a mix", () =>
         "",
         "parseWrittenReplacingSchema under installed live markdown counted false",
         "",
-        "checked refuseChangedAsks under installed live parseWrittenReplacingSchema under installed live markdown counted false",
+        "checked refuseChangedAsks under installed live parseWrittenReplacingSchema under installed live markdown counted false fingerprinted under installed",
         "live under installed",
+        "refuseGrowth under installed before after",
+        "markQuoteInTxn txn fragment anchor under installed live quote 2 true c-1",
+        "renderTreeForSchema under installed doc",
+        "",
       ],
     ],
   ] as const) {
@@ -1513,6 +1563,24 @@ test("the schema-argument glue selects buildable forms and refuses a mix", () =>
   const uninstalled = probe(schemaArgumentModule(...PASSED_SCHEMA), installed.source);
   expect(uninstalled.exitCode).not.toBe(0);
   expect(uninstalled.stderr).toContain("undefined: parseWrittenReplacing");
+  const partly = probe(
+    schemaArgumentModule(
+      "schemaDocumentBlocks",
+      "schemaTreeOfUnshared",
+      "parseWrittenReplacingSchema",
+      "schemaRefuseChangedAsks",
+      "batchTreeForSchema",
+      "newAskMarkdown",
+      "refuseGrowth",
+      "markQuoteInTxn",
+      "renderTree"
+    ),
+    passed.source
+  );
+  expect(partly.exitCode).not.toBe(0);
+  for (const name of ["newAskMarkdown", "refuseGrowth", "markQuoteInTxn", "renderTreeForSchema"]) {
+    expect(partly.stderr).toContain(name);
+  }
 });
 
 const DOCUMENT_TEXT_DECLARATIONS = {

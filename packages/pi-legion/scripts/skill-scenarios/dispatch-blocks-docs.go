@@ -75,7 +75,7 @@ func SkillScenariosReplace(live *pmdoc.Node, markdown string) (*pmdoc.Node, stri
 }
 
 func skillScenariosReplace(live *pmdoc.Node, markdown string) (*pmdoc.Node, string, error) {
-	before, err := renderTree(live)
+	before, err := skillScenariosRenderTree(live)
 	if err != nil {
 		return nil, "", err
 	}
@@ -125,7 +125,7 @@ func SkillScenariosEdit(live *pmdoc.Node, ops []model.EditOp, precondition *mode
 }
 
 func skillScenariosEdit(live *pmdoc.Node, ops []model.EditOp, precondition *model.EditPrecondition, tokens SkillScenariosTokens) (EditOutcome, *pmdoc.Node, error) {
-	before, err := renderTree(live)
+	before, err := skillScenariosRenderTree(live)
 	if err != nil {
 		return EditOutcome{}, nil, err
 	}
@@ -163,7 +163,7 @@ func skillScenariosEdit(live *pmdoc.Node, ops []model.EditOp, precondition *mode
 	if err != nil {
 		return EditOutcome{}, nil, err
 	}
-	after, err := renderTree(tree)
+	after, err := skillScenariosRenderTree(tree)
 	if err != nil {
 		return EditOutcome{}, nil, joinedSchemaError(err, func() error { return nil })
 	}
@@ -176,7 +176,7 @@ func skillScenariosEdit(live *pmdoc.Node, ops []model.EditOp, precondition *mode
 }
 
 func refuseWrittenText(prior, tree *pmdoc.Node, before, after string) error {
-	if err := refuseGrowth(growth{
+	if err := skillScenariosRefuseGrowth(growth{
 		before:      before,
 		after:       after,
 		margin:      &marginWatch{},

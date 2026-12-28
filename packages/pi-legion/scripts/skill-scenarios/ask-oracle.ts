@@ -19,11 +19,6 @@ const ORACLE_CALLS: Readonly<
     servedTree: "servedAskTree(tree, false)",
     blocksSchema: "",
   },
-  schemaNodes: {
-    setState: `keptAskState(${SCHEMA}, ask, copied)(node)`,
-    servedTree: "servedAskTree(tree, false)",
-    blocksSchema: "",
-  },
   schemaTrees: {
     setState: `keptAskState(${SCHEMA}, ask, copied)(node)`,
     servedTree: `servedAskTree(${SCHEMA}, tree, false)`,

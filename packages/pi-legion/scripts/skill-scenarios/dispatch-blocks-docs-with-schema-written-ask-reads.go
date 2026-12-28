@@ -11,5 +11,5 @@ func skillScenariosSeedAsks(tree *pmdoc.Node) error {
 }
 
 func skillScenariosAskRefusalInstead(markdown string, err error) error {
-	return askRefusalInstead(markdown, err)
+	return askRefusalInstead(pmdoc.CurrentSchemaContext(), markdown, err)
 }

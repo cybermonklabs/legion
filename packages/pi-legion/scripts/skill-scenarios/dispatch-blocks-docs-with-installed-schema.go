@@ -11,6 +11,10 @@ func skillScenariosDocumentBlocks(tree *pmdoc.Node) (string, []model.ArtifactBlo
 	return documentBlocks(tree)
 }
 
+func skillScenariosRenderTree(tree *pmdoc.Node) (string, error) {
+	return renderTree(tree)
+}
+
 func skillScenariosUnsharedTree(fork *crdt.Doc) (pmdoc.ValidDocument, error) {
 	return treeOfUnshared(fork)
 }
@@ -26,4 +30,13 @@ func skillScenariosRefuseChangedAsks(live, target *pmdoc.Node, check func(*pmdoc
 
 func skillScenariosBatchTree(live *pmdoc.Node) *batchTree {
 	return newBatchTree(live)
+}
+
+func skillScenariosRefuseGrowth(g growth) error {
+	return refuseGrowth(g)
+}
+
+func skillScenariosMarkQuote(txn *crdt.Transaction, fragment *crdt.YXmlFragment, live *pmdoc.Node, quote string, occurrence *int, mark MarkSpec) error {
+	_, err := markQuoteInTxn(txn, fragment, live, quote, occurrence, nil, mark)
+	return err
 }
