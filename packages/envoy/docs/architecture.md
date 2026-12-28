@@ -924,6 +924,7 @@ The listener keeps those creates for the relay until a look, or the relay's next
 At its next start, each that made a consumer raises the H of the stream it named to the reading taken just before it was sent, and one whose consumer that start finds on another stream, or that named none, raises that stream's H to the start's own reading.
 Such a create is used once: a later consumer is not its work, though with fixed names it has the same name.
 The relay log records name each reading ("Relay log records", below): `relay_start`'s `last_seq`, and `consumer_recreated`'s and `boundary_raised`'s `last_seq` and `boundary`.
+A reader of the log takes the highest of these that belong to one stream as that stream's H: no record names the stream, and the sequences of a stream made again start low.
 The relay's first receipt for a sequence at or below its stream's H counts in `envoy_session_delivery_handover_receipts_total`, whatever the frame's delivery count, because an earlier relay could have framed that message and counted its receipt.
 Every other first receipt counts as `received`, and a later receipt for the same message in the same relay, in any of its runs, counts nothing; a copy whose first answer comes while no client entry of the message is open is a new delivery, which counts a receipt only where the relay counted none for that message ("Outcomes", `refused`, above).
 `PriorDelivered` is the consumer's delivered position as a start read it, or, where the start had messages put back, as its last update answered.

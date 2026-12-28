@@ -1153,12 +1153,29 @@ func TestAConsumerMadeAgainAfterItWasLostIsCountedAsALostRestart(t *testing.T) {
 // A relay whose session answers no frame pauses and sends that frame again as its probe, under the
 // frame's own reply token and with no restart. The session's received to the probe takes the relay
 // to the full restart at its consumer's ack floor with the frame awaiting its acknowledgement:
-// RestartAtFloor keeps the consumer and has the server put the frame back, which is sent again under
-// a new token and counts as no recreation.
-func TestARelayRestartThatPutsUnacknowledgedFramesBackIsNoRestart(t *testing.T) {
+// RestartAtFloor keeps the consumer and has the server put the frame back, which counts as no
+// recreation, or, where another pull request waits on the consumer, makes it again, which counts one
+// of reason redeliver. Either way the frame is sent again under a new token.
+func TestARelayRestartWithAnUnacknowledgedFrameCountsOnlyAConsumerItMakesAgain(t *testing.T) {
 	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		again bool
+		want  map[string]float64
+	}{
+		{"putback", false, nil},
+		{"redeliver", true, map[string]float64{consumerRestartRedeliver: 1}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			restartWithAnUnacknowledgedFrame(t, row.name, row.again, row.want)
+		})
+	}
+}
+
+func restartWithAnUnacknowledgedFrame(t *testing.T, name string, again bool, want map[string]float64) {
 	var answerCopies atomic.Bool
-	s := startRelayedSession(t, "consumer-put-back", "ses_consumer_put_back", func(frame listenertest.Frame) []string {
+	s := startRelayedSession(t, "consumer-"+name, "ses_consumer_"+name, func(frame listenertest.Frame) []string {
 		if answerCopies.Load() {
 			return listenertest.Done(frame)
 		}
@@ -1170,21 +1187,26 @@ func TestARelayRestartThatPutsUnacknowledgedFramesBackIsNoRestart(t *testing.T) 
 	if probe.Msg.Reply != first.Msg.Reply {
 		t.Fatalf("the copy after the pause came on reply subject %s, want the probe's resend on the frame's own %s", probe.Msg.Reply, first.Msg.Reply)
 	}
+	if again {
+		leavePullWaiting(t, s.publisher.Connection(), s.sessionID)
+	}
+	before := sessionConsumerInfo(t, s.publisher, s.sessionID).Created
 	answerCopies.Store(true)
 	s.standIn.Reply(probe, bus.RelayReplyReceived)
 	if err := s.standIn.Flush(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the stand-in's answer: %v", err)
 	}
-	if again := s.standIn.Next(t); again.Msg.Reply == first.Msg.Reply {
-		t.Fatalf("the copy after the probe's answer came on the probe's reply subject %s, want the restart's new token", again.Msg.Reply)
+	if resent := s.standIn.Next(t); resent.Msg.Reply == first.Msg.Reply {
+		t.Fatalf("the copy after the probe's answer came on the probe's reply subject %s, want the restart's new token", resent.Msg.Reply)
 	}
+	requireMadeAgain(t, s.publisher, s.sessionID, "the restart after the probe", before, again)
 	testwait.Until(t, "the redelivered message to complete and its consumer to hold an empty pull", func() (string, bool) {
 		info := sessionConsumerInfo(t, s.publisher, s.sessionID)
 		return fmt.Sprintf("pending=%d ack_pending=%d waiting=%d", info.NumPending, info.NumAckPending, info.NumWaiting),
 			info.NumPending == 0 && info.NumAckPending == 0 && info.NumWaiting > 0
 	})
 	series := readConsumerSeries(t, s.listener.port)
-	requireRestarts(t, "after the copy sent again", series, nil)
+	requireRestarts(t, "after the copy sent again", series, want)
 	if series.missing != 0 || series.without != 0 {
 		t.Fatalf("the paused session's restarts counted %g finds of no consumer and %g sessions without one, want none", series.missing, series.without)
 	}
