@@ -6,8 +6,5 @@ body: |-
   when the selected checkout contains one.
   Changes to the selected owning module pins invalidate kept parsers. Broker source census
   stays outside their build inputs and preserves embedded files byte-for-byte.
-  Seed the pure-Go encoding/json dependency closure for -trimpath oracle builds through the
-  existing Go cache tool. Keep both fixture compilations inside each of the six 5,000 ms
-  oracle rows.
 custom:
   Issue: INFRA-7486

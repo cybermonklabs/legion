@@ -24,10 +24,8 @@ while IFS= read -r gomod; do
   [ ! -f "${gomod%.mod}.sum" ] || add "${gomod%.mod}.sum"
 done <<< "$gomods"
 gowork=$(go -C "$infra" env GOWORK)
-if [ -n "$gowork" ] && [ "$gowork" != off ]; then
-  add "$gowork"
-  [ ! -f "$gowork.sum" ] || add "$gowork.sum"
-fi
+add "$gowork"
+[ ! -f "$gowork.sum" ] || add "$gowork.sum"
 sorted=$(printf '%s\n' "${paths[@]}" | sort -u)
 mapfile -t paths <<< "$sorted"
 echo 'A version is cut from commits to:' >&2
