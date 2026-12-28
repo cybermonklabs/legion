@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -336,9 +337,52 @@ var handoverFactsFillScaleSeed = []string{
 	`analyze events`,
 }
 
+// handoverFactsFillMeasuredBatches are the batch sizes the production-volume measurement fills
+// at, each from the migration's state. A batch holds its issues' row locks until it commits, so
+// each write of one of them, from either build, waits up to that batch's time:
+// IssueHandoverFactsFillBatch is chosen from these holds.
+var handoverFactsFillMeasuredBatches = []int{500, 250, 100, 50}
+
+// handoverFactsFillReset puts the facts back as 20261227215723 leaves them, before its fill.
+var handoverFactsFillReset = []string{
+	`delete from issue_handover_facts`,
+	`insert into issue_handover_facts (issue_key, legion_label_by)
+	 select key, 'unknown' from issues where exists (select from unnest(labels) as label where lower(label collate "C") = 'legion')`,
+	`delete from issue_handover_facts_fill`,
+	`insert into issue_handover_facts_fill (singleton) values (true)`,
+}
+
+// fillHandoverFactsTimed resets the facts and fills them in batches of size, and returns what it
+// wrote, its batches, its time and each batch's time, sorted.
+func fillHandoverFactsTimed(t *testing.T, ctx context.Context, store *Store, size int) (filled, batches int64, took time.Duration, holds []time.Duration) {
+	t.Helper()
+	for _, statement := range handoverFactsFillReset {
+		if _, err := store.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("reset the facts (%.60s): %v", statement, err)
+		}
+	}
+	filling := time.Now()
+	for {
+		batch := time.Now()
+		written, finished, err := store.fillIssueHandoverFactsBatch(ctx, size)
+		if err != nil {
+			t.Fatalf("fill batch %d of %d issues: %v", batches+1, size, err)
+		}
+		if finished {
+			break
+		}
+		holds = append(holds, time.Since(batch))
+		filled += written
+		batches++
+	}
+	slices.Sort(holds)
+	return filled, batches, time.Since(filling), holds
+}
+
 // TestTheHandoverFactsFillFitsTheMigrateStepAtProductionVolume measures the migration and its fill
-// over production's volume and logs each one's time, its slowest batch and the plan of one batch.
-// It fails where the two together take more than handoverFactsFillScaleBound.
+// over production's volume and logs each one's time, the plan of one batch, and each measured
+// batch size's batch times. It fails where the two together take more than
+// handoverFactsFillScaleBound.
 func TestTheHandoverFactsFillFitsTheMigrateStepAtProductionVolume(t *testing.T) {
 	if os.Getenv(handoverFactsFillScaleEnv) != "1" {
 		t.Skipf("a measurement of minutes, run only with %s=1", handoverFactsFillScaleEnv)
@@ -398,23 +442,15 @@ func TestTheHandoverFactsFillFitsTheMigrateStepAtProductionVolume(t *testing.T) 
 	_ = tx.Rollback(ctx)
 	t.Logf("the plan of the first batch of %d issues:\n%s", len(keys), strings.Join(lines, "\n"))
 
-	filling := time.Now()
-	var filled, batches int64
-	var slowest time.Duration
-	for {
-		batch := time.Now()
-		written, finished, err := store.fillIssueHandoverFactsBatch(ctx, IssueHandoverFactsFillBatch)
-		if err != nil {
-			t.Fatalf("fill batch %d: %v", batches+1, err)
-		}
-		slowest = max(slowest, time.Since(batch))
-		filled += written
-		if finished {
-			break
-		}
-		batches++
+	for _, size := range handoverFactsFillMeasuredBatches {
+		filled, batches, took, holds := fillHandoverFactsTimed(t, ctx, store, size)
+		t.Logf("batches of %d issues: %d batches, %d issues written, %s in all; each batch held its issues for a median %s, 95th percentile %s, longest %s",
+			size, batches, filled, took.Round(time.Millisecond), holds[len(holds)/2].Round(time.Millisecond),
+			holds[len(holds)*95/100].Round(time.Millisecond), holds[len(holds)-1].Round(time.Millisecond))
 	}
-	fill := time.Since(filling)
+
+	filled, batches, fill, holds := fillHandoverFactsTimed(t, ctx, store, IssueHandoverFactsFillBatch)
+	slowest := holds[len(holds)-1]
 	var known int64
 	if err := store.Pool.QueryRow(ctx, `select count(*) from issue_handover_facts where status_seq is not null`).Scan(&known); err != nil {
 		t.Fatal(err)
