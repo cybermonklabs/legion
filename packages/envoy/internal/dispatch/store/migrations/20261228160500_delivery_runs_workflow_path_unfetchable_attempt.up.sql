@@ -42,3 +42,15 @@ begin
   end if;
   return null;
 end $$;
+
+-- The read role dispatch_reader reads each column this migration adds. None holds a key, a token
+-- or a hash.
+do $$
+begin
+  if not exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
+    return;
+  end if;
+  grant select (jobs_unfetchable_attempt, jobs_unfetchable_attempt_at, workflow_path)
+    on public.delivery_runs to dispatch_reader;
+end
+$$;
