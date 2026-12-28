@@ -73,6 +73,7 @@ export interface ModSession extends ModStopSession {
     readonly eventId?: string
     readonly failed?: (error: unknown) => void
     readonly recordRecovered?: (uuid: string) => Promise<void>
+    readonly waits?: () => void
   }): Promise<string | undefined>
   runCommand(command: string, args: string, dispatchLine?: string): Promise<string>
   fork(prompt: string): Promise<string>
@@ -349,7 +350,7 @@ export function modSession(options: ModSessionOptions): ModSession {
         throw new Error(`the session refused the status line: ${answer.deny}`)
       }
     },
-    async deliver({ text, messageId, attempt, content, eventId, failed, recordRecovered }) {
+    async deliver({ text, messageId, attempt, content, eventId, failed, recordRecovered, waits }) {
       let answer: ModCallResults["session.message"]
       try {
         answer = await written(
@@ -393,6 +394,7 @@ export function modSession(options: ModSessionOptions): ModSession {
         failed(refusal)
         return undefined
       }
+      if (answer.as === "prompt" && answer.waits === true) waits?.()
       return answer.as === "row" ? answer.uuid : undefined
     },
     appendedRow,
