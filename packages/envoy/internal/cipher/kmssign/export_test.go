@@ -61,7 +61,7 @@ func FakeClientForTest(c *Client, stall bool) (closed <-chan struct{}, release f
 
 func DeadlineForTest(c *Client) (takeLast func() time.Time) {
 	var deadline time.Time
-	c.client = fakeKeyManagement{called: func(ctx context.Context) { deadline, _ = ctx.Deadline() }}
+	c.client = fakeKeyManagement{closed: make(chan struct{}, 1), called: func(ctx context.Context) { deadline, _ = ctx.Deadline() }}
 	return func() time.Time {
 		last := deadline
 		deadline = time.Time{}

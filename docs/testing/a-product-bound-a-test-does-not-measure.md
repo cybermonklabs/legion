@@ -42,9 +42,15 @@ A test that measures an issuer's or a broker's answer, not these bounds, must no
   That arm ends each span at the later of the span's own bound and the test's give-up (`testwait.GiveUpAt`), not at the give-up alone as `testwait.BoundArm` does: the retry's decision reads the refresh's deadline (`retryFits`), so a refresh cut short near the end of a run would send no retry where production sends one.
   The arm bounds, each in place of its own span: every attempt of a refresh (`mintAttemptTimeout`, 5 s), the whole refresh (25 s), a wait for another broker's refresh (15 s), each wait for the source's lock (PostgreSQL's `lock_timeout`, 20 s, which an armed wait drops for the arm's context), the settle of a refresh that ended without a pair (5 s), each try of a background store (10 s), the record of a refreshed pair's team and user (5 s), and each auth.test check (5 s, and `mintAttemptTimeout` for its one attempt).
   The claim's two-minute life, on the database's clock, stays unarmed: it outlives a small target's whole 60 s, and the tests of its expiry set it in the database.
-  Every other minter's attempts keep `mintAttemptTimeout`, since `mintCall` runs `mintAttempt` with no arm.
+  Every other minter's attempts follow `secrets.Retry`, as the next rule says.
   `TestSlackLoginInFlightElsewhereAnswersWithoutACall` gives the wait for another broker's refresh a context that has already ended, and requires the mint to have read it.
   `TestSlackLoginDoesNotRetryHTTP429WhenSourceLockUsesAttemptBudget` runs the refresh's bound on a `clocktest.Fake` it moves, with `Retry.Now` on the fake, and every other span on the fixture's arm.
+
+- The `TestMain` of a package whose tests mint in their own process calls `secrets.DefaultDeadlineForTest(testwait.MainGiveUpAt)` before any test runs.
+  Each attempt of a minter (`mintAttemptTimeout`, 5 s) and each revocation of a GitHub token (`revokeTimeout`, 10 s) then ends at the binary's give-up, for a minter with no `Retry` too, so a slow machine does not end a call that the test's own stand-in is still answering.
+  A `Retry` with a `Bound` of its own keeps it: `TestAppOperationsGiveUpOnAStalledGitHubAfterOneAttempt` checks the 5 s that way, with no wait.
+  `TestAnAttemptWithNoRetryEndsAfterFiveSecondsInProduction` checks the production bound, which that package's `TestMain` reads before it sets the default.
+  Under `-timeout 0` the production bounds stay.
 
 - Give a Dispatch process that a test starts `DISPATCH_TEST_ENVOY_CALL_DEADLINE`, the written form of `clock.DeadlineAt(testwait.GiveUpAt(t))`, when the test holds a call at its stand-in listener until a fact it waits on, as `TestASendWhoseRequestIsCancelledAfterItsCommitReachesItsRecipient` does.
   The process gives it to its listener client as `envoy.WithCallDeadline`, which a client the test builds itself takes directly: each call's window then ends at the test's give-up, and the transport keeps net/http's default dial and handshake bounds.
@@ -93,6 +99,7 @@ A test that measures an issuer's or a broker's answer, not these bounds, must no
 
 - A test that runs the real `cipherd` binary gives it `BROKER_TEST_GIVE_UP`, the written form of `clock.DeadlineAt(testwait.GiveUpAt(t))`, on the `cipher_test_time_unit` build (`brokerGivingUp` in `cmd/cipherd`'s tests).
   The binary gives that give-up to the approval page's code flow, the sign-in client check, the Google and GitHub key sources, the Kubernetes provider's issuer set (`boot.Settings.WithWaitArm`), the exchange's keys deadline, and the API server's clock, whose `WithTimeout` arms the route bounds, the machine-login page's member-kind read and the edge health ping.
+  Its minters' attempts and revocations end there as well (`secrets.Retry.Deadline`).
   The same admitted process clock covers the judge's exchange, Dispatch and access-account HTTP clients, the internal token sender, the startup aggregate and both standalone `judge-dispatch-check` invocations.
   Nil keeps the three 10 s `Client.Timeout` values, the sender's 30 s `tradeTimeout` and the startup aggregate's 80 s context.
   Armed clocks receive the same requested 10 s, 30 s and 80 s expressions, but an absolute give-up replaces those spans and `none` adds no deadline.

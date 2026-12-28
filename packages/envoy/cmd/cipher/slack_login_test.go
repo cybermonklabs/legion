@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/aws/awstest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type slackCLITransport func(*http.Request) (*http.Response, error)
@@ -67,7 +68,7 @@ func TestSlackLoginReleasedToItsRequesterAndRefusedToAnother(t *testing.T) {
 	kms := kmssigntest.Start(t)
 	kms.AddSealingKey(keyName)
 	minter := &secrets.SlackLogin{
-		Sealer: kms.Client().Sealer(keyName), AuthTestURL: slack.URL + "/api/auth.test",
+		Sealer: kms.Client().Sealer(keyName), AuthTestURL: slack.URL + "/api/auth.test", WaitArm: testwait.BoundArm(t),
 		HTTP: &http.Client{Transport: slackCLITransport(func(r *http.Request) (*http.Response, error) {
 			clone := r.Clone(r.Context())
 			clone.URL.Scheme, clone.URL.Host = endpoint.Scheme, endpoint.Host

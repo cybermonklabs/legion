@@ -10,6 +10,7 @@ import (
 
 	"golang.org/x/time/rate"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -33,10 +34,13 @@ const (
 )
 
 type Retry struct {
-	Now      func() time.Time
-	Sleep    func(ctx context.Context, wait time.Duration) error
-	Draw     func(ceiling time.Duration) time.Duration
-	Bound    func(d time.Duration, end func()) (stop func() bool)
+	Now   func() time.Time
+	Sleep func(ctx context.Context, wait time.Duration) error
+	Draw  func(ceiling time.Duration) time.Duration
+	Bound func(d time.Duration, end func()) (stop func() bool)
+	// Deadline is where a test's upstream calls give up, in place of mintAttemptTimeout and
+	// revokeTimeout. Production leaves it zero, which keeps both.
+	Deadline clock.Deadline
 	attempts *metrics.Counter
 
 	once   sync.Once
@@ -93,12 +97,35 @@ func (r *Retry) sleep(ctx context.Context, wait time.Duration) error {
 	}
 }
 
+var defaultGiveUp func() (end time.Time, bounded bool)
+
+// DefaultDeadlineForTest takes testwait.MainGiveUpAt and gives each Retry whose Deadline is zero, a
+// minter's nil Retry too, the end it answers, so a slow machine does not end a call a test's own
+// stand-in is still answering. Each call asks giveUp again, since a TestMain that runs its tests
+// twice has a later end in the second run. Where the binary has no deadline (bounded false, as under
+// -timeout 0), production's bounds hold. A test binary's TestMain calls it before any test runs, so
+// a Retry reads the default without a lock; production never calls it.
+func DefaultDeadlineForTest(giveUp func() (end time.Time, bounded bool)) { defaultGiveUp = giveUp }
+
+func (r *Retry) deadline() clock.Deadline {
+	if r != nil && !r.Deadline.IsZero() {
+		return r.Deadline
+	}
+	if defaultGiveUp != nil {
+		if end, bounded := defaultGiveUp(); bounded {
+			return clock.DeadlineAt(end, true)
+		}
+	}
+	return clock.Deadline{}
+}
+
 // attemptContext is the context one attempt runs under: parent, ended once mintAttemptTimeout has
 // passed on the Retry's Bound, when it fails as a deadline does (context.DeadlineExceeded), as
-// context.WithTimeout's would. A nil Retry, or one with no Bound, is context.WithTimeout itself.
+// context.WithTimeout's would. A nil Retry, or one with no Bound, is context.WithTimeout itself,
+// ended at the Retry's Deadline where a test gives one.
 func (r *Retry) attemptContext(parent context.Context) (context.Context, context.CancelFunc) {
 	if r == nil || r.Bound == nil {
-		return context.WithTimeout(parent, mintAttemptTimeout)
+		return r.deadline().WithTimeout(clock.Real(), parent, mintAttemptTimeout)
 	}
 	ctx, cancel := context.WithCancelCause(parent)
 	stop := r.Bound(mintAttemptTimeout, func() { cancel(context.DeadlineExceeded) })

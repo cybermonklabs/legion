@@ -168,14 +168,14 @@ func TestCloseClosesTheClientAndOneAMakeFinishesAfterIt(t *testing.T) {
 	digest := sha256.Sum256([]byte("header.claims"))
 	made := &kmssign.Client{Timeout: testwait.PastTheRun}
 	closed, _ := kmssign.FakeClientForTest(made, false)
-	if _, err := made.Signer(version).SignRS256(t.Context(), digest); !errors.Is(err, kmssign.ErrSign) {
+	if _, err := made.Signer(version).SignRS256(testwait.Context(t), digest); !errors.Is(err, kmssign.ErrSign) {
 		t.Fatalf("SignRS256 at the fake = %v; want ErrSign", err)
 	}
 	if err := made.Close(); err != nil || len(closed) != 1 {
 		t.Fatalf("Close = %v after one make, with %d clients closed; want nil and 1", err, len(closed))
 	}
 	<-closed
-	if _, err := made.Signer(version).SignRS256(t.Context(), digest); !errors.Is(err, kmssign.ErrSign) || len(closed) != 0 {
+	if _, err := made.Signer(version).SignRS256(testwait.Context(t), digest); !errors.Is(err, kmssign.ErrSign) || len(closed) != 0 {
 		t.Fatalf("SignRS256 after Close = %v, with %d more clients closed; want ErrSign and no new client", err, len(closed))
 	}
 

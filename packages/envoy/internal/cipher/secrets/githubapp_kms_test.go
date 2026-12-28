@@ -213,7 +213,7 @@ func newKMSRig(t *testing.T) *kmsRig {
 	r.kms.AddVersion(kmsVersion(1), keys[0])
 	r.kms.AddVersion(kmsVersion(2), keys[1])
 	r.app = secrets.GitHubApp{
-		Base: r.github.server.URL, HTTP: r.github.server.Client(), Now: r.clock, KMS: &secrets.KMS{Signers: r.kms.Client()}, Retry: oneTryToTheGiveUp(t),
+		Base: r.github.server.URL, HTTP: r.github.server.Client(), Now: r.clock, KMS: &secrets.KMS{Signers: r.kms.Client()},
 		KMSKeyVersions: map[string]string{kmsSecretOf(kmsVersion(1)): kmsVersion(1), kmsSecretOf(kmsVersion(2)): kmsVersion(2)},
 	}
 	return r
@@ -614,11 +614,11 @@ func awaitHeldSignature[A any](t *testing.T, arrived <-chan struct{}, older <-ch
 	})
 }
 
-func (r *kmsRig) mintsBesideTheHeldSignature(t *testing.T, version string) {
+func (r *kmsRig) mintsBeside(t *testing.T, held, version string) {
 	t.Helper()
 	var minted secrets.Minted
 	var err error
-	testwait.Returns(t, "the mint for "+version+", beside the held signature, to answer", func() {
+	testwait.Returns(t, "the mint for "+version+", beside "+held+", to answer", func() {
 		minted, err = r.mint(t.Context(), version, t)
 	})
 	mintedAcme(t, minted, err)
@@ -633,6 +633,7 @@ func TestAnOlderSignatureDoesNotReplaceANewBindingsToken(t *testing.T) {
 	}
 	arrived, release := r.kms.Hold(kmsVersion(1))
 	defer release()
+	// The fields are exported so that testwait can print the error by its own text.
 	type result struct {
 		Minted secrets.Minted
 		Err    error
@@ -643,7 +644,7 @@ func TestAnOlderSignatureDoesNotReplaceANewBindingsToken(t *testing.T) {
 		older <- result{minted, err}
 	}()
 	awaitHeldSignature(t, arrived, older)
-	r.mintsBesideTheHeldSignature(t, kmsVersion(2))
+	r.mintsBeside(t, "the held signature", kmsVersion(2))
 	release()
 	done := testwait.Receive(t, "the older mint to answer once its signature is released", older)
 	mintedAcme(t, done.Minted, done.Err)
@@ -667,10 +668,10 @@ func TestAnOlderSignatureDoesNotReplaceTheSameVersionsNewerToken(t *testing.T) {
 		older <- err
 	}()
 	awaitHeldSignature(t, arrived, older)
-	r.mintsBesideTheHeldSignature(t, kmsVersion(2))
+	r.mintsBeside(t, "the held signature", kmsVersion(2))
 	r.advance(time.Minute)
 	r.github.take()
-	r.mintsBesideTheHeldSignature(t, kmsVersion(1))
+	r.mintsBeside(t, "the held signature", kmsVersion(1))
 	_, accepted := r.github.take()
 	newer := accepted[len(accepted)-1]
 	release()

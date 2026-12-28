@@ -11,11 +11,15 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
+	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
+func TestMain(m *testing.M) {
+	secrets.DefaultDeadlineForTest(testwait.MainGiveUpAt)
+	os.Exit(cmdtest.Main(m))
+}
 
 func buildStands(t *testing.T) string {
 	t.Helper()

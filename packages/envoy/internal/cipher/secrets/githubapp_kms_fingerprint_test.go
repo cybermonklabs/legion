@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/kmssign/kmssigntest"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func lineOf(logged, message string) string {
@@ -63,10 +62,5 @@ func TestAPublicKeyReadThatHangsDoesNotHoldTheRelease(t *testing.T) {
 	t.Parallel()
 	r := newKMSRig(t)
 	r.kms.SetPublicKeyFault(kmssigntest.Hang)
-	var minted secrets.Minted
-	var err error
-	testwait.Returns(t, "the release, whose key version's public key is never read, to answer", func() {
-		minted, err = r.mint(t.Context(), kmsVersion(1), t)
-	})
-	mintedAcme(t, minted, err)
+	r.mintsBeside(t, "a read of its public key that hangs", kmsVersion(1))
 }

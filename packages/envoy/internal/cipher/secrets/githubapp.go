@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/githubappjwt"
 )
@@ -228,7 +229,7 @@ const unrevokableMessage = "broker: GitHub minted a token the broker cannot revo
 const revokedUnreleasedMessage = "broker: GitHub did not revoke a token a release minted and handed to nobody; it lapses at its expiry"
 
 func (m GitHubApp) revokeInstallationToken(ctx context.Context, mint *mintRetry, token string) error {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), revokeTimeout)
+	ctx, cancel := m.Retry.deadline().WithTimeout(clock.Real(), context.WithoutCancel(ctx), revokeTimeout)
 	defer cancel()
 	return m.revokeToken(ctx, mint, token)
 }

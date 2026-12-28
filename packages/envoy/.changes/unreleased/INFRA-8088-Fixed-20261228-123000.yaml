@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The broker's tests that mint a token no longer fail because their stand-in for the token's issuer
+  took more than 5 s to answer. A signature that Cloud KMS's stand-in never gives now fails its test
+  by name, not by the end of the whole test binary.
+time: 2026-12-28T12:30:00Z
+custom:
+  Issue: INFRA-8088

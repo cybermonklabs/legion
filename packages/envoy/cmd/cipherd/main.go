@@ -290,6 +290,7 @@ func main() {
 	groupReader := newGroupReader(cfg, "", &secrets.OwnGoogleCredential{})
 	persons := newPersons(cfg, "", &secrets.OwnGoogleCredential{}, groupReader)
 	retry := secrets.NewRetry(registry)
+	retry.Deadline = cfg.TestGiveUp
 	kms := newKMS()
 	loader := policyLoader(cfg, st, secretStore, profiles, registry, groupReader, newGitHubApp(cfg, retry, kms))
 	address, err := servingAddress(cfg.PublicURL)

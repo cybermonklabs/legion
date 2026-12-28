@@ -5,8 +5,10 @@ import (
 	"os"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 var inheritedSettings = []string{
@@ -40,5 +42,6 @@ func TestMain(m *testing.M) {
 		}
 	}
 	launchRenewer = func(keptSignIn) error { return nil }
+	secrets.DefaultDeadlineForTest(testwait.MainGiveUpAt)
 	os.Exit(cmdtest.Main(m))
 }
