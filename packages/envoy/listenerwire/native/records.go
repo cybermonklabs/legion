@@ -85,6 +85,24 @@ func (r *recordReader) has(key string) bool {
 	return ok
 }
 
+func (r *recordReader) form(what string, forms ...string) string {
+	var present []string
+	for _, form := range forms {
+		if r.has(form) {
+			present = append(present, form)
+		}
+	}
+	switch len(present) {
+	case 1:
+		return present[0]
+	case 0:
+		r.fail("%s of no form", what)
+	default:
+		r.fail("%s of more than one form", what)
+	}
+	return ""
+}
+
 func (r *recordReader) decode(key string, v any, what string) bool {
 	if r.failed() != nil {
 		return false
