@@ -98,9 +98,10 @@ func (s *Store) EndPauseStop(ctx context.Context, pause int64, token claim.Token
 	return ended, nil
 }
 
-// OwePauseLaunchTx records that the pause held owes the claim of stop its launch at the pause's end: it
-// ends the claim's open stop of the pause as stopped, marks its stopped stop, or writes a stopped stop
-// when the pause holds none.
+// OwePauseLaunchTx records that the pause held owes the claim of stop its launch at the pause's end. It
+// reads the claim's newest stop of the pause: an open stop it ends as stopped, a stopped stop it marks,
+// and when there is no stop, or the newest ended taken_over, failed or cancelled, it writes a new
+// stopped stop. Each way, the stop it leaves records launch_owed.
 func OwePauseLaunchTx(ctx context.Context, tx pgx.Tx, held Pause, stop PauseStopClaim, at time.Time) error {
 	if err := validPauseStopClaim(stop); err != nil {
 		return err
