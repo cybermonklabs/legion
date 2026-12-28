@@ -172,8 +172,15 @@ func TestExpiredPreviouslyTriedMessageSettlesWithoutAnotherSend(t *testing.T) {
 	freshPost := rig.directMessage(t, freshSession, "A fresh message.")
 	expired := requireCommittedIntents(t, rig.database, expiredPost, 1)[0]
 	fresh := requireCommittedIntents(t, rig.database, freshPost, 1)[0]
+	lost := false
 	outcome, err := rig.relay(t.Context(), expired, nil, model.Fence{
-		Hold: func(context.Context, pgx.Tx) error { return fmt.Errorf("the publisher hold was lost") },
+		Hold: func(context.Context, pgx.Tx) error {
+			if lost {
+				return fmt.Errorf("the publisher hold was lost")
+			}
+			return nil
+		},
+		OnAnswered: func() { lost = true },
 	})
 	if err == nil || outcome.Settled {
 		t.Fatalf("the prior relay answered %+v, %v, want its settlement fenced", outcome, err)

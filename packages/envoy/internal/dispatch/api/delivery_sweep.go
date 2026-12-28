@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strconv"
+	"strings"
 	"sync"
 
 	"github.com/jackc/pgx/v5"
@@ -45,7 +46,19 @@ var (
 			or exists (select 1 from artifacts a where a.id = c.artifact_id and a.issue_key is null)
 		)
 	)`
+	commentAttemptUntried = `exists (
+		select 1 from delivery_intents i
+		where i.post_kind = '` + model.IntentPostComment + `' and i.post_id = d.comment_id and i.target = d.target
+		  and i.attempt = d.attempt and i.first_tried_at is null
+	)`
 )
+
+func unsentMentionReason(notSent string, untried bool) string {
+	if untried {
+		return notSent
+	}
+	return strings.TrimPrefix(notSent, "not sent: ") + "; the mention may already have been delivered"
+}
 
 func (s *server) settleOwedDeliveries(ctx context.Context) error {
 	if sweepStopped(ctx) {
@@ -341,12 +354,17 @@ func (s *server) settleUndeliverableMention(ctx context.Context, undeliverable u
 		model.CommentDelivery{Target: undeliverable.target, Attempt: undeliverable.attempt})); err != nil {
 		return false, err
 	}
+	if err := lockCommentAttemptTx(ctx, tx, comment.ID, undeliverable.target, undeliverable.attempt); err != nil {
+		return false, err
+	}
 	failed, err := scanCommentDelivery(tx.QueryRow(ctx, `
-		update comment_deliveries d set state = 'failed', error = $4, claimed_at = now()
+		update comment_deliveries d
+		set state = 'failed', error = case when `+commentAttemptUntried+` then $4 else $5 end, claimed_at = now()
 		where d.comment_id = $1 and d.target = $2 and d.attempt = $3 and d.state = 'pending' and `+model.DeliveryClaimFreeSQL+`
 		  and (`+commentAttemptMentionGone+` or `+commentAttemptDocumentGone+`)
 		returning `+inboxsql.CommentDeliveryColumns,
-		comment.ID, undeliverable.target, undeliverable.attempt, undeliverable.cause))
+		comment.ID, undeliverable.target, undeliverable.attempt,
+		unsentMentionReason(undeliverable.cause, true), unsentMentionReason(undeliverable.cause, false)))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
