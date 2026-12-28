@@ -509,6 +509,7 @@ export function spawnRpc(
       child.stdin.flush();
     },
     async end() {
+      if (process.env.HELD_EXIT === "1") child.kill("SIGSTOP");
       child.stdin.end();
       await child.exited;
     },
