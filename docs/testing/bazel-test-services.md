@@ -109,7 +109,9 @@ The `state_before_*` targets apply only the migrations older than their cutoff, 
 Each service that restores a state sets `TELEMETRY_CLICKHOUSE_STATE` so the first `telemetrytest.Start` keeps the restored store and `Migrate` skips migrations already applied.
 A later `Start` in the same binary, for example under `-test.count` or in a second top-level test, clears the store, and the test applies the migrations that it needs again, unless it sets `KeepStore`.
 So a test saves that time only where it is the first of its target to start the store, or where the tests of the target share one store.
-The `clickhouse` service starts empty and each test applies its migrations.
+A telemetry container target gets `clickhouse_migrated` unless its row in `_CLICKHOUSE_SERVICE` (`packages/envoy/internal/dispatch/telemetry/BUILD.bazel`) names another service.
+The `clickhouse` and `clickhouse_volume` services start empty, and each test on them applies the migrations that it needs.
+Name one of them only for a test of the migration run itself, of rows written before a migration, of what a migration makes outside `events`, or of a store with no schema.
 The test of one migration applies the migrations up to that one and no later one, with `migrateThrough` in `telemetry/store_test.go`, so that its time does not grow with each new migration.
 Two tests apply all of them on purpose, because each asks what the newest public views show of a row stored earlier: `TestLegionReaderReadsNoCICopyOfAPrivateRepository` and `TestAResultStoredBeforeCheckAttemptsReachesNoPublicView`.
 `TestLaterMigrationsKeepTheStoredRowsAndTypeNewOnes` guards what those tests do not see: it takes a store with rows through the newest migrations, counts every table's rows before and after them, and reads the fields of what arrives after them.

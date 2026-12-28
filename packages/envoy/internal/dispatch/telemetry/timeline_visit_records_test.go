@@ -100,6 +100,7 @@ func TestAStageEndedWithNoExitCodeEndsItsVisit(t *testing.T) {
 	if got := timelineRows(t, store, on(recordsQuery, "TL-33")); got != want {
 		t.Errorf("events.stage_visits of TL-33:\n got %s\nwant %s", got, want)
 	}
+	// The loop leaves events.stage_visits as its last control made it: a check of the shipped view goes above.
 	for _, control := range []struct {
 		what         string
 		gives        string

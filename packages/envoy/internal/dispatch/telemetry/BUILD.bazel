@@ -479,6 +479,8 @@ _TIMEOUT_FOR_SIZE = {
 }
 
 # keep
+_EMPTY_CLICKHOUSE = ("clickhouse", 1500)
+
 _EXPANDED_CLICKHOUSE = ("clickhouse_volume", 2500)
 
 _MIGRATED_CLICKHOUSE = ("clickhouse_migrated", 1500)
@@ -488,25 +490,14 @@ _EXPANDED_MIGRATED_CLICKHOUSE = ("clickhouse_volume_migrated", 2500)
 _TIMELINE_CLICKHOUSE = ("clickhouse_volume_timeline", 2500)
 
 _CLICKHOUSE_SERVICE = {
-    "telemetry_containers_10_test": _MIGRATED_CLICKHOUSE,
-    "telemetry_containers_11_test": _MIGRATED_CLICKHOUSE,
-    "telemetry_containers_13_test": _MIGRATED_CLICKHOUSE,
-    "telemetry_containers_14_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_1_test": _EMPTY_CLICKHOUSE,
     "telemetry_containers_2_test": _EXPANDED_CLICKHOUSE,
     "telemetry_containers_3_test": _EXPANDED_MIGRATED_CLICKHOUSE,
-    "telemetry_containers_4_test": _MIGRATED_CLICKHOUSE,
-    "telemetry_containers_50_test": _MIGRATED_CLICKHOUSE,
-    "telemetry_containers_6_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_49_test": _EMPTY_CLICKHOUSE,
+    "telemetry_containers_5_test": _EMPTY_CLICKHOUSE,
     "telemetry_containers_7_test": _EXPANDED_MIGRATED_CLICKHOUSE,
     "telemetry_containers_8_test": _TIMELINE_CLICKHOUSE,
     "telemetry_containers_9_test": _EXPANDED_MIGRATED_CLICKHOUSE,
-    "telemetry_containers_acceptance_edges_test": _MIGRATED_CLICKHOUSE,
-    "telemetry_containers_acceptance_public_test": _MIGRATED_CLICKHOUSE,
-    "telemetry_containers_announced_deploys_test": _MIGRATED_CLICKHOUSE,
-    "telemetry_containers_blocked_by_edges_test": _MIGRATED_CLICKHOUSE,
-    "telemetry_containers_blocker_hours_test": _MIGRATED_CLICKHOUSE,
-    "telemetry_containers_blocker_waits_test": _MIGRATED_CLICKHOUSE,
-    "telemetry_containers_bus_writer_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_check_attempts_test": _EXPANDED_MIGRATED_CLICKHOUSE,
     "telemetry_containers_check_attempts_timeline_test": _EXPANDED_MIGRATED_CLICKHOUSE,
     "telemetry_containers_check_private_issue_test": _EXPANDED_MIGRATED_CLICKHOUSE,
@@ -515,85 +506,31 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_check_private_result_test": _EXPANDED_MIGRATED_CLICKHOUSE,
     "telemetry_containers_check_result_before_attempts_test": ("clickhouse_volume_before_check_attempts", 2500),
     "telemetry_containers_check_result_row_identity_test": _EXPANDED_MIGRATED_CLICKHOUSE,
-    "telemetry_containers_check_results_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_check_runs_fill_test": _EXPANDED_MIGRATED_CLICKHOUSE,
-    "telemetry_containers_ci_marker_test": _MIGRATED_CLICKHOUSE,
-    "telemetry_containers_ci_receipts_test": _MIGRATED_CLICKHOUSE,
-    "telemetry_containers_ci_stale_open_test": _MIGRATED_CLICKHOUSE,
-    "telemetry_containers_ci_unknown_attempt_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_ci_wait_volume_test": ("clickhouse_ci_wait_volume", 2500),
-    "telemetry_containers_claim_intervals_edge_test": ("clickhouse_migrated", 1500),
-    "telemetry_containers_claim_intervals_mix_test": ("clickhouse_migrated", 1500),
-    "telemetry_containers_claim_intervals_tl_test": ("clickhouse_migrated", 1500),
-    "telemetry_containers_claim_intervals_wide_test": ("clickhouse_migrated", 1500),
-    "telemetry_containers_claim_views_memory_test": ("clickhouse_migrated", 1500),
-    "telemetry_containers_claim_visits_edge_test": ("clickhouse_migrated", 1500),
-    "telemetry_containers_claim_visits_mix_test": ("clickhouse_migrated", 1500),
-    "telemetry_containers_claim_visits_tl_test": ("clickhouse_migrated", 1500),
-    "telemetry_containers_claim_visits_wide_test": ("clickhouse_migrated", 1500),
+    "telemetry_containers_deliveries_parsed_test": _EMPTY_CLICKHOUSE,
     "telemetry_containers_deliveries_projection_test": _TIMELINE_CLICKHOUSE,
-    "telemetry_containers_design_gate_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_dispatch_reads_test": _EXPANDED_MIGRATED_CLICKHOUSE,
-    "telemetry_containers_document_versions_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_github_rate_contract_test": _EXPANDED_MIGRATED_CLICKHOUSE,
     "telemetry_containers_github_rate_visibility_test": _EXPANDED_MIGRATED_CLICKHOUSE,
-    "telemetry_containers_github_use_anchor_window_test": _MIGRATED_CLICKHOUSE,
-    "telemetry_containers_github_use_copied_message_test": _MIGRATED_CLICKHOUSE,
-    "telemetry_containers_github_use_one_hold_test": _MIGRATED_CLICKHOUSE,
-    "telemetry_containers_github_use_private_rows_test": _MIGRATED_CLICKHOUSE,
-    "telemetry_containers_github_use_private_stops_test": _MIGRATED_CLICKHOUSE,
-    "telemetry_containers_github_use_timeout_boundary_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_github_use_unclosed_process_test": _EXPANDED_MIGRATED_CLICKHOUSE,
     "telemetry_containers_github_use_volume_test": ("clickhouse_github_use_volume", 2500),
-    "telemetry_containers_handoff_waits_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_issue_lives_starting_state_migration_test": ("clickhouse_before_starting_state", 1500),
-    "telemetry_containers_issue_lives_starting_state_test": ("clickhouse_migrated", 1500),
-    "telemetry_containers_issue_prs_test": _MIGRATED_CLICKHOUSE,
-    "telemetry_containers_lane_private_rows_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_later_migrations_test": ("clickhouse_before_starting_state", 1500),
     "telemetry_containers_linear_views_claims_test": ("clickhouse_claims_migrated", 3500),
-    "telemetry_containers_linear_views_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_next_comparable_check_test": _EXPANDED_MIGRATED_CLICKHOUSE,
     "telemetry_containers_one_record_test": _EXPANDED_MIGRATED_CLICKHOUSE,
     "telemetry_containers_private_repository_migration_test": _EXPANDED_CLICKHOUSE,
-    "telemetry_containers_prerequisite_edges_test": _MIGRATED_CLICKHOUSE,
-    "telemetry_containers_private_credit_refresh_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_private_rows_test": _EXPANDED_MIGRATED_CLICKHOUSE,
-    "telemetry_containers_project_deploys_public_test": _MIGRATED_CLICKHOUSE,
-    "telemetry_containers_project_deploys_test": _MIGRATED_CLICKHOUSE,
-    "telemetry_containers_prompt_deliveries_test": _MIGRATED_CLICKHOUSE,
-    "telemetry_containers_reference_columns_test": _MIGRATED_CLICKHOUSE,
-    "telemetry_containers_repository_ci_critical_paths_test": _MIGRATED_CLICKHOUSE,
-    "telemetry_containers_repository_ci_public_test": _MIGRATED_CLICKHOUSE,
-    "telemetry_containers_repository_ci_queue_test": _MIGRATED_CLICKHOUSE,
-    "telemetry_containers_resumed_session_release_test": _MIGRATED_CLICKHOUSE,
-    "telemetry_containers_review_merge_earliest_test": _MIGRATED_CLICKHOUSE,
-    "telemetry_containers_review_rounds_public_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_review_rounds_read_test": _TIMELINE_CLICKHOUSE,
-    "telemetry_containers_review_rounds_test": _MIGRATED_CLICKHOUSE,
-    "telemetry_containers_spec_lock_segments_test": _MIGRATED_CLICKHOUSE,
-    "telemetry_containers_spec_plan_versions_test": _MIGRATED_CLICKHOUSE,
-    "telemetry_containers_stage_ended_no_exit_test": _MIGRATED_CLICKHOUSE,
-    "telemetry_containers_stage_segments_open_visit_test": _MIGRATED_CLICKHOUSE,
-    "telemetry_containers_stage_segments_test": _MIGRATED_CLICKHOUSE,
-    "telemetry_containers_step_run_launch_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_timeline_farm_issue_test": _EXPANDED_MIGRATED_CLICKHOUSE,
-    "telemetry_containers_timeline_figures_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_timeline_legion_issue_test": _EXPANDED_MIGRATED_CLICKHOUSE,
-    "telemetry_containers_timeline_refresh_batch_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_timeline_refresh_test": _TIMELINE_CLICKHOUSE,
     "telemetry_containers_timeline_reopen_test": _EXPANDED_MIGRATED_CLICKHOUSE,
-    "telemetry_containers_timeline_unknown_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_timeline_volume_test": _TIMELINE_CLICKHOUSE,
-    "telemetry_containers_tree_facts_cache_test": _MIGRATED_CLICKHOUSE,
-    "telemetry_containers_tree_facts_test": _MIGRATED_CLICKHOUSE,
-    "telemetry_containers_unknown_interval_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_unknown_migration_test": ("clickhouse_before_unknown_intervals", 1500),
-    "telemetry_containers_unknown_stage_visit_test": _MIGRATED_CLICKHOUSE,
-    "telemetry_containers_versions_public_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_visibility_bootstrap_test": _EXPANDED_MIGRATED_CLICKHOUSE,
     "telemetry_containers_visibility_migration_test": _EXPANDED_CLICKHOUSE,
-    "telemetry_containers_window_views_test": _MIGRATED_CLICKHOUSE,
 }
 
 # keep
@@ -783,10 +720,7 @@ _CONTAINER_BINARY = "telemetry_containers_acceptance_edges_test"
     for github_use_volume in [name == "telemetry_containers_github_use_volume_test"]
     for shared in [name != _CONTAINER_BINARY and not github_use_volume]
     for budget in [_PART_BUDGETS.get(name, _MEDIUM_BUDGET)]
-    for clickhouse in [_CLICKHOUSE_SERVICE.get(
-        name,
-        ("clickhouse", 1500),
-    )]
+    for clickhouse in [_CLICKHOUSE_SERVICE.get(name, _MIGRATED_CLICKHOUSE)]
 ]
 
 # keep
