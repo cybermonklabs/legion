@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  Envoy tests that flush a NATS connection or subscription pass under
+  `go test -timeout 0`: each such flush in `cmd/listener`, `cmd/dispatch` and
+  `internal/bus` takes `testnats.Context(t)`, which always has a deadline, instead of
+  `testwait.Context(t)`, which has none when the test binary has no timeout and which
+  nats.go's flush refuses with `nats: context requires a deadline`.
+time: 2026-12-28T05:30:00Z
+custom:
+  Issue: INFRA-8446

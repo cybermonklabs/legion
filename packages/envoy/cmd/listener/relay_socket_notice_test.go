@@ -314,7 +314,7 @@ func TestTheFrameAfterALaneRefusedNoticeCarriesTheJoinedGapReason(t *testing.T) 
 			if _, err := publisher.ChanSubscribe(reply, answers); err != nil {
 				t.Fatalf("watch the frames' receipts: %v", err)
 			}
-			if err := publisher.FlushWithContext(testwait.Context(t)); err != nil {
+			if err := publisher.FlushWithContext(testnats.Context(t)); err != nil {
 				t.Fatalf("flush the receipts' watch: %v", err)
 			}
 			for _, mark := range row.refused {
