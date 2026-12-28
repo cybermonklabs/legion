@@ -10,6 +10,7 @@ paths:
   - packages/envoy/internal/dispatch/files
   - packages/envoy/internal/dispatch/config
   - packages/envoy/internal/dispatch/platform/routing
+  - packages/envoy/internal/dispatch/platform/absent
   - packages/envoy/internal/dispatch/horizontest
   - packages/envoy/internal/dispatch/testlimits
   - packages/envoy/internal/dispatch/safedeletehooks

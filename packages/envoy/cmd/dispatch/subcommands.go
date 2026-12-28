@@ -17,6 +17,7 @@ import (
 	"github.com/pmezard/go-difflib/difflib"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -176,7 +177,7 @@ func writeRouteIndex(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "routes: --version %d: the API's versions are 1 and 2\n", *version)
 		return 2
 	}
-	if err := api.WriteRouteIndex(stdout, *version); err != nil {
+	if err := app.WriteRouteIndex(stdout, *version); err != nil {
 		fmt.Fprintf(stderr, "routes: %v\n", err)
 		return 1
 	}
@@ -203,7 +204,7 @@ func writeOpenAPIDocument(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "openapi: --out names one file: name the version of its document with --version 1 or 2")
 		return 2
 	}
-	files, err := api.RenderOpenAPI()
+	files, err := app.RenderOpenAPI()
 	if err != nil {
 		fmt.Fprintf(stderr, "openapi: %v\n", err)
 		return 1

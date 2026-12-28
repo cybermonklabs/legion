@@ -14,22 +14,47 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-type delegationWrite string
+// DelegationWrite is routing.DelegationWrite: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+type DelegationWrite = routing.DelegationWrite
 
-const (
-	delegationIssueComment    delegationWrite = "issue-comment"
-	delegationDocumentComment delegationWrite = "document-comment"
-	delegationCommentReply    delegationWrite = "comment-reply"
-	delegationIssueMessage    delegationWrite = "issue-message"
-	delegationMessageReply    delegationWrite = "message-reply"
-	delegationResolve         delegationWrite = "resolve"
-)
+// DelegationIssueComment is routing.DelegationIssueComment: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const DelegationIssueComment = routing.DelegationIssueComment
 
-func applyDelegationPolicy(table []apiRoute, declared []routeDecl) []string {
+// DelegationDocumentComment is routing.DelegationDocumentComment: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const DelegationDocumentComment = routing.DelegationDocumentComment
+
+// DelegationCommentReply is routing.DelegationCommentReply: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const DelegationCommentReply = routing.DelegationCommentReply
+
+// DelegationIssueMessage is routing.DelegationIssueMessage: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const DelegationIssueMessage = routing.DelegationIssueMessage
+
+// DelegationMessageReply is routing.DelegationMessageReply: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const DelegationMessageReply = routing.DelegationMessageReply
+
+// DelegationResolve is routing.DelegationResolve: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const DelegationResolve = routing.DelegationResolve
+
+func applyDelegationPolicy(table []apiRoute, declared []registeredDecl) []string {
 	position := make(map[string]int, len(table))
 	answered := map[string]bool{}
 	for at, route := range table {
@@ -46,7 +71,8 @@ func applyDelegationPolicy(table []apiRoute, declared []routeDecl) []string {
 	admitted := map[int]admission{}
 	listed := map[string]bool{}
 	var faults []string
-	for _, declaration := range declared {
+	for _, registered := range declared {
+		declaration := registered.decl
 		if declaration.Delegation == "" && declaration.DelegationState == "" && !declaration.DelegationRead {
 			continue
 		}
@@ -133,12 +159,6 @@ func delegatedCaller(r *http.Request) (bool, error) {
 	}
 	return caller.Credential != nil && caller.Credential.Delegated, nil
 }
-
-func delegationAdmits(route apiRoute) bool {
-	return route.CallerIntrospection || route.Delegation != "" || route.DelegationRead ||
-		(route.Method == http.MethodGet && route.Read.Writes == readWritesNothing)
-}
-
 func delegationRefusal(reason string) *apiError {
 	return errorf(apicode.DelegationOnlyToken,
 		"this credential is a delegation-only token: it may read as its session and write only text answers and thread resolutions in its own project, or reply to its own delivered conversation; %s", reason)

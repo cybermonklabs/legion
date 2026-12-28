@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"slices"
 	"sort"
@@ -14,36 +13,49 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"golang.org/x/text/language"
 	"golang.org/x/text/message"
 )
 
-type writeScope string
+// WriteScope is routing.WriteScope: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+type WriteScope = routing.WriteScope
 
-const (
-	scopeProject    writeScope = "project"
-	scopeSession    writeScope = "session"
-	scopeDeployment writeScope = "deployment"
-	// withinProjectScope passes the row through by this class rather than by a name it compares.
-	scopeProjectInBody writeScope = "project-in-body"
-	// answer belongs to, so the project check passes it through (withinProjectScope) and this
-	scopeNoWrite writeScope = "no-write"
-)
+// ScopeProject is routing.ScopeProject: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const ScopeProject = routing.ScopeProject
 
-type idRoute struct {
-	Kind            string
-	WithinIssue     bool
-	Blocks          bool
-	NotFound        apicode.Code
-	NotFoundMessage string
-	NoNotFound      bool
-	BlockNotFound   apicode.Code
-	Reason          string
-}
+// ScopeSession is routing.ScopeSession: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const ScopeSession = routing.ScopeSession
 
-func (route idRoute) resolves() bool { return route.Kind != "" || route.Blocks }
+// ScopeDeployment is routing.ScopeDeployment: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const ScopeDeployment = routing.ScopeDeployment
+
+// ScopeProjectInBody is routing.ScopeProjectInBody: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const ScopeProjectInBody = routing.ScopeProjectInBody
+
+// ScopeNoWrite is routing.ScopeNoWrite: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const ScopeNoWrite = routing.ScopeNoWrite
+
+// IDRoute is routing.IDRoute: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+type IDRoute = routing.IDRoute
+
+func resolves(route IDRoute) bool { return route.Kind != "" || route.Blocks }
 
 func hasIDWildcard(pattern string) bool {
 	return strings.Contains(pattern, "{id}") || strings.Contains(pattern, "{block_id}")
@@ -69,9 +81,9 @@ func undecidedIDRoutes(routes []apiRoute) []string {
 			undecided = append(undecided, name+": its IDs column says neither what its id names nor why no prefix is resolved there")
 		case entry == nil:
 			undecided = append(undecided, name+": it states no ID, which says neither what its id names nor why no prefix is resolved there")
-		case entry.resolves() && entry.Reason != "":
+		case resolves(*entry) && entry.Reason != "":
 			undecided = append(undecided, name+": "+source+" names a kind to resolve and a reason not to")
-		case !entry.resolves() && strings.TrimSpace(entry.Reason) == "":
+		case !resolves(*entry) && strings.TrimSpace(entry.Reason) == "":
 			undecided = append(undecided, name+": "+source+" resolves no prefix there and gives no reason")
 		case entry.Kind != "" && entry.NotFound.IsZero() && !entry.NoNotFound:
 			undecided = append(undecided, name+": "+source+" resolves an id there and does not say what 404 the route answers for one it does not hold")
@@ -79,7 +91,7 @@ func undecidedIDRoutes(routes []apiRoute) []string {
 			undecided = append(undecided, name+": "+source+" says the route answers no 404 for an id it does not hold and names one anyway")
 		case entry.Blocks && entry.BlockNotFound.IsZero():
 			undecided = append(undecided, name+": "+source+" resolves a block id there and does not say what 404 the route answers for one the document does not hold")
-		case !entry.resolves() && (!entry.NotFound.IsZero() || !entry.BlockNotFound.IsZero() || entry.NoNotFound):
+		case !resolves(*entry) && (!entry.NotFound.IsZero() || !entry.BlockNotFound.IsZero() || entry.NoNotFound):
 			undecided = append(undecided, name+": "+source+" resolves nothing there and names a not-found answer anyway")
 		}
 	}
@@ -87,7 +99,10 @@ func undecidedIDRoutes(routes []apiRoute) []string {
 	return slices.Compact(undecided)
 }
 
-type routeScopeSet []string
+// Scopes is routing.Scopes: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+type Scopes = routing.Scopes
 
 var (
 	v2PersonScope  = routeScopeSet{model.ScopePerson}
@@ -95,19 +110,20 @@ var (
 	settingsScope  = routeScopeSet{model.ScopeSettings}
 )
 
-type scopeRule uint8
+// ScopeRule is routing.ScopeRule: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+type ScopeRule = routing.ScopeRule
 
-const (
-	noScopeRule scopeRule = iota
-	controllerRule
-)
+// NoScopeRule is routing.NoScopeRule: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const NoScopeRule = routing.NoScopeRule
 
-func (rule scopeRule) String() string {
-	if rule == controllerRule {
-		return "controller"
-	}
-	return ""
-}
+// ControllerRule is routing.ControllerRule: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const ControllerRule = routing.ControllerRule
 
 type routeDecl struct {
 	Method      string
@@ -135,6 +151,7 @@ type routeDecl struct {
 	Read readEntry
 
 	ResultsScope bool
+	Judge        *JudgeAdmission
 
 	DeploysScope bool
 
@@ -149,13 +166,24 @@ type routeDecl struct {
 	DelegationRead  bool
 
 	Shape routeShape
-}
 
-var routeRegistry []routeDecl
+	HandlerKey HandlerKey
 
-func declareRoute(route routeDecl) routeDecl {
-	routeRegistry = append(routeRegistry, route)
-	return route
+	BodyLimit         routeBodyLimit
+	Replay            func(*server) keyedReplay
+	Resumes           bool
+	RefuseKey         func(s *server, w http.ResponseWriter, r *http.Request, err error, recovery json.RawMessage)
+	Reread            keyedReread
+	AnswerHoldsSecret bool
+
+	StatusChangeForm    bool
+	AnswersLatency      bool
+	RefusesClosedOwner  bool
+	AbsentFields        []asof.AbsentField
+	Freshness           Freshness
+	Deadline            Deadline
+	DecisionBlockExempt string
+	GoingExempt         string
 }
 
 var routeDescriptionNumbers = message.NewPrinter(language.English)
@@ -200,15 +228,8 @@ func countAsFrequency(n int) string {
 	}
 }
 
-var rowRegistry []func(*server) routeRow
-
-func declareRow(row func(*server) routeRow) bool {
-	rowRegistry = append(rowRegistry, row)
-	return true
-}
-
 var declaredRoutesByName = sync.OnceValue(func() map[string]*routeDecl {
-	return indexRouteDeclarations(routeRegistry)
+	return indexRouteDeclarations(packageRegistries().declarations())
 })
 
 func indexRouteDeclarations(routes []routeDecl) map[string]*routeDecl {
@@ -250,7 +271,7 @@ func readClassRefusals(routes []apiRoute) []string {
 			continue
 		}
 		switch {
-		case entry.Writes == readWritesUnset:
+		case entry.Writes == ReadWritesUnset:
 			refused = append(refused, name+": a GET route stating no read class")
 		case entry.Writes != readWritesNothing && entry.Writes != readWritesState:
 			refused = append(refused, name+": its read class is "+strconv.Itoa(int(entry.Writes))+", which is neither readWritesNothing nor readWritesState")
@@ -356,14 +377,29 @@ func threadPageDescription(entries, filters string) string {
 		contracts.MaxThreadPageLimit, contracts.DefaultThreadPageLimit, entries, filters)
 }
 
+// routes is every route of the server: the operations of modules that the composition holds, and
+// each row of package api's table whose route no operation serves.
 func (s *server) routes() []apiRoute {
-	replays := s.keyedReplays()
-	declared := slices.SortedFunc(slices.Values(routeRegistry), byPatternThenMethod)
-	rows := s.routeRows()
+	operations := composedOperations(s.deps.Routes)
+	served := operationsByName(operations)
+	table := slices.DeleteFunc(s.tableRoutes(), func(row apiRoute) bool {
+		_, moved := served[row.Method+" "+row.Pattern]
+		return moved
+	})
+	routes := append(table, operations...)
+	if faults := stampRoutes(routes, s.deps.routeRegistries().sortedDeclarations()); len(faults) > 0 {
+		panic(strings.Join(faults, "; "))
+	}
+	return routes
+}
+
+func (s *server) tableRoutes() []apiRoute {
+	declared := s.deps.routeRegistries().sortedDeclarations()
+	rows := s.registeredRows()
 	size := 2 * len(rows)
 	for index := range declared {
 		switch {
-		case !declared[index].TestHook:
+		case !declared[index].decl.TestHook:
 			size++
 		case s.deps.TestHooksEnabled:
 			size += 2
@@ -372,18 +408,37 @@ func (s *server) routes() []apiRoute {
 	routes := make([]apiRoute, 0, size)
 	for _, declaration := range declared {
 		switch {
-		case !declaration.TestHook:
-			routes = append(routes, v1Route(s, declaration, replays))
+		case !declaration.decl.TestHook:
+			route := v1Route(s, declaration.decl)
+			route.ref = declaration.ref
+			routes = append(routes, route)
 		case s.deps.TestHooksEnabled:
-			routes = append(routes, testHookRoutes(s, declaration)...)
+			for _, route := range testHookRoutes(s, declaration.decl) {
+				route.ref = declaration.ref
+				routes = append(routes, route)
+			}
 		}
 	}
-	computations := map[string]bool{}
 	for _, row := range rows {
-		if row.Kind == kindComputation {
-			computations[row.Method+" "+row.Pattern] = true
+		for _, route := range mountRow(row.row) {
+			route.ref = row.ref
+			routes = append(routes, route)
 		}
-		routes = append(routes, mountRow(row)...)
+	}
+	return routes
+}
+
+// stampRoutes gives each route of routes what other routes and the declarations of declared decide
+// for it: that it stores nothing, the sentences its class adds to its description, the approve
+// policy and the delegation policy. A /api/v1 declaration decides the two policies for its /api/v2
+// successor, which can be a module's operation, so routes is a server's whole list. It answers why
+// a policy could not be given.
+func stampRoutes(routes []apiRoute, declared []registeredDecl) []string {
+	computations := map[string]bool{}
+	for _, route := range routes {
+		if route.columns && route.Version == apiV2 && route.Kind == kindComputation {
+			computations[route.Method+" "+strings.TrimPrefix(route.Pattern, versionPrefix(apiV2))] = true
+		}
 	}
 	for index, route := range routes {
 		routes[index].storesNothing = route.Kind == kindComputation ||
@@ -392,27 +447,59 @@ func (s *server) routes() []apiRoute {
 			routes[index].Description += " A limited member, including one using a personal agent token, gets 403 RESTRICTED_MEMBER and changes nothing."
 		}
 		if !route.decoded() {
-			routes[index].Description += asOfDescription(route.Method+" "+route.Pattern, route.Read)
+			routes[index].Description += AsOfDescription(route.Read, route.AbsentFields)
 		}
-		if route.Caller.alternative() == controllerRule {
+		if callerRuleAlternative(route.Caller) == controllerRule {
 			routes[index].Description += controllerRuleText
 		}
 	}
 	if faults := applyApprovePolicy(routes, approveList(declared)); len(faults) > 0 {
-		panic("api: the route table's approve list is an invalid mapping: " + strings.Join(faults, "; "))
+		return []string{"api: the route table's approve list is an invalid mapping: " + strings.Join(faults, "; ")}
 	}
 	if faults := applyDelegationPolicy(routes, declared); len(faults) > 0 {
-		panic("api: the route table's delegation list is an invalid mapping: " + strings.Join(faults, "; "))
+		return []string{"api: the route table's delegation list is an invalid mapping: " + strings.Join(faults, "; ")}
 	}
-	return routes
+	return nil
+}
+
+type registeredDecl struct {
+	decl routeDecl
+	ref  RouteRef
+}
+
+type registeredRow struct {
+	row routeRow
+	ref RouteRef
+}
+
+func (pair routeRegistries) sortedDeclarations() []registeredDecl {
+	var declared []registeredDecl
+	for _, registry := range []*routeRegistry{pair.api, pair.v1Legacy} {
+		for index, decl := range registry.declarations() {
+			declared = append(declared, registeredDecl{decl: decl, ref: RouteRef{module: registry.module, index: index}})
+		}
+	}
+	slices.SortFunc(declared, func(left, right registeredDecl) int { return byPatternThenMethod(left.decl, right.decl) })
+	return declared
+}
+
+func (s *server) registeredRows() []registeredRow {
+	registry := s.deps.routeRegistries().api
+	builders := registry.rowBuilders()
+	rows := make([]registeredRow, 0, len(builders))
+	for index, build := range builders {
+		rows = append(rows, registeredRow{row: build(s), ref: RouteRef{module: registry.module, row: true, index: index}})
+	}
+	slices.SortFunc(rows, func(left, right registeredRow) int { return byRowPatternThenMethod(left.row, right.row) })
+	return rows
 }
 
 func (s *server) routeRows() []routeRow {
-	rows := make([]routeRow, 0, len(rowRegistry))
-	for _, build := range rowRegistry {
-		rows = append(rows, build(s))
+	refs := s.registeredRows()
+	rows := make([]routeRow, len(refs))
+	for index, row := range refs {
+		rows[index] = row.row
 	}
-	slices.SortFunc(rows, byRowPatternThenMethod)
 	return rows
 }
 
@@ -438,8 +525,8 @@ func routeIndexEntries(routes []apiRoute) []routeIndexEntry {
 		entries[index] = routeIndexEntry{
 			Method:      route.Method,
 			Path:        route.Pattern,
-			Auth:        route.Caller.auth(),
-			Scopes:      route.Caller.scopes(),
+			Auth:        callerRuleAuth(route.Caller),
+			Scopes:      callerRuleScopes(route.Caller),
 			Description: route.Description,
 		}
 	}
@@ -463,19 +550,4 @@ func routeIndexBody(entries []routeIndexEntry) routeIndex {
 
 func (s *server) getRouteIndex(w http.ResponseWriter, _ *http.Request) {
 	WriteJSON(w, http.StatusOK, routeIndexBody(s.routeIndex))
-}
-
-// WriteRouteIndex writes the body the index of one version of the API answers on a server without
-// test hooks, read from the table alone: no database, no listener. version 1 is GET /api/v1's,
-// version 2 GET /api/v2's, and any other is refused. `envoy-dispatch routes` prints it, and the
-// docs site's API reference is generated from that output.
-func WriteRouteIndex(w io.Writer, version int) error {
-	routes := (&server{}).routes()
-	switch apiVersion(version) {
-	case apiV1:
-		return json.NewEncoder(w).Encode(routeIndexBody(routeIndexEntries(servedAt(apiV1, routes))))
-	case apiV2:
-		return json.NewEncoder(w).Encode(routeIndexV2Body(routeIndexV2Entries(servedAt(apiV2, routes)), pageQuery{}))
-	}
-	return fmt.Errorf("the API has no version %d: its versions are 1 and 2", version)
 }

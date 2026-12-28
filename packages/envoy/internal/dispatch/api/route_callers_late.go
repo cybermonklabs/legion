@@ -14,7 +14,7 @@ import (
 )
 
 func (s *server) gateCallerRuleLate(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
-	facts := route.Caller.Kind.facts()
+	facts := callerKindFactsOf(route.Caller.Kind)
 	var gate func(http.HandlerFunc) http.HandlerFunc
 	switch {
 	case facts.lateRefuses != nil:
@@ -41,7 +41,7 @@ func (s *server) gateCallerRuleLate(route apiRoute, next http.HandlerFunc) http.
 }
 
 func (s *server) gateDaemonWriter(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
-	rule, limit, optional, path := route.Caller, route.BodyLimit, route.Shape.OptionalRequest, route.Caller.Kind.facts().path
+	rule, limit, optional, path := route.Caller, route.BodyLimit, route.Shape.OptionalRequest, callerKindFactsOf(route.Caller.Kind).path
 	personWrites := rule.Kind == callerStepWriter
 	return func(w http.ResponseWriter, r *http.Request) {
 		caller, human, ok := s.admittedCaller(w, r)
@@ -74,9 +74,9 @@ func provesResultsToken(credential *model.Credential) bool {
 }
 
 func (s *server) gatePathSession(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
-	rule, limit, optional, sessionPath := route.Caller, route.BodyLimit, route.Shape.OptionalRequest, route.Caller.Kind.facts().path
-	follower, issue := rule.Kind == callerFollower, rule.Kind == callerSubscriptionRemover && patternNames(route.Pattern, "key")
-	document := rule.Kind == callerSubscriptionRemover && patternNames(route.Pattern, "id")
+	rule, limit, optional, sessionPath := route.Caller, route.BodyLimit, route.Shape.OptionalRequest, callerKindFactsOf(route.Caller.Kind).path
+	follower, issue := rule.Kind == callerFollower, rule.Kind == callerSubscriptionRemover && PatternNames(route.Pattern, "key")
+	document := rule.Kind == callerSubscriptionRemover && PatternNames(route.Pattern, "id")
 	return func(w http.ResponseWriter, r *http.Request) {
 		caller, human, ok := s.admittedCaller(w, r)
 		if !ok {
@@ -128,7 +128,7 @@ func (s *server) gatePathSession(route apiRoute, next http.HandlerFunc) http.Han
 }
 
 func (s *server) gateProjectController(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
-	rule, keyPath := route.Caller, route.Caller.Kind.facts().path
+	rule, keyPath := route.Caller, callerKindFactsOf(route.Caller.Kind).path
 	return func(w http.ResponseWriter, r *http.Request) {
 		writer, err := s.requestWriter(r, v2Body[projectControllerInput](r).Actor)
 		if err != nil {
@@ -144,7 +144,7 @@ func (s *server) gateProjectController(route apiRoute, next http.HandlerFunc) ht
 }
 
 func (s *server) gateProjectDaemon(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
-	rule, keyPath := route.Caller, route.Caller.Kind.facts().path
+	rule, keyPath := route.Caller, callerKindFactsOf(route.Caller.Kind).path
 	return func(w http.ResponseWriter, r *http.Request) {
 		writer, err := s.requestWriter(r, nil)
 		if err != nil {
@@ -179,7 +179,7 @@ func (s *server) gateProjectDaemon(route apiRoute, next http.HandlerFunc) http.H
 }
 
 func (s *server) gateRunReport(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
-	rule, keyPath := route.Caller, route.Caller.Kind.facts().path
+	rule, keyPath := route.Caller, callerKindFactsOf(route.Caller.Kind).path
 	return func(w http.ResponseWriter, r *http.Request) {
 		writer, err := s.requestWriter(r, nil)
 		if err != nil {
@@ -198,7 +198,7 @@ func (s *server) gateRunReport(route apiRoute, next http.HandlerFunc) http.Handl
 }
 
 func (s *server) gateUploadActor(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
-	wildcards := patternWildcards(route.Pattern)
+	wildcards := PatternWildcards(route.Pattern)
 	return func(w http.ResponseWriter, r *http.Request) {
 		caller, _, ok := s.admittedCaller(w, r)
 		if !ok {
@@ -278,7 +278,7 @@ func (s *server) bodyActor(w http.ResponseWriter, r *http.Request, limit routeBo
 		return nil, false
 	}
 	r.Body = io.NopCloser(bytes.NewReader(data))
-	if _, err := readJSONBody(r, &body, limit.Bytes, limit.TooLarge); err != nil {
+	if _, err := readJSONBody(r, &body, limit.Bytes, bodyLimitRefusal(limit)); err != nil {
 		s.writeHandlerError(w, r, err)
 		return nil, false
 	}

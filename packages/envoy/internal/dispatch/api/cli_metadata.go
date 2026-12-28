@@ -5,54 +5,48 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-type cliInput struct {
-	In   requestPart `json:"in"`
-	Name string      `json:"name"`
-}
+// CLIInput is routing.CLIInput: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+type CLIInput = routing.CLIInput
 
-type cliFixed struct {
-	cliInput
-	Value any `json:"value"`
-}
+// CLIFixed is routing.CLIFixed: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+type CLIFixed = routing.CLIFixed
 
-type cliBind struct {
-	cliInput
-	Item bool   `json:"item,omitempty"`
-	Flag string `json:"flag,omitempty"`
-}
+// CLIBind is routing.CLIBind: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+type CLIBind = routing.CLIBind
 
-type cliVariant struct {
-	TargetFlag string   `json:"target_flag"`
-	Flags      []string `json:"flags"`
-	Output     string   `json:"output"`
-}
+// CLIVariant is routing.CLIVariant: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+type CLIVariant = routing.CLIVariant
 
-type cliCompletion struct {
-	Flag      string `json:"flag"`
-	Operation string `json:"operation"`
-}
+// CLICompletion is routing.CLICompletion: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+type CLICompletion = routing.CLICompletion
 
-type cliBinding struct {
-	Path     string          `json:"path"`
-	Fixed    []cliFixed      `json:"fixed,omitempty"`
-	Bind     []cliBind       `json:"bind,omitempty"`
-	Variant  *cliVariant     `json:"variant,omitempty"`
-	Examples []string        `json:"examples"`
-	Text     []string        `json:"text,omitempty"`
-	Complete []cliCompletion `json:"complete,omitempty"`
-}
+// CLIBinding is routing.CLIBinding: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+type CLIBinding = routing.CLIBinding
 
-type dataCheck struct {
-	Check string   `json:"check"`
-	Input cliInput `json:"input"`
-	Code  string   `json:"code"`
-}
+// DataCheck is routing.DataCheck: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+type DataCheck = routing.DataCheck
 
 type cliPathUse struct {
 	row     string
-	variant *cliVariant
+	variant *CLIVariant
 }
 
 func validateCLIMetadata(routes []apiRoute) []string {
@@ -92,9 +86,9 @@ func validateCLIMetadata(routes []apiRoute) []string {
 			}
 			body := inputs.bodyType(route.Body, binding.Fixed)
 			for _, fixed := range binding.Fixed {
-				if !inputs.declares(fixed.cliInput, body) {
+				if !inputs.declares(fixed.CLIInput, body) {
 					fault("binding %q fixes undeclared %s input %q", binding.Path, fixed.In, fixed.Name)
-				} else if fixed.cliInput == inputs.discriminator {
+				} else if fixed.CLIInput == inputs.discriminator {
 					arm, text := fixed.Value.(string)
 					if _, declared := route.Body.Arms[arm]; !text || !declared {
 						fault("binding %q fixes undeclared %s %#v", binding.Path, fixed.Name, fixed.Value)
@@ -106,7 +100,7 @@ func validateCLIMetadata(routes []apiRoute) []string {
 				if bind.Item == hasFlag || (hasFlag && emptyCLIText(bind.Flag)) {
 					fault("binding %q must bind %s input %q to either item or flag", binding.Path, bind.In, bind.Name)
 				}
-				if !inputs.declares(bind.cliInput, body) {
+				if !inputs.declares(bind.CLIInput, body) {
 					fault("binding %q binds undeclared %s input %q", binding.Path, bind.In, bind.Name)
 				}
 			}
@@ -137,29 +131,29 @@ func validCLIPath(path string) bool {
 
 func emptyCLIText(text string) bool { return strings.TrimSpace(text) == "" }
 
-func distinctCLIVariants(left, right *cliVariant) bool {
+func distinctCLIVariants(left, right *CLIVariant) bool {
 	return left != nil && right != nil && !emptyCLIText(left.TargetFlag) &&
 		!emptyCLIText(right.TargetFlag) && left.TargetFlag != right.TargetFlag
 }
 
 type cliOperationInputs struct {
 	path          []string
-	query         v2QuerySchema
+	query         QuerySchema
 	legacyQuery   reflect.Type
 	bodyKind      bodyKind
-	discriminator cliInput
+	discriminator CLIInput
 }
 
 func cliInputsOf(route apiRoute) (cliOperationInputs, error) {
-	inputs := cliOperationInputs{path: openAPIPathParameters(route.Pattern), bodyKind: route.Body.Kind}
+	inputs := cliOperationInputs{path: PatternWildcards(route.Pattern), bodyKind: route.Body.Kind}
 	switch route.Body.Kind {
 	case bodyStateUnion:
-		inputs.discriminator = cliInput{partBody, "state"}
+		inputs.discriminator = CLIInput{In: PartBody, Name: "state"}
 	case bodyKindUnion:
-		if patternNames(route.Pattern, "kind") {
-			inputs.discriminator = cliInput{partPath, "kind"}
+		if PatternNames(route.Pattern, "kind") {
+			inputs.discriminator = CLIInput{In: PartPath, Name: "kind"}
 		} else {
-			inputs.discriminator = cliInput{partBody, "kind"}
+			inputs.discriminator = CLIInput{In: PartBody, Name: "kind"}
 		}
 	}
 	if route.decoded() {
@@ -171,15 +165,15 @@ func cliInputsOf(route apiRoute) (cliOperationInputs, error) {
 	return inputs, nil
 }
 
-func (inputs cliOperationInputs) declares(input cliInput, body reflect.Type) bool {
+func (inputs cliOperationInputs) declares(input CLIInput, body reflect.Type) bool {
 	switch input.In {
-	case partPath:
+	case PartPath:
 		return slices.Contains(inputs.path, input.Name)
-	case partQuery:
+	case PartQuery:
 		if input.Name == "session" {
 			return true
 		}
-		if _, declared := inputs.query.field(input.Name); declared {
+		if _, declared := inputs.query.Field(input.Name); declared {
 			return true
 		}
 		if typ := inputs.legacyQuery; typ != nil && typ.Kind() == reflect.Struct {
@@ -189,12 +183,12 @@ func (inputs cliOperationInputs) declares(input cliInput, body reflect.Type) boo
 				}
 			}
 		}
-	case partBody:
+	case PartBody:
 		if input == inputs.discriminator {
 			return true
 		}
 		if inputs.bodyKind == bodyUpload {
-			if _, declared := openAPIMultipartSchema["properties"].(map[string]any)[input.Name]; declared {
+			if _, declared := MultipartSchema(false)["properties"].(map[string]any)[input.Name]; declared {
 				return true
 			}
 		}
@@ -206,7 +200,7 @@ func (inputs cliOperationInputs) declares(input cliInput, body reflect.Type) boo
 	return false
 }
 
-func (inputs cliOperationInputs) bodyType(body requestBody, fixed []cliFixed) reflect.Type {
+func (inputs cliOperationInputs) bodyType(body requestBody, fixed []CLIFixed) reflect.Type {
 	switch body.Kind {
 	case bodyJSON, bodyUpload:
 		return reflect.TypeOf(body.Type)
@@ -215,7 +209,7 @@ func (inputs cliOperationInputs) bodyType(body requestBody, fixed []cliFixed) re
 		return nil
 	}
 	for _, value := range fixed {
-		if value.cliInput == inputs.discriminator {
+		if value.CLIInput == inputs.discriminator {
 			if name, ok := value.Value.(string); ok {
 				return reflect.TypeOf(body.Arms[name])
 			}

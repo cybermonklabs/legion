@@ -6,11 +6,9 @@
 package api
 
 import (
-	"maps"
 	"reflect"
 
 	"github.com/sjawhar/envoy/internal/cipher/wire"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -19,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
@@ -252,52 +251,9 @@ var (
 	}}
 )
 
-var openAPIMultipartSchema = map[string]any{
-	"type":       "object",
-	"properties": openAPIMultipartProperties,
-	"required":   []any{"file"},
-}
-
-var openAPIMultipartProperties = map[string]any{
-	"file": map[string]any{
-		"type": "string", "format": "binary",
-		"description": "the uploaded bytes; its kind is read from them, whatever the part declares",
-	},
-	"name": map[string]any{
-		"type":        "string",
-		"description": "the artifact's name, trimmed",
-	},
-	"summary": map[string]any{
-		"type":        "string",
-		"description": "what this version changed, trimmed",
-	},
-	"actor": map[string]any{
-		"type":        "string",
-		"description": "the acting session as one JSON object, as the JSON body's `actor` field",
-	},
-	"precondition": map[string]any{
-		"type": "string",
-		"description": "the base this upload replaces as one JSON object, as the JSON body's " +
-			"`precondition` field",
-	},
-	contracts.DispatchUploadSourceField: map[string]any{
-		"type": "string",
-		"description": "Only POST /api/v1/agents/{session_id}/artifacts uses this field for access log attribution. " +
-			"Send exactly one value equal to `" + contracts.DispatchFilePickerUploadSource + "` to mark a file picker upload.",
-	},
-}
-
-func openAPIMultipartSchemaFor(writesContent bool) map[string]any {
-	if !writesContent {
-		return openAPIMultipartSchema
-	}
-	properties := maps.Clone(openAPIMultipartProperties)
-	properties["delete_count"] = map[string]any{
-		"type": "integer", "minimum": 0,
-		"description": "the document's count of deletes the file was made at, as the JSON body's " +
-			"`delete_count` field",
-	}
-	schema := maps.Clone(openAPIMultipartSchema)
-	schema["properties"] = properties
-	return schema
+// MultipartSchema is routing.MultipartSchema: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+func MultipartSchema(writesContent bool) map[string]any {
+	return routing.MultipartSchema(writesContent)
 }

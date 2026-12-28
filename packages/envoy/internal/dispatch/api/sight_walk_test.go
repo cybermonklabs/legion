@@ -76,7 +76,7 @@ func (f *sightFixture) sightQueryValue(key string, of projectFixture) (string, b
 func (f *sightFixture) calls(route apiRoute, of projectFixture) []sightCall {
 	sent := func(path string) []string {
 		var values []string
-		for _, name := range patternWildcards(route.Pattern) {
+		for _, name := range PatternWildcards(route.Pattern) {
 			values = append(values, f.value(route, name, of))
 		}
 		return values
@@ -446,9 +446,9 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 			for _, login := range []string{sightRestricted, sightOutsider} {
 				if answersEveryBrowserItsRule(route) {
 					response := f.serve(route, call, login)
-					if !answersCode(gateRefusalOf(response).Code, route.Caller.refusalCode()) {
+					if !answersCode(gateRefusalOf(response).Code, callerRuleRefusalCode(route.Caller)) {
 						t.Errorf("%s at %s as %s answered %d %.600s, want its caller rule's refusal, %s", name, call.target, login,
-							response.Code, response.Body.String(), route.Caller.refusalCode())
+							response.Code, response.Body.String(), callerRuleRefusalCode(route.Caller))
 					}
 					if route.Sight != sightPath || call.short {
 						checkLeaks(route, call, login, response)

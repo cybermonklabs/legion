@@ -16,12 +16,11 @@ import (
 	"net/url"
 	"reflect"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type pageQuery struct {
@@ -29,31 +28,30 @@ type pageQuery struct {
 	Offset int `query:"offset"`
 }
 
-const (
-	defaultListLimit = 50
-	maxListLimit     = 200
-)
+// DefaultListLimit is routing.DefaultListLimit: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const DefaultListLimit = routing.DefaultListLimit
 
-type queryFilter[T any] struct {
-	Set   bool
-	None  bool
-	Value T
-}
+// MaxListLimit is routing.MaxListLimit: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const MaxListLimit = routing.MaxListLimit
 
-const queryNone = "none"
+// QueryFilter is routing.QueryFilter: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+type QueryFilter[T any] = routing.QueryFilter[T]
 
-func (filter *queryFilter[T]) filterParts() (set, none *bool, value reflect.Value) {
-	return &filter.Set, &filter.None, reflect.ValueOf(&filter.Value).Elem()
-}
+// QueryNone is routing.QueryNone: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const QueryNone = routing.QueryNone
 
-type queryFilterParts interface {
-	filterParts() (set, none *bool, value reflect.Value)
-}
-
-type querySort struct {
-	Field      string
-	Descending bool
-}
+// QuerySort is routing.QuerySort: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+type QuerySort = routing.QuerySort
 
 const uploadFilePart = "file"
 
@@ -178,8 +176,9 @@ type v2DecoderKey struct {
 
 type v2Decoder struct {
 	v2DecoderKey
-	arms  map[string]reflect.Type
-	query v2QuerySchema
+	arms     map[string]reflect.Type
+	query    QuerySchema
+	tooLarge *apiError
 }
 
 var (
@@ -221,7 +220,7 @@ func buildV2Decoder(key v2DecoderKey, body requestBody) (*v2Decoder, error) {
 	if err != nil {
 		return nil, fmt.Errorf("its Query: %w", err)
 	}
-	if _, pages := query.field("limit"); pages && !key.list.Whole && key.list != (listBounds{}) &&
+	if _, pages := query.Field("limit"); pages && !key.list.Whole && key.list != (listBounds{}) &&
 		(key.list.Default < 1 || key.list.Max < key.list.Default) {
 		return nil, fmt.Errorf("its List bounds %+v: a list's default limit is 1 or more, and its largest limit no smaller", key.list)
 	}
@@ -235,7 +234,7 @@ func buildV2Decoder(key v2DecoderKey, body requestBody) (*v2Decoder, error) {
 			arms[name] = reflect.TypeOf(arm)
 		}
 	}
-	return &v2Decoder{v2DecoderKey: key, arms: arms, query: query}, nil
+	return &v2Decoder{v2DecoderKey: key, arms: arms, query: query, tooLarge: bodyLimitRefusal(key.bodyLimit)}, nil
 }
 
 func mustV2Decoder(route apiRoute) *v2Decoder {
@@ -267,18 +266,16 @@ func (e *queryKeyUnknownError) Error() string {
 	return fmt.Sprintf("this route does not declare the query key %q; it declares %s", e.key, strings.Join(e.declared, ", "))
 }
 
-type queryKeyUnknownBody struct {
-	Code     string   `json:"code"`
-	Error    string   `json:"error"`
-	Key      string   `json:"key"`
-	Declared []string `json:"declared"`
-}
+// QueryKeyUnknownBody is routing.QueryKeyUnknownBody: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+type QueryKeyUnknownBody = routing.QueryKeyUnknownBody
 
 func (s *server) writeV2DecodeError(w http.ResponseWriter, r *http.Request, err error) {
 	var unknown *queryKeyUnknownError
 	if errors.As(err, &unknown) {
 		name, status := refusalPair(r, apicode.QueryKeyUnknown)
-		WriteJSON(w, status, queryKeyUnknownBody{Code: name, Error: unknown.Error(), Key: unknown.key, Declared: unknown.declared})
+		WriteJSON(w, status, QueryKeyUnknownBody{Code: name, Error: unknown.Error(), Key: unknown.key, Declared: unknown.declared})
 		return
 	}
 	s.writeHandlerError(w, r, err)
@@ -329,256 +326,93 @@ func (s *server) readV2Upload(decoder *v2Decoder, handler http.HandlerFunc) http
 	}
 }
 
-type queryFieldKind int
+// QueryFieldKind is routing.QueryFieldKind: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+type QueryFieldKind = routing.QueryFieldKind
 
-const (
-	queryOne queryFieldKind = iota
-	queryOptional
-	queryList
-	queryFilterValue
-	querySortValue
-	queryLimit
-	queryOffset
-)
+// QueryOne is routing.QueryOne: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const QueryOne = routing.QueryOne
 
-type queryField struct {
-	key         string
-	index       []int
-	kind        queryFieldKind
-	required    bool
-	scalar      reflect.Type
-	comma       bool
-	enum        []string
-	fallback    reflect.Value
-	hasFallback bool
-	min, max    *int64
-	renders     []string
+// QueryOptional is routing.QueryOptional: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const QueryOptional = routing.QueryOptional
+
+// QueryList is routing.QueryList: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const QueryList = routing.QueryList
+
+// QueryFilterValue is routing.QueryFilterValue: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const QueryFilterValue = routing.QueryFilterValue
+
+// QuerySortValue is routing.QuerySortValue: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const QuerySortValue = routing.QuerySortValue
+
+// QueryLimit is routing.QueryLimit: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const QueryLimit = routing.QueryLimit
+
+// QueryOffset is routing.QueryOffset: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const QueryOffset = routing.QueryOffset
+
+// QueryField is routing.QueryField: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+type QueryField = routing.QueryField
+
+// QuerySchema is routing.QuerySchema: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+type QuerySchema = routing.QuerySchema
+
+// TimeType is routing.TimeType: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+func TimeType() reflect.Type {
+	return routing.TimeType()
 }
 
-type v2QuerySchema struct {
-	typ       reflect.Type
-	fields    []queryField
-	rendering *queryField
-}
+var v2QuerySchemas sync.Map // reflect.Type -> func() (QuerySchema, error)
 
-var (
-	timeType      = reflect.TypeFor[time.Time]()
-	querySortType = reflect.TypeFor[querySort]()
-	filterParts   = reflect.TypeFor[queryFilterParts]()
-)
-
-var v2QuerySchemas sync.Map // reflect.Type -> func() (v2QuerySchema, error)
-
-func v2QuerySchemaFor(typ reflect.Type) (v2QuerySchema, error) {
+func v2QuerySchemaFor(typ reflect.Type) (QuerySchema, error) {
 	if typ == nil {
-		return v2QuerySchema{}, nil
+		return QuerySchema{}, nil
 	}
 	schema, ok := v2QuerySchemas.Load(typ)
 	if !ok {
-		schema, _ = v2QuerySchemas.LoadOrStore(typ, sync.OnceValues(func() (v2QuerySchema, error) {
-			return buildV2Query(typ)
+		schema, _ = v2QuerySchemas.LoadOrStore(typ, sync.OnceValues(func() (QuerySchema, error) {
+			return CompileQuery(typ)
 		}))
 	}
-	return schema.(func() (v2QuerySchema, error))()
+	return schema.(func() (QuerySchema, error))()
 }
 
-func compileV2Query(query any) (v2QuerySchema, error) {
+func compileV2Query(query any) (QuerySchema, error) {
 	return v2QuerySchemaFor(reflect.TypeOf(query))
 }
 
-func buildV2Query(typ reflect.Type) (v2QuerySchema, error) {
-	if typ.Kind() != reflect.Struct {
-		return v2QuerySchema{}, fmt.Errorf("%s is no struct: a query is a zero value of a struct whose fields carry query tags", typ)
-	}
-	schema := v2QuerySchema{typ: typ}
-	if err := schema.collect(typ, nil); err != nil {
-		return v2QuerySchema{}, fmt.Errorf("%s: %w", typ, err)
-	}
-	slices.SortFunc(schema.fields, func(left, right queryField) int { return strings.Compare(left.key, right.key) })
-	for index := 1; index < len(schema.fields); index++ {
-		if schema.fields[index].key == schema.fields[index-1].key {
-			return v2QuerySchema{}, fmt.Errorf("%s declares the query key %q twice", typ, schema.fields[index].key)
-		}
-	}
-	for index := range schema.fields {
-		field := &schema.fields[index]
-		if len(field.renders) == 0 {
-			continue
-		}
-		if schema.rendering != nil {
-			return v2QuerySchema{}, fmt.Errorf("%s declares renders on the query keys %q and %q: one include names the members that render each listed row", typ, schema.rendering.key, field.key)
-		}
-		schema.rendering = field
-	}
-	if _, pages := schema.field("limit"); schema.rendering != nil && !pages {
-		return v2QuerySchema{}, fmt.Errorf("%s declares renders on the query key %q and takes no limit: only a list (pageQuery) holds its page to includedPageMax", typ, schema.rendering.key)
-	}
-	return schema, nil
+// CompileQuery is routing.CompileQuery: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+func CompileQuery(typ reflect.Type) (QuerySchema, error) {
+	return routing.CompileQuery(typ)
 }
 
-func (schema *v2QuerySchema) collect(typ reflect.Type, index []int) error {
-	for position := range typ.NumField() {
-		field := typ.Field(position)
-		at := append(slices.Clone(index), position)
-		tag, tagged := field.Tag.Lookup("query")
-		if field.Anonymous && !tagged && field.Type.Kind() == reflect.Struct {
-			if err := schema.collect(field.Type, at); err != nil {
-				return err
-			}
-			continue
-		}
-		if !field.IsExported() {
-			continue
-		}
-		if !tagged {
-			return fmt.Errorf("field %s carries no query tag", field.Name)
-		}
-		compiled, err := compileQueryField(field, tag)
-		if err != nil {
-			return fmt.Errorf("field %s: %w", field.Name, err)
-		}
-		compiled.index = at
-		schema.fields = append(schema.fields, compiled)
-	}
-	return nil
-}
-
-func compileQueryField(field reflect.StructField, tag string) (queryField, error) {
-	key, option, _ := strings.Cut(tag, ",")
-	compiled := queryField{key: key, comma: option == "comma", required: field.Tag.Get("required") == "true"}
-	switch {
-	case key == "" || key == "-":
-		return queryField{}, errors.New("its query tag names no key")
-	case key == "session":
-		return queryField{}, errors.New("session is declared once for every /api/v2 route the decoder reads, and the /api/v1 path of a row it reads, beside the row's own keys; a row's query does not declare it")
-	case option != "" && option != "comma":
-		return queryField{}, fmt.Errorf("its query tag's option %q is none the decoder reads (comma)", option)
-	}
-	if values, ok := field.Tag.Lookup("enum"); ok {
-		compiled.enum = strings.Split(values, ",")
-	}
-	if members, ok := field.Tag.Lookup("renders"); ok {
-		if field.Type.Kind() != reflect.Slice {
-			return queryField{}, errors.New("renders names the include members that render each listed row, and this field is no list (a slice)")
-		}
-		compiled.renders = strings.Split(members, ",")
-		for _, member := range compiled.renders {
-			if !slices.Contains(compiled.enum, member) {
-				return queryField{}, fmt.Errorf("renders names %q, which its enum %q does not hold", member, field.Tag.Get("enum"))
-			}
-		}
-	}
-	typ := field.Type
-	switch {
-	case key == "limit" || key == "offset":
-		if typ.Kind() != reflect.Int || field.Tag.Get("default") != "" || field.Tag.Get("min") != "" || field.Tag.Get("max") != "" || compiled.enum != nil {
-			return queryField{}, fmt.Errorf("%s is an int with no tags of its own: the row's List bounds hold it (pageQuery)", key)
-		}
-		compiled.kind, compiled.scalar = queryLimit, typ
-		if key == "offset" {
-			compiled.kind = queryOffset
-		}
-		return compiled, nil
-	case typ == querySortType || key == "sort":
-		return compileQuerySort(compiled, field)
-	case reflect.PointerTo(typ).Implements(filterParts):
-		compiled.kind = queryFilterValue
-		_, _, value := reflect.New(typ).Interface().(queryFilterParts).filterParts()
-		compiled.scalar = value.Type()
-	case typ.Kind() == reflect.Pointer:
-		compiled.kind, compiled.scalar = queryOptional, typ.Elem()
-	case typ.Kind() == reflect.Slice:
-		compiled.kind, compiled.scalar = queryList, typ.Elem()
-	default:
-		compiled.kind, compiled.scalar = queryOne, typ
-	}
-	if compiled.comma && compiled.kind != queryList {
-		return queryField{}, errors.New("only a slice is a comma list")
-	}
-	if !queryScalar(compiled.scalar) {
-		return queryField{}, fmt.Errorf("its values are %s: the decoder reads string, bool, int, int64 and time.Time", compiled.scalar)
-	}
-	if compiled.enum != nil && compiled.scalar.Kind() != reflect.String {
-		return queryField{}, errors.New("an enum holds a string, and its values are no string")
-	}
-	for _, bound := range []struct {
-		tag  string
-		into **int64
-	}{{"min", &compiled.min}, {"max", &compiled.max}} {
-		raw, ok := field.Tag.Lookup(bound.tag)
-		if !ok {
-			continue
-		}
-		parsed, err := strconv.ParseInt(raw, 10, 64)
-		if err != nil || compiled.scalar.Kind() == reflect.String || compiled.scalar.Kind() == reflect.Bool || compiled.scalar == timeType {
-			return queryField{}, fmt.Errorf("%s:%q bounds an integer, and this one is no integer or bounds none", bound.tag, raw)
-		}
-		*bound.into = &parsed
-	}
-	if fallback, ok := field.Tag.Lookup("default"); ok {
-		if compiled.kind != queryOne {
-			return queryField{}, errors.New("only a field of one value takes a default: a pointer, a slice and a filter are absent where the query leaves them out")
-		}
-		value := reflect.New(compiled.scalar).Elem()
-		if err := compiled.parse(fallback, value); err != nil {
-			return queryField{}, fmt.Errorf("its default %q is none of its values: %w", fallback, err)
-		}
-		compiled.fallback, compiled.hasFallback = value, true
-	}
-	return compiled, nil
-}
-
-func compileQuerySort(compiled queryField, field reflect.StructField) (queryField, error) {
-	switch {
-	case field.Type != querySortType || compiled.key != "sort":
-		return queryField{}, errors.New("a list's order is a querySort under the one key sort (R1.6)")
-	case compiled.comma:
-		return queryField{}, errors.New("a sort names one field")
-	case len(compiled.enum) == 0:
-		return queryField{}, errors.New("a sort lists the fields it orders by in an enum tag")
-	}
-	compiled.kind, compiled.scalar = querySortValue, querySortType
-	fallback, ok := field.Tag.Lookup("default")
-	if !ok {
-		return queryField{}, errors.New("a sort names the order a query that names none is answered in, in a default tag (R1.6)")
-	}
-	value := reflect.New(querySortType).Elem()
-	if err := compiled.parse(fallback, value); err != nil {
-		return queryField{}, fmt.Errorf("its default %q: %w", fallback, err)
-	}
-	compiled.fallback, compiled.hasFallback = value, true
-	return compiled, nil
-}
-
-func queryScalar(typ reflect.Type) bool {
-	if typ == timeType {
-		return true
-	}
-	switch typ.Kind() {
-	case reflect.String, reflect.Bool, reflect.Int, reflect.Int64:
-		return true
-	}
-	return false
-}
-
-func (schema v2QuerySchema) declared() []string {
-	keys := []string{"session"}
-	for _, field := range schema.fields {
-		keys = append(keys, field.key)
-	}
-	slices.Sort(keys)
-	return keys
-}
-
-func (schema v2QuerySchema) field(key string) (queryField, bool) {
-	at, found := slices.BinarySearchFunc(schema.fields, key, func(field queryField, key string) int {
-		return strings.Compare(field.key, key)
-	})
-	if !found {
-		return queryField{}, false
-	}
-	return schema.fields[at], true
-}
+// QueryRefusal is routing.QueryRefusal: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+type QueryRefusal = routing.QueryRefusal
 
 func (d *v2Decoder) readQuery(r *http.Request) (*http.Request, error) {
 	given, err := url.ParseQuery(r.URL.RawQuery)
@@ -586,8 +420,8 @@ func (d *v2Decoder) readQuery(r *http.Request) (*http.Request, error) {
 		return r, errorf(apicode.InvalidQuery, "the query is no query string the decoder can read: %v", err)
 	}
 	for _, key := range slices.Sorted(maps.Keys(given)) {
-		if _, declared := d.query.field(key); !declared && (key != "session" || d.noSession) {
-			keys := d.query.declared()
+		if _, declared := d.query.Field(key); !declared && (key != "session" || d.noSession) {
+			keys := d.query.Declared()
 			if d.noSession {
 				keys = slices.DeleteFunc(keys, func(key string) bool { return key == "session" })
 			}
@@ -601,188 +435,31 @@ func (d *v2Decoder) readQuery(r *http.Request) (*http.Request, error) {
 		}
 		decoded.values["session"] = sessions
 	}
-	if d.query.typ != nil {
-		value := reflect.New(d.query.typ).Elem()
-		for _, field := range d.query.fields {
-			values, present := given[field.key]
-			accepted, err := field.decode(values, present, value.FieldByIndex(field.index), d.list)
-			if err != nil {
-				return r, err
+	if d.query.Type != nil {
+		value := reflect.New(d.query.Type).Elem()
+		for _, field := range d.query.Fields {
+			values, present := given[field.Key]
+			accepted, refusal := field.Decode(values, present, value.FieldByIndex(field.Index), d.list)
+			if refusal != nil {
+				return r, errorf(refusal.Code, "%s", refusal.Message)
 			}
 			if present {
-				decoded.values[field.key] = accepted
+				decoded.values[field.Key] = accepted
 			}
 		}
-		if err := d.query.holdIncludedPage(value, decoded.values, d.list); err != nil {
-			return r, err
+		if refusal := d.query.HoldIncludedPage(value, decoded.values, d.list); refusal != nil {
+			return r, errorf(refusal.Code, "%s", refusal.Message)
 		}
 		decoded.query = value.Interface()
 	}
 	return withDecodedV2(r, decoded), nil
 }
 
-func (field queryField) decode(values []string, present bool, into reflect.Value, bounds listBounds) ([]string, error) {
-	switch field.kind {
-	case queryLimit:
-		return values, field.decodeLimit(values, present, into, bounds)
-	case queryOffset:
-		if !present {
-			return nil, nil
-		}
-		offset, err := strconv.ParseInt(soleValue(values), 10, 0)
-		if len(values) != 1 || err != nil || offset < 0 {
-			return nil, errorf(apicode.InvalidOffset, "offset must be one integer of 0 or more")
-		}
-		into.SetInt(offset)
-		return values, nil
-	case queryList:
-		if !present {
-			return nil, nil
-		}
-		var members []string
-		for _, value := range values {
-			if field.comma {
-				members = append(members, strings.Split(value, ",")...)
-			} else {
-				members = append(members, value)
-			}
-		}
-		list := reflect.MakeSlice(into.Type(), len(members), len(members))
-		for index, member := range members {
-			if err := field.parse(member, list.Index(index)); err != nil {
-				return nil, err
-			}
-		}
-		into.Set(list)
-		return members, nil
-	}
-	if !present {
-		if field.hasFallback {
-			into.Set(field.fallback)
-		}
-		return nil, nil
-	}
-	if len(values) != 1 {
-		return nil, errorf(apicode.InvalidQuery, "%s is given %d times; it takes one value", field.key, len(values))
-	}
-	switch field.kind {
-	case queryOptional:
-		value := reflect.New(field.scalar)
-		if err := field.parse(values[0], value.Elem()); err != nil {
-			return nil, err
-		}
-		into.Set(value)
-	case queryFilterValue:
-		set, none, value := into.Addr().Interface().(queryFilterParts).filterParts()
-		*set = true
-		if values[0] == queryNone {
-			*none = true
-		} else if err := field.parse(values[0], value); err != nil {
-			return nil, err
-		}
-	default:
-		if err := field.parse(values[0], into); err != nil {
-			return nil, err
-		}
-	}
-	return values, nil
-}
-
-func (field queryField) decodeLimit(values []string, present bool, into reflect.Value, bounds listBounds) error {
-	least, fallback, most := bounds.limits()
-	if !present {
-		into.SetInt(int64(fallback))
-		return nil
-	}
-	limit, err := strconv.ParseInt(soleValue(values), 10, 0)
-	switch {
-	case bounds.Whole && (len(values) != 1 || err != nil || limit < int64(least)):
-		return errorf(apicode.InvalidLimit, "limit must be one integer of 1 or more")
-	case !bounds.Whole && (len(values) != 1 || err != nil || limit < int64(least) || limit > int64(most)):
-		return errorf(apicode.InvalidLimit, "limit must be one integer from %d to %d", least, most)
-	}
-	into.SetInt(limit)
-	return nil
-}
-
-func (schema v2QuerySchema) holdIncludedPage(query reflect.Value, values map[string][]string, bounds listBounds) error {
-	if schema.rendering == nil {
-		return nil
-	}
-	var named []string
-	for _, member := range schema.rendering.renders {
-		if slices.Contains(values[schema.rendering.key], member) {
-			named = append(named, member)
-		}
-	}
-	if len(named) == 0 {
-		return nil
-	}
-	field, _ := schema.field("limit")
-	limit := query.FieldByIndex(field.index)
-	switch _, given := values["limit"]; {
-	case given && limit.Int() > includedPageMax:
-		return errorf(apicode.InvalidLimit, "limit must be one integer from 1 to %d with %s%s",
-			includedPageMax, includeMembersText(named, "and"), rendersEachRowText(named))
-	case !given:
-		limit.SetInt(int64(includedPageDefault(bounds)))
-	}
-	return nil
-}
-
-func soleValue(values []string) string {
-	if len(values) != 1 {
-		return ""
-	}
-	return values[0]
-}
-
-func (field queryField) parse(raw string, into reflect.Value) error {
-	switch {
-	case into.Type() == querySortType:
-		name, descending := strings.CutPrefix(raw, "-")
-		if !slices.Contains(field.enum, name) {
-			return errorf(apicode.InvalidQuery, "sort takes one of %s, each ascending, or descending after a -", strings.Join(field.enum, ", "))
-		}
-		into.Set(reflect.ValueOf(querySort{Field: name, Descending: descending}))
-	case into.Type() == timeType:
-		at, err := time.Parse(time.RFC3339, raw)
-		if err != nil {
-			return errorf(apicode.InvalidQuery, "%s must be an RFC3339 time, such as 2026-11-17T09:00:00Z", field.key)
-		}
-		into.Set(reflect.ValueOf(at.UTC()))
-	case into.Kind() == reflect.String:
-		if field.enum != nil && !slices.Contains(field.enum, raw) {
-			return errorf(apicode.InvalidQuery, "%s takes %s; %q is none of them", field.key, strings.Join(field.enum, ", "), raw)
-		}
-		into.SetString(raw)
-	case into.Kind() == reflect.Bool:
-		switch raw {
-		case "true", "false":
-			into.SetBool(raw == "true")
-		default:
-			return errorf(apicode.InvalidQuery, "%s takes true or false", field.key)
-		}
-	default:
-		number, err := strconv.ParseInt(raw, 10, into.Type().Bits())
-		if err != nil || (field.min != nil && number < *field.min) || (field.max != nil && number > *field.max) {
-			return errorf(apicode.InvalidQuery, "%s must be %s", field.key, field.integerRange())
-		}
-		into.SetInt(number)
-	}
-	return nil
-}
-
-func (field queryField) integerRange() string {
-	switch {
-	case field.min != nil && field.max != nil:
-		return fmt.Sprintf("an integer from %d to %d", *field.min, *field.max)
-	case field.min != nil:
-		return fmt.Sprintf("an integer of %d or more", *field.min)
-	case field.max != nil:
-		return fmt.Sprintf("an integer of %d or less", *field.max)
-	}
-	return "an integer"
+// SoleValue is routing.SoleValue: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+func SoleValue(values []string) string {
+	return routing.SoleValue(values)
 }
 
 func checkV2Body(body requestBody) error {
@@ -871,7 +548,7 @@ func (d *v2Decoder) readJSON(r *http.Request, decoded *v2Request) error {
 	if d.textChecked {
 		read = readJSONBodyAllowingNUL
 	}
-	if _, err := read(r, value.Interface(), d.bodyLimit.Bytes, d.bodyLimit.TooLarge); err != nil {
+	if _, err := read(r, value.Interface(), d.bodyLimit.Bytes, d.tooLarge); err != nil {
 		return err
 	}
 	logUndeclaredMembers(r, value.Interface(), data)
@@ -904,7 +581,7 @@ func (d *v2Decoder) armOf(r *http.Request, data []byte) (reflect.Type, error) {
 		}
 		return d.arms[*head.State], nil
 	}
-	kind, named := r.PathValue("kind"), patternNames(d.pattern, "kind")
+	kind, named := r.PathValue("kind"), PatternNames(d.pattern, "kind")
 	if !named {
 		var head struct {
 			Kind *string `json:"kind"`
@@ -919,8 +596,11 @@ func (d *v2Decoder) armOf(r *http.Request, data []byte) (reflect.Type, error) {
 	return d.arms[kind], nil
 }
 
-func patternNames(pattern, name string) bool {
-	return slices.Contains(patternWildcards(pattern), name)
+// PatternNames is routing.PatternNames: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+func PatternNames(pattern, name string) bool {
+	return routing.PatternNames(pattern, name)
 }
 
 func jsonContentTypeRefusal(r *http.Request) *apiError {
@@ -936,7 +616,7 @@ func readBounded(r *http.Request, limit routeBodyLimit) ([]byte, error) {
 	var tooLarge *http.MaxBytesError
 	switch {
 	case errors.As(err, &tooLarge):
-		return nil, limit.TooLarge
+		return nil, bodyLimitRefusal(limit)
 	case err != nil:
 		return nil, errorf(apicode.RequestBodyUnreadable, "could not read the request body: %v", err)
 	}
@@ -960,7 +640,7 @@ func (d *v2Decoder) readUpload(r *http.Request, decoded *v2Request) error {
 		var spool *fs.PathError
 		switch {
 		case errors.As(err, &tooLarge):
-			return limit.TooLarge
+			return bodyLimitRefusal(limit)
 		case errors.Is(err, multipart.ErrMessageTooLarge):
 			return errorf(apicode.CapExceededTooLarge, "the upload's form fields are too large to read")
 		case errors.As(err, &spool):

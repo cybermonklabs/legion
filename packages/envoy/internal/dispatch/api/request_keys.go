@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -63,51 +64,41 @@ type keyedReplay func(w http.ResponseWriter, r *http.Request, held heldRequestKe
 type keyedRoute struct {
 	replay                 keyedReplay
 	resumes                bool
-	refuse                 func(w http.ResponseWriter, r *http.Request, err error, recovery json.RawMessage)
+	refuse                 func(*server, http.ResponseWriter, *http.Request, error, json.RawMessage)
 	reread                 keyedReread
 	authorizeStoredSuccess func(http.ResponseWriter, *http.Request, []byte) bool
 }
 
-func (s *server) keyedReplays() map[string]keyedRoute {
-	upload := replayKeptOrRecovered(s, s.replayUpload(s.replayedUploadV1))
-	return map[string]keyedRoute{
-		http.MethodPost + " /api/v1/agents/{session_id}/messages":  {replay: replayRecovered(s, s.replayAgentMessage)},
-		http.MethodPost + " /api/v1/broadcasts":                    {replay: replayRecovered(s, s.replayBroadcast)},
-		http.MethodPost + " /api/v1/issues/{key}/messages":         {replay: replayRecovered(s, s.replayIssueMessage)},
-		http.MethodPost + " /api/v1/issues/{key}/comments":         {replay: replayRecovered(s, s.replayComment)},
-		http.MethodPost + " /api/v1/artifacts/{id}/comments":       {replay: replayRecovered(s, s.replayComment)},
-		http.MethodPost + " /api/v1/agents/{session_id}/artifacts": {replay: upload},
-		issueUploadRoute: {replay: upload},
-		http.MethodPost + " /api/v1/projects/{key}/artifacts": {replay: upload},
-		statusChangeRoute: s.statusChangeKeyedRoute(),
+func agentMessageReplay(s *server) keyedReplay { return replayRecovered(s, s.replayAgentMessage) }
+func broadcastReplay(s *server) keyedReplay    { return replayRecovered(s, s.replayBroadcast) }
+func issueMessageReplay(s *server) keyedReplay { return replayRecovered(s, s.replayIssueMessage) }
+func commentReplay(s *server) keyedReplay      { return replayRecovered(s, s.replayComment) }
+func statusChangeReplay(s *server) keyedReplay { return replayRecovered(s, s.replayStatusChange) }
+func uploadReplayV1(s *server) keyedReplay {
+	return replayKeptOrRecovered(s, s.replayUpload(s.replayedUploadV1))
+}
+
+func (row routeRow) keyed() keyedRoute {
+	return keyedRoute{
+		replay: row.Replay, resumes: row.Resumes, reread: row.Reread, refuse: row.RefuseKey,
+		authorizeStoredSuccess: row.AuthorizeStoredSuccess,
 	}
 }
 
 func (s *server) statusChangeKeyedRoute() keyedRoute {
-	return keyedRoute{replay: replayRecovered(s, s.replayStatusChange), resumes: true, refuse: s.refuseStatusChangeKey}
+	return v1Route(s, packageRegistries().declaration(routePostV1IssuesKeyStatusChange)).keyed()
 }
 
 // refuseKeyed answers err, a refusal the keyed layer decides itself, as route answers one
 func (s *server) refuseKeyed(w http.ResponseWriter, r *http.Request, route keyedRoute, err error, recovery json.RawMessage) {
 	if route.refuse != nil {
-		route.refuse(w, r, err, recovery)
+		route.refuse(s, w, r, err, recovery)
 		return
 	}
 	s.writeHandlerError(w, r, err)
 }
 
 type keyedReread func(s *server, w http.ResponseWriter, r *http.Request, id string, status int, stored []byte)
-
-var keyedRereads = map[string]keyedReread{
-	http.MethodPatch + " /api/v1/comments/{id}":        (*server).rereadComment,
-	http.MethodPost + " /api/v1/comments/{id}/resolve": (*server).rereadComment,
-	http.MethodPost + " /api/v1/comments/{id}/reopen":  (*server).rereadComment,
-	http.MethodPost + " /api/v1/comments/{id}/accept":  (*server).rereadComment,
-	http.MethodPost + " /api/v1/comments/{id}/reject":  (*server).rereadComment,
-	http.MethodPost + " /api/v1/comments/{id}/reply":   (*server).rereadCommentReply,
-	http.MethodPatch + " /api/v1/messages/{id}":        (*server).rereadMessage,
-	http.MethodPost + " /api/v1/messages/{id}/reply":   (*server).rereadMessageReply,
-}
 
 func keyedAnswerPost(stored []byte) string {
 	var post struct {
@@ -173,10 +164,6 @@ func keyedMethod(route apiRoute) bool {
 	return false
 }
 
-var answerHoldsSecret = map[string]bool{
-	http.MethodPost + " /api/v1/me/agent-tokens": true,
-}
-
 type requestKeyClaim struct {
 	login   string
 	key     string
@@ -223,16 +210,14 @@ func readOnlyCredential(ctx context.Context) *model.Credential {
 
 func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	method, pattern := mounted.Method, mounted.Pattern
-	wildcards := patternWildcards(pattern)
+	wildcards := PatternWildcards(pattern)
 	keepsAnswer := !mounted.AnswerHoldsSecret
+
 	run := handler
 	if s.deps.TestHooksEnabled {
 		run = s.slowedByTestHook(handler)
 	}
-	base := keyedRoute{
-		replay: mounted.Replay, reread: mounted.Reread, resumes: mounted.Resumes, refuse: mounted.RefuseKey,
-		authorizeStoredSuccess: mounted.AuthorizeStoredSuccess,
-	}
+	base := mounted.keyed()
 	return func(w http.ResponseWriter, r *http.Request) {
 		prepared := preparedKeyedRequestOf(r)
 		key, present, err := "", prepared != nil, error(nil)
@@ -285,7 +270,7 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 			s.refuseKeyed(w, r, route, errorf(apicode.RequestBodyUnreadable, "could not read the request body: %v", prepared.err), nil)
 			return
 		case prepared.size > mounted.BodyLimit.Bytes:
-			s.refuseKeyed(w, r, route, mounted.BodyLimit.TooLarge, nil)
+			s.refuseKeyed(w, r, route, bodyLimitRefusal(mounted.BodyLimit), nil)
 			return
 		}
 		if err := prepared.restoreBody(r); err != nil {
@@ -316,7 +301,9 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 			}
 		}()
 		var keepsFailure atomic.Bool
-		runs := context.WithValue(detached, requestKeyClaimKey{}, claim)
+		// The key keeps this run's answer whether or not its client waited for it, so a failure in it
+		// is never the client's close, as keyedAnswer hides it from the writer form.
+		runs := context.WithValue(accesslog.HideClientClose(detached), requestKeyClaimKey{}, claim)
 		runs = context.WithValue(runs, keepKeyedFailureKey{}, &keepsFailure)
 		runs = store.WithBeforeCommit(runs, markRequestKeyCommitted(claim, &running))
 		if prepared.inspectErr != nil {
@@ -330,27 +317,6 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 		settled = true
 		answer.deliver()
 	}
-}
-
-func routeBody(method, pattern string) (limit int64, tooLarge *apiError) {
-	switch route := method + " " + pattern; {
-	case keyedUploads[route]:
-		return keyedBodyMax, errUploadTooLarge
-	case route == handoffWriteRoute:
-		return handoffRequestLimit, errHandoffTooLarge
-	case route == markdownRoundTripRoute:
-		return markdownRoundTripLimit, errMarkdownRoundTripTooLarge
-	case route == fileRoundTripRoute:
-		return fileRoundTripLimit, errFileRoundTripTooLarge
-	default:
-		return maxJSONRequestBytes, errJSONTooLarge
-	}
-}
-
-var keyedUploads = map[string]bool{
-	issueUploadRoute: true,
-	http.MethodPost + " /api/v1/projects/{key}/artifacts":      true,
-	http.MethodPost + " /api/v1/agents/{session_id}/artifacts": true,
 }
 
 func (s *server) keyLease() time.Duration {
@@ -452,17 +418,11 @@ func requestKeyLogin(actor model.Actor, human bool) string {
 	}
 }
 
-func patternWildcards(pattern string) []string {
-	var names []string
-	for segment := range strings.SplitSeq(pattern, "/") {
-		if len(segment) < 3 || segment[0] != '{' || segment[len(segment)-1] != '}' {
-			continue
-		}
-		if name := strings.TrimSuffix(segment[1:len(segment)-1], "..."); name != "$" {
-			names = append(names, name)
-		}
-	}
-	return names
+// PatternWildcards is routing.PatternWildcards: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+func PatternWildcards(pattern string) []string {
+	return routing.PatternWildcards(pattern)
 }
 
 func writeRequestFields(digest hash.Hash, r *http.Request, method, pattern string, wildcards []string) {
@@ -580,7 +540,7 @@ func (s *server) prepareKeyedBody(
 			return r, prepared, false
 		}
 		if r.ContentLength > mounted.BodyLimit.Bytes {
-			s.refuseKeyed(w, r, route, mounted.BodyLimit.TooLarge, nil)
+			s.refuseKeyed(w, r, route, bodyLimitRefusal(mounted.BodyLimit), nil)
 			return r, prepared, false
 		}
 		prepared.login = requestKeyLogin(caller, human)
@@ -1114,7 +1074,7 @@ func (s *server) answerFromKeyAlone(
 		unanswered(w, true, nil)
 		return
 	case prepared.size > mounted.BodyLimit.Bytes:
-		s.refuseKeyed(w, r, route, mounted.BodyLimit.TooLarge, nil)
+		s.refuseKeyed(w, r, route, bodyLimitRefusal(mounted.BodyLimit), nil)
 		return
 	}
 	w.Header().Set(contracts.IdempotencyKeyHeader, key)

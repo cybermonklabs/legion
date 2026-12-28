@@ -47,11 +47,11 @@ func delegationInventoryRead(route apiRoute) bool {
 }
 
 func delegationInventoryNeedsScope(route apiRoute) bool {
-	if len(route.Caller.scopes()) != 0 {
+	if len(callerRuleScopes(route.Caller)) != 0 {
 		return true
 	}
 	for _, rule := range route.Authorities {
-		if rule.holdsFor(&v2Request{}) && len(rule.Scopes) != 0 {
+		if holdsFor(rule, &v2Request{}) && len(rule.Scopes) != 0 {
 			return true
 		}
 	}
@@ -172,7 +172,7 @@ func TestDelegationPolicyInventory(t *testing.T) {
 						requireDelegationRefusal(t, what, response)
 						return
 					}
-					code := route.Caller.refusalCode().Name()
+					code := callerRuleRefusalCode(route.Caller).Name()
 					if why := notTheGatesRefusal(response, code, ""); why != "" {
 						t.Fatalf("%s %s, want its caller rule's 403 %s", what, why, code)
 					}
@@ -227,7 +227,7 @@ func TestDelegationPolicyHoldsRowReadsToComputations(t *testing.T) {
 			t.Fatalf("faults = %q; want none", faults)
 		}
 		for _, route := range table {
-			if !delegationAdmits(route) {
+			if !admitsDelegation(route.policy(), route.Method) {
 				t.Fatalf("%s %s is refused to a delegated token; want it admitted", route.Method, route.Pattern)
 			}
 		}

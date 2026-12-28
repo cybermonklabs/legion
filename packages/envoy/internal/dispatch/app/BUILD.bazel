@@ -1,0 +1,55 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "app",
+    srcs = [
+        "compose.go",
+        "huma.go",
+        "modules.go",
+        "openapi.go",
+        "sets.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/app",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/app/humaconfig",
+        "//packages/envoy/internal/dispatch/app/humadoc",
+        "//packages/envoy/internal/dispatch/platform/routing",
+        "//packages/envoy/internal/dispatch/roles",
+        "@com_github_danielgtaylor_huma_v2//:huma",
+        "@com_github_danielgtaylor_huma_v2//adapters/humago",
+    ],
+)
+
+go_test(
+    name = "app_test",
+    size = "small",
+    timeout = "short",
+    srcs = [
+        "absent_fields_test.go",
+        "huma_test.go",
+        "modules_test.go",
+        "openapi_served_test.go",
+        "openapi_test.go",
+        "refusal_headers_test.go",
+        "sets_test.go",
+    ],
+    data = [
+        "//packages/envoy/internal/dispatch/asof:testdata/absent-fields.json",  # keep
+    ],
+    deps = [
+        ":app",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/api/apicode",
+        "//packages/envoy/internal/dispatch/app/humadoc",
+        "//packages/envoy/internal/dispatch/app/scratch/scratchhandlers",
+        "//packages/envoy/internal/dispatch/app/scratch/scratchops",
+        "//packages/envoy/internal/dispatch/apptest",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/platform/routing",
+        "//packages/envoy/internal/testcleanup",
+        "@com_github_danielgtaylor_huma_v2//:huma",
+        "@com_github_jackc_pgx_v5//pgconn",
+    ],
+)

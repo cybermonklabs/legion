@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -13,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func noteActingAgent(r *http.Request, actor model.Actor) {
@@ -74,6 +76,10 @@ func relayBrokerResponse(w http.ResponseWriter, r *http.Request, body json.RawMe
 }
 
 func writeBrokerUnanswered(w http.ResponseWriter, r *http.Request, err error) {
+	writeProblem(w, brokerUnansweredProblem(r.Context(), err))
+}
+
+func brokerUnansweredProblem(ctx context.Context, err error) *routing.Problem {
 	var tokenErr *cipher.AccountTokenError
 	if errors.As(err, &tokenErr) {
 		reason := tokenErr.Err.Error()
@@ -82,10 +88,9 @@ func writeBrokerUnanswered(w http.ResponseWriter, r *http.Request, err error) {
 			reason = fileerr.Class(tokenErr.Err)
 		}
 		slog.Error("dispatch: cannot read its ServiceAccount token for the secrets broker", "setting", tokenErr.Setting, "reason", reason)
-		writeError(w, r, apicode.AgentSecretsAccountTokenUnreadable, "Dispatch cannot read its own ServiceAccount token for the secrets broker")
-		return
+		return codeProblem(ctx, apicode.AgentSecretsAccountTokenUnreadable, 0, "Dispatch cannot read its own ServiceAccount token for the secrets broker", nil)
 	}
-	writeError(w, r, apicode.AgentSecretsUnavailable, "the secrets broker is unreachable")
+	return codeProblem(ctx, apicode.AgentSecretsUnavailable, 0, "the secrets broker is unreachable", nil)
 }
 
 func resolveApproverMe(w http.ResponseWriter, r *http.Request, actor model.Actor) (string, bool) {

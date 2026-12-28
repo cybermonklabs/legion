@@ -44,7 +44,7 @@ func (s *server) gateV2Authorities(route apiRoute, handler http.HandlerFunc) htt
 			return
 		}
 		for _, rule := range rules {
-			if !rule.holdsFor(decoded) {
+			if !holdsFor(rule, decoded) {
 				continue
 			}
 			actor, _, ok := s.admittedCaller(w, r)
@@ -84,7 +84,7 @@ func (s *server) gateV2Authorities(route apiRoute, handler http.HandlerFunc) htt
 	}
 }
 
-func (rule authorityRule) holdsFor(decoded *v2Request) bool {
+func holdsFor(rule AuthorityRule, decoded *v2Request) bool {
 	if rule.Where.In == partQuery {
 		values, present := decoded.values[rule.Where.Name]
 		if rule.Absent {
@@ -111,22 +111,6 @@ func memberValue(raw json.RawMessage) string {
 	return strings.TrimSpace(string(raw))
 }
 
-// String names what the rule holds a request to, for its refusal: `state answered`, `the member
-// asked_of`, `waiting_on=me`.
-func (rule authorityRule) String() string {
-	switch {
-	case rule.Where.In == partQuery && rule.Absent:
-		return "a read with no " + rule.Where.Name
-	case rule.Where.In == partQuery && rule.Value != "":
-		return rule.Where.Name + "=" + rule.Value
-	case rule.Where.In == partQuery:
-		return "the query key " + rule.Where.Name
-	case rule.Value != "":
-		return rule.Where.Name + " " + rule.Value
-	}
-	return "the member " + rule.Where.Name
-}
-
 func (d *v2Decoder) authorityFaults(route apiRoute) []string {
 	var faults []string
 	body := route.Body
@@ -138,11 +122,11 @@ func (d *v2Decoder) authorityFaults(route apiRoute) []string {
 		case rule.Absent && (rule.Where.In != partQuery || rule.Value != ""):
 			fault = "holds a key's absence, which only a query key with no Value reads"
 		case rule.Where.In == partQuery:
-			field, declared := d.query.field(rule.Where.Name)
+			field, declared := d.query.Field(rule.Where.Name)
 			switch {
 			case !declared:
 				fault = "reads a query key the route's Query does not declare"
-			case rule.Value != "" && field.enum != nil && !slices.Contains(field.enum, rule.Value):
+			case rule.Value != "" && field.Enum != nil && !slices.Contains(field.Enum, rule.Value):
 				fault = "names a value the key's enum does not list"
 			}
 		case rule.Where.In != partBody:
