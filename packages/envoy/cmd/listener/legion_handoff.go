@@ -55,6 +55,7 @@ type legionHandoff struct {
 	agents   *legionAgentRegistry
 	logger   *logging.Logger
 	clock    clock.Clock
+	retain   func(ctx context.Context, subject string, data []byte, msgID string) (bus.StoredAck, error)
 }
 
 func (h *legionHandoff) clk() clock.Clock {
@@ -149,8 +150,12 @@ func (h *legionHandoff) handOffToLegion(ctx context.Context, target legionHandof
 	if err != nil {
 		return nil, fmt.Errorf("encode legion hand-off: %w", err)
 	}
+	retain := h.retain
+	if retain == nil {
+		retain = h.client.PublishRetained
+	}
 	ack, err := publishPastInProcess(ctx, clock.Real(), func() (bus.StoredAck, error) {
-		return h.client.PublishRetained(ctx, subject, data, msgID)
+		return retain(ctx, subject, data, msgID)
 	})
 	if err != nil {
 		return nil, &handoffFailed{session: agent.SessionID, err: fmt.Errorf("publish legion hand-off to %s: %w", subject, err)}

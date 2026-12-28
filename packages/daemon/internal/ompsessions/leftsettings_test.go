@@ -12,7 +12,7 @@ import (
 
 var settingCaptures = []string{"postgresql-16.txt", "cloud-sql-postgresql-16.txt", "postgresql-18.txt"}
 
-var storeTables = []string{"omp_session_files", "omp_session_files_parts", "omp_session_leases", "omp_session_files_blobs", "omp_session_files_refs"}
+var storeTables = []string{"omp_session_files", "omp_session_files_parts", "omp_session_leases", "omp_session_files_blobs", "omp_session_files_refs", "omp_session_files_ids"}
 
 func captureNames(t *testing.T) (names, files []string) {
 	t.Helper()
