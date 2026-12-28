@@ -89,7 +89,7 @@ func loadDecoded(ctx context.Context, store VersionedStore, room string, maxPend
 		loaded, err := store.Load(ctx, room)
 		return loaded, nil, err
 	}
-	return direct.loadReadBack(ctx, room, &readBackDoc{maxPending: maxPending, options: options})
+	return direct.loadReadBack(ctx, room, &readBackDoc{maxPending: maxPending})
 }
 
 func (p *PgVersioned) loadReadBack(ctx context.Context, room string, want *readBackDoc) (persistence.LoadResult, *crdt.Doc, error) {
