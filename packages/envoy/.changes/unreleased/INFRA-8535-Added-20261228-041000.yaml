@@ -11,8 +11,8 @@ body: |-
   it each call hears `unavailable`, each send goes to a listener, and an error in the log names the bucket.
 
   A soft claim, a daemon's send and the question who holds a role hear `unavailable` where they rest on
-  the presence of a holder that claimed less than 2 minutes ago, or that nobody has written since the
-  read service was away.
+  the presence of a holder that claimed less than 2 minutes ago. While the read service is away, and for
+  5 minutes after it is back, they also hear it for a native holder with an old or missing presence.
 time: 2026-12-28T04:10:00Z
 custom:
   Issue: INFRA-8535

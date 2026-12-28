@@ -60,7 +60,6 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/marks",
-        "//packages/envoy/marks/markstore",
         "//packages/envoy/presence",
         "//packages/envoy/rolelease",
         "//packages/envoy/topology",

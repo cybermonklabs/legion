@@ -10,17 +10,18 @@ import (
 
 func TestKeysOfSuspendedRolesFollowTheLeases(t *testing.T) {
 	lines := map[string][]string{
-		"suspended":                             {"write"},
-		"suspended, seen now":                   {"write"},
-		"suspended, presence unread":            {"write"},
-		"suspended, handed back 1 h ago":        {"write"},
-		"key, mark ended 300 s ago":             {"delete"},
-		"key, no mark":                          {"note"},
-		"key, no mark, noted 300 s ago":         {"delete"},
-		"key and lease of one, no mark":         {"note"},
-		"key and lease of one, noted 300 s ago": {"delete"},
-		"key of a former holder, released":      {"delete"},
-		"key and lease of one, suspended":       {"write"},
+		"suspended":                              {"write"},
+		"suspended, seen now":                    {"write"},
+		"suspended, presence unread":             {"write"},
+		"suspended, handed back 1 h ago":         {"write"},
+		"key, mark ended 300 s ago":              {"delete"},
+		"key, no mark":                           {"note"},
+		"key, no mark, noted 300 s ago":          {"delete"},
+		"key and lease of one, no mark":          {"note"},
+		"key and lease of one, noted 300 s ago":  {"delete"},
+		"key of a former holder, released":       {"delete"},
+		"key and lease of one, suspended":        {"write"},
+		"writer away, key, mark ended 300 s ago": {"delete"},
 	}
 	for state := range states {
 		if _, ok := lines[state]; !ok {

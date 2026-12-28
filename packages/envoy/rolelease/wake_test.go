@@ -62,6 +62,12 @@ func TestWhoIsToldThatMailWaits(t *testing.T) {
 		"writer away, seen 300 s ago":              {"push"},
 		"writer away, seen 301 s ago":              {"push"},
 		"writer away, no presence":                 {"push"},
+		"writer away, no context, seen 301 s ago":  {"role"},
+		"writer away, no context, no presence":     {"role"},
+		"writer away, key, suspended":              {"nobody"},
+		"writer away, key, mark unknown":           {"nobody"},
+		"writer away, key, mark ended 299 s ago":   {"nobody"},
+		"writer away, key, mark ended 300 s ago":   {"role"},
 		"claimed 119 s ago, no presence":           {"push"},
 		"claimed 120 s ago, no presence":           {"role"},
 		"claimed 119 s ago, seen 10 min ago":       {"push"},
@@ -94,7 +100,6 @@ func gap(age time.Duration) func(*rolelease.Lease) {
 
 func TestWhichMessageWakes(t *testing.T) {
 	unknownSight := heldBy(func(l *rolelease.Lease) { l.Holder.Sees = rolelease.Visibility{} })
-	noContext := heldBy(func(l *rolelease.Lease) { l.Holder.Context = "" })
 	hidden, shown := unread("hidden", "ACME", "CORE"), unread("shown", "ACME")
 	at := func(f rolelease.Facts, id string) string {
 		return rolelease.NudgeFor(f, []rolelease.Unread{{ID: id, Mentions: rolelease.Mentions{Placed: true}}}, private, secret).ID
@@ -115,7 +120,7 @@ func TestWhichMessageWakes(t *testing.T) {
 		{"the live holder sees the second one", facts(heldBy(), seen(0)), []rolelease.Unread{hidden, shown}, private, rolelease.NudgePush, ""},
 		{"nobody can say whether the live holder sees it", facts(heldBy(), seen(0)), []rolelease.Unread{hidden}, nobodyKnows, rolelease.NudgePush, ""},
 		{"nobody knows what the live holder sees", facts(unknownSight, seen(0)), []rolelease.Unread{hidden}, private, rolelease.NudgePush, ""},
-		{"nobody knows the live holder's context", facts(noContext, seen(0)), []rolelease.Unread{shown}, private, 0, ""},
+		{"nobody knows the live holder's context", facts(heldBy(noContext), seen(0)), []rolelease.Unread{shown}, private, 0, ""},
 		{"the holder that is gone does not see it", facts(heldBy()), []rolelease.Unread{hidden}, private, 0, ""},
 		{"the holder that is gone sees the second one", facts(heldBy()), []rolelease.Unread{hidden, shown}, private, rolelease.NudgeRole, "shown"},
 		{"a gap was just noted, and no mail is left", facts(heldBy(gap(5*minute-1)), seen(0)), nil, private, rolelease.NudgePush, ""},

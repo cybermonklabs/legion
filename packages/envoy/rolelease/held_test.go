@@ -50,6 +50,8 @@ func noted(age time.Duration) func(*rolelease.Facts) {
 
 func writerAway(f *rolelease.Facts) { f.Presence.WriterAway = true }
 
+func noContext(l *rolelease.Lease) { l.Holder.Context = "" }
+
 func claimed(age time.Duration) func(*rolelease.Lease) {
 	return func(l *rolelease.Lease) { l.Holder.ClaimedAt = ago(age) }
 }
@@ -110,6 +112,12 @@ var states = map[string]rolelease.Facts{
 	"writer away, seen 300 s ago":              facts(heldBy(), writerAway, seen(live)),
 	"writer away, seen 301 s ago":              facts(heldBy(), writerAway, seen(301*time.Second)),
 	"writer away, no presence":                 facts(heldBy(), writerAway),
+	"writer away, no context, seen 301 s ago":  facts(heldBy(noContext), writerAway, seen(301*time.Second)),
+	"writer away, no context, no presence":     facts(heldBy(noContext), writerAway),
+	"writer away, key, suspended":              facts(leaseless(), keyOfS1, writerAway, suspended),
+	"writer away, key, mark unknown":           facts(leaseless(), keyOfS1, writerAway, markUnknown),
+	"writer away, key, mark ended 299 s ago":   facts(leaseless(), keyOfS1, writerAway, markEnded(299*time.Second)),
+	"writer away, key, mark ended 300 s ago":   facts(leaseless(), keyOfS1, writerAway, markEnded(live)),
 	"claimed 119 s ago, no presence":           facts(heldBy(claimed(119 * time.Second))),
 	"claimed 120 s ago, no presence":           facts(heldBy(claimed(120 * time.Second))),
 	"claimed 119 s ago, seen 10 min ago":       facts(heldBy(claimed(119*time.Second)), seen(10*minute)),

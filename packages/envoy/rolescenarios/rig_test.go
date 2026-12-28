@@ -47,7 +47,7 @@ type replica struct {
 	r      *rig
 	series *metrics.Registry
 	engine *roleservice.Engine
-	stores *nats.Conn
+	pushes *nats.Conn
 	calls  *nats.Conn
 	down   atomic.Bool
 }
@@ -88,10 +88,10 @@ func newRig(t *testing.T, change ...func(roleservice.Stores) roleservice.Stores)
 
 func (r *rig) replica(change ...func(roleservice.Stores) roleservice.Stores) *replica {
 	r.t.Helper()
-	conn := testnats.Connect(r.t, r.cluster.URL(), nats.ReconnectBufSize(-1))
+	conn, pushes := testnats.Connect(r.t, r.cluster.URL(), nats.ReconnectBufSize(-1)), testnats.Connect(r.t, r.cluster.URL(), nats.ReconnectBufSize(-1))
 	series := metrics.New()
 	signals := roleservice.NewSignals(series, owner)
-	stores, end, err := rolestore.Open(testwait.Context(r.t), conn, marks.Owners{owner: {}}, signals, slog.New(slog.DiscardHandler))
+	stores, end, err := rolestore.Open(testwait.Context(r.t), conn, pushes, marks.Owners{owner: {}}, signals, slog.New(slog.DiscardHandler))
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -100,7 +100,7 @@ func (r *rig) replica(change ...func(roleservice.Stores) roleservice.Stores) *re
 	for _, c := range change {
 		stores = c(stores)
 	}
-	return &replica{r: r, series: series, stores: conn, engine: roleservice.New(stores, roleservice.Options{Now: r.clock.Now, Logger: slog.New(slog.DiscardHandler), Signals: signals})}
+	return &replica{r: r, series: series, pushes: pushes, engine: roleservice.New(stores, roleservice.Options{Now: r.clock.Now, Logger: slog.New(slog.DiscardHandler), Signals: signals})}
 }
 
 func (p *replica) start() {
@@ -592,7 +592,7 @@ func (a *agent) takes(pushed <-chan *nats.Msg) (n int) {
 	a.r.t.Helper()
 	const last = "last"
 	for _, p := range a.r.replicas {
-		if err := p.stores.Publish(a.liveSubject(), []byte(last)); err != nil {
+		if err := p.pushes.Publish(a.liveSubject(), []byte(last)); err != nil {
 			a.r.t.Fatal(err)
 		}
 	}

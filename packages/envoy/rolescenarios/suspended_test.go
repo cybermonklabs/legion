@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
-	"github.com/sjawhar/envoy/marks/markstore"
 	"github.com/sjawhar/envoy/rolelease"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -86,7 +85,7 @@ func (a *agent) told() (answer *native.Answer, stored *nats.RawStreamMsg) {
 		a.r.t.Fatal(err)
 	}
 	stored = a.r.lastOn(linksStore, "$KV."+bus.RoleSuccessionBucket+"."+key)
-	if stored == nil || bus.IsKeyMarker(stored.Header) {
+	if stored == nil || stored.Header.Get("KV-Operation") != "" {
 		return nil, nil
 	}
 	decoded, err := native.DecodeAnswer(stored.Data)
@@ -252,6 +251,41 @@ func TestASuspendedHolderKeepsItsRoles(t *testing.T) {
 		rolestoretest.WriterBack(t, r.admin, liveWindow+time.Second)
 		old.losesTo("the writer is back for 301 s", other, soft)
 		unseen.losesTo("the writer is back for 301 s", other, soft)
+	})
+	t.Run("while its lease is lost and the writer of the presences is away", func(t *testing.T) {
+		t.Parallel()
+		r := newRig(t)
+		sleeper, other := r.holder("ses_a", "reviewer"), r.agent("ses_other")
+		other.role = sleeper.role
+		r.suspends(sleeper)
+		r.pass()
+		r.lose("KV_" + bus.RoleLeasesBucket)
+		lost := roles.Group{Side: service, LeasesLostAt: r.clock.Now().UTC().Truncate(time.Millisecond)}
+		r.serve(lost, lost)
+		r.awaitWholePass()
+		r.clock.Pass(2 * time.Hour)
+		rolestoretest.WriterBack(t, r.admin, 10*time.Second)
+		r.send(other.by, sleeper.role, "waits", "waits")
+		quiet := func(when string) {
+			t.Helper()
+			if got := other.triesToAsk(); got.Result != native.LeaseResultUnavailable {
+				t.Errorf("%s: the question who holds the role hears %+v with %+v", when, got, got.Holder)
+			}
+			r.pass()
+			if n := r.wakes(sleeper.role); n != 0 {
+				t.Errorf("%s: an agent of which nobody knows whether it runs has %d wakes", when, n)
+			}
+		}
+		quiet("its mark stands")
+		r.resumes(sleeper)
+		quiet("its mark has ended")
+		r.lose(marksStore)
+		quiet("the marks are lost")
+		rolestoretest.WriterBack(t, r.admin, liveWindow+time.Second)
+		r.pass()
+		if n := r.wakes(sleeper.role); n != 1 {
+			t.Errorf("once its absence is known the agent has %d wakes, want 1", n)
+		}
 	})
 	t.Run("before its first heartbeat after the claim", func(t *testing.T) {
 		t.Parallel()
@@ -433,18 +467,19 @@ func TestASuspendedHolderIsWoken(t *testing.T) {
 			t.Fatal(err)
 		}
 		declared := readers[slices.IndexFunc(readers, func(o topology.OwnerReader) bool { return o.Stream == linksStore })]
-		if _, err := js.AddConsumer(declared.Stream, &declared.Consumer.Config); err != nil {
-			t.Fatal(err)
+		reader, err := js.AddConsumer(declared.Stream, &declared.Consumer.Config)
+		if err != nil || reader.NumPending == 0 {
+			t.Fatalf("the reader of an owner that starts is %+v (%v)", reader, err)
 		}
-		reader, err := markstore.NewReader(r.admin, bus.RoleSuccessionBucket, owner)
+		pull, err := js.PullSubscribe("", reader.Name, nats.Bind(reader.Stream, reader.Name))
 		if err != nil {
 			t.Fatal(err)
 		}
-		keys, err := reader.ReadAll(testwait.Context(t))
-		if err != nil || len(keys.Keys) == 0 || keys.Unread != 0 {
-			t.Fatalf("an owner that starts reads %+v (%v)", keys, err)
+		answers, err := pull.Fetch(int(reader.NumPending), nats.Context(testwait.Context(t)))
+		if err != nil || uint64(len(answers)) != reader.NumPending {
+			t.Fatalf("an owner that starts reads %d answers of %d (%v)", len(answers), reader.NumPending, err)
 		}
-		if got, err := native.DecodeAnswer(keys.Keys[len(keys.Keys)-1].Data); err != nil || got.ID != a.mark || got.State != mailWaits || !got.Since.Equal(told.Since) {
+		if got, err := native.DecodeAnswer(answers[len(answers)-1].Data); err != nil || got.ID != a.mark || got.State != mailWaits || !got.Since.Equal(told.Since) {
 			t.Errorf("an owner that starts reads %+v (%v), want mail since %v", got, err, told.Since)
 		}
 	})

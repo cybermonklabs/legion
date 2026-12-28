@@ -15,8 +15,10 @@ const (
 // Presence is what the store of presences says about one process of a session. If Read is false, the store
 // gave no answer, and the other fields count for nothing. Seen is zero if there is no record. Since is when
 // the store was made: every session writes its record again within one live window after it, so until then a
-// missing record is unknown. WriterAway says that the writer of the presences is away, or not back for one
-// live window: an old or missing record is unknown then, too.
+// missing record is unknown. WriterAway says that the read service, which writes the presences of the native
+// sessions, is away, or not back for one live window: an old or missing record of such a session is unknown
+// then, too. A holder is native if its lease has a context, or if the key of a suspended role alone names it:
+// a key holds no context, and only a native session is suspended.
 type Presence struct {
 	Read       bool
 	Seen       time.Time
@@ -61,7 +63,7 @@ type Held struct {
 	ByKey     bool
 }
 
-// State is how the process counts at this time, empty if nobody can say.
+// State is how the process of a native session counts at this time, empty if nobody can say.
 func (p Presence) State(now time.Time) native.HolderState {
 	switch age := now.Sub(p.Seen); {
 	case !p.Read, p.Seen.IsZero() && now.Sub(p.Since) <= sessiontiming.LiveWindow, p.WriterAway && age > sessiontiming.LiveWindow:
@@ -77,7 +79,13 @@ func (p Presence) State(now time.Time) native.HolderState {
 // WantsKey says that the key of a suspended role decides who holds the role: there is no lease, or the mark is
 // gone without a word of its end while its agent is silent.
 func (f Facts) WantsKey() bool {
-	return f.Lease.None() || f.Mark.gone() && f.Presence.State(f.Now) != native.HolderLive
+	return f.Lease.None() || f.Mark.gone() && f.seenAs() != native.HolderLive
+}
+
+func (f Facts) seenAs() native.HolderState {
+	p, holder := f.Presence, f.Named()
+	p.WriterAway = p.WriterAway && holder != nil && (holder.Context != "" || f.Lease.None())
+	return p.State(f.Now)
 }
 
 func (m Mark) gone() bool { return m.Stands == No && m.EndedAt.IsZero() }
@@ -101,7 +109,7 @@ func (f Facts) keepsKey() Answer {
 }
 
 func (f Facts) state() native.HolderState {
-	state, holder := f.Presence.State(f.Now), f.Named()
+	state, holder := f.seenAs(), f.Named()
 	starts := holder != nil && f.Presence.Seen.Before(holder.ClaimedAt) && f.Now.Sub(holder.ClaimedAt) < firstBeat
 	if back := f.returning(); back && f.Presence.Seen.Before(f.Mark.EndedAt) || state != native.HolderLive && (starts || back) {
 		return ""

@@ -477,6 +477,7 @@ The four share one module, which pins their dependency versions, and one image; 
   A session's heartbeat to the read service, its answer, and that service's record of itself are contracts of `listenerwire/native` too.
   The rule for a reader of presences: a missing or old one says that its session is away only while the read service's record is at most 90 seconds old and counts from at least 300 seconds ago (`presence.ServiceRecord.AbsenceKnown`).
   Otherwise the presence is unknown, since the service may have been away itself.
+  The role service asks this only of a native holder: one whose lease has a context, or that the key of a suspended role alone names (`rolelease`).
 
 - An owner, a runtime that runs agents, keeps a mark on the session of each agent that it suspends, so that nobody takes the session's roles and its list of topics stays.
   `marks` holds the rules on what a reader concludes from the store of marks, `envoy_session_marks`.
