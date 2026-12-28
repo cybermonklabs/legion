@@ -22,22 +22,6 @@ A Legion daemon's notice (`POST /api/v2/issues/{key}/notice-comments`) keeps a c
 Its caller refusals, `403 NOTICE_DAEMON_REQUIRED` and `403 PROJECT_SCOPE`, come before the key is claimed: keys belong to a person, so a later refusal would let another session of the daemon's person read the kept answer or leave a refusal under the daemon's key.
 A queued notice that an older daemon sent through an ordinary comment or message route can get `422 KEY_REUSED` for up to 24 hours when its key holds no visible post; the outbox keeps that key rather than risk a duplicate.
 
-After pushing a committed checkout, build the pinned rollback input and run `TestKeyedWriteRepresentationsSurviveTwoBuildsAndRollback` on the remote-test runner, not in an issue pod:
-
-```sh
-packages/envoy/scripts/build-dispatch-build.sh --commit 6cece6d2631cdcae657df24b08c873a9acc6e08d --out "$TMPDIR/dispatch-retry-rollback"
-cd packages/envoy
-DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" DISPATCH_RETRY_ROLLBACK_BUILD="$TMPDIR/dispatch-retry-rollback" go test -tags twobuild ./cmd/dispatch -run '^TestKeyedWriteRepresentationsSurviveTwoBuildsAndRollback$' -count=1 -v -timeout=15m
-```
-
-The runner needs that exact old Git object and the build script's release-floor tag, the pushed checkout and its Bun dependencies, Go, Bun, and an isolated test Postgres server with Dispatch's extensions.
-A shallow checkout must fetch the history joining its head to the rollback commit and release-floor tag; fetching those two objects alone does not establish their ancestry.
-Set `TMPDIR` to the runner's scratch directory and `LEGION_TEST_PG_DSN` to that test server; the command passes it through Dispatch's `DISPATCH_TEST_DATABASE_URL`.
-Never use the sessions database or a production database.
-Expected successful verbose output includes `rollback 6cece6d2631cdcae657df24b08c873a9acc6e08d: 20 intents retained exact 204/array bytes` and the named test's `PASS`.
-This test does not race migration installation or simulate an older envelope writer settling after the newer process stops.
-It runs no unfixed newer build as a negative control.
-
 Drain an early answer's unread body within the route's body limit because browsers such as WebKit and Firefox can send the whole upload before reading the answer and otherwise see a connection reset.
 The drain does not wrap the outer service-token refusal.
 A client that sends `Expect: 100-continue` can wait for permission before sending its body, so an early answer must leave a body unread that no layer has begun to read.
