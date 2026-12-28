@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -143,8 +144,8 @@ func TestARecreatedBucketsReadThatMissedARecordIsReadAgain(t *testing.T) {
 				}
 				return true, true, nil
 			}})}
-			timers := &pending{}
-			options := []kvwatch.Option{kvwatch.WithAfterFunc(timers.afterFunc()), kvwatch.WithScanIdleAfterFunc(timers.idleFunc()), kvwatch.WithStreamProbeInterval(0)}
+			timers, now := &pending{}, newClock()
+			options := []kvwatch.Option{kvwatch.WithNow(now.Now), kvwatch.WithAfterFunc(timers.afterFunc()), kvwatch.WithScanIdleAfterFunc(timers.idleFunc()), kvwatch.WithStreamProbeInterval(0)}
 			if first.keys != "" {
 				options = append(options, kvwatch.WithKeys(first.keys))
 			}
@@ -192,6 +193,10 @@ func TestARecreatedBucketsReadThatMissedARecordIsReadAgain(t *testing.T) {
 			}
 			if first.drops {
 				return
+			}
+			now.advance(pastTheBound)
+			if err := w.ReadErr(); !errors.Is(err, kvwatch.ErrReadIncomplete) || !strings.Contains(err.Error(), "its bucket was recreated") {
+				t.Fatalf("ReadErr past the stale bound = %v, want %v naming the recreated bucket", err, kvwatch.ErrReadIncomplete)
 			}
 			timers.last(t, readAgainAfter).fire()
 			eventually(t, "the re-read's completion", w.Following)

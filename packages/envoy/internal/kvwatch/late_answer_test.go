@@ -134,6 +134,37 @@ func TestALateListEndsNoReadThatKnowsOfANewerRecord(t *testing.T) {
 	}
 }
 
+// The bucket is empty when the read's consumer is made, and this listener writes k in the read's
+// window. At the scan's end the stream's state comes from a follower that has stored nothing, and a
+// server that is behind names no newest record. The leader lists k, so the read is owed it. Its
+// consumer goes quiet, and the leader's stream state then names k's record. The last list comes from
+// a server that has stored nothing and calls itself the leader, so the read does not take it.
+func TestALateListAtTheIdleWaitEndsNoRead(t *testing.T) {
+	t.Parallel()
+	r := startPausedRead(t, func(kv bus.KeyValue) natsgo.KeyValue {
+		return &lateLeader{KeyValue: kv.Legacy(), real: kv, from: 1}
+	})
+	if outcome := r.cache.writeThrough(t, r.w, "k"); outcome != kvwatch.Applied {
+		t.Fatalf("the window write of k into the copy came to outcome %d, want Applied (%d)", outcome, kvwatch.Applied)
+	}
+	r.answerFromAFollowerAt(0)
+	r.paused.held.let()
+	eventually(t, "the read to wait for k past its scan's end", func() bool { return kvwatch.Waiting(r.w) })
+	_, behind := testnats.Start(t)
+	bucket(t, behind)
+	r.streams.conn.Store(testnats.Connect(t, behind))
+	r.streams.answerState(func(read streamRead) (jetstream.Stream, error) { return read() })
+	r.now.advance(kvwatch.ScanIdleTimeout)
+	r.timers.lastIdle(t).fire()
+	eventually(t, "the read to be read again, or to complete", func() bool {
+		return len(r.timers.armed(readAgainAfter)) == 1 || r.cache.targetDone()
+	})
+	if r.cache.targetDone() || !r.cache.has("k") {
+		t.Fatalf("after the late list the read completed %v, and its copy holds %v; want it read again with k, which the bucket held from its window write on",
+			r.cache.targetDone(), r.cache.keyList())
+	}
+}
+
 type pausedRead struct {
 	other   bus.KeyValue
 	paused  *pausedWatch

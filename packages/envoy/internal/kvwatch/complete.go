@@ -74,14 +74,14 @@ func (w *Watcher) expireWait(generation uint64, read Read, got *deliveries) {
 		return
 	}
 	cause := unsettledCause
-	switch check, _ := w.confirmStream(generation); check {
+	switch check, state := w.confirmStream(generation); check {
 	case streamReplaced:
 		w.endWait(generation)
 		return
 	case streamUnread:
 		cause = unconfirmedCause
 	case streamSame:
-		if len(got.owed) > 0 && w.endsAtList(generation, read, max(got.settle, got.last), got) {
+		if len(got.owed) > 0 && w.endsAtList(generation, read, max(got.settle, got.last, state.LastSeq), got) {
 			return
 		}
 	}

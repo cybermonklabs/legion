@@ -146,7 +146,9 @@ func TestAReadKeepsAWriteThatLandedAfterItsConsumerWasMade(t *testing.T) {
 			if err != nil {
 				t.Fatalf("read the bucket's stream state: %v", err)
 			}
-			awaitSent(t, kv.Streams(), nil, state.LastSeq)
+			if err := awaitSent(testwait.Context(t), kv.Streams(), nil, state.LastSeq); err != nil {
+				t.Fatal(err)
+			}
 			if err := kv.Delete(deletedFromTheBucket); err != nil {
 				t.Fatalf("delete %s from the bucket: %v", deletedFromTheBucket, err)
 			}

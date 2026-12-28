@@ -77,8 +77,18 @@ func (w *Watcher) advanceWait(generation uint64, read Read, idle chan<- struct{}
 		return false
 	case got.passed():
 		return w.awaitOwed(generation, read, idle, got)
+	case len(got.owed) == 0:
+		w.awaitNewest(generation)
 	}
 	return true
+}
+
+func (w *Watcher) awaitNewest(generation uint64) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if generation == w.generation {
+		w.waitOwed = false
+	}
 }
 
 func (w *Watcher) awaitOwed(generation uint64, read Read, idle chan<- struct{}, got *deliveries) (waits bool) {

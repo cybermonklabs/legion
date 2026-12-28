@@ -166,7 +166,6 @@ func (p *pending) all() []*pendingWait {
 }
 
 type pausedWatch struct {
-	t       *testing.T
 	ctx     context.Context
 	held    *heldCreate
 	streams jetstream.JetStream
@@ -176,7 +175,7 @@ type pausedWatch struct {
 }
 
 func newPausedWatch(t *testing.T, streams jetstream.JetStream) *pausedWatch {
-	return &pausedWatch{t: t, ctx: testwait.Context(t), held: newHeldCreate(t), streams: streams}
+	return &pausedWatch{ctx: testwait.Context(t), held: newHeldCreate(t), streams: streams}
 }
 
 func (p *pausedWatch) step() watchStep {
@@ -193,8 +192,10 @@ func (p *pausedWatch) stepOnceSent(keys string, sequence uint64, made func()) wa
 		if err == nil {
 			made()
 			if sequence != 0 {
-				awaitSent(p.t, p.streams, before, sequence)
+				err = p.awaitSent(ctx, before, sequence)
 			}
+		}
+		if err == nil {
 			err = p.pause(ctx, before)
 		}
 		close(p.held.created)
@@ -256,21 +257,27 @@ func (p *pausedWatch) resume(t *testing.T) {
 	}
 }
 
-func awaitSent(t *testing.T, streams jetstream.JetStream, before []string, sequence uint64) {
-	t.Helper()
-	ctx := testwait.Context(t)
+func (p *pausedWatch) awaitSent(ctx context.Context, before []string, sequence uint64) error {
+	ctx, cancel := p.bounded(ctx)
+	defer cancel()
+	return awaitSent(ctx, p.streams, before, sequence)
+}
+
+func awaitSent(ctx context.Context, streams jetstream.JetStream, before []string, sequence uint64) error {
 	stream, err := streams.Stream(ctx, "KV_"+testBucketName)
 	if err != nil {
-		t.Fatalf("read the bucket's stream: %v", err)
+		return err
 	}
-	eventually(t, fmt.Sprintf("the watch's consumer to have sent record %d", sequence), func() bool {
-		for info := range stream.ListConsumers(ctx).Info() {
-			if !slices.Contains(before, info.Name) && info.Delivered.Stream >= sequence {
-				return true
-			}
+	for sent := false; !sent; testwait.Pause(5 * time.Millisecond) {
+		lister := stream.ListConsumers(ctx)
+		for info := range lister.Info() {
+			sent = sent || !slices.Contains(before, info.Name) && info.Delivered.Stream >= sequence
 		}
-		return false
-	})
+		if err := lister.Err(); err != nil {
+			return fmt.Errorf("wait for the watch's consumer to send record %d: %w", sequence, err)
+		}
+	}
+	return nil
 }
 
 type unexpectedConsumers struct{ names []string }
