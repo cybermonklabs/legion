@@ -146,6 +146,13 @@ func (p *coldProxy) text() string {
 
 func coldRefusing(t *testing.T, rig *coldRig, refuse func(path string) bool) *coldProxy {
 	t.Helper()
+	return coldRefusingWith(t, rig, http.StatusBadGateway, `{"message":"Bad Gateway"}`, refuse)
+}
+
+// coldRefusingWith is a proxy of the stand-in GitHub that answers each path refuse names with
+// status and body, and passes every other request through, recording each path it is asked.
+func coldRefusingWith(t *testing.T, rig *coldRig, status int, body string, refuse func(path string) bool) *coldProxy {
+	t.Helper()
 	target, err := url.Parse(rig.github.counter.URL())
 	if err != nil {
 		t.Fatalf("read the stand-in GitHub's address: %v", err)
@@ -157,8 +164,8 @@ func coldRefusing(t *testing.T, rig *coldRig, refuse func(path string) bool) *co
 		proxy.asked = append(proxy.asked, r.URL.Path)
 		proxy.mu.Unlock()
 		if refuse(r.URL.Path) {
-			w.WriteHeader(http.StatusBadGateway)
-			_, _ = fmt.Fprint(w, `{"message":"Bad Gateway"}`)
+			w.WriteHeader(status)
+			_, _ = fmt.Fprint(w, body)
 			return
 		}
 		through.ServeHTTP(w, r)
@@ -166,6 +173,13 @@ func coldRefusing(t *testing.T, rig *coldRig, refuse func(path string) bool) *co
 	testcleanup.Add(t, server.Close)
 	proxy.url = server.URL
 	return proxy
+}
+
+// tookExactly counts the requests of path itself.
+func (p *coldProxy) tookExactly(path string) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(slices.DeleteFunc(slices.Clone(p.asked), func(asked string) bool { return asked != path }))
 }
 
 func coldRefusingPath(t *testing.T, rig *coldRig, path string, times int) *coldProxy {
@@ -440,6 +454,67 @@ func TestAResultWriteReadsItsCommitsPullRequestsOnceAndNeverRefusesForThem(t *te
 			coldNoSends(t, read)
 			if !row.answer {
 				coldStands(t, read, "k1", result, commit, "other_commit", "")
+			}
+		})
+	}
+}
+
+// TestASecondResultWriteSendsNoReadGitHubRefusedTheFirst: GitHub refuses the pull requests of a
+// result's commit, with a 403, or with a 404 in a repository it answers (one read of the repository
+// follows that 404 and tells it is the commit's). The first write's read-through stores that
+// refusal as the GET's settles store one, under the write's own log id: repository_unreadable, or
+// commit_not_found. A second write at the same commit finds the refusal stored and sends GitHub no
+// read of the commit's pull requests and no read of the repository. It fails at a write that stores
+// a refusal as read_failed, or that asks GitHub again on every write.
+func TestASecondResultWriteSendsNoReadGitHubRefusedTheFirst(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		status  int
+		body    string
+		refusal string
+		probes  int
+	}{
+		{"a 403 for the commit's pull requests", http.StatusForbidden, `{"message":"Resource not accessible by integration"}`, "repository_unreadable", 0},
+		{"a 404 for the commit's pull requests in a repository GitHub answers", http.StatusNotFound, `{"message":"Not Found"}`, "commit_not_found", 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newColdRig(t)
+			c := seedColdCase(t, coldFixture{rig: rig, repo: coldRepo, openHead: true})
+			commit := rig.github.stray(coldRepo)
+			pulls := "/repos/" + coldRepo + "/commits/" + commit + "/pulls"
+			repository := "/repos/" + coldRepo
+			proxy := coldRefusingWith(t, rig, row.status, row.body, func(asked string) bool { return asked == pulls })
+			writer := rig.recorder(t, func(options *testServerOptions) { options.githubAPIBase = proxy.url })
+			writer.record(t, c.a, "k1", c.h, "the write of k1's pass at the issue's open head").recorded(t)
+			before := proxy.tookExactly(repository)
+			first := writer.record(t, c.a, "k1", commit, "the first write at a commit whose pull requests GitHub refuses")
+			first.recorded(t)
+			if asked := proxy.tookExactly(pulls); asked != 1 {
+				t.Fatalf("%s asked GitHub for %s %d times, want once; it asked %s", first.what, pulls, asked, proxy.text())
+			}
+			if probes := proxy.tookExactly(repository) - before; probes != row.probes {
+				t.Errorf("%s read %s %d times, want %d; it asked %s", first.what, repository, probes, row.probes, proxy.text())
+			}
+			var reason, refusal, by string
+			if err := rig.database.Pool.QueryRow(t.Context(), `
+				select coalesce(unread_reason, ''), coalesce(refusal, ''), coalesce(failed_by, '')
+				from commit_pull_coverage where repo = lower($1) and sha = $2
+			`, coldRepo, commit).Scan(&reason, &refusal, &by); err != nil {
+				t.Fatalf("read the stored coverage of %s's pull requests: %v", commit, err)
+			}
+			if reason != "read_refused" || refusal != row.refusal || by != first.logID {
+				t.Errorf("%s stored the coverage of %s unread for %q (refusal %q) by %q, want read_refused (%s) by the write's log id %s",
+					first.what, commit, reason, refusal, by, row.refusal, first.logID)
+			}
+			second := writer.record(t, c.a, "k1", commit, "the second write at the same commit")
+			second.recorded(t)
+			if asked := proxy.tookExactly(pulls); asked != 1 {
+				t.Errorf("%s asked GitHub for %s again: %d reads in all, want the first write's one; it asked %s", second.what, pulls, asked, proxy.text())
+			}
+			if probes := proxy.tookExactly(repository) - before; probes != row.probes {
+				t.Errorf("after %s %s was read %d times, want the first write's %d; it asked %s", second.what, repository, probes, row.probes, proxy.text())
 			}
 		})
 	}

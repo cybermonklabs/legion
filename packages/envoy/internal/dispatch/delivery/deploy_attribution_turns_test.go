@@ -3,6 +3,7 @@ package delivery
 import (
 	"net/http"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -51,6 +52,11 @@ func TestAPullRequestWhosePairCannotBeAnsweredTakesItsTurn(t *testing.T) {
 	t.Parallel()
 	rig := newAttributionRig(t)
 	pool, ctx := rig.pool, rig.ctx
+	var probes atomic.Int32
+	rig.github.handle("GET /repos/acme/widgets", func(w http.ResponseWriter, _ *http.Request) {
+		probes.Add(1)
+		mustEncode(t, w, map[string]any{"full_name": "acme/widgets", "default_branch": "main"})
+	})
 
 	merged := time.Now().Add(-48 * time.Hour)
 	const blocked = 60
@@ -99,6 +105,16 @@ func TestAPullRequestWhosePairCannotBeAnsweredTakesItsTurn(t *testing.T) {
 		t.Fatalf("the first pass read commits %d times in all, want once: the deploy's commit, once", total)
 	}
 	blockedAttributed("after the first pass")
+	if got := probes.Load(); got != 0 {
+		t.Errorf("the first pass read the repository %d times, want none: the read of the deploy's commit tells the compare's 404 apart", got)
+	}
+	for _, number := range []int{1, blocked} {
+		pair := MissingFact{Kind: FactHolds, Repo: "acme/widgets", Commit: unanswerable, Merge: commitNumbered(1000 + number)}
+		if refusal := refusalIfStored(t, ctx, pool, pair); refusal != string(RefusedCommitNotFound) {
+			t.Errorf("after the first pass the pair of #%d stores the refusal %q, want %s: GitHub holds the deploy's commit and answered the compare 404",
+				number, refusal, RefusedCommitNotFound)
+		}
+	}
 	first := turnsEnded(t, rig)
 	if len(first) != blocked {
 		t.Fatalf("after the first pass %d pull requests record the end of a turn at an unknown pair, want the %d blocked ones", len(first), blocked)
@@ -126,8 +142,11 @@ func TestAPullRequestWhosePairCannotBeAnsweredTakesItsTurn(t *testing.T) {
 	if got := changes(); got != logged {
 		t.Errorf("the second pass logged %d changes of a row, want none: attribution_tried_at is no field of a view", got-logged)
 	}
-	if total, _ := rig.compares.calls(); total != 2*(blocked+1) {
-		t.Fatalf("the second pass asked %d compares, want %d, one for each blocked pull request", total-(blocked+1), blocked+1)
+	if total, _ := rig.compares.calls(); total != blocked+2 {
+		t.Fatalf("the second pass asked %d compares, want 1, of #%d alone: each blocked pull request's pair is a refusal the first pass stored", total-(blocked+1), untried)
+	}
+	if got := probes.Load(); got != 0 {
+		t.Errorf("the two passes read the repository %d times, want none", got)
 	}
 	if _, total := rig.commits.reads("acme/widgets", unanswerable); total != 2 {
 		t.Fatalf("the two passes read commits %d times in all, want twice: the deploy's commit, once each", total)

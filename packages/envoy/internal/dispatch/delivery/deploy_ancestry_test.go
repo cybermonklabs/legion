@@ -132,6 +132,7 @@ func (c *commitReads) reads(repo, commit string) (reads, total int) {
 type attributionRig struct {
 	ctx      context.Context
 	pool     *store.Pool
+	github   *fakeGitHub
 	compares *compareAnswers
 	commits  *commitReads
 	r        *Reconcile
@@ -142,7 +143,7 @@ func newAttributionRig(t *testing.T) *attributionRig {
 	seedDeliverySettings(t, ctx, pool)
 	fake := newFakeGitHub(t)
 	return &attributionRig{
-		ctx: ctx, pool: pool, compares: newCompareAnswers(t, fake), commits: newCommitReads(fake),
+		ctx: ctx, pool: pool, github: fake, compares: newCompareAnswers(t, fake), commits: newCommitReads(fake),
 		r: NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()),
 	}
 }

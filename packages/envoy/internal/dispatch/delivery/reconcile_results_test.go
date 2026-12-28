@@ -303,6 +303,8 @@ func TestAnOnBranchRefusalAtAnOldTipIsReadAgainAtTheNewTip(t *testing.T) {
 
 // A writer that cannot read an on-branch fact at the branch's new tip stores it unread there, over a
 // refusal stored at the old tip, so the read names the writer's failure and not the old refusal.
+// The refusal at the old tip is the compare's 404 in a repository GitHub answers: the repair reads
+// the repository once after that 404, and the fake answers and counts that read.
 func TestAnUnreadStoreAtANewTipReplacesAnOnBranchRefusalAtTheOldTip(t *testing.T) {
 	t.Parallel()
 	const (
@@ -319,9 +321,17 @@ func TestAnUnreadStoreAtANewTipReplacesAnOnBranchRefusalAtTheOldTip(t *testing.T
 	fake.handle("GET /repos/acme/widgets/compare/"+tip1+"..."+commit, func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, "not found", http.StatusNotFound)
 	})
+	var probes atomic.Int32
+	fake.handle("GET /repos/acme/widgets", func(w http.ResponseWriter, _ *http.Request) {
+		probes.Add(1)
+		mustEncode(t, w, map[string]any{"full_name": repo, "default_branch": "main"})
+	})
 	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
 	if err := reconcile.reconcileResultsReads(WithReadID(ctx, "repair-9")); err != nil {
 		t.Fatalf("repair pass at the first tip: %v", err)
+	}
+	if got := probes.Load(); got != 1 {
+		t.Errorf("the repair read the repository %d times after the compare's 404, want once", got)
 	}
 	if read := requireOnBranch(t, ctx, pool, repo, "main", commit, OnBranchUnread); read.Reason != ReadRefused || read.Refusal != "commit_not_found" {
 		t.Fatalf("stored answer at the first tip = %+v, want a refusal for commit_not_found", read)
