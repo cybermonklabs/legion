@@ -5,12 +5,14 @@ package apptest
 
 import (
 	"context"
+	"net/http"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
+	"github.com/sjawhar/envoy/internal/dispatch/app/humadoc"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -35,6 +37,7 @@ type Option func(*settings)
 
 type settings struct {
 	modules     []app.Module
+	sets        []*routing.Set
 	noTestHooks bool
 }
 
@@ -43,28 +46,56 @@ func WithModule(module app.Module) Option {
 	return func(set *settings) { set.modules = append(set.modules, module) }
 }
 
+// WithSet adds set, the operations that a module of WithModule declares, to New's copy of the list of
+// sets, so that the served document states them and an unbound one is refused.
+func WithSet(set *routing.Set) Option {
+	return func(chosen *settings) { chosen.sets = append(chosen.sets, set) }
+}
+
 // WithoutTestHooks composes the server a deployment serves, with no test hook.
 func WithoutTestHooks() Option {
 	return func(set *settings) { set.noTestHooks = true }
 }
 
-// New composes the API over the module list as each option changes it, failing the test on a
-// fault of the composition, then mounts the router on a recording mux and waits for the API's
-// background work once the test's lifetime has ended.
+// New composes the API once over the module list as each option changes it, for the router's own
+// dependencies, failing the test on a fault of the composition, then mounts the router on a
+// recording mux and waits for the API's background work once the test's lifetime has ended.
 func New(t testing.TB, options ...Option) Server {
 	t.Helper()
-	set := settings{modules: app.Modules()}
+	set := settings{modules: app.Modules(), sets: humadoc.Sets()}
 	for _, option := range options {
 		option(&set)
 	}
-	composed, faults := app.Compose(set.modules, api.Deps{TestHooksEnabled: !set.noTestHooks})
-	if len(faults) > 0 {
-		t.Fatalf("the composition refused the module list: %s", strings.Join(faults, "; "))
+	var composition app.Composition
+	mount := func(mux api.RouteMux, lifetime context.Context, deps api.Deps) api.Background {
+		composition = app.BuildSets(set.modules, set.sets, deps)
+		if len(composition.Faults) > 0 {
+			t.Fatalf("the composition refused the module list: %s", strings.Join(composition.Faults, "; "))
+		}
+		return composition.Mount(mux, lifetime)
 	}
 	mux := &routing.RecordingMux{}
-	background := routes.MountOn(appContext(t, !set.noTestHooks), mux, app.MountModules(set.modules), roles.All)
+	background := routes.MountOn(appContext(t, !set.noTestHooks), mux, mount, roles.All)
 	testcleanup.Add(t, background.Wait)
-	return Server{Mux: mux, Modules: set.modules, Composed: composed}
+	return Server{Mux: mux, Modules: set.modules, Composed: composition.Routes}
+}
+
+// StartRefusal is what a server composed over modules with deps refuses to start with, and "" where
+// it starts.
+func StartRefusal(t testing.TB, modules []app.Module, deps api.Deps) (refusal string) {
+	t.Helper()
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			words, worded := recovered.(string)
+			if !worded {
+				t.Fatalf("the server's start panicked with %v, want a refusal in words", recovered)
+			}
+			refusal = words
+		}
+	}()
+	background := app.MountModules(modules)(http.NewServeMux(), t.Context(), deps)
+	testcleanup.Add(t, background.Wait)
+	return ""
 }
 
 func appContext(t testing.TB, testHooks bool) *routes.AppContext {

@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -300,7 +301,9 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 			}
 		}()
 		var keepsFailure atomic.Bool
-		runs := context.WithValue(detached, requestKeyClaimKey{}, claim)
+		// The key keeps this run's answer whether or not its client waited for it, so a failure in it
+		// is never the client's close, as keyedAnswer hides it from the writer form.
+		runs := context.WithValue(accesslog.HideClientClose(detached), requestKeyClaimKey{}, claim)
 		runs = context.WithValue(runs, keepKeyedFailureKey{}, &keepsFailure)
 		runs = store.WithBeforeCommit(runs, markRequestKeyCommitted(claim, &running))
 		if prepared.inspectErr != nil {
@@ -415,17 +418,11 @@ func requestKeyLogin(actor model.Actor, human bool) string {
 	}
 }
 
+// PatternWildcards is routing.PatternWildcards: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
 func PatternWildcards(pattern string) []string {
-	var names []string
-	for segment := range strings.SplitSeq(pattern, "/") {
-		if len(segment) < 3 || segment[0] != '{' || segment[len(segment)-1] != '}' {
-			continue
-		}
-		if name := strings.TrimSuffix(segment[1:len(segment)-1], "..."); name != "$" {
-			names = append(names, name)
-		}
-	}
-	return names
+	return routing.PatternWildcards(pattern)
 }
 
 func writeRequestFields(digest hash.Hash, r *http.Request, method, pattern string, wildcards []string) {

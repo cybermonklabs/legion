@@ -13,35 +13,47 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"golang.org/x/text/language"
 	"golang.org/x/text/message"
 )
 
-type WriteScope string
+// WriteScope is routing.WriteScope: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+type WriteScope = routing.WriteScope
 
-const (
-	ScopeProject    WriteScope = "project"
-	ScopeSession    WriteScope = "session"
-	ScopeDeployment WriteScope = "deployment"
-	// withinProjectScope passes the row through by this class rather than by a name it compares.
-	ScopeProjectInBody WriteScope = "project-in-body"
-	// answer belongs to, so the project check passes it through (withinProjectScope) and this
-	ScopeNoWrite WriteScope = "no-write"
-)
+// ScopeProject is routing.ScopeProject: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const ScopeProject = routing.ScopeProject
 
-type IDRoute struct {
-	Kind            string
-	WithinIssue     bool
-	Blocks          bool
-	NotFound        apicode.Code
-	NotFoundMessage string
-	NoNotFound      bool
-	BlockNotFound   apicode.Code
-	Reason          string
-}
+// ScopeSession is routing.ScopeSession: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const ScopeSession = routing.ScopeSession
+
+// ScopeDeployment is routing.ScopeDeployment: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const ScopeDeployment = routing.ScopeDeployment
+
+// ScopeProjectInBody is routing.ScopeProjectInBody: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const ScopeProjectInBody = routing.ScopeProjectInBody
+
+// ScopeNoWrite is routing.ScopeNoWrite: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const ScopeNoWrite = routing.ScopeNoWrite
+
+// IDRoute is routing.IDRoute: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+type IDRoute = routing.IDRoute
 
 func resolves(route IDRoute) bool { return route.Kind != "" || route.Blocks }
 
@@ -87,7 +99,10 @@ func undecidedIDRoutes(routes []apiRoute) []string {
 	return slices.Compact(undecided)
 }
 
-type Scopes []string
+// Scopes is routing.Scopes: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+type Scopes = routing.Scopes
 
 var (
 	v2PersonScope  = routeScopeSet{model.ScopePerson}
@@ -95,22 +110,20 @@ var (
 	settingsScope  = routeScopeSet{model.ScopeSettings}
 )
 
-// ScopeRule is the rule that admits a credential lacking the scopes of a route's caller kind: none
-// (NoScopeRule), where the scopes alone decide, or the rule of a project's registered Legion
-// controller (ControllerRule, controller_rule.go).
-type ScopeRule uint8
+// ScopeRule is routing.ScopeRule: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+type ScopeRule = routing.ScopeRule
 
-const (
-	NoScopeRule ScopeRule = iota
-	ControllerRule
-)
+// NoScopeRule is routing.NoScopeRule: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const NoScopeRule = routing.NoScopeRule
 
-func (rule ScopeRule) String() string {
-	if rule == ControllerRule {
-		return "controller"
-	}
-	return ""
-}
+// ControllerRule is routing.ControllerRule: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const ControllerRule = routing.ControllerRule
 
 type routeDecl struct {
 	Method      string
@@ -364,8 +377,24 @@ func threadPageDescription(entries, filters string) string {
 		contracts.MaxThreadPageLimit, contracts.DefaultThreadPageLimit, entries, filters)
 }
 
+// routes is every route of the server: the operations of modules that the composition holds, and
+// each row of package api's table whose route no operation serves.
 func (s *server) routes() []apiRoute {
-	declared := s.registries().sortedDeclarations()
+	operations := composedOperations(s.deps.Routes)
+	served := operationsByName(operations)
+	table := slices.DeleteFunc(s.tableRoutes(), func(row apiRoute) bool {
+		_, moved := served[row.Method+" "+row.Pattern]
+		return moved
+	})
+	routes := append(table, operations...)
+	if faults := stampRoutes(routes, s.deps.routeRegistries().sortedDeclarations()); len(faults) > 0 {
+		panic(strings.Join(faults, "; "))
+	}
+	return routes
+}
+
+func (s *server) tableRoutes() []apiRoute {
+	declared := s.deps.routeRegistries().sortedDeclarations()
 	rows := s.registeredRows()
 	size := 2 * len(rows)
 	for index := range declared {
@@ -390,14 +419,25 @@ func (s *server) routes() []apiRoute {
 			}
 		}
 	}
-	computations := map[string]bool{}
 	for _, row := range rows {
-		if row.row.Kind == kindComputation {
-			computations[row.row.Method+" "+row.row.Pattern] = true
-		}
 		for _, route := range mountRow(row.row) {
 			route.ref = row.ref
 			routes = append(routes, route)
+		}
+	}
+	return routes
+}
+
+// stampRoutes gives each route of routes what other routes and the declarations of declared decide
+// for it: that it stores nothing, the sentences its class adds to its description, the approve
+// policy and the delegation policy. A /api/v1 declaration decides the two policies for its /api/v2
+// successor, which can be a module's operation, so routes is a server's whole list. It answers why
+// a policy could not be given.
+func stampRoutes(routes []apiRoute, declared []registeredDecl) []string {
+	computations := map[string]bool{}
+	for _, route := range routes {
+		if route.columns && route.Version == apiV2 && route.Kind == kindComputation {
+			computations[route.Method+" "+strings.TrimPrefix(route.Pattern, versionPrefix(apiV2))] = true
 		}
 	}
 	for index, route := range routes {
@@ -409,17 +449,17 @@ func (s *server) routes() []apiRoute {
 		if !route.decoded() {
 			routes[index].Description += AsOfDescription(route.Read, route.AbsentFields)
 		}
-		if route.Caller.alternative() == controllerRule {
+		if callerRuleAlternative(route.Caller) == controllerRule {
 			routes[index].Description += controllerRuleText
 		}
 	}
 	if faults := applyApprovePolicy(routes, approveList(declared)); len(faults) > 0 {
-		panic("api: the route table's approve list is an invalid mapping: " + strings.Join(faults, "; "))
+		return []string{"api: the route table's approve list is an invalid mapping: " + strings.Join(faults, "; ")}
 	}
 	if faults := applyDelegationPolicy(routes, declared); len(faults) > 0 {
-		panic("api: the route table's delegation list is an invalid mapping: " + strings.Join(faults, "; "))
+		return []string{"api: the route table's delegation list is an invalid mapping: " + strings.Join(faults, "; ")}
 	}
-	return routes
+	return nil
 }
 
 type registeredDecl struct {
@@ -444,7 +484,7 @@ func (pair routeRegistries) sortedDeclarations() []registeredDecl {
 }
 
 func (s *server) registeredRows() []registeredRow {
-	registry := s.registries().api
+	registry := s.deps.routeRegistries().api
 	builders := registry.rowBuilders()
 	rows := make([]registeredRow, 0, len(builders))
 	for index, build := range builders {
@@ -485,8 +525,8 @@ func routeIndexEntries(routes []apiRoute) []routeIndexEntry {
 		entries[index] = routeIndexEntry{
 			Method:      route.Method,
 			Path:        route.Pattern,
-			Auth:        route.Caller.auth(),
-			Scopes:      route.Caller.scopes(),
+			Auth:        callerRuleAuth(route.Caller),
+			Scopes:      callerRuleScopes(route.Caller),
 			Description: route.Description,
 		}
 	}

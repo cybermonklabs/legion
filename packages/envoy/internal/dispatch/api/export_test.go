@@ -13,6 +13,20 @@ func SetComposition(mount func(RouteMux, context.Context, Deps) Background, rout
 	composedByApp = composition{Mount: mount, Routes: routes}
 }
 
+// WithFrozenHandlerKey is deps for a server whose registries declare the route named name, its
+// method and its pattern, with key in place of its handler.
+func WithFrozenHandlerKey(t testing.TB, deps Deps, name string, key HandlerKey) Deps {
+	t.Helper()
+	declared := packageRegistries().declarations()
+	index := slices.IndexFunc(declared, func(route routeDecl) bool { return route.Method+" "+route.Pattern == name })
+	if index < 0 {
+		t.Fatalf("no route file declares %s", name)
+	}
+	declared[index].Handler, declared[index].HandlerKey = nil, key
+	deps.registries = withRouteRegistry(declared)
+	return deps
+}
+
 // GoingExempt is why the going catalogue leaves the route's write out, as its declaration states
 // it, empty where it states none.
 func GoingExempt(route Route) string { return route.route.GoingExempt }
@@ -30,7 +44,7 @@ func GoingToolsLeftOut() []string {
 func RouteDescription(route Route) string { return route.route.Description }
 
 // CallerAuth is the auth the route indexes print for a caller rule.
-func CallerAuth(rule Caller) string { return rule.auth() }
+func CallerAuth(rule Caller) string { return callerRuleAuth(rule) }
 
 // GoingBoundWrites is each tool whose /api/v1 rows of the going table bind a route of routes,
 // sorted, by the "<method> <pattern>" of that route at /api/v1, and each tool whose row names no
@@ -63,7 +77,7 @@ func declarationsOf(routes []apiRoute) []routeDecl {
 	var declared []routeDecl
 	seen := map[RouteRef]bool{}
 	for _, route := range routes {
-		if route.ref.row || seen[route.ref] {
+		if route.ref.row || route.ref.namesOperation() || seen[route.ref] {
 			continue
 		}
 		seen[route.ref] = true

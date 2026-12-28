@@ -212,7 +212,7 @@ func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
 				visits.add(route)
 
 				missingScope := ""
-				for _, scope := range route.Caller.scopes() {
+				for _, scope := range callerRuleScopes(route.Caller) {
 					if missingScope == "" && !credential.Holds(scope) {
 						missingScope = scope
 					}

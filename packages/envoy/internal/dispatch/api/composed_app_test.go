@@ -9,12 +9,12 @@ import (
 
 func init() {
 	api.SetComposition(app.MountAPI, func(deps api.Deps) []api.Route {
-		composed, faults := app.Compose(app.Modules(), deps)
-		if len(faults) > 0 {
-			panic("the composition refused the module list: " + strings.Join(faults, "; "))
+		composition := app.Build(app.Modules(), deps)
+		if len(composition.Faults) > 0 {
+			panic("the composition refused the module list: " + strings.Join(composition.Faults, "; "))
 		}
-		routes := make([]api.Route, len(composed))
-		for index, route := range composed {
+		routes := make([]api.Route, len(composition.Routes))
+		for index, route := range composition.Routes {
 			routes[index] = route.Route
 		}
 		return routes
