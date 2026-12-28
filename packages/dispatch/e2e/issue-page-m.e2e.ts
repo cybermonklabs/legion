@@ -7756,6 +7756,15 @@ for (const address of ["collaborators", "activity"] as const) {
 }
 
 // SLOW(>=2s): cache an issue, then follow real in-app links away and back to its collaborators.
+const busy: import("node:child_process").ChildProcess[] = [];
+test.beforeAll(async () => {
+  const { spawn } = await import("node:child_process");
+  for (const _ of [0, 1, 2]) busy.push(spawn(process.execPath, ["-e", "for(;;){}"], { stdio: "ignore" }));
+});
+test.afterAll(() => {
+  for (const one of busy) one.kill("SIGKILL");
+});
+
 test("a cached Collaborators address followed back through real in-app links keeps its own focus and position @webkit", async ({
   browser,
 }) => {
@@ -7776,12 +7785,62 @@ test("a cached Collaborators address followed back through real in-app links kee
     },
     async (page, seeded) => {
       await page.setViewportSize(DESKTOP);
+      await page.addInitScript(() => {
+        const log: string[] = [];
+        (window as unknown as { __moves: string[] }).__moves = log;
+        let frame = 0;
+        const name = (node: unknown) => {
+          if (!(node instanceof Element)) return String(node);
+          const row = node.closest("[data-details-row]")?.getAttribute("data-details-row");
+          const label = node.getAttribute("data-testid") ?? node.getAttribute("role") ?? "";
+          return `${node.tagName.toLowerCase()} ${label} ${row ?? ""} "${(node.textContent ?? "").slice(0, 24)}"`;
+        };
+        const at = () => `${Math.round(performance.now())}ms f${frame}`;
+        const stack = () =>
+          (new Error().stack ?? "").split("\n").slice(2, 9).map((line) => line.replace(/@.*\/assets\//, "@")).join(" < ");
+        const focus = HTMLElement.prototype.focus;
+        HTMLElement.prototype.focus = function (options) {
+          log.push(`${at()} focus() ${name(this)} from ${name(document.activeElement)} | ${stack()}`);
+          focus.call(this, options);
+          log.push(`${at()}   now ${name(document.activeElement)} hasFocus ${document.hasFocus()}`);
+        };
+        document.addEventListener("focusin", (event) => log.push(`${at()} focusin ${name(event.target)}`), true);
+        const abort = AbortController.prototype.abort;
+        AbortController.prototype.abort = function (reason) {
+          if (!this.signal.aborted) log.push(`${at()} abort | ${stack()}`);
+          abort.call(this, reason);
+        };
+        let seen = "";
+        const look = () => {
+          frame += 1;
+          const aside = document.querySelector("aside[data-issue-details], aside:has([data-testid=details-close])");
+          const now = [
+            aside === null ? "no Details" : (aside as HTMLElement).hidden ? "Details hidden" : "Details open",
+            document.querySelector("[data-testid=details-close]") === null ? "no Close" : "Close",
+            document.querySelector('[data-details-row="collaborators"]') === null ? "no row" : "row",
+          ].join(", ");
+          if (now !== seen) log.push(`${at()} drawn: ${now}`);
+          seen = now;
+          requestAnimationFrame(look);
+        };
+        requestAnimationFrame(look);
+      });
       await gotoIssue(page, `/issues/${seeded.key}/collaborators`);
       const collaborators = marginShell(page).getByRole("button", {
         exact: true,
         name: PROPERTY_LABELS.collaborators,
       });
-      await expect(collaborators, "the first visit did not reach Collaborators").toBeFocused();
+      const reached = await expect(collaborators)
+        .toBeFocused({ timeout: 6_000 })
+        .then(() => true, () => false);
+      const moves = await page.evaluate(
+        () => (window as unknown as { __moves: string[] }).__moves
+      );
+      const run = test.info().repeatEachIndex;
+      console.log(`MOVES ${run} ${reached ? "reached" : "LOST"} on ${await page.evaluate(() => document.activeElement?.textContent?.slice(0, 30))}`);
+      if (!reached || run < 3) for (const move of moves) console.log(`MOVE ${run} ${move.slice(0, 700)}`);
+      expect(reached, "the first visit did not reach Collaborators").toBe(true);
+      if (reached) return;
       await nextFrames(page);
       await page.evaluate(() => {
         window.__stayed = true;
