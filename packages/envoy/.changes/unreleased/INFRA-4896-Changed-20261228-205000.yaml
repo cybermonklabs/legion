@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  A full-text search of the present now lists up to three issues first: issues whose titles hold at
+  least two thirds of the query's words, common words aside, with a small lift for an issue that is
+  neither done nor in icebox. A query that names an issue raises no other issue. The order of all
+  other hits, and every hit's `rank` value, stay as they were.
+time: 2026-12-28T20:50:00Z
+custom:
+  Issue: INFRA-4896
