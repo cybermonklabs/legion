@@ -70,22 +70,27 @@ func (p *heldProbes) Probe(time.Duration) error {
 
 type failsNextAcquire struct {
 	statementTracer
-	armed  atomic.Bool
-	asked  atomic.Int32
-	second chan struct{}
+	armed atomic.Bool
+	asked atomic.Int32
+	later chan struct{}
+}
+
+func newFailsNextAcquire() *failsNextAcquire {
+	return &failsNextAcquire{later: make(chan struct{}, 2)}
 }
 
 func (f *failsNextAcquire) TraceAcquireStart(ctx context.Context, _ *pgxpool.Pool, _ pgxpool.TraceAcquireStartData) context.Context {
 	if !f.armed.Load() {
 		return ctx
 	}
-	switch f.asked.Add(1) {
-	case 1:
+	if f.asked.Add(1) == 1 {
 		ended, cancel := context.WithDeadline(ctx, time.Time{})
 		cancel()
 		return ended
-	case 2:
-		close(f.second)
+	}
+	select {
+	case f.later <- struct{}{}:
+	default:
 	}
 	return ctx
 }
@@ -193,7 +198,9 @@ func TestAScanAnotherBatchsFailureEndsNamesNoNATSLostOnceItsConnectionIsReplaced
 }
 
 // TestAScanNamesNATSLostWhicheverOfItsLateProbesFails ends a scan while the probes of two batches are
-// out, and then fails one of them and answers the other.
+// out, and then fails one of them and answers the other. The batches record one after the other, so
+// the SQL of the first record says which of them ends first. A record that is out of time before it
+// has a connection sends no SQL, and the rows then differ in nothing that the scan's end depends on.
 func TestAScanNamesNATSLostWhicheverOfItsLateProbesFails(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -212,7 +219,7 @@ func TestAScanNamesNATSLostWhicheverOfItsLateProbesFails(t *testing.T) {
 				t.Fatalf("read the first batch's event: %v", err)
 			}
 			publisher := &heldProbes{asked: make(chan chan error)}
-			tracer := &failsNextAcquire{second: make(chan struct{})}
+			tracer := newFailsNextAcquire()
 			outbox := holding(t, Deps{Store: tracedStore(t, database, tracer), Publisher: publisher})
 			scanned := make(chan scanEnd, 1)
 			go func() { scanned <- outbox.scan(ctx, unfenced{}) }()
@@ -224,12 +231,10 @@ func TestAScanNamesNATSLostWhicheverOfItsLateProbesFails(t *testing.T) {
 
 			tracer.armed.Store(true)
 			outbox.wake <- struct{}{}
-			testwait.Until(t, "both batches to record with their probes unanswered", func() (int, bool) {
-				records := len(tracer.matching(batchRecord))
-				return records, records == 2
-			})
+			testwait.Receive(t, "one batch to ask for the connection of its record with its probe unanswered", tracer.later)
+			testwait.Receive(t, "the other batch to ask for the connection of its record with its probe unanswered", tracer.later)
 			ended := []chan error{first, second}
-			if !slices.Contains(tracer.matching(batchRecord)[0].args[2].([]int64), firstEvent) {
+			if records := tracer.matching(batchRecord); len(records) > 0 && !slices.Contains(records[0].args[2].([]int64), firstEvent) {
 				slices.Reverse(ended)
 			}
 			ended[row.ended] <- publisher.silentConnection.Probe(0)
@@ -247,12 +252,12 @@ func requireEndOnceAnotherBatchFails(t *testing.T, publisher *heldProbe, want sc
 	ctx := poolguard.WithTransactionTracking(testwait.Context(t))
 	answer := sync.OnceFunc(func() { close(publisher.answer) })
 	defer answer()
-	tracer := &failsNextAcquire{second: make(chan struct{})}
+	tracer := newFailsNextAcquire()
 	outbox, scanned := scanUntilItsProbe(ctx, t, tracedStore(t, messageToSend(t), tracer), publisher)
 
 	tracer.armed.Store(true)
 	outbox.wake <- struct{}{}
-	testwait.Receive(t, "the first batch to ask for the connection of its record with its probe unanswered", tracer.second)
+	testwait.Receive(t, "the first batch to ask for the connection of its record with its probe unanswered", tracer.later)
 	if publisher.changed != nil {
 		close(publisher.changed)
 	}
