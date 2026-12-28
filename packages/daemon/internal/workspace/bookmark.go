@@ -43,35 +43,21 @@ func addWorkspace(ctx context.Context, run Runner, workspace Workspace, log func
 		return err
 	}
 	local, origin := rows.local, rows.origin
-	var revision string
 	var setAside []string
+	if local.conflict && local.hasDeletedSide() && origin.tracked && !origin.present && !workspace.TaskCopy {
+		if setAside, err = undescribedMove(ctx, run, workspace, local); err != nil {
+			return err
+		}
+	}
+	if len(setAside) == 0 {
+		if err := workspaceBookmarkRefusal(workspace, rows); err != nil {
+			return err
+		}
+	}
+	var revision string
 	switch {
-	case local.conflict:
-		if local.hasDeletedSide() && origin.tracked && !origin.present && !workspace.TaskCopy {
-			if setAside, err = undescribedMove(ctx, run, workspace, local); err != nil {
-				return err
-			}
-		}
-		if len(setAside) == 0 {
-			return conflictRefusal(workspace, local, origin)
-		}
-	case local.present:
+	case local.present && !local.conflict:
 		revision = local.added[0]
-	case origin.conflict:
-		return fmt.Errorf("Remote bookmark %s is conflicted %s, which concurrent fetches leave; workspace %s was not created. Provision again: the next provisioning's fetch sets the row to origin's branch as it is then",
-			remote, origin.sides(), workspace.Dir)
-	case origin.present && origin.tracked:
-		refusal := fmt.Sprintf("Bookmark %s was deleted in the shared clone %s and the deletion never pushed, while %s is tracked at %s; workspace %s was not created. "+
-			"Restore it: %s. "+
-			"Cancel the deletion, and the next provisioning adopts origin's branch: %s",
-			workspace.Bookmark, cloneDir, remote, origin.added[0], workspace.Dir,
-			wayOut(cloneDir, "bookmark", "set", jjString(workspace.Bookmark), "-r", jjrevset.Origin(workspace.Bookmark)),
-			wayOut(cloneDir, "bookmark", "forget", exactName(workspace.Bookmark)))
-		if !workspace.TaskCopy {
-			refusal += fmt.Sprintf(". Start from %s instead: delete the branch on GitHub (the pull request's Delete branch button, or %s), and the next provisioning starts at %s",
-				workspace.DefaultBranch, deleteOnGitHub(workspace), workspace.DefaultBranch)
-		}
-		return errors.New(refusal)
 	case origin.present:
 		if _, err := runCheckedOnClone(ctx, run, cloneDir, "bookmark", "track", originRow(workspace.Bookmark)); err != nil {
 			return err
@@ -164,6 +150,34 @@ func undescribedMove(ctx context.Context, run Runner, workspace Workspace, local
 		commits = append(commits, id)
 	}
 	return commits, nil
+}
+
+func workspaceBookmarkRefusal(workspace Workspace, rows bookmarkRows) error {
+	local, origin := rows.local, rows.origin
+	remote := workspace.Bookmark + "@origin"
+	switch {
+	case local.conflict:
+		return conflictRefusal(workspace, local, origin)
+	case local.present:
+		return nil
+	case origin.conflict:
+		return fmt.Errorf("Remote bookmark %s is conflicted %s, which concurrent fetches leave; workspace %s was not created. Provision again: the next provisioning's fetch sets the row to origin's branch as it is then",
+			remote, origin.sides(), workspace.Dir)
+	case origin.present && origin.tracked:
+		refusal := fmt.Sprintf("Bookmark %s was deleted in the shared clone %s and the deletion never pushed, while %s is tracked at %s; workspace %s was not created. "+
+			"Restore it: %s. "+
+			"Cancel the deletion, and the next provisioning adopts origin's branch: %s",
+			workspace.Bookmark, workspace.Clone, remote, origin.added[0], workspace.Dir,
+			wayOut(workspace.Clone, "bookmark", "set", jjString(workspace.Bookmark), "-r", jjrevset.Origin(workspace.Bookmark)),
+			wayOut(workspace.Clone, "bookmark", "forget", exactName(workspace.Bookmark)))
+		if !workspace.TaskCopy {
+			refusal += fmt.Sprintf(". Start from %s instead: delete the branch on GitHub (the pull request's Delete branch button, or %s), and the next provisioning starts at %s",
+				workspace.DefaultBranch, deleteOnGitHub(workspace), workspace.DefaultBranch)
+		}
+		return errors.New(refusal)
+	default:
+		return nil
+	}
 }
 
 func conflictRefusal(workspace Workspace, local, origin bookmarkRow) error {
