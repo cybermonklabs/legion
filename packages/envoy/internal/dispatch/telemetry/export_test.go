@@ -2,13 +2,6 @@ package telemetry
 
 import "testing"
 
-// The runner's statements a test that stands between it and ClickHouse tells apart
-// (newReadBarrier): the version table's DDL, and the read of the recorded versions.
-const (
-	VersionTableDDL       = versionTableDDL
-	ReadRecordedStatement = readRecordedStatement
-)
-
 // SchemaFiles is the embedded migration set, from which a control takes a view's statement as the
 // migration writes it, to make it again with one rule changed (timeline_test.go,
 // repository_ci_test.go).

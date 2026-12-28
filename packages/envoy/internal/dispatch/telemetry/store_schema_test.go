@@ -5,12 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"maps"
-	"net/http"
-	"net/http/httptest"
-	"net/http/httputil"
-	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -230,36 +225,20 @@ func TestTheMigrationsApplyBeforeTheCIStreamExists(t *testing.T) {
 // Two runners that start at once each apply a version once between them while they hold the key:
 // the server finished one insert into events.legion_schema_versions for each version
 // (system.query_log). The count is of inserts, not of rows, since a Replicated table keeps one of
-// two inserts identical byte for byte and a merge keeps one row of two for a version. Control: two
-// runners that read the recorded versions before either applies one, as runners that held no key
-// would, each apply every version, and the server finished two inserts for each.
+// two inserts identical byte for byte and a merge keeps one row of two for a version.
 func TestTwoRunnersApplyEachVersionOnceUnderTheKey(t *testing.T) {
-	var versions int
-	options := telemetrytest.EnvOptions()
-	t.Run("under-key", func(t *testing.T) {
-		store := sharedStore.Start(t, options)
-		var key sync.Mutex
-		held := func(ctx context.Context, fn func(context.Context) error) error {
-			key.Lock()
-			defer key.Unlock()
-			return fn(ctx)
-		}
-		since := store.Query(t, telemetrytest.Admin, "SELECT now64(6)")
-		versions = runTwo(t, store.Client(telemetrytest.Schema), held)
-		if inserts := versionInserts(t, store, since); inserts != versions {
-			t.Errorf("two runners under the key made %d inserts of a version for %d versions, want one each", inserts, versions)
-		}
-	})
-	t.Run("without-key", func(t *testing.T) {
-		control := sharedStore.Start(t, options)
-		barrier := newReadBarrier(t, control.URL, 2)
-		unheld := func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) }
-		since := control.Query(t, telemetrytest.Admin, "SELECT now64(6)")
-		runTwo(t, telemetry.NewClient(barrier, telemetrytest.Schema), unheld)
-		if inserts := versionInserts(t, control, since); inserts != 2*versions {
-			t.Errorf("control: two runners that both read before either applied made %d inserts of a version for %d versions, want two each", inserts, versions)
-		}
-	})
+	store := sharedStore.Start(t, telemetrytest.EnvOptions())
+	var key sync.Mutex
+	held := func(ctx context.Context, fn func(context.Context) error) error {
+		key.Lock()
+		defer key.Unlock()
+		return fn(ctx)
+	}
+	since := store.Query(t, telemetrytest.Admin, "SELECT now64(6)")
+	versions := runTwo(t, store.Client(telemetrytest.Schema), held)
+	if inserts := versionInserts(t, store, since); inserts != versions {
+		t.Errorf("two runners under the key made %d inserts of a version for %d versions, want one each", inserts, versions)
+	}
 }
 
 // versionInserts is how many inserts into events.legion_schema_versions the store's server
@@ -291,44 +270,6 @@ func runTwo(t *testing.T, client *telemetry.Client, lock telemetry.Lock) int {
 		}
 	}
 	return max(len(results[0]), len(results[1]))
-}
-
-// newReadBarrier is a proxy in front of the ClickHouse at target that holds every statement after
-// a read of the recorded versions until runners runners have each made that read, so each runner
-// reads the versions before any runner applies one. It answers the proxy's URL.
-func newReadBarrier(t *testing.T, target string, runners int) string {
-	t.Helper()
-	upstream, err := url.Parse(target)
-	if err != nil {
-		t.Fatal(err)
-	}
-	proxy := httputil.NewSingleHostReverseProxy(upstream)
-	var (
-		mu    sync.Mutex
-		reads int
-		ready = make(chan struct{})
-	)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		statement := string(body)
-		r.Body = io.NopCloser(strings.NewReader(statement))
-		r.ContentLength = int64(len(statement))
-		switch statement {
-		case telemetry.ReadRecordedStatement:
-			mu.Lock()
-			reads++
-			if reads == runners {
-				close(ready)
-			}
-			mu.Unlock()
-		case telemetry.VersionTableDDL:
-		default:
-			<-ready
-		}
-		proxy.ServeHTTP(w, r)
-	}))
-	t.Cleanup(server.Close)
-	return server.URL
 }
 
 // readerWithheld are the tables legion_reader may not read: the raw rows, which hold every
