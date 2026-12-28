@@ -257,14 +257,10 @@ func (s *supervision) settleFinishedRounds(ctx context.Context, claims []supervi
 					append(attrs, "error", err)...)
 			}
 		case s.roundOver(r.Issue, group, rec.Round):
-			var late []supervise.Claim
-			for _, c := range group {
-				if memberOf(c, rec.Round) {
-					late = append(late, c)
-				}
+			if late := s.unsentMembers(r.Issue, group, rec.Round); len(late) > 0 {
+				s.log.Info(lateMembersEndLine, append(attrs, "claims", namesOf(late))...)
+				s.endPodUpdates(r.Issue, late, rec.Round)
 			}
-			s.log.Info(lateMembersEndLine, append(attrs, "claims", namesOf(late))...)
-			s.endPodUpdates(r.Issue, group, rec.Round)
 		default:
 			s.log.Info(finishedRoundEndLine, append(attrs, "reasons", rec.Reasons)...)
 			s.endPodUpdates(r.Issue, group, rec.Round)

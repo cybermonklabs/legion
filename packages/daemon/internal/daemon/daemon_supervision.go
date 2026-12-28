@@ -65,6 +65,7 @@ type supervision struct {
 	podUpdateRounds         api.PodUpdateRounds
 	podUpdateEndedMu        sync.Mutex
 	podUpdateEnded          map[string]string
+	podUpdateEndSent        map[string]map[claim.Token]bool
 	podWaitHeldTold         map[string]podWaitHeld
 	podOpeningHolds         map[string]*podOpeningHold
 	podUpdateBootMu         sync.Mutex

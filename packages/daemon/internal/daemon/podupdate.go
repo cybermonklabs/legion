@@ -1827,6 +1827,7 @@ func (s *supervision) endPodUpdates(issue string, group []supervise.Claim, round
 		if !memberOf(c, round) {
 			continue
 		}
+		s.keepEndSent(issue, c.Token)
 		s.supervisor.post(c.Token, supervise.PodUpdateEnded{Claim: c.Token, Round: round})
 	}
 }
@@ -1837,7 +1838,34 @@ func (s *supervision) keepEndedRound(issue, round string) {
 	if s.podUpdateEnded == nil {
 		s.podUpdateEnded = map[string]string{}
 	}
+	if s.podUpdateEnded[issue] != round {
+		delete(s.podUpdateEndSent, issue)
+	}
 	s.podUpdateEnded[issue] = round
+}
+
+func (s *supervision) keepEndSent(issue string, token claim.Token) {
+	s.podUpdateEndedMu.Lock()
+	defer s.podUpdateEndedMu.Unlock()
+	if s.podUpdateEndSent == nil {
+		s.podUpdateEndSent = map[string]map[claim.Token]bool{}
+	}
+	if s.podUpdateEndSent[issue] == nil {
+		s.podUpdateEndSent[issue] = map[claim.Token]bool{}
+	}
+	s.podUpdateEndSent[issue][token] = true
+}
+
+func (s *supervision) unsentMembers(issue string, group []supervise.Claim, round string) []supervise.Claim {
+	s.podUpdateEndedMu.Lock()
+	defer s.podUpdateEndedMu.Unlock()
+	var unsent []supervise.Claim
+	for _, c := range group {
+		if memberOf(c, round) && !s.podUpdateEndSent[issue][c.Token] {
+			unsent = append(unsent, c)
+		}
+	}
+	return unsent
 }
 
 func (s *supervision) endedRounds(byIssue map[string][]supervise.Claim, prune bool) map[string]string {
@@ -1849,6 +1877,7 @@ func (s *supervision) endedRounds(byIssue map[string][]supervise.Claim, prune bo
 			ended[issue] = round
 		} else if prune {
 			delete(s.podUpdateEnded, issue)
+			delete(s.podUpdateEndSent, issue)
 		}
 	}
 	return ended
