@@ -53,7 +53,7 @@ alter table commit_holds_unread
 alter table pull_request_merge_unread
     add column refusal text,
     add constraint pull_request_merge_unread_refusal_check check (
-        refusal in ('repository_unreadable', 'pull_request_or_branch_not_found', 'commit_not_found')
+        refusal in ('repository_unreadable', 'pull_request_or_branch_not_found')
     ) not valid,
     -- squawk-ignore ban-drop-constraint
     drop constraint pull_request_merge_unread_unread_reason_check,
