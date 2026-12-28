@@ -975,9 +975,6 @@
 //packages/dispatch:e2e_multiprocess_two_builds_2
 //packages/dispatch:e2e_multiprocess_two_builds_2_runfile_kinds
 //packages/dispatch:e2e_multiprocess_two_builds_3
-//packages/dispatch:e2e_multiprocess_two_builds_3_runfile_kinds
-//packages/dispatch:e2e_multiprocess_two_builds_4
-//packages/dispatch:e2e_multiprocess_two_builds_4_runfile_kinds
 //packages/dispatch:e2e_multiprocess_witness
 //packages/dispatch:e2e_real_1001_closure
 //packages/dispatch:e2e_real_1002_closure
