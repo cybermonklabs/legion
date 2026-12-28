@@ -72,7 +72,7 @@ func (s *server) readIssuePageByKeys(ctx context.Context, query string, argument
 	defer read.release(ctx)
 	var keys []string
 	if err := read.begin(ctx, func(batch *pgx.Batch) {
-		store.QueueExec(batch, "set the limits of an issue page's transaction", plainReadSettings+", "+preferIndexReads)
+		store.QueueExec(batch, "set the limits of an issue page's transaction", plainReadSettings)
 		queueIssueKeys(batch, &keys, query, arguments...)
 	}); err != nil {
 		return nil, err
