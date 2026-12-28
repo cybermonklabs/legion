@@ -161,6 +161,34 @@ against main with #2225.
 | `TestAnIssuesEventsGoToEachDestinationOneAtATime` | n/a | n/a | Passes: nothing of an owner is marked or backed off until every answer of that owner is in |
 | `TestAnOutboxStoppedMidBatchMarksTheAnsweredAndReleasesTheRest` | n/a | Passes; fails if the outcome write uses the cancelled context | Passes |
 
+A stopped pass counts an answer only if it came before its stop. Once a batch reads its context's
+end it stops its window (`bus.Sender.Stop`), which ends each fast batch the pass started. A send
+that went out and had no answer before the stop, a run's send whose acknowledgement the bus had not
+yet read among them, settles lost and is released with no attempt counted, whatever comes after,
+an acknowledgement, a refusal or a timeout alike. A relay's answer counts if it was in when the
+stop read it. A relay the stop cut counts as sent, since its answer cannot say whether it sent.
+Each released send goes again under the same message id, so the stream stores it once within its
+72-hour duplicate window (`contracts.DeliveryDuplicateWindow`), and each event in order, save a
+role forward whose role has a new holder by then: its id takes the new holder's subject
+(`bus.ForwardMsgID`), so it is stored there too, and the earlier holder's copy, if the stream stored
+it, stays (`TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop`,
+`TestASinglePublishTimingOutAfterTheStopIsReleasedNotBackedOff`).
+
+An event that may have been sent before goes alone, in no fast batch, because a batch on a stream
+with more than one copy counts as stored a message whose earlier copy the stream has not committed
+yet. It is each event whose id is no higher than the highest there is after the take of the
+publisher hold, so the backlog of a take goes one round trip at a time, and each event handed to
+NATS since and not yet recorded as published. An event held back behind a failed send, or behind a
+batch's first message that got no answer, never went to NATS, so it still goes in a run. The tests of `prior_sends_test.go` hold this through a second take
+by one process, a take that waited, a paused holder, a failed record, a single publish with no
+answer, a lane held behind a failed send or behind a batch's lost first message, a batch answered after a take-over or after its own
+process took the hold again, an earlier take that lands late, a read that outlasts the hold's old
+expiry and a failed read of the highest id.
+
+A batch waits inside orbit.go for the answer to its first message, up to 6 s, and neither a lost
+connection nor the pass's stop ends that wait sooner. The pass ends only after its batches, so the
+owners it settles at its end, and the release of the publisher hold, wait with it.
+
 ## What order consumers rely on
 
 - The Legion daemon applies an issue's facts by their per-issue `seq` and drops one at or below the
