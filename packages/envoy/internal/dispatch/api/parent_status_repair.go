@@ -7,7 +7,6 @@ import (
 	"slices"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -80,7 +79,7 @@ func (s *server) repairParentStatuses(ctx context.Context) error {
 		if err != nil {
 			failed++
 			s.log().Error("dispatch: the parent status repair could not reopen an issue; the next run tries it again",
-				append([]any{"issue", repair.key, "open", repair.open}, apirefusal.LogFields(err)...)...)
+				"issue", repair.key, "open", repair.open, "error", err)
 			continue
 		}
 		if written.wrote {
