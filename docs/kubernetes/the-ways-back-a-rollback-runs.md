@@ -63,29 +63,11 @@ For each such migration, in that order, it prints a line `-- <migration>` and th
 It reads the store and runs nothing.
 It refuses with `<tag> holds no store migration` where `<tag>` names no release, and it stops with `no migration of this checkout has version <version>` where the store recorded a migration that the checkout does not hold: the store ran a newer release, so check out that one.
 
-## Independent pass preflight
-
-Use the `legion` binary from the release you are leaving for both reads.
-Before stopping the daemons, run `legion rollback-preflight --config <legion.yaml>`.
-For a shared database, repeat `--config <legion.yaml>` for each project that uses it.
-The first configuration supplies the PostgreSQL connection and each configuration supplies its project's repository names.
-The command refuses an attesting delivery if it lacks the corresponding project's configuration.
-
-Stop every project's daemon on that database before running `legion rollback-preflight --config <legion.yaml> --after-stop` with the same configuration arguments.
-Use both checks for the exact database and target image selected for an image-only downgrade, including a target that closes an issue on merge alone.
-Run both checks successfully before changing the outbox, running rollback SQL, or pinning the target image.
-Keep every writer stopped after the second check until the image switch or until you have confirmed cancellation.
-If any writer restarts before the switch, run both checks again for the selected database and image.
-If the command names an independent pass still owed, use the current daemon to take that pass at the named task and head.
-If it cannot read the database or evidence, or a daemon still holds its lease, resolve what it names and repeat the preflight.
-
-## How to run them
+**How to run them.**
 
 1. Read the header of each migration the command printed, and its file `docs/rollbacks/<migration>.md` where one exists, and take the steps they ask for before its way back, such as a list to save from a read or an issue to let reach its next step's start, and those that the section of each release the rollback goes past asks for before its ways back, such as a read that has to come back empty, or a project to resume while that release still runs.
-   Run the first [independent pass preflight](#independent-pass-preflight) before stopping the daemons.
 
 2. Stop every project's daemon on that database, and keep each stopped until the last step.
-   Run the preflight again with `--after-stop`.
 
 3. Delete the queued rows of each outbox kind that the target release does not know and that no way back takes care of, as "Queued rows of an outbox kind the target release does not know" below says.
 

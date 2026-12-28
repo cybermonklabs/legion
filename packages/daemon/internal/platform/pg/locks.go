@@ -2,7 +2,6 @@ package pg
 
 import (
 	"context"
-	"errors"
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
@@ -13,8 +12,6 @@ type Querier interface {
 	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
 	QueryRow(context.Context, string, ...any) pgx.Row
 }
-
-const daemonLockPrefix = `'legion.daemon:'`
 
 const (
 	takeTree              = `select pg_advisory_xact_lock(1208003, hashtext('tree/' || $1::text))`
@@ -33,8 +30,8 @@ const (
 	takeEachCatchUp       = `select pg_advisory_xact_lock(hashtext('legion.outbox.catch-up:' || issue)) from outbox where id = $1 and kind = $2 and payload->>'kind' = 'catch-up'`
 	tryMergeRead          = `select pg_try_advisory_lock(hashtext('legion.merge_read'))`
 	unlockMergeRead       = `select pg_advisory_unlock(hashtext('legion.merge_read'))`
-	tryDaemon             = `select key, pg_try_advisory_lock(key), pg_backend_pid() from hashtextextended(` + daemonLockPrefix + ` || $1::text, 0) as key`
-	unlockDaemon          = `select pg_advisory_unlock(hashtextextended(` + daemonLockPrefix + ` || $1::text, 0))`
+	tryDaemon             = `select key, pg_try_advisory_lock(key), pg_backend_pid() from hashtextextended('legion.daemon:' || $1::text, 0) as key`
+	unlockDaemon          = `select pg_advisory_unlock(hashtextextended('legion.daemon:' || $1::text, 0))`
 	tryClaimIndexBuild    = `select pg_try_advisory_lock(4849322681856246872)`
 	unlockClaimIndexBuild = `select pg_advisory_unlock(4849322681856246872)`
 )
@@ -151,35 +148,4 @@ func TryLockDaemon(ctx context.Context, q pgx.Tx, project string) (int64, bool, 
 	var pid int32
 	err := q.QueryRow(ctx, tryDaemon, project).Scan(&key, &took, &pid)
 	return key, took, pid, err
-}
-
-// RequireNoDaemonLeases checks the real session locks of all projects on this database.
-func RequireNoDaemonLeases(ctx context.Context, q Querier) error {
-	var pid *int32
-	var project *string
-	err := q.QueryRow(ctx, `with held as (
-		select l.pid, a.application_name,
-			substring(a.application_name from '^legion ([A-Z][A-Z0-9]{1,9}) boot ') as project,
-			(l.classid::bigint << 32) | l.objid::bigint as key
-		from pg_catalog.pg_locks l
-		left join pg_catalog.pg_stat_activity a on a.pid = l.pid
-		where l.locktype = 'advisory' and l.granted and l.mode = 'ExclusiveLock' and l.objsubid = 1
-			and l.database = (select oid from pg_catalog.pg_database where datname = current_database())
-	) select pid, project from held
-	where application_name is null
-		or (project is null and application_name like 'legion % boot %')
-		or key = hashtextextended(`+daemonLockPrefix+` || project, 0)
-	order by pid nulls first limit 1`).Scan(&pid, &project)
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-		return nil
-	case err != nil:
-		return fmt.Errorf("read the database's daemon leases: %w", err)
-	case pid == nil:
-		return errors.New("cannot rule out a daemon lease: an advisory lock has no visible owner")
-	case project == nil:
-		return fmt.Errorf("cannot rule out a daemon lease held by PostgreSQL backend %d", *pid)
-	default:
-		return fmt.Errorf("project %s still holds its daemon lease on PostgreSQL backend %d", *project, *pid)
-	}
 }

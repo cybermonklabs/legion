@@ -12,7 +12,3 @@ import (
 func IndependentPassesOwedAtDelivery(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue, renames ghrepo.Renames) ([]record.IndependentPassRequirement, error) {
 	return record.IndependentPassesOwedAtDelivery(ctx, tx, records, issue, renames)
 }
-
-func independentPassesOwedForPlan(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue, plan *record.StoredPlan, renames ghrepo.Renames) ([]record.IndependentPassRequirement, error) {
-	return record.IndependentPassesOwedForPlan(ctx, tx, records, issue, plan, renames)
-}

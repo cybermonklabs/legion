@@ -2021,10 +2021,6 @@ Closing the terminal leaves the project without one, and the daemon logs
 
 ## Upgrade
 
-Before starting an earlier `legiond` on the same database, keep the current `legion` binary and
-complete both [independent pass preflight checks](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes/the-ways-back-a-rollback-runs.md#independent-pass-preflight).
-Stop and start the daemon separately so the second check runs while the database has no daemon writers.
-
 1. **Pick the new image** and note its digest ([The worker image](#the-worker-image)), and take the
    `legion` and `legiond` binaries and both plugins from it. Keep `legiond` in the same directory as
    `legion`: `legion start`, `legion config check` and `legion controller start` run the `legiond`

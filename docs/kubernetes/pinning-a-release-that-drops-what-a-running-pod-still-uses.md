@@ -1,11 +1,5 @@
 # Pinning a release that drops what a running pod still uses
 
-When an earlier daemon will use the current daemon database, complete the [independent pass preflight](the-ways-back-a-rollback-runs.md#independent-pass-preflight) before stopping the daemons and again after all of them stop.
-Both checks are required before applying a daemon image or release pin, including a pin with no store migration and the first apply of a managed rollback that restores into the daemon's database.
-For a pin-only rollback, the reviewer checks both results against the exact proposed daemon image and release.
-Keep the writers stopped through the image switch or until the rollback is confirmed cancelled.
-If a writer starts before the switch, repeat both checks before applying the pin.
-
 A pod is built whole from the image pinned when it was launched, and it keeps that image for its whole life: no launch and no update round replaces a live issue pod for its image alone, however old the pod is, since the image is drift that drains ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
 So a release whose daemon stops serving a route, or stops setting a variable, that the previous image's agents call or read leaves every pod still on the earlier image calling this daemon as the older release, until that pod is next made ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)) or until the floor rises above the contract the pod was made under ([Contract discipline](contract-discipline.md#contract-discipline)).
 LEGION-631 is one: it deletes the `/legion/v1/gh-token` and `/legion/v1/git-credential` routes, which a pod's `legion gh` and `legion credential` from the earlier image still call.
