@@ -1,9 +1,10 @@
 kind: Fixed
 body: |-
-  A slow machine no longer fails two tests that gave a call 100 or 300 ms and wanted the exact error of
-  its end (`TestDispatchDirectSendHandlingRequiresAuthenticatedOrigin` and
-  `TestARequestCoreCarriesItsHeaderAndReadsTheThreeAnswers`). Each test now ends the call itself, while
-  the call waits for an answer.
+  A slow machine no longer fails three tests that want the exact error of a call's end
+  (`TestDispatchDirectSendHandlingRequiresAuthenticatedOrigin`,
+  `TestARequestCoreCarriesItsHeaderAndReadsTheThreeAnswers` and the row "the caller's context ends first"
+  of `TestEachRequestFormAnswersEachConnectionEvent`). Each call now ends while it waits for its answer.
+  It could end while the bus still confirmed the send, and the bus then answers another error.
 time: 2026-12-28T08:15:00Z
 custom:
     Issue: INFRA-8445
