@@ -112,7 +112,7 @@ type Swatch struct {
 	Name        string `json:"name"`
 	FileName    string `json:"file_name"`
 	ContentType string `json:"content_type"`
-	Content     []byte `json:"content"`
+	Content     []byte `json:"content" nullable:"false"`
 	By          string `json:"by"`
 }
 
