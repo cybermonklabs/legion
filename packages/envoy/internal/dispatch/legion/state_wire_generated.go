@@ -176,6 +176,11 @@ type StateEventWire struct {
 	Settings map[string]json.RawMessage `json:"settings,omitzero"`
 }
 
+type StateMessageHead struct {
+	// Project corresponds to the JSON schema field "project".
+	Project string `json:"project"`
+}
+
 type StateMessageWire struct {
 	// At corresponds to the JSON schema field "at".
 	At time.Time `json:"at"`
@@ -200,6 +205,45 @@ type StateMessageWire struct {
 
 	// StateID corresponds to the JSON schema field "stateId".
 	StateID string `json:"stateId"`
+}
+
+type Wait struct {
+	// AnsweredAt corresponds to the JSON schema field "answeredAt".
+	AnsweredAt *time.Time `json:"answeredAt,omitzero"`
+
+	// Kind corresponds to the JSON schema field "kind".
+	Kind string `json:"kind"`
+
+	// Since corresponds to the JSON schema field "since".
+	Since *time.Time `json:"since,omitzero"`
+}
+
+type WaitAnswer struct {
+	// AnsweredAt corresponds to the JSON schema field "answeredAt".
+	AnsweredAt *time.Time `json:"answeredAt,omitzero"`
+}
+
+type WaitDetail struct {
+	// AnsweredAt corresponds to the JSON schema field "answeredAt".
+	AnsweredAt *time.Time `json:"answeredAt,omitzero"`
+
+	// AnsweredBy corresponds to the JSON schema field "answeredBy".
+	AnsweredBy string `json:"answeredBy,omitzero"`
+
+	// ArtifactID corresponds to the JSON schema field "artifactId".
+	ArtifactID string `json:"artifactId,omitzero"`
+
+	// Ask corresponds to the JSON schema field "ask".
+	Ask string `json:"ask,omitzero"`
+
+	// GateVersion corresponds to the JSON schema field "gateVersion".
+	GateVersion *int `json:"gateVersion,omitzero"`
+
+	// Kind corresponds to the JSON schema field "kind".
+	Kind string `json:"kind"`
+
+	// Since corresponds to the JSON schema field "since".
+	Since *time.Time `json:"since,omitzero"`
 }
 
 type Worker struct {

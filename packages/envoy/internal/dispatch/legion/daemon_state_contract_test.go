@@ -284,6 +284,34 @@ func daemonContractAdmission(t testing.TB, fixture, path string, raw []byte, adm
 	return differences
 }
 
+func daemonContractWait(t testing.TB, fixture, path string, raw []byte) []string {
+	t.Helper()
+	if trimmed := bytes.TrimSpace(raw); len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	wait, read := ParseWait(raw)
+	if !read {
+		return []string{fixture + path + ": the board and the stored facts do not read the wait"}
+	}
+	var answer WaitAnswer
+	if err := json.Unmarshal(raw, &answer); err != nil {
+		return []string{fixture + path + ": the metrics do not read the answer: " + err.Error()}
+	}
+	var detail WaitDetail
+	if err := json.Unmarshal(raw, &detail); err != nil {
+		return []string{fixture + path + ": the issue read does not read the wait: " + err.Error()}
+	}
+	source := daemonContractObject(t, raw)
+	differences := daemonContractSelected(t, fixture, path, source, map[string]any{
+		"kind": wait.Kind, "since": wait.Since, "answeredAt": wait.AnsweredAt,
+	})
+	differences = append(differences, daemonContractSelected(t, fixture, path, source, map[string]any{"answeredAt": answer.AnsweredAt})...)
+	for _, difference := range daemonContractDifferences(path, daemonContractJSON(t, raw), daemonContractJSON(t, daemonContractEncode(t, detail))) {
+		differences = append(differences, fixture+difference)
+	}
+	return differences
+}
+
 func daemonContractSnapshot(t testing.TB, fixture string, body []byte, state State) []string {
 	t.Helper()
 	source := daemonContractObject(t, body)
@@ -310,6 +338,7 @@ func daemonContractSnapshot(t testing.TB, fixture string, body []byte, state Sta
 			"key": issue.Key, "phase": issue.Phase, "generation": issue.Generation,
 			"stepRole": issue.StepRole, "tree": issue.Tree, "waitingOn": issue.WaitingOn,
 		})...)
+		differences = append(differences, daemonContractWait(t, fixture, path+"/waitingOn", raw["waitingOn"])...)
 		if slot, present := raw["slot"]; present && !bytes.Equal(slot, []byte("null")) {
 			if issue.Slot == nil {
 				differences = append(differences, fixture+path+"/slot: slot was lost")
@@ -505,6 +534,9 @@ func daemonContractMessage(t testing.TB, fixture string, body []byte, message st
 					for _, difference := range daemonContractDifferences(daemonContractPointer(changePath, key), daemonContractJSON(t, want), daemonContractJSON(t, value)) {
 						differences = append(differences, fixture+difference)
 					}
+				}
+				if event.Changes[changeIndex].Field == "waitingOn" {
+					differences = append(differences, daemonContractWait(t, fixture, changePath+"/new", daemonContractObject(t, change)["new"])...)
 				}
 				daemonContractChangeObservation(t, fixture+changePath, change, event.observations)
 			}
@@ -728,6 +760,23 @@ func daemonContractLive(t *testing.T) {
 			t.Fatalf("observations = %+v, want only A-1's phase held", values)
 		}
 	})
+	t.Run("a new form of a wait's field that the board does not read", func(t *testing.T) {
+		payload := `{"project":"A","stateId":"store","run":"run","firstSeq":1,"seq":1,"at":"2026-12-26T00:00:00Z","events":[` +
+			`{"seq":1,"kind":"change","issue":"A-1","changes":[{"field":"waitingOn","new":{"kind":"gate","since":"2026-12-26T00:00:00Z",` +
+			`"answeredAt":"2026-12-26T01:00:00Z","answeredBy":{"user":1},"ask":[1],"artifactId":2,"gateVersion":"three"}}]}]}`
+		message, err := decodeStateMessage(nil, daemonContractEncode(t, map[string]string{"payload": payload}))
+		if err != nil {
+			t.Fatalf("the message was refused: %v", err)
+		}
+		values := lastValues(message.Events)
+		if len(values) != 1 || values[0].Field != FieldWaitingOn {
+			t.Fatalf("observations = %+v, want A-1's wait", values)
+		}
+		wait, read := ParseWait(values[0].Value)
+		if !read || wait.Kind != "gate" || wait.Since == nil || wait.AnsweredAt == nil || wait.AnsweredAt.Sub(*wait.Since) != time.Hour {
+			t.Fatalf("the stored wait %s reads as %+v, %t, want a gate answered after an hour", values[0].Value, wait, read)
+		}
+	})
 }
 
 func TestDaemonStateContractRejectsFixtureFieldDrift(t *testing.T) {
@@ -737,7 +786,7 @@ func TestDaemonStateContractRejectsFixtureFieldDrift(t *testing.T) {
 	if err := json.Unmarshal(daemonContractFixture(t, "state-events.json"), &trace); err != nil {
 		t.Fatal(err)
 	}
-	var payload []byte
+	var payload, waitPayload []byte
 	for _, step := range trace.Steps {
 		for _, envelope := range step.Messages {
 			var transport struct {
@@ -750,25 +799,48 @@ func TestDaemonStateContractRejectsFixtureFieldDrift(t *testing.T) {
 			for _, event := range document["events"].([]any) {
 				if changes, ok := event.(map[string]any)["changes"].([]any); ok && len(changes) != 0 {
 					payload = []byte(transport.Payload)
+					for _, change := range changes {
+						if wait, ok := change.(map[string]any)["new"].(map[string]any); ok && wait["answeredAt"] != nil {
+							waitPayload = payload
+						}
+					}
 				}
 			}
 		}
 	}
-	if len(payload) == 0 {
-		t.Fatal("state-events.json/: no producer change for the drift control")
+	if len(payload) == 0 || len(waitPayload) == 0 {
+		t.Fatal("state-events.json/: no producer change, or no answered wait, for the drift control")
 	}
-	for _, level := range []string{"snapshot", "message", "event", "change"} {
+	for _, level := range []string{"snapshot", "snapshot wait", "message", "event", "change", "change wait"} {
 		for _, mutation := range []string{"rename", "add", "type"} {
 			t.Run(level+"/"+mutation, func(t *testing.T) {
 				original, schema, fixture, pointer := payload, messageSchema, "state-events.json", ""
-				if level == "snapshot" {
+				if strings.HasPrefix(level, "snapshot") {
 					original, schema, fixture = snapshot, full, "state.json"
+				} else if level == "change wait" {
+					original = waitPayload
 				}
 				document := daemonContractJSON(t, original).(map[string]any)
 				target, field := document, "project"
 				switch level {
 				case "snapshot":
 					target, field, pointer = document["daemon"].(map[string]any), "project", "/daemon"
+				case "snapshot wait":
+					issues := document["issues"].(map[string]any)
+					for _, key := range slices.Sorted(maps.Keys(issues)) {
+						if wait, ok := issues[key].(map[string]any)["waitingOn"].(map[string]any); ok && wait["answeredAt"] != nil {
+							target, field, pointer = wait, "answeredAt", daemonContractPointer("/issues", key)+"/waitingOn"
+						}
+					}
+				case "change wait":
+					for eventIndex, event := range document["events"].([]any) {
+						changes, _ := event.(map[string]any)["changes"].([]any)
+						for changeIndex, change := range changes {
+							if wait, ok := change.(map[string]any)["new"].(map[string]any); ok && wait["answeredAt"] != nil {
+								target, field, pointer = wait, "answeredAt", fmt.Sprintf("/events/%d/changes/%d/new", eventIndex, changeIndex)
+							}
+						}
+					}
 				case "event", "change":
 					for eventIndex, event := range document["events"].([]any) {
 						if changes, ok := event.(map[string]any)["changes"].([]any); ok && len(changes) != 0 {
@@ -779,6 +851,9 @@ func TestDaemonStateContractRejectsFixtureFieldDrift(t *testing.T) {
 							break
 						}
 					}
+				}
+				if strings.HasSuffix(level, "wait") && field != "answeredAt" {
+					t.Fatalf("%s holds no answered wait", fixture)
 				}
 				switch mutation {
 				case "rename":
@@ -799,6 +874,15 @@ func TestDaemonStateContractRejectsFixtureFieldDrift(t *testing.T) {
 			})
 		}
 	}
+	t.Run("the readers of a renamed answer", func(t *testing.T) {
+		raw := []byte(`{"kind":"ask","since":"2026-12-26T00:00:00Z","answeredAt_renamed":"2026-12-26T01:00:00Z"}`)
+		differences := daemonContractWait(t, "state.json", "/waitingOn", raw)
+		if !slices.ContainsFunc(differences, func(difference string) bool {
+			return strings.Contains(difference, "state.json/waitingOn/answeredAt_renamed")
+		}) {
+			t.Fatalf("got %v, want the renamed field", differences)
+		}
+	})
 	t.Run("schema valid frozen value", func(t *testing.T) {
 		var state State
 		if err := json.Unmarshal(snapshot, &state); err != nil {

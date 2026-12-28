@@ -584,7 +584,7 @@ func (p *legionBoardPopulation) card(issue *legionBoardIssue, blockedBy []string
 		Tree: p.treeRoot(issue.key), Children: children,
 	}
 	if wait, read := legion.ParseWait(issue.state.WaitingOn); read {
-		card.WaitingOn = (*legionBoardWait)(wait)
+		card.WaitingOn = &legionBoardWait{Kind: wait.Kind, Since: wait.Since, AnsweredAt: wait.AnsweredAt}
 	}
 	model.NormalizeIssueDependencies(&card.BlockedBy, &card.Needs)
 	if !issue.state.PhaseSince.IsZero() {
@@ -595,9 +595,13 @@ func (p *legionBoardPopulation) card(issue *legionBoardIssue, blockedBy []string
 }
 
 func cardWaiting(card *legionBoardCard, column string) *legionBoardWaiting {
+	var wait *legion.Wait
+	if card.WaitingOn != nil {
+		wait = &legion.Wait{Kind: card.WaitingOn.Kind, Since: card.WaitingOn.Since, AnsweredAt: card.WaitingOn.AnsweredAt}
+	}
 	waiting := legion.CardWaiting(legion.WaitingInput{
 		Phase: card.Phase, Column: column, WaitingPlace: card.WaitingPlace,
-		BlockedBy: card.BlockedBy, PhaseSince: card.PhaseSince, WaitingOn: (*legion.Wait)(card.WaitingOn),
+		BlockedBy: card.BlockedBy, PhaseSince: card.PhaseSince, WaitingOn: wait,
 	})
 	if waiting == nil {
 		return nil

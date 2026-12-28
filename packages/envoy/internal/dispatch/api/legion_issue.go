@@ -226,20 +226,12 @@ func legionIssueWaitOf(key string, stored json.RawMessage) *legionIssueWaitingOn
 	if stored == nil {
 		return nil
 	}
-	var daemon struct {
-		Kind        string     `json:"kind"`
-		Ask         string     `json:"ask"`
-		ArtifactID  string     `json:"artifactId"`
-		GateVersion *int       `json:"gateVersion"`
-		Since       *time.Time `json:"since"`
-		AnsweredAt  *time.Time `json:"answeredAt"`
-		AnsweredBy  string     `json:"answeredBy"`
-	}
+	var daemon legion.WaitDetail
 	reason := "does not decode"
 	if err := json.Unmarshal(stored, &daemon); err == nil {
 		if daemon.Kind != "" {
-			wait := legionIssueWaitingOn(daemon)
-			return &wait
+			return &legionIssueWaitingOn{Kind: daemon.Kind, Ask: daemon.Ask, ArtifactID: daemon.ArtifactID,
+				GateVersion: daemon.GateVersion, Since: daemon.Since, AnsweredAt: daemon.AnsweredAt, AnsweredBy: daemon.AnsweredBy}
 		}
 		reason = "names no kind"
 	}

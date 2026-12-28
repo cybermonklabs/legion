@@ -86,6 +86,33 @@ const models: Record<string, Model> = {
       workers: object("/workers", "map[string]Worker"),
     },
   },
+  Wait: {
+    document: "state",
+    path: "/issues/*/waitingOn",
+    fields: {
+      kind: string("/kind", true),
+      since: timestamp("/since", true),
+      answeredAt: timestamp("/answeredAt", true),
+    },
+  },
+  WaitAnswer: {
+    document: "state",
+    path: "/issues/*/waitingOn",
+    fields: { answeredAt: timestamp("/answeredAt", true) },
+  },
+  WaitDetail: {
+    document: "state",
+    path: "/issues/*/waitingOn",
+    fields: {
+      kind: string("/kind", true),
+      ask: string("/ask"),
+      artifactId: { ...string("/artifactId"), identifier: "ArtifactID" },
+      gateVersion: integer("/gateVersion", "*int"),
+      since: timestamp("/since", true),
+      answeredAt: timestamp("/answeredAt", true),
+      answeredBy: string("/answeredBy"),
+    },
+  },
   Slot: {
     document: "state",
     path: "/issues/*/slot",
@@ -151,6 +178,11 @@ const models: Record<string, Model> = {
       issue: string("/issue", true),
       reason: string("/reason", true),
     },
+  },
+  StateMessageHead: {
+    document: "state-message",
+    path: "",
+    fields: { project: string("/project", true) },
   },
   StateMessageWire: {
     document: "state-message",
@@ -334,6 +366,9 @@ export function selectDaemonStateSchema(
         producer.check("state-message", `/events/[]${selectedPath}`, field.kind);
         if (field.element !== undefined)
           producer.check("state-message", `/events/[]${selectedPath}/[]`, field.element);
+      }
+      if (["Wait", "WaitAnswer", "WaitDetail"].includes(title)) {
+        producer.check("state-message", `/events/[]/changes/[]/new${field.path}`, field.kind);
       }
       if (title === "Claim") {
         for (const document of ["state", "observed-state"])

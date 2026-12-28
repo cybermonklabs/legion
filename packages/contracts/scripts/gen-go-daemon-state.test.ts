@@ -80,6 +80,29 @@ for (const document of ["state", "observed-state"]) {
   }
 }
 
+for (const document of ["state", "observed-state", "state-message"]) {
+  for (const mutation of ["renamed", "retyped"]) {
+    test(`the selection rejects a ${mutation} ${document} waitingOn/answeredAt`, async () => {
+      const documents = await producerSchemas();
+      const definitions = documents[document]?.definitions as Record<string, Schema>;
+      const wait = definitions.RecordWaitingOnView?.properties as Record<string, Schema>;
+      if (mutation === "renamed") {
+        wait.answeredTime = wait.answeredAt as Schema;
+        delete wait.answeredAt;
+      } else wait.answeredAt = { type: "integer" };
+      expect(() => selectDaemonStateSchema(documents)).toThrow(
+        mutation === "renamed"
+          ? new RegExp(
+              `^${document}\\.schema\\.json.*/answeredAt: missing selected producer path at /answeredAt$`
+            )
+          : new RegExp(
+              `^${document}\\.schema\\.json.*/answeredAt: selected producer type changed: expected string, got integer$`
+            )
+      );
+    });
+  }
+}
+
 test("the selection rejects a missing selected producer field", async () => {
   const documents = await producerSchemas();
   const issue = selectedProperty(documents, "state", ["issues", "*"]);
