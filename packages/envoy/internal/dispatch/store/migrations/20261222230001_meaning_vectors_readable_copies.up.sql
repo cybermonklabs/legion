@@ -34,6 +34,9 @@ set local lock_timeout = '500ms';
 alter table public.meaning_vectors_owner_repairs add column order_at timestamptz;
 
 -- A document marked deleted (artifact_deletions) is no owner, so no sync, fill or repair copies it.
+-- Nor is a comment that Dispatch's status rule wrote (author parent-status-rule): it names issues of
+-- other projects, which a reader of its own project may not read and is not shown, and its vector is
+-- made from the whole text, so a copy would let those words choose what that reader's walk finds.
 create or replace function public.meaning_vectors_owner(p_kind text, p_id text)
 returns table (owner_id text, project_key text, author_kind text)
 language sql stable as $$
@@ -58,6 +61,7 @@ language sql stable as $$
     left join public.artifacts a on a.id = c.artifact_id
    where p_kind = 'comment_block' and o.key = 'comment/' || c.id::text
      and coalesce(i.project_key, a.project_key) is not null and c.deleted_at is null
+     and (c.author ->> 'kind' = 'system' and c.author ->> 'id' = 'parent-status-rule') is not true
   union all
   select m.id::text, i.project_key, m.author ->> 'kind'
     from owner o join public.messages m on m.id = o.item_id

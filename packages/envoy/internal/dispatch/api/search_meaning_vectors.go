@@ -36,10 +36,9 @@ var (
 		graph: meaningGraphKind("comment"), relations: []string{"comments", "issues", "artifacts", "projects", "session_projects_filled"},
 		selection: `c.issue_key, c.artifact_id, c.anchor, c.id, e.id as window_id, e.covers, i.title as issue_title, i.status as issue_status, p.key as owner_project, a.slug as owner_slug, a.name as owner_name,
          coalesce(i.updated_at, c.created_at) as updated_at`,
-		reads: meaningVectorCommentReads,
-		live:  meaningVectorCommentLive,
-		readable: searchOwnedReadable(searchMeaningCommentProject, "a.session_id") + `
-     and ` + meaningVectorTestNeutral(searchStatusCommentWholeSQL("c.author", searchViewer)),
+		reads:    meaningVectorCommentReads,
+		live:     meaningVectorCommentLive,
+		readable: searchOwnedReadable(searchMeaningCommentProject, "a.session_id"),
 		filters: func(window searchWindow) string {
 			return searchRowFilters("i.status", "c.author", "coalesce(c.edited_at, c.created_at)", window)
 		},
