@@ -4,6 +4,7 @@ package docs
 
 import (
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/reearth/ygo/crdt"
 
@@ -54,20 +56,76 @@ func uploadCorpusText(t *testing.T, version uploadCorpusVersion) string {
 }
 
 type uploadCorpusCounts struct {
-	uniqueIDs, uniquePlaces, repeatedIDs int
-	repeatedPlaces, changedPlaces        int
-	unread, comments, empty              int
+	uniqueIDs, uniquePlaces, repeatedIDs, certainPlaces int
+	repeatedPlaces, changedPlaces                       int
+	unread, comments, empty                             int
+	real                                                uploadCorpusReal
+}
+
+type uploadCorpusReal struct {
+	one, oneWithheld, several, severalWithheld, none int
 }
 
 func (c *uploadCorpusCounts) add(other uploadCorpusCounts) {
 	c.uniqueIDs += other.uniqueIDs
 	c.uniquePlaces += other.uniquePlaces
 	c.repeatedIDs += other.repeatedIDs
+	c.certainPlaces += other.certainPlaces
 	c.repeatedPlaces += other.repeatedPlaces
 	c.changedPlaces += other.changedPlaces
 	c.unread += other.unread
 	c.comments += other.comments
 	c.empty += other.empty
+	c.real.one += other.real.one
+	c.real.oneWithheld += other.real.oneWithheld
+	c.real.several += other.real.several
+	c.real.severalWithheld += other.real.severalWithheld
+	c.real.none += other.real.none
+}
+
+type uploadCorpusComment struct {
+	CreatedAt  time.Time  `json:"created_at"`
+	ResolvedAt *time.Time `json:"resolved_at"`
+	DeletedAt  *time.Time `json:"deleted_at"`
+	Anchor     *struct {
+		Quote string `json:"quote"`
+	} `json:"anchor"`
+}
+
+func uploadCorpusComments(t *testing.T, doc string) (comments []uploadCorpusComment, times map[string]time.Time) {
+	t.Helper()
+	dir := os.Getenv("UPLOAD_CORPUS_COMMENTS")
+	if dir == "" {
+		return nil, nil
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, doc+".json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil || json.Unmarshal(raw, &comments) != nil {
+		t.Fatalf("cannot read the comments of %s", doc)
+	}
+	var all map[string]map[string]time.Time
+	raw, err = os.ReadFile(os.Getenv("UPLOAD_CORPUS_VERSION_TIMES"))
+	if err != nil || json.Unmarshal(raw, &all) != nil {
+		t.Fatal("UPLOAD_CORPUS_VERSION_TIMES must name a JSON file of each document's version times")
+	}
+	return comments, all[doc]
+}
+
+func uploadCorpusOpenQuotes(comments []uploadCorpusComment, at time.Time) []string {
+	var quotes []string
+	for _, comment := range comments {
+		end := comment.ResolvedAt
+		if comment.DeletedAt != nil && (end == nil || comment.DeletedAt.Before(*end)) {
+			end = comment.DeletedAt
+		}
+		if comment.Anchor == nil || !comment.CreatedAt.Before(at) || end != nil && !end.After(at) {
+			continue
+		}
+		quotes = append(quotes, comment.Anchor.Quote)
+	}
+	return quotes
 }
 
 func TestWholeDocumentUploadsOfACorpusKeepTheBaseIDsAndCommentPlaces(t *testing.T) {
@@ -96,12 +154,21 @@ func TestWholeDocumentUploadsOfACorpusKeepTheBaseIDsAndCommentPlaces(t *testing.
 			}
 			docs++
 			docPast, docFailed := 0, 0
+			comments, times := uploadCorpusComments(t, doc)
 			earlierText := uploadCorpusText(t, versions[0])
 			for index := 1; index < len(versions); index++ {
 				earlier, later := versions[index-1], versions[index]
 				laterText := uploadCorpusText(t, later)
 				name := fmt.Sprintf("%s v%d over v%d", doc, later.number, earlier.number)
-				counts, past := uploadCorpusCompare(t, name, earlierText, laterText, nil)
+				var quotes []string
+				if len(comments) > 0 {
+					at, timed := times[strconv.Itoa(later.number)]
+					if !timed {
+						t.Fatalf("%s: UPLOAD_CORPUS_VERSION_TIMES holds no time for the version", name)
+					}
+					quotes = uploadCorpusOpenQuotes(comments, at)
+				}
+				counts, past := uploadCorpusCompare(t, name, earlierText, laterText, quotes, nil)
 				uploads++
 				total.add(counts)
 				if past {
@@ -109,10 +176,11 @@ func TestWholeDocumentUploadsOfACorpusKeepTheBaseIDsAndCommentPlaces(t *testing.
 					docPast++
 					t.Logf("past the bound: %s; unread_blocks=%d base_kept_head_withheld_repeated=%d base_kept_head_withheld_changed=%d", name, counts.unread, counts.repeatedPlaces, counts.changedPlaces)
 				}
-				if counts.uniqueIDs+counts.uniquePlaces+counts.repeatedIDs > 0 {
+				if counts.uniqueIDs+counts.uniquePlaces+counts.repeatedIDs+counts.certainPlaces > 0 {
 					failedUploads++
 					docFailed++
-					t.Errorf("corpus regression: %s; unique_id_losses=%d written_unique_comment_losses=%d repeated_id_deficit=%d", name, counts.uniqueIDs, counts.uniquePlaces, counts.repeatedIDs)
+					t.Errorf("corpus regression: %s; unique_id_losses=%d written_unique_comment_losses=%d repeated_id_deficit=%d certain_comment_losses=%d",
+						name, counts.uniqueIDs, counts.uniquePlaces, counts.repeatedIDs, counts.certainPlaces)
 				}
 				earlierText = laterText
 			}
@@ -131,41 +199,81 @@ func TestWholeDocumentUploadsOfACorpusKeepTheBaseIDsAndCommentPlaces(t *testing.
 	t.Logf("corpus measure: uploads=%d documents=%d elapsed=%s", uploads, docs, time.Since(started).Round(time.Millisecond))
 	t.Logf("past the bound: uploads=%d documents=%d unread_blocks=%d", pastUploads, pastDocs, total.unread)
 	t.Logf("base-kept comment places head withholds in unread parts: repeated=%d changed=%d", total.repeatedPlaces, total.changedPlaces)
-	t.Logf("corpus failures: uploads=%d documents=%d unique_id_losses=%d written_unique_comment_losses=%d repeated_id_deficit=%d", failedUploads, failedDocs, total.uniqueIDs, total.uniquePlaces, total.repeatedIDs)
+	t.Logf("corpus failures: uploads=%d documents=%d unique_id_losses=%d written_unique_comment_losses=%d repeated_id_deficit=%d certain_comment_losses=%d",
+		failedUploads, failedDocs, total.uniqueIDs, total.uniquePlaces, total.repeatedIDs, total.certainPlaces)
 	t.Logf("live comments: %d; empty or atom-only textblocks: %d", total.comments, total.empty)
+	located := total.real
+	t.Logf("real comment places: one textblock holds the quote %d, %d of them withheld; several hold it %d, %d of them withheld; no textblock holds it %d",
+		located.one, located.oneWithheld, located.several, located.severalWithheld, located.none)
+	if places, withheld := located.one+located.several, located.oneWithheld+located.severalWithheld; places > 0 {
+		t.Logf("real comment places among the withheld places: %d of %d, more than 1 in 1,000: %t", withheld, places, withheld*1000 > places)
+	}
 }
 
 func TestTheCorpusMeasureReadsFallbackAndDegradedUploads(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name, live, next         string
+		quotes                   []string
 		comments, repeatedPlaces int
+		real                     uploadCorpusReal
 	}{
 		{"fallback",
 			"Start.\n\n" + strings.Repeat("Same.\n\n", 3000) + "Middle.\n\n" + strings.Repeat("Same.\n\n", 3000) + "End.\n\nOutside.\n",
-			"End.\n\n" + strings.Repeat("Same.\n\n", 3000) + "Middle.\n\n" + strings.Repeat("Same.\n\n", 3000) + "Start.\n\nOutside.\n", 6004, 6000},
+			"End.\n\n" + strings.Repeat("Same.\n\n", 3000) + "Middle.\n\n" + strings.Repeat("Same.\n\n", 3000) + "Start.\n\nOutside.\n",
+			[]string{"Same.", "Outside.", "Absent."}, 6004, 6000, uploadCorpusReal{one: 1, several: 1, severalWithheld: 1, none: 1}},
 		{"degraded",
 			"Alpha.\n\n" + strings.Repeat("| A | B |\n| --- | --- |\n| 0 | 0 |\n\n", 9) + "Omega.\n\nOutside.\n",
-			"Omega.\n\n| A | B |\n| --- | --- |\n| 0 | 0 |\n\n" + strings.Repeat("| A | B |\n| --- | --- |\n| 0 | 1 |\n\n", 8) + "Alpha.\n\nOutside.\n", 39, 36},
+			"Omega.\n\n| A | B |\n| --- | --- |\n| 0 | 0 |\n\n" + strings.Repeat("| A | B |\n| --- | --- |\n| 0 | 1 |\n\n", 8) + "Alpha.\n\nOutside.\n",
+			nil, 39, 36, uploadCorpusReal{}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			counts, past := uploadCorpusCompare(t, row.name, row.live, row.next, nil)
+			counts, past := uploadCorpusCompare(t, row.name, row.live, row.next, row.quotes, nil)
 			if counts.comments != row.comments {
 				t.Fatalf("marked %d textblocks, want %d", counts.comments, row.comments)
 			}
 			if !past {
 				t.Fatal("the upload has no unread blocks")
 			}
-			if counts.uniqueIDs+counts.uniquePlaces+counts.repeatedIDs != 0 {
-				t.Fatalf("unique_id_losses=%d written_unique_comment_losses=%d repeated_id_deficit=%d",
-					counts.uniqueIDs, counts.uniquePlaces, counts.repeatedIDs)
+			if counts.uniqueIDs+counts.uniquePlaces+counts.repeatedIDs+counts.certainPlaces != 0 {
+				t.Fatalf("unique_id_losses=%d written_unique_comment_losses=%d repeated_id_deficit=%d certain_comment_losses=%d",
+					counts.uniqueIDs, counts.uniquePlaces, counts.repeatedIDs, counts.certainPlaces)
 			}
 			if counts.repeatedPlaces != row.repeatedPlaces || counts.changedPlaces != 0 {
 				t.Fatalf("withheld repeated=%d changed=%d, want repeated=%d changed=0",
 					counts.repeatedPlaces, counts.changedPlaces, row.repeatedPlaces)
 			}
+			if counts.real != row.real {
+				t.Errorf("real comment places %+v, want %+v", counts.real, row.real)
+			}
 			t.Logf("unread_blocks=%d repeated_places_withheld=%d changed_places_withheld=%d",
 				counts.unread, counts.repeatedPlaces, counts.changedPlaces)
+		})
+	}
+}
+
+func TestTheCorpusComparisonFailsOnlyACertainPlaceTheHeadWithholds(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, withhold string
+		losses         int
+	}{
+		{"every place kept", "", 0},
+		{"the place of the unchanged first paragraph withheld", "Kept.", 1},
+		{"the place of a moved paragraph withheld", "Alpha.", 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			misplace := func(liveMarks map[pmdoc.MarkRef]pmdoc.MarkFound, headPlaces map[pmdoc.MarkRef]pmdoc.Range) {
+				for ref, found := range liveMarks {
+					if found.Quote == row.withhold {
+						delete(headPlaces, ref)
+					}
+				}
+			}
+			counts, _ := uploadCorpusCompare(t, row.name, "Kept.\n\nAlpha.\n\nBeta.\n", "Kept.\n\nBeta.\n\nAlpha.\n", nil, misplace)
+			if counts.certainPlaces != row.losses {
+				t.Errorf("certain_comment_losses=%d, want %d", counts.certainPlaces, row.losses)
+			}
 		})
 	}
 }
@@ -199,7 +307,7 @@ func TestTheCorpusComparisonRejectsACommentOnAnotherUniqueBlockWithTheSameQuote(
 					headPlaces[quoted[0]], headPlaces[quoted[1]] = headPlaces[quoted[1]], headPlaces[quoted[0]]
 				}
 			}
-			counts, past := uploadCorpusCompare(t, "wrong-block control", live, next, misplace)
+			counts, past := uploadCorpusCompare(t, "wrong-block control", live, next, nil, misplace)
 			if !past {
 				t.Fatal("the control upload has no unread blocks, so the comparison of comment places never runs")
 			}
@@ -210,7 +318,7 @@ func TestTheCorpusComparisonRejectsACommentOnAnotherUniqueBlockWithTheSameQuote(
 	}
 }
 
-func uploadCorpusCompare(t *testing.T, name, earlier, later string,
+func uploadCorpusCompare(t *testing.T, name, earlier, later string, quotes []string,
 	misplace func(liveMarks map[pmdoc.MarkRef]pmdoc.MarkFound, headPlaces map[pmdoc.MarkRef]pmdoc.Range),
 ) (uploadCorpusCounts, bool) {
 	t.Helper()
@@ -332,9 +440,7 @@ func uploadCorpusCompare(t *testing.T, name, earlier, later string,
 			}
 		}
 	}
-	if counts.unread == 0 {
-		return counts, false
-	}
+	past := counts.unread > 0
 	liveByID := map[string]*pmdoc.Node{}
 	liveClass := map[*pmdoc.Node]int{}
 	writtenClass := map[*pmdoc.Node]int{}
@@ -346,31 +452,33 @@ func uploadCorpusCompare(t *testing.T, name, earlier, later string,
 		}
 		return true
 	})
-	baseKept, headKept := map[int]int{}, map[int]int{}
-	pmdoc.Walk(base, func(node *pmdoc.Node) bool {
-		if !corpusBlock(node) {
+	if past {
+		baseKept, headKept := map[int]int{}, map[int]int{}
+		pmdoc.Walk(base, func(node *pmdoc.Node) bool {
+			if !corpusBlock(node) {
+				return true
+			}
+			class := whole.class[node]
+			baseLive, headLive := liveByID[node.ID()], liveByID[headTwin[node].ID()]
+			baseSame := baseLive != nil && liveClass[baseLive] == class
+			headSame := headLive != nil && liveClass[headLive] == class
+			if liveCounts[class] == 1 && nextCounts[class] == 1 {
+				if baseSame && !headSame {
+					counts.uniqueIDs++
+				}
+			} else {
+				if baseSame {
+					baseKept[class]++
+				}
+				if headSame {
+					headKept[class]++
+				}
+			}
 			return true
+		})
+		for class, kept := range baseKept {
+			counts.repeatedIDs += max(0, kept-headKept[class])
 		}
-		class := whole.class[node]
-		baseLive, headLive := liveByID[node.ID()], liveByID[headTwin[node].ID()]
-		baseSame := baseLive != nil && liveClass[baseLive] == class
-		headSame := headLive != nil && liveClass[headLive] == class
-		if liveCounts[class] == 1 && nextCounts[class] == 1 {
-			if baseSame && !headSame {
-				counts.uniqueIDs++
-			}
-		} else {
-			if baseSame {
-				baseKept[class]++
-			}
-			if headSame {
-				headKept[class]++
-			}
-		}
-		return true
-	})
-	for class, kept := range baseKept {
-		counts.repeatedIDs += max(0, kept-headKept[class])
 	}
 	baseRanges := make([]pmdoc.Range, len(rows))
 	headRanges := make([]pmdoc.Range, len(rows))
@@ -384,6 +492,8 @@ func uploadCorpusCompare(t *testing.T, name, earlier, later string,
 	for baseBlock, headBlock := range headTwin {
 		headBase[headBlock] = baseBlock
 	}
+	certain := uploadCorpusCertain(compared, base, written)
+	withheld := map[*pmdoc.Node]string{}
 	for index, ref := range refs {
 		held := commented[index]
 		place, kept := baseMarks[ref]
@@ -395,6 +505,12 @@ func uploadCorpusCompare(t *testing.T, name, earlier, later string,
 			continue
 		}
 		class := writtenClass[held]
+		if certain[class] {
+			counts.certainPlaces++
+		}
+		if !past {
+			continue
+		}
 		landed := written.class[baseBlocks[index][0].Node]
 		if landed == class && liveWritten[class] == 1 && nextWritten[class] == 1 {
 			counts.uniquePlaces++
@@ -405,12 +521,101 @@ func uploadCorpusCompare(t *testing.T, name, earlier, later string,
 		if aligned.Unread(held) {
 			if landed == class {
 				counts.repeatedPlaces++
+				withheld[held] = "repeated"
 			} else {
 				counts.changedPlaces++
+				withheld[held] = "changed"
 			}
 		}
 	}
-	return counts, true
+	counts.real = uploadCorpusRealPlaces(t, name, live, quotes, withheld, func(held *pmdoc.Node) (int, int) {
+		return liveWritten[writtenClass[held]], nextWritten[writtenClass[held]]
+	})
+	return counts, past
+}
+
+func uploadCorpusCertain(live, next *pmdoc.Node, written *uploadCorpusClasses) map[int]bool {
+	shorter := min(len(live.Children), len(next.Children))
+	start, end := 0, 0
+	for start < shorter && written.class[live.Children[start]] == written.class[next.Children[start]] {
+		start++
+	}
+	for end < shorter-start && written.class[live.Children[len(live.Children)-1-end]] == written.class[next.Children[len(next.Children)-1-end]] {
+		end++
+	}
+	classesIn := func(roots ...[]*pmdoc.Node) map[int]bool {
+		classes := map[int]bool{}
+		for _, root := range slices.Concat(roots...) {
+			pmdoc.Walk(root, func(node *pmdoc.Node) bool {
+				classes[written.class[node]] = true
+				return true
+			})
+		}
+		return classes
+	}
+	middle := classesIn(live.Children[start:len(live.Children)-end], next.Children[start:len(next.Children)-end])
+	certain := classesIn(live.Children[:start], live.Children[len(live.Children)-end:])
+	for class := range middle {
+		delete(certain, class)
+	}
+	return certain
+}
+
+func uploadCorpusRealPlaces(t *testing.T, name string, live *pmdoc.Node, quotes []string,
+	withheld map[*pmdoc.Node]string, copies func(held *pmdoc.Node) (live, next int),
+) (counted uploadCorpusReal) {
+	t.Helper()
+	type place struct {
+		block           *pmdoc.Node
+		path            string
+		index, siblings int
+	}
+	var places []place
+	var read func(parent *pmdoc.Node, path string)
+	read = func(parent *pmdoc.Node, path string) {
+		for index, child := range parent.Children {
+			switch child.Type {
+			case "paragraph", "heading", "code_block":
+				places = append(places, place{child, path, index, len(parent.Children)})
+			}
+			read(child, path+"/"+child.Type)
+		}
+	}
+	if len(quotes) > 0 {
+		read(live, "doc")
+	}
+	for _, quote := range quotes {
+		var holders, among []place
+		for _, candidate := range places {
+			if quote != "" && strings.Contains(pmdoc.TextContent(candidate.block), quote) {
+				holders = append(holders, candidate)
+				if withheld[candidate.block] != "" {
+					among = append(among, candidate)
+				}
+			}
+		}
+		switch {
+		case len(holders) == 0:
+			counted.none++
+		case len(holders) == 1:
+			counted.one++
+			if len(among) > 0 {
+				counted.oneWithheld++
+			}
+		default:
+			counted.several++
+			if len(among) > 0 {
+				counted.severalWithheld++
+			}
+		}
+		for _, held := range among {
+			liveCopies, nextCopies := copies(held.block)
+			t.Logf("real comment place withheld: %s; holders=%d kind=%s type=%s path=%s index=%d siblings=%d runes=%d written_copies_live=%d written_copies_next=%d",
+				name, len(holders), withheld[held.block], held.block.Type, held.path, held.index, held.siblings,
+				utf8.RuneCountInString(pmdoc.TextContent(held.block)), liveCopies, nextCopies)
+		}
+	}
+	return counted
 }
 
 func uploadCorpusKeepsCommentPlace(base, head pmdoc.MarkFound, placed bool,
