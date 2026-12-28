@@ -301,7 +301,9 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 			}
 		}()
 		var keepsFailure atomic.Bool
-		runs := context.WithValue(detached, requestKeyClaimKey{}, claim)
+		// The key keeps this run's answer whether or not its client waited for it, so a failure in it
+		// is never the client's close, as keyedAnswer hides it from the writer form.
+		runs := context.WithValue(accesslog.HideClientClose(detached), requestKeyClaimKey{}, claim)
 		runs = context.WithValue(runs, keepKeyedFailureKey{}, &keepsFailure)
 		runs = store.WithBeforeCommit(runs, markRequestKeyCommitted(claim, &running))
 		if prepared.inspectErr != nil {

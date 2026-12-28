@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"errors"
-	"net/http"
 	"strconv"
 	"time"
 
@@ -80,8 +79,8 @@ func stoppedBeforeCommit(ctx context.Context, err error) bool {
 	return endedAtBound(ctx, err)
 }
 
-func transactionTimeoutError(r *http.Request, err error) error {
-	if r == nil || !underTransactionBound(r.Context()) {
+func transactionTimeoutError(ctx context.Context, err error) error {
+	if !underTransactionBound(ctx) {
 		return nil
 	}
 	var commit *commitPastBoundError
@@ -90,7 +89,7 @@ func transactionTimeoutError(r *http.Request, err error) error {
 		return errorf(apicode.TransactionOutcomeUnknown,
 			"the %s bound of one server transaction ended while the request's commit ran, so it may have been applied: a read shows whether it was, and sending it again is safe, since a second send makes no second change",
 			serverTransactionBound)
-	case stoppedBeforeCommit(r.Context(), err):
+	case stoppedBeforeCommit(ctx, err):
 		return errorf(apicode.TransactionTimeout,
 			"the request ran past the %s bound of one server transaction and was stopped before its commit, so nothing was written, and sending it again is safe",
 			serverTransactionBound)

@@ -15,8 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-func TestGoingRegistryFollowsLiveToolSpec(t *testing.T) {
-	// Not parallel: Temporarily replaces the shared issue-update tool arguments.
+// GoingRegistryFollowsLiveToolSpec is TestGoingRegistryFollowsLiveToolSpec on the composed routes.
+func GoingRegistryFollowsLiveToolSpec(t *testing.T, composed []Route) {
 	for i := range toolspec.DispatchTools {
 		spec := &toolspec.DispatchTools[i]
 		if spec.Name != "dispatch_issue_update" {
@@ -30,7 +30,7 @@ func TestGoingRegistryFollowsLiveToolSpec(t *testing.T) {
 		if !ok || !reflect.DeepEqual(tool.Spec.Arguments, spec.Arguments) || len(tool.Routes) == 0 {
 			t.Fatalf("shared registry lost the live field or its route: %+v", tool)
 		}
-		catalogue, err := buildGoingCatalogue((&server{}).routes(), apiV2)
+		catalogue, err := buildGoingCatalogue(composedRoutes(composed, nil), apiV2)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -191,10 +191,11 @@ func TestGoingCandidateReadKeepsThePersonsProjectBoundary(t *testing.T) {
 	}
 }
 
-func TestGoingCandidateBindingsAreMountedReads(t *testing.T) {
-	t.Parallel()
+// GoingCandidateBindingsAreMountedReads is TestGoingCandidateBindingsAreMountedReads on the
+// composed routes.
+func GoingCandidateBindingsAreMountedReads(t *testing.T, composed []Route) {
 	mounted := map[string]bool{}
-	for _, route := range (&server{}).routes() {
+	for _, route := range composedRoutes(composed, nil) {
 		if route.Method == http.MethodGet && route.Read.Writes == readWritesNothing {
 			mounted[route.Pattern] = true
 		}
