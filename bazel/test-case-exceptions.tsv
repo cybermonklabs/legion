@@ -19330,7 +19330,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/architecture:architecture_test	go	["TestALeasedImportPassKeepsASupersededTrysFailureWhenItsRetryAsksGitHubNothing"]	300	-
 //packages/envoy/internal/dispatch/architecture:architecture_test	go	["TestALeasedImportPassRecordsAReadOfGitHubItGaveUpAsFailed"]	300	-
 //packages/envoy/internal/dispatch/architecture:architecture_test	go	["TestALeasedImportPassRecordsTheRetryOfASupersededTryNotItsFailure"]	300	-
-//packages/envoy/internal/dispatch/architecture:architecture_test	go	["TestALeasedStartPassLogsGitHubRequestsForEachSourceItReads"]	300	-
+//packages/envoy/internal/dispatch/architecture:architecture_test	go	["TestALeasedStartPassLogsGitHubRequestsForEachSourceItReads"]	300	["//packages/envoy/internal/dispatch/architecture:architecture_test","go",["TestALeasedImportPassLogsGitHubRequestsForEveryEnabledSource"]]
 //packages/envoy/internal/dispatch/architecture:architecture_test	go	["TestAProcessHeldAtAnOlderHeadNeverProjectsItOverTheNewer"]	300	-
 //packages/envoy/internal/dispatch/architecture:architecture_test	go	["TestAProjectionFailureIsRecordedOnTheRow"]	300	-
 //packages/envoy/internal/dispatch/architecture:architecture_test	go	["TestAPushAfterCloseLeavesItsSourceDueAtTheNextPass"]	300	-
@@ -19349,9 +19349,9 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/architecture:architecture_test	go	["TestASettingsReSaveDuringTwoSyncsNeverLeavesTheEarlierHead"]	300	-
 //packages/envoy/internal/dispatch/architecture:architecture_test	go	["TestASlowSourceDoesNotBlockAnotherSourceOfItsProject"]	300	-
 //packages/envoy/internal/dispatch/architecture:architecture_test	go	["TestAStaleUnchangedHeadNeverRecordsTheOlderCommit"]	300	-
-//packages/envoy/internal/dispatch/architecture:architecture_test	go	["TestAStartPassOverUnchangedHeadsFetchesNothingAndTouchesEachSourceOnce"]	300	-
+//packages/envoy/internal/dispatch/architecture:architecture_test	go	["TestAStartPassOverUnchangedHeadsFetchesNothingAndTouchesEachSourceOnce"]	300	["//packages/envoy/internal/dispatch/architecture:architecture_test","go",["TestAnImportPassOverUnchangedHeadsFetchesNothingAndTouchesEachSourceOnce"]]
 //packages/envoy/internal/dispatch/architecture:architecture_test	go	["TestAStartPassReadsOnlyASourceNoReadReachedSinceItsSaveOrItsLastPush"]	300	["//packages/envoy/internal/dispatch/architecture:architecture_test","go",["TestAnImportPassReadsASourceAtMostHourlyAfterASuccessfulSync"]]
-//packages/envoy/internal/dispatch/architecture:architecture_test	go	["TestAStartPassSyncsEverySourceNoReadReachedAndGoesOnPastAFailure"]	300	-
+//packages/envoy/internal/dispatch/architecture:architecture_test	go	["TestAStartPassSyncsEverySourceNoReadReachedAndGoesOnPastAFailure"]	300	["//packages/envoy/internal/dispatch/architecture:architecture_test","go",["TestAnImportPassSyncsEverySourceAndGoesOnPastAFailure"]]
 //packages/envoy/internal/dispatch/architecture:architecture_test	go	["TestAnIDAnotherSourceImportsRevivesItsAttachment"]	300	-
 //packages/envoy/internal/dispatch/architecture:architecture_test	go	["TestAnImportPassWhoseLeaseIsHeldElsewhereReadsNothing"]	300	-
 //packages/envoy/internal/dispatch/architecture:architecture_test	go	["TestAnImportProjectsProseWithItsLoneCRsAsLineFeeds"]	300	-
@@ -19386,7 +19386,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/architecture:architecture_test	go	["TestSyncUpstreamFailureAndMissingSource"]	300	-
 //packages/envoy/internal/dispatch/architecture:architecture_test	go	["TestSyncsOfRepositoriesNoSourceReadsLeaveNoEntryOnceAnswered"]	300	-
 //packages/envoy/internal/dispatch/architecture:architecture_test	go	["TestTheLegacySourceResyncsThroughTheUnchangedHeadShortcut"]	300	-
-//packages/envoy/internal/dispatch/architecture:architecture_test	go	["TestTheStartPassListsTheEnabledSourcesNoReadReachedInProjectAndSourceOrder"]	300	-
+//packages/envoy/internal/dispatch/architecture:architecture_test	go	["TestTheStartPassListsTheEnabledSourcesNoReadReachedInProjectAndSourceOrder"]	300	["//packages/envoy/internal/dispatch/architecture:architecture_test","go",["TestTheScheduleListsEnabledSourcesInProjectAndSourceOrder"]]
 //packages/envoy/internal/dispatch/architecture:architecture_test	go	["TestTwoConcurrentImportsOfOneSourceShareOneGitHubSync"]	300	-
 //packages/envoy/internal/dispatch/asks:asks_test	go	["TestAFollowMarksTheFollowerRowAnEarlierBuildWroteWithNoNode"]	300	-
 //packages/envoy/internal/dispatch/asks:asks_test	go	["TestAFollowTakesTheStoreLockOrder"]	300	-
