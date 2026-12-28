@@ -1,9 +1,10 @@
 kind: Changed
 body: |-
-  A full-text search of the present now lists up to three issues first: issues whose titles hold at
-  least two thirds of the query's words, common words aside, with a small lift for an issue that is
-  neither done nor in icebox. A query that names an issue which is itself a hit raises no other
-  issue. The order of all other hits, and every hit's `rank` value, stay as they were.
+  A person's own full-text search of the present now lists up to three issues first: issues whose
+  titles hold at least two thirds of the query's words, common words aside, with a small lift for
+  an issue that is neither done nor in icebox. A query that names an issue which is itself a hit
+  raises no other issue. The order of all other hits, every hit's `rank` value and an agent's
+  search stay as they were.
 time: 2026-12-28T20:50:00Z
 custom:
   Issue: INFRA-4896
