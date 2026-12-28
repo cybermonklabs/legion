@@ -28,6 +28,8 @@ type mergeStateSubscribers struct {
 	folded atomic.Pointer[foldedMatches]
 	// now is the clock of the folded index's age; nil is time.Now.
 	now func() time.Time
+	// list lists the registry's rows; nil is the registry's List. A test pauses a build with it.
+	list func(*store.Registry) ([]store.Interest, error)
 }
 
 // foldedMatches is a folded index and the time it was built.
@@ -138,7 +140,7 @@ func (s *mergeStateSubscribers) foldedIndex(registry *store.Registry) map[merges
 	if index != nil && s.clock().Sub(index.built) < foldedIndexAge {
 		return index.sessions
 	}
-	interests, err := registry.List()
+	interests, err := s.rows(registry)
 	if err != nil {
 		if index != nil {
 			return index.sessions
@@ -153,6 +155,13 @@ func (s *mergeStateSubscribers) clock() time.Time {
 		return time.Now()
 	}
 	return s.now()
+}
+
+func (s *mergeStateSubscribers) rows(registry *store.Registry) ([]store.Interest, error) {
+	if s.list != nil {
+		return s.list(registry)
+	}
+	return registry.List()
 }
 
 // indexRows builds and keeps the folded index of the live rows' merge-state topics: one pass over
@@ -187,7 +196,7 @@ func (s *mergeStateSubscribers) Subscriptions() ([]mergestate.Subscription, erro
 	if registry == nil {
 		return nil, nil
 	}
-	interests, err := registry.List()
+	interests, err := s.rows(registry)
 	if err != nil {
 		return nil, err
 	}

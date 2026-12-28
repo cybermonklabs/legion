@@ -307,3 +307,96 @@ func TestMergeStateSubscribersFindALateSpellingWhileTheScanIsHeld(t *testing.T) 
 			p.Owner, p.Repo, p.Number, got)
 	}
 }
+
+// openFoldTest opens an interest registry with ses_lower subscribed to cybermonklabs/legion#6058,
+// and the folded lookup of it on a clock the test moves, at 100 s.
+func openFoldTest(t *testing.T) (*store.Registry, *mergeStateSubscribers, *atomic.Int64, mergestate.PullRequest) {
+	t.Helper()
+	client := setupTestNATS(t)
+	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
+	if err != nil {
+		t.Fatalf("open the interest registry: %v", err)
+	}
+	if err := registry.WaitForCacheReady(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	p := mergestate.PullRequest{Owner: "cybermonklabs", Repo: "legion", Number: "6058"}
+	if _, err := registry.Upsert(store.Interest{SessionID: "ses_lower", MachineID: "machine-1"}, []string{mergestate.Topic(p)}); err != nil {
+		t.Fatalf("subscribe ses_lower: %v", err)
+	}
+	clock := &atomic.Int64{}
+	clock.Store(time.Unix(100, 0).UnixMilli())
+	subs := &mergeStateSubscribers{now: func() time.Time { return time.UnixMilli(clock.Load()) }}
+	subs.set(registry)
+	return registry, subs, clock, p
+}
+
+// subscribeMixed subscribes ses_mixed to CyberMonkLabs/Legion#6058 and waits for the registry's
+// cache to hold it.
+func subscribeMixed(t *testing.T, registry *store.Registry) {
+	t.Helper()
+	const mixed = "notifications.github.CyberMonkLabs.Legion.pr.6058.merge_state"
+	if _, err := registry.Upsert(store.Interest{SessionID: "ses_mixed", MachineID: "machine-1"}, []string{mixed}); err != nil {
+		t.Fatalf("subscribe ses_mixed: %v", err)
+	}
+	testwait.Eventually(t, "the registry to hold ses_mixed", func() bool {
+		_, ok := registry.Cached("ses_mixed")
+		return ok
+	})
+}
+
+// TestMergeStateSubscribersStampTheIndexBeforeTheListing: the folded index is no younger than the
+// registry state it holds. A scan's listing takes its snapshot; one second later ses_mixed
+// subscribes as CyberMonkLabs/Legion; two seconds after that the scan stores its index. Just over
+// 60 seconds after ses_mixed's row reached the registry, Sessions finds it.
+func TestMergeStateSubscribersStampTheIndexBeforeTheListing(t *testing.T) {
+	t.Parallel()
+	registry, subs, clock, p := openFoldTest(t)
+	var paused atomic.Bool
+	subs.list = func(r *store.Registry) ([]store.Interest, error) {
+		rows, err := r.List()
+		if paused.CompareAndSwap(false, true) {
+			clock.Add(time.Second.Milliseconds())
+			subscribeMixed(t, registry)
+			clock.Add(2 * time.Second.Milliseconds())
+		}
+		return rows, err
+	}
+	if _, err := subs.Subscriptions(); err != nil {
+		t.Fatal(err)
+	}
+	clock.Store(time.Unix(101, 0).Add(foldedIndexAge + 500*time.Millisecond).UnixMilli())
+	if got := subs.Sessions(p); !slices.Equal(got, []string{"ses_lower", "ses_mixed"}) {
+		t.Fatalf("60.5 s after ses_mixed's row reached the registry, during a listing that stored its index 2 s later, sessions of %s/%s#%s %v; want ses_lower and ses_mixed",
+			p.Owner, p.Repo, p.Number, got)
+	}
+}
+
+// TestMergeStateSubscribersKeepTheNewerOfTwoIndexes: an index built from an earlier listing does not
+// replace one built from a later listing. A scan's listing takes its snapshot; ses_mixed subscribes
+// as CyberMonkLabs/Legion; five seconds on another build lists the registry and stores its index;
+// then the first build stores its own. Thirty seconds later Sessions still finds ses_mixed.
+func TestMergeStateSubscribersKeepTheNewerOfTwoIndexes(t *testing.T) {
+	t.Parallel()
+	registry, subs, clock, p := openFoldTest(t)
+	var first atomic.Bool
+	subs.list = func(r *store.Registry) ([]store.Interest, error) {
+		rows, err := r.List()
+		if first.CompareAndSwap(false, true) {
+			subscribeMixed(t, registry)
+			clock.Add(5 * time.Second.Milliseconds())
+			if _, err := subs.Subscriptions(); err != nil {
+				t.Error(err)
+			}
+		}
+		return rows, err
+	}
+	if _, err := subs.Subscriptions(); err != nil {
+		t.Fatal(err)
+	}
+	clock.Add(mergestate.ScanInterval.Milliseconds())
+	if got := subs.Sessions(p); !slices.Equal(got, []string{"ses_lower", "ses_mixed"}) {
+		t.Fatalf("30 s after a later build indexed ses_mixed and an earlier build ended, sessions of %s/%s#%s %v; want ses_lower and ses_mixed",
+			p.Owner, p.Repo, p.Number, got)
+	}
+}
