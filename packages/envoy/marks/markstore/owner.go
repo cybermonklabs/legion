@@ -37,8 +37,8 @@ type Owner struct {
 // the identity of the store, empty where the reader does not name it. Unread counts the values that the
 // store holds and that the reader did not give. While it is not 0, a key that is not here is unknown, the
 // owner freezes no agent, and it writes neither a missing mark nor its complete key. IsShared says that
-// another process of the owner read beside this one (Keys.IsShared): the keys here count, each at the
-// newest value that this process has seen, and nothing is known of another one until the owner reads again.
+// another process of the owner read beside this one (Keys.IsShared): the keys here came with this reading
+// and count, and nothing is known of another one until the owner reads again.
 type OwnMarks struct {
 	Store    string
 	Complete Value
@@ -75,10 +75,6 @@ func (o *Owner) ReadAll(ctx context.Context) (OwnMarks, error) {
 		return OwnMarks{}, err
 	}
 	read.Unread, read.IsShared, read.Store = keys.Unread, keys.IsShared, info.Config.Metadata[bus.StreamIDMetadataKey]
-	if read.IsShared && read.Store == o.last.Store {
-		read.Complete = o.last.Complete
-		maps.Copy(read.Marks, o.last.Marks)
-	}
 	read.take(keys.Keys)
 	if err := sameConnection(o.conn, read.of("")); err != nil {
 		return OwnMarks{}, &Outage{Op: op, Err: err}

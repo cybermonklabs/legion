@@ -168,7 +168,7 @@ func TestAnOwnerSeesANewStoreOnItsReader(t *testing.T) {
 	require.ErrorIs(t, err, markstore.ErrNoStore)
 }
 
-func TestAReadingThatAnotherProcessSharesKeepsWhatCameAndProvesNothingMissing(t *testing.T) {
+func TestAReadingThatAnotherProcessSharesHoldsWhatCameAndProvesNothingMissing(t *testing.T) {
 	r := startOwners(t)
 	ctx := testwait.Context(t)
 	side, former := r.open(t), r.open(t)
@@ -191,11 +191,13 @@ func TestAReadingThatAnotherProcessSharesKeepsWhatCameAndProvesNothingMissing(t 
 	require.NoError(t, err)
 	require.True(t, own.IsShared, "two new keys do not stand for the two that the former process took")
 	require.Zero(t, own.Unread)
-	require.Equal(t, []string{"ses_a", "ses_b", "ses_new_1", "ses_new_2"}, own.Sessions(), "what came before counts, and what comes now")
-	_, isKnown := own.Of("ses_c")
-	require.False(t, isKnown)
-	_, err = side.Set(ctx, own, "ses_c", standsAs(first))
-	require.ErrorIs(t, err, markstore.ErrUnread, "nobody knows whether ses_c has a mark")
+	require.Equal(t, []string{"ses_new_1", "ses_new_2"}, own.Sessions(), "an earlier value of ses_a can be older than its key is now")
+	for _, session := range []string{"ses_a", "ses_c"} {
+		_, isKnown := own.Of(session)
+		require.False(t, isKnown)
+		_, err = side.Set(ctx, own, session, standsAs(first))
+		require.ErrorIs(t, err, markstore.ErrUnread, "nobody knows whether the session has a mark")
+	}
 	_, err = side.SetComplete(ctx, own)
 	require.ErrorIs(t, err, markstore.ErrUnread)
 
