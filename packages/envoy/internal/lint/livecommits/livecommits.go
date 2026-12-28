@@ -139,15 +139,15 @@ func isTest(name string) bool {
 }
 
 func exercisedFunctions(pass *analysis.Pass, tests []*ast.File) (exercised map[string]bool, ok bool) {
-	var rows *ast.FuncDecl
-	for _, file := range tests {
-		for _, declaration := range file.Decls {
-			if function, isFunction := declaration.(*ast.FuncDecl); isFunction && function.Recv == nil && function.Name.Name == rowsFunction && function.Body != nil {
-				rows = function
+	rows := rowsDeclaration(tests...)
+	if rows == nil {
+		// The rows are read with their types, so only the build that compiles their file can hold a
+		// commit to them.
+		for file := range astread.IgnoredFiles(pass, parser.SkipObjectResolution, "a test file", isTest) {
+			if rowsDeclaration(file) != nil {
+				return nil, false
 			}
 		}
-	}
-	if rows == nil {
 		report.Absence(pass, token.NoPos, "no test file of package docs declares %s, so no call that can commit into a document is held to a row of %s", rowsFunction, classificationTest)
 		return nil, false
 	}
@@ -172,6 +172,17 @@ func exercisedFunctions(pass *analysis.Pass, tests []*ast.File) (exercised map[s
 		return true
 	})
 	return exercised, true
+}
+
+func rowsDeclaration(files ...*ast.File) *ast.FuncDecl {
+	for _, file := range files {
+		for _, declaration := range file.Decls {
+			if function, isFunction := declaration.(*ast.FuncDecl); isFunction && function.Recv == nil && function.Name.Name == rowsFunction && function.Body != nil {
+				return function
+			}
+		}
+	}
+	return nil
 }
 
 func rowExercises(pass *analysis.Pass, literal *ast.CompositeLit) ast.Expr {
