@@ -138,6 +138,11 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		p.fleetAlerts(alerts)
 	}
 
+	p.codexIssues, err = readCodexIssuePolicy(boot, cfg, st.Pool())
+	if err != nil {
+		return nil, err
+	}
+
 	background := context.Background()
 	supervising, cancel := context.WithCancel(background)
 	draining, endDrain := context.WithCancel(background)
@@ -176,10 +181,12 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	conns, specs := stagedSupervision(listener,
 		launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir), planRole),
 		sup, log)
+	gated := gateLaunch(tokens.Recording(recordingOwnerTold(st, record.NewStore())), p.release, p.checkLaunch)
+	gated.codexIssues = p.codexIssues
 	sup.deps = supervise.Deps{
 		Runtime:                 rt,
 		Conns:                   conns,
-		Store:                   pruning(gateLaunch(tokens.Recording(recordingOwnerTold(st, record.NewStore())), p.release, p.checkLaunch), runtime.SecretsDir(cfg.StateDir), log),
+		Store:                   pruning(gated, runtime.SecretsDir(cfg.StateDir), log),
 		Specs:                   specs,
 		WorkerEvent:             p.workerEvent,
 		WorkerEventsWith:        p.workerEventsWith,
@@ -242,7 +249,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		PodStarts:           podStarts(cfg, p.podStartClock, p.podLoadSettle),
 		PluginContract:      api.DaemonAPIVersion(),
 		PluginRelaunchable:  p.pluginRelaunchable,
-		NoPluginInstall:     noPluginInstall(cfg),
+		NoPluginInstall:     noPluginInstallWithAdmission(cfg, p.codexIssues),
 		ProjectReleaseHolds: p.release.held,
 		PaneDataDirs:        paneDataDirs(rt, cfg),
 	}

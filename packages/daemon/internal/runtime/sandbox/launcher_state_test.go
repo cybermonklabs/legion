@@ -291,6 +291,12 @@ func TestALateLauncherSnapshotLeavesTheNewestChildAndExit(t *testing.T) {
 			frames: []shimwire.LauncherState{{LastExit: exit(7)}, {Child: child(7)}}, wantExit: 7},
 		{what: "8 runs after 7 exited, then 8 exits",
 			frames: []shimwire.LauncherState{{LastExit: exit(7), Child: child(8)}, {LastExit: exit(8)}}, wantExit: 8},
+		{what: "7 exited and may still run",
+			frames: []shimwire.LauncherState{{LastExit: exit(7), Child: child(7)}}, wantChild: 7, wantExit: 7},
+		{what: "7 exited and may still run, then a snapshot of 7 running",
+			frames: []shimwire.LauncherState{{LastExit: exit(7), Child: child(7)}, {Child: child(7)}}, wantChild: 7, wantExit: 7},
+		{what: "7 exited with nothing left, then a snapshot of 7 exited that may still run",
+			frames: []shimwire.LauncherState{{LastExit: exit(7)}, {LastExit: exit(7), Child: child(7)}}, wantExit: 7},
 	} {
 		t.Run(tc.what, func(t *testing.T) {
 			t.Parallel()

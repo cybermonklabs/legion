@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_inner", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_library(
@@ -150,12 +150,11 @@ go_test(
     ],
 )
 
-go_tagged_inner(
+# keep
+alias(
     name = "rig_binary",
-    of = "api_test",
-    data = [],
-    standalone = True,
-    tag = "e2e",
+    testonly = True,
+    actual = ":api_test_inner",
     visibility = ["//packages/daemon:__pkg__"],
 )
 

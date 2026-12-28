@@ -95,6 +95,7 @@ type podShapeKey struct {
 	kind    podKind
 	sandbox SandboxType
 	virtual bool
+	scoped  bool
 }
 
 func podShapes(r *Runtime) map[podShapeKey]string {
@@ -105,6 +106,7 @@ func podShapes(r *Runtime) map[podShapeKey]string {
 	if microVM := r.sandboxConfig.MicroVM; microVM != nil {
 		shapes[podShapeKey{kind: issuePod{}, sandbox: SandboxMicroVM}] = podShape(r, issuePod{}, microVM, false)
 		shapes[podShapeKey{kind: issuePod{}, sandbox: SandboxMicroVM, virtual: true}] = podShape(r, issuePod{}, microVM, true)
+		shapes[podShapeKey{kind: issuePod{}, sandbox: SandboxMicroVM, scoped: true}] = podShape(r, issuePod{}, microVM.retainingVolume(), false)
 		if r.sandboxConfig.Controller() == SandboxMicroVM {
 			shapes[podShapeKey{kind: controllerPod{}, sandbox: SandboxMicroVM}] = podShape(r, controllerPod{}, microVM, false)
 		}
@@ -114,14 +116,18 @@ func podShapes(r *Runtime) map[podShapeKey]string {
 
 func (l launch) shapeKey() podShapeKey {
 	if l.microVM != nil {
-		return podShapeKey{kind: l.kind, sandbox: SandboxMicroVM, virtual: l.virtual != nil}
+		return podShapeKey{kind: l.kind, sandbox: SandboxMicroVM, virtual: l.virtual != nil, scoped: l.spec.KeepIssueVolume}
 	}
 	return podShapeKey{kind: l.kind, sandbox: SandboxGVisor}
 }
 
-func (r *Runtime) storedShapeKey(issueLabel string, pod *corev1.Pod) podShapeKey {
-	where := r.sandboxConfig.ofIssueLabel(issueLabel)
-	return podShapeKey{kind: issuePod{}, sandbox: where, virtual: where == SandboxMicroVM && pod.Labels[labelWorkspace] == workspaceVirtual}
+func (r *Runtime) storedShapeKey(s *sandbox, pod *corev1.Pod) podShapeKey {
+	where := r.sandboxConfig.ofIssueLabel(s.Labels[labelIssue])
+	return podShapeKey{
+		kind: issuePod{}, sandbox: where,
+		virtual: where == SandboxMicroVM && pod.Labels[labelWorkspace] == workspaceVirtual,
+		scoped:  where == SandboxMicroVM && ownsScopedVolume(s),
+	}
 }
 
 func (c SandboxConfig) ofIssueLabel(label string) SandboxType {
@@ -290,7 +296,7 @@ func (r *Runtime) drift(ctx context.Context, name, podUID string, roles []claim.
 
 func (r *Runtime) podDrift(ctx context.Context, s *sandbox, pod *corev1.Pod, roles []claim.Role, of string) (runtime.DriftReasons, error) {
 	var drifted runtime.DriftReasons
-	shape := r.storedShapeKey(s.Labels[labelIssue], pod)
+	shape := r.storedShapeKey(s, pod)
 	annotations := s.Spec.PodTemplate.Metadata.Annotations
 	if annotations[podShapeAnnotation] != r.podShapes[shape] {
 		drifted = append(drifted, r.shapeDrift(s, shape)...)
@@ -527,6 +533,9 @@ func (r *Runtime) replaceRoundPod(ctx context.Context, name, podUID string, op r
 	mark := runtime.AlreadyMarked
 	var written *sandbox
 	if !decided || replay {
+		if err := r.checkScopedDisk(s); err != nil {
+			return 0, fmt.Errorf("replace %s's pod: %w", of, err)
+		}
 		if !replay {
 			if err := r.releaseHolds("replace " + of + "'s pod"); err != nil {
 				return 0, err

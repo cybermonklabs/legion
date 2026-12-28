@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -137,7 +138,10 @@ func newRoleInitCommandRunning(stdout, stderr io.Writer, roleInit func(context.C
 		if err := roleInit(ctx, launcher.RoleInitConfig{
 			RoleCover: cover(), Role: *role, Generation: *generation, StatusFD: *statusFD,
 			Argv: argv, MicroVM: *microVM, Stdout: stdout, Stderr: stderr,
-		}); err != nil {
+		}); errors.Is(err, launcher.ErrRoleLeft) {
+			fmt.Fprintln(own, err)
+			return launcher.RoleLeftExit
+		} else if err != nil {
 			fmt.Fprintln(own, err)
 			return launcher.RoleInitSetupFailedExit
 		}

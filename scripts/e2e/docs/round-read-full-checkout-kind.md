@@ -25,6 +25,7 @@ LEGION_E2E_IMAGE='<head image>@sha256:<digest>' \
 
 Without `LEGION_E2E_IMAGE`, the script uses the checkout's head worker image.
 If the image is absent, run `gh workflow run release.yaml --repo cybermonklabs/legion --ref main -f source_commit=<full-commit-sha>` and wait for its test image publisher.
+If `LEGION_E2E_KIND` names another kind binary, the proof uses that binary's default node image.
 The script creates and removes its own Kind cluster and PostgreSQL container.
 Set `ROUND_READ_FULL_CHECKOUT_EVIDENCE_DIR` to a fresh evidence directory for `report.json` and `transcript.log`.
 Set `LEGION_E2E_RACE=1` to build the test with the race detector.

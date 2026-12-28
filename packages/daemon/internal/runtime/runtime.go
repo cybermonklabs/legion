@@ -63,6 +63,8 @@ var ErrSessionStore = errors.New("the session store could not be asked")
 
 var ErrProjectReleased = errors.New("the active project release holds the project's pods")
 
+var ErrScopedVolumeIncompatible = errors.New("the configured disk cannot reuse its existing claim")
+
 var ErrPreviousTreeInUse = errors.New("the issue's previous tree still holds its Sandbox")
 
 var ErrAwaitingPodRound = errors.New("the launch waits for its pod's update round")
@@ -192,6 +194,16 @@ var ErrPodDecided = errors.New("the daemon decided to replace the pod, which sta
 type IssuePodReader interface {
 	IssuePod(issue string) (pod string, read bool)
 }
+
+// IssuePodProcessState describes the Pod with a requested UID.
+type IssuePodProcessState uint8
+
+const (
+	IssuePodProcessUnread IssuePodProcessState = iota
+	IssuePodProcessAvailable
+	IssuePodProcessUnavailable
+	IssuePodProcessAbsent
+)
 
 type MemoryKillReportWaiter interface {
 	WaitMemoryKillReports()
@@ -444,6 +456,17 @@ type IssueVolumeReader interface {
 	IssueKeepsVolume(issue string, since time.Time) bool
 }
 
+// IssueVolumeRecoveryReader reads whether the old volume is kept and whether the current configuration can reuse it.
+type IssueVolumeRecoveryReader interface {
+	IssueVolumeRecovery(issue string, since time.Time) IssueVolumeRecovery
+}
+
+// IssueVolumeRecovery describes the volume that predates the update round.
+type IssueVolumeRecovery struct {
+	Kept      bool
+	BlockedBy string // Why recovery cannot reuse the kept volume. Empty when recovery is not blocked by its shape.
+}
+
 type GatewayClassWriter interface {
 	WriteGatewayClass(ctx context.Context, target GatewayClassTarget) (GatewayClassWrite, error)
 	SetGatewayClassBoot(bootID int64) error
@@ -570,6 +593,7 @@ type SpawnSpec struct {
 	Project           string
 	Tree              string
 	Issue             string
+	KeepIssueVolume   bool
 	Role              claim.Role
 	Generation        uint64
 	Start             StartIdentity
@@ -629,7 +653,7 @@ func (s SpawnSpec) OhMyPiModel() string {
 }
 
 func (s SpawnSpec) OwnConfigFiles(byRole map[claim.Role][]string) []string {
-	if s.PlanRole {
+	if s.PlanRole || s.Backend == BackendCodex {
 		return nil
 	}
 	return byRole[s.Role]

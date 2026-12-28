@@ -73,6 +73,24 @@ func (s *supervision) walkPodUpdates(ctx context.Context, claims []supervise.Cla
 				"issue", issue)
 			continue
 		}
+		group := sweep.asEnded(issue, byIssue[issue])
+		round := openPodRound(group)
+		if _, err := s.plan.codexIssues.admitted(ctx, issue); err != nil {
+			var mismatch *codexAdmissionMismatch
+			if round != "" && errors.As(err, &mismatch) {
+				s.settleBlockedPodRound(ctx, issue, group, round, podDeparture{mismatch: mismatch})
+			} else {
+				s.log.Warn("supervise: the issue's scoped Codex admission holds its pod update", "issue", issue, "error", err)
+			}
+			continue
+		}
+		if round != "" {
+			pod := strings.TrimPrefix(round, supervise.PodRoundPrefix)
+			if reason := s.podUpdateVolumeBlock(issue, pod, group, round, now); reason != "" {
+				s.settleBlockedPodRound(ctx, issue, group, round, podDeparture{diskBlocked: reason})
+				continue
+			}
+		}
 		if replace := s.reconcileIssuePodUpdate(ctx, issue, byIssue[issue], waiting[issue], &sweep, s.roundClockAt(now)); replace != nil {
 			replacements = append(replacements, *replace)
 		}
@@ -141,7 +159,7 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 	open := openPodRound(group)
 	round := supervise.PodRound(pod)
 	if open != "" && open != round {
-		s.endRoundWhosePodWent(ctx, issue, group, open, podWentOverLine)
+		s.endRoundWhosePodWent(ctx, issue, group, open, podWentOverLine, podDeparture{})
 		return nil
 	}
 	drift := s.groupDrift(ctx, issue, group, pod, waiting)
@@ -207,6 +225,9 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 	case step.pauseHeld:
 		s.log.Info("supervise: the project is paused; no update round opens over this drifted issue's pod until the resume",
 			"issue", issue, "pod", pod, "kinds", drift.reasons.Kinds(), "reasons", terms)
+	case step.diskBlocked != "":
+		s.log.Info("supervise: kept the pod and volume. Its update round cannot open until the disk configuration is compatible",
+			"issue", issue, "pod", pod, "reason", step.diskBlocked)
 	case step.repositoryUnread != nil:
 		s.log.Info("supervise: no update round opens while the replacement's repository is unread",
 			"issue", issue, "pod", pod, "error", step.repositoryUnread)
@@ -640,6 +661,11 @@ func (s *supervision) replaceForRound(ctx context.Context, replace podReplacemen
 				"issue", issue, "round", round, "pod", pod, "reason", err)
 			return
 		}
+		if !asked && errors.Is(err, runtime.ErrScopedVolumeIncompatible) {
+			s.forgetReplacement(ctx, recorded)
+			s.settleBlockedPodRound(ctx, issue, told, round, podDeparture{diskBlocked: err.Error()})
+			return
+		}
 		if ctx.Err() == nil {
 			s.log.Error(rc.failed, "issue", issue, "round", round, "pod", pod, "error", err)
 			s.tellLateRound(ctx, issue, live, round, pod, reasons, failedReplacementReason(err), clock)
@@ -679,7 +705,7 @@ func (s *supervision) roundReplaced(ctx context.Context, replace podReplacement,
 	} else {
 		line = append(line, replace.by.String(), true, "unansweredMembers", namesOf(unansweredRoundWorkers(members, round)))
 	}
-	if s.roundKeptVolume(issue, members, round) {
+	if s.roundVolumeRecovery(issue, members, round).Kept {
 		line = append(line, "keptVolume", true)
 	}
 	if bounded && !ended.lineWritten {
@@ -1442,14 +1468,61 @@ func (s *supervision) tellPodlessRound(ctx context.Context, issue string, group 
 
 var podlessReason = fixedReason(boundPastReason + "No claim of this issue records a process in a pod. The round waits for a claim of the issue to run again.")
 
-func (s *supervision) endRoundWhosePodWent(ctx context.Context, issue string, group []supervise.Claim, round, over string) {
+type podDeparture struct {
+	mismatch           *codexAdmissionMismatch
+	diskBlocked        string
+	presentUnavailable bool
+}
+
+func (s *supervision) settleBlockedPodRound(ctx context.Context, issue string, group []supervise.Claim, round string, departure podDeparture) {
+	standing, err := s.supervisor.store.PodReplacementStands(ctx, s.plan.project, issue)
+	if err != nil {
+		s.log.Warn("supervise: the blocked update round stays open because its replacement record could not be read",
+			"issue", issue, "round", round, "error", err)
+		return
+	}
+	if standing {
+		s.log.Info("supervise: the blocked update round stays open until its recorded replacement settles",
+			"issue", issue, "round", round)
+		return
+	}
+	pod := strings.TrimPrefix(round, supervise.PodRoundPrefix)
+	switch state := readAdmissionRoundPod(s.runtime, issue, pod); state {
+	case runtime.IssuePodProcessAbsent, runtime.IssuePodProcessUnavailable:
+		departure.presentUnavailable = state == runtime.IssuePodProcessUnavailable
+		s.endRoundWhosePodWent(ctx, issue, s.noticeGroup(group), round, podNotThereOverLine, departure)
+	case runtime.IssuePodProcessAvailable:
+		s.log.Info("supervise: ended the blocked update round and kept the pod",
+			"issue", issue, "round", round, "pod", pod, "admission", departure.mismatch, "disk", departure.diskBlocked)
+		s.endPodUpdates(issue, group, round)
+		s.forgetPodUpdateOpening(issue, round)
+	case runtime.IssuePodProcessUnread:
+		s.log.Warn("supervise: the blocked update round stays open until its pod can be read",
+			"issue", issue, "round", round, "pod", pod, "admission", departure.mismatch, "disk", departure.diskBlocked)
+	}
+}
+
+func (s *supervision) endRoundWhosePodWent(ctx context.Context, issue string, group []supervise.Claim, round, over string, departure podDeparture) {
 	if launch, replaced := s.launchReplaced(issue, round); replaced {
 		s.endRoundALaunchReplaced(ctx, issue, group, round, launch)
 		return
 	}
 	pod := strings.TrimPrefix(round, supervise.PodRoundPrefix)
 	attrs := []any{"issue", issue, "round", round, "pod", pod, "reasons", s.roundTerms(group, round), "unansweredMembers", namesOf(unansweredRoundWorkers(group, round))}
-	if s.roundKeptVolume(issue, group, round) {
+	if departure.presentUnavailable {
+		over = "supervise: the pod of the update round is still present but unavailable; its round is over"
+	}
+	if departure.mismatch != nil {
+		attrs = append(attrs, "admission", departure.mismatch)
+	}
+	if departure.diskBlocked != "" {
+		attrs = append(attrs, "disk", departure.diskBlocked)
+	}
+	recovery := s.roundVolumeRecovery(issue, group, round)
+	if recovery.BlockedBy != "" {
+		attrs = append(attrs, "recoveryBlockedBy", recovery.BlockedBy)
+	}
+	if recovery.Kept {
 		attrs = append(attrs, "keptVolume", true)
 	}
 	s.log.Info(over, attrs...)
@@ -1461,13 +1534,71 @@ const (
 	podNotThereOverLine = "supervise: the pod of this issue's update round is not there; the round is over"
 )
 
-func (s *supervision) roundKeptVolume(issue string, group []supervise.Claim, round string) bool {
-	volumes, ok := s.runtime.(runtime.IssueVolumeReader)
-	if !ok {
-		return false
-	}
+func (s *supervision) roundVolumeRecovery(issue string, group []supervise.Claim, round string) runtime.IssueVolumeRecovery {
 	opened := roundOpenedAt(group, round)
-	return opened != nil && volumes.IssueKeepsVolume(issue, *opened)
+	if opened == nil {
+		return runtime.IssueVolumeRecovery{}
+	}
+	return s.issueVolumeRecovery(issue, *opened)
+}
+
+func (s *supervision) issueVolumeRecovery(issue string, opened time.Time) runtime.IssueVolumeRecovery {
+	if volumes, ok := s.runtime.(runtime.IssueVolumeRecoveryReader); ok {
+		return volumes.IssueVolumeRecovery(issue, opened)
+	}
+	if volumes, ok := s.runtime.(runtime.IssueVolumeReader); ok {
+		return runtime.IssueVolumeRecovery{Kept: volumes.IssueKeepsVolume(issue, opened)}
+	}
+	return runtime.IssueVolumeRecovery{}
+}
+
+func (s *supervision) livePodVolumeBlock(issue, pod string, at time.Time) string {
+	volumes, ok := s.runtime.(runtime.IssueVolumeRecoveryReader)
+	if !ok || readIssuePod(s.runtime, issue, pod) != podRead {
+		return ""
+	}
+	return volumes.IssueVolumeRecovery(issue, at).BlockedBy
+}
+
+func (s *supervision) podUpdateVolumeBlock(issue, pod string, group []supervise.Claim, round string, now time.Time) string {
+	if opened := roundOpenedAt(group, round); opened != nil && !opened.IsZero() {
+		now = *opened
+	}
+	return s.livePodVolumeBlock(issue, pod, now)
+}
+
+func readIssuePod(rt runtime.Runtime, issue, pod string) podReading {
+	pods, ok := rt.(runtime.IssuePodReader)
+	if !ok || pod == "" {
+		return podUnread
+	}
+	live, read := pods.IssuePod(issue)
+	switch {
+	case !read:
+		return podUnread
+	case live != pod:
+		return podGone
+	default:
+		return podRead
+	}
+}
+
+type issuePodProcessReader interface {
+	IssuePodProcess(issue, podUID string) runtime.IssuePodProcessState
+}
+
+func readAdmissionRoundPod(rt runtime.Runtime, issue, pod string) runtime.IssuePodProcessState {
+	if pods, ok := rt.(issuePodProcessReader); ok {
+		return pods.IssuePodProcess(issue, pod)
+	}
+	switch readIssuePod(rt, issue, pod) {
+	case podRead:
+		return runtime.IssuePodProcessAvailable
+	case podGone:
+		return runtime.IssuePodProcessAbsent
+	default:
+		return runtime.IssuePodProcessUnread
+	}
 }
 
 func (s *supervision) endRoundOverAGonePod(ctx context.Context, issue string, group []supervise.Claim, round, pod string) {
@@ -1476,11 +1607,12 @@ func (s *supervision) endRoundOverAGonePod(ctx context.Context, issue string, gr
 			"issue", issue, "pod", pod)
 		return
 	}
-	s.endRoundWhosePodWent(ctx, issue, s.noticeGroup(group), round, podNotThereOverLine)
+	s.endRoundWhosePodWent(ctx, issue, s.noticeGroup(group), round, podNotThereOverLine, podDeparture{})
 }
 
 type podOpeningStep struct {
 	pauseHeld        bool
+	diskBlocked      string
 	cacheWait        error
 	repositoryUnread error
 	reasons          string
@@ -1495,6 +1627,10 @@ func (s *supervision) openPodUpdateUnderLimits(ctx context.Context, sweep *podUp
 		return podOpeningStep{pauseHeld: true}
 	}
 	round := supervise.PodRound(pod)
+	if reason := s.livePodVolumeBlock(issue, pod, clock.now); reason != "" {
+		s.forgetPodUpdateOpening(issue, round)
+		return podOpeningStep{diskBlocked: reason}
+	}
 	if inFlight, again := sweep.reposts(issue, round); again {
 		s.openPodUpdate(ctx, issue, told, pod, inFlight.reasons, repository, clock)
 		return podOpeningStep{reasons: inFlight.reasons}

@@ -395,6 +395,7 @@ go_tagged_inner(
         "//packages/daemon:__pkg__",
         "//scripts:__pkg__",
     ],
+    x_defs = {"github.com/sjawhar/legion/daemon/internal/api.contractOrder": OWNER_ORDER},
 )
 
 # keep
@@ -403,16 +404,6 @@ alias(
     testonly = True,
     actual = ":rig_binary",
     visibility = ["//packages/daemon:__pkg__"],
-)
-
-# keep
-go_tagged_inner(
-    name = "owner_client_binary",
-    of = "daemon_test",
-    data = [],
-    tag = "e2e",
-    visibility = ["//scripts:__pkg__"],
-    x_defs = {"github.com/sjawhar/legion/daemon/internal/api.contractOrder": OWNER_ORDER},
 )
 
 daemon_test_parts(_DAEMON_TEST_ENV)

@@ -205,7 +205,7 @@ func (s *launcherSession) report(value shimwire.LauncherState) {
 // session keeps the newest exit and the newest child any frame named, and a child is gone once an exit
 // of its generation or a later one is known. Called with s.mu held.
 func (s *launcherSession) merged(value shimwire.LauncherState) shimwire.LauncherState {
-	known := s.state
+	known, incoming := s.state, value
 	if known.LastExit != nil && (value.LastExit == nil || value.LastExit.Generation < known.LastExit.Generation) {
 		exit := *known.LastExit
 		value.LastExit = &exit
@@ -215,9 +215,20 @@ func (s *launcherSession) merged(value shimwire.LauncherState) shimwire.Launcher
 		value.Child = &child
 	}
 	if value.Child != nil && value.LastExit != nil && value.Child.Generation <= value.LastExit.Generation {
-		value.Child = nil
+		g := value.LastExit.Generation
+		if value.Child.Generation < g || exitedDone(incoming, g) || exitedDone(known, g) || !exitedMayRun(incoming, g) && !exitedMayRun(known, g) {
+			value.Child = nil
+		}
 	}
 	return value
+}
+
+func exitedDone(state shimwire.LauncherState, generation uint64) bool {
+	return state.LastExit != nil && state.LastExit.Generation == generation && (state.Child == nil || state.Child.Generation != generation)
+}
+
+func exitedMayRun(state shimwire.LauncherState, generation uint64) bool {
+	return state.LastExit != nil && state.LastExit.Generation == generation && state.Child != nil && state.Child.Generation == generation
 }
 
 // remove drops the session from the claim's live sessions, and hands on the generation exit it

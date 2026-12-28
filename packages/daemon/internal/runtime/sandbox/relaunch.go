@@ -66,7 +66,9 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	if err != nil {
 		return runtime.Locator{}, err
 	}
-	r.forget(spec.Claim)
+	if !spec.KeepIssueVolume {
+		r.forget(spec.Claim)
+	}
 	release, holds, err := r.holdPod(ctx, l.name)
 	if err != nil {
 		return runtime.Locator{}, fmt.Errorf("launch %s: take its pod's launch turn: %w", spec.Claim, err)
@@ -129,6 +131,13 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	if err != nil {
 		return fail("ensure its sandbox", err)
 	}
+	if spec.KeepIssueVolume {
+		r.forget(spec.Claim)
+	}
+	if ownsScopedVolume(s) && !l.spec.KeepIssueVolume {
+		l.spec.KeepIssueVolume = true
+		l.microVM = l.microVM.retainingVolume()
+	}
 	if l.virtual != nil && keptVolume(l.kind, l.microVM, false) && ownsKeptVolume(s) {
 		l.virtual = nil
 		r.workspaceCache(&l)
@@ -172,8 +181,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	}
 	// A pod still before its launchers (beforeLaunchers) whose workspace-init fills a clone of
 	// another repository than this launch's is not live for it either: the issue's repository moved
-	// while the pod set up. No launcher of such a pod has run since its init containers last began,
-	// so no role's process runs in it and none an update round could ask first; kept, it would go
+	// while the pod set up. Kept, it would go
 	// on filling the clone of a repository the issue no longer names, from that repository's cache,
 	// which may never become ready. It is replaced as a pod that never started is, naming nothing
 	// displaced and with a reason of its own (notLive), and the pod in its place is built from this
@@ -184,7 +192,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	// livePod do not read this rule: they know no launch's repository, so for such a pod they answer
 	// as for a live one until a launch replaces it.
 	notLive := "the pod was not live"
-	if live && beforeLaunchers(pod) && !l.spec.Repository.IsZero() {
+	if live && beforeLaunchers(pod) && !holdsRolesWork(pod) && !l.spec.Repository.IsZero() {
 		if from, named := fetchRepository(pod); named && !r.renames.Same(from.String(), l.spec.Repository.String()) {
 			r.log.Warn("sandbox runtime: replacing a pod still in workspace-init that fills a clone of another repository than its issue's",
 				"pod", pod.Name, "uid", pod.UID, "podRepository", from.String(), "repository", l.spec.Repository.String(), "claim", spec.Claim)
@@ -194,9 +202,12 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	}
 	_, accountDrifted := accountDrift(pod, l.kind.serviceAccount(r))
 	installing := l.spec.Plugins != nil
-	replacement := r.supersededDisk(s, l)
-	if replacement == "" {
-		replacement = volumeReset(s, pod)
+	var replacement sandboxReplacement
+	if !l.spec.KeepIssueVolume {
+		replacement = r.supersededDisk(s, l)
+		if replacement == "" {
+			replacement = volumeReset(s, pod)
+		}
 	}
 	if replacement != "" && l.runsCodex() && (spec.ResumeSessionFile != "" ||
 		(spec.CodexHomeGeneration != 0 && spec.CodexHomeGeneration < spec.Generation)) {
@@ -323,7 +334,19 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			}
 		} else {
 			l.kept = &kept
-			if err := l.keepWorkspace(); err != nil {
+			physicalRepo := l.spec.Repository
+			if l.spec.KeepIssueVolume && !kept.virtual {
+				if from, named := fetchRepository(pod); named && from != physicalRepo {
+					if !r.renames.Same(from.String(), physicalRepo.String()) {
+						return runtime.Locator{}, fmt.Errorf("launch %s: %w", spec.Claim, &runtime.AwaitingPodRound{
+							Pod:    r.locatorFor(spec.Claim, spec.Role, pod.UID, spec.Generation),
+							Reason: fmt.Sprintf("pod %s holds the retained checkout of %s and the role needs a checkout of %s", pod.Name, from, l.spec.Repository),
+						})
+					}
+					physicalRepo = from
+				}
+			}
+			if err := l.keepWorkspace(physicalRepo); err != nil {
 				return fail("locate the workspace its kept pod was built with", err)
 			}
 		}
@@ -374,6 +397,11 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	if replace {
 		if err := r.releaseHolds("launch " + string(spec.Claim)); err != nil {
 			return runtime.Locator{}, err
+		}
+		if live && kind == launchReplacement {
+			if err := r.checkScopedDisplacementCache(bounded, l, s, pod); err != nil {
+				return fail("check the repository cache for its replacement", err)
+			}
 		}
 		taken := launchTaken(&l, s, pod, kind, replacement, took)
 		if taken != nil && r.launchTakes != nil {
@@ -452,7 +480,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 				}
 			default:
 				if s, err = r.suspendOver(bounded, s, pod, daemonEnd{}); err != nil {
-					return fail("mark its kept volume for the reset", err)
+					return fail("reconcile its suspended Sandbox", err)
 				}
 			}
 			if old, err = r.awaitPodGone(bounded, s, replacement == ""); err != nil {
@@ -658,7 +686,11 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	if err := r.launchers.start(starting, spec.Claim, session, command); err != nil {
 		return fail("start through its authenticated launcher", errors.Join(err, r.stopIssuedChild(ctx, spec.Claim, string(pod.UID), spec.Generation, err)))
 	}
-	if l.kept != nil && len(l.kept.leftOut) > 0 {
+	if len(l.codexArms.notCarried) > 0 {
+		r.log.Warn("sandbox runtime: Codex starts without the Oh My Pi overlays its assigned experiment arms require",
+			"issue", spec.Issue, "role", spec.Role, "generation", spec.Generation, "pod", pod.UID,
+			"leftOut", l.codexArms.leftOut, "notCarried", l.codexArms.notCarried)
+	} else if l.kept != nil && len(l.kept.leftOut) > 0 {
 		r.log.Warn("sandbox runtime: the pod this launch keeps cannot be shown to hold these settings overlays, so its role starts without them until the pod is replaced",
 			"issue", spec.Issue, "role", spec.Role, "generation", spec.Generation, "pod", pod.UID,
 			"leftOut", l.kept.leftOut, "notCarried", l.kept.notCarried, "record", l.kept.overlaysRecord)
@@ -713,7 +745,9 @@ func (r *Runtime) keptBy(s *sandbox, podUID string, l launch) (keptPod, bool) {
 	checker, recorded := recordedLeakChecker(s.Spec.PodTemplate.Metadata.Annotations, s.Annotations, podUID)
 	kept := keptPod{enrolled: r.enrollsIn(&spec, slot), trades: r.tradesIn(&spec, slot),
 		checker: checker, recorded: recorded, virtual: s.Spec.PodTemplate.Metadata.Labels[labelWorkspace] == workspaceVirtual}
-	r.keptOverlays(&kept, s, podUID, seen, l)
+	if !l.runsCodex() {
+		r.keptOverlays(&kept, s, podUID, seen, l)
+	}
 	return kept, true
 }
 
@@ -927,6 +961,11 @@ func (r *Runtime) tryBound(l launch) time.Duration {
 		}
 	}
 	bound := r.launchBound + time.Duration(relaunchRoleCalls*extra)*apiTimeout
+	if _, issue := l.kind.(issuePod); issue && !keptVolume(l.kind, r.sandboxConfig.MicroVM, false) {
+		if l.spec.KeepIssueVolume || r.storedScopedVolume(l.name) {
+			return bound + r.startBoundFor(true) - r.bootTimeout
+		}
+	}
 	if l.blockWork() != nil {
 		return bound + 2*workDiskSeedDeadline
 	}
@@ -935,6 +974,11 @@ func (r *Runtime) tryBound(l launch) time.Duration {
 		bound += 2 * workDiskSeedAllowance(&s.Spec.PodTemplate.Spec)
 	}
 	return bound
+}
+
+func (r *Runtime) storedScopedVolume(name string) bool {
+	stored, _ := r.storedObject(name)
+	return storedOwnsScopedVolume(stored)
 }
 
 func cacheWaits(bootTimeout time.Duration) time.Duration {
@@ -980,18 +1024,21 @@ func (r *Runtime) awaitRoleLauncher(ctx context.Context, loc runtime.Locator, s 
 			ended = true
 			return true, nil
 		}
+		if blocked := r.keptPodBlocked(view.pod); blocked != "" {
+			return false, errors.New(blocked)
+		}
 		if _, ready := r.launchers.state(loc.Claim, loc.Sandbox.PodUID); ready {
 			return true, nil
 		}
 		now := r.clock.Now()
 		if !now.Before(deadline) {
-			fetching := r.stillFetching(view.pod)
+			fetching := r.stillFetching(r.sinceGuestBoot(view.pod))
 			if fetching != "" && unserved != "" {
 				fetching += "; the wait gave the pod no more time once that cache " + unserved
 			}
 			return false, fmt.Errorf("timed out after %s waiting for %s%s", deadline.Sub(began), what, fetching)
 		}
-		if provisioning(view.pod) {
+		if provisioning(r.sinceGuestBoot(view.pod)) {
 			if first.IsZero() {
 				first = now
 			}
@@ -1070,7 +1117,7 @@ func (r *Runtime) ensureSandbox(ctx context.Context, l launch) (*sandbox, error)
 			if strings.HasPrefix(l.name, poolNamePrefix) {
 				return nil, fmt.Errorf("the warm pod %s the issue adopted is gone; the next try makes the issue's own Sandbox", l.name)
 			}
-			if err := l.checkCodexVirtualVolume(nil); err != nil {
+			if err := l.checkIssueVolume(nil); err != nil {
 				return nil, err
 			}
 			created, err := r.createSandbox(ctx, l)
@@ -1100,10 +1147,13 @@ func (r *Runtime) ensureSandbox(ctx context.Context, l launch) (*sandbox, error)
 		if s.Labels[labelProject] != r.project {
 			return nil, fmt.Errorf("sandbox %s exists but is not project %s's (%s=%q)", l.name, r.project, labelProject, s.Labels[labelProject])
 		}
+		if err := l.checkIssueVolume(s); err != nil {
+			return nil, err
+		}
+		if err := r.checkScopedDisk(s); err != nil {
+			return nil, err
+		}
 		if s.DeletionTimestamp == nil {
-			if err := l.checkCodexVirtualVolume(s); err != nil {
-				return nil, err
-			}
 			if s.Labels[labelTree] == tree {
 				return s, nil
 			}
@@ -1136,6 +1186,17 @@ func (r *Runtime) ensureSandbox(ctx context.Context, l launch) (*sandbox, error)
 						return nil, fmt.Errorf("%w: %w", runtime.ErrPreviousTreeInUse, conflict)
 					}
 					return nil, conflict
+				}
+				if ownsScopedVolume(s) {
+					reading, cancel := call(ctx)
+					pod, err := r.apiPod(reading, s.Name)
+					cancel()
+					if err != nil {
+						return nil, fmt.Errorf("read the pod of sandbox %s before relabelling it: %w", s.Name, err)
+					}
+					if err := r.checkScopedDisplacementCache(ctx, l, s, pod); err != nil {
+						return nil, err
+					}
 				}
 				pod := r.storedPod(s.Name)
 				if err := r.askDisplacement(ctx, l, s, pod, r.livePod(s, pod), launchReplacement, nil); err != nil {
@@ -1170,6 +1231,21 @@ func (r *Runtime) ensureSandbox(ctx context.Context, l launch) (*sandbox, error)
 	}
 }
 
+func (l launch) checkIssueVolume(s *sandbox) error {
+	if l.spec.KeepIssueVolume && s != nil && !ownsScopedVolume(s) {
+		return errors.New("the existing Sandbox does not own a kept issue volume for scoped retention")
+	}
+	if l.spec.KeepIssueVolume || s != nil && ownsScopedVolume(s) {
+		if l.microVM == nil || l.virtual != nil && s == nil {
+			return errors.New("a kept issue volume requires a non-virtual microVM")
+		}
+	}
+	if l.runsCodex() && l.virtual != nil && (s == nil || !ownsKeptVolume(s)) {
+		return errCodexVolume
+	}
+	return nil
+}
+
 type sandboxReplacement string
 
 const (
@@ -1199,6 +1275,18 @@ func volumeFault(s *sandbox, pod *corev1.Pod) string {
 		return ""
 	}
 	return fmt.Sprintf("%s exited %d in pod %s", container, ended.ExitCode, pod.UID)
+}
+
+func (r *Runtime) checkScopedDisk(s *sandbox) error {
+	if !ownsScopedVolume(s) {
+		return nil
+	}
+	disks := IssueDisks{Sandbox: r.sandboxConfig, StorageClass: r.storageClass, Volume: r.volumeSize}
+	want := disks.templatesFor(r.project, s.Labels[labelIssue], false, true)
+	if change := diskShapeChange(s.Spec.VolumeClaimTemplates, want); change != "" {
+		return fmt.Errorf("preserve the issue's kept volume: %w (%s)", runtime.ErrScopedVolumeIncompatible, change)
+	}
+	return nil
 }
 
 func (r *Runtime) supersededDisk(s *sandbox, l launch) sandboxReplacement {
@@ -2173,7 +2261,11 @@ func (daemonEnd) annotations() map[string]*string { return map[string]*string{} 
 
 func suspensionAnnotations(s *sandbox, pod *corev1.Pod, names suspensionNames) map[string]*string {
 	annotations := names.annotations()
-	if fault := volumeFault(s, pod); fault != "" {
+	if ownsScopedVolume(s) {
+		if _, marked := s.Annotations[volumeResetAnnotation]; marked {
+			annotations[volumeResetAnnotation] = nil
+		}
+	} else if fault := volumeFault(s, pod); fault != "" {
 		annotations[volumeResetAnnotation] = &fault
 	}
 	return annotations
