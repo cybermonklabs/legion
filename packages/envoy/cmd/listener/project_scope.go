@@ -554,7 +554,7 @@ func (h *edgeTopicHold) renewThroughOutage(ctx context.Context, sessions *sessio
 
 func (h *edgeTopicHold) followed() string {
 	if h.private != nil {
-		return "a session follows no topic of a private project its access token does not name, and no wildcard that reaches one, except within notifications.dispatch.record"
+		return "a session follows no topic of a private project its access token does not name, and no wildcard that reaches one, except one for the records of every project, such as notifications.dispatch.record.>"
 	}
 	list := strings.Join(h.projects, ", ")
 	return fmt.Sprintf("a session at the edge follows its own agent subject, exact subjects for its task subagents, the topics of %s, and the GitHub topics of one repository each that an issue of %s resolves to", list, list)

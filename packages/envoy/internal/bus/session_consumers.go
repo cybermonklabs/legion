@@ -869,7 +869,8 @@ func sessionConsumerTarget(sessionID string, subjects []string) (string, []strin
 
 // SessionConsumerFilters is the filter subjects of the consumer of a session whose own subjects are
 // own (SessionOwnSubjects) and that follows follows. The follows and the session's agent subject,
-// each in every form (contracts.TopicForms), are reduced to filters that do not overlap
+// each in every form (contracts.TopicForms), and the private form of each that takes records
+// (contracts.PrivateRecordFilter) are reduced to filters that do not overlap
 // (ReduceFilterSubjects), and the per-session forms join them as they are, less any filter that
 // another contains. A follow may overlap a form in part, which the server takes: it refuses only a
 // filter that another contains, and delivers a message two filters match once.
