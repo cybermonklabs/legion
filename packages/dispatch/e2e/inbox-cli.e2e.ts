@@ -24,9 +24,9 @@ import {
 import { cliSession, runDispatch } from "./dispatch-cli";
 import { expiredCredentialRequest, setPendingCredentialRequests } from "./fake-broker-helpers";
 import { answerEntries, askCard, DONE, inboxRow, pressChangeAnswer } from "./inbox-pane";
-import { agentRowId, isThreadRow, replyRowId } from "./inbox-threads";
+import { agentRowId, COMPACT_VIEWPORT_WIDTH, isThreadRow, replyRowId } from "./inbox-threads";
 import { sql } from "./psql";
-import { READING_PANE_WIDTH } from "./reading-pane";
+import { SPLIT_WIDTH } from "./reading-pane";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -266,7 +266,7 @@ test("dispatch inbox under the person's own token lists the Inbox page's own row
 
   try {
     const page = await alice.newPage();
-    await page.setViewportSize({ height: 900, width: READING_PANE_WIDTH });
+    await page.setViewportSize({ height: 900, width: COMPACT_VIEWPORT_WIDTH });
 
     await page.goto("/settings");
     await page.getByRole("button", { name: "New token" }).click();
@@ -460,7 +460,7 @@ test("dispatch inbox lists the reader's unread threads, the page's own thread ro
 
   try {
     const page = await alice.newPage();
-    await page.setViewportSize({ height: 900, width: READING_PANE_WIDTH });
+    await page.setViewportSize({ height: 900, width: COMPACT_VIEWPORT_WIDTH });
 
     const token = await mintAgentToken("Thread reader", "alice");
     const inbox = await runDispatch(["inbox"], home, { token });
@@ -537,7 +537,7 @@ test("dispatch inbox lists a thread the reader was mentioned in, the page's own 
     );
 
     const page = await alice.newPage();
-    await page.setViewportSize({ height: 900, width: READING_PANE_WIDTH });
+    await page.setViewportSize({ height: 900, width: SPLIT_WIDTH });
     const token = await mintAgentToken("Mention reader", "alice");
     const inbox = await runDispatch(["inbox"], home, { token });
     expect(inbox.code, `${inbox.stdout}${inbox.stderr}`).toBe(0);
