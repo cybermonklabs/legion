@@ -403,8 +403,13 @@ type PodWorkspaceReader interface {
 	PodWorkspaceWork(ctx context.Context, issue string, mergedHeads []string) (WorkspaceWork, error)
 }
 
+// PodWorkspaceSaveReadBound is the longest one PodWorkspaceSaveStatus read takes: the launcher's own
+// budget for its vwsd read, and half a second for its answer to come back.
+const PodWorkspaceSaveReadBound = shimwire.WorkspaceSaveReadBudget + 500*time.Millisecond
+
 type PodWorkspaceSaveReader interface {
 	IssuePodReader
+	// PodWorkspaceSaveStatus ends within PodWorkspaceSaveReadBound, or sooner when ctx ends.
 	PodWorkspaceSaveStatus(ctx context.Context, issue, pod string) (podUID, state string, err error)
 }
 

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -96,6 +97,7 @@ func TestProjectReleaseReadsAPodWithNoRunningRoleThroughItsLauncher(t *testing.T
 type projectSavePods struct {
 	*releasePods
 	probe      func(issue, pod string) (podUID, state string, err error)
+	readCtx    func(ctx context.Context, issue, pod string) (podUID, state string, err error)
 	unknownPod bool
 }
 
@@ -113,7 +115,10 @@ func (p *projectSavePods) IssuePod(issue string) (string, bool) {
 	return "", true
 }
 
-func (p *projectSavePods) PodWorkspaceSaveStatus(_ context.Context, issue, pod string) (string, string, error) {
+func (p *projectSavePods) PodWorkspaceSaveStatus(ctx context.Context, issue, pod string) (string, string, error) {
+	if p.readCtx != nil {
+		return p.readCtx(ctx, issue, pod)
+	}
 	return p.probe(issue, pod)
 }
 
@@ -148,22 +153,27 @@ func TestProjectReleaseWaitsForTheFinalWorkspaceSave(t *testing.T) {
 		})
 	})
 	t.Run("stored at the stop deadline", testProjectReleaseSaveStopDeadline)
-	t.Run("a bound spent before any read adds no save note", func(t *testing.T) {
+	t.Run("a spent or nearly spent bound still reads the pod once, with the read's own bound", testProjectReleaseLateSaveRead)
+	t.Run("a later read with no answer keeps the last state read", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
+			reads := 0
 			pods := &projectSavePods{
 				releasePods: &releasePods{sandboxes: []runtime.ProjectSandbox{{Issue: "LEGION-208", PodUID: "uid-208"}}},
-				probe: func(issue, pod string) (string, string, error) {
-					t.Fatalf("read the final save status of %s pod %s after the release bound", issue, pod)
-					return "", "", nil
+				readCtx: func(ctx context.Context, _, pod string) (string, string, error) {
+					reads++
+					if reads == 1 {
+						return pod, shimwire.WorkspaceSaveLocal, nil
+					}
+					<-ctx.Done() // the launcher stops answering
+					return pod, "", ctx.Err()
 				},
 			}
 			release := &projectReleaser{reread: time.Second}
 			start := time.Now()
-			// A pod with no virtual workspace reaches this wait too: a note here would claim a save
-			// that nothing read.
-			reason := release.waitForWorkspaceSave(t.Context(), pods, "LEGION-208", "uid-208", start.Add(-time.Second))
-			if elapsed := time.Since(start); elapsed != 0 || reason != "" {
-				t.Fatalf("a release whose bound had passed waited %s and noted %q", elapsed, reason)
+			reason := release.waitForWorkspaceSave(t.Context(), pods, "LEGION-208", "uid-208", start.Add(1500*time.Millisecond))
+			want := "the final workspace save was unconfirmed at the release bound: the final workspace save state is local"
+			if elapsed := time.Since(start); reads != 2 || reason != want || elapsed != 1500*time.Millisecond {
+				t.Fatalf("read %d times in %s and noted %q, want 2 reads in 1.5s noting %q", reads, elapsed, reason, want)
 			}
 		})
 	})
@@ -186,6 +196,65 @@ func TestProjectReleaseWaitsForTheFinalWorkspaceSave(t *testing.T) {
 			}
 		})
 	})
+}
+
+// testProjectReleaseLateSaveRead drives a release that reaches the save wait with its bound spent
+// or nearly spent. The one read still runs, bounded by the read's own bound, and the release goes on
+// right after it. Each case logs how long the wait ran after the release bound.
+func testProjectReleaseLateSaveRead(t *testing.T) {
+	// A launcher's read of vwsd answers after 300 ms, or ends with the read's context first.
+	answers := func(state string) func(ctx context.Context) (string, error) {
+		return func(ctx context.Context) (string, error) {
+			select {
+			case <-time.After(300 * time.Millisecond):
+				return state, nil
+			case <-ctx.Done():
+				return "", ctx.Err()
+			}
+		}
+	}
+	for _, tc := range []struct {
+		name     string
+		bound    time.Duration // the release bound, from the wait's start
+		answer   func(ctx context.Context) (string, error)
+		wantNote string
+		wantRun  time.Duration // how long the wait runs
+	}{
+		{name: "virtual pod, bound spent", bound: -time.Second, answer: answers("local"),
+			wantNote: "the final workspace save was unconfirmed at the release bound: the final workspace save state is local",
+			wantRun:  300 * time.Millisecond},
+		{name: "virtual pod, bound nearly spent", bound: 10 * time.Millisecond, answer: answers("stored"),
+			wantNote: "the final workspace save was unconfirmed at the release bound: the final workspace save state is stored",
+			wantRun:  300 * time.Millisecond},
+		{name: "pod with no virtual workspace, bound spent", bound: -time.Second,
+			answer:  func(context.Context) (string, error) { return shimwire.WorkspaceSaveCheckout, nil },
+			wantRun: 0},
+		{name: "virtual pod whose launcher never answers, bound spent", bound: -time.Second,
+			answer:  func(ctx context.Context) (string, error) { <-ctx.Done(); return "", ctx.Err() },
+			wantRun: runtime.PodWorkspaceSaveReadBound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				reads := 0
+				pods := &projectSavePods{
+					releasePods: &releasePods{sandboxes: []runtime.ProjectSandbox{{Issue: "LEGION-208", PodUID: "uid-208"}}},
+					readCtx: func(ctx context.Context, _, pod string) (string, string, error) {
+						reads++
+						state, err := tc.answer(ctx)
+						return pod, state, err
+					},
+				}
+				release := &projectReleaser{reread: time.Hour}
+				start := time.Now()
+				reason := release.waitForWorkspaceSave(t.Context(), pods, "LEGION-208", "uid-208", start.Add(tc.bound))
+				elapsed := time.Since(start)
+				t.Logf("the wait ran %s after the release bound", max(0, elapsed-max(0, tc.bound)))
+				if reads != 1 || reason != tc.wantNote || elapsed != tc.wantRun {
+					t.Fatalf("read %d times in %s and noted %q, want 1 read in %s noting %q", reads, elapsed, reason, tc.wantRun, tc.wantNote)
+				}
+			})
+		})
+	}
 }
 
 func testProjectReleaseFinalWorkspaceSave(t *testing.T, firstState string, firstErr error, wantProbes int, replace bool) {

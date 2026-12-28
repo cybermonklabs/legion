@@ -447,28 +447,34 @@ func (r *projectReleaser) waitForWorkspaceSave(ctx context.Context, reader runti
 	defer bound.Stop()
 	reread := time.NewTicker(r.reread)
 	defer reread.Stop()
-	// Each probe that finds the save not done sets detail. Every pod on the sandbox runtime reaches
-	// this wait, a pod with no virtual workspace included, so a bound that passed before any probe
-	// read anything adds no note.
+	// detail is the last state a read found not saved. The first read always runs, with the read's
+	// own bound when the release bound is spent or nearly so: a pod with a virtual workspace still
+	// has its state read and noted, and the release goes on right after. A pod with no virtual
+	// workspace answers at once, and its answer adds no note. A later read that gets no answer
+	// leaves the last state read in force.
 	detail := ""
 	for {
 		if current, known := reader.IssuePod(issue); known && (current == "" || current != pod) {
 			return ""
 		}
 		left := deadline.Sub(clock.Now())
-		if left <= 0 {
-			if detail == "" {
-				return ""
-			}
+		if detail != "" && left <= 0 {
 			return "the final workspace save was unconfirmed at the release bound: " + detail
 		}
-		probe, cancel := context.WithTimeout(ctx, left)
-		ready, why := finalWorkspaceSaveStatus(probe, reader, issue, pod)
-		cancel()
-		if ready {
-			return ""
+		wait := left
+		if detail == "" {
+			wait = max(left, runtime.PodWorkspaceSaveReadBound)
 		}
-		detail = why
+		probe, cancel := context.WithTimeout(ctx, wait)
+		ready, answered, why := finalWorkspaceSaveStatus(probe, reader, issue, pod)
+		cancel()
+		switch {
+		case !answered && detail != "":
+		case ready:
+			return ""
+		default:
+			detail = why
+		}
 		select {
 		case <-ctx.Done():
 			return ""

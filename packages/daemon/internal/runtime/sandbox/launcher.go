@@ -287,7 +287,7 @@ func (r *Runtime) PodWorkspaceSaveStatus(ctx context.Context, issue, podUID stri
 	if session == nil {
 		return podUID, "", fmt.Errorf("no launcher of pod %s that reads final workspace save status is connected", podUID)
 	}
-	bounded, cancel := context.WithTimeout(ctx, shimwire.WorkspaceSaveReadBudget+recheckInterval)
+	bounded, cancel := context.WithTimeout(ctx, runtime.PodWorkspaceSaveReadBound)
 	defer cancel()
 	id := rand.Text()
 	answer, _, err := r.launchers.requestSession(bounded, session, shimwire.WorkspaceSaveStatus{ID: id}, id)

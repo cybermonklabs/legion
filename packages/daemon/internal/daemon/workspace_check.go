@@ -136,19 +136,22 @@ func (r *outbox) holdsPod(issue, pod string) bool {
 	return read && now == pod
 }
 
-func finalWorkspaceSaveStatus(ctx context.Context, reader runtime.PodWorkspaceSaveReader, issue, pod string) (ready bool, detail string) {
+// finalWorkspaceSaveStatus reads the pod's final workspace save state. answered is false when no
+// state came back: no pod is named, no launcher of the pod reads the state, or the read failed. A
+// state that is not saved off the pod is not ready, and detail names it.
+func finalWorkspaceSaveStatus(ctx context.Context, reader runtime.PodWorkspaceSaveReader, issue, pod string) (ready, answered bool, detail string) {
 	if pod == "" {
-		return true, ""
+		return true, false, ""
 	}
-	answered, state, err := reader.PodWorkspaceSaveStatus(ctx, issue, pod)
-	if err != nil || answered != pod {
-		return true, ""
+	answeredPod, state, err := reader.PodWorkspaceSaveStatus(ctx, issue, pod)
+	if err != nil || answeredPod != pod {
+		return true, false, ""
 	}
 	switch state {
 	case shimwire.WorkspaceSaveLocal, shimwire.WorkspaceSaveStored, shimwire.WorkspaceSaveSuperseded:
-		return false, "the final workspace save state is " + state
+		return false, true, "the final workspace save state is " + state
 	default:
-		return true, ""
+		return true, true, ""
 	}
 }
 

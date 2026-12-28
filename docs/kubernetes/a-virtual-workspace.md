@@ -120,7 +120,9 @@ On shutdown the harness asks for one final save.
 Oh My Pi waits 2 s for a shutdown handler, so the status read, the wait for the final save's reply and the report of an incomplete or unconfirmed save to the daemon share 1.8 s.
 The final save request gives the sidecar a 120 s wait.
 Project release waits within its existing stop deadline while the identified pod reports the final save as `local`, `stored` or `superseded`.
-A launcher or sidecar that cannot report save status adds no wait.
+Its first read of that state always runs, for up to the read's own 2.5 s even when the stop deadline has passed, and the release goes on right after it.
+A state that is not saved at the deadline is noted on the release line; a later read that gets no answer leaves the last state read in force.
+A launcher or sidecar that cannot report save status adds no wait and no note.
 
 ## When vwsd cannot mount
 
