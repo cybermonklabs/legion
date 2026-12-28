@@ -12,8 +12,8 @@ body: |-
   where they are dense, waits on nothing. One whose answer jumped more than the walk's far bound
   past its start (the stream from the floor to the last kept message over 300, the pass's stretch
   reads: about 1 MB of the stream where the byte bound sets the floor) makes the next read wait
-  its turn on the listener's read pacer, which also spaces the stretch and drain reads, one every
-  200 ms. One that takes over 1 s ends the walk at its answer, holds the pacer for 4 s and logs
+  its turn on the listener's read pacer, which also spaces the stretch reads, one every 200 ms; a
+  drain never waits on it. One that takes over 1 s ends the walk at its answer, holds the pacer for 4 s and logs
   `listener kept role sweep ended its walk of the kept copies at a slow read, so the next pass reads
   on from there`; the pass completes through that answer, and the next pass reads on from it.
 time: 2026-12-25T02:03:10Z

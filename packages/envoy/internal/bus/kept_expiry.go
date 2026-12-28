@@ -278,7 +278,9 @@ func (c *Client) PublishKeptCopyExpiry(ctx context.Context, notice KeptCopyExpir
 // The reasons a drain gives a stretch up (KeptLaneGivenUp.Reason).
 const (
 	// KeptGivenUpBelowFloor: a read by the lane's subject would start below the read floor, so the
-	// stretch may still hold copies, unread.
+	// stretch may still hold copies, unread. A listener of this build reads a lane from its cursor
+	// however old and writes no such notice; Dispatch still reads the reason in a notice an older
+	// listener stored.
 	KeptGivenUpBelowFloor = "below_floor"
 	// KeptGivenUpBelowBase: the stretch starts below the stream's first sequence, or below the
 	// first sequence the sweep's coverage starts at, so it may have held copies that left the
@@ -296,7 +298,8 @@ const (
 // lies in a notice stored before it. The stretch may hold copies no read named, or none: the drain
 // cannot tell. Every copy there leaves with no dead letter or expiry notice of its own. Floor is
 // the read floor, the first sequence a read by subject may start at, stored at FloorAt (Unix
-// milliseconds, 0 when unknown), when the drain read it for this notice, and 0 otherwise.
+// milliseconds, 0 when unknown), when the drain read it for this notice, and 0 otherwise: only an
+// older listener's below_floor notice carries one.
 // Claiming and ForwardUnconfirmed carry the cursor's claim when the copy it names lies in the
 // stretch: a copy a forward to the role's holder began and no walk confirmed. KeepFor is the lane's
 // keep time, empty for the role's default lane.
