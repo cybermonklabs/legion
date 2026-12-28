@@ -109,7 +109,6 @@ var keyedRereads = map[string]keyedReread{
 	http.MethodPost + " /api/v1/messages/{id}/reply":   (*server).rereadMessageReply,
 }
 
-// storedDirectAnswers are the v1 routes that answer a direct post under a key its person owns.
 var storedDirectAnswers = map[string]bool{
 	http.MethodPost + " /api/v1/comments/{id}/reply": true,
 	http.MethodPost + " /api/v1/messages/{id}/reply": true,

@@ -314,13 +314,6 @@ func (s *server) admitsDirectPostReadAs(w http.ResponseWriter, r *http.Request) 
 	return "", true
 }
 
-// admitsStoredDirectAnswer holds the repeat of a keyed answer to a direct post to the
-// conversation's rule, since every session of the key's person can find it: a credential that
-// proves a session gets the stored answer where that session is in the conversation or the stored
-// attempt is its own, and 403 REPLY_FORBIDDEN otherwise. A credential that proves none repeats the
-// session the first request named. An answer to a comment an issue or a document owns stands
-// under its key alone. It reports whether the repeat may go on, once it has written the refusal
-// where not.
 func (s *server) admitsStoredDirectAnswer(w http.ResponseWriter, r *http.Request, stored []byte) bool {
 	caller, _, ok := s.admittedCaller(w, r)
 	if !ok {
@@ -355,16 +348,13 @@ func (s *server) admitsStoredDirectAnswer(w http.ResponseWriter, r *http.Request
 	return in
 }
 
-// directReader is the session that a read of direct conversations is of: the one the caller's
-// credential proves, or else the one the request's session parameter names. A parameter naming
-// another session than the proven one is 403 ACTOR_SESSION_MISMATCH, which it has then written.
 func directReader(w http.ResponseWriter, r *http.Request, caller model.Actor) (string, bool) {
 	proven := ""
 	if caller.Credential != nil {
 		proven = caller.Credential.Session
 	}
 	session := requestSession(r)
-	if proven != "" && session != "" && session != proven {
+	if proven != "" && session != "" && session != proven && !caller.Credential.Holds(model.ScopePerson) {
 		writeError(w, r, apicode.ActorSessionMismatch,
 			"this request's credential acts for a session of its own, and its session parameter names another session; GET /api/v1/whoami names the credential's session")
 		return "", false

@@ -17,3 +17,13 @@ create table direct_post_form_settings (
 );
 
 insert into direct_post_form_settings (form) values ('message');
+
+do $$
+begin
+  if not exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
+    return;
+  end if;
+  grant select (singleton, form, updated_by, updated_at) on direct_post_form_settings to
+    dispatch_reader;
+end
+$$;
