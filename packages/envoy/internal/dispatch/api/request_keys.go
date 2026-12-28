@@ -1403,9 +1403,9 @@ func (s *server) settleRequestKey(
 		}
 	}
 	if _, err := s.deps.Store.Pool.Exec(bookkeeping, `
-		update request_keys set status = $4, headers = $5, response = $6, leased_at = null, charged_session = nullif($7, '')
+		update request_keys set status = $4, headers = $5, response = $6, leased_at = null
 		where login = $1 and idempotency_key = $2 and attempt = $3 and status is null
-	`, claim.login, claim.key, claim.attempt, status, headers, response, accesslog.ActingSession(r.Context())); err != nil {
+	`, claim.login, claim.key, claim.attempt, status, headers, response); err != nil {
 		slog.Error("dispatch: store a keyed request's answer", "status", status, "error", err)
 	}
 }
