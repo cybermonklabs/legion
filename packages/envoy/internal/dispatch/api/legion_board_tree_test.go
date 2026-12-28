@@ -458,6 +458,9 @@ func TestAFailedLegionReadLeavesTheDeliveryFeedRunning(t *testing.T) {
 	seedLegionRead(t, rig.database, "INFRA", now.Add(-time.Minute), "")
 	legionExec(t, rig.database, `alter table handoffs rename to handoffs_unreadable`)
 	reading := rig.hub.server.requestContext(withRequestViewer(t.Context(), model.BrowserActor("alice")))
+	if _, err := rig.hub.server.requestViewer(reading); err != nil {
+		t.Fatalf("read the board's reader: %v", err)
+	}
 	if _, err := rig.hub.server.readLegionBoard(reading, "INFRA", []string{"INFRA"}, now); err == nil || !strings.Contains(err.Error(), "handoffs") {
 		t.Fatalf("the board's read with no handoffs table answered %v, want that table's failure, or nothing here fails a Legion read", err)
 	}

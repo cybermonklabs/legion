@@ -131,7 +131,7 @@ func (r priorityPlanRun) inOrderOf(baseline priorityPlanRun) (priorityPlanRun, [
 func readPriorityPlans(t *testing.T, served *server, plans *explainedStatements, backend uint32, summary bool) priorityPlanRun {
 	t.Helper()
 	plans.take(t)
-	body, _, err := served.readPriorities(context.Background(), []string{}, summary)
+	body, _, err := served.readPriorities(withHeldViewer(context.Background(), everyProjectViewer), []string{}, summary)
 	if err != nil {
 		t.Fatalf("read the priorities (summary %t): %v", summary, err)
 	}
