@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  An event that the daemon handled in the end no longer leads to a false notice that it gave up.
+  The daemon deletes the event's open failure before it acknowledges it, and reads the open failures at every start.
+  A root held until the daemon has read Dispatch's events is not released by a read from before the hold began.
+time: 2026-12-28T08:30:00Z
+custom:
+  Issue: INFRA-9380

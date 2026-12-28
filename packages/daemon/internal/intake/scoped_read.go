@@ -37,12 +37,12 @@ func (p *scopedReads) slot(name string) chan struct{} {
 	return slot
 }
 
-func (p *scopedReads) firstStoredAfter(ctx context.Context, js jetstream.JetStream, info *jetstream.ConsumerInfo, after uint64) (*jetstream.RawStreamMsg, error) {
+func (p *scopedReads) firstStoredAfter(ctx context.Context, js jetstream.JetStream, info *jetstream.ConsumerInfo, after uint64) (uint64, error) {
 	if info == nil || info.Name == "" || info.Stream == "" || info.Config.FilterSubject == "" || len(info.Config.FilterSubjects) != 0 {
-		return nil, errors.New("a scoped stored-message read needs a named consumer with one FilterSubject")
+		return 0, errors.New("a scoped stored-message read needs a named consumer with one FilterSubject")
 	}
 	if after == math.MaxUint64 {
-		return nil, nil
+		return 0, nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, scopedProbeReadBound)
 	defer cancel()
@@ -52,10 +52,10 @@ func (p *scopedReads) firstStoredAfter(ctx context.Context, js jetstream.JetStre
 	case slot <- struct{}{}:
 		defer func() { <-slot }()
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return 0, ctx.Err()
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return 0, err
 	}
 
 	conn := js.Conn()
@@ -81,52 +81,52 @@ func (p *scopedReads) firstStoredAfter(ctx context.Context, js jetstream.JetStre
 		}
 		var api *jetstream.APIError
 		if !errors.As(err, &api) || api.ErrorCode != jetstream.JSErrCodeConsumerExists {
-			return nil, fmt.Errorf("create read probe %s: %w", name, err)
+			return 0, fmt.Errorf("create read probe %s: %w", name, err)
 		}
 		select {
 		case <-ctx.Done():
-			return nil, fmt.Errorf("wait for probe %s to expire: %w", name, ctx.Err())
+			return 0, fmt.Errorf("wait for probe %s to expire: %w", name, ctx.Err())
 		case <-time.After(scopedProbeIdle / 2):
 		}
 	}
 	made := probe.CachedInfo()
 	if made == nil || made.Name != name || made.Config.Description != cfg.Description {
-		return nil, fmt.Errorf("create of read probe %s did not confirm its own consumer", name)
+		return 0, fmt.Errorf("create of read probe %s did not confirm its own consumer", name)
 	}
 
 	replies := make(chan *nats.Msg, 1)
 	sub, err := conn.ChanSubscribe(inbox, replies)
 	if err != nil {
-		return nil, fmt.Errorf("subscribe for read probe %s: %w", name, err)
+		return 0, fmt.Errorf("subscribe for read probe %s: %w", name, err)
 	}
 	defer func() { _ = sub.Unsubscribe() }()
 	subject := "$JS.API.CONSUMER.MSG.NEXT." + info.Stream + "." + name
 	if err := conn.PublishRequest(subject, inbox, []byte(`{"batch":1,"no_wait":true}`)); err != nil {
-		return nil, fmt.Errorf("send pull for read probe %s: %w", name, err)
+		return 0, fmt.Errorf("send pull for read probe %s: %w", name, err)
 	}
 	var msg *nats.Msg
 	select {
 	case msg = <-replies:
 	case <-ctx.Done():
-		return nil, fmt.Errorf("read pull reply for probe %s: %w", name, ctx.Err())
+		return 0, fmt.Errorf("read pull reply for probe %s: %w", name, ctx.Err())
 	}
 	if msg.Reply == "" {
 		if msg.Header.Get("Status") == "404" {
 			if conn.ConnectedClusterName() != "" {
-				return nil, confirmScopedEmpty(ctx, js, info, name+"-leader", after)
+				return 0, confirmScopedEmpty(ctx, js, info, name+"-leader", after)
 			}
-			return nil, nil
+			return 0, nil
 		}
-		return nil, fmt.Errorf("pull for read probe %s returned status %q: %s", name, msg.Header.Get("Status"), msg.Header.Get("Description"))
+		return 0, fmt.Errorf("pull for read probe %s returned status %q: %s", name, msg.Header.Get("Status"), msg.Header.Get("Description"))
 	}
 	meta, err := msg.Metadata()
 	if err != nil {
-		return nil, fmt.Errorf("read metadata for probe %s: %w", name, err)
+		return 0, fmt.Errorf("read metadata for probe %s: %w", name, err)
 	}
 	if meta.Stream != info.Stream || meta.Consumer != name || meta.Sequence.Stream <= after {
-		return nil, fmt.Errorf("unexpected message metadata for probe %s: %s/%s at sequence %d after %d", name, meta.Stream, meta.Consumer, meta.Sequence.Stream, after)
+		return 0, fmt.Errorf("unexpected message metadata for probe %s: %s/%s at sequence %d after %d", name, meta.Stream, meta.Consumer, meta.Sequence.Stream, after)
 	}
-	return &jetstream.RawStreamMsg{Sequence: meta.Sequence.Stream}, nil
+	return meta.Sequence.Stream, nil
 }
 
 func (p *scopedReads) lastStored(ctx context.Context, js jetstream.JetStream, info *jetstream.ConsumerInfo) (uint64, error) {

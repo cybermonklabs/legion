@@ -26,16 +26,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func TestClearingAnIntakeFailureCountsAsSupervision(t *testing.T) {
 	t.Parallel()
 	pool := testpg.ForProject(migratedPool(t)).(*store.Pool)
 	remade := &remadeFailures{seqs: map[remadeFailure]struct{}{{consumer: "consumer", seq: 1}: {}}}
-	run := consumerRun{pool: pool, spec: ConsumerSpec{Project: "CAPTURE", Logger: slog.Default()}, remade: remade}
-	metadata := &jetstream.MsgMetadata{Consumer: "consumer", Sequence: jetstream.SequencePair{Stream: 1}, Timestamp: time.Now()}
+	run := consumerRun{pool: pool, spec: ConsumerSpec{Project: "CAPTURE", Logger: slog.Default(), AckWait: time.Minute}, remade: remade}
+	delivery := newDelivery(t, "consumer", "notifications.github.acme.widgets.pr.1", nil, 1, time.Now())
 	before := pool.PG().ClassCounts()
-	run.cleared(context.Background(), metadata)
+	run.acknowledgeUnapplied(context.Background(), delivery, &delivery.metadata, "")
 	after := pool.PG().ClassCounts()
 	if remade.has("consumer", 1) {
 		t.Fatal("the completed clear did not forget the failure")
@@ -125,6 +126,34 @@ func (d *fakeDelivery) asked() (acks, terms int, naks []time.Duration) {
 func consumeDelivery(ctx context.Context, d *fakeDelivery, run consumerRun, handlers ...Handler) bool {
 	metadata, _ := d.Metadata()
 	return consumeMessage(ctx, d, metadata, run, handlers)
+}
+
+func refuseFailureDeletes(t *testing.T, pool *pgxpool.Pool) (accept func()) {
+	t.Helper()
+	run := func(statement string) {
+		t.Helper()
+		if _, err := pool.Exec(testwait.Context(t), statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run(`create function refuse_clear() returns trigger language plpgsql as $$ begin raise exception 'the store refuses the delete'; end $$`)
+	run(`create trigger refuse_clear before delete on intake_failures for each row execute function refuse_clear()`)
+	return func() {
+		t.Helper()
+		run(`drop trigger refuse_clear on intake_failures`)
+	}
+}
+
+func TestAMessageThatNeverFailedIsAcknowledgedUnappliedWithoutTheStore(t *testing.T) {
+	t.Parallel()
+	run := productionRun(t, nil, &lockedBuffer{}, clocktest.New(time.Now()))
+	delivery := newDelivery(t, "consumer", "notifications.github.acme.widgets.pr.1", nil, 7, time.Now())
+	if !run.acknowledgeUnapplied(context.Background(), delivery, &delivery.metadata, "") {
+		t.Fatal("the message did not leave its consumer")
+	}
+	if acks, terms, naks := delivery.asked(); acks != 1 || terms != 0 || len(naks) != 0 {
+		t.Fatalf("the message asked %d acks, %d terms and naks %v, want one ack", acks, terms, naks)
+	}
 }
 
 func productionRun(t *testing.T, pool store.TxPool, logs *lockedBuffer, clock Clock) consumerRun {

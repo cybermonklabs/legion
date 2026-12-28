@@ -570,9 +570,13 @@ type DispatchResultChanged struct {
 
 func (f DispatchResultChanged) namedIssue() (string, bool) { return f.Key, true }
 
+// DispatchConsumerPosition is how far the Dispatch consumer has read. AckFloorStream stays true
+// after the read. Idle is true only of the moment of the read, so Hold is the count of admission's
+// holds from before it: an idle read says nothing of a hold that began later.
 type DispatchConsumerPosition struct {
 	AckFloorStream int64
 	Idle           bool
+	Hold           uint64
 }
 
 func (DispatchConsumerPosition) namedIssue() (string, bool) { return "", false }
