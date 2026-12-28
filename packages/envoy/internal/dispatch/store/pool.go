@@ -1758,7 +1758,7 @@ func (p *Pool) Begin(ctx context.Context) (pgx.Tx, error) {
 	if err := p.guard(ctx); err != nil {
 		return nil, err
 	}
-	return p.begin(ctx, pgx.TxOptions{})
+	return p.begin(ctx, pgx.TxOptions{}, nil)
 }
 
 // BeginTx opens a transaction with options and marks the request as holding one.
@@ -1766,19 +1766,31 @@ func (p *Pool) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, erro
 	if err := p.guard(ctx); err != nil {
 		return nil, err
 	}
-	return p.begin(ctx, options)
+	return p.begin(ctx, options, nil)
 }
 
-// begin is the guarded body both transaction entry points share: guard runs in the exported
-// method, as it does in every exported method that hands out one of this pool's connections,
-// so a refusal records the caller that asked for the transaction rather than one of this
-// pool's own frames. A transaction with nothing to do at either end - no hold mark to clear and no
-// BeforeCommit step to take - is handed on as pgx opened it: a trackedTx around it would only
-// forward its Commit and Rollback. A transaction opened under a cut is read-only, whatever access
+// ErrAcquireWait means the pool recorded an acquisition that waited for
+// capacity or created a connection. The caller can refresh its evidence and retry.
+var ErrAcquireWait = errors.New("pool acquisition waited or created a connection")
+
+// BeginTxWithAcquireBound uses acquireCtx to wait for the pool and ctx for the
+// transaction. It releases the acquired connection if the pool recorded a wait
+// during acquisition, so the caller can recheck its external inputs.
+func (p *Pool) BeginTxWithAcquireBound(ctx, acquireCtx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
+	if err := p.guard(ctx); err != nil {
+		return nil, err
+	}
+	return p.begin(ctx, options, acquireCtx)
+}
+
+// begin is the guarded body the transaction entry points share: guard runs in the exported
+// method to identify the caller. A transaction with no connection to release, hold mark to clear
+// or BeforeCommit step to take is handed on as pgx opened it.
+// A transaction opened under a cut is read-only, whatever access
 // mode options name, and binds its statements to that cut (cutTx), around whatever begin would
 // hand on without one. A begin query that options name (pgx.TxOptions.BeginQuery) sets its own
 // access mode, so under a cut the pool refuses it.
-func (p *Pool) begin(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
+func (p *Pool) begin(ctx context.Context, options pgx.TxOptions, acquireCtx context.Context) (pgx.Tx, error) {
 	cut, atCut := asof.CutFrom(ctx)
 	if atCut {
 		if options.BeginQuery != "" {
@@ -1786,18 +1798,54 @@ func (p *Pool) begin(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error)
 		}
 		options.AccessMode = pgx.ReadOnly
 	}
-	tx, err := p.pgxFor(ctx).BeginTx(ctx, options)
+	var tx pgx.Tx
+	var err error
+	var releaseConn func()
+	pool := p.pgxFor(ctx)
+	if acquireCtx == nil {
+		tx, err = pool.BeginTx(ctx, options)
+	} else {
+		tx, releaseConn, err = beginWithinAcquireBound(ctx, acquireCtx, pool, options)
+	}
 	if err != nil {
 		return nil, err
 	}
 	beforeCommit := beforeCommitOf(ctx)
-	if poolguard.Tracked(ctx) || beforeCommit != nil {
-		tx = &trackedTx{Tx: tx, release: poolguard.Hold(ctx), beforeCommit: beforeCommit}
+	if poolguard.Tracked(ctx) || beforeCommit != nil || releaseConn != nil {
+		tx = &trackedTx{Tx: tx, release: poolguard.Hold(ctx), beforeCommit: beforeCommit, releaseConn: releaseConn}
 	}
 	if atCut {
 		tx = &cutTx{Tx: tx, cut: cut}
 	}
 	return tx, nil
+}
+
+func beginWithinAcquireBound(ctx, acquireCtx context.Context, pool *pgxpool.Pool, options pgx.TxOptions) (pgx.Tx, func(), error) {
+	waited := pool.Stat().EmptyAcquireCount()
+	conn, err := pool.Acquire(acquireCtx)
+	if err != nil {
+		return nil, nil, err
+	}
+	release := conn.Release
+	defer func() {
+		if release != nil {
+			release()
+		}
+	}()
+	if err := acquireCtx.Err(); err != nil {
+		return nil, nil, err
+	}
+	// The counter also includes other callers. Refresh when any wait overlaps
+	// this acquisition. Health pings and scheduling delays do not increment it.
+	if pool.Stat().EmptyAcquireCount() != waited {
+		return nil, nil, ErrAcquireWait
+	}
+	tx, err := conn.BeginTx(ctx, options)
+	if err != nil {
+		return nil, nil, err
+	}
+	release = nil
+	return tx, conn.Release, nil
 }
 
 // BeforeCommit is a step a transaction takes just before COMMIT, inside that transaction.
@@ -1890,6 +1938,7 @@ type trackedTx struct {
 	pgx.Tx
 	release      func()
 	beforeCommit BeforeCommit
+	releaseConn  func()
 }
 
 func (t *trackedTx) Commit(ctx context.Context) error {
@@ -1912,6 +1961,10 @@ func (t *trackedTx) Rollback(ctx context.Context) error {
 func (t *trackedTx) end() {
 	if t.release != nil {
 		t.release()
+	}
+	if t.releaseConn != nil {
+		t.releaseConn()
+		t.releaseConn = nil
 	}
 }
 

@@ -109,6 +109,7 @@ type issueWriteCall struct {
 	fields         updateIssueInput
 	gates          []issueDesignGate
 	closeRead      *closeCheckRead
+	closeRetry     *closeLockRetry
 	outliving      context.Context
 	adviceRoute    string
 	comment        *issueComment
@@ -168,7 +169,18 @@ type issueWriteResult struct {
 	reopenedAbove   reopenedIssues
 }
 
-func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (issueWriteResult, error) {
+func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ issueWriteResult, attemptErr error) {
+	requestCtx := ctx
+	if call.closeRetry.ctx != nil {
+		ctx = call.closeRetry.ctx
+	}
+	preparing := true
+	defer func() {
+		if preparing && call.closeRetry.ctx != nil && call.closeRetry.ctx.Err() != nil &&
+			requestCtx.Err() == nil && errors.Is(attemptErr, context.DeadlineExceeded) {
+			attemptErr = errCloseLocksContended
+		}
+	}()
 	input, actor := call.fields, call.writer.actor
 	mutation := goingMutation(ctx)
 	restoreRank := mutation != nil && mutation.rank != nil
@@ -319,22 +331,53 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 			}
 			call.closeRead = read
 			if read != nil && read.refusal == nil {
-				s.settleIssueBeforeClose(call.outliving, key)
+				settleCtx := call.outliving
+				if call.closeRetry.ctx != nil {
+					settleCtx = ctx
+				}
+				s.settleIssueBeforeClose(settleCtx, key)
 			}
-		}
-		if err := s.confirmCloseExactBranches(ctx, call.closeRead); err != nil {
-			return issueWriteResult{}, err
 		}
 	}
 	pool, err := s.readyPool()
 	if err != nil {
 		return issueWriteResult{}, err
 	}
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	options := pgx.TxOptions{IsoLevel: pgx.ReadCommitted}
+	exact := closes && call.closeRead != nil && call.closeRead.refusal == nil && len(call.closeRead.exactCommits) != 0
+	var tx pgx.Tx
+	if exact {
+		if err := s.confirmCloseExactBranches(ctx, call.closeRead); err != nil {
+			return issueWriteResult{}, err
+		}
+		if call.closeRetry.ctx == nil {
+			call.closeRetry.ctx, call.closeRetry.stop = s.clock().WithTimeout(ctx, closeLockRetryWindow)
+		}
+		tx, err = pool.BeginTxWithAcquireBound(requestCtx, call.closeRetry.ctx, options)
+		if errors.Is(err, store.ErrAcquireWait) {
+			return issueWriteResult{}, errCloseLocksContended
+		}
+	} else {
+		tx, err = pool.BeginTx(ctx, options)
+	}
 	if err != nil {
 		return issueWriteResult{}, fmt.Errorf("begin transaction: %w", err)
 	}
+	preparing = false
+	ctx = requestCtx
 	defer tx.Rollback(ctx)
+	if exact {
+		if _, err := tx.Exec(ctx, `set local lock_timeout = '1ms'`); err != nil {
+			return issueWriteResult{}, fmt.Errorf("bound locks for a close using exact branch evidence: %w", err)
+		}
+		defer func() {
+			var lock *pgconn.PgError
+			var rank *boardrank.Contended
+			if errors.As(attemptErr, &lock) && lock.Code == "55P03" || errors.As(attemptErr, &rank) {
+				attemptErr = errCloseLocksContended
+			}
+		}()
+	}
 	if err := call.closeRead.lockDeployInputs(ctx, tx); err != nil {
 		return issueWriteResult{}, err
 	}

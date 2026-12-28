@@ -360,6 +360,7 @@ type postgresProxy struct {
 	network, address       string
 	armed                  atomic.Uint32
 	commitAnswerDropped    chan struct{}
+	resumeCommitAnswer     <-chan struct{}
 	statementArmed         atomic.Uint32
 	statementText          []byte
 	statementAnswerDropped chan struct{}
@@ -485,6 +486,10 @@ func (p *postgresProxy) answer(upstream, client net.Conn, pid *atomic.Uint32, dr
 	buffer := make([]byte, 32<<10)
 	for {
 		n, err := reader.Read(buffer)
+		if n > 0 && dropping.Load() && p.resumeCommitAnswer != nil {
+			<-p.resumeCommitAnswer
+			dropping.Store(false)
+		}
 		if n > 0 && !dropping.Load() {
 			if _, err := client.Write(buffer[:n]); err != nil {
 				return
@@ -617,3 +622,67 @@ type unsentStatement struct{ err error }
 func (e unsentStatement) Error() string     { return "not sent: " + e.err.Error() }
 func (e unsentStatement) Unwrap() error     { return e.err }
 func (e unsentStatement) SafeToRetry() bool { return true }
+
+func TestAContendedCloseKeepsItsCommittedAnswerPastTheRetryWindow(t *testing.T) {
+	f := newCloseRefRetryFixture(t)
+	proxy := newPostgresProxy(t, f.rig.served.deps)
+	resumeCommit := make(chan struct{})
+	var resumed sync.Once
+	resume := func() { resumed.Do(func() { close(resumeCommit) }) }
+	defer resume()
+	proxy.resumeCommitAnswer = resumeCommit
+	handler, pid := proxiedConnectionHandler(t, f.rig.served.deps, proxy)
+	holder := f.holdDeploy(t)
+
+	var reads atomic.Int32
+	f.rig.github.mu.Lock()
+	f.rig.github.beforeExactBranch = func() {
+		switch reads.Add(1) {
+		case 3:
+			if err := holder.Rollback(t.Context()); err != nil {
+				t.Errorf("release the deploy row for the fresh attempt: %v", err)
+			}
+		case 4:
+			proxy.dropNextCommitAnswerOf(pid)
+		}
+	}
+	f.rig.github.mu.Unlock()
+
+	const key = "close-with-held-commit-reply"
+	closeIssue := keyedSend(t, handler, http.MethodPatch, "/api/v1/issues/"+f.issue, map[string]any{"status": "done"})
+	answer := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answer <- closeIssue(key) }()
+	select {
+	case <-proxy.commitAnswerDropped:
+	case response := <-answer:
+		t.Fatalf("close answered before the proxy observed COMMIT: HTTP %d %s", response.Code, response.Body.String())
+	case <-time.After(6 * time.Second):
+		t.Fatal("the proxy never saw the fresh close reach COMMIT")
+	}
+
+	testwait.Eventually(t, "the close event to be durable before the proxy returns COMMIT's reply", func() bool {
+		return issueEventCount(t, f.rig.database, f.issue, "issue.closed") == 1
+	})
+	if got := countRows(t, f.rig.database, `
+		select count(*) from request_keys where idempotency_key = $1 and committed_at is not null`, key); got != 1 {
+		t.Fatalf("one durable close marked %d keys committed, want one", got)
+	}
+	select {
+	case response := <-answer:
+		replay := closeIssue(key)
+		code, _ := refusalOf(t, response)
+		replayCode, _ := refusalOf(t, replay)
+		t.Fatalf("durable close answered before PostgreSQL's COMMIT reply: HTTP %d %s, keyed replay HTTP %d %s", response.Code, code, replay.Code, replayCode)
+	case <-time.After(2300 * time.Millisecond):
+		resume()
+	}
+
+	response := testwait.Receive(t, "the original close to answer after the durable commit's reply", answer)
+	requireTaken(t, "the original close after a delayed commit reply", response, http.StatusOK)
+	replay := closeIssue(key)
+	requireTaken(t, "replay the committed close", replay, http.StatusOK)
+	if replay.Body.String() != response.Body.String() {
+		t.Fatal("the same key replayed a different close answer")
+	}
+	f.requireCloseEvents(t, 1)
+}
