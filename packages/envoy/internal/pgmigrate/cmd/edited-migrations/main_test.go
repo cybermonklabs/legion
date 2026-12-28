@@ -261,6 +261,9 @@ func TestADeclaredChangeOfAMergedDispatchMigrationPasses(t *testing.T) {
 			if status != row.status || !strings.Contains(stdout.String(), row.want) {
 				t.Errorf("exit %d, stdout %q, stderr %q; want %d and %q", status, stdout.String(), stderr.String(), row.status, row.want)
 			}
+			if named := strings.Contains(stdout.String(), "packages/envoy/internal/dispatch/store/README.md"); named != (row.status == 1) {
+				t.Errorf("exit %d and the rule on when to edit named: %t; want it named for a refused edit alone", status, named)
+			}
 		})
 	}
 }
