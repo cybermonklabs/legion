@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -81,7 +82,17 @@ func TestTaskImportKeepsOnlyExactPositiveAncestry(t *testing.T) {
 			}
 			imports := make(chan capturedImport, 2)
 			var submitted atomic.Int64
+			var accepted sync.Mutex
+			var snapshot dispatch.WorkflowSnapshot
 			dispatchServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				if req.Method == http.MethodGet && req.URL.Path == "/api/v2/issues/"+ancestryImportIssue+"/workflow" {
+					// The import reads its accepted attempts back (69e05734a25); this answers with what the import sent.
+					accepted.Lock()
+					defer accepted.Unlock()
+					w.Header().Set("Content-Type", "application/json")
+					_ = json.NewEncoder(w).Encode(snapshot)
+					return
+				}
 				if req.Method != http.MethodPut || req.URL.Path != "/api/v2/issues/"+ancestryImportIssue+"/workflow/import" {
 					t.Errorf("unexpected Dispatch request %s %s", req.Method, req.URL.Path)
 					w.WriteHeader(http.StatusBadRequest)
@@ -100,6 +111,19 @@ func TestTaskImportKeepsOnlyExactPositiveAncestry(t *testing.T) {
 					return
 				}
 				imports <- capturedImport{raw: raw, input: input}
+				accepted.Lock()
+				snapshot = dispatch.WorkflowSnapshot{Issue: ancestryImportIssue, Project: "LEGION", Revision: 1, Plan: &input.Plan.WorkflowPlan}
+				for _, a := range input.Attempts {
+					actual := dispatch.WorkflowAttempt{
+						ID: a.ID, Task: a.Task, TeamRun: a.TeamRun, PlanID: input.Plan.ID, Current: a.Current,
+						PreparedPlacement: a.PreparedPlacement, LegacyReviewID: a.LegacyReviewID,
+					}
+					for _, launch := range a.Launches {
+						actual.Launches = append(actual.Launches, launch.WorkflowLaunch)
+					}
+					snapshot.Attempts = append(snapshot.Attempts, actual)
+				}
+				accepted.Unlock()
 				if submitted.Add(1) == 1 {
 					w.WriteHeader(http.StatusServiceUnavailable)
 					return
