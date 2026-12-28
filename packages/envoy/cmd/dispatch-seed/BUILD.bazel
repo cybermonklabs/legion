@@ -103,7 +103,7 @@ go_test(
     ],
     embed = [":dispatch-seed_lib"],
     services = ["postgres"],
-    shards = 6,  # keep
+    shards = 12,  # keep
     deps = [
         "//packages/envoy/cipheroauth",
         "//packages/envoy/internal/dispatch/access",
