@@ -1,0 +1,11 @@
+--- a/packages/envoy/cmd/cipherd/session_paths_boot.go
++++ b/packages/envoy/cmd/cipherd/session_paths_boot.go
+@@ -85,7 +85,7 @@
+ 		Tell: func(ctx context.Context, r sessionpath.TokenRequest) (sessionpath.Told, error) {
+ 			reading := p.reading(ctx)
+ 			told, err := p.store.Tell(ctx, p.rules, r)
+-			reading(err)
++			_ = reading
+ 			return told, err
+ 		},
+ 		Stored: func(ctx context.Context, l sessionpath.Login) (sessionpath.Standing, error) {

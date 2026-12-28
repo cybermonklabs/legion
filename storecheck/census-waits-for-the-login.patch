@@ -1,0 +1,10 @@
+--- a/packages/envoy/cmd/cipherd/stored_sessions.go
++++ b/packages/envoy/cmd/cipherd/stored_sessions.go
+@@ -209,7 +209,6 @@
+ 		select {
+ 		case <-login.ready:
+ 		default:
+-			census(own)
+ 			select {
+ 			case <-login.ready:
+ 			case <-ctx.Done():

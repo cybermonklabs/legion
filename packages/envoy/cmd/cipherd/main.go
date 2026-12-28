@@ -54,7 +54,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/judge"
 	"github.com/sjawhar/envoy/internal/cipher/kmssign"
 	"github.com/sjawhar/envoy/internal/cipher/leasetime"
-	"github.com/sjawhar/envoy/internal/cipher/logindb"
 	"github.com/sjawhar/envoy/internal/cipher/logmask"
 	"github.com/sjawhar/envoy/internal/cipher/machine"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
@@ -258,10 +257,7 @@ func main() {
 	fatal(err)
 	fatal(st.Migrate(ctx))
 	registry := metrics.New()
-	var natsMetrics *natscallout.Metrics
-	if cfg.NATS.Enabled() {
-		natsMetrics = natscallout.NewMetrics(registry)
-	}
+	natsMetrics := natscallout.NewMetrics(registry)
 	login, err := openLoginDatabase(ctx, cfg, st, natsMetrics)
 	fatal(err)
 	defer login.close()
@@ -443,10 +439,10 @@ func main() {
 	}
 	introspectionNow, err := introspectionClock(cfg)
 	fatal(err)
-	pathPool, err := openPool(login.Store, "the sessions' mail paths", sessionPathPoolSize)
+	pathPool, err := openPool(login.Pool, "the sessions' mail paths", sessionPathPoolSize)
 	fatal(err)
 	defer pathPool.Close()
-	paths := newSessionPaths(pathPool, login.schema, cfg.NATS.SessionPaths, natsMetrics)
+	paths := newSessionPaths(pathPool, login.Schema, cfg.NATS.SessionPaths, natsMetrics)
 	paths.log()
 	provider, err := oauth.New(oauth.Config{
 		DeviceLifetime:  machineLoginPendingTTL,
@@ -621,10 +617,10 @@ func main() {
 			ClickHouseIssuer: cfg.NATS.ClickHouseIssuer,
 		}
 		if cfg.NATS.HoldRead {
-			holdPool, err := openPool(login.Store, "the hold read", cfg.NATS.HoldPoolSize)
+			holdPool, err := openPool(login.Pool, "the hold read", cfg.NATS.HoldPoolSize)
 			fatal(err)
 			defer holdPool.Close()
-			deps.Hold = natscallout.NewHoldView(holdReader(holdPool, login.schema), cfg.NATS.HoldSigningKeys, holdFloor, deps.Metrics)
+			deps.Hold = natscallout.NewHoldView(holdReader(holdPool, login.Schema), cfg.NATS.HoldSigningKeys, holdFloor, deps.Metrics)
 		}
 		service, err := natscallout.Start(ctx, natscallout.Settings{
 			URLs: cfg.NATS.URLs, SeedFile: cfg.NATS.SeedFile, IssuerSeedFile: cfg.NATS.IssuerSeedFile,
@@ -2117,7 +2113,7 @@ func versions(ctx context.Context, stdout, stderr io.Writer) int {
 		return 2
 	}
 	defer login.close()
-	loginCheck, err := logindb.CheckVersions(ctx, login.Store)
+	loginCheck, err := login.CheckVersions(ctx)
 	if err != nil {
 		fmt.Fprintf(stderr, "%s: the NATS login's database: %v\n", versionsCommand, err)
 		return 2

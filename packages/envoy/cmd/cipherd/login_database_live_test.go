@@ -141,55 +141,98 @@ func (s *pathStand) requireSecretReleased(t *testing.T, host string) {
 	}
 }
 
+func (s *pathStand) connectAccount(t *testing.T, account string) error {
+	t.Helper()
+	return connectService(t, s.hub, natscred.ServiceUser, s.platformToken(t, account))
+}
+
+func (s *pathStand) requireEverybodyWithinAMinute(t *testing.T, since time.Time, p pathSession, what string) {
+	t.Helper()
+	testwait.Eventually(t, "the hub to admit the daemon "+what, func() bool { return s.connectAccount(t, loginDaemon) == nil })
+	p.requireAdmittedOn(t, "native")
+	if took := time.Since(since); took > time.Minute {
+		t.Errorf("everybody was admitted %s %s, want one minute at most", took, what)
+	}
+}
+
+const operatorAndDaemon = "BROKER_NATS_SERVICES=operator/-/*=" + pathOperator + " daemon/-/*=" + loginDaemon
+
 func TestTheAuthServiceStartsWhileTheLoginsDatabaseIsAway(t *testing.T) {
 	t.Parallel()
-	through, address, database := awayFrom(t, storetest.DatabaseURL(t))
+	for _, row := range []struct {
+		name              string
+		readsStops        bool
+		session, operator map[string]float64
+	}{
+		{"alone", false, map[string]float64{"token ok": 1, "path no_answer": 1}, map[string]float64{}},
+		{"with-the-stop-read", true, map[string]float64{"token ok": 1, "stop_record no_answer": 1}, map[string]float64{"stop_record no_answer": 1}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			through, address, database := awayFrom(t, storetest.DatabaseURL(t))
+			s := newPathStandOn(t, storetest.URL(t), pathBuild("7s"))
+			settings := []string{offersNative, startsOnNative, config.NATSLoginDatabaseVariable + "=" + address, operatorAndDaemon}
+			holdKey, holdPublic := holdKeyText(t)
+			if row.readsStops {
+				settings = append(settings, "BROKER_NATS_HOLD_READ=true", "BROKER_NATS_HOLD_SIGNING_KEYS="+holdPublic)
+			}
+			through.route(database)
+			s.start(t, settings)
+			if row.readsStops {
+				s.holdWriters(t, holdKey)
+			}
+			p := s.session(t, "ses_on_native")
+			before, _, _ := p.token(t, s.brokers[0])
+			p.admitted(t, before, "native").Close()
+			if err := s.connectAccount(t, loginDaemon); err != nil {
+				t.Fatalf("with the login's database there the hub refuses the daemon: %v", err)
+			}
+
+			through.route("")
+			s.start(t, settings)
+			token, told, problem := p.token(t, s.brokers[0])
+			if told != "" || problem != "try_again" {
+				t.Errorf("a token names the path %q and the problem %q while the login's database is away, want none and try_again", told, problem)
+			}
+			for when, token := range map[string]string{"with a token from while the login's database is away": token, "with its token from before": before} {
+				counted := s.reads(t)
+				p.refused(t, token, when)
+				s.requireCounted(t, "the refused session "+when, counted, row.session)
+			}
+			p.releasedToken(t, s.brokers[0])
+			s.requireSecretReleased(t, "example-host")
+			counted := s.reads(t)
+			if err := s.connectAccount(t, loginDaemon); err == nil {
+				t.Error("the hub admitted the daemon while the login's database is away, want the operator alone")
+			}
+			s.requireCounted(t, "the refused daemon", counted, map[string]float64{"label_key no_answer": 1})
+			counted = s.reads(t)
+			if err := s.connectAccount(t, pathOperator); err != nil {
+				t.Errorf("the hub refused the operator while the login's database is away: %v", err)
+			}
+			s.requireCounted(t, "the admitted operator", counted, row.operator)
+
+			through.route(database)
+			s.requireEverybodyWithinAMinute(t, time.Now(), p, "after the login's database was back")
+		})
+	}
+}
+
+func TestAFirstConnectionThatGoesSilentKeepsNobodyOutForLong(t *testing.T) {
+	t.Parallel()
+	login := &databaseReads{}
+	address := login.relay(t, storetest.DatabaseURL(t), 0)
+	first := login.hold()
 	s := newPathStandOn(t, storetest.URL(t), pathBuild("7s"))
-	settings := []string{offersNative, startsOnNative, config.NATSLoginDatabaseVariable + "=" + address,
-		"BROKER_NATS_SERVICES=operator/-/*=" + pathOperator + " daemon/-/*=" + loginDaemon}
-	service := func(subject string) error {
-		return connectService(t, s.hub, natscred.ServiceUser, s.platformToken(t, subject))
-	}
-	through.route(database)
-	s.start(t, settings)
-	p := s.session(t, "ses_on_native")
-	before, _, _ := p.token(t, s.brokers[0])
-	p.admitted(t, before, "native").Close()
-	if err := service(loginDaemon); err != nil {
-		t.Fatalf("with the login's database there the hub refuses the daemon: %v", err)
-	}
-
-	through.route("")
-	s.start(t, settings)
-	token, told, problem := p.token(t, s.brokers[0])
-	if told != "" || problem != "try_again" {
-		t.Errorf("a token names the path %q and the problem %q while the login's database is away, want none and try_again", told, problem)
-	}
-	p.refused(t, token, "with a token from while the login's database is away")
-	p.refused(t, before, "with its token from before")
-	p.releasedToken(t, s.brokers[0])
+	began := time.Now()
+	s.start(t, []string{offersNative, startsOnNative, config.NATSLoginDatabaseVariable + "=" + address, operatorAndDaemon})
+	testwait.Receive(t, "the first connection to the login's database to go silent", first.process)
+	s.session(t, "ses_released").releasedToken(t, s.brokers[0])
 	s.requireSecretReleased(t, "example-host")
-	counted := s.reads(t)
-	if err := service(loginDaemon); err == nil {
-		t.Error("the hub admitted the daemon while the login's database is away, want the operator alone")
+	if err := s.connectAccount(t, pathOperator); err != nil {
+		t.Errorf("the hub refused the operator after a start whose first connection went silent: %v", err)
 	}
-	s.requireCounted(t, "the refused daemon", counted, map[string]float64{"label_key no_answer": 1})
-	counted = s.reads(t)
-	if err := service(pathOperator); err != nil {
-		t.Errorf("the hub refused the operator while the login's database is away: %v", err)
-	}
-	s.requireCounted(t, "the admitted operator", counted, map[string]float64{})
-
-	through.route(database)
-	back := time.Now()
-	testwait.Until(t, "the hub to admit the daemon again", func() (string, bool) {
-		err := service(loginDaemon)
-		return fmt.Sprint(err), err == nil
-	})
-	p.requireAdmittedOn(t, "native")
-	if took := time.Since(back); took > time.Minute {
-		t.Errorf("everybody was admitted again %s after the login's database was back, want one minute at most", took)
-	}
+	s.requireEverybodyWithinAMinute(t, began, s.session(t, "ses_new"), "after a start whose first connection went silent")
 }
 
 func TestAStartKeepsTheRowsOfAStopFromBeforeTheLoginsOwnList(t *testing.T) {

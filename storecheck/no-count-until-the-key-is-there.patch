@@ -1,0 +1,24 @@
+--- a/packages/envoy/cmd/cipherd/main.go
++++ b/packages/envoy/cmd/cipherd/main.go
+@@ -73,6 +73,7 @@
+ 	"github.com/sjawhar/envoy/internal/cipher/reread"
+ 	"github.com/sjawhar/envoy/internal/cipher/secrets"
+ 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
++	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
+ 	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
+ 	"github.com/sjawhar/envoy/internal/cipher/settingsfields"
+ 	"github.com/sjawhar/envoy/internal/cipher/store"
+@@ -612,7 +613,12 @@
+ 			"listener_machine_ids", cfg.NATS.Protected.ListenerMachineIDs())
+ 		deps := natscallout.Deps{
+ 			Introspect: natsIntrospect(provider, natsMetrics), ServiceToken: natsTokens.Verify,
+-			Paths: paths.atTheHub, NativeGrant: nativeGrant(), Label: login.connectionLabel,
++			Paths: func(ctx context.Context, l sessionpath.Login) (sessionpath.Admission, *sessionpath.Refused, error) {
++				if login.label.Load() == nil {
++					return paths.store.Admit(ctx, paths.rules, l)
++				}
++				return paths.atTheHub(ctx, l)
++			}, NativeGrant: nativeGrant(), Label: login.connectionLabel,
+ 			Log: slog.Default(), Metrics: natsMetrics,
+ 			ClickHouseIssuer: cfg.NATS.ClickHouseIssuer,
+ 		}

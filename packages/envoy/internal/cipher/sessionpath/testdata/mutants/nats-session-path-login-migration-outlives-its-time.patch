@@ -1,0 +1,14 @@
+# nats-session-path-login-migration-outlives-its-time: a migration waits for its answer after its time has ended.
+# package: ./internal/cipher/logindb/
+# must fail: TestAMigrationThatIsCutIsMadeWholeByTheNext
+--- a/packages/envoy/internal/cipher/logindb/logindb.go
++++ b/packages/envoy/internal/cipher/logindb/logindb.go
+@@ -66,7 +66,7 @@
+ // ends leaves none of its changes, and the next one makes them all. That one can wait 15 seconds for
+ // the lock of the migrations, since pgx closes a connection that gives no answer only then.
+ func (d *Database) Migrate(ctx context.Context) error {
+-	if err := d.store.MigrateSet(ctx, Migrations()); err != nil {
++	if err := d.store.MigrateSet(context.WithoutCancel(ctx), Migrations()); err != nil {
+ 		return fmt.Errorf("migrate the tables of the NATS login: %w", err)
+ 	}
+ 	return nil
