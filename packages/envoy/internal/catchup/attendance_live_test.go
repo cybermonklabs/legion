@@ -14,6 +14,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -173,16 +174,16 @@ func TestAReplicaWritesTheRecordOnceItHasAttendedForLongEnough(t *testing.T) {
 	s.requireWritten(t, began.Add(attendsAfter))
 }
 
-func (r *replica) requireNoRecordUntilItAttendedAgain(t *testing.T, s *timedStore, back time.Time, why string) {
+func (r *replica) requireNoRecordUntilItAttendedAgain(t *testing.T, stored func(*testing.T) presence.ServiceRecord, why string) (due time.Time) {
 	t.Helper()
-	last := s.record(t)
+	last, back := stored(t), r.clock.Now()
 	attended := func() time.Time { return r.service.AttendsSince().Add(attendsAfter) }
-	for due := attended(); s.clock.Now().Before(due); due = attended() {
-		require.Equal(t, last, s.record(t), "a replica that %s wrote the record %s later", why, s.clock.Now().Sub(back))
-		tryAgain(t, min(recordAgain, due.Sub(s.clock.Now())), r)
+	for due = attended(); r.clock.Now().Before(due); due = attended() {
+		require.Equal(t, last, stored(t), "a replica that %s wrote the record %s later", why, r.clock.Now().Sub(back))
+		tryAgain(t, min(recordAgain, due.Sub(r.clock.Now())), r)
 	}
-	require.False(t, attended().Before(back.Add(attendsAfter)), "a replica that %s attends from a time before that", why)
-	s.requireWritten(t, attended())
+	require.False(t, due.Before(back.Add(attendsAfter)), "a replica that %s attends from a time before that", why)
+	return due
 }
 
 func TestAReplicaWhoseConnectionIsLostAgainAndAgainWritesNoRecordInBetween(t *testing.T) {
@@ -205,7 +206,7 @@ func TestAReplicaWhoseConnectionIsLostAgainAndAgainWritesNoRecordInBetween(t *te
 	r.leave(t, []*testnats.Server{s.server}, s.url)
 	r.comeBack(t)
 	r.awaitAtRest(t)
-	r.requireNoRecordUntilItAttendedAgain(t, s, s.clock.Now(), "lost its connection")
+	s.requireWritten(t, r.requireNoRecordUntilItAttendedAgain(t, s.record, "lost its connection"))
 }
 
 func TestAReplicaThatStoodStillWritesTheRecordOnlyAfterItHasAttendedAgain(t *testing.T) {
@@ -220,7 +221,7 @@ func TestAReplicaThatStoodStillWritesTheRecordOnlyAfterItHasAttendedAgain(t *tes
 	r.step(t, 31*time.Second)
 	r.awaitLastTry(t, "held_back")
 	r.awaitAtRest(t)
-	r.requireNoRecordUntilItAttendedAgain(t, s, s.clock.Now(), "stood still for 31 seconds")
+	s.requireWritten(t, r.requireNoRecordUntilItAttendedAgain(t, s.record, "stood still for 31 seconds"))
 }
 
 func TestAReplicaAttendsWhileTheStoreIsAway(t *testing.T) {
@@ -237,7 +238,6 @@ func TestAReplicaAttendsWhileTheStoreIsAway(t *testing.T) {
 		tryAgain(t, recordAgain, r)
 		r.awaitLastTry(t, "failed")
 	}
-	r.awaitReady(t, http.StatusOK)
 	s.comeBack()
 	tryAgain(t, recordAgain, r)
 	s.requireWritten(t, s.clock.Now())
@@ -316,7 +316,7 @@ func TestTheRecordCountsOnAcrossTheRestartOfTheServerThatBothReplicasAreOn(t *te
 	h := hubOf(t, cluster, testnats.Connect(t, cluster.Servers[1].URL()))
 	replicas := []*replica{runReplicaOn(t, h.url, clocktest.New(time.Now())), runReplicaOn(t, h.url, clocktest.New(time.Now()))}
 	for _, r := range replicas {
-		r.waits.realLimits.Store(true)
+		r.waits.limitBy(clock.Real())
 		r.awaitReady(t, http.StatusOK)
 	}
 	tryAgain(t, attendsAfter, replicas...)

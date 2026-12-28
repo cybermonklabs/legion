@@ -5,6 +5,7 @@ package catchup_test
 import (
 	"cmp"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
@@ -27,10 +28,9 @@ import (
 )
 
 const (
-	renewalIsDue = 6 * time.Minute
-	renewLimit   = 10 * time.Second
-	renewAgain   = 5 * time.Second
-	overlap      = time.Second
+	renewLimit = 10 * time.Second
+	renewAgain = 5 * time.Second
+	overlap    = time.Second
 )
 
 func tokenThatEnds(at time.Time) string {
@@ -46,16 +46,60 @@ func (r *replica) awaitClosed(t *testing.T, connections int) {
 	})
 }
 
-func (r *replica) endOverlap(t *testing.T) {
+func (r *replica) untilRenewal() time.Duration { return r.service.RenewsAt().Sub(r.clock.Now()) }
+
+func (r *replica) awaitOverlap(t *testing.T) {
 	t.Helper()
-	r.clock.AwaitArmedWhere(t, "the old logins to wait before they leave", func(armed []time.Time) bool {
-		return slices.ContainsFunc(armed, func(at time.Time) bool { return at.Sub(r.clock.Now()) <= overlap })
-	})
+	r.clock.AwaitArmedAt(t, "the old logins to wait before they leave", r.clock.Now().Add(overlap))
+}
+
+func (r *replica) endOverlap(t *testing.T, h *hub) {
+	t.Helper()
+	h.awaitTakersKnown(t)
 	r.advance(t, overlap)
+}
+
+func (h *hub) awaitTakersKnown(t *testing.T) {
+	t.Helper()
+	testwait.Until(t, "each server to know where the answering logins are", func() (string, bool) {
+		logins := connectionsOf(t, h.store.Servers, natsgrant.KindCatchupAnswer)
+		for _, server := range h.store.Servers {
+			known := takersKnownTo(t, server)
+			for _, login := range logins {
+				if !slices.Contains(known, login.server) {
+					return fmt.Sprintf("%s knows of no login on %s", server.Name(), login.server), false
+				}
+			}
+		}
+		return "", true
+	})
+}
+
+func takersKnownTo(t *testing.T, server *testnats.Server) (servers []string) {
+	t.Helper()
+	response, err := http.Get(server.MonitorURL() + "/routez?subs=1")
+	require.NoError(t, err)
+	defer response.Body.Close()
+	var routez struct {
+		ID     string `json:"server_id"`
+		Routes []struct {
+			Remote        string   `json:"remote_id"`
+			Subscriptions []string `json:"subscriptions_list"`
+		} `json:"routes"`
+	}
+	require.NoError(t, json.NewDecoder(response.Body).Decode(&routez))
+	servers = append(servers, routez.ID)
+	for _, route := range routez.Routes {
+		if slices.Contains(route.Subscriptions, natsgrant.CatchupHeartbeats) {
+			servers = append(servers, route.Remote)
+		}
+	}
+	return servers
 }
 
 func (c *client) stream(t *testing.T, senders int) (end func() (sent int64)) {
 	t.Helper()
+	ctx := testnats.Context(t)
 	var sending sync.WaitGroup
 	var sent atomic.Int64
 	ended := make(chan struct{})
@@ -67,9 +111,9 @@ func (c *client) stream(t *testing.T, senders int) (end func() (sent int64)) {
 					return
 				default:
 				}
-				answer, err := c.tryBeat(t, fmt.Sprintf("s%d", i), 8*time.Second)
+				answer, err := c.tryBeat(t, ctx, fmt.Sprintf("s%d", i))
 				if err != nil || answer.Presence != native.HeartbeatPresenceStands {
-					t.Errorf("a heartbeat of sender %d: %+v, %v", i, answer, err)
+					t.Errorf("a heartbeat of sender %d: %q, refused with %+v, %v", i, answer.Presence, answer.Refusal, err)
 					return
 				}
 				sent.Add(1)
@@ -85,34 +129,35 @@ func (c *client) stream(t *testing.T, senders int) (end func() (sent int64)) {
 
 func TestEachHeartbeatIsAnsweredOnceAcrossRenewalsOfTheLogins(t *testing.T) {
 	t.Parallel()
-	const life, round = 20 * time.Second, 7 * time.Second
-	h, auth := startHubWithAuth(t, life)
+	h, auth := startHubWithAuth(t, natsgrant.MailLoginLife)
 	r := runReplicaWith(t, h.url, clocktest.New(time.Now()), tokenThatEnds(time.Now().Add(time.Hour)))
+	signedIn := r.clock.Now()
 	r.awaitReady(t, http.StatusOK)
 	tryAgain(t, attendsAfter, r)
 	first := h.awaitRecord(t, "the first record", after(presence.ServiceRecord{}))
 	session := h.signIn(t, sessionA)
 	attends := r.service.AttendsSince()
-	r.waits.realLimits.Store(true)
+	r.waits.limitBy(clocktest.TimeoutsAtGiveUp(t, r.clock))
 	end := session.stream(t, 8)
 
 	last := first
 	for renewal := 1; renewal <= 3; renewal++ {
-		began := time.Now()
 		if renewal == 2 {
 			auth.refuseNext(1)
 		}
-		for r.awaitAtRest(t); auth.logins(natsgrant.KindCatchupStore) == renewal; r.awaitAtRest(t) {
-			r.step(t, noteEvery)
-		}
-		r.endOverlap(t)
+		r.awaitAtRest(t)
+		r.advance(t, r.untilRenewal())
+		require.Less(t, r.clock.Now().Sub(signedIn), natsgrant.MailLoginLife, "the hub ends the logins before renewal %d", renewal)
+		signedIn = r.clock.Now()
+		r.awaitOverlap(t)
+		r.endOverlap(t, h)
 		r.awaitClosed(t, 2*renewal)
-		last = h.awaitRecord(t, "a record after the renewal", after(last))
-		require.True(t, last.Since.Equal(first.Since), "%+v after %+v", last, first)
-		testwait.Until(t, "the logins of the last renewal to be some seconds old", func() (time.Duration, bool) {
-			lasted := time.Since(began)
-			return lasted, lasted >= round
+		last = testwait.Until(t, "a record after the renewal", func() (presence.ServiceRecord, bool) {
+			letPass(t, recordAgain, r)
+			record := h.record(t)
+			return record, record.Revision > last.Revision
 		})
+		require.True(t, last.Since.Equal(first.Since), "%+v after %+v", last, first)
 	}
 	sent := end()
 	r.awaitOutcomes(t, "stands", float64(sent))
@@ -133,8 +178,8 @@ func TestAnOldLoginThatIsCutAfterItsRenewalIsNoBreak(t *testing.T) {
 	t.Parallel()
 	h := startHub(t)
 	r := startReplica(t, h.url)
-	r.step(t, renewalIsDue)
-	r.clock.AwaitArmedAt(t, "the old logins to wait before they leave", r.clock.Now().Add(overlap))
+	r.step(t, r.untilRenewal())
+	r.awaitOverlap(t)
 	attends := r.service.AttendsSince()
 	r.step(t, overlap/2)
 	logins := connectionsOf(t, h.store.Servers, natsgrant.KindCatchupAnswer)
@@ -142,7 +187,7 @@ func TestAnOldLoginThatIsCutAfterItsRenewalIsNoBreak(t *testing.T) {
 	oldest := slices.MinFunc(logins, func(a, b connection) int { return cmp.Compare(a.cid, b.cid) })
 	kickOnly(t, h.url, oldest)
 	r.awaitLine(t, "the old answering login to lose its connection", "envoy nats disconnected", "envoy-"+natsgrant.KindCatchupAnswer)
-	r.endOverlap(t)
+	r.endOverlap(t, h)
 	r.awaitClosed(t, 2)
 	require.Equal(t, attends, r.service.AttendsSince())
 	require.True(t, r.service.Attending())
@@ -158,8 +203,8 @@ func TestARenewalEndsWhatTheOldLoginsTookBeforeItClosesThem(t *testing.T) {
 			r.awaitReady(t, http.StatusOK)
 			r.awaitAtRest(t)
 			session := signIn(t, s.url, sessionA)
-			r.step(t, renewalIsDue)
-			r.clock.AwaitArmedAt(t, "the old logins to wait before they leave", r.clock.Now().Add(overlap))
+			r.step(t, r.untilRenewal())
+			r.awaitOverlap(t)
 			require.Len(t, testnats.Subscriptions(t, s.admin, heartbeatSubject(t, sessionA)), 2, "the new login takes heartbeats before the old one leaves")
 
 			release := func() {}
@@ -210,7 +255,7 @@ func TestARenewalWaitsForATokenThatOutlastsTheLogin(t *testing.T) {
 	r := runReplicaWith(t, h.url, clock, tokenThatEnds(clock.Now().Add(10*time.Minute)))
 	r.awaitReady(t, http.StatusOK)
 	r.awaitAtRest(t)
-	r.step(t, renewalIsDue)
+	r.step(t, r.untilRenewal())
 	for range 3 {
 		r.awaitAtRest(t)
 		require.Equal(t, 1, auth.logins(natsgrant.KindCatchupAnswer), "a login with a token that ends when the standing one does")
@@ -233,7 +278,7 @@ func TestARenewalThatKeepsFailingIsLoggedOnceAndEndsNothing(t *testing.T) {
 	r.awaitAtRest(t)
 	session := h.signIn(t, sessionA)
 	auth.refuseNext(1 << 20)
-	r.step(t, renewalIsDue)
+	r.step(t, r.untilRenewal())
 	const event = "catch-up cannot renew its logins"
 	for range 3 {
 		r.clock.AwaitArmedAt(t, "the limit of a renewal", r.clock.Now().Add(renewLimit))

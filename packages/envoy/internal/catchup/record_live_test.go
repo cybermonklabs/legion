@@ -160,9 +160,7 @@ func TestAReplicaThatTakesNoHeartbeatsWritesNoRecord(t *testing.T) {
 
 	r.comeBack(t)
 	r.awaitReady(t, http.StatusOK)
-	tryAgain(t, recordAgain, r)
-	require.Equal(t, first, h.record(t), "a replica that came back 5 seconds ago wrote the record")
-	tryAgain(t, attendsAfter-recordAgain, r)
+	r.requireNoRecordUntilItAttendedAgain(t, h.record, "took no heartbeats")
 	next := h.awaitRecord(t, "the record after the connection is back", after(first))
 	require.True(t, next.Since.Equal(first.Since))
 	r.awaitLastTry(t, "written")
@@ -239,9 +237,9 @@ func TestAReplicaThatDropsHeartbeatsCountsThemAndWritesNoRecord(t *testing.T) {
 	r := startAttending(t, h.url)
 	first := h.awaitRecord(t, "the first record", after(presence.ServiceRecord{}))
 	release := r.service.HoldRequests()
-	long := fmt.Appendf(nil, `{"request_id":%q,"end":"a1","padding":%q}`, newRequestID(), strings.Repeat("x", 1<<20-1<<10))
-	for range 70 {
-		require.NoError(t, h.admin.Publish(heartbeatSubject(t, sessionA), long))
+	require.NoError(t, r.service.LimitPending(1))
+	for range 4 {
+		require.NoError(t, h.admin.Publish(heartbeatSubject(t, sessionA), fmt.Appendf(nil, `{"request_id":%q,"end":"a1"}`, newRequestID())))
 	}
 	testwait.Until(t, "the NATS client to drop heartbeats", func() (int, bool) {
 		dropped := r.service.Dropped()

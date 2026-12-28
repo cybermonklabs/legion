@@ -140,7 +140,7 @@ func (h *hub) instances(t *testing.T, sid sessionID) []string {
 
 type waits struct {
 	*clocktest.Fake
-	realLimits atomic.Bool
+	limits atomic.Pointer[clock.Timeouts]
 
 	mu   sync.Mutex
 	open map[*wait]time.Time
@@ -160,9 +160,11 @@ func (w *waits) NewTimer(d time.Duration) clock.Timer {
 	return begun
 }
 
+func (w *waits) limitBy(c clock.Timeouts) { w.limits.Store(&c) }
+
 func (w *waits) WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
-	if w.realLimits.Load() {
-		return context.WithTimeout(ctx, d)
+	if limits := w.limits.Load(); limits != nil {
+		return (*limits).WithTimeout(ctx, d)
 	}
 	return w.Fake.WithTimeout(ctx, d)
 }
@@ -445,6 +447,9 @@ func (h *hub) signIn(t *testing.T, sid sessionID) *client {
 		case <-answer:
 			return nil, true
 		case <-time.After(time.Second):
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			delete(c.waiting, id)
 			return natsgo.ErrTimeout, false
 		}
 	})
@@ -482,7 +487,7 @@ func (c *client) beat(t *testing.T, instance string) native.HeartbeatAnswer {
 	return c.ask(t, native.HeartbeatRequest{Presence: &record})
 }
 
-func (c *client) tryBeat(t *testing.T, instance string, wait time.Duration) (native.HeartbeatAnswer, error) {
+func (c *client) tryBeat(t *testing.T, ctx context.Context, instance string) (native.HeartbeatAnswer, error) {
 	t.Helper()
 	record, id := presenceOf(c.sid, instance), newRequestID()
 	body, err := native.EncodeHeartbeatRequest(native.HeartbeatRequest{RequestID: id, Presence: &record})
@@ -496,8 +501,8 @@ func (c *client) tryBeat(t *testing.T, instance string, wait time.Duration) (nat
 	select {
 	case msg := <-answer:
 		return native.DecodeHeartbeatAnswer(msg.Data)
-	case <-time.After(wait):
-		return native.HeartbeatAnswer{}, natsgo.ErrTimeout
+	case <-ctx.Done():
+		return native.HeartbeatAnswer{}, ctx.Err()
 	}
 }
 

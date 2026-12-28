@@ -23,6 +23,11 @@ func (s *Service) Dropped() int {
 	return dropped
 }
 
+// LimitPending is how many heartbeats the NATS client of the standing login keeps from now on until they are taken.
+func (s *Service) LimitPending(heartbeats int) error {
+	return s.standing().heartbeats.SetPendingLimits(heartbeats, -1)
+}
+
 func (s *Service) Attending() bool {
 	s.attendance.mu.Lock()
 	defer s.attendance.mu.Unlock()
@@ -42,6 +47,12 @@ func (s *Service) AttendsSince() time.Time {
 	s.attendance.mu.Lock()
 	defer s.attendance.mu.Unlock()
 	return s.attendance.since
+}
+
+// RenewsAt is when the replica begins to renew the logins that stand.
+func (s *Service) RenewsAt() time.Time {
+	p := s.standing()
+	return p.ends().Add(-p.renewBefore)
 }
 
 // Event is what happens to a replica at a time after its zero.

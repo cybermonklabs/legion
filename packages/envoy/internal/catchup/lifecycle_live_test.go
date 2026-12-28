@@ -183,6 +183,7 @@ func TestHeartbeatsGoOnWhereAReplicaIsKilled(t *testing.T) {
 	s.awaitOneReplica(t)
 	s.requireStands(t, session, 20)
 	staying.awaitOutcomes(t, "stands", 20)
+	proxy.Restore()
 }
 
 func TestAStopWithNoServerEnds(t *testing.T) {
@@ -248,11 +249,13 @@ func TestAReplicaIsReadyOnlyOnceItHasReadTheServicesRecord(t *testing.T) {
 			_, url := testnats.StartConfig(t, row.users, nil, true)
 			admin := connectAs(t, url)
 			var mended atomic.Bool
+			var broken atomic.Int64
 			_, err := admin.Subscribe(read, func(get *natsgo.Msg) {
 				if mended.Load() {
 					noRecord(get)
 					return
 				}
+				broken.Add(1)
 				row.first(get)
 			})
 			require.NoError(t, err)
@@ -261,6 +264,18 @@ func TestAReplicaIsReadyOnlyOnceItHasReadTheServicesRecord(t *testing.T) {
 			r.awaitReadyz(t, http.StatusServiceUnavailable, row.says, recordAgain)
 			mended.Store(true)
 			r.awaitReadyz(t, row.then, row.thenSays, recordAgain)
+			if row.then != http.StatusOK {
+				return
+			}
+			before := broken.Load()
+			mended.Store(false)
+			testwait.Until(t, "a later read to fail, and the next to begin", func() (int64, bool) {
+				r.clock.Advance(recordAgain)
+				reads := broken.Load() - before
+				return reads, reads >= 2
+			})
+			code, body := r.get("/readyz")
+			require.Equal(t, http.StatusOK, code, "a replica that has read the record once is ready although a later read fails: %s", body)
 		})
 	}
 }

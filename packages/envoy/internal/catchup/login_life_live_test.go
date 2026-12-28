@@ -3,6 +3,7 @@
 package catchup_test
 
 import (
+	"context"
 	"net/http"
 	"sync"
 	"testing"
@@ -13,6 +14,7 @@ import (
 	"github.com/nats-io/nkeys"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -129,18 +131,19 @@ func startHubWithAuth(t *testing.T, serviceLife time.Duration) (*hub, *authServi
 func TestHeartbeatsAndTheRecordGoOnAcrossTheEndOfEachLogin(t *testing.T) {
 	t.Parallel()
 	h, auth := startHubWithAuth(t, 3*time.Second)
-	clock := clocktest.New(time.Now())
-	r := runReplicaWith(t, h.url, clock, tokenThatEnds(clock.Now().Add(10*time.Minute)))
+	r := runReplicaWith(t, h.url, clocktest.New(time.Now()), tokenThatEnds(time.Now().Add(10*time.Minute)))
 	r.awaitReady(t, http.StatusOK)
 	tryAgain(t, attendsAfter, r)
 	first := h.awaitRecord(t, "the first record", after(presence.ServiceRecord{}))
 	session := h.signIn(t, sessionA)
-	r.waits.realLimits.Store(true)
+	r.waits.limitBy(clock.Real())
 
 	last := first
 	for auth.logins(natsgrant.KindCatchupAnswer) < 4 || auth.logins(natsgrant.KindCatchupStore) < 4 {
 		testwait.Until(t, "a heartbeat to stand", func() (native.HeartbeatAnswer, bool) {
-			answer, err := session.tryBeat(t, "a1", time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			answer, err := session.tryBeat(t, ctx, "a1")
 			return answer, err == nil && answer.Presence == native.HeartbeatPresenceStands
 		})
 		last = testwait.Until(t, "the next record", func() (presence.ServiceRecord, bool) {
