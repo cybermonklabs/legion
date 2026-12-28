@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  A NATS sign-in needs less CPU to check a session's subjects against the protected consumers: the
+  comparison of two subjects allocates nothing and takes about a third of the time.
+time: 2026-12-28T06:00:00Z
+custom:
+  Issue: INFRA-8088

@@ -1143,7 +1143,20 @@ func migrateRoleLanesOffStream(ctx context.Context, js nats.JetStreamContext, pa
 }
 
 func subjectsOverlap(a, b string) bool {
-	return tokensOverlap(strings.Split(a, "."), strings.Split(b, "."))
+	for {
+		aToken, aRest, aMore := strings.Cut(a, ".")
+		bToken, bRest, bMore := strings.Cut(b, ".")
+		if aToken == ">" || bToken == ">" {
+			return true
+		}
+		if aToken != "*" && bToken != "*" && aToken != bToken {
+			return false
+		}
+		if !aMore || !bMore {
+			return aMore == bMore
+		}
+		a, b = aRest, bRest
+	}
 }
 
 // SubjectsOverlap reports whether some subject matches both patterns a and b (subjectsOverlap), for
@@ -1157,10 +1170,10 @@ func SubjectsOverlap(a, b string) bool {
 // first). Where they overlap, each token of the meeting is the more particular of the two: a
 // literal over *, and at a terminal > of one, the rest of the other.
 func SubjectsMeet(a, b string) (string, bool) {
-	aTokens, bTokens := strings.Split(a, "."), strings.Split(b, ".")
-	if !tokensOverlap(aTokens, bTokens) {
+	if !subjectsOverlap(a, b) {
 		return "", false
 	}
+	aTokens, bTokens := strings.Split(a, "."), strings.Split(b, ".")
 	meet := make([]string, 0, max(len(aTokens), len(bTokens)))
 	for index := range len(aTokens) {
 		aToken, bToken := aTokens[index], bTokens[index]
@@ -1176,19 +1189,6 @@ func SubjectsMeet(a, b string) (string, bool) {
 		}
 	}
 	return strings.Join(meet, "."), true
-}
-
-func tokensOverlap(aTokens, bTokens []string) bool {
-	for index := 0; index < len(aTokens) && index < len(bTokens); index++ {
-		aToken, bToken := aTokens[index], bTokens[index]
-		if aToken == ">" || bToken == ">" {
-			return true
-		}
-		if aToken != "*" && bToken != "*" && aToken != bToken {
-			return false
-		}
-	}
-	return len(aTokens) == len(bTokens)
 }
 
 type streamReconciliation struct {
