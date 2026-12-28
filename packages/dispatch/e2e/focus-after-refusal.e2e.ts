@@ -387,7 +387,7 @@ for (const [name, pressRetry] of [
     const margin = page.getByRole("complementary", { name: "Review margin" });
     const card = margin.locator("[data-margin-item]").filter({ hasText: "Which plan?" });
     await expect(card).toBeVisible();
-    await card.getByRole("button", { expanded: false }).first().click();
+    await card.getByRole("button", { expanded: false }).first().press("Enter");
     await card.getByRole("button", { exact: true, name: "Resolve" }).focus();
     await page.keyboard.press("Enter");
     const retry = margin.getByRole("button", { name: /^Retry/ });
