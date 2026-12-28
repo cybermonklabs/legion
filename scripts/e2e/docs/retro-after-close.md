@@ -16,6 +16,9 @@ LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable
 
 dispatch://INFRA-5602's live proof (A1 and A2) that an issue Legion started, closed with no retro in its last run, gets that retro after the close, as a merged issue gets its production check after its merge.
 Runs on any Linux host with `go`, `git`, `jj` 0.38 or later (the daemon's boot refuses to start without them), `awk` and `python3` (for [`lib/loopback-dsn.py`](./lib/loopback-dsn.md#libloopback-dsnpy)) — no Docker, no cluster, no agent — so a Legion pod, CI and a devbox all run it.
+A build Job runs it as the script step `script:scripts/e2e/retro-after-close.sh` ([`daemon-go-job.sh`](./daemon-go-job.md#script-steps)), where the step's `DATABASE_URL` stands for `LEGION_TEST_PG_DSN`; the step needs these tools and judges the run by these checks:
+Tools: `go`, `git`, `jj`, `awk`, `python3`.
+Cases: `prerequisites`, `broker`, `driver`, `proof`.
 The Go toolchain also builds the Envoy listener (`packages/envoy/cmd/listener`), which the driver runs beside the stand-ins.
 `LEGION_TEST_PG_DSN` is required and names the PostgreSQL the daemon migrates and runs on;
 the script starts none.
