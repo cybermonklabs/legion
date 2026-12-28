@@ -47,7 +47,7 @@ func (p *heldProbe) Probe(timeout time.Duration) error {
 }
 
 type failsNextAcquire struct {
-	statementTracer
+	storetest.StatementArgsRecorder
 	armed  atomic.Bool
 	asked  atomic.Int32
 	second chan struct{}
