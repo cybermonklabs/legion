@@ -43,8 +43,8 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.base.sha || github.event.after }}
+          # The full worktree needs the head's blobs before it can run CI.
           fetch-depth: 1
-          filter: blob:none
           persist-credentials: false
 
       - name: Check out the pull request merge commit
@@ -52,8 +52,8 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: source
+          # The full worktree needs the head's blobs before it can run CI.
           fetch-depth: 1
-          filter: blob:none
           persist-credentials: false
 
       - name: Find the comparison base
@@ -568,8 +568,8 @@ jobs:
             exit 1
           fi
           # No Go package's hash holds the lint program (bazel/go/lint_repository.bzl), so a change to it
-          # selects //bazel/go:nogo and not the packages it checks. The lint of every package then ends
-          # this step, and the build and the tests leave to it their findings, except those that a
+          # selects //bazel/go:nogo and not the packages it checks. The lint of every package is then the
+          # last phase of this step, and the others leave to it their findings, except those that a
           # nogo_receipt reads, and the tests that read findings. An exit of grep other than 1, which
           # says that no line matches, lints too.
           # A part of main-cache.yaml that shares //... names whole packages, and lints them as it builds them.
@@ -579,28 +579,62 @@ jobs:
           # Affected labels can include native Arm tests not runnable on this x86 runner.
           # Unlike //..., Bazel-diff's explicit labels can include manual fixtures.
           # Preserve the invocation syntax read by the deadline inventory.
-          status=0
-          bazel build "${bazel_flags[@]}" "$patterns" "--build_tag_filters=-manual$later" \
-            "--run_validations=$validate" \
-            --config=test-env "${sandbox_line#test }" --config=ci-test-env \
-            --build_event_json_file="$BEP_DIR/build.json" \
-            --execution_log_compact_file="$BEP_DIR/build-exec.binpb.zst" || status=$?
-          if [[ $status == 0 ]]; then
-            bazel test "${bazel_flags[@]}" "$patterns" --build_tests_only \
-              "--run_validations=$validate" \
-              "--test_tag_filters=-manual$later" --test_size_filters=small --test_timeout=60,300,900,4200 \
-              --build_event_json_file="$BEP_DIR/bep.json" \
-              --execution_log_compact_file="$BEP_DIR/test-exec.binpb.zst" || status=$?
-            # Bazel exits 4 if none of the affected targets is an eligible test, which passes only for
-            # the complete selection above.
-            if [[ $status == 4 ]]; then status=0; fi
+          # A pull request's small tests run first, so a run that ends during the rest of the build keeps
+          # their results, and its build stops at the first failure. A compile beside a test takes the
+          # processors that the test's time limit counts on, so what the small tests need is built before
+          # them. The other runs build first, because the merge bot reads the failed targets of a staging
+          # run from one of the two event files. The merge train runs this step with no event name.
+          phases=(build test)
+          keep_going=1
+          if [[ ${GITHUB_EVENT_NAME:-} == pull_request ]]; then
+            phases=(test-build test build)
+            keep_going=0
           fi
-          if [[ $validate == false ]]; then
-            # The scripts above are the base's on a pull request, and one from before the lint pass has none.
-            if ! declare -F ci_lint_every_package > /dev/null; then source .github/scripts/ci-build-and-test.sh; fi
-            ci_lint_every_package "$status" "${bazel_flags[@]}" || status=$?
-          fi
-          exit "$status"
+          if [[ $validate == false ]]; then phases+=(lint); fi
+          result=0
+          for phase in "${phases[@]}"; do
+            status=0
+            if [[ $phase == test-build ]]; then
+              # This build has no event file, because bazel test builds a failed part again and reports it.
+              ci_bazel_phase=test-build bazel build "${bazel_flags[@]}" "$patterns" --build_tests_only \
+                "--run_validations=$validate" "--test_tag_filters=-manual$later" \
+                --test_size_filters=small --config=test-env "${sandbox_line#test }" --config=ci-test-env || status=$?
+              # An older ci-build-and-test.sh records this build as `build`. Its status must not stand for the last build's.
+              rm -f -- "$RUNNER_TEMP/ci-build-and-test/build.exit"
+            elif [[ $phase == build ]]; then
+              bazel build "${bazel_flags[@]}" "$patterns" "--build_tag_filters=-manual$later" "--keep_going=$keep_going" \
+                "--run_validations=$validate" \
+                --config=test-env "${sandbox_line#test }" --config=ci-test-env \
+                --build_event_json_file="$BEP_DIR/build.json" \
+                --execution_log_compact_file="$BEP_DIR/build-exec.binpb.zst" || status=$?
+            elif [[ $phase == lint ]]; then
+              # The scripts above are the base's on a pull request, and one from before the lint phase has none.
+              if ! declare -F ci_lint_every_package > /dev/null; then source .github/scripts/ci-build-and-test.sh; fi
+              ci_lint_every_package "$result" "${bazel_flags[@]}" || status=$?
+            else
+              # Tests that start together share this runner's four processors, so fewer jobs than a build.
+              bazel test "${bazel_flags[@]}" "$patterns" --jobs=8 --build_tests_only \
+                "--run_validations=$validate" \
+                "--test_tag_filters=-manual$later" --test_size_filters=small --test_timeout=60,300,900,4200 \
+                --build_event_json_file="$BEP_DIR/bep.json" \
+                --execution_log_compact_file="$BEP_DIR/test-exec.binpb.zst" || status=$?
+              # Bazel exits 4 if none of the affected targets is an eligible test, which passes only for
+              # the complete selection above.
+              if [[ $status == 4 ]]; then status=0; fi
+              # Saved now, because a build that fills the disk leaves a later step no room to write it.
+              recorder="$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh"
+              if [[ ${phases[0]} == test-build && -f "$recorder" ]]; then
+                bash "$recorder" record github-actions "$GITHUB_REPOSITORY/$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$GITHUB_JOB" ||
+                  echo '::warning::The record of the tests could not be saved before the build.'
+              fi
+            fi
+            if [[ $result == 0 ]]; then result=$status; fi
+            # The tests and the lint need what the build made. The build does not need the tests.
+            if [[ $phase == build && $status != 0 ]]; then break; fi
+            # No command starts after an interruption or the deadline. ci-build-and-test.sh reads the same codes.
+            case $status in 8 | 12[4-9] | 1[3-9]? | 2??) break ;; esac
+          done
+          exit "$result"
 
       - name: Release report disk reserve
         if: always()
@@ -611,7 +645,13 @@ jobs:
 
       - name: Stop isolated test Docker
         if: always() && (steps.test-docker.outcome == 'success' || steps.test-docker.outcome == 'failure' || steps.test-docker.outcome == 'cancelled')
-        run: bash "$GITHUB_WORKSPACE/bazel/tools/test-docker.sh" stop
+        run: |
+          # A step timeout can leave the Bazel server running with these sandbox mounts.
+          if ! timeout --kill-after=5s 30s bazel shutdown; then
+            echo '::warning::Bazel did not shut down; leaving the isolated test Docker intact until runner cleanup.'
+            exit 0
+          fi
+          bash "$GITHUB_WORKSPACE/bazel/tools/test-docker.sh" stop
 
       - name: Collect test reports
         if: always()

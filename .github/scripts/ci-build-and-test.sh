@@ -14,17 +14,13 @@ ci_bazel_prepare() {
 }
 
 ci_bazel_run() {
-  local command=$1 status=0 remaining=$((ci_bazel_deadline - SECONDS))
+  local command=${ci_bazel_phase:-$1} status=0 remaining=$((ci_bazel_deadline - SECONDS))
   if (( remaining > 0 )); then
     printf '%s\n' "$command" > "$state/command" || return
     timeout --kill-after=5s "${remaining}s" "$ci_bazel_binary" "$@" || status=$?
+    printf '%s\n' "$status" > "$state/$command.exit" || return
   else
     status=124
-  fi
-  if [[ $status == 124 ]]; then
-    printf '%s\n' "$status" > "$state/deadline-exit" || return
-  else
-    printf '%s\n' "$status" > "$state/$command.exit" || return
   fi
   return "$status"
 }
@@ -38,7 +34,7 @@ ci_lint_targets="let unlinted = kind('^(filegroup|sh_test|sh_binary|genrule|alia
 in //... except \$unlinted + same_pkg_direct_rdeps(attr(tags, '\bmanual\b', kind('^_?(go|lean)_', //...)))"
 
 # ci_lint_every_package <status> <bazel flag>...: run the validations of every package and the tests that
-# read lint findings (the tag lint-findings, bazel/go/vet.bzl), after a build and test that ended with
+# read lint findings (the tag lint-findings, bazel/go/vet.bzl), after commands that ended with
 # <status>, and say how much of the lint ran. Return <status>, or the lint's own exit where <status> is 0.
 # An exit of 0 counts only with every target linted, and Bazel exits 4 where no test has the tag.
 ci_lint_every_package() {
@@ -61,7 +57,7 @@ ci_lint_every_package() {
   state=$every-targets ci_bazel_run query "${loading[@]}" "$ci_lint_targets" \
     > "$RUNNER_TEMP/lint-targets.txt" || lint=$?
   # Two commands: a test command also builds the default outputs of each target it names.
-  # A query that was cut off leaves the build no time, and the build's record then says so.
+  # A query that was cut off leaves the build no time, and the build's record then says that none started.
   if [[ $lint == 0 || $lint == 124 ]]; then
     lint=0
     state=$every ci_bazel_run build "$@" "--target_pattern_file=$RUNNER_TEMP/lint-targets.txt" --build_tag_filters=-manual \
@@ -79,52 +75,56 @@ ci_lint_every_package() {
   return "$counted"
 }
 
-record() {
-  local build_bep=$BEP_DIR/build.json test_bep=$BEP_DIR/bep.json
-  if [[ ! -f "$test_bep" && -f "$build_bep" ]]; then
-    mv -- "$build_bep" "$test_bep"
-    build_bep=$BEP_DIR/bep.json
-    test_bep=$BEP_DIR/build.json
+# record_phase writes the record of one Bazel command from its event file and its state.
+record_phase() {
+  local command=$1 bep=$2 output=$3 producer=$4 run_id=$5 termination=not_started status=''
+  local args=(--producer "$producer" --run-id "$run_id" --head-sha "${TESTED_SHA:-${CI_TEST_HEAD:?}}")
+  if [[ -s "$state/$command.exit" ]]; then
+    status=$(<"$state/$command.exit")
+    args+=(--exit-code "$status")
+    case $status in
+      124) termination=timed_out ;;
+      8 | 12[5-9] | 1[3-9]? | 2??) termination=interrupted ;;
+      *) termination=exited ;;
+    esac
+  elif [[ -s "$state/command" && $(<"$state/command") == "$command" ]]; then
+    termination=interrupted
   fi
-  local termination=not_started bep=$test_bep command='' status=''
-  local args=(--producer "$1" --run-id "$2" --head-sha "${TESTED_SHA:-${CI_TEST_HEAD:?}}")
-  # Where the lint of every package failed after tests that passed, bep.json, which the merge bot reads,
-  # holds the lint's events and tests.json those of the tests.
-  local lint
+  if [[ $termination != not_started ]]; then args+=(--command "$command"); fi
+  if [[ -n ${LEGION_BASE_SHA:-} ]]; then args+=(--base-sha "$LEGION_BASE_SHA"); fi
+  if [[ $command == test && -f "$BEP_DIR/test-xml-index.json" ]]; then args+=(--xml-index "$BEP_DIR/test-xml-index.json"); fi
+  local record_status=0
+  python3 "$script_dir/ci-failed-targets.py" "$bep" "$output" --termination "$termination" "${args[@]}" || record_status=$?
+  if (( record_status != 0 )); then
+    echo "::error::${output##*/} could not be written (exit $record_status)" >&2
+  fi
+  return "$record_status"
+}
+
+record() {
+  local build_bep=$BEP_DIR/build.json test_bep=$BEP_DIR/bep.json status=0
+  mkdir -p "$BEP_DIR"
+  # After a build that let no test start, the one record and the one event file are the build's.
+  if [[ ! -s "$state/test.exit" && -s "$state/command" && $(<"$state/command") == build ]]; then
+    if [[ ! -f "$test_bep" && -f "$build_bep" ]]; then mv -- "$build_bep" "$test_bep"; fi
+    record_phase build "$test_bep" "$BEP_DIR/ci-failed-targets.json" "$@"
+    return
+  fi
+  record_phase build "$build_bep" "$BEP_DIR/ci-failed-targets-build.json" "$@" || status=$?
+  # Where the lint of every package failed after a build and tests that passed, the first record and bep.json,
+  # which the merge bot reads, are the lint's, and tests.json holds the events of the tests.
+  local command=test lint
   for lint in lint lint-tests; do
     if [[ -d "$state/$lint" && $(cat "$state/$lint"/*.exit 2> /dev/null) != 0 ]]; then
       mv -- "$test_bep" "$BEP_DIR/tests.json"
       if [[ -f "$BEP_DIR/$lint.json" ]]; then mv -- "$BEP_DIR/$lint.json" "$test_bep"; fi
+      if [[ $lint == lint ]]; then command=build; fi
       state+=/$lint
-      build_bep=$test_bep
       break
     fi
   done
-  if [[ -s "$state/command" ]]; then
-    command=$(<"$state/command")
-    args+=(--command "$command")
-    if [[ $command == build ]]; then bep=$build_bep; fi
-    termination=interrupted
-    if [[ -s "$state/$command.exit" ]]; then
-      status=$(<"$state/$command.exit")
-      if (( status != 8 && status < 124 )); then termination=exited; fi
-    fi
-  fi
-  if [[ -s "$state/deadline-exit" ]]; then
-    termination=timed_out
-    status=$(<"$state/deadline-exit")
-  fi
-  if [[ -n $status ]]; then args+=(--exit-code "$status"); fi
-  if [[ -n ${LEGION_BASE_SHA:-} ]]; then args+=(--base-sha "$LEGION_BASE_SHA"); fi
-  if [[ -f "$BEP_DIR/test-xml-index.json" ]]; then args+=(--xml-index "$BEP_DIR/test-xml-index.json"); fi
-  mkdir -p "$BEP_DIR"
-  local record_status=0
-  python3 "$script_dir/ci-failed-targets.py" "$bep" "$BEP_DIR/ci-failed-targets.json" \
-    --termination "$termination" "${args[@]}" || record_status=$?
-  if (( record_status != 0 )); then
-    echo "::error::ci-failed-targets.json could not be written (exit $record_status)" >&2
-  fi
-  return "$record_status"
+  record_phase "$command" "$test_bep" "$BEP_DIR/ci-failed-targets.json" "$@" || status=$?
+  return "$status"
 }
 
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then

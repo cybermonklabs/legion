@@ -30,8 +30,11 @@ LINT_REPOSITORY = "bazel/go/lint_repository.bzl"
 BUILD = "Build and test"
 LINT_PASS = (
     """grep -qxE '//\\.\\.\\.|(@@?)?{}' "$selected" || match=$?\nif [[ $match == 1 ]]; then validate=true later=; fi\n""",
-    """\nif [[ $validate == false ]]; then\n""",
-    """\n  ci_lint_every_package "$status" "${{bazel_flags[@]}}" || status=$?\nfi\nexit "$status"\n""",
+    """\nif [[ $validate == false ]]; then phases+=(lint); fi\nresult=0\nfor phase in "${{phases[@]}}"; do\n""",
+    """\n  elif [[ $phase == lint ]]; then\n""",
+    """\n    ci_lint_every_package "$result" "${{bazel_flags[@]}}" || status=$?\n""",
+    """\n  if [[ $result == 0 ]]; then result=$status; fi\n""",
+    """\ndone\nexit "$result"\n""",
 )
 # An edit of a go.mod or go.sum reaches the targets that use its modules only where both bazel-diff
 # captures name the repository that holds them. A repository left out would select too little, and no
@@ -140,8 +143,8 @@ runs = [str(step.get("run")) for step in ci if step.get("name") == BUILD]
 if (
     len(runs) != 1
     or not all(part.format(lint_programs[0]) in runs[0] for part in LINT_PASS)
-    or runs[0].count("--run_validations") != 2
-    or runs[0].count('"--run_validations=$validate"') != 2
+    or runs[0].count("--run_validations") != 3
+    or runs[0].count('"--run_validations=$validate"') != 3
 ):
     problems.append(f"{CI}'s step {BUILD} does not lint every package where the selection names {lint_programs[0]}")
 proxies = declared_proxies()

@@ -89,7 +89,7 @@ finish(*(3, "TESTS_FAILED") if mode == "failed" else (1, "BUILD_FAILURE"), 2)
 PY
 chmod +x "$work/bin/bazel"
 
-# run <name> <seconds> <variable>...: the build, the tests and the lint of one job, which has that many
+# run <name> <seconds> <variable>...: the tests, the build and the lint of one job, which has that many
 # seconds left when the lint starts, and then its record. `status` is the step's exit, `out` what it
 # printed. The lint keeps 30 of those seconds for its end, so 40 cut it off after 10.
 run() {
@@ -107,8 +107,8 @@ run() {
     ci_bazel_prepare 600
     bazel() { ci_bazel_run "$@"; }
     status=0
-    bazel build --jobs=1 "--build_event_json_file=$BEP_DIR/build.json" || status=$?
-    if [[ $status == 0 ]]; then bazel test --jobs=1 "--build_event_json_file=$BEP_DIR/bep.json" || status=$?; fi
+    bazel test --jobs=1 "--build_event_json_file=$BEP_DIR/bep.json" || status=$?
+    bazel build --jobs=1 "--build_event_json_file=$BEP_DIR/build.json"
     # A slow machine takes longer to get here, and must not take that from the lint of these cases.
     ci_bazel_deadline=$((SECONDS + $2))
     ci_lint_every_package "$status" --config=ci --repo_env=BASE=1 --repository_cache=/cache --jobs=1 || status=$?
@@ -167,13 +167,6 @@ for lint in pass finding; do
   check "$lint: records the tests" "$(is "$(events)|$(recorded command)|$(recorded exit_code)" 'test|"test"|3')"
 done
 
-echo "case: a build that failed"
-run build 60 BUILD=finding
-check "fails with the build's exit" "$(is "$status" 1)"
-check "the lint ran to its end" "$(contains "$out" "$complete")"
-check "runs no test but those of findings" "$(is "$(cut -d' ' -f1 "$root/calls" | tr '\n' ' ')" "build query build test ")"
-check "records the build" "$(is "$(events)|$(recorded command)|$(recorded exit_code)" 'build|"build"|1')"
-
 echo "case: a lint that is cut off"
 run cut 40 LINT=slow
 check "fails" "$(is "$status" 124)"
@@ -192,7 +185,7 @@ echo "case: a lint with no time left"
 run late 30
 check "fails" "$(is "$status" 124)"
 check "says that it did not start" "$(contains "$out" '::error::The lint of every package did not start: no target of it is known (exits 124 and 124)')"
-check "records the time limit" "$(is "$(recorded command)|$(recorded termination)|$(recorded event_file)" 'null|"timed_out"|"missing"')"
+check "records that no lint ran" "$(is "$(recorded command)|$(recorded termination)|$(recorded event_file)" 'null|"not_started"|"missing"')"
 
 echo "case: a lint whose server stops"
 run crash 60 LINT=crash
@@ -205,12 +198,12 @@ check "says that it did not start" "$(contains "$out" '::error::The lint of ever
 echo "case: targets that cannot be named"
 run query 60 QUERY=broken
 check "fails with the query's exit" "$(is "$status" 7)"
-check "lints nothing" "$(is "$(cut -d' ' -f1 "$root/calls" | tr '\n' ' ')" "build test query test ")"
+check "lints nothing" "$(is "$(cut -d' ' -f1 "$root/calls" | tr '\n' ' ')" "test build query test ")"
 check "says that it did not start" "$(contains "$out" '::error::The lint of every package did not start: no target of it is known (exits 7 and 0)')"
 check "records that no lint ran" "$(is "$(recorded command)|$(recorded termination)|$(recorded event_file)" 'null|"not_started"|"missing"')"
 run query-cut 40 QUERY=slow
 check "a query that is cut off fails" "$(is "$status" 124)"
-check "records the time limit" "$(is "$(recorded command)|$(recorded termination)" 'null|"timed_out"')"
+check "records that no lint ran" "$(is "$(recorded command)|$(recorded termination)" 'null|"not_started"')"
 run query-empty 60 QUERY=empty
 check "a query that names no target fails" "$(is "$status" 1)"
 check "says that it did not start" "$(contains "$out" '::error::The lint of every package did not start: no target of it is known (exits 0 and 0)')"

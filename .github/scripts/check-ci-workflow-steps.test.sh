@@ -97,13 +97,23 @@ build_step=$(
           validate=false match=0
           grep -qxE '//\.\.\.|(@@?)?//bazel/go:nogo' "$selected" || match=$?
           if [[ $match == 1 ]]; then validate=true later=; fi
-          status=0
-          bazel build "--run_validations=$validate" || status=$?
-          bazel test "--run_validations=$validate" || status=$?
-          if [[ $validate == false ]]; then
-            ci_lint_every_package "$status" "${bazel_flags[@]}" || status=$?
-          fi
-          exit "$status"
+          phases=(test-build test build)
+          if [[ $validate == false ]]; then phases+=(lint); fi
+          result=0
+          for phase in "${phases[@]}"; do
+            status=0
+            if [[ $phase == test-build ]]; then
+              ci_bazel_phase=test-build bazel build "--run_validations=$validate" --build_tests_only || status=$?
+            elif [[ $phase == build ]]; then
+              bazel build --keep_going "--run_validations=$validate" || status=$?
+            elif [[ $phase == lint ]]; then
+              ci_lint_every_package "$result" "${bazel_flags[@]}" || status=$?
+            else
+              bazel test "--run_validations=$validate" || status=$?
+            fi
+            if [[ $result == 0 ]]; then result=$status; fi
+          done
+          exit "$result"
 YAML
 )
 # The selection step names both module proxies in both captures.
@@ -277,11 +287,15 @@ done
 lint_refusal="::error::.github/workflows/ci.yaml's step Build and test does not lint every package where the selection names"
 
 echo "case: both files without the lint of every package are refused"
-for id in other-label no-pass never-in-build never-in-test; do
+for id in other-label no-phase no-pass result-dropped never-in-test-build never-in-build never-in-test; do
   case $id in
     other-label) build_edited=${build_step/"//bazel/go:nogo"/"//other:label"} ;;
+    no-phase) build_edited=${build_step/"phases+=(lint)"/"true"} ;;
+    result-dropped) build_edited=${build_step/'exit "$result"'/"exit 0"} ;;
     no-pass) build_edited=${build_step/ci_lint_every_package*'|| status=$?'/true} ;;
-    never-in-*) build_edited=${build_step/"bazel ${id#never-in-} \"--run_validations=\$validate\""/"bazel ${id#never-in-} --run_validations=false"} ;;
+    never-in-test-build) build_edited=${build_step/'"--run_validations=$validate" --build_tests_only'/"--build_tests_only"} ;;
+    never-in-build) build_edited=${build_step/'--keep_going "--run_validations=$validate"'/"--keep_going --run_validations=false"} ;;
+    never-in-test) build_edited=${build_step/'bazel test "--run_validations=$validate"'/"bazel test --run_validations=false"} ;;
   esac
   run_check "$(pair "$id" "${ci_steps/"$build_step"/"$build_edited"}" "${cache_steps/"$build_step"/"$build_edited"}")"
   check "$id fails" "$(is "$status" 1)"
