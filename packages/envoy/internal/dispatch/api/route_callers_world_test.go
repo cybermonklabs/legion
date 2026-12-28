@@ -252,6 +252,7 @@ func newCallerReads(t *testing.T, server callerServer, service *serviceTokenIssu
 	drive.mintTokens(t)
 	drive.seed(t)
 	drive.seedReportReads(t)
+	seedAsksAtOdds(t, drive.rig.handler, raw, driveProject)
 	awaitSettledDocuments(t, raw)
 	fillCoverageCounts(t, raw)
 	drainSearchItems(t, t.Context(), raw)
@@ -364,6 +365,7 @@ func newCallerWrites(t *testing.T, server callerServer, service *serviceTokenIss
 		rewriteModel:   stand,
 		statements:     statements,
 	}
+	seedAsksAtOdds(t, handler, database, "ATODDS")
 	world := &callerWorld{
 		server: server, handler: handler, database: traced, deps: deps, served: served,
 		broker: brokerTokens, key: newBrokerCaller(t), session: tourSession, tour: tour,
