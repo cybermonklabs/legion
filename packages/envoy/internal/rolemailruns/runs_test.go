@@ -217,6 +217,7 @@ var brokenClients = []struct{ how, run, text string }{
 	{"releases its roles at the program's end", "the program ends/receipt a 4, connection_breaks", "the end: role * is released at the program's end"},
 	{"takes an old superseded for the present epoch", "the holder changes/catchup a 8, answer_late", "one at a time: a second read of *'s mail goes out while one has no answer"},
 	{"keeps a role that nobody wants", "the host gives a role up/claim a 2, request_twice", "the end: a read of *'s mail goes out after the host has given the role up"},
+	{"sends no claim for a role that it holds", "a loss that nobody has noticed/as it stands", "epoch: the host has asked for role *, no other call on its holder is open, and no claim has gone out for it"},
 	{"claims by force under new rights what the old ones refused", "a wish by force that the rights refuse/as it stands", "epoch: a claim of * goes out by force, and the host has not asked for that"},
 	{"hands back a role that the rights refuse", "a wish that the rights refuse/claim b 1, request_late", "the end: role * goes by *, and it should by *"},
 	{"says lost after the host gave the role up", "a release of a lost role/as it stands", "only what it has to hear: the host has given role * up, and is told that it is *"},

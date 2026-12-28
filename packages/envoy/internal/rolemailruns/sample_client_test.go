@@ -442,7 +442,7 @@ func (h *held) sendClaim() {
 				return false
 			}
 			h.asking = nil
-			lost := h.told == rolemailruns.ToldLost && !h.asked && !c.breaks("takes a lost role back with a late claim")
+			asked, lost := h.asked, h.told == rolemailruns.ToldLost && !h.asked && !c.breaks("takes a lost role back with a late claim")
 			h.asked = h.asked && h.force
 			switch {
 			case a.Result == native.RoleClaimResultHeld:
@@ -463,6 +463,9 @@ func (h *held) sendClaim() {
 					return true
 				}
 				h.drop()
+				if asked && c.broken == slow && h.told == rolemailruns.ToldLost {
+					h.told = ""
+				}
 				h.tell(rolemailruns.ToldLost)
 			}
 			return true
@@ -1188,6 +1191,9 @@ func (c *sample) Claim(r rolemailruns.Role, byForce bool) {
 	h.force, h.seen = byForce && !c.breaks("asks softly where the host asked by force"), nil
 	if h.told == rolemailruns.ToldLost {
 		h.told = ""
+	}
+	if h.held && !h.leaving && !byForce && c.breaks("sends no claim for a role that it holds") {
+		return
 	}
 	h.want, h.asked, h.claim, h.claimAfter, h.lastBack = true, true, true, time.Time{}, false
 	if !c.breaks("repeats a claim by force after a softer word") {

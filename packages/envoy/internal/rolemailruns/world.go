@@ -205,7 +205,6 @@ type present struct {
 	claimedAsTold time.Time
 	lost          bool
 	askMode       string
-	askBarred     bool
 	askAt         time.Time
 	wordAt        time.Time
 	twiceAt       time.Time
@@ -217,6 +216,8 @@ type present struct {
 	mayPend       bool
 	mayBar        bool
 	mayHearAgain  bool
+	lostAgain     bool
+	named, lostTo string
 	toldNewer     bool
 	silentAt      time.Time
 	supersededOf  string

@@ -190,6 +190,7 @@ func (w *world) step(s Step) {
 			w.asks(l, native.RoleClaimModeHard)
 			w.of[l].forced = now
 		}
+		w.judgeWish(l)
 		after = func() { client.Claim(w.Named(l), s.ByForce) }
 	case "host_release":
 		w.givesUp(l, false)
