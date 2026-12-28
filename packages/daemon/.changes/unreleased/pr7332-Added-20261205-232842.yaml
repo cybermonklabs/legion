@@ -1,7 +1,7 @@
 kind: Added
 body: |-
   An upgrade from legacy role prompts relaunches the running controller once, in the same
-  session, after its current turn, with the rebuilt prompt, start message and inbound filter.
+  session, after its current turn, with the rebuilt prompt.
   Under Kubernetes the controller's address record legion.dev/addresses-controller names the
   catalog its launch ran (LEGION_ROLE_PROFILE) and, once the daemon accepts that generation's
   ready, the confirmed generation; under tmux the controller's claim_launches row holds both.

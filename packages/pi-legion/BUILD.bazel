@@ -187,7 +187,6 @@ _CONTROLLER_P0_SCORED_RUN_DATA = _CONTROLLER_P0_DATA + [
 _CONTROLLER_P0_CASES = {
     "t36": _CONTROLLER_P0_SCORED_RUN_DATA,
     "t37": _CONTROLLER_P0_DATA,
-    "t38": _CONTROLLER_P0_SCORED_RUN_DATA,
     "texts": _CONTROLLER_P0_SCORED_RUN_DATA,
 }
 
@@ -395,7 +394,7 @@ bun_test(
             "nats_jetstream",
             "postgres_bun",
         ],
-        tags = (["cpu:4"] if case in ("t36", "t38") else []) + ["x86_64"],
+        tags = (["cpu:4"] if case == "t36" else []) + ["x86_64"],
         tools = _GO_TOOLS + ["postgresql"],
     )
     for case, data in _CONTROLLER_P0_CASES.items()
