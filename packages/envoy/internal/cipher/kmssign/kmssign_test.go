@@ -122,7 +122,6 @@ func TestARefusedOrLateSignatureNamesCloudKMSAndItsCode(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestEachCallEndsAtItsClientsTimeout(t *testing.T) {
 	t.Parallel()
 	for name, call := range map[string]func(*kmssign.Client){
@@ -131,14 +130,13 @@ func TestEachCallEndsAtItsClientsTimeout(t *testing.T) {
 		"Seal":        func(c *kmssign.Client) { _, _ = c.Sealer(version).Seal(t.Context(), nil, nil) },
 		"Open":        func(c *kmssign.Client) { _, _ = c.Sealer(version).Open(t.Context(), nil, nil) },
 	} {
-		client := &kmssign.Client{Timeout: testwait.PastTheRun}
-		deadline := kmssign.DeadlineForTest(client)
-		call(client)
+		client := &kmssign.Client{}
+		takeDeadline := kmssign.DeadlineForTest(client)
 		for timeout, want := range map[time.Duration]time.Duration{0: 10 * time.Second, 200 * time.Millisecond: 200 * time.Millisecond} {
 			client.Timeout = timeout
 			earliest := time.Now().Add(want)
 			call(client)
-			if end := deadline(); end.Before(earliest) || end.After(time.Now().Add(want)) {
+			if end := takeDeadline(); end.Before(earliest) || end.After(time.Now().Add(want)) {
 				t.Errorf("%s of a client whose Timeout is %s ends at %v, want %s after its start, which is %v or just after", name, timeout, end, want, earliest)
 			}
 		}

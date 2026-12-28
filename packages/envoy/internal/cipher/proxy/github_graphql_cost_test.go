@@ -4,9 +4,10 @@
 // body of a call it decides, up to the mebibyte the proxy reads (maxGraphQLBody), so its tokens,
 // its argument lists and the names it spells are each read in time linear in the body's size.
 //
-// The large input of a row is sized for the 60 s that proxy_test has in Bazel: a read whose cost
-// grows as the square of it is still running at the give-up of testwait.Returns. A run with a
-// longer limit, such as a plain go test, can let such a read pass.
+// The large input of the rows about block strings, nested lists and held names is sized for the 60 s
+// that proxy_test has in Bazel: a read whose cost grows as the square of it is still running at the
+// give-up of testwait.Returns. A run with a longer limit, such as a plain go test, can let such a
+// read pass.
 package proxy
 
 import (

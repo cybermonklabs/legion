@@ -1,7 +1,6 @@
 package secrets_test
 
 import (
-	"fmt"
 	"log/slog"
 	"strings"
 	"testing"
@@ -39,11 +38,8 @@ func TestACheckedBindingLogsItsKeyVersionsFingerprint(t *testing.T) {
 		if refused {
 			want = secrets.KMSPublicKeyUnreadMessage
 		}
-		var line string
-		testwait.Until(t, fmt.Sprintf("the line %q in the log", want), func() (string, bool) {
-			line = lineOf(logged.String(), want)
-			return logged.String(), line != ""
-		})
+		logtest.AwaitLogged(t, &logged, "the log line about the key version's public key", want)
+		line := lineOf(logged.String(), want)
 		if lineOf(logged.String(), secrets.KMSAppCheckedMessage) == "" {
 			t.Fatalf("the check's line was not logged; the log reads:\n%s", logged.String())
 		}
