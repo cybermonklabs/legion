@@ -24,6 +24,7 @@ type StoredWait struct {
 	Checks                 []WaitCheck       `json:"checks,omitempty"`
 	IndependentPassesOwed  []string          `json:"independentPassesOwed,omitempty"`
 	IndependentPassHeads   map[string]string `json:"independentPassHeads,omitempty"`
+	RetainedDelivery       *WaitDelivery     `json:"retainedDelivery,omitempty"`
 	Production             *WaitProduction   `json:"production,omitempty"`
 	ProductionChecks       []WaitProduction  `json:"productionChecks,omitempty"`
 	Beneath                []WaitIssue       `json:"beneath,omitempty"`
@@ -144,6 +145,14 @@ type WaitFailed struct {
 	Unread       *WaitUnread     `json:"unread,omitempty"`
 	InFlight     []WaitHead      `json:"inFlight,omitempty"`
 	Counted      bool            `json:"counted,omitempty"`
+}
+
+type WaitDelivery struct {
+	Repo string                       `json:"repo"`
+	Pull int                          `json:"pullRequest"`
+	Head string                       `json:"head,omitempty"`
+	SHA  string                       `json:"merge,omitempty"`
+	Owed []IndependentPassRequirement `json:"independentPassesOwed,omitempty"`
 }
 
 type WaitChangeEnd struct {

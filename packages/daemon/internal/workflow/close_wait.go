@@ -60,9 +60,12 @@ func (e *Engine) closeWaitFrom(ctx context.Context, tx pgx.Tx, issue record.Issu
 	for at, hold := range holds {
 		held[at] = hold.held()
 	}
-	independentPassesOwed, err := e.independentPassesOwed(ctx, tx, issue)
-	if err != nil {
-		return closeView{}, err
+	var independentPassesOwed []record.IndependentPassRequirement
+	if issue.Phase == phase.Verifying {
+		independentPassesOwed, err = e.independentPassesOwed(ctx, tx, issue, stored)
+		if err != nil {
+			return closeView{}, err
+		}
 	}
 	facts := record.CloseFacts{
 		Repo: issue.Repo, Merge: issue.Merge, Renames: e.cfg.RepositoryRenames,
@@ -100,11 +103,20 @@ func (e *Engine) closeWaitFrom(ctx context.Context, tx pgx.Tx, issue record.Issu
 	return view, nil
 }
 
-func (e *Engine) independentPassesOwed(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]record.IndependentPassRequirement, error) {
-	if issue.Phase != phase.Verifying {
-		return nil, nil
+func (e *Engine) independentPassesOwed(ctx context.Context, tx pgx.Tx, issue record.Issue, stored record.StoredWait) ([]record.IndependentPassRequirement, error) {
+	if delivery := e.retainedDelivery(issue, stored); delivery != nil {
+		return delivery.Owed, nil
 	}
 	return record.IndependentPassesOwedAtDelivery(ctx, tx, e.store, issue, e.cfg.RepositoryRenames)
+}
+
+func (e *Engine) retainedDelivery(issue record.Issue, stored record.StoredWait) *record.WaitDelivery {
+	delivery := stored.RetainedDelivery
+	if delivery == nil || delivery.Pull != issue.Merge.Number || !e.sameRepository(delivery.Repo, issue.Merge.Repo) ||
+		delivery.Head != issue.Merge.Head || delivery.SHA != issue.Merge.SHA {
+		return nil
+	}
+	return delivery
 }
 
 func (e *Engine) openChildren(ctx context.Context, tx pgx.Tx, children []dispatch.IssueChild, members []record.Issue) ([]string, error) {
@@ -158,7 +170,7 @@ func putStoredWait(issue *record.Issue, stored record.StoredWait) error {
 func (e *Engine) waitOf(issue record.Issue, view closeView, old record.StoredWait, now time.Time) record.StoredWait {
 	wait := view.wait
 	stored := record.StoredWait{Entered: old.Entered, EnteredGeneration: old.EnteredGeneration, UnlistedTold: wait.Told, Ended: old.Ended,
-		Withdrawn: slices.Clone(old.Withdrawn)}
+		Withdrawn: slices.Clone(old.Withdrawn), RetainedDelivery: e.retainedDelivery(issue, old)}
 	for _, owed := range wait.IndependentPassesOwed {
 		stored.IndependentPassesOwed = append(stored.IndependentPassesOwed, owed.Task)
 		if owed.Head != "" {

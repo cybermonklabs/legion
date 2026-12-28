@@ -96,15 +96,21 @@ func (e *Engine) StartNextChange(ctx context.Context, tx pgx.Tx, issue record.Is
 		since := place.WaitsSince.UTC()
 		started.CloseWaitSince = &since
 	}
-	entering, err := enteredAt(started, now)
-	if err != nil {
-		return nil, err
-	}
-	view, err := e.closeWaitFrom(ctx, tx, started, entering)
-	if err != nil {
-		return nil, err
-	}
 	old, err := storedWaitOf(issue)
+	if err != nil {
+		return nil, err
+	}
+	if issue.Merge.Merged() && e.retainedDelivery(issue, old) == nil {
+		owed, err := e.independentPassesOwed(ctx, tx, issue, old)
+		if err != nil {
+			return nil, err
+		}
+		merge := issue.Merge
+		old.RetainedDelivery = &record.WaitDelivery{Repo: merge.Repo, Pull: merge.Number, Head: merge.Head, SHA: merge.SHA, Owed: owed}
+	}
+	entering := old
+	entering.Entered, entering.EnteredGeneration = now, next
+	view, err := e.closeWaitFrom(ctx, tx, started, entering)
 	if err != nil {
 		return nil, err
 	}

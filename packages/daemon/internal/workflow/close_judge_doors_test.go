@@ -701,3 +701,54 @@ func lastNonMergingTaskLeavesTheNextChangeWithItsJudge(t *testing.T, attests boo
 	rig.readAt(waitRoot, changeGeneration, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
 	closedOnChecks(t, rig, waitRoot)
 }
+
+func TestANextChangeWithoutAPullKeepsThePreviousMergesIndependentPassDebt(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRigOn(t, attestationPool(t), "")
+	rig.seedRoot(phase.Merging, "retro")
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		ctx, records := t.Context(), record.NewStore()
+		if err := records.MarkRunStarted(ctx, tx, waitRoot, waitGeneration, waitRoot, rig.now, true); err != nil {
+			return err
+		}
+		return records.SetPassedHead(ctx, tx, waitRoot, waitGeneration, defaultTask, headEarlier)
+	})
+	assertAttestationRun(t, rig.pool, waitRoot, waitGeneration)
+	mustTake(t, "the observed merge without a timestamp", rig.fact(intake.PullRequestMerged{
+		Repo: waitRepo, Number: waitRootNumber, HeadSHA: headOne, MergeSHA: waitRootMerge,
+	}))
+	previous := rig.issue(waitRoot).Merge
+	if previous.Number != waitRootNumber || previous.Head != headOne || previous.SHA != waitRootMerge || !previous.MergedAt.IsZero() {
+		t.Fatalf("observed merge = %+v, want undated pull #%d at %s merged as %s", previous, waitRootNumber, headOne, waitRootMerge)
+	}
+	assertDebt := func(where string) {
+		t.Helper()
+		wait := rig.stored(waitRoot)
+		if !slices.Equal(wait.IndependentPassesOwed, []string{defaultTask}) || wait.IndependentPassHeads[defaultTask] != headOne {
+			t.Fatalf("%s: independent passes owed = %q at %v, want only %s at delivered head %s",
+				where, wait.IndependentPassesOwed, wait.IndependentPassHeads, defaultTask, headOne)
+		}
+	}
+	assertDebt("after the observed merge")
+
+	rig.read(waitRoot, answerOf(waitRoot, nil, failing("c-after", waitRootMerge)))
+	rig.started(waitRoot, changeGeneration, 1)
+	if pulls := pullRequestsOf(t, rig.pool, waitRoot); len(pulls) != 0 {
+		t.Fatalf("next change has pull rows %v, want no pull rows after the previous generation was cleared", pulls)
+	}
+	passed := answerOf(waitRoot, nil, passing("c-after", waitRootMerge))
+	rig.readAt(waitRoot, changeGeneration, passed)
+	if end := rig.stored(waitRoot).Ended; end == nil || end.Generation != changeGeneration || end.PullRequest != 0 {
+		t.Fatalf("the stored wait end = %+v, want change %d ended without a pull request", end, changeGeneration)
+	}
+	rig.readAt(waitRoot, changeGeneration, passed)
+	assertDebt("after the passed goal check of the no-pull change")
+	issue, wait := rig.issue(waitRoot), rig.stored(waitRoot)
+	if issue.Phase != phase.Verifying || issue.ClosedOnChecksAt != nil || wait.Unread != nil || len(wait.Checks) != 0 || rig.statusWrites(waitRoot, "done") != 0 {
+		t.Fatalf("after the fresh passing read, phase = %s, closed = %v, wait = %+v, want only the delivery debt holding verifying",
+			issue.Phase, issue.ClosedOnChecksAt, wait)
+	}
+	if issue.Merge != previous {
+		t.Fatalf("no-pull change changed delivery from %+v to %+v", previous, issue.Merge)
+	}
+}
