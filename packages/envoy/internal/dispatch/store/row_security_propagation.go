@@ -347,6 +347,8 @@ func (l RowSecurityList) propagateSQL(parent string, installed []string) (string
 		}
 	}
 	changed := changedColumns(passed)
+	// The rows below a parent whose keys never change need them at its insert alone.
+	passesUpdates := func(step propagationStep) bool { return step.above || l[parent].FixedKeys == "" }
 	var inserted, updated strings.Builder
 	for _, upper := range l.propagationUppers(parent, steps) {
 		if upper.step.inserted != "" {
@@ -355,6 +357,9 @@ func (l RowSecurityList) propagateSQL(parent string, installed []string) (string
 				return "", err
 			}
 			inserted.WriteString(taken)
+		}
+		if !passesUpdates(upper.step) {
+			continue
 		}
 		for _, row := range []string{"new", "old"} {
 			taken, err := l.lockUpper(changed, upper.step.table, row, upper.step.on, upper.table, upper.on)
@@ -377,6 +382,9 @@ func (l RowSecurityList) propagateSQL(parent string, installed []string) (string
 			}
 			inserted.WriteString(insertGuard(step.inserted, write))
 		}
+		if !passesUpdates(step) {
+			continue
+		}
 		if step.table == parent {
 			step.on = l.withoutUnfilled(step, step.on)
 		}
@@ -392,7 +400,7 @@ func (l RowSecurityList) propagateSQL(parent string, installed []string) (string
 		}
 	}
 	marks := ""
-	if sessionTuples || slices.ContainsFunc(steps, func(step propagationStep) bool { return !step.above }) {
+	if sessionTuples || slices.ContainsFunc(steps, func(step propagationStep) bool { return !step.above && passesUpdates(step) }) {
 		marks = "  if " + l.firstKeys(parent) + " then\n    started := array(select fill.table_name from public.key_fills fill where fill.started_at is not null);\n  end if;\n"
 	}
 	declarations := ""
@@ -413,7 +421,7 @@ func (l RowSecurityList) propagateSQL(parent string, installed []string) (string
 	if l[parent].GenericPlanPropagation {
 		planCache = " set plan_cache_mode = force_generic_plan"
 	}
-	if l[parent].FixedKeys != "" && !slices.ContainsFunc(steps, func(step propagationStep) bool { return step.above }) {
+	if !slices.ContainsFunc(steps, passesUpdates) {
 		return fmt.Sprintf(`create or replace function public.%s_row_security_propagate() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp%s as $$
 begin
@@ -453,7 +461,8 @@ func sessionTuplesPrepareSQL() string {
 ) named_tuples;
 if tuple_count > 200 or exists (select from public.session_tuple_marks where session_id = new.id) then
   insert into public.session_tuple_marks (session_id) values (new.id)
-  on conflict (session_id) do update set place = 'to', after_kind = null, after_at = null, after_seq = null, done = 0;
+  on conflict (session_id) do update set place = 'to', after_kind = null, after_at = null, after_seq = null, done = 0,
+    made_at = least(session_tuple_marks.made_at, excluded.made_at);
 end if;
 `
 }

@@ -20,10 +20,12 @@ begin
       select c.oid::regclass as name, c.relname, c.relrowsecurity as secured,
              closed.oid is not null as closed, others.oid is not null as others,
              pg_catalog.obj_description(closed.oid, 'pg_policy') as comment,
-             array(select lower(held.privilege_type) from pg_catalog.aclexplode(c.relacl) held
-                    where held.grantee = 'dispatch_app'::regrole
-                      and held.privilege_type in ('SELECT', 'INSERT', 'UPDATE', 'DELETE')
-                    order by 1) as rights
+             (select coalesce(jsonb_object_agg(role, privileges), '{}')
+                from (select held.grantee::regrole::text as role, jsonb_agg(lower(held.privilege_type) order by held.privilege_type) as privileges
+                        from pg_catalog.aclexplode(c.relacl) held
+                       where held.grantee in ('dispatch_app'::regrole, 'dispatch_open'::regrole)
+                         and held.privilege_type in ('SELECT', 'INSERT', 'UPDATE', 'DELETE')
+                       group by held.grantee) given) as rights
         from pg_catalog.pg_class c
         left join pg_catalog.pg_policy closed on closed.polrelid = c.oid and closed.polname = 'dispatch_row_security'
         left join pg_catalog.pg_policy others on others.polrelid = c.oid and others.polname = 'dispatch_other_roles'
@@ -32,7 +34,7 @@ begin
            or exists (select from pg_catalog.pg_inherits i
                        where i.inhrelid = c.oid and i.inhparent = 'public.text_trees'::regclass))
     ) standing
-    where not (secured and closed and others) or cardinality(rights) > 0
+    where not (secured and closed and others) or rights <> '{}'
     order by relname
   loop
     execute format('lock table only %s in access exclusive mode nowait', part.name);
@@ -45,7 +47,7 @@ begin
     if not part.others then
       execute format('create policy dispatch_other_roles on %s using (not (select public.dispatch_request_role() or current_user = ''dispatch_open''))', part.name);
     end if;
-    execute format('revoke select, insert, update, delete on %s from dispatch_app', part.name);
+    execute format('revoke select, insert, update, delete on %s from dispatch_app, dispatch_open', part.name);
     execute format('comment on policy dispatch_row_security on %s is %L', part.name,
       jsonb_build_object('text_tree_partition_access', jsonb_build_object('secured', part.secured,
         'closed', part.closed, 'others', part.others, 'comment', part.comment, 'rights', part.rights)));

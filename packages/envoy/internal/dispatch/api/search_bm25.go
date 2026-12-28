@@ -588,19 +588,21 @@ func searchIssueAddedFilters(window searchWindow) string {
 const searchIssueAboveItsDocument = 1e-9
 
 func searchBM25Totals(projects searchProjectScope, kinds searchKinds, p searchBM25Params, missing store.SearchIndexSet) string {
-	source := searchCandidateKeyed(projects, kinds, p, "null::tid[]", "array(select id from fused)", searchTotalCap+1)
+	source := searchCandidateKeyed(projects, kinds, p, "null::tid[]", "array(select id from fused_lists where kind <> 'comment')", searchTotalCap+1)
 	count := searchParam(p.count) + `::bigint`
 	if missing.Has(searchBM25CountIndex) {
 		count = `(select count(*) from fused_lists f
-    where f.kind = 'comment' or exists (select from fused_items s where s.kind = f.kind and s.id = f.id and ` + searchBM25Matches(p) + `))`
+    where f.kind = 'comment' or exists (select from fused_items s where s.kind = f.kind and s.id = f.id and s.matches))`
 	}
 	must := searchParam(p.must)
-	meets := searchBM25Matches(p) + ` and (` + must + ` = '' or s.search @@ ` + must + `::tsquery)`
 	unmatched := `(select count(*) from fused_lists f
     where f.kind <> 'comment'
-      and not exists (select from fused_items s where s.kind = f.kind and s.id = f.id and ` + meets + `))`
+      and not exists (select from fused_items s where s.kind = f.kind and s.id = f.id and s.matches and s.meets))`
+	// The list holds what each word vector answers, not the vector: a join that compares the vectors reads each of them
+	// from its stored pages again for each hit.
 	return `fused_items as materialized (
-  select s.kind, s.id, s.search from ` + source + ` s
+  select s.kind, s.id, ` + searchBM25Matches(p) + ` as matches, ` + must + ` = '' or s.search @@ ` + must + `::tsquery as meets
+    from ` + source + ` s
 ),
 counted as (select ` + count + ` as matched),
 totals as (
@@ -703,14 +705,14 @@ func searchBM25MeaningPage(projects searchProjectScope, window searchWindow, kin
 	must := searchParam(p.must)
 	source := searchCandidateKeyed(projects, kinds, p, "null::tid[]", "array(select id from kinds where list = 'meaning')", searchTotalCap+1)
 	return searchBM25Top(p) + searchKindsCTE(arms.String(), exclude, p.seen) + `meaning_items as materialized (
-  select s.kind, s.id, s.search from ` + source + ` s where ` + must + ` <> ''
+  select s.kind, s.id, s.search @@ ` + must + `::tsquery as meets from ` + source + ` s where ` + must + ` <> ''
 ),
 ranked as (
   select *, row_number() over (partition by kind, list order by own desc, r desc, updated_at desc, id) as pos
     from kinds k
    where k.list <> 'meaning' or ` + must + ` = ''
       or exists (select from meaning_items s
-                  where s.kind = k.kind and s.id = k.id and s.search @@ ` + must + `::tsquery)
+                  where s.kind = k.kind and s.id = k.id and s.meets)
 ),
 ` + searchOwnWindowLegs(kinds, p.seen, "issue_author") + searchBM25FusedPage(projects, window, kinds, p, missing)
 }

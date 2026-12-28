@@ -190,11 +190,11 @@ role. A new password, which comes with a new version of
 deployment of the service, whose tasks read the secret as they start. That Command does nothing when
 it is first made, so a new or adopted deployment starts no extra rollout.
 
-The administrator bootstrap also creates the `NOLOGIN`, `NOBYPASSRLS` roles `dispatch_app` (`NOINHERIT`), `dispatch_open` and `dispatch_row_limited`.
-It grants `dispatch_app` to `dispatch_open` with `INHERIT TRUE, SET FALSE`, and both to `databaseUser` with `SET TRUE, INHERIT FALSE`, so the service login stays `NOCREATEROLE`.
+The administrator bootstrap also creates the `NOLOGIN`, `NOBYPASSRLS` roles `dispatch_app` and `dispatch_open` (both `NOINHERIT`) and `dispatch_row_limited`.
+It ends a membership of `dispatch_open` in `dispatch_app`, which an earlier form of this step made, and grants both to `databaseUser` with `SET TRUE, INHERIT FALSE`, so the service login stays `NOCREATEROLE`.
 It refuses to continue if a pre-existing `dispatch_app` or `dispatch_open` holds or can switch into `SUPERUSER`, `CREATEROLE`, `REPLICATION` or `BYPASSRLS`, rather than altering that role.
 Existing AWS deployments must run this bootstrap update before rolling a server image whose migrations and startup require `dispatch_app` or `dispatch_open`.
-Without `dispatch_open`, the migration stops at its first file, changes nothing and names this step.
+Without `dispatch_open`, or while it is a member of `dispatch_app`, the migration stops at its first file, changes nothing and names this step.
 
 The credentials' new version is written before the bootstrap runs, so after a refused change of
 `databaseUser` the secret names a login that does not exist. The tasks that run keep working, but
