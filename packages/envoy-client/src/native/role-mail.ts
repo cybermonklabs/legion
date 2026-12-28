@@ -12,9 +12,13 @@ import { type Definite, isGone } from "./lease";
 import { isSettled, type Role } from "./role";
 import { RoleActor, type RoleActorOptions, type RoleLine } from "./role-actor";
 
-const HOST_END_MS = 4_000;
-const RECEIPTS_END_MS = 4_400;
 export const END_MS = 5_000;
+
+function sharesOf(withinMs: number): { readonly host: number; readonly receipts: number } {
+  const presence = Math.min(600, withinMs * 0.4);
+  const receipts = Math.min(400, withinMs * 0.2);
+  return { host: withinMs - presence - receipts, receipts: withinMs - presence };
+}
 
 export interface RoleWire {
   readonly send: RoleActorOptions["send"];
@@ -105,26 +109,27 @@ export class RoleMail {
     }
   }
 
-  close(): Promise<void> {
-    this.#closing ??= this.#close();
+  close(withinMs = END_MS): Promise<void> {
+    this.#closing ??= this.#close(withinMs);
     return this.#closing;
   }
 
-  async #close(): Promise<void> {
+  async #close(withinMs: number): Promise<void> {
+    const { host, receipts } = sharesOf(withinMs);
     const actors = [...this.#actors.values()];
     for (const actor of actors) actor.on({ kind: "end" });
     const settled = () => actors.every(({ role }) => isSettled(role));
     const start = this.#clock.now();
     const left = (ms: number) => start + ms - this.#clock.now();
-    if (!(await this.#until(settled, left(HOST_END_MS)))) {
+    if (!(await this.#until(settled, left(host)))) {
       await this.#until(
         () => actors.every(({ role }) => role.mail.endings.length === 0),
-        left(RECEIPTS_END_MS)
+        left(receipts)
       );
     }
     for (const actor of actors) actor.end();
     this.#beat({ kind: "end" });
-    await this.#until(() => this.#heartbeat.ending === "done", left(END_MS));
+    await this.#until(() => this.#heartbeat.ending === "done", left(withinMs));
     this.crash();
   }
 

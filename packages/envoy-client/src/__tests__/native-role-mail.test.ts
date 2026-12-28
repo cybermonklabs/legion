@@ -299,6 +299,31 @@ describe("the end of the program", () => {
     expect(rig.since()).toEqual([]);
   });
 
+  test("EN3: with 250 ms from the host, a call that never ends leaves the presence its share", async () => {
+    const rig = new Rig().holds(1);
+    let ended = false;
+    void rig.mail.close(250).then(() => {
+      ended = true;
+    });
+    await rig.wait(99);
+    expect(rig.since()).toEqual([]);
+    await rig.wait(1);
+    expect([rig.since(), ended]).toEqual([["end"], false]);
+    await rig.wait(150);
+    expect(ended).toBe(true);
+  });
+
+  test("EN3: with a second from the host, a receipt goes out if its answer can still come", async () => {
+    const rig = new Rig().holds(1);
+    void rig.mail.close(SECOND);
+    await rig.wait(399);
+    rig.given[0]?.answer("handled");
+    await rig.wait(200);
+    expect(rig.since()).toEqual(["receipt reviewer"]);
+    await rig.wait(1);
+    expect(rig.since()).toEqual(["end"]);
+  });
+
   test("E1: a receipt that is open has its answer first", async () => {
     const rig = new Rig().holds(1);
     void rig.mail.close();
