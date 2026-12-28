@@ -20,6 +20,7 @@ type analyzedNode struct {
 	SubplanName      string         `json:"Subplan Name,omitempty"`
 	RelationName     string         `json:"Relation Name,omitempty"`
 	Alias            string         `json:"Alias,omitempty"`
+	JoinType         string         `json:"Join Type,omitempty"`
 	IndexName        string         `json:"Index Name,omitempty"`
 	CTEName          string         `json:"CTE Name,omitempty"`
 	ScanDirection    string         `json:"Scan Direction,omitempty"`
@@ -51,23 +52,31 @@ func (node analyzedNode) name() string {
 	return described
 }
 
+// attachSpine is the joins that carry the page's rows: from the root, each join and then the side
+// it keeps every row of. That is the outer side, except of a right join, whose inner side is the
+// kept side (the planner hashes the page and probes it with an aggregate, as it does for the
+// blockers of the page, pageBlockersOf).
 func (node analyzedNode) attachSpine() []analyzedNode {
 	spine := []analyzedNode{}
 	for {
+		kept := "Outer"
 		if slices.Contains(joinTypes, node.NodeType) {
 			spine = append(spine, node)
+			if node.JoinType == "Right" {
+				kept = "Inner"
+			}
 		}
-		outer := -1
+		next := -1
 		for index, child := range node.Plans {
-			if child.Relationship == "Outer" {
-				outer = index
+			if child.Relationship == kept {
+				next = index
 				break
 			}
 		}
-		if outer < 0 {
+		if next < 0 {
 			return spine
 		}
-		node = node.Plans[outer]
+		node = node.Plans[next]
 	}
 }
 
