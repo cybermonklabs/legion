@@ -157,6 +157,13 @@ const seedAgent = { kind: "session", id: "e2e-cross-build" } as const;
 const envoyDir = fileURLToPath(new URL("../../envoy", import.meta.url));
 const buildB = binaryB === undefined ? undefined : dirname(binaryB);
 
+function requireReleasePrecondition(reason: string | undefined): void {
+  if (reason !== undefined) {
+    const input = process.env.DISPATCH_E2E_EXPECTED_PREVIOUS_RELEASE ?? binaryB ?? "this tree";
+    throw new Error(`Dispatch B (${input}) does not meet a test precondition: ${reason}`);
+  }
+}
+
 if (binaryB === undefined && webDistOf("b") !== webDistOf("a")) {
   throw new Error(
     `DISPATCH_E2E_WEB_DIST_B names ${webDistOf("b")}, a web dist other than this tree's ` +
@@ -871,9 +878,7 @@ for (const pageProcess of ["b", "a"] as const) {
 test("a tab of a retired build keeps its refused write and its drafts through the reload Dispatch asks for, into build A", async ({
   browser,
 }) => {
-  const skipped = noRetiredTabOfB();
-  if (skipped !== undefined) console.log(skipped);
-  test.skip(skipped !== undefined, skipped);
+  requireReleasePrecondition(noRetiredTabOfB());
 
   const onA = { process: "a" } as const;
   await createProject({ key: "XB", name: "Cross build" }, onA);
@@ -1053,9 +1058,10 @@ test("a tab of a retired build keeps its refused write and its drafts through th
 test("a document holding newer content shows that state and no replace drop zone", async ({
   browser,
 }) => {
-  test.skip(
-    binaryB !== undefined,
-    "the newer-content hook is this tree's; Dispatch B runs the previous build (DISPATCH_E2E_BINARY_B)"
+  requireReleasePrecondition(
+    binaryB === undefined
+      ? undefined
+      : "the newer-content test hook needs both servers from this tree"
   );
   await createProject({ key: "NEW", name: "Newer content" }, { process: "a" });
   const issue = await createIssue(
@@ -1177,8 +1183,7 @@ async function watchReads(
 test(`a comment edit (a): a page of ${builds.a} against the server of ${builds.b} is answered no route for the comment's body, saves nothing over another session's body, and keeps the edit in the editor`, async ({
   browser,
 }) => {
-  if (noPreviousBuild !== undefined) console.log(noPreviousBuild);
-  test.skip(noPreviousBuild !== undefined, noPreviousBuild);
+  requireReleasePrecondition(noPreviousBuild);
   const { comment, issue } = await seedCommentEdit("b", "A comment edit with no body route");
   const bodyPath = `/api/v2/comments/${comment.id}/body`;
 
@@ -1257,8 +1262,7 @@ test(`a comment edit (a): a page of ${builds.a} against the server of ${builds.b
 test(`a comment edit (b): an edit a page of ${builds.b} kept unsent is never sent by a page of ${builds.a} reloaded in the same tab, which shows it beside the body, and a page of ${builds.b} reloaded after it finds the record as it wrote it and makes the edit`, async ({
   browser,
 }) => {
-  if (noPreviousBuild !== undefined) console.log(noPreviousBuild);
-  test.skip(noPreviousBuild !== undefined, noPreviousBuild);
+  requireReleasePrecondition(noPreviousBuild);
   const { comment, issue } = await seedCommentEdit("b", "A comment edit kept unsent");
   const editPath = `/api/v1/comments/${comment.id}`;
   const bodyPath = `/api/v2/comments/${comment.id}/body`;
@@ -1403,8 +1407,7 @@ test(`a comment edit (b): an edit a page of ${builds.b} kept unsent is never sen
 test(`a comment edit (c): an edit a page of ${builds.b} kept after Dispatch stored it, its answer lost, is ended as made by a page of ${builds.a} reloaded in the same tab, which sends nothing`, async ({
   browser,
 }) => {
-  if (noPreviousBuild !== undefined) console.log(noPreviousBuild);
-  test.skip(noPreviousBuild !== undefined, noPreviousBuild);
+  requireReleasePrecondition(noPreviousBuild);
   const { comment, issue } = await seedCommentEdit("b", "A comment edit stored, its answer lost");
   const editPath = `/api/v1/comments/${comment.id}`;
   const bodyPath = `/api/v2/comments/${comment.id}/body`;
@@ -1542,10 +1545,8 @@ async function keptBodySaves(page: Page, path: string): Promise<unknown[]> {
 test(`a comment edit (d): a save a page of ${builds.a} kept unsent is listed in the Pending changes of a page of ${builds.b} reloaded in the same tab, whose Retry is refused for want of If-Match, and a page of ${builds.a} reloaded after it sends the save held to the ETag the edit was made against`, async ({
   browser,
 }) => {
-  if (noPreviousBuild !== undefined) console.log(noPreviousBuild);
-  test.skip(noPreviousBuild !== undefined, noPreviousBuild);
-  if (dropsKeptHeaders !== undefined) console.log(dropsKeptHeaders);
-  test.skip(dropsKeptHeaders !== undefined, dropsKeptHeaders);
+  requireReleasePrecondition(noPreviousBuild);
+  requireReleasePrecondition(dropsKeptHeaders);
   const { comment, issue } = await seedCommentEdit("a", "A comment edit kept through a rollback");
   const bodyPath = `/api/v2/comments/${comment.id}/body`;
   const proxiedSaves = async () =>
@@ -1731,8 +1732,7 @@ for (const [ends, typedBefore, typedAfter] of [
   test(`a comment edit (e): a save of an edit ${ends} a page of ${builds.a} kept unsent is made by a page of ${builds.b} reloaded in the same tab, as typed less its ends, each block keeping its id`, async ({
     browser,
   }) => {
-    if (noBodySaveTakeUp !== undefined) console.log(noBodySaveTakeUp);
-    test.skip(noBodySaveTakeUp !== undefined, noBodySaveTakeUp);
+    requireReleasePrecondition(noBodySaveTakeUp);
     const on = { process: "a" as const };
     await createProject({ key: "XB", name: "Cross build" }, on);
     const issue = await createIssue({ project: "XB", title: `A trimmed edit ${ends}` }, on);
@@ -1859,9 +1859,7 @@ function noRoleMentions(): string | undefined {
 test(`a page of ${builds.a} sends a comment naming a session and a role against the server of ${builds.b}`, async ({
   browser,
 }) => {
-  const reason = noRoleMentions();
-  if (reason !== undefined) console.log(reason);
-  test.skip(reason !== undefined, reason);
+  requireReleasePrecondition(noRoleMentions());
   await setLiveSessions([plannerSession, reviewerSession]);
   const on = { process: "b" } as const;
   await createProject({ key: "XM", name: "Cross build mentions" }, on);
@@ -1960,8 +1958,7 @@ const controlClients = [4_000_000_001, 4_000_000_002] as const;
 test(`saved edits (c-text-404): a page of ${builds.b} keeps its saved edits of a document removed under the server of ${builds.a} and shows that server's sentence, where the same step under its own server deletes them`, async ({
   browser,
 }) => {
-  if (noOlderSavedEdits !== undefined) console.log(noOlderSavedEdits);
-  test.skip(noOlderSavedEdits !== undefined, noOlderSavedEdits);
+  requireReleasePrecondition(noOlderSavedEdits);
   const [control, removed] = await savedEditDocuments("Saved edits of a removed document", [
     "Removed under its own server",
     "Removed under the other server",
@@ -2016,8 +2013,7 @@ async function hideFromAlice(key: string): Promise<void> {
 test(`saved edits (hidden project): a page of ${builds.b} keeps its saved edits of a document whose project the server of ${builds.a} hides from its person, which answers its text read as it answers an id no document has`, async ({
   browser,
 }) => {
-  if (noOlderSavedEdits !== undefined) console.log(noOlderSavedEdits);
-  test.skip(noOlderSavedEdits !== undefined, noOlderSavedEdits);
+  requireReleasePrecondition(noOlderSavedEdits);
   const [document] = await savedEditDocuments("Saved edits of a hidden document", [
     "Hidden project notes",
   ]);
@@ -2091,8 +2087,7 @@ test(`saved edits (hidden project): a page of ${builds.b} keeps its saved edits 
 test(`saved edits (c-pages, the root's test): neither the restore nor the read-only prune of a page of ${builds.b} deletes an edit a page of ${builds.a} typed on another browser's edit that failed to store, and a page of ${builds.a} shows it after a reload`, async ({
   browser,
 }) => {
-  if (noOlderSavedEdits !== undefined) console.log(noOlderSavedEdits);
-  test.skip(noOlderSavedEdits !== undefined, noOlderSavedEdits);
+  requireReleasePrecondition(noOlderSavedEdits);
   const [document] = await savedEditDocuments("Saved edits through a rollout", ["Rollout notes"]);
   if (document === undefined) throw new Error("one document");
   const issue = document.path.split("/")[2] ?? "";
@@ -2306,7 +2301,9 @@ async function residualPass(
   }
   const words = `${removed} ${counted} of ${seeded} rows, ${builds.b}'s page admitted ${scope}`;
   reportResidual(residual, words, counted === 0);
-  test.skip(counted === 0, `no row was ${removed}: this pass read nothing of ${residual}`);
+  requireReleasePrecondition(
+    counted > 0 ? undefined : `no row was ${removed}: this pass read nothing of ${residual}`
+  );
 }
 
 function reportResidual(residual: "R-1" | "R-2" | "R-4", words: string, noResult: boolean): void {
@@ -2319,8 +2316,7 @@ function reportResidual(residual: "R-1" | "R-2" | "R-4", words: string, noResult
 test(`residual R-1: a page of ${builds.b} admitted read-only by the server of ${builds.a} prunes the rows of its own key that change nothing`, async ({
   browser,
 }) => {
-  if (noOlderSavedEdits !== undefined) console.log(noOlderSavedEdits);
-  test.skip(noOlderSavedEdits !== undefined, noOlderSavedEdits);
+  requireReleasePrecondition(noOlderSavedEdits);
   await residualPass(browser, "R-1", true, "readonly", "pruned");
 });
 
@@ -2342,8 +2338,7 @@ function documentAdmissions(page: Page): string[] {
 test(`residual R-2: a page of ${builds.b} admitted writable by the server of ${builds.a} drops the rows of its own key whose text the document already holds`, async ({
   browser,
 }) => {
-  if (noOlderSavedEdits !== undefined) console.log(noOlderSavedEdits);
-  test.skip(noOlderSavedEdits !== undefined, noOlderSavedEdits);
+  requireReleasePrecondition(noOlderSavedEdits);
   await residualPass(browser, "R-2", false, "read-write", "dropped");
 });
 
@@ -2352,8 +2347,7 @@ test(`residual R-2: a page of ${builds.b} admitted writable by the server of ${b
 test(`saved edits (c-pages): a page of ${builds.a} answered 404 ARTIFACT_NOT_FOUND by the server of ${builds.b} keeps its saved edits and shows them in the removed-document view`, async ({
   browser,
 }) => {
-  if (noOlderSavedEdits !== undefined) console.log(noOlderSavedEdits);
-  test.skip(noOlderSavedEdits !== undefined, noOlderSavedEdits);
+  requireReleasePrecondition(noOlderSavedEdits);
   const [document] = await savedEditDocuments("Saved edits under the older server", [
     "Older server notes",
   ]);
@@ -2386,8 +2380,7 @@ test(`saved edits (c-pages): a page of ${builds.a} answered 404 ARTIFACT_NOT_FOU
 test(`saved edits (rollback): with ${builds.b} serving alone, its page's 404 deletes the rows saved in its own key and none a page of ${builds.a} saved, which a page of ${builds.a} lists once A serves again`, async ({
   browser,
 }) => {
-  if (noOlderSavedEdits !== undefined) console.log(noOlderSavedEdits);
-  test.skip(noOlderSavedEdits !== undefined, noOlderSavedEdits);
+  requireReleasePrecondition(noOlderSavedEdits);
   const [document] = await savedEditDocuments("Saved edits through a rollback", ["Rollback notes"]);
   const typed = "Typed before the rollback.";
   const context = await splitContext(browser, "a", "a");
@@ -2487,8 +2480,7 @@ test(`a page of ${builds.a} against the server of ${builds.b} reads its referenc
 test(`a rollback: with ${builds.b} serving alone, its page draws the Activity, the Pinned and the History of an issue whose documents ${builds.a} removed, whose restores it was asked for and whose check state it settled, with no failed region`, async ({
   browser,
 }) => {
-  if (noRollbackBuild !== undefined) console.log(noRollbackBuild);
-  test.skip(noRollbackBuild !== undefined, noRollbackBuild);
+  requireReleasePrecondition(noRollbackBuild);
   const stoppedB =
     `${builds.b} is stopped from before the issue exists until ${builds.a} has stopped and the ` +
     "issue's check.state_changed events are counted: a build that settles check states appends " +
@@ -2637,8 +2629,7 @@ test(`a rollback: with ${builds.b} serving alone, its page draws the Activity, t
 test(`saved edits (login): bob is shown none of the edits alice saved on a page of ${builds.a}, which stay stored, and is shown the edit a page of ${builds.b} saved, which names no login`, async ({
   browser,
 }) => {
-  if (noOlderSavedEdits !== undefined) console.log(noOlderSavedEdits);
-  test.skip(noOlderSavedEdits !== undefined, noOlderSavedEdits);
+  requireReleasePrecondition(noOlderSavedEdits);
   const [document] = await savedEditDocuments("Saved edits of two people", ["Shared notes"]);
   const alices = "Typed by alice on this tree's page.";
   const olders = "Typed on the older page.";
@@ -2687,14 +2678,12 @@ interface CrossProcessSample {
   readonly stored: boolean;
 }
 
-async function skipWithoutTheHoldOnB(): Promise<void> {
-  const reason = (await servesSafeDelete("b"))
-    ? undefined
-    : `${builds.b} serves no safe-delete switches, so it is a build before the hold; the ` +
-      "store-across-processes rows run with both processes at this tree " +
-      "(DISPATCH_E2E_BINARY_B unset, or this tree's own build)";
-  if (reason !== undefined) console.log(reason);
-  test.skip(reason !== undefined, reason);
+async function requireHoldOnB(): Promise<void> {
+  requireReleasePrecondition(
+    (await servesSafeDelete("b"))
+      ? undefined
+      : "the server of Dispatch B has no safe-delete switch to hold an append"
+  );
 }
 
 async function crossProcessDocument(title: string): Promise<string> {
@@ -2827,7 +2816,7 @@ function heldBeforeStored(
 test("safe delete: store across processes: held append: no socket on B receives E before doc_updates holds E", async ({
   browser,
 }) => {
-  await skipWithoutTheHoldOnB();
+  await requireHoldOnB();
   const id = await crossProcessDocument("Held append");
   const writer = await syncedProbe(browser, "a", id, capableSocket);
   const capableOnB = await syncedProbe(browser, "b", id, capableSocket);
@@ -2910,7 +2899,7 @@ test("safe delete: store across processes: held append: no socket on B receives 
 test("safe delete: store across processes: receipt on B: a socket on B gets no receipt for its edit before doc_updates holds it, and none of 1 when B's append fails", async ({
   browser,
 }) => {
-  await skipWithoutTheHoldOnB();
+  await requireHoldOnB();
   const id = await crossProcessDocument("Receipt on B");
   const replayer = await syncedProbe(browser, "b", id, capableSocket);
   const capableOnB = await syncedProbe(browser, "b", id, capableSocket);
@@ -3400,10 +3389,10 @@ test(`safe delete: flag and capability: other callers: a page of ${builds.a} and
     expect(stored, "doc_updates holds the request's edit at count 0").not.toContain(
       written.requestAt0
     );
-    skipFor(
+    requireReleasePrecondition(
       writable
         ? undefined
-        : `UNKNOWN: ${builds.a}'s server admits its own page read-only beside ${builds.b}, so the page's edit at count 1 is not judged`
+        : `${builds.a}'s server admits its own page read-only beside ${builds.b}, so the page's edit at count 1 is not judged`
     );
   } finally {
     await context.close();
