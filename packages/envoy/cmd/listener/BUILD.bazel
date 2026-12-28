@@ -1350,6 +1350,7 @@ go_test_part(
         "-test.run",
         anchored(_DISPATCH_STORE),
     ],
+    services = ["postgres_dispatch"],
     shared = True,
 )
 
@@ -1361,6 +1362,7 @@ go_test_part(
         "-test.run",
         anchored(_DISPATCH_ROLE_ROUTE),
     ],
+    services = ["postgres_dispatch"],
     shared = True,
 )
 
