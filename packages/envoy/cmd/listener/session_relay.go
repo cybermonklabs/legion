@@ -134,6 +134,7 @@ const (
 	relayRetryFirst           = time.Second
 	relayRetryMax             = 30 * time.Second
 	relayPruneInterval        = 30 * time.Second
+	relayRequeueRepeats       = 2
 	relayRestartLimit         = 32
 	relayRefusedReplyLogEvery = time.Minute
 )
@@ -590,6 +591,7 @@ type relayRun struct {
 	startID           uint64
 	receiptBinding    uint64
 	proofFloorRead    time.Time
+	requeueRepeats    int
 	exitMu            sync.Mutex
 	exiting           bool
 }
@@ -1433,14 +1435,13 @@ func (m *sessionRelays) relay(ctx context.Context, run *relayRun) relayCancelRea
 // the session takes the lock at once.
 //
 // The restart that follows a pull of the run that itself ended (relayRun.lost) keeps the consumer
-// only when nothing awaits an ack and the server reports no waiting pull request for it
+// only when the server reports no waiting pull request for it
 // (bus.SessionConsumers.RestartAtFloorDroppingRequests), and otherwise creates it again at its
 // floor: a pull lost with its connection can leave the server a request that the old connection's
 // subscription reaches until the server reads that connection's close, which nothing on the
 // client can take away, and a consumer kept with that request waiting would hand it the next
 // message stored, which the session would then be sent only once the consumer's ack wait had
-// passed. Every other restart keeps a consumer with nothing awaiting an ack
-// (bus.SessionConsumers.RestartAtFloor).
+// passed.
 //
 // A restart that read the floor and then failed, its delete or its create, leaves the consumer's
 // start pending (bus.SessionConsumers.RestartAtFloor): the retry creates a consumer it finds
@@ -1827,7 +1828,7 @@ func (c *sessionConsumerCounts) started(sessionID string, start bus.SessionConsu
 	}
 	c.clear(sessionID)
 	switch {
-	case start.Redeliver:
+	case start.Created && start.Redeliver:
 		c.restarts.Inc(consumerRestartRedeliver)
 	case start.Created:
 		c.restarts.Inc(metrics.Other)
@@ -2106,7 +2107,7 @@ func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun, woken bool
 	if err != nil {
 		return relayPaused, relayCancelUnknown
 	}
-	if !slices.Equal(filter, run.filter) || !slices.ContainsFunc(filter, matches) && !slices.ContainsFunc(bus.SessionOwnSubjects(run.sessionID), matches) {
+	if !slices.Equal(filter, run.filter) || !slices.ContainsFunc(bus.SessionConsumerFilters(bus.SessionOwnSubjects(run.sessionID), filter), matches) {
 		return rewind(filterChanged)
 	}
 	msg := bus.SessionMessage{Subject: stored.Subject, Header: stored.Header, Data: stored.Data,
@@ -2238,6 +2239,16 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 		return relayRetry
 	}
 	streamID, gap, gapReason, owed, carried := start.StreamID, start.Gap, bus.RelayGapRetention, "", ""
+	earlier := map[uint64]uint64{}
+	if start.Requeued > 0 {
+		if came, err := pull.AwaitRequeued(ctx, start); err == nil && came == 0 && run.requeueRepeats < relayRequeueRepeats {
+			run.requeueRepeats++
+			m.logger.Info("session relay restarts again: none of the unconfirmed messages its restart had the server put back came",
+				slog.String("session_id", sessionID), slog.Int("unconfirmed", start.Requeued), slog.Int("repeat", run.requeueRepeats))
+			return relayRewind
+		}
+	}
+	run.requeueRepeats = 0
 	m.pruneRefusals(run, start)
 	m.pruneProofs(run, start)
 	for {
@@ -2264,6 +2275,12 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 			}
 			endedByPull = true
 			return m.pullEnded(run, err)
+		}
+		if start.Requeued > 0 && msg.StreamSeq <= start.PriorDelivered {
+			if before, seen := earlier[msg.StreamSeq]; !seen || msg.Delivered <= before {
+				earlier[msg.StreamSeq] = msg.Delivered - 1
+			}
+			msg.Delivered -= earlier[msg.StreamSeq]
 		}
 		verdict, taken := m.judgeFrame(ctx, sessionID, msg, m.laneVerdict(ctx, sessionID, msg), nil)
 		if taken.handled {
@@ -2674,7 +2691,7 @@ func (m *sessionRelays) forget(run *relayRun, cause relayForgetCause) map[string
 // redelivery budget. Each delivery still raises the message's delivery count, which the nak
 // ladder climbs by (relayNakDelayFor), so a message handed over to a next owner whose pull waits
 // on the same consumer is naked a rung higher the next time the session refuses it. A next owner
-// that starts through restart recreates the consumer, so where every hand-over nak reaches the
+// that starts through restart counts from its first delivery, so where every hand-over nak reaches the
 // consumer before the restarted next owner's pull request does, the count and the ladder start
 // again at 1; handOver says when a later nak brings the message back as delivery 2. It returns
 // how many messages it returned, and the naks that failed as one error, so that the run's one

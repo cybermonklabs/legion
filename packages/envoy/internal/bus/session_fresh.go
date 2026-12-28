@@ -362,8 +362,7 @@ func (s *SessionConsumers) freshInfo(ctx context.Context, sessionID string) (*je
 }
 
 // freshRestartAtFloor is RestartAtFloor in the fresh mode, and with dropRequests
-// RestartAtFloorDroppingRequests. A current the restart may keep (mayKeepAtFloor: nothing awaits
-// an ack and, with dropRequests, the server reports no waiting pull request for it in the info
+// RestartAtFloorDroppingRequests. A current the restart may keep (recreateBeforeKeep and keepAtFloor, on the info
 // Names read) is kept as keepAtFloor keeps it; any other is replaced by a fresh consumer at the
 // sequence after its floor, which Names saves before anything is deleted, and the predecessor is
 // deleted only after the replacement is published, its waiting pull requests with it
@@ -412,16 +411,18 @@ func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID st
 			return s.published(ctx, sel, result, filters)
 		}
 		name, info := sel.Record.Current, sel.Info
-		if mayKeepAtFloor(info, dropRequests) {
-			start, kept, past, err := s.keepAtFloor(ctx, sessionID, name, info, filters, stream)
-			if err != nil || kept {
+		cause := s.recreateBeforeKeep(info, filters, dropRequests)
+		if cause == "" {
+			start, why, past, err := s.keepAtFloor(ctx, sessionID, name, info, filters, stream)
+			if err != nil || why == "" {
 				start.Name = name
 				return start, err
 			}
-			if past != nil {
+			if cause = why; past != nil {
 				judged = *past
 			}
 		}
+		s.logRecreate(sessionID, info, cause)
 		startSeq := ackFloor(info) + 1
 		passedOver, err := s.passedOverBy(ctx, name, info, filters, startSeq)
 		if err != nil {
