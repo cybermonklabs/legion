@@ -712,7 +712,7 @@ func TestAWriteUnderAReadOnlyDefaultRefusesAndKeepsItsConnection(t *testing.T) {
 		if at, found, err := Written(ctx, conn, podSessionFile); err != nil || !found || at.UnixMilli() != podSessionWritten {
 			t.Errorf("Written under a read-only default = %v, %t, %v; want the row's %d", at, found, err, podSessionWritten)
 		}
-		if path, found, err := FindByID(ctx, conn, podSessionID); err != nil || !found || path != podSessionFile {
+		if path, found, _, err := FindByID(ctx, conn, podSessionID); err != nil || !found || path != podSessionFile {
 			t.Errorf("FindByID under a read-only default = %q, %t, %v; want %s", path, found, err, podSessionFile)
 		}
 		if content, found, err := Read(ctx, conn, podSessionFile); err != nil || !found || string(content) != podSession {

@@ -356,14 +356,14 @@ func TestFindByIDReadsTheNewestRowWhosePathEndsInTheID(t *testing.T) {
 	later := podSessionWritten + time.Hour.Milliseconds()
 	finds := func(t *testing.T, conn *Conn, id, want string) {
 		t.Helper()
-		if path, found, err := FindByID(ctx, conn, id); err != nil || !found || path != want {
-			t.Errorf("FindByID(%q) = %q, %t, %v; want %s", id, path, found, err, want)
+		if path, found, unlisted, err := FindByID(ctx, conn, id); err != nil || !found || unlisted || path != want {
+			t.Errorf("FindByID(%q) = %q, %t, unlisted %t, %v; want %s, and no id table missed", id, path, found, unlisted, err, want)
 		}
 	}
 	findsNone := func(t *testing.T, conn *Conn, id string) {
 		t.Helper()
-		if path, found, err := FindByID(ctx, conn, id); err != nil || found || path != "" {
-			t.Errorf("FindByID(%q) = %q, %t, %v; want no session and no error", id, path, found, err)
+		if path, found, unlisted, err := FindByID(ctx, conn, id); err != nil || found || unlisted || path != "" {
+			t.Errorf("FindByID(%q) = %q, %t, unlisted %t, %v; want no session and no error", id, path, found, unlisted, err)
 		}
 	}
 
@@ -453,7 +453,7 @@ func TestFindByIDReadsTheNewestRowWhosePathEndsInTheID(t *testing.T) {
 						t.Errorf("FindByID(%q) reached for the table (%v), want the id refused before any query", id, queried)
 					}
 				}()
-				if path, found, err := FindByID(ctx, nil, id); err == nil || found || path != "" {
+				if path, found, _, err := FindByID(ctx, nil, id); err == nil || found || path != "" {
 					t.Errorf("FindByID(%q) = %q, %t, %v; want the id refused", id, path, found, err)
 				}
 			}()

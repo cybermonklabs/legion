@@ -1100,6 +1100,33 @@ func TestUnderADatabaseStoreTheEngineResumesTheSessionsNewestRow(t *testing.T) {
 		}
 	})
 
+	t.Run("a session whose row only its name leads to", func(t *testing.T) {
+		dsn, dsnFile := sessionTable(t, "legion_answerloop_unlisted_test", map[string]time.Time{older: testNow})
+		admin, err := pgx.Connect(context.Background(), dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer admin.Close(context.Background())
+		if _, err := admin.Exec(context.Background(), "CREATE TABLE public.omp_session_files_ids (path TEXT PRIMARY KEY, session_id TEXT NOT NULL)"); err != nil {
+			t.Fatal(err)
+		}
+		r := newRig(t)
+		var logs bytes.Buffer
+		r.cfg.Log = slog.New(slog.NewTextHandler(&logs, nil))
+		r.cfg.Answers.ConversationStore.DSNFile = dsnFile
+		r.restart()
+		r.rowConversation(kept, older)
+		r.receive(messageHandoff(kept, "m-1", 1, "Why plum?"))
+		r.drain()
+		if r.answerCount() != 1 || r.requests[0].Store != (answer.Store{DSNFile: dsnFile, SessionFile: older}) {
+			t.Fatalf("the engine was handed %+v; want one request for %s", r.requests, older)
+		}
+		if logged := logs.String(); strings.Count(logged, "level=WARN msg=\"answers: the id table leads to no file of the session, which was found by its name\"") != 1 ||
+			!strings.Contains(logged, "session="+kept+" sessionFile="+older) {
+			t.Errorf("the loop logged %q; want one warning that names the session and its file", logged)
+		}
+	})
+
 	t.Run("a session the table holds no row of", func(t *testing.T) {
 		r := postgresRig(t, dsnFile)
 		r.rowConversation(gone, sessions+"/--legion-workspaces-cybermonklabs-legion-legion-9--/2026-10-26T00-00-00-000Z_"+gone+".jsonl")

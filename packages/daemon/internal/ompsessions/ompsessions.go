@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -391,50 +392,57 @@ func Written(ctx context.Context, conn *Conn, path string) (at time.Time, ok boo
 	return time.UnixMilli(mtime), true, nil
 }
 
-func FindByID(ctx context.Context, conn *Conn, id string) (path string, found bool, err error) {
+// FindByID finds the newest file whose session header names id. It asks the id table first, and reads by
+// name where there is no such table or the table leads to no such file. unlisted reports the second case.
+func FindByID(ctx context.Context, conn *Conn, id string) (path string, found, unlisted bool, err error) {
 	if id == "" || strings.ContainsAny(id, "/\x00") {
-		return "", false, fmt.Errorf("look up session %q by its id: the id is not a single path element", id)
+		return "", false, false, fmt.Errorf("look up session %q by its id: the id is not a single path element", id)
 	}
-	key := strings.ToLower(id)
+	key, keyed := rowKey(id)
+	if !keyed {
+		return "", false, false, nil
+	}
 	suffix := "_" + id + ".jsonl"
 	err = inTransaction(ctx, conn, true, func(p pinned) error {
-		path, found = "", false
-		ids, _, err := keyTables(ctx, p)
-		if err != nil {
+		path, unlisted = "", false
+		there, err := tablesThere(ctx, p)
+		if err != nil || !there.files {
 			return err
 		}
-		var rows pgx.Rows
-		if ids {
-			rows, err = p.query(ctx, byIDTable, key)
-		} else {
-			rows, err = p.query(ctx, byName, utf8.RuneCountInString(suffix), suffix)
-		}
-		if err != nil {
-			return err
-		}
-		candidates, err := column(rows)
-		if err != nil {
-			return err
-		}
-		for _, candidate := range candidates {
-			first, err := readHead(ctx, p, candidate)
-			if err != nil {
+		if there.ids {
+			if path, err = firstNaming(ctx, p, key, there.parts, byIDTable, key); err != nil || path != "" {
 				return err
 			}
-			if named, ok := headerID(first); ok && strings.ToLower(named) == key {
-				path, found = candidate, true
-				return nil
-			}
 		}
-		return nil
+		path, err = firstNaming(ctx, p, key, there.parts, byName, utf8.RuneCountInString(suffix), suffix)
+		unlisted = there.ids && path != ""
+		return err
 	})
-	if tableMissing(err) {
-		return "", false, nil
-	}
 	if err != nil {
-		return "", false, fmt.Errorf("look up session %s by its id: %w", id, err)
+		return "", false, false, fmt.Errorf("look up session %s by its id: %w", id, err)
 	}
-	return path, found, nil
+	return path, path != "", unlisted, nil
+}
+
+func firstNaming(ctx context.Context, p pinned, key string, parts bool, candidates string, arguments ...any) (string, error) {
+	rows, err := p.query(ctx, candidates, arguments...)
+	if err != nil {
+		return "", err
+	}
+	paths, err := column(rows)
+	if err != nil {
+		return "", err
+	}
+	for _, path := range paths {
+		head, err := readHead(ctx, p, path, headBytes, parts)
+		if err != nil {
+			return "", err
+		}
+		if named, ok := headerID(head); ok && named == key && filepath.IsAbs(path) && strings.HasSuffix(path, ".jsonl") {
+			return path, nil
+		}
+	}
+	return "", nil
 }
 
 const byIDTable = "SELECT i.path FROM public.omp_session_files_ids i JOIN public.omp_session_files f USING (path) " +
@@ -447,8 +455,14 @@ const headOf = "SELECT piece FROM (" +
 	"UNION ALL SELECT 1, start_offset, substr(content, 1, $2) FROM public.omp_session_files_parts WHERE path = $1 AND start_offset < $2" +
 	") pieces ORDER BY kind, start_offset"
 
-func readHead(ctx context.Context, p pinned, path string) ([]byte, error) {
-	rows, err := p.query(ctx, headOf, path, headBytes)
+const headOfRow = "SELECT substr(content, 1, $2) FROM public.omp_session_files WHERE path = $1"
+
+func readHead(ctx context.Context, p pinned, path string, bound int, parts bool) ([]byte, error) {
+	statement := headOf
+	if !parts {
+		statement = headOfRow
+	}
+	rows, err := p.query(ctx, statement, path, bound)
 	if err != nil {
 		return nil, err
 	}
@@ -458,17 +472,21 @@ func readHead(ctx context.Context, p pinned, path string) ([]byte, error) {
 	}
 	var first []byte
 	for _, piece := range pieces {
-		first = append(first, piece[:min(len(piece), headBytes-len(first))]...)
+		first = append(first, piece[:min(len(piece), bound-len(first))]...)
 	}
 	return first, nil
 }
 
-const keyTablesQuery = "SELECT pg_catalog.to_regclass('public.omp_session_files_ids') IS NOT NULL, " +
+type tableSet struct{ files, parts, ids, refs bool }
+
+const tablesThereQuery = "SELECT pg_catalog.to_regclass('public.omp_session_files') IS NOT NULL, " +
+	"pg_catalog.to_regclass('public.omp_session_files_parts') IS NOT NULL, " +
+	"pg_catalog.to_regclass('public.omp_session_files_ids') IS NOT NULL, " +
 	"pg_catalog.to_regclass('public.omp_session_files_refs') IS NOT NULL AND pg_catalog.to_regclass('public.omp_session_files_blobs') IS NOT NULL"
 
-func keyTables(ctx context.Context, p pinned) (ids, refs bool, err error) {
-	err = p.queryRow(ctx, keyTablesQuery).Scan(&ids, &refs)
-	return ids, refs, err
+func tablesThere(ctx context.Context, p pinned) (there tableSet, err error) {
+	err = p.queryRow(ctx, tablesThereQuery).Scan(&there.files, &there.parts, &there.ids, &there.refs)
+	return there, err
 }
 
 func column(rows pgx.Rows) ([]string, error) {
@@ -570,7 +588,7 @@ func Import(ctx context.Context, conn *Conn, path string, content []byte, mtime 
 		if _, err = p.exec(ctx, "DELETE FROM public.omp_session_files_parts WHERE path = $1", path); err != nil {
 			return err
 		}
-		return keys(ctx, p, path, content, true, true)
+		return keys(ctx, p, path, content, 0, true)
 	})
 	if err != nil {
 		return "", fmt.Errorf("write session %s: %w", path, err)
@@ -625,7 +643,7 @@ func Append(ctx context.Context, conn *Conn, path string, saved int64, content [
 			path, saved+int64(len(content)), mtime.UnixMilli()); err != nil {
 			return err
 		}
-		return keys(ctx, p, path, content, saved == 0, false)
+		return keys(ctx, p, path, content, saved, false)
 	})
 }
 
@@ -649,7 +667,7 @@ func Replace(ctx context.Context, conn *Conn, path string, saved int64, content 
 			}
 			start = end
 		}
-		return keys(ctx, p, path, content, true, true)
+		return keys(ctx, p, path, content, 0, true)
 	})
 }
 
@@ -688,35 +706,59 @@ func write(ctx context.Context, conn *Conn, path string, saved int64, apply func
 	return nil
 }
 
-func keys(ctx context.Context, p pinned, path string, content []byte, fromStart, whole bool) error {
+func keys(ctx context.Context, p pinned, path string, content []byte, at int64, whole bool) error {
 	named := namedBlobs(content)
-	if !fromStart && len(named) == 0 {
+	inHead := at <= headBytes
+	if !inHead && len(named) == 0 {
 		return nil
 	}
-	ids, refs, err := keyTables(ctx, p)
+	there, err := tablesThere(ctx, p)
 	if err != nil {
 		return err
 	}
-	if ids && fromStart {
-		if err := idRow(ctx, p, path, content); err != nil {
+	if there.ids && inHead {
+		if err := idRow(ctx, p, path, content, at); err != nil {
 			return err
 		}
 	}
-	if refs {
+	if there.refs {
 		return references(ctx, p, path, named, whole)
 	}
 	return nil
 }
 
-func idRow(ctx context.Context, p pinned, path string, content []byte) error {
-	id, ok := headerID(content[:min(len(content), headBytes)])
+const newlinesBefore = "SELECT coalesce(sum(octet_length(content) - octet_length(replace(content, chr(10), ''))), 0)::bigint FROM (" +
+	"SELECT content FROM public.omp_session_files WHERE path = $1 " +
+	"UNION ALL SELECT content FROM public.omp_session_files_parts WHERE path = $1 AND start_offset < $2) pieces"
+
+func idRow(ctx context.Context, p pinned, path string, content []byte, at int64) error {
+	head := content[:min(len(content), headBytes)]
+	if at > 0 {
+		var newlines int64
+		if err := p.queryRow(ctx, newlinesBefore, path, at).Scan(&newlines); err != nil || newlines >= 2 {
+			return err
+		}
+		before, err := readHead(ctx, p, path, int(at), true)
+		if err != nil {
+			return err
+		}
+		if _, complete := headerLine(before); complete {
+			return nil
+		}
+		head = append(before, head...)
+		head = head[:min(len(head), headBytes)]
+		if _, complete := headerLine(head); !complete {
+			return nil
+		}
+	}
+	id, ok := headerID(head)
 	if !ok {
 		_, err := p.exec(ctx, "DELETE FROM public.omp_session_files_ids WHERE path = $1", path)
 		return err
 	}
 	_, err := p.exec(ctx, "INSERT INTO public.omp_session_files_ids AS i (path, session_id) VALUES ($1, $2) "+
 		"ON CONFLICT (path) DO UPDATE SET session_id = excluded.session_id WHERE i.session_id IS DISTINCT FROM excluded.session_id",
-		path, strings.ToLower(id))
+		path, id)
 	return err
 }
 
@@ -769,14 +811,11 @@ func references(ctx context.Context, p pinned, path string, named []string, whol
 			return err
 		}
 	}
-	for _, hash := range named {
-		if !there(hash) {
-			continue
-		}
-		if _, err := p.exec(ctx, "INSERT INTO public.omp_session_files_refs (path, sha256) VALUES ($1, $2) ON CONFLICT (path, sha256) DO NOTHING",
-			path, hash); err != nil {
-			return err
-		}
+	added := slices.DeleteFunc(named, func(hash string) bool { return !there(hash) })
+	if len(added) == 0 {
+		return nil
 	}
-	return nil
+	_, err = p.exec(ctx, "INSERT INTO public.omp_session_files_refs (path, sha256) SELECT $1::text, hash FROM unnest($2::text[]) AS hash "+
+		"ON CONFLICT (path, sha256) DO NOTHING", path, added)
+	return err
 }
