@@ -68,8 +68,8 @@ func hearsAnAuditEvent(t *testing.T, store, reader *natsgo.Conn) {
 func TestTheDefaultPlacesEveryUserAsOnMain(t *testing.T) {
 	t.Parallel()
 	h := newRigHub(t, natslayout.StepNone)
-	admin := adminIn("")
-	s := startRigServer(t, "layout-default", "", withStatic(t, h.text(t, natslayout.Layout{}), admin))
+	admin, sender := adminIn(""), heartbeatSender(t, "")
+	s := startRigServer(t, "layout-default", "", withStatic(t, h.text(t, natslayout.Layout{}), admin, sender))
 	store := static(t, s.url, admin.name, admin.seed).Conn
 	callout := h.startCallout(t, []string{s.url}, "")
 	for _, entry := range rigServices {
@@ -81,6 +81,10 @@ func TestTheDefaultPlacesEveryUserAsOnMain(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, natslayout.SourceGlobal, s.account(t, c.Conn))
 			switch entry.kind {
+			case natsgrant.KindCatchupStore:
+				storesAPresence(t, store, c.Conn)
+			case natsgrant.KindCatchupAnswer:
+				answersAHeartbeat(t, static(t, s.url, sender.name, sender.seed).Conn, c)
 			case natsgrant.KindProbe:
 				subject := natsgrant.HoldProbe().Publish[0]
 				sub, err := c.SubscribeSync(subject)

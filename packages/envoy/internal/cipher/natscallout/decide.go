@@ -174,6 +174,10 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 		return natsgrant.ConsumerAge()
 	case config.NATSConsumerDrill:
 		return natsgrant.ConsumerDrill()
+	case config.NATSCatchupStore:
+		return natsgrant.CatchupStore()
+	case config.NATSCatchupAnswer:
+		return natsgrant.CatchupAnswer()
 	case config.NATSCaptureRead:
 		return natsgrant.CaptureRead()
 	case config.NATSAuditRead:
@@ -219,6 +223,15 @@ func familiesOf(kind config.NATSServiceKind) natsgrant.FamilyGrant {
 		return natsgrant.FamilyGrantListener
 	default:
 		return natsgrant.FamilyGrantNone
+	}
+}
+
+func longestLogin(kind config.NATSServiceKind) time.Duration {
+	switch kind {
+	case config.NATSCatchupStore, config.NATSCatchupAnswer:
+		return natsgrant.MailLoginLife
+	default:
+		return longestServiceToken
 	}
 }
 
@@ -286,12 +299,13 @@ func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, us
 // over req's nonce and while Dispatch does not hold the person its token names (decideSession); a
 // service with its kind's grant, held to its projects (scopeGrant), once its platform token
 // verifies and lives no longer than a token login may (an hour, beside the proof clock skew) and
-// its account is listed in services in an entry for the CONNECT user it sent (NATSService.User) that
-// names the token's issuer (decideService). The operator entry's grant is the writer hold's
-// phase's (decideOperator), and every other client it would admit is refused while the hold row
-// cannot be read (outsideTheHold); either reads the row once, after the credential
-// verified, so a client refused for its credential costs the broker's Postgres nothing. A session's
-// answer is held to its deadline once more after that read, the last step of its decision that can wait
+// its account is listed in services in an entry of the CONNECT user it sent
+// (config.NATSService.HasUser) that names the token's issuer
+// (decideService). The operator entry's grant is the writer hold's phase's (decideOperator), and
+// every other client it would admit is refused while the hold row cannot be read
+// (outsideTheHold); either reads the row once, after the credential verified, so a client refused
+// for its credential costs the broker's Postgres nothing. A session's answer is held to its
+// deadline once more after that read, the last step of its decision that can wait
 // (answerDeadline): an answer that ran out while the row was read admits nobody, since the
 // decision's 1.5 s budget is longer than an answer of one second holds. The grant it answers is
 // not yet checked, nor its user's life bounded: every answer passes the guard and the cap of
@@ -479,6 +493,7 @@ func (d answerDeadline) refusal(now time.Time) *Refusal {
 const longestServiceToken = machine.MaxTokenLoginLifetime + ciphertoken.ProofClockSkew
 
 func decideService(ctx context.Context, deps Deps, services []config.NATSService, req Request, layout natslayout.Layout) (Decision, error) {
+	began := deps.now()
 	caller, err := deps.ServiceToken(ctx, req.Password)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -509,6 +524,9 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 	}
 	if entry.Kind == config.NATSOperator {
 		return decideOperator(ctx, deps, *entry, req.User, layout, caller.Expiry)
+	}
+	if longest := began.Add(longestLogin(entry.Kind)); caller.Expiry.After(longest) {
+		caller.Expiry = longest
 	}
 	decision, err := decideServiceEntry(ctx, deps, *entry, req, layout, caller)
 	if err != nil {
