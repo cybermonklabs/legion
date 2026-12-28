@@ -686,7 +686,7 @@ go_test_part(
         "-test.run",
         anchored(_TEST_MEMBERSHIP["stored_text_routes"]),
     ],
-    check = "//packages/envoy/scripts:database_skips_check",  # keep
+    check = "//packages/envoy/scripts:required_cases_check",  # keep
     deadline = 60,
     shared = True,
     tags = _API_PART_TAGS + ["cpu:4"],
