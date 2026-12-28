@@ -75,8 +75,9 @@ large work into child issues, and runs each change through the phase workers its
 order it names them — in the default steps a **planner**, an **implementer**, a **tester** and a
 **reviewer** — then a **merger**. The phase workers of an issue share its one workspace, and the
 planner, the implementer, the tester and the reviewer each record a structured handoff on the issue
-in Dispatch, which the next role reads and a restarted agent recovers from. The coordinator writes
-the issue's status back to Dispatch as the work moves (In Progress, Testing, Needs Review, Retro).
+in Dispatch, which the next role reads and a restarted agent recovers from. The coordinator sets
+the issue to In Progress when it starts it and writes no status for each phase after that: at the
+end it asks Dispatch to close the issue, and Dispatch decides the close from its own record.
 
 Two decisions stay with people:
 
@@ -152,15 +153,17 @@ business.
    plan's last step passes, the retrospective runs. The merger then reads the pull request and merges it
    itself, at the head it read, under a message it writes rather than GitHub's default; it lands
    under the repository's own rules. The merge closes nothing by itself: the issue waits for its
-   checks, with the status Testing.
+   checks, and the coordinator writes no status for the wait.
 7. After the merge, the role `projects.<KEY>.production_check` names — the tester, by default —
    drives the change in production and records what it observed, as results of the issue's checks
    and on the pull request. The first read of the issue's checks after the merge starts the first
    look; after that the agent names its own next look on each `pending` report, and nothing a
    deployment publishes wakes it. A project that sets `off` opens no check.
-8. The coordinator closes the issue when each check of its Verification document passes, with its
-   production check: it is Done. A check that fails after the merge starts the next change of the
-   same issue. Repository work needs a new pull request on the same branch.
+8. When each check of its Verification document passes, with its production check, the coordinator
+   asks Dispatch to close the issue. Dispatch closes it once its pull requests have merged, its
+   checks pass and no child, defect or ask of it is open: it is Done. A check that fails after the
+   merge starts the next change of the same issue. Repository work needs a new pull request on the
+   same branch.
    A change with no own pull request and only an external record corrected can use
    [independent recorded results](/legion/legion/concepts/#a-next-change-without-a-pull-request).
 

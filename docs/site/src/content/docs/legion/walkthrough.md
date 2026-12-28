@@ -45,10 +45,9 @@ The Inbox opens the request in its reading column: the spec as the version to ap
 
 After approval the daemon starts the issue's steps. On the default steps it starts the planner,
 then the implementer, which opens the pull request, then the tester and the reviewer. The issue's
-status follows: `in_progress`, `testing`, `needs_review`, then `retro` once the reviewer has
-approved and the architect has accepted.
-
-![The issue after the phases ran: Retro in its header, and its activity newest first: the Legion daemon's status updates, the architect's acceptance, one update from the implementer, and alice's approval of the spec.](/legion/media/legion/status-events.png)
+status stays `in_progress` while they work: the daemon writes no status for a step. The issue's
+**Steps** tab shows which step runs, and `legion state --json` in the operator's terminal shows the
+issue's phase.
 
 ## 5. The pull request
 
@@ -64,8 +63,8 @@ links the pull request.
 On the default steps, when the reviewer approves, the architect reads the evidence (the tester's
 handoff, each check of the issue with its latest result, the approval of the head) and accepts the
 change: it posts a comment on the issue, then signs off with the `legion` tool's `sign_off`, which
-starts the merger and the retro together, since the acceptance is the last of the default steps,
-and sets the issue's status to `retro`. A change that falls short goes back to an earlier step of
+starts the merger and the retro together, since the acceptance is the last of the default steps.
+The sign-off writes no status. A change that falls short goes back to an earlier step of
 its task instead. The implementer's retro runs beside the merge: it moves no work back and holds
 neither the merge nor the close. An issue whose run started before the retro moved beside the merge
 keeps the retro before the merge.
@@ -77,8 +76,8 @@ it writes — the pull request's title and number, with an empty body — so Git
 which joins every commit message of the branch, puts none of Legion's internal trailers on your
 default branch. The merge lands under the repository's own rules, the checks it requires among
 them. The merge closes nothing by itself: the daemon reads the merged pull request and moves the
-issue to `verifying`, with the status `testing`, where it waits for its checks. The issue's
-document `close-wait.md` names what its close waits for.
+issue to the phase `verifying`, where it waits for its checks; it writes no status for the move.
+The issue's document `close-wait.md` names what its close waits for.
 
 ## 8. The production check and the close
 
@@ -98,8 +97,9 @@ that runs after the merge (for a check with `subject` `production` or `graph`, a
 look. Dispatch keeps those results: the pull request's one `Checks:` line names
 `dispatch results --issue <KEY>`, which shows them, and the pull request's full head commit.
 
-When each check of the issue passes and the production check passes, the daemon closes the issue:
-its status becomes `done`.
+When each check of the issue passes and the production check passes, the daemon asks Dispatch to
+close the issue. Dispatch checks that the pull request merged, the checks pass and no child, defect
+or ask of the issue is open, and closes it: its status becomes `done`.
 
 ![The issue closed as Done, with the architect's acceptance on it.](/legion/media/legion/signed-off.png)
 

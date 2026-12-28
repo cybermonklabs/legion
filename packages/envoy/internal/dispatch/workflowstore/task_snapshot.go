@@ -36,6 +36,14 @@ type taskAttemptState struct {
 type taskSlotState struct {
 	index            int
 	failedWhenClosed bool
+	fixesDefect      string
+}
+
+// taskPullJoin is how a pull request that did not merge to its repository's default branch
+// reached it: the merge of the pull request that joined it there, or that pull request while it is
+// still unmerged.
+type taskPullJoin struct {
+	merge, pendingJoiner string
 }
 
 type taskCheckHead struct{ repository, head string }
@@ -59,6 +67,31 @@ type TaskWorkflow struct {
 	bySlug          map[string]int
 	checkState      map[taskCheckHead]taskCheckState
 	carriedReceipts map[report.ResultPullRequest][]string
+	pullJoins       map[report.ResultPullRequest]taskPullJoin
+}
+
+// FixesDefect is the receipt of the defect report the slot's task fixes, as the newest plan
+// version that held the task named it, or "" where it named none.
+func (w *TaskWorkflow) FixesDefect(slot *TaskSlot) string {
+	if slot == nil {
+		return ""
+	}
+	return w.byTaskKey[slot.Key].fixesDefect
+}
+
+// DeliveryMerge is the merge that brought the pull request's work to its repository's default
+// branch: its own merge when it is protected, else the merge of the pull request that joined it.
+func (w *TaskWorkflow) DeliveryMerge(p *TaskPull) string {
+	if p.Protected {
+		return p.Merge
+	}
+	return w.pullJoins[report.ResultPullRequest{Repository: p.Repository, Number: p.Number}].merge
+}
+
+// PendingJoiner names the unmerged pull request (owner/repo#number) that would bring the pull
+// request's merge to its repository's default branch, or "" where there is none.
+func (w *TaskWorkflow) PendingJoiner(p *TaskPull) string {
+	return w.pullJoins[report.ResultPullRequest{Repository: p.Repository, Number: p.Number}].pendingJoiner
 }
 
 func readTaskRows(ctx context.Context, q store.Queryer, issue, statement string, scan func(pgx.Rows) error) error {
@@ -180,6 +213,13 @@ func (w *TaskWorkflow) Attempt(id string) *TaskAttempt {
 	return nil
 }
 
+func (w *TaskWorkflow) TaskResultAttempt(slot *TaskSlot) *TaskAttempt {
+	if slot == nil {
+		return nil
+	}
+	return w.Attempt(slot.Attempt)
+}
+
 // Slot finds the custody slot by its stable task key, not its current slug.
 func (w *TaskWorkflow) Slot(key string) *TaskSlot {
 	if state, ok := w.byTaskKey[key]; ok {
@@ -211,7 +251,8 @@ func (w *TaskWorkflow) readTaskAttempts(ctx context.Context, q store.Queryer) er
 		w.bySlug[w.Plan.Tasks[i].ID] = i
 	}
 	if err := readTaskRows(ctx, q, issue, `
-		select s.task_id, s.task_key, s.readiness_revision, coalesce(s.attempt::text, ''), coalesce(s.release_id::text, ''), s.closed_at, s.cancelled, s.archive,
+		select s.task_id, s.task_key, s.readiness_revision, coalesce(s.attempt::text, ''), coalesce(s.release_id::text, ''),
+		       s.closed_at, s.cancelled, s.cancel_reason, coalesce(s.fixes_defect::text, ''), s.archive,
 		       case when s.closed_at is not null and not s.cancelled then exists (
 		           select 1 from workflow_task_failure_rounds r
 		           where r.issue_key = s.issue_key and r.merged_into is null and s.attempt = any(r.failed)
@@ -219,11 +260,12 @@ func (w *TaskWorkflow) readTaskAttempts(ctx context.Context, q store.Queryer) er
 		from workflow_task_slots s where s.issue_key = $1 order by s.task_id, s.task_key`, func(row pgx.Rows) error {
 		var slot TaskSlot
 		var failed bool
+		var fixesDefect string
 		if err := row.Scan(&slot.ID, &slot.Key, &slot.ReadinessRevision, &slot.Attempt, &slot.ReleaseID,
-			&slot.ClosedAt, &slot.Cancelled, &slot.Archive, &failed); err != nil {
+			&slot.ClosedAt, &slot.Cancelled, &slot.CancelReason, &fixesDefect, &slot.Archive, &failed); err != nil {
 			return err
 		}
-		w.byTaskKey[slot.Key] = taskSlotState{index: len(w.Tasks), failedWhenClosed: failed}
+		w.byTaskKey[slot.Key] = taskSlotState{index: len(w.Tasks), failedWhenClosed: failed, fixesDefect: fixesDefect}
 		w.Tasks = append(w.Tasks, slot)
 		return nil
 	}); err != nil {
@@ -350,16 +392,23 @@ func (w *TaskWorkflow) readEvidence(ctx context.Context, q store.Queryer) error 
 		return err
 	}
 	return readTaskRows(ctx, q, issue, `
-		select p.repo, p.number, p.head_sha, coalesce(p.merge_commit_sha, ''), p.state, p.base_ref,
-		       coalesce(r.default_branch = p.base_ref, false) and p.state = 'merged' and p.merge_commit_sha <> '',
+		select h.repo, h.number, h.head_sha, coalesce(h.merge_commit_sha, ''), h.state, h.base_ref,
+		       `+store.ProtectedPullRequestMerge+`,
+		       coalesce(case when `+store.RepositoryDefaultBranch+` = h.base_ref and j.issue_key is distinct from h.issue_key
+		                     then j.delivered_merge end, ''),
+		       coalesce(case when `+store.RepositoryDefaultBranch+` = h.base_ref and j.state <> 'closed' and j.delivered_merge = ''
+		                          and j.issue_key is distinct from h.issue_key then j.repo || '#' || j.number end, ''),
 		       array(select c.receipt_id::text from workflow_task_carried_heads c
-		             where c.issue_key = p.issue_key and c.repository = lower(p.repo) and c.pull_request = p.number
-		               and c.base_ref = p.base_ref and c.head_sha = p.head_sha)
-		from pull_request_heads p left join merge_window_repositories r on r.repo = lower(p.repo)
-		where p.issue_key = $1 and p.attribution_complete order by p.repo, p.number`, func(row pgx.Rows) error {
+		             where c.issue_key = h.issue_key and c.repository = lower(h.repo) and c.pull_request = h.number
+		               and c.base_ref = h.base_ref and c.head_sha = h.head_sha)
+		from pull_request_heads h `+store.PullRequestDefaultBranchJoins+`
+		`+store.PullRequestMergeTargetJoin+`
+		where h.issue_key = $1 and h.attribution_complete order by h.repo, h.number`, func(row pgx.Rows) error {
 		var p TaskPull
 		var receipts []string
-		if err := row.Scan(&p.Repository, &p.Number, &p.Head, &p.Merge, &p.State, &p.Base, &p.Protected, &receipts); err != nil {
+		var join taskPullJoin
+		if err := row.Scan(&p.Repository, &p.Number, &p.Head, &p.Merge, &p.State, &p.Base, &p.Protected,
+			&join.merge, &join.pendingJoiner, &receipts); err != nil {
 			return err
 		}
 		if len(receipts) != 0 {
@@ -367,6 +416,12 @@ func (w *TaskWorkflow) readEvidence(ctx context.Context, q store.Queryer) error 
 				w.carriedReceipts = make(map[report.ResultPullRequest][]string)
 			}
 			w.carriedReceipts[report.ResultPullRequest{Repository: p.Repository, Number: p.Number}] = receipts
+		}
+		if join != (taskPullJoin{}) {
+			if w.pullJoins == nil {
+				w.pullJoins = make(map[report.ResultPullRequest]taskPullJoin)
+			}
+			w.pullJoins[report.ResultPullRequest{Repository: p.Repository, Number: p.Number}] = join
 		}
 		w.PullRequests = append(w.PullRequests, p)
 		return nil
@@ -529,7 +584,7 @@ func (w *TaskWorkflow) derive() {
 		a := &w.Attempts[i]
 		slot := w.Slot(a.TaskKey)
 		a.Current = selectedAttempt(slot, a) && slot.ClosedAt == nil
-		if pull := w.ReportedPull(a); pull != nil && pull.Protected {
+		if pull := w.ReportedPull(a); pull != nil && w.DeliveryMerge(pull) != "" {
 			carried := w.carriedReceipts[report.ResultPullRequest{Repository: pull.Repository, Number: pull.Number}]
 			a.Delivered = pull.Head == a.Report.Commit || slices.Contains(carried, a.Report.ID)
 		}

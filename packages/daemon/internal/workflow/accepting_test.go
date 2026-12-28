@@ -102,11 +102,7 @@ func TestSignOffInAcceptingStartsRetro(t *testing.T) {
 	if err := pool.QueryRow(context.Background(), "select status from issues where key = 'LEGION-208'").Scan(&status); err != nil || status != "retro" {
 		t.Fatalf("status = %q, %v; want retro", status, err)
 	}
-	assertOutboxKinds(t, pool, []string{"dispatch_status", "supervise"})
-	var written string
-	if err := pool.QueryRow(context.Background(), "select payload->>'status' from outbox where kind = 'dispatch_status'").Scan(&written); err != nil || written != "retro" {
-		t.Fatalf("status write = %q, %v; want retro", written, err)
-	}
+	assertOutboxKinds(t, pool, []string{"supervise"})
 	task := startTask(t, pool, claim.RoleImplementer)
 	for _, want := range []string{"Phase: retro.", "Pull request: sjawhar/legion#42."} {
 		if !strings.Contains(task, want) {
@@ -160,13 +156,9 @@ func TestTheArchitectsBackwardMoveFromAcceptingStartsThePhaseAndCountsAPass(t *t
 			if err := pool.QueryRow(context.Background(), "select status from issues where key = 'LEGION-208'").Scan(&status); err != nil || status != tc.status {
 				t.Fatalf("status = %q, %v; want %s", status, err, tc.status)
 			}
-			var posted string
-			if err := pool.QueryRow(context.Background(),
-				"select coalesce(payload->>'reason', '') from outbox where kind = 'dispatch_status' and issue = 'LEGION-208'").Scan(&posted); err != nil {
-				t.Fatalf("read the status write: %v", err)
-			}
-			if posted != "" {
-				t.Fatalf("the status write posts %q on the issue, want nothing: the reason goes as its own message", posted)
+			var statusRows int
+			if err := pool.QueryRow(context.Background(), "select count(*) from outbox where kind = 'dispatch_status' and issue = 'LEGION-208'").Scan(&statusRows); err != nil || statusRows != 0 {
+				t.Fatalf("status rows = %d, %v; want none: Dispatch's status stands and the reason goes as its own message", statusRows, err)
 			}
 			var bodies []string
 			messages, err := pool.Query(context.Background(), "select payload->>'body' from outbox where kind = $1 and issue = 'LEGION-208' order by id",
@@ -262,12 +254,13 @@ func TestABackwardMoveOntoAcceptingWritesNeedsReview(t *testing.T) {
 			applyRefusingNothing(t, pool, testEngine(config.DesignGateRootIssues, nil),
 				intake.BackwardMove{Issue: "LEGION-208", Requester: role, To: phase.Accepting, Reason: "the architect should look again"})
 			assertPhase(t, pool, phase.Accepting)
-			var status, written string
+			var status string
 			if err := pool.QueryRow(context.Background(), "select status from issues where key = 'LEGION-208'").Scan(&status); err != nil || status != "needs_review" {
 				t.Fatalf("status = %q, %v; want needs_review", status, err)
 			}
-			if err := pool.QueryRow(context.Background(), "select payload->>'status' from outbox where kind = 'dispatch_status'").Scan(&written); err != nil || written != "needs_review" {
-				t.Fatalf("status write = %q, %v; want needs_review", written, err)
+			var statusRows int
+			if err := pool.QueryRow(context.Background(), "select count(*) from outbox where kind = 'dispatch_status'").Scan(&statusRows); err != nil || statusRows != 0 {
+				t.Fatalf("status rows = %d, %v; want none: the daemon writes no display stage", statusRows, err)
 			}
 			if started := superviseRequests(t, pool, "start"); len(started) != 0 {
 				t.Fatalf("the move onto accepting started %v, want nobody", started)
