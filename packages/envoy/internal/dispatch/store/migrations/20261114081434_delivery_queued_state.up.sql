@@ -22,9 +22,9 @@
 -- switch alone asks it, on the agents route (api/messages.go, createAgentMessageInput.ConnectedOnly).
 -- The flag is attempt 1's, which every later attempt inherits: a Retry or a mode change opens its
 -- attempt with the first attempt's value (api/message_delivery.go, insertMessageDeliveryAttempt),
--- so a refused switch is refused again and nothing is stored for it. It is persisted because a
--- later send of an attempt is made by someone else - the delivery sweep, or a repeat under the
--- request's key - which never saw the request. The switch rule itself is no row's: every send of a
+-- so a refused switch is refused again and nothing is stored for it. The outbox relay sends
+-- message delivery attempts and reads the flag from the attempt row before each send.
+-- The switch rule itself is no row's: every send of a
 -- person's own Send or Aside (not one an agent wrote for them) on no issue, no broadcast's copy,
 -- whose body is one /model or /effort line asks for a running session, judged from the message and
 -- the mode that attempt is sent in (api/messages.go, isSessionSwitch; the relay asks the switch
@@ -39,6 +39,7 @@
 --
 -- replaces: 20261114081434_delivery_queued_state.up.sql sha256:beeef3679bc6d6b1f6f6b9f1f8b22c05ce38973a96acac2af18c84cdac9bb825
 -- replaces: 20261114081434_delivery_queued_state.up.sql sha256:44698c468c8a69a7787aa54f6a7be2d6783363e2e0e664a53b865f71083c7b4b
+-- replaces: 20261114081434_delivery_queued_state.up.sql sha256:d3d9aaf9d2f8037132f208de22db8e2785f91d704dfe91565a6798dd80a68f8b
 -- Every statement changes only the catalog: drop a constraint without CASCADE, add a NOT VALID
 -- check, or add a nullable text column without a default. Each holds its table ACCESS EXCLUSIVE
 -- for the catalog write alone, under the runner's lock timeout, and refuses and rewrites no row.
