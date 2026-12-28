@@ -31,7 +31,10 @@ dispatch_release_source: makes the three from the commit, the Bun registry and t
 (release-source.sh), for a commit with no published archive.
 
 Those two are actions of their own, and the only ones with the network. Where the remote cache holds
-the build of what they fetch, Bazel reads their outputs' digests from it and writes none of the files.
+the result of one of them, Bazel takes its outputs' digests from that result and does not run it.
+With minimal downloads, as CI builds, Bazel then writes those files only for an action that runs on
+this machine and reads them; where the cache holds the result of each action that reads them too, it
+writes none of them.
 
 dispatch_tree_build: this tree's own build, laid out as build-dispatch-build.sh lays out an earlier
 one, from Bazel outputs of this tree (the server, the web app, the `dispatch` command bundle) and its
