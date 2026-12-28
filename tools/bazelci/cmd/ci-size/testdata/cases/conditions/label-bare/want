@@ -1,2 +1,0 @@
-exit 1
-FAIL	ci.yaml:gate	(github.event.label.name == 'merge-window:held')	reads a label

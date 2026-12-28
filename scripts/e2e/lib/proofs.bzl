@@ -19,14 +19,25 @@ The script still makes its own checks and prints its own PASS or FAIL line, as i
 
 fixture_proof_test makes one entry script that judges committed fixtures a test: it runs a judge
 (consumer-lag-judge.sh, trees-in-flight-judge.sh) over scripts/e2e/testdata and needs jq alone.
+
+live_proofs also makes pane-environment-tmux.sh, the one pane proof that needs no root, a test
+(pane_environment_tmux_test). Run by hand, it builds legion, legiond and a nats-server with the
+host go and reads the PostgreSQL LEGION_E2E_PG_DSN names. The target hands it Bazel's legion and
+legiond in LEGION_TEST_BUILD_LEGION and LEGION_TEST_BUILD_LEGIOND, nats-server 2.15.4 in
+LEGION_E2E_NATS_BIN, the postgres service's server in LEGION_TEST_PG_DSN, and the pinned jq, psql
+and tmux, so it too builds nothing and reaches no network.
 """
 
+load("//bazel:dispatch_release_recipe.bzl", "dispatch_release_recipe")
 load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
+load("//packages/envoy/scripts:defs.bzl", "dispatch_release_archive")
 load(":composed-readers.bzl", "composed_readers")
 
 _DRIVER = "//packages/daemon/internal/daemon:rig_binary"
 _NATS_SERVER = "//bazel/tools:nats_server_2_15_4"
 _LOOPBACKHOST = "//packages/envoy/internal/testnats/cmd/loopbackhost"
+_LEGION = "//packages/daemon/cmd/legion"
+_LEGIOND = "//packages/daemon/cmd/legiond"
 
 _ENVOY_COMMANDS = {
     "LEGION_TEST_BUILD_DISPATCH": "//packages/envoy/cmd/dispatch:dispatch_test_plain",
@@ -182,7 +193,7 @@ def live_proofs():
             part = part,
             tools = ["gh", "git", "tmux"],
         )
-    composed_readers()
+    composed_readers(dispatch_release_recipe("dispatch_composed_source"))
     daemon_proof_test(
         script = "composed-workflows.sh",
         size = "medium",
@@ -207,8 +218,42 @@ def live_proofs():
         size = "small",
         deadline = 60,
     )
-    owner_archive = "@dispatch_owner_source//:source.tar"
-    owner_install = "@dispatch_owner_source//:node_modules.tar"
+    tool_harness_test(
+        name = "pane_environment_tmux_test",
+        src = "e2e/pane-environment-tmux.sh",
+        size = "small",
+        deadline = _DEADLINES["small"],
+        data = [
+            _LEGION,
+            _LEGIOND,
+            _NATS_SERVER,
+            "daemon-contract.sh",
+            "//packages/contracts:daemon_api_fixtures",
+            "//packages/pi-envoy:package.json",
+            "//packages/pi-legion:package.json",
+            "//scripts/e2e/lib:reads_pane_rig",
+        ],
+        env = {
+            "LEGION_E2E_NATS_BIN": _runfile(_NATS_SERVER),
+            "LEGION_TEST_BUILD_LEGION": _runfile(_LEGION),
+            "LEGION_TEST_BUILD_LEGIOND": _runfile(_LEGIOND),
+        },
+        services = ["postgres"],
+        tools = ["jq", "postgresql", "tmux"],
+    )
+    owner_recipe = dispatch_release_recipe("dispatch_owner_source")
+    dispatch_release_archive(
+        name = "owner_source_archive",
+        archive = "@dispatch_owner_source//:source.tar",
+        recipe = owner_recipe,
+    )
+    dispatch_release_archive(
+        name = "owner_node_modules_archive",
+        archive = "@dispatch_owner_source//:node_modules.tar",
+        recipe = owner_recipe,
+    )
+    owner_archive = ":owner_source_archive"
+    owner_install = ":owner_node_modules_archive"
     daemon_proof_test(
         script = "owner-steps-client.sh",
         size = "medium",

@@ -34,6 +34,7 @@ import {
   type TestInfo,
   test,
 } from "./test";
+import { activityAfterFrames } from "./traffic";
 import { type Dist, distCommit, readDist } from "./two-builds-pair";
 import { asUser } from "./users";
 
@@ -1099,40 +1100,6 @@ export function chromeDifferences(
   return differences;
 }
 
-export type ChromeNudge = "column moved" | "margin shorter" | "panel shorter" | "panel scrolls";
-
-export async function nudgeChrome(page: Page, nudge: ChromeNudge | null): Promise<void> {
-  await page.evaluate(
-    ({ change, selectors }) => {
-      const id = "nesting-layout-chrome-nudge";
-      document.getElementById(id)?.remove();
-      if (change === null) return;
-      const panel = `${selectors.sidebar} > div`;
-      const shorter = (selector: string): string => {
-        const element = document.querySelector(selector);
-        if (element === null) throw new Error(`the page draws no ${selector} to shorten`);
-        const height = element.getBoundingClientRect().height - 2;
-        return (
-          `${selector} { box-sizing: border-box !important; height: ${height}px !important; ` +
-          "min-height: 0 !important; max-height: none !important; }"
-        );
-      };
-      const style = document.createElement("style");
-      style.id = id;
-      style.textContent =
-        change === "column moved"
-          ? `${selectors.sidebar} { left: 2px !important; }`
-          : change === "margin shorter"
-            ? shorter(selectors.priorityMargin)
-            : change === "panel shorter"
-              ? shorter(panel)
-              : `${panel} { position: static !important; }`;
-      document.head.append(style);
-    },
-    { change: nudge, selectors: CHROME_SELECTORS }
-  );
-}
-
 export interface GateCount {
   readonly count: number;
   readonly selectors: readonly string[];
@@ -1263,15 +1230,38 @@ export async function settledBlocks(editor: Locator, timeout: number): Promise<B
       timeout,
     })
     .toBe(0);
-  const text = await settledValue(
-    "the document's blocks",
-    () =>
-      readDOMSnapshot(editor, (exposure) =>
-        editor.evaluate(readBlockBoxes, { argument: undefined, exposure })
-      ),
-    { intervals: [250], timeout }
-  );
-  return JSON.parse(text) as BlockReading;
+  if ((await activityAfterFrames(editor.page())) === null) {
+    const text = await settledValue(
+      "the document's blocks",
+      () =>
+        readDOMSnapshot(editor, (exposure) =>
+          editor.evaluate(readBlockBoxes, { argument: undefined, exposure })
+        ),
+      { intervals: [250], timeout }
+    );
+    return JSON.parse(text) as BlockReading;
+  }
+  const failure =
+    "the document's blocks: the page's reads never all ended with two reads a frame apart agreeing";
+  let previous: string | undefined;
+  let settled: string | undefined;
+  await expect
+    .poll(
+      async () => {
+        const activity = await activityAfterFrames(editor.page());
+        const blocks = await readDOMSnapshot(editor, (exposure) =>
+          editor.evaluate(readBlockBoxes, { argument: undefined, exposure })
+        );
+        const quiet = activity !== null && Object.values(activity).every((count) => count === 0);
+        settled = quiet && blocks === previous ? blocks : undefined;
+        previous = blocks;
+        return settled !== undefined;
+      },
+      { intervals: [0], message: failure, timeout }
+    )
+    .toBe(true);
+  if (settled === undefined) throw new Error(failure);
+  return JSON.parse(settled) as BlockReading;
 }
 
 export async function readBlocks(editor: Locator): Promise<BlockReading> {

@@ -62,24 +62,6 @@ func parseSteps(key, out string) (stepsPrinted, error) {
 	return printed, nil
 }
 
-func variantPlace(key, line, printed string) error {
-	lines := strings.Split(strings.TrimRight(printed, "\n"), "\n")
-	if at := slices.Index(lines, line); at != 1 {
-		if at < 1 {
-			return fmt.Errorf("no line below the header is %q", line)
-		}
-		return fmt.Errorf("it is line %d of %d, after %q; want it right after the header and before the first run", at+1, len(lines), lines[at-1])
-	}
-	rest, err := parseSteps(key, strings.Join(slices.Delete(slices.Clone(lines), 1, 2), "\n"))
-	if err != nil {
-		return err
-	}
-	if rest.steps == 0 {
-		return fmt.Errorf("the header of %s says 0 steps, so no run follows the line", key)
-	}
-	return nil
-}
-
 func holdsTen(printed stepsPrinted) error {
 	if err := holdsLines(printed.lines, stepRecordsTen, true); err != nil {
 		return err
