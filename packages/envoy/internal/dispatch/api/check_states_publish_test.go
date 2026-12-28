@@ -174,7 +174,7 @@ func TestAHeadWithNoRepositoryConsumesNoCheckStateSerial(t *testing.T) {
 	if holdsPublishedSet(t, rig.database, rig.issue, ciJobRepository, eachHeadH1) {
 		t.Fatal("the refused settle stored the set of the head before the one with no repository, want it rolled back")
 	}
-	if serial, err := checkStatesSerial(ctx, rig.database.Pool, rig.issue); err != nil || serial != 0 {
+	if serial, _, err := checkStatesSerial(ctx, rig.database.Pool, rig.issue); err != nil || serial != 0 {
 		t.Fatalf("serial after the refused settle = %d, %v; want 0", serial, err)
 	}
 	events, err := rig.settler.publish(ctx, rig.issue, nil, 0, checkStatesComputed{heads: []headStates{good}})
@@ -187,7 +187,7 @@ func TestAHeadWithNoRepositoryConsumesNoCheckStateSerial(t *testing.T) {
 	if !holdsPublishedSet(t, rig.database, rig.issue, ciJobRepository, eachHeadH1) {
 		t.Fatal("the corrected settle stored no set at H1")
 	}
-	if serial, err := checkStatesSerial(ctx, rig.database.Pool, rig.issue); err != nil || serial != 1 {
+	if serial, _, err := checkStatesSerial(ctx, rig.database.Pool, rig.issue); err != nil || serial != 1 {
 		t.Fatalf("serial after the corrected settle = %d, %v; want 1", serial, err)
 	}
 }
@@ -660,7 +660,7 @@ func TestTheSerialCountsEachStateEventOfTheIssue(t *testing.T) {
 	settleOwed(t, rig)
 	events := checkStateEventsAfter(t, rig.database, 0)
 	wantContiguousSerials(t, events, 8)
-	if serial, err := checkStatesSerial(t.Context(), rig.database.Pool, rig.issue); err != nil || serial != int64(len(events)) {
+	if serial, _, err := checkStatesSerial(t.Context(), rig.database.Pool, rig.issue); err != nil || serial != int64(len(events)) {
 		t.Fatalf("the check states serial of %s is %d (%v), want %d, the count of the issue's state events", rig.issue, serial, err, len(events))
 	}
 }

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -208,7 +209,7 @@ func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events 
 						return false
 					}
 				}
-				reader, err = d.server.newEventReader(d.ctx, viewer, len(events), func(index int) model.Event { return events[index].Event })
+				reader, err = d.eventReader(viewer, len(events), func(index int) model.Event { return events[index].Event })
 				if err != nil {
 					endEventsBehind(ctx, d.stream, d.sub, after, eventsEnd{reason: "could not read what the viewer knows of the events", err: err})
 					return false
@@ -240,8 +241,44 @@ func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events 
 	return true
 }
 
+// eventReader counts the references of each ask again for its subscriber: the feed reads an event
+// once for all of them, and that count holds the references of every project.
+func (d *socketEventDelivery) eventReader(viewer model.Viewer, count int, eventAt func(int) model.Event) (eventReader, error) {
+	reader, err := d.server.newEventReader(d.ctx, viewer, count, eventAt)
+	if err != nil || reader.everyRow {
+		return reader, err
+	}
+	var asks []string
+	for index := range count {
+		event := eventAt(index)
+		if !askEventKinds[event.Type] {
+			continue
+		}
+		id, err := askOfEvent(event)
+		if err != nil {
+			return eventReader{}, err
+		}
+		asks = append(asks, id)
+	}
+	if len(asks) == 0 {
+		return reader, nil
+	}
+	slices.Sort(asks)
+	who, _ := model.SocketReader(d.ctx)
+	batch := &pgx.Batch{}
+	reader.askCounts = map[string]int{}
+	if err := refs.QueueAskBacklinkCounts(d.ctx, batch, who, slices.Compact(asks), reader.askCounts); err != nil {
+		return eventReader{}, err
+	}
+	ctx := store.WithViewerSource(withHeldViewer(d.ctx, viewer), d.server.storeViewer)
+	if err := d.server.deps.Store.Pool.SendBatch(ctx, batch).Close(); err != nil {
+		return eventReader{}, fmt.Errorf("count the references the subscriber sees: %w", err)
+	}
+	return reader, nil
+}
+
 func liveEventNeedsProjection(event model.Event) bool {
-	if contracts.IsDispatchChildEvent(event.Type) || contracts.ProjectableDispatchEvent(event.Type).Needed() ||
+	if contracts.IsDispatchChildEvent(event.Type) || contracts.ProjectableDispatchEvent(event.Type).Needed() || event.Type == model.CheckStateChangedEventType ||
 		projectOwnEvents[event.Type] || followerEvents[event.Type] || event.Actor.Kind == "session" {
 		return true
 	}
@@ -250,7 +287,7 @@ func liveEventNeedsProjection(event model.Event) bool {
 }
 
 func judgedByItsRow(kind string) bool {
-	return kind == agentMarkEvent || contracts.IsDispatchResultEvent(kind)
+	return kind == agentMarkEvent || kind == model.RoleUndeliveredEventType || contracts.IsDispatchResultEvent(kind)
 }
 
 func (d *socketEventDelivery) readableEvents(viewer model.Viewer, ids []int64) ([]int64, error) {
@@ -440,7 +477,7 @@ func (d *socketEventDelivery) rereadDiscarded(after int64, frames []queuedLiveEv
 					return nil, err
 				}
 			}
-			reader, err = d.server.newEventReader(d.ctx, viewer, len(rows), func(index int) model.Event { return rows[index] })
+			reader, err = d.eventReader(viewer, len(rows), func(index int) model.Event { return rows[index] })
 			if err != nil {
 				return nil, err
 			}

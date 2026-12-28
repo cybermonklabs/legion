@@ -22,7 +22,7 @@ import (
 // connection as it found it.
 func TestTheBackgroundTransactionsRunUnderTheirOwnBounds(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
+	ctx := asServer(context.Background())
 	database := storetest.Open(t)
 	for _, transaction := range []struct {
 		name  string
