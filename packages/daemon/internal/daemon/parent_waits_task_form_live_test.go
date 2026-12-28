@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -124,10 +125,11 @@ func (c *taskForm) admit() {
 	c.admitPlannedChild(c.home, c.child)
 }
 
-// The child's merge applies, Dispatch verifies its close, and then a person reopens it: the next change starts after
-// the merge. The parent's waiting starts only on the verified close; then the reopen, and a replay of its event,
-// stop neither waiting, which was running when the child reopened (R22), nor unrelated, and the parent's close
-// stays refused for the open child.
+// The child's merge applies, the daemon closes the finished child and Dispatch verifies that close (S's order: the
+// driver reads the daemon's close and drives none), and then a person reopens it: the next change starts after the
+// merge. The parent's waiting starts only on the verified close; then the reopen, and a replay of its event, stop
+// neither waiting, which was running when the child reopened (R22), nor unrelated, and the parent's close stays
+// refused for the open child.
 func taskFormVerifiedCloseThenReopen(t *testing.T) {
 	c := newTaskForm(t, "task-form-verified-close-then-reopen", false, true)
 	c.admit()
@@ -139,10 +141,8 @@ func taskFormVerifiedCloseThenReopen(t *testing.T) {
 	c.passDeliveryCheck(c.childPull, "check")
 	c.landDeliveryPull(c.listener, "child-protected", c.childPull, true)
 	c.noteChild("child-merged")
-	c.waits("child-merged")
-	c.works("child-merged", unrelated, "unrelated", claim.RoleImplementer)
-	c.childBlocksClose("child-merged")
-	evidence := c.verifyClose(composedTeam{rig: c.home, issue: c.child.Key})
+	evidence := c.daemonClosed("child-verified-close", c.child.Key)
+	c.works("child-closed", unrelated, "unrelated", claim.RoleImplementer)
 	waiting := c.worker(c.home, c.parent.Key, claim.RoleTester)
 	resumed := c.workflow("waiting-after-verified-close", c.parent.Key)
 	c.assertStart(waiting, c.parent.Key, resumed.slot(t, "waiting"))
@@ -232,6 +232,8 @@ func taskFormManualClose(t *testing.T) {
 // Dispatch verifies the child's close and then the parent's; a person reopens the child. In a project of
 // DISPATCH_PARENT_STATUS_RULE_PROJECTS the reopen moves the closed parent to in_progress in the same write (R41), the
 // parent's close is refused for the open child again, and the daemon runs none of the parent's completed work again.
+// The one launch it may add is the retro that the delivery of own owes (Dispatch's generated/retro/<generation>/<own's
+// key> slot, one per delivering task: workflowstore/task_generated_roles.go:55-59), which no reopen cancels.
 func taskFormReopenClosedChild(t *testing.T) {
 	c := newTaskForm(t, "task-form-reopen-closed-child", true, true)
 	c.board.env = append(c.board.env, "DISPATCH_PARENT_STATUS_RULE_PROJECTS="+c.home.cfg.Project)
@@ -268,12 +270,56 @@ func taskFormReopenClosedChild(t *testing.T) {
 	c.noteChild("child-reopened")
 	composedCapture(t, c.name+"-child-reopened-parent-workflow.json", c.workflow("child-reopened-parent", c.parent.Key))
 	c.childBlocksClose("child-reopened")
+	ownKey := c.workflow("child-reopened-own", c.parent.Key).slot(t, "own").Key
+	owedRetro := func(launch string) bool {
+		task := launch[:strings.LastIndex(launch, "/")]
+		return strings.HasPrefix(task, "generated/retro/") && strings.HasSuffix(task, "/"+ownKey)
+	}
+	retros := func() []string {
+		var found []string
+		for _, launch := range c.taskLaunches(c.parent.Key) {
+			if owedRetro(launch) {
+				found = append(found, launch)
+			}
+		}
+		return found
+	}
 	c.holds(func() {
-		if got := c.taskLaunches(c.parent.Key); len(got) != len(launched) {
-			t.Fatalf("after the reopen of %s the daemon made %d task launches for the parent, %d before; want none of its completed work run again: %q",
-				c.child.Key, len(got), len(launched), got)
+		var again []string
+		for _, launch := range c.taskLaunches(c.parent.Key) {
+			if !slices.Contains(launched, launch) && !owedRetro(launch) {
+				again = append(again, launch)
+			}
+		}
+		if len(again) != 0 || len(retros()) > 1 {
+			t.Fatalf("after the reopen of %s the daemon launched %q for the parent (%q before) and the retro of own %d times; want no task of the plan run again and at most the one retro the delivery of own owes",
+				c.child.Key, again, launched, len(retros()))
 		}
 	})
+	if owed := retros(); len(owed) != 1 {
+		t.Fatalf("the parent's launches hold %d retros of own (%q); want the one generated/retro/…/%s launch the delivery of own owes", len(owed), owed, ownKey)
+	}
+}
+
+// daemonClosed waits for the daemon's own close of issue, which Dispatch verified, and returns that close's event.
+// S closes a finished child itself right after its merge (run s4tf-first3), so a case reads that close and drives none.
+func (c *taskForm) daemonClosed(label, issue string) string {
+	c.t.Helper()
+	var closed composedCloseState
+	testwait.WithinPolling(c.t, 2*time.Minute, testwait.Poll, label+": the daemon's verified close of "+issue, func() bool {
+		closed = c.readClose(label, issue)
+		return closed.State == "closed"
+	})
+	actor := scratchActor{Kind: "session", ID: dispatch.DaemonSession(c.home.cfg.Project)}
+	if closed.Disposition == nil || *closed.Disposition != "verified" || closed.Request == nil || closed.Request.Issue != issue ||
+		closed.Request.Actor != actor || closed.Request.RequestID == "" ||
+		closed.Request.Outcome != "closed" && closed.Request.Outcome != "already_closed" {
+		c.t.Fatalf("%s: the close of %s = %+v; want the daemon's own verified close", label, issue, closed)
+	}
+	if closed.Request.Outcome == "already_closed" {
+		return c.verifiedCloseEvent(issue, "", actor)
+	}
+	return c.verifiedCloseEvent(issue, closed.Request.RequestID, actor)
 }
 
 // holds runs check now and then once a second for taskFormHold; check fails the test itself.
