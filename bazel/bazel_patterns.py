@@ -271,10 +271,10 @@ def values(attribute):
     return tuple(attribute.get("stringListValue", ()))
 
 
-# What a flattened query prints for the gotags bazel/go/defs.bzl's _module_gotags gives an envoy
-# module test with no tags of its own: a select() of testhooks beside each .bazelrc configuration's
-# tag, printed as the values of every branch, testhooks once for each branch. No list written out
-# names testhooks twice (_module_gotags adds it only where it is missing).
+# A Go test that sets gotags is built with those in place of the configuration's, so one that needs
+# testhooks in every configuration takes a select() of testhooks beside each .bazelrc configuration's
+# tag. A flattened query prints that as the values of every branch, testhooks once for each branch. No
+# list written out names testhooks twice.
 BUILT_GOTAGS_SELECT_MARK = "testhooks"
 
 
