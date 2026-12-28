@@ -201,6 +201,7 @@ _TEST_MEMBERSHIP = {
         "norace",
         "on_request",
         "pg_stat",
+        "phrase_bound",
         "reads_rest_on",
         "references_access",
         "references_access_backlinks",
@@ -276,6 +277,7 @@ go_test(
             _TEST_MEMBERSHIP["issue_list_stream"] +
             _TEST_MEMBERSHIP["listing_blocks"] +
             _TEST_MEMBERSHIP["on_request"] +
+            _TEST_MEMBERSHIP["phrase_bound"] +
             _TEST_MEMBERSHIP["reads_rest_on"] +
             _TEST_MEMBERSHIP["references_access"] +
             _TEST_MEMBERSHIP["references_access_backlinks"] +
@@ -660,6 +662,22 @@ go_test_part(
         anchored(_TEST_MEMBERSHIP["cut_bounds"]),
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_cut_bounds_test.tsv",
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
+    deadline = 300,
+    shared = True,
+    tags = ["resources:memory:1400"],
+)
+
+# keep
+go_test_part(
+    name = "api_phrase_bound_test",
+    size = "medium",
+    timeout = "moderate",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(_TEST_MEMBERSHIP["phrase_bound"]),
+    ],
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     deadline = 300,
     shared = True,

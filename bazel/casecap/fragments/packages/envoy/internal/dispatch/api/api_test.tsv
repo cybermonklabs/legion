@@ -791,7 +791,6 @@
 ["TestAPersonsTokenRewordsAnAskItDidNotAsk"]	300
 ["TestAPersonsWriteOfAnotherWritersRunIsRefusedThoughItChangesNothing"]	300
 ["TestAPhraseSearchAtACutFindsOnlyTheVersionsThenThatHoldThePhrase"]	300
-["TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent"]	300
 ["TestAPinPastEveryVersionNumberAnswers404"]	300
 ["TestAPinnedAskPartShowsTheRevisionItNames"]	300
 ["TestAPinnedBlockCarriesItsFacts"]	300
