@@ -85,7 +85,7 @@ func TestAMissingOrRefusedBucketAfterAListingIsAFailedRead(t *testing.T) {
 		copied.refresh(t.Context())
 		requireNoList("a missing bucket", copied)
 		requireUnknownGauge("a missing bucket", copied)
-		if got := strings.Count(logs.String(), privateProjectsUnknownLine); got != 1 {
+		if got := strings.Count(logs.String(), documentedUnknownLine); got != 1 {
 			t.Errorf("two reads of a missing bucket logged the unknown state %d times, want once", got)
 		}
 		on = refused
@@ -100,7 +100,7 @@ func TestAMissingOrRefusedBucketAfterAListingIsAFailedRead(t *testing.T) {
 		on = writer
 		copied.refresh(t.Context())
 		requireNoList("a bucket still missing after a refused read", copied)
-		if got := strings.Count(logs.String(), privateProjectsUnknownLine); got != 1 {
+		if got := strings.Count(logs.String(), documentedUnknownLine); got != 1 {
 			t.Errorf("read failures in one log interval logged the unknown state %d times, want once", got)
 		}
 		if _, err := js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.PrivateProjectsBucket, Storage: natsgo.MemoryStorage}); err != nil {
@@ -120,7 +120,7 @@ func TestAMissingOrRefusedBucketAfterAListingIsAFailedRead(t *testing.T) {
 		unlisted := newCopy(&on, &clock)
 		unlisted.refresh(t.Context())
 		requireNoList("a refused read", unlisted)
-		clock = clock.Add(privateProjectsStale + time.Second)
+		clock = clock.Add(documentedStaleBound + time.Second)
 		unlisted.refresh(t.Context())
 		requireNoList("the refusal's backoff past the stale bound", unlisted)
 	})
@@ -134,7 +134,7 @@ func TestAMissingOrRefusedBucketAfterAListingIsAFailedRead(t *testing.T) {
 		copied.refresh(t.Context())
 		requireNoList("a refused read after a synced listing", copied)
 		requireUnknownGauge("a refused read after a synced listing", copied)
-		clock = clock.Add(privateProjectsStale + time.Second)
+		clock = clock.Add(documentedStaleBound + time.Second)
 		copied.refresh(t.Context())
 		requireNoList("the refusal's backoff past the stale bound", copied)
 	})
@@ -150,7 +150,7 @@ func TestAMissingOrRefusedBucketAfterAListingIsAFailedRead(t *testing.T) {
 		copied.refresh(t.Context())
 		requireNoList("a missing bucket after a synced listing", copied)
 		requireUnknownGauge("a missing bucket after a synced listing", copied)
-		clock = clock.Add(privateProjectsStale + time.Second)
+		clock = clock.Add(documentedStaleBound + time.Second)
 		copied.refresh(t.Context())
 		requireNoList("a missing bucket past the stale bound", copied)
 		create()

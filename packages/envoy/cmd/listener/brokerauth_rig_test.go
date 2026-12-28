@@ -102,9 +102,9 @@ func newBrokerRigWith(t *testing.T, options ...bus.ConnectOption) *brokerRig {
 	}
 }
 
-func (r *brokerRig) register(t *testing.T, sessionID string) {
+func (r *brokerRig) register(t *testing.T, sessionID string, projects ...string) {
 	t.Helper()
-	if err := r.deps.sessions.Put(sessionID, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
+	if err := r.deps.sessions.Put(sessionID, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, Projects: projects}); err != nil {
 		t.Fatalf("register %s: %v", sessionID, err)
 	}
 }
