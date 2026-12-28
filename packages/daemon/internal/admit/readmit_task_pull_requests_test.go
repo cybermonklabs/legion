@@ -3,11 +3,13 @@ package admit
 import (
 	"io"
 	"log/slog"
+	"reflect"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -105,4 +107,63 @@ func TestAReadmittedOrphanCarriesEachTasksPullRequest(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestAReadmittedOrphanCarriesItsOpenRequestAndDefectButNotItsCheck(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := migratedPool(t)
+	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	records := record.NewStore()
+	engine := workflow.New(records, workflow.Config{Project: testProject, Repositories: testRepositories,
+		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
+	const root, child, repo = "LEGION-210", "LEGION-211", "acme/widgets"
+	until := fixedNow.Add(-time.Minute)
+	parent := root
+	reasons := []record.Defect{
+		{Issue: child, Generation: 1, Kind: record.DefectKindRequest, Text: "Keep this request.", Role: record.RequesterPerson, Person: "smoke", ReportedAt: fixedNow},
+		{Issue: child, Generation: 1, Kind: record.DefectKindDefect, Text: "The widget leaks.", Role: claim.RoleTester,
+			Head: "1111111111111111111111111111111111111111", ReportedAt: fixedNow},
+		{Issue: child, Generation: 1, Kind: record.DefectKindCheck, Text: "Dispatch recorded failure result-1.", Check: "c-after", Result: "result-1", ReportedAt: fixedNow},
+	}
+	inTx(t, pool, func(tx pgx.Tx) {
+		for _, err := range []error{
+			seedPut(ctx, tx, records, record.Issue{Key: root, Repo: repo, DefaultBranch: "main", GitHubRepo: repo,
+				Tree: root, Project: testProject, Title: root, Phase: phase.Done, Generation: 1, Status: "done", LingerUntil: &until}),
+			seedPut(ctx, tx, records, record.Issue{Key: child, Repo: repo, DefaultBranch: "main", GitHubRepo: repo,
+				Tree: root, Project: testProject, Title: child, Parent: &parent, Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "B", LastDispatchSeq: 1}),
+			records.PutHandover(ctx, tx, record.Handover{Issue: child, Tree: root, Generation: 1}),
+		} {
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		ids := make([]int64, 0, len(reasons))
+		for _, reason := range reasons {
+			id, err := records.PutDefect(ctx, tx, reason)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ids = append(ids, id)
+		}
+		if err := records.CarryDefects(ctx, tx, child, 1, "", ids); err != nil {
+			t.Fatal(err)
+		}
+	})
+	request := reasonRow{generation: 1, kind: record.DefectKindRequest, role: record.RequesterPerson, carriedBy: 1, open: true}
+	defect := reasonRow{generation: 1, kind: record.DefectKindDefect, role: claim.RoleTester, carriedBy: 1, open: true}
+	check := reasonRow{generation: 1, kind: record.DefectKindCheck, result: "result-1", carriedBy: 1, open: true}
+	if rows := reasonRows(t, pool, child); !reflect.DeepEqual(rows, []reasonRow{request, defect, check}) {
+		t.Fatalf("premise: the reasons of %s = %+v, want the request, the defect and the check, each carried by generation 1", child, rows)
+	}
+	apply(t, pool, admission, "handover", intake.DispatchIssue{Key: child, ResolvedRepo: repo, Seq: 2, Type: "issue.updated",
+		Status: "todo", Title: child, Parent: root, Rank: "B", HandedOver: true, DaemonActor: true}, engine)
+	if got := issue(t, pool, child); got.Tree != child || got.Generation != 2 {
+		t.Fatalf("handed-over child = %s generation %d, want its own tree at generation 2", got.Tree, got.Generation)
+	}
+	request.carriedBy, defect.carriedBy = 2, 2
+	if rows := reasonRows(t, pool, child); !reflect.DeepEqual(rows, []reasonRow{request, defect, check}) {
+		t.Fatalf("the reasons of %s after its readmission as an orphan = %+v, want the open request and defect carried by generation 2 "+
+			"and the check still carried by generation 1", child, rows)
+	}
 }
