@@ -5,6 +5,8 @@ title: Merge window
 
 Set `DISPATCH_MERGE_WINDOW_APPROVAL_CHECK` and `DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID` before any repository's rules require the approval check they name, but not before `DISPATCH_MERGE_WINDOW_REPOS` names a repository: Dispatch refuses to start with them set and no repository named.
 
+`DISPATCH_MERGE_WINDOW_APPROVAL_CHECK` and `DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID` name the deployment's approval check: the name of a check run, and the GitHub App, by its id, whose run of it counts.
+
 Before enabling a repository in `DISPATCH_MERGE_WINDOW_REPOS`:
 
 - Grant the listener's App Merge queues read and subscribe it to `merge_group`: GitHub sends the event only to an App with both.
@@ -139,6 +141,17 @@ GitHub blocks a pull request that conflicts with the default branch until the co
 So a pull request that nothing holds, with a confirmed base conflict, every conflict question of its run answered and every fact of its own landing read, is published as that conflict, which does not fail the check, rather than as `Not judged`, unless the merge bot's facts are unread or the ready pull request of the highest rank at its head passes.
 Only the published verdict changes: the queue cap and the replay of unread facts still count the pull request as not judged.
 On a public repository, issue-link advice must read the same for a pull request of a private project's issue whose rank is read as for one with no issue, because the check is public.
+
+The merge bot's view keeps an answer only while the CI records that it rests on keep their version (`mergebot.TakeCache`, `cistore.RecordRevisions`).
+A spelling leaves the version once it is the bucket's MaxAge old, even before the server removes it, and the settler's read of the head leaves it out of its fold from the same moment.
+In the event serving mode an answer that rests on CI is not kept: no version guards it there, so each pass that judges the repository reads it again.
+For a snapshot read in the legacy serving mode, the view keeps an answer only if the watch's local generation stays unchanged across its results read; unrelated writes after that read do not invalidate it.
+
+A fact of the bot's that the pass cannot read, an issue's results or design gate whose read failed among them, makes each verdict it could change not judged.
+After a failed read of an issue's results or design gate the pass is due again by itself, since no input of the window moves when that read works again: 5 seconds after the pass ends at first, and at most a minute, or at the end of a mint hold that is later for a replica with no cached check token.
+No other unread fact sets such a retry.
+One of the snapshot's moves the input when its read works, and the pull request's own `ci`, which the bot reads at GitHub, is asked for again at the next pass that judges the repository.
+It then asks the conflict questions its verdicts need (64 to a request, four requests at once), judges each head (`mergewindow.Evaluate`), and posts changed verdicts.
 
 A changed pass clears the shared completed input before it posts, and only a complete pass writes it again, so neither a partial pass nor another replica skips a stale verdict.
 An evaluator must run and reach its database and GitHub to replace an existing failure with a success.

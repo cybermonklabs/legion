@@ -1512,6 +1512,10 @@ DAEMON_RELEASE_GATE_PROJECTS_RENDERER=/trusted/bin/render-projects \
   packages/envoy/scripts/daemon-release-gate.sh --deployment <owner/repo> [--deployment-ref <sha>] <commit>
 DAEMON_RELEASE_GATE_PROJECTS=/path/to/projects.json \
 DAEMON_RELEASE_GATE_PROJECTS_RENDERER=/trusted/bin/render-projects \
+  packages/envoy/scripts/daemon-release-gate.sh --deployment <owner/repo> [--deployment-ref <sha>] \
+  --project <KEY> --context <kube-context> --daemon <namespace>/<deployment> <commit>
+DAEMON_RELEASE_GATE_PROJECTS=/path/to/projects.json \
+DAEMON_RELEASE_GATE_PROJECTS_RENDERER=/trusted/bin/render-projects \
   packages/envoy/scripts/daemon-release-gate.sh --deployment <owner/repo> --clients [--dotfiles <dir>] <commit>
 packages/envoy/scripts/daemon-release-gate.sh --deployment <owner/repo> --listeners <commit>
 ```
@@ -1568,6 +1572,21 @@ answers `ahead` or `identical`, its line naming the rename; a pin built from any
 is refused by name and never compared. A revision label that is not a commit id, 7 to 40 lowercase
 hex digits, prints `UNKNOWN` and is never compared: GitHub's compare resolves any ref, so a label
 naming a branch (`main`) would compare as wherever that branch points now.
+
+With `--project <KEY>` it checks one project's daemon, both its pin and what runs.
+The pin's line says `<KEY> pins <revision>`.
+The gate then reads the Deployment that `--daemon` names in the cluster of `--context`, lists the pods its labels select, and judges the image digest that each pod reports for its container, never the image that the Deployment asks for.
+That line says `<KEY> (<namespace>/<deployment> in <kube-context>) runs <revision>`.
+
+| Verdict | When |
+| --- | --- |
+| `GATE OPEN`, exit 0 | The pin and every running pod carry `<commit>`. |
+| `GATE SHUT`, exit 1 | The pin or a running pod does not, so a new pin does not cover an old daemon. |
+| `UNKNOWN`, exit 3 | Nothing is shut, and something could not be read: the Deployment, its pods, or an image. A Deployment with no pod, a pod that is not ready, a pod with more than one container, a pod that reports no digest, an empty list of projects and a list without `<KEY>` are `UNKNOWN` too. |
+
+A missing or malformed `--daemon` or `--context` is a usage error, exit 2.
+The two are read only with `--project`.
+This mode also needs `kubectl` with `get` of that Deployment and `list` of the pods in its namespace.
 
 With `--listeners` it reads the listener pins the same way: envoy-cluster's `envoyImage`,
 dispatch's `listenerImage`, which that stack sets on its listener in place of `envoyImage`, the
@@ -2150,6 +2169,8 @@ checkouts' blocks for each statement and query, and exits 1 when this checkout r
 base for any of them or the two did not read the same queries. It prints numbers, query classes and
 salted query hashes only, never a query's words or an item's text. It is check `ce-placement-reads`
 of dispatch://INFRA-5540.
+`TestSearchReadsOnCorpus` stays selected in ordinary tests and reports its corpus-dependent skip when `DISPATCH_BENCH_DATABASE_URL` is unset.
+The exact package and test pair is classified in `database-skips.sh`; that skip is not an executed measurement or a passing comparison.
 
 ```bash
 DISPATCH_BENCH_DATABASE_URL=<copy> packages/envoy/scripts/search-reads-compare.sh <base-checkout>
@@ -3133,8 +3154,8 @@ measurement.
 ### The statement timings
 
 `internal/dispatch/benchtime` is the runner, and each package that owns statement texts carries
-its own `statement_timing_test.go`, all named `TestStatementTimings`: `internal/dispatch/refs`, `internal/dispatch/sessionanswers` and
-`internal/dispatch/legion/metrics`, whose one run takes a database `cmd/dispatch-seed` of `6fe28d84` filled and migrates it itself.
+its own `statement_timing_test.go`, named `TestStatementTimings`: `internal/dispatch/refs` and
+`internal/dispatch/sessionanswers`.
 `Pair` takes a named pair of statement texts with their arguments, runs `EXPLAIN (ANALYZE, BUFFERS)` of each alternately on one connection, reports planning plus execution as the median of runs 2 to 12, prints both plans and fails when the after text's median is not below the before text's.
 `Report` is that same two-sided reading with no bound, for a statement whose gain is real but smaller than the run-to-run spread of the parts it shares a statement with: the gate then sits on the piece whose text differs, as a pair of its own.
 `PairBuffers` reads the shared buffers of each side's top plan node, under the plan made for its values and under the generic plan, prints each count with its plan, and fails when the after text does not read fewer under each plan.
@@ -3146,6 +3167,9 @@ cd packages/envoy && DISPATCH_BENCH_DATABASE_URL=<seeded database> \
   go test -run TestStatementTimings -v -count=1 -timeout 90m \
   ./internal/dispatch/refs ./internal/dispatch/sessionanswers
 ```
+
+`bazel run //packages/envoy/internal/dispatch/refs:refs_measurements` and `bazel run //packages/envoy/internal/dispatch/sessionanswers:sessionanswers_measurements` run the same tests from Bazel, with `DISPATCH_BENCH_DATABASE_URL` from the shell; the refs binary also runs `TestExcerptStatementPlans`.
+Neither is a test target, so no test run selects them, and `refs_test` and `sessionanswers_test` leave these tests out with `-test.skip` (`go_test_by_hand`, `docs/testing/bazel-test-tools.md`).
 
 A statement whose gain needs a table a migration of this release adds has no such pair, because one schema cannot hold both sides of it.
 `Before` and `After` measure one side of such a statement alone, with its plan and no bound, each line naming the side it read: the after side on a database at this release's schema, the before side on one migrated from the release before it.
@@ -3223,6 +3247,7 @@ Each recount runs under a bound of 3 hours rather than its own, so it is timed t
 the refresh of the issues' state rows, then the issue's group, the window kinds' group and each not-indexed kind's.
 After the recount of each state it checks that the kept counts and `main`'s two statements answer the same rows in one snapshot, for the state's configured identity (the new one from `embedder` on).
 It drops the database before the next scale.
+`bazel run //packages/envoy/internal/dispatch/embedqueue:embedqueue_measurements` runs the same test from Bazel against the server `DISPATCH_COVERAGE_SCALE_URL` names in the shell; it is no test target, and `embedqueue_test` leaves the test out with `-test.skip` (`go_test_by_hand`, `docs/testing/bazel-test-tools.md`).
 
 It runs as a Job in the cluster's `builds` namespace, never in an issue pod.
 It starts a Postgres of its own on 127.0.0.1:5433 with `legion-testpg ensure`, where an issue pod's own test server already listens,

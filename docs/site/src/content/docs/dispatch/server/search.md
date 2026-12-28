@@ -143,6 +143,8 @@ Coverage deltas avoid making every write contend on the same counter row.
 The recount runs on a timer and checks source rows to include writes made with triggers disabled or under `session_replication_role = replica`; window kinds are counted from their embedding rows, not rebuilt from owners.
 After such writes, the report can count too many or too few items until the next recount ends.
 A change to the window recount's index predicates or regex form requires rebuilding the matching indexes.
+A change to the window kinds or to their blank test (`windowItems`) also owes a migration that replaces `search_coverage_count_embeddings`, which repeats both.
+A migration that changes `issue_embedding_text` or `issue_embedding_spec` must, in the same release, refresh every row of `search_coverage_issues` and empty `embedding_issue_sources`: both record the inputs of that text, not the functions that make it.
 Group window classes by kind position rather than kind so grouping cannot use the order of a kind index.
 The report names unindexed kinds separately so a reader does not mistake them for covered kinds with nothing left to embed.
 Keep the window-kind regex without a common fixed prefix so a btree on kind cannot select the recount's rows.
@@ -222,7 +224,7 @@ A database that ranks with the built-in text search moves to BM25 once its serve
 
 2. Restart the server, then restart Dispatch.
    The boot creates the extension.
-   Where Dispatch's login may not, the boot logs the statement `CREATE EXTENSION pg_textsearch WITH SCHEMA public`: an administrator runs it in Dispatch's database, then restarts Dispatch once more.
+   Where its login may not, the boot logs `CREATE EXTENSION pg_textsearch`, which an administrator runs in Dispatch's database before one more restart of Dispatch.
    Where the server refuses the extension for another reason, such as a lock timeout, the boot's line `dispatch: keyword search ranks with PostgreSQL's built-in text search` gives the refusal as its `reason`: mend that, then restart Dispatch again.
 
 3. Wait, in a `worker` process's log, for `dispatch: keyword search ranks with BM25`, or for `dispatch: this process ranks with BM25 now`, whose move the next boot ends.

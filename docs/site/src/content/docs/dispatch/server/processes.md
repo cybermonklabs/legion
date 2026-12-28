@@ -29,6 +29,9 @@ It must be a person's own Send or Aside, not one an agent wrote for them, on no 
 Dispatch sends that shape with `connected_only` (`isSessionSwitch` in `api/messages.go`, enforced in `api/relay_message_intent.go`), because queuing it would change a stopped session's model at an unknown later time.
 
 - One `worker` process publishes the events outbox at a time, and another takes over once its hold lapses or is released.
+  One that is killed is replaced once its hold lapses, six seconds after its last renewal;
+  one whose NATS stays down for three seconds, or whose failed sends meet a connection that does not answer a probe, or whose expiry pass finds by a probe a connection that does not answer (a probe made two seconds after the last one that answered, or as the pass ends when the pass reports a failure or ran two seconds or longer), or whose handover of a kept copy, in a scan batch or the fallback pass, fails a read or its forward and finds by a probe a connection that does not answer, with no failed send needed for either, releases the hold too.
+  One that finds its hold lost releases it as well, which stops its renewal and deletes the row only while the row still names it.
   An outbox publish can repeat if its holder dies after NATS acknowledges it but before Postgres records it.
   JetStream's message-id deduplication lasts only `DeliveryDuplicateWindow`; it is not an exactly-once guarantee across crashes or ledger loss.
   A role claim's drain can run before an outbox keep reaches the lane; an edge claim starts no drain, so the copy can wait for a later handover while the holder receives newer events.
@@ -51,6 +54,9 @@ Dispatch sends that shape with `connected_only` (`isSessionSwitch` in `api/messa
   Judge the shared route roster's expiry by the database's clock, so that processes whose host clocks differ agree on whether a stored answer is fresh.
   Session cookies, the sign-in state and the merge-group cancel worker's claims are judged by each host's own clock, so keep the hosts' clocks synchronized.
 
+- Times that one process writes and another compares come from the database's clock, never a host's:
+  an issue's `claimed_at`, an ask's answer time (the answer route's and a carried approval's, the `created_at` of the `ask.answered` event beside it) and the "snooze must be in the future" check, as the delivery claims' lease, the route roster's age and the GitHub rate limits are.
+
 - The keyword fill stays on one holder because it pauses for slow answer reads on that holder's own process; taking a lease per batch would let it escape that pressure by moving to another process.
 
 - <a id="parent-status-repair"></a>The parent status repair reopens each closed issue of a listed project with an open descendant, and changes no links.
@@ -69,10 +75,20 @@ Dispatch sends that shape with `connected_only` (`isSessionSwitch` in `api/messa
   Provision the stream before starting Dispatch, normally by starting a shared listener on that bus.
   The metric `envoy_dispatch_nats_stream_missing` is `1` when it is missing and `0` when present, keeps its last value while NATS is down, and has no sample before the first read that could tell or while the last read that reached NATS could not, and no metric family when NATS is disabled.
 
+- A [sign-in issuer](/legion/dispatch/server/identity/) or [service-account issuer](/legion/dispatch/server/credentials-and-scopes/#bearer-credentials) that cannot be reached is discovered in the background.
+  Until then only what needs it answers `503`.
+  `/healthz` reports `nats`, `missing_streams`, `signin` and `service_tokens`, and none of these fields fails the probe.
+  `missing_streams` is `[]` when the last accepted stream read found `ENVOY_NOTIFICATIONS`, `["ENVOY_NOTIFICATIONS"]` when it found no stream, and `null` when presence is unknown or NATS is disabled.
+
 Document rooms use Postgres, not NATS, so a bus outage alone does not stop room sync.
 Yjs updates commute, so admitted appends from different processes can converge through stored history without a message-bus relay.
 A browser's edit from a room behind a compaction is usually still accepted, because the fold keeps every item the edit builds on.
 Room sync takes membership from the named listener connections, not `server_processes`: a registered process can be draining or reconnecting and unable to hear, which would make queries wait out `roomQueryWait`.
+
+- **Edits.**
+  Every durable change notifies `dispatch_doc_head` (`{"r": artifact id, "v": head, "p": process id}`) and `dispatch_doc_changed` (the bare artifact id, which the earlier build reads) from inside the transaction that wrote it.
+  Every other process that holds a room of the document reads the stored rows its room does not hold from `doc_updates` and applies them as one batch.
+
 The awareness relay observes each room directly because ygo's outbound lane keeps only its latest awareness blob, which can replace another client's change before it crosses processes.
 Each `api` process needs its own live-view notifications and recomputation because it serves its own browser connections; sharing that work would require a cross-process cache.
 Store each build's dashboard assets in Postgres so a process of another build can serve the content-hashed chunks an open tab requests during a roll or rollback.
@@ -109,7 +125,10 @@ Increase database capacity before starting processes whose combined connection d
 Use direct PostgreSQL connections rather than a transaction-mode pooler.
 A lease that a loop holds for a pass (`duty.Exclusive`) is a session-level advisory lock tied to one backend, while [transaction pooling](https://www.pgbouncer.org/features.html) can assign the next transaction to another backend and does not support session advisory locks or `LISTEN`.
 
-`maxConnAge` retires reused HTTP connections so new processes receive traffic.
+A test process given `DISPATCH_TEST_POOL_BUDGET`, which a real deployment's start refuses, opens no more connections than that budget, each pool scaled toward the smallest size that still serves its callers (`store.ScaledPoolSizes`), so that the processes a test suite starts fit a test server smaller than production's sizes need (`cmd/dispatch/connection_ceiling_test.go`).
+
+**A connection is closed after its next response once it is 60 seconds old** (`maxConnAge`, `cmd/dispatch/conn_age.go`):
+that retires reused HTTP connections, so new processes receive traffic.
 `maxConnAge` redistributes load rather than draining shutdown: Go's HTTP server disables keepalive reuse when `Shutdown` begins.
 It does not retire a hijacked WebSocket or close an idle connection.
 A client can race an idle connection's close; a proxied `POST` can then receive `502`, so a failed answer does not establish whether a write ran.
@@ -144,7 +163,8 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
 
 - **Query values and opaque tokens** (a cursor, a `kind`, an enum value in a query): reader-first.
   The release that reads a new value or token shape ships before the release that sends or mints it, so an older server does not have to guess what the new value means.
-  On a route whose query Dispatch decodes against its declaration, a new query key is reader-first too, because an older build refuses a key that the route does not declare (`400 QUERY_KEY_UNKNOWN`); it ignores a request header, so the agent history probe opts in with one.
+  On a route whose query Dispatch decodes against its declaration, a new query key is reader-first too, because an older build refuses a key that the route does not declare (`400 QUERY_KEY_UNKNOWN`), unless the client answers that refusal with a read that the older build serves, as the `dispatch` command does for `reference` on a project's documents (`listProjectDocuments`).
+  An older build ignores a request header that it does not know, so the agent history probe opts in with one.
 
 - **Socket frames.**
   A subscribe frame's `resume` must refuse members it does not understand rather than ignore them, because dropping part of a resume token can restart a view at another point.
@@ -174,20 +194,23 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
 - **Stored documents: renderings.**
   A renderer change and a reference-grammar change are reader-first too, so an unchanged document is not versioned merely for a different rendering and a rewrite preserves references to unknown node kinds.
 
-- The document socket's creation bound makes a newer page read-only soon after a rollback where the page can create an element with a higher `since` than any that a live process creates.
+- **Stored documents: the document socket.**
+  The document socket's creation bound makes a newer page read-only soon after a rollback where the page can create an element with a higher `since` than any that a live process creates.
   In production, a revoked socket attempts a `4412` (`DOC_ADMISSION_REVOKED`) close, waiting at most one second for the frame in flight; if the close frame cannot be written in that time, the peer receives none and reports `1006`.
   The provider reconnects on either code and syncs again, so that second bounds the close-frame attempt, not how long a slow peer takes to receive queued bytes or finish syncing.
 
 - **Stored documents: the test of a revoked slow page.**
   Measure the revoke on the server, not by the time a stalled peer finishes draining its TCP receive window: the latter depends on the host's TCP pacing, a few kilobytes for each zero-window probe and about 200 ms between probes on a loaded runner.
-  Do the test's database work before waiting for a stalled write, revoke as soon as one is seen, and find the write in flight from the socket's record afterwards: a stalled write can return while the page's kernel still takes bytes.
+  Do the test's database work before waiting for a stalled write, and hold that write from returning until the page reads (`serverSocket.holdReturn`): a stalled write can return while the page's kernel still takes bytes, and the revoke would then find no frame in flight.
   Judge which frames came after the revoke by the connection's own frame count, not by write times, so that the order of the revoke and the frames decides.
+  Give the close frame the test's give-up (`CloseFrameTimeout`) instead of production's one second, because a loaded runner can take longer than that to drain the stalled frame, and the page would then read `1006`.
 
 - **Stored documents: ygo's encoding.**
   Deploy an encoding-changing ygo upgrade with no incompatible server running: once the new writer starts, a server that cannot decode its updates is already too old for reader-first staging to protect it.
   A two-build test of already deployed encodings does not prove that upgrade safe.
 
-- Once any build has written a version as a delta row, the lowest build a rollback can go to is the first release that carries migration `20261222010750_server_processes_version_forms`: a build before it reads a delta row as a file version, since a row with no `markdown` is a file version to it.
+- **Stored versions.**
+  Once any build has written a version as a delta row, the lowest build a rollback can go to is the first release that carries migration `20261222010750_server_processes_version_forms`: a build before it reads a delta row as a file version, since a row with no `markdown` is a file version to it.
   Read version text only through `internal/dispatch/versions`: a delta row holds no `markdown`.
   Put each new compatibility registration in a table of its own without a foreign key to `server_processes`, as version forms and rank lock order are, because a new column or such a key would lock the registry and wait for heartbeats.
   Keep version-form metadata separate from `artifact_versions` to avoid an `ALTER TABLE` lock that queues behind older readers; a foreign key would also lock that existing table.
@@ -256,8 +279,14 @@ Bazel's fixed test stamp preserves build caching; reading the checkout's real co
 The stamp is a commit that no release has, so every row still tells this tree from each release.
 [Testing Dispatch across builds](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/compatibility-testing.md) gives the commands.
 
+The cacheable targets (`dispatch_twobuild_previous_test` and `dispatch_twobuild_same_test`) declare this tree's side instead, so their key holds what it runs and no fact of the checkout or of git: `ENVOY_TEST_BINARIES` hands `cmdtest.BuildStamped` and `cmdtest.Build` their Bazel builds of `envoy-dispatch`, and of `envoy-dispatch-rank-cutover`, the delivery-rank cutover row's stamped build; `DISPATCH_CURRENT_CLI` names the `dispatch.js` of `//packages/envoy-client:dispatch_cli_bundle`, `DISPATCH_CURRENT_BROKER` names `//packages/envoy/cmd/cipherd:cipherd_twobuild` for the forward-repair broker, and `DISPATCH_CURRENT_COMMIT` is the commit the stamped server carries and the rows read as this tree's (`twoBuildCurrentSource` in `twobuild_consumption_test.go`).
+That commit is a constant of the BUILD file, `1111111111111111111111111111111111111111`, which names no release, so every row still tells this tree from each release; a commit read from git would give each commit a key of its own.
+
 A protection in the server's code, such as a generation, a hold or a lock, works fully only after builds that lack it have left, so avoid changing the guarded shape during the release that introduces it.
   For example, a build from before migration `20261225072844` does not check the lease generation that three loops check before they write ([Dispatch's architecture record](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/ARCHITECTURE.md)), so while a roll from it runs, a late write of its processes, or of a process that one of them took a lease from, still commits.
+
+Generation 9's retention durable covers every notification subject, including the GitHub continuous integration references and receipts that sessions read on their usual consumer.
+An owning build leaves a stream stamped with a higher generation than its own as it is (`keepStream`).
 
 ## Native GitHub cost receipts
 

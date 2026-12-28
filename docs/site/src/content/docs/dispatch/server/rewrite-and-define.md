@@ -21,6 +21,9 @@ The browser's `DEFINE_BOUND_MS` is shorter than the server's `DefineBound`, to l
 A read from an older server without a state cannot finish a request that was already pending.
 The write that settles a side question runs on the server's lifetime, because the Define's deadline can end the send.
 
+The worker can no longer change the definition once a new worker claims it.
+Before it sends another model call, the worker checks that the person can still read the subject and that it is in the same project.
+
 For a provider error status, Define omits the provider's response text because it can contain an address or credential.
 
 ### One pacer per deployment

@@ -141,11 +141,14 @@ Dispatch answers a delivery view with:
   frame sent.
 
 An events subscription first receives `events_start` with the decimal id it starts after and
-`replay_complete`, then `event` frames with their id and event. A page that has no cursor adopts
-`events_start.since`, so the next subscription resumes without a gap. `replay_complete` is true
-when the subscription resumed from an id at or below the log's head: Dispatch replays every event
-after it, so the page refreshes only what those events change. It is false with no resume, and for
-a resume above the head (a log that was reset), whose replay cannot cover the gap: then the page
+`replay_complete`, then `event` frames with their id and event. A page that has no cursor or whose
+replay is incomplete adopts `events_start.since`, even when it is lower than its old cursor, so the
+next subscription resumes without a gap. `replay_complete` is true
+when the subscription resumed from 0 or from an event the log still holds, and the replay is
+within its bounds: Dispatch replays every event after it, so the page refreshes only what those
+events change. It is false with no resume, for a resume whose event the log does not hold (a log
+that was reset, or a database that was restored to before that event), and for a replay past its
+bounds, none of which can cover the gap: then the page
 refreshes everything it holds but the per-source question-map bindings, the
 `GET /api/v1/references/questions` read of an ask, a comment or a message, which says only which
 document a text no read named belongs to. The map of each shown document is refreshed, and so are
@@ -230,7 +233,7 @@ The merge window posts a `merge-window` check at the head of each open pull requ
 A merge that would add a conflict to a ready pull request of higher delivery rank must wait.
 For priority outside the queue, a pull request must not belong to an issue in Backlog.
 A standing review must approve its current head, or an earlier commit from which only verified merges of the default branch lead to the head.
-See [the merge-window check](/legion/dispatch/server/merge-window/#the-merge-window-check-run) for approved reviews, trusted approval checks, and queue protection.
+See [the merge-window check](/legion/dispatch/server/merge-window/#the-merge-window-check-run) for approved reviews and queue protection, and [`DISPATCH_MERGE_WINDOW_APPROVAL_CHECK`](/legion/dispatch/reference/configuration/#dispatch_merge_window_approval_check) for trusted approval checks.
 The window reads the same delivery-rank order as `POST /api/v2/delivery-rank` in the [HTTP API reference](/legion/dispatch/reference/api/).
 
 An issue's own rank is its board rank compared as bytes, the smaller higher, then its creation

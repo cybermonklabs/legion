@@ -10,6 +10,7 @@ A redelivery carries the original `X-GitHub-Delivery`, and the listener makes th
 So redelivering a delivery adds no second copy of an envelope that reached `ENVOY_NOTIFICATIONS` within the stream's duplicate window, but for a CI reference or receipt whose webhook secret has changed since.
 
 A delivery that the listener refused with a 4xx is asked for again too, because what the listener cannot take now it may take later.
+If no attempt is `OK`, the next request becomes due after nine tenths of an interval that doubles from 2 minutes up to 60 minutes, or sooner for a `pull_request` or a `workflow_run` near the end of its 72 hours.
 The sweep skips a delivery whose GUID the bucket cannot hold as a key, because an error there would fail every sweep for as long as GitHub lists the delivery.
 A delivery that waits for its next request can have left the part of the listing that a sweep reads, so the sweep reads its own index of due deliveries too.
 While it owes older pages, the server's sweeps take turns between the newest attempts and those pages, so that neither takes the whole listing budget sweep after sweep.

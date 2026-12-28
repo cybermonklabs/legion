@@ -550,7 +550,7 @@ application routes, `/healthz` and those routes answer `503 NOT_READY`, a body w
 fields below; `/readyz` says why. After that, `/healthz` answers `200` when Postgres answers:
 
 ```json
-{"ok":true,"db":true,"nats":null,"missing_streams":null,"files":null,"signin":null,"service_tokens":null,"github":null,"commit":null,"fleet_commit":null,"schema_version":20261221120305,"outbox_publisher":false,"idempotency_keys":true}
+{"ok":true,"db":true,"nats":null,"missing_streams":null,"files":null,"signin":null,"service_tokens":null,"github":null,"commit":null,"fleet_commit":null,"schema_version":121,"outbox_publisher":false}
 ```
 
 - `ok` is whether this server can serve requests, the same as `db`.
@@ -558,7 +558,7 @@ fields below; `/readyz` says why. After that, `/healthz` answers `200` when Post
   `db: false`.
 - `nats` is whether NATS is connected, or `null` when NATS is turned off. A server serves while NATS
   is down, so it never decides `ok` or the status, and a NATS that stops answering without closing
-  the connection reads `false` within three seconds.
+  the connection reads `false` after about two to three seconds.
 - `missing_streams` is `[]` if the last stream read found `ENVOY_NOTIFICATIONS` and `["ENVOY_NOTIFICATIONS"]` if it confirmed the stream was missing.
   It is `null` when presence is unknown or NATS is turned off.
   It reports a cached result and does not decide `ok` or the status.
@@ -640,9 +640,9 @@ the pass ends, in place of the attempt before it. A pass records nothing when it
 nothing and met no failure: for example, the sweep before NATS connects, an architecture import
 with no source to read, or a delivery reconcile with no delivery settings, no pull request to read
 again and no repository a project defaults to. While a server runs the delivery intake,
-a push of a source's branch imports that source at once, and the architecture import leaves out a
-source whose latest sync succeeded within the hour, so while pushes keep every source synced its
-newest attempt can be any age on a healthy server. The intake counts as running
+a push of a source's branch imports that source at once, and the architecture import reads a
+source only once an hour has passed since its last successful sync, so while pushes keep every
+source synced its newest attempt can be any age on a healthy server. The intake counts as running
 from its start, before it reaches NATS, so while NATS is out of reach a source is read once its
 hour has passed. Where no server runs the intake, as without NATS, each pass reads every enabled
 source. A pass that the server's shutdown cut short records nothing either. The same reads made
@@ -720,7 +720,6 @@ counts.
 
 `GET /metrics` needs no credential either, so whoever reaches the server's HTTP port can read it.
 It serves counters and gauges in the Prometheus text format.
-No deployment configuration in this repository scrapes it.
 `envoy_dispatch_outbox_publish_failures_total` counts each destination of an event publish that
 was not reached, labelled `reason`. `denied` is a publish NATS refused under the server's own
 grant, `refused` one NATS refuses however often it is retried, `holder` a copy the outbox holds
@@ -743,18 +742,20 @@ counted here too, and logged at INFO (`dispatch outbox: an expired copy waits fo
 holder`); a mention's fallback copy held in them counts with the failures above, as `holder`. An
 event that reaches the dead-letter threshold logs at ERROR however it was held.
 
-A copy of a comment's mention waits until every earlier event of its issue or document that its recipient may
+A copy of a comment's mention waits until every earlier event of its issue that its recipient may
 take first has been published, so the recipient takes them in order. The recipient is the
 mentioned session, or, for a mention Dispatch publishes for a role no live session holds, that
 role: such a copy waits behind an earlier event the outbox still owes the issue's topics, any
 session, or the role itself, and, where the listener keeps the copy, the first session that holds
-the role live takes the role's kept copies in the order they were kept. When NATS is configured, `envoy_dispatch_outbox_fallback_copies_held` counts the copies
-the outbox holds for a mention whose send did not settle (0 a minute after NATS is lost, though copies still wait), and
+the role live takes the role's kept copies in the order they were kept. The wait has no limit, so
+it shows. When NATS is configured, `envoy_dispatch_outbox_fallback_copies_held` counts the copies
+the outbox holds for a mention whose send did not settle, and
 `envoy_dispatch_outbox_fallback_copy_held_oldest_seconds` is how long the oldest has waited.
-Only a process whose roles include `worker` reports these gauges. They carry no label: an issue key is private,
-and anyone who reaches the port reads this endpoint. A copy that one process sees wait a minute logs one WARN
-that names the owner, the earlier event and that event's last publish error. The cause is what
-keeps the earlier event unpublished, such as a failed publish or a hold for its role's holder.
+These gauges carry no label: an issue key is private, the number of owners has no bound,
+and anyone who reaches the port reads this endpoint. A copy that waits a minute logs one WARN
+that names the owner, the earlier event and that event's last publish error. The cause is the
+earlier event's failed publish, which logs `dispatch outbox: publish event` at ERROR at each
+attempt and counts in `envoy_dispatch_outbox_publish_failures_total`.
 
 Four more counters count events worth watching.
 `envoy_dispatch_document_replacements_unguarded_total` counts the whole-document uploads that
@@ -1584,7 +1585,7 @@ is. Dispatch judges every recorded migration again before each one it applies, s
 finds such a row only then, because another server recorded it meanwhile, stops before that
 migration and keeps the ones it applied. A refused database that ran another branch's or an earlier
 commit's migration, or an edit of one, and need not keep its data, such as a test or preview database, is reset: drop it,
-create it empty, install the `vector` extension where the server's login may not, and migrate it from the release's newest baseline, with `envoy-dispatch migrate`
+create it empty, install the `vector` extension and create the role `dispatch_reader` where the server's login may not, and migrate it from the release's newest baseline, with `envoy-dispatch migrate`
 or a start with the step off. This includes a
 fresh preview or development database that a newer build created, where that build recorded as
 applied a text that the older build's file neither is nor names: the older build refuses it, and you

@@ -106,6 +106,7 @@ var (
 	DecisionBlockInBody         = both("DECISION_BLOCK_IN_BODY", http.StatusBadRequest)
 	DecisionChanged             = both("DECISION_CHANGED", http.StatusConflict)
 
+	// DecisionsAreNodes stays for good, because a client can always try to create a decisions document.
 	DecisionsAreNodes      = both("DECISIONS_ARE_NODES", http.StatusConflict)
 	DeleteContended        = both("DELETE_CONTENDED", http.StatusConflict)
 	DeliveryNotConfigured  = both("DELIVERY_NOT_CONFIGURED", http.StatusNotFound)
@@ -481,7 +482,7 @@ var (
 	KeyInFlight  = both(contracts.IdempotencyKeyInFlight, http.StatusConflict)
 	KeyCommitted = both(contracts.IdempotencyKeyCommitted, http.StatusConflict)
 	KeyInvalid   = both(contracts.IdempotencyKeyInvalid, http.StatusBadRequest)
-	// A request-body ID whose producer holds the complete ID needs no prefix expansion.
+	// IDAmbiguous is no answer for an ID in a request body, because its producer holds the complete ID.
 	IDAmbiguous    = both(contracts.IDAmbiguous, http.StatusConflict)
 	SignInRequired = both(contracts.DispatchSignInRequired, http.StatusForbidden)
 	LoginChanged   = both(contracts.DispatchLoginChanged, http.StatusConflict)

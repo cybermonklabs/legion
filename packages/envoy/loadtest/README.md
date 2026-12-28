@@ -157,7 +157,7 @@ same step before and after its change, and compares the two rows.
 | `cluster/manifests/drive.yaml` | The Job the open-documents drive runs in on the cluster copy: one pod of 4 CPUs and 8Gi, apart from the runner (Open documents, below) |
 | `cluster/render-nats.sh`, `cluster/nats-values.yaml`, `cluster/nats-2.15.1.tgz` | The render of `manifests/nats.yaml` from the chart's archive, vendored here so that no render downloads it and checked against its published sha256 before helm reads it, and from its values, with every image pinned by digest |
 | `cluster/replay-residual.md` | What the replay on the copy does not reproduce: `loadgen codepaths -residual-notes` lists it under each replay's residual |
-| `cluster/cluster.test.sh` | The test of `cluster.sh`. It fakes `kubectl`, `gh`, `curl`, `go`, `git`, `uv`, `dispatch`, `hostname` and `sleep` and needs no cluster: `cd packages/envoy && bash loadtest/cluster/cluster.test.sh <part>`. From `packages/envoy`, `bash loadtest/cluster/cluster.test.sh --parts` lists `refusals`, `path`, `typing`, `open-docs`, `units`, `daemons`, `waits` and `render` (which needs the pinned Helm on `PATH`). With no part or an unknown one, the harness exits 2. To run every part, each alone, and fail if any part fails, run from `packages/envoy`: `rc=0; for p in $(bash loadtest/cluster/cluster.test.sh --parts); do bash loadtest/cluster/cluster.test.sh "$p" \|\| rc=1; done; [ "$rc" = 0 ]` |
+| `cluster/cluster.test.sh` | The test of `cluster.sh`. It fakes `kubectl`, `gh`, `curl`, `go`, `git`, `uv`, `dispatch`, `hostname` and `sleep` and needs no cluster: `cd packages/envoy && bash loadtest/cluster/cluster.test.sh <part>`. From `packages/envoy`, `bash loadtest/cluster/cluster.test.sh --parts` lists `refusals`, `path`, `typing`, `open-docs`, `units`, `daemons` and `waits`. With no part or an unknown one, the harness exits 2. To run every part, each alone, and fail if any part fails, run from `packages/envoy`: `rc=0; for p in $(bash loadtest/cluster/cluster.test.sh --parts); do bash loadtest/cluster/cluster.test.sh "$p" \|\| rc=1; done; [ "$rc" = 0 ]` |
 | `vm/vm.sh` | The load test on the deployment of virtual machines (Running on the deployment, below) |
 | `vm/sample.sh` | The sampler that runs on a load-test VM: one reading per watched container from its cgroup v2 files, and one for the machine from `/proc`, every `-i` seconds. `loadgen vm-sample` embeds it and sends it on ssh's standard input, so a VM needs nothing installed. |
 | `vm/vm.test.sh` | Credential and private-name protection tests of `vm.sh`. It fakes `ssh`, `docker`, `curl`, `psql`, `nc`, `loadgen`, `sleep` and the profiling tunnel's `ssh -N -L`, and needs no VM, no instance and no network. It runs in parts: `bash loadtest/vm/vm.test.sh --parts` prints them, and `bash loadtest/vm/vm.test.sh` with no part prints the loop that runs them all, each alone. A part runs the shared setup and its own cases in a temporary directory of its own, so parts can run beside each other: `cd packages/envoy && bash loadtest/vm/vm.test.sh <part>` |
@@ -427,7 +427,7 @@ value but `--heap-samples` and `--replay`, which take none.
 | `--schedule` | none | The load over the window, `<factor>x:<duration>,...` (Load schedule and recovery, below). |
 | `--recovery-ref-p99` | the last three recovery windows | Only with a `--schedule` that has a drop: the reference request p99, in ms, of the recovery criterion (Load schedule and recovery, below). |
 | `--live-resume` | `0` | `1`: each live socket reconnects as the dashboard does, subscribing with `resume: {since: <last id>}`, and its reconnects are measured (The restart scenario, below). |
-| `--live-stale` | `0` | Of the `--live` sockets, how many reconnect once at the restart with `since = max(id) - 12600`. Needs `--live-resume 1`, `--restart-at` and an event log of at least 12,600 rows (`stack.sh seed --min-events 13000`). |
+| `--live-stale` | `0` | Of the `--live` sockets, how many reconnect once at the restart with `since` the event 12,600 rows below the newest. Needs `--live-resume 1`, `--restart-at` and an event log of at least 12,601 rows (`stack.sh seed --min-events 13000`). |
 | `--restart-at` | none | A Go duration into the window, less than `--duration`: `stack.sh restart-dispatch` runs then. |
 | `--mention-frac` | `0` | The share of comment writes (`comment`, `anchored`, `reply`) that mention `--mentions` live sessions, 0 to 1. |
 | `--mentions` | `3` | The sessions each such comment mentions: 1 to 10, and fewer than `--sessions`. |
@@ -1126,7 +1126,7 @@ The seed content does not depend on the clock. Each issue's text comes from a ge
 its project and number.
 
 **The event-log extension.** A stale socket of the restart scenario resumes 12,600 events behind
-the head, so the log has to hold at least that many. The issue and comment seed writes 10,004
+the head, so the log has to hold at least 12,601 rows. The issue and comment seed writes 10,004
 events, and the reference seed one more per target version and source document. `--min-events N`
 clones `comment.created` events, as test data, until the log holds N rows: the seed's comment
 events in id order, from the first one again when more are needed, each clone a new row on its
@@ -3501,7 +3501,7 @@ A subscription's `events_start` says `replay_complete` true only when Dispatch r
 event after the resume it was sent. `internal/dispatch/api/live_events.go` (`maxLiveReplay`,
 `maxLiveReplayBytes`) replays at most 3000 events whose encodings, display trees included, total
 at most 16 MiB; past either bound it replays nothing and says false, as it does for a
-subscription that named no resume and for a resume above the head of a log this one replaced.
+subscription that named no resume and for a resume whose event the log no longer holds.
 The bounds limit the memory and the work of one replay, not a span of time: how many events
 commit in a minute varies.
 
@@ -3510,12 +3510,13 @@ stream, above) is refused before the window: its streams are read without resumi
 
 ### Stale sockets (`--live-stale`)
 
-The first K sockets (0 to K − 1) subscribe once with `since = max(id) − 12600`, the head read just
-before the dial less 12,600: a tab that comes back after an hour at the outage night's 3.5
+The first K sockets (0 to K − 1) subscribe once with `since` the event that has 12,600 rows above it,
+read just before the dial: a tab that comes back after an hour at the outage night's 3.5
 events per second. They do it at their first reconnect that starts after `stack.sh
 restart-dispatch` has begun, and resume from their last id at every other reconnect.
-Event ids have gaps, so that `since` can cover fewer than 12,600 rows. `loadgen run` refuses
-`-live-stale` when the event log holds fewer than 12,600 rows; `stack.sh seed --min-events 13000`
+The cursor is counted in rows because each start of Dispatch raises the event ids to the database's
+clock, so a distance of ids can cover a handful of rows. `loadgen run` refuses
+`-live-stale` when the event log holds fewer than 12,601 rows; `stack.sh seed --min-events 13000`
 gives it more (The seed, above).
 
 ### The refetch
@@ -4199,8 +4200,8 @@ sampler has `xid_holds` null, and its row is all `-`.
 
 The reconnects of the resuming live sockets (`--live-resume`, The restart scenario, above) whose
 dial started in the window. There is one row per step for `all` reconnects, then one per kind that
-occurred: `last_id` (`since` the last event id received), `stale` (`since = max(id) − 12600`, at the
-restart) and `no_id` (no resume). A step without `--live-resume` has one row of `-`. "Per
+occurred: `last_id` (`since` the last event id received), `stale` (`since` the event 12,600 rows below
+the newest, at the restart) and `no_id` (no resume). A step without `--live-resume` has one row of `-`. "Per
 reconnect" columns hold one value for each reconnect, a reconnect that replayed nothing as 0.
 
 | Column | Unit | What it shows | Source |

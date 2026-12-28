@@ -3465,11 +3465,10 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
       "For an issue comment POST with an Idempotency-Key, use dispatch proxy. " +
       "This command sends no Idempotency-Key and follows no redirects. " +
       "\n\nA complete HTTP 2xx response exits 0 unless the body echoes a credential. " +
-      "Dispatch JSON prints indented. A host configuration warning can precede JSON on standard output. " +
-      "Other bodies and attachments print byte for byte. For raw bytes, CLI warnings go to standard error. " +
+      "Dispatch JSON prints indented. Other bodies and attachments print byte for byte. CLI warnings go to standard error. " +
       "For a historical GET, set as_of in the path or use a credential with a past time. " +
       "The `Left out at` notice lists omitted fields on standard error. " +
-      "Under Claude Code and Codex, a JSON response above the output limit is cut and written whole to the file it names. Raw bodies print in full. " +
+      "The command never cuts a response. For a session move it prints the status and leaves out the body. " +
       "\n\nThe command sends a session move once. For any other request, it retries OVERLOADED and EDIT_QUEUE_FULL before Dispatch runs the request. " +
       "For GET, it also retries DATABASE_BUSY and REQUEST_TIMEOUT. " +
       "It uses Retry-After and makes at most three sends for these refusals, within the command deadline. " +
