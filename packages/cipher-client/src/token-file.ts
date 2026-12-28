@@ -115,6 +115,7 @@ export class TokenFileClient {
       approveRequest: null,
       path,
       pathProblem,
+      authority: null,
     };
   }
 }

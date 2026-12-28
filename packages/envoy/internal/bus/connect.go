@@ -368,9 +368,6 @@ func connectTrying(ctx context.Context, tries int, wait time.Duration, dialClock
 			next.Servers = pools[try%len(pools)]
 			next.Secure = next.Secure || slices.ContainsFunc(urls, natsurl.AsksForTLS)
 		}
-		if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) <= 0 {
-			return nil, context.DeadlineExceeded
-		}
 		dial := (&net.Dialer{Timeout: next.Timeout}).DialContext
 		if dialer != nil {
 			dial = dialer.DialContext
