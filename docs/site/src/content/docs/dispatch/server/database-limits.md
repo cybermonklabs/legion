@@ -37,8 +37,17 @@ With neither setting it checks nothing and logs `dispatch: no connection budget 
 It never compares the budget with the `max_connections` of Postgres.
 Before you raise a budget, make sure that Postgres has room for the budgets of all role entries and for everything else that connects to it.
 
-The product leaves out one connection: the [lock watch](#migration-bounds-and-the-lock-watch) of a migration.
-In a budget that you set by hand, leave one more connection for each process that applies migrations at one time.
+The product leaves out three kinds of connection:
+
+- The [lock watch](#migration-bounds-and-the-lock-watch) of a migration.
+  In a budget that you set by hand, leave one more connection for each process that applies migrations at one time.
+
+- A connection whose session-level advisory lock the server could not release.
+  The server takes it out of its pool and closes it within 5 seconds.
+  Until then, the pool can open another one.
+
+- The connection of an index build that still runs when its server stops.
+  Postgres keeps that session until the build ends, also after the server has exited.
 
 The `gcp:Dispatch` component sets both settings from its `connectionBudget` input and checks at preview that all the declared processes fit the database instance.
 Its [Connection budget](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/docs/gcp-dispatch-inputs.md#connection-budget) section says how it counts the pods and the migrate Jobs, and how to declare the lock watch.

@@ -57,9 +57,9 @@
 // too). A bare `lock` and a name, with no mode, no `table` and no `;` (or after another statement,
 // with no mode and no `table`), is missed because `lock issues` reads the same as English such as
 // `lock owners`. `"lock table " + name` with no mode renders as `lock table` and a gap, which reads
-// the same as internal/pgmigrate's own statement-kind text `lock table`. A lock clause held in a
-// variable the rule cannot fold (such as one set from a call, a parameter, a range variable, or
-// `+=`, or passed to `fmt.Sprintf`), or split across calls such as `strings.Builder` or
+// the same as a text that only names the statement, such as a log's `lock table`. A lock clause
+// held in a variable the rule cannot fold (such as one set from a call, a parameter, a range variable,
+// or `+=`, or passed to `fmt.Sprintf`), or split across calls such as `strings.Builder` or
 // `strings.Join` rather than `+`, renders as a gap or separate literals because its text is known
 // only at run time. An advisory or row lock written without `select` or `perform` (such as `values
 // (pg_advisory_xact_lock(…))` or `table t for update`), an `owner_lock` call whose mode is not a
