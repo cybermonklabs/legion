@@ -18,6 +18,7 @@ import {
   readAgentStreamSubagentIds,
 } from "@legion/contracts";
 import { actorName } from "@legion/contracts/actor-label";
+import type { AgentStreamBackgroundJob } from "@legion/contracts/agent-stream";
 import { readInboundCard } from "@legion/envoy-client/inbound-card";
 import type {
   AgentStreamHostCall,
@@ -51,6 +52,7 @@ export interface HostMessage {
   readonly details?: unknown;
   readonly id?: unknown;
   readonly origin?: unknown;
+  readonly readBackgroundJobs?: () => readonly AgentStreamBackgroundJob[];
   readonly delivered?: unknown;
   readonly eventKind?: unknown;
   readonly subagentIds?: unknown;
@@ -340,14 +342,22 @@ export function detachedEvent(host: HostMessage): HostMessage {
     }
     kept = parts;
   }
-  return {
+  const event = {
     role: host.role,
     id: host.id,
     origin: host.origin,
     timestamp: host.timestamp,
     content: kept,
     eventKind: host.eventKind,
-    subagentIds: host.subagentIds,
+  };
+  const { readBackgroundJobs } = host;
+  if (readBackgroundJobs === undefined) return { ...event, subagentIds: host.subagentIds };
+  return {
+    ...event,
+    readBackgroundJobs,
+    get subagentIds(): unknown {
+      return host.subagentIds;
+    },
   };
 }
 
@@ -504,7 +514,7 @@ function splitCardBlocks(content: unknown): {
   return { first, rest };
 }
 
-function* contentTexts(content: unknown): Iterable<string> {
+function* contentTexts(content: unknown): Generator<string> {
   if (typeof content === "string") {
     if (content !== "") yield content;
   } else if (Array.isArray(content)) {
@@ -520,9 +530,9 @@ function* contentTexts(content: unknown): Iterable<string> {
   }
 }
 
-function* eventTexts(host: HostMessage): Iterable<string> {
-  yield `${host.origin}${AGENT_STREAM_SOURCE_HEADING_SUFFIX}`;
-  yield* contentTexts(host.content);
+function* eventTexts(heading: string, readContent: () => unknown): Iterable<string> {
+  yield heading;
+  yield* contentTexts(readContent());
 }
 
 export function bringsWords(previous: RingEntry | undefined, message: ReadableMessage): boolean {
@@ -560,7 +570,12 @@ function jsonTextPrefix(text: string, room: number): { end: number; bytes: numbe
   return { end, bytes };
 }
 
-function fillEventParts(parts: EventTextPart[], texts: Iterable<string>, room: number): boolean {
+function fillEventParts(
+  parts: EventTextPart[],
+  texts: Iterable<string>,
+  room: number,
+  clip = true
+): boolean {
   for (const text of texts) {
     const overhead = TEXT_PART_BYTES + (parts.length === 0 ? 0 : 1);
     const { end, bytes } = jsonTextPrefix(text, room - overhead);
@@ -569,6 +584,7 @@ function fillEventParts(parts: EventTextPart[], texts: Iterable<string>, room: n
       room -= overhead + bytes;
       continue;
     }
+    if (!clip) return false;
     let clipped = text;
     let available = room - overhead - TRUNCATION_BYTES;
     while (available < 0) {
@@ -588,19 +604,60 @@ function fillEventParts(parts: EventTextPart[], texts: Iterable<string>, room: n
   return true;
 }
 
+const BACKGROUND_JOBS_BYTES = jsonBytes({ backgroundJobs: [] }) - 1;
+const BACKGROUND_JOBS_TRUNCATED_BYTES = jsonBytes({ backgroundJobsTruncated: true }) - 1;
+
+function fitBackgroundJobs(
+  jobs: readonly AgentStreamBackgroundJob[],
+  budget: number
+): {
+  readonly backgroundJobs: readonly AgentStreamBackgroundJob[];
+  readonly backgroundJobsTruncated?: true;
+} {
+  const kept: AgentStreamBackgroundJob[] = [];
+  let room = budget - BACKGROUND_JOBS_BYTES;
+  for (const job of jobs) {
+    const cost = jsonBytes(job) + (kept.length === 0 ? 0 : 1);
+    if (cost > room) {
+      while (room < BACKGROUND_JOBS_TRUNCATED_BYTES) {
+        const last = kept.pop();
+        if (last === undefined) break;
+        room += jsonBytes(last) + (kept.length === 0 ? 0 : 1);
+      }
+      return { backgroundJobs: kept, backgroundJobsTruncated: true };
+    }
+    kept.push(job);
+    room -= cost;
+  }
+  return { backgroundJobs: kept };
+}
+
+export interface FramePresentation {
+  readonly byteLimit?: number;
+  readonly remainingBytes?: number | undefined;
+  readonly hasHistory?: boolean;
+  readonly after?: number;
+  readonly publishedAt?: number | undefined;
+  readonly page?: "replay" | "earlier" | undefined;
+}
+
 export type FrameOf = (
   entry: RingEntry,
   cleared: ConversationCleared | undefined,
-  replayFrameBytes: number | undefined,
-  hasHistory: boolean,
-  settling: CallSettling
-) => Extract<AgentStreamFrame, { kind: "message" | "tool-result" }> | undefined;
+  settling: CallSettling,
+  presentation?: FramePresentation
+) => Extract<AgentStreamFrame, { kind: "message" | "tool-result" }> | null | undefined;
 
 export function frameMaker(
   describe: FrameDescriber | undefined,
   approvals: (entry: RingEntry, callId: string) => readonly AgentStreamToolApproval[] | undefined = () => undefined
 ): FrameOf {
-  return (entry, cleared, replayFrameBytes, hasHistory, settling) => {
+  return (
+    entry,
+    cleared,
+    settling,
+    { byteLimit, remainingBytes, hasHistory = false, after = 0, publishedAt, page } = {}
+  ) => {
     const conversationSeq = entry.seq === AGENT_STREAM_TRANSCRIPT_SEQ ? undefined : cleared?.seq;
     const superseding = entry.supersedes === undefined ? {} : { supersedes: entry.supersedes };
     const { dispatchMessageId, message } = entry;
@@ -643,8 +700,12 @@ export function frameMaker(
       const parts: EventTextPart[] = [];
       const eventKind =
         message.role === "event" ? readAgentStreamEventKind(message.host.eventKind) : undefined;
+      const jobReader = message.role === "event" ? message.host.readBackgroundJobs : undefined;
+      const readJobs = entry.seq > after ? jobReader : undefined;
       const subagentIds =
-        message.role === "event" ? readAgentStreamSubagentIds(message.host.subagentIds) : undefined;
+        message.role === "event" && jobReader === undefined
+          ? readAgentStreamSubagentIds(message.host.subagentIds)
+          : undefined;
       const frame = {
         kind: "message",
         message: {
@@ -666,16 +727,87 @@ export function frameMaker(
         ...superseding,
         v: AGENT_STREAM_PROTOCOL,
       } as const satisfies AgentStreamFrame;
+      const historyLimit = AGENT_STREAM_LIMITS.historyBytes - JSON_ARRAY_BYTES;
       const budget =
-        replayFrameBytes ??
-        AGENT_STREAM_LIMITS.historyBytes -
-          JSON_ARRAY_BYTES -
-          (cleared === undefined ? 0 : jsonBytes(cleared) + 1);
+        byteLimit ??
+        historyLimit -
+          (cleared === undefined || (page === "earlier" && readJobs !== undefined)
+            ? 0
+            : jsonBytes(cleared) + 1);
       const room = budget - jsonBytes(frame);
+      if (message.role === "event" && readJobs !== undefined) {
+        const heading = `${message.host.origin}${AGENT_STREAM_SOURCE_HEADING_SUFFIX}`;
+        const content = message.host.content;
+        const readContent = () => content;
+        if (
+          remainingBytes !== undefined &&
+          !fillEventParts(
+            parts,
+            eventTexts(heading, readContent),
+            remainingBytes - jsonBytes(frame),
+            false
+          )
+        ) {
+          return null;
+        }
+        parts.length = 0;
+        const backgroundChildren = readAgentStreamSubagentIds(message.host.subagentIds);
+        const notice =
+          backgroundChildren === undefined
+            ? frame
+            : { ...frame, message: { ...frame.message, subagentIds: backgroundChildren } };
+        const frameBytes = jsonBytes(notice);
+        const noticeRoom = budget - frameBytes;
+        const preserveWhole =
+          publishedAt !== undefined || (page === "replay" && budget < historyLimit);
+        if (noticeRoom < 0 && !preserveWhole) return undefined;
+        const sourceBytes = jsonBytes({ text: heading, type: "text" });
+        const body = contentTexts(content);
+        const firstText = body.next();
+        let noticeBytes = 0;
+        if (!firstText.done) {
+          const textBytes =
+            firstText.value.length < TRUNCATION_BYTES && body.next().done
+              ? Math.min(jsonBytes(firstText.value) - 2, TRUNCATION_BYTES)
+              : TRUNCATION_BYTES;
+          noticeBytes = TEXT_PART_BYTES + 1 + textBytes;
+        }
+        const stampBytes = publishedAt === undefined ? 0 : jsonBytes({ publishedAt }) - 1;
+        const jobs = preserveWhole ? readJobs() : undefined;
+        if (jobs !== undefined) {
+          const standaloneRoom = historyLimit - frameBytes;
+          const completeFacts = fitBackgroundJobs(jobs, standaloneRoom - sourceBytes - noticeBytes);
+          if (
+            !completeFacts.backgroundJobsTruncated &&
+            fillEventParts(
+              parts,
+              eventTexts(heading, readContent),
+              standaloneRoom - (jsonBytes(completeFacts) - 1),
+              false
+            )
+          ) {
+            return { ...notice, message: { ...notice.message, ...completeFacts } };
+          }
+          parts.length = 0;
+          if (noticeRoom < 0) return undefined;
+        }
+        const reserved = noticeRoom - stampBytes - sourceBytes - noticeBytes;
+        if (byteLimit !== undefined && reserved < BACKGROUND_JOBS_BYTES) return null;
+        const facts = fitBackgroundJobs(jobs ?? readJobs(), reserved);
+        const factsBytes = jsonBytes(facts) - 1;
+        if (byteLimit !== undefined && factsBytes > reserved) return null;
+        if (
+          !fillEventParts(parts, eventTexts(heading, readContent), noticeRoom - stampBytes - factsBytes)
+        ) {
+          return undefined;
+        }
+        return { ...notice, message: { ...notice.message, ...facts } };
+      }
       if (room < 0) return undefined;
       let texts: Iterable<string>;
       if (message.role === "event") {
-        texts = eventTexts(message.host);
+        const heading = `${message.host.origin}${AGENT_STREAM_SOURCE_HEADING_SUFFIX}`;
+        texts = eventTexts(heading, () => message.host.content);
       } else if (delivered !== undefined) {
         texts = formatAgentStreamDeliveredMessage(delivered.message);
       } else {

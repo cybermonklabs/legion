@@ -3,13 +3,16 @@ import {
   type AgentStreamToolStatus,
   agentStreamSubagentEnded,
 } from "@legion/contracts";
+import {
+  type AgentStreamBackgroundJob,
+  readAgentStreamBackgroundJob,
+} from "@legion/contracts/agent-stream";
 import type {
   AgentWork,
   AgentWorkEnd,
   AgentWorkOwned,
   AgentWorkResult,
 } from "@legion/pi-shared/agent-work";
-import { readOnce } from "@legion/pi-shared/read-once";
 import type { OmpLiveCut } from "./omp-live-ended";
 import { fields, text } from "./omp-tool-kinds";
 import {
@@ -59,19 +62,43 @@ export function snapshotChild(job: Record<string, unknown>): string | undefined 
   return text(job.agentId) ?? text(job.agentUrlId) ?? text(job.jobId) ?? text(job.id);
 }
 
-const reportedJobs = readOnce((record: object) => {
-  const jobs = fields(fields(record)?.details)?.jobs;
-  return Array.isArray(jobs) ? jobs : undefined;
-});
+const jobReports = new WeakMap<object, readonly unknown[] | null>();
 
-export function asyncResultChildren(record: Record<string, unknown>): string[] {
+function reportedJobs(record: object, source = record): readonly unknown[] | undefined {
+  const kept = jobReports.get(source);
+  if (kept !== undefined) return kept ?? undefined;
+  const jobs = fields(fields(record)?.details)?.jobs;
+  const report = Array.isArray(jobs) ? jobs : undefined;
+  jobReports.set(source, report ?? null);
+  return report;
+}
+
+export function asyncResultChildren(record: Record<string, unknown>, source = record): string[] {
   if (record.customType !== ASYNC_RESULT) return [];
-  const jobs = reportedJobs(record);
+  const jobs = reportedJobs(record, source);
   if (jobs === undefined) return [];
   return jobs.flatMap((item) => {
     const job = fields(item);
     const id = job === undefined ? undefined : snapshotChild(job);
     return id === undefined ? [] : [id];
+  });
+}
+
+export function asyncResultBackgroundJobs(
+  record: Record<string, unknown>,
+  source: object
+): AgentStreamBackgroundJob[] {
+  return (reportedJobs(record, source) ?? []).flatMap((item) => {
+    const job = fields(item);
+    if (job === undefined) return [];
+    return (
+      readAgentStreamBackgroundJob({
+        durationMs: job.durationMs,
+        jobId: job.jobId,
+        status: job.status,
+        toolName: job.type,
+      }) ?? []
+    );
   });
 }
 

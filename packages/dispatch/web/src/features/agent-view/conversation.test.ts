@@ -1832,11 +1832,20 @@ describe("a tool call as the thread hands it to its renderers", () => {
   test("a notice about subagents carries the ids of the children its publisher names, for the view to tie it to their run by id", () => {
     const notice = userMessage(1, "e:omp:done", "Oh My Pi background result:", "Done.");
     const state = applyFrames(EMPTY_CONVERSATION, [
-      { ...notice, message: { ...notice.message, subagentIds: ["HappyGopher"] } },
+      {
+        ...notice,
+        message: {
+          ...notice.message,
+          backgroundJobs: [{ jobId: "bg_12", status: "completed", toolName: "task" }],
+          subagentIds: ["HappyGopher"],
+        },
+      },
     ]);
     expect(toThreadMessages(state)[0]?.content).toEqual([
       {
         data: {
+          backgroundJobs: [{ jobId: "bg_12", status: "completed", toolName: "task" }],
+          backgroundJobsTruncated: false,
           body: "Done.",
           code: false,
           kind: "notice",

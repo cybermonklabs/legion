@@ -3097,10 +3097,12 @@ test("a notice that follows a run of subagent starts at once and names a child o
   );
   const notice = screen.getByTestId("agent-message-event");
   expect(notice).toHaveAttribute("data-message-id", "e:omp:n1");
-  expect(notice.querySelector("[hidden]")).not.toBeNull();
+  const disclosure = within(notice).getByTestId("agent-event-toggle");
+  expect(disclosure).not.toBeVisible();
   expect((toggle.getAttribute("aria-controls") ?? "").split(" ")).toHaveLength(3);
   await user.click(toggle);
-  expect(notice.querySelector("[hidden]")).toBeNull();
+  expect(disclosure).toBeVisible();
+  expect(disclosure).toHaveAttribute("aria-expanded", "false");
   expect(turnIds()).toEqual(["a10", "a20", "e:omp:n1"]);
 
   view.rerender(
@@ -3108,7 +3110,7 @@ test("a notice that follows a run of subagent starts at once and names a child o
   );
   expect(screen.getByTestId("agent-tool-group-toggle")).toHaveTextContent("Started 2 subagents");
   expect(screen.getByTestId("agent-tool-group-toggle")).not.toHaveTextContent("notice");
-  expect(screen.getByTestId("agent-message-event").querySelector("[hidden]")).toBeNull();
+  expect(screen.getByTestId("agent-event-toggle")).toBeVisible();
   view.rerender(
     <Harness
       messages={threadOf([
@@ -3118,7 +3120,7 @@ test("a notice that follows a run of subagent starts at once and names a child o
     />
   );
   expect(screen.getByTestId("agent-tool-group-toggle")).not.toHaveTextContent("notice");
-  expect(screen.getByTestId("agent-message-event").querySelector("[hidden]")).toBeNull();
+  expect(screen.getByTestId("agent-event-toggle")).toBeVisible();
 });
 
 test("a press on a subagent's row in the pins opens the run of the call that started it", async () => {

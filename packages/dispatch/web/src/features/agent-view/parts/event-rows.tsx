@@ -12,6 +12,7 @@ import {
 import { MarkdownBody } from "../../refs/MarkdownBody";
 import { ReferenceHostIs } from "../../refs/reference-host";
 import { EMPTY_CUT, WHOLE_TEXT } from "../../refs/task-comments";
+import { BackgroundResult } from "../BackgroundResult";
 import {
   AGENT_EVENT_PART,
   AGENT_IMAGES_PART,
@@ -267,6 +268,16 @@ const EventPart: DataMessagePartComponent<AgentEventData> = ({ data }) => {
     case "delivered":
       return <FoldedEvent data={data} />;
     case "notice":
+      if (data.backgroundJobs !== undefined) {
+        return (
+          <BackgroundResult
+            body={data.body}
+            jobs={data.backgroundJobs}
+            jobsTruncated={data.backgroundJobsTruncated}
+            source={data.source}
+          />
+        );
+      }
       return <NoticeLine data={data} />;
   }
 };
