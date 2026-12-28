@@ -171,6 +171,7 @@ type Runtime struct {
 	gatewayClassBoot         atomic.Int64
 	marks                    rest.Interface
 	pool                     *warmPool
+	guestBoots               guestBoots
 }
 
 func New(ctx context.Context, rc *rest.Config, opts Options) (*Runtime, error) {

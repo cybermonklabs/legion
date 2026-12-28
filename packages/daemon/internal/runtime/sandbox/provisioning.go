@@ -3,9 +3,11 @@ package sandbox
 import (
 	"fmt"
 	"slices"
+	"sync"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -66,8 +68,85 @@ func keptDiskStepFailure(pod *corev1.Pod) (string, *corev1.ContainerStateTermina
 }
 
 func keptDiskStepDetail(pod *corev1.Pod, step string, ended *corev1.ContainerStateTerminated) string {
-	return fmt.Sprintf("pod %s (uid %s) is kept with its Block work disk, which holds the work of the roles that ran in it: its init container %s exited %d (%s) after they ran, so no role starts in the pod until that work is recovered from the disk",
-		pod.Name, pod.UID, step, ended.ExitCode, ended.Reason)
+	kept := fmt.Sprintf("pod %s (uid %s) is kept with its Block work disk, which holds the work of the roles that ran in it", pod.Name, pod.UID)
+	if step == workDiskMounter {
+		return fmt.Sprintf("%s: its init container %s exited %d (%s) after they ran and cannot attach the disk again in this guest VM, so no role starts in the pod until that work is recovered from the disk",
+			kept, step, ended.ExitCode, ended.Reason)
+	}
+	return fmt.Sprintf("%s: its init container %s failed again after they ran (last exit %d, %s), past its restart allowance since its guest VM last started, so no role starts in the pod while it keeps failing",
+		kept, step, ended.ExitCode, ended.Reason)
+}
+
+type guestBoots struct {
+	mu   sync.Mutex
+	pods map[types.UID]guestBoot
+}
+
+type guestBoot struct {
+	began    time.Time
+	restarts map[string]int32
+}
+
+func (b *guestBoots) forget(uid types.UID) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	delete(b.pods, uid)
+}
+
+func (r *Runtime) sinceGuestBoot(pod *corev1.Pod) *corev1.Pod {
+	if !holdsRolesWork(pod) || phaseOf(pod) != corev1.PodPending {
+		return pod
+	}
+	ready := podCondition(pod, corev1.PodReadyToStartContainers)
+	if ready == nil || ready.Status != corev1.ConditionTrue || ready.LastTransitionTime.IsZero() {
+		return pod
+	}
+	counted := pod.DeepCopy()
+	r.guestBoots.mu.Lock()
+	defer r.guestBoots.mu.Unlock()
+	boot, seen := r.guestBoots.pods[pod.UID]
+	if !seen || !boot.began.Equal(ready.LastTransitionTime.Time) {
+		boot = guestBoot{began: ready.LastTransitionTime.Time, restarts: map[string]int32{}}
+		if r.guestBoots.pods == nil {
+			r.guestBoots.pods = map[types.UID]guestBoot{}
+		}
+		r.guestBoots.pods[pod.UID] = boot
+	}
+	for i := range counted.Status.InitContainerStatuses {
+		status := &counted.Status.InitContainerStatuses[i]
+		if !blockWorkInit(counted, status.Name) {
+			continue
+		}
+		first, ok := boot.restarts[status.Name]
+		if !ok || status.RestartCount < first {
+			first = status.RestartCount
+			boot.restarts[status.Name] = first
+		}
+		status.RestartCount -= first
+	}
+	return counted
+}
+
+func (r *Runtime) keptPodBlocked(pod *corev1.Pod) string {
+	if pod == nil {
+		return ""
+	}
+	if !holdsRolesWork(pod) || pod.DeletionTimestamp != nil || phaseOf(pod) != corev1.PodPending {
+		r.guestBoots.forget(pod.UID)
+		return ""
+	}
+	if ready := podCondition(pod, corev1.PodReadyToStartContainers); ready != nil && ready.Status == corev1.ConditionFalse && !ready.LastTransitionTime.IsZero() {
+		down := r.now().Sub(ready.LastTransitionTime.Time)
+		if down <= r.bootTimeout {
+			return ""
+		}
+		return fmt.Sprintf("pod %s (uid %s) is kept with its Block work disk, which holds the work of the roles that ran in it: its guest VM has not been ready to start containers for %s (PodReadyToStartContainers=False since %s), past the start bound %s, so no role starts in the pod until it is",
+			pod.Name, pod.UID, down.Round(time.Second), ready.LastTransitionTime.UTC().Format(time.RFC3339), r.bootTimeout)
+	}
+	if step, ended := keptDiskStepFailure(r.sinceGuestBoot(pod)); ended != nil {
+		return keptDiskStepDetail(pod, step, ended)
+	}
+	return ""
 }
 
 func startingAgain(pod *corev1.Pod, status corev1.ContainerStatus) bool {

@@ -168,10 +168,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	}
 	// A pod still before its launchers (beforeLaunchers) whose workspace-init fills a clone of
 	// another repository than this launch's is not live for it either: the issue's repository moved
-	// while the pod set up. No launcher of such a pod has run since its init containers last began,
-	// so no role's process runs in it and none an update round could ask first. A Block work pod
-	// whose roles ran before its guest VM restarted runs its init containers again but holds their
-	// work on its disk (holdsRolesWork), so it is kept. Kept, a pod of the first kind would go
+	// while the pod set up. Kept, it would go
 	// on filling the clone of a repository the issue no longer names, from that repository's cache,
 	// which may never become ready. It is replaced as a pod that never started is, naming nothing
 	// displaced and with a reason of its own (notLive), and the pod in its place is built from this
@@ -859,8 +856,8 @@ func (r *Runtime) awaitRoleLauncher(ctx context.Context, loc runtime.Locator, s 
 			ended = true
 			return true, nil
 		}
-		if step, kept := keptDiskStepFailure(view.pod); kept != nil {
-			return false, fmt.Errorf("%s", keptDiskStepDetail(view.pod, step, kept))
+		if blocked := r.keptPodBlocked(view.pod); blocked != "" {
+			return false, errors.New(blocked)
 		}
 		if _, ready := r.launchers.state(loc.Claim, loc.Sandbox.PodUID); ready {
 			return true, nil
@@ -873,7 +870,7 @@ func (r *Runtime) awaitRoleLauncher(ctx context.Context, loc runtime.Locator, s 
 			}
 			return false, fmt.Errorf("timed out after %s waiting for %s%s", deadline.Sub(began), what, fetching)
 		}
-		if provisioning(view.pod) {
+		if provisioning(r.sinceGuestBoot(view.pod)) {
 			if first.IsZero() {
 				first = now
 			}
