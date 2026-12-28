@@ -31,7 +31,7 @@ func newFormMailRig(t *testing.T, url, listenerURL, name string) *formMailRig {
 		t.Fatalf("read the stream's end: %v", err)
 	}
 	record := bus.TakeoverRecord{Role: rig.role, Previous: rig.previous, ClaimedAt: rig.harness.config.now().UnixMilli(), Next: last + 1}
-	if err := rig.owner.WriteTakeoverRecord(testwait.Context(t), bus.TakeoverSubject(rig.role, rig.previous, id.New()), record); err != nil {
+	if err := rig.owner.WriteTakeoverRecord(testwait.Context(t), bus.NewTakeoverAttempt(rig.role, rig.previous, id.New()), record); err != nil {
 		t.Fatalf("write the takeover record: %v", err)
 	}
 	return rig

@@ -214,7 +214,7 @@ func TestDeliveryTranscriptFirstOwnMessage(t *testing.T) {
 				if err := rig.harness.client.WriteHandoverRecord(ctx, bus.HandoverSubject(role, transcriptPrevious, transcriptHolder), record); err != nil {
 					t.Fatalf("write the handover record: %v", err)
 				}
-			} else if err := rig.harness.client.WriteTakeoverRecord(ctx, bus.TakeoverSubject(role, transcriptPrevious, in.id("attempt")), record); err != nil {
+			} else if err := rig.harness.client.WriteTakeoverRecord(ctx, bus.NewTakeoverAttempt(role, transcriptPrevious, in.id("attempt")), record); err != nil {
 				t.Fatalf("write the takeover record: %v", err)
 			}
 			transcriptPasses(t, in, rig, cfg, role, first, rig.nextSeq(t)-1)
