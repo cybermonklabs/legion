@@ -69,7 +69,11 @@ export class RecordReader {
       if (unknown === undefined || precedesInUtf8(key, unknown)) unknown = key;
     }
     if (unknown !== undefined) this.fail(`unknown field ${unknown}`);
-    for (const key of required) {
+    return this.required(required);
+  }
+
+  required(keys: readonly string[]): this {
+    for (const key of keys) {
       if (!(key in this.fields)) this.fail(`missing field ${key}`);
     }
     return this;

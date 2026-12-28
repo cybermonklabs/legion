@@ -60,6 +60,7 @@ go_test(
         "marks_fuzz_test.go",
         "marks_vectors_test.go",
         "position_vectors_test.go",
+        "presence_fit_test.go",
         "presence_vectors_test.go",
         "publisher_source_vectors_test.go",
         "role_calls_vectors_test.go",

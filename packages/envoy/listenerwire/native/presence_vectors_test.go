@@ -80,6 +80,9 @@ func presenceFields(p native.Presence) map[string]any {
 		"title":              p.Title,
 		"capabilities":       texts(p.Capabilities),
 	}
+	if p.MachineLabel != "" {
+		m["machine_label"] = p.MachineLabel
+	}
 	if place := p.TmuxPlace; place != nil {
 		tmux := map[string]any{
 			"socket":       place.Socket,
@@ -103,11 +106,13 @@ func presenceFields(p native.Presence) map[string]any {
 func TestPresenceVectors(t *testing.T) {
 	t.Parallel()
 	var vectors struct {
-		Valid   []recordVector  `json:"valid"`
-		Refused []refusedVector `json:"refused"`
+		Valid         []recordVector  `json:"valid"`
+		UnknownFields []recordVector  `json:"unknown_fields"`
+		Refused       []refusedVector `json:"refused"`
 	}
 	readVectors(t, "presence", &vectors)
 	atLeast(t, "presences", len(vectors.Valid), 4)
+	atLeast(t, "presences with an unknown field", len(vectors.UnknownFields), 4)
 	atLeast(t, "presence refusals", len(vectors.Refused), 22)
 	keys := map[string]string{}
 	for _, row := range vectors.Valid {
@@ -130,17 +135,19 @@ func TestPresenceVectors(t *testing.T) {
 			t.Errorf("%s: EncodePresence = %s, %v; want %s", row.Name, raw, err, row.Value)
 		}
 	}
+	for _, row := range vectors.UnknownFields {
+		p, err := native.DecodePresence([]byte(row.Value))
+		if err != nil {
+			t.Errorf("%s: DecodePresence = %v", row.Name, err)
+			continue
+		}
+		if got, want := presenceFields(p), fields(t, row.Record); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: DecodePresence read %v, want %v", row.Name, got, want)
+		}
+	}
 	for _, row := range vectors.Refused {
 		if p, err := native.DecodePresence(row.body()); !refusedFor(err, row.Reason) {
 			t.Errorf("%s: DecodePresence = %+v, %v; want a refusal %s", row.Name, p, err, row.Reason)
 		}
 	}
-	t.Run("two unknown fields are refused for the first in sorted order", func(t *testing.T) {
-		raw := []byte(strings.Replace(vectors.Valid[0].Value, "{", `{"zz":1,"aa":1,`, 1))
-		for range 64 {
-			if _, err := native.DecodePresence(raw); err == nil || !strings.HasSuffix(err.Error(), "unknown field aa") {
-				t.Fatalf("DecodePresence = %v, want the refusal of unknown field aa", err)
-			}
-		}
-	})
 }
