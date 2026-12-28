@@ -3,7 +3,10 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -12,10 +15,38 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
 )
 
+var biomeProvisioned bool
+
+func setupBiomeTool() {
+	rloc := os.Getenv("LEGION_CARRY_BIOME")
+	if rloc == "" {
+		return
+	}
+	biome := filepath.Join(os.Getenv("TEST_SRCDIR"), rloc)
+	if _, err := os.Stat(biome); err != nil {
+		fmt.Fprintf(os.Stderr, "LEGION_CARRY_BIOME declared but missing: %v\n", err)
+		os.Exit(1)
+	}
+	dir, err := os.MkdirTemp("", "biome-tool-")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "biome tool dir: %v\n", err)
+		os.Exit(1)
+	}
+	if err := os.Symlink(biome, filepath.Join(dir, "biome")); err != nil {
+		fmt.Fprintf(os.Stderr, "symlink biome: %v\n", err)
+		os.Exit(1)
+	}
+	os.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	biomeProvisioned = true
+}
+
 func requireBiome(t *testing.T) {
 	t.Helper()
 	if _, err := exec.LookPath("biome"); err != nil {
-		t.Skipf("biome is not on PATH: %v", err)
+		if biomeProvisioned {
+			t.Fatalf("biome declared via LEGION_CARRY_BIOME but not found on PATH: %v", err)
+		}
+		t.Skipf("biome is not on PATH and LEGION_CARRY_BIOME is not set: %v", err)
 	}
 }
 

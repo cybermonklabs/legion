@@ -21,6 +21,8 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
+# The compiler's JavaScript module from the pinned install. A syntax-tree reader takes this
+# file, not the install archive, so it need not package the workspace to parse a source.
 genrule(
     name = "typescript",
     srcs = ["@bun_deps//:node_modules/typescript/lib/typescript.js"],
