@@ -317,8 +317,7 @@ type CatchUp struct {
 	CatchUpTree
 	Decided string         `json:"decided,omitempty"`
 	Kept    *KeptDecisions `json:"kept,omitempty"`
-	// Failures holds at most the newest 20 failures of the issue's roles, because an architect,
-	// which never runs out of tries, records a failed start for each try; FailuresTotal counts them all.
+
 	Failures      []CatchUpFailure `json:"failures,omitempty"`
 	FailuresTotal int              `json:"failures_total,omitempty"`
 }

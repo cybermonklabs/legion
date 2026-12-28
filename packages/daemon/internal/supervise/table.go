@@ -2226,9 +2226,6 @@ func askedBy(m *Machine, request string, by Asker) error {
 	return fmt.Errorf("%s %s: the request names asker %q, not operator, controller or daemon", request, m.claim.Token, by)
 }
 
-// operatorClose ends the tree's root as a person's stop does (R62, stops end retries): it writes the stop
-// mark (Claim.StopHolds), so that no start written before the close, a project pause's owed launch among
-// them, starts the closed root again.
 func operatorClose(m *Machine, ctx context.Context, _ Event) error {
 	if err := m.closeRefusal(ctx); err != nil {
 		return err
