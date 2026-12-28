@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { openModel } from "../../model";
 import { migrations } from "./index";
+import { project as fixtureProject } from "./merge-facts.fixture";
 import { mergeFactsSurface, readMerges } from "./merges";
 
 export const at = (isoTime: string) => Date.parse(isoTime);
@@ -14,6 +15,7 @@ export const experiments = [experimentId];
 export const runKey = "one-launch-1";
 export const launched = '["experiment_path"]';
 export const word = (value: number) => new RegExp(`\\b${value}\\b`);
+export const standalone = (value: number) => new RegExp(`(?<![\\w.,:-])${value}(?![\\w.,:-])`);
 export const proof = "kernel/sched/Proof.lean";
 
 export const prepared = (
@@ -71,8 +73,8 @@ export function covered(
 ) {
   db.run(
     `INSERT OR REPLACE INTO experiment_merge_reads
-       (experiment_id, requested_since, requested_until, consistent, run_key, version, run_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+       (experiment_id, requested_since, requested_until, consistent, run_key, version, run_at, project)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       experiment,
       since,
@@ -81,6 +83,7 @@ export function covered(
       consistent ? key : null,
       consistent ? version : null,
       consistent ? runAt : null,
+      fixtureProject,
     ]
   );
   if (consistent && row)
@@ -284,7 +287,7 @@ export function commit(
 export const read = (
   db: Database,
   names: readonly string[] = experiments,
-  project: string | null = "LINUX"
+  project: string | null = fixtureProject
 ) => readMerges(db, names, from, to, generation, project ?? undefined);
 
 export const counts = (db: Database, names?: readonly string[], project?: string | null) => {

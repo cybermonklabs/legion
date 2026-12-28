@@ -11,12 +11,13 @@ import { hourMs } from "./storage";
  * each experiment ID the read takes (`experimentIdOf`), replaced whole at each refresh. Times are
  * Unix milliseconds; periods are half-open.
  *
- * `experiment_merge_reads` holds one row for each answer: the `experiment_id` and the piece
- * `requested_since` to `requested_until` it was asked for; `consistent` (0 when its rows do not
- * agree: a row names another project or experiment ID, or no positive repository ID, the rows name
- * more than one run key, publication or publication time, a run key or publication is empty, or a
- * segment has two coverage rows); and the `run_key` the read resolved, the publication `version`
- * and its `run_at`, null for an inconsistent or empty answer.
+ * `experiment_merge_reads` holds one row for each answer: the `project`, the `experiment_id`
+ * and its requested bounds `requested_since` and `requested_until`. `consistent` is 0 when a
+ * row names another project or experiment ID, or no positive repository ID, the rows name more
+ * than one run key, publication or publication time, a run key or publication is empty, or a
+ * segment has two coverage rows. The resolved `run_key`, publication `version` and its `run_at`
+ * are null for an inconsistent or empty answer.
+ * A read without a project predates `experiment.011` and cannot supply a window's facts.
  *
  * `experiment_merge_coverage` holds the coverage row of each segment of a consistent answer: the
  * `segment` key (the JSON array of `repository_id`, `repo` and `registration_version`), those
@@ -49,10 +50,10 @@ import { hourMs } from "./storage";
  * `experiment_merge_files` holds the read's entries of each merge's or commit's files: `old_path`
  * and `new_path` (null for a side that does not exist), `status`, the placeholder counts
  * `sorry_before` and `sorry_after` (null where the file does not exist on that side or the read
- * could not count it), and `complete` (0 where the read could not read or count the file with
- * certainty). The read lists only entries with a proof side.
+ * could not count it), `complete` (0 where the read could not read or count the file with
+ * certainty) and the provider's optional `reason`. The read lists only entries with a proof side.
  *
- * `experiment.003` keeps its first text, an earlier form of `experiment_merge_files`.
+ * `experiment.003` keeps its fourth text, an earlier form of `experiment_merge_files`.
  * `experiment.005` drops each of the four tables that any text of `experiment.003` made and
  * creates them as above. A refresh writes all their rows again; until it does, the merges read
  * unknown, because no answer is kept.
@@ -112,11 +113,19 @@ export const mergeFactsMigrations: readonly Migration[] = [
     `,
   },
   {
+    id: "experiment.008",
+    sql: "ALTER TABLE experiment_merge_files ADD COLUMN reason TEXT;",
+  },
+  {
     id: "experiment.010",
     sql: `
       ALTER TABLE experiment_merge_facts ADD COLUMN candidate_numbers TEXT
         CHECK (candidate_numbers IS NULL OR json_type(candidate_numbers) = 'array');
     `,
+  },
+  {
+    id: "experiment.011",
+    sql: "ALTER TABLE experiment_merge_reads ADD COLUMN project TEXT;",
   },
 ];
 
@@ -195,6 +204,7 @@ const factRow = z.object({
         before_count: whole.pipe(z.int().nonnegative()).nullable(),
         after_count: whole.pipe(z.int().nonnegative()).nullable(),
         complete: whole.pipe(z.union([z.literal(0), z.literal(1)])),
+        reason: z.string().optional(),
       })
     )
     .nullable()
@@ -254,9 +264,11 @@ const byCommit = (rows: readonly FactRow[]) => {
 function evidenceOf(group: readonly [FactRow, ...FactRow[]]) {
   const sorted = (row: FactRow) =>
     JSON.stringify(
-      [...(row.files ?? [])].sort((a, b) =>
-        `${a.old_path}\u0000${a.new_path}`.localeCompare(`${b.old_path}\u0000${b.new_path}`)
-      )
+      (row.files ?? [])
+        .map(({ reason: _reason, ...file }) => file)
+        .sort((a, b) =>
+          `${a.old_path}\u0000${a.new_path}`.localeCompare(`${b.old_path}\u0000${b.new_path}`)
+        )
     );
   const [first] = group;
   return group.every((row) => row.evidence === first.evidence && sorted(row) === sorted(first))
@@ -363,15 +375,15 @@ function answerOf(
   };
 }
 
-function writeAnswers(db: Database, answers: readonly Answer[]) {
+function writeAnswers(db: Database, project: string, answers: readonly Answer[]) {
   db.run("DELETE FROM experiment_merge_files");
   db.run("DELETE FROM experiment_merge_facts");
   db.run("DELETE FROM experiment_merge_coverage");
   db.run("DELETE FROM experiment_merge_reads");
   const read = db.query(
     `INSERT INTO experiment_merge_reads
-       (experiment_id, requested_since, requested_until, consistent, run_key, version, run_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?)`
+       (experiment_id, requested_since, requested_until, consistent, run_key, version, run_at, project)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
   );
   const coverage = db.query(
     `INSERT INTO experiment_merge_coverage
@@ -388,8 +400,8 @@ function writeAnswers(db: Database, answers: readonly Answer[]) {
   const file = db.query(
     `INSERT INTO experiment_merge_files
        (experiment_id, requested_since, segment, sha, kind, old_path, new_path, status,
-        sorry_before, sorry_after, complete)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        sorry_before, sorry_after, complete, reason)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   );
   for (const answer of answers) {
     const { experimentId, since } = answer;
@@ -400,7 +412,8 @@ function writeAnswers(db: Database, answers: readonly Answer[]) {
       answer.consistent ? 1 : 0,
       answer.runKey,
       answer.version,
-      answer.runAt
+      answer.runAt,
+      project
     );
     for (const { segment, row } of answer.coverage)
       coverage.run(
@@ -447,7 +460,8 @@ function writeAnswers(db: Database, answers: readonly Answer[]) {
           entry.status,
           entry.before_count,
           entry.after_count,
-          entry.complete
+          entry.complete,
+          entry.reason ?? null
         );
     }
   }
@@ -511,7 +525,7 @@ export function mergeFactsRefresh(store: StoreReader, project: string): RefreshS
         })
       );
       return (writer) => {
-        writeAnswers(writer, answers);
+        writeAnswers(writer, project, answers);
         return undefined;
       };
     },

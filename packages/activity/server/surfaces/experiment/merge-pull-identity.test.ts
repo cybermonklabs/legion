@@ -87,7 +87,7 @@ test("two revisions at the exclusive end do not make the window's merge count un
 function previousModel(firstNumber: number | null, secondRepositoryId = 4001) {
   const { db } = openModel(
     ":memory:",
-    migrations.filter(({ id }) => id < "experiment.010")
+    migrations.filter(({ id }) => id !== "experiment.010")
   );
   model([experiment], db);
   const since = from - 3_600_000;

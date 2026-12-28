@@ -47,12 +47,12 @@ const standinTables = (objects: Objects) => `
     merged_at Nullable(DateTime64(3, 'UTC')), committed_at Nullable(DateTime64(3, 'UTC')),
     evidence LowCardinality(String),
     files Array(Tuple(old_path String, new_path String, status LowCardinality(String),
-      before_count Nullable(UInt32), after_count Nullable(UInt32), complete UInt8)),
+      before_count Nullable(UInt32), after_count Nullable(UInt32), complete UInt8, reason String)),
     run_at DateTime64(3, 'UTC'), version String
   ) ENGINE = Memory`;
 
 const fileType = `Array(Tuple(old_path String, new_path String, status String,
-  before_count Nullable(UInt32), after_count Nullable(UInt32), complete UInt8))`;
+  before_count Nullable(UInt32), after_count Nullable(UInt32), complete UInt8, reason String))`;
 const factTime = "if(f.pr_state = 'matched', f.merged_at, f.committed_at)";
 const standinView = (objects: Objects) => `
   CREATE VIEW ${objects.view} AS
@@ -109,6 +109,7 @@ interface StandinMerge {
   evidence?: string;
   before?: number;
   after?: number;
+  fileReason?: string;
 }
 
 interface Publication {
@@ -184,7 +185,8 @@ async function standUp(
         '${repo}', '1', '${merge.sha}', '${merge.sha}^', 'matched', ${merge.pr ?? "NULL"},
         ${merge.mergedAt === null ? "NULL" : sqlTime(merge.mergedAt)}, NULL,
         '${merge.evidence ?? "complete"}',
-        [('Linux/A/Proof.lean', 'Linux/A/Proof.lean', 'modified', ${merge.before ?? 1}, ${merge.after ?? 0}, 1)],
+        [('Linux/A/Proof.lean', 'Linux/A/Proof.lean', 'modified', ${merge.before ?? 1},
+          ${merge.after ?? 0}, ${merge.fileReason === undefined ? 1 : 0}, '${merge.fileReason ?? ""}')],
         ${sqlTime(publication.runAt)}, '${publication.version}')`);
   }
 }
@@ -249,6 +251,37 @@ describe.skipIf(!clickhouse)("the merge facts step against a stand-in of the sco
     ]);
   });
 
+  test("a changed file reason survives refresh and does not affect its merge verdict", async () => {
+    using db = model();
+    const merge: StandinMerge = {
+      sha: "unreadable",
+      pr: 7,
+      mergedAt: "2026-12-25T10:00:00Z",
+      evidence: "incomplete",
+    };
+    const first = { ...merge, fileReason: "unsupported_lean_header" };
+    const second = { ...merge, fileReason: "rocq_not_read" };
+    const read = async (version: string, runAt: string, merges: StandinMerge[]) =>
+      viaStore(await published([{ version, runAt, committed: true, merges }]), db);
+    const initial = await read("v1", "2026-12-27T01:00:00Z", [first]);
+    const repeated = await read("v2", "2026-12-27T02:00:00Z", [second, first]);
+    const updated = await read("v3", "2026-12-27T03:00:00Z", [second]);
+    for (const result of [initial, repeated, updated]) {
+      expect(counts(result)).toEqual({ merges: 1, proofs: null, unknown: 1 });
+      expect(result.pulls.map(({ kind }) => kind)).toEqual(["unknown"]);
+      expect(result.reason).toBe(initial.reason);
+    }
+    expect(initial.pulls[0]?.changedPaths).toEqual([
+      { path: "Linux/A/Proof.lean", reason: "unsupported_lean_header" },
+    ]);
+    expect(repeated.pulls[0]?.changedPaths?.map(({ path }) => path)).toEqual([
+      "Linux/A/Proof.lean",
+    ]);
+    expect(updated.pulls[0]?.changedPaths).toEqual([
+      { path: "Linux/A/Proof.lean", reason: "rocq_not_read" },
+    ]);
+  });
+
   test("a newer incomplete publication does not hide a gap", async () => {
     const standin = await published([
       {
@@ -287,17 +320,20 @@ describe.skipIf(!clickhouse)("the merge facts step against a stand-in of the sco
     expect(counts(await viaStore(standin))).toEqual({ merges: 1, proofs: 1, unknown: 0 });
   });
 
-  test("no binding of the experiment in the project names no source: the merges are unknown, never 0, and no source is disclosed", async () => {
-    const standin = await published(
-      [{ version: "v1", committed: true, runAt: "2026-12-27T01:00:00Z" }],
-      [{ project: "ANOTHER-PROJECT" }]
-    );
-    const delivered = await viaStore(standin);
-    expect([
-      counts(delivered),
-      delivered.reason?.includes("names no source"),
-      delivered.repositories,
-    ]).toEqual([unknownCounts, true, []]);
+  test("no project binding leaves the experiment's merges and repositories unknown", async () => {
+    const publication = { version: "v1", committed: true, runAt: "2026-12-27T01:00:00Z" };
+    const unbound = await published([publication], [{ project: "ANOTHER-PROJECT" }]);
+    const partial = await published([
+      { ...publication, state: "partial", reason: "a late close reopened an earlier segment" },
+    ]);
+    const delivered = await viaStore(unbound);
+    const control = await viaStore(partial);
+    expect(counts(delivered)).toEqual(unknownCounts);
+    expect(delivered.repositories).toEqual([]);
+    expect(delivered.reason).toContain(experiment);
+    expect(counts(control)).toEqual(unknownCounts);
+    expect(control.reason).toContain("a late close reopened an earlier segment");
+    expect(delivered.reason).not.toBe(control.reason);
   });
 
   test("a state other than complete leaves the merges unknown, with the coverage row's reason", async () => {

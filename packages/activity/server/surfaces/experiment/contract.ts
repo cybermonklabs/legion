@@ -37,10 +37,10 @@ const sourceSchema = z.strictObject({
 });
 
 /**
- * One source of the page's numbers. `observedAt` is when the store was read for the data shown
- * (null when it was never read); `reason` says why the last refresh did not update it, when its
- * data is older than the rest of this data set or was never read. A reader compares `observedAt`
- * with the receipt's `ageLimitSeconds` to tell old data.
+ * One source of the page's numbers. `observedAt` is the source observation time or null when
+ * there is no read. `reason` describes any gap or latest refresh failure. The page checks age
+ * from `publishedAt` where the source sends it and `observedAt` otherwise. A null publication
+ * time leaves the age unknown.
  */
 export type ExperimentSource = z.infer<typeof sourceSchema>;
 
@@ -50,6 +50,11 @@ const mergeSourceSchema = sourceSchema.safeExtend({
 });
 
 const reasonSchema = z.string().min(1).nullable().optional();
+const workMeasuredThroughSchema = timestampSchema.nullable().optional();
+const changedPathSchema = z.strictObject({
+  path: z.string().min(1),
+  reason: z.string().min(1).nullable(),
+});
 
 /** One session of the selected experiments, with the issue and role that Legion gives it. */
 const sessionSchema = z.strictObject({
@@ -65,6 +70,8 @@ const sessionSchema = z.strictObject({
    */
   workMs: milliseconds.nullable(),
   workMsReason: reasonSchema,
+  /** The confirmed, non-idle host cutoff limiting known work before the window's end. */
+  workMeasuredThrough: workMeasuredThroughSchema,
   parts: timePartsSchema.nullable(),
   /**
    * The session's model cost. A missing call read, a call with no price, or a tool call with no
@@ -168,9 +175,9 @@ export const experimentSchema = z.strictObject({
     /**
      * Null while the merges are unknown, as `reason` says: the configuration names no project; an
      * experiment of the scope has no ID the read takes (its sessions carry no launcher label, or
-     * its ID does not match the launcher's rule); the merge facts were never read, or their last
-     * read failed; the read names no source for an experiment; the rows of one answer do not
-     * agree, or the answers of one experiment name two publications or two run keys; the window
+     * its ID does not match the launcher's rule); no merge facts read is kept for the selection;
+     * the read names no source for an experiment; the rows of one answer do not agree, or the
+     * answers over the window for one experiment name two publications or two run keys; the window
      * is not inside the period the read asked for; the read recorded no coverage for a source of
      * a merge or commit; a source's coverage is not complete over the window ("Merge coverage for
      * this repository and period is not verified." where the read gives no reason of its own); a
@@ -217,10 +224,11 @@ export const experimentSchema = z.strictObject({
         mergedAt: timestampSchema,
         kind: z.enum(mergeKinds),
         /**
-         * The paths of the files the facts hold for the merge, which are the files with a proof
-         * side; null when they hold none.
+         * Paths the merge facts list and why a file could not be read. The reason is null for a
+         * file the facts read in full. For an unread file the item keeps the provider's reason or
+         * uses `the merge facts give no reason for this file`. The list is null without paths.
          */
-        changedPaths: z.array(z.string().min(1)).nullable(),
+        changedPaths: z.array(changedPathSchema).nullable(),
       })
     ),
     /**
@@ -237,8 +245,8 @@ export const experimentSchema = z.strictObject({
         sha: z.string().min(1),
         committedAt: timestampSchema.nullable(),
         kind: z.enum(mergeKinds),
-        /** The paths of the files the facts hold for the commit; null when they hold none. */
-        changedPaths: z.array(z.string().min(1)).nullable(),
+        /** The changed paths and reasons, with the same rule as `pulls`. */
+        changedPaths: z.array(changedPathSchema).nullable(),
       })
     ),
   }),
@@ -250,7 +258,10 @@ export const experimentSchema = z.strictObject({
       /** Null, with `workMsReason`, as `total.parts` is, for the role's sessions alone. */
       parts: timePartsSchema.nullable(),
       workMsReason: reasonSchema,
-      states: z.record(z.string().min(1), milliseconds),
+      /** The earliest confirmed, non-idle host cutoff limiting this role's known work. */
+      workMeasuredThrough: workMeasuredThroughSchema,
+      /** Null whenever `parts` is null. `workMsReason` gives the cause. */
+      states: z.record(z.string().min(1), milliseconds).nullable(),
       /** The sessions of the role with the most agent work, most first. */
       top: z.array(sessionSchema),
       /** Null, with `usdReason`, when the calls are not read or a session's cost is unknown. */
@@ -272,6 +283,11 @@ export const experimentSchema = z.strictObject({
      */
     parts: timePartsSchema.nullable(),
     workMsReason: reasonSchema,
+    /**
+     * The earliest confirmed, non-idle host cutoff limiting known work before the window's end.
+     * Null when work is unknown or no cutoff limits it. Absent in an older answer.
+     */
+    workMeasuredThrough: workMeasuredThroughSchema,
     /**
      * Sessions whose work is not measured: each has an uncounted-work record and no work
      * coverage, so none of its work is in `parts`. Null while either record is not of this
@@ -310,11 +326,15 @@ export const experimentSchema = z.strictObject({
        * the calls were never read, or when they hold a call of every host and none of the window.
        */
       hosts: z.array(z.string().min(1)),
+      /** The calls-read cause shown beside tool time and the null model cost. */
+      reason: z.string().min(1),
     }),
     z.strictObject({
       state: z.literal("partial"),
       from: timestampSchema,
       through: timestampSchema,
+      /** The calls-read cause shown beside tool time and the null model cost. */
+      reason: z.string().min(1),
     }),
     z.strictObject({
       state: z.literal("costed"),
@@ -360,11 +380,12 @@ export const experimentSchema = z.strictObject({
    * counts; `calls` (the store's tool and model calls) feeds tool time, model cost and `others`;
    * `merges` (the scoped merge facts read) feeds `delivered`; `grades` feeds `graded`.
    * `perProof.workMs` takes `sessions` and `merges`, `perProof.usd` takes `calls` and `merges`,
-   * and `perProof.proofs` takes `merges`. `merges` also names the publication of the merge facts
-   * that the read used: `version`, the publication's opaque version, and `publishedAt`, when it
-   * was published; each null when no publication was read, and absent in an earlier server's
-   * answer. `grades` has no `observedAt` while no step reads the scoped grade read, and its
-   * `reason` is `graded.reason`.
+   * and `perProof.proofs` takes `merges`. For accepted publications over the window, `merges`
+   * sends the newest publication's opaque `version` and the oldest publication's `publishedAt`.
+   * Both fields are null when no publication is held and absent in older answers. Its `reason`
+   * can name a failed refresh, rejected answers or the exact times of combined publications.
+   * `grades.observedAt` is null until the scoped grade read is available. Its `reason` is
+   * `graded.reason`.
    */
   sources: z.strictObject({
     sessions: sourceSchema,
@@ -397,6 +418,8 @@ export const experimentListSchema = z.strictObject({
   limit: z.int().min(1).max(200),
   offset: count,
   window: windowSchema,
+  /** The model generation to send on a continuation request. */
+  generation: z.string().min(1),
 });
 
 export type ExperimentList = z.infer<typeof experimentListSchema>;

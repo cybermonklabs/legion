@@ -123,6 +123,7 @@ interface FileRow {
   before: number | null;
   after: number | null;
   complete: number;
+  reason: string | null;
 }
 
 const factKey = (row: {
@@ -230,10 +231,19 @@ export interface MergesSource extends SurfaceSource {
   publishedAt: string | null;
 }
 
+interface RejectedPiece {
+  experimentId: string;
+  since: number;
+  until: number;
+  cause: "empty" | "inconsistent";
+}
+
 /** The merges of a window as `readMerges` reads them, with the age of the merge facts. */
 export interface MergesRead {
   delivered: Delivered;
   source: MergesSource;
+  gaps: Record<Gap, number>;
+  rejectedPieces: RejectedPiece[];
 }
 
 interface Publication {
@@ -266,7 +276,7 @@ function sourceOf(
   }
   const mixed =
     distinct.length > 1
-      ? `the merges of the window come from ${distinct.length} publications of the merge facts, published from ${time(oldest.runAt)} to ${time(newest.runAt)}: the time shown is the oldest one's, and the version is the newest one`
+      ? `the answers over the window name ${distinct.length} publications of the merge facts, published from ${iso(oldest.runAt)} to ${iso(newest.runAt)}: the time shown is the oldest one's, and the version is the newest one`
       : null;
   return {
     observedAt: kept.observedAt,
@@ -301,22 +311,33 @@ function sourcesOf(sources: Iterable<Source>): Source[] {
   );
 }
 
-export const rejectedMergePieceReason = {
+const rejectedMergePieceReason = {
   empty: "holds no row",
   inconsistent: "does not agree with itself",
 } as const;
 
-function coverageOf(db: Database, ids: readonly string[], from: number, to: number) {
+/**
+ * Coverage compares publication identity (run key, version and instant) among the named,
+ * overlapping answers of each experiment. Independently covered experiments can combine.
+ */
+function coverageOf(
+  db: Database,
+  ids: readonly string[],
+  from: number,
+  to: number,
+  project: string | null
+) {
   const reasons: string[] = [];
   const sources: Source[] = [];
   const publications: Publication[] = [];
   const unpublished: string[] = [];
-  const readsOf = db.query<ReadRow, [string]>(
+  const rejectedPieces: RejectedPiece[] = [];
+  const readsOf = db.query<ReadRow, [string, string | null]>(
     `SELECT requested_since AS since, requested_until AS until, consistent, run_key AS runKey,
        version, run_at AS runAt
-     FROM experiment_merge_reads WHERE experiment_id = ? ORDER BY requested_since`
+     FROM experiment_merge_reads WHERE experiment_id = ?1 AND project = ?2 ORDER BY requested_since`
   );
-  const sourcesOfAnswers = db.query<SourceRow, [string]>(
+  const sourcesOfAnswers = db.query<SourceRow, [string, string | null]>(
     `SELECT * FROM (
        SELECT s.requested_since AS since, s.segment,
          json_extract(s.segment, '$[0]') AS repositoryId, json_extract(s.segment, '$[1]') AS repo,
@@ -324,21 +345,27 @@ function coverageOf(db: Database, ids: readonly string[], from: number, to: numb
          c.state, c.covered_from AS coveredFrom, c.covered_until AS coveredUntil, c.reason
        FROM (SELECT requested_since, segment FROM experiment_merge_coverage WHERE experiment_id = ?1
          UNION SELECT requested_since, segment FROM experiment_merge_facts WHERE experiment_id = ?1) s
+       JOIN experiment_merge_reads r ON r.experiment_id = ?1
+         AND r.requested_since = s.requested_since AND r.project = ?2
        LEFT JOIN experiment_merge_coverage c ON c.experiment_id = ?1
          AND c.requested_since = s.requested_since AND c.segment = s.segment)
      ORDER BY since, recorded, iif(recorded, NULL, repo), iif(recorded, NULL, repositoryId),
        iif(recorded, NULL, registration), segment`
   );
   for (const id of ids) {
-    const reads = readsOf.all(id);
+    const reads = readsOf.all(id, project);
     const over = reads.filter((read) => read.since < to && read.until > from);
-    for (const { since, until, consistent, version, runAt } of over)
-      if (consistent === 1 && version !== null && runAt !== null)
+    for (const { since, until, consistent, version, runAt } of over) {
+      if (consistent === 1 && version !== null && runAt !== null) {
         publications.push({ version, runAt });
-      else
+      } else {
+        const cause = consistent === 1 ? "empty" : "inconsistent";
+        rejectedPieces.push({ experimentId: id, since, until, cause });
         unpublished.push(
-          `the answer for ${id} over ${time(since)} to ${time(until)} ${rejectedMergePieceReason[consistent === 1 ? "empty" : "inconsistent"]}`
+          `the answer for ${id} over ${time(since)} to ${time(until)} ${rejectedMergePieceReason[cause]}`
         );
+      }
+    }
     if (over.length === 0) unpublished.push(`${id} has no answer over the window`);
     const first = reads[0];
     const last = reads.at(-1);
@@ -368,17 +395,21 @@ function coverageOf(db: Database, ids: readonly string[], from: number, to: numb
       reasons.push(`the rows of one answer of the merge facts of ${id} do not agree`);
       continue;
     }
-    const named = reads.filter((read) => read.consistent === 1 && read.version !== null);
-    if (
-      new Set(named.map((read) => read.version)).size > 1 ||
-      new Set(named.map((read) => read.runKey)).size > 1
-    ) {
+    const named = over.filter((read) => read.consistent === 1 && read.version !== null);
+    const identities = new Map(
+      named.map((read) => [JSON.stringify([read.runKey, read.version, read.runAt]), read])
+    );
+    if (identities.size > 1) {
+      const conflicting = [...identities.values()].map(
+        ({ runKey, version, runAt }) =>
+          `${version} (run key ${runKey}${runAt === null ? "" : `, published ${iso(runAt)}`})`
+      );
       reasons.push(
-        `the answers of the merge facts of ${id} name more than one publication or run key`
+        `the answers of the merge facts of ${id} over the window name conflicting publications or run keys: ${conflicting.join(", ")}`
       );
       continue;
     }
-    const answers = sourcesOfAnswers.all(id);
+    const answers = sourcesOfAnswers.all(id, project);
     for (const read of over) {
       const own = answers.filter((source) => source.since === read.since);
       const { runKey } = read;
@@ -420,28 +451,44 @@ function coverageOf(db: Database, ids: readonly string[], from: number, to: numb
     repositories: sourcesOf(sources),
     publications,
     unpublished,
+    rejectedPieces,
   };
 }
 
-function filesOf(db: Database, ids: string) {
+function filesOf(db: Database, ids: string, project: string | null) {
   const files = new Map<string, FileRow[]>();
   for (const row of db
     .query<FileRow, Bindings>(
-      `SELECT experiment_id AS experimentId, requested_since AS since, segment, sha, kind,
-         old_path AS oldPath, new_path AS newPath, status, sorry_before AS before,
-         sorry_after AS after, complete
-       FROM experiment_merge_files WHERE experiment_id IN (SELECT value FROM json_each($ids))
+      `SELECT f.experiment_id AS experimentId, f.requested_since AS since, f.segment, f.sha, f.kind,
+         f.old_path AS oldPath, f.new_path AS newPath, f.status, f.sorry_before AS before,
+         f.sorry_after AS after, f.complete, f.reason
+       FROM experiment_merge_files f
+       JOIN experiment_merge_reads r USING (experiment_id, requested_since)
+       WHERE f.experiment_id IN (SELECT value FROM json_each($ids)) AND r.project = $project
        ORDER BY coalesce(new_path, old_path)`
     )
-    .all({ ids })) {
+    .all({ ids, project })) {
     const key = factKey(row);
     files.set(key, [...(files.get(key) ?? []), row]);
   }
   return files;
 }
 
-const changedPaths = (files: readonly FileRow[]) =>
-  files.length === 0 ? null : files.flatMap((file) => file.newPath ?? file.oldPath ?? []);
+function changedPaths(files: readonly FileRow[]) {
+  const paths = files.flatMap(({ newPath, oldPath, complete, reason }) => {
+    const path = newPath ?? oldPath;
+    return path === null
+      ? []
+      : [
+          {
+            path,
+            reason:
+              complete === 1 ? null : reason || "the merge facts give no reason for this file",
+          },
+        ];
+  });
+  return paths.length === 0 ? null : paths;
+}
 
 function byRevision(facts: readonly FactRow[], kind: FactRow["kind"]) {
   const revisions = new Map<string, FactRow[]>();
@@ -462,10 +509,10 @@ function byRevision(facts: readonly FactRow[], kind: FactRow["kind"]) {
  * configuration names no project, the facts were never kept, or the read's answers do not cover
  * the window: an experiment was not read, its answers do not hold the window or leave a part of it
  * unread between them, an answer over the window does not agree with itself or names no source,
- * its answers name two publications or two run keys, an answer over the window names a source with
- * no positive repository ID (as an older step could keep), holds a merge or commit of a segment
- * (repository ID, repository and registration version) it recorded no coverage for, or has a
- * source that is not complete over that answer's part of the window. A merge with no merge time,
+ * its answers over the window name two publications or run keys, an answer over the window names
+ * a source with no positive repository ID (as an older step could keep), holds a merge or commit
+ * of a segment (repository ID, repository and registration version) it recorded no coverage for,
+ * or has a source that is not complete over that answer's part of the window. A merge with no merge time,
  * or two, leaves them unknown too, and so does a pull request that the facts give two merge
  * revisions, across every segment, piece and experiment, one of them in the window, also where
  * the facts give one of those revisions another pull request too: when it merged is not known. A
@@ -493,12 +540,14 @@ export function readMerges(
   const ids = chosen.flatMap((choice) =>
     choice.experimentId === null ? [] : [choice.experimentId]
   );
-  const coverage = coverageOf(db, ids, from, to);
+  const savedProject = project ?? null;
+  const coverage = coverageOf(db, ids, from, to, savedProject);
   const noId = chosen.flatMap((choice) => (choice.experimentId === null ? [choice.reason] : []));
   const source = sourceOf(db, generation, coverage.publications, [
     ...noId,
     ...coverage.unpublished,
   ]);
+  const gaps: Record<Gap, number> = { attribution: 0, count: 0, files: 0, fit: 0, unresolved: 0 };
   const unknownMerges = (reason: string): MergesRead => ({
     delivered: {
       rule: deliveredRule,
@@ -513,6 +562,8 @@ export function readMerges(
       commits: [],
     },
     source,
+    gaps,
+    rejectedPieces: coverage.rejectedPieces,
   });
   const gap = readGap(db, project) ?? coverage.reason;
   const reasons = [...noId, ...(gap === null ? [] : [gap])];
@@ -530,13 +581,14 @@ export function readMerges(
        FROM experiment_merge_facts f
        JOIN experiment_merge_reads r USING (experiment_id, requested_since)
        WHERE f.experiment_id IN (SELECT value FROM json_each($ids))
+         AND r.project = $project
          AND coalesce(f.merged_at, f.committed_at, r.requested_since) >= r.requested_since
          AND coalesce(f.merged_at, f.committed_at, r.requested_since) < r.requested_until
        ORDER BY f.experiment_id, f.requested_since, f.segment, f.sha, f.kind`
     )
-    .all({ ids: idList });
+    .all({ ids: idList, project: savedProject });
 
-  const files = filesOf(db, idList);
+  const files = filesOf(db, idList, savedProject);
   const revisions = byRevision(facts, "merge").map((group) => {
     const times = new Set(group.map((fact) => fact.mergedAt));
     const numbers = new Set(group.map((fact) => fact.number));
@@ -605,9 +657,8 @@ export function readMerges(
       `The merge count for this window needs a fresh read for ${incomplete.join(", ")} because the saved pull request attribution is incomplete.`
     );
 
-  const gaps = new Map<Gap, number>();
   const counted = (gap: Gap | null) => {
-    if (gap !== null) gaps.set(gap, (gaps.get(gap) ?? 0) + 1);
+    if (gap !== null) gaps[gap] += 1;
   };
   const pulls = revisions
     .filter(({ mergedAt }) => mergedAt !== null && mergedAt >= from && mergedAt < to)
@@ -684,14 +735,9 @@ export function readMerges(
       ),
       unknown: pulls.filter((pull) => pull.kind === "unknown").length,
       reason:
-        gaps.size === 0
-          ? null
-          : (Object.keys(gapWords) as Gap[])
-              .flatMap((gap) => {
-                const n = gaps.get(gap);
-                return n === undefined ? [] : [gapWords[gap](n)];
-              })
-              .join("; "),
+        (Object.keys(gapWords) as Gap[])
+          .flatMap((gap) => (gaps[gap] === 0 ? [] : [gapWords[gap](gaps[gap])]))
+          .join("; ") || null,
       days: [...byDay]
         .sort(([a], [b]) => a - b)
         .map(([day, kinds]) => ({
@@ -702,5 +748,7 @@ export function readMerges(
       commits: direct,
     },
     source,
+    gaps,
+    rejectedPieces: coverage.rejectedPieces,
   };
 }

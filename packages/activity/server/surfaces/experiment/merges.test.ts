@@ -5,14 +5,17 @@ import { type Experiment, experimentSchema, type MergeKind } from "./contract";
 import { migrations } from "./index";
 import {
   answering,
+  commitRow,
   coverage,
+  mergeRow,
   project,
+  proofDrop,
   type Raw,
   refreshed,
   experiment as stepExperiment,
   model as stepModel,
 } from "./merge-facts.fixture";
-import { experimentIdOf, type MergesRead, readMerges, time } from "./merges";
+import { experimentIdOf, type MergesRead, readMerges } from "./merges";
 import {
   added,
   at,
@@ -40,6 +43,7 @@ import {
   renamed,
   repo,
   runKey,
+  standalone,
   to,
   unknownCounts,
   word,
@@ -312,8 +316,68 @@ describe("the kind of each merge, by the published rule", () => {
         sha: "c0ffee",
         mergedAt: "2026-12-25T10:00:00.000Z",
         kind: "proof",
-        changedPaths: ["kernel/gone/Proof.lean", "kernel/sched/Proof.lean"],
+        changedPaths: [
+          { path: "kernel/gone/Proof.lean", reason: null },
+          { path: "kernel/sched/Proof.lean", reason: null },
+        ],
       },
+    ]);
+  });
+
+  test("each changed file carries the provider's reason when unread, none when read, and the API's fallback when the reason is missing or empty", async () => {
+    const proofFile = (path: string, complete: number) => ({
+      ...proofDrop[0],
+      old_path: path,
+      new_path: path,
+      complete,
+    });
+    const { store } = answering({
+      [stepExperiment]: [
+        coverage(),
+        mergeRow("with-paths", 7, "2026-12-25 10:00:00.000", {
+          evidence: "incomplete",
+          files: [
+            { ...proofFile("a/Proof.lean", 0), reason: "rule could not parse the header" },
+            { ...proofFile("b/Proof.lean", 1), reason: "stale text" },
+            proofFile("c/Proof.lean", 0),
+            { ...proofFile("d/Proof.lean", 0), reason: "" },
+          ],
+        }),
+        mergeRow("without-paths", 8, "2026-12-25 11:00:00.000", {
+          evidence: "incomplete",
+          files: [],
+        }),
+        {
+          ...commitRow("removed-path", "direct", "2026-12-25 12:00:00.000"),
+          evidence: "incomplete",
+          files: [
+            {
+              ...proofFile("e/Proof.lean", 0),
+              new_path: "",
+              status: "deleted",
+              after_count: null,
+              reason: "file removed before read",
+            },
+          ],
+        },
+      ],
+    });
+    using db = stepModel();
+    const { pulls, commits } = await refreshed(db, store);
+    expect(pulls.map(({ number, changedPaths }) => [number, changedPaths])).toEqual([
+      [
+        7,
+        [
+          { path: "a/Proof.lean", reason: "rule could not parse the header" },
+          { path: "b/Proof.lean", reason: null },
+          { path: "c/Proof.lean", reason: "the merge facts give no reason for this file" },
+          { path: "d/Proof.lean", reason: "the merge facts give no reason for this file" },
+        ],
+      ],
+      [8, null],
+    ]);
+    expect(commits.map(({ sha, changedPaths }) => [sha, changedPaths])).toEqual([
+      ["removed-path", [{ path: "e/Proof.lean", reason: "file removed before read" }]],
     ]);
   });
 
@@ -359,6 +423,17 @@ describe("the kind of each merge, by the published rule", () => {
 });
 
 describe("merges whose attribution the facts do not settle", () => {
+  const twoPullNumbers = () => {
+    using db = model();
+    covered(db, { experiment: "linux-exp-two" });
+    merge(db, 7, "2026-12-25T10:00:00Z", [modified(proof, 1, 0)], { sha: "m1" });
+    merge(db, 8, "2026-12-25T10:00:00Z", [modified(proof, 1, 0)], {
+      sha: "m1",
+      experiment: "linux-exp-two",
+    });
+    return read(db, ["linux-exp-one", "linux-exp-two"]).delivered;
+  };
+
   test("a merge with no positive pull request number has kind unknown, and the counts it is in are unknown", () => {
     const db = model();
     merge(db, null, at("2026-12-25T10:00:00Z"), [modified(proof, 1, 0)], {
@@ -390,14 +465,7 @@ describe("merges whose attribution the facts do not settle", () => {
     });
 
   test("one merge revision that two experiments name with two pull request numbers is a merge of unknown kind", () => {
-    const db = model();
-    covered(db, { experiment: "linux-exp-two" });
-    merge(db, 7, "2026-12-25T10:00:00Z", [modified(proof, 1, 0)], { sha: "m1" });
-    merge(db, 8, "2026-12-25T10:00:00Z", [modified(proof, 1, 0)], {
-      sha: "m1",
-      experiment: "linux-exp-two",
-    });
-    expect(counts(db, ["linux-exp-one", "linux-exp-two"])).toEqual({
+    expect(twoPullNumbers()).toMatchObject({
       merges: 1,
       proofs: null,
       proofChanges: null,
@@ -414,55 +482,68 @@ describe("merges whose attribution the facts do not settle", () => {
       factRepo: "acme/old-name",
     });
     expect(counts(db)).toEqual(unknownCounts);
-    expect(read(db).delivered.reason).toContain("two different merge times");
+    const one = read(db).delivered.reason;
+    expect(one).toMatch(standalone(1));
+    expect(one).not.toBe(twoPullNumbers().reason);
+
+    using undated = model();
+    merge(undated, 11, null, [modified(proof, 1, 0)]);
+    merge(undated, 12, null, [modified(proof, 1, 0)]);
+    expect(counts(undated)).toEqual(unknownCounts);
+    const two = read(undated).delivered.reason;
+    expect(two).toMatch(standalone(2));
+    expect(two).not.toMatch(standalone(1));
   });
 });
 
 describe("the reason a merge's kind is unknown names its gap", () => {
-  const gaps: Record<string, { cause: RegExp; add: (db: Database, n: number) => void }> = {
-    attribution: {
-      cause: /pull request/,
-      add: (db, n) =>
+  const cases = [
+    {
+      add: (db: Database, n: number) =>
         merge(db, null, from + n * 60_000, [modified(proof, 1, 0)], {
           sha: `a${n}`,
           attribution: "unattributed",
         }),
+      single: { attribution: 1, count: 0, files: 0, fit: 0, unresolved: 0 },
     },
-    count: {
-      cause: /count/,
-      add: (db, n) => merge(db, n, from + n * 60_000, [modified(proof, 1, null)]),
+    {
+      add: (db: Database, n: number) => merge(db, n, from + n * 60_000, [modified(proof, 1, null)]),
+      single: { attribution: 0, count: 1, files: 0, fit: 0, unresolved: 0 },
     },
-    files: {
-      cause: /complete/,
-      add: (db, n) => merge(db, n, from + n * 60_000, [], { evidence: "incomplete" }),
+    {
+      add: (db: Database, n: number) =>
+        merge(db, n, from + n * 60_000, [], { evidence: "incomplete" }),
+      single: { attribution: 0, count: 0, files: 1, fit: 0, unresolved: 0 },
     },
-    fit: {
-      cause: /status/,
-      add: (db, n) =>
+    {
+      add: (db: Database, n: number) =>
         merge(db, n, from + n * 60_000, [moved("added")("Old.lean", "x/Proof.lean", null, 0)]),
+      single: { attribution: 0, count: 0, files: 0, fit: 1, unresolved: 0 },
     },
-  };
+  ];
 
-  test("each gap alone gives a reason that names its own cause and no other's", () => {
-    for (const [name, { cause, add }] of Object.entries(gaps)) {
-      const db = model();
+  test("each gap alone gives its own cause and a distinct reason", () => {
+    const reasons = cases.map(({ add, single }) => {
+      using db = model();
       add(db, 1);
-      const { reason } = read(db).delivered;
-      expect([name, cause.test(reason ?? "")]).toEqual([name, true]);
-      for (const [other, { cause: otherCause }] of Object.entries(gaps))
-        if (other !== name)
-          expect([name, other, otherCause.test(reason ?? "")]).toEqual([name, other, false]);
-    }
+      const { delivered, gaps } = read(db);
+      expect(gaps).toEqual(single);
+      expect(delivered.reason).toMatch(standalone(1));
+      return delivered.reason;
+    });
+    expect(new Set(reasons).size).toBe(4);
   });
 
   test("the reason counts the merges of each gap", () => {
-    const db = model();
+    using db = model();
     let n = 0;
-    for (const [index, { add }] of Object.values(gaps).entries())
+    cases.forEach(({ add }, index) => {
       for (let copy = 0; copy <= index; copy += 1) add(db, ++n);
-    const { delivered } = read(db);
+    });
+    const { delivered, gaps } = read(db);
     expect(delivered.unknown).toBe(10);
-    for (const count of [1, 2, 3, 4]) expect(delivered.reason).toMatch(word(count));
+    expect(gaps).toEqual({ attribution: 1, count: 2, files: 3, fit: 4, unresolved: 0 });
+    for (const count of [1, 2, 3, 4]) expect(delivered.reason).toMatch(standalone(count));
   });
 });
 
@@ -892,8 +973,8 @@ describe("a period of more than seven days is read in pieces", () => {
     expect(counts(pieces({ state: "partial" }))).toEqual(unknownCounts);
   });
 
-  test.each([{ version: "v2", runAt: to + hour }, { key: "one-launch-2" }])(
-    "pieces with distinct publication versions or run keys leave merges unknown even though both were read",
+  test.each([{ version: "v2" }, { key: "one-launch-2" }, { runAt: to + hour }])(
+    "pieces with distinct publication versions, run keys or instants leave merges unknown even though both were read",
     (second) => {
       using db = pieces(second);
       const { delivered, source } = read(db);
@@ -1048,12 +1129,12 @@ describe("the experiment ID the merge read takes", () => {
     expect([
       idOf([["pine-two", launched]]),
       idOf([
-        ["vlx--x86", launched],
-        ["vlx--x86", launched],
+        ["exp--fixture", launched],
+        ["exp--fixture", launched],
       ]),
     ]).toEqual([
       { experimentId: "pine-two", reason: null },
-      { experimentId: "vlx--x86", reason: null },
+      { experimentId: "exp--fixture", reason: null },
     ]);
   });
 
@@ -1112,7 +1193,7 @@ describe("commits pushed outside a pull request", () => {
         sha: "d1",
         committedAt: "2026-12-25T12:00:00.000Z",
         kind: "proof",
-        changedPaths: ["kernel/mm/Proof.lean"],
+        changedPaths: [{ path: "kernel/mm/Proof.lean", reason: null }],
       },
     ]);
   });
@@ -1137,10 +1218,19 @@ describe("commits pushed outside a pull request", () => {
     const db = model();
     merge(db, 1, "2026-12-25T10:00:00Z", [modified(proof, 1, 0)]);
     commit(db, "u1", "conflict", "2026-12-25T12:00:00Z", [modified("kernel/mm/Proof.lean", 1, 0)]);
-    const { delivered } = read(db);
+    const one = read(db);
     expect(counts(db)).toEqual({ merges: 1, proofs: null, proofChanges: null, unknown: 0 });
-    expect(delivered.reason).toMatch(/pull request/);
-    expect(delivered.commits).toEqual([]);
+    expect(one.gaps.unresolved).toBe(1);
+    expect(one.delivered.reason).toMatch(standalone(1));
+    expect(one.delivered.commits).toEqual([]);
+
+    commit(db, "u2", "conflict", "2026-12-25T13:00:00Z", [modified("kernel/mm/Proof.lean", 1, 0)]);
+    const two = read(db);
+    expect(counts(db)).toEqual({ merges: 1, proofs: null, proofChanges: null, unknown: 0 });
+    expect(two.gaps.unresolved).toBe(2);
+    expect(two.delivered.reason).toMatch(standalone(2));
+    expect(two.delivered.reason).not.toMatch(standalone(1));
+    expect(two.delivered.commits).toEqual([]);
   });
 
   test("an unresolved commit touching no proof file has no effect on proofs", () => {
@@ -1178,8 +1268,10 @@ describe("commits pushed outside a pull request", () => {
 
 describe("the age of the merges the page shows", () => {
   const iso = (ms: number) => new Date(ms).toISOString();
-  const older = at("2026-12-26T14:00:00Z");
-  const newer = at("2026-12-26T20:00:00Z");
+  const olderIso = "2026-12-26T14:00:00.000Z";
+  const newerIso = "2026-12-26T20:00:00.000Z";
+  const older = at(olderIso);
+  const newer = at(newerIso);
 
   test("a facts read of this data set is current: the read's own time, the publication and the publication's own time", () => {
     const db = model({ cover: false });
@@ -1250,14 +1342,60 @@ describe("the age of the merges the page shows", () => {
   });
 
   test("only the answers over the window give the publication", () => {
-    const db = model({ cover: false });
     const split = from + 24 * hour;
-    covered(db, { until: split, coveredUntil: split, version: "p-old", runAt: older });
-    covered(db, { since: split, coveredFrom: split, version: "p-new", runAt: newer });
-    const late = readMerges(db, experiments, split + hour, to, generation, "LINUX").source;
-    const whole = read(db).source;
-    expect([late.version, late.publishedAt, late.reason]).toEqual(["p-new", iso(newer), null]);
-    expect([whole.version, whole.publishedAt]).toEqual(["p-new", iso(older)]);
+    const lateFrom = split + hour;
+    const pieces = (oldUntil: number) => {
+      const db = model({ cover: false });
+      covered(db, { until: oldUntil, coveredUntil: oldUntil, version: "p-old", runAt: older });
+      covered(db, { since: split, coveredFrom: split, version: "p-new", runAt: newer });
+      merge(db, 7, from + hour, [modified(proof, 1, 0)]);
+      merge(db, 8, split + 3 * hour, [modified(proof, 1, 0)], { since: split });
+      merge(db, 9, split + 4 * hour, [modified(proof, 1, 1)], { since: split });
+      return db;
+    };
+    using db = pieces(split);
+    const late = readMerges(db, experiments, lateFrom, to, generation, project);
+    expect(late.delivered).toMatchObject({ merges: 2, proofs: 1, reason: null });
+    expect(late.source).toMatchObject({ version: "p-new", publishedAt: newerIso, reason: null });
+
+    const whole = read(db);
+    expect(whole.delivered).toMatchObject(unknownCounts);
+    for (const fact of [experimentId, "p-old", "p-new"])
+      expect(whole.delivered.reason).toContain(fact);
+    expect(whole.source.reason).toContain(olderIso);
+    expect(whole.source.reason).toContain(newerIso);
+
+    using combined = model({ cover: false });
+    const other = "linux-exp-two";
+    covered(combined, { version: "p-old", runAt: older });
+    covered(combined, { experiment: other, version: "p-new", runAt: newer });
+    merge(combined, 7, from + hour, [modified(proof, 1, 0)]);
+    merge(combined, 8, split + 3 * hour, [modified(proof, 1, 0)], { experiment: other });
+    const two = read(combined, [experimentId, other]);
+    expect(two.delivered).toMatchObject({ merges: 2, proofs: 2, reason: null });
+    expect(two.source).toMatchObject({ version: "p-new", publishedAt: olderIso });
+    expect(two.source.reason).toContain(olderIso);
+    expect(two.source.reason).toContain(newerIso);
+
+    using overlapping = pieces(split + 2 * hour);
+    const overlap = readMerges(overlapping, experiments, lateFrom, to, generation, project);
+    expect(overlap.delivered).toMatchObject(unknownCounts);
+  });
+
+  test.each([
+    ["2026-12-26T22:00:00.001Z", "2026-12-26T22:00:00.999Z"],
+    ["2026-12-26T22:00:00.000Z", "2026-12-26T22:00:59.000Z"],
+    ["2026-12-26T22:00:00.000Z", "2026-12-26T23:00:00.000Z"],
+  ])("publications %s and %s keep their exact instants in the source's reason", (first, second) => {
+    using db = model({ cover: false });
+    const other = "linux-exp-two";
+    covered(db, { version: "p-first", runAt: at(first) });
+    covered(db, { experiment: other, version: "p-second", runAt: at(second) });
+    const { source, delivered } = read(db, [experimentId, other]);
+    expect(delivered).toMatchObject({ merges: 0, proofs: 0 });
+    expect(source).toMatchObject({ version: "p-second", publishedAt: first });
+    expect(source.reason).toContain(first);
+    expect(source.reason).toContain(second);
   });
 
   describe("a scope whose experiments' answers come from two publications", () => {
@@ -1282,11 +1420,8 @@ describe("the age of the merges the page shows", () => {
             "p-new",
             iso(older),
           ]);
-          const reason = source.reason ?? "";
-          expect([reason.includes(time(older)), reason.includes(time(newer))]).toEqual([
-            true,
-            true,
-          ]);
+          expect(source.reason).toContain(olderIso);
+          expect(source.reason).toContain(newerIso);
           expect(delivered.merges).toBe(0);
         });
 
