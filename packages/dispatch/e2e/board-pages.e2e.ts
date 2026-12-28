@@ -578,6 +578,47 @@ test("one sideways key focuses a loaded Board card outside the mounted window", 
   await expect(target).toBeFocused();
 });
 
+test("sideways Board navigation finishes when its source card leaves the window", async ({
+  page,
+}) => {
+  await createProject({ key: "ROVE", name: "Sideways focus between different card heights" });
+  await sql(`
+    insert into issues (key, project_key, number, title, status, created_by, rank)
+    select 'ROVE-' || n, 'ROVE', n,
+           case when n <= 80 then 'Card ' || n else repeat('A tall card ', 70) end,
+           case when n <= 80 then 'todo' else 'in_progress' end,
+           '{"kind":"user","id":"alice"}', lpad(n::text, 7, '0')
+      from generate_series(1, 125) n
+  `);
+  await page.addInitScript(() =>
+    localStorage.setItem("dispatch.project.issue-view:alice", "board")
+  );
+  await page.setViewportSize({ width: 1800, height: 800 });
+  await page.goto("/projects/ROVE/issues");
+  await expect(page.locator('[data-board-card="ROVE-81"]')).toBeVisible();
+  await page.locator('[data-board-card="ROVE-1"]').focus();
+  for (let press = 1; press < 31; press += 1) await page.keyboard.press("j");
+  const source = page.locator('[data-board-card="ROVE-31"]');
+  const target = page.locator('[data-board-card="ROVE-111"]');
+  const sourceList = page.locator('[data-board-column="todo"] [data-board-list]');
+  await expect(source).toBeFocused();
+  await expect(target, "the fixture must leave the target undrawn").toHaveCount(0);
+  await sourceList.evaluate((list) => {
+    list.addEventListener("focus", () => list.setAttribute("data-held-focus", "true"), {
+      once: true,
+    });
+  });
+
+  await page.keyboard.press("ArrowRight");
+  await expect(source, "the source must leave the mounted window during the step").toHaveCount(0);
+  await expect(sourceList, "the source list must have taken focus during the step").toHaveAttribute(
+    "data-held-focus",
+    "true"
+  );
+  await expect(target, "a list taking focus while scrolling must not cancel the step").toBeFocused();
+  await expect(target).toBeInViewport();
+});
+
 test("a Board card hands focus to its list while it is outside the mounted window", async ({
   page,
 }) => {
