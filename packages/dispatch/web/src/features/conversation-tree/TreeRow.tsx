@@ -1,4 +1,4 @@
-import { Button } from "@legion/design/ui";
+import { Button, Popover, PopoverPopup, PopoverTrigger } from "@legion/design/ui";
 import { memo, type ReactNode, useLayoutEffect, useRef } from "react";
 
 import type { Actor } from "../../api/types";
@@ -144,17 +144,62 @@ function ByLine({ row }: { readonly row: Row }): ReactNode {
   );
 }
 
+type NotePlace = "slot" | "after" | "alone";
+
+const NOTE_PLACE: Record<NotePlace, string> = {
+  after: "hidden flex-1 truncate @min-[480px]/status:block",
+  alone: "block flex-1 truncate",
+  slot: "absolute inset-0 flex items-center @min-[480px]/status:hidden",
+};
+
+function RefusalNote({
+  words,
+  place,
+}: {
+  readonly words: string;
+  readonly place: NotePlace;
+}): ReactNode {
+  return (
+    <Popover>
+      <PopoverTrigger
+        aria-label={words}
+        className={`min-w-0 cursor-pointer text-xs font-semibold text-page-failed ${NOTE_PLACE[place]}`}
+        data-tree-refusal={place}
+        nativeButton={false}
+        render={<span />}
+      >
+        {place === "slot" ? (
+          <>
+            <span aria-hidden className="truncate @max-[359px]/status:hidden">
+              {words}
+            </span>
+            <span
+              aria-hidden
+              className="hidden size-2 rounded-full bg-page-failed @max-[359px]/status:block"
+            />
+          </>
+        ) : (
+          words
+        )}
+      </PopoverTrigger>
+      <PopoverPopup className="max-w-80 p-3 text-xs text-page-failed">{words}</PopoverPopup>
+    </Popover>
+  );
+}
+
 function StatusLine({
   row,
   maySettle,
   mayWrite,
   pending,
+  note,
   hands,
 }: {
   readonly row: Row;
   readonly maySettle: boolean;
   readonly mayWrite: boolean;
   readonly pending: boolean;
+  readonly note: string | undefined;
   readonly hands: RowHands;
 }): ReactNode {
   const waits = row.state === "proposed" && maySettle;
@@ -162,11 +207,14 @@ function StatusLine({
     <Field name={TREE_WORDS.fields.status} status>
       <span className="flex h-9 min-w-0 flex-nowrap items-center gap-2 whitespace-nowrap md:h-7">
         {waits ? (
-          <span
-            className="shrink-0 rounded-md bg-page-waiting-tint px-2 text-xs font-semibold text-page-waiting-text @max-[359px]/status:size-2 @max-[359px]/status:rounded-full @max-[359px]/status:bg-page-waiting @max-[359px]/status:p-0"
-            data-tree-state="proposed"
-          >
-            <span className="@max-[359px]/status:sr-only">{TREE_WORDS.waits}</span>
+          <span className="relative flex shrink-0 items-center">
+            <span
+              className={`rounded-md bg-page-waiting-tint px-2 text-xs font-semibold text-page-waiting-text @max-[359px]/status:size-2 @max-[359px]/status:rounded-full @max-[359px]/status:bg-page-waiting @max-[359px]/status:p-0 ${note === undefined ? "" : "@max-[479px]/status:invisible"}`}
+              data-tree-state="proposed"
+            >
+              <span className="@max-[359px]/status:sr-only">{TREE_WORDS.waits}</span>
+            </span>
+            {note === undefined ? null : <RefusalNote place="slot" words={note} />}
           </span>
         ) : (
           <span
@@ -206,6 +254,10 @@ function StatusLine({
             </Button>
           </span>
         ) : null}
+        {note === undefined ? null : <RefusalNote place={waits ? "after" : "alone"} words={note} />}
+        <span className="sr-only" data-tree-note={row.id} role="status">
+          {note}
+        </span>
       </span>
     </Field>
   );
@@ -409,6 +461,7 @@ function TreeRowView({
               hands={hands}
               maySettle={maySettle}
               mayWrite={mayWrite}
+              note={note}
               pending={pending}
               row={row}
             />
@@ -416,15 +469,6 @@ function TreeRowView({
             <ByLine row={row} />
           )}
           {row.kind === "check" ? <CheckLines row={row} serves={serves} /> : null}
-          {note === undefined ? null : (
-            <div
-              className="col-span-full py-1 text-xs text-page-failed"
-              data-tree-note={row.id}
-              role="status"
-            >
-              {note}
-            </div>
-          )}
         </div>
       </div>
     </div>

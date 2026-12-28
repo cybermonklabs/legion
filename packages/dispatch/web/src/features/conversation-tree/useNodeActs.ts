@@ -201,6 +201,7 @@ export function useNodeActs({
           return after;
         });
       }
+      const acted = press.rows.slice(0, 1);
       const code = refusalCode(error);
       if (code === NODE_CHANGED) {
         const current = error instanceof ApiError ? error.body.current_revision : undefined;
@@ -209,7 +210,7 @@ export function useNodeActs({
           press.session.refused = press.ops.find((op) => op.op === "text")?.text;
         }
         note(
-          press.rows,
+          acted,
           press.act === "undo"
             ? TREE_WORDS.notes.undoChanged
             : press.act === "text"
@@ -217,11 +218,11 @@ export function useNodeActs({
               : TREE_WORDS.notes.changed
         );
       } else if (code === REQUIREMENT_HAS_CHECKS) {
-        note(press.rows, TREE_WORDS.notes.hasChecks);
+        note(acted, TREE_WORDS.notes.hasChecks);
       } else if (endedWithoutVerdict(error)) {
-        note(press.rows, TREE_WORDS.notes.unknown);
+        note(acted, TREE_WORDS.notes.unknown);
       } else {
-        note(press.rows, apiErrorMessage(error, TREE_WORDS.notes.refused));
+        note(acted, apiErrorMessage(error, TREE_WORDS.notes.refused));
       }
       void readAgain();
     },
