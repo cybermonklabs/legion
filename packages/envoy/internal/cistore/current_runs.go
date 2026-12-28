@@ -59,22 +59,22 @@ func (s actionsSuite) follows(st State, run Check) bool {
 }
 
 func mayBeFailedCopy(st State, suite actionsSuite, all []Check, run Check) bool {
-	if placedAttempt(st, run) > 0 || classify(run) != catFailed {
+	if classify(run) != catFailed {
 		return false
 	}
-	unplaced, placed := 0, 0
+	own, beside, placed := placedAttempt(st, run), 0, 0
 	for _, other := range all {
 		if other.SuiteID != run.SuiteID || other.Name != run.Name {
 			continue
 		}
 		switch placedAttempt(st, other) {
-		case 0:
-			unplaced++
+		case own:
+			beside++
 		case suite.attempt:
 			placed++
 		}
 	}
-	return unplaced > placed
+	return beside > placed
 }
 
 func currentRuns(st State) []projectedRun {
