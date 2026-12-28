@@ -188,6 +188,8 @@ An account that `BROKER_SESSION_ACCOUNT_PAIRS` pairs with the holding service ac
 The broker logs that paired-account take at WARN as `broker: the token exchange took a session name from the account paired with its own`.
 See the item on moving the daemon's pods in [Operator configuration](operator-configuration.md#operator-configuration).
 
+A pane's trade also takes the name from another machine of the pane's person, while that machine last claimed it through a pane's trade (`samePersonHolder`, `packages/envoy/internal/cipher/oauth/pane_sessions.go`).
+
 `BROKER_SESSION_HANDOVERS` also permits a registered pod's account to take a retained name.
 The session and the account's principal must match the declaration's `session` and `to`.
 The exchange must first prove the declared `registrar` registered that pod under that name.
