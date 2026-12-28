@@ -46,6 +46,9 @@ body: |-
   The access-log documentation check compares its ordered key list with the emitted request
   attributes, treating the credential field as optional instead of requiring a text-form sample.
 
+  `redeliver-webhooks` with no GitHub App credentials ends with an error that says so. It stopped on a
+  nil pointer.
+
   To go back, revert the merge of this change.
 time: 2026-12-20T00:11:00Z
 custom:
