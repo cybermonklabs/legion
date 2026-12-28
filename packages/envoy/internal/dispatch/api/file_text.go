@@ -31,8 +31,8 @@ const fileTextExtractorInterval = time.Second
 // processes read no file twice within a minute and a claim a stopped process left lapses on its
 // own; it holds no transaction and no connection while it reads a file; and each write is made
 // only while the row still owes the version read, so even two reads of one row write one right
-// answer. That is the search items worker's shape (RunSearchItemsWorker): unleased in every
-// worker process, its batches kept apart by the database itself.
+// answer. That is the search items worker's shape (RunSearchItemsWorker): it runs in every worker
+// process with no lease of the lease pool, its batches kept apart by the database itself.
 //
 // A batch that fails is logged and its claimed rows wait out their claim; ctx ending is how the
 // loop stops and is no failure.

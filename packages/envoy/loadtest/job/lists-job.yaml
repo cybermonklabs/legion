@@ -38,10 +38,11 @@
 # Google account through the metadata server.
 #
 # Sizing (references/sizing.md): no run of this kind (theorem.dev/kind dispatch-lists-load) has
-# been measured, so every number is [placeholder], each with the figures it was estimated from. A
-# timed comparison of two builds: CPU request = limit and theorem.dev/cpu-qos "guaranteed", so the
-# CPU-burst policy keeps the request (references/timing.md). No runtimeClassName: Postgres and
-# Dispatch are timed without gVisor's syscall cost, on the on-demand class, which admits none.
+# been measured, so every size is [placeholder]. loadtest/README.md gives the figures that the
+# deadline and the storage claim were estimated from. A timed comparison of two builds: CPU
+# request = limit and theorem.dev/cpu-qos "guaranteed", so the CPU-burst policy keeps the request
+# (references/timing.md). No runtimeClassName: Postgres and Dispatch are timed without gVisor's
+# syscall cost, on the on-demand class, which admits none.
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -57,15 +58,9 @@ spec:
   backoffLimit: 2                # a lost node starts the run again from nothing; two more tries bound the cost
   podReplacementPolicy: Failed   # the next pod starts only once this one has ended
   ttlSecondsAfterFinished: 86400 # [measured] the admission maximum; the Job object then deletes itself
-  # 24 h, the most the class admits. cmd/dispatch-seed --scale 1 takes hours on this Job's 12 CPUs
-  # (the server guide large-test-database.md estimates 80 min), and so can the base build's first
-  # boot on the corpus, so a run that seeds gives that boot up to LISTS_CORPUS_BOOT_SECONDS.
-  # Estimated: loadgen seed 14 to 27 min and
-  # seed-refs about 23 min on 2 vCPU (loadtest/README.md, "The seed"); the list seed, seed-finish's
-  # vacuum, the builds and the reset's copy of the template; the step's 5 min warm-up, 30 min
-  # window, grace and tables. The pod cannot resume, so the run is on the on-demand class with no
-  # runtimeClassName, which admits up to 24 h (cluster-grants jobLimits onDemandRuncMaxRunSeconds;
-  # references/sizing.md, "Which class").
+  # 24 h, the most the class admits: cmd/dispatch-seed --scale 1 takes hours on this Job's 12 CPUs,
+  # and so can the base build's first boot on the corpus, up to LISTS_CORPUS_BOOT_SECONDS.
+  # The pod cannot resume, so the run is on the on-demand class with no runtimeClassName.
   activeDeadlineSeconds: 86400
   # A verdict (3: a route failed the read limits, which the base run's agents lists must) and a
   # harness failure lists-run.sh read from its tools' text (4) end the Job: neither changes on a
@@ -114,11 +109,6 @@ spec:
                 storageClassName: build-scratch
                 resources:
                   requests:
-                    # [placeholder] cmd/dispatch-seed's database at scale 1 is about 14 GB
-                    # (large-test-database.md), held twice (the template dispatch_seed and the step's
-                    # clone of it, which the reset writes through the WAL), beside the stack's own seed
-                    # (about 520 MB, loadtest/README.md "Requirements"), two source snapshots, Go's build
-                    # and module caches and the logs: about 45 GB, with a margin of three.
                     storage: 150Gi
         # Postgres's dynamic shared memory (parallel index builds and parallel queries) is in
         # /dev/shm, which is 64 MB in a container: pg_restore -j of the corpus dump fails there

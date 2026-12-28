@@ -623,8 +623,11 @@ LEGION_TEST_CODEX=/path/to/codex bun test --parallel=2 --timeout=150000 --preloa
 `scripts/check-codex-shared.sh <case>` runs the shared app-server checks with pinned Codex binaries.
 Set `LEGION_TEST_PG_DSN` to a test Postgres server.
 The check creates and drops its own database through the shared Dispatch fixture.
-It exits 1 if any version fails, even if another version is unknown.
-With no failures, it exits 2 (`UNKNOWN`) for a missing prerequisite, a skipped case, or a version that a `CODEX_SHARED_VERSION_UNKNOWN` marker (below) makes UNKNOWN.
+Before the first case it builds natsd, fixturebuckets, the listener and the Dispatch server from this checkout, and the plugin from the plugin source, and hands their directories to each case's `bun test` as `LEGION_ENVOY_STACK_BIN` and `LEGION_TEST_CODEX_SHARED_PLUGIN`, so no case's 480 s setup bound counts a build.
+With `LEGION_ENVOY_STACK_BIN` already set, it uses that directory and builds no stack.
+A case run without `LEGION_TEST_CODEX_SHARED_PLUGIN` builds the plugin itself.
+The check exits 1 if the plugin build or any version fails, even if another version is unknown.
+With no failures, it exits 2 (`UNKNOWN`) for a missing prerequisite, a failed stack build, a skipped case, or a version that a `CODEX_SHARED_VERSION_UNKNOWN` marker (below) makes UNKNOWN.
 It exits 0 only when all versions pass.
 The cases `listed`, `terminals`, `delivered`, `isolated`, `ended`, `resumed`, `first-prompt`, `ephemeral-first`, `stopped` and `own-process`
 run on Codex 0.164.0, 0.170.0, 0.171.0, 0.172.0, 0.173.0 and 0.174.0.
@@ -650,7 +653,7 @@ The `stopped` case runs four times on each version, and all four runs must pass:
 The After-the-owner order starts B only after A's first turn ends and an owner entry is published.
 The Together order starts B before A's first prompt and gives both first prompts at once; B's `thread/start` waits for A's plugin server to launch, and the prompts wait for both threads' plugin servers to publish live entries, each until the row's guard.
 On 0.172.0, 0.173.0 and 0.174.0 its threads turn Codex's `mcp_lazy_stdio_startup` off, so that each starts its own plugin server: under that feature, on by default, Codex starts no server for a thread whose plugin tools are already in the tool cache that every thread of the app server shares, so B would start none if A's server had already listed its tools.
-A Held run builds the plugin with one change of the test's own: each separate standby (`--codex-standby`) waits until the shared app server has exited before it does anything else, and the run says so before its threads start.
+A Held run gives the built plugin one change of the test's own: each separate standby (`--codex-standby`) waits until the shared app server has exited before it does anything else, and the run says so before its threads start.
 Each run then runs `codex app-server daemon stop`.
 Within ten seconds of the app server's exit, neither thread may be in either roster, and every plugin process, including standbys, must have exited, before teardown stops any process.
 Before the stop, each run prints every plugin process with its command line, and the server entries in `codex-servers/<app server pid>/` and the thread records in `codex-sessions/<app server pid>/` it read, each with the time it was written.
@@ -937,11 +940,11 @@ every third-party package they inline, written from Bun's metafile by
   checked tar with `release-push.sh extract-built`. This means a skill
   file that is executable but no script a skill runs by its path, a symlink or a file named with a
   space, or a bundle `BUNDLE_ENTRYPOINTS` no longer names, fails there instead of failing every
-  release on main. Pull-request CI runs the private-name check of the build public-only in
-  the `//packages/claude-envoy:pack` target (`tests/pack-check.sh`, in the `test-arm64` leg), over
-  the tarball that target packs; the release runs it with the deployment's term list in
-  `release.yaml`'s `claude_envoy_names`, a job of its own after the pack, since no job that runs
-  dependency code holds that list.
+  release on main. The `//packages/claude-envoy:pack` target (`tests/pack-check.sh`) runs the
+  private-name check of the build public-only, over
+  `dist/` and `legion/` of the tarball that target packs, less the community packages' skills; the release runs it with the deployment's term list in
+  the `claude_names` step of `worker-image.yaml`'s `publish` job, after the pack, since no job that
+  runs dependency code holds that list.
 - The build is `Bun.build`, target `bun`, `minify: false`, no sourcemap, notices included. Minification is off entirely, not case by case: the partial-disable form (`{whitespace: false, identifiers: false, syntax: false}`) still routes through Bun 1.3.14's minifying code-generation path, which picks a non-deterministic CJS/ESM interop check on repeated builds of this exact module graph — on top of the syntax minifier's own separate bug, truncating constant-folded multi-operand string concatenation in CI builds, that made the partial form necessary before this. A plain `false` bypasses that whole path; whitespace and identifiers stay readable as a side effect, so independent changes still merge at line level.
 - The build runs only on the Bun version pinned in the repo-root `.bun-version`, because
   the bundler's own output depends on the exact Bun build, not only the declared version. Two

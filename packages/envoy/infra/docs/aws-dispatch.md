@@ -56,12 +56,20 @@ healthy 0%), so a deploy never starts a second node that would take a suffixed n
 The file system has a mount target in each subnet, on the component's own network or on the one `vpcId` and `subnetIds` name.
 See the [shared network example](aws-nats-and-webhooks.md#the-defaults).
 
+With `ownReplyInbox`, the task gets the component's name as `ENVOY_MACHINE_ID`, the machine id
+Dispatch runs as. A Dispatch image that reads the variable then takes the replies to its outbox's
+sends under `_INBOX_envoy.dispatch.<N>`. Before you turn it on, let the NATS server grant Dispatch's
+user the subscribe `_INBOX_envoy.dispatch.<N>.>`. Without the grant, the server refuses the
+subscription, no new Dispatch task becomes healthy, and the outbox sends nothing. Without the
+variable, such an image starts, takes those replies under `_INBOX.`, and sends one event at a time.
+
 ### Inputs
 
 | Input | Default | What it is |
 | --- | --- | --- |
 | `image` | required | Dispatch's image, by digest (`<repo>@sha256:<64 hex>`) |
 | `natsUrl`, `envoyUrl`, `envoyApiTokenSecretArn` | required | the Envoy Dispatch talks to |
+| `ownReplyInbox` | `false` | gives Dispatch its machine id, `<N>`, so that it takes its outbox's replies under a prefix of its own; the NATS server must grant that prefix first (above) |
 | `webDist` | the image's default | the web app folder served (`DISPATCH_WEB_DIST`) and copied to the assets bucket |
 | `namePrefix` | `""` | prefix of every physical name: `<namePrefix><N>-<part>` |
 | `secretNamePrefix` | `<namePrefix><N>/` | prefix of the secrets the component makes |
@@ -280,7 +288,7 @@ If AWS offers it later, load it by hand:
 
 3. Apply the next Dispatch `image`.
    A new `image` runs the bootstrap again, and the bootstrap creates the extension before the service starts that image.
-   To move to BM25 sooner, run `CREATE EXTENSION pg_textsearch` as the master login in Dispatch's database once the writer has restarted, then restart Dispatch.
+   To move to BM25 sooner, run `CREATE EXTENSION pg_textsearch WITH SCHEMA public` as the master login in Dispatch's database once the writer has restarted, then restart Dispatch.
    A restart of Dispatch before that statement only logs it, and Dispatch ranks with the built-in search until the restart after it.
 
 If the server refuses to create the extension, the bootstrap writes the server's error to `/ecs/<namePrefix><N>-bootstrap` and the update continues without it.
@@ -308,7 +316,7 @@ The move replaces `<N>-bootstrap-task` and `<N>-database-bootstrap`. The task re
 against their region's roots. The Command takes the credentials' version as a trigger. Its
 replacement reruns the bootstrap; the statements can run again without changing the database.
 The move also creates `<N>-roll-on-new-login`, which exists only in Pulumi state until a later
-password change. [Check the preview](pulumi-adoption.md) on the live stack before applying.
+version of `<N>-database-credentials`. [Check the preview](pulumi-adoption.md) on the live stack before applying.
 
 The component runs no pre-deploy census. If the stack still declares one, the preview for the move
 shows the removal of `<N>-census`, `<N>-census-task` and `<N>-census-log-group`, including the logs.

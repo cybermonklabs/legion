@@ -28,7 +28,9 @@ rewritten before it expires, read-only at `/var/run/secrets/envoy-listener/token
 `ENVOY_ACCOUNT_TOKEN_FILE` names and Dispatch reads at every listener call. The component also
 generates a shared bearer, keeps it in the Secret `<hostname>-listener`, and gives it to the
 listener as `ENVOY_API_TOKEN` and to `envoy-dispatch` as `ENVOY_TOKEN`, which Dispatch presents
-only on a read or an unsubscribe that the listener refused `401` on the account token twice: a
+only on a read or an unsubscribe after two tries, on each of which the listener answered `401` or
+Dispatch could not present the account token, because its file could not be read, was empty or held
+a token expired or about to expire. The `401` can come in a roll: a
 listener of the release before this one verifies no account token, and the app does not wait for
 the listener's rollout (in the SOCKS5 mode the listener waits for the front door, which the app
 must come back without), so while both roll a new app pod can reach an old listener pod, and such
@@ -36,7 +38,10 @@ a call is made again on the shared token rather than refused. No send is ever ma
 old listener refuses fails its attempt, which the delivery records. The listener runs as machine
 `<hostname>`, so the hub's user for this deployment sets `dispatchMachineId` to the component's
 `hostname`, or, with `natsAudience`, the broker's two
-`dispatch/<hostname>/*` entries name it ([Inputs](gcp-dispatch-inputs.md#inputs)). Both Envoy containers mount the NATS
+`dispatch/<hostname>/*` entries name it ([Inputs](gcp-dispatch-inputs.md#inputs)). With
+`ownReplyInbox`, `envoy-dispatch` gets the same machine id
+([NATS workload identity](gcp-dispatch-inputs.md#nats-workload-identity)).
+Both Envoy containers mount the NATS
 seed at `/var/run/secrets/envoy/nats-seed`, which `NATS_NKEY_SEED_FILE` names; the seed remains
 outside Pulumi state. The seed reaches both through the Secret Manager add-on's CSI driver, and
 the component sets only the fields the add-on's documentation names: the volume's driver,
@@ -232,8 +237,9 @@ When the new Secret value is known at preview (for example, a new `signInClientS
 of the Deployments that read it; applying the update still rolls those Deployments.
 The listener's bearer, `ENVOY_API_TOKEN` in `<hostname>-listener`, is on both templates,
 since the listener serves with it and `envoy-dispatch` sends it as `ENVOY_TOKEN`:
-the two Deployments roll in the same update, and until both have, a call from the app to a
-listener pod on the other token is refused. `DISPATCH_AGENT_TOKEN` is also the `agentToken`
+the two Deployments roll in the same update. The app presents its own ServiceAccount token first,
+which a listener pod of this release takes, whatever `ENVOY_API_TOKEN` it holds, while it can reach the issuer, so until both have rolled, a call
+that falls back on `ENVOY_TOKEN` can be refused. `DISPATCH_AGENT_TOKEN` is also the `agentToken`
 output, so a consumer that hands it to its agents passes them the new value too. With
 `sharedAgentToken: false` there is no such value: no Secret and no container carries
 `DISPATCH_AGENT_TOKEN`, and `agentToken` is the empty string.
@@ -315,7 +321,8 @@ deleting the Cloud SQL instance deletes its backups. A teardown therefore takes 
 The `migrateStep` Job is part of `pulumi up`; the command below is a separate, read-only check.
 Before an image update, you can run `envoy-dispatch versions` against the database, which writes
 nothing: it says what the image's migration runner would do with each recorded version and exits 1
-where a version would be refused or has no file in that image. Dispatch has no pre-deploy
+where a version would be refused or has no file in that image, or where the table records no
+version or is not on the connection's search_path (`NOTHING CHECKED`). Dispatch has no pre-deploy
 migration census: `envoy-dispatch census` with no flag exits 2. The command reaches the database
 as the app does, so run it in a one-off pod built from the app's own pod template: its account,
 its Cloud SQL Auth Proxy sidecar, the init container `cloud-sql-proxy`, and `DATABASE_URL` as the
