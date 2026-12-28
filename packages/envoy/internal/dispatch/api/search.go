@@ -866,7 +866,7 @@ func (s *server) beginSearchScan(ctx context.Context, scan []string, bound time.
 		if err != nil {
 			return nil, err
 		}
-		for _, setting := range settings {
+		for _, setting := range append(settings, zzPlanSettings()...) {
 			if _, err := tx.Exec(ctx, setting); err != nil {
 				_ = tx.Rollback(context.WithoutCancel(ctx))
 				return nil, err
@@ -883,6 +883,13 @@ func (s *server) beginSearchScan(ctx context.Context, scan []string, bound time.
 		return nil, err
 	}
 	return tx, nil
+}
+
+func zzPlanSettings() []string {
+	if zzSearchForm.Load()&zzPlanAsWritten == 0 {
+		return nil
+	}
+	return []string{`set local join_collapse_limit = 1`, `set local from_collapse_limit = 1`}
 }
 
 type meaningProjectScope int

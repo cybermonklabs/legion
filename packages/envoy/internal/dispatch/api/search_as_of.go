@@ -4,9 +4,11 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	"github.com/jackc/pgx/v5"
 
@@ -278,6 +280,12 @@ func searchAsOfDocumentLegs(cut string) string {
          i.title, i.status, p.key, a.slug, a.name,
          coalesce(i.updated_at, v.created_at),
          false, ` + searchKeywordRank("v.search")
+	from, issue, last := `document_search d
+    join artifacts a on a.id = d.artifact_id`, `left join issues i on i.key = a.issue_key`, `, q`
+	if zzSearchForm.Load()&zzDocumentsLast != 0 {
+		from, last = `q cross join `+from, ``
+		issue = `left join lateral (select x.* from issues x where x.key = a.issue_key and v.search @@ q.tsq offset 0) i on true`
+	}
 	return columns + `
     from document_search v
     join artifacts a on a.id = v.artifact_id
@@ -288,13 +296,12 @@ func searchAsOfDocumentLegs(cut string) string {
 		searchRowFilters("i.status", "a.created_by", "v.created_at", searchSince) + `
   union all
 ` + columns + `
-    from document_search d
-    join artifacts a on a.id = d.artifact_id
+    from ` + from + `
     cross join lateral (select n.number, n.created_at, ` + versions.SearchOf("n") + ` as search from artifact_versions n
                          where n.artifact_id = a.id and ` + versions.IsDocument("n") + `
                          order by n.number desc limit 1) v
-    left join issues i on i.key = a.issue_key
-    join projects p on p.key = a.project_key, q
+    ` + issue + `
+    join projects p on p.key = a.project_key` + last + `
    where a.kind = 'doc' and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
      and d.created_at > ` + cut + ` and v.search @@ q.tsq and ` + searchOneProject.ofReadable("p.key") +
 		searchRowFilters("i.status", "a.created_by", "v.created_at", searchSince)
@@ -352,8 +359,8 @@ func searchAsOfQuery(versions store.TextVersions, ranksFirst bool, kinds searchK
 }
 
 func searchAsOfKeywordQuery(versions store.TextVersions, ranksFirst bool, kinds searchKinds, inline bool) string {
-	return searchQOpener(9, inline) + searchAsOfVersions(versions, ranksFirst, searchSeenParam, kinds) +
-		searchQueryBodyReading(searchAsOfKeywordLegs(searchAsOfLiteral(versions), ranksFirst, kinds.candidateKinds()), searchFusedSQL, kinds.exclusion(), searchAsOfTexts, searchAsOfShown, searchSeenParam)
+	return zzRewritten(searchQOpener(9, inline) + searchAsOfVersions(versions, ranksFirst, searchSeenParam, kinds) +
+		searchQueryBodyReading(searchAsOfKeywordLegs(searchAsOfLiteral(versions), ranksFirst, kinds.candidateKinds()), searchFusedSQL, kinds.exclusion(), searchAsOfTexts, searchAsOfShown, searchSeenParam))
 }
 
 func searchAsOfMeaningQuery(versions store.TextVersions, ranksFirst bool, kinds searchKinds) string {
@@ -365,8 +372,8 @@ func searchAsOfMeaningScopedQuery(versions store.TextVersions, ranksFirst bool, 
 }
 
 func searchAsOfMeaningQueryWalking(versions store.TextVersions, ranksFirst bool, scope meaningProjectScope, kinds searchKinds) string {
-	return searchQOpener(12, true) + searchAsOfVersions(versions, ranksFirst, searchMeaningSeenParam, kinds) +
-		searchAsOfMeaningBody(searchAsOfLiteral(versions), ranksFirst, scope, kinds.exclusion(), searchMeaningSeenParam, kinds.candidateKinds())
+	return zzRewritten(searchQOpener(12, true) + searchAsOfVersions(versions, ranksFirst, searchMeaningSeenParam, kinds) +
+		searchAsOfMeaningBody(searchAsOfLiteral(versions), ranksFirst, scope, kinds.exclusion(), searchMeaningSeenParam, kinds.candidateKinds()))
 }
 
 func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScope, exclude string, seen int, kinds searchKinds) string {
@@ -464,7 +471,39 @@ func searchAsOfHiddenNode(kind string, seen int) string {
                       and not ` + refs.VisibleKindRow(kind, "item_node", searchParam(seen))
 }
 
+var zzSearchForm atomic.Int32
+
+const (
+	zzPerItem = 1 << iota
+	zzDocumentsLast
+	zzPlanAsWritten
+	zzTextOnce
+	zzAccessGiven
+)
+
+var zzViewerArgument = regexp.MustCompile(`(\$\d+::jsonb) as viewer`)
+
+func zzRewritten(sql string) string {
+	form := zzSearchForm.Load()
+	if form&zzTextOnce != 0 {
+		const end = "end as text\n  ) txt on true"
+		if strings.Count(sql, end) != 1 {
+			panic("the text block is not there once")
+		}
+		sql = strings.Replace(sql, end, "end as text offset 0\n  ) txt on true", 1)
+	}
+	if form&zzAccessGiven != 0 {
+		sql = strings.ReplaceAll(sql, searchViewer, "("+zzViewerArgument.FindStringSubmatch(sql)[1]+")")
+	}
+	return sql
+}
+
 func searchAsOfPostWindows(kind, cut, key string, scope meaningProjectScope, windowFilter, kept, check, held, limit string) string {
+	if zzSearchForm.Load()&zzPerItem != 0 {
+		return searchAsOfWindows(kind, cut, windowItemUUID, scope, windowFilter, "true", "entry.kept", `
+                  from (select (select `+kept+check+` and `+key+` = `+windowItemUUID+` limit 1) as kept offset 0) entry, q
+                 where case when entry.kept is null then false else `+held+` end`, limit)
+	}
 	return `(
       with item_tests as materialized (
         select jsonb_object_agg(` + key + `::text, ` + kept + `) as kept` + check + `
