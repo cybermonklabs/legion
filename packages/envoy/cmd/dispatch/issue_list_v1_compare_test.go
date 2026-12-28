@@ -1090,7 +1090,7 @@ func compareV1HiddenProject(t *testing.T, pair *v1Pair, database *store.Store, c
 	ctx := context.Background()
 	private, login := corpus.PrivateProject, corpus.Outsider
 	if private == "" {
-		login = corpus.PinnedBy
+		login = issuelistseed.Login(1)
 		if err := database.Pool.QueryRow(ctx, `
 			select above.project_key from issues i join issues above on above.key = i.parent_key
 			where above.project_key not in (i.project_key, $1) group by 1 order by count(*) desc, 1 limit 1`, corpus.LargestProject).Scan(&private); err != nil {
