@@ -29,6 +29,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/rand"
@@ -54,7 +55,7 @@ import (
 type options struct {
 	base, head, out, databaseURL, module string
 	routes                               []string
-	recordBound, bootBound               time.Duration
+	recordBound, worldBound, bootBound   time.Duration
 }
 
 type repeated []string
@@ -78,6 +79,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	flags.StringVar(&opts.module, "module", "", "a note of .dispatch/architecture whose routes the run sends")
 	flags.Var(&routes, "route", "'<METHOD> <pattern>' of the routes the run sends; repeat it")
 	flags.DurationVar(&opts.recordBound, "record-bound", 4*time.Hour, "the longest the base's binary may take to record the requests")
+	flags.DurationVar(&opts.worldBound, "world-bound", 30*time.Minute, "the longest the base's binary may take to record the drives of one world")
 	flags.DurationVar(&opts.bootBound, "boot-bound", 30*time.Minute, "the longest each side's binary may take to serve its worlds")
 	if err := flags.Parse(args); err != nil {
 		return 2
@@ -125,6 +127,10 @@ var matchedNotHeldEqual = []notCovered{
 	{What: "a transaction id", Why: "a column of type xid or xid8 is matched through the map, since both servers' transactions draw on one database server's counter"},
 	{What: "a bytea value", Why: "its bytes are compared as the JSON they hold, else as text"},
 }
+
+// beat is how often the run says where it is while the recorder records or the sides are sent
+// requests: on standard output, which the run's Job keeps whatever ends it.
+const beat = 30 * time.Second
 
 func say(progress io.Writer, format string, args ...any) {
 	fmt.Fprintf(progress, "dispatch-side-by-side: %s "+format+"\n", append([]any{time.Now().UTC().Format(time.TimeOnly)}, args...)...)
@@ -193,7 +199,7 @@ func sideBySide(ctx context.Context, opts options, progress io.Writer) (report, 
 		return report{}, err
 	}
 	defer recorder.stop(time.Minute)
-	if err := b.record(ctx, recorder, recordDir, opts.recordBound, progress); err != nil {
+	if err := b.record(ctx, recorder, recordDir, recordBounds{whole: opts.recordBound, world: opts.worldBound, beat: beat}, progress); err != nil {
 		return report{}, err
 	}
 	var record sidebyside.Record
@@ -331,10 +337,17 @@ func newBoth(ctx context.Context, opts options) (*both, error) {
 	return b, nil
 }
 
+// recordBounds are how long the recorder may take: in all (whole), on one world from the copy of the
+// previous world's seed (world), and how often the run says where the recorder is (beat).
+type recordBounds struct{ whole, world, beat time.Duration }
+
 // record copies each world's database, the seed, as the recorder writes that it has built the world
-// and before it runs any drive there, until the recorder has written its record.
-func (b *both) record(ctx context.Context, recorder *process, dir string, bound time.Duration, progress io.Writer) error {
-	deadline := time.Now().Add(bound)
+// and before it runs any drive there, until the recorder has written its record. Each beat it says
+// where the recorder is: its last drive, from its progress file, and how many requests it has
+// written. A world that runs past its bound ends the run, naming that place.
+func (b *both) record(ctx context.Context, recorder *process, dir string, bounds recordBounds, progress io.Writer) error {
+	started := time.Now()
+	worldStarted, beaten := started, started
 	for k := 0; ; {
 		if _, err := os.Stat(filepath.Join(dir, sidebyside.WorldFile(k))); err == nil {
 			var world sidebyside.World
@@ -348,6 +361,7 @@ func (b *both) record(ctx context.Context, recorder *process, dir string, bound 
 				return err
 			}
 			say(progress, "copied the seed of %s", world.Name)
+			worldStarted = time.Now()
 			k++
 			continue
 		}
@@ -355,18 +369,40 @@ func (b *both) record(ctx context.Context, recorder *process, dir string, bound 
 			return nil
 		}
 		if !recorder.running() {
-			return fmt.Errorf("the recorder ended (%v) before it wrote its record; its log is %s", recorder.err, recorder.log)
+			return fmt.Errorf("the recorder ended (%v) before it wrote its record, at %s; its log is %s", recorder.err, recordingPlace(dir), recorder.log)
 		}
-		if time.Now().After(deadline) {
-			return fmt.Errorf("the recorder wrote no record within %s; its log is %s", bound, recorder.log)
+		switch now := time.Now(); {
+		case now.Sub(started) > bounds.whole:
+			return fmt.Errorf("the recorder wrote no record within %s, at %s; its log is %s", bounds.whole, recordingPlace(dir), recorder.log)
+		case now.Sub(worldStarted) > bounds.world:
+			return fmt.Errorf("the recorder spent more than %s on one world, at %s; its log is %s", bounds.world, recordingPlace(dir), recorder.log)
+		case now.Sub(beaten) >= bounds.beat:
+			say(progress, "recording: %s", recordingPlace(dir))
+			beaten = now
 		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-recorder.ended:
-		case <-time.After(time.Second):
+		case <-time.After(min(time.Second, bounds.beat)):
 		}
 	}
+}
+
+// recordingPlace answers where the recorder is: the last line of its progress file and the count
+// of the requests it has written.
+func recordingPlace(dir string) string {
+	place := "no drive started"
+	if logged, err := os.ReadFile(filepath.Join(dir, sidebyside.ProgressFile)); err == nil {
+		if lines := strings.Split(strings.TrimSpace(string(logged)), "\n"); lines[len(lines)-1] != "" {
+			place = lines[len(lines)-1]
+		}
+	}
+	written := 0
+	if requests, err := os.ReadFile(filepath.Join(dir, sidebyside.RequestsFile)); err == nil {
+		written = bytes.Count(requests, []byte("\n"))
+	}
+	return fmt.Sprintf("%s; %d requests written", place, written)
 }
 
 func (b *both) cloneWorld(ctx context.Context, k int, world sidebyside.World) error {

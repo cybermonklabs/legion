@@ -37,11 +37,13 @@ const (
 
 // The files of a recording directory. The run writes Selection before the recorder starts; the
 // recorder writes WorldFile and RequestsFile as it goes, then RecordFile once every world's drives
-// have run and its fakes serve.
+// have run and its fakes serve. It appends to ProgressFile a line as each world starts and ends and
+// as each drive starts, so that a run that stops shows where.
 const (
 	SelectionFile = "selection.json"
 	RequestsFile  = "requests.jsonl"
 	RecordFile    = "record.json"
+	ProgressFile  = "progress.log"
 )
 
 // WorldFile is the file the recorder writes once the world at index k of the recording is built,

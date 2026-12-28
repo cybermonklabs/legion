@@ -1,7 +1,6 @@
 package api
 
 import (
-	"bufio"
 	"bytes"
 	"crypto/ecdsa"
 	"crypto/x509"
@@ -91,7 +90,12 @@ func TestSideBySideRecord(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create the requests file: %v", err)
 	}
-	written := bufio.NewWriter(file)
+	progress, err := os.OpenFile(filepath.Join(dir, sidebyside.ProgressFile), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		t.Fatalf("open the progress file: %v", err)
+	}
+	testcleanup.Add(t, func() { _ = progress.Close() })
+	note := func(format string, args ...any) { _, _ = fmt.Fprintf(progress, format+"\n", args...) }
 	record := sidebyside.Record{Form: sidebyside.Form, Keys: map[string]string{}}
 	steps := map[string][]tourStep{}
 	for _, step := range tourSteps() {
@@ -113,16 +117,20 @@ func TestSideBySideRecord(t *testing.T) {
 				continue
 			}
 			name := "writes, " + server.String()
-			var world *callerWorld
 			if reads {
 				name = "reads, " + server.String()
+			}
+			note("world %s: start", name)
+			var world *callerWorld
+			if reads {
 				world = newCallerReads(t, server, service, iap)
 			} else {
 				world = newCallerWrites(t, server, service, iap)
 			}
-			rec := world.recordSideBySide(t, name, server, !reads, dir, worlds, written)
+			rec := world.recordSideBySide(t, name, server, !reads, dir, worlds, file)
 			worlds++
 			for _, mount := range sent {
+				note("drive %s: %s", name, mount.name())
 				if !t.Run(name+": "+mount.name(), func(t *testing.T) {
 					rec.drive(t, mount.name(), "", mount.writes())
 					rec.callers(t, world, mount, requests[mount.name()])
@@ -135,6 +143,7 @@ func TestSideBySideRecord(t *testing.T) {
 			if tour {
 				for _, route := range slices.Sorted(maps.Keys(steps)) {
 					for _, step := range steps[route] {
+						note("drive %s: %s step %s", name, route, step.Name)
 						if !t.Run(name+": "+step.name(), func(t *testing.T) {
 							rec.drive(t, route, step.Name, step.Method != http.MethodGet)
 							rec.sendStep(t, world.tour, step)
@@ -147,10 +156,8 @@ func TestSideBySideRecord(t *testing.T) {
 				}
 			}
 			record.Worlds = append(record.Worlds, rec.world)
+			note("world %s: end", name)
 		}
-	}
-	if err := written.Flush(); err != nil {
-		t.Fatalf("write the requests file: %v", err)
 	}
 	if err := file.Close(); err != nil {
 		t.Fatalf("close the requests file: %v", err)

@@ -70,6 +70,7 @@ func newClient() *http.Client {
 }
 
 func (r *runner) sendAll(ctx context.Context, requests []sidebyside.Request, first int) error {
+	beaten := time.Now()
 	for k, request := range requests {
 		at := first + k
 		var answers [2]answer
@@ -145,8 +146,10 @@ func (r *runner) sendAll(ctx context.Context, requests []sidebyside.Request, fir
 			}
 		}
 		r.log.Differences = append(r.log.Differences, found...)
-		if r.progress != nil && (k+1)%500 == 0 {
-			fmt.Fprintf(r.progress, "dispatch-side-by-side: %d of %d requests sent to both sides, %d differences\n", k+1, len(requests), len(r.log.Differences))
+		if r.progress != nil && ((k+1)%500 == 0 || time.Since(beaten) >= beat) {
+			say(r.progress, "sending: %d of %d requests sent to both sides, the last %s in %s; %d differences", k+1, len(requests),
+				request.Mount, request.World, len(r.log.Differences))
+			beaten = time.Now()
 		}
 	}
 	return nil
