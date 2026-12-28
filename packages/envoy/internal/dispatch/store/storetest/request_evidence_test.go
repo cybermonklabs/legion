@@ -144,7 +144,7 @@ func TestTheEvidenceOfAFunctionHoldsItsArgumentsAndReads(t *testing.T) {
 	if len(statement.Arguments) != 1 || statement.Arguments[0].Type != "string" || statement.Arguments[0].Value != searchedWord {
 		t.Errorf("the evidence holds the arguments %+v, want the one of the call", statement.Arguments)
 	}
-	for table, oneRow := range map[string]bool{"issues": false, "embeddings_project_key_backfill": true} {
+	for table, oneRow := range map[string]bool{"issues": false, "delivery_settings": true} {
 		if !slices.ContainsFunc(statement.CallReads, func(r readEvidence) bool {
 			return r.Table == table && r.WholeScans+r.IndexScans > 0 && (r.OneRow != "") == oneRow
 		}) {
