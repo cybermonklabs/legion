@@ -607,6 +607,61 @@ func TestTheOutboxLinesReportTheHealthzReadTheLaneRunsAndTheOldestUnsent(t *test
 	}
 }
 
+// TestTheOutboxDumpLineNamesEachDumpedPodItsRoleAndTime: the outbox part's dump line is reported and
+// never gated. A step without outbox-dump.json dumped no Dispatch pod; a step with one counts the pods
+// sent SIGQUIT and names why, the holder, and each pod's role, time and saved log in the order sent,
+// standbys first. An unwritten outbox part leaves the line unmeasured.
+func TestTheOutboxDumpLineNamesEachDumpedPodItsRoleAndTime(t *testing.T) {
+	t.Parallel()
+	dir := judgeInputFixture(t)
+	writeJudgeStepJSON(t, dir, summaryFileName, summary{Mix: &mixRecord{Entries: []mixEntryRecord{issueReadPlanned}}, Parts: []string{partOutbox}})
+	writeJudgeStepJSON(t, dir, outboxHealthzFile, json.RawMessage(`{"lane_window":null,"checked":false,"problems":null,"pods":[]}`))
+	if err := os.WriteFile(filepath.Join(dir, outboxWatchFile), []byte(`{"at":1800000000,"pod":"dispatch-a1","oldest_unsent_seconds":90,"sent":12,"windows":{}}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	line := func() measure {
+		t.Helper()
+		readAssembledInput(t, dir)
+		in, _, err := readJudgeInput(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ms := runJudgeMeasures(in)
+		if _, named := reportExit(ms); slices.Contains(named, measureOutboxDump) {
+			t.Errorf("the verdict names %s: %v", measureOutboxDump, named)
+		}
+		return measureByID(t, ms, measureOutboxDump)
+	}
+	const none = "no Dispatch pod was dumped in this step: it holds no outbox-dump.json, which the run writes once, at the first read of each Dispatch pod's outbox series that finds the oldest unsent event 60 s old or more and the sends unchanged for 60 s"
+	if m := line(); m.Gated || m.State != measurePass || m.Value == nil || *m.Value != 0 || m.Reason != none {
+		t.Errorf("with no %s the dump line is %+v (value %v), want reported at 0: %q", outboxDumpFile, m, m.Value, none)
+	}
+	writeJudgeStepJSON(t, dir, outboxDumpFile, json.RawMessage(`{"why":{"oldest_unsent_seconds":90,"sent":12,"unchanged_since":1800000000,"at":1800000070},
+		"holder":{"pod":"dispatch-a1","instance":"i-7"},"pods":[
+		{"pod":"dispatch-a2","role":"standby","at":"2027-01-15T08:01:10Z","sent":true,"log":"goroutines-dispatch-a2.log"},
+		{"pod":"dispatch-worker-w1","role":"standby","at":"2027-01-15T08:01:11Z","sent":false,"log":null},
+		{"pod":"dispatch-a1","role":"holder","at":"2027-01-15T08:01:12Z","sent":true,"log":null}]}`))
+	const dumped = "the outbox stood still, its oldest unsent event 90 s old and its sends unchanged at 12 since 2027-01-15T08:00:00Z, " +
+		"so each Dispatch pod's envoy-dispatch was sent SIGQUIT, standbys first and the holder dispatch-a1 (instance i-7) last: " +
+		"dispatch-a2, the standby, at 2027-01-15T08:01:10Z, its goroutines in goroutines-dispatch-a2.log; " +
+		"dispatch-worker-w1, the standby, at 2027-01-15T08:01:11Z, the SIGQUIT not delivered; " +
+		"dispatch-a1, the holder, at 2027-01-15T08:01:12Z, no log of its dumped container read"
+	if m := line(); m.Gated || m.State != measurePass || m.Value == nil || *m.Value != 3 || m.Reason != dumped {
+		t.Errorf("with a dump of three pods the dump line is %+v (value %v), want reported at 3: %q", m, m.Value, dumped)
+	}
+	writeJudgeStepJSON(t, dir, outboxDumpFile, json.RawMessage(`{"why":{"oldest_unsent_seconds":61,"sent":0,"unchanged_since":1800000000,"at":1800000060},
+		"holder":null,"pods":[{"pod":"dispatch-a1","role":"standby","at":"2027-01-15T08:01:00Z","sent":true,"log":"goroutines-dispatch-a1.log"}]}`))
+	if m := line(); m.Value == nil || *m.Value != 1 || !strings.Contains(m.Reason, "standbys first, no pod's log naming a holder: dispatch-a1, the standby,") {
+		t.Errorf("with a dump and no holder the dump line is %+v, want it to say no pod's log named a holder", m)
+	}
+	if err := os.Remove(filepath.Join(dir, outboxHealthzFile)); err != nil {
+		t.Fatal(err)
+	}
+	if m := line(); m.State != measureUnmeasured {
+		t.Errorf("with the outbox part unwritten the dump line is %+v, want unmeasured", m)
+	}
+}
+
 func ciLaneLine(t *testing.T, dir, raw string) (measure, []string) {
 	t.Helper()
 	_ = os.Remove(filepath.Join(dir, ciLaneFile))

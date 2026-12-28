@@ -19,6 +19,7 @@ const (
 	partOutbox        = "outbox"
 	outboxHealthzFile = "outbox-healthz.json"
 	outboxWatchFile   = "outbox-watch.jsonl"
+	outboxDumpFile    = "outbox-dump.json"
 )
 
 const (
@@ -26,6 +27,7 @@ const (
 	measureOutboxWindowsFormat  = "outbox.windows.%s"
 	measureOutboxUnsentRunMax   = "outbox.oldest_unsent.run_max"
 	measureOutboxUnsentOverLine = "outbox.oldest_unsent.over_60s"
+	measureOutboxDump           = "outbox.dump"
 )
 
 const outboxWindowsMetric = "envoy_dispatch_outbox_windows_total"
@@ -63,6 +65,27 @@ type outboxReading struct {
 	Unsent        outboxUnsentRun     `json:"oldest_unsent"`
 	Windows       []outboxWindowCount `json:"windows"`
 	WindowsReason string              `json:"windows_reason,omitempty"`
+	Dump          *outboxDumpRecord   `json:"dump,omitempty"`
+}
+
+type outboxDumpRecord struct {
+	Why struct {
+		OldestUnsent   float64 `json:"oldest_unsent_seconds"`
+		Sent           float64 `json:"sent"`
+		UnchangedSince int64   `json:"unchanged_since"`
+		At             int64   `json:"at"`
+	} `json:"why"`
+	Holder *struct {
+		Pod      string  `json:"pod"`
+		Instance *string `json:"instance"`
+	} `json:"holder"`
+	Pods []struct {
+		Pod  string  `json:"pod"`
+		Role string  `json:"role"`
+		At   string  `json:"at"`
+		Sent bool    `json:"sent"`
+		Log  *string `json:"log"`
+	} `json:"pods"`
 }
 
 type outboxUnsentRun struct {
@@ -101,6 +124,13 @@ func readStepOutbox(step string, procs []dispatchProcess, ws, we time.Time) (*ou
 	}
 	r := &outboxReading{Healthz: healthz, Unsent: outboxUnsentOf(samples)}
 	r.Windows, r.WindowsReason = outboxWindowsOf(procs, ws, we)
+	dump, found, err := readStepFile[outboxDumpRecord](filepath.Join(step, outboxDumpFile), "outbox dump", "an outbox dump", true)
+	if err != nil {
+		return nil, err
+	}
+	if found {
+		r.Dump = &dump
+	}
 	return r, nil
 }
 
@@ -275,7 +305,42 @@ func outboxMeasures(r outboxReading) []measure {
 			Reason: fmt.Sprintf("%s{outcome=%q} summed over each Dispatch process's scrape: %s at the window's start, %s at its end, %s in the window",
 				outboxWindowsMetric, outcome, outboxNumber(c.Start), outboxNumber(c.End), outboxNumber(delta))})
 	}
-	return append(out, outboxUnsentMeasures(r.Unsent)...)
+	out = append(out, outboxUnsentMeasures(r.Unsent)...)
+	return append(out, outboxDumpMeasure(r.Dump))
+}
+
+func outboxDumpMeasure(d *outboxDumpRecord) measure {
+	if d == nil {
+		zero := 0.0
+		return measure{ID: measureOutboxDump, Value: &zero, Unit: unitCount, State: measurePass,
+			Reason: fmt.Sprintf("no Dispatch pod was dumped in this step: it holds no %s, which the run writes once, at the first read of each Dispatch pod's outbox series that finds the oldest unsent event %d s old or more and the sends unchanged for %d s",
+				outboxDumpFile, outboxLongSeconds, outboxLongSeconds)}
+	}
+	holder := ", no pod's log naming a holder"
+	if d.Holder != nil {
+		holder = " and the holder " + d.Holder.Pod
+		if d.Holder.Instance != nil {
+			holder += " (instance " + *d.Holder.Instance + ")"
+		}
+		holder += " last"
+	}
+	pods := make([]string, 0, len(d.Pods))
+	for _, p := range d.Pods {
+		read := fmt.Sprintf("%s, the %s, at %s", p.Pod, p.Role, p.At)
+		switch {
+		case !p.Sent:
+			read += ", the SIGQUIT not delivered"
+		case p.Log != nil:
+			read += ", its goroutines in " + *p.Log
+		default:
+			read += ", no log of its dumped container read"
+		}
+		pods = append(pods, read)
+	}
+	n := float64(len(d.Pods))
+	return measure{ID: measureOutboxDump, Value: &n, Unit: unitCount, State: measurePass,
+		Reason: fmt.Sprintf("the outbox stood still, its oldest unsent event %s s old and its sends unchanged at %s since %s, so each Dispatch pod's envoy-dispatch was sent SIGQUIT, standbys first%s: %s",
+			outboxNumber(d.Why.OldestUnsent), outboxNumber(d.Why.Sent), time.Unix(d.Why.UnchangedSince, 0).UTC().Format(time.RFC3339), holder, strings.Join(pods, "; "))}
 }
 
 func outboxHealthzMeasure(h outboxHealthzRecord) measure {

@@ -1152,7 +1152,14 @@
 # and outbox-watch.jsonl, each pod's envoy_dispatch_outbox_oldest_unsent_seconds, sends
 # (envoy_dispatch_outbox_send_seconds_count) and lane runs by outcome
 # (envoy_dispatch_outbox_windows_total), read every 10 s from then to Dispatch's stop after the
-# window, which the report's outbox lines read;
+# window, which the report's outbox lines read; outbox-dump.json, once a run, where a read of those
+# series (each round, and once more before Dispatch's stop or a failed step's teardown) finds the
+# oldest unsent event 60 s old or more and the sends, summed over the pods that answered, unchanged
+# for 60 s (a change in those pods counts as a send): replay-mix then sends SIGQUIT to each Dispatch
+# pod's envoy-dispatch, standbys first and last the holder, the pod whose newest "dispatch outbox:
+# took|released|lost the publisher hold" line is the latest took, and saves each dumped container's
+# log (kubectl logs --previous once it restarts) as goroutines-<pod>.log, naming each pod, its role
+# and the time in outbox-dump.json, the report's outbox.dump line and the run's log;
 # ci-lane.json, the CI lane as the run read it (The CI lane, replay-mix above): copied (the latest
 # control as restored, {generation, op, serving}, null for a build with no ci_lane_serving),
 # switched and why, suspended and activated (the generations the run recorded), backfill
@@ -6574,7 +6581,7 @@ cmd_replay_mix() {
   use_run
   require_own_issuer
   ci_lane_builds_check replay-mix "$(state .dispatch_commit)"
-  trap 'outbox_watch_cancel; replay_deleted_watch_cancel; pg_log_follow_cancel' EXIT
+  trap 'outbox_watch_end; replay_deleted_watch_cancel; pg_log_follow_cancel' EXIT
   exit_on_signal
   replay_mix_run "$name" "$mix" "$rate" "$sess" "$hour" "$duration" "$probe"
 }
@@ -6758,6 +6765,7 @@ replay_arm_rollout() {
   local name=$1 commit=${OPT[to-commit]} image job
   image=$(image_for_commit "$commit")
   if ! dispatch_rollout "$commit" "$image" "$RUN_DIR/steps/$name/rollout.json"; then
+    outbox_watch_end
     for job in "replay-mix-$name" "pg-$name" "scrape-$name"; do
       runner_stop "$job" TERM || note "replay-mix $name: stopping the runner job $job returned non-zero"
     done
@@ -7003,7 +7011,7 @@ replay_judge() {
     die "replay-mix $name: loadgen judge-input failed; the judge has no input"
   note "replay-mix $name: writing the step's files to the Job's log (loadgen job-files); loadgen judge reads them from Cloud Logging in the issue pod"
   # shellcheck disable=SC2016 # $1 and $2 are the runner's sh variables
-  runner_exec sh -c 'cd "/work/steps/$1" || exit 1; exec /work/loadgen job-files -step . -run "$2" judge-input.json meta.json summary.json $(ls copy.json census-*.md rank-*.json fleet.json images.json db-cpu.json layout.json rollout.json stand-ins.json hub-store.json background-start.json background-end.json phase.json background-before.json background-drain.json background-held.json background-base.json webhooks.json attribution-passes.json bus-stream.json ci-lane.json outbox-healthz.json outbox-watch.jsonl replay-prepared.json pods-window-deleted.json effects-faults.json 2>/dev/null) $(for f in phase-rooms.json phase-legion.json phase/meta.json phase/summary.json phase/merges.json phase/webhooks.json phase-probes/*; do [ ! -f "$f" ] || printf "%s\n" "$f"; done)' sh "$name" "$RUN" ||
+  runner_exec sh -c 'cd "/work/steps/$1" || exit 1; exec /work/loadgen job-files -step . -run "$2" judge-input.json meta.json summary.json $(ls copy.json census-*.md rank-*.json fleet.json images.json db-cpu.json layout.json rollout.json stand-ins.json hub-store.json background-start.json background-end.json phase.json background-before.json background-drain.json background-held.json background-base.json webhooks.json attribution-passes.json bus-stream.json ci-lane.json outbox-healthz.json outbox-watch.jsonl outbox-dump.json goroutines-*.log replay-prepared.json pods-window-deleted.json effects-faults.json 2>/dev/null) $(for f in phase-rooms.json phase-legion.json phase/meta.json phase/summary.json phase/merges.json phase/webhooks.json phase-probes/*; do [ ! -f "$f" ] || printf "%s\n" "$f"; done)' sh "$name" "$RUN" ||
     die "replay-mix $name: loadgen job-files failed; the judge's input did not reach the Job's log"
 }
 
@@ -7217,6 +7225,13 @@ OUTBOX_WATCH_FILE=outbox-watch.jsonl
 OUTBOX_WATCH_SECONDS=10
 OUTBOX_NO_FAST_BATCH_LINE='dispatch outbox: the stream takes no fast batch, so each lane sends one publish at a time'
 OUTBOX_WATCH_PID=""
+OUTBOX_WATCH_NAME="" OUTBOX_WATCH_DIR="" OUTBOX_WATCH_TERM=""
+OUTBOX_STALL_SECONDS=60
+OUTBOX_DUMP_FILE=outbox-dump.json
+OUTBOX_DUMP_DONE=outbox-dump.step
+OUTBOX_DUMP_WAIT_SECONDS=120
+OUTBOX_DUMP_POLL_SECONDS=5
+OUTBOX_HOLD_RE='dispatch outbox: (took|released|lost) the publisher hold"'
 
 # shellcheck disable=SC2016 # $1 and $2 are awk's fields
 OUTBOX_SERIES_AWK='
@@ -7290,20 +7305,24 @@ outbox_watch_round() {
 }
 
 outbox_watch() {
-  local dir=$1
-  trap 'exit 143' TERM
-  while :; do
+  local name=$1 dir=$2
+  trap 'OUTBOX_WATCH_TERM=1' TERM
+  while [ -z "$OUTBOX_WATCH_TERM" ]; do
     outbox_watch_round "$dir"
+    [ -n "$OUTBOX_WATCH_TERM" ] || outbox_stall_check "$name" "$dir"
+    [ -z "$OUTBOX_WATCH_TERM" ] || break
     sleep "$OUTBOX_WATCH_SECONDS" &
-    wait "$!"
+    wait "$!" || kill "$!" 2>/dev/null || true
   done
+  exit 143
 }
 
 outbox_watch_start() {
   local name=$1 dir=$2
   : >"$dir/$OUTBOX_WATCH_FILE"
-  note "replay-mix $name: reading each Dispatch pod's outbox series (oldest unsent, sends, lane runs) every $OUTBOX_WATCH_SECONDS s into $OUTBOX_WATCH_FILE, from before any load to the window's end"
-  outbox_watch "$dir" &
+  note "replay-mix $name: reading each Dispatch pod's outbox series (oldest unsent, sends, lane runs) every $OUTBOX_WATCH_SECONDS s into $OUTBOX_WATCH_FILE, from before any load to the window's end; once a run, a read that finds the outbox standing still ($OUTBOX_STALL_SECONDS s) sends each Dispatch pod's envoy-dispatch SIGQUIT for its goroutines"
+  OUTBOX_WATCH_NAME=$name OUTBOX_WATCH_DIR=$dir
+  outbox_watch "$name" "$dir" &
   OUTBOX_WATCH_PID=$!
 }
 
@@ -7318,7 +7337,115 @@ outbox_watch_stop() {
   local name=$1 dir=$2
   outbox_watch_cancel
   outbox_watch_round "$dir"
+  outbox_stall_check "$name" "$dir"
   runner_put "$dir/$OUTBOX_WATCH_FILE" "/work/steps/$name/$OUTBOX_WATCH_FILE"
+}
+
+outbox_watch_end() {
+  [ -n "${OUTBOX_WATCH_PID:-}" ] || return 0
+  outbox_watch_cancel
+  outbox_watch_round "$OUTBOX_WATCH_DIR" || true
+  outbox_stall_check "$OUTBOX_WATCH_NAME" "$OUTBOX_WATCH_DIR"
+}
+
+outbox_stall() {
+  # shellcheck disable=SC2016 # $long, $rounds, $last, $moved and $since are jq's variables
+  jq -sc --argjson long "$OUTBOX_STALL_SECONDS" '
+    [group_by(.at)[] | {at: .[0].at, unsent: ([.[].oldest_unsent_seconds | numbers] | max),
+      sends: {sent: ([.[] | select(.sent | type == "number") | .sent] | add),
+        pods: ([.[] | select(.sent | type == "number") | .pod] | sort)}}] as $rounds
+    | ($rounds | last) as $last
+    | select($last != null and $last.unsent != null and $last.unsent >= $long and $last.sends.sent != null)
+    | ($rounds | map(.sends != $last.sends) | rindex(true)) as $moved
+    | (if $moved == null then $rounds[0].at else $rounds[$moved + 1].at end) as $since
+    | select($last.at - $since >= $long)
+    | {oldest_unsent_seconds: $last.unsent, sent: $last.sends.sent, unchanged_since: $since, at: $last.at}' "$1/$OUTBOX_WATCH_FILE"
+}
+
+outbox_stall_check() {
+  local name=$1 dir=$2 why
+  [ ! -e "$RUN_DIR/$OUTBOX_DUMP_DONE" ] || return 0
+  why=$(outbox_stall "$dir" 2>/dev/null) || return 0
+  [ -z "$why" ] || outbox_dump "$name" "$dir" "$why"
+}
+
+outbox_holder() {
+  local pod
+  while IFS= read -r pod; do
+    [ -n "$pod" ] || continue
+    kube_read logs "$pod" -c envoy-dispatch --timestamps 2>/dev/null | awk -v pod="$pod" -v re="$OUTBOX_HOLD_RE" '
+      $0 ~ re {
+        stamp = $1; sub(/Z$/, "", stamp); frac = ""
+        if (index(stamp, ".")) { frac = substr(stamp, index(stamp, ".") + 1); stamp = substr(stamp, 1, index(stamp, ".") - 1) }
+        newest = stamp "." substr(frac "000000000", 1, 9)
+        took = $0 ~ /took the publisher hold/
+        instance = "-"
+        if (match($0, / instance=("[^"]*"|[^ ]+)/)) { instance = substr($0, RSTART + 10, RLENGTH - 10); gsub(/"/, "", instance) }
+      }
+      END { if (took) print newest, pod, instance }' || true
+  done < <(replay_dispatch_pods 2>/dev/null) | sort | tail -n 1 | awk '{ print $2, ($3 == "-" ? "" : $3) }'
+}
+
+outbox_restart_count() {
+  jq -r --arg p "$2" '[.items[] | select(.metadata.name == $p) | .status.containerStatuses[]? | select(.name == "envoy-dispatch") | .restartCount][0] // 0' <<<"$1"
+}
+
+outbox_dispatch_listing() {
+  kube_read get pods -l "$RUN_LABEL=$RUN,$ROLE_LABEL=dispatch" -o json 2>/dev/null || echo '{"items":[]}'
+}
+
+outbox_dump() {
+  local name=$1 dir=$2 why=$3 holder="" instance="" pod role at sent listing deadline file restarted what
+  local pods=() order=() previous=() records='[]'
+  local -A before=()
+  printf '%s\n' "$name" >"$RUN_DIR/$OUTBOX_DUMP_DONE"
+  read -r holder instance < <(outbox_holder) || true
+  mapfile -t pods < <(replay_dispatch_pods 2>/dev/null)
+  for pod in "${pods[@]}"; do [ -z "$pod" ] || [ "$pod" = "$holder" ] || order+=("$pod"); done
+  [ -z "$holder" ] || order+=("$holder")
+  note "replay-mix $name: the outbox stands still ($(jq -r '"its oldest unsent event \(.oldest_unsent_seconds) s old and its sends unchanged at \(.sent) since \(.unchanged_since | todate)"' <<<"$why")), so each Dispatch pod's envoy-dispatch is sent SIGQUIT for its goroutines, standbys first and the holder last (${holder:-none: no pod log names one})"
+  listing=$(outbox_dispatch_listing)
+  for pod in "${order[@]}"; do
+    before[$pod]=$(outbox_restart_count "$listing" "$pod")
+    role=standby
+    [ "$pod" != "$holder" ] || role=holder
+    at=$(utc_now) sent=false what="kubectl exec failed, so it was not sent"
+    if kube exec "$pod" -c envoy-dispatch -- sh -c 'kill -QUIT 1' >/dev/null 2>&1; then sent=true what=sent; fi
+    note "replay-mix $name: SIGQUIT to $pod's envoy-dispatch, the $role, at $at: $what"
+    # shellcheck disable=SC2016 # $p, $r, $a and $s are jq's variables
+    records=$(jq -c --arg p "$pod" --arg r "$role" --arg a "$at" --argjson s "$sent" '. + [{pod: $p, role: $r, at: $a, sent: $s, log: null}]' <<<"$records")
+  done
+  deadline=$(($(now) + OUTBOX_DUMP_WAIT_SECONDS))
+  for pod in "${order[@]}"; do
+    # shellcheck disable=SC2016 # $p is jq's variable
+    jq -e --arg p "$pod" 'any(.[]; .pod == $p and .sent)' <<<"$records" >/dev/null || continue
+    restarted=false
+    while :; do
+      listing=$(outbox_dispatch_listing)
+      if (($(outbox_restart_count "$listing" "$pod") > ${before[$pod]})); then restarted=true; break; fi
+      (($(now) < deadline)) || break
+      sleep "$OUTBOX_DUMP_POLL_SECONDS"
+    done
+    file=goroutines-$pod.log previous=() what="container, which did not restart within $OUTBOX_DUMP_WAIT_SECONDS s"
+    if [ "$restarted" = true ]; then previous=(--previous) what="dumped container (kubectl logs --previous)"; fi
+    if kube_read logs "$pod" -c envoy-dispatch ${previous[@]+"${previous[@]}"} >"$dir/$file" 2>/dev/null &&
+      (runner_put "$dir/$file" "/work/steps/$name/$file"); then
+      # shellcheck disable=SC2016 # $p and $f are jq's variables
+      records=$(jq -c --arg p "$pod" --arg f "$file" 'map(if .pod == $p then .log = $f else . end)' <<<"$records")
+      note "replay-mix $name: $pod's log of its $what is $dir/$file"
+    else
+      rm -f -- "$dir/$file"
+      note "replay-mix $name: $pod's log of its $what could not be read or put into the runner, so the report names none"
+    fi
+  done
+  # shellcheck disable=SC2016 # $why, $pods, $h and $i are jq's variables
+  if jq -n --argjson why "$why" --argjson pods "$records" --arg h "$holder" --arg i "$instance" \
+    '{why: $why, holder: (if $h == "" then null else {pod: $h, instance: (if $i == "" then null else $i end)} end), pods: $pods}' >"$dir/$OUTBOX_DUMP_FILE" &&
+    (runner_put "$dir/$OUTBOX_DUMP_FILE" "/work/steps/$name/$OUTBOX_DUMP_FILE"); then
+    note "replay-mix $name: the dump of ${#order[@]} Dispatch pods is in $dir/$OUTBOX_DUMP_FILE"
+  else
+    note "replay-mix $name: writing $OUTBOX_DUMP_FILE into the runner failed, so the report finds no dump"
+  fi
 }
 
 attribution_passes_read() {
@@ -7511,6 +7638,7 @@ replay_mix_run() {
   local drain=$((REPLAY_DRAIN_SECONDS + 2 * REPLAY_SCRAPE_INTERVAL))
   note "replay-mix $name: draining for $drain s (60 s and two scrape intervals) with every Dispatch process up"
   sleep "$drain"
+  outbox_watch_stop "$name" "$dir"
 
   replay_pods_json "$name" "$dir"
   runner_put "$dir/pods.json" "/work/steps/$name/pods.json"
@@ -7523,7 +7651,6 @@ replay_mix_run() {
   replay_images_json "$name"
 
   replay_logs_follow "$name" "$dir"
-  outbox_watch_stop "$name" "$dir"
   note "replay-mix $name: stopping each Dispatch process so it writes its final metrics lines"
   local stopd
   for stopd in "${REPLAY_DISPATCH_DEPLOYMENTS[@]}"; do
@@ -8143,7 +8270,7 @@ tenfold_seed() {
 tenfold_exit() {
   local rc=$?
   trap - EXIT
-  outbox_watch_cancel
+  outbox_watch_end
   replay_deleted_watch_cancel
   pg_log_follow_cancel
   checker_tmp_remove

@@ -784,6 +784,14 @@ case $verb in
       exit 0
     fi
     case $c in
+      'sh -c kill -QUIT 1')
+        pod=$(awk '{ for (i = 1; i < NF; i++) if ($i == "exec") { print $(i + 1); exit } }' <<<"$*")
+        printf '%s\n' "$pod" >>"$FAKE_DIR/quits"
+        for f in "$FAKE_DIR/pods.json" "$FAKE_DIR/pods.role.dispatch.json"; do
+          jq --arg p "$pod" '(.items[] | select(.metadata.name == $p) | .status.containerStatuses[] | select(.name == "envoy-dispatch") | .restartCount) += 1' "$f" >"$f.$$" &&
+            mv -f -- "$f.$$" "$f"
+        done
+        ;;
       'date +%s%N')
         date +%s%N
         ;;
@@ -1157,6 +1165,10 @@ case $verb in
       *"http://127.0.0.1:8766/metrics")
         pod=$(awk '{ for (i = 1; i < NF; i++) if ($i == "exec") { print $(i + 1); exit } }' <<<"$*")
         [ ! -f "$FAKE_DIR/metrics.$pod" ] || cat -- "$FAKE_DIR/metrics.$pod"
+        if [ -n "${FAKE_OUTBOX_SENDS_MOVE:-}" ]; then
+          printf '%s\n' "$(($(cat "$FAKE_DIR/sends.$pod" 2>/dev/null || echo 0) + 1))" >"$FAKE_DIR/sends.$pod"
+          printf 'envoy_dispatch_outbox_send_seconds_count %s\n' "$(<"$FAKE_DIR/sends.$pod")"
+        fi
         ;;
       # The run's bus stream holds allow_atomic and its generation, which replay-mix records, and
       # allow_batched once a stream edit set it: true, or FAKE_ALLOW_BATCHED_READBACK's value. The
@@ -1471,6 +1483,10 @@ case $verb in
           trap 'printf "stop %s %s\n" "$$" "$(job_line)" >>"$FAKE_DIR/pg-log-follows"; exit 143' TERM
         fi
         while [ -d "$FAKE_DIR" ]; do read -r -t 1 || :; done <>"$FAKE_DIR/sample-hold"
+        ;;
+      *" -c envoy-dispatch --previous "*)
+        pod=$(awk '{ for (i = 1; i < NF; i++) if ($i == "logs") { print $(i + 1); exit } }' <<<"$*")
+        printf 'SIGQUIT: quit\ngoroutine 1 [running]: %s\n' "$pod"
         ;;
       *) echo 'fake log line' ;;
     esac
@@ -7635,6 +7651,77 @@ jq -e '(.checked | not) and .lane_window == null and .problems == null and (.pod
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after the unchecked replay-mix exited $RC: $(cat "$tmp/out")"
 pass "replay-mix reads each Dispatch pod's /healthz and its log before any load into outbox-healthz.json; at DISPATCH_OUTBOX_LANE_WINDOW 200 it runs on outbox_inbox confirmed and outbox_one_at_a_time false and reads the pods' outbox series from then to Dispatch's stop into outbox-watch.jsonl, and stops before any load, naming what it read, on a pending inbox, outbox_one_at_a_time true, a build without the field or the log's no-fast-batch line; a run given no --outbox-lane-window reports an older build's answer and stops nothing"
+}
+
+part_outbox_dump() {
+
+local sdir pod role case_name stopped first_quit last_quit
+replay_mix_setup "$tmp/root-outbox-dump"
+split_pods
+printf '%s\n' \
+  '2026-12-28T00:00:01.000000000Z time=2026-12-28T00:00:01.000Z level=INFO msg="dispatch outbox: took the publisher hold" instance=i-a2 started=2026-12-28T00:00:01Z' \
+  '2026-12-28T00:00:09.500000000Z time=2026-12-28T00:00:09.500Z level=INFO msg="dispatch outbox: lost the publisher hold" instance=i-a2 stopped=2026-12-28T00:00:09Z' >"$fake/podlog.dispatch-a2"
+printf '%s\n' \
+  '2026-12-28T00:00:05.25Z time=2026-12-28T00:00:05.250Z level=INFO msg="dispatch outbox: took the publisher hold" instance=i-a1 started=2026-12-28T00:00:05Z' >"$fake/podlog.dispatch-a1"
+printf '%s\n' \
+  '2026-12-28T00:00:02Z time=2026-12-28T00:00:02.000Z level=INFO msg="dispatch outbox: took the publisher hold" instance=i-w1 started=2026-12-28T00:00:02Z' \
+  '2026-12-28T00:00:03Z time=2026-12-28T00:00:03.000Z level=INFO msg="dispatch outbox: released the publisher hold" instance=i-w1 reason=stopped' >"$fake/podlog.dispatch-worker-w1"
+for case_name in young moving; do
+  for pod in dispatch-a1 dispatch-a2 dispatch-worker-w1; do
+    if [ "$case_name" = young ]; then
+      printf '%s\n' 'envoy_dispatch_outbox_oldest_unsent_seconds 59' 'envoy_dispatch_outbox_send_seconds_count 12' >"$fake/metrics.$pod"
+    else
+      printf '%s\n' 'envoy_dispatch_outbox_oldest_unsent_seconds 90' >"$fake/metrics.$pod"
+    fi
+  done
+  FAKE_OUTBOX_SENDS_MOVE=${case_name#young} run_cluster_fake_clock replay-mix --namespace "$ns" "$case_name" --mix "$replay_mix_file" "${embed_args[@]}" \
+    --rate-multiple 1 --session-multiple 1 --mix-hour peak --duration 1m
+  ((RC == 0)) || fail "replay-mix whose outbox reads $case_name exited $RC: $(tail -n 5 "$tmp/out")"
+  jq -se '(map(.at) | max - min) >= 60' "$run_dir/steps/$case_name/outbox-watch.jsonl" >/dev/null ||
+    fail "the $case_name step's outbox rounds do not span 60 s, so it proves nothing: $(cat "$run_dir/steps/$case_name/outbox-watch.jsonl")"
+  { [ ! -e "$fake/quits" ] && [ ! -e "$run_dir/steps/$case_name/outbox-dump.json" ] && [ ! -e "$run_dir/outbox-dump.step" ]; } ||
+    fail "replay-mix sent SIGQUIT to Dispatch on an outbox that reads $case_name: $(cat "$fake/quits" 2>/dev/null)"
+done
+for pod in dispatch-a1 dispatch-a2 dispatch-worker-w1; do
+  printf '%s\n' 'envoy_dispatch_outbox_oldest_unsent_seconds 90' 'envoy_dispatch_outbox_send_seconds_count 12' >"$fake/metrics.$pod"
+done
+base=$(wc -l <"$fake/kubectl.log")
+run_cluster_fake_clock replay-mix --namespace "$ns" still --mix "$replay_mix_file" "${embed_args[@]}" \
+  --rate-multiple 1 --session-multiple 1 --mix-hour peak --duration 1m
+((RC == 0)) || fail "replay-mix whose outbox stands still exited $RC: $(tail -n 5 "$tmp/out")"
+sdir=$run_dir/steps/still
+[ "$(paste -sd' ' "$fake/quits" 2>/dev/null)" = "dispatch-a2 dispatch-worker-w1 dispatch-a1" ] ||
+  fail "replay-mix did not send SIGQUIT to each Dispatch pod once, the standbys first and the holder dispatch-a1 last: $(paste -sd' ' "$fake/quits" 2>/dev/null)"
+jq -e '.why.oldest_unsent_seconds == 90 and .why.sent == 36 and .why.at - .why.unchanged_since >= 60
+  and .holder == {pod: "dispatch-a1", instance: "i-a1"}
+  and [.pods[] | [.pod, .role, .sent, .log]] == [["dispatch-a2", "standby", true, "goroutines-dispatch-a2.log"],
+    ["dispatch-worker-w1", "standby", true, "goroutines-dispatch-worker-w1.log"], ["dispatch-a1", "holder", true, "goroutines-dispatch-a1.log"]]
+  and all(.pods[]; .at | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T"))' "$sdir/outbox-dump.json" >/dev/null ||
+  fail "the step's outbox-dump.json does not name why, the holder and each pod's role, time and log: $(cat "$sdir/outbox-dump.json" 2>/dev/null)"
+cmp -s "$sdir/outbox-dump.json" "$fake/runner/work/steps/still/outbox-dump.json" || fail "replay-mix did not put outbox-dump.json into the runner"
+for pod in dispatch-a1 dispatch-a2 dispatch-worker-w1; do
+  { grep -qxF "goroutine 1 [running]: $pod" "$sdir/goroutines-$pod.log" && cmp -s "$sdir/goroutines-$pod.log" "$fake/runner/work/steps/still/goroutines-$pod.log" &&
+    [ -n "$(rline "logs $pod -c envoy-dispatch --previous")" ]; } ||
+    fail "replay-mix did not save $pod's log of its dumped container (kubectl logs --previous) into the step and the runner: $(cat "$sdir/goroutines-$pod.log" 2>/dev/null)"
+  role=standby
+  [ "$pod" != dispatch-a1 ] || role=holder
+  grep -qE "^[a-z.-]+: replay-mix still: SIGQUIT to $pod's envoy-dispatch, the $role, at [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z: sent$" "$tmp/out" ||
+    fail "the run's log does not name $pod, the $role, and the time of its SIGQUIT: $(grep -F 'SIGQUIT to' "$tmp/out")"
+done
+first_quit=$(rline 'kill -QUIT 1')
+last_quit=$(awk -v b="$base" 'NR > b && index($0, "kill -QUIT 1") { n = NR } END { print n }' "$fake/kubectl.log")
+stopped=$(rline 'scale deployment dispatch --replicas 0')
+{ [ -n "$first_quit" ] && [ -n "$stopped" ] && ((last_quit < stopped)); } ||
+  fail "replay-mix sent SIGQUIT after it began to stop Dispatch (first ${first_quit:-none}, last ${last_quit:-none}, stop ${stopped:-none})"
+grep -qE 'job-files .*outbox-dump\.json goroutines-\*\.log' "$fake/kubectl.log" || fail "job-files did not ship outbox-dump.json and the goroutines logs"
+run_cluster_fake_clock replay-mix --namespace "$ns" again --mix "$replay_mix_file" "${embed_args[@]}" \
+  --rate-multiple 1 --session-multiple 1 --mix-hour peak --duration 1m
+((RC == 0)) || fail "a second replay-mix whose outbox stands still exited $RC: $(tail -n 5 "$tmp/out")"
+{ [ "$(wc -l <"$fake/quits")" = 3 ] && [ ! -e "$run_dir/steps/again/outbox-dump.json" ]; } ||
+  fail "a second step of the run sent SIGQUIT again: $(paste -sd' ' "$fake/quits")"
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down after the outbox dumps exited $RC: $(cat "$tmp/out")"
+pass "replay-mix sends SIGQUIT to each Dispatch pod's envoy-dispatch, standbys first and the holder last (the pod whose newest hold line is the latest took, so a standby's later lost hides it not), once its outbox's oldest unsent event is 60 s old or more with the sends summed over the pods unchanged for 60 s, before it stops Dispatch; it saves each dumped container's log and outbox-dump.json into the step and the runner for job-files and names each pod, its role and time in its log; a gauge under 60 s or a moving send counter dumps nothing, and a run dumps once"
 }
 
 # shellcheck source=packages/envoy/loadtest/cluster/test-standins.sh disable=SC1091 # followed under shellcheck -x

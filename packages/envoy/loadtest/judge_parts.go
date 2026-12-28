@@ -187,7 +187,8 @@ func unwrittenPartLines(part, reason string) []measure {
 			out = append(out, measure{ID: fmt.Sprintf(measureOutboxWindowsFormat, outcome), Unit: unitCount, State: measureUnmeasured, Reason: reason})
 		}
 		return append(out, measure{ID: measureOutboxUnsentRunMax, Unit: unitSeconds, State: measureUnmeasured, Reason: reason},
-			measure{ID: measureOutboxUnsentOverLine, Unit: unitCount, State: measureUnmeasured, Reason: reason})
+			measure{ID: measureOutboxUnsentOverLine, Unit: unitCount, State: measureUnmeasured, Reason: reason},
+			measure{ID: measureOutboxDump, Unit: unitCount, State: measureUnmeasured, Reason: reason})
 	case partLayout, partRollout, partBackground, partPhase, partWebhooks, partStandIns:
 		return []measure{{ID: fmt.Sprintf(measurePartFormat, part), Gated: true, State: measureUnmeasured, Reason: reason}}
 	}

@@ -43,6 +43,7 @@ CLUSTER_TEST_PARTS = [
     "hub-claims",
     "bus-allow-batched",
     "outbox-prewindow",
+    "outbox-dump",
     "typing",
     "open-docs",
     "open-docs-beside",
