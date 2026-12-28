@@ -143,7 +143,7 @@ def saved(root, *rules, commit="c0ffee"):
 class PlanTests(unittest.TestCase):
     def setUp(self):
         """Bazel runs these tests in a tree git knows nothing of."""
-        for held in (mock.patch.object(cli.bun_timeouts, "tracked_files", return_value=set()),
+        for held in (mock.patch.object(cli.bun_sources, "tracked_files", return_value=set()),
                      mock.patch.object(cli, "_head", return_value="c0ffee")):
             held.start()
             self.addCleanup(held.stop)
@@ -191,7 +191,7 @@ class PlanTests(unittest.TestCase):
         tree with no Bun file are otherwise one plan."""
         failed = subprocess.CalledProcessError(128, ["git", "ls-files"])
         with TemporaryDirectory() as temp, \
-                mock.patch.object(cli.bun_timeouts, "tracked_files", side_effect=failed):
+                mock.patch.object(cli.bun_sources, "tracked_files", side_effect=failed):
             root = Path(temp)
             saved(root, rule("//p:shell_test", "sh_test", srcs=["//p:run.sh"]))
             (root / "executables.tsv").write_text("//p:shell_test\tp/shell_test\n")
@@ -274,7 +274,7 @@ class TreeCommitTests(unittest.TestCase):
         (out / "executables.tsv").write_text("//p:shell_test\tp/shell_test\n")
         lines = [rule("//p:shell_test", "sh_test", srcs=["//p:run.sh"])]
         with mock.patch("bazel_patterns.query_lines", return_value=lines), \
-                mock.patch.object(cli.bun_timeouts, "tracked_files", return_value=set()):
+                mock.patch.object(cli.bun_sources, "tracked_files", return_value=set()):
             code = cli.main(["plan", "--rules", str(out / saved_as), "--root", str(self.root),
                              "--executables", str(out / "executables.tsv"),
                              "--out", str(out / "plan.json")])

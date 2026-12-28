@@ -610,9 +610,7 @@ for shape, path in shapes.items():
     named += trouble is not None and trouble.startswith(str(path) + ':')
 denied.chmod(0o644)
 
-# The root is read exactly once, and its text comes back with its value, so the Bun timeout
-# ratchet is handed the same bytes rather than reading the file again. A root this check cannot
-# read gives exactly one reason naming it: the inventory's one UNKNOWN for the whole run.
+# The loader reads the root manifest once and reports an unreadable manifest by path.
 opened = []
 real_open = os.open
 os.open = lambda path, *a, **k: (opened.append(str(path)), real_open(path, *a, **k))[1]
@@ -632,182 +630,8 @@ INNER
 check "every package.json this check cannot read, parse or shape is a reason naming it, read once, none raises" \
   "$(is "$status:$out" '0:True|True|13|13|13|0|True|True')"
 
-echo "case: one loader reads every manifest once by its real path, and every route is watched"
-status=0
-out=$(cd "$root" && PYTHONPATH="bazel/go:bazel:$script_dir/.." python3 - "$work/loader" <<'INNER'
-import builtins
-import io
-import os
-import sys
-from collections import Counter
-from pathlib import Path
 
-import go_name_lists as g
-from casecap import bun_timeouts
-from casecap.bun_timeouts import head_texts, manifest_commands, workspace_exports
-
-root = Path(sys.argv[1]); root.mkdir(parents=True, exist_ok=True)
-os.chdir(root)
-Path('package.json').write_text(
-    '{"workspaces": ["good", "./good", "array", "denied", "broken", "gone", "scriptlist"]}')
-for name in ('good', 'array', 'denied', 'broken', 'gone', 'scriptlist'):
-    Path(name).mkdir(exist_ok=True)
-Path('good/package.json').write_text('{"name": "good", "exports": {".": "./index.ts"},'
-                                     ' "scripts": {"test": "bun test --timeout 5000"}}')
-Path('array/package.json').write_text('[1, 2, 3]')
-Path('denied/package.json').write_text('{"name": "denied"}')
-Path('denied/package.json').chmod(0)
-Path('broken/package.json').write_text('{not json')
-Path('gone/package.json').unlink(missing_ok=True)
-Path('scriptlist/package.json').write_text('{"name": "scripts-as-a-list", "scripts": ["bun test"]}')
-
-# The counter watches every route to the file system this package can take, patched where the
-# name lives rather than in one module: the built-in open, which io.open is, the system call
-# os.open, and pathlib's own readers.
-opened = []
-real = {'open': builtins.open, 'os.open': os.open, 'read_text': Path.read_text,
-        'read_bytes': Path.read_bytes, 'Path.open': Path.open}
-
-
-def watch(name, call, of_path=lambda args: args[0]):
-    def watched(*args, **kept):
-        path = str(of_path(args))
-        if path.endswith('package.json'):
-            opened.append(os.path.relpath(os.path.realpath(path)))
-        return call(*args, **kept)
-    return watched
-
-
-def watching():
-    builtins.open = io.open = watch('open', real['open'])
-    os.open = watch('os.open', real['os.open'])
-    Path.read_text = watch('read_text', real['read_text'], lambda args: args[0])
-    Path.read_bytes = watch('read_bytes', real['read_bytes'], lambda args: args[0])
-    Path.open = watch('Path.open', real['Path.open'], lambda args: args[0])
-
-
-def unwatching():
-    builtins.open = io.open = real['open']
-    os.open = real['os.open']
-    Path.read_text, Path.read_bytes, Path.open = real['read_text'], real['read_bytes'], real['Path.open']
-
-
-def run_consumers():
-    """One run: the loader, then every consumer of a manifest, each taking what the loader read."""
-    loader = g.Manifests()
-    paths = loader.workspace_manifests('package.json')
-    texts, rejected = loader.texts(), loader.rejected
-    [loader.value(path) for path in paths]
-    at_head = head_texts(set(paths), texts, rejected)
-    return loader, paths, at_head, workspace_exports(at_head), list(manifest_commands(at_head))
-
-
-watching()
-try:
-    loader, paths, at_head, exports, commands = run_consumers()
-    from_base = workspace_exports({'array/package.json': '[1,2,3]'})
-finally:
-    unwatching()
-counts = Counter(opened)
-clean = all(count == 1 for count in counts.values())
-alias_once = counts['good/package.json'] == 1
-
-# The instrument proves itself: a consumer that opens a manifest directly, by the built-in open
-# no earlier counter watched, must make the count rise and the property fail.
-opened.clear()
-plain_exports = bun_timeouts.workspace_exports
-
-
-def bypassing(files):
-    with open('good/package.json') as manifest:  # noqa: PTH123 - the injected bypass
-        manifest.read()
-    return plain_exports(files)
-
-
-bun_timeouts.workspace_exports = bypassing
-watching()
-try:
-    run_consumers()
-    bun_timeouts.workspace_exports(at_head)
-finally:
-    unwatching()
-    bun_timeouts.workspace_exports = plain_exports
-    Path('denied/package.json').chmod(0o644)
-caught = not all(count == 1 for count in Counter(opened).values())
-
-reasons = {path: loader.reason(path) for path in loader.rejected}
-print(clean, alias_once, len(counts),
-      sorted(path.split('/')[0] for path in loader.rejected),
-      all(reason.startswith(path + ':') for path, reason in reasons.items()),
-      sorted(exports), sorted(command[0][0] for command in commands), from_base == {}, caught,
-      sep='|')
-INNER
-) || status=$?
-check "each manifest opens once whatever its spelling, each bad one is its reason, and an injected open is caught" \
-  "$(is "$status:$out" "0:True|True|7|['array', 'broken', 'denied', 'gone', 'scriptlist']|True|['good']|['good/package.json']|True|True")"
-
-echo "case: a base file this check cannot read, in bytes or in shape, is a reason, and the head still reports"
-status=0
-out=$(cd "$root" && PYTHONPATH="bazel/go:bazel:$script_dir/.." python3 - <<'INNER'
-import os
-import subprocess
-import sys
-import tempfile
-
-from casecap.bun_timeouts import git_files, manifest_commands, shaped_manifests, workspace_exports
-
-# A change base nobody can fix: one manifest of it is unreadable in each way, and the head's good
-# manifest must still give its command and its exports.
-head = {'good/package.json': '{"name": "good", "exports": {".": "./index.ts"},'
-                             ' "scripts": {"test": "bun test --timeout 5000"}}'}
-base = {'good/package.json': head['good/package.json'],
-        'scriptlist/package.json': '{"name": "s", "scripts": ["bun test"]}',
-        'array/package.json': '[1, 2, 3]',
-        'broken/package.json': '{not json',
-        'numeric/package.json': '{"name": 7, "exports": {".": "./i.ts"}}',
-        'exportkey/package.json': '{"name": "e", "exports": {"7": 1}}',  # exports is not a shape the rule judges: read
-        'notes.txt': 'not a manifest'}
-problems = []
-kept_head = shaped_manifests(head, problems, '')
-kept_base = shaped_manifests(base, problems, 'deadbeef:')
-missing_costs_nothing = not any('gone/package.json' in problem for problem in problems)
-shaped = len(problems)
-named = all(problem.startswith('deadbeef:') for problem in problems)
-
-# Bytes of the base that are no UTF-8 text: read by the same path as the head's, a reason naming
-# that path, with the other files of the same read still given back.
-store = tempfile.mkdtemp()
-run = lambda *words: subprocess.run(words, cwd=store, check=True, capture_output=True)
-run('git', 'init', '-q', '-b', 'main')
-run('git', 'config', 'user.email', 'inventory@example.com')
-run('git', 'config', 'user.name', 'inventory')
-os.makedirs(os.path.join(store, 'bytes'), exist_ok=True)
-with open(os.path.join(store, 'bytes', 'package.json'), 'wb') as manifest:
-    manifest.write(b'{"name": "\xff\xfe"}')
-with open(os.path.join(store, 'good.json'), 'w') as good:
-    good.write('{}')
-run('git', 'add', '-A')
-run('git', 'commit', '-qm', 'base')
-here = os.getcwd()
-os.chdir(store)
-try:
-    byte_problems = []
-    read = git_files('HEAD', {'bytes/package.json', 'good.json'}, byte_problems)
-finally:
-    os.chdir(here)
-bytes_reason = (len(byte_problems) == 1 and byte_problems[0].startswith('HEAD:bytes/package.json:')
-                and 'no UTF-8 text' in byte_problems[0])
-others_stand = sorted(read) == ['good.json']
-
-commands = sorted(command[0][0] for command in manifest_commands({**kept_head, **kept_base}))
-print(sorted(kept_base), shaped, named, missing_costs_nothing, bytes_reason, others_stand,
-      commands, sorted(workspace_exports(kept_head)), sep='|')
-INNER
-) || status=$?
-check "each unreadable base file is a reason naming it, and the head's command and exports stand" \
-  "$(is "$status:$out" "0:['exportkey/package.json', 'good/package.json', 'notes.txt']|4|True|True|True|True|['good/package.json']|['good']")"
-
-echo "case: a null is no shape: every field the rule constrains refuses one, on the head and in the base"
+echo "case: a null is refused for each constrained manifest field and accepted in exports"
 status=0
 out=$(cd "$root" && PYTHONPATH="bazel/go:bazel:$script_dir/..:$script_dir/../.." python3 - "$work/nulls" <<'INNER'
 import json
@@ -817,7 +641,6 @@ from pathlib import Path
 
 import go_name_lists as g
 from bazel_patterns import MANIFEST_FIELDS, MANIFEST_NAMES
-from casecap.bun_timeouts import command_words, manifest_commands, shaped_manifests, workspace_exports
 
 root = Path(sys.argv[1]); root.mkdir(parents=True, exist_ok=True)
 os.chdir(root)
@@ -838,25 +661,6 @@ for field in fields:
     else:
         head_taken.append(field)
 
-# The change base: the same nulls, read by the same rule, with a good manifest beside them.
-base = {'good/package.json': good}
-base.update({f'base-{field}/package.json': json.dumps({'name': 'p', field: None}) for field in fields})
-problems = []
-kept = shaped_manifests(base, problems, 'deadbeef:')
-base_reasons = sorted(problem.split(':', 2)[1].split('/')[0].removeprefix('base-')
-                      for problem in problems)
-named = all(problem.startswith('deadbeef:base-') and 'null' in problem for problem in problems)
-
-# A null manifest, and the one reader that takes a manifest's text by itself.
-null_manifest = g.read_manifest_text.__doc__ is not None and shaped_manifests(
-    {'null/package.json': 'null'}, [], 'deadbeef:') == {}
-try:
-    command_words(['bun', 'run', 'test'], '{"scripts": null}')
-    words_raised = 'took it'
-except ValueError:
-    words_raised = 'a reason'
-except Exception as error:  # noqa: BLE001 - a raise of another kind is the fault this case finds
-    words_raised = f'raised {type(error).__name__}'
 
 # The other direction: the exports Bun resolves are read, and their findings report. A blocked
 # subpath, a blocked condition and a fallback array are each a manifest this check takes.
@@ -873,23 +677,11 @@ for which, text in honoured.items():
     where.mkdir(exist_ok=True)
     (where / 'package.json').write_text(text)
     taken[which] = g.read_manifest(where / 'package.json')[0] is not None
-honoured_files = {f'blocked/package.json': honoured['a blocked subpath']}
-kept_honoured = shaped_manifests(honoured_files, honoured_problems, 'deadbeef:')
-blocked_reports = (sorted(command[0][0] for command in manifest_commands(kept_honoured))
-                   == ['blocked/package.json']
-                   and sorted(workspace_exports(kept_honoured)) == ['blocked']
-                   and not honoured_problems)
-
-print(sorted(head_reasons) == sorted(fields), head_taken,
-      base_reasons == sorted(fields), named, null_manifest, words_raised,
-      sorted(command[0][0] for command in manifest_commands(kept)),
-      sorted(workspace_exports(kept)),
-      all(taken.values()), sorted(which for which, read in taken.items() if not read),
-      blocked_reports, sep='|')
+print(sorted(head_reasons) == sorted(fields), head_taken, all(taken.values()), sep='|')
 INNER
 ) || status=$?
-check "a null is refused where Bun refuses it and read where Bun reads it, with the findings of both" \
-  "$(is "$status:$out" "0:True|[]|True|True|True|a reason|['good/package.json']|['good']|True|[]|True")"
+check "the shared reader refuses null in each constrained field and reads it in exports" \
+  "$(is "$status:$out" "0:True|[]|True")"
 
 echo "case: exports of any shape never refuse the manifest or raise, and its other findings report"
 status=0
@@ -912,8 +704,6 @@ import random
 import sys
 
 import go_name_lists as g
-from casecap import bun_timeouts
-from casecap.bun_timeouts import export_target, manifest_commands, shaped_manifests, workspace_exports
 
 seed = 6759
 random.seed(seed)
@@ -981,67 +771,13 @@ for exports in exports_values:
     if value_head is None:
         refused_over_exports += 1
         continue
-    # The consumers walk it without raising, and the scripts command still reports.
-    try:
-        problems = []
-        kept = shaped_manifests({'pkg/package.json': text}, problems, 'deadbeef:')
-        commands = list(manifest_commands(kept))
-        workspace_exports(kept)
-        export_target(exports)
-    except Exception:  # noqa: BLE001
-        raised += 1
-        continue
-    if problems or not commands:
+    if value_head["scripts"] != manifest["scripts"]:
         lost += 1
-# Order, against what the runtime resolves: the first condition the manifest declares that the
-# reader matches, never a preference of this reader's own.
-order = [
-    ("default before bun", {'default': './runtime.ts', 'bun': './other.ts'}, './runtime.ts'),
-    ("bun before default", {'bun': './other.ts', 'default': './runtime.ts'}, './other.ts'),
-    # Bun's active set, read from Bun 1.4.5: node and node-addons are in, module-sync and require out.
-    ("node is active, so a node branch before default wins",
-     {'node': './node.ts', 'default': './d.ts'}, './node.ts'),
-    ("node-addons is active", {'node-addons': './na.ts', 'default': './d.ts'}, './na.ts'),
-    ("module-sync is not active, so only it finds no target", {'module-sync': './m.ts'}, None),
-    # r38: a nested condition object that misses keeps the outer default; an empty array blocks.
-    ("a nested miss keeps the outer default", {'bun': {'types': './t.ts'}, 'default': './d.ts'}, './d.ts'),
-    ("an empty array blocks", [], None),
-    ("an empty array inside an array blocks", [[], './x.ts'], None),
-    ("require is not active, so the reader falls to default",
-     {'require': './r.ts', 'default': './d.ts'}, './d.ts'),
-    # Bun reads a matched key whose value is null as an explicit block, not a miss: it resolves
-    # to nothing and does not fall through. Read from Bun 1.4.5 on this box.
-    ("a node null blocks, not falls through to default",
-     {'node': None, 'default': './d.ts'}, None),
-    ("an inactive key that is null falls through", {'types': None, 'default': './d.ts'}, './d.ts'),
-    ("a fallback array stops at a null", [None, './second.ts'], None),
-    ("a fallback array goes on past an object with no active key",
-     [{'types': './t.ts'}, './second.ts'], './second.ts'),
-    ("a fallback array of non-null first takes it", ['./first.ts', './second.ts'], './first.ts'),
-    ("nested: the declared order inside a fallback",
-     [{'default': './runtime.ts', 'bun': './other.ts'}], './runtime.ts'),
-]
-# The mutation this case refuses: a walk that falls through a matched null to a later target.
-def fall_through(value, conditions=bun_timeouts.BUN_CONDITIONS):
-    stack = [value]
-    while stack:
-        current = stack.pop(0)
-        if isinstance(current, str):
-            if current.startswith('./'):
-                return current
-        elif isinstance(current, dict):
-            stack[0:0] = [held for name, held in current.items()
-                          if isinstance(name, str) and (name == 'default' or name in conditions)]
-        elif isinstance(current, list):
-            stack[0:0] = current
-    return None
-mutation_blocked = fall_through({'node': None, 'default': './d.ts'}) == './d.ts'
-in_order = [which for which, exports, want in order if export_target(exports) != want]
-print(len(exports_values), raised, refused_over_exports, lost, in_order, mutation_blocked, sep='|')
+print(len(exports_values), raised, refused_over_exports, lost, sep='|')
 INNER
 ) || status=$?
-check "over 1009 exports values of every shape resolve as Bun does, and a matched null blocks not falls through" \
-  "$(is "$status:$out" '0:1009|0|0|0|[]|True')"
+check "the shared reader keeps the scripts for all 1009 manifest export shapes" \
+  "$(is "$status:$out" '0:1009|0|0|0')"
 
 echo "case: two group files read end to end, framed as the inventory reads them, with a NUL in one file's bytes"
 printf 'GROUPS = [\n    "TestGoneCarried",\n]\nX = "a\000b" + unread\n' > "$root/$dir/test_groups.bzl"

@@ -105,6 +105,5 @@ source	file	@@//packages/envoy/internal/cistore:write.go	packages/envoy/internal
 source	file	@@//packages/envoy/internal/cistore:write_close_test.go	packages/envoy/internal/cistore/write_close_test.go	
 source	file	@@//packages/envoy/internal/cistore:write_loss_recovery_test.go	packages/envoy/internal/cistore/write_loss_recovery_test.go	
 source	file	@@//packages/envoy/internal/cistore:writer_test.go	packages/envoy/internal/cistore/writer_test.go	
-made	file	@@//bazel/casecap:check	bazel-out/k8-fastbuild/bin/bazel/casecap/check_/check	
 source	file	@@//bazel/go:wrapper.sh	bazel/go/wrapper.sh	
 made	file	@@//packages/envoy/internal/cistore:cistore_test	bazel-out/k8-fastbuild/bin/packages/envoy/internal/cistore/cistore_test	

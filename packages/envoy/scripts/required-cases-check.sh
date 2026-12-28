@@ -23,10 +23,10 @@ done
 [[ $run =~ ^\^\(([A-Za-z0-9_|]+)\)\$$ ]] || refuse "-test.run lists no whole test names: $run"
 listed=$(tr '|' '\n' <<<"${BASH_REMATCH[1]}" | LC_ALL=C sort)
 
-cases=${TEST_UNDECLARED_OUTPUTS_DIR:?Bazel sets TEST_UNDECLARED_OUTPUTS_DIR for a test}/casecap
-records=("$cases"/go-*.jsonl)
-[[ ${#records[@]} == 1 && -f ${records[0]} ]] || refuse "want one case record in $cases, got ${records[*]##*/}"
-ran=$(jq -r '.case // empty' "${records[0]}" | LC_ALL=C sort)
+test2json="${TEST_SRCDIR:?Bazel sets TEST_SRCDIR for a test}/_main/bazel/go/test2json"
+ran=$("$test2json" <"${given[0]}" |
+  jq -r 'select(.Action == "pass" or .Action == "skip" or .Action == "fail") |
+    .Test // empty | select(contains("/") | not)' | LC_ALL=C sort)
 [[ $ran == "$listed" ]] ||
   refuse "the tests that ran are not the tests listed (< listed, > ran):"$'\n'"$(diff <(printf '%s\n' "$listed") <(printf '%s\n' "$ran") || true)"
 printf 'required-cases-check: %s: each of the %s listed tests ran once\n' "${TEST_TARGET:-this test}" "$(wc -l <<<"$listed")"

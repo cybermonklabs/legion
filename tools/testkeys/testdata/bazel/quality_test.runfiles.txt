@@ -301,6 +301,5 @@ source	file	@@//tools/quality/cmd/quality:signals_plan9.go	tools/quality/cmd/qua
 source	file	@@//tools/quality/cmd/quality:signals_unix.go	tools/quality/cmd/quality/signals_unix.go	
 source	file	@@//tools/quality/cmd/quality:signals_unix_test.go	tools/quality/cmd/quality/signals_unix_test.go	
 source	file	@@//tools/quality/cmd/quality:testmain_test.go	tools/quality/cmd/quality/testmain_test.go	
-made	file	@@//bazel/casecap:check	bazel-out/k8-fastbuild/bin/bazel/casecap/check_/check	
 source	file	@@//bazel/sh:deadline.sh	bazel/sh/deadline.sh	
 made	file	@@//tools/quality/cmd/quality:quality_test	bazel-out/k8-fastbuild/bin/tools/quality/cmd/quality/quality_test	

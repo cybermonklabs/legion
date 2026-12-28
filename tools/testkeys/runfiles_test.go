@@ -121,8 +121,11 @@ func TestAnEditChangesEveryKeyOnlyWhereTheTestGetsTheFile(t *testing.T) {
 		"the versions of the modules, with the Go toolchain in it":   {clockTest, "tools/go.mod", func(c *captured) { c.gives("source", "@@rules_go++go_sdk+main//:bin/go") }, true},
 		"the versions of the modules, with a Bazel module's program": {clockTest, "tools/go.mod", func(c *captured) { c.gives("made", "@@rules_itest+//cmd/svcinit:svcinit") }, true},
 		"the versions of the modules, with a Bazel module's library in a program": {clockTest, "tools/go.mod", func(c *captured) {
-			c.add("//bazel/casecap:check_lib", "@rules_go//go/runfiles:runfiles", "go_library")
-			c.take("//bazel/casecap:check_lib", "deps", "@rules_go//go/runfiles:runfiles")
+			const helper = "//tools/testkeys/testdata:helper"
+			c.add(clockTest, helper, "go_binary")
+			c.gives("made", helper)
+			c.add(helper, "@rules_go//go/runfiles:runfiles", "go_library")
+			c.take(helper, "deps", "@rules_go//go/runfiles:runfiles")
 		}, true},
 		"a tool that Bazel fetches for another test": {steTest, quint, asCaptured, false},
 	} {

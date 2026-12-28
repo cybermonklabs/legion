@@ -19,11 +19,7 @@ import (
 	"github.com/sjawhar/legion/tools/testkeys/internal/store"
 )
 
-// The case checker judges every public Go test after its binary (bazel/go/wrapper.sh). It is one package,
-// so its BUILD.bazel says of what, and a file that joins it is hashed with no edit here.
-var buildFiles = []string{"MODULE.bazel.lock", ".bazelrc", ".bazelversion", caseChecker + "/BUILD.bazel"}
-
-const caseChecker = "bazel/casecap"
+var buildFiles = []string{"MODULE.bazel.lock", ".bazelrc", ".bazelversion"}
 
 var buildDirs = []string{"patches", "bazel/patches", "bazel/go", "bazel/sh"}
 
@@ -44,17 +40,6 @@ func buildInputs(dir string) ([]string, error) {
 	for _, name := range buildFiles {
 		if _, err := add(name); err != nil {
 			return nil, err
-		}
-	}
-	sources, err := filepath.Glob(filepath.Join(dir, filepath.FromSlash(caseChecker), "*.go"))
-	if err != nil {
-		return nil, err
-	}
-	for _, file := range sources {
-		if name := filepath.Base(file); !strings.HasSuffix(name, "_test.go") {
-			if _, err := add(caseChecker + "/" + name); err != nil {
-				return nil, err
-			}
 		}
 	}
 	for _, top := range buildDirs {

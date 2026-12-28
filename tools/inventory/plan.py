@@ -1,8 +1,5 @@
 """The rule graph to one plan entry for each public Bazel test target.
 
-The mapping of a public target to its inner Go binary, its variant and its Bun command is
-`bazel/casecap`'s; this module calls it rather than reading the graph a second way.
-
 A target whose runner enumerates no case of its own is read by the file Bazel runs for it: the
 one case of a report Bazel writes itself is named after that executable. A rule declares its
 executable in its implementation, so `bazel query` does not hold it, and the entry takes it from
@@ -15,9 +12,9 @@ import shlex
 from pathlib import Path
 
 from bazel_patterns import path_of
-from casecap import bun_timeouts
-from casecap.go_census import GO_BINARIES, go_binaries, go_inputs, go_request
-from casecap.graph import route, runners_of
+from inventory import bun_sources
+from inventory.go_census import GO_BINARIES, go_binaries, go_inputs, go_request
+from inventory.routes import env_of, route
 
 CI_INNER = "ci-inner"
 MANUAL = "manual"
@@ -66,7 +63,7 @@ def name_filter(words, arguments):
     for word in rest:
         flag, equals, value = word.partition("=")
         given = word
-        if flag in bun_timeouts.VALUE_FLAGS and not equals:
+        if flag in bun_sources.VALUE_FLAGS and not equals:
             given = value = next(rest, "")
         if flag in ("-t", "--test-name-pattern"):
             found.append(shlex.split(value) if given in arguments else [value])
@@ -82,7 +79,7 @@ _BUN_TEST_FILE = re.compile(r"[._](?:test|spec)\.[cm]?[jt]sx?$")
 
 def _named(path, directory, words):
     """Whether the Bun command names this file itself, and not a directory or a part of its path."""
-    includes, _, _ = bun_timeouts.track_words(words)
+    includes, _, _ = bun_sources.track_words(words)
     return any(posixpath.normpath(posixpath.join(directory, word)) == path for word in includes)
 
 
@@ -94,7 +91,7 @@ def bun_section(graph, label, files, root):
     Bun runs the test files it finds under the words of the command, and it finds those the rule
     gives the test: two targets can split a directory by their `srcs` under one command. A file
     whose name is no test file's runs only where the command names it in full."""
-    runner = bun_timeouts.expanded_bun_runner(graph, label)
+    runner = bun_sources.expanded_bun_runner(graph, label)
     manifests = {}
     for path in files:
         if path.rsplit("/", 1)[-1] == "package.json":
@@ -102,14 +99,14 @@ def bun_section(graph, label, files, root):
                 manifests[path] = (root / path).read_text()
             except OSError:
                 continue
-    directory, words = bun_timeouts.runner_command(graph, runner, manifests)
+    directory, words = bun_sources.runner_command(graph, runner, manifests)
     given = {held.removeprefix("//").replace(":", "/").lstrip("/")
              for held in graph.closure([label], graph.dependencies)}
     return {
         "directory": directory,
         "filter": name_filter(words, set(graph.values(runner, "args"))),
         "files": sorted(path for path in files if path in given
-                        and bun_timeouts.applies(path, directory, words)
+                        and bun_sources.applies(path, directory, words)
                         and (_BUN_TEST_FILE.search(path) or _named(path, directory, words))),
     }
 
@@ -169,17 +166,22 @@ def entry(graph, label, architecture, files, root, executables=None):
     found = {"label": label, "runner": "target", "unknown": unknown}
     try:
         chain = route(graph, label)
-        runners = {kind for kind, _ in runners_of(graph, label, chain)}
+        wrapper = "//bazel/go:wrapper.sh"
+        bun = any("--junit" in graph.values(rule, "args") for rule in chain)
+        go = graph.rules[label].kind == "go_test" or (
+            bool(go_binaries(graph, chain)) and any(
+                wrapper in graph.values(rule, "srcs") or wrapper in graph.values(rule, "data")
+                or any(wrapper in word for word in graph.values(rule, "args"))
+                or any(wrapper in value for value in env_of(graph, rule).values())
+                for rule in chain
+            )
+        )
+        runners = {kind for kind, enabled in (("go", go), ("bun", bun)) if enabled}
     except (ValueError, KeyError) as error:
         unknown.append(f"{label}: cannot route the target: {error}")
         found["executable"] = executable_of(label, executables, unknown)
         found["shards"] = shards_of(graph, label, unknown)
         return found
-    if runners == {"go", "bun"} and not go_binaries(graph, chain):
-        # Its Bun cases run Go programs under the Go case cap, which is what the tag declares.
-        # The graph names no Go test binary of it, so there is no list of Go tests to enumerate,
-        # and its report holds the cases of the runner it does have.
-        runners = {"bun"}
     if runners == {"go", "bun"}:
         found["runner"] = "go+bun"
     elif runners:
@@ -188,7 +190,7 @@ def entry(graph, label, architecture, files, root, executables=None):
         try:
             request = go_request(graph, label, chain, architecture)
             if request is None:
-                unknown.append(f"{label}: casecap identifies no Go variant of it")
+                unknown.append(f"{label}: the rule graph identifies no Go variant of it")
             else:
                 found["variant"] = request
                 found["binary"] = go_binary(graph, label, chain, request)

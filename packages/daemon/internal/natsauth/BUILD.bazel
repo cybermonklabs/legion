@@ -35,7 +35,6 @@ go_test(
         "silentcut_test.go",
         "unreachable_test.go",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/natsauth/natsauth_test.tsv",
     embed = [":natsauth"],
     env_inherit = [],
     services = ["nats_jetstream"],

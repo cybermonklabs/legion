@@ -307,13 +307,12 @@ func TestDeclaredGoTestBinariesReportTheirCasesAsOneTest(t *testing.T) {
 			t.Setenv("XML_OUTPUT_FILE", output)
 			t.Setenv("TEST_SRCDIR", s.work)
 			t.Setenv("LEGION_MODELS_GO_EXEC", "_main/wrapper.sh")
-			t.Setenv("LEGION_GO_CASE_ADAPTER", "_main/caprunner")
 			t.Setenv("MODELS_GO_TEST_BINARY", `{"model":"fixture","module":"mod","package":"checks","import_path":"example.com/checks","binary":"_main/checks.test","test2json":"_main/test2json"}`)
 			s.Tools = func(bool) (map[string]string, error) { return map[string]string{"QUINT": "/example/quint"}, nil }
 			s.Capture = func(_ context.Context, c checker.Command) checker.Output {
 				name := strings.Trim(strings.TrimPrefix(c.Args[len(c.Args)-1], "-test.run="), "^$")
-				if c.Args[4] != filepath.Join(s.work, "_main/wrapper.sh") || c.Env["LEGION_GO_CASE_ADAPTER"] != "" || c.Env["XML_OUTPUT_FILE"] == output {
-					t.Errorf("%s ran %q with adapter %q, reporting to %q", name, c.Args, c.Env["LEGION_GO_CASE_ADAPTER"], c.Env["XML_OUTPUT_FILE"])
+				if c.Args[4] != filepath.Join(s.work, "_main/wrapper.sh") || c.Env["XML_OUTPUT_FILE"] == output {
+					t.Errorf("%s ran %q, reporting to %q", name, c.Args, c.Env["XML_OUTPUT_FILE"])
 				}
 				suite, status, code := `<testsuite name="s1" failures="0"><testcase name="TestFirst"></testcase></testsuite>`, "pass", 0
 				if name == "TestSecond" {

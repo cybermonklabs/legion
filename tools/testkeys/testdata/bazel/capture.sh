@@ -93,8 +93,8 @@ capture '' //tools/quality/cmd/quality:quality_test
 # A shell program that checks the test's output, and calls a script of its own.
 capture '' //packages/envoy/internal/cipher/jws:jws_test
 # The graphs of the rest hold hundreds of libraries, so these keep the rules of the target's own package
-# and those that make what the test gets beside its binary: the checker of each test's cases, and servers.
-made='//bazel/(casecap|control|postgres):|@postgresql_x86_64//'
+# and those that make what the test gets beside its binary, including servers.
+made='//bazel/(control|postgres):|@postgresql_x86_64//'
 # Four public tests of one binary, with their runfiles written only as a test needs them.
 options+=(--nobuild_runfile_links)
 cistore=//packages/envoy/internal/cistore:cistore_test

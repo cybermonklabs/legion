@@ -14,7 +14,6 @@ import {
   runLegionPane,
 } from "@legion/pi-shared/test/omp-harness";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
-import { caseHookTimeout } from "../../../bazel/bun/case-hook";
 
 const guard = ompNatsGuard();
 
@@ -159,9 +158,7 @@ async function pane(
 test.skipIf(guard.skip)(
   "a role lists every skill of its row alone and reads a listed skill's reference through skill://, with no community start text and no ask tool, and keeps the dispatch-first text; a person's session keeps what it had; every session offers the plugin's agents",
   async () => {
-    useRowGuard(
-      caseHookTimeout({ "//packages/pi-legion:bun_test_plugin": 300_000 }) ?? COLD_PANE_GUARD_MS
-    );
+    useRowGuard(300_000);
     const { binary, nats } = guard.setup();
     const every = everyRowSkills();
     const ours = new Set(Object.values(every).flat());

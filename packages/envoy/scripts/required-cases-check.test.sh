@@ -16,16 +16,11 @@ unset GO_TEST_SHARD_TESTS GO_TEST_DECLARED_TESTS LEGION_GO_SHARD_FILTER
 expect() {
   local name=$1 want=$2 message=$3 ran=$4 status=0 test
   shift 4
-  rm -rf "$work/outputs"
-  mkdir -p "$work/outputs/casecap"
   : >"$work/log"
   for test in $ran; do
-    printf '{"case":"%s","status":"%s","seconds":0}\n' "${test%:*}" "$([[ $test == *:SKIP ]] && echo skip || echo pass)" >>"$work/outputs/casecap/go-1.jsonl"
     printf '=== RUN   %s\n--- %s: %s (0.00s)\n' "${test%:*}" "$([[ $test == *:SKIP ]] && echo SKIP || echo PASS)" "${test%:*}" >>"$work/log"
   done
-  printf '{"complete":true}\n' >>"$work/outputs/casecap/go-1.jsonl"
   printf 'PASS\n' >>"$work/log"
-  [[ ! -e $work/extra-record ]] || mv "$work/extra-record" "$work/outputs/casecap/go-2.jsonl"
   bash "$scripts/required-cases-check.sh" "$work/log" "$@" >"$work/output" 2>&1 || status=$?
   if [[ $status != "$want" ]] || ! grep -qF -- "$message" "$work/output"; then
     printf 'required-cases-check.test: %s: status %s, want %s with %q in:\n' "$name" "$status" "$want" "$message" >&2
@@ -47,15 +42,9 @@ expect 'one run twice' 1 '> TestSecond' 'TestFirst TestSecond TestSecond' -test.
 expect 'two selections' 1 'want one -test.run, got 2' 'TestFirst TestSecond' -test.run "$both" "--test.run=$both"
 expect 'no selection' 1 'want one -test.run, got 0' 'TestFirst TestSecond'
 expect 'a pattern' 1 '-test.run lists no whole test names: ^Test.*$' 'TestFirst TestSecond' -test.run '^Test.*$'
-printf '{"complete":true}\n' >"$work/extra-record"
-expect 'two records' 1 'want one case record' 'TestFirst TestSecond' -test.run "$both"
-
-printf '=== RUN   TestFirst\n--- PASS: TestFirst (0.00s)\n=== RUN   TestSecond\n--- PASS: TestSecond (0.00s)\nPASS\n' >"$work/log"
-rm -rf "$work/outputs"
-mkdir -p "$work/outputs/casecap"
-printf '{"case":"TestFirst","status":"pass","seconds":0}\n{"complete":true}\n' >"$work/outputs/casecap/go-1.jsonl"
+printf '=== RUN   TestFirst\n--- PASS: TestFirst (0.00s)\n=== RUN   TestSecond\nPASS\n' >"$work/log"
 if bash "$scripts/required-cases-check.sh" "$work/log" -test.run "$both" >"$work/output" 2>&1 || ! grep -qF '< TestSecond' "$work/output"; then
-  echo 'required-cases-check.test: printed result lines stood in for a test the case record does not hold' >&2
+  echo 'required-cases-check.test: an unfinished case counted as completed' >&2
   exit 1
 fi
-echo 'required-cases-check.test: printed result lines: ok'
+echo 'required-cases-check.test: unfinished case: ok'

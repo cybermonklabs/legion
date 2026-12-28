@@ -16,13 +16,12 @@ export STUB_TESTLOGS=$work/testlogs
 export STUB_BAZEL_LOG=$work/bazel-command.log
 export STUB_INNER_LOG=$work/inner.log
 export STUB_CLI_LOG=$work/cli.log
-mkdir -p "$root/tools/inventory" "$root/bazel/casecap" "$stubs" "$STUB_BIN"
+mkdir -p "$root/tools/inventory" "$root/bazel" "$stubs" "$STUB_BIN"
 
 cp "$script_dir/collect.sh" "$root/tools/inventory/collect.sh"
 cp "$script_dir/executables.sh" "$root/tools/inventory/executables.sh"
 cp "$source_root/bazel/bazel_patterns.py" "$root/bazel/bazel_patterns.py"
-cp "$source_root/bazel/ratchet_moves.py" "$root/bazel/ratchet_moves.py"
-cp "$source_root/bazel/casecap/graph.py" "$root/bazel/casecap/graph.py"
+cp "$script_dir/routes.py" "$root/tools/inventory/routes.py"
 git -C "$root" init -q
 git -C "$root" -c user.email=inventory@example.invalid -c user.name=inventory \
   commit -q --allow-empty -m fixture
@@ -59,7 +58,7 @@ print(json.dumps({"type": "RULE", "rule": {
   rule //demo:beta_test_service service_test_binary test=//demo:beta_test_run env=DEMO_SHARDED:yes
   rule //demo:beta_test_run sh_binary
   rule //demo:beta_test_inner go_test_binary
-  rule //bazel/casecap/census:census go_binary
+  rule //tools/inventory/go-census:census go_binary
   rule //tools/inventory/cases:cases go_binary
 } > "$root/rules.jsonl"
 echo stub-commit > "$root/rules.jsonl.commit"
@@ -179,7 +178,7 @@ STUB
   chmod +x "$path"
 }
 
-census "$STUB_BIN/bazel/casecap/census/census_/census"
+census "$STUB_BIN/tools/inventory/go-census/census_/census"
 census "$STUB_BIN/tools/inventory/cases/cases_/cases"
 
 cat > "$root/tools/inventory/cli.py" <<'STUB'

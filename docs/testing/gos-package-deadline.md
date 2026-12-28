@@ -145,7 +145,7 @@ CI runs its tests under the race detector, the plugin-pack and step-models parts
 `//packages/daemon:go_vet_e2e` still compiles it without the detector.
 A test you add, rename or delete lands in a shard with no edit of any list; `daemon_test_shards_test` holds every test the binary lists to exactly one shard.
 By default, `<target>_shards_test` writes one `shard-partition-check: deal <shard> <test>` line per listed test to `test.log`, with shard numbers starting at 1.
-[Ask the checker for one case](running-tests-with-bazel.md#case-time-caps).
+[Ask the checker for one case](running-tests-with-bazel.md#find-a-go-cases-shard).
 Each shard has its own PostgreSQL and NATS servers.
 `daemon_project_move_test` runs the serial cross-cluster move on its own with that same binary.
 On a busy machine it takes longer still (908 s under `-race` on a shared devbox), so a command that runs the whole package, alone or in a pattern that includes it, passes `-timeout 30m`.

@@ -13,15 +13,8 @@ export WRAPPER_TEST_WORK=$work
 cat > "$work/inner" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$TEST_TIMEOUT"
-printf '{"complete":true}\n' > "$LEGION_GO_CASE_RECORD"
 SH
-cat > "$work/cap-check" <<'SH'
-#!/usr/bin/env bash
-[ -s "${@: -1}" ]
-SH
-chmod +x "$work/cap-check"
-export TEST_SRCDIR="$work" LEGION_CASE_CAPS=default LEGION_CASE_CAP_TARGET=//fixture:go_test LEGION_CASE_CAP_CHECK=cap-check TEST_UNDECLARED_OUTPUTS_DIR="$work/outputs"
-mkdir -p "$work/outputs/casecap"
+export TEST_TARGET=//fixture:go_test TEST_UNDECLARED_OUTPUTS_DIR="$work/outputs"
 cat > "$work/clock/date" <<'SH'
 #!/usr/bin/env bash
 [ "$#" = 1 ] && [ "$1" = +%s ] || exit 2
@@ -103,9 +96,8 @@ while [ "$#" -gt 0 ]; do
   shift
 done
 if [ "$filter" = '^TestFirst$' ]; then
-  printf '{"case":"TestFirst","status":"pass","seconds":0}\n'
-fi >"$LEGION_GO_CASE_RECORD"
-printf '{"complete":true}\n' >>"$LEGION_GO_CASE_RECORD"
+  printf '=== RUN   TestFirst\n'
+fi
 SH
 chmod +x "$work/filter-inner"
 filter_wrapper() {
@@ -113,11 +105,12 @@ filter_wrapper() {
     LEGION_GO_TARGET_ARG_COUNT=1 TESTBRIDGE_TEST_ONLY="$1" \
     "$wrapper" --shard 1 3 "$work/filter-inner" -test.run='^TestFirst$' "${@:2}"
 }
-[[ $(filter_wrapper '') == shards=3 ]] || { echo 'declared Go args must not bypass sharding' >&2; exit 1; }
-[[ $(filter_wrapper '-^TestOmitted$,-^TestAlsoOmitted$') == shards=3 ]] || { echo 'Bazel exclusions must not bypass sharding' >&2; exit 1; }
-[[ $(filter_wrapper '^TestFirst$') == shards=0 ]] || { echo 'Bazel filter did not bypass sharding' >&2; exit 1; }
-[[ $(filter_wrapper '-^TestOmitted$,^TestFirst$') == shards=0 ]] || { echo 'Bazel inclusion after an exclusion did not bypass sharding' >&2; exit 1; }
-[[ $(filter_wrapper '' -test.count=2 -test.run '^TestFirst$') == shards=0 ]] || { echo 'caller Go filter did not bypass sharding' >&2; exit 1; }
+run_line=$'\n=== RUN   TestFirst'
+[[ $(filter_wrapper '') == "shards=3$run_line" ]] || { echo 'declared Go args must not bypass sharding' >&2; exit 1; }
+[[ $(filter_wrapper '-^TestOmitted$,-^TestAlsoOmitted$') == "shards=3$run_line" ]] || { echo 'Bazel exclusions must not bypass sharding' >&2; exit 1; }
+[[ $(filter_wrapper '^TestFirst$') == "shards=0$run_line" ]] || { echo 'Bazel filter did not bypass sharding' >&2; exit 1; }
+[[ $(filter_wrapper '-^TestOmitted$,^TestFirst$') == "shards=0$run_line" ]] || { echo 'Bazel inclusion after an exclusion did not bypass sharding' >&2; exit 1; }
+[[ $(filter_wrapper '' -test.count=2 -test.run '^TestFirst$') == "shards=0$run_line" ]] || { echo 'caller Go filter did not bypass sharding' >&2; exit 1; }
 if filter_wrapper '' '-test.run=^TestDoesNotExist$' >"$work/filter.out" 2>"$work/filter.err"; then
   echo 'an empty filtered selection passed' >&2
   exit 1

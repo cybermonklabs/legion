@@ -315,7 +315,6 @@ go_test(
         "-test.skip",
         anchored(WEB_FIXTURE + COUNTED + MANY_MARKS + CACHE_HEAP),
     ],  # keep
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/pmdoc/pmdoc_test.tsv",
     data = glob(["testdata/**"]) + [
         "//packages/contracts:fixtures/minutes-attribute-values.json",  # keep
         "//packages/envoy/internal/dispatch/api:search_origin_baselines",  # keep
@@ -363,7 +362,6 @@ go_test_part(
         anchored(WEB_FIXTURE),
         "--check",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/pmdoc/pmdoc_web_fixture_test.tsv",
     data = ["//packages/dispatch:web/src/features/refs/__fixtures__/display-trees.json"],
     shared = True,
     tags = ["x86_64"],
@@ -377,7 +375,6 @@ go_test_part(
         "-test.run",
         "^(TestTable.*|TestReadForDisplayMatchesItsFixtures)$$",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/pmdoc/pmdoc_tables_noinline_test.tsv",
     gc_goopts = ["-l"],
     tags = ["x86_64"],
 )
@@ -404,7 +401,6 @@ go_test_part(
         "-test.parallel",
         "4",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/pmdoc/pmdoc_counted_test.tsv",
     data = [
         ":pmdoc_counted_binary",
         ":pmdoc_counted_modules.txt",

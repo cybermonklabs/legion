@@ -14,6 +14,7 @@ if ! [[ $seconds =~ ^[1-9][0-9]*$ ]]; then
 fi
 lead=5
 budget=$((seconds > lead ? seconds - lead : 1))
+export LEGION_BAZEL_TEST_TIMEOUT=${LEGION_BAZEL_TEST_TIMEOUT:-${TEST_TIMEOUT:-}}
 export TEST_TIMEOUT=$budget
 LEGION_DEADLINE_END=$(($(date +%s) + budget))
 export LEGION_DEADLINE_END

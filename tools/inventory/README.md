@@ -6,7 +6,7 @@ It makes the expected list without the test selector, without a changed runner a
 The expected tests of a Go target are the names that `-test.list` gives for its unchanged test binary and the subtests that an unchanged, uncached run reports, mapped to the arguments, tags and shards of the public target.
 A formal model's target gives its test binary no argument of its own, since the model manifest selects the tests: the inventory expects the ones that the target's `MODELS_GO_TEST_BINARY` names as `run`, and every test of the binary where it names none, so a run that differs from that is incomplete.
 The expected tests of a Bun test file are those that an unchanged, uncached `bun test` reports, and each literal test name in the file.
-The mapping from a public target to its test binary and its variant is `bazel/casecap`, which the inventory reuses rather than writing a second one.
+The inventory reads each public target's binary and test variant from Bazel's rule graph.
 
 A check that reads the inventory has one of three results: pass, fail or incomplete.
 Only pass satisfies a check.
@@ -100,7 +100,7 @@ A target with no report, with no file named, whose cases are not the ones the gr
 So does a target whose test failed and wrote no report: a test of many cases killed at its deadline and a test of one case that failed leave the same report, Bazel's one failed case, so nothing says which tests the target holds until an evidence run passes.
 The same holds for a Go target, whose binary lists its tests and whose run alone names their subtests.
 
-The tests a Go target runs are those `bazel/casecap/census` reads from its sources, with the target's `-test.run`, `-test.skip` and shard, and with the build tag that a `--tagged` target takes its tests by. The census gives its reason for each test it leaves out, and a test that is in the binary's own list or in the census alone makes the target UNKNOWN.
+The tests a Go target runs are those `tools/inventory/go-census` reads from its sources, with the target's `-test.run`, `-test.skip` and shard, and with the build tag that a `--tagged` target takes its tests by. The census gives its reason for each test it leaves out, and a test that is in the binary's own list or in the census alone makes the target UNKNOWN.
 
 A Bun target's own `-t` is a part of what it runs in the same way, and Bun reports each case it leaves out as skipped.
 The inventory puts such a case in `absent` with that reason and does not expect it there.
@@ -225,4 +225,4 @@ A computed name is an expected test only where this list names it; every other c
 ## The suites
 
 Each test module runs outside Bazel too, as `PYTHONPATH=bazel:tools python3 -m unittest inventory.<module>_test`, and skips nothing.
-`build_test` needs the pinned TypeScript compiler: Bazel gives it, and outside Bazel `bun install` or `BUN_TIMEOUT_TYPESCRIPT` does. Without one it fails, naming the path it looked at: a skip there once hid a failure until `ci` ran it.
+`build_test` needs the pinned TypeScript compiler. Bazel gives it, and outside Bazel `bun install` or `INVENTORY_TYPESCRIPT` does.

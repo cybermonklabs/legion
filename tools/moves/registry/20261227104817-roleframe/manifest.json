@@ -10,9 +10,6 @@
     "packages/envoy/cmd/listener",
     "packages/envoy/internal/roleframe",
     "packages/envoy/docs/architecture.md",
-    ".dispatch/architecture/envoy-listener.md",
-    "bazel/casecap/fragments/packages/envoy/cmd/listener/listener_group1_test.tsv",
-    "bazel/casecap/fragments/packages/envoy/cmd/listener/listener_test.tsv",
-    "bazel/test-case-exceptions.tsv"
+    ".dispatch/architecture/envoy-listener.md"
   ]
 }

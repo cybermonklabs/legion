@@ -134,8 +134,7 @@
 # run outside Actions with no list names this command in its warning and on stdout, and a
 # public-only run, in Actions or not, on stdout:
 #   agent-secrets PRIVATE_NAME_TERMS -- env PRIVATE_NAME_PUBLIC_ONLY=no .github/scripts/check-private-names.sh [path...]
-# ci.yaml's required ci job runs it public-only, with no secret, over every file of //:tree (each
-# tracked file but the case-cap files bazel/casecap/graph.py reserves) as the Bazel tests
+# ci.yaml's required ci job runs it public-only, with no secret, over every file of //:tree as the Bazel tests
 # //:check_private_names_*, one for each part of the tree. It selects those whose part a pull
 # request changes, a fork's pull request included. private-names.yaml adds the deployment's list for a
 # same-repository pull request. The release workflows scan their notes and packed plugins, and the

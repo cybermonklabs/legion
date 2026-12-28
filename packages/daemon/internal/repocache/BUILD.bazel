@@ -41,7 +41,6 @@ go_test(
         "server_test.go",
         "verified_test.go",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/repocache/repocache_test.tsv",
     embed = [":repocache"],
     shards = 6,  # keep
     tags = [

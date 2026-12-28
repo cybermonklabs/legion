@@ -303,7 +303,7 @@ func TestEveryAttributeFromThePublicTestToItsBinaryIsKeyedOrNamedOrListed(t *tes
 // An edit to what a rule says of the run moves the line of that attribute of that rule, and no other. A
 // part of another test shares that test's binary, so what only the part's own rules say has to be there.
 func TestWhatTheRulesOfTheRunSayJoinsTheSettings(t *testing.T) {
-	const run, service, control = tokenTest + "_run", coldTest + "_service", "//bazel/casecap:check_lib_control_enabled"
+	const run, service, control = tokenTest + "_run", coldTest + "_service", qualityLib + "_control_enabled"
 	env := func(c *captured, label string, edit func(env map[string]string)) {
 		pairs := map[string]string{}
 		for _, a := range list(in(c.result(label), "target", "rule")["attribute"]) {
@@ -326,13 +326,13 @@ func TestWhatTheRulesOfTheRunSayJoinsTheSettings(t *testing.T) {
 		"a variable to inherit":                        {coldTest, service + " env_inherit", func(c *captured) { c.set(service, "env_inherit", []string{"X"}) }},
 		"the default size, given":                      {steTest, steTest + " size", func(c *captured) { c.set(steTest, "size", "medium") }},
 		"small where no size was":                      {steTest, steTest + " size", func(c *captured) { c.set(steTest, "size", "small") }},
-		"another tag":                                  {steTest, steTest + " tags", func(c *captured) { c.set(steTest, "tags", []string{"external", "go-case-cap"}) }},
+		"another tag":                                  {steTest, steTest + " tags", func(c *captured) { c.set(steTest, "tags", []string{"external"}) }},
 		"another deadline":                             {oidcTest, oidcTest + " args", func(c *captured) { c.set(oidcTest, "args", append([]string{"90"}, c.labels(oidcTest, "args")[1:]...)) }},
 		"other tests of the binary":                    {oidcTest, oidcTest + " args", func(c *captured) { c.set(oidcTest, "args", append(c.labels(oidcTest, "args"), "-test.run=^TestA$")) }},
 		"a value that the linker sets":                 {oidcTest, redact + " x_defs", func(c *captured) { c.set(redact, "x_defs", map[string]string{"redact.V": "2"}) }},
 		"such a value of a program that the test runs": {qualityTest, quality + " x_defs", func(c *captured) { c.set(quality, "x_defs", map[string]string{"main.V": "2"}) }},
 		"the import path of a library in that program": {qualityTest, qualityLib + " importpath", func(c *captured) { c.set(qualityLib, "importpath", "example.com/other") }},
-		"a value with a label for its key, of the program that checks the cases": {clockTest, control + " flag_values", func(c *captured) {
+		"a value with a label for its key, of a program the test runs": {qualityTest, control + " flag_values", func(c *captured) {
 			for _, a := range list(in(c.result(control), "target", "rule")["attribute"]) {
 				for _, pair := range list(a["labelKeyedStringDictValue"]) {
 					pair["value"] = "//other"

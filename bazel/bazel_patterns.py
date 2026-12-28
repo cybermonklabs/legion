@@ -103,12 +103,8 @@ def manifest_shape(path, data) -> str | None:
     name, version, main and module, where it has one, a string. A null, like any other value, is
     no object and no string where one is named, so it is refused there.
 
-    It says nothing of exports: the reader of entry points (casecap.bun_timeouts.workspace_exports)
-    walks exports for the string targets it uses and skips every other value, so no shape of
-    exports refuses the manifest or ends the run, and the grammar needs no rule here. JSON of
-    another shape at a field this rule does name is as unread as a file of broken bytes. The same
-    rule judges a manifest of the change base, which no one can fix, so a base that was once wrong
-    is a reason naming it rather than the end of the run."""
+    The shared manifest grammar leaves exports to package resolvers. JSON of
+    another shape at a field this rule does name is as unread as a file of broken bytes."""
     if not isinstance(data, dict):
         return f"{path}: its JSON is {naming(data)}, where a manifest is an object"
     if "workspaces" in data:

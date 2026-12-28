@@ -39,7 +39,7 @@ trap 'exit 143' TERM
 
 checker_paths() {
   local path
-  local checker='^bazel/(.*\.(py|pyc|so)|(.*/)?__init__\.[^/]+|(.*/)?__pycache__/[^/]+|(check|test)-inventory\.sh|change-base\.sh|casecap/[^/]+\.cjs|casecap/census/[^/]+\.go)$'
+  local checker='^bazel/(.*\.(py|pyc|so)|(.*/)?__init__\.[^/]+|(.*/)?__pycache__/[^/]+|(check|test)-inventory\.sh|change-base\.sh)$'
   while IFS= read -r -d '' path; do
     if [[ $path =~ $checker && $path != *_test.py ]]; then
       printf '%s\0' "$path"

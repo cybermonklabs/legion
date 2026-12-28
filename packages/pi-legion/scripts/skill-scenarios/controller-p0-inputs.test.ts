@@ -100,7 +100,6 @@ const PLUGIN_LISTED_FILES: readonly string[] = [
   "packages/pi-legion/test-timings.json",
 ];
 const LISTED_FILES: readonly string[] = [
-  "bazel/bun/case-hook.ts",
   "bazel/bun/runner.sh",
   "packages/cipher-client/package.json",
   "packages/cipher-client/tsconfig.json",
@@ -200,14 +199,6 @@ const DATA_SETS = {
   capture: { declared: CAPTURE_DECLARED, planted: ["packages/envoy-client/bin/dispatch.ts"] },
 } as const;
 
-const RUNFILES: Readonly<Record<string, string>> = {
-  "bazel/bun/case-caps.ts": "the runner's Bun preload, from the runfiles",
-};
-const runfiles = process.env.TEST_SRCDIR ? path.join(process.env.TEST_SRCDIR, "_main") : root;
-const runfilesMissing = (exists: (relative: string) => boolean): Input[] =>
-  Object.entries(RUNFILES)
-    .filter(([file]) => !exists(file))
-    .map(([file, by]) => ({ path: file, by, how: "declared" }));
 const listedFilesMissing = (exists: (relative: string) => boolean): Input[] =>
   LISTED_FILES.filter((file) => !exists(file)).map((file) => ({
     path: file,
@@ -232,7 +223,6 @@ for (const label of checkedDataSets()) {
   const inputs = labelInputs(root, roots, declared);
   const missing = [
     ...read(inputs.missing),
-    ...runfilesMissing((file) => existsSync(path.join(runfiles, file))),
     ...listedFilesMissing((file) => existsSync(path.join(root, file))),
   ];
 
@@ -279,15 +269,6 @@ for (const label of checkedDataSets()) {
     }
   );
 }
-
-test("a planted removal of the runner's preload from the runfiles fails by its name", () => {
-  const planted = "bazel/bun/case-caps.ts";
-  expect(
-    runfilesMissing((file) => file !== planted && existsSync(path.join(runfiles, file))).map(
-      (input) => input.path
-    )
-  ).toEqual([planted]);
-});
 
 test("a planted removal of a file the data names one by one in a listed directory fails by its name", () => {
   const planted = "scripts/third-party-notices.ts";

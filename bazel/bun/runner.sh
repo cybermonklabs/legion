@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+started=$SECONDS
 
 bun="$TEST_SRCDIR/$1"
 install=$2
@@ -7,10 +8,7 @@ directory=$3
 shift 3
 junit=false
 check=
-case_checker=
-case_script=
-case_preload=
-caps=
+test_command=
 tmpdir_left_empty=false
 checkout=false
 git_index=
@@ -22,12 +20,10 @@ overlays=()
 while [ "$#" -gt 0 ] && [ "$1" != -- ]; do
   case "$1" in
     --junit) junit=true ;;
-    --case-cap-checker)
-      [ "$#" -gt 3 ] || { echo "runner.sh: --case-cap-checker needs three runfiles" >&2; exit 2; }
-      case_checker=$TEST_SRCDIR/$2
-      if [ "$3" != - ]; then case_script=$TEST_SRCDIR/$3; fi
-      case_preload=$TEST_SRCDIR/$4
-      shift 3
+    --test-command)
+      [ "$#" -gt 1 ] || { echo "runner.sh: --test-command needs a runfiles path" >&2; exit 2; }
+      shift
+      test_command=$TEST_SRCDIR/$1
       ;;
     --check)
       [ "$#" -gt 1 ] && [ -n "$2" ] || { echo "runner.sh: --check needs a runfiles path" >&2; exit 2; }
@@ -77,16 +73,6 @@ if [ -n "$check" ] && [ "$junit" != true ]; then
   echo "runner.sh: --check reads the run's JUnit report, so it takes --junit" >&2
   exit 2
 fi
-if [ "$junit" = true ]; then
-  [[ -x "$case_checker" && -f "$case_preload" && -n "${LEGION_CASE_CAP_TARGET:-}" ]] ||
-    { echo "runner.sh: Bun case-cap instrumentation runfiles or public label missing" >&2; exit 2; }
-  case ${LEGION_CASE_CAPS:-} in
-    default) caps=default ;;
-    ''|/*|../*|*/../*|*/..) echo "runner.sh: invalid case-cap fragment runfile" >&2; exit 2 ;;
-    *) caps=$TEST_SRCDIR/$LEGION_CASE_CAPS
-       [ -f "$caps" ] || { echo "runner.sh: missing case-cap fragment $caps" >&2; exit 2; } ;;
-  esac
-fi
 if [ "$git_index_ids" = true ] && [ -z "$git_index" ]; then
   echo "runner.sh: --git-index-ids says how --git-index indexes the copy, so it takes --git-index" >&2
   exit 2
@@ -107,12 +93,8 @@ else
   ws="$TEST_TMPDIR/ws"
   mkdir -p "$ws"
   excludes=()
-  if [ "$junit" = true ]; then
-    for path in "$case_checker" "$case_script" "$case_preload" "${case_preload%/*}/case-timeout.sh" "$caps"; do
-      if [[ "$path" == "$TEST_SRCDIR/_main/"* ]]; then
-        excludes+=("--exclude=./${path#"$TEST_SRCDIR/_main/"}")
-      fi
-    done
+  if [[ "$test_command" == "$TEST_SRCDIR/_main/"* ]]; then
+    excludes+=("--exclude=./${test_command#"$TEST_SRCDIR/_main/"}")
   fi
   runfile_only=()
   while IFS= read -r name; do runfile_only+=("$name"); done < <(compgen -A variable BUN_RUNNER_RUNFILE_ONLY_ || true)
@@ -228,7 +210,7 @@ if [ -n "${BUN_RUNNER_BEFORE:-}" ]; then
   (cd "$ws" && bash -euo pipefail -c "$BUN_RUNNER_BEFORE")
 fi
 
-capped_command() {
+junit_command() {
   local script literal_bun blackhole
   local -a launch=("$bun") words script_lines
   [ "$1" = bun ] || { echo "runner.sh: expected bun test" >&2; return 2; }
@@ -236,7 +218,7 @@ capped_command() {
     test)
       shift 2 ;;
     run)
-      if [ ! -f "$case_script" ] || ! mapfile -t script_lines < "$case_script" ||
+      if [ ! -f "$test_command" ] || ! mapfile -t script_lines < "$test_command" ||
         [ "${#script_lines[@]}" -ne 2 ] || [ "${script_lines[0]}" != "${3:-}" ]; then
         printf 'runner.sh: missing declared command for package script %s\n' "${3:-}" >&2
         return 2
@@ -256,46 +238,60 @@ capped_command() {
       ;;
     *) echo "runner.sh: expected bun test or bun run <test script>" >&2; return 2 ;;
   esac
-  local -a capped_args
-  bun_case_timeout_args "$@" || return "$?"
-  command=("${launch[@]}" test "${capped_args[@]}")
+  local arg timeout= limit deadline
+  command=("${launch[@]}" test)
+  while [ "$#" -gt 0 ]; do
+    arg=$1
+    shift
+    case "${arg%%=*}" in
+      --timeout)
+        timeout=${arg#*=}
+        if [[ "$arg" != *=* ]]; then
+          timeout=${1:-}
+          if [ "$#" -gt 0 ]; then shift; fi
+        fi
+        if ! [[ "$timeout" =~ ^[1-9][0-9]{0,9}$ ]] || ((timeout >= 4294967296)); then
+          printf 'runner.sh: --timeout needs a positive integer, got %s\n' "$timeout" >&2
+          return 2
+        fi
+        ;;
+      -t|--test-name-pattern|--preload|--path-ignore-patterns|--timings|--shard|--seed|--max-concurrency|--parallel-delay)
+        command+=("$arg")
+        if [[ "$arg" != *=* ]]; then
+          [ "$#" -gt 0 ] || { echo "runner.sh: $arg needs a value" >&2; return 2; }
+          command+=("$1")
+          shift
+        fi
+        ;;
+      *) command+=("$arg") ;;
+    esac
+  done
+  if [ -n "$timeout" ]; then
+    limit=$((${LEGION_BAZEL_TEST_TIMEOUT:-${TEST_TIMEOUT:?Bazel sets TEST_TIMEOUT}} - (SECONDS - started) - 5))
+    if [ -n "${LEGION_DEADLINE_END:-}" ]; then
+      deadline=$((LEGION_DEADLINE_END - $(date +%s)))
+      if ((deadline < limit)); then limit=$deadline; fi
+    fi
+    limit=$((limit > 0 ? limit * 1000 : 1))
+    command+=("--timeout=$((timeout < limit ? timeout : limit))")
+  fi
+  command+=(--reporter=junit "--reporter-outfile=$XML_OUTPUT_FILE")
 }
 
 cd "$ws/$directory"
 command=("$@")
 [ "${command[0]}" = bun ] && command[0]=$bun
 if [ "$junit" = true ]; then
-  report=$TEST_TMPDIR/bun-case-cap-report.xml
-  if [ -e "$report" ] || [ -L "$report" ]; then
-    echo "runner.sh: private Bun report path is not fresh" >&2
-    exit 2
-  fi
-  # shellcheck source=bazel/bun/case-timeout.sh
-  source "${case_preload%/*}/case-timeout.sh"
-  capped_command "$@" || exit $?
-  command+=(--preload "$case_preload" --reporter=junit "--reporter-outfile=$report")
-  export LEGION_BUN_CAP_FILE="$caps" LEGION_BUN_CAP_ROOT="$ws"
+  junit_command "$@" || exit $?
 fi
 
 trap '' TERM INT HUP
 status=0
-if [ "$junit" = true ]; then
-  XML_OUTPUT_FILE="$report" env --default-signal=TERM,INT,HUP "${command[@]}" || status=$?
-else
-  env --default-signal=TERM,INT,HUP "${command[@]}" || status=$?
-fi
+env --default-signal=TERM,INT,HUP "${command[@]}" || status=$?
 trap - TERM INT HUP
-if [ "$junit" = true ]; then
-  if [ "$status" -eq 0 ]; then
-    # Bun applies its command, preload and file defaults while the case runs. The
-    # checker applies the separate 60-second policy cap to the completed record.
-    "$case_checker" --runner bun --target "$LEGION_CASE_CAP_TARGET" --caps "$caps" \
-      --bun-directory "$directory" --records "$report" || status=$?
-  fi
-  if [ -f "$report" ] && ! mv -fT -- "$report" "$XML_OUTPUT_FILE"; then
-    echo "runner.sh: could not retain Bun's report at $XML_OUTPUT_FILE" >&2
-    [ "$status" -ne 0 ] || status=2
-  fi
+if [ "$junit" = true ] && [ "$status" -eq 0 ] && [ ! -s "$XML_OUTPUT_FILE" ]; then
+  echo "runner.sh: Bun passed without writing its JUnit report at $XML_OUTPUT_FILE" >&2
+  status=2
 fi
 
 if [ "$status" -eq 0 ] && [ -n "$check" ]; then

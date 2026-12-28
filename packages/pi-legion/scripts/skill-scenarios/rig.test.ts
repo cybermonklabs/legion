@@ -24,7 +24,6 @@ import { hostTool, skipWithout } from "@legion/test-fixtures/host-tools";
 import { fileLimit } from "@legion/test-fixtures/row-clock";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 import { gitBinary } from "@legion/test-fixtures/version-control-tools";
-import { caseHookTimeout } from "../../../../bazel/bun/case-hook";
 import { rowWaits } from "../../../../scripts/e2e/lib/row-waits";
 import { scriptAssignments, scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
 import { controllerP0Prebuilts } from "./controller-p0-services";
@@ -3295,7 +3294,7 @@ export default function routeProbe(pi) {
   test.skipIf(skipOmp)(
     "every model of the built-in provider a providers file replaces has its baseUrl under the gateway's root, where a provider-level api leaves catalog models on the vendor's host",
     async () => {
-      useRowGuard(caseHookTimeout({ "//packages/pi-legion:bun_test": 300_000 }) ?? rigFileLimit);
+      useRowGuard(Math.min(300_000, rigFileLimit));
       if (omp === undefined) throw new Error("LEGION_TEST_OMP is unset on GitHub Actions");
       const gateways: { stop: () => void }[] = [];
       const profiled = (
