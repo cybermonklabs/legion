@@ -35,10 +35,7 @@ type copyTableRule struct {
 	PKCols            []string
 	Why               string
 	KeptBy            string
-	// OwnTimes marks a table that the copy's own servers fill before the multiply: a time in it
-	// after the source's recovery point is theirs, so the shift leaves it, where moving it would
-	// date the row after the copy itself.
-	OwnTimes bool
+	OwnTimes          bool
 }
 
 type copyKeptField struct {
