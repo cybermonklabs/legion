@@ -2452,6 +2452,31 @@ describe("the end", () => {
     expect(bench.asked("release")).toEqual([goes, goes]);
   });
 
+  test("E3: on a new connection a release waits for the receipts that go before it", async () => {
+    for (const late of [{ request: { lateBy: 1_000 } }, { request: "lost" }] as const) {
+      const bench = await heldWithOpen("m1", "m2");
+      let isDead = true;
+      bench.service.isSilentTo = () => isDead;
+      bench.answer("m1", "handled");
+      bench.answer("m2", "handled");
+      void bench.program.mail.release(REVIEWER, "release");
+      await bench.run(12);
+      isDead = false;
+      bench.service.plan("receipt", late, late);
+      bench.forgetAsked().program.loseConnection();
+      await bench.run(4);
+      const isLost = late.request === "lost";
+      expect(bench.asked("receipt")).toHaveLength(2);
+      expect(isFree(bench)).toBe(!isLost);
+      if (!isLost) expect(bench.service.waiting()).toBe(0);
+      await bench.run(4);
+      expect(isFree(bench)).toBe(true);
+      const [went = 0] = bench.askedAt("release");
+      const [first = 0] = bench.askedAt("receipt");
+      expect(Math.round(went - first)).toBe(isLost ? 5 : 1);
+    }
+  });
+
   test("E3: a release that the service named a wait for", async () => {
     const bench = await held();
     bench.service.plan("release", { answer: { raw: UNAVAILABLE } });

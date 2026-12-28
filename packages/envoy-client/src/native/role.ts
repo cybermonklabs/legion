@@ -60,6 +60,10 @@ import {
 import { ask, isDue, pause, recall, startAgain, type Wait } from "./wait";
 
 export const END_MS = 10_000;
+
+/** How long a release waits on a new connection for the answers to the receipts that go before it.
+ * One that overtakes them leaves their messages to the next holder. */
+const ENDS_FIRST_MS = 5_000;
 const HOLDER_MS = 5_000;
 const SILENT_MS = 2 * 60_000;
 
@@ -146,6 +150,8 @@ export interface Role {
   readonly after: bigint;
   readonly endWaits: ReadonlyMap<string, Wait>;
   readonly letGoBy: number;
+  /** Until when a release lets the receipts of this connection go first. */
+  readonly endsBy: number;
   readonly questions: readonly Question[];
   readonly silent: Standstill | undefined;
   readonly stuckHost: Standstill | undefined;
@@ -175,6 +181,7 @@ export function newRole(inputs: RoleInputs): Role {
     after: 0n,
     endWaits: new Map(),
     letGoBy: 0,
+    endsBy: 0,
     questions: [],
     silent: undefined,
     stuckHost: undefined,
@@ -254,9 +261,11 @@ class Step {
         break;
       case "up":
         this.#set({ up: true, barred: false, lease: connected(beaten(event.beat), now) });
+        this.#set({ endsBy: now + ENDS_FIRST_MS });
         break;
       case "rights":
         this.#set({ up: true, barred: false, lease: rightsChanged(beaten(event.beat), now) });
+        this.#set({ endsBy: now + ENDS_FIRST_MS });
         this.#recallAll();
         break;
       case "no-rights":
@@ -483,7 +492,8 @@ class Step {
   }
 
   #callLease(): void {
-    const { up, ending, mail, leaseWait, leaseRest, releaseRest, letGoBy, questions } = this.#role;
+    const { up, ending, mail, leaseWait, leaseRest, releaseRest, letGoBy, endsBy, questions } =
+      this.#role;
     const check = this.#role.lease.check || questions.some(({ asked }) => !asked);
     const lease: Lease = { ...this.#role.lease, check };
     const settled = lease.voided || isSettled(this.#role) || this.#now >= letGoBy;
@@ -510,7 +520,9 @@ class Step {
       this.#set({ leaseWait: blocked });
       return;
     }
-    const rest = call.verb === "release" ? releaseRest : leaseRest;
+    const endsFirst = lease.leaving !== undefined && !lease.voided && mail.endings.length > 0;
+    const releaseAt = endsFirst ? Math.max(releaseRest, endsBy) : releaseRest;
+    const rest = call.verb === "release" ? releaseAt : leaseRest;
     if (this.#now < rest) {
       this.#set({ leaseWait: { ...blocked, call: undefined, until: rest, named: true } });
       this.#due.push(rest);
