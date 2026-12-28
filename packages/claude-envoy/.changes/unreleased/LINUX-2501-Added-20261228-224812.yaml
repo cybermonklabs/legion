@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  Claude Code and Codex sessions send their to-do list and their subagents to the live agent view,
+  as a whole `plan` frame and a whole `subagents` frame on each change, and both again after each
+  replay the session answers. A Claude Code session's list comes from its task tools or TodoWrite,
+  and shows only when Claude Code gives the model a to-do tool: on older models, or when
+  `CLAUDE_CODE_ENABLE_TODO_TOOLS` is set. A Codex session's list comes from `update_plan`, which
+  Code Mode calls inside its script, so a Code Mode session shows its subagents but no list. A
+  subagent that a host saw start before the host started shows as incomplete until its end is
+  recorded; an interrupted or denied subagent, and one still running when the host stops, shows as
+  incomplete.
+time: 2026-12-28T22:48:12Z
+custom:
+  Issue: LINUX-2501
