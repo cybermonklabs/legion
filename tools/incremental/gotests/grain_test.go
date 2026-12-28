@@ -86,11 +86,11 @@ var grains = []grain{
 		file:  "b.go", to: "func init() { held = append(held, \"b\") }\n", runs: true,
 	},
 	{
-		// The keys of the approved spec leave out comments and where a declaration stands in its file. So a
-		// test that shows no more than its own line is kept, here as by testkeys.
+		// A test that is given its own line runs again when that line moves. testkeys keeps it: its keys leave out where a
+		// declaration stands in its file.
 		name:  "position",
 		files: map[string]string{"a.go": "func Line() int { _, _, line, _ := runtime.Caller(0); return line }\n", "a_test.go": "func TestCase(t *testing.T) { t.Log(Line()) }\n"},
-		file:  "a.go", from: "func Line()", to: "// A comment.\n// Another.\nfunc Line()", runs: false,
+		file:  "a.go", from: "func Line()", to: "// A comment.\n// Another.\nfunc Line()", runs: true,
 	},
 	{
 		name:  "comment",

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -270,6 +271,23 @@ func TestTheNamesOfARepositoryRestOnWhatGitReads(t *testing.T) {
 	}
 }
 
+// aged gives each file the time of an hour ago, and waits until the time at which that was done is past as well: the
+// analysis trusts no file that was changed just before it.
+func aged(t *testing.T, root string) {
+	t.Helper()
+	err := filepath.WalkDir(root, func(name string, _ fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		then := time.Now().Add(-time.Hour)
+		return os.Chtimes(name, then, then)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(2 * tick)
+}
+
 // Whoever asks git for the state of the tree makes a lock file in .git, and the go command does so for the version that it
 // writes into a program. That is no edit, or no analysis would ever hold.
 func TestAskingGitForTheStateOfTheTreeIsNoEdit(t *testing.T) {
@@ -283,6 +301,8 @@ func TestAskingGitForTheStateOfTheTreeIsNoEdit(t *testing.T) {
 			t.Fatalf("git %v: %v\n%s", args, err, out)
 		}
 	}
+	// git writes its index again for as long as a file is no older than the index.
+	aged(t, root)
 	git("init", "-q")
 	git("add", ".")
 	git("-c", "user.name=a", "-c", "user.email=a@example.com", "commit", "-qm", "all")

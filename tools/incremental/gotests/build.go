@@ -63,7 +63,7 @@ func (f flags) options(keep string) analysis.Options {
 // It notes in b each declaration that the rewriter left without a mark.
 func build(ctx context.Context, b *analysis.Binary, rewriter, root, work string, f flags) (string, error) {
 	replace := map[string]string{}
-	if err := installHook(ctx, work, replace); err != nil {
+	if err := installHook(ctx, root, work, replace); err != nil {
 		return "", err
 	}
 	if err := rewriteAll(ctx, b, rewriter, work, replace); err != nil {
@@ -110,13 +110,13 @@ func put(file, text string) error {
 	return os.WriteFile(file, []byte(text), 0o644)
 }
 
-func installHook(ctx context.Context, work string, replace map[string]string) error {
-	settings, err := command(ctx, work, "go", "env", "GOROOT", "GOVERSION")
+func installHook(ctx context.Context, root, work string, replace map[string]string) error {
+	settings, err := command(ctx, root, "go", "env", "GOROOT", "GOVERSION")
 	if err != nil {
 		return err
 	}
 	goroot, version, _ := strings.Cut(settings, "\n")
-	if unknownGo(version) == "" {
+	if unknownGo(goroot, version) == "" {
 		if err := tellAll(goroot, work, replace); err != nil {
 			return err
 		}

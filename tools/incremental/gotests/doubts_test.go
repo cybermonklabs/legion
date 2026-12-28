@@ -591,16 +591,7 @@ func TestDoubtTheToolchainLineOfTheModule(t *testing.T) {
 			"p_test.go": "package project\n\nimport \"testing\"\n\nfunc TestVersion(t *testing.T) {\n\tif Version() != \"one\" {\n\t\tt.Fatal(Version())\n\t}\n}\n",
 		},
 		make: func(h *host) {
-			real, err := exec.LookPath("go")
-			if err != nil {
-				h.t.Fatal(err)
-			}
-			dir := h.t.TempDir()
-			script := "#!/bin/sh\nunset GOTOOLCHAIN_INTERNAL_SWITCH_VERSION GOTOOLCHAIN_INTERNAL_SWITCH_COUNT\nGOTOOLCHAIN=local GOFLAGS=\"$GOFLAGS -tags=reader_newgo\" exec '" + real + "' \"$@\"\n"
-			if err := os.WriteFile(filepath.Join(dir, "go1.99.0"), []byte(script), 0o755); err != nil {
-				h.t.Fatal(err)
-			}
-			h.env = append(h.env, "PATH="+os.Getenv("PATH")+":"+dir, "GOTOOLCHAIN=path")
+			anotherGo(h, "-tags=reader_newgo")
 		},
 		test: "TestVersion",
 		sees: editing("p.go", "\"one\"", "\"two\""),
@@ -799,4 +790,30 @@ func TestDoubtAProgramThatATestLeavesRunning(t *testing.T) {
 	if took := time.Since(began); took > 60*time.Second {
 		t.Errorf("with a limit of 5s the run took %s and says %v", took.Round(time.Second), ran)
 	}
+}
+
+// anotherGo puts a go1.99.0 where the go command looks for the Go that a go.mod names. It is the installed one in a directory
+// of its own, which it gives, and with these flags.
+func anotherGo(h *host, flags string) (goroot string) {
+	h.t.Helper()
+	real, err := exec.LookPath("go")
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	installed, err := exec.Command(real, "env", "GOROOT").Output()
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	dir := h.t.TempDir()
+	goroot = filepath.Join(dir, "goroot")
+	if err := os.Symlink(strings.TrimSpace(string(installed)), goroot); err != nil {
+		h.t.Fatal(err)
+	}
+	script := "#!/bin/sh\nunset GOTOOLCHAIN_INTERNAL_SWITCH_VERSION GOTOOLCHAIN_INTERNAL_SWITCH_COUNT\n" +
+		"GOROOT='" + goroot + "' GOTOOLCHAIN=local GOFLAGS=\"$GOFLAGS " + flags + "\" exec '" + real + "' \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "go1.99.0"), []byte(script), 0o755); err != nil {
+		h.t.Fatal(err)
+	}
+	h.env = append(h.env, "PATH="+os.Getenv("PATH")+":"+dir, "GOTOOLCHAIN=path")
+	return goroot
 }

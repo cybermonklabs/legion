@@ -2,8 +2,10 @@ package main
 
 import (
 	"cmp"
+	"crypto/sha256"
 	"embed"
 	"fmt"
+	"iter"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -34,15 +36,42 @@ import (
 //go:embed asked
 var askedFiles embed.FS
 
-// knownGo are the versions of Go whose runtime was read for this. A new one can have other ways to the same answers, so
-// with it no test is kept until somebody has looked: TestTheRuntimeSaysWhatATestAsksIt, and the list below.
+// knownGo are the versions of Go whose runtime was read for this, and asked/go1.27.txt has the files that count, as they are in
+// Go 1.27.3: those that are changed, and the one of runtime.Caller, which asks through them. A Go that has them otherwise
+// can have other ways to the same answers. With it no test is kept until somebody has looked at what differs and at the list
+// of ways in TestEachWayToAskTheRuntimeIsTold.
 var knownGo = regexp.MustCompile(`^go1\.27(\.[0-9]+)?$`)
 
-func unknownGo(version string) string {
-	if knownGo.MatchString(version) {
-		return ""
+//go:embed asked/go1.27.txt
+var known string
+
+// unknownGo says why nobody can tell what a test asks the runtime of this Go, and is empty where that is known.
+func unknownGo(goroot, version string) string {
+	const cannot = ", and cannot say what a test asks it (tools/incremental/gotests/asked.go)"
+	if !knownGo.MatchString(version) {
+		return "gotests does not know the runtime of " + version + cannot
 	}
-	return "gotests does not know the runtime of " + version + ", and cannot say what a test asks it (tools/incremental/gotests/asked.go)"
+	for file, sum := range knownSums() {
+		text, err := os.ReadFile(filepath.Join(goroot, "src", filepath.FromSlash(file)))
+		if err != nil {
+			return err.Error()
+		}
+		if fmt.Sprintf("%x", sha256.Sum256(text)) != sum {
+			return "gotests does not know " + file + " of the " + version + " in " + goroot + cannot
+		}
+	}
+	return ""
+}
+
+// knownSums gives the hash of each file that counts, by its name below GOROOT/src, in the order of the list.
+func knownSums() iter.Seq2[string, string] {
+	return func(yield func(file, sum string) bool) {
+		for line := range strings.Lines(known) {
+			if sum, file, _ := strings.Cut(strings.TrimSpace(line), "  "); !yield(file, sum) {
+				return
+			}
+		}
+	}
 }
 
 // told are the functions of Go that say that they were called, by their file.
@@ -59,7 +88,7 @@ var told = []struct{ file, call, functions string }{
 	{"runtime/trace.go", `legionAsked("amount", "", 0)`, `StartTrace`},
 	{"runtime/debug.go", `legionAsked("total", "", 0)`, `NumCPU`},
 	{"runtime/symtab.go", `legionPlace(pc)`, `FuncForPC`},
-	{"runtime/symtab.go", `defer func() { legionAsked("place", file, line) }()`, `Func.FileLine`},
+	{"runtime/symtab.go", `legionFileLine(f, pc); defer func() { legionAsked("place", file, line) }()`, `Func.FileLine`},
 	{"runtime/symtab.go", `defer func() { legionAsked("place", frame.File, frame.Line) }()`, `Frames.Next`},
 	{"syscall/exec_unix.go", `runtime.LegionAsked("child")`, `forkExec Exec`},
 	{"syscall/syscall_linux.go", `if trap == SYS_SCHED_GETAFFINITY { runtime.LegionMask() }`, `RawSyscall6`},

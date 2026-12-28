@@ -43,16 +43,21 @@ func analyse(ctx context.Context, root, name, keep string, f flags) (*analysed, 
 		return nil, fmt.Errorf("%s is built with other flags than these", name)
 	}
 	// The analysis keeps the go command from changing to another version, unless it is told how to choose
-	// one. The build chooses as go test does, so the analysis has to choose the same.
-	out, err := command(ctx, root, "go", "env", "GOTOOLCHAIN", "GOFLAGS", "GOROOT", "GOMODCACHE", "GOVERSION")
+	// one. The build chooses as go test does, so the analysis has to choose the same. The installed go command answers this
+	// question itself only where it is asked nothing else: the one that go.mod chooses answers the rest.
+	chosen, err := command(ctx, root, "go", "env", "GOTOOLCHAIN")
+	if err != nil {
+		return nil, err
+	}
+	out, err := command(ctx, root, "go", "env", "GOFLAGS", "GOROOT", "GOMODCACHE", "GOVERSION")
 	if err != nil {
 		return nil, err
 	}
 	settings := strings.Split(out, "\n")
-	if len(settings) != 5 {
+	if len(settings) != 4 {
 		return nil, fmt.Errorf("go env gave %q", out)
 	}
-	chosen, given, version := settings[0], settings[1], settings[4]
+	given, goroot, modules, version := settings[0], settings[1], settings[2], settings[3]
 	if flag := ofTests.FindString(given); flag != "" {
 		return nil, fmt.Errorf("GOFLAGS holds %s, which go test gives to the tests and this plug-in does not", strings.TrimSpace(flag))
 	}
@@ -69,8 +74,8 @@ func analyse(ctx context.Context, root, name, keep string, f flags) (*analysed, 
 			a.place, a.dir = p.Dir, within(root, p.Dir)
 		}
 	}
-	b.Unknown = cmp.Or(b.Unknown, unknownGo(version))
-	b.Paths = strings.Join([]string{root, settings[2], settings[3]}, "\n")
+	b.Unknown = cmp.Or(b.Unknown, unknownGo(goroot, version))
+	b.Paths = strings.Join([]string{root, goroot, modules}, "\n")
 	if b.Entry, err = readsEntry(b.Packages); err != nil {
 		return nil, err
 	}
@@ -336,6 +341,9 @@ func restsOn(ctx context.Context, root string, b *analysis.Binary) (rests []ques
 	}
 	add("file", filepath.Join(settings["GOROOT"], "VERSION"))
 	add("file", filepath.Join(settings["GOROOT"], "go.env"))
+	for file := range knownSums() {
+		add("file", filepath.Join(settings["GOROOT"], "src", filepath.FromSlash(file)))
+	}
 	if file := settings["GOENV"]; file != "" && file != "off" {
 		add("file", file)
 	}

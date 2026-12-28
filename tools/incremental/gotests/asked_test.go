@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/tools/incremental/gotests/marks"
 	"github.com/sjawhar/legion/tools/testkeys/analysis"
 )
 
@@ -71,6 +73,13 @@ func Never() { panic("nobody runs this") }
 
 func OfAnother() string { _, line := runtime.FuncForPC(reflect.ValueOf(Never).Pointer()).FileLine(reflect.ValueOf(Never).Pointer()); return string(rune(line)) }
 
+func Inlined() int {
+	pc := make([]uintptr, 1)
+	inner(pc)
+	_, line := runtime.FuncForPC(reflect.ValueOf(Inlined).Pointer()).FileLine(pc[0] - 1)
+	return line
+}
+
 var literal = func() int { _, _, line, _ := runtime.Caller(0); return line }
 
 func Literal() int { return literal() }
@@ -85,6 +94,7 @@ func Elsewhere() int {
 
 func Helps(t testing.TB) { t.Helper(); t.Log("a message") }
 `,
+	"inner.go":   "package project\n\nimport \"runtime\"\n\nfunc inner(pc []uintptr) { runtime.Callers(1, pc) }\n",
 	"sub/sub.go": "package sub\n\nimport \"runtime\"\n\nfunc Here() int { _, _, line, _ := runtime.Caller(0); return line }\n",
 	"other.go":   "package project\n\nfunc Other() int { return 1 }\n",
 	"used.go":    "package project\n\nfunc Used() int { return 1 }\n",
@@ -155,6 +165,7 @@ func TestLogs(t *testing.T)         { Logs() }
 func TestSlogs(t *testing.T)        { Slogs() }
 func TestSlogsWithout(t *testing.T) { SlogsWithout() }
 func TestOfAnother(t *testing.T)    { OfAnother() }
+func TestInlined(t *testing.T)      { Inlined() }
 func TestLiteral(t *testing.T)      { Literal() }
 func TestGeneric(t *testing.T)      { Generic(1); Generic("") }
 func TestElsewhere(t *testing.T)    { Elsewhere() }
@@ -179,8 +190,8 @@ func TestHelper(t *testing.T)       { if os.Getenv("HELPER") != "" { Here() } }
 
 func TestATestThatAsksWhereACallStandsRestsOnThatPlaceAlone(t *testing.T) {
 	h := only(t, asking)
-	if h.settle(); len(h.records) != 27 {
-		t.Fatalf("%d of 27 tests ran", len(h.records))
+	if h.settle(); len(h.records) != 28 {
+		t.Fatalf("%d of 28 tests ran", len(h.records))
 	}
 	again := func(want ...string) {
 		t.Helper()
@@ -198,7 +209,7 @@ func TestATestThatAsksWhereACallStandsRestsOnThatPlaceAlone(t *testing.T) {
 	}
 	again()
 	// These see something of all that is in the binary.
-	whole := []string{"TestText", "TestProfile", "TestEntry", "TestFrameEntry", "TestAmount", "TestMemory"}
+	whole := []string{"TestInlined", "TestText", "TestProfile", "TestEntry", "TestFrameEntry", "TestAmount", "TestMemory"}
 	for _, edit := range []struct {
 		name string
 		make func(h *host)
@@ -208,6 +219,7 @@ func TestATestThatAsksWhereACallStandsRestsOnThatPlaceAlone(t *testing.T) {
 			[]string{"TestValue", "TestInterface", "TestLogs", "TestSlogs", "TestOfAnother", "TestLiteral", "TestGeneric", "TestElsewhere", "TestSubtest"}},
 		{"a line more between two places", editing("first.go", "// between\n", "// between\n// them\n"), []string{"TestAgain"}},
 		{"a line more before both", editing("first.go", "\nfunc Here()", "\n// A comment.\nfunc Here()"), []string{"TestHere", "TestAgain", "TestChild"}},
+		{"a line more before a function that is built into its caller", editing("inner.go", "\nfunc inner(", "\n// A comment.\nfunc inner("), nil},
 		{"a line more in another package", editing("sub/sub.go", "\nfunc Here()", "\n// A comment.\nfunc Here()"), []string{"TestSub"}},
 		{"a line more where nobody asks", editing("used.go", "\nfunc Used()", "\n// A comment.\nfunc Used()"), nil},
 		{"a line more before the tests", editing("places_test.go", "\nfunc TestHere(", "\n// A comment.\nfunc TestHere("), nil},
@@ -230,7 +242,7 @@ func TestATestThatAsksWhereACallStandsRestsOnThatPlaceAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Log("a checkout in another directory")
-	again("TestHere", "TestAgain", "TestChild", "TestSub", "TestValue", "TestInterface", "TestLogs", "TestSlogs", "TestOfAnother", "TestLiteral", "TestGeneric",
+	again("TestHere", "TestAgain", "TestChild", "TestSub", "TestValue", "TestInterface", "TestLogs", "TestSlogs", "TestOfAnother", "TestInlined", "TestLiteral", "TestGeneric",
 		"TestElsewhere", "TestSubtest", "TestText", "TestProfile", "TestEntry", "TestFrameEntry")
 }
 
@@ -297,10 +309,89 @@ func TestWithAGoThatIsNotKnownNoTestIsKept(t *testing.T) {
 	if ran := h.settle(); len(ran) != 0 {
 		t.Errorf("the control: with this Go %v ran again", ran)
 	}
+	goroot, err := exec.Command(goes, "env", "GOROOT").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
 	for version, known := range map[string]bool{"go1.27": true, "go1.27.3": true, "go1.28.0": false, "go1.27.3 X:arenas": false, "go1.27rc1": false, "devel go1.28-abc": false, "": false} {
-		if got := unknownGo(version) == ""; got != known {
+		if got := unknownGo(strings.TrimSpace(string(goroot)), version) == ""; got != known {
 			t.Errorf("%q is known: %t, want %t", version, got, known)
 		}
+	}
+}
+
+// A patch release has the version of a Go that is known, and can have another runtime all the same.
+func TestWithOneLineOfTheRuntimeChangedNoTestIsKept(t *testing.T) {
+	h := only(t, map[string]string{"p_test.go": "package project\n\nimport \"testing\"\n\nfunc TestP(t *testing.T) {}\n"})
+	goes, err := exec.LookPath("go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	installed, err := exec.Command(goes, "env", "GOROOT").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A Go of its own, whose files are links to those of the installed one.
+	goroot := t.TempDir()
+	link := func(dir, but string) {
+		entries, err := os.ReadDir(filepath.Join(strings.TrimSpace(string(installed)), dir))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(goroot, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range entries {
+			if e.Name() == but {
+				continue
+			}
+			if err := os.Symlink(filepath.Join(strings.TrimSpace(string(installed)), dir, e.Name()), filepath.Join(goroot, dir, e.Name())); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	link("", "src")
+	link("src", "runtime")
+	link("src/runtime", "")
+	h.env = append(h.env, "GOROOT="+goroot, "GOTOOLCHAIN=local")
+	h.settle()
+	if ran := h.settle(); len(ran) != 0 {
+		t.Fatalf("the control: with the same files in another place %v ran again", ran)
+	}
+	t.Setenv("GOROOT", goroot)
+	t.Setenv("GOTOOLCHAIN", "local")
+	t.Setenv("GOWORK", "off")
+	aged(t, h.root)
+	before, err := settled(t.Context(), h.root, "example.com/project", t.TempDir(), flags{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !before.holds(t.Context(), h.root) {
+		t.Fatal("the control: the analysis does not hold with no edit")
+	}
+	symtab := filepath.Join(goroot, "src", "runtime", "symtab.go")
+	text, err := os.ReadFile(symtab)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const line = "\n	f := findfunc(pc)\n	if !f.valid() {\n		return nil\n	}\n"
+	if strings.Count(string(text), "func FuncForPC(pc uintptr) *Func {"+line) != 1 {
+		t.Fatal("FuncForPC is not what this test knows")
+	}
+	changed := strings.Replace(string(text), "func FuncForPC(pc uintptr) *Func {"+line, "func FuncForPC(pc uintptr) *Func {"+line+"	_ = pc\n", 1)
+	if err := errors.Join(os.Remove(symtab), os.WriteFile(symtab, []byte(changed), 0o644)); err != nil {
+		t.Fatal(err)
+	}
+	if before.holds(t.Context(), h.root) {
+		t.Error("an analysis from before the change still holds")
+	}
+	for range 2 {
+		if ran := h.settle(); ran["TestP"] != "done" {
+			t.Fatalf("with another FuncForPC %v ran", ran)
+		}
+	}
+	if why := unknownGo(goroot, "go1.27.3"); !strings.Contains(why, "runtime/symtab.go") {
+		t.Errorf("it says %q, and not which file it does not know", why)
 	}
 }
 
@@ -375,6 +466,58 @@ func TestEachWayToAskTheRuntimeIsTold(t *testing.T) {
 				t.Errorf("%s, which is %s, asks for %s: %t, want %t", name, way.code, q.of, got, want)
 			}
 		}
+	}
+
+	// The places in a stack can make a test rest on the whole binary too, and would hide a function that says nothing.
+	dir := t.TempDir()
+	recorded := filepath.Join(dir, "recorded.test")
+	t.Chdir(h.root)
+	if err := prepare([]string{"-rewrite", h.args[1], "-binary", recorded, "-analysis", filepath.Join(dir, "analysis"), "."}); err != nil {
+		t.Fatal(err)
+	}
+	for name, way := range ways {
+		if way.of != kindWhole {
+			continue
+		}
+		raw := filepath.Join(dir, name)
+		cmd := exec.Command(recorded, "-test.count=1", "-test.run=^Test"+name+"$")
+		cmd.Env = append(os.Environ(), "LEGION_RECORD_RAW="+raw, "LEGION_RECORD_WHOLE=1")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%s: %v\n%s", name, err, out)
+		}
+		processes, err := marks.ReadDir(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var said []string
+		for _, p := range processes {
+			for _, test := range p.Tests {
+				for _, look := range test.Seen {
+					said = append(said, look[0])
+				}
+			}
+		}
+		if !slices.Contains(said, "text") && !slices.Contains(said, "amount") {
+			t.Errorf("%s, which is %s, shows only %v", name, way.code, slices.Compact(slices.Sorted(slices.Values(said))))
+		}
+	}
+}
+
+// go.mod can name another Go than the installed one. What is changed of the runtime has to be of the Go that builds the test.
+func TestTheGoThatTheModuleNamesGetsTheChangedRuntime(t *testing.T) {
+	h := only(t, map[string]string{"p_test.go": "package project\n\nimport (\n\t\"runtime\"\n\t\"testing\"\n)\n\nfunc TestP(t *testing.T) { runtime.Caller(0) }\n"})
+	h.edit("go.mod", "go 1.24\n", "go 1.24\n\ntoolchain go1.99.0\n")
+	goroot := anotherGo(h, "")
+	if ran := h.settle(); ran["TestP"] != "done" {
+		t.Fatalf("%v ran", ran)
+	}
+	if !h.asks("TestP", own(kindPaths, "example.com/project")) {
+		t.Error("the runtime did not say that the test asked for a place")
+	}
+	c := h.start()
+	texts, _ := c.ask("example.com/project", own(kindPaths, "example.com/project"))
+	if !strings.Contains(texts[0], goroot) {
+		t.Errorf("the paths are %s, and %s is not among them", texts[0], goroot)
 	}
 }
 
@@ -461,6 +604,7 @@ func TestACompilerThatFailedOnceIsAskedAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("GOWORK", "off")
+	aged(t, h.root)
 	path := os.Getenv("PATH")
 	for _, way := range []struct {
 		path     string
