@@ -810,6 +810,9 @@ filegroup(
 [
     dispatch_release_build(
         name = "dispatch_%s_release" % build,
+        # That release compiles go-pgquery's parser from WebAssembly at each start, for about 1.5 s of
+        # CPU; with this tag the same module links the C parser.
+        cgo_gotags = ["pgquery_cgo"] if build == "base" else [],
         commit = PINS[pin],
         recipe = dispatch_release_recipe("dispatch_%s_release_source" % build),
         source = "@dispatch_%s_release_source//:release" % build,

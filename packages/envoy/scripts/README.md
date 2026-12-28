@@ -2292,7 +2292,7 @@ The install runs no lifecycle hook; the later commands generate and build their 
 ```bash
 packages/envoy/scripts/build-dispatch-build.sh --previous-release --out "$TMPDIR/dispatch-previous" [--receipt <file>]
 packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> [--web-only] --out <dir> [--receipt <file>]
-packages/envoy/scripts/build-dispatch-build.sh --commit <sha> --archive <tar> [--node-modules <tar>] [--web-only] --out <dir> [--receipt <file>]
+packages/envoy/scripts/build-dispatch-build.sh --commit <sha> --archive <tar> [--node-modules <tar>] [--web-only | --gotags <tags>] --out <dir> [--receipt <file>]
 packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> --repo <git-dir> --web-only --out <dir> [--receipt <file>]
 packages/envoy/scripts/build-dispatch-build.sh (--commit <sha|tag> | --previous-release) --resolve
 packages/envoy/scripts/build-dispatch-build.sh --previous-release --resolve-tag
@@ -2335,9 +2335,10 @@ and checks the pin before installing dependencies: the pin must be a commit of m
 itself. `--node-modules <tar>`
 extracts that tar of the commit's install, every `node_modules` directory at its path from the root,
 into the archive in place of `bun install`, so the build reads no package registry
-(`node_modules.tar` from the same repository). `go build` takes `GOTOOLCHAIN` from the caller,
-`auto` where it sets none. `--repo`, `--archive`, `--node-modules` or `--web-only` with `--resolve` is
-a usage error.
+(`node_modules.tar` from the same repository). `--gotags <tags>`, a comma-separated list, adds Go
+build tags to `testhooks`; it needs `--archive` and a full build. `go build` takes `GOTOOLCHAIN` from
+the caller, `auto` where it sets none. `--repo`, `--archive`, `--node-modules` or `--web-only` with
+`--resolve` is a usage error.
 
 The script's last lines on standard error, its receipt, say that `<dir>` holds the build.
 The first says that the script built the commit into `<dir>`, or that `<dir>` already held that build.
@@ -2405,7 +2406,10 @@ repository fetches one pinned commit, archives its tree, installs its locked Bun
 without lifecycle scripts, adds the cyclic bin links, and downloads the Go modules the commit
 pins. `dispatch_release_build` takes the two archives and the files in the Go proxy as declared
 inputs, then runs `build-dispatch-build.sh` with no registry or Git access. The action cache holds
-the compiled results. Within a CI runner, Bazel's `--repo_contents_cache` reuses the fetched
+the compiled results. Its `cgo_gotags` compiles the server with cgo and those Go build tags, through
+`bazel/tools/zig-cc.sh`; without it the server is compiled without cgo. The base release takes
+`pgquery_cgo`: its migration loader parses SQL with `go-pgquery`, which otherwise compiles the parser
+from WebAssembly at each start. Within a CI runner, Bazel's `--repo_contents_cache` reuses the fetched
 files in another output base when the pin, floor, tools and fetch rule match. The release targets
 include `//packages/envoy/scripts:dispatch_previous_release`, `:dispatch_first_rollout_release`,
 `:dispatch_include_parent_release`, `:dispatch_retry_rollback_release`, `:dispatch_rank_first_release`,

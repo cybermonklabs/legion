@@ -261,7 +261,12 @@ func migrateToBaseline(t *testing.T, ctx context.Context, database *store.Store,
 	if at < 0 {
 		t.Fatalf("this build holds no baseline %d", version)
 	}
-	versions := []int{version}
+	var versions []int
+	for _, m := range migrations[:at+1] {
+		if m.Baseline != nil {
+			versions = append(versions, m.Version)
+		}
+	}
 	for _, covered := range migrations[at].Baseline.Covers {
 		versions = append(versions, covered.Version)
 	}
