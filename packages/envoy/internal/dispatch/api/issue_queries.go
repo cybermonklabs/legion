@@ -826,7 +826,7 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 		if streamed {
 			ctx, cancel := context.WithDeadline(r.Context(), deadline)
 			defer cancel()
-			bounded = r.WithContext(ctx)
+			_ = ctx
 		}
 		judged, argument, ok := s.routeStatusRoster(w, bounded, routeStatus, read, arguments)
 		if !ok {
