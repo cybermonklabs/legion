@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -156,6 +157,11 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 		}
 	}
 	return store.TransactAdmission(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if boot {
+			if err := w.refillDispatchCopy(ctx, tx, listed); err != nil {
+				return err
+			}
+		}
 		if err := blockers.Reconcile(ctx, tx, w.records, w.dispatchProject, summaries); err != nil {
 			return err
 		}
@@ -242,6 +248,33 @@ func (w *workflowRuntime) recordEventPriorities(ctx context.Context, snapshot di
 		w.priorityReads.note(issue.Key, issue.Seq)
 		return w.recordListedPriorities(ctx, tx, []intake.DispatchIssue{issue})
 	})
+}
+
+// refillDispatchCopy empties the daemon's copy of Dispatch's issues of the project and writes it again from the
+// whole boot listing, on the first boot on this release only (the refill mark of record.TakeDispatchRefill, #4598).
+func (w *workflowRuntime) refillDispatchCopy(ctx context.Context, tx pgx.Tx, listed []dispatch.IssueSummary) error {
+	removed, refilled, err := w.records.TakeDispatchRefill(ctx, tx, w.dispatchProject)
+	if err != nil || !refilled {
+		return err
+	}
+	inListing := make(map[string]bool, len(listed))
+	for _, summary := range listed {
+		inListing[summary.Key] = true
+	}
+	unlisted := make([]string, 0, len(removed))
+	for _, key := range removed {
+		if !inListing[key] {
+			unlisted = append(unlisted, key)
+		}
+	}
+	if err := blockers.Reconcile(ctx, tx, w.records, w.dispatchProject, listed); err != nil {
+		return err
+	}
+	pg.OnCommit(ctx, func() {
+		w.log.Info("workflow: the first boot on this release refilled the copy of Dispatch's issues from the listing",
+			"project", w.dispatchProject, "removed", len(removed), "written", len(listed), "removedUnlisted", unlisted)
+	})
+	return nil
 }
 
 func (w *workflowRuntime) readTaskGrantChecks(ctx context.Context) (context.Context, error) {

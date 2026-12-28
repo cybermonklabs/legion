@@ -556,25 +556,8 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 		refused = nil
 		ctx, settle := intake.OpenSettlers(ctx, w.handlers...)
 		if boot {
-			removed, refilled, err := w.records.TakeDispatchRefill(ctx, tx, w.dispatchProject)
-			if err != nil {
+			if err := w.refillDispatchCopy(ctx, tx, scope); err != nil {
 				return err
-			}
-			if refilled {
-				inListing := make(map[string]bool, len(scope))
-				for _, summary := range scope {
-					inListing[summary.Key] = true
-				}
-				unlisted := make([]string, 0, len(removed))
-				for _, key := range removed {
-					if !inListing[key] {
-						unlisted = append(unlisted, key)
-					}
-				}
-				pg.OnCommit(ctx, func() {
-					w.log.Info("workflow: the first boot on this release refilled the copy of Dispatch's issues from the listing",
-						"project", w.dispatchProject, "removed", len(removed), "written", len(scope), "removedUnlisted", unlisted)
-				})
 			}
 		}
 		if err := blockers.Reconcile(ctx, tx, w.records, w.dispatchProject, scope); err != nil {
