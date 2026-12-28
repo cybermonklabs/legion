@@ -134,6 +134,7 @@ func TestAMicroVMRolesOrphanIsReapedByRoleInit(t *testing.T) {
 func TestAMicroVMGenerationKilledAtTheEndOfTheGraceEndsItsSurvivors(t *testing.T) {
 	t.Parallel()
 	requireRoleNamespaces(t)
+	requireNamespaceParents(t)
 	report, output := microVMStageReport(t, microVMPlan{Case: "state", Row: microVMRow{Shim: "hang", IgnoreTerm: true, Launcher: true, Grace: time.Second}})
 	requireRoleEnded(t, report, output)
 	requireReadings(t, report, output, []reading{
@@ -152,6 +153,7 @@ func TestAMicroVMGenerationKilledAtTheEndOfTheGraceEndsItsSurvivors(t *testing.T
 func TestAMicroVMRoleInitKilledByARoleProcessLeavesNothingOfTheRole(t *testing.T) {
 	t.Parallel()
 	requireRoleNamespaces(t)
+	requireNamespaceParents(t)
 	report, output := microVMStageReport(t, microVMPlan{Case: "state", Row: microVMRow{Shim: "kill-init", IgnoreTerm: true, Launcher: true}})
 	requireRoleEnded(t, report, output)
 	requireReadings(t, report, output, []reading{

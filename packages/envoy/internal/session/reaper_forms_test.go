@@ -12,7 +12,6 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	envoyclock "github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
@@ -132,7 +131,7 @@ func TestAReapersProjectWildcardReadNamesItsKnownSession(t *testing.T) {
 			reaper := SessionReaper{
 				Client: client, Reaped: met.NewCounter("reaped", "test"),
 				StoredAfterLastSeen: met.NewCounter("stored", "test"),
-				clock:               envoyclock.Real(),
+				clock:               clocktest.New(time.Now()),
 			}
 			before := len(reads.Reads())
 			if reaped := registry.ReapSessions(ctx, reaper); reaped != 1 {

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/goingtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -487,6 +488,12 @@ func TestTheBarCardRecordCountsThinkingTokens(t *testing.T) {
 // failed, and it still carries the tokens the provider reported for the model call the run made:
 // the record counts the run's model calls on every path, as Rewrite's and Define's records do
 // (modelAidRecord).
+//
+// A provider reports a call's tokens at the end of its reply, and watchShortCard cancels the call
+// once it reads the run ended, so a call it cancels carries only what had arrived by then: often
+// none. The row therefore ends the run in a transaction that it commits once the answer's own
+// write waits on the run's node. That write follows the whole reply, and the watcher reads the
+// ending only after the commit.
 func TestGoingAnswerEndedUnderItsAnswerKeepsItsTokens(t *testing.T) {
 	t.Parallel()
 	logged, logger := serverLog()
@@ -509,10 +516,19 @@ func TestGoingAnswerEndedUnderItsAnswerKeepsItsTokens(t *testing.T) {
 	}
 	run := decodeBody[askedRun](t, response)
 	testwait.Eventually(t, "the model call to be out", func() bool { return model.Calls() >= 1 })
-	if _, err := endGoingRun(context.Background(), database.Pool, run.ID, going.Fault(contracts.GoingErrorAnswerDidNotArrive)); err != nil {
+	ending, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatalf("begin the run's ending: %v", err)
+	}
+	testcleanup.Add(t, func() { _ = ending.Rollback(context.Background()) })
+	if _, err := endGoingRun(t.Context(), ending, run.ID, going.Fault(contracts.GoingErrorAnswerDidNotArrive)); err != nil {
 		t.Fatalf("end the run under its answer: %v", err)
 	}
 	close(hold)
+	storetest.WaitForLockWaiters(t, ending, 1)
+	if err := ending.Commit(t.Context()); err != nil {
+		t.Fatalf("commit the run's ending: %v", err)
+	}
 	testwait.Returns(t, "the detached run to return", served.detached.Wait)
 	records := runRecords(t, logged, "bar-card")
 	if len(records) != 1 || records[0]["outcome"] != "failed" || records[0]["input_tokens"] != "1200" || records[0]["output_tokens"] != "40" {

@@ -1104,7 +1104,7 @@ With the shared build cache, Bazel fetches only the outputs that an action or a 
 The pattern names those because a test that writes no `test.xml` gets one from an action of its own, which the cache can answer although the test itself ran, and retained diagnostics live under `test.outputs` and `test.outputs_manifest`.
 At most 64 actions are in flight at a time, as in `ci.yaml`: most of them wait for the cache, and the runner's CPUs still bound those that run on it.
 Tests execute on the hosted runner, not a remote executor.
-The setup restores the Bazel repository cache.
+The setup restores no Bazel repository cache: Bazel downloads the external repositories that the labels need.
 
 The `trust` job decides whether the run also uses the shared remote build cache.
 It asks GitHub whether the tested commit is the head of a branch of this repository or is on `main`, runs nothing of the tested commit, and names no secret.
