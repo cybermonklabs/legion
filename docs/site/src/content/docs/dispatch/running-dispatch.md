@@ -1282,6 +1282,7 @@ Every role serves `GET /healthz`, `GET /livez` and `GET /metrics`.
 Send document socket requests to processes that include `rooms`, and every other application request to processes that include `api`.
 The keyword fill and the BM25 counts fill run in `api` because they pause on the answer latency that their own process's routes record.
 The search word counts' walk does not pause, so it runs in `worker`, as the job `search word counts walk`, on a lease caller and under a lease of its own, `search-word-counts-fill`.
+The version pass runs in `worker`, as the job `version pass`, and takes no lease ([The version pass](/legion/dispatch/server/backfills/#the-version-pass)).
 The job table in `packages/envoy/cmd/dispatch/roles.go` says which roles start each job, and configuration can still leave a job idle: a merge window job with no repository named, or a GitHub job with no App key.
 At boot, `dispatch: roles` logs the selected roles, the sizes of their configurable pools, the total `connections`, the declared `lease_callers` and the `process` ID.
 Once the registry admits the process, `dispatch: jobs` lists the jobs that started, without those its configuration leaves idle.
@@ -1533,6 +1534,7 @@ If it does not answer `0`, keep the database on `legion-envoy-v51.1.1`, or a lat
 A database running an older release must first upgrade to `legion-envoy-v51.1.1` and wait for `0` before upgrading further.
 A failed query, including one whose fill tables do not exist yet, does not confirm completion.
 If this version already runs on a database that an earlier release created, and the query answers above `0`, run a release that still runs the fills until it answers `0`, then return to this version.
+Such a release can also fill task run starts by reading every version over deltas: before you run it, make the check for a rollback to one under [The version pass](/legion/dispatch/server/backfills/#the-version-pass).
 Restoring a backup taken before the fills finished leaves the same gap under this release, and the auto-deployer starts the newest image without asking.
 
 ```sql

@@ -223,6 +223,9 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   Keep `IntakeWriteDeadline`: nats.go writes while holding the connection mutex that `Client.Close` needs, so a write to a frozen link can hang shutdown.
   Reset a connection that carries an unconfirmed hand-back whenever it closes, at a shutdown and at a reconnect as well as when its hold is lost: an ordinary close can still send kernel-buffered bytes to the next holder's durable, which would hand the message out twice.
 
+- **A rollback after the first delta row.**
+  Some releases after the lowest build of "Stored versions" are no rollback target either: [The version pass](/legion/dispatch/server/backfills/#the-version-pass) names them, with the query to run first.
+
 - **Messages.**
   An unknown member may be ignored, so data whose loss changes a message's meaning must ship as a new type or kind.
   A durable consumer must acknowledge a type or kind it does not know; otherwise a newer writer causes redelivery throughout the roll.
