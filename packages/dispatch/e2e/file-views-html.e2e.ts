@@ -304,7 +304,12 @@ probeTest("an HTML file's script cannot read Dispatch or act as the reader @fire
           controlAddress,
           async (route) => {
             expect(route.request().isNavigationRequest()).toBe(true);
-            const response = await route.fetch({ maxRedirects: 0 });
+            // Playwright replays this request outside the browser's iframe fetch context.
+            const requestHeaders = await route.request().allHeaders();
+            const response = await route.fetch({
+              headers: { ...requestHeaders, "sec-fetch-dest": "iframe" },
+              maxRedirects: 0,
+            });
             try {
               expect(response.url()).toBe(controlAddress);
               expect(response.status()).toBe(200);
