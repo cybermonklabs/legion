@@ -399,10 +399,9 @@ func infra7302S2Read(ctx context.Context, t *testing.T, trace *infra7302Trace, d
 		items := []string{"CTE meaning_" + record.Graph + "_pass_issues", "CTE meaning_" + record.Graph + "_pass_items"}
 		wanted := map[string]string{"search_items": "(kind = "}
 		if filter == "status" {
-			wanted["issues"] = "(status = "
-			if os.Getenv("INFRA7302_S2_SCALE") == "smoke" {
-				wanted["issues"] = "" // the small fixture's issues fit another index of the project as well
-			}
+			// A status that many issues hold can be read from issues_project_list_order, which is keyed by the
+			// project and includes the status, so only the project's binding is held.
+			wanted["issues"] = ""
 		}
 		var reads, tableScans []string
 		seen, bound := map[string]bool{}, true
