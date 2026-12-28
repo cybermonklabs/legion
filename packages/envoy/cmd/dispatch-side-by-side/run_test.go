@@ -231,6 +231,7 @@ func TestASetupsStoreWriteIsReplayedOnEachSideWithThatSidesOwnIDs(t *testing.T) 
 		{World: "notes", Mount: "GET /notes/{id}", Caller: "cookie", Setup: 2, Replay: []sidebyside.Change{
 			{Table: "marks", Op: "INSERT", New: json.RawMessage(`{"note":"` + recorded + `","label":"private"}`)},
 			{Table: "untouched", Op: "INSERT", New: json.RawMessage(`{"key":"private"}`)},
+			{Table: "events", Op: "INSERT", New: json.RawMessage(`{"id":1,"issue_key":"ACME-1","seq":2,"type":"note.marked","payload":{},"created_at":"2026-12-27T10:00:01Z"}`)},
 		}},
 	}
 	sides := [2]*sideServers{startNotes(t, ctx, alike), startNotes(t, ctx, alike)}
@@ -239,13 +240,14 @@ func TestASetupsStoreWriteIsReplayedOnEachSideWithThatSidesOwnIDs(t *testing.T) 
 		t.Fatalf("differences: %+v, want none", log.Differences)
 	}
 	for which, s := range sides {
-		var marked, tagged int
+		var marked, tagged, events int
 		if err := s.pools["notes"].QueryRow(ctx, `
-			select (select count(*) from marks join notes on notes.id = marks.note), (select count(*) from untouched where key = 'private')`).Scan(&marked, &tagged); err != nil {
+			select (select count(*) from marks join notes on notes.id = marks.note), (select count(*) from untouched where key = 'private'),
+				(select count(distinct id) from events)`).Scan(&marked, &tagged, &events); err != nil {
 			t.Fatal(err)
 		}
-		if marked != 1 || tagged != 1 {
-			t.Fatalf("the %s holds %d marks of its own note and %d tag rows, want one of each", side(which), marked, tagged)
+		if marked != 1 || tagged != 1 || events != 2 {
+			t.Fatalf("the %s holds %d marks of its own note, %d tag rows and %d events, want one, one and two: the replayed event takes the side's next number", side(which), marked, tagged, events)
 		}
 	}
 	if replayed := newReport(nil, nil, log).Replayed; len(replayed) != 1 || replayed[0].What != "GET /notes/{id}" {

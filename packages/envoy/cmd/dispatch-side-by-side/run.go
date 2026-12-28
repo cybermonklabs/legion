@@ -32,6 +32,9 @@ type sideServers struct {
 	pools   map[string]*pgxpool.Pool
 	logged  map[string]*sidebyside.ChangeCursor
 	ids     map[string]string
+	// serials maps, for each sequence (by the domain tableShape.Serial names), each number a
+	// replayed row carried on the recorder to the number this side gave that row.
+	serials map[string]map[string]string
 }
 
 // runner sends each request to both sides, one side and then the other, and compares what each

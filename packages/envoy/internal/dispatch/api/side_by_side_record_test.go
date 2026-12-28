@@ -218,6 +218,12 @@ func (w *callerWorld) recordSideBySide(t *testing.T, name string, server callerS
 		_, err := os.Stat(cloned)
 		return err == nil, err == nil
 	})
+	// The copy ended every session on the database, and the world's pool pings no connection
+	// before it hands it out, so each idle one is tried here and a dead one dropped on release.
+	for _, conn := range w.database.Pool.AcquireAllIdle(t.Context()) {
+		_ = conn.Ping(t.Context())
+		conn.Release()
+	}
 	logPool, err := pgxpool.New(t.Context(), w.database.Pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("connect to the database of %s: %v", name, err)

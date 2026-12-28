@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 
@@ -16,10 +15,12 @@ import (
 
 // replay writes the rows a drive's Setup wrote through the recorder's store to this side's clone of
 // world, in the order the recorder logged them, each id an earlier answer taught this side
-// rewritten to its own. The log holds the rows the tables' own triggers wrote too, so those
-// triggers are off while the rows are written, the foreign keys still checked, and the change log's
-// own triggers on, so that the rows are compared as the step's changes. A sequence a replayed row
-// names a number of is raised past it, as the recorder's was.
+// rewritten to its own. A row inserted into a table that numbers its rows from a sequence takes
+// this side's next number, since the side's sequence has not run in step with the recorder's; each
+// later replayed row that names that number, as a foreign key or as the key of an update, names
+// this side's number instead. The log holds the rows the tables' own triggers wrote too, so those
+// triggers are off while the rows are written, the foreign keys still checked, and the change
+// log's own triggers on, so that the rows are compared as the step's changes.
 func (s *sideServers) replay(ctx context.Context, world string, rows []sidebyside.Change, shapes map[string]tableShape) error {
 	tx, err := s.pools[world].Begin(ctx)
 	if err != nil {
@@ -33,7 +34,7 @@ func (s *sideServers) replay(ctx context.Context, world string, rows []sidebysid
 		}
 	}
 	held := map[string][]trigger{}
-	columns := map[string][]string{}
+	columns := map[string]tableColumns{}
 	for _, table := range tables {
 		if held[table], err = userTriggers(ctx, tx, table); err != nil {
 			return err
@@ -46,6 +47,9 @@ func (s *sideServers) replay(ctx context.Context, world string, rows []sidebysid
 		if columns[table], err = writableColumns(ctx, tx, table); err != nil {
 			return err
 		}
+	}
+	if s.serials == nil {
+		s.serials = map[string]map[string]string{}
 	}
 	for _, row := range rows {
 		if err := s.replayRow(ctx, tx, row, columns[row.Table], shapes[row.Table]); err != nil {
@@ -61,9 +65,6 @@ func (s *sideServers) replay(ctx context.Context, world string, rows []sidebysid
 			if _, err := tx.Exec(ctx, "alter table "+qualified(table)+" enable "+mode+"trigger "+pgx.Identifier{held.name}.Sanitize()); err != nil {
 				return fmt.Errorf("let the trigger %s of %s run again: %w", held.name, table, err)
 			}
-		}
-		if err := raiseSequences(ctx, tx, table); err != nil {
-			return err
 		}
 	}
 	return tx.Commit(ctx)
@@ -83,7 +84,8 @@ func userTriggers(ctx context.Context, tx pgx.Tx, table string) ([]trigger, erro
 	}
 	found, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (trigger, error) {
 		var held trigger
-		return held, row.Scan(&held.name, &held.enabled)
+		err := row.Scan(&held.name, &held.enabled)
+		return held, err
 	})
 	if err != nil {
 		return nil, fmt.Errorf("list the triggers of %s: %w", table, err)
@@ -91,29 +93,53 @@ func userTriggers(ctx context.Context, tx pgx.Tx, table string) ([]trigger, erro
 	return found, nil
 }
 
-// writableColumns are the columns of table a row can be written to: not dropped, and not computed.
-func writableColumns(ctx context.Context, tx pgx.Tx, table string) ([]string, error) {
+// tableColumns are the columns of a table a row can be written to (not dropped, and not computed),
+// in their order, and the sequence each one that takes its numbers from one does.
+type tableColumns struct {
+	names     []string
+	sequences map[string]string
+}
+
+func writableColumns(ctx context.Context, tx pgx.Tx, table string) (tableColumns, error) {
 	rows, err := tx.Query(ctx, `
-		select attname from pg_attribute
+		select attname, coalesce(pg_get_serial_sequence($1, attname), '') from pg_attribute
 		where attrelid = $1::regclass and attnum > 0 and not attisdropped and attgenerated = ''
 		order by attnum`, qualified(table))
 	if err != nil {
-		return nil, fmt.Errorf("list the columns of %s: %w", table, err)
+		return tableColumns{}, fmt.Errorf("list the columns of %s: %w", table, err)
 	}
-	found, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return nil, fmt.Errorf("list the columns of %s: %w", table, err)
+	found := tableColumns{sequences: map[string]string{}}
+	for rows.Next() {
+		var name, sequence string
+		if err := rows.Scan(&name, &sequence); err != nil {
+			rows.Close()
+			return tableColumns{}, fmt.Errorf("list the columns of %s: %w", table, err)
+		}
+		found.names = append(found.names, name)
+		if sequence != "" {
+			found.sequences[name] = sequence
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return tableColumns{}, fmt.Errorf("list the columns of %s: %w", table, err)
 	}
 	return found, nil
 }
 
-func (s *sideServers) replayRow(ctx context.Context, tx pgx.Tx, row sidebyside.Change, columns []string, shape tableShape) error {
+func (s *sideServers) replayRow(ctx context.Context, tx pgx.Tx, row sidebyside.Change, columns tableColumns, shape tableShape) error {
 	name := qualified(row.Table)
 	if row.Op == "TRUNCATE" {
 		_, err := tx.Exec(ctx, "truncate "+name)
 		return err
 	}
-	written, before := []byte(s.rewriteText(string(row.New))), []byte(s.rewriteText(string(row.Old)))
+	written, err := s.sideImage(ctx, tx, row.New, row.Op == "INSERT", columns, shape)
+	if err != nil {
+		return err
+	}
+	before, err := s.sideImage(ctx, tx, row.Old, false, columns, shape)
+	if err != nil {
+		return err
+	}
 	var where []string
 	for _, key := range shape.Key {
 		column := pgx.Identifier{key}.Sanitize()
@@ -124,85 +150,74 @@ func (s *sideServers) replayRow(ctx context.Context, tx pgx.Tx, row sidebyside.C
 	}
 	switch row.Op {
 	case "INSERT":
-		named, err := membersIn(written, columns, nil)
-		if err != nil {
-			return err
-		}
-		list := strings.Join(named, ", ")
-		_, err = tx.Exec(ctx, "insert into "+name+" ("+list+") overriding system value select "+list+
-			" from jsonb_populate_record(null::"+name+", $1::jsonb)", string(written))
+		list := strings.Join(membersIn(written, columns.names, nil), ", ")
+		_, err := tx.Exec(ctx, "insert into "+name+" ("+list+") overriding system value select "+list+
+			" from jsonb_populate_record(null::"+name+", $1::jsonb)", written)
 		return err
 	case "UPDATE":
-		changed, err := membersIn(written, columns, before)
-		if err != nil || len(changed) == 0 {
-			return err
+		changed := membersIn(written, columns.names, before)
+		if len(changed) == 0 {
+			return nil
 		}
 		var set []string
 		for _, column := range changed {
 			set = append(set, column+" = replayed."+column)
 		}
-		_, err = tx.Exec(ctx, "update "+name+" set "+strings.Join(set, ", ")+
+		_, err := tx.Exec(ctx, "update "+name+" set "+strings.Join(set, ", ")+
 			" from jsonb_populate_record(null::"+name+", $1::jsonb) replayed, jsonb_populate_record(null::"+name+", $2::jsonb) prior where "+
-			strings.Join(where, " and "), string(written), string(before))
+			strings.Join(where, " and "), written, before)
 		return err
 	case "DELETE":
 		_, err := tx.Exec(ctx, "delete from "+name+" using jsonb_populate_record(null::"+name+", $1::jsonb) prior where "+
-			strings.Join(where, " and "), string(before))
+			strings.Join(where, " and "), before)
 		return err
 	}
 	return fmt.Errorf("the operation %q is not one the change log writes", row.Op)
 }
 
-// membersIn answers, quoted, each writable column the row image holds, or where before is given,
-// each that the image holds otherwise than before does.
-func membersIn(image []byte, columns []string, before []byte) ([]string, error) {
-	var now, then map[string]json.RawMessage
-	if err := json.Unmarshal(image, &now); err != nil {
+// sideImage answers a row image as this side writes it: each generated id rewritten to this side's
+// own, and each sequence's number too. Where inserted, a column numbered from a sequence takes this
+// side's next number, which each later image that names the recorder's number names instead.
+func (s *sideServers) sideImage(ctx context.Context, tx pgx.Tx, recorded json.RawMessage, inserted bool, columns tableColumns, shape tableShape) (map[string]json.RawMessage, error) {
+	if recorded == nil {
+		return nil, nil
+	}
+	var image map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(s.rewriteText(string(recorded))), &image); err != nil {
 		return nil, fmt.Errorf("read a replayed row: %w", err)
 	}
-	if before != nil {
-		if err := json.Unmarshal(before, &then); err != nil {
-			return nil, fmt.Errorf("read a replayed row: %w", err)
+	for column, domain := range shape.Serial {
+		value, ok := image[column]
+		if !ok || string(value) == "null" {
+			continue
+		}
+		if s.serials[domain] == nil {
+			s.serials[domain] = map[string]string{}
+		}
+		if sequence, own := columns.sequences[column]; own && inserted {
+			var next int64
+			if err := tx.QueryRow(ctx, `select nextval($1::regclass)`, sequence).Scan(&next); err != nil {
+				return nil, fmt.Errorf("number a replayed row of %s: %w", domain, err)
+			}
+			s.serials[domain][string(value)] = fmt.Sprint(next)
+		}
+		if mapped, known := s.serials[domain][string(value)]; known {
+			image[column] = json.RawMessage(mapped)
 		}
 	}
+	return image, nil
+}
+
+// membersIn answers, quoted, each writable column the row image holds, or where before is given,
+// each that the image holds otherwise than before does.
+func membersIn(image map[string]json.RawMessage, columns []string, before map[string]json.RawMessage) []string {
 	var named []string
 	for _, column := range columns {
-		value, ok := now[column]
-		if !ok || before != nil && bytes.Equal(value, then[column]) {
+		value, ok := image[column]
+		if !ok || before != nil && bytes.Equal(value, before[column]) {
 			continue
 		}
 		named = append(named, pgx.Identifier{column}.Sanitize())
 	}
-	return named, nil
-}
-
-// raiseSequences raises each sequence a column of table takes its numbers from past the highest
-// number the table holds, so that the side's next row gets a number the replay did not take.
-func raiseSequences(ctx context.Context, tx pgx.Tx, table string) error {
-	rows, err := tx.Query(ctx, `
-		select attname, pg_get_serial_sequence($1, attname) from pg_attribute
-		where attrelid = $1::regclass and attnum > 0 and not attisdropped and pg_get_serial_sequence($1, attname) is not null`, qualified(table))
-	if err != nil {
-		return fmt.Errorf("list the sequences of %s: %w", table, err)
-	}
-	sequences := map[string]string{}
-	for rows.Next() {
-		var column, sequence string
-		if err := rows.Scan(&column, &sequence); err != nil {
-			rows.Close()
-			return fmt.Errorf("list the sequences of %s: %w", table, err)
-		}
-		sequences[column] = sequence
-	}
-	if err := rows.Err(); err != nil {
-		return fmt.Errorf("list the sequences of %s: %w", table, err)
-	}
-	for _, column := range slices.Sorted(maps.Keys(sequences)) {
-		if _, err := tx.Exec(ctx, `
-			select setval($1::regclass, top) from (select max(`+pgx.Identifier{column}.Sanitize()+`)::bigint top from `+qualified(table)+`) highest
-			where top > coalesce(pg_sequence_last_value($1::regclass), 0)`, sequences[column]); err != nil {
-			return fmt.Errorf("raise the sequence of %s.%s: %w", table, column, err)
-		}
-	}
-	return nil
+	return named
 }
