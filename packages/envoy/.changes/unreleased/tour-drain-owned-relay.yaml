@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  API route-tour tests keep their relay running across leaf tests and let it
+  acquire an expired publisher hold instead of waiting for unpublished events
+  with no worker running. Drain failures include the current publisher hold.
+time: 2026-12-25T22:05:00Z
+custom:
+  Issue: tour-drain-owned-relay
