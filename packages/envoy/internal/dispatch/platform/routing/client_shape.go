@@ -10,9 +10,9 @@ import (
 
 // clientValues are the keywords a client reads as one value each.
 var clientValues = []string{
-	"$ref", "const", "description", "exclusiveMaximum", "exclusiveMinimum", "format", "maxItems",
-	"maxLength", "maxProperties", "maximum", "minItems", "minLength", "minProperties", "minimum",
-	"multipleOf", "pattern", "x-discriminator",
+	"$ref", "const", "default", "dependentRequired", "description", "exclusiveMaximum",
+	"exclusiveMinimum", "format", "maxItems", "maxLength", "maxProperties", "maximum", "minItems",
+	"minLength", "minProperties", "minimum", "multipleOf", "pattern", "x-discriminator",
 }
 
 // clientSets are the keywords whose lists a client reads as sets.
@@ -21,21 +21,23 @@ var clientSets = []string{"enum", "required", "type"}
 var clientArms = []string{"allOf", "anyOf", "oneOf"}
 
 // ClientShapeDiff names each difference between two JSON schemas in what a client reads of them:
-// types, formats, enums and const, required, properties, items, additionalProperties, the arms of
-// anyOf, oneOf and allOf, $ref targets, bounds, descriptions and x-discriminator. Type lists,
-// required, enums and arms are read as sets and key order is ignored, since a moved schema may
-// differ from today's in bytes no client reads, such as the order of a nullable type's list of
-// types. Each difference starts with its JSON pointer and a colon; a schema that is no JSON is one
-// difference at the root.
-func ClientShapeDiff(a, b []byte) []string {
+// types, formats, enums and const, default, required and dependentRequired, properties, items,
+// additionalProperties, the arms of anyOf, oneOf and allOf, $ref targets, bounds, descriptions and
+// x-discriminator. Type lists, required, enums and arms are read as sets and key order is ignored,
+// since a moved schema may differ from today's in bytes no client reads, such as the order of a
+// nullable type's list of types. Each difference starts with its JSON pointer and a colon; a schema
+// that is no JSON is one difference at the root.
+func ClientShapeDiff(a, b []byte) []string { return diffOf(a, b, shapeDiff) }
+
+func diffOf(a, b []byte, diff func(pointer string, a, b any) []string) []string {
 	var left, right any
 	if err := json.Unmarshal(a, &left); err != nil {
-		return []string{": the first schema is no JSON: " + err.Error()}
+		return []string{": the first is no JSON: " + err.Error()}
 	}
 	if err := json.Unmarshal(b, &right); err != nil {
-		return []string{": the second schema is no JSON: " + err.Error()}
+		return []string{": the second is no JSON: " + err.Error()}
 	}
-	return shapeDiff("", left, right)
+	return diff("", left, right)
 }
 
 func shapeDiff(pointer string, a, b any) []string {
