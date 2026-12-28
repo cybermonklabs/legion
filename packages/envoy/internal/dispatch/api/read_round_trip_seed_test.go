@@ -578,6 +578,7 @@ func testRoundTripRoster(t *testing.T, database *store.Store, seed, noListener h
 	conn := rig.acquire(t)
 	conn.Release()
 	stages := withRouteLookup(slices.Concat(sightGateStages, roundTripRoutes[0].stages))
+	stagesAfterARefusal := slices.Concat(sightGateStages, roundTripRoutes[0].stages[:1], []readStage{{"routeRosterQuery"}}, roundTripRoutes[0].stages[1:])
 	var live int
 	for _, roster := range []string{"fresh roster", "unreadable roster"} {
 		if roster == "unreadable roster" {
@@ -595,7 +596,12 @@ func testRoundTripRoster(t *testing.T, database *store.Store, seed, noListener h
 			measurement := measureRead(t, names, descriptions, trips)
 			label := roundTripRoutes[0].label() + " (" + roster + ")"
 			reportReadResponse(t, table, label, n, "present", fmt.Sprint(i+1), response, measurement, http.StatusOK, "")
-			requireReadStages(t, measurement, stages)
+			unprepared := roster == "unreadable roster" && i == 1
+			if unprepared {
+				requireReadStages(t, measurement, stagesAfterARefusal)
+			} else {
+				requireReadStages(t, measurement, stages)
+			}
 			if roster == "fresh roster" {
 				if got := decodeBody[askReachRead](t, response); deref(got.RouteStatus) != "live" || deref(got.RouteHolder) != "s1" {
 					t.Errorf("fresh roster answered %v, want live s1", got)
@@ -605,7 +611,7 @@ func testRoundTripRoster(t *testing.T, database *store.Store, seed, noListener h
 				if !bytes.Equal(response.Body.Bytes(), unknown.Body.Bytes()) {
 					t.Errorf("unreadable roster changed the base unknown-route answer\ngot: %s\nwant: %s", response.Body.Bytes(), unknown.Body.Bytes())
 				}
-				if len(trips) != live {
+				if !unprepared && len(trips) != live {
 					t.Errorf("unreadable roster sent %d exchanges, fresh roster sent %d: %v", len(trips), live, measurement.exchanges)
 				}
 			}
@@ -620,6 +626,8 @@ func runDisplayTreeRow(t *testing.T, rig readWireRig, table *strings.Builder, ro
 	when string, names map[string]string, descriptions map[string]bool, counts map[string]readCounts) {
 	t.Helper()
 	stages, status, code := row.expected(when)
+	pmdoc.ForgetDisplayTreesForTest()
+	rig.request(t, target, true)
 	for _, cache := range []string{"cold", "warm"} {
 		want := stages
 		if cache == "cold" {

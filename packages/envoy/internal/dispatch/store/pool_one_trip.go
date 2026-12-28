@@ -15,7 +15,9 @@ import (
 // SendBatchInOneTrip sends the batch in one exchange once its connection has prepared the batch's
 // texts, whatever the size of its arguments, and in one exchange under a cut too. A statement whose
 // arguments lead with an option of pgx's is refused. Close the results to finish the batch and
-// release its connection.
+// release its connection. An error that a callback makes itself, such as a missing row, ends the
+// callbacks and is Close's answer; pgx never sees it, because pgx drops each prepared statement of a
+// batch whose callback fails.
 func (p *Pool) SendBatchInOneTrip(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
 	if err := p.guard(ctx); err != nil {
 		return errBatchResults{err: err}
@@ -28,7 +30,9 @@ func (p *Pool) SendBatchInOneTrip(ctx context.Context, batch *pgx.Batch) pgx.Bat
 
 func (c baseConn) SendBatchInOneTrip(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
 	if !queuesLargeArguments(batch) {
-		return c.SendBatch(ctx, batch)
+		results, prepared := keepOwnErrors(batch)
+		results.BatchResults = c.SendBatch(ctx, prepared)
+		return results
 	}
 	pooled, err := c.p.pgxFor(ctx).Acquire(ctx)
 	if err != nil {
@@ -56,7 +60,9 @@ func (c baseConn) SendTxBatchInOneTrip(ctx context.Context, tx pgx.Tx, batch *pg
 	if err != nil {
 		return errBatchResults{err: err}
 	}
-	return tx.SendBatch(ctx, batch)
+	results, prepared := keepOwnErrors(batch)
+	results.BatchResults = tx.SendBatch(ctx, prepared)
+	return results
 }
 
 func (c baseConn) SendTxBatchUnnamed(ctx context.Context, tx pgx.Tx, batch *pgx.Batch) pgx.BatchResults {
@@ -71,6 +77,47 @@ func (c baseConn) SendTxBatchUnnamed(ctx context.Context, tx pgx.Tx, batch *pgx.
 		return &unnamedResults{}
 	}
 	return sendUnnamed(ctx, batch, c.p.batchTracer, tx.Conn(), nil)
+}
+
+type preparedResults struct {
+	pgx.BatchResults
+	own error
+}
+
+func keepOwnErrors(batch *pgx.Batch) (*preparedResults, *pgx.Batch) {
+	results := new(preparedResults)
+	prepared := &pgx.Batch{QueuedQueries: make([]*pgx.QueuedQuery, batch.Len())}
+	for i, queued := range batch.QueuedQueries {
+		prepared.QueuedQueries[i] = &pgx.QueuedQuery{SQL: queued.SQL, Arguments: queued.Arguments, Fn: results.keepOwnError(queued.Fn)}
+	}
+	return results, prepared
+}
+
+func (r *preparedResults) keepOwnError(callback func(pgx.BatchResults) error) func(pgx.BatchResults) error {
+	if callback == nil {
+		return nil
+	}
+	return func(results pgx.BatchResults) error {
+		if r.own != nil {
+			_, err := results.Exec()
+			return err
+		}
+		err := callback(results)
+		var refused *pgconn.PgError
+		if errors.As(err, &refused) {
+			return err
+		}
+		r.own = err
+		return nil
+	}
+}
+
+func (r *preparedResults) Close() error {
+	err := r.BatchResults.Close()
+	if r.own != nil {
+		return r.own
+	}
+	return err
 }
 
 func pooledTx(tx pgx.Tx) (pgx.Tx, error) {

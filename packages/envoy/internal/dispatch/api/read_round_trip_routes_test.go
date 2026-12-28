@@ -280,7 +280,7 @@ func TestAFailedRouteLookupLeavesTheRoutesOfTheAskListsUnknown(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			for _, target := range routedListTargets {
+			for _, target := range slices.Repeat(routedListTargets, 2) {
 				if got, want := lists.read(t, lists.served, target), lists.read(t, lists.noListener, target); !reflect.DeepEqual(got, want) {
 					t.Errorf("%s with a failed lookup answers\n%v\nwant every route unknown and each other member as without a listener:\n%v", target, got, want)
 				}
