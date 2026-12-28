@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/marks"
 )
 
 const marksFilter = keySubject + native.MarkKindMark + ".>"
@@ -22,6 +23,12 @@ type Position struct {
 type Entry struct {
 	Owner, Session string
 	Value
+}
+
+// Judge concludes from the entry as Reading.Judge does. An entry is a key that the store holds, so it is
+// never marks.Absent.
+func (e Entry) Judge() (marks.Standing, native.Mark) {
+	return Reading{Owner: e.Owner, Session: e.Session, Mark: e.Value}.Judge(nil)
 }
 
 // News is what Since read: each mark written after the position that it was asked from, and the

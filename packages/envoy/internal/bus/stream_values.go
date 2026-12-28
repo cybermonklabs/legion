@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -103,6 +104,38 @@ func ListSubjects(ctx context.Context, api JetStreamAPI, stream, filter string) 
 	}
 }
 
+// DirectValue reads the newest message on subject by a direct get, for a caller that may read its own subjects
+// alone. Any server that holds the stream can answer it, also with an older message, and it answers the zero
+// StreamValue for one that it cannot read. So that never proves that subject holds nothing.
+func DirectValue(ctx context.Context, api JetStreamAPI, stream, subject string) (StreamValue, error) {
+	failed := func(err error) (StreamValue, error) {
+		return StreamValue{}, fmt.Errorf("bus: get stream %s's message on %s: %w", stream, subject, err)
+	}
+	answer, err := api.ask(ctx, api.subject("DIRECT.GET", stream)+"."+subject, nil)
+	if err != nil {
+		return failed(err)
+	}
+	switch status := answer.Header.Get("Status"); status {
+	case "":
+	case "404":
+		return StreamValue{}, nil
+	default:
+		return failed(fmt.Errorf("the answer is %s %s", status, answer.Header.Get("Description")))
+	}
+	seq, err := strconv.ParseUint(answer.Header.Get(jetstream.SequenceHeader), 10, 64)
+	if err != nil {
+		return failed(fmt.Errorf("the answer names no sequence: %w", err))
+	}
+	value := StreamValue{Subject: subject, Seq: seq, Marker: IsKeyMarker(answer.Header)}
+	if !value.Marker {
+		value.Data = append([]byte{}, answer.Data...)
+	}
+	return value, nil
+}
+
+// IsKeyMarker reports whether header is that of a key-value message that deletes or purges its key.
+func IsKeyMarker(header nats.Header) bool { return kvOperation(header) != nats.KeyValuePut }
+
 func (api JetStreamAPI) ask(ctx context.Context, subject string, body []byte) (*nats.Msg, error) {
 	ctx, cancel := context.WithTimeout(ctx, RequestTimeout)
 	defer cancel()
@@ -173,7 +206,7 @@ func storedValue(ctx context.Context, api JetStreamAPI, stream string, request a
 		if err != nil {
 			return StreamValue{}, fmt.Errorf("decode the headers of message %d: %w", got.Message.Sequence, err)
 		}
-		value.Marker = kvOperation(header) != nats.KeyValuePut
+		value.Marker = IsKeyMarker(header)
 	}
 	if !value.Marker {
 		value.Data = append([]byte{}, got.Message.Data...)

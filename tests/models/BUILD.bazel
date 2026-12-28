@@ -40,6 +40,7 @@ _SUSPENDED_MARKS_LEGS = {
     "suspended-marks-small/checks": ["cpu:2"],
     "suspended-marks-small/loss-faults": ["cpu:4"],
     "suspended-marks-small/mark-faults": ["cpu:4"],
+    "suspended-marks-small/repair-faults": ["cpu:4"],
 }
 
 # keep
