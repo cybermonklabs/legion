@@ -425,13 +425,27 @@ func TestADeleteClosesAnEarlierPagesSocketWith4412(t *testing.T) {
 			rig.switches.Set(row.settings)
 			sockets := rig.watchedReaders(t, anEdit(refusedEdit))
 			const writing = "the writing socket with the capability"
-			writer := mustDialPage(t, rig.serverURL, rig.artifactID, capableDeleteCheckPage("0"))
+			const closeWait = 10 * time.Second
+			query := capableDeleteCheckPage("0")
+			scope := docstest.ExpectedScope(t, rig.database.Pool, rig.artifactID, query)
+			writer := mustDialPage(t, rig.serverURL, rig.artifactID, query)
+			sendToken(t, writer, rig.artifactID, query.Get("schema_version"))
+			requireDeleteCheckScope(t, readTokenAnswerBefore(t, writer, time.Now().Add(closeWait)), scope, writing)
+			if scope != "read-write" {
+				t.Fatal("the fixture's writing socket must be able to send the append the delete will refuse")
+			}
 			sockets[writing] = rig.watch(writing, writer, anEdit(refusedEdit))
-			sendToken(t, writer, rig.artifactID, strconv.Itoa(pmdoc.SchemaVersion()))
-			awaitJoined(t, sockets[writing], writing)
 			markDocumentDeleted(t, rig.database, "DOC-1", rig.artifactID)
 
 			sendUpdate(t, writer, rig.artifactID, typedParagraph(t, refusedEdit))
+			testwait.WithinPolling(t, closeWait, testwait.Poll, "the refused append to close the writing and reading sockets with 4410 or 4412", func() bool {
+				for _, frames := range sockets {
+					if frames.end() == nil {
+						return false
+					}
+				}
+				return true
+			})
 			requireClosedWith(t, sockets[writing], writing, contracts.DocumentDeletedCloseCode)
 			requireClosedWith(t, sockets["the reading socket with the capability"], "the reading socket with the capability", contracts.DocumentDeletedCloseCode)
 			requireClosedWith(t, sockets["the reading socket without the capability"], "the reading socket without the capability", row.earlier)
