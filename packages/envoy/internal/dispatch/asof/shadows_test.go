@@ -653,6 +653,51 @@ func TestTheIssueShadowTakesTheNewestPayloadBySeqAtTheCut(t *testing.T) {
 	}
 }
 
+// The issue_cancelled_closes shadow holds an issue at a cut when the issue's newest issue.closed
+// event by seq at or before the cut is cancelled, with that event's seq. ASOF-1's cancelled close
+// was followed by an ordinary one before the cut; ASOF-2's ordinary close came after the cut; ASOF-3
+// was cancelled only after the cut; ASOF-4 was closed ordinarily; ASOF-5 was cancelled once.
+func TestTheCancelledCloseShadowTakesTheNewestCloseAtTheCut(t *testing.T) {
+	w := newWorld(t)
+	made := when(t, "2026-11-10T09:00:00Z")
+	w.project("ASOF", "carol", made.Add(-time.Hour))
+	closeAt := func(issue model.Issue, disposition, reason string, at time.Time) int64 {
+		t.Helper()
+		issue.Status = "done"
+		payload := model.NewIssueEventPayload(issue, model.ReferenceChanges{})
+		payload.Close = &model.IssueCloseMark{Disposition: disposition, Actor: alice, Reason: reason}
+		id := w.event(issueOwned(issue.Key), "issue.closed", alice, payload, at)
+		var seq int64
+		if err := w.database.Pool.QueryRow(context.Background(), `select seq from events where id = $1`, id).Scan(&seq); err != nil {
+			t.Fatalf("read the seq of %s's close: %v", issue.Key, err)
+		}
+		return seq
+	}
+	issues := map[string]model.Issue{}
+	for number, title := range []string{"Cancelled, then closed", "Cancelled, closed again after the cut", "Cancelled after the cut", "Closed", "Cancelled"} {
+		issue := newIssue(fmt.Sprintf("ASOF-%d", number+1), "ASOF", number+1, title, made)
+		w.insertIssue(issue)
+		w.issueEvent("issue.created", issue, made)
+		issues[issue.Key] = issue
+	}
+	closeAt(issues["ASOF-1"], model.IssueCloseCancelled, "superseded", when(t, "2026-11-10T10:00:00Z"))
+	closeAt(issues["ASOF-1"], model.IssueCloseOrdinary, "", when(t, "2026-11-10T10:30:00Z"))
+	cancelledBeforeTheCut := closeAt(issues["ASOF-2"], model.IssueCloseCancelled, "superseded", when(t, "2026-11-10T10:00:00Z"))
+	closeAt(issues["ASOF-2"], model.IssueCloseOrdinary, "", when(t, "2026-11-10T11:30:00Z"))
+	closeAt(issues["ASOF-3"], model.IssueCloseCancelled, "superseded", when(t, "2026-11-10T11:30:00Z"))
+	closeAt(issues["ASOF-4"], model.IssueCloseOrdinary, "", when(t, "2026-11-10T10:00:00Z"))
+	cancelledOnce := closeAt(issues["ASOF-5"], model.IssueCloseCancelled, "superseded", when(t, "2026-11-10T10:00:00Z"))
+
+	rows, err := w.database.Pool.Query(atCut(t, "2026-11-10T11:00:00Z"), `select issue_key, seq from issue_cancelled_closes order by issue_key`)
+	var got []string
+	for _, row := range scanAll(t, rows, err) {
+		got = append(got, fmt.Sprintf("%v %v", row["issue_key"], row["seq"]))
+	}
+	if want := []string{fmt.Sprintf("ASOF-2 %d", cancelledBeforeTheCut), fmt.Sprintf("ASOF-5 %d", cancelledOnce)}; !slices.Equal(got, want) {
+		t.Errorf("issue_cancelled_closes at the cut = %q, want %q: each issue whose newest close at the cut is cancelled, with that close's seq", got, want)
+	}
+}
+
 func TestTheShadowClosedAtIsTheNewestPayloadsWhateverTheRowHolds(t *testing.T) {
 	w := newWorld(t)
 	made := when(t, "2026-11-10T09:00:00Z")
