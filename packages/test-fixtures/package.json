@@ -45,9 +45,17 @@
       "types": "./src/held-process.ts",
       "bun": "./src/held-process.ts"
     },
+    "./host-gate": {
+      "types": "./src/host-gate.ts",
+      "bun": "./src/host-gate.ts"
+    },
     "./host-tools": {
       "types": "./src/host-tools.ts",
       "bun": "./src/host-tools.ts"
+    },
+    "./host-tools-bin": {
+      "types": "./src/host-tools-bin.ts",
+      "bun": "./src/host-tools-bin.ts"
     },
     "./row-clock": {
       "types": "./src/row-clock.ts",

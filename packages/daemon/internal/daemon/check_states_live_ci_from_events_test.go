@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/cievidence"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -44,10 +46,17 @@ const statesFailedTitle = "2 tests failed"
 
 const statesExtraWorkflowPath = ".github/workflows/extra.yaml"
 
-const (
-	statesNotificationStream = "ENVOY_NOTIFICATIONS"
-	statesCIDurable          = "dispatch-ci"
-)
+const statesNotificationStream = "ENVOY_NOTIFICATIONS"
+
+type statesCIIntake struct{ stream, durable string }
+
+var statesCopyIntake = statesCIIntake{cievidence.CopiesStream, cievidence.CopiesDurable}
+
+var statesCIIntakes = []statesCIIntake{
+	statesCopyIntake,
+	{cievidence.ReceiptsStream, cievidence.ReceiptsDurable},
+	{statesNotificationStream, cievidence.NotificationsDurable},
+}
 
 type ciEventsRows struct {
 	*statesProof
@@ -124,21 +133,23 @@ func (g *ciEventsRows) failureFromLane() {
 	g.noSettlerRequests(from)
 }
 
-func (g *ciEventsRows) ciApplied(assertion string) {
-	g.t.Helper()
-	var pending uint64
-	var unacknowledged int
-	var readErr error
+func (r *statesProof) ciApplied(assertion string, intakes ...statesCIIntake) {
+	r.t.Helper()
+	var held []string
 	if !testwait.Holds(statesWait, 100*time.Millisecond, func() bool {
-		info, err := g.bus.js.ConsumerInfo(statesNotificationStream, statesCIDurable)
-		readErr = err
-		if err != nil {
-			return false
+		held = nil
+		for _, intake := range intakes {
+			info, err := r.bus.js.ConsumerInfo(intake.stream, intake.durable)
+			switch {
+			case err != nil:
+				held = append(held, fmt.Sprintf("%s on %s: %v", intake.durable, intake.stream, err))
+			case info.NumPending > 0 || info.NumAckPending > 0:
+				held = append(held, fmt.Sprintf("%s on %s: %d pending, %d unacknowledged", intake.durable, intake.stream, info.NumPending, info.NumAckPending))
+			}
 		}
-		pending, unacknowledged = info.NumPending, info.NumAckPending
-		return pending == 0 && unacknowledged == 0
+		return len(held) == 0
 	}) {
-		g.fail(assertion, "CI durable still has %d pending and %d unacknowledged after %s (last read: %v)", pending, unacknowledged, statesWait, readErr)
+		r.fail(assertion, "Dispatch's CI intake did not drain within %s: %s", statesWait, strings.Join(held, "; "))
 	}
 }
 
@@ -166,7 +177,7 @@ func (g *ciEventsRows) lateSuite() {
 	g.github.holds(head, run)
 	runPosted := time.Now()
 	g.listener.post("check_run", checkRunHook("completed", pull, head, run))
-	g.ciApplied("unread-without-suite")
+	g.ciApplied("unread-without-suite", statesCIIntakes...)
 	g.marksTaken(issue, "unread-without-suite")
 	g.note("posted acme-unit's terminal success at %.12s (check run %d) alone; Dispatch's CI intake applied it and the settler took every mark of %s", head, run.id, issue.key)
 	g.requireReads(g.reads(issue, "unread-without-suite"), head, "unread-without-suite", ciEventsWant{
@@ -236,10 +247,14 @@ func (g *ciEventsRows) noEvidence() {
 	if reads := g.github.readsOf(head, from); len(reads) > 0 {
 		g.fail("no-read-of-head", "the stand-in of GitHub was asked for %.12s, which no CI event reached: %s", head, requestLines(reads))
 	}
-	for _, kind := range []string{"check_run", "check_suite", "workflow_run", "workflow_job", "status", "receipt", "repair"} {
-		if copies := g.lane.of(kind, head, from); len(copies) > 0 {
-			g.fail("no-read-of-head", "GitHub's lane carried a %s message naming %.12s: %s", kind, head, copyLines(copies))
+	for _, kind := range []string{"check_suite", "receipt", "repair"} {
+		if len(g.lane.of(kind, witnessHead, from)) == 0 {
+			g.fail("no-read-of-head", "UNKNOWN: the CI lane recorded no %s of the witness head %.12s, so its silence about %.12s shows nothing: %s",
+				kind, witnessHead, head, copyLines(g.lane.naming(witnessHead, from)))
 		}
+	}
+	if copies := g.lane.naming(head, from); len(copies) > 0 {
+		g.fail("no-read-of-head", "the CI lane carried messages naming %.12s: %s", head, copyLines(copies))
 	}
 	g.requireNeverYes(issue, head, from, "no-read-of-head")
 	g.note("read back: receipt recovery ran for %.12s; no read or copy of quiet head %.12s; k3 there: %s",

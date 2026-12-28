@@ -16,3 +16,16 @@ go_binary(
     embed = [":pulumi-resource-envoy-infra_lib"],
     visibility = ["//visibility:public"],
 )
+
+# keep
+go_binary(
+    name = "pulumi-resource-envoy-infra-live",
+    testonly = True,
+    out = "live/pulumi-resource-envoy-infra",
+    embed = [":pulumi-resource-envoy-infra_lib"],
+    visibility = [
+        "//packages/envoy/infra/census/integration:__pkg__",
+        "//packages/envoy/infra/provider:__pkg__",
+    ],
+    x_defs = {"main.version": "0.0.1"},
+)

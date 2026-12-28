@@ -60,7 +60,7 @@ spawn_behind() {
   (
     trap 'echo "$?" >"$marker"' EXIT
     pane_rig_claims spawn --json --wait "$((gate_bound + 120))s" --tree "$tree" --issue "$1" --role "$2" \
-      --prompt-file "$work/role-prompt.md" >"$evidence/answers/spawn-$1-$2.json" 2>"$work/spawn-error-$1"
+      >"$evidence/answers/spawn-$1-$2.json" 2>"$work/spawn-error-$1"
   ) &
   spawning=$!
 }
