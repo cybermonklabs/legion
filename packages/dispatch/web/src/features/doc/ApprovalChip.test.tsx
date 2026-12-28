@@ -757,6 +757,49 @@ test("outside NoTooltips, closing the dialog in the same moment as Request chang
   }
 });
 
+test.each([
+  ["a page with tooltips", false],
+  ["the new issue page", true],
+])(
+  "while the document may be old, Approve and Request changes on %s send nothing by pointer or key, and say why in sight",
+  async (_where, page) => {
+    const user = userEvent.setup();
+    const target = artifact({ latest_version: 1, state: "awaiting" });
+    const queryKey = ["artifact", target.id];
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    queryClient.setQueryData(queryKey, target);
+    await queryClient
+      .fetchQuery({ queryFn: () => Promise.reject(noAnswer()), queryKey })
+      .catch(() => undefined);
+    const review = answerArtifactReviews();
+    const chip = <ApprovalChip artifact={target} read={queryKey} variant="header" />;
+    const view = render(
+      <QueryClientProvider client={queryClient}>
+        {page ? <NoTooltips>{chip}</NoTooltips> : chip}
+      </QueryClientProvider>
+    );
+    try {
+      const why =
+        "Could not refresh this document, so it may have a newer version. You can review it once it refreshes.";
+      expect(screen.getByText(why).closest(".sr-only")).toBeNull();
+      for (const name of ["Approve", "Request changes"]) {
+        const button = screen.getByRole("button", { name });
+        expect(button).toHaveAccessibleDescription(why);
+        await user.click(button);
+        act(() => button.focus());
+        await user.keyboard("{Enter}");
+        expect(button).toHaveFocus();
+      }
+      expect(review).not.toHaveBeenCalled();
+      expect(screen.queryByRole("dialog")).toBeNull();
+    } finally {
+      view.unmount();
+      queryClient.clear();
+      review.mockRestore();
+    }
+  }
+);
+
 test("Request changes refused by an empty reason keeps focus, sends nothing and says why", async () => {
   const user = userEvent.setup();
   const createArtifactReview = answerArtifactReviews().mockResolvedValue({

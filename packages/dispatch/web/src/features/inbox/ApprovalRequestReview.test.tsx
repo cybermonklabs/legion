@@ -1,7 +1,9 @@
 import { expect, jest, test } from "bun:test";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, renderHook, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { realClock, tick } from "../../__tests__/fake-clock";
+import { noAnswer } from "../../__tests__/kept-page";
 import {
   keptBeforeReload,
   keptWriteOf,
@@ -18,6 +20,7 @@ import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/write-store";
 import { ApprovalRequestReview } from "./ApprovalRequestReview";
+import { artifactQueryOptions } from "./PaneDocument";
 
 const S2_APPROVAL =
   "Still sending — Dispatch has not confirmed it yet. It keeps trying, and the approval is recorded once.";
@@ -91,6 +94,56 @@ const waitingDocuments = [
     state: "awaiting" as const,
   },
 ];
+
+test("the Inbox's Approve of a newer version than the text shown sends nothing by pointer or key while that text may be old, and says why in sight", async () => {
+  const user = userEvent.setup();
+  const lead = leadDocument();
+  const shown: Artifact = {
+    ...lead,
+    versions: [
+      {
+        authors: [{ id: "alice", kind: "user" }],
+        created_at: "2026-10-01T00:00:00Z",
+        named: false,
+        number: 3,
+        summary: null,
+      },
+    ],
+  };
+  const answerAsk = answerAskAnswers();
+  const queryClient = signedInClient();
+  const { queryKey } = artifactQueryOptions(lead.id);
+  queryClient.setQueryData(queryKey, shown);
+  await queryClient
+    .fetchQuery({ queryFn: () => Promise.reject(noAnswer()), queryKey, retry: false })
+    .catch(() => undefined);
+  const view = render(
+    <QueryClientProvider client={queryClient}>
+      <ApprovalRequestReview
+        artifact={shown}
+        ask={approvalRow()}
+        documents={waitingDocuments}
+        onAnswered={() => undefined}
+      />
+    </QueryClientProvider>
+  );
+  try {
+    const why =
+      "This request is for a newer version than the text shown here, which could not be refreshed. You can approve it once the text refreshes.";
+    expect(screen.getByText(why).closest(".sr-only")).toBeNull();
+    const approve = screen.getByRole("button", { name: "Approve" });
+    expect(approve).toHaveAccessibleDescription(why);
+    await user.click(approve);
+    act(() => approve.focus());
+    await user.keyboard("{Enter}");
+    expect(approve).toHaveFocus();
+    expect(answerAsk).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    queryClient.clear();
+    answerAsk.mockRestore();
+  }
+});
 
 test("unknown outcome: past SEND_DEADLINE_MS the Inbox Approve shows Still sending with Stop trying and no Retry, and leaves it when the approval lands", async () => {
   jest.useFakeTimers();

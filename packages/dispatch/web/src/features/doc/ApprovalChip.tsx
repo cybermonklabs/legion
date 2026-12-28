@@ -17,7 +17,7 @@ import { heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { approvalPillClassName } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
-import { RefusableButton, useRefusal } from "../../components/RefusableButton";
+import { RefusableButton } from "../../components/RefusableButton";
 import { usePageWords, useTooltips } from "../../components/tooltips";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
@@ -435,7 +435,8 @@ export function ApprovalChip({
   const queryClient = useQueryClient();
   const submitGuard = useSubmitGuard();
   const refusal = useReadState(read).kind === "old" ? REVIEW_WORDS.may_be_old : null;
-  const { props: refusalProps, words: refusalWords } = useRefusal(refusal);
+  const refusalId = useId();
+  const refusalProps = refusal === null ? {} : { "aria-describedby": refusalId };
   const tooltips = useTooltips();
   const page = usePageWords();
 
@@ -727,10 +728,17 @@ export function ApprovalChip({
           >
             {requestChangesLabel}
           </button>
-          {refusalWords}
         </ActionsGroup>
       ) : null}
       {}
+      {drawsActions && refusal !== null ? (
+        <p
+          className={`basis-full min-w-0 text-xs ${page === null ? textSecondaryOnSurface : ON_PAGE.reason}`}
+          id={refusalId}
+        >
+          {refusal}
+        </p>
+      ) : null}
       {drawsActions && !requestChangesOpen && review.late !== undefined ? (
         <LateStatus
           className="basis-full"

@@ -1,5 +1,5 @@
 import { hashKey, type QueryClient, useQueries, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useRef, useState } from "react";
+import { type ReactNode, useId, useRef, useState } from "react";
 
 import { ApiError, answerAskRequest, isSpecFormRefusal } from "../../api/client";
 import { useReadState } from "../../api/page-error";
@@ -7,7 +7,6 @@ import type { Artifact, Ask, AskApproval, AskApprovalDocument, InboxRow } from "
 import { heldPress } from "../../components/held-press";
 import { approvalPillClassName } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
-import { useRefusal } from "../../components/RefusableButton";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { primaryButtonDisabled, successText, textMutedOnCanvas } from "../../theme/classes";
 import {
@@ -261,9 +260,7 @@ export function ApprovalRequestReview({
   )?.document;
   const drawnVersion = versionsNewestFirst(artifact.versions)[0]?.number;
   const refused = mayBeOld && requested !== undefined && requested.version !== drawnVersion;
-  const { props: refusalProps, words: refusalWords } = useRefusal(
-    refused ? APPROVAL_REQUEST_WORDS.newer : null
-  );
+  const refusalId = useId();
   return (
     <>
       <ul
@@ -287,7 +284,7 @@ export function ApprovalRequestReview({
           className={`min-h-11 rounded-lg px-3 py-2 text-sm font-medium md:min-h-8 md:py-1 ${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}`}
           data-approval-request-approve=""
           ref={approveButton}
-          {...refusalProps}
+          aria-describedby={refused ? refusalId : undefined}
           {...heldPress(pending || refused, () =>
             submitGuard.guard(() => {
               setKeptRefusal(null);
@@ -305,7 +302,11 @@ export function ApprovalRequestReview({
           {pending ? APPROVAL_REQUEST_WORDS.approving : APPROVAL_REQUEST_WORDS.approve}
         </button>
       ) : null}
-      {refusalWords}
+      {refused && awaitsReview(documents) ? (
+        <p className={`basis-full min-w-0 text-xs ${textSecondaryOnCanvas}`} id={refusalId}>
+          {APPROVAL_REQUEST_WORDS.newer}
+        </p>
+      ) : null}
       {approve.late === undefined ? null : (
         <LateStatus
           className="basis-full"
