@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  TestARequestPlacesBlocksWithManyCopiesAsTheirDocumentDoes reads each shape's document once, not
+  twice: pmdoc.ParseRenderingWithSize answers the tree ParseRendering reads and the size
+  MeasureDocument measures from one read where the two read the same source, and the case builds
+  its document's parse from that tree. Its shapes still run one after another, with the same checks.
+time: 2026-12-28T17:18:20Z
+custom:
+  Issue: INFRA-9347

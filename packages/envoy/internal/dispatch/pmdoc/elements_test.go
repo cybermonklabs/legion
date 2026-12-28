@@ -309,6 +309,75 @@ func TestMeasureDocumentDropsOneLeadingByteOrderMark(t *testing.T) {
 	}
 }
 
+func TestParseRenderingWithSizeAnswersAsParseRenderingAndMeasureDocument(t *testing.T) {
+	t.Parallel()
+	inOneItem := func(copies string, items ...string) string {
+		return "- ```\n" + copies + "  ```\n- " + strings.Join(items, "\n- ") + "\n"
+	}
+	var distinct strings.Builder
+	for index := range 64 {
+		fmt.Fprintf(&distinct, "  a%03d\\\n  b\n", index%8+1)
+	}
+	documents := []struct{ name, markdown string }{
+		{"an empty document", ""},
+		{"a document of each container", "# a\n\n- [x] b\n\n  > c\\\n  > d\n\n| h |\n| - |\n| e |\n\n:::callout{}\nf[^1]\n:::\n\n[^1]: g\n"},
+		{"a block with a stored ID", ":::callout{#b-stored}\nf\n:::\n\ng\n"},
+		{"a leading mark and front matter", "\ufeff---\ntitle: x\n---\n\n# a\n"},
+		{"front matter left open", "---\ntitle: x\n\n# a\n"},
+		{"a NUL", "a\x00b\n"},
+		{"a lone carriage return", "a\rb\n"},
+		{"carriage returns before line feeds", "a\r\nb\r\n"},
+		{"a table whose padding a write refuses", strings.Repeat("| h ", 101) + "|\n" + strings.Repeat("| - ", 101) + "|\n" + strings.Repeat("| x |\n", 101)},
+		{"a paragraph whose hard breaks pass the element limit", "a" + strings.Repeat("\\\na", MaxDocumentElements/4) + "\n"},
+		{"an item's paragraph with many copies in code", inOneItem(strings.Repeat("  a\\\n  b\n", 64), "a\\\n  b", "a\\\n  b")},
+		{"items' paragraphs whose ends code shares", inOneItem(strings.Repeat("  the back front of xyz\\\n", 64), "front of 000\\\n  the back", "front of 001\\\n  the back")},
+		{"items' paragraphs with distinct copies in code", inOneItem(distinct.String(), "a001\\\n  b", "a002\\\n  b")},
+	}
+	minted := func(tree *Node, markdown string) (ids int) {
+		Walk(tree, func(node *Node) bool {
+			if id := node.ID(); id != "" && !strings.Contains(markdown, id) {
+				ids++
+				node.Attrs.BlockID = Attr[string]{}
+			}
+			return true
+		})
+		return ids
+	}
+	for _, document := range documents {
+		tree, size, err := ParseRenderingWithSize(document.markdown)
+		if want := MeasureDocument(document.markdown); size != want {
+			t.Errorf("%s: ParseRenderingWithSize measures %+v, want %+v, what MeasureDocument measures", document.name, size, want)
+		}
+		want, wantErr := ParseRendering(document.markdown)
+		if fmt.Sprint(err) != fmt.Sprint(wantErr) {
+			t.Errorf("%s: ParseRenderingWithSize answers the error %v, want %v, ParseRendering's", document.name, err, wantErr)
+			continue
+		}
+		if err != nil {
+			continue
+		}
+		if ids, wantIDs := minted(tree, document.markdown), minted(want, document.markdown); ids != wantIDs {
+			t.Errorf("%s: ParseRenderingWithSize mints %d block IDs, want %d, as many as ParseRendering mints", document.name, ids, wantIDs)
+		}
+		read, err := tree.JSON()
+		if err != nil {
+			t.Fatalf("%s: %v", document.name, err)
+		}
+		wantRead, err := want.JSON()
+		if err != nil {
+			t.Fatalf("%s: %v", document.name, err)
+		}
+		if string(read) != string(wantRead) {
+			at := 0
+			for at < min(len(read), len(wantRead)) && read[at] == wantRead[at] {
+				at++
+			}
+			t.Errorf("%s: ParseRenderingWithSize reads %d bytes of JSON, want the %d bytes ParseRendering reads but the block IDs it mints; they part at byte %d, %q against %q",
+				document.name, len(read), len(wantRead), at, read[at:min(len(read), at+80)], wantRead[at:min(len(wantRead), at+80)])
+		}
+	}
+}
+
 func TestEveryNodeOfTheSchemaWeighsWhatItMakes(t *testing.T) {
 	t.Parallel()
 	repeated := func(unit string) func(int) string {

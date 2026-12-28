@@ -226,6 +226,10 @@ type footnoteParse struct {
 }
 
 func footnoteParseOf(markdown, artifactID string, ranged bool) footnoteParse {
+	return footnoteParseReadBy(markdown, artifactID, ranged, pmdoc.ParseRendering)
+}
+
+func footnoteParseReadBy(markdown, artifactID string, ranged bool, read func(string) (*pmdoc.Node, error)) footnoteParse {
 	sum, schema := pmdoc.TextSum(markdown), pmdoc.SchemaVersion()
 	held, ok := footnoteParses.Get(footnoteParseKey{sum: sum, schema: schema, ranged: true})
 	if !ok && !ranged {
@@ -237,7 +241,7 @@ func footnoteParseOf(markdown, artifactID string, ranged bool) footnoteParse {
 		return parse
 	}
 	var parse footnoteParse
-	tree, err := pmdoc.ParseRendering(markdown)
+	tree, err := read(markdown)
 	if err != nil {
 		slog.Warn("dispatch: parse a document's footnote definitions for its blocks' trees", "artifact", artifactID, "error", docs.LoggedError(err))
 	} else {

@@ -219,11 +219,47 @@ func MeasureDocument(markdown string) DocumentSize {
 	if refused, _ := pc.Get(tablePaddingErrorKey).(error); refused != nil {
 		return size
 	}
-	for node := root; node != nil; node = nextInTree(root, node) {
-		size.Elements += nodeWeight(node, source[rest:])
-	}
-	size.Counted = true
+	size.Elements, size.Counted = documentElements(root, source[rest:]), true
 	return size
+}
+
+// ParseRenderingWithSize answers ParseRendering(markdown) and MeasureDocument(markdown) from one read of
+// markdown where the two read the same source and it reads inside one write's budget, and calls each of
+// them otherwise.
+func ParseRenderingWithSize(markdown string) (*Node, DocumentSize, error) {
+	if unmarked, _ := text.WithoutLeadingMark(markdown); strings.IndexByte(unmarked, 0) < 0 && !hasLoneCR(unmarked) {
+		size := DocumentSize{Bytes: len(markdown), Counted: true}
+		doc, err := parseMarkdown(blockReader, markdown, fromStart, dropLeadingMark, true, "", NewWriteBudget(),
+			func(_ *Node, root ast.Node, source []byte, _ int, _ markdownOffsets) {
+				size.Elements = documentElements(root, source)
+			})
+		if err == nil {
+			ensureBlockIDs(doc, mintBlockID)
+			return doc, size, nil
+		}
+	}
+	doc, err := ParseRendering(markdown)
+	return doc, MeasureDocument(markdown), err
+}
+
+func documentElements(root ast.Node, source []byte) (elements int) {
+	for node := root; node != nil; node = nextInTree(root, node) {
+		elements += nodeWeight(node, source)
+	}
+	return elements
+}
+
+func hasLoneCR(value string) bool {
+	for from := 0; ; {
+		index := strings.IndexByte(value[from:], '\r')
+		if index < 0 {
+			return false
+		}
+		if loneCRAt(value, from+index) {
+			return true
+		}
+		from += index + 1
+	}
 }
 
 func (p *parseCount) weigh(root ast.Node, source []byte) {
