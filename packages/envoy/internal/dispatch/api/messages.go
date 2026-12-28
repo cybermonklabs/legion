@@ -94,6 +94,10 @@ func (s *server) postIssueMessage(w http.ResponseWriter, r *http.Request, actor 
 		return
 	}
 	issueKey := r.PathValue("key")
+	if err := s.refuseMissingIssueOnPool(r.Context(), issueKey); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	var people []string
 	input.mentionPeople = &people
 	message, advice, err := s.createStoredMessage(r.Context(), "", &issueKey, input, delivery, false, actor)
@@ -173,12 +177,19 @@ func noteAgentSend(ctx context.Context, message *model.Message) {
 
 type messageRecovery struct {
 	MessageID string `json:"message_id"`
+	CommentID string `json:"comment_id,omitempty"`
 	Delivery  string `json:"delivery"`
 	LiveView  bool   `json:"live_view,omitempty"`
 }
 
 func (s *server) recoveredMessage(ctx context.Context, who model.Actor, point messageRecovery) (model.Message, error) {
+	if point.MessageID == "" && point.CommentID != "" {
+		return model.Message{}, laterBuildRecovery()
+	}
 	message, err := s.loadMessage(ctx, s.deps.Store.Pool, "", point.MessageID)
+	if errors.Is(err, pgx.ErrNoRows) && point.MessageID != "" {
+		return model.Message{}, laterBuildRecovery()
+	}
 	if err != nil {
 		return model.Message{}, err
 	}
@@ -189,6 +200,11 @@ func (s *server) recoveredMessage(ctx context.Context, who model.Actor, point me
 		return model.Message{}, err
 	}
 	return message, nil
+}
+
+func laterBuildRecovery() error {
+	return errorf(apicode.RecoveryUnreadable,
+		"the write under this %s made a post this server does not read: send it again under the same key", contracts.IdempotencyKeyHeader)
 }
 
 func (s *server) replayAgentMessage(w http.ResponseWriter, r *http.Request, point messageRecovery, _ []byte) {
@@ -1364,7 +1380,12 @@ const messageReplyChainsRelation = `
 			from messages where in_reply_to = any($1::uuid[])
 			union all
 			select m.id, m.issue_key, m.author, m.body, m.target, m.in_reply_to, m.broadcast_id, m.created_at, m.replies_to_block, m.edited_at, m.deleted_at, m.deleted_by, r.seed_id
-			from messages m join replies r on m.in_reply_to = r.id
+			from replies r
+			join lateral (
+				select m.id, m.issue_key, m.author, m.body, m.target, m.in_reply_to, m.broadcast_id, m.created_at, m.replies_to_block, m.edited_at, m.deleted_at, m.deleted_by
+				from messages m where m.in_reply_to = r.id
+				offset 0
+			) m on true
 		)`
 
 const messageReplyChainsQuery = messageReplyChainsRelation + `

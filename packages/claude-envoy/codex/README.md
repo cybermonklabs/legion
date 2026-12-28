@@ -1,14 +1,44 @@
 # Envoy for the Codex CLI
 
 `@sjawhar/codex-envoy` is Legion's Envoy and Dispatch plugin for the Codex CLI.
-A Codex session that loads it registers with Envoy under its own session id and shows on Dispatch's
-Agents page with a live view of its conversation.
+A Codex session that loads it shows on Dispatch's Agents page with a live view of its conversation.
 Messages sent to it from the Agents page (Aside, BTW and Steer) and messages on Dispatch issues
 routed to it arrive in its conversation, and its `dispatch` tool runs the `dispatch` command as
 the session.
 It ships the Dispatch skills.
 
-The tool runs only the explicitly allowed Dispatch subcommands, as the thread Codex names in `_meta.threadId`.
+## Envoy tool approvals
+
+`envoy_whoami` reads the current session's identity locally. The plugin marks it read-only.
+`envoy_send` writes a message to another session. Codex decides whether to allow it.
+If Codex says `MCP tool call requires approval, but approval policy is never`, the call stopped
+before it reached Envoy. No message was sent. If the operator changed permissions during a
+turn, check the effective permissions on the next turn before retrying. A fresh Full Access
+turn normally needs no extra approval setting.
+
+An operator can allow direct messages without a prompt for a single invocation of Codex.
+For the `legion-plugins` marketplace, the option applies to `envoy_send` alone.
+
+```bash
+codex -c 'plugins.codex-envoy@legion-plugins.mcp_servers.envoy.tools.envoy_send.approval_mode="approve"'
+```
+
+To apply the same choice to **every session using a configuration**, including sandboxed
+sessions, an operator can put the following entry in that configuration's `config.toml`.
+
+```toml
+[plugins."codex-envoy@legion-plugins".mcp_servers.envoy.tools.envoy_send]
+approval_mode = "approve"
+```
+
+Either setting permits sends to any session the listener accepts. It does not grant topic
+publishing or role changes. Leave it out where sends need review. To require a prompt for
+identity checks under ordinary sandboxed operation, set `approval_mode = "prompt"` for
+`tools.envoy_whoami` on this server.
+
+## Dispatch tool
+
+The tool runs only the explicitly allowed Dispatch subcommands and requires Codex to name the calling thread in `_meta.threadId`.
 Envoy tools on the shared app server also require `_meta.threadId`, not alternate turn metadata.
 Unknown commands, `proxy`, `login`, `api --method` and `result --project` are refused before a child starts.
 Its target and credential come from the server's own configuration, never a checkout's `.envoy/envoy.json`, `.env` or `bunfig.toml`.
@@ -21,14 +51,21 @@ Ordinary commands can still start these fixed helpers, with no argv, working dir
 - A `!` token command from the account's own envoy.json, under `/bin/sh` in that file's directory.
   A checkout's `!` token is refused.
 
-Trust the plugin's hooks when Codex asks. Envoy registers each thread after its first prompt,
-including plain `codex` and `codex agents` threads on the shared app server. Each shared thread
-gets its own messages, leaves the Agents page when Codex unloads it, and reappears under the same
-id when resumed. Sessions in their own process, such as `codex --no-daemon` or `codex exec`, also
-register.
-Codex asks again for each new version of the plugin. When Codex installs a new version, it deletes
-the old version's directory; a session started from the old version keeps its Envoy and `dispatch`
-tools, but Codex runs none of its hooks again, so restart that session.
+## Installation and session registration
+
+Trust the plugin's hooks when Codex asks.
+Outside a registered pod, Envoy and Dispatch use the thread's own id after its first prompt.
+Each shared thread gets its own messages, leaves the Agents page when Codex unloads it, and reappears under the same id when resumed.
+Outside a pod, sessions in their own process, such as `codex --no-daemon` or `codex exec`, also register.
+In a registered pod only the app server of the Codex whose process ID the launcher puts in `CODEX_ENVOY_POD_REGISTRATION_PID` registers with Envoy and takes messages from the NATS hub, even when the app server runs inside the Codex terminal process.
+It uses `AGENT_SESSION_OMP_ID` to sign in through Cipher, as do the Codex hooks and the `dispatch` tool, including in a second Codex process.
+One loaded thread receives the pod's messages at a time; its Codex id still selects its transcript, inbox and delivery into Codex.
+Codex asks again for each new version of the plugin. When Codex installs a newer version, it deletes
+the old version's directory, and a session started from the old version puts it back within a second
+or two, so the hooks of a turn that is running go on. A terminal session starts its next turn on the
+newer version: approve the new hooks in that session, or restart it. After you remove the plugin or
+install an older version, restart each running session: it keeps its Envoy and `dispatch` tools, but
+Codex runs none of its hooks again.
 
 ```bash
 codex plugin marketplace add cybermonklabs/legion

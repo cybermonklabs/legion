@@ -61,8 +61,8 @@ func TestARelaySocketJudgesAClaimedNoticeByTheMessageTheStreamHolds(t *testing.T
 	noticeOf := func(seq uint64, data []byte, header natsgo.Header) []byte {
 		t.Helper()
 		headerBytes := int64(bus.MessageBytes(&natsgo.Msg{Header: header}))
-		notice, _, err := relayTooLargeNotice(bus.SessionMessage{StreamSeq: seq, Subject: header.Get(bus.RelayHeaderSubject), Data: data}, streamID,
-			int64(len(data))+headerBytes, limit, limit-headerBytes, relayNoticeTestIssuedAt)
+		notice, _, err := newTooLargeMessage(bus.SessionMessage{StreamSeq: seq, Subject: header.Get(bus.RelayHeaderSubject), Data: data}, streamID,
+			int64(len(data))+headerBytes, limit, relayNoticeTestIssuedAt).fitting(limit - headerBytes)
 		if err != nil {
 			t.Fatalf("build the notice of sequence %d: %v", seq, err)
 		}
@@ -97,6 +97,52 @@ func TestARelaySocketJudgesAClaimedNoticeByTheMessageTheStreamHolds(t *testing.T
 		}
 		return []byte(respelt)
 	}
+	replaced := func(notice []byte, text, with string) []byte {
+		t.Helper()
+		if strings.Count(string(notice), text) != 1 {
+			t.Fatalf("UNKNOWN: the notice %.400s names %s %d times, want once", notice, text, strings.Count(string(notice), text))
+		}
+		return []byte(strings.Replace(string(notice), text, with, 1))
+	}
+	const epochText, epochCutText = `"holder_epoch":7,`, `,\"cut\":[\"holder_epoch\"]`
+	epoch, noEpoch := int64(7), int64(0)
+	stamped := listenerTestEnvelope(agent, "socket-stamped-"+id.New())
+	stamped.HolderEpoch, stamped.Payload = &epoch, strings.Repeat("p", limit)
+	stampedSeq, stampedData := store(agent, stamped)
+	stampedNotice := noticeOf(stampedSeq, stampedData, headerOf(stampedSeq))
+	olderStampedNotice := replaced(stampedNotice, epochText, "")
+	misstamped := stamped
+	misstamped.EventID, misstamped.DedupeKey, misstamped.HolderEpoch = "socket-misstamped-"+id.New(), "socket-misstamped-"+id.New(), &noEpoch
+	misstampedSeq, misstampedData := store(agent, misstamped)
+	misstampedNotice := noticeOf(misstampedSeq, misstampedData, headerOf(misstampedSeq))
+	bareOf := func(frame func() natsgo.Header, seq uint64, data []byte, room func(bare, older []byte) int) (header natsgo.Header, bare, older []byte) {
+		t.Helper()
+		padded := func(padding int) (natsgo.Header, int) {
+			header := frame()
+			header.Set("Envoy-Test-Padding", strings.Repeat("h", padding))
+			return header, bus.MessageBytes(&natsgo.Msg{Header: header})
+		}
+		forms := func(headerBytes int) (bare, older []byte) {
+			message := newTooLargeMessage(bus.SessionMessage{StreamSeq: seq, Subject: agent, Data: data}, streamID,
+				int64(len(data)+headerBytes), limit, relayNoticeTestIssuedAt)
+			form, err := message.bareNotice()
+			if err != nil {
+				t.Fatalf("build the bare notice: %v", err)
+			}
+			return form.data, replaced(form.data, `,\"holder_epoch\"`, "")
+		}
+		_, unpadded := padded(1)
+		header, headerBytes := padded(1 + limit - unpadded - room(forms(unpadded)))
+		bare, older = forms(headerBytes)
+		if left := limit - headerBytes; left != room(bare, older) {
+			t.Fatalf("UNKNOWN: the padded headers leave the notice %d bytes, want %d", left, room(bare, older))
+		}
+		return header, bare, older
+	}
+	whole := func(bare, _ []byte) int { return len(bare) }
+	stampedHeader := func() natsgo.Header { return headerOf(stampedSeq) }
+	bareHeader, bareNotice, olderBareNotice := bareOf(stampedHeader, stampedSeq, stampedData, whole)
+	tightHeader, _, olderTightNotice := bareOf(stampedHeader, stampedSeq, stampedData, func(_, older []byte) int { return len(older) })
 	fitting := listenerTestEnvelope(agent, "socket-fitting-"+id.New())
 	fittingSeq, fittingData := store(agent, fitting)
 	if frame := len(fittingData) + bus.MessageBytes(&natsgo.Msg{Header: headerOf(fittingSeq)}); frame > limit {
@@ -133,6 +179,10 @@ func TestARelaySocketJudgesAClaimedNoticeByTheMessageTheStreamHolds(t *testing.T
 	hiddenMergeState := "notifications.github._._.merge_state." + session + ".acme.secret.7"
 	hiddenMergeSeq, hiddenMergeData := returned(hiddenMergeState, mergeState("acme/secret"))
 	formSeq, formData := store(ownForm, tooLarge(contracts.AgentSubject("PRIV", session)))
+	formStamped := tooLarge(contracts.AgentSubject("PRIV", session))
+	formStamped.HolderEpoch = &epoch
+	formStampedSeq, formStampedData := store(ownForm, formStamped)
+	bareFormHeader, bareFormNotice, olderBareFormNotice := bareOf(func() natsgo.Header { return formHeader(formStampedSeq, ownForm) }, formStampedSeq, formStampedData, whole)
 	otherFormSeq, otherFormData := store("notifications.dispatch.agent.PRIV."+other, tooLarge(contracts.AgentSubject("PRIV", other)))
 	projectSeq, projectData := store(contracts.AgentSubject("PRIV", session), tooLarge(contracts.AgentSubject("PRIV", session)))
 	shownForm := bus.RelayFrameHeader(ownForm, formSeq, streamID, 1, time.Unix(1, 0), false, bus.RelayGapRetention)
@@ -173,6 +223,16 @@ func TestARelaySocketJudgesAClaimedNoticeByTheMessageTheStreamHolds(t *testing.T
 		want   frameVerdict
 	}{
 		{"the relay's notice of the message at the frame's headers", honest, notice(honest), framePasses()},
+		{"the notice of a message with a holder epoch", headerOf(stampedSeq), stampedNotice, framePasses()},
+		{"that notice as a build before the epoch makes it", headerOf(stampedSeq), olderStampedNotice, framePasses()},
+		{"that notice naming another epoch", headerOf(stampedSeq), replaced(stampedNotice, epochText, `"holder_epoch":8,`), uncanonical},
+		{"that notice naming no epoch and the epoch cut", headerOf(stampedSeq), replaced(olderStampedNotice, `}","trace_id"`, epochCutText+`}","trace_id"`), uncanonical},
+		{"the bare notice of a message with a holder epoch", bareHeader, bareNotice, framePasses()},
+		{"that bare notice as a build before the epoch makes it", bareHeader, olderBareNotice, framePasses()},
+		{"a bare notice of a build before the epoch where this build's does not fit", tightHeader, olderTightNotice, framePasses()},
+		{"the notice of a message whose holder epoch is 0", headerOf(misstampedSeq), misstampedNotice, framePasses()},
+		{"that notice of epoch 0 as a build before the epoch makes it", headerOf(misstampedSeq), replaced(misstampedNotice, epochCutText, ""), framePasses()},
+		{"the notice of a message without an epoch, naming one", honest, replaced(notice(honest), `"payload":`, epochText+`"payload":`), uncanonical},
 		{"a frame naming no stream identity", header(func(h natsgo.Header) { h.Del(bus.RelayHeaderStreamID) }), notice(honest), unread},
 		{"a frame naming its stream sequence twice", header(func(h natsgo.Header) { h.Add(bus.RelayHeaderStreamSeq, strconv.FormatUint(seq, 10)) }), notice(honest), unread},
 		{"a frame naming its subject in another case beside its own", header(func(h natsgo.Header) { h["envoy-subject"] = []string{agent} }), notice(honest), unread},
@@ -188,6 +248,8 @@ func TestARelaySocketJudgesAClaimedNoticeByTheMessageTheStreamHolds(t *testing.T
 		{"a message stored to look like a notice, relayed as itself", headerOf(resemblingSeq), resemblingData, framePasses()},
 		{"a frame whose source readers disagree on", honest, doubled, frameDrops(withheldAmbiguousKey)},
 		{"the relay's notice of the session's own form copy, under the session's agent subject", formHeader(formSeq, ownForm), noticeOf(formSeq, formData, formHeader(formSeq, ownForm)), framePasses()},
+		{"the bare notice of the session's own form copy with a holder epoch, naming the session's agent subject", bareFormHeader, bareFormNotice, framePasses()},
+		{"that bare notice of a form copy as a build before the epoch makes it", bareFormHeader, olderBareFormNotice, framePasses()},
 		{"the relay's notice of a copy on the session's agent subject that was first published on its own Dispatch form", formHeader(returnedSeq, ownForm), noticeOf(returnedSeq, returnedData, formHeader(returnedSeq, ownForm)), framePasses()},
 		{"the relay's notice of a copy on the session's agent subject that was first published on its own merge-state form", formHeader(returnedMergeSeq, ownMergeState), noticeOf(returnedMergeSeq, returnedMergeData, formHeader(returnedMergeSeq, ownMergeState)), frameVerdict{action: framePass, answered: true}},
 		{"the relay's notice of a copy handed back whose merge-state form is of a repository the session's project does not hold", formHeader(hiddenMergeSeq, hiddenMergeState), noticeOf(hiddenMergeSeq, hiddenMergeData, formHeader(hiddenMergeSeq, hiddenMergeState)), frameVerdict{action: frameDrop, reason: withheldNotInProject, answered: true}},
@@ -314,7 +376,7 @@ func TestTheFrameAfterALaneRefusedNoticeCarriesTheJoinedGapReason(t *testing.T) 
 			if _, err := publisher.ChanSubscribe(reply, answers); err != nil {
 				t.Fatalf("watch the frames' receipts: %v", err)
 			}
-			if err := publisher.FlushWithContext(testwait.Context(t)); err != nil {
+			if err := publisher.FlushWithContext(testnats.Context(t)); err != nil {
 				t.Fatalf("flush the receipts' watch: %v", err)
 			}
 			for _, mark := range row.refused {
@@ -323,7 +385,7 @@ func TestTheFrameAfterALaneRefusedNoticeCarriesTheJoinedGapReason(t *testing.T) 
 				if err != nil {
 					t.Fatalf("store a message with no writer's id on %s: %v", lane, err)
 				}
-				notice, _, err := relayTooLargeNotice(bus.SessionMessage{StreamSeq: ack.Sequence, Subject: agent, Data: data}, streamID, 1<<20+1, 1<<20, 1<<20, relayNoticeTestIssuedAt)
+				notice, _, err := newTooLargeMessage(bus.SessionMessage{StreamSeq: ack.Sequence, Subject: agent, Data: data}, streamID, 1<<20+1, 1<<20, relayNoticeTestIssuedAt).fitting(1 << 20)
 				if err != nil {
 					t.Fatalf("build the notice of the message at %d: %v", ack.Sequence, err)
 				}
