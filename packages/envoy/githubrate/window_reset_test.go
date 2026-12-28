@@ -255,6 +255,39 @@ func TestAReadingUnderAPassedResetCarriesItsOwnAnswer(t *testing.T) {
 	}
 }
 
+// An answer of no calls, used 0, is a count GitHub named as much as an answer of 50. When the
+// counter holds no count of the reading's reset and the answer names that reset, the reading
+// carries the answer's own 0 of 15000, not "no count" (0 of 0).
+func TestAnIdleAnswerUnderTheReadingsResetCarriesItsOwnAnswer(t *testing.T) {
+	reset := clockAt(t, "11:00:00")
+	type step struct {
+		at   string
+		used int
+	}
+	for _, row := range []struct {
+		name  string
+		steps []step
+	}{
+		{"under a passed established reset", []step{{"10:30:00", 6000}, {"11:00:03", 0}}},
+		{"after the clock steps back before a reset it saw pass", []step{{"11:00:03", 50}, {"10:59:00", 0}}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			rig := newResetRig(t, clockAt(t, "10:30:00"))
+			var read Bucket
+			var err error
+			for _, s := range row.steps {
+				_, read, err = rig.answer(s.at, reset, s.used)
+				t.Logf("at %s an answer of %d of 15000 under 11:00:00 reads %d of %d under %s (conflict %v)",
+					s.at, s.used, read.Used, read.Limit, read.Reset.Format(time.TimeOnly), err)
+			}
+			if read.Used != 0 || read.Limit != 15000 || !read.Reset.Equal(reset) {
+				t.Errorf("the reading says %d of %d under %s, want GitHub's own 0 of 15000 under 11:00:00",
+					read.Used, read.Limit, read.Reset.Format(time.TimeOnly))
+			}
+		})
+	}
+}
+
 func TestAReadingCarriesNoCountOfAnotherReset(t *testing.T) {
 	rig := newResetRig(t, clockAt(t, "10:30:00"))
 	established := clockAt(t, "11:00:01")
