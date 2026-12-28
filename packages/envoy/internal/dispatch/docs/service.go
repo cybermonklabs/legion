@@ -191,6 +191,8 @@ type Service struct {
 	beforeObserveUpdate         func(room string)
 	afterCreditUpdate           func(room string)
 	afterLiveCommit             func(room string)
+	afterRefusedCommit          func(room string)
+	afterResidentLookup         func(room string)
 	beforeFlushMeasure          func(room string)
 	afterBackfillRead           func(room string)
 	afterPublishRefused         func(room string)
@@ -275,6 +277,8 @@ type Service struct {
 	hostname                    string
 	logger                      *slog.Logger
 	beforePeerApply             func(room string)
+
+	afterConditionalEditAdmission func(artifactID string)
 }
 
 func (s *Service) log() *slog.Logger {
@@ -1379,9 +1383,10 @@ func (s *Service) followUpSettlement(room string, outcome settleOutcome) {
 func (s *Service) commitSettlement(ctx context.Context, tx pgx.Tx, ledger *Ledger, room string, committed authorCapture, ended func(error)) (advanced bool, err error) {
 	captures := []roomCapture{{room: room, capture: committed}}
 	var appended []persistence.Version
+	var marks roomCursorMarks
 	if flush := ledger.flushFor(room); flush != nil {
 		appended = flush.appended(nil)
-		advanceRoomCursorThrough(flush.cursor, appended)
+		marks.advance(flush.cursor, appended)
 		advanced = len(appended) > 0
 		captures = append(captures, flushCapture(flush))
 	}
@@ -1390,7 +1395,10 @@ func (s *Service) commitSettlement(ctx context.Context, tx pgx.Tx, ledger *Ledge
 		s.beforeSettleCommit(room)
 	}
 	s.safeDeleteHooks.AwaitSettlementCommit(ctx, room)
-	if err := s.commitConsuming(ctx, tx, captures, ended); err != nil {
+	if err := s.commitConsuming(marks.commitContext(ctx), tx, captures, ended); err != nil {
+		if errors.As(err, new(*store.BeforeCommitError)) {
+			return false, err
+		}
 		return advanced, err
 	}
 	if advanced {

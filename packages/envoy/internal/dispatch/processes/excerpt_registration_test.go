@@ -207,18 +207,19 @@ func insertEarlierBuildProcess(t *testing.T, database *store.Store, age time.Dur
 	return id
 }
 
-func registryRows(t *testing.T, q store.Queryer, id string) (process, excerpt, keyword, upkeep, forms bool) {
+func registryRows(t *testing.T, q store.Queryer, id string) (process, excerpt, keyword, upkeep, forms, fence bool) {
 	t.Helper()
 	if err := q.QueryRow(context.Background(), `
 		select exists (select from server_processes where instance = $1),
 			exists (select from server_process_excerpts_owed_by_document where instance = $1),
 			exists (select from server_process_keyword_spec_vectors where instance = $1),
 			exists (select from server_process_search_upkeep where instance = $1),
-			exists (select from server_process_version_forms where instance = $1)`,
-		id).Scan(&process, &excerpt, &keyword, &upkeep, &forms); err != nil {
+			exists (select from server_process_version_forms where instance = $1),
+			exists (select from server_process_fence_protocols where instance = $1)`,
+		id).Scan(&process, &excerpt, &keyword, &upkeep, &forms, &fence); err != nil {
 		t.Fatalf("read process %s's registry rows: %v", id, err)
 	}
-	return process, excerpt, keyword, upkeep, forms
+	return process, excerpt, keyword, upkeep, forms, fence
 }
 
 // rolledBack runs change in a transaction of database's pool and rolls the transaction back, also
@@ -334,8 +335,8 @@ func TestExcerptRegistrationLiveAndFleetReadOnFreshAndUpgradedSchemas(t *testing
 
 // TestRegistrationRollbackKeepsEveryRowAndCommitWritesOrDeletesThemAll checks, on fresh and
 // upgraded schemas, that rolled-back admission, deregistration and prune leave the process's
-// server_processes row and its excerpt, keyword and version forms rows as they were, and a
-// committed change writes or deletes them all.
+// server_processes row and its excerpt, keyword, version forms and fence protocol rows as they
+// were, and a committed change writes or deletes them all.
 func TestRegistrationRollbackKeepsEveryRowAndCommitWritesOrDeletesThemAll(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -350,10 +351,10 @@ func TestRegistrationRollbackKeepsEveryRowAndCommitWritesOrDeletesThemAll(t *tes
 			}
 			requireRows := func(q store.Queryer, id, what string, want bool) {
 				t.Helper()
-				process, excerpt, keyword, upkeep, forms := registryRows(t, q, id)
-				if process != want || excerpt != want || keyword != want || upkeep != want || forms != want {
-					t.Fatalf("%s: process=%t excerpt=%t keyword=%t upkeep=%t forms=%t, want all %t",
-						what, process, excerpt, keyword, upkeep, forms, want)
+				process, excerpt, keyword, upkeep, forms, fence := registryRows(t, q, id)
+				if process != want || excerpt != want || keyword != want || upkeep != want || forms != want || fence != want {
+					t.Fatalf("%s: process=%t excerpt=%t keyword=%t upkeep=%t forms=%t fence=%t, want all %t",
+						what, process, excerpt, keyword, upkeep, forms, fence, want)
 				}
 			}
 
@@ -393,14 +394,14 @@ func TestRegistrationRollbackKeepsEveryRowAndCommitWritesOrDeletesThemAll(t *tes
 
 			ageHeartbeat(t, database, procB.ID, PruneAge+time.Second)
 			rolledBack(t, database, func(tx pgx.Tx) {
-				prunedCount, err := prune(ctx, tx)
+				prunedCount, err := Prune(ctx, tx)
 				if err != nil || prunedCount != 1 {
 					t.Fatalf("prune in rollback tx = %d, %v; want 1, nil", prunedCount, err)
 				}
 				requireRows(tx, procB.ID, "prune inside uncommitted tx", false)
 			})
 			requireRows(database.Pool, procB.ID, "prune rollback", true)
-			prunedCount, err := prune(ctx, database.Pool)
+			prunedCount, err := Prune(ctx, database.Pool)
 			if err != nil || prunedCount != 1 {
 				t.Fatalf("prune procB = %d, %v; want 1, nil", prunedCount, err)
 			}

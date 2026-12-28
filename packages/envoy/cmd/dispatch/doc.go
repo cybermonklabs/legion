@@ -674,15 +674,19 @@
 //     asks (lockBlockIndexRow, lockOwedAsks).
 //   - In dashboard: the boot's publish and prune (lockAssetsShared, lockAssets). In processes: the
 //     registry, which a process's registration and renewal, the dashboard prune and the live run
-//     capability's read take (LockRegistry). In embedqueue: the coverage counts' lock and the
-//     upkeep recount's input tables, under the counts transaction's own bound (lockCounts,
-//     lockRecountInputs); the queue's tables, its items' vector and queue rows, which a store, a
-//     retry and a repair take (lockItems, lockVectorRows, lockQueuedRows, lockQueueItemRows). In
+//     capability's read take (LockRegistry), and a registration's own row (lockInstanceRow). In
+//     embedqueue: the coverage counts' lock and the upkeep recount's input tables, under the
+//     counts transaction's own bound (lockCounts, lockRecountInputs); the queue's tables, its
+//     items' vector and queue rows, which a store, a retry and a repair take (lockItems,
+//     lockVectorRows, lockQueuedRows, lockQueueItemRows). In
 //     upkeep: the input tables a batch takes (lockInputs), the tables and vector
 //     rows a reconcile takes (lockReconcileIssues, lockReconcileEmbeddings, lockReconcileVectors),
-//     and the state row an activation and a gate's turn-off take (lockState). In legion: the
-//     observations' lock
-//     (QueueLockObservations). In legionfacts: the cursors' table lock (lockCursors). In
+//     and the state row an activation and a gate's turn-off take (lockState).
+//     In legion: the observations' lock (QueueLockObservations), the fence's activation lock and
+//     gate, which a raise takes under its own lock_timeout (RaiseFence), and the gate's shared
+//     side, which a daemon's transaction that wrote takes before its COMMIT, keeping any bound of
+//     that transaction's own (TransactionStep). In legionfacts: the cursors' table lock
+//     (lockCursors). In
 //     textversions: the keyword restore's cursor row lock, under the restore transaction's own 10 s
 //     statement_timeout and 1 s lock_timeout (lockCursorRow). In cmd/dispatch-seed: the release
 //     before's term statistics row lock (lockSearchTermTotalsBeforeSnapshots).
