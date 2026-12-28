@@ -102,10 +102,10 @@ index 0000000..49f9872
 +}
 diff --git a/go/tools/bzltestutil/casecap.go b/go/tools/bzltestutil/casecap.go
 new file mode 100644
-index 0000000..dcc2fdd
+index 0000000..157e861
 --- /dev/null
 +++ b/go/tools/bzltestutil/casecap.go
-@@ -0,0 +1,509 @@
+@@ -0,0 +1,538 @@
 +package bzltestutil
 +
 +import (
@@ -336,14 +336,18 @@ index 0000000..dcc2fdd
 +}
 +
 +type caseCap struct {
-+	out        *json.Encoder
-+	now        func() time.Time
-+	active     map[string]*caseClock
-+	ended      bool
-+	failed     bool
-+	completed  int
-+	allowEmpty bool
-+	err        error
++	out         *json.Encoder
++	now         func() time.Time
++	active      map[string]*caseClock
++	ended       bool
++	failed      bool
++	completed   int
++	allowEmpty  bool
++	err         error
++	wallStart   time.Time
++	chargeStart time.Time
++	charged     time.Duration
++	running     int
 +}
 +
 +func newCaseCap(out io.Writer, allowEmpty bool) *caseCap {
@@ -418,6 +422,8 @@ index 0000000..dcc2fdd
 +			if clock.subtests == nil {
 +				clock.subtests = make(map[string]caseTest)
 +			}
++		} else {
++			c.startCharge(now)
 +		}
 +	case "cont":
 +		clock.running[name] = 0
@@ -431,6 +437,8 @@ index 0000000..dcc2fdd
 +				clock.subtests[parent] = owner
 +			}
 +			clock.resumeDescendant(top, name)
++		} else {
++			c.startCharge(now)
 +		}
 +		test.paused = false
 +	case "pause":
@@ -442,6 +450,7 @@ index 0000000..dcc2fdd
 +			clock.addSpan(span)
 +		} else {
 +			clock.beforePause = span
++			c.stopCharge(now)
 +		}
 +	default:
 +		delete(clock.running, name)
@@ -454,6 +463,7 @@ index 0000000..dcc2fdd
 +			delete(clock.subtests, name)
 +			return
 +		}
++		c.stopCharge(now)
 +		delete(c.active, top)
 +		c.completed++
 +		elapsed, wait := clock.total(now, seconds)
@@ -510,6 +520,20 @@ index 0000000..dcc2fdd
 +	return true
 +}
 +
++func (c *caseCap) startCharge(now time.Time) {
++	if c.running == 0 {
++		c.chargeStart = now
++	}
++	c.running++
++}
++
++func (c *caseCap) stopCharge(now time.Time) {
++	c.running--
++	if c.running == 0 {
++		c.charged += now.Sub(c.chargeStart)
++	}
++}
++
 +func (c *caseCap) unfinished() error {
 +	if len(c.active) == 0 {
 +		return nil
@@ -549,9 +573,14 @@ index 0000000..dcc2fdd
 +	if c.completed == 0 && !c.allowEmpty {
 +		return fmt.Errorf("Go testing.M.Run passed without running any case")
 +	}
-+	return c.out.Encode(struct {
-+		Complete bool `json:"complete"`
-+	}{true})
++	return writeCaseCompletion(c.out, c.now().Sub(c.wallStart)-c.charged)
++}
++
++func writeCaseCompletion(out *json.Encoder, outside time.Duration) error {
++	return out.Encode(struct {
++		Complete       bool    `json:"complete"`
++		OutsideSeconds float64 `json:"outside_seconds"`
++	}{true, outside.Seconds()})
 +}
 +
 +// Read flag boundaries without calling user flag setters in the supervising process.
@@ -617,10 +646,10 @@ index 0000000..dcc2fdd
 +}
 diff --git a/go/tools/bzltestutil/casecap_test.go b/go/tools/bzltestutil/casecap_test.go
 new file mode 100644
-index 0000000..c6bbec6
+index 0000000..7d32e07
 --- /dev/null
 +++ b/go/tools/bzltestutil/casecap_test.go
-@@ -0,0 +1,536 @@
+@@ -0,0 +1,593 @@
 +package bzltestutil
 +
 +import (
@@ -857,6 +886,7 @@ index 0000000..c6bbec6
 +	c.caseCap = newCaseCap(&records, false)
 +	start := time.Now()
 +	now := start
++	c.caseCap.wallStart = start
 +	c.caseCap.now = func() time.Time { return now }
 +	write := func(at int, s string) {
 +		now = start.Add(time.Duration(at) * time.Millisecond)
@@ -914,6 +944,7 @@ index 0000000..c6bbec6
 +			var records bytes.Buffer
 +			c := NewConverter(io.Discard, "test", Timestamp)
 +			c.caseCap = newCaseCap(&records, tc.allowEmpty)
++			c.caseCap.wallStart = c.caseCap.now()
 +			io.WriteString(c, tc.stream)
 +			c.Close()
 +			err := c.caseCap.finish(true)
@@ -930,6 +961,7 @@ index 0000000..c6bbec6
 +		ms    int
 +		frame string
 +	}
++	outside := map[string]time.Duration{"wait after the parallel pause": 4990 * time.Millisecond}
 +	for _, tc := range []struct {
 +		name    string
 +		steps   []step
@@ -994,6 +1026,7 @@ index 0000000..c6bbec6
 +			c.caseCap = newCaseCap(&records, true)
 +			start := time.Now()
 +			now := start
++			c.caseCap.wallStart = start
 +			c.caseCap.now = func() time.Time { return now }
 +			for _, s := range tc.steps {
 +				now = start.Add(time.Duration(s.ms) * time.Millisecond)
@@ -1012,8 +1045,17 @@ index 0000000..c6bbec6
 +				}
 +				return
 +			}
-+			if want := tc.records + "\n" + `{"complete":true}` + "\n"; err != nil || records.String() != want {
-+				t.Fatalf("got %v and records %q, want %q", err, records.String(), want)
++			footer, cases := strings.CutPrefix(records.String(), tc.records+"\n")
++			dec := json.NewDecoder(strings.NewReader(footer))
++			dec.DisallowUnknownFields()
++			var done struct {
++				Complete bool     `json:"complete"`
++				Outside  *float64 `json:"outside_seconds"`
++			}
++			want := outside[tc.name].Seconds()
++			if err != nil || !cases || strings.Count(footer, "\n") != 1 || dec.Decode(&done) != nil || dec.More() ||
++				!done.Complete || done.Outside == nil || *done.Outside != want {
++				t.Fatalf("got %v and records %q, want %q and a footer with %g s outside cases", err, records.String(), tc.records+"\n", want)
 +			}
 +		})
 +	}
@@ -1157,6 +1199,50 @@ index 0000000..c6bbec6
 +		t.Fatalf("charged %g s after %g s wait; want %g to %g s charged and %g s wait", own, row.Wait, minWork, maxWork, wait)
 +	}
 +}
++
++func TestPackageOutsideTimeUsesUnionOfChargedIntervals(t *testing.T) {
++	var records bytes.Buffer
++	c := NewConverter(io.Discard, "test", Timestamp)
++	c.caseCap = newCaseCap(&records, false)
++	start := time.Now()
++	now := start
++	c.caseCap.now = func() time.Time { return now }
++	c.caseCap.wallStart = start
++	write := func(at int, frame string) {
++		now = start.Add(time.Duration(at) * time.Second)
++		io.WriteString(c, "\x16"+frame+"\n")
++	}
++	write(40, "=== RUN   TestOne")
++	write(42, "=== PAUSE TestOne")
++	write(42, "=== RUN   TestTwo")
++	write(44, "=== PAUSE TestTwo")
++	write(45, "=== CONT  TestOne")
++	write(50, "=== CONT  TestTwo")
++	write(65, "--- PASS: TestOne (22s)")
++	write(75, "--- PASS: TestTwo (27s)")
++	write(80, "PASS")
++	now = start.Add(99 * time.Second)
++	c.Close()
++	if err := c.caseCap.finish(true); err != nil {
++		t.Fatal(err)
++	}
++	for _, line := range strings.Split(strings.TrimSpace(records.String()), "\n") {
++		var done struct {
++			Complete       bool
++			OutsideSeconds *float64 `json:"outside_seconds"`
++		}
++		if err := json.Unmarshal([]byte(line), &done); err != nil {
++			t.Fatal(err)
++		}
++		if done.Complete {
++			if done.OutsideSeconds == nil || *done.OutsideSeconds != 65 {
++				t.Fatalf("want 65 seconds outside [40,44] and [45,75], got %s", line)
++			}
++			return
++		}
++	}
++	t.Fatal("no completion footer")
++}
 diff --git a/go/tools/bzltestutil/test2json.go b/go/tools/bzltestutil/test2json.go
 index b1d8fc4..f69865d 100644
 --- a/go/tools/bzltestutil/test2json.go
@@ -1241,10 +1327,26 @@ index b1d8fc4..f69865d 100644
  	if c.mode&Timestamp != 0 {
  		t := time.Now()
 diff --git a/go/tools/bzltestutil/wrap.go b/go/tools/bzltestutil/wrap.go
-index e2079fc..c12c14a 100644
+index e2079fc..cf7c6be 100644
 --- a/go/tools/bzltestutil/wrap.go
 +++ b/go/tools/bzltestutil/wrap.go
-@@ -72,6 +72,7 @@ type streamMerger struct {
+@@ -17,6 +17,7 @@ package bzltestutil
+ import (
+ 	"bufio"
+ 	"bytes"
++	"encoding/json"
+ 	"fmt"
+ 	"io"
+ 	"io/ioutil"
+@@ -30,6 +31,7 @@ import (
+ 	"strings"
+ 	"sync"
+ 	"syscall"
++	"time"
+ 
+ 	"github.com/bazelbuild/rules_go/go/tools/bzltestutil/chdir"
+ )
+@@ -72,6 +74,7 @@ type streamMerger struct {
  	OutW, ErrW *io.PipeWriter
  	mutex      sync.Mutex
  	inner      io.Writer
@@ -1252,7 +1354,7 @@ index e2079fc..c12c14a 100644
  	wg         sync.WaitGroup
  	outR, errR *bufio.Reader
  }
-@@ -80,22 +81,23 @@ func NewStreamMerger(w io.Writer) *streamMerger {
+@@ -80,22 +83,23 @@ func NewStreamMerger(w io.Writer) *streamMerger {
  	outR, outW := io.Pipe()
  	errR, errW := io.Pipe()
  	return &streamMerger{
@@ -1283,7 +1385,7 @@ index e2079fc..c12c14a 100644
  				m.mutex.Unlock()
  			}
  			if err == io.EOF {
-@@ -104,30 +106,96 @@ func (m *streamMerger) Start() {
+@@ -104,30 +108,96 @@ func (m *streamMerger) Start() {
  		}
  		m.wg.Done()
  	}
@@ -1393,7 +1495,7 @@ index e2079fc..c12c14a 100644
  
  	// If Bazel sends a SIGTERM because the test timed out, it sends it to all child processes. However,
  	// we want the wrapper to be around to capute and forward the test output when this happens. Thus,
-@@ -138,6 +206,15 @@ func Wrap(pkg string) error {
+@@ -138,6 +208,15 @@ func Wrap(pkg string) error {
  
  	cmd := exec.Command(exePath, args...)
  	cmd.Env = append(os.Environ(), "GO_TEST_WRAP=0")
@@ -1409,7 +1511,18 @@ index e2079fc..c12c14a 100644
  	// On Windows, any current directory value longer than MAX_PATH(260 chars)
  	// will cause CreateProcess to fail, regardless of LongPathsEnabled=1 or a
  	// longPathAware PE manifest. Inheriting the value from the parent process
-@@ -158,6 +235,37 @@ func Wrap(pkg string) error {
+@@ -154,10 +233,48 @@ func Wrap(pkg string) error {
+ 	cmd.Stderr = io.MultiWriter(os.Stderr, streamMerger.ErrW)
+ 	cmd.Stdout = io.MultiWriter(os.Stdout, streamMerger.OutW)
+ 	streamMerger.Start()
++	var start time.Time
++	if jsonConverter.caseCap != nil || list {
++		start = time.Now()
++		if jsonConverter.caseCap != nil {
++			jsonConverter.caseCap.wallStart = start
++		}
++	}
+ 	err := cmd.Run()
  	streamMerger.ErrW.Close()
  	streamMerger.OutW.Close()
  	streamMerger.Wait()
@@ -1432,7 +1545,7 @@ index e2079fc..c12c14a 100644
 +		// running cases. This record is not produced for ordinary unframed runs.
 +		f, openErr := os.OpenFile(record, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 +		if openErr == nil {
-+			_, openErr = f.WriteString("{\"complete\":true}\n")
++			openErr = writeCaseCompletion(json.NewEncoder(f), time.Since(start))
 +			if closeErr := f.Close(); openErr == nil {
 +				openErr = closeErr
 +			}
@@ -1447,7 +1560,7 @@ index e2079fc..c12c14a 100644
  	if err != nil {
  		// force jsonConverter to flush the buffer, so we get the "fail" event when a test case panics.
  		jsonConverter.Write([]byte{marker})
-@@ -165,11 +273,20 @@ func Wrap(pkg string) error {
+@@ -165,11 +282,20 @@ func Wrap(pkg string) error {
  		jsonConverter.Write([]byte("\n"))
  	}
  	jsonConverter.Close()

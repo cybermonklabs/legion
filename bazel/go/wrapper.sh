@@ -198,10 +198,11 @@ check_case_records() {
   "$checker" --runner go --target "$target" --caps "$caps" --records "$record"
   if [ -n "$shard_filter" ]; then
     IFS= read -r first_record < "$record"
-    if [ "$first_record" = '{"complete":true}' ]; then
-      echo "wrapper.sh: $target: no tests matched filter $shard_filter" >&2
-      return 1
-    fi
+    case $first_record in
+      '{"complete":true}' | '{"complete":true,'*)
+        echo "wrapper.sh: $target: no tests matched filter $shard_filter" >&2
+        return 1 ;;
+    esac
   fi
 }
 

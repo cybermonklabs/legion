@@ -5,6 +5,7 @@
 bun_case_timeout_args() {
   local arg timeout=5000 explicit=false
   capped_args=()
+  bun_timing_source='' bun_update_timings=false bun_sharded=false
   while [ "$#" -gt 0 ]; do
     arg=$1
     shift
@@ -19,7 +20,15 @@ bun_case_timeout_args() {
         [[ "$timeout" =~ ^[1-9][0-9]{0,9}$ ]] && ((timeout < 4294967296)) ||
           { printf 'Bun case cap: --timeout must be a positive integer literal, got %s\n' "$timeout" >&2; return 2; }
         explicit=true ;;
+      --update-timings)
+        bun_update_timings=true ;;
       -t|--test-name-pattern|--preload|--path-ignore-patterns|--timings|--shard|--seed|--max-concurrency|--parallel-delay)
+        if [[ "${arg%%=*}" = --timings && -z "$bun_timing_source" ]]; then
+          if [[ "$arg" == *=* ]]; then bun_timing_source=${arg#*=}
+          else bun_timing_source=${1:-}
+          fi
+        fi
+        if [[ "${arg%%=*}" = --shard ]]; then bun_sharded=true; fi
         capped_args+=("$arg")
         if [[ "$arg" != *=* ]]; then
           [ "$#" -gt 0 ] || { printf 'Bun case cap: %s requires a value\n' "$arg" >&2; return 2; }
@@ -31,6 +40,14 @@ bun_case_timeout_args() {
   done
   if ((timeout > 60000)); then timeout=60000; fi
   if [ "$explicit" = true ]; then capped_args+=("--timeout=$timeout"); fi
+  if [[ -n "${timing_report:-}" ]]; then
+    capped_args=("--timings=$timing_report" --update-timings "${capped_args[@]}")
+    if [[ -n "$bun_timing_source" && "$bun_sharded" = false ]]; then
+      capped_args+=(--shard=1/1)
+    fi
+  elif [[ "$bun_update_timings" = true ]]; then
+    capped_args+=(--update-timings)
+  fi
 }
 
 if [[ "${BASH_SOURCE[0]}" = "$0" ]]; then

@@ -70,11 +70,83 @@ EOF
 run() (
   if [[ "$1" = reported || "$1" = new-table || "$1" = new-nested ]]; then export CASE_CAP_PROBE_SHORT=1; fi
   export TEST_SRCDIR=$runfiles TEST_TMPDIR=$scratch/$1 XML_OUTPUT_FILE=$scratch/$1.xml
+  unset TEST_UNDECLARED_OUTPUTS_DIR
   export LEGION_CASE_CAPS=_main/fragment.tsv LEGION_CASE_CAP_TARGET=//pkg:mixed
   mkdir "$TEST_TMPDIR"
   shift
   bash "$runner" bun - pkg --junit --case-cap-checker check script _main/bazel/bun/case-caps.ts -- bun run test --timeout=100 "$@"
 )
+
+write_fake_clock() {
+  cat > "$runfiles/_main/pkg/$1.test.ts" <<EOF
+import { afterEach, beforeAll, beforeEach, jest, test } from 'bun:test';
+beforeAll(() => $2, 90_000);
+beforeEach(() => { jest.useFakeTimers(); });
+afterEach(() => { jest.useRealTimers(); });
+test('fake clock does not charge a case for time it did not run', () => {
+  const date = jest.spyOn(Date, 'now').mockReturnValue(90_000_000);
+  const perf = jest.spyOn(performance, 'now').mockReturnValue(90_000_000);
+  try {
+    jest.advanceTimersByTime(70_000);
+  } finally {
+    perf.mockRestore();
+    date.mockRestore();
+  }
+});
+EOF
+}
+
+if [[ ${1:-} = --outside-live ]]; then
+  write_hook() {
+    cat > "$runfiles/_main/pkg/$1.test.ts" <<EOF
+import { beforeAll, test } from 'bun:test';
+beforeAll(() => Bun.sleep($2), 90_000);
+test('fast case', () => {});
+EOF
+  }
+  write_hook hook65 65000
+  write_hook hook59 59000
+  write_hook fast 20
+  write_fake_clock fake65 'Bun.sleep(65_000)'
+  write_fake_clock fake-fast 'undefined'
+  cat > "$runfiles/_main/pkg/module65.test.ts" <<'EOF'
+import { test } from 'bun:test';
+await Bun.sleep(65_000);
+test('fast case', () => {});
+EOF
+  cat > "$runfiles/_main/pkg/no-rows.test.ts" <<'EOF'
+await Bun.sleep(65_000);
+export {};
+EOF
+  cat > "$runfiles/_main/pkg/overlap.test.ts" <<'EOF'
+import { beforeAll, test } from 'bun:test';
+beforeAll(() => Bun.sleep(65_000), 90_000);
+test.concurrent('one', () => Bun.sleep(8_000), 10_000);
+test.concurrent('two', () => Bun.sleep(8_000), 10_000);
+EOF
+  outside_probe() {
+    local name=$1 expected=$2 actual=0
+    shift 2
+    run "$name" "$@" --timeout=60000 > "$scratch/$name.log" 2>&1 || actual=$?
+    cat "$scratch/$name.log"
+    [[ "$actual" = "$expected" ]] || return 1
+    if [[ "$expected" = 1 ]]; then grep -F "[\"\",\"pkg/$name.test.ts\"] took " "$scratch/$name.log"; fi
+  }
+  outside_probe hook65 1 ./hook65.test.ts & hook=$!
+  outside_probe module65 1 ./module65.test.ts & module=$!
+  outside_probe hook59 0 ./hook59.test.ts & within=$!
+  outside_probe no-rows 1 ./fast.test.ts ./no-rows.test.ts --parallel=2 & no_rows=$!
+  outside_probe overlap 1 ./overlap.test.ts & overlap=$!
+  outside_probe fake65 1 ./fake65.test.ts & fake=$!
+  status=0
+  outside_probe fast 0 ./fast.test.ts || status=1
+  outside_probe fake-fast 0 ./fake-fast.test.ts || status=1
+  for probe in "$hook" "$module" "$within" "$no_rows" "$overlap" "$fake"; do wait "$probe" || status=1; done
+  [[ "$status" = 0 ]]
+  printf '%s\n' 'Bun outside-case controls passed'
+  exit 0
+fi
+
 run seeded --test-name-pattern '^nested seeded$'
 run dollar --test-name-pattern '^dollar \$afalse body$'
 grep -F 'name="dollar $afalse"' "$scratch/dollar.xml"
@@ -133,6 +205,8 @@ if run retry --retry=1 > "$scratch/retry.log" 2>&1; then
   exit 1
 fi
 grep -F -- '--retry=1 is not allowed' "$scratch/retry.log"
+write_fake_clock fake-fast 'undefined'
+run fake-fast ./fake-fast.test.ts --timeout=60000
 printf 'test\nbun test && bun test\n' > "$runfiles/script"
 if run command > "$scratch/command.log" 2>&1; then
   echo 'the Bazel runner accepted a shell command instead of one literal Bun test' >&2

@@ -266,15 +266,21 @@ command=("$@")
 [ "${command[0]}" = bun ] && command[0]=$bun
 if [ "$junit" = true ]; then
   report=$TEST_TMPDIR/bun-case-cap-report.xml
-  if [ -e "$report" ] || [ -L "$report" ]; then
-    echo "runner.sh: private Bun report path is not fresh" >&2
+  evidence=${TEST_UNDECLARED_OUTPUTS_DIR:-$TEST_TMPDIR}/casecap
+  mkdir -p "$evidence"
+  timing_report=$evidence/bun-timings.json
+  charges=$evidence/bun-charges.jsonl
+  if [[ -e "$report" || -L "$report" || -e "$timing_report" || -L "$timing_report" || -e "$charges" || -L "$charges" ]]; then
+    echo "runner.sh: private Bun report paths are not fresh" >&2
     exit 2
   fi
   # shellcheck source=bazel/bun/case-timeout.sh
   source "${case_preload%/*}/case-timeout.sh"
   capped_command "$@" || exit $?
+  (set -o noclobber; : > "$charges")
+  printf '%s\n' "$directory" > "$evidence/bun-directory"
   command+=(--preload "$case_preload" --reporter=junit "--reporter-outfile=$report")
-  export LEGION_BUN_CAP_FILE="$caps" LEGION_BUN_CAP_ROOT="$ws"
+  export LEGION_BUN_CAP_FILE="$caps" LEGION_BUN_CAP_ROOT="$ws" LEGION_BUN_CAP_CHARGES="$charges"
 fi
 
 trap '' TERM INT HUP
@@ -290,7 +296,22 @@ if [ "$junit" = true ]; then
     # Bun applies its command, preload and file defaults while the case runs. The
     # checker applies the separate 60-second policy cap to the completed record.
     "$case_checker" --runner bun --target "$LEGION_CASE_CAP_TARGET" --caps "$caps" \
-      --bun-directory "$directory" --records "$report" || status=$?
+      --bun-directory "$directory" --bun-timings "$timing_report" --bun-charges "$charges" --records "$report" || status=$?
+  fi
+  if [[ "$bun_update_timings" = true && -n "$bun_timing_source" && -f "$timing_report" ]]; then
+    timing_status=0
+    if [[ "$bun_sharded" = true || ! -f "$bun_timing_source" ]]; then
+      cp -- "$timing_report" "$bun_timing_source" || timing_status=$?
+    else
+      "$bun" -e '
+        const [prior, fresh] = Bun.argv.slice(1);
+        const current = await Bun.file(fresh).json();
+        let hints;
+        try { hints = await Bun.file(prior).json(); } catch {}
+        await Bun.write(prior, JSON.stringify({ ...current, files: { ...hints?.files, ...current.files } }, null, 2) + "\n");
+      ' -- "$bun_timing_source" "$timing_report" || timing_status=$?
+    fi
+    if [[ "$status" = 0 ]]; then status=$timing_status; fi
   fi
   if [ -f "$report" ] && ! mv -fT -- "$report" "$XML_OUTPUT_FILE"; then
     echo "runner.sh: could not retain Bun's report at $XML_OUTPUT_FILE" >&2
