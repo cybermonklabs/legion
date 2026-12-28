@@ -3,7 +3,16 @@ import { randomUUID } from "node:crypto";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { Host } from "./host-records-host";
-import { type Json, jsonl, matching, record, rowText, text, until } from "./host-records-runtime";
+import {
+  hostRecords,
+  type Json,
+  jsonl,
+  matching,
+  record,
+  rowText,
+  text,
+  until,
+} from "./host-records-runtime";
 import type { Scenarios } from "./host-records-scenarios";
 
 const PIXEL =
@@ -154,7 +163,7 @@ async function busyNote(
         : []
     );
   const completions = async (id: string): Promise<Json[]> =>
-    jsonl(await host.stored("records")).filter(
+    hostRecords(await host.stored("records")).filter(
       (row) => row.kind === "completion" && row.payload.identity.person?.id === id
     );
   const rows = async (): Promise<Json[]> =>

@@ -34,6 +34,7 @@ import type { Relay } from "./host-records-relay-wire";
 import {
   cleanEnvironment,
   command,
+  hostRecords,
   type Json,
   jsonl,
   Process,
@@ -752,7 +753,7 @@ export class CodexHost {
     return shownRows(this.rollouts(), words);
   }
   records(): Json[] {
-    return jsonl(present(this.recordsPath));
+    return hostRecords(present(this.recordsPath));
   }
   events(): Json[] {
     return jsonl(present(join(this.proofDir, "events.jsonl"))).filter(

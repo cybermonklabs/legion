@@ -4,6 +4,7 @@ Shared process, wait, socket and evidence utilities for the [relay proof](../hos
 The caller supplies isolated paths, command environments and operation names; these utilities do not select schedules or report proof passes.
 
 `jsonl` reads complete newline-terminated JSON rows, `present` treats only a missing file as empty, and `record` appends JSONL evidence.
+`hostRecords` reads a record file as the hosts do: a line that repeats a record's `id` is the same record, written again after a save that was not confirmed.
 `jsonlFile` yields the complete rows of a file one at a time, and `writeJsonlFile` streams rows to a file, for evidence that is too large to hold in memory.
 `eligible`, `rowText` and `matching` count Claude conversation rows without accepting sidechains, summaries or tool results as user input.
 A message that comes to a busy terminal is a note of the plugin (`isMeta`), and it counts.

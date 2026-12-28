@@ -611,7 +611,7 @@ async function readSaved(host: Host, events: ReadonlyMap<string, ReplayEvent>) {
     (file) => host.saveStored("records", file),
     (row) => {
       const id = row.kind === "completion" ? (row.payload.identity.eventId as string) : undefined;
-      if (id === undefined || !events.has(id)) return;
+      if (id === undefined || !events.has(id) || records.has(row.id)) return;
       records.set(row.id, id);
       tally(completions, id);
     }

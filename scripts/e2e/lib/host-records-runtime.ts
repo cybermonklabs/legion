@@ -28,6 +28,9 @@ export function jsonl(raw: string): Json[] {
         .filter((line) => line.trim() !== "")
         .map((line) => JSON.parse(line));
 }
+export function hostRecords(raw: string): Json[] {
+  return [...new Map(jsonl(raw).map((row) => [row.id as string, row])).values()];
+}
 export async function* jsonlFile(path: string): AsyncGenerator<Json> {
   const decoder = new TextDecoder();
   let pending = "";

@@ -10,7 +10,15 @@ import { PiHost, type PiRig, type PiStart } from "./host-records-pi-host";
 import { piEntries, piTag } from "./host-records-pi-rows";
 import { ownPiSchedules } from "./host-records-pi-schedules";
 import type { Relay } from "./host-records-relay-wire";
-import { command, type Json, jsonl, matching, Refusal, until } from "./host-records-runtime";
+import {
+  command,
+  hostRecords,
+  type Json,
+  jsonl,
+  matching,
+  Refusal,
+  until,
+} from "./host-records-runtime";
 import { Scenarios } from "./host-records-scenarios";
 
 export type PiContext = {
@@ -138,7 +146,7 @@ export class PiScenarios extends Scenarios {
     return completion;
   }
   async records(host: PiHost, kind: string): Promise<Json[]> {
-    return jsonl(await host.stored("records")).filter((row) => row.kind === kind);
+    return hostRecords(await host.stored("records")).filter((row) => row.kind === kind);
   }
   async outcome(host: PiHost, messageId: string, attempt = 1): Promise<Json | undefined> {
     return (await this.records(host, "completion")).findLast(

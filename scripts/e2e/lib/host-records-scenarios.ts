@@ -29,6 +29,7 @@ import { returnAndBack } from "./host-records-return";
 import { roleMessage } from "./host-records-role";
 import {
   eligible,
+  hostRecords,
   type Json,
   jsonl,
   matching,
@@ -68,7 +69,7 @@ const identityHas = (record: Json, delivery: Json) => {
   );
 };
 const completions = (raw: string, delivery: Json) =>
-  jsonl(raw).filter((row) => row.kind === "completion" && identityHas(row, delivery));
+  hostRecords(raw).filter((row) => row.kind === "completion" && identityHas(row, delivery));
 
 export class Scenarios {
   readonly hosts: Host[] = [];
