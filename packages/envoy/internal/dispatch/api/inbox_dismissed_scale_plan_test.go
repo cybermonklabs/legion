@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -13,6 +14,20 @@ import (
 
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
+
+type dismissedScaleCount struct {
+	rows    float64
+	buffers float64
+}
+
+func (c *dismissedScaleCount) add(work speedWork) {
+	c.rows += work.rows
+	c.buffers += work.buffers
+}
+
+func (c dismissedScaleCount) String() string {
+	return fmt.Sprintf("%.0f rows and %.0f buffer accesses", c.rows, c.buffers)
+}
 
 type dismissedScaleSent struct {
 	sql  string
@@ -98,6 +113,56 @@ func dismissedScaleArgs(args []any) []any {
 		break
 	}
 	return args
+}
+
+const (
+	dismissedScaleRead   = "read"
+	dismissedScaleEffect = "effect"
+)
+
+var (
+	dismissedScaleComment  = regexp.MustCompile(`(?s)--[^\n]*|/\*.*?\*/`)
+	dismissedScaleChanging = regexp.MustCompile(`(?is)\b(insert\s+into|update\s+\S+\s+set|delete\s+from|merge\s+into)\b`)
+	dismissedScaleLocking  = regexp.MustCompile(`(?is)\bfor\s+(no\s+key\s+update|update|key\s+share|share)\b|\bpg_(try_)?advisory_x?act_lock|\bpg_(try_)?advisory_lock|\bpg_notify\b|\bnextval\s*\(|\bowner_lock\s*\(`)
+)
+
+func dismissedScaleKind(sql string) (string, bool) {
+	text := strings.TrimSpace(dismissedScaleComment.ReplaceAllString(sql, " "))
+	first := strings.ToLower(strings.Fields(text + " ")[0])
+	switch first {
+	case "begin", "commit", "rollback", "set", "savepoint", "release":
+		return dismissedScaleEffect, true
+	case "insert", "update", "delete", "merge", "copy", "notify":
+		return dismissedScaleEffect, true
+	case "select", "with", "values":
+		if dismissedScaleChanging.MatchString(text) || dismissedScaleLocking.MatchString(text) {
+			return dismissedScaleEffect, true
+		}
+		return dismissedScaleRead, true
+	}
+	return "", false
+}
+
+func dismissedScalePlanNodes(t *testing.T, planJSON json.RawMessage) string {
+	t.Helper()
+	var top analyzedNode
+	if err := json.Unmarshal(planJSON, &top); err != nil {
+		t.Fatalf("decode a plan: %v", err)
+	}
+	names := []string{}
+	for _, node := range top.everyNode() {
+		names = append(names, node.name())
+	}
+	return strings.Join(names, " > ")
+}
+
+func dismissedScaleFirstLine(sql string) string {
+	for _, line := range strings.Split(sql, "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			return line
+		}
+	}
+	return ""
 }
 
 func countDismissedScale(
@@ -206,4 +271,31 @@ func dismissedScaleLiterals(t *testing.T, connection *pgx.Conn, name string, oid
 		literals = append(literals, "'"+strings.ReplaceAll(string(encoded), "'", "''")+"'::"+typeName)
 	}
 	return "(" + strings.Join(literals, ", ") + ")"
+}
+
+func explainDismissedScaleText(t *testing.T, connection *pgx.Conn, name, statement string, args []any) string {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := connection.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the explain of %s: %v", name, err)
+	}
+	defer tx.Rollback(ctx)
+	rows, err := tx.Query(ctx, "explain (analyze, buffers) "+statement, args...)
+	if err != nil {
+		t.Fatalf("explain %s as text: %v", name, err)
+	}
+	defer rows.Close()
+	lines := []string{}
+	for rows.Next() {
+		var line string
+		if err := rows.Scan(&line); err != nil {
+			t.Fatalf("scan a plan line of %s: %v", name, err)
+		}
+		lines = append(lines, line)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("explain %s as text: %v", name, err)
+	}
+	return strings.Join(lines, "\n")
 }
