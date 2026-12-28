@@ -569,6 +569,7 @@ func ancestorFilterAnswersWhatTheReaderMayRead(t *testing.T, member bool) {
 		t.Fatalf("set dead route on %s: %v", noHolderRouteIssue, err)
 	}
 	roster.set("ses_v2_live_holder", "v2-test-live")
+	placeRosterSession(t, database, "ses_v2_live_holder", corpus.PublicProject)
 
 	issues = loadStoredIssues(t, database)
 	blockers := loadIssueBlockers(t, database)
@@ -1506,6 +1507,7 @@ func TestEachV2IssueFilterReadsOnlyItsOwnRows(t *testing.T) {
 		fixture := newChangedAfterFixture(t, database, corpus)
 		roster := &fakeRoster{}
 		roster.set("ses_changed_after_live", changedAfterLiveRole)
+		placeRosterSession(t, database, "ses_changed_after_live", corpus.PublicProject)
 		rig := newV2IssueScanRig(t, database, testServerOptions{
 			envoyURL: newFakeListenerServer(t, roster), clock: clocktest.Held(), settle: pastTheRun,
 		}, false)
@@ -1848,6 +1850,7 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 		}
 	}
 	roster.set("ses_access_live", "access-live")
+	placeRosterSession(t, database, "ses_access_live", corpus.PublicProject)
 	changedCursor := corpus.ChangedAfter
 	(&changedAfterFixture{t: t, database: database}).change(paDesc, pbDesc)
 
@@ -3183,6 +3186,7 @@ func TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor(t *testing.T
 	}
 	fixture := newChangedAfterFixture(t, database, corpus)
 	roster.set("ses_changed_after_live", changedAfterLiveRole)
+	placeRosterSession(t, database, "ses_changed_after_live", corpus.PublicProject)
 
 	sent := &storetest.SentStatements{}
 	trace := &speedTrace{}

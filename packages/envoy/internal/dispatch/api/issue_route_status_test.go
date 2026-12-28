@@ -58,6 +58,18 @@ func (r *fakeRoster) listed() []map[string]any {
 	return rows
 }
 
+// placeRosterSession gives a fake roster's session a pair in project and marks the pairs filled,
+// for a fixture that holds a private project. There SessionClause admits a session with no pair
+// to no reader but itself and the server, and the current-fields rule (INFRA-7180) shows a
+// holder's state only to a reader that SessionClause admits it to, so every route the holder
+// serves reads unknown. With the pair, every reader who sees project gets the holder's state.
+func placeRosterSession(t *testing.T, database *store.Store, sessionID, project string) {
+	t.Helper()
+	seedExec(t, database, "place "+sessionID+" in "+project,
+		`insert into session_projects (session_id, project_key) values ($1, $2) on conflict do nothing`, sessionID, project)
+	seedExec(t, database, "the sessions' projects filled", `insert into session_projects_filled default values on conflict do nothing`)
+}
+
 func routeStatusServer(t *testing.T, roster *fakeRoster) (http.Handler, *store.Store) {
 	t.Helper()
 	handler, database, served := cachedRouteStatusServer(t, roster)

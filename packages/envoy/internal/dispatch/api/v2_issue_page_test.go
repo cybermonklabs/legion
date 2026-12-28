@@ -301,6 +301,9 @@ func newV2PageCorpus(t *testing.T, profile issuelistseed.Profile) v2PageCorpus {
 	roster := &fakeRoster{}
 	roster.set(v2PageLiveSession, v2PageLiveRole)
 	database, corpus := openSeededCorpus(t, profile)
+	if corpus.PrivateProject != "" {
+		placeRosterSession(t, database, v2PageLiveSession, corpus.PublicProject)
+	}
 	handler, _, served := cachedRouteStatusServerOn(t, roster, database)
 	served.deps.Clock = clocktest.New(time.Now())
 	vacuumV2PageCorpus(t, database)
