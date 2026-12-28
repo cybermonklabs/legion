@@ -8,7 +8,9 @@ body: |-
   30 seconds between two scans, and a push to the base of 1,500 pull requests would reach the
   webhook's 15-second limit. A write that another writer overtakes now reads the subscribed
   sessions and the time again before its next try, so it no longer extends the 90-second lease for
-  a session that has left.
+  a session that has left. That next try, in the listener and in Dispatch, reads the record from the
+  leader of its stream, where a replica could answer with an older one until all eight tries had
+  failed. A read of a bucket's newest value from the leader fails when the answer names another key.
 time: 2026-12-28T18:30:00Z
 custom:
   Issue: INFRA-7052

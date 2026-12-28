@@ -13,7 +13,9 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -383,5 +385,80 @@ func TestAScanThatStoredNoRenewalStillOwesTheFreshRead(t *testing.T) {
 			t.Fatalf("the scan left sequence %d, want %d: the first renewal that this listener stores owes a fresh read", r.OwedSeq, want)
 		}
 		subs[testPR] = []string{"s1"}
+	}
+}
+
+type laggingBucket struct {
+	*memBucket
+	behind map[string]memValue
+}
+
+func (b *laggingBucket) Get(key string) ([]byte, uint64, error) {
+	if v, ok := b.behind[key]; ok {
+		return slices.Clone(v.value), v.revision, nil
+	}
+	return b.memBucket.Get(key)
+}
+
+func (b *laggingBucket) Update(key string, value []byte, last uint64) (uint64, error) {
+	replaced := b.values[key]
+	revision, err := b.memBucket.Update(key, value, last)
+	if err == nil {
+		b.behind[key] = replaced
+	}
+	return revision, err
+}
+
+func TestALateSubscriberGetsItsCopyWhileReplicasAreOneWriteBehind(t *testing.T) {
+	t.Parallel()
+	now := time.Unix(100, 0)
+	listener, bucket, stream := newTestListener(staticSubscribers{testPR: {"s1", "s2"}})
+	listener.Now = func() time.Time { return now }
+	seedRecord(t, bucket, confirmedRecord(now))
+	listener.Bucket = &laggingBucket{memBucket: bucket, behind: map[string]memValue{}}
+	if err := listener.Scan(); err != nil {
+		t.Fatal(err)
+	}
+	r, _ := readRecord(t, bucket, testPR)
+	if len(stream.stored) != 1 || !slices.Contains(r.Delivered["h"], "s2") || len(r.Queued) != 0 {
+		t.Fatalf("the scan stored %d copies and left delivered %v and queued %v, want the copy for s2 stored and recorded", len(stream.stored), r.Delivered, r.Queued)
+	}
+}
+
+func TestAWriteAsksTheLeaderOnlyOnceItHasLostItsRace(t *testing.T) {
+	t.Parallel()
+	conn := testnats.Connect(t, testnats.URL(t))
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	connection := mergeConnection{conn, js}
+	if err := Open(t.Context(), connection, 1); err != nil {
+		t.Fatal(err)
+	}
+	bound := &Bound{Client: connection}
+	seedRecord(t, bound, Record{PullRequest: testPR, OwedSeq: 1})
+	asked, err := conn.SubscribeSync("$JS.API.STREAM.MSG.GET.KV_" + bus.MergeStateBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owe := func(r *Record) error { r.Owe(""); return nil }
+	if _, _, err := update(bound, testPR, false, owe); err != nil {
+		t.Fatal(err)
+	}
+	if keys := testnats.LeaderReadsBefore(t, conn, asked, bus.MergeStateBucket); len(keys) != 0 {
+		t.Errorf("a write that no other writer overtook asked the stream's leader for %v, want nothing", keys)
+	}
+	raced := &retirementRaceBucket{Bucket: bound, beforeRetire: func() {
+		if _, _, err := update(bound, testPR, false, owe); err != nil {
+			t.Error(err)
+		}
+	}}
+	r, _, err := update(raced, testPR, false, owe)
+	if err != nil || r.OwedSeq != 4 {
+		t.Fatalf("the write that lost its race left sequence %d (%v), want 4", r.OwedSeq, err)
+	}
+	if keys := testnats.LeaderReadsBefore(t, conn, asked, bus.MergeStateBucket); !slices.Equal(keys, []string{Key(testPR)}) {
+		t.Errorf("a write that lost one race asked the stream's leader for %v, want its record once", keys)
 	}
 }

@@ -13,8 +13,11 @@ import (
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
 
+// Bucket stores the merge-state records. Get may answer from a replica that has not got the last
+// write yet, and GetFromLeader asks the leader of the bucket's stream.
 type Bucket interface {
 	Get(key string) (value []byte, revision uint64, err error)
+	GetFromLeader(key string) (value []byte, revision uint64, err error)
 	Create(key string, value []byte) (uint64, error)
 	Update(key string, value []byte, last uint64) (uint64, error)
 	Delete(key string, revision uint64) error
@@ -27,8 +30,10 @@ var ErrUnchanged = errors.New("mergestate: unchanged")
 
 func update(b Bucket, p PullRequest, create bool, change func(*Record) error) (Record, bool, error) {
 	key := Key(p)
+	read := b.Get
 	for range updateAttempts {
-		value, revision, err := b.Get(key)
+		value, revision, err := read(key)
+		read = b.GetFromLeader
 		var r Record
 		switch {
 		case errors.Is(err, nats.ErrKeyNotFound):
@@ -93,8 +98,13 @@ type KV struct {
 
 const scanIdle = 5 * time.Second
 
-func (k KV) Get(key string) ([]byte, uint64, error) {
-	entry, err := k.KV.Get(key)
+func (k KV) Get(key string) ([]byte, uint64, error) { return valueOf(k.KV.Get(key)) }
+
+func (k KV) GetFromLeader(key string) ([]byte, uint64, error) {
+	return valueOf(k.KV.GetFromLeader(context.Background(), key))
+}
+
+func valueOf(entry nats.KeyValueEntry, err error) ([]byte, uint64, error) {
 	if err != nil {
 		return nil, 0, err
 	}

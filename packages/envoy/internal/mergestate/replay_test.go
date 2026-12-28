@@ -688,6 +688,8 @@ func (b *memBucket) Get(key string) ([]byte, uint64, error) {
 	return slices.Clone(v.value), v.revision, nil
 }
 
+func (b *memBucket) GetFromLeader(key string) ([]byte, uint64, error) { return b.Get(key) }
+
 func (b *memBucket) Create(key string, value []byte) (uint64, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
