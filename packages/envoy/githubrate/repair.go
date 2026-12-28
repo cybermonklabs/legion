@@ -77,7 +77,7 @@ func (c *Counter) seeLocked(key window, bucket Bucket, now time.Time) {
 	if c.live == nil {
 		c.live = map[window][]observation{}
 	}
-	c.live[key] = append(c.live[key], observation{used: bucket.Used, limit: bucket.Limit, reset: bucket.Reset, at: now})
+	c.live[key] = append([]observation(nil), observation{used: bucket.Used, limit: bucket.Limit, reset: bucket.Reset, at: now})
 }
 
 // sweepLocked drops, for every installation's counter, the observations whose reset has passed at
