@@ -135,7 +135,14 @@ function ProjectPageContent({ finishedPages }: { finishedPages?: FinishedIssuePa
     ...projectAsksWaitingCountQuery(projectKey ?? ""),
     enabled: human && projectKey !== undefined,
   }).data;
-  const projects = useQuery(projectsQuery());
+  const projects = useQuery({
+    ...projectsQuery(),
+    refetchOnMount: (query) =>
+      finishedPages !== undefined &&
+      query.state.data?.some(({ key }) => key === projectKey) === false
+        ? "always"
+        : true,
+  });
   const project = projects.data?.find((candidate) => candidate.key === route?.project);
   const sources = useQuery({
     ...projectArchitectureSourcesQuery(projectKey ?? ""),
@@ -185,7 +192,10 @@ function ProjectPageContent({ finishedPages }: { finishedPages?: FinishedIssuePa
   if (standaloneAccess) {
     return <ProjectAccessPanel key={route.project} project={route.project} standalone />;
   }
-  if (projects.isPending) {
+  if (
+    projects.isPending ||
+    (finishedPages !== undefined && project === undefined && projects.isFetching)
+  ) {
     return <p className={textMutedOnCanvas}>Loading project…</p>;
   }
   if (projects.isError) {

@@ -638,6 +638,14 @@ func TestFinishedPlansKeepSelectionsAndPageTheirIssues(t *testing.T) {
 			"tasks": []map[string]any{{"id": "default", "steps": steps}},
 		})
 	}
+	tag, err := database.Pool.Exec(t.Context(), `
+		update workflow_tuples set at = $2 where seq = (
+			select max(seq) from workflow_tuples
+			where from_kind = 'plan' and from_id = $1 and kind = 'tasks' and asserted
+		)`, id, at(0))
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("set the later selection's earlier clock: rows=%d err=%v", tag.RowsAffected(), err)
+	}
 	recordRuns(t, handler, "LEG", old,
 		run{"step", "implementer", 1, new(at(1)), new(at(2)), "failed"},
 		run{"step", "implementer", 1, new(at(2)), new(at(4)), "passed"},

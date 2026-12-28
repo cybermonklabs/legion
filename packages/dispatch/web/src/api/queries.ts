@@ -16,6 +16,7 @@ import {
   ApiError,
   api,
   isFinalGitHubProxyError,
+  isReadRefusal,
   REFERENCE_TARGETS_MAX,
   REFERENCE_TARGETS_MAX_QUERY_CHARS,
 } from "./client";
@@ -405,6 +406,7 @@ export const projectPlansQuery = (project: string, offset: number) =>
   queryOptions({
     queryKey: ["project-plans", project, offset],
     queryFn: ({ signal }) => api.listProjectPlans(project, offset, signal),
+    retry: (count, error) => !isReadRefusal(error) && queryRetry(count, error),
   });
 
 export const projectDefaultAssigneesQuery = () =>

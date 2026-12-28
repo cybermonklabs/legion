@@ -19,7 +19,7 @@ import { answerRequests } from "../../__tests__/network";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { ApiError, api, notOfferedYetError } from "../../api/client";
 import { membersQuery, projectAsksWaitingCountQuery } from "../../api/queries";
-import { queryRetry } from "../../api/query-client";
+import { APP_QUERY_DEFAULTS, queryRetry } from "../../api/query-client";
 import type { ArchitectureSource, IssueSummary } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -64,7 +64,8 @@ function renderPage(
   blockedOnYou = 0,
   sources: ArchitectureSource[] | ApiError | "pending" = [],
   memberKind: "full" | "restricted" = "full",
-  beforeMe?: () => void | Promise<void>
+  beforeMe?: () => void | Promise<void>,
+  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
 ) {
   const { list: boardIssues } = answerBoardReads([]);
   answerRequests(http.get("/api/v1/issues", () => Response.json([])));
@@ -109,7 +110,6 @@ function renderPage(
   const getArchitecture = spyOn(api, "getArchitecture").mockImplementation(
     () => Promise.withResolvers<never>().promise
   );
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const entries = typeof path === "string" ? [path] : [...path];
   const view = render(
     <MemoryRouter initialEntries={entries} initialIndex={entries.length - 1}>
@@ -235,6 +235,75 @@ test("reopening Finished aborts the pending answer from the previous visit", asy
     expect(reads).toBe(2);
   } finally {
     releaseFirst.resolve();
+    page.restore();
+  }
+});
+
+test.each([
+  [403, "PROJECT_ACCESS_REQUIRED"],
+  [404, "PROJECT_NOT_FOUND"],
+] as const)("an open Finished page clears its content on the first %i", async (status, code) => {
+  let reads = 0;
+  const heldRetry = Promise.withResolvers<void>();
+  answerRequests(
+    http.get("/api/v2/projects/CORE/plans", async () => {
+      reads++;
+      if (reads === 1) {
+        return Response.json({ items: [], limit: 50, offset: 0, total: 0 });
+      }
+      if (reads > 2) await heldRetry.promise;
+      return Response.json({ code, error: "Project not found" }, { status });
+    })
+  );
+  const client = new QueryClient({ defaultOptions: { queries: APP_QUERY_DEFAULTS } });
+  const page = renderPage(
+    "/projects/CORE/finished",
+    undefined,
+    "alice",
+    0,
+    [],
+    "full",
+    undefined,
+    client
+  );
+  try {
+    await screen.findByRole("heading", { name: "Core" });
+    await screen.findByRole("table", { name: "Finished issues" });
+    act(() => {
+      void client.invalidateQueries({ queryKey: ["project-plans", "CORE"] });
+    });
+    await screen.findByRole("heading", { name: "Page not found" }, { timeout: 1500 });
+    expect(screen.queryByRole("heading", { name: "Core" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("table", { name: "Finished issues" })).not.toBeInTheDocument();
+    expect(reads).toBe(2);
+  } finally {
+    heldRetry.resolve();
+    page.restore();
+  }
+});
+
+test("Finished opens a newly readable project missing from the warm directory", async () => {
+  answerRequests(
+    http.get("/api/v2/projects/CORE/plans", () =>
+      Response.json({ items: [], limit: 50, offset: 0, total: 0 })
+    )
+  );
+  const client = new QueryClient({ defaultOptions: { queries: APP_QUERY_DEFAULTS } });
+  client.setQueryData(["projects"], []);
+  const page = renderPage(
+    "/projects/CORE/finished",
+    undefined,
+    "alice",
+    0,
+    [],
+    "full",
+    undefined,
+    client
+  );
+  try {
+    await screen.findByRole("heading", { name: "Core" }, { timeout: 1500 });
+    await screen.findByRole("table", { name: "Finished issues" });
+  } finally {
     page.restore();
   }
 });

@@ -354,7 +354,7 @@ func ProjectPlans(ctx context.Context, q store.Queryer, project string, window W
 		select (select count(*) from kept), (select count(*) from finished),
 			l.key, l.title, l.closed_at, n.kind, n.id, n.attributes, n.made_by, n.made_at,
 			case when n.kind = '`+KindPlan+`' then (
-				select json_agg(json_build_object('kind', v.kind, 'value', v.to_id, 'at', v.at) order by v.seq)
+				select json_agg(json_build_object('kind', v.kind, 'value', v.to_id) order by v.seq)
 				from workflow_tuples v
 				where v.from_kind = n.kind and v.from_id = n.id and v.to_kind = '`+KindValue+`' and v.asserted
 					and v.kind in ('`+AttributeSource+`', '`+AttributeArtifactID+`', '`+AttributeVersion+`', '`+AttributeTasks+`')
@@ -371,14 +371,14 @@ func ProjectPlans(ctx context.Context, q store.Queryer, project string, window W
 	}
 	defer rows.Close()
 
-	// gathering is one finished issue as its rows build it: its answer, its runs and its newest
-	// plan with the moment that plan's node was made, the two folded into the answer once every row
-	// is read.
+	type planHistory struct {
+		node       MadePlan
+		selections []Plan
+	}
 	type gathering struct {
 		issue IssuePlan
 		runs  []Step
-		plan  *MadePlan
-		plans []MadePlan
+		plans []planHistory
 	}
 	var issues []gathering
 	var read PlansRead
@@ -410,14 +410,11 @@ func ProjectPlans(ctx context.Context, q store.Queryer, project string, window W
 				return PlansRead{}, err
 			}
 			current := MadePlan{Plan: plan, Made: *made}
-			if current.newerThan(last.plan) {
-				last.plan = &current
-			}
-			selections, err := recordedPlanSelections(current, selectionTuples)
+			selections, err := recordedPlanSelections(plan, selectionTuples)
 			if err != nil {
 				return PlansRead{}, err
 			}
-			last.plans = append(last.plans, selections...)
+			last.plans = append(last.plans, planHistory{node: current, selections: selections})
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -427,12 +424,12 @@ func ProjectPlans(ctx context.Context, q store.Queryer, project string, window W
 	read.Issues = make([]IssuePlan, 0, len(issues))
 	for _, gathered := range issues {
 		issue := gathered.issue
-		if gathered.plan != nil {
-			issue.Plan = &gathered.plan.Plan
+		slices.SortFunc(gathered.plans, func(a, b planHistory) int { return b.node.compare(a.node) })
+		if len(gathered.plans) != 0 {
+			issue.Plan = &gathered.plans[0].node.Plan
 		}
-		slices.SortStableFunc(gathered.plans, func(a, b MadePlan) int { return b.compare(a) })
-		for _, selection := range gathered.plans {
-			issue.Plans = append(issue.Plans, selection.Plan)
+		for _, history := range gathered.plans {
+			issue.Plans = append(issue.Plans, history.selections...)
 		}
 		slices.SortFunc(gathered.runs, compareRuns)
 		// The runs come in the order of their generation, so a run of a newer generation than the
@@ -499,20 +496,19 @@ func (candidate MadePlan) compare(other MadePlan) int {
 		cmp.Compare(candidate.Plan.ID, other.Plan.ID))
 }
 
-func recordedPlanSelections(current MadePlan, history []byte) ([]MadePlan, error) {
+func recordedPlanSelections(current Plan, history []byte) ([]Plan, error) {
 	var tuples []struct {
-		Kind  string    `json:"kind"`
-		Value string    `json:"value"`
-		At    time.Time `json:"at"`
+		Kind  string `json:"kind"`
+		Value string `json:"value"`
 	}
 	if history != nil {
 		if err := json.Unmarshal(history, &tuples); err != nil {
-			return nil, fmt.Errorf("decode the selection history of plan %s: %w", current.Plan.ID, err)
+			return nil, fmt.Errorf("decode the selection history of plan %s: %w", current.ID, err)
 		}
 	}
-	plan := current.Plan
+	plan := current
 	plan.Source, plan.Document, plan.Tasks = "", nil, nil
-	var selections []MadePlan
+	var selections []Plan
 	var artifact string
 	var version int
 	for _, tuple := range tuples {
@@ -535,18 +531,17 @@ func recordedPlanSelections(current MadePlan, history []byte) ([]MadePlan, error
 			if version > 0 && artifact != "" {
 				plan.Document = &PlanDocument{ArtifactID: artifact, Version: version}
 			}
-			selection := MadePlan{Plan: plan, Made: tuple.At}
-			if last := len(selections) - 1; last >= 0 && samePlanSelection(selections[last].Plan, plan) {
-				selections[last].Plan = plan
+			if last := len(selections) - 1; last >= 0 && samePlanSelection(selections[last], plan) {
+				selections[last] = plan
 			} else {
-				selections = append(selections, selection)
+				selections = append(selections, plan)
 			}
 		}
 	}
 	if len(selections) == 0 {
-		return []MadePlan{current}, nil
+		return []Plan{current}, nil
 	}
-	selections[len(selections)-1].Plan = current.Plan
+	selections[len(selections)-1] = current
 	slices.Reverse(selections)
 	return selections, nil
 }

@@ -112,6 +112,7 @@ test("Steps links each attempt to its recorded session even when the agent names
             session: "omp:replacement-actor",
           }),
           record({ id: "unrecorded", agent: "parser-worker", attempt: 3, session: "" }),
+          record({ id: "legacy", agent: "parser-worker", attempt: 4, session: "worker/one" }),
         ],
         task: "default",
       },
@@ -119,8 +120,10 @@ test("Steps links each attempt to its recorded session even when the agent names
   }));
   try {
     const table = await screen.findByRole("table", { name: "Steps of task default" });
-    const [, original, replacement, unrecorded] = within(table).getAllByRole("row");
-    if (!original || !replacement || !unrecorded) throw new Error("Expected three attempt rows");
+    const [, original, replacement, unrecorded, legacy] = within(table).getAllByRole("row");
+    if (!original || !replacement || !unrecorded || !legacy) {
+      throw new Error("Expected four attempt rows");
+    }
     expect(within(original).getByRole("link", { name: "parser-worker" })).toHaveAttribute(
       "href",
       "/agents/omp%3Aoriginal-actor/live"
@@ -131,6 +134,8 @@ test("Steps links each attempt to its recorded session even when the agent names
     );
     expect(within(unrecorded).getByText("parser-worker")).toBeInTheDocument();
     expect(within(unrecorded).queryByRole("link")).not.toBeInTheDocument();
+    expect(within(legacy).getByText("parser-worker")).toHaveAttribute("title", "worker/one");
+    expect(within(legacy).queryByRole("link")).not.toBeInTheDocument();
   } finally {
     tab.restore();
   }
