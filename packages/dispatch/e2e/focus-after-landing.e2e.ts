@@ -51,7 +51,7 @@ import {
 } from "./inbox-threads";
 import { answerTo, pendingWrites, runClockUntil } from "./keyed-writes";
 import { sql } from "./psql";
-import { PHONE_LAYOUT_WIDTH, SPLIT_WIDTH } from "./reading-pane";
+import { isPhone, PHONE_LAYOUT_WIDTH, SPLIT_WIDTH } from "./reading-pane";
 import { sqlLiteral } from "./seed";
 import { settledState } from "./settled";
 import { expect, type Locator, type Page, type Route, test } from "./test";
@@ -698,7 +698,11 @@ async function openThreadChange(page: Page, at: ChangeIn): Promise<ThreadChange>
   const box = form.getByLabel("Your answer");
   await box.fill(CHANGED_WORDS);
   await expect(box).toHaveValue(CHANGED_WORDS);
-  const moveToInbox = inboxPane(page).getByRole("button", { name: /^Move to Inbox/ });
+  const item = isPhone(page) ? readingView(page) : inboxPane(page);
+  const moveToInbox = item.getByRole("button", {
+    includeHidden: isPhone(page),
+    name: /^Move to Inbox/,
+  });
   await expect(
     moveToInbox,
     "the column shows Done's dismissed thread with its Move to Inbox, and no Inbox row has one"

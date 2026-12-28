@@ -102,6 +102,7 @@ import { ReferenceHostIs } from "../refs/reference-host";
 import { EMPTY_CUT, WHOLE_TEXT } from "../refs/task-comments";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
 import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
+import { BackgroundResult } from "./BackgroundResult";
 import { AGENT_EVENT_PART, type AgentEventData } from "./conversation";
 import { readDispatchMarks, turnKey } from "./dispatch-marks";
 import { FittedTextarea } from "./FittedTextarea";
@@ -270,7 +271,19 @@ function eventPreviewEnd(body: string): number {
   return end > 0 && (body.codePointAt(end - 1) ?? 0) > 0xffff ? end - 1 : end;
 }
 
-const EventPart: DataMessagePartComponent<AgentEventData> = ({ data: { body, code, source } }) => {
+const EventPart: DataMessagePartComponent<AgentEventData> = ({ data }) =>
+  data.backgroundJobs === undefined ? (
+    <GenericEventPart data={data} />
+  ) : (
+    <BackgroundResult
+      body={data.body}
+      jobsTruncated={data.backgroundJobsTruncated}
+      jobs={data.backgroundJobs}
+      source={data.source}
+    />
+  );
+
+function GenericEventPart({ data: { body, code, source } }: { data: AgentEventData }): ReactNode {
   const [expanded, setExpanded] = useState(false);
   const bodyId = useId();
   const previewEnd = eventPreviewEnd(body);
@@ -318,7 +331,7 @@ const EventPart: DataMessagePartComponent<AgentEventData> = ({ data: { body, cod
       ) : null}
     </>
   );
-};
+}
 
 const EVENT_PARTS = { data: { by_name: { [AGENT_EVENT_PART]: EventPart } } };
 

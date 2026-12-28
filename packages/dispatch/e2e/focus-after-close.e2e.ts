@@ -8,7 +8,15 @@ import { setLiveSessions } from "./agents";
 import { baseUrl, createIssue, createProject, listMyReplies, userHeaders } from "./api";
 import { tabTo } from "./focus";
 import { holdRequests } from "./held-press";
-import { inboxList, inboxPane, inboxRow, paneScroller, readingView, selectRow } from "./inbox-pane";
+import {
+  headControls,
+  inboxList,
+  inboxPane,
+  inboxRow,
+  paneScroller,
+  readingView,
+  selectRow,
+} from "./inbox-pane";
 import { replyRowId, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
 import { openIssueDetails } from "./issue-details";
 import { PHONE_LAYOUT_WIDTH, SPLIT_WIDTH } from "./reading-pane";
@@ -200,7 +208,7 @@ for (const action of ["Dismiss", "Move to Inbox"] as const) {
         const held = await holdRequests(page, "POST", new RegExp(`${dismissPath}$`));
         try {
           if (inReadingView) {
-            const button = view.locator(`[data-inbox-dismiss="${id}"]`);
+            const button = (await headControls(page)).locator(`[data-inbox-dismiss="${id}"]`);
             await expect(button, `${label}: reading view action`).toHaveText(action);
             await button.press("Enter");
           } else {
