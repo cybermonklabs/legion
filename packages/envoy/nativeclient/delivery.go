@@ -122,7 +122,7 @@ func (r *row) next() (word *Word, started *entry, given uint64, rest time.Durati
 			}
 		}
 	}
-	if !r.flows || r.anew {
+	if !r.flows || r.anew || r.hushed > 0 {
 		return nil, nil, 0, 0
 	}
 	calls := 0

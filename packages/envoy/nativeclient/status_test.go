@@ -774,3 +774,41 @@ func TestAReleaseThatIsOwedWithoutRightsSaysSo(t *testing.T) {
 		}
 	})
 }
+
+func TestAWaitThatIsOverDoesNotCountForALaterHold(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		r.host.answers = func(*given) *nativeclient.Answer { return nil }
+		r.svc.store(reviewer, "one")
+		r.svc.treat = func(q request, n int) *treatment {
+			if q.Verb == native.RoleCallVerbReceipt && n == 1 {
+				return &treatment{answer: unavailable(q.Verb, 20*time.Second)}
+			}
+			return nil
+		}
+		r.start(t)
+		after(10 * time.Second)
+		r.host.answer(r.host.open(reviewer)[0], nativeclient.Handled)
+		after(time.Second)
+		silent := true
+		r.svc.with(func() { delete(r.svc.leases, reviewer) })
+		r.svc.treat = func(q request, _ int) *treatment {
+			switch {
+			case silent && q.Verb == native.RoleCallVerbClaim:
+				return &treatment{loseRequest: true}
+			case q.Verb == native.RoleCallVerbReceipt:
+				return &treatment{delay: 3 * time.Second}
+			}
+			return nil
+		}
+		after(30 * time.Minute)
+		wantHeard(t, r, reviewer, nativeclient.WordHeld, nativeclient.WordStill)
+		r.svc.with(func() { silent = false })
+		after(5 * time.Minute)
+		wantHeard(t, r, reviewer, nativeclient.WordHeld, nativeclient.WordStill, nativeclient.WordMoves)
+		if left := r.svc.unread(reviewer); left > 0 {
+			t.Errorf("%d messages are left, want none", left)
+		}
+	})
+}

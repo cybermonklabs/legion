@@ -277,6 +277,11 @@ func (h *holder) decided(c *call, v verdict) {
 	}
 	older := c.verb == native.RoleCallVerbClaim && c.wish != h.wish || h.force && c.why != beforeForce
 	switch {
+	case older && v.do == hold:
+		if v.epoch > h.dead {
+			h.have(v.epoch, h.now())
+		}
+		return
 	case v.do == hold, v.do == forbid, v.do == giveUp:
 	case older:
 		return

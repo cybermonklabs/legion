@@ -1438,3 +1438,44 @@ func TestCase_E3_TheReceiptsTakeTheirTimeOnANewConnection(t *testing.T) {
 		})
 	}
 }
+
+func TestCase_E3_NoMessageStartsAfterTheRelease(t *testing.T) {
+	t.Parallel()
+	for name, gone := range map[string]func(*rig){
+		"release":   func(r *rig) { r.Release(reviewer) },
+		"hand back": func(r *rig) { r.HandBack(reviewer) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			late := 0
+			const plays = 50
+			for range plays {
+				synctest.Test(t, func(t *testing.T) {
+					r := newRig(t, reviewer)
+					for i := range 20 {
+						r.svc.store(reviewer, fmt.Sprint("m", i))
+					}
+					began := 0
+					r.host.answers = func(*given) *nativeclient.Answer {
+						if began++; began == 1 {
+							gone(r)
+						}
+						return &nativeclient.Handled
+					}
+					r.start(t)
+					after(10 * time.Minute)
+					late += began - 1
+					if left := r.svc.unread(reviewer); left != 20-began {
+						t.Errorf("the host has handled %d of 20 messages, and %d are left", began, left)
+					}
+					if l := r.svc.leaseOf(reviewer); tenureMine(l) {
+						t.Errorf("the session still holds the role: %+v", l)
+					}
+				})
+			}
+			if late > 0 {
+				t.Errorf("in %d plays the host gets %d messages of the role after it gave the role up", plays, late)
+			}
+		})
+	}
+}

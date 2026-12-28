@@ -368,7 +368,13 @@ func (h *holder) knowsHolder() {
 
 func (h *holder) hold(epoch uint64, now time.Time) {
 	h.knowsHolder()
-	h.previous, h.pends, h.forbidden, h.claimDue = "", 0, false, false
+	h.claimDue = false
+	h.have(epoch, now)
+}
+
+func (h *holder) have(epoch uint64, now time.Time) {
+	h.askLoss, h.lossBy, h.pending = false, time.Time{}, false
+	h.previous, h.pends, h.forbidden = "", 0, false
 	delete(h.silent, native.RoleCallVerbRead)
 	if h.held && h.epoch == epoch && !h.leaseless {
 		h.tell(Word{Kind: WordHeld})
@@ -389,7 +395,7 @@ func (h *holder) leased(epoch uint64, now time.Time) {
 	h.epoch, h.leaseless = epoch, false
 	for _, c := range h.ends {
 		c.again(now)
-		if !c.paused {
+		if !h.pauses[c.key].until.After(now) {
 			c.since = time.Time{}
 		}
 	}
@@ -493,7 +499,9 @@ func (h *holder) forbid(now time.Time) {
 	if held {
 		h.release(epoch, now)
 	}
-	h.tellForbidden()
+	if h.wanted {
+		h.tellForbidden()
+	}
 }
 
 func (h *holder) tellForbidden() {
@@ -677,18 +685,22 @@ func (h *holder) claimed(byForce bool) {
 		h.releaseMode = native.RoleReleaseModeRelease
 	}
 	h.asked = true
-	if byForce || h.forced {
+	open := h.claims()
+	if byForce || h.forced || open {
 		h.wish++
 		h.forced, h.force, h.seen, h.seenRead, h.askBlind = byForce, byForce, nil, false, false
 	}
-	if !byForce && h.hasLease() && h.releasing == 0 {
-		h.asked = h.link == nil || h.claims()
-		h.tell(Word{Kind: WordHeld})
+	if byForce {
 		return
 	}
-	if !byForce && !h.claims() {
-		h.claimSoon(now, routine)
+	if h.hasLease() && h.releasing == 0 {
+		h.tell(Word{Kind: WordHeld})
+		if !open {
+			h.asked = h.link == nil
+			return
+		}
 	}
+	h.claimSoon(now, routine)
 }
 
 func (h *holder) claims() bool {
@@ -775,6 +787,7 @@ func (h *holder) connected(l *link, changed bool) {
 	if changed {
 		h.rightsAt, h.forbidden = now, false
 	}
+	h.takeAnswers(now)
 	if c := h.asking; c != nil {
 		switch {
 		case c.blind && !c.went.IsZero():
@@ -793,7 +806,6 @@ func (h *holder) connected(l *link, changed bool) {
 		}
 	}
 	h.askLoss = h.stopLosing() || h.askLoss
-	h.takeAnswers(now)
 	for _, c := range h.ends {
 		c.again(now)
 		if by := now.Add(h.s.times.Repeat); !h.due(c).After(now) && by.After(h.releaseBy) {

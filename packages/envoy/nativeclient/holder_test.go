@@ -121,3 +121,22 @@ func TestAReleaseTakesBackTheWordsOfItsHold(t *testing.T) {
 		t.Errorf("the host hears %q, want %q", said, want)
 	}
 }
+
+func TestAnAnswerThatIsNotTakenInGoesBeforeAReleaseThatIsOut(t *testing.T) {
+	t.Parallel()
+	h, now := loneHolder(), time.Now()
+	h.held, h.epoch = true, 7
+	h.row.flow()
+	h.row.add(nil, []*entry{{id: "one", order: 2, item: Item{Copy: &Copy{ID: "one"}}}}, false)
+	_, started, given, _ := h.row.next()
+	h.release(7, now.Add(-time.Minute))
+	h.asking = h.nextAsk(now)
+	if h.asking == nil || h.asking.verb != native.RoleCallVerbRelease {
+		t.Fatalf("the call after the bound is %+v, want the release", h.asking)
+	}
+	h.row.answer(started, given, Handled)
+	h.connected(&link{}, false)
+	if c := h.asking; c != nil {
+		t.Errorf("a %s goes again on the new connection beside the receipt of what the host had handled before it came", c.verb)
+	}
+}

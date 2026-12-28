@@ -1077,3 +1077,25 @@ func TestARoleComesBackBesideAReleaseThatIsToldToWait(t *testing.T) {
 		tenureCount(t, r, native.RoleCallVerbRelease, planner, 1)
 	})
 }
+
+func TestAHostThatGaveTheRoleUpHearsNoRefusal(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		r.start(t)
+		after(10 * time.Second)
+		r.svc.treat = func(q request, _ int) *treatment {
+			if q.Verb == native.RoleCallVerbRead {
+				return &treatment{delay: time.Second, answer: leaseAnswer(native.RoleLeaseRead{Result: native.LeaseResultNotAllowed})}
+			}
+			return nil
+		}
+		r.svc.await(native.RoleCallVerbRead, reviewer, 1, 100*time.Millisecond)
+		r.Release(reviewer)
+		after(5 * time.Minute)
+		wantHeard(t, r, reviewer, nativeclient.WordHeld)
+		if l := r.svc.leaseOf(reviewer); tenureMine(l) {
+			t.Errorf("the session still holds the role: %+v", l)
+		}
+	})
+}
