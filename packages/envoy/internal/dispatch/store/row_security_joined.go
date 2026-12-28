@@ -13,12 +13,23 @@ import (
 const (
 	joinedFunctions   = "20261227143659_joined_row_security_functions"
 	joinedRowSecurity = "20261227143700_joined_row_security"
+	eventKeyFunctions = "20261228150000_event_keys_source_rule"
+	issueCopyStamps   = "20261228150001_issue_copy_stamps"
 )
 
 const joinedRowSecurityHeader = `-- The stamps, the propagation and the owner-run readers of every surface, from one registry. The content stages installed
 -- those that their own registry knew, and this replaces each one that differs. A row that was written to a table without a
 -- stamp holds no keys until the key fill, and the fills whose progress ends in _joined_retained and _joined_sources repair
 -- the rows that a content stage stamped.
+set local lock_timeout = '500ms';
+`
+
+const eventKeyFunctionsHeader = `-- Each function searches events as the owner and holds the policy of events in its own text. This is the policy that also
+-- reads the rule of the repository that an event is about, so a request gets no event here that the table withholds.
+`
+
+const issueCopyStampsHeader = `-- Both tables repeat the project of an issue, and a request reads their rows by it. The stamp takes it from the issue, so a
+-- writer that names another project cannot show a row to that project's readers.
 set local lock_timeout = '500ms';
 `
 
@@ -117,6 +128,16 @@ func registryObjects() ([]string, map[string]string, error) {
 
 // joinedObjects renders each function and trigger of classes, a function before those that call it.
 func joinedObjects(classes RowSecurityList) ([]string, map[string]string, error) {
+	return renderedObjects(classes, rowSecurityGoingLocksSQL, RowSecurityTextSearchSQL, RowSecurityBlockAnchorSQL, RowSecurityStatusCommentsSQL,
+		RowSecurityEventKeySQL, RowSecurityKeyLookupSQL)
+}
+
+// writtenObjects renders those of joinedObjects that a write runs. The others answer a request.
+func writtenObjects(classes RowSecurityList) ([]string, map[string]string, error) {
+	return renderedObjects(classes, rowSecurityGoingLocksSQL)
+}
+
+func renderedObjects(classes RowSecurityList, renders ...func(RowSecurityList) (string, error)) ([]string, map[string]string, error) {
 	if err := classes.refuseMissingSources(); err != nil {
 		return nil, nil, err
 	}
@@ -130,10 +151,7 @@ func joinedObjects(classes RowSecurityList) ([]string, map[string]string, error)
 	}
 	var sql strings.Builder
 	sql.WriteString(keys + statements.Stamps)
-	for _, render := range []func(RowSecurityList) (string, error){
-		rowSecurityGoingLocksSQL, RowSecurityTextSearchSQL, RowSecurityBlockAnchorSQL, RowSecurityStatusCommentsSQL, RowSecurityEventKeySQL,
-		RowSecurityKeyLookupSQL,
-	} {
+	for _, render := range renders {
 		rendered, err := render(classes)
 		if err != nil {
 			return nil, nil, err
@@ -218,6 +236,24 @@ func (l RowSecurityList) reversedTableMigrations(stage tableStage, up, down map[
 	return migrations, nil
 }
 
+// closedPolicies is the SQL that takes the policies of name away and ends its row security.
+func closedPolicies(classes RowSecurityList, name string) (string, error) {
+	policies, err := rowSecurityPolicies(classes, name)
+	if err != nil {
+		return "", err
+	}
+	relation := pgx.Identifier{"public", name}.Sanitize()
+	var sql strings.Builder
+	for _, policy := range slices.Backward(policies) {
+		fmt.Fprintf(&sql, "drop policy %s on %s;\n", policy.Name, relation)
+	}
+	fmt.Fprintf(&sql, "alter table only %s disable row level security;\n", relation)
+	if classes[name].Class == RowSecurityServer {
+		fmt.Fprintf(&sql, "grant select, insert, update, delete on %s to %s, %s;\n", relation, RequestRole, OpenRole)
+	}
+	return sql.String(), nil
+}
+
 // windowCheckVersionsSQL gives a row of the two tables a new version where a column of its checks is written, and not
 // where a stamp or a fill writes its keys.
 const windowCheckVersionsSQL = `create or replace trigger pull_request_window_checks_version
@@ -236,8 +272,8 @@ create or replace trigger pull_request_event_window_checks_version
   for each row execute function public.pull_request_window_checks_version();
 `
 
-// RowSecurityJoinedMigrations renders each function and trigger of the registry that no migration before them holds. Each
-// Down restores the text that its Up replaced.
+// RowSecurityJoinedMigrations renders each function and trigger that a write runs and that no migration before them holds.
+// Each Down restores the text that its Up replaced.
 func RowSecurityJoinedMigrations() ([]RowSecurityMigration, error) {
 	return rowSecurityJoinedMigrations(migrationFiles)
 }
@@ -247,7 +283,7 @@ func rowSecurityJoinedMigrations(files fs.FS) ([]RowSecurityMigration, error) {
 	if err != nil {
 		return nil, err
 	}
-	names, texts, err := joinedObjects(repositoryEventRegistry)
+	names, texts, err := writtenObjects(repositoryEventRegistry)
 	if err != nil {
 		return nil, err
 	}
@@ -255,4 +291,33 @@ func rowSecurityJoinedMigrations(files fs.FS) ([]RowSecurityMigration, error) {
 	migrations := stampMigrations(joinedFunctions, joinedRowSecurity, joinedRowSecurityHeader, changed+windowCheckVersionsSQL, windowCheckVersionsDownSQL+restored)
 	migrations[len(migrations)-1].Up += "insert into public.backlink_pending (kind, key) values ('everything', '');\n"
 	return migrations, nil
+}
+
+// RowSecurityRequestMigrations renders, above every other stage, each function and trigger of the registry that no migration
+// before them holds: the functions that a request asks for events, and the stamps of issueCopies. Each Down restores the
+// text that its Up replaced.
+func RowSecurityRequestMigrations() ([]RowSecurityMigration, error) {
+	return rowSecurityRequestMigrations(migrationFiles)
+}
+
+func rowSecurityRequestMigrations(files fs.FS) ([]RowSecurityMigration, error) {
+	installed, _, err := installedObjects(files, eventKeyFunctions)
+	if err != nil {
+		return nil, err
+	}
+	names, texts, err := registryObjects()
+	if err != nil {
+		return nil, err
+	}
+	written, _, err := writtenObjects(RowSecurityClasses)
+	if err != nil {
+		return nil, err
+	}
+	asked := slices.DeleteFunc(names, func(name string) bool { return slices.Contains(written, name) })
+	functions, replaced := changedObjects(asked, texts, installed)
+	stamps, dropped := changedObjects(written, texts, installed)
+	return []RowSecurityMigration{
+		{Name: eventKeyFunctions, Up: eventKeyFunctionsHeader + functions, Down: replaced},
+		{Name: issueCopyStamps, Up: issueCopyStampsHeader + triggersAtOnce(stamps), Down: "set local lock_timeout = '500ms';\n" + dropped},
+	}, nil
 }

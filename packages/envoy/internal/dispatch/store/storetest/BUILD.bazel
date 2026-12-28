@@ -62,6 +62,7 @@ go_library(
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storedrowstest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/testcleanup",

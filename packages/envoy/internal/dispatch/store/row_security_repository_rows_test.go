@@ -446,6 +446,34 @@ func TestARowFollowsWhatItNamesAlsoWhereThatIsStoredLater(t *testing.T) {
 	}
 }
 
+// TestADeployIsReadByWhoReadsItsRun stores a deploy of a commit that is no pull request's head, so only its run names the
+// pull request that it is about. The event of the deploy takes its keys from the deploy.
+func TestADeployIsReadByWhoReadsItsRun(t *testing.T) {
+	t.Parallel()
+	database := openRepositories(t)
+	storePullRequest(t, database, "acme/default", 11, "VISA-1", false)
+	storePullRequest(t, database, "acme/default", 12, "HIDE-1", false)
+	changeRow(t, database, `insert into delivery_runs (repo, run_id, kind, pr_number, head_sha, head_commit_at, started_at, url)
+		values ('acme/default', 100, 'deploy', 12, repeat('d', 40), now(), now(), 'https://github.com/acme/default/actions/runs/100')`)
+	changeRow(t, database, `insert into deploys (repo, program, commit_sha, deployed_at, source, run_id, url, recorded_by)
+		select repo, 'delivery', head_sha, now(), 'delivery_run', run_id, url, '{}' from delivery_runs where run_id = 100`)
+	changeRow(t, database, `insert into events (project_key, seq, type, actor, payload, notify)
+		select 'VISA', 1, 'deploy.written', '{"kind":"system","id":"test"}', jsonb_build_object('id', id, 'repo', repo, 'run_id', run_id, 'url', url), false
+		from deploys where run_id = 100`)
+	const run = `select 'run' from delivery_runs where run_id = 100
+		union all select 'deploy' from deploys where run_id = 100
+		union all select 'event' from events where type = 'deploy.written' order by 1`
+	for _, outsider := range []repositoryReader{openOutsider, limitedOutsider} {
+		requireRepositoryRows(t, database, outsider, "a run for a pull request of HIDE", "", run)
+	}
+	requireRepositoryRows(t, database, openMember, "a run for a pull request of HIDE", "", run, "deploy", "event", "run")
+	requireRepositoryRows(t, database, openOutsider, "while no project is private", `update projects set visibility = 'public'`, run, "deploy", "event", "run")
+	changeRow(t, database, `update delivery_runs set pr_number = 11 where run_id = 100`)
+	requireRepositoryRows(t, database, openOutsider, "once the run names a pull request of VISA", "", run, "deploy", "event", "run")
+	changeRow(t, database, `update delivery_runs set pr_number = 12 where run_id = 100`)
+	requireRepositoryRows(t, database, openOutsider, "once the run names the pull request of HIDE again", "", run)
+}
+
 func TestARowStoredBeforeItsPullRequestFollowsEachRecordOfIt(t *testing.T) {
 	t.Parallel()
 	database := openRepositories(t)

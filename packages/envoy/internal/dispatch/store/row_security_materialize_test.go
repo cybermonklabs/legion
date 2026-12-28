@@ -21,6 +21,7 @@ var updateJoinedRowSecurity = flag.Bool("update-joined-row-security", false, "Wr
 var updateRepositoryRowSecurity = flag.Bool("update-repository-row-security", false, "Write the row-security migrations of repositories' rows, and no migration below them")
 var updateRepositoryEventSecurity = flag.Bool("update-repository-event-security", false, "Write the row-security migrations of the events that copy repositories' rows, and no migration below them")
 var updateMainTableSecurity = flag.Bool("update-main-table-security", false, "Write the row-security migrations of the issue lists, the workflow runs and the built-in search, and no migration below them")
+var updateRequestSecurity = flag.Bool("update-request-security", false, "Write the row-security migrations of what a request asks beside a table, and no migration below them")
 
 func TestJoinedRowSecurityMigrationsMatchTheRegistry(t *testing.T) {
 	migrations, err := RowSecurityJoinedMigrations()
@@ -52,6 +53,14 @@ func TestMainTableSecurityMigrationsMatchTheRegistry(t *testing.T) {
 		t.Fatal(err)
 	}
 	requireRenderedMigrations(t, migrations, *updateMainTableSecurity, "-update-main-table-security")
+}
+
+func TestRequestSecurityMigrationsMatchTheRegistry(t *testing.T) {
+	migrations, err := RowSecurityRequestMigrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireRenderedMigrations(t, migrations, *updateRequestSecurity, "-update-request-security")
 }
 
 func requireRenderedMigrations(t *testing.T, migrations []RowSecurityMigration, update bool, argument string) {

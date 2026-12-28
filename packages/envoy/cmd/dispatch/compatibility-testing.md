@@ -17,6 +17,19 @@ If that release does not start, the failure names no route: read the release's l
 CI's browser targets `//packages/dispatch:e2e_cross_build_previous*` migrate the database to this tree's schema while the previous release serves, but never open its priorities, search or broadcasts.
 See [Two builds at once](../../../../docs/site/src/content/docs/dispatch/server/processes.md#two-builds-at-once) for the release roles.
 
+## A server of the previous release on this release's schema
+
+The tests whose names begin with `TestAServerOfTheReleaseBeforeKeepsItsAnswers` run the previous release on this release's schema.
+Its first name and `Part2` to `Part8` apply this release's migrations one at a time, and after each step they send every request in `twobuild_rollout_tables_test.go`.
+`InItsOwnWork` runs that release's own work on GitHub's events after the last step.
+`OnAClosedTable` and `OnlyAfterTheOwnersStep` read a table that the request roles may not read, with migration `20261225163010` and without it: that migration gives the previous release's servers the tables' owner while nothing is hidden.
+The others hold what the previous release refuses, and what it hides once something is private.
+
+They skip beside a build that lacks that migration, or that has these tables closed already, so read each result for `PASS`.
+
+A migration that changes the rights or policies of `dispatch_app` on another table fails the last part, which names the table.
+Add a request that reaches the table to `rolloutUses`, or say in `rolloutReasons` why no request of the previous release names it.
+
 ## Content row-security cutover
 
 Two targets of `//packages/envoy/cmd/dispatch` compare actual candidate and exact main merge-base builds, each in one state of the database:

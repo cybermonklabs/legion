@@ -47,7 +47,7 @@ func rowSecurityKeyFills() []keyFill {
 	}
 	// The rows that wait for the walk of their source rule stay without it until then, and the graph's tuples take days.
 	tuples := len(fills) - 1
-	return slices.Concat(fills[:tuples], sourceRuleKeyFills(fills), fills[tuples:], last)
+	return slices.Concat(fills[:tuples], sourceRuleKeyFills(fills), []keyFill{decisionLinkSigners}, fills[tuples:], last)
 }
 
 func (l RowSecurityList) keyFills() []keyFill {

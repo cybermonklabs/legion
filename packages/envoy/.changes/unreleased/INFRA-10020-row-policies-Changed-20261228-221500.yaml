@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The database now holds policies that decide who reads references, delivery records and stored rows about GitHub repositories. No request uses them in this release, so every answer stays as it was.
+  The role `dispatch_app` has no right any more on 26 tables that only the server's own work reads, nor on their sequences. A login of your own that you made a member of it loses them too.
+time: 2026-12-28T22:15:00Z
+custom:
+  Issue: INFRA-10020

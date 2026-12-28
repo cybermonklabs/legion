@@ -517,10 +517,5 @@ func TestOnlyARequestAndTheOwnerRunTheTextSearchFunctions(t *testing.T) {
 }
 
 func TestTextSearchMigrationsMatchTheirGenerator(t *testing.T) {
-	up, err := RowSecurityTextSearchSQL(RowSecurityClasses)
-	if err != nil {
-		t.Fatal(err)
-	}
-	matchContentMigration(t, "migrations/20261227044000_text_search_keys.up.sql", up)
-	matchContentMigration(t, "migrations/20261227044000_text_search_keys.down.sql", RowSecurityTextSearchDownSQL())
+	matchContentReaders(t, "20261227044000_text_search_keys", RowSecurityTextSearchSQL, RowSecurityTextSearchDownSQL())
 }
