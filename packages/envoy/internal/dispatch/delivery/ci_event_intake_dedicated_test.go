@@ -206,7 +206,8 @@ func TestAPrefixTheOperatorPurgedIsOneGapCountedOnce(t *testing.T) {
 		purgeEpoch            int64
 		purgeFirst, purgeLast int64
 		// The durable is re-created before the second of the three readings, which records a
-		// consumer_recreated row at sequence 11 that stays open while the prefix stands.
+		// consumer_recreated row at sequence 14: the first reading judged the copies through 13, the
+		// prefix, so the replacement's first copy it cannot prove is the one after them.
 		recreate              bool
 		wantRows, wantCounted int
 	}{
@@ -222,17 +223,19 @@ func TestAPrefixTheOperatorPurgedIsOneGapCountedOnce(t *testing.T) {
 			t.Parallel()
 			pool, ctx := deliveryTestPool(t)
 			now := time.Now().UTC().Truncate(time.Microsecond)
-			reading := ciStreamReading{epoch: 101, consumerCreated: 101, metadataOnly: true, quiet: true,
-				firstSeq: 1, lastSeq: 10, ackFloor: 10, now: now}
+			reading := ciStreamReading{epoch: 101, consumerCreated: 101, metadataOnly: true, proveLoss: true, filterCovers: true,
+				quiet: true, firstSeq: 1, lastSeq: 10, ackFloor: 10, now: now}
 			counted := 0
+			frontier := ciDeliveryFrontier{}
 			watch := func() {
 				t.Helper()
-				_, fresh, err := watchCIPosition(ctx, pool, bus.DispatchCICopiesPosition, func(context.Context) (ciStreamReading, error) {
+				finding, fresh, err := watchCIPosition(ctx, pool, bus.DispatchCICopiesPosition, func(context.Context) (ciStreamReading, error) {
 					return reading, nil
-				}, reading.now)
+				}, frontier, uuid.Nil, nil, reading.now)
 				if err != nil {
 					t.Fatal(err)
 				}
+				frontier = finding.frontier
 				counted += len(fresh)
 			}
 			watch()
@@ -270,8 +273,8 @@ func TestAPrefixTheOperatorPurgedIsOneGapCountedOnce(t *testing.T) {
 				var last int64
 				var gapTo time.Time
 				if err := pool.QueryRow(ctx, `select last_seq, gap_to from ci_event_gaps where not operator_purge`).Scan(&last, &gapTo); err != nil ||
-					last != 11 || !gapTo.Equal(now.Add(2*time.Minute)) {
-					t.Errorf("the re-creation's row ends at sequence %d and time %v, err=%v; want 11 and %v, as the re-creation's check wrote it",
+					last != 14 || !gapTo.Equal(now.Add(2*time.Minute)) {
+					t.Errorf("the re-creation's row ends at sequence %d and time %v, err=%v; want 14 and %v, as the re-creation's check wrote it",
 						last, gapTo, err, now.Add(2*time.Minute))
 				}
 			}
