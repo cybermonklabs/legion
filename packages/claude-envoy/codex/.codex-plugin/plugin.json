@@ -66,6 +66,7 @@
         "NATS_NKEY_SEED",
         "NATS_NKEY_SEED_FILE",
         "PERSON_SIGNIN_TRADE",
+        "SLACK_POST_SECRET_NAME",
         "TMUX",
         "TMUX_PANE",
         "XDG_CONFIG_HOME",
