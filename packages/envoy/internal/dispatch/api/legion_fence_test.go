@@ -1431,15 +1431,18 @@ type fenceRouteWrite struct {
 // to 3; released, the write answers 409 STALE_EPOCH and stores nothing of its own: every row
 // databaseFingerprint reads, request_keys among them, is as it stood once the raise had answered.
 // The extra scenarios retain the per-role publication at /api/v1, reply in a comment's thread
-// (reply_to) beside the primary's reply on an ask (ask_id), send an acceptance PATCH at /api/v1, the
-// by-session publication and a message POST at /api/v2 under keys that keep no row, and upload a
-// file, which leaves at most its object in the file store, which no row names. The marked status
-// write at /api/v2 also runs under a key, with a fresh write_id and the issue's current sequence, as
-// the daemon sends it. The outage join and the handoff write also run under an Idempotency-Key,
-// which keeps no row either. The delivery rank's POST, which the daemon's client sends and which
-// writes nothing, answers 200 once released and stores nothing, its read-only transaction counted
-// nowhere. Each other write moves the request counter's passed and the transaction counter's
-// stale_epoch by one: its one transaction that wrote was refused at its step.
+// (reply_to) beside the primary's reply on an ask (ask_id), comment with a mention of a role, join
+// an open outage and end it, its document settled first so that the end is one transaction, beside
+// the primary's join that opens one, send an acceptance PATCH at /api/v1, the by-session
+// publication and a message POST at /api/v2 under keys that keep no row, write a new text of a
+// document whose approval is asked, and upload a file, which leaves at most its object in the file
+// store, which no row names. The marked status write at /api/v2 also runs under a key, with a fresh
+// write_id and the issue's current sequence, as the daemon sends it. The outage join and the
+// handoff write also run under an Idempotency-Key, which keeps no row either. The delivery rank's
+// POST, which the daemon's client sends and which writes nothing, answers 200 once released and
+// stores nothing, its read-only transaction counted nowhere. Each other write moves the request
+// counter's passed and the transaction counter's stale_epoch by one: its one transaction that wrote
+// was refused at its step.
 func TestARaiseRefusesEachDaemonRouteBeforeItCommits(t *testing.T) {
 	t.Parallel()
 	memory := filestest.NewMemory()
@@ -1461,8 +1464,29 @@ func TestARaiseRefusesEachDaemonRouteBeforeItCommits(t *testing.T) {
 		"actor": daemon,
 	})
 	file := []byte("the bytes a deposed daemon uploads\n")
-	var message, mention, ask, root string
+	var message, mention, ask, root, closeWait string
 	daemonTarget := "session:" + fenceTestDaemon
+	outagePath := "/api/v2/projects/" + fenceTestProject + "/legion-outages"
+	outageJoin := func(item, effect int) map[string]any {
+		return map[string]any{
+			"action": "join", "item": item, "effect": effect, "kind": "step", "subject": issue.Key + "/task", "episode": 1, "last_error": "launch refused",
+		}
+	}
+	openOutage := func(t *testing.T) {
+		t.Helper()
+		request := rig.daemonWrite(t, http.MethodPost, outagePath, 2, outageJoin(2, 1))
+		request.Header.Set(contracts.IdempotencyKeyHeader, "the-daemons-open-outage")
+		answer := rig.serve(request)
+		if answer.Code >= http.StatusMultipleChoices {
+			t.Fatalf("open an outage at fence 2: status=%d body=%s", answer.Code, answer.Body.String())
+		}
+		if err := rig.deps.Docs.SettleIssueDocuments(t.Context(), decodeBody[legionOutageRecord](t, answer).Issue); err != nil {
+			t.Fatalf("settle the open outage's document: %v", err)
+		}
+	}
+	closeWaitUpload := func(content string) map[string]any {
+		return map[string]any{"name": "close-wait.md", "content": content, "actor": daemon}
+	}
 	writes := []fenceRouteWrite{
 		{route: "PATCH /api/v1/issues/{key}", request: write(http.MethodPatch, issuePath, map[string]any{"status": "in_progress", "actor": daemon})},
 		{route: "PATCH /api/v1/issues/{key}", also: "under an Idempotency-Key", key: "a-deposed-daemons-keyed-acceptance-status",
@@ -1540,12 +1564,17 @@ func TestARaiseRefusesEachDaemonRouteBeforeItCommits(t *testing.T) {
 			return rig.daemonWrite(t, http.MethodPost, issuePath+"/comments", 2,
 				map[string]any{"actor": daemon, "body": "A reply of a deposed daemon in the thread.", "reply_to": root})
 		}},
+		{route: "POST /api/v1/issues/{key}/comments", also: "a comment that mentions a role", key: "a-deposed-daemons-comment",
+			request: write(http.MethodPost, issuePath+"/comments",
+				map[string]any{"actor": daemon, "body": "[@Reviewer](dispatch://role/reviewer), a deposed daemon posts this."})},
 		{route: "POST /api/v1/projects/{key}/delivery-rank", reads: true, request: write(http.MethodPost, "/api/v1/projects/"+fenceTestProject+"/delivery-rank",
 			map[string]any{"returned": []string{}, "starting": []string{issue.Key}})},
 		{route: "POST /api/v2/projects/{key}/legion-outages", key: "a-deposed-daemons-outage-join",
-			request: write(http.MethodPost, "/api/v2/projects/"+fenceTestProject+"/legion-outages", map[string]any{
-				"action": "join", "item": 1, "effect": 1, "kind": "step", "subject": issue.Key + "/task", "episode": 1, "last_error": "launch refused",
-			})},
+			request: write(http.MethodPost, outagePath, outageJoin(1, 1))},
+		{route: "POST /api/v2/projects/{key}/legion-outages", also: "a join of an open outage", key: "a-deposed-daemons-second-outage-join",
+			before: openOutage, request: write(http.MethodPost, outagePath, outageJoin(2, 2))},
+		{route: "POST /api/v2/projects/{key}/legion-outages", also: "an outage's end", key: "a-deposed-daemons-outage-end",
+			before: openOutage, request: write(http.MethodPost, outagePath, map[string]any{"action": "end", "item": 2, "effect": 3})},
 		{route: "POST /api/v1/issues/{key}/handoffs/{phase}", key: "a-deposed-daemons-handoff",
 			request: write(http.MethodPost, issuePath+"/handoffs/implement", map[string]any{
 				"body": `{"head":"abc"}`, "step_session": "ses-a-deposed-implementer",
@@ -1554,6 +1583,15 @@ func TestARaiseRefusesEachDaemonRouteBeforeItCommits(t *testing.T) {
 			request: write(http.MethodPost, "/api/v2/issues/"+issue.Key+"/messages", map[string]any{"body": "A keyed notice of a deposed daemon."})},
 		{route: "PUT /api/v2/issues/{key}/role-holder-session-set", also: "under an Idempotency-Key", key: "a-deposed-daemons-keyed-role-holder-set",
 			request: publishSessionSet},
+		{route: "POST /api/v1/issues/{key}/artifacts", also: "a new text of a document whose approval is asked", before: func(t *testing.T) {
+			wantStatus(t, "the daemon's first text of close-wait.md", rig.serve(rig.daemonWrite(t, http.MethodPost, issuePath+"/artifacts", 2,
+				closeWaitUpload("# Close wait\n\nTwo checks are open.\n\nOne child is open.\n"))), http.StatusCreated)
+			closeWait = artifactIDNamed(t, rig.handler, issuePath+"/artifacts", "close-wait.md")
+			requestApproval(t, rig.handler, closeWait)
+		}, request: func(t *testing.T) *http.Request {
+			return rig.daemonWrite(t, http.MethodPost, issuePath+"/artifacts", 2, withFields(closeWaitUpload("# Close wait\n\nOne check is open.\n"),
+				map[string]any{"precondition": uploadBase(t, rig.handler, closeWait), "delete_count": 0}))
+		}},
 		{route: "POST /api/v1/issues/{key}/artifacts", also: "a file", file: file, request: func(t *testing.T) *http.Request {
 			request := rig.caller.presentingUpload(t, issuePath+"/artifacts", fenceDaemonTokenOf(fenceTestProject), "notes.bin", "application/octet-stream", file)
 			request.Header.Set(contracts.LegionEpochHeader, fenceTestProject+"/2")
@@ -1735,8 +1773,9 @@ func TestAWriteWhoseBrokerTokenDidNotResolveCountsNoCheck(t *testing.T) {
 // edit made before the close, which no version holds yet, saved at a new version of the spec (its
 // pending settlement's row gone). The close is held there (afterCloseSettlement), before its own
 // transaction opens. FENCEA's fence is raised to 3; released, the close's transaction is refused at
-// its step: the close answers 409 STALE_EPOCH, the issue stays open, and what the settlement
-// committed stays, the new version with the edit included.
+// its step: the close answers 409 STALE_EPOCH, the issue stays open, what the settlement
+// committed stays, the new version with the edit included, and every row databaseFingerprint reads
+// is as it stood once the raise had answered.
 func TestARaiseBetweenTwoTransactionsKeepsTheFirst(t *testing.T) {
 	t.Parallel()
 	rig := newFenceRigOn(t, testServerOptions{settle: time.Hour})
@@ -1796,8 +1835,11 @@ func TestARaiseBetweenTwoTransactionsKeepsTheFirst(t *testing.T) {
 			settledAsks, owed(), versionsOf(), savedEdit(), asks+1, versions+1)
 	}
 	requireFenceAnswer(t, "the raise to 3 between the settlement and the close", rig.serve(rig.raiseBy(t, "v1", fenceTestProject, 3)), fenceTestProject, 3)
+	before := databaseFingerprint(t, rig.database)
 	release()
 	requireFenceRefusal(t, "the close once the fence stands at 3", testwait.Receive(t, "the close", closed), http.StatusConflict, contracts.StaleEpochCode, "")
+	awaitBackgroundWrites(t, rig.served)
+	assertUnchanged(t, "the close, after its settlement", before, databaseFingerprint(t, rig.database))
 	var status string
 	var closedAt *time.Time
 	if err := rig.database.Pool.QueryRow(context.Background(), `select status, closed_at from issues where key = $1`, issue.Key).Scan(&status, &closedAt); err != nil {

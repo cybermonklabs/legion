@@ -63,41 +63,6 @@ body: |-
   stored when another revision stands (including when pairs match) and `400 INVALID_ROLE_HOLDER` if
   negative.
 
-  Two code rules under `internal/lint`, which each Go package's build runs (nogo) and
-  `//packages/envoy:code_rules_vet` reports, hold the fence: `fencewrite` reports each bare pool
-  write and each shared-pool transaction begun on a context that is not the request's on the path
-  of a write route a Legion daemon reaches the fence on (its handler, keyed callbacks, the layers
-  inside the fence and the work it leaves running), including promoted and aliased pool methods
-  and exact transaction signatures behind database interfaces. Direct calls, including
-  parenthesized selectors and immediate method expressions, retain SQL and request-context
-  checks. Tuple-supplied direct arguments keep an unknown SQL or context obligation when their
-  payload cannot be read. Selecting a pool-capable database method as a value anywhere in the analyzed server's
-  non-test module source is unsupported and reported by `fencewrite` at that selection, including
-  saved reads, transaction openers, initializers and unreachable declarations. Methods on statically
-  known transactions and savepoints, ordinary module callbacks and context derivation remain
-  supported.
-  Ordinary named and callback calls align SQL, context and transaction facts with the resolved
-  target's ordinary parameters, excluding an unbound method receiver. A tuple-supplied context
-  whose expression cannot be read remains unknown. A Commit field alone does not exempt a
-  pool-capable receiver.
-  Callable type parameters use a common signature only when their constraint's function terms
-  agree. Unavailable method binding gives no transaction exemption and keeps SQL and context
-  provenance unknown.
-  Unknown bindings retain possible callback targets, returned callables and adverse context
-  origins at both method layouts rather than dropping their obligations.
-  An exempt context origin cannot hide an independent non-exempt origin; exempt-only origins
-  retain their existing treatment.
-  Recursive context-field derivations reuse completed field-and-depth reductions within one
-  origin evaluation, preserving later non-exempt origins without repeating the same branches.
-  Every SQL-carrier parameter is checked at its actual invocation, so a later SELECT cannot hide
-  an earlier write and handing a callback over is not mistaken for calling it.
-  Unresolvable interface-valued route callbacks are reported as unreadable; `fencewriter` reports
-  a write of `legion_fences` outside `legion.RaiseFence`'s file.
-  A test of package api holds each write route the daemon's
-  client (each non-test Go file of `packages/daemon/internal/dispatch`) calls to one `fencewrite`
-  walks, and fails on a send of the client it cannot read.
-  `keyedwrite` no longer allows `persistSuggestions`, which writes in a transaction of its own.
-
   The fence model runs its generated-trace replay and planted faults within a 60-second Bazel
   target. Bazel supplies its model tools, its replay binary and each Go fault's patched replay
   binary.
