@@ -50,13 +50,13 @@ A token that may read a route may send `as_of` to it, a read-only token with no 
 It runs inside the read-only gate, and outside the row's scopes, the prefix layer, the stored-text check and the keyed layer.
 On a route of kind answers it reads the database's `now()` once, and refuses a cut later than that time.
 It resolves the caller before it puts the cut on the context, because a resolution can write the caller's own bookkeeping.
-The route then runs its present statements under the cut (`asof.WithCut`), and the store binds each statement to the cut (`store.Pool` and `asof.Bind`, `internal/dispatch/store/README.md`).
+The route then runs its present statements under the cut (`asof.WithCut`), and the decorator that the server composes over its pool binds each statement to the cut (`asof.Decorate` and `asof.Bind`, `internal/dispatch/store/README.md`).
 So a read at a cut applies the filters, the joins, the order and the pages of the read at the present, and the `person` scope holds it in the same way.
-Each statement that the shared pool binds at a cut must be a read: `asof.Bind` refuses any other statement, and the pool refuses at a cut each connection that it hands out and each copy (`RefusedAtCutError`).
-The database holds each of them to reading too: the shared pool runs every statement at a cut in a read-only transaction, so PostgreSQL refuses a read that calls a function that writes, such as `nextval`, which `asof.Bind` passes.
+Each statement that the decorator binds at a cut must be a read: `asof.Bind` refuses any other statement but one that begins with `set`, `show`, `savepoint`, `release` or `rollback`, which it passes unchanged unless its form can lead out of the read-only transaction (`pgmigrate.LeavesReadOnly`) or it fails a check every statement must pass (one statement, a text PostgreSQL's lexer takes, no `U&"..."` identifier), and the decorator refuses at a cut each connection that the pool hands out and each copy (`asof.RefusedAtCutError`).
+The database holds each of them to reading too: the decorator runs every statement at a cut in a read-only transaction, so PostgreSQL refuses a read that calls a function that writes, such as `nextval`, which `asof.Bind` passes.
 That costs a statement of `Query`, `QueryRow` or `Exec` two round trips more, and a batch one round trip for each of its statements (`internal/dispatch/store/README.md`).
-The separate pools `Rooms`, `RoomAppends`, `Compaction` and `Horizon` check no cut, and send their SQL as the caller wrote it (`internal/dispatch/store/README.md`).
-A read at a cut reads a table outside the shadows only where that table is a base table that a shadow reads, or where `asof.MachineryTables` or `asof.CutReadTables` lists it with its reason: `TestAPastTimeStatementReadsNoShadowedTableDirectly` fails on any other table.
+The pools beside the shared one either send through the same decorator or give no connection at a cut (`internal/dispatch/store/README.md`).
+A read at a cut reads a table outside the shadows only where that table is a base table that a shadow reads, where `asof.MachineryTables` or `asof.CutReadTables` lists it with its reason, or where `pg_partition_tree` gives it as a partition of a listed table, as `text_trees_v<N>` is of `text_trees`.
 A source that is not SQL (the live document room, the route roster, the Envoy listener, GitHub, the embedder) is read at a cut only through a branch of the route that reads it.
 Which nodes the reader may see is read as it stands now (`refs.VisibleKind` and `refs.VisibleEnd` over `graph_nodes`, which keeps no history), so an answer at a cut gives no node that the reader may not see today.
 An ask's answer state at a cut is the one its newest state event at the cut carries: the asks shadow names no ask node (`asksShadow`, `internal/dispatch/asof/shadows_asks.go`), so no read at a cut reads a tuple, and the shadow gives an ask whose row names its node its answer only while it is answered and its resolution only while it is resolved, as a read of the present gives that node's.
@@ -68,8 +68,11 @@ Where that newest version stores no markdown, no bytes and no hash, its row name
 The text route, the block routes by slug and `GET /api/v1/issues/{key}/results`, for the issue's Verification document, then refuse the read at that cut as `GET /api/v1/artifacts/{id}/versions/{number}` refuses that version (`bytelessVersionRefusal`): `500 FILE_MISSING`, or `503 FILE_STORE_UNAVAILABLE` where no file store is configured.
 A version that stores the empty markdown reads as the empty document it is.
 At a cut, `GET /api/v1/issues/{key}/results` also reads nothing from GitHub, and writes no pull request head, no branch commit and no event.
+It keeps each recorded result but omits `not_counted` where qualification depends on the current deploy or on the issue's current workflow steps, selected plan or role holders.
+An absent-job result whose recorded role is empty or `acceptance` still gives its role-only reason for not counting, even when the same check block now reads the live deploy.
+With `results=standing` the read at a cut leaves out only results that are known not to count, and never the newest: it reads none of what decides which of the others stood.
 A [search at a cut](/legion/dispatch/server/search/) still stores its record.
-It removes the cut from the context for that write (`asof.WithoutCut`), since the shared pool refuses writes at a cut.
+It removes the cut from the context for that write (`asof.WithoutCut`), since the decorator refuses writes at a cut.
 The search record stores the cut as its `as_of` filter.
 
 **The headers of an answer at a cut.**
@@ -154,8 +157,29 @@ It refuses a `since` more than 7 days before the cut with `400 INVALID_QUERY`, a
 An agent host's own poll sends `since` 72 hours before the present, and no `since` where the list it keeps was answered at a cut or a read since then was answered with the list left out at one (`readSessionAnswers`, `packages/envoy-client/src/session-answers.ts`).
 A read answered at a cut when it asked at the present, or at the present when it asked at a cut, asks again at once as it was answered.
 So under a token that carries a cut, that poll gets the items of the 72 hours before the cut, and it is never refused.
+At a cut, `GET /api/v1/agents/{session_id}/answers` reads the rows of `event_recipients` and the delivery intents under the rules that `asof.CutReadTables` states for them.
+A row that a write recorded at its event's commit counts where the events shadow holds that event.
+A row that the outbox's lookup path or the catch-up pass recorded, for an event that an older build wrote or published, counts only where the event's `published_at` is at or before the cut, whenever the row was written: the lookup path writes a session's row once its copy reached the session, while the event can still owe other copies, and the catch-up pass writes the rows of unpublished events too.
+A delivery that a post's own write committed (its create, or an edit that adds a mention) counts where its intent was created by the cut and its attempt had no receipt at or before the cut, whatever it ended in.
+A message's such delivery also counts where its only receipts by the cut are those of attempts that a Retry in another mode replaced, until a later attempt has one.
+A `/` or `!` command that a person sent to the session itself, outside a broadcast copy's thread, whose newest attempt by the cut is a steer or an aside, has the `command_outcome` `not_known` while it counts so.
+A delivery the listener took counts where its receipt is at or before the cut, and a delivery that any other Retry or an older build opened counts only so.
+With `command_outcomes=true`, an accepted command whose attempt had failed by the cut with a recorded outcome or a recognized stopped receipt counts too.
+So the answer gives its items and its total at every cut, and leaves out only the question of an item's ask whose wording at the cut no record gives.
 At a cut that route answers no `cursor`, and a read with `after` answers no change and the cursor it was given: nothing changes after any point of a cut.
 At a cut, `GET /api/v1/asks/open` counts each `age_seconds` from the cut.
+
+**Cursor recovery during a rollout.**
+At the present, a v1 answers read with no `max_chars` returns an opaque cursor whose format identifies the membership rules, where its wait of up to a second for the event log's horizon proved that horizon.
+Otherwise it answers its present list with no cursor, and the consumer reads the whole list again for its next read.
+A server refuses a well-formed cursor from the older rules with `409 ANSWERS_CURSOR_STALE`; malformed input remains `400 INVALID_QUERY`.
+An older server refuses a cursor from these rules with `400 INVALID_QUERY`.
+After either incompatible-cursor refusal, the consumer reads the whole list without `after` and replaces its cached items and cursor with that response, rather than merging it into the previous list.
+Requests that alternate between builds can require repeated full reads until the rollout ends.
+An older build's process that changes a delivery attempt or a delivery intent with no receipt or event is not seen by an after read until the session reads its whole list again.
+For example, an older build's reply to a mention writes no receipt, so where a successor session wrote its `comment.answered`, the original session's after read misses the mention.
+The v2 route returns full pages and takes no `after` cursor.
+The agent host's `readSessionAnswers` also requests a full list with `maxChars`, so it uses no incremental-cursor recovery.
 
 **A response member named `as_of`** is not proof that Dispatch read at a cut.
 `GET /api/v1/asks/open` answers `as_of`, and at a cut that member is the cut.

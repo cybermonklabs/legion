@@ -21,6 +21,7 @@ go_library(
         "//packages/envoy/internal/googleidentity",
         "//packages/envoy/internal/procgroup",
         "//packages/envoy/internal/shellword",
+        "//packages/envoy/internal/testgrpc",
         "//packages/envoy/testexec",
         "@com_google_cloud_go_iam//apiv1/iampb",
         "@com_google_cloud_go_secretmanager//apiv1",
