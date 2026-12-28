@@ -653,7 +653,6 @@ function binariesProvider(
             },
           };
         }
-        await stall?.built();
         if (templateArchive !== undefined) {
           await unpack(templateArchive, data, signal);
         } else {
