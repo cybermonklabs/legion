@@ -17,6 +17,7 @@ interface Waiting {
 let batch: Map<string, Waiting[]> | undefined;
 
 export function resetKnownSessions(): void {
+  if (batch !== undefined) console.log(`LOOKUP-PENDING ${[...batch.keys()].join(",")}`);
   batch = undefined;
 }
 
