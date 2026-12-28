@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const roleForwardDedupePrefix = contracts.RoleForwardDedupePrefix
@@ -239,18 +240,6 @@ func coreNATSDeliveryHandler(cfg listenerDeliveryHandlerConfig) nats.MsgHandler 
 	}
 }
 
-type deliveryExceptionPayload struct {
-	OriginalTopic    string `json:"original_topic"`
-	EventID          string `json:"event_id"`
-	Reason           string `json:"reason"`
-	RecipientSession string `json:"recipient_session,omitempty"`
-	PayloadSummary   string `json:"payload_summary"`
-	Payload          string `json:"payload"`
-	DedupeKey        string `json:"dedupe_key"`
-	Source           string `json:"source"`
-	SourceSession    string `json:"source_session"`
-}
-
 func isControlTopic(topic string) bool {
 	return strings.HasPrefix(topic, contracts.RoleTopicPrefix)
 }
@@ -264,7 +253,7 @@ func deliveryExceptionEnvelope(item contracts.Envelope, reason, recipientSession
 	if bound > 0 && len(carried) > bound {
 		carried = ""
 	}
-	payload, err := json.Marshal(deliveryExceptionPayload{
+	payload, err := json.Marshal(listenerwire.RoleLaneException{
 		OriginalTopic:    item.Topic,
 		EventID:          item.EventID,
 		Reason:           reason,
