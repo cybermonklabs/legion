@@ -176,7 +176,12 @@ func TestADrainWhoseIndexCannotBeReadGivesUpNoReadableCopyTheIndexNamesBelowTheF
 	}
 }
 
-func TestADuplicateKeepOfAnOlderCopyItCannotReadStoresASecondCopyAndTheHolderGetsOne(t *testing.T) {
+// TestADuplicateKeepOfAnOlderCopyItCannotReadStoresASecondCopyAndOneListenerForwardsOne repeats one
+// envelope in one listener while its older kept copy cannot be read: the repeat stores a second copy,
+// a duplicate and not a loss, and the drain passes both. The holder's subject gets one forward
+// because this listener's key caches (dedupeCache, attemptCache) know the first forward; the test
+// does not show the stream's duplicate window suppressing the second.
+func TestADuplicateKeepOfAnOlderCopyItCannotReadStoresASecondCopyAndOneListenerForwardsOne(t *testing.T) {
 	t.Parallel()
 	reads := bustest.StartUnreadableReads(t, testnats.URL(t))
 	harness, _ := heldSessionHarness(t, setupPublishTestClientOn(t, reads.URL()))
@@ -218,7 +223,7 @@ func TestADuplicateKeepOfAnOlderCopyItCannotReadStoresASecondCopyAndTheHolderGet
 		delivered += copiesOf(storedEnvelopes(t, harness.client, subject), item.EventID)
 	}
 	if delivered != 1 {
-		t.Fatalf("holder %s's subject holds %d copies of event %s; want 1: both forwards carry the message id of the event on the holder's subject, which the stream's duplicate window keeps to one",
+		t.Fatalf("holder %s's subject holds %d copies of event %s; want 1: this listener's key caches know the first forward when the drain reaches the second copy",
 			holder, delivered, item.EventID)
 	}
 
@@ -228,8 +233,8 @@ func TestADuplicateKeepOfAnOlderCopyItCannotReadStoresASecondCopyAndTheHolderGet
 	if err != nil {
 		t.Fatalf("read the stream's position: %v", err)
 	}
-	if _, err := keptLaneView(ctx, cfg, keptLane{role: role}, stream, last); err != nil {
-		t.Fatalf("role %s's index after the duplicate = %v; want it readable while the older copy still cannot be read", role, err)
+	if index, err := keptLaneView(ctx, cfg, keptLane{role: role}, stream, last); err != nil || !index.ready || index.unread != nil {
+		t.Fatalf("role %s's index after the duplicate = %+v, %v; want a ready index the listener reads while the older copy still cannot be read", role, index, err)
 	}
 }
 

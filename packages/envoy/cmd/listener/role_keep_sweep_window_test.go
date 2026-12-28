@@ -14,6 +14,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -877,6 +878,50 @@ func TestTheSweepWarnsOfTheCopyHoldingItsWalkOnceThatCopyIsTwoHoursOld(t *testin
 	}
 	if age := holdAge(); age != int64(warned/time.Second) {
 		t.Fatalf("%s is %d after the next pass, want %d, the held copy's age", sweepHoldAgeSeries, age, int64(warned/time.Second))
+	}
+}
+
+func TestASweepWhoseIncrementalWalkStopsPartWayEndsEachCopyOfAHeldLane(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		read int
+	}{
+		{name: "the walk stops before the first copy kept since the last pass"},
+		{name: "the walk stops after the first copy kept since the last pass", read: 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			reads := bustest.StartUnreadableReads(t, testnats.URL(t))
+			rig := newHourRigOn(t, reads.URL())
+			const role, sender = "sweep-cut-walk", "ses_sweep_cut_walk_sender"
+			listener := rig.listeners[0]
+			held := rig.keep(role, listenerCopy(role, sender, "a copy the last pass holds"))
+			sweepAgain(t, listener.cfg, listener.sweep)
+			if index := listener.cfg.keptIndex.view(keptLane{role: role}); !index.ready || !slices.Contains(index.copies, held.sequence) {
+				t.Fatalf("the index after the first pass is %+v, want it to name the held copy at %d", index, held.sequence)
+			}
+			stop := listener.sweep.through
+			first := rig.keep(role, listenerCopy(role, sender, "the first copy kept since the last pass"))
+			second := rig.keep(role, listenerCopy(role, sender, "the second copy kept since the last pass"))
+			if row.read == 1 {
+				stop = first.sequence
+			}
+			rig.moveClock(roleKeepWindow + time.Minute)
+			reads.Before(func(read bustest.StoredRead) {
+				if read.Kind == bustest.NextRead && read.Subject == bus.KeptTopicPrefix+">" && read.Seq > stop {
+					reads.Fail(bustest.NextRead, read.Subject, -1)
+				}
+			})
+			sweepAgain(t, listener.cfg, listener.sweep)
+			if stopped := linesIn(listener.harness.logs.String(), sweepWalkFailedLine, nil); len(stopped) != 1 || stopped[0]["read"] != float64(row.read) {
+				t.Fatalf("the pass logged %v, want one walk that failed after it read %d copies", stopped, row.read)
+			}
+			rig.waitDeadLetter(held)
+			rig.waitDeadLetter(first)
+			rig.waitDeadLetter(second)
+			rig.waitPassed(role, second.sequence)
+		})
 	}
 }
 
