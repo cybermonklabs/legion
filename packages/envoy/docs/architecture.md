@@ -108,6 +108,7 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   So a Dispatch direct message of no project that a successor is handed without it reaches only a successor that every project's frames reach.
   A header that names a project or a repository that the copy's own role and topic do not name is never left out, since a reader could then show a private project's message to a session without that project (`bus.OriginNamesMore`).
   Neither is one on the merge-state form, whatever repository it names: the edge rule reads that copy's repository from the payload, and only for the form.
+  Neither is a private one, whatever the copy names: it holds the copy to the rule of a private record.
   The role and the topic name only what each reader reads in them: a role names the project of its claim, so a mark with a dot too many, such as `PRIV.x.y`, names none, and an agent topic names none, since the private-project rule reads none there.
   Where the stored copy is past the limit only with such a header, no copy is made (`bus.OriginTooLargeError`), the end is counted on `envoy_origin_copies_too_large_total{path}`, and no message behind it is held back.
   The kept walk ends it at once with the step that ends an expired copy, so a session sender gets a dead letter whose reason is `too_large`, Dispatch gets its expiry notice, and a copy with neither counts on `envoy_role_kept_expired_unaccounted_total`; where a holder may already have an earlier forward, the letter says so.
