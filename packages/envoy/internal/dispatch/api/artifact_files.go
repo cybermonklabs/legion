@@ -41,8 +41,6 @@ func (s *server) putUploadedFile(w http.ResponseWriter, r *http.Request, kind, s
 	return true
 }
 
-// refuseUploadBeforeItsObject answers, from the pool and locking nothing, the refusal
-// new one, for the check of the token the upload names (fileBaseRefusal).
 func (s *server) refuseUploadBeforeItsObject(ctx context.Context, q queryer, target artifactTarget, input artifactUploadInput, kind string) error {
 	name := input.name
 	if target.IssueKey == nil && target.Session == "" {
