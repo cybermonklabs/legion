@@ -111,12 +111,12 @@ func reentry(t *testing.T, helper string) []string {
 	return reentryUntil(reentryEnd(t), helper)
 }
 
-const reentrySpan = testwait.DefaultSpan + testwait.Margin
+func reentrySpan() time.Duration { return testwait.DefaultSpan + testwait.Margin() }
 
 const reentryMargin = 5 * time.Second
 
 func reentryEnd(t *testing.T) time.Time {
-	end := time.Now().Add(reentrySpan)
+	end := time.Now().Add(reentrySpan())
 	if deadline, ok := t.Deadline(); ok && deadline.Add(-reentryMargin).Before(end) {
 		return deadline.Add(-reentryMargin)
 	}
