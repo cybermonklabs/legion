@@ -24,15 +24,20 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-func openServerStore(ctx context.Context, boot bootConfig, idleSessionEnded func(store.EndedSession)) (*store.Store, error) {
-	opts := []store.OpenOption{store.WithIdleSessionEnded(idleSessionEnded)}
+func openConfiguredStore(ctx context.Context, boot bootConfig, extra ...store.OpenOption) (*store.Store, error) {
+	opts := make([]store.OpenOption, 0, 4+len(extra))
+	opts = append(opts, store.WithRoles(boot.Roles), store.WithPoolSizes(boot.PoolSizes))
 	if boot.PoolBudget > 0 {
 		opts = append(opts, store.WithPoolBudget(boot.PoolBudget))
 	}
 	if boot.PoolIdle > 0 {
 		opts = append(opts, store.WithMaxConnIdleTime(boot.PoolIdle))
 	}
-	database, err := store.Open(ctx, boot.DatabaseURL, opts...)
+	return store.Open(ctx, boot.DatabaseURL, append(opts, extra...)...)
+}
+
+func openServerStore(ctx context.Context, boot bootConfig, leaseCallers *store.LeaseCallers, idleSessionEnded func(store.EndedSession)) (*store.Store, error) {
+	database, err := openConfiguredStore(ctx, boot, store.WithLeaseCallers(leaseCallers), store.WithIdleSessionEnded(idleSessionEnded))
 	if err != nil {
 		return nil, err
 	}
@@ -61,7 +66,7 @@ func (startup *startupState) openDatabase() {
 	idleSessionEnded := registerIdleSessionMetric(startup.met, slog.Default())
 	var database *store.Store
 	if boot.MigrateStep {
-		database = openStepDatabase(ctx, boot, idleSessionEnded)
+		database = openStepDatabase(ctx, boot, startup.leaseCallers, idleSessionEnded)
 		if database == nil {
 			startup.exitBoot()
 		}
@@ -76,7 +81,7 @@ func (startup *startupState) openDatabase() {
 			startup.exitBoot()
 		}
 	} else {
-		database, err = openServerStore(ctx, boot, idleSessionEnded)
+		database, err = openServerStore(ctx, boot, startup.leaseCallers, idleSessionEnded)
 		if err != nil {
 			slog.Error("dispatch: open database", "error", err)
 			os.Exit(1)
@@ -107,7 +112,7 @@ func (startup *startupState) openDatabase() {
 	logExtensionVersions(ctx, database.Pool, slog.Default(), "pg_textsearch")
 	var searchIndexesInBackground bool
 	if !boot.MigrateStep {
-		searchIndexesInBackground = buildSearchIndexesAtBoot(ctx, database, boot.SearchIndexBackground)
+		searchIndexesInBackground = buildSearchIndexesAtBoot(ctx, database, &startup.runner, boot.SearchIndexBackground)
 	}
 
 	if boot.CreateStaged {
@@ -148,12 +153,9 @@ func (startup *startupState) openDatabase() {
 			index   int
 			failure string
 		}{
-			{documentSearchReleasePass, "dispatch: fill document_search for the documents stored before this release"},
-			{sessionTitlesReleasePass, "dispatch: fill session_titles for the events stored before this release"},
 			{issueLastEventReleasePass, "dispatch: fill issue_last_event for the events stored before this release"},
 			{versionCountsReleasePass, "dispatch: fill artifact_version_counts for the artifacts stored before this release"},
 			{taskRunStartsReleasePass, "dispatch: fill task run starts for stored document versions"},
-			{issueSessionsReleasePass, "dispatch: fill issue_sessions for the events stored before this release"},
 			{decisionsReleasePass, "dispatch: the decisions step's backfill"},
 		} {
 			if err := releasePasses[pass.index].run(ctx, releaseEnv); err != nil {

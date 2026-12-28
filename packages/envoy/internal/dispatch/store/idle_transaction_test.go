@@ -29,7 +29,11 @@ func TestAStoreReportsEachSessionEndedForSittingIdle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	registry, err := pgxpool.NewWithConfig(ctx, database.Pool.ConfigNamed("registry"))
+	registryConfig, err := database.Pool.RegistryConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry, err := pgxpool.NewWithConfig(ctx, registryConfig)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,11 +47,11 @@ func TestAStoreReportsEachSessionEndedForSittingIdle(t *testing.T) {
 		code     string
 		reported bool
 	}{
-		{"requests", database.Pool, sitIdle, pgerrcode.IdleInTransactionSessionTimeout, true},
+		{"shared", database.Pool, sitIdle, pgerrcode.IdleInTransactionSessionTimeout, true},
 		{"rooms", rooms, sitIdle, pgerrcode.IdleInTransactionSessionTimeout, true},
 		{"outbox", outbox, sitIdle, pgerrcode.IdleInTransactionSessionTimeout, true},
 		{"registry", registry, sitIdle, pgerrcode.IdleInTransactionSessionTimeout, true},
-		{"requests, ended by an operator", database.Pool, func(t *testing.T, _ pgx.Tx, pid uint32) {
+		{"shared, ended by an operator", database.Pool, func(t *testing.T, _ pgx.Tx, pid uint32) {
 			t.Helper()
 			if _, err := watcher.Pool.Exec(ctx, `select pg_terminate_backend($1)`, int64(pid)); err != nil {
 				t.Fatal(err)

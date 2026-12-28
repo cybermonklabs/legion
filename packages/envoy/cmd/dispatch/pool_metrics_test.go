@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -63,7 +64,15 @@ func TestTheMetricsCarryEveryPoolThatConnectionsPerProcessCounts(t *testing.T) {
 		t.Fatalf("open listener pool: %v", err)
 	}
 	t.Cleanup(func() { _ = listener.Close(context.Background()) })
-	if _, err := database.Pool.Leases(); err != nil {
+	leases, err := database.Pool.Leases()
+	if err != nil {
+		t.Fatalf("get lease callers: %v", err)
+	}
+	lease, err := leases.For("pool metrics test")
+	if err != nil {
+		t.Fatalf("reserve a lease connection: %v", err)
+	}
+	if _, err := lease.Pool(); err != nil {
 		t.Fatalf("open leases pool: %v", err)
 	}
 	if err := database.Pool.OpenRelay(); err != nil {
@@ -180,7 +189,7 @@ func TestTheMetricsCarryEveryPoolThatConnectionsPerProcessCounts(t *testing.T) {
 		}
 		maxSum += maxConns
 	}
-	if total := maxSum + store.ListenerConnections + store.HNSWFreezeConnections + store.HealthRetirementConnections; total != store.ConnectionsPerProcess {
+	if total := maxSum + int64(store.ListenerConnections) + int64(store.HNSWFreezeConnections) + int64(store.HealthRetirementConnections); total != int64(store.ConnectionsPerProcess) {
 		t.Errorf("sum(dispatch_db_pool_max_conns without listen) (%d) + store.ListenerConnections (%d) + store.HNSWFreezeConnections (%d) + store.HealthRetirementConnections (%d) = %d, want store.ConnectionsPerProcess (%d)",
 			maxSum, store.ListenerConnections, store.HNSWFreezeConnections, store.HealthRetirementConnections, total, store.ConnectionsPerProcess)
 	}
@@ -197,7 +206,8 @@ func TestTheServerCountsAndLogsASessionEndedForSittingIdle(t *testing.T) {
 	ctx := context.Background()
 	watcher := storetest.Open(t)
 	registry, logs := metrics.New(), &storetest.LockedLog{}
-	database, err := openServerStore(ctx, bootConfig{DatabaseURL: watcher.Pool.Config().ConnString(), PoolBudget: serverPoolBudget(t, watcher.Pool.Config().ConnString())},
+	database, err := openServerStore(ctx, bootConfig{DatabaseURL: watcher.Pool.Config().ConnString(), Roles: roles.All, PoolBudget: serverPoolBudget(t, watcher.Pool.Config().ConnString())},
+		store.NewLeaseCallers(roles.All),
 		registerIdleSessionMetric(registry, slog.New(slog.NewTextHandler(logs, nil))))
 	if err != nil {
 		t.Fatal(err)
@@ -230,7 +240,7 @@ func TestTheServerCountsAndLogsASessionEndedForSittingIdle(t *testing.T) {
 	}
 	requireCount("1")
 	line := logs.String()
-	for _, part := range []string{"sat idle in a transaction", "pool=requests ", "backend_pid=" + strconv.FormatUint(uint64(pid), 10) + " ", "TestTheServerCountsAndLogsASessionEndedForSittingIdle (pool_metrics_test.go:"} {
+	for _, part := range []string{"sat idle in a transaction", "pool=shared ", "backend_pid=" + strconv.FormatUint(uint64(pid), 10) + " ", "TestTheServerCountsAndLogsASessionEndedForSittingIdle (pool_metrics_test.go:"} {
 		if !strings.Contains(line, part) {
 			t.Errorf("the log of the ended session is %q, want it to hold %q", line, part)
 		}

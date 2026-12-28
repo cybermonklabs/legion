@@ -76,7 +76,7 @@ const catalog = `select c.oid, n.nspname, c.relname,
 func (w *Worker) Pass(ctx context.Context) {
 	var report string
 	var target string
-	config := w.Pool.ConfigNamed("hnsw-freeze").ConnConfig
+	config := w.Pool.ConfigNamed("HNSW freeze").ConnConfig
 	config.RuntimeParams["application_name"] = ApplicationName
 	config.OnNotice = func(_ *pgconn.PgConn, notice *pgconn.Notice) {
 		if target != "" && strings.HasPrefix(notice.Message, "finished vacuuming \""+target+"\": index scans: ") {
