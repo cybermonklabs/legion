@@ -45,15 +45,17 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 
 - The daemon's Postgres tables are its alone, and its schema is embedded and forward-only, so it migrates with nothing but itself.
   It brings the schema forward before it serves, and builds the indexes of `claims` in `store`'s `claimIndexes` beside the serving API rather than in a migration (`store.Store.BuildClaimIndexes`): a migration runs before the daemon serves, where an index build would stop every claim write while it reads the table.
-  Before it migrates, a boot refuses, before any write, a store with a lossy v36 migration pending and no converted or native upgrade cutover (`store.Store.RefuseLossyUpgrade`).
   That holds for each migration after the base of `store`'s guard (`TestEveryMigrationAfterTheBaseLeavesTheIndexesOfClaimsAlone`); some migrations in the base build indexes of `claims`, `20261205105245_claims_reads` among them.
   The newest of them, `20261211045931_issues_lingering_roots`, builds `claims_issue_lifecycle`: claim writes wait for it within the migration step's own bound, and an operator may build it beforehand with `create index concurrently`, which the migration then skips.
+  Before it migrates, a boot refuses, before any write, a store with a lossy v36 migration pending and no converted or native upgrade cutover (`store.Store.RefuseLossyUpgrade`).
 
 - The rules of `internal/classify` are pure functions.
 
 - One state machine per role claim (`internal/supervise`) is the only place process facts, agent facts, timers and API requests meet.
   It holds its lock through each runtime call, so an event during a relaunch meets the claim the relaunch left.
   It reads no configuration and knows no runtime's implementation; a runtime reports process facts only.
+
+- A pending effect of the upgrade repair (`effect_reconciliations`) that may still run an incarnation of its claim makes every launch of that claim wait until the daemon's reconciler settles the effect (`daemon/effect_reconcile.go` `effectLaunchGate`, ahead of `store.CheckLaunch`).
 
 - A standing claim hold of the upgrade repair (`claim_holds`) gates every start of its claim, whatever asks for it, until its authorized resume consumes the hold (`legion claims resume --claim`, or the controller's resume of a controller's hold).
 
