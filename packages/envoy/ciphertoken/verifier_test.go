@@ -2,6 +2,7 @@ package ciphertoken_test
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -23,13 +24,18 @@ func TestVerifierReturnsIntrospectedActorIdentity(t *testing.T) {
 	actor.ActorUID, actor.Owner, actor.BindingGeneration = "actor-123", "example-owner", 17
 	broker.Says("actor-token", actor)
 	broker.Says("session-token", tokenAnswer(signer.JKT()))
+	heldActor := actor
+	heldActor.Held = true
+	broker.Says("held-token", heldActor)
 
 	for _, tc := range []struct {
 		token, uid, owner string
 		generation        int64
+		held              bool
 	}{
-		{"actor-token", "actor-123", "example-owner", 17},
-		{"session-token", "", "", 0},
+		{"actor-token", "actor-123", "example-owner", 17, false},
+		{"session-token", "", "", 0, false},
+		{"held-token", "actor-123", "example-owner", 17, true},
 	} {
 		t.Run(tc.token, func(t *testing.T) {
 			r := signer.Signed(t, http.MethodGet, ownerLink, tc.token)
@@ -42,6 +48,9 @@ func TestVerifierReturnsIntrospectedActorIdentity(t *testing.T) {
 			}
 			if got.ActorUID != tc.uid || got.Owner != tc.owner || got.BindingGeneration != tc.generation {
 				t.Fatalf("actor identity = (%q, %q, %d), want (%q, %q, %d)", got.ActorUID, got.Owner, got.BindingGeneration, tc.uid, tc.owner, tc.generation)
+			}
+			if got.Held != tc.held {
+				t.Fatalf("held = %t, want %t: the owner refuses a held caller by this field", got.Held, tc.held)
 			}
 			if got.Session != "session-123" || got.Person != "user@example.com" {
 				t.Fatalf("session identity = (%q, %q), want the introspected session and person", got.Session, got.Person)
@@ -82,6 +91,35 @@ func TestVerifierRefusesAProofForAnotherOrigin(t *testing.T) {
 	}
 	if _, err := v.Verify(signer.Signed(t, http.MethodGet, ownerLink, "session-token")); err != nil {
 		t.Fatalf("proof for the configured origin: %v", err)
+	}
+}
+
+// TestVerifierFollowsNoRedirect: a broker URL that answers 307 to another
+// server does not get the introspection form, with its reader token, sent
+// on, and the other server's active answer is not taken as the broker's.
+func TestVerifierFollowsNoRedirect(t *testing.T) {
+	t.Parallel()
+	target := ciphertokentest.NewStubBroker(t)
+	signer := ciphertokentest.NewCaller(t)
+	target.Says("session-token", tokenAnswer(signer.JKT()))
+	redirector := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.Server.URL+r.URL.Path, http.StatusTemporaryRedirect)
+	}))
+	t.Cleanup(redirector.Close)
+	v, err := ciphertoken.New(ciphertoken.Options{
+		BrokerURL: redirector.URL,
+		Account:   func() (string, error) { return "reader-token", nil },
+		Origin:    ownerOrigin,
+		HTTP:      redirector.Client(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v.Verify(signer.Signed(t, http.MethodGet, ownerLink, "session-token")); err == nil {
+		t.Fatal("accepted a token whose introspection was redirected")
+	}
+	if n := target.Count(); n != 0 {
+		t.Fatalf("the redirect target got %d introspections; the verifier must not follow a redirect", n)
 	}
 }
 
