@@ -134,7 +134,7 @@ func TestAKeepTheStreamKnowsIsNotRefusedWhileItsCopyOrCursorCannotBeRead(t *test
 				repeat := call()
 				var refusal listenerwire.APIError
 				_ = json.Unmarshal(repeat.Body.Bytes(), &refusal)
-				if repeat.Code != http.StatusServiceUnavailable || repeat.Header().Get("Retry-After") != "1" || !strings.HasPrefix(refusal.Error, storedCopyUnreadablePrefix) {
+				if repeat.Code != http.StatusServiceUnavailable || repeat.Header().Get("Retry-After") != "1" || !strings.HasPrefix(refusal.Error, storedCopyUnreadablePrefix) || strings.Contains(refusal.Error, errStoredCopyUnread.Error()) {
 					t.Errorf("the repeat whose %s cannot be read is answered %d, Retry-After %q: %s; want 503, Retry-After 1 and an error that begins %q",
 						unread.name, repeat.Code, repeat.Header().Get("Retry-After"), repeat.Body.String(), storedCopyUnreadablePrefix)
 				}
