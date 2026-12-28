@@ -1,7 +1,7 @@
 # first-message-failed-keep.sh
 
 This proof runs the whole daemon with a real listener, scratch Dispatch, PostgreSQL, NATS and local Oh My Pi workers.
-One run denies the listener's NATS writes to the kept lane, checks the resulting 503 and NATS permission refusal, waits for the earlier unkept wake to be acknowledged, and verifies that no worker starts.
+One run denies the listener's NATS writes to the kept lane, checks the resulting 404 `unclaimed` and NATS permission refusal, waits for the earlier unkept wake to be acknowledged, and verifies that no worker starts.
 A second run keeps and delivers a message with the ordinary listener grant.
 
 ```sh

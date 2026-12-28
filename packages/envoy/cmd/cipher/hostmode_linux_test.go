@@ -103,15 +103,20 @@ func TestRegisterExecStillPinsTheReplacedProcess(t *testing.T) {
 	}
 }
 
-// registerExecRequester runs `register --exec` against the helper socket sock, with an inherited
+// registerExecRequester runs `register --exec` against the helper socket sock with an inherited
 // OMP_SERVICE_REQUESTER, and answers the value its command started with and the command's own
 // `<pid>:<start ticks>` (sh's comm holds no space, so field 22 of its stat is its start ticks).
+// With a patience it runs the test build, which tries for that long to reach the helper.
 // It must run in a subprocess: --exec replaces the process image.
-func registerExecRequester(t *testing.T, sock string) (value, self string) {
+func registerExecRequester(t *testing.T, sock, patience string) (value, self string) {
 	t.Helper()
+	binary, env := buildAgentSecrets(t), os.Environ()
+	if patience != "" {
+		binary, env = buildRecordingBackoff(t), append(env, helperPatienceEnv+"="+patience)
+	}
 	script := `echo "$$:$(cut -d' ' -f22 /proc/$$/stat)"; tr '\0' '\n' </proc/$$/environ | grep '^OMP_SERVICE_REQUESTER='`
-	cmd := exec.Command(buildAgentSecrets(t), "register", "--exec", "--", "sh", "-c", script)
-	cmd.Env = append(os.Environ(), "AGENT_SECRETS_HELPER_SOCK="+sock, "OMP_SERVICE_REQUESTER=another-boot:1:1")
+	cmd := exec.Command(binary, "register", "--exec", "--", "sh", "-c", script)
+	cmd.Env = append(env, "AGENT_SECRETS_HELPER_SOCK="+sock, "OMP_SERVICE_REQUESTER=another-boot:1:1")
 	out, err := cmd.Output()
 	if err != nil {
 		t.Fatalf("register --exec: %v (stdout %q)", err, out)
@@ -143,11 +148,13 @@ func bootID(t *testing.T) string {
 func TestRegisterExecNamesTheReplacedProcessAsServiceRequester(t *testing.T) {
 	t.Parallel()
 	answering, _ := fakeHelperWithPids(t, helper.Response{OK: true, State: "enrolling", RuntimeID: "session-exec"})
-	unreachable := filepath.Join(shortTempDir(t), "none.sock")
-	for name, sock := range map[string]string{"a helper naming no other root": answering, "no helper": unreachable} {
-		t.Run(name, func(t *testing.T) {
+	for _, row := range []struct{ name, sock, patience string }{
+		{"a helper naming no other root", answering, ""},
+		{"no helper", filepath.Join(shortTempDir(t), "none.sock"), "100ms"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			value, self := registerExecRequester(t, sock)
+			value, self := registerExecRequester(t, row.sock, row.patience)
 			if want := bootID(t) + ":" + self; value != want {
 				t.Fatalf("the command started with OMP_SERVICE_REQUESTER=%s; want %s, naming itself", value, want)
 			}
@@ -170,7 +177,7 @@ func TestRegisterExecJoiningASessionNamesItsRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 	sock, _ := fakeHelperWithPids(t, helper.Response{OK: true, State: "enrolled", RuntimeID: "session-a", RootPID: os.Getpid()})
-	value, _ := registerExecRequester(t, sock)
+	value, _ := registerExecRequester(t, sock, "")
 	if want := fmt.Sprintf("%s:%d:%s", bootID(t), os.Getpid(), strings.Fields(string(stat))[21]); value != want {
 		t.Fatalf("the command started with OMP_SERVICE_REQUESTER=%s; want %s, naming the session's root", value, want)
 	}
@@ -182,7 +189,7 @@ func TestRegisterExecJoiningASessionNamesItsRoot(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = stranger.Process.Kill(); _ = stranger.Wait() })
 	sock, _ = fakeHelperWithPids(t, helper.Response{OK: true, State: "enrolled", RuntimeID: "session-a", RootPID: stranger.Process.Pid})
-	value, self := registerExecRequester(t, sock)
+	value, self := registerExecRequester(t, sock, "")
 	if want := bootID(t) + ":" + self; value != want {
 		t.Fatalf("with a root that is no ancestor, the command started with OMP_SERVICE_REQUESTER=%s; want %s, naming itself", value, want)
 	}
@@ -632,7 +639,7 @@ func fixedLauncher(t *testing.T) int {
 // TestRegisterWithoutExecPrintsRuntimeEnrollmentState covers register's contract without
 // --exec: "<runtime_id>\t<enrollment_id>\t<state>" on stdout, exit 0.
 func TestRegisterWithoutExecPrintsRuntimeEnrollmentState(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at hostmode_linux_test.go:488); it sets a package variable the package's other tests read (main.fixedLauncher, main.stubLauncher, nearestLauncher set at hostmode_linux_test.go:469).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv); it sets a package variable the package's other tests read (nearestLauncher, through fixedLauncher and stubLauncher).
 	launcher := fixedLauncher(t)
 	sock, _ := fakeHelper(t, helper.Response{OK: true, RuntimeID: "h:1:1", EnrollmentID: "enr-h", State: "enrolled", RootPID: launcher})
 	t.Setenv("AGENT_SECRETS_HELPER_SOCK", sock)
@@ -652,7 +659,7 @@ func TestRegisterWithoutExecPrintsRuntimeEnrollmentState(t *testing.T) {
 // checks for the other forms that print an enrollment. It is here because register without
 // --exec takes the helper's answer only for a root above this process, which only Linux can check.
 func TestRegisterPrintsTheBrokersEnrollmentOnOneLine(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at hostmode_linux_test.go:508); it sets a package variable the package's other tests read (main.fixedLauncher, main.stubLauncher, nearestLauncher set at hostmode_linux_test.go:469).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv); it sets a package variable the package's other tests read (nearestLauncher, through fixedLauncher and stubLauncher).
 	launcher := fixedLauncher(t)
 	sock, _ := fakeHelperByOp(t, map[string]helper.Response{"register": {OK: true, RuntimeID: forged, EnrollmentID: forged, State: forged, RootPID: launcher}})
 	t.Setenv("AGENT_SECRETS_HELPER_SOCK", sock)
@@ -666,7 +673,7 @@ func TestRegisterPrintsTheBrokersEnrollmentOnOneLine(t *testing.T) {
 // TestRegisterWithoutAWaitPrintsEnrollingAndExitsZero: with no positive --wait, a confirmed root
 // whose session is still enrolling is printed as that state, and the command exits 0.
 func TestRegisterWithoutAWaitPrintsEnrollingAndExitsZero(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at hostmode_linux_test.go:522); it sets a package variable the package's other tests read (main.fixedLauncher, main.stubLauncher, nearestLauncher set at hostmode_linux_test.go:469).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv); it sets a package variable the package's other tests read (nearestLauncher, through fixedLauncher and stubLauncher).
 	launcher := fixedLauncher(t)
 	sock, _ := fakeHelper(t, helper.Response{OK: true, RuntimeID: "h:1:1", EnrollmentID: "enr-h", State: "enrolling", Error: "waiting on approver", RootPID: launcher})
 	t.Setenv("AGENT_SECRETS_HELPER_SOCK", sock)
@@ -682,7 +689,7 @@ func TestRegisterWithoutAWaitPrintsEnrollingAndExitsZero(t *testing.T) {
 // never pin its own process, which ends with the command) and names the session launcher it found
 // above itself as the root to pin. The fields go on the wire as attach and root_pid.
 func TestRegisterSendsTheNearestLauncherAsRoot(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at hostmode_linux_test.go:537); it sets a package variable the package's other tests read (main.fixedLauncher, main.stubLauncher, nearestLauncher set at hostmode_linux_test.go:469).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv); it sets a package variable the package's other tests read (nearestLauncher, through fixedLauncher and stubLauncher).
 	launcher := fixedLauncher(t)
 	sock, reqs := fakeHelper(t, helper.Response{OK: true, RuntimeID: "session-s", EnrollmentID: "enr-h", State: "enrolled", RootPID: launcher})
 	t.Setenv("AGENT_SECRETS_HELPER_SOCK", sock)
@@ -708,7 +715,7 @@ func TestRegisterSendsTheNearestLauncherAsRoot(t *testing.T) {
 // already (one `register --exec -- claude` started, say). Its answer for that session, rooted
 // above this process, is printed, and the command exits 0.
 func TestRegisterWithNoLauncherStillAsksTheHelper(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at hostmode_linux_test.go:564); it sets a package variable the package's other tests read (main.stubLauncher, nearestLauncher set at hostmode_linux_test.go:469).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv); it sets a package variable the package's other tests read (nearestLauncher, through stubLauncher).
 	stubLauncher(t, 0, errNoLauncher)
 	root := os.Getppid()
 	sock, reqs := fakeHelper(t, helper.Response{OK: true, RuntimeID: "session-s", EnrollmentID: "enr-h", State: "enrolled", RootPID: root})
@@ -771,12 +778,11 @@ func TestRegisterAcceptsARootAboveTheLauncher(t *testing.T) {
 	}
 	waited := make(chan error, 1)
 	go func() { waited <- root.Wait() }()
-	select {
-	case err = <-waited:
-	case <-time.After(60 * time.Second):
+	err, ended := testwait.Received(t, waited)
+	if !ended {
 		_ = syscall.Kill(-root.Process.Pid, syscall.SIGKILL)
 		<-waited
-		t.Fatalf("the root shell's tree did not end in 60 s; output %q", out.String())
+		t.Fatalf("the root shell's tree had not ended %s before the test binary's deadline; output %q", waitMargin(), out.String())
 	}
 	if err != nil {
 		t.Fatalf("the root shell's tree ended with %v, want exit 0; output %q", err, out.String())
@@ -820,7 +826,7 @@ type rootAboveReport struct {
 // test above builds: it names its parent the launcher, has the helper answer the launcher's
 // parent as the session's root, runs register, and prints a rootAboveReport line.
 func TestRegisterAcceptsARootAboveTheLauncherHelper(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at hostmode_linux_test.go:685); it sets a package variable the package's other tests read (main.fixedLauncher, main.stubLauncher, nearestLauncher set at hostmode_linux_test.go:469).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv); it sets a package variable the package's other tests read (nearestLauncher, through fixedLauncher and stubLauncher).
 	if os.Getenv("AGENT_SECRETS_ROOT_ABOVE_HELPER") == "" {
 		t.Skip("subprocess helper")
 	}
@@ -842,7 +848,7 @@ func TestRegisterAcceptsARootAboveTheLauncherHelper(t *testing.T) {
 // which ends with the command, and says nothing about the root it pinned. Its `enrolled` is
 // never printed as success: the command refuses, naming the helper and the relaunch.
 func TestRegisterRefusesAHelperThatNamesNoRoot(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at hostmode_linux_test.go:702); it sets a package variable the package's other tests read (main.fixedLauncher, main.stubLauncher, nearestLauncher set at hostmode_linux_test.go:469).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv); it sets a package variable the package's other tests read (nearestLauncher, through fixedLauncher and stubLauncher).
 	fixedLauncher(t)
 	sock, _ := fakeHelper(t, helper.Response{OK: true, RuntimeID: "session-s", EnrollmentID: "enr-h", State: "enrolled"})
 	t.Setenv("AGENT_SECRETS_HELPER_SOCK", sock)
@@ -860,7 +866,7 @@ func TestRegisterRefusesAHelperThatNamesNoRoot(t *testing.T) {
 // above this command — the command's own process, which ends with it, or a child of it — is not
 // this session's root, so its `enrolled` is never printed.
 func TestRegisterRefusesARootThatIsNotAnAncestor(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at hostmode_linux_test.go:733); it sets a package variable the package's other tests read (main.fixedLauncher, main.stubLauncher, nearestLauncher set at hostmode_linux_test.go:469).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv); it sets a package variable the package's other tests read (nearestLauncher, through fixedLauncher and stubLauncher).
 	fixedLauncher(t)
 	child := exec.Command("sleep", "30")
 	if err := child.Start(); err != nil {
@@ -889,7 +895,7 @@ func TestRegisterRefusesARootThatIsNotAnAncestor(t *testing.T) {
 // TestRegisterWithoutExecExitsOneWhenWaitedButNotEnrolled covers "exits 1 if --wait was given
 // and state isn't enrolled": the state is printed, and stderr says it is not enrolled yet and why.
 func TestRegisterWithoutExecExitsOneWhenWaitedButNotEnrolled(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at hostmode_linux_test.go:749); it sets a package variable the package's other tests read (main.fixedLauncher, main.stubLauncher, nearestLauncher set at hostmode_linux_test.go:469).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv); it sets a package variable the package's other tests read (nearestLauncher, through fixedLauncher and stubLauncher).
 	launcher := fixedLauncher(t)
 	sock, _ := fakeHelper(t, helper.Response{OK: true, RuntimeID: "h:1:1", EnrollmentID: "enr-h", State: "enrolling", Error: "waiting on approver", RootPID: launcher})
 	t.Setenv("AGENT_SECRETS_HELPER_SOCK", sock)
@@ -905,7 +911,7 @@ func TestRegisterWithoutExecExitsOneWhenWaitedButNotEnrolled(t *testing.T) {
 // register prints the session's line and exits 1 naming the refusal, whether it was asked to wait
 // or not: there is no enrollment to wait for.
 func TestRegisterExitsOneWhenTheBrokerRefusesTheSessionForGood(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at hostmode_linux_test.go:768); it sets a package variable the package's other tests read (main.fixedLauncher, main.stubLauncher, nearestLauncher set at hostmode_linux_test.go:469).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv); it sets a package variable the package's other tests read (nearestLauncher, through fixedLauncher and stubLauncher).
 	const refusal = "broker 403 RESTRICTED_MEMBER_ENROLLS_NOTHING: a restricted member's machine login enrolls no session"
 	for _, args := range [][]string{nil, {"--wait", "5"}} {
 		t.Run(strings.Join(append([]string{"register"}, args...), " "), func(t *testing.T) {
@@ -950,7 +956,7 @@ func TestRegisterExecLaunchesARefusedSessionWithNoSecretsAccess(t *testing.T) {
 // ($XDG_RUNTIME_DIR/agent-secrets/helper.sock) with AGENT_SECRETS_HELPER_SOCK unset: a machine set
 // up by starting the helper with no settings registers its sessions without exporting the variable.
 func TestRegisterFindsTheHelperOnItsDefaultSocket(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at hostmode_linux_test.go:810); it sets a package variable the package's other tests read (main.fixedLauncher, main.stubLauncher, nearestLauncher set at hostmode_linux_test.go:469).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv); it sets a package variable the package's other tests read (nearestLauncher, through fixedLauncher and stubLauncher).
 	launcher := fixedLauncher(t)
 	runtimeDir := shortTempDir(t)
 	t.Setenv("XDG_RUNTIME_DIR", runtimeDir)

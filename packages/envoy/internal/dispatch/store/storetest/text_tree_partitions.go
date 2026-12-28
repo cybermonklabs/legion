@@ -2,6 +2,7 @@ package storetest
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	"github.com/jackc/pgerrcode"
@@ -9,6 +10,17 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
+
+// DropTextTreePartition drops from database the text_trees partition of display-tree version, for
+// a test of a boot or a store that finds none: a clone of Open's template holds the partition of
+// this build's version. It fails t where database holds no such partition.
+func DropTextTreePartition(t testing.TB, database *store.Store, version int) {
+	t.Helper()
+	partition := pgx.Identifier{"public", fmt.Sprintf("text_trees_v%d", version)}.Sanitize()
+	if _, err := database.Pool.Exec(context.Background(), `drop table `+partition); err != nil {
+		t.Fatalf("drop the partition of display-tree version %d: %v", version, err)
+	}
+}
 
 func LeaveTextTreePartitionPending(t testing.TB, database *store.Store, name string) {
 	t.Helper()

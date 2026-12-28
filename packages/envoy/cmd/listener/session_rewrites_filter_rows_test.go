@@ -81,7 +81,7 @@ func (r *filterRewriteRow) requireRestored(t *testing.T, cause string) {
 	r.store.requireRewritten(t, r.s.id, r.before, "the writing listener's rewrite after "+cause)
 	r.window.requireCounted(t, "the writing listener's rewrites after "+cause, 1)
 	r.register(t, r.s, "the answering listener's heartbeat after "+cause, wantFullPath)
-	want := bus.SessionConsumerFilters(sessionConsumerFilter(r.s.id, r.newer))
+	want := bus.SessionConsumerFilters(bus.SessionOwnSubjects(r.s.id), sessionConsumerFilter(r.s.id, r.newer))
 	if got := r.a.filters(t, r.s.id); !slices.Equal(got, want) {
 		t.Errorf("after that heartbeat the consumer of %s filters on %v, want the newer row's %v", r.s.id, got, want)
 	} else {
@@ -161,7 +161,8 @@ func rewriteRowLockNotFree(t *testing.T) {
 		done <- delivery.storedFilterWrite(ctx, r.writer.harness.registry, r.writer.deps.sessions, r.s.id, filterAfterUnsubscribe)
 	}()
 	until := fake.Now().Add(sendRequestBound(sessionConsumerCallTimeout))
-	fake.AwaitArmedAt(t, "the filter write's wait for the session's lock", until)
+	fake.AwaitArmedAt(t, "the filter write's budget", until)
+	awaitLockUsers(t, &delivery.locks, r.s.id, 2)
 	fake.Set(until)
 	if err := testwait.Receive(t, "the filter write's wait for the session's lock to end", done); err == nil {
 		t.Errorf("the filter write of %s ended nil while the session's lock was held", r.s.id)
