@@ -696,6 +696,38 @@ func GraphQLBucket(body []byte) (Bucket, error) {
 	return Bucket{Used: *counter.Used, Limit: counter.Limit, Reset: time.Unix(counter.Reset, 0).UTC()}, nil
 }
 
+// RateLimitBuckets is the REST core and GraphQL counters of a GET /rate_limit answer, each with the
+// reset GitHub named. An answer that lacks either counter, or names one with no limit, no used
+// count or no reset, is an error.
+func RateLimitBuckets(body []byte) (core, graphql Bucket, err error) {
+	type counter struct {
+		Limit int   `json:"limit"`
+		Used  *int  `json:"used"`
+		Reset int64 `json:"reset"`
+	}
+	var answer struct {
+		Resources struct {
+			Core    *counter `json:"core"`
+			GraphQL *counter `json:"graphql"`
+		} `json:"resources"`
+	}
+	if err := json.Unmarshal(body, &answer); err != nil {
+		return Bucket{}, Bucket{}, fmt.Errorf("GitHub's rate_limit answer is not JSON: %w", err)
+	}
+	buckets := [2]Bucket{}
+	for i, named := range []struct {
+		name string
+		held *counter
+	}{{"resources.core", answer.Resources.Core}, {"resources.graphql", answer.Resources.GraphQL}} {
+		c := named.held
+		if c == nil || c.Limit <= 0 || c.Used == nil || *c.Used < 0 || c.Reset <= 0 {
+			return Bucket{}, Bucket{}, fmt.Errorf("GitHub's rate_limit answer holds no %s counter", named.name)
+		}
+		buckets[i] = Bucket{Used: *c.Used, Limit: c.Limit, Reset: time.Unix(c.Reset, 0).UTC()}
+	}
+	return buckets[0], buckets[1], nil
+}
+
 type Reading struct {
 	Program, Process, Project string
 	AppID, AppSlug            string
