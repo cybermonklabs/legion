@@ -416,6 +416,7 @@ const (
 	catalogueNothingPrepared = `update public.project_privacy_preparations set state = 'cancelled'`
 	catalogueLimitedViewer   = `select set_config('dispatch.viewer_open', 'false', true)`
 	catalogueUnseenProject   = `insert into public.projects (key, name, default_assignee, visibility) values ('CATUNSEEN', 'catalogue unseen', 'a', 'private') on conflict do nothing`
+	catalogueUnseenAccess    = `insert into public.project_access (project_key, principal_kind, principal, added_by) values ('CATUNSEEN', 'person', 'a', '{"kind":"user","id":"a"}') on conflict do nothing`
 
 	catalogueSearch = `public.dispatch_search_items('condition_words', '', 'catalogueword'::tsquery, null, null, null, null, null, null, null, 100, null, null, null)`
 )
@@ -440,7 +441,7 @@ func ownerCalls(statements ...string) []OwnerFunctionCall {
 
 var ownerFunctionProofs = map[string]OwnerFunctionProof{
 	"dispatch_agent_standings": {
-		Rows:  []string{catalogueProject, catalogueSession},
+		Rows:  []string{catalogueProject, catalogueSession, catalogueUnseenProject, catalogueUnseenAccess},
 		Calls: ownerCalls(`select * from public.dispatch_agent_standings(array['cat-session', 'no-session'], array['a', null])`),
 	},
 	"dispatch_approval_document_event_keys": {
@@ -738,7 +739,7 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 			`insert into public.session_projects_filled default values on conflict do nothing`,
 			`insert into public.session_owners (session_id, login) values ('cat-older', 'a')`,
 			`insert into public.session_reached_projects (session_id, project_key) values ('cat-older', 'CAT')`,
-			`insert into public.project_access (project_key, principal_kind, principal, added_by) values ('CATUNSEEN', 'person', 'a', '{"kind":"user","id":"a"}') on conflict do nothing`,
+			catalogueUnseenAccess,
 		},
 		Calls: ownerCalls(
 			`select public.session_content_visible('cat-older', '{"open":true,"private":true,"sees":["CAT"],"person":"a"}')`,
