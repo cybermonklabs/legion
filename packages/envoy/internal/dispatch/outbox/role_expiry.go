@@ -157,13 +157,19 @@ func appendUndelivered(ctx context.Context, deps Deps, tx pgx.Tx, record model.R
 	err := tx.QueryRow(ctx, `
 		select e.issue_key, e.artifact_id::text, e.project_key, e.type, coalesce(e.payload ->> 'id', ''),
 		       ar.id::text, ar.issue_key, coalesce(ar.project_key, ''), ar.session_id, coalesce(ar.slug, ''),
-		       coalesce(ar.kind, ''), coalesce(ar.is_primary, false)
+		       coalesce(ar.kind, ''), coalesce(ar.is_primary, false),
+		       case when `+store.MayHideSQL+` then array(
+		         select distinct coalesce(nullif(named, '`+store.EveryProjectTarget+`'), '') as project
+		         from unnest(array_prepend(e.subject_project, coalesce(e.target_project_keys, array[null::text]))
+		           || case when e.target_owner_required then array[null::text] end) named
+		         order by project
+		       ) end
 		from events e
 		left join artifacts ar on ar.id::text = coalesce(e.artifact_id::text, e.payload ->> 'artifact_id')
 		where e.id = $1
 	`, record.EventID).Scan(&event.IssueKey, &event.ArtifactID, &event.ProjectKey, &record.EventType, &about.postID,
 		&about.documentID, &about.documentIssue, &about.documentProject, &about.documentSession, &about.documentSlug,
-		&about.documentKind, &about.documentPrimary)
+		&about.documentKind, &about.documentPrimary, &record.EventProjects)
 	if errors.Is(err, pgx.ErrNoRows) || err == nil && event.IssueKey == nil && event.ArtifactID == nil && event.ProjectKey == nil {
 		slog.Error("dispatch outbox: an event's copy for a role reached no session, and the event names no owner to record it on",
 			"event_id", record.EventID, "role", record.Role, "keeps", record.Keeps, "reason", record.Reason)

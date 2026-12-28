@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"slices"
@@ -13,7 +14,24 @@ import (
 
 const privateProjectMark = "private"
 
+// PrivateProjectsSyncedKey is the writer's completion marker. Its value is the time of the write, and a second word after it while
+// Dispatch may hide anything from anybody: a private project, or a limited person with every project public. It is no key of its
+// own, since a listener of an earlier release takes every other key for a private project, and reads no value.
 const PrivateProjectsSyncedKey = "synced"
+
+const privateProjectsMayHide = "restricted"
+
+func syncedMarker(at time.Time, mayHide bool) []byte {
+	marker := at.UTC().Format(time.RFC3339Nano)
+	if mayHide {
+		marker += " " + privateProjectsMayHide
+	}
+	return []byte(marker)
+}
+
+// SyncedMarkerMayHide reads what a completion marker says: whether Dispatch may hide anything from anybody. Any word after the time
+// says so, so that a listener fails closed on a word it does not know. A marker of an earlier release has none.
+func SyncedMarkerMayHide(marker []byte) bool { return len(bytes.Fields(marker)) > 1 }
 
 type PrivateProjects struct {
 	client *Client
@@ -25,6 +43,7 @@ type PrivateProjects struct {
 
 type privateProjectsListed struct {
 	private []string
+	mayHide bool
 	state   StreamState
 }
 
@@ -47,7 +66,7 @@ func (p *PrivateProjects) Connected() bool { return p.client.Connected() }
 
 func (p *PrivateProjects) Close() { p.client.Close() }
 
-func (p *PrivateProjects) Sync(ctx context.Context, private func(context.Context) ([]string, error)) (PrivateProjectsSync, error) {
+func (p *PrivateProjects) Sync(ctx context.Context, private func(context.Context) (keys []string, mayHide bool, err error)) (PrivateProjectsSync, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	conn := p.client.ConnectedConn()
@@ -77,9 +96,9 @@ type privateProjectsPass struct {
 	privateFailed bool
 }
 
-func (p *PrivateProjects) sync(ctx context.Context, private func(context.Context) ([]string, error)) (privateProjectsPass, error) {
+func (p *PrivateProjects) sync(ctx context.Context, private func(context.Context) (keys []string, mayHide bool, err error)) (privateProjectsPass, error) {
 	var pass privateProjectsPass
-	keys, err := readPrivateProjects(ctx, private)
+	keys, mayHide, err := readPrivateProjects(ctx, private)
 	if err != nil {
 		pass.privateFailed = true
 		return pass, err
@@ -88,10 +107,10 @@ func (p *PrivateProjects) sync(ctx context.Context, private func(context.Context
 	if err != nil {
 		return pass, err
 	}
-	if last := p.listed; last != nil && slices.Equal(keys, last.private) && state.Unchanged(last.state) {
+	if last := p.listed; last != nil && slices.Equal(keys, last.private) && mayHide == last.mayHide && state.Unchanged(last.state) {
 		return pass, nil
 	}
-	listed, entries, keys, err := p.listStanding(ctx, private, &pass)
+	listed, entries, keys, mayHide, err := p.listStanding(ctx, private, &pass)
 	if err != nil {
 		return pass, err
 	}
@@ -111,7 +130,7 @@ func (p *PrivateProjects) sync(ctx context.Context, private func(context.Context
 	for _, entry := range entries {
 		key := entry.Key()
 		if key == PrivateProjectsSyncedKey {
-			marked = true
+			marked = SyncedMarkerMayHide(entry.Value()) == mayHide
 			continue
 		}
 		if _, private := slices.BinarySearch(keys, key); private {
@@ -127,7 +146,7 @@ func (p *PrivateProjects) sync(ctx context.Context, private func(context.Context
 		pass.Deleted = append(pass.Deleted, key)
 	}
 	if len(pass.Deleted) > 0 {
-		if keys, err = readPrivateProjects(ctx, private); err != nil {
+		if keys, mayHide, err = readPrivateProjects(ctx, private); err != nil {
 			pass.privateFailed = true
 			return pass, err
 		}
@@ -149,31 +168,29 @@ func (p *PrivateProjects) sync(ctx context.Context, private func(context.Context
 		}
 	}
 	if !marked || len(pass.Put) > 0 || len(pass.Deleted) > 0 {
-		if _, err := p.kv.PutWithin(ctx, PrivateProjectsSyncedKey, []byte(time.Now().UTC().Format(time.RFC3339Nano))); err != nil {
+		if _, err := p.kv.PutWithin(ctx, PrivateProjectsSyncedKey, syncedMarker(time.Now(), mayHide)); err != nil {
 			return pass, fmt.Errorf("put %s in KV bucket %s: %w", PrivateProjectsSyncedKey, PrivateProjectsBucket, err)
 		}
 	}
-	p.listed = &privateProjectsListed{private: keys, state: listed}
+	p.listed = &privateProjectsListed{private: keys, mayHide: mayHide, state: listed}
 	return pass, nil
 }
 
-func (p *PrivateProjects) listStanding(ctx context.Context, private func(context.Context) ([]string, error), pass *privateProjectsPass) (StreamState, []nats.KeyValueEntry, []string, error) {
+func (p *PrivateProjects) listStanding(ctx context.Context, private func(context.Context) (keys []string, mayHide bool, err error), pass *privateProjectsPass) (listed StreamState, held []nats.KeyValueEntry, keys []string, mayHide bool, err error) {
 	for {
-		listed, held, err := p.kv.HeldEntries(ctx, ">")
-		if err != nil {
-			return StreamState{}, nil, nil, fmt.Errorf("list KV bucket %s: %w", PrivateProjectsBucket, err)
+		if listed, held, err = p.kv.HeldEntries(ctx, ">"); err != nil {
+			return StreamState{}, nil, nil, false, fmt.Errorf("list KV bucket %s: %w", PrivateProjectsBucket, err)
 		}
-		keys, err := readPrivateProjects(ctx, private)
-		if err != nil {
+		if keys, mayHide, err = readPrivateProjects(ctx, private); err != nil {
 			pass.privateFailed = true
-			return StreamState{}, nil, nil, err
+			return StreamState{}, nil, nil, false, err
 		}
 		after, err := p.kv.ReadStreamState(ctx)
 		if err != nil {
-			return StreamState{}, nil, nil, err
+			return StreamState{}, nil, nil, false, err
 		}
 		if after.Unchanged(listed) {
-			return listed, held, keys, nil
+			return listed, held, keys, mayHide, nil
 		}
 	}
 }
@@ -186,12 +203,12 @@ func (p *PrivateProjects) put(ctx context.Context, key string, pass *privateProj
 	return nil
 }
 
-func readPrivateProjects(ctx context.Context, private func(context.Context) ([]string, error)) ([]string, error) {
-	keys, err := private(ctx)
+func readPrivateProjects(ctx context.Context, private func(context.Context) (keys []string, mayHide bool, err error)) ([]string, bool, error) {
+	keys, mayHide, err := private(ctx)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	keys = slices.DeleteFunc(slices.Clone(keys), func(key string) bool { return key == PrivateProjectsSyncedKey })
 	slices.Sort(keys)
-	return slices.Compact(keys), nil
+	return slices.Compact(keys), mayHide, nil
 }

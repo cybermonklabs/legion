@@ -34,7 +34,7 @@ const withheldFrameUnread = "frame_unread"
 
 func newPrivateWithheldCounter(met *metrics.Registry) *metrics.Counter {
 	return met.NewCounter("envoy_private_frames_withheld_total",
-		"Frames the listener acknowledged undelivered to a session, by reason: private_project_not_named, a frame of a private project the token the session registered with does not name; ambiguous_key, prototype_key, frame_unread and dispatch_project_unread, a frame the listener cannot place in a project while a private project is one that token does not name")
+		"Frames the listener acknowledged undelivered to a session, by reason: private_project_not_named, a frame of a private project the token the session registered with does not name; ambiguous_key, prototype_key, frame_unread and dispatch_project_unread, a frame the listener cannot place in a project while a private project is one that token does not name; dispatch_project_unread too, a role.undelivered of an event whose projects it does not say or that token does not name")
 }
 
 func (m *sessionRelays) privateWithholds(sessionID string, msg bus.SessionMessage) frameVerdict {
@@ -77,11 +77,45 @@ func (m *sessionRelays) privateWithholds(sessionID string, msg bus.SessionMessag
 			return frameDrops(withheldPrivateProject)
 		}
 	}
-	if issue.event == nil || m.private.public() {
+	if issue.event == nil {
 		return framePasses()
 	}
 	pending := false
+	// These two events say which projects they are of while anything may be hidden, also from a limited person with every project
+	// public. The listener does not know who is limited, so every session that a token holds to projects sees what is of the event's
+	// own project or of one that its token names. The marker decides only for an event that does not say it: Dispatch writes the
+	// marker after a person is limited, and an event that says it is itself the proof.
+	names := func(project string) bool {
+		if project != "" && (project == issue.owner || slices.Contains(scope.projects, project)) {
+			return true
+		}
+		if !scope.known || project == "" && !readable {
+			pending = true
+		}
+		return false
+	}
+	kind, unsaidStays := jsonText(issue.event["type"]), m.private.hidesNothing()
+	if kind == undeliveredEventType {
+		of := issue.others
+		if len(of) == 0 && !unsaidStays {
+			of = []string{""}
+		}
+		if slices.ContainsFunc(of, func(project string) bool { return !names(project) }) {
+			if pending {
+				return frameGivesBack()
+			}
+			return frameDrops(withheldDispatchProjectUnread)
+		}
+	}
+	public := m.private.public()
+	if public && kind != checkStateEventType {
+		return framePasses()
+	}
+	issue.seesResult, issue.keepsUnsourced = names, unsaidStays
 	verdict := issue.project(msg.Data, func(project string) bool {
+		if public {
+			return true
+		}
 		if project == "" {
 			return false
 		}
@@ -99,7 +133,7 @@ func (m *sessionRelays) privateWithholds(sessionID string, msg bus.SessionMessag
 		if !readable {
 			pending = true
 		}
-		return false
+		return public
 	}, func() bool {
 		if !readable {
 			pending = true
@@ -165,20 +199,21 @@ func privateFrameProjects(sessionID string, msg bus.SessionMessage) (named []str
 		}
 		return nil, withheldDispatchProjectUnread, issue
 	}
-	project, second, placed, err := dispatchEventProjects(event)
+	project, others, placed, err := dispatchEventProjects(event)
 	if err != nil {
 		return nil, frameKeyWithheld(err).reason, issue
 	}
-	projectable := dispatchProjectableFrame{event: event, delivery: delivery, session: sessionID}
+	projectable := dispatchProjectableFrame{event: event, delivery: delivery, session: sessionID, owner: project}
 	switch {
 	case project != "":
 		if project != contracts.NoProject {
 			named = append(named, project)
 		}
-		if second != "" {
-			named = append(named, second)
+		if jsonText(event["type"]) == undeliveredEventType {
+			projectable.others = others
+			return named, "", projectable
 		}
-		return named, "", projectable
+		return append(named, others...), "", projectable
 	case placed || delivery == nil:
 		return nil, withheldDispatchProjectUnread, issue
 	}

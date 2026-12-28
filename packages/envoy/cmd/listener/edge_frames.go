@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -56,6 +57,35 @@ func (verdict frameVerdict) data(data []byte) []byte {
 		return *verdict.projected
 	}
 	return data
+}
+
+// withoutListenerFields takes out of a frame that passes what its event stores for the listener alone (contracts.ListenerFields),
+// whoever the session is.
+func (verdict frameVerdict) withoutListenerFields(data []byte) frameVerdict {
+	fields := contracts.ListenerFields()
+	data = verdict.data(data)
+	if verdict.action != framePass || !slices.ContainsFunc(fields, func(field string) bool { return bytes.Contains(data, []byte(field)) }) {
+		return verdict
+	}
+	event, delivery, err := dispatchFrameEvent(data)
+	if err != nil {
+		return frameKeyWithheld(err)
+	}
+	payload, err := exactJSONObject(event["payload"])
+	if err != nil {
+		return frameKeyWithheld(err)
+	}
+	held := len(payload)
+	maps.DeleteFunc(payload, func(name string, _ json.RawMessage) bool { return slices.Contains(fields, name) })
+	if len(payload) == held {
+		return verdict
+	}
+	if event["payload"], err = contracts.EncodeInStoredOrder(event["payload"], payload); err != nil {
+		return frameDrops(withheldDispatchProjectUnread)
+	}
+	without := dispatchProjectableFrame{event: event, delivery: delivery}.encode(data, func(map[string]json.RawMessage) {})
+	without.answered = verdict.answered
+	return without
 }
 
 func framePasses() frameVerdict             { return frameVerdict{action: framePass} }
@@ -218,14 +248,14 @@ func dispatchFrameWithheld(data []byte, sessionID string, projects []string, sub
 	if event == nil {
 		return frameDrops(withheldDispatchProjectUnread), true
 	}
-	project, second, named, err := dispatchEventProjects(event)
+	project, others, named, err := dispatchEventProjects(event)
 	if err != nil {
 		return frameKeyWithheld(err), true
 	}
 	frame := dispatchProjectableFrame{event: event, delivery: delivery, session: sessionID}
 	held := func(project string) bool { return project != "" && slices.Contains(projects, project) }
 	switch {
-	case held(project) && (second == "" || held(second)):
+	case held(project) && !slices.ContainsFunc(others, func(other string) bool { return !held(other) }):
 		projected := frame.project(data, held, nil, nil)
 		return projected, projected.action != framePass
 	case project != "":
@@ -250,6 +280,14 @@ type dispatchProjectableFrame struct {
 	event    map[string]json.RawMessage
 	delivery json.RawMessage
 	session  string
+	// owner is the project of the event's own issue, document or project, and others are the projects that a role.undelivered says
+	// its event has.
+	owner  string
+	others []string
+	// seesResult answers for the project that recorded a check's result, "" where the event does not say it, unless keepsUnsourced
+	// leaves such an event whole. Nil leaves it whole and takes the answer that project gets.
+	seesResult     func(project string) bool
+	keepsUnsourced bool
 }
 
 // project is what the frame's reader may see of it. sees answers for a project, seesUnplaced for a session or a referenced
@@ -282,7 +320,17 @@ func (frame dispatchProjectableFrame) project(data []byte, sees func(string) boo
 	if err != nil {
 		return frameDrops(withheldDispatchProjectUnread)
 	}
-	if followersChanged {
+	resultsChanged := false
+	if kind == checkStateEventType {
+		seesResult, keepsUnsourced := frame.seesResult, frame.keepsUnsourced
+		if seesResult == nil {
+			seesResult, keepsUnsourced = sees, true
+		}
+		if resultsChanged, err = contracts.HideDispatchCheckResults(payload, seesResult, keepsUnsourced); err != nil {
+			return frameDrops(withheldDispatchProjectUnread)
+		}
+	}
+	if followersChanged || resultsChanged {
 		projected, err = contracts.EncodeInStoredOrder(frame.event["payload"], payload)
 		if err != nil {
 			return frameDrops(withheldDispatchProjectUnread)
@@ -298,6 +346,28 @@ func (frame dispatchProjectableFrame) project(data []byte, sees func(string) boo
 	if !actorHidden && projected == nil && !payloadActorHidden {
 		return framePasses()
 	}
+	frame.event["payload"] = redacted
+	return frame.encode(data, func(envelope map[string]json.RawMessage) {
+		if actorHidden {
+			delete(envelope, "source_session")
+		}
+		if body := payload["body"]; followerEvent || !bytes.Equal(body, originalBody) {
+			owner := jsonText(frame.event["issue_key"])
+			if slug := jsonText(payload["artifact_slug"]); slug != "" {
+				owner = source + "/" + slug
+			}
+			detail := jsonText(body)
+			if followerEvent {
+				detail = jsonText(payload["session_id"])
+			}
+			rebuilt := contracts.DispatchPayloadSummary(owner, kind, detail)
+			envelope["payload_summary"], _ = json.Marshal(rebuilt)
+		}
+	})
+}
+
+// encode passes data with frame's event in the place of the one that data holds, and with what alter changes in its envelope.
+func (frame dispatchProjectableFrame) encode(data []byte, alter func(envelope map[string]json.RawMessage)) frameVerdict {
 	document := roleframe.TrimBOM(data)
 	envelope, err := exactJSONObject(document)
 	if err != nil {
@@ -315,7 +385,6 @@ func (frame dispatchProjectableFrame) project(data []byte, sees func(string) boo
 		}
 		storedEvent = targeted["event"]
 	}
-	frame.event["payload"] = redacted
 	event, err := contracts.EncodeInStoredOrder(storedEvent, frame.event)
 	if err == nil && frame.delivery != nil {
 		event, err = contracts.EncodeInStoredOrder(stored, map[string]json.RawMessage{"event": event, "delivery": frame.delivery})
@@ -324,21 +393,7 @@ func (frame dispatchProjectableFrame) project(data []byte, sees func(string) boo
 		return frameDrops(withheldDispatchProjectUnread)
 	}
 	envelope["payload"], _ = json.Marshal(string(event))
-	if actorHidden {
-		delete(envelope, "source_session")
-	}
-	if body := payload["body"]; followerEvent || !bytes.Equal(body, originalBody) {
-		owner := jsonText(frame.event["issue_key"])
-		if slug := jsonText(payload["artifact_slug"]); slug != "" {
-			owner = source + "/" + slug
-		}
-		detail := jsonText(body)
-		if followerEvent {
-			detail = jsonText(payload["session_id"])
-		}
-		rebuilt := contracts.DispatchPayloadSummary(owner, kind, detail)
-		envelope["payload_summary"], _ = json.Marshal(rebuilt)
-	}
+	alter(envelope)
 	encoded, err := contracts.EncodeInStoredOrder(document, envelope)
 	if err != nil {
 		return frameDrops(withheldDispatchProjectUnread)
@@ -422,29 +477,43 @@ func dispatchFrameEvent(data []byte) (event map[string]json.RawMessage, delivery
 	return event, delivery, nil
 }
 
-func dispatchEventProjects(event map[string]json.RawMessage) (owner, second string, named bool, err error) {
+const (
+	undeliveredEventType = "role.undelivered"
+	checkStateEventType  = "check.state_changed"
+)
+
+func dispatchEventProjects(event map[string]json.RawMessage) (owner string, others []string, named bool, err error) {
 	owner, issueKey := jsonText(event["project"]), jsonText(event["issue_key"])
 	if issueKey != "" {
 		issueProject, ok := contracts.IssueProject(issueKey)
 		if !ok || (owner != "" && owner != issueProject) {
-			return "", "", true, nil
+			return "", nil, true, nil
 		}
 		owner = issueProject
 	}
-	if field := contracts.DispatchSecondIssueField(jsonText(event["type"])); field != "" {
-		fields, err := exactJSONObject(event["payload"])
-		if err != nil {
-			return "", "", true, err
+	kind := jsonText(event["type"])
+	field := contracts.DispatchSecondIssueField(kind)
+	if field == "" && kind != undeliveredEventType {
+		return owner, nil, owner != "", nil
+	}
+	fields, err := exactJSONObject(event["payload"])
+	if err != nil {
+		return "", nil, true, err
+	}
+	if kind == undeliveredEventType {
+		if raw := fields[contracts.UndeliveredProjectsField]; raw != nil {
+			if err := json.Unmarshal(raw, &others); err != nil {
+				return "", nil, true, nil
+			}
 		}
+	} else {
 		project, ok := contracts.IssueProject(jsonText(fields[field]))
 		if !ok || issueKey == "" {
-			return "", "", true, nil
+			return "", nil, true, nil
 		}
-		if project != owner {
-			second = project
-		}
+		others = []string{project}
 	}
-	return owner, second, owner != "", nil
+	return owner, others, owner != "", nil
 }
 
 var (
