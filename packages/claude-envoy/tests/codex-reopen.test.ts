@@ -4,10 +4,13 @@ import { join } from "node:path"
 import { agentStreamControlSubject, legacyAgentSubject } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
+import { until } from "@legion/test-fixtures/wait"
 import { codexInboxDirectory } from "../src/codex/codex-inbox"
 import { waitFor } from "./channel-session-harness"
+import { codexWrites, inputRows } from "./codex-record-fixture"
 import {
   CODEX_QUEUED,
+  CODEX_ROLLOUT,
   codexSession as codexSessionFor,
   count,
   ROW_TIMEOUT_MS,
@@ -103,9 +106,14 @@ test(
       broker.published
         .filter((frame) => frame.subject === "_INBOX.codex-after-reopen")
         .map((frame) => frame.payload)
+    const argument = await until(
+      "the frame relayed on the new connection to be queued",
+      async () => (await queued()).split("--message=")[1],
+    )
+    codexWrites(join(run.stateDirectory, CODEX_ROLLOUT), ...inputRows(argument.slice(0, -1)))
     await waitFor(
       async () => answers().includes("done"),
-      "the frame relayed on the new connection to be queued and answered done",
+      "the frame relayed on the new connection to be answered done at its row",
       state,
     )
     expect(answers()).toEqual(["received", "done"])

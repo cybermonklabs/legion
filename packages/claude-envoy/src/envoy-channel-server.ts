@@ -257,6 +257,7 @@ import { StartupDeferral } from "./startup-deferral"
 import { gatedStderr } from "./stop-gates"
 import { recordTakenMessage, type TakenMessage } from "./taken-messages"
 import {
+  type ClaudeUserTurnRouter,
   type ClaudeUserTurnRouterOptions,
   COMMAND_WAITING_MS,
   COMMAND_WAITING_VARIABLE,
@@ -264,6 +265,7 @@ import {
   type PreparedUserTurn,
   pendingWrites,
   replyWarning,
+  type UnrecordedTurnRouter,
   type UserTurnRouter,
   type UserTurnRouterOptions,
 } from "./user-turn-router"
@@ -397,6 +399,11 @@ type PreparedChannelHandoffOf<Handoff> =
 type PreparedChannelHandoff = PreparedChannelHandoffOf<PreparedUserTurn["handoff"]>
 
 interface UserTurnRouting {
+  readonly router: UnrecordedTurnRouter
+  readonly state: UserTurnState
+}
+
+interface RecordedTurnRouting {
   readonly router: UserTurnRouter
   readonly state: UserTurnState
 }
@@ -530,13 +537,11 @@ export interface ClaudeRecordsConfig {
   readonly ready?: () => Promise<void>
 }
 
-interface ChannelSessionOptionsOf<Notification, Router, Title, Records> {
+interface ChannelSessionOptionsOf<Notification, Title> {
   readonly identity: SessionIdentity
   readonly connection: ChannelConnection
   readonly notifier: ChannelNotifierOf<Notification>
-  readonly hostRecords?: Records
   readonly capabilities: () => readonly DeliveryCapability[]
-  readonly router?: Router
   readonly deliveryWritten?: (deliveryKey: string | undefined) => void
   readonly client: Pick<
     EnvoyClient,
@@ -565,18 +570,27 @@ interface ChannelSessionOptionsOf<Notification, Router, Title, Records> {
   readonly pluginName: string
 }
 
-type DispatchSessionOptions = ChannelSessionOptionsOf<
-  ChannelNotification,
-  (
-    state: UserTurnState,
-    reply: UserTurnRouterOptions["reply"],
-    taken: UserTurnRouterOptions["taken"],
-    records?: ClaudeRecordRuntime,
-  ) => UserTurnRouter,
-  SessionTitle,
-  | ClaudeRecordsConfig
-  | { readonly open: OpenHostRecords; readonly file: (sessionId: string) => string }
->
+type BuildRouter<Router, Records extends readonly unknown[]> = (
+  state: UserTurnState,
+  reply: UserTurnRouterOptions["reply"],
+  taken: UserTurnRouterOptions["taken"],
+  ...records: Records
+) => Router
+
+type HostRecordsOptions =
+  | {
+      readonly hostRecords?: undefined
+      readonly router?: BuildRouter<UnrecordedTurnRouter, []>
+    }
+  | {
+      readonly hostRecords:
+        | ClaudeRecordsConfig
+        | { readonly open: OpenHostRecords; readonly file: (sessionId: string) => string }
+      readonly router?: BuildRouter<UserTurnRouter, [records: ClaudeRecordRuntime]>
+    }
+
+type DispatchSessionOptions = ChannelSessionOptionsOf<ChannelNotification, SessionTitle> &
+  HostRecordsOptions
 
 const argumentSchemas = new WeakMap<ToolSpec, z.ZodObject<z.ZodRawShape>>()
 function argumentsSchema(spec: ToolSpec): z.ZodObject<z.ZodRawShape> {
@@ -1680,12 +1694,13 @@ interface RestoredDelivery {
   readonly snapshot: ConsumerDeliverySnapshot
 }
 
-interface ChannelSessionStateOf<Routing, Records, RecordDelivery> {
+interface ChannelSessionStateOf<Routing, RecordRouting, Records, RecordDelivery> {
   directSubject: LegacyAgentSubject
   connection: ChannelConnection
   followSession: (() => Promise<void>) | undefined
   connectionLost: LostConnection | undefined
   routing: Routing | undefined
+  recordRouting: RecordRouting | undefined
   heldRole: string | undefined
   shuttingDown: boolean
   replaced: boolean
@@ -1708,6 +1723,7 @@ interface ChannelSessionStateOf<Routing, Records, RecordDelivery> {
 
 type ChannelSessionState = ChannelSessionStateOf<
   UserTurnRouting,
+  RecordedTurnRouting,
   ClaudeRecordRuntime,
   ClaudeRecordDelivery
 >
@@ -1724,6 +1740,7 @@ function newChannelSessionState(
     followSession: initial.followSession,
     connectionLost: undefined,
     routing: undefined,
+    recordRouting: undefined,
     heldRole: undefined,
     shuttingDown: initial.shuttingDown,
     replaced: false,
@@ -1802,7 +1819,7 @@ interface PersonTurnSetupContext {
 function personTurnSetup(context: PersonTurnSetupContext) {
   const { options, sessionStderr } = context
   const landing = pendingWrites()
-  const routers = new Set<UserTurnRouting["router"]>()
+  const routers = new Set<Pick<UserTurnRouter, "idle">>()
   const taken = (take: TakenMessage): Promise<void> =>
     landing.track(
       recordTakenMessage(options.stateDirectory, take).catch((error: unknown) => {
@@ -2091,17 +2108,18 @@ function installTurnRestore(
   const { identity, reply, sessionStderr, routers, taken } = scope
   const restoreTurns = async (): Promise<void> => {
     vars.routing = undefined
-    const build = options.router
-    if (build === undefined) return
+    vars.recordRouting = undefined
     if (options.hostRecords !== undefined) {
       const active = vars.recorded
-      if (active === undefined) return
+      if (active === undefined || options.router === undefined) return
       const state = claudeRecordTurnState(active)
-      const router = build(state, reply, taken, active)
+      const router = options.router(state, reply, taken, active)
       routers.add(router)
-      vars.routing = { router, state }
+      vars.recordRouting = { router, state }
       return
     }
+    const build = options.router
+    if (build === undefined) return
     const route = (state: UserTurnState): UserTurnRouting => {
       const router = build(state, reply, taken)
       routers.add(router)
@@ -2149,12 +2167,12 @@ interface Relay {
 }
 
 interface TurnRoutingContext {
-  readonly vars: Pick<ChannelSessionState, "routing">
+  readonly vars: Pick<ChannelSessionState, "routing" | "recordRouting">
 }
 
 function routedTurnState(context: TurnRoutingContext): UserTurnState | undefined {
   const { vars } = context
-  return vars.routing?.state
+  return (vars.recordRouting ?? vars.routing)?.state
 }
 
 interface HeldRolesContext {
@@ -2938,7 +2956,7 @@ function installRecordRestore(
       identity,
       runtime: () => active,
       notifier: options.notifier,
-      router: () => vars.routing?.router,
+      router: () => vars.recordRouting?.router,
       reply: deliveryReply,
       ...(options.dispatch === undefined ? {} : { dispatch: options.dispatch }),
       ...(options.deliveryWritten === undefined
@@ -3401,7 +3419,8 @@ interface TurnEventContext extends TurnRoutingContext {
 
 function observeTurnEvent(context: TurnEventContext): void {
   const { vars, event } = context
-  vars.routing?.router.observe(event)
+  const routing = vars.recordRouting ?? vars.routing
+  routing?.router.observe(event)
 }
 
 interface TurnRowContext extends TurnRoutingContext {
@@ -3409,8 +3428,7 @@ interface TurnRowContext extends TurnRoutingContext {
 }
 
 function turnMessageOf(context: TurnRowContext): string | undefined {
-  const { vars, row } = context
-  return vars.routing?.state.messageOf(row)
+  return routedTurnState(context)?.messageOf(context.row)
 }
 
 interface HeldRoleContext {
@@ -4285,7 +4303,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
     reply: UserTurnRouterOptions["reply"],
     taken: UserTurnRouterOptions["taken"],
     records?: ClaudeRecordRuntime,
-  ): UserTurnRouter => {
+  ): ClaudeUserTurnRouter => {
     const options: ClaudeUserTurnRouterOptions = {
       commandWaitingMs,
       dispatch: (ms) => userTurnDispatchClient(identity, configFile, ms),

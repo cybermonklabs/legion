@@ -725,7 +725,9 @@ export function createClaudeRecordDelivery(
         return held.size >= WITHDRAWABLE_MESSAGE_LIMIT && !held.has(entry.id)
       }
 
+      let isPreparing = false
       const prepare = async (): Promise<Prepared> => {
+        isPreparing = true
         check()
         const view = await runtime.read()
         check()
@@ -948,27 +950,36 @@ export function createClaudeRecordDelivery(
         }
         const withdrawalSaved = async (): Promise<"done" | "nak"> =>
           (await entry?.saved?.catch(() => false)) === true ? "done" : "nak"
-        lifetime.replyOnClose(async () => {
-          if (withdrawn()) return await withdrawalSaved()
-          const prepared = await ahead?.catch(() => undefined)
-          if (withdrawn()) return await withdrawalSaved()
-          const kind = target.mode === "btw" ? "side-question" : preparedTurnKind(prepared)
-          if (kind === "plain") {
-            await movedReply({ body: MOVED_ACCEPTED_SEND_REPLY })
-            return "nak"
-          }
-          if (kind !== "side-question" && kind !== "command") return "nak"
-          const moved: DeliveryReplyArgs =
-            kind === "command"
-              ? { body: MOVED_COMMAND_REFUSAL, command_outcome: "not_sent" }
-              : { error: MOVED_BTW_REFUSAL }
-          if (!(await movedReply(moved))) return "nak"
+        const refuseMoved = async (result: DeliveryReplyArgs): Promise<"done" | "nak"> => {
+          if (!(await movedReply(result))) return "nak"
           await runtime.complete(identity, {
             kind: "refused",
             shown: false,
             reason: "the session closed before it started",
           })
           return "done"
+        }
+        const isUnhandled = async (): Promise<boolean> =>
+          decideDelivery(await runtime.read(), identity, undefined, runtime.now()).kind !==
+          "handled"
+        lifetime.replyOnClose(async () => {
+          if (withdrawn()) return await withdrawalSaved()
+          if (joined) return "nak"
+          if (target.mode === "btw") {
+            return (await isUnhandled().catch(() => false))
+              ? await refuseMoved({ error: MOVED_BTW_REFUSAL })
+              : "nak"
+          }
+          const prepared = isPreparing ? await ahead?.catch(() => undefined) : undefined
+          if (withdrawn()) return await withdrawalSaved()
+          const kind = preparedTurnKind(prepared)
+          if (kind === "plain") {
+            await movedReply({ body: MOVED_ACCEPTED_SEND_REPLY })
+            return "nak"
+          }
+          return kind === "command"
+            ? await refuseMoved({ body: MOVED_COMMAND_REFUSAL, command_outcome: "not_sent" })
+            : "nak"
         })
       }
 

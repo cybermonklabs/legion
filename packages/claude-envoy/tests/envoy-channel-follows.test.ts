@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test"
+import { expect } from "bun:test"
 import { legacyAgentSubject } from "@legion/contracts"
 import { startChannelSession } from "../src/envoy-channel-server"
 import { replayStateFile, writeReplayState } from "../src/replay-state"
@@ -14,9 +14,10 @@ import {
   FakeNats,
   FakeNotifier,
   noInterest,
+  type OptionsOn,
   recordingClient,
-  sessionOptions,
   settled,
+  testOnBothPaths as test,
   useScratchState,
   waitFor,
 } from "./channel-session-harness"
@@ -104,12 +105,12 @@ async function delivered(
   }
 }
 
-test("a post owed on a topic that only the listener's row holds is shown after a start", async () => {
+test("a post owed on a topic that only the listener's row holds is shown after a start", async (optionsOn) => {
   const nats = new FakeNats()
   const notifier = new FakeNotifier()
   const { client, registrations } = listener({ [SESSION]: [legacyAgentSubject(SESSION), TEAM] })
   const session = await startChannelSession(
-    sessionOptions(new SessionIdentity(SESSION, "/tmp"), scratchState(), {
+    optionsOn(new SessionIdentity(SESSION, "/tmp"), scratchState(), {
       connection: nats,
       notifier,
       client,
@@ -130,7 +131,7 @@ test("a post owed on a topic that only the listener's row holds is shown after a
   }
 })
 
-test("a remembered topic shows the posts it is owed: from its saved time, or from any time where none was saved", async () => {
+test("a remembered topic shows the posts it is owed: from its saved time, or from any time where none was saved", async (optionsOn) => {
   const directory = scratchState()
   await writeReplayState(replayStateFile(directory, SESSION), {
     ledger: [],
@@ -140,7 +141,7 @@ test("a remembered topic shows the posts it is owed: from its saved time, or fro
   const nats = new FakeNats()
   const notifier = new FakeNotifier()
   const session = await startChannelSession(
-    sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
+    optionsOn(new SessionIdentity(SESSION, "/tmp"), directory, {
       connection: nats,
       notifier,
       client: listener().client,
@@ -160,13 +161,13 @@ test("a remembered topic shows the posts it is owed: from its saved time, or fro
   }
 })
 
-test("a start that cannot read the listener's row registers nothing until a read succeeds", async () => {
+test("a start that cannot read the listener's row registers nothing until a read succeeds", async (optionsOn) => {
   const nats = new FakeNats()
   const notifier = new FakeNotifier()
   const registry = listener({ [SESSION]: [legacyAgentSubject(SESSION), TEAM] })
   registry.readable(false)
   const session = await startChannelSession(
-    sessionOptions(new SessionIdentity(SESSION, "/tmp"), scratchState(), {
+    optionsOn(new SessionIdentity(SESSION, "/tmp"), scratchState(), {
       connection: nats,
       notifier,
       client: registry.client,
@@ -192,7 +193,7 @@ test("a start that cannot read the listener's row registers nothing until a read
   }
 })
 
-test("a session that takes this one's place gets its own follows back and none of the ones left", async () => {
+test("a session that takes this one's place gets its own follows back and none of the ones left", async (optionsOn) => {
   const directory = scratchState()
   await writeReplayState(replayStateFile(directory, SESSION), {
     ledger: [],
@@ -208,7 +209,7 @@ test("a session that takes this one's place gets its own follows back and none o
   const notifier = new FakeNotifier()
   const registry = listener()
   const session = await startChannelSession(
-    sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
+    optionsOn(new SessionIdentity(SESSION, "/tmp"), directory, {
       connection: nats,
       notifier,
       client: registry.client,
@@ -239,7 +240,7 @@ test("a session that takes this one's place gets its own follows back and none o
   }
 })
 
-test("a follow made while the session changes does not carry over to the next one", async () => {
+test("a follow made while the session changes does not carry over to the next one", async (optionsOn) => {
   const directory = scratchState()
   const handoff = sessionHandoffFile(directory, 7702)
   await writeSessionHandoff(handoff, SESSION)
@@ -247,7 +248,7 @@ test("a follow made while the session changes does not carry over to the next on
   const leaving = Promise.withResolvers<void>()
   const left = Promise.withResolvers<void>()
   const session = await startChannelSession(
-    sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
+    optionsOn(new SessionIdentity(SESSION, "/tmp"), directory, {
       client: {
         ...registry.client,
         unregisterSession: async ({ sessionID }) => {
@@ -278,7 +279,7 @@ test("a follow made while the session changes does not carry over to the next on
   }
 })
 
-async function formerController(setRole: FakeClient["setRole"]) {
+async function formerController(optionsOn: OptionsOn, setRole: FakeClient["setRole"]) {
   const directory = scratchState()
   await writePersistedRole(roleStateFile(directory, SESSION), {
     session_id: SESSION,
@@ -288,7 +289,7 @@ async function formerController(setRole: FakeClient["setRole"]) {
   const notifier = new FakeNotifier()
   const registry = listener({ [SESSION]: [legacyAgentSubject(SESSION), CONTROLLER_TOPIC] })
   const starting = startChannelSession(
-    sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
+    optionsOn(new SessionIdentity(SESSION, "/tmp"), directory, {
       connection: nats,
       notifier,
       heartbeatMs: 25,
@@ -311,10 +312,10 @@ async function formerController(setRole: FakeClient["setRole"]) {
   return { starting, post, registered }
 }
 
-test("a controller's owed notice is shown while its role is unsettled, and its topic is registered only once it holds the role", async () => {
+test("a controller's owed notice is shown while its role is unsettled, and its topic is registered only once it holds the role", async (optionsOn) => {
   const asked = Promise.withResolvers<void>()
   const granted = Promise.withResolvers<void>()
-  const { starting, post, registered } = await formerController(async () => {
+  const { starting, post, registered } = await formerController(optionsOn, async () => {
     asked.resolve()
     await granted.promise
     return { claimed: true, interest: noInterest(SESSION), warnings: [] }
@@ -331,8 +332,8 @@ test("a controller's owed notice is shown while its role is unsettled, and its t
   }
 })
 
-test("a controller that lost its role shows the notices from before it learned so, and none from after", async () => {
-  const { starting, post, registered } = await formerController(async () => ({
+test("a controller that lost its role shows the notices from before it learned so, and none from after", async (optionsOn) => {
+  const { starting, post, registered } = await formerController(optionsOn, async () => ({
     claimed: false,
     holder: "ses_other",
   }))
@@ -346,9 +347,9 @@ test("a controller that lost its role shows the notices from before it learned s
   }
 })
 
-test("a controller that gets its role back is shown its notices again", async () => {
+test("a controller that gets its role back is shown its notices again", async (optionsOn) => {
   let regained = false
-  const { starting, post, registered } = await formerController(async () =>
+  const { starting, post, registered } = await formerController(optionsOn, async () =>
     regained
       ? { claimed: true, interest: noInterest(SESSION), warnings: [] }
       : { claimed: false, holder: "ses_other" },
@@ -365,7 +366,7 @@ test("a controller that gets its role back is shown its notices again", async ()
   }
 })
 
-test("a restart after a lost role shows the notices from before its end, and none from after", async () => {
+test("a restart after a lost role shows the notices from before its end, and none from after", async (optionsOn) => {
   const directory = scratchState()
   await writeReplayState(replayStateFile(directory, SESSION), {
     ledger: [],
@@ -379,7 +380,7 @@ test("a restart after a lost role shows the notices from before its end, and non
   const notifier = new FakeNotifier()
   const registry = listener()
   const session = await startChannelSession(
-    sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
+    optionsOn(new SessionIdentity(SESSION, "/tmp"), directory, {
       connection: nats,
       notifier,
       client: registry.client,

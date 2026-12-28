@@ -7,16 +7,19 @@ export function personSendFrame(send: {
   readonly eventId: string
   readonly messageId: string
   readonly body: string
+  readonly isCut?: boolean
+  readonly mode?: "steer" | "btw"
   readonly attempt?: number
   readonly issuedAt?: number
 }): string {
   const topic = legacyAgentSubject(send.session)
+  const mode = send.mode ?? "steer"
   return JSON.stringify({
     event_id: send.eventId,
     source: "dispatch",
     source_event_id: `src-${send.eventId}`,
     topic,
-    dedupe_key: `agent.${send.session}.${send.messageId}:steer`,
+    dedupe_key: `agent.${send.session}.${send.messageId}:${mode}`,
     issued_at: send.issuedAt ?? 1_760_000_000_000,
     payload_summary: send.body.split("\n")[0],
     payload: JSON.stringify({
@@ -26,6 +29,7 @@ export function personSendFrame(send: {
         payload: {
           author: { id: "alice", kind: "user" },
           body: send.body,
+          ...(send.isCut === true && { body_truncated: true }),
           created_at: "2026-09-30T00:00:00Z",
           deliveries: [],
           id: send.messageId,
@@ -35,7 +39,7 @@ export function personSendFrame(send: {
         },
         type: "message.created",
       },
-      delivery: { attempt: send.attempt ?? 1, mode: "steer" },
+      delivery: { attempt: send.attempt ?? 1, mode },
     }),
     trace_id: `trace-${send.eventId}`,
   })
@@ -52,6 +56,7 @@ export function personPostFrame(post: {
   readonly eventId: string
   readonly postId: string
   readonly body: string
+  readonly isCut?: boolean
   readonly mode?: "steer" | "aside" | "btw"
   readonly attempt?: number
   readonly target?: string
@@ -93,6 +98,7 @@ export function personPostFrame(post: {
           broadcast_id: post.broadcastId ?? null,
           author,
           body: post.body,
+          ...(post.isCut === true && { body_truncated: true }),
           reply_to: null,
           answers: null,
           ask_id: null,

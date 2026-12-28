@@ -45,6 +45,7 @@ import type { TmuxPaneInput } from "../src/session-title"
 import { recordTakenMessage } from "../src/taken-messages"
 import {
   acceptLanded,
+  type ClaudeUserTurnRouter,
   commandPrintedNothing,
   commandStillRunning,
   createUserTurnRouter,
@@ -52,7 +53,6 @@ import {
   modelPicked,
   takeWithdrawn,
   thinkingPicked,
-  type UserTurnRouter,
   type UserTurnRouterOptions,
 } from "../src/user-turn-router"
 import {
@@ -161,7 +161,7 @@ function fakeMod(answers: { [N in ModCallName]?: Answer<N> } = {}): FakeMod {
 }
 
 interface Harness {
-  readonly router: Pick<UserTurnRouter, "prepare" | "idle"> & {
+  readonly router: Pick<ClaudeUserTurnRouter, "prepare" | "idle"> & {
     route(rendered: RenderInboundResult): Promise<boolean | "withdrawn" | "refused">
   }
   readonly close: () => Promise<void>

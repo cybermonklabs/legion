@@ -202,7 +202,6 @@ export type HostRecordPayloads = {
         }
       | undefined;
   };
-  /** A Codex thread that ran the session, where the session's id is not the thread's own. */
   readonly "session-thread": { readonly thread: string };
 };
 export type HostRecordKind = keyof HostRecordPayloads;

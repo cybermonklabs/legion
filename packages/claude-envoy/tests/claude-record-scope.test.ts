@@ -1,12 +1,11 @@
 import { expect, test } from "bun:test"
-import { readdir } from "node:fs/promises"
 import { legacyAgentSubject } from "@legion/contracts"
 import { sessionHostRecords, startChannelSession } from "../src/envoy-channel-server"
 import { SessionIdentity } from "../src/session-identity"
 import {
   FakeNats,
   FakeNotifier,
-  sessionOptions,
+  optionsWithoutRecords,
   useScratchState,
   waitFor,
 } from "./channel-session-harness"
@@ -19,20 +18,20 @@ const TRANSCRIPT = "33333333-3333-4333-8333-333333333333"
 const OVERRIDE = "qa-session"
 
 test("a session served under another id than its transcript's delivers without host records", async () => {
-  const configDir = scratch()
   const nats = new FakeNats()
   const notifier = new FakeNotifier()
-  const hostRecords = sessionHostRecords({
-    served: OVERRIDE,
-    transcript: TRANSCRIPT,
-    configDir,
-    requiresKeeper: false,
-  })
+  expect(
+    sessionHostRecords({
+      served: OVERRIDE,
+      transcript: TRANSCRIPT,
+      configDir: "/config",
+      requiresKeeper: false,
+    }),
+  ).toBeUndefined()
   const session = await startChannelSession(
-    sessionOptions(new SessionIdentity(OVERRIDE, "/tmp"), scratch(), {
+    optionsWithoutRecords(new SessionIdentity(OVERRIDE, "/tmp"), scratch(), {
       connection: nats,
       notifier,
-      ...(hostRecords === undefined ? {} : { hostRecords }),
     }),
   )
   try {
@@ -55,7 +54,6 @@ test("a session served under another id than its transcript's delivers without h
       "the message to be answered with no transcript to confirm it",
     )
     expect(notifier.notifications).toHaveLength(1)
-    expect(await readdir(configDir)).toEqual([])
   } finally {
     await session.shutdown()
   }

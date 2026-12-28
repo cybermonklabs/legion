@@ -102,7 +102,7 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   A command counts after its final reply is posted, never at a still-running notice.
   An item's explicit `ran`, `refused` or `not_sent` outcome also counts under either release;
   `not_known` needs a local take recorded after the final reply.
-  Sessions served without host records (such as an overridden `ENVOY_SESSION_ID`) still use the
+  Claude Code sessions served without host records (such as an overridden `ENVOY_SESSION_ID`) still use the
   legacy marker files under `turns/<encoded-session>.taken/` (0700 directories and 0600 files).
   The hook looks up only the markers of listed targeted items without a final command outcome.
   A detached refresher from an earlier release kept no structured list: the hook carries its list
@@ -433,7 +433,8 @@ Envoy supports Codex sessions in the shared app server, including plain `codex` 
 `codex agents`, and sessions in their own process, including `codex --no-daemon` and
 `codex exec`. Each shared thread has its own registration, inbox and live conversation.
 A fork (`/side`, `/btw`) or an ephemeral session (`codex exec --ephemeral`) keeps no transcript
-and does not register.
+and does not register. The server starts no session from a session file that names no rollout, and
+its log names the file.
 
 - `codex/.codex-plugin/plugin.json` names the skills and one MCP server,
   `bun ./dist/envoy-channel.js --host codex`, run in the plugin's own directory (`"cwd": "./"`;

@@ -34,6 +34,7 @@ import { userTurnStateFile } from "../src/user-turn-state"
 import {
   FakeNats,
   noInterest,
+  optionsWithoutRecords,
   recordingClient,
   sessionOptions,
   settled,
@@ -56,7 +57,7 @@ afterEach(() => {
 
 async function handedOff(
   ids: { readonly previous: string; readonly next: string; readonly pid: number },
-  hostRecords?: NonNullable<ChannelSessionOptions["hostRecords"]>,
+  options: typeof sessionOptions | typeof optionsWithoutRecords,
 ): Promise<readonly string[]> {
   const state = scratch()
   for (const [id, team] of [
@@ -72,7 +73,7 @@ async function handedOff(
   await writeSessionHandoff(handoff, ids.previous)
   const registered: (readonly string[])[] = []
   const session = await startChannelSession(
-    sessionOptions(new SessionIdentity(ids.previous, "/tmp"), state, {
+    options(new SessionIdentity(ids.previous, "/tmp"), state, {
       client: recordingClient([], {
         subscribe: async (input) => {
           if (input.sessionID === ids.next) registered.push(input.topics)
@@ -81,7 +82,6 @@ async function handedOff(
       }),
       heartbeatMs: 25,
       handoffPid: ids.pid,
-      ...(hostRecords === undefined ? {} : { hostRecords }),
     }),
   )
   try {
@@ -97,16 +97,16 @@ const teams = (topics: readonly string[], team: string): readonly string[] =>
   topics.filter((topic) => topic.startsWith(`notifications.team.${team}`))
 
 test("a handoff without host records restores only the next session's own remembered topics", async () => {
-  const topics = await handedOff({ previous: "ses_previous", next: "ses_next", pid: 790 })
+  const topics = await handedOff(
+    { previous: "ses_previous", next: "ses_next", pid: 790 },
+    optionsWithoutRecords,
+  )
   expect(teams(topics, "next").length).toBeGreaterThan(0)
   expect(teams(topics, "previous")).toEqual([])
 })
 
 test("a handoff with host records follows the next session's own topics and none of the previous one's", async () => {
-  const topics = await handedOff(
-    { previous: FIRST, next: SECOND, pid: 791 },
-    { configDir: scratch(), requiresKeeper: false },
-  )
+  const topics = await handedOff({ previous: FIRST, next: SECOND, pid: 791 }, sessionOptions)
   expect(teams(topics, "next").length).toBeGreaterThan(0)
   expect(teams(topics, "previous")).toEqual([])
 })
@@ -584,7 +584,7 @@ test("a waiting side question goes back unanswered when another process has the 
       connection: nats,
       notifier: pod.notifier,
       router: () => ({
-        prepare: async () => undefined,
+        prepareRecorded: async () => undefined,
         observe: () => undefined,
         idle: async () => undefined,
       }),
@@ -965,7 +965,7 @@ async function sessionWithHeldStore(extra: Partial<ChannelSessionOptions> = {}) 
       router: (_state, _reply, _taken, records) => {
         runtime = records
         return {
-          prepare: async () => undefined,
+          prepareRecorded: async () => undefined,
           observe: () => undefined,
           idle: async () => undefined,
         }

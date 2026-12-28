@@ -18,7 +18,11 @@ import { until } from "@legion/test-fixtures/wait"
 import type { ModCallArguments, ModRowAttribution } from "../hooks/mod-protocol"
 import { createMessageWriter, type WriterHost } from "../hooks/mod-writer"
 import { claudeHostRecordsFile, createClaudeHostRecords } from "../src/claude-host-records"
-import { createClaudeRecordRuntime, type DeliveryRecords } from "../src/claude-record-delivery"
+import {
+  type ClaudeRecordRuntime,
+  createClaudeRecordRuntime,
+  type DeliveryRecords,
+} from "../src/claude-record-delivery"
 import { takeOverClaudeRecords } from "../src/claude-record-takeover"
 import { claudeRowText } from "../src/claude-rows"
 import {
@@ -33,7 +37,13 @@ import { createInboxNotifier } from "../src/legion-inbox"
 import { modSession } from "../src/mod-session"
 import { SessionIdentity, sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
 import { createUserTurnRouter } from "../src/user-turn-router"
-import { FakeNats, noInterest, recordingClient, sessionOptions } from "./channel-session-harness"
+import {
+  FakeNats,
+  noInterest,
+  optionsWithoutRecords,
+  recordingClient,
+  sessionOptions,
+} from "./channel-session-harness"
 import { personPostFrame, personSendFrame } from "./dispatch-frames"
 
 export const SESSION = "33333333-3333-4333-8333-333333333333"
@@ -198,7 +208,9 @@ interface BridgeLink {
 }
 
 interface Claude {
-  readonly options: Pick<ChannelSessionOptions, "claudeStop" | "notifier" | "router">
+  readonly options: Pick<ChannelSessionOptions, "claudeStop" | "notifier"> & {
+    readonly router: ReturnType<typeof routing>
+  }
   readonly holds: () => boolean
   readonly link?: BridgeLink
   readonly startTurn: () => string
@@ -220,12 +232,13 @@ interface Around {
 type RouterOptions = Parameters<typeof createUserTurnRouter>[0]
 
 const routing =
+  (around: Around, session: RouterOptions["session"], inbox?: RouterOptions["inbox"]) =>
   (
-    around: Around,
-    session: RouterOptions["session"],
-    inbox?: RouterOptions["inbox"],
-  ): NonNullable<ChannelSessionOptions["router"]> =>
-  (state, reply, taken, records) =>
+    state: RouterOptions["state"],
+    reply: RouterOptions["reply"],
+    taken: RouterOptions["taken"],
+    records?: ClaudeRecordRuntime,
+  ) =>
     createUserTurnRouter({
       state,
       reply,
@@ -578,55 +591,56 @@ export async function claudeProcess(
   let refusesRegistrations = false
   let refusesOpening = false
   let refusedOpenings = 0
-  const session = await startChannelSession(
-    sessionOptions(identity, machine.stateDirectory, {
-      ...claude.options,
-      connection: nats,
-      configFile,
-      dispatch: around.dispatch,
-      handoffPid: HANDOFF_PID,
-      registrationSettleMs: 50,
-      heartbeatMs: options.heartbeatMs ?? 60_000,
-      client: recordingClient([], {
-        async subscribe({ sessionID }) {
-          if (!refusesRegistrations) return noInterest(sessionID)
-          throw new EnvoyApiError({
-            method: "POST",
-            url: "http://listener/v1/interests/subscribe",
-            status: 409,
-            responseBody: JSON.stringify({ error: "the listener takes no session" }),
-          })
-        },
-      }),
-      ...(options.keepsRecords === false
-        ? {}
-        : {
-            hostRecords: {
-              file: (sessionId) => claudeHostRecordsFile(machine.configDir, sessionId),
-              async open({ binding, listenerTopics, steps }) {
-                if (refusesOpening) {
-                  refusedOpenings += 1
-                  return { kind: "unavailable", reason: "the records' store did not open" }
-                }
-                const { configDir } = machine
-                const records = createClaudeHostRecords({ binding, configDir, steps })
-                const view = await takeOverClaudeRecords({
-                  binding,
-                  records,
-                  stateDirectory: machine.stateDirectory,
-                  listenerTopics,
-                })
-                if (view.kind !== "found") return view
-                const opening: Opening = { refuses: "nothing" }
-                openings.push(opening)
-                return {
-                  kind: "found",
-                  value: { records: throughOutages(records, opening), view: view.value },
-                }
-              },
-            },
-          }),
+  const shared = {
+    ...claude.options,
+    connection: nats,
+    configFile,
+    dispatch: around.dispatch,
+    handoffPid: HANDOFF_PID,
+    registrationSettleMs: 50,
+    heartbeatMs: options.heartbeatMs ?? 60_000,
+    client: recordingClient([], {
+      async subscribe({ sessionID }) {
+        if (!refusesRegistrations) return noInterest(sessionID)
+        throw new EnvoyApiError({
+          method: "POST",
+          url: "http://listener/v1/interests/subscribe",
+          status: 409,
+          responseBody: JSON.stringify({ error: "the listener takes no session" }),
+        })
+      },
     }),
+  }
+  const session = await startChannelSession(
+    options.keepsRecords === false
+      ? optionsWithoutRecords(identity, machine.stateDirectory, shared)
+      : sessionOptions(identity, machine.stateDirectory, {
+          ...shared,
+          hostRecords: {
+            file: (sessionId) => claudeHostRecordsFile(machine.configDir, sessionId),
+            async open({ binding, listenerTopics, steps }) {
+              if (refusesOpening) {
+                refusedOpenings += 1
+                return { kind: "unavailable", reason: "the records' store did not open" }
+              }
+              const { configDir } = machine
+              const records = createClaudeHostRecords({ binding, configDir, steps })
+              const view = await takeOverClaudeRecords({
+                binding,
+                records,
+                stateDirectory: machine.stateDirectory,
+                listenerTopics,
+              })
+              if (view.kind !== "found") return view
+              const opening: Opening = { refuses: "nothing" }
+              openings.push(opening)
+              return {
+                kind: "found",
+                value: { records: throughOutages(records, opening), view: view.value },
+              }
+            },
+          },
+        }),
     claudeTurnStopParts,
   )
   let relayed = 0

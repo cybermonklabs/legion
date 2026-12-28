@@ -16,6 +16,7 @@ import {
 import { pictureAddresses } from "@legion/envoy-client/dispatch-pictures"
 import { messageFor } from "@legion/envoy-client/errors"
 import { personInputUuid } from "@legion/envoy-client/host/card-correlation"
+import { deliveryTarget } from "@legion/envoy-client/host/frame-identity"
 import { attemptKey, type HandledIdentity } from "@legion/envoy-client/host/identity"
 import { decideCommand } from "@legion/envoy-client/host/legacy-takeover"
 import type {
@@ -41,6 +42,7 @@ import type { ContentBlock } from "@legion/pi-shared/pi-types"
 import {
   acceptUnlessStopped,
   CLAUDE_STOP_NOT_KNOWN,
+  readAttempt,
   readStopOutcome,
   type StopOutcome,
 } from "@legion/pi-shared/stop-told"
@@ -120,9 +122,30 @@ export function takeWithdrawn(messageId: string): string {
   return `Dispatch refused the take of message ${messageId} because a Stop of this session withdrew it; it is dropped, neither a turn nor a card`
 }
 
-/** The handoff of a post whose take Dispatch refused because a Stop of this session withdrew it:
- *  the session dropped the post at that Stop, so nothing reaches Claude Code or Codex. */
-export function withdrawnTurn(startHandoff: () => void): PreparedUserTurn {
+export function answeredCommand(
+  sessionId: string,
+  delivery: DispatchDelivery,
+  confirmedAt: number,
+): ConfirmedOutcome {
+  const { resource, id, attempt, mode } = delivery
+  const target = deliveryTarget(sessionId, delivery)
+  return {
+    kind: "answered-command",
+    shown: false,
+    answer: {
+      kind: "dispatch-answer",
+      resource,
+      id,
+      attempt,
+      target,
+      mode,
+      confirmedAt,
+      commandOutcome: "failed",
+    },
+  }
+}
+
+function withdrawnTurn(startHandoff: () => void): PreparedUserTurn {
   return {
     handoff: () => {
       startHandoff()
@@ -164,7 +187,7 @@ export function btwAnswerWarning(messageId: string, error: unknown): string {
   return `a BTW answer to message ${messageId} was not posted — ${messageFor(error)}`
 }
 
-export async function postThenRecordTake(
+async function postThenRecordTake(
   post: () => Promise<void>,
   recordTake: () => void,
 ): Promise<void> {
@@ -177,7 +200,7 @@ export async function postThenRecordTake(
   recordTake()
 }
 
-export function answerBtw(
+function answerBtw(
   delivery: DispatchDelivery,
   ask: (question: string) => Promise<string>,
   reply: (
@@ -297,8 +320,13 @@ export interface PreparedRecordedTurn {
 }
 
 export interface UserTurnRouter {
-  prepareRecorded?(input: RecordedTurnInput): Promise<PreparedRecordedTurn | undefined>
+  prepareRecorded(input: RecordedTurnInput): Promise<PreparedRecordedTurn | undefined>
   stopOutcome?(identity: HandledIdentity, view: RecordView): Promise<StopOutcome | undefined>
+  observe(event: ModEvent): void
+  idle(): Promise<void>
+}
+
+export interface UnrecordedTurnRouter extends Pick<UserTurnRouter, "observe" | "idle"> {
   prepare(
     rendered: RenderInboundResult,
     checkRecipient: () => void,
@@ -307,9 +335,9 @@ export interface UserTurnRouter {
     guardWrite?: GuardPersonWrite,
   ): Promise<PreparedUserTurn | undefined>
   withdrawalCandidate?(rendered: RenderInboundResult): DispatchDelivery | undefined
-  observe(event: ModEvent): void
-  idle(): Promise<void>
 }
+
+export type ClaudeUserTurnRouter = UserTurnRouter & UnrecordedTurnRouter
 
 export function pendingWrites(): {
   readonly track: (write: Promise<void>) => Promise<void>
@@ -333,7 +361,7 @@ export function pendingWrites(): {
   }
 }
 
-export function routerWrites(
+function routerWrites(
   taken: UserTurnRouterOptions["taken"],
   state: UserTurnState,
   warn: (text: string) => void,
@@ -395,7 +423,7 @@ function pickedEffort(value: string): ModEffort | undefined {
 export function createModUserTurnRouter<Effort>(
   options: UserTurnRouterOptions,
   mod: UserTurnMod<Effort>,
-): UserTurnRouter {
+): ClaudeUserTurnRouter {
   const { reply, state, warn } = options
   const rowRecipient = options.sessionId()
   const inPane = options.inbox !== undefined
@@ -747,7 +775,7 @@ export function createModUserTurnRouter<Effort>(
           turn = { messageId: delivery.id, body, mode: delivery.mode }
         }
       }
-      const endStopped = (outcome: StopOutcome): PreparedRecordedTurn => ({
+      const endStopped = (outcome: ConfirmedOutcome): PreparedRecordedTurn => ({
         kind: "stopped",
         work: () => work(() => Promise.resolve(outcome)),
       })
@@ -771,6 +799,11 @@ export function createModUserTurnRouter<Effort>(
         checked()
         if (told !== undefined) return endStopped(told)
         if (turn === undefined) return undefined
+        const shown = await readAttempt(options.dispatch, acceptingSessionId, delivery)
+        checked()
+        if (shown?.delivery.reply_id != null) {
+          return endStopped(answeredCommand(acceptingSessionId, delivery, runtime.now()))
+        }
       }
       if (turn === undefined) {
         checked()
@@ -795,7 +828,6 @@ export function createModUserTurnRouter<Effort>(
                 : `Dispatch message ${delivery.id} arrives as a card (${refusal.reason === "failed" ? messageFor(refusal.error) : refusal.reason})`,
             ),
         })
-        checked()
         if (accepted === undefined) return undefined
         if ("stopped" in accepted) return endStopped(accepted.stopped)
         turn = accepted.turn
@@ -805,7 +837,6 @@ export function createModUserTurnRouter<Effort>(
         await runtime.append([
           runtime.record("command-state", { identity, command: body, state: "queued" }),
         ])
-        checked()
         return {
           kind: "command",
           command: { text: body, authoritativeCreatedAt },
@@ -1134,6 +1165,6 @@ function claudeUserTurnMod(options: ClaudeUserTurnRouterOptions): UserTurnMod<Mo
   }
 }
 
-export function createUserTurnRouter(options: ClaudeUserTurnRouterOptions): UserTurnRouter {
+export function createUserTurnRouter(options: ClaudeUserTurnRouterOptions): ClaudeUserTurnRouter {
   return createModUserTurnRouter(options, claudeUserTurnMod(options))
 }
