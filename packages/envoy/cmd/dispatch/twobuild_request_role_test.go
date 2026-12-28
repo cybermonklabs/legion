@@ -21,7 +21,7 @@ var contentRoleStep = rolloutStep{
 
 func newContentRollout(t *testing.T) *twoBuilds {
 	t.Helper()
-	return newRolloutBuilds(t, openPreviousBuild(t), contentRoleStep)
+	return newRolloutBuilds(t, openRoleStepBuild(t), contentRoleStep)
 }
 
 // TestTheEarlierBuildWritesAfterEachMigrationOfTheFirstHalf: servers of the build before go on while a release applies its

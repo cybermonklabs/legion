@@ -28,8 +28,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-const lostProjectReaderCommit = "5d31354332e46caf706d01c6787d93132781d175"
-
 const lostProjectOwner = "owner@example.com"
 
 const lostProjectNextOwner = "next@example.com"
@@ -45,10 +43,7 @@ func (c lostProjectCase) person() string { return c.handle + "@example.com" }
 
 func TestTheEarlierBuildHidesSessionsAfterTheCandidateTakesAProject(t *testing.T) {
 	t.Parallel()
-	build := openPreviousBuild(t)
-	if build.commit != lostProjectReaderCommit {
-		t.Skipf("this proof needs the own-pod session reader at %s; the supplied earlier build is %s", lostProjectReaderCommit, build.commit)
-	}
+	build := openLostProjectBuild(t)
 	cases := []lostProjectCase{
 		{name: "grant-in-project", project: "LOSSGQ", handle: "grantq", placement: "LOSSGQ"},
 		{name: "grant-elsewhere", project: "LOSSGE", handle: "grante", placement: "ELSEWHERE"},

@@ -33,6 +33,14 @@ const rankFirstBuildVariable = "DISPATCH_RANK_FIRST_BUILD"
 
 const rankFirstRelease = "4cf2bd80d2bb68ead8850588867fa1cc707a0461"
 
+const roleStepBuildVariable = "DISPATCH_ROLE_STEP_BUILD"
+
+const roleStepRelease = "f6f9f2445ef59e8f56881764b338ae3681342d00"
+
+const lostProjectBuildVariable = "DISPATCH_LOST_PROJECT_BUILD"
+
+const lostProjectRelease = "5d31354332e46caf706d01c6787d93132781d175"
+
 var previousBuildParts = []struct {
 	path string
 	dir  bool
@@ -66,6 +74,16 @@ func openFirstRolloutBuild(t *testing.T) previousBuild {
 func openRankFirstBuild(t *testing.T) previousBuild {
 	t.Helper()
 	return openPinnedBuild(t, rankFirstBuildVariable, rankFirstRelease, "rank-first", "rankFirstRelease")
+}
+
+func openRoleStepBuild(t *testing.T) previousBuild {
+	t.Helper()
+	return openPinnedBuild(t, roleStepBuildVariable, roleStepRelease, "role-step", "roleStepRelease")
+}
+
+func openLostProjectBuild(t *testing.T) previousBuild {
+	t.Helper()
+	return openPinnedBuild(t, lostProjectBuildVariable, lostProjectRelease, "lost-project", "lostProjectRelease")
 }
 
 func openPinnedBuild(t *testing.T, variable, release, what, pin string) previousBuild {

@@ -571,6 +571,10 @@ dispatch_release_sources.release(
     pin = "INCLUDE_PARENT_COMMIT",
 )
 dispatch_release_sources.release(
+    name = "dispatch_lost_project_release_source",
+    pin = "LOST_PROJECT_COMMIT",
+)
+dispatch_release_sources.release(
     name = "dispatch_previous_release_source",
     pin = "PREVIOUS_RELEASE_COMMIT",
 )
@@ -581,6 +585,10 @@ dispatch_release_sources.release(
 dispatch_release_sources.release(
     name = "dispatch_retry_rollback_release_source",
     pin = "RETRY_ROLLBACK_COMMIT",
+)
+dispatch_release_sources.release(
+    name = "dispatch_role_step_release_source",
+    pin = "ROLE_STEP_COMMIT",
 )
 dispatch_release_sources.release(
     name = "dispatch_rollback_floor_release_source",
@@ -606,11 +614,13 @@ use_repo(
     "dispatch_first_rollout_release_source",
     "dispatch_include_parent_release_source",
     "dispatch_issue_create_source",
+    "dispatch_lost_project_release_source",
     "dispatch_owner_source",
     "dispatch_previous_release_source",
     "dispatch_release_recipes",
     "dispatch_rank_first_release_source",
     "dispatch_retry_rollback_release_source",
+    "dispatch_role_step_release_source",
     "dispatch_rollback_floor_release_source",
 )
 

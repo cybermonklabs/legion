@@ -108,18 +108,17 @@ func (step rolloutStep) requireMigrations(t *testing.T) {
 	}
 }
 
-// newRolloutBuilds skips beside a build that is not of the release right before this one, since the step that the test is
+// newRolloutBuilds refuses a build that is not of the release right before the role step, since the step that the test is
 // about then does nothing: such a build works as the tables' owner anyway, or has the step already.
 func newRolloutBuilds(t *testing.T, older previousBuild, step rolloutStep) *twoBuilds {
 	t.Helper()
 	step.requireMigrations(t)
 	builds := rolloutBuilds(t, older)
-	needs := fmt.Sprintf("NOT RUN, so this proves nothing: name the release right before this one with legion-remote-test --two-builds-previous <commit>. Its servers ask public.dispatch_role_for_build for their role by the step %v, and its schema lacks migration %d", step.older, step.replaces)
 	if migrateRead[bool](t, builds.database, `select exists (select from schema_migrations where version = $1)`, step.replaces) {
-		t.Skipf("%s; the %s has that migration already", needs, builds.previousName())
+		t.Fatalf("the %s has migration %d already, so this release takes no step beside it", builds.previousName(), step.replaces)
 	}
 	if !migrateRead[bool](t, builds.database, `select to_regprocedure('public.dispatch_role_for_build(integer)') is not null`) {
-		t.Skipf("%s; the %s has no such function and works as the tables' owner, whom nothing of this release refuses", needs, builds.previousName())
+		t.Fatalf("the %s has no public.dispatch_role_for_build and works as the tables' owner, whom nothing of this release refuses", builds.previousName())
 	}
 	return builds
 }

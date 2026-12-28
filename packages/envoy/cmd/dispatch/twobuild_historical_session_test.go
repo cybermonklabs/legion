@@ -13,7 +13,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -33,16 +32,7 @@ var historicalPrefixControl = flag.String("historical-prefix-control", "",
 
 func newHistoricalSessionBuilds(t *testing.T) *twoBuilds {
 	t.Helper()
-	if _, set := os.LookupEnv(previousBuildVariable); !set {
-		t.Fatalf("%s is unset, and this proof runs the earlier build %s", previousBuildVariable, lostProjectReaderCommit)
-	}
-	build := openPreviousBuild(t)
-	if _, commit := twoBuildCurrentSource(t); build.commit == commit {
-		t.Skipf("%s holds this source's own build, so there is no earlier build to migrate beside", previousBuildVariable)
-	}
-	if build.commit != lostProjectReaderCommit {
-		t.Fatalf("%s holds a build of %s, and this proof runs the earlier build %s", previousBuildVariable, build.commit, lostProjectReaderCommit)
-	}
+	build := openLostProjectBuild(t)
 	builds := twoBuildsOn(t, build, twoBuildCurrentBeside(t, build), previousOnlyDatabase(t, build))
 	requireEarlierBuildAlone(t, builds.database, build.commit)
 	return builds

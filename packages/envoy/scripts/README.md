@@ -2405,8 +2405,8 @@ Git's potentially credential-bearing diagnostic. A whole checkout whose refs mat
 fetches no objects, but still needs the remote ref read. A shallow checkout is fetched with
 `--unshallow` even when all its refs are present.
 
-`dispatch-build-pins.txt` holds the previous-release, first-rollout, base, keyed-write rollback and
-rank-first commits, and the floor release's (`FLOOR_COMMIT`), which every fetched pin must descend
+`dispatch-build-pins.txt` holds the previous-release, first-rollout, base, keyed-write rollback,
+rank-first, role-step and lost-project commits, and the floor release's (`FLOOR_COMMIT`), which every fetched pin must descend
 from.
 `dispatch-build-prepare.sh` and the `@dispatch_build_pins` repository read the same file.
 
@@ -2431,7 +2431,11 @@ installed package lacks an optional one that `bun.lock` gives for the machine.
 The release targets
 include `//packages/envoy/scripts:dispatch_previous_release`, `:dispatch_first_rollout_release`,
 `:dispatch_include_parent_release`, `:dispatch_retry_rollback_release`, `:dispatch_rank_first_release`,
-`:dispatch_rollback_floor_release` and `:dispatch_base_release`.
+`:dispatch_rollback_floor_release`, `:dispatch_role_step_release`, `:dispatch_lost_project_release` and
+`:dispatch_base_release`.
+`ROLE_STEP_COMMIT` is a build whose servers ask the database for their role by the step before this
+tree's, and `LOST_PROJECT_COMMIT` the release whose session readers the tests of a lost project and of
+the session history run. Neither moves with a release.
 `dispatch_tree_build` lays out this tree's own build the same way, from Bazel outputs of this tree:
 `//packages/envoy/cmd/dispatch:dispatch_current_build`. `dispatch_next_release_build`
 (`packages/envoy/cmd/dispatch/server_variants.bzl`) links release N+1, this tree's server with shipped
