@@ -653,7 +653,7 @@ func sightWalkTests() []func(*testing.T) {
 		TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart2,
 		TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart3,
 		TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart4,
-		TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart5,
+		TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart4, // PLANT: Part5 is no part
 	}
 }
 

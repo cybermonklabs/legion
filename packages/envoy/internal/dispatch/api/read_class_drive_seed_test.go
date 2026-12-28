@@ -90,8 +90,7 @@ func newDriveWorld(t *testing.T) *driveWorld {
 	world.sayTokens(t)
 	world.requirePersonalTokens(t)
 	world.answerGitHub()
-	world.seedProse(t)
-	world.settle(t)
+	world.settle(t) // PLANT: no prose of the world
 	world.tracer.checked = world.tracer.count()
 	world.tracer.checkGaps = true
 	return world
@@ -122,6 +121,7 @@ func driveTemplate(t *testing.T) storetest.Filled {
 		world.seedRows(t, driveDaemon().URL)
 		world.as(t, "alice", http.MethodGet, "/api/v1/agents", nil, http.StatusOK)
 		world.seedReportReads(t)
+		world.seedProse(t) // PLANT: one prose for every world
 		world.settle(t)
 		if err := world.waitReadWork(t.Context()); err != nil {
 			return fmt.Errorf("wait for the read work of the drive's seed: %w", err)
