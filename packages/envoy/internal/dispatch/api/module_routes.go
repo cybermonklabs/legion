@@ -6,19 +6,21 @@ import (
 	"io"
 	"maps"
 	"slices"
+
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-// Route is one route a module of package api serves, as the composition of the modules reads it:
-// the module whose registry declares it, its method and the pattern it is served at, its policy
-// with the module's defaults, whether it has a handler, and the key a module's handler is bound
-// to it by.
+// Route is one route that a module serves, as the composition of the modules reads it: a row of
+// package api's table, or a module's operation at one version of the API.
 type Route struct {
 	route    apiRoute
 	module   string
 	defaults Policy
+	// binding is the binding of a module's operation, and nil for a row.
+	binding *routing.Binding
 }
 
-// Module is the module whose registry declares the route.
+// Module is the module that declares the route.
 func (r Route) Module() string { return r.module }
 
 // Method is the route's HTTP method.
@@ -34,8 +36,14 @@ func (r Route) Ref() RouteRef { return r.route.ref }
 // module's defaults.
 func (r Route) Policy() Policy { return r.route.policy().WithDefaults(r.defaults) }
 
-// Handled reports whether the route has a handler.
-func (r Route) Handled() bool { return r.route.Handler != nil }
+// Handled reports whether the route has a handler. An operation's is its binding's, since the
+// operation runs only inside Huma, whose middleware runs the route's layers.
+func (r Route) Handled() bool {
+	if r.binding != nil {
+		return r.binding.Handled()
+	}
+	return r.route.Handler != nil
+}
 
 // HandlerKey is the key that names the route's handler where a module serves it.
 func (r Route) HandlerKey() HandlerKey { return r.route.handlerKey }
@@ -51,12 +59,66 @@ func registryRoutes(deps Deps, module string) []Route {
 	served := &server{deps: deps}
 	defaults := served.registries().of(module).defaults
 	var routes []Route
-	for _, route := range served.routes() {
+	for _, route := range served.tableRoutes() {
 		if route.ref.module == module {
 			routes = append(routes, Route{route: route, module: module, defaults: defaults})
 		}
 	}
 	return routes
+}
+
+// OperationRoutes is the operation of binding as a route at each version it is served at. Its
+// layers read the binding's hooks.
+func OperationRoutes(binding routing.Binding) []Route {
+	var routes []Route
+	for _, version := range []apiVersion{apiV1, apiV2} {
+		if route, served := operationRoute(binding, version); served {
+			routes = append(routes, Route{route: route, module: binding.Facts().Module, binding: &binding})
+		}
+	}
+	return routes
+}
+
+func operationRoute(binding routing.Binding, version apiVersion) (apiRoute, bool) {
+	facts := binding.Facts()
+	registered, served := facts.Registration(int(version))
+	if !served {
+		return apiRoute{}, false
+	}
+	facts.Huma = registered
+	route := routeFromPolicy(facts)
+	route.Description = registered.Description
+	route.ref = RouteRef{module: facts.Module, operation: facts.Ref}
+	route.hooks = binding.Hooks()
+	if version == apiV1 {
+		route.Successor = successor{Method: facts.Ref.Method, Pattern: facts.Ref.Path}
+	}
+	return route, true
+}
+
+// composedOperations is the operations of composed as their bindings state them, for a server to
+// stamp with the rest of its routes.
+func composedOperations(composed []Route) []apiRoute {
+	var operations []apiRoute
+	for _, route := range composed {
+		if route.binding == nil {
+			continue
+		}
+		operation, _ := operationRoute(*route.binding, route.route.Version)
+		operations = append(operations, operation)
+	}
+	return operations
+}
+
+// StampRoutes gives each route of routes, everything a server with deps serves, what the
+// declarations of the others decide for it (stampRoutes), and answers why it could not.
+func StampRoutes(deps Deps, routes []Route) []string {
+	stamped := composedRoutes(routes, nil)
+	faults := stampRoutes(stamped, deps.routeRegistries().sortedDeclarations())
+	for index := range routes {
+		routes[index].route = stamped[index]
+	}
+	return faults
 }
 
 func (route apiRoute) policy() Policy {

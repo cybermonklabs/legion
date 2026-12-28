@@ -81,8 +81,9 @@ func Compose(modules []Module, deps api.Deps) ([]ComposedRoute, []string) {
 // Build builds each module of modules once for a server with deps, and composes the routes they
 // serve. Its faults are each reason the server could not serve them: a route two modules declare, a
 // route a line serves that is another module's, a route with no handler, a frozen row whose handler
-// key no module binds, a handler key that two modules bind or that no frozen row names, and a route
-// whose policy leaves its read class or its write scope undecided.
+// key no module binds, a handler key that two modules bind or that no frozen row names, a route whose
+// policy leaves its read class or its write scope undecided, and a /api/v1 declaration whose
+// approve or delegation policy names a /api/v2 route that no module serves.
 func Build(modules []Module, deps api.Deps) Composition {
 	composition := Composition{deps: deps}
 	for _, module := range modules {
@@ -106,31 +107,39 @@ func Build(modules []Module, deps api.Deps) Composition {
 
 	named := map[api.HandlerKey]bool{}
 	declaredBy := map[string]string{}
+	compose := func(module string, route api.Route) {
+		entry := ComposedRoute{Module: module, Route: route}
+		key := entry.Key()
+		if other, declared := declaredBy[key]; declared {
+			faults = append(faults, fmt.Sprintf("%s is declared by %s and by %s", key, other, module))
+			return
+		}
+		declaredBy[key] = module
+		if owner := route.Module(); owner != module {
+			faults = append(faults, fmt.Sprintf("%s: %s is a route of module %s", module, key, owner))
+		}
+		handled, handlerKey := route.Handled(), route.HandlerKey()
+		if handlerKey != "" {
+			named[handlerKey] = true
+			handled = frozen[handlerKey] != nil
+		}
+		switch {
+		case handlerKey != "" && boundBy[handlerKey] == "":
+			faults = append(faults, fmt.Sprintf("%s: %s names the handler key %s, which no module binds", module, key, handlerKey))
+		case !handled:
+			faults = append(faults, fmt.Sprintf("%s: %s has no handler", module, key))
+		}
+		faults = append(faults, policyFaults(entry)...)
+		composition.Routes = append(composition.Routes, entry)
+	}
 	for index, module := range modules {
 		for _, route := range composition.built[index].Rows {
-			entry := ComposedRoute{Module: module.Name, Route: route}
-			key := entry.Key()
-			if other, declared := declaredBy[key]; declared {
-				faults = append(faults, fmt.Sprintf("%s is declared by %s and by %s", key, other, module.Name))
-				continue
+			compose(module.Name, route)
+		}
+		for _, binding := range composition.built[index].Operations {
+			for _, route := range api.OperationRoutes(binding) {
+				compose(module.Name, route)
 			}
-			declaredBy[key] = module.Name
-			if owner := route.Module(); owner != module.Name {
-				faults = append(faults, fmt.Sprintf("%s: %s is a route of module %s", module.Name, key, owner))
-			}
-			handled, handlerKey := route.Handled(), route.HandlerKey()
-			if handlerKey != "" {
-				named[handlerKey] = true
-				handled = frozen[handlerKey] != nil
-			}
-			switch {
-			case handlerKey != "" && boundBy[handlerKey] == "":
-				faults = append(faults, fmt.Sprintf("%s: %s names the handler key %s, which no module binds", module.Name, key, handlerKey))
-			case !handled:
-				faults = append(faults, fmt.Sprintf("%s: %s has no handler", module.Name, key))
-			}
-			faults = append(faults, policyFaults(entry)...)
-			composition.Routes = append(composition.Routes, entry)
 		}
 	}
 	for _, key := range slices.Sorted(maps.Keys(boundBy)) {
@@ -138,7 +147,11 @@ func Build(modules []Module, deps api.Deps) Composition {
 			faults = append(faults, fmt.Sprintf("%s binds the handler key %s, which no frozen row names", boundBy[key], key))
 		}
 	}
-	composition.Faults = faults
+	stamped := routesOf(composition.Routes)
+	composition.Faults = append(faults, api.StampRoutes(composition.deps, stamped)...)
+	for index, route := range stamped {
+		composition.Routes[index].Route = route
+	}
 	return composition
 }
 

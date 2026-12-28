@@ -1566,15 +1566,13 @@ func (s *server) mountRouteTable(mux RouteMux, routes []apiRoute) {
 		// caller served by nothing anyone decided (routeDecl.Sight, sight.go).
 		panic("api.Register: the route table holds a route whose sight class the gate cannot hold: " + strings.Join(refused, "; "))
 	}
-	rows, leftOut := composedRows(s.deps.Routes, routes)
+	table := slices.DeleteFunc(slices.Clone(routes), func(route apiRoute) bool { return route.ref.namesOperation() })
+	rows, leftOut := composedRows(s.deps.Routes, table)
 	if len(leftOut) > 0 {
 		panic("api.Register: the composition leaves out a route of the route table: " + strings.Join(leftOut, "; "))
 	}
-	// The route indexes and the going catalogue list every route the composition composed, which
-	// holds the operations of modules beside this table's rows.
-	composed := composedRoutes(s.deps.Routes, routes)
 	for _, version := range []apiVersion{apiV1, apiV2} {
-		going, err := buildGoingCatalogue(composed, version)
+		going, err := buildGoingCatalogue(routes, version)
 		if err != nil {
 			// A catalogue entry naming a row this table does not hold at its version or does not
 			// class as a write, a placeholder no argument of the tool fills, or a relation named in
@@ -1587,13 +1585,12 @@ func (s *server) mountRouteTable(mux RouteMux, routes []apiRoute) {
 			s.going = going
 		}
 	}
-	s.routeIndex = routeIndexEntries(servedAt(apiV1, composed))
-	v2Routes := servedAt(apiV2, routes)
-	s.routeIndexV2 = routeIndexV2Entries(servedAt(apiV2, composed))
-	s.openAPI.routes = v2Routes
+	s.routeIndex = routeIndexEntries(servedAt(apiV1, routes))
+	s.routeIndexV2 = routeIndexV2Entries(servedAt(apiV2, routes))
+	s.openAPI.routes = servedAt(apiV2, table)
 	// The single reads GET /api/v2/reference-reads answers, each behind its own route's layers
 	// (reference_reads.go); a read it names that the table does not hold refuses the table.
-	s.referenceReads = referenceReadsMux(s, routes)
+	s.referenceReads = referenceReadsMux(s, table)
 	agentReads := http.NewServeMux()
 	s.agentReads = agentReads
 	// Only command-write routes are mounted here, never the document socket or

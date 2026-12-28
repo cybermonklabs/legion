@@ -60,6 +60,7 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		"columns":                "which kind of declaration mounted the route, and held below for each /api/v2 row",
 		"ref":                    "the declaration's reference",
 		"handlerKey":             "the declaration's handler key, which binds its handler",
+		"hooks":                  "the lookups of a module operation's binding, which no row has",
 		"DecisionBlockExempt":    "the reason the route leaves an ask block unrefused, which the decisionblock code rule reads off the declaration and no layer reads",
 		"GoingExempt":            "why the going catalogue leaves the route's write out, which the going test reads and no layer reads",
 		"ProjectScopedCallers":   "that every caller holds a project-scoped credential, which the route tour reads and no layer reads",

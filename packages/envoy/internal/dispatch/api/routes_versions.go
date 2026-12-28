@@ -415,6 +415,9 @@ type apiRoute struct {
 	columns             bool
 	ref                 RouteRef
 	handlerKey          HandlerKey
+	// hooks are the lookups that a module's binding gives the layers of its operation; a row has
+	// none, and the layers read package api's own.
+	hooks routing.Hooks
 }
 
 func (route apiRoute) shape() routeShape {

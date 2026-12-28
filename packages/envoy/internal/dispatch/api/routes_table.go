@@ -377,7 +377,17 @@ func threadPageDescription(entries, filters string) string {
 		contracts.MaxThreadPageLimit, contracts.DefaultThreadPageLimit, entries, filters)
 }
 
+// routes is every route of the server: package api's table, and the operations of modules that the
+// composition holds beside it.
 func (s *server) routes() []apiRoute {
+	routes := append(s.tableRoutes(), composedOperations(s.deps.Routes)...)
+	if faults := stampRoutes(routes, s.registries().sortedDeclarations()); len(faults) > 0 {
+		panic(strings.Join(faults, "; "))
+	}
+	return routes
+}
+
+func (s *server) tableRoutes() []apiRoute {
 	declared := s.registries().sortedDeclarations()
 	rows := s.registeredRows()
 	size := 2 * len(rows)
@@ -403,14 +413,25 @@ func (s *server) routes() []apiRoute {
 			}
 		}
 	}
-	computations := map[string]bool{}
 	for _, row := range rows {
-		if row.row.Kind == kindComputation {
-			computations[row.row.Method+" "+row.row.Pattern] = true
-		}
 		for _, route := range mountRow(row.row) {
 			route.ref = row.ref
 			routes = append(routes, route)
+		}
+	}
+	return routes
+}
+
+// stampRoutes gives each route of routes what other routes and the declarations of declared decide
+// for it: that it stores nothing, the sentences its class adds to its description, the approve
+// policy and the delegation policy. A /api/v1 declaration decides the two policies for its /api/v2
+// successor, which can be a module's operation, so routes is a server's whole list. It answers why
+// a policy could not be given.
+func stampRoutes(routes []apiRoute, declared []registeredDecl) []string {
+	computations := map[string]bool{}
+	for _, route := range routes {
+		if route.columns && route.Version == apiV2 && route.Kind == kindComputation {
+			computations[route.Method+" "+strings.TrimPrefix(route.Pattern, versionPrefix(apiV2))] = true
 		}
 	}
 	for index, route := range routes {
@@ -427,12 +448,12 @@ func (s *server) routes() []apiRoute {
 		}
 	}
 	if faults := applyApprovePolicy(routes, approveList(declared)); len(faults) > 0 {
-		panic("api: the route table's approve list is an invalid mapping: " + strings.Join(faults, "; "))
+		return []string{"api: the route table's approve list is an invalid mapping: " + strings.Join(faults, "; ")}
 	}
 	if faults := applyDelegationPolicy(routes, declared); len(faults) > 0 {
-		panic("api: the route table's delegation list is an invalid mapping: " + strings.Join(faults, "; "))
+		return []string{"api: the route table's delegation list is an invalid mapping: " + strings.Join(faults, "; ")}
 	}
-	return routes
+	return nil
 }
 
 type registeredDecl struct {

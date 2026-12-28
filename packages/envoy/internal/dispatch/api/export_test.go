@@ -70,7 +70,7 @@ func declarationsOf(routes []apiRoute) []routeDecl {
 	var declared []routeDecl
 	seen := map[RouteRef]bool{}
 	for _, route := range routes {
-		if route.ref.row || seen[route.ref] {
+		if route.ref.row || route.ref.namesOperation() || seen[route.ref] {
 			continue
 		}
 		seen[route.ref] = true
