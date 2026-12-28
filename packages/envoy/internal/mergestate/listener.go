@@ -145,26 +145,24 @@ func (l *Listener) basePushed(ctx context.Context, owner, repo, branch string) e
 	if err != nil {
 		return err
 	}
-	var errs []error
+	var pulls []PullRequest
 	for _, r := range recs {
-		if r.Closed || (r.Base != "" && r.Base != branch) {
-			continue
+		if !r.Closed && (r.Base == "" || r.Base == branch) {
+			pulls = append(pulls, r.PullRequest)
 		}
-		interested := len(l.Subscribers.Sessions(r.PullRequest)) > 0
-		now := l.now()
-		if _, _, err := update(l.Bucket, r.PullRequest, false, func(r *Record) error {
+	}
+	return onEachKey(pulls, func(p PullRequest) error {
+		_, _, err := update(l.Bucket, p, false, func(r *Record) error {
 			r.Owe("")
-			until := now
-			if interested {
+			until := l.now()
+			if len(l.Subscribers.Sessions(p)) > 0 {
 				until = until.Add(3 * ScanInterval)
 			}
 			r.InterestUntil = ms(until)
 			return nil
-		}); err != nil {
-			errs = append(errs, err)
-		}
-	}
-	return errors.Join(errs...)
+		})
+		return err
+	})
 }
 
 func (l *Listener) RefreshSubscribed(ctx context.Context) error {

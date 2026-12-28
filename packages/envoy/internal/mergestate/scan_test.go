@@ -51,6 +51,9 @@ type pass struct {
 var passes = []pass{
 	{"scan", (*Listener).Scan},
 	{"refresh at start", func(l *Listener) error { return l.RefreshSubscribed(context.Background()) }},
+	{"push to the base", func(l *Listener) error {
+		return l.basePushed(context.Background(), testPR.Owner, testPR.Repo, "main")
+	}},
 }
 
 func eachPass(t *testing.T, test func(testing.TB, pass)) {
@@ -348,7 +351,10 @@ func TestAPassThatLosesItsRaceCountsTheSessionsAndTheTimeOfItsNextTry(t *testing
 				}
 				until, seq := pushed.Add(90*time.Second), uint64(5)
 				if !stays {
-					until, seq = pushed, 4
+					until = pushed
+					if p.name != "push to the base" {
+						seq = 4
+					}
 				}
 				if r, _ := readRecord(t, bucket, testPR); r.InterestUntil != until.UnixMilli() || r.OwedSeq != seq {
 					t.Fatalf("the next try left a lease until %d and sequence %d, want %d and %d", r.InterestUntil, r.OwedSeq, until.UnixMilli(), seq)
