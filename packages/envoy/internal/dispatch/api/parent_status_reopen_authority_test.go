@@ -146,6 +146,7 @@ func TestAnAgentsReopenOfAClosedChildIsRefused(t *testing.T) {
 		{"entirely unlisted tree", ruleUnlistedProject, ruleUnlistedProject, "done", false},
 	} {
 		t.Run(tree.name, func(t *testing.T) {
+			t.Parallel()
 			for _, door := range []struct {
 				name, method, version, suffix string
 				includeChildren               bool
@@ -163,6 +164,7 @@ func TestAnAgentsReopenOfAClosedChildIsRefused(t *testing.T) {
 						continue
 					}
 					t.Run(door.name+"/"+writer.name, func(t *testing.T) {
+						t.Parallel()
 						label := door.name + " " + writer.name + " " + tree.name
 						parent := issues.fileIn(t, tree.parentProject, label+" parent", "in_progress", "")
 						under := parent

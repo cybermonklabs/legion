@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -19,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func init() {
@@ -99,11 +102,38 @@ func (k *keptServers) asWorker(statement string, args ...any) {
 
 func (k *keptServers) read(handler http.Handler, target, login string) []byte {
 	k.t.Helper()
-	response := dispatchRequest(k.t, handler, http.MethodGet, target, nil, login)
-	if response.Code != http.StatusOK {
-		k.t.Fatalf("GET %s as %s: status=%d body=%s", target, login, response.Code, response.Body.String())
+	return k.readEach([]keptRead{{handler, target, login}})[0]
+}
+
+type keptRead struct {
+	handler       http.Handler
+	target, login string
+}
+
+func (k *keptServers) readEach(reads []keptRead) [][]byte {
+	k.t.Helper()
+	responses := make([]*httptest.ResponseRecorder, len(reads))
+	var group sync.WaitGroup
+	for index, read := range reads {
+		group.Go(func() {
+			responses[index] = dispatchRequest(k.t, read.handler, http.MethodGet, read.target, nil, read.login)
+		})
 	}
-	return response.Body.Bytes()
+	var logins []string
+	for _, read := range reads {
+		if !slices.Contains(logins, read.login) {
+			logins = append(logins, read.login)
+		}
+	}
+	testwait.Returns(k.t, "the reads as "+strings.Join(logins, " and "), group.Wait)
+	bodies := make([][]byte, len(reads))
+	for index, response := range responses {
+		if response.Code != http.StatusOK {
+			k.t.Fatalf("GET %s as %s: status=%d body=%s", reads[index].target, reads[index].login, response.Code, response.Body.String())
+		}
+		bodies[index] = response.Body.Bytes()
+	}
+	return bodies
 }
 
 func (k *keptServers) expand() {
@@ -138,22 +168,35 @@ func (k *keptServers) requireAsLive(asks, lists []string, when string) {
 	}
 	targets = append(targets, lists...)
 	servers := append(slices.Clone(k.handlers), started)
-	for _, login := range []string{"alice", "bob"} {
-		var probe int64
-		if err := k.database.Pool.QueryRow(k.t.Context(), `insert into backlink_pending (kind, key) values ('everything', '') returning id`).Scan(&probe); err != nil {
-			k.t.Fatal(err)
+	logins := []string{"alice", "bob"}
+	var probe int64
+	if err := k.database.Pool.QueryRow(k.t.Context(), `insert into backlink_pending (kind, key) values ('everything', '') returning id`).Scan(&probe); err != nil {
+		k.t.Fatal(err)
+	}
+	var live []keptRead
+	for _, login := range logins {
+		for _, target := range targets {
+			live = append(live, keptRead{started, target, login})
 		}
-		live := make([][]byte, len(targets))
-		for index, target := range targets {
-			live[index] = k.read(started, target, login)
+	}
+	answered := k.readEach(live)
+	k.asWorker(`delete from backlink_pending where id = $1`, probe)
+	var kept []keptRead
+	for _, login := range logins {
+		for _, handler := range servers {
+			for _, target := range targets {
+				kept = append(kept, keptRead{handler, target, login})
+			}
 		}
-		k.asWorker(`delete from backlink_pending where id = $1`, probe)
+	}
+	keptBodies := k.readEach(kept)
+	for at, login := range logins {
+		liveBodies := answered[at*len(targets) : (at+1)*len(targets)]
 		var differs []string
-		for server, handler := range servers {
-			for index, target := range targets {
-				if kept := k.read(handler, target, login); !bytes.Equal(kept, live[index]) {
-					differs = append(differs, fmt.Sprintf("server %d's GET %s answers\n\t%s\nwhere the live read answers\n\t%s", server+1, target, kept, live[index]))
-				}
+		for index, body := range keptBodies[at*len(servers)*len(targets) : (at+1)*len(servers)*len(targets)] {
+			server, target := index/len(targets), index%len(targets)
+			if !bytes.Equal(body, liveBodies[target]) {
+				differs = append(differs, fmt.Sprintf("server %d's GET %s answers\n\t%s\nwhere the live read answers\n\t%s", server+1, targets[target], body, liveBodies[target]))
 			}
 		}
 		if len(differs) > 0 {
@@ -164,7 +207,7 @@ func (k *keptServers) requireAsLive(asks, lists []string, when string) {
 			k.t.Fatal(err)
 		}
 		for index, ask := range asks {
-			if count := askReadCount(k.t, live[index]); count == nil || *count != counted[ask] {
+			if count := askReadCount(k.t, liveBodies[index]); count == nil || *count != counted[ask] {
 				k.t.Fatalf("%s, GET /api/v1/asks/%s as %s counts %v, want the live statement's %d", when, ask, login, count, counted[ask])
 			}
 		}
@@ -197,16 +240,27 @@ func (k *keptServers) requireListStored(stored string, asks, lists []string, whe
 	k.t.Helper()
 	k.asWorker(`update backlink_counts set count = count + 100 where target_kind = 'ask' and target_id = $1`, stored)
 	defer k.asWorker(`update backlink_counts set count = count - 100 where target_kind = 'ask' and target_id = $1`, stored)
+	logins := []string{"alice", "bob"}
+	var reads []keptRead
+	for _, login := range logins {
+		for _, handler := range k.handlers {
+			for _, target := range lists {
+				reads = append(reads, keptRead{handler, target, login})
+			}
+		}
+	}
+	bodies := k.readEach(reads)
 	var differs []string
-	for _, login := range []string{"alice", "bob"} {
+	for _, login := range logins {
 		want, err := refs.BacklinkCounts(k.t.Context(), k.database.Pool, model.Actor{Kind: "user", ID: login}, "ask", asks, refs.AskBacklinkExclusions)
 		if err != nil {
 			k.t.Fatal(err)
 		}
 		want[stored] += 100
-		for server, handler := range k.handlers {
+		for server := range k.handlers {
 			for _, target := range lists {
-				listed := listedCounts(k.t, k.read(handler, target, login), asks)
+				listed := listedCounts(k.t, bodies[0], asks)
+				bodies = bodies[1:]
 				for _, ask := range asks {
 					counts := listed[ask]
 					if len(counts) == 0 || slices.ContainsFunc(counts, func(count int) bool { return count != want[ask] }) {
@@ -254,8 +308,12 @@ func (k *keptServers) requireStored(ask, when string) {
 	was := askReadCount(k.t, k.read(k.handlers[0], "/api/v1/asks/"+ask, "alice"))
 	k.asWorker(`update backlink_counts set count = count + 100 where target_kind = 'ask' and target_id = $1`, ask)
 	defer k.asWorker(`update backlink_counts set count = count - 100 where target_kind = 'ask' and target_id = $1`, ask)
+	reads := make([]keptRead, len(k.handlers))
 	for server, handler := range k.handlers {
-		if count := askReadCount(k.t, k.read(handler, "/api/v1/asks/"+ask, "alice")); count == nil || *count != *was+100 {
+		reads[server] = keptRead{handler, "/api/v1/asks/" + ask, "alice"}
+	}
+	for server, body := range k.readEach(reads) {
+		if count := askReadCount(k.t, body); count == nil || *count != *was+100 {
 			k.t.Fatalf("%s, server %d's ask read does not answer the stored count: it counts %v with the count set 100 above %d",
 				when, server+1, count, *was)
 		}
