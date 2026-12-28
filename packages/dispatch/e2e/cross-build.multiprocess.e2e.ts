@@ -73,6 +73,7 @@ import { withIssuePage } from "./issue-page-option";
 import {
   admissionMeets,
   admissionMeetsRemoval,
+  deleteRows,
   answerOf,
   keptEditEntry,
   keptEditsPanel,
@@ -2286,6 +2287,7 @@ test(`saved edits (c-pages, the root's test): neither the restore nor the read-o
         message: "B on A prunes the rows whose text A already stores",
       })
       .toHaveLength(prunedCopies.length);
+    await deleteRows(older, lost.slice(0, 1));
     await expectSavedBytes(
       older,
       document.id,
