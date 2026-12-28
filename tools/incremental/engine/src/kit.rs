@@ -5,10 +5,14 @@
 //! what the engine keeps then has to be what a new run gives.
 //!
 //! [`in_another_place`]: what the engine keeps where the work is done somewhere else has to be what a new run gives there.
+//!
+//! [`unwaited`]: a plug-in waits until the clock moved after a unit's last write before it says that the unit ended. One that
+//! does not leaves records that say so, and these units are never kept.
 
+use crate::clock::UNWAITED;
 use crate::drive::{End, Rerun, drive, rerun, status};
 use crate::engine::Engine;
-use crate::message::{Answer, Question};
+use crate::message::{Answer, Complete, Question};
 use crate::plugin::Program;
 use crate::store::{Maker, Store, remove, write_whole};
 use crate::today::{Answers, Difference};
@@ -244,6 +248,20 @@ pub fn in_another_place(moved: &mut Engine, fresh: &mut Engine, jobs: usize) -> 
         }
     }
     Ok((count, differ))
+}
+
+/// The units of these, or of all where none is given, whose newest record says that an output had the time of the unit's line
+/// ([`UNWAITED`]), with what it says, and how many of them have a record. Such a plug-in does not wait for the clock before it
+/// says that a unit ended, unless somebody changed the output right then.
+pub fn unwaited(engine: &mut Engine, wanted: &[String]) -> Result<(usize, Vec<(String, String)>)> {
+    let units = status(engine, wanted)?.into_keys();
+    let newest: Vec<_> =
+        units.filter_map(|unit| Some((engine.store().records(&unit).first()?.complete.clone(), unit))).collect();
+    let unwaited = newest.iter().filter_map(|(complete, unit)| match complete {
+        Complete::No(why) if why.contains(UNWAITED) => Some((unit.clone(), why.clone())),
+        _ => None,
+    });
+    Ok((newest.len(), unwaited.collect()))
 }
 
 #[cfg(test)]

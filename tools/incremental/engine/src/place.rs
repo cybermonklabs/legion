@@ -63,6 +63,7 @@ impl Display for Below {
 }
 
 /// Where each place is.
+#[derive(Clone, Debug)]
 pub struct Places(BTreeMap<String, PathBuf>);
 
 impl Places {

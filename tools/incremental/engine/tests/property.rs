@@ -170,6 +170,8 @@ fn run(unit: &str) -> Value {
     fs::create_dir_all(format!("{home}/tree/empty")).unwrap();
     fs::write(format!("{home}/text"), &all).unwrap();
     fs::write(format!("{home}/tree/{}", all.len() % 3), "").unwrap();
+    // The line comes after the clock moved since these writes, as with every plug-in.
+    incremental::clock::settle(&[format!("{home}/text").into(), format!("{home}/tree").into()]);
     let outputs = json!({"text": {"path": format!("{home}/text")}, "tree": {"path": format!("{home}/tree")}});
     json!({"ran": {"unit": unit, "ended": "done", "outputs": outputs, "asked": asked, "parts": parts, "complete": true,
         "observed_by": "plug-in"}})

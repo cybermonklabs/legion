@@ -43,7 +43,12 @@ fn answer(question: &Value) -> Value {
 fn run(unit: &str) -> Value {
     match unit {
         "upper" => match fs::write("upper.txt", read("lines.txt").to_uppercase()) {
-            Ok(()) => json!({"unit": unit, "ended": "done", "outputs": {"text": {"path": "upper.txt"}}}),
+            Ok(()) => {
+                // Before it says that a unit with a file ended, a plug-in waits until the clock of the file system moved
+                // after that file was written. The longest tick of a kernel's clock is 10 ms.
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                json!({"unit": unit, "ended": "done", "outputs": {"text": {"path": "upper.txt"}}})
+            }
             Err(error) => json!({"unit": unit, "ended": "failed", "word": error.to_string()}),
         },
         "count" => {

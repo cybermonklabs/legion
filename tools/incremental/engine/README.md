@@ -159,6 +159,17 @@ Use them only if the new result is the same as one from nothing.
 
 An output that is a symbolic link is kept as what it points to.
 
+Before you write the `ran` line of a unit with a `path` output, wait until the clock of each output's file system has moved past the unit's last write.
+To do that, make a file without a name in the output's directory (`O_TMPFILE`) and wait until its change time is later than that of every output.
+Where that cannot be done, wait 10 ms, the longest tick of a kernel's clock.
+A plug-in in Rust can call `incremental::clock::settle`.
+When the line comes, the engine takes the time of each file system that holds an output, and then copies the outputs.
+An output with that time or a later one changed after the unit ended, so the record is incomplete.
+A plug-in that does not wait gets such records too, and its units are not kept; `incremental-engine check` lists them.
+An edit of an output while its own unit runs, before the line, is taken as the unit's result, and each record says so.
+Some file systems give no time to a file without a name, and the store can be on another one; on some the clock moves in steps of 10 ms or more.
+Nothing that units write on such a file system is kept, and the engine says so once in each run.
+
 An output that is put back replaces all that is at its path, so what you add to a directory that is an output is lost.
 Elsewhere the engine removes nothing.
 An output has to be below the project, and no two units can have the same one, or one inside the other.

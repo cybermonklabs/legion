@@ -6,7 +6,8 @@
 //! gets the first line of that as an argument, and the plug-in has no question for it: a fault that the kit has to find. A unit
 //! `asks:` asks it for that line, and it says that only the ends of units change it: another such fault. `memory` is a
 //! directory of its own that every unit reads and writes, and it answers for that. It answers for `gone` too, which a unit
-//! can make and remove.
+//! can make and remove. Before it says that a unit with a file ended, it waits until the clock moved after that file was
+//! written, as every plug-in has to.
 
 use serde_json::{Value, json};
 use std::io::{BufRead, Write, stdin, stdout};
@@ -37,6 +38,7 @@ fn work(how: &str, what: &str) -> Value {
         "where" => {
             let at = std::env::current_dir().expect("a directory").display().to_string();
             std::fs::write(what, at.to_uppercase()).expect("its output");
+            incremental::clock::settle(&[PathBuf::from(what)]);
             return json!({"file": {"path": what}});
         }
         "shell" => {
@@ -45,6 +47,13 @@ fn work(how: &str, what: &str) -> Value {
         }
         // Reads a file and writes it in capitals beside it.
         "copy" => {
+            let made = format!("{what}.made");
+            std::fs::write(&made, text(std::fs::read_to_string(what)).to_uppercase()).expect("its output");
+            incremental::clock::settle(&[PathBuf::from(&made)]);
+            return json!({"file": {"path": made}});
+        }
+        // The same without the wait: a fault that the kit has to find.
+        "hasty" => {
             let made = format!("{what}.made");
             std::fs::write(&made, text(std::fs::read_to_string(what)).to_uppercase()).expect("its output");
             return json!({"file": {"path": made}});

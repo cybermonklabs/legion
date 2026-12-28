@@ -320,17 +320,22 @@ pub fn host(name: &str) -> Answer {
 }
 
 /// What no record holds, whatever the unit used, so a keep says nothing of it. Where the engine saw the run, that is what no
-/// recorder sees. The rest follows from how the engine answers for a path.
-pub fn never_compared(observed_by: Option<Observer>) -> &'static [&'static str] {
-    match observed_by {
+/// recorder sees. The rest follows from how the engine answers for a path. An edit of an output before the `ran` line is so
+/// for each record ([`crate::clock`]).
+pub fn never_compared(observed_by: Option<Observer>) -> Vec<&'static str> {
+    let seen: &[&str] = match observed_by {
         Some(Observer::Engine) => watched::NEVER_SEEN,
         _ => &[
             "permission bits other than execute, and the owner, of a path",
             "the time of a file whose content is the same, and the time of a directory",
             "where the project is, if no question names it and no output has it in its bytes",
         ],
-    }
+    };
+    seen.iter().copied().chain([OUTPUT_EDITED]).collect()
 }
+
+/// What each record says of an edit of an output before the `ran` line of its unit.
+pub const OUTPUT_EDITED: &str = "an edit of an output while its own unit runs, which is taken as the unit's result";
 
 #[cfg(test)]
 mod tests {
