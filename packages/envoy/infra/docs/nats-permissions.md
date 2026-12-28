@@ -368,10 +368,8 @@ The topology service receives the stream's info, create and update calls from th
 The auth service grants listeners and webhook listeners the five reads (`natsgrant.PrivateProjectsRead`); an edge listener receives neither grant.
 Static serving users receive neither grant.
 Each Dispatch process writes without a lease and retries when the provisioned bucket is missing.
-Before a listener has seen a synced listing, a missing or unsynced bucket is absent and no project is private; a refused read is unknown.
-After a synced listing, a missing, unsynced or refused bucket is unknown until another synced listing.
-The provisioner, Dispatch, auth service and listeners may roll out in any order; see
-[Private projects rollout](../../deploy/README.md#private-projects-rollout) for states and checks.
+A missing or unsynced bucket, or a refused read, leaves a listener with no list it may act on, from its first read until a synced read succeeds.
+Roll out in the order that [Private projects rollout](../../deploy/README.md#private-projects-rollout) gives.
 
 Then in `ListenerPermissions`, `ListenerHostPermissions` and `WebhookListenerHostPermissions`
 come the session consumers' selection bucket's calls, `envoy_session_consumers`,

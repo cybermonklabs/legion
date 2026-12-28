@@ -420,7 +420,8 @@ To see a hub enforce:
 3. Roll out the listeners and check that each listener that reads the bucket reports `envoy_private_projects_unknown 0`.
 
 No Pulumi program here deploys the provisioner, Dispatch, auth service and listeners together.
-A new installation, or a hub that lost the bucket, answers `503 private_projects_unknown` for what needs the list until the bucket holds a finished list again: Dispatch writes it, or a restore brings it back.
+A new installation, or a hub that lost the bucket, answers `503 private_projects_unknown` for what needs the list until the bucket exists and holds a finished list again: a restore brings the bucket back, or a rerun of the provisioning Job's `envoy-infra topology apply` makes it again and Dispatch then writes the list and `synced`.
+Dispatch does not make a missing bucket; it retries its writes until the bucket exists.
 A listener whose read grant is refused retries a minute later or on a new connection.
 A listener that connects as a static NATS user (`NATS_NKEY_SEED` or `NATS_NKEY_SEED_FILE`) reads no bucket, treats no project as private, and needs none of the steps.
 A Dispatch that connects as one writes no bucket and logs `dispatch: the private-projects bucket is not written` once at start.
