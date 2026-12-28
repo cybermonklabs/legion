@@ -52,8 +52,8 @@ func TestTheClientReadsTheLinksOfAnIssueFromItsDetail(t *testing.T) {
 			t.Parallel()
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				assertBearer(t, r)
-				if r.Method != http.MethodGet || r.URL.Path != "/api/v2/issues/ACME-5768" || r.URL.RawQuery != "exclude=artifacts" {
-					t.Errorf("request = %s %s?%s, want GET /api/v2/issues/ACME-5768?exclude=artifacts", r.Method, r.URL.Path, r.URL.RawQuery)
+				if r.Method != http.MethodGet || r.URL.Path != "/api/v2/issues/ACME-5768" || r.URL.RawQuery != "exclude=artifacts&include=requirements_as_nodes" {
+					t.Errorf("request = %s %s?%s, want GET /api/v2/issues/ACME-5768?exclude=artifacts&include=requirements_as_nodes", r.Method, r.URL.Path, r.URL.RawQuery)
 					http.NotFound(w, r)
 					return
 				}

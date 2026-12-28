@@ -21,7 +21,9 @@ type Client interface {
 	ForwardMerges(ctx context.Context, repo, base, from, to string) (ForwardMergeAnswer, error)
 	ParkedLabelled(ctx context.Context, project string) ([]IssueSummary, error)
 	IssueRow(ctx context.Context, key string) (Issue, error)
-	IssueChildren(ctx context.Context, key string) ([]IssueChild, error)
+	IssueChildren(ctx context.Context, key string) (IssueFamily, error)
+	SpecificationChecks(ctx context.Context, key string, revision *int64) (SpecChecks, error)
+	SpecificationBasis(ctx context.Context, key string, revision *int64, completeTargets bool) (SpecBasis, error)
 	IssueResults(ctx context.Context, key string) (IssueResults, error)
 	IssueResultsAt(ctx context.Context, key, commit string) (IssueResults, error)
 	SetStatusAt(ctx context.Context, issue Issue, status string) (Issue, error)
@@ -224,6 +226,7 @@ type Issue struct {
 	HandedOver             bool
 	PrimaryArtifactID      string
 	VerificationArtifactID string
+	RequirementsAsNodes    bool
 	LastSeq                int64
 	RankRevision           *int64
 	Priority               *int
@@ -234,6 +237,61 @@ type Issue struct {
 	ClaimUnread            bool
 	Links                  []IssueLink
 	LinksKnown             bool
+}
+
+type IssueFamily struct {
+	Children            []IssueChild `json:"children"`
+	PrimaryArtifactID   string       `json:"primary_artifact_id"`
+	RequirementsAsNodes bool         `json:"requirements_as_nodes"`
+}
+
+type SpecChecks struct {
+	Revision int64       `json:"revision"`
+	Digest   string      `json:"digest"`
+	Checks   []SpecCheck `json:"checks"`
+}
+
+type SpecBasis struct {
+	Revision     *int64            `json:"revision"`
+	Digest       string            `json:"digest"`
+	Requirements []SpecRequirement `json:"requirements"`
+	Checks       []SpecBasisCheck  `json:"checks"`
+}
+
+type SpecRequirement struct {
+	Kind       string     `json:"kind"`
+	ID         string     `json:"id"`
+	Ref        string     `json:"ref"`
+	State      string     `json:"state"`
+	ParentKind string     `json:"parent_kind"`
+	ParentID   string     `json:"parent_id"`
+	Parent     SpecSource `json:"parent"`
+}
+
+type SpecBasisCheck struct {
+	ID      string       `json:"id"`
+	State   string       `json:"state"`
+	Serves  []string     `json:"serves"`
+	Targets []SpecSource `json:"targets"`
+}
+
+type SpecSource struct {
+	Kind    string `json:"kind"`
+	ID      string `json:"id"`
+	Ref     string `json:"ref"`
+	Removed bool   `json:"removed"`
+}
+
+// A result, a source's displayed words and a later transaction ID do not change what was approved.
+type SpecCheck struct {
+	ID         string            `json:"id"`
+	State      string            `json:"state"`
+	ParentKind string            `json:"parent_kind"`
+	ParentID   string            `json:"parent_id"`
+	Rank       string            `json:"rank"`
+	Text       string            `json:"text"`
+	Fields     map[string]string `json:"fields"`
+	Serves     []string          `json:"serves,omitempty"`
 }
 
 type IssueChild struct {
@@ -406,6 +464,8 @@ type Approval struct {
 	Role           string
 	Slug           string
 	CurrentSHA256  *string
+	QueryRevision  *int64
+	ContentSHA256  *string
 	DigestOwed     *bool
 	Kind           *string
 	CarriesVersion *int

@@ -48,7 +48,22 @@ func TestChildCheckReadUsesTheRequestViewer(t *testing.T) {
 	if allowed.Code != http.StatusOK || !strings.Contains(allowed.Body.String(), private) || !strings.Contains(allowed.Body.String(), parent.Address) {
 		t.Fatalf("saved answer omitted the granted parent: %d %s", allowed.Code, allowed.Body)
 	}
+	for _, path := range []string{"/api/v2/issues/" + child.Key + "/requirements?complete_targets=true", history + "&complete_targets=true"} {
+		requireTaken(t, "read all targets while Bob can see the ancestor", dispatchRequest(t, r.handler, http.MethodGet, path, nil, "bob"), http.StatusOK)
+	}
 	seedExec(t, r.database, "withdraw the ancestor after the review", `delete from project_access where principal='bob' and project_key=$1`, brokerTestProject)
+	for _, path := range []string{"/api/v2/issues/" + child.Key + "/requirements?complete_targets=true", history + "&complete_targets=true"} {
+		allowed := dispatchRequest(t, r.handler, http.MethodGet, path, nil, "alice")
+		requireTaken(t, "read all targets with both projects visible", allowed, http.StatusOK)
+		if body := allowed.Body.String(); !strings.Contains(body, parent.Address) || !strings.Contains(body, visible.Address) {
+			t.Fatalf("complete read dropped a visible target: %s", body)
+		}
+		refused := dispatchRequest(t, r.handler, http.MethodGet, path, nil, "bob")
+		if body := refused.Body.String(); refused.Code != http.StatusNotFound || !strings.Contains(body, "ISSUE_NOT_FOUND") ||
+			strings.Contains(body, private) || strings.Contains(body, parent.Address) {
+			t.Errorf("read with one target hidden: %d %s", refused.Code, body)
+		}
+	}
 	for _, path := range []string{"/api/v2/issues/" + child.Key + "/checks", "/api/v1/issues/" + child.Key + "/results",
 		"/api/v2/issues/" + child.Key + "/conversation-nodes", "/api/v2/issues/" + child.Key + "/requirements", history} {
 		for _, login := range []string{"alice", "bob"} {

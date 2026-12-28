@@ -858,7 +858,7 @@ func (d *linkedDispatch) of(key string) []string {
 func (d *linkedDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	key := issueOfDispatchPath(req.URL.Path)
 	blockers := d.of(key)
-	issueRead := req.URL.Path == "/api/v1/issues/"+key || (req.URL.Path == "/api/v2/issues/"+key && req.URL.RawQuery == "exclude=artifacts")
+	issueRead := req.URL.Path == "/api/v1/issues/"+key || (req.URL.Path == "/api/v2/issues/"+key && req.URL.RawQuery == "exclude=artifacts&include=requirements_as_nodes")
 	if req.Method != http.MethodGet || key == "" || !issueRead || len(blockers) == 0 {
 		d.board.ServeHTTP(w, req)
 		return

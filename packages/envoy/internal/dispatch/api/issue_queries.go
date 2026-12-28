@@ -1557,6 +1557,10 @@ func (s *server) getIssue(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 	var shape readShape
 	parts := everyIssueReadPart
+	wantsMark := query.Get("include") == "requirements_as_nodes"
+	if wantsMark {
+		shape.members = append(shape.members, readShapeMember{"include", "requirements_as_nodes"})
+	}
 	for _, option := range []struct {
 		key, value string
 		apply      func()
@@ -1587,10 +1591,15 @@ func (s *server) getIssue(w http.ResponseWriter, r *http.Request) {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-	} else if read.Route != nil || issueClaimSession(read.Claim) != "" {
-		roster := s.routeRosterOrUnknown(r.Context())
-		read.IssueRouteReach = roster.reach(read.Route)
-		read.IssueClaimLiveness = roster.claimLiveness(read.Claim, time.Now())
+	} else {
+		if wantsMark {
+			read.RequirementsAsNodes = &read.Issue.RequirementsAsNodes
+		}
+		if read.Route != nil || issueClaimSession(read.Claim) != "" {
+			roster := s.routeRosterOrUnknown(r.Context())
+			read.IssueRouteReach = roster.reach(read.Route)
+			read.IssueClaimLiveness = roster.claimLiveness(read.Claim, time.Now())
+		}
 	}
 	WriteJSON(w, http.StatusOK, read)
 }
@@ -1607,7 +1616,8 @@ func singleReadForm(values []string, key, value string) (bool, error) {
 
 type issueDetail struct {
 	model.Issue
-	Blocks []string `json:"blocks,omitzero"`
+	RequirementsAsNodes *bool    `json:"requirements_as_nodes,omitempty"`
+	Blocks              []string `json:"blocks,omitzero"`
 	model.IssueRouteReach
 	model.IssueClaimLiveness
 	Progress             model.IssueProgress             `json:"progress"`

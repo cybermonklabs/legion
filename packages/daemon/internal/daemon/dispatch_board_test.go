@@ -412,9 +412,9 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		b.serveEvents(key, req, w)
 	case req.Method == http.MethodGet && key != "" && path == "/api/v1/issues/"+key:
 		b.showIssue(key, "NOT_FOUND", req, w)
-	case req.Method == http.MethodGet && key != "" && path == "/api/v2/issues/"+key && req.URL.RawQuery == "exclude=artifacts":
+	case req.Method == http.MethodGet && key != "" && path == "/api/v2/issues/"+key && req.URL.RawQuery == "exclude=artifacts&include=requirements_as_nodes":
 		b.showIssue(key, dispatch.IssueNotFound, req, w)
-	case req.Method == http.MethodGet && key != "" && path == "/api/v2/issues/"+key && req.URL.RawQuery == "exclude=artifacts&include=children":
+	case req.Method == http.MethodGet && key != "" && path == "/api/v2/issues/"+key && req.URL.RawQuery == "exclude=artifacts&include=children,requirements_as_nodes":
 		b.showIssue(key, dispatch.IssueNotFound, req, w)
 	case req.Method == http.MethodGet && key != "" && path == "/api/v1/issues/"+key+"/artifacts/"+record.CloseWaitDocumentSlug+"/text":
 		w.WriteHeader(http.StatusNotFound)

@@ -173,15 +173,15 @@ func (e *Engine) reparentRead(ctx context.Context, tx pgx.Tx, fact intake.Repare
 	if err != nil || issue == nil || issue.ToldParent != fact.Parent {
 		return intake.Result{}, err
 	}
-	version := fact.BasisVersion
+	version, revision := fact.BasisVersion, fact.BasisQueryRevision
 	parent, err := e.store.Issue(ctx, tx, fact.Parent)
 	if err != nil {
 		return intake.Result{}, err
 	}
 	if parent != nil && record.Accepted(*parent) {
-		version = 0
+		version, revision = 0, nil
 	}
-	told := reparentedWords(fact.Issue, fact.Parent, fact.Tree, fact.Ran, version)
+	told := reparentedWords(fact.Issue, fact.Parent, fact.Tree, fact.Ran, version, revision)
 	if err := e.enqueue(ctx, tx, fact.Issue, record.MessagePost{Body: told}); err != nil {
 		return intake.Result{}, err
 	}
@@ -190,11 +190,16 @@ func (e *Engine) reparentRead(ctx context.Context, tx pgx.Tx, fact intake.Repare
 	return intake.Result{}, e.notice(ctx, tx, fact.Tree, record.Notice{Kind: "child-status", Role: claim.RoleArchitect, Reason: told})
 }
 
-func reparentedWords(issue, parent, tree, ran string, version int) string {
+func reparentedWords(issue, parent, tree, ran string, version int, revision *int64) string {
 	stays := fmt.Sprintf("%s is now a child of %s in Dispatch, and it stays a tree of its own in Legion: %s, so the tree of %s cannot take it in and no architect of that tree can release it.",
 		issue, parent, ran, tree)
 	if version == 0 {
 		return stays + fmt.Sprintf(" It runs under its own architect, and its work reaches the tree of %s only through that tree's own issues.", tree)
+	}
+	if revision != nil {
+		return stays + fmt.Sprintf(" It runs under its own architect. A person approved the settled requirements of %s at query revision %d. "+
+			"The architect of %s can write it as a view on %s and register the design gate on that approval with register_gate's basis. Name document version %d as basisVersion.",
+			parent, *revision, issue, parent, version)
 	}
 	return stays + fmt.Sprintf(" It runs under its own architect. %s carries the legion label and marks requirement blocks in its primary document. "+
 		"A person's approval of that document stands for its version %d, which is its latest version. So the architect of %s can write it as a view on %s. "+

@@ -111,6 +111,9 @@ A fact passes through one pipeline:
   Under the main admission rule, P0 issues hold slots outside `admission_cap`, under a bound of their own where `admission_p0_bound` sets one.
 
 - The design gate is the tree root's, and decisions are nodes of the spec.
+  When Dispatch marks an issue `requirements_as_nodes`, its primary document carries both the spec and criteria approvals.
+  Close reads compare the settled checks at the approved query revision with the current nodes, including their parents and served requirements.
+  A missing snapshot or a digest mismatch makes the read fail. Unmarked issues keep the Verification document and its block versions.
   A closed gate holds a merger's start; closing it over a merger already running sends a notice and moves no phase.
   The daemon publishes each unfinished issue's tree gate state to Dispatch, an unknown state when its tree root is unavailable, and retries the publication through the outbox, except where Dispatch answers that it has no such issue (`permanentRefusal` in `internal/daemon/outbox.go`).
 

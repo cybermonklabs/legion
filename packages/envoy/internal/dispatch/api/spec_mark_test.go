@@ -43,6 +43,30 @@ func TestTheMarkWaitsForEveryBuildToHoldTheHeadLock(t *testing.T) {
 	if verification.Artifact.ID == "" || plan.Artifact.ID == "" || verification.Artifact.ID == plan.Artifact.ID {
 		t.Fatal("expected two distinct legacy documents")
 	}
+	readMark := func(mark string) {
+		t.Helper()
+		for _, version := range []string{"v1", "v2"} {
+			for _, request := range []struct{ query, marker string }{
+				{"", ""},
+				{"?include=requirements_as_nodes", mark},
+			} {
+				response := r.asAlice(http.MethodGet, "/api/"+version+"/issues/"+r.issue.Key+request.query, nil)
+				requireTaken(t, version+request.query, response, http.StatusOK)
+				issue := decodeBody[struct {
+					Marker       json.RawMessage `json:"requirements_as_nodes"`
+					Verification string          `json:"verification_artifact_id"`
+					Plan         string          `json:"plan_artifact_id"`
+				}](t, response)
+				if string(issue.Marker) != request.marker {
+					t.Errorf("%s%s returned requirements_as_nodes %q, want %q", version, request.query, issue.Marker, request.marker)
+				}
+				if issue.Verification != verification.Artifact.ID || issue.Plan != plan.Artifact.ID {
+					t.Errorf("%s%s changed the document IDs: %+v", version, request.query, issue)
+				}
+			}
+		}
+	}
+	readMark("false")
 	markAs(t, r, r.asAlice, http.StatusServiceUnavailable, "BUILDS_ROLLING")
 	announceSpecWriter(t, r, "new")
 	addSpecWriter(t, r, "new", true)
@@ -53,19 +77,7 @@ func TestTheMarkWaitsForEveryBuildToHoldTheHeadLock(t *testing.T) {
 	seedExec(t, r.database, "drain the old writer", `delete from server_processes where commit='old'`)
 	markAs(t, r, r.asAlice, http.StatusOK, `"requirements_as_nodes":true`)
 	markAs(t, r, r.asAlice, http.StatusOK, `"requirements_as_nodes":true`)
-	for _, version := range []string{"v1", "v2"} {
-		response := r.asAlice(http.MethodGet, "/api/"+version+"/issues/"+r.issue.Key, nil)
-		if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"requirements_as_nodes":true`) {
-			t.Fatalf("%s issue lost the mark: %d %s", version, response.Code, response.Body)
-		}
-		issue := decodeBody[struct {
-			Verification string `json:"verification_artifact_id"`
-			Plan         string `json:"plan_artifact_id"`
-		}](t, response)
-		if issue.Verification != verification.Artifact.ID || issue.Plan != plan.Artifact.ID {
-			t.Fatalf("%s changed the document IDs after marking: %+v", version, issue)
-		}
-	}
+	readMark("true")
 	var count int
 	if err := r.database.Pool.QueryRow(t.Context(), `select count(*) from graph_tuples where from_kind='issue' and from_id=$1
 		and kind='requirements_as_nodes' and to_kind='value' and to_id='true' and asserted`, r.issue.Key).Scan(&count); err != nil || count != 1 {
@@ -320,7 +332,7 @@ func TestAReviewWithNoRequestAtAnOldRevisionIsRefused(t *testing.T) {
 	createConversationNode(t, r, r.asAlice, requirementFrom(conversationSource(t, r, true)))
 	post := func(revision int64, want int) {
 		t.Helper()
-		res := r.asAlice(http.MethodPost, "/api/v1/artifacts/"+r.issue.PrimaryArtifactID+"/reviews", map[string]any{"state":"approved", "query_revision":revision})
+		res := r.asAlice(http.MethodPost, "/api/v1/artifacts/"+r.issue.PrimaryArtifactID+"/reviews", map[string]any{"state": "approved", "query_revision": revision})
 		if res.Code != want || want == http.StatusConflict && !strings.Contains(res.Body.String(), "SNAPSHOT_MOVED") {
 			t.Fatalf("review of revision %d: %d %s, want %d", revision, res.Code, res.Body, want)
 		}
@@ -358,9 +370,9 @@ func TestADigestChangingWriteAppendsArtifactDigest(t *testing.T) {
 	check(0)
 	requireTaken(t, "settle the proposal", r.asAlice(http.MethodPost, statePath(r.issue.Key, proposal.Address, "settle"), nil), http.StatusOK)
 	check(1)
-	createConversationNode(t, r, r.asAlice, map[string]any{"op":"text", "node":proposal.Address, "text":"Retain twenty rows"})
+	createConversationNode(t, r, r.asAlice, map[string]any{"op": "text", "node": proposal.Address, "text": "Retain twenty rows"})
 	check(2)
-	requireTaken(t, "remove the settled requirement", conversationOperation(r.issue.Key, map[string]any{"op":"delete", "node":proposal.Address}, r.asAlice), http.StatusOK)
+	requireTaken(t, "remove the settled requirement", conversationOperation(r.issue.Key, map[string]any{"op": "delete", "node": proposal.Address}, r.asAlice), http.StatusOK)
 	check(3)
 }
 
@@ -382,7 +394,7 @@ func TestAnApprovalOnAMarkedIssueStandsByDigestNotVersion(t *testing.T) {
 		t.Helper()
 		before := currentSpecification(t, r)
 		response := r.asAlice(http.MethodPost, "/api/v2/artifacts/"+artifact+"/reviews", map[string]any{
-			"state": state, "reason": "Compare the count", "query_revision":before.Revision,
+			"state": state, "reason": "Compare the count", "query_revision": before.Revision,
 		})
 		requireTaken(t, "review the specification", response, http.StatusCreated)
 		stored := decodeBody[model.ArtifactReview](t, response)
@@ -392,7 +404,7 @@ func TestAnApprovalOnAMarkedIssueStandsByDigestNotVersion(t *testing.T) {
 	}
 	edit := func(text string) {
 		t.Helper()
-		createConversationNode(t, r, r.asAlice, map[string]any{"op":"text", "node":written.Address, "text":text})
+		createConversationNode(t, r, r.asAlice, map[string]any{"op": "text", "node": written.Address, "text": text})
 	}
 	review("approved")
 	current("approved")
@@ -579,7 +591,10 @@ func TestPrunedOldWriterCannotResumeOnItsOriginalConnection(t *testing.T) {
 	}
 	for _, apply := range []func() error{
 		func() error { _, err := conn.Exec(ctx, oldSpecAppend, id, "Reappeared"); return err },
-		func() error { _, err := conn.Exec(ctx, `update graph_nodes set state='gone' where kind='requirement' and id=$1`, id); return err },
+		func() error {
+			_, err := conn.Exec(ctx, `update graph_nodes set state='gone' where kind='requirement' and id=$1`, id)
+			return err
+		},
 		func() error {
 			_, err := conn.Exec(ctx, `insert into server_processes(instance,commit,owner_lock_protocol,signing_keys)
 				values($1,'old',$2,'{fingerprint}')`, instance, store.OwnerLockProtocol)

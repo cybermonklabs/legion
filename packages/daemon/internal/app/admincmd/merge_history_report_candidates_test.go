@@ -156,7 +156,7 @@ func rowPath(key string) string { return "/api/v2/issues/" + key }
 
 func resultsPath(key string) string { return "/api/v1/issues/" + key + "/results" }
 
-const rowQuery = "exclude=artifacts"
+const rowQuery = "exclude=artifacts&include=requirements_as_nodes"
 
 func (s *censusStandIns) count(path string) int {
 	s.mu.Lock()

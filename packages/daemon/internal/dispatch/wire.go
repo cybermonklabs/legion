@@ -63,6 +63,7 @@ type issueResponse struct {
 	Labels                 []string          `json:"labels"`
 	PrimaryArtifactID      string            `json:"primary_artifact_id"`
 	VerificationArtifactID string            `json:"verification_artifact_id"`
+	RequirementsAsNodes    issueMarker       `json:"requirements_as_nodes"`
 	LastSeq                int64             `json:"last_seq"`
 	RankRevision           *int64            `json:"rank_revision"`
 	ResolvedRepo           *string           `json:"resolved_repo"`
@@ -86,6 +87,7 @@ func (r issueResponse) issue() Issue {
 		HandedOver:             CarriesLegionLabel(r.Labels),
 		PrimaryArtifactID:      r.PrimaryArtifactID,
 		VerificationArtifactID: r.VerificationArtifactID,
+		RequirementsAsNodes:    bool(r.RequirementsAsNodes),
 		LastSeq:                r.LastSeq,
 		RankRevision:           r.RankRevision,
 		ResolvedRepo:           deref(r.ResolvedRepo),
@@ -95,6 +97,20 @@ func (r issueResponse) issue() Issue {
 		Links:                  r.ExternalLinks,
 		LinksKnown:             r.ExternalLinks != nil,
 	}
+}
+
+type issueMarker bool
+
+func (marker *issueMarker) UnmarshalJSON(data []byte) error {
+	switch string(data) {
+	case "true":
+		*marker = true
+	case "false":
+		*marker = false
+	default:
+		return fmt.Errorf("requirements_as_nodes must be a Boolean")
+	}
+	return nil
 }
 
 type IssueCreationTime struct{ time.Time }
@@ -222,6 +238,8 @@ type approvalResponse struct {
 	Seq            *int64          `json:"seq"`
 	By             *actor          `json:"by"`
 	CurrentSHA256  *string         `json:"current_sha256"`
+	QueryRevision  *int64          `json:"query_revision"`
+	ContentSHA256  *string         `json:"content_sha256"`
 	DigestOwed     *bool           `json:"digest_owed"`
 	Kind           json.RawMessage `json:"kind"`
 	CarriesVersion json.RawMessage `json:"carries_version"`
