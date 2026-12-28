@@ -603,6 +603,10 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		item := contracts.AgentSendEnvelope(targetSession, body.IdempotencyKey, listenerMessage(body, bodyExpectsReply))
 		item.Role = request.Role
 		record.item = &item
+		if d.sessionWakeFencedStream != "" && legionSessionWake(item, targetSession) && wakeDeliveryKey(body.IdempotencyKey) {
+			record.refuse(w, http.StatusServiceUnavailable, outcomeBusUnavailable, "this session wake requires the fenced delivery route")
+			return
+		}
 		if err := item.Validate(); err != nil {
 			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, err.Error())
 			return
@@ -814,6 +818,21 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			wake()
 			record.refuse(w, http.StatusConflict, outcomeSessionStopped, "the session is stopped")
 			return
+		}
+		if legionSessionWake(item, targetSession) {
+			if !daemonSendsAsItself(r, item) {
+				record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, "a session wake requires its project's daemon")
+				return
+			}
+			held, err := d.holdsWakeRole(ctx, targetSession, item.SourceSession)
+			if err != nil {
+				record.refuseBusUnavailable(w, err)
+				return
+			}
+			if !held || state != sessionStateConnected || recipientState != session.Live {
+				record.refuse(w, http.StatusConflict, outcomeSessionStopped, "the original session is not connected and holding its role")
+				return
+			}
 		}
 		var original bus.StoredAck
 		var epoch, streamID string
@@ -3634,6 +3653,7 @@ func registerV1Routes(v1 *http.ServeMux, d *listenerDeps, machineID string, logg
 	v1.HandleFunc("/v1/legion/agents/sessions/", legionAgentSessionHandler(d, logger))
 	v1.HandleFunc("/v1/legion/agents/roles/", legionAgentRoleHandler(d))
 	v1.HandleFunc("/v1/legion/projects/", legionProjectHandler(d, logger))
+	v1.HandleFunc(listenerwire.SessionWakeRoute, sessionWakeHandler(d, logger))
 
 	v1.Handle("/v1/interests/", adminInterestsHandler(routesTimeouts{d}, d.registry, d.sessions, d.repositories, func(ctx context.Context, sessionID string) error {
 		recordFollowedTopics(ctx, d, sessionID, sentSeries(d.checkCounters.RecordWrites, "term", "interest_admin_delete"), logger)

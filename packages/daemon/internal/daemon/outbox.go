@@ -106,6 +106,8 @@ type outbox struct {
 	openPullRequestsOn      func(ctx context.Context, repo, branch string) ([]githubrest.PullRequest, error)
 	heardSpelling           func(repo string) string
 	streamAt                func(ctx context.Context) (intake.StreamPoint, error)
+	wakeHistory             func() *intake.Consumers
+	sessionWakeOutcomes     bool
 	podEnded                func(context.Context, []string)
 	prepareHandover         func(context.Context, intake.Handover) (intake.Handover, error)
 	now                     func() time.Time
@@ -238,6 +240,14 @@ func (r *outbox) firstPublish(ctx context.Context, row record.OutboxRow, message
 		return "", nil, "", fmt.Errorf("encode the payload of outbox row %d: %w", row.ID, err)
 	}
 	composed := record.FirstPublish{Message: message, Payload: string(encoded), DedupeKey: dedupeKey}
+	if row.Kind == record.OutboxKindAgentMessage && r.streamAt != nil {
+		point, err := r.streamAt(ctx)
+		if err != nil {
+			return "", nil, "", fmt.Errorf("record stream position before wake %d: %w", row.ID, err)
+		}
+		composed.StreamCreated = point.Created.UTC().Format(time.RFC3339Nano)
+		composed.StreamSeq = point.Seq
+	}
 	var kept record.FirstPublish
 	keeping, cancel := pg.BoundAfterAcquire(ctx, firstPublishAcquire, firstPublishWrite)
 	defer cancel()
@@ -502,6 +512,16 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 		var follow func(context.Context, pgx.Tx) error
 		if row.Kind == record.OutboxKindRoleMessage {
 			follow = func(ctx context.Context, tx pgx.Tx) error { return r.expediteNextRoleMessage(ctx, tx, row) }
+		}
+		if row.Kind == record.OutboxKindAgentMessage {
+			// The one follow-up of a refused message for a released agent is the person's decision
+			// it carries, which would otherwise reach nobody (passRefusedDecision). It is passed in
+			// a transaction of its own before the finish, as at the row's other undelivered ends,
+			// and marked by the decision's id, so a run whose finish does not commit passes nothing
+			// again.
+			if err := r.passRefusedDecision(ctx, row); err != nil {
+				return err
+			}
 		}
 		return r.endRefused(ctx, row, follow, told, false)
 	}
@@ -850,6 +870,9 @@ func permanentRefusal(row record.OutboxRow, err error) bool {
 }
 
 func messageRefused(kind record.OutboxKind, err error) bool {
+	if kind == record.OutboxKindAgentMessage && errors.Is(err, notify.ErrRefused) {
+		return true
+	}
 	var refused notify.ErrMessageRefused
 	return kind.WaitsForRole() && errors.As(err, &refused)
 }
@@ -992,6 +1015,8 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.mergeQueueRead(ctx, row, value)
 	case record.MergeQueueRemoval:
 		return r.mergeQueueRemoval(ctx, row, value)
+	case record.AgentMessage:
+		return r.agentMessage(ctx, row, value)
 	case record.DesignNewsReconcile:
 		return r.designChanges(ctx, row)
 	case record.ConflictConfirm:

@@ -3,11 +3,12 @@ package record
 import "github.com/sjawhar/legion/daemon/internal/claim"
 
 type AgentMessage struct {
-	Role     claim.Role            `json:"role"`
-	Claim    claim.Token           `json:"claim,omitempty"`
-	Session  string                `json:"session"`
-	Text     string                `json:"text"`
-	Decision *AgentMessageDecision `json:"decision,omitempty"`
+	Role      claim.Role            `json:"role"`
+	Claim     claim.Token           `json:"claim,omitempty"`
+	Session   string                `json:"session"`
+	Text      string                `json:"text"`
+	Decision  *AgentMessageDecision `json:"decision,omitempty"`
+	Abandoned bool                  `json:"abandoned,omitempty"`
 }
 
 type AgentMessageDecision struct {

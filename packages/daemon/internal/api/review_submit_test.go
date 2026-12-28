@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/credential"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -44,6 +45,10 @@ type reviewGitHub struct {
 	at       time.Time
 	listing  func()
 	posted   func()
+	// bearers records the method and credential of each call, so a test can prove which client
+	// read and which wrote: a stopped approval reads with the App's read-only lease and creates
+	// with a lease narrowed to the claim's repository.
+	bearers []string
 }
 
 func newReviewGitHub(t *testing.T) *reviewGitHub {
@@ -72,6 +77,11 @@ func newReviewGitHub(t *testing.T) *reviewGitHub {
 			_ = json.NewEncoder(w).Encode(comments)
 		case reviews && r.Method == http.MethodGet:
 			g.mu.Lock()
+			if token, bearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); bearer {
+				g.bearers = append(g.bearers, r.Method+" "+token)
+			} else {
+				g.bearers = append(g.bearers, r.Method+" ")
+			}
 			if g.listFail {
 				g.mu.Unlock()
 				w.WriteHeader(http.StatusServiceUnavailable)
@@ -89,6 +99,13 @@ func newReviewGitHub(t *testing.T) *reviewGitHub {
 			}
 			_, _ = w.Write(listed)
 		case reviews && r.Method == http.MethodPost:
+			g.mu.Lock()
+			if token, bearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); bearer {
+				g.bearers = append(g.bearers, r.Method+" "+token)
+			} else {
+				g.bearers = append(g.bearers, r.Method+" ")
+			}
+			g.mu.Unlock()
 			g.create(t, w, r, number)
 		default:
 			http.NotFound(w, r)
@@ -163,6 +180,16 @@ func (t reviewTokens) Token(ctx context.Context, role appauth.AppRole, owner str
 	lease, err := t.handoffTokens.Token(ctx, role, owner)
 	lease.Identity.Name = owedReviewApp
 	return lease, err
+}
+
+// RepositoryWriteToken is the mock review App's write lease narrowed to the one repository the
+// harness's claim owns. Any other role or repository is refused, so a test that reaches it with
+// another target fails rather than being served a lease.
+func (reviewTokens) RepositoryWriteToken(_ context.Context, role appauth.AppRole, repo ghrepo.Repository) (appauth.Lease, error) {
+	if role != appauth.Review || repo.String() != "acme/widgets" {
+		return appauth.Lease{}, fmt.Errorf("unexpected scoped write lease for %s on %s", role, repo)
+	}
+	return appauth.Lease{Token: "review-write-for-acme/widgets", Identity: appauth.GitIdentity{Name: owedReviewApp}}, nil
 }
 
 func newReviewHarness(t *testing.T, clock ...func() time.Time) (*harness, *workflow.Engine, *reviewGitHub) {

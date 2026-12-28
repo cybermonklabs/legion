@@ -42,7 +42,7 @@ func (c *HTTPClient) ReplyToComment(ctx context.Context, commentID, target strin
 }
 
 func (c *HTTPClient) ReplyToDirectPost(ctx context.Context, commentID, target string, attempt int, session, body string) error {
-	return c.request(ctx, http.MethodPost, "/api/v2/comments/"+url.PathEscape(commentID)+"/direct-replies", struct {
+	return c.request(ctx, http.MethodPost, "/api/v2/comments/"+url.PathEscape(commentID)+"/replies", struct {
 		Actor   actor  `json:"actor"`
 		Attempt int    `json:"attempt"`
 		Target  string `json:"target"`

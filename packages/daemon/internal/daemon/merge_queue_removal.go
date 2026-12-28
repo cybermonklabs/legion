@@ -99,6 +99,7 @@ func (r *outbox) mergeQueueRemoval(ctx context.Context, row record.OutboxRow, pa
 
 type heldMessage struct {
 	token      claim.Token
+	session    string
 	role       claim.Role
 	what       string
 	message    string
@@ -106,8 +107,15 @@ type heldMessage struct {
 	claimEnded string
 	delivered  string
 	end        func(ctx context.Context, delivered bool, told uint64) error
+	send       func(context.Context) (string, error)
 	mergeRules bool
 	reviews    bool
+}
+
+// A missing holder or another registered session may be temporary. Only the
+// claim's record of abandoning this session ends its wake undelivered.
+func (m heldMessage) abandoned(c supervise.ClaimView) bool {
+	return m.session != "" && !c.HoldsSession(m.session) && c.Abandoned.Session == m.session
 }
 
 func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMessage) error {
@@ -119,7 +127,7 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 	if err != nil {
 		return err
 	}
-	if gone != "" {
+	if gone != "" || m.abandoned(held) {
 		if m.end != nil {
 			if err := m.end(ctx, false, 0); err != nil {
 				return err
@@ -128,6 +136,14 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 		r.log.Info(m.claimEnded, append(m.attributes, "state", held.State)...)
 		r.releaseReviewHold(row.Issue, m.token, row.ID)
 		return nil
+	}
+	if m.session != "" {
+		if !held.HoldsSession(m.session) {
+			return wait.Routine(wait.Errorf("%s is for session %s, but %s now records %s", m.what, m.session, m.token, held.Session))
+		}
+		if held.State == supervise.StateQueued {
+			return r.resumeForMessage(ctx, row, m)
+		}
 	}
 	if r.supervisor != nil && r.supervisor.deps.DeliveryWaits != nil {
 		if reviewWait := r.supervisor.deps.DeliveryWaits(held.Claim, m.reviews, outboxHoldSource(row.ID)); reviewWait != nil {
@@ -149,6 +165,9 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 	if err != nil {
 		return err
 	}
+	if m.abandoned(launch) {
+		return m.end(ctx, false, 0)
+	}
 	if launch.Generation == 0 {
 		return wait.Errorf("%s waits for its %s's claim's first launch to register its session: no launch of that claim holds the role yet",
 			m.what, m.role)
@@ -169,7 +188,20 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 	if m.mergeRules {
 		message = supervise.MergingTask(message, row.Issue, r.commentReviews())
 	}
-	holder, published := r.publishTo(ctx, row, notify.RoleTopicPrefix+string(m.token), message, message, record.OutboxPublishKey(row.ID, row.CreatedAt), m.role)
+	var holder string
+	var published error
+	if m.session != "" {
+		if !launch.HoldsSession(m.session) || supervise.Unregistered(launch.State) {
+			return wait.Errorf("%s waits for session %s to register", m.what, m.session)
+		}
+		if m.send != nil {
+			holder, published = m.send(ctx)
+		} else {
+			holder, published = r.sendSessionNotice(ctx, row, m, message)
+		}
+	} else {
+		holder, published = r.publishTo(ctx, row, notify.RoleTopicPrefix+string(m.token), message, message, record.OutboxPublishKey(row.ID, row.CreatedAt), m.role)
+	}
 	switch {
 	case published == nil && holder != "" && launch.Session != "" && !launch.HoldsSession(holder):
 		return wait.Errorf("%s was stored for session %s, which is not %s, the session of its %s's launch %d: it waits for that session to hold the role",

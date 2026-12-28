@@ -1,11 +1,14 @@
 package answerloop
 
 import (
+	"context"
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 )
 
 func answerHandoff(target, sender, eventID, dedupeKey, text string) intake.Handoff {
@@ -59,6 +62,34 @@ func TestTheLoopsOwnAnswerIsKeptForAStoppedAsker(t *testing.T) {
 	}
 	if after := fileContent(t, path); after != before {
 		t.Errorf("the asker's conversation was written to:\n%s", strings.TrimPrefix(after, before))
+	}
+}
+
+type rejectedAnswerSender struct {
+	Envoy
+	err error
+}
+
+func (s rejectedAnswerSender) Send(context.Context, notify.Message) error { return s.err }
+
+func TestARefusedSenderLeavesTheAskersHandoffUnacknowledged(t *testing.T) {
+	for _, failure := range []error{ErrDelegationRefused, errors.New("broker unavailable")} {
+		r := newRig(t)
+		r.conversation("ses_asker", testerToken, 0)
+		const key = "agent.ses_asker.k9"
+		answer := "Plum.\n\n" + intake.AnswerMarker + "k9 -->"
+		h := answerHandoff("ses_asker", "ses_tester", "evt-9", key, answer)
+		r.loop.cfg.ReplyEnvoy = func(session string) Envoy {
+			if session != "ses_tester" {
+				t.Fatalf("tried to delegate a different session %s", session)
+			}
+			return rejectedAnswerSender{err: failure}
+		}
+		for attempt := 1; attempt <= 2; attempt++ {
+			if dropped, err := r.loop.Receive(r.ctx, h, nil); dropped || !errors.Is(err, failure) || len(r.listener.posts()) != 0 || r.answerCount() != 0 {
+				t.Fatalf("sender refusal was acknowledged or retried as the daemon on attempt %d: dropped=%t, error=%v", attempt, dropped, err)
+			}
+		}
 	}
 }
 

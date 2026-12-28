@@ -36,3 +36,13 @@ func NewRig(t *testing.T, opts ...Option) *Rig {
 func WithAccessLifetime(d time.Duration) Option {
 	return internal.WithAccessLifetime(d)
 }
+
+// WithDelegationAccounts selects the broker's synthetic ACME and OTHER registrars.
+func WithDelegationAccounts() Option { return internal.WithDelegationAccounts() }
+
+const (
+	DelegationProject            = internal.DelegationProject
+	DelegationDaemonAccount      = internal.DelegationDaemonAccount
+	DelegationOtherDaemonAccount = internal.DelegationOtherDaemonAccount
+	DelegationAccount            = internal.DelegationAccount
+)

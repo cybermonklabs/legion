@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/httpoutage"
 
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
@@ -256,6 +257,24 @@ func (m *Manager) Token(ctx context.Context, role AppRole, owner string) (Lease,
 	return m.lease(ctx, request)
 }
 
+// ErrNoRepositoryScope is answered where a credential source cannot narrow a lease to one
+// repository. A caller that asked for a narrowed write takes the refusal; it is never widened.
+var ErrNoRepositoryScope = errors.New("this credential source mints no repository-scoped token")
+
+// RepositoryWriteTokens mints a write lease limited to the named repository.
+type RepositoryWriteTokens interface {
+	RepositoryWriteToken(context.Context, AppRole, ghrepo.Repository) (Lease, error)
+}
+
+// RepositoryWriteToken does not use an owner-wide lease, even when one is cached: the lease it
+// mints names the repository in its exchange, and its cache key carries that repository.
+func (m *Manager) RepositoryWriteToken(ctx context.Context, role AppRole, repo ghrepo.Repository) (Lease, error) {
+	if repo.IsZero() {
+		return Lease{}, errors.New("a repository-scoped GitHub write token requires the claim's repository")
+	}
+	return m.lease(ctx, mintRequest{role: role, owner: repo.Owner(), permissions: writePermissions[role], repository: repo})
+}
+
 func (m *Manager) ReadToken(ctx context.Context, role AppRole, owner string) (Lease, error) {
 	return m.lease(ctx, mintRequest{role: role, owner: owner, read: true, permissions: readPermissions})
 }
@@ -302,6 +321,9 @@ type scope struct {
 	role      AppRole
 	owner     string
 	leaseRole string
+	// repository keys a lease narrowed to one repository apart from the owner-wide lease of the
+	// same role and owner, so neither is ever served in place of the other.
+	repository string
 }
 
 func leaseScope(read bool, role AppRole, owner string) scope {
@@ -314,11 +336,15 @@ type mintRequest struct {
 	read        bool
 	permissions map[string]string
 	leaseRole   string
+	repository  ghrepo.Repository
 }
 
 func (r mintRequest) scope() scope {
 	key := leaseScope(r.read, r.role, r.owner)
 	key.leaseRole = r.leaseRole
+	if !r.repository.IsZero() {
+		key.repository = strings.ToLower(r.repository.String())
+	}
 	return key
 }
 
@@ -408,6 +434,14 @@ func (m *Manager) mint(ctx context.Context, request mintRequest) (Lease, error) 
 		return Lease{}, err
 	}
 	if app.TokenCommand != "" {
+		// A token command receives the owner, the read-only flag and the lease role, and no
+		// repository: it cannot mint a lease narrowed to one. Refusing here keeps a request that
+		// asked for a repository-scoped write from being served an owner-wide token, which is
+		// what a stopped reviewer's approval must never write with.
+		if !request.repository.IsZero() {
+			return Lease{}, fmt.Errorf("%w: the %s App mints through a token command, which is given no repository",
+				ErrNoRepositoryScope, request.role)
+		}
 		return m.mintFromCommand(ctx, app, request)
 	}
 	installation, err := m.installation(ctx, request.role, app, request.owner)
@@ -553,6 +587,26 @@ func (m *Manager) InstalledOwners(ctx context.Context, role AppRole) ([]string, 
 	case <-ctx.Done():
 		return nil, waitEnded(ctx, fmt.Sprintf("the read of the %s App's installations", role))
 	}
+}
+
+// readBundleOwners lists the owners available to a read bundle. A token_command lists them
+// through its read profile, not the ordinary bundle's owner-wide write profile.
+func (m *Manager) readBundleOwners(ctx context.Context, role AppRole) ([]string, error) {
+	role = m.entryRole(role)
+	app, err := m.app(role)
+	if err != nil {
+		return nil, err
+	}
+	if app.TokenCommand == "" {
+		return m.InstalledOwners(ctx, role)
+	}
+	bounded, cancel := context.WithTimeout(ctx, installationReadLimit)
+	defer cancel()
+	released, err := m.runTokenCommand(bounded, app, mintRequest{role: role, read: true})
+	if err != nil {
+		return nil, err
+	}
+	return slices.Sorted(maps.Keys(released)), nil
 }
 
 func (m *Manager) BootInstalledOwners(ctx context.Context, role AppRole) ([]string, error) {

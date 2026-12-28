@@ -60,12 +60,12 @@ func pauseStopDue(m *Machine, ctx context.Context, _ Event) error {
 			return fmt.Errorf("take back the task of %s before the pause's end of its session: %w", m.claim.Token, err)
 		}
 	}
-	if _, holds := m.pauseHolds(); !holds {
+	if pause, holds = m.pauseHolds(); !holds {
 		m.log.Info("supervise: the pause ended before the gate's end of this claim; the launch goes to the wake pacing",
 			"pause", pause, "kind", waiting.kind)
 		return m.letOutHeldLaunch(ctx)
 	}
-	if err := m.endNow(ctx, daemonEnd); err != nil {
+	if err := m.endNow(ctx, daemonEnd, pause); err != nil {
 		if m.wake == waiting {
 			m.arm(TimerPause, m.deps.Timeouts.Probe, "")
 		}

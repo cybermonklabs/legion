@@ -51,11 +51,7 @@ func (b Backfill) Table(ctx context.Context, conn *ompsessions.Conn) error {
 		content, found, err := ompsessions.Read(ctx, conn, session.Path)
 		switch {
 		case err != nil:
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			b.skip(session.Path, fmt.Sprintf("its content could not be read: %v", err))
-			continue
+			return fmt.Errorf("backfill conversation %s: %w", session.Path, err)
 		case !found:
 			b.skip(session.Path, "the session table no longer holds it")
 			continue
@@ -80,8 +76,7 @@ func (b Backfill) Files(ctx context.Context, dir string) error {
 			if errors.Is(err, fs.ErrNotExist) && path == dir {
 				return filepath.SkipDir
 			}
-			b.skip(path, fmt.Sprintf("it could not be listed: %v", err))
-			return nil
+			return fmt.Errorf("list %s: %w", path, err)
 		}
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -95,13 +90,11 @@ func (b Backfill) Files(ctx context.Context, dir string) error {
 			b.skip(path, subagentSession(parent))
 			return nil
 		case err != nil && !errors.Is(err, fs.ErrNotExist):
-			b.skip(path, fmt.Sprintf("whether it is a subagent's session could not be checked: %v", err))
-			return nil
+			return fmt.Errorf("check enclosing session of %s: %w", path, err)
 		}
 		head, err := ompsessions.DescribeFile(path, false)
 		if err != nil {
-			b.skip(path, fmt.Sprintf("it could not be read: %v", err))
-			return nil
+			return fmt.Errorf("read %s: %w", path, err)
 		}
 		role, issue, why := b.qualify(head)
 		if why != "" {
@@ -110,16 +103,14 @@ func (b Backfill) Files(ctx context.Context, dir string) error {
 		}
 		switch source, err := fileSeanceSource(path); {
 		case err != nil:
-			b.skip(path, fmt.Sprintf("it could not be read: %v", err))
-			return nil
+			return fmt.Errorf("read %s: %w", path, err)
 		case source != "":
 			b.skip(path, seanceConsult(source))
 			return nil
 		}
 		whole, err := ompsessions.DescribeFile(path, true)
 		if err != nil {
-			b.skip(path, fmt.Sprintf("it could not be read: %v", err))
-			return nil
+			return fmt.Errorf("read %s: %w", path, err)
 		}
 		return b.recordOMP(ctx, path, whole, role, issue)
 	})
