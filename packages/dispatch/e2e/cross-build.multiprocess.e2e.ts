@@ -2096,6 +2096,7 @@ test(`saved edits (c-text-404): a page of ${builds.b} keeps its saved edits of a
       staged.rows,
       "A's read-only admission keeps B's edits"
     );
+    await pinContext(context, "a", "a");
     const answered = await admissionAnswered(page, removed, () =>
       auditedLoad(page, "b", "a", () => page.reload())
     );
