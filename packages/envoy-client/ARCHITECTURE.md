@@ -54,6 +54,9 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 - A client never leaves a topic out of a registration for being outside the stream subjects it was built with; the listener judges each topic against the deployed stream.
   During a roll that stream can capture subjects a newer build added, and a topic left out would drop out of the session's consumer filter.
 
+- NATS connections use nats.js v3: `@nats-io/transport-node` and `@nats-io/nats-core`.
+  `@nats-io/jetstream` and `@nats-io/kv` are test-only dependencies, since a session reads its frames from the listener's relay and opens no stream or bucket itself.
+
 ## Build and deploy
 
 It has no release of its own: the plugins inline it in their bundles (`README.md`).
