@@ -224,6 +224,16 @@ fn main() {
                     started.args(["-c", line]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped());
                 helper = Some(started.spawn().expect("a helper"));
             }
+            // A program that forks a process and ends. That one answers at the next `ask`.
+            "leaves" => {
+                let mut started = std::process::Command::new(&what);
+                let started =
+                    started.args(words).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped());
+                let started = started.spawn().expect("a helper");
+                // Not `Child::wait`, which would close its input.
+                unsafe { libc::waitpid(started.id().cast_signed(), std::ptr::null_mut(), 0) };
+                helper = Some(started);
+            }
             "ask" => {
                 let one = helper.as_mut().expect("a helper");
                 writeln!(one.stdin.as_mut().expect("its input"), "{what}").expect("the helper takes it");

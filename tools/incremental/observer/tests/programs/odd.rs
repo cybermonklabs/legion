@@ -513,8 +513,21 @@ fn main() {
             };
             println!("{was_ended}");
         },
+        // Has a handler of its own, and becomes another program by one thread while the first one goes on with its calls.
+        "beside" => unsafe {
+            extern "C" fn nothing(_: c_int) {}
+            let mut action: sigaction = std::mem::zeroed();
+            action.sa_sigaction = nothing as extern "C" fn(c_int) as usize;
+            must(sigaction(SIGUSR2, &raw const action, std::ptr::null_mut()) as _, "sigaction");
+            let mut next: Vec<String> = std::env::args().skip(2).collect();
+            std::thread::spawn(move || panic!("{}", Command::new(next.remove(0)).args(next).exec()));
+            loop {
+                access(c"/".as_ptr(), F_OK);
+            }
+        },
         // The same with any signal, with a path of its own for each look. It says which looks were ended. `orphan`: by a process that
-        // has the handler from one that ended long ago. `last`: and then it makes no other call that stops.
+        // has the handler from one that ended long ago. `left`: the same, once it is asked for that by a line. `last`: and then it makes
+        // no other call that stops.
         "lose" => unsafe {
             extern "C" fn nothing(_: c_int) {}
             let signal = match s(1) {
@@ -546,6 +559,10 @@ fn main() {
                 }
                 std::thread::sleep(std::time::Duration::from_millis(1300));
             }
+            let mut byte = 0u8;
+            if s(3) == "left" && (fork() != 0 || read(0, (&raw mut byte).cast(), 1) != 1) {
+                _exit(0);
+            }
             let said = std::fs::File::create(s(4)).unwrap();
             let mut event: sigevent = std::mem::zeroed();
             (event.sigev_notify, event.sigev_signo) = (SIGEV_SIGNAL, signal);
@@ -555,23 +572,29 @@ fn main() {
             must(syscall(SYS_timer_settime, timer, 0, every.as_ptr(), 0), "timer_settime");
             let until = if s(2) == "again" { 300 } else { 1500 };
             let until = std::time::Instant::now() + std::time::Duration::from_millis(until);
-            // The first one that is lost can be named for the process that ended, so an orphan goes on to the second. Between them
-            // a call gets through: of two that follow each other at the very end, a record names one, since the process is gone.
-            let many = if s(3) == "orphan" { 2 } else { 1 };
+            // The first one that is lost can be named for the process that ended, so an orphan goes on to a second one, after a
+            // call that got through.
+            let mut more = if s(3) == "orphan" { 2 } else { 1 };
             let mut ended = String::new();
             let mut has_got_through = true;
             for at in 0.. {
                 let is_ended = access(c(&format!("/none/look-{at}-")).as_ptr(), F_OK) != 0 && errno() == EINTR;
-                if is_ended && has_got_through {
+                if is_ended {
                     ended += &format!("look-{at}-\n");
+                    more -= i32::from(has_got_through);
                 }
                 has_got_through = !is_ended;
-                if ended.lines().count() == many || std::time::Instant::now() > until {
+                if more == 0 || std::time::Instant::now() > until {
                     break;
                 }
             }
             must(syscall(SYS_timer_delete, timer), "timer_delete");
             write(said.as_raw_fd(), ended.as_ptr().cast(), ended.len());
+            if s(3) == "left" {
+                write(1, c"\n".as_ptr().cast(), 1);
+                // Until nobody can ask any more.
+                while read(0, (&raw mut byte).cast(), 1) == 1 {}
+            }
             _exit(0);
         },
         "getlk" | "lease" => unsafe {

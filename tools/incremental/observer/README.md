@@ -122,13 +122,16 @@ Three things are different for the work when it is watched:
   others do without then, as they do in most containers.
 - A program gets no rights from its file (set-user-ID, capabilities), since the filter needs that. It is a named gap.
 - A signal can end a call that never fails for that else, such as a look at a path, if it comes before the recorder has
-  taken the call. If its handler has `SA_RESTART`, the kernel makes the call again and nobody notices. Else the program
-  sees `EINTR`, and that is a named gap (`signal`). In Python, `signal.siginterrupt(number, False)` sets the flag. The
-  recorder knows it from the kernel's numbers of the held calls, which count such a call too, and it makes one call itself
-  after the work has ended, so that a number also follows the last one. A handler for a fault of the program (`SIGSEGV` and
-  the like) does not count: only a signal that somebody sends could end a call there. And Linux had a fault by which a signal
-  can end a call that the recorder has answered already; no gap says that, but the call's question is in the record. Linux
-  6.18 has the repair (`cce436aafc2`), and so have the last versions of 6.6 and 6.12.
+  taken the call. If its handler has `SA_RESTART`, the kernel makes the call again and nobody notices. Else the program sees
+  `EINTR`, and that is a named gap (`signal`). In Python, `signal.siginterrupt(number, False)` sets the flag. The recorder
+  knows it from the kernel's numbers of the held calls, which count such a call too, and it makes one call itself after the
+  work has ended, so that a number also follows the last one. The kernel does not say whose call had the number that is
+  missing, so each unit gets the gap that had a process with such a handler then. Go ends its own calls this way under load,
+  which does no harm there. But a shell has such a handler (`SIGCHLD`), so a plug-in that marks its units with a shell gets
+  many incomplete records for nothing; a program without such a handler gets none. A handler for a fault of the program
+  (`SIGSEGV` and the like) does not count: only a signal that somebody sends could end a call there. And Linux had a fault
+  by which a signal can end a call that the recorder has answered already; no gap says that, but the call's question is in
+  the record. Linux 6.18 has the repair (`cce436aafc2`), and so have the last versions of 6.6 and 6.12.
 
 ## Try it
 

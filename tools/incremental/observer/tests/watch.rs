@@ -247,19 +247,20 @@ fn a_call_that_a_signal_ended_is_always_named() {
         let (_, seen) = run(&scratch.at, &settings, &line);
         let ended = std::fs::read_to_string(scratch.at.join("said")).expect("the program says how it went");
         let gap = seen.gaps.iter().find(|gap| gap.starts_with("signal: one ended a call"));
-        let is_named = gap.is_some_and(|gap| ended.lines().count() < 2 || gap.contains(" times)"));
+        let times =
+            |gap: &String| gap.rsplit_once('(').map_or(1, |(_, times)| times.replace(" times)", "").parse().unwrap());
         let is_question = files(&all(&seen)).iter().any(|path| ended.lines().any(|look| path.contains(look)));
-        (!ended.is_empty(), is_named, is_question)
+        (ended.lines().count(), gap.map_or(0, times), is_question)
     };
     for signal in ["usr1", "term", "int", "hup", "winch", "rt"] {
-        assert_eq!(lose(signal, "again", ""), (false, false, false), "{signal}: the kernel makes the call again");
+        assert_eq!(lose(signal, "again", ""), (0, 0, false), "{signal}: the kernel makes the call again");
         for shape in ["", "orphan", "last"] {
             // Linux had a fault (repaired by cce436aafc2) by which a signal can end a call that the recorder took and answered.
             // The look is a question of the record then, and no recorder can see it.
             let tries = std::iter::repeat_with(|| lose(signal, "no", shape)).take(5);
-            let last = { tries }.find(|(was_ended, _, is_question)| !(*was_ended && *is_question));
-            let wants = (observer::can_notify(), observer::can_notify(), false);
-            assert_eq!(last, Some(wants), "{signal}, {shape}: ended, named, and a question");
+            let (ended, named, _) = { tries }.find(|(_, _, is_question)| !is_question).expect("a call was lost");
+            assert_eq!(ended > 0, observer::can_notify(), "{signal}, {shape}");
+            assert_eq!(named, ended, "{signal}, {shape}: each one is named");
         }
     }
 }

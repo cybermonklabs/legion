@@ -712,12 +712,17 @@ fn a_call_that_the_kernel_makes_again_is_no_gap_in_a_program_that_a_shell_starte
         let lose = format!("{} lose usr1 again '' said", env!("CARGO_BIN_EXE_odd"));
         // The shell has a handler, and so has each process that it forks until that becomes another program.
         script(&scratch, "shell", &format!("(exec /bin/true)\nexec {lose}"));
+        // And a thread of the old program makes calls until the new one is there.
+        script(&scratch, "beside", &format!("exec {} beside {lose}", env!("CARGO_BIN_EXE_odd")));
         let mut worker = start(&settings, &scratch.at);
-        for order in ["begin one", "run ./shell", "end one"] {
-            assert_eq!(worker.ask(order), "ok", "{order}");
+        for by in ["shell", "beside"] {
+            for order in ["begin one", &format!("run ./{by}"), "end one"] {
+                assert_eq!(worker.ask(order), "ok", "{order}");
+            }
+            assert_eq!(std::fs::read_to_string(scratch.at.join("said")).unwrap(), "", "no call was ended for good");
+            let gaps = worker.watched.seen("one", &[], &[], &[]).gaps;
+            assert_eq!(gaps, Vec::<String>::new(), "{by}, {:?}", settings.accepted);
         }
-        assert_eq!(std::fs::read_to_string(scratch.at.join("said")).unwrap(), "", "no call was ended for good");
-        assert_eq!(worker.watched.seen("one", &[], &[], &[]).gaps, Vec::<String>::new(), "{:?}", settings.accepted);
         worker.end();
     }
 }
@@ -780,6 +785,36 @@ fn what_a_helper_does_in_the_next_unit_counts_for_that_one() {
         let two = files(&lists.all(&worker.watched.seen("two", &[], &[], &[])));
         assert!(two.contains(&"a.txt".to_owned()), "{:?}: {two:?}", settings.accepted);
         worker.end();
+    }
+}
+
+/// A process has a handler after which the kernel does not make an ended call again, forks another one and ends. That one has the
+/// handler too, but nothing tells any more from whom. It was left by the first unit and loses a call while the second one runs.
+#[test]
+fn a_call_that_an_orphan_loses_is_a_gap_of_the_unit_that_runs_then() {
+    for accepted in [vec![], vec![observer::PLUG_IN.to_owned()]] {
+        let try_it = || {
+            let (scratch, mut settings) = ready("orphan-loses");
+            settings.accepted = accepted.clone();
+            let mut worker = start(&settings, &scratch.at);
+            let leaves = format!("leaves {} lose usr1 no left said", env!("CARGO_BIN_EXE_odd"));
+            for order in ["begin one", &leaves, "end one", "begin two", "ask it", "end two"] {
+                assert_eq!(worker.ask(order), "ok", "{order}");
+            }
+            let mut lists = Lists::default();
+            let two = worker.watched.seen("two", &[], &[], &[]);
+            let ended = std::fs::read_to_string(scratch.at.join("said")).expect("it says which looks were ended");
+            let files = files(&lists.all(&two));
+            worker.end();
+            // The kernel can also have ended a look that the recorder took (`cce436aafc2`). Then it is a question of the record.
+            let is_question = ended.lines().any(|look| files.iter().any(|path| path.contains(look)));
+            (!ended.is_empty(), is_question, two.gaps)
+        };
+        let (was_ended, _, gaps) =
+            std::iter::repeat_with(try_it).take(5).find(|(_, is_question, _)| !is_question).expect("a call was lost");
+        assert_eq!(was_ended, observer::can_notify(), "{accepted:?}");
+        let is_named = gaps.iter().any(|gap| gap.starts_with("signal: one ended a call"));
+        assert_eq!(is_named, was_ended, "{accepted:?}: {gaps:?}");
     }
 }
 
