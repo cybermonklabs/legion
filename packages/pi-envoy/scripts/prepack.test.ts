@@ -196,7 +196,9 @@ fi
     });
 
     test("carries an executable bin/dispatch that runs the bundled CLI", async () => {
-      const listing = Bun.spawnSync(["tar", "tvzf", tarball]).stdout.toString().split("\n");
+      const tar = Bun.spawnSync(["tar", "tvzf", tarball]);
+      expect(tar.exitCode, tar.stderr.toString()).toBe(0);
+      const listing = tar.stdout.toString().split("\n");
       const entry = (name: string) => listing.find((line) => line.endsWith(` package/${name}`));
       expect(entry("bin/dispatch")).toStartWith("-rwxr-xr-x ");
       expect(entry("dist/dispatch.js")).toStartWith("-rw-r--r-- ");

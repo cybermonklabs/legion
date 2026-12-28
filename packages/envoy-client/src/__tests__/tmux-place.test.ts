@@ -171,7 +171,12 @@ describe("readTmuxPlace", () => {
       "-e",
       "process.stdout.write(String(process.pid))",
     ]);
-    for (const panePid of ["1", child.stdout.toString()]) {
+    const strangerPid = child.stdout.toString();
+    expect({ exitCode: child.exitCode, strangerPid }).toEqual({
+      exitCode: 0,
+      strangerPid: expect.stringMatching(/^[1-9][0-9]*$/),
+    });
+    for (const panePid of ["1", strangerPid]) {
       const { exec, calls } = fakeExec({ [CALL]: answer({ panePid }) });
       expect(await readTmuxPlace(ENV, exec)).toEqual({ kind: "refused" });
       expect(calls).toEqual([CALL]);

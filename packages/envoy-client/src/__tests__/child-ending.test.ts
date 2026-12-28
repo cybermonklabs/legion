@@ -1,6 +1,11 @@
 import { describe, expect, test } from "bun:test";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { endedAs } from "@legion/test-fixtures/child-ending";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { exitOf, untilServing } from "../../test/envoy-stack";
+
+const makeDirectory = temporaryDirectories("child-ending");
 
 async function endedChild(script: string) {
   const child = Bun.spawn(["sh", "-c", script], { stdio: ["ignore", "ignore", "ignore"] });
@@ -43,6 +48,37 @@ describe.if(process.platform === "linux")("a real-time signal", () => {
       await expect(
         untilServing("natsd", child, "/nonexistent/natsd.log", undefined, ready)
       ).rejects.toThrow("natsd exited (signal 36): (no log)");
+    },
+    20_000
+  );
+
+  test(
+    "the NATS test server's docker reader says that the signal ended docker, not that time ran out",
+    async () => {
+      const bin = makeDirectory();
+      writeFileSync(join(bin, "docker"), "#!/bin/sh\nkill -36 $$\n", { mode: 0o755 });
+      const module = join(import.meta.dir, "..", "..", "test", "nats-server.ts");
+      const script = `import { natsServer } from ${JSON.stringify(module)};
+try {
+  await natsServer(${JSON.stringify(bin)}).start(performance.now() + 15_000);
+  console.log("started");
+} catch (error) {
+  console.log(String(error));
+}`;
+      const { TESTNATS_SERVER_2_10_29: _native, ...inherited } = process.env;
+      const child = Bun.spawn([process.execPath, "-e", script], {
+        env: { ...inherited, PATH: `${bin}:${process.env.PATH}` },
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const [stdout, stderr] = await Promise.all([
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+        child.exited,
+      ]);
+      expect({ exitCode: child.exitCode, stderr }).toEqual({ exitCode: 0, stderr: "" });
+      expect(stdout).toContain("docker create");
+      expect(stdout).toContain("was killed by signal 36");
     },
     20_000
   );

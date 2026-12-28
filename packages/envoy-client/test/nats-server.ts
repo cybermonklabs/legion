@@ -102,7 +102,11 @@ async function docker(
     run.exited,
   ]);
   if (run.signalCode !== null) {
-    throw new Error(`docker ${args.join(" ")} had not returned when ${whose} time ran out`);
+    throw new Error(
+      run.signalCode === "SIGKILL" && performance.now() >= deadline
+        ? `docker ${args.join(" ")} had not returned when ${whose} time ran out`
+        : `docker ${args.join(" ")} was killed by signal ${run.signalCode}: ${stderr.trim()}`
+    );
   }
   if (exitCode !== 0) {
     throw new Error(`docker ${args.join(" ")} exited ${exitCode}: ${stderr.trim()}`);

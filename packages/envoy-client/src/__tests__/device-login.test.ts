@@ -585,6 +585,12 @@ client.close();
   const lines = await Promise.all([nextLine(0), nextLine(1)]);
   for (const spawned of children) spawned.stdin.end();
   await Promise.all(children.map((spawned) => spawned.exited));
+  expect(
+    children.map((spawned) => ({ exitCode: spawned.exitCode, signalCode: spawned.signalCode }))
+  ).toEqual([
+    { exitCode: 0, signalCode: null },
+    { exitCode: 0, signalCode: null },
+  ]);
   return lines.map((line) => JSON.parse(line) as { traded?: string; error?: string });
 }
 

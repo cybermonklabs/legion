@@ -17,7 +17,12 @@ process.stdout.write(\`\${run.stdout.toString()} \${process.pid} \${run.stderr.t
     "-e",
     "process.stdout.write(String(process.pid))",
   ]);
-  expect(isAncestor(stranger.stdout.toString())).toBe(false);
+  const strangerPid = stranger.stdout.toString();
+  expect({ exitCode: stranger.exitCode, strangerPid }).toEqual({
+    exitCode: 0,
+    strangerPid: expect.stringMatching(/^[1-9][0-9]*$/),
+  });
+  expect(isAncestor(strangerPid)).toBe(false);
 });
 
 describe("nearestAncestorNamed", () => {

@@ -32,11 +32,15 @@ async function read(...flags: string[]): Promise<string[]> {
     stdout: "pipe",
     stderr: "pipe",
   });
-  const [stdout] = await Promise.all([
+  const [stdout, stderr] = await Promise.all([
     new Response(child.stdout).text(),
     new Response(child.stderr).text(),
     child.exited,
   ]);
+  expect({ exitCode: child.exitCode, signalCode: child.signalCode }, stderr).toEqual({
+    exitCode: 0,
+    signalCode: null,
+  });
   return stdout.replace(/\n$/, "").split("\n");
 }
 
