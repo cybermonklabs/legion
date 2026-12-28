@@ -1,0 +1,1071 @@
+diff --git a/packages/envoy/internal/dispatch/api/document_search_oracle_test.go b/packages/envoy/internal/dispatch/api/document_search_oracle_test.go
+index a1bb2aa43f..cd8059eaa0 100644
+--- a/packages/envoy/internal/dispatch/api/document_search_oracle_test.go
++++ b/packages/envoy/internal/dispatch/api/document_search_oracle_test.go
+@@ -305,10 +305,10 @@ func fullMeaningArmStatement(scope meaningProjectScope, kinds searchKinds) strin
+ func fullRelatedMeaningArmStatement(scope meaningProjectScope, excluding bool) string {
+ 	seen, excluded := relatedMeaningSeen, ""
+ 	if excluding {
+-		seen, excluded = relatedMeaningExcludingSeen, relatedExcludedOwners(16)
++		seen, excluded = relatedMeaningExcludingSeen, relatedExcludedOwners(relatedMeaningExcludingSeen-1)
+ 	}
+ 	return relatedOpener(12, seen) + searchMeaningArms(seen, scope, searchSince, 0) +
+-		searchMeaningRankedPage(relatedKeywordLegs, relatedFusedSQL, excluded, searchPresentTexts, "", seen, 0)
++		searchMeaningRankedPageOver(relatedKeywordLegs, relatedFusedSQL, excluded, searchPresentTexts, "", relatedShortOfDepth(16), seen, 0, searchRankedLegs)
+ }
+ 
+ type meaningDocumentArmStatement struct {
+diff --git a/packages/envoy/internal/dispatch/api/document_search_test.go b/packages/envoy/internal/dispatch/api/document_search_test.go
+index 80f55558fb..5ce7cc4f57 100644
+--- a/packages/envoy/internal/dispatch/api/document_search_test.go
++++ b/packages/envoy/internal/dispatch/api/document_search_test.go
+@@ -43,7 +43,7 @@ func documentSearchSeen() []any {
+ 
+ func relatedMatchesOver(t testing.TB, database *store.Store, project string, viewer model.Viewer, picked relatedTerms) relatedMatches {
+ 	t.Helper()
+-	matches, err := relatedMatchKeywords(context.Background(), database.Pool, project, viewer, picked)
++	matches, err := relatedMatchKeywords(context.Background(), database.Pool, project, viewer, picked, nil)
+ 	if err != nil {
+ 		t.Fatalf("match %s in %q: %v", picked.TSQuery, project, err)
+ 	}
+diff --git a/packages/envoy/internal/dispatch/api/duplicates.go b/packages/envoy/internal/dispatch/api/duplicates.go
+index b23f63aadf..36f9ab7cd3 100644
+--- a/packages/envoy/internal/dispatch/api/duplicates.go
++++ b/packages/envoy/internal/dispatch/api/duplicates.go
+@@ -248,6 +248,7 @@ type scoredDuplicate struct {
+ type duplicateGateResult struct {
+ 	NotMade    string
+ 	Candidates []scoredDuplicate
++	Read       *relatedLexemes
+ 	ReadMS     *int
+ 	ReadStage  string
+ }
+@@ -306,12 +307,12 @@ func (s *server) duplicateGate(
+ 	start := clock.Now()
+ 	gateCtx, cancel := clock.WithTimeout(ctx, bound)
+ 	defer cancel()
+-	candidates, err := s.readDuplicateCandidates(gateCtx, who, project, title, spec, ancestors, bound, duplicateNudgeScore)
++	candidates, read, err := s.readDuplicateCandidates(gateCtx, who, project, title, spec, ancestors, bound, duplicateNudgeScore)
+ 	readMS, stage := milliseconds(clock.Now().Sub(start)), nearCopyReadStage(err)
+ 	reason := nearCopyNotMadeReason(err)
+ 	switch reason {
+ 	case "":
+-		return duplicateGateResult{Candidates: candidates, ReadMS: readMS, ReadStage: stage}
++		return duplicateGateResult{Candidates: candidates, Read: read, ReadMS: readMS, ReadStage: stage}
+ 	case nearCopyNotMadeBound:
+ 		s.log().Warn("dispatch: the near-copy check did not answer within its bound",
+ 			"project", project, "bound", bound, "read_ms", *readMS, "read_stage", stage, "error", err)
+@@ -319,7 +320,7 @@ func (s *server) duplicateGate(
+ 		s.log().Error("dispatch: the near-copy check failed",
+ 			"project", project, "read_ms", *readMS, "read_stage", stage, "error", err)
+ 	}
+-	return duplicateGateResult{NotMade: reason, ReadMS: readMS, ReadStage: stage}
++	return duplicateGateResult{NotMade: reason, Read: read, ReadMS: readMS, ReadStage: stage}
+ }
+ 
+ type nearCopyReadError struct {
+@@ -344,7 +345,7 @@ func nearCopyReadStage(err error) string {
+ func (s *server) readDuplicateCandidates(
+ 	ctx context.Context, who model.Actor, project, title, spec string, ancestors []string,
+ 	bound time.Duration, floor float64,
+-) (candidates []scoredDuplicate, err error) {
++) (candidates []scoredDuplicate, read *relatedLexemes, err error) {
+ 	stage := nearCopyStageConnect
+ 	defer func() {
+ 		if err != nil {
+@@ -353,19 +354,19 @@ func (s *server) readDuplicateCandidates(
+ 	}()
+ 	if s.beforeDuplicateRead != nil {
+ 		if err := s.beforeDuplicateRead(ctx); err != nil {
+-			return nil, err
++			return nil, read, err
+ 		}
+ 	}
+ 	if err := s.drainSearchItemsBeforeSearch(ctx); err != nil {
+-		return nil, err
++		return nil, read, err
+ 	}
+ 	pool, err := s.readyPool()
+ 	if err != nil {
+-		return nil, err
++		return nil, read, err
+ 	}
+ 	tx, err := pool.BeginTx(ctx, relatedTermReadOptions)
+ 	if err != nil {
+-		return nil, fmt.Errorf("begin transaction: %w", err)
++		return nil, read, fmt.Errorf("begin transaction: %w", err)
+ 	}
+ 	defer func() {
+ 		rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), readRollbackBound)
+@@ -373,21 +374,24 @@ func (s *server) readDuplicateCandidates(
+ 		_ = tx.Rollback(rollback)
+ 	}()
+ 	if _, err := tx.Exec(ctx, fmt.Sprintf("set local statement_timeout = '%dms'", bound.Milliseconds())); err != nil {
+-		return nil, err
++		return nil, read, err
+ 	}
+ 	ctx, viewer, err := snapshotViewerOf(ctx, tx)
+ 	if err != nil {
+-		return nil, fmt.Errorf("read what the creator may read: %w", err)
++		return nil, read, fmt.Errorf("read what the creator may read: %w", err)
+ 	}
+ 	stage = nearCopyStageTerms
+-	picked, err := s.pickRelatedTerms(ctx, tx, project, duplicateGateText(title, spec), title, relatedExclusion{}, who, viewer, priceUnheldTerms)
++	if read, err = readRelatedText(ctx, tx, duplicateGateText(title, spec), title); err != nil {
++		return nil, read, err
++	}
++	picked, err := read.pick(ctx, tx, project, relatedExclusion{}, who, viewer, priceUnheldTerms)
+ 	if err != nil {
+-		return nil, err
++		return nil, read, err
+ 	}
+ 	stage = nearCopyStageKeys
+ 	keyLexemes, err := duplicateKeyLexemes(ctx, tx, project)
+ 	if err != nil {
+-		return nil, err
++		return nil, read, err
+ 	}
+ 	stage = nearCopyStageScore
+ 	lexemes, weights := nearCopyScoreTerms(picked, keyLexemes)
+@@ -399,19 +403,21 @@ func (s *server) readDuplicateCandidates(
+ 		rows, err := tx.Query(ctx, duplicateEqualLexemesQuery,
+ 			project, title, storedMarkdown(spec), ancestors, seen, sees)
+ 		if err != nil {
+-			return nil, err
++			return nil, read, err
+ 		}
+-		return scanDuplicateCandidates(rows)
++		candidates, err = scanDuplicateCandidates(rows)
++		return candidates, read, err
+ 	}
+ 	if _, err := tx.Exec(ctx, duplicateScorePlanSetting); err != nil {
+-		return nil, err
++		return nil, read, err
+ 	}
+ 	rows, err := tx.Query(ctx, duplicateScoreQuery,
+ 		project, lexemes, weights, ancestors, nearCopyDecimal(floor), title, seen, sees)
+ 	if err != nil {
+-		return nil, err
++		return nil, read, err
+ 	}
+-	return scanDuplicateCandidates(rows)
++	candidates, err = scanDuplicateCandidates(rows)
++	return candidates, read, err
+ }
+ 
+ func scanDuplicateCandidates(rows pgx.Rows) ([]scoredDuplicate, error) {
+diff --git a/packages/envoy/internal/dispatch/api/duplicates_plan_test.go b/packages/envoy/internal/dispatch/api/duplicates_plan_test.go
+index 6492a4d810..8ec26a984a 100644
+--- a/packages/envoy/internal/dispatch/api/duplicates_plan_test.go
++++ b/packages/envoy/internal/dispatch/api/duplicates_plan_test.go
+@@ -268,7 +268,7 @@ func TestTheNearCopyGateScoresWithThePlanForItsValuesOnEveryRun(t *testing.T) {
+ 				{nearCopyPlanProject, spec}, {nearCopySmallPlanProject, strings.Join(manyWords, " ") + "."},
+ 			} {
+ 				for run := 1; run <= held.runs; run++ {
+-					if _, err := gate.readDuplicateCandidates(withHeldViewer(ctx, everyProjectViewer), model.Actor{}, create.project, title,
++					if _, _, err := gate.readDuplicateCandidates(withHeldViewer(ctx, everyProjectViewer), model.Actor{}, create.project, title,
+ 						create.spec, nil, time.Minute, duplicateNudgeScore); err != nil {
+ 						t.Fatalf("run %d of the gate's read in %s: %v", run, create.project, err)
+ 					}
+diff --git a/packages/envoy/internal/dispatch/api/issue_create.go b/packages/envoy/internal/dispatch/api/issue_create.go
+index 06a6ea614a..bad759f0c1 100644
+--- a/packages/envoy/internal/dispatch/api/issue_create.go
++++ b/packages/envoy/internal/dispatch/api/issue_create.go
+@@ -795,6 +795,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
+ 		record:    true,
+ 		meaningBy: s.writeMeaningDeadline(committed, gateTook),
+ 		embedding: embedding,
++		read:      outcome.Read,
+ 	})
+ 	answeredAt := s.clock().Now()
+ 	accesslog.NoteCreateSteps(r.Context(), nearCopyStep, accesslog.CreateStep{
+@@ -886,6 +887,7 @@ type nearCopyOutcome struct {
+ 	// nil for a create the gate never ran for.
+ 	Check *nearCopyCheck
+ 	Step  accesslog.CreateStep
++	Read  *relatedLexemes
+ }
+ 
+ // runNearCopyGate runs the gate for a create by who, the creator, and settles every record of it at
+@@ -908,7 +910,7 @@ func (s *server) runNearCopyGate(
+ 	switch {
+ 	case !gate.answered():
+ 		check.outcome, check.reason = nearCopyNotMade, gate.NotMade
+-		outcome := nearCopyOutcome{NearCopyCheck: s.nearCopyNotMadeNote(gate.NotMade), Check: check, Step: step}
++		outcome := nearCopyOutcome{NearCopyCheck: s.nearCopyNotMadeNote(gate.NotMade), Check: check, Step: step, Read: gate.Read}
+ 		if force {
+ 			outcome.Forced = &model.ForcedCreate{Past: []string{}}
+ 		}
+@@ -916,13 +918,13 @@ func (s *server) runNearCopyGate(
+ 	case len(refusals) == 0:
+ 		check.outcome = nearCopyPassed
+ 		if force {
+-			return nearCopyOutcome{Check: check, Step: step}
++			return nearCopyOutcome{Check: check, Step: step, Read: gate.Read}
+ 		}
+ 		nudge := gate.nudge()
+ 		if nudge != nil {
+ 			check.outcome = nearCopyNudged
+ 		}
+-		return nearCopyOutcome{LikelyDuplicate: nudge, Check: check, Step: step}
++		return nearCopyOutcome{LikelyDuplicate: nudge, Check: check, Step: step, Read: gate.Read}
+ 	case !force:
+ 		check.outcome = nearCopyRefused
+ 		return nearCopyOutcome{Refuse: refusals, Check: check, Step: step}
+@@ -932,7 +934,7 @@ func (s *server) runNearCopyGate(
+ 	for _, candidate := range refusals {
+ 		past = append(past, candidate.Key)
+ 	}
+-	return nearCopyOutcome{Forced: &model.ForcedCreate{Past: past}, TitleMatches: refusals, Check: check, Step: step}
++	return nearCopyOutcome{Forced: &model.ForcedCreate{Past: past}, TitleMatches: refusals, Check: check, Step: step, Read: gate.Read}
+ }
+ 
+ // unrecorded is the outcome of a refusal whose near_copy_checks row could not be written: a
+diff --git a/packages/envoy/internal/dispatch/api/related_coordination_rank_test.go b/packages/envoy/internal/dispatch/api/related_coordination_rank_test.go
+index 8c40d2e16a..eaed486c21 100644
+--- a/packages/envoy/internal/dispatch/api/related_coordination_rank_test.go
++++ b/packages/envoy/internal/dispatch/api/related_coordination_rank_test.go
+@@ -201,7 +201,7 @@ func TestTheKeywordMatchProbesTheWordIndexOnEveryRun(t *testing.T) {
+ 		explaining := explainedStore(t, ctx, database, plans.notice, settings...)
+ 		ran := make([]json.RawMessage, 0, runs)
+ 		for run := 1; run <= runs; run++ {
+-			found, err := relatedMatchKeywords(ctx, explaining.Pool, nearCopyPlanProject, everyProjectViewer, picked)
++			found, err := relatedMatchKeywords(ctx, explaining.Pool, nearCopyPlanProject, everyProjectViewer, picked, nil)
+ 			if err != nil {
+ 				t.Fatalf("run %d of the match: %v", run, err)
+ 			}
+diff --git a/packages/envoy/internal/dispatch/api/related_keyword_legs_test.go b/packages/envoy/internal/dispatch/api/related_keyword_legs_test.go
+index 3cfccb5b4c..b9df93b777 100644
+--- a/packages/envoy/internal/dispatch/api/related_keyword_legs_test.go
++++ b/packages/envoy/internal/dispatch/api/related_keyword_legs_test.go
+@@ -81,7 +81,7 @@ func TestTheRelatedChecksKeywordMatchReadsAStatusCommentAsItsReaderReadsIt(t *te
+ 	}
+ 	match := func(word string) relatedMatches {
+ 		t.Helper()
+-		matches, err := relatedMatchKeywords(t.Context(), rig.database.Pool, brokerTestProject, viewer, terms(word))
++		matches, err := relatedMatchKeywords(t.Context(), rig.database.Pool, brokerTestProject, viewer, terms(word), nil)
+ 		if err != nil {
+ 			t.Fatalf("match %q: %v", word, err)
+ 		}
+diff --git a/packages/envoy/internal/dispatch/api/related_reachable_matches_test.go b/packages/envoy/internal/dispatch/api/related_reachable_matches_test.go
+new file mode 100644
+index 0000000000..b48703bed2
+--- /dev/null
++++ b/packages/envoy/internal/dispatch/api/related_reachable_matches_test.go
+@@ -0,0 +1,153 @@
++package api
++
++import (
++	"cmp"
++	"math/rand/v2"
++	"slices"
++	"strconv"
++	"testing"
++	"time"
++
++	"github.com/sjawhar/envoy/internal/contracts"
++	"github.com/sjawhar/envoy/internal/dispatch/embed"
++)
++
++// A related-item check fetches the matches that can stand among the first depth of their kind, and
++// answers as if it had fetched them all: over random lists with excluded owners and matches deleted
++// since, a kind that keeps depth of its matches answers the same first depth, and a cut kind that
++// keeps fewer is one the statement names (relatedShortOfDepth), whose check fetches every match.
++func TestACheckAnswersTheSameFromItsReachableMatches(t *testing.T) {
++	t.Parallel()
++	const depth = 4
++	type fetched struct {
++		relatedMatch
++		owner   string
++		changed int
++	}
++	first := func(items map[string]fetched, deleted map[string]bool, matches []relatedMatch, excluded []string) map[string][]string {
++		kinds := make(map[string][]fetched)
++		for _, match := range matches {
++			if item := items[match.id]; !deleted[match.id] && !slices.Contains(excluded, item.owner) && !slices.Contains(excluded, "ask:"+match.id) {
++				kinds[match.kind] = append(kinds[match.kind], item)
++			}
++		}
++		answer := make(map[string][]string)
++		for kind, of := range kinds {
++			slices.SortFunc(of, func(a, b fetched) int {
++				return cmp.Or(cmp.Compare(b.rank, a.rank), cmp.Compare(b.changed, a.changed), cmp.Compare(a.id, b.id))
++			})
++			for _, item := range of[:min(depth, len(of))] {
++				answer[kind] = append(answer[kind], item.id)
++			}
++		}
++		return answer
++	}
++	random := rand.New(rand.NewPCG(7302, 1))
++	cuts, shorts, differing, needless := 0, 0, 0, 0
++	for round := range 2000 {
++		items, deleted, matches := make(map[string]fetched), make(map[string]bool), []relatedMatch(nil)
++		for place := range random.IntN(60) {
++			item := fetched{relatedMatch: relatedMatch{
++				kind: []string{"issue", "comment", "ask"}[random.IntN(3)], id: strconv.Itoa(place),
++				writtenAt: time.Unix(int64(place), 0), rank: float64(random.IntN(6)),
++			}, changed: random.IntN(1000)}
++			if key := "K-" + strconv.Itoa(random.IntN(5)); random.IntN(4) > 0 {
++				item.issueKey, item.owner = &key, "issue:"+key
++			} else {
++				item.owner = "document:" + strconv.Itoa(random.IntN(3))
++			}
++			items[item.id], matches = item, append(matches, item.relatedMatch)
++			deleted[item.id] = round%2 == 1 && random.IntN(8) == 0
++		}
++		var excluded []string
++		for _, owner := range []string{"issue:K-0", "issue:K-1", "document:0", "ask:1"} {
++			if random.IntN(3) == 0 {
++				excluded = append(excluded, owner)
++			}
++		}
++		want := first(items, deleted, matches, excluded)
++		reachable, cut := reachableMatches(matches, excluded, depth)
++		got := first(items, deleted, reachable, excluded)
++		for _, kind := range []string{"issue", "comment", "ask"} {
++			same := slices.Equal(got[kind], want[kind])
++			switch {
++			case !slices.Contains(cut, kind):
++				if !same {
++					t.Fatalf("round %d, excluding %q: the %ss, a kind it did not cut, answer %v, want %v", round, excluded, kind, got[kind], want[kind])
++				}
++				continue
++			case len(got[kind]) == depth && !same:
++				t.Fatalf("round %d, excluding %q: the reachable matches answer the %ss %v, want %v as all %d matches do", round, excluded, kind, got[kind], want[kind], len(matches))
++			case len(got[kind]) < depth:
++				shorts++
++				if !same {
++					differing++
++				}
++				if round%2 == 0 {
++					needless++
++				}
++			}
++			cuts++
++		}
++	}
++	if cuts == 0 || differing == 0 {
++		t.Errorf("%d kinds were cut and %d of them were short and answered otherwise, so this test compared equal lists", cuts, differing)
++	}
++	if needless > 0 {
++		t.Errorf("%d of %d cut kinds were short with no match deleted, so a kind keeps too few places for its excluded owners", needless, cuts)
++	}
++}
++
++// A match deleted since its row of search_items was written leaves its kind, and the match that was
++// cut takes its place: both statements of a check answer the first depth of the matches that stand.
++//
++// Negative control: the reachable matches alone, with no kind named as cut, answer one item fewer.
++func TestACheckFetchesEveryMatchWhereADeletedOneLeavesItsKindShort(t *testing.T) {
++	t.Parallel()
++	embedder := &fakeEmbedder{}
++	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder})
++	host := createInteractionIssue(t, handler, "CUT", "Harbour survey", "").Key
++	other := createInteractionIssue(t, handler, "CUT", "Pier survey", "").Key
++	const beyond = 5
++	seedExec(t, database, "the comments", `
++		insert into comments (issue_key, author, body)
++		select $1, '{"kind":"user","id":"alice"}', case when n <= $2::int then 'Zebra and quagga ' else 'Zebra ' end || n
++		  from generate_series(1, $2::int + $3::int) n`, host, contracts.SearchKindDepth, beyond)
++	awaitBackgroundWrites(t, served)
++	drainThenAnalyze(t, t.Context(), database, "analyze")
++	picked := relatedTerms{Terms: []relatedTerm{{Lexeme: "quagga", IDF: 3}, {Lexeme: "zebra", IDF: 2}}, TSQuery: "'quagga' | 'zebra'"}
++	for _, excluded := range [][]string{nil, {"issue:" + other}} {
++		matches, err := relatedMatchKeywords(t.Context(), database.Pool, "CUT", everyProjectViewer, picked, excluded)
++		if err != nil {
++			t.Fatalf("match the comments: %v", err)
++		}
++		if len(matches.ids) != contracts.SearchKindDepth || !slices.Equal(matches.cut, []string{"comment"}) || len(matches.every) < contracts.SearchKindDepth+beyond-1 {
++			t.Fatalf("the check fetches %d of %d matches and cut %q, want %d and the comments cut", len(matches.ids), len(matches.every), matches.cut, contracts.SearchKindDepth)
++		}
++		seedExec(t, database, "a comment's delete", `update comments set deleted_at = now() where id = $1::uuid`, matches.ids[0])
++		alone := matches
++		alone.cut, alone.every = nil, nil
++		for _, statement := range []struct {
++			name    string
++			of      relatedStatement
++			meaning []any
++		}{
++			{"keyword", relatedKeywordStatement, nil},
++			{"meaning", relatedMeaningScopedStatement, []any{embed.Literal(queryVector()), searchMeaningFloor, embedder.Identity()}},
++		} {
++			for _, run := range []struct {
++				name    string
++				matches relatedMatches
++				want    int
++			}{{"the check", matches, contracts.SearchKindDepth}, {"the control", alone, contracts.SearchKindDepth - 1}} {
++				answer, err := served.relatedSearch(t.Context(), database.Pool, statement.of, "CUT", everyProjectViewer, picked, run.matches, excluded, false, statement.meaning...)
++				if err != nil {
++					t.Fatalf("the %s statement, excluding %q: %v", statement.name, excluded, err)
++				}
++				if answer.Reachable != run.want || answer.TotalCapped {
++					t.Errorf("the %s statement, excluding %q, answers %s from %d items, capped %t; want %d", statement.name, excluded, run.name, answer.Reachable, answer.TotalCapped, run.want)
++				}
++			}
++		}
++	}
++}
+diff --git a/packages/envoy/internal/dispatch/api/related_statements.go b/packages/envoy/internal/dispatch/api/related_statements.go
+index f86051fc7d..c5dd4fcc46 100644
+--- a/packages/envoy/internal/dispatch/api/related_statements.go
++++ b/packages/envoy/internal/dispatch/api/related_statements.go
+@@ -9,27 +9,42 @@ import (
+ 
+ const (
+ 	relatedMatchesSeen          = 5
+-	relatedKeywordSeen          = 13
+-	relatedKeywordExcludingSeen = 14
+-	relatedMeaningSeen          = 16
+-	relatedMeaningExcludingSeen = 17
++	relatedKeywordSeen          = 14
++	relatedKeywordExcludingSeen = 15
++	relatedMeaningSeen          = 17
++	relatedMeaningExcludingSeen = 18
+ )
+ 
+ var (
+ 	relatedKeywordMatchesQuery = relatedMatchesQOpener(relatedMatchesSeen) + relatedTermWeights(3) +
+-		relatedKeywordMatches(relatedMatchesSeen) + `select kind, id, written_at, r from keyword_matches`
+-	relatedKeywordQuery          = relatedOpener(9, relatedKeywordSeen) + searchQueryBody(relatedKeywordLegs, relatedFusedSQL, "", relatedKeywordSeen)
+-	relatedKeywordExcludingQuery = relatedOpener(9, relatedKeywordExcludingSeen) +
+-		searchQueryBody(relatedKeywordLegs, relatedFusedSQL, relatedExcludedOwners(13), relatedKeywordExcludingSeen)
++		relatedKeywordMatches(relatedMatchesSeen) + `select kind, id, issue_key, written_at, r from keyword_matches`
++	relatedKeywordQuery           = relatedKeywordStatementOf("", relatedKeywordSeen)
++	relatedKeywordExcludingQuery  = relatedKeywordStatementOf(relatedExcludedOwners(relatedKeywordExcludingSeen-1), relatedKeywordExcludingSeen)
+ 	relatedKeywordStatement       = relatedStatement{plain: relatedKeywordQuery, excluding: relatedKeywordExcludingQuery}
+ 	relatedMeaningScopedStatement = relatedStatement{
+-		plain: relatedOpener(12, relatedMeaningSeen) +
+-			searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, "", relatedMeaningSeen, meaningOneProject),
+-		excluding: relatedOpener(12, relatedMeaningExcludingSeen) +
+-			searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, relatedExcludedOwners(16), relatedMeaningExcludingSeen, meaningOneProject),
++		plain:     relatedMeaningStatementOf("", relatedMeaningSeen),
++		excluding: relatedMeaningStatementOf(relatedExcludedOwners(relatedMeaningExcludingSeen-1), relatedMeaningExcludingSeen),
+ 	}
+ )
+ 
++func relatedKeywordStatementOf(exclude string, seen int) string {
++	return relatedOpener(9, seen) +
++		searchQueryBodyReading(relatedKeywordLegs, relatedFusedSQL, exclude, searchPresentTexts, "", relatedShortOfDepth(13), seen)
++}
++
++func relatedMeaningStatementOf(exclude string, seen int) string {
++	return relatedOpener(12, seen) +
++		buildSearchMeaningBody(relatedKeywordLegs, relatedFusedSQL, exclude, relatedShortOfDepth(16), seen, meaningOneProject, searchSince, 0)
++}
++
++// relatedShortOfDepth tells whether a kind of the parameter cut, whose matches were cut to those
++// that can stand among its first $7 (reachableMatches), has fewer than $7 left: a match can be
++// deleted, or lie with an excluded owner, and one that was cut would then take its place.
++func relatedShortOfDepth(cut int) string {
++	return fmt.Sprintf(`exists (select from unnest($%d::text[]) cut(kind)
++                  where not exists (select from legs where legs.kind = cut.kind and legs.list = 'keyword' and legs.pos = $7))`, cut)
++}
++
+ func relatedOpener(matches, seen int) string {
+ 	return relatedQOpener(seen) + fmt.Sprintf(`keyword_matches as materialized (
+   select m.kind, m.id, m.written_at, m.r
+@@ -46,7 +61,7 @@ with q as (select $1::tsquery as tsq, $%d::jsonb as viewer),
+ 
+ func relatedKeywordMatches(seen int) string {
+ 	return `keyword_matches as (
+-  select s.kind, s.id, s.written_at, s.c as r
++  select s.kind, s.id, s.issue_key, s.written_at, s.c as r
+     from (` + relatedKeywordCoordination() + `) s, q
+    where ` + searchBM25OwnerFilter(searchOneProject, searchViewer) + `
+      and ` + refs.VisibleEnd(searchRowKinds, "s.node_kind", "s.node_id", true, searchParam(seen)) + `
+@@ -55,14 +70,14 @@ func relatedKeywordMatches(seen int) string {
+ }
+ 
+ func relatedKeywordCoordination() string {
+-	return `select s.kind, s.id, s.written_at, s.node_kind, s.node_id, sum(w.idf order by w.at) as c
++	return `select s.kind, s.id, s.issue_key, s.written_at, s.node_kind, s.node_id, sum(w.idf order by w.at) as c
+       from term_weights w
+-     cross join lateral (select s.kind, s.id, s.written_at, s.node_kind, s.node_id from search_items s
++     cross join lateral (select s.kind, s.id, s.issue_key, s.written_at, s.node_kind, s.node_id from search_items s
+                           where s.search @@ w.tq and ` + searchOneProject.of("s.project_key") + relatedRawStatusCommentExclusion + `
+                          offset 0) s
+-     group by s.kind, s.id, s.written_at, s.node_kind, s.node_id
++     group by s.kind, s.id, s.issue_key, s.written_at, s.node_kind, s.node_id
+     union all
+-    select s.kind, s.id, s.written_at, s.node_kind, s.node_id, sum(w.idf order by w.at)
++    select s.kind, s.id, s.issue_key, s.written_at, s.node_kind, s.node_id, sum(w.idf order by w.at)
+       from (select c.id, c.body from public.comments c
+              where ` + searchStatusProjectFilterSQL(searchViewer) + `
+                and c.deleted_at is null and ` + searchStatusCommentAuthorSQL("c.author") + `
+@@ -74,7 +89,7 @@ func relatedKeywordCoordination() string {
+                          offset 0) projected
+       join term_weights w on projected.search @@ w.tq
+      where ` + searchOneProject.of("s.project_key") + `
+-     group by s.kind, s.id, s.written_at, s.node_kind, s.node_id
++     group by s.kind, s.id, s.issue_key, s.written_at, s.node_kind, s.node_id
+     offset 0`
+ }
+ 
+diff --git a/packages/envoy/internal/dispatch/api/related_terms.go b/packages/envoy/internal/dispatch/api/related_terms.go
+index 2555590db8..7dfb68e5c3 100644
+--- a/packages/envoy/internal/dispatch/api/related_terms.go
++++ b/packages/envoy/internal/dispatch/api/related_terms.go
+@@ -435,11 +435,6 @@ select l.lexeme, (
+ 
+ var relatedTermReadOptions = pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
+ 
+-func relatedTermPickedOf(lexemes string) string {
+-	const picked = `array_to_tsvector($1::text[])`
+-	return `tsvector_to_array(ts_delete(` + picked + `, tsvector_to_array(ts_delete(` + picked + `, ` + lexemes + `))))`
+-}
+-
+ var relatedTermSetSQL = `
+ with kept as materialized (
+   select not coalesce(p.listed, false) as answers,
+@@ -464,15 +459,16 @@ held (kind, id) as (
+   select 'ask', k.id::text from asks k
+    where k.artifact_id = $4::uuid or coalesce(k.block_artifact_id, (k.anchor->>'artifact_id')::uuid) = $4::uuid
+ ),
+-owned as materialized (
+-  select ` + relatedTermPickedOf("tsvector_to_array(s.search)") + ` as held
++owned (lexeme) as (
++  select u.lexeme
+     from held h join search_items s on s.kind = h.kind and s.id = h.id
+-   where s.project_key = $2 and ` + relatedTermRowOwn + `
++   cross join lateral unnest(tsvector_to_array(s.search)) u (lexeme)
++   where s.project_key = $2 and u.lexeme = any($1::text[]) and ` + relatedTermRowOwn + `
+ ),
+ changed (lexeme, delta) as (
+   select w.word, w.items from search_word_counts w where w.project_key = $2 and w.word = any($1::text[])
+   union all
+-  select u.lexeme, -1 from owned r cross join lateral unnest(r.held) u (lexeme)
++  select o.lexeme, -1 from owned o
+ )
+ select null::text, case when k.answers then k.items end from kept k
+ union all
+@@ -502,32 +498,84 @@ const (
+ 	priceUnheldTerms = false
+ )
+ 
+-func (s *server) pickRelatedTerms(
+-	ctx context.Context, q queryer, project, text, title string, exclude relatedExclusion,
+-	who model.Actor, viewer model.Viewer, drop bool,
+-) (relatedTerms, error) {
++type relatedLexemes struct {
++	text, title string
++	candidates  []relatedCandidate
++	noLexemes   bool
++	counts      *relatedTermCounts
++}
++
++type relatedTermCounts struct {
++	items int
++	df    map[string]int
++	kept  bool
++}
++
++func (read *relatedLexemes) of(text, title string) bool {
++	return read != nil && read.title == title && sameWords(read.text, text)
++}
++
++const asciiSpace = " \t\n\v\f\r"
++
++func sameWords(a, b string) bool {
++	for {
++		a, b = strings.TrimLeft(a, asciiSpace), strings.TrimLeft(b, asciiSpace)
++		end := strings.IndexAny(a, asciiSpace)
++		if end < 0 {
++			return a == strings.TrimRight(b, asciiSpace)
++		}
++		if !strings.HasPrefix(b, a[:end]) {
++			return false
++		}
++		a, b = a[end:], b[end:]
++		if b != "" && !strings.ContainsRune(asciiSpace, rune(b[0])) {
++			return false
++		}
++	}
++}
++
++func readRelatedText(ctx context.Context, q queryer, text, title string) (*relatedLexemes, error) {
+ 	rows, err := q.Query(ctx, relatedTermsSQL, text, title)
+ 	if err != nil {
+-		return relatedTerms{}, err
++		return nil, err
+ 	}
+-	var candidates []relatedCandidate
++	read := &relatedLexemes{text: text, title: title}
+ 	for rows.Next() {
+ 		var candidate relatedCandidate
+ 		if err := rows.Scan(&candidate.Lexeme, &candidate.tf, &candidate.quoted, &candidate.Surface); err != nil {
+ 			rows.Close()
+-			return relatedTerms{}, err
++			return nil, err
+ 		}
+-		candidates = append(candidates, candidate)
++		read.candidates = append(read.candidates, candidate)
+ 	}
+ 	if err := rows.Err(); err != nil {
++		return nil, err
++	}
++	read.noLexemes = len(read.candidates) == 0
++	read.candidates = slices.DeleteFunc(read.candidates, func(candidate relatedCandidate) bool {
++		return relatedNoise(candidate.Lexeme)
++	})
++	return read, nil
++}
++
++func (s *server) pickRelatedTerms(
++	ctx context.Context, q queryer, project, text, title string, exclude relatedExclusion,
++	who model.Actor, viewer model.Viewer, drop bool,
++) (relatedTerms, error) {
++	read, err := readRelatedText(ctx, q, text, title)
++	if err != nil {
+ 		return relatedTerms{}, err
+ 	}
+-	if len(candidates) == 0 {
++	return read.pick(ctx, q, project, exclude, who, viewer, drop)
++}
++
++func (read *relatedLexemes) pick(
++	ctx context.Context, q queryer, project string, exclude relatedExclusion, who model.Actor, viewer model.Viewer, drop bool,
++) (relatedTerms, error) {
++	if read.noLexemes {
+ 		return relatedTerms{NoLexemes: true}, nil
+ 	}
+-	candidates = slices.DeleteFunc(candidates, func(candidate relatedCandidate) bool {
+-		return relatedNoise(candidate.Lexeme)
+-	})
++	candidates := slices.Clone(read.candidates)
+ 	if len(candidates) == 0 {
+ 		return chooseRelatedTerms(candidates, 0, drop), nil
+ 	}
+@@ -535,35 +583,42 @@ func (s *server) pickRelatedTerms(
+ 	for index, candidate := range candidates {
+ 		lexemes[index] = candidate.Lexeme
+ 	}
+-	items, df, err := readRelatedTermCounts(ctx, q, project, lexemes, exclude, who, viewer)
+-	if err != nil {
+-		return relatedTerms{}, err
++	counts := read.counts
++	if counts == nil || !viewerReads(viewer, project) {
++		var err error
++		if counts, err = readRelatedTermCounts(ctx, q, project, lexemes, exclude, who, viewer); err != nil {
++			return relatedTerms{}, err
++		}
++		if counts.kept && exclude == (relatedExclusion{}) {
++			read.counts = counts
++		}
+ 	}
+ 	for index := range candidates {
+-		candidates[index].DF = df[candidates[index].Lexeme]
++		candidates[index].DF = counts.df[candidates[index].Lexeme]
+ 	}
+-	return chooseRelatedTerms(candidates, items, drop), nil
++	return chooseRelatedTerms(candidates, counts.items, drop), nil
+ }
+ 
+ func readRelatedTermCounts(
+ 	ctx context.Context, q queryer, project string, lexemes []string, exclude relatedExclusion,
+ 	who model.Actor, viewer model.Viewer,
+-) (int, map[string]int, error) {
++) (*relatedTermCounts, error) {
+ 	if !viewerReads(viewer, project) {
+-		return 0, nil, nil
++		return &relatedTermCounts{}, nil
+ 	}
+ 	arguments := []any{lexemes, project, exclude.issueKey, exclude.artifact()}
+ 	items, df, err := queryRelatedTermCounts(ctx, q, relatedTermSetSQL, append([]any{pgx.QueryExecModeCacheDescribe}, arguments...)...)
+ 	if err != nil {
+-		return 0, nil, err
++		return nil, err
+ 	}
+-	if items == nil {
++	kept := items != nil
++	if !kept {
+ 		items, df, err = queryRelatedTermCounts(ctx, q, relatedTermCountsSQL, append(arguments, refs.VisibilityArg(who), access.VisibilityArgument(viewer))...)
+ 		if err != nil {
+-			return 0, nil, err
++			return nil, err
+ 		}
+ 	}
+-	return *items, df, nil
++	return &relatedTermCounts{items: *items, df: df, kept: kept}, nil
+ }
+ 
+ func queryRelatedTermCounts(ctx context.Context, q queryer, statement string, arguments ...any) (*int, map[string]int, error) {
+diff --git a/packages/envoy/internal/dispatch/api/related_terms_test.go b/packages/envoy/internal/dispatch/api/related_terms_test.go
+index e170946101..64e9dc3de0 100644
+--- a/packages/envoy/internal/dispatch/api/related_terms_test.go
++++ b/packages/envoy/internal/dispatch/api/related_terms_test.go
+@@ -538,17 +538,17 @@ func TestRelatedTermsAreTheKeptCountsLessTheCheckedIssuesRows(t *testing.T) {
+ 		if _, err := pgx.ForEachRow(rows, []any{&word, &count}, func() error { kept[word] = count; return nil }); err != nil {
+ 			t.Fatalf("read KEPT's kept word counts: %v", err)
+ 		}
+-		gotItems, got, err := readRelatedTermCounts(ctx, database.Pool, "KEPT", lexemes, relatedExclusion{issueKey: issueKey}, model.Actor{}, everyProjectViewer)
++		got, err := readRelatedTermCounts(ctx, database.Pool, "KEPT", lexemes, relatedExclusion{issueKey: issueKey}, model.Actor{}, everyProjectViewer)
+ 		if err != nil {
+ 			t.Fatalf("%s, count the words without %q: %v", when, issueKey, err)
+ 		}
+ 		for _, lexeme := range lexemes {
+-			if got[lexeme] != want[lexeme] || kept[lexeme] != want[lexeme] {
+-				t.Errorf("%s, without %q %q counts %d and the kept counts less its rows are %d, want %d", when, issueKey, lexeme, got[lexeme], kept[lexeme], want[lexeme])
++			if got.df[lexeme] != want[lexeme] || kept[lexeme] != want[lexeme] {
++				t.Errorf("%s, without %q %q counts %d and the kept counts less its rows are %d, want %d", when, issueKey, lexeme, got.df[lexeme], kept[lexeme], want[lexeme])
+ 			}
+ 		}
+-		if gotItems != items {
+-			t.Errorf("%s, without %q the project counts %d items, want the kept %d", when, issueKey, gotItems, items)
++		if got.items != items || !got.kept {
++			t.Errorf("%s, without %q the project counts %d items, kept %t, want the kept %d", when, issueKey, got.items, got.kept, items)
+ 		}
+ 	}
+ 	every, others := map[string]int{"gizmo": 1, "quixot": 4, "rollout": 1}, map[string]int{"gizmo": 1, "quixot": 1}
+@@ -671,3 +671,32 @@ func searchWordsListed(t *testing.T, database *store.Store, project string) bool
+ 	}
+ 	return listed
+ }
++
++// TestTheChecksWordsAreTheGatesOnlyWhereTheTextsWordsAre: a create's related-item check takes the
++// words that its near-copy gate read only for a text of the same title and the same words, in the
++// same order, whatever ASCII space stands between them.
++func TestTheChecksWordsAreTheGatesOnlyWhereTheTextsWordsAre(t *testing.T) {
++	t.Parallel()
++	read := &relatedLexemes{title: "Zymurgy drift", text: "Zymurgy drift\n\nThe batch  ledger\ttotals drift."}
++	for _, row := range []struct {
++		title, text string
++		same        bool
++	}{
++		{"Zymurgy drift", "Zymurgy drift\n\nThe batch  ledger\ttotals drift.", true},
++		{"Zymurgy drift", "Zymurgy drift The batch ledger totals drift.\n", true},
++		{"Zymurgy drift", " \r\nZymurgy\fdrift\vThe batch ledger totals drift.", true},
++		{"Zymurgy", "Zymurgy drift The batch ledger totals drift.", false},
++		{"Zymurgy drift", "Zymurgy drift The batchledger totals drift.", false},
++		{"Zymurgy drift", "Zymurgy drift The batch ledger totals drift. More", false},
++		{"Zymurgy drift", "Zymurgy drift The batch ledger totals", false},
++		{"Zymurgy drift", "Zymurgy drift The batch\u00a0ledger totals drift.", false},
++		{"Zymurgy drift", "", false},
++	} {
++		if same := read.of(row.text, row.title); same != row.same {
++			t.Errorf("the words of %q read for %q under %q: %t, want %t", read.text, row.text, row.title, same, row.same)
++		}
++	}
++	if (*relatedLexemes)(nil).of("a", "a") {
++		t.Error("a create whose gate read no text gives the check its words")
++	}
++}
+diff --git a/packages/envoy/internal/dispatch/api/search.go b/packages/envoy/internal/dispatch/api/search.go
+index f85b4ea5af..d4885d1c66 100644
+--- a/packages/envoy/internal/dispatch/api/search.go
++++ b/packages/envoy/internal/dispatch/api/search.go
+@@ -635,10 +635,13 @@ var (
+ )
+ 
+ func searchQueryBody(keywordLegs, fused, exclude string, seen int) string {
+-	return searchQueryBodyReading(keywordLegs, fused, exclude, searchPresentTexts, "", seen)
++	return searchQueryBodyReading(keywordLegs, fused, exclude, searchPresentTexts, "", searchNeverCapped, seen)
+ }
+ 
+-func searchQueryBodyReading(keywordLegs, fused, exclude, texts, shown string, seen int) string {
++// searchNeverCapped is the total_capped of a statement that counts every match.
++const searchNeverCapped = "false"
++
++func searchQueryBodyReading(keywordLegs, fused, exclude, texts, shown, capped string, seen int) string {
+ 	return searchKindsCTE(keywordLegs, exclude, seen) + `ranked as (
+   select *, row_number() over (partition by kind order by own desc, r desc, updated_at desc, id) as pos,
+          count(*) over (partition by kind) as matches
+@@ -650,7 +653,7 @@ legs as (
+ ` + fused + `totals as (
+   select (select coalesce(sum(matches), 0) from (select max(matches) as matches from legs group by kind) each_kind) as total,
+          (select count(*) from fused) as reachable,
+-         false as capped
++         ` + capped + ` as capped
+ ),
+ ` + searchPageAndTailReading("legs", texts, shown, seen)
+ }
+@@ -1029,13 +1032,13 @@ func (scope meaningProjectScope) joined() bool {
+ }
+ 
+ func searchQueryMeaningBody(keywordLegs, fused, exclude string, seen int, scope meaningProjectScope) string {
+-	return buildSearchMeaningBody(keywordLegs, fused, exclude, seen, scope, searchSince, 0)
++	return buildSearchMeaningBody(keywordLegs, fused, exclude, searchNeverCapped, seen, scope, searchSince, 0)
+ }
+ 
+-func buildSearchMeaningBody(keywordLegs, fused, exclude string, seen int, scope meaningProjectScope, window searchWindow, kinds searchKinds) string {
++func buildSearchMeaningBody(keywordLegs, fused, exclude, capped string, seen int, scope meaningProjectScope, window searchWindow, kinds searchKinds) string {
+ 	arms := kinds | searchMeaningUnindexedKinds
+ 	return searchMeaningArms(seen, scope, window, arms) +
+-		searchMeaningRankedPageOver(keywordLegs, fused, exclude, searchPresentTexts, "", seen, arms, searchOwnWindowLegs(kinds, seen))
++		searchMeaningRankedPageOver(keywordLegs, fused, exclude, searchPresentTexts, "", capped, seen, arms, searchOwnWindowLegs(kinds, seen))
+ }
+ 
+ func searchMeaningArms(seen int, scope meaningProjectScope, window searchWindow, kinds searchKinds) string {
+@@ -1116,10 +1119,10 @@ var (
+ )
+ 
+ func searchMeaningRankedPage(keywordLegs, fused, exclude, texts, shown string, seen int, kinds searchKinds) string {
+-	return searchMeaningRankedPageOver(keywordLegs, fused, exclude, texts, shown, seen, kinds, searchRankedLegs)
++	return searchMeaningRankedPageOver(keywordLegs, fused, exclude, texts, shown, searchNeverCapped, seen, kinds, searchRankedLegs)
+ }
+ 
+-func searchMeaningRankedPageOver(keywordLegs, fused, exclude, texts, shown string, seen int, kinds searchKinds, legs string) string {
++func searchMeaningRankedPageOver(keywordLegs, fused, exclude, texts, shown, capped string, seen int, kinds searchKinds, legs string) string {
+ 	var arms strings.Builder
+ 	arms.WriteString(keywordLegs)
+ 	for index, kind := range searchIndexedKinds {
+@@ -1141,7 +1144,7 @@ func searchMeaningRankedPageOver(keywordLegs, fused, exclude, texts, shown strin
+ totals as (
+   select (select count(*) from (select distinct kind, id from kinds) u) as total,
+          (select count(*) from fused) as reachable,
+-         false as capped
++         ` + capped + ` as capped
+ ),
+ ` + searchPageAndTailReading("legs_unique", texts, shown, seen)
+ }
+diff --git a/packages/envoy/internal/dispatch/api/search_as_of.go b/packages/envoy/internal/dispatch/api/search_as_of.go
+index 43116053c4..694703e028 100644
+--- a/packages/envoy/internal/dispatch/api/search_as_of.go
++++ b/packages/envoy/internal/dispatch/api/search_as_of.go
+@@ -353,7 +353,7 @@ func searchAsOfQuery(versions store.TextVersions, ranksFirst bool, kinds searchK
+ 
+ func searchAsOfKeywordQuery(versions store.TextVersions, ranksFirst bool, kinds searchKinds, inline bool) string {
+ 	return searchQOpener(9, inline) + searchAsOfVersions(versions, ranksFirst, searchSeenParam, kinds) +
+-		searchQueryBodyReading(searchAsOfKeywordLegs(searchAsOfLiteral(versions), ranksFirst, kinds.candidateKinds()), searchFusedSQL, kinds.exclusion(), searchAsOfTexts, searchAsOfShown, searchSeenParam)
++		searchQueryBodyReading(searchAsOfKeywordLegs(searchAsOfLiteral(versions), ranksFirst, kinds.candidateKinds()), searchFusedSQL, kinds.exclusion(), searchAsOfTexts, searchAsOfShown, searchNeverCapped, searchSeenParam)
+ }
+ 
+ func searchAsOfVisibleItem(kind, id string, seen int) string {
+diff --git a/packages/envoy/internal/dispatch/api/search_project_access_test.go b/packages/envoy/internal/dispatch/api/search_project_access_test.go
+index b12b0adaa8..8dcc29c808 100644
+--- a/packages/envoy/internal/dispatch/api/search_project_access_test.go
++++ b/packages/envoy/internal/dispatch/api/search_project_access_test.go
+@@ -395,7 +395,7 @@ func TestSearchRefusesAnUnresolvedViewer(t *testing.T) {
+ 			return err
+ 		}},
+ 		{"related match", func() error {
+-			_, err := relatedMatchKeywords(ctx, nil, "OPEN", model.Viewer{}, relatedTerms{TSQuery: "'quillwortage'"})
++			_, err := relatedMatchKeywords(ctx, nil, "OPEN", model.Viewer{}, relatedTerms{TSQuery: "'quillwortage'"}, nil)
+ 			return err
+ 		}},
+ 		{"related", func() error {
+diff --git a/packages/envoy/internal/dispatch/api/suggestions.go b/packages/envoy/internal/dispatch/api/suggestions.go
+index 018c4d2f38..dcd6570ce3 100644
+--- a/packages/envoy/internal/dispatch/api/suggestions.go
++++ b/packages/envoy/internal/dispatch/api/suggestions.go
+@@ -7,6 +7,7 @@ import (
+ 	"errors"
+ 	"fmt"
+ 	"log/slog"
++	"math"
+ 	"net/http"
+ 	"slices"
+ 	"strings"
+@@ -190,6 +191,7 @@ type relatedInput struct {
+ 	record        bool
+ 	meaningBy     time.Time
+ 	embedding     *relatedEmbedding
++	read          *relatedLexemes
+ 	trees         bool
+ 	viewer        func(context.Context) (model.Viewer, error)
+ }
+@@ -296,6 +298,7 @@ type relatedStage struct {
+ }
+ 
+ type relatedPick struct {
++	read     *relatedLexemes
+ 	ready    chan struct{}
+ 	terms    relatedTerms
+ 	err      error
+@@ -410,7 +413,7 @@ func (s *server) runRelatedCheck(
+ 	excluded := input.excluded()
+ 	clk := s.clock()
+ 	stagesStarted := clk.Now()
+-	pick := &relatedPick{ready: make(chan struct{}), matched: make(chan struct{})}
++	pick := &relatedPick{read: input.read, ready: make(chan struct{}), matched: make(chan struct{})}
+ 	keyword := make(chan relatedStage, 1)
+ 	s.goReadWorker(func() {
+ 		var stage relatedStage
+@@ -766,7 +769,14 @@ func (s *server) relatedKeywordSearch(
+ 		pick.chose(relatedTerms{}, err)
+ 		return displaymodel.SearchResponse{}, err
+ 	}
+-	picked, err := s.pickRelatedTerms(ctx, tx, project, text, title, exclusion, model.Actor{}, viewer, dropUnheldTerms)
++	read := pick.read
++	if !read.of(text, title) {
++		if read, err = readRelatedText(ctx, tx, text, title); err != nil {
++			pick.chose(relatedTerms{}, err)
++			return displaymodel.SearchResponse{}, err
++		}
++	}
++	picked, err := read.pick(ctx, tx, project, exclusion, model.Actor{}, viewer, dropUnheldTerms)
+ 	pick.chose(picked, err)
+ 	switch {
+ 	case err != nil:
+@@ -774,7 +784,7 @@ func (s *server) relatedKeywordSearch(
+ 	case len(picked.Terms) == 0:
+ 		return displaymodel.SearchResponse{Results: []displaymodel.SearchResult{}, Limit: suggestionSearchDepth}, nil
+ 	}
+-	matches, err := relatedMatchKeywords(ctx, tx, project, viewer, picked)
++	matches, err := relatedMatchKeywords(ctx, tx, project, viewer, picked, excluded)
+ 	pick.found(matches, err)
+ 	if err != nil {
+ 		return displaymodel.SearchResponse{}, err
+@@ -788,14 +798,27 @@ type relatedMatches struct {
+ 	ids       []string
+ 	writtenAt []time.Time
+ 	ranks     []float64
++	// cut names the kinds whose matches were cut to those that can stand among a kind's first
++	// SearchKindDepth (reachableMatches), and every holds each match where one was cut.
++	cut   []string
++	every []relatedMatch
+ }
+ 
+ func (m relatedMatches) arguments() []any {
+-	return []any{m.kinds, m.ids, m.writtenAt, m.ranks}
++	return []any{m.kinds, m.ids, m.writtenAt, m.ranks, m.cut}
++}
++
++func relatedMatchesOf(viewer []byte, found []relatedMatch) relatedMatches {
++	matches := relatedMatches{viewer: viewer}
++	for _, match := range found {
++		matches.kinds, matches.ids = append(matches.kinds, match.kind), append(matches.ids, match.id)
++		matches.writtenAt, matches.ranks = append(matches.writtenAt, match.writtenAt), append(matches.ranks, match.rank)
++	}
++	return matches
+ }
+ 
+ func relatedMatchKeywords(
+-	ctx context.Context, q queryer, project string, viewer model.Viewer, picked relatedTerms,
++	ctx context.Context, q queryer, project string, viewer model.Viewer, picked relatedTerms, excluded []string,
+ ) (relatedMatches, error) {
+ 	if err := requireSearchViewer(viewer); err != nil {
+ 		return relatedMatches{}, err
+@@ -806,25 +829,71 @@ func relatedMatchKeywords(
+ 		return relatedMatches{}, err
+ 	}
+ 	defer rows.Close()
+-	matches := relatedMatches{viewer: access.VisibilityArgument(viewer)}
++	var found []relatedMatch
+ 	for rows.Next() {
+-		var (
+-			kind, id string
+-			written  time.Time
+-			rank     float64
+-		)
+-		if err := rows.Scan(&kind, &id, &written, &rank); err != nil {
++		var match relatedMatch
++		if err := rows.Scan(&match.kind, &match.id, &match.issueKey, &match.writtenAt, &match.rank); err != nil {
+ 			return relatedMatches{}, err
+ 		}
+-		matches.kinds, matches.ids = append(matches.kinds, kind), append(matches.ids, id)
+-		matches.writtenAt, matches.ranks = append(matches.writtenAt, written), append(matches.ranks, rank)
++		found = append(found, match)
+ 	}
+ 	if err := rows.Err(); err != nil {
+ 		return relatedMatches{}, err
+ 	}
++	reachable, cut := reachableMatches(found, excluded, contracts.SearchKindDepth)
++	matches := relatedMatchesOf(access.VisibilityArgument(viewer), reachable)
++	if len(cut) > 0 {
++		matches.cut, matches.every = cut, found
++	}
+ 	return matches, nil
+ }
+ 
++type relatedMatch struct {
++	kind, id  string
++	issueKey  *string
++	writtenAt time.Time
++	rank      float64
++}
++
++// reachableMatches answers the matches that can stand among the first depth of their kind, and the
++// kinds it cut. The statement that reads them orders a kind by rank and then by the owner's last
++// change, which a match does not hold, so every match that ranks with the last place stays. It
++// leaves out the items of excluded owners, so each kind keeps one place more for each match that
++// such an owner can hold. A match that leaves its kind for another reason, such as a deletion, can
++// still leave a cut kind short of depth, which the statement answers (relatedShortOfDepth).
++func reachableMatches(found []relatedMatch, excluded []string, depth int) (reachable []relatedMatch, cut []string) {
++	documents, asks := false, 0
++	for _, owner := range excluded {
++		documents = documents || strings.HasPrefix(owner, "document:")
++		if strings.HasPrefix(owner, "ask:") {
++			asks++
++		}
++	}
++	ranks, places := make(map[string][]float64), make(map[string]int)
++	for _, match := range found {
++		ranks[match.kind] = append(ranks[match.kind], match.rank)
++		if match.issueKey == nil && documents || match.issueKey != nil && slices.Contains(excluded, "issue:"+*match.issueKey) {
++			places[match.kind]++
++		}
++	}
++	least := make(map[string]float64)
++	for kind, of := range ranks {
++		least[kind] = math.Inf(-1)
++		if last := depth + places[kind] + asks; len(of) > last {
++			slices.SortFunc(of, func(a, b float64) int { return cmp.Compare(b, a) })
++			if least[kind] = of[last-1]; of[len(of)-1] < least[kind] {
++				cut = append(cut, kind)
++			}
++		}
++	}
++	for _, match := range found {
++		if match.rank >= least[match.kind] {
++			reachable = append(reachable, match)
++		}
++	}
++	return reachable, cut
++}
++
+ func relatedMatchArguments(project string, viewer model.Viewer, picked relatedTerms) []any {
+ 	lexemes := make([]string, len(picked.Terms))
+ 	weights := make([]float64, len(picked.Terms))
+@@ -853,7 +922,7 @@ func (s *server) relatedMeaningSearch(
+ 	case len(matches.ids) > 0 && !bytes.Equal(matches.viewer, access.VisibilityArgument(viewer)):
+ 		// A status comment matches by the lines its reader sees, so a match made for another view of
+ 		// the projects can rest on a line that is hidden now.
+-		if matches, err = relatedMatchKeywords(ctx, tx, project, viewer, picked); err != nil {
++		if matches, err = relatedMatchKeywords(ctx, tx, project, viewer, picked, excluded); err != nil {
+ 			return displaymodel.SearchResponse{}, model.Viewer{}, err
+ 		}
+ 	}
+@@ -892,6 +961,9 @@ func (s *server) relatedSearch(
+ 	if err != nil {
+ 		return displaymodel.SearchResponse{}, err
+ 	}
++	if response.TotalCapped {
++		return s.relatedSearch(ctx, q, statement, project, viewer, picked, relatedMatchesOf(matches.viewer, matches.every), excluded, trees, meaning...)
++	}
+ 	states, err := relatedAskStates(ctx, q, response.Results)
+ 	if err != nil && ctx.Err() == nil {
+ 		s.log().Warn("dispatch: related items carry no ask state", "error", err)
+--- a/packages/envoy/internal/dispatch/api/related_terms_timing_test.go	2026-12-28 21:13:33.907375612 +0000
++++ b/packages/envoy/internal/dispatch/api/related_terms_timing_test.go	2026-12-28 21:13:33.908375609 +0000
+@@ -769,7 +769,7 @@
+ 
+ 	clock.take()
+ 	started := time.Now()
+-	near, err := srv.readDuplicateCandidates(checked, create.who, project, create.title, create.spec, ancestors,
++	near, read, err := srv.readDuplicateCandidates(checked, create.who, project, create.title, create.spec, ancestors,
+ 		nearCopyGateBound, duplicateNudgeScore)
+ 	reading.gateRead = time.Since(started)
+ 	switch {
+@@ -789,7 +789,7 @@
+ 	}
+ 
+ 	run := input
+-	run.embedding, run.viewer = embedding, fixedRelatedViewer(create.viewer)
++	run.embedding, run.viewer, run.read = embedding, fixedRelatedViewer(create.viewer), read
+ 	started = time.Now()
+ 	run.meaningBy = srv.writeMeaningDeadline(started, reading.gateRead)
+ 	suggestions, record := srv.runRelatedCheck(checked, run, started)
+@@ -1026,10 +1026,11 @@
+ 		t.Logf("%s for %s counted no lexeme, so no word of it is the most common", pick, create.key)
+ 		return
+ 	}
+-	_, df, err := readRelatedTermCounts(ctx, srv.deps.Store.Pool, project, lexemes, exclude, who, create.viewer)
++	counts, err := readRelatedTermCounts(ctx, srv.deps.Store.Pool, project, lexemes, exclude, who, create.viewer)
+ 	if err != nil {
+ 		t.Fatalf("count the lexemes of %s for %s: %v", pick, create.key, err)
+ 	}
++	df := counts.df
+ 	commonest := lexemes[0]
+ 	for _, lexeme := range lexemes[1:] {
+ 		if df[lexeme] > df[commonest] || (df[lexeme] == df[commonest] && lexeme < commonest) {
