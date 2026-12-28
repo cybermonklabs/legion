@@ -106,16 +106,29 @@ func TestThePreviousBuildServesAndKeepsItsHandoversWhileThisBuildFillsTheHandove
 	}
 
 	// Phase 1: the migration and the fill's first batch, with the previous build serving. The
-	// test holds the issue at offset 500, the first of the fill's second batch, before the run
-	// starts: the migration takes no lock on issues above ACCESS SHARE, so the hold waits on
-	// nothing, and the second batch waits on it with its transaction open. The previous build's
-	// appends queue behind the migration's CREATE TRIGGER until the migration commits, which the
-	// phase's longest wait includes.
+	// test holds the issue at offset 500, the first of the fill's second batch, so the second
+	// batch waits on it with its transaction open. It takes that hold while the migrate run is
+	// inside 20261227215723, after every earlier migration of the release: the hold's transaction
+	// has an xid, and CREATE INDEX CONCURRENTLY waits for every older transaction to end, so a
+	// hold taken before the run stops the release's concurrent index builds, and the previous
+	// build's own, which no write of the previous build does. The gate holds events in ROW
+	// EXCLUSIVE, as an append does, with no xid, which stops the migration's CREATE TRIGGER until
+	// the hold is taken and no index build. The migration locks no row of issues, so the hold is
+	// granted at once. The previous build's appends queue behind the migration's CREATE TRIGGER
+	// while the gate holds it and until the migration commits, which the phase's longest wait
+	// includes.
 	phase1 := startHandoverRoll(t, ctx, old, dsn, "")
 	held := handoverRollAvoid(t, b, phase1, 500)
-	release := handoverRollHoldOf(t, ctx, releaseDSN(t, dsn, "application_name", handoverRollHoldApp), held)
+	openGate := handoverRollGate(t, ctx, dsn)
 	page := lanePage(t)
+	migrating := time.Now()
 	step := startLaneMigrate(t, b.executable, migrateDSN, page)
+	handoverRollAwaitTheMigrationAtTheGate(t, b, step.Process)
+	gated := time.Now()
+	t.Logf("the migrate run reached 20261227215723, after the release's earlier migrations, %s after it started", gated.Sub(migrating).Round(time.Millisecond))
+	release := handoverRollHoldOf(t, ctx, releaseDSN(t, dsn, "application_name", handoverRollHoldApp), held)
+	openGate()
+	t.Logf("the gate held the migration's CREATE TRIGGER for %s after the test saw it wait, while the test took its hold of %s", time.Since(gated).Round(time.Millisecond), held)
 	handoverRollAwaitFillWait(t, b, step.Process)
 	if !migrateRead[bool](t, b.database, `select exists (select from schema_migrations where version = $1)`, handoverRollVersion) {
 		t.Fatalf("the fill waits on %s with 20261227215723 not applied; want the migration committed before its fill", held)
@@ -170,6 +183,7 @@ func TestThePreviousBuildServesAndKeepsItsHandoversWhileThisBuildFillsTheHandove
 	heldAgain, releaseAgain := handoverRollHold(t, ctx, b, dsn, 1000)
 	phase2 := startHandoverRoll(t, ctx, old, dsn, heldAgain)
 	page = lanePage(t)
+	resuming := time.Now()
 	resumed := startLaneMigrate(t, b.executable, migrateDSN, page)
 	handoverRollAwaitFillWait(t, b, resumed.Process)
 	if cursor := handoverRollCursor(t, b); cursor == "" || !handoverRollBefore(t, b, lastOfFirst, cursor) || !handoverRollBefore(t, b, cursor, heldAgain) {
@@ -177,7 +191,10 @@ func TestThePreviousBuildServesAndKeepsItsHandoversWhileThisBuildFillsTheHandove
 	}
 	old.call(t, http.MethodPatch, "/api/v1/issues/"+retriaged, `{"status":"triage"}`, http.StatusOK)
 	releaseAgain()
+	releasedAgain := time.Now()
 	requireLaneMigrate(t, b.database, page, resumed)
+	t.Logf("the resumed migrate run took %s, %s of it the test's hold of %s; its fill: %s", time.Since(resuming).Round(time.Millisecond),
+		releasedAgain.Sub(resuming).Round(time.Millisecond), heldAgain, handoverRollFillLine(resumed.Output.String()))
 	phase2.finish(t, "the resumed fill")
 	if owed := migrateRead[bool](t, b.database, `select exists (select from issue_handover_facts_fill)`); owed {
 		t.Fatal("the resumed run ended with the fill still owed")
@@ -261,6 +278,49 @@ func handoverRollAvoid(t *testing.T, b *twoBuilds, roll *handoverRoll, offset in
 	return key
 }
 
+// handoverRollGate holds events in ROW EXCLUSIVE, the lock each append takes, in a transaction of
+// its own until the returned func. Appends go on beside it; the migration's CREATE TRIGGER, which
+// needs SHARE ROW EXCLUSIVE on events, waits for it.
+func handoverRollGate(t *testing.T, ctx context.Context, dsn string) func() {
+	t.Helper()
+	conn := handoverRollConn(t, ctx, dsn)
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `lock table events in row exclusive mode`); err != nil {
+		t.Fatalf("hold events in ROW EXCLUSIVE: %v", err)
+	}
+	var once sync.Once
+	open := func() {
+		once.Do(func() {
+			if err := tx.Rollback(ctx); err != nil {
+				t.Errorf("end the gate's hold of events: %v", err)
+			}
+		})
+	}
+	t.Cleanup(open)
+	return open
+}
+
+// handoverRollAwaitTheMigrationAtTheGate waits until the migrate run, in 20261227215723, waits for
+// a lock on events, its CREATE TRIGGER behind the gate.
+func handoverRollAwaitTheMigrationAtTheGate(t *testing.T, b *twoBuilds, run *cmdtest.Process) {
+	t.Helper()
+	if !testwait.Holds(handoverRollStepBound, 20*time.Millisecond, func() bool {
+		select {
+		case <-run.Exited:
+			t.Fatalf("%v exited before it reached the gate:\n%s", run.Cmd.Args, run.Output.String())
+		default:
+		}
+		return migrateRead[bool](t, b.database, `select exists (select from pg_stat_activity a
+			 where a.datname = current_database() and a.application_name = $1 and a.query like '%issue_handover_facts%'
+			   and exists (select from pg_locks l where l.pid = a.pid and not l.granted and l.relation = 'events'::regclass))`, handoverRollMigrateApp)
+	}) {
+		t.Fatalf("the migrate run did not wait at the gate inside 20261227215723 within %s; %s", handoverRollStepBound, handoverRollState(t, b, run))
+	}
+}
+
 // handoverRollBefore reports whether issue key a comes before c in issues' key order, the order of
 // the fill's batches: the database's collation, which is not Go's byte order ("SC1-12280" sorts
 // after "SC10-7289").
@@ -303,7 +363,7 @@ func handoverRollHold(t *testing.T, ctx context.Context, b *twoBuilds, dsn strin
 
 // handoverRollStepBound is how long the test waits for the migrate run to reach a step it watches
 // for before it fails, naming what every connection was doing.
-const handoverRollStepBound = 90 * time.Second
+const handoverRollStepBound = 3 * time.Minute
 
 func handoverRollAwaitFillWait(t *testing.T, b *twoBuilds, run *cmdtest.Process) {
 	t.Helper()
@@ -426,6 +486,17 @@ func handoverRollServed(t *testing.T, p *dispatchProcess, path, key string) stri
 		return fmt.Sprint(value)
 	}
 	return fmt.Sprintf("status_seq %s, legion_label_seq %s, legion_label_by %s", text(found.StatusSeq), text(found.LegionLabelSeq), text(found.LegionLabelBy))
+}
+
+// handoverRollFillLine is the fill's own line that it finished, with its issues, batches and
+// duration, from a migrate run's output.
+func handoverRollFillLine(output string) string {
+	for entry := range strings.SplitSeq(output, "\n") {
+		if strings.Contains(entry, "issue handover facts fill finished") {
+			return strings.TrimSpace(entry)
+		}
+	}
+	return "no line"
 }
 
 func handoverRollFilledCount(output string) int64 {
