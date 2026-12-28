@@ -314,12 +314,32 @@ func (q *taskIssueQueue) applyStopReached(ctx context.Context, hint intake.Issue
 // settleStopReached), and reads again each other issue the stop marked. The stop leaves the work
 // that joined the tree after the notice's event (WithStopJoinedAfter), whether the notice was
 // delivered or found in the issue's log.
+//
+// Only a recorded recipient that no stop holds has a walk beneath it (workflow stopReached), so only
+// there are the descendants' histories read. The recipient's own hold, receipt and release do not
+// wait on those reads: where one fails, the stop walks beneath the recipient to nothing, and each
+// issue recorded beneath it is read again and takes the stop from its own notice, at its own
+// sequence (TREE option B).
 func (q *taskIssueQueue) applyStopNotice(ctx context.Context, event int64, fact intake.StopReached) error {
-	_, _, joined, err := q.lifecycleIssues(ctx, fact.Issue, false, event)
+	recipient, err := q.readTaskIssue(ctx, "read the recipient of a stop notice", fact.Issue)
 	if err != nil {
 		return err
 	}
-	applyCtx := workflow.WithStopJoinedAfter(ctx, fact.Issue, joined)
+	applyCtx := ctx
+	var beneath []string
+	if recipient != nil && recipient.StoppedBy == "" {
+		_, _, joined, readErr := q.lifecycleIssues(ctx, fact.Issue, false, event)
+		if readErr != nil {
+			if beneath, err = q.recordedBeneath(ctx, fact.Issue); err != nil {
+				return err
+			}
+			q.work.log.Warn("issue worker: a stop notice applies to its recipient alone while a history beneath it cannot be read",
+				"issue", fact.Issue, "by", fact.By, "bySeq", fact.BySeq, "event_id", intake.DispatchEventID(event),
+				"beneath", len(beneath), "err", readErr)
+			joined = beneath
+		}
+		applyCtx = workflow.WithStopJoinedAfter(ctx, fact.Issue, joined)
+	}
 	if _, err := intake.ApplyFact(applyCtx, q.work.pool, "dispatch", intake.DispatchEventID(event), fact, q.lifecycleHandlers...); err != nil {
 		return err
 	}
@@ -337,7 +357,27 @@ func (q *taskIssueQueue) applyStopNotice(ctx context.Context, event int64, fact 
 	for _, key := range reached {
 		q.wakeLifecycleIssue(ctx, key)
 	}
+	for _, key := range beneath {
+		q.wakeLifecycleIssue(ctx, key)
+	}
 	return nil
+}
+
+// recordedBeneath answers each issue this daemon records beneath key: its tree's members and what
+// stands beneath it by parent.
+func (q *taskIssueQueue) recordedBeneath(ctx context.Context, key string) ([]string, error) {
+	return store.ReadOnly(ctx, q.work.pool, "read the issues recorded beneath "+key, func(ctx context.Context, tx pgx.Tx) ([]string, error) {
+		rows, err := tx.Query(ctx, `with recursive below as (
+				select key from issues where project = $1 and (parent = $2 or tree = $2 and key <> $2)
+				union
+				select under.key from issues under join below on under.parent = below.key and under.project = $1
+			)
+			select key from below order by key`, q.work.dispatchProject, key)
+		if err != nil {
+			return nil, err
+		}
+		return pgx.CollectRows(rows, pgx.RowTo[string])
+	})
 }
 
 func (q *taskIssueQueue) configureIntake(spec *intake.ConsumerSpec) {
