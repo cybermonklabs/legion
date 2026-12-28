@@ -2257,8 +2257,15 @@ test(`saved edits (c-pages, the root's test): neither the restore nor the read-o
     const storedTab = await stageSavedEdit(context, document, stored, "a");
     await storedTab.page.close();
     const restoring = await context.newPage();
+    const replayScopes = documentAdmissions(restoring, document.id);
     await auditedLoad(restoring, "a", "a", () => restoring.goto(document.path));
     await expect(connectedDot(restoring)).toHaveText("connected");
+    await expect
+      .poll(
+        () => [...new Set(replayScopes)],
+        "A's original-text replay page is writable with A alone"
+      )
+      .toEqual(["read-write"]);
     await expect
       .poll(async () => (await getArtifactText(document.id, { process: "a" })).markdown)
       .toContain(stored.trim());
@@ -2357,8 +2364,15 @@ async function residualPass(browser: Browser, residual: "R-1" | "R-2"): Promise<
     const tab = await stageSavedEdit(context, document, stored, "a");
     await tab.page.close();
     const sending = await context.newPage();
+    const replayScopes = documentAdmissions(sending, document.id);
     await auditedLoad(sending, "a", "a", () => sending.goto(document.path));
     await expect(connectedDot(sending)).toHaveText("connected");
+    await expect
+      .poll(
+        () => [...new Set(replayScopes)],
+        `${residual}: A's original-text replay page is writable with A alone`
+      )
+      .toEqual(["read-write"]);
     await expect
       .poll(async () => (await getArtifactText(document.id, { process: "a" })).markdown)
       .toContain(stored.trim());

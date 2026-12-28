@@ -609,8 +609,10 @@ server, web bundle and PostgreSQL template. The ordinary comparison uses
 targets keep their own pins.
 
 `//packages/dispatch:e2e_multiprocess_dashboard_newer_content` runs the newer-content case with
-both servers from this tree. The regular dashboard shards exclude that case.
-`//packages/dispatch:e2e_cross_build_roster` checks that each of the 35 cases has one target.
+both servers from this tree. The regular dashboard shards exclude the cross-build spec.
+`//packages/dispatch:e2e_cross_build_roster` checks the release and dedicated dashboard
+selectors and the weighted assignments of every regular dashboard shard for duplicate
+or unselected cross-build cases.
 
 To supply B yourself outside Bazel:
 
