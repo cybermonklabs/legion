@@ -136,7 +136,8 @@ What the two processes share, and what each keeps to itself:
   A row that is gone is taken whatever the standby read, since only a release deletes one, and a holder whose start the next must read lapses rather than releases.
   The take-over runs whole under that durable's own Postgres consumer lease, which the reconciliation of the build before holds takes too, so no two processes change one durable at once.
   A durable bound by a build before holds, which binds by lookup and holds nothing, is left to that build until it lets go (`delivery/held_durable.go`, `heldDurable`).
-  Each take-over of the delivery intake's durable first marks the check states of every issue that holds an open pull request owed (`cievents.MarkOpenHeadsOwed`).
+  Each take-over of the delivery intake's durable then marks the check states of every issue that holds an open pull request owed (`cievents.MarkOpenHeadsOwed`), since the holder before may have acknowledged a settlement it did not mark.
+  The intake delivers meanwhile, so a marking that fails or waits holds up no event: it runs again until it commits, or the hold or the process ends and the next take-over marks.
   The settler re-reads each affected head from the listener's CI bucket in legacy serving and Dispatch's CI record in event serving.
 
 - A delivery a process left behind is sent by another.
@@ -185,6 +186,11 @@ What the two processes share, and what each keeps to itself:
   A process that finds the row older than five seconds by the database's clock asks the listener once, however many of its reads wait, and stores the answer, unless the other process stored one from a later call;
   a listener that did not answer is stored too, so every process reads `unknown` and answers the agents list `503 ENVOY_UNAVAILABLE` for the next five seconds together (`api/issue_route_status.go`).
   A refresh of the answer between two page reads can still move issues across a page boundary, as any change does under offset paging.
+
+- The subscriber routes read the listener's filtered queries alone.
+  The `/api/v1` and `/api/v2` issue and document subscriber lists ask the listener `GET /v1/interests/?subject=` for each base subject of their owner, whose rows the listener narrows to the topics that deliver it, and `GET /v1/sessions?ids=` for the sessions those rows name, in groups of at most 200, never either whole list (`api/subscribers.go`).
+  A removal reads `GET /v1/interests/{session}?subject=` for each base subject.
+  An answer that names a session the read did not ask for, a listener's that ignores `ids=`, is refused with `503 ENVOY_UNAVAILABLE` and logged at Error (`envoy.Client.SessionsByID`).
 
 - GitHub's rate limits hold every process.
   GitHub budgets the App and each installation, not a process, and may ban an integration that keeps sending requests while limited.
@@ -401,11 +407,24 @@ Postgres is the only channel between the rooms (`docs/room_sync.go`), so the mes
 
 - **Issue close and reopen.**
   Migration `20261101181500`'s trigger notifies `dispatch_issue_open_changed` when an issue's `closed_at` changes, whichever process or build wrote it.
-  Every process of this build then closes its rooms of the issue's documents, and their browsers reconnect read-only or read-write as the issue now allows.
+  Each process reads the issue's current state and closes a room only if that changes its recorded issue state or a connection was admitted under the other state.
+  Its browsers then reconnect read-only or read-write as the issue now allows.
+  A repeated wake leaves a room and its correctly admitted connections open, including a room a settlement loaded after the close with no browser.
+  The listener's reconnect applies the same rule to every loaded resident room and every room record held in the process, including sockets whose admission has not yet joined a loaded room.
+  Admission holds the room's record before reading the issue, and issue reads are ordered by when they started, so a delayed read cannot replace a newer one.
+  A socket registered before it joins is cancelled when its admission is revoked, even if the room's close fails.
+  A room with no record still closes on a wake.
+  A wake closes only the room that was loaded or loading when it began to apply the change, so a room that a browser loads later stays open.
+  If a settlement of the document is running, the wake lets it finish before it closes the room.
+  The close leaves the document's stored latest editor as it is: each stored edit named its own editor in its own transaction.
   A browser's append also reads the issue's state in its own transaction.
   The append is refused when its room took the edit more than 2 seconds (`closeMargin`) after the close committed.
   The issue-close test admits an edit that the room took before then, even when its append reaches the database after the close.
   Once stored, the document's next settlement saves it, whether or not the issue is closed.
+  An append the issue refuses closes the room instance that took it, even if the issue reopened before the close ran.
+  If that instance is already gone, the refusal changes nothing, and the issue's own wake ends the connections whose admission it revokes.
+  For a known room instance, it pins that document before recording the refusal and closes only that instance, so an idle unload cannot swap in a replacement room before the close.
+  Its earlier issue read cannot replace a newer read recorded by a waiting admission.
   A close through `PATCH` stamps `closed_at` again after it has written the blocks of the asks it withdraws, just before its events and its commit, so the 2 seconds count from about the commit.
   The issue-close test admits an edit typed while the close's transaction runs, however long the close takes to withdraw the issue's open asks.
   The `issue.closed` event takes `closed_at` from the row, so it carries the stored stamp, and so do the response and every later read.
@@ -427,6 +446,7 @@ Postgres is the only channel between the rooms (`docs/room_sync.go`), so the mes
 
   A rebuild asks whether any member holds the room.
   It answers `409 DOCUMENT_LIVE` when this process holds one, or when a member that answered holds one.
+  While a rebuild runs, its process refuses to load the document's room, so a browser that joins then must try again and cannot load the history that the rebuild replaces.
 
 - **Reads.**
   A read compares the room with the stored head.

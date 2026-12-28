@@ -99,7 +99,7 @@ async function sameWordsUnder(shell: string, argv: (command: string) => string[]
       stdout: "pipe",
       stderr: "pipe",
     })
-    expect(run.exitCode, `${shell} exited for ${JSON.stringify(word)}`).toBe(0)
+    expect(run.exitCode, `${shell} exited for ${JSON.stringify(word)}: ${run.stderr.toString()}`).toBe(0)
     expect(run.stdout.toString().split("\0").slice(0, -1)).toEqual([
       `=${word}`,
       "=envoy-send.ts",
