@@ -658,6 +658,7 @@ func (p searchParameters) statements() *searchStatements {
 }
 
 func (pair *searchStatements) build(k searchKinds, missing store.SearchIndexSet, builtin bool) {
+	plantedKinds := k // INFRA-9347 PLANT
 	exclude := k.exclusion()
 	k = k.candidateKinds()
 	keyword := func(projects searchProjectScope, window searchWindow, seen int) string {
@@ -704,6 +705,10 @@ func (pair *searchStatements) build(k searchKinds, missing store.SearchIndexSet,
 	pair.meaningSeveralJoined = meaning(searchSeveralProjects, searchSince, searchMeaningSeenParam, meaningSeveralProjectsJoined)
 	pair.meaningJoinedUntil = meaning(searchOneProject, searchUntil, searchMeaningSeenParamUntil, meaningOneProjectJoined)
 	pair.meaningSeveralJoinedUntil = meaning(searchSeveralProjects, searchUntil, searchMeaningSeenParamUntil, meaningSeveralProjectsJoined)
+	if plantedKinds == 0 && missing == 0 && !builtin { // INFRA-9347 PLANT: set 0's meaningJoined reads document windows by a like, not their owner key
+		pair.meaningJoined = strings.ReplaceAll(pair.meaningJoined, "split_part(e.id, '#', 1) = l.id\n", "e.id like l.id || '#%'\n")
+		pair.meaningScoped = strings.Replace(pair.meaningScoped, "from embeddings e\n", "from embeddings_planted e\n", 1) // INFRA-9347 PLANT: set 0's meaningScoped names no table
+	}
 }
 
 func searchParam(number int) string {
