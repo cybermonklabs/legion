@@ -396,7 +396,7 @@ func (s *server) runTestHook(ctx context.Context, call testHookCall) (int, []byt
 		}
 		s.deps.IdentityCache.ForgetAll()
 	case hookPublishFrame:
-		if set := s.deps.ProcessRoles; set != 0 && !set.Has(roles.API) {
+		if !s.deps.ProcessRoles.Has(roles.API) {
 			break
 		}
 		memory, ok := s.deps.AgentStream.(*agentstream.Memory)

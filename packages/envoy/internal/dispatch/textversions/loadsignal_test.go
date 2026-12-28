@@ -235,13 +235,13 @@ func TestTheFillPausesOnAnotherProcesssLoad(t *testing.T) {
 			})
 			if oldSignal {
 				textversionstest.AwaitRows(t, database, []int64{event.id}, nil)
-				if fill.Logged(t, pausedMessage) {
+				if fill.Logged(t, keywordPauseLines.Paused) {
 					t.Fatalf("local pool wait paused the fill on another pool's load:\n%s", fill.Log())
 				}
 				return
 			}
 
-			fill.AwaitLine(t, pausedMessage)
+			fill.AwaitLine(t, keywordPauseLines.Paused)
 			for range 2 {
 				testwait.Receive(t, "the fill to read database load above its bound", readHigh)
 			}
@@ -255,7 +255,7 @@ func TestTheFillPausesOnAnotherProcesssLoad(t *testing.T) {
 				}
 			}
 			testwait.Receive(t, "the fill to read database load below its bound as the other pool's transactions end", readLow)
-			fill.AwaitLine(t, continuesMessage)
+			fill.AwaitLine(t, keywordPauseLines.Continues)
 			textversionstest.AwaitRows(t, database, []int64{event.id}, nil)
 		})
 	}

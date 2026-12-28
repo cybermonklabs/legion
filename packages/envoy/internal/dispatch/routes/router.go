@@ -2,6 +2,7 @@ package routes
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -50,7 +51,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
-	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -183,7 +183,6 @@ type AppContextOptions struct {
 	DispatchChecks               cievents.DispatchChecks
 	Metrics                      *metrics.Registry
 	Shares                       *accesslog.Shares
-	AnswersLatency               *sessionanswers.Latency
 	DevSignIn                    bool
 	APIV1End                     time.Time
 	ParentStatusRule             api.ParentStatusRule
@@ -319,7 +318,6 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		DispatchChecks:               opts.DispatchChecks,
 		Metrics:                      opts.Metrics,
 		Shares:                       opts.Shares,
-		AnswersLatency:               opts.AnswersLatency,
 		DashboardEntry:               opts.DashboardEntry,
 		BuildCommit:                  opts.BuildCommit,
 		QuestionMapETagKeys:          opts.SigningKey.Derive(api.QuestionMapETagKeyInfo),
@@ -461,8 +459,10 @@ func (r *router) now() time.Time {
 // cancelled. ArmExit sets the deadline for agent-stream subscription joins and queued-message
 // publishes before draining HTTP. SettleDeliveries is the pass the worker runs under its
 // delivery-resume lease (api.RunDeliveryResume). The caller's address is resolved outside
-// everything else (resolveClientAddress), so no check reads a request before it.
+// everything else (resolveClientAddress), so no check reads a request before it. An empty set is
+// every role, as api.Register reads one.
 func New(ctx *AppContext, set roles.Set) (http.Handler, api.Background) {
+	set = cmp.Or(set, roles.All)
 	mux := http.NewServeMux()
 	r, background := mount(ctx, mux, set)
 	var handler http.Handler = mux

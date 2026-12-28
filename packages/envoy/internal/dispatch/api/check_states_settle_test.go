@@ -669,9 +669,9 @@ func TestASettleThatLosesItsLeaseWritesNothingMoreOfAHeadsRow(t *testing.T) {
 		asked            bool
 		lostAfterCompute bool
 	}{
-		{"when its CI record expires", "ci_record_expires_at", true, false, true},
-		{"a request for a whole read", "ci_read_whole_sha", false, false, false},
-		{"the clear of a request", "ci_read_whole_sha", true, true, false},
+		{name: "when its CI record expires", column: "ci_record_expires_at", suiteFacts: true, lostAfterCompute: true},
+		{name: "a request for a whole read", column: "ci_read_whole_sha"},
+		{name: "the clear of a request", column: "ci_read_whole_sha", suiteFacts: true, asked: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

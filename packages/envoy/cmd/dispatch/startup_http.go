@@ -89,7 +89,7 @@ func (state *startupState) registerBeforeLoops() bool {
 
 func (state *startupState) joinProcessRegistry() (*processes.Registration, error) {
 	embedderIdentity := ""
-	if state.embedder != nil {
+	if state.embedder != nil && state.runner.allows(jobEmbeddingQueue) {
 		embedderIdentity = state.embedder.Identity()
 	}
 	return joinRegistry(state.ctx, state.database, processes.Instance{

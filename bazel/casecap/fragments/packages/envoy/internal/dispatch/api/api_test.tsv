@@ -3818,7 +3818,6 @@
 ["TestTheAnsweredQuestionsOfOtherProjectsAreReadOffTheirNodes"]	300
 ["TestTheAnswerersSearchNamesNoSearchOnItsRequestLine"]	300
 ["TestTheAnswersListHoldsADeclineForEachSessionItReached"]	300
-["TestTheAnswersReadIsTimedAsTheAccessLogTimesIt"]	300
 ["TestTheAnswersReadNamesThePersonalTokenAnAnswerWasMadeThrough"]	300
 ["TestTheAnswersReadRecordsTheRowsTheDoneViewDraws"]	300
 ["TestTheApprovalGateReadsAStoredListWithoutTheDecisionsStep"]	300
@@ -4399,7 +4398,6 @@
 ["TestTheV1AskAnswersKeepTheirBytes"]	300
 ["TestTheV1ConditionalReadsAnswerAnETagAndA304"]	300
 ["TestTheV1StreamFlushesThroughItsSuccessorLink"]	300
-["TestTheV2AnswersReadIsTimedToo"]	300
 ["TestTheV2AuthorityGateHoldsANamedSessionToTheCallersOwn"]	300
 ["TestTheV2AuthorityGateHoldsEachDeclaredValue"]	300
 ["TestTheV2CIReconcilePassesReadTheirWindowAndTheTablesNewestPass"]	300

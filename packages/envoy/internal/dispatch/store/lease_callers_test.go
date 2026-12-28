@@ -24,74 +24,33 @@ func reserveLeaseCallers(t *testing.T, callers *LeaseCallers, count int) []strin
 	return names
 }
 
-// A default all-role lease pool has one connection for each declared caller.
-func TestTheLeasePoolIsCompleteOnlyAtOneCallerPerConnection(t *testing.T) {
+func TestTheLeasePoolIsCompleteOnlyAtTheCallersItsRolesCount(t *testing.T) {
 	t.Parallel()
-	declared := make([]string, LeasePoolSize)
-	for i := range declared {
-		declared[i] = "caller " + strconv.Itoa(i)
-	}
-	for _, count := range []int{LeasePoolSize - 1, LeasePoolSize, LeasePoolSize + 1} {
-		t.Run(strconv.Itoa(count), func(t *testing.T) {
-			callers := NewLeaseCallers(roles.All)
-			names := reserveLeaseCallers(t, callers, count)
-			err := callers.Complete(declared)
-			if (err == nil) != (count == len(declared)) {
-				t.Fatalf("Complete with %d reservations and %d declared: %v", count, len(declared), err)
+	for _, set := range []roles.Set{roles.All, roles.Of(roles.Worker), roles.Of(roles.API, roles.Rooms)} {
+		counted := LeaseCallersFor(set)
+		for _, reserved := range []int{counted - 1, counted, counted + 1} {
+			if reserved < 0 {
+				continue
 			}
-			if err != nil {
-				checkLeaseRefusal(t, err, roles.All, names, declared)
-			}
-		})
-	}
-}
-
-func TestCompleteRefusesReservationsThatDifferFromTheDeclaredCallers(t *testing.T) {
-	t.Parallel()
-	set := roles.Of(roles.API, roles.Rooms)
-	for _, tc := range []struct {
-		name               string
-		reserved, declared []string
-		missing, extra     []string
-	}{
-		{name: "reordered", reserved: []string{"renewal", "hold"}, declared: []string{"hold", "renewal"}},
-		{name: "duplicate declaration", reserved: []string{"hold"}, declared: []string{"hold", "hold"}},
-		{name: "missing", reserved: []string{"hold"}, declared: []string{"hold", "renewal"}, missing: []string{"renewal"}},
-		{name: "extra", reserved: []string{"hold", "cleanup"}, declared: []string{"hold"}, extra: []string{"cleanup"}},
-		{name: "substitution", reserved: []string{"hold", "cleanup"}, declared: []string{"hold", "renewal"}, missing: []string{"renewal"}, extra: []string{"cleanup"}},
-		{name: "empty"},
-		{name: "nothing declared", reserved: []string{"cleanup"}, extra: []string{"cleanup"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			callers := NewLeaseCallers(set)
-			if len(tc.reserved) != 0 {
-				if _, err := callers.ForAll(tc.reserved...); err != nil {
-					t.Fatalf("reserve %q: %v", tc.reserved, err)
+			t.Run(fmt.Sprintf("%s/%d", set, reserved), func(t *testing.T) {
+				callers := NewLeaseCallers(set)
+				names := reserveLeaseCallers(t, callers, reserved)
+				err := callers.Complete()
+				if reserved == counted {
+					if err != nil {
+						t.Fatalf("Complete with the %d callers the roles count: %v", counted, err)
+					}
+					return
 				}
-			}
-			err := callers.Complete(tc.declared)
-			if len(tc.missing)+len(tc.extra) == 0 {
-				if err != nil {
-					t.Errorf("Complete refused matching sets: %v", err)
+				if err == nil {
+					t.Fatalf("Complete accepted %d callers where the roles count %d", reserved, counted)
 				}
-				return
-			}
-			checkLeaseRefusal(t, err, set, tc.reserved, tc.declared,
-				fmt.Sprintf("missing: %q", tc.missing), fmt.Sprintf("undeclared: %q", tc.extra))
-		})
-	}
-}
-
-func checkLeaseRefusal(t *testing.T, err error, set roles.Set, reserved, declared []string, parts ...string) {
-	t.Helper()
-	parts = append(parts, fmt.Sprintf("roles %s", set),
-		fmt.Sprintf("%d reserved, %d declared", len(reserved), len(declared)), fmt.Sprintf("reserved: %q", reserved))
-	if err == nil {
-		t.Fatalf("Complete accepted %q with declared callers %q", reserved, declared)
-	}
-	for _, part := range parts {
-		if !strings.Contains(err.Error(), part) {
-			t.Errorf("refusal %q does not contain %q", err, part)
+				for _, part := range []string{fmt.Sprintf("roles %s:", set), fmt.Sprintf("%d reserved, %d counted", reserved, counted), fmt.Sprintf("reserved: %q", names)} {
+					if !strings.Contains(err.Error(), part) {
+						t.Errorf("refusal %q does not contain %q", err, part)
+					}
+				}
+			})
 		}
 	}
 }

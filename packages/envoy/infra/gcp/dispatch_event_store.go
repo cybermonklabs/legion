@@ -89,8 +89,8 @@ func dispatchEventStoreSecretData(store *DispatchEventStoreArgs, dispatch string
 	return data
 }
 
-func dispatchEventStoreEnv(store *DispatchEventStoreArgs, dispatch, secretName string, runsAPI, runsWorker bool) corev1.EnvVarArray {
-	reads := (runsAPI || runsWorker) && store.ReadUser != nil
+func dispatchEventStoreEnv(store *DispatchEventStoreArgs, dispatch, secretName string, runsWorker bool) corev1.EnvVarArray {
+	reads := store.ReadUser != nil
 	if !runsWorker && !reads {
 		return nil
 	}

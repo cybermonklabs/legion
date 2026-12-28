@@ -193,7 +193,7 @@ func TestBM25CountFillSharesLeaseAndResumes(t *testing.T) {
 	})
 	fake := clocktest.New(fillClockStart)
 	leases := sweepLeases(t, database)
-	holder, releaseHolder := holdSearchFillLease(t, database, bm25CountsFillLease, "BM25 counts lease test")
+	holder, releaseHolder := holdSearchFillLease(t, database, BM25CountsFillLease, "BM25 counts lease test")
 	fillCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	returned := make(chan struct{})
@@ -244,7 +244,7 @@ func TestBM25CountFillDoneTakesNoLease(t *testing.T) {
 		searchItemsSQL(`update search_items_bm25_terms_fill set kind = '', id = '', done = true, completed_at = now()`),
 	})
 	leases := sweepLeases(t, database)
-	holder, releaseHolder := holdSearchFillLease(t, database, bm25CountsFillLease, "BM25 counts done test")
+	holder, releaseHolder := holdSearchFillLease(t, database, BM25CountsFillLease, "BM25 counts done test")
 	fake := clocktest.New(fillClockStart)
 	fillCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -441,7 +441,8 @@ func TestTheSearchWordCountsLoopWaitsOnAnEmptyListAndFillsALaterRelist(t *testin
 	}
 }
 
-// The row before the cursor stands for the batch that the holder committed.
+// The row before the cursor stands for the batch that the holder committed, and its count of alpha
+// is one that no walk from the start would give.
 func TestASearchWordCountsWalkASiblingHoldsGoesOnFromItsCursorOnceTheLeaseIsFree(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -452,6 +453,7 @@ func TestASearchWordCountsWalkASiblingHoldsGoesOnFromItsCursorOnceTheLeaseIsFree
 			insert into search_items (kind, id, project_key, written_at, node_kind, node_id, text, search)
 			values ('issue', 'HELDW-1', 'HELDW', now(), 'issue', 'HELDW-1', 'alpha beta', 'alpha beta'::tsvector),
 			       ('issue', 'HELDW-2', 'HELDW', now(), 'issue', 'HELDW-2', 'beta', 'beta'::tsvector)`),
+		searchItemsSQL(`update search_word_counts set items = 5 where project_key = 'HELDW' and word = 'alpha'`),
 	})
 	requireCounts := func(when string, wantListed bool, want map[string]int64) {
 		t.Helper()
@@ -466,11 +468,11 @@ func TestASearchWordCountsWalkASiblingHoldsGoesOnFromItsCursorOnceTheLeaseIsFree
 			t.Fatalf("%s HELDW has listed=%v and counts %v, want listed=%v and %v", when, listed, words, wantListed, want)
 		}
 	}
-	committed := map[string]int64{"alpha": 1, "beta": 1}
+	committed := map[string]int64{"alpha": 5, "beta": 1}
 	requireCounts("before the walk", true, committed)
 
 	leases := sweepLeases(t, database)
-	holder, releaseHolder := holdSearchFillLease(t, database, searchWordCountsFillLease, "search word counts lease test")
+	holder, releaseHolder := holdSearchFillLease(t, database, SearchWordCountsFillLease, "search word counts lease test")
 	fake := clocktest.New(fillClockStart)
 	walkCtx, stopWalk := context.WithCancel(ctx)
 	returned := make(chan struct{})
@@ -495,5 +497,5 @@ func TestASearchWordCountsWalkASiblingHoldsGoesOnFromItsCursorOnceTheLeaseIsFree
 	}
 	fake.Set(armed[0])
 	fake.AwaitArmed(t, "the walk's wait after its walk", 1)
-	requireCounts("after the lease is free", false, map[string]int64{"alpha": 1, "beta": 2})
+	requireCounts("after the lease is free", false, map[string]int64{"alpha": 5, "beta": 2})
 }

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 	"github.com/sjawhar/envoy/internal/testport"
 )
@@ -111,6 +112,9 @@ func TestADocumentSocketRefusesEachCredentialItDoesNotAdmit(t *testing.T) {
 	served := newDocumentSocketTokenRig(t, time.Hour, nil, verifyingServiceAccounts, withBrokerTokenServer)
 	served.createSpec(t)
 	door := openedDoor(t, served.server, served.artifactID, served.cookie)
+	otherServers := []*httptest.Server{
+		served.serverOf(t, roles.Of(roles.Rooms)), served.serverOf(t, roles.Of(roles.Rooms, roles.Worker)),
+	}
 	broker := served.broker
 	caller := newBrokerCaller(t)
 	writer := mintPersonalToken(t, served.tokens.handler, brokerTestPerson, "a writer", []string{model.ScopePerson}).Token
@@ -263,31 +267,41 @@ func TestADocumentSocketRefusesEachCredentialItDoesNotAdmit(t *testing.T) {
 		}, status: http.StatusUnauthorized, code: "UNAUTHORIZED"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			headers := row.headers(t)
-			answer := row.door.knock(t, headers)
-			if row.status == http.StatusSwitchingProtocols {
-				if !answer.opened || answer.header.Get(docs.ProcessHeader) != row.door.process {
-					t.Fatalf("the upgrade answered %d %s with process %q, want 101 naming %q", answer.status, answer.body, answer.header.Get(docs.ProcessHeader), row.door.process)
-				}
-				return
-			}
-			if answer.opened {
-				t.Fatalf("the socket opened (%d), want the upgrade refused %d %s", answer.status, row.status, row.code)
-			}
-			var refusal refusalAnswer
-			if err := json.Unmarshal([]byte(answer.body), &refusal); err != nil || answer.status != row.status || refusal.Code != row.code {
-				t.Errorf("answered %d %s, want %d %s as JSON", answer.status, strings.TrimSpace(answer.body), row.status, row.code)
-			}
-			if named := answer.header.Get(docs.ProcessHeader); named != row.door.process {
-				t.Errorf("the refusal names the process %q in %s, want %q, the one this server's document service named on its 101", named, docs.ProcessHeader, row.door.process)
-			}
-			for _, credential := range credentialsIn(headers) {
-				if strings.Contains(answer.body, credential) {
-					t.Errorf("the refusal repeats the credential %q the upgrade carried: %s", credential, answer.body)
+			doors := []socketDoor{row.door}
+			if path, ok := strings.CutPrefix(row.door.url, served.server.URL); ok {
+				for _, server := range otherServers {
+					at := row.door
+					at.url = server.URL + path
+					doors = append(doors, at)
 				}
 			}
-			if row.retryAfter != "" && answer.header.Get("Retry-After") != row.retryAfter {
-				t.Errorf("Retry-After = %q, want %q, the bucket's refill in whole seconds", answer.header.Get("Retry-After"), row.retryAfter)
+			for _, at := range doors {
+				headers := row.headers(t)
+				answer := at.knock(t, headers)
+				if row.status == http.StatusSwitchingProtocols {
+					if !answer.opened || answer.header.Get(docs.ProcessHeader) != at.process {
+						t.Fatalf("the upgrade at %s answered %d %s with process %q, want 101 naming %q", at.url, answer.status, answer.body, answer.header.Get(docs.ProcessHeader), at.process)
+					}
+					continue
+				}
+				if answer.opened {
+					t.Fatalf("the socket at %s opened (%d), want the upgrade refused %d %s", at.url, answer.status, row.status, row.code)
+				}
+				var refusal refusalAnswer
+				if err := json.Unmarshal([]byte(answer.body), &refusal); err != nil || answer.status != row.status || refusal.Code != row.code {
+					t.Errorf("%s answered %d %s, want %d %s as JSON", at.url, answer.status, strings.TrimSpace(answer.body), row.status, row.code)
+				}
+				if named := answer.header.Get(docs.ProcessHeader); named != at.process {
+					t.Errorf("the refusal names the process %q in %s, want %q, the one this server's document service named on its 101", named, docs.ProcessHeader, at.process)
+				}
+				for _, credential := range credentialsIn(headers) {
+					if strings.Contains(answer.body, credential) {
+						t.Errorf("the refusal repeats the credential %q the upgrade carried: %s", credential, answer.body)
+					}
+				}
+				if row.retryAfter != "" && answer.header.Get("Retry-After") != row.retryAfter {
+					t.Errorf("Retry-After = %q, want %q, the bucket's refill in whole seconds", answer.header.Get("Retry-After"), row.retryAfter)
+				}
 			}
 		})
 	}

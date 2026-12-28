@@ -88,6 +88,8 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 			stopIntakes = stop
 			if appCtx.GitHub() != nil {
 				runner.recordJob(jobDeliveryIntakes)
+			} else {
+				runner.recordJob(jobCIRecordWatch)
 			}
 		}
 		stopLegionIntake := func() {}

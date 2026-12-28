@@ -58,7 +58,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
-	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -429,12 +428,6 @@ type Deps struct {
 	// every access line this package writes charges: the table's routes (routeHandler), the
 	// document socket and the live socket. Nil charges nothing, as this package's tests run.
 	Shares *accesslog.Shares
-	// AnswersLatency times each answers read this process serves, GET
-	// /api/v1/agents/{session_id}/answers and GET /api/v2/agents/{session_id}/answers alike
-	// (sessionAnswersRoute, sessionAnswersV2Route), from the moment it enters the route's handler
-	// chain, as the access-log line times it (routeHandler), for the BM25 counts fill's pause,
-	// which shares it (RunBM25CountsFill); nil times none.
-	AnswersLatency *sessionanswers.Latency
 	// DashboardEntry is the entry chunk (`/assets/index-*.js`) of the dashboard build this process
 	// serves, "" when it serves none; GET /api/v1/dashboard/builds answers it as serving, and GET
 	// /api/v2/dashboard-builds marks the build whose entry it is as serving.
@@ -472,7 +465,7 @@ type Deps struct {
 	// test-hook call's timeout and its poll (testHookFanout.call), the moment each agent-state
 	// cutoff is judged against (parseAgentStateCutoff refuses a cutoff that stands more than
 	// agentStateCutoffSkew ahead of this clock's reading) and the time each access-log line records
-	// (accesslog.HandlerOn), which a test hands AnswersLatency's clock too. A test that hands the
+	// (accesslog.HandlerOn). A test that hands the
 	// server a fake standing at another moment than the wall clock therefore sends its marks from
 	// that fake. This clock also runs the keyed run bound (IdempotencyRunLimit), the claim,
 	// settlement and release bookkeeping bounds (claimRequestKey, settleRequestKey,
@@ -763,9 +756,6 @@ type DepsInput struct {
 	Metrics *metrics.Registry
 	// Shares is the process's ledger of each caller's database time; see Deps.Shares.
 	Shares *accesslog.Shares
-	// AnswersLatency times the answers reads for the BM25 counts fill's pause; see
-	// Deps.AnswersLatency.
-	AnswersLatency *sessionanswers.Latency
 	// DashboardEntry is this process's dashboard entry chunk; see Deps.DashboardEntry.
 	DashboardEntry string
 	// BuildCommit is the commit this process was built from; see Deps.BuildCommit.
@@ -953,7 +943,6 @@ func NewDeps(input DepsInput) (Deps, error) {
 		DispatchChecks:               input.DispatchChecks,
 		Metrics:                      input.Metrics,
 		Shares:                       input.Shares,
-		AnswersLatency:               input.AnswersLatency,
 		DashboardEntry:               input.DashboardEntry,
 		BuildCommit:                  input.BuildCommit,
 		QuestionMapETagKeys:          input.QuestionMapETagKeys,
@@ -1439,10 +1428,8 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	if lifetime == nil {
 		panic("api.Register: the lifetime parameter is required: it is the context that ends the delivery hub, the event stream relay and every live socket (a test passes t.Context())")
 	}
+	deps.ProcessRoles = cmp.Or(deps.ProcessRoles, roles.All)
 	set := deps.ProcessRoles
-	if set == 0 {
-		set = roles.All
-	}
 	memory := memorybudget.Limit()
 	s := &server{
 		deps: deps, lifetime: lifetime, telemetry: deps.Telemetry,
@@ -1651,13 +1638,6 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 		// line, so the line records the 304 a reader holding that tag is answered
 		// (conditional_reads.go).
 		served = tagAnswers(served)
-	}
-	if name := route.Method + " " + route.Pattern; (name == sessionAnswersRoute || name == sessionAnswersV2Route) && s.deps.AnswersLatency != nil {
-		// Just inside the access-log line, so the time of an answers read the BM25 counts fill
-		// pauses on is the time the line records for it, every layer of the chain included. The
-		// line is timed on the server's clock, which a test hands the Latency too, so the two read
-		// one clock.
-		served = timedAnswersReads(s.deps.AnswersLatency, served)
 	}
 	served = accesslog.HandlerFuncOn(route.Pattern, served, s.clock(), s.deps.Logger, s.deps.Shares)
 	// Just outside the access-log line, so the request's time on authentication is observed as

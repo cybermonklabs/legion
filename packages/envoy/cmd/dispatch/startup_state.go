@@ -31,7 +31,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
-	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
@@ -60,10 +59,9 @@ type startupState struct {
 	observer     *accesslog.Observer
 	registration *processes.Registration
 
-	runner          jobRunner
-	leaseCallers    *store.LeaseCallers
-	leases          bootLeases
-	declaredCallers []string
+	runner       jobRunner
+	leaseCallers *store.LeaseCallers
+	leases       bootLeases
 
 	natsClient     *bus.Client
 	presence       *streamPresence
@@ -97,7 +95,6 @@ type startupState struct {
 	embedder               embed.Embedder
 	gitHubCalls            *githubrate.Counter
 	githubRatePublications *metrics.Counter
-	answersLatency         *sessionanswers.Latency
 	built                  routes.AppContextOptions
 	met                    *metrics.Registry
 	shares                 *accesslog.Shares

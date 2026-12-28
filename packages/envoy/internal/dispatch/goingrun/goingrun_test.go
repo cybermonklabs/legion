@@ -83,6 +83,53 @@ func TestFollowUpRequiresTheOwnersLatestEndedRun(t *testing.T) {
 	}
 }
 
+func TestTheSweepDeletesALongConversationInSteps(t *testing.T) {
+	t.Parallel()
+	pool := storetest.Open(t).Pool
+	const oldest = "00000000-0000-4000-8000-000000000001"
+	execTest(t, pool, `
+		with ids as (
+			select n, ('00000000-0000-4000-8000-' || lpad(n::text, 12, '0'))::uuid as id from generate_series(1, $1::int) n
+		)
+		insert into going_runs (id, author_login, words, state, conversation_id, continues, created_at)
+		select run.id, 'alice', 'Pelicans in spring', 'done', first.id, before.id, now() - interval '9 days' + run.n * interval '1 second'
+		from ids run join ids first on first.n = 1 left join ids before on before.n = run.n - 1
+	`, sweptRunsAtOnce+1)
+	count := func(query string) int {
+		t.Helper()
+		var n int
+		if err := pool.QueryRow(t.Context(), query).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	const left, gone = `select count(*) from going_runs`, `select count(*) from graph_nodes where kind = 'interaction' and state = 'gone'`
+
+	writer, err := pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Rollback(t.Context())
+	if _, err := writer.Exec(t.Context(), `select from going_runs where id = $1 for update`, oldest); err != nil {
+		t.Fatal(err)
+	}
+	if err := Sweep(t.Context(), pool); err != nil {
+		t.Fatalf("sweep while a writer holds the oldest run: %v", err)
+	}
+	if runs, nodes := count(left), count(gone); runs != 1 || nodes != sweptRunsAtOnce {
+		t.Fatalf("a sweep stopped at the oldest run left %d runs and %d gone nodes, want 1 and %d", runs, nodes, sweptRunsAtOnce)
+	}
+	if err := writer.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := Sweep(t.Context(), pool); err != nil {
+		t.Fatalf("sweep the rest: %v", err)
+	}
+	if runs, nodes := count(left), count(gone); runs != 0 || nodes != sweptRunsAtOnce+1 {
+		t.Fatalf("the next sweep left %d runs and %d gone nodes, want none and %d", runs, nodes, sweptRunsAtOnce+1)
+	}
+}
+
 func TestAnExpiredRunLeaseCanBeTakenOver(t *testing.T) {
 	t.Parallel()
 	pool := storetest.Open(t).Pool

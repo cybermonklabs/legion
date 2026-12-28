@@ -32,18 +32,18 @@ func TestEachJobStartsOnlyInTheRolesOfItsRow(t *testing.T) {
 		"listener hub", "room sync", "schema installer", "startup announcer", "pprof", "NATS stream presence",
 		"GitHub call receipts", "caller shares", "GitHub rate publisher",
 	}
-	api := []string{"sign-in discovery", "service token discovery", "keyword fill", "BM25 counts fill", "GitHub snippet evictions", "comment list warm-up"}
+	api := []string{"sign-in discovery", "service token discovery", "GitHub snippet evictions", "comment list warm-up"}
 	rooms := []string{"schema admission"}
 	rate := []string{"GitHub rate reading"}
 	worker := []string{
-		"outbox publisher", "embedding queue", "meaning vectors fill",
-		"meaning vector index build", "search items worker", "file text extractor", "search word counts walk", "search index build", "index retirement",
+		"keyword fill", "outbox publisher", "embedding queue", "meaning vectors fill",
+		"meaning vector index build", "search items worker", "file text extractor", "search counts", "search index build", "index retirement",
 		"merge window journal prune",
 		"settlement resumption", "term statistics refresh", "task progress reconciliation", "reference excerpt reconciliation",
 		"compaction sweep", "display tree fill", "HNSW freeze", "edit notices", "block index reconciliation", "decision step",
 		"refs forms reconciliation", "issue ask repair", "GitHub reads copy", "webhook redelivery sweep", "CI reconcile",
 		"CI verify", "kept backlink counts", "merge-state reads", "merge window reconcile", "merge window", "merge bot", "merge-group cancel", "architecture import",
-		"delivery reconcile", "deploy fan-out", "push sender", "delivery intakes", "Legion state intake", "search coverage counts",
+		"delivery reconcile", "deploy fan-out", "push sender", "delivery intakes", "CI record watch", "Legion state intake", "search coverage counts",
 		"suggestion outcome sweep", "check states settler", "Legion facts", "maintenance sweep", "delivery resume",
 		"registry prune", "event store migrations", "deferred index migrations", "boot repairs", "CI intake", "private projects",
 		"search upkeep", "search upkeep recount",
@@ -82,23 +82,30 @@ func TestEachJobStartsOnlyInTheRolesOfItsRow(t *testing.T) {
 	}
 }
 
+func bootLeaseCallers(t *testing.T, set roles.Set) []string {
+	t.Helper()
+	callers := store.NewLeaseCallers(set)
+	if _, err := reserveBootLeases(set, callers); err != nil {
+		t.Fatalf("reserve the lease callers of %s: %v", set, err)
+	}
+	if err := callers.Complete(); err != nil {
+		t.Fatal(err)
+	}
+	return callers.Reserved()
+}
+
 func TestTheDeclaredCallersOfEachRoleSetAreTheStoresCount(t *testing.T) {
 	t.Parallel()
 	for _, set := range nonemptyRoleSets {
 		t.Run(set.String(), func(t *testing.T) {
-			callers := leaseCallersOf(set)
-			if want := store.LeaseCallersFor(set); len(callers) != want {
-				t.Errorf("declared %d lease callers, store budgets %d: %q", len(callers), want, callers)
-			}
-			if set == roles.All && len(callers) != store.LeasePoolSize {
-				t.Errorf("all declares %d callers, store.LeasePoolSize = %d", len(callers), store.LeasePoolSize)
-			}
-			seen := make(map[string]bool, len(callers))
-			for _, caller := range callers {
-				if seen[caller] {
-					t.Errorf("caller %q declared twice", caller)
+			var declared []string
+			for _, job := range jobs {
+				if set&job.roles != 0 {
+					declared = append(declared, job.callers...)
 				}
-				seen[caller] = true
+			}
+			if reserved := bootLeaseCallers(t, set); !slices.Equal(reserved, declared) {
+				t.Errorf("the boot reserves %q, the job table declares %q", reserved, declared)
 			}
 		})
 	}

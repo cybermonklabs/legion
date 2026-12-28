@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -55,6 +56,7 @@ type documentSocketTokenRig struct {
 	documents       *docs.Service
 	cookie          *http.Cookie
 	api             http.Handler
+	deps            Deps
 	server          *httptest.Server
 	sockets         *servedSockets
 	artifactID      string
@@ -132,6 +134,7 @@ func newDocumentSocketTokenRig(t *testing.T, check time.Duration, fake *clocktes
 	}
 	deps.LiveSocketClock = clocktest.Held()
 	deps.LiveSocketPingClock = clocktest.Held()
+	rig.deps = deps
 	mux := http.NewServeMux()
 	rig.served = register(mux, t.Context(), deps)
 	testcleanup.Add(t, func() { waitBackgroundOf(t, rig.served) })
@@ -149,6 +152,18 @@ func newDocumentSocketTokenRig(t *testing.T, check time.Duration, fake *clocktes
 		t.Fatalf("parse the session cookie: %v", err)
 	}
 	return rig
+}
+
+func (rig *documentSocketTokenRig) serverOf(t *testing.T, set roles.Set) *httptest.Server {
+	t.Helper()
+	deps := rig.deps
+	deps.ProcessRoles = set
+	mux := http.NewServeMux()
+	served := register(mux, t.Context(), deps)
+	testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
+	server := httptest.NewServer(mux)
+	testcleanup.Add(t, server.Close)
+	return server
 }
 
 func (rig *documentSocketTokenRig) createSpec(t *testing.T) {

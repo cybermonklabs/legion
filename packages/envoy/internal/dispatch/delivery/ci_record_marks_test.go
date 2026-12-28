@@ -610,7 +610,7 @@ func (r *recordWatchRig) bucketConsumers() []string {
 func (r *recordWatchRig) watchHolder() string {
 	r.t.Helper()
 	var holder string
-	err := r.pool.QueryRow(r.ctx, `select holder::text from duty_holds where name = $1 and expires_at > now()`, ciRecordWatchHoldName).Scan(&holder)
+	err := r.pool.QueryRow(r.ctx, `select holder::text from duty_holds where name = $1 and expires_at > now()`, CIRecordWatchHoldName).Scan(&holder)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ""
 	}
@@ -668,6 +668,39 @@ func TestAWatchOnlyReplicaDoesNotBlockAKeyedReplicaFromDelivery(t *testing.T) {
 		if head != watchH2 || state != event["state"] {
 			t.Fatalf("after the %s envelope acme/tools#91 is %s at %.7s, want %s at %.7s", event["action"], state, head, event["state"], watchH2)
 		}
+	}
+}
+
+func TestAStandbyWatchesTheCIRecordsOnceTheHoldLapses(t *testing.T) {
+	t.Parallel()
+	logs := captureIntakeLogs(t)
+	r := newRecordWatchRig(t, testnats.URL(t))
+	r.openBucket()
+	const dead = "00000000-0000-4000-8000-00000000dead"
+	if _, err := r.pool.Exec(r.ctx, `insert into duty_holds (name, holder, expires_at) values ($1, $2, now() + interval '1 hour')`,
+		CIRecordWatchHoldName, dead); err != nil {
+		t.Fatalf("give the watch's hold to a process that ended: %v", err)
+	}
+	clearMarks(t, r.ctx, r.pool)
+	r.startWatchOnly(r.pool, r.url)
+	waitFor(t, func() bool {
+		return slices.ContainsFunc(logs(), func(line map[string]any) bool {
+			return line["name"] == CIRecordWatchHoldName && strings.HasSuffix(fmt.Sprint(line["msg"]), "standing by")
+		})
+	}, func() string { return "the process never stood by for the watch's hold" })
+	if attached := r.attaches.Load(); attached != 0 {
+		t.Fatalf("the standby attached the watch %d times while another process held it, want none", attached)
+	}
+	r.record(watchedPull, watchH1, "job-a", 901, "completed", "success")
+	if _, err := r.pool.Exec(r.ctx, `update duty_holds set expires_at = now() where name = $1`, CIRecordWatchHoldName); err != nil {
+		t.Fatalf("lapse the hold: %v", err)
+	}
+	r.awaitAttaches(1)
+	if holder := r.watchHolder(); holder == "" || holder == dead {
+		t.Fatalf("the watch's hold is with %q once it lapsed, want the standby", holder)
+	}
+	if marks := marksByIssue(t, r.ctx, r.pool); marks[marksIssue] == 0 || marks[marksLinked] == 0 {
+		t.Fatalf("the standby's watch left the marks %v, want ACME-1 and ACME-2 marked for the write made before it", marks)
 	}
 }
 

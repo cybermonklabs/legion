@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  Dispatch's keyword fill and BM25 counts fill run in the processes whose `DISPATCH_ROLES` include
+  `worker`, and no longer in those with `api`. The BM25 counts fill now pauses as the keyword fill
+  does: while at least `DISPATCH_TEXT_FILL_PAUSE_BACKENDS` other clients of the database are in a
+  transaction. It paused before while its own process answered the answers route slowly. The BM25
+  counts fill and the search word counts' walk are one job, `search counts`, on one lease caller.
+  `api` and `api,rooms` have no lease callers any more, three fewer; `worker` has 50, two more; and
+  a process with `all` has 50 and opens up to 142 connections to Postgres, one fewer. A deployment
+  that sets `DISPATCH_POOL_SIZE_LEASES` for `worker` below 50 must raise it, since the server
+  refuses to start below the callers of its roles. An `api` process no longer counts as a user of
+  its embedder, so workers with a new embedder start with it while earlier `api` processes run.
+time: 2026-12-28T02:15:00Z
+custom:
+  Issue: INFRA-7369

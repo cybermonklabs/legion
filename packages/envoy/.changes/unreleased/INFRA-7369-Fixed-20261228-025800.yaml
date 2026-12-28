@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Dispatch's maintenance pass deletes the runs of an expired command-bar conversation 100 at a time,
+  each step in a transaction of its own. Before, a conversation whose runs could not all be deleted
+  before the pass's cutoff was never deleted. The job log of a server without a GitHub App key names
+  the job `CI record watch`, whose hold is `dispatch-ci-record-watch`.
+time: 2026-12-28T02:58:00Z
+custom:
+  Issue: INFRA-7369

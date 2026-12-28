@@ -218,12 +218,13 @@ func TestTheWindowReadsTheChecksTheServingViewHolds(t *testing.T) {
 			if serving {
 				cieventstest.ServeForTest(t, pool)
 			}
-			if _, err := pool.Exec(ctx, `insert into pull_request_window_checks (repo, number, head_sha, settlement, failed_checks)
-				select repo, 11, 'h11', settlement, failed_checks from pull_request_window_checks where number = 7`); err != nil {
+			if _, err := pool.Exec(ctx, `insert into pull_request_window_checks (repo, number, head_sha, settlement, failed_checks, unread)
+				select repo, 11, 'h11', jsonb_set(settlement, '{check_runs}', settlement->'check_runs' || '[{"name":"unit","id":10,"conclusion":"success"}]'), failed_checks, true
+				from pull_request_window_checks where number = 7`); err != nil {
 				t.Fatal(err)
 			}
 			for number, head := range map[int]string{7: "h1", 11: "h11"} {
-				view := windowViewOf(windowRecord(1, windowRecordRun{"lint", int64(number), "failure"}))
+				view := windowViewOf(windowRecord(1, windowRecordRun{"lint", int64(number), "failure"}, windowRecordRun{"unit", int64(100 + number), "success"}))
 				view.Evidence = mustWindowEvidence(t, ctx, pool, head)
 				if wrote, err := recordWindowObservation(ctx, pool, "acme/widgets", number, head, view, nil); err != nil || !wrote {
 					t.Fatalf("record the event projection of #%d: wrote=%t err=%v", number, wrote, err)
@@ -234,27 +235,30 @@ func TestTheWindowReadsTheChecksTheServingViewHolds(t *testing.T) {
 			}
 
 			type checks struct {
-				Head   string
-				Failed []string
-				Unread bool
+				Head           string
+				Failed, Passed []string
+				Unread         bool
 			}
-			rows, err := pool.Query(ctx, `select number, head_sha, failed_checks, unread from pull_request_serving_window_checks where repo = 'acme/widgets'`)
+			rows, err := pool.Query(ctx, `select number, head_sha, failed_checks,
+				array(select run->>'name' from jsonb_array_elements(settlement->'check_runs') run where run->>'conclusion' = 'success' order by 1), unread
+				from pull_request_serving_window_checks where repo = 'acme/widgets'`)
 			if err != nil {
 				t.Fatal(err)
 			}
 			want := map[int]checks{3: {Unread: true}, 7: {Unread: true}, 11: {Unread: true}}
-			held := 0
+			held, passed := 0, 0
 			var number int
 			var row checks
-			if _, err := pgx.ForEachRow(rows, []any{&number, &row.Head, &row.Failed, &row.Unread}, func() error {
+			if _, err := pgx.ForEachRow(rows, []any{&number, &row.Head, &row.Failed, &row.Passed, &row.Unread}, func() error {
 				want[number] = row
 				held++
+				passed += len(row.Passed)
 				return nil
 			}); err != nil {
 				t.Fatal(err)
 			}
-			if wantHeld := map[bool]int{false: 2, true: 1}[serving]; held != wantHeld {
-				t.Fatalf("the serving view holds %d rows, want %d: %+v", held, wantHeld, want)
+			if wantHeld := map[bool]int{false: 2, true: 1}[serving]; held != wantHeld || passed != 1 {
+				t.Fatalf("the serving view holds %d rows with %d passed checks, want %d rows with one: %+v", held, passed, wantHeld, want)
 			}
 
 			read, err := ReadWindow(ctx, pool, "acme/widgets")
@@ -263,10 +267,10 @@ func TestTheWindowReadsTheChecksTheServingViewHolds(t *testing.T) {
 			}
 			got := map[int]checks{}
 			for _, p := range read.PullRequests {
-				got[p.Head.Number] = checks{p.Facts.ChecksHead, p.Facts.FailedChecks, slices.Contains(p.Facts.Unread, mergewindow.UnreadChecks)}
+				got[p.Head.Number] = checks{p.Facts.ChecksHead, p.Facts.FailedChecks, p.Facts.PassedChecks, slices.Contains(p.Facts.Unread, mergewindow.UnreadChecks)}
 			}
 			for number, view := range want {
-				if read := got[number]; read.Head != view.Head || !slices.Equal(read.Failed, view.Failed) || read.Unread != view.Unread {
+				if read := got[number]; read.Head != view.Head || !slices.Equal(read.Failed, view.Failed) || !slices.Equal(read.Passed, view.Passed) || read.Unread != view.Unread {
 					t.Errorf("the window reads the checks of #%d as %+v, the serving view holds %+v", number, read, view)
 				}
 			}

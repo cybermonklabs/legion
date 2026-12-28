@@ -358,7 +358,7 @@ func TestIntakesWithoutTheAppStartOnlyTheCIRecordWatch(t *testing.T) {
 	}
 	testwait.Until(t, "only the CI record watch to take its hold", func() (string, bool) {
 		holds := held()
-		return holds, holds == ciRecordWatchHoldName
+		return holds, holds == CIRecordWatchHoldName
 	})
 	if !slices.Equal(connected, []string{ciRecordWatchConnectionName}) {
 		t.Errorf("without the app: connections %v; want only %q", connected, ciRecordWatchConnectionName)

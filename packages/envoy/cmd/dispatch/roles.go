@@ -34,19 +34,18 @@ const (
 	jobGitHubRatePublisher
 	jobSignIn
 	jobServiceTokens
-	jobKeywordFill
-	jobBM25CountsFill
 	jobGitHubSnippetEvictions
 	jobCommentListWarm
 	jobSchemaAdmission
 	jobGitHubRateReading
+	jobKeywordFill
 	jobOutboxPublisher
 	jobEmbeddingQueue
 	jobMeaningVectorsFill
 	jobMeaningVectorIndexBuild
 	jobSearchItemsWorker
 	jobFileTextExtractor
-	jobSearchWordCountsWalk
+	jobSearchCounts
 	jobSearchIndexBuild
 	jobIndexRetirement
 	jobMergeWindowJournalPrune
@@ -77,6 +76,7 @@ const (
 	jobDeployFanOut
 	jobPushSender
 	jobDeliveryIntakes
+	jobCIRecordWatch
 	jobLegionIntake
 	jobSearchCoverageCounts
 	jobSearchUpkeep
@@ -117,19 +117,18 @@ var jobs = [...]struct {
 	jobGitHubRatePublisher:            {"GitHub rate publisher", roles.All, nil, nil},
 	jobSignIn:                         {"sign-in discovery", apiRole, nil, nil},
 	jobServiceTokens:                  {"service token discovery", apiRole, nil, nil},
-	jobKeywordFill:                    {"keyword fill", apiRole, textversions.LeaseCallers(), []string{"search-text-versions-fill"}},
-	jobBM25CountsFill:                 {"BM25 counts fill", apiRole, []string{"BM25 counts fill"}, []string{"search-items-fill"}},
 	jobGitHubSnippetEvictions:         {"GitHub snippet evictions", apiRole, nil, nil},
 	jobCommentListWarm:                {"comment list warm-up", apiRole, nil, nil},
 	jobSchemaAdmission:                {"schema admission", roomsRole, nil, nil},
 	jobGitHubRateReading:              {"GitHub rate reading", apiRole | workerRole, nil, nil},
+	jobKeywordFill:                    {"keyword fill", workerRole, textversions.LeaseCallers(), []string{"search-text-versions-fill"}},
 	jobOutboxPublisher:                {"outbox publisher", workerRole, nil, []string{"dispatch-outbox"}},
 	jobEmbeddingQueue:                 {"embedding queue", workerRole, embedqueue.LeaseCallers(), []string{embedqueue.HoldName}},
 	jobMeaningVectorsFill:             {"meaning vectors fill", workerRole, []string{"meaning vectors fill"}, []string{"meaning-vectors-fill"}},
 	jobMeaningVectorIndexBuild:        {"meaning vector index build", workerRole, nil, nil},
 	jobSearchItemsWorker:              {"search items worker", workerRole, nil, nil},
 	jobFileTextExtractor:              {"file text extractor", workerRole, nil, nil},
-	jobSearchWordCountsWalk:           {"search word counts walk", workerRole, []string{"search word counts walk"}, []string{"search-word-counts-fill"}},
+	jobSearchCounts:                   {"search counts", workerRole, []string{"search counts"}, []string{api.BM25CountsFillLease, api.SearchWordCountsFillLease}},
 	jobSearchIndexBuild:               {"search index build", workerRole, nil, nil},
 	jobIndexRetirement:                {"index retirement", workerRole, nil, nil},
 	jobMergeWindowJournalPrune:        {"merge window journal prune", workerRole, nil, nil},
@@ -160,6 +159,7 @@ var jobs = [...]struct {
 	jobDeployFanOut:                   {"deploy fan-out", workerRole, nil, nil},
 	jobPushSender:                     {"push sender", workerRole, push.LeaseCallers(), push.Duties()},
 	jobDeliveryIntakes:                {"delivery intakes", workerRole, delivery.IntakeLeaseCallers(), delivery.IntakeDuties()},
+	jobCIRecordWatch:                  {"CI record watch", workerRole, nil, []string{delivery.CIRecordWatchHoldName}},
 	jobLegionIntake:                   {"Legion state intake", workerRole, legion.LeaseCallers(), legion.Duties()},
 	jobSearchCoverageCounts:           {"search coverage counts", workerRole, nil, nil},
 	jobSearchUpkeep:                   {"search upkeep", workerRole, upkeep.LeaseCallers(), []string{upkeep.HoldName}},
@@ -175,16 +175,6 @@ var jobs = [...]struct {
 	jobBootRepairs:                    {"boot repairs", workerRole, []string{"boot repairs"}, oneShotBootRepairLeases()},
 	jobCIIntake:                       {"CI intake", workerRole, delivery.CIIntakeLeaseCallers(), delivery.CIIntakeDuties()},
 	jobPrivateProjects:                {"private projects", workerRole, nil, nil},
-}
-
-func leaseCallersOf(set roles.Set) []string {
-	callers := make([]string, 0, store.LeaseCallersFor(set))
-	for _, job := range jobs {
-		if set&job.roles != 0 {
-			callers = append(callers, job.callers...)
-		}
-	}
-	return callers
 }
 
 type bootLeases struct {
