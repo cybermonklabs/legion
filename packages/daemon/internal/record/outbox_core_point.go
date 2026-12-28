@@ -20,10 +20,8 @@ func (p CorePoint) validate() error {
 	if err := p.Obligation.validate(); err != nil {
 		return err
 	}
-	switch p.Point {
-	case "work", "alert", "outage":
-	default:
-		return fmt.Errorf("a core point's point is %q, want work, alert or outage", p.Point)
+	if p.Point != "until" {
+		return fmt.Errorf("a core point's point is %q, want until", p.Point)
 	}
 	return nil
 }

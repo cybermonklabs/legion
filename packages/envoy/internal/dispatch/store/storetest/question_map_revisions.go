@@ -15,15 +15,12 @@ import (
 // questionMapRevisionsVersion is the migration that keeps the question map's revisions, and
 // questionMapRevisionTriggersLast the last of the nine right above it that create its triggers,
 // one table each (20261203165019 to 20261203165027): the pending history leaves out every version
-// from the one to the other, and versionPassMarksVersion, whose create or replace function of
-// artifact_versions_question_revisions would make the function before questionMapRevisionsVersion's
-// own create function runs.
+// from the one to the other.
 const (
 	questionMapRevisionsVersion      = "20261203165018"
 	questionMapRevisionTriggersLast  = "20261203165027"
-	versionPassMarksVersion          = "20261222142146"
 	questionMapRevisionsFile         = questionMapRevisionsVersion + "_question_map_revisions.up.sql"
-	questionMapRevisionsPendingKey   = "this tree's runner without " + questionMapRevisionsVersion + " to " + questionMapRevisionTriggersLast + " and " + versionPassMarksVersion + " (storetest.OpenAtQuestionMapRevisionsPending)"
+	questionMapRevisionsPendingKey   = "this tree's runner without " + questionMapRevisionsVersion + " to " + questionMapRevisionTriggersLast + " (storetest.OpenAtQuestionMapRevisionsPending)"
 	questionMapRevisionsFirstTextKey = "this tree's runner with e46dcf5c's text through " + questionMapRevisionsVersion + " (storetest.OpenAtQuestionMapRevisionsFirstText)"
 )
 
@@ -36,9 +33,9 @@ var questionMapRevisionsFirstText []byte
 
 // OpenAtQuestionMapRevisionsPending returns a store carrying every embedded migration except
 // 20261203165018, the nine migrations above it that create its triggers, 20261203165019 to
-// 20261203165027, and 20261222142146, which replaces one of its functions, as a database where
-// those versions are pending holds them. Each call clones a
-// template made once (OpenFrom), with autovacuum off for embeddings and search_items as in Open
+// 20261203165027, and versions at or after readRoleColumnsVersion. Later column grants must run
+// after that version replaces the former grants. Each call clones a template
+// made once (OpenFrom), with autovacuum off for embeddings and search_items as in Open
 // (migrateWith). A later Migrate applies the pending versions as the next release's boot does. It
 // skips t when DISPATCH_TEST_DATABASE_URL is unset.
 func OpenAtQuestionMapRevisionsPending(t testing.TB) *store.Store {
@@ -69,12 +66,6 @@ func OpenAtQuestionMapRevisionsFirstText(t testing.TB) *store.Store {
 	})
 }
 
-// questionMapRevisionsSet is the embedded set without the question revision version and its nine
-// trigger migrations (questionMapRevisionsVersion to questionMapRevisionTriggersLast), or, for
-// firstText, the set through that version with its first text. It leaves out the set's baselines
-// (pgmigrate.WithoutBaselines), since the database it stands for applied each file. It refuses an
-// embedded set with no file of either end of the versions to leave out or no forward file to
-// replace.
 func questionMapRevisionsSet(firstText bool) (fs.FS, error) {
 	embedded := pgmigrate.WithoutBaselines(store.Migrations(), "migrations")
 	entries, err := fs.ReadDir(embedded, "migrations")
@@ -87,7 +78,7 @@ func questionMapRevisionsSet(firstText bool) (fs.FS, error) {
 	for _, entry := range entries {
 		name := entry.Name()
 		version, _, _ := strings.Cut(name, "_")
-		if !firstText && (version >= questionMapRevisionsVersion && version <= questionMapRevisionTriggersLast || version == versionPassMarksVersion) {
+		if !firstText && (version >= questionMapRevisionsVersion && version <= questionMapRevisionTriggersLast || version >= readRoleColumnsVersion) {
 			leftOut[version] = true
 			continue
 		}
@@ -109,8 +100,8 @@ func questionMapRevisionsSet(firstText bool) (fs.FS, error) {
 	if firstText && !replaced {
 		return nil, fmt.Errorf("the embedded migrations hold no %s forward file to replace with its first text", questionMapRevisionsVersion)
 	}
-	if !firstText && (!leftOut[questionMapRevisionsVersion] || !leftOut[questionMapRevisionTriggersLast]) {
-		return nil, fmt.Errorf("the embedded migrations hold no file of %s or of %s to leave out", questionMapRevisionsVersion, questionMapRevisionTriggersLast)
+	if !firstText && (!leftOut[questionMapRevisionsVersion] || !leftOut[questionMapRevisionTriggersLast] || !leftOut[readRoleColumnsVersion]) {
+		return nil, fmt.Errorf("the embedded migrations hold no file of %s, of %s or of %s to leave out", questionMapRevisionsVersion, questionMapRevisionTriggersLast, readRoleColumnsVersion)
 	}
 	return set, nil
 }
