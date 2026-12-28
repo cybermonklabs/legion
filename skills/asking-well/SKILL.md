@@ -2,7 +2,7 @@
 name: asking-well
 description: "Use when preparing a question, approval request or required action for a person in Dispatch, or deciding whether their answer is needed."
 metadata:
-  plugins: pi-dispatch pi-envoy claude-envoy codex-envoy
+  plugins: pi-dispatch claude-code-dispatch codex-dispatch
 ---
 
 # Asking well
