@@ -10,6 +10,7 @@ go_library(
 
 go_test(
     name = "testlimits_test",
+    size = "small",  # keep
     srcs = ["testlimits_test.go"],
     data = [
         "//packages/daemon:docker/legion-testpg",  # keep
