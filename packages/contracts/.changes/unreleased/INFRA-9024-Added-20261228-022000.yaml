@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  `fixtures/envoy-native/role-mail-runs.json` holds the fault runs for role mail that the Go and the
+  TypeScript client library both play: each script as it stands, once with each fault at each of its
+  calls, once with one kind of call never answered, and a fixed list with several faults. Its
+  `statements` say what a run must hold.
+time: 2026-12-28T02:20:00Z
+custom:
+  Issue: INFRA-9024

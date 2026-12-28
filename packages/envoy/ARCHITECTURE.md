@@ -329,6 +329,10 @@ The three share one module, which pins their dependency versions, and one image;
 - `listenerwire/native` holds the wire contracts of native delivery (subjects, the context id, records, digests, frames, the role lease read, the calls of a role holder, the role service's chain request and answer, and the records of a session's mark) and imports the standard library alone.
   `presence` writes and reads presence records, and `positions` writes session positions, by a publish to the key's subject on a NATS connection and a read of its acknowledgement (`internal/kvpublish`), so a native session's account, which has no JetStream, writes through the same call.
 
+- `internal/rolemailruns` plays the shared fault runs for role mail (`packages/contracts/fixtures/envoy-native/role-mail-runs.json`) on any client that implements its `Client`, against a model of the role service and of the host, on a virtual clock.
+  Its own tests play them on a sample client.
+  They also give the sample one defect at a time, and each defect has to fail the statement that it breaks, so a judge that sees nothing fails too.
+
 - `attributiontext` owns the public pull-request attribution inputs that Dispatch reads.
   The webhook normalizer and that package use one parser, `internal/prtext`, which imports the standard library alone so intake links no Dispatch implementation.
   The public package defines its own input type and converts it by value at the parser boundary.

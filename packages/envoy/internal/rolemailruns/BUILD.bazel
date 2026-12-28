@@ -1,0 +1,30 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "rolemailruns",
+    srcs = [
+        "data.go",
+        "judge.go",
+        "play.go",
+        "world.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/rolemailruns",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//packages/envoy/listenerwire/native"],
+)
+
+go_test(
+    name = "rolemailruns_test",
+    size = "small",  # keep
+    srcs = [
+        "runs_test.go",
+        "sample_client_test.go",
+    ],
+    data = [
+        "//packages/contracts:fixtures/envoy-native/role-mail-runs.json",  # keep
+    ],
+    deps = [
+        ":rolemailruns",
+        "//packages/envoy/listenerwire/native",
+    ],
+)
