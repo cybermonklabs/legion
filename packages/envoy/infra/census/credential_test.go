@@ -4,18 +4,22 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/infra/internal/censusfixturetest"
+	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/stretchr/testify/require"
 )
 
@@ -213,6 +217,123 @@ func TestCredentialsAcceptOnlyFileAndURLSources(t *testing.T) {
 		})
 	}
 }
+
+func listenOffLoopback(t *testing.T) (listener net.Listener, host string) {
+	t.Helper()
+	addresses, err := net.InterfaceAddrs()
+	require.NoError(t, err)
+	for _, address := range addresses {
+		network, ok := address.(*net.IPNet)
+		if !ok || !network.IP.IsGlobalUnicast() {
+			continue
+		}
+		if listener, err := net.Listen("tcp", net.JoinHostPort(network.IP.String(), "0")); err == nil {
+			return listener, listener.Addr().String()
+		}
+	}
+	listener, err = testport.ListenLoopback()
+	require.NoError(t, err)
+	return listener, "off-loopback.example:80"
+}
+
+func TestCredentialsSendNothingToAnUnencryptedAddress(t *testing.T) {
+	t.Parallel()
+	for _, operator := range []bool{false, true} {
+		for _, field := range []string{"token_url", "credential_source.url"} {
+			for _, address := range []string{"http off loopback", "http on loopback", "https off loopback"} {
+				t.Run(fmt.Sprintf("operator=%t/%s/%s", operator, field, address), func(t *testing.T) {
+					t.Parallel()
+					w := newStartWorld(t)
+					if operator {
+						public, private := holdKey(t)
+						w = operatorWorld(t, public)
+						answerHold(t, w, signedRelease(t, private, 1))
+					}
+					received := &recorder{}
+					server := httptest.NewUnstartedServer(received.before(http.HandlerFunc(func(out http.ResponseWriter, r *http.Request) {
+						if r.URL.Path == "/subject" {
+							_, _ = io.WriteString(out, "fixture-workload-subject")
+							return
+						}
+						response(out, http.StatusOK, map[string]any{"access_token": "not-a-secret-sts", "token_type": "Bearer", "expires_in": 3600})
+					})))
+					origin := "http://" + server.Listener.Addr().String()
+					routes := map[string]string{}
+					trusted := httptest.NewTLSServer(http.NotFoundHandler())
+					t.Cleanup(trusted.Close)
+					switch address {
+					case "http off loopback":
+						require.NoError(t, server.Listener.Close())
+						listener, host := listenOffLoopback(t)
+						server.Listener = listener
+						origin, routes[host] = "http://"+host, listener.Addr().String()
+						server.Start()
+					case "http on loopback":
+						server.Start()
+					case "https off loopback":
+						origin, routes["example.com:443"] = "https://example.com", server.Listener.Addr().String()
+						server.StartTLS()
+						trusted = server
+					}
+					t.Cleanup(server.Close)
+					w.deps.http = &http.Client{Transport: brokerTransport(t, w, trusted, routes)}
+
+					raw, err := os.ReadFile(w.fixture.CredentialsFile)
+					require.NoError(t, err)
+					var credentials map[string]any
+					require.NoError(t, json.Unmarshal(raw, &credentials))
+					want := "POST " + strings.SplitN(origin, "//", 2)[1] + "/sts/token "
+					if field == "token_url" {
+						credentials["token_url"] = origin + "/sts/token?key=address-query"
+					} else {
+						want = "GET " + strings.SplitN(origin, "//", 2)[1] + "/subject source-header"
+						credentials["credential_source"] = map[string]any{"url": origin + "/subject?key=address-query", "headers": map[string]string{"Authorization": "source-header"}}
+					}
+					raw, err = json.Marshal(credentials)
+					require.NoError(t, err)
+					require.NoError(t, os.WriteFile(w.fixture.CredentialsFile, raw, 0600))
+
+					result := w.run(t)
+					if address == "http off loopback" {
+						require.Empty(t, received.requests(), "an unencrypted address receives nothing")
+						require.Equal(t, censusfixturetest.Effects{}, w.fixture.Effects())
+						noReading(t, result, ReasonTokenMint)
+						require.Contains(t, result.NoReading.Message, field)
+						require.NotContains(t, result.NoReading.Message, "address-query")
+						require.NotContains(t, result.NoReading.Message, "source-header")
+						return
+					}
+					require.NotNil(t, result.Reading, "%+v", result.NoReading)
+					require.Equal(t, []string{want, want}, received.requests(), "the census mints for each of its two hold reads")
+				})
+			}
+		}
+	}
+}
+
+func TestCredentialsWithNoTokenURLExchangeAtGooglesOwnAddress(t *testing.T) {
+	t.Parallel()
+	w := newStartWorld(t)
+	raw, err := os.ReadFile(w.fixture.CredentialsFile)
+	require.NoError(t, err)
+	var credentials map[string]any
+	require.NoError(t, json.Unmarshal(raw, &credentials))
+	delete(credentials, "token_url")
+	raw, err = json.Marshal(credentials)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(w.fixture.CredentialsFile, raw, 0600))
+	transport := w.fixture.Client().Transport.(*http.Transport).Clone()
+	t.Cleanup(transport.CloseIdleConnections)
+	var dialed []string
+	transport.DialContext = func(_ context.Context, _, address string) (net.Conn, error) {
+		dialed = append(dialed, address)
+		return nil, errors.New("the fixture network has no such address")
+	}
+	w.deps.http = &http.Client{Transport: transport}
+	noReading(t, w.run(t), ReasonTokenMint)
+	require.Equal(t, []string{"sts.googleapis.com:443"}, dialed)
+}
+
 func TestCensusCredentialConstructorsRequireExplicitInputs(t *testing.T) {
 	for _, row := range []struct{ file, account, audience string }{{"", "reader@example.iam.gserviceaccount.com", "audience"}, {"file", "", "audience"}, {"file", "reader@example.iam.gserviceaccount.com", ""}} {
 		_, err := GoogleReader(row.file, row.account, row.audience)
