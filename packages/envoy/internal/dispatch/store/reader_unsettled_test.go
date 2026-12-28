@@ -10,7 +10,7 @@ import (
 )
 
 // aboutPullRequest gives, by name, what the columns of a row hold that is about pull request %d: its number, its head
-// commit, or a run of it.
+// commit, a run of it, or an id of the row's own.
 var aboutPullRequest = []struct{ column, value string }{
 	{"number", "%d"},
 	{"pr_number", "%d"},
@@ -19,14 +19,14 @@ var aboutPullRequest = []struct{ column, value string }{
 	{"commit_sha", "repeat('%d', 40)"},
 	{"head_sha", "repeat('%d', 40)"},
 	{"run_id", "%d"},
+	{"job_id", "%d"},
 	{"check_run_id", "%d"},
 	{"check_suite_id", "%d"},
 	{"repo", "'acme/widgets'"},
 }
 
 // TestTheReadLoginReadsNoRowOfAnUnsettledPullRequest has one row of each table whose rows take keys from a pull request, for
-// each of two pull requests. Nothing claims the first one until a private issue links it, and a public issue claims the
-// second.
+// each of two pull requests, which a public issue has linked. The link of one of them then moves to a private issue.
 func TestTheReadLoginReadsNoRowOfAnUnsettledPullRequest(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
@@ -58,39 +58,49 @@ func TestTheReadLoginReadsNoRowOfAnUnsettledPullRequest(t *testing.T) {
 		for held in select conrelid::regclass as name, conname from pg_constraint where contype = 'f' and conrelid <> confrelid and confrelid::regclass::text in ('`+strings.Join(names, "', '")+`') loop
 			execute format('alter table %s drop constraint %I', held.name, held.conname);
 		end loop; end $drop$`)
-	changeRow(t, database, `insert into pull_request_heads (repo, number, head_sha, head_ref, state) values ('acme/widgets', 1, repeat('1', 40), 'work', 'open')`)
-	seedItemHead(t, database, 2, strings.Repeat("2", 40), "KEYCASE-1", "branch")
-	changeRow(t, database, `insert into delivery_pull_requests (repo, number, title, url, author, issue_key) values
-		('acme/widgets', 1, 'Work', 'https://github.com/acme/widgets/pull/1', 'carol', null),
-		('acme/widgets', 2, 'Work', 'https://github.com/acme/widgets/pull/2', 'carol', 'KEYCASE-1')`)
+	changeRow(t, database, `insert into pull_request_heads (repo, number, head_sha, head_ref, state)
+		select 'acme/widgets', number, repeat(number::text, 40), 'work', 'open' from unnest(array[7, 8]) number`)
+	changeRow(t, database, `insert into delivery_pull_requests (repo, number, title, url, author, attribution_head_repo, attribution_title_keys, attribution_cited_issues,
+			attribution_branch_keys, attribution_commit_keys, attribution_body_trailer_keys, attribution_commit_trailer_keys, attribution_title_only_keys)
+		select 'acme/widgets', number, 'Work', 'https://github.com/acme/widgets/pull/' || number, 'carol', 'acme/widgets', '{}', '{}', '{}', '{}', '{}', '{}', '{}' from unnest(array[7, 8]) number`)
+	for _, number := range []int{7, 8} {
+		linkItem(t, database, "KEYCASE-1", number)
+	}
 	find := map[string]string{}
 	var policies strings.Builder
 	for _, name := range names {
 		relation := pgx.Identifier{"public", name}.Sanitize()
-		held := readerStrings(t, database.Pool, `select attname::text from pg_attribute where attrelid = '`+relation+`'::regclass and attnum > 0 and not attisdropped`)
-		var set, values []string
+		held := map[string]string{}
+		for _, column := range readerStrings(t, database.Pool, `select attname || ' ' || format_type(atttypid, null) from pg_attribute where attrelid = '`+relation+`'::regclass and attnum > 0 and not attisdropped`) {
+			column, kind, _ := strings.Cut(column, " ")
+			held[column] = kind
+		}
+		var values []string
 		for _, about := range aboutPullRequest {
-			if !slices.Contains(held, about.column) {
+			if held[about.column] == "" {
 				continue
 			}
 			if find[name] == "" {
 				find[name] = "repo = 'acme/widgets' and " + about.column + " = " + about.value
 			}
-			set, values = append(set, about.column+" = "+about.value), append(values, "'"+about.column+"', "+about.value)
+			values = append(values, "'"+about.column+"', "+about.value)
 		}
-		switch name {
-		case "delivery_changes":
-			set = append(set, "kind = 'pull_request'")
-		case "deploys":
-			set = append(set, "source = 'delivery_run'")
+		for _, key := range rowSecurityStoredColumns(RowSecurityClasses, name) {
+			values = append(values, "'"+key.Name+"', null")
 		}
-		if !slices.Contains(pullRequestClaimRoots, name) {
-			for _, number := range []int{1, 2} {
-				changeRow(t, database, strings.ReplaceAll(`do $move$ begin
-					update `+relation+` set `+strings.Join(set, ", ")+` where ctid = (select ctid from `+relation+` where repo <> 'acme/widgets' order by ctid limit 1);
-					if not found then
-						insert into `+relation+` select (jsonb_populate_record(t, jsonb_build_object(`+strings.Join(values, ", ")+`))).* from `+relation+` t where repo = 'acme/widgets' limit 1;
-					end if; end $move$`, "%d", fmt.Sprint(number)))
+		switch held["id"] {
+		case "bigint":
+			values = append(values, "'id', %d")
+		case "uuid":
+			values = append(values, "'id', gen_random_uuid()")
+		}
+		if name == "deploys" {
+			values = append(values, "'source', 'delivery_run'", "'generation', null")
+		}
+		if name != "delivery_changes" && !slices.Contains(pullRequestClaimRoots, name) {
+			for _, number := range []int{7, 8} {
+				changeRow(t, database, `insert into `+relation+` overriding system value select (jsonb_populate_record(seeded, jsonb_build_object(`+
+					strings.ReplaceAll(strings.Join(values, ", "), "%d", fmt.Sprint(number))+`))).* from `+relation+` seeded limit 1`)
 			}
 		}
 		fmt.Fprintf(&policies, "alter table %[1]s enable row level security;\ncreate policy every_row on %[1]s using (true);\n"+
@@ -135,31 +145,34 @@ func TestTheReadLoginReadsNoRowOfAnUnsettledPullRequest(t *testing.T) {
 		}
 	}
 
-	require("claimed by no issue", 1, true, names)
-	require("claimed by a public issue", 2, true, names)
+	moveLink := func(number int, issue string) {
+		t.Helper()
+		changeRow(t, database, `update issue_external_links set issue_key = $1 where url = 'https://github.com/acme/widgets/pull/' || $2::int`, issue, number)
+	}
+	require("linked by a public issue", 7, true, names)
+	require("linked by a public issue", 8, true, names)
 
-	linkItem(t, database, "KEYCASE-2", 1)
-	require("just linked by a private issue", 1, true, nil)
-	if asked := readerStrings(t, database.Pool, `select number || ' ' || public.dispatch_unsettled(jsonb_populate_record(h, '{"repo": "Acme/Widgets.git"}')) from pull_request_heads h where repo = 'acme/widgets' order by 1`); !slices.Equal(asked, []string{"1 true", "2 false"}) {
+	moveLink(7, "KEYCASE-2")
+	require("just linked by a private issue", 7, true, nil)
+	require("beside a pull request that a private issue has just linked", 8, true, names)
+	require("control: just linked by a private issue, without the condition", 7, false, names)
+	if asked := readerStrings(t, database.Pool, `select number || ' ' || public.dispatch_unsettled(jsonb_populate_record(h, '{"repo": "Acme/Widgets.git"}')) from pull_request_heads h where repo = 'acme/widgets' order by 1`); !slices.Equal(asked, []string{"7 true", "8 false"}) {
 		t.Errorf("asked by another spelling of the repository, the unsettled pull requests are %q", asked)
 	}
-	require("beside a pull request that a private issue has just linked", 2, true, names)
-	require("control: just linked by a private issue, without the condition", 1, false, names)
 	settleEveryItem(t, database)
-	require("settled for a private issue", 1, true, nil)
-	require("settled for a private issue, by its keys alone", 1, false, nil)
+	require("settled for a private issue", 7, true, nil)
+	require("settled for a private issue, by its keys alone", 7, false, nil)
 
-	changeRow(t, database, `update pull_request_heads set issue_key = 'KEYCASE-3' where number = 2`)
-	changeRow(t, database, `update delivery_pull_requests set issue_key = 'KEYCASE-3' where number = 2`)
-	require("just claimed by another public issue", 2, true, nil)
+	moveLink(8, "KEYCASE-3")
+	require("just linked by another public issue", 8, true, nil)
 	settleEveryItem(t, database)
-	require("settled for another public issue", 2, true, names)
+	require("settled for another public issue", 8, true, names)
 
 	for _, name := range pullRequestClaimRoots {
 		changeRow(t, database, `alter table `+name+` disable trigger user; update `+name+` set item_claims_unread = null; alter table `+name+` enable trigger user`)
 	}
-	require("with claims that nobody has worked out", 2, true, without(names, pullRequestClaimRoots))
-	require("control: with claims that nobody has worked out, without the condition", 2, false, names)
+	require("with claims that nobody has worked out", 8, true, without(names, pullRequestClaimRoots))
+	require("control: with claims that nobody has worked out, without the condition", 8, false, names)
 
 	if wrong := readerStrings(t, database.Pool, `select p.oid::regprocedure::text from pg_proc p where p.pronamespace = 'public'::regnamespace
 		and p.proname in ('dispatch_unsettled', 'dispatch_claims_settled')
