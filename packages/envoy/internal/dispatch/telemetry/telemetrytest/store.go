@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -289,7 +290,53 @@ func (s *Store) StopServer(t testing.TB, name string) {
 		}
 	}
 	http.DefaultClient.CloseIdleConnections()
+	done := make(chan struct{})
+	var finished []chan struct{}
+	for _, server := range s.servers {
+		if server.Name == name || s.down[server.Name] {
+			continue
+		}
+		end := make(chan struct{})
+		finished = append(finished, end)
+		go func(server Server) {
+			defer close(end)
+			client := telemetry.NewClient(server.URL, Admin)
+			for {
+				state, err := client.Query(context.Background(), "SELECT (SELECT arrayStringConcat(groupArray(source_replica_hostname || ':' || toString(source_replica_port) || ' ' || table || ' ' || result_part_name || ' ' || toString(round(elapsed, 2))), ' | ') FROM system.replicated_fetches) AS fetches, (SELECT count() FROM system.replication_queue) AS queue, (SELECT sum(value) FROM system.metrics WHERE metric = 'HTTPConnectionsTotal') AS http_total, (SELECT sum(value) FROM system.metrics WHERE metric = 'HTTPConnectionsStored') AS http_stored, (SELECT arrayStringConcat(groupArray(user || ' ' || toString(round(elapsed, 2)) || ' ' || substring(query, 1, 60)), ' | ') FROM system.processes WHERE query_id != queryID()) AS processes FORMAT TSKV")
+				t.Logf("monitor: stop of %s, %s at %s: %s %v", name, server.Name, time.Now().Format("15:04:05.000"), strings.TrimSpace(state), err)
+				select {
+				case <-done:
+					return
+				case <-time.After(time.Second):
+				}
+			}
+		}(server)
+	}
+	stopping := s.server(t, name)
+	processes, perr := telemetry.NewClient(stopping.URL, Admin).Query(context.Background(), "SELECT arrayStringConcat(groupArray(user || ' ' || toString(round(elapsed, 2)) || ' ' || substring(query, 1, 80)), ' | ') FROM system.processes WHERE query_id != queryID() FORMAT TSV")
+	http.DefaultClient.CloseIdleConnections()
+	t.Logf("probe7: processes on %s just before SIGTERM at %s: %s %v", name, time.Now().Format("15:04:05.000"), strings.TrimSpace(processes), perr)
+	ports := []string{stopping.URL[strings.LastIndex(stopping.URL, ":")+1:], stopping.Native[strings.LastIndex(stopping.Native, ":")+1:]}
+	pid := probeConns(t, "sockets of "+name+" just before SIGTERM", "", ports)
+	end := make(chan struct{})
+	finished = append(finished, end)
+	go func() {
+		defer close(end)
+		for {
+			select {
+			case <-done:
+				probeConns(t, "sockets of "+name+" after the stop returned", pid, ports)
+				return
+			case <-time.After(time.Second):
+				probeConns(t, "sockets of "+name+" during the stop", pid, ports)
+			}
+		}
+	}()
 	s.takeDown(t, name, "stop", "SIGTERM")
+	close(done)
+	for _, end := range finished {
+		<-end
+	}
 }
 
 const keepAliveTimeout = 30 * time.Second
@@ -302,6 +349,7 @@ func dropConnections(t testing.TB, name string, server Server) {
 	for {
 		err := openConnections(ctx, client)
 		if err == nil {
+			t.Logf("monitor: %s drained for the stop of %s at %s", server.Name, name, time.Now().Format("15:04:05.000"))
 			return
 		}
 		select {
@@ -381,6 +429,17 @@ func (s *Store) MigrateSchema(t testing.TB) []int {
 	applied, err := telemetry.Migrate(t.Context(), s.Client(Schema), func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) })
 	if err != nil {
 		t.Fatalf("apply the event store's migrations: %v", err)
+	}
+	migrated := time.Now()
+	for _, delay := range []time.Duration{0, 8 * time.Second} {
+		time.Sleep(time.Until(migrated.Add(delay)))
+		for _, server := range s.servers {
+			client := telemetry.NewClient(server.URL, Admin)
+			parts, err1 := client.Query(t.Context(), "SELECT table, sum(rows) FROM system.parts WHERE database = 'events' AND active AND rows > 0 AND table != 'legion_schema_versions' GROUP BY table ORDER BY table FORMAT TSV")
+			rows, err2 := client.Query(t.Context(), "SELECT * FROM (SELECT 'issue_blocked_by_edge_rows' AS t, toString(snapshot_at) AS at, toString(snapshot_rows) AS n, toString(project) AS p, toString(issue_key) AS k, _part AS part FROM events.issue_blocked_by_edge_rows UNION ALL SELECT 'issue_blocker_wait_rows' AS t, toString(snapshot_at) AS at, toString(snapshot_rows) AS n, toString(project) AS p, toString(issue_key) AS k, _part AS part FROM events.issue_blocker_wait_rows UNION ALL SELECT 'tree_fact_rows' AS t, toString(snapshot_at) AS at, toString(snapshot_rows) AS n, toString(project) AS p, toString(issue_key) AS k, _part AS part FROM events.tree_fact_rows) ORDER BY at, t FORMAT TSV")
+			refreshes, err3 := client.Query(t.Context(), "SELECT view, toString(status), toString(last_success_time), toString(next_refresh_time) FROM system.view_refreshes WHERE database = 'events' ORDER BY view FORMAT TSV")
+			t.Logf("probe7: %s after the live migration ended at %s, %s at %s: tables with rows: %s %v | snapshot rows: %s %v | refreshes: %s %v", delay, migrated.Format("15:04:05.000"), server.Name, time.Now().Format("15:04:05.000"), strings.ReplaceAll(strings.TrimSpace(parts), "\n", " ; "), err1, strings.ReplaceAll(strings.TrimSpace(rows), "\n", " ; "), err2, strings.ReplaceAll(strings.TrimSpace(refreshes), "\n", " ; "), err3)
+		}
 	}
 	return applied
 }
@@ -561,4 +620,80 @@ func Direct(t testing.TB, s *Store, p Publish) Sent {
 type Message struct {
 	Subject string
 	Data    []byte
+}
+
+type probeSock struct{ local, remote, state, inode string }
+
+func probeSockets() []probeSock {
+	var socks []probeSock
+	for _, file := range []string{"/proc/net/tcp", "/proc/net/tcp6"} {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			continue
+		}
+		for _, line := range strings.Split(string(data), "\n")[1:] {
+			f := strings.Fields(line)
+			if len(f) < 10 {
+				continue
+			}
+			socks = append(socks, probeSock{local: probePort(f[1]), remote: probePort(f[2]), state: f[3], inode: f[9]})
+		}
+	}
+	return socks
+}
+
+func probePort(address string) string {
+	n, _ := strconv.ParseUint(address[strings.LastIndex(address, ":")+1:], 16, 32)
+	return strconv.FormatUint(n, 10)
+}
+
+func probeOwners() map[string]string {
+	owners := map[string]string{}
+	fds, _ := filepath.Glob("/proc/[0-9]*/fd/*")
+	for _, fd := range fds {
+		link, err := os.Readlink(fd)
+		if err != nil || !strings.HasPrefix(link, "socket:[") {
+			continue
+		}
+		pid := strings.Split(fd, "/")[2]
+		comm, _ := os.ReadFile("/proc/" + pid + "/comm")
+		who := pid + "/" + strings.TrimSpace(string(comm))
+		if pid == strconv.Itoa(os.Getpid()) {
+			who += "(test)"
+		}
+		owners[link[len("socket:["):len(link)-1]] = who
+	}
+	return owners
+}
+
+func probeConns(t testing.TB, label, pid string, ports []string) string {
+	socks := probeSockets()
+	owners := probeOwners()
+	if pid == "" {
+		for _, sock := range socks {
+			if sock.state == "0A" && slices.Contains(ports, sock.local) {
+				pid = strings.Split(owners[sock.inode], "/")[0]
+			}
+		}
+	}
+	var lines []string
+	for _, sock := range socks {
+		if sock.state == "0A" || sock.state == "06" {
+			continue
+		}
+		owner := owners[sock.inode]
+		if !slices.Contains(ports, sock.local) && (pid == "" || !strings.HasPrefix(owner, pid+"/")) {
+			continue
+		}
+		peer := "?"
+		for _, other := range socks {
+			if other.local == sock.remote && other.remote == sock.local {
+				peer = owners[other.inode]
+				break
+			}
+		}
+		lines = append(lines, fmt.Sprintf(":%s<->:%s st=%s owner=%s peer=%s", sock.local, sock.remote, sock.state, owner, peer))
+	}
+	t.Logf("probe7: %s at %s, server pid %s, ports %v: %d sockets: %s", label, time.Now().Format("15:04:05.000"), pid, ports, len(lines), strings.Join(lines, " | "))
+	return pid
 }
