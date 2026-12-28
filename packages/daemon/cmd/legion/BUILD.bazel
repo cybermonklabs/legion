@@ -302,6 +302,14 @@ go_test_part(
     ],
     deadline = 60,
     tags = ["x86_64"],
+    tools = [
+        "codex",
+        "gh",
+        "git",
+        "go",
+        "jj",
+        "tmux",
+    ],
 )
 
 go_tagged_test(

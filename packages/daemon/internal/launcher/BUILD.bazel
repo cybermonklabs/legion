@@ -254,4 +254,9 @@ go_test_part(
     race = "on",
     services = [],
     tags = ["x86_64"],
+    tools = [
+        "git",
+        "jj",
+        "watchman",
+    ],
 )
