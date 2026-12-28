@@ -40,6 +40,7 @@ const (
 	jobCommentListWarm
 	jobSchemaAdmission
 	jobGitHubRateReading
+	jobHorizonObserver
 	jobOutboxPublisher
 	jobEmbeddingQueue
 	jobMeaningVectorsFill
@@ -123,6 +124,7 @@ var jobs = [...]struct {
 	jobCommentListWarm:                {"comment list warm-up", apiRole, nil, nil},
 	jobSchemaAdmission:                {"schema admission", roomsRole, nil, nil},
 	jobGitHubRateReading:              {"GitHub rate reading", apiRole | workerRole, nil, nil},
+	jobHorizonObserver:                {"event horizon observer", apiRole | workerRole, nil, nil},
 	jobOutboxPublisher:                {"outbox publisher", workerRole, nil, []string{"dispatch-outbox"}},
 	jobEmbeddingQueue:                 {"embedding queue", workerRole, embedqueue.LeaseCallers(), []string{embedqueue.HoldName}},
 	jobMeaningVectorsFill:             {"meaning vectors fill", workerRole, []string{"meaning vectors fill"}, []string{"meaning-vectors-fill"}},
