@@ -81,12 +81,17 @@ func TestReleaseOfAPodWhoseLauncherDialsAMovedStreamIsRefusedAtOnce(t *testing.T
 
 func movedStreamRig(t *testing.T) (*rig, runtime.Locator) {
 	t.Helper()
+	return launcherRig(t, movedStreamURL)
+}
+
+func launcherRig(t *testing.T, connect string) (*rig, runtime.Locator) {
+	t.Helper()
 	labels := claimLabels(claim.RoleTester)
 	name := SandboxName(workerToken)
 	pod := podObject(name, recorded, sandboxUID, labels, corev1.PodStatus{Phase: corev1.PodRunning, ContainerStatuses: []corev1.ContainerStatus{{
 		Name: "roles", State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
 	}}})
-	pod.Spec.Containers = []corev1.Container{{Name: "roles", Image: testImage, Command: []string{"/opt/legion/bin/legion", "launcher", connectFlag, movedStreamURL}}}
+	pod.Spec.Containers = []corev1.Container{{Name: "roles", Image: testImage, Command: []string{"/opt/legion/bin/legion", "launcher", connectFlag, connect}}}
 	g := newRig(t, []k8sruntime.Object{sandboxObject(t, name, sandboxUID, modeRunning, labels), pod}, withoutController(),
 		withMeasuredBootTimeout(testwait.Bounded(t, time.Minute, time.Second)))
 	loc := rolesLocator(workerToken, recorded)
@@ -130,56 +135,76 @@ func TestARoleWhoseLauncherDialsAMovedStreamWaitsForItsTurnUntilItsGenerationEnd
 	}
 }
 
-// An exit the launcher reported is evidence of that exit after the launcher's route is gone; loss
-// of contact alone proves none, and a later launcher's hello leaves only what it reports.
-func TestAnExitReportedBeforeAMovedStreamsLauncherLostContactEndsTheGeneration(t *testing.T) {
+// An exit the launcher reported is evidence of that exit after the launcher's route is gone,
+// also when the same launcher says its hello again and loses the route before its report; loss of
+// contact alone proves none.
+func TestAnExitReportedBeforeALauncherLostContactEndsTheGeneration(t *testing.T) {
 	t.Parallel()
+	exited := func(loc runtime.Locator) shimwire.LauncherState {
+		return shimwire.LauncherState{LastExit: &shimwire.LauncherExit{Generation: loc.Sandbox.Generation, Code: 143, Signal: "terminated"}}
+	}
+	ran := func(loc runtime.Locator) shimwire.LauncherState {
+		return shimwire.LauncherState{Child: &shimwire.LauncherChild{Generation: loc.Sandbox.Generation, PID: 42}}
+	}
+	earlier := func(loc runtime.Locator) shimwire.LauncherState {
+		return shimwire.LauncherState{LastExit: &shimwire.LauncherExit{Generation: loc.Sandbox.Generation - 1, Code: 0}}
+	}
+	current := testOptions().StreamURL
 	for _, tc := range []struct {
 		what      string
+		connect   string
 		reported  func(loc runtime.Locator) shimwire.LauncherState
 		want      runtime.ObservationKind
 		afterTurn bool
 		detail    string
 	}{
-		{what: "the recorded generation exited",
-			reported: func(loc runtime.Locator) shimwire.LauncherState {
-				return shimwire.LauncherState{LastExit: &shimwire.LauncherExit{Generation: loc.Sandbox.Generation, Code: 143, Signal: "terminated"}}
-			},
+		{what: "a moved stream, the recorded generation exited", connect: movedStreamURL, reported: exited,
 			want: runtime.Gone, detail: "then its launcher lost contact with this daemon"},
-		{what: "the recorded generation ran",
-			reported: func(loc runtime.Locator) shimwire.LauncherState {
-				return shimwire.LauncherState{Child: &shimwire.LauncherChild{Generation: loc.Sandbox.Generation, PID: 42}}
-			},
+		{what: "a moved stream, the recorded generation ran", connect: movedStreamURL, reported: ran,
 			want: runtime.StaleAddress, afterTurn: true, detail: "has not reached this daemon"},
-		{what: "an earlier generation exited",
-			reported: func(loc runtime.Locator) shimwire.LauncherState {
-				return shimwire.LauncherState{LastExit: &shimwire.LauncherExit{Generation: loc.Sandbox.Generation - 1, Code: 0}}
-			},
+		{what: "a moved stream, an earlier generation exited", connect: movedStreamURL, reported: earlier,
 			want: runtime.StaleAddress, afterTurn: true, detail: "has not reached this daemon"},
+		{what: "the current stream, the recorded generation exited", connect: current, reported: exited,
+			want: runtime.Gone, detail: "then its launcher lost contact with this daemon"},
+		{what: "the current stream, the recorded generation ran", connect: current, reported: ran,
+			want: runtime.Uncertain, detail: "launcher is disconnected"},
 	} {
-		t.Run(tc.what, func(t *testing.T) {
-			t.Parallel()
-			g, loc := movedStreamRig(t)
-			if loc.Sandbox.Generation < 1 {
-				t.Fatalf("the recorded generation is %d, want one with an earlier generation below it", loc.Sandbox.Generation)
-			}
-			g.reportLauncher(workerToken, tc.reported(loc))
-			g.r.launchers.mu.Lock()
-			session := g.r.launchers.sessions[workerToken]
-			g.r.launchers.mu.Unlock()
-			session.close()
-			obs := g.observed(loc)
-			if obs.Kind != tc.want || obs.AfterTurn != tc.afterTurn || !strings.Contains(obs.Detail, tc.detail) {
-				t.Fatalf("after its launcher reported and lost contact: observed %s with AfterTurn=%t (%s), want %s with AfterTurn=%t naming %q",
-					obs.Kind, obs.AfterTurn, obs.Detail, tc.want, tc.afterTurn, tc.detail)
-			}
-			g.r.launchers.accept(workerToken, launcherIssue(workerToken), g.keptSince(workerToken),
-				shimwire.LauncherHello{LauncherID: "test-later-" + string(workerToken), PodUID: loc.Sandbox.PodUID})
-			if obs := g.observed(loc); obs.Kind != runtime.StaleAddress || !obs.AfterTurn {
-				t.Fatalf("after a later launcher's hello, before its report: observed %s with AfterTurn=%t (%s), want the hold for the turn",
-					obs.Kind, obs.AfterTurn, obs.Detail)
-			}
-		})
+		for _, order := range []string{"its stream closes, then it says its hello again", "it says its hello again before its stream closes"} {
+			t.Run(tc.what+"/"+order, func(t *testing.T) {
+				t.Parallel()
+				g, loc := launcherRig(t, tc.connect)
+				if loc.Sandbox.Generation < 1 {
+					t.Fatalf("the recorded generation is %d, want one with an earlier generation below it", loc.Sandbox.Generation)
+				}
+				want := func(step string) {
+					t.Helper()
+					obs := g.observed(loc)
+					if obs.Kind != tc.want || obs.AfterTurn != tc.afterTurn || !strings.Contains(obs.Detail, tc.detail) {
+						t.Fatalf("%s: observed %s with AfterTurn=%t (%s), want %s with AfterTurn=%t naming %q",
+							step, obs.Kind, obs.AfterTurn, obs.Detail, tc.want, tc.afterTurn, tc.detail)
+					}
+				}
+				g.reportLauncher(workerToken, tc.reported(loc))
+				g.r.launchers.mu.Lock()
+				reporting := g.r.launchers.sessions[workerToken]
+				g.r.launchers.mu.Unlock()
+				hello := func() *launcherSession {
+					return g.r.launchers.accept(workerToken, launcherIssue(workerToken), g.keptSince(workerToken),
+						shimwire.LauncherHello{LauncherID: reporting.id, PodUID: loc.Sandbox.PodUID})
+				}
+				var again *launcherSession
+				if order == "its stream closes, then it says its hello again" {
+					reporting.close()
+					want("after its launcher reported and lost contact")
+					again = hello()
+				} else {
+					again = hello()
+				}
+				want("after the same launcher's hello again, before its report")
+				again.close()
+				want("after that hello's stream closed before its report")
+			})
+		}
 	}
 }
 

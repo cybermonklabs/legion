@@ -485,11 +485,15 @@ func TestTheMappingRowByRowInPrecedence(t *testing.T) {
 			detail:  []string{movedAddress{connectFlag, movedStreamURL, testOptions().StreamURL}.String(), "the address record " + addressesAnnotation(claim.RoleTester) + " is unreadable"},
 		},
 		{
-			row:       "9 a moved worker stream whose launcher has not reached this daemon, beside a generation's moved daemon URL, waits for the turn",
+			row:       "9 a moved worker stream whose launcher has not reached this daemon, beside a generation's moved daemon URL, names both and waits for the turn",
 			objects:   withRecord(withPod(modeRunning, nil, recorded, sandboxUID, running, launchedUnder(moveStream)), recordUnder(movedDaemon, 1)),
 			want:      runtime.StaleAddress,
 			afterTurn: true,
-			detail:    []string{"has not reached this daemon", movedAddress{connectFlag, movedStreamURL, testOptions().StreamURL}.String()},
+			detail: []string{
+				"has not reached this daemon",
+				movedAddress{connectFlag, movedStreamURL, testOptions().StreamURL}.String(),
+				movedAddress{"LEGION_DAEMON_URL", movedDaemonURL, testOptions().DaemonURL}.String(),
+			},
 		},
 		{
 			row:       "9 a moved worker stream beside a generation's moved daemon URL names both and waits for the turn",
