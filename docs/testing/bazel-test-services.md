@@ -1,7 +1,7 @@
 # Optional servers for a target
 
 `go_test`, `harness_test` and `deadline_test` (and so `with_tools_test`, which passes it on) accept `services = ["postgres"]`, `["postgres17"]`, `["postgres_bun"]`, `["postgres_pg_stat"]`, `["seaweedfs"]`, `["nats"]`, `["nats_jetstream"]` or `["nats_jetstream_pool"]`, including combinations.
-`bun_test` uses the same wrapper with the subset described below.
+`bun_test` uses the same wrapper.
 `bazel/go/services.bzl` maps each name to its server and the environment variables its tests read.
 The macros wrap an opted-in target in a `rules_itest` `service_test`.
 They wait for its health checks before the test starts and stop its servers when the target ends.
@@ -16,9 +16,7 @@ With a check, `bazel/go/wrapper.sh` runs the binary and then the check over its 
 That deadline is the part's own, else its base's: a shared part of a base whose wrapper has no deadline names one, and `shared_deadline_refusal` in `bazel/go/defs.bzl` gives the refusal, which `bazel/go/testdata/wrapped/contract.bzl` holds.
 For a Bun target, the service wrapper runs `<name>_inner`, the manual sh_test of `bazel/bun/runner.sh` (of `bazel/tools/with-tools.sh` around it when the target names tools); the wrapper carries the runner's args and env, as a `harness_test`'s does, and both are built by `bazel/sh/defs.bzl`'s `service_runner_test`.
 `bun_test` also takes `tools` (`bazel/tools/defs.bzl`): `with_tools_test` runs the runner under `bazel/tools/with-tools.sh`, so the declared tools are first on `PATH` and in their variables before the runner copies anything.
-Bun 1.4.4's SQL client refuses a SCRAM verifier of fewer than 4,096 iterations, and the postgres service's server stores one.
-A Bun target names `postgres_bun` instead (`//bazel/postgres:server_bun`, the same server with its verifier at 4,096 iterations, and the same three variables).
-`bun_test` refuses `postgres`, `postgres17`, `postgres_pg_stat` and `postgres_commit_ts`.
+PostgreSQL services require SCRAM password authentication over TCP and use PostgreSQL's supported password-hashing defaults.
 A file a Bun target names in a `BUN_RUNNER_RUNFILE_ONLY_` variable, as `$(rlocationpath <label>)`, stays out of the runner's copy and is read through `TEST_SRCDIR`; `bun_test` writes `<name>_runfile_kinds`, each such file's kind as Bazel's `File.is_source` gives it, and `bazel/bun/runner.sh` refuses one that is a source file, which the copy would then hide.
 
 The wrapper drops the target's `requires-network` and `local` and runs in the sandbox with `block-network`, so under linux-sandbox its tests reach only the servers it started, on a loopback of their own.
@@ -91,10 +89,21 @@ Each service that restores a state sets `TELEMETRY_CLICKHOUSE_STATE` so the firs
 A later `Start` in the same binary, for example under `-test.count`, clears the store.
 The `clickhouse` service starts empty and each test applies its migrations.
 After migrating and before taking the backup, the fixture builder disables `fsync_after_insert` and `fsync_part_directory` on the test store's MergeTree tables so test inserts do not wait for other writes on a shared disk.
-Production migrations keep the syncs that make acknowledged rows survive a crash.
+Production migrations enable both settings on most of the store's MergeTree tables so that acknowledged rows survive a crash.
 Every ClickHouse service in `//bazel/clickhouse` runs with `fsync_metadata` off, because a restore writes a metadata file for each table and view, almost one at a time, and would wait for a busy disk at each of them.
 A server on the disk that a test stops or kills loses none of these files, since the kernel already holds them; only a crash of the machine could lose one.
+The single-server services and the replicas' own Keeper set Keeper's `min_time_between_fsyncs_ms` to 0: at its default of 5, Keeper starts no flush sooner than 5 ms after the last one started, and creating a table or view makes several Keeper writes, one after the other.
+Each write still waits for its own flush.
+No ClickHouse service here merges `system.query_log`, which the server flushes every 7.5 s into a new part.
+Without that setting, the server merges those parts again and again while a test runs, and such a merge can take all the memory left under the server's limit, so that a test's own query fails.
 A server in `/dev/shm` starts in a new, empty directory each time and has none of its earlier files, so put no test that restarts its server on such a service.
+The stop of a server counts in its test's time limit, and nothing reads a single server after its test has ended, so its stop is a kill.
+A service that restores a state gets `SIGTERM`, on which `run-clickhouse.sh` kills the server and waits for it.
+After a test, the runner under `bazel test` signals only the launcher; a kill of the launcher would leave an in-memory server's directory in `/dev/shm`, and the server itself to Bazel, which kills what a target leaves running.
+When the target's own time limit ends the test, the runner kills the launcher, so there an in-memory server's directory does stay in `/dev/shm`.
+In the other single-server services the launcher becomes the server, so the runner kills it with `SIGKILL`.
+The launcher turns ClickHouse's watchdog off, so that the process it kills is the server.
+The two replicas get `SIGTERM` after a test; a test that stops or kills one of them names the signal itself.
 `state_github_use_volume` keeps the GitHub history and its comparison clock in `events`, so restoring the database restores the clock with the rows it describes.
 The seeded “future” report is later than that fixed comparison instant but all seeded clock dates precede the build's UTC day.
 The seeded write times come from their fixed read times.
