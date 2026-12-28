@@ -189,7 +189,7 @@ import {
   legionToolDefinition,
 } from "./legion-tool"
 import { type ModLink, startModLink } from "./mod-link"
-import { type ModSession, type ModStopSession, modSession } from "./mod-session"
+import { type MessageEnd, type ModSession, type ModStopSession, modSession } from "./mod-session"
 import {
   type ReplayStateFile,
   type ReplayStateWriter,
@@ -304,13 +304,13 @@ export function terminalNotifier(claude: Pick<ModSession, "show" | "showStatus">
         await claude.showStatus(content)
         return "taken"
       }
-      await claude.show({
+      const { end } = await claude.show({
         content: blocks ?? [{ type: "text", text: content }],
         text: content,
         ...(eventId === undefined ? {} : { eventId }),
         ...(dispatchMessageId === undefined ? {} : { dispatchMessageId }),
       })
-      return "taken"
+      return end === undefined ? "taken" : { settlement: end }
     },
   }
 }
@@ -330,7 +330,10 @@ export interface ChannelWithdrawal {
   readonly reason: string
 }
 
-export type ChannelNotificationOutcome = "taken" | ChannelWithdrawal
+export type ChannelNotificationOutcome =
+  | "taken"
+  | ChannelWithdrawal
+  | { readonly settlement: Promise<MessageEnd> }
 
 interface ChannelNotifierOf<Notification> {
   notification(
@@ -357,7 +360,10 @@ type RelaySettlement = "done" | "nak"
 type ReplyOnClose = () => Promise<RelaySettlement>
 type ChannelDeliveryResult =
   | ChannelDeliveryOutcome
-  | { readonly settlement: Promise<RelaySettlement | ChannelDeliveryOutcome> }
+  | {
+      readonly settlement: Promise<RelaySettlement | ChannelDeliveryOutcome>
+      readonly waits?: true
+    }
 type PreparedChannelHandoffOf<Handoff> =
   | { readonly handoff: Handoff }
   | { readonly settle: ReplyOnClose }
@@ -1202,7 +1208,7 @@ interface ShownTakeContext {
   readonly write: PreparedChannelHandoff | undefined
   readonly outcome: Exclude<
     Awaited<ReturnType<PreparedUserTurn["handoff"]>>,
-    ChannelWithdrawal | "withdrawn" | "refused"
+    ChannelWithdrawal | "withdrawn" | "refused" | { readonly settlement: Promise<MessageEnd> }
   >
 }
 
@@ -1359,8 +1365,10 @@ export function createChannelDelivery(input: ChannelDeliveryInput): ChannelDeliv
             : await write.handoff()
         if (typeof outcome === "object" && "settlement" in outcome) {
           return {
+            waits: true,
             settlement: outcome.settlement.then((end) => {
               if (end === "withdrawn") return end
+              recordShownTake({ input, rendered, recipient, write, outcome: end })
               list(rendered)
               return true
             }),
@@ -1903,6 +1911,7 @@ interface RelayHandoff {
   readonly frame: ConsumerFrame
   readonly claim: DeliveryClaim
   handed: boolean
+  waits: boolean
   replyOnClose: ReplyOnClose | undefined
   closing?: Promise<void>
 }
@@ -2020,7 +2029,7 @@ function installRelay(
     handoff: RelayHandoff,
     refusal: CloseRefusal,
   ): Promise<void> | undefined => {
-    if (!handoff.handed) handoff.claim.release()
+    if (!handoff.handed || handoff.waits) handoff.claim.release()
     if (handoff.replyOnClose === undefined) {
       handoff.frame.nak(refusal)
       return undefined
@@ -2047,7 +2056,13 @@ function installRelay(
       frame.done()
       return
     }
-    const handoff: RelayHandoff = { frame, claim, handed: false, replyOnClose: undefined }
+    const handoff: RelayHandoff = {
+      frame,
+      claim,
+      handed: false,
+      waits: false,
+      replyOnClose: undefined,
+    }
     owner.handoffs.add(handoff)
     let outcome: ChannelDeliveryOutcome | RelaySettlement
     try {
@@ -2072,6 +2087,7 @@ function installRelay(
       )
       frame.release()
       const result = await queued
+      handoff.waits = typeof result === "object" && result.waits === true
       outcome = typeof result === "object" ? await result.settlement : result
     } catch (error) {
       if (error instanceof ClosedRelayError) {

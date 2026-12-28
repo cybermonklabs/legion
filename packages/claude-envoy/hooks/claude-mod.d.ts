@@ -294,6 +294,9 @@ declare module "claude-code" {
       model: () => Promise<string>
       append: (args: SessionAppendArgs) => Promise<SessionAppendResult>
     }
+    readonly turn: {
+      readonly abort: (input: { readonly turnId: string }) => Promise<void>
+    }
     readonly prompt: {
       submit: (input: PromptSubmitArgs) => Promise<PromptSubmitResult>
       read: () => Promise<PromptBox>

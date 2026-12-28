@@ -17,6 +17,7 @@ import type {
   PromptSubmitResult,
   SessionAppendDoor,
   SessionAppendHook,
+  SessionAppendInput,
   SessionVersion,
   TurnStepChunk,
   TurnStepInput,
@@ -48,6 +49,7 @@ import {
   type ModResult,
   type ModResultsBody,
   type ModResultValue,
+  type ModSessionEndReason,
   type ModStepPart,
   type ModStopReason,
   type ModTurnReason,
@@ -67,6 +69,8 @@ const CONNECT_DELAYS_MS = [250, 500, 1_000, 2_000, 3_000, 4_000, 5_000, 5_000, 5
 const STEP_SNAPSHOT_MS = 100
 
 const POLL_FLOOR_MS = 250
+const FOREIGN_ROW =
+  "A message for the session before this one was taken back. That session gets it when it is resumed."
 
 const SESSION_ID_TRIES = 10
 const SESSION_ID_WAIT_MS = 30
@@ -104,6 +108,7 @@ interface SessionLink {
     input: CommandRunInput,
     next: (input: CommandRunInput) => Promise<CommandRunResult>,
   ) => Promise<CommandRunResult>
+  readonly promptEnters: () => Promise<void>
   readonly stepRequested: () => void
   readonly row: (row: {
     readonly uuid: string
@@ -112,6 +117,9 @@ interface SessionLink {
     readonly message: ModAppendMessage
   }) => void
   readonly followSessionId: () => Promise<void>
+  readonly sessionEnded: (reason: ModSessionEndReason) => void
+  readonly neutralRow: (row: SessionAppendInput) => SessionAppendInput["message"] | undefined
+  readonly endsForeignTurn: () => boolean
   readonly effortNow: () => ModEffort | null
 }
 
@@ -160,6 +168,14 @@ function stoppedCommand(error: unknown): boolean {
   return message === hostError || message === `HooksError: ${hostError}`
 }
 
+function isOwnPrompt(door: string, origin: ModAppendOrigin): boolean {
+  return (
+    (door === "prompt" || door === "delivery") &&
+    origin.kind === "plugin" &&
+    origin.name === MOD_PLUGIN_NAME
+  )
+}
+
 function createLink(): SessionLink {
   const instance = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
   let host: ModHost | undefined
@@ -174,6 +190,7 @@ function createLink(): SessionLink {
   const personWrites = new Set<Promise<unknown>>()
   let currentSessionId: string | undefined
   let claudeVersion: string | undefined
+  let startsForeignTurn = false
   let effort: ModEffort | null = null
   const queued: ModEvent[] = []
   let wakeEvents: (() => void) | undefined
@@ -709,11 +726,9 @@ function createLink(): SessionLink {
     const submitted =
       prompt !== undefined &&
       arrived.message.content.some((part) => part.type === "text" && part["text"] === prompt)
-    const isOwnPrompt =
-      (arrived.door === "prompt" || arrived.door === "delivery") &&
-      arrived.origin.kind === "plugin" &&
-      arrived.origin.name === MOD_PLUGIN_NAME
-    const stamp = isOwnPrompt ? writer.claimRow(arrived.message.content) : undefined
+    const stamp = isOwnPrompt(arrived.door, arrived.origin)
+      ? writer.claimRow(arrived.message.content)
+      : undefined
     send({
       kind: "append",
       at: Date.now(),
@@ -730,9 +745,24 @@ function createLink(): SessionLink {
     turnEnded,
     composerPrompt,
     composerCommand,
+    promptEnters: writer.promptEnters,
     stepRequested: writer.stepRequested,
     row,
     followSessionId,
+    sessionEnded(reason) {
+      send({ kind: "session-end", reason })
+      writer.sessionEnded()
+    },
+    neutralRow({ door, message, origin }) {
+      if (!isOwnPrompt(door, origin) || !writer.claimForeignRow(message.content)) return undefined
+      startsForeignTurn = writer.turn() === undefined
+      return { ...message, content: [{ type: "text", text: FOREIGN_ROW }] }
+    },
+    endsForeignTurn() {
+      const ends = startsForeignTurn
+      startsForeignTurn = false
+      return ends
+    },
     effortNow: (): ModEffort | null => effort,
   }
 }
@@ -790,7 +820,9 @@ const appended: SessionAppendHook = async (_, e, next) => {
       }
       return stored
     }
-    link.row({ uuid: e.uuid, door: e.door, origin: e.origin, message: e.message })
+    const message = link.neutralRow(e)
+    link.row({ uuid: e.uuid, door: e.door, origin: e.origin, message: message ?? e.message })
+    if (message !== undefined) return await next({ ...e, message })
   }
   return await next(e)
 }
@@ -828,15 +860,16 @@ export function register(on: On): void {
   })
 
   on("session.end", async (_, e, next) => {
-    link.send({ kind: "session-end", reason: e.reason })
+    link.sessionEnded(e.reason)
     const result = await next(e)
     void link.followSessionId().catch(() => undefined)
     return result
   })
 
-  on("turn.start", async (_, e, next) => {
+  on("turn.start", async ($, e, next) => {
     if (ofSubagent(e)) return await next(e)
     link.turnStarted(e.turnId)
+    if (link.endsForeignTurn()) void $.turn.abort({ turnId: e.turnId }).catch(() => undefined)
     return await next(e)
   })
 
@@ -846,11 +879,13 @@ export function register(on: On): void {
     return await next(e)
   })
 
-  on("prompt.submit", async (_, e, next) => await link.composerPrompt(e, next)).catch(
-    (_, e, next) =>
-      !next.called && e.origin.kind === "composer" && isRecoveryMarker(e.text)
-        ? { drop: "Claude Code did not rewrite the guarded Dispatch Send" }
-        : next(e),
+  on("prompt.submit", async (_, e, next) => {
+    if (e.turnId === undefined) await link.promptEnters()
+    return await link.composerPrompt(e, next)
+  }).catch((_, e, next) =>
+    !next.called && e.origin.kind === "composer" && isRecoveryMarker(e.text)
+      ? { drop: "Claude Code did not rewrite the guarded Dispatch Send" }
+      : next(e),
   )
   on("command.run", async (_, e, next) => await link.composerCommand(e, next))
 

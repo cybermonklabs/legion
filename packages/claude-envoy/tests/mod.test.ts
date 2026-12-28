@@ -321,6 +321,7 @@ function engineOn(directory: string): EngineInterface {
         return { message: { ...args.message, isMeta: true, role: "user" } as const, uuid }
       },
     },
+    turn: { abort: async () => unused("turn.abort") },
     prompt: {
       read: async () => draft,
       fill: async (box) => {
@@ -619,7 +620,7 @@ test("a message handed to a running turn is a row, reported as the row this plug
   await runStep({ turnId: "turn-row", index: 0, model: MODEL_WITH_EFFORT, messageCount: 2 })
 
   const written = await message(card)
-  expect(written).toEqual({ as: "row", uuid: appendedRow(1) })
+  expect(written).toEqual({ as: "row", uuid: appendedRow(1), waits: true })
 
   const row = await rowReported(appendedRow(1))
   expect(row.at).toEqual(expect.any(Number))
@@ -947,7 +948,7 @@ async function armWithdrawal(turnId: string, token = turnId, waiting: readonly s
 }
 
 test("an aborted turn appends one note within turn.complete and retains the unread card until the person's next request", async () => {
-  const { engine, server, turnStart, turnComplete } = started()
+  const { engine, promptSubmit, server, turnStart, turnComplete } = started()
   const old = "withdraw-the-person"
   await turnStart(engine, { text: "go", turnId: old }, async (e) => ({ turnId: e.turnId }))
   expect((await message("read before Esc", undefined, "person")).as).toBe("row")
@@ -959,12 +960,11 @@ test("an aborted turn appends one note within turn.complete and retains the unre
   const sent = submits.length
   expect(await armWithdrawal("another-turn")).toEqual({ armed: false })
   expect(await armWithdrawal(old)).toEqual({ armed: true })
-  dropNextPrompt = HOST_STOPPED
   await turnComplete(
     engine,
     { answer: "", durationMs: 1, isAborted: true, reason: "aborted", turnId: old },
     async (e) => {
-      expect(appends.length).toBe(stored + 1)
+      expect(appends[stored]?.text).toContain("The person withdrew 1 message")
       return { text: e.answer }
     },
   )
@@ -974,14 +974,15 @@ test("an aborted turn appends one note within turn.complete and retains the unre
   expect(
     (await eventsThrough((e) => e.kind === "turn-complete" && e.turnId === old)).at(-1),
   ).toMatchObject({ stop: { token: old, withdrawn: [MESSAGE] } })
-  expect(dropNextPrompt).toBeUndefined()
+  expect(appends).toHaveLength(stored + 1)
   expect(submits.length).toBe(sent)
   expect((await server.request("session.state", undefined)).unread).toEqual([])
-  await turn("person-resumed", 0)
-  expect(submits).toHaveLength(sent + 1)
-  expect(submits[sent]?.text).toContain("unread agent card")
-  expect(submits[sent]?.text).not.toContain(unread)
-  await turn("person-reads-card", 1)
+  await promptSubmit(engine, { text: "Go on.", origin: { kind: "composer" } }, async (e) => ({
+    text: e.text,
+  }))
+  expect(appends.slice(stored + 1).map(({ text }) => text)).toEqual(["unread agent card"])
+  await turn("person-resumed", 1)
+  expect(submits).toHaveLength(sent)
 })
 
 test.each(["turn-context cancellation", "an event socket failure"] as const)(
@@ -1055,7 +1056,7 @@ test.each(["turn-context cancellation", "an event socket failure"] as const)(
         ).toBeGreaterThanOrEqual(0)
         expect(boundary.pollsWhileHeld).toBe(0)
         expect(boundary.resultIds).toEqual([])
-        expect(appends).toHaveLength(stored + 1)
+        expect(appends[stored]?.text).toContain("The person withdrew 1 message")
         expect(appends[stored]?.text).toContain("unread across cancellation")
         boundary.pollReleased = true
         boundary.releasePoll.resolve()
@@ -1929,13 +1930,18 @@ test("a person's Send the session takes as a card is drawn as their tagged row, 
     turnId: e.turnId,
   }))
   const turnFrame = personSendFrame({ ...running, session: SESSION_ID })
-  expect(await delivery.enqueue({ subject: topic, raw: turnFrame }, open)).toBe(true)
+  const waitingTurn = await delivery.enqueue({ subject: topic, raw: turnFrame }, open)
+  expect(waitingTurn).toMatchObject({ waits: true })
   const issueFrame = issueMessageFrame({
     body: running.body,
     eventId: "evt-card-take-issue",
     messageId: "77777777-7777-4777-8777-777777777777",
   })
-  expect(await delivery.enqueue({ subject: ISSUE_MESSAGE_TOPIC, raw: issueFrame }, open)).toBe(true)
+  const waitingIssue = await delivery.enqueue(
+    { subject: ISSUE_MESSAGE_TOPIC, raw: issueFrame },
+    open,
+  )
+  expect(waitingIssue).toMatchObject({ waits: true })
   await runStep({ turnId: "turn-card-take", index: 0, model: MODEL_WITH_EFFORT, messageCount: 4 })
   await turnComplete(
     engine,
@@ -1944,6 +1950,13 @@ test("a person's Send the session takes as a card is drawn as their tagged row, 
   )
   draw(await rowReported(turnRow))
   draw(await rowReported(issueRow))
+  const read = await eventsThrough((e) => e.kind === "rows-read" && e.uuids.includes(issueRow))
+  expect(read.at(-1)).toEqual({ kind: "rows-read", uuids: [turnRow, issueRow] })
+  for (const event of read) if (event.kind === "rows-read") draw(event)
+  for (const waiting of [waitingTurn, waitingIssue]) {
+    const { settlement } = waiting as { readonly settlement: Promise<unknown> }
+    expect(await settlement).toBe(true)
+  }
   const issueCard = renderInbound(issueFrame, SESSION_ID, ISSUE_MESSAGE_TOPIC).content
   expect(appends.slice(-2)).toEqual([
     { text: renderInbound(turnFrame, SESSION_ID, topic).content, uuid: turnRow },

@@ -1,0 +1,131 @@
+import { expect, onTestFinished, test } from "bun:test"
+import { rm } from "node:fs/promises"
+import { settled } from "@legion/test-fixtures/wait"
+import type {
+  EngineInterface,
+  HttpInit,
+  On,
+  PromptSubmitArgs,
+  PromptSubmitResult,
+  SessionAppendHook,
+  SessionAppendInput,
+} from "claude-code"
+import type { register } from "../hooks/mod"
+import { MOD_PLUGIN_NAME, MOD_TURN_PROMPT_CLAUDE_VERSION } from "../hooks/mod-protocol"
+import { startModLink } from "../src/mod-link"
+import { modSocketScratch } from "./mod-socket-scratch"
+
+const SESSION_ID = "mod-switch"
+const WORDS = "Not that file."
+
+/** A copy of the mod of this file's own: a mod starts once per module, and Bun shares modules between test files. */
+const OWN_MOD = "../hooks/mod.ts?mod-switch"
+
+type Hook = ($: EngineInterface, e: unknown, next: (e: unknown) => Promise<unknown>) => unknown
+
+async function fetchOverSocket(url: string, init: HttpInit = {}) {
+  const response = await fetch(url, {
+    unix: init.socketPath,
+    method: init.method,
+    headers: init.headers,
+    body: init.body,
+  } as RequestInit)
+  return { status: response.status, ok: response.ok, headers: {}, text: await response.text() }
+}
+
+test("a message that waits when the session is switched never shows its words in the next session, and ends only the turn it starts itself", async () => {
+  const directory = await modSocketScratch("mod-switch-")
+  const server = await startModLink({ sessionId: SESSION_ID, env: { XDG_RUNTIME_DIR: directory } })
+  onTestFinished(async () => {
+    await server.close()
+    await rm(directory, { recursive: true, force: true })
+  })
+  const submits: PromptSubmitArgs[] = []
+  const aborted: string[] = []
+  const store = new Map<string, unknown>()
+  const unused = (): Promise<never> => Promise.reject(new Error("no call of this test"))
+  const engine: EngineInterface = {
+    session: {
+      id: async () => SESSION_ID,
+      version: async () => ({ version: MOD_TURN_PROMPT_CLAUDE_VERSION }),
+      model: async () => "claude-opus-5-5",
+      append: unused,
+    },
+    turn: { abort: async ({ turnId }) => void aborted.push(turnId) },
+    prompt: {
+      read: unused,
+      fill: unused,
+      submit: (args) => {
+        submits.push(args)
+        return Promise.withResolvers<PromptSubmitResult>().promise
+      },
+    },
+    command: { list: unused, run: unused },
+    config: { list: unused, set: unused },
+    model: { fork: unused },
+    http: { fetch: fetchOverSocket },
+    env: { get: async (name) => (name === "XDG_RUNTIME_DIR" ? directory : undefined) },
+    clock: { sleep: () => new Promise((resolve) => setImmediate(resolve)) },
+    store: {
+      get: async (key) => store.get(key),
+      set: async (key, value) => void store.set(key, value),
+      delete: async (key) => void store.delete(key),
+      keys: async () => [...store.keys()],
+    },
+  }
+  const hooks = new Map<string, unknown>()
+  const collect: On = (pattern: string, ...rest: unknown[]) => {
+    hooks.set(pattern, rest.at(-1))
+    return { catch: () => undefined }
+  }
+  const mod: { readonly register: typeof register } = await import(OWN_MOD)
+  mod.register(collect)
+  const run = async (pattern: string, e: unknown) =>
+    await (hooks.get(pattern) as Hook)(engine, e, async (passed) => passed)
+  const waits = async () => {
+    const answer = await settled(
+      "the mod's answer to a message during a turn",
+      server.request("session.message", {
+        content: [{ type: "text", text: WORDS }],
+        message: { kind: "person", messageId: crypto.randomUUID(), text: WORDS },
+      }),
+    )
+    expect(answer).toEqual({ as: "prompt", waits: true })
+    expect(submits.at(-1)).toMatchObject({ text: WORDS, wait: false })
+  }
+  const shown = async (door: SessionAppendInput["door"]): Promise<string> => {
+    const entered: SessionAppendInput[] = []
+    const row: SessionAppendInput = {
+      door,
+      uuid: `row-${door}`,
+      origin: { kind: "plugin", name: MOD_PLUGIN_NAME },
+      message: { type: "user", role: "user", content: [{ type: "text", text: WORDS }] },
+    }
+    await (hooks.get("session.append") as SessionAppendHook)(engine, row, async (e) => {
+      entered.push(e)
+      return { message: e.message, uuid: e.uuid }
+    })
+    return JSON.stringify(entered)
+  }
+  const ends = (turnId: string) =>
+    run("turn.complete", { answer: "", durationMs: 1, isAborted: false, reason: "answer", turnId })
+
+  await run("session.start", { cwd: directory, isInteractive: true })
+  await run("turn.start", { text: "go", turnId: "old" })
+  await waits()
+  await waits()
+  await ends("old")
+  await run("session.end", { reason: "clear" })
+
+  expect(await shown("prompt")).not.toContain(WORDS)
+  await run("turn.start", { text: WORDS, turnId: "of-the-message" })
+  expect(aborted).toEqual(["of-the-message"])
+  await ends("of-the-message")
+
+  await run("turn.start", { text: "mine", turnId: "of-the-person" })
+  expect(await shown("delivery")).not.toContain(WORDS)
+  await ends("of-the-person")
+  await run("turn.start", { text: "mine too", turnId: "the-next-of-the-person" })
+  expect(aborted).toEqual(["of-the-message"])
+  expect(await shown("prompt")).toContain(WORDS)
+})

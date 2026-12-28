@@ -262,6 +262,7 @@ export type ModEvent =
       readonly stop?: ModWithdrawal
     }
   | { readonly kind: "command-complete"; readonly token: string }
+  | { readonly kind: "rows-read"; readonly uuids: readonly string[] }
   | {
       readonly kind: "append"
       readonly uuid: string
@@ -445,7 +446,12 @@ export interface ModCallArguments {
 
 export interface ModCallResults {
   "session.message":
-    | { readonly as: "row"; readonly uuid: string; readonly deny?: undefined }
+    | {
+        readonly as: "row"
+        readonly uuid: string
+        readonly waits?: true
+        readonly deny?: undefined
+      }
     | {
         readonly as: "prompt"
         readonly waits?: true

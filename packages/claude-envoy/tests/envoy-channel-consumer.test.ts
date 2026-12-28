@@ -18,7 +18,12 @@ import {
 } from "@legion/envoy-client/transport"
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
-import { claudeTurnStopParts, startChannelSession } from "../src/envoy-channel-server"
+import type { ModCallArguments, ModEvent } from "../hooks/mod-protocol"
+import {
+  claudeTurnStopParts,
+  startChannelSession,
+  terminalNotifier,
+} from "../src/envoy-channel-server"
 import { createInboxNotifier, INBOX_CAPABILITIES } from "../src/legion-inbox"
 import { modSession } from "../src/mod-session"
 import { readReplayState, replayStateFile } from "../src/replay-state"
@@ -534,102 +539,128 @@ test("a Send whose take Dispatch refuses because a Stop of this session withdrew
   }
 })
 
+const SENDER = { id: "alice", kind: "user" }
+
+const waitingSend = (id: string) =>
+  JSON.stringify({
+    event_id: `evt-${id}`,
+    source: "dispatch",
+    source_event_id: `source-${id}`,
+    topic: DIRECT,
+    issued_at: 1_760_000_000_000,
+    payload_summary: "Not that file.",
+    payload: JSON.stringify({
+      event: {
+        actor: SENDER,
+        issue_key: null,
+        type: "message.created",
+        payload: {
+          id,
+          author: SENDER,
+          body: "Not that file.",
+          created_at: "2026-09-30T00:00:00Z",
+          deliveries: [],
+          in_reply_to: null,
+          issue_key: null,
+          target: `session:${SESSION}`,
+        },
+      },
+      delivery: { attempt: 1, mode: "steer" },
+    }),
+  })
+
+async function openWaiting(input: {
+  readonly directory: string
+  readonly accepts: string[]
+  readonly identity?: SessionIdentity
+  readonly handoffPid?: number
+}) {
+  const { accepts, directory, identity = new SessionIdentity(SESSION, process.cwd()) } = input
+  const nats = new FakeNats()
+  const notifier = new FakeNotifier()
+  const written: unknown[] = []
+  const { client } = listener(() => ({ ...noInterest(), delivery: CONSUMER }))
+  const claude = modSession({
+    link: {
+      connected: () => true,
+      request: async (_, args) => {
+        const { message } = args as ModCallArguments["session.message"]
+        const uuid = `row-${written.push(args)}`
+        return (
+          message.kind === "person"
+            ? { as: "prompt", waits: true }
+            : { as: "row", uuid, waits: true }
+        ) as never
+      },
+    },
+    warn: () => undefined,
+  })
+  const session = await startChannelSession(
+    sessionOptions(identity, directory, {
+      connection: nats,
+      notifier: input.handoffPid === undefined ? notifier : terminalNotifier(claude),
+      client,
+      ...(input.handoffPid === undefined ? {} : { handoffPid: input.handoffPid }),
+      router: (state, reply, taken) =>
+        createUserTurnRouter({
+          state,
+          reply,
+          taken,
+          sessionId: () => SESSION,
+          dispatch: async () =>
+            ({
+              acceptMessageDelivery: async (id: string) => {
+                accepts.push(id)
+                return { message_id: id, body: "Not that file.", delivery: "steer" }
+              },
+            }) as unknown as DispatchClient,
+          session: claude,
+          refreshSettings: () => undefined,
+          effortPicked: () => undefined,
+          warn: () => undefined,
+        }),
+    }),
+  )
+  const observe = (event: ModEvent) => {
+    claude.observe(event)
+    session.observe(event)
+  }
+  const enter = (id: string) =>
+    observe({
+      kind: "append",
+      uuid: `row-of-${id}`,
+      door: "delivery",
+      origin: { kind: "plugin", name: "claude-envoy", asUser: true },
+      message: {
+        type: "user",
+        role: "user",
+        content: [{ type: "text", text: "Not that file." }],
+      },
+      wrote: "message",
+      dispatchMessageId: id,
+    })
+  return { enter, observe, nats, notifier, session, written }
+}
+
 test("a Send that waits for the running turn holds back no later frame, is answered done once it entered, and enters again as the person's own where the session closed before", async () => {
   const directory = scratchState()
   const accepts: string[] = []
   const messageId = "55555555-5555-4555-8555-555555555555"
-  const actor = { id: "alice", kind: "user" }
-  const send = (id: string) =>
-    JSON.stringify({
-      event_id: `evt-${id}`,
-      source: "dispatch",
-      source_event_id: `source-${id}`,
-      topic: DIRECT,
-      issued_at: 1_760_000_000_000,
-      payload_summary: "Not that file.",
-      payload: JSON.stringify({
-        event: {
-          actor,
-          issue_key: null,
-          type: "message.created",
-          payload: {
-            id,
-            author: actor,
-            body: "Not that file.",
-            created_at: "2026-09-30T00:00:00Z",
-            deliveries: [],
-            in_reply_to: null,
-            issue_key: null,
-            target: `session:${SESSION}`,
-          },
-        },
-        delivery: { attempt: 1, mode: "steer" },
-      }),
-    })
-  const open = async () => {
-    const nats = new FakeNats()
-    const notifier = new FakeNotifier()
-    const written: unknown[] = []
-    const { client } = listener(() => ({ ...noInterest(), delivery: CONSUMER }))
-    const session = await startChannelSession(
-      sessionOptions(new SessionIdentity(SESSION, process.cwd()), directory, {
-        connection: nats,
-        notifier,
-        client,
-        router: (state, reply, taken) =>
-          createUserTurnRouter({
-            state,
-            reply,
-            taken,
-            sessionId: () => SESSION,
-            dispatch: async () =>
-              ({
-                acceptMessageDelivery: async (id: string) => {
-                  accepts.push(id)
-                  return { message_id: id, body: "Not that file.", delivery: "steer" }
-                },
-              }) as unknown as DispatchClient,
-            session: modSession({
-              link: {
-                connected: () => true,
-                request: async (_, args) => {
-                  written.push(args)
-                  return { as: "prompt", waits: true } as never
-                },
-              },
-              warn: () => undefined,
-            }),
-            refreshSettings: () => undefined,
-            effortPicked: () => undefined,
-            warn: () => undefined,
-          }),
-      }),
-    )
-    const enter = (id: string) =>
-      session.observe({
-        kind: "append",
-        uuid: `row-of-${id}`,
-        door: "delivery",
-        origin: { kind: "plugin", name: "claude-envoy", asUser: true },
-        message: {
-          type: "user",
-          role: "user",
-          content: [{ type: "text", text: "Not that file." }],
-        },
-        wrote: "message",
-        dispatchMessageId: id,
-      })
-    return { enter, nats, notifier, session, written }
-  }
+  const open = () => openWaiting({ directory, accepts })
   const other = "66666666-6666-4666-8666-666666666666"
 
   const first = await open()
   try {
-    first.nats.emitRelay(SESSION, { subject: DIRECT, seq: 1, raw: send(other), reply: "_INBOX.a" })
+    first.nats.emitRelay(SESSION, {
+      subject: DIRECT,
+      seq: 1,
+      raw: waitingSend(other),
+      reply: "_INBOX.a",
+    })
     first.nats.emitRelay(SESSION, {
       subject: DIRECT,
       seq: 2,
-      raw: send(messageId),
+      raw: waitingSend(messageId),
       reply: "_INBOX.b",
     })
     first.nats.emitRelay(SESSION, {
@@ -649,7 +680,7 @@ test("a Send that waits for the running turn holds back no later frame, is answe
   }
   expect(first.nats.repliesOn("_INBOX.b").at(-1)).toBe("nak")
 
-  const again = { subject: DIRECT, seq: 2, raw: send(messageId), delivered: 2 }
+  const again = { subject: DIRECT, seq: 2, raw: waitingSend(messageId), delivered: 2 }
   const second = await open()
   try {
     second.nats.emitRelay(SESSION, { ...again, reply: "_INBOX.b2" })
@@ -669,6 +700,45 @@ test("a Send that waits for the running turn holds back no later frame, is answe
     await second.session.shutdown()
   }
 })
+
+test.each(["the person's message", "another agent's message"] as const)(
+  "%s that waits when the session moves to another id goes back to Envoy, and is handed over again once the session is back",
+  async (kind) => {
+    const directory = scratchState()
+    const identity = new SessionIdentity(SESSION, process.cwd())
+    const handoffPid = kind === "the person's message" ? 783 : 784
+    const move = async (id: string) => {
+      await writeSessionHandoff(sessionHandoffFile(directory, handoffPid), id)
+      await waitFor(async () => identity.id === id, `the session to be ${id}`)
+    }
+    const messageId = "77777777-7777-4777-8777-777777777777"
+    const raw = kind === "the person's message" ? waitingSend(messageId) : peerMessage("waits").raw
+    const { enter, nats, observe, session, written } = await openWaiting({
+      accepts: [],
+      directory,
+      handoffPid,
+      identity,
+    })
+    try {
+      nats.emitRelay(SESSION, { subject: DIRECT, seq: 1, raw, reply: "_INBOX.a" })
+      await waitFor(async () => written.length === 1, "the first write")
+      expect(nats.repliesOn("_INBOX.a")).toEqual(["received"])
+      observe({ kind: "session-end", reason: "clear" })
+      await move("ses_cleared")
+      expect(await nats.settled("_INBOX.a")).toBe("nak")
+
+      await move(SESSION)
+      nats.emitRelay(SESSION, { subject: DIRECT, seq: 1, raw, delivered: 2, reply: "_INBOX.b" })
+      await waitFor(async () => written.length === 2, "the write after the return")
+      expect(nats.repliesOn("_INBOX.b").at(-1)).not.toBe("done")
+      if (kind === "the person's message") enter(messageId)
+      else observe({ kind: "rows-read", uuids: ["row-2"] })
+      expect(await nats.settled("_INBOX.b")).toBe("done")
+    } finally {
+      await session.shutdown()
+    }
+  },
+)
 
 test("a frame written before a restart is answered done unshown after it, and the resume point is registered", async () => {
   const directory = scratchState()
