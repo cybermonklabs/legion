@@ -143,6 +143,9 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 		t.Errorf("supervise.Claim.DeathCharged stands in %q for %q, want %q with a reason of its own: it is the supervisor's accounting of one dead process",
 			entry.Column, entry.Reason, api.ColumnWithheld)
 	}
+	if entry := claimTable["NativeTaskStartBinding"]; entry.Column != api.ColumnWithheld {
+		t.Errorf("supervise.Claim.NativeTaskStartBinding stands in %q, want %q", entry.Column, api.ColumnWithheld)
+	}
 	for _, field := range []string{"ProcessGone", "Compacting"} {
 		if entry := claimTable[field]; entry.Column != api.ColumnOperator {
 			t.Errorf("supervise.Claim.%s stands in %q, want %q: the store never writes it, so the state route would serve a constant for it",
@@ -201,7 +204,7 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 	working := ghrepo.MustParse("acme/widgets")
 	current := supervise.Claim{
 		Token: token, Project: "OTHER", Tree: root, Issue: root, Role: claim.RoleImplementer,
-		Generation: 3, TreeEpoch: 2,
+		Generation: 3, TreeEpoch: 2, NativeTaskStartBinding: "164de72a-b13f-4d13-a0a5-95b262676f8a",
 		WakePlace: &wakepace.SavedPlace{Boot: 4, Sequence: 9, Queue: wakepace.Second, JoinedAt: queuedAt, Joined: 1},
 		Session:   "ses_implementer_500", SessionFile: "/var/lib/legion/sessions/ses_implementer_500.jsonl",
 		AnsweredModel:  "anthropic/claude-sonnet-4-5",
@@ -304,6 +307,9 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 			t.Fatalf("the watched variant carries launchFailures %v, want the stored count %d", watched.LaunchFailures, current.Budgets.LaunchFailures)
 		}
 		servedKeys(t, "supervise.Claim", document, api.ClaimRecordFields, []string{"updateState"}, wire(t, state.Issues[root]), wire(t, watched))
+		if strings.Contains(canonical(t, wire(t, state)), current.NativeTaskStartBinding) {
+			t.Error("the projected state carries the native task start binding")
+		}
 
 		want := wire(t, map[string]any{
 			"session":            current.Session,
