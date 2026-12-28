@@ -49,7 +49,6 @@ interface WatchedRow {
 
 type PersonMessage = Extract<ModUnreadMessage, { readonly kind: "person" }>
 
-/** A person's message that waits in Claude Code's queue to enter the running turn. */
 interface TurnPrompt {
   turnId?: string
   readonly message: PersonMessage
@@ -272,7 +271,6 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     return { uuid: answer.uuid, as: "row" }
   }
 
-  /** Claude Code refuses a plugin's row that holds a picture, so a person's row is text alone. */
   const rowText = ({ text }: PersonMessage): string =>
     claudeAtLeast(MOD_NOTED_ROW_CLAUDE_VERSION) ? personRow(text) : text
 
