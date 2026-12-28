@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/envconf"
@@ -40,12 +41,25 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 		EnvoyGoogleAudience:   strings.TrimSpace(env.get("ENVOY_ACCOUNT_GOOGLE_AUDIENCE")),
 	}
 	boot = resolveBootIssuesCore(env, boot)
+	set, err := dispatchroles.Parse(env.get("DISPATCH_ROLES"))
+	if err != nil {
+		problems.invalid("DISPATCH_ROLES", fmt.Errorf("DISPATCH_ROLES: %w", err))
+	}
+	boot.Roles = set
+	boot.PoolSizes = collectPoolSizes(env, problems)
+	var perProcess int
+	if err == nil {
+		perProcess = poolDemand(boot.Roles, boot.PoolSizes, problems)
+	}
+	if boot.ExtraLeaseCaller = env.get("DISPATCH_TEST_EXTRA_LEASE_CALLER"); boot.ExtraLeaseCaller != "" && !boot.TestHooksEnabled {
+		problems.invalid("DISPATCH_TEST_EXTRA_LEASE_CALLER", errors.New("DISPATCH_TEST_EXTRA_LEASE_CALLER requires DISPATCH_TEST_HOOKS=1"))
+	}
 	if boot.DatabaseURL == "" {
 		problems.add("DATABASE_URL", "required", errors.New("DATABASE_URL required"))
 	} else {
 		problems.invalid("DATABASE_URL", pgdsn.Refusal(store.DSNSetting, boot.DatabaseURL))
 	}
-	boot.ConnectionBudget = collectConnectionBudget(env, problems)
+	boot.ConnectionBudget = collectConnectionBudget(env, perProcess, problems)
 	boot = collectBootGitHubAPIBase(env, boot, problems)
 	boot = collectBootProjectsCore(env, boot, problems)
 	if boot.EnvoyAccountTokenFile != "" && boot.EnvoyGoogleAudience != "" {
@@ -60,7 +74,6 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 	if problems.stop() {
 		return boot
 	}
-	var err error
 	boot.ListenAddr, boot.ListenSocket = resolveListen(env, problems)
 	boot.PprofAddr, err = pprofAddress(env)
 	problems.invalid("DISPATCH_PPROF_PORT", err)
@@ -75,6 +88,8 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 	problems.invalid("DISPATCH_API_V1_END", err)
 	boot = collectBootTextversionsCore(env, boot, problems)
 	boot = collectBootDocumentsCore(env, boot, problems)
+	boot = collectBootSearchHedge(env, boot, problems)
+	boot = collectBootIssuesStreamBound(env, boot, problems)
 	boot = collectBootSearchCore(env, boot, problems)
 	return boot
 }
@@ -229,6 +244,18 @@ func searchHedgeAfter(env settingValues) (time.Duration, error) {
 	value, err := time.ParseDuration(raw)
 	if err != nil || value <= 0 || value >= api.SearchStatementBound {
 		return 0, fmt.Errorf("DISPATCH_SEARCH_HEDGE_AFTER=%q (expected a positive Go duration below %s, the bound on a search statement, such as 9s; leave it unset for no hedge)", raw, api.SearchStatementBound)
+	}
+	return value, nil
+}
+
+func issueStreamBound(env settingValues) (time.Duration, error) {
+	raw := strings.TrimSpace(env.get("DISPATCH_ISSUE_STREAM_BOUND"))
+	if raw == "" {
+		return 0, nil
+	}
+	value, err := time.ParseDuration(raw)
+	if err != nil || value <= 0 {
+		return 0, fmt.Errorf("DISPATCH_ISSUE_STREAM_BOUND=%q (expected a positive Go duration, such as 130s; leave it unset for the default %s)", raw, api.DefaultIssueStreamBound)
 	}
 	return value, nil
 }

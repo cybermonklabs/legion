@@ -39,6 +39,8 @@ var _ = declareSettingGroup(settingGroup{
 				"path, then prefix `/api/v2/_test`. The v1 path stops serving when v1 ends."},
 		{Name: "DISPATCH_TEST_CUTOVER_HOLD_DIR", Required: "no",
 			Description: "Absolute directory for the delivery-rank proof's pre-commit hold. The announcer writes `arrived` after making the cutover and waits for `release` before commit. Requires a testhooks build and `DISPATCH_TEST_HOOKS=1`."},
+		{Name: "DISPATCH_TEST_EXTRA_LEASE_CALLER", Required: "no",
+			Description: "Reserve one more lease caller with this name to test that startup refuses an undeclared caller. Refused without `DISPATCH_TEST_HOOKS=1`."},
 		{Name: "DISPATCH_TEST_RUM_INTAKE_ORIGIN", Required: "no",
 			Description: "Loopback HTTP origin of a local test's RUM capture. Do not include credentials, a path other than `/`, a query or a fragment. Dispatch accepts this setting only with a loopback listener and either trusted-header identity or fenced dev sign-in. A valid override applies only when all four RUM settings are present and the site is supported: Dispatch then sends the batches to this origin instead of Datadog, and the browser still posts them to Dispatch's `/api/v2/rum/forward` and never receives the override. Ordinary cookie mode, OIDC included, refuses the setting at boot."},
 	},
@@ -103,13 +105,21 @@ var _ = declareSettingGroup(settingGroup{
 var _ = declareSettingGroup(settingGroup{
 	Order: 142,
 	Settings: []setting{
-		{Name: "DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL", Default: "`1m`", Required: "no",
-			Description: "How often a test process's maintenance sweep runs - the Idempotency-Keys and spent DPoP proofs past their windows, and the deliveries a process that died left owed - in place of the minute a deployment runs it at; a positive Go duration, for an end-to-end test only and never a real deployment. Set only with `DISPATCH_TEST_HOOKS=1`."},
+		{Name: "DISPATCH_TEST_LEASE_INTERVAL", Required: "no",
+			Description: "Paces leased background loops in a test process, including their first tick and lease retries, except loops with their own interval setting. A positive Go duration. Set only with `DISPATCH_TEST_HOOKS=1`."},
 	},
 })
 
 var _ = declareSettingGroup(settingGroup{
 	Order: 144,
+	Settings: []setting{
+		{Name: "DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL", Default: "`1m`", Required: "no",
+			Description: "How often a test process runs the maintenance sweep and the separate delivery resume loop, in place of the production interval of one minute. A positive Go duration. Set only with `DISPATCH_TEST_HOOKS=1`."},
+	},
+})
+
+var _ = declareSettingGroup(settingGroup{
+	Order: 147,
 	Settings: []setting{
 		{Name: "DISPATCH_TEST_PROCESS_HEARTBEAT", Default: "`" + processes.HeartbeatInterval.String() + "`", Required: "no",
 			Description: "How often a test process stamps its row in the registry of live server processes, in place of the heartbeat a deployment runs it at. The live window stays three heartbeat intervals long. A process refused at boot waits that window and one heartbeat for the process that refused it to stop counting as live. A positive Go duration, for an end-to-end test only and never a real deployment. Set only with `DISPATCH_TEST_HOOKS=1`."},
@@ -117,7 +127,7 @@ var _ = declareSettingGroup(settingGroup{
 })
 
 var _ = declareSettingGroup(settingGroup{
-	Order: 147,
+	Order: 150,
 	Settings: []setting{
 		{Name: "DISPATCH_TEST_BOOT_REPAIR_RETRY", Default: "`1m`", Required: "no",
 			Description: "How long a test process waits between attempts at unfinished leased boot repairs, in place of one minute; a positive Go duration. Between rounds of the one-shot repairs this is the first wait, and the wait doubles after each round up to 64 times it. Set only with `DISPATCH_TEST_HOOKS=1`."},
@@ -125,7 +135,7 @@ var _ = declareSettingGroup(settingGroup{
 })
 
 var _ = declareSettingGroup(settingGroup{
-	Order: 150,
+	Order: 153,
 	Settings: []setting{
 		{Name: "DISPATCH_TEST_HTTP_DRAIN", Default: "`11s`", Required: "no",
 			Description: "How long a test process's shutdown waits for the requests in flight before its document service settles the documents owed with requests still running, in place of the eleven seconds a deployment waits; a positive Go duration of at most `11s`, so the document service's budget after it still ends at least five seconds inside the thirty-second stop grace, for an end-to-end test whose request holds the drain. Set only with `DISPATCH_TEST_HOOKS=1`."},

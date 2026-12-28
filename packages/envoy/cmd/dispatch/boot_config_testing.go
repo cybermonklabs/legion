@@ -37,8 +37,10 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 	boot = collectBootRedeliverInterval(env, boot, problems)
 	boot = collectBootDeliveryReconcileInterval(env, boot, problems)
 	boot = collectBootChecksReconcileInterval(env, boot, problems)
+	problems.invalid("DISPATCH_TEST_LEASE_INTERVAL", testHookDuration(env, "DISPATCH_TEST_LEASE_INTERVAL", boot.TestHooksEnabled, &boot.LeaseInterval))
 	boot = collectBootDeliveryParentPullRequestReadEvery(env, boot, problems)
 	problems.invalid("DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL", testHookDuration(env, "DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL", boot.TestHooksEnabled, &boot.MaintenanceSweepInterval))
+	boot = collectBootSearchSuggestionOutcomePeriod(env, boot, problems)
 	boot = collectBootHNSWFreezeInterval(env, boot, problems)
 	problems.invalid("DISPATCH_TEST_PROCESS_HEARTBEAT", testHookDuration(env, "DISPATCH_TEST_PROCESS_HEARTBEAT", boot.TestHooksEnabled, &boot.ProcessHeartbeat))
 	boot = collectBootEmbedqueueCoverageDurations(env, boot, problems)
@@ -60,12 +62,10 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 	boot = collectBootDocsTestSettings(env, boot, problems)
 	problems.invalid("DISPATCH_TEST_ENVOY_CALL_DEADLINE", testHookDeadline(env, "DISPATCH_TEST_ENVOY_CALL_DEADLINE", boot.TestHooksEnabled, &boot.EnvoyCallDeadline))
 	boot = collectBootIdentityOIDCGiveUp(env, boot, problems)
-	boot = collectBootEmbedqueueTestSettings(env, boot, problems)
 	problems.invalid("DISPATCH_TEST_DELIVERY_COMMIT", testHookDeliveryCommit(env, boot.TestHooksEnabled, &boot.DeliveryCommit))
 	boot = collectBootTextversionsTestSettings(env, boot, problems)
 	boot = collectBootSearchTestSettings(env, boot, problems)
 	boot = collectBootDocsBlockIndexWake(env, boot, problems)
-	boot = collectBootStoreCursorFillBatch(env, boot, problems)
 	if boot.HTTPDrain > httpDrainBeforeDocuments {
 		problems.invalid("DISPATCH_TEST_HTTP_DRAIN", fmt.Errorf("DISPATCH_TEST_HTTP_DRAIN=%q (expected at most %s, a deployment's drain: what the %s stop grace leaves after the document service's %s budget and a 5s reserve)",
 			strings.TrimSpace(env.get("DISPATCH_TEST_HTTP_DRAIN")), httpDrainBeforeDocuments, stopGrace, documentShutdownTimeout))
@@ -158,21 +158,6 @@ func testHookBool(env settingValues, name string, testHooksEnabled bool, target 
 		return fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with %s", name)
 	}
 	*target = raw == "1"
-	return nil
-}
-
-func testHookCount(env settingValues, name string, testHooksEnabled bool, target *int) error {
-	if strings.TrimSpace(env.get(name)) == "" {
-		return nil
-	}
-	if !testHooksEnabled {
-		return fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with %s", name)
-	}
-	value, err := positiveSetting(env, name)
-	if err != nil {
-		return err
-	}
-	*target = value
 	return nil
 }
 

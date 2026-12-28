@@ -1,6 +1,9 @@
 package main
 
-import "strings"
+import (
+	"strings"
+	"time"
+)
 
 type issuesBootConfig struct {
 	ParentStatusRuleProjects []string
@@ -8,6 +11,7 @@ type issuesBootConfig struct {
 	NewIssueSession          string
 	IssueCreateScope         bool
 	OutageIssueProjects      []string
+	IssueStreamBound         time.Duration
 }
 
 func resolveBootIssuesCore(env settingValues, boot bootConfig) bootConfig {
@@ -31,5 +35,12 @@ func collectBootIssuesCreateScope(env settingValues, boot bootConfig, problems *
 	problems.invalid("DISPATCH_ISSUE_CREATE_SCOPE", err)
 	boot.OutageIssueProjects, err = outageIssueProjects(env.get("DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS"))
 	problems.invalid("DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS", err)
+	return boot
+}
+
+func collectBootIssuesStreamBound(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
+	var err error
+	boot.IssueStreamBound, err = issueStreamBound(env)
+	problems.invalid("DISPATCH_ISSUE_STREAM_BOUND", err)
 	return boot
 }

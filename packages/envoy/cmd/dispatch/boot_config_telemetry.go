@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 
+	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 )
 
@@ -12,18 +13,11 @@ type telemetryBootConfig struct {
 }
 
 func collectBootTelemetryFeatures(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
-	boot.ClickHouse = clickHouseConfig(env, problems)
+	boot.ClickHouse = clickHouseConfig(env, boot.Roles, problems)
 	return boot
 }
 
-// clickHouseConfig is the DISPATCH_CLICKHOUSE_* settings as the boot takes them: none set, no
-// ClickHouse; a URL, which must be an absolute http(s) URL naming no credential, with the schema
-// user beside it. Each setting that is missing or malformed is a problem of its own. The read
-// user, beside the URL alone, is the login Dispatch's reads of the store's views run as; a URL
-// with no read user runs the migrations and reads nothing (telemetry.Config.Reads). The passwords
-// and the read user are read once, here (fileSetting). A refusal names settings, never their
-// values.
-func clickHouseConfig(env settingValues, problems *settingProblems) telemetry.Config {
+func clickHouseConfig(env settingValues, roles dispatchroles.Set, problems *settingProblems) telemetry.Config {
 	raw := strings.TrimSpace(env.get("DISPATCH_CLICKHOUSE_URL"))
 	user := strings.TrimSpace(env.get("DISPATCH_CLICKHOUSE_SCHEMA_USER"))
 	reader, readerErr := fileSetting(env, "DISPATCH_CLICKHOUSE_READ_USER")
@@ -42,8 +36,8 @@ func clickHouseConfig(env settingValues, problems *settingProblems) telemetry.Co
 	base, urlErr := httpURLSetting("DISPATCH_CLICKHOUSE_URL", "ClickHouse's HTTP interface", raw)
 	problems.invalid("DISPATCH_CLICKHOUSE_URL", urlErr)
 	var userErr error
-	if user == "" {
-		userErr = errors.New("DISPATCH_CLICKHOUSE_SCHEMA_USER is required beside DISPATCH_CLICKHOUSE_URL: the event store's migrations run as that user")
+	if user == "" && roles.Has(dispatchroles.Worker) {
+		userErr = errors.New("DISPATCH_CLICKHOUSE_SCHEMA_USER is required beside DISPATCH_CLICKHOUSE_URL when DISPATCH_ROLES includes worker: the event store's migrations run as that user")
 		problems.add("DISPATCH_CLICKHOUSE_SCHEMA_USER", "required", userErr)
 	}
 	password, passwordErr := fileSetting(env, "DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD")

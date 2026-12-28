@@ -2,6 +2,7 @@ package api
 
 import (
 	"fmt"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 )
@@ -21,6 +22,11 @@ type issuesDeps struct {
 	// outage issue while IssueCreateScope is on (cmd/dispatch:
 	// DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS; outageIssueGranted). Empty grants no daemon.
 	OutageIssueProjects []string
+	// IssueStreamBound bounds the lifetime of one streamed unpaged GET /api/v1/issues listing
+	// (cmd/dispatch: DISPATCH_ISSUE_STREAM_BOUND): its context deadline, its connection write
+	// deadline, and its transaction's idle_in_transaction_session_timeout. Zero keeps
+	// DefaultIssueStreamBound (130 s).
+	IssueStreamBound time.Duration
 	// ParentStatusRule is DISPATCH_PARENT_STATUS_RULE_PROJECTS: the projects R24 holds in, where a
 	// write that would leave a closed issue with an open issue below it is refused 409
 	// PARENT_STATUS_CONFLICT, and a reopen moves the closed issues above it to in_progress
@@ -37,6 +43,8 @@ type IssuesDepsInput struct {
 	IssueCreateScope bool
 	// OutageIssueProjects is DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS. See Deps.OutageIssueProjects.
 	OutageIssueProjects []string
+	// IssueStreamBound is DISPATCH_ISSUE_STREAM_BOUND. See Deps.IssueStreamBound.
+	IssueStreamBound time.Duration
 	// ParentStatusRule is DISPATCH_PARENT_STATUS_RULE_PROJECTS; see Deps.ParentStatusRule.
 	ParentStatusRule ParentStatusRule
 }
@@ -54,6 +62,7 @@ func newIssuesDeps(input IssuesDepsInput) (issuesDeps, error) {
 		NewIssueSession:     newIssue.Session,
 		IssueCreateScope:    input.IssueCreateScope,
 		OutageIssueProjects: input.OutageIssueProjects,
+		IssueStreamBound:    input.IssueStreamBound,
 		ParentStatusRule:    input.ParentStatusRule,
 	}, nil
 }

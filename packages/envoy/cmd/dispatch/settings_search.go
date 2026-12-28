@@ -21,7 +21,15 @@ var _ = declareSettingGroup(settingGroup{
 })
 
 var _ = declareSettingGroup(settingGroup{
-	Order: 149,
+	Order: 145,
+	Settings: []setting{
+		{Name: "DISPATCH_TEST_SUGGESTION_OUTCOME_PERIOD", Default: "`1m`", Required: "no",
+			Description: "How long a test process's suggestion outcome sweep leaves an event or a suggestion to settle, and the least time between two of its passes, in place of the minute a deployment uses for each. A positive Go duration. Set only with `DISPATCH_TEST_HOOKS=1`."},
+	},
+})
+
+var _ = declareSettingGroup(settingGroup{
+	Order: 152,
 	Settings: []setting{
 		{Name: "DISPATCH_TEST_SEARCH_INDEX_BACKGROUND", Required: "no",
 			Description: "Set to `1` to have a test process's step-off boot and `envoy-dispatch migrate` read `search_items` as larger than the size up to which they build the search indexes, whatever the table's size, so they build none and the serving process builds them in the background once it serves, as on a deployment's large table. For an end-to-end test only, and never a real deployment. Set only with `DISPATCH_TEST_HOOKS=1`."},

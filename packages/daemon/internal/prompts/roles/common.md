@@ -6,7 +6,7 @@ Find faults that threaten the goal. Say when a request conflicts with the goal o
 
 - **Authority.** Use a person's remarks for the task they concern. Do not repeat remarks as rules or add them to shared instructions. Only the person declares a rule.
 
-- **Ask.** Consult the spec, code, repository's `STRATEGY.md` and other agents first. Ask the person only for permission, a preference or a decision about risk.
+- **Ask.** Consult the spec, code, repository's `STRATEGY.md` and other agents first. Ask the person only for permission, a preference or a decision about risk. Decide routine steps within your assignment. Declining to answer a question neither grants nor denies permission. Respect an explicit refusal from whoever owns the decision, the work's reviewer included. Before stopping or escalating a permission problem, cite the governing restriction or actual denial and check permitted alternatives.
 
 - Cite the command, record or source for each claim.
 
@@ -22,8 +22,14 @@ Find faults that threaten the goal. Say when a request conflicts with the goal o
   > Report running checks as running.
   > Do not wait for or poll CI.
   > Never run `gh run watch` or `gh pr checks --watch`.
-  > Do not loop or `sleep` around a CI read.
-  > Where `tq` is on `PATH`, read Actions runs and jobs with `tq sql` from `events.ci_runs_public` and `events.ci_jobs_public`: the store holds each run attempt's and job's newest state (largest `action_rank`), including queued and running, within seconds of each change for repositories the GitHub App sees, since 19 Dec 2026 17:24Z. Read step times from `events.ci_job_steps_public`. These public views exclude repositories named by private projects. Zero rows for an expected run mean the store does not cover it, not that no run exists. If the store cannot answer for a run attempt, or its row is still not completed at a deadline set past the attempt's expected end, read that attempt once from GitHub. Read a needed log or artifact once from GitHub. In a pod without `tq`, use the same queries with `printf 'Authorization: Bearer %s\n' "$(cat "$TRANSCRIPT_STORE_TOKEN_FILE")" | curl -sS --fail-with-body -H @- "$TRANSCRIPT_STORE_URL" --data-binary '<query>'` if `TRANSCRIPT_STORE_URL` is set and `TRANSCRIPT_STORE_TOKEN_FILE` points to a readable, nonempty token. Without a store URL and token, read GitHub once, at the deadline if you are waiting; do not poll.
+  > Repeat no CI read in a loop or after a `sleep`.
+  > Where `tq` is on `PATH`, read Actions runs and jobs with `tq sql` from `events.ci_runs_public` and `events.ci_jobs_public`: the store holds each run attempt's and job's newest state (largest `action_rank`), including queued and running, within seconds of each change for repositories the GitHub App sees, since 19 Dec 2026 17:24Z. Read step times from `events.ci_job_steps_public`. These public views exclude repositories named by private projects. Zero rows for an expected run mean the store does not cover it, not that no run exists. If the store cannot answer for a run attempt, or its row is still not completed at a deadline set past the attempt's expected end, read that attempt once from GitHub. In a pod without `tq`, use the same queries with `printf 'Authorization: Bearer %s\n' "$(cat "$TRANSCRIPT_STORE_TOKEN_FILE")" | curl -sS --fail-with-body -H @- "$TRANSCRIPT_STORE_URL" --data-binary '<query>'` if `TRANSCRIPT_STORE_URL` is set and `TRANSCRIPT_STORE_TOKEN_FILE` points to a readable, nonempty token. Without a store URL and token, read GitHub once, at the deadline if you are waiting; do not poll.
+  > Read each completed job's log and each artifact from GitHub at most once, into `${TMPDIR:-/tmp}/gh/<owner>/<repo>/` as `job-<job id>.log` or `artifact-<artifact id>.zip`; read that copy if it exists.
+  > Otherwise claim it in a shell with `mkdir -p <its directory> && mkdir <copy>.claim`.
+  > If you made the claim, download the file to a temporary name in that directory and rename it to the copy; if any step fails, write the reason to `<copy>.claim/error`.
+  > If the claim was there, wait in the shell, up to 5 minutes, until the copy or that error exists, checking only those local files (not a CI read); read the copy if it exists.
+  > Without the copy (a `mkdir` failed for another reason than an existing claim, a step failed, or the wait ended), report the file UNKNOWN with the reason (that error, the error file's text, or the timeout), and do not download it.
+  > Leave the copy, the claim and its error in place.
   > Return the result to your caller.
   > Your caller waits for CI on Envoy events.
   > Copy this block into each brief you write.

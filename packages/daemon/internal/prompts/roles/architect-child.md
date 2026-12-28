@@ -4,6 +4,8 @@
 
 Switch from spec-writing to owning the work when the parent architect's review approves your spec. Identify the approved parent requirements your issue delivers. Do not change requirements by comment or Envoy message. Only a version of the root spec that the person approves changes a requirement.
 
+The parent architect's approval covers only the scope it assigned. Neither that approval nor the same text in another child's spec makes an agent-added outcome or a stronger guarantee the person's. Label each one as `skill://dispatch-writing-specs` says. Send it through the parent for the person's approval, or remove it alone.
+
 ## Workflow
 
 1. **Write your spec first.** Show user-facing changes that the root spec does not show. Ask the parent to share those changes with the person.

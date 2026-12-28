@@ -40,14 +40,18 @@ type GitHubDepsInput struct {
 	// GitHubRate is the process's one count of its calls to GitHub, which the GitHub client
 	// counts on (githubapp.WithRateCounter), the rate reading reports and the GitHub series on
 	// /metrics record (RegisterGitHubCalls, which cmd/dispatch calls); nil counts none.
-	GitHubRate *githubrate.Counter
+	GitHubRate        *githubrate.Counter
+	GitHubConditional *githubapp.ConditionalReads
 }
 
 func newGitHubDeps(input GitHubDepsInput, database *store.Store) (githubDeps, error) {
 	// The GitHub client counts its calls on the process's one Counter for the rate reading, and
 	// obeys and records the rate limits every process shares (github_rate_limits): GitHub budgets
 	// the App and each installation, not this process.
-	options := []githubapp.Option{githubapp.WithRateCounter(input.GitHubRate)}
+	options := []githubapp.Option{
+		githubapp.WithRateCounter(input.GitHubRate),
+		githubapp.WithConditionalReads(input.GitHubConditional),
+	}
 	if database != nil {
 		options = append(options, githubapp.WithLimits(ratelimit.New(database.Pool)))
 	}

@@ -7,8 +7,10 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/listenfd"
 )
@@ -18,12 +20,15 @@ import (
 // not converge on this declaration.
 type bootConfig struct {
 	DatabaseURL              string
+	Roles                    dispatchroles.Set
+	PoolSizes                store.PoolSizes
 	ConnectionBudget         connectionBudget
 	MigrateStep              bool
 	EnvoyURL                 string
 	NATSDisabled             bool
 	NATSReplicas             int
 	TestHooksEnabled         bool
+	ExtraLeaseCaller         string
 	TestCutoverHoldDirectory string
 	StreamKeepPeriod         time.Duration
 	RouteRosterTTL           time.Duration
@@ -33,6 +38,7 @@ type bootConfig struct {
 	HorizonWarnEvery         time.Duration
 	IntakeTakeDeadline       clock.Deadline
 	SafeDeleteHooks          *safedeletehooks.Switches
+	LeaseInterval            time.Duration
 	MaintenanceSweepInterval time.Duration
 	ProcessHeartbeat         time.Duration
 	BootRepairRetry          time.Duration
