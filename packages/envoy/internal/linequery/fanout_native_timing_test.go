@@ -1,6 +1,7 @@
 package linequery_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"testing"
 	"time"
@@ -118,6 +119,42 @@ func TestTheFanOutNumbersOfNativeDayTerminalAndGapRules(t *testing.T) {
 	laterSlow.CompletedAt = nativeTime("2026-12-04T00:00:00Z")
 	earlierSlow := row("earlier long request", "2026-12-01T00:00:00Z")
 	earlierSlow.CompletedAt = nativeTime("2026-12-01T01:00:00Z")
+	gapless := func(rows ...linequery.NativeRead) []linequery.NativeRead {
+		return append([]linequery.NativeRead{row("middle", "2026-12-02T12:00:00Z")}, rows...)
+	}
+	otherStream := terminal
+	otherStream.Response = json.RawMessage(`{"config":{"name":"KV_other"},"cluster":{"leader":"fixture"},"state":{}}`)
+	successWithError := terminal
+	successWithError.Response = json.RawMessage(`{"config":{"name":"KV_envoy_context_records"},"cluster":{"leader":"fixture"},"state":{},"error":{"code":503,"err_code":10008,"description":"temporarily unavailable"}}`)
+	missingWithCluster := terminal
+	missingWithCluster.Response = json.RawMessage(`{"error":{"code":404,"err_code":10059,"description":"stream not found"},"cluster":{"leader":"fixture"}}`)
+	backwards := terminal
+	backwards.StartedAt = nativeTime("2026-12-05T00:00:00.000001Z")
+	undeclaredStore := terminal
+	undeclaredStore.StoreAccount = "JETSTREAM"
+	secondTerminal := terminal
+	secondTerminal.ReadID = "second terminal"
+	otherDay := terminal
+	otherDay.Day = "2026-12-03"
+	pairRead := func(store string) linequery.NativeRead {
+		r := nativeMissing
+		r.Mode, r.Account, r.StoreAccount = "paired", nativeReaderAccounts[store], store
+		r.StoreAccounts, r.ReaderAccounts = []string{"JETSTREAM", "Store"}, nativeReaders("JETSTREAM", "Store")
+		return r
+	}
+	pair := []linequery.NativeRead{pairRead("JETSTREAM"), pairRead("Store")}
+	earlyPair := nativeTerminal(pair)
+	earlyPair[0].StartedAt = nativeTime("2026-12-04T23:59:59.999999Z")
+	latePair := nativeTerminal(pair)
+	latePair[1].CompletedAt = nativeTime("2026-12-05T00:01:00.000001Z")
+	jetstreamReaderAtStore := nativeTerminal(pair)
+	jetstreamReaderAtStore[0].StoreAccount = "Store"
+	storeReaderAtJetStream := nativeTerminal(pair)
+	storeReaderAtJetStream[1].StoreAccount = "JETSTREAM"
+	jetstreamByClients := nativeTerminal(pair)
+	jetstreamByClients[0].Account = "CLIENTS"
+	storeByClients := nativeTerminal(pair)
+	storeByClients[1].Account = "CLIENTS"
 	cases := []struct {
 		name     string
 		rows     []linequery.NativeRead
@@ -142,6 +179,19 @@ func TestTheFanOutNumbersOfNativeDayTerminalAndGapRules(t *testing.T) {
 		{"first gap includes request completion", withTerminal(firstSlow), true, []control{{"measure gap to later request start", []edit{{"completed_at - earlier_start >= INTERVAL '72 hours'", "started_at - earlier_start >= INTERVAL '72 hours'"}}}}},
 		{"between gap includes later completion", withTerminal(row("first", "2026-12-01T00:00:00Z"), laterSlow), true, []control{{"measure between gap to later request start", []edit{{"completed_at - earlier_start >= INTERVAL '72 hours'", "started_at - earlier_start >= INTERVAL '72 hours'"}}}}},
 		{"between gap starts at earlier request start", withTerminal(earlierSlow, row("later", "2026-12-04T00:00:00Z")), true, []control{{"measure gap from earlier completion", []edit{{"lag(started_at) OVER", "lag(completed_at) OVER"}}}}},
+		{"terminal success names another stream", gapless(otherStream), true, []control{{"accept a success that names any stream", []edit{{"well_formed AND response->>'$.config.name' = 'KV_envoy_context_records'\n", "well_formed\n"}}}}},
+		{"terminal success holds an error object", gapless(successWithError), true, []control{{"accept a success that holds an error object", []edit{{"            AND (response->'$.error') IS NULL\n", ""}}}}},
+		{"terminal stream-not-found holds a cluster object", gapless(missingWithCluster), true, []control{{"accept a stream-not-found that holds a cluster object", []edit{{"\n            AND (response->'$.cluster') IS NULL, false) AS missing", ", false) AS missing"}}}}},
+		{"one request of a terminal pair starts microsecond before midnight", gapless(earlyPair...), true, []control{{"start a pair at its latest request", []edit{{"min(started_at) AS started_at", "max(started_at) AS started_at"}}}}},
+		{"one answer of a terminal pair completes microsecond late", gapless(latePair...), true, []control{{"complete a pair at its earliest answer", []edit{{"max(completed_at) AS completed_at", "min(completed_at) AS completed_at"}}}}},
+		{"terminal completes microsecond before its start", gapless(backwards), true, []control{{"accept a completion before the start", []edit{{"completed_at >= started_at AND ", ""}}}}},
+		{"terminal reaches an undeclared store account", gapless(undeclaredStore), true, []control{{"accept an undeclared store account", []edit{{" AND list_contains(store_accounts, store_account)) AS valid_rows", ") AS valid_rows"}}}}},
+		{"JETSTREAM reader of a terminal pair reaches Store", gapless(jetstreamReaderAtStore...), true, []control{{"accept any store the JETSTREAM reader reaches", []edit{{" AND store_account = 'JETSTREAM') = 1", ") = 1"}}}}},
+		{"Store reader of a terminal pair reaches JETSTREAM", gapless(storeReaderAtJetStream...), true, []control{{"accept any store the Store reader reaches", []edit{{" AND store_account = 'Store') = 1", ") = 1"}}}}},
+		{"account other than its reader reads JETSTREAM in a terminal pair", gapless(jetstreamByClients...), true, []control{{"accept any account that reads JETSTREAM", []edit{{"WHERE account = reader_accounts->>'$.JETSTREAM' AND store", "WHERE store"}}}}},
+		{"account other than its reader reads Store in a terminal pair", gapless(storeByClients...), true, []control{{"accept any account that reads Store", []edit{{"WHERE account = reader_accounts->>'$.Store' AND store", "WHERE store"}}}}},
+		{"two accepted terminal observations for one day", gapless(terminal, secondTerminal), true, []control{{"accept more than one terminal observation", []edit{{"coalesce(s.terminal_reads, 0) <> 1", "coalesce(s.terminal_reads, 0) = 0"}}}}},
+		{"terminal observation labelled for another day", gapless(otherDay), true, []control{{"ignore the day of a terminal observation", []edit{{"kind = 'terminal' AND day = strftime(day_start, '%Y-%m-%d')", "kind = 'terminal'"}}}}},
 	}
 	for _, c := range cases {
 		runCases(t, "native_day_flags.sql", []queryCase{{name: c.name, in: nativeOneDay(c.rows), want: nativeWant(c.flagged), controls: c.controls}})

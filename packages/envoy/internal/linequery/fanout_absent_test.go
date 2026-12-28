@@ -237,5 +237,85 @@ func TestTheFanOutNumbersOfAbsentPopulation(t *testing.T) {
 				"WHERE true OR EXISTS (\n        SELECT 1 FROM spans s",
 			}}}},
 		},
+		{
+			name: "another replica's start during a killed process's tail does not end the tail",
+			in: probe([]linequery.Entry{
+				record(ended, 1, -20*time.Minute, "process"),
+				record(gapNext, 1, 8*time.Minute, "process"),
+			}, registryAt("after-the-other-start", -3*time.Minute)),
+			want:     absentRows(start, absentRun{3, 0}, absentRun{4, 1}),
+			controls: []control{{"end a tail at the next start of any replica", []edit{{"n.replica = l.replica AND ", ""}}}},
+		},
+		{
+			name:     "a registry entry from before an unproven span is not taken",
+			in:       probe([]linequery.Entry{record(gap, 1, -20*time.Minute, "process")}, registryAt("before-the-tail", -30*time.Minute)),
+			want:     absentRows(start, absentRun{7, 0}),
+			controls: []control{{"take the registry's entries from before an unproven span too", []edit{{"AND r.updated_at >= s.span_start ", ""}}}},
+		},
+		{
+			name: "a relay socket opened over 72 hours ago and closed since shows its session as seen by its closed record",
+			in: probe([]linequery.Entry{
+				record(live, 1, -72*time.Hour-time.Minute, "relay_socket_opened", "session_id", "closed-since", "pairing", 1),
+				record(live, 2, -10*time.Minute, "relay_socket_closed", "session_id", "closed-since", "pairing", 1, "ended_by", "client_or_connection"),
+			}),
+			want: absentRows(start, absentRun{7, 1}),
+			controls: []control{{"take a relay socket's session as seen by its opened record alone", []edit{{
+				"IN ('relay_socket_opened', 'relay_socket_closed')", "= 'relay_socket_opened'",
+			}}}},
+		},
+		{
+			name:     "a session last seen exactly 72 hours before a minute counts as seen at that minute",
+			in:       probe([]linequery.Entry{reg(live, 1, -72*time.Hour, "seen-72-hours-ago")}),
+			want:     absentRows(start, absentRun{1, 1}, absentRun{6, 0}),
+			controls: []control{{"take the seen window as under 72 hours", []edit{{"m.minute <= p.seen_to", "m.minute < p.seen_to"}}}},
+		},
+		{
+			name: "a relay socket that opens after a minute leaves its session absent at that minute",
+			in: probe([]linequery.Entry{
+				reg(proved, 1, -10*time.Minute, "opens-later"),
+				record(proved, 2, 6*time.Minute+30*time.Second, "relay_socket_opened", "session_id", "opens-later", "pairing", 1),
+			}),
+			want:     absentRows(start, absentRun{7, 1}),
+			controls: []control{{"take a relay socket as open before its opened record", []edit{{" AND o.written_at <= m.minute", ""}}}},
+		},
+		{
+			name: "another process's closed record with the same pairing number leaves a relay socket open",
+			in: probe([]linequery.Entry{
+				record(proved, 1, -10*time.Minute, "relay_socket_opened", "session_id", "open-socket", "pairing", 1),
+				record(proved, 2, 8*time.Minute, "process"),
+				record(live, 2, -5*time.Minute, "relay_socket_closed", "session_id", "open-socket", "pairing", 1, "ended_by", "client_or_connection"),
+			}),
+			want:     absentRows(start, absentRun{7, 0}),
+			controls: []control{{"pair opened and closed records by pairing number alone", []edit{{" AND c.lifetime_id = o.lifetime_id\n", "\n"}}}},
+		},
+		{
+			name: "a stopping record whose Shutdown completed with a relay socket open leaves a tail for the registry's entries",
+			in: probe([]linequery.Entry{
+				record(gap, 1, -10*time.Minute-30*time.Second, "stopping", "shutdown_completed", true, "serves_relay_sockets", true, "relay_sockets_open", 1),
+			}, registryAt("registry-only", -10*time.Minute)),
+			want: absentRows(start, absentRun{7, 1}),
+			controls: []control{{"start no tail at a stopping record with a relay socket open", []edit{{
+				"(NOT serves_relay_sockets OR relay_sockets_open = 0)", "true",
+			}}}},
+		},
+		{
+			name: "an unproven start takes no registry entry from before its process started",
+			in:   probe([]linequery.Entry{record(gap, 2, 5*time.Minute, "process")}, registryAt("before-the-start", -70*time.Minute)),
+			want: absentRows(start, absentRun{7, 0}),
+			controls: []control{{"start each unproven start 72 hours before the window alone", []edit{{
+				"greatest(window_start - INTERVAL 72 HOUR, lifetime_start), first_kept_at", "window_start - INTERVAL 72 HOUR, first_kept_at",
+			}}}},
+		},
+		{
+			name: "a tail after an incomplete stopping record ends where its replica's next lifetime starts",
+			in: probe([]linequery.Entry{
+				record(gap, 1, -5*time.Minute-10*time.Second, "stopping", "shutdown_completed", false, "serves_relay_sockets", false),
+				record(gapNext, 1, 8*time.Minute, "process"),
+			}, registryAt("after-the-next-start", -5*time.Minute+20*time.Second)),
+			want: absentRows(start, absentRun{7, 0}),
+			controls: []control{{"end a stopping record's tail 60 seconds after it alone", []edit{{
+				"least(s.stopped_at + INTERVAL 60 SECOND, n.next_start)", "s.stopped_at + INTERVAL 60 SECOND",
+			}}}},
+		},
 	})
 }

@@ -209,7 +209,7 @@ A 10059 alone never replaces the other candidate's answer in paired mode.
 For UTC candidate day D, ordinary observations have request start times in `[D - 72 hours, D + 24 hours)`.
 Each day also needs its own terminal observation, whose requests all start at or after D + 24 hours and complete no later than 60 seconds afterward.
 The observation uses its earliest candidate request start and latest candidate completion.
-The query flags a day with any head in an accepted observation, without an accepted terminal observation, or with a gap of at least 72 hours between accepted observations, terminal included.
+The query flags a day with any head in an accepted observation, without exactly one accepted terminal observation, or with a gap of at least 72 hours between accepted observations, terminal included.
 The first gap begins at D - 72 hours.
 Every gap ends at the later observation's completion and begins at the earlier observation's request start, so request duration cannot shorten it.
 An unread ordinary observation counts as missing and flags nothing by itself.
