@@ -1,8 +1,9 @@
 kind: Fixed
 body: |-
-  Five tests of the broker's GraphQL reader and of its Cloud KMS signatures no longer fail when a
-  busy machine takes more than 5 to 20 seconds for one call. A reader whose cost grows as the square
-  of the document, and a signature call that ignores its timeout, still fail them.
+  The tests of the broker's GraphQL reader and of its Cloud KMS keys no longer fail when a busy
+  machine takes more than 1 to 20 seconds for one call. A reader whose cost grows as the square of
+  the document still fails them, and so does a call to Cloud KMS that does not end at its client's
+  timeout, or after 10 seconds where the client sets none.
 time: 2026-12-28T05:00:00Z
 custom:
   Issue: INFRA-8088

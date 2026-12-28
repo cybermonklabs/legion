@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const kmsAppID = "123456"
@@ -399,7 +400,9 @@ func TestKMSRefusalFailsTheMintWithNoFallback(t *testing.T) {
 			t.Parallel()
 			r := newKMSRig(t)
 			signers := r.app.KMS.Signers.(*kmssign.Client)
-			signers.Timeout = row.timeout
+			if row.timeout > 0 {
+				signers.Timeout = row.timeout
+			}
 			r.kms.Refuse(row.refusal)
 			r.kms.SetFault(row.fault)
 			minted, err := r.mint(t.Context(), kmsVersion(1), t)
@@ -412,7 +415,7 @@ func TestKMSRefusalFailsTheMintWithNoFallback(t *testing.T) {
 			if calls, _ := r.github.take(); len(calls) != 0 {
 				t.Fatalf("GitHub received %q; want no call when Cloud KMS signed nothing", calls)
 			}
-			signers.Timeout = 0
+			signers.Timeout = testwait.PastTheRun
 			r.kms.Refuse(codes.OK)
 			r.kms.SetFault(kmssigntest.NoFault)
 			minted, err = r.mint(t.Context(), kmsVersion(1), t)

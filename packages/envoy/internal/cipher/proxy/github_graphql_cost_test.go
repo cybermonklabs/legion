@@ -23,9 +23,9 @@ import (
 // TestGraphQLBlockStringsAreReadOnce: a block string ("""…""") is one string token, its \"""
 // read as """, a cut-off one ending with what it held, and its end is found by reading that
 // string alone. The document of empty block strings is longer than a body the proxy reads, so long
-// that a read which grows as its square needs more time than the test binary has and fails where
-// testwait.Returns gives up. The named revert: proxy-graphql-block-string-search-rest, which finds
-// each block string's end by searching the whole rest of the document with every \""" in it
+// that a read which grows as its square needs more than the 60 s that the target has and fails
+// where testwait.Returns gives up. The named revert: proxy-graphql-block-string-search-rest, which
+// finds each block string's end by searching the whole rest of the document with every \""" in it
 // replaced.
 // If this test fails because it is brittle, delete it.
 func TestGraphQLBlockStringsAreReadOnce(t *testing.T) {
@@ -56,9 +56,9 @@ func TestGraphQLBlockStringsAreReadOnce(t *testing.T) {
 // answered in the order they open, each with the first string or variable of each name and no
 // variable's definition, a list cut off by the document's end answered as far as it went, and a
 // stray closing punctuator of another list passed over. The nested lists are so deep that a read
-// which grows as the square of the depth needs more time than the test binary has and fails where
-// testwait.Returns gives up. The named revert: proxy-graphql-lists-copied-up, a call per list that
-// answers its nested lists to the one around it, which copies them on.
+// which grows as the square of the depth needs more than the 60 s that the target has and fails
+// where testwait.Returns gives up. The named revert: proxy-graphql-lists-copied-up, a call per list
+// that answers its nested lists to the one around it, which copies them on.
 // If this test fails because it is brittle, delete it.
 func TestGraphQLArgumentsReadNestedListsOnce(t *testing.T) {
 	for _, row := range []struct {
@@ -92,7 +92,7 @@ func TestGraphQLArgumentsReadNestedListsOnce(t *testing.T) {
 // the proxy reads (maxGraphQLBody) that names tens of thousands of accounts, here
 // GITHUB_ACCOUNTS_MIXED naming the first two, and the names it read are each account once, in the
 // order the body names them, a name spelled twice held once. TestAHeldNameIsFoundInOneLook is the
-// check of what that costs.
+// check of what holding the names costs, not of the whole decision.
 // If this test fails because it is brittle, delete it.
 func TestAMebibyteOfNamesIsDecidedWithEachNameOnce(t *testing.T) {
 	var document strings.Builder
@@ -125,8 +125,8 @@ func TestAMebibyteOfNamesIsDecidedWithEachNameOnce(t *testing.T) {
 
 // TestAHeldNameIsFoundInOneLook: the chooser holds the names a request spells with the set of
 // those held (githubNames), so each name takes one look, held already or not. The names are so many
-// that a set which reads every name held before each one needs more time than the test binary has
-// and fails where testwait.Returns gives up. The named revert: proxy-account-names-scan-each.
+// that a set which reads every name held before each one needs more than the 60 s that the target
+// has and fails where testwait.Returns gives up. The named revert: proxy-account-names-scan-each.
 // If this test fails because it is brittle, delete it.
 func TestAHeldNameIsFoundInOneLook(t *testing.T) {
 	const distinct = 400_000
