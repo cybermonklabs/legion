@@ -83,6 +83,7 @@ Move in this order, so that each program finds what it uses:
    The release whose listener promises more raises the value (`native.RoleRules`, which lists what each value promises), with the label in `docker/Dockerfile` and in `image_targets.bzl`.
 
 3. The role service.
+   Make its stores first: it is not ready before it has opened each.
    Wait until `/readyz` answers 200.
 
 4. The programs that send to it.
@@ -112,10 +113,14 @@ A write that NATS does not take for 5 seconds ends the connection, so that the s
 A caller that gets no answer asks again under the same id: on a hub of several servers, one of them can drop a call that is on its way while a connection changes.
 It needs no listener to start, and the two can start in either order.
 
-A connection that the hub never ends, or ends later than that, serves no role: each call hears `unavailable`, each send goes to a listener, and an error in the log says why.
-
 The service creates no store.
-While a bucket or a stream is missing or has a form that could lose a message, each call hears `unavailable`, each send goes to a listener, and an error in the log names what is wrong.
+A new process takes no request before it has opened every store, so each request goes to a replica that stands beside it.
+While a bucket or a stream is missing or has a form that could lose a message, `/readyz` answers 503 and names it, and so does an error in the log.
+A connection that the hub never ends, or ends later than that, counts as a missing store.
+The process looks again every 2 seconds, and starts once the store is right.
+
+A process that has started and then cannot reach a store answers each call and each send `unavailable`.
+It hands no send to a listener then: only the stores say which side serves a role, and a message that a listener stores for a role of this service reaches nobody.
 
 ## Which side serves a role
 
@@ -205,7 +210,9 @@ Each call states the caller's scope in the header `Envoy-Role-Authority`.
 - `GET /healthz`: 200 while the process runs.
 
 - `GET /readyz`: 200 while the service is connected to NATS and NATS has taken its subscriptions, else 503 with the reason in `error`, and 503 once it stops.
-  It looks neither for a listener nor for its stores.
+  A new process subscribes once it has opened its stores, and until then names the store that it waits for.
+  A process that has started stays ready when it loses its stores.
+  It looks for no listener.
   `NATS refused a subscription of the service` stays until the service signs in with the right: check its entry `role-service/-/*` in `BROKER_NATS_SERVICES` and the release of the auth service.
   The service asks again with each new connection, so 10 minutes later at the latest.
 

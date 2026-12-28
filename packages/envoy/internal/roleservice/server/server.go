@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roleservice"
+	"github.com/sjawhar/envoy/internal/rolestore"
 	"github.com/sjawhar/envoy/internal/serviceboot"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -44,6 +45,7 @@ func Run(ctx context.Context, values Values, logger *slog.Logger) error {
 			option, _ := natscred.RoleStorage(values.credential)
 			return connect("envoy-role-service-stores", values.NATSURLs, option, natsgrant.RoleStorageInbox, logger)
 		},
+		Open: rolestore.Open,
 	}, logger)
 }
 

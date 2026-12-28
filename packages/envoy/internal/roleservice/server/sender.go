@@ -15,7 +15,8 @@ import (
 )
 
 // Own is the Sender of a service that holds roles itself. It hands the request to Next unchanged where a
-// listener serves the role, and until the service has its stores.
+// listener serves the role. Only the stores say that, so without them the send is unavailable: a message that
+// a listener stores for a role of the service reaches nobody.
 type Own struct {
 	Engine func() *roleservice.Engine
 	Next   Sender
@@ -27,7 +28,9 @@ type Own struct {
 func (o Own) Send(ctx context.Context, caller Caller, request native.RoleSendRequest) (native.RoleSendAnswer, error) {
 	engine := o.Engine()
 	if engine == nil {
-		return o.Next.Send(ctx, caller, request)
+		end := unavailable(request, "", storesUnavailable)
+		o.record(ctx, caller, request, end.outcome(), end.reason, nil)
+		return end.answer, nil
 	}
 	origin, err := native.RoleSendSubject(caller.Subject.Kind, caller.Subject.Identity, caller.Subject.ContextID)
 	if err != nil {

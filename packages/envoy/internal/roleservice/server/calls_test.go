@@ -18,11 +18,13 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/roleservice"
+	"github.com/sjawhar/envoy/internal/roleservice/storetest"
 	"github.com/sjawhar/envoy/internal/rolestore"
 	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -33,11 +35,16 @@ import (
 	"github.com/sjawhar/envoy/rolelease"
 )
 
-func noStores(conn *nats.Conn) *Shifts {
+// inMemory is a service with its stores in memory, on a NATS server that needs none. The side serves every role.
+func inMemory(url string, side roleservice.Side) *Shifts {
+	dial := func() (*nats.Conn, error) { return nats.Connect(url, nats.NoReconnect()) }
+	world := storetest.NewWorldOn(time.Now)
+	world.Serve(roleservice.Groups{Small: roleservice.Group{Side: side}, Rest: roleservice.Group{Side: side}})
 	return &Shifts{
-		Calls:  func() (*nats.Conn, error) { return conn, nil },
-		Left:   leaves(time.Hour),
-		Stores: func() (*nats.Conn, error) { return nil, errors.New("no stores in this test") },
+		Calls: dial, Stores: dial, Left: leaves(time.Hour),
+		Open: func(context.Context, *nats.Conn, *roleservice.Signals, *slog.Logger) (roleservice.Stores, func(), error) {
+			return world.Stores(), func() {}, nil
+		},
 	}
 }
 
@@ -75,7 +82,7 @@ func startChangedService(t *testing.T, trusted TrustedScopes, left func(context.
 	ctx, stop := context.WithCancel(context.WithoutCancel(t.Context()))
 	ended := make(chan error, 1)
 	shifts := &Shifts{
-		Trusted: trusted, Left: left,
+		Trusted: trusted, Left: left, Open: rolestore.Open,
 		Calls: func() (*nats.Conn, error) { return nats.Connect(s.url, nats.NoReconnect()) },
 		Stores: func() (*nats.Conn, error) {
 			conn, err := nats.Connect(cluster.URL(), nats.NoReconnect())
@@ -276,19 +283,6 @@ func TestAForeignInboxGetsNoAnswer(t *testing.T) {
 	pending, _, err := victim.Pending()
 	require.NoError(t, err)
 	require.Zero(t, pending)
-}
-
-// TestTheProgramServesNothingOnAConnectionWithoutAnEnd uses a hub that ends no connection.
-func TestTheProgramServesNothingOnAConnectionWithoutAnEnd(t *testing.T) {
-	t.Parallel()
-	s := startService(t, nil, loginLeft)
-	acme := named("ACME")
-	testwait.Until(t, "the error", func() (string, bool) {
-		logs := s.logs.String()
-		return logs, strings.Contains(logs, "needs an end within 10m0s")
-	})
-	got := s.claim(t, "ses_other", acme, &acme)
-	require.Equal(t, native.RoleClaimAnswer{Result: native.RoleClaimResultUnavailable, RetryAfterMs: laterMs}, got)
 }
 
 // TestTheProgramGoesOnWithNewStores ends the connection to the stores, as the hub does after a login.
@@ -508,11 +502,68 @@ func TestCallsAreAnsweredWhereTheNextShiftHasNoStores(t *testing.T) {
 			return conn, err
 		}
 	})
+	listener := newStandIn(t, s.url, accepted())
 	s.holds(t, "ses_holder")
 	first.Close()
 	awaitReady(t, s.base, http.StatusOK)
 	acme := named("ACME")
 	require.Equal(t, native.RoleClaimResultUnavailable, s.claim(t, "ses_holder", acme, &acme).Result, s.logs.String())
+	request := sendOf(t, "publish.a", acme, map[string]any{"topic": "notifications.role.ACME.reviewer"})
+	request.Project, request.Projects = "ACME", acme.Projects
+	if got := newSession(t, s.url, sender, acme).send(t, request); got.Outcome != native.RoleSendOutcomeUnavailable || listener.count.Load() != 0 {
+		t.Errorf("a send hears %+v, and a listener got %d messages that the holder never reads", got, listener.count.Load())
+	}
+}
+
+// TestAServiceWithoutItsStoresTakesNoRequest has another replica beside the service. Both are on one server of
+// the hub, since NATS gives a request to a taker on the caller's own server first.
+func TestAServiceWithoutItsStoresTakesNoRequest(t *testing.T) {
+	t.Parallel()
+	cluster := testnats.StartCluster(t, 3)
+	url := cluster.Servers[0].URL()
+	admin := testnats.Connect(t, url)
+	rolestoretest.Provision(t, cluster, admin)
+	rolestoretest.Private(t, admin)
+	rolestoretest.Serve(t, admin, roles.Group{Side: roles.GroupService}, roles.Group{Side: roles.GroupService})
+	rolestoretest.Delete(t, admin, native.RoleMailboxStream)
+
+	beside, stopBeside, besideEnded := runShifts(t, inMemory(url, roleservice.SideService))
+	awaitReady(t, beside, http.StatusOK)
+	shifts := inMemory(url, roleservice.SideService)
+	shifts.Open = rolestore.Open
+	base, _, _ := runShifts(t, shifts)
+	session := newSession(t, url, sender, named("INFRA"))
+	takesNothing := func(why string) {
+		t.Helper()
+		said := testwait.Until(t, "/readyz to say "+why, func() (string, bool) {
+			code, body := health(t, base, "/readyz")
+			return body.Error, code == http.StatusOK || strings.Contains(body.Error, why)
+		})
+		for range 20 {
+			if got := session.send(t, sendOf(t, "publish."+id.New(), named("INFRA"), nil)); got.Outcome != native.RoleSendOutcomeStored {
+				t.Fatalf("beside a service that says %q, a send hears %+v", said, got)
+			}
+		}
+		if said == "" {
+			t.Fatal("the service is ready without its stores")
+		}
+	}
+	takesNothing("read stream " + native.RoleMailboxStream)
+	spoiled := rolestoretest.Configs()[native.RoleMailboxStream]
+	spoiled.MaxAge = time.Hour
+	rolestoretest.Make(t, cluster, admin, spoiled)
+	takesNothing("stream " + native.RoleMailboxStream + " drops an unread message after 1h0m0s")
+
+	rolestoretest.Lose(t, cluster, admin, native.RoleMailboxStream)
+	awaitReady(t, base, http.StatusOK)
+	stopBeside()
+	require.NoError(t, testwait.Receive(t, "the other replica to stop", besideEnded))
+	require.Equal(t, native.RoleSendOutcomeStored, session.send(t, sendOf(t, "publish.after", named("INFRA"), nil)).Outcome)
+	js, err := admin.JetStream(testnats.MaxWait(t))
+	require.NoError(t, err)
+	mail, err := js.StreamInfo(native.RoleMailboxStream)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, mail.State.Msgs, "the send is in the store that was made right")
 }
 
 type storesAll struct{}

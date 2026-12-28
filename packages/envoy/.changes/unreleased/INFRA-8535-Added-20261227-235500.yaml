@@ -8,8 +8,10 @@ body: |-
   `successors` of Dispatch. A send for any other role goes to a listener as before.
 
   It needs the stores `envoy_role_leases`, `envoy_role_succession`, `envoy_role_outcomes`,
-  `envoy_role_groups` and `ENVOY_ROLE_MAILBOXES`, and creates none of them. Without them, or without a
-  group's record, it does what it did.
+  `envoy_role_groups` and `ENVOY_ROLE_MAILBOXES`, and creates none of them. A new process takes no request
+  before it has opened each: until then `/readyz` answers 503 and names what is missing. So a deployment
+  makes the stores before it runs this release. Without a group's record, each send and call for a role
+  of that group hears `unavailable`.
 time: 2026-12-27T23:55:00Z
 custom:
   Issue: INFRA-8535

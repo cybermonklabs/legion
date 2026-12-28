@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -37,7 +38,7 @@ func scrape(t testing.TB, base string) string {
 func TestEverySendSeriesReadsZeroBeforeTheFirstSend(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
-	base, _ := startServer(t, url)
+	base, _, _ := runShifts(t, inMemory(url, roleservice.SideListener))
 	awaitReady(t, base, http.StatusOK)
 	var got, want []string
 	for line := range strings.Lines(scrape(t, base)) {
