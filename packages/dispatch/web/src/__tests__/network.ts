@@ -1,4 +1,4 @@
-import type { WhoamiUser } from "@legion/contracts";
+import type { GoingCapability, WhoamiUser } from "@legion/contracts";
 import { FetchInterceptor } from "@mswjs/interceptors/fetch/web";
 import { XMLHttpRequestInterceptor } from "@mswjs/interceptors/XMLHttpRequest/web";
 import { http, type RequestHandler } from "msw";
@@ -61,6 +61,13 @@ const shellHandlers: RequestHandler[] = [
   http.get("/api/v1/projects/:key/asks/waiting-count", () => Response.json({ count: 0 })),
   http.get("/api/v1/me/asks/by-session", () => Response.json({ sessions: [] })),
   http.get("/api/v1/me/agents/state", () => Response.json({})),
+  http.get("/api/v1/going/capability", () =>
+    Response.json({
+      answer: { configured: false, model: "" },
+      can_change: false,
+      model_configured: false,
+    } satisfies GoingCapability)
+  ),
   http.get(
     "/api/v1/asks/:id/rewrites/stream",
     () =>

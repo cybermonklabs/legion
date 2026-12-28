@@ -54,6 +54,8 @@ import {
 } from "../../theme/shell-classes";
 import { placeInView } from "../doc/readers-place";
 import { NO_MODEL_WORDS } from "../going/answer-status";
+import { DoRowWords } from "../going/plan-card/DoRow";
+import { usePlanBar } from "../going/plan-card/usePlanBar";
 import { issueStatuses, statusText } from "../project/board-model";
 import { RefKindIcon } from "../refs/kind-icons";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
@@ -577,10 +579,27 @@ function PaletteDialog({
     /^[a-z][a-z0-9]{1,9}-[1-9][0-9]*$/iu.test(searchText) ||
     results.some((result) => searchResultTitle(result)?.toLowerCase() === needle);
   const [answerCard] = useAnswerCardPreview();
-  const configured = useQuery({ ...goingCapabilityQuery(), enabled: answerCard }).data?.answer
-    .configured;
-  const answerAllowed = answerCard && queryEnabled && !keyOrTitle;
   const login = whoAmI.data?.login;
+  const capability = useQuery({
+    ...goingCapabilityQuery(),
+    enabled: answerCard || login !== undefined,
+  }).data;
+  const configured = capability?.answer.configured;
+  const changeBar = usePlanBar({
+    canChange: capability?.can_change === true,
+    context: scope.context,
+    inputRef,
+    keyOrTitle,
+    login,
+    onReturn: setQuery,
+    typed: query,
+    words: searchText,
+  });
+  const listed = changeBar.view === undefined;
+  const doRow = changeBar.row;
+  const leadRows = doRow !== undefined && changeBar.leads ? [doRow] : [];
+  const footDoRows = doRow !== undefined && !changeBar.leads ? [doRow] : [];
+  const answerAllowed = answerCard && queryEnabled && !keyOrTitle && listed;
   const project = filters.project ?? "";
   const [cardInput] = useState(() => ({ current: { context: scope.context, words: searchText } }));
   cardInput.current.context = scope.context;
@@ -699,11 +718,14 @@ function PaletteDialog({
     sendToAgentSection,
     newIssueSection,
   ];
-  const footRows = footSections.reduce((count, section) => count + section.options.length, 0);
+  const footRows =
+    footSections.reduce((count, section) => count + section.options.length, 0) + footDoRows.length;
   const rows: PaletteRow[] = [
+    ...leadRows,
     ...commandSections.flatMap((section) => section.options.map((option) => option.row)),
     ...hitGroups.flatMap((group) => group.rows),
     ...footSections.flatMap((section) => section.options.map((option) => option.row)),
+    ...footDoRows,
   ];
   const listedQuery = showHits ? asked : "";
   const chosen = rows.findIndex((row) => row.id === active.id);
@@ -769,6 +791,9 @@ function PaletteDialog({
     if (inputMethodKey(event)) {
       return;
     }
+    if (changeBar.onKeyDown(event)) {
+      return;
+    }
     if (event.key === "Escape" && stopAnswer.current?.()) {
       event.preventDefault();
       event.stopPropagation();
@@ -791,6 +816,17 @@ function PaletteDialog({
       selectRow(activeRow);
     }
   };
+  const doOption =
+    doRow === undefined ? null : (
+      <PaletteOption
+        active={activeRow?.id === doRow.id}
+        id={doRow.id}
+        layout="flex items-center justify-between gap-4"
+        onSelect={() => selectRow(doRow)}
+      >
+        <DoRowWords active={activeRow?.id === doRow.id} words={searchText} />
+      </PaletteOption>
+    );
 
   return (
     <>
@@ -815,26 +851,29 @@ function PaletteDialog({
               }))}
               search={{
                 combobox: {
-                  activeId: activeRow?.id,
+                  activeId: listed ? activeRow?.id : undefined,
                   controls: "search-results",
-                  expanded: rows.length > 0,
+                  expanded: listed && rows.length > 0,
                 },
                 label: "Search",
                 maxLength: null,
-                onChange: (value) => {
-                  setQuery(value);
-                  setActive({ hits: "", id: null });
-                },
+                onChange:
+                  changeBar.box?.onChange ??
+                  ((value) => {
+                    setQuery(value);
+                    setActive({ hits: "", id: null });
+                  }),
                 onKeyDown: handleKeyDown,
-                placeholder: "Search Dispatch",
+                placeholder: changeBar.box?.placeholder ?? "Search Dispatch",
                 ref: inputRef,
-                value: query,
+                value: changeBar.box?.value ?? query,
               }}
               trigger={{ ...narrowing, count: narrowings.length }}
             />
           </div>
+          {changeBar.view}
           {}
-          <div className={`shrink-0 border-b ${borderDefault}`}>
+          <div className={`shrink-0 border-b ${borderDefault} ${listed ? "" : "hidden"}`}>
             <SearchOperators inUse={operators} />
           </div>
           {answerAllowed && configured === false ? (
@@ -862,7 +901,7 @@ function PaletteDialog({
               />
             </Suspense>
           ) : null}
-          {rows.length === 0 ? null : (
+          {rows.length === 0 || !listed ? null : (
             <div
               aria-label="Search results"
               className="max-h-[60vh] min-h-20 flex-1 overflow-y-auto"
@@ -870,6 +909,7 @@ function PaletteDialog({
               ref={listRef}
               role="listbox"
             >
+              {changeBar.leads ? doOption : null}
               {commandSections.map((section) => (
                 <CommandGroup
                   activeId={activeRow?.id}
@@ -942,12 +982,13 @@ function PaletteDialog({
                   section={section}
                 />
               ))}
+              {changeBar.leads ? null : doOption}
             </div>
           )}
           {}
-          {sendToAgent?.said}
-          {newIssue?.said}
-          {tooShort ? (
+          {listed ? sendToAgent?.said : null}
+          {listed ? newIssue?.said : null}
+          {!listed ? null : tooShort ? (
             <p className={`shrink-0 px-3 py-3 text-sm ${textMutedOnSurface}`}>
               Type at least 2 characters
             </p>
@@ -990,7 +1031,7 @@ function PaletteDialog({
             </div>
           ) : null}
           {}
-          {degraded ? (
+          {degraded && listed ? (
             <p
               className={`shrink-0 px-3 pb-2 text-xs ${textMutedOnSurface}`}
               data-testid="search-degraded"
@@ -1007,7 +1048,7 @@ function PaletteDialog({
               )}
             </p>
           ) : null}
-          {broadened ? (
+          {broadened && listed ? (
             <p
               className={`shrink-0 px-3 pb-2 text-xs ${textMutedOnSurface}`}
               data-testid="search-broadened"
@@ -1018,7 +1059,7 @@ function PaletteDialog({
           ) : null}
           {}
           <div
-            className={`hidden shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-t px-3 py-2 text-xs pointer-fine:flex ${borderDefault} ${textMutedOnSurface}`}
+            className={`hidden shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-t px-3 py-2 text-xs ${listed ? "pointer-fine:flex" : ""} ${borderDefault} ${textMutedOnSurface}`}
             data-testid="search-keyboard-hints"
           >
             <span className="inline-flex items-center gap-1">
