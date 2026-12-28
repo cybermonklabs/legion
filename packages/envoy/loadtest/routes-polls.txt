@@ -11,8 +11,11 @@
 #    5% kind=ask      (32.085/s): unanchored and spec-anchored asks
 #    5% kind=message  (32.085/s): issue messages
 #
-# Answers poll: ?max_chars=8000 with server-default since (now - 72h), 90% empty windows (336.69/s)
-# and 10% populated windows (37.41/s). No line sends If-None-Match.
+# Answers poll: server-default since (now - 72h), 90% empty windows (336.69/s) and 10% populated
+# windows (37.41/s). Of each class, nine tenths send ?max_chars=8000, the current-state read that
+# production's poller takes (envoy-client's session-answers.ts sends max_chars), and one tenth
+# sends no max_chars, which the v1 handler answers with a cursor through the read at a position
+# (sessionanswers.ListAsOf), which no production reader takes today. No line sends If-None-Match.
 #
 # Format: <weight> <caller> <person|agent> GET <path template>
 
@@ -23,5 +26,7 @@
 32.085  browser person GET /api/v1/references/questions?kind=ask&id={qmap_ask}
 32.085  browser person GET /api/v1/references/questions?kind=message&id={qmap_message}
 
-336.69  host    agent  GET /api/v1/agents/{answers_session_empty}/answers?max_chars=8000
-37.41   host    agent  GET /api/v1/agents/{answers_session_full}/answers?max_chars=8000
+303.021 host    agent  GET /api/v1/agents/{answers_session_empty}/answers?max_chars=8000
+33.669  host    agent  GET /api/v1/agents/{answers_session_empty}/answers
+33.669  host    agent  GET /api/v1/agents/{answers_session_full}/answers?max_chars=8000
+3.741   host    agent  GET /api/v1/agents/{answers_session_full}/answers
