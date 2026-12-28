@@ -57,10 +57,10 @@ func readEvidenceFile(t *testing.T, directory, name string) indexEvidence {
 
 func TestAProcessWritesTheEvidenceOfItsJudgementWhereItIsAskedTo(t *testing.T) {
 	t.Parallel()
-	requirePolicyOn(t, Open(t).Pool, "graph_tuples")
+	requirePolicyOn(t, Open(t).Pool, "issues")
 	directory := t.TempDir()
 
-	passed, exits, output := evidenceChild(t, "TestAProcessEndsWithOneWhereARequestLosesAnIndexChild", directory, indexCheckChildEnv+"="+builtKeyControl)
+	passed, exits, output := evidenceChild(t, "TestAProcessEndsWithOneWhereARequestLosesAnIndexChild", directory, indexCheckChildEnv+"="+lostIssueControl)
 
 	if !passed || exits != 1 {
 		t.Fatalf("the child ended with %d, its test passed: %t, want a pass and the 1 of its lost index:\n%s", exits, passed, output)
@@ -76,7 +76,7 @@ func TestAProcessWritesTheEvidenceOfItsJudgementWhereItIsAskedTo(t *testing.T) {
 		t.Fatalf("the evidence holds %d statements, want the one that the child sent", len(evidence.Statements))
 	}
 	statement := evidence.Statements[0]
-	if statement.SQL != controlStatements(t)[builtKeyControl] || statement.Role != "dispatch_app" || !slices.Equal(statement.Routes, []string{sendingRoute}) ||
+	if statement.SQL != controlStatements(t)[lostIssueControl] || statement.Role != "dispatch_app" || !slices.Equal(statement.Routes, []string{sendingRoute}) ||
 		!strings.Contains(statement.Place, "store.SendRequestStatementForTest (testhooks.go:") {
 		t.Errorf("the evidence holds %q as %s on %q at %q, want the whole text with its role, route and production sender", statement.SQL, statement.Role, statement.Routes, statement.Place)
 	}
@@ -90,21 +90,21 @@ func TestAProcessWritesTheEvidenceOfItsJudgementWhereItIsAskedTo(t *testing.T) {
 		}
 		searches := map[string][]indexSearch{}
 		read[0].Plan.search("", "", nil, searches)
-		byFromID := slices.ContainsFunc(searches["graph_tuples"], func(s indexSearch) bool { return slices.Contains(s.columns, "from_id") })
-		if byFromID != (role == "owner") {
-			t.Errorf("the plan of the %s searches graph_tuples by from_id: %t, want the owner's alone to:\n%s", role, byFromID, plans[0].Plan)
+		byKey := slices.ContainsFunc(searches["issues"], func(s indexSearch) bool { return slices.Contains(s.columns, "key") })
+		if byKey != (role == "owner") {
+			t.Errorf("the plan of the %s searches issues by key: %t, want the owner's alone to:\n%s", role, byKey, plans[0].Plan)
 		}
 	}
 	if !slices.ContainsFunc(evidence.Faults, func(f faultEvidence) bool {
-		return f.Table == "graph_tuples" && slices.Contains(f.Without, "from_id") && slices.Equal(f.Statements, []int{0})
+		return f.Table == "issues" && slices.Contains(f.Without, "key") && slices.Equal(f.Statements, []int{0})
 	}) {
-		t.Errorf("the evidence holds the faults %+v, want the lost from_id of the statement", evidence.Faults)
+		t.Errorf("the evidence holds the faults %+v, want the lost key of the statement", evidence.Faults)
 	}
 }
 
 func TestAProcessFailsWhereItCannotWriteTheEvidenceThatItIsAskedFor(t *testing.T) {
 	t.Parallel()
-	requirePolicyOn(t, Open(t).Pool, "graph_tuples")
+	requirePolicyOn(t, Open(t).Pool, "issues")
 	file := filepath.Join(t.TempDir(), "a file")
 	if err := os.WriteFile(file, nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -113,7 +113,7 @@ func TestAProcessFailsWhereItCannotWriteTheEvidenceThatItIsAskedFor(t *testing.T
 		test, env string
 		passes    bool
 	}{
-		{test: "TestAProcessEndsWithOneWhereARequestLosesAnIndexChild", env: indexCheckChildEnv + "=" + wholeKeyControl, passes: true},
+		{test: "TestAProcessEndsWithOneWhereARequestLosesAnIndexChild", env: indexCheckChildEnv + "=" + keptIssueControl, passes: true},
 		{test: "TestTheEvidenceOfAFunctionChild", env: functionEvidenceChildEnv + "=1"},
 	} {
 		t.Run(child.test, func(t *testing.T) {

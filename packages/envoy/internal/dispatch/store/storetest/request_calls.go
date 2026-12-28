@@ -180,7 +180,25 @@ func readBodies(ctx context.Context, tx pgx.Tx) (map[string]catalogBody, error) 
 	return bodies, nil
 }
 
+// mayCall says that sql holds the name of a function: the parser takes milliseconds for a text. An identifier with a
+// Unicode escape can spell a name that its text does not hold.
+func (c checkCatalog) mayCall(sql string) bool {
+	text := strings.ToLower(sql)
+	if strings.Contains(text, `u&"`) {
+		return true
+	}
+	for word := range strings.FieldsFuncSeq(text, func(r rune) bool { return r != '_' && (r < '0' || r > '9') && (r < 'a' || r > 'z') }) {
+		if body, known := c.bodies[word]; known && !body.View {
+			return true
+		}
+	}
+	return false
+}
+
 func (c checkCatalog) calledIn(sql string) ([]string, error) {
+	if !c.mayCall(sql) {
+		return nil, nil
+	}
 	_, names, err := publicNamesIn(sql)
 	if err != nil {
 		return nil, fmt.Errorf("the functions that it calls cannot be read: %w", err)
@@ -1128,28 +1146,32 @@ const (
 	unprovedNoRow
 )
 
-func judgeCalls(ctx context.Context, tx pgx.Tx, statement requestStatement, functions []string, request statementSearches, catalog checkCatalog, found faultList, oneRow oneRowReads, proofs map[string]OwnerFunctionProof, deferred deferredList) (map[string]tableReads, error) {
-	if len(functions) == 0 {
-		return nil, nil
-	}
-	before, err := scanCounts(ctx, tx)
-	if err != nil {
-		return nil, err
-	}
-	refused := executeAgain(ctx, tx, statement)
+// callAnswer is what one execution of a statement read, and why Postgres refused it.
+type callAnswer struct {
+	reads   map[string]tableReads
+	refused error
+	noWord  bool
+}
+
+func askCall(ctx context.Context, tx pgx.Tx, statement requestStatement, before map[string]scanCount) (callAnswer, map[string]scanCount, error) {
+	answer := callAnswer{refused: executeAgain(ctx, tx, statement)}
 	if ctx.Err() != nil {
-		return nil, ctx.Err()
+		return callAnswer{}, nil, ctx.Err()
 	}
 	after, err := scanCounts(ctx, tx)
 	if err != nil {
-		return nil, err
+		return callAnswer{}, nil, err
 	}
-	reads := readsBetween(before, after)
-	excludes, err := asksForNoWord(ctx, tx, statement.args)
-	if err != nil {
-		return nil, err
+	answer.reads = readsBetween(before, after)
+	if answer.noWord, err = asksForNoWord(ctx, tx, statement.args); err != nil {
+		return callAnswer{}, nil, err
 	}
-	for _, function := range functions {
+	return answer, after, nil
+}
+
+func judgeCalls(statement requestStatement, answer statementAnswer, catalog checkCatalog, found faultList, oneRow oneRowReads, proofs map[string]OwnerFunctionProof, deferred deferredList) {
+	reads, refused := answer.call.reads, answer.call.refused
+	for _, function := range answer.called {
 		tables, dynamic := catalog.reachedFrom(function)
 		name := catalog.bodies[function].Name
 		if refused != nil {
@@ -1186,11 +1208,11 @@ func judgeCalls(ctx context.Context, tx pgx.Tx, statement requestStatement, func
 				}
 				continue
 			}
-			whole, unproved, kind := judgeReads(reads[table], rows.held, request.byTable[len(bitmapScans)-1][table])
+			whole, unproved, kind := judgeReads(reads[table], rows.held, answer.request.byTable[len(bitmapScans)-1][table])
 			switch {
-			case whole && listed && wholeReaderBeside(functions, function, table, catalog):
+			case whole && listed && wholeReaderBeside(answer.called, function, table, catalog):
 				deferred.add(statement, name, table, "a function beside it reads the whole table on purpose, so the counters do not show what this one reads")
-			case whole && listed && excludes:
+			case whole && listed && answer.call.noWord:
 				deferred.add(statement, name, table, "a text query of the statement names no word that a row must hold, so an index gives it every row")
 			case whole:
 				found.add(statement, IndexFault{Table: table, Function: name, Whole: true})
@@ -1203,7 +1225,6 @@ func judgeCalls(ctx context.Context, tx pgx.Tx, statement requestStatement, func
 			}
 		}
 	}
-	return reads, nil
 }
 
 // asksForNoWord says that one of args is a text query that a row can meet without any of its words, such as !'red'. The
