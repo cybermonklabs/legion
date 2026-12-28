@@ -360,15 +360,21 @@ func TestTheFirstBootOnTheReleaseKeepsEveryWorkingIssueAtItsTurn(t *testing.T) {
 	finishListed(t, pool, records, seeded, heldReady)
 	finishListed(t, pool, records, seeded, merging)
 	finishListed(t, pool, records, seeded, building)
-	tick(t, pool, handlers, "tick-at-the-cap")
+	tick(t, pool, handlers, "tick-above-the-cap")
 	if holders := slotHolders(t, pool); !reflect.DeepEqual(holders, []string{spec, running, testing}) {
 		t.Fatalf("the slots after the first drain = %v, want the two still at work and the root that waits on its open child (R58), above the cap of 2, and nothing new started", holders)
 	}
 
 	finishListed(t, pool, records, seeded, testing)
+	tick(t, pool, handlers, "tick-at-the-cap")
+	if holders := slotHolders(t, pool); !reflect.DeepEqual(holders, []string{spec, running}) {
+		t.Fatalf("the slots at the cap = %v, want the spec's root and the root in accepting, which keeps its slot until a stop or its close releases it (R58), and nothing new started", holders)
+	}
+
+	finishListed(t, pool, records, seeded, running)
 	tick(t, pool, handlers, "tick-under-the-cap")
 	if holders := slotHolders(t, pool); !reflect.DeepEqual(holders, []string{spec, queued}) {
-		t.Fatalf("the slots under the cap = %v, want the root that never ran admitted into the row the drain freed: with no open child left, the root in accepting goes back from its wait and holds no slot", holders)
+		t.Fatalf("the slots under the cap = %v, want the root that never ran admitted into the row the root in accepting freed when it closed", holders)
 	}
 }
 
