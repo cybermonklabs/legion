@@ -1521,11 +1521,10 @@ func main() {
 		sockets.repositories, sockets.laneRefused = repositories, laneRefused
 		repositories.refresh(context.Background())
 	}
-	private := privateProjectsFor(cfg, client.Connection, logger, os.LookupEnv)
+	private := privateProjectsFor(cfg, client, logger, os.LookupEnv)
 	var stopPrivate func()
 	var privateDone chan struct{}
 	if private != nil {
-		private.operatorMade = client.StreamsOperatorMade()
 		private.refresh(context.Background())
 		var privateCtx context.Context
 		privateCtx, stopPrivate = context.WithCancel(context.Background())

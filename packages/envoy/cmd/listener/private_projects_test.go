@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -759,6 +760,34 @@ func TestAListenerNamesAMissingPrivateProjectsBucketAgainEachMinute(t *testing.T
 			}
 			if want := []time.Duration{0, 30 * time.Second, time.Minute, 90 * time.Second, 2 * time.Minute}; !slices.Equal(named, want) {
 				t.Fatalf("over two minutes the listener named %s at %v, want %v:\n%s", row.name, named, want, logs.String())
+			}
+		})
+	}
+}
+
+func TestThePrivateProjectsReaderTakesTheOperatorMadeSetting(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	for _, tc := range []struct {
+		setting string
+		acts    bool
+	}{{"", true}, {"1", false}} {
+		t.Run(fmt.Sprintf("%s=%q", bus.StreamsOperatorMadeEnvVar, tc.setting), func(t *testing.T) {
+			lookup := func(key string) (string, bool) {
+				if key == bus.StreamsOperatorMadeEnvVar {
+					return tc.setting, true
+				}
+				return "", false
+			}
+			client, err := bus.Connect([]string{url}, bus.WithEnvironment(lookup))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(client.Close)
+			private := privateProjectsFor(config.Service{}, client, logging.New("test"), lookup)
+			private.refresh(t.Context())
+			if projects, acts := private.current(); acts != tc.acts || len(projects) != 0 {
+				t.Errorf("over a hub with no %s the reader holds %v (a list it may act on: %t), want none and %t", bus.PrivateProjectsBucket, projects, acts, tc.acts)
 			}
 		})
 	}

@@ -220,12 +220,13 @@ func newPrivateProjects(conn func() *nats.Conn, logger *logging.Logger) *private
 	return &privateProjects{conn: conn, logger: logger, now: time.Now, stale: privateProjectsStale}
 }
 
-func privateProjectsFor(cfg config.Service, conn func() *nats.Conn, logger *logging.Logger, lookup func(string) (string, bool)) *privateProjects {
+func privateProjectsFor(cfg config.Service, client *bus.Client, logger *logging.Logger, lookup func(string) (string, bool)) *privateProjects {
 	if len(cfg.EdgeProjects) != 0 || cfg.NoSessionConsumerGrant {
 		return nil
 	}
-	private := newPrivateProjects(conn, logger)
+	private := newPrivateProjects(client.Connection, logger)
 	private.static = bus.ConnectsAsStaticUser(lookup)
+	private.operatorMade = client.StreamsOperatorMade()
 	return private
 }
 
