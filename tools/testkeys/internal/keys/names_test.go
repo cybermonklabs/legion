@@ -358,6 +358,45 @@ func TestARegistrationWithoutAKeyIsCountedAsTestingCountsIt(t *testing.T) {
 	})
 }
 
+// meet is a closure that the walk refuses a key, since another module's code beside it can register
+// a subtest, and a name of the test that holds a slash: testing runs the refused closure as
+// TestMeet/a/b and the other as TestMeet/a/b#01.
+const meet = `package use
+
+import (
+	"testing"
+
+	"example.com/third"
+)
+
+func TestMeet(t *testing.T) {
+	t.Run("a", func(t *testing.T) {
+		third.Suite(t, func(t *testing.T) {})
+		t.Run("b", func(t *testing.T) { t.Log("refused") })
+	})
+	t.Run("a/b", func(t *testing.T) { t.Log("keyed") })
+}
+`
+
+// A closure without a key that meets a registration with a key in one name space can run under the
+// name that registration takes, so that name's key holds it.
+func TestAClosureWithoutAKeyIsInTheKeyOfEachNameItCanTake(t *testing.T) {
+	t.Parallel()
+	proxy := t.TempDir()
+	module(t, proxy, "v1.0.0", handedModule)
+	c := newUser(t, proxy, map[string]string{"use/use_test.go": meet})
+	c.turns(map[string]func(c *checkout) []string{
+		"the refused closure that testing runs as a/b": func(c *checkout) []string {
+			c.edit("use/use_test.go", `t.Log("refused")`, `t.Error("refused")`)
+			return nil
+		},
+	})
+	keyed := keyedNames(c.run(engine()))
+	if !slices.Contains(keyed, "TestMeet/a/b") {
+		t.Errorf("TestMeet/a/b has no key, so the check above judges nothing of it; the names with a key are %v", keyed)
+	}
+}
+
 // uncounted are registrations that the source does not count, each beside a name that holds a
 // number, so a closure after them runs under that number: the code computes a name, a loop
 // registers the name, and a goto runs a registration again.
