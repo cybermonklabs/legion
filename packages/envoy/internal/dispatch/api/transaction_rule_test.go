@@ -533,12 +533,12 @@ func isCommitQuery(body []byte) bool {
 // A failure is answered 503 only where the request's own transaction bound (boundedTransaction)
 // ended it. TRANSACTION_TIMEOUT is a statement the bound stopped before its COMMIT: by the
 // context's deadline, by Postgres's own limits the bound set (query_canceled for statement_timeout,
-// lock_not_available for lock_timeout, and transaction_timeout's FATAL, 25P04, at a statement or
-// at the COMMIT), or a COMMIT the bound ended before it was sent, the end of a commit step that ran
-// before it (store.BeforeCommitError) among them. TRANSACTION_OUTCOME_UNKNOWN is a COMMIT that was
-// sent and whose answer the bound cut off (commitUnderBound). A deadline of another's, a limit of a
-// request with no bound, and an error of the request's own once the bound has passed, keep the 500
-// every failed statement answers.
+// read before the bound's deadline or after it, lock_not_available for lock_timeout, and
+// transaction_timeout's FATAL, 25P04, at a statement or at the COMMIT), or a COMMIT the bound
+// ended before it was sent, the end of a commit step that ran before it (store.BeforeCommitError)
+// among them. TRANSACTION_OUTCOME_UNKNOWN is a COMMIT that was sent and whose answer the bound cut
+// off (commitUnderBound). A deadline of another's, a limit of a request with no bound, and an error
+// of the request's own once the bound has passed, keep the 500 every failed statement answers.
 func TestOnlyTheBoundOfABoundedTransactionAnswersTransactionTimeout(t *testing.T) {
 	t.Parallel()
 	past := time.Now().Add(-time.Second)
@@ -563,6 +563,8 @@ func TestOnlyTheBoundOfABoundedTransactionAnswersTransactionTimeout(t *testing.T
 		{"the bound's deadline", bound, fmt.Errorf("lock the issue's owner: %w", context.DeadlineExceeded),
 			http.StatusServiceUnavailable, "TRANSACTION_TIMEOUT"},
 		{"Postgres's statement_timeout under the bound", underWay, &pgconn.PgError{Code: "57014"},
+			http.StatusServiceUnavailable, "TRANSACTION_TIMEOUT"},
+		{"Postgres's statement_timeout read once the bound's deadline passed", bound, &pgconn.PgError{Code: "57014"},
 			http.StatusServiceUnavailable, "TRANSACTION_TIMEOUT"},
 		{"Postgres's lock_timeout under the bound", underWay, fmt.Errorf("lock document room: %w", &pgconn.PgError{Code: "55P03"}),
 			http.StatusServiceUnavailable, "TRANSACTION_TIMEOUT"},

@@ -182,6 +182,7 @@ func TestARetryCarriesTheUrgencyOfTheAttemptItResumesAndNoneOnANewAttempt(t *tes
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			message := urgent(test.name)
+			awaitIntentsSettled(t, database, message.ID)
 			strandStoredAttempt(t, database, "message_deliveries", "message_id", message.ID, test.claimed, "'2 minutes'")
 			strandIntentsForARetry(t, database, message.ID)
 			listener.forget()

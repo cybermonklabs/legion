@@ -13,7 +13,7 @@ import (
 const lockFunction = "priority_members_lock"
 
 // lockThings runs its locks through the lock-wait helpers.
-func lockThings(ctx context.Context, tx pgx.Tx, b *pgx.Batch, w *store.WriteBatch, id string) error {
+func lockThings(ctx context.Context, tx pgx.Tx, b *store.LockBatch, w *store.WriteBatch, id string) error {
 	if err := store.ExecLockWait(ctx, tx, `select 1 from messages where id = $1 for no key update`, id); err != nil { // allowed: through store.ExecLockWait
 		return err
 	}
@@ -31,13 +31,26 @@ func lockLocal(ctx context.Context, tx pgx.Tx, id string) error {
 	return store.ExecLockWait(ctx, tx, "select 1 from messages where id = $1 "+locking, id) // allowed: the folded local's lock reaches the helper
 }
 
-// queueByHand lifts the default by hand before it queues its lock.
+// lockSession waits for a session-level lock on a connection that holds no transaction.
+func lockSession(ctx context.Context, conn store.Conn, room string) error {
+	return store.ExecSessionLockWait(ctx, conn, `select pg_catalog.pg_advisory_lock(pg_catalog.hashtext($1))`, room) // allowed: through store.ExecSessionLockWait
+}
+
+// setMemberKind waits for a person's row through a lock-wait helper, then reads it with no lock.
+func setMemberKind(ctx context.Context, tx pgx.Tx, login string) (string, error) {
+	if err := store.ExecLockWait(ctx, tx, `select 1 from people where email = $1 for update`, login); err != nil { // allowed: through store.ExecLockWait
+		return "", err
+	}
+	var kind string
+	err := tx.QueryRow(ctx, `select member_kind from people where email = $1`, login).Scan(&kind) // allowed: a read that takes no lock
+	return kind, err
+}
+
+// queueByHand lifts the default by hand in the batch of its lock, whose prepare runs before the
+// lift does.
 func queueByHand(b *pgx.Batch) {
-	restore := store.QueueLiftDefaultStatementTimeout(b)
-	b.Queue(`select pg_advisory_xact_lock(9)`) // allowed: a Queue after a lift of the default
-	restore()
 	b.Queue(store.LiftDefaultStatementTimeout)
-	b.Queue(`select pg_advisory_xact_lock(11)`) // allowed: a Queue after a Queue of the lift
+	b.Queue(`select pg_advisory_xact_lock(11)`) // want `^lockwaits: internal/dispatch/api/helpers\.go queueByHand runs select pg_advisory_xact_lock\(11\) through b\.Queue, which is not a lock-wait helper$`
 }
 
 // lockThingsSQL builds a lock, which each caller hands a lock-wait helper.
@@ -89,7 +102,7 @@ func ranThings(ctx context.Context, tx pgx.Tx, b *pgx.Batch) error {
 }
 
 // ownersLockWell hands another package's lock value to a lock-wait helper.
-func ownersLockWell(b *pgx.Batch) {
+func ownersLockWell(b *store.LockBatch) {
 	store.QueueLockWait(b, "owners", store.OwnersLock) // allowed: through store.QueueLockWait
 }
 
@@ -102,12 +115,6 @@ func ownersLockBadly(b *pgx.Batch) {
 func lockDelivered(ctx context.Context, tx pgx.Tx, id string) error {
 	_, err := tx.Exec(ctx, `select 1 from messages where id = $1 for no key update`, id) // want `^lockwaits: internal/dispatch/api/helpers\.go lockDelivered runs select 1 from messages where id = \$1 for no key update through tx\.Exec, which is not a lock-wait helper$`
 	return err
-}
-
-// queueTooEarly queues its lock before it lifts the default.
-func queueTooEarly(b *pgx.Batch) {
-	b.Queue(`select pg_advisory_xact_lock(10)`) // want `^lockwaits: internal/dispatch/api/helpers\.go queueTooEarly runs select pg_advisory_xact_lock\(10\) through b\.Queue, which is not a lock-wait helper$`
-	store.QueueLiftDefaultStatementTimeout(b)
 }
 
 // lockByVariable holds its whole lock in a local the rule does not fold.
