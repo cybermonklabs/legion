@@ -71,6 +71,8 @@ func compose(t *testing.T, version int, chain chainOf, request func(*http.Reques
 	mux := http.NewServeMux()
 	config := huma.DefaultConfig("routing test", "1")
 	config.OpenAPIPath, config.DocsPath, config.SchemasPath = "", "", ""
+	// No $schema member, as app's configuration writes none.
+	config.CreateHooks = nil
 	// A second format, which a client's Accept would choose if the layer left the header alone.
 	config.Formats["application/x-other"] = huma.Format{
 		Marshal:   func(w io.Writer, _ any) error { _, err := io.WriteString(w, "other"); return err },

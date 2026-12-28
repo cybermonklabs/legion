@@ -28,6 +28,7 @@ go_library(
 go_test(
     name = "routing_test",
     srcs = [
+        "answers_test.go",
         "binding_test.go",
         "client_shape_test.go",
         "mount_test.go",
