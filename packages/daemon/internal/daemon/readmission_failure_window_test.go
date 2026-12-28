@@ -504,11 +504,9 @@ func TestAReadmissionAClaimTookIsNotTakenAgainAfterAnother(t *testing.T) {
 func TestTheReviveOfAnArchitectRunningWhenItsChildWasMovedBackToTodoResetsNothing(t *testing.T) {
 	t.Parallel()
 	rig := newChildArchitectRig(t)
+	rig.engine.UseTaskSynchronize()
 	token := mustClaimToken(t, doorChild, claim.RoleArchitect)
-	rig.written("release", childAt("todo", 2))
-	rig.drain()
-	architect := rig.boot(doorChild, claim.RoleArchitect, "ses-child-architect")
-	rig.boot(doorChild, claim.RolePlanner, "ses-child-planner")
+	architect := rig.storedPlanningRun()
 	rig.drain()
 
 	rig.apply("in-progress-shown", intake.DispatchIssue{Key: doorChild, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated",
@@ -517,9 +515,9 @@ func TestTheReviveOfAnArchitectRunningWhenItsChildWasMovedBackToTodoResetsNothin
 		Status: "todo", Title: doorChild, Parent: doorRoot, Rank: "V", HandedOver: true})
 	child := readIssue(t, rig.pool, doorChild)
 	readmitted := child.Readmitted()
-	if child.Generation != 2 || readmitted == nil || child.Phase != phase.Planning {
-		t.Fatalf("the child moved back to todo stands %s at generation %d re-admitted by %+v, want planning at generation 2 under its re-admission",
-			child.Phase, child.Generation, readmitted)
+	if child.Generation != 2 || readmitted == nil || child.Phase != phase.Admitted || rig.architectStarts(doorChild) != 1 {
+		t.Fatalf("the child moved back to todo stands %s at generation %d re-admitted by %+v with %d architect starts, want admitted at generation 2 under its re-admission with its architect's one start",
+			child.Phase, child.Generation, readmitted, rig.architectStarts(doorChild))
 	}
 	rig.drain()
 	running := architect.Claim()
@@ -536,23 +534,20 @@ func TestTheReviveOfAnArchitectRunningWhenItsChildWasMovedBackToTodoResetsNothin
 	}
 	rig.drain()
 
+	// The re-admitted child holds no stored run at generation 2, so its next start is the task workflow's
+	// launch of its owner task (R69, spec.md:479), which reaches the failed architect's claim.
 	called := len(rig.rt.Calls())
-	rig.complete("planned", intake.HandoffComplete{Issue: doorChild, Role: claim.RolePlanner, Claim: mustClaimToken(t, doorChild, claim.RolePlanner),
-		Generation: child.Generation, Summary: "the plan", HandoffRecord: "plan-1", HandoffVersion: 1})
-	if got := readIssue(t, rig.pool, doorChild); got.Phase != phase.Implementing || got.Generation != child.Generation {
-		t.Fatalf("the child after its planner's completion stands %s at generation %d, want implementing at generation %d", got.Phase, got.Generation, child.Generation)
-	}
-	if starts := rig.architectStarts(doorChild); starts != 1 {
-		t.Fatalf("the child's move into implementing queued %d starts of its failed architect, want the revive's one", starts)
-	}
-	rig.drain()
-
+	launched := rig.ownerTaskLaunch("a73401a7-e801-46bd-b838-598b80b0c002")
 	if launches := launchesSince(rig.rt, token, called); len(launches) != 0 {
-		t.Fatalf("the revive launched the child's architect %+v, want nothing: the re-admission it names reset the hour once, before the failures that fill it", launches)
+		t.Fatalf("the owner task's launch (returned %v) launched the child's architect %+v, want nothing: the re-admission it names reset the hour once, before the failures that fill it",
+			launched, launches)
 	}
-	wantHeld(t, architect)
-	if c := architect.Claim(); len(c.LaunchFailureTimes) != 2 || !c.Readmissions.Took(supervise.Readmission{Issue: readmitted.Issue, Seq: readmitted.Seq}) {
-		t.Fatalf("the child's architect counts the failed launches %v and took the re-admissions %v, want the 2 since the move and %+v taken",
-			c.LaunchFailureTimes, c.Readmissions, *readmitted)
+	if !refusedAsFailed(launched) {
+		t.Fatalf("the owner task's launch returned %v, want the refusal of the failed architect's claim it reached", launched)
+	}
+	if c := architect.Claim(); c.State != supervise.StateFailed || len(c.LaunchFailureTimes) != 2 ||
+		!c.Readmissions.Took(supervise.Readmission{Issue: readmitted.Issue, Seq: readmitted.Seq}) {
+		t.Fatalf("the child's architect after the owner task's launch is %s counting the failed launches %v and took the re-admissions %v, want failed with the 2 since the move and %+v taken",
+			c.State, c.LaunchFailureTimes, c.Readmissions, *readmitted)
 	}
 }

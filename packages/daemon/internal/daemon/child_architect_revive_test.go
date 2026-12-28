@@ -4,12 +4,15 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -17,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func holdsNotice(notices []record.Notice, kind record.NoticeKind, role claim.Role) bool {
@@ -47,6 +51,48 @@ func (r *childArchitectRig) running(issue string, role claim.Role, session strin
 		r.t.Fatalf("launch the %s of %s: %v", role, issue, err)
 	}
 	return r.boot(issue, role, session)
+}
+
+// ownerTaskClient confirms each task launch, as Dispatch confirms the launch of an attempt it granted.
+type ownerTaskClient struct {
+	dispatch.Client
+	dispatch.TaskWorkflowClient
+}
+
+func (ownerTaskClient) ConfirmTaskLaunch(_ context.Context, issue, _ string, _ uint64, binding report.Binding) (report.Confirmation, error) {
+	return report.Confirmation{Placement: &report.Placement{Workspace: "issue", PlaceKey: issue, Repository: binding.Repository,
+		PullRequest: binding.PullRequest, Revision: binding.Revision}}, nil
+}
+
+// ownerTaskLaunch runs the task workflow's launch of the child's owner task on an attempt Dispatch granted
+// (workflowRuntime.launchSelectedTask, task_launch.go:28), the task path's start of the child's architect (R69),
+// and returns what the launch returned once the claims' decisions in flight end.
+func (r *childArchitectRig) ownerTaskLaunch(attempt string) error {
+	r.t.Helper()
+	st := r.sup.store
+	r.sup.deps.TaskClaim = st.HasTaskClaim
+	take, err := st.ReserveTaskTake(r.ctx, doorChild, "plan", 5)
+	if err != nil {
+		r.t.Fatalf("reserve the take of the owner task of %s: %v", doorChild, err)
+	}
+	if err := st.RecordTaskTake(r.ctx, take, attempt); err != nil {
+		r.t.Fatalf("record the take of the owner task of %s: %v", doorChild, err)
+	}
+	w := &workflowRuntime{pool: r.pool, bootStore: st, dispatch: ownerTaskClient{}, dispatchProject: "LEGION", projectID: "legion", outbox: r.runner}
+	snapshot := dispatch.WorkflowSnapshot{Issue: doorChild, Project: "LEGION", Repository: new("acme/widgets"), Open: true,
+		Attempts: []dispatch.WorkflowAttempt{{ID: attempt, TaskKey: "plan", TeamRun: take.TeamRun, Current: true,
+			Definition: dispatch.WorkflowTask{ID: "plan", Role: string(claim.RoleArchitect), Agent: "owner", Repository: "acme/widgets"}}}}
+	launched := w.launchSelectedTask(r.ctx, snapshot, dispatch.WorkflowTaskSlot{Key: "plan", TeamRun: take.TeamRun, Attempt: attempt,
+		LaunchReady: true, ReadinessRevision: 6})
+	for _, m := range r.sup.supervised() {
+		testwait.Returns(r.t, "the decisions in flight of "+string(m.Published().Token)+"'s machine to end", m.Wait)
+	}
+	return launched
+}
+
+// refusedAsFailed reports whether a task launch reached a failed claim and was refused for it (supervise/machine.go:1104).
+func refusedAsFailed(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "the task claim is failed")
 }
 
 func TestAFailedSubArchitectIsRetriedWithFreshBudgetsAtTheChildsNextPhaseStart(t *testing.T) {
