@@ -102,9 +102,13 @@ export async function bootConsumer(
     readonly entries?: readonly unknown[];
     readonly turn?: "idle" | "streaming";
     readonly runEphemeralTurn?: HostContextMembers["runEphemeralTurn"];
+    readonly sendUserInput?: PiApi["sendUserInput"];
     readonly listenerClock?: () => number;
     readonly withoutRelay?: boolean;
-    readonly dispatch?: (url: URL) => Response | undefined | Promise<Response | undefined>;
+    readonly dispatch?: (
+      url: URL,
+      init?: RequestInit
+    ) => Response | undefined | Promise<Response | undefined>;
     readonly hostSessionID?: () => string;
     readonly refuseCard?: (message: SentCard) => boolean;
     readonly unsubscribe?: () => Response;
@@ -114,7 +118,6 @@ export async function bootConsumer(
     readonly beforeStart?: () => void;
     readonly mode?: HostSessionContext["mode"];
     readonly cwd?: string;
-    readonly sendUserInput?: PiApi["sendUserInput"];
     readonly respond?: (url: URL, init?: RequestInit) => Response | Promise<Response> | undefined;
   } = {}
 ) {
@@ -193,7 +196,7 @@ export async function bootConsumer(
         topics: [...(options.registry?.topics ?? [])],
       });
     }
-    const read = await options.dispatch?.(url);
+    const read = await options.dispatch?.(url, init);
     if (read !== undefined) return read;
     return response({});
   }) as typeof fetch;
@@ -387,6 +390,23 @@ export async function bootConsumer(
       turn = "idle";
       await fixture.handlers.get("agent_end")?.(
         { messages: [{ role: "assistant", stopReason: "aborted", content: [] }] },
+        context
+      );
+      await settle();
+    },
+    input: (text: string) => {
+      stillOn(ownRow, "sending the session a prompt");
+      return fixture.handlers.get("input")?.({ text, source: "rpc" }, context);
+    },
+    endTurn: async (options: { readonly willContinue?: true } = {}) => {
+      stillOn(ownRow, "ending the streaming turn");
+      if (options.willContinue !== true) {
+        setImmediate(() => {
+          turn = "idle";
+        });
+      }
+      await fixture.handlers.get("agent_end")?.(
+        { ...options, messages: [{ role: "assistant", stopReason: "stop", content: [] }] },
         context
       );
       await settle();
