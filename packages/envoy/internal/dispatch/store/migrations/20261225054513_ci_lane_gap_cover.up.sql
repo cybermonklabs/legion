@@ -33,12 +33,12 @@ alter table ci_receipt_debts add column read_attempts smallint not null default 
 alter table ci_receipt_debts add column claim_versioned boolean not null default false;
 
 create table ci_receipt_commits (stream_epoch bigint not null, seq bigint not null, primary key (stream_epoch, seq));
-alter table ci_event_positions add column ack_unproved_at timestamptz;
-alter table ci_event_positions add column ledger_from bigint;
-
 alter table ci_event_gaps add column unmeasured boolean not null default true;
 update ci_event_gaps set unmeasured = false where operator_purge;
 alter table ci_event_gaps add column unapplied_from bigint;
+
+alter table ci_event_positions add column ack_unproved_at timestamptz;
+alter table ci_event_positions add column ledger_from bigint;
 
 create table ci_lane_copy_first (one boolean primary key default true check (one), published_at timestamptz not null);
 
