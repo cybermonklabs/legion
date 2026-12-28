@@ -322,6 +322,9 @@ func (r *prepushRig) push(t *testing.T, repo string, p prepushPush) prepushResul
 			t.Fatal(err)
 		}
 		argv = prepushRecorderArgs(recorder, trace, argv)
+		if r.pushes%2 == 0 {
+			argv = slices.DeleteFunc(argv, func(arg string) bool { return arg == "--seccomp-bpf" })
+		}
 	}
 	span, attr, waitDelay := 5*time.Minute, &syscall.SysProcAttr{Setpgid: true}, time.Second
 	var end time.Time
