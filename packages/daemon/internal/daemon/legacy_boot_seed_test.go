@@ -16,31 +16,48 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// seedPredecessor writes the seed of a store cut before 20261225051501_retained_task_history in one transaction.
+// seedPredecessor writes the seed of a store cut before 20261225051501_retained_task_history, or before
+// 20261226171259_admission_slot_reservations, in one transaction.
 // Today's issue write reads the observed step role from retained_runs and retained_tasks, views that migration puts
 // over step_starts and plan_tasks. Each release before it read the same rows from step_starts and plan_tasks, whose
 // columns the views keep under the same names. So for the seed only, views of those names stand over the
-// predecessor's own tables, and the seed drops them before it commits: the migration then creates its own views.
+// predecessor's own tables.
+// Today's slot write skips a slot that a pending admission reservation holds. Each release before
+// 20261226171259 had no reservations and wrote the slot without that check, so for the seed only an empty
+// admission_slot_reservations stands in, which makes today's write the earlier one.
+// The seed drops each stand-in before it commits: the migrations then create their own relations.
 func seedPredecessor(ctx context.Context, pool store.TxPool, write func(context.Context, pgx.Tx) error) error {
 	return store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		var retained bool
-		if err := tx.QueryRow(ctx, `select to_regclass('retained_runs') is not null`).Scan(&retained); err != nil {
-			return fmt.Errorf("read whether the store holds the retained task history: %w", err)
+		var retained, reserving bool
+		if err := tx.QueryRow(ctx, `select to_regclass('retained_runs') is not null,
+			to_regclass('admission_slot_reservations') is not null`).Scan(&retained, &reserving); err != nil {
+			return fmt.Errorf("read whether the store holds the retained task history and the admission reservations: %w", err)
 		}
-		if retained {
-			return write(ctx, tx)
+		if !retained {
+			if _, err := tx.Exec(ctx, `create view retained_runs as select * from step_starts;
+				create view retained_tasks as select * from plan_tasks;
+				create view retained_roles as select * from plan_steps;
+				create view retained_phases as select * from phases`); err != nil {
+				return fmt.Errorf("name the predecessor's runs, tasks, steps and phases as today's release reads them: %w", err)
+			}
 		}
-		if _, err := tx.Exec(ctx, `create view retained_runs as select * from step_starts;
-			create view retained_tasks as select * from plan_tasks;
-			create view retained_roles as select * from plan_steps;
-			create view retained_phases as select * from phases`); err != nil {
-			return fmt.Errorf("name the predecessor's runs, tasks, steps and phases as today's release reads them: %w", err)
+		if !reserving {
+			if _, err := tx.Exec(ctx, `create table admission_slot_reservations (issue text, tree text, slot_index integer)`); err != nil {
+				return fmt.Errorf("stand in an empty admission reservation table for the predecessor's slot writes: %w", err)
+			}
 		}
 		if err := write(ctx, tx); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `drop view retained_runs, retained_tasks, retained_roles, retained_phases`); err != nil {
-			return fmt.Errorf("drop the predecessor's views before the migration creates its own: %w", err)
+		if !retained {
+			if _, err := tx.Exec(ctx, `drop view retained_runs, retained_tasks, retained_roles, retained_phases`); err != nil {
+				return fmt.Errorf("drop the predecessor's views before the migration creates its own: %w", err)
+			}
+		}
+		if !reserving {
+			if _, err := tx.Exec(ctx, `drop table admission_slot_reservations`); err != nil {
+				return fmt.Errorf("drop the stand-in admission reservation table before the migration creates its own: %w", err)
+			}
 		}
 		return nil
 	})
