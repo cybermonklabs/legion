@@ -155,6 +155,7 @@ class ClosingSocket extends OpenSocket {
 interface ProviderHarness {
   connection: DocumentConnection;
   admissions: boolean[];
+  busy: boolean[];
   pending: PendingState[];
   refused: Promise<RefusalOutcome>[];
   outsideSchema(): number;
@@ -186,12 +187,14 @@ async function withProvider(
     let outsideSchemaAction: (() => void) | undefined;
     let deleted = 0;
     const admissions: boolean[] = [];
+    const busy: boolean[] = [];
     const pending: PendingState[] = [];
     const refused: Promise<RefusalOutcome>[] = [];
     const statuses: ConnectionState[] = [];
     connection = connect(artifact, {
       deleteCount,
       onAdmission: (readOnly) => admissions.push(readOnly),
+      onBusy: (refused) => busy.push(refused),
       onDeletedSinceOpened() {
         deleted += 1;
       },
@@ -212,6 +215,7 @@ async function withProvider(
     });
     await body({
       admissions,
+      busy,
       connection,
       deletedSinceOpened: () => deleted,
       draw: (next) => random.mockReturnValue(next),
@@ -308,6 +312,26 @@ test("a real provider's edit typed on an open socket is cleared by its own ackno
     await waitFor(async () =>
       expect(await rowsOf(artifact)).toEqual([newFormKey(artifact, clientId, 2)])
     );
+  });
+});
+
+test("a page refused as busy says so until it connects, or closes for another cause, and connects by itself", async () => {
+  const artifact = artifactId();
+  await withProvider(artifact, async ({ busy, socket: opened, synced }) => {
+    for (const [index, code] of [4503, 1006, 4503].entries()) {
+      const socket = await opened(index);
+      expect(busy.at(-1) ?? false).toBe(index === 1);
+      await onFakeClock(async () => {
+        socket.closeWith(code, code === 4503 ? "DOC_BUSY" : "");
+        expect(busy.at(-1)).toBe(code === 4503);
+        await jump(30_000);
+      });
+    }
+    const socket = await opened(3);
+    expect(busy.at(-1)).toBe(true);
+    serveInYgoOrder(socket, new Y.Doc(), "read-write", artifact);
+    await waitFor(() => expect(synced()).toBe(true));
+    expect(busy.at(-1)).toBe(false);
   });
 });
 
@@ -1603,6 +1627,7 @@ test("a second tab on the document receives nothing of an update the server refu
     const other = connect(artifact, {
       deleteCount: undefined,
       onAdmission() {},
+      onBusy() {},
       onDeletedSinceOpened() {},
       onOutsideSchema() {},
       onPending() {},

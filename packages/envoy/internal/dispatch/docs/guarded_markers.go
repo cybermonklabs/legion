@@ -151,17 +151,24 @@ func (c *guardedCuts) guarded() ([]byte, error) {
 
 type guardedLoadResult struct {
 	persistence.LoadResult
+	guardedLoad
+}
+
+// guardedLoad is what a load read beside the document's state: its guarded updates, and the bytes
+// of the rows that the state was folded from.
+type guardedLoad struct {
 	guarded []byte
+	stored  int64
 }
 
 type guardedLoadKey struct{}
 
 func loadRoomHistory(ctx context.Context, store VersionedStore, room string) (guardedLoadResult, error) {
-	sink := new([]byte)
+	sink := &guardedLoad{}
 	result, err := store.Load(context.WithValue(ctx, guardedLoadKey{}, sink), room)
-	guarded := *sink
-	*sink = nil
-	return guardedLoadResult{LoadResult: result, guarded: guarded}, err
+	read := *sink
+	*sink = guardedLoad{}
+	return guardedLoadResult{LoadResult: result, guardedLoad: read}, err
 }
 
 func stateWithGuarded(state, guarded []byte, maxPending int) ([]byte, error) {

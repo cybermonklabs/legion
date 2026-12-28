@@ -283,7 +283,10 @@ func (a *servicePersistenceAdapter) Compact(ctx context.Context, room string) er
 	if failed {
 		a.service.hooks.countLockWaitingCompaction(room)
 	}
-	_, err := a.store.compactRoom(ctx, room, tailRule, failed)
+	result, err := a.store.compactRoom(ctx, room, tailRule, failed)
+	if err == nil && result.outcome == compactCompacted {
+		a.service.roomFolded(ctx, room)
+	}
 	return err
 }
 
@@ -400,11 +403,15 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	if err := s.roomFailure(room); err != nil {
 		return err
 	}
-	counted := s.roomLoaded(room)
+	var storedBytes int64
+	if held {
+		storedBytes = load.(*roomLoad).storedBytes()
+	}
+	counted := s.roomLoaded(room, storedBytes)
 	resident := false
 	defer func() {
 		if !resident {
-			s.roomUnloaded(room, counted)
+			s.roomLoadFailed(room, counted)
 		}
 	}()
 	if err := s.bootstrapLoadedState(room, doc, stored); err != nil {
@@ -472,7 +479,7 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	default:
 		askBlocks = askBlockIDs(rendered.tree)
 	}
-	s.countResidentBytes(counted, int64(size))
+	s.countLoadedBytes(counted, int64(size))
 	if current, err := readLiveDeletes(ctx, rooms, room); err != nil {
 		return err
 	} else if current != deletes {
