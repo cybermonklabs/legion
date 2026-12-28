@@ -128,7 +128,9 @@ func cmdEnrollPod(service, tokenFile, out string, projects podProjects, stdout, 
 		fmt.Fprintf(stderr, "%s --pod: make %s: %v\n", prefix, outDir, redact.File(err))
 		return 1
 	}
-	unlock, err := lockEnrollDir(filepath.Join(out, enrollLockFile))
+	unlock, err := lockEnrollDir(filepath.Join(out, enrollLockFile), func() {
+		fmt.Fprintf(stderr, "%s --pod: another enroll --pod holds the enrollment lock in %s, as one does while it waits up to %s for a lost key's lease to end, so this run waits until that run ends\n", prefix, outDir, lostKeyWait)
+	})
 	if err != nil {
 		if errors.Is(err, errNoEnrollLock) {
 			fmt.Fprintf(stderr, "%s --pod: %v\n", prefix, err)
@@ -198,7 +200,7 @@ func enrolPod(ctx context.Context, clk podClock, service, tokenFile, out string,
 	if r.launcherKey, err = proof.NewKey(); err != nil {
 		return stopPod(r, &podStop{fmt.Sprintf("%s --pod: generate the login key: %v", prefix, err)})
 	}
-	key, thumbprint, made, err := loadPodKey(out, r.asked)
+	key, thumbprint, made, err := loadPodKey(out, r.asked, clk.Now())
 	if err != nil {
 		return stopPod(r, r.stopLine(err))
 	}
@@ -531,7 +533,7 @@ type keyWaitRecord struct {
 	Projects   []string  `json:"projects"`
 }
 
-func loadPodKey(dir string, projects []string) (key *ecdsa.PrivateKey, thumbprint string, made time.Time, err error) {
+func loadPodKey(dir string, projects []string, now time.Time) (key *ecdsa.PrivateKey, thumbprint string, made time.Time, err error) {
 	path := filepath.Join(dir, keyFile)
 	if !exists(path) {
 		return nil, "", time.Time{}, nil
@@ -551,6 +553,13 @@ func loadPodKey(dir string, projects []string) (key *ecdsa.PrivateKey, thumbprin
 			return nil, "", time.Time{}, fmt.Errorf("remove %s in %s, which names other projects than this run asks for: %w", lostKeyMarker, outDir, redact.File(err))
 		}
 		return key, thumbprint, time.Time{}, nil
+	}
+	if wait.Made.After(now) {
+		wait.Made = now.UTC()
+		if err := writeKeyWait(dir, wait); err != nil {
+			return nil, "", time.Time{}, err
+		}
+		return key, thumbprint, now, nil
 	}
 	return key, thumbprint, wait.Made, nil
 }
@@ -581,12 +590,8 @@ func makePodKey(dir string, now time.Time, projects []string) (key *ecdsa.Privat
 	if err != nil {
 		return nil, "", err
 	}
-	wait, err := json.Marshal(keyWaitRecord{Thumbprint: thumbprint, Made: now.UTC(), Projects: projects})
-	if err != nil {
+	if err := writeKeyWait(dir, keyWaitRecord{Thumbprint: thumbprint, Made: now.UTC(), Projects: projects}); err != nil {
 		return nil, "", err
-	}
-	if err := writeFileAtomic(filepath.Join(dir, lostKeyMarker), append(wait, '\n')); err != nil {
-		return nil, "", fmt.Errorf("write %s in %s: %w", lostKeyMarker, outDir, redact.File(err))
 	}
 	if err := os.Remove(filepath.Join(dir, enrollmentFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, "", fmt.Errorf("remove the %s of the key that is gone from %s: %w", enrollmentFile, outDir, redact.File(err))
@@ -595,6 +600,17 @@ func makePodKey(dir string, now time.Time, projects []string) (key *ecdsa.Privat
 		return nil, "", fmt.Errorf("write %s: %w", outKeyFile, redact.File(err))
 	}
 	return key, thumbprint, nil
+}
+
+func writeKeyWait(dir string, wait keyWaitRecord) error {
+	data, err := json.Marshal(wait)
+	if err != nil {
+		return err
+	}
+	if err := writeFileAtomic(filepath.Join(dir, lostKeyMarker), append(data, '\n')); err != nil {
+		return fmt.Errorf("write %s in %s: %w", lostKeyMarker, outDir, redact.File(err))
+	}
+	return nil
 }
 
 const outKeyFile = "key.pem in " + outDir

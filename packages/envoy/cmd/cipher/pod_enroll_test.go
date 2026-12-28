@@ -464,6 +464,68 @@ func TestTwoRunsOnOneDirectoryTakeTurns(t *testing.T) {
 	}
 }
 
+func TestARunThatFindsTheLockHeldSaysSoThenTakesItsTurn(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (t.Setenv below).
+	tokenFile := writePodToken(t, fakePodToken(t, testPodAccount, testPodUID))
+	broker, _ := servePodBroker(t, "enrollment-of-the-pod")
+	t.Setenv("AGENT_SECRETS_URL", broker.URL)
+	out := filepath.Join(t.TempDir(), "keys")
+	if err := os.MkdirAll(out, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	unlock, err := lockEnrollDir(filepath.Join(out, enrollLockFile), nil)
+	if errors.Is(err, errNoEnrollLock) {
+		t.Skip(err)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stdout strings.Builder
+	var stderr syncWriter
+	exited := make(chan int, 1)
+	go func() { exited <- cmdEnrollPod(testPodService, tokenFile, out, podProjects{}, &stdout, &stderr) }()
+	for {
+		text, changed := stderr.Snapshot()
+		if strings.Contains(text, "another enroll --pod holds the enrollment lock") {
+			break
+		}
+		select {
+		case code := <-exited:
+			unlock()
+			t.Fatalf("enroll --pod while another run held the lock = exit %d before the lock was let go, stderr %q; want it to say the lock is held and wait", code, text)
+		case <-changed:
+		}
+	}
+	select {
+	case code := <-exited:
+		t.Fatalf("enroll --pod ended with exit %d while another run still held the lock, stderr %q", code, stderr.String())
+	default:
+	}
+	unlock()
+	if code := <-exited; code != 0 || strings.TrimSpace(stdout.String()) != "enrollment-of-the-pod" {
+		t.Fatalf("enroll --pod once the lock was let go = exit %d, stdout %q, stderr %q; want it to enrol", code, stdout.String(), stderr.String())
+	}
+}
+
+func TestLoadPodKeyCapsAFutureMadeTimeAtTheRunsOwnClockReading(t *testing.T) {
+	t.Parallel()
+	out := t.TempDir()
+	if _, _, err := makePodKey(out, time.Now().Add(2*time.Hour), nil); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	_, _, made, err := loadPodKey(out, nil, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !made.Equal(now) || !strings.Contains(made.String(), " m=") {
+		t.Fatalf("loadPodKey returned %s for a key dated two hours ahead, want the run's own reading %s with its monotonic clock, so a step of the wall clock does not move the run's deadline", made, now)
+	}
+	if wait, ok := readKeyWait(out); !ok || !wait.Made.Equal(now) {
+		t.Fatalf("%s = %+v (read %t), want its made time written back as %s", lostKeyMarker, wait, ok, now.UTC())
+	}
+}
+
 func TestEnrollPodWaitsOutA503sRetryAfter(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv in its rows).
 	const enrollmentID = "enrollment-of-the-pod"
@@ -755,6 +817,35 @@ func TestEnrollPodWaitsForALostKeysLeaseOnlyForAKeyItMadeAndForAnHourAtMost(t *t
 		}
 		if _, enrolments := asked(); len(enrolments) != 2 {
 			t.Fatalf("the run asked to enrol %d times, want twice: once, and once more after the 503", len(enrolments))
+		}
+	})
+
+	t.Run("a key dated after the clock waits an hour from now at most, and so does a run after it", func(t *testing.T) {
+		fake := clocktest.New(start)
+		asked := serveSlot(t, slot{now: fake.Now, answers: always(held)})
+		out := t.TempDir()
+		if _, _, err := makePodKey(out, start.Add(2*time.Hour), nil); err != nil {
+			t.Fatal(err)
+		}
+		code, _, stderr, waits := enrolPodOnFakeClock(t, fake, writePodToken(t, token), out)
+		if code != 1 || !slices.Equal(waits, minutes(59)) || fake.Now().Sub(start) != 59*time.Minute {
+			t.Fatalf("enroll --pod with a key dated two hours ahead = exit %d after %d waits, ending %s after it began, stderr %q; want exit 1 after 59 waits of a minute: the hour counts from the run's clock, not from a time it has not reached",
+				code, len(waits), fake.Now().Sub(start), stderr)
+		}
+		lines := twoLines(t, stderr)
+		saysAll(t, "the first line", lines[0], madeAt, endsAt)
+		if _, enrolments := asked(); len(enrolments) != 60 {
+			t.Fatalf("the run asked to enrol %d times, want 60", len(enrolments))
+		}
+		if wait, ok := readKeyWait(out); !ok || !wait.Made.Equal(start) {
+			t.Fatalf("%s after the run = %+v (read %t), want its made time capped at the run's start, %s, so a later run keeps the same hour", lostKeyMarker, wait, ok, start)
+		}
+		code, _, stderr, waits = enrolPodOnFakeClock(t, fake, writePodToken(t, token), out)
+		if code != 1 || len(waits) != 0 {
+			t.Fatalf("the next run on the directory = exit %d after waits %v, stderr %q; want exit 1 with no wait: the hour from the capped made time has under a minute left", code, waits, stderr)
+		}
+		if _, enrolments := asked(); len(enrolments) != 61 {
+			t.Fatalf("the two runs asked to enrol %d times, want 61: the next run asks once", len(enrolments))
 		}
 	})
 

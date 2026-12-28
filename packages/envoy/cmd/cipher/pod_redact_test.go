@@ -164,7 +164,7 @@ func TestKeyPemInTheOutDirectoryIsNamedByItsFlagNeverItsPath(t *testing.T) {
 		if code := cmdEnroll([]string{"--pod", "--service", testPodService, "--pod-token-file", tokenFile, "--out", out}, &stdout, &stderr); code != 0 {
 			t.Fatalf("exit %d, want 0 (stderr %q)", code, stderr.String())
 		}
-		again, _, _, err := loadPodKey(out, nil)
+		again, _, _, err := loadPodKey(out, nil, time.Now())
 		if err != nil || !again.Equal(key) {
 			t.Fatalf("the enrolment did not keep the key.pem that was there (%v)", err)
 		}

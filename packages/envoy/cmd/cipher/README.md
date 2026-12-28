@@ -366,7 +366,9 @@ another file, takes the pod's UID from that token's own `kubernetes.io/pod/uid` 
 enrollment's runtime id, and writes `key.pem` and `enrollment` into `AGENT_SECRETS_KEY_DIR`
 (`--out` names another directory), printing the enrollment id, alone, on stdout. Re-running it on
 the same directory keeps that key, gets its own live enrollment back and renews that enrollment's
-lease; concurrent runs on one directory take turns on `<out>/enroll.lock`. A pod holds its lease
+lease; concurrent runs on one directory take turns on `<out>/enroll.lock`. A run that finds that
+lock held says so on stderr, then waits for it with no limit of its own. The holder may be waiting
+out a lost key's lease (below), a wait it gives up an hour after it made its key. A pod holds its lease
 with `renew --pod-token-file <file>`, which re-reads the file before every renewal because the
 kubelet rotates the token in place. `renew` finds its identity through `AGENT_SECRETS_KEY_DIR`
 and never through `--out`, so the command `enroll --pod` prints names that directory as well —
@@ -391,7 +393,9 @@ command pairs the new key with it, then writes the key. Until the key is there, 
 holds `enrollment.wait`, which stops other commands as an unfinished enrollment. The run asks
 again every minute, and starts no ask that a minute's wait would put past an hour from when it
 made the key; every call it makes while it waits, the renewal of an enrollment its key already
-holds included, ends by then. Its first such refusal writes one line to stderr and
+holds included, ends by then. A made time in `enrollment.wait` later than the run's clock, as after
+that clock was set back, counts as the run's own time, and the run writes that time back to
+`enrollment.wait`, so a later run keeps the same hour. Its first such refusal writes one line to stderr and
 `<out>/enrollment.error` naming the pod, when it made the key and when the wait ends, and a run
 whose slot frees enrols its key and removes both files. A run whose last ask is still refused
 exits 1 with a line saying the slot stayed live through every ask: something still renews it, or
