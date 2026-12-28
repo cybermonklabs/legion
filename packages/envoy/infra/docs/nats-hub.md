@@ -59,6 +59,7 @@ and `instanceGroup`, the group's name.
 | Input | Default | What it is |
 | --- | --- | --- |
 | `users` | none | The NATS server's nkey users. See [The hub's users](#the-hubs-users). At least one is required unless the hub has a `listener`. |
+| `protectedConsumers` | required with a consumer-naming user | `{projects, listenerMachineIds}`, two nonempty lists used to deny protected consumer calls that a static user's owner does not keep. Required beside a `listenerMachineId` user, a `daemon` user or the hub's own seeded listener. Where present, every listener and dispatch machine id, including the hub's own listener, must be listed; a host's `machineId` user is exempt. An invalid or repeated entry is refused. The denies grow with each project and listener machine id, and this hub carries its configuration in one instance metadata value, of which Compute Engine takes at most 256 KB; a hub that would pass that limit uses [`gcp:ClusteredNatsHub`](clustered-nats-hub.md). |
 | `tailnetAuthKey` | required | A secret: the Tailscale auth key the VM joins the tailnet with. Use a single-use, pre-approved key: the hub's service account can read it for as long as the hub exists, and so can root on the VM, the NATS container included, until the node has joined, so a reusable key would let either add devices with the hub's tags. The tailnet must let it advertise `tags`. May come from another resource or stack. |
 | `hostname` | required | The VM's name on the tailnet and `natsUrl`'s host: 2 to 26 lowercase letters, digits and hyphens, starting with a letter and not ending with a hyphen (`^[a-z][a-z0-9-]{0,24}[a-z0-9]$`). It also names every child. |
 | `tags` | required | The tailnet tags the VM advertises when it joins, each `tag:<name>`. At least one. |
@@ -197,7 +198,8 @@ It refuses:
   into `AuthErrors`; the daemon logs `NATS refused the daemon a permission` at error and
   `intake: an earlier release's durable consumer's delete was not answered in time` at warn, and
   starts. A daemon user that should delete that consumer takes `permissions` instead: the set's
-  entries and that delete, for its project.
+  entries, that delete for its project, and a copy of the publish denies that the hub renders for
+  `daemon: true`, since the hub adds no protected-consumer deny to a `permissions` user (below).
 
   The set holds nothing of the task bucket `legion_tasks`.
 - `clickHouse: true`: the user of the event store's NATS reader, Redpanda Connect, granted
@@ -211,7 +213,11 @@ It refuses:
   `envoy-infra topology apply`, or the webhook listener before it, creates `clickhouse-ci`.
   A hub with a layout step (`accountLayout`) refuses such a user ([The account layout](#the-account-layout)).
 - `permissions`: `{publish, subscribe}`, each a `nats:Rules`, an `allow` list and an optional
-  `deny` list of subject patterns, for any other client.
+  `deny` list of subject patterns, for any other client. The hub renders these rules as they are
+  given: it adds neither the protected-consumer denies nor the denies of the subject families that
+  only named writers publish. A user that copies a built set therefore copies the denies that the
+  hub renders for that kind too, and copies them again when `protectedConsumers` or the
+  `envoy-infra` release changes.
 
 `daemon: false`, `clickHouse: false` and `githubWebhook: false` select no permission set.
 `nats:Rules` is the one rules type every NATS component takes, whatever its cloud, and `nkey` is
@@ -320,9 +326,11 @@ ordinary space, accepted only inside the id, becomes a hyphen, and each `.`, `*`
 becomes `%` and two hex digits, so `host.example.internal` names
 `listener-host%2Eexample%2Einternal`. The shared machine-ID rule refuses an empty id; leading or
 trailing whitespace; a control character; any whitespace other than an ordinary space; an id
-holding `%`, which starts every escape and so could give another id's names; and an id whose
-durable is over NATS's 255-byte consumer-name limit, each escape counted as three bytes. The
-listener refuses the same `%` and length at start. The refusal names the field itself, as
+holding `%`, which starts every escape and so could give another id's names; an id whose durable
+is `listener-ci-repairs`, which the CI repair reader owns; and an id whose durable is over NATS's
+255-byte consumer-name limit, each escape counted as three bytes.
+The listener refuses the same reserved durable, `%` and length at start.
+The refusal names the field itself, as
 `users[1].dispatchMachineId holds '%', which starts an escape in the listener's NATS names, so another machine id can give the same names`. Two ids that give one durable name, of any kind
 (`a b` and `a-b` collide), or one giving the hub's own listener's (the `hostname`'s), would put
 two listeners on one durable and queue group, so the later one is refused, as
@@ -1045,8 +1053,8 @@ where the notification stream and the buckets it opens already exist.
 The release that adds the stream barriers' deny adds `notifications.envoy.hold.barrier` and
 `notifications.envoy.mailbox.hold.barrier` to the publish deny of every set built on the listener
 grant, `ListenerPermissions`, `ListenerHostPermissions`, `WebhookListenerHostPermissions`,
-`HostPermissions`, `DispatchPermissions` and `EdgePermissions`, and of the auth service's kinds
-built on them; that changes the rendered users of every hub with a `listener`, a `machineId`, a
+`HostPermissions` and `EdgePermissions`, and of the auth service's kinds built on them, and denies
+both to Dispatch's user where a hub renders it and where the auth service issues it; that changes the rendered users of every hub with a `listener`, a `machineId`, a
 `listenerMachineId` or a `dispatchMachineId` user: upgrading such a hub to it replaces its VM once,
 with the outage below, and a hub with none of them keeps its VM. A clustered hub rolls its pods
 once instead ([The stream barriers' release](#the-stream-barriers-release)).
@@ -1407,6 +1415,9 @@ resources:
       tailnetAuthKey: ${tailnetAuthKey}
       natsImage: example.invalid/nats@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
       tailscaleImage: example.invalid/tailscale@sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210
+      protectedConsumers:
+        projects: [INFRA]
+        listenerMachineIds: [example-hub, envoy-hub, example-dispatch, example-listener-a]
       users:
         - name: example-host-a
           nkey: UBERXOSHFHFLL7YEXXH7RYEJLK455TF4BOZLIHD5R6NF5FFISNHEXIZO
@@ -2448,17 +2459,12 @@ session such a listener deregistered holds its rebuilds on a listener of this bu
 registration writes the row, or, for a session that stopped with no clean stop, until it is gone.
 `envoy_listener_handovers_pending_total` counts the handover passes that copied nothing because the
 replaced session has no known-session record while its subject holds unread messages, or while the
-check for them did not finish in time: those messages wait until the handover record ends after the
-stream's retention or the replaced session registers again as the successor's principal, the
-successor was told once, and each five-minute pass counts it again; a subject too long to read in
-time counts at every pass until the handover record ends, whether or not it holds mail. On a rise,
-find why `envoy_known_sessions` lost the replaced session's record, and write no known-session
-record by hand: nothing verifies that a written copy is the session's last registration. The
-listener logs an ERROR at each held rebuild, each minute for each session it still holds and at
-each pending pass, naming the session and the hold (`session_id`, `writer`, `cause`) or the
-handover (`role`, `previous_session_id`, `session_id`, `record_ends_at`, when the handover record
-ends, and `mail_check`, `found mail` or `did not finish`). Alert, with no hold, while any session
-is held, and on each rise of the pending count over three passes:
+check for them times out or returns `bus.ErrUnreadableSubject` while the parent context remains active.
+Those messages wait until the handover record ends after the stream's retention or the replaced session registers again as the successor's principal, and the successor was told once.
+Each five-minute pass counts it again on unread mail or either check failure while its parent remains active, whether or not the subject holds mail; other immediate read errors return without that alert.
+On a rise, find why `envoy_known_sessions` lost the replaced session's record, and write no known-session record by hand: nothing verifies that a written copy is the session's last registration.
+The listener logs an ERROR at each held rebuild, each minute for each session it still holds and at each pending pass, naming the session and the hold (`session_id`, `writer`, `cause`) or the handover (`role`, `previous_session_id`, `session_id`, `record_ends_at`, when the handover record ends, and `mail_check`, `found mail` or `did not finish`).
+Alert, with no hold, while any session is held, and on each rise of the pending count over three passes:
 
 ```promql
 sum(envoy_listener_interest_rows_held) > 0

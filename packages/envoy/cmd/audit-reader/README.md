@@ -176,6 +176,7 @@ A disconnect's gap starts when the connection closed.
 Where the connection had gone silent, or the last event read was sent more than 5 seconds before the close, the gap starts at that event's time.
 It ends at the first event with a readable answer read 2 seconds or more after the hub confirmed the new subscription, which gives the hub's other servers time to learn of it.
 Where a replacement already counts as reading when the old connection closes independently, the gap ends no earlier than that close.
+Where the new connection is current and counts as reading, and the reader's first check of it for a close finds that it has closed again, it ends no gap: the gap goes on, and it also covers the time in which that connection read.
 
 A gap that lasts over a minute's end has a line for each part.
 The reader writes the part up to a minute's end before that minute's heartbeat, and the next part starts at the time at which that one ends.

@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testnats/calloutinventory"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -135,9 +136,13 @@ func Start(ctx context.Context, settings Settings) (*Hub, error) {
 	if err := h.StartServers(ctx, 0, 1, 2); err != nil {
 		return nil, err
 	}
+	protected, err := calloutinventory.Of(settings.Services)
+	if err != nil {
+		return nil, err
+	}
 	for i := range Servers {
 		callout, err := natscallout.StartDeciding(ctx, natscallout.Settings{
-			URLs: h.URLs(i), Services: settings.Services,
+			URLs: h.URLs(i), Services: settings.Services, Protected: protected,
 			SeedFile: filepath.Join(settings.Dir, "service.seed"), IssuerSeedFile: filepath.Join(settings.Dir, "issuer.seed"),
 			XKeySeedFile: filepath.Join(settings.Dir, "xkey.seed"),
 		}, natscallout.Deps{

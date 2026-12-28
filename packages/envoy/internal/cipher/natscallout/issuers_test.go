@@ -87,7 +87,7 @@ func TestAnEdgeListenersTokenIsTakenFromTheIssuersItsEntryNames(t *testing.T) {
 	require.NoError(t, err)
 	want, err := natsgrant.Edge("edge-a", []string{"PRIV"})
 	require.NoError(t, err)
-	require.Equal(t, Decision{Name: "edge-listener/edge-a", Grant: want, Expires: now.Add(time.Hour)}, decision)
+	require.Equal(t, Decision{Name: "edge-listener/edge-a", Grant: want, Owner: natsgrant.ListenerPairOwner("edge-a"), Expires: now.Add(time.Hour)}, decision)
 	_, err = Decide(t.Context(), deps, services, serviceRequest("edge-of-second"))
 	requireNotListed(t, err, "service not listed: "+edgeAccount)
 }
@@ -197,10 +197,16 @@ func TestEachAuditKindIsAnsweredWithItsOwnGrantForTheUserItConnectsAs(t *testing
 		{"audit-drill", "of-pods", "audit-drill/" + pods, natsgrant.AuditDrill()},
 		{"audit-drill-control", "of-pods", "audit-drill-control/" + pods, natsgrant.AuditDrillControl()},
 	} {
-		decision, err := Decide(t.Context(), deps, services, as(row.user, row.token))
+		req := as(row.user, row.token)
+		decision, err := Decide(t.Context(), deps, services, req)
 		require.NoError(t, err, "%s as %s", row.token, row.user)
 		require.Equal(t, Decision{Name: row.name, Grant: row.grant, Expires: expiry}, decision)
-		require.Nil(t, guard(config.GlobalNATSAccount, decision), "%s", row.name)
+		user, refused := admit(config.GlobalNATSAccount, fixtureInventory(t), req, now, decision, nil)
+		require.Nil(t, refused, "%s", row.name)
+		require.Equal(t, row.grant, natsgrant.Permissions{
+			Publish: user.Pub.Allow, PublishDeny: user.Pub.Deny,
+			Subscribe: user.Sub.Allow, SubscribeDeny: user.Sub.Deny,
+		}, "the user issued to %s", row.name)
 	}
 	_, err = Decide(t.Context(), deps, services, as("audit-drill", "of-reader"))
 	requireNotListed(t, err, "service not listed: "+reader+" as user audit-drill")
