@@ -1,0 +1,161 @@
+package nativeclient
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"time"
+
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+func newRequestID() string {
+	var id [16]byte
+	_, _ = rand.Read(id[:])
+	return hex.EncodeToString(id[:])
+}
+
+// heartbeat puts one heartbeat of l on its way, under a new id. end names the process that ends.
+func (l *link) heartbeat(end bool) (Pending, string, error) {
+	request := native.HeartbeatRequest{RequestID: newRequestID()}
+	if end {
+		request.End = l.s.cfg.ClientInstanceID
+	} else {
+		presence := l.s.cfg.Presence()
+		presence.SessionID, presence.ClientInstanceID = l.s.cfg.Session, l.s.cfg.ClientInstanceID
+		request.Presence = &presence
+	}
+	body, err := native.EncodeHeartbeatRequest(request)
+	if err != nil {
+		return nil, "", err
+	}
+	subject, err := native.SessionServiceSubject(native.HeartbeatVerb, l.s.cfg.Session, l.rights.Context)
+	if err != nil {
+		return nil, "", err
+	}
+	pending, err := l.conn.Send(subject, nil, body)
+	return pending, request.RequestID, err
+}
+
+// beaten waits for the answer to a heartbeat. unanswered says that it has to go again: there was no
+// answer, one that cannot be read, or unavailable.
+func beaten(ctx context.Context, pending Pending, id string) (answer native.HeartbeatAnswer, unanswered bool) {
+	raw, err := pending.Answer(ctx)
+	if err != nil {
+		return answer, true
+	}
+	answer, err = native.DecodeHeartbeatAnswer(raw)
+	if err != nil || answer.RequestID != id {
+		return answer, true
+	}
+	return answer, answer.Refusal != nil && answer.Refusal.Code == native.HeartbeatRefusalUnavailable
+}
+
+// beat keeps the session present while l stands: a heartbeat at once and then every period, and sooner
+// where one has no answer. It closes sent once the first one is on its way.
+func (s *Session) beat(ctx context.Context, l *link, sent chan<- struct{}) {
+	var missing time.Time // since when no heartbeat has an answer
+	told := false
+	tries := 0
+	for ctx.Err() == nil {
+		s.mu.Lock()
+		over := s.saidEnd
+		s.mu.Unlock()
+		if over {
+			break
+		}
+		at := s.clock.Now()
+		pending, id, err := l.heartbeat(false)
+		if sent != nil {
+			close(sent)
+			sent = nil
+		}
+		wait := s.quickWait(tries)
+		again := err != nil
+		var answer native.HeartbeatAnswer
+		if err == nil {
+			try, cancel := s.clock.WithTimeout(ctx, wait)
+			answer, again = beaten(try, pending, id)
+			cancel()
+		}
+		if ctx.Err() != nil {
+			break
+		}
+		if again {
+			tries++
+			if missing.IsZero() {
+				missing = at
+			}
+			if !told && s.clock.Now().Sub(missing) >= s.times.Still {
+				told = true
+				s.log.Error("the session's heartbeat has no answer", "since", missing)
+				s.cfg.Host.Tell(Word{Kind: WordStill, Since: missing})
+			}
+			_ = s.clock.Sleep(ctx, at.Add(wait).Sub(s.clock.Now()))
+			continue
+		}
+		if told {
+			s.log.Info("the session's heartbeat is answered again")
+			s.cfg.Host.Tell(Word{Kind: WordMoves})
+		}
+		told, missing, tries = false, time.Time{}, 0
+		s.refused(answer.Refusal)
+		_ = s.clock.Sleep(ctx, at.Add(s.times.Heartbeat).Sub(s.clock.Now()))
+	}
+	if sent != nil {
+		close(sent)
+	}
+}
+
+// refused tells the host once that the read service refuses the session's heartbeat, until one stands.
+func (s *Session) refused(refusal *native.HeartbeatRefusal) {
+	var why native.HeartbeatRefusalCode
+	if refusal != nil {
+		why = refusal.Code
+	}
+	s.mu.Lock()
+	before := s.beatRefused
+	s.beatRefused = why
+	s.mu.Unlock()
+	if why != "" && before == "" {
+		s.log.Error("the read service refuses the session's heartbeat", "reason", why)
+		s.cfg.Host.Tell(Word{Kind: WordHeartbeatRefused, Reason: string(why)})
+	}
+}
+
+// tick lets each role look at its lease once for each period of the heartbeat.
+func (s *Session) tick(ctx context.Context) {
+	for s.clock.Sleep(ctx, s.times.Heartbeat) == nil {
+		for _, h := range s.holders() {
+			h.post(h.beat)
+		}
+	}
+}
+
+// farewell says that this process ends, again until the service has heard it, for Times.Farewell at the
+// longest. No heartbeat with a presence goes after it.
+func (s *Session) farewell(ctx context.Context) {
+	s.mu.Lock()
+	s.saidEnd = true
+	l := s.link
+	s.mu.Unlock()
+	if l == nil {
+		return
+	}
+	bound, cancel := s.clock.WithTimeout(s.ctx, s.times.Farewell)
+	defer cancel()
+	for bound.Err() == nil && ctx.Err() == nil {
+		pending, id, err := l.heartbeat(true)
+		if err != nil {
+			return
+		}
+		try, stop := s.clock.WithTimeout(bound, time.Second)
+		answer, again := beaten(try, pending, id)
+		if !again && (answer.Refusal != nil || answer.Presence == native.HeartbeatPresenceEnded) {
+			stop()
+			return
+		}
+		<-try.Done()
+		stop()
+	}
+}

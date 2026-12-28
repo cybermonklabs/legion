@@ -90,15 +90,20 @@ func (h *holder) send(c *call, now time.Time) {
 			h.lastAgain = now
 		}
 	}
+	pending, err := h.link.call(c.verb, body)
+	if err != nil {
+		h.log().Warn("a role call cannot be sent", "call", c.verb, "error", err)
+		return
+	}
 	ctx, cancel := h.s.clock.WithTimeout(h.s.ctx, wait)
 	h.tries++
 	c.open, c.cancel = h.tries, cancel
-	mine, link := c.open, h.link
-	go func() {
+	mine := c.open
+	h.s.work.Go(func() {
 		defer cancel()
-		raw, err := link.call(ctx, c.verb, body)
+		raw, err := pending.Answer(ctx)
 		h.post(func() { h.answered(c, mine, raw, err) })
-	}()
+	})
 }
 
 // answered takes the answer to one try. Only the open try of a call counts, so an answer for an older
