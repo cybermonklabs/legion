@@ -108,7 +108,7 @@ func (p *Publisher) readInStream(ctx context.Context, o Object, callerKind, stre
 	if mintErr != nil {
 		status, answered := mintStatus(mintErr)
 		if claim != nil || !answered {
-			return Read{}, false, fmt.Errorf("lanerepair: mint the token of %s: %w", o.Repo, mintErr)
+			return Read{}, func() bool { c, _ := claim(stream.LastSeq); return c }(), fmt.Errorf("lanerepair: mint the token of %s: %w", o.Repo, mintErr)
 		}
 		r.Answers = []Answer{{Kind: o.answerKind(), ID: o.ID, Status: status, Phase: contracts.RepairPhaseToken}}
 		return r, false, nil
