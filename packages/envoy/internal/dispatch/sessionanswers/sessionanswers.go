@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -141,12 +142,12 @@ func ownWrite(bound string) string {
 // type of their receipt event; posts, the table of the posts, and attempts, that of their
 // attempts, whose column post holds the post's id; keyedByTarget, whether an attempt's key holds
 // its target, as a mention's (comment_id, target, attempt) does and a message's (message_id,
-// attempt) does not; and superseded, the error of an attempt that a Retry in another mode replaced
-// with a later one, which leaves the post on its way, or "" for a kind that has no such error.
+// attempt) does not; and superseded, the errors of an attempt that a Retry in another mode replaced
+// with a later one, which leaves the post on its way, or none for a kind that has no such error.
 type attemptKind struct {
 	receipt, posts, attempts, post string
 	keyedByTarget                  bool
-	superseded                     string
+	superseded                     []string
 }
 
 var (
@@ -156,13 +157,13 @@ var (
 	// A broadcast copy is a message of its own, which its intent names as the post.
 	messageAttempts = attemptKind{
 		receipt: "message.delivery", posts: "messages", attempts: "message_deliveries", post: "message_id",
-		superseded: model.MessageSupersededByModeChange,
+		superseded: model.MessageReplacedErrors,
 	}
 )
 
 // unsettled is the SQL predicate that the intent i of a post's own write still lists its post: its
 // attempt has no receipt, or, of a kind with superseded, its receipt and each later attempt's is
-// the superseded one. So it lists the post from the write's commit until an attempt's receipt
+// a superseded one. So it lists the post from the write's commit until an attempt's receipt
 // decides the post's delivery: once an attempt is taken, the arm of the attempts lists the post,
 // and once a receipt says that one failed, nothing does. Every writer of an attempt but one commits
 // its new state with its receipt (comment.delivery, message.delivery), an event that names the
@@ -189,15 +190,18 @@ func (k attemptKind) unsettled(atCut bool, bound string) string {
 		open = ""
 	}
 	asOfBound := bound != "" && !atCut
-	if k.superseded == "" {
+	if len(k.superseded) == 0 {
 		if asOfBound {
 			return `not exists (select from ` + k.receipts("settled_receipt", "i.post_id::text", "i.target", "i.attempt::text", bound) + `)`
 		}
 		return `(select own_attempt.state from ` + k.attempts + ` own_attempt
 			where own_attempt.` + k.post + ` = i.post_id and own_attempt.target = i.target and own_attempt.attempt = i.attempt) = '` + open + `'`
 	}
+	replaced := func(failure string) string {
+		return `coalesce(` + failure + ` in ('` + strings.Join(k.superseded, "', '") + `'), false)`
+	}
 	settled := `select walked.attempt = i.attempt as own,
-			       walked.state = '` + model.DeliveryStateFailed + `' and walked.error is not distinct from '` + k.superseded + `' as superseded
+			       walked.state = '` + model.DeliveryStateFailed + `' and ` + replaced("walked.error") + ` as superseded
 			from (
 				select attempt, state, error from ` + k.attempts + ` settled_attempt
 				where settled_attempt.` + k.post + ` = i.post_id
@@ -206,7 +210,7 @@ func (k attemptKind) unsettled(atCut bool, bound string) string {
 			where walked.state <> '` + open + `'`
 	if asOfBound {
 		settled = `select distinct on (settled_receipt.payload->>'attempt') settled_receipt.payload->>'attempt' = i.attempt::text as own,
-			       settled_receipt.payload->>'state' = '` + model.DeliveryStateFailed + `' and settled_receipt.payload->>'error' is not distinct from '` + k.superseded + `' as superseded
+			       settled_receipt.payload->>'state' = '` + model.DeliveryStateFailed + `' and ` + replaced("settled_receipt.payload->>'error'") + ` as superseded
 			from ` + k.postReceipts("settled_receipt", "i.post_id::text") + ` and settled_receipt.id <= ` + bound + `
 			order by settled_receipt.payload->>'attempt', settled_receipt.id desc`
 	}
