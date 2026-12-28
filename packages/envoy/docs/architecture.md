@@ -1003,9 +1003,9 @@ Each cycle reads the stream's identity, first sequence, `num_deleted` and retent
    The server counts every hole inside the stream in `num_deleted`, whatever made it.
 
 3. Under interest retention the cycle reads no single message, whatever `num_deleted` says.
-   An owed message that a `DeleteMsg` or a purge of its subject removes from inside the stream under interest retention counts one `stream_removed` only once the first sequence passes it (step 1), at most the stream's age later, and stays in both owed gauges until then; a relay that ends first takes the message out of its record, so it counts nothing.
+   An owed message that a `DeleteMsg` or a purge of its subject removes from inside the stream under interest retention counts one `stream_removed` only once the first sequence passes it (step 1), at most the stream's age later, and until then stays in the gauge of the oldest owed message, and in the awaiting gauge where no receipt of it was counted; a relay that ends first takes the message out of its record, so it counts nothing.
    Under limits retention, with `num_deleted` above 0, the cycle reads again each owed message at or above the first sequence that the relay has not acknowledged and that no read checked since the first sequence or `num_deleted` last changed, with one exact read of its sequence (`bus.Client.StoredMessageExists`).
-   A read of a message the relay acknowledged counts nothing (step 4), so such a message stays in both owed gauges but takes none of the cycle's reads, and acknowledged messages never hold back the read of an unacknowledged one behind them.
+   A read of a message the relay acknowledged counts nothing (step 4), so such a message stays in the gauge of the oldest owed message, and in the awaiting gauge where no receipt of it was counted, but takes none of the cycle's reads, and acknowledged messages never hold back the read of an unacknowledged one behind them.
    Reads are shared across sessions by stream and sequence, oldest first, at most 256 a cycle.
    The rest wait for the next cycle, and `envoy_session_delivery_presence_backlog` serves how many wait: nothing is dropped.
 
@@ -1122,7 +1122,7 @@ The one read made without that lock is the list of the binding's gain, and a sta
 - its own delete of the consumer (`tryDelete`), where it had looked at the session before: it also deletes the consumers of sessions that other listeners relayed.
 
 Each call answers what it read and did, in order (`bus.SessionConsumerStep`), and the read is the look, also where the call then fails.
-A registration that fails, or that does not write the session's entry, and a pass of a relay that was told to end are no looks: they leave only what they did, and that they found none.
+A registration that does not write the session's entry and a pass of a relay that was told to end are no looks: they leave only what they did, and that they found none.
 A create is one object that holds the consumer's name, the stream's last sequence read before it and how it ended (`bus.SentCreate`), and whoever sends it records that end there.
 So a create that ends after its registration was answered is no look either, and the repair that follows it reads the consumer.
 A create that was refused, or that no server took, made nothing.
@@ -1271,7 +1271,7 @@ A cause marked fault-only is one no listener process makes without a fault: a te
 
 - `known_record_unreadable` (`subscribeHandler`): the session's known-session record could not be read or cleared before the registration (`session.KnownSessions.AdmitRegistration`), answered 503.
 
-- `registration_continuity` (`subscribeHandler`): the session's known-session record holds a key, and the registration presents neither that key nor, with another key, the record's current registration proof or a token of the person whose principal recorded the key (`session.Admission.RegistrationKey`), answered 403.
+- `registration_continuity` (`subscribeHandler`): the session's known-session record holds a key, and the registration presents neither that key nor, with another key, the record's current registration proof or a token of the person whose principal recorded the key (`session.Admission.RegistrationKey`), answered 403; a registration of the principal that the record names, and that recorded the key itself, is not asked for it.
 
 - `edge_bus_unavailable` (`writeEdgeReleaseRefusal`): the bus did not answer an edge listener's release of the session's claim of another project's role, or, on a listener that is not an edge, the release of a claim of a role of a private project a broker token does not name (`edgeTopicHold.releaseRefusedRoles`, `dropRefusedStored`), answered 503; fault-only
 
