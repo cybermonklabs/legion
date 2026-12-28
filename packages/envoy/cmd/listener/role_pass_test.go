@@ -981,7 +981,7 @@ func TestAHandOverWhoseTryMayBeStoredIsAnsweredMaybeStored(t *testing.T) {
 		answered := rig.start(t, request)
 		testwait.Receive(t, "the forward that is stored", stored)
 		rig.holdDrains(t)
-		if _, err := keepForNextHolder(*rig.deps.delivery, passRole, older, bus.Keep{}); err != nil {
+		if _, err := keepRoleMessage(*rig.deps.delivery, passRole, older, bus.Keep{}); err != nil {
 			t.Fatalf("keep the older event: %v", err)
 		}
 		release()
