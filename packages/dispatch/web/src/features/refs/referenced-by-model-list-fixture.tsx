@@ -1,24 +1,43 @@
 import { jest } from "bun:test";
+import type { InfiniteData } from "@tanstack/react-query";
 import { act } from "@testing-library/react";
 
 import { userOnFakeClock } from "../../__tests__/user";
 import { warmMarkdownRenderer } from "./markdown-engine";
+import { type ReferencedByDrawing, referencedByDrawing } from "./referenced-by-drawing";
 import {
   closeList,
+  countKey,
   type Form,
   LIST,
   newClient,
   type OpenedList,
   openList,
+  pagesKey,
+  REFERENCE,
   stubReads,
 } from "./referenced-by-list-fixture";
 import {
   type Driver,
   type DriverMaker,
+  fail,
   type Observed,
+  rowNumber,
   settled,
+  turn,
+  UNMOUNTED,
   wholeReadWatch,
 } from "./referenced-by-model-fixture";
+import {
+  heldReferencedByRows,
+  REFERENCED_BY_PAGE_ROWS,
+  type ReferencedByCount,
+  type ReferencedByList,
+  type ReferencedByPage,
+  type ReferencedByRead,
+  referencedByRead,
+  referencedByView,
+} from "./referenced-by-pages";
 
 const section = () => document.querySelector<HTMLElement>('section[aria-label="Referenced by"]');
 
@@ -31,11 +50,13 @@ function rowsOf(list: HTMLElement): number[] {
   });
 }
 
-function retryOf(list: HTMLElement): HTMLButtonElement | undefined {
-  return [...list.querySelectorAll("button")].find((button) =>
+const retriesOf = (list: HTMLElement) =>
+  [...list.querySelectorAll("button")].filter((button) =>
     /^Retry(ing…)?$/u.test(button.textContent ?? "")
   );
-}
+
+const footerRetryOf = (list: HTMLElement) =>
+  list.querySelector<HTMLButtonElement>('button[data-design-inline="retry"]') ?? undefined;
 
 function showMoreOf(list: HTMLElement): HTMLButtonElement | undefined {
   const inline = list.querySelector<HTMLButtonElement>('button[data-design-inline="show-more"]');
@@ -46,18 +67,22 @@ function showMoreOf(list: HTMLElement): HTMLButtonElement | undefined {
   );
 }
 
-const footerRetryOf = (list: HTMLElement | null) =>
-  list?.querySelector<HTMLButtonElement>('button[data-design-inline="retry"]') ?? null;
-
 const held = (button: HTMLElement) =>
   button.getAttribute("aria-busy") === "true" || button.getAttribute("aria-disabled") === "true";
 
-async function listTurn(): Promise<void> {
-  await act(async () => {
-    for (let microtask = 0; microtask < 50; microtask += 1) await Promise.resolve();
-    jest.advanceTimersByTime(1000);
-    for (let microtask = 0; microtask < 50; microtask += 1) await Promise.resolve();
-  });
+const LINE = "Referenced by unavailable.";
+
+function partOf(child: Element): string {
+  const text = child.textContent ?? "";
+  if (child.tagName === "UL") return "the rows";
+  if (child.querySelector('button[data-design-inline="retry"]') !== null) {
+    return `Retry in Show more's place: ${text}`;
+  }
+  if (text.startsWith(LINE)) return `the line: ${text}`;
+  if (text === "Loading references…") return "the loading line";
+  if (text === "Nothing references this yet.") return "the empty line";
+  if (/^(Show more|Loading…)/u.test(text)) return "Show more";
+  return `"${text.slice(0, 60)}"`;
 }
 
 class ListDriver implements Driver {
@@ -67,50 +92,157 @@ class ListDriver implements Driver {
   readonly #user = userOnFakeClock();
   readonly #form: Form;
   readonly #view: OpenedList;
-  #headerWindow = 20;
-  #pending: { readonly target: number } | undefined;
-  #failedWindow: number | undefined;
+  readonly #read: ReferencedByRead;
+  #list: ReferencedByList | undefined;
 
   constructor(form: Form) {
     this.#form = form;
+    this.#read = referencedByRead(this.client, REFERENCE, form.surface);
+    const made = this.#read.list.bind(this.#read);
+    this.#read.list = (window, keep) => {
+      this.#list = made(window, keep);
+      return this.#list;
+    };
     this.#view = openList(form, this.reads, this.client, { margin: true });
+  }
+
+  #window(): number {
+    if (!this.#form.page) return this.#list?.state().window ?? REFERENCED_BY_PAGE_ROWS;
+    const margin = document.querySelector("[data-margin-window]");
+    return Number(margin?.getAttribute("data-margin-window"));
+  }
+
+  #pages(): InfiniteData<ReferencedByPage> | undefined {
+    return this.client.getQueryData(pagesKey(this.#form));
+  }
+
+  #count(): ReferencedByCount | undefined {
+    return this.client.getQueryData(countKey(this.#form));
+  }
+
+  #drawing(list: ReferencedByList): ReferencedByDrawing {
+    const state = this.client.getQueryState(pagesKey(this.#form));
+    return referencedByDrawing({
+      count: this.#count(),
+      pages: this.#pages(),
+      read: {
+        errorUpdateCount: state?.errorUpdateCount ?? 0,
+        isFetching: state?.fetchStatus === "fetching",
+        isPending: state === undefined || state.status === "pending",
+      },
+      state: list.state(),
+    });
+  }
+
+  #checkMargin(margin: Element): void {
+    const pages = this.#pages();
+    const listed = referencedByView(
+      this.#read.state(),
+      pages,
+      this.#count(),
+      this.#window()
+    ).listed;
+    const text = margin.textContent ?? "";
+    const named = text === "" ? undefined : Number(text);
+    if (named !== listed) {
+      fail(
+        "drawing",
+        `the margin names the count ${named}, and the owner's view the count ${listed}`
+      );
+    }
+  }
+
+  #checkDrawing(list: HTMLElement, owned: ReferencedByList): void {
+    const heading = list.querySelector(":scope > h3");
+    if (heading !== null) {
+      fail("drawing", `the mounted list draws a heading: "${heading.textContent}"`);
+    }
+    const drawn = this.#drawing(owned);
+    const mismatch = (what: string, list: string, drawing: string) =>
+      fail("drawing", `the mounted list draws ${what} ${list}, and referencedByDrawing ${drawing}`);
+    const rows = rowsOf(list);
+    const expected = (heldReferencedByRows(this.#pages()) ?? [])
+      .slice(0, drawn.rows)
+      .map(rowNumber);
+    if (rows.join(",") !== expected.join(",")) {
+      mismatch("the rows", `[${rows.join(",")}]`, `the rows [${expected.join(",")}]`);
+    }
+    const footer = drawn.footer;
+    const retryText = (busy: boolean) => (busy ? "Retrying…" : "Retry");
+    const parts = [
+      ...(drawn.loading ? ["the loading line"] : []),
+      ...(drawn.unavailable === undefined
+        ? []
+        : [`the line: ${LINE}${retryText(drawn.unavailable.retrying)}`]),
+      ...(drawn.empty ? ["the empty line"] : []),
+      ...(expected.length > 0 ? ["the rows"] : []),
+      ...(footer?.kind === "retry" ? [`Retry in Show more's place: ${LINE}Retry`] : []),
+      ...(footer?.kind === "more" ? ["Show more"] : []),
+    ];
+    const drawnParts = [...list.children].map(partOf);
+    if (drawnParts.join(" | ") !== parts.join(" | ")) {
+      mismatch("the parts", `[${drawnParts.join(" | ")}]`, `[${parts.join(" | ")}]`);
+    }
+    const footerRetry = footerRetryOf(list);
+    const lineRetry = retriesOf(list).find((button) => button !== footerRetry);
+    if (
+      lineRetry !== undefined &&
+      drawn.unavailable !== undefined &&
+      held(lineRetry) !== drawn.unavailable.retrying
+    ) {
+      mismatch("its line Retry", held(lineRetry) ? "held" : "free", "the other");
+    }
+    if (
+      footerRetry !== undefined &&
+      footer?.kind === "retry" &&
+      held(footerRetry) !== footer.busy
+    ) {
+      mismatch("Retry in Show more's place", held(footerRetry) ? "held" : "free", "the other");
+    }
+    const showMore = showMoreOf(list);
+    if (showMore !== undefined && footer?.kind === "more") {
+      const left = showMore.textContent?.match(/\((\d+) /u)?.[1];
+      const named = left === undefined ? undefined : Number(left);
+      if (named !== footer.left) {
+        mismatch("Show more's number", String(named), `the number ${footer.left}`);
+      }
+      if (held(showMore) !== footer.disabled) {
+        mismatch("Show more", held(showMore) ? "held" : "free", "the other");
+      }
+    }
   }
 
   observe(): Observed {
     const margin = document.querySelector("[data-margin-window]");
-    const list = section();
-    if (margin === null) {
-      return {
-        listed: undefined,
-        more: undefined,
-        mounted: false,
-        open: false,
-        pressing: false,
-        retry: false,
-        rows: [],
-        unavailable: false,
-        window: 0,
-      };
-    }
+    if (margin === null) return UNMOUNTED;
     const named = document.querySelector("[data-listed-count]")?.textContent ?? "";
-    const showMore = list === null ? undefined : showMoreOf(list);
-    const retry = list === null ? undefined : retryOf(list);
+    const listed = named === "" ? undefined : Number(named);
+    const list = section();
+    if (list === null) return { ...UNMOUNTED, listed, mounted: true, window: this.#window() };
+    const showMore = showMoreOf(list);
+    const retries = retriesOf(list);
     const left = showMore?.textContent?.match(/\((\d+) /u)?.[1];
+    const parts = [...list.children].map(partOf);
     return {
-      listed: named === "" ? undefined : Number(named),
+      empty: parts.includes("the empty line"),
+      failedAt: parts.some((part) => part.startsWith("the line: "))
+        ? "line"
+        : footerRetryOf(list) === undefined
+          ? undefined
+          : "footer",
+      listed,
+      loading: parts.includes("the loading line"),
       more:
         showMore === undefined
           ? undefined
           : { disabled: held(showMore), left: left === undefined ? undefined : Number(left) },
       mounted: true,
-      open: list !== null,
-      pressing: (showMore !== undefined && held(showMore)) || (retry !== undefined && held(retry)),
-      retry: retry !== undefined,
-      rows: list === null ? [] : rowsOf(list),
-      unavailable: list?.textContent?.includes("Referenced by unavailable.") === true,
-      window: this.#form.page
-        ? Number(margin.getAttribute("data-margin-window"))
-        : this.#headerWindow,
+      open: true,
+      retries: retries.length,
+      retry: retries[0] === undefined ? undefined : { busy: held(retries[0]) },
+      rows: rowsOf(list),
+      unavailable: list.textContent?.includes("Referenced by unavailable.") === true,
+      window: this.#window(),
     };
   }
 
@@ -118,35 +250,27 @@ class ListDriver implements Driver {
     await act(async () => {
       await change();
     });
-    await settled(() => JSON.stringify([this.reads.sent(), this.observe()]), listTurn);
-    this.#follow();
-  }
-
-  #follow(): void {
+    await settled(
+      () => JSON.stringify([this.reads.sent(), this.observe()]),
+      () => act(turn)
+    );
+    const margin = document.querySelector("[data-listed-count]");
+    if (margin !== null) this.#checkMargin(margin);
     const list = section();
-    if (this.#form.page || list === null) return;
-    const footerRetry = footerRetryOf(list);
-    if (footerRetry === null) this.#failedWindow = undefined;
-    else this.#failedWindow ??= this.#pending?.target ?? this.#headerWindow;
-    const pending = this.#pending;
-    if (pending === undefined || this.observe().pressing) return;
-    this.#pending = undefined;
-    if (footerRetry === null) this.#headerWindow = Math.max(this.#headerWindow, pending.target);
+    if (list === null) return;
+    if (this.#list === undefined) fail("drawing", "the mounted list made no list of the owner");
+    this.#checkDrawing(list, this.#list);
   }
 
   open(): void {
-    this.#headerWindow = 20;
-    this.#pending = undefined;
     this.#view.open();
   }
 
   close(): void {
-    this.#pending = undefined;
     this.#view.close();
   }
 
   unmount(): void {
-    this.#pending = undefined;
     this.#view.unmount();
   }
 
@@ -158,17 +282,13 @@ class ListDriver implements Driver {
     const list = section();
     const showMore = list === null ? undefined : showMoreOf(list);
     if (showMore === undefined || held(showMore)) return;
-    this.#pending = { target: this.#headerWindow + 20 };
     await this.#user.click(showMore);
   }
 
   async retry(): Promise<void> {
     const list = section();
-    const retry = list === null ? undefined : retryOf(list);
+    const retry = list === null ? undefined : retriesOf(list)[0];
     if (retry === undefined || held(retry)) return;
-    if (retry === footerRetryOf(list)) {
-      this.#pending = { target: this.#failedWindow ?? this.#headerWindow };
-    }
     await this.#user.click(retry);
   }
 
@@ -182,7 +302,7 @@ class ListDriver implements Driver {
       this.#view.unmount();
       this.client.clear();
     });
-    for (let turn = 0; turn < 3; turn += 1) await listTurn();
+    for (let round = 0; round < 3; round += 1) await act(turn);
     closeList();
     jest.clearAllTimers();
   }

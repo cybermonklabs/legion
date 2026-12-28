@@ -1,8 +1,8 @@
 import { jest } from "bun:test";
 import { type InfiniteData, InfiniteQueryObserver, QueryObserver } from "@tanstack/react-query";
-
-import { standsFailed } from "./reference-target";
+import { type ReferencedByDrawing, referencedByDrawing } from "./referenced-by-drawing";
 import {
+  countKey,
   type Form,
   LIST,
   newClient,
@@ -11,12 +11,14 @@ import {
   stubReads,
 } from "./referenced-by-list-fixture";
 import {
-  countKey,
   type Driver,
   type DriverMaker,
+  fail,
   type Observed,
   rowNumber,
   settled,
+  turn,
+  UNMOUNTED,
   wholeReadWatch,
 } from "./referenced-by-model-fixture";
 import {
@@ -28,22 +30,39 @@ import {
   type ReferencedByPage,
   type ReferencedByRead,
   type ReferencedBySurface,
-  type ReferencedByView,
   referencedByCountQuery,
   referencedByPagesQuery,
   referencedByRead,
   referencedByView,
 } from "./referenced-by-pages";
 
-async function ownerTurn(): Promise<void> {
-  for (let microtask = 0; microtask < 50; microtask += 1) await Promise.resolve();
-  jest.advanceTimersByTime(1000);
-  for (let microtask = 0; microtask < 50; microtask += 1) await Promise.resolve();
+const CHECKED: Readonly<Record<string, readonly string[]>> = {
+  drawing: ["empty", "footer", "loading", "rows", "unavailable"],
+  more: ["disabled", "kind", "left"],
+  retry: ["busy", "kind"],
+  unavailable: ["retrying"],
+};
+
+function checked(drawing: ReferencedByDrawing): ReferencedByDrawing {
+  const parts: readonly (readonly [string, object | undefined])[] = [
+    ["drawing", drawing],
+    [drawing.footer?.kind ?? "more", drawing.footer],
+    ["unavailable", drawing.unavailable],
+  ];
+  for (const [part, value] of parts) {
+    const unknown = Object.keys(value ?? {}).filter((key) => !CHECKED[part]?.includes(key));
+    if (unknown.length > 0) {
+      fail(
+        "drawing",
+        `referencedByDrawing returns ${part === "drawing" ? "" : `${part} `}fields the model does not check: ${unknown.join(", ")}`
+      );
+    }
+  }
+  return drawing;
 }
 
-interface Control {
-  window: number;
-  busy: boolean;
+interface Margin {
+  drawn: number;
   readonly unmount: () => void;
 }
 
@@ -56,22 +75,8 @@ interface OpenList {
     readonly ["referenced-by", string, ReferencedBySurface],
     number
   >;
-  window: number;
-  busy: boolean;
   readonly stop: () => void;
 }
-
-const CLOSED: Observed = {
-  listed: undefined,
-  more: undefined,
-  mounted: false,
-  open: false,
-  pressing: false,
-  retry: false,
-  rows: [],
-  unavailable: false,
-  window: 0,
-};
 
 class OwnerDriver implements Driver {
   readonly client = newClient();
@@ -79,7 +84,7 @@ class OwnerDriver implements Driver {
   readonly #form: Form;
   readonly #read: ReferencedByRead;
   readonly #watch = wholeReadWatch(this.client);
-  #control: Control | undefined;
+  #margin: Margin | undefined;
   #open: OpenList | undefined;
 
   constructor(form: Form) {
@@ -92,65 +97,60 @@ class OwnerDriver implements Driver {
     return this.client.getQueryData(pagesKey(this.#form));
   }
 
+  #count(): ReferencedByCount | undefined {
+    return this.client.getQueryData(countKey(this.#form));
+  }
+
   #window(): number {
-    if (this.#form.page) return this.#control?.window ?? REFERENCED_BY_PAGE_ROWS;
-    return this.#open?.window ?? REFERENCED_BY_PAGE_ROWS;
+    if (this.#open !== undefined) return this.#open.list.state().window;
+    if (this.#form.page) return this.#margin?.drawn ?? REFERENCED_BY_PAGE_ROWS;
+    return REFERENCED_BY_PAGE_ROWS;
   }
 
-  #pressBusy(): boolean {
-    return (this.#form.page ? this.#control?.busy : this.#open?.busy) === true;
-  }
-
-  #view(): ReferencedByView {
-    return referencedByView(
-      this.#read.state(),
-      this.#pages(),
-      this.client.getQueryData<ReferencedByCount>(countKey(this.#form)),
-      this.#window()
+  #drawing(open: OpenList): ReferencedByDrawing {
+    return checked(
+      referencedByDrawing({
+        count: this.#count(),
+        pages: this.#pages(),
+        read: open.pages.getCurrentResult(),
+        state: open.list.state(),
+      })
     );
   }
 
-  #listFailed(open: OpenList): boolean {
-    const state = this.client.getQueryState(pagesKey(this.#form));
-    if (state !== undefined && standsFailed(state)) return true;
-    if (this.#form.page) return false;
-    const result = open.pages.getCurrentResult();
-    return result.isError && !result.isFetchNextPageError;
-  }
-
-  #more(): Observed["more"] {
-    const view = this.#view();
-    if (view.failed) return undefined;
-    if (!this.#form.page)
-      return view.more ? { disabled: this.#pressBusy(), left: undefined } : undefined;
-    const window = this.#window();
-    const held = heldReferencedByRows(this.#pages())?.length ?? 0;
-    const count = view.left === undefined ? held : window + view.left;
-    if (count <= window && !view.reads) return undefined;
-    return { disabled: this.#pressBusy(), left: view.left };
-  }
-
   observe(): Observed {
+    if (this.#margin === undefined) return UNMOUNTED;
+    const listed = referencedByView(
+      this.#read.state(),
+      this.#pages(),
+      this.#count(),
+      this.#window()
+    ).listed;
     const open = this.#open;
-    if (this.#control === undefined) return CLOSED;
-    const view = this.#view();
-    const listFailed = open !== undefined && this.#listFailed(open);
-    const more = open === undefined ? undefined : this.#more();
-    const held = (heldReferencedByRows(this.#pages()) ?? []).map(rowNumber);
-    const fetching = open?.pages.getCurrentResult().isFetching === true;
+    if (open === undefined) {
+      return { ...UNMOUNTED, listed, mounted: true, window: this.#window() };
+    }
+    const drawn = this.#drawing(open);
+    const { footer, unavailable } = drawn;
+    const retry =
+      unavailable !== undefined
+        ? { busy: unavailable.retrying }
+        : footer?.kind === "retry"
+          ? { busy: footer.busy }
+          : undefined;
     return {
-      listed: view.listed,
-      more,
+      empty: drawn.empty,
+      failedAt:
+        unavailable !== undefined ? "line" : footer?.kind === "retry" ? "footer" : undefined,
+      listed,
+      loading: drawn.loading,
+      more: footer?.kind === "more" ? { disabled: footer.disabled, left: footer.left } : undefined,
       mounted: true,
-      open: open !== undefined,
-      pressing:
-        open !== undefined &&
-        ((view.failed && open.busy) ||
-          (!view.failed && listFailed && fetching) ||
-          (more !== undefined && this.#pressBusy())),
-      retry: open !== undefined && (view.failed || listFailed),
-      rows: open === undefined ? [] : held.slice(0, view.rows),
-      unavailable: open !== undefined && (view.failed || listFailed),
+      open: true,
+      retries: (unavailable === undefined ? 0 : 1) + (footer?.kind === "retry" ? 1 : 0),
+      retry,
+      rows: (heldReferencedByRows(this.#pages()) ?? []).slice(0, drawn.rows).map(rowNumber),
+      unavailable: unavailable !== undefined || footer?.kind === "retry",
       window: this.#window(),
     };
   }
@@ -159,44 +159,36 @@ class OwnerDriver implements Driver {
     change();
     await settled(
       () => JSON.stringify([this.reads.sent(), this.observe(), this.#read.state()]),
-      ownerTurn
+      turn
     );
   }
 
-  #reveal(control: Control, open: OpenList | undefined, window: number): void {
-    const next = Math.max(REFERENCED_BY_PAGE_ROWS, window);
-    if (this.#form.page) {
-      control.window = next;
-      if (this.#control === control) this.#open?.list.show(next);
-    } else if (open !== undefined && this.#open === open) {
-      open.window = next;
-      open.list.show(next);
-    }
-  }
-
   open(): void {
-    if (this.#control === undefined || this.#open !== undefined) return;
-    const window = this.#form.page ? this.#control.window : REFERENCED_BY_PAGE_ROWS;
+    const margin = this.#margin;
+    if (margin === undefined || this.#open !== undefined) return;
     const pages = new InfiniteQueryObserver(
       this.client,
       referencedByPagesQuery(REFERENCE, this.#form.surface)
     );
     const stopPages = pages.subscribe(() => undefined);
-    const list = this.#read.open(window);
+    const list = this.#form.page
+      ? this.#read.list(margin.drawn, (window) => {
+          margin.drawn = Math.max(REFERENCED_BY_PAGE_ROWS, window);
+        })
+      : this.#read.list(REFERENCED_BY_PAGE_ROWS);
+    const close = list.open();
     const stopCount = new QueryObserver(
       this.client,
       referencedByCountQuery(REFERENCE, this.#form.surface)
     ).subscribe(() => undefined);
     this.#open = {
-      busy: false,
       list,
       pages,
       stop: () => {
         stopCount();
         stopPages();
-        list.close();
+        close();
       },
-      window,
     };
   }
 
@@ -207,60 +199,36 @@ class OwnerDriver implements Driver {
 
   unmount(): void {
     this.close();
-    this.#control?.unmount();
-    this.#control = undefined;
+    this.#margin?.unmount();
+    this.#margin = undefined;
   }
 
   mount(): void {
-    if (this.#control !== undefined) return;
-    this.#control = {
-      busy: false,
+    if (this.#margin !== undefined) return;
+    this.#margin = {
+      drawn: REFERENCED_BY_PAGE_ROWS,
       unmount: mountReferencedByMargin(this.client, REFERENCE, this.#form.surface),
-      window: REFERENCED_BY_PAGE_ROWS,
     };
   }
 
   press(): void {
-    const control = this.#control;
     const open = this.#open;
-    if (control === undefined || open === undefined || this.#pressBusy()) return;
-    if (this.#more() === undefined) return;
-    const window = this.#window();
-    if (!this.#view().reads) {
-      this.#reveal(control, open, window + REFERENCED_BY_PAGE_ROWS);
-      return;
-    }
-    const holder = this.#form.page ? control : open;
-    holder.busy = true;
-    void this.#read
-      .press(window)
-      .catch(() => undefined)
-      .then((available) => {
-        holder.busy = false;
-        if (available === true) this.#reveal(control, open, window + REFERENCED_BY_PAGE_ROWS);
-      });
+    if (open === undefined) return;
+    const footer = this.#drawing(open).footer;
+    if (footer?.kind !== "more" || footer.disabled) return;
+    void open.list.press();
   }
 
   retry(): void {
-    const control = this.#control;
     const open = this.#open;
-    if (control === undefined || open === undefined) return;
-    const failed = this.#read.state().failed;
-    if (failed !== undefined) {
-      if (open.busy) return;
-      open.busy = true;
-      void this.#read
-        .retry()
-        .catch(() => undefined)
-        .then((answer) => {
-          open.busy = false;
-          if (answer === true) this.#reveal(control, open, failed.window);
-        });
+    if (open === undefined) return;
+    const { footer, unavailable } = this.#drawing(open);
+    if (unavailable !== undefined) {
+      if (!unavailable.retrying) void open.list.retry();
       return;
     }
-    if (this.#listFailed(open) && !open.pages.getCurrentResult().isFetching) {
-      void open.pages.refetch({ cancelRefetch: false });
-    }
+    if (footer?.kind !== "retry" || footer.busy) return;
+    void open.list.retry();
   }
 
   wholeReadTouched(): boolean {
@@ -271,7 +239,7 @@ class OwnerDriver implements Driver {
     this.unmount();
     this.#watch.stop();
     this.client.clear();
-    for (let turn = 0; turn < 3; turn += 1) await ownerTurn();
+    for (let round = 0; round < 3; round += 1) await turn();
     jest.clearAllTimers();
     this.reads.restore();
   }

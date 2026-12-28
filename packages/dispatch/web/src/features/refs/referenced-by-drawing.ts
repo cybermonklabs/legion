@@ -4,8 +4,8 @@ import { standsFailed } from "./reference-target";
 import {
   heldReferencedByRows,
   type ReferencedByCount,
+  type ReferencedByListState,
   type ReferencedByPage,
-  type ReferencedByReadState,
   referencedByView,
 } from "./referenced-by-pages";
 
@@ -16,25 +16,17 @@ export interface ReferencedByPagesRead {
 }
 
 export interface ReferencedByDrawingInput {
-  readonly state: ReferencedByReadState;
+  readonly state: ReferencedByListState;
   readonly pages: InfiniteData<ReferencedByPage> | undefined;
   readonly count: ReferencedByCount | undefined;
-  readonly window: number;
   readonly read: ReferencedByPagesRead;
-  readonly pressing: boolean;
 }
 
 export type ReferencedByFooter =
-  | { readonly kind: "retry"; readonly busy: boolean; readonly window: number }
-  | {
-      readonly kind: "more";
-      readonly left: number | undefined;
-      readonly reads: boolean;
-      readonly disabled: boolean;
-    };
+  | { readonly kind: "retry"; readonly busy: boolean }
+  | { readonly kind: "more"; readonly left: number | undefined; readonly disabled: boolean };
 
 export interface ReferencedByDrawing {
-  readonly heading: number | undefined;
   readonly loading: boolean;
   readonly empty: boolean;
   readonly rows: number;
@@ -45,11 +37,10 @@ export interface ReferencedByDrawing {
 export function referencedByDrawing({
   count,
   pages,
-  pressing,
   read,
   state,
-  window,
 }: ReferencedByDrawingInput): ReferencedByDrawing {
+  const { pressing, window } = state;
   const view = referencedByView(state, pages, count, window);
   const held = heldReferencedByRows(pages)?.length ?? 0;
   const follows = pages?.pages.at(-1)?.more === true;
@@ -59,9 +50,9 @@ export function referencedByDrawing({
     (standsFailed({ data: pages, errorUpdateCount: read.errorUpdateCount }) || view.refreshFailed)
       ? { retrying: read.isFetching }
       : undefined;
-  const more = { disabled: pressing, kind: "more", left: view.left, reads: view.reads } as const;
+  const more = { disabled: pressing, kind: "more", left: view.left } as const;
   const footer: ReferencedByFooter | undefined = view.failed
-    ? { busy: pressing, kind: "retry", window: state.failed?.window ?? window }
+    ? { busy: pressing, kind: "retry" }
     : details
       ? view.left !== undefined || held > window || view.reads
         ? more
@@ -72,8 +63,7 @@ export function referencedByDrawing({
   return {
     empty: pages !== undefined && !follows && held === 0,
     footer,
-    heading: details ? view.listed : pages === undefined || follows ? undefined : held,
-    loading: read.isPending && unavailable === undefined,
+    loading: read.isPending && !view.failed && unavailable === undefined,
     rows: view.rows,
     unavailable,
   };

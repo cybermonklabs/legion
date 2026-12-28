@@ -15,8 +15,11 @@ import {
   control,
   controlOf,
   DETAILS,
+  FORMS,
+  HEADER,
   ISSUE,
   LIST,
+  newClient,
   notesBlock,
   openList,
   pagesKey,
@@ -81,6 +84,42 @@ test("the new page's Details: with a press's failure standing and its pages gone
   expect(within(panel()).queryByText("Referenced by unavailable.")).toBeNull();
   expect(controlOf(DETAILS).textContent).toBe(showMoreName(5));
 });
+
+for (const form of FORMS) {
+  test(`${form.name}: with a press's failure standing and its pages gone from the cache, the Retry of the next open's failed first page draws no "Loading references…" beside it while its read is out`, async () => {
+    const user = userEvent.setup();
+    const reads = stubReads();
+    const list = openList(form, reads);
+    await waitFor(() => expect(control(form)).not.toBeNull());
+    await waitFor(() => expect(list.client.isFetching()).toBe(0));
+    reads.page.mockRejectedValueOnce(new Error("the pages are down"));
+    await user.click(controlOf(form));
+    await within(panel()).findByRole("button", { name: "Retry" });
+    await waitFor(() => expect(list.client.isFetching()).toBe(0));
+
+    list.close();
+    act(() => list.client.removeQueries({ exact: true, queryKey: pagesKey(form) }));
+    reads.page.mockRejectedValueOnce(new Error("the pages are still down"));
+    list.open();
+    await waitFor(() => expect(reads.offsets()).toEqual([0, 20, 0]));
+    await waitFor(() => expect(list.client.isFetching()).toBe(0));
+    const retry = within(panel()).getByRole("button", { name: "Retry" });
+
+    const again = reads.hold(0);
+    await user.click(retry);
+    await waitFor(() => expect(reads.offsets()).toEqual([0, 20, 0, 0]));
+    expect(within(panel()).getAllByText("Referenced by unavailable.")).toHaveLength(1);
+    expect(within(panel()).getAllByRole("button", { name: /^Retry/u })).toHaveLength(1);
+    expect(control(form)).toBeNull();
+    expect(within(panel()).queryByText(/Loading references/u)).toBeNull();
+
+    await act(async () => again.resolve(referencedByPageAt(ISSUE, LIST, 0)));
+    await waitFor(() => expect(rows()).toHaveLength(40));
+    await waitFor(() => expect(list.client.isFetching()).toBe(0));
+    expect(reads.offsets()).toEqual([0, 20, 0, 0, 20]);
+    expect(within(panel()).queryByText(/Loading references/u)).toBeNull();
+  });
+}
 
 test("the new page's Details: with a press's failure standing when the reader's reads are removed, the next reader's first page failing draws its own failure, and its Retry reads that page alone", async () => {
   const user = userEvent.setup();
@@ -170,4 +209,34 @@ test("the new page's Details: a press over held rows while a refresh reads the h
   expect(rowWords()[0]).toBe("Block b0");
   expect(rows()).toHaveLength(40);
   expect(within(panel()).queryByText("Referenced by unavailable.")).toBeNull();
+});
+
+test("today's header: a Retry of a refresh's failure over held pages whose own read fails while the next refresh waits on it says so with Retry in Show more's place, not above the rows", async () => {
+  const user = userEvent.setup();
+  const reads = stubReads(comments(1, 45));
+  reads.page.mockRejectedValueOnce(new Error("the pages are down"));
+  const list = openList(HEADER, reads, newClient(), { margin: true });
+  await user.click(await within(panel()).findByRole("button", { name: "Retry" }));
+  await waitFor(() => expect(rows()).toHaveLength(20));
+  await waitFor(() => expect(list.client.isFetching()).toBe(0));
+
+  reads.rows = reads.rows.slice(1);
+  reads.page.mockRejectedValueOnce(new Error("the pages are down"));
+  act(() => refreshQueries(list.client, eventRefreshTargets(CITATION, "alice")));
+  const retry = await within(panel()).findByRole("button", { name: "Retry" });
+  await waitFor(() => expect(list.client.isFetching()).toBe(0));
+  expect(controlOf(HEADER)).not.toBeNull();
+
+  const own = reads.hold(0);
+  await user.click(retry);
+  await waitFor(() => expect(reads.offsets()).toEqual([0, 0, 0, 0]));
+  reads.rows = [...reads.rows, ...comments(46, 46)];
+  act(() => refreshQueries(list.client, eventRefreshTargets(CITATION, "alice")));
+  reads.hold(0);
+  await act(async () => own.reject(new Error("the pages are down")));
+  await waitFor(() => expect(reads.offsets()).toEqual([0, 0, 0, 0, 0]));
+  expect(within(panel()).getAllByText("Referenced by unavailable.")).toHaveLength(1);
+  expect(within(panel()).getAllByRole("button", { name: "Retry" })).toHaveLength(1);
+  expect(control(HEADER)).toBeNull();
+  expect(rows()).toHaveLength(20);
 });

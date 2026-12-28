@@ -6,7 +6,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -41,12 +40,25 @@ func TestReferencedByCountIsTheRowsItsPagesHold(t *testing.T) {
 		}
 	})
 	t.Run("a test for each kind the registry resolves that writes a link to an issue", func(t *testing.T) {
-		writesNoLink := []string{"component", graphstore.KindInteraction, graphstore.KindLensBlock, graphstore.KindLensKind, graphstore.KindPage,
-			graphstore.KindPerson, ResultNodeKind, graphstore.KindRisk, graphstore.KindRole, graphstore.KindSession}
+		var linksAnIssue []string
+		for _, arm := range backlinkArms["issue"] {
+			if len(arm.storedFrom) > 0 {
+				linksAnIssue = append(linksAnIssue, arm.storedFrom...)
+			} else {
+				linksAnIssue = append(linksAnIssue, arm.fromKind)
+			}
+		}
+		for _, kind := range nodeKinds {
+			if _, err := sourceRead(kind, ""); err == nil {
+				linksAnIssue = append(linksAnIssue, kind, blockKindAt(kind))
+			}
+		}
+		writesNoLink := slices.DeleteFunc(slices.Clone(nodeKinds), func(kind string) bool { return slices.Contains(linksAnIssue, kind) })
 		want := slices.DeleteFunc(slices.Clone(nodeKinds), func(kind string) bool { return slices.Contains(writesNoLink, kind) })
 		if tested := registryKinds(func(entry nodeKind) bool { return entry.countTest != nil }); !slices.Equal(tested, want) {
-			t.Errorf("the count tests that a source resolves to a node for the kinds %v; want %v, the kinds nodeRegistry resolves but %v: "+
-				"give each of them the test of its loader (withCountTest)", tested, want, writesNoLink)
+			t.Errorf("the count tests that a source resolves to a node for the kinds %v; want %v, the kinds nodeRegistry resolves but %v, "+
+				"which no arm of backlinkArms[\"issue\"] and no source sourceRead reads writes: give each of them the test of its loader (withCountTest)",
+				tested, want, writesNoLink)
 		}
 	})
 }

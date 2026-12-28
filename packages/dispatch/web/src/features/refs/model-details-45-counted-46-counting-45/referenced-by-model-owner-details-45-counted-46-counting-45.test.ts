@@ -1,7 +1,4 @@
-import { SETUPS, testEverySequence } from "../referenced-by-model-fixture";
+import { testEverySequence } from "../referenced-by-model-explore-fixture";
 import { OWNER } from "../referenced-by-model-owner-fixture";
 
-testEverySequence(
-  OWNER,
-  SETUPS.filter((setup) => setup.form.surface === "details" && setup.group === "45c46=")
-);
+testEverySequence(OWNER, "details", "45-counted-46-counting-45");

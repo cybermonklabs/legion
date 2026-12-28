@@ -184,7 +184,7 @@ test("with page false the list reads the header surface and draws an issue's own
       "href",
       `/issues/CORE-1/comments/${OWN_COMMENT}`
     );
-    expect(within(list).getByRole("heading")).toHaveTextContent("Referenced by (5)");
+    expect(within(list).getByRole("heading").textContent).toBe("Referenced by");
 
     view.rerender(panel(true));
     const pageList = screen.getByRole("region", { name: "Referenced by" });
@@ -208,7 +208,7 @@ test("with page false the list reads the header surface and draws an issue's own
         ["CORE-1", "The target issue"],
       ])
     );
-    expect(within(pageList).getByRole("heading")).toHaveTextContent("Referenced by (1)");
+    expect(within(pageList).getByRole("heading").textContent).toBe("Referenced by");
     const applicationColours = new Set(
       [linkText, linkHoverText, textSecondaryOnSurface, textMutedOnSurface, borderDefault].flatMap(
         (classes) => classes.split(" ")

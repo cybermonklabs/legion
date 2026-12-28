@@ -40,11 +40,10 @@ import { drawsEdge, NODE_LABELS } from "./referenced-by-kinds";
 import {
   heldReferencedByRows,
   heldReferencedBySources,
-  REFERENCED_BY_PAGE_ROWS,
   referencedByCountQuery,
   referencedByPagesQuery,
   type SourceSize,
-  useReferencedByRead,
+  useReferencedByList,
 } from "./referenced-by-pages";
 import type { DispatchReferenceRoute } from "./routes";
 import { parseNodeReference, referenceHref } from "./routes";
@@ -346,33 +345,19 @@ function PagedList({ page = false, pages, reference, ...drawing }: ReferencedByP
   const edges = heldReferencedByRows(query.data);
   const sources = heldReferencedBySources(query.data);
   const paged = page ? pages : undefined;
-  const [ownDrawn, setOwnDrawn] = useState(REFERENCED_BY_PAGE_ROWS);
-  const window = paged?.drawn ?? ownDrawn;
-  const { read, state } = useReferencedByRead(reference, surface, window);
+  const { list, state } = useReferencedByList(reference, surface, paged);
   const count = useQuery({ ...referencedByCountQuery(reference, surface), ...freshness });
-  const { busy, press } = usePressAndFocus();
-  const drawn = referencedByDrawing({
-    count: count.data,
-    pages: query.data,
-    pressing: busy,
-    read: query,
-    state,
-    window,
-  });
+  const { press } = usePressAndFocus();
+  const drawn = referencedByDrawing({ count: count.data, pages: query.data, read: query, state });
   const nextRetry = useRef<HTMLButtonElement>(null);
 
-  const pressNext = (rowAt: RowAt, reading: (() => Promise<boolean>) | undefined, to: number) =>
+  const pressNext = (rowAt: RowAt, read: () => Promise<boolean>) =>
     press({
-      draw: (answer) => {
-        if (reading !== undefined && answer !== true) return;
-        if (paged === undefined) setOwnDrawn(to);
-        else paged.reveal(to);
-      },
       focusTarget: (answer) => {
         if (answer === false) return nextRetry.current;
-        return reading === undefined || answer === true ? rowAt(drawn.rows) : undefined;
+        return answer === true ? rowAt(drawn.rows) : undefined;
       },
-      read: reading,
+      read,
     });
   return (
     <ListDrawing
@@ -380,10 +365,9 @@ function PagedList({ page = false, pages, reference, ...drawing }: ReferencedByP
       drawn={drawn.rows}
       edges={edges}
       empty={drawn.empty}
-      heading={drawn.heading}
       loading={drawn.loading}
       page={page}
-      retry={() => read.retry()}
+      retry={list.retry}
       sizeOf={(key) => sources.get(key)}
       under={(_rowCount, rowAt) => {
         const footer = drawn.footer;
@@ -391,16 +375,11 @@ function PagedList({ page = false, pages, reference, ...drawing }: ReferencedByP
           return {
             held: footer.busy,
             kind: "retry",
-            onRetry: () => void pressNext(rowAt, () => read.retry(), footer.window),
+            onRetry: () => void pressNext(rowAt, list.retry),
             retryRef: nextRetry,
           };
         }
-        const onMore = () =>
-          void pressNext(
-            rowAt,
-            footer?.reads === true ? () => read.press(window) : undefined,
-            window + REFERENCED_BY_PAGE_ROWS
-          );
+        const onMore = () => void pressNext(rowAt, list.press);
         if (paged !== undefined) {
           return {
             kind: "details",
@@ -494,7 +473,7 @@ function ListDrawing({
   drawn: number | undefined;
   edges: readonly ReadEdge[] | undefined;
   empty: boolean;
-  heading: number | undefined;
+  heading?: number;
   loading: boolean;
   page: boolean;
   retry: () => Promise<boolean>;

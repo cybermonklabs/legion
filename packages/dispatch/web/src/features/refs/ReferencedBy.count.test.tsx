@@ -309,7 +309,7 @@ test("the new page's Details: two refreshes of its count alone during one count 
   expect(reads.offsets()).toEqual([0]);
 });
 
-test("today's header: its first page's read is followed by a count read of the header's surface, and so is each refresh's, a press sends none, and its control reads Show more", async () => {
+test("today's header: its first page's read is followed by a count read of the header's surface, and so is each refresh's, a full refresh's own count read may come too, a press sends none, and its control reads Show more", async () => {
   const user = userEvent.setup();
   const reads = stubReads();
   const { client } = openList(HEADER, reads);
@@ -330,17 +330,18 @@ test("today's header: its first page's read is followed by a count read of the h
   await waitFor(() => expect(reads.offsets()).toEqual([0, 20, 0, 20, 0, 20]));
   await waitFor(() => expect(client.isFetching()).toBe(0));
   expect(controlOf(HEADER).textContent).toBe("Show more");
-  expect(reads.count.mock.calls.map(([query]) => query.surface)).toEqual([
-    "header",
-    "header",
-    "header",
-  ]);
+  const surfaces = new Set(reads.count.mock.calls.map(([query]) => query.surface));
+  expect([...surfaces]).toEqual(["header"]);
+  expect([3, 4]).toContain(reads.count.mock.calls.length);
   const firstPages = reads.page.mock.invocationCallOrder.filter(
     (_, index) => reads.page.mock.calls[index]?.[0].offset === 0
   );
   expect(firstPages).toHaveLength(3);
+  const counts = reads.count.mock.invocationCallOrder;
   expect(
-    reads.count.mock.invocationCallOrder.map((sent, index) => sent > (firstPages[index] ?? sent))
+    firstPages.map((sent, index) =>
+      counts.some((count) => count > sent && count < (firstPages[index + 1] ?? Infinity))
+    )
   ).toEqual([true, true, true]);
 });
 

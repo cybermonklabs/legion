@@ -218,7 +218,7 @@ test("two blocks of one document version citing the node are two rows under that
 
   const panel = await screen.findByRole("region", { name: "Referenced by" });
   await within(panel).findByRole("link", { name: "Artifact · OPS-1" });
-  expect(within(panel).getByRole("heading").textContent).toBe("Referenced by (2)");
+  expect(within(panel).getByRole("heading").textContent).toBe("Referenced by");
   const sources = panel.querySelectorAll(":scope > ul > li");
   expect(sources).toHaveLength(1);
   const source = within(sources[0] as HTMLElement);

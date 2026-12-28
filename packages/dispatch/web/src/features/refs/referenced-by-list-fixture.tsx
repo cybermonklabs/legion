@@ -265,9 +265,6 @@ function ListedCount({ surface }: { surface: Form["surface"] }): ReactNode {
 
 export const listedCount = () => document.querySelector("[data-listed-count]")?.textContent;
 
-export const marginWindow = () =>
-  Number(document.querySelector("[data-margin-window]")?.getAttribute("data-margin-window"));
-
 export function newClient(): QueryClient {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
@@ -283,7 +280,6 @@ export function closeList(): void {
   cleanup = undefined;
 }
 
-/** The list's tree: Details or the header closed and opened, its whole margin unmounted and mounted again (the window reset, the cache kept), or the list remounted open. */
 export interface OpenedList {
   readonly client: QueryClient;
   close(): void;
@@ -365,7 +361,9 @@ export function controlOf(form: Form): HTMLElement {
   return found;
 }
 
-export const COUNT_KEY = ["referenced-by-count", REFERENCE, "details"];
+export const countKey = (form: Form) => ["referenced-by-count", REFERENCE, form.surface];
+
+export const COUNT_KEY = countKey(DETAILS);
 
 export const pagesKey = (form: Form) => ["referenced-by", REFERENCE, form.surface];
 
