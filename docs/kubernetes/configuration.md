@@ -662,8 +662,12 @@ Check that both pending and unacknowledged counts are zero.
 This includes the separate rank and access-change consumers and the three private intake consumers.
 If the publishers cannot stop or a consumer has work left, keep scoped intake on.
 
-Before each opt-in, run `packages/envoy/scripts/daemon-release-gate.sh --deployment <owner/repo> --project <KEY> <first-scoped-release-commit>` to check the image pin.
+Before each opt-in, run `packages/envoy/scripts/daemon-release-gate.sh --deployment <owner/repo> --project <KEY> --context <kube-context> --daemon <namespace>/<deployment> <first-scoped-release-commit>`.
+It checks the image pin and the image that each pod of the daemon's Deployment runs.
+Opt in only on `GATE OPEN` (exit 0): `GATE SHUT` (exit 1) means the pin or a running daemon is older than the commit, and `UNKNOWN` (exit 3) means one of them could not be read.
+Its [guide](../../packages/envoy/scripts/README.md#daemon-release-gatesh) names the project manifest and the renderer that it needs.
 Run `packages/envoy/scripts/scoped-daemon-proof.py --help` for the release proof inputs.
+The proof exits 0 when every check passed, 1 when a check failed, 2 for an invalid input, and 3 (`UNKNOWN`) when it could not read the candidate or its scratch data.
 Start the exact candidate daemon on a disposable loopback hub named `legion-scoped-proof-<id>` with scratch-only credentials and a scoped broker entry.
 The release must include and enable the [per-project wake consumer](https://github.com/cybermonklabs/legion/pull/12670).
 Use a scratch NATS auth callout configuration that places the daemon in the global account.
@@ -677,7 +681,8 @@ Give the proof's reader access to `public.processed_events`.
 The proof verifies the running build and reply inbox, stores one wake for each project, and requires both an acknowledgement and the daemon database's exact applied event.
 It also checks the broker refuses foreign consumer creation, stored message reads, and reply subscriptions.
 As the control, run a release without the scoped calls on the same grant in a fresh scratch instance.
-It must fail before the proof reports a pass.
+It must fail with exit 1 before the proof reports a pass.
+Run it while the old daemon is connected: a daemon that has left the hub gives `UNKNOWN`, which is not the control's failure.
 
 The narrower grant keeps the shared wake and public role-delivery exceptions.
 It reads public Dispatch issue and rank events and public GitHub events across projects, and private Dispatch and wake subjects only for the account's exchange projects.

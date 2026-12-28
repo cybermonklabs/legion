@@ -20,6 +20,10 @@ COMMAND_TIMEOUT = 4
 ACK_TIMEOUT = 15
 
 
+class Unreadable(Exception):
+    pass
+
+
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
@@ -64,13 +68,13 @@ def request(args, env, options, subject, body='', *, timeout=COMMAND_TIMEOUT):
     if result.returncode == 124:
         raise TimeoutError(f'timed out waiting for a reply to {subject}')
     if result.returncode:
-        raise ValueError(f'no successful reply to {subject}')
+        raise Unreadable(f'no successful reply to {subject}')
     try:
         reply = json.loads(result.stdout)
     except ValueError:
-        raise ValueError(f'invalid JSON reply to {subject}') from None
+        raise Unreadable(f'invalid JSON reply to {subject}') from None
     if not isinstance(reply, dict) or reply.get('error'):
-        raise ValueError(f'the hub did not return a successful object for {subject}')
+        raise Unreadable(f'the hub did not return a successful object for {subject}')
     return reply
 
 
@@ -82,7 +86,6 @@ def refused(args, env, subject, action, argv):
 
 
 def applied(args, event, *, timeout=COMMAND_TIMEOUT):
-    # Use the candidate's disposable database, never libpq's ambient service or credentials.
     env = {'PGCONNECT_TIMEOUT': '2', 'PGSSLMODE': 'disable', 'PGGSSENCMODE': 'disable',
            'PGPASSFILE': str(args.scratch_db_passfile or '/dev/null'),
            'PGOPTIONS': '-c default_transaction_read_only=on -c statement_timeout=2000'}
@@ -97,10 +100,10 @@ def applied(args, event, *, timeout=COMMAND_TIMEOUT):
     except subprocess.TimeoutExpired:
         raise TimeoutError('timed out reading the candidate scratch database') from None
     except (OSError, UnicodeError):
-        raise ValueError('could not read the candidate scratch database with psql') from None
+        raise Unreadable('could not read the candidate scratch database with psql') from None
     answer = result.stdout.strip()
     if result.returncode or answer not in ('t', 'f'):
-        raise ValueError('could not read processed_events in the candidate scratch database')
+        raise Unreadable('could not read processed_events in the candidate scratch database')
     return answer == 't'
 
 
@@ -118,33 +121,29 @@ def publish_wake(args, env, admin, subject, event):
 
 
 def prove(args):
-    args.server = loopback(args.server, 'nats')
-    args.monitor = loopback(args.monitor, 'http')
-    if not re.fullmatch(r'legion-scoped-proof-[a-z0-9-]{1,43}', args.scratch_name):
-        raise ValueError('invalid scratch hub name; use legion-scoped-proof-<id> (at most 63 characters)')
-    if not 0 < args.scratch_db_port <= 65535 or not re.fullmatch(r'[a-z_][a-z0-9_]{0,62}', args.scratch_db_user):
-        raise ValueError('invalid scratch PostgreSQL port or read-only role name')
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
 
     def monitoring(path):
         with opener.open(args.monitor + path, timeout=3) as response:
-            return json.load(response)
+            try:
+                return json.load(response)
+            except ValueError:
+                raise Unreadable(f'the monitor answered {path} with no JSON') from None
 
     varz = monitoring('/varz')
     if varz['server_name'] != args.scratch_name or varz['port'] != urllib.parse.urlsplit(args.server).port:
-        raise ValueError('the monitor and client port do not identify the requested scratch hub')
+        raise Unreadable('the monitor and client port do not identify the requested scratch hub')
     connections = monitoring('/connz?auth=true&subs=1&limit=1024')
     rows = connections.get('connections') or []
     if len(rows) != connections['total']:
-        raise ValueError('the scratch connection census is incomplete')
+        raise Unreadable('the scratch connection census is incomplete')
     name = f'legion-daemon {args.project} legion@{args.revision}'
     daemon = [row for row in rows if row.get('name') == name]
+    if len(daemon) != 1:
+        raise Unreadable(f'the scratch hub holds {len(daemon)} connections of the requested daemon release, not one')
     prefix = inbox(args.account)
-    reported_account = daemon[0].get('account', '') if len(daemon) == 1 else None
-    if reported_account == '':
-        reported_account = '$G'
-    if (len(daemon) != 1 or daemon[0].get('authorized_user') != 'daemon/' + args.account
-            or reported_account != args.nats_account):
+    if (daemon[0].get('authorized_user') != 'daemon/' + args.account
+            or (daemon[0].get('account') or '$G') != args.nats_account):
         raise ValueError('the requested daemon release is not running with its own service identity on the scratch hub')
     if not any(sub.startswith(prefix + '.') for sub in daemon[0].get('subscriptions_list', [])):
         raise ValueError('the daemon did not subscribe for replies under its scoped inbox')
@@ -154,9 +153,9 @@ def prove(args):
     try:
         token = args.scratch_token_file.read_text().strip()
     except (OSError, UnicodeError):
-        raise ValueError('could not read the scratch service token file') from None
+        raise Unreadable('could not read the scratch service token file') from None
     if not token:
-        raise ValueError('the scratch service token file is empty')
+        raise Unreadable('the scratch service token file is empty')
     daemon_env = {**env, 'NATS_USER': 'service', 'NATS_PASSWORD': token}
     own_inbox = ['--inbox-prefix', prefix]
     own = wake(args.project, args.private)
@@ -168,8 +167,6 @@ def prove(args):
     config = request(args, env, admin, consumer).get('config', {})
     if config.get('filter_subject') != own or config.get('ack_policy') != 'explicit':
         raise ValueError('the project wake consumer needs its own filter and explicit acknowledgements')
-    # The scratch writer may publish fixtures, but must not advance the wake
-    # consumer. Test that boundary before publishing a real wake.
     ack = f'$JS.ACK.{STREAM}.{args.consumer}.1.1.1.0.0'
     refused(args, env, ack, 'Publish', [*admin, 'request', '--raw', ack, '+ACK'])
     event = 'scoped-proof-' + uuid.uuid4().hex
@@ -208,8 +205,6 @@ def prove(args):
             if time.monotonic() < deadline:
                 raise
             break
-        # Only the candidate daemon may acknowledge this scratch consumer and
-        # write the applied-event record in the scratch database.
         if floor == seq and recorded:
             break
         time.sleep(min(0.1, max(0, deadline - time.monotonic())))
@@ -229,7 +224,9 @@ def main():
         epilog='Use a Legion release with the per-project wake consumer from #12670 enabled. '
                'The scratch NATS admin may publish fixtures, but may not publish $JS.ACK.>. '
                'Give only the candidate daemon write access to a disposable PostgreSQL database '
-               'named after --scratch-name with underscores in place of hyphens.')
+               'named after --scratch-name with underscores in place of hyphens. '
+               'Exit codes: 0 every check passed, 1 a check failed, 2 an input is invalid, '
+               '3 UNKNOWN: the candidate or the scratch data could not be read.')
     for name in ('server', 'monitor', 'scratch-name', 'project', 'peer', 'revision', 'account', 'nats-account', 'consumer'):
         parser.add_argument('--' + name, required=True)
     parser.add_argument('--scratch-admin-seed', required=True, type=Path)
@@ -245,11 +242,23 @@ def main():
             or args.project == args.peer or not member(args.consumer, f'legion-go-{args.project}-wake-project')
             or not re.fullmatch(r'system:serviceaccount:[a-z0-9-]+:[a-z0-9-]+', args.account)):
         parser.error('invalid full revision, project pair, daemon ServiceAccount, NATS account, or project consumer name')
+    if not re.fullmatch(r'legion-scoped-proof-[a-z0-9-]{1,43}', args.scratch_name):
+        parser.error('invalid scratch hub name; use legion-scoped-proof-<id> (at most 63 characters)')
+    if not 0 < args.scratch_db_port <= 65535 or not re.fullmatch(r'[a-z_][a-z0-9_]{0,62}', args.scratch_db_user):
+        parser.error('invalid scratch PostgreSQL port or read-only role name')
+    try:
+        args.server = loopback(args.server, 'nats')
+        args.monitor = loopback(args.monitor, 'http')
+    except ValueError as err:
+        parser.error(str(err))
     try:
         prove(args)
-    except (ValueError, OSError, TypeError, KeyError) as err:
+    except ValueError as err:
         print(f'scoped daemon proof failed: {err}', file=sys.stderr)
         return 1
+    except (Unreadable, OSError, TypeError, KeyError) as err:
+        print(f'UNKNOWN: the scoped daemon proof could not read the candidate or its scratch data: {err}', file=sys.stderr)
+        return 3
     return 0
 
 

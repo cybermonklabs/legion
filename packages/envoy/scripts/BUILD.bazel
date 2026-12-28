@@ -26,6 +26,7 @@ tool_harness_test(
         "lib/daemon-release-gate-read-developer-box.sh",
         "lib/daemon-release-gate-read-image-clients.sh",
         "lib/daemon-release-gate-read-vm-hub.sh",
+        "scoped-daemon-proof.py",
     ],
     tags = ["block-network"],
     tools = [
