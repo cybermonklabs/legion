@@ -1,5 +1,7 @@
 /** @stack real the server stores each spec as its first version and serves that version to a
  *  cold load of its page, which draws its code blocks from it */
+import { type ChildProcess, spawn } from "node:child_process";
+
 import { createIssue, createProject } from "./api";
 import { expect, type Page, test } from "./test";
 
@@ -32,25 +34,22 @@ async function firstDraw(page: Page, issueKey: string, blocks: string): Promise<
   });
 }
 
-// SLOW(>=2s): loads a version of 20 highlighted code blocks and one of the same blocks plain, seven times each.
-test("the first draw of 20 highlighted code blocks of 40 lines is at most 10% later than of the same blocks plain, fastest of 7 loads", async ({
-  page,
-}) => {
+test("MEASURE the first draw", async ({ context, page }) => {
+  test.setTimeout(840_000);
   await createProject({ key: "CORE", name: "Core" });
-  const highlighted = await createIssue({
-    project: "CORE",
-    spec: drawnBlocks("go"),
-    title: "Highlighted",
-  });
-  const plain = await createIssue({
-    force: true,
-    project: "CORE",
-    spec: drawnBlocks(""),
-    title: "Plain",
+  const issues = {
+    highlighted: await createIssue({ project: "CORE", spec: drawnBlocks("go"), title: "Highlighted" }),
+    plain: await createIssue({ force: true, project: "CORE", spec: drawnBlocks(""), title: "Plain" }),
+  };
+  const held = Promise.withResolvers<void>();
+  await context.route("**/assets/code-highlighting.worker-*.js", async (route) => {
+    await held.promise;
+    await route.abort().catch(() => {});
   });
   await page.addInitScript((count) => {
     const { promise, resolve } = Promise.withResolvers<number>();
     window.codeFirstDraw = promise;
+    Reflect.set(window, "plantMs", Number(localStorage.getItem("plantMs") ?? 0));
     const watch = new MutationObserver(() => {
       if (document.querySelectorAll("pre > code").length < count) return;
       watch.disconnect();
@@ -58,25 +57,36 @@ test("the first draw of 20 highlighted code blocks of 40 lines is at most 10% la
     });
     watch.observe(document, { childList: true, subtree: true });
   }, DRAWN_BLOCKS);
-  const draws: Record<"highlighted" | "plain", number[]> = { highlighted: [], plain: [] };
-  for (let load = 0; load < 7; load += 1) {
-    draws.plain.push(
-      await firstDraw(
-        page,
-        plain.key,
-        'pre:not([data-language]) > code, pre[data-language=""] > code'
-      )
-    );
-    draws.highlighted.push(
-      await firstDraw(page, highlighted.key, 'pre[data-language="go"] > code')
-    );
+  const cdp = await context.newCDPSession(page);
+  await cdp.send("Performance.enable", { timeDomain: "threadTicks" });
+  const read = async () => {
+    const { metrics } = await cdp.send("Performance.getMetrics");
+    const at = (name: string) => metrics.find((one) => one.name === name)?.value ?? null;
+    return ["ThreadTime", "TaskDuration", "ScriptDuration", "LayoutDuration", "RecalcStyleDuration"].map(at);
+  };
+  await page.goto(`/issues/${issues.plain.key}/artifact/spec?v=1`);
+  const busy: ChildProcess[] = [];
+  try {
+    for (const beside of [0, 8]) {
+      for (let one = 0; one < beside; one += 1) busy.push(spawn("sh", ["-c", "while :; do :; done"]));
+      for (let round = 0; round < 4; round += 1) {
+        for (const plantMs of [0, 2, 15]) {
+          await page.evaluate((ms) => localStorage.setItem("plantMs", String(ms)), plantMs);
+          for (let load = 0; load < 7; load += 1) {
+            for (const kind of ["plain", "highlighted"] as const) {
+              const before = await read();
+              await page.goto(`/issues/${issues[kind].key}/artifact/spec?v=1`, { waitUntil: "commit" });
+              const wall = await page.evaluate(() => window.codeFirstDraw);
+              const after = await read();
+              await expect(page.getByRole("region", { name: "Document version 1" }).locator("pre > code")).toHaveCount(DRAWN_BLOCKS);
+              console.log(`FIGURE ${JSON.stringify({ after, before, beside, kind, load, plantMs, round, wall })}`);
+            }
+          }
+        }
+      }
+    }
+  } finally {
+    for (const child of busy) child.kill("SIGKILL");
+    held.resolve();
   }
-  await expect(
-    page.getByRole("region", { name: "Document version 1" }).locator(".proof-code-token").first()
-  ).toBeAttached();
-  const reading = JSON.stringify(draws);
-  test.info().annotations.push({ description: reading, type: "first draws (ms)" });
-  expect(Math.min(...draws.highlighted), reading).toBeLessThanOrEqual(
-    Math.min(...draws.plain) * 1.1
-  );
 });

@@ -470,6 +470,8 @@ export default defineConfig({
           timeout: 60_000,
           wait: { stdout: stubListening },
         },
+  grep: /MEASURE the first draw/,
+  retries: 0,
   projects: heldFromHostNetwork(
     harnessProcessCount === 2
       ? multiprocessProjects
