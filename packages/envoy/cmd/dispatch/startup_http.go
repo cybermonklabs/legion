@@ -159,9 +159,7 @@ func (state *startupState) prepareServer() {
 		}()
 	}
 	waitFill := func() { <-fillStopped }
-	if boot.CoverageStatementTimeout > 0 {
-		embedqueue.ShortenCoverageBoundForTest(boot.CoverageStatementTimeout)
-	}
+	applyCoverageSettings(boot)
 	countsStopped := make(chan struct{})
 	go func() {
 		defer close(countsStopped)
