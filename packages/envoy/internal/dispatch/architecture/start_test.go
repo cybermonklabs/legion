@@ -15,7 +15,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -161,27 +160,12 @@ func ageSync(t *testing.T, database *store.Store, age string) {
 	}
 }
 
-func holdPushIntake(t *testing.T, database *store.Store, lapsed bool) {
-	t.Helper()
-	expires := "now() + interval '1 minute'"
-	if lapsed {
-		expires = "now() - interval '1 second'"
-	}
-	if _, err := database.Pool.Exec(context.Background(), `
-		insert into duty_holds (name, holder, expires_at) values ($1, gen_random_uuid(), `+expires+`)
-	`, delivery.PushIntakeHold()); err != nil {
-		t.Fatalf("write the delivery intake's hold: %v", err)
-	}
-}
-
 // The start pass reads a source no read has reached since it was saved or since its last push,
-// whatever the delivery intake's hold, and no other: neither one read since, however long ago, nor
-// one whose last read failed.
+// and no other: neither one read since, however long ago, nor one whose last read failed.
 func TestAStartPassReadsOnlyASourceNoReadReachedSinceItsSaveOrItsLastPush(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name    string
-		intake  string
 		arrange func(t *testing.T, fake *fakeSource, importer *Importer, database *store.Store)
 		read    bool
 	}{{
@@ -272,13 +256,6 @@ func TestAStartPassReadsOnlyASourceNoReadReachedSinceItsSaveOrItsLastPush(t *tes
 		},
 		read: true,
 	}, {
-		name:   "a source whose notes failed to parse at the pass before, with no delivery intake's hold ever taken",
-		intake: "none",
-		arrange: func(t *testing.T, fake *fakeSource, importer *Importer, _ *store.Store) {
-			fake.files = unparsableFiles()
-			syncAll(context.Background(), importer)
-		},
-	}, {
 		name: "a source a person saved again after a sync",
 		arrange: func(t *testing.T, _ *fakeSource, importer *Importer, _ *store.Store) {
 			syncAll(context.Background(), importer)
@@ -289,28 +266,11 @@ func TestAStartPassReadsOnlyASourceNoReadReachedSinceItsSaveOrItsLastPush(t *tes
 		name:    "a source never synced",
 		arrange: func(*testing.T, *fakeSource, *Importer, *store.Store) {},
 		read:    true,
-	}, {
-		name:   "a source the pass imported 10 minutes ago, with no delivery intake's hold ever taken",
-		intake: "none",
-		arrange: func(t *testing.T, _ *fakeSource, importer *Importer, database *store.Store) {
-			syncAll(context.Background(), importer)
-			ageSync(t, database, "10 minutes")
-		},
-	}, {
-		name:   "a source the pass imported 10 minutes ago, after the delivery intake's hold lapsed",
-		intake: "lapsed",
-		arrange: func(t *testing.T, _ *fakeSource, importer *Importer, database *store.Store) {
-			syncAll(context.Background(), importer)
-			ageSync(t, database, "10 minutes")
-		},
 	}} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			fake := &fakeSource{t: t, files: validFiles()}
 			importer, database := newImporterFixture(t, fake)
-			if row.intake != "none" {
-				holdPushIntake(t, database, row.intake == "lapsed")
-			}
 			row.arrange(t, fake, importer, database)
 			installations, heads := fake.lookups()
 
@@ -605,9 +565,8 @@ func (c gitHubCounts) since(before gitHubCounts) gitHubCounts {
 	return gitHubCounts{c.installations - before.installations, c.heads - before.heads, c.trees - before.trees, c.blobs - before.blobs}
 }
 
-// passesOver runs every pass a process makes in the given hours with no push, one every five
-// minutes, each after the sources' clocks move five minutes back, and answers the GitHub calls
-// they made.
+// passesOver runs a start pass every five minutes over the given hours with no push, each after
+// the sources' clocks move five minutes back, and answers the GitHub calls they made.
 func passesOver(t *testing.T, fake *fakeSource, importer *Importer, database *store.Store, hours int) gitHubCounts {
 	t.Helper()
 	before := countsOf(fake)
@@ -625,19 +584,8 @@ func requireNoPassReads(t *testing.T, fake *fakeSource, importer *Importer, data
 	}
 }
 
-func TestASourceReadOnceIsReadByNoPassOverThreeHoursWhileTheIntakeHoldsItsDurable(t *testing.T) {
-	t.Parallel()
-	fake := &fakeSource{t: t, files: validFiles()}
-	importer, database := newImporterFixture(t, fake)
-	holdPushIntake(t, database, false)
-	pushImport(t, importer)
-	if recorded := recordedImport(t, database); !strings.Contains(recorded, commitOne) {
-		t.Fatalf("the push recorded %s; want an import of %s", recorded, commitOne)
-	}
-	requireNoPassReads(t, fake, importer, database, "a push's import")
-}
-
-func TestASourceReadOnceIsReadByNoPassOverThreeHoursWithoutTheIntakesHold(t *testing.T) {
+// A source a push read is read by no start pass, however many run and however long after.
+func TestASourceReadOnceIsReadByNoPassOverThreeHours(t *testing.T) {
 	t.Parallel()
 	fake := &fakeSource{t: t, files: validFiles()}
 	importer, database := newImporterFixture(t, fake)
@@ -662,7 +610,6 @@ func TestAPushOfANewTreeReadsTheSourceOnceAndNoPassReadsItAfter(t *testing.T) {
 
 	fake := &fakeSource{t: t, files: validFiles()}
 	importer, database := newImporterFixture(t, fake)
-	holdPushIntake(t, database, false)
 	pushImport(t, importer)
 	before := countsOf(fake)
 	fake.commit, fake.files = commitTwo, changed
@@ -682,7 +629,6 @@ func TestASourceWhoseReadFailedIsReadByNoPassAndOnceByItsNextPush(t *testing.T) 
 	t.Parallel()
 	fake := &fakeSource{t: t, files: validFiles(), treeStatus: http.StatusBadGateway}
 	importer, database := newImporterFixture(t, fake)
-	holdPushIntake(t, database, false)
 	if answer := syncCore(context.Background(), importer); answer.err == nil {
 		t.Fatalf("the sync over a tree GitHub does not serve answered %+v; want its failure", answer)
 	}
@@ -709,7 +655,6 @@ func TestARestartedProcessReadsOnlyTheSourcesNoReadReached(t *testing.T) {
 		"legion/ops":  {commit: commitOps, files: map[string]string{"ops.md": "---\ntitle: Operations\n---\nRunbooks.\n"}},
 	}}
 	importer, database := newImporterFixture(t, fake)
-	holdPushIntake(t, database, false)
 	if _, err := database.Pool.Exec(ctx, `
 		insert into projects (key, name, default_assignee) values ('OPS', 'Operations', 'alice');
 		insert into architecture_sources (project_key, repo, branch, installation_id, created_by) values

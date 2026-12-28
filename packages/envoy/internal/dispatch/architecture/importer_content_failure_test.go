@@ -189,7 +189,6 @@ func TestAPushReadsAFailingTreeOnceAndThePassLeavesItOut(t *testing.T) {
 	ctx := context.Background()
 	fake := &fakeSource{t: t, files: validFiles()}
 	importer, database := newImporterFixture(t, fake)
-	holdPushIntake(t, database, false)
 	syncAll(ctx, importer)
 
 	fake.commit, fake.files = commitBroken, unparsableFiles()
@@ -297,7 +296,6 @@ func TestThePassAfterAnUncoveredPushReadsNoNoteOfAnUnchangedFailingTree(t *testi
 			ctx := context.Background()
 			fake := &fakeSource{t: t, files: unparsableFiles()}
 			importer, database := newImporterFixture(t, fake)
-			holdPushIntake(t, database, false)
 			syncAll(ctx, importer)
 			requirePassSendsNothing(t, fake, importer, "the pass after the failure")
 
@@ -407,14 +405,13 @@ func requirePassSendsNothing(t *testing.T, fake *fakeSource, importer *Importer,
 }
 
 // A failure this release recorded and the release before then replaced with a GitHub failure is
-// not a recorded refusal of the notes for the pass: with the delivery intake's hold live, the pass
-// syncs the source and reads its notes in full.
-func TestThePassReadsASourceWhoseRefusalTheReleaseBeforeReplaced(t *testing.T) {
+// not a recorded refusal of the notes: no start pass reads the source, and its next push reads the
+// head once and the notes in full.
+func TestAPushReadsASourceWhoseRefusalTheReleaseBeforeReplaced(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	fake := &fakeSource{t: t, files: unparsableFiles()}
 	importer, database := newImporterFixture(t, fake)
-	holdPushIntake(t, database, false)
 	syncAll(ctx, importer)
 	requirePassSendsNothing(t, fake, importer, "the pass after the refusal")
 	if _, err := database.Pool.Exec(ctx, `
@@ -424,14 +421,16 @@ func TestThePassReadsASourceWhoseRefusalTheReleaseBeforeReplaced(t *testing.T) {
 	`, "CORE", archRepo, "GET /repos/legion/arch/git/trees/x: status 502"); err != nil {
 		t.Fatalf("record a failure as the release before does: %v", err)
 	}
+	restarted := restartedImporter(t, importer)
+	requirePassSendsNothing(t, fake, restarted, "the pass after the release before replaced the refusal")
 
 	_, heads := fake.lookups()
 	trees, blobs := fake.reads()
-	syncAll(ctx, restartedImporter(t, importer))
+	pushImport(t, restarted)
 	if _, moreHeads := fake.lookups(); moreHeads-heads != 1 {
-		t.Fatalf("the pass after the release before replaced the refusal looked up %d heads, want 1", moreHeads-heads)
+		t.Fatalf("the push after the release before replaced the refusal looked up %d heads, want 1", moreHeads-heads)
 	}
-	requireReadsSince(t, fake, "the pass after the release before replaced the refusal", trees, blobs, 2, len(unparsableFiles()))
+	requireReadsSince(t, fake, "the push after the release before replaced the refusal", trees, blobs, 2, len(unparsableFiles()))
 }
 
 // A push whose import records a refusal of the notes is covered by that import, also when the
@@ -443,7 +442,6 @@ func TestThePassReadsASourceWhoseRefusalTheReleaseBeforeReplaced(t *testing.T) {
 func TestAPushWhoseImportRefusesTheNotesAsTheImporterClosesIsCovered(t *testing.T) {
 	fake := &fakeSource{t: t, files: unparsableFiles()}
 	importer, database := newImporterFixture(t, fake)
-	holdPushIntake(t, database, false)
 	importer.afterPushSync = importer.abandon
 	logged := capturePushLogs(t)
 

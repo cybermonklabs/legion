@@ -36,8 +36,6 @@ func intakeHoldName(durable string) string { return "delivery-intake-" + durable
 
 const intakeFallbackRetry = 15 * time.Minute
 
-func PushIntakeHold() string { return intakeHoldName(bus.DispatchDeliveryDurable) }
-
 type intakeHoldToken struct {
 	subject string
 	start   uint64

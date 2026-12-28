@@ -180,7 +180,6 @@ func TestAPushAfterCloseLeavesItsSourceDueAtTheNextPass(t *testing.T) {
 	ctx := context.Background()
 	fake := &fakeSource{t: t, files: validFiles()}
 	importer, database := newImporterFixture(t, fake)
-	holdPushIntake(t, database, false)
 	syncAll(ctx, importer)
 	importer.Close()
 	if err := importer.Pushed(ctx, archRepo, "main"); err != nil {
@@ -202,7 +201,6 @@ func TestAPushWhoseWorkerCloseRefusedLeavesItsSourceDue(t *testing.T) {
 	ctx := context.Background()
 	fake := &fakeSource{t: t, files: validFiles()}
 	next, database := newImporterFixture(t, fake)
-	holdPushIntake(t, database, false)
 	syncAll(ctx, next)
 	closing := storetest.NewCommitBetweenReads("architecture_sources")
 	importer := NewImporter(storetest.TracedStore(t, database, closing), next.github, events.NewBroker())
@@ -235,7 +233,6 @@ func TestAPushWhoseWorkerCloseRefusedLeavesItsSourceDue(t *testing.T) {
 //nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault, through capturePushLogs).
 func TestAPushWorkerStoppedByCloseSaysWhichPushesNoImportCovered(t *testing.T) {
 	fake, importer, database, before := movedSource(t)
-	holdPushIntake(t, database, false)
 	logged := capturePushLogs(t)
 
 	if err := importer.Pushed(context.Background(), archRepo, "main"); err != nil {
@@ -298,7 +295,6 @@ func TestAPushWhoseImportFailsOnTheDatabaseLeavesItsSourceDue(t *testing.T) {
 	ctx := context.Background()
 	fake := &fakeSource{t: t, files: validFiles()}
 	importer, database := newImporterFixture(t, fake)
-	holdPushIntake(t, database, false)
 	syncAll(ctx, importer)
 	if _, err := database.Pool.Exec(ctx, `
 		create function refuse_import_failures() returns trigger language plpgsql as $$
