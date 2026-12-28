@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -76,7 +77,7 @@ func (s *server) boardClaimRoster(w http.ResponseWriter, r *http.Request) (route
 	case roster.answered:
 		return roster, true
 	case roster.reason == model.RouteReasonRefilling:
-		writeEnvoyRefilling(w, r, roster.retryAfter)
+		s.writeEnvoyError(w, r, &envoy.RefillingError{RetryAfter: roster.retryAfter})
 	default:
 		writeError(w, r, apicode.EnvoyUnavailable,
 			"the Envoy listener did not answer, so Dispatch cannot tell which issue claims can be taken")

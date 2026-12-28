@@ -561,7 +561,7 @@ func (s *server) writeUploadDocumentError(w http.ResponseWriter, r *http.Request
 }
 
 func uploadPreconditionBody(r *http.Request, stale *docs.ErrPreconditionFailed, version int) (editPreconditionError, int) {
-	body, status := editPreconditionBody(r, stale)
+	body, status := editPreconditionBody(r.Context(), stale)
 	body.Current.Version = &version
 	body.Error += "; " + uploadAdvice("document")
 	return body, status
@@ -573,7 +573,7 @@ func fileUploadPreconditionBody(r *http.Request, kind, name, named string, stand
 		what = "picture"
 	}
 	token := *standing.Token
-	body, status := preconditionBody(r, token, []model.EditPreconditionMismatch{{Scope: "document", Expected: named, Current: &token}},
+	body, status := preconditionBody(r.Context(), token, []model.EditPreconditionMismatch{{Scope: "document", Expected: named, Current: &token}},
 		fmt.Sprintf("%s upload precondition failed: %q stands at version %d, whose token is not the one this upload names; %s",
 			what, name, standing.Number, uploadAdvice(what)))
 	body.Current.Version = &standing.Number

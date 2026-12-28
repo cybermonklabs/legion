@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -51,13 +52,13 @@ type editPreconditionError struct {
 	UnguardedBlocks []model.EditBlockPrecondition    `json:"unguarded_blocks,omitempty"`
 }
 
-func editPreconditionBody(r *http.Request, failed *docs.ErrPreconditionFailed) (editPreconditionError, int) {
-	body, status := preconditionBody(r, failed.CurrentDocument, failed.Mismatches, failed.Error())
+func editPreconditionBody(ctx context.Context, failed *docs.ErrPreconditionFailed) (editPreconditionError, int) {
+	body, status := preconditionBody(ctx, failed.CurrentDocument, failed.Mismatches, failed.Error())
 	body.UnguardedBlocks = failed.Unguarded
 	return body, status
 }
 
-func preconditionBody(r *http.Request, currentDocument string, mismatches []model.EditPreconditionMismatch, message string) (editPreconditionError, int) {
+func preconditionBody(ctx context.Context, currentDocument string, mismatches []model.EditPreconditionMismatch, message string) (editPreconditionError, int) {
 	currentBlocks := make([]model.EditBlockPrecondition, 0)
 	for _, mismatch := range mismatches {
 		if mismatch.Scope == "block" && mismatch.Current != nil {
@@ -66,7 +67,7 @@ func preconditionBody(r *http.Request, currentDocument string, mismatches []mode
 			})
 		}
 	}
-	code, status := refusalPair(r, apicode.PreconditionFailed)
+	code, status := contextRefusalPair(ctx, apicode.PreconditionFailed)
 	return editPreconditionError{
 		Code:       code,
 		Current:    editPreconditionCurrent{Blocks: currentBlocks, Document: currentDocument},
@@ -83,11 +84,10 @@ type editLostError struct {
 	Suggestion   *string       `json:"suggestion,omitempty"`
 }
 
-func (s *server) visibleLostEdit(r *http.Request, original *docs.ErrEditLost) *docs.ErrEditLost {
-	if r == nil || len(original.Participants) == 0 {
+func (s *server) visibleLostEdit(ctx context.Context, original *docs.ErrEditLost) *docs.ErrEditLost {
+	if len(original.Participants) == 0 {
 		return original
 	}
-	ctx := r.Context()
 	viewer, limited := restrictedPersonViewer(ctx)
 	if !limited {
 		return original
@@ -136,62 +136,59 @@ func deletedPostError(kind refs.ItemKind) *apiError {
 }
 
 func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err error) {
-	err = s.uploadRefusal(err)
-	closed := accesslog.ClosedByClient(w, err)
-	// with. refuseSpecForm held it to what r's caller sees (specFormRefusal.heldTo) on the
+	writeProblem(w, handlerProblem(requestContext(r), s.problemFacts(), "", accesslog.ClosedByClient(w, err), err))
+}
+
+// handlerProblem is writeHandlerError's mapping of err to its refusal, which writes its error
+// line where the refusal is a server fault, unless the request's client closed it (closed).
+func handlerProblem(ctx context.Context, facts problemFacts, operation string, closed bool, err error) *routing.Problem {
+	err = largeUploadRefusal(facts.largeFileStorage, err)
 	var formRefusal *specFormRefusal
 	if errors.As(err, &formRefusal) {
-		code, status := refusalPair(r, apicode.SpecForm)
-		WriteJSON(w, status, formRefusal.body(code))
-		return
+		code, status := contextRefusalPair(ctx, apicode.SpecForm)
+		return routing.NewProblem(status, code, formRefusal.Error(), formRefusal.body(code), nil)
 	}
 	var apiErr *apiError
 	if errors.As(err, &apiErr) {
+		header := http.Header{}
 		if apiErr.retryAfter > 0 {
-			w.Header().Set("Retry-After", strconv.Itoa(apiErr.retryAfter))
+			header.Set("Retry-After", strconv.Itoa(apiErr.retryAfter))
 		}
 		if apiErr.scope != "" {
-			w.Header().Set("WWW-Authenticate", insufficientScopeChallenge(apiErr.scope))
+			header.Set("WWW-Authenticate", insufficientScopeChallenge(apiErr.scope))
 		}
 		if apiErr.statusOverride != 0 {
-			writeErrorAt(w, r, apiErr.code, apiErr.statusOverride, apiErr.message)
-			return
+			return codeProblem(ctx, apiErr.code, apiErr.statusOverride, apiErr.message, header)
 		}
-		writeError(w, r, apiErr.code, apiErr.message)
-		if name, status, _ := codePair(requestAPIVersion(r), apiErr.code); status == http.StatusInternalServerError && !closed {
-			s.logHandlerError(r, slog.LevelError, "dispatch: API handler failed", err, "code", name)
+		problem := codeProblem(ctx, apiErr.code, 0, apiErr.message, header)
+		if name, status, _ := codePair(contextAPIVersion(ctx), apiErr.code); status == http.StatusInternalServerError && !closed {
+			logProblem(ctx, facts, operation, slog.LevelError, "dispatch: API handler failed", err, "code", name)
 		}
-		return
+		return problem
 	}
 	var conflict *parentStatusConflict
 	if errors.As(err, &conflict) {
-		code, status := refusalPair(r, apicode.ParentStatusConflict)
-		WriteJSON(w, status, conflict.body(code))
-		return
+		code, status := contextRefusalPair(ctx, apicode.ParentStatusConflict)
+		return routing.NewProblem(status, code, conflict.Error(), conflict.body(code), nil)
 	}
 	var deleted *artifactDeletedRefusal
 	if errors.As(err, &deleted) {
-		code, status := refusalPair(r, apicode.ArtifactDeleted)
-		w.Header().Set("Cache-Control", "no-store")
-		WriteJSON(w, status, deleted.body(code))
-		return
+		code, status := contextRefusalPair(ctx, apicode.ArtifactDeleted)
+		return routing.NewProblem(status, code, deleted.Error(), deleted.body(code), http.Header{"Cache-Control": {"no-store"}})
 	}
-	// (refuseOpenForeignChildren in issue_parent.go).
 	var open openForeignChildrenError
 	if errors.As(err, &open) {
-		code, status := refusalPair(r, apicode.ForeignChildOpen)
-		WriteJSON(w, status, open.body(code))
-		return
+		code, status := contextRefusalPair(ctx, apicode.ForeignChildOpen)
+		return routing.NewProblem(status, code, open.Error(), open.body(code), nil)
 	}
 	documentCode, documentError := documentErrorCode(err)
 	switch {
 	case documentError && documentCode == apicode.DocServiceUnavailable:
-		writeError(w, r, documentCode, docs.ErrServiceUnavailable.Error())
-		return
+		return codeProblem(ctx, documentCode, 0, docs.ErrServiceUnavailable.Error(), nil)
 	case documentError && documentCode == apicode.DocumentUnloadable:
-		writeError(w, r, documentCode, docs.ErrDocumentUnloadable.Error())
-		s.logHandlerError(r, slog.LevelWarn, "dispatch: API document history cannot load", err)
-		return
+		problem := codeProblem(ctx, documentCode, 0, docs.ErrDocumentUnloadable.Error(), nil)
+		logProblem(ctx, facts, operation, slog.LevelWarn, "dispatch: API document history cannot load", err)
+		return problem
 	case documentError && documentCode == apicode.DocNewerContent:
 		var newer *docs.NewerContentError
 		message := docs.ErrDocNewerContent.Error()
@@ -200,31 +197,28 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 			message = newer.Error()
 			elements = newer.Elements
 		}
-		writeError(w, r, documentCode, message)
-		s.log().Warn("dispatch: API document holds an element this build cannot read", "elements", elements)
-		return
+		problem := codeProblem(ctx, documentCode, 0, message, nil)
+		facts.log.Warn("dispatch: API document holds an element this build cannot read", "elements", elements)
+		return problem
 	}
 	var ambiguousQuote *docs.ErrAnchorAmbiguous
 	if errors.As(err, &ambiguousQuote) {
-		writeAmbiguousTarget(w, r, ambiguousQuote.Error(), ambiguousQuote.Candidates)
-		return
+		return ambiguousTargetProblem(ctx, ambiguousQuote.Error(), ambiguousQuote.Candidates)
 	}
 	var ambiguous *pmdoc.ErrTargetAmbiguous
 	if errors.As(err, &ambiguous) {
-		writeAmbiguousTarget(w, r, ambiguous.Error(), ambiguous.Candidates)
-		return
+		return ambiguousTargetProblem(ctx, ambiguous.Error(), ambiguous.Candidates)
 	}
 
 	var preconditionFailed *docs.ErrPreconditionFailed
 	if errors.As(err, &preconditionFailed) {
-		body, status := editPreconditionBody(r, preconditionFailed)
-		WriteJSON(w, status, body)
-		return
+		body, status := editPreconditionBody(ctx, preconditionFailed)
+		return routing.NewProblem(status, body.Code, body.Error, body, nil)
 	}
 	var lostEdit *docs.ErrEditLost
 	if errors.As(err, &lostEdit) {
-		lostEdit = s.visibleLostEdit(r, lostEdit)
-		code, status := refusalPair(r, apicode.EditLostToConcurrentChange)
+		lostEdit = facts.visibleLostEdit(ctx, lostEdit)
+		code, status := contextRefusalPair(ctx, apicode.EditLostToConcurrentChange)
 		body := editLostError{
 			Code:         code,
 			Error:        lostEdit.Error(),
@@ -235,173 +229,134 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 		} else {
 			body.LostOps = &lostEdit.Ops
 		}
-		WriteJSON(w, status, body)
-		return
+		return routing.NewProblem(status, code, body.Error, body, nil)
 	}
 	var invalidPrecondition *docs.ErrInvalidPrecondition
 	if errors.As(err, &invalidPrecondition) {
-		writeError(w, r, apicode.InvalidPrecondition, invalidPrecondition.Error())
-		return
+		return codeProblem(ctx, apicode.InvalidPrecondition, 0, invalidPrecondition.Error(), nil)
 	}
 	if errors.Is(err, docs.ErrPreconditionBusy) {
-		writeError(w, r, apicode.EditQueueFull, docs.ErrPreconditionBusy.Error())
-		return
+		return codeProblem(ctx, apicode.EditQueueFull, 0, docs.ErrPreconditionBusy.Error(), nil)
 	}
 	var answeredAskKept *docs.ErrAnsweredAskKept
 	if errors.As(err, &answeredAskKept) {
-		writeError(w, r, apicode.AnsweredAskKept, answeredAskKept.Error())
-		return
+		return codeProblem(ctx, apicode.AnsweredAskKept, 0, answeredAskKept.Error(), nil)
 	}
 	var invalidAskBlock *docs.ErrInvalidAskBlock
 	if errors.As(err, &invalidAskBlock) {
-		writeError(w, r, apicode.InvalidAskBlock, invalidAskBlock.Error())
-		return
+		return codeProblem(ctx, apicode.InvalidAskBlock, 0, invalidAskBlock.Error(), nil)
 	}
 	var invalidCICheck *docs.ErrInvalidCICheck
 	if errors.As(err, &invalidCICheck) {
-		writeError(w, r, apicode.InvalidCICheck, invalidCICheck.Error())
-		return
+		return codeProblem(ctx, apicode.InvalidCICheck, 0, invalidCICheck.Error(), nil)
 	}
 	var invalidCheckBranches *docs.ErrInvalidCheckBranches
 	if errors.As(err, &invalidCheckBranches) {
-		writeError(w, r, apicode.InvalidCheckBranches, invalidCheckBranches.Error())
-		return
+		return codeProblem(ctx, apicode.InvalidCheckBranches, 0, invalidCheckBranches.Error(), nil)
 	}
 	if message, refused := refusalWords[*graphstore.InvalidAttributeValueError](err, graphstore.ErrInvalidAttributeValue); refused {
-		writeError(w, r, apicode.InvalidAttributeValue, message)
-		return
+		return codeProblem(ctx, apicode.InvalidAttributeValue, 0, message, nil)
 	}
 	if errors.Is(err, graphstore.ErrAuthorNamesNobody) {
-		writeError(w, r, apicode.AuthorNamesNobody, graphstore.ErrAuthorNamesNobody.Error())
-		return
+		return codeProblem(ctx, apicode.AuthorNamesNobody, 0, graphstore.ErrAuthorNamesNobody.Error(), nil)
 	}
 	if message, refused := refusalWords[*graphstore.VisibilityNotAdmittedError](err, graphstore.ErrVisibilityNotAdmitted); refused {
-		writeError(w, r, apicode.VisibilityNotAdmitted, message)
-		return
+		return codeProblem(ctx, apicode.VisibilityNotAdmitted, 0, message, nil)
 	}
 	if message, refused := refusalWords[*graphstore.SupertagNotHeldError](err, graphstore.ErrSupertagNotHeld); refused {
-		writeError(w, r, apicode.SupertagNotHeld, message)
-		return
+		return codeProblem(ctx, apicode.SupertagNotHeld, 0, message, nil)
 	}
 	if message, refused := refusalWords[*graphstore.InvalidPointerError](err, graphstore.ErrInvalidPointer); refused {
-		writeError(w, r, apicode.InvalidPointer, message)
-		return
+		return codeProblem(ctx, apicode.InvalidPointer, 0, message, nil)
 	}
 	if message, refused := widerThanParentWords(err); refused {
-		writeError(w, r, apicode.VisibilityWiderThanParent, message)
-		return
+		return codeProblem(ctx, apicode.VisibilityWiderThanParent, 0, message, nil)
 	}
 	if message, refused := refusalWords[*graphstore.PointerAlreadyAssertedError](err, graphstore.ErrPointerAlreadyAsserted); refused {
-		writeError(w, r, apicode.PointerAlreadyAsserted, message)
-		return
+		return codeProblem(ctx, apicode.PointerAlreadyAsserted, 0, message, nil)
 	}
 	if errors.Is(err, graphstore.ErrPointerNotHeld) {
-		writeError(w, r, apicode.NotFound, graphstore.ErrPointerNotHeld.Error())
-		return
+		return codeProblem(ctx, apicode.NotFound, 0, graphstore.ErrPointerNotHeld.Error(), nil)
 	}
 	var unrepresentableAsk *docs.ErrAskBlockUnrepresentable
 	if errors.As(err, &unrepresentableAsk) {
-		writeError(w, r, apicode.AskBlockText, unrepresentableAsk.Error())
-		return
+		return codeProblem(ctx, apicode.AskBlockText, 0, unrepresentableAsk.Error(), nil)
 	}
 	var invalidOp *docs.ErrInvalidOp
 	if errors.As(err, &invalidOp) {
-		writeError(w, r, apicode.InvalidOp, invalidOp.Error())
-		return
+		return codeProblem(ctx, apicode.InvalidOp, 0, invalidOp.Error(), nil)
 	}
 	if errors.Is(err, pmdoc.ErrTargetSpansBlocks) {
-		writeError(w, r, apicode.TargetSpansBlocks, err.Error())
-		return
+		return codeProblem(ctx, apicode.TargetSpansBlocks, 0, err.Error(), nil)
 	}
 	var crossed *docs.ErrFindCrossesSpan
 	if errors.As(err, &crossed) {
-		writeError(w, r, apicode.FindCrossesSpan, crossed.Error())
-		return
+		return codeProblem(ctx, apicode.FindCrossesSpan, 0, crossed.Error(), nil)
 	}
 	var doesNotFit *docs.ErrInsertDoesNotFit
 	if errors.As(err, &doesNotFit) {
-		writeError(w, r, apicode.InsertDoesNotFit, doesNotFit.Error())
-		return
+		return codeProblem(ctx, apicode.InsertDoesNotFit, 0, doesNotFit.Error(), nil)
 	}
 	if errors.Is(err, pmdoc.ErrTableWidth) {
-		writeError(w, r, apicode.TableWidth, err.Error())
-		return
+		return codeProblem(ctx, apicode.TableWidth, 0, err.Error(), nil)
 	}
 	if errors.Is(err, docs.ErrAnchorMissing) {
-		writeError(w, r, apicode.AnchorMissing, err.Error())
-		return
+		return codeProblem(ctx, apicode.AnchorMissing, 0, err.Error(), nil)
 	}
 	if errors.Is(err, docs.ErrAnchorOrphaned) {
-		writeError(w, r, apicode.AnchorOrphaned, err.Error())
-		return
+		return codeProblem(ctx, apicode.AnchorOrphaned, 0, err.Error(), nil)
 	}
 	if errors.Is(err, pmdoc.ErrTargetNotFound) {
-		writeError(w, r, apicode.TargetNotFound, err.Error())
-		return
+		return codeProblem(ctx, apicode.TargetNotFound, 0, err.Error(), nil)
 	}
 	if errors.Is(err, docs.ErrInvalidMarkdown) || errors.Is(err, pmdoc.ErrBlockPointer) {
-		writeError(w, r, apicode.InvalidMarkdown, err.Error())
-		return
+		return codeProblem(ctx, apicode.InvalidMarkdown, 0, err.Error(), nil)
 	}
 	if docs.IsTooLarge(err) {
-		writeError(w, r, apicode.CapExceededTooLarge, err.Error())
-		s.logHandlerError(r, slog.LevelWarn, "dispatch: API refused a document too large to store", err)
-		return
+		problem := codeProblem(ctx, apicode.CapExceededTooLarge, 0, err.Error(), nil)
+		logProblem(ctx, facts, operation, slog.LevelWarn, "dispatch: API refused a document too large to store", err)
+		return problem
 	}
 	if documentError && documentCode == apicode.DocSchema {
 		var outside *docs.OutsideSchemaError
 		if errors.As(err, &outside) {
-			writeError(w, r, apicode.DocSchema, outside.Error())
-			s.logHandlerError(r, slog.LevelWarn, "dispatch: API document outside Proof schema", err)
-			return
+			problem := codeProblem(ctx, apicode.DocSchema, 0, outside.Error(), nil)
+			logProblem(ctx, facts, operation, slog.LevelWarn, "dispatch: API document outside Proof schema", err)
+			return problem
 		}
-		writeError(w, r, apicode.DocSchemaInternal, err.Error())
-		s.logHandlerError(r, slog.LevelError, "dispatch: API document outside Proof schema", err)
-		return
+		problem := codeProblem(ctx, apicode.DocSchemaInternal, 0, err.Error(), nil)
+		logProblem(ctx, facts, operation, slog.LevelError, "dispatch: API document outside Proof schema", err)
+		return problem
 	}
 	if errors.Is(err, docs.ErrIssueClosed) {
-		writeError(w, r, apicode.IssueClosed, err.Error())
-		return
+		return codeProblem(ctx, apicode.IssueClosed, 0, err.Error(), nil)
 	}
 	if errors.Is(err, docs.ErrEarlierPageRefused) {
-		writeError(w, r, apicode.EarlierPageRefused, docs.EarlierPageRefusedMessage)
-		return
+		return codeProblem(ctx, apicode.EarlierPageRefused, 0, docs.EarlierPageRefusedMessage, nil)
 	}
 	if errors.Is(err, docs.ErrDocumentDeletedSinceRead) {
-		writeError(w, r, apicode.DocumentDeletedSinceRead, docs.DocumentDeletedSinceReadMessage)
-		return
+		return codeProblem(ctx, apicode.DocumentDeletedSinceRead, 0, docs.DocumentDeletedSinceReadMessage, nil)
 	}
 	var retired *docs.RetiredDocumentError
 	if errors.As(err, &retired) {
 		artifact := model.Artifact{ID: retired.ID, IssueKey: retired.IssueKey, Name: retired.Name, Slug: retired.Slug}
-		s.writeHandlerError(w, r, retiredDocumentRefusal(artifact, retired.Name, func() (int, error) { return retired.LatestVersion, nil }))
-		return
+		return handlerProblem(ctx, facts, operation, false, retiredDocumentRefusal(artifact, retired.Name, func() (int, error) { return retired.LatestVersion, nil }))
 	}
-	if refusal := transactionTimeoutError(r, err); refusal != nil {
-		s.writeHandlerError(w, r, refusal)
-		return
+	if refusal := transactionTimeoutError(ctx, err); refusal != nil {
+		return handlerProblem(ctx, facts, operation, false, refusal)
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
-		writeError(w, r, apicode.NotFound, "not found")
-		return
+		return codeProblem(ctx, apicode.NotFound, 0, "not found", nil)
 	}
-	writeError(w, r, apicode.InternalError, "internal server error")
+	problem := codeProblem(ctx, apicode.InternalError, 0, "internal server error", nil)
 	if !closed {
-		s.logHandlerError(r, slog.LevelError, "dispatch: API handler failed", err)
+		logProblem(ctx, facts, operation, slog.LevelError, "dispatch: API handler failed", err)
 	}
+	return problem
 }
 
 func (s *server) logHandlerError(r *http.Request, level slog.Level, message string, err error, args ...any) {
-	args = append(args, "error", docs.LoggedFault(err))
-	if site := handlerSite(); site != "" {
-		args = append(args, "site", site)
-	}
-	if r != nil {
-		if route := accesslog.RouteOf(r.Context()); route != "" {
-			args = append(args, "route", route)
-		}
-	}
-	s.log().Log(context.Background(), level, message, args...)
+	logProblem(requestContext(r), s.problemFacts(), "", level, message, err, args...)
 }
 
 var handlerErrorWriters = map[string]bool{}
@@ -477,13 +432,13 @@ type ambiguousTargetError struct {
 	Error      string            `json:"error"`
 }
 
-func writeAmbiguousTarget(w http.ResponseWriter, r *http.Request, message string, candidates []pmdoc.Candidate) {
-	code, status := refusalPair(r, apicode.TargetAmbiguous)
-	WriteJSON(w, status, ambiguousTargetError{
+func ambiguousTargetProblem(ctx context.Context, message string, candidates []pmdoc.Candidate) *routing.Problem {
+	code, status := contextRefusalPair(ctx, apicode.TargetAmbiguous)
+	return routing.NewProblem(status, code, message, ambiguousTargetError{
 		Candidates: candidates,
 		Code:       code,
 		Error:      message,
-	})
+	}, nil)
 }
 
 type ambiguousIDError struct {
