@@ -3889,9 +3889,10 @@ export async function runEnvoyChannelServer(): Promise<void> {
         capabilities: ["turn", "stop", "conversation"],
       })
 
-      // Create launcher client when ENVOY_LAUNCHER_SOCKET is set (agent session)
-      const launcherSocketPath = configuredValue(process.env[LAUNCHER_SOCKET_VARIABLE])
-      serverStderr(`envoy-channel: launcher socket ${launcherSocketPath === undefined ? "not configured" : `at ${launcherSocketPath}`}\n`)
+      // Create launcher client when ENVOY_LAUNCHER_SOCKET is set (agent session).
+      // Guard against an unresolved ${...} template from the MCP env block.
+      const rawSocket = process.env[LAUNCHER_SOCKET_VARIABLE]
+      const launcherSocketPath = rawSocket?.startsWith("${") ? undefined : configuredValue(rawSocket)
       if (launcherSocketPath !== undefined) {
         launcherClient = createLauncherClient({
           socketPath: launcherSocketPath,
@@ -4001,19 +4002,13 @@ export async function runEnvoyChannelServer(): Promise<void> {
         // to the person turn routing — they are not turn requests.
         live.setLauncherDeliver?.(async (frame, _claim) => {
           const identityOf = deliveryIdentity(frame.data)
-          if (identityOf === undefined) {
-            serverStderr("envoy-channel: launcher deliver: no identity, fallthrough\n")
-            return "fallthrough"
-          }
+          if (identityOf === undefined) return "fallthrough"
 
           // Extract the message content. Only actual Dispatch message deliveries
           // go to the launcher. Shell commands, context injections and other
           // non-message frames skip the launcher entirely.
           const rendered = renderInbound(frame.data, identity.id, frame.subject)
-          if (rendered.skip || rendered.delivery === undefined) {
-            serverStderr(`envoy-channel: launcher deliver: skip=${rendered.skip} delivery=${rendered.delivery !== undefined}, fallthrough\n`)
-            return "fallthrough"
-          }
+          if (rendered.skip || rendered.delivery === undefined) return "fallthrough"
 
           const messageId = rendered.delivery.id
           const blocks: readonly { type: "text"; text: string }[] = [
@@ -4078,7 +4073,6 @@ export async function runEnvoyChannelServer(): Promise<void> {
             signal: booting.signal,
           })
           activeTurnDeliveries.set(replyKey, { delivery, conversation: identity.id })
-          serverStderr(`envoy-channel: launcher deliver: turn request for ${messageId}\n`)
           void delivery.request()
           return promise
         })
