@@ -924,7 +924,8 @@ var (
 	// (requestKeyLogin).
 	ContinuationOfAnotherCaller = Condition{"continuation of another caller"}
 	// ContinuationOfOtherFilters is a page_token whose continuation's filter digest is not the
-	// request's: another filter value, another option moved, or one key's values in another order.
+	// request's: another filter value, another option moved or include, or one key's values in
+	// another order.
 	ContinuationOfOtherFilters = Condition{"continuation of other filters"}
 )
 
