@@ -8,7 +8,8 @@ body: |-
   projects is known and none of them is private. The login also loses the merge bot's groups and queue reads,
   which list pull requests of many projects in one row, the events that copy such a group, and the stored
   issue claims of pull requests. A pull request that an issue has just claimed, and every row about it, is
-  missing until Dispatch has worked out who may read it.
+  missing until Dispatch has worked out who may read it. An agent is missing from the followers of a question
+  where it wrote the question, or a comment on it, for a private project.
 time: 2026-12-28T00:20:00Z
 custom:
   Issue: INFRA-10022

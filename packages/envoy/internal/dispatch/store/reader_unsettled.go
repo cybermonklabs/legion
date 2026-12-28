@@ -38,8 +38,7 @@ func takenFrom(tables []string) func(RowSecurityParent) bool {
 // unsettledSQL renders dispatch_unsettled for each of the tables that take keys from the claims of a pull request. It
 // says whether the claims of one row's pull request have changed and its keys do not hold the change yet. The marks and
 // the tables between are closed to the read login, so the functions run as their owner. Each answers yes or no for one
-// row, since the login can call it too: a list would name the repositories of hidden projects. The dump login may call them
-// while an older grants Job leaves it the limited role: Postgres asks for that right even where the policy lets it through.
+// row, since the login can call it too: a list would name the repositories of hidden projects.
 func (l RowSecurityList) unsettledSQL() string {
 	const header = "language plpgsql stable parallel safe security definer set search_path = pg_catalog, public, pg_temp as $$\nbegin\n\treturn "
 	var sql strings.Builder
@@ -64,12 +63,7 @@ func (l RowSecurityList) unsettledSQL() string {
 		fmt.Fprintf(&sql, "create or replace function public.dispatch_unsettled(t %s) returns boolean\n%s%s;\nend $$;\n",
 			row, header, strings.Join(slices.Compact(held), "\n\t\tor "))
 	}
-	all := strings.Join(functions, ", ")
-	fmt.Fprintf(&sql, "revoke all on function %s from public;\ndo $grants$ begin\n", all)
-	for _, login := range []string{readRole, readDumpRole} {
-		fmt.Fprintf(&sql, "\tif pg_catalog.to_regrole('%[1]s') is not null then\n\t\tgrant execute on function %[2]s to %[1]s;\n\tend if;\n", login, all)
-	}
-	sql.WriteString("end $grants$;\n")
+	sql.WriteString(readerFunctionGrants(functions...))
 	return sql.String()
 }
 

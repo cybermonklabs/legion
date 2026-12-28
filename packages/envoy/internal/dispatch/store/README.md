@@ -321,6 +321,11 @@ The marks and some of the tables between are closed to the role, so it asks the 
 They answer yes or no, because the role can call them by itself and a list would name repositories of private projects.
 Each function depends on its table's row type: a migration that drops such a table drops the function first.
 
+An agent that writes a question, or a comment on it, follows the question from that moment, so its follow says who wrote it.
+The role reads no follow of an agent that wrote there with the credential of a project that is not public, also where the agent itself is of a public one (`reader_followers.go`): neither its row in `ask_followers` nor the link in `graph_tuples`, and so no edge of `graph_edges`.
+The role may read no writer, so it asks the owner-run function `dispatch_follower_shown`.
+That says no for an agent that never followed too, so a call tells nothing about a writer.
+
 Who wrote an event stays readable in the view `events_reader`, which leaves an agent's id empty unless a project of that agent is known and none of them is private.
 `TestTheReadLoginReadsNoHiddenAgent` writes the words of a private project and of its agent into each of these columns, on rows of a public project, and reads as the login every column that the login may read.
 It names each column that it did not reach, and `TestEveryColumnOfTheReadLoginIsJudged` names each new text column that nobody has judged: close a column that can hold such a name, and add any other to `readerOtherText` in the test.

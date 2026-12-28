@@ -42,6 +42,9 @@ func readLoginSQL(classes RowSecurityList, tables []string) (string, error) {
 	if keyed := classes.claimKeyed(); slices.ContainsFunc(tables, func(name string) bool { return slices.Contains(keyed, name) }) {
 		sql.WriteString(classes.unsettledSQL())
 	}
+	if slices.Contains(tables, "ask_followers") || slices.Contains(tables, "graph_tuples") {
+		sql.WriteString(readerFollowersSQL())
+	}
 	var withheld []string
 	for _, name := range tables {
 		table, ok := classes[name]
@@ -163,7 +166,7 @@ func readerPredicate(classes RowSecurityList, name, alias string) (string, error
 	}
 	return predicate + readerKeyPredicate(table, ruled, projects, column) + readerKeptPredicate(ruled, column) +
 		readerAgentPredicate(ruled, projects, column) + readerPostPredicate(ruled, projects, column) +
-		classes.readerSettledPredicate(ruled, relation, column), nil
+		classes.readerSettledPredicate(ruled, relation, column) + readerFollowerPredicate(ruled, column), nil
 }
 
 // checkReadLoginRules refuses with ErrKeysNotHeld while a table that ReadLoginSQL rules has no rule for the read login, or
