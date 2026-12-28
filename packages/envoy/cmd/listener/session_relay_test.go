@@ -3001,25 +3001,27 @@ func TestATermThatComesBackRestartsASessionOnlyOnceItsStoppedRunHandedBack(t *te
 			t.Fatalf("the new term sent seq %d as delivery %s, want its first from the consumer it created again: %v", frame.seq, delivered, sent)
 		}
 	}
-	t.Run("the loop tick forgets returned runs but keeps unfinished handovers", func(t *testing.T) {
+	t.Run("the loop tick forgets returned runs but keeps unfinished handovers and those that left a request", func(t *testing.T) {
 		t.Parallel()
 		synctest.Test(t, func(t *testing.T) {
 			ctx, cancel := context.WithCancelCause(context.Background())
 			defer cancel(relayCancelListenerStopping)
-			returned, handingBack := make(chan struct{}), make(chan struct{})
-			close(returned)
+			returned, handingBack := &relayRun{done: make(chan struct{})}, &relayRun{done: make(chan struct{})}
+			leftRequest := &relayRun{done: returned.done, requestLeft: time.Now().Add(relayPruneInterval + relayPruneInterval/2)}
+			close(returned.done)
 			relays := &sessionRelays{
 				ctx:      ctx,
 				delivery: &sessionDelivery{},
 				sessions: rig.harness.sessions,
 				loopDone: make(chan struct{}),
 				wake:     make(chan struct{}, 1),
-				stopped: map[string]<-chan struct{}{
+				stopped: map[string]*relayRun{
 					"ses_returned":     returned,
 					"ses_handing_back": handingBack,
+					"ses_left_request": leftRequest,
 				},
 			}
-			stoppedRuns := func() map[string]<-chan struct{} {
+			stoppedRuns := func() map[string]*relayRun {
 				synctest.Wait()
 				stopped := maps.Clone(relays.stopped)
 				relays.wake <- struct{}{}
@@ -3029,21 +3031,21 @@ func TestATermThatComesBackRestartsASessionOnlyOnceItsStoppedRunHandedBack(t *te
 			go relays.loop()
 			synctest.Wait()
 			<-time.After(relayPruneInterval - time.Nanosecond)
-			if stopped := stoppedRuns(); len(stopped) != 2 {
-				t.Fatalf("before its prune tick the loop retained %d stopped runs, want both", len(stopped))
+			if stopped := stoppedRuns(); len(stopped) != 3 {
+				t.Fatalf("before its prune tick the loop retained %d stopped runs, want all three", len(stopped))
 			}
 			<-time.After(time.Nanosecond)
 			stopped := stoppedRuns()
 			if _, kept := stopped["ses_returned"]; kept {
 				t.Fatal("the loop's prune tick retained a returned run")
 			}
-			if stopped["ses_handing_back"] != handingBack || len(stopped) != 1 {
-				t.Fatalf("the loop's prune tick retained %d runs, want only the unfinished handover", len(stopped))
+			if stopped["ses_handing_back"] != handingBack || stopped["ses_left_request"] != leftRequest || len(stopped) != 2 {
+				t.Fatalf("the loop's prune tick retained %d runs, want the unfinished handover and the run whose request can still wait", len(stopped))
 			}
-			close(handingBack)
+			close(handingBack.done)
 			<-time.After(relayPruneInterval)
 			if stopped := stoppedRuns(); len(stopped) != 0 {
-				t.Fatalf("the next prune tick retained %d runs after every handover returned", len(stopped))
+				t.Fatalf("the next prune tick retained %d runs after every handover returned and the left request's time ended", len(stopped))
 			}
 			cancel(relayCancelListenerStopping)
 			<-relays.loopDone

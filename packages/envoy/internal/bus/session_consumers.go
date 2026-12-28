@@ -237,6 +237,9 @@ func (s *SessionConsumers) SetPullObserver(observer PullObserver) {
 	s.pullObserver = observer
 }
 
+// PullExpires is how long the server holds a pull request.
+func (s *SessionConsumers) PullExpires() time.Duration { return s.pullExpires }
+
 func (s *SessionConsumers) SetAckWait(wait time.Duration) { s.ackWait = wait }
 
 func (s *SessionConsumers) SetBeforeNextPull(hold func(sessionID string)) {

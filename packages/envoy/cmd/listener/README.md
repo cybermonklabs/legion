@@ -207,6 +207,7 @@ it fails with messages missing on v2.10.29.
   Where nothing awaits an ack at the take-over, the new relay pulls beside that request, and the request can take the session's next message, or a later one while it lasts.
   A message it took comes back only after the consumer's ack wait (60 s, `bus.SessionConsumerAckWait`), so the session gets it that late, and behind later ones.
   A pod that is killed or stops closes its connection, which ends its requests.
+  A pod that takes its own lease back after such a loss drops the requests that its earlier term left on the consumers, before it pulls (`sessionRelays.mayMeetOwnRequest`).
 
 - **Subscription evidence and a clean stop after a hard one.**
   `subscribed` is written by an immediate renewal only after the server has accepted this holder's subscription.

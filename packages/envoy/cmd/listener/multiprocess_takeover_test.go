@@ -22,6 +22,55 @@ import (
 
 var standbyWatch = flag.Duration("standbywatch", 0, "keep a production listener in standby for this duration before takeover (0 disables)")
 
+// One pod's link freezes until its lease lapses, and then the pod's ends of its connections are gone,
+// as behind a gateway that lost its table. The server still holds its ends, with the pull requests of
+// the relays on them. The relays of the pod's next term must not leave an idle session's next message
+// to such a request, which would bring it back only once the consumer's ack wait has passed.
+func TestOnePodDeliversInTimeAfterALostLink(t *testing.T) {
+	uri := mpNATS(t)
+	link := testnats.StartProxy(t, mpServerURL(t, uri))
+	pod := mpStartPodAt(t, cmdtest.Build(t, "envoy-listener"), uri, link.URL(), "pod-a")
+	mpWaitActive(t, pod, 30*time.Second)
+	serving := mpStartNATSSessions(t, uri)
+	publisher := mpConnectPublisher(t, uri)
+	var sessions []string
+	for i := range 5 {
+		sessions = append(sessions, fmt.Sprintf("ses_mp_lost_link_%d", i))
+		pod.registerNATS(t, serving, sessions[i])
+		publisher.mustPublish(t, sessions[i])
+	}
+	pulled := func() (sessions map[string]int) {
+		sessions = map[string]int{}
+		for _, pull := range link.Traffic().PullRequests {
+			sessions[pull.Subject] = pull.Conn
+		}
+		return sessions
+	}
+
+	publisher.quiesce(t, serving, link.Freeze)
+	before := pulled()
+	mpEventually(t, 30*time.Second, "the frozen pod's term to end", func() bool {
+		return lineWith(pod.Output.String(), "session relays follow the receive-term election", `"relaying":false`) != ""
+	})
+	link.ForgetClients()
+	link.Restore()
+	mpEventually(t, 30*time.Second, "the relays of the pod's next term to pull on a new connection", func() bool {
+		after := pulled()
+		for subject, conn := range before {
+			if after[subject] == conn {
+				return false
+			}
+		}
+		return len(before) == len(sessions)
+	})
+
+	var messages []mpMessage
+	for _, sessionID := range sessions {
+		messages = append(messages, publisher.mustPublish(t, sessionID))
+	}
+	serving.awaitAll(t, messages, mpHardBound)
+}
+
 // A short drop: the active pod's link is cut for 2 s, under the lease's 5 s. It reconnects and
 // renews in time, so it stays the machine's active pod and the standby never delivers: every
 // message reaches its session exactly once and within 10 s of its publish, and the standby never

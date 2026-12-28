@@ -263,7 +263,7 @@ type sessionRelays struct {
 	beforeGapSettle      func(sessionID string, why relayCancelReason, revision uint64)
 
 	relays            map[string]*relayRun
-	stopped           map[string]<-chan struct{}
+	stopped           map[string]*relayRun
 	listed            map[string]*jetstream.ConsumerInfo
 	listedAt          uint64
 	gain              *bindEvidence
@@ -594,6 +594,7 @@ type relayRun struct {
 	outstanding       map[string]*relayFrame
 	unanswered        []*relayFrame
 	lost              *bus.SessionPull
+	requestLeft       time.Time
 	connLost          error
 	connLostOnMain    bool
 	missingUntil      time.Time
@@ -864,7 +865,7 @@ func startSessionRelays(delivery *sessionDelivery, cfg listenerDeliveryHandlerCo
 		events:            map[string]relayNotice{},
 		wake:              make(chan struct{}, 1),
 		relays:            map[string]*relayRun{},
-		stopped:           map[string]<-chan struct{}{},
+		stopped:           map[string]*relayRun{},
 		restarts:          make(chan struct{}, relayRestartLimit),
 		frames:            map[string]*relayFrame{},
 		noticeFrames:      map[string]string{},
@@ -1179,18 +1180,24 @@ func (m *sessionRelays) stopAll(reason relayCancelReason) {
 func (m *sessionRelays) stopRun(sessionID string, run *relayRun, reason relayCancelReason) relayCancelReason {
 	ended := run.stop(m.ctx, reason)
 	delete(m.relays, sessionID)
-	m.stopped[sessionID] = run.done
+	m.stopped[sessionID] = run
 	return ended
 }
 
 func (m *sessionRelays) pruneStopped() {
-	for sessionID, done := range m.stopped {
-		select {
-		case <-done:
+	for sessionID, run := range m.stopped {
+		if run.ended() && !m.mayMeetOwnRequest(run) {
 			delete(m.stopped, sessionID)
-		default:
 		}
 	}
+}
+
+// mayMeetOwnRequest says whether a pull request that a run of this listener could not take back can
+// still wait on the session's consumer. The run that sent it notes until when (handOver), each later
+// run of the session takes that over (start), and it goes with a restart that worked. It says nothing
+// of another listener's request.
+func (m *sessionRelays) mayMeetOwnRequest(run *relayRun) bool {
+	return m.clk().Now().Before(run.requestLeft)
 }
 
 func (m *sessionRelays) takeOwnershipState() (lost, owned bool, evidence *bindEvidence) {
@@ -1335,10 +1342,10 @@ func (m *sessionRelays) listConsumers() (map[string]*jetstream.ConsumerInfo, boo
 }
 
 func (m *sessionRelays) start(sessionID string, entry session.SessionEntry, revision uint64, previous *relayRun, cause relayStartCause, replaced runReplacedCause) {
-	waitFor := m.stopped[sessionID]
+	before := m.stopped[sessionID]
 	delete(m.stopped, sessionID)
 	if previous != nil {
-		waitFor = previous.done
+		before = previous
 	}
 	ctx, cancel := context.WithCancelCause(m.ctx)
 	m.runStarts++
@@ -1359,8 +1366,9 @@ func (m *sessionRelays) start(sessionID string, entry session.SessionEntry, revi
 	m.relays[sessionID] = run
 	m.runs.Go(func() {
 		defer close(run.done)
-		if waitFor != nil {
-			<-waitFor
+		if before != nil {
+			<-before.done
+			run.requestLeft = before.requestLeft
 		}
 		cause := m.relay(ctx, run)
 		if ended := run.endCause(ctx); ended != relayCancelUnknown {
@@ -1513,7 +1521,8 @@ func (m *sessionRelays) relay(ctx context.Context, run *relayRun) relayCancelRea
 // neither while the relay waits for the connection to come back (relay), and a registration of
 // the session takes the lock at once.
 //
-// The restart that follows a pull of the run that itself ended (relayRun.lost) keeps the consumer
+// The restart that follows a pull of the run that itself ended (relayRun.lost), or a pull that an
+// earlier run of the session could not take back (mayMeetOwnRequest), keeps the consumer
 // only when the server reports no waiting pull request for it
 // (bus.SessionConsumers.RestartAtFloorDroppingRequests), and otherwise creates it again at its
 // floor: a pull lost with its connection can leave the server a request that the old connection's
@@ -1569,8 +1578,9 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	if observeRelayBeforeRestart(ctx, sessionID) && ctx.Err() != nil {
 		return bus.SessionConsumerStart{}, nil, relayEnded
 	}
-	if listed := run.listed; listed != nil {
-		run.listed = nil
+	listed := run.listed
+	run.listed = nil
+	if listed != nil && (listed.NumWaiting == 0 || !m.mayMeetOwnRequest(run)) {
 		run.attemptedAt.Store(run.listedAt)
 		unlock := m.delivery.locks.lock(sessionID)
 		run.lockedAt, run.sentFrame = m.clk().Now(), false
@@ -1588,7 +1598,7 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 		}
 		unlock()
 		if err == nil && kept {
-			run.consumerName, run.consumerCreated, run.filter = start.Name, start.CreatedAt, filter
+			run.consumerName, run.consumerCreated, run.filter, run.requestLeft = start.Name, start.CreatedAt, filter, time.Time{}
 			m.consumerCounts().started(sessionID, start)
 			m.relayStarted(run, start)
 			if observeRelayAfterRestart(ctx, sessionID, observedBoundaryOf(start, true)) && ctx.Err() != nil {
@@ -1641,7 +1651,7 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 		return m.storedFilterFailed(run, read, err)
 	}
 	var start bus.SessionConsumerStart
-	if run.lost != nil || !run.missingUntil.IsZero() {
+	if run.lost != nil || !run.missingUntil.IsZero() || m.mayMeetOwnRequest(run) {
 		start, err = m.delivery.consumers.RestartAtFloorDroppingRequests(locked, sessionID, filter)
 	} else {
 		start, err = m.delivery.consumers.RestartAtFloor(locked, sessionID, filter)
@@ -1668,7 +1678,7 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 		return bus.SessionConsumerStart{}, nil, relayRetry
 	}
 	if err == nil {
-		run.consumerName, run.consumerCreated, run.filter = start.Name, start.CreatedAt, filter
+		run.consumerName, run.consumerCreated, run.filter, run.requestLeft = start.Name, start.CreatedAt, filter, time.Time{}
 		m.consumerCounts().started(sessionID, start)
 		m.relayStarted(run, start)
 		if observeRelayAfterRestart(ctx, sessionID, observedBoundaryOf(start, false)) && ctx.Err() != nil {
@@ -2468,6 +2478,9 @@ func (m *sessionRelays) handOver(run *relayRun, pull *bus.SessionPull, reason re
 	returned, err := m.release(run)
 	fromPull, pullErr := pull.Release(m.handOverCtx)
 	returned += fromPull
+	if pull.MayLeaveRequest() {
+		run.requestLeft = m.clk().Now().Add(m.delivery.consumers.PullExpires())
+	}
 	whole, failed := relayHandOverLines(reason)
 	if err := errors.Join(err, pullErr); err != nil {
 		m.logger.Warn(failed,
