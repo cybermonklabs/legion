@@ -218,9 +218,6 @@ type Reconciler struct {
 	// Pace is the pause a pass leaves between two requests to GitHub (RequestPace). Zero waits for
 	// nothing.
 	Pace time.Duration
-	// VerifyEvery is the verify loop's period, VerifyInterval where zero. It counts from the start of
-	// a pass, and from its end only where the pass reached its deadline.
-	VerifyEvery time.Duration
 	// PassTimeout is how long one pass may run, and the period its windows count in: the heads'
 	// and the rollups' shares of the pass, the recent CI-results window's reach back and how long
 	// the process counts as serving after a pass (serve). Its caller sets it to its loop's own
@@ -256,6 +253,7 @@ type Reconciler struct {
 	// on, since both can be inside a lease at once. Nil answers with no lease, which is a test's
 	// Reconciler.
 	VerifyLeases duty.Leases
+	VerifyEvery  time.Duration
 	// CIResults is the reader of CI-results runs a pass reads each run an event missed with
 	// (readCIResultsRuns), on GitHub, this Reconciler's own client. The pass lists the runs of each
 	// project's default repository, and asks which projects default to it. Nil reads no run, which
