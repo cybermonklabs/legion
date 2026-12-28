@@ -68,6 +68,7 @@ skip_release() {
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 commit=$(git rev-parse --verify 'HEAD^{commit}')
+# A historical bare tag can reserve a name but never decides which changes shipped.
 remote_tags=$(git ls-remote --tags --refs origin "refs/tags/$prefix*")
 declare -A tag_objects=()
 while IFS=$'\t' read -r object ref; do
@@ -190,6 +191,8 @@ else
     [[ $highest_merged != "$version" && $(printf '%s\n' "$highest_merged" "$version" | sort -V | tail -n 1) == "$highest_merged" ]]; then
     version=${highest_merged%.*}.$((${highest_merged##*.} + 1))
   fi
+  # An interrupted publish may reserve an npm version without publishing a GitHub
+  # release. Leave the notes boundary alone, but never assign that version to new bytes.
   for name in "${npm_packages[@]}"; do
     if latest=$(npm view --json --prefer-online "$name" version); then
       latest=$(jq -er 'strings' <<< "$latest")
