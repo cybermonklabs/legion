@@ -408,22 +408,42 @@ func TestAMissingAnswerStartsTheAgentOnlyAfterTheSecondLook(t *testing.T) {
 	}
 }
 
-func TestAfterALossOfTheStoreEachMarkIsWrittenAnewBeforeComplete(t *testing.T) {
+func TestInAnotherStoreEachMarkIsWrittenAnewBeforeComplete(t *testing.T) {
+	for _, isEmpty := range []bool{true, false} {
+		begins(t, nil, func(r *rig) {
+			r.freezes()
+			before := r.mark()
+			r.after(time.Minute)
+			r.hub.mu.Lock()
+			r.store, r.writes = "two", nil
+			if isEmpty {
+				delete(r.values, keyOf(native.MarkKindMark, session))
+				delete(r.values, keyOf(native.MarkKindComplete, ""))
+			}
+			r.hub.mu.Unlock()
+			r.after(markowner.PassEvery)
+			require.Equal(r, []string{"mark of a1 in two", "complete in two", "record names two"}, r.writes)
+			require.NotEqual(r, before.ID, r.mark().ID)
+			require.Equal(r, before.At, r.mark().At, "the time of the suspend")
+			require.Equal(r, marks.AgentStarting, r.record.get().State)
+			require.Equal(r, []string{"mark: lost, and written again"}, r.record.whys)
+		})
+	}
+}
+
+func TestALostMarkOfAnAgentThatStillWorksIsWrittenAgainWithItsTime(t *testing.T) {
 	begins(t, nil, func(r *rig) {
-		r.freezes()
+		r.suspends()
+		r.answers(native.MarkKindMail, native.Answer{ID: r.mark().ID, State: native.AnswerStateNone})
 		before := r.mark()
-		r.after(time.Minute)
-		r.hub.mu.Lock()
-		r.store, r.writes = "two", nil
-		delete(r.values, keyOf(native.MarkKindMark, session))
-		delete(r.values, keyOf(native.MarkKindComplete, ""))
-		r.hub.mu.Unlock()
+		r.loses(native.MarkKindMark)
 		r.after(markowner.PassEvery)
-		require.Equal(r, []string{"mark of a1 in two", "complete in two", "record names two"}, r.writes)
+		require.Equal(r, before.At, r.mark().At)
 		require.NotEqual(r, before.ID, r.mark().ID)
-		require.Equal(r, before.At, r.mark().At, "the time of the suspend")
-		require.Equal(r, marks.AgentStarting, r.record.get().State)
-		require.Equal(r, []string{"mark: lost, and written again"}, r.record.whys)
+		agent := r.record.get()
+		require.Equal(r, marks.AgentSuspending, agent.State)
+		require.Equal(r, r.mark().ID, agent.MarkID)
+		require.Nil(r, agent.Mail.Data, "an answer to the lost mark")
 	})
 }
 
