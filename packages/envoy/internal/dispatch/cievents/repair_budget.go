@@ -427,9 +427,6 @@ func (r *installationReads) permit(ctx context.Context, attempt githubapp.Reques
 	}
 	// The transport sends as soon as the permit answers, so a hold another request recorded while
 	// this one read its window or GitHub's count refuses it here.
-	if err := held(); err != nil {
-		return nil, err
-	}
 	if !r.unsettled.admit(key, w, since, now) {
 		r.stopped.Store(true)
 		return nil, errAtCeiling
