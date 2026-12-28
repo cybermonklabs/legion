@@ -3,12 +3,15 @@ package api
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/multitracer"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -103,16 +106,25 @@ func writeBesideALockedTable(t *testing.T, database *store.Store, key searchItem
 func startSearchItemsWorker(t *testing.T, database *store.Store) {
 	t.Helper()
 	wake := hubtest.Wakes(t, database, EventsChannel)[0]
-	ctx, stop := context.WithCancel(context.Background())
+	runUntilStopped(t, database, func(ctx context.Context, database *store.Store) {
+		RunSearchItemsWorker(ctx, database, wake)
+	})
+}
+
+func runUntilStopped(t *testing.T, database *store.Store, run func(context.Context, *store.Store)) (stop func()) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		RunSearchItemsWorker(ctx, database, wake)
+		run(ctx, database)
 	}()
-	testcleanup.Add(t, func() {
-		stop()
+	stop = func() {
+		cancel()
 		<-stopped
-	})
+	}
+	testcleanup.Add(t, stop)
+	return stop
 }
 
 func runWokenLoop(t *testing.T, build func(ctx context.Context) duty.WokenLoop) *dutytest.Run {
@@ -237,7 +249,7 @@ func TestAQueueWriteWithNoEventWakesTheWorker(t *testing.T) {
 // statement it sends and gives up a wait on a lock after 2 s, on a wake the test signals as the
 // listener hub does, and on a fake clock. Its boot pass finds the queue empty, sends one statement
 // and ends in a rest, holding no timer. An hour on its clock then sends nothing. Another
-// transaction then takes the lock every batch takes first (store's lockSearchItemsQuery), and a
+// transaction then takes the lock a batch takes before it reads (store's lockSearchItemsQuery), and a
 // wake runs one pass, which sends one statement and ends in a rest: a pass that waited on the lock
 // would fail at the lock_timeout and arm the worker's retry.
 //
@@ -309,6 +321,56 @@ func TestAWorkerPassDrainsRowsOneFullBatchCannotWrite(t *testing.T) {
 	}
 	if queued != 0 || written != rows {
 		t.Errorf("after one pass the queue holds %d rows and search_items %d comments, want 0 and %d", queued, written, rows)
+	}
+}
+
+// A row that the time limit ends even alone fails the worker's pass and moves behind the others, so
+// the next pass writes them. The batch still holds the worker's lease when it sends the move, so no
+// other process's worker takes the row first.
+//
+// Negative control: a batch that tries for the lease inside its savepoint has given it back by then,
+// since the savepoint is rolled back before the move.
+func TestAWorkerPassMovesARowItCannotWriteBehindTheOthers(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database := storetest.Open(t)
+	seedSearchItemsParent(t, database)
+	drainSearchItems(t, ctx, database)
+	searchItemsCommit(t, database, "queue a comment that cannot be written and two behind it", []searchItemsStatement{
+		searchItemsSQL(`create function slow_search_item() returns trigger language plpgsql as 'begin perform pg_sleep(60); return new; end'`),
+		searchItemsSQL(`create trigger slow_search_item before insert on search_items for each row when (new.text = 'slow') execute function slow_search_item()`),
+		searchItemsSQL(`insert into comments (issue_key, author, body)
+			select 'SRCH-1', $1, body from unnest('{slow,first,second}'::text[]) with ordinality as c (body, n) order by n`, searchItemsAuthorJSON),
+	})
+	var leaseAtMove []bool
+	worker := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		config.ConnConfig.RuntimeParams["statement_timeout"] = "500ms"
+		config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, searchWorkerSent(func(sql string) {
+			if !strings.HasPrefix(sql, "update search_items_queue set id = default") {
+				return
+			}
+			held, err := duty.LeaseHeld(ctx, database.Pool, "search-items-worker")
+			if err != nil {
+				t.Errorf("read the worker's lease as the batch moves its row: %v", err)
+			}
+			leaseAtMove = append(leaseAtMove, held)
+		}))
+	})
+	for pass, want := range [][]string{{"first", "second", "slow"}, {"slow"}} {
+		if drain := drainSearchItemsQueue(ctx, worker); drain != searchItemsDrainFailed {
+			t.Errorf("pass %d over a row that cannot be written ended %d, want it failed (%d)", pass+1, drain, searchItemsDrainFailed)
+		}
+		var queued []string
+		if err := database.Pool.QueryRow(ctx, `select coalesce(array_agg(c.body order by q.id), '{}')
+			from search_items_queue q join comments c on c.id::text = q.item_id`).Scan(&queued); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(queued, want) {
+			t.Fatalf("pass %d left the queue %v, want %v", pass+1, queued, want)
+		}
+	}
+	if !slices.Equal(leaseAtMove, []bool{true, true}) {
+		t.Errorf("another connection read the worker's lease as held %v when each pass moved the row, want it held at both", leaseAtMove)
 	}
 }
 
