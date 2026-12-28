@@ -583,11 +583,11 @@ func TestAgentStreamHistoryWritesNothingToPostgres(t *testing.T) {
 // row's drive names, and the refresh's claim of the connection and the rotated pair it writes
 // (refreshClaim, refreshedPair), so a refresh that wrote nothing fails the row.
 //
-// The rows are dealt, in the table's order, to two worlds (driveWorlds says why two), each a
-// seeded store, a server and a tracer of its own (newDriveWorld). The worlds run at once, beside
-// each other inside the test's own -parallel slot, and each sends its rows one after another, so
-// a window reads its own world's pool alone and holds no statement of a row another world sends
-// beside it.
+// The rows are dealt, in the table's order, to driveWorlds worlds (driveWorlds says why so many),
+// each a seeded store, a server and a tracer of its own (newDriveWorld). The worlds run at once,
+// beside each other inside the test's own -parallel slot, and each sends its rows one after
+// another, so a window reads its own world's pool alone and holds no statement of a row another
+// world sends beside it. The rows the worlds drove are held to the rows the table reads.
 // Statements between windows are checked too. Each world finishes with a two-second observation
 // after its last row, so an unregistered worker cannot escape by writing between requests or
 // after the last response. Such a failure may name the following row or the end of the world,
@@ -613,6 +613,7 @@ func TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter(t *testing
 	t.Parallel()
 	rows, drives := drivenRows(t, readWritesNothing)
 	worlds := max(1, min(len(rows), driveWorlds))
+	driven := make([]int, worlds)
 	t.Run("worlds", func(t *testing.T) {
 		var running sync.WaitGroup
 		for first := range worlds {
@@ -636,14 +637,26 @@ func TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter(t *testing
 					}
 					t.Logf("drove %d read rows in %d read-only windows holding %d statements; their writes: %s; the rows whose read-only request stored a tree: %v",
 						tally.rows, tally.windows, tally.statements, strings.Join(writes, ", "), tally.treesStored)
+					driven[first] = tally.rows
 				})
 			})
 		}
 		running.Wait()
 	})
+	total := 0
+	for _, count := range driven {
+		total += count
+	}
+	if total != len(rows) {
+		t.Fatalf("the %d worlds drove %d read rows, want every one of the %d the table reads", worlds, total, len(rows))
+	}
+	t.Logf("the %d worlds drove every one of the %d read rows", worlds, len(rows))
 }
 
-const driveWorlds = 2
+// driveWorlds is how many worlds the read rows are dealt to. A world's store, server, seed and
+// two observation windows take the same time however few rows it drives, and the rows take the
+// rest, so the test reads its slowest world: more worlds shorten it until that setup dominates.
+const driveWorlds = 5
 
 func (w *driveWorld) calibrate(t *testing.T) {
 	t.Helper()

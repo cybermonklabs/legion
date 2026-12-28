@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -10,6 +11,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -391,8 +393,13 @@ func leakedFields(body string, markers []string, call sightCall) []string {
 //     member's answer there for a leak, so reading HIDDEN would prove nothing of it.
 //
 // The rows walked and the test hooks left out are held to the rows the server mounts.
-func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
-	t.Parallel()
+//
+// walkSightPart walks the rows of one part. The test deals the rows, in the order the server lists
+// them, to sightWalkParts parts that run at once, each on a server, a database and a fixture of its
+// own, seeded as above: no walked write is admitted, so no row's answer depends on the rows walked
+// before it. Every part's server must list the same rows; the rows walked, the test hooks left out,
+// the blind rows and the report rows walked are summed over the parts.
+func walkSightPart(t *testing.T, part int) sightWalkTally {
 	tour := newRouteTour(t)
 	var seenChild, reportIssue string
 	f := sightFixtureOn(t, sightTourRig(tour), func(f *sightFixture) {
@@ -434,7 +441,11 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 	waiting.issue = f.seenWaiting
 	child := f.seen
 	child.issue = seenChild
-	for _, route := range f.rig.served.routes() {
+	routes := f.rig.served.routes()
+	for at, route := range routes {
+		if at%sightWalkParts != part {
+			continue
+		}
 		name := route.Method + " " + route.Pattern
 		if strings.Contains(route.Pattern, "~test") || strings.Contains(route.Pattern, "/_test") {
 			hooks++
@@ -578,6 +589,63 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 				}
 			}
 		}
+	}
+	rows := make([]string, 0, len(routes))
+	for _, route := range routes {
+		rows = append(rows, route.Method+" "+route.Pattern)
+	}
+	t.Logf("part %d of %d walked %d rows and left out %d test hooks", part+1, sightWalkParts, walked, hooks)
+	return sightWalkTally{rows: rows, mounted: mounted, walked: walked, hooks: hooks, blind: blind, unheld: unheld, unwalkedReports: reportPaths, done: true}
+}
+
+// sightWalkParts is how many parts the sight walk deals its rows to.
+const sightWalkParts = 5
+
+// sightWalkTally is what one part of the sight walk counted: every row its server lists and how
+// many it mounts, the rows it walked, the test hooks it left out, its blind rows, the rows no
+// statement holds yet, and the report rows it did not walk.
+type sightWalkTally struct {
+	rows                 []string
+	mounted              int
+	walked, hooks, blind int
+	unheld               map[string]bool
+	unwalkedReports      map[string]string
+	done                 bool
+}
+
+// TestTheMountedServerHoldsAHiddenViewerOnEveryRow runs the parts of the sight walk at once
+// (walkSightPart says what each walks) and holds their sums to the rows the server mounts.
+func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
+	t.Parallel()
+	parts := make([]sightWalkTally, sightWalkParts)
+	t.Run("parts", func(t *testing.T) {
+		var running sync.WaitGroup
+		for part := range sightWalkParts {
+			running.Go(func() {
+				t.Run(fmt.Sprintf("part %d of %d", part+1, sightWalkParts), func(t *testing.T) {
+					parts[part] = walkSightPart(t, part)
+				})
+			})
+		}
+		running.Wait()
+	})
+	mounted, walked, hooks, blind := parts[0].mounted, 0, 0, 0
+	unheld := map[string]bool{}
+	reportPaths := maps.Clone(parts[0].unwalkedReports)
+	for part, tally := range parts {
+		if !tally.done {
+			t.Fatalf("part %d of %d did not finish its walk", part+1, sightWalkParts)
+		}
+		if !slices.Equal(tally.rows, parts[0].rows) || tally.mounted != mounted {
+			t.Fatalf("part %d's server lists %d rows and mounts %d, part 1's lists %d and mounts %d: want one server",
+				part+1, len(tally.rows), tally.mounted, len(parts[0].rows), mounted)
+		}
+		walked, hooks, blind = walked+tally.walked, hooks+tally.hooks, blind+tally.blind
+		maps.Copy(unheld, tally.unheld)
+		maps.DeleteFunc(reportPaths, func(name, _ string) bool {
+			_, unwalked := tally.unwalkedReports[name]
+			return !unwalked
+		})
 	}
 	if len(reportPaths) != 0 {
 		t.Errorf("the sight walk missed report routes %v", reportPaths)
