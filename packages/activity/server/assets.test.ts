@@ -76,3 +76,57 @@ test("serves the plain file of an asset that the build did not compress", async 
   expect(response.headers.get("content-encoding")).toBeNull();
   expect(await response.text()).toBe("wOF2");
 });
+
+// A page's first read waits until the bundle has loaded and run, which on a phone takes more than a
+// second. The page's HTML answer names that read in a preload header, so the browser sends it at
+// once. An address the server cannot read as the page will reads it gets no header, as a preload
+// the page does not use costs the server a second read.
+test.each([
+  {
+    address: "/experiment?experiment=linux-exp-vlx-x86-02&hours=168",
+    link: "</api/experiment?hours=168&experiment=linux-exp-vlx-x86-02>; rel=preload; as=fetch; crossorigin",
+  },
+  {
+    address: "/experiment?hours=24",
+    link: "</api/experiment/list?hours=24&scope=all>; rel=preload; as=fetch; crossorigin",
+  },
+  {
+    address: "/timeline?experiment=linux-exp-vlx-x86-02&hours=24",
+    link: "</api/timeline?hours=24&experiment=linux-exp-vlx-x86-02>; rel=preload; as=fetch; crossorigin",
+  },
+  {
+    address: "/timeline?root=DEMO-3&from=2025-01-01T00:00:00Z&to=2025-01-02T00:00:00Z",
+    link: "</api/timeline?from=2025-01-01T00%3A00%3A00.000Z&to=2025-01-02T00%3A00%3A00.000Z&root=DEMO-3>; rel=preload; as=fetch; crossorigin",
+  },
+  { address: "/", link: "</api/overview?hours=24&scope=all>; rel=preload; as=fetch; crossorigin" },
+  // The Experiment page rounds a window of UTC bounds to whole hours before it reads.
+  {
+    address: "/experiment?experiment=a&from=2025-01-01T00:30:00Z&to=2025-01-02T00:00:00Z",
+    link: null,
+  },
+  // A page parameter changes the read; only the page knows how.
+  { address: "/?scope=all&since=2026-12-23T09:00:00.000Z", link: null },
+  { address: "/pulls?scope=all", link: null },
+  { address: "/timeline?hours=12", link: null },
+  { address: "/timeline?hours=24&hours=168", link: null },
+])("the page at $address preloads $link", async ({ address, link }) => {
+  const root = await directory();
+  await Bun.write(join(root, "site/index.html"), "<!doctype html><title>Activity</title>");
+  const get = serveAssets(join(root, "site"));
+  const url = new URL(address, "http://activity.test");
+  const response = await get(url.pathname, new Request(url));
+  expect(response.status).toBe(200);
+  expect(response.headers.get("link")).toBe(link);
+});
+
+test("an asset answer names no preload", async () => {
+  const root = await directory();
+  await Bun.write(join(root, "site/index.html"), "<!doctype html><title>Activity</title>");
+  await Bun.write(join(root, "site/assets/entry-1.js"), "void 1;");
+  const get = serveAssets(join(root, "site"));
+  const response = await get(
+    "/assets/entry-1.js",
+    new Request("http://activity.test/assets/entry-1.js?experiment=a&hours=24")
+  );
+  expect(response.headers.get("link")).toBeNull();
+});

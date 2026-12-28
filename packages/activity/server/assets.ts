@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import { preloadReads } from "./preload";
 
 // The build writes a Brotli and a gzip copy beside each script, stylesheet and SVG of 1 KiB or
 // more (`precompressAssets` in vite.config.ts), as Dispatch's build does.
@@ -43,6 +44,12 @@ export function serveAssets(directory: string) {
           headers: { ...headers, "Content-Type": file.type, "Content-Encoding": name },
         });
       }
+    } else if (request) {
+      const reads = preloadReads(new URL(request.url));
+      if (reads.length > 0)
+        headers.Link = reads
+          .map((read) => `<${read}>; rel=preload; as=fetch; crossorigin`)
+          .join(", ");
     }
     return new Response(file, { headers });
   };
