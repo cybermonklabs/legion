@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -837,7 +838,7 @@ func TestBroadcastWorkerSkipsARecipientTakenOverFromTheAgentCard(t *testing.T) {
 	}))
 	testcleanup.Add(t, listener.Close)
 	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{
-		envoyURL: listener.URL, envoyTimeout: pastTheRun, relay: true,
+		envoyURL: listener.URL, envoyTimeout: pastTheRun, clock: clock.Real(), relay: true,
 	})
 
 	created := decodeBody[broadcastResponse](t, postBroadcast(t, handler, map[string]any{

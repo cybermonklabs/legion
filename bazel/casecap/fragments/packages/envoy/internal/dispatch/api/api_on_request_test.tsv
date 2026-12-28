@@ -1,4 +1,3 @@
-["TestAProjectScopedSearchBehindALockedProgressRowAnswersInsideItsLockBound"]	300
 ["TestPrioritiesReadTimeOnTheClock"]	300
 ["TestSearchAnswersWithinASecondWhileEmbedqueueIsThrottled"]	300
 ["TestWriteAdviceOnALongIssueHistoryAnswersUnderTwoSeconds"]	300
