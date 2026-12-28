@@ -16,7 +16,17 @@ _SECOND_PART_CASES = [
     "TestCheckComparesEveryKeyOfAnExistingDurableAndApplyUpdatesItInPlace",
 ]
 
+_POD_LOGIN_CASES = ["TestASessionsLoginLandsNothingOnAStoreOrAProtectedFamily"]
+
 _PARALLEL = "-test.parallel=8"
+
+_CALLOUTD_BINARY = {
+    "command": "calloutd",
+    "binaries": [{
+        "flags": [],
+        "path": "$(rlocationpath //packages/envoy/internal/testnats/cmd/calloutd)",
+    }],
+}
 
 go_library(
     name = "topology",
@@ -43,25 +53,20 @@ go_test(
         "create_test.go",
         "export_test.go",
         "isolation_test.go",
+        "pod_login_test.go",
         "show_internal_test.go",
         "topology_test.go",
         "write_wait_test.go",
     ],
     args = [
         "-test.skip",
-        anchored(_DRIFT_CASES + _SECOND_PART_CASES),
+        anchored(_DRIFT_CASES + _SECOND_PART_CASES + _POD_LOGIN_CASES),
         _PARALLEL,
     ],  # keep
     data = ["//packages/envoy/internal/testnats/cmd/calloutd"],  # keep
     deadline = 60,  # keep
     embed = [":topology"],
-    env = {"ENVOY_TEST_BINARIES": json.encode({
-        "command": "calloutd",
-        "binaries": [{
-            "flags": [],
-            "path": "$(rlocationpath //packages/envoy/internal/testnats/cmd/calloutd)",
-        }],
-    })},  # keep
+    env = {"ENVOY_TEST_BINARIES": json.encode(_CALLOUTD_BINARY)},  # keep
     shared_inner = True,  # keep
     deps = [
         "//packages/envoy/internal/bus",
@@ -74,79 +79,145 @@ go_test(
         "@com_github_nats_io_nats_server_v2//server",
     ] + select({
         "@rules_go//go/platform:aix": [
+            "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/cipher/config",
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
+            "//packages/envoy/internal/contracts",
+            "//packages/envoy/internal/dispatch/agentstream",
+            "//packages/envoy/internal/listenertest",
+            "//packages/envoy/listenerwire",
+            "//packages/envoy/listenerwire/native",
             "//packages/envoy/testcheckout",
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:android": [
+            "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/cipher/config",
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
+            "//packages/envoy/internal/contracts",
+            "//packages/envoy/internal/dispatch/agentstream",
+            "//packages/envoy/internal/listenertest",
+            "//packages/envoy/listenerwire",
+            "//packages/envoy/listenerwire/native",
             "//packages/envoy/testcheckout",
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:darwin": [
+            "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/cipher/config",
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
+            "//packages/envoy/internal/contracts",
+            "//packages/envoy/internal/dispatch/agentstream",
+            "//packages/envoy/internal/listenertest",
+            "//packages/envoy/listenerwire",
+            "//packages/envoy/listenerwire/native",
             "//packages/envoy/testcheckout",
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:dragonfly": [
+            "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/cipher/config",
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
+            "//packages/envoy/internal/contracts",
+            "//packages/envoy/internal/dispatch/agentstream",
+            "//packages/envoy/internal/listenertest",
+            "//packages/envoy/listenerwire",
+            "//packages/envoy/listenerwire/native",
             "//packages/envoy/testcheckout",
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:freebsd": [
+            "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/cipher/config",
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
+            "//packages/envoy/internal/contracts",
+            "//packages/envoy/internal/dispatch/agentstream",
+            "//packages/envoy/internal/listenertest",
+            "//packages/envoy/listenerwire",
+            "//packages/envoy/listenerwire/native",
             "//packages/envoy/testcheckout",
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:illumos": [
+            "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/cipher/config",
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
+            "//packages/envoy/internal/contracts",
+            "//packages/envoy/internal/dispatch/agentstream",
+            "//packages/envoy/internal/listenertest",
+            "//packages/envoy/listenerwire",
+            "//packages/envoy/listenerwire/native",
             "//packages/envoy/testcheckout",
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:ios": [
+            "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/cipher/config",
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
+            "//packages/envoy/internal/contracts",
+            "//packages/envoy/internal/dispatch/agentstream",
+            "//packages/envoy/internal/listenertest",
+            "//packages/envoy/listenerwire",
+            "//packages/envoy/listenerwire/native",
             "//packages/envoy/testcheckout",
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:linux": [
+            "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/cipher/config",
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
+            "//packages/envoy/internal/contracts",
+            "//packages/envoy/internal/dispatch/agentstream",
+            "//packages/envoy/internal/listenertest",
+            "//packages/envoy/listenerwire",
+            "//packages/envoy/listenerwire/native",
             "//packages/envoy/testcheckout",
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:netbsd": [
+            "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/cipher/config",
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
+            "//packages/envoy/internal/contracts",
+            "//packages/envoy/internal/dispatch/agentstream",
+            "//packages/envoy/internal/listenertest",
+            "//packages/envoy/listenerwire",
+            "//packages/envoy/listenerwire/native",
             "//packages/envoy/testcheckout",
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:openbsd": [
+            "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/cipher/config",
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
+            "//packages/envoy/internal/contracts",
+            "//packages/envoy/internal/dispatch/agentstream",
+            "//packages/envoy/internal/listenertest",
+            "//packages/envoy/listenerwire",
+            "//packages/envoy/listenerwire/native",
             "//packages/envoy/testcheckout",
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:solaris": [
+            "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/cipher/config",
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
+            "//packages/envoy/internal/contracts",
+            "//packages/envoy/internal/dispatch/agentstream",
+            "//packages/envoy/internal/listenertest",
+            "//packages/envoy/listenerwire",
+            "//packages/envoy/listenerwire/native",
             "//packages/envoy/testcheckout",
             "@com_github_stretchr_testify//require",
         ],
@@ -176,5 +247,30 @@ go_test_part(
         anchored(_SECOND_PART_CASES),
         _PARALLEL,
     ],
+    shared = True,
+)
+
+go_test_part(
+    name = "topology_pod_login_test",
+    size = "small",
+    of = "topology_test",
+    args = [
+        "-test.run",
+        anchored(_POD_LOGIN_CASES),
+    ],
+    data = [
+        "//packages/envoy/cmd/listener",
+        "//packages/envoy/internal/testnats/cmd/calloutd",
+    ],
+    env = {"ENVOY_TEST_BINARIES": json.encode([
+        _CALLOUTD_BINARY,
+        {
+            "command": "envoy-listener",
+            "binaries": [{
+                "flags": [],
+                "path": "$(rlocationpath //packages/envoy/cmd/listener)",
+            }],
+        },
+    ])},
     shared = True,
 )

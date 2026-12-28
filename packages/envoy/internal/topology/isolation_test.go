@@ -136,7 +136,7 @@ func serviceOfKind(t *testing.T, kind config.NATSServiceKind) isolationService {
 	t.Helper()
 	machine, inbox := "-", "_INBOX"
 	switch kind {
-	case config.NATSListener:
+	case config.NATSListener, config.NATSDispatch:
 		machine = "isolation-" + string(kind)
 	case config.NATSTopology:
 		inbox = natsgrant.TopologyInbox
