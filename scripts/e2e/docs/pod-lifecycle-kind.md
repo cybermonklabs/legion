@@ -115,6 +115,7 @@ Each run builds the driver and the release command from the recorded commit, ext
 A control runs its arm only up to the step it must fail, and skips earlier steps it does not need.
 It passes only when the driver fails with the expected `FAIL` line and, where the patch logs one, the patched code's marker is in a boot's daemon log.
 A direct read control runs `kubectl exec` through the daemon's own audited client; a helper read control writes a `workspace-work` frame to the role's launcher.
+With `POD_LIFECYCLE_KIND_AUDIT_SANDBOXES=1`, the API server's audit policy also logs every request on `sandboxes` and `sandboxes/status`, reads included, at `RequestResponse`, ahead of the rule for the `legion` service accounts; unset, the policy is the same as without it.
 
 | Control | Defect the driver rejects |
 | :--- | :--- |

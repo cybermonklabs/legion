@@ -180,6 +180,16 @@ apiVersion: audit.k8s.io/v1
 kind: Policy
 omitStages: [RequestReceived]
 rules:
+EOF
+if [ "${POD_LIFECYCLE_KIND_AUDIT_SANDBOXES:-}" = 1 ]; then
+  cat >>"$work/audit/policy.yaml" <<'EOF'
+  - level: RequestResponse
+    resources:
+      - group: agents.x-k8s.io
+        resources: [sandboxes, sandboxes/status]
+EOF
+fi
+cat >>"$work/audit/policy.yaml" <<'EOF'
   - level: Metadata
     resources:
       - group: ""
