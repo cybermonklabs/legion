@@ -198,7 +198,7 @@ func (r Record) holds(c Claim) bool {
 
 func (r Record) needsFreshToken() bool { return r.TokenSeq < r.InstallSeq }
 
-func (r *Record) heldFreshToken(c Claim) { r.TokenSeq = max(r.TokenSeq, c.InstallSeq) }
+func (r *Record) heldFreshToken(c Claim) { r.TokenSeq = r.InstallSeq }
 
 func (r Record) readPending() bool {
 	if r.TopicOnly {
