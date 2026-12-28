@@ -41,45 +41,75 @@ describe("Pi production adapter: createPiShellAdapter", () => {
     };
   }
 
-  test("command output delivered through production Pi adapter", async () => {
+  test("production handler control: context injection via onContextInject", async () => {
+    // Mirrors the production wiring in envoy.ts runShellCommandTurn:
+    // createPiShellAdapter(state, { onCommandStarted, onContextInject, onReport, warn })
+    // then executeShellCommand(adapter, session, command, line, { limitMs, messageId }).
     const injections: Array<{ sid: string; report: string; mid: string }> = [];
     const reports: Array<{ sid: string; report: string; mid: string }> = [];
-    const state = piState("ses_pi_prod", directory);
+    const started: string[] = [];
+    const finished: string[] = [];
+    const warnings: string[] = [];
+    const state = piState("ses_pi_handler", directory);
+
+    // Intact production adapter — same callback shape as envoy.ts lines 2516-2561
     const adapter = createPiShellAdapter(state, {
+      onCommandStarted: (_sid, cmd) => { started.push(cmd); },
       onContextInject: async (sid, report, mid) => {
         injections.push({ sid, report, mid });
       },
       onReport: (sid, report, mid) => {
         reports.push({ sid, report, mid });
       },
+      onCommandFinished: (_sid, cmd) => { finished.push(cmd); },
+      warn: (text) => { warnings.push(text); },
     });
 
     const outcome = await executeShellCommand(
-      adapter, "ses_pi_prod", "printf pi_output", "!printf pi_output",
-      { messageId: "msg_pi_prod" },
+      adapter, "ses_pi_handler", "printf handler_ok", "!printf handler_ok",
+      { limitMs: 10_000, messageId: "msg_handler_1" },
     );
-    expect(outcome).toBeDefined();
-    expect(outcome.result?.output).toBe("pi_output");
+    // The command ran and produced output
+    expect(outcome.result?.output).toBe("handler_ok");
+    // The onContextInject callback fired
     expect(outcome.injected).toBe(true);
     expect(injections).toHaveLength(1);
-    expect(injections[0].sid).toBe("ses_pi_prod");
-    expect(injections[0].mid).toBe("msg_pi_prod");
-    expect(injections[0].report).toContain("pi_output");
+    expect(injections[0].sid).toBe("ses_pi_handler");
+    expect(injections[0].mid).toBe("msg_handler_1");
+    expect(injections[0].report).toContain("handler_ok");
+    // The onReport callback fired
     expect(reports).toHaveLength(1);
-    expect(reports[0].report).toContain("pi_output");
+    expect(reports[0].report).toContain("handler_ok");
+    // Lifecycle callbacks fired
+    expect(started).toEqual(["printf handler_ok"]);
+    expect(finished).toEqual(["printf handler_ok"]);
   });
 
-  test("mutation proof: removing onContextInject from Pi adapter causes injected === false", async () => {
-    const state = piState("ses_pi_mut", directory);
-    const adapter = createPiShellAdapter(state);
+  test("handler control mutation: omitting onContextInject breaks context delivery", async () => {
+    // Same production adapter, but with onContextInject removed.
+    // This proves a missing link in the production wiring causes
+    // injected === false, not just "we didn't pass it."
+    const reports: Array<{ sid: string; report: string; mid: string }> = [];
+    const state = piState("ses_pi_no_inject", directory);
+
+    // Production adapter without onContextInject — simulates a wiring gap
+    const adapter = createPiShellAdapter(state, {
+      onReport: (sid, report, mid) => {
+        reports.push({ sid, report, mid });
+      },
+    });
 
     const outcome = await executeShellCommand(
-      adapter, "ses_pi_mut", "printf mutation_check", "!printf mutation_check",
-      { messageId: "msg_pi_mut" },
+      adapter, "ses_pi_no_inject", "printf no_inject", "!printf no_inject",
+      { messageId: "msg_no_inject" },
     );
-    expect(outcome).toBeDefined();
-    expect(outcome.result?.output).toBe("mutation_check");
-    expect(outcome.injected).toBeFalsy();
+    // The command ran
+    expect(outcome.result?.output).toBe("no_inject");
+    // But context injection did NOT fire
+    expect(outcome.injected).toBe(false);
+    // The report callback still fired (agent stream recording is independent)
+    expect(reports).toHaveLength(1);
+    expect(reports[0].report).toContain("no_inject");
   });
 
   test("stale session rejected through production Pi adapter", async () => {
