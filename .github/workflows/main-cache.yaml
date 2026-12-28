@@ -577,7 +577,9 @@ jobs:
       - name: Release report disk reserve
         if: always()
         working-directory: .
-        run: rm -f -- "$RUNNER_TEMP/ci-report-disk-reserve"
+        run: |
+          rm -f -- "$RUNNER_TEMP/ci-report-disk-reserve"
+          df -B1 /
 
       - name: Stop isolated test Docker
         if: always() && (steps.test-docker.outcome == 'success' || steps.test-docker.outcome == 'failure' || steps.test-docker.outcome == 'cancelled')
