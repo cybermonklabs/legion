@@ -33,6 +33,7 @@ const PRESENCE_LIMIT_NAMES = {
   plugin_version: "PresencePluginVersionMaxBytes",
   machine_id: "PresenceMachineIDMaxBytes",
   host: "PresenceHostMaxBytes",
+  machine_label: "PresenceMachineLabelMaxBytes",
   dir: "PresenceDirMaxBytes",
   title: "PresenceTitleMaxBytes",
   capability: "PresenceCapabilityMaxBytes",
@@ -175,8 +176,7 @@ var (
 	visibleASCII = ${goRegexp(ENVOY_VISIBLE_ASCII_PATTERN)}
 )
 
-// The bound of each presence field. Generated from ENVOY_PRESENCE_LIMITS, whose comments say where
-// each comes from.
+// The bound of each presence field. Generated from ENVOY_PRESENCE_LIMITS.
 const (
 ${limits(PRESENCE_LIMIT_NAMES, ENVOY_PRESENCE_LIMITS)}
 )

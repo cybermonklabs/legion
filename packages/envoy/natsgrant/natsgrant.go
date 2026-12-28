@@ -92,6 +92,10 @@ func ConsumerRepairs() []string {
 	}
 }
 
+func Presence() []string {
+	return append(KVRead(native.PresenceBucket), kvSubjects+native.PresenceBucket+".*.*")
+}
+
 // Listener is the grant envoy-listener needs as machine machineID: the listener grant
 // (listenerGrant), then the merge-state bucket's purge, which retires a record's earlier
 // generations without leaving a tombstone in that unexpiring bucket (internal/mergestate), and which
@@ -102,9 +106,12 @@ func ConsumerRepairs() []string {
 // connects as Dispatch's user, so Dispatch holds that read too.
 // Then come the session consumers' selection bucket's leader read and key writes (KVRecordStore of
 // consumernames.SessionBucket), which the fresh consumer naming mode keeps and the operator alone
-// creates, and last the repair claims' calls (ConsumerRepairs). ListenerHost, WebhookListener and
-// WebhookListenerHost hold these calls too. Edge narrows the selection writes (edgeSelectionWrites),
-// holds no repair-bucket create and takes out the read of the names.
+// creates, then the repair claims' calls (ConsumerRepairs), then those of the sessions' presence
+// records (Presence), which Host and Dispatch lack: the role service judges a role's holder by its
+// record, so a user a host's sessions share may write none, and a listener under either set
+// registers no session. The direct Send receipts' two subjects come last. ListenerHost,
+// WebhookListener and WebhookListenerHost hold these calls too. Edge narrows the selection writes
+// (edgeSelectionWrites), holds no repair-bucket create and takes out the read of the names.
 // A hub that renders this set for its own listener gives that listener consumer delivery.
 // A listener connecting as a host or Dispatch user has none, and has no session of its own registered
 // at all: every registration it cannot give a consumer is refused by name and writes nothing.
@@ -120,6 +127,7 @@ func Listener(machineID string) Permissions {
 	grant.Publish = append(grant.Publish, migrationNames)
 	grant.Publish = append(grant.Publish, KVRecordStore(consumernames.SessionBucket)...)
 	grant.Publish = append(grant.Publish, ConsumerRepairs()...)
+	grant.Publish = append(grant.Publish, Presence()...)
 	grant.Publish = append(grant.Publish, bus.DirectSendOriginSubject, bus.DirectSendHandledSubject)
 	return built(grant)
 }
@@ -235,9 +243,10 @@ func EdgeRelayReplyPrefix(machineID string) string {
 // known-session bucket (the edge's known-session store runs the chunk-marker pass too), the session
 // consumers' calls, the session consumers' selection bucket's leader read (KVRecordStore of
 // consumernames.SessionBucket), which the fixed naming mode's read of the cutover marker and the
-// fresh mode's selection records take, and which holds no direct get, and the repair claims' calls
+// fresh mode's selection records take, and which holds no direct get, the repair claims' calls
 // but the repairs bucket's create (ConsumerRepairs), so an edge listener reads and writes the
-// claims in a bucket a full listener made. Its writes to the selection bucket are narrowed
+// claims in a bucket a full listener made, and the presence records' calls (Presence), for the
+// sessions registered at the edge. Its writes to the selection bucket are narrowed
 // (edgeSelectionWrites): a session's record, under a key of one token, and its own durable's record
 // alone, so it writes neither the sentinel (consumernames.SentinelKey) nor another listener's
 // durable record. A shared listener's sweep ends the bucket's replay mode, which rewrites the
@@ -327,6 +336,8 @@ func EdgeRelayReplyPrefix(machineID string) string {
 //     consumer a session's messages come from in the fresh naming mode, and its repair claims'
 //     writes (ConsumerRepairs) write every session's claims: no reach past the consumer calls
 //     above, which already create, update and delete any session's consumer.
+//   - Its presence writes (Presence) write and delete every session's record, by which the role
+//     service judges a role's holder: a key names a session and no project.
 func Edge(machineID string, projects []string) (Permissions, error) {
 	if !MachineIDToken(machineID) {
 		return Permissions{}, fmt.Errorf("natsgrant: the edge's machine id %q is empty or holds a wildcard, a space or a control character", machineID)
