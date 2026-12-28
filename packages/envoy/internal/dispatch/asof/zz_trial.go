@@ -22,6 +22,7 @@ const (
 	ZZCount
 	ZZAsksRow
 	ZZAskDocument
+	ZZListKeyed
 )
 
 var zzMask atomic.Int64
@@ -100,4 +101,9 @@ func ZZCommentCount(cut Cut) string {
 func ZZAsksOfDocument(document string) string {
 	return ` and a.id in (select p.id from public.asks p where p.block_artifact_id = ` + document + `
 		or p.issue_key = (select d.issue_key from public.artifacts d where d.id = ` + document + `))`
+}
+
+func ZZAsksOfDocuments(documents, owner string) string {
+	return ` and a.id in (select p.id from public.asks p where p.block_artifact_id in (select d.id from public.artifacts d where ` + documents + `)
+		or p.issue_key = ` + owner + `)`
 }

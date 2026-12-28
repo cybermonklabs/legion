@@ -84,6 +84,7 @@ func TestZZLists(t *testing.T) {
 		{"children of one issue", "/api/v1/issues?parent=" + parent + "&project=" + project},
 		{"in progress, every row", "/api/v1/issues?status=in_progress&project=" + project},
 		{"open, every row", "/api/v1/issues?open=true&project=" + project},
+		{"the project, every row", "/api/v1/issues?project=" + project},
 		{"its page of 50", "/api/v1/issues?limit=50&project=" + project},
 		{"its page of 250", "/api/v1/issues?limit=250&project=" + project},
 		{"every project, page of 50", "/api/v1/issues?limit=50"},
@@ -100,10 +101,8 @@ func TestZZLists(t *testing.T) {
 		_, answer := r.serve(texts[0].target, at.at)
 		fmt.Printf("ZZTEXT %s %.300s ... %s\n", at.name, strings.ReplaceAll(answer, "\n", " "), answer[max(0, len(answer)-300):])
 	}
-	asof.ZZSet(asof.ZZListGrouped)
-	r.compare("children grouped, that index", false, lists, otherLists)
-	asof.ZZSet(asof.ZZList)
-	r.compare("children by the parent index", false, lists, otherLists)
+	asof.ZZSet(asof.ZZListKeyed)
+	r.compare("each parent by its key", false, lists, otherLists)
 	asof.ZZSet(asof.ZZAskDocument)
 	r.compare("the issue's asks", false, texts, otherTexts)
 }

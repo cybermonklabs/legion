@@ -56,6 +56,10 @@ func readCopiedAskSources(
 		return nil, nil
 	}
 	query, ownerKey := copiedAskSourcesQuery(owner)
+	if _, atCut := asof.CutFrom(ctx); atCut && asof.ZZOn(asof.ZZAskDocument) {
+		documents, _ := ownerDocuments(owner)
+		query = strings.Replace(query, "and a.block_id = any($1)", "and a.block_id = any($1)"+asof.ZZAsksOfDocuments(documents, "$3"), 1)
+	}
 	found, err := tx.Query(ctx, query, unindexed, artifactID, ownerKey)
 	if err != nil {
 		return nil, fmt.Errorf("load copied ask sources: %w", err)
