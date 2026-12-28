@@ -57,15 +57,22 @@ type difference struct {
 
 const absent = "(absent)"
 
-// leftOutHeaders are compared on no answer: a clock and a trace name the moment and the process
-// that answered, never what the server answered.
+const traceHeader = "a trace header: whether a side sends one is its tracing's choice and no part of its answer, so its presence is not compared either"
+
+// traceHeaders are the headers the run does not look at.
+var traceHeaders = map[string]string{
+	"Traceparent":           traceHeader,
+	"Tracestate":            traceHeader,
+	"Server-Timing":         traceHeader,
+	"X-Request-Id":          traceHeader,
+	"X-Cloud-Trace-Context": traceHeader,
+}
+
+// leftOutHeaders are the headers whose value no answer is compared by, each with its reason. As for
+// every value the run leaves out, whether each side holds it, how many times and as which JSON kind
+// is compared.
 var leftOutHeaders = map[string]string{
 	"Date":                           "the server's clock at the answer",
-	"Traceparent":                    "a trace header",
-	"Tracestate":                     "a trace header",
-	"Server-Timing":                  "a trace header",
-	"X-Request-Id":                   "a trace header",
-	"X-Cloud-Trace-Context":          "a trace header",
 	"X-Dispatch-Snippet-Validity-Ms": "the milliseconds left until the snippet expires, by the server's clock at the answer",
 	"Sec-Websocket-Accept":           "a digest of the random key the run sends to open each socket, which the run's own client checks as it opens one",
 }
@@ -431,15 +438,20 @@ func (c *comparer) heads(at int, left, right answer) []difference {
 		names[http.CanonicalHeaderKey(name)] = true
 	}
 	for _, name := range slices.Sorted(maps.Keys(names)) {
-		if _, out := leftOutHeaders[name]; out {
+		if _, out := traceHeaders[name]; out {
 			continue
 		}
 		l, lok := left.Header[name]
 		r, rok := right.Header[name]
 		lt, rt := headerText(l, lok), headerText(r, rok)
+		_, out := leftOutHeaders[name]
 		switch {
 		case !lok || !rok:
 			differ("header "+name, lt, rt)
+		case out:
+			if !slices.EqualFunc(l, r, func(l, r string) bool { return isNumber(l) == isNumber(r) }) {
+				differ("header "+name, lt, rt)
+			}
 		case name == "Content-Length":
 			if sameBytes && lt != rt {
 				differ("header "+name, lt, rt)
@@ -585,7 +597,8 @@ func pointerStep(name string) string {
 }
 
 // values walks two decoded JSON values side by side and reports each place they differ, by its JSON
-// pointer after prefix, but for the members leftOut names by their pointer, each index written *.
+// pointer after prefix. Of a member leftOut names by its pointer, each index written *, it compares
+// whether each side holds it and as which JSON kind.
 func (c *comparer) values(prefix, pointer string, left, right any, leftOut map[string]string, differ func(where, l, r string)) {
 	where := strings.TrimSpace(prefix + pointer)
 	switch l := left.(type) {
@@ -606,14 +619,16 @@ func (c *comparer) values(prefix, pointer string, left, right any, leftOut map[s
 			lv, lok := l[key]
 			rv, rok := r[key]
 			step := pointer + pointerStep(key)
-			if _, out := leftOut[anyIndex.ReplaceAllString(step, "/*$1")]; out {
-				continue
-			}
+			_, out := leftOut[anyIndex.ReplaceAllString(step, "/*$1")]
 			switch {
 			case !rok:
 				differ(prefix+step, render(lv), absent)
 			case !lok:
 				differ(prefix+step, absent, render(rv))
+			case out:
+				if kindOf(lv) != kindOf(rv) {
+					differ(prefix+step, render(lv), render(rv))
+				}
 			case c.sameTokenPart(key, lv, rv):
 			case prefix == "body " && computedTimes[step] != "" && c.sameComputed(lv, rv):
 			default:
@@ -667,7 +682,7 @@ func (c *comparer) sameComputed(left, right any) bool {
 	return lok && rok && c.behindRequest(lt, rt)
 }
 
-// leftOutAnswerMembers are the members of an answer's JSON the run compares nowhere, by their JSON
+// leftOutAnswerMembers are the members of an answer's JSON whose value the run leaves out, by their JSON
 // pointer with each array index written *, each with its reason.
 var leftOutAnswerMembers = map[string]string{
 	"/calls/*/elapsed_ms":         "a duration the server measured on its own clock",
@@ -680,7 +695,7 @@ var leftOutAnswerMembers = map[string]string{
 	"/asks/*/age_seconds":         "the ask's age in whole seconds at the server's clock when it answered; created_at is compared",
 }
 
-// leftOutEnvelopeMembers are the members of a published envelope the run compares nowhere, by their
+// leftOutEnvelopeMembers are the members of a published envelope whose value the run leaves out, by their
 // JSON pointer in the lane (the envelope's place in it written *), each with its reason; the
 // envelope's other members are compared in the read that returned it.
 var leftOutEnvelopeMembers = map[string]string{
@@ -690,7 +705,7 @@ var leftOutEnvelopeMembers = map[string]string{
 
 var anyIndex = regexp.MustCompile(`/[0-9]+(/|$)`)
 
-// leftOutColumns are the columns the run compares nowhere, by table.column, each with its reason.
+// leftOutColumns are the columns whose value the run leaves out, by table.column, each with its reason.
 var leftOutColumns = map[string]string{
 	"doc_updates.update": "a Yjs update, whose bytes hold each server's own random client id; the blocks and texts the update makes are compared " +
 		"as the rows of document_blocks and document_block_texts",
@@ -704,8 +719,8 @@ var leftOutColumns = map[string]string{
 	"search_records.total_us":   "a duration the server measured on its own clock",
 }
 
-// leftOutColumnMembers are members of the JSON a column holds that the run compares nowhere, by
-// table.column and member, each with its reason; the column's other members are compared.
+// leftOutColumnMembers are members of the JSON a column holds whose value the run leaves out, by
+// table.column and member, each with its reason.
 var leftOutColumnMembers = map[string]map[string]string{
 	"ask_rewrites.calls": {
 		"elapsed_ms": "a duration the server measured on its own clock",
@@ -721,7 +736,7 @@ var leftOutColumnMembers = map[string]map[string]string{
 }
 
 // segmented is a text column that joins values with ':': the run compares each value, placing a
-// time made as seconds since the epoch, and leaving out each transaction id.
+// time made as seconds since the epoch, and leaving out which transaction each transaction id names.
 type segmented struct {
 	parts        int
 	times        []int
@@ -750,6 +765,9 @@ func (c *comparer) sameSegments(spec segmented, left, right any) bool {
 	for k := range ls {
 		switch {
 		case slices.Contains(spec.transactions, k):
+			if isNumber(ls[k]) != isNumber(rs[k]) {
+				return false
+			}
 		case slices.Contains(spec.times, k):
 			lt, lerr := epochSeconds(ls[k])
 			rt, rerr := epochSeconds(rs[k])
@@ -782,25 +800,49 @@ func epochSeconds(text string) (time.Time, error) {
 	return time.Unix(seconds, nanos).UTC(), nil
 }
 
-// withoutMembers answers value with each member named in members removed from each object in it.
-func withoutMembers(value any, members map[string]string) any {
+// withKinds answers value with each member named in members replaced, in each object, by its JSON kind.
+func withKinds(value any, members map[string]string) any {
 	switch v := value.(type) {
 	case map[string]any:
 		kept := make(map[string]any, len(v))
 		for key, member := range v {
-			if _, out := members[key]; !out {
-				kept[key] = withoutMembers(member, members)
+			if _, out := members[key]; out {
+				kept[key] = kindOf(member)
+			} else {
+				kept[key] = withKinds(member, members)
 			}
 		}
 		return kept
 	case []any:
 		kept := make([]any, len(v))
 		for k, item := range v {
-			kept[k] = withoutMembers(item, members)
+			kept[k] = withKinds(item, members)
 		}
 		return kept
 	}
 	return value
+}
+
+// kindOf names the JSON kind of a decoded value.
+func kindOf(value any) string {
+	switch value.(type) {
+	case nil:
+		return "null"
+	case string:
+		return "string"
+	case bool:
+		return "boolean"
+	case map[string]any:
+		return "object"
+	case []any:
+		return "array"
+	}
+	return "number"
+}
+
+func isNumber(text string) bool {
+	_, err := strconv.ParseFloat(text, 64)
+	return err == nil
 }
 
 // A whole number in this span is read as Unix milliseconds: from 2017-07-14 to 2103-02-03.

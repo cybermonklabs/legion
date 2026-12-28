@@ -6,11 +6,14 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"net/http"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 )
 
 func namedOnly(t *testing.T, got []difference, want ...string) {
@@ -190,4 +193,85 @@ func TestATagThatDigestsMoreThanTheBodyShowsPairsOnlyOnTheRoutesThatDigestIt(t *
 	run.route = "GET /api/v2/asks"
 	namedOnly(t, run.answers(0, page(`"1111e37a1035c27a45613e0ccb8e90bde5c2d66dcccbc5e2791399841fff5100"`),
 		page(`"2222e37a1035c27a45613e0ccb8e90bde5c2d66dcccbc5e2791399841fff5100"`)), "header Etag")
+}
+
+// Only the value of a left-out field is left out: a side that stops sending it, sends it another number
+// of times or sends it as another JSON kind differs, wherever the field is.
+func TestALeftOutFieldIsStillHeldToItsPresenceItsCountAndItsKind(t *testing.T) {
+	t.Parallel()
+	const validity, accept = "X-Dispatch-Snippet-Validity-Ms", "Sec-Websocket-Accept"
+	header := func(name string, values ...string) http.Header {
+		if len(values) == 0 {
+			return http.Header{}
+		}
+		return http.Header{name: values}
+	}
+	for _, tc := range []struct {
+		name        string
+		left, right http.Header
+		want        []string
+	}{
+		{"a header the head stopped sending", header(validity, "86399971"), header(validity), []string{"header " + validity}},
+		{"a header the head began to send", header(accept), header(accept, "bLelCffYmGaYeNUDEG2VShNALhE="), []string{"header " + accept}},
+		{"a header sent twice", header(validity, "86399971"), header(validity, "86399971", "86399971"), []string{"header " + validity}},
+		{"a header that is no number", header(validity, "86399971"), header(validity, "soon"), []string{"header " + validity}},
+		{"the date, which every answer carries", header("Date", "Sun, 27 Dec 2026 10:00:00 GMT"), header("Date"), []string{"header Date"}},
+		{"a trace header, which a side may omit", header("Traceparent", "00-aaaa-01"), header("Traceparent"), nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			left, right := jsonAnswer(200, `{}`), jsonAnswer(200, `{}`)
+			left.Header, right.Header = tc.left, tc.right
+			namedOnly(t, onePlainRequest().answers(0, left, right), tc.want...)
+		})
+	}
+	for _, tc := range []struct{ name, left, right, want string }{
+		{"a member the head dropped", `{"took_ms":169}`, `{}`, "body /took_ms"},
+		{"a member the head added", `{}`, `{"took_ms":169}`, "body /took_ms"},
+		{"a number turned null", `{"read_ms":1}`, `{"read_ms":null}`, "body /read_ms"},
+		{"a number turned text", `{"asks":[{"age_seconds":887}]}`, `{"asks":[{"age_seconds":"887"}]}`, "body /asks/0/age_seconds"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			namedOnly(t, onePlainRequest().answers(0, jsonAnswer(200, tc.left), jsonAnswer(200, tc.right)), tc.want)
+		})
+	}
+	t.Run("an envelope's publish moment", func(t *testing.T) {
+		t.Parallel()
+		envelope := func(text string) sidebyside.Published {
+			return sidebyside.Published{Outbox: []json.RawMessage{json.RawMessage(text)}}
+		}
+		namedOnly(t, onePlainRequest().published(0, envelope(`{"issued_at":1798365600000}`), envelope(`{}`)), "published outbox /0/issued_at")
+		namedOnly(t, onePlainRequest().published(0, envelope(`{"issued_at":1798365600000}`), envelope(`{"issued_at":null}`)), "published outbox /0/issued_at")
+	})
+	call := func(fields ...any) []any { return []any{row(fields...)} }
+	for _, tc := range []struct {
+		name, table string
+		left, right map[string]any
+		want        string
+	}{
+		{"a column turned null", "near_copy_checks", row("read_ms", 3), row("read_ms", nil), "table near_copy_checks column read_ms"},
+		{"a column the head lacks", "search_records", row("total_us", 174430), row(), "table search_records column total_us"},
+		{"a member of a column the head dropped", "ask_rewrites", row("calls", call("elapsed_ms", 5, "queued_ms", 0)), row("calls", call("elapsed_ms", 6)), "table ask_rewrites column calls"},
+		{"a member of a column turned null", "search_records", row("steps", call("us", 5)), row("steps", call("us", nil)), "table search_records column steps"},
+		{"a transaction id gone from a segmented column", "search_coverage_issues", row("inputs", "1798365600.0:ACME-1:771:-:-:dd44:t"),
+			row("inputs", "1798365600.0:ACME-1:-:-:-:dd44:t"), "table search_coverage_issues column inputs"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			shapes := map[string]tableShape{tc.table: {Name: tc.table, Key: []string{"id"}}}
+			tc.left["id"], tc.right["id"] = "one", "one"
+			namedOnly(t, onePlainRequest().rows(0, shapes, []change{{Table: tc.table, Op: "INSERT", New: tc.left}},
+				[]change{{Table: tc.table, Op: "INSERT", New: tc.right}}), tc.want)
+		})
+	}
+	t.Run("a column an update turned null", func(t *testing.T) {
+		t.Parallel()
+		shapes := map[string]tableShape{"search_term_totals": {Name: "search_term_totals", Key: []string{"project_key"}}}
+		was := row("project_key", "ACME", "snapshot", "700:701:")
+		namedOnly(t, onePlainRequest().rows(0, shapes,
+			[]change{{Table: "search_term_totals", Op: "UPDATE", Old: was, New: row("project_key", "ACME", "snapshot", "771:772:")}},
+			[]change{{Table: "search_term_totals", Op: "UPDATE", Old: was, New: row("project_key", "ACME", "snapshot", nil)}}),
+			"table search_term_totals column snapshot")
+	})
 }

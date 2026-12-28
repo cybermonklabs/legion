@@ -298,14 +298,11 @@ func (c *comparer) score(shape tableShape, l, r change) int {
 
 // comparedColumns are the columns two paired changes are held to: every column of a row inserted or
 // deleted, and of a row updated, each column either side's update changed, since the rest is what
-// the row held before, compared when it was written; a column of leftOutColumns is none of them.
+// the row held before, compared when it was written.
 func comparedColumns(shape tableShape, l, r change) []string {
 	columns := map[string]bool{}
 	for _, written := range []change{l, r} {
 		for column, value := range image(written) {
-			if _, out := leftOutColumns[shape.Name+"."+column]; out {
-				continue
-			}
 			if written.Op != "UPDATE" || render(written.Old[column]) != render(value) {
 				columns[column] = true
 			}
@@ -352,6 +349,9 @@ func (c *comparer) unpaired(at int, table string, shape tableShape, written chan
 }
 
 func (c *comparer) sameColumn(shape tableShape, column string, l, r any) bool {
+	if _, out := leftOutColumns[shape.Name+"."+column]; out {
+		return kindOf(l) == kindOf(r)
+	}
 	if domain, serial := shape.Serial[column]; serial && l != nil && r != nil {
 		return c.match(domain+"#"+render(l), domain+"#"+render(r))
 	}
@@ -359,7 +359,7 @@ func (c *comparer) sameColumn(shape tableShape, column string, l, r any) bool {
 		return c.sameSegments(spec, l, r)
 	}
 	if members, ok := leftOutColumnMembers[shape.Name+"."+column]; ok {
-		l, r = withoutMembers(l, members), withoutMembers(r, members)
+		l, r = withKinds(l, members), withKinds(r, members)
 	}
 	return c.sameTokenPart(column, l, r) || c.sameAny(l, r)
 }

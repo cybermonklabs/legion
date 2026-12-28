@@ -307,6 +307,9 @@ func newReport(input []sidebyside.Mount, tables []string, run *runLog, of scope)
 		}
 		r.NoPrivateRows = append(r.NoPrivateRows, notCovered{What: table, Why: why})
 	}
+	for name, why := range traceHeaders {
+		r.LeftOut = append(r.LeftOut, notCovered{What: "header " + name, Why: why})
+	}
 	for name, why := range leftOutHeaders {
 		r.LeftOut = append(r.LeftOut, notCovered{What: "header " + name, Why: why})
 	}
@@ -531,7 +534,7 @@ func (r report) markdown() string {
 	line("")
 	line("%s", strings.Join(r.UnchangedTables, ", "))
 	section("Tables with no private-project row", r.NoPrivateRows)
-	section("Fields left out of the comparison", r.LeftOut)
+	section("Values left out of the comparison (but for a trace header and a table, whether each side holds one, how many times and as which JSON kind is compared)", r.LeftOut)
 	section("Values matched rather than held equal", r.Matched)
 	section("Background work not covered", r.Background)
 	section("Store writes replayed, not served", r.Replayed)
