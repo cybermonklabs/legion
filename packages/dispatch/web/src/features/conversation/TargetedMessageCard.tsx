@@ -17,6 +17,7 @@ import { type AgentPart, AgentParts } from "../refs/AgentName";
 import type { PostDeletion } from "../refs/post-marks";
 import type { DwellRef } from "../shell/useDwell";
 import {
+  acceptedParts,
   duplicateText,
   endedByDeleteText,
   failedSendWords,
@@ -100,10 +101,7 @@ function deliveryHeadline(
     return { parts: ["Answered by ", { actor: answeredBy }], asking: false };
   if (delivery?.withdrawnAt != null) return { parts: [WITHDRAWN], asking: false };
   if (delivery?.acceptedAs === "user_turn") {
-    return {
-      parts: ["Delivered to ", targetName, `'s conversation (${MODE_LABELS[delivery.delivery]})`],
-      asking: false,
-    };
+    return { parts: acceptedParts(targetName, delivery.delivery), asking: false };
   }
   if (delivery?.state === "failed") {
     const cause = failedText(delivery);

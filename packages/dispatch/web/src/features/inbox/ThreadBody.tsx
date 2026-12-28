@@ -42,7 +42,7 @@ import { agentReplyTo, newestAttempt } from "../agents/exchange-delivery";
 import { useMarkShownRepliesRead } from "../agents/unread";
 import type { ComposerOwner } from "../conversation/composer-model";
 import { composerNameOf } from "../conversation/composer-names";
-import { deliveryMode, noDeliveryLine } from "../conversation/delivery";
+import { acceptedTurnText, deliveryMode, noDeliveryLine } from "../conversation/delivery";
 import { heldSends } from "../conversation/held-sends";
 import { HeldUntilNear } from "../conversation/held-until-near";
 import { KeptReplyToDeleted } from "../conversation/KeptDraftOffers";
@@ -641,7 +641,7 @@ function LiveTurnNote({
       {withdrawn ? (
         <span data-testid="agent-reply-withdrawn">A stop withdrew this message before it ran.</span>
       ) : (
-        <span data-testid="agent-reply-accepted">Taken as a turn of the live conversation.</span>
+        <span data-testid="agent-reply-accepted">{acceptedTurnText}</span>
       )}
       <WorkspaceLink
         className={`${linkText} ${linkHoverText}`}
