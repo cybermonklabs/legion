@@ -22,6 +22,10 @@ SETUP_BAZEL = "./.github/actions/setup-bazel"
 CI_ONLY_SETUP_INPUT = ("restore-repository-cache", "false")
 # Each part uploads its own Bazel records, and a run holds one artifact of a name.
 CI_ARTIFACT, PART_ARTIFACT = "bazel-bep", "bazel-bep-${{ matrix.part }}"
+CI_CAPTURE = '''  [[ "$GITHUB_JOB" == ci ]] || return 0
+  bash "$GITHUB_WORKSPACE/.github/actions/setup-bazel/remote-cache.sh" capture ||'''
+PART_CAPTURE = '''  bash "$GITHUB_WORKSPACE/.github/actions/setup-bazel/remote-cache.sh" capture "main-cache:${CACHE_TRACE_PART:?}" ||'''
+PART_CAPTURE_ENV = {"CACHE_TRACE_PART": "${{ matrix.part }}"}
 
 
 def job_settings(path, job):
@@ -61,7 +65,18 @@ def permits_ci_cache_skip(ci_step, cache_step):
     return {**ci_step, "with": shared_inputs} == cache_step
 
 
-def mirrors(ci_step, cache_step):
+def permits_part_trace(ci_step, cache_step):
+    if ci_step.get("name") != "Collect test reports" or cache_step.get("env") != PART_CAPTURE_ENV:
+        return False
+    run = ci_step.get("run", "")
+    if run.count(CI_CAPTURE) != 1:
+        return False
+    return {**ci_step, "env": PART_CAPTURE_ENV, "run": run.replace(CI_CAPTURE, PART_CAPTURE)} == cache_step
+
+
+def mirrors(ci_step, cache_step, job):
+    if job == "main-cache" and ci_step.get("name") == "Collect test reports":
+        return permits_part_trace(ci_step, cache_step)
     inputs = ci_step.get("with")
     if isinstance(inputs, dict) and inputs.get("name") == CI_ARTIFACT:
         return {**ci_step, "with": {**inputs, "name": PART_ARTIFACT}} == cache_step
@@ -77,7 +92,7 @@ for job, own in MAIN_CACHE_JOBS.items():
         problems.append(f"job timeout-minutes differs between {CI} ({ci_timeout}) and {MAIN_CACHE} ({timeout})")
     last = -1
     for step in steps:
-        found = next((index for index, ci_step in enumerate(ci) if mirrors(ci_step, step)), None)
+        found = next((index for index, ci_step in enumerate(ci) if mirrors(ci_step, step, job)), None)
         if found is None:
             problems.append(f"{MAIN_CACHE}: job {job}'s step {label(step)} equals no step of {CI}")
         elif found <= last:

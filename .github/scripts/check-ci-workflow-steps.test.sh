@@ -1,9 +1,7 @@
 #!/usr/bin/env bash
-# Tests for `check-ci-workflow-steps.sh`, which holds the steps of main-cache.yaml's two jobs equal
-# to those of ci.yaml's ci job: what its two permits let through, and what they refuse. The permits
-# are narrow by design — one value of one input on the setup-bazel step, and the part in the name of a
-# part's artifact — so a permit widened to any value or any step fails the cases below. The live pair
-# is the other target's subject, //:check_ci_workflow_steps.
+# Tests for `check-ci-workflow-steps.sh`, which compares main-cache.yaml's steps to ci.yaml's.
+# One setup-bazel input, the part's artifact name and the part's cache trace identity may differ.
+# The live pair is checked by //:check_ci_workflow_steps.
 #
 # Each case writes a miniature pair of workflows under a root of its own and runs the real script
 # over that root.
@@ -230,5 +228,35 @@ for name in '' '-rest' '-${{ matrix.part }}-2'; do
   run_check "$(pair "artifact${name//[^a-z0-9]/}" "$ci_uploading" "$cache_steps"$'\n'"$upload_step$name")"
   check "bazel-bep$name fails" "$(is "$status" 1)"
 done
+
+printf '%s\n' 'case: the matrix trace identity is required without permitting other report changes'
+collect_ci='      - name: Collect test reports
+        timeout-minutes: 4
+        run: |
+          capture_cache_access() {
+            [[ "$GITHUB_JOB" == ci ]] || return 0
+            bash "$GITHUB_WORKSPACE/.github/actions/setup-bazel/remote-cache.sh" capture ||
+              printf "%s\n" "trace missing"
+          }
+          trap capture_cache_access EXIT
+          printf "%s\n" "reports"'
+collect_part='      - name: Collect test reports
+        timeout-minutes: 4
+        env:
+          CACHE_TRACE_PART: ${{ matrix.part }}
+        run: |
+          capture_cache_access() {
+            bash "$GITHUB_WORKSPACE/.github/actions/setup-bazel/remote-cache.sh" capture "main-cache:${CACHE_TRACE_PART:?}" ||
+              printf "%s\n" "trace missing"
+          }
+          trap capture_cache_access EXIT
+          printf "%s\n" "reports"'
+ci_collecting=$(steps "$ci_steps" "$collect_ci")
+run_check "$(pair matrix-trace "$ci_collecting" "$(steps "$cache_steps" "$collect_part")")"
+check "matrix parts capture under their own identity" "$(is "$status" 0)"
+run_check "$(pair old-trace-guard "$ci_collecting" "$(steps "$cache_steps" "$collect_ci")")"
+check "the guard that skipped matrix capture fails" "$(is "$status" 1)"
+run_check "$(pair changed-reports "$ci_collecting" "$(steps "$cache_steps" "${collect_part/reports\"/altered\"}")")"
+check "a difference outside capture still fails" "$(is "$status" 1)"
 
 summary "check-ci-workflow-steps.sh"

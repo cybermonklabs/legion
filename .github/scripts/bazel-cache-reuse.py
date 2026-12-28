@@ -13,7 +13,22 @@ HASH = re.compile(r"[a-f0-9]{64}")
 OPERATIONS = {"size", "put", "get", "read", "ac_put", "ac_get"}
 
 
-def load(db, paths, through):
+def expected_jobs(path):
+    rows = json.loads(path.read_text())
+    if not isinstance(rows, list):
+        raise ValueError("expected jobs must be a JSON array of [run, job] pairs")
+    identities = set()
+    for row in rows:
+        if not isinstance(row, list) or len(row) != 2 or not all(isinstance(v, str) and v for v in row):
+            raise ValueError("invalid identity in expected jobs")
+        identity = tuple(row)
+        if identity in identities:
+            raise ValueError(f"duplicate expected job {identity}")
+        identities.add(identity)
+    return identities
+
+
+def load(db, paths, through, expected):
     counts = Counter()
     seen = set()
     for path in paths:
@@ -25,14 +40,18 @@ def load(db, paths, through):
             identity = meta["run"], meta["job"]
             if meta["format"] != 1 or not all(isinstance(value, str) and value for value in identity):
                 raise ValueError(f"invalid trace header in {path}")
+            if meta["scope"] == "scratch":
+                counts["excluded_scope"] += 1
+                continue
+            if meta["scope"] != "shared":
+                raise ValueError(f"invalid cache scope in {path}")
             if identity in seen:
                 raise ValueError(f"duplicate trace for {identity} in {path}")
             seen.add(identity)
-            if meta["scope"] != "shared":
-                counts["excluded_scope"] += 1
-                continue
             counts["shared_files"] += 1
-            counts["partial_files"] += bool(meta["queue_pending"] or meta["truncated"])
+            counts["partial_files"] += bool(
+                meta["queue_pending"] or meta["truncated"] or meta.get("dropped_uploads") or meta.get("failed_uploads")
+            )
             for line in trace:
                 at, op, key, size = json.loads(line)
                 if not isinstance(at, int) or not isinstance(key, str) or not HASH.fullmatch(key) or op not in OPERATIONS:
@@ -43,6 +62,10 @@ def load(db, paths, through):
                     counts["past_cutoff"] += 1
                     continue
                 db.execute("INSERT INTO events VALUES (?, ?, ?, ?, ?, ?)", (at, op, key, size, *identity))
+    counts["expected_jobs"] = len(expected)
+    counts["missing_jobs"] = len(expected - seen)
+    if expected:
+        counts["unexpected_jobs"] = len(seen - expected)
     db.commit()
     return counts
 
@@ -65,14 +88,14 @@ def report(db, start, through, counts, coverage_complete):
         ), reuse AS (
           SELECT w.key, w.uploads, s.bytes, CASE WHEN EXISTS (
             SELECT 1 FROM events AS r WHERE r.key=w.key AND r.op='read'
-              AND r.at>w.first_write AND r.at<=w.first_write+:followup
+              AND r.at>w.first_write AND r.at<=w.first_write+:followup AND r.bytes=s.bytes
               AND NOT EXISTS (SELECT 1 FROM events AS p WHERE p.key=w.key AND p.op='put'
-                AND p.at=w.first_write AND (p.run,p.job)=(r.run,r.job))
+                AND p.at<=r.at AND p.run=r.run)
           ) THEN 'read' WHEN EXISTS (
             SELECT 1 FROM events AS r WHERE r.key=w.key AND r.op IN ('read','get')
               AND r.at>=w.first_write AND r.at<=w.first_write+:followup
               AND EXISTS (SELECT 1 FROM events AS p WHERE p.key=w.key AND p.op='put'
-                AND p.at=w.first_write AND (p.run,p.job)<>(r.run,r.job))
+                AND p.at=w.first_write AND p.run<>r.run)
           ) THEN 'possible' ELSE 'unread' END AS readership
           FROM writes AS w LEFT JOIN sizes AS s ON s.key=w.key
         )
@@ -93,7 +116,8 @@ def report(db, start, through, counts, coverage_complete):
     min_extra = 4 * 1024**2 * (unknown - group("unread", "unknown_size_keys"))
     max_extra = 4 * 1024**2 * (unknown - group("read", "unknown_size_keys"))
     known_interval = [fraction(unread, known), fraction(maybe_unread, known)]
-    coverage = coverage_complete and counts["shared_files"] > 0 and not counts["missing_files"] and not counts["partial_files"]
+    coverage = (coverage_complete and counts["expected_jobs"] > 0
+                and not any(counts[key] for key in ("missing_files", "missing_jobs", "partial_files", "unexpected_jobs")))
     mature = coverage and through >= end + LOOKAHEAD
     decision = "UNKNOWN"
     if mature and known and not unknown:
@@ -111,7 +135,7 @@ def report(db, start, through, counts, coverage_complete):
         GROUP BY p.run ORDER BY 3 DESC,p.run LIMIT 10
     """, (start, end)).fetchall()
     return {
-        "scope": "github_ci_only",
+        "scope": "github_hosted_cas",
         "cohort_start_utc": datetime.fromtimestamp(start, timezone.utc).isoformat(),
         "observed_through_utc": datetime.fromtimestamp(through, timezone.utc).isoformat(),
         "complete_and_mature": mature,
@@ -139,8 +163,10 @@ def main():
     parser = argparse.ArgumentParser(description="Join Bazel cache trace keys to later reads of the same content.")
     parser.add_argument("--day", type=date.fromisoformat, required=True, help="UTC write cohort date")
     parser.add_argument("--observed-through", type=datetime.fromisoformat, required=True)
-    parser.add_argument("--complete", action="store_true", help="the independently enumerated GitHub CI job list has complete coverage through the cutoff")
-    parser.add_argument("traces", nargs="+", type=Path)
+    parser.add_argument("--complete", action="store_true", help="expected jobs enumerate eligible hosted jobs through the cutoff")
+    parser.add_argument("--expected-jobs", type=Path,
+                        help='JSON array of independently enumerated shared-cache [run, job] pairs, e.g. ["github:123", "1:main-cache:web"]')
+    parser.add_argument("traces", nargs="*", type=Path)
     args = parser.parse_args()
     if args.observed_through.utcoffset() is None:
         parser.error("--observed-through requires a timezone")
@@ -153,7 +179,8 @@ def main():
             CREATE TABLE events(at INTEGER, op TEXT, key TEXT, bytes INTEGER, run TEXT, job TEXT);
             CREATE INDEX key_time ON events(key, at);
         """)
-        counts = load(db, args.traces, through)
+        expected = expected_jobs(args.expected_jobs) if args.expected_jobs else set()
+        counts = load(db, args.traces, through, expected)
         print(json.dumps(report(db, start, through, counts, args.complete), sort_keys=True))
 
 

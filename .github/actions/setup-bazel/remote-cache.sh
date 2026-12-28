@@ -6,7 +6,7 @@
 set -euo pipefail
 
 usage() {
-  echo "::error::usage: remote-cache.sh decide | start <bazel-remote> <version> | drain | stop" >&2
+  echo "::error::usage: remote-cache.sh decide | start <bazel-remote> <version> | drain | capture [job] | stop" >&2
   exit 2
 }
 
@@ -256,7 +256,7 @@ readonly log_awk='
 
 # Bazel's successful writes enter the proxy's queue; the runner can exit once their uploads finish.
 pending_uploads() {
-  awk "$log_awk"'
+  awk -v capture="${2:-}" "$log_awk"'
     # The blob a ByteStream resource name names: its one path segment of 64 hex digits.
     function blob(name,    part, n, i) {
       n = split(name, part, "/")
@@ -283,7 +283,10 @@ pending_uploads() {
     index($0, "S3 UPLOAD ") {
       split(after("S3 UPLOAD "), field, " ")
       key = object(field[2])
-      if (key != "" && field[3] != "") complete[key] = 1
+      if (key != "" && field[3] != "") {
+        complete[key] = 1
+        if (field[3] != "OK") failed++
+      }
       next
     }
     index($0, "S3 DOWNLOAD ") {
@@ -295,7 +298,8 @@ pending_uploads() {
     index($0, "too many uploads queued") { dropped++ }
     END {
       for (key in accepted) if (!(key in complete)) missing++
-      print (missing > dropped ? missing - dropped : 0)
+      if (capture) print missing + 0, dropped + 0, failed + 0
+      else print (missing > dropped ? missing - dropped : 0)
     }
   ' "$1"
 }
@@ -331,14 +335,15 @@ report() {
 
 capture() {
   require RUNNER_TEMP GITHUB_RUN_ID GITHUB_RUN_ATTEMPT GITHUB_JOB
-  local log="$RUNNER_TEMP/bazel-remote.log" output="$RUNNER_TEMP/bazel-bep" scope pending
+  local log="$RUNNER_TEMP/bazel-remote.log" output="$RUNNER_TEMP/bazel-bep" scope state pending dropped failed
   [ -r "$log" ] || return 0
   drain
-  pending=$(pending_uploads "$log")
+  state=$(pending_uploads "$log" capture)
+  read -r pending dropped failed <<< "$state"
   scope=$(cache_prefix)
   mkdir -p "$output"
   python3 "$(dirname "${BASH_SOURCE[0]}")/cache-access.py" "$log" "$output/cache-access.jsonl" \
-    "github:$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT:$GITHUB_JOB" "${scope:-shared}" "$pending"
+    "github:$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT:${1:-$GITHUB_JOB}" "${scope:-shared}" "$pending" "$dropped" "$failed"
 }
 
 verb=${1:-}
@@ -346,7 +351,7 @@ case "$verb" in
   decide) [ "$#" -eq 1 ] || usage; decide ;;
   start) [ "$#" -eq 3 ] || usage; start "$2" "$3" ;;
   drain) [ "$#" -eq 1 ] || usage; drain; report ;;
-  capture) [ "$#" -eq 1 ] || usage; capture ;;
+  capture) [ "$#" -le 2 ] || usage; capture "${2:-}" ;;
   stop) [ "$#" -eq 1 ] || usage; stop ;;
   *) usage ;;
 esac

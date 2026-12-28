@@ -38,7 +38,7 @@ def event(message, scope):
     return None
 
 
-def capture(source, destination, run, job, scope, pending):
+def capture(source, destination, run, job, scope, pending, dropped, failed):
     with source.open("rb") as log:
         end = log.seek(0, 2)
         if not end:
@@ -50,7 +50,8 @@ def capture(source, destination, run, job, scope, pending):
             temp = Path(output.name)
             try:
                 print(json.dumps({"format": 1, "run": run, "job": job, "scope": scope,
-                                  "queue_pending": pending, "truncated": truncated}), file=output)
+                                  "queue_pending": pending, "dropped_uploads": dropped,
+                                  "failed_uploads": failed, "truncated": truncated}), file=output)
                 previous = b""
                 while log.tell() < end:
                     row = log.readline(end - log.tell())
@@ -70,7 +71,12 @@ def capture(source, destination, run, job, scope, pending):
 
 
 if __name__ == "__main__":
-    source, destination, run, job, scope, pending = sys.argv[1:]
-    if scope not in {"shared", "scratch"} or int(pending) < 0 or not run or not job:
+    source, destination, run, job, scope, pending, dropped, failed = sys.argv[1:]
+    if (not re.fullmatch(r"github:[1-9][0-9]*", run)
+            or not re.fullmatch(r"[1-9][0-9]*:[A-Za-z0-9_-]+(?::[A-Za-z0-9_-]+)?", job)
+            or scope not in {"shared", "scratch"} or min(int(pending), int(dropped), int(failed)) < 0):
         raise SystemExit("invalid cache capture metadata")
-    capture(Path(source), Path(destination), run, job, scope, int(pending))
+    try:
+        capture(Path(source), Path(destination), run, job, scope, int(pending), int(dropped), int(failed))
+    except (OSError, ValueError):
+        raise SystemExit("could not sanitize the native cache access log") from None

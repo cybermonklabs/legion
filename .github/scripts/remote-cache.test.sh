@@ -91,6 +91,53 @@ drain capture
 check "capture passes" "$(is "$status" 0)"
 check "capture leaves the report to drain" "$(is "$output" "")"
 
+for part in daemon web; do
+  GITHUB_JOB=main-cache bash "$cache" capture "main-cache:$part"
+  cp "$RUNNER_TEMP/bazel-bep/cache-access.jsonl" "$work/$part.jsonl"
+done
+GITHUB_JOB=test-target bash "$cache" capture test-target
+cp "$RUNNER_TEMP/bazel-bep/cache-access.jsonl" "$work/exact.jsonl"
+bash "$cache" capture
+cp "$RUNNER_TEMP/bazel-bep/cache-access.jsonl" "$work/ci.jsonl"
+
+failed=$(printf 'b%.0s' {1..64})
+printf '2026/12/28 10:00:04 GRPC BYTESTREAM WRITE COMPLETED: uploads/u/blobs/%s/8\n' "$failed" >> "$log"
+printf '2026/12/28 10:00:04 S3 UPLOAD %s cas.v2/bb/%s Access Denied\n' "$LEGION_CACHE_R2_BUCKET" "$failed" >> "$log"
+bash "$cache" capture
+cp "$RUNNER_TEMP/bazel-bep/cache-access.jsonl" "$work/failed.jsonl"
+
+printf '%s\n' '2026/12/28 10:00:04 too many uploads queued' >> "$log"
+printf '2026/12/28 10:00:05 S3 UPLOAD %s scratch/cas.v2/aa/%s OK\n' "$LEGION_CACHE_R2_BUCKET" "$hash" >> "$log"
+GITHUB_EVENT_NAME=workflow_dispatch GITHUB_REF_NAME=scratch/control bash "$cache" capture test-target
+cp "$RUNNER_TEMP/bazel-bep/cache-access.jsonl" "$work/scratch.jsonl"
+
+python3 - "$work" "$hash" "$LEGION_CACHE_R2_BUCKET" <<'PY'
+import json
+from pathlib import Path
+import sys
+
+work, digest, bucket = sys.argv[1:]
+jobs = set()
+for name in ("daemon", "web", "exact", "ci"):
+    trace = Path(work, f"{name}.jsonl").read_text()
+    assert bucket not in trace and "uploads/u" not in trace
+    header, size, put = list(map(json.loads, trace.splitlines()))
+    assert header["run"] == "github:12" and header["scope"] == "shared"
+    jobs.add(header["job"])
+    assert size[1:] == ["size", digest, 7]
+    assert put[1:] == ["put", digest, None]
+assert jobs == {"1:main-cache:daemon", "1:main-cache:web", "1:test-target", "1:ci"}
+
+header, *events = map(json.loads, Path(work, "failed.jsonl").read_text().splitlines())
+assert header["failed_uploads"] == 1 and header["queue_pending"] == 0
+assert [op for _, op, _, _ in events].count("put") == 1
+
+header, *events = map(json.loads, Path(work, "scratch.jsonl").read_text().splitlines())
+assert header["scope"] == "scratch" and header["dropped_uploads"] == 1
+assert [op for _, op, _, _ in events].count("put") == 1
+assert events[-1][0] > put[0]
+PY
+
 mkdir "$work/bin"
 printf '#!/bin/sh\nexec sleep 60\n' > "$work/bin/du"
 chmod +x "$work/bin/du"
