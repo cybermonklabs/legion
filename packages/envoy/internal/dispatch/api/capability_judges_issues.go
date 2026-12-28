@@ -58,13 +58,11 @@ func (s *server) judgeIssuePatch(ctx context.Context, q queryer, caller ruleCall
 // out: the command's session, and a text the caller has yet to write.
 const sentBesideLinks = 64 << 10
 
-// heldLinksBytes is what the links of an issue add to the body of an edit that names one more.
 const heldLinksBytes = `
 	select coalesce(sum(octet_length(to_jsonb(url)::text) + octet_length(to_jsonb(kind)::text) + octet_length('{"url":,"kind":},')), 0)
 	from issue_external_links where issue_key = $1`
 
-// linksPastTheBound is at-call where an edit's body may pass the route's bound: the command sends
-// the links it adds beside those the issue holds (sendLinks).
+// The command sends the links it adds beside those the issue holds (sendLinks).
 func (s *server) linksPastTheBound(ctx context.Context, q queryer, key string, step ruleStep) (*ruleAtCall, error) {
 	var held int64
 	if err := q.QueryRow(ctx, heldLinksBytes, key).Scan(&held); err != nil {

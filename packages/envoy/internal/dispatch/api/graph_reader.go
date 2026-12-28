@@ -125,8 +125,6 @@ func (s *server) graphReader(ctx context.Context, caller model.Actor) (model.Act
 	return boundReader(ctx, caller, viewer), nil
 }
 
-// boundReader is caller with the viewer that its graph reads bind: ctx's, which holds the project
-// that the write's gate admitted, else viewer.
 func boundReader(ctx context.Context, caller model.Actor, viewer model.Viewer) model.Actor {
 	if held, carried := viewerFrom(ctx); carried {
 		viewer = held

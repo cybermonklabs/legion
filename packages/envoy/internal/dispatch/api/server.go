@@ -2697,7 +2697,6 @@ func refuseMissingScope(w http.ResponseWriter, r *http.Request, scope, message s
 	writeError(w, r, apicode.OAuthScopeRequired, message)
 }
 
-// missingScopeError is refuseMissingScope as an error.
 // writeHandlerError writes the challenge header from the error's scope, so such a refusal is the
 // gate's own answer in every part a caller can see.
 func missingScopeError(scope, message string) *apiError {

@@ -100,8 +100,6 @@ func TestAReopenThatReadsWhatANewerBuildWroteIsDecidedAtTheCall(t *testing.T) {
 	}
 }
 
-// leaveNoPeopleRow leaves the person no project that the access rule names: no people row, and
-// neither the ownership nor a listing that reads a project without one.
 func leaveNoPeopleRow(t *testing.T, rig capabilityRig) {
 	t.Helper()
 	for _, twin := range []*brokerTokenRig{rig.check, rig.call} {
@@ -118,8 +116,6 @@ func leaveNoPrivateProject(t *testing.T, rig capabilityRig) {
 	}
 }
 
-// judgeWithNoPeopleRow runs the cases of family whose tool runs takes, for a person with no people
-// row on a server with no private project.
 func judgeWithNoPeopleRow(t *testing.T, name string, runs func(tool string) bool) {
 	t.Helper()
 	family := registeredCapabilityMatrixFamily(t, name)

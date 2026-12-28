@@ -98,7 +98,6 @@ func (step *ruleStep) send(standIn, value string) {
 	step.body = bytes.ReplaceAll(step.body, []byte(standIn), []byte(value))
 }
 
-// leavePath makes answer the step's, since its path names no one row.
 func (step *ruleStep) leavePath(answer capabilityStepAnswer) {
 	held := newStandIn(standIn{pending: answer})
 	step.standIns, step.sentPath = append(slices.Clip(step.standIns), held), held.id

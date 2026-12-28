@@ -143,22 +143,18 @@ func deletedPostError(kind refs.ItemKind) *apiError {
 // finds out whether its index holds it.
 const indexedBytes = 2500
 
-// tooLongToIndex says that a write's row holds a value that one of its table's indexes cannot.
 func tooLongToIndex(err error) bool {
 	state := store.ReadSQLState(err)
 	return state.Is(pgerrcode.ProgramLimitExceeded) && strings.HasPrefix(state.PgError().Message, "index row ")
 }
 
-// longValue is a value that a request names and an index keeps, with the code that refuses it.
 type longValue struct {
 	name string
 	code apicode.Code
 }
 
-// longValueOf is the first value longer than indexedBytes that a /api/v2 write names and an index
-// keeps, nil where it names none. The check and the call both read it: PostgreSQL names the index
-// only for a row of less than 8,192 bytes. human says the caller is a person, whose write stores no
-// actor of the body.
+// The check and the call both read longValueOf: PostgreSQL names the index only for a row of less
+// than 8,192 bytes. human says the caller is a person, whose write stores no actor of the body.
 func longValueOf(pattern string, path pathValues, body any, human bool) *longValue {
 	if actor := bodyField[*model.Actor](body, "Actor"); !human && actor != nil && len(actor.ID) > indexedBytes {
 		return &longValue{"actor.id", apicode.ActorKind}
@@ -206,7 +202,6 @@ func bodyField[T any](body any, name string) (value T) {
 	return value
 }
 
-// refusedLongValue is the value of r that an index refused with err, nil for any other error.
 func refusedLongValue(r *http.Request, err error) *longValue {
 	if r == nil || !tooLongToIndex(err) {
 		return nil
