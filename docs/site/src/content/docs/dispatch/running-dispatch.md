@@ -126,6 +126,11 @@ does not answer, as in an outage at the issuer, signs nobody out: that request i
 `503 SIGNIN_UNAVAILABLE`, and the person's first request after the issuer answers again refreshes
 and goes through. Logout ends Dispatch's session only, not the issuer's.
 
+If the pool's app client rotates refresh tokens, give the rotation a grace period
+(`RetryGracePeriodSeconds`). Two Dispatch processes can refresh one sign-in at the same moment,
+and without a grace period the issuer refuses the token of the second one, which can sign the
+person out.
+
 Dispatch does not need the issuer to start. It reads the issuer's settings in the background,
 retrying until the issuer answers, and until then a sign-in answers `503 SIGNIN_UNAVAILABLE` while
 agents, and people whose hour has not lapsed, are served. A sign-in whose ID token Dispatch cannot
