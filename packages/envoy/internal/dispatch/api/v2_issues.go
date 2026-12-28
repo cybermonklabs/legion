@@ -9,12 +9,14 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -210,7 +212,9 @@ var issueListText = fmt.Sprintf("Only issues of projects the reader may see are 
 	"page read without limit holds %d). The runs of the page's issues are read together. include=steps beside "+
 	"changed_after is 400 INVALID_QUERY: a step write appends no event of its issue, so it does not move the "+
 	"issue's last_event_id, and a changed_after poll would miss an issue whose steps alone changed; "+
-	"GET /api/v2/issues/{key}/steps reads an issue's steps.",
+	"GET /api/v2/issues/{key}/steps reads an issue's steps. "+
+	"include=billing_owner_email adds the assignee's email or the project default for an unassigned issue. "+
+	"The billing owner is null for private issues or when there is no assignee or default.",
 	refs.IssueDepthCap, contracts.MaxIssuePageLimit, contracts.MaxIssuePageLimit, changedAfterExamined,
 	issuePriorityFields, maxListLimit, maxListLimit, maxListLimit, maxListLimit, maxListLimit, 2*maxListLimit,
 	maxListLimit, defaultListLimit)
@@ -235,7 +239,7 @@ var (
 type issueFiltersV2 struct {
 	pageQuery
 	issuelist.BoardFilters
-	Sort         querySort  `query:"sort" enum:"status,rank" default:"status"`
+	Sort         QuerySort  `query:"sort" enum:"status,rank" default:"status"`
 	Status       []string   `query:"status"`
 	Parent       string     `query:"parent"`
 	Label        []string   `query:"label"`
@@ -253,7 +257,7 @@ type issueFiltersV2 struct {
 	Ancestor     *string    `query:"ancestor"`
 	Key          []string   `query:"key"`
 	ChangedAfter *int64     `query:"changed_after" min:"0"`
-	Include      []string   `query:"include,comma" enum:"steps" renders:"steps"`
+	Include      []string   `query:"include,comma" enum:"billing_owner_email,steps" renders:"steps"`
 }
 
 type issueListV2Query struct {
@@ -312,11 +316,14 @@ func (body patchIssueV2Input) isStatusChange() bool {
 	return false
 }
 
-func (s *server) patchIssueKeyedRoute(r *http.Request) (keyedRoute, bool) {
-	if !v2Body[patchIssueV2Input](r).isStatusChange() {
-		return keyedRoute{}, false
+func (s *server) patchIssueKeyedFor() func(*http.Request) (keyedRoute, bool) {
+	statusChange := s.statusChangeKeyedRoute()
+	return func(r *http.Request) (keyedRoute, bool) {
+		if !v2Body[patchIssueV2Input](r).isStatusChange() {
+			return keyedRoute{}, false
+		}
+		return statusChange, true
 	}
-	return s.statusChangeKeyedRoute(), true
 }
 
 func (body patchIssueV2Input) statusChangeInput() (statusChangeInput, error) {
@@ -504,7 +511,7 @@ type retractResultStateInput struct {
 }
 
 func (s *server) listIssuesV2(w http.ResponseWriter, r *http.Request) {
-	caller, _, ok := s.admittedCaller(w, r)
+	_, viewer, ok := s.actingViewer(w, r)
 	if !ok {
 		return
 	}
@@ -522,22 +529,12 @@ func (s *server) listIssuesV2(w http.ResponseWriter, r *http.Request) {
 		}
 		refKeys = named
 	}
-	viewer, err := s.viewerAt(r.Context(), caller)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
 	s.answerIssueListV2(w, r, viewer, projects, refKeys, query.issueFiltersV2)
 }
 
 func (s *server) listProjectIssuesV2(w http.ResponseWriter, r *http.Request) {
-	caller, _, ok := s.admittedCaller(w, r)
+	_, viewer, ok := s.actingViewer(w, r)
 	if !ok {
-		return
-	}
-	viewer, err := s.viewerAt(r.Context(), caller)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
 		return
 	}
 	key := r.PathValue("key")
@@ -549,6 +546,7 @@ func (s *server) listProjectIssuesV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewer model.Viewer, projects, refKeys []string, filters issueFiltersV2) {
+	billingOwner := slices.Contains(filters.Include, "billing_owner_email")
 	q, fits := filters.Text()
 	if !fits {
 		writeError(w, r, apicode.InvalidQuery, "q must be at most 200 characters")
@@ -677,7 +675,7 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 			anchor: anchor, keys: keySet, projects: projects, viewer: viewerArg,
 			moved: filters.Moved, pinned: filters.Pinned, login: login,
 			routeStatus: routeStatus, page: filters.pageQuery, noProjectSeen: noProjectSeen,
-			known: claimRoster,
+			known: claimRoster, billingOwner: billingOwner,
 		}
 		if filterSet.ChangedAfter {
 			s.answerChangedAfterIssueListV2(w, r, read, *filters.ChangedAfter)
@@ -710,7 +708,7 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		},
 		common: common, projects: projects, statuses: statuses, viewer: viewerArg,
 		login: login, moved: filters.Moved, routeStatus: routeStatus, page: filters.pageQuery,
-		listed: claimRoster, steps: steps,
+		listed: claimRoster, steps: steps, billingOwner: billingOwner,
 	}
 	if read.texts.board {
 		read.board = []any{filters.Roots, blockingClaimHolders, unclaimed, unreadLogin, q}
@@ -1041,11 +1039,16 @@ func issueReferencesV2ETag(relation string, answer page[referenceRowV2]) (string
 }
 
 func (s *server) listIssueReferencesV2(w http.ResponseWriter, r *http.Request) {
+	query := v2Query[issueReferencesV2Query](r)
+	var shape readShape
+	shape.page(query.pageQuery)
+	shape.members = append(shape.members, readShapeMember{"offset", strconv.Itoa(query.Offset)},
+		readShapeMember{"relation", query.Relation})
+	noteReadShape(r.Context(), shape)
 	key := r.PathValue("key")
 	if !s.requireIssueV2(w, r, key) {
 		return
 	}
-	query := v2Query[issueReferencesV2Query](r)
 	links, err := s.issueReferenceRowsV2(r.Context(), s.requestReader(r), key, query.Relation)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -1330,7 +1333,7 @@ func ratingHeld(sent stepRatingInput, stored workflowstore.StepRead) stepRatingI
 	held.stepRecordInput = stepHeld(sent.stepRecordInput, stored)
 	held.Rating, held.RatingReason = nil, nil
 	if stored.Rating != nil {
-		reason := pmdoc.LineFeeds(stored.Rating.Reason)
+		reason := lineending.ToLF(stored.Rating.Reason)
 		held.Rating, held.RatingReason = &stored.Rating.Rating, &reason
 	}
 	return held
