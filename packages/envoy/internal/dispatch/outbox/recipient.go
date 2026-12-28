@@ -30,7 +30,58 @@ func (deps Deps) RecipientMayReadEnvelope(ctx context.Context, q store.Queryer, 
 	if err != nil {
 		return false, err
 	}
-	return deps.RecipientMayReadStored(ctx, q, actor, table, id, envelopeTarget(table, item, actor.ID))
+	target := envelopeTarget(table, item, actor.ID)
+	if table == "events" {
+		if target, err = roleThatAnswerNames(ctx, q, item, id); err != nil {
+			return false, err
+		}
+	}
+	return deps.RecipientMayReadStored(ctx, q, actor, table, id, target)
+}
+
+// roleThatAnswerNames is the role that the copy item of an answer's event reaches only because the answer's text names it,
+// and empty for every other event. A role that the writer may not see the holder of counts as vacant for the answer, as it
+// does for a post that is addressed to it.
+func roleThatAnswerNames(ctx context.Context, q store.Queryer, item contracts.Envelope, eventID string) (string, error) {
+	role := envelopeRole(item)
+	if role == "" {
+		return "", nil
+	}
+	var event struct {
+		Type string `json:"type"`
+	}
+	if err := json.Unmarshal([]byte(item.Payload), &event); err != nil {
+		return "", fmt.Errorf("decode the event on role %s: %w", role, err)
+	}
+	if event.Type != "ask.answered" {
+		return "", nil
+	}
+	target := "role:" + role
+	var named bool
+	err := store.AsOwnerIn(ctx, q, store.OwnerReadsAccess, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `
+			select coalesce((
+				select e.payload->'named_targets' ? $2::text and coalesce(i.route, ai.route) is distinct from $2::text
+				from events e
+				left join issues i on i.key = e.issue_key
+				left join artifacts ar on ar.id = e.artifact_id
+				left join issues ai on ai.key = ar.issue_key
+				where e.id = $1::bigint), false)`, eventID, target).Scan(&named)
+	})
+	if err != nil {
+		return "", fmt.Errorf("read whether the answer of event %s names role %s: %w", eventID, role, err)
+	}
+	if !named {
+		return "", nil
+	}
+	return target, nil
+}
+
+func envelopeRole(item contracts.Envelope) string {
+	if role, onLane := strings.CutPrefix(item.Topic, contracts.RoleTopicPrefix); onLane {
+		return role
+	}
+	return item.Role
 }
 
 // ProjectedSummary is the payload summary of item once its event reads as projected, and empty where item keeps
@@ -60,16 +111,12 @@ func ProjectedSummary(item contracts.Envelope, event, projected model.Event) (st
 }
 
 // envelopeTarget is what the post behind item is addressed to. An event is addressed to nobody: it reaches a
-// session through its issue, whoever wrote it.
+// session through its issue, whoever wrote it, but for a role that an answer names (roleThatAnswerNames).
 func envelopeTarget(table string, item contracts.Envelope, sessionID string) string {
 	if table != "comments" && table != "messages" {
 		return ""
 	}
-	role, onLane := strings.CutPrefix(item.Topic, contracts.RoleTopicPrefix)
-	if !onLane {
-		role = item.Role
-	}
-	if role != "" {
+	if role := envelopeRole(item); role != "" {
 		return "role:" + role
 	}
 	return "session:" + sessionID

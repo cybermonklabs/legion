@@ -15,13 +15,15 @@ import (
 
 // deliveryInputs is what decides, beside its reader's own rights, what a scoped body may name, where a view can miss the
 // change: nothing logs it, or the log gives it a time outside the view's window. The log leaves out the protection keys of
-// a pull request, so they are here for each one of the view's window, as are the repositories closed to the reader.
+// a pull request and of a run, so they are here for each one of the view's window, as are the repositories closed to the
+// reader.
 type deliveryInputs struct {
 	projects     string
 	members      string
 	unfetchable  string
 	sessions     map[string]string
 	pulls        map[string]string
+	runs         map[string]string
 	repositories map[string]string
 }
 
@@ -53,13 +55,19 @@ var deliveryInputsSQL = `
 				(select concat_ws(' ', item.item_claim_issue_keys::text, item.item_claims_unread, item.item_words_unread)
 					from pull_request_items item
 					where item.number = split_part(pull.id, '#', 2)::int and item.repo = split_part(pull.id, '#', 1)),
-				(select concat_ws(' ', row.target_project_keys::text, row.target_owner_required, row.words_unread)
-					from delivery_pull_requests row
+				(select concat_ws(' ', row.target_project_keys::text, row.target_owner_required, row.words_unread, ` + storedKeysSQL("deploy") + `)
+					from delivery_pull_requests row left join deploys deploy on deploy.id = row.deploy_id
 					where row.number = split_part(pull.id, '#', 2)::int and lower(row.repo) = split_part(pull.id, '#', 1))))
 			from (select unnest($2::text[]) as id
 				union select lower(repo) || '#' || number from named_pulls
 				union select lower(checked.repo) || '#' || checked.number from (` + delivery.CheckedPullRequestsSQL("$7::text", "$4::timestamptz", "$5::timestamptz") + `) checked
 			) pull), '{}'),
+		coalesce((
+			select jsonb_object_agg(run.id, (select ` + storedKeysSQL("row") + ` from delivery_runs row
+				where row.repo = split_part(run.id, '#', 1) and row.run_id = split_part(run.id, '#', 2)::bigint))
+			from (select unnest($8::text[]) as id
+				union select read.repo || '#' || read.run_id from (` + delivery.WindowRunsSQL("$9::text", "$4::timestamptz", "$5::timestamptz") + `) read
+			) run), '{}'),
 		coalesce((
 			select jsonb_object_agg(reader.sees, jsonb_build_array(` + sortedNamesSQL(store.ClosedRepositoriesSQL(readerProjectsSQL, "true")) + `,
 				` + sortedNamesSQL(store.HiddenNamedRepositoriesSQL(readerProjectsSQL, "true")) + `)::text)
@@ -67,23 +75,28 @@ var deliveryInputsSQL = `
 
 const readerProjectsSQL = "array(select jsonb_array_elements_text(reader.sees::jsonb))"
 
+func storedKeysSQL(row string) string {
+	return "concat_ws(' ', " + row + ".target_project_keys::text, " + row + ".target_owner_required, " + row + ".source_rule_required, " + row + ".words_unread)"
+}
+
 func sortedNamesSQL(names string) string {
 	return "(select string_agg(given.name, ' ' order by given.name) from unnest(" + names + ") as given(name))"
 }
 
 // deliveryInputNames says whose inputs to read. from and to give the window of a body that is read now, waitingIn the
-// repository whose waiting pull requests it shows, and checkedIn the one whose check runs it shows.
+// repository whose waiting pull requests it shows, checkedIn the one whose check runs of pull requests it shows, and runsIn
+// the one whose other runs it shows.
 type deliveryInputNames struct {
-	sessions, pulls, readers []string
-	from, to                 *time.Time
-	waitingIn, checkedIn     *string
+	sessions, pulls, runs, readers []string
+	from, to                       *time.Time
+	waitingIn, checkedIn, runsIn   *string
 }
 
 func readDeliveryInputs(ctx context.Context, q store.Queryer, named deliveryInputNames) (deliveryInputs, error) {
 	var inputs deliveryInputs
 	err := store.AsOwnerIn(ctx, q, ownerComparesDeliveryInputs, func(q store.Queryer) error {
-		return q.QueryRow(ctx, deliveryInputsSQL, named.sessions, named.pulls, named.readers, named.from, named.to, named.waitingIn, named.checkedIn).
-			Scan(&inputs.projects, &inputs.members, &inputs.unfetchable, &inputs.sessions, &inputs.pulls, &inputs.repositories)
+		return q.QueryRow(ctx, deliveryInputsSQL, named.sessions, named.pulls, named.readers, named.from, named.to, named.waitingIn, named.checkedIn, named.runs, named.runsIn).
+			Scan(&inputs.projects, &inputs.members, &inputs.unfetchable, &inputs.sessions, &inputs.pulls, &inputs.runs, &inputs.repositories)
 	})
 	return inputs, err
 }
@@ -105,7 +118,7 @@ func readKeptDeliveryInputs(ctx context.Context, q store.Queryer, viewer model.V
 func (kept deliveryInputs) sameIn(now deliveryInputs) bool {
 	return kept.projects == now.projects && kept.members == now.members && kept.unfetchable == now.unfetchable &&
 		sameKeysIn(kept.sessions, now.sessions) && sameKeysIn(kept.pulls, now.pulls) &&
-		sameKeysIn(kept.repositories, now.repositories)
+		sameKeysIn(kept.runs, now.runs) && sameKeysIn(kept.repositories, now.repositories)
 }
 
 func sameKeysIn(kept, now map[string]string) bool {

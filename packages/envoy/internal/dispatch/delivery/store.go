@@ -520,6 +520,16 @@ func CheckedPullRequestsSQL(repo, from, to string) string {
 			and run.started_at >= ` + from + ` and run.started_at < ` + to + ` and run.pr_number is not null`
 }
 
+// WindowRunsSQL selects repo and run_id of the runs of a view over the window that name no pull request, whose
+// protection then follows the heads of their commit: each deploy of the repository, and each run of PR checks.
+func WindowRunsSQL(repo, from, to string) string {
+	of := `select run.repo, run.run_id from delivery_runs run where run.repo = ` + repo + ` and run.kind = `
+	created := store.FallbackKey("run.created_at", "run.started_at")
+	return of + `'deploy' and run.started_at >= ` + from + ` and run.started_at < ` + to + `
+		union ` + of + `'deploy' and ` + created + ` >= ` + from + ` and ` + created + ` < ` + to + `
+		union ` + of + `'` + string(DeliveryRunKindPRChecks) + `' and run.pr_number is null and run.started_at >= ` + from + ` and run.started_at < ` + to
+}
+
 var pullRequestsWaitingAtQuery = `
 		select ` + PullRequestColumns + `, ` + pullRequestShipColumns + `
 		` + pullRequestsWaitingAt("$1", "$2") + `

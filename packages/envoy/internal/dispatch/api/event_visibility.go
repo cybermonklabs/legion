@@ -106,6 +106,7 @@ type eventReader struct {
 	titles                 map[string]string
 	pullRequests           map[delivery.PullRequestKey]bool
 	posts                  map[string]bool
+	threadStarters         map[string][]string
 	hides                  func(contracts.DispatchWorkflowActor) bool
 }
 
@@ -122,7 +123,7 @@ func (s *server) newEventReader(ctx context.Context, viewer model.Viewer, count 
 	}
 	ctx = store.WithViewer(asof.WithoutCut(ctx), storeViewerOf(viewer))
 	people := namedPeopleFilter{ctx: ctx, q: s.deps.Store.Pool, viewer: viewer}
-	var listed, receivers, titled, posts []string
+	var listed, receivers, titled, posts, answered []string
 	var agents []contracts.DispatchWorkflowActor
 	pullRequests := map[delivery.PullRequestKey]bool{}
 	for index := range count {
@@ -143,6 +144,9 @@ func (s *server) newEventReader(ctx context.Context, viewer model.Viewer, count 
 		}
 		for _, post := range namedPosts(raw) {
 			posts = append(posts, post.id)
+		}
+		if parent := directReplyParent(event); parent != "" {
+			answered = append(answered, parent)
 		}
 		pulls, err := eventPullRequests(event)
 		if err != nil {
@@ -168,6 +172,11 @@ func (s *server) newEventReader(ctx context.Context, viewer model.Viewer, count 
 			return eventReader{}, err
 		}
 	}
+	if len(answered) > 0 {
+		if reader.threadStarters, err = s.seenThreadStarters(ctx, answered); err != nil {
+			return eventReader{}, err
+		}
+	}
 	if len(listed) > 0 {
 		if reader.sessions, err = s.sessionsInList(ctx, listed, viewer); err != nil {
 			return eventReader{}, err
@@ -186,6 +195,52 @@ func (s *server) newEventReader(ctx context.Context, viewer model.Viewer, count 
 		}
 	}
 	return reader, nil
+}
+
+// directReplyParent is the message that a direct message's event answers, where the event names the people of the thread:
+// whoever wrote the thread's first message.
+func directReplyParent(event model.Event) string {
+	raw, _ := event.Payload.(json.RawMessage)
+	if event.IssueKey != nil || !strings.HasPrefix(event.Type, "message.") || !bytes.Contains(raw, []byte(`"thread_logins"`)) {
+		return ""
+	}
+	var reply struct {
+		InReplyTo string `json:"in_reply_to"`
+	}
+	if json.Unmarshal(raw, &reply) != nil {
+		return ""
+	}
+	return reply.InReplyTo
+}
+
+const seenThreadStartersStatement = `
+	with recursive thread (answered, id, in_reply_to, author, above) as (
+		select m.id, m.id, m.in_reply_to, m.author, 0 from messages m where m.id = any($1::uuid[])
+		union all
+		select thread.answered, m.id, m.in_reply_to, m.author, thread.above + 1
+		from thread join messages m on m.id = thread.in_reply_to
+	)
+	select distinct on (answered) answered::text, coalesce(author->>'kind', ''), coalesce(author->>'id', '')
+	from thread order by answered, above desc`
+
+// seenThreadStarters reads who started the thread of each of the messages, as the reader whom the row policies of ctx hold
+// sees it: a hidden message ends the thread below it. A message that the reader does not see has no entry.
+func (s *server) seenThreadStarters(ctx context.Context, messages []string) (map[string][]string, error) {
+	slices.Sort(messages)
+	rows, err := s.deps.Store.Pool.Query(ctx, seenThreadStartersStatement, slices.Compact(messages))
+	if err != nil {
+		return nil, fmt.Errorf("read who started the threads that events answer: %w", err)
+	}
+	type starter struct{ Answered, Kind, ID string }
+	read, err := pgx.CollectRows(rows, pgx.RowToStructByPos[starter])
+	if err != nil {
+		return nil, fmt.Errorf("read who started the threads that events answer: %w", err)
+	}
+	starters := make(map[string][]string, len(read))
+	for _, first := range read {
+		starters[first.Answered] = starterLogins(first.Kind, first.ID)
+	}
+	return starters, nil
 }
 
 func appendEventAgents(agents []contracts.DispatchWorkflowActor, event model.Event, payload json.RawMessage, sessions []string) ([]contracts.DispatchWorkflowActor, error) {
@@ -452,6 +507,17 @@ func projectEventFields(event *model.Event, payload json.RawMessage, reader even
 	if json.Unmarshal(fields["in_reply_to"], &parent) == nil && parent != "" && !reader.posts[parent] {
 		delete(fields, "reply_body")
 		changed = true
+	}
+	if parent := directReplyParent(*event); parent != "" {
+		starters, seen := reader.threadStarters[parent]
+		if !seen {
+			var author struct{ Kind, ID string }
+			_ = json.Unmarshal(fields["author"], &author)
+			starters = starterLogins(author.Kind, author.ID)
+		}
+		if logins, err := json.Marshal(starters); err == nil && !bytes.Equal(logins, bytes.TrimSpace(fields["thread_logins"])) {
+			fields["thread_logins"], changed = logins, true
+		}
 	}
 	if !reader.viewer.Open && contracts.IsDispatchIssueEvent(event.Type) {
 		for field, none := range unreadPriorities {

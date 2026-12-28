@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	gws "github.com/gorilla/websocket"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -66,5 +68,42 @@ func TestARenewedLiveSocketReadDeadlineLiftsTheOneItsTimerApplied(t *testing.T) 
 	}
 	if string(got.data) != "after the renewal" {
 		t.Fatalf("the read after the renewal got %q, want the client's message", got.data)
+	}
+}
+
+func TestASocketWhoseAccessCannotBeReadClosesForARetry(t *testing.T) {
+	t.Parallel()
+	served := &server{}
+	expired, end := context.WithCancelCause(context.Background())
+	end(errCredentialExpired)
+	for name, write := range map[string]func(*liveSocket, context.Context) bool{
+		"an agent's frame": func(socket *liveSocket, ctx context.Context) bool {
+			return socket.writeUnreadAgentFrame(ctx, queuedAgentFrame{server: served})
+		},
+		"a delivery frame": func(socket *liveSocket, ctx context.Context) bool {
+			return socket.writeUnreadDeliveryFrame(ctx, queuedDeliveryFrame{hub: &deliveryHub{server: served}})
+		},
+	} {
+		for _, tc := range []struct {
+			name string
+			ctx  context.Context
+			code int
+		}{
+			{"while its credential stands", context.Background(), gws.CloseTryAgainLater},
+			{"after its credential expired", expired, contracts.LiveSocketMaxAgeClose},
+		} {
+			t.Run(name+" "+tc.name, func(t *testing.T) {
+				t.Parallel()
+				conn, client := upgradedPair(t)
+				socket := newLiveSocket(tc.ctx, conn, nil, clocktest.New(time.Now()))
+				testcleanup.Add(t, socket.stopReadDeadline)
+				if write(socket, tc.ctx) {
+					t.Error("the writer goes on after a frame whose access it could not read, want it to end")
+				}
+				if _, _, err := client.ReadMessage(); !gws.IsCloseError(err, tc.code) {
+					t.Errorf("the page reads %v, want the close code %d", err, tc.code)
+				}
+			})
+		}
 	}
 }

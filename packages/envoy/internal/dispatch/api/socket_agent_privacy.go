@@ -102,6 +102,6 @@ func (socket *liveSocket) writeUnreadAgentFrame(ctx context.Context, frame queue
 	if frame.server.nothingRestricted() {
 		return socket.writeFrame(ctx, frame.wire)
 	}
-	socket.closeForCaller(ctx)
+	socket.closeUnread(ctx)
 	return false
 }

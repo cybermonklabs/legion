@@ -25,6 +25,8 @@ var errUnreadRecipient = errorf(apicode.EnvoyUnavailable, unreadDeliverySight)
 
 var errUnprovenSession = errors.New("only an edge listener has reported this session, and no broker credential has proven it yet")
 
+var errNoRegistrationClient = errors.New("no Envoy listener is configured, so no receiving registration can be read")
+
 const unprovenSessionProcedure = "docs/site/src/content/docs/dispatch/server/project-ownership.md#a-session-that-only-an-edge-listener-has-reported"
 
 type recipientCheckKey struct{}
@@ -40,8 +42,11 @@ func (s *server) receivingActor(ctx context.Context, sessionID string) (model.Ac
 
 func (s *server) receivingRegistration(ctx context.Context, sessionID string) (actor model.Actor, registered bool, err error) {
 	unknown := model.Actor{Kind: "session", ID: sessionID}
-	if sessionID == "" || s.deps.Envoy == nil {
+	if sessionID == "" {
 		return unknown, false, nil
+	}
+	if s.deps.Envoy == nil {
+		return unknown, false, errNoRegistrationClient
 	}
 	registration, err := s.deps.Envoy.SessionAccess(ctx, sessionID)
 	if errors.Is(err, dispatchenvoy.ErrNotFound) {
@@ -234,8 +239,8 @@ func (s *server) refuseOutsidersNamed(ctx context.Context, askID string, targets
 	if len(targets) == 0 {
 		return nil
 	}
-	viewer, err := s.requestViewer(ctx)
-	if err != nil || access.SeesEveryRow(viewer) {
+	required, err := s.recipientAccessRequired(ctx, s.deps.Store.Pool)
+	if err != nil || !required {
 		return err
 	}
 	prepared := recipientCheck{}

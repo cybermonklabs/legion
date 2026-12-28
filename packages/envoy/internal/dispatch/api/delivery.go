@@ -223,8 +223,9 @@ func (s *server) readDeliveryRows(ctx context.Context, settings delivery.Deliver
 	defer tx.Rollback(readCtx)
 	pop, err := s.readDeliveryRowsOn(readCtx, tx, settings, from, to, query, withWaiting, withMeasures)
 	if err == nil {
-		named := deliveryInputNames{from: &from, to: &to}
-		if withWaiting {
+		named := deliveryInputNames{from: &from, to: &to, runsIn: &settings.DeployRepo}
+		// The deploys of the window also ship pull requests that waited at its start.
+		if withWaiting || withMeasures {
 			named.waitingIn = &settings.DeployRepo
 		}
 		pop.inputs, err = readKeptDeliveryInputs(readCtx, tx, viewer, named)

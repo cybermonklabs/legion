@@ -1620,7 +1620,7 @@ func decideFallbackCopy(
 		return fallbackWaits, fallbackSend{}, nil
 	}
 	// A fallback copy is of a comment, which an issue or a document owns: never a record row.
-	item, err := envelope(event.event, event.slug, nil)
+	item, err := deps.envelope(ctx, event.event, event.slug, nil)
 	if err != nil {
 		return 0, fallbackSend{}, err
 	}

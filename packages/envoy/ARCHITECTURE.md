@@ -538,6 +538,7 @@ The three share one module, which pins their dependency versions, and one image;
 - Dispatch delivers and retries a comment's mentions, role mentions included, so a sender adds no liveness check or relay.
   A delivery is judged by the receiving registration's authenticated credential, not by a session's authors or its earlier project use.
   The outbox and listener read the stored item's canonical protection again at their final send boundaries; an unread verdict keeps the durable delivery pending.
+  A frame waits for its connection before that verdict and never after it, since a wait for the next connection has no bound: a frame that the connection fails is judged again.
   The application gives the outbox its access checks as callbacks, so the outbox imports no project policy.
   Dispatch's own refusal, to the credential that still holds the registration, ends an event on a topic that the session follows: the listener acknowledges it and counts it as `recipient_refused`.
   A refused item on the session's own subject, and a copy that waits for a role, is given back, because the access or the holder can change before it expires.
@@ -548,15 +549,18 @@ The three share one module, which pins their dependency versions, and one image;
   It asks on a subject of its own and reads the answer at an address of its own; its NATS grant alone holds both, and Dispatch knows from the subject that an edge asks, never from what the request says.
   It asks about the event as its own projection leaves it, without the followers, writers and references that the session may not see.
   Where Dispatch's projection would still change that event the verdict is no, and the edge listener ends the event, counts it as `recipient_part_hidden` and logs its id and type.
+  The reference to an earlier message is the one exception: the verdict says that it has to go, and the edge listener takes it out with the words that it quotes (`contracts.WithoutReplyParent`), so that a person's reply arrives.
   A projection that fails, or that has no receiver to project for, is an unread verdict.
   Dispatch's announcement of the build it serves has no stored item to judge and names no project, so it passes without a verdict.
   A role's kept copy stays private until a current eligible holder can take it.
   A hand-over of an item to a stopped agent's Legion daemon is a delivery as well, because the daemon answers from that agent's conversation: Dispatch judges it for the project of the agent's registry entry, and judges whether the writer of a post may see that agent.
-  Dispatch judges a post's stored writer before it asks the listener: a session, or the project of a role's name, that the writer may not see is answered as one that does not exist.
+
+- Dispatch judges a post's stored writer before it asks the listener: a session, or the project of a role's name, that the writer may not see is answered as one that does not exist.
   A message to a session that nobody knows waits on that session's subject, except from a limited member, who does not see such a session.
   For a session that the writer may not see, Dispatch publishes an envelope without the text on `bus.UnseenSessionSubject`, which no consumer reads, so both messages read as queued and a second try gets the stream's own duplicate answer.
   An answer keeps each session that its text names as typed.
   The outbox judges at each try whether the answer's writer may see a session that nothing but the text names, and an unread verdict keeps the copy pending.
+  A role that nothing but the text names is judged by its holder in the same way, there and at the listener, and counts as vacant where the writer may not see that session.
   Only a session that a write names or adds as a follower can refuse the write; one that merely receives its event is judged when its copy is sent.
 
 - A control reply of an agent checks that the caller may see the named session before it judges the requested turn, and checks the recipient's access again after the producer answers.
@@ -626,6 +630,7 @@ The three share one module, which pins their dependency versions, and one image;
   Each change of access costs a view at most one recompute, beside the one that it falls in: the hub reads its readers again before it takes another view, and answers a frame that a socket refused from the body that it has already made for the present access.
   A refresh of access at which nothing changed costs no recompute: the hub keeps with each body the inputs that it was made from, read in the snapshot of its rows, and one read for every view must find them the same before a body serves the present access.
   So an input whose change a view can miss belongs in that read (`deliveryInputsSQL`), as it stands before anything is left out.
+  The protection of a pull request, a run and a deploy is such an input, because a new pull request at a run's commit changes it and logs nothing.
   The row policies leave a hidden pull request out of the body's own reads, so this read selects the pull requests of the view's window itself.
   Nothing logs the project of a session or the issue of a check run's pull request, and the log gives an old pull request that still counts as unfetchable a time outside the view's window.
   The protection keys of a pull request log nothing either, and neither does a repository that closes to a reader or opens to them.

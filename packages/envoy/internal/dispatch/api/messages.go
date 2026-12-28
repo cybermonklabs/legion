@@ -815,9 +815,10 @@ const messageThreadCTE = `
 			select m.id, m.target, m.in_reply_to from messages m join thread t on m.id = t.in_reply_to
 		)`
 
-// asThreadWalker runs fn where it reads each message above one that the caller sees.
+// asThreadWalker runs fn where it reads each message above one that the caller sees. A delivery that the server finishes
+// by itself has no caller, and walks its message's thread in the same way.
 func asThreadWalker(ctx context.Context, q store.Queryer, fn func(store.Queryer) error) error {
-	if !viewerHidesRows(ctx) {
+	if viewer, carried := carriedViewer(ctx, true); carried && access.SeesEveryRow(viewer) {
 		return fn(q)
 	}
 	return store.AsOwnerIn(ctx, q, store.OwnerFindsThreadRoot, fn)

@@ -547,6 +547,9 @@ func TestLiveDeliveryLogHeadUsesReadersVisibleChangesAcrossDeliveryAndLegionView
 		hiddenPR := hubPR(2, t0.Add(-2*time.Hour))
 		hiddenPR.IssueKey = &hidden
 		upsertPR(t, database, hiddenPR)
+		// Its run names no pull request, so the row has no project, and only the repository's own rule hides it.
+		seedExec(t, database, "a repository that VAULT alone opens", `update projects set default_repo = 'acme/closed' where key = 'VAULT'`)
+		seedExec(t, database, "a change of its run", `insert into delivery_changes (kind, repo, ref) values ('run', 'acme/closed', '77')`)
 		realHead, err := delivery.ChangesHead(t.Context(), database.Pool)
 		if err != nil || realHead.Seq <= visibleHead.Seq || realHead.At == nil {
 			t.Fatalf("read real head after hidden change: real=%+v visible=%+v err=%v", realHead, visibleHead, err)

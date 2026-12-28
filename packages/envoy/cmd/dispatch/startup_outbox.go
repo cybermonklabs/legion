@@ -76,10 +76,19 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 	})
 }
 
+// recipientAccessRequired is access.RecipientAccessRequired without its read while this process's own check stands that
+// nothing is restricted.
+func (startup *startupState) recipientAccessRequired(ctx context.Context, q store.Queryer) (bool, error) {
+	if startup.privacyAnswer != nil && startup.privacyAnswer.HeldOpen() {
+		return false, nil
+	}
+	return access.RecipientAccessRequired(ctx, q)
+}
+
 func (startup *startupState) roleHolderDeps(database *store.Store) outbox.Deps {
 	deps := outbox.Deps{
 		Store:                   database,
-		RecipientAccessRequired: access.RecipientAccessRequired,
+		RecipientAccessRequired: startup.recipientAccessRequired,
 		RecipientMayReadStored:  access.RecipientMayReadStored,
 	}
 	deps.RecipientCredential = func(ctx context.Context, sessionID string) (model.Actor, error) {

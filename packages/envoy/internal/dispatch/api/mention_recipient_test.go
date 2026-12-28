@@ -20,8 +20,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	envoystore "github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func (rig *messageRecipientRig) mentionAttempts(t *testing.T, commentID string) []model.CommentDelivery {
@@ -329,6 +331,16 @@ func TestOnlyASessionThatAWriteNamesOrAddsRefusesIt(t *testing.T) {
 }
 
 // runOutbox publishes the rig's events, and reads each receiving registration from the rig's listener.
+// rigRoles answers the outbox with the role holders of the rig, each of which is live.
+type rigRoles struct {
+	claimedRole
+	rig *messageRecipientRig
+}
+
+func (roles rigRoles) RoleClaim(_ context.Context, role string) (envoystore.RoleClaim, error) {
+	return envoystore.RoleClaim{HolderSessionID: roles.rig.holderOf(role)}, nil
+}
+
 func (rig *messageRecipientRig) runOutbox(t *testing.T) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(store.WithSystemWork(context.Background()))
@@ -337,7 +349,7 @@ func (rig *messageRecipientRig) runOutbox(t *testing.T) {
 		defer close(stopped)
 		outbox.New(withRecipientAccess(outbox.Deps{
 			Store: rig.database, Publisher: rig.published, Broker: rig.served.deps.Events, Listen: rig.database.Pool.Listener,
-			RoleClaims: unclaimedRoles{}, Sessions: unclaimedRoles{}, RecipientCredential: rig.served.receivingActor,
+			RoleClaims: rigRoles{rig: rig}, Sessions: rigRoles{rig: rig}, RecipientCredential: rig.served.receivingActor,
 		})).Run(ctx)
 	}()
 	testcleanup.Add(t, func() {
@@ -366,18 +378,25 @@ func (rig *messageRecipientRig) awaitAnswerEvent(t *testing.T, askID, what strin
 	})
 }
 
-// requireAnswerCopies checks how many copies of the question's answer each session's own subject got.
+// requireAnswerCopies checks how many copies of the question's answer each session's own subject got, and how many wait for
+// the next holder of each role.
 func (rig *messageRecipientRig) requireAnswerCopies(t *testing.T, askID string, want map[string]int) {
 	t.Helper()
 	event := rig.awaitAnswerEvent(t, askID, "publishes", func(event answerEvent) bool { return event.Published })
 	got := map[string]int{}
 	rig.published.mu.Lock()
 	defer rig.published.mu.Unlock()
-	for session := range want {
-		got[session] = 0
-		for _, item := range rig.published.items {
-			if item.EventID == fmt.Sprintf("dispatch-%d", event.ID) && item.Topic == contracts.LegacyAgentSubject(session) {
-				got[session]++
+	for name := range want {
+		role, waits := strings.CutPrefix(name, "role:")
+		got[name] = 0
+		for index, item := range rig.published.items {
+			subject := rig.published.subjects[index]
+			if item.EventID != fmt.Sprintf("dispatch-%d", event.ID) {
+				continue
+			}
+			if waits && item.Topic == contracts.RoleTopicPrefix+role && !strings.HasPrefix(subject, contracts.AgentTopicPrefix) ||
+				!waits && subject == contracts.LegacyAgentSubject(name) {
+				got[name]++
 			}
 		}
 	}
@@ -447,6 +466,29 @@ func TestAnAnswerReachesNoHiddenSessionThatItNames(t *testing.T) {
 		}
 		rig.requireAnswerCopies(t, askID, map[string]int{recipientInVault: 1})
 	})
+	const role = "role:" + recipientVaultRole
+	for _, tc := range []struct {
+		name, writer string
+		routed       bool
+		want         map[string]int
+	}{
+		{"a role whose holder its writer sees", recipientInsider, false, map[string]int{recipientInVault: 1, role: 0}},
+		{"a role whose holder is hidden from its writer", recipientOutside, false, map[string]int{recipientInVault: 0, role: 1}},
+		{"a role that the issue's route names too", recipientOutside, true, map[string]int{recipientInVault: 1, role: 0}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			issue := rig.newIssue(t)
+			if tc.routed {
+				seedExec(t, rig.database, "the issue's route", `update issues set route = $2 where key = $1`, issue, role)
+			}
+			askID := createChangeableAsk(t, rig.handler, issue).ID
+			text := "Please look at this, [@Reviewer](dispatch://role/" + recipientVaultRole + ")."
+			if answer := rig.answerIn(t, "v1", tc.writer, askID, text); answer.Code != http.StatusOK {
+				t.Fatalf("answer: %d %s", answer.Code, answer.Body.String())
+			}
+			rig.requireAnswerCopies(t, askID, tc.want)
+		})
+	}
 	t.Run("the hidden session follows the question", func(t *testing.T) {
 		askID := createChangeableAsk(t, rig.handler, rig.issue).ID
 		seedExec(t, rig.database, "the hidden follower", `insert into ask_followers (ask_id, session_id) values ($1, $2)`, askID, recipientInVault)
@@ -497,4 +539,38 @@ func TestAnAnswerIsRefusedByASessionItNamesThatMayNotReadTheQuestion(t *testing.
 		}
 		rig.requireAnswerCopies(t, askID, map[string]int{recipientInOpen: 0})
 	})
+}
+
+func TestAnAnswerThatNamesALimitedPersonsSessionIsRefusedWhileEveryProjectIsPublic(t *testing.T) {
+	t.Parallel()
+	const session = "session-of-a-limited-person"
+	rig := newMessageRecipientRig(t, messageRecipientOptions{
+		everythingPublic: true,
+		registered:       map[string]listenerwire.SessionCredential{session: {Person: recipientLimited, Projects: []string{"OPEN"}, Broker: true}},
+	})
+	seedMember(t, rig.database, rig.storeDeps(), recipientLimited, "restricted", "OPEN")
+	for issue, want := range map[string]int{rig.vaultIssue: http.StatusForbidden, rig.issue: http.StatusOK} {
+		askID := createChangeableAsk(t, rig.handler, issue).ID
+		answer := rig.answerIn(t, "v1", recipientOutside, askID, naming(session))
+		if answer.Code != want || want == http.StatusForbidden && responseCode(t, answer) != "SESSION_OUTSIDE_PROJECT" {
+			t.Errorf("a full member's answer on %s that names the session: %d %s, want %d", issue, answer.Code, answer.Body.String(), want)
+		}
+		if want == http.StatusForbidden && len(answeredParties(t, rig.database, askID)) != 0 {
+			t.Errorf("the refused answer on %s is stored", issue)
+		}
+	}
+}
+
+func TestAWriteToASessionIsRefusedWhereNoListenerIsConfigured(t *testing.T) {
+	t.Parallel()
+	rig := newMessageRecipientRig(t, messageRecipientOptions{})
+	rig.served.deps.Envoy = nil
+	before := eventHead(t, rig.database)
+	written := rig.person(recipientInsider).send(t, http.MethodPost, "/api/v1/issues/"+rig.issue+"/messages", messageTo("session:"+recipientInOpen))
+	if written.Code != http.StatusServiceUnavailable || responseCode(t, written) != "ENVOY_UNAVAILABLE" {
+		t.Errorf("a message to a session whose registration cannot be read: %d %s, want 503 ENVOY_UNAVAILABLE", written.Code, written.Body.String())
+	}
+	if after := eventHead(t, rig.database); after != before {
+		t.Errorf("the refused message moved the event log from %d to %d", before, after)
+	}
 }

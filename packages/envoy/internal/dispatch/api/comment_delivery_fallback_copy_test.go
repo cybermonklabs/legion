@@ -189,6 +189,8 @@ func awaitOutboxSettled(t *testing.T, database *store.Store, issueKey, commentID
 type recordingOutboxPublisher struct {
 	mu    sync.Mutex
 	items []contracts.Envelope
+	// subjects is where each of the items went.
+	subjects []string
 }
 
 func (p *recordingOutboxPublisher) Connected() bool { return true }
@@ -197,8 +199,8 @@ func (p *recordingOutboxPublisher) ConnectionChanged() <-chan struct{} { return 
 
 func (p *recordingOutboxPublisher) WindowUntil(func() time.Time) bus.Sender { return p }
 
-func (p *recordingOutboxPublisher) Request(_ string, item contracts.Envelope, _ bus.RequestOptions) <-chan error {
-	return p.PublishAsync(item)
+func (p *recordingOutboxPublisher) Request(subject string, item contracts.Envelope, _ bus.RequestOptions) <-chan error {
+	return p.record(subject, item)
 }
 
 func (p *recordingOutboxPublisher) Probe(time.Duration) error { return nil }
@@ -206,13 +208,17 @@ func (p *recordingOutboxPublisher) Probe(time.Duration) error { return nil }
 // PublishStoredAsync records the copy the outbox keeps on a role's kept lane as a published one:
 // the envelope's topic is the role's there too, so a keep shows as that role's topic. These
 // tests' roles are all held (claimedRole), so no copy of theirs is kept.
-func (p *recordingOutboxPublisher) PublishStoredAsync(_ string, item contracts.Envelope, _ string) <-chan error {
-	return p.PublishAsync(item)
+func (p *recordingOutboxPublisher) PublishStoredAsync(subject string, item contracts.Envelope, _ string) <-chan error {
+	return p.record(subject, item)
 }
 
 func (p *recordingOutboxPublisher) PublishAsync(item contracts.Envelope) <-chan error {
+	return p.record(item.Topic, item)
+}
+
+func (p *recordingOutboxPublisher) record(subject string, item contracts.Envelope) <-chan error {
 	p.mu.Lock()
-	p.items = append(p.items, item)
+	p.items, p.subjects = append(p.items, item), append(p.subjects, subject)
 	p.mu.Unlock()
 	accepted := make(chan error, 1)
 	accepted <- nil

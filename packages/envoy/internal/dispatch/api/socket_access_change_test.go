@@ -257,10 +257,9 @@ func sharedViewAcrossAPrivateTurn(t *testing.T, kind string, noticeLost bool) {
 	}
 
 	// A body still on its way at the refresh is refused and sent again, and its snapshot brings the verdict along.
-	hub.settle(t)
 	verdicts := map[*sharedViewPage]int{}
-	for _, page := range []*sharedViewPage{alice, bob, bobUnheld, bobLater} {
-		page.requireStays(t)
+	for page, want := range map[*sharedViewPage]shownThings{alice: {open: 2, vault: 3}, bob: {open: 2}, bobUnheld: {open: 2}, bobLater: {open: 2}} {
+		page.settle(t, hub, want)
 		verdicts[page] = len(page.verdicts)
 	}
 	passAccessRefreshAt(t, fake, refresh)
@@ -835,6 +834,22 @@ func (page *sharedViewPage) reach(t *testing.T, want shownThings) {
 func (page *sharedViewPage) mark(t *testing.T) {
 	t.Helper()
 	page.client.send(t, LiveUnsubscribe{Type: "unsubscribe"})
+}
+
+// settle takes what is still on its way to the page, until two turns in a row bring nothing. An answer to a refused frame
+// is a snapshot and then its verdict, so between the two the page can show an older count.
+func (page *sharedViewPage) settle(t *testing.T, hub *hubRig, want shownThings) {
+	t.Helper()
+	for empty := 0; empty < 2; empty++ {
+		hub.settle(t)
+		page.mark(t)
+		for !page.take(t, fmt.Sprintf("as it settles on %+v", want)) {
+			empty = -1
+		}
+	}
+	if now := page.view.shown(t, page); now != want {
+		t.Fatalf("%s's page settles on %+v, want %+v", page.name, now, want)
+	}
 }
 
 func (page *sharedViewPage) requireStays(t *testing.T) {

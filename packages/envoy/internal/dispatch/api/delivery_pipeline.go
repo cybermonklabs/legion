@@ -44,7 +44,7 @@ func (s *server) readPipelinePopulation(ctx context.Context, settings delivery.D
 	if err == nil {
 		from := measures.WindowStart(at)
 		to := from.AddDate(0, 0, measures.ShownDayCount)
-		pop.leadTimes.inputs, err = readKeptDeliveryInputs(readCtx, tx, viewer, deliveryInputNames{from: &from, to: &to, checkedIn: &settings.DeployRepo})
+		pop.leadTimes.inputs, err = readKeptDeliveryInputs(readCtx, tx, viewer, deliveryInputNames{from: &from, to: &to, checkedIn: &settings.DeployRepo, runsIn: &settings.DeployRepo})
 	}
 	pop.leadTimes.readFor = &viewer
 	return pop, err

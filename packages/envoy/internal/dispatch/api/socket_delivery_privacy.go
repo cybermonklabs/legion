@@ -9,8 +9,6 @@ import (
 	"slices"
 	"time"
 
-	gws "github.com/gorilla/websocket"
-
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -171,7 +169,7 @@ func (h *deliveryHub) proveBodies(g *hubGeneration) {
 	}
 	g.proveAt = time.Time{}
 	unproven := map[*deliveryView]<-chan struct{}{}
-	sessions, pulls, repositories := map[string]string{}, map[string]string{}, map[string]string{}
+	sessions, pulls, runs, repositories := map[string]string{}, map[string]string{}, map[string]string{}, map[string]string{}
 	for _, view := range g.views {
 		if view.body == nil || view.dirty || !view.staleEpoch() {
 			continue
@@ -180,6 +178,7 @@ func (h *deliveryHub) proveBodies(g *hubGeneration) {
 			unproven[view] = reader.readerEpoch
 			maps.Copy(sessions, view.inputs.sessions)
 			maps.Copy(pulls, view.inputs.pulls)
+			maps.Copy(runs, view.inputs.runs)
 			maps.Copy(repositories, view.inputs.repositories)
 		}
 	}
@@ -189,7 +188,8 @@ func (h *deliveryHub) proveBodies(g *hubGeneration) {
 	}
 	check, cancel := h.server.socketReadContext(g.readContext())
 	inputs, err := readDeliveryInputs(check, h.server.deps.Store.Pool, deliveryInputNames{
-		sessions: slices.Collect(maps.Keys(sessions)), pulls: slices.Collect(maps.Keys(pulls)), readers: slices.Collect(maps.Keys(repositories)),
+		sessions: slices.Collect(maps.Keys(sessions)), pulls: slices.Collect(maps.Keys(pulls)),
+		runs: slices.Collect(maps.Keys(runs)), readers: slices.Collect(maps.Keys(repositories)),
 	})
 	cancel()
 	h.mu.Lock()
@@ -381,7 +381,7 @@ func (socket *liveSocket) writeUnreadDeliveryFrame(ctx context.Context, frame qu
 	if frame.hub.server.nothingRestricted() {
 		return socket.writeOpenDeliveryFrame(ctx, frame)
 	}
-	socket.close(gws.CloseTryAgainLater, "")
+	socket.closeUnread(ctx)
 	return false
 }
 

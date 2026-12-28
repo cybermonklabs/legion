@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -146,22 +147,8 @@ func ChangesHead(ctx context.Context, q store.Queryer) (ChangeCursor, error) {
 }
 
 // ChangesHeadForViewer reads both the real log head and the newest delivery_changes row visible to
-// viewer under delivery_changes's canonical target predicate in one statement.
+// viewer under the row policy of delivery_changes in one statement. The hub reads as the server, which no policy holds.
 func ChangesHeadForViewer(ctx context.Context, q store.Queryer, viewer model.Viewer) (realHead, visibleHead ChangeCursor, err error) {
-	predicate, err := store.RowSecurityTargetPredicate(store.RowSecurityClasses, "delivery_changes", "dc", store.RowSecurityViewer{
-		Projects: "$1", Open: "$2", Parties: "$3",
-	})
-	if err != nil {
-		return ChangeCursor{}, ChangeCursor{}, err
-	}
-	sees := viewer.Sees
-	if sees == nil {
-		sees = []string{}
-	}
-	parties := []string{}
-	if viewer.Person != "" {
-		parties = append(parties, "person:"+model.CanonicalLogin(viewer.Person))
-	}
 	var realSeq int64
 	var visSeq *int64
 	var visAt *time.Time
@@ -174,11 +161,11 @@ func ChangesHeadForViewer(ctx context.Context, q store.Queryer, viewer model.Vie
 		left join lateral (
 			select dc.seq, dc.at
 			from delivery_changes dc
-			where `+predicate+`
+			where `+access.StoredRowReadable("delivery_changes", "dc", "$1")+`
 			order by dc.seq desc
 			limit 1
 		) vis on true
-	`, sees, viewer.Open, parties).Scan(&realSeq, &visSeq, &visAt)
+	`, access.VisibilityArgument(viewer)).Scan(&realSeq, &visSeq, &visAt)
 	if err != nil {
 		return ChangeCursor{}, ChangeCursor{}, err
 	}

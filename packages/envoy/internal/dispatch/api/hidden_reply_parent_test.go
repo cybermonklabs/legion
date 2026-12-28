@@ -31,7 +31,7 @@ func TestAReplyWhoseParentIsHiddenNamesNoParent(t *testing.T) {
 		subscribeEvents(t, live[login], "events", nil)
 	}
 
-	asked := requireCreatedMessage(t, rig.person(recipientInsider).send(t, http.MethodPost, path, map[string]any{"body": "Did the build pass?", "delivery": "btw"})).ID
+	asked := requireCreatedMessage(t, rig.person(recipientElsewhere).send(t, http.MethodPost, path, map[string]any{"body": "Did the build pass?", "delivery": "btw"})).ID
 	awaitRelayAndOutboxIdle(t, rig.database)
 	answered := httptest.NewRecorder()
 	rig.handler.ServeHTTP(answered, caller.presenting(t, http.MethodPost, "/api/v1/messages/"+asked+"/reply", "a-worker-of-the-vault", map[string]any{
@@ -45,10 +45,10 @@ func TestAReplyWhoseParentIsHiddenNamesNoParent(t *testing.T) {
 		t.Fatalf("an outsider reads the worker's message: %d %s", hidden.Code, hidden.Body.String())
 	}
 
-	createdEvent := func(t *testing.T, client *socketClient) string {
+	createdEvent := func(t *testing.T, client *socketClient, message string) string {
 		t.Helper()
 		for {
-			if _, event := eventOfType(t, client, "events", "message.answered"); strings.Contains(string(event.Payload), `"id":"`+reply+`"`) {
+			if _, event := eventOfType(t, client, "events", "message.answered"); strings.Contains(string(event.Payload), `"id":"`+message+`"`) {
 				return string(event.Payload)
 			}
 		}
@@ -63,11 +63,11 @@ func TestAReplyWhoseParentIsHiddenNamesNoParent(t *testing.T) {
 		{"its answer at v2", func(t *testing.T, login string, _ model.Viewer) string {
 			return readingOf(rig.person(login).send(t, http.MethodGet, "/api/v2/messages/"+reply, nil))
 		}},
-		{"its live event", func(t *testing.T, login string, _ model.Viewer) string { return createdEvent(t, live[login]) }},
+		{"its live event", func(t *testing.T, login string, _ model.Viewer) string { return createdEvent(t, live[login], reply) }},
 		{"its replayed event", func(t *testing.T, login string, _ model.Viewer) string {
 			client := rig.dialBuild(t, "dev", asUser(login))
 			subscribeEvents(t, client, "events", &before)
-			return createdEvent(t, client)
+			return createdEvent(t, client, reply)
 		}},
 		{"its frame", func(t *testing.T, _ string, viewer model.Viewer) string {
 			item := contracts.Envelope{Source: "dispatch", EventID: "dispatch-1", InReplyTo: parent}
@@ -113,6 +113,11 @@ func TestAReplyWhoseParentIsHiddenNamesNoParent(t *testing.T) {
 		answer := requireCreatedMessage(t, response)
 		if answer.Target == nil || *answer.Target != "session:"+recipientInOpen {
 			t.Errorf("the outsider's answer goes to %v, want the agent of the conversation", answer.Target)
+		}
+		for login, starter := range map[string]string{recipientOutside: recipientInsider, recipientInsider: recipientElsewhere} {
+			if payload, want := createdEvent(t, live[login], answer.ID), `"thread_logins":["`+starter+`"]`; !strings.Contains(strings.ReplaceAll(payload, " ", ""), want) {
+				t.Errorf("the event of the answer, for %s, is %s, want %s: the author of the first message that they see", login, payload, want)
+			}
 		}
 	})
 }

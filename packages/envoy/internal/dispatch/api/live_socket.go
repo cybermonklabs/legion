@@ -430,6 +430,16 @@ func (socket *liveSocket) closeForCaller(ctx context.Context) {
 	}
 }
 
+// closeUnread ends a socket whose access could not be read, so that its page connects again. A socket that its caller's
+// credential has ended meanwhile closes for that.
+func (socket *liveSocket) closeUnread(ctx context.Context) {
+	if ctx.Err() != nil {
+		socket.closeForCaller(ctx)
+		return
+	}
+	socket.close(gws.CloseTryAgainLater, "")
+}
+
 func (socket *liveSocket) writeFrame(ctx context.Context, frame any) bool {
 	if queued, ok := frame.(queuedDeliveryFrame); ok {
 		return socket.writeDeliveryFrame(ctx, queued)

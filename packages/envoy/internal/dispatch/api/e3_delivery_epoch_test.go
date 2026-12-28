@@ -711,6 +711,8 @@ func TestALegionBoardIsMadeOnceForEachOfTwoAccessChangesUnderOneNotice(t *testin
 	changed := rig.hub.mark()
 	rig.changeAccess()
 	testwait.Receive(t, "the board under way for the first change", reached)
+	// No notice tells of the second change, so the hub may end the access by itself once it reads it.
+	rig.access.Store(nil)
 	rig.takeBobOff(t, "CELLAR")
 	release()
 	rig.awaitNothingOwed(t, changed, 5, "")
@@ -955,6 +957,31 @@ func (rig *deliveryEpochRig) failNightCheck(t *testing.T, number int) {
 		RunID: int64(number), Kind: delivery.DeliveryRunKindPRChecks, PRNumber: &number, Event: new("pull_request"),
 		StartedAt: started, CompletedAt: &done, Conclusion: new(delivery.DeliveryRunConclusionFailure),
 	}, []pipelineFixtureJob{{name: nightCheck, conclusion: "failure", start: started, end: done}})
+}
+
+const nightDeploy = 77
+
+// deploy stores a deploy of the default branch whose production job succeeded.
+func (rig *deliveryEpochRig) deploy(t *testing.T) {
+	t.Helper()
+	started, done := rig.noon.Add(-2*time.Hour), rig.noon.Add(-time.Hour)
+	seedPipelineRun(t, rig.database.Pool, delivery.DeliveryRun{
+		RunID: nightDeploy, Kind: delivery.DeliveryRunKindDeploy, HeadBranch: new("main"), Event: new("push"),
+		StartedAt: started, CompletedAt: &done, Conclusion: new(delivery.DeliveryRunConclusionSuccess),
+	}, []pipelineFixtureJob{{name: "release / release", conclusion: "success", start: started, end: done}})
+}
+
+// headAtDeploy opens a pull request of the hidden issue at the commit of the deploy.
+func (rig *deliveryEpochRig) headAtDeploy(t *testing.T) {
+	t.Helper()
+	if err := delivery.UpsertPullRequestHead(t.Context(), rig.database.Pool, rig.served.deps.Events, delivery.PullRequestHead{
+		Repo: "acme/widgets", Number: nightDeploy, HeadSHA: "s" + strconv.Itoa(nightDeploy), HeadRef: "work", BaseRef: "main", State: "open",
+		IssueKey: &rig.vault, AttributionSource: "title", AttributionReason: "the title", AttributionComplete: true,
+		URL: "https://github.com/acme/widgets/pull/" + strconv.Itoa(nightDeploy),
+	}); err != nil {
+		t.Errorf("open a pull request at the deploy's commit: %v", err)
+	}
+	readHeadWords(t, rig.database, nightDeploy)
 }
 
 // mergeUnattributed stores a pull request of no issue that was open for 300 minutes.
@@ -1225,6 +1252,11 @@ func TestADeliveryBodyFollowsEachOfItsInputsAtTheTimedRefresh(t *testing.T) {
 			name: "a pull request whose own keys hide it, though nothing logs them", person: "carol", text: "feat: change 3", shown: true, recomputes: 4,
 			before: func(t *testing.T, rig *deliveryEpochRig) { rig.mergeUnattributed(t, 3, rig.noon.Add(-3*time.Hour)) },
 			change: func(t *testing.T, rig *deliveryEpochRig) { rig.fillKeys(t, 3, "{VAULT}") },
+		},
+		{
+			name: "a deploy whose commit becomes the head of a hidden pull request", person: "carol", sub: "pipeline", text: `"success":1`, shown: true, recomputes: 4,
+			before: func(t *testing.T, rig *deliveryEpochRig) { rig.deploy(t) },
+			change: func(t *testing.T, rig *deliveryEpochRig) { rig.headAtDeploy(t) },
 		},
 		{
 			name: "an unfetchable pull request from before the window that gets a hidden issue", person: "carol", sub: "pipeline", frames: "freshness",
