@@ -37,8 +37,9 @@ def split_dsn(dsn):
     environment variable), a supplied password with any decoded `service` query key, a removal
     that changes the authority, and any DSN but a postgres:// or postgresql:// URL,
     since a key=value string can hold a password this does not take out. The same rules are the
-    shell's packages/envoy/scripts/lib/pg-url.sh, the TypeScript packages/dispatch/e2e/pg-url.ts
-    and the Go packages/envoy/pgdsn's WithoutPassword, which change with this one.
+    TypeScript packages/dispatch/e2e/pg-url.ts, the Go packages/envoy/pgdsn's WithoutPassword and
+    the shell's packages/envoy/scripts/lib/pg-url.sh, which change with this one. The shell differs
+    in one: it takes a raw ? in the user name, as psql does.
     """
     scheme, separator, rest = dsn.partition("://")
     if not separator or scheme not in ("postgres", "postgresql"):
