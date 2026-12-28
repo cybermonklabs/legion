@@ -17,6 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
+// (documentSocketStillResolves) and the login check of a page's write (refuseChangedLogin) each
+// a document holds it to the projects that credential reads (withinSeenDocument).
 type pageCaller struct {
 	caller model.Actor
 	human  bool

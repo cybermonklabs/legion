@@ -568,6 +568,9 @@ func TestAnArtifactPayloadCarriesNoApprovalTreeThoughItsReadDoes(t *testing.T) {
 	}
 }
 
+// Every answer says its body depends on the trees header and on the encoding the caller takes, so
+// no cache between a browser and Dispatch hands a reader with trees an answer written for a reader
+// without them, or a caller that takes no gzip one that was compressed.
 func TestEveryAnswerVariesOnTheTreesHeaderAndTheEncoding(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

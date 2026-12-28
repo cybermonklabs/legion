@@ -38,15 +38,6 @@ func whoamiOnSessions(t *testing.T, sessions auth.SessionStore) http.Handler {
 	return handler
 }
 
-func signedInCookie(t *testing.T, login string, generation int64, keys auth.SigningKeys) *http.Cookie {
-	t.Helper()
-	cookie, err := http.ParseSetCookie(auth.IssueSessionCookie(login, generation, keys, false))
-	if err != nil {
-		t.Fatalf("read the session cookie issued %s: %v", login, err)
-	}
-	return cookie
-}
-
 func serveWhoamiOn(t *testing.T, handler http.Handler, ctx context.Context) <-chan *httptest.ResponseRecorder {
 	t.Helper()
 	request := httptest.NewRequestWithContext(ctx, http.MethodGet, "http://dispatch.test/auth/whoami", nil)

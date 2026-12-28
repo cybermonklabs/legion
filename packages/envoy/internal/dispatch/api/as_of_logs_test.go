@@ -238,6 +238,7 @@ func TestAPastTimeEventLogPageStopsAtTheCut(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestAPastTimeEventLogPageUnderTheFallbackHorizonPool(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
