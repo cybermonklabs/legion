@@ -10,13 +10,20 @@ go_library(
         "gitfacts_github.go",
         "gitfacts_proofs.go",
         "gitfacts_store.go",
+        "lean.go",
+        "leangrammar.go",
+        "leanlake.go",
+        "leanmodules.go",
+        "leanpackages.go",
         "main.go",
     ],
+    embedsrcs = ["leanpackages.txt"],
     importpath = "github.com/sjawhar/envoy/cmd/event-jobs",
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/internal/codesurvival",
         "//packages/envoy/internal/dispatch/telemetry",
+        "//packages/envoy/internal/gitblob",
     ],
 )
 

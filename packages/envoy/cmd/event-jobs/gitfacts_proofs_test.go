@@ -1,10 +1,13 @@
 package main
 
 import (
+	"cmp"
 	"context"
+	"crypto/sha1"
 	"fmt"
 	"maps"
 	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -19,7 +22,7 @@ const (
 
 func proofText(name string, placeholders int) string {
 	var text strings.Builder
-	fmt.Fprintf(&text, "import Linux.%s.Spec\n\n%s\n", name, lines("-- "+name, 1, 20))
+	fmt.Fprintf(&text, "import Lean\n\n%s\n", lines("-- "+name, 1, 20))
 	for n := range placeholders {
 		fmt.Fprintf(&text, "theorem %s_%d : spec := by\n  sorry\n", name, n)
 	}
@@ -31,6 +34,16 @@ func proofText(name string, placeholders int) string {
 
 func countOf(n uint32) *uint32 { return &n }
 
+const auditedToolchain = "theorem-labs/lean4:v4.36-r24-2a14131aee"
+
+func leanRepository(files map[string]string) map[string]string {
+	all := map[string]string{"lean-toolchain": auditedToolchain + "\n", "lake-manifest.json": `{"version": "1.1.0", "packages": []}`,
+		"lakefile.toml": "name = \"a\"\n\n[[lean_lib]]\nname = \"Linux\"\n"}
+	maps.Copy(all, files)
+	maps.DeleteFunc(all, func(_, text string) bool { return text == "" })
+	return all
+}
+
 type proofHistory struct {
 	*factsFixture
 	base string
@@ -39,7 +52,7 @@ type proofHistory struct {
 func newProofHistory(t *testing.T, repository string, files map[string]string) *proofHistory {
 	t.Helper()
 	h := &proofHistory{factsFixture: newFactsFixtureOf(t, repository)}
-	h.base = h.remote.commit(factsAt(-20), "base", files)
+	h.base = h.remote.commit(factsAt(-20), "base", leanRepository(files))
 	return h
 }
 
@@ -177,6 +190,11 @@ func TestGitFactsCountsPlaceholdersInTheCodeOfTheBlobsAlone(t *testing.T) {
 		proofFile{OldPath: path, NewPath: path, Status: "modified", Before: countOf(2), After: countOf(1), Complete: 1})
 }
 
+func leanPlaceholders(text []byte) (count uint32, certain bool) {
+	source := readLean(text, nil)
+	return source.count, source.certain
+}
+
 func TestLeanPlaceholdersCountsStandaloneTokensInCode(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -195,6 +213,16 @@ func TestLeanPlaceholdersCountsStandaloneTokensInCode(t *testing.T) {
 		{"a line comment inside a block comment ends nothing", "/- -- -/ sorry", 1},
 		{"a quote inside a comment opens no string", "/- \" -/ sorry -- \"\nsorry", 2},
 		{"a doc and a module comment", "/-- sorry -/ /-! sorry -/ def a := 1", 0},
+		{"a doc comment that starts with a slash", "/--/ sorry -/ def a := sorry", 1},
+		{"a header of plain imports", "/- a -/\nimport Lean.Elab.Tactic\nimport Linux.A.Spec -- b\nimport «A-b».C\n\n/-! c -/\ntheorem a : p := sorry", 1},
+		{"two imports on one line", "import Std import Lean\ntheorem a : p := sorry", 1},
+		{"a header's words in code", "def module := sorry\ndef prelude := module", 1},
+		{"a grammar command's word in an attribute", "@[macro a, simp] def b := c\ntheorem a : p := sorry", 1},
+		{"tokens that Lean has of its own", "macro \"f \" x:term \" // \" y:term \" <- \" z:term : term => g\ntheorem a : p := sorry", 1},
+		{"a file's own macros after attributes and modifiers", "@[simp] elab \"a\" : tactic => b\n@[inherit_doc] private infixl:65 \" ⊎ \" => g\nprotected notation \"c\" => d\ntheorem a : p := sorry", 1},
+		{"a file's own macros and notations", "local macro \"swap_regs \" \"[\" hs:term,* \"]\" : tactic => `(tactic| simp [$hs,*])\nlocal notation \"Idx\" => f\ninfixl:65 \" ⊎ \" => g\n" +
+			"notation:max (priority := low) \"●{\" a \"}\" => h a\nsyntax (name := b) \"b \" term:max (\" using \" term)? : term\nscoped elab \"c\" x:term : tactic => do\n  run x\n" +
+			"syntax pair := \"(\" term \"\\\\\" term \")\"\nmacro_rules | `(b $x) => `($x)\n/-- d -/\n@[simp] private theorem a : p := by sorry", 1},
 		{"a block comment left open", "/- sorry", 0},
 		{"a string", `"sorry" ++ s!"admit" ++ "-- /-" ++ sorry`, 1},
 		{"a string with escapes", `"\" sorry \\" sorry`, 1},
@@ -355,7 +383,7 @@ func TestLeanPlaceholdersAreUncertainWhenTheMessageIsUnclear(t *testing.T) {
 		"an erased attribute":                                "attribute [-sorry] a",
 		"an erased attribute after another":                  "attribute [-simp, - /- a -/ sorry] b",
 		"the start of a syntax quotation":                    "`(tactic| sorry)",
-		"an erased attribute in a syntax quotation":          "`(Lean.Parser.Command.eraseAttr| -sorry)",
+		"an erased attribute in a syntax quotation":          "`(eraseAttr| -sorry)",
 		"raw text":                                          "raw⟦ sorry ⟧",
 		"raw text in a markup literal":                      "html%{<p>sorry</p>}",
 		"syntax that takes a raw identifier":                "syntax \"a \" rawIdent : command\na sorry",
@@ -364,6 +392,25 @@ func TestLeanPlaceholdersAreUncertainWhenTheMessageIsUnclear(t *testing.T) {
 		"an escaped name left open after a dot":             "a.«b sorry",
 		"a quoted escaped name left open":                   "`«a sorry",
 		"an escaped name left open inside an interpolation": `s!"{«a"} sorry`,
+	}
+	const code = "\ntheorem a : p := sorry"
+	for _, header := range []string{"prelude", "module", "module\n\nprelude", "module\nimport Std", "prelude\nimport Std", "public import Std", "meta import Std",
+		"public meta import Std", "import all Std", "module\npublic import all Std", "import runtime Std", "import Std\npublic import Lean", "import", "import Std,", "import Std, Lean",
+		"import Std.", "import Std as S", "import Std (a)", "import Std\nmodule", "import Std\nprelude", "prelude\nmodule", "import \"Std\"", "import `Std", "import «Std", "import /-- a -/ Std", "/-! a -/\nimport Std", "import Std\n/-- a -/\nimport Lean",
+		"def a := 1\nimport Std", "\ufeffimport Std"} {
+		texts["the header "+header] = header + code
+	}
+	for _, declaration := range []string{"syntax \"a \" rawIdent : command", "elab \"a \" x:Parser.rawIdent : command => b", "macro \"a \" rawIdentNoAntiquot : term => b",
+		"def a := leading_parser \"a\"", "def a := trailing_parser \"a\"", "register_parser_alias a", "@[term_parser] def a := b", "@[simp, command_parser 10] def a := b",
+		"attribute [tactic_parser] a", "def a : Parser := b", "def a : Lean.Parser.Parser\n  | b => c", "abbrev P := Parser", "axiom a : Parser\ntheorem b : c := d", "def a (p : Parser) := p",
+		"def a : ParserFn := b", "def a : TokenFn := b", "def a := addParserTokens b", "def a := Lean.Html.Syntax.content", "declare_simp_like_tactic a b \"c\"", "register_simp_attr a",
+		"syntax \"a\" $x : term", "macro \"a\" x:str : command => `(syntax $x : term)", "syntax \"a\" term", "syntax \"a\" : term :", "macro \"a\" : term\ntheorem b : c := d", "notation \"a\"",
+		"notation \"by\" => a", "macro \"sorry\" : tactic => a", "syntax \"admit\" : tactic", "macro \"throwError\" : term => a", "infixl:65 \" <;> \" => a", "notation \"private\" => a",
+		"elab \"by\" : tactic => a", "infix:65 \" by \" => a", "infixr:65 \" by \" => a", "prefix:65 \"by\" => a", "postfix:65 \"by\" => a", "binder_predicate x \" by \" y:term => a",
+		"infixl:65 \" ∗--∗ \" => a", "notation \"/-\" => a", "notation \"a\\\"\" => b", "notation \"'a\" => b", "notation \"`a\" => b", "notation \"«a»\" => b", "notation \"|-\" => b", "notation \"a.\" => b",
+		"notation \"@[a\" => b", "notation \"\" => b", "syntax \"a! \" interpolatedStr(term) : term", "x := (syntax)"} {
+		texts["the declaration "+declaration] = "import Std" + code + "\n" + declaration
+		texts["the declaration local "+declaration] = "import Std\n" + declaration + code
 	}
 	for _, form := range []string{"println!", "throwError", "dbg_trace", "reportIssue!", "reportDbgIssue!", "reportEMatchIssue!",
 		"trace[a]", "trace_goal[a]", "Macro.trace[a]", "throwErrorAt x", "throwNamedError a.b", "throwNamedErrorAt x a.b", "logNamedError a.b",
@@ -479,7 +526,7 @@ func TestGitFactsRecordsNoFallingCountFromTheTextOfAName(t *testing.T) {
 	t.Parallel()
 	const a, b = "Linux/lib/a/A/Proof.lean", "Linux/lib/b/B/Proof.lean"
 	trace := func(name string) string {
-		return "elab \"a\" : tactic => trace[" + name + "] \"x\"\n" + proofText("A", 0)
+		return proofText("A", 0) + "def a := trace[" + name + "] \"x\"\n"
 	}
 	h := newProofHistory(t, proofRepo, map[string]string{a: trace("«x] sorry»"), b: proofText("B", 1)})
 	sha := h.landed("Rename a trace and prove B (#5)", map[string]string{a: trace("«x] done»"), b: proofText("B", 0)})
@@ -500,7 +547,7 @@ func TestLeanPlaceholdersNeverCountARawIdentifier(t *testing.T) {
 		{"a field after a pipe", "x |>.@", "x |>.a~(by @)"},
 		{"a name after a dot", "(.@ : T)", "(.a~(by @) : T)"},
 		{"documentation", "/--~@ -/ def a := 1", "/-- a -/~def a := by @"},
-		{"syntax that takes a raw identifier", "syntax \"a \" rawIdent : command\na~@", "syntax \"a \" ident : command\na~b := by @"},
+		{"syntax that takes a raw identifier", "syntax \"a \" rawIdent : command\na~@", "def a := ident\na~b := by @"},
 	} {
 		t.Run(context.name, func(t *testing.T) {
 			t.Parallel()
@@ -530,7 +577,7 @@ func TestLeanPlaceholdersNeverReadOnFromAWordInANamesPlace(t *testing.T) {
 	words = slices.AppendSeq(words, maps.Keys(leanFormArguments))
 	settled := map[string]bool{"(f x).": true, "x |>.": true}
 	for _, place := range []string{"inductive T where\n| ", "inductive T where\n| /-- a -/ ", "inductive T where\n| protected ", "inductive T where\n| @[simp] ",
-		"attribute [-", "attribute [-simp, -", "`(Lean.Parser.Command.eraseAttr| -", "(f x).", "x |>.", "(."} {
+		"attribute [-", "attribute [-simp, -", "`(eraseAttr| -", "(f x).", "x |>.", "(."} {
 		t.Run(place, func(t *testing.T) {
 			t.Parallel()
 			for _, word := range words {
@@ -574,7 +621,7 @@ func TestGitFactsRecordsNoFallingCountFromADeclaredName(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			declared := func(name string) string {
-				return strings.ReplaceAll(declaration.text, "@", name) + proofText("A", 0)
+				return proofText("A", 0) + strings.ReplaceAll(declaration.text, "@", name)
 			}
 			h := newProofHistory(t, proofRepo, map[string]string{a: declared(declaration.word), b: proofText("B", 1)})
 			sha := h.landed("Rename a declaration and prove B (#5)", map[string]string{a: declared("done"), b: proofText("B", 0)})
@@ -585,11 +632,316 @@ func TestGitFactsRecordsNoFallingCountFromADeclaredName(t *testing.T) {
 	}
 }
 
+func TestGitFactsCountsAProofFileWhoseImportsReadNoNameRaw(t *testing.T) {
+	t.Parallel()
+	const path, raw = "Linux/lib/a/A/Proof.lean", "import Lean\nelab \"observe \" rawIdent : command => pure ()\n"
+	const plain, manifest = "import Lean\nelab \"observe \" ident : command => pure ()\n", "lake-manifest.json"
+	const packages = `{"packages": [{"type": "path", "name": "b", "dir": "model/b", "configFile": "lakefile.toml"}]}`
+	const library = "[[lean_lib]]\nname = \"B\"\nsrcDir = \"src\"\n"
+	counted := proofFile{OldPath: path, NewPath: path, Status: "modified", Before: countOf(1), After: countOf(0), Complete: 1}
+	unknown := proofFile{OldPath: path, NewPath: path, Status: "modified"}
+	importing := func(module string, placeholders int) string {
+		return strings.Replace(proofText("A", placeholders), "import Lean", "import "+module, 1)
+	}
+	inPackage := func(b, c string) map[string]string {
+		return map[string]string{manifest: packages, "model/b/lakefile.toml": library, "model/b/src/B/B.lean": "module\n\npublic import B.C\n" + b, "model/b/src/B/C.lean": c}
+	}
+	for _, row := range []struct {
+		name, module string
+		files, after map[string]string
+		want         proofFile
+	}{
+		{"core alone", "Std.Data.HashMap", nil, nil, counted},
+		{"a module of the repository", "Linux.B", map[string]string{"Linux/B.lean": plain}, nil, counted},
+		{"a module that reads a name raw", "Linux.B", map[string]string{"Linux/B.lean": raw}, nil, unknown},
+		{"a module that imports one that reads a name raw", "Linux.B", map[string]string{"Linux/B.lean": "import Linux.C\n", "Linux/C.lean": raw}, nil, unknown},
+		{"a package", "B.B", inPackage("", plain), nil, counted},
+		{"a package that reads a name raw", "B.B", inPackage("syntax \"a \" rawIdent : term\n", plain), nil, unknown},
+		{"a package that imports a module that reads a name raw", "B.B", inPackage("", raw), nil, unknown},
+		{"a package's module that nothing here imports", "Linux.B", func() map[string]string {
+			files := inPackage("", raw)
+			files["Linux/B.lean"] = plain
+			return files
+		}(), nil, counted},
+		{"a module that is missing", "Linux.B", nil, nil, unknown},
+		{"a module that imports a missing one", "Linux.B", map[string]string{"Linux/B.lean": "import Linux.C\n"}, nil, unknown},
+		{"a module of no library", "C", map[string]string{"C.lean": plain}, nil, unknown},
+		{"modules that import each other", "Linux.B", map[string]string{"Linux/B.lean": "import Linux.C\n", "Linux/C.lean": "import Linux.B\n"}, nil, unknown},
+		{"a module that two libraries provide", "B.B", func() map[string]string {
+			files := inPackage("", plain)
+			files["lakefile.toml"] = "[[lean_lib]]\nname = \"Linux\"\n[[lean_lib]]\nname = \"B\"\n"
+			files["B/B.lean"] = plain
+			return files
+		}(), nil, unknown},
+		{"a module whose header is broken", "Linux.B", map[string]string{"Linux/B.lean": "import Std as S\n"}, nil, unknown},
+		{"a module with an escaped name", "Linux.«b-c.d»", map[string]string{"Linux/b-c.d.lean": plain}, nil, counted},
+		{"a raw name after a string that has two readings", "Linux.B", map[string]string{"Linux/B.lean": "def a := throwErrorAt (b c) \"{d \"/-\"}\"\n" + raw + "/- -/\n"}, nil, unknown},
+		{"a raw name in a quotation", "Linux.B", map[string]string{"Linux/B.lean": "def a := `(stx| rawIdent)\n"}, nil, unknown},
+		{"a parser type of the repository's own", "Linux.B", map[string]string{"Linux/B.lean": "inductive Parser (a : Type) | b\ndef c : Parser Head := d\ntheorem e (p : Parser (a × b)) : f := g\n"}, nil, counted},
+		{"a string after an unclear message with one reading", "Linux.B", map[string]string{"Linux/B.lean": "def a := throwErrorAt (b c) \"{d}\"\n"}, nil, counted},
+		{"a token with a brace after an unclear message", "Linux.B", map[string]string{"Linux/B.lean": "def a := throwErrorAt (b c) \"d\"\nnotation \"●{\" a \"}\" => f a\n"}, nil, counted},
+		{"a module that is a link", "Linux.B", map[string]string{"Linux/B.lean": linkTo + "C.lean"}, nil, unknown},
+		{"a git package", "Lean", map[string]string{manifest: `{"packages": [{"type": "git", "name": "std", "url": "https://example.com/std4", "rev": "a"}]}`}, nil, unknown},
+		{"a git package whose files are in the tree", "Lean", func() map[string]string {
+			files := inPackage("", plain)
+			files[manifest] = strings.Replace(packages, `"path"`, `"git"`, 1)
+			return files
+		}(), nil, unknown},
+		{"a manifest whose packages are null", "Lean", map[string]string{manifest: `{"packages": null}`}, nil, unknown},
+		{"a package that is not in the tree", "Lean", map[string]string{manifest: packages}, nil, unknown},
+		{"a package outside the repository", "Lean", map[string]string{manifest: `{"packages": [{"type": "path", "name": "b", "dir": "../b", "configFile": "lakefile.toml"}]}`}, nil, unknown},
+		{"a manifest that is no JSON", "Lean", map[string]string{manifest: "{"}, nil, unknown},
+		{"a manifest with no packages field", "Lean", map[string]string{manifest: `{"Packages": []}`}, nil, unknown},
+		{"no manifest", "Lean", map[string]string{manifest: ""}, nil, unknown},
+		{"another toolchain", "Lean", map[string]string{"lean-toolchain": "leanprover/lean4:v4.37.1\n"}, nil, unknown},
+		{"no toolchain", "Lean", map[string]string{"lean-toolchain": ""}, nil, unknown},
+		{"no lakefile", "Lean", map[string]string{"lakefile.toml": ""}, nil, unknown},
+		{"two lakefiles", "Lean", map[string]string{"lakefile.lean": "package a\n"}, nil, unknown},
+		{"a lakefile that cannot be parsed", "Lean", map[string]string{"lakefile.toml": "[[lean_lib]]\nname = Linux\n"}, nil, unknown},
+		{"a package's lakefile that cannot be parsed", "Lean", map[string]string{manifest: packages, "model/b/lakefile.toml": "[[lean_lib]]\n"}, nil, unknown},
+		{"a module of the repository named as core", "Lean", map[string]string{"Lean/X.lean": plain}, nil, unknown},
+		{"a module of a package named as core", "Lean", func() map[string]string {
+			files := inPackage("", plain)
+			files["model/b/src/Std.lean"] = plain
+			return files
+		}(), nil, unknown},
+		{"a library named as core", "Lean", map[string]string{"lakefile.toml": "[[lean_lib]]\nname = \"Std\"\nsrcDir = \"a\"\n"}, nil, unknown},
+		{"a link named as core", "Lean", map[string]string{"Init": linkTo + "Linux"}, nil, unknown},
+		{"a directory named as core that no library reads", "Lean", map[string]string{"doc/Lean/X.lean": plain, "Lean/README.md": "a\n"}, nil, counted},
+		{"a toolchain that the merge changes", "Lean", nil, map[string]string{"lean-toolchain": "a\n"}, proofFile{OldPath: path, NewPath: path, Status: "modified", Before: countOf(1)}},
+		{"a raw name that the merge adds below", "Linux.B", map[string]string{"Linux/B.lean": plain}, map[string]string{"Linux/B.lean": raw},
+			proofFile{OldPath: path, NewPath: path, Status: "modified", Before: countOf(1)}},
+		{"a raw name that the merge removes below", "Linux.B", map[string]string{"Linux/B.lean": raw}, map[string]string{"Linux/B.lean": plain},
+			proofFile{OldPath: path, NewPath: path, Status: "modified", After: countOf(0)}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			before, after := map[string]string{path: importing(row.module, 1)}, map[string]string{path: importing(row.module, 0)}
+			maps.Copy(before, row.files)
+			maps.Copy(after, row.after)
+			h := newProofHistory(t, proofRepo, before)
+			evidence := "incomplete"
+			if row.want.Complete == 1 {
+				evidence = "complete"
+			}
+			wantProofs(t, h.only(3, h.landed("Prove A (#5)", after)), evidence, row.want)
+		})
+	}
+}
+
+func TestGitFactsRecordsNoFallingCountFromAnImportedCommandsName(t *testing.T) {
+	t.Parallel()
+	const path, added = "Linux/lib/a/A/Proof.lean", "Linux/lib/b/B/Proof.lean"
+	for grammar, certain := range map[string]bool{"rawIdent": false, "ident": true} {
+		t.Run(grammar, func(t *testing.T) {
+			t.Parallel()
+			h := newProofHistory(t, proofRepo, map[string]string{path: "import Linux.Observe\nobserve sorry\n", "Linux/Observe.lean": "import Lean\nelab \"observe \" " + grammar + " : command => pure ()\n"})
+			sha := h.landed("Rename a name (#5)", map[string]string{path: "import Linux.Observe\nobserve done\n", added: "import Linux.Observe\ntheorem b : q := trivial\n"})
+			evidence, files := "incomplete", []proofFile{{OldPath: path, NewPath: path, Status: "modified"}, {NewPath: added, Status: "added"}}
+			if certain {
+				evidence = "complete"
+				files[0].Before, files[0].After, files[0].Complete, files[1].After, files[1].Complete = countOf(1), countOf(0), 1, countOf(0), 1
+			}
+			wantProofs(t, h.only(3, sha), evidence, files...)
+		})
+	}
+}
+
+func TestGitFactsCountsAProofFileThatHoldsNoInterpolatingWord(t *testing.T) {
+	t.Parallel()
+	const path, forms = "Linux/lib/a/A/Proof.lean", "syntax:max \"throwIPMError \" (interpolatedStr(term) <|> term) : term\nsyntax:max (name := a) \"throwIPMErrorAt \" term:max interpolatedStr(term) : term\n"
+	for _, row := range []struct {
+		name, declarations, use string
+		certain                 bool
+	}{
+		{"no use", forms, "", true},
+		{"a brace", forms, "def a := throwIPMError \"{sorry}\"\n", false},
+		{"no brace", forms, "def a := throwIPMErrorAt x \"a\"\n", false},
+		{"the word in a comment, a string and longer names", forms, "/- throwIPMError -/ def a := \"throwIPMError\" ++ throwIPMError' ++ x.throwIPMError ++ «throwIPMError» -- throwIPMErrorAt\n", true},
+		{"no word to start the form", "syntax term interpolatedStr(term) : term\n", "", false},
+		{"a name before the first word", "macro x:term \" a! \" interpolatedStr(term) : term => b\n", "", false},
+		{"a word that is no name", "syntax \"⟪\" interpolatedStr(term) : term\n", "", false},
+		{"a form with a name of its own", "syntax message := \"a! \" interpolatedStr(term)\n", "", false},
+		{"a parser", "@[term_parser] def a := leading_parser \"a! \" >> interpolatedStr termParser\n", "", false},
+		{"a macro that makes the form", "macro \"make \" x:str : command => `(\n  syntax $x interpolatedStr(term) : term)\n", "", false},
+		{"a form after an attribute", "@[inherit_doc a] syntax \"throwIPMError \" interpolatedStr(term) : term\n", "def a := throwIPMError \"a\"\n", false},
+		{"a form after a modifier, and no use", "private syntax \"throwIPMError \" interpolatedStr(term) : term\n", "", true},
+		{"a form after a scope", "open A in\nscoped macro \"throwIPMError \" x:interpolatedStr(term) : term => `(b)\n", "def a := throwIPMError \"a\"\n", false},
+		{"a quoted command that makes the form", "def a := `(command| syntax \"throwIPMError \" interpolatedStr(term) : term)\n", "", false},
+		{"a pattern alone", "macro_rules | `(a $x:interpolatedStr) => `(b)\n", "", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			text := func(placeholders int) string {
+				return strings.Replace(proofText("A", placeholders), "import Lean", "import Linux.B", 1) + row.use
+			}
+			h := newProofHistory(t, proofRepo, map[string]string{path: text(1), "Linux/B.lean": "import Linux.C\n", "Linux/C.lean": "import Lean\n" + row.declarations})
+			sha := h.landed("Prove A (#5)", map[string]string{path: text(0)})
+			evidence, want := "incomplete", proofFile{OldPath: path, NewPath: path, Status: "modified"}
+			if row.certain {
+				evidence, want = "complete", proofFile{OldPath: path, NewPath: path, Status: "modified", Before: countOf(1), After: countOf(0), Complete: 1}
+			}
+			wantProofs(t, h.only(3, sha), evidence, want)
+		})
+	}
+}
+
+func TestGitFactsTakesTheAuditOfTheKeyedFilesAlone(t *testing.T) {
+	t.Parallel()
+	const path, script, manifest = "Linux/lib/a/A/Proof.lean", "vendor/fetch-packages.sh", "lake-manifest.json"
+	const packages = `{"packages": [{"type": "path", "name": "iris", "dir": "vendor/packages/iris", "configFile": "lakefile.toml"}]}`
+	for _, row := range []struct {
+		name, module, use string
+		files             map[string]string
+		dir               string
+		certain           bool
+	}{
+		{name: "the keyed files", module: "Iris.A", certain: true},
+		{name: "a module that imports the package", module: "Linux.B", files: map[string]string{"Linux/B.lean": "import Iris.A\n"}, certain: true},
+		{name: "another script", module: "Iris.A", files: map[string]string{script: "fetch b\n"}},
+		{name: "another comment in the script, and the same pins", module: "Iris.A", files: map[string]string{script: "# b\nfetch a\n"}},
+		{name: "another blank in the script, and the same pins", module: "Linux.B", files: map[string]string{script: "fetch a \n", "Linux/B.lean": "import Iris.A\n"}},
+		{name: "another script and core alone", module: "Lean", files: map[string]string{script: "fetch b\n"}},
+		{name: "another manifest", module: "Iris.A", files: map[string]string{manifest: packages + "\n"}},
+		{name: "no script", module: "Iris.A", files: map[string]string{script: ""}},
+		{name: "another directory", module: "Iris.A", dir: "vendor/iris"},
+		{name: "a module that the audit does not list", module: "Iris.D"},
+		{name: "a module that reads raw text", module: "Iris.B"},
+		{name: "a module that interpolates", module: "Iris.C", certain: true},
+		{name: "a module that interpolates, and its word", module: "Iris.C", use: "def a := throwIPMError \"a\"\n"},
+		{name: "the repository's own library of that name", module: "Iris.A", files: map[string]string{"lakefile.toml": "[[lean_lib]]\nname = \"Iris\"\n", "Iris/A.lean": "import Lean\n"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			text := func(placeholders int) string {
+				return strings.Replace(proofText("A", placeholders), "import Lean", "import "+row.module, 1) + row.use
+			}
+			files := map[string]string{path: text(1), script: "fetch a\n", manifest: packages}
+			maps.Copy(files, row.files)
+			h := newProofHistory(t, proofRepo, files)
+			blob := func(text string) string {
+				return fmt.Sprintf("%x", sha1.Sum(fmt.Appendf(nil, "blob %d\x00%s", len(text), text)))
+			}
+			h.leanAudit = &leanAudit{toolchains: []string{auditedToolchain}, keyedBlobs: map[string]string{script: blob("fetch a\n"), manifest: blob(packages)},
+				packageDirs: map[string]string{"iris": cmp.Or(row.dir, "vendor/packages/iris")},
+				modules: func() map[string]leanScope {
+					return map[string]leanScope{"Iris.A": {}, "Iris.B": {unknown: "raw"}, "Iris.C": {interpolators: map[string]bool{"throwIPMError": true}}}
+				}}
+			sha := h.landed("Prove A (#5)", map[string]string{path: text(0)})
+			evidence, want := "incomplete", proofFile{OldPath: path, NewPath: path, Status: "modified"}
+			if row.certain {
+				evidence, want = "complete", proofFile{OldPath: path, NewPath: path, Status: "modified", Before: countOf(1), After: countOf(0), Complete: 1}
+			}
+			wantProofs(t, h.only(3, sha), evidence, want)
+		})
+	}
+}
+
+func TestGitFactsCountsNoProofFileOfATreeItCannotRead(t *testing.T) {
+	t.Parallel()
+	const path = "Linux/lib/a/A/Proof.lean"
+	for object, module := range map[string]string{":other": "Lean", ":lake-manifest.json": "Lean", ":lean-toolchain": "Lean", ":lakefile.toml": "Lean", ":Linux/B.lean": "Linux.B"} {
+		t.Run(object, func(t *testing.T) {
+			t.Parallel()
+			text := func(placeholders int) string {
+				return strings.Replace(proofText("A", placeholders), "import Lean", "import "+module, 1)
+			}
+			h := newProofHistory(t, proofRepo, map[string]string{path: text(1), "other/a.txt": "a\n", "Linux/B.lean": "import Lean\n"})
+			sha := h.landed("Prove A (#5)", map[string]string{path: text(0)})
+			h.losing(h.remote.git(h.remote.work, nil, "rev-parse", sha+object))
+			wantProofs(t, h.only(3, sha), "incomplete", proofFile{OldPath: path, NewPath: path, Status: "modified"})
+		})
+	}
+}
+
+func TestLakeLibrariesOfALakefile(t *testing.T) {
+	t.Parallel()
+	const linux = "[[lean_lib]]\nname = \"Linux\"\n"
+	for _, row := range []struct {
+		name, file, text string
+		want             []lakeLibrary
+	}{
+		{"a table for each target", "lakefile.toml", "name = \"a-b\" # c\ndefaultTargets = [\"X\", 'Y',\n  \"Z\", # d\n]\nleanOptions = { autoImplicit = false, n = [1, 2] }\n\n[[require]]\nname = \"r\"\npath = \"../r\"\n\n" +
+			linux + "globs = [\"Linux.*\"]\n\n[[lean_lib]]\nname = \"Y\"\nsrcDir = \"../y\"\nglobs = \"Q.+\"\n\n[[lean_lib]]\nname = \"Z\"\nroots = [\"R.S\", \"T\"]\n[[lean_exe]]\nname = \"e\"\nroot = \"Main\"\n[a.b]\nc.d = 1\n",
+			[]lakeLibrary{{"p", "Linux"}, {"y", "Q"}, {"y", "Y"}, {"p", "R.S"}, {"p", "T"}, {"p", "Main"}}},
+		{"a source directory for the package", "lakefile.toml", "srcDir = \"s\"\n" + linux + "srcDir = \"t\"\n", []lakeLibrary{{"p/s/t", "Linux"}}},
+		{"a name with no quotes", "lakefile.toml", "[[lean_lib]]\nname = Linux\n", nil},
+		{"a library with no name", "lakefile.toml", "[[lean_lib]]\nsrcDir = \"a\"\n", nil},
+		{"a key that is set twice", "lakefile.toml", linux + "name = \"B\"\n", nil},
+		{"a dotted library", "lakefile.toml", "lean_lib.name = \"A\"\n", nil},
+		{"a single table", "lakefile.toml", "[lean_lib]\nname = \"A\"\n", nil},
+		{"an escape", "lakefile.toml", "[[lean_lib]]\nname = \"\\u0041\"\n", nil},
+		{"a string over lines", "lakefile.toml", "[[lean_lib]]\nname = \"\"\"A\"\"\"\n", nil},
+		{"globs that are tables", "lakefile.toml", linux + "globs = [{ a = 1 }]\n", nil},
+		{"a list that is left open", "lakefile.toml", linux + "roots = [\"A\"\n", nil},
+		{"text after a value", "lakefile.toml", linux + "srcDir = \"a\" b\n", nil},
+		{"two keys on a line", "lakefile.toml", linux + "srcDir = \"a\" n = 1\n", nil},
+		{"an empty name", "lakefile.toml", "[[lean_lib]]\nname = \"\"\n", nil},
+		{"a quoted key", "lakefile.toml", linux + "\"srcDir\" = \"a\"\n", nil},
+		{"a directory outside the repository", "lakefile.toml", linux + "srcDir = \"../../a\"\n", nil},
+		{"an absolute directory", "lakefile.toml", linux + "srcDir = \"/a\"\n", nil},
+		{"a declaration for each target", "lakefile.lean", "-- a\nimport Lake\nopen Lake DSL\n\n/-! b -/\npackage «a-b» where\n  leanOptions := #[\n    ⟨`c, .ofBool false⟩\n  ]\n\nrequire x from \"../x\"\n\n" +
+			"@[default_target]\nlean_lib Linux\n\nlean_lib Y where\n  srcDir := \"../y\"\n  globs := #[.submodules `Q, `R.S]\n\nlean_exe e where\n  root := `Main\n  supportInterpreter := true\n",
+			[]lakeLibrary{{"p", "Linux"}, {"y", "Q"}, {"y", "R.S"}, {"y", "Y"}, {"p", "Main"}}},
+		{"a source directory for the package in Lean", "lakefile.lean", "package a where\n  srcDir := \"s\"\nlean_lib B\n", []lakeLibrary{{"p/s", "B"}}},
+		{"a condition", "lakefile.lean", "package a\nmeta if b then\nlean_lib C\n", nil},
+		{"a definition", "lakefile.lean", "package a\ndef b := 1\nlean_lib C\n", nil},
+		{"a source directory that is computed", "lakefile.lean", "package a\nlean_lib C where\n  srcDir := d ++ \"e\"\n", nil},
+		{"a source directory that starts as a string", "lakefile.lean", "package a\nlean_lib C where\n  srcDir := \"e\" ++ d\n", nil},
+		{"a word after the name", "lakefile.lean", "package a\nlean_lib C d\n", nil},
+		{"roots that are computed", "lakefile.lean", "package a\nlean_lib C where\n  roots := d\n", nil},
+		{"braces", "lakefile.lean", "package a\nlean_lib C { srcDir := \"d\" }\n", nil},
+		{"a target on its attribute's line", "lakefile.lean", "package a\n@[default_target] lean_lib C\n", nil},
+		{"a name that is a string", "lakefile.lean", "package a\nlean_lib \"C\"\n", nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			got, known := lakeLibraries("p", row.file, []byte(row.text))
+			if known != (row.want != nil) || !slices.Equal(got, row.want) {
+				t.Errorf("libraries = %v, known %v; want %v", got, known, row.want)
+			}
+		})
+	}
+}
+
+func TestTheAuditOfTheLeanPackages(t *testing.T) {
+	t.Parallel()
+	modules := linuxExperimentAudit().modules()
+	for module, want := range map[string]leanScope{"Iris.Algebra.Agree": {}, "Iris.ProofMode": {interpolators: map[string]bool{"throwIPMError": true, "throwIPMErrorAt": true}},
+		"Batteries.Tactic.HelpCmd": {unknown: "module Batteries.Tactic.HelpCmd reads raw text, by the audit of its package"}, "Qq": {}} {
+		if got, ok := modules[module]; !ok || !reflect.DeepEqual(got, want) {
+			t.Errorf("the audit says %+v of %s, want %+v", got, module, want)
+		}
+	}
+	checkout := t.TempDir()
+	for name, text := range map[string]string{
+		"iris-lean/Iris/lakefile.toml": "[[lean_lib]]\nname = \"Iris\"\n", "iris-lean/Iris/Iris/A.lean": "import Batteries.B\nimport Qq.C\n",
+		"iris-lean/Iris/Iris/Std/DelabRule.lean": "def a := leading_parser b\n", "iris-lean/Iris/IrisX/D.lean": "import Lean\n",
+		"batteries/lakefile.toml": "[[lean_lib]]\nname = \"Batteries\"\n", "batteries/Batteries/B.lean": "syntax \"b! \" interpolatedStr(term) : term\n",
+		"batteries/Batteries/E.lean": "syntax \"e \" rawIdent : term\n", "quote4/lakefile.toml": "[[lean_lib]]\nname = \"Qq\"\n", "quote4/Qq/C.lean": "import Batteries.E\n", "quote4/Qq/F.lean": "import Mathlib\n",
+	} {
+		file := filepath.Join(checkout, "vendor", "packages", filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var out strings.Builder
+	if err := auditLeanPackages(&out, checkout); err != nil {
+		t.Fatal(err)
+	}
+	if want := "Batteries.B b!\nBatteries.E raw\nIris.A b! raw\nIris.Std.DelabRule\nQq.C raw\nQq.F raw\n"; out.String() != want {
+		t.Errorf("audit = %q, want %q", out.String(), want)
+	}
+}
+
 func TestGitFactsKeepsTheClearCountsBesideAnUnclearSide(t *testing.T) {
 	t.Parallel()
 	const a, b = "Linux/lib/a/A/Proof.lean", "Linux/lib/b/B/Proof.lean"
 	h := newProofHistory(t, proofRepo, map[string]string{a: proofText("A", 1), b: proofText("B", 1)})
-	sha := h.landed("Prove A and B (#5)", map[string]string{a: "elab \"a\" : tactic => throwErrorAt throwError \"x\" \"{sorry}\"\n" + proofText("A", 0),
+	sha := h.landed("Prove A and B (#5)", map[string]string{a: proofText("A", 0) + "def a := throwErrorAt throwError \"x\" \"{sorry}\"\n",
 		b: proofText("B", 0)})
 	wantProofs(t, h.only(3, sha), "incomplete",
 		proofFile{OldPath: a, NewPath: a, Status: "modified", Before: countOf(1)},
@@ -599,11 +951,11 @@ func TestGitFactsKeepsTheClearCountsBesideAnUnclearSide(t *testing.T) {
 func TestGitFactsMarksAProofFileItCannotCountIncomplete(t *testing.T) {
 	t.Parallel()
 	const unclear, clear, plain = "Linux/lib/a/A/Proof.lean", "Linux/lib/b/B/Proof.lean", "Linux/lib/c/C/Proof.lean"
-	const message = "elab \"a\" : tactic => throwNamedErrorAt (mkIdentFrom ref \"x\") missingProof \"{sorry}\"\n"
-	h := newProofHistory(t, proofRepo, map[string]string{unclear: message + proofText("A", 1), clear: proofText("B", 1),
-		plain: "elab \"c\" : tactic => throwErrorAt ref\n  \"no brace\"\n" + proofText("C", 1)})
+	const message = "def a := throwNamedErrorAt (mkIdentFrom ref \"x\") missingProof \"{sorry}\"\n"
+	h := newProofHistory(t, proofRepo, map[string]string{unclear: proofText("A", 1) + message, clear: proofText("B", 1),
+		plain: proofText("C", 1) + "def c := throwErrorAt ref\n  \"no brace\"\n"})
 	sha := h.landed("Prove A, B and C (#5)", map[string]string{unclear: proofText("A", 0), clear: proofText("B", 0),
-		plain: "elab \"c\" : tactic => throwErrorAt ref\n  \"no brace\"\n" + proofText("C", 0)})
+		plain: proofText("C", 0) + "def c := throwErrorAt ref\n  \"no brace\"\n"})
 	wantProofs(t, h.only(3, sha), "incomplete",
 		proofFile{OldPath: unclear, NewPath: unclear, Status: "modified", After: countOf(0)},
 		proofFile{OldPath: clear, NewPath: clear, Status: "modified", Before: countOf(1), After: countOf(0), Complete: 1},

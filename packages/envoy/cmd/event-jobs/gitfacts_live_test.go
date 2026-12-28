@@ -91,7 +91,7 @@ VALUES (1, 'example-org/example-repo', '`+reviewerLogin+`', 'legion-reviewer'), 
 		t.Fatal(err)
 	}
 	jobAt := func(days float64) *gitFactsJob {
-		return &gitFactsJob{store: store, github: h.github.client(), gitBase: h.remote.base, git: "git", gitEnv: gitTestEnvironment(t),
+		return &gitFactsJob{store: store, github: h.github.client(), gitBase: h.remote.base, git: "git", gitEnv: gitTestEnvironment(t), leanAudit: linuxExperimentAudit(),
 			workDir: h.workDir, backfillPRs: map[string][]uint64{}, now: func() time.Time { return factsAt(days) }}
 	}
 	count := func(t *testing.T, sql string) string {

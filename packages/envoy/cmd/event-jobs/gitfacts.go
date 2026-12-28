@@ -41,6 +41,7 @@ type gitFactsJob struct {
 	home        string
 	workDir     string
 	backfillPRs map[string][]uint64
+	leanAudit   leanAudit
 	now         func() time.Time
 }
 
@@ -194,6 +195,7 @@ func runGitFacts(ctx context.Context) error {
 		home:        home,
 		workDir:     workDir,
 		backfillPRs: backfill,
+		leanAudit:   linuxExperimentAudit(),
 		now:         time.Now,
 	}
 	return job.run(ctx)
@@ -304,6 +306,9 @@ type repoRead struct {
 	chain []codesurvival.Commit
 	index map[string]int
 	heads map[uint64]string
+
+	leanCommits map[string]*leanModules
+	leanSources map[string]*leanModule
 }
 
 func (j *gitFactsJob) readRepository(ctx context.Context, r *gitRun, repo codeRepository) error {

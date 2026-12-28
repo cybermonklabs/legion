@@ -550,6 +550,15 @@ type factsFixture struct {
 	store   *fakeGitStore
 	workDir string
 	git     string
+
+	leanAudit *leanAudit
+}
+
+func (x *factsFixture) audit() leanAudit {
+	if x.leanAudit != nil {
+		return *x.leanAudit
+	}
+	return linuxExperimentAudit()
 }
 
 func newFactsFixture(t *testing.T) *factsFixture {
@@ -565,7 +574,7 @@ func newFactsFixtureOf(t *testing.T, repository string) *factsFixture {
 
 func (x *factsFixture) job(now time.Time) *gitFactsJob {
 	return &gitFactsJob{store: x.store, github: x.github.client(), gitBase: x.remote.base, git: cmp.Or(x.git, "git"),
-		gitEnv: gitTestEnvironment(x.t), workDir: x.workDir, backfillPRs: map[string][]uint64{}, now: func() time.Time { return now }}
+		gitEnv: gitTestEnvironment(x.t), workDir: x.workDir, backfillPRs: map[string][]uint64{}, leanAudit: x.audit(), now: func() time.Time { return now }}
 }
 
 func (x *factsFixture) run(days float64) string {
