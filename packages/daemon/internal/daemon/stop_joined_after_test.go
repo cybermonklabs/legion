@@ -66,7 +66,7 @@ func (b *gcBoard) EventsAfter(_ context.Context, key string, after int64) ([]jso
 
 // EventsAfter answers the events the native board stores on key with a sequence above after, in
 // sequence order, as Dispatch's event log does. The stop walk reads each child's log for its place
-// at the stop (task_reconcile.go joinedAfterStop).
+// at the stop (workflow.StopWalk).
 func (b *nativeStopBoard) EventsAfter(_ context.Context, key string, after int64) ([]json.RawMessage, error) {
 	type stored struct {
 		seq int64
