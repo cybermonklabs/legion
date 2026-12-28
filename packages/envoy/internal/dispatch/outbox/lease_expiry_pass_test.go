@@ -394,3 +394,44 @@ func TestAnExpiryPassThatReturnsAfterAnAnsweredProbeIsProbedAgain(t *testing.T) 
 		})
 	}
 }
+
+// Nothing wakes a holder at rest for the notice that a kept copy ended, so it reads the notices by
+// itself every keptExpiryReadEvery: a notice stored while it rests is handled at the next tick, and
+// one stored after that at the tick that follows.
+func TestAHolderAtRestReadsTheExpiryNoticesOnEachTick(t *testing.T) {
+	t.Parallel()
+	rig := newRoleRig(t)
+	const role = "expiry-tick"
+	rig.silent(t, contracts.RoleTopicPrefix+role)
+	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
+	deps := rig.deps()
+	deps.Listen = rig.database.Pool.Listener
+	outbox := New(deps)
+	start := time.Time{}
+	ticks := clocktest.New(start)
+	outbox.expiryClock = ticks
+	atRest := restReading(t, outbox)
+	t.Cleanup(runOn(t, outbox))
+	waitFor(t, "the outbox keeping the event's copy for the role", func() bool { return publishedAt(t, rig.database, event.ID) != nil })
+	atRest("the outbox resting after it kept the copy")
+
+	for tick := 1; tick <= 2; tick++ {
+		lane := keptLane(t, rig.client, role)
+		if len(lane) != tick {
+			t.Fatalf("role %s's kept lane holds %d copies before tick %d, want %d", role, len(lane), tick, tick)
+		}
+		expire(t, rig.client, role, lane[tick-1])
+		due := start.Add(time.Duration(tick) * keptExpiryReadEvery)
+		ticks.AwaitArmedAt(t, fmt.Sprintf("tick %d of the expiry pass", tick), due)
+		crossDeadline(ticks, due, func() {
+			atRest(fmt.Sprintf("the outbox resting with a notice stored and tick %d still to come", tick))
+			if rows := expiryRows(t, rig.database, event.ID, role); len(rows) != tick-1 {
+				t.Fatalf("event %d's expiries are %+v before tick %d, want %d", event.ID, rows, tick, tick-1)
+			}
+		})
+		waitFor(t, fmt.Sprintf("the pass of tick %d keeping the event again", tick), func() bool {
+			rows := expiryRows(t, rig.database, event.ID, role)
+			return len(rows) == tick && rows[tick-1].settled && rows[tick-1].outcome != nil && *rows[tick-1].outcome == expiryKept
+		})
+	}
+}

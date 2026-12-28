@@ -1,6 +1,7 @@
 package outbox
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
@@ -115,6 +116,9 @@ type Outbox struct {
 	// holdClock is the publisher hold's clock. Nil uses the real clock.
 	// A test can replace it before taking the hold or starting Run.
 	holdClock clock.Clock
+	// expiryClock is the clock of the expiry pass's own tick (keptExpiryReadEvery). Nil uses the real
+	// clock. A test can replace it before Run starts.
+	expiryClock clock.Clock
 	// instance names this process in the hold's row and in every log line about the hold and its
 	// batches; token is the hold's token, the host and process id.
 	instance uuid.UUID
@@ -631,7 +635,7 @@ func (o *Outbox) serve(ctx context.Context, hold *duty.Hold, passLost <-chan str
 		}
 	}()
 	var disconnectedFor, retryDue <-chan time.Time
-	expiries := time.NewTicker(keptExpiryReadEvery)
+	expiries := clock.NewTicker(cmp.Or(o.expiryClock, clock.Real()), keptExpiryReadEvery, false)
 	defer expiries.Stop()
 	due, expiriesDue := true, false
 	for {
@@ -730,7 +734,9 @@ func (o *Outbox) serve(ctx context.Context, hold *duty.Hold, passLost <-chan str
 		case <-retryDue:
 			retryTimer, retryDue = nil, nil
 			due = true
-		case <-expiries.C:
+		case <-expiries.C():
+			expiries.Took()
+			expiries.Next()
 			expiriesDue = true
 		}
 	}

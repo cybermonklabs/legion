@@ -156,12 +156,11 @@ type Deps struct {
 	// standby's wait for the current hold to lapse, and the kept lanes' probes: the bound of each
 	// read through KeptLanes and the expiry pass's wait for its probe (probeTimeout both). Nil is
 	// the real clock, as cmd/dispatch leaves it; a test outside this package sets a fake here and
-	// moves it. The ticker of the expiry pass that runs while nothing wakes the holder
-	// (keptExpiryReadEvery) and the bounds of the outbox's database statements (recordTimeout,
-	// claimTimeout, through context.WithTimeout) and the renewal of the intents' claims
-	// (intentClaimRenewEvery) run on the wall clock, and the publisher hold's
-	// deadline and the role forward's fence are read on clocks of their own (Outbox.holdClock,
-	// clock below).
+	// moves it. The bounds of the outbox's database statements (recordTimeout, claimTimeout, through
+	// context.WithTimeout) and the renewal of the intents' claims (intentClaimRenewEvery) run on the
+	// wall clock, and the publisher hold's deadline, the ticker of the expiry pass that runs while
+	// nothing wakes the holder (keptExpiryReadEvery) and the role forward's fence are read on clocks
+	// of their own (Outbox.holdClock, Outbox.expiryClock, clock below).
 	Clock clock.Clock
 	// Logger is where the outbox writes each line of settling an event a batch sent (settleEvent):
 	// the ERROR line of an event it backs off (backOff), for a publish that failed or a row it could
