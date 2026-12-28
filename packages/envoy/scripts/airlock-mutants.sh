@@ -17,6 +17,7 @@ NATS_MUTANT_PACKAGES=(
 	natslayout/verify
 	natscensus
 	internal/cipher/natscallout
+	internal/cipher/sessionlist
 	internal/cipher/sessionpath
 	internal/cipher/api
 	internal/cipher/oauth
@@ -61,9 +62,9 @@ copy. The script refuses any other value, more than one `# fails in:` line, or a
 line in a policy-*.patch or requests-*.patch. The PASS line says which runs caught the mutant.
 
 A nats-*.patch lives in the testdata/mutants of natsgrant, natslayout, natslayout/reviewed,
-natslayout/verify, natscensus, internal/cipher/natscallout, internal/cipher/sessionpath,
-internal/cipher/api, internal/cipher/oauth, internal/cipherclient, natscred, internal/bus, infra/core,
-infra/gcp or infra/barrierread.
+natslayout/verify, natscensus, internal/cipher/natscallout, internal/cipher/sessionlist,
+internal/cipher/sessionpath, internal/cipher/api, internal/cipher/oauth, internal/cipherclient,
+natscred, internal/bus, infra/core, infra/gcp or infra/barrierread.
 Its header names each package whose tests must fail,
 `# package: ./<dir>/` (a directory of packages/envoy, such as ./natsgrant/ or ./infra/core/),
 each followed by its `# must fail: <Test>` lines; a test may be a subtest, Test<Name>/<row> or
