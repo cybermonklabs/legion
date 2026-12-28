@@ -160,6 +160,7 @@ go_test(
         "dispatch_migrate_step_test.go",
         "dispatch_native_removal_step_test.go",
         "dispatch_network_test.go",
+        "dispatch_own_reply_inbox_test.go",
         "dispatch_parent_status_rule_test.go",
         "dispatch_public_origin_test.go",
         "dispatch_rbac_security_group_test.go",
@@ -326,6 +327,7 @@ go_tagged_test(
         },
         _DISPATCH_CONNECTIONS,
     ])},
+    shared_inner = True,
     tag = "natslive",
     tags = ["no-test-services"],
     tools = ["clustered_hub"],
@@ -340,6 +342,7 @@ go_tagged_test(
             "-test.run",
             anchored([test]),
         ],
+        shared = True,
         tools = ["clustered_hub"],
     )
     for name, test in _NATSLIVE_PARTS.items()
@@ -355,7 +358,7 @@ go_test_part(
         "-test.parallel",
         "8",
     ],
-    shared_inner = True,
+    shared = True,
     tools = ["clustered_hub"],
 )
 
@@ -363,7 +366,7 @@ go_test_part(
 [
     go_test_part(
         name = name,
-        of = "gcp_natslive_routecheck_test",
+        of = "gcp_natslive_test",
         args = [
             "-test.run",
             anchored([part[0]]),

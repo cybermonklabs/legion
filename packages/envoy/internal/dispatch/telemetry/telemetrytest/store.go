@@ -4,8 +4,10 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -141,8 +143,7 @@ func Start(t testing.TB, options Options) *Store {
 		t.Fatalf("provision the event store's notification stream on %s: %v", natsURL, err)
 	}
 	admin := telemetry.NewClient(clickHouse, Admin)
-	if options.prebuilt && (options.KeepStore || !prebuiltLeased.Swap(true)) {
-		prebuiltLeased.Store(true)
+	if first := !prebuiltLeased.Swap(true); options.prebuilt && first {
 		testwait.Until(t, "the prebuilt store's events database to take statements", func() (string, bool) {
 			ready, err := PrebuiltStoreReady(ctx, admin)
 			if err != nil {
@@ -150,6 +151,10 @@ func Start(t testing.TB, options Options) *Store {
 			}
 			return fmt.Sprint(ready), ready
 		})
+	} else if options.prebuilt && options.KeepStore {
+		if err := emptyStore(ctx, admin); err != nil {
+			t.Fatal(err)
+		}
 	} else if err := ResetStore(ctx, admin, servers); err != nil {
 		t.Fatal(err)
 	}
@@ -178,6 +183,19 @@ func PrebuiltStoreReady(ctx context.Context, admin *telemetry.Client) (bool, err
 		}
 	}
 	return true, nil
+}
+
+func emptyStore(ctx context.Context, admin *telemetry.Client) error {
+	statements := []string{"DROP USER IF EXISTS " + Reader.User + ", " + DispatchReader.User}
+	for _, table := range append(slices.Sorted(maps.Keys(TypedTables)), "bus") {
+		statements = append(statements, "TRUNCATE TABLE events."+table+" SYNC")
+	}
+	for _, statement := range statements {
+		if err := admin.Exec(ctx, statement); err != nil {
+			return fmt.Errorf("empty the store: %s: %w", statement, err)
+		}
+	}
+	return nil
 }
 
 func ResetStore(ctx context.Context, admin *telemetry.Client, servers []Server) error {
