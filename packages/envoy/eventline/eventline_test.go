@@ -3,6 +3,7 @@ package eventline_test
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -569,10 +570,53 @@ func TestALineTheQueueHasNoBytesForIsLostAsAGap(t *testing.T) {
 	}
 }
 
+// A handed record's list of strings counts against the queue's bytes, and any other value that slog
+// holds as any is written as its text, which counts as a string.
+//
+//nolint:paralleltest // eventline.InstallForTest replaces the process's Log.
+func TestEveryValueOfAHandedRecordCountsAgainstTheQueuesBytes(t *testing.T) {
+	const fitting, written = 4, 6
+	large := strings.Repeat("x", 1<<20-1<<10)
+	for _, row := range []struct {
+		name  string
+		value any
+	}{
+		{"a list of strings", []string{large[:len(large)/2], large[len(large)/2:]}},
+		{"an error", errors.New(large)},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			output := &heldOutput{}
+			log, restore := eventline.InstallForTest(eventline.Listener, "replica-a", output, eventline.MarkEvery(time.Hour))
+			t.Cleanup(restore)
+			log.Flush()
+			waiting, release := output.hold()
+			t.Cleanup(release)
+			eventline.NewSessionStart("ses_written").Write()
+			within(t, "the Log's writer wrote to the output", waiting)
+			for range written {
+				record := slog.NewRecord(time.Now(), slog.LevelInfo, "handed", 0)
+				record.AddAttrs(slog.Any("value", row.value))
+				eventline.Hand(slog.NewJSONHandler(output, nil), record)
+			}
+			release()
+			log.Flush()
+			var handed int
+			for _, entry := range decodeLines(t, output.String()) {
+				if entry["msg"] == "handed" {
+					handed++
+				}
+			}
+			if handed != fitting {
+				t.Fatalf("the output took %d of %d records of a megabyte each, want the %d that fit in the queue's 4 MiB", handed, written, fitting)
+			}
+		})
+	}
+}
+
 // A queued line or handed record holds only the strings the queue counts against its bytes: while
 // the output takes nothing, lines whose session is trimmed out of a megabyte of spaces, and handed
-// records whose message, string value and group member are each trimmed out of a megabyte of its
-// own, grow the heap by a few entries' worth while they wait, not by the megabytes they were cut
+// records whose message, string value, group member and list member are each trimmed out of a
+// megabyte of its own, grow the heap by a few entries' worth while they wait, not by the megabytes they were cut
 // from, which the queue does not count. Once the output takes them again each names its trimmed
 // strings.
 //
@@ -606,7 +650,8 @@ func TestAQueuedEntryHoldsOnlyTheStringsTheQueueCounts(t *testing.T) {
 	before = heap()
 	for i := range written {
 		record := slog.NewRecord(time.Now(), slog.LevelInfo, trimmed("record", i), 0)
-		record.AddAttrs(slog.String("session_id", trimmed("handed", i)), slog.Group("socket", slog.String("reason", trimmed("reason", i))))
+		record.AddAttrs(slog.String("session_id", trimmed("handed", i)), slog.Group("socket", slog.String("reason", trimmed("reason", i))),
+			slog.Any("fields", []string{trimmed("field", i)}))
 		eventline.Hand(slog.NewJSONHandler(output, nil), record)
 	}
 	if grown := heap() - before; grown > megabyte {
@@ -625,11 +670,11 @@ func TestAQueuedEntryHoldsOnlyTheStringsTheQueueCounts(t *testing.T) {
 	var handed []string
 	for _, entry := range entries[min(len(entries), len(want)):] {
 		socket, _ := entry["socket"].(map[string]any)
-		handed = append(handed, fmt.Sprintf("%v %v %v", entry["msg"], entry["session_id"], socket["reason"]))
+		handed = append(handed, fmt.Sprintf("%v %v %v %v", entry["msg"], entry["session_id"], socket["reason"], entry["fields"]))
 	}
 	var wantHanded []string
 	for i := range written {
-		wantHanded = append(wantHanded, fmt.Sprintf("record_%02d handed_%02d reason_%02d", i, i, i))
+		wantHanded = append(wantHanded, fmt.Sprintf("record_%02d handed_%02d reason_%02d [field_%02d]", i, i, i, i))
 	}
 	if !slices.Equal(handed, wantHanded) {
 		t.Fatalf("after the lines the output took the records %q; want %q", handed, wantHanded)

@@ -124,7 +124,6 @@ type AckOutcome string
 const (
 	AckAck    AckOutcome = "ack"
 	AckNak    AckOutcome = "nak"
-	AckTerm   AckOutcome = "term"
 	AckGiveUp AckOutcome = "give_up"
 )
 
