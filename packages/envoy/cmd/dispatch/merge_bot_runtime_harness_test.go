@@ -103,6 +103,7 @@ type runtimeStackMerge struct {
 	Layers          []int
 	Reads           int
 	Status, Message string
+	CommitMessage   string
 }
 
 type runtimeRun struct {

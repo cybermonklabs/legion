@@ -302,7 +302,11 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 		for _, parent := range strings.Fields(line) {
 			parents = append(parents, map[string]any{"sha": parent})
 		}
-		return encode(map[string]any{"sha": sha, "tree": map[string]any{"sha": tree}, "parents": parents})
+		message, err := h.bareGit("show", "-s", "--format=%B", sha)
+		if err != nil {
+			return 404, []byte(`{}`)
+		}
+		return encode(map[string]any{"sha": sha, "tree": map[string]any{"sha": tree}, "parents": parents, "message": message})
 	case method == "POST" && path == runtimeRepoPath+"/check-runs":
 		var check runtimeCheck
 		_ = json.Unmarshal(body, &check)
@@ -609,8 +613,9 @@ func (h *mergeBotRuntime) pullIndex(number int) int {
 
 func (h *mergeBotRuntime) mergePull(number int, body []byte) (int, []byte) {
 	var request struct {
-		MergeMethod string `json:"merge_method"`
-		SHA         string `json:"sha"`
+		MergeMethod   string `json:"merge_method"`
+		SHA           string `json:"sha"`
+		CommitMessage string `json:"commit_message"`
 	}
 	if err := json.Unmarshal(body, &request); err != nil {
 		return githubMessage(http.StatusBadRequest, "Problems parsing JSON")
@@ -627,7 +632,7 @@ func (h *mergeBotRuntime) mergePull(number int, body []byte) (int, []byte) {
 	if status, message := h.mergeRefusal(h.pulls[i], request.SHA); status != 0 {
 		return githubMessage(status, message)
 	}
-	commit, status, message := h.squash(i)
+	commit, status, message := h.squash(i, request.CommitMessage)
 	if status != 0 {
 		return githubMessage(status, message)
 	}
@@ -661,7 +666,7 @@ func (h *mergeBotRuntime) botCheck(head string) string {
 	return conclusion
 }
 
-func (h *mergeBotRuntime) squash(i int) (string, int, string) {
+func (h *mergeBotRuntime) squash(i int, message string) (string, int, string) {
 	p := h.pulls[i]
 	main, err := h.bareGit("rev-parse", "refs/heads/main")
 	if err != nil {
@@ -671,7 +676,11 @@ func (h *mergeBotRuntime) squash(i int) (string, int, string) {
 	if err != nil {
 		return "", http.StatusMethodNotAllowed, "Pull Request is not mergeable"
 	}
-	commit, err := h.bareGit("commit-tree", tree, "-p", main, "-m", fmt.Sprintf("ACME-%d: Runtime member (#%d)", p.Number, p.Number))
+	args := []string{"commit-tree", tree, "-p", main, "-m", fmt.Sprintf("ACME-%d: Runtime member (#%d)", p.Number, p.Number)}
+	if message != "" {
+		args = append(args, "-m", message)
+	}
+	commit, err := h.bareGit(args...)
 	if err != nil {
 		return "", http.StatusInternalServerError, "write the squash commit: " + err.Error()
 	}
@@ -700,9 +709,10 @@ func (h *mergeBotRuntime) stackLayers(top int) []int {
 
 func (h *mergeBotRuntime) mergeStack(top int, body []byte) (int, []byte) {
 	var request struct {
-		MergeMethod string  `json:"merge_method"`
-		SHA         string  `json:"sha"`
-		MergeAction *string `json:"merge_action"`
+		MergeMethod   string  `json:"merge_method"`
+		SHA           string  `json:"sha"`
+		MergeAction   *string `json:"merge_action"`
+		CommitMessage string  `json:"commit_message"`
 	}
 	if err := json.Unmarshal(body, &request); err != nil {
 		return githubMessage(http.StatusBadRequest, "Problems parsing JSON")
@@ -728,7 +738,7 @@ func (h *mergeBotRuntime) mergeStack(top int, body []byte) (int, []byte) {
 		}
 	}
 	id := fmt.Sprintf("0b3d5f7e-0000-4000-8000-%012d", len(h.stackMerges)+1)
-	h.stackMerges = append(h.stackMerges, runtimeStackMerge{ID: id, Top: top, Head: request.SHA, Layers: numbers, Status: "pending"})
+	h.stackMerges = append(h.stackMerges, runtimeStackMerge{ID: id, Top: top, Head: request.SHA, Layers: numbers, Status: "pending", CommitMessage: request.CommitMessage})
 	b, _ := json.Marshal(map[string]any{"uuid": id})
 	return http.StatusAccepted, b
 }
@@ -750,7 +760,7 @@ func (h *mergeBotRuntime) stackMergeStatus(top int, id string) (int, []byte) {
 			}
 			status, message := h.mergeRefusal(h.pulls[i], sha)
 			if status == 0 {
-				_, status, message = h.squash(i)
+				_, status, message = h.squash(i, m.CommitMessage)
 			}
 			if status != 0 {
 				m.Status, m.Message = "failed", fmt.Sprintf("#%d: %s", number, message)
