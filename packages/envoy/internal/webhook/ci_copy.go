@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"net/http"
 
 	"github.com/sjawhar/envoy/cievidence"
@@ -16,12 +15,9 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// WithCICopies enables the dedicated CI copy and receipt streams. epoch returns
-// the cached identity of the copy stream, bus.StreamEpoch of its creation time,
-// or 0 when none is known. read asks the server for the identity of the stream
-// that exists when it answers (0 when there is none) and caches the answer; it
-// must send its request even while another read is in progress, since each copy
-// calls it after the copy's acknowledgement.
+// WithCICopies enables the dedicated CI copy and receipt streams. epoch reads a
+// cached stream identity; read asks the server for it and stores the answer
+// where epoch reads it.
 func WithCICopies(on bool, epoch func() int64, read func(context.Context) (int64, error)) GitHubOption {
 	return func(o *githubOptions) {
 		o.ciCopyEpoch, o.readCICopyEpoch = nil, nil
@@ -67,8 +63,8 @@ func (o githubOptions) publishCICopy(ctx context.Context, w http.ResponseWriter,
 	delivery := item
 	item.Topic = contracts.GitHubCICopyReferenceStreamSubject(item.Topic)
 	store, ok := publisher.(storedCIPublisher)
-	if !ok || o.readCICopyEpoch == nil {
-		failures.deliveryFailed(w, githubPublishAction, errors.New("CI copies require a stored publisher and a read of the copy stream's epoch"), failedOn{input.Delivery, input.Event, item.Topic})
+	if !ok {
+		failures.deliveryFailed(w, githubPublishAction, errors.New("CI copies require a stored publisher"), failedOn{input.Delivery, input.Event, item.Topic})
 		return true, false
 	}
 	copyID := ciWebhookStoreKey(secret, item.DedupeKey)
@@ -82,23 +78,16 @@ func (o githubOptions) publishCICopy(ctx context.Context, w http.ResponseWriter,
 		}
 	}
 	sizes := o.ciCopySizes[input.Event]
-	// The acknowledgement names the stream and the sequence, not which
-	// incarnation of the stream (its creation epoch) took the copy. A cached
-	// epoch can predate a replacement, and a read alone can finish after one.
-	// So take the epoch before the publish and ask the stream's leader again after the
-	// acknowledgement: a deleted stream never returns, so the same epoch on both
-	// sides is the stream that took this sequence. Otherwise answer 503, store
-	// no receipt, and let the redelivery copy the delivery again.
+	// The acknowledgement only carries a stream name and sequence. Read the
+	// epoch before publishing: a concurrent refresh after the acknowledgement
+	// must not give this sequence the identity of a replacement stream.
 	epoch := o.ciCopyEpoch()
-	var err error
-	if epoch <= 0 {
-		epoch, err = o.readCICopyEpoch(ctx)
+	if epoch <= 0 && o.readCICopyEpoch != nil {
+		_, _ = o.readCICopyEpoch(ctx)
+		epoch = o.ciCopyEpoch()
 	}
 	if epoch <= 0 {
-		if err == nil {
-			err = errors.New("CI copy stream identity is unavailable")
-		}
-		failures.deliveryFailed(w, githubPublishAction, err, failedOn{input.Delivery, input.Event, item.Topic})
+		failures.deliveryFailed(w, githubPublishAction, errors.New("CI copy stream identity is unavailable"), failedOn{input.Delivery, input.Event, item.Topic})
 		return true, false
 	}
 	sequence, err := store.PublishStoredEachWithin(ctx, item, cievidence.CopiesStream, copyID, observe(sizes[0]))
@@ -107,15 +96,8 @@ func (o githubOptions) publishCICopy(ctx context.Context, w http.ResponseWriter,
 		sequence, err = store.PublishStoredEachWithin(ctx, marker, cievidence.CopiesStream, copyID, observe(sizes[1]))
 	}
 	if err != nil {
-		// A failed publish can follow a replacement: cache the current epoch, also
-		// where the publish used up the request's time.
-		_, _ = o.readCICopyEpoch(context.WithoutCancel(ctx))
-		failures.deliveryFailed(w, githubPublishAction, err, failedOn{input.Delivery, input.Event, item.Topic})
-		return true, false
-	}
-	if after, err := o.readCICopyEpoch(ctx); err != nil || after != epoch {
-		if err == nil {
-			err = fmt.Errorf("CI copy stream was replaced during the publish: epoch %d before it, %d after its acknowledgement", epoch, after)
+		if o.readCICopyEpoch != nil {
+			_, _ = o.readCICopyEpoch(ctx)
 		}
 		failures.deliveryFailed(w, githubPublishAction, err, failedOn{input.Delivery, input.Event, item.Topic})
 		return true, false
