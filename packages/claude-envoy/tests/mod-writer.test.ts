@@ -339,3 +339,38 @@ test("a repeat of a frame whose message still waits writes nothing, and the reco
   expect(submits).toHaveLength(1)
   expect(appends).toEqual([])
 })
+
+test("a card behind a turn's last request gets no prompt of its own where a person's message starts the next turn", async () => {
+  const { appends, arm, card, person, submits, writer } = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
+  writer.turnStarted("turn")
+  await card("An agent's card.")
+  await person("m1", "First.")
+  await writer.turnEnded("turn", "answer")
+  writer.pointAtTurnEnd("turn")
+  await settled()
+  expect(submits.map(({ args }) => args.text)).toEqual(["First."])
+
+  submits[0]?.answer({ text: "First." })
+  writer.turnStarted("next")
+  writer.stepRequested()
+  await writer.turnEnded("next", "answer")
+  writer.pointAtTurnEnd("next")
+  await settled()
+  expect(submits).toHaveLength(1)
+  expect(appends).toEqual(["An agent's card."])
+  expect(arm("next")).toBe(false)
+})
+
+test("a person's message and a Stop do not wait for a card's prompt that is still queued", async () => {
+  const { arm, card, person, submits, writer } = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
+  writer.turnStarted("turn")
+  await card("An agent's card.")
+  await writer.turnEnded("turn", "answer")
+  writer.pointAtTurnEnd("turn")
+  await settled()
+  expect(submits).toHaveLength(1)
+
+  writer.turnStarted("typed at the terminal")
+  expect(await person("m1", "Not that file.")).toEqual({ as: "prompt", waits: true })
+  expect(arm("typed at the terminal")).toBe(true)
+})

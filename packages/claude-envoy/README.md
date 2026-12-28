@@ -1100,6 +1100,8 @@ reaches the model at the turn's next request, by the Claude Code that runs:
   else drops it, such as an Escape or a `UserPromptSubmit` hook that blocks it, the mod writes it as
   a row, half a second later while the turn goes on. A row that Claude Code refuses is written again
   at the next turn's end.
+  A card that the turn ended without reading gets no prompt of its own while such a message waits:
+  the turn that the message starts reads its row.
 - Before 2.1.333 the option is ignored and such a prompt waits until the session is idle, so the
   message is a row (`$.session.append`). From 2.1.326 on Claude Code heads each row of a plugin with
   "Note from the claude-envoy plugin, not from the user", so the row says that the user wrote it.

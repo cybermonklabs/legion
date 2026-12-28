@@ -1260,7 +1260,6 @@ describe("over NATS", () => {
       expect((await terminalRowTake(setup, send.id)).message_id).toBe(send.id)
       await host.end()
     },
-    150_000,
   )
 
   test.skipIf(skipped)(

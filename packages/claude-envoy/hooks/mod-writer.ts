@@ -320,8 +320,11 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     const { message } = prompt
     const content = [{ type: "text", text: message.text }]
     try {
-      const written = await writeRow(engine, message, content, messageStamp(message))
-      if (written.deny === undefined) await endPrompt(engine, prompt, written)
+      const written = await writeRow(engine, message, content, messageStamp(message), false)
+      if (written.deny !== undefined) return
+      const recorded = endPrompt(engine, prompt, written)
+      if (turn === undefined && !prompting) pointAtUnread((_, row) => row.turnId === undefined)
+      await recorded
     } catch {
     } finally {
       prompt.keeping = false
@@ -382,18 +385,16 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     const { message } = args
     if (message.kind === "status")
       return await appendRow(engine, args.content, { wrote: "message" })
-    if (message.kind === "person" && pointing !== undefined) await pointing
+    const entersTurn = (): boolean =>
+      (turn !== undefined || prompting) && claudeAtLeast(MOD_TURN_PROMPT_CLAUDE_VERSION)
+    if (message.kind === "person" && pointing !== undefined && !entersTurn()) await pointing
     if (message.kind === "person" && unread().length >= WITHDRAWABLE_MESSAGE_LIMIT) {
       return {
         as: "prompt",
         deny: `This session already holds ${WITHDRAWABLE_MESSAGE_LIMIT} queued messages. Send again after the queue has space.`,
       }
     }
-    if (
-      message.kind === "person" &&
-      (turn !== undefined || prompting) &&
-      claudeAtLeast(MOD_TURN_PROMPT_CLAUDE_VERSION)
-    ) {
+    if (message.kind === "person" && entersTurn()) {
       enterTurn(engine, message, args.eventId)
       return { as: "prompt", waits: true }
     }
@@ -553,7 +554,13 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       for (const prompt of turnPrompts) prompt.turnId ??= turnId
     },
     turnEnded,
-    pointAtTurnEnd: (turnId) => pointAtUnread((_, row) => row.turnId === turnId),
+    pointAtTurnEnd: (turnId): void => {
+      if (![...turnPrompts].some(({ dropped }) => !dropped)) {
+        pointAtUnread((_, row) => row.turnId === turnId)
+        return
+      }
+      for (const row of watched.values()) if (row.turnId === turnId) delete row.turnId
+    },
     stepRequested: (): void => {
       for (const [uuid, row] of watched) {
         if (row.turnId === turn || row.turnId === undefined) watched.delete(uuid)
