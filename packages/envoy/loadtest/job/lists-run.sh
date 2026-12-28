@@ -125,9 +125,13 @@ upload "$out/step.log" "$out/TABLES.md" "$out/summary.json" "$out/meta.json" "$o
 
 from=$(jq -er .window_start "$step/meta.json")
 to=$(jq -er .window_end "$step/meta.json")
-agents=$(awk '/msg="dispatch: request"/ && / route=\/api\/v1\/agents / && / status=200 / {
+agents=$({
+  awk '/msg="dispatch: request"/ && / route=\/api\/v1\/agents / && / status=200 / {
     for (i = 1; i <= NF; i++) if ($i ~ /^(bytes|elapsed_ms|db_ms|roster_wait_ms)=/) { split($i, kv, "="); v[kv[1]] = kv[2] }
-    print v["bytes"], v["elapsed_ms"], v["db_ms"], v["roster_wait_ms"] }' "$step/dispatch.log" | sort -n)
+    print v["bytes"], v["elapsed_ms"], v["db_ms"], v["roster_wait_ms"] }' "$step/dispatch.log"
+  jq -R -r 'select(startswith("{")) | fromjson? | select(.message == "dispatch: request" and .route == "/api/v1/agents" and .status == 200)
+    | "\(.bytes) \(.elapsed_ms) \(.db_ms) \(.roster_wait_ms)"' "$step/dispatch.log"
+} | sort -n)
 [ -n "$agents" ] || fail "the step's dispatch.log holds no GET /api/v1/agents answered 200"
 median_bytes=$(awk '{ b[NR] = $1 } END { print b[int((NR + 1) / 2)] }' <<<"$agents")
 ((median_bytes > 5000000)) || fail "GET /api/v1/agents answered a median $median_bytes bytes: Dispatch did not read the front's $pad sessions"
