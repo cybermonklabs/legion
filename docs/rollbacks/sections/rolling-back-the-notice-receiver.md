@@ -27,4 +27,4 @@ Its changed route can meet `422 KEY_REUSED` until the original key expires, dela
 No removed row can be reconstructed from a notice the earlier daemon already dropped.
 
 The earlier message-to-comment release's rollback floor and its account of second copies as messages remain unchanged.
-This release adds no migration to remove.
+The notice route adds no migration to remove.

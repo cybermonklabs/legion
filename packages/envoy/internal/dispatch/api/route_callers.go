@@ -233,13 +233,8 @@ func (kind callerKind) facts() callerKindFacts {
 	case callerNoticeDaemon:
 		return callerKindFacts{name: "callerNoticeDaemon", auth: "any", code: apicode.NoticeDaemonRequired,
 			message: "only the credential-proven daemon of this issue's project can post a notice",
-			refuses: func(s *server, r *http.Request, _ model.Actor, _ bool) bool {
-				project, scoped, err := s.callerProject(r)
-				if err != nil || !scoped {
-					return true
-				}
-				session, _, err := s.callerSession(r)
-				return err != nil || session != legionDaemonSessionPrefix+project
+			refuses: func(_ *server, _ *http.Request, actor model.Actor, _ bool) bool {
+				return actor.Kind != "session" || actor.Project == nil || actor.ID != legionDaemonSessionPrefix+*actor.Project
 			}}
 	}
 	return callerKindFacts{}

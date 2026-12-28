@@ -33,6 +33,9 @@ func newNoticeReceiverRig(t *testing.T) *noticeReceiverRig {
 	ordinary.Projects = []string{"TEST"}
 	rig.broker.Says("notice-session", ordinary)
 	rig.broker.Says("notice-other-daemon", liveDaemonTokenOf(caller.jkt, "OTHER"))
+	misnamed := liveDaemonTokenOf(caller.jkt, "OTHER")
+	misnamed.Projects = []string{"TEST"}
+	rig.broker.Says("notice-misnamed-daemon", misnamed)
 	issue := createInteractionIssue(t, rig.handler, "TEST", "Notice receiver", "the source")
 	return &noticeReceiverRig{t: t, brokerTokenRig: rig, caller: caller, issue: issue.Key}
 }
@@ -100,6 +103,7 @@ func TestANoticeRouteRequiresAProvenDaemon(t *testing.T) {
 		{"ordinary session", "notice-session", brokerTestSession, "NOTICE_DAEMON_REQUIRED"},
 		{"other project", "notice-other-daemon", "legion-daemon:OTHER", "PROJECT_SCOPE"},
 		{"wrong actor", "notice-daemon", "ses_impostor", "ACTOR_SESSION_MISMATCH"},
+		{"other project's daemon naming this project", "notice-misnamed-daemon", "legion-daemon:OTHER", "NOTICE_DAEMON_REQUIRED"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			before := rig.fingerprint()

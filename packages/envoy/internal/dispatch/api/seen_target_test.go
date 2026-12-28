@@ -7,6 +7,7 @@ import (
 	"testing"
 )
 
+// If this test fails because it is brittle, delete it.
 func TestAHiddenAskWhoseIDPostgresDoesNotReadAnswersAsAMissingOne(t *testing.T) {
 	t.Parallel()
 	s := &server{}

@@ -187,7 +187,8 @@ func TestV2AsOfPreservesMemberReads(t *testing.T) {
 // TestEveryRowThatDoesNotAnswerAsOfRefusesIt builds every row's own chain as register does
 // (routeHandler), test hooks in, with the row's handler replaced by a recorder, and sends each a
 // request with as_of, its probe body and a valid Idempotency-Key from a caller the row's own caller
-// rule admits (asOfProbe). Every row that does not answer as_of, every method, answers 400
+// rule admits (asOfProbe; a rule that takes a proven daemon alone gets that daemon's own signed
+// request). Every row that does not answer as_of, every method, answers 400
 // AS_OF_NOT_SERVED naming the row, and its handler never runs. So does each request whose as_of
 // pair does not decode (a % that escapes nothing, an escape that is no hex, a semicolon), which
 // url.ParseQuery drops: such a row refuses every as_of, whatever its value. A row whose query the
@@ -215,13 +216,12 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 	})
 	reader := issuer.mintAs(t, projectRepositoryReader)
 	probeOf := func(route apiRoute, query string) *http.Request {
-		request := asOfProbe(route, query, reader)
-		if route.Caller.Kind == callerNoticeDaemon {
-			request.Header.Del("X-Dispatch-User")
-			signed := daemon.presenting(t, route.Method, request.URL.Path, daemonToken, nil)
-			request.Header.Set("Authorization", signed.Header.Get("Authorization"))
-			request.Header.Set("DPoP", signed.Header.Get("DPoP"))
+		if route.Caller.Kind != callerNoticeDaemon {
+			return asOfProbe(route, query, reader)
 		}
+		request := daemon.presenting(t, route.Method, readOnlyProbePath(route.Pattern), daemonToken, routeProbeBodyValue(route))
+		request.URL.RawQuery = query
+		request.Header.Set(contracts.IdempotencyKeyHeader, readOnlyProbeKey)
 		return request
 	}
 	mounted := len(served.routeIndex) + len(served.routeIndexV2)

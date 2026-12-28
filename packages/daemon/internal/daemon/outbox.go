@@ -674,7 +674,7 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 		}
 		told = func() {
 			r.log.Warn("outbox hook prompt finished undelivered; the issue's comment names it", "row", row.ID, "issue", row.Issue,
-				"hook", value.Hook, "role", value.Role, "message_posts_at", posts, "error", kept)
+				"hook", value.Hook, "role", value.Role, "comment_posts_at", posts, "error", kept)
 		}
 	case record.ControllerNotice:
 		told = func() {

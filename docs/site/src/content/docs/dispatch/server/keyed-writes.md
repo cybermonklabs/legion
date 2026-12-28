@@ -28,9 +28,12 @@ The notice decoder refuses malformed `artifact_refusal` metadata with `400 NOTIC
 A genuine router `404 NO_ROUTE` also claims none, and `500 NOTICE_RENDER_FAILED` releases the key when rendering wrote nothing.
 The same row can retry immediately after any of those causes is fixed.
 Every caller but the daemon of the issue's project is refused before a key is claimed: `403 NOTICE_DAEMON_REQUIRED` for a credential that proves no daemon's session, and `403 PROJECT_SCOPE` for another project's daemon, for a missing issue and for an issue that the daemon's person does not see.
+A limited token, such as a read-only one, is refused before that with its own code, such as `403 READ_ONLY_TOKEN`.
 So through this route no other caller of the daemon's person can read the kept answer or leave a refusal under the daemon's key.
 A handler's refusal after key claim, such as `403 ACTOR_SESSION_MISMATCH`, keeps the ordinary stored-answer rule and can replay for 24 hours.
-The outbox retains all of these notice rows; a retained status reason holds later status rows of that issue, while a standalone notice adds no barrier.
+The outbox keeps its row after a refusal that a repair or time can lift: malformed `artifact_refusal` metadata, a missing route, a failed rendering, a reused key, or any other `401`, `403`, `408`, `429` or 5xx.
+A kept status reason holds later status rows of that issue, while a standalone notice adds no barrier.
+A refusal of the notice's own text, such as one over an ordinary limit, is final: the outbox drops the row and tells its architect, and a status whose reason was refused is still written.
 
 For an array or bodiless success, `Prefer: return=representation; include="dispatch-recipients"` asks this build for an object whose `value` is the original answer and whose `write_recipients` names its audience.
 A negotiated `204` becomes `200` with `value: null`.
@@ -177,6 +180,7 @@ a broadcast's repeat answers at once and sends what it owes behind the answer.
 A comment's or an issue message's replay reads every member fresh and keeps from the first answer only its `advice`, `ask_waiting_on` and `people`, and only when that answer was a 2xx.
 A session's comment keeps `joined_thread`, the thread the write made it follow, in its recovery point, so its replay names that thread even where the first answer was lost.
 Neither send route takes a body `idempotency_key` any more.
+A Legion daemon's notice (`POST /api/v2/issues/{key}/notice-comments`) keeps a comment's recovery point too, so its repeat answers the comment it made; a notice delivers to nobody, so it leaves no delivery owed.
 
 The issue, project and agent upload routes (`POST /api/v1/issues/{key}/artifacts`, `/projects/{key}/artifacts` and `/agents/{session_id}/artifacts`, and the same paths under `/api/v2`) keep the artifact id and version number in their recovery point.
 A repeat answers `201` with `Idempotency-Replayed: ?1` and the kept body byte for byte, or reads the stored artifact and version without write advice if the answer is unavailable.

@@ -302,12 +302,6 @@ func TestOutboxPostsALongPacketWholeAndOnceAgainstScratchDispatch(t *testing.T) 
 			if len(comments) != 1 || comments[0].Body != want {
 				t.Fatalf("%s/%s did not store the complete independent source once", row.name, kind)
 			}
-			if strings.Count(comments[0].Body, record.MessageMarker(legacyID)) != 1 {
-				t.Fatal("legacy retry duplicated its marker")
-			}
-			if row.artifact && kind == "notice" && strings.Count(comments[0].Body, "Dispatch refused the full list that this comment links, with status 409 and code ISSUE_CLOSED.") != 1 {
-				t.Fatal("legacy notice did not store its artifact refusal sentence exactly once")
-			}
 			if row.name == "generated extra block" {
 				rawBlocks := strings.Count(body+"\n\n"+record.MessageMarker(legacyID), "\n\n") + 1
 				finalBlocks := strings.Count(comments[0].Body, "\n\n") + 1

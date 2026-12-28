@@ -99,12 +99,7 @@ func TestAMissingNoticeRouteRetainsLegacyNoticeAndStatusRows(t *testing.T) {
 						if again := run.requestKey(http.StatusForbidden); again != saved {
 							t.Fatalf("replay changed the stored refusal: before=%+v after=%+v", saved, again)
 						}
-						aged, err := run.fixture.database.Exec(context.Background(),
-							"update request_keys set created_at = created_at - interval '25 hours' where login = $1 and idempotency_key = $2",
-							saved.login, run.row.key())
-						if err != nil || aged.RowsAffected() != 1 {
-							t.Fatalf("age only the original key: %d rows, %v; want one", aged.RowsAffected(), err)
-						}
+						run.expireKey()
 						if old := run.requestKey(http.StatusForbidden); !old.created.Before(time.Now().Add(-24*time.Hour)) || old.digest != saved.digest {
 							t.Fatalf("aged key = %+v, want the original digest older than 24 hours", old)
 						}
@@ -250,6 +245,45 @@ func TestAMissingNoticeRouteRetainsLegacyNoticeAndStatusRows(t *testing.T) {
 			})
 		}
 	})
+	t.Run("key_used_by_an_ordinary_comment", func(t *testing.T) {
+		for _, kind := range []string{"notice", "status"} {
+			t.Run(kind, func(t *testing.T) {
+				run := fixture.scenario(t, kind, false)
+				if err := run.client.PostComment(context.Background(), run.issue, "An ordinary comment under the row's key.", run.row.key()); err != nil {
+					t.Fatal(err)
+				}
+				run.before = run.content()
+				run.start()
+				run.retained(1)
+				run.unchangedContent()
+				run.status("in_progress")
+				run.laterPending()
+				run.answer(run.transport.forMarker(run.row.marker()), 0, http.StatusUnprocessableEntity, dispatch.IdempotencyKeyReused, "")
+				run.expireKey()
+				run.retry()
+				run.finished(false)
+				run.repeatedOnce()
+				run.requestKey(http.StatusCreated)
+			})
+		}
+	})
+	t.Run("set_back_fence", func(t *testing.T) {
+		run := fixture.scenario(t, "set_back", false)
+		run.transport.setFault("router_no_route")
+		run.start()
+		run.retained(1)
+		run.unchangedContent()
+		run.noKey()
+		run.status("in_progress")
+		calls := run.transport.forMarker(run.row.marker())
+		run.answer(calls, 0, http.StatusNotFound, "NO_ROUTE", "")
+		run.body = strings.TrimSuffix(calls[0].body, "\n\n"+run.row.marker())
+		run.escaped = run.body
+		run.transport.setFault("")
+		run.retry()
+		run.finished(false)
+		run.repeatedOnce()
+	})
 }
 
 type retentionFixture struct {
@@ -323,10 +357,18 @@ func (fixture *retentionFixture) scenario(t *testing.T, kind string, artifact bo
 	}
 	payload := map[string]any{"body": run.body}
 	rowKind := record.OutboxKindDispatchMessage
-	if kind == "status" {
+	switch {
+	case kind == "status":
 		payload = map[string]any{"kind": "ordinary", "status": "needs_review", "observedStatus": "in_progress", "reason": run.body}
 		rowKind = record.OutboxKindDispatchStatus
-	} else if artifact {
+	case kind == "set_back":
+		reading, err := dispatch.New(fixture.scratch.base, api.DaemonAPIVersion(), fixture.signed).IssueRow(context.Background(), run.issue)
+		if err != nil {
+			t.Fatal(err)
+		}
+		payload = map[string]any{"kind": "reassert", "status": "in_progress", "observedStatus": "testing", "observedSeq": reading.LastSeq}
+		rowKind = record.OutboxKindDispatchStatus
+	case artifact:
 		payload["artifact"] = map[string]string{"name": "legacy-full-list", "content": "The original supplementary list."}
 	}
 	run.row = run.seed(run.issue, rowKind, payload)
@@ -498,6 +540,25 @@ func (run *retentionRun) requestKey(wantStatus int) retentionRequestKey {
 		run.t.Fatalf("original receiver key = %+v, want status %d on the notice route", got, wantStatus)
 	}
 	return got
+}
+
+func (run *retentionRun) expireKey() {
+	run.t.Helper()
+	aged, err := run.fixture.database.Exec(context.Background(),
+		"update request_keys set created_at = created_at - interval '25 hours' where login = $1 and idempotency_key = $2",
+		scratchBrokerOperator, run.row.key())
+	if err != nil || aged.RowsAffected() != 1 {
+		run.t.Fatalf("age only the original key: %d rows, %v; want one", aged.RowsAffected(), err)
+	}
+}
+
+func (run *retentionRun) repeatedOnce() {
+	run.t.Helper()
+	calls := run.transport.forMarker(run.row.marker())
+	run.answer(calls, 1, http.StatusCreated, "", "")
+	if len(calls) != 2 || calls[1].original != calls[0].original {
+		run.t.Fatalf("the row sent %d requests, want the refused one and one repeat of its bytes", len(calls))
+	}
 }
 
 func (run *retentionRun) refuseNotice(refuse bool) {

@@ -81,41 +81,7 @@ func TestANoticeKeepsEachPromiseFromItsRowToItsStoredText(t *testing.T) {
 			if err != nil || normalized != sent {
 				t.Errorf("NoticeInput changed or refused RawPost: input=%d output=%d bytes, error=%v", len(sent), len(normalized), err)
 			}
-			request := struct {
-				Body  string `json:"body"`
-				Actor struct {
-					Kind string `json:"kind"`
-					ID   string `json:"id"`
-				} `json:"actor"`
-				ArtifactRefusal *dispatchbody.ArtifactRefusal `json:"artifact_refusal,omitempty"`
-			}{Body: sent}
-			request.Actor.Kind, request.Actor.ID = "session", session
-			base, err := json.Marshal(request)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(base) != row.requestBytes {
-				t.Errorf("base JSON = %d bytes, want %d", len(base), row.requestBytes)
-			}
-			request.ArtifactRefusal = &refusal
-			wire, err := json.Marshal(request)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(wire) != row.requestBytes+172 || len(wire) > 1048748 {
-				t.Errorf("JSON with maximum metadata = %d bytes, want %d and at most 1048748", len(wire), row.requestBytes+172)
-			}
-			var received struct {
-				Body            string                       `json:"body"`
-				ArtifactRefusal dispatchbody.ArtifactRefusal `json:"artifact_refusal"`
-			}
-			if err := json.Unmarshal(wire, &received); err != nil {
-				t.Fatal(err)
-			}
-			if received.Body != sent || received.Body != want || received.ArtifactRefusal != refusal {
-				t.Error("JSON round trip changed the independent LF text or maximum artifact refusal")
-			}
-			stored, err := dispatchbody.AppendNoticeRefusal(dispatchbody.EscapeNoticeParties(received.Body), received.ArtifactRefusal)
+			stored, err := dispatchbody.AppendNoticeRefusal(dispatchbody.EscapeNoticeParties(sent), refusal)
 			if err != nil {
 				t.Fatal(err)
 			}

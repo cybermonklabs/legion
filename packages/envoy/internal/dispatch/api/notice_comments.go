@@ -71,13 +71,9 @@ func (input noticeCommentInput) forbidden() string {
 }
 
 func (s *server) createNoticeCommentV2(w http.ResponseWriter, r *http.Request) {
-	session, _, err := s.callerSession(r)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
+	caller, _, _ := admittedCallerOf(r)
 	input := v2Body[noticeCommentInput](r)
-	if input.Actor == nil || input.Actor.Kind != "session" || input.Actor.ID != session {
+	if input.Actor == nil || input.Actor.Kind != "session" || input.Actor.ID != caller.ID {
 		writeError(w, r, apicode.ActorSessionMismatch, "the notice actor must equal the session proved by its credential")
 		return
 	}
@@ -98,7 +94,7 @@ func (s *server) createNoticeCommentV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := dispatchbody.CheckNoticeRequest(normalized, session); err != nil {
+	if err := dispatchbody.CheckNoticeRequest(normalized, caller.ID); err != nil {
 		switch err {
 		case dispatchbody.ErrNoticeTooLarge:
 			s.writeHandlerError(w, r, errJSONTooLarge)

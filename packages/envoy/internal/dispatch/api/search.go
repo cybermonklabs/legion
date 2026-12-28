@@ -51,6 +51,7 @@ const (
 	searchMeaningWeight    = 0.4
 	searchOwnKeyLead       = 1.0
 	searchAuthorMax        = 320
+	searchHitRankChars     = 65536
 	searchEmbedTimeout     = 3 * time.Second
 	searchEmbedWaitReserve = 1700 * time.Millisecond
 	searchMeaningFloor     = 0.25
@@ -382,10 +383,10 @@ func searchSnippetLaterals(texts string, seen int) string {
         end as text
       ) block
      where %[2]s
-     order by ts_rank_cd(to_tsvector('english', search_text(left(coalesce(block.text, ''), 65536))), q.tsq) desc, covered.ord
+     order by ts_rank_cd(to_tsvector('english', search_text(left(coalesce(block.text, ''), %[6]d))), q.tsq) desc, covered.ord
      limit 1
   ) hit on true
-`, texts, visibleBlock, searchOriginLateral(seen), searchSentinelLateralSQL, pmdoc.SearchWindowChars)
+`, texts, visibleBlock, searchOriginLateral(seen), searchSentinelLateralSQL, pmdoc.SearchWindowChars, searchHitRankChars)
 }
 
 func searchPresentPageAndTail(seen int) string {
