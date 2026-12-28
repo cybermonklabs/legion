@@ -579,6 +579,7 @@ func TestShutdownWaitsForDeliveryWorkBeforeClosingThePool(t *testing.T) {
 }
 
 type stallingPublisher struct {
+	bustest.NoBatches
 	entered, release chan struct{}
 	once             sync.Once
 }
