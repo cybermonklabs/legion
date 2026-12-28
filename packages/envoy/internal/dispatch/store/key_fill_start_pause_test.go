@@ -51,7 +51,7 @@ func TestAPausedKeyFillStartsNothing(t *testing.T) {
 		testwait.Returns(t, "the connections of the traced pool to come back, so the pool closes", pool.Close)
 	})
 	traced := &Store{Pool: NewPool(pool)}
-	fills := []keyFill{{table: fillStartChild, around: traced.pausedAndPaced(clock.Real(), func(time.Duration, int64) time.Duration { return 0 })}}
+	fills := []keyFill{{table: fillStartChild, around: traced.pausedAndPaced(clock.Real(), func(float64, int64, time.Duration, int64) time.Duration { return 0 })}}
 
 	changeRow(t, database, `update key_fill_control set paused = true`)
 	if err := traced.fillKeys(ctx, discardLog, classes, fills); !errors.Is(err, ErrKeyFillPaused) {
@@ -77,7 +77,7 @@ func TestAKeyFillPausedWhileItWaitsStopsAndWaitsAgain(t *testing.T) {
 	request, _ := openRequestThatSawNoMark(t, ctx, database)
 	fill := func(afterAttempt func(attempt int)) error {
 		attempt := 0
-		around := database.pausedAndPaced(clock.Real(), func(time.Duration, int64) time.Duration {
+		around := database.pausedAndPaced(clock.Real(), func(float64, int64, time.Duration, int64) time.Duration {
 			attempt++
 			afterAttempt(attempt)
 			return 0

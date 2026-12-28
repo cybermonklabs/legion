@@ -7,7 +7,8 @@ A row of Dispatch belongs to a project or to an owner, which its key columns nam
 A migration adds those columns empty, with a trigger that sets them on each later insert, and one background job of the server fills the rows stored before it (`store.FillKeys`).
 The job starts after boot and holds the lease `key-fill`, so one process fills at a time.
 On a database that already held rows when the job's control row was made, the job starts paused, and an operator starts it with one statement; on a new database it runs at once.
-It keeps to a share of the time and a write-ahead log rate, which `DISPATCH_KEY_FILL_DUTY` and `DISPATCH_KEY_FILL_WAL_BYTES_PER_SECOND` set.
+It keeps to a share of the time and a write-ahead log rate, which `duty` and `wal_bytes_per_second` of the same row (`key_fill_control`) set.
+An operator changes them with one SQL statement, `update key_fill_control set duty = 0.125, wal_bytes_per_second = 1048576;`, and the job keeps to the new pace from its next batch, with no restart.
 The [store documentation](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#key-fill) has the operator's steps, and says what happens while the meaning vector fill runs too.
 It starts each table with batches of 64 blocks.
 A batch has half the connection's current PostgreSQL `deadlock_timeout` to take its progress-row lock, fill its rows and commit.
@@ -20,12 +21,15 @@ Only an overrun between two statements reaches `transaction_timeout`, which clos
 The batch also waits for a lock for a quarter of `deadlock_timeout` at most, so a row that another transaction holds is told from one that does not fit.
 When one block does not fit, the fill takes it in row-offset parts, narrowing those parts down to one row if needed.
 Each part commits its filled rows and its `stale` and `filled` counts together, while `next_block` stays at the unfinished block.
-After a completed block, the step grows toward 64 blocks only when the transaction used less than half its time limit.
+After a completed block, the step grows toward 64 blocks only when the transaction used less than a third of its time limit.
 When one row does not fit in eight tries, the job logs an error that names the row by its primary key and says how long the last try ran, and goes on with each table that takes no keys from that row's table, directly or through another one.
+One row of `search_items` gets more time, because a new key on a long text rebuilds the word indexes of the whole text: after its first try ran out of time, each later try has 5 seconds, with the same short wait for a lock, and the next row has the usual limit again.
+No other table has a longer limit, because a fill that asks for one more lock after such a long time could have a save that waits for the row cancelled as a deadlock, and the fill of `search_items` writes no other table than its progress.
 A write that waits for the row gets it in the pause after the try that it met.
 A row that another transaction holds is no such row: the job tries it again each second, for about a minute, before it does the same.
 The log line lists the tables left out, and the leased job tries them again later.
 `graph_tuples`, the largest table, comes last, so an operator can pause the job once every other table is done and fill this one at another time.
+Before each batch of that table the job waits until no mark in `session_tuple_marks` is left, which a worker of its own works off, and it logs each minute how many there are.
 A walk that found a row to fill is followed by another, and the table is done after a walk that found none.
 Where a row takes keys from another row of its table, as a reply does in a direct thread, the fill carries the keys on to the rows that it has already passed, in transactions of their own, so a long thread needs no walk for each reply.
 What a crash leaves out there, the next walk finds, because it compares each such row with its source.

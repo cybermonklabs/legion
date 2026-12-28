@@ -1,13 +1,17 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -412,7 +416,7 @@ func TestSessionTuplesIndexCursorUsesAllKindsAndBothDirections(t *testing.T) {
 }
 
 func TestSessionTuplesBackgroundPacesPublicMarksOnly(t *testing.T) {
-	for _, privacy := range []string{"public", "private", "preparing", "limited"} {
+	for _, privacy := range []string{"public", "private", "preparing", "limited", "limited without a control row"} {
 		t.Run(privacy, func(t *testing.T) {
 			database, _ := openSessionTuplesStore(t)
 			sessionTupleSeed(t, database, "paced", 201, 0, 0)
@@ -422,14 +426,18 @@ func TestSessionTuplesBackgroundPacesPublicMarksOnly(t *testing.T) {
 				changeRow(t, database, `update projects set visibility='private' where key='BETA'`)
 			case "preparing":
 				changeRow(t, database, `insert into project_privacy_preparations(project_key,revision,state,asked_by,asked_at) values('BETA',1,'preparing','carol',now())`)
-			case "limited":
+			case "limited", "limited without a control row":
 				plant(t, database, "people", map[string]any{"email": "limited@example.com", "member_kind": "restricted"})
 			}
-			changeRow(t, database, `update key_fill_control set paused=true`)
+			changeRow(t, database, `insert into key_fills (table_name, started_at) values ('graph_tuples', now())`)
+			changeRow(t, database, `update key_fill_control set paused = $1`, privacy != "public")
+			if privacy == "limited without a control row" {
+				changeRow(t, database, `delete from key_fill_control`)
+			}
 			clock := clocktest.New(time.Unix(0, 0))
 			clock.MoveAtEachArm(t)
 			waited := 0
-			if err := database.DrainSessionTuplesInBackground(t.Context(), discardLog, clock, func(time.Duration, int64) time.Duration {
+			if err := database.DrainSessionTuplesInBackground(t.Context(), discardLog, clock, func(float64, int64, time.Duration, int64) time.Duration {
 				waited++
 				return time.Second
 			}); err != nil {
@@ -439,5 +447,196 @@ func TestSessionTuplesBackgroundPacesPublicMarksOnly(t *testing.T) {
 				t.Fatalf("privacy=%s paced steps=%d mark=%t", privacy, waited, sessionTupleMarked(t, database, "paced"))
 			}
 		})
+	}
+}
+
+func TestTheSessionWorkerWaitsForTheKeyFillWhileEverythingIsPublic(t *testing.T) {
+	database, _ := openSessionTuplesStore(t)
+	drain := func() (steps int) {
+		t.Helper()
+		if err := database.DrainSessionTuplesInBackground(t.Context(), discardLog, clocktest.New(time.Unix(0, 0)), func(float64, int64, time.Duration, int64) time.Duration {
+			steps++
+			return 0
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return steps
+	}
+	links := func() (places string) {
+		t.Helper()
+		if err := database.Pool.QueryRow(t.Context(), `select string_agg(ctid::text, ' ' order by seq) from graph_tuples`).Scan(&places); err != nil {
+			t.Fatal(err)
+		}
+		return places
+	}
+	sessionTupleSeed(t, database, "waits", 201, 0, 0)
+	sessionTupleUse(t, database, "waits", "ALPHA")
+	stored := links()
+	for _, each := range []struct{ when, change string }{
+		{"before the fill has begun", `delete from key_fills`},
+		{"while the fill is at another table", `insert into key_fills (table_name, started_at) values ('messages', now())`},
+		{"while the fill is paused at graph_tuples", `with reached as (insert into key_fills (table_name, started_at) values ('graph_tuples', now()))
+			update key_fill_control set paused = true`},
+	} {
+		changeRow(t, database, each.change)
+		if steps := drain(); steps != 0 || !sessionTupleMarked(t, database, "waits") || links() != stored {
+			t.Errorf("%s the worker took %d steps, the mark is there: %t, and the links are as stored: %t; want no step, the mark and no link written", each.when, steps, sessionTupleMarked(t, database, "waits"), links() == stored)
+		}
+	}
+	changeRow(t, database, `update key_fill_control set paused = false`)
+	if steps := drain(); steps == 0 || sessionTupleMarked(t, database, "waits") {
+		t.Errorf("once the fill is at graph_tuples the worker took %d steps and the mark is there: %t, want it gone", steps, sessionTupleMarked(t, database, "waits"))
+	}
+	requireSessionTupleProject(t, database, "waits", "ALPHA")
+
+	changeRow(t, database, `update key_fills set done_at = now()`)
+	sessionTupleSeed(t, database, "later", 201, 0, 0)
+	sessionTupleUse(t, database, "later", "ALPHA")
+	if steps := drain(); steps == 0 || sessionTupleMarked(t, database, "later") {
+		t.Errorf("after the end of the fill the worker took %d steps and the later mark is there: %t, want it gone", steps, sessionTupleMarked(t, database, "later"))
+	}
+}
+
+func TestTheSessionWorkerKeepsToThePaceAndThePauseOfTheKeyFill(t *testing.T) {
+	database, _ := openSessionTuplesStore(t)
+	sessionTupleSeed(t, database, "paused", 201, 0, 0)
+	sessionTupleUse(t, database, "paused", "ALPHA")
+	changeRow(t, database, `insert into key_fills (table_name, started_at) values ('graph_tuples', now())`)
+	changeRow(t, database, `update key_fill_control set duty = 0.5, wal_bytes_per_second = 1000`)
+	type pace struct {
+		duty              float64
+		walBytesPerSecond int64
+	}
+	var paces []pace
+	ctx := WithSessionStepRowsForTest(t.Context(), 50)
+	drain := func() {
+		t.Helper()
+		if err := database.DrainSessionTuplesInBackground(ctx, discardLog, clocktest.New(time.Unix(0, 0)), func(duty float64, walBytesPerSecond int64, _ time.Duration, _ int64) time.Duration {
+			switch paces = append(paces, pace{duty, walBytesPerSecond}); len(paces) {
+			case 1:
+				changeRow(t, database, `update key_fill_control set duty = 0.125, wal_bytes_per_second = 500`)
+			case 2:
+				changeRow(t, database, `update key_fill_control set paused = true`)
+			}
+			return 0
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	drain()
+	var written int
+	if err := database.Pool.QueryRow(t.Context(), `select done from session_tuple_marks where session_id = 'paused'`).Scan(&written); err != nil {
+		t.Fatalf("read the mark after a pause in the middle: %v", err)
+	}
+	if want := []pace{{0.5, 1000}, {0.125, 500}}; written != 100 || !slices.Equal(paces, want) {
+		t.Errorf("the worker wrote %d links at the paces %v, want 100 at %v and no step after the pause", written, paces, want)
+	}
+	changeRow(t, database, `update key_fill_control set paused = false`)
+	if drain(); sessionTupleMarked(t, database, "paused") {
+		t.Error("the mark is there after the pause ended, want it gone")
+	}
+	requireSessionTupleProject(t, database, "paused", "ALPHA")
+}
+
+func fillGraphTuples(database *Store, classes RowSecurityList, log *slog.Logger, around aroundBatch) error {
+	return database.fillKeys(context.Background(), log, classes, inBackground([]keyFill{{table: filledLast}}, around))
+}
+
+func storeTuplesWithoutKeys(t *testing.T, database *Store, rows int) {
+	t.Helper()
+	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(t.Context(), `set local session_replication_role = replica`); err != nil {
+			return err
+		}
+		_, err := tx.Exec(t.Context(), `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+			select 'person', 'carol', 'mentions', 'person', 'dave', now(), '{"kind":"user","id":"carol"}', 0 from generate_series(1, $1::int)`, rows)
+		return err
+	}); err != nil {
+		t.Fatalf("store tuples without keys: %v", err)
+	}
+}
+
+func TestTheKeyFillWritesNoGraphTupleWhileAMarkIsLeft(t *testing.T) {
+	database, classes := openSessionTuplesStore(t)
+	fillClock(t, database)
+	storeTuplesWithoutKeys(t, database, 300)
+	mark := func(session string) {
+		t.Helper()
+		sessionTupleSeed(t, database, session, 201, 0, 0)
+		sessionTupleUse(t, database, session, "ALPHA")
+		if !sessionTupleMarked(t, database, session) {
+			t.Fatalf("the session %s has no mark", session)
+		}
+	}
+	mark("first")
+	looks, batches := 0, 0
+	var held keyFillRecord
+	around := func(_ context.Context, batch func() (bool, error)) (bool, error) {
+		done, err := batch()
+		record := readKeyFill(t, database, filledLast)
+		switch {
+		case errors.Is(err, errSessionTupleMarkLeft):
+			if looks++; record != held {
+				t.Errorf("while a mark is left the fill's record went from %+v to %+v, want no batch written", held, record)
+			}
+			if looks%3 != 0 {
+				break
+			}
+			if err := database.DrainSessionTuplesInBackground(t.Context(), discardLog, clocktest.New(time.Unix(0, 0)), func(float64, int64, time.Duration, int64) time.Duration { return 0 }); err != nil {
+				t.Fatal(err)
+			}
+			for _, session := range []string{"first", "second"} {
+				if sessionTupleMarked(t, database, session) {
+					t.Fatalf("the mark of %s is left while the fill waits for it: the two wait for each other", session)
+				}
+			}
+		case err == nil && looks != 0:
+			if batches++; batches == 1 {
+				if record.filled == 0 || record.done {
+					t.Errorf("the first batch after the mark went leaves %+v, want rows filled and the table not done", record)
+				}
+				held = record
+				mark("second")
+			}
+		}
+		return done, err
+	}
+	if err := fillGraphTuples(database, classes, discardLog, around); err != nil {
+		t.Fatal(err)
+	}
+	if looks != 6 || batches < 2 {
+		t.Errorf("the fill looked %d times at a mark and wrote %d batches, want 3 looks before its first batch, 3 before its second, and an end", looks, batches)
+	}
+	if record := readKeyFill(t, database, filledLast); !record.done {
+		t.Errorf("the fill's record is %+v, want done", record)
+	}
+	requireSessionTupleProject(t, database, "first", "ALPHA")
+	requireSessionTupleProject(t, database, "second", "ALPHA")
+}
+
+func TestAMarkThatStaysIsNamedEachMinuteUntilAPause(t *testing.T) {
+	database, classes := openSessionTuplesStore(t)
+	clock := clocktest.New(time.Unix(0, 0))
+	clock.MoveAtEachArm(t)
+	database.locking.Clock = clock
+	sessionTupleSeed(t, database, "stays", 201, 0, 0)
+	sessionTupleUse(t, database, "stays", "ALPHA")
+	const looks = 130
+	seen := 0
+	var logged bytes.Buffer
+	err := fillGraphTuples(database, classes, slog.New(slog.NewTextHandler(&logged, nil)), database.pausedAndPaced(clock, func(float64, int64, time.Duration, int64) time.Duration {
+		if seen++; seen == looks {
+			changeRow(t, database, `update key_fill_control set paused = true`)
+		}
+		return 0
+	}))
+	if !errors.Is(err, ErrKeyFillPaused) || seen != looks {
+		t.Errorf("the waiting fill ended with %v after %d looks, want its pause after %d", err, seen, looks)
+	}
+	if said := strings.Count(logged.String(), `msg="dispatch: the key fill waits until no session tuple mark is left" table=graph_tuples marks=1 oldest=stays`); said != 3 {
+		t.Errorf("over two minutes the fill said %d times what it waits for, want 3: %s", said, logged.String())
+	}
+	if !sessionTupleMarked(t, database, "stays") {
+		t.Error("the mark is gone, so the fill had nothing to wait for")
 	}
 }

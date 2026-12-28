@@ -227,6 +227,38 @@ func TestAKeyFillNamesTheTableWhoseDearestRowCannotFit(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it measures wall-clock spans against the server's bound.
+func TestAKeyFillWithALongerLimitForOneRowWritesNoOtherTable(t *testing.T) {
+	fills := slices.DeleteFunc(scheduledKeyFills(t), func(fill keyFill) bool { return fill.rowLimit == 0 })
+	if len(fills) == 0 {
+		t.Fatal("no key fill has a longer limit for one row")
+	}
+	proof := openKeyFillProof(t, fills)
+	changeRow(t, proof.database, `create table fill_writes (relation text);
+		create function note_fill_writes() returns trigger language plpgsql as $$
+		begin
+			insert into public.fill_writes select relname from pg_stat_xact_user_tables
+				where n_tup_ins + n_tup_upd + n_tup_del > 0 and relname <> 'fill_writes';
+			return null;
+		end $$;
+		create constraint trigger note_fill_writes after update on key_fills deferrable initially deferred
+			for each row execute function note_fill_writes()`)
+	for _, fill := range fills {
+		changeRow(t, proof.database, `truncate fill_writes`)
+		if _, err := proof.run(t, fill, keyFillDearest, keyFillDearest); err != nil {
+			t.Fatalf("fill one row of %s: %v", fill.over, err)
+		}
+		var written []string
+		if err := proof.database.Pool.QueryRow(t.Context(), `select array_agg(distinct relation order by relation) from fill_writes`).Scan(&written); err != nil {
+			t.Fatal(err)
+		}
+		want := []string{fill.table, "key_fills"}
+		if slices.Sort(want); !slices.Equal(written, want) {
+			t.Errorf("a transaction of the fill %s writes %v, want %v alone: a lock that it asks for after a long computation can have a save that waits for its row cancelled", fill.progress, written, want)
+		}
+	}
+}
+
 func scheduledKeyFills(t *testing.T) []keyFill {
 	t.Helper()
 	fills := rowSecurityKeyFills()
@@ -374,7 +406,7 @@ type keyFillMeter struct {
 func (m *keyFillMeter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if data.SQL == keyFillTransactionSetting {
+	if data.SQL == keyFillTransactionSetting || data.SQL == keyFillRowTransactionSetting {
 		m.began, m.open, m.saved = time.Now(), true, m.filled
 		m.tries++
 	}

@@ -8,8 +8,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// RunSessionTuples drains session tuple marks for the process's lifetime at the key fill's pace.
-// Privacy preparations, private projects and restricted members disable the pace, but not the worker.
-func RunSessionTuples(ctx context.Context, database *store.Store, pacing FillPacing) {
-	database.RunSessionTuplesInBackground(ctx, slog.Default(), clock.Real(), pacing.pause)
+// RunSessionTuples drains session tuple marks for the process's lifetime (store.DrainSessionTuplesInBackground), at the pace
+// of the key fill while everything is public.
+func RunSessionTuples(ctx context.Context, database *store.Store) {
+	database.RunSessionTuplesInBackground(ctx, slog.Default(), clock.Real(), keyFillWait)
 }
