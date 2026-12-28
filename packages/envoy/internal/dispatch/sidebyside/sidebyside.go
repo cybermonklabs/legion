@@ -12,7 +12,9 @@
 package sidebyside
 
 import (
+	"bytes"
 	"cmp"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -27,7 +29,7 @@ import (
 )
 
 // Form is the version of the files. A binary refuses a file of another form.
-const Form = 4
+const Form = 5
 
 // The flags and tests of package api's test binary.
 const (
@@ -119,6 +121,17 @@ type Mount struct {
 	Socket bool `json:"socket,omitempty"`
 	// Driven is a route a drive holds a request for.
 	Driven bool `json:"driven"`
+	// Refusals are the refusals the route declares.
+	Refusals []Refusal `json:"refusals,omitempty"`
+}
+
+// Refusal is a refusal a route declares: its status, and its code, or, for a route that declares a
+// body's shape and no code, the shape's name and the members every body of it holds.
+type Refusal struct {
+	Status  int      `json:"status"`
+	Code    string   `json:"code,omitempty"`
+	Shape   string   `json:"shape,omitempty"`
+	Members []string `json:"members,omitempty"`
 }
 
 // Name is the mount's "METHOD pattern".
@@ -153,6 +166,9 @@ type Request struct {
 	// Setup numbers the requests a drive's Setup sends before its own, from 1; it is 0 for the
 	// drive's own request.
 	Setup int `json:"setup,omitempty"`
+	// Kind is what the drive's own request is sent to show, and Detail which request of that kind.
+	Kind   Kind   `json:"kind,omitempty"`
+	Detail string `json:"detail,omitempty"`
 	// Server names the sign-in server of the world that answers the request: "" for the world's
 	// own, or SignInCookie or SignInIAP.
 	Server string      `json:"server,omitempty"`
@@ -161,8 +177,10 @@ type Request struct {
 	Host   string      `json:"host,omitempty"`
 	Header http.Header `json:"header,omitempty"`
 	Body   []byte      `json:"body,omitempty"`
-	Writes bool        `json:"writes,omitempty"`
-	Socket bool        `json:"socket,omitempty"`
+	// Pad makes the long body that is sent out of Body.
+	Pad    *Pad `json:"pad,omitempty"`
+	Writes bool `json:"writes,omitempty"`
+	Socket bool `json:"socket,omitempty"`
 	// DPoPKey names, in Record.Keys, the key of a broker token's request: the run signs its proof
 	// when it sends it, for Method and the world's Origin plus Target's path.
 	DPoPKey string `json:"dpop_key,omitempty"`
@@ -246,6 +264,19 @@ type Answer struct {
 	Body   []byte      `json:"body,omitempty"`
 }
 
+// PlainBody answers what a body holds: a compressed one's text, since two sides that answer alike but
+// for the ids they made compress to bytes that show no likeness.
+func PlainBody(header http.Header, body []byte) ([]byte, error) {
+	if header.Get("Content-Encoding") != "gzip" || len(body) == 0 {
+		return body, nil
+	}
+	packed, err := gzip.NewReader(bytes.NewReader(body))
+	if err != nil {
+		return nil, fmt.Errorf("read a compressed answer: %w", err)
+	}
+	return io.ReadAll(packed)
+}
+
 // The sign-in servers of a world.
 const (
 	SignInCookie = "cookie"
@@ -285,6 +316,14 @@ type Record struct {
 	// Unbuilt is each mount of a world whose drive failed to build its request, or that the recorder
 	// sends nothing.
 	Unbuilt []Unbuilt `json:"unbuilt,omitempty"`
+	// Unmade is each kind of request the recorder could not make for a mount it generated requests for.
+	Unmade []UnmadeFor `json:"unmade,omitempty"`
+}
+
+// UnmadeFor is a kind of request the recorder could not make for one mount.
+type UnmadeFor struct {
+	Mount string `json:"mount"`
+	Unmade
 }
 
 // Unbuilt is a mount the recorder built no request for, on one world, and why.
