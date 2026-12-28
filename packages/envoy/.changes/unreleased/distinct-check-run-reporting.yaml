@@ -37,5 +37,6 @@ body: |-
   A check whose newest run was replaced or renamed and has no end under its name
   stands in the status group of a finished run of its name, a failure first, or in
   skipped, where an earlier daemon would otherwise read it as a success. A suite that
-  GitHub counts at zero beside its jobs waits only for the end of its attempt.
+  GitHub counts at zero beside its jobs waits for the end of its attempt, and for a
+  job that started after that count or has no start.
   Workflow-event folding preserves the workflow name for every listed pull request.

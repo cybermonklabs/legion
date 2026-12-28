@@ -416,9 +416,7 @@ func TestASuiteCountedAtZeroBesideItsRunsIsReadByItsAttemptsEnd(t *testing.T) {
 				}
 				r.answer(completedSuite(h, ci, 1, "2026-11-19T15:41:00Z"))
 				r.attemptEnds(h, empty, 1, completed)
-				if tc.ended == "" {
-					r.wantSettled(h, 1, RunCounts{Failed: 1, Cancelled: 1}, "once a read brought the end")
-				}
+				r.wantSettled(h, 1, RunCounts{Failed: 1, Cancelled: 1}, "once a read brought the end")
 				return
 			}
 			sum := r.wantSettled(h, 1, *tc.want, "beside a suite that GitHub counts at zero")

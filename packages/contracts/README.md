@@ -335,6 +335,7 @@ No rerun and no other workflow run replaces a posted run, only a newer posted ru
 A run count from a listing does not replace the one that the record holds for the same completion, since GitHub also counts a run posted after it.
 A posted run fills no place in a rerun's run count, since it could stand there for a job that the rerun kept; so a rerun whose count includes a posted run gets no settlement.
 A first attempt settles only once GitHub's own run count for its completed suite says that the record holds every member; a completed suite with no recorded count holds the settlement, and a supplied count of zero is complete where the record holds no job of it.
+A posted run counts there too, so it can stand in for a job whose result was lost.
 A workflow run that has started and has no job yet holds the settlement until the completion of its check suite is recorded or something of the commit has failed: a listed run that failed or was cancelled, or a commit status, the merge window's and the merge bot's own runs apart.
 Where the recorded facts of a suite show only attempt 1, neither of two runs of one name in it replaces the other.
 Across workflow runs of one file and trigger event, a whole group of one check name replaces another only when every replacing start is strictly later than every replaced start and the replacing group has no skipped or neutral member.
