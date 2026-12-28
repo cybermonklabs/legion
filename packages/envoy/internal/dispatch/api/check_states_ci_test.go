@@ -708,9 +708,16 @@ func (r *checkStatesIntakeRig) runIntake(t *testing.T) {
 		t.Fatalf("reserve the intakes' callers of the lease pool: %v", err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	stop, err := delivery.StartIntakes(ctx, func(name string) (*bus.Client, error) {
-		return bus.Connect([]string{r.uri}, bus.WithName(name))
-	}, r.database.Pool, leases, r.served.deps.GitHub, r.served.deps.Events, nil, nil, r.served.deps.Attributor, nil, nil, nil)
+	stop, err := delivery.StartIntakes(ctx, delivery.IntakeDeps{
+		Connect: func(name string) (*bus.Client, error) {
+			return bus.Connect([]string{r.uri}, bus.WithName(name))
+		},
+		Pool:       r.database.Pool,
+		Leases:     leases,
+		GitHub:     r.served.deps.GitHub,
+		Broker:     r.served.deps.Events,
+		Attributor: r.served.deps.Attributor,
+	})
 	if err != nil {
 		cancel()
 		t.Fatalf("start the intakes: %v", err)
@@ -2390,10 +2397,13 @@ func (r *ciSettlementRig) startSummaryLoop(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := cistore.StartSummaryLoop(ctx, r.listener.store, r.publisher, 20*time.Millisecond, 20*time.Millisecond,
 		metrics.New().NewGauge("ci_legacy_held", "held"), logging.New("listener"))
-	r.stopSummary = sync.OnceFunc(func() {
-		cancel()
-		testwait.Receive(t, "the listener's summary loop to stop", done)
-	})
+	var stopSummaryOnce sync.Once
+	r.stopSummary = func() {
+		stopSummaryOnce.Do(func() {
+			cancel()
+			testwait.Receive(t, "the listener's summary loop to stop", done)
+		})
+	}
 	testcleanup.Add(t, r.stopSummary)
 }
 
@@ -3952,15 +3962,21 @@ func (r *ciSettlementRig) runWatchOnly(t *testing.T, url string) (clients func()
 	var mu sync.Mutex
 	var connected []*bus.Client
 	ctx, cancel := context.WithCancel(context.Background())
-	stop, err := delivery.StartIntakes(ctx, func(name string) (*bus.Client, error) {
-		client, err := bus.Connect([]string{url}, bus.WithName(name))
-		if err == nil {
-			mu.Lock()
-			connected = append(connected, client)
-			mu.Unlock()
-		}
-		return client, err
-	}, r.database.Pool, leases, nil, r.served.deps.Events, nil, nil, r.served.deps.Attributor, nil, nil, nil)
+	stop, err := delivery.StartIntakes(ctx, delivery.IntakeDeps{
+		Connect: func(name string) (*bus.Client, error) {
+			client, err := bus.Connect([]string{url}, bus.WithName(name))
+			if err == nil {
+				mu.Lock()
+				connected = append(connected, client)
+				mu.Unlock()
+			}
+			return client, err
+		},
+		Pool:       r.database.Pool,
+		Leases:     leases,
+		Broker:     r.served.deps.Events,
+		Attributor: r.served.deps.Attributor,
+	})
 	if err != nil {
 		cancel()
 		t.Fatalf("start the intakes with no GitHub App key: %v", err)
