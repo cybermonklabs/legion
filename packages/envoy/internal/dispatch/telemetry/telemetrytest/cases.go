@@ -422,7 +422,7 @@ func (c Case) deliveredAgain(t testing.TB, s *Store, publish Publish, send Sende
 	deadline := time.Now().Add(redeliveryDeadline)
 	for _, message := range held {
 		testwait.Until(t, fmt.Sprintf("%s: first way: a second copy in events.bus of the message on %s", name, message.Subject), func() (int, bool) {
-			copies := s.count(t, "SELECT count() FROM events.bus WHERE "+copiesOf(message))
+			copies := s.copies(t, message)
 			if copies < 2 && time.Now().After(deadline) {
 				t.Fatalf("%s: first way: events.bus holds %d copies of the message on %s %s after its publish, want 2: the stream did not deliver it again, or ClickHouse did not keep a copy it was given (the durable's deliveries and the reader's inserts below say which)\n%s", name, copies, message.Subject, redeliveryDeadline, s.readerState(t, subjects))
 			}
@@ -454,7 +454,7 @@ func (c Case) deliveredAgain(t testing.TB, s *Store, publish Publish, send Sende
 	}
 	for _, message := range sent.Messages {
 		if !s.keeps(message.Subject) {
-			if copies := s.count(t, "SELECT count() FROM events.bus WHERE "+copiesOf(message)); copies != 0 {
+			if copies := s.copies(t, message); copies != 0 {
 				t.Errorf("%s: the message on %s, of which the event store keeps no row, is %d rows of events.bus", name, message.Subject, copies)
 			}
 		}
@@ -468,7 +468,7 @@ func (s *Store) storedSince(t testing.TB, name string, subjects []string, before
 	for _, subject := range subjects {
 		want := uint64(onSubject(messages, subject))
 		if got := after[subject] - before[subject]; got != want {
-			t.Errorf("%s: the stream stored %d messages on %s since its last count, want the %d the publish stored", name, got, subject, want)
+			t.Errorf("%s: the stream stored %d messages on %s since its last count, want %d", name, got, subject, want)
 		}
 	}
 	return after
@@ -528,22 +528,36 @@ func (c Case) publishAgain(t testing.TB, s *Store, views map[string]string, subj
 	t.Helper()
 	name := filepath.Base(c.Dir)
 	stored := s.storedOn(t, subjects)
+	copies := map[string]int{}
+	for _, message := range first {
+		copies[copiesOf(message)] = s.copies(t, message)
+	}
 	var held []Message
+	var anew []publishedMessage
 	for _, publish := range c.Publishes {
 		sent := send(t, s, publish)
-		anew := sent.Messages
+		added := sent.Messages
 		if sent.Duplicate {
-			anew = nil
+			added = nil
 		}
-		if sent.Stored != len(anew) {
+		if sent.Stored != len(added) {
 			t.Errorf("%s: second way: the route answered %d stored of the %d messages it holds for the publish, duplicate %t: a duplicate stores none, and a new publish each", c.publishName(publish), sent.Stored, len(sent.Messages), sent.Duplicate)
 		}
-		stored = s.storedSince(t, c.publishName(publish)+": second way", subjects, stored, anew)
+		stored = s.storedSince(t, c.publishName(publish)+": second way", subjects, stored, added)
 		t.Logf("%s: second way: the route stored %d of %d messages (duplicate %t)", c.publishName(publish), sent.Stored, len(sent.Messages), sent.Duplicate)
 		held = append(held, s.read(sent.Messages)...)
+		for _, message := range s.read(added) {
+			copies[copiesOf(message)]++
+			anew = append(anew, publishedMessage{publish: c.publishName(publish), Message: message})
+		}
 	}
 	s.Settle(t)
 	s.storedSince(t, name+": second way, after the last publish", subjects, stored, nil)
+	for _, message := range anew {
+		if got, want := s.copies(t, message.Message), copies[copiesOf(message.Message)]; got < want {
+			t.Errorf("%s: second way: events.bus holds %d copies of the message on %s, want at least %d: one that the route stored did not reach it", message.publish, got, message.Subject, want)
+		}
+	}
 	hashes := bodyHashes(first)
 	for _, table := range slices.Sorted(maps.Keys(afterFirst)) {
 		final := s.final(t, views, table, hashes)
@@ -803,7 +817,7 @@ func (s *Store) awaitEveryDelivery(t testing.TB, name string, subjects []string,
 			}
 		}
 		if short != "" && time.Now().After(deadline) {
-			t.Fatalf("%s: first way: %s %s after the hold ended, so the copies the reader took are not all in the store\n%s", name, short, redeliveryDeadline, s.readerState(t, subjects))
+			t.Fatalf("%s: first way: %s after a wait of %s, so a copy that the reader took may be missing from the store\n%s", name, short, redeliveryDeadline, s.readerState(t, subjects))
 		}
 		return short, short == ""
 	})
@@ -843,6 +857,17 @@ func onSubject(messages []Message, subject string) int {
 		}
 	}
 	return n
+}
+
+type publishedMessage struct {
+	Message
+
+	publish string
+}
+
+func (s *Store) copies(t testing.TB, message Message) int {
+	t.Helper()
+	return s.count(t, "SELECT count() FROM events.bus WHERE "+copiesOf(message))
 }
 
 func copiesOf(message Message) string {
