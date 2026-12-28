@@ -273,7 +273,7 @@ test("approving sends one message naming the issue and the words, and the bar sa
 
 test.each([
   ["sent", "Sent to", null],
-  ["queued", "Queued:", null],
+  ["queued", "Queued for", null],
   ["failed", "Could not send it", "The session no longer accepts Aside."],
 ] as const)(
   "a pending send shows its %s settlement when the delivery event arrives",
