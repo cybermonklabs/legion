@@ -1203,10 +1203,7 @@ func everyFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T, part i
 			if link != wantLink {
 				t.Errorf("Link %q, want %q", link, wantLink)
 			}
-			wantProjects := map[string]bool{}
-			for _, key := range want {
-				wantProjects[corpus.issues[key].Project] = true
-			}
+			sees := []string{corpus.PublicProject, corpus.PrivateProject}
 			path := ""
 			if r.route != "GET /api/v2/issues" {
 				path = corpus.PublicProject
@@ -1218,8 +1215,8 @@ func everyFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T, part i
 				t.Errorf("route %q path %q, want %q and %q", stored.route, stored.path, r.route, path)
 			case stored.filters != continuation.FilterDigest(r.query):
 				t.Errorf("filters %q, want the digest of %s, %q", stored.filters, r.query.Encode(), continuation.FilterDigest(r.query))
-			case !slices.Equal(stored.projects, slices.Sorted(maps.Keys(wantProjects))):
-				t.Errorf("projects %v, want each project of the kept keys once %v", stored.projects, wantProjects)
+			case !slices.Equal(stored.projects, sees):
+				t.Errorf("projects %v, want each project the reader sees %v", stored.projects, sees)
 			case stored.total != len(want):
 				t.Errorf("total %d, want %d", stored.total, len(want))
 			case stored.expiresAt.Sub(stored.createdAt) != 15*time.Minute:
@@ -3184,13 +3181,11 @@ func TestTheKeyStatementSettingsPutBackTheirEarlierValues(t *testing.T) {
 func requireContinuedIndexPlan(t testing.TB, label string, plan json.RawMessage, wantIndex string) {
 	t.Helper()
 	nodes := explaintest.Nodes(t, plan)
-	sawIndexOnly := false
+	reads := 0
 	for index, node := range nodes {
 		if node.Relation == issuesTable {
-			switch {
-			case node.Type == "Index Only Scan" && node.Index == wantIndex:
-				sawIndexOnly = true
-			case node.Type == "Seq Scan":
+			reads++
+			if node.Type != "Index Only Scan" || node.Index != wantIndex {
 				t.Errorf("%s: plan runs %s on issues, want Index Only Scan of %s\n%s", label, node, wantIndex, explaintest.Outline(t, plan))
 			}
 		}
@@ -3207,21 +3202,20 @@ func requireContinuedIndexPlan(t testing.TB, label string, plan json.RawMessage,
 			}
 		}
 	}
-	if !sawIndexOnly {
-		t.Errorf("%s: plan has no Index Only Scan of %s on issues\n%s", label, wantIndex, explaintest.Outline(t, plan))
+	if reads != 1 {
+		t.Errorf("%s: plan reads issues %d times, want one Index Only Scan of %s\n%s", label, reads, wantIndex, explaintest.Outline(t, plan))
 	}
 }
 
-// TestTheContinuedIndexKeyStatementReadsThroughTheListOrderIndex verifies that the index form of
-// the first page's key statement, on both project shapes (plain_index_continued and
-// plain_project_index_continued), under plan_cache_mode = force_generic_plan and the three plan
-// pins (enable_seqscan, enable_bitmapscan, enable_sort off), plans an Index Only Scan of
-// issues_list_order (every project) or issues_project_list_order (one project) with no Sort node
-// over issues, and across every project in sort=rank and sort=-rank an Index Only Scan of
-// issues_rank_list_order, forward or backward. Its negative control runs the same generic-plan
-// EXPLAIN on the lean plain form (plain_continued, which names columns no index holds) without
-// the pins and verifies that the planner picks a Seq Scan on issues (failing
-// requireContinuedIndexPlan).
+// TestTheContinuedIndexKeyStatementReadsThroughTheListOrderIndex explains the index form of the
+// first page's key statement as a first page runs it: with its values, in a transaction with the
+// page's own settings (issueContinuationTransactionStatement, which plans each statement for its
+// values) and the three plan pins (issueKeyStatementPins). On both project shapes it reads issues
+// once, by an Index Only Scan of issues_list_order (every project) or issues_project_list_order (one
+// project) with no Sort node over issues, and across every project in sort=rank and sort=-rank by
+// one of issues_rank_list_order, forward or backward. Its negative control explains the lean plain
+// form (plain_continued, which names columns no index holds) without the pins and verifies that the
+// planner picks a Seq Scan on issues (failing requireContinuedIndexPlan).
 func TestTheContinuedIndexKeyStatementReadsThroughTheListOrderIndex(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -3238,16 +3232,6 @@ func TestTheContinuedIndexKeyStatementReadsThroughTheListOrderIndex(t *testing.T
 		Sees:   []string{corpus.PublicProject, corpus.PrivateProject},
 	}
 	viewerArg := access.VisibilityArgument(viewer)
-	pins := []string{
-		"set local enable_seqscan = off",
-		"set local enable_bitmapscan = off",
-		"set local enable_sort = off",
-	}
-	conn, err := database.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("acquire connection: %v", err)
-	}
-	defer conn.Release()
 
 	for _, row := range []struct {
 		name, keyName, wantIndex, route, path string
@@ -3278,10 +3262,10 @@ func TestTheContinuedIndexKeyStatementReadsThroughTheListOrderIndex(t *testing.T
 			args := []any{
 				row.projects, []string{}, viewerArg, 40,
 				uuid.NewString(), model.CanonicalLogin(corpus.Member), row.route, row.path, strings.Repeat("0", 64),
+				[]string{corpus.PublicProject, corpus.PrivateProject},
 			}
-			params, literals := sqlParamsAndLiterals(t, args)
-			plan := explaintest.AnalyzedGenericPlan(t, ctx, conn, "continued_index_"+strings.ReplaceAll(row.name, " ", "_"), text, params, literals, pins...)
-			t.Logf("%s (%s, generic plan under pins):\n%s", row.name, row.keyName, explaintest.Outline(t, plan))
+			plan := explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, text, []string{issueContinuationTransactionStatement, issueKeyStatementPins.set}, args...)
+			t.Logf("%s (%s, under the page's settings and pins):\n%s", row.name, row.keyName, explaintest.Outline(t, plan))
 			requireContinuedIndexPlan(t, row.name, plan, row.wantIndex)
 		})
 	}
@@ -3299,9 +3283,8 @@ func TestTheContinuedIndexKeyStatementReadsThroughTheListOrderIndex(t *testing.T
 		}
 		args := slices.Clone(answer.statements[at].arguments)
 		args[len(args)-issueContinuationRowArguments] = uuid.NewString()
-		params, literals := sqlParamsAndLiterals(t, args)
-		plan := explaintest.AnalyzedGenericPlan(t, ctx, conn, "continued_lean_control", text, params, literals)
-		t.Logf("negative control (plain_continued, generic plan without pins):\n%s", explaintest.Outline(t, plan))
+		plan := explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, text, []string{issueContinuationTransactionStatement}, args...)
+		t.Logf("negative control (plain_continued, under the page's settings without pins):\n%s", explaintest.Outline(t, plan))
 		if !explaintest.SeqScansRelation(t, plan, issuesTable) {
 			t.Errorf("negative control: plain_continued without pins did not Seq Scan issues:\n%s", explaintest.Outline(t, plan))
 		}

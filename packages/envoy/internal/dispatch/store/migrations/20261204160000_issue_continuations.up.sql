@@ -11,11 +11,12 @@
 -- names; owner, the key owner of the caller that read the first page (requestKeyLogin); route, the
 -- list's route; path, the project key of GET /api/v2/projects/{key}/issues and an empty text for
 -- GET /api/v2/issues; filters, the lower-case hex SHA-256 of the list's filters
--- (continuation.FilterDigest); projects, each project that a kept key is of, once, which a later
--- page checks the caller may still see; total, the count of kept keys; created_at, the first
--- page's transaction time; and expires_at, that time plus 15 minutes on the database's clock
--- (continuation.Life), which the token carries too, so a token whose row is gone still reads as
--- expired.
+-- (continuation.FilterDigest); projects, each project the first page's reader saw, which a later
+-- page checks its caller sees too before it judges anything of the list: the reader's filter, or a
+-- chain it climbed, can rest on an issue of a project that holds none of the kept keys; total, the
+-- count of kept keys; created_at, the first page's transaction time; and expires_at, that time plus
+-- 15 minutes on the database's clock (continuation.Life), which the token carries too, so a token
+-- whose row is gone still reads as expired.
 --
 -- issue_continuation_keys holds the kept keys in rows of at most 250 (continuation.ChunkSize,
 -- contracts.MaxIssuePageLimit): chunk n holds the keys at the places from 250n to 250n + 249, so a

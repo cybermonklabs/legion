@@ -919,8 +919,8 @@ var (
 	// route or another project path, or a place that is not above 0 and below the list's total.
 	PageTokenUnreadable = Condition{"page token unreadable"}
 	// ContinuationExpired is a page_token whose expiry, or whose continuation's expires_at, is at
-	// or before the database's now(), or whose continuation keeps an issue of a project the caller
-	// may no longer see.
+	// or before the database's now(), whose continuation names a project the caller does not see
+	// now, or whose continuation keeps an issue the caller may no longer read.
 	ContinuationExpired = Condition{"continuation expired"}
 	// ContinuationOfAnotherCaller is a page_token whose continuation another key owner made
 	// (requestKeyLogin).
