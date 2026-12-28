@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -157,7 +158,8 @@ func (h *deliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 	now := h.clock.Now()
 	h.mu.Lock()
 	view.computing, view.readingSeq = false, 0
-	if err == nil || refused {
+	noProject := refused && spec.reader == nil && code == apicode.ProjectNotFound.V1Name()
+	if err == nil || refused && !noProject {
 		h.holdLegionSubsLocked(g, view, checks, now)
 	}
 	if read.p0 != nil {
