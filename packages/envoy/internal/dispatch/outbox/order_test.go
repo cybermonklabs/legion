@@ -1016,14 +1016,15 @@ func (c *countingQueryer) Query(ctx context.Context, sql string, args ...any) (p
 // mention their thread's author, resolutions of those threads, ask answers, replies to messages,
 // comments on documents and a person's settled edits of documents, on an issue a session holds the
 // claim of, and comments on an issue nobody routes or claims, whose primary document a session
-// wrote, with the edit of one that mentions a session - runs nine lookup statements, one per kind,
+// wrote, with the edit of one that mentions a session - runs ten lookup statements, one per kind,
 // and publishes every one of them. The statements are the ask followers, the thread root authors a
 // resolution reads, the message authors, the document authors, the sessions whose mention failed,
 // which an edit reads (loadFailedMentionSessions), the sessions of the threads the replies are in
 // (loadCommentRecipients), the sessions of the unclaimed issues' primary documents
 // (loadPrimaryDocumentAuthors), the leaves of the threads the replies, resolutions and the edit are
-// in (loadThreadLeaves), and the delivery intents of the events that can carry one - a comment with
-// a mention, a targeted message (loadEventIntents). The claimant costs no statement: the batch's own
+// in (loadThreadLeaves), the mentions of new comments that only the later release sends
+// (loadLaterReleaseTargets), and the delivery intents of the events that can carry one - a comment
+// with a mention, a targeted message (loadEventIntents). The claimant costs no statement: the batch's own
 // read carries the issue's claim (readBatch). A document's writers are one kind, whether a comment
 // on it or an edit of it asks for them, so the edits add no statement. The statements are counted
 // twice. Once where loadLookups hands each one to its queryer, for the batch the scan reads, so
@@ -1033,7 +1034,7 @@ func (c *countingQueryer) Query(ctx context.Context, sql string, args ...any) (p
 // scan that read the lookups more than once - per event, per owner, or once again - fails it. The
 // second issue's events ask a kind the first's ask too (a reply to a message on it), so a read per
 // owner runs that kind's statement twice.
-func TestABatchThatAsksEveryLookupKindRunsNineLookupStatements(t *testing.T) {
+func TestABatchThatAsksEveryLookupKindRunsTenLookupStatements(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	broker := events.NewBroker()
@@ -1141,8 +1142,8 @@ func TestABatchThatAsksEveryLookupKindRunsNineLookupStatements(t *testing.T) {
 	if _, err := loadLookups(ctx, counted, want); err != nil {
 		t.Fatalf("read the batch's lookups: %v", err)
 	}
-	if counted.statements != 9 {
-		t.Fatalf("the batch of %d events ran %d lookup statements, want 9: one per kind (loadLookups)", len(seeded), counted.statements)
+	if counted.statements != 10 {
+		t.Fatalf("the batch of %d events ran %d lookup statements, want 10: one per kind (loadLookups)", len(seeded), counted.statements)
 	}
 	t.Logf("the batch of %d events ran %d lookup statements", len(seeded), counted.statements)
 
@@ -1155,8 +1156,8 @@ func TestABatchThatAsksEveryLookupKindRunsNineLookupStatements(t *testing.T) {
 			scanned++
 		}
 	}
-	if scanned != 9 {
-		t.Fatalf("the scan of the batch ran %d lookup statements, want 9: it reads the batch's lookups once (resolveDestinations, loadLookups)", scanned)
+	if scanned != 10 {
+		t.Fatalf("the scan of the batch ran %d lookup statements, want 10: it reads the batch's lookups once (resolveDestinations, loadLookups)", scanned)
 	}
 	t.Logf("the scan of the batch ran %d lookup statements", scanned)
 
