@@ -58,7 +58,6 @@ The [committed seeds](../testdata/fuzz/FuzzAirlock/) exercise each decision refu
 The patches change Go or Lean to check that the comparison or the designated theorem fails, including changes to host and port checks, path and method rules, allow lists, and header rewriting.
 The `go-tests` stage runs the seed corpus, while the `fuzz` stage lets Go generate new inputs from the corpus for two minutes at `ci`.
 `TestModelAgreesOnHostShapes` compares exact names, wildcard suffixes and invalid hosts, both as kind hosts and as inline-rule hosts.
-`TestTheModelRefusesAHostlessEntry` checks that both sides reject hostless kinds and inline rules during validation and refuse requests that use them.
 
 ## Gaps
 
