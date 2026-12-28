@@ -1,5 +1,11 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
 
+# gazelle:build_tags censusautomation
+# gazelle:build_tags hubruletest
+# gazelle:exclude automation_test.go
+# gazelle:exclude census_gate_hubruletest_test.go
+# gazelle:exclude census_identity_hubruletest_test.go
+
 go_library(
     name = "provider",
     srcs = [
