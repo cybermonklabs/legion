@@ -113,7 +113,7 @@ const fallbackCommitScope = `check_artifact_id = $1::uuid and check_block_id = $
 const fallbackSupersessionScope = fallbackCommitScope +
 	` and (check_version = $5 or check_sha256 = $6 or check_version = any($7::integer[]))`
 
-func equivalentFallbackVersions(ctx context.Context, q queryer, check *displaymodel.CheckBlock, repo, sha string) ([]int32, error) {
+func equivalentFallbackVersions(ctx context.Context, q store.Queryer, check *displaymodel.CheckBlock, repo, sha string) ([]int32, error) {
 	rows, err := q.Query(ctx, `select distinct check_version, check_sha256 from check_results where `+fallbackCommitScope+`
 		and check_version <> $5 and check_sha256 <> $6`, check.ArtifactID, check.BlockID, repo, sha, check.Version, check.SHA256)
 	if err != nil {
@@ -141,7 +141,7 @@ func equivalentFallbackVersions(ctx context.Context, q queryer, check *displaymo
 	return matching, nil
 }
 
-func readCISupersession(ctx context.Context, q queryer, check *displaymodel.CheckBlock, repo, sha string) (ciSupersession, error) {
+func readCISupersession(ctx context.Context, q store.Queryer, check *displaymodel.CheckBlock, repo, sha string) (ciSupersession, error) {
 	versions, err := equivalentFallbackVersions(ctx, q, check, repo, sha)
 	if err != nil {
 		return ciNeverSuperseded, err
