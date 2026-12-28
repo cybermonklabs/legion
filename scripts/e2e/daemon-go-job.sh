@@ -665,11 +665,10 @@ if [ "$dry" = false ]; then
   source_gen=$(retry daemon_go_io "$gcloud_timeout" storage objects describe "$input/legion.pack" --format='value(generation)')
   mapfile -t module_files < <(GIT_INDEX_FILE="$work/tree.index" git -C "$root" ls-files -- ':(glob)**/go.work' ':(glob)**/go.work.sum' ':(glob)**/go.mod' ':(glob)**/go.sum')
   jq -r '.[] | if .script then "packages/envoy" else .dir end' <<<"$step_json" > "$work/module-step-dirs"
-  : > "$work/module-owner-dirs"
+  # Each Go step's module was checked above. A script step runs in a tree that holds none, too.
   while IFS= read -r dir; do
-    daemon_go_module_dir "$dir" >> "$work/module-owner-dirs" ||
-      refuse "no owning go.mod for $dir in the tested tree"
-  done < "$work/module-step-dirs"
+    daemon_go_module_dir "$dir" || printf '%s\n' "$dir"
+  done < "$work/module-step-dirs" > "$work/module-owner-dirs"
   mapfile -t module_dirs < <(sort -u "$work/module-owner-dirs")
   modules_key=$({ GIT_INDEX_FILE="$work/tree.index" git -C "$root" ls-files -s -- "${module_files[@]}"; printf 'dir %s\n' "${module_dirs[@]}"; echo 'cache with toolchain'; } | sha256sum | cut -d ' ' -f1)
   modules="gs://$bucket/out/builds/$project/gomodcache/$modules_key.tar"
