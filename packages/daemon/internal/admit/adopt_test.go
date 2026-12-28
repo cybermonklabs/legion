@@ -501,9 +501,10 @@ func TestAChildOfAnAncestryHeldRootWaitsWithIt(t *testing.T) {
 		}
 	}
 
-	release := intake.ChildAdoption{Tree: tree, Children: []intake.AdoptedChild{{Issue: held, Parent: parent}}}
-	applyFact(t, pool, admission, "release", release)
-	applyFact(t, pool, admission, "release-again", release)
+	reparent := intake.DispatchIssue{Key: held, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
+		Status: "todo", Title: held, Parent: tree, Rank: "B", HandedOver: handed, Ancestry: []string{tree}}
+	apply(t, pool, admission, "reparent-held-root", reparent, admission.engine)
+	apply(t, pool, admission, "reparent-held-root-again", reparent, admission.engine)
 	for _, key := range []string{held, child} {
 		if got := issue(t, pool, key); got.Tree != tree || got.Generation != 2 || got.Status != "in_progress" {
 			t.Fatalf("%s = %#v, want it active in the tree of %s at generation 2", key, got, tree)
@@ -516,7 +517,7 @@ func TestAChildOfAnAncestryHeldRootWaitsWithIt(t *testing.T) {
 		{Issue: child, Index: 1, AdmittedAt: fixedNow}, {Issue: held, Index: 2, AdmittedAt: fixedNow}})
 	for _, key := range []string{held, child} {
 		if starts := architectStartsOf(t, pool, key); len(starts) != 1 || starts[0].Tree != tree || starts[0].Generation != 2 {
-			t.Fatalf("%s has starts %+v, want one architect of generation 2 in %s after replaying the release", key, starts, tree)
+			t.Fatalf("%s has starts %+v, want one architect of generation 2 in %s after replaying the reparent", key, starts, tree)
 		}
 	}
 }

@@ -39,7 +39,6 @@
 ["TestAClosedGateDoesNotReleaseASlotWhileATreeMemberIsMidPhase"]	300
 ["TestAClosedRegisteredGateKeepsItsRootsRowWhileTheNextRootWaits"]	300
 ["TestAClosedRootFreesItsSlotForTheNextWaitingRoot"]	300
-["TestAClosedTreesMemberIsAdoptedByTheTreeThatTakesIt"]	300
 ["TestACompletionThatWritesItsPhaseRowAloneOwesThePass"]	300
 ["TestAConflictKeepsPhaseAndTakesNoSlot"]	300
 ["TestADaemonBuiltFactLeavesTheCopy"]	300
@@ -145,7 +144,6 @@
 ["TestAParentChangeTheWorkflowConsumesBeforeItsSequenceFenceRunsItsOwnPass"]	300
 ["TestAParentWhosePullRequestMergedGoesBackToTheStartItHeld"]	300
 ["TestAParkAndATodoWhileThePromotionsWriteIsOnItsWayRunTheTreeAgain"]	300
-["TestAParkedTreesMemberIsAdoptedWithTheRecordsBeneathIt"]	300
 ["TestAPassAsksForRankAfterReturningASlotAndStartingAFirstPhase"]	300
 ["TestAPassOwedAtAStopIsRunByTheBootsOwnPasses"]	300
 ["TestAPassThatMovesASlotWritesOneRecordLine"]	300
