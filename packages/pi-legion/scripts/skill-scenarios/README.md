@@ -25,13 +25,9 @@ The controller's current-prebuilt batch preparation checks the binaries with `bu
 It is small because a pull request's `ci` runs only small tests: the pull request that adds the field then fails, and not `main` after it.
 
 `:rig_plugins` packs both plugins through `scripts/e2e/lib/plugin_pack.bzl` before the process target starts.
-The rig installs its `pi-envoy.tgz` and `pi-legion.tgz` with `install-plugin-profile.sh --tarball` only when `current_prebuilt` accepts the checkout as its own and `SKILL_SCENARIOS_PREBUILT_KEY` as that checkout's source-tree key.
-With `SKILL_SCENARIOS_REQUIRE_PREBUILT=1`, a missing directory or archive, or a missing or mismatched tree key, refuses without a host pack.
-`rig.sh profile` of another checkout packs that checkout's plugins, and so does the rig for its own checkout when it is not required to take prebuilt archives and their key is stale or missing.
-When every prebuilt path the controller process test is given is one of its declared Bazel runfiles, it derives the current checkout's tree key and requires the prebuilt programs; given other paths, it passes a supplied `SKILL_SCENARIOS_PREBUILT_KEY` and `SKILL_SCENARIOS_REQUIRE_PREBUILT` to the rig as they are.
-Given none and no `SKILL_SCENARIOS_REQUIRE_PREBUILT=1`, it builds its programs and packs both plugins from its own checkout before the case deadlines start, and derives the key for them.
+The rig installs its `pi-envoy.tgz` and `pi-legion.tgz` only for its own checkout, and only while `SKILL_SCENARIOS_PREBUILT_KEY` matches that checkout's tree; `rig.sh profile` of another checkout packs that checkout's plugins.
+Outside Bazel the test ignores any prebuilts in its environment: before the case deadlines start, it builds its programs and packs both plugins from its own checkout.
 A checkout that changes after that cannot use them.
-Under `TEST_SRCDIR`, T36 and T38 also require all seven prebuilt paths to be set, each to a path that exists, as the Bazel targets set them: `SKILL_SCENARIOS_PREBUILT_TEXTS`, `SKILL_SCENARIOS_PREBUILT_LISTENER`, `SKILL_SCENARIOS_PREBUILT_DISPATCH`, `SKILL_SCENARIOS_PREBUILT_FIXTUREBUCKETS`, `SKILL_SCENARIOS_PREBUILT_CONNECTIONS`, `SKILL_SCENARIOS_PREBUILT_LOOPBACKHOST` and `SKILL_SCENARIOS_PREBUILT_PLUGINS`.
 
 T36 and T38 share the scored-case input set; T37 has the capture input set.
 `:bun_test_controller_p0_scored_inputs` and `:bun_test_controller_p0_capture_inputs` run the same input guard against those sets.

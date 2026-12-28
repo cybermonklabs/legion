@@ -27,6 +27,7 @@ import { gitBinary } from "@legion/test-fixtures/version-control-tools";
 import { caseHookTimeout } from "../../../../bazel/bun/case-hook";
 import { rowWaits } from "../../../../scripts/e2e/lib/row-waits";
 import { scriptAssignments, scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
+import { controllerP0Prebuilts } from "./controller-p0-services";
 import { OWNER_WALK_STAGES } from "./owner-walk";
 import { REQUEST_TIMEOUT_MS } from "./production-dispatch";
 import {
@@ -528,6 +529,19 @@ test("rig.sh profile installs prebuilt plugins for the current checkout alone", 
   expect(unkeyed.code).not.toBe(0);
   expect(unkeyed.stderr).toContain("SKILL_SCENARIOS_PREBUILT_KEY is missing");
   expect(unkeyed.tarballs).toEqual([]);
+});
+
+test("the controller-p0 cases take prebuilts from Bazel alone", () => {
+  const supplied = {
+    SKILL_SCENARIOS_PREBUILT_KEY: "another-tree",
+    SKILL_SCENARIOS_PREBUILT_LISTENER: "/another/listener",
+    SKILL_SCENARIOS_PREBUILT_PLUGINS: "_main/packages/pi-legion/rig_plugins",
+  };
+  expect(controllerP0Prebuilts(supplied)).toBeUndefined();
+  expect(controllerP0Prebuilts({ ...supplied, TEST_SRCDIR: "/runfiles" })).toMatchObject({
+    SKILL_SCENARIOS_PREBUILT_LISTENER: "/another/listener",
+    SKILL_SCENARIOS_PREBUILT_PLUGINS: "/runfiles/_main/packages/pi-legion/rig_plugins",
+  });
 });
 
 describe("safe_url", () => {

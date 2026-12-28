@@ -25,53 +25,20 @@ const PREBUILTS = [
   "SKILL_SCENARIOS_PREBUILT_PLUGINS",
 ] as const;
 
-interface ControllerP0Prebuilts {
-  readonly programs: Readonly<Record<string, string | undefined>>;
-  readonly key: string | undefined;
-  readonly required: string | undefined;
-}
-
+/**
+ * The programs and plugin archives Bazel built for the cases, or undefined outside Bazel. A caller's
+ * own prebuilts are never read: nothing here can tell which checkout they were built from, and the
+ * cases run what they get as this checkout's.
+ */
 export function controllerP0Prebuilts(
-  env: Readonly<Record<string, string | undefined>>,
-  currentKey: () => string
-): ControllerP0Prebuilts | undefined {
+  env: Readonly<Record<string, string | undefined>>
+): Record<string, string | undefined> | undefined {
   const runfiles = env.TEST_SRCDIR;
-  const declared =
-    runfiles &&
-    PREBUILTS.some(
-      (name) => env[name.replace("SKILL_SCENARIOS_PREBUILT_", "BUN_RUNNER_RUNFILE_ONLY_")]
-    ) &&
-    PREBUILTS.every(
-      (name) =>
-        !env[name] ||
-        env[name] === env[name.replace("SKILL_SCENARIOS_PREBUILT_", "BUN_RUNNER_RUNFILE_ONLY_")]
-    );
-  const programs = Object.fromEntries(
+  if (!runfiles) return undefined;
+  return Object.fromEntries(
     PREBUILTS.map((name) => {
       const value = env[name];
-      return [name, value && runfiles ? path.resolve(runfiles, value) : value];
+      return [name, value && path.resolve(runfiles, value)];
     })
   );
-  if (
-    !declared &&
-    !Object.values(programs).some(Boolean) &&
-    env.SKILL_SCENARIOS_REQUIRE_PREBUILT !== "1"
-  )
-    return undefined;
-  return {
-    programs,
-    key: declared ? currentKey() : env.SKILL_SCENARIOS_PREBUILT_KEY,
-    required: declared ? "1" : env.SKILL_SCENARIOS_REQUIRE_PREBUILT,
-  };
-}
-
-export function controllerP0PrebuiltEnvironment(
-  prebuilts: ControllerP0Prebuilts | undefined
-): Record<string, string | undefined> {
-  if (prebuilts === undefined) return {};
-  return {
-    ...prebuilts.programs,
-    SKILL_SCENARIOS_PREBUILT_KEY: prebuilts.key,
-    SKILL_SCENARIOS_REQUIRE_PREBUILT: prebuilts.required,
-  };
 }

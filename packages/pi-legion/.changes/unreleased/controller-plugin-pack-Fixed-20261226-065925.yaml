@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  Controller process tests take the prebuilt programs and plugin archives a caller supplies, inside or outside Bazel, under the source-tree key and `SKILL_SCENARIOS_REQUIRE_PREBUILT` setting the caller gave.
-  Only paths that match the runfiles Bazel declared take the current checkout's key, so the rig installs a caller's plugin archives only when the caller's key matches the checkout's tree.
-time: 2026-12-26T06:59:25Z
-custom:
-  Issue: INFRA-8747
