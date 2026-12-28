@@ -553,11 +553,12 @@ func (s *Store) SetAccessTokenClaims(ctx context.Context, signature string, requ
 	if err != nil {
 		return fmt.Errorf("encode the token's claims: %w", err)
 	}
-	table := "oauth_access_tokens"
+	var tag pgconn.CommandTag
 	if NarrowedRequest(request) {
-		table = "oauth_narrowed_access_tokens"
+		tag, err = s.db(ctx).Exec(ctx, `update oauth_narrowed_access_tokens set request = jsonb_set(request, '{session,extra}', $2) where signature = $1`, signature, claims)
+	} else {
+		tag, err = s.db(ctx).Exec(ctx, `update oauth_access_tokens set request = jsonb_set(request, '{session,extra}', $2) where signature = $1`, signature, claims)
 	}
-	tag, err := s.db(ctx).Exec(ctx, `update `+table+` set request = jsonb_set(request, '{session,extra}', $2) where signature = $1`, signature, claims)
 	if err != nil {
 		return fmt.Errorf("store the token's claims: %w", err)
 	}
