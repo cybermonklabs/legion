@@ -395,10 +395,22 @@ jobs:
           else
             git worktree add --quiet --detach "$base_tree" "$LEGION_BASE_SHA"
             bazel_bin=${BAZEL:-$(command -v bazel)}
-            bazel-diff generate-hashes --workspacePath "$base_tree" --bazelPath "$bazel_bin" \
-              --bazelStartupOptions=--batch --bazelStartupOptions="--output_base=$scratch/base-output" \
-              --fineGrainedHashExternalRepos=@go_module_proxy,@go_module_proxy_served,@go_module_proxy_go_licenses,@go_module_proxy_graph \
-              --bazelCommandOptions=--config=ci --partialGraph "$scratch/base.json"
+            hash_base() {
+              bazel-diff generate-hashes --workspacePath "$base_tree" --bazelPath "$bazel_bin" \
+                --bazelStartupOptions=--batch --bazelStartupOptions="--output_base=$scratch/base-output" \
+                --fineGrainedHashExternalRepos=@go_module_proxy,@go_module_proxy_served,@go_module_proxy_go_licenses,@go_module_proxy_graph \
+                --bazelCommandOptions=--config=ci --partialGraph "$scratch/base.json"
+            }
+            if ! hash_base; then
+              # The change that repairs a base that does not load compares with that base as if the
+              # packages it repairs were empty there: all their targets, and all that need them, are affected.
+              tested_tree=$PWD
+              unloaded=$(cd "$base_tree" && BAZEL="$bazel_bin" python3 "$GITHUB_WORKSPACE/bazel/bazel_patterns.py" \
+                empty-unloaded "$tested_tree" --batch --output_base="$scratch/base-output")
+              printf '::warning::The comparison base %s does not load %s; select every target there and all that need them.\n' \
+                "$LEGION_BASE_SHA" "$(paste -sd ' ' <<< "$unloaded")"
+              hash_base
+            fi
             bazel-diff generate-hashes --workspacePath "$PWD" --bazelPath "$bazel_bin" \
               --fineGrainedHashExternalRepos=@go_module_proxy,@go_module_proxy_served,@go_module_proxy_go_licenses,@go_module_proxy_graph \
               --bazelCommandOptions=--config=ci --partialGraph --baseHashes "$scratch/base.json" \

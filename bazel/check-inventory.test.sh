@@ -17,9 +17,10 @@ cp "$script_dir/check-inventory.sh" "$script_dir/bazel_patterns.py" "$root/bazel
 cat > "$work/bazel" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
-cache=shared command= format= query_file=
+cache=shared command= format= query_file= events=/dev/null
 for arg in "$@"; do
   case $arg in
+    --build_event_json_file=*) events=${arg#*=} ;;
     --bazelrc=*)
       cache=$(python3 -c 'import shlex, sys
 print(shlex.split(open(sys.argv[1]).read(), comments=True)[1].removeprefix("--repo_contents_cache="))' "${arg#*=}")
@@ -38,7 +39,22 @@ if [[ $cache != shared && ! -d $cache ]]; then
   chmod a-w "$cache/repository/read-only"
 fi
 if [[ $command == query ]]; then
+  # The parser of a BUILD file, as Bazel's, refuses a repeated keyword argument.
+  for file in $(git ls-files -- '*BUILD.bazel'); do
+    if ! python3 -c 'import sys; compile(open(sys.argv[1]).read(), *sys.argv[1:], "exec")' "$file" 2>/dev/null; then
+      printf 'ERROR: package contains errors: %s\n' "${file%/*}" >&2
+      {
+        [[ -z ${STUB_FETCH_FAILS:-} ]] ||
+          echo '{"id":{"unconfiguredLabel":{"label":"//external:gone"}},"aborted":{"reason":"LOADING_FAILURE"}}'
+        echo '{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"ANALYSIS_FAILURE","code":7}}}'
+      } > "$events"
+      exit 7
+    fi
+  done
+  [[ $format != label ]] || exit 0
   [[ $format == streamed_jsonproto && $(<"$query_file") == '//...' ]]
+  # An emptied package holds every test of the base, as after a break in a .bzl file that all load.
+  [[ ! -e broken/BUILD.bazel || -s broken/BUILD.bazel ]] || exit 0
   read -r _ version < bazel/query-input.py
   printf '{"type":"RULE","rule":{"name":"//a:%s_test","ruleClass":"sh_test"}}\n' "$version"
 fi
@@ -201,6 +217,67 @@ output=$(env -u LEGION_TARGET_BAZEL -u LEGION_INVENTORY_BAZEL BAZEL="$work/bazel
 check "the check names the base whose inventory writes no records" "$(contains "$output" \
   "::error::The checker of the change base: the inventory of $annotation_base writes no finding records; comparison UNKNOWN.")"
 check "no inventory runs" "$(is "$(grep -c '^::group::Test inventory on' <<< "$output" || true)" 0)"
+check "the check fails" "$(is "$status" 1)"
+[[ $FAIL == 0 ]] || printf '%s\n' "$output"
+
+echo "case: the base does not load, and the change that repairs it changes a checker"
+git -C "$root" reset -q --hard "$base"
+mkdir "$root/broken"
+printf 'go_test(\n    name = "b",\n    tools = ["go"],\n    tools = ["go"],\n)\n' > "$root/broken/BUILD.bazel"
+cat > "$root/bazel/test-inventory.sh" <<'INVENTORY'
+#!/usr/bin/env bash
+set -euo pipefail
+base_rules=
+while (( $# )); do
+  case $1 in
+    --rules) ;;
+    --base-rules) base_rules=$2 ;;
+    *) exit 2 ;;
+  esac
+  shift 2
+done
+printf '%s\t%s\n' "${PWD##*/}" "$(grep -c '"UNLOADED".*"//broken"' "$base_rules")" >> "$RULE_LOG"
+cp finding "$LEGION_INVENTORY_FINDINGS"
+echo "test inventory: complete"
+[[ ! -s finding ]]
+INVENTORY
+: > "$root/finding"
+git -C "$root" add -A
+git -C "$root" commit -q -m "base that does not load"
+broken_base=$(git -C "$root" rev-parse HEAD)
+sed -i 4d "$root/broken/BUILD.bazel"
+printf '# candidate\n' > "$root/bazel/query-input.py"
+git -C "$root" commit -q -am "repair the base and change a checker"
+
+inventory_against_broken_base() {
+  : > "$STUB_LOG"
+  : > "$RULE_LOG"
+  status=0
+  output=$(env -u LEGION_TARGET_BAZEL -u LEGION_INVENTORY_BAZEL BAZEL="$work/bazel" LEGION_BASE_SHA="$broken_base" \
+    bash "$root/bazel/check-inventory.sh" 2>&1) || status=$?
+}
+
+inventory_against_broken_base
+check "the check passes" "$(is "$status" 0)"
+check "both checkers of the candidate read a base graph that names the package" \
+  "$(is "$(LC_ALL=C sort "$RULE_LOG")" $'candidate\t1\nhead-tree\t1')"
+check "the log names what the base does not load" \
+  "$(contains "$output" "the comparison base $broken_base does not load //broken")"
+[[ $FAIL == 0 ]] || printf '%s\n' "$output"
+
+echo "case: the same base, whose query fails because Bazel could not fetch a repository"
+STUB_FETCH_FAILS=yes inventory_against_broken_base
+check "the check fails" "$(is "$status" 1)"
+check "it says that the graph is unread" "$(contains "$output" 'could not capture the candidate and comparison rule graphs; comparison UNKNOWN')"
+check "no inventory runs" "$(is "$(<"$RULE_LOG")" "")"
+[[ $FAIL == 0 ]] || printf '%s\n' "$output"
+
+echo "case: the base does not load, and the base's checker finds a fault in the candidate"
+printf '{"file":"","message":"a fault"}\n' > "$root/finding"
+git -C "$root" commit -q -am "add a fault"
+inventory_against_broken_base
+check "the finding is new, since the base's own findings are unknown" \
+  "$(contains "$output" "::error::The checker of the change base ($broken_base) finds in this tree: a fault")"
 check "the check fails" "$(is "$status" 1)"
 [[ $FAIL == 0 ]] || printf '%s\n' "$output"
 

@@ -474,6 +474,56 @@ class SizeRatchetTest(unittest.TestCase):
             ),
         )
 
+    def test_a_package_the_base_does_not_load_is_compared_with_the_list_alone(self):
+        broken, broken_unlisted, sharded = "//broken:listed_test", "//broken:unlisted_test", "//broken:sharded_test"
+        self.addCleanup(self.base_list.write_text, self.base_list.read_text())
+        self.base_list.write_text(row() + row(broken, deadline=300))
+        base = [rule(deadline=180), '{"type": "UNLOADED", "package": "//broken"}']
+        repaired = [
+            rule(deadline=180),
+            rule(broken, deadline=300),
+            rule(broken_unlisted),
+            rule(sharded, size="small", shards=2),
+        ]
+        rows = row() + row(broken, deadline=300)
+
+        result = self.check(repaired, rows, base=base, summary="outside //broken")
+        self.assertEqual(len(result.warnings), 3, result.warnings)
+        self.assertIn(f"the change base {BASE} does not load //broken", result.warnings[0])
+        for finding in (f"{broken_unlisted}: unlisted test budget", f"{sharded}: unlisted shard_count 2"):
+            self.assertTrue(any(f"may be new: {finding}" in line for line in result.warnings), result.warnings)
+        self.assertIn(broken, result.base_graph.rules)
+        self.check(repaired, rows, base=[base[1], '{"type": "UNLOADED", "package": "//pkg"}'])
+
+        for case, graph, entries, errors in (
+            (
+                "a budget above the base's row",
+                [repaired[0], rule(broken, deadline=301)],
+                row() + row(broken, deadline=301),
+                (f"{broken}: deadline rose from 300 to 301",),
+            ),
+            (
+                "a row the base's list lacks",
+                repaired[:3],
+                rows + row(broken_unlisted, deadline=None),
+                (f"{broken_unlisted}: exception added after the change base",),
+            ),
+            (
+                "a budget in a package the base loads",
+                [rule(deadline=181), repaired[1]],
+                rows,
+                (f"{LABEL}: deadline rose from 180 to 181", f"{LABEL}: exception disagrees with target"),
+            ),
+            (
+                "an unlisted test in a package the base loads",
+                [*repaired[:2], rule(MOVED)],
+                rows,
+                (f"{MOVED}: unlisted test budget",),
+            ),
+        ):
+            with self.subTest(case=case):
+                self.check(graph, entries, base=base, errors=errors)
+
     def test_saved_base_graph_sets_the_budget_limit_without_a_query(self):
         base_rules = self.work / "captured-base.jsonl"
         base_rules.write_text("\n".join((rule(deadline=120), BASE_RULES[1])) + "\n")

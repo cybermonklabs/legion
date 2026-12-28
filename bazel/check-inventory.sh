@@ -127,15 +127,24 @@ run_inventory() {
 }
 
 capture_graph() {
-  local tree=$1 output=$2
-  (cd "$tree" && python3 -I - "$scratch/base-graph-reader.py" "$output") <<'PY'
+  local tree=$1 output=$2 emptied=${3:-}
+  (cd "$tree" && python3 -I - "$scratch/base-graph-reader.py" "$output" "$emptied") <<'PY'
 import runpy
 import sys
 
 reader = runpy.run_path(sys.argv[1])["RuleGraph"]
-if not reader.load(sys.argv[2]).tests():
+if not reader.load(sys.argv[2]).tests() and not sys.argv[3]:
     raise SystemExit("the rule graph contains no runnable tests")
 PY
+}
+
+# A base that does not load is read without the packages that the change repairs. The graph names
+# them, so that each check that reads it says what it did not compare.
+capture_base_graph() {
+  capture_graph "$base_tree" "$graph_for_base" && return
+  (cd "$base_tree" && python3 -I "$scratch/base-graph-reader.py" empty-unloaded "$head_tree") > "$scratch/unloaded" || return
+  capture_graph "$base_tree" "$graph_for_base" emptied || return
+  jq -Rc '{type: "UNLOADED", package: .}' "$scratch/unloaded" >> "$graph_for_base"
 }
 
 finish_jobs() {
@@ -190,7 +199,7 @@ SH
   graph_started=$SECONDS
   capture_graph "$head_tree" "$graph_for_head" > "$scratch/candidate-query.log" 2>&1 &
   replay_pids+=("$!")
-  BAZEL=$base_bazel capture_graph "$base_tree" "$graph_for_base" > "$scratch/comparison-query.log" 2>&1 &
+  BAZEL=$base_bazel capture_base_graph > "$scratch/comparison-query.log" 2>&1 &
   replay_pids+=("$!")
   if ! finish_jobs; then
     cat "$scratch/candidate-query.log" "$scratch/comparison-query.log"
@@ -237,9 +246,16 @@ if [[ $checker_changed == true ]]; then
   run_inventory "$head_tree" 'the candidate tree using the base checker' base-checker-tree "$scratch" \
     --rules "$graph_for_head" "${replay_base[@]}" > "$scratch/base-checker-tree.output" 2>&1 &
   replay_pids+=("$!")
-  BAZEL=$base_bazel run_inventory "$base_tree" 'the comparison tree using the base checker' base-checker-base "$scratch" \
-    --rules "$graph_for_base" "${replay_base[@]}" > "$scratch/base-checker-base.output" 2>&1 &
-  replay_pids+=("$!")
+  if [[ -s $scratch/unloaded ]]; then
+    # The emptied packages would give the base findings of their own, and hide the same ones here.
+    printf 'test inventory: the comparison base %s does not load %s, so no finding of its checker counts as its own\n' \
+      "$base" "$(paste -sd ' ' "$scratch/unloaded")" > "$scratch/base-checker-base.output"
+    : > "$scratch/base-checker-base-errors"
+  else
+    BAZEL=$base_bazel run_inventory "$base_tree" 'the comparison tree using the base checker' base-checker-base "$scratch" \
+      --rules "$graph_for_base" "${replay_base[@]}" > "$scratch/base-checker-base.output" 2>&1 &
+    replay_pids+=("$!")
+  fi
   replay_failed=0
   finish_jobs || replay_failed=1
   cat "$scratch/base-checker-tree.output" "$scratch/base-checker-base.output"
