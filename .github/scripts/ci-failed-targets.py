@@ -304,7 +304,8 @@ def test_attempts(evidence, xml_index, archive_root):
             candidates = (indexed,) if indexed is not None and (blob or occurrences[uri] == 1) else ()
 
         xml_path = None
-        state, signals = ('unreadable_xml' if uri and bad_index else 'missing_xml'), []
+        index_needed = not (hosted and blob)
+        state, signals = ('unreadable_xml' if uri and bad_index and index_needed else 'missing_xml'), []
         for filename in candidates:
             if uri.startswith('bytestream://') and not blob:
                 state = 'unreadable_xml'

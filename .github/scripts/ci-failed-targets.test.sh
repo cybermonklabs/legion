@@ -56,7 +56,7 @@ class FailedTargets(unittest.TestCase):
                 file.parent.mkdir(parents=True, exist_ok=True)
                 file.write_text(content)
             if report_index is not None:
-                index.write_text(json.dumps(report_index))
+                index.write_bytes(report_index if isinstance(report_index, bytes) else json.dumps(report_index).encode())
             if reports is not None:
                 for xml in reports.values():
                     if xml is not None:
@@ -291,6 +291,15 @@ class FailedTargets(unittest.TestCase):
         wrong_size = f'{uri.rsplit("/", 1)[0]}/{len(XML) + 1}'
         self.assertEqual(self.hosted_attempts([test_attempt('//demo:shared', wrong_size)], {first: XML}), [
             ('//demo:shared', 1, 'unreadable_xml', None),
+        ])
+
+    def test_a_truncated_index_does_not_hide_verified_shared_cas_evidence(self):
+        uri = cas_uri(XML)
+        events = [test_attempt('//demo:shared', uri, attempt=number) for number in (1, 2)]
+        first = 'test-reports/demo/shared/test.xml'
+        self.assertEqual(self.hosted_attempts(events, {first: XML}, b'{"'), [
+            ('//demo:shared', 1, 'reported_cases', first),
+            ('//demo:shared', 2, 'reported_cases', None),
         ])
 
     def test_archive_recovery_preserves_shard_and_configuration_paths(self):
