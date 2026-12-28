@@ -584,9 +584,8 @@ row6_predecessor() {
   end_row
 
   begin_row "R8 row 5 — an Oh My Pi move in the refused process is refused too"
-  tick_omp omp-d "$p"
+  sleep "$((live_window_seconds + 2))" # PLANT P4: past the live window
   send omp-c "$(jq -nc --arg s "$z2" --arg r "$role" '{op:"tree",session:$s,roles:[$r]}')"
-  tick_omp_stop omp-d
   expect "process C's move claim naming P is refused" "$(claim_status omp-c "$z2" "$p")" "409"
   expect "the refusal names P as the holder" "$(claim_holder omp-c "$z2" "$p")" "$p"
   expect "process D keeps the role" "$(role_claim_holder "$role")" "$p"
@@ -638,6 +637,9 @@ row5_claude() {
     [[ "$(registered_at cc-b "$x")" -gt "$(registered_done_at cc-a "$x")" ]]
   }
   expect_true "process B registered X last" wait_for "$listener_wait_timeout" registered_last
+  send cc-b '{"op":"repeat-stop"}' # PLANT P6: B stops renewing X
+  send cc-b '{"op":"repeat-wait"}'
+  sleep "$((live_window_seconds + 2))" # PLANT P6: past the live window
   send cc-a "$(jq -nc --arg s "$x2" '{op:"clear",session:$s}')"
   wait_for "$listener_wait_timeout" made_claim cc-a "$x2" "$x" || true
   wait_for 15 made_claim cc-a "$x2" "" || true
@@ -651,8 +653,6 @@ row5_claude() {
   expect "the role stays under X" "$(role_claim_holder "$role")" "$x"
   expect_true "the role record of X survived both refusals" test -f "$record"
   evidence "${x2} was refused ${role} twice (409 naming ${x}), whose entry is live inside client instance ${instance_b}; the claim of ${role} stayed under ${x}"
-  send cc-b '{"op":"repeat-stop"}'
-  send cc-b '{"op":"repeat-wait"}'
   end_row
   end_scenario
 }
