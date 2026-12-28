@@ -105,7 +105,7 @@ function failure(
   command: GoCommand,
   ended: {
     readonly exitCode: number | null;
-    readonly signalCode: NodeJS.Signals | number | string | null;
+    readonly signalCode: number | string | null;
   },
   stdout: string,
   stderr: string

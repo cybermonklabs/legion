@@ -314,7 +314,7 @@ describe("Codex dispatch tool subcommand classification", () => {
     const reviewedSites: Readonly<Record<string, string>> = {
       "../envoy-client/src/process-group.ts: const child = Bun.spawn(groupWatchedBy(argv), {":
         "spawnWatched, whose one caller runs a `!` token command of the session's own envoy.json (the file ENVOY_CONFIG_FILE names, which this server sets) under /bin/sh in that file's directory; a checkout's `!` token is refused (dispatch-config.ts)",
-      "../envoy-client/src/dispatch-cwd.ts: const call = execFileAsync(file, args, { cwd, signal });":
+      "../envoy-client/src/dispatch-cwd.ts: const child = Bun.spawn([file, ...args], {":
         "defaultExec, whose callers fix every argv (the tmux pane lookup and the git remote lookups below) and run it in the command's own working directory",
       "../envoy-client/src/dispatch-cwd.ts: exec(file, args, { cwd, signal: controller.signal }),":
         "tryExec's call of that exec, bounded in time; its only callers are the three fixed-argv lookups below",
@@ -348,7 +348,7 @@ describe("Codex dispatch tool subcommand classification", () => {
     expect(sites.sort()).toEqual(Object.keys(reviewedSites).sort())
     expect(execCalls.sort()).toEqual([...reviewedExecCalls].sort())
     expect(watchedSpawns).toEqual(reviewedWatchedSpawns)
-    expect(childProcessImporters).toEqual(["../envoy-client/src/dispatch-cwd.ts"])
+    expect(childProcessImporters).toEqual([])
 
     const steeringFlag =
       /^--(?:cwd|chdir|dir|directory|working-directory|workdir|env|environment|shell|command|program|exec)(?:-|$)/

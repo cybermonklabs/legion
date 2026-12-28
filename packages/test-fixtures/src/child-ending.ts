@@ -1,6 +1,6 @@
 export interface EndedChild {
   readonly exitCode: number | null;
-  readonly signalCode: NodeJS.Signals | number | string | null;
+  readonly signalCode: number | string | null;
 }
 
 export function endedAs(child: EndedChild): string | undefined {
