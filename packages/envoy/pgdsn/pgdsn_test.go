@@ -1,6 +1,7 @@
 package pgdsn
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -569,12 +570,14 @@ func TestRefusalRefusesAnAtInAQueryValueAndPercent40LoadsIt(t *testing.T) {
 		"postgres://?host=/tmp&user=sa@project.iam":                                  {"postgres://?host=/tmp&user=sa%40project.iam", "sa@project.iam", ""},
 		"postgres:///legion?host=/cloudsql/p:r:i&user=sa@project.iam":                {"postgres:///legion?host=/cloudsql/p:r:i&user=sa%40project.iam", "sa@project.iam", "legion"},
 		"postgres://legion@db.invalid:5432/legion?user=sa@project.iam":               {"postgres://legion@db.invalid:5432/legion?user=sa%40project.iam", "sa@project.iam", "legion"},
+		"postgres://db.invalid:5432?password=ab@cd":                                  {"postgres://db.invalid:5432?password=ab%40cd", "", ""},
+		"postgres://legion:pa?password=x@db.invalid/legion":                          {"postgres://legion:pa%3Fpassword=x@db.invalid/legion", "legion", "legion"},
 	} {
 		if err := Refusal("postgres_dsn", refused); err == nil {
 			t.Errorf("Refusal(%q) = nil, want it refused", refused)
 		}
 		if err := Refusal("postgres_dsn", decoded.dsn); err != nil {
-			t.Errorf("Refusal(%q) = %v, want the %%40 form kept", decoded.dsn, err)
+			t.Errorf("Refusal(%q) = %v, want the repaired form kept", decoded.dsn, err)
 		}
 		config, err := pgconn.ParseConfig(decoded.dsn)
 		if err != nil {
@@ -765,10 +768,7 @@ func TestNoKindOfPasswordIsPrintedHoweverTheDSNWritesIt(t *testing.T) {
 				if err == nil {
 					config, driver := pgconn.ParseConfig(dsn)
 					if driver == nil {
-						password := config.Password
-						if password == "" {
-							password = Setting(dsn, "sslpassword")
-						}
+						password := cmp.Or(Setting(dsn, "password"), Setting(dsn, "sslpassword"))
 						driver = errors.New("cannot dial `host=" + config.Host + " user=" + config.User + " password=" + password + "`")
 						if !holdsPart(driver.Error()) {
 							t.Fatalf("the planted error %q holds none of the password, so this row tests nothing for it", driver)
