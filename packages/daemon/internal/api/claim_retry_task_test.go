@@ -313,11 +313,15 @@ func stoppedTaskRetry(t *testing.T, h *harness, n int, stopped bool) (*factRecor
 		issue.Phase, issue.Hold = phase.Held, &record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped}
 	}
 	h.recordIssue(issue)
-	if err := store.Transact(h.ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return record.NewStore().PutSlot(ctx, tx, record.Slot{Issue: key, Index: n, AdmittedAt: time.Date(2026, 9, 22, 11, 0, 0, 0, time.UTC)})
-	}); err != nil {
-		t.Fatalf("give %s slot %d: %v", key, n, err)
-	}
+	slotOf(t, h, key)
+	// Slot indexes are unique, and each subtest holds index 0, which the fresh-session checks read.
+	t.Cleanup(func() {
+		if err := store.Transact(h.ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			return record.NewStore().ReleaseSlot(ctx, tx, key)
+		}); err != nil {
+			t.Errorf("release %s's slot: %v", key, err)
+		}
+	})
 	if got := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/stop", nil); got.Code != http.StatusOK {
 		t.Fatalf("retire %s = %d: %s", token, got.Code, got.Body)
 	}
