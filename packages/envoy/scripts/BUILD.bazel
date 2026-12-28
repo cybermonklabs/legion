@@ -823,6 +823,7 @@ sh_binary(
 dispatch_release_build(
     name = "issue_create_producer",
     source = "@dispatch_issue_create_source//:release",
+    tags = ["manual"],
     visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )
 

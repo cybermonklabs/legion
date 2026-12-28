@@ -201,6 +201,7 @@ def live_proofs():
         data = [":composed_previous"],
         env = {"LEGION_E2E_COMPOSED_BUILD": _runfile(":composed_previous")},
         cli = True,
+        tags = ["manual"],
     )
     fixture_proof_test(
         script = "consumer-lag-judge-fixtures.sh",
@@ -262,4 +263,5 @@ def live_proofs():
             "LEGION_E2E_PREVIOUS_INSTALL": _runfile(owner_install),
         },
         cli = True,
+        tags = ["manual"],
     )

@@ -57,4 +57,5 @@ def composed_readers():
         name = "composed_previous",
         release = "@dispatch_composed_source//:release",
         overlay = "//packages/daemon/internal/dispatch:composed_previous_reader_test.go.in",
+        tags = ["manual"],
     )
