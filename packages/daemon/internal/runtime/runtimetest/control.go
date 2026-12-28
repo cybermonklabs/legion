@@ -32,9 +32,11 @@ const staleReportDelay = 20 * time.Millisecond
 var suiteFault = flag.String("runtimetest.fault", "", "runtime suite control fault: unfenced, stale-stop, stale-report or wrong-harness")
 
 // controlMargin puts a control child's deadline this long before the deadline of the test that
-// starts it, so the child gives up, and says why, before that test's wait on it ends. The child
-// cannot take testwait.Remaining as its timeout: under a 60-second test deadline that leaves it
-// less than testwait.Margin, and its first wait gives up at once.
+// starts it. The child cannot take testwait.Remaining as its timeout: under a 60-second test
+// deadline that leaves it less than testwait.Margin, and its first wait gives up at once. A child
+// that hangs in a testwait.Until, Eventually or Context wait gives up, and says why, before the
+// starting test's wait on it ends. One that hangs in a Receive wait, whose margin is a quarter of
+// its timeout, is killed by that wait first: the test still fails, without the child's reason.
 const controlMargin = 5 * time.Second
 
 func controlTimeout(t *testing.T) string {
