@@ -1483,9 +1483,7 @@ func main() {
 		client.Conn.Close()
 		os.Exit(1)
 	}
-	durableCtx, durableCancel := context.WithTimeout(context.Background(), bus.RequestTimeout)
-	asked, unread := ensureClickHouseDurable(durableCtx, logger.Slog(), edge, cfg.HostListener, delivery.holdsConsumerGrant, client)
-	durableCancel()
+	asked, unread := ensureClickHouseDurable(context.Background(), logger.Slog(), edge, cfg.HostListener, delivery.holdsConsumerGrant, client)
 	if asked || unread {
 		client.HoldRetention()
 	}
