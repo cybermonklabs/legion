@@ -1550,6 +1550,10 @@ What the release passes leave, and how each one fails:
   ([Configuration](/legion/dispatch/reference/configuration/)) or give each project an owner,
   then run it again.
 
+Each receipt is keyed by the pass and this build: the stamped commit, or the executable's hash in
+a build that was not stamped. An image rollback leaves the receipts in place, and the table's down
+migration refuses to drop it once it holds a receipt.
+
 Dispatch records each migration it applies: the name and sha256 of the file the version first
 shipped with, which a later edit of the file names in its first `-- replaces:` line, and the sha256
 of the text it applied. Before applying anything, the migration runner compares each recorded
