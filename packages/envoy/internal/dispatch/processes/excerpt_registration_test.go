@@ -14,6 +14,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
+// registrationSchemaCase is one database shape the registration tests run on: a fresh head
+// database, or one that ran main's original column-adding text of the excerpt registration
+// (upgraded) and, where keywordColumn is set, of the keyword registration too.
 type registrationSchemaCase struct {
 	name          string
 	upgraded      bool
@@ -21,12 +24,17 @@ type registrationSchemaCase struct {
 	open          func(t *testing.T) *store.Store
 }
 
+// upgradedSharedPrefixTemplate is this build's migrations from empty through 20261202061244, the
+// schema both upgraded-from-main templates copy, built once per test binary for both.
 var upgradedSharedPrefixTemplate = storetest.Built{
 	Key:   processestest.SharedPrefix20261202061244Key,
 	From:  storetest.Template1,
 	Build: processestest.MigrateThrough20261202061244,
 }
 
+// upgradedFromMain8684184eTemplate and upgradedFromMain8e961bebTemplate are the two
+// upgraded-from-main databases, each a copy of the shared prefix that its Finish brings on. The
+// package's TestMain makes both before the tests (storetest.MainEagerBuilt).
 var (
 	upgradedFromMain8684184eTemplate = storetest.Built{
 		Key:   processestest.UpgradedFromMain8684184eKey,
@@ -70,6 +78,10 @@ func registrationSchemaCases() []registrationSchemaCase {
 	}
 }
 
+// assertSchemaInvariants checks which old columns exist, the original identities where their text
+// ran, the carry's identity, and main's unchanged column values without backfilled registrations.
+// The fixture is unchanged here, before registrations or transitions begin, so these reads share
+// one batch.
 func assertSchemaInvariants(t *testing.T, database *store.Store, sc registrationSchemaCase) {
 	t.Helper()
 	columns := []struct {
@@ -96,6 +108,8 @@ func assertSchemaInvariants(t *testing.T, database *store.Store, sc registration
 		if sc.keywordColumn {
 			batch.Queue(recordedMigrationSQL, processestest.OriginalKeywordMigrationVersion)
 		}
+		// Inspect old values through the row's JSON so this check also runs where the keyword
+		// column does not exist. No serving reader uses either old column.
 		batch.Queue(`
 			select (to_jsonb(p)->>'excerpts_owed_by_document')::boolean,
 				(to_jsonb(p)->>'keyword_spec_vectors')::integer
@@ -176,6 +190,8 @@ func assertSchemaInvariants(t *testing.T, database *store.Store, sc registration
 	}
 }
 
+// insertEarlierBuildProcess inserts a server_processes row as an earlier build writes it (no row
+// in any registration table), with heartbeat_at aged by age before now().
 func insertEarlierBuildProcess(t *testing.T, database *store.Store, age time.Duration) string {
 	t.Helper()
 	var id string
@@ -191,6 +207,7 @@ func insertEarlierBuildProcess(t *testing.T, database *store.Store, age time.Dur
 	return id
 }
 
+// registryRows reports in one read whether the process and each registration table hold id.
 func registryRows(t *testing.T, q store.Queryer, id string) (process, excerpt, keyword, forms, blockSpans bool) {
 	t.Helper()
 	if err := q.QueryRow(context.Background(), `
@@ -205,6 +222,9 @@ func registryRows(t *testing.T, q store.Queryer, id string) (process, excerpt, k
 	return process, excerpt, keyword, forms, blockSpans
 }
 
+// rolledBack runs change in a transaction of database's pool and rolls the transaction back, also
+// when change fails the test. It returns only once the rollback ran, so what the caller reads
+// after it is the committed state.
 func rolledBack(t *testing.T, database *store.Store, change func(tx pgx.Tx)) {
 	t.Helper()
 	ctx := context.Background()
@@ -313,7 +333,11 @@ func TestExcerptRegistrationLiveAndFleetReadOnFreshAndUpgradedSchemas(t *testing
 	}
 }
 
-func TestRegistrationChangesAreAtomic(t *testing.T) {
+// TestRegistrationRollbackKeepsEveryRowAndCommitWritesOrDeletesThemAll checks, on fresh and
+// upgraded schemas, that rolled-back admission, deregistration and prune leave the process's
+// server_processes row and its excerpt, keyword, version forms and block spans rows as they were,
+// and a committed change writes or deletes them all.
+func TestRegistrationRollbackKeepsEveryRowAndCommitWritesOrDeletesThemAll(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 
@@ -347,6 +371,7 @@ func TestRegistrationChangesAreAtomic(t *testing.T) {
 			})
 			requireRows(database.Pool, rolledBackID, "rolled-back admit", false)
 
+			// A held clock keeps heartbeats from racing the aged row below.
 			heldClock := clocktest.New(time.Now())
 			procA := mustRegisterHolding(t, database, "head-a", processestest.MainProcessSigningKey, heldClock)
 			procB := mustRegisterHolding(t, database, "head-b", processestest.MainProcessSigningKey, heldClock)
