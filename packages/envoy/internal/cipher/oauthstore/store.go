@@ -48,9 +48,10 @@ var sweepMaxBatches = 10
 // sweepStatements lists the per-table expiry deletes that Sweep runs before its separate
 // refresh-token pass. Each selects its batch by primary key through 0016's, 0018's, 0021's, 0042's
 // or 0070's *_expires index, 0046's approve_grants_expires or 0052's result_grants_expires, on the
-// predicate it sweeps by, oldest first, so a table of mostly live rows is never read whole. The
-// outer delete repeats the expiry predicate so PostgreSQL tests the updated row's expiry if another
-// transaction renews it while the delete waits for the row lock.
+// predicate it sweeps by, oldest first, so PostgreSQL can read the expired rows from that index
+// rather than a whole table of mostly live rows. The outer delete repeats the expiry predicate so
+// PostgreSQL tests the updated row's expiry if another transaction renews it while the delete
+// waits for the row lock.
 var sweepStatements = []struct{ what, sql string }{
 	{"device codes", `delete from oauth_device_codes where signature in (select signature from oauth_device_codes
 		where expires_at < now() - interval '1 hour' order by expires_at limit $1)
