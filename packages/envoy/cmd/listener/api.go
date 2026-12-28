@@ -1917,9 +1917,10 @@ func adminInterestsHandler(clk clock.Timeouts, registry *store.Registry, session
 // session's last registration name one principal, none equal to none (handoverRefusal): any other
 // claim stands, writes no record, is answered 200 with a warning that no message of that session
 // is handed over, and is logged at INFO naming the role and both sessions. Where the private rule
-// hides the named session from the caller, that warning says that the handover is pending, and the
-// claim sends the claimant the notice of a pending one, as for a session that no store knows
-// (claimHandover); a notice that did not store is answered as a record that did not. A rule the listener
+// hides the named session from the caller, or cannot judge it, that warning says that the handover is
+// pending, and the claim sends the claimant the notice of a pending one, as for a session that no store
+// knows (claimHandover). A notice that did not store is answered as a record that did not, and so is a
+// role too long for the record's subject, whether or not the claim writes one. A rule the listener
 // could not read is answered the same 503 (errHandoverUnjudged), the claim standing. So a session
 // cannot read another principal's messages by naming its session, and an agent session that names
 // a person's session is refused by design. A previous_session_id no session consumer can be named
@@ -2320,7 +2321,7 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 				narrowFormerHolder(ctx, d, logger, body.Role, body.SessionID, tries.replaced)
 			}
 			if handoverErr != nil {
-				logger.Warn("listener role claim landed, but the handover of the session it replaces was not judged or its record did not store; the claim is answered 503 so its client claims again",
+				logger.Warn("listener role claim landed, but the handover of the session it replaces was not judged or its record or its notice did not store; the claim is answered 503 so its client claims again",
 					slog.String("role", body.Role),
 					slog.String("previous_session_id", replaced),
 					slog.String("session_id", body.SessionID),

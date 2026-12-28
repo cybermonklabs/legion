@@ -468,6 +468,17 @@ func TestTheHandoverGateRefusesWhatNoRegistrationAttests(t *testing.T) {
 		writtenByAnEarlierBuild(t, "ses_gate_unit_earlier")
 		refused(t, known, "ses_gate_unit_earlier", "ses_gate_unit_claimant_b", unrecorded("ses_gate_unit_earlier"))
 	})
+	t.Run("case: a hidden session's record names no principal, and the claimant's own side is judged before it", func(t *testing.T) {
+		registerAs(t, known, "service:example-fleet", "ses_gate_unit_claimant_i")
+		writtenByAnEarlierBuild(t, "ses_gate_unit_hidden")
+		why, verdict, err := handoverRefusal(t.Context(), clocktest.Held(), request, known, "ses_gate_unit_hidden", "ses_gate_unit_claimant_i", true)
+		if err != nil || verdict != passRefused || !strings.Contains(why, "ses_gate_unit_claimant_i") {
+			t.Errorf("handoverRefusal = %q, verdict %d, %v; want a refusal (passRefused) for what the claimant registered as", why, verdict, err)
+		}
+		if why, verdict, err := handoverRefusal(t.Context(), clocktest.Held(), request, known, "ses_gate_unit_hidden", "ses_gate_unit_unregistered", true); why != "" || verdict != passRefused || !errors.Is(err, errHandoverUnjudged) {
+			t.Errorf("handoverRefusal = %q, verdict %d, %v; want %v for a claimant with no registration", why, verdict, err, errHandoverUnjudged)
+		}
+	})
 	t.Run("case: a registration as another principal cleared the replaced session's record", func(t *testing.T) {
 		register(t, "ses_gate_unit_claimant_g")
 		registerAs(t, known, "service:example-fleet", "ses_gate_unit_cleared")
