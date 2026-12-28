@@ -26,6 +26,22 @@ import (
 
 const keptExpiryNotices = bus.KeptExpiredSubjectPrefix + ">"
 
+// maxNoticedRoleBytes is the longest role name whose expiry notice recordKeptExpiry handles. A
+// notice's row keys the name: outbox_role_copy_expiries by (event_id, role, keep_attempt), and
+// kept_delivery_expiries by the delivery and the role. A btree entry holds at most 2,704 bytes, the
+// rest of its key included. A refused row fails the transaction that moves the notices' cursor, so
+// it would stop the notices of every role.
+const maxNoticedRoleBytes = 2600
+
+// shortName is name as a log line carries it: whole, or its start where it is too long to read.
+func shortName(name string) string {
+	const most = 300
+	if len(name) <= most {
+		return name
+	}
+	return name[:most] + "…"
+}
+
 func (o *Outbox) readKeptExpiries(ctx context.Context, hold fence) (full, failed bool) {
 	deps, instance, stream := o.deps, o.instance, &o.keptStream
 	if deps.KeptLanes == nil || ctx.Err() != nil || o.pastDeadline(hold) {
@@ -158,6 +174,8 @@ func readExpiryNotice(ctx context.Context, reader KeptLaneReader, stored bus.Sto
 	read.refusal = errors.Join(decodeErr, kindErr)
 	switch {
 	case read.refusal != nil:
+	case len(notice.Role) > maxNoticedRoleBytes:
+		read.refusal = fmt.Errorf("its role's name is %d bytes long, past the %d a notice's rows hold", len(notice.Role), maxNoticedRoleBytes)
 	case !roles.Valid(notice.Role):
 		read.refusal = fmt.Errorf("its role %q is no role name", notice.Role)
 	case stored.Subject != bus.KeptExpiredSubject(notice.Role):
@@ -209,8 +227,8 @@ func recordKeptExpiry(ctx context.Context, deps Deps, instance uuid.UUID, stored
 		}
 		if refusal != nil {
 			slog.Error("dispatch outbox: an expiry notice names no copy this outbox answers for on a role; it is passed over",
-				"sequence", stored.Sequence, "subject", stored.Subject, "event_id", notice.EventID, "role", notice.Role,
-				"copy_sequence", notice.Sequence, "error", refusal)
+				"sequence", stored.Sequence, "subject", shortName(stored.Subject), "event_id", notice.EventID,
+				"source_event_id", notice.SourceEventID, "role", shortName(notice.Role), "copy_sequence", notice.Sequence, "error", refusal)
 		}
 		if _, err := tx.Exec(ctx, `
 			insert into outbox_kept_expiry_cursor (id, sequence, stream_id) values (true, $1, $2)

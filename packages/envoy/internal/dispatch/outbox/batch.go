@@ -19,10 +19,10 @@ import (
 
 // destination is one subject an event is sent to, named by label and id in what a failure reports
 // (`publish route "role:reviewer": …`), since a subject alone does not say which of the event's
-// destinations it was. subject is also what published_destinations records once it is reached. A
-// role route's subject is its role topic and role its role; forward is how the batch reaches the
-// role's holder (resolveRoleHolders), nil for every other destination, which is published to
-// subject itself.
+// destinations it was. subject is also what published_destinations records once it is reached, but
+// for a role's that model.MaxRoleSubjectBytes keeps out of it. A role route's subject is its role
+// topic and role its role; forward is how the batch reaches the role's holder (resolveRoleHolders),
+// nil for every other destination, which is published to subject itself.
 type destination struct {
 	subject string
 	label   string
@@ -43,6 +43,8 @@ type destination struct {
 	// and records nothing.
 	postIntentComment string
 	postIntentTargets []string
+	// Owner subjects and relay intents carry no reason.
+	reason string
 	// followsThread is whether this copy of a comment event goes to a session because it follows
 	// the comment's thread, which the copy says (followerFrame).
 	followsThread bool
@@ -170,8 +172,8 @@ const (
 	// comment whose mention's own intent delivered it to that session (decidePostIntentCopy, D4).
 	// Nothing was offered to NATS, so the event records the subject in neither
 	// published_destinations nor refused_destinations and owes it nothing (settleEvent,
-	// owedKeys): that record is what says a session was sent the event (sessionanswers,
-	// deliveryaudit, deliveredGraph), and this copy was sent to nobody. The chain goes on past
+	// owedKeys): that record is what says a session was sent the event (deliveryaudit,
+	// deliveredGraph), and this copy was sent to nobody. The chain goes on past
 	// it (chainSend.passed).
 	skipped
 	// waiting: the controller feed met no running controller (errNoRunningController), or the batch
@@ -856,7 +858,7 @@ const standInPayloadFieldBytes = 256
 //     with the document's name, not with the comment's body: a new document's slug may run to
 //     maxNewArtifactKeyBytes (api/artifacts.go) and an older one's has no bound.
 //   - named_targets, on an ask.answered, is each agent and role the answer's text names: the
-//     outbox sends the answer to each of them (addAnswerParties), and a named Legion
+//     outbox sends the answer to each of them, and a named Legion
 //     controller's plugin reads it to know the answer is addressed to it (packages/pi-envoy's
 //     controllerInbound), which drops an agent's answer that names it nowhere. It grows by one
 //     route with each party the text names, not with the answer's text, and eight session routes

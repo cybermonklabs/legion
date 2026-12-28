@@ -200,6 +200,9 @@ func TestEachRoleBootsAloneOnItsOwnPoolsAndCallers(t *testing.T) {
 		if want := rolesBootJobs(setting.set); !slices.Equal(gotJobs, want) {
 			t.Errorf("DISPATCH_ROLES=%q jobs %q, want %q", setting.value, gotJobs, want)
 		}
+		if ran, want := p.logged(recipientsCatchUpBootLine), setting.set.Has(roles.API); ran != want {
+			t.Errorf("DISPATCH_ROLES=%q ran the recipients' catch-up pass before serving: %t, want %t", setting.value, ran, want)
+		}
 		id := roleProcessID(t, p)
 		for _, name := range rolePoolNames(t, setting.set, tags[i], id) {
 			allowed[name] = true

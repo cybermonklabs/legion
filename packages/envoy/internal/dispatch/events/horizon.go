@@ -704,21 +704,25 @@ func (h *Horizon) Await(ctx context.Context) (int64, error) {
 
 // AwaitWithin is Await that waits for H only until wait, a context of ctx that ends sooner, ends:
 // where wait ends first with ctx live, it answers H as Safe does, from an observation that starts
-// after that. Whichever observation it answers from, it returns only once the persist write of
-// each observation it started has ended, including one started before wait ended: that write is
-// the call's own, as Safe's and Await's are (observe), and it waits for it on ctx. Once ctx ends,
-// it answers ctx's error at once, whatever either wait found, so a caller that left reads its own
-// cancellation.
-func (h *Horizon) AwaitWithin(ctx, wait context.Context) (int64, error) {
+// after that. proven says which: true where H is Await's, from an observation that started after
+// the call and was proven, so H is at or above every id committed before the call; false where H
+// is Safe's, which can stand below an id committed before the call while an older event writer
+// stays open, and is 0 on a process that has proven no observation yet. Whichever observation it
+// answers from, it returns only once the persist write of each observation it started has ended,
+// including one started before wait ended: that write is the call's own, as Safe's and Await's are
+// (observe), and it waits for it on ctx. Once ctx ends, it answers ctx's error at once, whatever
+// either wait found, so a caller that left reads its own cancellation.
+func (h *Horizon) AwaitWithin(ctx, wait context.Context) (int64, bool, error) {
 	own := &ownRuns{}
 	safe, err := h.awaitOf(wait, own)
+	proven := err == nil
 	if err != nil && ctx.Err() == nil {
 		safe, err = h.safeOf(ctx, own)
 	}
 	if ctx.Err() != nil {
-		return 0, fmt.Errorf("await event horizon: %w", ctx.Err())
+		return 0, false, fmt.Errorf("await event horizon: %w", ctx.Err())
 	}
-	return safe, err
+	return safe, proven, err
 }
 
 // awaitOf is Await, with own holding the observations it starts.
