@@ -1,6 +1,12 @@
 import { afterEach, expect, test } from "bun:test";
-import { InfiniteQueryObserver, type QueryClient, QueryObserver } from "@tanstack/react-query";
-import { waitFor } from "@testing-library/react";
+import {
+  InfiniteQueryObserver,
+  type QueryClient,
+  QueryClientProvider,
+  QueryObserver,
+} from "@tanstack/react-query";
+import { act, renderHook, waitFor } from "@testing-library/react";
+import { createElement, type ReactNode } from "react";
 
 import { referencedByPageAt } from "../../__tests__/graph-fixture";
 import { eventRefreshTargets } from "../../api/event-refresh";
@@ -20,6 +26,7 @@ import {
   referencedByCountQuery,
   referencedByPagesQuery,
   referencedByRead,
+  useReferencedByList,
 } from "./referenced-by-pages";
 
 const stops: (() => void)[] = [];
@@ -122,4 +129,37 @@ test("the owner takes a page read that fails while the Retry of a refresh's fail
   expect(await retried).toBe(false);
   await waitFor(() => expect(reads.offsets()).toEqual([0, 0, 0, 0, 0]));
   expect(list.state()).toMatchObject({ failed: { window: 20 }, pressing: false, window: 20 });
+});
+
+test("a list that Details opens again with the same keeper while its press is out draws the window that press widens", async () => {
+  const reads = stubReads();
+  const client = observed("details", reads);
+  const kept: number[] = [];
+  const reveal = (window: number) => {
+    kept.push(window);
+  };
+  const wrapper = ({ children }: { children: ReactNode }) =>
+    createElement(QueryClientProvider, { client }, children);
+  const mount = () =>
+    renderHook(() => useReferencedByList(REFERENCE, "details", { drawn: 20, reveal }), {
+      wrapper,
+    });
+  const first = mount();
+  await waitFor(() => expect(client.isFetching()).toBe(0));
+
+  const page = reads.hold(20);
+  let pressed = Promise.resolve(false);
+  act(() => {
+    pressed = first.result.current.list.press();
+  });
+  first.unmount();
+  const again = mount();
+  stops.push(again.unmount);
+  expect(again.result.current.state.window).toBe(20);
+
+  await act(async () => page.resolve(referencedByPageAt(ISSUE, LIST, 20)));
+  expect(await pressed).toBe(true);
+  expect(again.result.current.state.window).toBe(40);
+  expect(kept).toEqual([40]);
+  expect(reads.offsets()).toEqual([0, 20]);
 });

@@ -78,11 +78,16 @@ export interface NamedCase {
     | "read again, newer count"
     | "read again, after the end"
     | "read again, during the walk"
+    | "read again, two counts during the walk"
     | "read again, refresh first"
     | "refill"
     | "failed read"
+    | "failed refill, no list open"
+    | "press, reopened"
     | "refresh"
-    | "refresh, Retry";
+    | "refresh, pages evicted"
+    | "refresh, Retry"
+    | "sign-out";
   readonly setup: Setup;
   readonly prefix: readonly string[];
 }
@@ -227,4 +232,72 @@ export const NAMED_CASES: readonly NamedCase[] = [
       "the header, 45 rows counted 46, the server counting 45, window 60, pages evicted"
     ),
   },
+  {
+    group: "failed refill, no list open",
+    name: "the refill's offset-20 read fails after the margin unmounts, and the next open finds that failure",
+    prefix: [
+      "open",
+      "answer page@0",
+      "answer count",
+      "unmount",
+      "fail page@20",
+      "mount",
+      "answer count",
+      "open",
+    ],
+    setup: setupNamed("Details, 65 rows, window 40, pages evicted"),
+  },
+  {
+    group: "failed refill, no list open",
+    name: "the refill's offset-20 read fails after the margin unmounts, and Retry is pressed after the next open",
+    prefix: [
+      "open",
+      "answer page@0",
+      "answer count",
+      "unmount",
+      "fail page@20",
+      "mount",
+      "open",
+      "retry",
+    ],
+    setup: setupNamed("Details, 65 rows, window 40, pages evicted"),
+  },
+  {
+    group: "press, reopened",
+    name: "Details closes and opens again while a press's read is out, and that read answers",
+    prefix: ["press", "close", "open", "answer page@20"],
+    setup: setupNamed("Details, 21 rows, window 20, pages held"),
+  },
+  {
+    group: "read again, two counts during the walk",
+    name: "the count read sent with the read again fails, and before its walk ends a count answers 47 and then one answers 46",
+    prefix: [
+      "press",
+      "answer page@0",
+      "fail count",
+      "add-first",
+      "count-refresh",
+      "answer count",
+      "remove-first",
+      "count-refresh",
+      "answer count",
+      "answer page@20",
+      "answer page@40",
+    ],
+    setup: setupNamed(COUNTED_46),
+  },
+  {
+    group: "sign-out",
+    name: "Details closes while a failed press's Retry is out, the reader signs out, and the next reader opens Details",
+    prefix: ["press", "fail page@20", "retry", "close", "sign-out", "mount", "open"],
+    setup: setupNamed("Details, 21 rows, window 20, pages held"),
+  },
+  ...[DETAILS, HEADER].map((form) => ({
+    group: "refresh, pages evicted" as const,
+    name: "a refresh's read fails over held pages while the list is closed, the pages leave the cache, and the list opens",
+    prefix: ["add-first", "close", "fail page@0", "evict", "open"],
+    setup: setupNamed(
+      `${form === DETAILS ? "Details" : "the header"}, 21 rows, window 20, pages held`
+    ),
+  })),
 ];

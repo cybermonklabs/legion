@@ -1,5 +1,6 @@
 import { jest } from "bun:test";
 import { type InfiniteData, InfiniteQueryObserver, QueryObserver } from "@tanstack/react-query";
+import { removeReaderReads } from "../../api/query-client";
 import { type ReferencedByDrawing, referencedByDrawing } from "./referenced-by-drawing";
 import {
   countKey,
@@ -63,6 +64,7 @@ function checked(drawing: ReferencedByDrawing): ReferencedByDrawing {
 
 interface Margin {
   drawn: number;
+  readonly keep: (window: number) => void;
   readonly unmount: () => void;
 }
 
@@ -82,8 +84,8 @@ class OwnerDriver implements Driver {
   readonly client = newClient();
   readonly reads = stubReads(LIST, { every: true });
   readonly #form: Form;
-  readonly #read: ReferencedByRead;
   readonly #watch = wholeReadWatch(this.client);
+  #read: ReferencedByRead;
   #margin: Margin | undefined;
   #open: OpenList | undefined;
 
@@ -172,9 +174,7 @@ class OwnerDriver implements Driver {
     );
     const stopPages = pages.subscribe(() => undefined);
     const list = this.#form.page
-      ? this.#read.list(margin.drawn, (window) => {
-          margin.drawn = Math.max(REFERENCED_BY_PAGE_ROWS, window);
-        })
+      ? this.#read.list(margin.drawn, margin.keep)
       : this.#read.list(REFERENCED_BY_PAGE_ROWS);
     const close = list.open();
     const stopCount = new QueryObserver(
@@ -205,10 +205,20 @@ class OwnerDriver implements Driver {
 
   mount(): void {
     if (this.#margin !== undefined) return;
-    this.#margin = {
+    this.#read = referencedByRead(this.client, REFERENCE, this.#form.surface);
+    const margin: Margin = {
       drawn: REFERENCED_BY_PAGE_ROWS,
+      keep: (window) => {
+        margin.drawn = Math.max(REFERENCED_BY_PAGE_ROWS, window);
+      },
       unmount: mountReferencedByMargin(this.client, REFERENCE, this.#form.surface),
     };
+    this.#margin = margin;
+  }
+
+  signOut(): void {
+    removeReaderReads(this.client);
+    this.unmount();
   }
 
   press(): void {
