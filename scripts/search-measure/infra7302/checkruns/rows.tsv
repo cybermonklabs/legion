@@ -1,0 +1,2 @@
+cb-degraded/tests/a-settle-drops-cause.patch	TestEachDegradedReasonAndCauseIsOnTheRecordAndTheCounter/(slots_busy|embedding_fails|embedding_timeout|no_embedder)$	4	_test[.]go:[0-9]+: the record holds degraded "[^"]+", cause "" and status "ok", want "[^"]+", "[^"]+" and ok
+cb-degraded/tests/n-cancel-counted.patch	TestEachDegradedReasonAndCauseIsOnTheRecordAndTheCounter/embedding_canceled$	1	_test[.]go:[0-9]+: the counter envoy_dispatch_search_degraded_total[{]reason="embedder_unavailable",cause="embed_cancelled"[}] rose by 1, want 0
