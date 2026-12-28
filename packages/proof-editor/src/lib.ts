@@ -145,6 +145,8 @@ import {
   configureDispatchLinks,
   dispatchMarkPlugins,
   frontmatterSchema,
+  linkedImagePastePlugin,
+  linkedImageSchemas,
   milkdownRemarkPlugins,
   proofMarkPlugins,
   sublistOnMarkerLineSchema,
@@ -229,7 +231,7 @@ export type {
   RecordMarkPlacement,
   SelectionBarActionKind,
 } from "./dispatch-marks";
-export { DOMSerializer, type ProseMirrorNode } from "./display";
+export { DOMSerializer, linkedImageAnchor, type ProseMirrorNode } from "./display";
 export type {
   BlockMark,
   BlockWidget,
@@ -527,6 +529,7 @@ async function theConstruction(
     .config(nord)
     .use(linkSchema)
     .use(commonmarkPreset)
+    .use(linkedImageSchemas)
     .use(clipboardPastePlugin)
     .use(gfmPreset)
     .use(
@@ -554,6 +557,7 @@ async function theConstruction(
     .use(collab)
     .use(cursor)
     .use(clipboard)
+    .use(linkedImagePastePlugin)
     .use(proofMarkPlugins)
     .use(dispatchMarkPlugins)
     .use(heatmapCtx)

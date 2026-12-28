@@ -23,6 +23,7 @@ import {
   type RowWriter,
   sameBytes,
 } from "./pending-rows";
+import { FRAGMENT_NAME } from "./roots";
 import { changesOnlyDerived, readField } from "./sync-wire";
 
 declare global {
@@ -120,6 +121,40 @@ const CARRIED = Symbol("recovery kept in memory");
 
 function keyText(key: PendingKey): string {
   return `${key[1]}:${key[2]}`;
+}
+
+const PICTURE_ATTRIBUTES = ["src", "alt", "title"] as const;
+
+function pictureOf(image: Y.XmlElement): string {
+  return JSON.stringify(PICTURE_ATTRIBUTES.map((name) => image.getAttribute(name) ?? null));
+}
+
+function linkedImages(scratch: Y.Doc): Map<Y.XmlElement, string> {
+  const linked = new Map<Y.XmlElement, string>();
+  const walk = (parent: Y.XmlFragment | Y.XmlElement) => {
+    for (const child of parent.toArray()) {
+      if (!(child instanceof Y.XmlElement)) {
+        continue;
+      }
+      if (child.nodeName === "image" && child.getAttribute("link")) {
+        linked.set(child, pictureOf(child));
+      }
+      walk(child);
+    }
+  };
+  walk(scratch.getXmlFragment(FRAGMENT_NAME));
+  return linked;
+}
+
+// An editor built before linked images deletes `link` from each picture it writes again, and
+// changes nothing else of it.
+function removesALinkAlone(linked: Map<Y.XmlElement, string>): boolean {
+  for (const [image, picture] of linked) {
+    if (!image._item?.deleted && !image.getAttribute("link") && pictureOf(image) === picture) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function isEditorRepair(origin: unknown, transaction: Y.Transaction): boolean {
@@ -828,7 +863,8 @@ export function startPendingSync({
             scratch = scratchOf(doc);
           }
           ordinary += 1;
-          if (addsParking(scratch, row.update)) {
+          const linked = linkedImages(scratch);
+          if (addsParking(scratch, row.update) || removesALinkAlone(linked)) {
             parked.push(row.key);
             scratch = scratchOf(doc);
             continue;

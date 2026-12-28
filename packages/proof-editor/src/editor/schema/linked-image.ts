@@ -1,0 +1,243 @@
+import {
+  type Attrs,
+  Fragment,
+  type MarkType,
+  type NodeType,
+  type Node as ProseMirrorNode,
+  type Schema,
+  Slice,
+} from "@milkdown/kit/prose/model";
+import type { MarkSchema, NodeSchema } from "@milkdown/kit/transformer";
+import type { Options as RemarkStringifyOptions } from "remark-stringify";
+import type { Processor } from "unified";
+import { dispatchHrefAttribute } from "../../dispatch-links";
+import { sanitizeLinkHref } from "./headless-schemas";
+
+type MdastNode = {
+  type: string;
+  url?: string;
+  title?: string | null;
+  children?: MdastNode[];
+  data?: object;
+  position?: unknown;
+};
+
+interface LinkedImageData {
+  link?: string;
+  linkTitle?: string | null;
+}
+
+function asLinkedImage(node: MdastNode): MdastNode | undefined {
+  if (node.type !== "link" || !node.url || node.children?.length !== 1) return undefined;
+  const [image] = node.children;
+  if (image.type !== "image") return undefined;
+  const data: LinkedImageData = { link: node.url, linkTitle: node.title };
+  return { ...image, data: { ...image.data, ...data }, position: node.position ?? image.position };
+}
+
+function readLinkedImages(node: MdastNode): void {
+  const children = node.children;
+  if (children === undefined) return;
+  for (let index = 0; index < children.length; index += 1) {
+    const image = asLinkedImage(children[index]);
+    if (image === undefined) readLinkedImages(children[index]);
+    else children[index] = image;
+  }
+}
+
+const LINE_ENDS_TITLED_LINK = "linkedImageLink";
+
+type Handle = NonNullable<NonNullable<RemarkStringifyOptions["handlers"]>["link"]>;
+
+const writeLineEndsTitledLink: Handle = (node: MdastNode, parent, state, info) => {
+  const [link] = node.children ?? [];
+  if (link?.type !== "link") {
+    throw new Error(`a ${LINE_ENDS_TITLED_LINK} holds no link`);
+  }
+  const written = state.handle({ ...link, title: "t" }, parent, state, info);
+  const quote = written.at(-2) ?? "";
+  if (!written.endsWith(`${quote}t${quote})`)) {
+    throw new Error(`a linked image's link written as ${written} does not end in its title`);
+  }
+  const value = written.slice(0, -3);
+  const exitLink = state.enter("link");
+  const exitTitle = state.enter(quote === "'" ? "titleApostrophe" : "titleQuote");
+  const runs = (link.title ?? "").split(/([\n\r])/);
+  for (const [index, run] of runs.entries()) {
+    if (index % 2 === 1) {
+      runs[index] = run === "\n" ? "&#10;" : "&#13;";
+    } else {
+      runs[index] = state.safe(run, {
+        after: index + 1 < runs.length ? "&" : quote,
+        before: index === 0 ? quote : ";",
+      });
+    }
+  }
+  exitTitle();
+  exitLink();
+  return `${value}${runs.join("")}${quote})`;
+};
+
+const linkedImageToMarkdown = {
+  handlers: {
+    [LINE_ENDS_TITLED_LINK]: Object.assign(writeLineEndsTitledLink, { peek: () => "[" }),
+  },
+} as RemarkStringifyOptions;
+
+export function remarkLinkedImages(this: Processor) {
+  const data = this.data();
+  data.toMarkdownExtensions = [...(data.toMarkdownExtensions ?? []), linkedImageToMarkdown];
+  return (tree: MdastNode) => {
+    readLinkedImages(tree);
+  };
+}
+
+function linksOnePicture(element: Element): boolean {
+  const only = element.firstChild;
+  return (
+    element.nodeName === "A" &&
+    element.hasAttribute("href") &&
+    element.childNodes.length === 1 &&
+    only?.nodeName === "IMG" &&
+    (only as Element).hasAttribute("src")
+  );
+}
+
+function pictureLink(picture: HTMLElement): LinkedImageData {
+  const own = picture.getAttribute("data-link");
+  const anchor = picture.parentElement;
+  const read =
+    own !== null
+      ? { link: own, linkTitle: picture.getAttribute("data-link-title") || null }
+      : anchor !== null && linksOnePicture(anchor)
+        ? {
+            link: anchor.getAttribute("href") ?? "",
+            linkTitle: anchor.getAttribute("title") || null,
+          }
+        : undefined;
+  return read?.link ? read : {};
+}
+
+export function linkedImageAnchor(
+  image: ProseMirrorNode
+): Readonly<Record<string, string | null>> | undefined {
+  const { link, linkTitle } = image.attrs;
+  if (!link) return undefined;
+  const href = sanitizeLinkHref(link);
+  const dispatch = dispatchHrefAttribute(link);
+  if (href === "" && !("data-dispatch-href" in dispatch)) return undefined;
+  return { href, title: linkTitle || null, ...dispatch };
+}
+
+export function linkedImageNodeSpec(
+  image: NodeSchema,
+  attrsOf: (node: ProseMirrorNode) => Attrs = () => ({})
+): NodeSchema {
+  return {
+    ...image,
+    attrs: {
+      ...image.attrs,
+      link: { default: null, validate: "string|null" },
+      linkTitle: { default: null, validate: "string|null" },
+    },
+    parseDOM: image.parseDOM?.map((rule) => ({
+      ...rule,
+      getAttrs: (picture: HTMLElement) => {
+        const attrs = rule.getAttrs === undefined ? {} : rule.getAttrs(picture);
+        return attrs === false ? false : { ...attrs, ...pictureLink(picture) };
+      },
+    })),
+    toDOM: (node) => {
+      const { src, alt, title, link, linkTitle } = node.attrs;
+      const picture = [
+        "img",
+        {
+          ...attrsOf(node),
+          src,
+          alt,
+          title,
+          "data-link": link || null,
+          "data-link-title": (link && linkTitle) || null,
+        },
+      ] as const;
+      const anchor = linkedImageAnchor(node);
+      return anchor === undefined ? picture : ["a", anchor, picture];
+    },
+    parseMarkdown: {
+      match: image.parseMarkdown.match,
+      runner: (state, node, type) => {
+        const { link, linkTitle } = (node.data ?? {}) as LinkedImageData;
+        state.addNode(type, {
+          src: node.url,
+          alt: node.alt,
+          title: node.title,
+          link: link || null,
+          linkTitle: linkTitle || null,
+        });
+      },
+    },
+    toMarkdown: {
+      match: image.toMarkdown.match,
+      runner: (state, node) => {
+        const { link, linkTitle } = node.attrs;
+        if (!link) {
+          image.toMarkdown.runner(state, node);
+          return;
+        }
+        const lineEnds = /[\n\r]/.test(linkTitle ?? "");
+        if (lineEnds) state.openNode(LINE_ENDS_TITLED_LINK);
+        state.openNode(
+          "link",
+          undefined,
+          linkTitle ? { url: link, title: linkTitle } : { url: link }
+        );
+        image.toMarkdown.runner(state, node);
+        state.closeNode();
+        if (lineEnds) state.closeNode();
+      },
+    },
+  };
+}
+
+export function linkedImageLinkSpec(link: MarkSchema): MarkSchema {
+  return {
+    ...link,
+    parseDOM: link.parseDOM?.map((rule) =>
+      "tag" in rule && rule.tag === "a[href]"
+        ? {
+            ...rule,
+            getAttrs: (anchor: HTMLElement) =>
+              linksOnePicture(anchor) ? false : (rule.getAttrs?.(anchor) ?? null),
+          }
+        : rule
+    ),
+  };
+}
+
+function imagesWithoutLinkMarks(fragment: Fragment, image: NodeType, link: MarkType): Fragment {
+  let children: ProseMirrorNode[] | null = null;
+  for (let index = 0; index < fragment.childCount; index += 1) {
+    const child = fragment.child(index);
+    let next = child;
+    if (child.type === image) {
+      if (link.isInSet(child.marks)) next = child.mark(link.removeFromSet(child.marks));
+    } else if (child.childCount > 0) {
+      const content = imagesWithoutLinkMarks(child.content, image, link);
+      if (content !== child.content) next = child.copy(content);
+    }
+    if (next !== child && children === null) {
+      children = [];
+      for (let earlier = 0; earlier < index; earlier += 1) children.push(fragment.child(earlier));
+    }
+    children?.push(next);
+  }
+  return children === null ? fragment : Fragment.fromArray(children);
+}
+
+export function withoutImageLinkMarks(slice: Slice, schema: Schema): Slice {
+  const { image } = schema.nodes;
+  const { link } = schema.marks;
+  if (image === undefined || link === undefined) return slice;
+  const content = imagesWithoutLinkMarks(slice.content, image, link);
+  return content === slice.content ? slice : new Slice(content, slice.openStart, slice.openEnd);
+}
