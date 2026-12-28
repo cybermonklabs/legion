@@ -7,9 +7,8 @@ body: |-
   The usage of `natstail` says that `NATS_URLS` overrides `envoy.natsUrls`, which service token or
   Google identity token it connects with, and which of those variables conflict.
   `ENVOY_SESSION_GONE_HORIZON` says that Dispatch keeps a gone holder's event for the role's next
-  holder. `DISPATCH_TEST_DELIVERY_RECONCILE_PASS_DEADLINE` ends a test's CI-results
-  repair, not its whole pass. The help of `redeliver-webhooks --dry-run` says that a dry run still
-  opens the redelivery bucket and records GitHub's rate limits.
+  holder. The help of `redeliver-webhooks --dry-run` says that a dry run still opens the redelivery
+  bucket and records GitHub's rate limits.
 time: 2026-12-28T18:01:00Z
 custom:
     Issue: INFRA-7393
