@@ -13,6 +13,8 @@ body: |-
   service and a GCP hub therefore refuse every user but a daemon the calls on that consumer. The
   denies are part of a hub's rendered configuration: at its next envoy-infra pin move a VM hub that
   sets `protectedConsumers` replaces its VM once, and a clustered hub reloads its users.
+  `natsgrant.DaemonConsumers` lists the consumer with its one filter, so the scoped grant of a
+  `daemon/-/-` entry holds it: move the broker to this release before a daemon on such an entry.
 time: 2026-12-12T20:29:03Z
 custom:
     Issue: pr9239

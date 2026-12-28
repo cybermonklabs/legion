@@ -10,6 +10,8 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/natsgrant"
 
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -18,17 +20,18 @@ type silentStream struct {
 	jetstream.Stream
 	asked, moved              chan struct{}
 	stored                    *jetstream.ConsumerInfo
+	answeredGets              int
 	silentGets, silentUpdates int
 	updateLands               bool
 	gets, updates             int
 }
 
-func (s *silentStream) Consumer(ctx context.Context, _ string) (jetstream.Consumer, error) {
+func (s *silentStream) Consumer(ctx context.Context, name string) (jetstream.Consumer, error) {
 	s.gets++
-	if s.gets <= s.silentGets {
+	if s.gets > s.answeredGets && s.gets <= s.answeredGets+s.silentGets {
 		return nil, s.noAnswer(ctx)
 	}
-	if s.stored == nil {
+	if s.stored == nil || s.stored.Config.Durable != name {
 		return nil, jetstream.ErrConsumerNotFound
 	}
 	return infoConsumer{info: s.stored}, nil
@@ -62,12 +65,17 @@ type opened struct {
 
 func openThroughSilence(t *testing.T, ctx context.Context, clk *clocktest.Fake, stream *silentStream, config jetstream.ConsumerConfig, unanswered int) opened {
 	t.Helper()
-	stream.asked, stream.moved = make(chan struct{}), make(chan struct{})
-	done := make(chan opened, 1)
-	go func() {
+	return throughSilence(t, clk, stream, unanswered, func() opened {
 		consumer, err := openConsumer(ctx, nil, stream, nil, ConsumerSpec{Clock: clk}, nil, config, false)
-		done <- opened{consumer, err}
-	}()
+		return opened{consumer, err}
+	})
+}
+
+func throughSilence[T any](t *testing.T, clk *clocktest.Fake, stream *silentStream, unanswered int, call func() T) T {
+	t.Helper()
+	stream.asked, stream.moved = make(chan struct{}), make(chan struct{})
+	done := make(chan T, 1)
+	go func() { done <- call() }()
 	for range unanswered {
 		testwait.Receive(t, "a request that gets no answer", stream.asked)
 		clk.Advance(jetStreamTry)
@@ -123,6 +131,37 @@ func TestADurablesOpenAsksAgainAfterATryThatGetsNoAnswer(t *testing.T) {
 			}
 			if stream.gets != row.wantGets || stream.updates != row.wantUpdates {
 				t.Errorf("the open read the consumer %d times and updated it %d times, want %d and %d", stream.gets, stream.updates, row.wantGets, row.wantUpdates)
+			}
+		})
+	}
+}
+
+// A scoped daemon's open reads the lane itself and the consumer the lane starts after, and each of
+// those reads is asked again as the open's others are.
+func TestAScopedLanesSeedAsksAgainAfterAReadThatGetsNoAnswer(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name         string
+		answeredGets int
+	}{
+		{name: "the read of the lane"},
+		{name: "the read of the consumer it starts after", answeredGets: 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			clk := clocktest.New(time.Now())
+			before := natsgrant.DaemonConsumer{Name: WakeConsumerName("P"), Filter: legionWakeSubject}
+			stream := &silentStream{answeredGets: row.answeredGets, silentGets: 1, stored: &jetstream.ConsumerInfo{
+				Config: jetstream.ConsumerConfig{Durable: before.Name}, AckFloor: jetstream.SequenceInfo{Stream: 41}}}
+			consumers := &Consumers{spec: ConsumerSpec{Clock: clk, Names: consumernames.ModeFixed}, names: &fixedNaming{stream: stream}}
+			config := jetstream.ConsumerConfig{Durable: consumernames.DaemonConsumerName("P", consumernames.DaemonPrivateWake)}
+			step, cancel := clock.WithShownTimeout(clk, context.Background(), 30*time.Second)
+			defer cancel()
+			if err := throughSilence(t, clk, stream, 1, func() error { return consumers.seedScopedLane(step, &config, before) }); err != nil {
+				t.Fatalf("the seed = %v, want the lane's start once a later try is answered", err)
+			}
+			if config.DeliverPolicy != jetstream.DeliverByStartSequencePolicy || config.OptStartSeq != 42 || stream.gets != 3 {
+				t.Errorf("the lane starts by policy %v at %d after %d reads, want at sequence 42 after 3", config.DeliverPolicy, config.OptStartSeq, stream.gets)
 			}
 		})
 	}
