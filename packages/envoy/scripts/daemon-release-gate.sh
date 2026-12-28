@@ -833,7 +833,7 @@ running_images() {
     running_error="cannot list its pods: $(first_line "$work/err")"
     return 1
   fi
-  if ! jq -r --arg reference "$image_reference" '
+  if ! jq -er --arg reference "$image_reference" '
       [.items[] | select(.status.phase != "Succeeded" and .status.phase != "Failed")]
       | if length == 0 then "UNREAD\tno pod of it runs" else .[]
         | .metadata.name as $pod | (.status.containerStatuses // []) as $containers
@@ -842,7 +842,7 @@ running_images() {
           elif $containers[0].imageID | test($reference) and test("@sha256:[0-9a-f]{64}$") then "IMAGE\t\($containers[0].imageID)"
           else "UNREAD\tits pod \($pod) names no image digest" end
         end' "$work/pods.json" >"$work/running" 2>"$work/err"; then
-    running_error="cannot read its pods: $(first_line "$work/err")"
+    running_error="cannot read its pods: $([ -s "$work/err" ] && first_line "$work/err" || printf 'kubectl listed nothing')"
     return 1
   fi
   sort -u -o "$work/running" "$work/running"

@@ -20,6 +20,10 @@ COMMAND_TIMEOUT = 4
 ACK_TIMEOUT = 15
 
 
+class CheckFailed(Exception):
+    pass
+
+
 class Unreadable(Exception):
     pass
 
@@ -78,11 +82,12 @@ def request(args, env, options, subject, body='', *, timeout=COMMAND_TIMEOUT):
     return reply
 
 
-def refused(args, env, subject, action, argv):
-    result = run(args, env, argv)
+def refused(args, env, options, subject, action, argv):
+    result = run(args, env, [*options, *argv])
     stderr = result.stderr if isinstance(result.stderr, str) else result.stderr.decode(errors='replace')
     if f'Permissions Violation for {action} to "{subject}"'.casefold() not in stderr.casefold():
-        raise ValueError(f'no broker permission refusal for {action} to {subject}')
+        request(args, env, options, API + 'STREAM.INFO.' + STREAM)
+        raise CheckFailed(f'no broker permission refusal for {action} to {subject}')
 
 
 def applied(args, event, *, timeout=COMMAND_TIMEOUT):
@@ -116,7 +121,7 @@ def publish_wake(args, env, admin, subject, event):
     reply = request(args, env, admin, subject, body)
     seq = reply.get('seq')
     if reply.get('stream') != STREAM or type(seq) is not int or seq <= 0 or reply.get('duplicate'):
-        raise ValueError('the scratch notification stream did not store the proof wake')
+        raise CheckFailed('the scratch notification stream did not store the proof wake')
     return seq
 
 
@@ -144,9 +149,9 @@ def prove(args):
     prefix = inbox(args.account)
     if (daemon[0].get('authorized_user') != 'daemon/' + args.account
             or (daemon[0].get('account') or '$G') != args.nats_account):
-        raise ValueError('the requested daemon release is not running with its own service identity on the scratch hub')
+        raise CheckFailed('the requested daemon release is not running with its own service identity on the scratch hub')
     if not any(sub.startswith(prefix + '.') for sub in daemon[0].get('subscriptions_list', [])):
-        raise ValueError('the daemon did not subscribe for replies under its scoped inbox')
+        raise CheckFailed('the daemon did not subscribe for replies under its scoped inbox')
 
     env = {'PATH': os.environ['PATH']} if 'PATH' in os.environ else {}
     admin = ['--nkey', str(args.scratch_admin_seed)]
@@ -162,35 +167,35 @@ def prove(args):
     peer = wake(args.peer, args.peer_private)
     info = request(args, env, admin, API + 'STREAM.INFO.' + STREAM)
     if info.get('state', {}).get('messages') != 0:
-        raise ValueError('use a new scratch notification stream, with no messages from another run')
+        raise CheckFailed('use a new scratch notification stream, with no messages from another run')
     consumer = API + 'CONSUMER.INFO.' + STREAM + '.' + args.consumer
     config = request(args, env, admin, consumer).get('config', {})
     if config.get('filter_subject') != own or config.get('ack_policy') != 'explicit':
-        raise ValueError('the project wake consumer needs its own filter and explicit acknowledgements')
+        raise CheckFailed('the project wake consumer needs its own filter and explicit acknowledgements')
     ack = f'$JS.ACK.{STREAM}.{args.consumer}.1.1.1.0.0'
-    refused(args, env, ack, 'Publish', [*admin, 'request', '--raw', ack, '+ACK'])
+    refused(args, env, admin, ack, 'Publish', ['request', '--raw', ack, '+ACK'])
     event = 'scoped-proof-' + uuid.uuid4().hex
     if applied(args, event):
-        raise ValueError('the candidate scratch database already contains the proof event')
+        raise CheckFailed('the candidate scratch database already contains the proof event')
     peer_event = 'scoped-proof-' + uuid.uuid4().hex
     peer_seq = publish_wake(args, env, admin, peer, peer_event)
     seq = publish_wake(args, env, admin, own, event)
     stored = API + 'DIRECT.GET.' + STREAM + '.' + peer
     if request(args, env, admin, stored).get('event_id') != peer_event:
-        raise ValueError('the scratch admin could not read the stored foreign wake through the same API')
+        raise CheckFailed('the scratch admin could not read the stored foreign wake through the same API')
     foreign_reply = '_INBOX.scoped-proof-peer.' + uuid.uuid4().hex
-    refused(args, daemon_env, stored, 'Publish', [*own_inbox, 'request', '--raw', stored, ''])
+    refused(args, daemon_env, own_inbox, stored, 'Publish', ['request', '--raw', stored, ''])
     unrestricted_get = API + 'STREAM.MSG.GET.' + STREAM
-    refused(args, daemon_env, unrestricted_get, 'Publish',
-            [*own_inbox, 'request', '--raw', unrestricted_get, json.dumps({'seq': peer_seq})])
+    refused(args, daemon_env, own_inbox, unrestricted_get, 'Publish',
+            ['request', '--raw', unrestricted_get, json.dumps({'seq': peer_seq})])
     peer_name = f'legion-go-{args.peer}-wake-project'
     peer_create = API + f'CONSUMER.CREATE.{STREAM}.{peer_name}.{peer}'
     peer_config = json.dumps({'stream_name': STREAM, 'config': {
         'durable_name': peer_name, 'filter_subject': peer, 'ack_policy': 'explicit'}})
-    refused(args, daemon_env, peer_create, 'Publish',
-            [*own_inbox, 'request', '--raw', peer_create, peer_config])
-    refused(args, daemon_env, foreign_reply, 'Subscription',
-            [*own_inbox, 'subscribe', '--count', '1', '--wait', '2s', foreign_reply])
+    refused(args, daemon_env, own_inbox, peer_create, 'Publish',
+            ['request', '--raw', peer_create, peer_config])
+    refused(args, daemon_env, own_inbox, foreign_reply, 'Subscription',
+            ['subscribe', '--count', '1', '--wait', '2s', foreign_reply])
     deadline = time.monotonic() + ACK_TIMEOUT
     floor, recorded = 0, False
     while (remaining := deadline - time.monotonic()) > 0:
@@ -198,7 +203,7 @@ def prove(args):
             floor = request(args, env, admin, consumer, timeout=min(COMMAND_TIMEOUT, remaining)).get(
                 'ack_floor', {}).get('stream_seq', 0)
             if floor > seq:
-                raise ValueError('unexpected traffic moved the scratch consumer past the proof wake')
+                raise CheckFailed('unexpected traffic moved the scratch consumer past the proof wake')
             if not recorded and (remaining := deadline - time.monotonic()) > 0:
                 recorded = applied(args, event, timeout=min(COMMAND_TIMEOUT, remaining))
         except TimeoutError:
@@ -209,9 +214,9 @@ def prove(args):
             break
         time.sleep(min(0.1, max(0, deadline - time.monotonic())))
     if floor != seq:
-        raise ValueError('the broker did not acknowledge the proof wake on the project consumer')
+        raise CheckFailed('the broker did not acknowledge the proof wake on the project consumer')
     if not recorded:
-        raise ValueError('the candidate scratch database did not record the proof wake applied by the release')
+        raise CheckFailed('the candidate scratch database did not record the proof wake applied by the release')
     print(json.dumps({'verdict': 'pass', 'project': args.project, 'revision': args.revision,
                       'account': args.account, 'wake_acknowledged_through': seq,
                       'wake_applied_event_id': event,
@@ -253,11 +258,11 @@ def main():
         parser.error(str(err))
     try:
         prove(args)
-    except ValueError as err:
+    except CheckFailed as err:
         print(f'scoped daemon proof failed: {err}', file=sys.stderr)
         return 1
-    except (Unreadable, OSError, TypeError, KeyError) as err:
-        print(f'UNKNOWN: the scoped daemon proof could not read the candidate or its scratch data: {err}', file=sys.stderr)
+    except Exception as err:
+        print(f'UNKNOWN: the scoped daemon proof could not read the candidate or its scratch data: {err!r}', file=sys.stderr)
         return 3
     return 0
 

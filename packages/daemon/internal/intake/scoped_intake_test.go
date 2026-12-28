@@ -659,7 +659,7 @@ func TestScopedDaemonPrivateLanesStartAfterTheirLegacyFloors(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // The probe reads have short wall-clock bounds.
+//nolint:paralleltest // its second read opens a probe under the name of the first and waits for that one to expire inside scopedProbeReadBound, 2 s, a wall-clock bound the load of tests beside it can cross.
 func TestAScopedDispatchPositionIsHeldByTheFirstOpenMessageOfItsLanes(t *testing.T) {
 	ctx := testwait.Context(t)
 	spec := consumerSpec(&lockedBuffer{})
@@ -737,8 +737,8 @@ func TestAScopedDispatchPositionIsHeldByTheFirstOpenMessageOfItsLanes(t *testing
 	})
 }
 
+//nolint:paralleltest // its second read opens a probe under the name of the first and waits for that one to expire inside scopedProbeReadBound, 2 s, a wall-clock bound the load of tests beside it can cross.
 func TestAScopedDispatchPositionIsHeldByAnEventThatTheServerHasNotCounted(t *testing.T) {
-	t.Parallel()
 	ctx := testwait.Context(t)
 	served := testnats.JetStream(t)
 	stream := testnats.CreateStream(t, served, jetstream.StreamConfig{Name: notificationStream, Subjects: []string{"notifications.>", "private.*.notifications.>"}})

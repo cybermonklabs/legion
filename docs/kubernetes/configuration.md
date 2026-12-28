@@ -657,8 +657,8 @@ For a project-scoped grant, use `daemon/-/-=system:serviceaccount:<namespace>:<n
 The broker takes the projects from the account's token-exchange entry, the same entry that scopes its Dispatch token.
 Keep the broker entry at `*` while enabling `scoped_nats_intake` on the daemon release.
 Once it runs with the new calls, switch the broker entry to `-` and restart the daemon to replace its existing grants.
-Then list the stream's consumers named `legion-go-<KEY>-*` with their filters, as a NATS user that may read them (`nats consumer report ENVOY_NOTIFICATIONS`, then `nats consumer info`).
-Each filter must be the one that `DaemonConsumers` in `packages/envoy/natsgrant/daemon.go` gives that name:
+Then list the stream's consumers named `legion-go-<KEY>-*` and `legion-go-<token>-answers`, `<token>` the key's letters and digits in lower case, with their filters, as a NATS user that may read them (`nats consumer report ENVOY_NOTIFICATIONS`, then `nats consumer info`).
+Each filter must be one of those that `DaemonConsumers` in `packages/envoy/natsgrant/daemon.go` gives that name:
 the scoped grant fixes the filter of each consumer that the daemon creates, but one that the wide grant made with another project's filter keeps it, and the daemon may pull it.
 For rollback, restore the broker entry to `*` and reconnect the daemon before disabling `scoped_nats_intake`.
 Before disabling scoped intake, stop new events on the lanes the old client does not read and let the scoped daemon finish those lanes.

@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import socketserver
 import subprocess
 import sys
 import tarfile
@@ -473,6 +474,13 @@ cat "$(dirname "$0")/$answer.json"
                 self.assertIn("PASS: EXAMPLE pins abcdef0", result.stdout)
                 self.assertIn("UNKNOWN: EXAMPLE (example/example-daemon in example-cluster): ", result.stdout)
 
+        with self.subTest(name="an empty answer"):
+            self.running(IMAGE)
+            (self.scratch / "pods.json").write_text("", encoding="utf-8")
+            result = self.run_project()
+            self.verdict(result, 3, "UNKNOWN")
+            self.assertIn("cannot read its pods", result.stdout)
+
     def test_a_project_is_unknown_without_an_entry_of_its_own(self):
         self.running(IMAGE)
         for entries in ((), ({"key": "OTHER", "image": IMAGE},), ({"key": "EXAMPLE", "replicas": 0},)):
@@ -539,13 +547,17 @@ class ScopedDaemonProofTest(unittest.TestCase):
         nats = self.scratch / "nats"
         nats.write_text("""#!/usr/bin/env bash
 case "$*" in
-    *'$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS'*) echo '{"state":{"messages":0}}' ;;
+    *'$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS'*) [ ! -e "$0.lost" ] && echo '{"state":{"messages":0}}' ;;
     *'$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-wake-project'*)
         echo '{"config":{"filter_subject":"notifications.legion.example.wake","ack_policy":"explicit"}}' ;;
-    *) echo 'nats: Permissions Violation for Publish to "$JS.ACK.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-wake-project.1.1.1.0.0"' >&2; exit 1 ;;
+    *) . "$0.ack" ;;
 esac
 """, encoding="utf-8")
         nats.chmod(0o755)
+        self.acknowledge("""echo 'nats: Permissions Violation for Publish to "$JS.ACK.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-wake-project.1.1.1.0.0"' >&2; exit 1""")
+
+    def acknowledge(self, answer):
+        (self.scratch / "nats.ack").write_text(answer, encoding="utf-8")
 
     def prove(self, *connections, **override):
         answers = {"/varz": {"server_name": "legion-scoped-proof-example", "port": 4222},
@@ -594,6 +606,26 @@ esac
         result = self.prove(self.daemon(self.inbox))
         self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
         self.assertIn("scratch database", result.stderr)
+
+    def test_a_monitor_that_speaks_no_http_is_unknown(self):
+        class Hub(socketserver.BaseRequestHandler):
+            def handle(self):
+                self.request.sendall(b"INFO {}\r\n")
+
+        server = socketserver.TCPServer(("127.0.0.1", 0), Hub)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        result = self.prove(monitor=f"http://127.0.0.1:{server.server_address[1]}")
+        self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+        self.assertIn("UNKNOWN", result.stderr)
+
+    def test_a_missing_refusal_fails_only_on_a_hub_that_still_answers(self):
+        for answer, code in (("echo +OK", 1), ('touch "$0.lost"; exit 1', 3)):
+            with self.subTest(answer=answer):
+                self.acknowledge(answer)
+                result = self.prove(self.daemon(self.inbox))
+                self.assertEqual(result.returncode, code, result.stdout + result.stderr)
 
     def test_the_old_client_control_fails(self):
         result = self.prove(self.daemon("_INBOX.abcdefghijklmnopqrstuv.*"))
