@@ -1153,8 +1153,11 @@ value, owner, tier, `requesters` and `max-grant`, so a session gets the same ans
 names, and the source stays served by its own name. With `"replacesSource": true` the alias takes
 its source's name instead: the source is no longer served by its own name, only by the names of its
 aliases. A request of the old name is refused with HTTP 403 `SERVED_ONLY_AS_PROFILES`, whose
-message names the aliases to ask for, and a grant of the old name releases nothing. The old name
-stays unserved while the load refuses the alias, for its name or for any other fault. The release
+message names the aliases to ask for, or says that the load refuses each of them, and a grant of
+the old name releases nothing. When the load withholds every alias of the source for its name, as
+once a GitHub App of the alias's name is stored, the old name answers HTTP 400 `UNKNOWN_SECRET`,
+as an unknown name does. The old name stays unserved while the load refuses the alias, unless a
+profile of that name holds it: that profile serves the name, and the alias is refused. The release
 still reads the source's stored value and mints under the source's name, so a Slack login keeps its
 one refresh chain. This renames a login for every caller without moving its stored secret: stage
 the alias without the flag, move the callers, then set it. Setting the flag is an edit of the
