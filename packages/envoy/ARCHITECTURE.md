@@ -72,7 +72,7 @@ The three share one module, which pins their dependency versions, and one image;
   A rebuild of the database's indexes must read the store's retired-index list and rebuild no index on it.
 
 - Readiness waits for every migration of the build, including optional index builds.
-  With the migrate step off, deferred index builds run after the server starts serving, in a process whose roles include `worker`, without holding the advisory lock another server needs to prepare its schema.
+  With the migrate step off, deferred index builds start as the server starts serving, in a process whose roles include `worker`, without holding the advisory lock another server needs to prepare its schema.
 
 - A finished one-time fill leaves the server before a later release drops its progress table, because earlier builds still read that table during a roll.
   Versioned or fingerprint-driven fills that can become owed again keep their runtime code.
