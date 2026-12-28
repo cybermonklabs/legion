@@ -299,10 +299,10 @@ func approvedVerificationVersion(ctx context.Context, q queryer, artifactID stri
 }
 
 const approvedCheckHistorySQL = `
-	select ids.block_id, held.changed_version as version, encode(sha256(convert_to(held.text, 'UTF8')), 'hex')
+	select ids.block_id, held.changed_version as version, held.text_sha256
 	from unnest($3::text[]) as ids(block_id)
 	cross join lateral (
-		select version as changed_version, present, text from document_block_history
+		select version as changed_version, present, text_sha256 from document_block_history
 		where artifact_id = $1 and block_id = ids.block_id and version <= $2
 		order by version desc limit 1
 	) held

@@ -30,7 +30,6 @@ const (
 	textsCommit = "1111111111111111111111111111111111111111"
 	textsWords  = "history-001 3"
 
-	// textsCheck is a check block the seeded document gains at version 2 and keeps.
 	textsCheck     = "check-1"
 	textsCheckText = ":::check{#check-1 when=\"before_merge\"}\nThe third item stands.\n:::"
 )
@@ -48,13 +47,62 @@ func TestEachReadOfABlockTextAnswersItsVersion(t *testing.T) {
 	})
 }
 
+// TestTheBlocksOfALargeDocumentAtACutArePickedOnce holds the two statements of blocksAtTheCutSQL to
+// plans in which no node handles more rows than the history has, where one document holds far more of
+// them than the others. A plan that picks the rows again for each check handles many times that.
+func TestTheBlocksOfALargeDocumentAtACutArePickedOnce(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.Open(t)
+	document := refstest.SeedBlockTexts(t, database)[0]
+	const large = 800
+	if _, err := database.Pool.Exec(ctx, `
+		insert into document_block_texts (artifact_id, block_id, version, text)
+		select $1, 'large-' || n, version, case when n % 8 = 0 then ':::check{#large-' || n || ' when="before_merge"}' || E'\n' || version || E'\n:::'
+		                                        else 'Block ' || n || ' at version ' || version end
+		from generate_series(1, $2::int) n cross join generate_series(1, $3::int) version`,
+		document.ID, large, refstest.SeededVersions); err != nil {
+		t.Fatalf("seed the large document's blocks: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `analyze`); err != nil {
+		t.Fatalf("analyze the large document's blocks: %v", err)
+	}
+	var history float64
+	if err := database.Pool.QueryRow(ctx, `select count(*) from document_block_history`).Scan(&history); err != nil {
+		t.Fatalf("count the rows of the history: %v", err)
+	}
+	for _, read := range []struct {
+		name, statement string
+		blocks          int
+	}{
+		{"the digests of the blocks at a cut", blockDigestsAtTheCutStatement, large + 1 + len(refstest.Kept(refstest.SeededVersions))},
+		{"the texts of the checks at a cut", checkTextsAtTheCutStatement, large / 8},
+	} {
+		bound, err := asof.Bind(read.statement, asof.CutAt(time.Now().Add(time.Hour)))
+		if err != nil {
+			t.Fatalf("bind %s: %v", read.name, err)
+		}
+		for _, mode := range explaintest.PlanCacheModes {
+			plan := explaintest.ExplainBuffered(t, ctx, database.Pool, explaintest.Statement{SQL: bound, Args: []any{document.ID, 0}}, mode, "json")
+			nodes := explaintest.Nodes(t, plan)
+			if nodes[0].Rows != float64(read.blocks) {
+				t.Errorf("%s under %s answers %.0f blocks, want %d", read.name, mode, nodes[0].Rows, read.blocks)
+			}
+			for _, node := range nodes {
+				if handled := explaintest.RowsHandled([]explaintest.Node{node}); handled > history {
+					t.Errorf("%s under %s: %s handles %.0f rows in %.0f loops, of a history of %.0f:\n%s",
+						read.name, mode, node, handled, node.Loops, history, explaintest.Outline(t, plan))
+				}
+			}
+		}
+	}
+}
+
 func blockTextReads(t *testing.T, database *store.Store, document refstest.SeededDocument, latest int) []refstest.BlockTextRead {
 	t.Helper()
 	const pin = refstest.SeededVersions
 	kept, dropped := refstest.SeededItem(3), refstest.SeededItem(8)
 	takesKept := []string{refstest.TakeText(kept, refstest.SeededWriter(3, latest))}
-	// sent answers what columns reads of each row that sql selects, but for the rows it reads nothing of,
-	// sorted.
 	sent := func(columns func(row map[string]any) string, sql string, arguments ...any) func(context.Context, *explaintest.RecordedTx) (string, error) {
 		return func(ctx context.Context, tx *explaintest.RecordedTx) (string, error) {
 			rows, err := tx.Query(ctx, sql, arguments...)
@@ -104,13 +152,13 @@ func blockTextReads(t *testing.T, database *store.Store, document refstest.Seede
 	}
 
 	approved := func(row map[string]any) string {
-		return fmt.Sprintf("%v@%v: %v", row["block_id"], row["version"], row["encode"])
+		return fmt.Sprintf("%v@%v: %v", row["block_id"], row["version"], row["text_sha256"])
 	}
 	approvedArguments := []any{document.ID, pin, []string{refstest.SeededItem(1), kept, dropped}}
 	approvedWant := fmt.Sprintf("%s@%d: %s\n%s@%d: %s",
 		refstest.SeededItem(1), refstest.SeededWriter(1, pin), refs.BlockTextSum(document.Item(1, pin)),
 		kept, refstest.SeededWriter(3, pin), refs.BlockTextSum(document.Item(3, pin)))
-	approvedTakes := []string{refstest.TakeText(refstest.SeededItem(1), refstest.SeededWriter(1, pin)), refstest.TakeText(kept, refstest.SeededWriter(3, pin))}
+	approvedTakes := []string{refstest.TakeDigest(refstest.SeededItem(1), refstest.SeededWriter(1, pin)), refstest.TakeDigest(kept, refstest.SeededWriter(3, pin))}
 	return []refstest.BlockTextRead{
 		{
 			Name:  "the blocks of a document at a cut",
@@ -125,7 +173,6 @@ func blockTextReads(t *testing.T, database *store.Store, document refstest.Seede
 			Takes: checkTakes,
 		},
 		{
-			// A keyword hit carries no window, so its lateral reads no row of the history.
 			Name: "the covered block of a search's keyword hit",
 			Read: sent(hit, present.keyword, presentKeywordArguments(t, t.Context(), database, search)...),
 			Want: "document <nil>",
@@ -198,10 +245,6 @@ func blockTextReads(t *testing.T, database *store.Store, document refstest.Seede
 	}
 }
 
-// placeSeededBlocks writes what the reads above need beside the history: the document's place in an
-// issue, whose ref_key it gives document, a check block, a meaning window over items 1 and 3, a
-// reading of an ask in item 3, the approval of SeededVersions, and a result of item 3 at version 1
-// that a CI run superseded.
 func placeSeededBlocks(t *testing.T, database *store.Store, document *refstest.SeededDocument) {
 	t.Helper()
 	ctx := context.Background()

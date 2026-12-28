@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// replayVersionsQuery reads the digest of a block's text once and names it for two versions: the one
-// that wrote it, and the next one that changed the block.
 func replayVersionsQuery(form versions.Form) string {
 	return `
 	with indexed as (

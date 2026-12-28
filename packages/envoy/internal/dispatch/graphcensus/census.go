@@ -266,10 +266,10 @@ func (r *StoreReport) Unpopulated() []string {
 // refuses nothing on zero rows alone (projection.mayBeEmpty); a driver over a corpus that holds
 // them still reads the count.
 //
-// A database the store does not exist in yet (Absent) has nothing to census. The sizing is taken
-// on just such a database (R4 reads before the first migration), and the sizing refuses nothing
-// (SizingReport), so there a census with the sizing passes on the sizing alone, and a census
-// asked for without it refuses, since it read nothing.
+// A database whose store this build cannot census (Absent) has no kind to read. The sizing can be
+// taken there where the database has the view document_block_history, and a sizing that was taken
+// refuses nothing (SizingReport), so there a census with the sizing passes on the sizing alone, and
+// a census asked for without it refuses, since it read nothing.
 func (r *StoreReport) Refused() bool {
 	if r.Absent {
 		return r.Sizing == nil

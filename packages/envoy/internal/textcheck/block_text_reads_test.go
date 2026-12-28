@@ -20,12 +20,8 @@ const (
 	repositoryRoot  = "../../../.."
 )
 
-// tableUse is one place that may name document_block_texts: its words, with the name in them, and why.
 type tableUse struct{ words, reason string }
 
-// blockTextsUses are the places that may name document_block_texts, by file. Any other reader asks the
-// view document_block_history: a later release stores an old text as a range of its version's Markdown,
-// and a reader of the table would then take that block for removed.
 var blockTextsUses = map[string][]tableUse{
 	"packages/envoy/internal/dispatch/refs/blocks.go": {
 		{"insert into document_block_texts (artifact_id, block_id, version, text)", "the block index, the table's one writer"},
@@ -57,9 +53,6 @@ var blockTextsUses = map[string][]tableUse{
 	},
 }
 
-// blockTextsNamed answers what each file below directories that names the table says: a Go file its
-// string literals, one a line, and any other source its whole text. It leaves out tests and their
-// data, which plant and check rows, and the migrations, which define the table.
 func blockTextsNamed(root string, directories ...string) (map[string]string, error) {
 	named := map[string]string{}
 	read := 0
@@ -84,11 +77,12 @@ func blockTextsNamed(root string, directories ...string) (map[string]string, err
 				return err
 			}
 			read++
-			says := string(source)
+			says := strings.ToLower(string(source))
 			if strings.Contains(says, blockTextsTable) && filepath.Ext(name) == ".go" {
 				if says, err = stringLiterals(at, source); err != nil {
 					return err
 				}
+				says = strings.ToLower(says)
 			}
 			if strings.Contains(says, blockTextsTable) {
 				relative, err := filepath.Rel(root, at)
@@ -126,8 +120,6 @@ func stringLiterals(at string, source []byte) (string, error) {
 	return says.String(), nil
 }
 
-// judgeBlockTexts takes each use out of what its file says once, and answers the uses no file has and
-// the lines that still name the table.
 func judgeBlockTexts(named map[string]string, uses map[string][]tableUse) []string {
 	var problems []string
 	for _, file := range slices.Sorted(maps.Keys(uses)) {
@@ -166,6 +158,7 @@ func TestTheScanFindsAReadPastTheView(t *testing.T) {
 	for at, contents := range map[string]string{
 		"server/read.go":            "package server\n\nconst read = `select text from document_block_texts`\n",
 		"server/built.go":           "package server\n\nconst table = \"document_block_texts\"\n\nvar read = \"select text from \" + table\n",
+		"server/capitals.go":        "package server\n\nconst read = `SELECT text FROM DOCUMENT_BLOCK_TEXTS`\n",
 		"server/comment.go":         "package server\n\n// document_block_texts holds the texts.\nconst read = `select text from document_block_history`\n",
 		"server/writer.go":          "package server\n\nconst write = `insert into document_block_texts`\n\nconst read = `select max(version) from document_block_texts`\n",
 		"server/plant_test.go":      "package server\n\nconst plant = `insert into document_block_texts`\n",
@@ -186,12 +179,12 @@ func TestTheScanFindsAReadPastTheView(t *testing.T) {
 		"server/writer.go": {{"insert into document_block_texts", "the writer"}},
 		"server/gone.go":   {{"delete from document_block_texts", "a use that is gone"}},
 	})
-	for index, want := range []string{"server/gone.go no longer", "scripts/read.sh", "server/built.go", "server/read.go", `server/writer.go says "select max(version)`, "web/e2e/read.ts"} {
+	for index, want := range []string{"server/gone.go no longer", "scripts/read.sh", "server/built.go", "server/capitals.go", "server/read.go", `server/writer.go says "select max(version)`, "web/e2e/read.ts"} {
 		if index >= len(problems) || !strings.HasPrefix(problems[index], want) {
 			t.Fatalf("the scan finds\n%s\nwant its problem %d to start %q", strings.Join(problems, "\n"), index, want)
 		}
 	}
-	if len(problems) != 6 {
-		t.Errorf("the scan finds %d problems, want 6:\n%s", len(problems), strings.Join(problems, "\n"))
+	if len(problems) != 7 {
+		t.Errorf("the scan finds %d problems, want 7:\n%s", len(problems), strings.Join(problems, "\n"))
 	}
 }

@@ -21,12 +21,9 @@ var versionAtTheCutStatement = `
 		from artifact_versions v where v.artifact_id = $1 and ($2 = 0 or v.number = $2)
 		order by v.number desc limit 1`
 
-// blocksAtTheCutSQL reads column, of document_block_history, for each block the document's version at
-// the cut held, where the index holds that version. It takes the column of the row it picked alone:
-// every column but present costs a read of the whole text, and a block can hold thousands of rows.
-func blocksAtTheCutSQL(column string) string {
+func blocksAtTheCutSQL(column, condition string) string {
 	return `
-		select held.block_id, held.` + column + `
+		select t.block_id, held.` + column + `
 		from (select max(v.number) as number from artifact_versions v
 			where v.artifact_id = $1 and ($2 = 0 or v.number = $2)) n
 		cross join lateral (
@@ -35,18 +32,22 @@ func blocksAtTheCutSQL(column string) string {
 			where b.artifact_id = $1 and b.version <= n.number
 			order by b.block_id, b.version desc
 		) t
-		join document_block_history held on held.artifact_id = $1 and held.block_id = t.block_id and held.version = t.version
+		cross join lateral (
+			-- offset 0 has to stay. Without it Postgres may test the condition on every old row of the
+			-- document first, and then pick the rows again for each row that meets it.
+			select h.` + column + ` from document_block_history h
+			where h.artifact_id = $1 and h.block_id = t.block_id and h.version = t.version` + condition + `
+			offset 0
+		) held
 		where t.present
 		  and exists (select 1 from document_indexed_versions i where i.artifact_id = $1 and i.version = n.number)`
 }
 
 var (
-	blockDigestsAtTheCutStatement = blocksAtTheCutSQL("text_sha256")
-	checkTextsAtTheCutStatement   = blocksAtTheCutSQL("text") + ` and held.opening ~ '^:{3,}check\{'`
+	blockDigestsAtTheCutStatement = blocksAtTheCutSQL("text_sha256", "")
+	checkTextsAtTheCutStatement   = blocksAtTheCutSQL("text", ` and h.opening ~ '^:{3,}check\{'`)
 )
 
-// versionAtTheCut answers a document's version at the cut, or the version named, and, for a statement
-// of blocksAtTheCutSQL, what it reads of each block by the block's id.
 func (s *server) versionAtTheCut(ctx context.Context, artifactID string, version int, blocks string) (versions.Stored, *string, map[string]string, error) {
 	var number int
 	var stored versions.Stored

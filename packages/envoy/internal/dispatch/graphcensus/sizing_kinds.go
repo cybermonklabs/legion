@@ -32,9 +32,9 @@ const (
 // how many nodes and tuples one such write appends, and how many such writes the window holds.
 // Rows a day is the sum over the terms of writes a day times tuples a write (R4).
 //
-// Every term a table can count reads tables that exist before this branch's first migration, so
-// the sizing reads the same history on a database the store does not exist in yet, which is the
-// database R4 takes its readings from. Where a writer's tuples vary from one write to the next,
+// Every term a table can count reads tables older than the store, and the view
+// document_block_history, so the sizing reads the same history on a database that has the view and
+// whose store this build cannot census yet. Where a writer's tuples vary from one write to the next,
 // each fact is a term of its own, counted over the writes that state it: a comment states its
 // node and three base attributes always - its visibility, its state, and its project or the
 // parties it is between - and an authored_by, an anchored_to, an owned_by and its

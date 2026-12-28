@@ -46,8 +46,9 @@ func blockTextReads(document, deleted, owing refstest.SeededDocument, latest int
 	origins := text.NewOrigins("https://dispatch.example")
 	const pin = refstest.SeededVersions
 	first := refstest.Kept(pin)[:prefixCandidateLimit]
-	var named, namedTakes []string
+	var ids, named, namedTakes []string
 	for _, n := range first {
+		ids = append(ids, refstest.SeededItem(n)+": ")
 		named = append(named, refstest.SeededItem(n)+": "+document.Item(n, pin))
 		namedTakes = append(namedTakes, refstest.TakeText(refstest.SeededItem(n), refstest.SeededWriter(n, pin)))
 	}
@@ -127,6 +128,14 @@ func blockTextReads(document, deleted, owing refstest.SeededDocument, latest int
 			Takes: []string{refstest.TakeText(dropped, refstest.SeededWriter(8, pin-1))},
 		},
 		{
+			Name: "BlockTextAt of a version that the index owes",
+			Read: func(ctx context.Context, tx *explaintest.RecordedTx) (string, error) {
+				read, err := BlockTextAt(ctx, tx, owing.ID, kept, owedVersion)
+				return fmt.Sprintf("exists %t, indexed %t, text %t", read.Exists, read.Indexed, read.Text != nil), err
+			},
+			Want: "exists true, indexed false, text false",
+		},
+		{
 			Name: "CurrentBlockText",
 			Read: func(ctx context.Context, tx *explaintest.RecordedTx) (string, error) {
 				return CurrentBlockText(ctx, tx, document.ID, kept)
@@ -176,11 +185,10 @@ func blockTextReads(document, deleted, owing refstest.SeededDocument, latest int
 					{Kind: "block", Scope: Scope{Document: document.RefKey, Version: 2}, Prefix: kept},
 				}
 				found := map[ShortID][]Candidate{}
-				err := blockShortIDCandidates(ctx, tx, &textsReader, model.Viewer{All: true}, ids, true, origins, found)
+				err := blockShortIDCandidates(ctx, tx, &textsReader, model.Viewer{All: true}, ids, true, found)
 				return candidates(slices.Concat(found[ids[0]], found[ids[1]])), err
 			},
-			Want:  strings.Join(append(slices.Clone(named), kept+": "+document.Item(3, 2)), "\n"),
-			Takes: append(slices.Clone(namedTakes), refstest.TakeText(kept, refstest.SeededWriter(3, 2))),
+			Want: strings.Join(append(ids, kept+": "), "\n"),
 		},
 		{
 			Name: "BlockTexts",
@@ -290,10 +298,6 @@ func deref[T any](value *T) T {
 	return *value
 }
 
-// placeSeededBlocks writes what the reads above need beside the history: the current rows of the
-// first document's blocks, with one of item 16, which SeededVersions deletes, the nodes that say
-// item 3 stands in the list and a lens hangs on the dropped item, an ask in item 3, the delete mark
-// of the second document, and a version of the third that its block index owes.
 func placeSeededBlocks(t *testing.T, database *store.Store, documents []refstest.SeededDocument) {
 	t.Helper()
 	ctx := context.Background()

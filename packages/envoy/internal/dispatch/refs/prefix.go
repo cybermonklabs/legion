@@ -352,6 +352,7 @@ func blockPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Acto
 		rows, err = q.Query(ctx, `select t.block_id, held.text, `+documentColumns("a")+`
 			from artifacts a
 			`+blocksAtVersionLateral(version, written, visible)+`
+			join document_block_history held on held.artifact_id = a.id and held.block_id = t.block_id and held.version = t.version
 			where a.ref_key = `+document+`
 			  and exists (select 1 from document_indexed_versions i where i.artifact_id = a.id and i.version = `+version+`)
 			order by t.block_id`, args.values...)
@@ -386,10 +387,6 @@ func blockPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Acto
 	return found, rows.Err()
 }
 
-// blocksAtVersionLateral joins artifacts a to the first prefixLimit blocks, as t, that its version held
-// whose ids start with prefix and whom visible, further conditions on a and newest, admits, and to each
-// one's text at that version, as held.text. The version and prefix are SQL expressions. A text is read
-// for the rows the limit leaves alone, since it can cost a read of a whole document version.
 func blocksAtVersionLateral(version, prefix, visible string) string {
 	return `cross join lateral (
 				select newest.block_id, newest.version
@@ -401,12 +398,17 @@ func blocksAtVersionLateral(version, prefix, visible string) string {
 				) newest
 				where newest.present` + visible + `
 				order by newest.block_id limit ` + prefixLimit + `
-			) t
-			join document_block_history held on held.artifact_id = a.id and held.block_id = t.block_id and held.version = t.version`
+			) t`
 }
 
 func blockCandidate(blockID, body string, document documentParent, origins text.Origins) Candidate {
-	candidate := Candidate{Kind: "block", ID: blockID, FirstLine: firstLineOfPiece(body, origins), FirstLinePiece: true}
+	candidate := blockNamed(blockID, document)
+	candidate.FirstLine, candidate.FirstLinePiece = firstLineOfPiece(body, origins), true
+	return candidate
+}
+
+func blockNamed(blockID string, document documentParent) Candidate {
+	candidate := Candidate{Kind: "block", ID: blockID}
 	if parent := document.parent(); parent != nil {
 		candidate.Ref = BlockRef(parent.Ref, blockID)
 		if document.issueKey != nil {

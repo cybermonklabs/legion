@@ -20,7 +20,7 @@ import (
 
 // The history SeedBlockTexts writes: SeededDocuments documents of one project, each holding one list,
 // SeededList, of SeededItems items (SeededItem), over SeededVersions versions, and SeededEdit, the
-// later version EditSeededTexts writes.
+// later version HoldBlockTextReads writes.
 const (
 	SeededDocuments = 150
 	SeededItems     = 24
@@ -176,15 +176,10 @@ func writeSeededVersions(t testing.TB, database *store.Store, documents []Seeded
 
 // BlockTextRead is one read of a block's past text that HoldBlockTextReads holds.
 type BlockTextRead struct {
-	Name string
-	// Read answers what it read. It sends one statement that names the history.
-	Read func(ctx context.Context, tx *explaintest.RecordedTx) (string, error)
-	// Want is the answer, in the seed's own words.
-	Want string
-	// Takes is each column of a history row that costs a read of the row's text, once for each time the
-	// statement takes it (TakeText and the two beside it), in any order.
-	Takes []string
-	// OfTheStore is a read of every document, whose plan no key of one document bounds.
+	Name       string
+	Read       func(ctx context.Context, tx *explaintest.RecordedTx) (string, error)
+	Want       string
+	Takes      []string
 	OfTheStore bool
 }
 
@@ -271,9 +266,6 @@ func holdAnswers(t *testing.T, database *store.Store, phase string, reads []Bloc
 
 const takenSetting = "block_texts.taken"
 
-// recordTakes puts a function that records each value taken in the place of the history's three
-// computed columns, over the view the migrations made, so what a statement takes of a row is what a
-// later definition of the view would have to compute for it.
 func recordTakes(t *testing.T, database *store.Store) {
 	t.Helper()
 	for _, statement := range []string{

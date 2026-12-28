@@ -1025,9 +1025,6 @@ func requireTheLongRoleIsCountedPastTheBound(t *testing.T, report []kindCensus) 
 	}
 }
 
-// requireTheSizingBeforeTheMigration holds the growth report to the older build's database: the
-// report where that build made document_block_history, and the error that names the view where it
-// did not.
 func requireTheSizingBeforeTheMigration(t *testing.T, databaseURL string) {
 	t.Helper()
 	ctx := context.Background()
