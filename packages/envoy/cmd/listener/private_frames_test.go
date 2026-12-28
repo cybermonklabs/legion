@@ -125,11 +125,11 @@ const (
 	noResult    = "[] []"
 )
 
-// TestAnEventWithoutItsProjectsIsHiddenWhereTheListenerCannotAsk reads the bucket as Dispatch writes it with every project public.
-// While its marker says that nothing may be hidden, both events reach a session as they are stored, byte for byte. Once it says that
-// a person is limited, an event of the time before still does not say its projects. The listener does not know who is limited and
-// cannot ask, so every session that a token holds to projects gets no such notice, a full member's too, and such a state without
-// its results. A session that no token narrows gets both whole.
+// TestAnEventWithoutItsProjectsIsHiddenWhereTheListenerCannotAsk has every project public. While Dispatch's stored answer says that
+// nothing is hidden, both events reach a session as they are stored, byte for byte. Once it says that something is, as for a limited
+// person, an event of the time before still does not say its projects. A listener that cannot ask Dispatch does not know who is
+// limited, so every session that a token holds to projects gets no such notice, a full member's too, and such a state without its
+// results. A session that no token narrows gets both whole.
 func TestAnEventWithoutItsProjectsIsHiddenWhereTheListenerCannotAsk(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRig(t)
@@ -142,12 +142,11 @@ func TestAnEventWithoutItsProjectsIsHiddenWhereTheListenerCannotAsk(t *testing.T
 			t.Fatal(err)
 		}
 	}
-	const nothingHidden, somebodyLimited = "2026-12-21T00:00:00Z", "2026-12-21T00:00:01Z restricted"
-	for _, step := range []struct{ marker, hidesFrom string }{{nothingHidden, ""}, {somebodyLimited, "ses_infra"}, {nothingHidden, ""}} {
-		if _, err := rig.bucket.Put(bus.PrivateProjectsSyncedKey, []byte(step.marker)); err != nil {
-			t.Fatal(err)
-		}
-		rig.read(t)
+	rig.read(t)
+	for _, step := range []struct{ answer, hidesFrom string }{
+		{bus.PrivacyAnswerOpen, ""}, {bus.PrivacyAnswerRestricted, "ses_infra"}, {bus.PrivacyAnswerOpen, ""},
+	} {
+		rig.private.privacy = listenerPrivacyAnswer(t, rig.harness.client, step.answer)
 		for _, id := range []string{"ses_infra", "ses_service"} {
 			subject, notice := undeliveredFrame(t)
 			stateSubject, state := checkStateFrame(t, nil)
@@ -155,7 +154,7 @@ func TestAnEventWithoutItsProjectsIsHiddenWhereTheListenerCannotAsk(t *testing.T
 			stands, _ := relays.judgeFrame(t.Context(), id, bus.SessionMessage{Subject: stateSubject, Data: state}, framePasses(), nil)
 			if id == step.hidesFrom {
 				if shown := shownCheckState(t, stands, state); told.action != frameDrop || shown != noResult {
-					t.Errorf("the marker %q: %s gets the notice with action %d and the state with %s, want no notice and no result", step.marker, id, told.action, shown)
+					t.Errorf("the answer %q: %s gets the notice with action %d and the state with %s, want no notice and no result", step.answer, id, told.action, shown)
 				}
 				continue
 			}
@@ -164,8 +163,8 @@ func TestAnEventWithoutItsProjectsIsHiddenWhereTheListenerCannotAsk(t *testing.T
 				stored  []byte
 			}{"notice": {told, notice}, "state": {stands, state}} {
 				if got.verdict.action != framePass || !bytes.Equal(got.verdict.data(got.stored), got.stored) {
-					t.Errorf("the marker %q: %s gets the %s with action %d as %s, want it as stored: %s",
-						step.marker, id, what, got.verdict.action, got.verdict.data(got.stored), got.stored)
+					t.Errorf("the answer %q: %s gets the %s with action %d as %s, want it as stored: %s",
+						step.answer, id, what, got.verdict.action, got.verdict.data(got.stored), got.stored)
 				}
 			}
 		}
@@ -180,7 +179,7 @@ func TestThePrivateFrameVerdict(t *testing.T) {
 	public := newPrivateProjects(nil, nil)
 	public.view.Store(&privateProjectsView{readAt: public.now(), known: true})
 	limited := newPrivateProjects(nil, nil)
-	limited.view.Store(&privateProjectsView{mayHide: true, readAt: limited.now(), known: true})
+	limited.view.Store(&privateProjectsView{readAt: limited.now(), known: true})
 	rig := newPrivateRig(t)
 	for id, entry := range map[string]session.SessionEntry{
 		"ses_infra":   {MachineID: "test-machine", Projects: []string{"INFRA"}, BrokerToken: true},
@@ -192,6 +191,7 @@ func TestThePrivateFrameVerdict(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	limited.privacy = listenerPrivacyAnswer(t, rig.harness.client, bus.PrivacyAnswerRestricted)
 	relays := func(copied *privateProjects) *sessionRelays {
 		return &sessionRelays{sessions: rig.deps.sessions, private: copied}
 	}
@@ -224,7 +224,7 @@ func TestThePrivateFrameVerdict(t *testing.T) {
 		{"a broker session, a notice of an event of its own project", known, "ses_infra", undeliveredSubject, undelivered("INFRA"), framePass},
 		{"a broker session, a notice of an event of a public project that its token does not name", known, "ses_infra", undeliveredSubject, undelivered("INFRA", "PUB"), frameDrop},
 		{"a person is limited, the same", limited, "ses_infra", undeliveredSubject, undelivered("INFRA", "PUB"), frameDrop},
-		{"a person is limited and the marker does not say so yet, the same", public, "ses_infra", undeliveredSubject, undelivered("INFRA", "PUB"), frameDrop},
+		{"a person is limited and the listener has not read so yet, the same", public, "ses_infra", undeliveredSubject, undelivered("INFRA", "PUB"), frameDrop},
 		{"a person is limited, a notice of an event of the session's own project", limited, "ses_infra", undeliveredSubject, undelivered("INFRA"), framePass},
 		{"a broker session of another project, a notice of an event of the notice's own", known, "ses_pub", undeliveredSubject, undelivered("INFRA"), framePass},
 		{"a broker session, a notice of an event under another condition", known, "ses_infra", undeliveredSubject, undelivered("", "INFRA"), frameDrop},
@@ -232,6 +232,7 @@ func TestThePrivateFrameVerdict(t *testing.T) {
 		{"a broker session, a notice that names no projects, no list", blind, "ses_infra", undeliveredSubject, undelivered(), frameGiveBack},
 		{"a person is limited, no entry, a notice that names no projects", limited, "ses_unadmitted", undeliveredSubject, undelivered(), frameGiveBack},
 		{"nothing hidden, no entry, a notice that names no projects", public, "ses_unadmitted", undeliveredSubject, undelivered(), framePass},
+		{"a person is limited, a notice that names no projects", limited, "ses_infra", undeliveredSubject, undelivered(), frameDrop},
 		{"a service session, a notice of an event of PRIV", known, "ses_service", undeliveredSubject, undelivered("INFRA", "PRIV"), framePass},
 		{"a service session, PRIV private", known, "ses_service", privEvent, nil, framePass},
 		{"no entry, PRIV private", known, "ses_unadmitted", privEvent, nil, frameGiveBack},
@@ -257,7 +258,7 @@ func TestThePrivateFrameVerdict(t *testing.T) {
 		}
 	}
 	edge := func(subject string, data []byte) frameVerdict {
-		verdict, err := (&relaySocket{session: payloadSession, admitted: ciphertoken.Caller{Projects: []string{"INFRA"}}}).frameVerdict(subject, &natsgo.Msg{Data: data})
+		verdict, err := (&relaySocket{sockets: &relaySockets{}, session: payloadSession, admitted: ciphertoken.Caller{Projects: []string{"INFRA"}}}).frameVerdict(subject, &natsgo.Msg{Data: data})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -280,7 +281,7 @@ func TestThePrivateFrameVerdict(t *testing.T) {
 		{"a broker session, a state that a result of PRIV decides", private(known, "ses_infra"), of("PRIV"), seenResult},
 		{"a broker session, a state that a result of a public project decides which its token does not name", private(known, "ses_infra"), of("PUB"), seenResult},
 		{"a person is limited, the same", private(limited, "ses_infra"), of("PUB"), seenResult},
-		{"a person is limited and the marker does not say so yet, the same", private(public, "ses_infra"), of("PUB"), seenResult},
+		{"a person is limited and the listener has not read so yet, the same", private(public, "ses_infra"), of("PUB"), seenResult},
 		{"a person is limited, a state that the session's own project decides", private(limited, "ses_infra"), of("INFRA"), bothResults},
 		{"a person is limited, a state that the session's project decides with the check's own", private(limited, "ses_pub"), of("PUB"), bothResults},
 		{"a broker session, no list, a state that does not say where its results were recorded", private(blind, "ses_infra"), nil, fmt.Sprintf("action %d (%q)", frameGiveBack, "")},
@@ -697,6 +698,134 @@ func TestPrivateRelayUsesRegistrationFromAnotherReplica(t *testing.T) {
 	}
 	if got := other.privateWithholds(service, message); got.action != framePass {
 		t.Errorf("service registration from another replica: action %v, want pass", got.action)
+	}
+}
+
+func TestAKeptRoleCopyWhoseOriginAloneNamesAPrivateProjectWaitsForAHolderWithThatProject(t *testing.T) {
+	t.Parallel()
+	const role = "kept-origin"
+	for _, row := range []struct {
+		name    string
+		private bool
+	}{
+		{"the origin's project is private", true},
+		{"no project is private (control)", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPrivateRig(t)
+			without, with := startSessionStandIn(t, rig.url, privIntruder, answerDone), startSessionStandIn(t, rig.url, privOwner, answerDone)
+			withoutToken, withToken := rig.personToken(privIntruder, "INFRA"), rig.personToken(privOwner, "INFRA", "PRIV")
+			requireStatus(t, rig.subscribe(t, withoutToken, privIntruder, infraEvent), http.StatusOK, "the registration without the project")
+			requireStatus(t, rig.subscribe(t, withToken, privOwner, infraEvent), http.StatusOK, "the registration with the project")
+			requireStatus(t, rig.claimAs(t, withoutToken, privIntruder, role), http.StatusOK, "the first holder's claim")
+			if row.private {
+				rig.makePrivate(t, "PRIV")
+			}
+			cfg := *rig.deps.delivery
+			item := listenerCopy(role, "ses_priv_role_sender", "a message for the role")
+			kept, err := keepRoleMessage(cfg, role, item, bus.ForwardKeep(contracts.RoleTopicPrefix+"PRIV."+role, bus.Keep{}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			drain := func() bus.KeptRoleCursor {
+				t.Helper()
+				if err := drainKeptRole(testwait.Context(t), cfg, role, time.Now); err != nil {
+					t.Fatal(err)
+				}
+				stored, err := rig.harness.client.ReadKeptRoleCursor(testwait.Context(t), role)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return stored.Cursor
+			}
+			requireReceivedOnce := func(standIn *sessionStandIn, session string) {
+				t.Helper()
+				if got := receiveFrames(t, standIn, 1)[0].item.EventID; got != item.EventID {
+					t.Fatalf("%s received %s, want the kept copy %s", session, got, item.EventID)
+				}
+				if count := storedForwards(t, rig.harness.client, contracts.LegacyAgentSubject(session)); count != 1 {
+					t.Errorf("%s's agent subject holds %d forwards, want 1", session, count)
+				}
+			}
+			requireNothingElse := func() {
+				t.Helper()
+				marker, _ := rig.storeEvent(t, infraEvent)
+				without.noneBefore(t, marker)
+				with.noneBefore(t, marker)
+			}
+
+			cursor := drain()
+			if !row.private {
+				if cursor.Kept != kept.sequence {
+					t.Errorf("the kept lane's cursor is %+v after the forward, want the copy at %d passed", cursor, kept.sequence)
+				}
+				requireReceivedOnce(without, privIntruder)
+				requireNothingElse()
+				return
+			}
+			if cursor.Kept >= kept.sequence || cursor.Claiming != 0 {
+				t.Fatalf("the kept lane's cursor is %+v, want the copy at %d neither passed nor claimed", cursor, kept.sequence)
+			}
+			if count := storedForwards(t, rig.harness.client, contracts.LegacyAgentSubject(privIntruder)); count != 0 {
+				t.Errorf("%s's agent subject holds %d forwards, want none", privIntruder, count)
+			}
+			requireNothingElse()
+
+			requireStatus(t, rig.claimAs(t, withToken, privOwner, role), http.StatusOK, "the next holder's claim")
+			if cursor := drain(); cursor.Kept != kept.sequence {
+				t.Errorf("the kept lane's cursor is %+v after the next holder's drain, want the copy at %d passed", cursor, kept.sequence)
+			}
+			requireReceivedOnce(with, privOwner)
+			requireNothingElse()
+		})
+	}
+}
+
+func TestAKeptRoleCopyReachesOnlyAHolderThatSeesItsProject(t *testing.T) {
+	t.Parallel()
+	const role = "kept-privacy"
+	rig := newPrivateRig(t)
+	receiver := startSessionStandIn(t, rig.url, privIntruder, answerDone)
+	token := listenerCredentialToken(t, rig, privIntruder, "outside@example.com", "INFRA")
+	requireStatus(t, rig.subscribe(t, token, privIntruder, infraEvent), http.StatusOK, "the receiving registration")
+	requireStatus(t, rig.claimAs(t, token, privIntruder, role), http.StatusOK, "the role claim")
+	rig.makePrivate(t, "PRIV")
+	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "kept-private-project")
+	item.Source = "dispatch"
+	payload := issueEvent("PRIV", "comment.created", comment("PRIV-1", "private"))
+	var routedItem contracts.Envelope
+	if err := json.Unmarshal(routed(t, payload, item.Topic, ""), &routedItem); err != nil {
+		t.Fatal(err)
+	}
+	item.Payload = routedItem.Payload
+	cfg := *rig.deps.delivery
+	kept, err := keepRoleMessage(cfg, role, item, bus.Keep{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := drainKeptRole(testwait.Context(t), cfg, role, time.Now); err != nil {
+		t.Fatal(err)
+	}
+	marker, _ := rig.storeEvent(t, infraEvent)
+	receiver.noneBefore(t, marker)
+	cursor, err := rig.harness.client.ReadKeptRoleCursor(testwait.Context(t), role)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cursor.Cursor.Kept >= kept.sequence || cursor.Cursor.Claiming != 0 {
+		t.Fatalf("the hidden copy was consumed or claimed: %+v, copy sequence %d", cursor.Cursor, kept.sequence)
+	}
+	if count := storedForwards(t, rig.harness.client, contracts.LegacyAgentSubject(privIntruder)); count != 0 {
+		t.Fatalf("the hidden holder's private lane holds %d forwards, want none", count)
+	}
+	next := listenerCredentialToken(t, rig, privIntruder, "outside@example.com", "INFRA", "PRIV")
+	requireStatus(t, rig.subscribe(t, next, privIntruder, infraEvent), http.StatusOK, "the now eligible credential")
+	if err := drainKeptRole(testwait.Context(t), cfg, role, time.Now); err != nil {
+		t.Fatal(err)
+	}
+	if got := receiveFrames(t, receiver, 1)[0].item.EventID; got != item.EventID {
+		t.Fatalf("the eligible holder received %s, want the retained copy %s", got, item.EventID)
 	}
 }
 

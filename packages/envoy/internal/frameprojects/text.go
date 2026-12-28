@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/roleframe"
 )
 
@@ -189,9 +190,7 @@ func (t Text) Projects() ([]string, error) {
 		roles = append(roles, claim.Key)
 	}
 	for _, role := range roles {
-		if project, _ := contracts.ParseRoleClaimKey(role); project != "" && project != contracts.NoProject {
-			named = append(named, project)
-		}
+		named = append(named, legionclaim.RoleProjects(role)...)
 	}
 	event, err := t.EventProjects()
 	if err != nil {

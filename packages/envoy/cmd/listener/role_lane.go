@@ -101,6 +101,24 @@ func (f *roleForwarder) publish(sessionID string) {
 			}
 			forward = refreshed
 		}
+		authCtx, cancelAuth := clock.WithShownTimeout(f.cfg.clk(), context.Background(), listenerSendRequestBudget)
+		allowed, authErr := f.cfg.recipientAllows(authCtx, forward.sessionID, forward.item)
+		cancelAuth()
+		if authErr != nil || !allowed {
+			f.cfg.attemptCache.Clear(bus.MsgIDKey(forward.item), forward.sessionID)
+			role, _ := roleframe.RoleOfTopic(forward.item.Topic)
+			reason := roleRecipientWithheld
+			if authErr != nil {
+				reason = roleRecipientUnread
+				logRecipientUnread(f.cfg, role, forward.sessionID, forward.item, authErr)
+			}
+			if !keepRoleLaneMessage(f.cfg, role, forward.item, forward.origin, reason, forward.sessionID) {
+				f.finish(forward, fmt.Errorf("the role message was not forwarded (%s), and its kept copy did not store", reason))
+			} else {
+				f.release()
+			}
+			continue
+		}
 		subject := contracts.LegacyAgentSubject(forward.sessionID)
 		item, keep := forward.forwarded(), bus.ForwardKeep(forward.origin, bus.Keep{})
 		keep.OriginDropped = originDropReport(f.cfg, originCopyLane, forward.origin)

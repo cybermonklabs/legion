@@ -199,6 +199,46 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
 - `envoy-listener raise-holder-epochs` is the listener binary's one command besides serving (`cmd/listener/raise_holder_epochs.go`), read off its first argument before the listener's configuration is loaded. With the listener's own NATS settings (`NATS_URLS`, `ENVOY_MACHINE_ID`, its credential and, at an edge, `ENVOY_EDGE_PROJECTS`) it opens `envoy_roles` alone, creating no bucket and no stream, and gives each standing role claim a holder epoch above the one it carries (in `grant_id`'s prefix when prefixed, else in `holder_epoch` paired with `holder_epoch_grant_id`, rising above any carried `holder_epoch`), each in one write conditional on the claim it read (`store.Registry.RaiseHolderEpochs`). It prints one line on standard output, `raised <n>; left <m> that a write changed first; left <k> unreadable; failed <f>`, names each raise that failed with its error on standard error, and exits 0 only when `m`, `k` and `f` are 0 and that line was written, else 1, and 2 for bad arguments. It runs while no listener serves the bucket: after a restore of the role bucket and before any listener starts on it, so no epoch answered before the restore is answered again. A second run raises again, which is safe.
 - one Cloud Storage object outside the NATS store holds a role's holder generation (`rolegeneration`), which a recovery raises before the role service serves again, so a store restored from a backup cannot roll the generation back
 
+## Dispatch receiving credentials
+
+Publishing a Dispatch item to an agent subject does not authorize its final delivery.
+While the stored privacy answer is `restricted`, the listener asks Dispatch at the final relay, and when it releases a kept role copy, whether the receiving registration's credential may read the item.
+It rejects a verdict if that registration changed during the check.
+An absent or unreadable authorization verdict leaves the durable delivery pending.
+The role lane keeps an item under `recipient_withheld` when its current recipient does not qualify, or under `recipient_unread` when the check fails.
+An unread check logs a WARN with its error, event, topic, role and receiving session.
+
+While something is hidden from somebody, no field of a delivered envelope names a session that its receiver may not see (`recipientVerdict.envelopeFor`, `cmd/listener/session_access.go`).
+The payload and the summary are the verdict's, where the verdict carries them.
+`source_session` leaves the envelope where that payload's actor is no longer the session, and `in_reply_to` where the verdict leaves it out.
+`mention_dedupe_keys` maps each session that a comment mentioned to its mention's key, so that whoever forwards a kept role copy can choose its next holder's own key.
+The stored copy and each forward of it keep the map, and no delivered envelope has it.
+A `dedupe_key` of another session's send holds that session's id, so the receiver gets `envoy.role.forward.<digest of the key>` in its place (`contracts.ReceiverDedupeKey`), which is the same for each copy.
+The notice of a frame too large to publish is made from the envelope as the frame would hold it.
+While the stored privacy answer is `open`, an envelope keeps every byte.
+
+A hand-over of a Dispatch item to a stopped agent's Legion daemon is a delivery too, because the daemon answers from that agent's conversation.
+`handOffToLegion`, which every hand-over goes through, asks Dispatch once for each, unless the stored privacy answer is `open`.
+The agent holds no registration, so the listener asks with the agent's session and the credential of a broker token of its registry entry's project (`judgeAgent`).
+Dispatch then judges whether the agent may read the item and whether the writer of a post may see the agent.
+The daemon gets the item as the agent's own frame would hold it.
+A refused item is not handed over: the wake goes out alone, and a role whose agent is refused counts as a role that nobody holds.
+A hand-over with no verdict has failed: a send or a role publish answers its retryable `503`, and the durable gives the message back and wakes the agent only at its last delivery.
+
+Every listener reads the stored privacy answer from the hub's stream leader every two seconds, including edge and static-user listeners.
+A fresh `open` answer, or one never stored, preserves public delivery without a running Dispatch.
+A stored `restricted` answer requires item-specific authorization; an unknown answer holds Dispatch items for retry.
+Each answer expires 30 seconds after the read starts on either the monotonic or wall clock, so neither a slow read nor a host suspension extends public permission.
+The answer has its own provisioned bucket: only Dispatch writes it, and an older private-projects sync cannot erase it.
+Use reports and item checks retain separate bounded service capacity.
+
+Registration and claims that hold or replace a registration store the receiving credential independently of their report to Dispatch's canonical session-use writer; a non-broker claim on an existing own registration keeps its scope and credential unchanged and reports no use.
+The report runs with its own deadline and never delays or refuses the operation.
+A failed report leaves the use unsettled, so a later registration or claim that stores a credential reports it again.
+A listener reports no use until it has read a stored privacy answer, because until then the Dispatch on its hub can be a build that answers no listener.
+Reports neither fence direct-NATS producers nor reconstruct unreported credential uses.
+A use can remain unrecorded indefinitely when no later operation records it.
+
 ## Listener API
 
 All `/v1/*` endpoints answer 503 `service starting` until NATS is connected and the interest and session caches are warm; they do not wait for the durable consumer. The two list reads, `GET /v1/sessions` and `GET /v1/interests/`, answer that time with the refilling 503 the routes themselves give (below).
@@ -553,6 +593,7 @@ attempt:
 | The store holds an entry within the gone horizon that records consumer delivery and advertises no delivery mode (`capabilities` empty), as a Claude Code terminal does while no mod is connected to it, and the probe passed as in the row above | `200`, `state` `no_receiver`, no `recipient_state` and `last_seen` the entry's; the message is stored. The session runs, but nothing writes the message into its conversation now, so the answer does not say `live`. It gets the message from its own consumer if it takes messages within 72 hours. Only a send whose frame names no `delivery.mode` gets here; one that names a mode is the `403` below. `connected_only` does not refuse it, and it raises no wake |
 | The store holds an entry within the gone horizon, and the probe met no responders | `200`, `state` `stopped`, `recipient_state` by the entry's age and `last_seen` the entry's; the message is stored |
 | The store has no entry within the gone horizon (`nats.ErrKeyNotFound`, or an entry past it), the Legion agent registry names the session, and the session's project last stated `answering: true` (`handOffToLegion`, `cmd/listener/legion_handoff.go`) | `200`, `recipient` the session, `recipient_state` `gone`, an empty `state` and no `last_seen` (`handedOffSendResponse`); the message is stored for no session, and the listener raises no wake report. The listener hands the message to the stopped Legion agent's daemon on `notifications.legion.<legion_project>.agents.<session>`, and that daemon decides whether the message wakes the agent. This row applies only while the session's project answers. While it applies, it takes precedence over four rows below, each of which a target with no entry within the gone horizon can get without the hand-off: the known-session row, the `404` row, the `403` row for the frame's `delivery.mode`, and the `503` row for an agent subject that the deployed stream does not capture (`bus.ErrSubjectNotDeployed`). While the deployed stream does not capture the hand-off subject itself, as when a hub move's quiesce narrows `notifications.legion.>`, as a read of its subjects made for the hand-off's publish confirms, the hand-off sends nothing (`bus.Client.PublishRetained`), and the send gets the not-sent `503` row below, recorded `subject_not_deployed`, which costs the sender nothing; the same send, made again, is handed off once the stream captures the subject again, which its own read finds. The listener decides the hand-off before it reads the known-session record (`sendHandler`). A `connected_only` send, a body that carries `"handoff": false` and a send whose `source` is `envoy` are never handed off |
+| The row above would apply, the send's `source` is `dispatch`, and the stored privacy answer is not `open` | The listener asks Dispatch first ("Dispatch receiving credentials", above). Allowed: the row above. Refused: the row that the target gets without the hand-off. No verdict: `503 {"error":"envoy: the message bus did not answer: <reason>"}` with `Retry-After: 1`, with nothing stored, handed off or woken |
 | The store has no entry within the gone horizon (`nats.ErrKeyNotFound`, or an entry past it), and the known-session store holds a record of the session | `200`, `state` `stopped`, `recipient_state` `gone` and `last_seen` the entry's for an entry past the horizon, else the later of the final heartbeat the listener remembers of the session (two hours, `session.LastSeenMemory`) and the record's `last_seen`, which the session reaper sets to the session's last heartbeat before it deletes the entry (`stoppedLastSeen`); the message is stored, and the session gets it from its own consumer if it runs again under the same id within 72 hours |
 | The target is stopped (either `stopped` row above) and the request set `connected_only` | `409 {"error":"the session is stopped"}`, recorded `session_stopped`, with nothing stored. No other state is refused |
 | Neither store knows the session (no entry within the gone horizon and no record, which also covers a session id no session can register under) | `404 {"error":"no live session <id>"}` |
@@ -832,7 +873,7 @@ A fleet reading adds the listeners' counters and each gauge the table reads by "
 | Series | Program | Type | Labels and values | What it counts | Fleet reading |
 | --- | --- | --- | --- | --- | --- |
 | `envoy_session_delivery_outcomes_total` | listener | counter | `outcome`: `sent`, `received`, `done`, `nak`, `redelivered`, `refused`, `expired`, `dead_letter`, `gap` | each outcome of a session relay's delivery, counted once by the relay that owns the frame ("Outcomes", below); `received` is the delivered count | sum |
-| `envoy_session_delivery_refusals_total` | listener | counter | `reason`: `too_large`, `not_in_project`, `project_not_held`, `ambiguous_key`, `prototype_key`, `dispatch_project_unread`, `answer_unknown`, `private_project_not_named`, `frame_unread`, `another_session_form`, `lane_header_block`, `lane_direct_get`, `lane_message_id`, `other` | each `refused`, by the reason of its first refusal | sum |
+| `envoy_session_delivery_refusals_total` | listener | counter | `reason`: `too_large`, `not_in_project`, `project_not_held`, `ambiguous_key`, `prototype_key`, `dispatch_project_unread`, `answer_unknown`, `private_project_not_named`, `frame_unread`, `another_session_form`, `lane_header_block`, `lane_direct_get`, `lane_message_id`, `recipient_refused`, `recipient_part_hidden`, `other` | each `refused`, by the reason of its first refusal | sum |
 | `envoy_session_delivery_expiries_total` | listener | counter | `reason`: `kept_hour`, `stream_removed`, `session_gone`, `other` | each `expired`, by its reason ("Expiries", below) | sum |
 | `envoy_session_delivery_handover_receipts_total` | listener | counter | none | first receipts of a relay at or below its boundary H ("Receipts and the boundary", below) | sum |
 | `envoy_session_delivery_open_receipts_total` | listener | counter | none | receipts a relay took and saw no completion for, counted when the relay ends; a run that a new run replaces adds nothing | sum |
@@ -869,7 +910,7 @@ The rules of the alerts on these series are in `alerts/README.md`.
 | `done` | The relay's first completion of a message by the session, where a listener's own answer is no completion |
 | `nak` | A session's nak of a frame; the copy sent after it counts here and not again as `redelivered` |
 | `redelivered` | A copy of a stored identity the relay sent before, in this run or pass or an earlier one; a copy whose `Envoy-Delivered` is above 1; or a sequence at or below the largest delivered position the relay's starts read from the consumer on that same stream (`PriorDelivered`). Thus a copy sent again after a pause or restart counts even when its delivery count reads 1; the copy after a session's nak counts in `nak` instead. |
-| `refused` | The relay's first refusal of a message, by its reason in `envoy_session_delivery_refusals_total`: a message too large to frame, counted when the notice sent in its place goes out (`sendFrame`, `too_large`), or under `too_large` too where a marked answer to the notice, such as an edge's nak of a notice it holds, reaches the relay first, whose answers from the session count no receipt or completion, its done settling the message and its nak counting as a nak; the edge's withheld verdict (the edge verdict's reason); on a listener that is not an edge, the private-project rule's dropped verdict (`sessionRelays.privateWithholds`: `private_project_not_named`, `frame_unread`, or the edge's reason for a frame the edge's readers cannot place); on every listener, a copy on another session's per-session form (`another_session_form`) and a message on the broker's or the notice lane that its writer did not store (`lane_header_block`, `lane_direct_get`, `lane_message_id`); while a frame it gives back counts nothing; and the socket bridge's withheld answer; the edge answers a nak again at each delay for a frame it withholds for want of an answer, and those repeats count no second refusal, so `refused` counts messages |
+| `refused` | The relay's first refusal of a message, by its reason in `envoy_session_delivery_refusals_total`: a message too large to frame, counted when the notice sent in its place goes out (`sendFrame`, `too_large`), or under `too_large` too where a marked answer to the notice, such as an edge's nak of a notice it holds, reaches the relay first, whose answers from the session count no receipt or completion, its done settling the message and its nak counting as a nak; the edge's withheld verdict (the edge verdict's reason); on a listener that is not an edge, the private-project rule's dropped verdict (`sessionRelays.privateWithholds`: `private_project_not_named`, `frame_unread`, or the edge's reason for a frame the edge's readers cannot place); on every listener, a copy on another session's per-session form (`another_session_form`) and a message on the broker's or the notice lane that its writer did not store (`lane_header_block`, `lane_direct_get`, `lane_message_id`); Dispatch's refusal of an event on a followed topic to the session's credential (`sessionRelays.recipientWithholds`: `recipient_refused`), while a frame it gives back counts nothing; Dispatch's refusal at an edge of an event that still names what the session may not read (`sessionRelays.recipientWithholds`: `recipient_part_hidden`); and the socket bridge's withheld answer; the edge answers a nak again at each delay for a frame it withholds for want of an answer, and those repeats count no second refusal, so `refused` counts messages |
 | `expired` | An owed copy the delivery path dropped, by its reason in `envoy_session_delivery_expiries_total` ("Expiries", below) |
 | `dead_letter` | A kept role copy that ended with a dead letter to its sender (`endKeptCopyWithDeadLetter`) |
 | `gap` | A notice to a session that messages may be missing ("Gap notices", below) |
@@ -2498,6 +2539,8 @@ The forward is stored on the holder's agent subject (one copy per message and ho
 `Nats-Msg-Id`), so a holder on consumer delivery that was away gets it from its session consumer
 when it is back.
 
+A recipient that does not qualify keeps the message under `recipient_withheld`; an unread recipient check keeps it under `recipient_unread` and logs its error at WARN.
+
 Dispatch's outbox forwards its own role-routed events to the holder itself: it resolves the
 holder through the one resolution the listener's routes and its lane use (`roles.ResolveHolder`,
 `internal/roles`) and sends the envelope, its role topic kept, to the holder's agent subject, so
@@ -2712,7 +2755,8 @@ not capture the hand-off subject, as a read of its subjects made for the hand-of
 confirms (`bus.ErrSubjectNotDeployed`). Below the stream's 20th and last delivery the
 message is sent back to be decided again; at that last delivery, after which the stream delivers
 it no more, and on a core delivery, which nothing delivers again, it ends with that ERROR line
-alone. A
+alone. An offer of a Dispatch item that Dispatch gave no verdict on ("Dispatch receiving
+credentials" above) fails in the same way, but published nothing, so there it reports the wake. A
 message no daemon took gets one wake report, on `notifications.legion.wake` and on the wake subject
 of the project the session's Legion agent registry entry names ("Wake subjects" below), keyed on
 the message's dedupe key (`agentWakeID`), as the send route's report of the same message is, so

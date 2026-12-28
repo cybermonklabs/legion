@@ -411,7 +411,7 @@ create, so an edge listener writes claims only in a bucket a full listener made.
 ### Dispatch session-access service
 
 A listener asks Dispatch whether the credential of a session may receive an item of Dispatch's, and tells it which credential a session used.
-`packages/envoy/internal/bus/dispatch_session_access.go` holds both ends; no server of this release calls them.
+`packages/envoy/internal/bus/dispatch_session_access.go` holds both ends: every listener asks, and no Dispatch of this release answers.
 These are core NATS requests, not notification topics or JetStream durables:
 
 - A listener in the cluster asks on `dispatch.session-access.v1` (`bus.DispatchSessionAccessSubject`), with a reply under `_INBOX_envoy._session_access.` (`bus.DispatchSessionAccessReplyPrefix`), which every listener in the cluster subscribes.
@@ -465,7 +465,7 @@ While the hub's clients share one account, the server itself can change the stor
 - A session's user can do neither.
 
 The split into accounts closes the direct get, since the import by a wildcard keeps such a copy out of the bucket (`TestAListenersReplyAddressWritesNoPrivacyAnswer`).
-So no server may rely on the answer before that split.
+Before that split, `TestOnlyTheNamedLoginsCanMakeAListenerReadOpen` holds every grant to it: a login that can have `open` stored by itself reads each message of Dispatch on the stream already, so the forged answer shows it nothing new.
 
 No grant subscribes `_INBOX_envoy.>` as a whole, which would hold every reply form.
 The [session-access grant tests](../../natsgrant/session_access_live_test.go) exercise each allowed and refused request and reply, and a broken-in edge user, which asks as itself alone and reads no answer but its own.

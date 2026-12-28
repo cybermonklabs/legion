@@ -208,6 +208,9 @@ func TestKnownSessionsAnswerNoRecordPastTheRetention(t *testing.T) {
 	if _, ok := known.Get("ses_old"); ok {
 		t.Error("Get answered a record older than the retention")
 	}
+	if _, ok, err := known.Read(testwait.Context(t), "ses_old"); err != nil || ok {
+		t.Errorf("Read answered a record older than the retention: found=%t, %v", ok, err)
+	}
 	if got := matchedIDs(known, "notifications.team.deploy-squad"); len(got) != 0 {
 		t.Errorf("MatchEach answered %v for a record older than the retention", got)
 	}

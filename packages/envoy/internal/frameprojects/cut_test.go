@@ -64,3 +64,23 @@ func TestOnlyADispatchEventLosesTheListenersFields(t *testing.T) {
 		}
 	}
 }
+
+func TestAReaderWhoLeavesAnUnknownQuoteStillGetsNoCountOfAHiddenProject(t *testing.T) {
+	t.Parallel()
+	data := stored(t, lane, "dispatch", issueEvent("comment.created", `"issue_key":"ACME-1",`, `{"body":"See these",
+		"reply_block":{"node":"comment/00000000-0000-4000-8000-000000010021","text":"an earlier build's quote"},
+		"references_changed_truncated":true,"references_changed_truncated_kinds":["issue"],
+		"references_changed_truncated_projects":{"issue":{"PRIV":101}}}`))
+	reader := only("ACME")
+	reader.LeavesUnknownQuote = true
+	shown, err := Read(data).Cut(reader)
+	if err != nil || bytes.Contains(shown, []byte("PRIV")) || bytes.Contains(shown, []byte("references_changed_truncated")) {
+		t.Errorf("a message with cut kinds is shown as %s, %v, want none of them", shown, err)
+	}
+	if !bytes.Contains(shown, []byte("an earlier build's quote")) {
+		t.Errorf("the quote that Dispatch judges is gone from %s", shown)
+	}
+	if shown, err := Read(data).Cut(only("ACME")); err != nil || bytes.Contains(shown, []byte("an earlier build's quote")) {
+		t.Errorf("a reader whose quote nobody judges gets %s, %v, want none", shown, err)
+	}
+}

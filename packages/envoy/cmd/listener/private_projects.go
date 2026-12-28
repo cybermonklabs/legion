@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/legionagents"
+	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -185,9 +186,10 @@ const privateProjectsFoundLine = "listener found the bucket of private projects:
 
 var errPrivateProjectsUnknown = errors.New("the listener cannot read which projects are private")
 
+var errProjectUnplaced = fmt.Errorf("%w: no current privacy answer says that the list holds every one", errPrivateProjectsUnknown)
+
 type privateProjectsView struct {
 	projects []string
-	mayHide  bool
 	readAt   time.Time
 	known    bool
 	absent   bool
@@ -201,6 +203,7 @@ type privateProjects struct {
 	static       bool
 	operatorMade bool
 	view         atomic.Pointer[privateProjectsView]
+	privacy      *privacyAnswer
 
 	mu            sync.Mutex
 	kv            bus.KeyValue
@@ -255,11 +258,39 @@ func (p *privateProjects) current() ([]string, bool) {
 	return view.projects, true
 }
 
-// hidesNothing reports that nothing may be hidden from anybody: no project is private, and the marker does not say that a person
-// is limited.
+func (p *privateProjects) placed() ([]string, bool) {
+	if p.privacy != nil {
+		switch p.privacy.current() {
+		case "":
+			return nil, false
+		case bus.PrivacyAnswerOpen:
+			if p.privacy.everStored() {
+				return nil, true
+			}
+		}
+	}
+	return p.current()
+}
+
+func (p *privateProjects) restricted() bool {
+	return p != nil && p.privacy.current() == bus.PrivacyAnswerRestricted
+}
+
+// hidesNothing reports that nothing may be hidden from anybody: the stored privacy answer says so, or none was ever stored and
+// no project is private.
 func (p *privateProjects) hidesNothing() bool {
+	if p.privacy != nil {
+		switch p.privacy.current() {
+		case bus.PrivacyAnswerOpen:
+			if p.privacy.everStored() {
+				return true
+			}
+		default:
+			return false
+		}
+	}
 	view := p.fresh()
-	return view != nil && len(view.projects) == 0 && !view.mayHide
+	return view != nil && len(view.projects) == 0
 }
 
 func (p *privateProjects) unknown() int64 {
@@ -301,11 +332,11 @@ func (p *privateProjects) refresh(ctx context.Context) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, bus.RequestTimeout)
 	defer cancel()
-	projects, mayHide, err := p.read(ctx, conn)
+	projects, err := p.read(ctx, conn)
 	switch {
 	case err == nil:
 		p.seenSynced = true
-		p.record(projects, mayHide, "")
+		p.recordRead(projects, "")
 	case !p.seenSynced && !p.operatorMade && (bus.BucketMissing(err) || errors.Is(err, errPrivateProjectsUnsynced)):
 		if bus.BucketMissing(err) {
 			p.kv, p.kvConn, p.haveListed = bus.KeyValue{}, nil, false
@@ -377,12 +408,8 @@ func (p *privateProjects) reportUnknown() {
 }
 
 func (p *privateProjects) recordRead(projects []string, none string) {
-	p.record(projects, len(projects) > 0, none)
-}
-
-func (p *privateProjects) record(projects []string, mayHide bool, none string) {
 	last := p.view.Load()
-	p.view.Store(&privateProjectsView{projects: projects, mayHide: mayHide, readAt: p.now(), known: true})
+	p.view.Store(&privateProjectsView{projects: projects, readAt: p.now(), known: true})
 	if (p.leftAbsent || (last != nil && last.absent)) && none == "" {
 		p.logger.Warn(privateProjectsFoundLine, slog.String("bucket", bus.PrivateProjectsBucket), slog.Int("private", len(projects)))
 	}
@@ -399,48 +426,48 @@ func (p *privateProjects) record(projects []string, mayHide bool, none string) {
 	p.none = none
 }
 
-func (p *privateProjects) read(ctx context.Context, conn *nats.Conn) (projects []string, mayHide bool, err error) {
+func (p *privateProjects) read(ctx context.Context, conn *nats.Conn) ([]string, error) {
 	if conn == nil {
-		return nil, false, errors.New("the listener has no NATS connection")
+		return nil, errors.New("the listener has no NATS connection")
 	}
 	if !p.kv.Opened() || p.kvConn != conn {
 		js, err := bus.JetStreamOn(conn, nats.MaxWait(bus.RequestTimeout))
 		if err != nil {
-			return nil, false, fmt.Errorf("open the private projects' JetStream: %w", err)
+			return nil, fmt.Errorf("open the private projects' JetStream: %w", err)
 		}
 		kv, err := bus.OpenKeyValue(ctx, conn, js, bus.PrivateProjectsBucket)
 		if err != nil {
-			return nil, false, err
+			return nil, err
 		}
 		p.kv, p.kvConn, p.haveListed = kv, conn, false
 	}
 	state, err := p.kv.ReadStreamState(ctx)
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	if view := p.view.Load(); p.haveListed && view != nil && state.Unchanged(p.listed) {
-		return view.projects, view.mayHide, nil
+		return view.projects, nil
 	}
 	listed, entries, err := p.kv.HeldEntries(ctx, ">")
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
-	projects = make([]string, 0, len(entries))
+	projects := make([]string, 0, len(entries))
 	synced := false
 	for _, entry := range entries {
 		if entry.Key() == bus.PrivateProjectsSyncedKey {
-			synced, mayHide = true, bus.SyncedMarkerMayHide(entry.Value())
+			synced = true
 			continue
 		}
 		projects = append(projects, entry.Key())
 	}
 	if !synced {
 		p.haveListed = false
-		return nil, false, errPrivateProjectsUnsynced
+		return nil, errPrivateProjectsUnsynced
 	}
 	slices.Sort(projects)
 	p.listed, p.haveListed = listed, true
-	return slices.Compact(projects), mayHide, nil
+	return slices.Compact(projects), nil
 }
 
 var errPrivateProjectsUnsynced = fmt.Errorf("the bucket holds no %q completion marker", bus.PrivateProjectsSyncedKey)
@@ -448,6 +475,7 @@ var errPrivateProjectsUnsynced = fmt.Errorf("the bucket holds no %q completion m
 type privateHold struct {
 	named  []string
 	source *privateProjects
+	acts   bool
 }
 
 func (p *privateProjects) holdOf(r *http.Request) *privateHold {
@@ -461,7 +489,18 @@ func (p *privateProjects) holdOf(r *http.Request) *privateHold {
 	if !ok {
 		return nil
 	}
-	return &privateHold{named: caller.Projects, source: p}
+	return &privateHold{named: caller.Projects, source: p, acts: r.Method != http.MethodGet}
+}
+
+func (h *privateHold) unplaced() error {
+	if h == nil || !h.acts && len(h.named) > 0 || h.source.privacy == nil || h.source.privacy.current() != "" {
+		return nil
+	}
+	return errProjectUnplaced
+}
+
+func (h *privateHold) identifiersOnly(err error) bool {
+	return h != nil && !h.acts && errors.Is(err, errProjectUnplaced)
 }
 
 func (h *privateHold) refuses(project string) (bool, error) {
@@ -472,7 +511,10 @@ func (h *privateHold) refuses(project string) (bool, error) {
 	if !readable {
 		return false, errPrivateProjectsUnknown
 	}
-	return slices.Contains(private, project), nil
+	if slices.Contains(private, project) {
+		return true, nil
+	}
+	return false, h.unplaced()
 }
 
 func (h *privateHold) unnamed() ([]string, error) {
@@ -480,19 +522,28 @@ func (h *privateHold) unnamed() ([]string, error) {
 	if !readable {
 		return nil, errPrivateProjectsUnknown
 	}
-	return slices.DeleteFunc(slices.Clone(private), func(project string) bool { return slices.Contains(h.named, project) }), nil
+	unnamed := slices.DeleteFunc(slices.Clone(private), func(project string) bool { return slices.Contains(h.named, project) })
+	if len(unnamed) > 0 {
+		return unnamed, nil
+	}
+	return nil, h.unplaced()
 }
 
 var errHiddenAgent = errors.New("the Legion agent works for a private project the access token does not name")
 
-func (h *privateHold) agentRefusal(agent legionagents.Entry) error {
-	project, ok := contracts.IssueProject(agent.Issue)
-	if !ok {
-		claim, _ := contracts.RoleClaimOf(agent.RoleToken)
-		project = claim.Project
+func agentProject(agent legionagents.Entry) string {
+	if project, ok := contracts.IssueProject(agent.Issue); ok {
+		return project
 	}
+	if claim, _ := contracts.RoleClaimOf(agent.RoleToken); claim.Project != contracts.NoProject {
+		return claim.Project
+	}
+	return ""
+}
+
+func (h *privateHold) agentRefusal(agent legionagents.Entry) error {
 	var scope sessionScope
-	if project != "" && project != contracts.NoProject {
+	if project := agentProject(agent); project != "" {
 		scope = sessionScope{projects: []string{project}, known: true}
 	}
 	hidden, err := h.hidesScope(scope)
@@ -505,44 +556,65 @@ func (h *privateHold) agentRefusal(agent legionagents.Entry) error {
 	return nil
 }
 
-func (h *privateHold) shownAgents(agents []legionagents.Agent) ([]legionagents.Agent, error) {
+func (h *privateHold) shownAgents(agents []legionagents.Agent) ([]legionagents.Agent, []string, error) {
 	if h == nil {
-		return agents, nil
+		return agents, nil, nil
 	}
 	shown := agents[:0]
+	var unplaced []string
 	for _, agent := range agents {
 		err := h.agentRefusal(agent.LegionAgentEntry)
 		switch {
 		case errors.Is(err, errHiddenAgent):
+		case h.identifiersOnly(err):
+			unplaced = append(unplaced, agent.SessionID)
 		case err != nil:
-			return nil, err
+			return nil, nil, err
 		default:
 			shown = append(shown, agent)
 		}
 	}
-	return shown, nil
+	return shown, unplaced, nil
+}
+
+func (h *privateHold) refusedProjectOf(role string) (string, error) {
+	var unplaced error
+	for _, project := range legionclaim.RoleProjects(role) {
+		refused, err := h.refuses(project)
+		if refused {
+			return project, nil
+		}
+		if err != nil {
+			unplaced = err
+		}
+	}
+	return "", unplaced
 }
 
 func (h *privateHold) holds(key string) (bool, error) {
-	project, _ := contracts.ParseRoleClaimKey(key)
-	refused, err := h.refuses(project)
-	return !refused, err
+	refused, err := h.refusedProjectOf(key)
+	return refused == "", err
+}
+
+func (h *privateHold) judgeRole(role string) (refusal *edgeRefusal, identifiersOnly bool) {
+	if h == nil {
+		return nil, false
+	}
+	claim, _ := contracts.RoleClaimOf(role)
+	refused, err := h.refusedProjectOf(claim.Key)
+	if err != nil {
+		return privateProjectsUnknownRefusal(), h.identifiersOnly(err)
+	}
+	if refused == "" {
+		return nil, false
+	}
+	return refuseEdge(http.StatusForbidden, edgeRoleNotInProject,
+		fmt.Sprintf("role %s is not claimed or read here: it works for project %s, which is private, and the access token does not name it", role, refused), "role"), false
 }
 
 func (h *privateHold) roleRefusal(role string) *edgeRefusal {
-	if h == nil {
-		return nil
-	}
-	claim, _ := contracts.RoleClaimOf(role)
-	refused, err := h.refuses(claim.Project)
-	if err != nil {
-		return privateProjectsUnknownRefusal()
-	}
-	if !refused {
-		return nil
-	}
-	return refuseEdge(http.StatusForbidden, edgeRoleNotInProject,
-		fmt.Sprintf("role %s is not claimed or read here: it works for project %s, which is private, and the access token does not name it", role, claim.Project), "role")
+	refusal, _ := h.judgeRole(role)
+	return refusal
 }
 
 func (h *privateHold) publishRefusal(topic string) *edgeRefusal {
@@ -565,12 +637,17 @@ func (h *privateHold) topicRefused(sessionID, topic string) (bool, error) {
 		return false, nil
 	}
 	if named := contracts.SubjectProjects(topic); len(named) > 0 {
+		var unplaced error
 		for _, project := range named {
-			if refused, err := h.refuses(project); err != nil || refused {
-				return refused, err
+			refused, err := h.refuses(project)
+			if refused {
+				return true, nil
+			}
+			if err != nil {
+				unplaced = err
 			}
 		}
-		return false, nil
+		return false, unplaced
 	}
 	if !hasWildcardToken(topic) || !reachesProject(topic, "*") {
 		return false, nil
@@ -579,7 +656,10 @@ func (h *privateHold) topicRefused(sessionID, topic string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return slices.ContainsFunc(unnamed, func(project string) bool { return reachesProject(topic, project) }), nil
+	if slices.ContainsFunc(unnamed, func(project string) bool { return reachesProject(topic, project) }) {
+		return true, nil
+	}
+	return false, h.unplaced()
 }
 
 func (h *privateHold) refusedTopics(sessionID string, topics []string) ([]string, string, error) {
@@ -622,7 +702,10 @@ func (h *privateHold) hides(projects []string) (bool, error) {
 	if !readable {
 		return false, errPrivateProjectsUnknown
 	}
-	return !slices.ContainsFunc(projects, func(project string) bool { return !slices.Contains(private, project) }), nil
+	if !slices.ContainsFunc(projects, func(project string) bool { return !slices.Contains(private, project) }) {
+		return true, nil
+	}
+	return false, h.unplaced()
 }
 
 type sessionScope struct {
@@ -674,6 +757,7 @@ func (h *privateHold) hidesScope(scopes ...sessionScope) (bool, error) {
 	if h == nil {
 		return false, nil
 	}
+	var unplaced error
 	for _, scope := range scopes {
 		hidden, err := h.hides(scope.projects)
 		if !scope.known {
@@ -681,11 +765,14 @@ func (h *privateHold) hidesScope(scopes ...sessionScope) (bool, error) {
 			unnamed, err = h.unnamed()
 			hidden = len(unnamed) > 0
 		}
-		if err != nil || hidden {
-			return hidden, err
+		if hidden {
+			return true, nil
+		}
+		if err != nil {
+			unplaced = err
 		}
 	}
-	return false, nil
+	return false, unplaced
 }
 
 func (h *privateHold) hidesStopped(known *session.KnownSessions, sessionID string, entry session.SessionEntry, unheld bool) (bool, error) {
@@ -749,12 +836,14 @@ func (h *privateHold) roles(roles []string) ([]string, error) {
 	}
 	shown := make([]string, 0, len(roles))
 	for _, role := range roles {
-		project, _ := contracts.ParseRoleClaimKey(role)
-		refused, err := h.refuses(project)
+		refused, err := h.refusedProjectOf(role)
 		if err != nil {
+			if h.identifiersOnly(err) {
+				continue
+			}
 			return nil, err
 		}
-		if !refused {
+		if refused == "" {
 			shown = append(shown, role)
 		}
 	}
@@ -769,6 +858,9 @@ func (h *privateHold) topics(sessionID string, topics []string) ([]string, error
 	for _, topic := range topics {
 		refused, err := h.topicRefused(sessionID, topic)
 		if err != nil {
+			if h.identifiersOnly(err) {
+				continue
+			}
 			return nil, err
 		}
 		if !refused {
@@ -780,7 +872,7 @@ func (h *privateHold) topics(sessionID string, topics []string) ([]string, error
 
 func privateProjectsUnknownRefusal() *edgeRefusal {
 	refusal := refuseEdge(http.StatusServiceUnavailable, privateProjectsUnknown,
-		"this listener has not read the list of private projects yet, or its last read is too old, so it acts for no project the access token does not name; try again shortly")
+		"this listener cannot read the current project privacy or member restrictions. It cannot act for an unplaced project or person. Try again shortly")
 	refusal.retryAfter = 1
 	return refusal
 }

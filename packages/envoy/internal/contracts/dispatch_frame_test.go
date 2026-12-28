@@ -526,7 +526,7 @@ func TestApprovalAskEventsProjectOnlyTheirPrivateRequester(t *testing.T) {
 
 func TestFollowerEventsProjectTheirRecordedActorWithoutAskKind(t *testing.T) {
 	t.Parallel()
-	for _, eventType := range []string{"ask.follower_added", "ask.follower_removed"} {
+	for _, eventType := range []string{"ask.follower_added", "ask.follower_removed", "subscription.remove_requested", "subscription.removed"} {
 		t.Run(eventType, func(t *testing.T) {
 			for _, askKind := range []string{"", "question", "approval"} {
 				t.Run("kind="+askKind, func(t *testing.T) {
@@ -608,7 +608,7 @@ func TestFollowerEventsProjectTheirRecordedActorWithoutAskKind(t *testing.T) {
 
 func TestFollowerEventProjectionRejectsMalformedBy(t *testing.T) {
 	t.Parallel()
-	for _, eventType := range []string{"ask.follower_added", "ask.follower_removed"} {
+	for _, eventType := range []string{"ask.follower_added", "ask.follower_removed", "subscription.remove_requested", "subscription.removed"} {
 		fields := map[string]json.RawMessage{"by": json.RawMessage(`{"kind":"session","project":[]}`)}
 		if _, err := ProjectableDispatchEvent(eventType).Apply(nil, fields, "PUB", func(string) bool { return false }, nil, nil); err == nil {
 			t.Fatalf("%s accepted malformed follower attribution", eventType)

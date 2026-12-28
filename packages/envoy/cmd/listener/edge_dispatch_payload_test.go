@@ -701,7 +701,8 @@ func TestTheEdgePassesADirectPostToItsOwnSession(t *testing.T) {
 			{"a post handed over from a third session", contracts.LegacyAgentSubject("ses_third"), toOther, unread},
 		} {
 			t.Run(rule.name+": "+row.name, func(t *testing.T) {
-				if verdict := rule.verdict(copyScopeOf(payloadSession, own, row.origin, post(row.change))); verdict != row.want {
+				verdict := rule.verdict(copyScopeOf(payloadSession, own, row.origin, post(row.change)))
+				if verdict.action != row.want.action || verdict.reason != row.want.reason {
 					t.Errorf("verdict = {action %d, reason %q}, want {action %d, reason %q}",
 						verdict.action, verdict.reason, row.want.action, row.want.reason)
 				}

@@ -408,7 +408,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 - The listener's copy of the role claims serves lists; every act on a role reads the claim from the bucket, since the copy can lag it.
 
-- `bus.DispatchSessionAccess` is a listener's question to Dispatch about a session; no production call makes it or answers it.
+- `bus.DispatchSessionAccess` is a listener's question to Dispatch about a session.
   It goes on a core NATS subject of the listener's kind: every listener in the cluster asks on one, and each edge listener on its own, which its grant alone publishes.
   Dispatch reads who asks from that subject and never from the request, because an edge server stands at a public address and whoever breaks into it can write any request.
   The answer to an edge listener is a verdict with no content, at an address that no other listener reads.
@@ -425,8 +425,39 @@ The three share one module, which pins their dependency versions, and one image;
   A list that is refused, cut or late is an error and no empty list.
   A leader that cannot open the block that holds a message still lists its key and finds no message there, so a head's record that it lists and does not read is an error (`kvwatch.ReadListed`) and no absent record.
 
+- A listener gives a session an item of Dispatch's by the credential that the session registered with, not by the session's authors or its earlier project use.
+  While the stored privacy answer is `restricted`, it asks Dispatch for a verdict on each item at its final send, and an unread verdict keeps the item pending.
+  A frame waits for its connection before that verdict and never after it, since a wait for the next connection has no bound: a frame that the connection fails is judged again.
+  Dispatch's own refusal, to the credential that still holds the registration, ends an event on a topic that the session follows: the listener acknowledges it and counts it as `recipient_refused`.
+  A refused item on the session's own subject, and a copy that waits for a role, is given back, because the access or the holder can change before it expires.
+  The verdict on an item that a cluster listener asks about carries the event's payload and summary as its receiver may read them where Dispatch's one event projection changes them, and the listener writes them into that session's frame alone.
+  That verdict also says where the envelope's `in_reply_to` leaves that frame, which is where the projected payload does not name the item that it answers.
+  The rest of the envelope follows the projected content: the listener asks no second question about a session that a field names.
+  In an event that Dispatch judges next, a cluster listener leaves each source that the event does not place, since Dispatch cannot give back what the listener takes out.
+  An edge listener asks about the event as its own projection leaves it, without the followers, writers and references that the session may not see.
+  Where Dispatch's projection would still change that event the verdict is no, and the edge listener ends the event, counts it as `recipient_part_hidden` and logs its id and type.
+  The reference to an earlier message is the one exception: the verdict says that it has to go, and the edge listener takes it out with the words that it quotes (`contracts.WithoutReplyParent`), so that a person's reply arrives.
+  A role's kept copy stays private until a current eligible holder can take it.
+  A hand-over of an item to a stopped agent's Legion daemon is a delivery as well, because the daemon answers from that agent's conversation: Dispatch judges it for the project of the agent's registry entry, and judges whether the writer of a post may see that agent.
+  Such an agent holds no registration, so the listener asks with the one project of its registry entry, and an entry that places no project allows nothing private.
+  A hand-over whose publish failed can be stored all the same, so no wake follows it, since the message would be answered twice; one that was not judged published nothing.
+
+- Every listener reads Dispatch's stored privacy answer from the stream leader every two seconds, including edge and static-user listeners.
+  A fresh `open` answer, or a never-stored answer, preserves delivery without a running Dispatch; `restricted` requires an item verdict, and unknown answers hold Dispatch items for retry.
+  A never-stored answer says nothing of the list of private projects, which then holds as it stands.
+  An empty list does not show that nothing is hidden, since a person can be limited, so the answer alone decides whether to ask.
+  A transient hub failure keeps the last valid answer until 30 seconds after its read started, on either the monotonic or wall clock; a reconnection neither ends nor extends it.
+  A refused read, an invalid or server-written record, and a missing answer after a stored one was seen make the answer unknown at once.
+  Use reports and item checks retain separate bounded service capacity.
+
+- Listener registration and claims that hold or replace a registration store the receiving credential and report its use independently, without delaying or refusing the operation for the report; a non-broker claim on an existing own registration keeps the registration's scope and credential unchanged and reports no use.
+  A listener reports no use until it has read a stored privacy answer, because until then the Dispatch on its hub can be a build that answers no listener.
+  A failed report leaves the use unsettled, so a later registration or claim that stores a credential reports it again.
+  Registration reports neither fence direct-NATS producers nor reconstruct unreported uses.
+
+- A frame can carry a session id with nothing that says whose session it is, so while a project or a person is restricted, and always at an edge, the relay leaves that id only to the session it names.
+
 - The topology provisioner owns `envoy_private_projects`; Dispatch alone writes one key per private project and the completion marker `synced`.
-  A second word in the marker's value tells the listener that something may be hidden from somebody with no project private, from a limited person; it is no key of its own, because a listener of an earlier release takes every other key for a private project.
   Every listener but an edge listener and the listener beside Dispatch holds each broker token to the private projects it names from a synced listing; the listener beside Dispatch (`ENVOY_NO_SESSION_CONSUMER_GRANT`) takes no broker token, since its start refuses broker authentication beside the setting, and relays no session, so it reads no listing.
   Before its first synced listing, a listener treats a missing or unsynced bucket as absent and reads no project as private, because there is no complete list to enforce.
   With `ENVOY_STREAMS_OPERATOR_MADE=1` it is unknown instead, from the first read: the hub's operator makes the bucket, so its absence says nothing of which projects are private.
@@ -442,7 +473,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Before a session gets a frame, the listener takes out of its Dispatch event what names a project that the session may not see (`frameprojects.Text.Cut`), and, whoever the session is, what the event holds for the servers alone (`contracts.WithoutReferenceProjects`).
   A listener can look up no item and no session, so while a project is private, and at an edge listener always, a frame keeps only the receiving session's own id in `ask_sessions` and in the `session_id` of a follower event, and leaves out a `references_changed` entry whose project neither the entry nor its address says, and the text of a reply whose source it does not know.
-  It asks the marker about two events only, a `check.state_changed` without `result_sources` and a `role.undelivered` without `event_projects`: it passes them whole while no project is private and the marker has no second word.
+  Two events rest on Dispatch's stored privacy answer where the listener cannot ask, a `check.state_changed` without `result_sources` and a `role.undelivered` without `event_projects`: it passes them whole while that answer is `open`, or while none was ever stored and no project is private.
   The event routes of Dispatch hide less (`contracts.DispatchEventRelationships`): the issues of other projects that the event of an issue, a check result or a comment names.
 
 - A role's holder generation lives in one Cloud Storage object outside NATS (`rolegeneration`), which a recovery raises before the role service serves again.

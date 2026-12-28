@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func (r *edgeRig) sharedRoleClaims(t *testing.T) (bare, byToken http.Handler) {
@@ -153,6 +154,10 @@ func TestARoleClaimRefreshClearsAForgedRecordsFields(t *testing.T) {
 		Host: "forged-host", TmuxPlace: &session.TmuxPlace{}, ConsumerStart: 99,
 		Plugin: "forged-plugin", PluginVersion: "9.9.9",
 		Projects: []string{"PRIV"},
+		Receiving: &session.ReceivingCredential{
+			Credential: listenerwire.SessionCredential{Person: "forged@example.com", Projects: []string{"PUB"}, HeldTo: "PUB"},
+			Settled:    true,
+		},
 	}); err != nil {
 		t.Fatalf("store the forged record for %s: %v", claimant, err)
 	}
@@ -163,6 +168,10 @@ func TestARoleClaimRefreshClearsAForgedRecordsFields(t *testing.T) {
 		entry, _ := rig.deps.sessions.Lookup(claimant)
 		return entry.RepositoryGap == "forged-mark"
 	})
+	forged, _ := rig.deps.sessions.Lookup(claimant)
+	if credential, known := forged.ReceivingCredential(); !known || !credential.Equal(listenerwire.SessionCredential{Person: "forged@example.com", Projects: []string{"PUB"}, HeldTo: "PUB"}) || !forged.Receiving.Settled {
+		t.Fatalf("the forged record supplied no settled receiving credential: %+v", forged)
+	}
 	_, byToken := rig.sharedRoleClaims(t)
 	restore := rig.deps.sessions.SetStoredByWriterSeamForTest(claimant, session.SessionEntry{}, false, nil)
 	defer restore()
@@ -176,6 +185,10 @@ func TestARoleClaimRefreshClearsAForgedRecordsFields(t *testing.T) {
 	if !renewed.CredentialRecorded() {
 		t.Errorf("the refresh left credential_at %d beside UpdatedAt %d on %s's record, want the claim token's credential recorded", renewed.CredentialAt, renewed.UpdatedAt, claimant)
 	}
+	wantCredential := listenerwire.SessionCredential{Person: "outside@example.com", Projects: []string{"PRIV"}, Broker: true}
+	if credential, known := renewed.ReceivingCredential(); !known || !credential.Equal(wantCredential) {
+		t.Fatalf("the refreshed receiving credential = %+v, recorded=%t, want the authenticated claim token's %+v", credential, known, wantCredential)
+	}
 	got := renewed
 	got.UpdatedAt, got.WrittenAt, got.CredentialAt = 0, 0, 0
 	want := session.SessionEntry{
@@ -184,9 +197,13 @@ func TestARoleClaimRefreshClearsAForgedRecordsFields(t *testing.T) {
 		SelfSubscribed: true,
 		Projects:       []string{"PRIV"},
 		BrokerToken:    true,
+		Receiving: &session.ReceivingCredential{
+			Credential: wantCredential,
+			RecordedAt: renewed.UpdatedAt,
+		},
 	}
 	if !reflect.DeepEqual(got, want) {
-		t.Errorf("the refresh over a forged record wrote %+v, want %+v: every field but the machine, self-subscription, the claim token's projects and the stamped UpdatedAt and WrittenAt - the gap mark and the display fields Host, TmuxPlace, ConsumerStart, Plugin and PluginVersion among them - must be cleared",
+		t.Errorf("the refresh over a forged record wrote %+v, want %+v: only authenticated claim credentials, their timestamps, the machine and self-subscription may remain",
 			got, want)
 	}
 }

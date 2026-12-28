@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/legionagents"
+	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 	"github.com/sjawhar/envoy/internal/roles"
@@ -301,13 +302,13 @@ func issueOfProjects(issue string, projects []string) (string, bool) {
 }
 
 func roleOfProjects(role string, projects []string) bool {
-	project, _ := contracts.ParseRoleClaimKey(role)
-	return slices.Contains(projects, project)
+	named := legionclaim.RoleProjects(role)
+	return len(named) > 0 && !slices.ContainsFunc(named, func(project string) bool { return !slices.Contains(projects, project) })
 }
 
 func roleNameOfProjects(role string, projects []string) (contracts.RoleClaimName, bool) {
 	claim, err := contracts.RoleClaimOf(role)
-	return claim, err == nil && slices.Contains(projects, claim.Project)
+	return claim, err == nil && roleOfProjects(claim.Key, projects)
 }
 
 func (h *edgeTopicHold) releasedRoleWarning(role string) string {
