@@ -137,6 +137,8 @@ check "says that the lint is whole" \
   "$(contains "$out" "$complete, 0 of them with a finding or a failure below; 2 validations ran, 0 of them with findings; 1 of the 1 tests of findings that ran passed (exits 0 and 0)")"
 check "names the targets with the build's settings for loading" \
   "$(is "$(sed -n 3p "$root/calls" | cut -d' ' -f1-7)" 'query --lockfile_mode=error --config=ci --repo_env=BASE=1 --repository_cache=/cache let unlinted')"
+check "names each rule beside a manual Go target that it holds" \
+  "$(contains "$(sed -n 3p "$root/calls")" " + same_pkg_direct_rdeps(attr(tags, '\bmanual\b', kind('^_?(go|lean)_', //...)))")"
 check "runs the validations of every package" \
   "$(contains "$(sed -n 4p "$root/calls")" "build --config=ci --repo_env=BASE=1 --repository_cache=/cache --jobs=1 --target_pattern_file=$root/lint-targets.txt"' --build_tag_filters=-manual --config=test-env --test_env=LEGION_TEST_SANDBOX=linux-sandbox-0123456789ab --config=ci-test-env --run_validations --output_groups=_validation')"
 check "runs the tests of findings" \
