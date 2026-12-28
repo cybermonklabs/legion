@@ -24,6 +24,8 @@ _ISSUE_SURFACE_GROUPS = {
     ],
     "api_issue_read_inheritance_test": [
         "TestARowSecurityRefusalAnswersAsAMissingRow",
+        "TestAV1ListHidesTheKeysOfAHiddenProjectAlone",
+        "TestAnIssueListsStoredValuesAreThoseALimitedCallerInherits",
         "TestIssueAdvancesKeepHiddenInheritanceUnderRLS",
         "TestIssueHistoryKeepsHiddenInheritanceUnderRLS",
         "TestIssueMapLinksHaveTwoVisibleEnds",
@@ -75,6 +77,7 @@ _ISSUE_SURFACE_GROUPS = {
     "api_issue_newer_project_test": [
         "TestAPersonDispatchDoesNotHoldSeesEveryProjectOnlyWhileNoneIsPrivate",
         "TestAProjectMadeAfterTheGrantsKeepsWhatItsIssuesPassDown",
+        "TestAV1PageNamesNoProjectItsReaderLostAfterTheGrants",
     ],
     "api_issue_kept_going_refusals_test": [
         "TestKeptGoingReviewRefusalDoesNotTellAHiddenIssueFromAMissingOne",

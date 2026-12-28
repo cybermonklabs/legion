@@ -3,6 +3,8 @@
 load("//bazel/go:defs.bzl", "anchored", "go_test_part")
 
 REQUEST_ROLE_TESTS = [
+    "TestABatchedReadIsRefusedWhereItsViewerIsNotShown",
+    "TestABatchedReadSetsItsViewerAheadOfItsFirstStatements",
     "TestARequestIsRefusedWhereItsRoleCannotBeTaken",
     "TestARequestWorksAsTheRequestRoleWhereTheDatabaseNamesNone",
     "TestAStatementUnderAViewerCostsOneRoundTrip",

@@ -30,6 +30,8 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
@@ -658,31 +660,63 @@ func Resolve(ctx context.Context, q store.Queryer, actor model.Actor) (model.Vie
 	if err != nil {
 		return model.Viewer{}, err
 	}
-	var viewer model.Viewer
+	viewer := credential.viewer()
+	held, err := readVisibleProjects(ctx, q, &viewer, credential.Person, credential.Broker, credential.Agent, credential.Listed)
+	if err != nil {
+		return model.Viewer{}, fmt.Errorf("resolve what the caller sees: %w", err)
+	}
+	return resolvedAs(actor, viewer, held), nil
+}
+
+// QueueResolve queues the read that Resolve makes. The function it returns answers what Resolve would,
+// once the queued read is back.
+func QueueResolve(queue store.OwnerQueue, actor model.Actor) (func() model.Viewer, error) {
+	credential, err := visibilityCredentialOf(actor)
+	if err != nil {
+		return nil, err
+	}
+	viewer, held := credential.viewer(), false
+	read, err := queue(store.OwnerReadsAccess, VisibleProjectsSQL, credential.Person, credential.Broker, credential.Agent, credential.Listed)
+	if err != nil {
+		return nil, fmt.Errorf("resolve what the caller sees: %w", err)
+	}
+	read.QueryRow(func(row pgx.Row) error {
+		if err := scanVisibleProjects(row, &viewer, &held); err != nil {
+			return fmt.Errorf("resolve what the caller sees: %w", err)
+		}
+		return nil
+	})
+	return func() model.Viewer { return resolvedAs(actor, viewer, held) }, nil
+}
+
+func (credential visibilityCredential) viewer() (viewer model.Viewer) {
 	if credential.Person != nil {
 		viewer.Person = *credential.Person
 	}
 	if credential.Session != nil {
 		viewer.Session = *credential.Session
 	}
-	held, err := readVisibleProjects(ctx, q, &viewer, credential.Person, credential.Broker, credential.Agent, credential.Listed)
-	if err != nil {
-		return model.Viewer{}, fmt.Errorf("resolve what the caller sees: %w", err)
-	}
+	return viewer
+}
+
+func resolvedAs(actor model.Actor, viewer model.Viewer, held bool) model.Viewer {
 	if held {
-		viewer.Lists = credential.Listed
+		viewer.Lists = actor.Credential.Projects
 	}
 	viewer.HeldTo = heldTo(actor, viewer.Restricted)
 	viewer.Open = !viewer.Restricted
-	return viewer, nil
+	return viewer
 }
 
 func readVisibleProjects(ctx context.Context, q store.Queryer, viewer *model.Viewer, person *string, broker, agent bool, listed []string) (held bool, err error) {
 	err = store.AsOwnerIn(ctx, q, store.OwnerReadsAccess, func(q store.Queryer) error {
-		return q.QueryRow(ctx, VisibleProjectsSQL, person, broker, agent, listed).
-			Scan(&viewer.Sees, &viewer.Restricted, &viewer.AnyPrivate, &held)
+		return scanVisibleProjects(q.QueryRow(ctx, VisibleProjectsSQL, person, broker, agent, listed), viewer, &held)
 	})
 	return held, err
+}
+
+func scanVisibleProjects(row pgx.Row, viewer *model.Viewer, held *bool) error {
+	return row.Scan(&viewer.Sees, &viewer.Restricted, &viewer.AnyPrivate, held)
 }
 
 func heldTo(actor model.Actor, restricted bool) string {

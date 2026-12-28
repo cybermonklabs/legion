@@ -220,6 +220,9 @@ func (c baseConn) BeginRead(ctx context.Context) (pgx.Tx, error) {
 }
 
 func (c baseConn) CheckContext(_ context.Context, method string) error {
+	if method == takesBatchedRead {
+		return nil
+	}
 	return c.p.refuseOnRequest(method)
 }
 

@@ -459,6 +459,12 @@ func TestTheCutDecoratorBindsEveryPath(t *testing.T) {
 		if err := traced.AcquireFunc(cancelled, func(*pgxpool.Conn) error { called = true; return nil }); !refusedAtCut(err, "AcquireFunc") || called {
 			t.Errorf("a connection acquired for a function at the cut: %v, called %t; want it refused", err, called)
 		}
+		if held, read, err := traced.TakeBatchedRead(cancelled); !refusedAtCut(err, "TakeBatchedRead") {
+			if read != nil {
+				read.Release(held)
+			}
+			t.Errorf("a batched read at the cut: %v, want it refused", err)
+		}
 		if _, err := traced.CopyFrom(cancelled, pgx.Identifier{"asof_copied"}, []string{"n"}, pgx.CopyFromRows([][]any{{1}})); !refusedAtCut(err, "CopyFrom") {
 			t.Errorf("a copy at the cut: %v, want it refused", err)
 		}
@@ -521,6 +527,7 @@ func TestTheCutDecoratorBindsEveryPath(t *testing.T) {
 			{"BeginTx", func() error { _, err := traced.BeginTx(held, pgx.TxOptions{BeginQuery: "begin"}); return err }},
 			{"Acquire", func() error { _, err := traced.Acquire(held); return err }},
 			{"AcquireFunc", func() error { return traced.AcquireFunc(held, func(*pgxpool.Conn) error { return nil }) }},
+			{"TakeBatchedRead", func() error { _, _, err := traced.TakeBatchedRead(held); return err }},
 			{"CopyFrom", func() error {
 				_, err := traced.CopyFrom(held, pgx.Identifier{"asof_copied"}, []string{"n"}, pgx.CopyFromRows(nil))
 				return err

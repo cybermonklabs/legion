@@ -36,6 +36,15 @@ func (c *routeViewerCensus) recorder(conn *pgx.Conn) *storetest.StatementRecorde
 	return &c.ordinary
 }
 
+func (c *routeViewerCensus) open(conn *pgx.Conn) {
+	snapshot := &storetest.StatementRecorder{}
+	if c.active == nil {
+		c.active = make(map[*pgx.Conn]*storetest.StatementRecorder)
+	}
+	c.active[conn] = snapshot
+	c.snapshots = append(c.snapshots, snapshot)
+}
+
 func (c *routeViewerCensus) resolutions() (int, []int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -56,14 +65,18 @@ func (routeViewerTracer) TraceQueryStart(ctx context.Context, conn *pgx.Conn, da
 	if isViewerResolve(data.SQL) {
 		census.recorder(conn).TraceQueryStart(ctx, conn, data)
 	}
-	begin, _, _ := strings.Cut(data.SQL, ";")
-	begin = strings.Join(strings.Fields(strings.ToLower(begin)), " ")
-	if strings.HasPrefix(begin, "begin ") &&
-		(strings.Contains(begin, string(pgx.RepeatableRead)) || strings.Contains(begin, string(pgx.Serializable))) &&
-		conn.Config().RuntimeParams["role"] == store.RequestRole {
+	if beginsRequestSnapshot(conn, data.SQL) {
 		return context.WithValue(ctx, routeViewerBeginKey{}, true)
 	}
 	return ctx
+}
+
+func beginsRequestSnapshot(conn *pgx.Conn, sql string) bool {
+	begin, _, _ := strings.Cut(sql, ";")
+	begin = strings.Join(strings.Fields(strings.ToLower(begin)), " ")
+	return strings.HasPrefix(begin, "begin ") &&
+		(strings.Contains(begin, string(pgx.RepeatableRead)) || strings.Contains(begin, string(pgx.Serializable))) &&
+		conn.Config().RuntimeParams["role"] == store.RequestRole
 }
 
 func (routeViewerTracer) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
@@ -74,12 +87,7 @@ func (routeViewerTracer) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data
 	census.mu.Lock()
 	defer census.mu.Unlock()
 	if began, _ := ctx.Value(routeViewerBeginKey{}).(bool); began && data.Err == nil && conn.PgConn().TxStatus() == 'T' {
-		snapshot := &storetest.StatementRecorder{}
-		if census.active == nil {
-			census.active = make(map[*pgx.Conn]*storetest.StatementRecorder)
-		}
-		census.active[conn] = snapshot
-		census.snapshots = append(census.snapshots, snapshot)
+		census.open(conn)
 	}
 	if conn.PgConn().TxStatus() == 'I' {
 		delete(census.active, conn)
@@ -88,6 +96,11 @@ func (routeViewerTracer) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data
 
 func (routeViewerTracer) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
 	if census, counted := ctx.Value(routeViewerCensusKey{}).(*routeViewerCensus); counted {
+		if data.Batch.Len() > 0 && beginsRequestSnapshot(conn, data.Batch.QueuedQueries[0].SQL) {
+			census.mu.Lock()
+			census.open(conn)
+			census.mu.Unlock()
+		}
 		for _, query := range data.Batch.QueuedQueries {
 			if isViewerResolve(query.SQL) {
 				census.recorder(conn).TraceQueryStart(ctx, conn, pgx.TraceQueryStartData{SQL: query.SQL, Args: query.Arguments})
@@ -99,7 +112,17 @@ func (routeViewerTracer) TraceBatchStart(ctx context.Context, conn *pgx.Conn, da
 
 func (routeViewerTracer) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
 
-func (routeViewerTracer) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+func (routeViewerTracer) TraceBatchEnd(ctx context.Context, conn *pgx.Conn, _ pgx.TraceBatchEndData) {
+	census, counted := ctx.Value(routeViewerCensusKey{}).(*routeViewerCensus)
+	if !counted {
+		return
+	}
+	census.mu.Lock()
+	defer census.mu.Unlock()
+	if conn.PgConn().TxStatus() == 'I' {
+		delete(census.active, conn)
+	}
+}
 
 func TestEveryRouteResolvesItsViewer(t *testing.T) {
 	t.Parallel()

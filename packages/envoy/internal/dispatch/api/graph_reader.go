@@ -328,6 +328,36 @@ func (s *server) transactionViewer(ctx context.Context, tx pgx.Tx, options pgx.T
 	return withReadViewer(ctx, fresh), prepared, err
 }
 
+func (s *server) batchedViewer(ctx context.Context, queue store.OwnerQueue) (func() (context.Context, error), error) {
+	lazy, carried := ctx.Value(requestViewerKey{}).(*lazyViewer)
+	if !carried {
+		return nil, errNoRequestViewer
+	}
+	if _, err := s.requestViewer(ctx); err != nil {
+		return nil, err
+	}
+	snapshot := func() context.Context {
+		return withReadViewer(ctx, &lazyViewer{caller: lazy.caller, viewer: lazy.viewer, held: lazy.held, snapshot: true})
+	}
+	if lazy.held {
+		return func() (context.Context, error) { return snapshot(), nil }, nil
+	}
+	read, err := access.QueueResolve(queue, lazy.caller)
+	if err != nil {
+		return nil, err
+	}
+	return func() (context.Context, error) {
+		viewer := read()
+		if err := refuseChangedGrants(ctx, lazy.viewer, viewer); err != nil {
+			return nil, err
+		}
+		if !sameViewer(lazy.viewer, viewer) {
+			return nil, errGrantsChanged
+		}
+		return snapshot(), nil
+	}, nil
+}
+
 var noViewer, _ = store.Prepare(store.Viewer{})
 
 type viewerResolverKey struct{}
@@ -335,6 +365,7 @@ type viewerResolverKey struct{}
 func (s *server) requestContext(ctx context.Context) context.Context {
 	ctx = context.WithValue(ctx, viewerResolverKey{}, func(ctx context.Context) { _, _ = s.requestViewer(ctx) })
 	ctx = store.WithViewerSource(poolguard.WithTransactionTracking(ctx), s.storeViewer)
+	ctx = store.WithBatchedViewerSource(ctx, s.batchedViewer)
 	return store.WithTransactionViewerSource(ctx, s.transactionViewer)
 }
 
