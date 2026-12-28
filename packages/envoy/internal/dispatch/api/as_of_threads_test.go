@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -1018,9 +1019,7 @@ type rowsRead struct {
 	temporary float64
 }
 
-const everyTable = ""
-
-func (r *eventReads) readAtTheCut(t *testing.T, handler http.Handler, database *store.Store, target string, cut asof.Cut, table string) rowsRead {
+func (r *eventReads) readAtTheCut(t *testing.T, handler http.Handler, database *store.Store, target string, cut asof.Cut, tables ...string) rowsRead {
 	t.Helper()
 	r.take()
 	response := countedGet(t, handler, withAsOf(t, target, cut))
@@ -1046,14 +1045,14 @@ func (r *eventReads) readAtTheCut(t *testing.T, handler http.Handler, database *
 		}
 		took.temporary += whole.TempWrittenBlocks
 		for _, scan := range explaintest.ScanReads(t, plan) {
-			if (table == everyTable || scan.Relation == table) && scan.RowsRead > 0 {
+			if (len(tables) == 0 || slices.Contains(tables, scan.Relation)) && scan.RowsRead > 0 {
 				took.rows += scan.RowsRead
 				took.scans = append(took.scans, scan.String())
 			}
 		}
 	}
 	if took.rows == 0 {
-		t.Fatalf("GET %s as of the cut read no row of the table %q, so nothing of it was counted", target, table)
+		t.Fatalf("GET %s as of the cut read no row of the tables %v, so nothing of it was counted", target, tables)
 	}
 	return took
 }
@@ -1108,10 +1107,13 @@ const deliveredPosts = `
 			'session_id', session, 'state', 'sent'))) e(n, type, payload)`
 
 // TestAnIssuesCommentsAndAnAgentsAnswersAtACutReadNoMoreOfALongerLog: neither read at a cut reads
-// more rows of events once its issue has thousands more events of a kind the read is not built
-// from, and other agents have thousands more attempts on another issue's posts, half of each before
-// the cut and half after it. The first count is of a log that already holds as many of each, since
-// on a short log the planner takes other scans of the same rows.
+// more rows of events, nor of the attempts of mentions and of messages, once its issue has
+// thousands more events of a kind the read is not built from, and other agents have thousands more
+// attempts on another issue's posts, half of each before the cut and half after it. The first count
+// is of a log that already holds as many of each, since on a short log the planner takes other scans
+// of the same rows. The agent has 700 attempts of each kind from before the window of its answers:
+// with the few in the window alone, the planner looks each up by its key whether or not the
+// statement holds it to that.
 func TestAnIssuesCommentsAndAnAgentsAnswersAtACutReadNoMoreOfALongerLog(t *testing.T) {
 	t.Parallel()
 	recorder := &eventReads{}
@@ -1126,14 +1128,16 @@ func TestAnIssuesCommentsAndAnAgentsAnswersAtACutReadNoMoreOfALongerLog(t *testi
 			t.Fatalf("%s: %v", statement, err)
 		}
 	}
-	exec(deliveredPosts, world.issue, 40, databaseClock(t, database).Add(-time.Minute), asOfListenerSession, false)
+	now := databaseClock(t, database)
+	exec(deliveredPosts, other, 700, now.Add(-sessionanswers.Window-2*time.Hour), asOfListenerSession, false)
+	exec(deliveredPosts, world.issue, 40, now.Add(-time.Minute), asOfListenerSession, false)
 	world.settle(t)
 	cut := databaseCut(t, database)
 	awaitDatabasePast(t, database, cut.Time().Add(time.Millisecond))
 	targets := []string{commentListOf(world.issue), "/api/v1/agents/" + asOfListenerSession + "/answers"}
 	read := func(target string) rowsRead {
 		t.Helper()
-		took := recorder.readAtTheCut(t, handler, database, target, cut, "events")
+		took := recorder.readAtTheCut(t, handler, database, target, cut, "events", "comment_deliveries", "message_deliveries")
 		if strings.Count(took.answer, "A mention.") != 40 {
 			t.Fatalf("GET %s as of the cut lists other than the 40 mentions: %s", target, abbreviateAnswer([]byte(took.answer)))
 		}
@@ -1216,9 +1220,9 @@ func TestTheOpenAsksAtACutBuildNoAskOfAnotherScope(t *testing.T) {
 		agent + "asks-here" + sinceThen:   {Count: 40, OpenedSince: true},
 		agent + "asks-rarely" + sinceThen: {Count: 5},
 	}
-	read := func(target, table string) rowsRead {
+	read := func(target string, tables ...string) rowsRead {
 		t.Helper()
-		took := recorder.readAtTheCut(t, handler, database, target, cut, table)
+		took := recorder.readAtTheCut(t, handler, database, target, cut, tables...)
 		var answer openAsksResponse
 		if err := json.Unmarshal([]byte(took.answer), &answer); err != nil {
 			t.Fatalf("decode GET %s: %v", target, err)
@@ -1246,7 +1250,7 @@ func TestTheOpenAsksAtACutBuildNoAskOfAnotherScope(t *testing.T) {
 	})
 	requireNoMoreWork(t, targets, group/2, func(target string) rowsRead {
 		t.Helper()
-		took := read(target, everyTable)
+		took := read(target)
 		if took.temporary > 0 {
 			t.Errorf("GET %s as of the cut wrote %.0f blocks to temporary files, want none", target, took.temporary)
 		}

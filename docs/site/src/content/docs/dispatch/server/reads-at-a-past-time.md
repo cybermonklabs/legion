@@ -186,11 +186,12 @@ A close written by a release older than the first one that answers `as_of` recor
 A shadow gives every row its table held at the cut, so a statement that keeps few of them can first pick those by a test of the present rows, and then read only the picked rows at the cut.
 The pick can hold a row too many, which the statement's own test of the row at the cut leaves out, and never one too few.
 `GET /api/v1/asks/open` picks, of the asks of its project or its session that the caller may see, those that are open now or that closed after the cut by their row's own time (`asof.OpenAskCandidates`).
-With `since` it also asks if one of them opened from then to the cut, and builds them one by one until one existed at the cut (`asof.AskCandidatesSince`).
+With `since` it also asks if any ask of that project or session, closed or not, opened from then to the cut, and builds such asks one by one until one existed at the cut (`asof.AskCandidatesSince`).
 A row's time can be a server's clock, and an event's is the database's, so the pick keeps an ask whose row closed up to an hour before the cut.
 `GET /api/v1/agents/{session_id}/answers` picks the comments and messages with an attempt to that session (`asof.PostsAttemptedTo`).
 The state of a delivery attempt comes from its newest receipt at the cut, which the comment's id finds through `events_comment_receipts` and the message's through `events_message_copy`.
 So the events of other kinds on an issue, and the attempts on other posts, add no work to a read of an issue's comments or of a session's answers.
+Each pick is joined by a `lateral` lookup with `offset 0`, which PostgreSQL runs once for each row by its key: a plain join or an `in` lets it read the whole table of documents, issues or attempts, and write what does not fit in memory to disk.
 A post kept for a role with no holder has a receipt that names no agent.
 From the reply that answers it on, a read at a cut names the agent that its row names.
 
