@@ -66,11 +66,11 @@ func (client *mixedBuildInvocationClient) headers(step string) http.Header {
 func TestInvocationModeStaysFixedAcrossSupportingAndOlderBuilds(t *testing.T) {
 	t.Parallel()
 	build := openPreviousBuild(t)
-	_, fixed := os.LookupEnv("DISPATCH_RETRY_ROLLBACK_BUILD")
+	_, fixed := os.LookupEnv(rollbackFloorBuildVariable)
 	if fixed {
-		build = openPinnedBuild(t, "DISPATCH_RETRY_ROLLBACK_BUILD", retryRollbackCommit, "retry rollback", "retryRollbackCommit")
+		build = openRollbackFloorBuild(t)
 	} else if _, commit := twoBuildCurrentSource(t); build.commit != commit {
-		t.Fatal("a mixed-build comparison requires DISPATCH_RETRY_ROLLBACK_BUILD; only the same-build comparison can omit it")
+		t.Fatalf("a mixed-build comparison requires %s; only the same-build comparison can omit it", rollbackFloorBuildVariable)
 	}
 	builds := newTwoBuildsOf(t, build)
 	dispatchSlots.reserve(t, 2)
