@@ -22,7 +22,7 @@ const (
 func suiteObservation(h head, id, appID, status, conclusion, observedAt string) contracts.CIObservation {
 	return contracts.CIObservation{
 		Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha,
-		SuiteID: id, AppID: appID, Status: status, Conclusion: conclusion, ObservedAt: observedAt,
+		SuiteID: id, AppID: appID, Status: status, Conclusion: conclusion, ObservedAt: observedAt, SuiteNoRuns: status == "completed",
 	}
 }
 
@@ -275,8 +275,7 @@ func TestAHeldHeadNoRunLogsOneLineNamingWhatHoldsIt(t *testing.T) {
 		h := head{"example-org", "example-repo", "48", "5e1d000000000000000000000000000000000008"}
 		r.record(finishedChecks(h)...)
 		r.record(actionsSuites(h)...)
-		cachedAsStored(t, r.store, h)
-		if err := r.store.markOverflowed(h.key()); err != nil {
+		if err := r.store.markOverflowed(h.key(), cachedAsStored(t, r.store, h).Generation); err != nil {
 			t.Fatalf("mark the record overflowed: %v", err)
 		}
 		st := cachedAsStored(t, r.store, h)

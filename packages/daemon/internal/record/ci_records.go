@@ -82,23 +82,24 @@ type Named struct {
 }
 
 type Judgement struct {
-	HeadSHA            string         `json:"headSha"`
-	CheckedHead        string         `json:"checkedHead,omitempty"`
-	Failing            []string       `json:"failing"`
-	Cancelled          []string       `json:"cancelled"`
-	CheckRuns          []AttemptRun   `json:"checkRuns"`
-	Generation         int64          `json:"generation,omitempty"`
-	Snapshot           string         `json:"snapshot,omitempty"`
-	Statuses           []CommitStatus `json:"statuses,omitempty"`
-	Moves              []Move         `json:"moves,omitempty"`
-	Mergeability       Mergeability   `json:"mergeability,omitempty"`
-	MergeState         MergeState     `json:"mergeState,omitempty"`
-	ReviewsRequested   *int           `json:"reviewsRequested,omitempty"`
-	HeadChecks         HeadChecks     `json:"headChecks,omitempty"`
-	NullMergeableReads int            `json:"nullMergeableReads,omitempty"`
-	NullMergeableSince time.Time      `json:"nullMergeableSince,omitzero"`
-	EvidenceReadAt     time.Time      `json:"evidenceReadAt,omitzero"`
-	StateReadAt        time.Time      `json:"stateReadAt,omitzero"`
+	HeadSHA            string          `json:"headSha"`
+	CheckedHead        string          `json:"checkedHead,omitempty"`
+	Failing            []string        `json:"failing"`
+	Cancelled          []string        `json:"cancelled"`
+	CheckRuns          []AttemptRun    `json:"checkRuns"`
+	Generation         int64           `json:"generation,omitempty"`
+	Snapshot           string          `json:"snapshot,omitempty"`
+	Report             *CheckRunReport `json:"report,omitempty"`
+	Statuses           []CommitStatus  `json:"statuses,omitempty"`
+	Moves              []Move          `json:"moves,omitempty"`
+	Mergeability       Mergeability    `json:"mergeability,omitempty"`
+	MergeState         MergeState      `json:"mergeState,omitempty"`
+	ReviewsRequested   *int            `json:"reviewsRequested,omitempty"`
+	HeadChecks         HeadChecks      `json:"headChecks,omitempty"`
+	NullMergeableReads int             `json:"nullMergeableReads,omitempty"`
+	NullMergeableSince time.Time       `json:"nullMergeableSince,omitzero"`
+	EvidenceReadAt     time.Time       `json:"evidenceReadAt,omitzero"`
+	StateReadAt        time.Time       `json:"stateReadAt,omitzero"`
 }
 
 type Move struct {
@@ -118,12 +119,13 @@ type RunStep struct {
 }
 
 type Settlement struct {
-	Head       string         `json:"head"`
-	CheckRuns  []AttemptRun   `json:"checkRuns"`
-	Generation int64          `json:"generation"`
-	Snapshot   string         `json:"snapshot"`
-	Failing    []string       `json:"failing"`
-	Cancelled  []string       `json:"cancelled"`
-	Concluded  []AttemptRun   `json:"concluded,omitempty"`
-	Statuses   []CommitStatus `json:"statuses,omitempty"`
+	Head       string          `json:"head"`
+	CheckRuns  []AttemptRun    `json:"checkRuns"`
+	Generation int64           `json:"generation"`
+	Snapshot   string          `json:"snapshot"`
+	Report     *CheckRunReport `json:"report,omitempty"`
+	Failing    []string        `json:"failing"`
+	Cancelled  []string        `json:"cancelled"`
+	Concluded  []AttemptRun    `json:"concluded,omitempty"`
+	Statuses   []CommitStatus  `json:"statuses,omitempty"`
 }
