@@ -361,6 +361,11 @@ func TestTokensDistinguishUnicodeNamesFromStrings(t *testing.T) {
 			if token.Kind != tc.kind || token.Start != 0 || token.End != len(tc.text) {
 				t.Errorf("Tokens(%q) gave %+v, want kind %d over all bytes", tc.text, token, tc.kind)
 			}
+			reader := Tokens(tc.text)
+			reader.Next()
+			if kind := reader.lexer.tok.kind; kind != sqlUnicodeEscape {
+				t.Errorf("the lexer read %q as token kind %d, want %d, a Unicode-escaped token", tc.text, kind, sqlUnicodeEscape)
+			}
 		})
 	}
 }
