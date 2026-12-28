@@ -10,6 +10,7 @@ import (
 type serverIssueListState struct {
 	issueStreamBlockSize        int
 	issueStreamBlockCap         int
+	issueStreamRun              int
 	issueStreamStatementTimeout time.Duration
 	issueStreamBeforeFetch      func(ctx context.Context, fetch int, tx pgx.Tx) error
 	routeStatusBeforeSummaries  func()

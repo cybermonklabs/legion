@@ -143,43 +143,42 @@ func TestNoV1ListTakesMoreDatabaseTimeThanTheBase(t *testing.T) {
 	report := &strings.Builder{}
 	fmt.Fprintf(report, "| corpus | list | issues | reading | pairs | time | head p50 | head p95 | base p50 | base p95 | base mean | head less base, mean | 99%% interval | most allowed |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n")
 	for _, profile := range []issuelistseed.Profile{issuelistseed.Sized(v1PairIssues), issuelistseed.Tenfold} {
-		database, corpus := seedV1Lists(t, profile)
-		if _, err := database.Pool.Exec(t.Context(), "vacuum (analyze)"); err != nil {
-			t.Fatal(err)
-		}
-		roster := startV1Roster(t, v1SessionRoutes(t, database))
-		pair := v1ListPair{corpus: profile.String(), servers: [2]*dispatchProcess{startV1ListServer(t, database, head, roster), startV1ListServer(t, database, base, roster)}, report: report}
-		tenfold := profile == issuelistseed.Tenfold
-		small := 200
-		if tenfold {
-			small = 20
-		}
-		priority := v1Query("advances", corpus.Priorities[0].ID)
-		for _, form := range []v1ListForm{
-			{name: "all issues", reads: 20},
-			{name: "open=true", query: "open=true", reads: 20},
-			{name: "the largest project", query: v1Query("project", corpus.LargestProject), reads: 20},
-			{name: "advances=any", query: "advances=any", reads: 20},
-			{name: "advances=none", query: "advances=none", reads: 20},
-			{name: "the largest priority", query: priority, reads: 20, fullTime: !tenfold},
-			{name: "the largest priority, open=true", query: priority + "&open=true", reads: 20, fullTime: !tenfold},
-			{name: "one parent's children", query: v1Query("parent", corpus.ParentOf20), reads: small},
-			{name: "the smallest project", query: v1Query("project", corpus.OneIssueProject), reads: small},
-			{name: "pinned=true", query: "pinned=true", reads: small},
-		} {
-			if tenfold && !pair.baseAnswersWhole(t, form) {
-				continue
+		t.Run(profile.String(), func(t *testing.T) {
+			database, corpus := seedV1Lists(t, profile)
+			if _, err := database.Pool.Exec(t.Context(), "vacuum (analyze)"); err != nil {
+				t.Fatal(err)
 			}
-			if again := pair.read(t, form, 1); again > 0 {
-				form.reads = again
-				if pair.read(t, form, 2) > 0 {
-					t.Errorf("%s: %s takes more time than the base's twice", profile, form.name)
+			roster := startV1Roster(t, v1SessionRoutes(t, database))
+			pair := v1ListPair{corpus: profile.String(), servers: [2]*dispatchProcess{startV1ListServer(t, database, head, roster), startV1ListServer(t, database, base, roster)}, report: report}
+			tenfold := profile == issuelistseed.Tenfold
+			small := 200
+			if tenfold {
+				small = 20
+			}
+			priority := v1Query("advances", corpus.Priorities[0].ID)
+			for _, form := range []v1ListForm{
+				{name: "all issues", reads: 20},
+				{name: "open=true", query: "open=true", reads: 20},
+				{name: "the largest project", query: v1Query("project", corpus.LargestProject), reads: 20},
+				{name: "advances=any", query: "advances=any", reads: 20},
+				{name: "advances=none", query: "advances=none", reads: 20},
+				{name: "the largest priority", query: priority, reads: 20, fullTime: !tenfold},
+				{name: "the largest priority, open=true", query: priority + "&open=true", reads: 20, fullTime: !tenfold},
+				{name: "one parent's children", query: v1Query("parent", corpus.ParentOf20), reads: small},
+				{name: "the smallest project", query: v1Query("project", corpus.OneIssueProject), reads: small},
+				{name: "pinned=true", query: "pinned=true", reads: small},
+			} {
+				if tenfold && !pair.baseAnswersWhole(t, form) {
+					continue
+				}
+				if again := pair.read(t, form, 1); again > 0 {
+					form.reads = again
+					if pair.read(t, form, 2) > 0 {
+						t.Errorf("%s: %s takes more time than the base's twice", profile, form.name)
+					}
 				}
 			}
-		}
-		for _, server := range pair.servers {
-			server.kill(t)
-		}
+		})
 	}
 	writeV1Report(t, "pairs.md", report.String())
 }

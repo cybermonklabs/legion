@@ -1,7 +1,6 @@
 package api
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -97,7 +96,7 @@ var issuePinnedJoinV1 = issuePinnedJoin("$" + strconv.Itoa(issueListFiltersParam
 
 func listingTextOf(filters, pageFilters, pinnedJoin, order string, parameters int) listingText {
 	read := func(columns, filters string) string {
-		return `with recursive ` + listingReadsNow.filterTerms + `
+		return `with recursive ` + issueAdvancesFilterTermsStored + `
 	select ` + columns + `
 	from issues i` + pinnedJoin + `
 	` + filters + issueMovedTypeGuard
@@ -154,7 +153,7 @@ func issueSummaryRead(rows, from, columns string, reads listingReads, joins stri
 }
 
 type listingValues struct {
-	parent, priorityColumns, rankRevision, repoColumns, joins string
+	parent, priorityColumns, repoColumns, joins string
 }
 
 var listingValuesWalked = listingValues{
@@ -165,23 +164,6 @@ var listingValuesWalked = listingValues{
 	` + refs.IssueRepoJoin + `
 	` + refs.IssuePriorityJoin,
 }
-
-var listingValuesResolved = listingValues{
-	parent:          `i.parent_key`,
-	priorityColumns: `res.priority, res.priority_source`,
-	repoColumns:     refs.IssueRepoColumnsOver(`res.repo`, `res.repo_too_deep`),
-	joins: issueComponentsJoin + `
-	` + issueResolvedJoin,
-}
-
-const issueResolvedTerms = `listed_resolved as materialized (
-		select r.issue_key, r.priority, r.priority_source, r.repo, r.repo_too_deep, r.component_owner
-		from issue_resolved r
-		where r.issue_key in (select key from subjects)
-	)`
-
-const issueResolvedJoin = `left join listed_resolved res on res.issue_key = i.key
-	` + refs.IssueRepoDefaultJoin
 
 func issuePinnedJoin(login string) string {
 	return "\n\t\tjoin user_issue_state s on s.issue_key = i.key and s.login = " + login + " and s.pinned"
@@ -197,13 +179,6 @@ func nextParameters(last int) func() string {
 type listingReads struct {
 	filterTerms, advancesTerms, walk, valueTerms string
 	values                                       listingValues
-}
-
-var listingReadsNow = listingReads{
-	filterTerms:   issueAdvancesFilterTermsStored,
-	advancesTerms: issueAdvancesTermsStored,
-	valueTerms:    issueResolvedTerms + `, ` + issueComponentsTermsResolved,
-	values:        listingValuesResolved,
 }
 
 func listingReadsAtCut(seed string) listingReads {
@@ -327,29 +302,6 @@ var issueAdvancesWalk = `advances_chain as (
 func issueAdvancesTermsOn(chain, live string) string {
 	return prioritystore.AdvancesTermsJoining(prioritystore.AdvancesChainOf(chain), live)
 }
-
-var issueAdvancesTermsStored = `advances_held as materialized (
-		select m.issue_key, m.priority_id, m.own, m.inherited
-		from priority_members m
-		` + priorityMembersLive + `
-		where m.issue_key in (select key from subjects)
-	), advances_revision as materialized (
-		select t.from_id as issue_key, max(t.seq) as revision
-		from priority_tuples t
-		where t.from_kind = '` + prioritystore.KindIssue + `' and t.kind = '` + prioritystore.RelationAdvances + `'
-			and t.to_kind = '` + prioritystore.KindPriority + `'
-			and t.from_id in (select key from subjects)
-		group by t.from_id
-	), advances as materialized (
-		select s.key collate "C" as issue_key,
-		       coalesce(array_agg(h.priority_id collate "C" order by h.priority_id collate "C") filter (where h.own), '{}') as ids,
-		       coalesce(max(r.revision), 0) as revision,
-		       coalesce(array_agg(h.priority_id collate "C" order by h.priority_id collate "C") filter (where h.inherited), '{}') as inherited
-		from subjects s
-		left join advances_held h on h.issue_key = s.key
-		left join advances_revision r on r.issue_key = s.key
-		group by s.key collate "C"
-	)`
 
 const priorityMembersLive = `join priority_nodes live on live.kind = '` + prioritystore.KindPriority + `' and live.id = m.priority_id
 			and live.state = '` + prioritystore.StateLive + `'`
@@ -484,16 +436,12 @@ func issuePriorityFilterTermsOver(projectFilter string) string {
 var issuePriorityFilterTerms = issuePriorityFilterTermsOver(issueListProjectFilter)
 
 func issueSummaryColumns(advances string, values listingValues) string {
-	return issueSummaryColumnsWithMoved(advances, issueMovedColumns, values)
-}
-
-func issueSummaryColumnsWithMoved(advances, moved string, values listingValues) string {
 	return `i.key, i.title, i.status, i.priority, i.rank, i.labels, ` + values.parent + `,
 	       coalesce(blockers.keys, '{}'),
 	       ` + advances + `,
-	       ` + moved + `,
+	       ` + issueMovedColumns + `,
 	       ` + values.priorityColumns + `,
-	       i.assignee, i.route, i.updated_at, i.last_seq, ` + cmp.Or(values.rankRevision, store.IssueRankRevisionOf("i.key")) + `, i.created_by, i.created_at,
+	       i.assignee, i.route, i.updated_at, i.last_seq, ` + store.IssueRankRevisionOf("i.key") + `, i.created_by, i.created_at,
 	       coalesce(spec.id, ''),
 	       ` + issueClaimColumns + `,
 	       case when i.closed_at is null then coalesce(open_asks.total, 0) else 0 end,
@@ -850,7 +798,7 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 	_, atCut := asof.CutFrom(r.Context())
 	if priority, onePriority := priorityPageRequest(query, advances, noAdvances, anyAdvances); onePriority && s.servesPriorityPage(r.Context()) {
 		if page == nil {
-			s.streamIssues(w, r, priorityListKeys, []any{priority, open}, defaultIssueStreamBlockCap, false, nil)
+			s.streamIssues(w, r, priorityListings.keys, []any{priority, open}, false, nil)
 			return
 		}
 		s.listPriorityPage(w, r, priority, open, page)
@@ -881,7 +829,7 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 		read, roster, arguments = texts.routed.pick(pinned), &judged, append(arguments, argument)
 	}
 	if page == nil && !atCut {
-		s.streamIssues(w, r, read.keys, arguments, defaultIssueStreamBlockSize, moved, roster)
+		s.streamIssues(w, r, read.keys, arguments, moved, roster)
 		return
 	}
 	var issues []displaymodel.IssueSummary
@@ -910,13 +858,10 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) readIssuePage(ctx context.Context, read listingText, arguments []any, page *issuePage, moved bool) ([]displaymodel.IssueSummary, int, error) {
-	issues, total := []displaymodel.IssueSummary{}, 0
+	var issues []displaymodel.IssueSummary
+	total := 0
 	err := s.inPlainReadSnapshot(ctx, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, read.page, append(slices.Clone(arguments), page.limit, page.offset)...)
-		if err != nil {
-			return err
-		}
-		keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		keys, err := readIssueKeys(ctx, tx, read.page, append(slices.Clone(arguments), page.limit, page.offset)...)
 		if err != nil {
 			return err
 		}
@@ -925,10 +870,7 @@ func (s *server) readIssuePage(ctx context.Context, read listingText, arguments 
 		} else if err := tx.QueryRow(ctx, read.count, arguments...).Scan(&total); err != nil {
 			return err
 		}
-		if len(keys) == 0 {
-			return nil
-		}
-		issues, err = newIssueBlock(moved).read(ctx, tx, keys, nil)
+		issues, err = readIssuesByKey(ctx, tx, keys, moved)
 		return err
 	})
 	return issues, total, err

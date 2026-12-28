@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -18,8 +17,9 @@ import (
 )
 
 const (
-	defaultIssueStreamBlockSize        = 500
+	defaultIssueStreamBlockSize        = 50
 	defaultIssueStreamBlockCap         = 4000
+	defaultIssueStreamRun              = 40000
 	defaultIssueStreamStatementTimeout = 30 * time.Second
 	issueStreamWorkMem                 = "16MB"
 	// DefaultIssueStreamBound is the bound of one streamed listing (Deps.IssueStreamBound): twice
@@ -30,71 +30,6 @@ const (
 	issueStreamRollbackBound = 5 * time.Second
 )
 
-const blockRankRevisionsJoin = `
-	left join (
-		select r.issue_key, r.revision
-		from delivery_rank_issue_revisions r
-		where r.issue_key in (select key from subjects)
-	) ranked on ranked.issue_key = i.key`
-
-var issueBlockQuery = func() string {
-	values := listingReadsNow.values
-	values.rankRevision = `coalesce(ranked.revision, 0)`
-	return `with filtered as (
-		select ` + issueListRowColumns + `
-		from issues i
-		where i.key = any($1::text[])
-	), ` + issueSummaryRead("filtered", "filtered i", issueSummaryColumns(issueAdvancesColumns, values), listingReadsNow,
-		issueSummaryJoins(values, issueProgressGroupedJoin, issueMovedJoinWhere("$2"))+blockRankRevisionsJoin)
-}()
-
-type issueBlock struct {
-	row     issueSummaryRow
-	targets []any
-	actors  actorDecodeCache
-	places  map[string]int
-	moved   bool
-}
-
-func newIssueBlock(moved bool) *issueBlock {
-	block := &issueBlock{actors: make(actorDecodeCache), places: map[string]int{}, moved: moved}
-	block.targets = block.row.targets()
-	return block
-}
-
-func (block *issueBlock) read(ctx context.Context, tx pgx.Tx, keys []string, into []displaymodel.IssueSummary) ([]displaymodel.IssueSummary, error) {
-	clear(block.actors)
-	clear(block.places)
-	for place, key := range keys {
-		block.places[key] = place
-	}
-	rows, err := tx.Query(ctx, issueBlockQuery, keys, block.moved)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	issues := slices.Grow(into[:0], len(keys))[:len(keys)]
-	read := 0
-	for ; rows.Next(); read++ {
-		block.row = issueSummaryRow{}
-		if err := rows.Scan(block.targets...); err != nil {
-			return nil, err
-		}
-		issue, err := block.row.resolveWith(block.actors)
-		if err != nil {
-			return nil, err
-		}
-		issues[block.places[issue.Key]] = issue
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	if read != len(keys) {
-		return nil, fmt.Errorf("a block of an issue listing read %d issues for %d keys", read, len(keys))
-	}
-	return issues, nil
-}
-
 type issueStream struct {
 	s                      *server
 	w                      http.ResponseWriter
@@ -102,8 +37,11 @@ type issueStream struct {
 	line                   accesslog.Stream
 	listing                string
 	arguments              []any
-	first                  int
 	reader                 *issueBlock
+	keyed                  issueRun
+	read                   int
+	fetch                  int
+	ended                  bool
 	roster                 routeRoster
 	now                    time.Time
 	issues                 []displaymodel.IssueSummary
@@ -112,7 +50,7 @@ type issueStream struct {
 	written                int
 }
 
-func (s *server) streamIssues(w http.ResponseWriter, r *http.Request, listing string, arguments []any, first int, moved bool, roster *routeRoster) {
+func (s *server) streamIssues(w http.ResponseWriter, r *http.Request, listing string, arguments []any, moved bool, roster *routeRoster) {
 	line := accesslog.StartStream(r.Context())
 	bound := cmp.Or(s.deps.IssueStreamBound, DefaultIssueStreamBound)
 	deadline := time.Now().Add(bound)
@@ -128,7 +66,7 @@ func (s *server) streamIssues(w http.ResponseWriter, r *http.Request, listing st
 		roster = &current
 	}
 	stream := &issueStream{
-		s: s, w: w, r: r, line: line, listing: listing, arguments: arguments, first: first, reader: newIssueBlock(moved), roster: *roster, now: s.clock().Now(),
+		s: s, w: w, r: r, line: line, listing: listing, arguments: arguments, reader: newIssueBlock(moved), roster: *roster, now: s.clock().Now(),
 	}
 	if cause, err := stream.run(ctx, bound); err != nil {
 		stream.fail(ctx, cause, err)
@@ -169,23 +107,20 @@ func (stream *issueStream) run(ctx context.Context, bound time.Duration) (string
 		return accesslog.StreamEndDatabase, err
 	}
 
-	block := cmp.Or(stream.s.issueStreamBlockSize, stream.first)
-	largest := cmp.Or(stream.s.issueStreamBlockCap, defaultIssueStreamBlockCap)
-	fetch := issueStreamFetch(block)
-	stream.issues = make([]displaymodel.IssueSummary, 0, block)
+	stream.fetch = cmp.Or(stream.s.issueStreamBlockSize, defaultIssueStreamBlockSize)
 	shapingRequest := stream.r.WithContext(ctx)
-	for fetches := 1; ; fetches++ {
+	for blocks := 1; ; blocks++ {
 		if hook := stream.s.issueStreamBeforeFetch; hook != nil {
-			if err := hook(ctx, fetches, tx); err != nil {
+			if err := hook(ctx, blocks, tx); err != nil {
 				return accesslog.StreamEndDatabase, err
 			}
 		}
-		issues, fetched, err := stream.fetch(ctx, tx, fetch)
+		issues, last, err := stream.next(ctx, tx)
 		stream.line.Fetched()
 		if err != nil {
 			return accesslog.StreamEndDatabase, err
 		}
-		if fetched > 0 {
+		if len(issues) > 0 {
 			stream.line.RowsAfterFirstByte()
 		}
 		if err := projectIssueSummaries(ctx, tx, issues); err != nil {
@@ -194,10 +129,6 @@ func (stream *issueStream) run(ctx context.Context, bound time.Duration) (string
 		stream.s.shapeComponentsReasons(shapingRequest, issues)
 		if err := ctx.Err(); err != nil {
 			return accesslog.StreamEndTimeout, err
-		}
-		last := fetched < block
-		if block != largest {
-			block, fetch = largest, issueStreamFetch(largest)
 		}
 		if last {
 			open = false
@@ -218,26 +149,40 @@ func (stream *issueStream) run(ctx context.Context, bound time.Duration) (string
 	}
 }
 
-func issueStreamFetch(rows int) string {
-	return fmt.Sprintf("fetch forward %d from %s", rows, issueStreamCursor)
-}
-
-func (stream *issueStream) fetch(ctx context.Context, tx pgx.Tx, fetch string) ([]displaymodel.IssueSummary, int, error) {
-	listed, err := tx.Query(ctx, fetch, pgx.QueryExecModeDescribeExec)
-	if err != nil {
-		return nil, 0, err
+func (stream *issueStream) next(ctx context.Context, tx pgx.Tx) (issues []displaymodel.IssueSummary, last bool, err error) {
+	if stream.read == len(stream.keyed.keys) {
+		if err := stream.nextRun(ctx, tx); err != nil {
+			return nil, false, err
+		}
 	}
-	keys, err := pgx.CollectRows(listed, pgx.RowTo[string])
-	if err != nil || len(keys) == 0 {
-		return nil, 0, err
+	keys := len(stream.keyed.keys)
+	if keys == 0 {
+		return nil, true, nil
 	}
-	if stream.issues, err = stream.reader.read(ctx, tx, keys, stream.issues); err != nil {
-		return nil, 0, err
+	to := min(stream.read+cmp.Or(stream.s.issueStreamBlockCap, defaultIssueStreamBlockCap), keys)
+	if stream.issues, err = stream.reader.read(ctx, tx, &stream.keyed, stream.read, to, stream.issues); err != nil {
+		return nil, false, err
 	}
+	stream.read = to
 	for index := range stream.issues {
 		stream.roster.judge(&stream.issues[index], stream.now)
 	}
-	return stream.issues, len(keys), nil
+	return stream.issues, stream.ended && to == keys, nil
+}
+
+func (stream *issueStream) nextRun(ctx context.Context, tx pgx.Tx) error {
+	clear(stream.issues)
+	stream.keyed, stream.read = issueRun{}, 0
+	keys, err := readIssueKeys(ctx, tx, fmt.Sprintf("fetch forward %d from %s", stream.fetch, issueStreamCursor), pgx.QueryExecModeDescribeExec)
+	if err != nil {
+		return err
+	}
+	stream.ended = len(keys) < stream.fetch
+	stream.fetch = cmp.Or(stream.s.issueStreamRun, defaultIssueStreamRun)
+	if len(keys) > 0 {
+		stream.keyed, err = readIssueRun(ctx, tx, keys)
+	}
+	return err
 }
 
 func (stream *issueStream) write(ctx context.Context, issues []displaymodel.IssueSummary, last bool) error {

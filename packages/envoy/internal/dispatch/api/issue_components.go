@@ -141,11 +141,7 @@ func writeIssueComponents(ctx context.Context, tx pgx.Tx, key, project string, i
 	return nil
 }
 
-var issueComponentsTerms = issueComponentsTermsWith(issueComponentsWalk, false)
-
-func issueComponentsTermsWith(chain string, byteOrder bool) string {
-	if !byteOrder {
-		return refs.IssueComponentOwnerTerms(chain, false) + `, comp as (
+var issueComponentsTerms = refs.IssueComponentOwnerTerms(issueComponentsWalk, false) + `, comp as (
 		select o.key, o.owner_key, o.mode, o.reason,
 		       ` + issueComponentsMemberArrays + `
 		from comp_owner o
@@ -153,27 +149,6 @@ func issueComponentsTermsWith(chain string, byteOrder bool) string {
 		` + issueComponentsModelJoin + `
 		group by o.key, o.owner_key, o.mode, o.reason
 	)`
-	}
-	return refs.IssueComponentOwnerTerms(chain, true) + issueComponentsMembersByOwner
-}
-
-const issueComponentsMembersByOwner = `, comp_members as (
-		select m.issue_key collate "C" as owner_key,
-		       ` + issueComponentsMemberArrays + `
-		from issue_component_members m
-		` + issueComponentsModelJoin + `
-		where m.issue_key in (select owner_key from comp_owner)
-		group by 1
-	), comp as (
-		select o.key, o.owner_key, o.mode, o.reason, coalesce(cm.ids, '{}'::text[]) as ids, coalesce(cm.unknown, '{}'::text[]) as unknown
-		from comp_owner o left join comp_members cm on cm.owner_key = o.owner_key
-	)`
-
-const issueComponentsTermsResolved = `comp_owner as (
-		select r.issue_key as key, r.component_owner as owner_key, ic.mode, ic.reason
-		from listed_resolved r
-		join issue_components ic on ic.issue_key = r.component_owner
-	)` + issueComponentsMembersByOwner
 
 const issueComponentsMemberArrays = `coalesce(array_agg(m.component_id order by m.component_id) filter (where x.id is not null), '{}'::text[]) as ids,
 		       coalesce(array_agg(m.component_id order by m.component_id) filter (where m.component_id is not null and x.id is null), '{}'::text[]) as unknown`

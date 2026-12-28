@@ -7,9 +7,10 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
-	"sort"
 	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -107,130 +108,60 @@ const priorityPageMatches = `
 		from priority_members m
 		where ` + priorityPageMembers + ` and ` + priorityPageLive
 
-var priorityListKeys = `select m.issue_key` + priorityPageMatches + `
+type priorityListingTexts struct {
+	keys, atOffset, after, count string
+}
+
+var priorityListings = priorityListingTexts{
+	keys: priorityPageKeysQuery(""),
+	atOffset: priorityPageKeysQuery("") + `
+		limit $3 offset $4`,
+	after: priorityPageKeysQuery(`
+		  and (`+priorityPageOrder+`) > ($4::integer, $5::text, $6::timestamptz, $7::text)`) + `
+		limit $3`,
+	count: `select count(*)` + priorityPageMatches,
+}
+
+func priorityPageKeysQuery(cursor string) string {
+	return `select m.issue_key` + priorityPageMatches + cursor + `
 		order by ` + priorityPageOrder
-
-type priorityPageFrom int
-
-const (
-	priorityPageAtOffset priorityPageFrom = iota
-	priorityPageAfter
-)
-
-func priorityPageQuery(from priorityPageFrom) string {
-	cursor, offset, position := "", "\n\t\toffset $4", "p.place - $4"
-	if from == priorityPageAfter {
-		cursor, offset, position = `
-		  and (`+priorityPageOrder+`) > ($4::integer, $5::text, $6::timestamptz, $7::text)`, "", "p.place"
-	}
-	reads := listingReadsNow
-	return `with recursive priority_page as materialized (
-		select m.issue_key as key, row_number() over (order by ` + priorityPageOrder + `) as place` + priorityPageMatches + cursor + `
-		order by ` + priorityPageOrder + `
-		limit $3 + 1` + offset + `
-	), priority_page_count as materialized (
-		select count(*) as total` + priorityPageMatches + `
-	), listed as (
-		select p.key, p.place, true as in_page from priority_page p where ` + position + ` <= $3
-		union all
-		select (select m.issue_key from priority_members m where ` + priorityPageMembers + ` limit 1), 0, false
-		where not exists (select 1 from priority_page) and (select c.total from priority_page_count c) > 0
-	), ` + issueSummaryRead("listed", "listed join issues i on i.key = listed.key", `(select c.total from priority_page_count c) as total,
-	       exists (select 1 from priority_page p where `+position+` > $3) as more,
-	       listed.in_page, listed.place,
-	       `+issueSummaryColumnsWithMoved(issueAdvancesColumns, priorityPageMovedColumns, reads.values), reads,
-		issueSummaryJoins(reads.values, issueProgressGroupedJoin, "")) + `
-`
 }
 
-const priorityPageMovedColumns = `null::timestamptz, null::jsonb`
-
-type priorityPageShapes struct {
-	atOffset, after string
-}
-
-var priorityPageTexts = priorityPageShapes{
-	atOffset: priorityPageQuery(priorityPageAtOffset),
-	after:    priorityPageQuery(priorityPageAfter),
-}
-
-func priorityPageStatement(priority string, open bool, page *issuePage) (string, []any) {
-	arguments := []any{priority, open, page.limit}
+func (s *server) readPriorityPage(ctx context.Context, priority string, open bool, page *issuePage) (issues []displaymodel.IssueSummary, total int, more bool, err error) {
+	query, arguments := priorityListings.atOffset, []any{priority, open, page.limit + 1, page.offset}
 	if after := page.after; after != nil {
-		return priorityPageTexts.after, append(arguments, after.Status, after.Rank, after.CreatedAt, after.Key)
+		query, arguments = priorityListings.after, []any{priority, open, page.limit + 1, after.Status, after.Rank, after.CreatedAt, after.Key}
 	}
-	return priorityPageTexts.atOffset, append(arguments, page.offset)
-}
-
-func (s *server) readPriorityPage(w http.ResponseWriter, r *http.Request, priority string, open bool, page *issuePage) (issues []displaymodel.IssueSummary, total int, more, ok bool) {
-	text, arguments := priorityPageStatement(priority, open, page)
-	issues, total, more, err := s.scanPriorityPage(r.Context(), text, arguments)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return nil, 0, false, false
-	}
-	if !s.finishIssueListing(w, r, issues, true, nil) {
-		return nil, 0, false, false
-	}
-	s.shapeComponentsReasons(r, issues)
-	return issues, total, more, true
+	err = s.inPlainReadSnapshot(ctx, func(tx pgx.Tx) error {
+		keys, err := readIssueKeys(ctx, tx, query, arguments...)
+		if err != nil {
+			return err
+		}
+		if err := tx.QueryRow(ctx, priorityListings.count, priority, open).Scan(&total); err != nil {
+			return err
+		}
+		if more = len(keys) > page.limit; more {
+			keys = keys[:page.limit]
+		}
+		issues, err = readIssuesByKey(ctx, tx, keys, false)
+		return err
+	})
+	return issues, total, more, err
 }
 
 func (s *server) listPriorityPage(w http.ResponseWriter, r *http.Request, priority string, open bool, page *issuePage) {
-	issues, total, more, ok := s.readPriorityPage(w, r, priority, open, page)
-	if !ok {
+	issues, total, more, err := s.readPriorityPage(r.Context(), priority, open, page)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
+	if !s.finishIssueListing(w, r, issues, true, nil) {
+		return
+	}
+	s.shapeComponentsReasons(r, issues)
 	answer := page.holding(issues, total)
 	if more && len(issues) > 0 {
 		answer.NextAfter = priorityPageCursorOf(issues[len(issues)-1])
 	}
 	WriteJSON(w, http.StatusOK, answer)
-}
-
-type priorityPageScanRows struct {
-	issues []displaymodel.IssueSummary
-	places []int64
-}
-
-func (p *priorityPageScanRows) Len() int           { return len(p.issues) }
-func (p *priorityPageScanRows) Less(i, j int) bool { return p.places[i] < p.places[j] }
-func (p *priorityPageScanRows) Swap(i, j int) {
-	p.places[i], p.places[j] = p.places[j], p.places[i]
-	p.issues[i], p.issues[j] = p.issues[j], p.issues[i]
-}
-
-func (s *server) scanPriorityPage(ctx context.Context, text string, arguments []any) ([]displaymodel.IssueSummary, int, bool, error) {
-	rows, err := s.deps.Store.Pool.Query(ctx, text, arguments...)
-	if err != nil {
-		return nil, 0, false, err
-	}
-	defer rows.Close()
-	listed := priorityPageScanRows{issues: []displaymodel.IssueSummary{}}
-	actors := make(actorDecodeCache)
-	var row issueSummaryRow
-	var inPage bool
-	var place int64
-	total, more := 0, false
-	targets := row.targets(&total, &more, &inPage, &place)
-	for rows.Next() {
-		row = issueSummaryRow{}
-		if err := rows.Scan(targets...); err != nil {
-			return nil, 0, false, err
-		}
-		if !inPage {
-			continue
-		}
-		issue, err := row.resolveWith(actors)
-		if err != nil {
-			return nil, 0, false, err
-		}
-		listed.issues = append(listed.issues, issue)
-		listed.places = append(listed.places, place)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, 0, false, err
-	}
-	sort.Sort(&listed)
-	return listed.issues, total, more, nil
 }
