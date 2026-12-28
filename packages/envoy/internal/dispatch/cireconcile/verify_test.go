@@ -1761,6 +1761,48 @@ func TestAGivenUpReadRequestLeavesANewerRequestOfItsHeadToBeRead(t *testing.T) {
 	}
 }
 
+// A read request whose token GitHub refuses before the head read starts, as when the App's
+// installation is gone from the repository (its lookup answers 404, githubapp.ErrNoInstallation), is
+// kept: no read served the due it stands for. Once the installation is back, with no new request and
+// no new event of the head, the next verify pass past the backoff reads the head and answers it.
+func TestAReadRequestWhoseTokenGitHubRefusedIsReadOnceTheAppIsBack(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, verdictAppID)
+	advance := h.clockAt(h.ciClock.Now())
+	h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
+	pull := head(79)
+	h.seedHead(gitHubRepository, pull.number, pull.sha, "open", longAgo)
+	h.github.setCheckRuns(gitHubRepository, pull.sha, atHead(gitHubRepository, pull.sha, checkRun(pull.number, "ci-ok", "completed", "success", otherApp, "2026-11-30T05:33:00Z")))
+	installation := "/repos/" + gitHubRepository + "/installation"
+	h.github.answerStatus(installation, http.StatusNotFound)
+	h.writeReadRequest(pull)
+	from := len(h.github.received())
+
+	h.verifyPass()
+	if asked := h.github.sincePath(from, installation); len(asked) == 0 {
+		t.Fatalf("the verify pass did not look up the repository's installation, so GitHub refused it no token:\n%s", h.logs.String())
+	}
+	if asked := h.github.sincePath(0, runsOf(pull)); len(asked) != 0 {
+		t.Fatalf("the verify pass read the head %d times with no token, want none", len(asked))
+	}
+	if h.logged("ci verify gave up a read request") {
+		t.Fatalf("the read request whose token GitHub refused was given up:\n%s", h.logs.String())
+	}
+	if listed := h.readRequests(); len(listed) != 1 {
+		t.Fatalf("the read requests after the refused token are %+v, want the one kept", listed)
+	}
+
+	h.github.answerStatus(installation, 0)
+	advance(verifyRetryMax)
+	h.verifyPass()
+	if asked := h.github.sincePath(0, runsOf(pull)); len(asked) != 1 {
+		t.Fatalf("the verify pass once the App was back read the head %d times, want once:\n%s", len(asked), h.logs.String())
+	}
+	if listed := h.readRequests(); len(listed) != 0 {
+		t.Fatalf("the read request is still in the bucket after the head was read: %+v", listed)
+	}
+}
+
 func (h *harness) settleThroughVerify(settlements *nats.Subscription) cistore.Summary {
 	h.t.Helper()
 	type answer struct {

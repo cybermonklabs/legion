@@ -296,12 +296,13 @@ func TestACancelledRunIsARunEndLikeAnyOther(t *testing.T) {
 	r.wantReasons(h, "run_ended")
 }
 
-// A head with several workflows asks one read, at the earliest time any of its open items is due:
-// every item covered, the earliest attempt's backstop; one attempt ended, 2 minutes after its end;
-// one item of another App, which no workflow_run names, puts the record on today's schedule.
-func TestAHeadWithSeveralWorkflowsAsksOnceAtItsEarliestDue(t *testing.T) {
+// A head with several workflows asks first at the earliest time any of its open items is due, and
+// then at each later due: every item covered, each attempt's backstop, and one ask where two attempts
+// started together; one attempt ended, 2 minutes after its end; one item of another App, which no
+// workflow_run names, puts the record on today's schedule.
+func TestAHeadWithSeveralWorkflowsAsksAtEachDueEarliestFirst(t *testing.T) {
 	t.Parallel()
-	t.Run("every item covered: the earliest backstop", func(t *testing.T) {
+	t.Run("every item covered: each attempt's backstop", func(t *testing.T) {
 		t.Parallel()
 		r := newPlanRig(t)
 		h := planHead("77")
@@ -312,7 +313,25 @@ func TestAHeadWithSeveralWorkflowsAsksOnceAtItsEarliestDue(t *testing.T) {
 		r.wantNoAsk(h, planAt(heldAfter), "at the held line")
 		r.wantNoAsk(h, planAt(100*time.Minute)-1, "a millisecond before the earlier attempt's 2 hours")
 		r.wantAsk(h, planAt(100*time.Minute), "2 hours after the earlier attempt started")
-		r.wantReasons(h, "backstop")
+		r.wantNoAsk(h, planAt(119*time.Minute)-1, "a millisecond before the later attempt's 2 hours")
+		r.wantAsk(h, planAt(119*time.Minute), "2 hours after the later attempt started, a minute before the doubling ask")
+		r.wantNoAsk(h, planAt(139*time.Minute)-1, "a millisecond before 20 minutes after the later backstop")
+		r.wantAsk(h, planAt(139*time.Minute), "20 minutes after the later backstop")
+		r.wantReasons(h, "backstop", "backstop", "backstop")
+	})
+	t.Run("two attempts that started together: one backstop", func(t *testing.T) {
+		t.Parallel()
+		r := newPlanRig(t)
+		h := planHead("35")
+		r.put(actionsCheckRun(h, "ci", 9351, "900", "in_progress", "", planTime(0)))
+		r.put(actionsCheckRun(h, "lint", 9352, "901", "in_progress", "", planTime(0)))
+		r.deliverRun(h, "900", 1, "in_progress", "", planTime(-time.Minute), planTime(0))
+		r.deliverRun(h, "901", 1, "in_progress", "", planTime(-time.Minute), planTime(0))
+		r.wantNoAsk(h, planAt(119*time.Minute)-1, "a millisecond before the attempts' 2 hours")
+		r.wantAsk(h, planAt(119*time.Minute), "2 hours after both attempts started")
+		r.wantNoAsk(h, planAt(139*time.Minute)-1, "a millisecond before 20 minutes after the backstop")
+		r.wantAsk(h, planAt(139*time.Minute), "20 minutes after the backstop")
+		r.wantReasons(h, "backstop", "backstop")
 	})
 	t.Run("one attempt ended: 2 minutes after its end", func(t *testing.T) {
 		t.Parallel()
@@ -600,7 +619,8 @@ func TestAnEarlierAttemptsOpenCheckIsNotTakenForTheRerunsCheck(t *testing.T) {
 }
 
 // A later attempt's end is read 2 minutes after it even where an earlier attempt of the head is past
-// its backstop and on its doubling wait.
+// its backstop and on its doubling wait. Each attempt's backstop is read, the later one a minute
+// after the earlier, and the doubling runs from the later.
 func TestALaterRunEndIsReadAfterAnEarlierBackstop(t *testing.T) {
 	t.Parallel()
 	r := newPlanRig(t)
@@ -611,15 +631,16 @@ func TestALaterRunEndIsReadAfterAnEarlierBackstop(t *testing.T) {
 	r.deliverRun(h, "901", 1, "in_progress", "", planTime(0), planTime(0))
 	r.wantNoAsk(h, planAt(heldAfter), "at the held line")
 	r.wantAsk(h, planAt(119*time.Minute), "the earlier attempt's backstop")
-	r.wantNoAsk(h, planAt(120*time.Minute), "the later attempt's backstop, a minute after the first")
-	r.wantAsk(h, planAt(139*time.Minute), "20 minutes after the first ask")
-	r.wantAsk(h, planAt(179*time.Minute), "40 minutes after the second ask")
+	r.wantAsk(h, planAt(120*time.Minute), "the later attempt's backstop, a minute after the first")
+	r.wantNoAsk(h, planAt(140*time.Minute)-1, "a millisecond before 20 minutes after the later backstop")
+	r.wantAsk(h, planAt(140*time.Minute), "20 minutes after the later backstop")
+	r.wantAsk(h, planAt(180*time.Minute), "40 minutes after the third ask")
 	r.deliverRun(h, "901", 1, "completed", "success", planTime(0), planTime(185*time.Minute))
 	r.wantNoAsk(h, planAt(187*time.Minute)-1, "a millisecond before 2 minutes after the later run's end")
-	r.wantAsk(h, planAt(187*time.Minute), "2 minutes after the later run's end, 72 minutes before the doubling ask")
+	r.wantAsk(h, planAt(187*time.Minute), "2 minutes after the later run's end, 73 minutes before the doubling ask")
 	r.wantNoAsk(h, planAt(207*time.Minute)-1, "a millisecond before 20 minutes after it")
 	r.wantAsk(h, planAt(207*time.Minute), "20 minutes after the run-end ask")
-	r.wantReasons(h, "backstop", "backstop", "backstop", "run_ended", "run_ended")
+	r.wantReasons(h, "backstop", "backstop", "backstop", "backstop", "run_ended", "run_ended")
 }
 
 // A run end that reaches the record late, past its 2 minutes, asks at once; the next ask waits the
