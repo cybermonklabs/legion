@@ -55,30 +55,41 @@ func TestARetryOfAWithdrawnLateForwardReachesTheRolesHolderOnce(t *testing.T) {
 			}
 			withdrawn := withdrawLateForwardTo(t, rig, a, holderB, role, message)
 			toB := withdrawn.toB
-			holder, toHolder, shown := b, toB, withdrawn.heard
+			holder, toHolder := b, toB
 			if row.back {
 				holder, toHolder = a, comeBack(t, rig, a, role, message, withdrawn.seq, true)
 			}
 			if row.noHolder {
-				shown = heardOnce(t, toHolder, a+", from the kept copy past the withdrawn frame", message, withdrawn.eventID)
+				heardOnce(t, toHolder, a+", from the kept copy past the withdrawn frame", message, withdrawn.eventID)
 			}
-			routes := rig.mux
+			answering, routes := rig.cfg(), rig.mux
 			switch row.retryOn {
 			case retryOnTheListenerStartedAgain:
-				routes = rig.routesOf(listenerURL, lateForwardMachine)
+				deps, mux := rig.listenerOn(listenerURL, lateForwardMachine)
+				answering, routes = *deps.delivery, mux
 			case retryOnAnotherListener:
-				routes = rig.routesOf(listenerURL, "another-machine")
+				deps, mux := rig.listenerOn(listenerURL, "another-machine")
+				answering, routes = *deps.delivery, mux
 			}
 			rig.clock.advance(row.later)
+			onHolder := contracts.LegacyAgentSubject(holder)
+			want := copiesOf(rig.stored(onHolder), withdrawn.eventID)
+			if holder != b && !row.noHolder {
+				want++
+			}
 
 			answer := requireAnswered(t, "the retry", rig.send(routes, http.MethodPost, "/v1/messages/publish", withdrawn.body), holder)
 			if answer.EventID != withdrawn.eventID {
 				t.Fatalf("the retry's 200 names event %s, want the withdrawn frame's, %s", answer.EventID, withdrawn.eventID)
 			}
+			rig.idle(answering, role)
+			if got := copiesOf(rig.stored(onHolder), withdrawn.eventID); got != want {
+				t.Fatalf("%s holds %d forwards of the message after the retry, want %d", onHolder, got, want)
+			}
 			if holder == b || row.noHolder {
-				heardUnderItsEventID(t, toHolder, holder+", after the retry", message, shown)
+				heardNothingMore(t, toHolder, holder+", after the retry", message)
 			} else {
-				shown = heardOnce(t, toHolder, holder, message, answer.EventID)
+				heardOnce(t, toHolder, holder, message, answer.EventID)
 			}
 			if toB != nil && holder != b {
 				if extra := framesOf(crashDrain(toB, time.Second), message); len(extra) != 0 {
@@ -103,8 +114,38 @@ func TestARetryOfAWithdrawnLateForwardReachesTheRolesHolderOnce(t *testing.T) {
 				t.Fatalf("%s's subject holds %d forwards past a withdrawn frame after the second retry, %d before it: the id past the withdrawn frame differs between listeners", a, got, past)
 			}
 			rig.idle(*third.delivery, role)
-			heardUnderItsEventID(t, toHolder, a+", after the second retry", message, shown)
+			if got := copiesOf(rig.stored(onHolder), withdrawn.eventID); got != want {
+				t.Fatalf("%s holds %d forwards of the message after the second retry, want %d", onHolder, got, want)
+			}
+			heardNothingMore(t, toHolder, a+", after the second retry", message)
 		})
+	}
+}
+
+func TestARetryWhileTheRoleMovesOnSendsTheNewHolderNothing(t *testing.T) {
+	t.Parallel()
+	rig, _ := newLateForwardRig(t)
+	const a, b, c, role = "ses_lateretry_on_a", "ses_lateretry_on_b", "ses_lateretry_on_c", "lateretry-on"
+	const message = "a message its former holder had past a withdrawn frame"
+	withdrawn := withdrawLateForwardTo(t, rig, a, b, role, message)
+	awaitAcked(t, rig.consumers, b, withdrawn.heard.seq)
+	rig.relayed(c, answerDone)
+	move := sync.OnceFunc(func() { rig.claim(rig.mux, c, role) })
+	setTakeoverFaults(t, rig.cfg(), takeoverFaultSet{lateCopyPublish: func(r string, _ uint64) error {
+		if r == role {
+			move()
+		}
+		return nil
+	}})
+
+	requireAnswered(t, "the retry", rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", withdrawn.body), b)
+	move()
+	rig.idle(rig.cfg(), role)
+	if holder := rig.holder(role); holder != c {
+		t.Fatalf("%s holds %s after the retry, want %s", holder, role, c)
+	}
+	if got := copiesOf(rig.stored(contracts.LegacyAgentSubject(c)), withdrawn.eventID); got != 0 {
+		t.Fatalf("%s's subject holds %d forwards of a message %s had before the role moved on, want none", c, got, b)
 	}
 }
 
@@ -199,6 +240,7 @@ func TestARetryForwardsPastEachWithdrawnFrameOfItsChain(t *testing.T) {
 			past = held.item
 		}
 	}
+	rig.storeOffsets.Store(got[0].seq, rig.clock.Now().Add(56*time.Minute).Sub(time.Now()))
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	if withdrawn, err := withdrawLateForward(ctx, rig.cfg(), role, a, past, got[0].seq, bus.Keep{}); err != nil || !withdrawn {
@@ -257,7 +299,8 @@ func TestAKeyReusedForAnotherRoleMeetsTheFirstRolesWithdrawnFrame(t *testing.T) 
 	if answer.EventID != withdrawn.eventID {
 		t.Fatalf("the retry's 200 names event %s, want the withdrawn frame's, %s", answer.EventID, withdrawn.eventID)
 	}
-	heardUnderItsEventID(t, withdrawn.toB, b+", after the retry", message, withdrawn.heard)
+	rig.idle(rig.cfg(), role)
+	heardNothingMore(t, withdrawn.toB, b+", after the retry", message)
 }
 
 func TestWhatADuplicateReadsOfTheKeptLane(t *testing.T) {
@@ -524,14 +567,15 @@ func TestASecondLateSendOfOneFrameForwardsPastItsWithdrawal(t *testing.T) {
 	if marks := withdrawalMarks(t, rig, role, ""); marks != 1 {
 		t.Fatalf("the kept lane holds %d withdrawal marks after the first send, want its one: the row withdraws nothing", marks)
 	}
-	shown := heardOnce(t, toB, b+", past the first send's withdrawal", message, frame.item.EventID)
+	heardOnce(t, toB, b+", past the first send's withdrawal", message, frame.item.EventID)
 	open(1)
 	answer := requireAnswered(t, "the second send, which met the withdrawn frame as a duplicate",
 		testwait.Receive(t, "the second send's answer", secondAnswered), b)
 	if answer.EventID != frame.item.EventID {
 		t.Fatalf("the second send's 200 names event %s, want the frame's, %s", answer.EventID, frame.item.EventID)
 	}
-	heardUnderItsEventID(t, toB, b+", after the second send", message, shown)
+	rig.idle(rig.cfg(), role)
+	heardNothingMore(t, toB, b+", after the second send", message)
 	if marks := withdrawalMarks(t, rig, role, ""); marks != 1 {
 		t.Fatalf("the kept lane holds %d withdrawal marks, want the first send's one alone", marks)
 	}

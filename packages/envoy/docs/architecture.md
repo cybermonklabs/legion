@@ -1603,10 +1603,15 @@ holder, and a copy that reached a session is not handed out again. A mark means 
 withdrawn, so the route forwards the frame again, under its own event id and the id
 `<forward id>:past-withdrawn:<sequence>`, which every listener derives alike, so the retries that
 meet the frame store one forward past it on that holder's subject, and answers `200` for that
-forward. That is one publish and at most one read of the lane. If the withdrawal cannot
-be written, the copy or its read fails, or an edge listener cannot use the kept lane, the
-send returns `503` with `code: "maybe_stored"` and `Retry-After: 1`. The listener records
-`forward_unsettled`. If a key reused for a second role meets a withdrawn frame of the first role,
+forward. That is one publish and at most one read of the lane. The forward past it has an
+`issued_at` of its own, on this route the time its holder was resolved and on the kept lane the
+time of the resend, so a later duplicate of it is judged by its own age: one the stream stored in
+time is answered at once, and one stored late can be withdrawn in its turn. The session is shown
+that time as the message's, `roles.ForwardFenceAge` (55 minutes) or more after the message was
+first sent, so the message can stand beside a newer one of the same sender and look as recent. If
+the withdrawal cannot be written, the copy or its read fails, or an edge listener cannot use the
+kept lane, the send returns `503` with `code: "maybe_stored"` and `Retry-After: 1`. The listener
+records `forward_unsettled`. If a key reused for a second role meets a withdrawn frame of the first role,
 the publish route returns `409` and records `forward_key_conflict`. The sender must use a new key
 for a different message. A frame for another role that was not withdrawn still gets the duplicate
 answer for the frame that stands. The drain ends a conflicting kept copy with a dead letter to its
@@ -1624,12 +1629,9 @@ and its drop line and count name it stale. A copy of a publish that named no sen
 with the drop line (`listener dropped a kept role message older than the keep window`) and no
 notice to anyone: the retry's `200` is the only answer that sender gets. Dispatch's own copies end
 with an expiry notice to Dispatch in place of a dead letter. A
-holder can be handed one message more than once under one event id, which its host shows once: a
-holder whose own consumer still holds a frame whose takeover copy stands, and a holder of a
-forward past a withdrawn frame, which keeps that frame's `issued_at`, so a later duplicate of it is
-judged late and its takeover copy stands too. Nothing is deleted: the forward stays on the
-holder's subject and the mark on
-the kept lane, where the walk ends it with an Info line and forwards it to no one. A send whose
+holder whose own consumer still holds a frame whose takeover copy stands can be handed one message
+more than once under one event id, which its host shows once. Nothing is deleted: the forward
+stays on the holder's subject and the mark on the kept lane, where the walk ends it with an Info line and forwards it to no one. A send whose
 last attempt ended while the stream still refused its forward as in process is answered instead
 `503` with `code: "maybe_stored"`, `Retry-After: 1` and the error `envoy: an earlier attempt of
 this message is still being stored: <reason>`, recorded `earlier_attempt_in_process`: the stream
