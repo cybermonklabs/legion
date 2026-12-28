@@ -74,10 +74,10 @@ type ErrorBody struct {
 }
 
 // CodeRecorder is a response writer that keeps the refusal written to it as the code and the
-// call status the writer rendered (RenderCode), so a layer that answers the refusal again, as the
-// status-change route's does, writes the same code at the same status without reading the code's
-// name back from the body. The recording follows transparent Unwrap layers to the first recorder,
-// stopping at a part, a refusal holder or an opaque writer before the refusal's first byte.
+// call status the writer rendered (RenderCode), so a layer that answers the refusal again writes
+// the same code at the same status without reading the code's name back from the body. The
+// recording follows transparent Unwrap layers to the first recorder, stopping at a part, a refusal
+// holder or an opaque writer before the refusal's first byte.
 type CodeRecorder interface {
 	RecordRefusalCode(code apicode.Code, callStatus int)
 }
@@ -216,9 +216,7 @@ func ProblemHeaderMembers() [4]string {
 // (ProblemHeaderMembers): type (dispatchwire.ProblemType of name), title, status and detail, and
 // then every member of body as body has them, in their order and with their bytes, then one
 // newline; detail is the bytes of the body's error member. So a plain refusal's problem is the
-// bytes of dispatchwire.Problem encoded, and a rich body keeps every member it carries. The live
-// writer and a replay of a refusal an earlier build kept both make a problem here alone, and a
-// replay that rewrites a kept problem makes its detail again as this does (RestatedProblem). It
+// bytes of dispatchwire.Problem encoded, and a rich body keeps every member it carries. It
 // refuses a body that is not one JSON object, one whose error member is missing or no string, and
 // one that holds a member of the header already.
 func ProblemOf(name, title string, status int, body []byte) ([]byte, error) {

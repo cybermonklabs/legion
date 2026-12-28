@@ -16,10 +16,9 @@ import (
 //go:embed codes.go *_codes.go *_code.go
 var declarationFiles embed.FS
 
-// ProblemType is the entry of one name /api/v2 answers on the docs site's page of problem types,
-// the entry the type of a refusal under that name names (dispatchwire.ProblemType). Every field is
-// a string, as the page's generator reads them: Status is "*" for the code whose status is the
-// call's (StatusFromCall).
+// ProblemType is the entry of one name /api/v2 answers in the list of problem types: its code,
+// status, title, type URI (dispatchwire.ProblemType) and meaning. Every field is a string: Status
+// is "*" for the code whose status is the call's (StatusFromCall).
 type ProblemType struct {
 	Code    string `json:"code"`
 	Status  string `json:"status"`
@@ -32,7 +31,7 @@ type ProblemType struct {
 // code) pairs the /api/v2 rows declare. An entry's meaning is the meaning of each code of its name
 // in turn (docMeaning), each sentence once, then one sentence that names the conditions the pairs
 // declare for those codes. The code /api/v1 answers under the same name comes first: the others
-// are cases of it, as DocSchemaInternal is of INTERNAL, whose entry every /api/v2 500 names.
+// are cases of it, as DocSchemaInternal is of INTERNAL.
 func ProblemTypes(refusals []Refusal) ([]ProblemType, error) {
 	meanings, err := codeMeanings()
 	if err != nil {

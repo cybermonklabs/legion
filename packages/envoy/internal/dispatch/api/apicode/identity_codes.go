@@ -18,8 +18,6 @@ var (
 )
 
 var (
-	// ApproverMeOnly refuses a list of credential requests whose approver is anything but the
-	// literal `me`: the list reads only the caller's own requests to approve.
 	ApproverMeOnly = both("APPROVER_ME_ONLY", http.StatusBadRequest)
 )
 
@@ -41,18 +39,19 @@ var (
 )
 
 var (
+	// DeploysOnlyToken refuses a deploy-only credential on a route that does not accept deploy
+	// tokens, or a deploy recording outside the repository and program rows granted to that credential.
+	DeploysOnlyToken = both("DEPLOYS_ONLY_TOKEN", http.StatusForbidden)
+)
+
+var (
 	InvalidDecision = both("INVALID_DECISION", http.StatusBadRequest)
 )
 
 var (
-	OAuthScopeRequired = both("OAUTH_SCOPE_REQUIRED", http.StatusForbidden)
-	// OIDCIssuerUnavailable is a Kubernetes service-account token Dispatch could not judge, since
-	// it has not yet discovered the token's issuer: the token is not refused, and the caller tries
-	// again.
+	OAuthScopeRequired    = both("OAUTH_SCOPE_REQUIRED", http.StatusForbidden)
 	OIDCIssuerUnavailable = both("OIDC_ISSUER_UNAVAILABLE", http.StatusServiceUnavailable)
-	// OIDCTokenInvalid is a Kubernetes service-account token Dispatch verified and refused; the
-	// message gives the reason.
-	OIDCTokenInvalid = both("OIDC_TOKEN_INVALID", http.StatusUnauthorized)
+	OIDCTokenInvalid      = both("OIDC_TOKEN_INVALID", http.StatusUnauthorized)
 )
 
 var (
@@ -77,9 +76,7 @@ var (
 )
 
 var (
-	// ResultsOnlyToken refuses a CI job's results token on a route that states neither
-	// ResultsScope nor CallerIntrospection (refuseLimitedToken).
-	ResultsOnlyToken = both("RESULTS_ONLY_TOKEN", http.StatusForbidden)
+	ResultsOnlyToken = both("RESULTS_ONLY_TOKEN", http.StatusForbidden) // a results token's call of a route that states neither ResultsScope nor CallerIntrospection (refuseLimitedToken)
 )
 
 var (
@@ -89,32 +86,19 @@ var (
 )
 
 var (
-	// TokenIDInput refuses an agent token's {id} in a path that is no whole uuid.
-	TokenIDInput = both("TOKEN_ID_INPUT", http.StatusBadRequest)
-	// TokenExpired is a personal agent token used at or after its expiry: its owner mints a new one
-	// in Settings.
-	TokenExpired = both("TOKEN_EXPIRED", http.StatusUnauthorized)
-	// TokenRevoked is a personal agent token that has been revoked.
+	TokenIDInput     = both("TOKEN_ID_INPUT", http.StatusBadRequest)
+	TokenExpired     = both("TOKEN_EXPIRED", http.StatusUnauthorized)
 	TokenRevoked     = both("TOKEN_REVOKED", http.StatusUnauthorized)
 	TokenScopesInput = both("TOKEN_SCOPES_INPUT", http.StatusBadRequest)
 )
 
 var (
-	// Unauthorized is a credential Dispatch does not know: an Authorization header with no bearer
-	// token, a bearer that names no token Dispatch holds, a DPoP token to a Dispatch with no
-	// secrets broker, or a service-account token outside the one route it may call.
 	Unauthorized = both("UNAUTHORIZED", http.StatusUnauthorized)
 )
 
 var (
-	// SignInRequired refuses a write by a credential that acts for a service and no person, such
-	// as an access token the secrets broker issued to a machine nobody has signed in on: nobody
-	// would stand behind the write. `agent-secrets login` on that machine signs a person in.
 	SignInRequired = both(contracts.DispatchSignInRequired, http.StatusForbidden)
-	// LoginChanged refuses a write whose Dispatch-Login header names a person the request is not
-	// signed in as: the page sent the login of whoever pressed the write, and another tab has
-	// signed someone else in since. Nothing runs, and the request's Idempotency-Key is untouched.
-	LoginChanged = both(contracts.DispatchLoginChanged, http.StatusConflict)
+	LoginChanged   = both(contracts.DispatchLoginChanged, http.StatusConflict)
 	// ReadOnlyToken is a read-only token's call of a route outside the read class and
 	// caller-introspection routes (refuseLimitedToken).
 	ReadOnlyToken = both(contracts.DispatchReadOnlyToken, http.StatusForbidden)
@@ -133,9 +117,7 @@ var (
 	// secrets broker minted for a person's pod (model.Credential.PersonPod): the pod's agent acts
 	// for its person, and the decision is that person's own, so nothing is recorded (recordAnswer,
 	// recordDecline, handAskOn, recordResolution).
-	PersonPodToken = both("PERSON_POD_TOKEN", http.StatusForbidden)
-	// AsOfTokenNotServed refuses a read-only token that reads Dispatch as of a past time (a cut) on
-	// a route that holds no past answer: the live socket, and a read that holds no history.
+	PersonPodToken     = both("PERSON_POD_TOKEN", http.StatusForbidden)
 	AsOfTokenNotServed = both(contracts.DispatchAsOfTokenNotServed, http.StatusForbidden)
 )
 
@@ -143,16 +125,9 @@ var (
 // resolve with (identity.Refusal): no person, a sign-in issuer that cannot be reached, and any
 // other failure of the identity itself.
 var (
-	// NoIdentity is a request that proves no person: no sign-in cookie or header, a session that
-	// has ended, or a person whose membership could not be confirmed.
-	NoIdentity = both("NO_IDENTITY", http.StatusUnauthorized)
-	// SigninUnavailable is a request whose sign-in needed the sign-in issuer while it could not be
-	// reached: the person stays signed in, and the first request after the issuer answers is
-	// served.
+	NoIdentity        = both("NO_IDENTITY", http.StatusUnauthorized)
 	SigninUnavailable = both("SIGNIN_UNAVAILABLE", http.StatusServiceUnavailable)
-	// IdentityError is any other failure to resolve the person a request comes from, such as a
-	// server with no identity service.
-	IdentityError = both("IDENTITY_ERROR", http.StatusInternalServerError)
+	IdentityError     = both("IDENTITY_ERROR", http.StatusInternalServerError)
 )
 
 var (
@@ -173,9 +148,8 @@ var (
 var (
 	// ServiceCallerRequired refuses a read that only a service may make to an authenticated caller
 	// whose credential its rule does not admit: GET /api/v2/covered-repositories and its /api/v1
-	// path, whose set holds the repositories of private projects, by the api package's
-	// provesServiceAlone (covered_repositories.go); and GET /api/v2/projects/{key}/exclusion-roster,
-	// which only the read-only broker service configured for the project reads.
+	// path, whose set holds the repositories of private projects. The rule is the api package's
+	// provesServiceAlone (covered_repositories.go).
 	ServiceCallerRequired = both("SERVICE_CALLER_REQUIRED", http.StatusForbidden)
 )
 
@@ -204,10 +178,10 @@ var (
 )
 
 // The codes of the secrets broker's refusals on the routes Dispatch's /api/v2 credential routes
-// call (brokerCall in the api package), which /api/v2 answers with Dispatch's fixed message for
-// the code and the members its refusal carries, under the name its error writer gives the code
-// (relayBrokerRefusalV2 and apirefusal). /api/v1 names none of
-// them: it answers the broker's status and code, among them, with the same fixed message.
+// call (brokerCall in the api package), which /api/v2 answers with the broker's message and the
+// members its refusal carries, under the name its error writer gives the code
+// (relayBrokerRefusalV2, refusalPair; dispatch://INFRA-4071/spec R7). /api/v1 names none of them:
+// it relays the broker's bytes, its code among them, as it always did.
 var (
 	// AgentSecretsRefusalUndeclared is a refusal the broker answered a call with under a code, or
 	// at a status, that the call does not declare: a code a broker newer than this Dispatch added
@@ -215,7 +189,7 @@ var (
 	// broker. /api/v2 answers no code its document does not list, so it cannot pass the code on,
 	// nor the status, which a client would read with that status's meaning for an answer Dispatch
 	// did not understand. 502 is what a gateway answers for an upstream answer it cannot vouch for,
-	// which this is, and the message names the broker's status and code, and none of its words.
+	// which this is, and the message names the broker's status, code and message.
 	AgentSecretsRefusalUndeclared = v2Only("AGENT_SECRETS_REFUSAL_UNDECLARED", http.StatusBadGateway)
 
 	// The broker's own codes, each under the broker's name and at the broker's status. Its

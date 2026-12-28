@@ -8,11 +8,9 @@ import (
 
 var (
 	HandoffForbidden = both("HANDOFF_FORBIDDEN", http.StatusForbidden)
-	// HandoffIDInput refuses a handoff id that is no whole uuid: a path's {id}, or one of the ids
-	// the read of several handoffs' bodies names.
-	HandoffIDInput  = both("HANDOFF_ID_INPUT", http.StatusBadRequest)
-	HandoffInput    = both("HANDOFF_INPUT", http.StatusBadRequest)
-	HandoffNotFound = both("HANDOFF_NOT_FOUND", http.StatusNotFound)
+	HandoffIDInput   = both("HANDOFF_ID_INPUT", http.StatusBadRequest)
+	HandoffInput     = both("HANDOFF_INPUT", http.StatusBadRequest)
+	HandoffNotFound  = both("HANDOFF_NOT_FOUND", http.StatusNotFound)
 )
 
 var (
@@ -60,6 +58,18 @@ var (
 	// experiment routes of the /api/v1 table answer that write 400 STEP_INPUT; the commits row,
 	// PUT /issues/{key}/steps/{id}/commit-set, answers it 404 STEP_NOT_FOUND at both its paths.
 	StepNotFound = both("STEP_NOT_FOUND", http.StatusNotFound)
+)
+
+var (
+	// ParentApprovalNeedsPerson refuses a parent architect's approval when the child is in another
+	// project, a person's request for changes still stands, or Dispatch cannot confirm that the
+	// proposed requirements, checks, term definitions and parent mappings stay within the architect's
+	// authority. A person must approve the document version.
+	ParentApprovalNeedsPerson = v2Only("PARENT_APPROVAL_NEEDS_PERSON", http.StatusConflict)
+	// ParentApproverRequired refuses a parent approval unless the caller is a proven session that
+	// holds the daemon-proven architect claim on the child's parent issue and its credential covers
+	// the parent's project.
+	ParentApproverRequired = v2Only("PARENT_APPROVER_REQUIRED", http.StatusForbidden)
 )
 
 var (

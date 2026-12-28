@@ -42,13 +42,6 @@
 // query's as_of, or cut=token for the cut of the caller's read-only token. A request served at
 // no cut carries no cut field. The line never carries the time of the cut.
 //
-// A request answered with a refusal records the refusal's wire name on the writer the refusal is
-// written to (NoteRefusal): the code field holds the name the response body carries, the one
-// /api/v1 or /api/v2 gives it, and a request answered with anything else carries no code field,
-// whatever refusal was written into an answer it did not send: a member of a read of several
-// records (Part) or a buffer. A 499 line and an aborted line keep the code. It adds no line and
-// changes no byte of any answer.
-//
 // A signed-in person's successful Inbox request names what it did there: how many threads it
 // dismissed (NoteInboxDismissed), the state and the page of a replies read (NoteInboxState,
 // NoteInboxPage), and how many rows of an Inbox read carry an approval gate or quote document text

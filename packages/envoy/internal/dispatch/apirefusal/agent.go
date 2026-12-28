@@ -41,8 +41,7 @@ func AgentError(code apicode.Code, message, reason string) *AgentRefusal {
 	return &AgentRefusal{Code: name, Message: message, Reason: reason}
 }
 
-// AgentBody is the body a refused plan row keeps in its landing: AgentError's code and message as
-// compact JSON with no trailing newline.
+// AgentBody is AgentError's code and message as compact JSON with no trailing newline.
 func AgentBody(code apicode.Code, message string) json.RawMessage {
 	body, _ := json.Marshal(AgentError(code, message, ""))
 	return body

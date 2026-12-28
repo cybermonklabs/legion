@@ -2,10 +2,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "dispatchwire",
-    srcs = [
-        "live_error.go",
-        "problem.go",
-    ],
+    srcs = ["problem.go"],
     importpath = "github.com/sjawhar/envoy/dispatchwire",
     visibility = ["//visibility:public"],
 )

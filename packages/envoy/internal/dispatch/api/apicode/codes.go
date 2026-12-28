@@ -1,8 +1,5 @@
 // Package apicode is the declared list of the codes Dispatch's API refuses a request with.
-// The docs site's page of problem types, whose entry the type of a /api/v2 refusal names, gives
-// each code /api/v2 answers its meaning (ProblemTypes): its doc comment, from the sentence that
-// begins with its Go identifier to the end of that paragraph, then the conditions the /api/v2 rows
-// declare for it. The api package's TestEachV2CodeHasAMeaning refuses a code with neither.
+// Each code that needs more than its name carries a doc comment that defines its meaning.
 //
 // A Code is a struct with unexported fields, so no package but this one makes a code, and a string
 // literal does not convert to one: the API's error writers take a Code.
@@ -26,10 +23,8 @@
 // adds for it. All sorts the codes and the BUILD file lists no file, so the code takes no line
 // beside another's. A code /api/v1 answers lists its pair in a file of the api package's
 // testdata/v1-codes/, or names it, with why, in one of testdata/v1-code-exceptions/ as
-// v1CodeExceptions does; TestV1CodesAreTheCodesOfC8a44f97 names the file. Each code an API version
-// answers keeps its rendered bytes in a file of testdata/code-renderings/, which
-// TestEachCodeKeepsItsRenderedBytes writes under -updateRefusalGoldens. Two changes that each add a
-// code then share no line.
+// v1CodeExceptions does; TestV1CodesAreTheCodesOfC8a44f97 names the file. Two changes that each
+// add a code then share no line.
 package apicode
 
 import (
@@ -71,6 +66,7 @@ var (
 	//carry:part posts_codes.go
 	//carry:part delivery_codes.go
 	//carry:part deploys_codes.go
+	//carry:part identity_codes.go
 	//carry:part documents_codes.go
 	//carry:part issues_codes.go
 	//carry:part documents_codes.go
@@ -88,13 +84,9 @@ var (
 	//carry:part going_codes.go
 	//carry:part legion_codes.go
 	//carry:part documents_codes.go
-	// InternalError is a failure of the server's own, not of the request: a store, a service it
-	// calls or its own code failed, or it wrote a refusal its API version does not answer. Its
-	// message names no cause, which the server logs.
-	//
-	// It is not named after the code alone: the leak guard's private-host rule
-	// (.github/private-names.toml, private_host_rule) reads a selector of that name followed by a
-	// method call as a host under the internal domain, and refuses the push.
+	// InternalError is INTERNAL. It is not named after the code alone: the leak guard's
+	// private-host rule (.github/private-names.toml, private_host_rule) reads a selector of that
+	// name followed by a method call as a host under the internal domain, and refuses the push.
 	InternalError = both("INTERNAL", http.StatusInternalServerError)
 	//carry:part issues_codes.go
 	//carry:part documents_codes.go
@@ -160,6 +152,8 @@ var (
 	// field and its one-based UTF-16 position; it also names the invalid byte. Nothing is written.
 	InvalidUTF8 = both("INVALID_UTF8", http.StatusBadRequest)
 	//carry:part documents_codes.go
+	//carry:part issues_codes.go
+	//carry:part checks_codes.go
 	//carry:part issues_codes.go
 	JSONContentType = both("JSON_CONTENT_TYPE", http.StatusUnsupportedMediaType)
 	KeyNotReceiving = both("KEY_NOT_RECEIVING", http.StatusNotFound)
@@ -405,6 +399,7 @@ var (
 	// before that does not match the format of the log's position field. /api/v2 alone uses
 	// this code and the message names the parameter and position field.
 	PositionInvalid = v2Only("POSITION_INVALID", http.StatusBadRequest)
+	//carry:part legion_codes.go
 	// PreconditionRequired is a write that takes effect only over the state its caller read, and
 	// whose If-Match names no ETag of that state: PUT /api/v2/comments/{id}/body sent with none, or
 	// with `*` (the api package's ifMatchMissingRefusal).

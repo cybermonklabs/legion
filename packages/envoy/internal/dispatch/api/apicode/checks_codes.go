@@ -5,9 +5,18 @@ import (
 )
 
 var (
-	CheckAmbiguous  = both("CHECK_AMBIGUOUS", http.StatusConflict)
-	CheckContended  = both("CHECK_CONTENDED", http.StatusConflict)
-	CheckProvedByCI = both("CHECK_PROVED_BY_CI", http.StatusConflict)
+	CheckAmbiguous = both("CHECK_AMBIGUOUS", http.StatusConflict)
+	CheckContended = both("CHECK_CONTENDED", http.StatusConflict)
+	// CarrySourceHasNoPass refuses to carry a check result when the earlier commit has no standing
+	// pass for the check's current revision.
+	CarrySourceHasNoPass = both("CARRY_SOURCE_HAS_NO_PASS", http.StatusConflict)
+	// CarrySourceNotInPullRequest refuses to carry a check result between commits that Dispatch does
+	// not know as heads or former heads of the same open or merged pull request of the issue.
+	CarrySourceNotInPullRequest = both("CARRY_SOURCE_NOT_IN_PULL_REQUEST", http.StatusConflict)
+	// CheckCannotBeCarried refuses to carry a pass of a check whose subject is production or graph,
+	// since either reads a live system and requires a new run and result.
+	CheckCannotBeCarried = both("CHECK_CANNOT_BE_CARRIED", http.StatusConflict)
+	CheckProvedByCI      = both("CHECK_PROVED_BY_CI", http.StatusConflict)
 )
 
 var (
@@ -37,6 +46,21 @@ var (
 )
 
 var (
+	// IssueChecksNotPassing refuses to close an issue with a merged pull request while at least one
+	// check of its Verification document does not pass for a reason other than a failed read.
+	IssueChecksNotPassing = both("ISSUE_CHECKS_NOT_PASSING", http.StatusConflict)
+	// IssueChecksUnreadable refuses to close an issue with a merged pull request when every check
+	// of its Verification document that does not pass is one whose read failed. The caller can retry.
+	IssueChecksUnreadable = both("ISSUE_CHECKS_UNREADABLE", http.StatusServiceUnavailable)
+	// IssueChecksChanged asks the caller to retry a close when the inputs to the issue's
+	// Verification checks keep changing during the close attempts.
+	IssueChecksChanged = both("ISSUE_CHECKS_CHANGED", http.StatusServiceUnavailable)
+	// IssueCloseBasisChanged refuses a close that would also change the pull requests that decide
+	// the issue's Verification checks. Save the links, repository or parent separately before closing.
+	IssueCloseBasisChanged = both("ISSUE_CLOSE_BASIS_CHANGED", http.StatusConflict)
+)
+
+var (
 	// NegativeControlRequired is the 400 returned by a result write or dry run for a pass, of a
 	// check of any when, whose negative_control is absent, empty or whitespace alone.
 	NegativeControlRequired = both("NEGATIVE_CONTROL_REQUIRED", http.StatusBadRequest)
@@ -45,11 +69,10 @@ var (
 var (
 	ResultCommitUnknown = both("RESULT_COMMIT_UNKNOWN", http.StatusBadRequest)
 	ResultContradicts   = both("RESULT_CONTRADICTS", http.StatusBadRequest)
-	// ResultIDInput refuses a result's {id} in a path that is no whole uuid.
-	ResultIDInput   = both("RESULT_ID_INPUT", http.StatusBadRequest)
-	ResultInput     = both("RESULT_INPUT", http.StatusBadRequest)
-	ResultNotFound  = both("RESULT_NOT_FOUND", http.StatusNotFound)
-	ResultRetracted = both("RESULT_RETRACTED", http.StatusConflict)
+	ResultIDInput       = both("RESULT_ID_INPUT", http.StatusBadRequest)
+	ResultInput         = both("RESULT_INPUT", http.StatusBadRequest)
+	ResultNotFound      = both("RESULT_NOT_FOUND", http.StatusNotFound)
+	ResultRetracted     = both("RESULT_RETRACTED", http.StatusConflict)
 )
 
 var (
