@@ -88,7 +88,8 @@ var (
 	ReadOnlyToken = both(contracts.DispatchReadOnlyToken, http.StatusForbidden)
 	// ApproveOnlyToken is checked before keyed replay so a limited token cannot receive the
 	// stored answer of a request that it may not make itself.
-	ApproveOnlyToken    = both(contracts.DispatchApproveOnlyToken, http.StatusForbidden)
+	ApproveOnlyToken = both(contracts.DispatchApproveOnlyToken, http.StatusForbidden)
+
 	DelegationOnlyToken = both(contracts.DispatchDelegationOnlyToken, http.StatusForbidden)
 	// PersonPodToken is a decision on a person's ask, an answer, an approval, a decline, a hand-on
 	// to another person or the close of another session's approval request, under a token the
