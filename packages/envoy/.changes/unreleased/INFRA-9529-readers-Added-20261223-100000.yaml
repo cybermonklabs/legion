@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  Dispatch reads a delivery recorded on Dispatch's form
+  `notifications.dispatch.agent.<project>.<session>` with a well-formed project and session as the
+  session's.
+time: 2026-12-23T10:00:00Z
+custom:
+    Issue: INFRA-9529

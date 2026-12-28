@@ -1,0 +1,16 @@
+# nats-digest-holds-held-marker: the deny digest takes whether the text holds the held render's marker, so the marker alone changes it and the barrier deny's read compares a digest no deny changed.
+# package: ./infra/core/
+# must fail: TestTheDenyDigestChangesExactlyWithADeny/held-render-entered
+# must fail: TestTheDenyDigestChangesExactlyWithADeny/held-render-left
+# must fail: TestTheHeldRenderRollsThePods/marker-alone
+--- a/packages/envoy/infra/core/deny_render.go
++++ b/packages/envoy/infra/core/deny_render.go
+@@ -248,7 +248,7 @@
+ 	if err != nil {
+ 		return "", err
+ 	}
+-	sum := sha256.Sum256(encoded)
++	sum := sha256.Sum256(append(encoded, fmt.Sprint(slices.Contains(strings.Split(string(authConf), "\n"), HeldRenderMarker))...))
+ 	return hex.EncodeToString(sum[:]), nil
+ }
+ 
