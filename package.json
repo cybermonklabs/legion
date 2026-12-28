@@ -36,7 +36,10 @@
     "packages/test-fixtures",
     "packages/envoy/internal/dispatch/pmdoc/gen",
     "docs/site",
-    "scripts"
+    "scripts",
+    "plugins/pi-cipher",
+    "plugins/claude-code-cipher",
+    "plugins/codex-cipher"
   ],
   "catalog": {
     "@milkdown/core": "^7.22.1",
