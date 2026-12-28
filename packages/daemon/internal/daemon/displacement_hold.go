@@ -160,8 +160,9 @@ func (s *supervision) siblingWorks(ctx context.Context, d runtime.Displacement) 
 		return ""
 	}
 	round := supervise.PodRound(d.PodUID)
-	var working []string
+	var working, asked []string
 	var hold backgroundHold
+	now := s.supervisor.deps.Clock.Now()
 	for _, m := range s.supervisor.supervised() {
 		v := m.View()
 		if v.Issue != d.Issue || v.Token == d.Claim || v.Gone() || !inRoundPod(v.Claim, round) {
@@ -169,6 +170,10 @@ func (s *supervision) siblingWorks(ctx context.Context, d runtime.Displacement) 
 		}
 		if v.State == supervise.StateWorking {
 			working = append(working, roundClaimName(v.Role, v.Token))
+			continue
+		}
+		if v.TurnAsked(now) {
+			asked = append(asked, roundClaimName(v.Role, v.Token))
 			continue
 		}
 		if s.waitsToDisplace(v.Claim, d.PodUID) {
@@ -190,6 +195,9 @@ func (s *supervision) siblingWorks(ctx context.Context, d runtime.Displacement) 
 	var named []string
 	if len(working) > 0 {
 		named = append(named, strings.Join(working, ", ")+" is in a turn in the pod")
+	}
+	if len(asked) > 0 {
+		named = append(named, strings.Join(asked, ", ")+" was let start a turn of its own in the pod")
 	}
 	if hold.holds() {
 		named = append(named, hold.refusal())

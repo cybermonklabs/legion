@@ -306,7 +306,10 @@ type ClaimView struct {
 	Claim
 	Stopping    bool
 	WakeWaiting *WakeWaiting
+	turnAskedAt time.Time
 }
+
+func (v ClaimView) TurnAsked(now time.Time) bool { return v.turnAskedAt.After(now.Add(-TurnAskBound)) }
 
 func (c Claim) treeRoot() bool { return claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) }
 
@@ -530,6 +533,7 @@ type Machine struct {
 	refusedEarly          *StreamLateRefusal
 	unansweredPrompt      unansweredSend
 	asked                 askedTask
+	turnAsk               turnAsk
 	askConfirmed          string
 	askRetired            *retiredAsk
 	unsaved               bool
@@ -720,7 +724,7 @@ func (m *Machine) build(c Claim, event string) {
 	m.shimCopy = restoredShimCopy(c)
 	m.completedTask = ""
 	m.workAdvance = WorkAdvance{}
-	m.askFirst, m.unansweredAsks, m.asked, m.askConfirmed, m.askRetired = false, 0, askedTask{}, "", nil
+	m.askFirst, m.unansweredAsks, m.asked, m.askConfirmed, m.askRetired, m.turnAsk = false, 0, askedTask{}, "", nil, turnAsk{}
 	m.staleRelaunch, m.turnRepoint, m.busyTurn = nil, nil, false
 	m.turnsDelivery, m.turnStartRead, m.cutTurnOf, m.replaced, m.carried = "", false, "", "", sentences{}
 	m.compacting, m.lostCompaction = nil, nil
@@ -1372,7 +1376,7 @@ func StoredClaim(c Claim) Claim {
 }
 
 func (m *Machine) publish() {
-	view := &publishedView{ClaimView: ClaimView{Claim: m.current(), Stopping: m.stopping},
+	view := &publishedView{ClaimView: ClaimView{Claim: m.current(), Stopping: m.stopping, turnAskedAt: m.turnAsk.at},
 		bootRelaunchOwed: m.bootRelaunchOwed}
 	if w := m.pacedWake(); w != nil {
 		view.place, view.WakeWaiting = w.place, &WakeWaiting{Kind: w.kind}
@@ -3352,7 +3356,7 @@ func (m *Machine) disarmAll() {
 
 func (m *Machine) forgetSend() {
 	m.send, m.helloDuringSend, m.askFirst, m.heldSend, m.refusedEarly, m.unansweredPrompt = nil, false, false, "", nil, unansweredSend{}
-	m.asked = askedTask{}
+	m.asked, m.turnAsk = askedTask{}, turnAsk{}
 }
 
 func (m *Machine) write(ctx context.Context, call func(context.Context) error) error {

@@ -1,0 +1,35 @@
+{
+  "answers": [
+    {
+      "answer": "turn-ask",
+      "change": "add",
+      "noBody": false,
+      "addKeyPaths": [
+        "start"
+      ]
+    }
+  ],
+  "routes": [
+    {
+      "route": "POST /legion/v1/claims/turn-ask",
+      "change": "add",
+      "addFieldPaths": [
+        "ask",
+        "claimToken",
+        "forget",
+        "secret",
+        "sessionId"
+      ]
+    }
+  ],
+  "answerRows": [
+    {
+      "id": "turn-ask",
+      "routes": [
+        "POST /legion/v1/claims/turn-ask"
+      ],
+      "noBody": false
+    }
+  ],
+  "enumeratedRows": []
+}

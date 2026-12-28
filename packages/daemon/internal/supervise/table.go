@@ -1411,6 +1411,7 @@ func (m *Machine) beginTurn(ctx context.Context, start StreamTurnStart, dateStar
 	if m.claim.RecordedSessionBackend() != runtime.BackendCodex {
 		m.askRetired = nil
 	}
+	m.turnAsk = turnAsk{}
 	news, basis := m.turnAnswers(ctx)
 	if basis == turnByAsk && start.DeliveryID == "" && !m.asked.carried {
 		basis = turnNone

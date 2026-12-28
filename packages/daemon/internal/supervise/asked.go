@@ -49,8 +49,51 @@ func (m *Machine) retiredAskStands(ctx context.Context, r *retiredAsk) (bool, er
 	return true, nil
 }
 
+const TurnAskBound = time.Minute
+
+type turnAsk struct {
+	id string
+	at time.Time
+}
+
 func (m *Machine) AskTurn(asker Claim, id string) bool {
+	m.mu.Lock()
+	defer m.unlock()
+	m.section = "AskTurn"
+	if id == "" || askerMoved(m.claim, asker) {
+		m.log.Info("supervise: an ask to start a turn was authenticated against a claim that has moved since, or named no turn; it is held",
+			"ask", id, "issue", m.claim.Issue, "asked_generation", asker.Generation, "generation", m.claim.Generation)
+		return false
+	}
+	if err := m.rereadWait(); err != nil {
+		m.log.Info("supervise: the claim's own session asked to start a turn by itself while the claim decides nothing; it is held, and asks again",
+			"ask", id, "issue", m.claim.Issue, "error", err)
+		return false
+	}
+	if m.podReplacementHolds() {
+		m.log.Info("supervise: the claim's own session asked to start a turn by itself while a replacement of its pod holds it; it is held, and asks again",
+			"ask", id, "issue", m.claim.Issue, "operation", m.claim.PodReplacement.Operation)
+		return false
+	}
+	now := m.deps.Clock.Now()
+	if m.turnAsk.id != id || !now.Before(m.turnAsk.at.Add(TurnAskBound)) {
+		m.turnAsk = turnAsk{id: id, at: now}
+	}
+	m.log.Info("supervise: the claim's own session asked to start a turn by itself; it may, and the claim counts as in a turn until the turn begins, the session forgets the ask, or the bound passes",
+		"ask", id, "issue", m.claim.Issue, "bound", TurnAskBound, "since", m.turnAsk.at)
 	return true
+}
+
+func (m *Machine) ForgetTurn(asker Claim, id string) {
+	m.mu.Lock()
+	defer m.unlock()
+	m.section = "ForgetTurn"
+	if id == "" || askerMoved(m.claim, asker) || m.turnAsk.id != id {
+		return
+	}
+	m.turnAsk = turnAsk{}
+	m.log.Info("supervise: the claim's own session started no turn for an ask it was allowed; the claim no longer counts as in a turn for it",
+		"ask", id, "issue", m.claim.Issue)
 }
 
 func (m *Machine) AskTask(ctx context.Context, asker Claim, generation uint64, at phase.Phase, askerGone func() bool) (AskedTask, error) {
@@ -82,6 +125,7 @@ func (m *Machine) AskTask(ctx context.Context, asker Claim, generation uint64, a
 		d := *m.claim.Pending
 		answer = AskedTask{Task: m.composePrompt(d), DeliveryID: d.ID, Head: d.StartAt.MergedHead}
 		m.asked = askedTask{delivery: d.ID, news: bytes.Clone(d.News)}
+		m.turnAsk = turnAsk{id: d.ID, at: m.deps.Clock.Now()}
 		m.log.Info("supervise: the claim's own session asked for its task between turns; it is answered the pending task, whose turn its plugin starts, and no prompt of it goes meanwhile",
 			"delivery", d.ID, "issue", m.claim.Issue, "phase", d.Phase, "entry", d.Entry)
 		return nil
@@ -102,6 +146,9 @@ func (m *Machine) ForgetAsk(asker Claim, id string) {
 		m.asked = askedTask{}
 		m.log.Info("supervise: an answered ask of the claim's own session did not reach its agent; its mark is ended, and the task stays pending",
 			"delivery", id, "issue", m.claim.Issue)
+	}
+	if id != "" && m.turnAsk.id == id {
+		m.turnAsk = turnAsk{}
 	}
 }
 
