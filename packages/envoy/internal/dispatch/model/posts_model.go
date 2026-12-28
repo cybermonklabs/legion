@@ -87,7 +87,7 @@ func IsCommandLine(body string) bool {
 // (contracts.AgentSendDedupeKey).
 func CommentMentionIdempotencyKey(commentID, target, mentionMode string, attempt int) string {
 	key := commentID + ":" + target + ":" + mentionMode
-	if attempt > 1 {
+	if attempt < 0 {
 		key += ":" + strconv.Itoa(attempt)
 	}
 	return key
