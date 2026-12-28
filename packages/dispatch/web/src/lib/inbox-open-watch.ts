@@ -299,15 +299,6 @@ function completeContent(
 ): { draw: Draw; record: InboxOpenWatchRecord | undefined } | false {
   const { root, selector } = open;
   const at = performance.now();
-  const shown = new Map<Element, boolean>();
-  const bodyShown = (body: Element): boolean => {
-    let answer = shown.get(body);
-    if (answer === undefined) {
-      answer = body.closest(selector) !== null && inboxOpenInView(body);
-      shown.set(body, answer);
-    }
-    return answer;
-  };
   const witnesses: Element[] = [];
   const inView: Element[] = [];
   for (const element of root.querySelectorAll("[elementtiming]")) {
@@ -320,14 +311,7 @@ function completeContent(
       continue;
     }
     const loading = element instanceof HTMLImageElement && !element.complete;
-    const body = element.closest(INBOX_OPEN_BODIES);
-    if (
-      loading
-        ? !inboxOpenInView(element, "placed")
-        : (body !== null && !bodyShown(body)) || !inboxOpenInView(element)
-    ) {
-      continue;
-    }
+    if (loading ? !inboxOpenInView(element, "placed") : !inboxOpenInView(element)) continue;
     if (loading) return stopAt(open, INBOX_OPEN_INCOMPLETE.pictureLoading, []);
     if (isOwn(open.prefix, identifier)) witnesses.push(element);
     if (inboxOpenDemanded(element)) inView.push(element);
@@ -347,7 +331,7 @@ function completeContent(
   let unwitnessed = false;
   for (const body of root.querySelectorAll(INBOX_OPEN_BODIES)) {
     if (body.closest(selector) === null) continue;
-    if (!bodyShown(body)) continue;
+    if (body.closest(selector) === null || !inboxOpenInView(body)) continue;
     if (witnesses.some((witness) => body.contains(witness))) {
       bodies++;
     } else if (showsContent(body)) {
