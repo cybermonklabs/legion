@@ -618,7 +618,7 @@ func (j *parityLatencyJudgment) observe(observation parityLatencyObservation) {
 	f.Verdict = parityLatencyFamilyVerdict(*f)
 }
 
-func runParityLatencyJudgment(o parityLatencyJudgeOptions) error {
+func runParityLatencyJudgment(stdout io.Writer, o parityLatencyJudgeOptions) error {
 	sha := regexp.MustCompile(`^[0-9a-f]{40}$`)
 	rate, err := strconv.ParseFloat(o.rate, 64)
 	if o.figure != parityFigureWrites && o.figure != parityFigureAnswers || !sha.MatchString(o.base) || !sha.MatchString(o.head) ||
@@ -722,7 +722,7 @@ func runParityLatencyJudgment(o parityLatencyJudgeOptions) error {
 	if err := os.Link(tmp.Name(), o.out); err != nil {
 		return err
 	}
-	fmt.Printf("figure %s conditional judgment: %s (%s)\n", o.figure, j.Verdict, o.out)
+	fmt.Fprintf(stdout, "figure %s conditional judgment: %s (%s)\n", o.figure, j.Verdict, o.out)
 	if j.Verdict == "fail" {
 		return fmt.Errorf("figure %s fails its conditional latency rule", o.figure)
 	}

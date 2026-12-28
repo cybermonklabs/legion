@@ -1,14 +1,17 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -265,39 +268,84 @@ func TestRecipientsParityLatencyScriptIdentitySwitchRemovesStaleRawView(t *testi
 	}
 }
 
-func TestRecipientsParityLatencyScriptCommand(t *testing.T) {
-	if os.Getenv("PARITY_LATENCY_TEST_CHILD") != "1" {
+const parityLoadgenClient = `#!/usr/bin/env bash
+if [ "$1" = recipients-parity ]; then shift; fi
+exec 3<>"/dev/tcp/127.0.0.1/$PARITY_LATENCY_TEST_PORT" || exit 125
+printf '%s\n' "$#" >&3
+[ $# = 0 ] || printf '%s\0' "$@" >&3
+mapfile -d '' -t reply <&3
+printf '%s' "${reply[1]-}"
+printf '%s' "${reply[2]-}" >&2
+exit "${reply[0]:-125}"
+`
+
+func (r *parityLatencyScriptRig) serve() {
+	r.t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	served := make(chan struct{})
+	r.t.Cleanup(func() {
+		listener.Close()
+		<-served
+	})
+	r.port = listener.Addr().(*net.TCPAddr).Port
+	go func() {
+		defer close(served)
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			answerParityLoadgen(conn)
+		}
+	}()
+}
+
+func answerParityLoadgen(conn net.Conn) {
+	defer conn.Close()
+	reader := bufio.NewReader(conn)
+	line, err := reader.ReadString('\n')
+	if err != nil {
 		return
 	}
-	at := slices.Index(os.Args, "--")
-	if at < 0 {
-		os.Exit(2)
-	}
-	var err error
-	if os.Args[at+1] == "server-latency" {
-		err = serverLatency(os.Args[at+2:], os.Stdout, os.Stderr)
-	} else {
-		err = runRecipientsParity(os.Args[at+1:])
-	}
+	count, err := strconv.Atoi(strings.TrimSuffix(line, "\n"))
 	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+		return
 	}
-	os.Exit(0)
+	args := make([]string, count)
+	for i := range args {
+		arg, err := reader.ReadString(0)
+		if err != nil {
+			return
+		}
+		args[i] = strings.TrimSuffix(arg, "\x00")
+	}
+	var stdout, stderr bytes.Buffer
+	if len(args) > 0 && args[0] == "server-latency" {
+		err = serverLatency(args[1:], &stdout, &stderr)
+	} else {
+		err = recipientsParityTo(&stdout, args)
+	}
+	status := 0
+	if err != nil {
+		status = 1
+		fmt.Fprintln(&stderr, err)
+	}
+	fmt.Fprintf(conn, "%d\x00%s\x00%s\x00", status, stdout.Bytes(), stderr.Bytes())
 }
 
 type parityLatencyScriptRig struct {
-	t                         *testing.T
-	root, harness, executable string
+	t             *testing.T
+	root, harness string
+	port          int
 }
 
 func newParityLatencyScriptRig(t *testing.T) *parityLatencyScriptRig {
 	t.Helper()
-	executable, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	r := &parityLatencyScriptRig{t: t, root: t.TempDir(), harness: t.TempDir(), executable: executable}
+	r := &parityLatencyScriptRig{t: t, root: t.TempDir(), harness: t.TempDir()}
+	r.serve()
 	for _, file := range []string{"recipients-parity.sh", "common.sh"} {
 		b, err := os.ReadFile(file)
 		if err != nil {
@@ -321,7 +369,7 @@ case $1 in
   loadgen)
     if [ "$2" = server-latency ]; then
       shift 2
-      exec "$PARITY_LATENCY_TEST_EXECUTABLE" -test.run '^TestRecipientsParityLatencyScriptCommand$' -- server-latency "$@"
+      exec "${BASH_SOURCE[0]%/*}/loadgen" server-latency "$@"
     fi
     shift 2
     if [ "$1" = -remeasure ]; then
@@ -384,14 +432,8 @@ case $1 in
 esac
 exit 2
 `), 0o755)
-	r.write(filepath.Join(r.harness, "loadgen"), []byte(`#!/usr/bin/env bash
-if [ "$1" = recipients-parity ]; then shift; fi
-exec "$PARITY_LATENCY_TEST_EXECUTABLE" -test.run '^TestRecipientsParityLatencyScriptCommand$' -- "$@"
-`), 0o755)
-	r.write(filepath.Join(r.root, "bin", "loadgen"), []byte(`#!/usr/bin/env bash
-if [ "$1" = recipients-parity ]; then shift; fi
-exec "$PARITY_LATENCY_TEST_EXECUTABLE" -test.run '^TestRecipientsParityLatencyScriptCommand$' -- "$@"
-`), 0o755)
+	r.write(filepath.Join(r.harness, "loadgen"), []byte(parityLoadgenClient), 0o755)
+	r.write(filepath.Join(r.root, "bin", "loadgen"), []byte(parityLoadgenClient), 0o755)
 	r.write(filepath.Join(r.harness, "run-step.sh"), []byte(`#!/usr/bin/env bash
 dir=$LOADTEST_ROOT/runs/$1
 mkdir -p "$dir"
@@ -535,16 +577,9 @@ func (r *parityLatencyScriptRig) run(env []string, args ...string) (string, erro
 func (r *parityLatencyScriptRig) runScript(env []string, script string, args ...string) (string, error) {
 	r.t.Helper()
 	cmd := exec.Command("bash", append([]string{filepath.Join(r.harness, script)}, args...)...)
-	childEnv := slices.DeleteFunc(cmd.Environ(), func(entry string) bool {
-		switch name, _, _ := strings.Cut(entry, "="); name {
-		case "TEST_TOTAL_SHARDS", "TEST_SHARD_INDEX", "TEST_SHARD_STATUS_FILE":
-			return true
-		}
-		return false
-	})
-	cmd.Env = append(childEnv, "PATH="+r.harness+string(os.PathListSeparator)+os.Getenv("PATH"),
+	cmd.Env = append(cmd.Environ(), "PATH="+r.harness+string(os.PathListSeparator)+os.Getenv("PATH"),
 		"LOADTEST_ROOT="+r.root, "LOADTEST_SRC="+r.harness, "LOADTEST_PG_BINDIR="+r.harness, "LOADTEST_LOCK_TOKEN=", "LOADTEST_POLLS_DURATION=",
-		"PARITY_LATENCY_TEST_CHILD=1", "PARITY_LATENCY_TEST_EXECUTABLE="+r.executable)
+		"PARITY_LATENCY_TEST_PORT="+strconv.Itoa(r.port))
 	cmd.Env = append(cmd.Env, env...)
 	b, err := cmd.CombinedOutput()
 	return string(b), err

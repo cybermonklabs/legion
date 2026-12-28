@@ -264,7 +264,7 @@ go_test(
         "run-step.sh",
     ],  # keep
     embed = [":loadtest_lib"],
-    shards = 6,  # keep
+    shards = 12,  # keep
     tools = ["jq"],  # keep
     deps = [
         "//packages/envoy/internal/contracts",
