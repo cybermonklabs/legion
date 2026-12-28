@@ -781,7 +781,7 @@ func TestSignedCookieCommandUndo(t *testing.T) {
 	applyCommandRows(t, client, plan.Run, []int{0})
 	e4IssueTitle(t, w.alice, issue, "", "Published chart")
 
-	browser := newCookieCommandWitness(t, w.db, false)
+	browser := newCookieCommandWitness(t, testServerOptions{store: w.db})
 	res := reverseCommand(browser.alice, path)
 	requireCommandStatus(t, "reverse a landed issue edit with a current signed cookie", res, http.StatusOK)
 	undo := decodeBody[goingplan.Undo](t, res)
@@ -872,7 +872,7 @@ func TestSignedCookieCommandUndoRechecksAfterTheIssueLock(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			w := newCookieCommandWitness(t, storetest.Open(t), true)
+			w := newCookieCommandWitness(t, testServerOptions{store: storetest.Open(t), testHooks: true})
 			issue := createTestIssue(t, w.alice, commandWitnessProject, "Unpublished chart")
 			path, client := w.propose(t, "Publish the chart title", e4Rename(t, issue, "Published chart"))
 			plan := w.readPlan(t, path)

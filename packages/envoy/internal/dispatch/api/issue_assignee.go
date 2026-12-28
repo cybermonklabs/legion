@@ -49,6 +49,7 @@ func (s *server) allowedProjectLogin(ctx context.Context, login string, targetPr
 	if !restricted {
 		return s.allowedLogin(ctx, login)
 	}
+	defer authTimeOf(ctx).span()()
 	canonical := model.CanonicalLogin(login)
 	if canonical != "" {
 		project, err := targetProject()

@@ -194,6 +194,7 @@ func readDependencyKeys(ctx context.Context, q queryer, keys []string) ([]depend
 	if len(keys) == 0 {
 		return nil, nil
 	}
+	defer authTimeOf(ctx).span()()
 	rows, err := q.Query(ctx, `
 		select named.key, coalesce(i.project_key, ''), coalesce(p.visibility = 'private', false)
 		from unnest($1::text[]) with ordinality as named(key, position)

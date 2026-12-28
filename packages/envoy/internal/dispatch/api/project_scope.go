@@ -120,6 +120,7 @@ func (s *server) projectOfIssue(ctx context.Context, q queryer, r *http.Request)
 }
 
 func issueProject(ctx context.Context, q queryer, key string) (project string, private bool, err error) {
+	defer authTimeOf(ctx).span()()
 	return scanProjectKey(q.QueryRow(ctx, `
 		select i.project_key, p.visibility = 'private'
 		from public.issues i
@@ -242,6 +243,7 @@ func checkIssueProject(ctx context.Context, q queryer, caller, checkIssue string
 }
 
 func projectVisibility(ctx context.Context, q queryer, key string) (private, found bool, err error) {
+	defer authTimeOf(ctx).span()()
 	err = q.QueryRow(ctx, `select visibility = 'private' from projects where key = $1`, key).Scan(&private)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, false, nil
@@ -309,7 +311,9 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 			resultsOnly := caller.Credential != nil && caller.Credential.ResultsOnly
 			delegated := caller.Credential != nil && caller.Credential.Delegated && !route.DelegationRead
 			credential := access.Credential{Listed: []string{covers}, Restricted: resultsOnly || viewer.Restricted || delegated || route.OwnProjectOnly}
+			stop := authTimeOf(r.Context()).span()
 			belongsTo, private, err := resolve(r.Context(), s.deps.Store.Pool, r)
+			stop()
 			if err != nil {
 				s.writeHandlerError(w, r, err)
 				return
@@ -324,7 +328,9 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 				return
 			}
 			if second != nil {
+				stop := authTimeOf(r.Context()).span()
 				checkProject, checkPrivate, err := second(r.Context(), s.deps.Store.Pool, r)
+				stop()
 				if err != nil {
 					s.writeHandlerError(w, r, err)
 					return

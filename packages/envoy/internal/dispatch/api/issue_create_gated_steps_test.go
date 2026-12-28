@@ -20,6 +20,7 @@ import (
 
 type heldStatement struct {
 	match   string
+	when    func(context.Context, *pgx.Conn) bool
 	armed   atomic.Bool
 	reached chan struct{}
 	release chan struct{}
@@ -37,8 +38,8 @@ func newHeldStatement(t *testing.T, match string) *heldStatement {
 
 func (h *heldStatement) let() { h.once.Do(func() { close(h.release) }) }
 
-func (h *heldStatement) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if strings.Contains(data.SQL, h.match) && h.armed.CompareAndSwap(true, false) {
+func (h *heldStatement) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(data.SQL, h.match) && (h.when == nil || h.when(ctx, conn)) && h.armed.CompareAndSwap(true, false) {
 		return context.WithValue(ctx, heldStatementKey{}, true)
 	}
 	return ctx
