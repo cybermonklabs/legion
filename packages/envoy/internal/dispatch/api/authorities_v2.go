@@ -127,10 +127,10 @@ func (rule AuthorityRule) String() string {
 	return "the member " + rule.Where.Name
 }
 
-func (d *v2Decoder) authorityFaults() []string {
+func (d *v2Decoder) authorityFaults(route apiRoute) []string {
 	var faults []string
-	body := d.route.Body
-	for _, rule := range d.route.Authorities {
+	body := route.Body
+	for _, rule := range route.Authorities {
 		fault := ""
 		switch {
 		case rule.Where.Name == "" || len(rule.Scopes) == 0:
