@@ -82,6 +82,8 @@ const (
 
 // AsOwner runs a declared operation on the same transaction and gives back the role that the transaction got at its start.
 // Failed restoration rolls back the transaction; nested owner operations and system transactions do not switch roles.
+// It refuses an fn that leaves a savepoint of tx.Begin open: a later rollback to it would bring the owner's role back. It
+// does not see a savepoint that fn sets in SQL.
 func AsOwner(ctx context.Context, tx pgx.Tx, rule OwnerRule, fn func(pgx.Tx) error) error {
 	if err := checkOwnerRule(ctx, rule); err != nil {
 		return err
@@ -103,6 +105,10 @@ func AsOwner(ctx context.Context, tx pgx.Tx, rule OwnerRule, fn func(pgx.Tx) err
 	}()
 	failed := fn(tx)
 	role.asOwner = false
+	if role.endSavepoints(ctx) {
+		rollbackBounded(ctx, tx)
+		return errors.Join(failed, fmt.Errorf("the operation of the rule %q left a savepoint open", rule))
+	}
 	if _, err := tx.Exec(ctx, switchBackSQL); err != nil {
 		rollbackBounded(ctx, tx)
 		return errors.Join(failed, fmt.Errorf("give the transaction its role back after the rule %q: %w", rule, err))
@@ -110,10 +116,29 @@ func AsOwner(ctx context.Context, tx pgx.Tx, rule OwnerRule, fn func(pgx.Tx) err
 	return failed
 }
 
-type txRole struct{ asOwner bool }
+type txRole struct {
+	asOwner bool
+	// savepoints are the outermost ones begun during the owner operation. PostgreSQL ends the inner ones with them.
+	savepoints []pgx.Tx
+}
+
+// endSavepoints reports whether one of the owner operation's savepoints was still open, and rolls each of those back.
+func (r *txRole) endSavepoints(ctx context.Context) bool {
+	open := false
+	for _, savepoint := range r.savepoints {
+		if err := savepoint.Rollback(ctx); !errors.Is(err, pgx.ErrTxClosed) {
+			open = true
+		}
+	}
+	r.savepoints = nil
+	return open
+}
+
 type requestTx struct {
 	pgx.Tx
-	role          *txRole
+	role *txRole
+	// ofOwner marks a savepoint begun during an owner operation.
+	ofOwner       bool
 	viewerContext context.Context
 	viewer        *PreparedViewer
 }
@@ -151,7 +176,11 @@ func (t *requestTx) Begin(ctx context.Context) (pgx.Tx, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &requestTx{Tx: savepoint, role: t.role, viewerContext: t.viewerContext, viewer: t.viewer}, nil
+	ofOwner := t.role != nil && t.role.asOwner
+	if ofOwner && !t.ofOwner {
+		t.role.savepoints = append(t.role.savepoints, savepoint)
+	}
+	return &requestTx{Tx: savepoint, role: t.role, ofOwner: ofOwner, viewerContext: t.viewerContext, viewer: t.viewer}, nil
 }
 
 func requestTxOf(tx pgx.Tx) *requestTx {

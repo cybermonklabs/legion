@@ -47,12 +47,15 @@ func run(pass *analysis.Pass) (any, error) {
 		if !ok {
 			continue
 		}
+		_, named := Readers[site.Path]
+		reported := map[token.Pos]bool{}
 		for _, statement := range file.Statements() {
 			if !Reads(statement.Text) {
 				continue
 			}
 			reads[site.Path] = true
-			if _, named := Readers[site.Path]; !named {
+			if !named && !reported[statement.Expr.Pos()] {
+				reported[statement.Expr.Pos()] = true
 				report.Reportf(pass, statement.Expr.Pos(), "a read of route_roster in %s, which rosterreads.Readers does not name: %q. "+
 					"Its row holds the title and the directory of every live session, and every request may read it: "+
 					"leave out each session that the caller may not see, then name the file with what does that",

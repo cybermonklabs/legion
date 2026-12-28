@@ -403,13 +403,6 @@ func rowSecurityPartitionSQL(classes RowSecurityList, parent, name string) (stri
 	return fmt.Sprintf("do $partition$\nbegin\n  if (select relrowsecurity from pg_catalog.pg_class where oid = 'public.%s'::regclass) then\n    execute $policy$%s$policy$;\n  end if;\nend $partition$;\n", parent, policy), nil
 }
 
-var contentIsolatedTables = []string{
-	"artifact_versions", "artifacts", "ask_block_texts", "ask_blocks", "asks",
-	"comment_block_texts", "comment_blocks", "comments", "components", "document_block_texts",
-	"document_blocks", "document_search", "embeddings", "events", "issue_component_members",
-	"issue_components", "issue_links", "message_blocks", "messages", "projects",
-}
-
 var contentWriterColumns = map[string][]RowSecurityColumn{
 	"comment_deliveries": {{"error_author", "jsonb"}},
 	"message_deliveries": {{"error_author", "jsonb"}},
@@ -424,28 +417,6 @@ type RowSecurityMigration struct {
 	Up   string
 }
 
-func contentColumnMigrationName(index int, table string) string {
-	return fmt.Sprintf("202612251924%02d_content_columns_%s", index+1, table)
-}
-
-func contentPolicyMigrationName(index int, table string) string {
-	second := 13 + index
-	if second >= 17 {
-		second++
-	}
-	return fmt.Sprintf("202612251936%02d_content_policy_%s", second, table)
-}
-
-func contentRowSecurityLockTable(name string) (string, bool) {
-	for index, table := range contentIsolatedTables {
-		if name == contentColumnMigrationName(index, table)+".up.sql" ||
-			name == contentPolicyMigrationName(index, table)+".up.sql" {
-			return table, true
-		}
-	}
-	return "", false
-}
-
 // contentStampedLater are the tables whose stamp needs what a later migration makes, and which that migration stamps.
 // Until then their rows get no keys, and the key fill finds them. It would pass over a row with the keys of an earlier
 // stamp.
@@ -455,7 +426,21 @@ func dropStampSQL(name string) string {
 	return fmt.Sprintf("drop trigger zz_row_security_stamp on public.%[1]s;\ndrop trigger zz_row_security_stamp_unfilled on public.%[1]s;\ndrop function public.%[1]s_row_security_stamp();\n", name)
 }
 
-// RowSecurityContentMigrations renders columns before stampers and isolates each busy table's policies.
+var (
+	contentColumns = tableStage{
+		Step: "content_columns", First: "20261225192500", Other: "20261225192430",
+		About:      "Nullable protection columns on %s preserve older writers before stampers are installed.",
+		AboutOther: "Nullable protection columns precede every content stamper.",
+	}
+	contentPolicies = tableStage{
+		Step: "content_policy", First: "20261225193700", Other: "20261225193640",
+		About:      "Stored-key policies restrict %s without locking another existing table.",
+		AboutOther: "Stored-key policies restrict content while preserving non-request logins.",
+	}
+)
+
+// RowSecurityContentMigrations renders the columns, the functions and triggers that fill them, the policies that read
+// them, and the grants to named operators, in that order.
 func RowSecurityContentMigrations() ([]RowSecurityMigration, error) {
 	classes := contentSQLRegistry()
 	for _, name := range contentStampedLater {
@@ -480,41 +465,14 @@ func RowSecurityContentMigrations() ([]RowSecurityMigration, error) {
 			statements.Columns[table] += fmt.Sprintf("alter table public.%s add column %s %s;\n", table, column.Name, column.Type)
 		}
 	}
-	var migrations []RowSecurityMigration
-	add := func(name, header, sql string) {
-		migrations = append(migrations, RowSecurityMigration{Name: name,
-			Up: "-- " + header + "\nset local lock_timeout = '500ms';\n" + sql})
+	columns, err := classes.tableMigrations(contentColumns, statements.Columns)
+	if err != nil {
+		return nil, err
 	}
-	isolated := func(parts map[string]string, column bool) {
-		for index, table := range contentIsolatedTables {
-			sql, found := parts[table]
-			if !found {
-				continue
-			}
-			name := contentPolicyMigrationName(index, table)
-			header := "Stored-key policies restrict " + table + " without locking another existing table."
-			if column {
-				name = contentColumnMigrationName(index, table)
-				header = "Nullable protection columns on " + table + " preserve older writers before stampers are installed."
-			}
-			add(name, header, sql)
-			delete(parts, table)
-		}
+	policies, err := classes.tableMigrations(contentPolicies, statements.Policies)
+	if err != nil {
+		return nil, err
 	}
-	isolated(statements.Columns, true)
-	var remaining strings.Builder
-	for _, table := range slices.Sorted(maps.Keys(statements.Columns)) {
-		remaining.WriteString(statements.Columns[table])
-	}
-	add("20261225192430_content_columns_other", "Nullable protection columns precede every content stamper.", remaining.String())
-	migrations = append(migrations, RowSecurityMigration{Name: "20261225193554_content_writer_keys", Up: writerKeys},
-		RowSecurityMigration{Name: "20261225193612_content_row_security", Up: contentStampsHeader + statements.Stamps + goingLocks})
-	isolated(statements.Policies, false)
-	remaining.Reset()
-	for _, table := range slices.Sorted(maps.Keys(statements.Policies)) {
-		remaining.WriteString(statements.Policies[table])
-	}
-	add("20261225193640_content_policy_other", "Stored-key policies restrict content while preserving non-request logins.", remaining.String())
 	var grants strings.Builder
 	for _, table := range slices.Sorted(maps.Keys(contentWriterColumns)) {
 		var columns []string
@@ -523,10 +481,12 @@ func RowSecurityContentMigrations() ([]RowSecurityMigration, error) {
 		}
 		fmt.Fprintf(&grants, "    grant select (%s) on public.%s to dispatch_reader;\n", strings.Join(columns, ", "), table)
 	}
-	add("20261225193641_content_reader_columns", "Named operator grants follow the policies that protect their rows.",
-		statements.Grants+readerColumnGrantsSQL(grants.String()))
-	slices.SortFunc(migrations, func(left, right RowSecurityMigration) int { return strings.Compare(left.Name, right.Name) })
-	return migrations, nil
+	return slices.Concat(columns, []RowSecurityMigration{
+		{Name: "20261225193554_content_writer_keys", Up: writerKeys},
+		{Name: "20261225193612_content_row_security", Up: contentStampsHeader + triggersAtOnce(statements.Stamps+goingLocks)},
+	}, policies, []RowSecurityMigration{{Name: "20261225194000_content_reader_columns",
+		Up: "-- Named operator grants follow the policies that protect their rows.\nset local lock_timeout = '500ms';\n" +
+			statements.Grants + readerColumnGrantsSQL(grants.String())}}), nil
 }
 
 // RowSecuritySQL renders columns before triggers, then policies and named operator grants.

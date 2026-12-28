@@ -113,10 +113,7 @@ func (s *server) projectAskFollowers(ctx context.Context, viewer model.Viewer, l
 	}
 	actors := map[string]map[string]model.Actor{}
 	if len(approvals) != 0 && !viewerSeesEveryRow(viewer) {
-		batch := &pgx.Batch{}
-		queueLocalSetting(batch, "plan_cache_mode", "force_generic_plan")
-		asks.QueueFollowerActors(batch, approvals, actors)
-		if err := s.deps.Store.Pool.SendBatch(ctx, batch).Close(); err != nil {
+		if err := readFollowerActors(ctx, s.deps.Store.Pool, approvals, actors); err != nil {
 			return fmt.Errorf("load the actors of approval followers: %w", err)
 		}
 	}
@@ -136,6 +133,13 @@ func (s *server) projectAskFollowers(ctx context.Context, viewer model.Viewer, l
 		*list.followers = visibleFollowers(viewer, list.ask, *list.followers, actors[list.ask.ID], hidesActor, seen)
 	}
 	return nil
+}
+
+func readFollowerActors(ctx context.Context, q queryer, approvals []string, actors map[string]map[string]model.Actor) error {
+	batch := &pgx.Batch{}
+	queueLocalSetting(batch, "plan_cache_mode", "force_generic_plan")
+	asks.QueueFollowerActors(batch, approvals, actors)
+	return q.SendBatch(ctx, batch).Close()
 }
 
 func visibleFollowers(viewer model.Viewer, ask model.Ask, followers []model.AskFollower, actors map[string]model.Actor, hidesActor func(model.Actor) bool, seen map[string]bool) []model.AskFollower {

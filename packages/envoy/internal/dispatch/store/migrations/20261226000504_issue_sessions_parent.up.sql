@@ -1,4 +1,5 @@
 -- Deferred event maintenance cannot create a pair after its live issue has disappeared.
+set local lock_timeout = '500ms';
 create or replace function public.recompute_issue_session(p_issue_key text, p_session_id text) returns void
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 declare

@@ -218,14 +218,14 @@ func dispatchFrameWithheld(data []byte, sessionID string, projects []string, sub
 	if event == nil {
 		return frameDrops(withheldDispatchProjectUnread), true
 	}
-	project, child, named, err := dispatchEventProjects(event)
+	project, second, named, err := dispatchEventProjects(event)
 	if err != nil {
 		return frameKeyWithheld(err), true
 	}
 	frame := dispatchProjectableFrame{event: event, delivery: delivery, session: sessionID}
 	held := func(project string) bool { return project != "" && slices.Contains(projects, project) }
 	switch {
-	case held(project) && (child == "" || held(child)):
+	case held(project) && (second == "" || held(second)):
 		projected := frame.project(data, held, nil, nil)
 		return projected, projected.action != framePass
 	case project != "":
@@ -422,7 +422,7 @@ func dispatchFrameEvent(data []byte) (event map[string]json.RawMessage, delivery
 	return event, delivery, nil
 }
 
-func dispatchEventProjects(event map[string]json.RawMessage) (owner, child string, named bool, err error) {
+func dispatchEventProjects(event map[string]json.RawMessage) (owner, second string, named bool, err error) {
 	owner, issueKey := jsonText(event["project"]), jsonText(event["issue_key"])
 	if issueKey != "" {
 		issueProject, ok := contracts.IssueProject(issueKey)
@@ -431,20 +431,20 @@ func dispatchEventProjects(event map[string]json.RawMessage) (owner, child strin
 		}
 		owner = issueProject
 	}
-	if contracts.IsDispatchChildEvent(jsonText(event["type"])) {
+	if field := contracts.DispatchSecondIssueField(jsonText(event["type"])); field != "" {
 		fields, err := exactJSONObject(event["payload"])
 		if err != nil {
 			return "", "", true, err
 		}
-		childProject, ok := contracts.IssueProject(jsonText(fields[contracts.DispatchChildKeyField]))
+		project, ok := contracts.IssueProject(jsonText(fields[field]))
 		if !ok || issueKey == "" {
 			return "", "", true, nil
 		}
-		if childProject != owner {
-			child = childProject
+		if project != owner {
+			second = project
 		}
 	}
-	return owner, child, owner != "", nil
+	return owner, second, owner != "", nil
 }
 
 var (

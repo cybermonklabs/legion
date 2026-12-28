@@ -28,6 +28,8 @@ func TestTouchedTablesFindsEveryStatementFormTheMigrationsUse(t *testing.T) {
 		"update events set payload = '{}' where type = 'x';":                                                                        {"events"},
 		"delete from refs where kind is null;":                                                                                      {"refs"},
 		"insert into user_agent_read (login) select login from users;":                                                              {"user_agent_read"},
+		"lock table only public.events, only \"public\".\"artifacts\", issues in share row exclusive mode nowait;":                  {"artifacts", "events", "issues"},
+		"lock table public.events, public.artifacts, issues in share row exclusive mode nowait;":                                    {"artifacts", "events", "issues"},
 		"lock table asks in access exclusive mode;":                                                                                 {"asks"},
 		"-- alter table commented_out add column x integer;\ncreate table fresh (id integer);":                                      nil,
 		"do $$ begin delete from artifacts where id is null; end $$;":                                                               {"artifacts"},

@@ -44,7 +44,7 @@ func documentRevisionSourceComplete(name string) string {
 
 const retainedDocumentRevisionsHeader = "-- Actual artifact deletion records the source of deployment-owned document revisions.\n"
 
-var retainedDocumentRevisionsProofSQL = `set local lock_timeout = '500ms';
+const retainedDocumentRevisionsProofSQL = `set local lock_timeout = '500ms';
 
 create table public.question_document_removals (
   artifact_id uuid primary key,
@@ -82,13 +82,15 @@ create constraint trigger artifacts_question_document_removal_proof after delete
   deferrable initially immediate for each row execute function public.question_document_removal_proof();
 create trigger artifacts_question_document_removal_finish after delete on public.artifacts
   for each statement execute function public.question_document_removal_proof();
--- A document that was removed before this table existed has left its event alone.
+`
+
+// The backfill reads the events behind the locks of the triggers, so no removal falls between the two.
+var retainedDocumentRevisionsBackfillSQL = `-- A document that was removed before this table existed has left its event alone.
 insert into public.question_document_removals (artifact_id)
   select distinct removed.id
     from (select ` + uuidOf("payload -> 'artifact' ->> 'id'") + ` as id from public.events where type = 'artifact.removed') removed
    where removed.id is not null
   on conflict (artifact_id) do nothing;
-
 `
 
 const retainedArtifactQuestionRevisionsSQL = `create or replace function public.artifacts_question_revisions() returns trigger
@@ -206,7 +208,7 @@ func RowSecurityDocumentRevisionsSQL() (string, error) {
 	}
 	sql.WriteString(retainedArtifactQuestionRevisionsSQL)
 	sql.WriteString(documentRevisionMaintenanceSQL(true))
-	return sql.String(), nil
+	return triggersAtOnce(sql.String()) + retainedDocumentRevisionsBackfillSQL, nil
 }
 
 // RowSecurityDocumentRevisionsDownSQL drops the stampers and removes actual-removal provenance.

@@ -35,11 +35,6 @@ func TestARedactedDispatchPayloadKeepsTheMemberOrderOfAnUntouchedOne(t *testing.
 			untouched: `{"reply_block":{"text":"","node":"comment/2#b2"},"id":"1"}`,
 		},
 		{
-			name: "result", kind: "result.recorded",
-			hidden:    `{"result":"passed","issue":"PRIV-1","check":"unit"}`,
-			untouched: `{"result":"passed","check":"unit"}`,
-		},
-		{
 			name: "approval", kind: "ask.opened",
 			hidden:    `{"id":"1","kind":"approval","author":{"id":"worker","kind":"session","project":"PRIV"},"approval":{"slug":"plan","approved":{"version":2,"by":{"id":"worker","kind":"session","project":"PRIV"},"at":"noon"},"name":"Plan"},"question":"Ship it?"}`,
 			untouched: `{"id":"1","kind":"approval","author":{"kind":"system","id":"dispatch"},"approval":{"slug":"plan","approved":{"version":2,"by":{"kind":"system","id":"dispatch"},"at":"noon"},"name":"Plan"},"question":"Ship it?"}`,

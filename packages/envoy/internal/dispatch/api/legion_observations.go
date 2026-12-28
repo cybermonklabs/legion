@@ -113,8 +113,6 @@ func (s *server) listLegionObservations(w http.ResponseWriter, r *http.Request) 
 	WriteJSON(w, http.StatusOK, newPage(items, total, pageQuery{Limit: query.Limit, Offset: query.Offset}))
 }
 
-// seenObservedIssues are the issues of the window that the caller sees, and the project itself: a daemon also reports the
-// issues of other projects that stand under its own.
 func seenObservedIssues(ctx context.Context, q store.Queryer, window []any) ([]string, error) {
 	rows, err := q.Query(ctx, `select distinct issue_key`+legionObservationsFrom, window...)
 	if err != nil {
@@ -128,8 +126,6 @@ func seenObservedIssues(ctx context.Context, q store.Queryer, window []any) ([]s
 	return append(seen, legion.AdmissionKey), err
 }
 
-// holdObservationsToSight takes out of each value what the board and an issue's view take out. A value that is not of its
-// field's known form becomes null, and a member that Dispatch does not know goes, because either could name anything.
 func holdObservationsToSight(ctx context.Context, q store.Queryer, items []legionObservationItem) error {
 	if !viewerHidesRows(ctx) {
 		return nil
@@ -173,6 +169,9 @@ func holdObservationsToSight(ctx context.Context, q store.Queryer, items []legio
 		switch field := item.Field; {
 		case field == legion.FieldAdmission:
 			filterLegionAdmission(admissions[index], seenKeys)
+			if admissions[index] != nil {
+				admissions[index].P0Holders = nil
+			}
 			item.Value, shown = legion.AdmissionValue(admissions[index]), true
 		case field == legion.FieldWaitingOn:
 			if wait := waits[index]; wait != nil && (wait.Ask == "" || seenAsks[wait.Ask]) {

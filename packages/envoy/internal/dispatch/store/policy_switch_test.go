@@ -186,13 +186,6 @@ func TestALateSecondStepOfAnEarlierTurningOnStoresNothing(t *testing.T) {
 func TestNothingIsHiddenWhileATransactionFromBeforeTheSwitchIsOpen(t *testing.T) {
 	t.Parallel()
 	database, request := openSwitchStore(t)
-	var superuser bool
-	if err := database.Pool.QueryRow(t.Context(), `select rolsuper from pg_roles where rolname = session_user`).Scan(&superuser); err != nil {
-		t.Fatal(err)
-	}
-	if superuser {
-		t.Fatal("the test's login is a superuser, which reads the start of every transaction: run the test with the server's kind of login")
-	}
 	reading := func() (pgx.Tx, string) {
 		t.Helper()
 		tx, err := database.Pool.Begin(t.Context())
@@ -291,6 +284,13 @@ func TestRowSecurityStaysOnWhileSomethingIsHidden(t *testing.T) {
 		"a project being made private": {`insert into project_privacy_preparations (project_key, revision, state, asked_by, asked_at) values ('ALPHA', 1, 'preparing', 'carol', now())`,
 			`insert into project_privacy_preparations (project_key, revision, state, asked_by, asked_at) values ('ALPHA', 2, 'cancelled', 'carol', now())`, "the project ALPHA is being made private"},
 		"a limited person": {`insert into people (email, member_kind) values ('dave@example.com', 'restricted')`,
+			`update people set member_kind = 'full'`, "the person dave@example.com is limited"},
+		"a project of a visibility that nobody knows": {`alter table projects drop constraint projects_visibility_check; update projects set visibility = 'unlisted' where key = 'ALPHA'`,
+			`update projects set visibility = 'public' where key = 'ALPHA'`, "the project ALPHA is private"},
+		"a preparation in a state that nobody knows": {`alter table project_privacy_preparations drop constraint project_privacy_preparations_state_check;
+			insert into project_privacy_preparations (project_key, revision, state, asked_by, asked_at) values ('ALPHA', 1, 'paused', 'carol', now())`,
+			`insert into project_privacy_preparations (project_key, revision, state, asked_by, asked_at) values ('ALPHA', 2, 'cancelled', 'carol', now())`, "the project ALPHA is being made private"},
+		"a person of a kind that nobody knows": {`alter table people drop constraint people_member_kind_check; insert into people (email, member_kind) values ('dave@example.com', 'guest')`,
 			`update people set member_kind = 'full'`, "the person dave@example.com is limited"},
 	} {
 		t.Run(name, func(t *testing.T) {

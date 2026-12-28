@@ -1,5 +1,6 @@
 -- Stores the reader rule of search records and opened hits without moving existing rows during migration.
 -- FillKeys invokes the stampers in committed batches; nullable old rows stay full-member only.
+set local lock_timeout = '500ms';
 alter table public.search_records
   add column filter_project_keys text[],
   add column filter_projects_truncated boolean,

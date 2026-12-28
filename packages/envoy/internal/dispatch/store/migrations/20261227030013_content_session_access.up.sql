@@ -5,6 +5,7 @@
 -- whatever the history says; its transcript can hold another person's words, so that proof does not open it.
 -- A transcript counts a project's name only while the project exists, so deleting a project would open what it had closed.
 -- A metadata change announces access before commit, while an unchanged heartbeat sends no notification.
+set local lock_timeout = '500ms';
 create or replace function public.session_clause_visible(session_id text, viewer jsonb, filled boolean) returns boolean
 language sql stable security definer cost 0.0001 set search_path = pg_catalog, public, pg_temp
 begin atomic

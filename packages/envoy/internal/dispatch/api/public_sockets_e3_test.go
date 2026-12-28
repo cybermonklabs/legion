@@ -207,7 +207,8 @@ func TestAnAccessChangeLosesNoPublicFrame(t *testing.T) {
 	notices := newNoticeHub(database)
 	held := &heldWrites{}
 	rig := newLiveSocketRig(t, testServerOptions{
-		store: database, notices: notices.hub, liveSocketPingClock: clocktest.Held(), liveSocketClock: clocktest.Held(),
+		store: database, notices: notices.hub, clock: clocktest.New(time.Now()),
+		liveSocketPingClock: clocktest.Held(), liveSocketClock: clocktest.Held(),
 	}, held.listen)
 	delivered := make(chan struct{}, 1)
 	notices.hub.Handle(store.AccessChangedChannel, func(string) { signalOnce(delivered) })
@@ -265,7 +266,8 @@ func TestPublicAccessChangeRepairsAnAlreadyBoundedReplay(t *testing.T) {
 	notices := newNoticeHub(database)
 	held := &heldWrites{}
 	rig := newLiveSocketRig(t, testServerOptions{
-		store: database, notices: notices.hub, liveSocketPingClock: clocktest.Held(), liveSocketClock: clocktest.Held(),
+		store: database, notices: notices.hub, clock: clocktest.New(time.Now()),
+		liveSocketPingClock: clocktest.Held(), liveSocketClock: clocktest.Held(),
 	}, held.listen)
 	delivered := make(chan struct{}, 1)
 	notices.hub.Handle(store.AccessChangedChannel, func(string) { signalOnce(delivered) })

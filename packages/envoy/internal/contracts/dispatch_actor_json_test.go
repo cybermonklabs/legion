@@ -143,13 +143,17 @@ func TestDispatchAgentsAreHiddenWhereverATextNamesThem(t *testing.T) {
 		{name: "an actor that holds another", stored: `{"kind":"session","id":"public-writer","for":` + hidden + `}`, want: `{"kind":"session","id":"public-writer","for":` + system + `}`},
 	} {
 		clear(named)
-		agents, err := FindDispatchAgents([]byte(row.stored))
+		stored := []byte(row.stored)
+		agents, err := FindDispatchAgents(stored)
 		if err != nil {
 			t.Fatalf("%s: %v", row.name, err)
 		}
 		got, changed := agents.Hide(hides)
 		if !changed || string(got) != row.want {
 			t.Errorf("%s: changed=%t\n got %s\nwant %s", row.name, changed, got, row.want)
+		}
+		if string(stored) != row.stored {
+			t.Errorf("%s: hiding an agent changed the text that other readers share: %s", row.name, stored)
 		}
 		if agent := named["private-writer"]; agent.Owner != row.owner || agent.ReaderOwns != row.readerOwns {
 			t.Errorf("%s: judged as an agent of %q, the reader's own %t; want %q and %t", row.name, agent.Owner, agent.ReaderOwns, row.owner, row.readerOwns)

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -16,9 +17,9 @@ import (
 // that a control can take one away.
 const (
 	switchIsOff = `(select count(*) = 1 and bool_and(turned_on_at is null) from public.row_security_switch)`
-	nonePrivate = `not exists (select from public.projects where visibility = 'private')`
-	noneToBe    = `newest.state in ('preparing', 'committed')`
-	noneLimited = `not exists (select from public.people where member_kind = 'restricted')`
+	nonePrivate = `not exists (select from public.projects where visibility is distinct from 'public')`
+	noneToBe    = `newest.state is distinct from 'cancelled'`
+	noneLimited = `not exists (select from public.people where member_kind is distinct from 'full')`
 	hasReader   = `current_setting('dispatch.viewer_open', true) = 'true'`
 	ownStep     = `when build_step = 2 and`
 	itsEnd      = "\n  end);\nend\n"
@@ -531,27 +532,208 @@ func TestAnOwnerStepGivesBackTheRoleThatItsTransactionGot(t *testing.T) {
 	}
 }
 
-// TestAnOwnerStepThatLosesTheKeptRoleGivesBackTheOneThatHides: only what the transaction kept can open it again.
-func TestAnOwnerStepThatLosesTheKeptRoleGivesBackTheOneThatHides(t *testing.T) {
+// TestAnOwnerStepGivesBackOnlyARoleThatTheFunctionAnswers: the owner's name and a name that nobody knows count as lost.
+func TestAnOwnerStepGivesBackOnlyARoleThatTheFunctionAnswers(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const current = `select current_user::text`
+	p := newRoleProof(t)
+	owner := p.system.Pool.Config().ConnConfig.User
+	for stored, want := range map[string]string{
+		"": RequestRole, "rls_no_such_role": RequestRole, owner: RequestRole, RequestRole: RequestRole, OpenRole: OpenRole, "none": owner,
+	} {
+		tx, err := p.request.Begin(p.outsider)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var before, after string
+		if err := tx.QueryRow(p.outsider, current).Scan(&before); err != nil {
+			t.Fatal(err)
+		}
+		if err := AsOwner(p.outsider, tx, probeRule, func(tx pgx.Tx) error {
+			_, err := tx.Exec(p.outsider, `select set_config('dispatch.request_role', $1, true)`, stored)
+			return err
+		}); err != nil {
+			t.Fatalf("with %q stored: %v", stored, err)
+		}
+		if err := tx.QueryRow(p.outsider, current).Scan(&after); err != nil || before != OpenRole || after != want {
+			t.Errorf("with %q stored, a transaction of %s works as %s (%v) after an owner step, want %s", stored, before, after, err, want)
+		}
+		if err := tx.Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	conn := p.requestConnection(t)
+	var unset bool
+	if err := conn.QueryRow(ctx, `select current_setting('dispatch.request_role', true) is null`).Scan(&unset); err != nil || !unset {
+		t.Fatalf("a new connection has a stored role (%v), so it cannot show what null gives", err)
+	}
+	if role := p.roleOn(t, conn, `select 1`, `select `+keptRoleSQL); role != RequestRole {
+		t.Errorf("with null stored, a transaction works as %s, want %s", role, RequestRole)
+	}
+}
+
+// TestAnOlderServerStaysTheOwnerAfterAnOwnerStep: the function of the next release answers none for this build's step, since
+// its migrations take rights that this build still uses.
+func TestAnOlderServerStaysTheOwnerAfterAnOwnerStep(t *testing.T) {
 	t.Parallel()
 	p := newRoleProof(t)
+	p.choose(t, `'dispatch_open'`, `'none'`)
+	p.exec(t, `revoke insert on rls_probe from `+RequestRole)
+	if err := p.request.QueryRow(p.outsider, `insert into rls_probe values (6, 'PUB') returning id`).Scan(new(int)); err != nil {
+		t.Fatalf("before an owner step an older server cannot write to a table whose right is gone: %v", err)
+	}
 	tx, err := p.request.Begin(p.outsider)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
-	var before, after string
-	if err := tx.QueryRow(p.outsider, `select current_user::text`).Scan(&before); err != nil {
+	if err := AsOwner(p.outsider, tx, probeRule, func(pgx.Tx) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
-	if err := AsOwner(p.outsider, tx, probeRule, func(tx pgx.Tx) error {
-		_, err := tx.Exec(p.outsider, `select set_config('dispatch.request_role', '', true)`)
-		return err
-	}); err != nil {
-		t.Fatal(err)
+	if _, err := tx.Exec(p.outsider, `insert into rls_probe values (7, 'PUB')`); err != nil {
+		t.Errorf("after an owner step an older server cannot write to a table whose right is gone: %v", err)
 	}
-	if err := tx.QueryRow(p.outsider, `select current_user::text`).Scan(&after); err != nil || before != OpenRole || after != RequestRole {
-		t.Errorf("a transaction of %s works as %s (%v) after a step that emptied the kept role, want %s", before, after, err, RequestRole)
+}
+
+// TestAnOwnerStepLeavesNoSavepointOpen: a rollback to a savepoint also takes the role back to what it was there.
+func TestAnOwnerStepLeavesNoSavepointOpen(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	p := newRoleProof(t)
+	const current = `select current_user::text`
+	savepoint := func(end func(pgx.Tx) error) func(pgx.Tx) error {
+		return func(tx pgx.Tx) error {
+			savepoint, err := tx.Begin(p.outsider)
+			if err != nil {
+				return err
+			}
+			return end(savepoint)
+		}
+	}
+	leave := func(pgx.Tx) error { return nil }
+	for _, c := range []struct {
+		name    string
+		step    func(pgx.Tx) error
+		refused bool
+	}{
+		{name: "a savepoint that stays open", step: savepoint(leave), refused: true},
+		{name: "a savepoint that stays open in one that ends", step: savepoint(func(tx pgx.Tx) error {
+			return errors.Join(savepoint(leave)(tx), tx.Commit(p.outsider))
+		})},
+		{name: "a savepoint that is released", step: savepoint(func(tx pgx.Tx) error { return tx.Commit(p.outsider) })},
+		{name: "a savepoint that is rolled back", step: savepoint(func(tx pgx.Tx) error { return tx.Rollback(p.outsider) })},
+	} {
+		tx, err := p.request.Begin(p.outsider)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = AsOwner(p.outsider, tx, probeRule, c.step)
+		var role string
+		read := tx.QueryRow(p.outsider, current).Scan(&role)
+		if c.refused {
+			if err == nil || !strings.Contains(err.Error(), "left a savepoint open") || !errors.Is(read, pgx.ErrTxClosed) {
+				t.Errorf("%s: the step ends with %v and the transaction works as %q (%v), want a refusal and the transaction closed", c.name, err, role, read)
+			}
+			continue
+		}
+		if err != nil || read != nil || role != OpenRole {
+			t.Errorf("%s: the step ends with %v and the transaction works as %q (%v), want %s", c.name, err, role, read, OpenRole)
+		}
+		_ = tx.Rollback(ctx)
+	}
+
+	t.Run("control: a savepoint set in SQL brings the owner back", func(t *testing.T) {
+		tx, err := p.request.Begin(p.outsider)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		if err := AsOwner(p.outsider, tx, probeRule, func(tx pgx.Tx) error {
+			_, err := tx.Exec(p.outsider, `savepoint left_open`)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(p.outsider, `rollback to savepoint left_open`); err != nil {
+			t.Fatal(err)
+		}
+		var role string
+		if err := tx.QueryRow(p.outsider, current).Scan(&role); err != nil || IsRequestRole(role) {
+			t.Errorf("the transaction works as %q (%v), want the tables' owner: a savepoint that stays open would then be harmless", role, err)
+		}
+	})
+}
+
+// TestACancelledRequestLeavesNoRoleToTheNext: the server ends a request whose caller went away in the middle of a statement
+// or of an owner step. Each connection of the pool then works as the role that hides, and the next request asks again.
+func TestACancelledRequestLeavesNoRoleToTheNext(t *testing.T) {
+	t.Parallel()
+	const slow = `select pg_sleep(30)`
+	for name, request := range map[string]func(p *roleProof, ctx context.Context, cancel context.CancelFunc) error{
+		"in a statement on the pool": func(p *roleProof, ctx context.Context, cancel context.CancelFunc) error {
+			time.AfterFunc(50*time.Millisecond, cancel)
+			_, err := p.request.Exec(ctx, slow)
+			return err
+		},
+		"in a statement of an owner step": func(p *roleProof, ctx context.Context, cancel context.CancelFunc) error {
+			return pgx.BeginFunc(ctx, p.request, func(tx pgx.Tx) error {
+				return AsOwner(ctx, tx, probeRule, func(tx pgx.Tx) error {
+					time.AfterFunc(50*time.Millisecond, cancel)
+					_, err := tx.Exec(ctx, slow)
+					return err
+				})
+			})
+		},
+		"between two statements of an owner step": func(p *roleProof, ctx context.Context, cancel context.CancelFunc) error {
+			return pgx.BeginFunc(ctx, p.request, func(tx pgx.Tx) error {
+				return AsOwner(ctx, tx, probeRule, func(pgx.Tx) error {
+					cancel()
+					return nil
+				})
+			})
+		},
+		"between two statements of a transaction": func(p *roleProof, ctx context.Context, cancel context.CancelFunc) error {
+			return pgx.BeginFunc(ctx, p.request, func(tx pgx.Tx) error {
+				cancel()
+				_, err := tx.Exec(ctx, `select 1`)
+				return err
+			})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			p := newRoleProof(t)
+			for range 3 {
+				ctx, cancel := context.WithCancel(p.outsider)
+				if err := request(p, ctx, cancel); !errors.Is(err, context.Canceled) {
+					t.Errorf("the request ends with %v, want it cancelled", err)
+				}
+				cancel()
+			}
+			p.require(t, "after it", OpenRole, 2)
+			p.exec(t, `update row_security_switch set turned_on_at = now()`)
+			p.require(t, "after it, with the switch on", RequestRole, 2)
+
+			ctx := context.Background()
+			var held []*pgxpool.Conn
+			defer func() {
+				for _, conn := range held {
+					conn.Release()
+				}
+			}()
+			for range p.request.pool.Config().MaxConns {
+				conn, err := p.request.pool.Acquire(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				held = append(held, conn)
+				var role, reader string
+				if err := conn.QueryRow(ctx, `select current_user::text, coalesce(current_setting('dispatch.viewer_person', true), '')`).Scan(&role, &reader); err != nil || role != RequestRole || reader != "" {
+					t.Errorf("between two requests a connection works as %q for the reader %q (%v), want %s and none", role, reader, err, RequestRole)
+				}
+			}
+		})
 	}
 }
 

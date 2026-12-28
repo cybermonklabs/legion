@@ -192,8 +192,10 @@ const requestRoleSQL = `set_config('role', set_config('dispatch.request_role', `
 	`coalesce(public.dispatch_role_for_build(` + buildStep + `), '` + RequestRole + `'), true), true)`
 
 // keptRoleSQL takes the role that the transaction got. It does not ask again: a second answer could differ from the first,
-// and each question costs a read of the stored switch.
-const keptRoleSQL = `set_config('role', coalesce(nullif(current_setting('dispatch.request_role', true), ''), '` + RequestRole + `'), true)`
+// and each question costs a read of the stored switch. A later release's function answers none, the
+// tables' owner, for this build's step while that release rolls out. Whatever else stands there gives the role that hides.
+const keptRoleSQL = `set_config('role', case current_setting('dispatch.request_role', true) ` +
+	`when '` + OpenRole + `' then '` + OpenRole + `' when 'none' then 'none' else '` + RequestRole + `' end, true)`
 
 type settingsForm int
 

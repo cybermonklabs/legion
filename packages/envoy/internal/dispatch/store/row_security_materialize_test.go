@@ -4,6 +4,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"io/fs"
 	"os"
 	"slices"
 	"strings"
@@ -17,18 +18,19 @@ import (
 
 var updateContentRowSecurity = flag.Bool("update-content-row-security", false, "Write fixed content row-security migration SQL")
 
-// TestContentRowSecurityMigrationMatchesRegistry compares each generated migration with what the registry renders. The
-// one for the issue lists and the workflow runs makes every function before its first trigger, so that it locks no table
-// while it still has a function to make.
+// TestContentRowSecurityMigrationMatchesRegistry compares each generated migration with what the registry renders.
 func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 	migrations, err := RowSecurityContentMigrations()
 	if err != nil {
 		t.Fatal(err)
 	}
+	rendered := map[string]bool{}
 	for _, migration := range migrations {
 		path := "migrations/" + migration.Name + ".up.sql"
+		rendered[path] = true
 		matchContentMigration(t, path, migration.Up)
 	}
+	requireNoOtherContentFile(t, rendered)
 	for _, stage := range []struct {
 		name string
 		up   func() (string, error)
@@ -102,6 +104,32 @@ func matchContentMigration(t *testing.T, path, rendered string) {
 	}
 }
 
+// requireNoOtherContentFile finds a file of a content stage that the registry no longer renders, such as the one of a table
+// that left busy_tables.txt.
+func requireNoOtherContentFile(t *testing.T, rendered map[string]bool) {
+	t.Helper()
+	var files fs.FS = migrationFiles
+	if *updateContentRowSecurity {
+		files = os.DirFS(".")
+	}
+	for _, step := range []string{contentColumns.Step, contentPolicies.Step, "content_reader_columns"} {
+		held, err := fs.Glob(files, "migrations/*_"+step+"*.up.sql")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, path := range held {
+			if rendered[path] {
+				continue
+			}
+			if !*updateContentRowSecurity {
+				t.Errorf("%s has no renderer; remove it with -run '^%s$' -update-content-row-security", path, t.Name())
+			} else if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+
 func heldMigration(t *testing.T, path string) string {
 	t.Helper()
 	read := migrationFiles.ReadFile
@@ -136,21 +164,14 @@ func matchIssueListStamps(t *testing.T) {
 	if !found {
 		t.Fatalf("%s has no stamp of issues_never_appended", path)
 	}
-	var functions, triggers strings.Builder
 	for _, table := range []string{"issues_never_appended", "workflow_run_launch_seals", "workflow_run_launches", "workflow_run_reports"} {
 		stamp, err := RowSecurityClasses.stampSQL(table)
 		if err != nil {
 			t.Fatal(err)
 		}
-		const trigger = "create or replace trigger "
-		function, installed, found := strings.Cut(stamp, trigger)
-		if !found {
-			t.Fatalf("the stamp of %s installs no trigger", table)
-		}
-		functions.WriteString(function)
-		triggers.WriteString(trigger + installed)
+		written += stamp
 	}
-	matchContentMigration(t, path, written+functions.String()+triggers.String())
+	matchContentMigration(t, path, triggersAtOnce(written))
 }
 
 func matchIssueListPolicies(t *testing.T) {
@@ -162,9 +183,9 @@ func matchIssueListPolicies(t *testing.T) {
 		"20261227153104_workflow_run_policies":        {"workflow_run_launch_seals", "workflow_run_launches", "workflow_run_reports"},
 	} {
 		path := "migrations/" + name + ".up.sql"
-		header, _, found := strings.Cut(heldMigration(t, path), "lock table only ")
+		header, _, found := strings.Cut(heldMigration(t, path), "set local lock_timeout")
 		if !found {
-			t.Fatalf("%s locks no table", path)
+			t.Fatalf("%s bounds no lock", path)
 		}
 		var policies strings.Builder
 		for _, table := range tables {
@@ -172,9 +193,9 @@ func matchIssueListPolicies(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			fmt.Fprintf(&policies, "lock table only %s in access exclusive mode nowait;\n%s", pgx.Identifier{"public", table}.Sanitize(), policy)
+			policies.WriteString(policy)
 		}
-		matchContentMigration(t, path, header+policies.String())
+		matchContentMigration(t, path, header+RowSecurityClasses.readsStopped(tables, policies.String()))
 	}
 }
 
@@ -295,7 +316,7 @@ func TestContentMigrationBoundariesKeepOlderWritesAndNeverBroadenReads(t *testin
 		previous[index] = read(viewer)
 	}
 	for _, migration := range shippedMigrations(t) {
-		if migration.Version <= 20261225192310 || migration.Version > 20261225193641 {
+		if migration.Version <= 20261225192310 || migration.Version > 20261225194000 {
 			continue
 		}
 		t.Run(migration.Name, func(t *testing.T) {

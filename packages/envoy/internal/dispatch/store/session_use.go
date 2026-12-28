@@ -124,7 +124,7 @@ const recordSessionUse = `
 			(select p.key from public.projects p where p.key = held.project) as project
 		from (select case when $3::text <> '' then $3::text
 			when cardinality($4::text[]) = 1 and exists (
-				select from public.people member where member.email = $2::text and member.member_kind = 'restricted')
+				select from public.people member where member.email = $2::text and member.member_kind is distinct from 'full')
 				then ($4::text[])[1] end as project) held
 	), first_use as (
 		select case when exists (select from public.agent_sessions s where s.id = $1::text) then false
