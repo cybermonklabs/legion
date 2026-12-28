@@ -1334,6 +1334,28 @@ test("a call cut at 4,000 characters: unparsed where its kept text names the cal
   expect(callFromRow(call("write", '{"path": "xd://envoy_publish", "content": {'))).toBeNull();
 });
 
+test("a cut write whose partial JSON gives its whole path, after its content, is read by that path: a subscription address is unparsed, another path is no call; a path the cut takes leaves the cut", () => {
+  const lastBraceCut = (args: Record<string, unknown>, path: string) => {
+    const fill = 4001 - JSON.stringify({ ...args, path }).length;
+    const whole = JSON.stringify({ ...args, content: "x".repeat(fill), path });
+    expect([path, whole.length]).toEqual([path, 4001]);
+    return call("write", whole.slice(0, 4000), false, 1000, true);
+  };
+  expect(callFromRow(lastBraceCut({ content: "" }, "notes.md"))).toBeNull();
+  expect(callFromRow(lastBraceCut({ content: "" }, "xd://envoy_publish"))).toBeNull();
+  expect(callFromRow(lastBraceCut({ content: "" }, "xd://envoy_subscribe"))).toEqual({
+    unparsed: expect.any(String),
+  });
+  const quoted = { note: '{"path":"notes.md"}', meta: { path: "notes.md" }, content: "" };
+  expect(callFromRow(lastBraceCut(quoted, "xd://envoy_unsubscribe"))).toEqual({
+    unparsed: expect.any(String),
+  });
+  const pathCut = JSON.stringify({ ...quoted, content: "x".repeat(4000), path: "notes.md" });
+  expect(callFromRow(call("write", pathCut.slice(0, 4000), false, 1000, true))).toEqual({
+    cut: { at: 1000, tool: "write" },
+  });
+});
+
 // Reviewer round 3, finding 1 (brief-reviewfix2 C): a cut cell's JSON does not parse, so its code
 // comes from the partial JSON. The reviewer's probe cutcell.ts: each cell cut as the store holds it.
 test("a real cut eval cell: its code comes from the partial JSON; a call name in it is unparsed, none is read with the cut; a row under the cut whose JSON does not parse is unparsed", () => {

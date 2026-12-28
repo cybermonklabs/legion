@@ -49,9 +49,9 @@ function time(ms: number) {
  */
 const keptChars = 4000;
 /**
- * A write's arguments that give its path: the pipeline writes them as compact JSON in the call's
- * own key order, so a cut write gives its path when that is the first key and its string closes
- * in the kept text. The `calls` read and `callFromRow` use this one pattern.
+ * A write's arguments that start with its path: the pipeline writes them as compact JSON in the
+ * call's own key order. The `calls` read keeps a cut write that does not start so, and
+ * `callFromRow` reads a cut write's path wherever its partial JSON gives it whole.
  */
 const pathFirst = /^\{\s*"path"\s*:\s*("(?:[^"\\]|\\.)*")/;
 /** An Envoy call's name, as the `calls` read finds it; a cut command that holds it is unparsed. */
@@ -166,8 +166,8 @@ GROUP BY host, session_id`;
    * The inner read finds that row's \`(batch, rev)\` from the key columns alone, and a call is kept
    * only when the row that passes the filters is that one. The store holds a command's first 4,000
    * characters, and the row says whether it is that long, so may be cut. The architect's option 3
-   * also needs each cut \`eval\` cell, and each cut \`write\` whose kept text gives no path, that
-   * names no Envoy call. \`transcripts.calls\` is a view that refuses PREWHERE, so this reads
+   * also needs each cut \`eval\` cell, and each cut \`write\` whose kept text does not start with its
+   * path, that names no Envoy call. \`transcripts.calls\` is a view that refuses PREWHERE, so this reads
    * \`tool_calls\`.
    */
   calls(keys: readonly SessionKey[]) {
@@ -453,6 +453,25 @@ function cutCode(command: string) {
   return /^(?:[^"\\]|\\.)*/.exec(value)?.[0] ?? value;
 }
 
+function cutPath(command: string): string | undefined {
+  const token = /\s*("(?:[^"\\]|\\.)*"|[{}[\],:]|[^\s"{}[\],:]+)/y;
+  let depth = 0;
+  let key: unknown;
+  let value = false;
+  for (let t = token.exec(command); t !== null; t = token.exec(command)) {
+    const v = t[1] ?? "";
+    if (depth === 1 && value && v !== ":") {
+      if (key === "path") return v.startsWith('"') ? String(json(v)) : undefined;
+      value = false;
+    }
+    if (v === "{" || v === "[") depth++;
+    else if (v === "}" || v === "]") depth--;
+    else if (depth === 1 && v === ":") value = true;
+    else if (depth === 1 && v !== ",") key = json(v);
+  }
+  return undefined;
+}
+
 /**
  * Every Envoy call leaves through here, so subscribe and unsubscribe give topics in one form:
  * without the `notifications.` prefix, which Envoy accepts and drops.
@@ -678,9 +697,8 @@ export function callFromRow(
   if (atCut && json(command) === undefined) {
     const unparsed = { unparsed: `${tool} command cut at 4,000 characters` };
     if (tool === "write") {
-      const path = pathFirst.exec(command)?.[1];
-      if (path !== undefined)
-        return /^xd:\/\/envoy_(?:un)?subscribe$/.test(String(json(path))) ? unparsed : null;
+      const path = cutPath(command);
+      if (path !== undefined) return /^xd:\/\/envoy_(?:un)?subscribe$/.test(path) ? unparsed : null;
       return subscriptionAddress.test(command) ? unparsed : { cut: { at, tool: "write" } };
     }
     if (tool === "eval")
