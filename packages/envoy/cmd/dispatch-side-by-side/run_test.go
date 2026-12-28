@@ -119,7 +119,7 @@ func startNotes(t *testing.T, ctx context.Context, server notesServer) *sideServ
 		worlds:  map[string]map[string]string{"notes": {"": served.URL}},
 		control: control.URL,
 		pools:   map[string]*pgxpool.Pool{"notes": pool},
-		logged:  map[string]int64{},
+		logged:  map[string]*sidebyside.ChangeCursor{},
 	}
 }
 

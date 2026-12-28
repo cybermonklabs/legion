@@ -274,25 +274,87 @@ func InstallChangeLog(ctx context.Context, q Querier) ([]string, error) {
 	return tables, nil
 }
 
-// ChangedTables answers the tables the change log holds a change of after seq, and the last seq.
-func ChangedTables(ctx context.Context, q Querier, after int64) ([]string, int64, error) {
-	rows, err := q.Query(ctx, `select seq, tbl from side_by_side.changes where seq > $1 order by seq`, after)
+// ChangeCursor reads each row of the change log once. Rows are numbered (seq) as they are written,
+// not as their transactions commit, so a row can become visible after a later-numbered one: the
+// cursor reads every row past its floor that it has not read yet, and raises the floor only to the
+// last number of a read whose database server ran no transaction that could still commit a row.
+type ChangeCursor struct {
+	floor int64
+	read  map[int64]bool
+}
+
+// Change is a row of the change log.
+type Change struct {
+	Table, Op string
+	Old, New  []byte
+}
+
+// Next answers the rows of the change log the cursor has not read, in the order they were logged.
+func (c *ChangeCursor) Next(ctx context.Context, q Querier) ([]Change, error) {
+	if c.read == nil {
+		c.read = map[int64]bool{}
+	}
+	var top int64
+	var quiet bool
+	state, err := q.Query(ctx, `
+		select coalesce(max(seq), 0), not exists (select from pg_snapshot_xip(pg_current_snapshot()))
+		from side_by_side.changes`)
 	if err != nil {
-		return nil, after, fmt.Errorf("read the change log: %w", err)
+		return nil, fmt.Errorf("read the change log's end: %w", err)
+	}
+	for state.Next() {
+		if err := state.Scan(&top, &quiet); err != nil {
+			state.Close()
+			return nil, fmt.Errorf("read the change log's end: %w", err)
+		}
+	}
+	if err := state.Err(); err != nil {
+		return nil, fmt.Errorf("read the change log's end: %w", err)
+	}
+	rows, err := q.Query(ctx, `select seq, tbl, op, old, new from side_by_side.changes where seq > $1 order by seq`, c.floor)
+	if err != nil {
+		return nil, fmt.Errorf("read the change log: %w", err)
 	}
 	defer rows.Close()
-	seen := map[string]bool{}
-	var tables []string
-	last := after
+	var changes []Change
 	for rows.Next() {
-		var table string
-		if err := rows.Scan(&last, &table); err != nil {
-			return nil, after, fmt.Errorf("read the change log: %w", err)
+		var seq int64
+		var change Change
+		if err := rows.Scan(&seq, &change.Table, &change.Op, &change.Old, &change.New); err != nil {
+			return nil, fmt.Errorf("read the change log: %w", err)
 		}
-		if !seen[table] {
-			seen[table] = true
-			tables = append(tables, table)
+		if !c.read[seq] {
+			c.read[seq] = true
+			changes = append(changes, change)
 		}
 	}
-	return tables, last, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the change log: %w", err)
+	}
+	if quiet && top > c.floor {
+		c.floor = top
+		for seq := range c.read {
+			if seq <= top {
+				delete(c.read, seq)
+			}
+		}
+	}
+	return changes, nil
+}
+
+// Tables answers the tables of the rows Next answers, each once, in the order first logged.
+func (c *ChangeCursor) Tables(ctx context.Context, q Querier) ([]string, error) {
+	changes, err := c.Next(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{}
+	var tables []string
+	for _, change := range changes {
+		if !seen[change.Table] {
+			seen[change.Table] = true
+			tables = append(tables, change.Table)
+		}
+	}
+	return tables, nil
 }

@@ -15,6 +15,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 )
 
 // databaseURL is the URL of database name on the server server names.
@@ -72,32 +74,24 @@ func prepareClone(ctx context.Context, pool *pgxpool.Pool) error {
 	return err
 }
 
-// readChanges answers the changes logged after seq, in the order they were logged, and the last
-// seq read.
-func readChanges(ctx context.Context, pool *pgxpool.Pool, after int64) ([]change, int64, error) {
-	rows, err := pool.Query(ctx, `select seq, tbl, op, old, new from side_by_side.changes where seq > $1 order by seq`, after)
+// readChanges answers the changes the cursor has not read, in the order they were logged.
+func readChanges(ctx context.Context, pool *pgxpool.Pool, cursor *sidebyside.ChangeCursor) ([]change, error) {
+	logged, err := cursor.Next(ctx, pool)
 	if err != nil {
-		return nil, after, fmt.Errorf("read the change log: %w", err)
+		return nil, err
 	}
-	defer rows.Close()
-	var changes []change
-	last := after
-	for rows.Next() {
-		var seq int64
-		var written change
-		var old, new []byte
-		if err := rows.Scan(&seq, &written.Table, &written.Op, &old, &new); err != nil {
-			return nil, after, fmt.Errorf("read the change log: %w", err)
+	changes := make([]change, 0, len(logged))
+	for _, row := range logged {
+		written := change{Table: row.Table, Op: row.Op}
+		if written.Old, err = decodeRow(row.Old); err != nil {
+			return nil, err
 		}
-		if written.Old, err = decodeRow(old); err != nil {
-			return nil, after, err
+		if written.New, err = decodeRow(row.New); err != nil {
+			return nil, err
 		}
-		if written.New, err = decodeRow(new); err != nil {
-			return nil, after, err
-		}
-		changes, last = append(changes, written), seq
+		changes = append(changes, written)
 	}
-	return changes, last, rows.Err()
+	return changes, nil
 }
 
 func decodeRow(encoded []byte) (map[string]any, error) {

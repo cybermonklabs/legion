@@ -175,7 +175,7 @@ type sideBySideRecording struct {
 	lines    *json.Encoder
 	database sidebyside.Querier
 	settle   func(t *testing.T)
-	logged   int64
+	logged   sidebyside.ChangeCursor
 	t        *testing.T
 	mount    string
 	step     string
@@ -220,7 +220,7 @@ func (w *callerWorld) recordSideBySide(t *testing.T, name string, server callerS
 	if _, err := sidebyside.InstallChangeLog(t.Context(), rec.database); err != nil {
 		t.Fatalf("add the change log to %s: %v", name, err)
 	}
-	if _, rec.logged, err = sidebyside.ChangedTables(t.Context(), rec.database, 0); err != nil {
+	if _, err := rec.logged.Next(t.Context(), rec.database); err != nil {
 		t.Fatal(err)
 	}
 	if writes {
@@ -264,12 +264,11 @@ func (rec *sideBySideRecording) end(t *testing.T) {
 }
 
 func (rec *sideBySideRecording) noteOutside(t *testing.T) {
-	tables, last, err := sidebyside.ChangedTables(t.Context(), rec.database, rec.logged)
+	tables, err := rec.logged.Tables(t.Context(), rec.database)
 	if err != nil {
 		t.Errorf("read the recorder's change log: %v", err)
 		return
 	}
-	rec.logged = last
 	if len(tables) == 0 {
 		return
 	}
@@ -346,10 +345,8 @@ func (rec *sideBySideRecording) handler(next http.Handler, server string) http.H
 			return
 		}
 		rec.settle(t)
-		if _, last, err := sidebyside.ChangedTables(t.Context(), rec.database, rec.logged); err != nil {
+		if _, err := rec.logged.Next(t.Context(), rec.database); err != nil {
 			t.Errorf("read the recorder's change log: %v", err)
-		} else {
-			rec.logged = last
 		}
 	})
 }

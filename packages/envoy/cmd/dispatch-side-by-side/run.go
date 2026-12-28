@@ -30,7 +30,7 @@ type sideServers struct {
 	worlds  map[string]map[string]string
 	control string
 	pools   map[string]*pgxpool.Pool
-	logged  map[string]int64
+	logged  map[string]*sidebyside.ChangeCursor
 	ids     map[string]string
 }
 
@@ -244,12 +244,12 @@ func dialSocket(ctx context.Context, address string, request sidebyside.Request,
 }
 
 func (s *sideServers) changes(ctx context.Context, world string) ([]change, error) {
-	changed, last, err := readChanges(ctx, s.pools[world], s.logged[world])
-	if err != nil {
-		return nil, err
+	cursor := s.logged[world]
+	if cursor == nil {
+		cursor = &sidebyside.ChangeCursor{}
+		s.logged[world] = cursor
 	}
-	s.logged[world] = last
-	return changed, nil
+	return readChanges(ctx, s.pools[world], cursor)
 }
 
 func (s *sideServers) settle(ctx context.Context, client *http.Client, world string) error {

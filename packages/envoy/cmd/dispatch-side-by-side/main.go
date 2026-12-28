@@ -317,7 +317,7 @@ func newBoth(ctx context.Context, opts options) (*both, error) {
 	b := &both{admin: admin, run: hex.EncodeToString(suffix), server: opts.databaseURL, addresses: map[string][2]string{},
 		cmp: newComparer(), shapes: map[string]map[string]tableShape{}, watched: map[string][2][]string{}}
 	for which := range b.sides {
-		b.sides[which] = &sideServers{which: side(which), pools: map[string]*pgxpool.Pool{}, logged: map[string]int64{}}
+		b.sides[which] = &sideServers{which: side(which), pools: map[string]*pgxpool.Pool{}, logged: map[string]*sidebyside.ChangeCursor{}}
 	}
 	return b, nil
 }
