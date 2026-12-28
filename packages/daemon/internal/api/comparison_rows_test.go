@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -18,24 +19,24 @@ func TestACallerAboveTheDaemonsOwnContractIsLogged(t *testing.T) {
 	t.Parallel()
 	const caller = "192.0.2.1:41000"
 	for _, tc := range []struct {
-		name            string
-		lowest, highest int
-		warned          bool
+		name   string
+		stated int
+		warned bool
 	}{
-		{name: "a caller above this daemon's own", lowest: DaemonAPIVersion() + 1, highest: DaemonAPIVersion() + 1, warned: true},
-		{name: "a pod whose newest process is above this daemon's own", lowest: DaemonAPIVersion(), highest: DaemonAPIVersion() + 1, warned: true},
-		{name: "a caller at this daemon's own", lowest: DaemonAPIVersion(), highest: DaemonAPIVersion()},
+		{name: "a caller above this daemon's own", stated: DaemonAPIVersion() + 1, warned: true},
+		{name: "a caller at this daemon's own", stated: DaemonAPIVersion()},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var logs bytes.Buffer
 			s := &server{log: slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn}))}
 			request := httptest.NewRequest(http.MethodGet, "/legion/v1/state", nil)
 			request.RemoteAddr = caller
+			request.Header.Set(pluginContractHeader, strconv.Itoa(tc.stated))
 
-			restore, strip := s.servedContracts(request, tc.lowest, tc.highest, "")
+			at := s.contractsFor(request)
 
-			if restore != DaemonAPIVersion() || strip != DaemonAPIVersion() {
-				t.Errorf("a caller at %d to %d is served %d and %d, want this daemon's own %d on both sides", tc.lowest, tc.highest, restore, strip, DaemonAPIVersion())
+			if at.restore != DaemonAPIVersion() || at.strip != DaemonAPIVersion() {
+				t.Errorf("a caller at %d is served %d and %d, want this daemon's own %d on both sides", tc.stated, at.restore, at.strip, DaemonAPIVersion())
 			}
 			var lines []map[string]any
 			for line := range strings.Lines(logs.String()) {
@@ -56,7 +57,7 @@ func TestACallerAboveTheDaemonsOwnContractIsLogged(t *testing.T) {
 			}
 			want := map[string]any{
 				"level": "WARN", "msg": "api: serving a caller above this daemon's own contract",
-				"pluginContract": float64(tc.highest), "daemonApiVersion": float64(DaemonAPIVersion()), "caller": caller,
+				"pluginContract": float64(tc.stated), "daemonApiVersion": float64(DaemonAPIVersion()), "caller": caller,
 			}
 			for key, value := range want {
 				if lines[0][key] != value {
@@ -69,7 +70,7 @@ func TestACallerAboveTheDaemonsOwnContractIsLogged(t *testing.T) {
 
 func TestANumberBelowOneIsNoContract(t *testing.T) {
 	t.Parallel()
-	s := &server{log: slog.New(slog.NewTextHandler(io.Discard, nil)), callerPod: fixturePodOf}
+	s := &server{log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	stating := func(header string) *http.Request {
 		request := httptest.NewRequest(http.MethodGet, "/legion/v1/state", nil)
 		request.RemoteAddr = statePodAddr + ":41000"
@@ -78,10 +79,8 @@ func TestANumberBelowOneIsNoContract(t *testing.T) {
 		}
 		return request
 	}
-	pod := podClaims(ServingFloor)
-	byPod := s.contractsFor(stating(""), pod)
-	if byPod.pod != statePodUID {
-		t.Fatalf("a caller that states no contract is placed at %+v, want its pod %s: this proves nothing", byPod, statePodUID)
+	if unstated := s.contractsFor(stating("")); unstated != ownBody() {
+		t.Fatalf("a caller that states no contract is placed at %+v, want this daemon's own body %+v", unstated, ownBody())
 	}
 
 	t.Run("a stated contract", func(t *testing.T) {
@@ -89,15 +88,15 @@ func TestANumberBelowOneIsNoContract(t *testing.T) {
 			if contract, stated := statedContract(stating(header)); stated || contract != 0 {
 				t.Errorf("a header of %s states contract %d (%v), want none", header, contract, stated)
 			}
-			if placed := s.contractsFor(stating(header), pod); placed != byPod {
-				t.Errorf("a caller stating %s is placed at %+v, want %+v, where its pod places a caller that states nothing", header, placed, byPod)
+			if placed := s.contractsFor(stating(header)); placed != ownBody() {
+				t.Errorf("a caller stating %s is placed at %+v, want this daemon's own body %+v, as a caller that states nothing", header, placed, ownBody())
 			}
 		}
 		if contract, stated := statedContract(stating("1")); !stated || contract != 1 {
 			t.Errorf("a header of 1 states contract %d (%v), want 1", contract, stated)
 		}
-		if placed := s.contractsFor(stating("1"), pod); placed.pod != "" || placed.contract != 1 {
-			t.Errorf("a caller stating 1 is placed at %+v, want by its header at 1 and by no pod", placed)
+		if placed := s.contractsFor(stating("1")); placed.contract != 1 {
+			t.Errorf("a caller stating 1 is placed at %+v, want by its header at 1", placed)
 		}
 	})
 
@@ -111,18 +110,9 @@ func TestANumberBelowOneIsNoContract(t *testing.T) {
 				t.Errorf("a claim recording 0 records a contract: %+v", c)
 			}
 		}
-		if lowest, highest, recorded := podContracts(none, statePodUID); lowest != 0 || highest != 0 || recorded != "" {
-			t.Errorf("a pod whose claims record 0 reports %d, %d and %q, want nothing on all three", lowest, highest, recorded)
-		}
-		if placed := s.contractsFor(stating(""), none); placed != ownBody() {
-			t.Errorf("the caller of a pod whose claims record 0 is placed at %+v, want this daemon's own body %+v", placed, ownBody())
-		}
 		one := claimInPod("legion-legion-legion-208-planner", statePodUID, 1)
 		if !recordsContract(one) {
 			t.Errorf("a claim recording 1 records no contract: %+v", one)
-		}
-		if lowest, highest, recorded := podContracts([]supervise.Claim{one}, statePodUID); lowest != 1 || highest != 1 || recorded != one.Token {
-			t.Errorf("a pod whose claim records 1 reports %d, %d and %q, want 1, 1 and %s", lowest, highest, recorded, one.Token)
 		}
 	})
 }
