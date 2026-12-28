@@ -144,38 +144,29 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	}
 	pool := testpg.ForProject(raw).(*store.Pool)
 	t.Cleanup(pool.Close)
-	events := scratchEventsOf(t, baseURL, free)
-	link := slices.IndexFunc(events, func(e scratchEvent) bool { return e.Seq == linked.LastSeq })
-	if link < 0 {
-		t.Fatalf("Dispatch holds no event of %s at its sequence %d, the link to %s: %+v", free, linked.LastSeq, pending, events)
-	}
-	linkEvent := events[link].factID()
-	settledWithin(t, d, time.Minute, "consume the event "+linkEvent+" of "+free+"'s link to "+pending, func(api.State) bool {
-		var applied bool
-		if err := pool.QueryRow(t.Context(), `select exists (select 1 from processed_events where source = 'dispatch' and event_id = $1)`,
-			linkEvent).Scan(&applied); err != nil {
-			t.Fatalf("read the Dispatch events the daemon applied: %v", err)
-		}
-		return applied
-	})
+	// The daemon receives no copy of the blocker list (R68), so a link edit on an issue in its slot owes
+	// the daemon nothing to consume. What must hold over a window: the issue keeps its slot (R58) and the
+	// daemon mirrors no blocker keys.
 	var mirrored []string
-	var mirroredSeq int64
-	if err := pool.QueryRow(t.Context(), `select blockers, dispatch_seq from dispatch_issues where key = $1`, free).
-		Scan(&mirrored, &mirroredSeq); err != nil {
-		t.Fatalf("read the daemon's mirror of %s: %v", free, err)
+	for until := time.Now().Add(3 * time.Second); ; time.Sleep(testwait.Poll) {
+		state, body = settled(t, d, "answer its own state", func(api.State) bool { return true })
+		if err := pool.QueryRow(t.Context(), `select blockers from dispatch_issues where key = $1`, free).Scan(&mirrored); err != nil {
+			t.Fatalf("read the daemon's mirror of %s: %v", free, err)
+		}
+		if len(mirrored) != 0 {
+			t.Fatalf("the daemon mirrors %s as waiting on %v; Dispatch gives it eligibility, so it keeps no copy of the "+
+				"blocker list\nstate %s", free, mirrored, body)
+		}
+		if !slices.Contains(state.Admission.Active, free) || state.Issues[free].Phase != phase.Admitted {
+			t.Fatalf("Legion shows %s at %s with active = %v after its link to %s; want it in its slot at %s, its gate not yet "+
+				"registered and its architect writing the design\nstate %s",
+				free, state.Issues[free].Phase, state.Admission.Active, pending, phase.Admitted, body)
+		}
+		if time.Now().After(until) {
+			break
+		}
 	}
-	state, body = settled(t, d, "answer its own state", func(api.State) bool { return true })
-	t.Logf("the daemon consumed the link of %s, in its slot, to %s, mirroring it at Dispatch's sequence %d as waiting on %v:\n%s",
-		free, pending, mirroredSeq, mirrored, body)
-	if len(mirrored) != 0 {
-		t.Fatalf("the daemon mirrors %s at Dispatch's sequence %d as waiting on %v; Dispatch gives it eligibility, so it keeps no "+
-			"copy of the blocker list\nstate %s", free, mirroredSeq, mirrored, body)
-	}
-	if !slices.Contains(state.Admission.Active, free) || state.Issues[free].Phase != phase.Admitted {
-		t.Fatalf("Legion shows %s at %s with active = %v once it consumed the link; want it in its slot at %s, its gate not yet "+
-			"registered and its architect writing the design\nstate %s",
-			free, state.Issues[free].Phase, state.Admission.Active, phase.Admitted, body)
-	}
+	t.Logf("the daemon keeps %s in its slot after its link to %s:\n%s", free, pending, body)
 	heldByDispatch(t, client, free, []string{pending}, "once it linked to "+pending+" in its slot", body)
 
 	if status, answer := d.request(http.MethodPost, "/legion/v1/gates/register", api.GateRegisterRequest{
