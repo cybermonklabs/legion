@@ -1212,6 +1212,37 @@ that is no Dispatch project key, a key named twice, a `stateUrl` that a Legion d
 cannot hold (an absolute http(s) URL with a host and no path, user, query or fragment), and an
 entry with no secret. Unset, nothing of it renders, and the intake's reads present no credential.
 
+### Meaning search
+
+Six optional plain inputs set how Dispatch searches by meaning and builds its meaning graphs.
+Each renders one variable on the `envoy-dispatch` container, in every mode that runs Dispatch, and
+only when given: with none given, nothing renders and existing pods stay unchanged.
+
+| Input | Variable | Unset, Dispatch uses | What the component accepts |
+| --- | --- | --- | --- |
+| `meaningVectorArms` | `DISPATCH_MEANING_VECTOR_ARMS` | `off` | A boolean: `true` renders `on` and `false` renders `off`. |
+| `meaningPrewarmScope` | `DISPATCH_MEANING_PREWARM_SCOPE` | `graphs` | `graphs` or `rerank`. |
+| `meaningPrewarmSessions` | `DISPATCH_MEANING_PREWARM_SESSIONS` | `1` | An integer of at least 1. |
+| `meaningGraphBuildMemory` | `DISPATCH_MEANING_GRAPH_BUILD_MEMORY` | `1GB` | A whole number and `kB`, `MB`, `GB` or `TB`, such as `44GB`: at least `64MB`, at most `2147483647kB`, and at most `44GB` when `meaningGraphBuildWorkers` is above 0. |
+| `meaningGraphBuildCpus` | `DISPATCH_MEANING_GRAPH_BUILD_CPUS` | `1` | An integer of at least 1 plus `meaningGraphBuildWorkers`. |
+| `meaningGraphBuildWorkers` | `DISPATCH_MEANING_GRAPH_BUILD_WORKERS` | `0` | An integer from 0 to 8. Above 0, set `meaningGraphBuildCpus` too. |
+
+The component refuses a value Dispatch would refuse at boot, naming the input, before it registers
+a resource. As Dispatch does, it ignores whitespace around the two string inputs and takes a blank
+one as unset. Its rules are a copy of Dispatch's own (`meaningGraphBuildBudget` and
+`meaningVectorPrewarm` in `packages/envoy/cmd/dispatch`) that no test compares with them, so a
+change of one changes both.
+
+Size the three build inputs by the database, not by the pod: the builds run in PostgreSQL. The
+settings' own descriptions in `packages/envoy/cmd/dispatch/settings_meaning_vectors.go` and
+`settings_meaning_prewarm.go` give the sizing rules.
+
+The component has no input for `DISPATCH_SEARCH_HEDGE_AFTER` and never renders it. Dispatch refuses
+to boot with that setting beside `DISPATCH_MEANING_VECTOR_ARMS=on`.
+
+Changing any of the six replaces the app's pods. `clusterOnly` refuses each of them, since that mode
+runs no Dispatch.
+
 ### Input validation
 
 Every image must be pinned by SHA-256 digest. Verify an `envoyImage` digest from

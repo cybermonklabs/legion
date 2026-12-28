@@ -118,6 +118,9 @@ var (
 		access.DocumentClause("a", "$6")
 )
 
+// duplicateScoreQuery looks each term up on its own (probed's offset 0): as a plain join, Postgres
+// reads a small project's rows once and tests each of them against each term, and every test
+// decompresses the row's whole vector.
 var duplicateScoreQuery = `
 with term_weights as (
   select quote_literal(w.lexeme)::tsquery as tq, w.lexeme, w.idf
@@ -135,8 +138,9 @@ untaken_documents as materialized (
 probed as materialized (
   select s.kind, s.id, w.lexeme, w.idf
     from term_weights w
-    join search_items s on s.search @@ w.tq
-   where (s.kind = 'issue' or s.kind = 'document') and s.project_key = $1
+   cross join lateral (select s.kind, s.id from search_items s
+                        where s.search @@ w.tq and (s.kind = 'issue' or s.kind = 'document') and s.project_key = $1
+                       offset 0) s
 ),
 hits as (
   select i.key, p.lexeme, p.idf
