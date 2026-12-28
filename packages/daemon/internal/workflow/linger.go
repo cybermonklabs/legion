@@ -89,10 +89,6 @@ func (e *Engine) leaveCutting(ctx context.Context, tx pgx.Tx, issue record.Issue
 	return e.dropUnreadRows(ctx, tx, issue.Key, status)
 }
 
-// leaveCancelledChild ends a child whose managing parent cancelled its close. The cancellation is
-// Dispatch's word, not a close this daemon judged, so the child only retires what it holds here:
-// its queued status writes, its flow run, its slot, its open production checks, its tasks and the
-// claims of everything beneath it.
 func (e *Engine) leaveCancelledChild(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) error {
 	left, err := e.observedIssue(ctx, tx, issue, fact)
 	if err != nil {
@@ -124,9 +120,15 @@ func (e *Engine) leaveCancelledChild(ctx context.Context, tx pgx.Tx, issue recor
 	if err != nil {
 		return err
 	}
+	beneath := record.Beneath(issue, members)
+	reaches, err := e.stopReaches(ctx, tx, beneath...)
+	if err != nil {
+		return err
+	}
+	cut := slices.DeleteFunc(beneath, func(member record.Issue) bool { return !stopEligibleForRelease(ctx, member, reaches) })
 	reason := fmt.Sprintf("%s was cancelled by its managing parent", left.Key)
 	request := record.SuperviseRequest{Op: "issue_close", CutsTurn: true, FoldedClose: fact.FoldedCloseSeq > 0, Reason: reason}
-	for _, member := range append(record.Beneath(issue, members), issue) {
+	for _, member := range append(cut, issue) {
 		if err := e.superviseIssueClaims(ctx, tx, member, request, false); err != nil {
 			return err
 		}
