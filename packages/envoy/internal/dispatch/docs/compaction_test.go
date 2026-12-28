@@ -125,6 +125,11 @@ var documentRoomLockWait = func() string {
 	return "%" + statement + "%"
 }()
 
+var documentRoomTransactionLockWait = func() string {
+	statement, _ := advisorystore.LockDocumentRoom("", advisorystore.Exclusive, advisorystore.Transaction).SQL()
+	return "%" + statement + "%"
+}()
+
 func TestAFailedRoomsEvictionCompactionWaitsForTheLockAndFoldsOnlyOldRows(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)

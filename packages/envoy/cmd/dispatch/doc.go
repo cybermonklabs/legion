@@ -737,8 +737,9 @@
 // Tests hold each rule. TestTheGraphAppendRunsUnderItsOwnBoundAndGivesTheEarlierOneBack and its kind
 // read each bound inside its statement's transaction. TestTheOwnerLocksWaitPastTheRolesDefault, the
 // registry's TestEveryTakeThatWaitsWaitsPastTheRolesDefault and their kind hold each lock wait past
-// a role default of 200 ms. The tests of the room's append and of the decision step's boot read
-// inside the wait's transaction that it runs under no statement_timeout.
+// a role default of 200 ms, and the decision step's boot test holds its wait past a session default
+// of 1 s. The test of the room's append reads inside the wait's batch that it runs under no
+// statement_timeout.
 // TestALockWaitKeepsATransactionsOwnBound, the registry's
 // TestATakeThatWaitsKeepsATransactionsOwnBound and TestTheInboxsLockWaitsKeepItsOwnBound hold that a
 // transaction's own bound still ends its lock waits.
