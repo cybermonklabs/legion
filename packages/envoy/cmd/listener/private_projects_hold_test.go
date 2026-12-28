@@ -17,6 +17,7 @@ const (
 	holdPubTopic         = "notifications.dispatch.issue.PUB.>"
 	holdPubRole          = "legion-pub-pub-3-architect"
 	holdInfraRole        = "legion-infra-infra-3-architect"
+	holdPubHolder        = "ses_pub_holder"
 )
 
 func TestThePrivateProjectsHoldSettingNamesWhichCallersAreHeld(t *testing.T) {
@@ -78,10 +79,15 @@ func TestEveryCallerHoldsTheServiceCredentialsToNoPrivateProject(t *testing.T) {
 			rig := newPrivateRigWith(t, privateRigOptions{everyCaller: everyCaller})
 			rig.ownedPrivRole(t)
 			rig.makePrivate(t, "PRIV")
+			requireStatus(t, rig.callAs(t, testDispatchPrincipal, http.MethodPost, "/v1/interests/subscribe", consumerRegistration(holdPubHolder, "epoch-1")), http.StatusOK,
+				"the registration of PUB's role holder")
+			requireStatus(t, rig.callAs(t, testDispatchPrincipal, http.MethodPost, "/v1/roles/set", fmt.Sprintf(`{"session_id":%q,"role":%q}`, holdPubHolder, holdPubRole)), http.StatusOK,
+				"the claim of PUB's role")
 			for name, call := range rig.services(t) {
 				session := "ses_service_" + strings.ReplaceAll(name, " ", "_")
 				read := call(http.MethodGet, "/v1/roles/"+privRole, "")
 				registration := call(http.MethodPost, "/v1/interests/subscribe", consumerRegistration(session, "epoch-1", privTopic, holdPubTopic))
+				requireStatus(t, call(http.MethodGet, "/v1/roles/"+holdPubRole, ""), http.StatusOK, "control: the read of a public project's role on "+name)
 				if !everyCaller {
 					requireStatus(t, read, http.StatusOK, "the read of PRIV's role on "+name)
 					requireStatus(t, registration, http.StatusOK, "the registration of PRIV's topic on "+name)
