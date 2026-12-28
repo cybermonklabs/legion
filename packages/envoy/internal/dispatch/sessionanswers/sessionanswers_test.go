@@ -56,7 +56,7 @@ func TestAQueuedDeliveryIsListedAsASentOneIs(t *testing.T) {
 			`, messageID, state); err != nil {
 				t.Fatalf("seed the %s delivery: %v", state, err)
 			}
-			items, err := List(ctx, database.Pool, *model.ServerViewer, "reader-"+state, time.Now().Add(-time.Hour), false)
+			items, err := List(ctx, database.Pool, *model.ServerViewer, nil, "reader-"+state, time.Now().Add(-time.Hour), false)
 			if err != nil {
 				t.Fatalf("list what reached the session: %v", err)
 			}
@@ -104,7 +104,7 @@ func TestSessionAnswersAtCutUseProjectOfOwnerMissingFromShadow(t *testing.T) {
 					map[string]string{conversation.ID: "A conversation report."}},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
-					items, err := List(asof.WithCut(t.Context(), cut), f.database.Pool, tc.viewer, answersReader, at.Add(-time.Minute), false)
+					items, err := List(asof.WithCut(t.Context(), cut), f.database.Pool, tc.viewer, nil, answersReader, at.Add(-time.Minute), false)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -129,7 +129,7 @@ func TestSessionAnswersAtCutUseProjectOfOwnerMissingFromShadow(t *testing.T) {
 				{"bob", nil, nil},
 			} {
 				_, err := List(asof.WithCut(t.Context(), cut), f.database.Pool,
-					model.Viewer{Person: viewer.person, Open: true, AnyPrivate: true, Sees: viewer.sees},
+					model.Viewer{Person: viewer.person, Open: true, AnyPrivate: true, Sees: viewer.sees}, nil,
 					answersReader, at.Add(-time.Minute), false)
 				if !errors.Is(err, viewer.want) {
 					t.Errorf("%s's publication check answered %v, want %v", viewer.person, err, viewer.want)
@@ -181,7 +181,7 @@ func TestTheListShowsAViewerOnlyTheItemsItSeesOnDispatchsFormAsOnTheTopic(t *tes
 					map[string]string{conversation.ID: "A conversation report."}},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
-					items, err := List(t.Context(), f.database.Pool, tc.viewer, answersReader, at.Add(-time.Minute), false)
+					items, err := List(t.Context(), f.database.Pool, tc.viewer, nil, answersReader, at.Add(-time.Minute), false)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -278,7 +278,7 @@ func TestTheListMarksEveryMessageTheSessionsOwnDeliveryReached(t *testing.T) {
 		{"the other recipient's list", t.Context(), answersAsker, f.now.Add(-72 * time.Hour), map[string]bool{askerCopy.ID: true}},
 	} {
 		t.Run(read.name, func(t *testing.T) {
-			items, err := List(read.ctx, f.database.Pool, *model.ServerViewer, read.session, read.since, false)
+			items, err := List(read.ctx, f.database.Pool, *model.ServerViewer, nil, read.session, read.since, false)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -472,7 +472,7 @@ func TestCommandAnswersUseRecordedAttemptOutcomes(t *testing.T) {
 		}
 	}
 	f.send()
-	items, err := List(t.Context(), f.database.Pool, *model.ServerViewer, answersReader, f.now.Add(-72*time.Hour), true)
+	items, err := List(t.Context(), f.database.Pool, *model.ServerViewer, nil, answersReader, f.now.Add(-72*time.Hour), true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -542,7 +542,7 @@ func TestCommandReplyOutcomesMatchHostFixture(t *testing.T) {
 		})
 	}
 	f.send()
-	items, err := List(t.Context(), f.database.Pool, *model.ServerViewer, answersReader, f.now.Add(-72*time.Hour), true)
+	items, err := List(t.Context(), f.database.Pool, *model.ServerViewer, nil, answersReader, f.now.Add(-72*time.Hour), true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -588,7 +588,7 @@ func TestCommandAnswersRespectTheCut(t *testing.T) {
 		{"once both outcomes are recorded", outcomeAt, [2]model.SessionAnswerCommandOutcome{"ran", "not_sent"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			items, err := List(asof.WithCut(t.Context(), asof.CutAt(tc.at)), f.database.Pool, *model.ServerViewer, answersReader, tc.at.Add(-72*time.Hour), true)
+			items, err := List(asof.WithCut(t.Context(), asof.CutAt(tc.at)), f.database.Pool, *model.ServerViewer, nil, answersReader, tc.at.Add(-72*time.Hour), true)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -691,7 +691,7 @@ func TestTheCutAnswersReadBoundsPublicationEvidenceByTopicAndWindow(t *testing.T
 			t.Errorf("%s did not read the message, whose own keys say who reads it:\n%s", statement.name, explaintest.Outline(t, plan))
 		}
 	}
-	items, err := List(asof.WithCut(ctx, cut), database.Pool, *model.ServerViewer, session, since, true)
+	items, err := List(asof.WithCut(ctx, cut), database.Pool, *model.ServerViewer, nil, session, since, true)
 	if !errors.Is(err, ErrPublicationAtCutUnknown) || items != nil {
 		t.Fatalf("the unconfirmed event should leave the items unknown, got %#v, %v", items, err)
 	}
@@ -703,7 +703,7 @@ func TestTheCutAnswersReadBoundsPublicationEvidenceByTopicAndWindow(t *testing.T
 	`, since, topic); err != nil {
 		t.Fatalf("replace the one qualifying event with a retraction: %v", err)
 	}
-	items, err = List(asof.WithCut(ctx, cut), database.Pool, *model.ServerViewer, session, since, true)
+	items, err = List(asof.WithCut(ctx, cut), database.Pool, *model.ServerViewer, nil, session, since, true)
 	if err != nil || items == nil || len(items) != 0 {
 		t.Fatalf("the retraction and out-of-window events should give an empty list, got %#v, %v", items, err)
 	}

@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A read by an agent's id no longer tells a reader which entries the agent wrote where Dispatch shows them `dispatch` as the writer. An agent that a reader sees can write on a public issue with a credential of a project that is hidden from them.
+  Such entries are left out of the agent's open questions, of `author_session=` and `author=`, of both searches by author, of `open_asks` and `last_activity` in the lists of agents, and of the agent's reasons and time among the collaborators of an issue. An agent with no other entry is no collaborator there.
+  `GET /agents/{session_id}/answers` leaves out an item that only such an entry explains, also from `total`, `changed` and `removed`. It keeps the item where the reader sees another reason, now or at the time of the delivery.
+  `read_replies` takes a reply whose writer is hidden only in the person's own conversation with the agent.
+  A full member sees the id of a role holder, a collaborator, a claimant or the agent of a step that Dispatch has not recorded, also once its session has ended. A limited member does not.
+time: 2026-12-28T11:30:00Z
+custom:
+  Issue: INFRA-10019

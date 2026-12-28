@@ -29,7 +29,8 @@ const (
 	sessionAnswersV2Route = http.MethodGet + " /api/v2/agents/{session_id}/answers"
 )
 
-const sessionAnswersReadAccess = "Items from a project are included only if the caller may read that project. " +
+const sessionAnswersReadAccess = "An item that only such an entry explains is left out, also from removed. " +
+	"Items from a project are included only if the caller may read that project. " +
 	"Answers and declines on asks with no project, comments on conversation files, and messages with no issue do not use conversation access checks."
 
 func timedAnswersReads(latency *sessionanswers.Latency, handler http.HandlerFunc) http.HandlerFunc {
@@ -102,7 +103,7 @@ func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		if items, err = sessionanswers.List(r.Context(), s.deps.Store.Pool, viewer, read, since, commandOutcomes); err != nil {
+		if items, err = sessionanswers.List(r.Context(), s.deps.Store.Pool, viewer, answerTies(viewer, read), read, since, commandOutcomes); err != nil {
 			if errors.Is(err, sessionanswers.ErrPublicationAtCutUnknown) {
 				leaveOut(r.Context(), "/items", "/total")
 				WriteJSON(w, http.StatusOK, displaymodel.SessionAnswersResponse{SessionID: session, Since: since})
@@ -144,13 +145,13 @@ func shapeSessionAnswers(reader *displayTreeReader, items []displaymodel.Session
 	}
 }
 
-func answersReader(ctx context.Context, tx pgx.Tx, session string) (model.Viewer, string, error) {
+func answersReader(ctx context.Context, tx pgx.Tx, session string) (model.Viewer, sessionanswers.Judge, string, error) {
 	ctx, viewer, err := snapshotViewerOf(ctx, tx)
 	if err != nil {
-		return model.Viewer{}, "", err
+		return model.Viewer{}, nil, "", err
 	}
 	read, err := sessionReadBy(ctx, tx, viewer, session)
-	return viewer, read, err
+	return viewer, answerTies(viewer, read), read, err
 }
 
 func (s *server) listSessionAnswerChanges(w http.ResponseWriter, r *http.Request, session string, query url.Values) {
