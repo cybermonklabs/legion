@@ -96,7 +96,7 @@ func failureIDs(failures []caughtUpFailure) []string {
 func TestAnArchitectsCatchUpListsThePriorFailuresOfItsIssuesRoles(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 12, 28, 9, 0, 0, 0, time.UTC)
-	const reason = "the issues under LEGION-2 at generation 1, launch 1"
+	const reason = "the issues under LEGION-2, which you own, at generation 1 as the daemon records them now; start or resume your issue as your role says"
 
 	t.Run("the failures Dispatch records and the ones still queued, newest first", func(t *testing.T) {
 		start := caughtUpFailure{ID: "legion-LEGION-2-architect:start:2026-12-28T09:00:00Z", Role: "architect", Cause: "the launch was refused", At: at}
