@@ -42,7 +42,7 @@ func TestTheOutboxRunsNoRecipientLookupForAMarkedEvent(t *testing.T) {
 	moveTheRouting(t, database, w)
 
 	deps := withHeldRoles(Deps{Store: database})
-	pending, _, _, err := readBatch(ctx, deps)
+	pending, _, _, err := readBatch(ctx, deps, holding(t, deps).instance)
 	if err != nil {
 		t.Fatalf("read the batch: %v", err)
 	}
@@ -536,15 +536,11 @@ func TestALostHoldKeepsTheRowOfARoleItsRecordLeavesOut(t *testing.T) {
 	const movedTo = "session-the-route-moved-to"
 	role := randRole(model.MaxRoleSubjectBytes - len(contracts.RoleTopicPrefix) + 1)
 	roleSubject := contracts.RoleTopicPrefix + role
-	owners := []string{
-		contracts.LegacyDispatchIssueSubject("T-1", "message.created"),
-		contracts.DispatchIssueSubject("TT", "T-1", "message.created"),
-	}
 	seedIssue(t, database, "T-1", new("role:"+role))
 	event := insertUnmarkedEvent(t, database, model.Event{IssueKey: new("T-1"), Type: "message.created",
 		Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: map[string]any{"id": "message-1", "issue_key": "T-1", "body": "Next"}})
 	publisher := &countingPublisher{failTopics: map[string]error{}}
-	for _, subject := range owners {
+	for _, subject := range laneSubjects() {
 		publisher.failTopics[subject] = errors.New("the stream answered that its storage is full")
 	}
 	deps := Deps{Store: database, Publisher: publisher, Broker: events.NewBroker(), RoleClaims: liveClaim("session-holder"), Sessions: liveClaim("session-holder")}
@@ -580,7 +576,7 @@ func TestALostHoldKeepsTheRowOfARoleItsRecordLeavesOut(t *testing.T) {
 		t.Fatalf("scan the next holder's batch: %v", err)
 	}
 	row := readEventRow(t, database, event.ID)
-	if want := append(owners, contracts.LegacyAgentSubject(movedTo)); row.publishedAt == nil || !slices.Equal(row.destinations, want) {
+	if want := append(laneSubjects(), contracts.LegacyAgentSubject(movedTo)); row.publishedAt == nil || !slices.Equal(row.destinations, want) {
 		t.Fatalf("after the next holder's batch the message has published_at %v and the destinations %v, want it published to %v", row.publishedAt, row.destinations, want)
 	}
 	rows := rowsInBrief(t, database, event.ID)

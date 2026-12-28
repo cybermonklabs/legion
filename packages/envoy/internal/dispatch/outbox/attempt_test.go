@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type countingPublisher struct {
@@ -261,6 +263,92 @@ func TestAFormerHoldersLateRecordAddsNoRowToAPublishedEvent(t *testing.T) {
 	}
 	if !slices.Equal(addressees, []string{"publishing-session"}) {
 		t.Fatalf("the two batches' rows name %v, want the publishing batch's row alone", addressees)
+	}
+}
+
+func TestABatchThatLosesItsTakeKeepsTheRowsOfTheSessionsItReached(t *testing.T) {
+	t.Parallel()
+	scene := newLaneScene(t)
+	routeTo := func(session string) {
+		t.Helper()
+		if _, err := scene.database.Pool.Exec(t.Context(), `update issues set route = $1 where key = 'T-1'`, "session:"+session); err != nil {
+			t.Fatalf("route the issue to %s: %v", session, err)
+		}
+	}
+	routeTo("session-at-commit")
+	messages := make([]model.Event, 8)
+	for index := range messages {
+		messages[index] = loadMessage(index, "T-1", "", false)
+	}
+	for index := 6; index < len(messages); index++ {
+		messages[index].Actor = model.Actor{Kind: "session", ID: "lane-writer"}
+	}
+	written := appendEvents(t, scene.database, scene.broker, messages...)
+	var ids []int64
+	wantRows, wantRecorded, wantStream := map[int64][]storetest.RecipientRow{}, map[int64][]string{}, map[string][]int64{}
+	for index, event := range written {
+		ids = append(ids, event.ID)
+		row := storetest.RecipientRow{Kind: "session", Addressee: "session-at-commit", Reason: "route", Place: 1, PersonWords: true, AtCommit: true}
+		if index%2 == 1 {
+			unmark(t, scene.database, event.ID)
+			row.Addressee, row.Place, row.AtCommit = "session-at-publish", int64(len(laneSubjects())+1), false
+		}
+		if event.Actor.Kind == "user" {
+			wantRows[event.ID] = []storetest.RecipientRow{row}
+			wantRecorded[event.ID] = []string{contracts.LegacyAgentSubject(row.Addressee)}
+		}
+		for _, subject := range append(laneSubjects(), wantRecorded[event.ID]...) {
+			wantStream[subject] = append(wantStream[subject], event.ID)
+		}
+	}
+	routeTo("session-at-publish")
+	requireRows := func(when string) {
+		t.Helper()
+		recorded := storetest.ReadRecipientRows(t, scene.database, ids)
+		for _, id := range ids {
+			if !slices.Equal(recorded[id], wantRows[id]) {
+				t.Errorf("%s event %d has the rows %+v, want %+v", when, id, recorded[id], wantRows[id])
+			}
+		}
+	}
+
+	scene.publisher.firstGate = make(chan struct{})
+	lost := takeHold(t, scene.outbox)
+	run := scene.scanUntil(t.Context(), lost)
+	scene.firstBatch(t, run)
+	again := takeHold(t, scene.outbox)
+	scene.publisher.releaseFirst()
+	testwait.Receive(t, "the scan of the lost take", run.done)
+	if !run.end.fenced {
+		t.Fatalf("the scan of the lost take ended %+v, want it fenced by its record", run.end)
+	}
+	scene.requireCovered(t, len(laneSubjects())*len(written))
+	for _, event := range written {
+		row := readEventRow(t, scene.database, event.ID)
+		if row.publishedAt != nil || !slices.Equal(row.destinations, wantRecorded[event.ID]) {
+			t.Errorf("after the lost take event %d is %+v, want it unpublished, having recorded %v alone", event.ID, row, wantRecorded[event.ID])
+		}
+	}
+	requireRows("after the lost take")
+
+	if end := scene.outbox.readPriorSends(t.Context()); end != "" {
+		t.Fatalf("the next take's read of the events before it ended %q", end)
+	}
+	before := scene.mark()
+	if end := scene.outbox.scan(t.Context(), again); end != (scanEnd{}) {
+		t.Fatalf("the next take's scan ended %+v", end)
+	}
+	scene.requireSentAlone(t, before, written)
+	_, singles := scene.publisher.snapshot()
+	for _, single := range singles[before.singles:] {
+		if !slices.Contains(laneSubjects(), single.Topic) {
+			t.Errorf("the next take sent event %s to %s again", single.SourceEventID, single.Topic)
+		}
+	}
+	scene.assertPublishedWithoutAttempts(t, written)
+	requireRows("after the next take")
+	if got, _ := streamOrder(t, scene.conn); !maps.EqualFunc(got, wantStream, slices.Equal[[]int64]) {
+		t.Errorf("the stream holds %v, want each event once on each subject, %v", got, wantStream)
 	}
 }
 
