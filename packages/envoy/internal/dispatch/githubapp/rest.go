@@ -271,7 +271,7 @@ func (c *Client) readRESTAnswer(req *http.Request, response *http.Response, call
 		answer.limited, kind = classifyLimitAt(status, response.Header, data, c.limitNow())
 		answer.primary = kind == githubrate.PrimaryLimit
 		if answer.limited != nil {
-			answer.limited.Incomplete = !answer.complete
+			answer.limited.Incomplete = false
 		}
 	}
 	if err != nil && answer.limited == nil {
