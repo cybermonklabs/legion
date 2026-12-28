@@ -89,7 +89,6 @@ func TestAHandOverAnswersAndStoresAsThePublishRouteDoesForItsCaller(t *testing.T
 		{name: "Dispatch as the source", source: "dispatch", status: http.StatusBadRequest},
 		{name: "a mode that the holder does not take", payload: `{"delivery":{"mode":"steer"}}`,
 			arrange: func(t *testing.T, rig *passRig) { rig.claimed(t, passHolder, passRole, "INFRA") }, status: http.StatusForbidden, says: `"reason":"capability"`},
-		{name: "an empty message", message: " ", status: http.StatusBadRequest},
 		{name: "a reserved key", key: roleForwardDedupePrefix + "own-", status: http.StatusBadRequest},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -163,6 +162,49 @@ func TestAHandOverAnswersAndStoresAsThePublishRouteDoesForItsCaller(t *testing.T
 				t.Fatalf("the hand-over stored %+v, want the route's %+v", copies[1], copies[0])
 			}
 		})
+	}
+}
+
+func TestAMessageThatNoReaderTakesIsRefusedOverTheRouteAndTheHandOver(t *testing.T) {
+	t.Parallel()
+	rig := newPassRig(t)
+	nanoseconds := time.Now().Add(time.Hour).UnixNano()
+	for _, row := range []struct {
+		name          string
+		change        func(item *contracts.Envelope)
+		fields        map[string]any // of the route's request, beside what it takes from the envelope
+		route, handed string         // what each refusal names
+	}{
+		{"a blank text", func(item *contracts.Envelope) { item.PayloadSummary = " " }, nil, "message", "payload_summary is blank"},
+		{"a time in nanoseconds", func(item *contracts.Envelope) { item.ExpiresAt = &nanoseconds },
+			map[string]any{"expires_at": nanoseconds}, "expires_at", "expires_at must be a whole number"},
+	} {
+		sound := passEnvelope(passRole, "agent", passSender, "no-reader-"+id.New(), "both ways")
+		item := sound
+		row.change(&item)
+		var handed map[string]any
+		if err := json.Unmarshal(encodedPass(t, passOf(t, passSession(passSender, "INFRA"), sound)), &handed); err != nil {
+			t.Fatal(err)
+		}
+		handed["envelope"] = string(marshalListenerEnvelope(t, item))
+		body, err := json.Marshal(handed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, way := range []struct {
+			name, says string
+			answer     passedAs
+		}{
+			{"the publish route", row.route, rig.route(t, rig.token, item, row.fields)},
+			{"the hand-over", row.handed, rig.askRaw(t, body)},
+		} {
+			if way.answer.status != http.StatusBadRequest || !strings.Contains(way.answer.body, way.says) {
+				t.Errorf("%s answered %s with %d %s, want 400 and %q", way.name, row.name, way.answer.status, way.answer.body, way.says)
+			}
+		}
+	}
+	if copies := rig.keptCopies(t, passRole); len(copies) != 0 {
+		t.Errorf("the lane holds %+v, want nothing", copies)
 	}
 }
 

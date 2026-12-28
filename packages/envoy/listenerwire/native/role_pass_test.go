@@ -71,7 +71,7 @@ func TestARolePassRequestIsReadAroundAnUnknownKeyAndRefusedForAWrongValue(t *tes
 		path, value, refusal string
 	}{
 		{"publication_id", `""`, "publication_id is empty"},
-		{"envelope", `"{}"`, "envelope is not a supported envelope"},
+		{"envelope", `"{}"`, "envelope is not a supported envelope: malformed envelope: event_id is missing"},
 		{"delivery_mode", `"now"`, "is none of"},
 		{"caller.kind", `"listener"`, "is none of"},
 		{"caller.session", `"ses_b"`, "session does not match the caller's kind and identity"},

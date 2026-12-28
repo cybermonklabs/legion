@@ -438,7 +438,7 @@ func readRoleEnvelope(r *recordReader) []byte {
 	var envelope string
 	if r.decode("envelope", &envelope, "a string") {
 		if _, err := ReadEnvelope([]byte(envelope)); err != nil {
-			r.fail("envelope is not a supported envelope")
+			r.fail("envelope is not a supported envelope: %v", err)
 		}
 	}
 	return []byte(envelope)
