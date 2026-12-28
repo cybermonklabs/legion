@@ -550,14 +550,6 @@ pinned_go_module_proxy(
     base_state = "@pmdoc_base_modules//:state",
 )
 
-pmdoc_comparison_proxy = use_repo_rule("//packages/envoy/internal/dispatch/pmdoc/gen:differential.bzl", "pmdoc_comparison_proxy")
-
-pmdoc_comparison_proxy(
-    name = "pmdoc_comparison_proxy",
-    base_state = "@pmdoc_base_modules//:state",
-    head_pins = pmdoc_module_pins,
-)
-
 change_base(
     name = "sleep_rule_base",
     paths = ["packages/test-fixtures/sleep-rule/bun-sleep-allowlist.json"],
@@ -671,3 +663,12 @@ vet_tags_repository(name = "legion_vet_tags")
 owner_order = use_repo_rule("//packages/daemon/internal/daemon:owner_order.bzl", "owner_order")
 
 owner_order(name = "owner_order")
+
+# Register this rule after existing rules to preserve their Bazel repository names.
+pmdoc_comparison_proxy = use_repo_rule("//packages/envoy/internal/dispatch/pmdoc/gen:differential.bzl", "pmdoc_comparison_proxy")
+
+pmdoc_comparison_proxy(
+    name = "pmdoc_comparison_proxy",
+    base_state = "@pmdoc_base_modules//:state",
+    head_pins = pmdoc_module_pins,
+)
