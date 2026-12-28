@@ -426,9 +426,7 @@ func (s *server) listProjectArtifactsV2(w http.ResponseWriter, r *http.Request) 
 	switch {
 	case query.Issue.None:
 		list.where("issue_key is null")
-		if query.Reference != nil {
-			list.where("session_id is null")
-		}
+		list.where("session_id is null")
 	case query.Issue.Set:
 		list.where("issue_key = " + list.argument(query.Issue.Value))
 	}
