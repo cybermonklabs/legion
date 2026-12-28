@@ -194,8 +194,12 @@ func (s *searchBeginTrace) routeBegins(t *testing.T, name, unknown string, sqls 
 		if statement.batched {
 			t.Fatalf("UNKNOWN: the route sent %s in a batch, whose statements the trace does not place in a transaction", name)
 		}
-		if statement.txStatus != 'T' {
-			t.Fatalf("the route ran %s outside an open transaction: its connection's transaction status was %q when it was sent", name, statement.txStatus)
+		switch statement.txStatus {
+		case 'T':
+		case 'E':
+			t.Fatalf("the route sent %s in a failed transaction, where Postgres refuses to run it: its connection's transaction status was 'E' when it was sent", name)
+		default:
+			t.Fatalf("the route ran %s outside a transaction: its connection's transaction status was %q when it was sent", name, statement.txStatus)
 		}
 		reached = reached || statement.reachedPostgres()
 		last = statement.err
