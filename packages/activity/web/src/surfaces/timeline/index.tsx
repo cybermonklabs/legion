@@ -29,6 +29,7 @@ import { isStaleGeneration, readActivity } from "../../api";
 import { useActivityPages } from "../../pages";
 import { CoverageNotice, LoadError } from "../../receipt";
 import type { SurfaceDescriptor, SurfaceProps } from "../../surface";
+import { timelineFirstRead } from "./first-read";
 import {
   type Group,
   groupParam,
@@ -646,11 +647,12 @@ function TimelineRows({
 }
 
 function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfaceProps) {
+  const pageRead = timelineFirstRead.read(selection);
   const query = useActivityPages(
-    timelinePath,
+    pageRead.path,
     timelinePageSchema,
-    selection,
-    {},
+    pageRead.selection,
+    pageRead.query,
     (page) => page.experiments ?? page.issues
   );
   // The chart's chunk loads while the data is on its way, not after it: on a cold page the two
@@ -877,7 +879,7 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
 }
 
 export default {
-  path: "/timeline",
+  path: timelineFirstRead.path,
   label: "Timeline",
   order: 10,
   Component: TimelineView,

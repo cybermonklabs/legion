@@ -5,6 +5,7 @@ import { overviewSchema } from "../../../../server/surfaces/overview/contract";
 import { readActivity } from "../../api";
 import { LoadError } from "../../receipt";
 import type { SurfaceDescriptor, SurfaceProps } from "../../surface";
+import { overviewFirstRead } from "./first-read";
 import { OverviewPage } from "./page";
 import { readOverviewPage } from "./pages";
 import "./overview.css";
@@ -17,11 +18,10 @@ function Overview({ selection, queryParameters, setQueryParameters, onWindowRead
     // The should-move card reads staleness from the checkpoint, so the read sends it, and the
     // key holds it: without it a moved checkpoint would be answered from the cache.
     queryKey: ["overview", selection, observedAt, since],
-    queryFn: ({ signal }) =>
-      readActivity("/api/overview", overviewSchema, selection, signal, {
-        ...(since === null ? {} : { since }),
-        ...(observedAt === null ? {} : { observedAt }),
-      }),
+    queryFn: ({ signal }) => {
+      const read = overviewFirstRead.read(selection, queryParameters);
+      return readActivity(read.path, overviewSchema, read.selection, signal, read.query);
+    },
     retry: false,
   });
   const receipt = query.data?.receipt;
@@ -98,13 +98,10 @@ function Overview({ selection, queryParameters, setQueryParameters, onWindowRead
 }
 
 const surface: SurfaceDescriptor = {
-  path: "/",
+  path: overviewFirstRead.path,
   label: "Overview",
   order: 0,
   Component: Overview,
-  queryParameters: [
-    { name: "since", resetOnScopeChange: true },
-    { name: "observedAt", resetOnScopeChange: true },
-  ],
+  queryParameters: overviewFirstRead.queryParameters,
 };
 export default surface;

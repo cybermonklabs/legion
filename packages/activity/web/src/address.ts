@@ -5,7 +5,7 @@ import {
   selectionParameters,
   selectionParams,
 } from "../../shared/contract";
-import type { SurfaceQueryParameter } from "./surface";
+import type { ActivityRead, SurfaceQueryParameter } from "./surface";
 
 export interface Address {
   pathname: string;
@@ -21,6 +21,13 @@ export function pageHref(path: string, address: Address, samePage: boolean): str
   if (address.selection === null) return path;
   const search = samePage ? address.search : `?${selectionParams(address.selection)}`;
   return `${path}${search}`;
+}
+
+/** The address of an Activity read: its path, with the selection and its other parameters. */
+export function activityAddress({ path, selection, query }: ActivityRead): string {
+  const params = selectionParams(selection);
+  for (const [key, value] of Object.entries(query)) params.set(key, value);
+  return `${path}?${params}`;
 }
 
 export function surfaceParameters(

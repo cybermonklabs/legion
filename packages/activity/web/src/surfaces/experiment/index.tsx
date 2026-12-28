@@ -17,6 +17,7 @@ import { hours, type TimeParts } from "../../../../shared/timeline";
 import { readActivity } from "../../api";
 import { LoadError } from "../../receipt";
 import type { SurfaceDescriptor, SurfaceProps } from "../../surface";
+import { experimentFirstRead } from "./first-read";
 
 const parts: readonly { key: keyof TimeParts; label: string; fill: string }[] = [
   { key: "work", label: "Work", fill: "bg-primary" },
@@ -457,13 +458,12 @@ function ExperimentChooser({
 }: Pick<SurfaceProps, "selection" | "setSelection">) {
   const query = useQuery({
     queryKey: ["experiment-list", selection.window],
-    queryFn: ({ signal }) =>
-      readActivity(
-        "/api/experiment/list",
-        experimentListSchema,
-        { scope: { kind: "all" }, window: selection.window },
-        signal
-      ),
+    // The page offers the list only when no experiment is chosen, which is when the first read is
+    // the list.
+    queryFn: ({ signal }) => {
+      const read = experimentFirstRead.read(selection);
+      return readActivity(read.path, experimentListSchema, read.selection, signal, read.query);
+    },
     retry: false,
   });
   if (!query.data)
@@ -513,7 +513,10 @@ function ExperimentSurface({ selection, setSelection, onWindowRead }: SurfacePro
   const chosen = selection.scope.kind === "experiments";
   const query = useQuery({
     queryKey: ["experiment", selection],
-    queryFn: ({ signal }) => readActivity("/api/experiment", experimentSchema, selection, signal),
+    queryFn: ({ signal }) => {
+      const read = experimentFirstRead.read(selection);
+      return readActivity(read.path, experimentSchema, read.selection, signal, read.query);
+    },
     enabled: chosen,
     retry: false,
   });
@@ -538,7 +541,7 @@ function ExperimentSurface({ selection, setSelection, onWindowRead }: SurfacePro
 }
 
 const surface: SurfaceDescriptor = {
-  path: "/experiment",
+  path: experimentFirstRead.path,
   label: "Experiment",
   order: 5,
   Component: ExperimentSurface,

@@ -1,5 +1,6 @@
 import type { ZodType } from "zod";
-import { errorSchema, type Receipt, type Selection, selectionParams } from "../../shared/contract";
+import { errorSchema, type Receipt, type Selection } from "../../shared/contract";
+import { activityAddress } from "./address";
 
 declare global {
   interface Window {
@@ -218,9 +219,9 @@ export async function readActivity<T extends { receipt: Receipt }>(
   signal: AbortSignal,
   query: Record<string, string> = {}
 ): Promise<T> {
-  const params = selectionParams(selection);
-  for (const [key, value] of Object.entries(query)) params.set(key, value);
-  const response = await untilWarm(`${path}?${params}`, { signal });
+  // The same address the server starts for a page's first read (`activityAddress`), so a started
+  // read is taken by its address.
+  const response = await untilWarm(activityAddress({ path, selection, query }), { signal });
   const result = await readActivityResponse(
     response,
     schema,

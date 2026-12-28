@@ -1,0 +1,12 @@
+import type { FirstRead } from "../../surface";
+
+/**
+ * Timeline's first read: the first page of the selection's rows. The page's query and the
+ * server's HTML answer both build it here.
+ */
+export const timelineFirstRead = {
+  path: "/timeline",
+  read(selection) {
+    return { path: "/api/timeline", selection, query: {} };
+  },
+} satisfies FirstRead;

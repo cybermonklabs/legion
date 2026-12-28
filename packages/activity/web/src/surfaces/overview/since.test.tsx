@@ -66,4 +66,7 @@ test("moving the checkpoint makes the page read /api/overview again, with that c
   await waitFor(() => expect(overviewReads().length).toBeGreaterThan(before));
   expect(overviewReads().at(-1)?.searchParams.get("since")).toBe(checkpoint);
   moved.unmount();
+  // React runs the unmount's passive work on a later task; it needs the DOM, which the file's
+  // afterAll removes, so the test lets that task run first.
+  await new Promise((done) => setTimeout(done, 50));
 });

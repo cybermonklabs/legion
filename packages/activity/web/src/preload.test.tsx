@@ -82,17 +82,21 @@ function renderPage(address: string) {
 }
 
 // Fails if the HTML answer starts a read the page does not take (the server would read the same
-// data twice), or the page sends a started read again. Each branch of `preloadReads` has a row.
+// data twice), or the page sends a started read again. Each page and each branch of its
+// `FirstRead` has a row, with the page's own parameters.
 test.each([
   "/",
   "/?project=INFRA&hours=168",
   "/?experiment=linux-exp-vlx-x86-02&hours=168",
+  "/?scope=all&since=2026-12-23T09:00:00.000Z",
+  "/?hours=168&since=2026-12-23T09:00:00.000Z&observedAt=2026-12-24T09:00:00.000Z",
   "/timeline?experiment=linux-exp-vlx-x86-02&hours=24",
   "/timeline?experiment=linux-exp-vlx-x86-02&hours=168",
   "/timeline?project=INFRA&hours=24",
   "/timeline?root=DEMO-3&from=2025-01-01T00:00:00Z&to=2025-01-02T00:00:00Z",
   "/experiment?experiment=linux-exp-vlx-x86-02&hours=24",
   "/experiment?experiment=linux-exp-vlx-x86-02&hours=168",
+  "/experiment?experiment=a&from=2025-01-01T00:30:00Z&to=2025-01-02T00:00:00Z",
   "/experiment?hours=168",
   "/experiment?project=INFRA&hours=24",
 ])("the page at %s takes the read its HTML answer starts", async (address) => {
@@ -105,16 +109,15 @@ test.each([
   expect(sent.filter((read) => started.includes(read))).toEqual([]);
 });
 
-// Fails if the HTML answer starts a read for an address the page reads in its own way: a page
-// parameter, a window of UTC bounds the Experiment page rounds, a page with no first read, or an
-// address the selection rules refuse.
+// Fails if the HTML answer starts a read for a page that has no first read, or for an address the
+// selection rules refuse (the page shows an error and reads nothing).
 test.each([
-  "/?scope=all&since=2026-12-23T09:00:00.000Z",
-  "/experiment?experiment=a&from=2025-01-01T00:30:00Z&to=2025-01-02T00:00:00Z",
   "/pulls?scope=all",
   "/change-effect?hours=24",
   "/timeline?hours=12",
   "/timeline?hours=24&hours=168",
+  "/timeline?since=2026-12-23T09:00:00.000Z",
+  "/experiment?limit=50",
 ])("the HTML answer for %s starts no read", async (address) => {
   expect(await startReads(address)).toEqual([]);
   expect(sent).toEqual([]);

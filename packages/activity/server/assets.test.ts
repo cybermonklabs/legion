@@ -100,10 +100,11 @@ test("an address with a first read gets one script first in the head, before the
   expect(html.replace(/<script>.*?<\/script>/, "")).toBe(page);
 });
 
-// Fails if an address the page reads in its own way, or a request with no URL, gets a script.
+// Fails if a page with no first read, an address the selection rules refuse, or a request with no
+// URL gets a script.
 test.each([
-  "/?scope=all&since=2026-12-23T09:00:00.000Z",
   "/pulls?scope=all",
+  "/timeline?since=2026-12-23T09:00:00.000Z",
   "/timeline?hours=12",
   "/timeline?hours=24&hours=168",
 ])("the page at %s gets the file as built", async (address) => {

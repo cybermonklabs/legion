@@ -1,37 +1,34 @@
-import { type Selection, selectionFrom, selectionParams } from "../shared/contract";
+import { activityAddress, readAddress } from "../web/src/address";
+import type { FirstRead } from "../web/src/surface";
+import { experimentFirstRead } from "../web/src/surfaces/experiment/first-read";
+import { overviewFirstRead } from "../web/src/surfaces/overview/first-read";
+import { timelineFirstRead } from "../web/src/surfaces/timeline/first-read";
+
+/** The pages whose first read the HTML answer starts. Each page builds its own read. */
+const firstReads: readonly FirstRead[] = [
+  overviewFirstRead,
+  timelineFirstRead,
+  experimentFirstRead,
+];
 
 /**
- * The read that the page at `url` sends first, for an address that holds only the shared selection.
- * The page's HTML answer starts it (`preloadScript`), so it runs while the browser loads and runs
- * the bundle, not after. `web/src/preload.test.tsx` runs the HTML answer's script and then the page,
- * and fails if the page does not take each read the script started: a read the page does not take
- * costs the server a second read. An address with a page parameter, or one the selection rules
- * refuse, gets none, as only the page knows how it reads them.
+ * The read that the page at `url` sends first, as the page's own `FirstRead` builds it from the
+ * address the page reads (`readAddress`). The page's HTML answer starts it (`preloadScript`), so it
+ * runs while the browser loads and runs the bundle, not after. `web/src/preload.test.tsx` runs the
+ * HTML answer's script and then the page, and fails if the page does not take each read the script
+ * started: a read the page does not take costs the server a second read. An address the selection
+ * rules refuse gets none, as the page shows an error and reads nothing.
  */
 export function preloadReads(url: URL): string[] {
-  let selection: Selection;
-  try {
-    selection = selectionFrom(url.searchParams);
-  } catch {
-    return [];
-  }
-  const params = selectionParams(selection);
-  switch (url.pathname) {
-    case "/":
-      return [`/api/overview?${params}`];
-    case "/timeline":
-      return [`/api/timeline?${params}`];
-    case "/experiment":
-      // A window of UTC bounds gets none: the page may round it before it reads.
-      if (!("hours" in selection.window)) return [];
-      return selection.scope.kind === "experiments"
-        ? [`/api/experiment?${params}`]
-        : [
-            `/api/experiment/list?${selectionParams({ scope: { kind: "all" }, window: selection.window })}`,
-          ];
-    default:
-      return [];
-  }
+  const page = firstReads.find(({ path }) => path === url.pathname);
+  if (!page) return [];
+  const { selection, queryParameters } = readAddress(
+    url.pathname,
+    url.search,
+    page.queryParameters
+  );
+  const read = selection && page.read(selection, queryParameters);
+  return read ? [activityAddress(read)] : [];
 }
 
 /**
