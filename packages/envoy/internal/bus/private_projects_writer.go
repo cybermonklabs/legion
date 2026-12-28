@@ -15,6 +15,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
@@ -22,8 +23,11 @@ const PrivateProjectsSyncedKey = "synced"
 
 // PrivateProjectsListedFor is how long a Sync trusts the list of an earlier one whose stream reads
 // as unmoved. Where NATS loses a message that the list read, the stream can read as it did before
-// the list, so only another list shows the loss.
+// the list, so only another list shows the loss. It has to stay below privateprojects.Interval, so
+// that each timed pass lists in full.
 const PrivateProjectsListedFor = 3 * time.Second
+
+const privateProjectsWriteWait = 2 * time.Second
 
 const (
 	switchPreparing = "preparing"
@@ -154,6 +158,8 @@ func (p *PrivateProjects) sync(ctx context.Context, read ReadPrivacy) (privatePr
 		return pass, err
 	}
 	pass.Compared = true
+	ctx, cancel := clock.WithShownTimeout(p.client.ownClock(), ctx, privateProjectsWriteWait)
+	defer cancel()
 	compared := standing.compared()
 	complete := true
 	for _, project := range compared {

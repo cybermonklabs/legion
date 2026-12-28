@@ -74,8 +74,9 @@ func (p *PrivateProjects) AwaitConnected(ctx context.Context) bool {
 // state, and deletes the key of each one whose newest switch is cancelled, both only over what it
 // read: that key, its delete marker or nothing. A key that the server refuses to write keeps no
 // other one from being written or deleted. A refusal by the grant ends the Sync, and so does a write
-// with no answer, since each later one would wait for its own. A project that no switch explains it
-// leaves alone and answers, also beside the error of a write that failed.
+// with no answer, since each later one would wait for its own. All its writes have 2 seconds
+// together, because the caller repairs the unexplained projects after them. A project that no
+// switch explains it leaves alone and answers, also beside the error of a write that failed.
 func (p *PrivateProjects) Sync(ctx context.Context, read func(ctx context.Context, named map[string]int64) (map[string]ProjectPrivacy, error)) (PrivateProjectsSync, error) {
 	synced, err := p.writer.Sync(ctx, func(ctx context.Context, named map[string]int64) (map[string]bus.ProjectPrivacy, error) {
 		projects, err := read(ctx, named)

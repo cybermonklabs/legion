@@ -100,7 +100,12 @@ func (h privateProjectsHub) writer(t *testing.T, name string) *envoybus.PrivateP
 
 func (h privateProjectsHub) writerAt(t *testing.T, name, url string) *envoybus.PrivateProjects {
 	t.Helper()
-	writer, err := envoybus.ConnectPrivateProjectsWith(name, []string{url}, h.environment, bus.WithClock(clocktest.WithNow(clock.Real(), h.clock.Now)))
+	return h.writerOn(t, name, url, clocktest.WithNow(clock.Real(), h.clock.Now))
+}
+
+func (h privateProjectsHub) writerOn(t *testing.T, name, url string, timers clock.Clock) *envoybus.PrivateProjects {
+	t.Helper()
+	writer, err := envoybus.ConnectPrivateProjectsWith(name, []string{url}, h.environment, bus.WithClock(timers))
 	require.NoError(t, err)
 	t.Cleanup(writer.Close)
 	testwait.Eventually(t, "the "+name+" writer's connection", writer.Connected)
@@ -588,7 +593,7 @@ func TestASlowWriterCannotUndoANewerKey(t *testing.T) {
 			_, _, err := syncReading(t, fast, always(row.first))
 			require.NoError(t, err)
 			proxy := testnats.StartProxy(t, hub.server.URL())
-			slow := hub.writerAt(t, "slow", proxy.URL())
+			slow := hub.writerOn(t, "slow", proxy.URL(), hub.clock)
 			held := proxy.Withhold("$KV.envoy_private_projects.XX", "")
 			type answer struct {
 				synced envoybus.PrivateProjectsSync

@@ -599,6 +599,7 @@ Any other pass lists the bucket in full, so what NATS loses is written again, al
 It touches no key that cannot be a project's.
 A key that the server refuses to write, as a full bucket does, keeps no other key from being written or deleted.
 A write that the grant refuses, or that gets no answer, ends the pass's writes, and its repairs still run.
+The writes of a pass have 2 seconds together, so the repairs that follow them start in time.
 The marker goes last, and not before each private project has its key.
 
 A Dispatch that starts waits at most 5 seconds for its first comparison, with its repairs stored, before it serves a request.

@@ -168,7 +168,7 @@ func TestAProjectSwitchedPublicLosesItsKey(t *testing.T) {
 	r.awaitKeys(t, "PRIV")
 	r.setVisibility(t, "PRIV", "public")
 	r.awaitKeys(t)
-	logtest.AwaitLogged(t, r.logs, "the line naming the key removed", "removed a project that a person made public", "project=PRIV")
+	logtest.AwaitLogged(t, r.logs, "the line naming the key removed", "removed a project from the private-projects bucket", "project=PRIV")
 }
 
 // A wake brings a switch to the bucket at once: with the timed pass an hour away, a project made

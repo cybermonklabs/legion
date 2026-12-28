@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 const (
@@ -39,13 +40,18 @@ const (
 func newPublicRig(t *testing.T) *rig {
 	t.Helper()
 	r := newRig(t, dispatchAnswer())
+	r.fillPublic(t)
+	return r
+}
+
+func (r *rig) fillPublic(t *testing.T) {
+	t.Helper()
 	r.provision(t)
 	r.exec(t, `delete from projects`)
 	r.exec(t, `insert into people (email, member_kind) values
 		('olga@example.com', 'full'), ('ada@example.com', 'full'), ('bea@example.com', 'full'), ('mia@example.com', 'full')`)
 	r.create(t, "PUB", owner)
 	r.create(t, "ONE", owner)
-	return r
 }
 
 func (r *rig) create(t *testing.T, key, by string) {
@@ -473,6 +479,21 @@ func TestARepairNeedsNoWriteToTheList(t *testing.T) {
 	r.requireKeys(t, "ONE")
 	require.Equal(t, "private", r.visibility(t, "ONE"))
 	require.Equal(t, []string{"project.access_changed private"}, r.dispatchEvents(t, "ONE"))
+}
+
+func TestARepairWaitsForNoWriteThatNATSDoesNotTake(t *testing.T) {
+	grant := natsgrant.Dispatch("example-dispatch")
+	grant.Publish = append(grant.Publish, natsgrant.PrivateProjectsRead()...)
+	r := newRig(t, grant)
+	r.fillPublic(t)
+	r.putByHand(t, "ONE")
+	r.setVisibility(t, "PUB", "private")
+	writer := r.restarted(t)
+	began := time.Now()
+	writer.pass(t.Context())
+	require.Less(t, time.Since(began), 10*time.Second, "the repair of ONE waited for the refused key of PUB")
+	require.Equal(t, refused, writer.state, "control: the grant lets the pass read the list and refuses the key of PUB")
+	require.Equal(t, "private", r.visibility(t, "ONE"))
 }
 
 func TestAPersonsDecisionToMakeARepairedProjectPublicHolds(t *testing.T) {

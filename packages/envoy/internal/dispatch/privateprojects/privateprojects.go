@@ -153,7 +153,7 @@ func (w *Writer) sync(ctx context.Context) (envoybus.PrivateProjectsSync, error)
 		w.logger().Info("dispatch: marked a private project in the private-projects bucket", "project", key)
 	}
 	for _, key := range result.Deleted {
-		w.logger().Info("dispatch: removed a project that a person made public from the private-projects bucket", "project", key)
+		w.logger().Info("dispatch: removed a project from the private-projects bucket, since a person made it public or cancelled its switch to private", "project", key)
 	}
 	return result, err
 }
