@@ -20,6 +20,26 @@ import messagesInBody from "./fixtures/messages-in.json";
 import messagesNoneBody from "./fixtures/messages-none.json";
 import { answerThreads, drawThreads, KEY, stubWindow, threadsAt } from "./threads-view-fixture";
 
+test("the issue stage focuses Retry when no Threads list can draw", async () => {
+  const window = stubWindow(1440);
+  answerThreads();
+  answerRequests(
+    http.get("/api/v1/issues/:key/comments", ({ request }) => {
+      const url = new URL(request.url);
+      if (url.searchParams.get("person") !== "in") return undefined;
+      return Response.json({ code: "FORBIDDEN", error: "Threads unavailable" }, { status: 403 });
+    })
+  );
+  const drawn = drawThreads(threadsAt(), { stage: true });
+  try {
+    const retry = await screen.findByRole("button", { name: /^Retry$/i });
+    await waitFor(() => expect(retry).toHaveFocus());
+  } finally {
+    drawn.done();
+    window.restore();
+  }
+});
+
 const FIRST = (commentsInBody as unknown as CommentThreadPage).threads?.[0]?.comment.id ?? "";
 const MESSAGE_ROOTS = new Set(
   ((messagesInBody as unknown as MessageThreadPage).threads ?? []).map((row) => row.message.id)
@@ -418,6 +438,42 @@ describe("handoffs on the issue tab", () => {
     } finally {
       drawn.done();
       for (const spy of spies) spy.mockRestore();
+    }
+  });
+
+  test("a refused handoff hides its fields until Retry recovers access", async () => {
+    const first = handoffs.find((handoff) => handoff.id === NOBODY);
+    if (first === undefined) throw new Error("The fixture has no handoff at this address.");
+    let denied = false;
+    let reads = 0;
+    const refusal = "The handoff is no longer shared with this reader.";
+    const drawn = drawAt(`${threadsAt()}?handoff=${first.id}`, { issueTab: true });
+    answerRequests(
+      http.get(`/api/v1/handoffs/${first.id}`, () => {
+        reads += 1;
+        return denied
+          ? Response.json({ code: "FORBIDDEN", error: refusal }, { status: 403 })
+          : Response.json(first);
+      })
+    );
+    try {
+      await screen.findByText("First pass");
+      denied = true;
+      await act(async () => {
+        await drawn.client.refetchQueries({ queryKey: ["handoff", first.id] });
+      });
+      const alert = await screen.findByRole("alert");
+      expect(alert).toHaveTextContent(refusal);
+      expect(screen.queryByText("First pass")).toBeNull();
+      const failedReads = reads;
+      denied = false;
+      await userEvent.setup().click(within(alert).getByRole("button", { name: /retry/i }));
+      await screen.findByText("First pass");
+      expect(reads).toBe(failedReads + 1);
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(within(main() ?? document.body).getByRole("heading")).toHaveFocus();
+    } finally {
+      drawn.done();
     }
   });
 

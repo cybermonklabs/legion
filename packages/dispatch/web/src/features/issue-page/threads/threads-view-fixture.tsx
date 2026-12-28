@@ -15,6 +15,7 @@ import { useKeymapScope } from "../../shell/keymap";
 import { issueDetails } from "../decisions-filter/decisions-fixtures";
 import { NoTooltips } from "../NoTooltips";
 import { Publisher } from "../projection-fixture";
+import { ViewStage } from "../slots/stage";
 import { AppProviders } from "../slots/stage-fixtures";
 import asksThreadBody from "./fixtures/asks-thread.json";
 import commentsInBody from "./fixtures/comments-in.json";
@@ -150,10 +151,12 @@ export function drawThreads(
     client = signedInAsReader(newQueryClient()),
     issueTab = false,
     published,
+    stage = false,
   }: {
     readonly client?: QueryClient;
     readonly issueTab?: boolean;
     readonly published?: PublishedReferences;
+    readonly stage?: boolean;
   } = {}
 ): DrawnThreads {
   const spies = [
@@ -167,7 +170,13 @@ export function drawThreads(
         {published === undefined ? null : <Publisher published={published} />}
         <NoTooltips>
           <main>
-            <AtAddress held={held} issueTab={issueTab} />
+            {stage ? (
+              <ViewStage>
+                <AtAddress held={held} issueTab={issueTab} />
+              </ViewStage>
+            ) : (
+              <AtAddress held={held} issueTab={issueTab} />
+            )}
           </main>
         </NoTooltips>
       </AppProviders>

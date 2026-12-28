@@ -22,6 +22,7 @@ import { refreshQueries } from "../../../api/query-refresh";
 import type { Actor, DispatchEvent, MyRepliesResponse, MyReplyRow } from "../../../api/types";
 import { compareTimestamps } from "../../../lib/timestamps";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
+import { issueUnreadRepliesQuery } from "../../threads/waiting-rows";
 import {
   ANSWER_LINES,
   CONTROL_LABELS,
@@ -41,7 +42,7 @@ import messagesInBody from "./fixtures/messages-in.json";
 import messagesNoneBody from "./fixtures/messages-none.json";
 import messagesNoneAuthorBody from "./fixtures/messages-none-author.json";
 import repliesUnreadBody from "./fixtures/replies-unread.json";
-import { answerThreads, drawThreads, stubWindow, threadsAt } from "./threads-view-fixture";
+import { answerThreads, drawThreads, KEY, stubWindow, threadsAt } from "./threads-view-fixture";
 
 const READER = "alice";
 
@@ -821,7 +822,7 @@ describe("live updates (R14)", () => {
     }
   });
 
-  test("Show the next 20 stays focused while loading, and Retry reads its failed cursor", async () => {
+  test("the focused next-page button retries the same cursor", async () => {
     const drawn = drawAt(threadsAt(), signedInAsReader(new QueryClient(NO_RETRIES)));
     const user = userEvent.setup();
     const first = Promise.withResolvers<void>();
@@ -847,26 +848,24 @@ describe("live updates (R14)", () => {
         })
       );
       await user.click(next);
-      await waitFor(() =>
-        expect(next).toHaveAccessibleName(new RegExp(`^${DASHBOARD_WORDS.next_twenty_busy} ·`))
-      );
+      await waitFor(() => expect(next).toHaveAccessibleName(/^Loading the next 20\b/i));
       expect(next).toHaveAttribute("aria-disabled", "true");
       expect(next).toHaveFocus();
       await act(async () => first.resolve());
-      const retry = await screen.findByRole("button", { name: CONTROL_LABELS.retry });
-      expect(next).toHaveAccessibleName(new RegExp(`^${DASHBOARD_WORDS.next_twenty} ·`));
-      expect(next).toHaveAttribute("aria-disabled", "true");
+      await waitFor(() => expect(next).toHaveAccessibleName(/^Show the next 20\b/i));
+      expect(next).not.toHaveAttribute("aria-disabled");
+      expect(screen.queryByRole("button", { name: /^Retry$/i })).toBeNull();
       expect(next).toHaveFocus();
       expect(rows()).toHaveLength(before);
       const failedReads = cursors.length;
       expect(failedReads).toBeGreaterThan(0);
       expect(new Set(cursors).size).toBe(1);
       retryPressed = true;
-      act(() => retry.focus());
       await user.keyboard("{Enter}");
-      await waitFor(() => expect(retry).toHaveAccessibleName("Retrying…"));
-      expect(retry).toHaveFocus();
-      expect(retry).toHaveAttribute("aria-disabled", "true");
+      await waitFor(() => expect(next).toHaveAccessibleName(/^Loading the next 20\b/i));
+      expect(next).toHaveFocus();
+      expect(next).toHaveAttribute("aria-disabled", "true");
+      await user.keyboard("{Enter}");
       await act(async () => recovered.resolve());
       await waitFor(() => expect(rows().length).toBeGreaterThan(before));
       expect(cursors.slice(failedReads)).toEqual([cursors[0]]);
@@ -913,10 +912,37 @@ describe("live updates (R14)", () => {
       drawn.done();
     }
   });
+
+  test("an unavailable read-mark refresh leaves the current rows and their marks in place", async () => {
+    const drawn = drawAt(threadsAt(), signedInAsReader(new QueryClient(NO_RETRIES)));
+    try {
+      await waitFor(() => expect(rows()).toHaveLength(20));
+      const before = rows().map((row) => [row.dataset.threadRow, row.textContent]);
+      const query = issueUnreadRepliesQuery(KEY);
+      let reads = 0;
+      answerRequests(
+        http.get("/api/v1/me/replies", ({ request }) => {
+          const url = new URL(request.url);
+          if (url.searchParams.get("state") !== "unread") return undefined;
+          reads += 1;
+          return Response.json({ error: "Read marks unavailable" }, { status: 503 });
+        })
+      );
+      await act(async () => {
+        await drawn.client.refetchQueries({ queryKey: query.queryKey, exact: true });
+      });
+      await waitFor(() => expect(drawn.client.getQueryState(query.queryKey)?.status).toBe("error"));
+      expect(reads).toBeGreaterThan(0);
+      expect(rows().map((row) => [row.dataset.threadRow, row.textContent])).toEqual(before);
+      expect(screen.queryByRole("button", { name: /^Retry$/i })).toBeNull();
+    } finally {
+      drawn.done();
+    }
+  });
 });
 
 describe("refills (R14)", () => {
-  test("a next page that fails keeps Show the next 20 in place and focused but unavailable, not busy, until Retry reads it, and Retry draws the next 20 rows", async () => {
+  test("a failed next page keeps the loaded rows until Show the next 20 reads it again", async () => {
     const client = signedInAsReader(
       new QueryClient({
         defaultOptions: {
@@ -928,26 +954,21 @@ describe("refills (R14)", () => {
     const user = userEvent.setup();
     try {
       await waitFor(() => expect(rows().length, "All drew no row").toBe(20));
+      const before = rowIds();
       drawn.server.commentsNext = null;
       const pressed = showNext();
       await user.click(pressed);
-      await screen.findByText(ANSWER_LINES.threads_unreadable);
-      expect(showNext(), "Show the next 20 left the page while a page it needs failed").toBe(
-        pressed
-      );
-      expect(pressed, "Show the next 20 is not unavailable").toHaveAttribute(
-        "aria-disabled",
-        "true"
-      );
-      expect(pressed, "Show the next 20 says a read is running").not.toHaveAttribute("aria-busy");
-      expect(document.activeElement, "the press lost the keyboard focus").toBe(pressed);
-      await user.click(pressed);
-      expect(rows().length, "the rows moved while the next page failed").toBe(20);
+      await waitFor(() => expect(pressed).toHaveAccessibleName(/^Show the next 20\b/i));
+      expect(showNext()).toBe(pressed);
+      expect(pressed).not.toHaveAttribute("aria-disabled");
+      expect(pressed).not.toHaveAttribute("aria-busy");
+      expect(pressed).toHaveFocus();
+      expect(rowIds()).toEqual(before);
       drawn.server.commentsNext = COMMENTS_NEXT;
-      await user.click(screen.getByRole("button", { name: CONTROL_LABELS.retry }));
-      await waitFor(() => expect(rows().length, "Retry drew no next rows").toBe(40));
+      await user.click(pressed);
+      await waitFor(() => expect(rows().length, "Show the next 20 drew no next rows").toBe(40));
       await waitFor(() => expect(drawn.client.isFetching(), "a read is still out").toBe(0));
-      expect(rows().length, "a press made while the page failed was kept for later").toBe(40);
+      expect(rowIds().slice(0, before.length)).toEqual(before);
     } finally {
       drawn.done();
     }
