@@ -18,6 +18,7 @@ export interface CodexRolloutHead {
 const READ_FLAGS = constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW
 const HEAD_CHUNK_BYTES = 64 * 1024
 const ROLLOUT_DIRECTORIES = ["sessions", "archived_sessions"] as const
+const COMPRESSED = ".zst"
 
 export function jsonObject(value: unknown): Readonly<Record<string, unknown>> | undefined {
   return typeof value === "object" && value !== null && !Array.isArray(value)
@@ -127,20 +128,29 @@ export function isRolloutOf(file: string, threadId: string): boolean {
   return stem.endsWith(`-${threadId}`) || stem.includes(`-${threadId}_`)
 }
 
-export async function threadRollouts(home: string, threadId: string): Promise<readonly string[]> {
+export async function threadRollouts(
+  home: string,
+  threadId: string,
+  refusesCompressed = false,
+): Promise<readonly string[]> {
   if (!threadIdShape(threadId)) return []
-  const paths = await rolloutsNamed(home, `**/rollout-*-${threadId}*.jsonl`, (stem) =>
-    isRolloutOf(stem, threadId),
+  const paths = await rolloutsNamed(
+    home,
+    `**/rollout-*-${threadId}*.jsonl{,${COMPRESSED}}`,
+    (name) => isRolloutOf(basename(name, `.jsonl${COMPRESSED}`), threadId),
   )
+  const plain = paths.filter((path) => !path.endsWith(COMPRESSED))
+  if (refusesCompressed) {
+    const names = new Set(plain.map((path) => basename(path)))
+    for (const path of paths) if (!names.has(basename(path, COMPRESSED))) refuseCompressed(path)
+  }
   const own: string[] = []
-  for (const path of paths) {
+  for (const path of plain) {
     const head = await readRolloutHead(path)
     if (head === undefined || head.thread === threadId) own.push(path)
   }
   return own
 }
-
-const COMPRESSED = ".zst"
 
 export function refuseCompressed(path: string): void {
   if (path.endsWith(COMPRESSED)) {

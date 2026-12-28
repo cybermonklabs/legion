@@ -1099,6 +1099,33 @@ test.each([
   },
 )
 
+test.each([
+  ["compressed", false, "unavailable"],
+  ["compressed, with the file that it is made from still there", true, "found"],
+] as const)(
+  "a pod's session asks about a card that no record names while the older thread that showed it is %s",
+  async (_, isBoth, answer) => {
+    const site = homes()
+    const identity = mail(POD_SESSION, "the build is green")
+    const first = await openPod(site, THREAD)
+    const card = found(await first.prepareCard(identity, cardOf("the build is green")))
+    const source = writeRollout(site.home, { thread: THREAD, made: 1 })
+    source.append(...inputRows(card))
+    if (isBoth) writeFileSync(`${source.path}.zst`, "")
+    else renameSync(source.path, `${source.path}.zst`)
+
+    const next = podRecords(site, OTHER)
+    await next.nameThread()
+    const row = await next.findRow(POD, identity)
+    expect(row.kind).toBe(answer)
+    if (row.kind === "unavailable") {
+      expect(row.reason).toBe(
+        `Codex has compressed the rollout ${source.path}.zst, and this plugin does not read it`,
+      )
+    }
+  },
+)
+
 test("a session id that Dispatch allows names a record file", () => {
   expect(codexHostRecordsFile("/state", "pod_1.a")).toBe("/state/codex-host-records/pod_1.a.jsonl")
   expect(() => codexHostRecordsFile("/state", "../pod")).toThrow("valid session id")
