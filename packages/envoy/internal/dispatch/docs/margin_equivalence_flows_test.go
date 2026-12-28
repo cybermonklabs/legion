@@ -9,7 +9,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -57,23 +56,6 @@ func existingCommentFlows() []equivalenceFlow {
 			return r.reply(longBody)
 		}},
 	}
-}
-
-func invalidSchemaMarginFlows() []equivalenceFlow {
-	flows := make([]equivalenceFlow, 0, len(OutsideSchemaCorruptionsForTest)+1)
-	for _, corruption := range OutsideSchemaCorruptionsForTest {
-		flows = append(flows, equivalenceFlow{
-			name: "a reply on " + corruption.Name, corrupt: corruption.Corrupt, wantErr: ErrDocSchema,
-			run: func(r *flowRun) error { return r.reply("A reply to the seeded comment.") },
-		})
-	}
-	flows = append(flows, equivalenceFlow{
-		name:    "a reply on a mark this build does not know",
-		corrupt: appendTextMark(crdt.Attributes{"unknown": map[string]any{}}),
-		wantErr: ErrDocNewerContent,
-		run:     func(r *flowRun) error { return r.reply("A reply to the seeded comment.") },
-	})
-	return flows
 }
 
 type marginPath string
