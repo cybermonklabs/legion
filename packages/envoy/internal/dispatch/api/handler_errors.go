@@ -183,12 +183,12 @@ func longValueOf(pattern string, path pathValues, body any, human bool) *longVal
 }
 
 // longInLowerCase says that value may take more than indexedBytes in an index of lower(value).
-// PostgreSQL's lower() makes three bytes of a few letters of two, and which ones depends on the
-// database's collation, so strings.ToLower does not give the length.
+// PostgreSQL's lower() makes three bytes of a few letters of two, and five under Lithuanian rules.
+// Which letters depends on the database's collation, so strings.ToLower does not give the length.
 func longInLowerCase(value string) bool {
 	size := len(value)
 	if strings.ContainsFunc(value, func(letter rune) bool { return letter > unicode.MaxASCII }) {
-		size += size / 2
+		size += size * 3 / 2
 	}
 	return size > indexedBytes
 }

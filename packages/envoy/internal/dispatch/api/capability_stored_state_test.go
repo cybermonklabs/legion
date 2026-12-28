@@ -331,10 +331,11 @@ func TestAValueTooLongForAnIndexIsDecidedAtTheCall(t *testing.T) {
 		{name: "a long link", command: "dispatch_issue_update", class: person, targets: issue, policy: link(noise(6000)), want: atCall("INVALID_URL", http.StatusBadRequest)},
 		{name: "a longer link", command: "dispatch_issue_update", class: person, targets: issue, policy: link(noise(20_000)), want: atCall("INVALID_URL", http.StatusBadRequest)},
 		{name: "a link that grows past its index in lower case", command: "dispatch_issue_update", class: person, targets: issue, policy: link(growing(2400)), want: atCall("INVALID_URL", http.StatusBadRequest)},
-		{name: "a link that fits however much it grows", command: "dispatch_issue_update", class: person, targets: issue, policy: link(growing(1640)), want: wantAllowed()},
-		{name: "a link that grows under some collations alone", command: "dispatch_issue_update", class: person, targets: issue, policy: link(strings.Repeat("İ", 1000)), want: atCall("INVALID_URL", http.StatusOK)},
+		{name: "a link of 1,000 bytes, which fits however much it grows", command: "dispatch_issue_update", class: person, targets: issue, policy: link(growing(980)), want: wantAllowed()},
+		{name: "a link of 1,001 bytes that may grow", command: "dispatch_issue_update", class: person, targets: issue, policy: link(growing(981)), want: atCall("INVALID_URL", http.StatusOK)},
 		{name: "a reference that grows past its index in lower case", command: "dispatch_issue", class: person, policy: reference(growing(2400)), want: atCall("INVALID_ISSUE_REF", http.StatusBadRequest)},
-		{name: "a reference that fits however much it grows", command: "dispatch_issue", class: person, policy: reference(growing(1640)), want: wantAllowed()},
+		{name: "a reference of 1,000 bytes, which fits however much it grows", command: "dispatch_issue", class: person, policy: reference(growing(993)), want: wantAllowed()},
+		{name: "a reference of 1,001 bytes that may grow", command: "dispatch_issue", class: person, policy: reference(growing(994)), want: atCall("INVALID_ISSUE_REF", http.StatusCreated)},
 		{name: "a long reference that compresses", command: "dispatch_issue", class: person, policy: reference(strings.Repeat("matrix-", 900)), want: atCall("INVALID_ISSUE_REF", http.StatusCreated)},
 		{name: "a long reference", command: "dispatch_issue", class: person, policy: reference(noise(6000)), want: atCall("INVALID_ISSUE_REF", http.StatusBadRequest)},
 		{name: "a long path that spends a proof", command: "dispatch_send_to_agent", class: person, targets: session(noise(6000)), policy: message,
@@ -386,4 +387,32 @@ func TestAValueTooLongForAnIndexIsDecidedAtTheCall(t *testing.T) {
 			t.Errorf("an issue's message to a target of %d bytes answered %d %s, want %d %s", target.length, call.status, call.body, target.status, target.code)
 		}
 	}
+}
+
+// lower() makes five bytes of an Ì of two under Lithuanian rules, so an index by them refuses a link
+// of 1,666 bytes that an index by the test database's own rules holds.
+func TestALinkThatOutgrowsALithuanianIndexIsDecidedAtTheCall(t *testing.T) {
+	t.Parallel()
+	rig := newCapabilityRig(t, testServerOptions{})
+	for _, twin := range []*brokerTokenRig{rig.check, rig.call} {
+		seedExec(t, twin.database, "index the links by Lithuanian rules", `drop index issue_external_links_url_lower;
+			create index issue_external_links_url_lower on issue_external_links (lower(url collate "lt-x-icu"))`)
+	}
+	var link strings.Builder
+	link.WriteString("https://example.com/")
+	for pair := range 300 {
+		link.WriteString("-" + string(rune('a'+pair/26)) + string(rune('a'+pair%26)))
+	}
+	link.WriteString(strings.Repeat("Ì", 373))
+	person := rig.class(t, "person-broker")
+	const name = "a link that grows by Lithuanian rules"
+	want := matrixWant{verdict: "at-call", reason: "RULE_AT_CALL", code: "INVALID_URL", status: http.StatusBadRequest}
+	step := oneStep(t, name, rig.ask(t, person, "dispatch_issue_update", map[string]string{"issue": capabilityTitled},
+		map[string]any{"external_links": []any{link.String()}}).answer)
+	if step.Verdict != want.verdict || step.Reason != want.reason || step.Code != want.code {
+		t.Errorf("%s: the check answered %.400v, want %s", name, step, want)
+	}
+	call := commandRequest{method: http.MethodPatch, path: "/api/v2/issues/" + capabilityTitled,
+		body: map[string]any{"external_links": []any{map[string]any{"url": link.String()}}}}.serve(t, rig.call, person)
+	requireStepAsCall(t, name, step, call, want)
 }
