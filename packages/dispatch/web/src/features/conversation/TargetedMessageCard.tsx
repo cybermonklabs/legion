@@ -157,32 +157,48 @@ function takes(capabilities: readonly string[] | undefined, mode: MessageDeliver
   return capabilities?.includes(mode) !== false;
 }
 
+function otherModeLabel(mode: MessageDeliveryMode, again: boolean): string {
+  if (!again) return `Use ${MODE_LABELS[mode]} instead`;
+  return mode === "steer" ? "Send again" : `Send again as ${MODE_LABELS[mode]}`;
+}
+
+/**
+ * A button for each mode but `used`. Once the recipient has the post, another send is a second one,
+ * so the buttons say "Send again"; the state of an attempt a stop withdrew stays `sent`, and the
+ * recipient never ran it.
+ */
 export function OtherModes({
   capabilities,
   onRetry,
   retrying,
+  state,
   targetName,
   used,
   variant,
+  withdrawn,
 }: {
   capabilities: readonly string[] | undefined;
   onRetry: (delivery: MessageDeliveryMode) => void;
   retrying: boolean;
+  state: DeliveryAttemptState | undefined;
   targetName: AgentPart;
   used: MessageDeliveryMode;
   variant: ButtonVariant;
+  withdrawn: boolean;
 }): ReactNode {
+  const again = state === "sent" && !withdrawn;
   return DELIVERY_CAPABILITIES.filter((mode) => mode !== used).map((mode) => (
     <div key={mode}>
       <Button
         {...heldPress(retrying, () => onRetry(mode))}
+        aria-description={again ? "The agent may see this again." : undefined}
         pending={retrying}
         refused={
           takes(capabilities, mode) ? undefined : `${MODE_LABELS[mode]} is not supported here`
         }
         variant={variant}
       >
-        {`Use ${MODE_LABELS[mode]} instead`}
+        {otherModeLabel(mode, again)}
       </Button>
       {takes(capabilities, mode) ? null : (
         <p className={`mt-1 text-xs ${textMutedOnSurface}`}>
@@ -240,9 +256,11 @@ export function DeliveryRetry({
         capabilities={taken}
         onRetry={onRetry}
         retrying={retrying}
+        state={latest?.state}
         targetName={targetName}
         used={mode}
         variant="secondary"
+        withdrawn={latest?.withdrawnAt != null}
       />
     </div>
   );

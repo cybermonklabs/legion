@@ -2963,7 +2963,7 @@ test.each([
       const [worker, reviewer] = mentionRows(list);
       expect(worker?.text).toContain(`${RECEIPT_TIMEOUT_CAUSE} ${retryGuidance}`);
       expect(worker?.buttons).toEqual(["Retry", "Use Aside instead", "Use BTW instead"]);
-      expect(reviewer?.buttons).toEqual(["Use Aside instead", "Use Send instead"]);
+      expect(reviewer?.buttons).toEqual(["Send again as Aside", "Send again"]);
     } finally {
       view.unmount();
       stub.restore();

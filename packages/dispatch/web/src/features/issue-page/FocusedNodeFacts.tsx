@@ -475,9 +475,11 @@ function ItemControls({
                     capabilities={undefined}
                     onRetry={(mode) => retry.mutate({ delivery, mode })}
                     retrying={retry.isPending}
+                    state={delivery.state}
                     targetName={delivery.recipient}
                     used={delivery.mode}
                     variant="link"
+                    withdrawn={delivery.withdrawn}
                   />
                 ) : null}
               </li>
