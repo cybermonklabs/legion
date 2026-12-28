@@ -49,17 +49,36 @@ const (
 	KindMalformedQuery Kind = "a malformed query"
 	KindRefusedBody    Kind = "a refused body"
 	KindTwoRefusals    Kind = "a request two layers refuse"
+	KindOtherWriter    Kind = "a body that names another writer than its token's session"
+	KindLongText       Kind = "a text past its cap"
+	KindOddValue       Kind = "a body member's odd value"
+)
+
+// The kinds package api's recorder makes beside them.
+const (
+	KindCredential Kind = "a credential the caller record holds no answer to"
+	KindRefusal    Kind = "a refusal the route declares"
+)
+
+// The states of what a request names in which the recorder sends a route's valid request, each a
+// Detail of KindRefusal.
+const (
+	StateDeletedDocument = "a deleted document"
+	StateSharedPrefix    = "an id that two records begin with"
+	StateDeletedPost     = "a deleted comment or message"
+	StateClosedIssue     = "a closed issue"
 )
 
 // DeclaredKinds are the kinds Generate makes for each route or names with the reason it cannot.
 var DeclaredKinds = []Kind{KindSession, KindUnknownKey, KindUnknownMember, KindMissingMember, KindMissingRecord, KindPastLimit,
 	KindKeyRepeated, KindKeyReused, KindKeyInvalid, KindOptionalKey, KindSort, KindRepeatedKey, KindUnstorable, KindNoItem, KindPastTime, KindHeader, KindStale, KindMalformedQuery,
-	KindRefusedBody, KindTwoRefusals}
+	KindRefusedBody, KindTwoRefusals, KindOtherWriter, KindLongText, KindOddValue}
 
 // The callers a generated request is sent as in place of the one its route admits, as package api's
 // callers name them.
 const (
 	CallerNone         = "none"
+	CallerSession      = "session-own"
 	CallerElsewhere    = "session-elsewhere"
 	CallerReadOnly     = "read-only"
 	CallerOtherSession = "session-other"
@@ -84,6 +103,8 @@ const (
 	buildHeader      = "Dispatch-Web-Build"
 	deleteCount      = "delete_count"
 	timeSample       = "2026-12-01T00:00:00Z"
+	// longText is more characters than any one text's cap.
+	longText = 70_000
 )
 
 // BodyKind is the form a route takes its body in.
@@ -137,6 +158,9 @@ type Member struct {
 	Required bool
 	List     bool
 	Object   *Object
+	// Type is what a member that is no Object holds, or what each of its list holds: integer, boolean,
+	// or string for a text and for all else.
+	Type string
 }
 
 // Template is a route's valid request, of which a generated request changes one place.
@@ -280,6 +304,9 @@ func objectOf(typ reflect.Type, within []reflect.Type) *Object {
 			of, member.List = of.Elem(), true
 		}
 		member.Object = objectOf(of, within)
+		if member.Object == nil {
+			member.Type, _ = scalarOf(of)
+		}
 		object.Members = append(object.Members, member)
 	}
 	return object
@@ -306,6 +333,9 @@ func Generate(of Declared, valid Template, answered Answer) ([]Variant, []Unmade
 	g.stale()
 	g.undecoded()
 	g.twoRefusals()
+	g.otherWriter()
+	g.longText()
+	g.oddValues()
 	return g.variants, g.unmade
 }
 
@@ -351,6 +381,7 @@ var unknownKey = setKey(undeclaredName, "1")
 
 func (g *generator) query() {
 	g.add(KindSession, "", setKey("session", generatedSession))
+	g.addAs(KindSession, "another session's", CallerSession, setKey("session", generatedSession))
 	g.add(KindUnknownKey, "", unknownKey)
 	g.add(KindUnstorable, "a NUL character", setKey("session", "\x00"))
 	g.add(KindUnstorable, "text that is no UTF-8", setKey("session", "\xff"))
@@ -735,7 +766,7 @@ func (g *generator) body() {
 	switch {
 	case noBody != "":
 		g.cannot(KindUnknownMember, "", noBody)
-		if g.of.Body == BodyBytes {
+		if g.of.Body == BodyBytes || !g.reads() {
 			g.add(KindPastLimit, "", g.pastLimit())
 		} else {
 			g.cannot(KindPastLimit, "", noBody)
@@ -961,7 +992,11 @@ func (g *generator) undecoded() {
 		g.pastEachCheck(KindMalformedQuery, malformedQuery)
 	}
 	if g.of.Body == BodyNone {
-		g.cannot(KindRefusedBody, "", "it takes no body")
+		if g.reads() {
+			g.cannot(KindRefusedBody, "", "it takes no body")
+		} else {
+			g.add(KindRefusedBody, "a body where it takes none", unknownMemberAt(nil))
+		}
 		return
 	}
 	g.add(KindRefusedBody, "", refusedBody)
@@ -1005,4 +1040,94 @@ func (g *generator) twoRefusals() {
 	}
 	g.addAs(kind, "a refused body with another session's token", CallerOtherSession, refusedBody)
 	g.addAs(kind, "a refused body from a caller who may not see what the path names", CallerOutsider, refusedBody)
+}
+
+func (g *generator) otherWriter() {
+	if isForm(g.valid) || !slices.ContainsFunc(g.members(), func(member Member) bool { return member.Name == "actor" }) {
+		g.cannot(KindOtherWriter, "", "it declares no actor in a JSON body")
+		return
+	}
+	named := func(kind, id string) func(Template) Template {
+		return withBody(func(body map[string]any) { body["actor"] = map[string]any{"kind": kind, "id": id} })
+	}
+	g.addAs(KindOtherWriter, "another session", CallerSession, named("session", generatedSession))
+	g.addAs(KindOtherWriter, "a person", CallerSession, named("user", "alice"))
+}
+
+// longText makes the longest text at the top level of the valid body longer than any text's cap.
+func (g *generator) longText() {
+	longest := ""
+	body, err := decodeObject(g.valid.Body)
+	if err == nil && g.of.Body != BodyNone && !isForm(g.valid) {
+		for _, name := range slices.Sorted(maps.Keys(body)) {
+			text, isText := body[name].(string)
+			if held, _ := body[longest].(string); isText && len(text) > len(held) {
+				longest = name
+			}
+		}
+	}
+	if longest == "" {
+		g.cannot(KindLongText, "", "its valid body holds no text at its top level")
+		return
+	}
+	g.add(KindLongText, "/"+longest, func(valid Template) Template {
+		body, err := decodeObject(valid.Body)
+		if err != nil {
+			return valid
+		}
+		const end = "\u0001"
+		text, _ := body[longest].(string)
+		body[longest] = text + end
+		marked, escaped := encode(body), encode(end)
+		escaped = escaped[1 : len(escaped)-1]
+		at := bytes.LastIndex(marked, escaped)
+		valid.Body, valid.Type = slices.Concat(marked[:at], marked[at+len(escaped):]), jsonType
+		valid.Pad = &Pad{At: at, Count: longText / int64(len(" word")), Filler: " word"}
+		return valid
+	})
+}
+
+// oddValues gives each member of the valid body's declared objects a value of its type that few rules
+// admit: a text a blank one and one of two words, as no key, id, date or listed name is; a number -1; a
+// list one such item; an object no member.
+func (g *generator) oddValues() {
+	const why = "it declares no member of a JSON body"
+	body, err := decodeObject(g.valid.Body)
+	if err != nil || g.of.Body == BodyNone || isForm(g.valid) || len(g.members()) == 0 {
+		g.cannot(KindOddValue, "", why)
+		return
+	}
+	for _, at := range placesOf(g.of.Members, body, true, nil) {
+		if !at.held {
+			continue
+		}
+		for _, member := range at.object.Members {
+			for _, odd := range oddOf(member) {
+				said := string(encode(odd))
+				g.add(KindOddValue, at.pointer()+"/"+member.Name+" "+said, withBody(func(body map[string]any) {
+					objectAt(body, at.steps)[member.Name] = odd
+				}))
+			}
+		}
+	}
+}
+
+func oddOf(member Member) []any {
+	var odd []any
+	switch {
+	case member.Object != nil:
+		odd = []any{map[string]any{}}
+	case member.Type == "integer":
+		odd = []any{json.Number("-1")}
+	case member.Type == "boolean":
+		return nil
+	case member.List:
+		odd = []any{"zz none"}
+	default:
+		return []any{" ", "zz none"}
+	}
+	if member.List {
+		return []any{odd}
+	}
+	return odd
 }

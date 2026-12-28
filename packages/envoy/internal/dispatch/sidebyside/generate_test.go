@@ -181,8 +181,8 @@ func TestTheQueryIsVariedKeyByKey(t *testing.T) {
 	of, valid := readRoute(), readTemplate()
 	const at = "/api/v1/projects/TOUR/threads?"
 	answered := Answer{Status: http.StatusOK}
-	holdTargets(t, KindSession, made(t, of, valid, answered, KindSession), map[string]string{
-		"": at + "open=true&project=TOUR&session=ses_side_by_side_0001"})
+	const named = at + "open=true&project=TOUR&session=ses_side_by_side_0001"
+	holdTargets(t, KindSession, made(t, of, valid, answered, KindSession), map[string]string{"": named, "another session's as " + CallerSession: named})
 	holdTargets(t, KindUnknownKey, made(t, of, valid, answered, KindUnknownKey), map[string]string{
 		"": at + "open=true&project=TOUR&zz_undeclared=1"})
 	holdTargets(t, KindOptionalKey, made(t, of, valid, answered, KindOptionalKey), map[string]string{
@@ -474,6 +474,106 @@ func TestTextReadBeforeADeleteIsSentAsEachCallerItIsToldApartBy(t *testing.T) {
 	fields, _ := readForm(t, made(t, of, form, Answer{}, KindStale)["from an earlier page"])
 	if fields["delete_count"] != "1" || fields["name"] != "notes.md" {
 		t.Errorf("the form holds %v, want its own fields at one delete", fields)
+	}
+}
+
+// A body that names its writer is sent naming two others than the session whose token it goes with, and
+// a request of every route names another session than its token's.
+func TestARequestNamesAnotherWriterThanItsToken(t *testing.T) {
+	t.Parallel()
+	got := made(t, writeRoute(), writeTemplate(), Answer{}, KindOtherWriter)
+	for name, want := range map[string]string{
+		"another session as " + CallerSession: `{"id":"` + generatedSession + `","kind":"session"}`,
+		"a person as " + CallerSession:        `{"id":"alice","kind":"user"}`,
+	} {
+		var body map[string]json.RawMessage
+		if err := json.Unmarshal(got[name].Body, &body); err != nil || string(body["actor"]) != want || string(body["body"]) != `"Which way?"` {
+			t.Errorf("%q sends %s (%v), want the valid body with the actor %s", name, got[name].Body, err, want)
+		}
+	}
+	if named := made(t, readRoute(), readTemplate(), Answer{}, KindSession)["another session's as "+CallerSession]; !strings.Contains(named.Target, "session="+generatedSession) {
+		t.Errorf("a session's read names %q, want another session", named.Target)
+	}
+}
+
+// The longest text of a valid body is sent past every cap a text has, short of the body's limit: the
+// record keeps the short body.
+func TestATextIsSentPastItsCap(t *testing.T) {
+	t.Parallel()
+	valid := writeTemplate()
+	valid.Body = []byte(`{"title":"One","body":"Which way?","actor":{"kind":"session","id":"a-longer-text-than-the-body"}}`)
+	got := made(t, writeRoute(), valid, Answer{}, KindLongText)["/body"]
+	if len(got.Body) > 200 || got.Pad == nil {
+		t.Fatalf("the record holds %d bytes and the pad %v, want the short body and a pad", len(got.Body), got.Pad)
+	}
+	var body struct {
+		Title, Body string
+		Actor       actorBody
+	}
+	if err := json.Unmarshal(got.Pad.Of(got.Body), &body); err != nil {
+		t.Fatalf("the long body is no JSON: %v", err)
+	}
+	if body.Title != "One" || body.Actor.ID != "a-longer-text-than-the-body" || len(body.Body) <= 65_536 || !strings.HasPrefix(body.Body, "Which way?") {
+		t.Errorf("the long body holds the title %q, the actor %q and %d characters of text, want its text alone made long", body.Title, body.Actor.ID, len(body.Body))
+	}
+}
+
+// Each member of the valid body is given a value of its own type that few rules admit, one at a time.
+func TestEachBodyMemberIsGivenAnOddValue(t *testing.T) {
+	t.Parallel()
+	of := writeRoute()
+	of.Members = ObjectOf(reflect.TypeFor[struct {
+		Title  string     `json:"title"`
+		Rank   int        `json:"rank"`
+		Draft  bool       `json:"draft"`
+		Labels []string   `json:"labels"`
+		Edits  []editBody `json:"edits"`
+		Actor  *actorBody `json:"actor"`
+		Anchor anchorBody `json:"anchor"`
+	}]())
+	valid := writeTemplate()
+	valid.Body = []byte(`{"title":"One","actor":{"kind":"session","id":"ses_1"}}`)
+	got := made(t, of, valid, Answer{}, KindOddValue)
+	for name, want := range map[string]string{
+		`/title " "`:            `{"actor":{"id":"ses_1","kind":"session"},"title":" "}`,
+		`/title "zz none"`:      `{"actor":{"id":"ses_1","kind":"session"},"title":"zz none"}`,
+		`/rank -1`:              `{"actor":{"id":"ses_1","kind":"session"},"rank":-1,"title":"One"}`,
+		`/labels ["zz none"]`:   `{"actor":{"id":"ses_1","kind":"session"},"labels":["zz none"],"title":"One"}`,
+		`/edits [{}]`:           `{"actor":{"id":"ses_1","kind":"session"},"edits":[{}],"title":"One"}`,
+		`/actor {}`:             `{"actor":{},"title":"One"}`,
+		`/actor/kind " "`:       `{"actor":{"id":"ses_1","kind":" "},"title":"One"}`,
+		`/actor/kind "zz none"`: `{"actor":{"id":"ses_1","kind":"zz none"},"title":"One"}`,
+		`/actor/id " "`:         `{"actor":{"id":" ","kind":"session"},"title":"One"}`,
+		`/actor/id "zz none"`:   `{"actor":{"id":"zz none","kind":"session"},"title":"One"}`,
+		`/anchor {}`:            `{"actor":{"id":"ses_1","kind":"session"},"anchor":{},"title":"One"}`,
+	} {
+		if string(got[name].Body) != want {
+			t.Errorf("%s sends %s, want %s", name, got[name].Body, want)
+		}
+	}
+	if len(got) != 11 {
+		t.Errorf("the odd values are %q, want 11 with none of a boolean and none inside the anchor the body lacks", names(got))
+	}
+}
+
+// A write that takes no body is sent one, and one past the limit it would hold a body to. A read is sent
+// none.
+func TestAWriteThatTakesNoBodyIsSentOne(t *testing.T) {
+	t.Parallel()
+	of := writeRoute()
+	of.Body, of.Members, of.Keyed = BodyNone, nil, false
+	valid := Template{Method: http.MethodDelete, Target: writeTemplate().Target}
+	if got := made(t, of, valid, Answer{}, KindRefusedBody)["a body where it takes none"]; !json.Valid(got.Body) || got.Type != "application/json" {
+		t.Errorf("the write is sent %q of the type %q, want a JSON body", got.Body, got.Type)
+	}
+	if got := made(t, of, valid, Answer{}, KindPastLimit)[""]; int64(len(got.Pad.Of(got.Body))) <= of.BodyLimit {
+		t.Errorf("the write's long body holds %d bytes, want more than its limit", len(got.Pad.Of(got.Body)))
+	}
+	valid.Method = http.MethodGet
+	for _, kind := range []Kind{KindRefusedBody, KindPastLimit} {
+		if got := made(t, of, valid, Answer{}, kind); len(got) != 0 {
+			t.Errorf("a read is sent %q of the kind %q, want none", names(got), kind)
+		}
 	}
 }
 

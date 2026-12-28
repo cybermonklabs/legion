@@ -182,6 +182,7 @@ func recordSideBySideWorld(t *testing.T, dir string, building sideBySideWorld, s
 			note("%s step %s", route, step.Name)
 			if !t.Run(name+": "+step.name(), func(t *testing.T) {
 				rec.drive(t, route, step.Name, step.Method != http.MethodGet)
+				world.stopQueuedRuns(t)
 				rec.sendStep(t, world.tour, step)
 			}) {
 				record.Unbuilt = append(record.Unbuilt, sidebyside.Unbuilt{World: name, Mount: route, Step: step.Name,
@@ -541,7 +542,7 @@ func (tee *sideBySideTee) Unwrap() http.ResponseWriter { return tee.ResponseWrit
 func (rec *sideBySideRecording) callers(t *testing.T, w *callerWorld, mount callerMount, request callerRequest) map[string]sidebyside.Answer {
 	t.Helper()
 	answers := map[string]sidebyside.Answer{}
-	build := request(t, w, mount)
+	build := w.builds(request(t, w, mount))
 	var built callerBuilt
 	untouched := false
 	for _, kind := range capturedCallers {

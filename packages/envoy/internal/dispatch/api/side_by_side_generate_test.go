@@ -3,20 +3,16 @@ package api
 import (
 	"bytes"
 	"cmp"
-	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
-	"net/url"
 	"reflect"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -26,11 +22,6 @@ import (
 )
 
 const callerSessionOfPerson = "session-person"
-
-const (
-	kindCredential sidebyside.Kind = "a credential the caller record holds no answer to"
-	kindRefusal    sidebyside.Kind = "a refusal the route declares"
-)
 
 // sideBySideCallers are the credentials the generated requests present that capturedCallers does
 // not hold, each only to the mounts of its only.
@@ -307,7 +298,7 @@ func (rec *sideBySideRecording) generate(t *testing.T, w *callerWorld, mount cal
 			Reason: cmp.Or(callerUnadmitted[mount.name()], "the recorder answered no caller's valid request 2xx")})
 	}
 	valid := admittedCaller{kind: sideBySideCaller(t, id), answer: answers[id]}
-	build := request(t, w, mount)
+	build := w.builds(request(t, w, mount))
 	var built callerBuilt
 	spent := true
 	send := func(variant sidebyside.Variant) {
@@ -351,76 +342,20 @@ func (rec *sideBySideRecording) generate(t *testing.T, w *callerWorld, mount cal
 	}
 	for _, kind := range sideBySideCallers() {
 		if kind.only == nil || slices.Contains(kind.only, mount.name()) {
-			send(sidebyside.Variant{Kind: kindCredential, Detail: kind.what, As: kind.id, Make: func(valid sidebyside.Template) sidebyside.Template { return valid }})
+			send(sidebyside.Variant{Kind: sidebyside.KindCredential, Detail: kind.what, As: kind.id, Make: func(valid sidebyside.Template) sidebyside.Template { return valid }})
 		}
 	}
-	if spent {
-		rec.deletedDocument(t, w, mount, valid.kind, build)
-	} else {
-		rec.deletedDocument(t, w, mount, valid.kind, func(*testing.T) callerBuilt { return built })
-	}
-}
-
-// deletedDocument sends the mount's valid request for a document that its Setup makes beside the one
-// the request of target names and marks deleted, on a mount whose path names a document. No route of
-// this build marks one: its delete removes only a document that holds nothing (markDeleted).
-func (rec *sideBySideRecording) deletedDocument(t *testing.T, w *callerWorld, mount callerMount, as capturedCaller, target func(t *testing.T) callerBuilt) {
-	t.Helper()
-	const detail = "a deleted document"
-	ofNone := sidebyside.Unmade{Kind: kindRefusal, Detail: detail, Reason: "its path names no document of an issue or a project"}
-	if !strings.Contains(mount.pattern, "/artifacts/{") {
-		rec.cannot(mount.name(), ofNone)
-		return
-	}
-	rec.kind, rec.detail = kindRefusal, detail
-	rec.setup(as.id)
-	built := target(t)
-	named := mount.pathValues(built.send.target)
-	owner := ""
-	switch {
-	case strings.Contains(mount.pattern, "/issues/{key}/artifacts/{slug}"):
-		owner = "/api/v1/issues/" + named["key"]
-	case strings.Contains(mount.pattern, "/projects/{key}/artifacts/{slug}"):
-		owner = "/api/v1/projects/" + named["key"]
-	case strings.Contains(mount.pattern, "/artifacts/{id}"):
-		var issue, project *string
-		if err := w.database.Pool.QueryRow(context.Background(), `select issue_key, project_key from artifacts where id::text = $1`, named["id"]).Scan(&issue, &project); err != nil {
-			t.Fatalf("read whose document %s is: %v", named["id"], err)
+	target := func(t *testing.T) callerBuilt {
+		if spent {
+			built, spent = build(t), false
 		}
-		switch {
-		case issue != nil:
-			owner = "/api/v1/issues/" + *issue
-		case project != nil:
-			owner = "/api/v1/projects/" + *project
+		return built
+	}
+	for _, state := range sideBySideStates {
+		if rec.inState(t, w, mount, valid.kind, state, target) {
+			spent = true
 		}
 	}
-	if owner == "" {
-		rec.cannot(mount.name(), ofNone)
-		return
-	}
-	created := dispatchRequest(t, w.handler, http.MethodPost, owner+"/artifacts", map[string]string{
-		"name": "deleted-" + uuid.NewString()[:8] + ".md", "content": "# A document the run deletes\n\nIts one passage.\n",
-	}, "alice")
-	if created.Code != http.StatusCreated {
-		t.Fatalf("make a document of %s to delete: status=%d body=%s", owner, created.Code, cutBody(created.Body.String()))
-	}
-	document := decodeBody[struct {
-		Artifact model.Artifact `json:"artifact"`
-	}](t, created).Artifact
-	awaitSettled(t, w.database, document.ID)
-	markDeleted(t, w.database, document.ID, 1)
-	named["id"], named["slug"] = document.ID, document.Slug
-	_, query, _ := strings.Cut(built.send.target, "?")
-	asked, err := url.ParseQuery(query)
-	if err != nil {
-		t.Fatalf("read the query of %s: %v", built.send.target, err)
-	}
-	built.send = built.send.rekeyed()
-	built.send.target = callerFilled(t, mount.pattern, named, asked)
-	selected, bound := w.forCaller(t, mount, as)
-	presented := as.present(t, selected, built.send, built.target)
-	rec.sends(as.id)
-	selected.send(t, bound, presented)
 }
 
 // recordRefusals sends, of each route whose steps the recorder tours, the requests tourRefusals makes.
@@ -432,7 +367,7 @@ func (rec *sideBySideRecording) recordRefusals(t *testing.T, tour *routeTour, st
 		step := steps[route][0]
 		for _, refusal := range tourRefusals[route] {
 			if step.SetupIsolated != nil {
-				rec.cannot(route, sidebyside.Unmade{Kind: kindRefusal, Detail: refusal.Name, Reason: "its step sets up a tour of its own, whose world the run does not serve"})
+				rec.cannot(route, sidebyside.Unmade{Kind: sidebyside.KindRefusal, Detail: refusal.Name, Reason: "its step sets up a tour of its own, whose world the run does not serve"})
 				continue
 			}
 			note("%s refusal %s", route, refusal.Name)
@@ -440,7 +375,7 @@ func (rec *sideBySideRecording) recordRefusals(t *testing.T, tour *routeTour, st
 				rec.drive(t, route, step.Name, step.Method != http.MethodGet)
 				rec.refusal(t, tour, route, step, refusal)
 			}) {
-				rec.cannot(route, sidebyside.Unmade{Kind: kindRefusal, Detail: refusal.Name, Reason: "its Setup failed: the recorder's log names the failure"})
+				rec.cannot(route, sidebyside.Unmade{Kind: sidebyside.KindRefusal, Detail: refusal.Name, Reason: "its Setup failed: the recorder's log names the failure"})
 			}
 			rec.end(t)
 		}
@@ -451,14 +386,14 @@ func (rec *sideBySideRecording) recordRefusals(t *testing.T, tour *routeTour, st
 // refusal it is made for.
 func (rec *sideBySideRecording) refusal(t *testing.T, tour *routeTour, route string, step tourStep, refusal tourRefusal) {
 	t.Helper()
-	rec.kind, rec.detail = kindRefusal, refusal.Name
+	rec.kind, rec.detail = sidebyside.KindRefusal, refusal.Name
 	mounted := tour.stepRoute(t, step)
 	rec.setup("")
 	request := refusal.Change(t, tour, step.Setup(t, tour))
 	rec.sends(tourCallerName(request.As))
 	response := tour.send(t, mounted, request, "")
 	if code, _ := refusalOf(t, response); code != refusal.Code.Name() || response.Code != refusal.Code.Status() {
-		rec.cannot(route, sidebyside.Unmade{Kind: kindRefusal, Detail: refusal.Name, Reason: fmt.Sprintf("the recorder answered it %d %s, not %d %s, on the world whose projects are public",
+		rec.cannot(route, sidebyside.Unmade{Kind: sidebyside.KindRefusal, Detail: refusal.Name, Reason: fmt.Sprintf("the recorder answered it %d %s, not %d %s, on the world whose projects are public",
 			response.Code, code, refusal.Code.Status(), refusal.Code.Name())})
 	}
 }
@@ -550,7 +485,8 @@ func TestTheGeneratorReadsEachRoutesDeclaration(t *testing.T) {
 
 // The recorder sends, of a write and of a read, a request of every kind its declaration gives, and
 // each gets the answer its kind is for: a repeated key the first answer again, a key with another
-// body a refusal, a key a refused body named the valid request's own answer, a deleted document 410.
+// body a refusal, a key a refused body named the valid request's own answer, a deleted document 410, and
+// a target in another state that a refusal answers that refusal.
 func TestTheRecorderSendsEachKindOfRequestARouteDeclares(t *testing.T) {
 	t.Parallel()
 	service, iap := newServiceTokenIssuer(t), newCallerIAP(t)
@@ -564,7 +500,8 @@ func TestTheRecorderSendsEachKindOfRequestARouteDeclares(t *testing.T) {
 		return lines
 	}
 	const edits, asks, comments = "POST /api/v2/artifacts/{id}/edits", "POST /api/v1/issues/{key}/asks", "GET /api/v2/issues/{key}/comments"
-	lines := generated(newCallerWrites(t, callerServer{}, service, iap, callerQuiet), edits, asks)
+	const comment, runs = "PATCH /api/v2/comments/{id}", "POST /api/v2/going-runs"
+	lines := generated(newCallerWrites(t, callerServer{}, service, iap, callerQuiet), edits, asks, comment, runs)
 	lines = append(lines, generated(newCallerReads(t, callerServer{}, service, iap, callerQuiet), comments)...)
 	statuses := map[string][]int{}
 	kinds := map[string]map[sidebyside.Kind]bool{}
@@ -584,8 +521,13 @@ func TestTheRecorderSendsEachKindOfRequestARouteDeclares(t *testing.T) {
 			kinds[missing.Mount][missing.Kind] = true
 		}
 	}
-	for _, mount := range []string{edits, asks, comments} {
-		for _, kind := range append(slices.Clone(sidebyside.DeclaredKinds), sidebyside.KindCaller, kindCredential, kindRefusal) {
+	for _, line := range lines {
+		if line.Sent() && line.Answer.Status == http.StatusTooManyRequests {
+			t.Errorf("%s: %s %s is answered 429, want no run left queued by the requests before", line.Mount, line.Method, line.Target)
+		}
+	}
+	for _, mount := range []string{edits, asks, comments, comment, runs} {
+		for _, kind := range append(slices.Clone(sidebyside.DeclaredKinds), sidebyside.KindCaller, sidebyside.KindCredential, sidebyside.KindRefusal) {
 			if !kinds[mount][kind] {
 				t.Errorf("%s: the recorder sent no request of the kind %q and named no reason", mount, kind)
 			}
@@ -600,7 +542,12 @@ func TestTheRecorderSendsEachKindOfRequestARouteDeclares(t *testing.T) {
 		edits + ": " + string(sidebyside.KindPastLimit) + ": ":                                                    http.StatusRequestEntityTooLarge,
 		edits + ": " + string(sidebyside.KindTwoRefusals) + ": a refused body with an Idempotency-Key":            http.StatusBadRequest,
 		edits + ": " + string(sidebyside.KindTwoRefusals) + ": the valid body under the key a refused body named": http.StatusOK,
-		edits + ": " + string(kindRefusal) + ": a deleted document":                                               http.StatusGone,
+		edits + ": " + string(sidebyside.KindRefusal) + ": " + sidebyside.StateDeletedDocument:                    http.StatusGone,
+		edits + ": " + string(sidebyside.KindRefusal) + ": " + sidebyside.StateSharedPrefix:                       http.StatusConflict,
+		edits + ": " + string(sidebyside.KindRefusal) + ": " + sidebyside.StateClosedIssue:                        http.StatusConflict,
+		edits + ": " + string(sidebyside.KindStale) + ": from an earlier page":                                    http.StatusConflict,
+		comment + ": " + string(sidebyside.KindRefusal) + ": " + sidebyside.StateSharedPrefix:                     http.StatusConflict,
+		comment + ": " + string(sidebyside.KindRefusal) + ": " + sidebyside.StateDeletedPost:                      http.StatusConflict,
 		comments + ": " + string(sidebyside.KindHeader) + ": If-None-Match, matching":                             http.StatusNotModified,
 		comments + ": " + string(sidebyside.KindHeader) + ": If-None-Match, stale":                                http.StatusOK,
 		asks + ": " + string(sidebyside.KindMissingRecord) + ": {key}":                                            http.StatusNotFound,

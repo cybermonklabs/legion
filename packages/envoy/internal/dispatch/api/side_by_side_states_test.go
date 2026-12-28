@@ -1,0 +1,246 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/url"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
+)
+
+// recordKinds are the tables whose rows a path names by {id} after the collection's name, and that a
+// caller may name by the start of an id.
+var recordKinds = []string{"artifacts", "asks", "comments", "messages"}
+
+// recordKind is the table of the record the pattern names by {id}, or "".
+func recordKind(pattern string) string {
+	at := slices.IndexFunc(recordKinds, func(table string) bool { return strings.Contains(pattern, "/"+table+"/{id}") })
+	if at < 0 {
+		return ""
+	}
+	return recordKinds[at]
+}
+
+// sideBySideState is a state of what a request names that a refusal answers. ready puts the target of a
+// valid request in it, or in its place a record made for it, and answers the request that names it, or
+// why the target cannot be in the state. undone gives back what a later request would else read.
+type sideBySideState struct {
+	name string
+	// needs is why a mount has no request in the state, or "".
+	needs func(mount callerMount) string
+	ready func(t *testing.T, w *callerWorld, mount callerMount, built callerBuilt) (named callerBuilt, refused string, undone func(t *testing.T))
+}
+
+var sideBySideStates = []sideBySideState{
+	{name: sidebyside.StateDeletedDocument, ready: deletedDocument, needs: func(mount callerMount) string {
+		if !strings.Contains(mount.pattern, "/artifacts/{") {
+			return noDocument
+		}
+		return ""
+	}},
+	{name: sidebyside.StateSharedPrefix, ready: twinRecord, needs: func(mount callerMount) string {
+		if recordKind(mount.pattern) == "" {
+			return "its path names no document, ask, comment or message by its id"
+		}
+		return ""
+	}},
+	{name: sidebyside.StateDeletedPost, ready: deletedPost, needs: func(mount callerMount) string {
+		switch kind := recordKind(mount.pattern); {
+		case kind != "comments" && kind != "messages":
+			return "its path names no comment or message"
+		case !mount.writes():
+			return "a read's comment or message is the seed's, which later reads name"
+		}
+		return ""
+	}},
+	{name: sidebyside.StateClosedIssue, ready: closedIssue, needs: func(mount callerMount) string {
+		switch {
+		case !strings.Contains(mount.pattern, "/issues/{key}") && recordKind(mount.pattern) == "":
+			return "its path names no issue and no record of one"
+		case !mount.writes():
+			return "a read answers a closed issue's rows, and closing the seed's would change every later read"
+		}
+		return ""
+	}},
+}
+
+// inState sends the mount's valid request for a target in the state, and answers whether the target is
+// spent.
+func (rec *sideBySideRecording) inState(t *testing.T, w *callerWorld, mount callerMount, as capturedCaller, state sideBySideState, target func(t *testing.T) callerBuilt) bool {
+	t.Helper()
+	if why := state.needs(mount); why != "" {
+		rec.cannot(mount.name(), sidebyside.Unmade{Kind: sidebyside.KindRefusal, Detail: state.name, Reason: why})
+		return false
+	}
+	rec.kind, rec.detail = sidebyside.KindRefusal, state.name
+	rec.setup(as.id)
+	named, refused, undone := state.ready(t, w, mount, target(t))
+	if refused != "" {
+		rec.cannot(mount.name(), sidebyside.Unmade{Kind: sidebyside.KindRefusal, Detail: state.name, Reason: refused})
+		return mount.writes()
+	}
+	named.send = named.send.rekeyed()
+	selected, bound := w.forCaller(t, mount, as)
+	presented := as.present(t, selected, named.send, named.target)
+	rec.sends(as.id)
+	selected.send(t, bound, presented)
+	if undone != nil {
+		undone(t)
+	}
+	return mount.writes()
+}
+
+// stopQueuedRuns stops each command-bar run that the requests before left queued: no world runs one, and
+// a person may queue only so many.
+func (w *callerWorld) stopQueuedRuns(t *testing.T) {
+	t.Helper()
+	if w.tour == nil {
+		return
+	}
+	for _, run := range w.strings(t, `select id::text from going_runs where author_login = 'alice' and state = 'queued' order by created_at, id`) {
+		stopped := w.tour.send(t, w.tour.requireMounted(t, http.MethodPut, "/going-runs/{id}/state"),
+			tourRequest{Path: map[string]string{"id": run}, Body: map[string]string{"state": "stopped"}, As: tourBearer(w.tour.personToken)}, "")
+		if stopped.Code != http.StatusOK {
+			t.Fatalf("stop the queued run %s: %d %s", run, stopped.Code, cutBody(stopped.Body.String()))
+		}
+	}
+}
+
+// builds is the mount's drive once no run is left queued.
+func (w *callerWorld) builds(build func(t *testing.T) callerBuilt) func(t *testing.T) callerBuilt {
+	return func(t *testing.T) callerBuilt {
+		t.Helper()
+		w.stopQueuedRuns(t)
+		return build(t)
+	}
+}
+
+// renamed is the request with other values in its path.
+func renamed(t *testing.T, mount callerMount, built callerBuilt, change func(named map[string]string)) callerBuilt {
+	t.Helper()
+	named := mount.pathValues(built.send.target)
+	change(named)
+	_, query, _ := strings.Cut(built.send.target, "?")
+	asked, err := url.ParseQuery(query)
+	if err != nil {
+		t.Fatalf("read the query of %s: %v", built.send.target, err)
+	}
+	built.send.target = callerFilled(t, mount.pattern, named, asked)
+	return built
+}
+
+const noDocument = "its path names no document of an issue or a project"
+
+// deletedDocument makes a document beside the one the request names, in its issue or its project, and
+// marks it deleted. No route of this build marks one: its delete removes only a document that holds
+// nothing (markDeleted).
+func deletedDocument(t *testing.T, w *callerWorld, mount callerMount, built callerBuilt) (callerBuilt, string, func(*testing.T)) {
+	t.Helper()
+	named := mount.pathValues(built.send.target)
+	owner := ""
+	switch {
+	case strings.Contains(mount.pattern, "/issues/{key}/artifacts/{slug}"):
+		owner = "/api/v1/issues/" + named["key"]
+	case strings.Contains(mount.pattern, "/projects/{key}/artifacts/{slug}"):
+		owner = "/api/v1/projects/" + named["key"]
+	case strings.Contains(mount.pattern, "/artifacts/{id}"):
+		var issue, project *string
+		if err := w.database.Pool.QueryRow(context.Background(), `select issue_key, project_key from artifacts where id::text = $1`, named["id"]).Scan(&issue, &project); err != nil {
+			t.Fatalf("read whose document %s is: %v", named["id"], err)
+		}
+		switch {
+		case issue != nil:
+			owner = "/api/v1/issues/" + *issue
+		case project != nil:
+			owner = "/api/v1/projects/" + *project
+		}
+	}
+	if owner == "" {
+		return built, noDocument, nil
+	}
+	created := dispatchRequest(t, w.handler, http.MethodPost, owner+"/artifacts", map[string]string{
+		"name": "deleted-" + uuid.NewString()[:8] + ".md", "content": "# A document the run deletes\n\nIts one passage.\n",
+	}, "alice")
+	if created.Code != http.StatusCreated {
+		t.Fatalf("make a document of %s to delete: status=%d body=%s", owner, created.Code, cutBody(created.Body.String()))
+	}
+	document := decodeBody[struct {
+		Artifact model.Artifact `json:"artifact"`
+	}](t, created).Artifact
+	awaitSettled(t, w.database, document.ID)
+	markDeleted(t, w.database, document.ID, 1)
+	return renamed(t, mount, built, func(named map[string]string) { named["id"], named["slug"] = document.ID, document.Slug }), "", nil
+}
+
+// twinRecord writes a second record whose id begins as the target's does, and names both by the
+// beginning they share.
+func twinRecord(t *testing.T, w *callerWorld, mount callerMount, built callerBuilt) (callerBuilt, string, func(*testing.T)) {
+	t.Helper()
+	table, id := recordKind(mount.pattern), mount.pathValues(built.send.target)["id"]
+	if _, err := uuid.Parse(id); err != nil {
+		return built, "its valid request names its record by no id", nil
+	}
+	const shared = 8
+	twin := id[:shared] + uuid.NewString()[shared:]
+	change := map[string]any{"id": twin}
+	switch table {
+	case "artifacts":
+		change["slug"], change["name"], change["is_primary"] = "twin-"+twin, "twin-"+twin+".md", false
+		change["role"], change["ref_key"] = nil, nil
+	case "asks":
+		change["block_id"], change["block_artifact_id"] = nil, nil
+	}
+	changed, err := json.Marshal(change)
+	if err != nil {
+		t.Fatalf("encode the twin of %s: %v", id, err)
+	}
+	name := pgx.Identifier{table}.Sanitize()
+	seedExec(t, w.database, "the twin of "+table+" "+id, `insert into `+name+` select (jsonb_populate_record(null::`+name+`, to_jsonb(held) || $2::jsonb)).*
+		from `+name+` held where held.id = $1::uuid`, id, string(changed))
+	return renamed(t, mount, built, func(named map[string]string) { named["id"] = id[:shared] }), "", func(t *testing.T) {
+		t.Helper()
+		seedExec(t, w.database, "the twin of "+table+" "+id+" taken away", `delete from `+name+` where id = $1::uuid`, twin)
+	}
+}
+
+// deletedPost deletes the target as alice, whose the drives' comments and messages are.
+func deletedPost(t *testing.T, w *callerWorld, mount callerMount, built callerBuilt) (callerBuilt, string, func(*testing.T)) {
+	t.Helper()
+	target := "/api/v1/" + recordKind(mount.pattern) + "/" + mount.pathValues(built.send.target)["id"]
+	if deleted := dispatchRequest(t, w.handler, http.MethodDelete, target, nil, "alice"); deleted.Code/100 != 2 {
+		code, _ := refusalOf(t, deleted)
+		return built, fmt.Sprintf("alice may not delete what its drive makes: %d %s", deleted.Code, code), nil
+	}
+	return built, "", nil
+}
+
+// closedIssue closes the issue that the path names or that holds the target.
+func closedIssue(t *testing.T, w *callerWorld, mount callerMount, built callerBuilt) (callerBuilt, string, func(*testing.T)) {
+	t.Helper()
+	named := mount.pathValues(built.send.target)
+	key := named["key"]
+	if table := recordKind(mount.pattern); table != "" {
+		var issue *string
+		if err := w.database.Pool.QueryRow(context.Background(), `select issue_key from `+pgx.Identifier{table}.Sanitize()+` where id::text = $1`, named["id"]).Scan(&issue); err != nil {
+			t.Fatalf("read whose the %s %s is: %v", table, named["id"], err)
+		}
+		if issue == nil {
+			return built, "its drive's record is no issue's", nil
+		}
+		key = *issue
+	}
+	if closed := dispatchRequest(t, w.handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]string{"status": "done"}, "alice"); closed.Code != http.StatusOK {
+		code, _ := refusalOf(t, closed)
+		return built, fmt.Sprintf("alice may not close the issue its drive makes: %d %s", closed.Code, code), nil
+	}
+	return built, "", nil
+}
