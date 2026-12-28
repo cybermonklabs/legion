@@ -674,7 +674,6 @@
 //packages/envoy/internal/dispatch/api:api_cut_bounds_test	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_48
 //packages/envoy/internal/dispatch/api:api_dispatch_cli_test	small	moderate	60
 //packages/envoy/internal/dispatch/api:api_no_database_test	medium	moderate	300
-//packages/envoy/internal/dispatch/api:api_norace_counted_test	small	moderate	60
 //packages/envoy/internal/dispatch/api:api_norace_test	medium	moderate	300
 //packages/envoy/internal/dispatch/api:api_pg_stat_test	medium	moderate	300
 //packages/envoy/internal/dispatch/api:api_test	medium	moderate	300
@@ -962,7 +961,6 @@
 //packages/envoy/internal/dispatch/store:store_test_shard_7	medium	eternal	1800
 //packages/envoy/internal/dispatch/store:store_test_shard_8	medium	eternal	1800
 //packages/envoy/internal/dispatch/store:store_test_shard_9	medium	eternal	1800
-//packages/envoy/internal/dispatch/tables:tables_test	medium	moderate	-
 //packages/envoy/internal/dispatch/telemetry/telemetrytest:telemetrytest_test	medium	moderate	-
 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_10_test	medium	moderate	300
 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_11_test	medium	moderate	300
