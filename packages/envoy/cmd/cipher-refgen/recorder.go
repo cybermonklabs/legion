@@ -22,7 +22,7 @@ func (k writerKey) String() string {
 }
 
 var registeredWriters = map[string][]writerKey{
-	apiDir:      {{"", "writeError"}, {"", "writePageRefusal"}, {"", "writeHoldRefusal"}, {"", "writeLifetimeRefusal"}, {"", "writeSuccessorRefusal"}, {"", "writeSessionRefusal"}},
+	apiDir:      {{"", "writeError"}, {"", "writePageRefusal"}, {"", "writeHoldRefusal"}, {"", "writeHoldNoRow"}, {"", "writeLifetimeRefusal"}, {"", "writeSuccessorRefusal"}, {"", "writeSessionRefusal"}},
 	approvalDir: {{"", "writeMessage"}},
 	airlockDir:  {{"Server", "refuse"}},
 }
