@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  When the session reaper cannot read the notification stream's state, its log line now says so with
+  `messages_stored_after_last_seen_bounded=true`. It used to report a count of 0 as a full one, as
+  for a stream that holds no message.
+time: 2026-12-28T03:00:00Z
+custom:
+    Issue: INFRA-8445

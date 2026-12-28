@@ -579,7 +579,8 @@ listener may be plain http, and a session not set to `listener` (a pod inside it
 keeps a plain HTTP listener. The frames are JSON. The session sends `sub` for its own relay
 subject and `unsub`. An ordinary `pub` replies only to a frame the socket forwarded. For a direct
 Send with a first-handling subject, the session can claim it on that subject even after the
-socket reconnects. The claim does not acknowledge the frame. The listener sends `msg`, whose
+socket reconnects. The claim does not acknowledge the frame. A take with that claim's proof says in
+`Prefer: wait` how many seconds the client still waits, on every try. The listener sends `msg`, whose
 `headers` keep each name's case and the order of its values (`RelaySocketHeaders.get` and
 `values`), and `err`. The socket drops frames larger than 2 MiB.
 `sub` the listener refuses (`subject_not_granted`, or `subscription_limit` past the one

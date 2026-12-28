@@ -449,7 +449,7 @@ func storedWalkKeepsOneAbsoluteBudgetAcrossReads(t *testing.T) {
 				clock:               fake,
 			}
 			stream := reaper.streamState(testwait.Context(t))
-			if stream.LastSeq != 2 {
+			if stream == nil || stream.LastSeq != 2 {
 				t.Fatalf("stream state = %+v, want LastSeq 2", stream)
 			}
 			deadline := start.Add(wantStoredReadBudget)
@@ -539,6 +539,50 @@ func storedWalkKeepsOneAbsoluteBudgetAcrossReads(t *testing.T) {
 				if sent := relay.Sent(); sent != 0 {
 					t.Fatalf("stored reads sent after the budget expired = %d, want 0", sent)
 				}
+			}
+		})
+	}
+}
+
+// A pass that cannot read the stream's state knows nothing of the session's messages, so its log
+// line must not call the count of 0 a full one. Over a stream that holds no message it is.
+func TestAReaperPassSaysWhetherItReadTheStream(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name        string
+		unread      bool
+		wantBounded bool
+	}{
+		{name: "empty stream"},
+		{name: "unread stream", unread: true, wantBounded: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			clock := clocktest.New(time.Now())
+			var logs logtest.Buffer
+			r := reapingRegistry(t, setupNATS(t), clock.Now, WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))
+			if err := r.Put("ses_gone", SessionEntry{Port: 1, MachineID: "m1"}); err != nil {
+				t.Fatalf("register ses_gone: %v", err)
+			}
+			clock.Advance(3 * time.Minute)
+
+			reader := setupNATS(t)
+			if tc.unread {
+				reader.Close()
+			}
+			met := metrics.New()
+			reaper := SessionReaper{
+				Client:              reader,
+				Reaped:              met.NewCounter("reaped", "test"),
+				StoredAfterLastSeen: met.NewCounter("stored", "test"),
+			}
+			if got := r.ReapSessions(testwait.Context(t), reaper); got != 1 {
+				t.Fatalf("reaped = %d, want 1", got)
+			}
+			line := logs.Lines(reaperDeletedWarning)
+			want := fmt.Sprintf("messages_stored_after_last_seen=0 messages_stored_after_last_seen_bounded=%t", tc.wantBounded)
+			if !strings.Contains(line, want) {
+				t.Fatalf("the pass logged %q, want %q", line, want)
 			}
 		})
 	}

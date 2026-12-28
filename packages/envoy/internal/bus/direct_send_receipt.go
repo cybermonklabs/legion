@@ -228,16 +228,22 @@ const (
 
 func awaitDirectSendRecord[T any](ctx context.Context, c *Client, subject string) (T, error) {
 	endRead := false
+	began := time.Now()
 	for {
 		read := c.lastStoredMessageOnce
-		if deadline, ok := ctx.Deadline(); ok && !endRead && time.Until(deadline) <= directSendRecordEndRead {
+		deadline, bounded := ctx.Deadline()
+		if bounded && !endRead && time.Until(deadline) <= directSendRecordEndRead {
 			read, endRead = c.LastStoredMessage, true
 		}
 		value, found, err := readDirectSendRecord[T](ctx, read, subject)
 		if found || err != nil {
 			return value, err
 		}
-		if err := clock.Real().Sleep(ctx, directSendRecordPoll); err != nil {
+		pause := time.Since(began) / 8
+		if bounded {
+			pause = min(pause, time.Until(deadline)-directSendRecordEndRead)
+		}
+		if err := clock.Real().Sleep(ctx, max(pause, directSendRecordPoll)); err != nil {
 			return value, err
 		}
 	}
