@@ -166,9 +166,6 @@ var (
 	timeShape         = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$`)
 )
 
-// holdAskersCopy takes the copy of the answer that reaches asker's own subject, in either form, and
-// holds it, its ids and times replaced (askersCopyShape), to askersCopyFixture, or writes the
-// fixture under -update.
 func holdAskersCopy(t *testing.T, asker string, agent, form <-chan *natsgo.Msg) {
 	t.Helper()
 	var held *natsgo.Msg
@@ -211,8 +208,6 @@ func holdAskersCopy(t *testing.T, asker string, agent, form <-chan *natsgo.Msg) 
 	}
 }
 
-// askersCopyShape is the envelope data with its event decoded, each id the outbox or the database
-// chose replaced in order of first appearance, and each time replaced by one time.
 func askersCopyShape(t *testing.T, data []byte) map[string]any {
 	t.Helper()
 	var envelope map[string]any

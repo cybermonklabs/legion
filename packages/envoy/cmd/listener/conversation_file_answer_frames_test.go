@@ -11,16 +11,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// conversationFileAnswerFixture is the copy Dispatch's outbox sends the asker of an answer on an
-// ask of a file an agent's conversation holds, but for its ids and times; the outbox's
-// TestAnAnswerOnAConversationsFileNamingARoleNoSessionHoldsEndsInItsRecordAlone holds it.
 const conversationFileAnswerFixture = "../../../contracts/fixtures/dispatch-events/conversation-file-answer.json"
 
-// conversationFileAsker is the session that asked in conversationFileAnswerFixture.
 const conversationFileAsker = "session-asker"
 
-// conversationFileAnswer is conversationFileAnswerFixture under topic, with edit applied to its
-// event, the event's ask and the ask's author first.
 func conversationFileAnswer(t *testing.T, topic string, edit func(event, ask, author map[string]any)) []byte {
 	t.Helper()
 	data, err := os.ReadFile(conversationFileAnswerFixture)
@@ -58,12 +52,6 @@ type conversationFileAnswerRow struct {
 	reason                       string
 }
 
-// conversationFileAnswerRows are the copies of the answer each listener judges: the asker's on its
-// own subject, and on Dispatch's form of it under its own agent subject as a direct message's copy
-// there is, pass; the same copy read by another session on that session's subject or form, an ask
-// another session or a person wrote on the asker's own subject, the copy on a role lane, and a copy
-// whose ask names an issue are withheld as no project's; an event of a project the reader may not
-// see is withheld as that project's (withheldProject).
 func conversationFileAnswerRows(t *testing.T, project, withheldProject string) []conversationFileAnswerRow {
 	own := contracts.LegacyAgentSubject(conversationFileAsker)
 	other := contracts.LegacyAgentSubject(payloadSession)

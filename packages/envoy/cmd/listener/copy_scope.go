@@ -58,10 +58,6 @@ func (s copyScope) ownDirectMessage() (bool, error) {
 	return named == s.reader || s.subject == contracts.LegacyAgentSubject(s.reader) && named == sessionNamedBy(s.origin), nil
 }
 
-// ownConversationFileAnswer reports whether the copy answers an ask the reader wrote on a file an
-// agent's conversation holds, compared as ownDirectMessage compares its session. Such a file is in
-// no project, so no project places the answer; the reader wrote the question and the answer is for
-// it, so the copy may reach it on its own subject, as a direct message does.
 func (s copyScope) ownConversationFileAnswer() (bool, error) {
 	asker, err := askerOfConversationFileAnswer(s.text.Event)
 	if err != nil || asker == "" {
@@ -72,9 +68,6 @@ func (s copyScope) ownConversationFileAnswer() (bool, error) {
 
 var conversationFileAnswerEventKeys = append(slices.Clone(directMessageEventKeys), "quiet")
 
-// askerOfConversationFileAnswer is the session that wrote the ask event answers, when event is an
-// ask.answered on a file whose event and ask name no project and no issue, and the ask's author is
-// a session; otherwise it is empty.
 func askerOfConversationFileAnswer(event map[string]json.RawMessage) (string, error) {
 	file := roleframe.JSONText(event["artifact_id"])
 	if file == "" || roleframe.JSONText(event["project"]) != "" || roleframe.JSONText(event["issue_key"]) != "" ||

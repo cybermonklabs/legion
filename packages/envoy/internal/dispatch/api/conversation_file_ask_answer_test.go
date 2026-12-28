@@ -28,10 +28,6 @@ const (
 
 var agentFileAnswerParties = []string{"session:session-planner", "role:reviewer"}
 
-// storeAskOnAgentFile stores an ask on a file the conversation of session holds, as the build that
-// still opened such an ask stored it: the file is on no issue and in no project, the asking
-// session follows the ask, and the ask's ask.opened event is the file's first event, published.
-// It answers the ask and the file.
 func storeAskOnAgentFile(t *testing.T, database *store.Store, session string) (string, string) {
 	t.Helper()
 	var ask, file string
@@ -56,7 +52,6 @@ func storeAskOnAgentFile(t *testing.T, database *store.Store, session string) (s
 	return ask, file
 }
 
-// committedContractOf is the committed OpenAPI document of version, to hold an answer to.
 func committedContractOf(t *testing.T, version apiVersion) *tourContract {
 	t.Helper()
 	location, err := filepath.Abs(filepath.Join("..", "..", "..", "..", "..", filepath.FromSlash(openAPIDocumentPathOf(version))))
@@ -151,8 +146,6 @@ func answeredEventsOf(t *testing.T, database *store.Store, ask string) []answere
 	return events
 }
 
-// answerDestinationsOf runs the outbox until it publishes ask's ask.answered event or records an
-// error for it, and answers the subjects it published the event on, each once, in order.
 func answerDestinationsOf(t *testing.T, database *store.Store, deps Deps, served *server, ask string) []string {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -216,11 +209,6 @@ func recipientsNamed(t *testing.T, response *httptest.ResponseRecorder) []string
 	return named
 }
 
-// requireAgentFileAnswer holds the answer of an ask on a file an agent's conversation holds to
-// what an answer of an ask on a project document gives: the answer stored, one ask.answered event
-// on the file whose payload names the answer and the parties its text names, the asker, the agent
-// and the role published that event on their own topics, and the write's recipients naming them.
-// It answers the response's body, decoded.
 func requireAgentFileAnswer(t *testing.T, database *store.Store, deps Deps, served *server, ask, file string, response *httptest.ResponseRecorder) map[string]json.RawMessage {
 	t.Helper()
 	if response.Code != http.StatusOK {

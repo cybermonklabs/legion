@@ -2163,9 +2163,7 @@ func Envelope(event model.Event, slug string) (contracts.Envelope, []string, err
 // ownerSubjects is each subject the outbox publishes event's envelope item on for whoever follows
 // its owner, whatever its recipients: the envelope's own topic, and for an issue's event that
 // names its project, the project's form of the issue's subject too. A row without a stored
-// project still reaches its legacy issue topic. An event on a file an agent's conversation holds
-// (onConversationFile) has none: nobody can follow such a file, so the event reaches only the
-// recipients its type names, such as the asker, the followers and the parties of an answer.
+// project still reaches its legacy issue topic.
 func ownerSubjects(event model.Event, item contracts.Envelope) []string {
 	if event.Type == model.ControllerFeedEventType {
 		return nil
@@ -2188,9 +2186,6 @@ func ownerSubjects(event model.Event, item contracts.Envelope) []string {
 	return []string{item.Topic}
 }
 
-// onConversationFile reports whether event is on a file an agent's conversation holds: a file of
-// no project, which the artifacts_one_owner constraint lets only a session's conversation hold.
-// Every reader of an event for the bus reads a file's project as "" when it has none.
 func onConversationFile(event model.Event) bool {
 	return event.ArtifactID != nil && event.Project == ""
 }
@@ -2237,11 +2232,6 @@ func topicPayload(payload any) (any, error) {
 // A Legion record row (record, from readBatchSQL; nil for every other row) goes out on the record
 // family alone (contracts.DispatchRecordSubject), and the event it carries states the issue the
 // record is about as issue_key and project, which its row leaves null because no issue owns it.
-//
-// An event on a file an agent's conversation holds (onConversationFile) takes the document form
-// under contracts.NoProject as its topic, which no destination publishes on (ownerSubjects): each
-// send states its own subject (batch.go's routed.Topic), so the topic is only the one an envelope
-// must carry. Its summary names the file by its slug alone.
 //
 // Every destination the event reaches carries the event id and the dedupe key dispatch-<event
 // id>, so a host handed one event on several subjects shows it once - except the copy of a new
