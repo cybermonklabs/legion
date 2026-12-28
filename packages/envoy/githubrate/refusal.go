@@ -87,11 +87,11 @@ func ruleKind(status int, header http.Header, body ruleBody) LimitKind {
 	default:
 		return NoLimit
 	}
-	if kind := ruleHeaders(header); kind != NoLimit {
-		return kind
-	}
 	if body.read && (body.said == PrimaryLimit || body.said == SecondaryLimit) {
 		return body.said
+	}
+	if kind := ruleHeaders(header); kind != NoLimit {
+		return kind
 	}
 	return UnclassifiedLimit
 }
