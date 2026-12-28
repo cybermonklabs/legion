@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -15,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roleservice"
+	"github.com/sjawhar/envoy/internal/rolestore"
 	"github.com/sjawhar/envoy/internal/serviceboot"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -34,8 +37,12 @@ func Run(ctx context.Context, values Values, logger *slog.Logger) error {
 		return err
 	}
 	defer listener.Close()
-	return runOn(ctx, listener, &Shifts{
-		Trusted: values.Trusted, Left: loginLeft, Options: roleservice.Options{Charge: chargeOf(values.Limit)},
+	return runOn(ctx, listener, newShifts(values, logger), logger)
+}
+
+func newShifts(values Values, logger *slog.Logger) *Shifts {
+	return &Shifts{
+		Trusted: values.Trusted, Owners: values.Owners, Left: loginLeft, Options: roleservice.Options{Charge: chargeOf(values.Limit)},
 		Calls: func() (*nats.Conn, error) {
 			option, _ := natscred.RoleService(values.credential)
 			return connect("envoy-role-service", values.NATSURLs, option, natsgrant.RoleServiceInbox, logger)
@@ -44,11 +51,12 @@ func Run(ctx context.Context, values Values, logger *slog.Logger) error {
 			option, _ := natscred.RoleStorage(values.credential)
 			return connect("envoy-role-service-stores", values.NATSURLs, option, natsgrant.RoleStorageInbox, logger)
 		},
-	}, logger)
+		Open: rolestore.Open,
+	}
 }
 
 func connect(name string, urls []string, credential nats.Option, inbox string, logger *slog.Logger) (*nats.Conn, error) {
-	return nats.Connect(strings.Join(urls, ","), nats.Name(name), credential, nats.CustomInboxPrefix(inbox), nats.NoReconnect(),
+	return nats.Connect(strings.Join(urls, ","), nats.Name(name), credential, nats.CustomInboxPrefix(inbox), nats.NoReconnect(), nats.ReconnectBufSize(-1),
 		nats.Timeout(5*time.Second), nats.PingInterval(time.Second), nats.MaxPingsOutstanding(2), nats.FlusherTimeout(5*time.Second),
 		nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) {
 			logger.Error("NATS reports an error on a connection", "connection", name, "error", err)
@@ -56,9 +64,10 @@ func connect(name string, urls []string, credential nats.Option, inbox string, l
 }
 
 func runOn(ctx context.Context, listener net.Listener, shifts *Shifts, logger *slog.Logger) error {
-	registry := metrics.New()
+	registry, owners := metrics.New(), slices.Sorted(maps.Keys(shifts.Owners))
 	shifts.Sends = NewSends(registry)
-	shifts.Options.Now, shifts.Options.Logger, shifts.Options.Signals = time.Now, logger, roleservice.NewSignals(registry)
+	shifts.Options.Now, shifts.Options.Logger, shifts.Options.Signals = time.Now, logger, roleservice.NewSignals(registry, owners...)
+	shifts.seen = rolestore.NewSeenLeases(time.Now)
 	working, endWork := context.WithCancel(context.WithoutCancel(ctx))
 	defer endWork()
 	ended := make(chan struct{})

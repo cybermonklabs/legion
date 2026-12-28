@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"testing"
 
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
 )
 
@@ -66,6 +67,10 @@ func TestACopyIDNamesOneMessageOfOneCaller(t *testing.T) {
 func TestWhatACopyKeeps(t *testing.T) {
 	outside := message(fromSession)
 	outside.To = rolelease.Role{Project: "_", Name: "reviewer"}
+	open, openOperator := message(fromSession), message(rolelease.Sender{Kind: rolelease.CallerOperator, Principal: "sam", Session: "s7"})
+	open.Public, openOperator.Public = rolelease.Yes, rolelease.Yes
+	private := message(fromSession)
+	private.Public = rolelease.No
 	operatorFor := fromOperator
 	operatorFor.Session = "s7"
 	for _, row := range []struct {
@@ -77,6 +82,9 @@ func TestWhatACopyKeeps(t *testing.T) {
 		{"a session's message", message(fromSession), []string{"ACME"}, "notifications.envoy.notice.ACME.s9"},
 		{"one that names other projects", message(fromSession, "ZED", "CORE", "ZED", "_", "ACME"), []string{"ACME", "CORE", "ZED"}, "notifications.envoy.notice.ACME.s9"},
 		{"one to a role outside every project", outside, []string{}, "notifications.envoy.notice._.s9"},
+		{"one to a role of a public project", open, []string{"ACME"}, "notifications.envoy.notice._.s9"},
+		{"an operator's for a session, to one of a public project", openOperator, []string{"ACME"}, "notifications.envoy.notice._.s7"},
+		{"one to a role of a private project", private, []string{"ACME"}, "notifications.envoy.notice.ACME.s9"},
 		{"Dispatch's", message(fromDispatch), []string{"ACME"}, "notifications.envoy.kept.expired.legion-acme-acme-12-architect"},
 		{"a daemon's", message(fromDaemon), []string{"ACME"}, "notifications.legion.ACME.reports"},
 		{"an operator's", message(fromOperator), []string{"ACME"}, ""},
@@ -182,6 +190,9 @@ func TestWhatASenderIsToldOfAnEnd(t *testing.T) {
 		n, told := rolelease.NoticeOf(copyOf(t, message(row.from)), row.reason)
 		if want := (rolelease.Notice{Reader: row.reader, Subject: row.subject, ID: "notice.role." + nonce, EventID: event, Reason: row.reason}); !told || n != want {
 			t.Errorf("%s: %+v, %v", row.what, n, told)
+		}
+		if row.reader == rolelease.CallerSession && !native.LaneMessageIDAllowed(n.Subject, n.ID) {
+			t.Errorf("%s: the listener refuses the id %s on %s", row.what, n.ID, n.Subject)
 		}
 	}
 	if n, told := rolelease.NoticeOf(copyOf(t, message(fromOperator)), rolelease.EndExpired); told {

@@ -27,8 +27,9 @@ module role_service {
   /// newest one. fate is what became of that one: "unsent", "waits", "received", "told" or "lost".
   type Message = { copy: bool, stored: int, outcome: str, fate: str }
   /// The number of the standing mark or 0, whether the session runs, and kept: its owner heard that
-  /// none waits, and a lease or a key gave the role to the session as the engine had read it.
-  type Suspension = { mark: int, runs: bool, kept: bool }
+  /// none waits, and a lease or a key gave the role to the session as the engine had read it. ended
+  /// says that its mark ended less than one live window ago.
+  type Suspension = { mark: int, runs: bool, kept: bool, ended: bool }
   /// An act that a replica has under way: the session or message that it is for, the epoch or the
   /// number of the copy that it read, the mark of the session or the key that it read, and its writes
   /// that are still to come. late says that a property forbids this act to change anything.
@@ -52,7 +53,7 @@ module role_service {
 
   pure val NO_LEASE: Lease = { kind: "none", holder: NOBODY, epoch: 0, handedBack: false }
   pure val NO_KEY: Key = { session: NOBODY, epoch: 0, mark: 0, crossed: false }
-  pure val AWAKE: Suspension = { mark: 0, runs: true, kept: false }
+  pure val AWAKE: Suspension = { mark: 0, runs: true, kept: false, ended: false }
   /// The claim that wrote the lease has no answer yet.
   pure val UNTOLD = "untold"
   /// The holder has asked for its release and has no answer yet.
@@ -99,54 +100,66 @@ module role_service {
 
   def isSuspended(s: str): bool = now.suspended.get(s).mark != 0
   def runs(s: str): bool = now.suspended.get(s).runs
+  def isReturning(s: str): bool = now.suspended.get(s).ended
   /// A key stands for a lost lease while its mark stands, and for one live window after that.
-  def keyHolds(over: bool): bool =
-    not(counts(now.lease)) and now.key != NO_KEY and (markStands(now) or not(over))
+  def keyStands: bool = now.key != NO_KEY and (markStands(now) or isReturning(now.key.session))
+  def keyHolds: bool = not(counts(now.lease)) and keyStands
 
   /// A choice about the time is free only where a decision reads it: a standing mark comes before both.
-  def isOpenKey: bool = now.key != NO_KEY and not(markStands(now))
   def silences: Set[bool] =
-    if (now.lease.kind == "held" and not(isSuspended(now.lease.holder))) Set(false, true) else Set(false)
+    if (if (keyHolds) isReturning(now.key.session) else now.lease.kind == "held" and not(isSuspended(now.lease.holder)))
+      Set(false, true)
+    else Set(false)
   def windows: Set[bool] =
-    if (isOpenKey or (now.lease.handedBack and not(isSuspended(now.lease.holder)))) Set(false, true) else Set(false)
+    if (now.lease.handedBack and not(isSuspended(now.lease.holder))) Set(false, true) else Set(false)
+
+  /// How a session that is said to hold the role counts. After its mark has ended nobody knows for one
+  /// live window whether a silent session comes back.
+  def stateOf(s: str, silent: bool): str =
+    if (isSuspended(s)) "suspended"
+    else if (not(silent)) "live"
+    else if (isReturning(s)) "unknown"
+    else "silent"
 
   /// Who holds the role, for everybody but the session of a key. silent says that the holder has shown
-  /// no presence for a live window, and over that one has passed since the hand-back or the mark.
+  /// no presence for a live window, and over that one has passed since the hand-back.
   def holding(silent: bool, over: bool): { who: str, how: str, byKey: bool } =
-    val presence = if (silent) "silent" else "live"
-    if (keyHolds(over))
-      { who: now.key.session, how: if (markStands(now)) "suspended" else presence, byKey: true }
+    if (keyHolds) { who: now.key.session, how: stateOf(now.key.session, silent), byKey: true }
     else if (now.lease.kind != "held" or (now.lease.handedBack and over and not(isSuspended(now.lease.holder))))
       { who: NOBODY, how: "free", byKey: false }
-    else { who: now.lease.holder, how: if (isSuspended(now.lease.holder)) "suspended" else presence, byKey: false }
+    else { who: now.lease.holder, how: stateOf(now.lease.holder, silent), byKey: false }
 
   /// The answer to a claim of session s: "granted" is a new epoch, and "held" the present one again.
   def claimAnswer(s: str, hard: bool, silent: bool, over: bool): str =
     val h = holding(silent, over)
     if (h.who == s and not(h.byKey) and not(now.lease.handedBack)) "held"
     else if (Set(s, NOBODY).contains(h.who) or hard or (h.how == "silent" and not(h.byKey))) "granted"
+    else if (h.how == "unknown" and not(h.byKey)) "unavailable"
     else "held_by_other"
 
   /// Whether session s may read, confirm, refuse or release under an epoch.
-  def mayAct(s: str, epoch: int, over: bool): str =
+  def mayAct(s: str, epoch: int): str =
     if (counts(now.lease)) {
       if (now.lease.kind == "held" and now.lease.holder == s and now.lease.epoch == epoch) "yes" else "superseded"
-    } else if (keyHolds(over) and now.key.session != s) "superseded"
+    } else if (keyHolds and now.key.session != s) "superseded"
     else "claim_again"
 
   /// Nothing is delivered to a session that only a key names: it has to claim the role again first.
   def sendAnswer(m: str, silent: bool, over: bool): str =
     val h = holding(silent, over)
     if (h.how == "live" and not(h.byKey)) "delivered"
-    else if (m != DAEMONS or h.how == "suspended" or now.mail.get(m).copy) "stored"
+    else if (m != DAEMONS or h.how == "suspended") "stored"
+    else if (h.how == "unknown") "unavailable"
+    else if (now.mail.get(m).copy) "stored"
     else "refused"
 
   /// Whether the destination takes an effect once it has seen an epoch.
   pure def takes(seen: int, epoch: int): bool = epoch >= seen
 
-  /// Whether the lease of a session that is suspended still needs its key.
-  def keyIsMissing(s: str): bool = now.lease.holder == s and
-    (now.key.session, now.key.epoch, now.key.mark) != (s, now.lease.epoch, now.suspended.get(s).mark)
+  /// Whether a role of a suspended session still needs its key, or without a lease one for the present mark.
+  def keyIsMissing(s: str): bool = if (counts(now.lease)) now.lease.holder == s and
+      (now.key.session, now.key.epoch, now.key.mark) != (s, now.lease.epoch, now.suspended.get(s).mark)
+    else now.key.session == s and now.key.mark != now.suspended.get(s).mark
 
 
   pure def harmIf(w: World, isHarm: bool, what: str): Set[str] = if (isHarm) w.harm.union(Set(what)) else w.harm
@@ -246,15 +259,22 @@ module role_service {
     all {
       runs(s),
       not(now.owner == LEAVING and now.lease.holder == s),
-      if (says == "held_by_other") settle(now, says)
+      if (Set("held_by_other", "unavailable").contains(says)) settle(now, says)
       else if (todo == []) settle({ ...now, owner: s }, says)
       else if (says == "held") write(now, act, acts, says)
       else all { now.epochs.length() < now.budget.holders, start(act, says) },
     }
 
   /// A hand-back reads the lease alone and writes it over the record that it read, so it is one step.
+  /// It frees the role once no mark stands, also in the window after the mark.
   action handBack: bool = all {
-    now' = { ...now, lease: { ...now.lease, handedBack: true } },
+    now' = {
+      val x = now.suspended.get(now.lease.holder)
+      {
+        ...now, lease: { ...now.lease, handedBack: true },
+        suspended: now.suspended.set(now.lease.holder, { ...x, kept: x.kept and isSuspended(now.lease.holder) }),
+      }
+    },
     acts' = goOn(acts, LEASE),
     said' = "handed back",
   }
@@ -279,8 +299,8 @@ module role_service {
 
   /// A session names an epoch given so far, and hands the role back or releases it, reads the
   /// mailbox, or confirms or refuses a message.
-  action holderCall(s: str, holder: int, over: bool): bool =
-    val says = mayAct(s, now.epochs[holder - 1], over)
+  action holderCall(s: str, holder: int): bool =
+    val says = mayAct(s, now.epochs[holder - 1])
     val isFormer = holder < now.epochs.length()
     all {
       runs(s),
@@ -299,6 +319,7 @@ module role_service {
     val asked = { ...now, sends: now.sends + 1 }
     val act = { of: m, number: x.stored + 1, mark: 0, todo: SEND_WRITES, late: false }
     if (x.outcome != "none") settle(now, x.outcome)
+    else if (says == "unavailable") settle(now, says)
     else all {
       now.sends < now.budget.sends,
       if (says == "refused") settle({ ...asked, mail: now.mail.set(m, { ...x, outcome: says }) }, says)
@@ -330,8 +351,14 @@ module role_service {
     if (not(runs(s))) settle({ ...now, suspended: now.suspended.set(s, { ...now.suspended.get(s), runs: true }) }, "started")
     else all {
       isSuspended(s),
-      settle({ ...now, suspended: now.suspended.set(s, AWAKE) }, "mark ended"),
+      val kept = now.suspended.get(s).kept and not(now.lease.handedBack)
+      settle({ ...now, suspended: now.suspended.set(s, { ...AWAKE, kept: kept, ended: true }) }, "mark ended"),
     }
+
+  action windowEnds(s: str): bool = all {
+    isReturning(s),
+    settle({ ...now, suspended: now.suspended.set(s, AWAKE) }, "one live window after the mark"),
+  }
 
   /// The owner's request and the minute pass write a missing key. Then the engine looks into the
   /// mailbox and answers an owner that waits for it.
@@ -345,8 +372,8 @@ module role_service {
 
   /// The minute pass deletes a key if its role has another holder or was released, or if its time is
   /// over. Without a lease the key stands for it.
-  action dropKey(over: bool): bool =
-    val isOld = (counts(now.lease) and now.lease.holder != now.key.session) or (over and not(markStands(now)))
+  action dropKey: bool =
+    val isOld = (counts(now.lease) and now.lease.holder != now.key.session) or not(keyStands)
     all {
       now.key != NO_KEY,
       if (isOld) write(now, { of: NOBODY, number: 0, mark: 0, todo: [DROP_KEY], late: false }, acts, "key is old")
@@ -388,15 +415,14 @@ module role_service {
     {
       nondet s = SESSIONS.oneOf()
       nondet holder = 1.to(now.epochs.length()).oneOf()
-      nondet over = windows.oneOf()
-      holderCall(s, holder, over)
+      holderCall(s, holder)
     },
     {
       nondet m = now.budget.messages.oneOf()
       any { { nondet silent = silences.oneOf() nondet over = windows.oneOf() send(m, silent, over) }, expire(m) }
     },
-    { nondet s = SESSIONS.oneOf() any { suspend(s), keepKey(s), resume(s) } },
-    { nondet over = windows.oneOf() dropKey(over) },
+    { nondet s = SESSIONS.oneOf() any { suspend(s), keepKey(s), resume(s), windowEnds(s) } },
+    dropKey,
     any { { nondet a = acts.oneOf() crash(a) }, { nondet store = STORES.oneOf() lose(store) } },
   }
 
@@ -416,11 +442,11 @@ module role_service {
   /// its soft claim. While nobody holds the role by the answers, each soft claim wins. A crossed key
   /// that stands for a lost lease is the one accepted case.
   val noAgentShutOut = SESSIONS.forall(s => (runs(s) and Set(s, NOBODY).contains(now.owner)) implies
-    val says = mayAct(s, newest, true)
+    val says = mayAct(s, newest)
     or {
       now.owner == s and says == "yes",
       (now.owner == NOBODY or says == "claim_again") and claimAnswer(s, false, true, true) == "granted",
-      keyHolds(true) and now.key.crossed,
+      keyHolds and now.key.crossed,
     })
 
 

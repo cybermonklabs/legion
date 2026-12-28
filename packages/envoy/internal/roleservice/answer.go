@@ -1,0 +1,202 @@
+package roleservice
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/rolelease"
+)
+
+type markedRole struct {
+	role       rolelease.Role
+	holder     rolelease.Holder
+	read, kept bool
+}
+
+var errMarkUnread = errors.New("the suspend mark cannot be read again")
+
+type lookForMail = func(ctx context.Context) (waits rolelease.Answer, since time.Time, err error)
+
+func (e *Engine) answerMark(ctx context.Context, name rolelease.MarkName, mark rolelease.Mark, kept bool, look lookForMail) error {
+	groups, asked, clockOK, err := e.groups.read(ctx)
+	if err != nil {
+		return err
+	}
+	if !clockOK {
+		return errClock
+	}
+	ctx, end := context.WithTimeout(ctx, actLimit-e.now().Sub(asked))
+	defer end()
+	key, err := native.RolesKey(name.Owner, name.Session)
+	if err != nil {
+		return err
+	}
+	in := rolelease.AnswerInput{
+		Mark: mark, Kept: kept, Served: groups.stay(),
+		LeasesLostAt: latest(groups.Small.LeasesLostAt, groups.Rest.LeasesLostAt), RestoredAt: latest(groups.Small.RestoredAt, groups.Rest.RestoredAt),
+	}
+	for range writeTries {
+		var revision uint64
+		if in.Given, revision, err = e.answer(ctx, key); err != nil {
+			return err
+		}
+		if in.Given == nil || in.Mark.Stands != rolelease.Yes || in.Given.ID != in.Mark.ID {
+			in.Mark = e.mark(ctx, name)
+			in.Kept = kept && in.Mark.ID == mark.ID
+		}
+		if mark.Stands == rolelease.Yes && in.Mark.Stands == rolelease.Unknown {
+			return errMarkUnread
+		}
+		if in.Mark.Stands != rolelease.No {
+			if in.Waits, in.Since, err = look(ctx); err != nil {
+				return err
+			}
+		}
+		in.Now = e.now()
+		landed := true
+		switch next, do := rolelease.AnswerMark(in); do {
+		case rolelease.Write:
+			landed, err = e.writeAnswer(ctx, key, next, revision)
+		case rolelease.Delete:
+			landed, err = e.stores.Links.Delete(ctx, key, revision)
+		}
+		if err != nil || landed {
+			return err
+		}
+	}
+	return errContended
+}
+
+func (g Groups) stay() bool {
+	return g.Small.Side == SideService && g.Small.StartedAt.IsZero() && g.Rest.Side == SideService && g.Rest.StartedAt.IsZero()
+}
+
+func latest(a, b time.Time) time.Time {
+	if a.After(b) {
+		return a
+	}
+	return b
+}
+
+func (e *Engine) mark(ctx context.Context, name rolelease.MarkName) rolelease.Mark {
+	mark, err := e.stores.Marks.Read(ctx, name)
+	if err != nil {
+		e.logger.WarnContext(ctx, "a suspend mark cannot be read", "owner", name.Owner, "session", name.Session, "error", err)
+		return rolelease.Mark{}
+	}
+	return mark
+}
+
+func markOf(h rolelease.Holder) rolelease.MarkName {
+	return rolelease.MarkName{Owner: h.Owner, Session: h.Session}
+}
+
+func (e *Engine) passAnswers(ctx context.Context, marks map[rolelease.MarkName]rolelease.Mark, roles []markedRole, whole bool) error {
+	keys, err := twice(func() ([]string, error) { return e.stores.Links.Keys(ctx, rolelease.AnswerKeys) })
+	if err != nil {
+		return fmt.Errorf("list the answers to the suspend marks: %w", err)
+	}
+	names := map[rolelease.MarkName]bool{}
+	for name, mark := range marks {
+		if mark.Stands == rolelease.Yes {
+			names[name] = true
+		}
+	}
+	var foreign []error
+	for _, key := range keys {
+		parsed, ok := native.ParseMarkKey(key)
+		if !ok {
+			foreign = append(foreign, fmt.Errorf("%q is no key of an answer", key))
+			continue
+		}
+		names[rolelease.MarkName{Owner: parsed.Owner, Session: parsed.Session}] = true
+	}
+	all := slices.SortedFunc(maps.Keys(names), func(a, b rolelease.MarkName) int {
+		return strings.Compare(a.Owner+"."+a.Session, b.Owner+"."+b.Session)
+	})
+	of := map[string][]markedRole{}
+	for _, r := range roles {
+		of[r.holder.Session] = append(of[r.holder.Session], r)
+		whole = whole && (r.read || r.holder.Session != "")
+	}
+	return errors.Join(errors.Join(foreign...), e.each(ctx, len(all), func(i int) error {
+		name, kept := all[i], whole
+		for _, r := range of[name.Session] {
+			kept = kept && r.kept && r.holder.Owner == name.Owner
+		}
+		if err := e.answerMark(ctx, name, marks[name], kept, e.lookInto(of[name.Session]...)); err != nil {
+			return fmt.Errorf("answer the mark of session %s: %w", name.Session, err)
+		}
+		return nil
+	}))
+}
+
+func (e *Engine) lookInto(roles ...markedRole) lookForMail {
+	return func(ctx context.Context) (rolelease.Answer, time.Time, error) {
+		waits, since := rolelease.No, time.Time{}
+		for _, r := range roles {
+			box, err := e.mailboxOf(ctx, r.role)
+			if err != nil {
+				return rolelease.Unknown, time.Time{}, err
+			}
+			mail, err := unread(box)
+			if err != nil {
+				return rolelease.Unknown, time.Time{}, err
+			}
+			some, first := rolelease.Waiting(r.holder, mail, e.public(ctx))
+			switch {
+			case some == rolelease.Yes:
+				if waits != rolelease.Yes || first.Before(since) {
+					waits, since = rolelease.Yes, first
+				}
+			case waits == rolelease.No && (some == rolelease.Unknown || box.Unreadable > 0):
+				waits = rolelease.Unknown
+			}
+		}
+		return waits, since, nil
+	}
+}
+
+func (e *Engine) answerClaim(ctx context.Context, group Group, role rolelease.Role, by rolelease.Caller) error {
+	if by.Owner == "" {
+		return nil
+	}
+	name := rolelease.MarkName{Owner: by.Owner, Session: by.Session}
+	mark := e.mark(ctx, name)
+	if mark.Stands == rolelease.No {
+		return nil
+	}
+	marked, err := e.tidyKey(ctx, group, role)
+	if err != nil {
+		return fmt.Errorf("the key of a suspended role: %w", err)
+	}
+	if markOf(marked.holder) != name {
+		return nil
+	}
+	if mark.Stands == rolelease.Yes && !marked.kept {
+		return errMarkUnread
+	}
+	if err := e.answerMark(ctx, name, mark, false, e.lookInto(marked)); err != nil {
+		e.logger.WarnContext(ctx, "the answer to a suspend mark waits for the next pass", "role", role.Key(), "session", by.Session, "error", err)
+	}
+	return nil
+}
+
+func (e *Engine) answerSend(ctx context.Context, f rolelease.Facts, stored rolelease.Unread) error {
+	holder := f.Named()
+	if holder == nil || f.Mark.Stands == rolelease.No {
+		return nil
+	}
+	if waits, _ := rolelease.Waiting(*holder, []rolelease.Unread{stored}, e.public(ctx)); waits != rolelease.Yes {
+		return nil
+	}
+	return e.answerMark(ctx, markOf(*holder), f.Mark, false, func(context.Context) (rolelease.Answer, time.Time, error) {
+		return rolelease.Yes, stored.First, nil
+	})
+}

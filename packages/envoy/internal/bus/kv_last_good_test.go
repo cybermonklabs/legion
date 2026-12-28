@@ -89,16 +89,39 @@ func TestLastGoodPassesOverWhatTheServerStored(t *testing.T) {
 				store()
 			}
 			stored := last()
-			got, newest, err := kv.LastGood(testwait.Context(t), key, func(value []byte) bool { return string(value[:min(4, len(value))]) == "good" })
+			got, spoiled, err := kv.LastGood(testwait.Context(t), key, func(value []byte) bool { return string(value[:min(4, len(value))]) == "good" })
 			if got.Kind != c.kind || string(got.Value) != c.value || !errors.Is(err, c.err) {
 				t.Errorf("LastGood = %+v, %v, want kind %d, value %q and error %v", got, err, c.kind, c.value, c.err)
 			}
-			if err == nil && len(c.stored) > 0 && newest != stored {
-				t.Errorf("LastGood says that the newest revision is %d, want %d", newest, stored)
+			if newest := append([]uint64{got.Revision}, spoiled...); err == nil && len(c.stored) > 0 && newest[len(spoiled)] != stored {
+				t.Errorf("LastGood names %d as the last good revision and %d as spoiled, want %d at the end", got.Revision, spoiled, stored)
 			}
 			if after := last(); after != stored {
 				t.Errorf("LastGood wrote: the stream went from %d to %d", stored, after)
 			}
 		})
 	}
+}
+
+func TestTheNextLeaderReadRefusesAnAnswerForAnotherSubject(t *testing.T) {
+	t.Parallel()
+	const bucket = "kv_next_two_keys"
+	uri, kv := leaderReadBucket(t, bucket)
+	put(t, kv.Legacy(), "other")
+	refusesOther(t, uri, bucket, "STREAM.MSG.GET", put(t, kv.Legacy(), "asked"), func(kv KeyValue) (uint64, error) {
+		entry, err := kv.nextFromLeader(testwait.Context(t), "asked", 1)
+		return entry.Revision, err
+	})
+}
+
+func TestTheCountOfAKeysValuesRefusesAPageThatListsAnotherSubject(t *testing.T) {
+	t.Parallel()
+	const bucket = "kv_values_two_keys"
+	uri, kv := leaderReadBucket(t, bucket)
+	put(t, kv.Legacy(), "asked")
+	put(t, kv.Legacy(), "other")
+	refusesOther(t, uri, bucket, "STREAM.INFO", 1, func(kv KeyValue) (int, error) {
+		listed, _, err := kv.valuesListed(testwait.Context(t), "asked")
+		return listed, err
+	})
 }

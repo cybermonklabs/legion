@@ -3,6 +3,7 @@
 package presence_test
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"slices"
@@ -69,6 +70,37 @@ func TestReadSessionUnderTheKVReadGrant(t *testing.T) {
 			entry.StoredAt = time.Time{}
 			require.Equal(t, w.entry, entry, "the entries in the order the bucket stored them")
 		}
+	})
+
+	t.Run("an answer for another session's key is refused", func(t *testing.T) {
+		first, _, _ := instanceVectors(t)
+		record := first.record(t)
+		var asked uint64
+		for _, record.SessionID = range []string{"ses_other", "ses_asked"} {
+			var err error
+			asked, err = presence.Write(ctx, r.conn, record.SessionID, record)
+			require.NoError(t, err)
+		}
+		readAfter := func(others int) (presence.SessionPresence, error) {
+			relay := testnats.StartPublishRewriteRelayOn(t, r.cluster.Servers[0].URL(), "$JS.API.STREAM.MSG.GET."+presenceStream, func(request []byte) ([]byte, error) {
+				if others == 0 {
+					return request, nil
+				}
+				others--
+				return bytes.Replace(request, []byte("ses_asked"), []byte("ses_other"), 1), nil
+			})
+			conn, _ := connectSeed(t, relay.URL(), readerSeed)
+			js, err := jetstream.New(conn, testnats.RequestTimeout(t))
+			require.NoError(t, err)
+			return presence.ReadSession(ctx, js, "ses_asked")
+		}
+		session, err := readAfter(1)
+		require.NoError(t, err)
+		require.Len(t, session.Entries, 1)
+		require.Equal(t, asked, session.Entries[0].Revision)
+		_, err = readAfter(2)
+		var outage *presence.Outage
+		require.ErrorAs(t, err, &outage)
 	})
 
 	t.Run("a session id at the native session-id bound reads its entry, and one a byte past it is refused", func(t *testing.T) {
@@ -157,31 +189,6 @@ func TestReadSessionUnderTheKVReadGrant(t *testing.T) {
 		stopped, err := readGranted(t, reader, errs, sid)
 		require.NoError(t, err)
 		require.False(t, stopped.Present, "the stop's delete reads as an entry: %+v", stopped.Entries)
-	})
-
-	t.Run("a live key past a first page of delete markers is read", func(t *testing.T) {
-		const sid = "ses_paged"
-		first, _, _ := instanceVectors(t)
-		record := first.record(t)
-		record.SessionID = sid
-		record.ClientInstanceID = "zzzz"
-		live, err := record.Key()
-		require.NoError(t, err)
-		markerKey := func(i int) string { return fmt.Sprintf("%s.A%06d", sid, i) }
-		require.Greater(t, live, markerKey(subjectsPerPage-1), "the live key sorts past every marker")
-		started := time.Now()
-		r.deleteMarkers(t, subjectsPerPage, markerKey)
-		revision, err := presence.Write(ctx, r.conn, sid, record)
-		require.NoError(t, err)
-		t.Logf("%d delete markers and the live key %s written in %s", subjectsPerPage, live, time.Since(started))
-		read := time.Now()
-		session, err := readGranted(t, reader, errs, sid)
-		require.NoError(t, err)
-		t.Logf("read in %s", time.Since(read))
-		require.True(t, session.Present, "the live key past the first page of %d subjects reads as absent", subjectsPerPage)
-		require.Len(t, session.Entries, 1)
-		require.Equal(t, "zzzz", session.Entries[0].ClientInstanceID)
-		require.Equal(t, revision, session.Entries[0].Revision)
 	})
 
 	t.Run("a later page whose request fails is an outage", func(t *testing.T) {
@@ -353,4 +360,35 @@ func TestReadSessionUnderTheKVReadGrant(t *testing.T) {
 		var outage *presence.Outage
 		require.ErrorAs(t, err, &outage)
 	})
+}
+
+func TestReadSessionReadsALiveKeyPastAFirstPageOfDeleteMarkers(t *testing.T) {
+	readerSeed, readerKey := testnats.User(t)
+	r := startRigOnOneServer(t, testnats.StaticUser{NKey: readerKey, Publish: natsgrant.KVRead(native.PresenceBucket), Subscribe: inbox})
+	ctx := testnats.Context(t)
+	reader, errs := r.connect(t, readerSeed)
+	const sid = "ses_paged"
+	first, _, _ := instanceVectors(t)
+	_, err := presence.Write(ctx, r.conn, "ses_a", first.record(t))
+	require.NoError(t, err)
+	record := first.record(t)
+	record.SessionID = sid
+	record.ClientInstanceID = "zzzz"
+	live, err := record.Key()
+	require.NoError(t, err)
+	markerKey := func(i int) string { return fmt.Sprintf("%s.A%06d", sid, i) }
+	require.Greater(t, live, markerKey(subjectsPerPage-1), "the live key sorts past every marker")
+	started := time.Now()
+	r.deleteMarkers(t, subjectsPerPage, markerKey)
+	revision, err := presence.Write(ctx, r.conn, sid, record)
+	require.NoError(t, err)
+	t.Logf("%d delete markers and the live key %s written in %s", subjectsPerPage, live, time.Since(started))
+	read := time.Now()
+	session, err := readGranted(t, reader, errs, sid)
+	require.NoError(t, err)
+	t.Logf("read in %s", time.Since(read))
+	require.True(t, session.Present, "the live key past the first page of %d subjects reads as absent", subjectsPerPage)
+	require.Len(t, session.Entries, 1)
+	require.Equal(t, "zzzz", session.Entries[0].ClientInstanceID)
+	require.Equal(t, revision, session.Entries[0].Revision)
 }

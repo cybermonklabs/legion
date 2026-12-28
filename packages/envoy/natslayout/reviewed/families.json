@@ -4,7 +4,10 @@
     "writers": ["fanout", "role-storage"],
     "except": [
       "notifications.envoy.mailbox.hold.barrier",
-      "notifications.envoy.mailbox.role.hold.barrier"
+      "notifications.envoy.mailbox.role.0.hold.barrier",
+      "notifications.envoy.mailbox.role.1.hold.barrier",
+      "notifications.envoy.mailbox.role.2.hold.barrier",
+      "notifications.envoy.mailbox.role.3.hold.barrier"
     ],
     "class": "never-joins",
     "writer_accounts": { "first-hold": ["FANOUT", "ROLE"], "containment": ["FANOUT", "ROLE"] },
@@ -29,7 +32,12 @@
   {
     "pattern": "notifications.envoy.mailbox.role.>",
     "writers": ["role-storage"],
-    "except": ["notifications.envoy.mailbox.role.hold.barrier"],
+    "except": [
+      "notifications.envoy.mailbox.role.0.hold.barrier",
+      "notifications.envoy.mailbox.role.1.hold.barrier",
+      "notifications.envoy.mailbox.role.2.hold.barrier",
+      "notifications.envoy.mailbox.role.3.hold.barrier"
+    ],
     "class": "never-joins",
     "writer_accounts": { "first-hold": ["ROLE"], "containment": ["ROLE"] },
     "capture_account": { "first-hold": "JETSTREAM", "containment": "MAILBOXES" }
@@ -43,7 +51,31 @@
     "capture_account": { "first-hold": "JETSTREAM", "containment": "MAILBOXES" }
   },
   {
-    "pattern": "notifications.envoy.mailbox.role.hold.barrier",
+    "pattern": "notifications.envoy.mailbox.role.0.hold.barrier",
+    "writers": ["held-operator"],
+    "except": [],
+    "class": "never-joins",
+    "writer_accounts": { "first-hold": ["JETSTREAM"], "containment": ["MAILBOXES"] },
+    "capture_account": { "first-hold": "JETSTREAM", "containment": "MAILBOXES" }
+  },
+  {
+    "pattern": "notifications.envoy.mailbox.role.1.hold.barrier",
+    "writers": ["held-operator"],
+    "except": [],
+    "class": "never-joins",
+    "writer_accounts": { "first-hold": ["JETSTREAM"], "containment": ["MAILBOXES"] },
+    "capture_account": { "first-hold": "JETSTREAM", "containment": "MAILBOXES" }
+  },
+  {
+    "pattern": "notifications.envoy.mailbox.role.2.hold.barrier",
+    "writers": ["held-operator"],
+    "except": [],
+    "class": "never-joins",
+    "writer_accounts": { "first-hold": ["JETSTREAM"], "containment": ["MAILBOXES"] },
+    "capture_account": { "first-hold": "JETSTREAM", "containment": "MAILBOXES" }
+  },
+  {
+    "pattern": "notifications.envoy.mailbox.role.3.hold.barrier",
     "writers": ["held-operator"],
     "except": [],
     "class": "never-joins",

@@ -81,7 +81,6 @@ func streamMsgs(t *testing.T, s jetstream.Stream) uint64 {
 var (
 	fanoutStream      = kvStream(native.FanoutBucket)
 	fanoutKeys        = "$KV." + native.FanoutBucket + "."
-	wakeKeyGet        = "$JS.API.DIRECT.GET." + fanoutStream + "." + fanoutKeys + native.WakeKeyKey
 	readinessGet      = "$JS.API.DIRECT.GET." + fanoutStream + "." + fanoutKeys + bus.FanoutReadinessKey
 	fanoutStreamGet   = "$JS.API.DIRECT.GET." + fanoutStream
 	checkpointKey     = fanoutKeys + bus.FanoutCheckpointKeyPrefix + "0"
@@ -94,7 +93,7 @@ var (
 // the whole JetStream API at the first hold and through the literal import at the containment cut.
 // Under the readiness-probe fixture grant, which allows the whole API and the bucket's keys, the role
 // account at both steps and CLIENTS at the containment cut draw the server's no-responders status on
-// fan-out's wake-key and on another key's get, by subject or by body, on the bucket's stored-message
+// another key's get, by subject or by body, on the bucket's stored-message
 // get and info, and on a put of the readiness key, and the bucket's message count stays; the role
 // account and CLICKHOUSE, which take no import of it, draw no responders on the readiness get; and at
 // the containment cut the server's own parsed export of the readiness subject has the singleton
@@ -120,7 +119,6 @@ func TestTheReadinessGetAnswersOnceInClientsAlone(t *testing.T) {
 			store := static(t, s.url, admin.name, admin.seed)
 			bucket := createIn(t, store.Conn, fanoutStream, fanoutKeys+">")
 			storeOn(t, store.Conn, fanoutKeys+bus.FanoutReadinessKey, "ready")
-			storeOn(t, store.Conn, fanoutKeys+native.WakeKeyKey, "secret")
 			storeOn(t, store.Conn, fanoutKeys+"fixture-other", "other")
 			stored := streamMsgs(t, bucket)
 
@@ -139,7 +137,6 @@ func TestTheReadinessGetAnswersOnceInClientsAlone(t *testing.T) {
 					name, subject string
 					body          []byte
 				}{
-					{"wake-key", wakeKeyGet, nil},
 					{"other-key", fanoutStreamGet + "." + fanoutKeys + "fixture-other", nil},
 					{"other-key-by-body", fanoutStreamGet, []byte(`{"last_by_subj":"` + fanoutKeys + `fixture-other"}`)},
 					{"msg-get", "$JS.API.STREAM.MSG.GET." + fanoutStream, []byte(`{"last_by_subj":"` + fanoutKeys + `fixture-other"}`)},
@@ -410,9 +407,9 @@ var fixtureReaders = []natslayout.Reader{
 	{Stream: kvStream(native.PositionsBucket), Durable: "fanout-positions-0"},
 }
 
-// Fan-out's readers' resets cross into FANOUT alone: with fixture reader names and one stored
-// message in each reader's stream, a FANOUT client's pull of each reader delivers that message and
-// its info names the reader. The role account's reset of the reader draws the server's
+// Fan-out's readers' resets cross into FANOUT alone: with fixture reader names and two stored
+// messages in each reader's stream, a FANOUT client's pull of each reader delivers the first alone
+// and its info names the reader. The role account's reset of the reader draws the server's
 // no-responders status and leaves the message delivered (role-reset); FANOUT's reset succeeds and
 // takes the delivery back (fanout-reset). FANOUT's create of the reader with a description draws
 // no responders and leaves the reader with none, and the store side's same create sets it
@@ -438,6 +435,7 @@ func TestFanoutsReaderResetsCrossIntoFanoutAlone(t *testing.T) {
 		require.NoError(t, err)
 		readers[r.Durable] = consumer
 		storeOn(t, side.Conn, keys+"k1", "stored")
+		storeOn(t, side.Conn, keys+"k2", "left for a second pull")
 	}
 	f, c := static(t, s.url, fanout.name, fanout.seed), static(t, s.url, clients.name, clients.seed)
 	for _, r := range fixtureReaders {
@@ -452,7 +450,7 @@ func TestFanoutsReaderResetsCrossIntoFanoutAlone(t *testing.T) {
 			pulled := requireAPIAnswer(t, f.Conn, "$JS.API.CONSUMER.MSG.NEXT."+consumer, pullUntilDelivered(t))
 			requireDeliveredBy(t, r.Stream, r.Durable, pulled)
 			require.Equal(t, "stored", string(pulled.Data), "FANOUT's pull of %s", consumer)
-			require.EqualValues(t, 1, info(t).Delivered.Stream, "FANOUT's pull of %s delivered nothing", consumer)
+			require.EqualValues(t, 1, info(t).Delivered.Stream, "FANOUT's one pull of %s reached it more than once", consumer)
 			var named struct {
 				Name string `json:"name"`
 			}

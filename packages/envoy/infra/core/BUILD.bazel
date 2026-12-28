@@ -26,8 +26,11 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test
 
 # keep
 exports_files(
-    ["testdata/authorization-callout.golden"],
-    visibility = ["//packages/envoy/scripts:__pkg__"],
+    glob(["testdata/authorization-*.golden"]),
+    visibility = [
+        "//packages/envoy/natslayout:__pkg__",
+        "//packages/envoy/scripts:__pkg__",
+    ],
 )
 
 go_library(
@@ -35,6 +38,7 @@ go_library(
     srcs = [
         "accounts.go",
         "chart_domain.go",
+        "closed_clients.go",
         "consumer_names.go",
         "deny_render.go",
         "input_error.go",
@@ -74,6 +78,8 @@ go_test(
         "chart_domain_test.go",
         "ci_lane_grants_test.go",
         "clickhouse_permissions_test.go",
+        "closed_clients_render_test.go",
+        "closed_clients_test.go",
         "consumer_names_test.go",
         "default_render_test.go",
         "deny_render_test.go",
@@ -104,6 +110,7 @@ go_test(
         "nats_ping_test.go",
         "nats_release_live_test.go",
         "nats_server_tags_test.go",
+        "nats_timeout_test.go",
         "nkey_test.go",
         "permissions_live_test.go",
         "permissions_protected_test.go",
@@ -216,6 +223,8 @@ _LAYOUTLIVE_PARTS = {
         "TestTheHoldCensusSeesEveryAccount",
         "TestTheHoldCensusSeesEveryContainmentAccount",
     ],
+    "layoutlive_imports_test": ["TestEachImportCarriesOnlyItsDeclaredOperation"],
+    "layoutlive_operations_test": ["TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS"],
     "layoutlive_push_test": [
         "TestARefusedPlacementLetsAPushConsumerLand",
         "TestNoAimedEphemeralReachesAnotherAccount",
@@ -271,20 +280,25 @@ go_test(
     })},  # keep
     race = "on",  # keep
     shared_inner = True,
+    tags = ["cpu:2"],
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/config",
+        "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/dpopproof",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire/native",
+        "//packages/envoy/marks",
+        "//packages/envoy/marks/markstore",
         "//packages/envoy/natscensus",
         "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",
         "//packages/envoy/natslayout",
         "//packages/envoy/natslayout/reviewed",
+        "//packages/envoy/natslayout/verify",
         "//packages/envoy/topology",
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@com_github_nats_io_jwt_v2//:jwt",
@@ -307,6 +321,7 @@ go_test(
             anchored(tests),
         ],
         shared = True,
+        tags = ["cpu:4" if name == "layoutlive_push_test" else "cpu:2"],
     )
     for name, tests in _LAYOUTLIVE_PARTS.items()
 ]

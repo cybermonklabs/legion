@@ -9,7 +9,10 @@ import (
 	"github.com/sjawhar/envoy/internal/roleservice"
 )
 
-type groups struct{ bucket *Bucket }
+type groups struct {
+	bucket *Bucket
+	seen   *SeenLeases
+}
 
 var sides = map[roles.GroupSide]roleservice.Side{
 	roles.GroupMoving: roleservice.SideMoving, roles.GroupListener: roleservice.SideListener, roles.GroupService: roleservice.SideService,
@@ -25,6 +28,7 @@ func (g groups) Read(ctx context.Context) (roleservice.Groups, error) {
 	if err != nil {
 		return roleservice.Groups{}, err
 	}
+	g.seen.note(small.LeasesLostAt, small.RestoredAt, rest.LeasesLostAt, rest.RestoredAt)
 	info, err := g.bucket.info(ctx)
 	if err != nil {
 		return roleservice.Groups{}, err
@@ -52,5 +56,7 @@ func (g groups) record(ctx context.Context, key string) (roleservice.Group, map[
 	for _, role := range group.Roles {
 		named[role] = true
 	}
-	return roleservice.Group{Side: sides[group.Side], LeasesLostAt: group.LeasesLostAt, RestoredAt: group.RestoredAt}, named, nil
+	return roleservice.Group{
+		Side: sides[group.Side], StartedAt: group.StartedAt, LeasesLostAt: group.LeasesLostAt, RestoredAt: group.RestoredAt,
+	}, named, nil
 }

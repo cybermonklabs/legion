@@ -5,15 +5,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/internal/roleservice/storetest"
 	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
@@ -23,7 +26,7 @@ import (
 	"github.com/sjawhar/envoy/rolelease"
 )
 
-var errNobodyKnows = errors.New("nobody can say whether the project is public")
+var errNobodyKnows = errors.New("nobody can say what the record holds")
 
 func public(ctx context.Context, stores roleservice.Stores, project string) error {
 	if stores.Projects.Public(ctx, project) == rolelease.Unknown {
@@ -49,7 +52,7 @@ func TestARecordThatCannotBeReadIsNotAbsent(t *testing.T) {
 	}
 	const broken = 2
 	r := start(t)
-	streams := []string{leasesStream, groupsStream, presenceStream, projectsStream}
+	streams := []string{leasesStream, groupsStream, presenceStream, projectsStream, marksStream}
 	for _, stream := range streams {
 		small := rolestoretest.Configs()[stream]
 		small.MaxBytes = 100_000
@@ -61,6 +64,8 @@ func TestARecordThatCannotBeReadIsNotAbsent(t *testing.T) {
 	r.serve(t, roleservice.Groups{Small: roleservice.Group{Side: roleservice.SideService}, Rest: roleservice.Group{Side: roleservice.SideService}})
 	r.seen(t, "ses_1", "p1")
 	r.put(t, bus.PrivateProjectsBucket, "ACME", []byte("private"))
+	suspended := rolelease.MarkName{Owner: storetest.MarkOwner, Session: "ses_1"}
+	rolestoretest.MarksOver(t, r.conn).Suspend(suspended, strings.Repeat("a", 32), time.Now())
 
 	var blocks []string
 	for _, stream := range streams {
@@ -114,6 +119,16 @@ func TestARecordThatCannotBeReadIsNotAbsent(t *testing.T) {
 			return err
 		},
 		"the project": func(ctx context.Context) error { return public(ctx, stores, "ACME") },
+		"the mark": func(ctx context.Context) error {
+			mark, err := stores.Marks.Read(ctx, suspended)
+			if err == nil && mark == (rolelease.Mark{Spoiled: true}) {
+				return errNobodyKnows
+			}
+			return err
+		},
+	}
+	if all, err := stores.Marks.All(testwait.Context(t)); err != nil || !maps.Equal(all.Marks, map[rolelease.MarkName]rolelease.Mark{suspended: {Spoiled: true}}) {
+		t.Errorf("the marks are listed as %+v (%v), want the one as spoiled", all, err)
 	}
 	for name, read := range reads {
 		if err := read(testwait.Context(t)); !errors.Is(err, bus.ErrUnreadableSubject) && !errors.Is(err, errNobodyKnows) {
@@ -140,6 +155,12 @@ func TestARecordThatCannotBeReadIsNotAbsent(t *testing.T) {
 			t.Errorf("%s once its block opens again: %v", name, err)
 		}
 	}
+}
+
+type result struct {
+	what string
+	took time.Duration
+	err  error
 }
 
 // Without a leader each call ends within its limit, and it works again once there is one. The leader stops
@@ -183,32 +204,37 @@ func TestAStreamWithoutALeader(t *testing.T) {
 		"read the groups":    func(ctx context.Context) error { _, err := stores.Groups.Read(ctx); return err },
 		"read a presence":    func(ctx context.Context) error { _, err := stores.Presence.Read(ctx, "ses_1", "p1"); return err },
 		"list the presences": func(ctx context.Context) error { _, err := stores.Presence.Known(ctx); return err },
-		"judge a project":    func(ctx context.Context) error { return public(ctx, stores, "ACME") },
+		"read a mark": func(ctx context.Context) error {
+			_, err := stores.Marks.Read(ctx, rolelease.MarkName{Owner: storetest.MarkOwner, Session: "ses_1"})
+			return err
+		},
+		"list the marks":  func(ctx context.Context) error { _, err := stores.Marks.All(ctx); return err },
+		"judge a project": func(ctx context.Context) error { return public(ctx, stores, "ACME") },
 	}
-	started, ended := time.Now(), make(chan string, len(calls)+len(others))
-	for name, call := range calls {
+	all, ended := maps.Clone(calls), make(chan result, len(calls)+len(others))
+	maps.Copy(all, others)
+	for name, call := range all {
 		go func() {
-			if err := call(testwait.Context(t)); err == nil {
-				t.Errorf("%s: it worked without a leader", name)
-			}
-			ended <- name
+			started := time.Now()
+			err := call(testwait.Context(t))
+			ended <- result{name, time.Since(started), err}
 		}()
 	}
-	for name, call := range others {
-		go func() { _ = call(testwait.Context(t)); ended <- name }()
-	}
-	for range len(calls) + len(others) {
-		testwait.Receive(t, "a call without a leader to end", ended)
-	}
-	if took := time.Since(started); took > 15*time.Second {
-		t.Errorf("without a leader the calls took %s", took)
+	for range all {
+		got := testwait.Receive(t, "a call without a leader to end", ended)
+		if _, fails := calls[got.what]; fails && got.err == nil {
+			t.Errorf("%s: it worked without a leader", got.what)
+		}
+		// A call without an answer returns just after its five seconds, and one more try would end just after six.
+		if got.took > 6*time.Second {
+			t.Errorf("%s: without a leader it took %s", got.what, got.took)
+		}
 	}
 	for _, member := range stopped {
 		r.cluster.Servers[member].Start(t)
 	}
 	r.cluster.AwaitReady(t)
-	maps.Copy(calls, others)
-	for name, call := range calls {
+	for name, call := range all {
 		testwait.Until(t, name+": to work once there is a leader", func() (error, bool) {
 			err := call(testwait.Context(t))
 			return err, err == nil
@@ -236,11 +262,6 @@ func TestAStreamThatStandsStill(t *testing.T) {
 	stores := r.open(t, r.client(t, away.URL()))
 	r.put(t, bus.RoleLeasesBucket, "ACME.reviewer", storetest.Record("held"))
 
-	type result struct {
-		what string
-		took time.Duration
-		err  error
-	}
 	ended := make(chan result, 2)
 	started := time.Now()
 	thaw := r.cluster.FreezeRoutes(t)
@@ -286,4 +307,30 @@ func TestAStreamThatStandsStill(t *testing.T) {
 	if landed, err := leases.Write(testwait.Context(t), "ACME.tester", storetest.Record("held"), 0); err == nil || landed || relay.Sent() != 1 {
 		t.Errorf("a write that was lost is %t (%v) after it was sent %d times", landed, err, relay.Sent())
 	}
+}
+
+// One wrong answer ends the read of the copy, and leaves no error behind.
+func TestTheCopyOfTheLeasesIsReadAgain(t *testing.T) {
+	r := start(t)
+	r.put(t, bus.RoleLeasesBucket, "ACME.reviewer", storetest.Record("held"))
+	relay := testnats.StartUnansweredRelayOn(t, r.cluster.Servers[0].URL(), "$JS.API.STREAM.INFO."+leasesStream)
+	var logs logtest.Buffer
+	stores := r.openWith(t, testnats.Connect(t, relay.URL(), nats.ReconnectBufSize(-1)), nil, slog.New(slog.NewTextHandler(&logs, nil)))
+	whole := func() {
+		t.Helper()
+		started := time.Now()
+		if err := testwait.Until(t, "the copy to be whole", func() (error, bool) {
+			all, err := stores.Held.All(testwait.Context(t))
+			if err == nil && all["ACME.reviewer"] == nil {
+				t.Fatalf("the copy says that it is whole, and has %q", all)
+			}
+			return err, err == nil || time.Since(started) > time.Minute
+		}); err != nil {
+			t.Fatalf("after a minute: %v", err)
+		}
+	}
+	whole()
+	relay.Misdirect(0, 1, "$JS.API.STREAM.INFO.nothing")
+	logtest.AwaitLogged(t, &logs, "the watch to hear that its bucket is gone", "bucket was deleted under its watcher")
+	whole()
 }

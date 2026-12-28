@@ -85,10 +85,6 @@ func underRole(prefix, project, role string) (string, error) {
 	return bounded(prefix + project + "." + role)
 }
 
-// RoleMailboxStream is the stream that holds the unread messages of every role, and MailboxStream
-// those of every session.
-const RoleMailboxStream = "ENVOY_ROLE_MAILBOXES"
-
 func RoleMailboxSubject(project, role string) (string, error) {
 	return underRole(RoleMailboxPrefix, project, role)
 }
@@ -203,6 +199,17 @@ func ParseRoleChainSubject(subject string) (caller, identity string, ok bool) {
 
 func SessionReplyPrefix(sid, ctx string) (string, error) {
 	return underContext(SessionInboxPrefix, sid, ctx)
+}
+
+// SessionServiceReplyPrefix is the prefix of the replies that a session's context takes from the read
+// service, whose requests SessionServiceSubject names. The read service may publish none of the
+// context's other replies.
+func SessionServiceReplyPrefix(sid, ctx string) (string, error) {
+	prefix, err := SessionReplyPrefix(sid, ctx)
+	if err != nil {
+		return "", err
+	}
+	return prefix + "." + CatchupReplyToken, nil
 }
 
 func CopyFenceSubject(partition uint64) string {

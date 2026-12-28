@@ -280,7 +280,7 @@ func (s *laneStorer) request(t *testing.T, conn *natsgo.Conn, subject, reply str
 	if err := conn.PublishRequest(subject, reply, body); err != nil {
 		t.Fatalf("send %s with its reply on %s: %v", subject, reply, err)
 	}
-	if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush %s: %v", subject, err)
 	}
 }
@@ -372,6 +372,7 @@ func laneCases() []laneCase {
 				s.underID(t, "the broker's wake under its id", wake, "", agent, writersID(t, native.BrokerWakeMessageID)),
 				s.underID(t, "the listener's notice under its id", kept, "", agent, writersID(t, native.NoticeKeptMessageID)),
 				s.underID(t, "catch-up's notice of no project under its id", catchup, "", contracts.AgentSubject(contracts.NoProject, session), writersID(t, native.NoticeCatchupMessageID)),
+				s.underID(t, "the role service's notice under its id", kept, "", agent, writersID(t, native.NoticeRoleMessageID)),
 			}
 		}},
 		{"2", func(t *testing.T, s *laneStorer, session string) []laneStored {
@@ -454,7 +455,7 @@ func laneDurable(t *testing.T, client *bus.Client, handler natsgo.MsgHandler, se
 		t.Fatalf("subscribe the delivery handler on %s: %v", inbox, err)
 	}
 	t.Cleanup(func() { _ = subscription.Unsubscribe() })
-	if err := client.Conn.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the delivery subscription: %v", err)
 	}
 	consumer := "listener-lanes-" + strings.ReplaceAll(session, "_", "-")
@@ -568,6 +569,7 @@ func TestTheListenerAppliesALaneMessageOnlyUnderItsWritersID(t *testing.T) {
 					{brokerWakeOf(t, session), agent, native.BrokerWakeMessageID},
 					{noticeLaneOf(t, laneProject, session), agent, native.NoticeKeptMessageID},
 					{noticeLaneOf(t, contracts.NoProject, session), contracts.AgentSubject(contracts.NoProject, session), native.NoticeCatchupMessageID},
+					{noticeLaneOf(t, laneProject, session), agent, native.NoticeRoleMessageID},
 				} {
 					item, data, seq := rig.store(t, own.lane, agent, listenerTestEnvelope(own.topic, "lane-rule-"+id.New()), own.form)
 					frame := client.next(listenerWaitBound(t))
@@ -761,7 +763,7 @@ func TestTheListenerAppliesALaneMessageOnlyUnderItsWritersID(t *testing.T) {
 				if err != nil {
 					t.Fatalf("watch the notice's receipt: %v", err)
 				}
-				if err := publisher.FlushWithContext(testwait.Context(t)); err != nil {
+				if err := publisher.FlushWithContext(testnats.Context(t)); err != nil {
 					t.Fatalf("flush the receipt's watch: %v", err)
 				}
 				if err := publisher.PublishMsg(&natsgo.Msg{Subject: bus.DeliverSubject(session), Reply: reply, Header: header, Data: notice}); err != nil {

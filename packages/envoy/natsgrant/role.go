@@ -11,16 +11,13 @@ import (
 const RoleServiceInbox = ReplyRoot + ".role-service"
 
 // MailLoginLife is the longest that the auth service lets a login of a service that hands out mail
-// last, from the start of its decision. When a project turns private, everybody waits this time plus
-// 480 and 20 seconds, until the last connection that such a service opened before has ended. The wait
-// holds only while no auth service gives such a kind a longer login, so a kind gets this cap in the
-// release that first admits it.
+// last, from the start of its decision and by its own clock. When a project turns private, everybody
+// waits until the last connection that such a service opened before has ended. The wait holds only while
+// no auth service gives such a kind a longer login, so a kind gets this cap in the release that first
+// admits it.
 const MailLoginLife = 600 * time.Second
 
-const (
-	roleHoldersVerb = "holders"
-	heartbeatVerb   = "heartbeat"
-)
+const roleHoldersVerb = "holders"
 
 var roleHolderVerbs = []string{
 	native.RoleCallVerbClaim, native.RoleCallVerbRead, native.RoleCallVerbCatchup,
@@ -32,7 +29,8 @@ var roleHolderVerbs = []string{
 // the micro service's queue alone, the micro service's monitoring subjects and its own inbox. Publish:
 // the hand-over to a listener, for each caller kind but a listener the prefix of its role replies
 // (native.RoleServiceReplyPrefix) and no other reply, since a program can take a message on its inbox
-// for a stream's confirmation, and LoginSubject. A listener's third token can be a store account's
+// for a stream's confirmation, the live subject of each session, on which its holder hears that mail
+// waits, and LoginSubject. A listener's third token can be a store account's
 // word (ListenerAccountReplyPattern), so a listener that reads successors gets no answer yet. It holds
 // no JetStream call and no notification topic.
 func RoleService() Permissions {
@@ -51,6 +49,7 @@ func RoleService() Permissions {
 			ReplyRoot + "." + native.RoleCallerDispatch + ".*." + native.RoleReplyToken + ".>",
 			ReplyRoot + "." + native.RoleCallerDaemon + ".*." + native.RoleReplyToken + ".>",
 			ReplyRoot + "." + native.RoleCallerOperator + ".*." + native.RoleReplyToken + ".>",
+			native.SessionLivePrefix + "*.*",
 			LoginSubject,
 		},
 		Subscribe: subscribe,
@@ -58,10 +57,9 @@ func RoleService() Permissions {
 }
 
 // RoleSession is what a session's verified token adds to Session: the publish of its own role send
-// subject, of its own six calls as a role's holder and of its own heartbeat to the read service, and
-// the subscribe of its own live subject, on which the role service says that mail waits, and of the
-// replies of the two services, each below a word of its own in the session's reply prefix. Each is
-// under contextID, the context id of the token's authority (native.ContextID).
+// subject and of its own six calls as a role's holder, and the subscribe of its own reply prefix and
+// of its own live subject, on which the role service says that mail waits. Each is under contextID, the
+// context id of the token's authority (native.ContextID).
 func RoleSession(sessionID, contextID string) (Permissions, error) {
 	grant, err := roleCaller(native.RoleCallerSession, sessionID, contextID)
 	if err != nil {
@@ -74,20 +72,11 @@ func RoleSession(sessionID, contextID string) (Permissions, error) {
 		}
 		grant.Publish = append(grant.Publish, subject)
 	}
-	heartbeat, err := native.SessionServiceSubject(heartbeatVerb, sessionID, contextID)
-	if err != nil {
-		return Permissions{}, err
-	}
-	grant.Publish = append(grant.Publish, heartbeat)
 	live, err := native.SessionLiveSubject(sessionID, contextID)
 	if err != nil {
 		return Permissions{}, err
 	}
-	replies, err := native.SessionReplyPrefix(sessionID, contextID)
-	if err != nil {
-		return Permissions{}, err
-	}
-	grant.Subscribe = append(grant.Subscribe, live, replies+"."+native.CatchupReplyToken+".>")
+	grant.Subscribe = append(grant.Subscribe, live)
 	return grant, nil
 }
 

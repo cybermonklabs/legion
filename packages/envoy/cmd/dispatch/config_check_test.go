@@ -251,6 +251,7 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_TEST_CI_RECONCILE_INTERVAL":        {"invalid-secret", nil},
 	"DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE":   {"invalid-secret", nil},
 	"DISPATCH_TEST_ROOM_QUERY_DEADLINE":          {"invalid-secret", nil},
+	"DISPATCH_TEST_STORE_DELIVERY_LIMIT":         {"invalid-secret", nil},
 	"DISPATCH_TEST_INTAKE_TAKE_DEADLINE":         {"invalid-secret", nil},
 	"DISPATCH_TEST_ENVOY_CALL_DEADLINE":          {"invalid-secret", nil},
 	"DISPATCH_TEST_DECISIONS_STEP_INTERVAL":      {"invalid-secret", nil},
@@ -564,11 +565,40 @@ func requireReleaseCommandRefusal(t *testing.T, env map[string]string, want stri
 	for _, args := range [][]string{{"config", "check"}, {"migrate"}} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			code, out, errOut := runReleaseCommand(t, env, args...)
-			if code != 1 || out != "" || errOut != want {
-				t.Errorf("%s: exit %d, stdout %q, stderr %q; want exit 1, no stdout and the stderr %q", strings.Join(args, " "), code, out, errOut, want)
+			refused := want
+			if args[0] == "migrate" {
+				refused, errOut = migrateRefusal(t, want, errOut)
+			}
+			if code != 1 || out != "" || errOut != refused {
+				t.Errorf("%s: exit %d, stdout %q, stderr %q; want exit 1, no stdout and the stderr %q", strings.Join(args, " "), code, out, errOut, refused)
 			}
 		})
 	}
+}
+
+const migrateUnknownSettingLine = `level=WARN msg="dispatch: migrate goes on past a setting this build does not know"`
+
+func migrateRefusal(t *testing.T, want, errOut string) (string, string) {
+	t.Helper()
+	var refused, rest strings.Builder
+	warned := map[string]bool{}
+	for line := range strings.Lines(errOut) {
+		if !strings.Contains(line, migrateUnknownSettingLine) {
+			rest.WriteString(line)
+			continue
+		}
+		_, name, _ := strings.Cut(strings.TrimSpace(line), " setting=")
+		warned[name] = true
+	}
+	for line := range strings.Lines(want) {
+		name, class, _ := strings.Cut(strings.TrimSuffix(line, "\n"), ": ")
+		if class != "unknown" {
+			refused.WriteString(line)
+		} else if !warned[name] {
+			t.Errorf("migrate named no unknown setting %s at WARN:\n%s", name, errOut)
+		}
+	}
+	return refused.String(), rest.String()
 }
 
 func TestConfigCheckWeighsAGroupsCeilingBesideRefusedQuotasOrRules(t *testing.T) {

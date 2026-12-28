@@ -34,6 +34,8 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testpg"
 	"github.com/sjawhar/envoy/internal/testport"
@@ -78,6 +80,7 @@ type programs struct {
 	admin    *nats.Conn
 	stream   nats.JetStreamContext
 	broker   string
+	service  *cmdtest.Process
 	listener *listenertest.Listener
 	roles    int
 
@@ -85,7 +88,7 @@ type programs struct {
 	dispatch, daemon sender
 }
 
-func startPrograms(t *testing.T) *programs {
+func startPrograms(t *testing.T, side roles.GroupSide) *programs {
 	t.Helper()
 	p := &programs{dir: t.TempDir(), issuer: oidctest.New(t), http: &http.Client{Transport: &http.Transport{}}}
 	t.Cleanup(p.http.CloseIdleConnections)
@@ -96,9 +99,10 @@ func startPrograms(t *testing.T) *programs {
 	// for a user with that send and its replies alone, stands in for the auth service here.
 	daemonSeed, daemonKey := testnats.User(t)
 	daemonSends, daemonReplies := roleSubjects(t, native.RoleCallerDaemon, daemonIdentity, "")
-	p.hub = testnats.StartWithCallout(t, keys,
+	cluster := testnats.StartClusterWithCallout(t, 3, keys,
 		testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}},
 		testnats.StaticUser{NKey: daemonKey, Publish: []string{daemonSends}, Subscribe: []string{daemonReplies + ".>"}})
+	p.hub = cluster.Servers[0].URL()
 	admin, err := testnats.ConnectSeed(t, p.hub, adminSeed)
 	require.NoError(t, err)
 	t.Cleanup(admin.Close)
@@ -107,6 +111,12 @@ func startPrograms(t *testing.T) *programs {
 	p.stream, err = admin.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
 	require.NoError(t, bustest.ProvisionPrivateProjects(p.stream, 1))
+	for name, config := range rolestoretest.Configs() {
+		if _, err := p.stream.StreamInfo(name); errors.Is(err, nats.ErrStreamNotFound) {
+			rolestoretest.Make(t, cluster, admin, config)
+		}
+	}
+	rolestoretest.Serve(t, admin, roles.Group{Side: side}, roles.Group{Side: side})
 
 	p.startAuthService(t, keys)
 	p.open = p.newSession(t, "ses_open", openWorkerAccount, daemonAccount)
@@ -172,6 +182,7 @@ func (p *programs) startAuthService(t *testing.T, keys testnats.CalloutKeys) {
 		"BROKER_NATS_XKEY_SEED_FILE=" + filepath.Join(p.dir, "xkey.seed"),
 		"BROKER_NATS_SERVICES=" + strings.Join([]string{
 			"role-service/-/*=" + roleServiceAccount,
+			"role-storage/-/*=" + roleServiceAccount,
 			"listener/" + listenerMachine + "/*=" + listenerAccount,
 			"dispatch/" + dispatchIdentity + "/*=" + dispatchAccount,
 		}, " "),
@@ -204,8 +215,8 @@ func (p *programs) startRoleService(t *testing.T) {
 		"ENVOY_ROLE_LISTEN_ADDR=" + address,
 		"ENVOY_ROLE_TRUSTED_SCOPES=[" + daemon + "]",
 	}
-	process := cmdtest.Start(t, "the role service", command)
-	showWhenFailed(t, "the role service", process)
+	p.service = cmdtest.Start(t, "the role service", command)
+	showWhenFailed(t, "the role service", p.service)
 	p.awaitReady(t, "the role service", "http://"+address)
 }
 
@@ -236,6 +247,10 @@ func (p *programs) stopListener(t *testing.T) {
 		p.listener.Terminate(t)
 		p.listener.WaitExit(t, "SIGTERM")
 	}
+	testwait.Until(t, "the hub to route no send to the stopped listener", func() (error, bool) {
+		_, err := p.admin.Request(native.RolePassSubject, nil, time.Second)
+		return err, errors.Is(err, nats.ErrNoResponders)
+	})
 }
 
 func (p *programs) awaitReady(t *testing.T, name, base string) {
@@ -446,10 +461,8 @@ func (p *programs) publish(t *testing.T, s *session, item contracts.Envelope) (i
 	return p.post(t, s, "/v1/messages/publish", request)
 }
 
-func (p *programs) hold(t *testing.T, role string) *session {
+func (p *programs) listen(t *testing.T, s *session) {
 	t.Helper()
-	p.roles++
-	s := p.newSession(t, "ses_holder_"+strconv.Itoa(p.roles), openWorkerAccount, daemonAccount)
 	_, err := s.conn.Subscribe(bus.DeliverSubject(s.identity), func(message *nats.Msg) {
 		if message.Header.Get(bus.ConnectionProbeHeader) == "" {
 			frame := relayed{sequence: message.Header.Get(bus.RelayHeaderStreamSeq)}
@@ -467,7 +480,14 @@ func (p *programs) hold(t *testing.T, role string) *session {
 		Delivery: &listenerwire.SubscribeDelivery{Consumer: true, Epoch: "epoch-1"},
 	})
 	require.Equal(t, http.StatusOK, status, "%s", body)
-	status, body = p.post(t, s, "/v1/roles/set", listenerwire.RoleSetRequest{SessionID: s.identity, Role: role})
+}
+
+func (p *programs) hold(t *testing.T, role string) *session {
+	t.Helper()
+	p.roles++
+	s := p.newSession(t, "ses_holder_"+strconv.Itoa(p.roles), openWorkerAccount, daemonAccount)
+	p.listen(t, s)
+	status, body := p.post(t, s, "/v1/roles/set", listenerwire.RoleSetRequest{SessionID: s.identity, Role: role})
 	require.Equal(t, http.StatusOK, status, "%s", body)
 	var claim struct {
 		HolderEpoch uint64 `json:"holder_epoch"`
@@ -642,7 +662,7 @@ func (p *programs) keptSendings() []sending {
 
 func TestTheBuiltProgramsPassARoleSendOn(t *testing.T) {
 	t.Parallel()
-	p := startPrograms(t)
+	p := startPrograms(t, roles.GroupListener)
 	t.Run("sign-in-answer", p.signInAnswer)
 	t.Run("live-holder", p.liveHolder)
 	t.Run("no-holder", p.noHolder)

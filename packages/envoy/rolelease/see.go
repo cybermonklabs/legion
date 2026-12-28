@@ -20,6 +20,12 @@ func (h Held) LiveSees(m Mentions, public Public) Answer {
 	return holderSees(m, *h.Holder, public)
 }
 
+// Wakes says whether a copy is a reason to tell somebody that mail waits for the role. It is one while nobody
+// can say whether the holder may see it, since the wait would else end unnoticed.
+func (h Held) Wakes(m Mentions, public Public) bool {
+	return m.Placed && (h.Holder == nil || holderSees(m, *h.Holder, public) != No)
+}
+
 func holderSees(m Mentions, h Holder, public Public) Answer {
 	if m.Placed && !h.Sees.Known {
 		return Yes

@@ -23,21 +23,22 @@ const (
 
 // Group is the record under bus.RoleGroupSmall or bus.RoleGroupRest. Each time is whole milliseconds,
 // zero for none.
+//
+// From is the side that a group in GroupMoving leaves, empty for any other. StartedAt is when the move that
+// is not finished yet began. The last step of a move, which comes after the change of Side, ends it.
+//
+// LeasesLostAt is when the leases were last lost or started empty. No message is lost with them. RestoredAt
+// is when the mailboxes or the links were last restored or made again.
+//
+// Roles are the claim keys of the small group's roles, empty in the other record: a role that the small
+// group does not name belongs to the rest. A person writes this list, so each key names a project.
 type Group struct {
-	Side GroupSide
-	// From is the side that a group in GroupMoving leaves, empty for any other.
-	From GroupSide
-	// StartedAt is when the move that is not finished yet began. The last step of a move, which comes
-	// after the change of Side, ends it.
-	StartedAt time.Time
-	// LeasesLostAt is when the leases were last lost or started empty. No message is lost with them.
+	Side         GroupSide
+	From         GroupSide
+	StartedAt    time.Time
 	LeasesLostAt time.Time
-	// RestoredAt is when the mailboxes or the links were last restored or made again.
-	RestoredAt time.Time
-	// Roles are the claim keys of the small group's roles, empty in the other record: a role that the
-	// small group does not name belongs to the rest. A person writes this list, so each key names a
-	// project.
-	Roles []string
+	RestoredAt   time.Time
+	Roles        []string
 }
 
 const groupVersion = 1

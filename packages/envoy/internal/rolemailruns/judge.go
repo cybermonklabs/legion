@@ -184,7 +184,8 @@ func (w *world) judgeForce(c call, x *lease, sentAt time.Time) {
 func (w *world) judgeResent(l string) {
 	r, out, reconnects, upAt := w.of[l], w.out, w.reconnects, w.upAt
 	open := slices.Sorted(maps.Keys(r.unanswered))
-	w.later(soonWithin, func() {
+	var look func()
+	look = func() {
 		w.mu.Lock()
 		defer w.mu.Unlock()
 		if out != w.out || reconnects != w.reconnects || !w.up || w.ended {
@@ -210,10 +211,15 @@ func (w *world) judgeResent(l string) {
 				w.fail("again at once", "a %s of %s had no answer when the connection broke, and has not gone again %v after it stands", verb, l, soonWithin)
 			}
 		}
+		if who == native.RoleCallVerbRelease && !asked && w.endsFirst(l) {
+			w.later(soonWithin, look)
+			return
+		}
 		if who != "" && !asked {
 			w.fail("again at once", "nothing asks for role %s %v after the connection stands, and a %s had no answer when it broke", l, soonWithin, who)
 		}
-	})
+	}
+	w.later(soonWithin, look)
 }
 
 func (w *world) asksStill(l string) bool {

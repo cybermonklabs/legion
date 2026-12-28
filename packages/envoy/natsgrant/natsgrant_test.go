@@ -176,16 +176,28 @@ func TestTheMeasurementGrantReadsASessionsRecordAndNothingElseOfTheBucket(t *tes
 	}
 }
 
+// subscribes is admitsPlain for a grant none of whose subscribe entries carries a queue group, which
+// admitsPlain skips and a grant that must not hold one would then hide.
 func subscribes(t *testing.T, grant natsgrant.Permissions, subject string) bool {
 	t.Helper()
 	for _, entry := range slices.Concat(grant.Subscribe, grant.SubscribeDeny) {
-		require.Len(t, strings.Fields(entry), 1,
-			"subscribe entry %q carries a queue group, which subscribes does not model", entry)
+		require.Len(t, strings.Fields(entry), 1, "subscribe entry %q carries a queue group", entry)
 	}
-	if slices.ContainsFunc(grant.SubscribeDeny, func(deny string) bool { return natsserver.SubjectsCollide(subject, deny) }) {
-		return false
+	return admitsPlain(grant, subject)
+}
+
+// admitsPlain reports whether grant lets a connection make a subscription of subject with no queue
+// group. nats-server admits one only through an allow entry with no queue group that covers it; a
+// deny entry with no queue group that overlaps it refuses it here, which is stricter than the
+// server, whose deny refuses only a subscription it covers.
+func admitsPlain(grant natsgrant.Permissions, subject string) bool {
+	plain := func(entries []string, matches func(subject, entry string) bool) bool {
+		return slices.ContainsFunc(entries, func(entry string) bool {
+			fields := strings.Fields(entry)
+			return len(fields) == 1 && matches(subject, fields[0])
+		})
 	}
-	return slices.ContainsFunc(grant.Subscribe, func(allow string) bool { return natsserver.SubjectMatchesFilter(subject, allow) })
+	return !plain(grant.SubscribeDeny, natsserver.SubjectsCollide) && plain(grant.Subscribe, natsserver.SubjectMatchesFilter)
 }
 
 func admits(entries []string, subject string) bool {
@@ -902,7 +914,7 @@ func TestNamesSystemSubject(t *testing.T) {
 	for name, grant := range grants {
 		require.NotEmpty(t, slices.Concat(grant.Publish, grant.Subscribe), name)
 		want := map[string][]string{
-			"HoldCensus()":  {natsgrant.HoldCensusConnz, natsgrant.HoldCensusAccountz, natsgrant.HoldCensusKick},
+			"HoldCensus()":  {"$SYS.REQ.SERVER.PING.CONNZ", "$SYS.REQ.SERVER.PING.ACCOUNTZ", "$SYS.REQ.SERVER.PING.JSZ", "$SYS.REQ.SERVER.*.KICK"},
 			"RoleService()": {"$SYS.REQ.USER.INFO"},
 			"RoleStorage()": {"$SYS.REQ.USER.INFO"},
 		}[name]
@@ -1105,7 +1117,14 @@ func operatorHeld() []string {
 	return append(publish,
 		"notifications.envoy.hold.barrier",
 		"notifications.envoy.mailbox.hold.barrier",
-		"notifications.envoy.mailbox.role.hold.barrier",
+		"notifications.envoy.mailbox.role.0.hold.barrier",
+		"notifications.envoy.mailbox.role.1.hold.barrier",
+		"notifications.envoy.mailbox.role.2.hold.barrier",
+		"notifications.envoy.mailbox.role.3.hold.barrier",
+		"$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES_0",
+		"$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES_1",
+		"$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES_2",
+		"$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES_3",
 		"notifications.envoy.agentinput.cut",
 		"$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS",
 		"$KV.envoy_role_leases.accounts.moved",

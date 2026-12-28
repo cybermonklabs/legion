@@ -1,0 +1,16 @@
+kind: Changed
+body: |-
+  Role mail lies in four streams, `ENVOY_ROLE_MAILBOXES_0` to `ENVOY_ROLE_MAILBOXES_3`, in place of
+  `ENVOY_ROLE_MAILBOXES`. `topology.RoleMailStreamOf` says which one holds a role's mail, and
+  `topology.RoleMailStream` the name, the subjects and the metadata of each. A copy is stored on
+  `notifications.envoy.mailbox.role.<n>.<project>.<role>.<copy id>`; what a client sees keeps the mailbox
+  without the number. `envoy-role-service` creates none of them, and serves no role while one is missing,
+  or while the metadata of one names another number or another count.
+
+  Each stream has a hold barrier of its own, `notifications.envoy.mailbox.role.<n>.hold.barrier`, which the
+  held operator alone publishes. It may also purge each of the four, to take away the barrier of an earlier
+  hold. `bus.RoleMailboxHoldBarrier` is gone. `natsgrant.RoleStorage()`,
+  `natsgrant.ProtectedFamilies()`, the held operator's grant and the account layout name the four.
+time: 2026-12-28T07:00:00Z
+custom:
+  Issue: INFRA-8535

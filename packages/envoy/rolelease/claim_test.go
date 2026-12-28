@@ -39,36 +39,60 @@ func replacing(session string) func(*native.RoleClaimRequest) {
 func TestClaimDecisions(t *testing.T) {
 	columns := []string{"another, soft", "another, hard", "another, hard, epoch as seen", "another, hard, epoch changed", "itself", "its next process"}
 	lines := map[string][]string{
-		"no lease":                            {"new", "new", "new", "new", "new", "new"},
-		"a lease that only notes a gap":       {"new", "new", "new", "new", "new", "new"},
-		"released":                            {"new", "new", "new", "new", "new", "new"},
-		"live":                                {"held", "new", "new", "held", "same", "held"},
-		"seen 300 s ago":                      {"held", "new", "new", "held", "same", "held"},
-		"seen 301 s ago":                      {"new", "new", "new", "held", "same", "new"},
-		"seen 2 h ago":                        {"new", "new", "new", "held", "same", "new"},
-		"no presence":                         {"new", "new", "new", "held", "same", "new"},
-		"no presence, store 300 s old":        {"wait", "new", "new", "held", "same", "wait"},
-		"no presence, store 301 s old":        {"new", "new", "new", "held", "same", "new"},
-		"presence unread":                     {"wait", "new", "new", "held", "same", "wait"},
-		"handed back 299 s ago, live":         {"held", "new", "new", "held", "new", "held"},
-		"handed back 300 s ago, live":         {"new", "new", "new", "new", "new", "new"},
-		"suspended":                           {"held", "new", "new", "held", "same", "new"},
-		"suspended, seen now":                 {"held", "new", "new", "held", "same", "held"},
-		"suspended, presence unread":          {"held", "new", "new", "held", "same", "wait"},
-		"suspended, handed back 1 h ago":      {"held", "new", "new", "held", "new", "new"},
-		"mark ended just now":                 {"new", "new", "new", "held", "same", "new"},
-		"mark unknown, live":                  {"wait", "new", "new", "held", "same", "held"},
-		"mark unknown, no presence":           {"wait", "new", "new", "held", "same", "new"},
-		"mark unknown, handed back 1 h, live": {"wait", "new", "new", "wait", "new", "wait"},
-		"key, suspended":                      {"held", "new", "new", "held", "new", "new"},
-		"key over a gap, suspended":           {"held", "new", "new", "held", "new", "new"},
-		"key, mark unknown":                   {"wait", "new", "new", "wait", "new", "new"},
-		"key, mark ended 299 s ago":           {"held", "new", "new", "held", "new", "new"},
-		"key, mark ended 299 s ago, live":     {"held", "new", "new", "held", "new", "new"},
-		"key, mark ended 300 s ago":           {"new", "new", "new", "new", "new", "new"},
-		"key, no mark":                        {"new", "new", "new", "new", "new", "new"},
-		"key of a former holder, released":    {"new", "new", "new", "new", "new", "new"},
-		"key and lease of one, suspended":     {"held", "new", "new", "held", "same", "new"},
+		"no lease":                                 {"new", "new", "new", "new", "new", "new"},
+		"a lease that only notes a gap":            {"new", "new", "new", "new", "new", "new"},
+		"released":                                 {"new", "new", "new", "new", "new", "new"},
+		"live":                                     {"held", "new", "new", "held", "same", "held"},
+		"seen 300 s ago":                           {"held", "new", "new", "held", "same", "held"},
+		"seen 301 s ago":                           {"new", "new", "new", "held", "same", "new"},
+		"seen 2 h ago":                             {"new", "new", "new", "held", "same", "new"},
+		"no presence":                              {"new", "new", "new", "held", "same", "new"},
+		"no presence, store 300 s old":             {"wait", "new", "new", "held", "same", "wait"},
+		"no presence, store 301 s old":             {"new", "new", "new", "held", "same", "new"},
+		"presence unread":                          {"wait", "new", "new", "held", "same", "wait"},
+		"handed back 299 s ago, live":              {"held", "new", "new", "held", "new", "held"},
+		"handed back 300 s ago, live":              {"new", "new", "new", "new", "new", "new"},
+		"suspended":                                {"held", "new", "new", "held", "same", "new"},
+		"suspended, seen now":                      {"held", "new", "new", "held", "same", "held"},
+		"suspended, presence unread":               {"held", "new", "new", "held", "same", "wait"},
+		"suspended, handed back 1 h ago":           {"held", "new", "new", "held", "new", "new"},
+		"mark ended just now":                      {"wait", "new", "new", "held", "same", "new"},
+		"mark unknown, live":                       {"wait", "new", "new", "held", "same", "held"},
+		"mark unknown, seen 301 s ago":             {"wait", "new", "new", "held", "same", "new"},
+		"mark ended 100 s ago, seen 99 s ago":      {"held", "new", "new", "held", "same", "held"},
+		"mark ended 100 s ago, seen 101 s ago":     {"wait", "new", "new", "held", "same", "held"},
+		"mark unknown, no presence":                {"wait", "new", "new", "held", "same", "new"},
+		"mark unknown, handed back 1 h, live":      {"wait", "new", "new", "wait", "new", "wait"},
+		"key, suspended":                           {"held", "new", "new", "held", "new", "new"},
+		"key over a gap, suspended":                {"held", "new", "new", "held", "new", "new"},
+		"key, mark unknown":                        {"wait", "new", "new", "wait", "new", "new"},
+		"key, mark ended 299 s ago":                {"held", "new", "new", "held", "new", "new"},
+		"key, mark ended 299 s ago, live":          {"held", "new", "new", "held", "new", "new"},
+		"key, mark ended 300 s ago":                {"new", "new", "new", "new", "new", "new"},
+		"key, no mark":                             {"held", "new", "new", "held", "new", "new"},
+		"mark ended just now, live":                {"held", "new", "new", "held", "same", "held"},
+		"mark ended just now, handed back 1 h ago": {"new", "new", "new", "new", "new", "new"},
+		"mark ended 300 s ago":                     {"new", "new", "new", "held", "same", "new"},
+		"key, no mark, noted 299 s ago":            {"held", "new", "new", "held", "new", "new"},
+		"key, no mark, noted 300 s ago":            {"new", "new", "new", "new", "new", "new"},
+		"key and lease of one, no mark":            {"wait", "new", "new", "held", "same", "new"},
+		"key and lease of one, noted 300 s ago":    {"new", "new", "new", "held", "same", "new"},
+		"writer away, seen 300 s ago":              {"held", "new", "new", "held", "same", "held"},
+		"writer away, seen 301 s ago":              {"wait", "new", "new", "held", "same", "wait"},
+		"writer away, no presence":                 {"wait", "new", "new", "held", "same", "wait"},
+		"writer away, no context, seen 301 s ago":  {"new", "new", "new", "held", "same", "new"},
+		"writer away, no context, no presence":     {"new", "new", "new", "held", "same", "new"},
+		"writer away, key, suspended":              {"held", "new", "new", "held", "new", "new"},
+		"writer away, key, mark unknown":           {"wait", "new", "new", "wait", "new", "new"},
+		"writer away, key, mark ended 299 s ago":   {"held", "new", "new", "held", "new", "new"},
+		"writer away, key, mark ended 300 s ago":   {"new", "new", "new", "new", "new", "new"},
+		"claimed 119 s ago, no presence":           {"wait", "new", "new", "held", "same", "new"},
+		"claimed 120 s ago, no presence":           {"new", "new", "new", "held", "same", "new"},
+		"claimed 119 s ago, seen 10 min ago":       {"wait", "new", "new", "held", "same", "new"},
+		"claimed 120 s ago, seen 10 min ago":       {"new", "new", "new", "held", "same", "new"},
+		"claimed 119 s ago, seen 300 s ago":        {"held", "new", "new", "held", "same", "held"},
+		"key of a former holder, released":         {"new", "new", "new", "new", "new", "new"},
+		"key and lease of one, suspended":          {"held", "new", "new", "held", "same", "new"},
 	}
 	table(t, columns, lines, func(t *testing.T, f rolelease.Facts, column, want string) {
 		standing := f.Lease.Epoch
@@ -172,7 +196,7 @@ func TestARefusedClaimNamesAHolderThatTheCallerSees(t *testing.T) {
 		{"its own session", facts(works("CORE"), seen(minute)), session("s1", "ACME"), holder},
 		{"one that handed the role back", facts(heldBy(handedBack(minute)), seen(minute)), session("s2", "ACME"), &back},
 		{"a session of another project", facts(works("CORE"), seen(minute)), session("s2", "ACME"), nil},
-		{"a session whose projects nobody knows", facts(heldBy(func(l *rolelease.Lease) { l.Holder.Sees = native.Visibility{} }), seen(minute)), session("s2", "ACME"), nil},
+		{"a session whose projects nobody knows", facts(heldBy(func(l *rolelease.Lease) { l.Holder.Sees = rolelease.Visibility{} }), seen(minute)), session("s2", "ACME"), nil},
 		{"a suspended one whose state nobody knows", facts(heldBy(), suspended, noPresenceAnswer), session("s2", "ACME"), nil},
 	} {
 		d := claim(row.f, row.by, "p2", soft)
@@ -218,7 +242,7 @@ func TestALinkNeedsTheLeaseAndOnePrincipal(t *testing.T) {
 		{"one that handed the role back", facts(heldBy(handedBack(minute))), ann, "p2", soft, "s1", true, true},
 		{"one that handed the role back long ago", facts(heldBy(handedBack(time.Hour)), seen(0)), ann, "p2", soft, "s1", true, true},
 		{"one that released the role", facts(released(ago(minute), time.Time{})), ann, "p2", soft, "s1", true, false},
-		{"one that only a key names", facts(leaseless(), keyOfS1), ann, "p2", soft, "s1", true, false},
+		{"one that only an old key names", facts(leaseless(), noted(live)), ann, "p2", soft, "s1", true, false},
 		{"one that a standing key names, hard", facts(leaseless(), keyOfS1, suspended), ann, "p2", hard, "s1", true, false},
 		{"itself", facts(heldBy()), session("s1", "ACME"), "p2", soft, "s1", true, false},
 	} {
@@ -229,6 +253,33 @@ func TestALinkNeedsTheLeaseAndOnePrincipal(t *testing.T) {
 		}
 		if (d.Answer.Result == "held") != row.won || !reflect.DeepEqual(d.Link, want) {
 			t.Errorf("%s: %+v with link %+v", row.what, d.Answer, d.Link)
+		}
+	}
+}
+
+func TestTheLeaseHoldsThePrincipalThatItsHolderNamedLast(t *testing.T) {
+	at := func(l *rolelease.Lease) rolelease.Facts { return facts(*l, seen(0)) }
+	as := func(id, principal string) rolelease.Caller {
+		by := session(id, "ACME")
+		by.Principal = principal
+		return by
+	}
+	first := claim(facts(leaseless()), as("s1", "ann"), "p1", soft).Next
+	named := claim(at(first), as("s1", "bob"), "p1", soft)
+	if named.Next == nil || named.Next.Epoch != first.Epoch || named.Next.Holder.Principal != "bob" || !named.Next.Holder.ClaimedAt.Equal(first.Holder.ClaimedAt) {
+		t.Fatalf("a claim that names another one writes %+v", named.Next)
+	}
+	if d := claim(at(first), as("s1", ""), "p1", soft); d.Answer.HolderEpoch != first.Epoch || d.Next != nil {
+		t.Errorf("a claim that names nobody: %+v, writes %+v", d.Answer, d.Next)
+	}
+	for what, f := range map[string]rolelease.Facts{"the lease": facts(*first), "the key of a suspended role": facts(leaseless(), keyOfS1, suspended)} {
+		if d := claim(f, as("s1", ""), "p2", soft); d.Next == nil || d.Next.Holder.Process != "p2" || d.Next.Holder.Principal != "ann" {
+			t.Errorf("with %s, the next process names nobody: %+v, writes %+v", what, d.Answer, d.Next)
+		}
+	}
+	for principal, linked := range map[string]bool{"bob": true, "ann": false} {
+		if d := claim(at(named.Next), as("s2", principal), "p2", hard, replacing("s1")); d.Next == nil || (d.Link != nil) != linked {
+			t.Errorf("the next session, of %s: %+v with link %+v", principal, d.Answer, d.Link)
 		}
 	}
 }
@@ -254,7 +305,7 @@ func TestEpochRisesOnlyWithTheHolder(t *testing.T) {
 	if d := claim(at(*first, 1), session("s1", "ACME"), "p1", soft); d.Next != nil {
 		t.Errorf("a repeat writes %+v", d.Next)
 	}
-	if noted, tidy := rolelease.TidyLease(at(*first, 1), false); tidy != rolelease.Write {
+	if noted, tidy := rolelease.TidyLease(at(*first, 2), false); tidy != rolelease.Write {
 		t.Errorf("a holder that has gone is not noted: %v", tidy)
 	} else {
 		stays["the note of the clean-up"] = noted
@@ -330,17 +381,23 @@ func TestWhoMayActAsTheHolder(t *testing.T) {
 	columns := []string{"the holder", "the holder with an older epoch", "another session with this epoch"}
 	held := []string{"done", "lost", "lost"}
 	lines := map[string][]string{
-		"no lease":                         {"again", "again", "again"},
-		"a lease that only notes a gap":    {"again", "again", "again"},
-		"released":                         {"lost", "lost", "lost"},
-		"key, suspended":                   {"again", "again", "lost"},
-		"key over a gap, suspended":        {"again", "again", "lost"},
-		"key, mark unknown":                {"again", "again", "wait"},
-		"key, mark ended 299 s ago":        {"again", "again", "lost"},
-		"key, mark ended 299 s ago, live":  {"again", "again", "lost"},
-		"key, mark ended 300 s ago":        {"again", "again", "again"},
-		"key, no mark":                     {"again", "again", "again"},
-		"key of a former holder, released": {"lost", "lost", "lost"},
+		"no lease":                               {"again", "again", "again"},
+		"a lease that only notes a gap":          {"again", "again", "again"},
+		"released":                               {"lost", "lost", "lost"},
+		"key, suspended":                         {"again", "again", "lost"},
+		"key over a gap, suspended":              {"again", "again", "lost"},
+		"key, mark unknown":                      {"again", "again", "wait"},
+		"key, mark ended 299 s ago":              {"again", "again", "lost"},
+		"key, mark ended 299 s ago, live":        {"again", "again", "lost"},
+		"key, mark ended 300 s ago":              {"again", "again", "again"},
+		"key, no mark":                           {"again", "again", "lost"},
+		"key, no mark, noted 299 s ago":          {"again", "again", "lost"},
+		"key, no mark, noted 300 s ago":          {"again", "again", "again"},
+		"key of a former holder, released":       {"lost", "lost", "lost"},
+		"writer away, key, suspended":            {"again", "again", "lost"},
+		"writer away, key, mark unknown":         {"again", "again", "wait"},
+		"writer away, key, mark ended 299 s ago": {"again", "again", "lost"},
+		"writer away, key, mark ended 300 s ago": {"again", "again", "again"},
 	}
 	for state := range states {
 		if _, ok := lines[state]; !ok {

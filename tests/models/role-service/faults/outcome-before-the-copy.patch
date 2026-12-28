@@ -1,7 +1,7 @@
 diff --git a/tests/models/role-service/role_service.qnt b/tests/models/role-service/role_service.qnt
 --- a/tests/models/role-service/role_service.qnt
 +++ b/tests/models/role-service/role_service.qnt
-@@ -75,7 +75,7 @@
+@@ -76,7 +76,7 @@
    pure val CLAIM_WRITES = [LEASE, DROP_KEY]
    pure val RELEASE_WRITES = [DROP_KEY, RELEASE]
    pure val SUSPEND_WRITES = [KEY, ANSWER]

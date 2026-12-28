@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/serviceboot"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/marks"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsurl"
 )
@@ -26,6 +27,7 @@ const (
 	remoteSetting  = "ENVOY_ALLOW_REMOTE_NATS"
 	listenSetting  = "ENVOY_ROLE_LISTEN_ADDR"
 	trustedSetting = "ENVOY_ROLE_TRUSTED_SCOPES"
+	ownersSetting  = "ENVOY_MARK_OWNERS"
 	defaultListen  = ":9040"
 )
 
@@ -40,6 +42,7 @@ func Settings() []serviceboot.Setting {
 		{Name: bus.SenderMessagesPerMinuteEnvVar, Type: "integer", Default: "0", RuleText: fmt.Sprintf("0 to %d; 0 is no limit", bus.MaxSenderMessagesPerMinute), Description: "how many messages one session may send in a minute"},
 		{Name: bus.SenderMessageBurstEnvVar, Type: "integer", Default: "the rate", RuleText: "at least 1, beside a rate alone", Description: "how many of them it may send at once"},
 		{Name: trustedSetting, Type: "JSON array", Default: "[]", RuleText: "rows of kind, identity and scope; kind daemon or operator; a daemon's identity is its project's token; one row for each identity; no on_behalf_of, which is <kind>:<identity>", Description: "the scope of each daemon and operator that sends as itself"},
+		{Name: ownersSetting, Type: "list", Default: "none", RuleText: "comma-separated owner tokens of 1 to 64 lowercase letters, digits and -, each once", Description: "the owners that set suspend marks on this stack"},
 	}
 }
 
@@ -68,6 +71,7 @@ type Values struct {
 	NATSURLs   []string
 	Listen     string
 	Trusted    TrustedScopes
+	Owners     marks.Owners
 	Limit      ratelimit.Limit
 	credential natscred.TokenReader
 }
@@ -114,6 +118,9 @@ func ReadSettings(environ []string) (Values, error) {
 	}
 	if values.Limit, err = readLimit(set[bus.SenderMessagesPerMinuteEnvVar], set[bus.SenderMessageBurstEnvVar]); err != nil {
 		return Values{}, err
+	}
+	if values.Owners, err = marks.ParseOwners(set[ownersSetting]); err != nil {
+		return Values{}, fmt.Errorf("%s: %w", ownersSetting, err)
 	}
 	if table, ok := set[trustedSetting]; ok {
 		if values.Trusted, err = readTrustedScopes([]byte(table)); err != nil {

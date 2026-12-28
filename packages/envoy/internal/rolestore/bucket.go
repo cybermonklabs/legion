@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -15,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/roleservice"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // KeptValues is how many values of each key the leases, the links and the groups keep, so that a good one
@@ -35,6 +38,7 @@ type Bucket struct {
 	kv      bus.KeyValue
 	signals *roleservice.Signals
 	logger  *slog.Logger
+	seen    *SeenLeases
 }
 
 func openBucket(ctx context.Context, conn *nats.Conn, bucket string, signals *roleservice.Signals, logger *slog.Logger) (*Bucket, error) {
@@ -59,15 +63,31 @@ func (b *Bucket) info(ctx context.Context) (jetstream.StreamInfo, error) {
 
 // Read puts the last good value of a spoiled key back before it answers. That write expects the spoiled
 // revision, so a read that asks again after a lost answer does nothing twice.
+//
+// What this process has seen is asked first: a write that came in between would make a right answer look old.
 func (b *Bucket) Read(ctx context.Context, key string) (roleservice.Record, error) {
+	seen := b.seen.of(key)
 	record, err := atLeader(ctx, func(ctx context.Context) (roleservice.Record, error) {
 		for {
-			last, newest, err := b.kv.LastGood(ctx, key, func(value []byte) bool { return b.ours(key, value) })
+			last, spoiled, err := b.kv.LastGood(ctx, key, func(value []byte) bool { return b.ours(key, value) })
 			if err != nil {
 				return roleservice.Record{}, err
 			}
-			if last.Revision == newest {
+			newest := last.Revision
+			if n := len(spoiled); n > 0 {
+				newest = spoiled[n-1]
+			}
+			switch {
+			case seen.ahead(newest):
+				return roleservice.Record{}, errOlder
+			case newest == last.Revision:
+				b.seen.saw(key, newest, last.Kind != bus.LeaderPut, true)
 				return roleservice.Record{Found: last.Kind == bus.LeaderPut, Value: last.Value, Revision: newest}, nil
+			case last.Revision >= seen.good || slices.Contains(spoiled, seen.good):
+			case seen.goodDeleted:
+				last = bus.LeaderEntry{}
+			default:
+				return roleservice.Record{}, errOlder
 			}
 			var landed bool
 			if last.Kind == bus.LeaderPut {
@@ -84,7 +104,10 @@ func (b *Bucket) Read(ctx context.Context, key string) (roleservice.Record, erro
 			}
 		}
 	})
-	if errors.Is(err, bus.ErrNoGoodValue) || errors.Is(err, bus.ErrUnreadableSubject) {
+	if errors.Is(err, errOlder) {
+		b.seen.refuse(key)
+	}
+	if errors.Is(err, bus.ErrNoGoodValue) || errors.Is(err, bus.ErrUnreadableSubject) || errors.Is(err, errOlder) {
 		b.logger.ErrorContext(ctx, "a stored record cannot be read", "bucket", b.kv.Bucket(), "key", key, "error", err)
 		b.signals.UnreadableRecord()
 	}
@@ -92,8 +115,17 @@ func (b *Bucket) Read(ctx context.Context, key string) (roleservice.Record, erro
 }
 
 func (b *Bucket) ours(key string, value []byte) bool {
-	if key == wakeKey && b.kv.Bucket() == bus.RoleSuccessionBucket {
-		return len(value) == wakeKeyBytes
+	if b.kv.Bucket() == bus.RoleSuccessionBucket {
+		switch {
+		case key == wakeKey:
+			return len(value) == wakeKeyBytes
+		case strings.HasPrefix(key, native.MarkKindRoles+"."):
+			var answer struct {
+				ID    *string `json:"id"`
+				State *string `json:"state"`
+			}
+			return json.Unmarshal(value, &answer) == nil && answer.ID != nil && answer.State != nil
+		}
 	}
 	var record struct {
 		V *int64 `json:"v"`

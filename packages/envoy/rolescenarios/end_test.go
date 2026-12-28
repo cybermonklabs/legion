@@ -18,23 +18,26 @@ var errDied = errors.New("the replica died")
 
 func (diesBefore) Store(context.Context, string, string, []byte) error { return errDied }
 
-// Three messages wait for 72 hours. One replica dies before it can tell a sender, and the other one tells
-// each of them once.
+// The first message waits for 72 hours. One replica dies before it can tell the sender, and the other one
+// tells it once. The next holder comes an hour later, more than 72 hours after the release and after a
+// clean-up of the leases.
 func TestAnUnreadMessageEndsInTheOpen(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
 	sender, a := r.agent("ses_sender").by, r.agent("ses_a").holds()
 	r.sent(sender, "one")
 	r.clock.Pass(time.Hour)
-	r.sent(sender, "two")
+	a.beat()
 	if got := a.release(native.RoleReleaseModeRelease); got != native.RoleEndResultDone {
 		t.Fatalf("a release hears %s", got)
 	}
+	r.clock.Pass(time.Hour)
+	r.sent(sender, "two")
 	dying := r.replica(func(stores roleservice.Stores) roleservice.Stores {
 		stores.Notices = diesBefore{stores.Notices}
 		return stores
 	})
-	r.clock.Pass(71*time.Hour - time.Minute)
+	r.clock.Pass(70*time.Hour - time.Minute)
 	r.pass()
 	if n := r.inMailbox(); n != 2 {
 		t.Fatalf("a minute before the first message is 72 hours old, the mailbox holds %d copies", n)
@@ -61,7 +64,8 @@ func TestAnUnreadMessageEndsInTheOpen(t *testing.T) {
 		t.Errorf("the same send again hears %+v", got)
 	}
 
-	r.clock.Pass(30 * time.Minute)
+	r.clock.Pass(time.Hour)
+	r.pass()
 	b := r.agent("ses_b").holds()
 	if b.reads(); b.gapAt == 0 {
 		t.Error("the next holder does not hear of the gap")
@@ -101,5 +105,12 @@ func TestARefusedMessageEndsInTheOpen(t *testing.T) {
 	}
 	if got := a.handles(); len(got) != 1 || got[0] != "two" {
 		t.Errorf("the holder handles %q", got)
+	}
+	r.sent(r.agent("ses_outside", "CORE").by, "three")
+	if got := a.refuses(a.reads()[0]); got != native.RoleEndResultDone {
+		t.Errorf("a refusal of the message from outside the project hears %s", got)
+	}
+	if got := r.noticesFor("ses_outside", "three"); len(got) != 1 || len(r.stored("notifications.envoy.notice._.ses_outside")) != 1 {
+		t.Errorf("a sender from outside the role's project, a public one, reads %q, want one notice, of no project", got)
 	}
 }

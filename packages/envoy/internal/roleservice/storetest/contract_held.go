@@ -9,7 +9,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// HeldRig is an empty bucket of leases with the copy that follows it. Lose makes the bucket again, empty.
+// HeldRig is an empty bucket of leases with the copy that follows it. Lose makes the bucket again, empty, and notes
+// the time of the loss.
 type HeldRig struct {
 	Leases roleservice.Bucket
 	Held   roleservice.HeldLeases

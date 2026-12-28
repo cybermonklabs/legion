@@ -24,111 +24,107 @@ var ErrNoGoodValue = errors.New("no value that the bucket still has of the key i
 // A value is good if good says so, and a delete marker is good. What the server's answer to a direct get
 // stored never is, since it can be a copy of a good value or of a marker.
 //
-// newest is the revision that key has now, 0 for none. If it is not last.Revision, the newest value is
-// spoiled, and a caller that may write puts last back with a write that expects newest. last is LeaderAbsent
-// if key had no value before the spoiled ones. The error is ErrNoGoodValue if nobody can know that, and
-// ErrUnreadableSubject if the leader lists a value that it does not return.
-func (kv KeyValue) LastGood(ctx context.Context, key string, good func(value []byte) bool) (last LeaderEntry, newest uint64, err error) {
+// spoiled are the revisions that key has after last, the newest at the end. If there is one, a caller that may
+// write puts last back with a write that expects the newest. last is LeaderAbsent if key had no value before the
+// spoiled ones. The error is ErrNoGoodValue if nobody can know that, and ErrUnreadableSubject if the leader lists
+// a value that it does not return.
+func (kv KeyValue) LastGood(ctx context.Context, key string, good func(value []byte) bool) (last LeaderEntry, spoiled []uint64, err error) {
 	isGood := func(e LeaderEntry) bool {
 		return !serverWroteHeaders(e.Header) && (e.Kind == LeaderMarker || e.Kind == LeaderPut && good(e.Value))
 	}
 	for range 2 {
 		now, err := kv.ReadFromLeader(ctx, key)
 		if err != nil || isGood(now) {
-			return now, now.Revision, err
+			return now, nil, err
 		}
 		listed, most, err := kv.valuesListed(ctx, key)
 		if err != nil {
-			return LeaderEntry{}, 0, err
+			return LeaderEntry{}, nil, err
 		}
-		last, newest = LeaderEntry{}, 0
-		read, dropped := 0, listed >= most
+		last, spoiled = LeaderEntry{}, nil
+		read, next, dropped := 0, uint64(1), listed >= most
 		for ; read < listed; read++ {
-			entry, err := kv.nextFromLeader(ctx, key, newest+1)
+			entry, err := kv.nextFromLeader(ctx, key, next)
 			if errors.Is(err, nats.ErrMsgNotFound) {
 				break
 			}
 			if err != nil {
-				return LeaderEntry{}, 0, err
+				return LeaderEntry{}, nil, err
 			}
-			newest = entry.Revision
+			next = entry.Revision + 1
 			if isGood(entry) {
-				last = entry
+				last, spoiled = entry, nil
+			} else {
+				spoiled = append(spoiled, entry.Revision)
 			}
 			dropped = dropped || entry.Header.Get(nats.MsgRollup) != ""
 		}
 		switch {
 		case read < listed:
 		case last.Kind == LeaderAbsent && dropped:
-			return LeaderEntry{}, 0, fmt.Errorf("key %s of KV bucket %s: %w", key, kv.Bucket(), ErrNoGoodValue)
+			return LeaderEntry{}, nil, fmt.Errorf("key %s of KV bucket %s: %w", key, kv.Bucket(), ErrNoGoodValue)
 		default:
-			return last, newest, nil
+			return last, spoiled, nil
 		}
 	}
-	return LeaderEntry{}, 0, &UnreadableSubjectError{Stream: "KV_" + kv.Bucket(), Subject: subjectsPrefix(kv.Bucket()) + key}
+	return LeaderEntry{}, nil, &UnreadableSubjectError{Stream: "KV_" + kv.Bucket(), Subject: subjectsPrefix(kv.Bucket()) + key}
 }
 
 func (kv KeyValue) valuesListed(ctx context.Context, key string) (listed, most int, err error) {
-	subject, request, err := subjectsRequest(kv.Bucket(), key, 0)
-	if err != nil {
-		return 0, 0, err
-	}
-	reply, err := RequestConfirmedOnConn(ctx, kv.streams.Conn(), subject, request)
-	if err != nil {
-		return 0, 0, err
-	}
-	page, err := decodeSubjectsPage(reply.Data)
+	page, err := kv.subjectsPageAt(ctx, key, 0)
 	if err == nil {
 		err = answeredByLeader(page.Cluster)
-	}
-	var stream struct {
-		Config jetstream.StreamConfig `json:"config"`
-	}
-	if err == nil {
-		err = json.Unmarshal(reply.Data, &stream)
 	}
 	if err != nil {
 		return 0, 0, fmt.Errorf("list the values of key %s of KV bucket %s: %w", key, kv.Bucket(), err)
 	}
-	return int(page.State.Subjects[subjectsPrefix(kv.Bucket())+key]), int(stream.Config.MaxMsgsPerSubject), nil
+	return int(page.State.Subjects[subjectsPrefix(kv.Bucket())+key]), int(page.Config.MaxMsgsPerSubject), nil
 }
 
 func (kv KeyValue) nextFromLeader(ctx context.Context, key string, from uint64) (LeaderEntry, error) {
+	subject := subjectsPrefix(kv.Bucket()) + key
 	request, err := json.Marshal(struct {
 		Seq     uint64 `json:"seq"`
 		NextFor string `json:"next_by_subj"`
-	}{from, subjectsPrefix(kv.Bucket()) + key})
+	}{from, subject})
 	if err != nil {
 		return LeaderEntry{}, err
 	}
-	reply, err := RequestConfirmedOnConn(ctx, kv.streams.Conn(), jsAPI("STREAM.MSG.GET", "KV_"+kv.Bucket()), request)
-	if err != nil {
-		return LeaderEntry{}, err
-	}
-	var answer struct {
-		Error   *nats.APIError `json:"error"`
-		Message struct {
-			Sequence uint64 `json:"seq"`
-			Header   []byte `json:"hdrs"`
-			Data     []byte `json:"data"`
-		} `json:"message"`
-	}
-	if err := json.Unmarshal(reply.Data, &answer); err != nil {
-		return LeaderEntry{}, fmt.Errorf("read a value of key %s of KV bucket %s: %w", key, kv.Bucket(), err)
-	}
-	if answer.Error != nil {
-		return LeaderEntry{}, answer.Error
-	}
-	entry := LeaderEntry{Kind: LeaderPut, Revision: answer.Message.Sequence, Value: answer.Message.Data}
-	if len(answer.Message.Header) > 0 {
-		if entry.Header, err = nats.DecodeHeadersMsg(answer.Message.Header); err != nil {
-			return LeaderEntry{}, fmt.Errorf("read the headers of key %s of KV bucket %s: %w", key, kv.Bucket(), err)
+	for range 2 {
+		reply, err := RequestConfirmedOnConn(ctx, kv.streams.Conn(), jsAPI("STREAM.MSG.GET", "KV_"+kv.Bucket()), request)
+		if err != nil {
+			return LeaderEntry{}, err
 		}
+		var answer struct {
+			Error   *nats.APIError `json:"error"`
+			Message struct {
+				Subject  string `json:"subject"`
+				Sequence uint64 `json:"seq"`
+				Header   []byte `json:"hdrs"`
+				Data     []byte `json:"data"`
+			} `json:"message"`
+		}
+		if err := json.Unmarshal(reply.Data, &answer); err != nil {
+			return LeaderEntry{}, fmt.Errorf("read a value of key %s of KV bucket %s: %w", key, kv.Bucket(), err)
+		}
+		if answer.Error != nil {
+			return LeaderEntry{}, answer.Error
+		}
+		if answer.Message.Subject != subject {
+			continue
+		}
+		entry := LeaderEntry{Kind: LeaderPut, Revision: answer.Message.Sequence, Value: answer.Message.Data}
+		if len(answer.Message.Header) > 0 {
+			if entry.Header, err = nats.DecodeHeadersMsg(answer.Message.Header); err != nil {
+				return LeaderEntry{}, fmt.Errorf("read the headers of key %s of KV bucket %s: %w", key, kv.Bucket(), err)
+			}
+		}
+		if kvOperation(entry.Header) != nats.KeyValuePut {
+			entry.Kind, entry.Value = LeaderMarker, nil
+		}
+		return entry, nil
 	}
-	if kvOperation(entry.Header) != nats.KeyValuePut {
-		entry.Kind, entry.Value = LeaderMarker, nil
-	}
-	return entry, nil
+	return LeaderEntry{}, fmt.Errorf("read a value of key %s of KV bucket %s: %w", key, kv.Bucket(), ErrOtherSubject)
 }
 
 // PurgeWithin deletes key with all its older values, if last is still its newest revision, 0 for a key that

@@ -38,7 +38,7 @@ A deny that Dispatch's grant gains goes there and not in `natsgrant.Dispatch`, w
 No other grant takes any of them: the edge listener, session, daemon, operator, proof-frontier, topology and reader grants keep their own lists.
 Every subject of the kept lane that a listener or Dispatch writes, `kept.role.>`, `kept.cursor.>`, `kept.for.>` and `kept.expired.>`, stays allowed.
 The role service's storage identity, `natsgrant.RoleStorage`, writes `kept.expired.>` too.
-It is the one writer of `kept.daemon.>`, writes role mail, `mailbox.role.>`, but for its stream's barrier, and is one of the writers of `notice.>` and of both project wake lanes.
+It is the one writer of `kept.daemon.>`, writes role mail, `mailbox.role.>`, but for the barrier of each of its four streams, and is one of the writers of `notice.>` and of both project wake lanes.
 Its four buckets are families too: `$KV.envoy_role_leases.>`, of which the held operator writes three keys, `$KV.envoy_role_succession.>`, `$KV.envoy_role_groups.>` and `$KV.envoy_role_outcomes.>`.
 No grant built on the listener grant allows a subject of them, so none takes their deny.
 Nothing writes `context.>`, `mark.*.*`, `deadletter.r.*.*` or `kept.session.>`.
@@ -246,8 +246,9 @@ other set built on these entries:
   auth service issues it. Every other grant `natsgrant` builds either cannot publish them or denies
   both. A hub refuses to render a static user whose publish rules admit
   either unless it denies it explicitly ([The hub's users](nats-hub.md#the-hubs-users)).
-  The barrier of the role mailboxes' stream, `notifications.envoy.mailbox.role.hold.barrier`, is the
-  held operator's alone too: the protected families deny it with all role mail.
+  The barriers of the four streams of role mail, `notifications.envoy.mailbox.role.<n>.hold.barrier`
+  for `<n>` from 0 to 3, are the held operator's alone too: the protected families deny them with all
+  role mail.
 
 The Legion daemon trusts an event on Dispatch's lane as Dispatch's, and it applies a merge and a
 deciding review from an event on GitHub's lane. The deny refuses a direct publish on each lane by
@@ -757,8 +758,11 @@ calls for `envoy_webhook_redelivery`; publication of every session's agent-strea
 subscription to every session's agent-stream frames; publication and subscription on
 `dispatch.rooms.>` for document-room messages and their replies under the same prefix; the
 control store's two reads at its leader, `$JS.API.STREAM.INFO.ENVOY_CONTROL` and
-`$JS.API.STREAM.MSG.GET.ENVOY_CONTROL`, with no direct get there; and the read of the held roles from
-the role service, `envoy.roles.v1.holders.dispatch.<machine id>`. A `gcp:NatsHub` user with
+`$JS.API.STREAM.MSG.GET.ENVOY_CONTROL`, with no direct get there; the read of the held roles from
+the role service, `envoy.roles.v1.holders.dispatch.<machine id>`; and subscription to every subject
+under Dispatch's reply prefix, `_INBOX_envoy.dispatch.<machine id>` with the machine id spelled as
+the listener spells it (`natsgrant.DispatchReplyPrefix`), whose `outbox` token no other grant's
+allow entry reaches. A `gcp:NatsHub` user with
 `dispatchMachineId`
 holds it, and the hub's duplicate-durable check reserves for that user the durables
 `core.DispatchReservedDurables()` lists: the three above, `dispatch-ci`, `dispatch-ci-notifications`
@@ -829,9 +833,9 @@ The role service keeps its stores under an identity of its own. List `role-stora
 for it, with the CONNECT user `role-storage` and `_INBOX_envoy.role-storage.service.roleleases` as
 the inbox prefix, so its account can also hold an entry for another CONNECT user. The grant
 (`natsgrant.RoleStorage`) lets it write the role service's own buckets and the role mailboxes,
-read the records of other programs that the role service asks for, and store its
-notices and wakes. It names each stream, holds one consumer, the watch on the leases, and nothing of
-`envoy_fanout`, which holds the key of the wakes. Of `envoy_role_groups` it writes the two groups'
+read the records of other programs that the role service asks for, the suspend marks among them, and
+store its notices and wakes. It names each stream, holds one consumer, the watch on the leases, and nothing of
+`envoy_fanout`, which holds the projects of each session. Of `envoy_role_groups` it writes the two groups'
 records alone, to put back a spoiled value. Its login lasts at most 10 minutes
 (`natsgrant.MailLoginLife`). Under an account layout its user sits in `ROLE`.
 
@@ -913,14 +917,18 @@ operator connects with that inbox prefix, which sits under the one reply root `_
   `ENVOY_CI_COPIES`, which `envoy-dispatch ci-purge` uses to inspect and then record each range
   `dispatch-ci` may still need before purging
   ([Purging the CI copy stream](nats-hub.md#purging-the-ci-copy-stream)); the snapshot and restore
-  of every other protected stream; and last the publishes of the three stream barriers,
-  `notifications.envoy.hold.barrier`, `notifications.envoy.mailbox.hold.barrier` and
-  `notifications.envoy.mailbox.role.hold.barrier`, and of the agent-input cut, `notifications.envoy.agentinput.cut`, the stored-message get of
-  `ENVOY_NOTIFICATIONS`, `$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS`, with which the hold reads
-  the last message of a family it moves and the storage scrub reads the stream, and the put of the
-  role-lease bucket's key `$KV.envoy_role_leases.accounts.moved`, which records that a step's stores
-  sit in their new accounts. Every snapshot, and so every backup of a copied bucket (`envoy-infra
-  buckets backup`), and every purge of the CI copy stream is taken under a hold.
+  of every other protected stream; and last the publishes of the six stream barriers,
+  `notifications.envoy.hold.barrier`, `notifications.envoy.mailbox.hold.barrier` and, for each `<n>`
+  from 0 to 3, `notifications.envoy.mailbox.role.<n>.hold.barrier`, and of the agent-input cut,
+  `notifications.envoy.agentinput.cut`, the purge of each stream of role mail,
+  `$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES_<n>`, which takes away the barrier of an earlier hold,
+  since the stream refuses a second one beside it (NATS cannot narrow the right to that subject, so
+  it reaches the mail of the stream too), the stored-message get of `ENVOY_NOTIFICATIONS`,
+  `$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS`, with which the hold reads the last message of a
+  family it moves and the storage scrub reads the stream, and the put of the role-lease bucket's key
+  `$KV.envoy_role_leases.accounts.moved`, which records that a step's stores sit in their new
+  accounts. Every snapshot, and so every backup of a copied bucket (`envoy-infra buckets backup`),
+  and every purge of the CI copy stream is taken under a hold.
 
 Every phase's grant also takes the flow-control deny and the role-lease deny every grant
 `natsgrant` builds takes: an explicit deny of each flow-control form of the context records and of
@@ -938,8 +946,8 @@ server's step gives JetStream, which the auth service admits only while the row 
 that account, refusing it `operator_user_not_held` otherwise. Each holds `natsgrant.OperatorHeldIn`
 of the streams its account stores: every `held` entry that names one of those streams, a publish
 going with the stream that captures it (the notification stream's barrier and the agent-input cut
-with `ENVOY_NOTIFICATIONS`, the mailbox barrier with `ENVOY_MAILBOXES`, the role mailboxes' barrier
-with `ENVOY_ROLE_MAILBOXES`), and the entries that name
+with `ENVOY_NOTIFICATIONS`, the mailbox barrier with `ENVOY_MAILBOXES`, the barrier of each stream of role
+mail with that stream, `ENVOY_ROLE_MAILBOXES_<n>`), and the entries that name
 no stream, `$JS.API.INFO`, `STREAM.LIST`, `STREAM.NAMES`, `CONSUMER.LIST.*`, `STREAM.DELETE.*` and
 `CONSUMER.DELETE.*.*`, which reach that account's own store alone. Of the
 [protected consumers](#permission-sets), each keeps the delete of the ones the held `service` user
@@ -956,12 +964,13 @@ less what `held` already names (`natsgrant.GlobalSourceMoveRows`).
 No phase names a `$SYS` subject or the retired hold bucket `KV_envoy_maintenance`. But for the role
 service's two sign-ins, which ask with `$SYS.REQ.USER.INFO` when their own logins end, the one
 grant that names a `$SYS` subject is the hold census's, `natsgrant.HoldCensus()`: publish
-`$SYS.REQ.SERVER.PING.CONNZ`, `$SYS.REQ.SERVER.PING.ACCOUNTZ` and `$SYS.REQ.SERVER.*.KICK`, and
-subscribe `_INBOX_envoy._hold_census.>` alone. The operator entry's account asks for it with the
-CONNECT user `hold-census` (`natscred.HoldCensusUser`), which the auth service admits only while the
-row reads `held`, into the system account `$SYS`, whatever the server's step, and the auth service
-answers no other grant in `$SYS`. `packages/envoy/natscensus` reads every declared server's
-connections and accounts through it, with the two `PING` requests alone.
+`$SYS.REQ.SERVER.PING.CONNZ`, `$SYS.REQ.SERVER.PING.ACCOUNTZ`, `$SYS.REQ.SERVER.PING.JSZ` and
+`$SYS.REQ.SERVER.*.KICK`, and subscribe `_INBOX_envoy._hold_census.>` alone. The operator entry's
+account asks for it with the CONNECT user `hold-census` (`natscred.HoldCensusUser`), which the auth
+service admits only while the row reads `held`, into the system account `$SYS`, whatever the
+server's step, and the auth service answers no other grant in `$SYS`. `packages/envoy/natscensus`
+reads every declared server's connections and accounts through it, with two of the three `PING`
+requests, `CONNZ` and `ACCOUNTZ`.
 
 `natsgrant.HoldProbe()` is the hold probe's grant: publish and subscribe `_ENVOY_HOLD_PROBE.none`,
 a subject nothing else uses, so the probe only shows whether the hub admits a connection.
@@ -1132,6 +1141,7 @@ refuses to start on a `topology` entry, as an entry of an unknown kind.
 It subscribes `envoy.roles.v1.<verb>.>` in the queue `envoy-roles` alone, for `send`, for the six calls of a role's holder (`claim`, `read`, `catchup`, `receipt`, `refuse` and `release`), for Dispatch's `holders` and for `successors`; the monitoring subjects of that micro service (`$SRV.PING`, `$SRV.INFO` and `$SRV.STATS`), and its own inbox `_INBOX_envoy.role-service.>`.
 It publishes `envoy.roles.v1.pass.send`, by which it hands a send to a listener, and the role replies of each caller kind: `_INBOX_envoy.session.*.*.roles.>`, `_INBOX_envoy.dispatch.*.roles.>`, `_INBOX_envoy.daemon.*.roles.>` and `_INBOX_envoy.operator.*.roles.>`.
 It publishes on no other inbox of a caller, because Dispatch's outbox takes a message on its inbox for the stream's confirmation. So a listener's call of `successors` gets no answer yet.
+It publishes `envoy.live.session.*.*`, the live subject of each session, to tell a role's holder that mail waits. The identity of its stores cannot, since a login that writes to a store sends nothing to a session.
 It asks the server with `$SYS.REQ.USER.INFO` when its own login ends.
 It holds no JetStream request and no notification topic.
 
@@ -1140,8 +1150,7 @@ A deployment can write the rules of a static user itself.
 One whose rules admit these subjects can send, and hand a send over, in any caller's name, so keep `envoy.roles.v1.>` and `_INBOX_envoy.role-service.>` out of such rules.
 The three grants:
 
-- `natsgrant.RoleSession` adds to a session's grant the publish of its own send subject, `envoy.roles.v1.send.session.<session>.<context id>`, of the same subject under each of the six calls of a role's holder, and of its own heartbeat to the read service, `envoy.catchup.v1.heartbeat.session.<session>.<context id>`; and the subscribe of its own role replies, `_INBOX_envoy.session.<session>.<context id>.roles.>`, of the read service's replies, `_INBOX_envoy.session.<session>.<context id>.catchup.>`, and of its own live subject, `envoy.live.session.<session>.<context id>`, on which the role service says that mail waits.
-  It holds no subscription to the whole reply prefix, so a client asks for the replies of one service at a time.
+- `natsgrant.RoleSession` adds to a session's grant the publish of its own send subject, `envoy.roles.v1.send.session.<session>.<context id>`, and of the same subject under each of the six calls of a role's holder; and the subscribe of its own role replies, `_INBOX_envoy.session.<session>.<context id>.roles.>`, and of its own live subject, `envoy.live.session.<session>.<context id>`, on which the role service says that mail waits.
   A session whose id holds a character outside `-/_=A-Za-z0-9`, such as `ses:a`, gets none of these, and neither does a session about which the broker's answer names no authority.
   Where the answer names one that the auth service cannot read, the session connects without them too, and the auth service logs a WARN with the session and the reason, at most one line a minute with the count.
 

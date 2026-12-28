@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -18,12 +19,16 @@ func TestOneOfAHundredClaimsWins(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
 	const claimants = 100
-	answers := make(chan native.RoleClaimAnswer)
+	answers, start := make(chan native.RoleClaimAnswer), make(chan struct{})
 	for i := range claimants {
 		a := r.agent(fmt.Sprintf("ses_%d", i))
 		a.beat()
-		go func() { answers <- a.claim(native.RoleClaimModeSoft) }()
+		go func() {
+			<-start
+			answers <- a.claim(native.RoleClaimModeSoft)
+		}()
 	}
+	close(start)
 	held := 0
 	for range claimants {
 		if got := testwait.Receive(t, "the answer of a claim", answers); got.Result == native.RoleClaimResultHeld {
@@ -84,6 +89,69 @@ func TestClaimOutcomesOfToday(t *testing.T) {
 	if got := a.asks(); got.Holder == nil || got.Holder.Session != "ses_b" || got.HolderEpoch != b.epoch {
 		t.Errorf("the replaced holder asks who holds the role and hears %+v", got)
 	}
+
+	early := *b
+	if got := b.release(native.RoleReleaseModeHandBack); got != native.RoleEndResultDone {
+		t.Errorf("a hand-back hears %s", got)
+	}
+	r.clock.Pass(200 * time.Second)
+	a.beat()
+	b.beat()
+	if got := a.claim(native.RoleClaimModeSoft); got.Reason != native.RoleClaimRefusalHeldByOther || got.Holder == nil || !got.Holder.HandedBack {
+		t.Errorf("a soft claim 200 seconds after a hand-back hears %+v", got)
+	}
+	if got := b.claim(native.RoleClaimModeSoft); got.Result != native.RoleClaimResultHeld || got.HolderEpoch <= early.epoch {
+		t.Errorf("a claim back hears %+v, want an epoch above %d", got, early.epoch)
+	}
+	if got := early.release(native.RoleReleaseModeHandBack); got != native.RoleEndResultSuperseded {
+		t.Errorf("the hand-back from before, which comes late, hears %s", got)
+	}
+	r.clock.Pass(200 * time.Second)
+	a.beat()
+	b.beat()
+	if got := a.claim(native.RoleClaimModeSoft); got.Reason != native.RoleClaimRefusalHeldByOther {
+		t.Errorf("after a late hand-back a soft claim hears %+v", got)
+	}
+	if got := b.release(native.RoleReleaseModeHandBack); got != native.RoleEndResultDone {
+		t.Errorf("a second hand-back hears %s", got)
+	}
+	r.clock.Pass(301 * time.Second)
+	a.beat()
+	b.beat()
+	if got := r.send(r.daemon, reviewer, "one", "one"); got.Reason != rolelease.SendUnclaimed {
+		t.Errorf("a daemon's send 301 seconds after a hand-back hears %+v", got)
+	}
+	if got := a.claim(native.RoleClaimModeSoft); got.Result != native.RoleClaimResultHeld || got.HolderEpoch <= b.epoch {
+		t.Errorf("a soft claim 301 seconds after a hand-back, while that agent runs, hears %+v", got)
+	}
+}
+
+// The process that holds a role crashes, and its session runs on in a new one that has lost the role's
+// project. What counts is the process that claimed: the role is free one live window after its last sign.
+func TestTheNextProcessOfASessionKeepsNoRoleAlive(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	a, b := r.agent("ses_a").holds(), r.agent("ses_b")
+	r.privateProjects("ACME", "CORE")
+	next := r.agent("ses_a", "CORE")
+	next.process = "p2"
+	claims := func(passed time.Duration) native.RoleClaimAnswer {
+		r.clock.Pass(passed)
+		next.beat()
+		if got := next.claim(native.RoleClaimModeSoft); got.Reason != native.RoleClaimRefusalNotAllowed || got.Holder != nil {
+			t.Errorf("the next process claims and hears %+v", got)
+		}
+		b.beat()
+		return b.claim(native.RoleClaimModeSoft)
+	}
+	for _, passed := range []time.Duration{0, 290 * time.Second} {
+		if got := claims(passed); got.Reason != native.RoleClaimRefusalHeldByOther || got.Holder == nil || got.Holder.ClientInstanceID != "p1" {
+			t.Errorf("another session claims within the live window and hears %+v", got)
+		}
+	}
+	if got := claims(11 * time.Second); got.Result != native.RoleClaimResultHeld || got.HolderEpoch <= a.epoch {
+		t.Errorf("another session claims 301 seconds after the crash and hears %+v, want an epoch above %d", got, a.epoch)
+	}
 }
 
 // A holder is paused with a read, a receipt and a refusal ready to go. Meanwhile another session takes
@@ -127,8 +195,9 @@ func TestAFormerHolderIsRefused(t *testing.T) {
 	}
 }
 
-// While its group is with the listener, the service grants no role, stores no message, says of no holder and
-// hands the send over. Without the small group's record it serves neither group.
+// While its group is with the listener, the service grants no role, stores no message, says of no holder,
+// gives out and ends no mail, and hands the send over. Without the small group's record it serves neither
+// group.
 func TestAGroupOfTheListenerIsLeftAlone(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
@@ -143,6 +212,18 @@ func TestAGroupOfTheListenerIsLeftAlone(t *testing.T) {
 	}
 	if got := a.triesToAsk(); got.Result != native.LeaseResultUnavailable {
 		t.Errorf("the question who holds it hears %+v", got)
+	}
+	a.epoch = 1
+	if got := a.triesToRead(0); got.Result != native.RoleCatchupResultUnavailable {
+		t.Errorf("a page of its mail hears %+v", got)
+	}
+	given := native.RoleMailCopy{Copy: strings.Repeat("0", 64), Seq: 1}
+	for what, got := range map[string]native.RoleEndAnswer{
+		"receipt": a.triesToConfirm(given), "refusal": a.triesToRefuse(given), "release": a.triesToRelease(native.RoleReleaseModeRelease),
+	} {
+		if got.Result != native.RoleEndResultUnavailable {
+			t.Errorf("the %s of its holder hears %+v", what, got)
+		}
 	}
 	unclaimed, err := native.EncodeRolePassAnswer(native.RolePassAnswer{Status: http.StatusNotFound, Body: []byte(`{"error":"nobody holds it","reason":"unclaimed"}`)})
 	if err != nil {

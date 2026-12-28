@@ -27,8 +27,6 @@ export const ENVOY_CONTEXT_SYNC_SUBJECT =
   `${ENVOY_CONTEXT_PREFIX}${ENVOY_CONTEXT_SYNC_TOKEN}` as const;
 export const ENVOY_RETIRE_PREFIX = "notifications.envoy.retire." as const;
 export const ENVOY_COPY_FENCE_PREFIX = "notifications.envoy.fanout.owner." as const;
-export const ENVOY_MARK_OWNER_PREFIX = "notifications.envoy.mark.owner." as const;
-export const ENVOY_OWNER_WAKE_PREFIX = "notifications.envoy.ownerwake." as const;
 export const ENVOY_DEAD_LETTER_PREFIX = "notifications.envoy.deadletter." as const;
 export const ENVOY_ROLE_DEAD_LETTER_PREFIX = `${ENVOY_DEAD_LETTER_PREFIX}r.` as const;
 export const ENVOY_CATCHUP_PREFIX = "envoy.catchup.v1." as const;
@@ -56,7 +54,7 @@ export const AGENT_INPUT_CUT_SUBJECT = "notifications.envoy.agentinput.cut" as c
 export const ENVOY_CATCHUP_VISIBILITY_SUBJECT = "notifications.envoy.catchup.visibility" as const;
 /** The secrets broker's wake of one session; only the broker publishes it. */
 export const ENVOY_BROKER_WAKE_PREFIX = "notifications.envoy.brokerwake." as const;
-/** The listener's notice to a session: the dead letter of a role copy the legacy listener keeps. */
+/** Envoy's notice to a session, such as the dead letter of a role message; the listener, catch-up and the role service publish it. */
 export const ENVOY_NOTICE_PREFIX = "notifications.envoy.notice." as const;
 /** Dispatch's copy for one session. */
 export const DISPATCH_AGENT_PREFIX = "notifications.dispatch.agent." as const;

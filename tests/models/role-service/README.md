@@ -9,8 +9,8 @@ The listener's own claims have a model of their own, [role-epoch](../role-epoch/
 - **An act** reads and decides in one step. Then it does its writes one by one, in the order of the list for its kind, such as `CLAIM_WRITES`. At most two acts are under way, one for each replica. A crash can come before each write. A repeat of the call or the next minute pass then starts a new act.
 - **An old read:** the store takes a write of the lease or of the key only over the record that the act read. So an act ends once another act has written that record. A delete of a copy names the number of the copy.
 - **The epoch** has no clock in microseconds. The clock counts as higher than each epoch given so far. That the clock of a replica is right is a rule outside this model.
-- **Time** is no state. Each decision that reads it has a free choice: whether the holder has been silent for a live window, and whether one has passed since a hand-back or since a mark ended. So a holder can go silent and come back between any two steps. A copy can be 72 hours old at any time.
-- **A suspension** is the mark, then the key, then the look into the mailbox and the answer to the owner. The session runs until its owner hears that none waits. To resume it, the owner starts the session first, and ends the mark once it runs.
+- **Time** is no state, with one exception. Each decision that reads it has a free choice: whether the holder has been silent for a live window, and whether one has passed since a hand-back. So a holder can go silent and come back between any two steps. A copy can be 72 hours old at any time. The exception is the live window after a mark has ended. Its end is a step, since a property holds until then.
+- **A suspension** is the mark, then the key, then the look into the mailbox and the answer to the owner. The session runs until its owner hears that none waits. To resume it, the owner starts the session first, and ends the mark once it runs. For one live window after that nobody knows whether a silent session comes back: a soft claim and a daemon's send hear `unavailable`, and neither changes anything.
 - **The destination** is no step, since nothing else reads what it has seen. In each state the property tries each pair of holders: an effect of the later one arrives, and then one of the former.
 - **A lost store** starts empty. It ends each act under way, because a write goes out only on the connection that made its read.
 - **`said`** is the answer or the write of the last step, for a person who reads a trace and for the replay. No rule and no property reads it, and the checker's view leaves it out.
@@ -22,7 +22,7 @@ The listener's own claims have a model of their own, [role-epoch](../role-epoch/
 | `noMessageEndsUntold` | Each copy that was stored is in the mailbox, or has its receipt, or its sender was told. The outcome `stored` stands only for a message that had a copy. A loss of the mailbox is the one exception. |
 | `noEffectOfAFormerHolder` | A destination that took an effect of a holder takes no effect of an earlier holder after it. |
 | `noActOfAFormerHolder` | A read, a receipt or a refusal that starts after the lease of a new holder was written gives no page and changes nothing. |
-| `noSuspendedRoleLost` | An owner heard that none waits, and a lease or a key gave its session the role as the engine had read it. While the mark stands, no soft claim that starts later takes the role, unless the session has asked for its release or another session got the role in between. |
+| `noSuspendedRoleLost` | An owner heard that none waits, and a lease or a key gave its session the role as the engine had read it. While the mark stands, and for one live window after it, no soft claim that starts later takes the role. That ends once the session has asked for its release, once another session got the role, and at the end of the mark if the session has handed the role back. |
 | `noAgentShutOut` | A running session that holds the role by its last answer may act, or hears "claim again" and then wins its soft claim. A role that nobody holds by the answers goes to the first soft claim. |
 
 **`noAgentShutOut` accepts one case.**
@@ -60,7 +60,7 @@ So `ci` leaves out a third holder beside a message, and a second send or a daemo
 ## Planted faults
 
 Each patch in `faults/` breaks the property that the [manifest](../manifest.json) names for it.
-The simulator finds a counterexample for seven of them. The other seven need an order that it does not meet by chance.
+The simulator finds a counterexample for seven of them. The other nine need an order that it does not meet by chance.
 `role_service_test.qnt` holds such an order for each as a scripted run. The run passes on the model, and on the patched model it ends with the broken property.
 
 ## The rules follow the model
@@ -78,13 +78,14 @@ Where a time does not matter to the model, such as the presence of a suspended s
 | A send | `Send`, and `NudgeFor` for a message that is stored |
 | The pass writes a key or deletes one | `TidyKey` |
 | The outcome of a message that ended | `EndOutcome` |
+| The answer to the owner of a mark | `AnswerMark` |
 
-The model's look into the mailbox and its answer to the owner have no code yet. They come with the store of the suspend marks, so the replay passes over those steps.
+The replay compares the answer to a mark only where the session has no answer yet. The model leaves out why an answer can wait: a group on another side, a role that names no owner, a loss of the leases a moment ago. The tables of `rolelease` cover these.
 
 The replay leaves two functions to the tables of `rolelease`, because the model has no step for them:
 
 - `TidyLease`: no lease of the model ends by its age.
-- `NudgeFor`, except for one thing: a message that the model calls `delivered` gives one push to the holder and nothing else, and no other message does. The model has no wakes.
+- `NudgeFor`, except for one thing: a message that the model calls `delivered` gives one push to the holder and nothing else, and no other message does. Just after a mark has ended a silent holder gets a push too, which the replay passes over. The model has no wakes.
 
 The test is a target of its own, `//packages/envoy/modelreplay/roleservice:roleservice_test`, so that the model's target stays within a minute.
 
@@ -92,5 +93,5 @@ The test is a target of its own, `//packages/envoy/modelreplay/roleservice:roles
 
 - Texts, projects, principals, links, pages, sizes, pushes, wakes and the key of a group. None of them can break one of these properties.
 - A second process of one session. It counts as another session.
-- The answer `unavailable`, for a presence, a mark or a store that cannot be read. It decides nothing.
+- The answer `unavailable` for a presence, a mark or a store that cannot be read. It decides nothing.
 - The promise that no mail stands still. The runs of the engine check it.

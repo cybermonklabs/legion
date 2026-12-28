@@ -22,6 +22,7 @@ type actRow struct {
 	repeat, unsure []string
 	after          func(s *scene)
 	ofSuspended    bool
+	givesUp        bool
 }
 
 func (row actRow) scene(t *testing.T, what string) *scene {
@@ -101,7 +102,7 @@ func theActs() []actRow {
 		{name: "a suspended session's own claim without a lease", before: suspended(true), act: claims(sessionS, soft, ""), want: "held", ofSuspended: true},
 		{name: "a release", before: holds(sessionA), act: releases(sessionA, native.RoleReleaseModeRelease), want: "done", repeat: []string{"superseded"}, after: free},
 		{name: "a hand-back", before: holds(sessionA), act: releases(sessionA, native.RoleReleaseModeHandBack), want: "done"},
-		{name: "a release of a suspended role", before: suspended(false), act: releases(sessionS, native.RoleReleaseModeRelease), want: "done", repeat: []string{"superseded"}, after: free},
+		{name: "a release of a suspended role", before: suspended(false), act: releases(sessionS, native.RoleReleaseModeRelease), want: "done", repeat: []string{"superseded"}, after: free, givesUp: true},
 		{name: "a send to a holder that runs", before: holds(sessionA), act: sends(sender, nil), want: "delivered", unsure: []string{"stored"},
 			after: func(s *scene) {
 				if len(s.world.Pushes()) == 0 {
@@ -183,6 +184,19 @@ func TestEveryStoreFaultOfEveryAct(t *testing.T) {
 						}
 						if got := s.claim(agent("ses_third"), native.RoleClaimModeSoft, ""); got.Result == native.RoleClaimResultHeld {
 							s.fails("a third session's soft claim got the suspended role: %+v", got)
+						}
+					}
+					if row.givesUp {
+						s := row.scene(t, what+", and the leases are lost")
+						s.breaks(nth, fault)
+						row.act(s)
+						s.revive()
+						landed := holderOf(t, s.world).Session != sessionS
+						s.world.Leases.Lose()
+						// Without a record the next epoch is the clock's, and the clock of a scene stands still.
+						s.world.Pass(time.Second)
+						if got := s.claim(agent("ses_third"), native.RoleClaimModeSoft, ""); landed && got.Result != native.RoleClaimResultHeld {
+							s.fails("the release landed, and a third session's soft claim = %+v, want held", got)
 						}
 					}
 				}

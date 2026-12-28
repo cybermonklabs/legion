@@ -1,8 +1,8 @@
 package rolestore_test
 
 import (
-	"github.com/sjawhar/envoy/listenerwire/native"
 	"log/slog"
+	"maps"
 	"reflect"
 	"strings"
 	"sync"
@@ -20,9 +20,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/rolelease"
+	"github.com/sjawhar/envoy/topology"
 )
-
-var moved = time.UnixMilli(1_798_387_200_000).UTC()
 
 // The stores hold what other programs write. These are the states in which no store of the service itself
 // would leave them.
@@ -204,7 +203,7 @@ func noticeWithoutItsStream(t *testing.T, r *rig, notices roleservice.Notices) {
 func openRefuses(t *testing.T, r *rig, client *nats.Conn) {
 	refused := func(t *testing.T, stream, why string) {
 		t.Helper()
-		_, _, err := rolestore.Open(testwait.Context(t), client, nil, slog.New(slog.DiscardHandler))
+		_, _, err := rolestore.Open(testwait.Context(t), client, client, rolestore.NewSeenLeases(time.Now), nil, nil, slog.New(slog.DiscardHandler))
 		if err == nil || !strings.Contains(err.Error(), strings.TrimPrefix(stream, "KV_")) || !strings.Contains(err.Error(), why) {
 			t.Errorf("Open says %v, want an error that names %s and says %q", err, stream, why)
 		}
@@ -219,17 +218,25 @@ func openRefuses(t *testing.T, r *rig, client *nats.Conn) {
 			rolestoretest.Make(t, r.cluster, r.conn, config)
 		})
 	}
+	mail := topology.RoleMailStream(2).Name()
 	for name, c := range map[string]struct {
 		stream, why string
 		change      func(*nats.StreamConfig)
 	}{
-		"mail that ends by its age": {native.RoleMailboxStream, "after 72h", func(c *nats.StreamConfig) { c.MaxAge = 72 * time.Hour }},
-		"mail that makes room": {native.RoleMailboxStream, "to make room", func(c *nats.StreamConfig) {
+		"mail of another number of streams": {mail, topology.RoleMailCountMetadataKey, func(c *nats.StreamConfig) {
+			c.Metadata = maps.Clone(c.Metadata)
+			c.Metadata[topology.RoleMailCountMetadataKey] = "8"
+		}},
+		"mail of a stream that takes itself for another": {mail, topology.RoleMailNumberMetadataKey, func(c *nats.StreamConfig) {
+			c.Metadata = topology.RoleMailStream(0).Metadata()
+		}},
+		"mail that ends by its age": {mail, "after 72h", func(c *nats.StreamConfig) { c.MaxAge = 72 * time.Hour }},
+		"mail that makes room": {mail, "to make room", func(c *nats.StreamConfig) {
 			c.Discard, c.DiscardNewPerSubject = nats.DiscardOld, false
 		}},
-		"mail with two copies on a subject": {native.RoleMailboxStream, "max_msgs_per_subject", func(c *nats.StreamConfig) { c.MaxMsgsPerSubject = 2 }},
-		"mail that a newer copy replaces":   {native.RoleMailboxStream, "discard_new_per_subject", func(c *nats.StreamConfig) { c.DiscardNewPerSubject = false }},
-		"mail that can be rolled up":        {native.RoleMailboxStream, "allow_rollup_hdrs", func(c *nats.StreamConfig) { c.AllowRollup = true }},
+		"mail with two copies on a subject": {mail, "max_msgs_per_subject", func(c *nats.StreamConfig) { c.MaxMsgsPerSubject = 2 }},
+		"mail that a newer copy replaces":   {mail, "discard_new_per_subject", func(c *nats.StreamConfig) { c.DiscardNewPerSubject = false }},
+		"mail that can be rolled up":        {mail, "allow_rollup_hdrs", func(c *nats.StreamConfig) { c.AllowRollup = true }},
 		"outcomes that never end":           {outcomesStream, "for 0s", func(c *nats.StreamConfig) { c.MaxAge = 0 }},
 		"outcomes that end after a day":     {outcomesStream, "for 24h", func(c *nats.StreamConfig) { c.MaxAge = 24 * time.Hour }},
 		"leases that keep two values":       {leasesStream, "max_msgs_per_subject", func(c *nats.StreamConfig) { c.MaxMsgsPerSubject = 2 }},

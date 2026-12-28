@@ -636,3 +636,52 @@ tests:
       - {eval_time: 3m, alertname: envoy_probe_stopped, exp_alerts: []}
       - {eval_time: 6m, alertname: envoy_probe_delivery_overdue, exp_alerts: []}
       - {eval_time: 6m, alertname: envoy_probe_stopped, exp_alerts: []}
+
+  # A role message at a suspended agent is an hour old at 2m, and nobody starts the agent. Each
+  # replica of the role service gives the age in its own last pass, and the oldest one counts.
+  - name: 'envoy_suspended_role_mail_waits: a role message past an hour at a suspended agent'
+    interval: 1m
+    input_series:
+      - series: 'envoy_role_service_suspended_oldest_unread_seconds{pod="envoy-role-service-a",instance="10.0.0.31:8080"}'
+        values: '3480 3540 3600 3660'
+      - series: 'envoy_role_service_suspended_oldest_unread_seconds{pod="envoy-role-service-b",instance="10.0.0.32:8080"}'
+        values: '3420 3480 3540 3600'
+    promql_expr_test:
+      - expr: max(envoy_role_service_suspended_oldest_unread_seconds)
+        eval_time: 3m
+        exp_samples:
+          - labels: '{}'
+            value: 3660
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_suspended_role_mail_waits, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_suspended_role_mail_waits, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_suspended_role_mail_waits, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_suspended_role_mail_waits, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_suspended_role_mail_waits, exp_alerts: []}
+      - {eval_time: 2m30s, alertname: envoy_suspended_role_mail_waits, exp_alerts: []}
+      - eval_time: 3m
+        alertname: envoy_suspended_role_mail_waits
+        exp_alerts:
+          - exp_annotations:
+              summary: A role message has waited an hour at a suspended agent.
+              owner: marks
+
+  # The agent starts and confirms the message when it is just an hour old. A message at an agent
+  # that runs is older all the time, and is none of this rule's.
+  - name: 'envoy_suspended_role_mail_waits: a role message confirmed at an hour'
+    interval: 1m
+    input_series:
+      - series: 'envoy_role_service_suspended_oldest_unread_seconds{pod="envoy-role-service-a",instance="10.0.0.31:8080"}'
+        values: '3480 3540 3600 0 0'
+      - series: 'envoy_role_service_live_oldest_unread_seconds{pod="envoy-role-service-a",instance="10.0.0.31:8080"}'
+        values: '7200+60x4'
+    promql_expr_test:
+      - expr: max(envoy_role_service_suspended_oldest_unread_seconds)
+        eval_time: 2m
+        exp_samples:
+          - labels: '{}'
+            value: 3600
+    alert_rule_test:
+      - {eval_time: 2m, alertname: envoy_suspended_role_mail_waits, exp_alerts: []}
+      - {eval_time: 3m, alertname: envoy_suspended_role_mail_waits, exp_alerts: []}
+      - {eval_time: 4m, alertname: envoy_suspended_role_mail_waits, exp_alerts: []}

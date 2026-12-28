@@ -19,6 +19,7 @@ type heldLeases struct {
 	watcher *kvwatch.Watcher
 
 	mu     sync.Mutex
+	epoch  uint64
 	leases kvwatch.Copy[[]byte]
 }
 
@@ -37,26 +38,34 @@ func (h *heldLeases) end() {
 }
 
 // All asks the leader how far the bucket is, so an answer has every write that was confirmed before the
-// call. A watch that ended on a connection that still works is started again, and the next call has its
-// copy. A role whose value is spoiled is read by itself, which repairs it. If that fails, its value stays
-// as it is, so that one role does not hide the others.
+// call. A watch that ended, or that follows nothing, on a connection that still works is started again, and
+// the next call has its copy. A role whose value is spoiled is read by itself, which repairs it, and so is one
+// whose lease is older than this process has seen, here or at the last read of it. If that fails, the role has
+// its spoiled value or none, so that it does not hide the others.
 func (h *heldLeases) All(ctx context.Context) (map[string][]byte, error) {
-	if h.watcher.Err() != nil {
+	if h.watcher.Err() != nil || h.watcher.NeedsRead() {
 		if err := h.watcher.Rewatch(ctx, h.bucket.conn); err != nil {
 			return nil, err
 		}
 	}
-	seen, err := atLeader(ctx, func(ctx context.Context) (kvwatch.Observation, error) {
+	before, asked := h.bucket.seen.all()
+	now, err := atLeader(ctx, func(ctx context.Context) (kvwatch.Observation, error) {
 		return h.watcher.Observe(ctx, leaderTry/2)
 	})
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", errBehind, err)
 	}
-	if !seen.CaughtUp {
+	if !now.CaughtUp {
 		return nil, errBehind
 	}
+	h.bucket.seen.followedAt(asked)
 	h.mu.Lock()
 	all := maps.Collect(h.leases.All())
+	for key, seen := range before {
+		if seen.refused || seen.ahead(h.leases.FenceFor(h.epoch, key)) {
+			all[key] = nil
+		}
+	}
 	h.mu.Unlock()
 	for key, value := range all {
 		if _, notRole := rolelease.ParseRole(key); notRole != nil || h.bucket.ours(key, value) {
@@ -76,12 +85,15 @@ func (h *heldLeases) All(ctx context.Context) (map[string][]byte, error) {
 func (h *heldLeases) BeginRead(read kvwatch.Read) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.epoch = read.Epoch
 	h.leases.BeginRead(read)
 }
 
 func (h *heldLeases) Apply(entry kvwatch.Entry, _ kvwatch.Read) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	deleted := entry.Op != kvwatch.OpPut
+	h.bucket.seen.saw(entry.Key, entry.Revision, deleted, deleted || h.bucket.ours(entry.Key, entry.Value))
 	_ = h.leases.Delivered(entry)
 }
 

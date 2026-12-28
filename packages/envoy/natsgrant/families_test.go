@@ -45,7 +45,6 @@ func earlyFamilyRows() []earlyFamilyRow {
 		row("notifications.envoy.mailbox.fence.>", mailboxes, "kind:fanout"),
 		row("notifications.envoy.mailbox.hold.barrier", mailboxes, held...),
 		row("notifications.envoy.mailbox.role.>", mailboxes, slices.Concat(storage, held)...),
-		row("notifications.envoy.mailbox.role.hold.barrier", mailboxes, held...),
 		same("notifications.envoy.agentinput.cut", held...),
 		same("notifications.envoy.context.>"),
 		row("notifications.envoy.retire.*", "notifications.envoy.retire.>", "kind:fanout"),
@@ -71,6 +70,10 @@ func earlyFamilyRows() []earlyFamilyRow {
 		bucket("$KV.envoy_role_succession.>", storage...),
 		bucket("$KV.envoy_role_groups.>", storage...),
 		bucket("$KV.envoy_role_outcomes.>", storage...),
+		row("notifications.envoy.mailbox.role.0.hold.barrier", mailboxes, held...),
+		row("notifications.envoy.mailbox.role.1.hold.barrier", mailboxes, held...),
+		row("notifications.envoy.mailbox.role.2.hold.barrier", mailboxes, held...),
+		row("notifications.envoy.mailbox.role.3.hold.barrier", mailboxes, held...),
 	}
 }
 

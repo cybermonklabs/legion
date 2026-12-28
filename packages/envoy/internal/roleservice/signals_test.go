@@ -19,6 +19,7 @@ const (
 	liveSeries       = "envoy_role_service_live_oldest_unread_seconds"
 	clockSeries      = "envoy_role_service_clock_difference_seconds"
 	sideSeries       = "envoy_role_service_group_side"
+	heldBackSeries   = "envoy_role_service_roles_held_back"
 	endedSeries      = "envoy_role_service_messages_ended_total"
 )
 
@@ -39,7 +40,7 @@ func TestTheSignalOfAPassMovesOnlyWhenItWasWhole(t *testing.T) {
 	s.wants(wholePassSeries, seconds(whole))
 	s.wants(marksReadSeries, 1)
 	s.world.Pass(time.Minute)
-	if err := s.on(storetest.Around(s.world.Stores(), refuses("Marks.Standing"))).Pass(t.Context()); err == nil {
+	if err := s.on(storetest.Around(s.world.Stores(), refuses("Marks.All"))).Pass(t.Context()); err == nil {
 		t.Error("a pass that cannot read the marks is whole")
 	}
 	s.wants(wholePassSeries, seconds(whole))
@@ -85,6 +86,37 @@ func TestTheSignalOfMailThatALiveHolderLeaves(t *testing.T) {
 	s.world.Gone("ses_a", "p")
 	hours(0)
 	hours(3)
+}
+
+func TestTheSignalOfMailThatASuspendedAgentMayRead(t *testing.T) {
+	s := newPassScene(t)
+	s.world.Private("OTHER", rolelease.No)
+	suspendedAgent(s)
+	unplaced, err := rolelease.DecodeCopy([]byte(s.recordOf("reviewer", "unplaced")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	unplaced.Placed = false
+	record, err := rolelease.EncodeCopy(unplaced)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.storesAs(acme("reviewer").Mailbox()+"."+rolelease.CopyID(storedSender, "unplaced", acme("reviewer")), string(record))
+	s.stores("reviewer", "hidden", "OTHER")
+	hours := func(want float64) {
+		t.Helper()
+		s.pass()
+		s.wants(suspendedSeries, want*3600)
+		s.world.Pass(time.Hour)
+	}
+	hours(0)
+	s.stores("reviewer", "of a public project", "OPEN")
+	hours(0)
+	hours(1)
+	s.world.Private("OPEN", rolelease.Unknown)
+	hours(2)
+	s.world.Private("OPEN", rolelease.No)
+	hours(0)
 }
 
 func TestTheSignalsOfAHolder(t *testing.T) {

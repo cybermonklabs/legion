@@ -1,9 +1,11 @@
 package roleservice
 
 import (
+	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/rolelease"
 )
 
 const (
@@ -20,15 +22,20 @@ type Signals struct {
 	unreadable              *metrics.FloatGauge
 	oldest, suspended, live *metrics.FloatGauge
 	clock                   *metrics.FloatGauge
-	side                    *metrics.FixedGauge
+	side, back              *metrics.FixedGauge
+	owners                  []string
 	passedOver, ended       *metrics.FixedCounter
 	unreadableRecords       *metrics.FixedCounter
 	foreign                 *metrics.FixedCounter
 }
 
-// NewSignals registers the series. A process calls it once.
-func NewSignals(registry *metrics.Registry) *Signals {
+// NewSignals registers the series. A process calls it once. owners are those that set suspend marks here.
+func NewSignals(registry *metrics.Registry, owners ...string) *Signals {
 	return &Signals{
+		owners: owners,
+		back: registry.NewFixedGauge("envoy_role_service_roles_held_back",
+			"Held roles that no soft claim can take since the marks of the holder's owner are not complete, in the last minute pass",
+			metrics.Label{Name: "owner", Values: owners}),
 		wholePass: registry.NewFloatGauge("envoy_role_service_pass_completed_timestamp_seconds",
 			"When this replica's last whole minute pass ended, 0 before the first one"),
 		marksRead: registry.NewFloatGauge("envoy_role_service_marks_read",
@@ -38,7 +45,7 @@ func NewSignals(registry *metrics.Registry) *Signals {
 		oldest: registry.NewFloatGauge("envoy_role_service_oldest_unread_seconds",
 			"Age of the oldest unread role message in the last minute pass, 0 for none"),
 		suspended: registry.NewFloatGauge("envoy_role_service_suspended_oldest_unread_seconds",
-			"Age of the oldest unread role message of a suspended agent in the last minute pass, 0 for none"),
+			"Age of the oldest unread role message that a suspended agent may see, as far as anybody can say, in the last minute pass, 0 for none"),
 		live: registry.NewFloatGauge("envoy_role_service_live_oldest_unread_seconds",
 			"Age of the oldest unread role message that a live holder may see in the last minute pass, 0 for none"),
 		clock: registry.NewFloatGauge("envoy_role_service_clock_difference_seconds",
@@ -55,7 +62,7 @@ func NewSignals(registry *metrics.Registry) *Signals {
 		foreign: registry.NewFixedCounter("envoy_role_service_foreign_messages_total",
 			"Messages that are none of the service's: replaced by the last good value of a record, or deleted from a mailbox"),
 		unreadableRecords: registry.NewFixedCounter("envoy_role_service_unreadable_records_total",
-			"Reads of a record that the store cannot return, of which no good value is left, or that this release cannot decode"),
+			"Reads of a record that the store cannot return, of which no good value is left, or that this release cannot decode, and of a lease that is older than one that was seen"),
 	}
 }
 
@@ -83,6 +90,24 @@ func (s *Signals) sideOf(group string, side Side) {
 			value = 1
 		}
 		s.side.Set(value, group, name)
+	}
+}
+
+func (s *Signals) heldBack(marks AllMarks, held []rolelease.Lease) {
+	roles := map[string]int{}
+	for _, lease := range held {
+		if h := lease.Holder; h != nil {
+			if _, read := marks.Marks[markOf(*h)]; !read {
+				roles[h.Owner]++
+			}
+		}
+	}
+	for _, owner := range s.owners {
+		back := 0
+		if slices.Contains(marks.Incomplete, owner) {
+			back = roles[owner]
+		}
+		s.back.Set(float64(back), owner)
 	}
 }
 

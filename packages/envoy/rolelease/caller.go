@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // Answer is yes, no or unknown. The zero value is Unknown, so a value that nobody filled in decides
@@ -70,11 +69,11 @@ func (c Caller) Sees(project string, public Public) Answer {
 	return sees(project, c.Projects, public)
 }
 
-func (c Caller) sight() native.Visibility {
+func (c Caller) sight() Visibility {
 	if c.SeesAll {
-		return native.Visibility{}
+		return Visibility{}
 	}
-	return native.Visibility{Known: true, Projects: distinct(c.Projects)}
+	return Visibility{Known: true, Projects: distinct(c.Projects)}
 }
 
 func (c Caller) seesSession(h Holder) bool {

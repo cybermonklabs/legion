@@ -21,6 +21,7 @@ A bad value ends the start with exit code 2 and names the setting.
 | `ENVOY_SENDER_MESSAGES_PER_MINUTE` | `0` | How many messages one session may send in a minute to the roles that this service serves; `0` is no limit. |
 | `ENVOY_SENDER_MESSAGE_BURST` | The rate | How many of them it may send at once. Set it only beside a rate. |
 | `ENVOY_ROLE_TRUSTED_SCOPES` | `[]` | The scope of each daemon and operator that sends as itself, as a JSON array ("A service that sends as itself"). |
+| `ENVOY_MARK_OWNERS` | None | The owners that set suspend marks on this stack, comma-separated ("A suspended agent"). |
 
 ### A service that sends as itself
 
@@ -65,8 +66,8 @@ A hub with no auth callout gets no role service: there each client could speak f
 
 | Program | Entry | What it adds |
 | --- | --- | --- |
-| The role service | `role-service/-/*=<account>` | It takes sends and calls, hands sends over and answers them. |
-| The role service's stores | `role-storage/-/*=<account>`, for the same token | It keeps holders and messages, pushes to a holder, and wakes an agent. |
+| The role service | `role-service/-/*=<account>` | It takes sends and calls, hands sends over, answers them, and tells a holder that mail waits. |
+| The role service's stores | `role-storage/-/*=<account>`, for the same token | It keeps holders and messages, and wakes an agent. |
 | A Dispatch | `dispatch/<machine id>/*=<account>`, the entry that it has already | It may send as `dispatch`, `<machine id>`. A machine id that holds a dot gives no right to send. |
 | A Legion daemon | `daemon/-/*=<account>`, the entry that it has already | Nothing: the auth service gives no daemon the right to send yet. |
 | A listener | `listener/<machine id>/*=<account>` or `webhook-listener/<machine id>/*=<account>`, the entry that it has already | It takes hand-overs. |
@@ -83,6 +84,7 @@ Move in this order, so that each program finds what it uses:
    The release whose listener promises more raises the value (`native.RoleRules`, which lists what each value promises), with the label in `docker/Dockerfile` and in `image_targets.bzl`.
 
 3. The role service.
+   Make its stores first: it is not ready before it has opened each.
    Wait until `/readyz` answers 200.
 
 4. The programs that send to it.
@@ -103,17 +105,30 @@ Go back in the other order:
 
 The service connects to NATS with its token as the password: as the CONNECT user `role-service` where the requests come, and as `role-storage` to its stores.
 The hub ends each connection 10 minutes after its sign-in at the latest (`natsgrant.MailLoginLife`), whatever the token's expiry, and no connection is made again in place.
+The auth service sets that end by its own clock, so the service also takes a connection that has up to 10 seconds more.
 Once half of the time that the hub leaves is over, the service opens two new connections with an engine of their own, reads the waiting mail once, and takes the requests there.
+That first pass gets 3 minutes, and at most half of the time that the old connections have left.
+What it has not read by then, the passes after the change read.
 The old ones take nothing new, answer what they have begun, and close.
 After a loss, the service opens new ones at once, and tries again every 2 seconds.
 A write that NATS does not take for 5 seconds ends the connection, so that the service can open a new one.
 A caller that gets no answer asks again under the same id: on a hub of several servers, one of them can drop a call that is on its way while a connection changes.
 It needs no listener to start, and the two can start in either order.
 
-A connection that the hub never ends, or ends later than that, serves no role: each call hears `unavailable`, each send goes to a listener, and an error in the log says why.
-
 The service creates no store.
-While a bucket or a stream is missing or has a form that could lose a message, each call hears `unavailable`, each send goes to a listener, and an error in the log names what is wrong.
+A new process takes no request before it has opened every store, so each request goes to a replica that stands beside it.
+While a bucket or a stream is missing or has a form that could lose a message, `/readyz` answers 503 and names it, and so does an error in the log.
+A connection that the hub never ends, or ends later than that, counts as a missing store.
+The process looks again every 2 seconds, and starts once the store is right.
+
+A process that has started and then cannot reach a store answers each call and each send `unavailable`.
+It hands no send to a listener then: only the stores say which side serves a role, and a message that a listener stores for a role of this service reaches nobody.
+
+Role mail lies in four streams, `ENVOY_ROLE_MAILBOXES_0` to `ENVOY_ROLE_MAILBOXES_3`, and all mail of one role in one of them (`topology.RoleMailStreamOf`).
+The metadata of each says which one it is and that they are four (`topology.RoleMailStream`): a stream without it, or with another count, has a form that could lose a message.
+While one of them has no leader, the roles whose mail lies there hear `unavailable`, and every other role is served.
+A minute pass does its work for the others and is not whole.
+After a loss or a restore of one stream, set `restored_at` in the record of both groups: every holder then hears of a gap, also one whose mail lies in another stream.
 
 ## Which side serves a role
 
@@ -198,12 +213,50 @@ Each call states the caller's scope in the header `Envoy-Role-Authority`.
 | No connection to its stores, or 256 calls under way | `unavailable` with a wait of 5 seconds |
 | A role that a listener serves, or one that moves | `unavailable` with a wait of 5 seconds |
 
+## A suspended agent
+
+A runtime that suspends agents, an owner, sets a mark on the session of each one in the bucket `envoy_session_marks`.
+`ENVOY_MARK_OWNERS` names the owners of this stack.
+The owner of a session is the one that its token names, and a session without one has no mark.
+
+While its mark stands, an agent keeps its roles without a heartbeat, and only a hard claim takes one from it.
+This holds after a loss of the leases too, and for 5 minutes after the mark has ended, so that the agent has time to come back.
+A role that the agent has handed back is free again once the mark has ended.
+
+The service answers each mark that stands under `roles.<owner>.<session>` in the bucket `envoy_role_succession`:
+
+| Answer | When | What the owner does |
+| --- | --- | --- |
+| `none` | No message waits that the session may see, and no role of it can get lost while it sleeps | It freezes the agent, if fan-out answers `none` too |
+| `waits`, with a time | A message waits, the value of a mark that had `none` cannot be read or decoded any more, a group of roles leaves this service's side, or the mail was restored after the mark was set | It starts the agent |
+| No answer to this mark | The service cannot tell: a store does not answer, the leases were lost less than 5 minutes ago, or a role of the session names another owner or none | It leaves the agent awake, and looks again |
+
+`waits` stays until the mark ends, also once the message has ended.
+The bucket keeps older values of a key: the newest one counts.
+
+Before the first owner sets a mark on a stack:
+
+1. Make the bucket `envoy_session_marks` with the settings of `topology.SessionMarks`, on every stack and before the release.
+   No command makes it: `envoy-infra topology apply` leaves it out, and `envoy-infra fanout marks` only writes into one that exists.
+   Without it a new process takes no request, also where no owner is named, and `/readyz` names the bucket ("Connections and stores").
+
+2. Bring every process of this service to a release that reads the marks.
+   One that does not gives the roles of a suspended agent away.
+
+3. Name the owner in `ENVOY_MARK_OWNERS` of each process.
+   From then on a session of this owner without a mark counts as possibly suspended until the owner, or an operator for it, has written that its marks are complete.
+   Until then no soft claim takes a role from it once it is silent.
+
+Go back to a release that does not read the marks only once no owner sets marks here, and 65 minutes after the last mark has ended: by then this service has deleted the last key of a suspended role.
+
 ## HTTP routes
 
 - `GET /healthz`: 200 while the process runs.
 
 - `GET /readyz`: 200 while the service is connected to NATS and NATS has taken its subscriptions, else 503 with the reason in `error`, and 503 once it stops.
-  It looks neither for a listener nor for its stores.
+  A new process subscribes once it has opened its stores, and until then names the store that it waits for.
+  A process that has started stays ready when it loses its stores.
+  It looks for no listener.
   `NATS refused a subscription of the service` stays until the service signs in with the right: check its entry `role-service/-/*` in `BROKER_NATS_SERVICES` and the release of the auth service.
   The service asks again with each new connection, so 10 minutes later at the latest.
 
@@ -253,17 +306,38 @@ The engine has these series, and each replica reports its own:
 
 | Series | Meaning |
 | --- | --- |
-| `envoy_role_service_pass_completed_timestamp_seconds` | When the last whole minute pass ended. It stands still while a pass fails, and the log says why. |
+| `envoy_role_service_pass_completed_timestamp_seconds` | When the last whole minute pass ended. It stands still while a pass fails, and the log says why. Watch it for each replica: one that is ready (`envoy_role_service_ready` is 1) and whose last whole pass is older than 5 minutes still takes calls, and the others hide it. |
 | `envoy_role_service_oldest_unread_seconds` | The age of the oldest unread role message. |
 | `envoy_role_service_live_oldest_unread_seconds` | The age of the oldest one that a holder that runs may see. Above an hour, that agent's library is stuck, or the session does not know that it holds the role. |
-| `envoy_role_service_suspended_oldest_unread_seconds` | The age of the oldest one whose holder is suspended. |
+| `envoy_role_service_suspended_oldest_unread_seconds` | The age of the oldest one that a suspended holder may see. A message counts also while Dispatch does not say whether its project is private. The owner of the agent reads `waits` and starts the agent, so above a few minutes, look at the owner. Above an hour the alert `envoy_suspended_role_mail_waits` fires (`alerts/README.md`). |
+| `envoy_role_service_marks_read` | 1 while the last pass could read every suspend mark, else 0. The log names each mark that cannot be read. |
+| `envoy_role_service_roles_held_back` | How many held roles no soft claim can take, since the marks of the holder's `owner` are not complete. Above 0 for 10 minutes: let that owner complete its marks, or do it for an owner that is gone (`envoy-infra fanout marks complete`). |
 | `envoy_role_service_unreadable_copies` | Role messages that cannot be read. Each keeps its place until an operator deletes it, and the log names its role. |
-| `envoy_role_service_unreadable_records_total` | Reads of a lease, a link, a suspended role's key, an outcome or a group's record that the store cannot return, that has no good value left, or that this release cannot decode. Every act on that role hears `unavailable` until an operator deletes the key, which the log names. |
+| `envoy_role_service_unreadable_records_total` | Reads of a lease, a link, a suspended role's key, an outcome or a group's record that the store cannot return, that has no good value left, or that this release cannot decode, and reads of [an older lease](#an-older-lease). Every act on that role hears `unavailable` until an operator deletes the key, which the log names. |
 | `envoy_role_service_foreign_messages_total` | Messages that this service did not store: replaced by the last good value of a record, or deleted from a mailbox. Look in NATS for the client that has answers of the server sent to these subjects. |
 | `envoy_role_service_copies_passed_over_total` | How often a page left such a message out. |
 | `envoy_role_service_messages_ended_total` | Messages that ended, by `how`: `receipt`, `refusal` or `age`. |
 | `envoy_role_service_clock_difference_seconds` | How far this replica's clock and the stores' are apart. Above 10 seconds it answers no claim, release or send, and ends nothing by its age. |
 | `envoy_role_service_group_side` | 1 for the side that each group's record names. |
+
+### An older lease
+
+A damaged NATS server can name an older lease of a role than the newest, or none.
+Each process remembers the newest revision that it has seen of each lease, also when it changes its connections.
+Where the leader names an older one, every act on that role hears `unavailable`, the log says `the leader names an older lease than this process has seen`, and no owner of a suspended agent hears that nothing waits.
+
+1. Let each of the other servers lead the stream `KV_envoy_role_leases` in turn.
+   The errors end once a server leads that holds the newest lease.
+
+2. If they go on under each server, none holds the newest lease any more.
+   Delete the leases that the log names, and at once set `leases_lost_at` to the present time in both records of `envoy_role_groups`.
+   Do this only while the leader names no older lease but those that you delete, since each process then forgets what it has seen.
+   The agents then claim their roles again.
+
+A bucket of leases that somebody made anew needs the same note of the time.
+Until then each role that a process has seen in the old bucket is `unavailable`.
+A process that has just started has seen nothing, and believes what the leader names.
+So does one that could not follow the leases for 50 minutes, since the note of a deletion ends after one hour.
 
 ## Logs
 

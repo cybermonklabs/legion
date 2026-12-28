@@ -1,5 +1,5 @@
-# The rule of each alert on the listener's registration and consumer series and on the delivery
-# probe's series. packages/envoy/alerts/README.md describes the schema, each rule and the reason of
+# The rule of each alert on the listener's registration and consumer series, on the delivery probe's
+# series and on the role service's series of role mail. packages/envoy/alerts/README.md describes the schema, each rule and the reason of
 # each production value; github.com/sjawhar/envoy/alertrules loads this file and renders it.
 # A change here commits its render, delivery.rules.rendered.yaml, in the same change
 # (TestTheCommittedRenderIsAFreshRender).
@@ -48,3 +48,13 @@ rules:
       seconds:
         value: 120
         reason: The 2 minutes in which the probe may send nothing. The 10-minute range keeps the samples from before a failed scrape, the absent clause fires for a probe whose process ended, and a probe whose sends the listener refuses has no accepted send, so it fires too.
+
+  - name: envoy_suspended_role_mail_waits
+    summary: A role message has waited an hour at a suspended agent.
+    expr: max(envoy_role_service_suspended_oldest_unread_seconds) > ${seconds}
+    for: 0s
+    owner: marks
+    params:
+      seconds:
+        value: 3600
+        reason: The owner of a suspended agent hears within two seconds that role mail waits, and starts the agent. A message that has waited an hour shows an owner that does not. It ends unread after 72 hours, so people have almost three days left.

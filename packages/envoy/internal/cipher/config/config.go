@@ -915,7 +915,8 @@ type Config struct {
 	// and each renewal whether it accepts the pod's token now and whom the pod's label names, and
 	// admits the person only while the group of the pod's namespace lists them in a read two hours
 	// old or newer, at every decision. The pod's session is named for its UID, pod/<UID>, and its
-	// grants are bound to that UID. Needs BROKER_PERSON_POD_ISSUER, BROKER_PERSON_POD_API,
+	// grants are bound to that UID, except where BROKER_PERSON_POD_ATTESTED_AFTER proves the
+	// session the pod runs. Needs BROKER_PERSON_POD_ISSUER, BROKER_PERSON_POD_API,
 	// BROKER_PERSON_POD_ACCOUNT, BROKER_PERSON_DOMAIN and BROKER_DIRECTORY_ACCOUNT, and refuses the
 	// namespace trial. It refuses too a BROKER_API_ACCOUNTS, BROKER_EXCHANGE_ACCOUNTS,
 	// BROKER_EXCHANGE_READ_ACCOUNTS, BROKER_EXCHANGE_JOB_ACCOUNTS, BROKER_NATS_SERVICES,
@@ -930,7 +931,10 @@ type Config struct {
 	// and watch-only admission of the Sandbox's recorded session are in force: the broker then
 	// reads the Pod's controller Sandbox (BROKER_PERSON_POD_ACCOUNT needs get on
 	// sandboxes.agents.x-k8s.io there) and attests its UID for a trade under the session the watch
-	// recorded on it (podperson.Persons.PersonOfPodForExchange). Unset, the broker attests nothing.
+	// recorded on it (podperson.Persons.PersonOfPodForExchange). The Pod's enrollment takes that
+	// session as its own name, and its grants follow its person, as the person's own session's
+	// grants do, so the session's live grants come with it from the person's dev box or an earlier
+	// pod of the session. Unset, the broker attests nothing.
 	PersonPodAttestedAfter map[string]time.Time
 	// BROKER_PERSON_POD_ISSUER: the name, in BROKER_K8S_OIDC_ISSUER, of the issuer of the cluster
 	// a person's pods run on: an account of a namespace BROKER_PERSON_ROSTER_GROUPS names is a
@@ -1219,6 +1223,13 @@ type Config struct {
 	// pool, which it uses rather than the broker's, so a slow hold read takes no connection a secret
 	// request waits on.
 	NATS NATSCallout
+	// BROKER_NATS_HOLD_READERS: comma-separated google:<service-account-email> entries admitted
+	// only on literal GET /v1/nats-hold. Empty or unset admits none. Every entry uses the
+	// provider's account rules; malformed, duplicate and non-Google entries and the
+	// BROKER_ACTOR_PILOT account refuse startup.
+	// Needs BROKER_GOOGLE_OIDC_AUDIENCE; a verified email token for that audience reads only a
+	// verified hold row, never records, cutovers, writes, another broker API or a NATS service.
+	NATSHoldReaders []identity.Account
 	// BROKER_LEASE_SECONDS: an enrollment's lease. A session renews it while it runs; one whose
 	// lease runs out is no longer enrolled and its calls are refused. Time while no broker was
 	// serving is not counted against it: a lease that ran out then stays live until a broker serves
@@ -1239,14 +1250,14 @@ type Config struct {
 	// every ordinary build of the broker refuses it (cmd/cipherd), and so does a broker in a
 	// cluster (KUBERNETES_SERVICE_HOST set) or on a store that is no development store.
 	TestSecond time.Duration
-	// BROKER_TEST_GIVE_UP: the moment a test gives up, in RFC 3339, or none for a test with no end
-	// (clock.ParseDeadline). Set, every bound of the broker's reads of the test's issuers below the
-	// request's deadline, and every bound the API server arms on its clock, ends then in place of
-	// its production duration (cmd/cipherd's give-up clock); unset, the zero value keeps them. For
-	// tests alone: every ordinary build of the broker refuses it (cmd/cipherd), and so does a broker
-	// on a store that is no development store, and one in a cluster (KUBERNETES_SERVICE_HOST set)
-	// unless it is the one test-only link that sets testGiveUpInCluster (cmd/cipherd's
-	// cipherd_test_time_unit_in_cluster, which only its tests start).
+	// BROKER_TEST_GIVE_UP: an RFC 3339 absolute instant, or none for no added deadline.
+	// Test-issuer, API and judge IO use this give-up instead of their product bounds; earlier
+	// caller, judge-run, Dispatch-phase and assignee parents remain authoritative.
+	// Unset preserves product bounds. Token, proof, grant and hold lifetimes keep their own clocks.
+	// For tests alone: every ordinary build and non-development store refuses it, as does a
+	// cluster unless the existing test-only cluster link permits it.
+	// A diagnostic's declared/default registered backend admits only that process, without
+	// opening a store. Unset imposes no store requirement and preserves ordinary in-pod use.
 	TestGiveUp clock.Deadline
 	// BROKER_SESSION_CARRY_SECONDS: how long what a session holds — its grants and its pending
 	// requests — waits on the enrollment of a box the session has left, for the next enrollment of
@@ -2667,7 +2678,7 @@ func MintedEntryRules(rules proxyrules.Rules) error {
 			return fmt.Errorf("the profile %s of %s is of kind %s and must have a non-empty allow list, the one list that holds every request of its grant, and it has none", entry.Name, profilesFileSetting, policy.ProxyBlockKindDPoP)
 		}
 		for _, allow := range block.Allow {
-			if allow.PathPrefix == "" || allow.PathPrefix == "/" {
+			if allow.PathPrefix == "/" || allow.PathPrefix == "" && allow.PathExact == "" {
 				return fmt.Errorf("the profile %s of %s is of kind %s and allows %s on the path prefix %q, which is every path of its host: each allow entry names the routes its grant needs", entry.Name, profilesFileSetting, policy.ProxyBlockKindDPoP, allow.Method, allow.PathPrefix)
 			}
 		}
@@ -2766,6 +2777,15 @@ func parseTestDuration(name, raw string, most time.Duration) (time.Duration, err
 const testGiveUpInClusterOn = "on"
 
 var testGiveUpInCluster = ""
+
+// LoadTestGiveUp reads the test deadline without loading server or store configuration.
+func LoadTestGiveUp(getenv func(string) string) (clock.Deadline, error) {
+	raw := getenv("BROKER_TEST_GIVE_UP")
+	if raw == "" {
+		return clock.Deadline{}, nil
+	}
+	return parseTestGiveUp(raw, getenv("KUBERNETES_SERVICE_HOST"))
+}
 
 func parseTestGiveUp(raw, kubernetesServiceHost string) (clock.Deadline, error) {
 	if kubernetesServiceHost != "" && testGiveUpInCluster != testGiveUpInClusterOn {
@@ -3273,6 +3293,15 @@ func Load(getenv func(string) string) (Config, error) {
 	if err := loadNATSHold(getenv, &cfg.NATS); err != nil {
 		return Config{}, err
 	}
+	if cfg.NATSHoldReaders, err = parseNATSHoldReaders(getenv("BROKER_NATS_HOLD_READERS"), cfg.Identity); err != nil {
+		return Config{}, err
+	}
+	for _, reader := range cfg.NATSHoldReaders {
+		if cfg.ActorPilot != nil && reader.Kind == google.Kind && reader.Address == cfg.ActorPilot.Account {
+			return Config{}, fmt.Errorf("BROKER_ACTOR_PILOT must not be listed in BROKER_NATS_HOLD_READERS")
+		}
+		callerKinds[reader.Kind] = true
+	}
 	if err := natsAuthBindingRefusal("BROKER_EXCHANGE_INTROSPECTORS", cfg.Introspectors, cfg.NATS); err != nil {
 		return Config{}, err
 	}
@@ -3365,10 +3394,8 @@ func Load(getenv func(string) string) (Config, error) {
 			return Config{}, err
 		}
 	}
-	if raw := getenv("BROKER_TEST_GIVE_UP"); raw != "" {
-		if cfg.TestGiveUp, err = parseTestGiveUp(raw, cfg.kubernetesServiceHost); err != nil {
-			return Config{}, err
-		}
+	if cfg.TestGiveUp, err = LoadTestGiveUp(getenv); err != nil {
+		return Config{}, err
 	}
 	if !cfg.PolicyConfiguration.SignInOff {
 		if cfg.SignIn, err = parseSignIn(getenv, time.Duration(sessionSeconds)*time.Second); err != nil {

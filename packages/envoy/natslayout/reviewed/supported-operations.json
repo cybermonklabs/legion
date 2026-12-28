@@ -403,91 +403,13 @@
   {
     "kind": "listener",
     "operation": "stored-publish",
-    "subject": "notifications.envoy.kept.session.p1.s1",
-    "crosses": false
-  },
-  {
-    "kind": "listener",
-    "operation": "stored-publish",
-    "subject": "notifications.envoy.kept.daemon.p1.r1",
-    "crosses": false
-  },
-  {
-    "kind": "listener",
-    "operation": "stored-publish",
-    "subject": "notifications.envoy.mailbox.session.s1",
-    "crosses": false
-  },
-  {
-    "kind": "listener",
-    "operation": "stored-publish",
-    "subject": "notifications.envoy.mailbox.fence.p0",
-    "crosses": false
-  },
-  {
-    "kind": "listener",
-    "operation": "stored-publish",
-    "subject": "notifications.envoy.mailbox.role.p1.r1",
-    "crosses": false
-  },
-  {
-    "kind": "listener",
-    "operation": "stored-publish",
     "subject": "notifications.envoy.mailbox.hold.barrier",
     "crosses": false
   },
   {
     "kind": "listener",
     "operation": "stored-publish",
-    "subject": "notifications.envoy.fanout.p0",
-    "crosses": false
-  },
-  {
-    "kind": "listener",
-    "operation": "stored-publish",
-    "subject": "notifications.envoy.authority.pass",
-    "crosses": false
-  },
-  {
-    "kind": "listener",
-    "operation": "stored-publish",
-    "subject": "notifications.envoy.retire.s1",
-    "crosses": false
-  },
-  {
-    "kind": "listener",
-    "operation": "stored-publish",
-    "subject": "notifications.envoy.deadletter.s1.c1",
-    "crosses": false
-  },
-  {
-    "kind": "listener",
-    "operation": "stored-publish",
-    "subject": "notifications.envoy.deadletter.r.p1.r1",
-    "crosses": false
-  },
-  {
-    "kind": "listener",
-    "operation": "stored-publish",
-    "subject": "notifications.envoy.catchup.visibility",
-    "crosses": false
-  },
-  {
-    "kind": "listener",
-    "operation": "stored-publish",
-    "subject": "notifications.envoy.agentinput.cut",
-    "crosses": false
-  },
-  {
-    "kind": "listener",
-    "operation": "stored-publish",
     "subject": "notifications.envoy.hold.barrier",
-    "crosses": false
-  },
-  {
-    "kind": "listener",
-    "operation": "stored-publish",
-    "subject": "notifications.envoy.context.p1",
     "crosses": false
   },
   {
@@ -1248,7 +1170,7 @@
   {
     "kind": "edge-listener",
     "operation": "core-publish",
-    "subject": "notifications.role.p1.r1",
+    "subject": "notifications.role.P1.r1",
     "crosses": false
   },
   {
@@ -1890,13 +1812,37 @@
   {
     "kind": "role-storage",
     "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_session_marks",
+    "crosses": true
+  },
+  {
+    "kind": "role-storage",
+    "operation": "request",
     "subject": "$JS.API.STREAM.INFO.KV_envoy_private_projects",
     "crosses": true
   },
   {
     "kind": "role-storage",
     "operation": "request",
-    "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES",
+    "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_0",
+    "crosses": true
+  },
+  {
+    "kind": "role-storage",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_1",
+    "crosses": true
+  },
+  {
+    "kind": "role-storage",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_2",
+    "crosses": true
+  },
+  {
+    "kind": "role-storage",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_3",
     "crosses": true
   },
   {
@@ -1938,19 +1884,61 @@
   {
     "kind": "role-storage",
     "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_session_marks",
+    "crosses": true
+  },
+  {
+    "kind": "role-storage",
+    "operation": "request",
     "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_private_projects",
     "crosses": true
   },
   {
     "kind": "role-storage",
     "operation": "request",
-    "subject": "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES",
+    "subject": "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES_0",
     "crosses": true
   },
   {
     "kind": "role-storage",
     "operation": "request",
-    "subject": "$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES",
+    "subject": "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES_1",
+    "crosses": true
+  },
+  {
+    "kind": "role-storage",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES_2",
+    "crosses": true
+  },
+  {
+    "kind": "role-storage",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES_3",
+    "crosses": true
+  },
+  {
+    "kind": "role-storage",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES_0",
+    "crosses": true
+  },
+  {
+    "kind": "role-storage",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES_1",
+    "crosses": true
+  },
+  {
+    "kind": "role-storage",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES_2",
+    "crosses": true
+  },
+  {
+    "kind": "role-storage",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES_3",
     "crosses": true
   },
   {
@@ -1992,7 +1980,25 @@
   {
     "kind": "role-storage",
     "operation": "stored-publish",
-    "subject": "notifications.envoy.mailbox.role.P1.r1.m1",
+    "subject": "notifications.envoy.mailbox.role.0.P1.r1.m1",
+    "crosses": true
+  },
+  {
+    "kind": "role-storage",
+    "operation": "stored-publish",
+    "subject": "notifications.envoy.mailbox.role.1.P1.r1.m1",
+    "crosses": true
+  },
+  {
+    "kind": "role-storage",
+    "operation": "stored-publish",
+    "subject": "notifications.envoy.mailbox.role.2.P1.r1.m1",
+    "crosses": true
+  },
+  {
+    "kind": "role-storage",
+    "operation": "stored-publish",
+    "subject": "notifications.envoy.mailbox.role.3.P1.r1.m1",
     "crosses": true
   },
   {
@@ -2034,7 +2040,25 @@
   {
     "kind": "role-storage",
     "operation": "stored-publish",
-    "subject": "notifications.envoy.mailbox.role.hold.barrier",
+    "subject": "notifications.envoy.mailbox.role.0.hold.barrier",
+    "crosses": false
+  },
+  {
+    "kind": "role-storage",
+    "operation": "stored-publish",
+    "subject": "notifications.envoy.mailbox.role.1.hold.barrier",
+    "crosses": false
+  },
+  {
+    "kind": "role-storage",
+    "operation": "stored-publish",
+    "subject": "notifications.envoy.mailbox.role.2.hold.barrier",
+    "crosses": false
+  },
+  {
+    "kind": "role-storage",
+    "operation": "stored-publish",
+    "subject": "notifications.envoy.mailbox.role.3.hold.barrier",
     "crosses": false
   }
 ]

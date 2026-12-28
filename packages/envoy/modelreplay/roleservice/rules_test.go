@@ -11,14 +11,14 @@ import (
 )
 
 var compared = []string{
-	"claim: granted", "claim: held", "claim: held_by_other", "claim: the epoch", "claim: deletes the key",
+	"claim: granted", "claim: held", "claim: held_by_other", "claim: unavailable", "claim: the epoch", "claim: deletes the key",
 	"may act: yes", "may act: superseded", "may act: claim_again",
 	"release: done", "release: superseded", "release: claim_again", "release: deletes the key", "release: frees the role",
 	"hand-back: done", "hand-back: writes the lease", "hand-back: deletes the key",
-	"send: delivered", "send: stored", "send: refused", "send: ended", "send: stores the copy", "send: records the outcome",
+	"send: delivered", "send: stored", "send: refused", "send: unavailable", "send: ended", "send: stores the copy", "send: records the outcome",
 	"push: to the holder", "push: none",
 	"pass: writes the key", "pass: leaves the key unwritten", "pass: the key that it writes", "pass: key is old", "pass: key stays",
-	"end: expired", "end: recipient_refused",
+	"end: expired", "end: recipient_refused", "answer: nothing waits", "answer: mail waits",
 	"a key alone: claim", "a key alone: holderCall", "a key alone: send", "a key alone: dropKey",
 }
 
@@ -68,7 +68,8 @@ func (r *replay) compare(was, is step) {
 	if f.Key != nil && f.Lease.None() {
 		r.counts["a key alone: "+is.Action]++
 	}
-	if marked := f.Mark.Stands == rolelease.Yes; marked || f.Lease.Holder == nil {
+	named, marked := f.Named(), f.Mark.Stands == rolelease.Yes
+	if marked || named == nil || f.Lease.Holder == nil && !was.Now.Suspended[named.Session].Ended {
 		r.ask(was.Now.facts(true, is.Picks.Over || marked), was, is)
 	}
 }
@@ -96,8 +97,11 @@ func (r *replay) ask(f rolelease.Facts, was, is step) {
 		goes := tidy == rolelease.Delete || tidy == rolelease.Write && key.Session != was.Now.Key.Session
 		r.same("pass: "+is.Said, is.Said == "key is old", goes)
 	case "nextWrite":
-		if is.Picks.A.Todo[0] == recordEnded {
+		switch is.Picks.A.Todo[0] {
+		case recordEnded:
 			r.end(was, is)
+		case giveAnswer:
+			r.answer(was, is)
 		}
 	}
 }
@@ -163,8 +167,9 @@ func (r *replay) send(f rolelease.Facts, was, is step) {
 	d := rolelease.Send(in)
 	r.same("send: "+is.Said, is.Said, d.Answer.Result)
 	r.same("send: stores the copy", !x.Copy && is.Now.Mail[m].Copy, d.Store)
-	r.same("send: records the outcome", x.Outcome == "none", d.Record != nil)
-	if x.Outcome != "none" || is.Said == rolelease.SendRefused || f.Mark.Stands == rolelease.Yes {
+	r.same("send: records the outcome", x.Outcome == "none" && is.Said != rolelease.SendUnavailable, d.Record != nil)
+	returning := f.Named() != nil && was.Now.Suspended[f.Named().Session].Ended && is.Picks.Silent
+	if x.Outcome != "none" || !d.Store || f.Mark.Stands == rolelease.Yes || returning {
 		return
 	}
 	n := rolelease.NudgeFor(f, []rolelease.Unread{{ID: m, Mentions: in.Copy.Mentions}}, private, []byte("secret"))
@@ -174,6 +179,23 @@ func (r *replay) send(f rolelease.Facts, was, is step) {
 		what = "push: to the holder"
 	}
 	r.same(what, is.Said == rolelease.SendDelivered, pushes)
+}
+
+func (r *replay) answer(was, is step) {
+	by := was.Now.Suspended[is.Picks.A.Of]
+	if by.Mark != is.Picks.A.Mark || by.Kept || !by.Runs {
+		return
+	}
+	in := rolelease.AnswerInput{Mark: standing(by.Mark), Waits: rolelease.No, Served: true, Kept: true, Now: at(1)}
+	in.Mark.SetAt = at(0)
+	what := "answer: nothing waits"
+	for _, m := range was.Now.Mail {
+		if m.Copy {
+			in.Waits, in.Since, what = rolelease.Yes, at(0), "answer: mail waits"
+		}
+	}
+	answer, tidy := rolelease.AnswerMark(in)
+	r.same(what, !is.Now.Suspended[is.Picks.A.Of].Runs, tidy == rolelease.Write && answer.State == native.AnswerStateNone)
 }
 
 func (r *replay) end(was, is step) {

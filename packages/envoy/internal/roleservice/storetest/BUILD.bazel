@@ -7,6 +7,7 @@ go_library(
         "contract.go",
         "contract_groups.go",
         "contract_held.go",
+        "contract_marks.go",
         "contract_notices.go",
         "contract_presence.go",
         "contract_projects.go",
@@ -22,6 +23,7 @@ go_library(
         "//packages/envoy/internal/roleservice",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/rolelease",
+        "//packages/envoy/sessiontiming",
     ],
 )
 
@@ -33,5 +35,6 @@ go_test(
     deps = [
         "//packages/envoy/internal/roleservice",
         "//packages/envoy/rolelease",
+        "//packages/envoy/sessiontiming",
     ],
 )

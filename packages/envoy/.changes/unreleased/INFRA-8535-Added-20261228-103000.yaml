@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  The role service notices an older lease that a damaged NATS server names in place of the newest. Every act on
+  that role then hears `unavailable`, and the read counts in `envoy_role_service_unreadable_records_total`.
+  After a loss of the bucket `envoy_role_leases`, set `leases_lost_at` in both records of `envoy_role_groups`:
+  until then the running processes serve no role that they have seen in the old bucket. The guide of the role
+  service says what to do ("An older lease").
+time: 2026-12-28T10:30:00Z
+custom:
+  Issue: INFRA-8535

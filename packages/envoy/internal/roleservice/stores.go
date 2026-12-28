@@ -15,7 +15,8 @@ import (
 // write under an old revision must not land in a store that was made again.
 //
 // Leases are under rolelease.Role.Key and Outcomes under the id of their copy. Links holds which session took
-// the place of which, under rolelease.Link.Key, and the keys of suspended roles, under rolelease.SuspendedKey.
+// the place of which, under rolelease.Link.Key, the keys of suspended roles, under rolelease.SuspendedKey, and
+// the answers to the suspend marks, under native.RolesKey.
 // Held is a copy of Leases that finds work and fills lists, and nothing is decided from it.
 type Stores struct {
 	Leases    Bucket
@@ -82,9 +83,11 @@ type Groups struct {
 	StoreTime   time.Time
 }
 
-// Group is the record of one group.
+// Group is the record of one group. StartedAt is when the move that is not finished yet began, zero for none: a
+// group on this service's side may be about to leave it then.
 type Group struct {
 	Side         Side
+	StartedAt    time.Time
 	LeasesLostAt time.Time
 	RestoredAt   time.Time
 }
@@ -99,10 +102,18 @@ type Presence interface {
 // Process is one process of a session.
 type Process struct{ Session, ID string }
 
-// Marks says whether a session is suspended. Standing is an error if a mark that stands can be missing in it.
+// Marks says whether a session is suspended by its owner. A mark that cannot be decoded, and a missing one of an
+// owner that has not put its marks right in the present store, is Unknown.
 type Marks interface {
-	Read(ctx context.Context, session string) (rolelease.Mark, error)
-	Standing(ctx context.Context) (map[string]rolelease.Mark, error)
+	Read(ctx context.Context, name rolelease.MarkName) (rolelease.Mark, error)
+	All(ctx context.Context) (AllMarks, error)
+}
+
+// AllMarks is every mark that the store lists, one that cannot be read as Unknown. Incomplete names each owner
+// whose missing marks are unknown.
+type AllMarks struct {
+	Marks      map[rolelease.MarkName]rolelease.Mark
+	Incomplete []string
 }
 
 // Projects says whether a project is public. It is Unknown while Dispatch does not say.

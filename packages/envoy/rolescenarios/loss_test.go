@@ -15,15 +15,16 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
+	"github.com/sjawhar/envoy/topology"
 )
 
 type loss struct {
 	*rig
-	running, stopped, other *agent
-	sender                  *caller
+	running, stopped, asleep, other *agent
+	sender                          *caller
 }
 
-func (r *rig) twoRoles() loss {
+func (r *rig) threeRoles() loss {
 	r.t.Helper()
 	l := loss{rig: r, sender: r.agent("ses_sender").by, other: r.agent("ses_other")}
 	hold := func(session, name string) *agent {
@@ -35,6 +36,13 @@ func (r *rig) twoRoles() loss {
 		return a
 	}
 	l.stopped = hold("ses_stopped", "stopped")
+	l.asleep = r.holder("ses_asleep", "asleep")
+	r.suspends(l.asleep)
+	r.pass()
+	l.asleep.ownerHears("before the loss", nothingWaits)
+	if got := r.send(l.sender, l.asleep.role, "waits for asleep", "waits for asleep"); got.Outcome != rolelease.SendStored {
+		r.t.Fatalf("the send to a suspended agent hears %+v", got)
+	}
 	r.clock.Pass(301 * time.Second)
 	l.running = hold("ses_running", "running")
 	r.pass()
@@ -54,9 +62,20 @@ func (l loss) holdsAgain(before uint64) {
 	}
 }
 
+func (l loss) keepsAsleep() {
+	l.t.Helper()
+	l.other.role = l.asleep.role
+	if got := l.other.claim(native.RoleClaimModeSoft); got.Reason != native.RoleClaimRefusalHeldByOther {
+		l.t.Errorf("a soft claim of the suspended agent's role hears %+v", got)
+	}
+}
+
 func (l loss) handlesAll(want bool) {
 	l.t.Helper()
-	for _, a := range []*agent{l.running, l.stopped} {
+	l.keepsAsleep()
+	l.asleep.beat()
+	l.resumes(l.asleep)
+	for _, a := range []*agent{l.running, l.stopped, l.asleep} {
 		a.beat()
 		if a.claim(native.RoleClaimModeSoft); a.epoch == 0 {
 			l.t.Errorf("%s does not hold its role", a.by.identity)
@@ -69,26 +88,54 @@ func (l loss) handlesAll(want bool) {
 	}
 }
 
+func (l loss) takesOver(session string, chain ...string) {
+	l.t.Helper()
+	next := l.agent(session)
+	next.beat()
+	if got := next.claim(native.RoleClaimModeSoft, replaces(chain[0])); got.Result != native.RoleClaimResultHeld {
+		l.t.Fatalf("%s takes the place of %s and hears %+v", session, chain[0], got)
+	}
+	l.hasChain(session, chain...)
+}
+
+func (l loss) hasChain(session string, want ...string) {
+	l.t.Helper()
+	if got := l.chainOf(session); !slices.Equal(got, want) {
+		l.t.Errorf("the chain of %s names %q, want %q", session, got, want)
+	}
+}
+
 // Both replicas ran before the store was lost, and go on with what they have in memory.
 func TestEachRoleStoreIsLostAlone(t *testing.T) {
 	t.Parallel()
 	t.Run("the leases", func(t *testing.T) {
 		t.Parallel()
-		l := newRig(t).twoRoles()
-		epoch := l.running.epoch
+		l := newRig(t).threeRoles()
+		epoch, woken := l.running.epoch, l.wakes(l.stopped.role)
 		l.lose("KV_" + bus.RoleLeasesBucket)
 		lost := roles.Group{Side: service, LeasesLostAt: l.clock.Now().UTC().Truncate(time.Millisecond)}
 		l.serve(lost, lost)
 		l.holdsAgain(epoch)
+		l.clock.Pass(11 * time.Second)
 		l.awaitWholePass()
-		if got := len(l.stored(bus.LegionWakeTopic)); got == 0 {
-			t.Error("nobody wakes the stopped agent")
+		if got := l.wakes(l.stopped.role); got <= woken {
+			t.Errorf("the stopped agent has %d wakes after the loss, and had %d before it", got, woken)
 		}
-		l.handlesAll(true)
+		if got := l.send(l.daemon, l.asleep.role, "after the loss", "after the loss"); got.Outcome != rolelease.SendStored {
+			t.Errorf("a daemon's send to the suspended agent hears %+v", got)
+		}
+		l.keepsAsleep()
+		epoch = l.asleep.epoch
+		if got := l.asleep.triesToRead(0); got.Result != native.RoleCatchupResultClaimAgain {
+			t.Errorf("the suspended agent starts, reads under its old epoch and hears %+v", got)
+		}
+		if l.handlesAll(true); l.asleep.epoch <= epoch {
+			t.Errorf("its new epoch is %d, want one above %d", l.asleep.epoch, epoch)
+		}
 	})
 	t.Run("the leases, and a message ends before anybody claims", func(t *testing.T) {
 		t.Parallel()
-		l := newRig(t).twoRoles()
+		l := newRig(t).threeRoles()
 		epoch := l.running.epoch
 		l.lose("KV_" + bus.RoleLeasesBucket)
 		l.clock.Pass(73 * time.Hour)
@@ -101,23 +148,34 @@ func TestEachRoleStoreIsLostAlone(t *testing.T) {
 		if l.running.reads(); l.running.gapAt == 0 {
 			t.Error("the running agent does not hear of the gap")
 		}
+		l.keepsAsleep()
+		l.resumes(l.asleep)
+		l.clock.Pass(liveWindow - 20*time.Second)
+		l.pass()
+		l.keepsAsleep()
+		l.clock.Pass(21 * time.Second)
+		if got := l.other.claim(native.RoleClaimModeSoft); got.Result != native.RoleClaimResultHeld {
+			t.Errorf("a soft claim one live window after the mark hears %+v, and its agent never came back", got)
+		}
 	})
 	t.Run("the outcomes", func(t *testing.T) {
 		t.Parallel()
-		l := newRig(t).twoRoles()
+		l := newRig(t).threeRoles()
 		l.lose("KV_" + bus.RoleOutcomesBucket)
 		if got := l.send(l.sender, l.running.role, "waits for running", "waits for running"); got.Outcome != rolelease.SendDelivered {
 			t.Errorf("the same send again hears %+v", got)
 		}
-		if n := l.inMailbox(); n != 2 {
-			t.Errorf("%d copies wait, want 2", n)
+		if n := l.inMailbox(); n != 3 {
+			t.Errorf("%d copies wait, want 3", n)
 		}
 		l.handlesAll(true)
 	})
 	t.Run("the mailboxes", func(t *testing.T) {
 		t.Parallel()
-		l := newRig(t).twoRoles()
-		l.lose(native.RoleMailboxStream)
+		l := newRig(t).threeRoles()
+		for n := range topology.RoleMailStreams {
+			l.lose(n.Name())
+		}
 		restored := roles.Group{Side: service, RestoredAt: l.clock.Now().UTC().Truncate(time.Millisecond)}
 		l.serve(restored, restored)
 		l.clock.Pass(11 * time.Second)
@@ -131,15 +189,19 @@ func TestEachRoleStoreIsLostAlone(t *testing.T) {
 		l.running.handles()
 		l.handlesAll(false)
 	})
-	t.Run("the mailboxes, set back to an hour ago", func(t *testing.T) {
+	t.Run("one stream of the mailboxes, set back to an hour ago", func(t *testing.T) {
 		t.Parallel()
-		l := newRig(t).twoRoles()
-		old := l.copyOf(native.RoleMailboxStream)
+		l := newRig(t).threeRoles()
+		mail := topology.RoleMailStreamOf(l.running.role.Project, l.running.role.Name)
+		if mail == topology.RoleMailStreamOf(l.stopped.role.Project, l.stopped.role.Name) {
+			t.Fatal("the mail of the stopped agent lies in the same stream")
+		}
+		old := l.copyOf(mail.Name())
 		l.clock.Pass(time.Hour)
 		l.running.beat()
 		l.running.handles()
 		l.send(l.sender, l.running.role, "stored since", "stored since")
-		l.setBack(native.RoleMailboxStream, old)
+		l.setBack(mail.Name(), old)
 		if got := l.send(l.sender, l.running.role, "stored since", "stored since"); got.Outcome != rolelease.SendDelivered {
 			t.Errorf("the send whose copy went with the store hears %+v on its next try", got)
 		}
@@ -154,33 +216,36 @@ func TestEachRoleStoreIsLostAlone(t *testing.T) {
 	})
 	t.Run("the links and the keys of suspended roles", func(t *testing.T) {
 		t.Parallel()
-		l := newRig(t).twoRoles()
+		l := newRig(t).threeRoles()
+		l.other.holds()
+		l.takesOver("ses_next", "ses_other")
 		l.lose("KV_" + bus.RoleSuccessionBucket)
 		l.pass()
+		l.hasChain("ses_next")
+		l.takesOver("ses_last", "ses_next")
 		l.handlesAll(true)
 	})
 	t.Run("the links and the keys of suspended roles, set back to an hour ago", func(t *testing.T) {
 		t.Parallel()
-		l := newRig(t).twoRoles()
+		l := newRig(t).threeRoles()
 		l.other.holds()
-		next := l.agent("ses_next")
-		next.beat()
-		if got := next.claim(native.RoleClaimModeSoft, replaces("ses_other")); got.Result != native.RoleClaimResultHeld {
-			t.Fatalf("the successor hears %+v", got)
-		}
+		l.takesOver("ses_next", "ses_other")
 		stream := "KV_" + bus.RoleSuccessionBucket
 		old := l.copyOf(stream)
 		l.clock.Pass(time.Hour)
-		rolestoretest.SetBack(t, l.cluster, l.admin, stream, old)
+		l.takesOver("ses_last", "ses_next", "ses_other")
+		l.setBack(stream, old)
 		l.pass()
-		if got := l.chainOf("ses_next"); !slices.Equal(got, []string{"ses_other"}) {
-			t.Errorf("the chain names %q", got)
-		}
+		l.hasChain("ses_last")
+		l.hasChain("ses_next", "ses_other")
 		l.handlesAll(true)
+		if l.running.gapAt == 0 || l.stopped.gapAt == 0 {
+			t.Errorf("the running agent hears of a gap at %d, and the stopped one at %d", l.running.gapAt, l.stopped.gapAt)
+		}
 	})
 	t.Run("the presences", func(t *testing.T) {
 		t.Parallel()
-		l := newRig(t).twoRoles()
+		l := newRig(t).threeRoles()
 		l.lose("KV_" + native.PresenceBucket)
 		l.other.beat()
 		l.other.role = l.running.role
@@ -191,6 +256,21 @@ func TestEachRoleStoreIsLostAlone(t *testing.T) {
 		if got := l.other.triesToClaim(native.RoleClaimModeSoft); got.Result != native.RoleClaimResultRefused {
 			t.Errorf("after the agent's heartbeat it hears %+v", got)
 		}
+		l.handlesAll(true)
+	})
+	t.Run("the suspend marks", func(t *testing.T) {
+		t.Parallel()
+		l := newRig(t).threeRoles()
+		l.lose(marksStore)
+		l.running.beat()
+		for _, a := range []*agent{l.running, l.asleep} {
+			l.other.role = a.role
+			if got := l.other.triesToClaim(native.RoleClaimModeSoft); got.Result != native.RoleClaimResultUnavailable {
+				t.Errorf("a soft claim of %s hears %+v", a.role.Name, got)
+			}
+		}
+		l.suspends(l.asleep)
+		l.marks.Complete(owner)
 		l.handlesAll(true)
 	})
 }
@@ -280,6 +360,7 @@ func replaces(session string) func(*native.RoleClaimRequest) {
 
 func TestASuccessorKnowsTheWholeChain(t *testing.T) {
 	t.Parallel()
+	t.Run("a claim that replaces no session of its own", opensNoChain)
 	r := newRig(t)
 	a, b, c, stranger := r.agent("ses_a"), r.agent("ses_b"), r.agent("ses_c"), r.agentOf(somebodyElse, "ses_stranger")
 	a.holds()
@@ -345,6 +426,28 @@ func TestASuccessorKnowsTheWholeChain(t *testing.T) {
 	r.clock.Pass(2 * time.Minute)
 	if got := r.chainOf("ses_c"); len(got) != 0 {
 		t.Errorf("after 30 days the chain names %q", got)
+	}
+}
+
+func opensNoChain(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	stopped, first, second := r.agentOf(somebodyElse, "ses_stopped").holds(), r.agent("ses_first"), r.agent("ses_second")
+	r.clock.Pass(301 * time.Second)
+	for _, claim := range []struct {
+		by      *agent
+		instead string
+	}{{first, stopped.by.identity}, {second, "ses_without_a_lease"}} {
+		claim.by.beat()
+		if got := claim.by.claim(native.RoleClaimModeSoft, replaces(claim.instead)); got.Result != native.RoleClaimResultHeld {
+			t.Fatalf("a claim that names %s hears %+v", claim.instead, got)
+		}
+		if got := r.chainOf(claim.by.by.identity); len(got) != 0 {
+			t.Errorf("a claim that names %s opens the chain %q", claim.instead, got)
+		}
+		if got := claim.by.release(native.RoleReleaseModeRelease); got != native.RoleEndResultDone {
+			t.Fatalf("the release hears %s", got)
+		}
 	}
 }
 

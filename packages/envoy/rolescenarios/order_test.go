@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/roleservice"
+	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
@@ -28,8 +29,8 @@ func (n losesPushes) Push(ctx context.Context, subject string, body []byte) erro
 	return n.Notices.Push(ctx, subject, body)
 }
 
-// One replica dies in the middle of 1,000 messages, and every second push is lost. The holder reads as the
-// client libraries do: after its last copy when a push comes, and from the start once a minute.
+// One replica dies in the middle of 1,000 messages, and every second push is lost. When a push comes, the
+// holder reads on after its last copy, as the client libraries do.
 func TestARoleMailboxIsReadInOrder(t *testing.T) {
 	t.Parallel()
 	const messages, atWork, atOnce = 1000, 600, 4
@@ -59,8 +60,10 @@ func TestARoleMailboxIsReadInOrder(t *testing.T) {
 
 	var handled []string
 	var order []uint64
+	var last uint64
 	read := func() {
-		for _, c := range a.reads() {
+		for _, c := range a.readsAfter(last) {
+			last = c.Seq
 			if a.receipt(c) == native.RoleEndResultDone {
 				handled, order = append(handled, textOf(t, c.Body)), append(order, c.Seq)
 			}
@@ -74,6 +77,8 @@ func TestARoleMailboxIsReadInOrder(t *testing.T) {
 
 	b := r.agent("ses_b")
 	left := a.reads()
+	// Without a record of the last 90 seconds nobody knows that the first holder is silent.
+	rolestoretest.WriterBack(t, r.admin, time.Hour)
 	r.clock.Pass(301 * time.Second)
 	for i, c := range b.holds().reads() {
 		if c.Copy != left[i].Copy || c.FirstAt != left[i].FirstAt || !c.Repeat {
@@ -126,6 +131,36 @@ func TestAMissedMessageComesBack(t *testing.T) {
 	}
 	if got := a.handles(); !slices.Equal(got, []string{"two"}) {
 		t.Errorf("then the holder handles %q", got)
+	}
+
+	var pushes atomic.Int64
+	pushes.Store(1)
+	lossy := r.replica(func(stores roleservice.Stores) roleservice.Stores {
+		stores.Notices = losesPushes{stores.Notices, &pushes}
+		return stores
+	})
+	r.sent(sender, "ends unread")
+	testwait.Receive(t, "the push of the last message", pushed)
+	pass := func(after time.Duration) {
+		t.Helper()
+		r.clock.Pass(after)
+		a.beat()
+		if err := lossy.engine.Pass(testwait.Context(t)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pass(72*time.Hour + time.Minute)
+	if n := pushes.Load(); n != 2 || r.inMailbox() != 0 {
+		t.Fatalf("the pass that ends the message makes %d pushes and leaves %d copies", n-1, r.inMailbox())
+	}
+	pass(time.Minute)
+	testwait.Receive(t, "the push of a gap with no mail behind it", pushed)
+	if got := a.reads(); len(got) != 0 || a.gapAt == 0 {
+		t.Errorf("then the holder reads %+v with a gap at %d", got, a.gapAt)
+	}
+	pass(5 * time.Minute)
+	if n := pushes.Load(); n != 3 {
+		t.Errorf("five minutes after the gap there are %d pushes more", n-3)
 	}
 }
 

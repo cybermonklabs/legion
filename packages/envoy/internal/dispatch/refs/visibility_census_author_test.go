@@ -144,7 +144,7 @@ func requireEachAuthorKindAnswersItsAuthorAlone(t *testing.T, ctx context.Contex
 			name string
 			who  model.Actor
 		}{{"the second person bob", bob}, {"its author alice", alice}} {
-			got, found, err := Node(ctx, database.Pool, reader.who, wrote.kind, wrote.id, true)
+			got, found, err := Node(ctx, database.Pool, recordedReader(t, database.Pool, reader.who), wrote.kind, wrote.id, true)
 			if err != nil {
 				t.Fatalf("read the %s node %s as %s: %v", wrote.kind, wrote.id, reader.name, err)
 			}

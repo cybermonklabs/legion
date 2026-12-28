@@ -54,7 +54,8 @@ func (e *Engine) send(ctx context.Context, by rolelease.Caller, ask SendRequest)
 		return SendAnswer{}, err
 	}
 	defer end()
-	m, err := e.message(by, role, ask)
+	public := e.public(ctx)
+	m, err := e.message(by, role, public, ask)
 	if err != nil {
 		return SendAnswer{}, err
 	}
@@ -65,8 +66,8 @@ func (e *Engine) send(ctx context.Context, by rolelease.Caller, ask SendRequest)
 			}}, nil
 		}
 	}
-	in := rolelease.SendInput{By: by, Copy: m.record, Mode: ask.Mode, KnowsStored: ask.KnowsStored, Public: e.public(ctx)}
-	if in.Mailbox, err = e.mail.Identity(ctx); err != nil {
+	in := rolelease.SendInput{By: by, Copy: m.record, Mode: ask.Mode, KnowsStored: ask.KnowsStored, Public: public}
+	if in.Mailbox, err = e.mail.Identity(ctx, rolemailbox.Name(role.Mailbox())); err != nil {
 		return SendAnswer{}, err
 	}
 	for range writeTries {
@@ -139,7 +140,8 @@ func (e *Engine) decide(ctx context.Context, in *rolelease.SendInput, role rolel
 func (e *Engine) tellOf(ctx context.Context, group Group, role rolelease.Role, m message) {
 	f, err := e.read(ctx, group, role, false)
 	if err == nil {
-		err = e.nudge(ctx, f.Facts, []rolelease.Unread{{ID: m.id, Mentions: m.record.Mentions}})
+		stored := rolelease.Unread{ID: m.id, First: f.Now, Mentions: m.record.Mentions}
+		err = errors.Join(e.answerSend(ctx, f.Facts, stored), e.nudge(ctx, f.Facts, []rolelease.Unread{stored}))
 	}
 	if err != nil {
 		e.logger.WarnContext(ctx, "nobody is told of a message until the next pass", "role", role.Key(), "copy", m.id, "error", err)

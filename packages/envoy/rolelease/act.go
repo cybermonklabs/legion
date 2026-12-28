@@ -27,7 +27,7 @@ func MayAct(f Facts, by Caller, epoch uint64) Standing {
 	if f.Key == nil || f.Key.Session == by.Session {
 		return StandingClaimAgain
 	}
-	switch f.Mark.keepsKey(f.Now) {
+	switch f.keepsKey() {
 	case Yes:
 		return StandingSuperseded
 	case No:
@@ -37,7 +37,9 @@ func MayAct(f Facts, by Caller, epoch uint64) Standing {
 }
 
 // ReadHolder says who holds the role. To a session, a holder whose session it may not see is no lease,
-// and so is a role that a key keeps for the session itself.
+// and so is a role that a key keeps for the session itself. The session that the lease names hears so also
+// once it no longer sees the project: it can have missed the answer of its claim, and it needs the epoch to
+// release the role.
 //
 // A daemon and Dispatch take "no lease" as "nobody has claimed the role". So no holder is hidden from
 // them, a daemon asks about the projects of its own token alone, and until the agents at work have
@@ -47,10 +49,13 @@ func ReadHolder(f Facts, by Caller, public Public) native.RoleLeaseRead {
 	if by.Kind == CallerDaemon {
 		public = func(string) Answer { return No }
 	}
-	switch by.Sees(f.Lease.Role.Project, public) {
-	case No:
+	h := f.Held()
+	itself := by.Kind == CallerSession && h.Holds == Yes && !h.ByKey && h.Holder.Session == by.Session
+	switch sees := by.Sees(f.Lease.Role.Project, public); {
+	case itself:
+	case sees == No:
 		return native.RoleLeaseRead{Result: native.LeaseResultNotAllowed}
-	case Unknown:
+	case sees == Unknown:
 		return later
 	}
 	none := native.RoleLeaseRead{Result: native.LeaseResultNoLease}
@@ -60,7 +65,7 @@ func ReadHolder(f Facts, by Caller, public Public) native.RoleLeaseRead {
 			none = later
 		}
 	}
-	switch h := f.Held(); {
+	switch {
 	case h.Holds == No && f.Lease.None(), h.ByKey && h.Holder.Session == by.Session:
 		return none
 	case h.Holds == No:

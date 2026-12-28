@@ -30,9 +30,11 @@ type ClaimDecision struct {
 
 // Claim decides one claim. To the session that a key of a suspended role names, the role has no lease:
 // its claim always wins, with an epoch above the key's. A hard claim rests on no presence and on no
-// mark. A soft one that rests on something unknown is unavailable. It wins against a live holder in one
-// case: a process began a new session, and names its last one, of the same principal, as the one that
-// it replaces. A process without an id counts as the same one there, as the listener counts it.
+// mark. A soft one that rests on something unknown is unavailable. A claim of the holder's own session
+// goes by its presence alone: the session knows by itself that it is back. A soft claim wins against a
+// live holder in one case: a process began a new session, and names its last one, of the same principal,
+// as the one that it replaces. A process without an id counts as the same one there, as the listener
+// counts it.
 func Claim(in ClaimInput) ClaimDecision {
 	switch in.By.Sees(in.Lease.Role.Project, in.Public) {
 	case No:
@@ -42,6 +44,9 @@ func Claim(in ClaimInput) ClaimDecision {
 	}
 	held := in.Held()
 	own := held.Holds != No && held.Holder.Session == in.By.Session
+	if own {
+		held.State = in.seenAs()
+	}
 	itself := own && held.Holder.Process == in.Ask.ClientInstanceID
 	switch {
 	case held.Holds == No, own && held.ByKey, itself && !held.Holder.HandedBackAt.IsZero():
@@ -71,6 +76,14 @@ func (in ClaimInput) replaces(h *Holder) bool {
 		h.Principal == in.By.Principal && in.By.Principal != ""
 }
 
+// principal is the caller's. A claim that names nobody leaves the one that its session had for the role.
+func (in ClaimInput) principal() string {
+	if h := in.Named(); in.By.Principal == "" && h != nil && h.Session == in.By.Session {
+		return h.Principal
+	}
+	return in.By.Principal
+}
+
 func (in ClaimInput) goesOn(h Holder) bool {
 	process := in.Ask.ClientInstanceID
 	return in.replaces(&h) && (h.Process == process || h.Process == "" || process == "")
@@ -96,7 +109,7 @@ func (in ClaimInput) grant() ClaimDecision {
 		last = max(last, in.Key.Epoch)
 	}
 	next := Lease{Role: in.Lease.Role, Epoch: NextEpoch(last, in.Now), GapAt: in.Lease.GapAt, Holder: &Holder{
-		Session: in.By.Session, Process: in.Ask.ClientInstanceID, Principal: in.By.Principal,
+		Session: in.By.Session, Process: in.Ask.ClientInstanceID, Principal: in.principal(),
 		Context: in.By.Context, Owner: in.By.Owner, Sees: in.By.sight(), ClaimedAt: in.Now,
 	}}
 	d := in.won(next.Epoch)
@@ -109,11 +122,11 @@ func (in ClaimInput) grant() ClaimDecision {
 
 func (in ClaimInput) keep() ClaimDecision {
 	d := in.won(in.Lease.Epoch)
-	h, sight := *in.Lease.Holder, in.By.sight()
-	if h.Context == in.By.Context && h.Owner == in.By.Owner && h.Sees.Known == sight.Known && slices.Equal(h.Sees.Projects, sight.Projects) {
+	h, principal, sight := *in.Lease.Holder, in.principal(), in.By.sight()
+	if h.Principal == principal && h.Context == in.By.Context && h.Owner == in.By.Owner && h.Sees.Known == sight.Known && slices.Equal(h.Sees.Projects, sight.Projects) {
 		return d
 	}
-	h.Context, h.Owner, h.Sees = in.By.Context, in.By.Owner, sight
+	h.Principal, h.Context, h.Owner, h.Sees = principal, in.By.Context, in.By.Owner, sight
 	next := in.Lease
 	next.Holder = &h
 	d.Next = &next

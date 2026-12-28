@@ -13,15 +13,23 @@ const CopyAge = 72 * time.Hour
 
 const maxEpoch = native.JSONSequenceMax
 
-// Holder is the session that holds a role. Context is the one that claimed last, where a push goes, and Sees
-// is what it sees. If Sees is not known, no push and no wake is held back.
+// Visibility is the projects that a session sees, each once and in bytewise order, where Known, and
+// unknown otherwise.
+type Visibility struct {
+	Known    bool
+	Projects []string
+}
+
+// Holder is the session that holds a role. Principal is the last one that a claim of it named. Context is the
+// one that claimed last, where a push goes, and Sees is what it sees. If Sees is not known, no push and no
+// wake is held back.
 type Holder struct {
 	Session      string
 	Process      string
 	Principal    string
 	Context      string
 	Owner        string
-	Sees         native.Visibility
+	Sees         Visibility
 	ClaimedAt    time.Time
 	HandedBackAt time.Time
 }
@@ -138,7 +146,7 @@ func DecodeLease(role Role, raw []byte) (Lease, error) {
 		if h := wire.Holder; h != nil {
 			l.Holder = &Holder{
 				Session: h.Session, Process: h.Process, Principal: orZero(h.Principal), Context: h.Context, Owner: h.Owner,
-				Sees:      native.Visibility{Known: h.Sees != nil, Projects: orZero(h.Sees)},
+				Sees:      Visibility{Known: h.Sees != nil, Projects: orZero(h.Sees)},
 				ClaimedAt: instant(h.ClaimedAt), HandedBackAt: instant(h.HandedBackAt),
 			}
 		}

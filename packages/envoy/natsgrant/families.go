@@ -52,13 +52,12 @@ func protectedFamilies() []protectedFamily {
 			listenerFamilyBuilders(), after, []string{"static:gke", "static:envoy-hub", "static:dispatch", "static:dispatch-stg"})}}
 	}
 	mailboxes := strings.TrimSuffix(native.SessionMailboxPrefix, "session.") + ">"
-	return []protectedFamily{
+	rows := []protectedFamily{
 		family(mailboxes, kindRoleStorage, writerRoleStorage, writerFanout, writerHeldOperator, writerStoreOperator),
 		captured(native.SessionMailboxPrefix+">", mailboxes, writerFanout),
 		captured(native.MailboxFencePrefix+">", mailboxes, writerFanout),
 		captured(bus.MailboxHoldBarrier, mailboxes, writerHeldOperator, writerStoreOperator),
 		captured(native.RoleMailboxPrefix+">", mailboxes, kindRoleStorage, writerRoleStorage, writerHeldOperator, writerStoreOperator),
-		captured(bus.RoleMailboxHoldBarrier, mailboxes, writerHeldOperator, writerStoreOperator),
 		family(native.AgentInputCutSubject, writerHeldOperator, writerStoreOperator),
 		family(native.ContextPrefix + ">"),
 		captured(native.RetirePrefix+"*", native.RetirePrefix+">", writerFanout),
@@ -70,9 +69,9 @@ func protectedFamilies() []protectedFamily {
 		family(envoyLane+"catchup.witness", writerCatchupStore),
 		family(bus.NotificationsHoldBarrier, writerHeldOperator, writerStoreOperator),
 		family(envoyLane+"brokerwake.>", writerBrokerWake),
-		family(native.MarkOwnerPrefix+">", writerOwner),
+		family(envoyLane+"mark.owner.>", writerOwner),
 		family(envoyLane + "mark.*.*"),
-		family(native.OwnerWakePrefix+">", writerFanout),
+		family(envoyLane+"ownerwake.>", writerFanout),
 		family(topology.ControlPrefix+">", writerCatchupStore, writerFanout),
 		family(bus.KeptTopicPrefix + "session.>"),
 		family(bus.KeptDaemonPrefix+">", kindRoleStorage, writerRoleStorage),
@@ -85,6 +84,10 @@ func protectedFamilies() []protectedFamily {
 		family(kvSubjects+bus.RoleGroupsBucket+".>", kindRoleStorage, writerRoleStorage),
 		family(kvSubjects+bus.RoleOutcomesBucket+".>", kindRoleStorage, writerRoleStorage),
 	}
+	for _, barrier := range roleMailBarriers() {
+		rows = append(rows, captured(barrier, mailboxes, writerHeldOperator, writerStoreOperator))
+	}
+	return rows
 }
 
 func ProtectedFamilies() []ProtectedFamily {

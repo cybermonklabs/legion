@@ -466,7 +466,7 @@ and a pod.
 
 | Source | What it is | Nothing for the caller (skipped) | Present but broken (stops the command) |
 | --- | --- | --- | --- |
-| `key-dir` | The `key.pem` and `enrollment` a launcher put in the key directory (`AGENT_SECRETS_KEY_DIR`, else `$XDG_RUNTIME_DIR/agent-secrets`): a box or a pod. | No `key.pem` there, and no `enrollment.pending` younger than 160 seconds, and, in a directory `AGENT_SECRETS_KEY_DIR` names, no other entry of a launcher's name, whatever it is, a link to nothing among them: no stale `enrollment.pending`, no `enrollment.error`, no `enrollment` and no `key.pem` that cannot be read. A named directory that does not exist is skipped too. | A `key.pem` that does not parse, no `enrollment` beside it (with the launcher's `enrollment.error` when it left one), a launcher still enrolling (a fresh `enrollment.pending` and no `key.pem` after `AGENT_SECRETS_ENROLL_WAIT`), or a launcher's enrollment that did not finish (no `key.pem`, and a stale `enrollment.pending`, an `enrollment.error` or an `enrollment` in a directory `AGENT_SECRETS_KEY_DIR` names), or a directory `AGENT_SECRETS_KEY_DIR` names that cannot be looked in, such as a path that is a regular file. |
+| `key-dir` | The `key.pem` and `enrollment` a launcher put in the key directory (`AGENT_SECRETS_KEY_DIR`, else `$XDG_RUNTIME_DIR/agent-secrets`): a box or a pod. | No `key.pem` there, and no `enrollment.pending` younger than 160 seconds, and, in a directory `AGENT_SECRETS_KEY_DIR` names, no other entry of a launcher's name, whatever it is, a link to nothing among them: no stale `enrollment.pending`, no `enrollment.error`, no `enrollment`, no `enrollment.wait` and no `key.pem` that cannot be read. A named directory that does not exist is skipped too. | A `key.pem` that does not parse, no `enrollment` beside it (with the launcher's `enrollment.error` when it left one), a launcher still enrolling (a fresh `enrollment.pending` and no `key.pem` after `AGENT_SECRETS_ENROLL_WAIT`), or a launcher's enrollment that did not finish (no `key.pem`, and a stale `enrollment.pending`, an `enrollment.error` or an `enrollment` in a directory `AGENT_SECRETS_KEY_DIR` names), or a directory `AGENT_SECRETS_KEY_DIR` names that cannot be looked in, such as a path that is a regular file. |
 | `sign-in` | A person's `agent-secrets login` on this machine (`AGENT_SECRETS_SIGNIN_DIR`, else `$XDG_STATE_HOME/agent-secrets/signins`). | Nobody has signed in on this machine. Or this machine cannot renew the sign-in (no sign-in client, or another client than the person signed in with) and it holds no live enrollment: none in its record, or one the broker answers not live to a read signed with the sign-in's key, made only for such a sign-in. The command then says so on stderr, in one line ending `; using the <source> source` where a later source serves, or `; tried the <source> source next` before that source's own refusal. `renew` never passes a sign-in over: without `--sign-in` or `--pod-token-file` it sends no renewal for a person's sign-in and exits 1, since only `renew --sign-in` renews a sign-in; where the sign-in's record names no enrollment, it registers one first. | Several people signed in and `AGENT_SECRETS_PERSON` names none of them, a record that does not parse, or a broker that refuses the sign-in or the read of its enrollment. |
 | `helper` | `agent-secrets-helper`, for a caller inside a session `agent-secrets register` registered. The command asks the helper first, so a process that only inherited the socket goes on. | No socket file where no helper is expected (`AGENT_SECRETS_HELPER_SOCK` unset and no helper unit installed), or the helper answers `NOT_A_SESSION`. | A stopped helper: no socket file where `AGENT_SECRETS_HELPER_SOCK` names one or the helper's unit is installed (a clean stop removes the socket). A socket that does not answer, `NO_CREDENTIAL` (the machine is not logged in), or any other refusal. |
 | `machine` | The machine's own cloud identity, found with no setting (below), whose session the **machine cache** keeps: `$XDG_STATE_HOME/agent-secrets/machine` (`~/.local/state/agent-secrets/machine`), a 0700 directory holding `key.pem` and `enrollment`, each 0600. A cached session signs with no network call. | No cached session, and no identity found: no `external_account` credential, no metadata server, or a broker that names no exchange audience. | A cached session that does not parse, a credentials file that does not parse, an `AGENT_SECRETS_MACHINE_IDENTITY` missing one of its variables or set to `kubernetes` or `github-actions`, a plain-http broker off loopback, a Google audience other than the one the machine first read, or any refusal of the broker's exchange. |
@@ -1151,11 +1151,24 @@ So a revoke of a read profile's grant withholds its write sibling too.
 A login alias, `{"name": "OWNER_SLACK_LOGIN", "source": "SLACK_LOGIN", "loginAlias": true}`, gives a
 person's own `slack-login` or `google-login` secret a second name. The alias takes its source's
 value, owner, tier, `requesters` and `max-grant`, so a session gets the same answer under both
-names, and the source stays served by its own name. The profiles file is refused when an alias
-names no other `source`, or writes `tier`, `requesters`, `maxGrant`, `github`, `google`, `proxy` or
-`allow`, an empty or `null` value included. The alias is refused `profile-block-mismatch` when its
-source is of another type, no person owns it, it carries a `proxy` or `proxy-narrowed` tag, or
-another profile holds the source's name or is served in its place.
+names, and the source stays served by its own name. With `"replacesSource": true` the alias takes
+its source's name instead: the source is no longer served by its own name, only by the names of its
+aliases. A request of the old name is refused with HTTP 403 `SERVED_ONLY_AS_PROFILES`, whose
+message names the profiles of the source that are served, to ask for, or says that the load
+refuses each of them, and a grant of the old name releases nothing. When the load leaves the
+source no profile, as once a GitHub App of its only alias's name is stored, the old name answers
+HTTP 400 `UNKNOWN_SECRET`, as an unknown name does. The old name stays unserved while the load
+refuses the alias, unless a profile of that name holds it: that profile serves the name, and the
+alias is refused. The release still reads the source's stored value and mints under the source's
+name, so a Slack login keeps its one refresh chain. This renames a login for every caller without
+moving its stored secret: stage the alias without the flag, move the callers, then set it. Setting
+the flag is an edit of the alias's entry, so it ends the alias's grants once, as any edit of a
+profile does; the owner's next request is decided as before. The profiles file is refused when an
+alias names no other `source`, or writes `tier`, `requesters`, `maxGrant`, `github`, `google`,
+`proxy` or `allow`, an empty or `null` value included, and when a profile that is no alias writes
+`replacesSource`. The alias is refused `profile-block-mismatch` when its source is of another type,
+no person owns it, it carries a `proxy` or `proxy-narrowed` tag, another profile holds the source's
+name, or a profile of another name that is no alias uses the source.
 
 The policy's **version** is the SHA-256 of every served secret's name, owner, tier, source, max
 grant, `requesters` list, `scopes` list, `admin` mark, project and project channels, and of the
@@ -1450,8 +1463,18 @@ roster drops the person the pod acts for nobody until the roster lists them agai
 named for the pod's UID, `pod/<UID>`, never for its name, which whoever creates the pod chooses: no
 other pod, of any person, holds that session, though every person's pod of the namespace runs as
 one account. Its grants are bound to the UID, so a replacement pod is a new session and asks the
-person again for each human-tier secret. A token of another cluster, or one bound to no pod, is no
-person's.
+person again for each human-tier secret. The exception is a pod whose cluster proves the session it
+runs: in a namespace `BROKER_PERSON_POD_ATTESTED_AFTER` names, a pod created after that namespace's
+cutoff, whose one controller is a live Sandbox on which the session watch recorded an Oh My Pi
+session id (`agent-session/recorded-omp-session`), enrolls under that session id, and its grants
+follow its person, as the person's own session's grants do. So a session the person moved from a
+dev box into a pod, and a replacement pod of the same Sandbox, take the live grants the session
+holds, with no second approval. The pod states no session itself. The broker reads the record when
+the pod enrolls, waits for the cluster where it cannot read the Sandbox (`503 CLUSTER_UNAVAILABLE`),
+and never renames an enrollment, so a pod that enrolled before the watch recorded its Sandbox keeps
+its `pod/<UID>` name until a new enrollment of it is made. A dev box session naming that session
+takes nothing from a pod of it whose enrollment is still live. A token of another cluster, or one
+bound to no pod, is no person's.
 
 Such a pod is its person's own session in the table above. The person's agent-tier secrets are
 granted to it at once, the person's human-tier secrets go to the person for approval, and another
@@ -2020,7 +2043,8 @@ The session name, with the principal beside it, is what decides which enrollment
 The principal is what the enrolling box proved, never anything its launcher states: the person, for
 a box of theirs and for their sign-in on a machine; the fleet's Google account, for a machine's own
 session; for a pod, the service account its projected token proved, paired with the account the
-token login that enrolled it proved
+token login that enrolled it proved; for a person's pod, that account, its pod's UID and its person,
+or its person alone where its cluster proves the session it runs
 (`packages/envoy/internal/cipher/enroll/enroll.go`, `carryPrincipal`).
 A pod's grants follow that pair because the pods of several daemons can run as one account, and each
 daemon logs in as an account of its own: a pod one daemon enrolled under another daemon's session
@@ -2029,8 +2053,10 @@ carries nothing.
 The broker records which principal holds a name, on the row the token exchange binds every token's
 name in, so the name is one principal's whichever of the two claimed it first; a pod's name is held
 under its service account alone. A listed pod's own token exchange claims the name under that same
-account; a person's pod's claims it under its person, and the two never meet, because its
-enrollment's name is its `pod/<UID>` name, which the exchange refuses a trade.
+account; a person's pod's claims it under its person. A person's pod named for its UID never meets
+that claim, because its `pod/<UID>` name is one the exchange refuses a trade; a person's pod whose
+cluster proves the session it runs holds that session's name under its person, the principal its
+own trades claim the name under.
 An enrollment that names no session belongs to no principal at all.
 
 Enrolling the same session name again under the same principal takes what every earlier enrollment
@@ -2375,10 +2401,16 @@ credential of it may go and how it goes in, for every secret of the kind:
 - `name`: one lowercase word, `a` to `z`, the service's word where it has one.
 - `hosts` (at least one): the hosts a credential of the kind may reach, each on port 443.
 - `headers`: the request headers that may carry it, `authorization` when the kind names none.
-- `allow` (optional): rows of a method and a `pathPrefix`. A prefix holds a path that equals it or
-  continues it at a `/`, so `/storage-limit` holds `/storage-limit/7` and not
-  `/storage-limitX`. With no `allow`, any method and path on the kind's hosts; an empty list
-  allows nothing. A kind's row names no host. A row of `POST` may name `"operation": "query"`, as
+- `allow` (optional) lists rows with a method and exactly one nonempty path field.
+  `pathPrefix` matches a decoded path that equals the prefix or continues it at a `/`.
+  For example, `/v1/item` also matches `/v1/item/details`.
+  `pathExact` matches only the specified decoded path.
+  An exact-path row can set `queryExact` to a raw query string, without the leading `?`.
+  If you omit `queryExact`, the normal query safety checks apply with no other query restriction.
+  Set `"queryExact": ""` to require an empty raw query, or give a nonempty string such as
+  `"queryExact": "view=full"` to require those exact bytes, including their order and encoding.
+  With no `allow`, the kind grants any method and path on its hosts. An empty list allows nothing.
+  A kind's row names no host. A row of `POST` may name `"operation": "query"`, as
   `{"method": "POST", "pathPrefix": "/graphql", "operation": "query"}` does: where a request's
   rows admit it by such rows alone, the proxy reads its body and forwards it only when it is a
   GraphQL document of one operation, a query, and refuses a mutation, a second operation, a

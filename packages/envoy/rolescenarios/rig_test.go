@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"sync/atomic"
@@ -23,8 +24,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/marks"
 	"github.com/sjawhar/envoy/presence"
 	"github.com/sjawhar/envoy/rolelease"
+	"github.com/sjawhar/envoy/topology"
 )
 
 var reviewer = rolelease.Role{Project: "ACME", Name: "reviewer"}
@@ -36,22 +39,33 @@ type rig struct {
 	clock            *movingClock
 	replicas         []*replica
 	daemon, dispatch *caller
+	listener         *caller
 	catchup          *nats.Conn
+	marks            rolestoretest.Marks
 }
 
 type replica struct {
-	r      *rig
-	engine *roleservice.Engine
-	calls  *nats.Conn
-	down   atomic.Bool
+	r       *rig
+	series  *metrics.Registry
+	signals *roleservice.Signals
+	seen    *rolestore.SeenLeases
+	change  []func(roleservice.Stores) roleservice.Stores
+	engine  *roleservice.Engine
+	pushes  *nats.Conn
+	end     func()
+	calls   *nats.Conn
+	down    atomic.Bool
 }
 
 func newRig(t *testing.T, change ...func(roleservice.Stores) roleservice.Stores) *rig {
 	t.Helper()
 	r := &rig{t: t, cluster: testnats.StartCluster(t, 3), clock: &movingClock{}}
-	r.admin = testnats.Connect(t, r.cluster.URL())
+	r.admin = testnats.Connect(t, r.cluster.Servers[0].URL(), nats.ReconnectBufSize(-1))
 	rolestoretest.Provision(t, r.cluster, r.admin)
 	rolestoretest.Private(t, r.admin)
+	rolestoretest.WriterBack(t, r.admin, time.Hour)
+	r.marks = rolestoretest.MarksOver(t, r.admin)
+	r.marks.Complete(owner)
 	r.serve(groupOf(service), groupOf(service))
 	for range 2 {
 		p := r.replica(change...)
@@ -66,6 +80,9 @@ func newRig(t *testing.T, change ...func(roleservice.Stores) roleservice.Stores)
 		t.Fatal(err)
 	}
 	r.dispatch = r.caller(native.RoleCallerDispatch, "dispatch-a", dispatch)
+	r.listener = r.caller(native.RoleCallerListener, "listener-a", native.CanonicalScope{
+		Scope: native.RoleScopeAll, Projects: []string{}, OnBehalfOf: native.RoleServiceOnBehalfOf(native.RoleCallerListener, "listener-a"),
+	})
 	replies, err := native.RoleChainReplyPrefix(native.RoleChainCallerCatchup, "catchup-a")
 	if err != nil {
 		t.Fatal(err)
@@ -76,18 +93,32 @@ func newRig(t *testing.T, change ...func(roleservice.Stores) roleservice.Stores)
 
 func (r *rig) replica(change ...func(roleservice.Stores) roleservice.Stores) *replica {
 	r.t.Helper()
-	conn := testnats.Connect(r.t, r.cluster.URL())
-	signals := roleservice.NewSignals(metrics.New())
-	stores, end, err := rolestore.Open(testwait.Context(r.t), conn, signals, slog.New(slog.DiscardHandler))
-	if err != nil {
-		r.t.Fatal(err)
+	series := metrics.New()
+	p := &replica{r: r, series: series, signals: roleservice.NewSignals(series, owner), seen: rolestore.NewSeenLeases(r.clock.Now), change: change}
+	p.opens(r.cluster.URL())
+	r.t.Cleanup(func() { p.end() })
+	return p
+}
+
+// opens gives the replica stores on connections of their own, in place of those that it had.
+func (p *replica) opens(url string) {
+	t := p.r.t
+	t.Helper()
+	if p.end != nil {
+		p.end()
 	}
-	r.t.Cleanup(end)
-	stores = r.clock.on(stores)
-	for _, c := range change {
+	conn, logger := testnats.Connect(t, url, nats.ReconnectBufSize(-1)), slog.New(slog.DiscardHandler)
+	p.pushes = testnats.Connect(t, url, nats.ReconnectBufSize(-1))
+	stores, end, err := rolestore.Open(testwait.Context(t), conn, p.pushes, p.seen, marks.Owners{owner: {}}, p.signals, logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.end = end
+	stores = p.r.clock.on(stores)
+	for _, c := range p.change {
 		stores = c(stores)
 	}
-	return &replica{r: r, engine: roleservice.New(stores, roleservice.Options{Now: r.clock.Now, Logger: slog.New(slog.DiscardHandler), Signals: signals})}
+	p.engine = roleservice.New(stores, roleservice.Options{Now: p.r.clock.Now, Logger: logger, Signals: p.signals})
 }
 
 func (p *replica) start() {
@@ -224,10 +255,14 @@ func (r *rig) caller(kind, identity string, scope native.CanonicalScope) *caller
 	r.t.Helper()
 	c := &caller{kind: kind, identity: identity, scope: scope}
 	var err error
-	if kind == native.RoleCallerSession {
-		if c.context, err = scope.ContextID(identity); err != nil {
-			r.t.Fatal(err)
-		}
+	switch kind {
+	case native.RoleCallerSession:
+		c.context, err = scope.ContextID(identity)
+	case native.RoleCallerListener:
+		c.context, err = native.ListenerContextID(identity, scope)
+	}
+	if err != nil {
+		r.t.Fatal(err)
 	}
 	replies, err := native.RoleServiceReplyPrefix(kind, identity, c.context)
 	if err != nil {
@@ -244,9 +279,13 @@ type agent struct {
 	role    rolelease.Role
 	epoch   uint64
 	gapAt   uint64
+	mark    string
 }
 
-const lovelace = "person:lovelace@example.com"
+const (
+	lovelace = "person:lovelace@example.com"
+	owner    = "owner-1"
+)
 
 func (r *rig) agent(session string, projects ...string) *agent {
 	r.t.Helper()
@@ -258,7 +297,7 @@ func (r *rig) agentOf(person, session string, projects ...string) *agent {
 	if projects == nil {
 		projects = []string{reviewer.Project}
 	}
-	scope := native.CanonicalScope{Scope: native.RoleScopeNamed, Projects: projects, Owner: "owner-1", OnBehalfOf: person}
+	scope := native.CanonicalScope{Scope: native.RoleScopeNamed, Projects: projects, Owner: owner, OnBehalfOf: person}
 	return &agent{r: r, process: "p1", role: reviewer, by: r.caller(native.RoleCallerSession, session, scope)}
 }
 
@@ -298,6 +337,12 @@ func (a *agent) triesToRead(after uint64) native.RoleCatchupAnswer {
 	return callOf(a, native.RoleCallVerbCatchup, native.RoleCatchupRequest{HeldRole: a.held(), After: after}, native.EncodeRoleCatchupRequest, native.DecodeRoleCatchupAnswer)
 }
 
+func (a *agent) triesToConfirm(c native.RoleMailCopy) native.RoleEndAnswer {
+	a.r.t.Helper()
+	ask := native.RoleReceiptRequest{HeldRole: a.held(), Copy: c.Copy, Seq: c.Seq}
+	return callOf(a, native.RoleCallVerbReceipt, ask, native.EncodeRoleReceiptRequest, native.DecodeRoleEndAnswer)
+}
+
 func (a *agent) triesToRefuse(c native.RoleMailCopy) native.RoleEndAnswer {
 	a.r.t.Helper()
 	ask := native.RoleRefuseRequest{
@@ -305,6 +350,12 @@ func (a *agent) triesToRefuse(c native.RoleMailCopy) native.RoleEndAnswer {
 		Reason:             native.DeadLetterReason{Kind: "agent_input_refused", Case: "malformed"},
 	}
 	return callOf(a, native.RoleCallVerbRefuse, ask, native.EncodeRoleRefuseRequest, native.DecodeRoleEndAnswer)
+}
+
+func (a *agent) triesToRelease(mode string) native.RoleEndAnswer {
+	a.r.t.Helper()
+	ask := native.RoleReleaseRequest{HeldRole: a.held(), Mode: mode}
+	return callOf(a, native.RoleCallVerbRelease, ask, native.EncodeRoleReleaseRequest, native.DecodeRoleEndAnswer)
 }
 
 func (a *agent) triesToAsk() native.RoleLeaseRead {
@@ -351,8 +402,13 @@ func (a *agent) page(after uint64) native.RoleCatchupAnswer {
 
 func (a *agent) reads() []native.RoleMailCopy {
 	a.r.t.Helper()
+	return a.readsAfter(0)
+}
+
+func (a *agent) readsAfter(after uint64) []native.RoleMailCopy {
+	a.r.t.Helper()
 	var copies []native.RoleMailCopy
-	for after := uint64(0); ; {
+	for {
 		page := a.page(after)
 		if page.Result != native.RoleCatchupResultPage {
 			a.r.t.Fatalf("%s reads its mail and hears %+v", a.by.identity, page)
@@ -367,10 +423,7 @@ func (a *agent) reads() []native.RoleMailCopy {
 
 func (a *agent) receipt(c native.RoleMailCopy) string {
 	a.r.t.Helper()
-	ask := native.RoleReceiptRequest{HeldRole: a.held(), Copy: c.Copy, Seq: c.Seq}
-	return a.ended(func() native.RoleEndAnswer {
-		return callOf(a, native.RoleCallVerbReceipt, ask, native.EncodeRoleReceiptRequest, native.DecodeRoleEndAnswer)
-	})
+	return a.ended(func() native.RoleEndAnswer { return a.triesToConfirm(c) })
 }
 
 func (a *agent) refuses(c native.RoleMailCopy) string {
@@ -380,10 +433,7 @@ func (a *agent) refuses(c native.RoleMailCopy) string {
 
 func (a *agent) release(mode string) string {
 	a.r.t.Helper()
-	ask := native.RoleReleaseRequest{HeldRole: a.held(), Mode: mode}
-	return a.ended(func() native.RoleEndAnswer {
-		return callOf(a, native.RoleCallVerbRelease, ask, native.EncodeRoleReleaseRequest, native.DecodeRoleEndAnswer)
-	})
+	return a.ended(func() native.RoleEndAnswer { return a.triesToRelease(mode) })
 }
 
 func (a *agent) ended(call func() native.RoleEndAnswer) string {
@@ -423,7 +473,7 @@ func (r *rig) request(by *caller, to rolelease.Role, id, text string, change ...
 	r.t.Helper()
 	item := contracts.Envelope{
 		EventID: id, Source: "agent", SourceEventID: id, TraceID: id, IssuedAt: r.clock.Now().UnixMilli(),
-		Topic: contracts.RoleTopicPrefix + to.Key(), DedupeKey: id, PayloadSummary: text, Payload: text,
+		Topic: contracts.RoleTopicPrefix + to.Key(), DedupeKey: id, PayloadSummary: id, Payload: text,
 	}
 	switch by.kind {
 	case native.RoleCallerDispatch:
@@ -505,10 +555,44 @@ func (r *rig) stored(filter string) []*nats.Msg {
 	return found
 }
 
+func (r *rig) wakes(of rolelease.Role) (n int) {
+	r.t.Helper()
+	for _, m := range r.stored(bus.LegionWakeTopic) {
+		if strings.Contains(string(m.Data), of.Key()) {
+			n++
+		}
+	}
+	return n
+}
+
+func (r *rig) headerBlock(m *nats.Msg) []byte {
+	r.t.Helper()
+	at, err := m.Metadata()
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	answer, err := r.admin.RequestWithContext(testwait.Context(r.t), "$JS.API.STREAM.MSG.GET."+bus.Stream, fmt.Appendf(nil, `{"seq":%d}`, at.Sequence.Stream))
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	var read struct {
+		Message struct {
+			Block []byte `json:"hdrs"`
+		} `json:"message"`
+	}
+	if err := json.Unmarshal(answer.Data, &read); err != nil {
+		r.t.Fatal(err)
+	}
+	return read.Message.Block
+}
+
 func (r *rig) noticesFor(session, id string) []string {
 	r.t.Helper()
 	var texts []string
 	for _, m := range r.stored("notifications.envoy.notice.*." + session) {
+		if why := bus.LaneMessageRefusal(bus.StoredMessage{Subject: m.Subject, HeaderBlock: r.headerBlock(m)}); why != "" {
+			r.t.Errorf("a listener refuses the notice on %s: %s", m.Subject, why)
+		}
 		if text := textOf(r.t, string(m.Data)); strings.Contains(text, id) {
 			texts = append(texts, text)
 		}
@@ -522,25 +606,53 @@ func (r *rig) inMailbox() int {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	info, err := js.StreamInfo(native.RoleMailboxStream)
-	if err != nil {
-		r.t.Fatal(err)
+	copies := 0
+	for n := range topology.RoleMailStreams {
+		info, err := js.StreamInfo(n.Name())
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		copies += int(info.State.Msgs)
 	}
-	return int(info.State.Msgs)
+	return copies
+}
+
+func (a *agent) liveSubject() string {
+	a.r.t.Helper()
+	subject, err := native.SessionLiveSubject(a.by.identity, a.by.context)
+	if err != nil {
+		a.r.t.Fatal(err)
+	}
+	return subject
 }
 
 func (r *rig) pushesTo(a *agent) <-chan *nats.Msg {
 	r.t.Helper()
-	subject, err := native.SessionLiveSubject(a.by.identity, a.by.context)
-	if err != nil {
-		r.t.Fatal(err)
-	}
 	pushed := make(chan *nats.Msg, 100)
-	if _, err := r.admin.ChanSubscribe(subject, pushed); err != nil {
+	if _, err := r.admin.ChanSubscribe(a.liveSubject(), pushed); err != nil {
 		r.t.Fatal(err)
 	}
 	if err := r.admin.FlushWithContext(testwait.Context(r.t)); err != nil {
 		r.t.Fatal(err)
 	}
 	return pushed
+}
+
+// takes reads every push to the agent that a replica has sent so far. The engine does not wait for the
+// servers to take a push, so each replica sends a last message behind its own, on the connection that the
+// engine pushes with.
+func (a *agent) takes(pushed <-chan *nats.Msg) (n int) {
+	a.r.t.Helper()
+	const last = "last"
+	for _, p := range a.r.replicas {
+		if err := p.pushes.Publish(a.liveSubject(), []byte(last)); err != nil {
+			a.r.t.Fatal(err)
+		}
+	}
+	for range a.r.replicas {
+		for string(testwait.Receive(a.r.t, "the last message of a replica", pushed).Data) != last {
+			n++
+		}
+	}
+	return n
 }

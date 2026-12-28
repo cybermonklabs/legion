@@ -3,6 +3,7 @@ package roleservice
 import (
 	"context"
 
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
 )
 
@@ -37,6 +38,23 @@ func (e *Engine) suspendedRole(ctx context.Context, role rolelease.Role) (*rolel
 	}
 	key, err := rolelease.DecodeSuspendedRole(role, record.Value)
 	return &key, record.Revision, e.decoded(err)
+}
+
+func (e *Engine) answer(ctx context.Context, key string) (*native.Answer, uint64, error) {
+	record, err := e.stores.Links.Read(ctx, key)
+	if err != nil || !record.Found {
+		return nil, record.Revision, err
+	}
+	answer, err := native.DecodeAnswer(record.Value)
+	return &answer, record.Revision, e.decoded(err)
+}
+
+func (e *Engine) writeAnswer(ctx context.Context, key string, next native.Answer, read uint64) (bool, error) {
+	value, err := native.EncodeAnswer(next)
+	if err != nil {
+		return false, err
+	}
+	return e.stores.Links.Write(ctx, key, value, read)
 }
 
 func (e *Engine) writeLink(ctx context.Context, link rolelease.Link) (bool, error) {

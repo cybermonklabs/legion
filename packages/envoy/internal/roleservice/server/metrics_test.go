@@ -3,10 +3,14 @@ package server
 import (
 	"bytes"
 	"cmp"
+	"flag"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -16,7 +20,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -37,7 +43,7 @@ func scrape(t testing.TB, base string) string {
 func TestEverySendSeriesReadsZeroBeforeTheFirstSend(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
-	base, _ := startServer(t, url)
+	base, _, _ := runShifts(t, inMemory(url, roleservice.SideListener))
 	awaitReady(t, base, http.StatusOK)
 	var got, want []string
 	for line := range strings.Lines(scrape(t, base)) {
@@ -63,6 +69,43 @@ func TestEverySendSeriesReadsZeroBeforeTheFirstSend(t *testing.T) {
 	}
 	want = append(want, SendsMetric+`{caller_kind="unknown",outcome="error",reason="foreign_reply"} 0`)
 	require.ElementsMatch(t, want, got)
+}
+
+func heldBack(owner string, roles int) string {
+	return fmt.Sprintf("envoy_role_service_roles_held_back{owner=%q} %d\n", owner, roles)
+}
+
+func TestEachOwnerOfTheSettingHasItsSeriesOfRolesHeldBack(t *testing.T) {
+	t.Parallel()
+	base, _ := startServer(t, "nats://"+testport.Refused(t), "ENVOY_MARK_OWNERS=theorem-session,daemon-1")
+	awaitReady(t, base, http.StatusServiceUnavailable)
+	series := scrape(t, base)
+	require.Contains(t, series, heldBack("theorem-session", 0))
+	require.Contains(t, series, heldBack("daemon-1", 0))
+}
+
+var update = flag.Bool("update", false, "write testdata/served-series.txt from what the service serves now")
+
+// The alert rules of packages/envoy/alerts may name only a series of this list.
+func TestTheRoleServiceServesEverySeriesOfItsList(t *testing.T) {
+	t.Parallel()
+	base, _ := startServer(t, "nats://"+testport.Refused(t), "ENVOY_MARK_OWNERS=theorem-session")
+	awaitReady(t, base, http.StatusServiceUnavailable)
+	var served []string
+	for line := range strings.Lines(scrape(t, base)) {
+		if strings.HasPrefix(line, "# TYPE ") {
+			served = append(served, line)
+		}
+	}
+	slices.Sort(served)
+	file := filepath.Join("testdata", "served-series.txt")
+	if *update {
+		require.NoError(t, os.WriteFile(file, []byte(strings.Join(served, "")), 0o644))
+		return
+	}
+	listed, err := os.ReadFile(file)
+	require.NoError(t, err)
+	require.Equal(t, string(listed), strings.Join(served, ""), "go test ./internal/roleservice/server/ -run '^%s$' -update writes %s again", t.Name(), file)
 }
 
 func TestEachSendIsCountedByItsCallersKindAndTheReasonThatTheServiceDecided(t *testing.T) {

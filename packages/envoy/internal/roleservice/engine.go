@@ -1,6 +1,7 @@
 package roleservice
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
@@ -18,12 +19,15 @@ var errContended = errors.New("another write of the lease came first each time")
 
 // Options are what an engine has beside its stores. The engines of one process share their Signals, since a
 // registry would write a second set beside the first, and their Charge, which takes one send off the limit of
-// a session or says how long the session has to wait. A nil Charge is no limit.
+// a session or says how long the session has to wait. A nil Charge is no limit. PassEvery is the time from one
+// pass of Run to the next, a minute if it is zero.
 type Options struct {
 	Now     func() time.Time
 	Logger  *slog.Logger
 	Signals *Signals
 	Charge  func(session string) (wait time.Duration)
+
+	PassEvery time.Duration
 }
 
 // Engine answers calls from the stores of one connection. Any number of engines can work on the same
@@ -38,6 +42,8 @@ type Engine struct {
 	mail    *rolemailbox.Box
 	tidied  time.Time
 	wake    wakeSecret
+
+	passEvery time.Duration
 }
 
 // New is an engine on these stores.
@@ -46,6 +52,8 @@ func New(stores Stores, options Options) *Engine {
 		stores: stores, now: options.Now, logger: options.Logger, signals: options.Signals, charge: options.Charge,
 		groups: newGroups(stores.Groups, options.Now),
 		mail:   newMail(stores, options),
+
+		passEvery: cmp.Or(options.PassEvery, passEvery),
 	}
 }
 
@@ -65,10 +73,15 @@ func (e *Engine) read(ctx context.Context, group Group, role rolelease.Role, end
 			return facts{}, err
 		}
 	}
+	if !lease.None() && f.Key != nil && f.Key.Epoch > lease.Epoch {
+		if f.Lease, f.lease, err = e.lease(ctx, role); err != nil {
+			return facts{}, err
+		}
+	}
 	if holder := f.Named(); holder != nil {
-		if f.Mark, err = e.stores.Marks.Read(ctx, holder.Session); err != nil {
-			f.Mark = rolelease.Mark{}
-			e.logger.WarnContext(ctx, "a suspend mark cannot be read", "role", role.Key(), "session", holder.Session, "error", err)
+		f.Mark = rolelease.Mark{Stands: rolelease.No}
+		if holder.Owner != "" {
+			f.Mark = e.mark(ctx, markOf(*holder))
 		}
 		if f.Presence, err = e.stores.Presence.Read(ctx, holder.Session, holder.Process); err != nil {
 			f.Presence = rolelease.Presence{}
@@ -76,6 +89,11 @@ func (e *Engine) read(ctx context.Context, group Group, role rolelease.Role, end
 		}
 	}
 	f.Now = e.now()
+	if !endsKey && !lease.None() && f.WantsKey() {
+		if f.Key, f.key, err = e.suspendedRole(ctx, role); err != nil {
+			return facts{}, err
+		}
+	}
 	return f, nil
 }
 
