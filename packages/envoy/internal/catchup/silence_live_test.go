@@ -125,7 +125,7 @@ func TestAStopLeavesBehindASignInThatNoServerAnswers(t *testing.T) {
 			r := runReplica(t, d.url)
 			if signedIn {
 				r.awaitReady(t, http.StatusOK)
-				r.awaitAtRest(t)
+				r.share(t)
 				d.sayNothing()
 				r.step(t, r.untilRenewal())
 				d.awaitKnocks(t, 3)
@@ -191,6 +191,7 @@ func TestNoTextOfAServerThatCanHoldASecretIsPassedOn(t *testing.T) {
 	s := startHeldStore(t)
 	d := openDoor(t, s.url)
 	r := startReplica(t, d.url)
+	r.share(t)
 	d.refuseWith("Something Else " + secret)
 	r.step(t, r.untilRenewal())
 	r.clock.AwaitArmedAt(t, "the limit of a renewal", r.clock.Now().Add(renewLimit))
