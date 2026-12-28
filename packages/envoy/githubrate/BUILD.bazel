@@ -24,6 +24,7 @@ go_test(
         "counting_test.go",
         "events_test.go",
         "githubrate_test.go",
+        "gittransport_test.go",
         "graphql_bound_test.go",
         "limits_test.go",
         "native_test.go",
