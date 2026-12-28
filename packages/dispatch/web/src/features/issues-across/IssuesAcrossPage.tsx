@@ -65,9 +65,19 @@ import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { InheritedRank } from "./InheritedRank";
 import { IssuesAcrossControls } from "./IssuesAcrossControls";
 import { useIssuesAcrossPreview } from "./IssuesAcrossPreference";
-import { acrossParams, type IssuesAcrossParams, useIssuesAcrossAddress } from "./issues-across-address";
+import {
+  acrossParams,
+  type IssuesAcrossParams,
+  useIssuesAcrossAddress,
+} from "./issues-across-address";
 import { type IssueRanks, useIssuesAcrossRank } from "./issues-across-rank";
-import { type IssuesPage, type ListKey, type ListPosition, listIssues, listMoveCache } from "./list-move-cache";
+import {
+  type IssuesPage,
+  type ListKey,
+  type ListPosition,
+  listIssues,
+  listMoveCache,
+} from "./list-move-cache";
 import {
   INITIAL_PAGING,
   type ListQueryStatus,
@@ -82,7 +92,14 @@ import { useIssuePageRefresh } from "./useIssuePageRefresh";
 const PAGE_SIZE = 100;
 const NEAR_END_ROWS = 20;
 const COLUMNS = [
-  "status", "key", "title", "project", "priority", "labels", "claim", "created",
+  "status",
+  "key",
+  "title",
+  "project",
+  "priority",
+  "labels",
+  "claim",
+  "created",
 ] as const;
 const COLUMN_LAYOUT = issueTableLayout(["project"], COLUMNS, {}, 0, ["key"]);
 const TABLE_NAMES: DataTableNames = {
@@ -165,12 +182,17 @@ function IssuesAcrossTable({
   const client = useQueryClient();
   const { move, error, pending } = useRankMove(listMoveCache(client, listKey));
   const layout = useTableLayout("dispatch-issues-across", COLUMN_LAYOUT);
+  const firstIssueKey = issues[0]?.key;
+  const titleElementTiming = useCallback(
+    (key: string) => (key === firstIssueKey ? "issues-list-first-row" : undefined),
+    [firstIssueKey]
+  );
   const allColumns = useIssueTableColumns(
     undefined,
     layout.responsive.compact,
     ignoreTableChange,
     COLUMN_LAYOUT,
-    {}
+    { titleElementTiming }
   );
   const columns = useMemo(
     () =>
@@ -318,8 +340,15 @@ function IssuesAcrossTable({
         <p className={`text-sm ${textSecondaryOnCanvas}`}>
           {issues.length < total ? `Showing ${issues.length} of ` : ""}
           {total} {issueNoun}
-          {total === 1 ? "" : "s"} {sort === "priority" ? "by priority" : sort === "created"
-            ? "by creation time" : sort === "updated" ? "by last update" : "in board order"}.
+          {total === 1 ? "" : "s"}{" "}
+          {sort === "priority"
+            ? "by priority"
+            : sort === "created"
+              ? "by creation time"
+              : sort === "updated"
+                ? "by last update"
+                : "in board order"}
+          .
         </p>
       </div>
       {error === undefined ? null : (
@@ -432,8 +461,13 @@ function IssuesAcross({ viewer }: { viewer: string }): ReactNode {
     initialPageParam: 0 as ListPosition,
     queryKey: listKey,
     queryFn: async ({ pageParam }) => {
-      const position = typeof pageParam === "number" ? { offset: pageParam } : { cursor: pageParam.cursor };
-      const page = await api.get("/api/v2/issues", {}, { limit: PAGE_SIZE, ...position, ...params });
+      const position =
+        typeof pageParam === "number" ? { offset: pageParam } : { cursor: pageParam.cursor };
+      const page = await api.get(
+        "/api/v2/issues",
+        {},
+        { limit: PAGE_SIZE, ...position, ...params }
+      );
       // The paging reducer tracks local row positions; a keyset response has no server offset.
       return typeof pageParam === "number" ? page : { ...page, offset: pageParam.offset };
     },

@@ -59,6 +59,17 @@ test("with the preview on, /issues reads the first page of open issues in board 
   expect(screen.queryByRole("heading", { name: "Page not found" })).toBeNull();
 });
 
+test("only the first issue title carries the Element Timing marker", async () => {
+  window.localStorage.setItem(PREVIEW_KEY, "on");
+  renderPage();
+  const first = await screen.findByRole("link", { name: "BB-1 Work BB-1", exact: true });
+  const second = screen.getByRole("link", { name: "AA-2 Work AA-2", exact: true });
+  expect(first.querySelector('[elementtiming="issues-list-first-row"]')?.textContent).toBe(
+    "Work BB-1"
+  );
+  expect(second.querySelector("[elementtiming]")).toBeNull();
+});
+
 test("leaving the Issues page drops its loaded pages, so returning reads one page", async () => {
   window.localStorage.setItem(PREVIEW_KEY, "on");
   const reads: string[] = [];

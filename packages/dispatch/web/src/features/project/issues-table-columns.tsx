@@ -69,7 +69,8 @@ const inPicks: FilterFn<Item> = (row, id, value: string[]) =>
 const renderings = (
   userState: UserState | undefined,
   onMark: (key: string) => void,
-  wrapTitles: boolean
+  wrapTitles: boolean,
+  titleElementTiming: ((key: string) => string | undefined) | undefined
 ): Record<ColumnId, Partial<ColumnDef<Item>>> => ({
   select: {
     header: ({ table }) => (
@@ -161,6 +162,7 @@ const renderings = (
           <span
             className={`${wrapTitles ? "line-clamp-8" : "line-clamp-2"} min-w-0 flex-1 break-words ${textPrimaryOnCanvas}`}
             title={wrapTitles ? row.original.issue.title : undefined}
+            {...{ elementtiming: titleElementTiming?.(row.original.issue.key) }}
           >
             {row.original.issue.title}
           </span>
@@ -432,14 +434,16 @@ export function useIssueTableColumns(
   layout: LayoutColumns,
   {
     priorityTitles,
+    titleElementTiming,
     wrapTitles = false,
   }: {
     readonly priorityTitles?: ReadonlyMap<string, string>;
+    readonly titleElementTiming?: (key: string) => string | undefined;
     readonly wrapTitles?: boolean;
   }
 ): ColumnDef<Item>[] {
   return useMemo<ColumnDef<Item>[]>(() => {
-    const rendering = renderings(userState, onMark, wrapTitles);
+    const rendering = renderings(userState, onMark, wrapTitles, titleElementTiming);
     const places = new Map([...(priorityTitles?.keys() ?? [])].map((id, at) => [id, at + 1]));
     const priorityOf: PriorityOf = (id) => ({
       place: places.get(id),
@@ -484,5 +488,5 @@ export function useIssueTableColumns(
     );
     const after = registered.findIndex(({ id }) => id === "title") + 1;
     return [...registered.slice(0, after), ...listing, ...registered.slice(after)];
-  }, [userState, compact, onMark, layout, priorityTitles, wrapTitles]);
+  }, [userState, compact, onMark, layout, priorityTitles, wrapTitles, titleElementTiming]);
 }
