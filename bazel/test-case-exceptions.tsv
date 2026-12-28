@@ -5800,7 +5800,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/leakguard:leakguard_prepush_step_test	go	["TestPushStepChecksThePushedCommitNotTheCheckout"]	300	-
 //packages/daemon/internal/leakguard:leakguard_prepush_step_test	go	["TestPushStepEndsADescendantInASessionOfItsOwn"]	300	-
 //packages/daemon/internal/leakguard:leakguard_prepush_step_test	go	["TestPushStepGivesEachCommitItsMergeBase"]	300	-
-//packages/daemon/internal/leakguard:leakguard_prepush_step_test	go	["TestPushStepGivesTheChecksNoCallerGitContext"]	300	-
 //packages/daemon/internal/leakguard:leakguard_prepush_step_test	go	["TestPushStepGoesOnWhenItCannotMakeItsDirectory"]	300	-
 //packages/daemon/internal/leakguard:leakguard_prepush_step_test	go	["TestPushStepGoesOnWhenTheWorkEndsBeforeItsVerdicts"]	300	-
 //packages/daemon/internal/leakguard:leakguard_prepush_step_test	go	["TestPushStepGoesOnWithNoSetsid"]	300	-
@@ -5811,18 +5810,14 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/leakguard:leakguard_prepush_step_test	go	["TestPushStepPeelsATagToItsCommit"]	300	-
 //packages/daemon/internal/leakguard:leakguard_prepush_step_test	go	["TestPushStepReadsAFailedPrepareAsIncomplete"]	300	-
 //packages/daemon/internal/leakguard:leakguard_prepush_step_test	go	["TestPushStepReadsAnEndedCheckAsAFail"]	300	-
-//packages/daemon/internal/leakguard:leakguard_prepush_step_test	go	["TestPushStepRecorderRecordsExecs"]	300	-
 //packages/daemon/internal/leakguard:leakguard_prepush_step_test	go	["TestPushStepRefusesAFailingCommit"]	300	-
 //packages/daemon/internal/leakguard:leakguard_prepush_step_test	go	["TestPushStepRefusesEachFailingCommitOfAPush"]	300	-
 //packages/daemon/internal/leakguard:leakguard_prepush_step_test	go	["TestPushStepRefusesForANativeFailureRecordAKillLeft"]	300	-
 //packages/daemon/internal/leakguard:leakguard_prepush_step_test	go	["TestPushStepRouteWithoutItsHelperFailsAuthentication"]	300	-
 //packages/daemon/internal/leakguard:leakguard_prepush_step_test	go	["TestPushStepRunsACommitOnce"]	300	-
-//packages/daemon/internal/leakguard:leakguard_prepush_step_test	go	["TestPushStepRunsNothingForALocalPush"]	300	-
-//packages/daemon/internal/leakguard:leakguard_prepush_step_test	go	["TestPushStepRunsNothingWhenTheLeakCheckRefuses"]	300	-
 //packages/daemon/internal/leakguard:leakguard_prepush_step_test	go	["TestPushStepSkipsADeletion"]	300	-
 //packages/daemon/internal/leakguard:leakguard_prepush_step_test	go	["TestPushStepSkipsARefOfNoCommit"]	300	-
 //packages/daemon/internal/leakguard:leakguard_prepush_step_test	go	["TestPushStepTrustsEachSpellingOfAListedRepository"]	300	-
-//packages/daemon/internal/leakguard:leakguard_prepush_step_test	go	["TestPushStepTrustsNoUnlistedDestination"]	300	-
 //packages/daemon/internal/leakguard:leakguard_prepush_step_test	go	["TestPushesOutsideTheWrappersReachNoStep"]	300	-
 //packages/daemon/internal/leakguard:leakguard_test	go	["TestABadTagIsRefusedBeforeAnyMintOrRequest"]	300	["//packages/daemon/internal/leakguard:leakguard_test_shard_2","go",["TestABadTagIsRefusedBeforeAnyMintOrRequest"]]
 //packages/daemon/internal/leakguard:leakguard_test	go	["TestABlobCatFileDoesNotAnswerRefusesNamingTheCommitAndThePath"]	300	["//packages/daemon/internal/leakguard:leakguard_test_shard_2","go",["TestABlobCatFileDoesNotAnswerRefusesNamingTheCommitAndThePath"]]
