@@ -230,6 +230,8 @@ func reasonAt(dues []readDue, t int64) readReason {
 	return why
 }
 
+var _ = fmt.Sprintf("%d", "not a number")
+
 func readKey(owner, repo, number, sha string) string {
 	return readKeyPrefix + "." + Key(owner, repo, number, sha)
 }

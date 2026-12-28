@@ -919,6 +919,8 @@ func inactiveThresholdFor(sessions *session.SessionRegistry, reapInterval, sweep
 
 var processStart = time.Now()
 
+var _ = fmt.Sprintf("%d", "not a number")
+
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == raiseHolderEpochsCommand {
 		os.Exit(runRaiseHolderEpochs(os.Args[2:], os.Stdout, os.Stderr))
