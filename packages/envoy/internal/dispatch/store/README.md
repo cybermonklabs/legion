@@ -218,13 +218,13 @@ If a transaction holds `document_blocks`, the attempt rolls back without queuing
 The recorded SQL and schema stay unchanged.
 
 The Dispatch server starts serving before building the optional indexes that `deferredIndexVersion` names.
-A database that records no version gets those the newest baseline covers inside the baseline, before it serves.
 Until each is valid, the reads it serves use a narrower index or scan their table.
 The background runner serializes these builds on their own advisory key, not the key other starting servers need to migrate.
 It logs the session, redacted query and transaction age of a lock holder while waiting.
 It keeps one `CREATE INDEX CONCURRENTLY` running until PostgreSQL finishes or the process stops: restarting the statement would take a new snapshot cutoff and could wait on a newer set of transactions.
 The migration version is recorded only after the index build succeeds.
 A failed build is reported, but the runner still tries the other deferred indexes.
+A database that records no version gets those the newest baseline covers inside the baseline, before it serves.
 
 `Store.applyMigrationOnce` assigns the migration transaction's xid with `select pg_current_xact_id()` after the applied recheck and its early return, and before `Locking.Exec` takes any first-table lock or runs a migration statement.
 An already-applied migration takes no xid at that recheck.
@@ -744,7 +744,10 @@ The removal writes these lines:
 
 - `dispatch: retired the indexes this release no longer reads`, with the indexes dropped, once the removal is complete; a process that finds nothing retired standing writes nothing.
 
-An empty database gets `embeddings_cosine` from the newest baseline, which covers migration `0072`, and a database that ran `0072` got it from that file, which is not edited: `storetest`'s template, `processestest`'s databases and `dispatch-seed` (unless `--no-migrate`) drop the retired indexes after their migrations, as a server does once it serves.
+Migration `0072` still builds `embeddings_cosine` on a new database, and is not edited: `storetest`'s template, `processestest`'s databases and `dispatch-seed` (unless `--no-migrate`) drop the retired indexes after their migrations, as a server does once it serves.
+
+That holds only where a run applies the files one by one, as a run of listed versions without the baseline does.
+A full migration of an empty database starts from the newest baseline, which covers `0072` and builds `embeddings_cosine` itself, so `0072` does not run there.
 
 **`embeddings_cosine` is retired.**
 It is the HNSW graph of the vectors of every kind in `embeddings`, which migration `0072` builds, and on an empty database the newest baseline, which covers `0072`.
