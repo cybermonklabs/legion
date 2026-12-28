@@ -514,6 +514,12 @@ var (
 	refreshedPair = statementOf(`^\s*update\s+github_connections\s+set\s+access_token\s*=\s*\$\d+\s*,\s*refresh_token\s*=`)
 )
 
+// History refuses the read-only credential the general drive traces. Trace a person-scoped
+// request too, so the successful path that receives the host's page cannot write to Postgres.
+// The server's identity cache runs on a clock each version's request moves past the entry the
+// request before it kept (identity.IdentityCacheTTL), so each looks its token up, as the drive's
+// personal pairs do (startPersonalPair).
+// If this test fails because it is brittle, delete it.
 func TestAgentStreamHistoryWritesNothingToPostgres(t *testing.T) {
 	t.Parallel()
 	const page = `{"v":1,"kind":"history","session_id":"` + plannerSessionID + `","frames":[{"kind":"message","seq":1}],"earlier":"older"}`
@@ -829,6 +835,13 @@ func statementList(statements []drivenStatement) string {
 	return strings.Join(lines, "\n")
 }
 
+// TestEveryGETThatWritesMakesItsWrite: every GET row of the table that writes (readWritesState),
+// sent with a writing token, the golden machine-login answer with the project scope person and no
+// read, makes the write its WriteNote names: the going stream stores the end frame of a run past
+// its deadline in going_events. It runs on the drive rig (newDriveRig) with
+// only the state those writes read (driveWorld.seedWrites), not the whole seeded store. Each is
+// sent in a window as the reads are, which must hold that write, and the store must hold none of
+// the row's rows before it and one after.
 func TestEveryGETThatWritesMakesItsWrite(t *testing.T) {
 	t.Parallel()
 	rows, drives := drivenRows(t, readWritesState)

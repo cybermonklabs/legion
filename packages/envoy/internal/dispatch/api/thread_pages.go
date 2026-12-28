@@ -194,6 +194,8 @@ var commentThreadsWith = `
     (reply_to is null and anchor is not null) or replies_to_quote is not null))
  )`
 
+// Historical replies can point to other replies. Walk only the descendants
+// of this artifact page's selected roots, without changing unscoped pages.
 const scopedCommentThreadRows = `
  with recursive thread_ids as (
   select id from comments where id = any($1::uuid[]) and issue_key = $2 and ask_id is null

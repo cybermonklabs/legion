@@ -932,6 +932,7 @@ type issueAskRow struct {
 	Thread    *askThread          `json:"thread,omitempty"`
 }
 
+// no page (refuseThreadPageAtCut), and its rows leave out what queueListedAsksAtTheCut names.
 func (s *server) listIssueAsks(w http.ResponseWriter, r *http.Request) {
 	if refuseThreadPageAtCut(w, r) {
 		return
