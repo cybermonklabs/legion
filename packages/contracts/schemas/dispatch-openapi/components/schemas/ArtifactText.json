@@ -15,6 +15,9 @@
     "delete_count": {
       "type": "integer"
     },
+    "document_delete": {
+      "type": "boolean"
+    },
     "markdown": {
       "type": "string"
     },

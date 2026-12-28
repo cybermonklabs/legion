@@ -24,6 +24,7 @@ const (
 	CallerBearer
 	CallerBrowser
 	CallerPerson
+	CallerArtifactDelete
 	CallerPersonApprove
 	CallerOwnSession
 	CallerLegionDaemon
@@ -111,6 +112,8 @@ func callerKindFactsOf(kind CallerKind) callerKindFacts {
 			refuses: func(_ *server, _ *http.Request, _ model.Actor, human bool) bool { return !human }}
 	case callerPerson:
 		return callerKindFacts{name: "callerPerson", auth: "any", scopes: v2PersonScope, intoAnotherSession: true}
+	case callerArtifactDelete:
+		return callerKindFacts{name: "callerArtifactDelete", auth: "any", scopes: v2PersonScope, alternative: documentDeleteRule, path: "id"}
 	case callerPersonApprove:
 		return callerKindFacts{name: "callerPersonApprove", auth: "any", scopes: v2SettlesScope, intoAnotherSession: true}
 	case callerOwnSession:
@@ -481,7 +484,7 @@ func (s *server) gateCallerScopes(route apiRoute, next http.HandlerFunc) http.Ha
 		next = s.refusingGate(route, facts.scopeRefuses, next)
 	}
 	admitted := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		actor, _, _ := admittedCallerOf(r)
+		actor, human, _ := admittedCallerOf(r)
 		timed := authTimeOf(r.Context())
 		timed.start()
 		lacked := -1
@@ -489,6 +492,17 @@ func (s *server) gateCallerScopes(route apiRoute, next http.HandlerFunc) http.Ha
 			lacked = slices.IndexFunc(scopes, func(scope string) bool {
 				return !actor.Credential.Holds(scope)
 			})
+		}
+		if alternative == documentDeleteRule {
+			flag := s.documentDeleteFlag()
+			r = r.WithContext(context.WithValue(r.Context(), documentDeleteRequestFlagKey{}, flag))
+			if lacked >= 0 {
+				var allowed bool
+				r, allowed = s.markedDeleteAllowsCaller(r, flag, actor, human)
+				if allowed {
+					lacked = -1
+				}
+			}
 		}
 		timed.stop()
 		if lacked >= 0 {

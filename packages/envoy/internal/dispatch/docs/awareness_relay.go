@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
@@ -664,7 +665,9 @@ func (s *Service) roomAwareness(room string) (*awareness.Awareness, bool) {
 }
 
 func (s *Service) injectAwareness(ctx context.Context, room string, update []byte) error {
-	return s.srv.Inject(ctx, cluster.Inbound{Room: room, Kind: cluster.KindAwareness, Data: update})
+	ctx, cancel := context.WithTimeout(ctx, store.ServerTransactionBound)
+	defer cancel()
+	return s.srv.Inject(withResidentRoom(ctx), cluster.Inbound{Room: room, Kind: cluster.KindAwareness, Data: update})
 }
 
 func (s *Service) notifyAwareness(ctx context.Context, payload string) error {

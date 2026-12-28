@@ -217,13 +217,8 @@ func TestARoomsAppendWaitsForTheRoomsLockPastTheRolesDefault(t *testing.T) {
 	}
 }
 
-// A waiting room lock (withRoomTx with wait true: its writers and a failed room's eviction through
-// passRoomLock or writeCompaction) waits for its holder past the role's default statement_timeout,
-// and its transaction's later statements run under the bound it had before. Here the role's default
-// is storetest.LockWaitRoleDefault on the test's database, a second transaction holds the room's
-// advisory lock for storetest.LockWaitPastTheDefault past the moment withRoomTx queues behind it,
-// and once the lock is let go withRoomTx answers nil and its callback reads LockWaitRoleDefault in
-// its transaction.
+// The room-lock wait exceeds the role's default statement_timeout. Once the holder
+// releases the lock, withRoomTx's callback reads that default in its transaction.
 //
 //nolint:paralleltest // every statement runs under the 200 ms role default atRoleDefault sets (storetest.SetRoleDefault), a wall-clock bound parallel tests' load could push a statement around the wait past.
 func TestAWaitingRoomLockWaitsPastTheRolesDefault(t *testing.T) {
@@ -245,7 +240,7 @@ func TestAWaitingRoomLockWaitsPastTheRolesDefault(t *testing.T) {
 	var inside time.Duration
 	waited := make(chan error, 1)
 	go func() {
-		waited <- persistence.withRoomTx(ctx, artifactID, true, persistence.pool(), func(ctx context.Context, tx pgx.Tx) error {
+		waited <- persistence.withRoomTx(ctx, artifactID, true, persistence.pool(), 0, func(ctx context.Context, tx pgx.Tx) error {
 			var milliseconds int64
 			if err := tx.QueryRow(ctx, `select setting::bigint from pg_settings where name = 'statement_timeout'`).Scan(&milliseconds); err != nil {
 				return err
@@ -255,7 +250,7 @@ func TestAWaitingRoomLockWaitsPastTheRolesDefault(t *testing.T) {
 		})
 	}()
 	if waiting := storetest.WaitForLockWaiters(t, holder, 1); waiting != 1 {
-		t.Fatalf("%d backends wait behind the transaction that holds the room's lock, want withRoomTx's", waiting)
+		t.Fatalf("%d backends wait behind the transaction that holds the room's lock, want 1", waiting)
 	}
 	storetest.HoldPastTheDefault(t)
 	if err := holder.Commit(ctx); err != nil {

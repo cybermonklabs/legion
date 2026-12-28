@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -137,7 +138,7 @@ func trustedProxyRouter(t *testing.T, env map[string]string) *trustedProxyRig {
 	if err != nil {
 		t.Fatalf("build the broker-token check: %v", err)
 	}
-	rig.handler = routerFor(t, boot, routes.AppContextOptions{Store: database, ServerURL: brokerOrigin, BrokerTokens: verifier})
+	rig.handler = routerFor(t, boot, routes.AppContextOptions{Store: database, ServerURL: brokerOrigin, IdentityDepsInput: api.IdentityDepsInput{BrokerTokens: verifier}})
 	return rig
 }
 

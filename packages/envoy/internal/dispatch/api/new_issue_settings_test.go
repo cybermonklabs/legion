@@ -34,15 +34,15 @@ func TestTheNewIssueSettingsReadAnswersWhatTheDeploymentConfigured(t *testing.T)
 // If this test fails because it is brittle, delete it.
 func TestNewDepsRefusesNewIssueSettingsNoIssueCouldTake(t *testing.T) {
 	t.Parallel()
-	if _, err := NewDeps(DepsInput{NewIssueSession: "two words"}); err == nil ||
+	if _, err := NewDeps(DepsInput{IssuesDepsInput: IssuesDepsInput{NewIssueSession: "two words"}}); err == nil ||
 		!strings.Contains(err.Error(), "DISPATCH_NEW_ISSUE_SESSION") {
 		t.Fatalf("a session that is no session id = %v, want it named", err)
 	}
-	if _, err := NewDeps(DepsInput{NewIssueLabel: strings.Repeat("x", contracts.IssueLabelMax+1)}); err == nil ||
+	if _, err := NewDeps(DepsInput{IssuesDepsInput: IssuesDepsInput{NewIssueLabel: strings.Repeat("x", contracts.IssueLabelMax+1)}}); err == nil ||
 		!strings.Contains(err.Error(), "DISPATCH_NEW_ISSUE_LABEL") {
 		t.Fatalf("a label no issue may carry = %v, want it named", err)
 	}
-	deps, err := NewDeps(withDocumentService(t, DepsInput{NewIssueLabel: " from-the-bar ", NewIssueSession: " sess-1 "}))
+	deps, err := NewDeps(withDocumentService(t, DepsInput{IssuesDepsInput: IssuesDepsInput{NewIssueLabel: " from-the-bar ", NewIssueSession: " sess-1 "}}))
 	if err != nil || deps.NewIssueLabel != "from-the-bar" || deps.NewIssueSession != "sess-1" {
 		t.Fatalf("settings with blanks around them = %q, %q, %v; want them trimmed", deps.NewIssueLabel, deps.NewIssueSession, err)
 	}

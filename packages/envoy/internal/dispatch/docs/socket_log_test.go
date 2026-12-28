@@ -3,8 +3,11 @@ package docs
 import (
 	"errors"
 	"fmt"
+	"io"
 	"net"
+	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 
 	gws "github.com/gorilla/websocket"
@@ -22,11 +25,43 @@ func capablePage(count string) url.Values {
 }
 
 func earlierPage(count string) url.Values {
-	query := page(pmdoc.SchemaVersion(), -1)
+	return deleteCheckPage(pmdoc.SchemaVersion(), -1, count)
+}
+
+func currentDeleteCheckPage(count string) url.Values {
+	return deleteCheckPage(pmdoc.SchemaVersion(), pmdoc.SchemaCreatable(), count)
+}
+
+func capableDeleteCheckPage(count string) url.Values {
+	query := currentDeleteCheckPage(count)
+	query.Set(contracts.WebCapabilitiesParam, contracts.WebCapabilityDocumentDelete)
+	return query
+}
+
+func deleteCheckPage(version, creatable int, count string) url.Values {
+	query := page(version, creatable)
 	if count != "" {
 		query.Set(deleteCountParameter, count)
 	}
 	return query
+}
+
+func requireEarlierPageRefused(t *testing.T, serverURL, artifactID string, query url.Values, when string) {
+	t.Helper()
+	connection, response, err := dialPage(t, serverURL, artifactID, query)
+	if connection != nil {
+		_ = connection.Close()
+		t.Fatalf("an earlier page's socket %s (%s) was upgraded, want the upgrade is refused with 409 EARLIER_PAGE_REFUSED", when, query.Encode())
+	}
+	if err == nil || response == nil {
+		t.Fatalf("an earlier page's socket %s (%s): response=%#v err=%v, want the upgrade is refused with 409", when, query.Encode(), response, err)
+	}
+	body, readErr := io.ReadAll(response.Body)
+	_ = response.Body.Close()
+	if readErr != nil || response.StatusCode != http.StatusConflict || !strings.HasPrefix(string(body), "EARLIER_PAGE_REFUSED:") {
+		t.Fatalf("an earlier page's socket %s (%s): HTTP %d body=%q err=%v, want the upgrade is refused with 409 EARLIER_PAGE_REFUSED", when, query.Encode(), response.StatusCode, body, readErr)
+	}
+	t.Logf("an earlier page's socket %s (%s): HTTP 409 EARLIER_PAGE_REFUSED, no upgraded socket", when, query.Encode())
 }
 
 type loggedFrame struct {

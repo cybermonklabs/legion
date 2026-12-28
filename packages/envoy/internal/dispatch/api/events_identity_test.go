@@ -337,7 +337,10 @@ func TestAgentStreamClosesOnceItsViewerNoLongerResolves(t *testing.T) {
 	opened := fake.Now()
 	deps, err := NewDeps(DepsInput{
 		Store: database, Identity: logins, AgentTokens: sharedAgentTokens(t, "agent-token"), Docs: documents, Events: broker,
-		AgentStream: source, CredentialCheck: lookupCheck, Clock: fake,
+		CredentialCheck: lookupCheck, Clock: fake,
+		AgentsDepsInput: AgentsDepsInput{
+			AgentStream: source,
+		},
 	})
 	if err != nil {
 		t.Fatalf("new API dependencies: %v", err)

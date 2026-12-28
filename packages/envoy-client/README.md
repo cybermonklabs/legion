@@ -2811,13 +2811,14 @@ A project read lists only the project's documents that no issue holds.
 The later server leaves out only the kind of an issue's document, so a project read prints each kind as before.
 The picture reader also explains the omission and does not show an unknown-kind artifact as a picture.
 Known-kind document and picture rendering stays unchanged.
-A bare reference to a project's document (`--project` with `--artifact`) reads the project's document route first (`resolveArtifact`, `src/dispatch-commands/document-targets.ts`).
-It skips the list of the project's documents that no issue holds only where the route's answer settles the reference, and at a cut it reads each of the two at the cut.
-It skips the list where the route's document has the reference as its id, or as its slug while the reference has no UUID's shape in any spelling: Dispatch's artifact ids are UUIDs, so no other artifact outranks that document.
-So at a cut such a read's `Left out at` line names only the fields Dispatch left out of that document, and no longer those it left out of the project's other documents, which the list answered.
-It reads the list after a slug that has a UUID's shape in any spelling: in Dispatch's own spelling of an id, lower case with hyphens, such a slug can be another artifact's id, and a slug in another spelling reads the list too, where it changes nothing.
-It reads it after a filename, which can be another artifact's id, or a picture's or file's filename too, which makes the reference ambiguous.
-It reads it after Dispatch's 404, where only the list names the document, or the documents a refusal lists.
+A bare project reference that parses as a full UUID reads the normalized ID directly from `GET /api/v1/artifacts/{id}`.
+The document must belong directly to the project.
+A deletion mark may require the project's inclusive list to verify ownership.
+A missing ID cannot resolve to a slug or filename.
+A `dispatch://` document link selects only its slug, including a slug shaped like a UUID.
+An exact slug on the named route settles the canonical lookup.
+A bare slug or filename checks the owner's inventory with deletion marks included so that names shared by live and deleted artifacts are refused.
+If a bare slug is absent from the inventory, the named route can still find a retired document.
 Live project-list reads use every page of `GET /api/v2/projects/{key}/artifacts?issue=none` (`listProjectDocuments`, `src/dispatch-http.ts`).
 The `total` of the first page plans the others, which the client reads together, at most four at a time.
 Each page after the first starts at the last row of the page before it, and only a page of fewer than 200 rows ends the read.
@@ -2825,16 +2826,19 @@ The list changed when a page does not start with that row, when two pages give d
 The repeated row shows a change because Dispatch answers the pages in one fixed order, by creation time and then by id.
 The client then reads the list again from its first row.
 When three readings each meet a change, the command fails with that reason: it reports no document as absent and uploads nothing.
-Resolution adds `reference=<reference>`, and its deleted-document lookup also adds `include_deleted=true`.
-An older Dispatch refuses that key with `400 QUERY_KEY_UNKNOWN` and names it in `key`.
-The client then reads `GET /api/v1/projects/{key}/artifacts?unlinked=true`, which every older Dispatch answers in one read, and keeps the rows whose id, slug or file name equals the text.
-It adds `include_deleted=true` only for the deleted-document lookup, so the lookup of a live document reads no deleted one, and it reads each of the two lists at most once per command.
-A not-found refusal takes its count and nearest-name hints from the first of them.
-On a Dispatch that takes `reference=`, a not-found refusal reads every ordinary page for them, and no lookup scans the full inclusive list.
-The upload name check filters by the stored name and preserves slug-before-name matching.
+Live project selector lookups add `reference=<reference>` and `include_deleted=true`.
+An older Dispatch refuses `reference` with `400 QUERY_KEY_UNKNOWN` and names it in `key`.
+The client then reads `GET /api/v1/projects/{key}/artifacts?unlinked=true` and keeps the rows whose id, slug or filename equals the text.
+The fallback uses `include_deleted=true` to resolve names and verify deletion marks.
+A missing name takes its count and closest matches from the ordinary list.
+On Dispatch with `reference=`, a missing name reads every ordinary page for hints and looks up deletion marks with the filtered request.
+The upload checks the stored name and refuses ambiguity.
+A forced replacement can select an exact ID and sends the selected artifact's slug to the upload route.
 A named read prints `version_count` from a summary.
 Only a matched file or image read, a document's explicit-version read that must distinguish saved bytes from text, or a held-name refusal obtains version detail by id, when neither the route nor the v1 list of an older Dispatch has already supplied it.
 A project-list read of `read` or `doc-read` at a cut stays on `/api/v1`.
+At a cut, every route used for the lookup reads at that cut.
+If the lookup needs no project list, `Left out at` does not include fields left out of other documents' list entries.
 
 A read that sends no `as_of` reads the present, but Dispatch answers a token that carries a cut at
 that cut whatever the read sends. `DispatchClient` tells such a read the cut its answer names and
@@ -2896,6 +2900,7 @@ cp "$TMPDIR/kind-at-cut-output/base/capture.json" packages/envoy-client/test/kin
 
 Each output directory holds `capture.json` and `server.log`.
 Install only the two `capture.json` files, without rewriting their data.
+The capture records both forms of the issue's document inventory, with and without `include_deleted=true`, so a historical read can check its selector without falling back to another capture.
 `recordings.ts` fails with the regeneration command when an input is missing.
 It never skips a regression or substitutes a hand-authored response.
 
@@ -2952,20 +2957,17 @@ it names that way (`resolveArtifact`'s `retired`, `src/dispatch-commands/documen
 `--artifact <slug>`, `--artifact <whole id>`, a `dispatch://…/artifact/<slug>` reference with or
 without `@v<N>`, an ask or a comment named through such a reference, and a block of one read at a
 cut.
-For issue documents, bare references resolved from the list and canonical references with a listed slug need no extra request.
-A canonical reference that falls back to a listed id or filename first probes the slug route.
-The resolution order stays the same: a bare reference is an id, a slug, then a filename, and a canonical reference is a slug first.
-Two more reads fill that order in for a retired document. A whole id,
-exactly as Dispatch writes one, that no listed document carries is asked of
-`GET /api/v1/artifacts/{id}` before a listed slug, and counts only for a document of the owner the
-call names, so another issue's document is never read under this one; no shorter id is ever sent
-there, since that route reads one as a prefix of any document's id. A slug is asked of
-`GET /api/v1/issues/{key}/artifacts/{slug}`: for a `dispatch://` reference before a listed id, and
-for a bare reference only once nothing listed answers to it, so a listed document's filename still
-wins over a retired document's slug. A project's document is read through
-`GET /api/v1/projects/{key}/artifacts/{slug}`, and a whole id that neither that route nor the
-project's list answers is read through `GET /api/v1/artifacts/{id}`, counting only for a document
-no issue owns whose project is the one named.
+A bare full UUID is normalized and resolves only by ID.
+Other bare references can match a slug or a filename, and refuse if those identify different documents.
+An explicit `dispatch://` document reference looks up only its slug.
+A full ID the issue list does not carry uses `GET /api/v1/artifacts/{id}` and checks the owner.
+A project ID uses that exact route and must belong directly to the project, not to one of its issues.
+When an ID or slug can name a marked document, the command checks the owner's list with deleted documents included.
+If you give multiple document selectors, each must resolve to the same owner and ID.
+For `dispatch comment`, a link in `--reply-to` or `--reply-to-ask` also names the parent. The command checks the linked ask or comment before it sends a reply.
+For `dispatch ask`, a document link without a separate `--issue` or `--project` selects the document. An issue document ask needs `--anchor-json` with an exact `quote` or an existing ask `mark_id`; a separate `--issue` keeps the link as a citation.
+With `dispatch artifact --force`, a full `--name` ID selects the existing upload by ID. If there is no such ID on the owner, the command does not replace a file or document whose name happens to match it.
+`--dry-run` checks the argument form without resolving document identities.
 
 Dispatch says a document is retired in a response header, `Dispatch-Document-Retired: ?1`
 (`DISPATCH_DOCUMENT_RETIRED_HEADER` in `@legion/contracts`), on its read of that one document at
@@ -2981,11 +2983,11 @@ header (one uploaded after the list was read, or any document a Dispatch older t
 answers) reads as any other. At a cut before the retirement the document is in its owner's list,
 and reads as it stood then.
 
-For issue documents, every other command resolves among the documents the issue lists, as before:
-`doc-edit`, `artifact-rename`, `request-approval`, `review`, `plan-approve`, `spec-form`, comments, suggestions, asks, and `readDocumentBlocks`.
-These callers refuse a retired issue document's slug or id as one the issue does not hold.
-Project documents still use the existing slug route, which can resolve a retired document: Dispatch then refuses the write, but takes a rename (`artifact-rename`) of a retired project document found by its slug, since a rename writes no new text.
-An upload under a retired document's name also reaches Dispatch, which refuses it.
+The CLI refuses edits to retired issue or project documents after identifying them.
+The exported `readDocumentBlocks` helper reports a retired document or a partial match as a refusal, not `not-found`.
+`artifact-rename` can still change a retired project document's title without changing its text or slug.
+You can reply to an existing comment or ask on a retired project document without changing the document. The command checks that the thread belongs to that document before it sends the reply. Replies with quote anchors are still refused. You can also resolve an existing comment or answer an existing ask by its canonical item link.
+The upload command refuses a retired document it can identify. If Dispatch hides a retired document from a title lookup, its upload route still refuses the replacement.
 
 ### `dispatch proxy`
 

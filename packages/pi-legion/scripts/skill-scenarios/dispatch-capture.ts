@@ -95,13 +95,13 @@ function stageCredentials(
   );
 }
 
-export type PresentAnswer = { status: number; body: string };
+export type PresentAnswer = { status: number; body: string; headers?: Headers };
 
 export async function presentRead(env: Environment, route: string): Promise<PresentAnswer> {
   const { url, credential } = await stageCredentials(env, undefined);
   const response = await dispatchGet(credential, fetch, `${url}${route}`);
   if (outage(response.status)) throw new Error(`Dispatch GET ${route} answered ${response.status}`);
-  return { status: response.status, body: await response.text() };
+  return { status: response.status, body: await response.text(), headers: response.headers };
 }
 
 export async function captureDispatch(

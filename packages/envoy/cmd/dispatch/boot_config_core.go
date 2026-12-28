@@ -37,6 +37,7 @@ import (
 func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 	boot := bootConfig{
 		DatabaseURL:           strings.TrimSpace(env.get("DATABASE_URL")),
+		DocumentDeleteFile:    strings.TrimSpace(env.get(documentDeleteFileSetting)),
 		ProjectOwnerFallback:  strings.TrimSpace(env.get("DISPATCH_PROJECT_OWNER_FALLBACK")),
 		NewIssueLabel:         strings.TrimSpace(env.get("DISPATCH_NEW_ISSUE_LABEL")),
 		NewIssueSession:       strings.TrimSpace(env.get("DISPATCH_NEW_ISSUE_SESSION")),

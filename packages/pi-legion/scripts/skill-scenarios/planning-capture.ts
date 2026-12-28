@@ -125,6 +125,7 @@ function planningReads(
       cliRoute(["api", "v1", "issues", key, "comments"]),
       cliRoute(["api", "v1", "issues", key, "asks"]),
       cliRoute(["api", "v1", "issues", key, "artifacts"]),
+      cliRoute(["api", "v1", "issues", key, "artifacts"], { include_deleted: true }),
       cliRoute(["api", "v1", "issues", key, "events"])
     );
     const read = byPath.get(route);

@@ -2,7 +2,7 @@ import type { Browser, BrowserContext, Page } from "@playwright/test";
 
 export async function openBearerContext(
   browser: Browser,
-  options: { origin: string; bearer: string }
+  options: { origin: string; bearer: string; updateReceipts?: boolean }
 ): Promise<BrowserContext> {
   const dispatch = new URL(options.origin);
   const socketProtocol = dispatch.protocol === "https:" ? "wss:" : "ws:";
@@ -24,7 +24,8 @@ export async function openBearerContext(
     throw error;
   }
 
-  const headers = { Authorization: `Bearer ${options.bearer}` };
+  const headers: Record<string, string> = { Authorization: `Bearer ${options.bearer}` };
+  if (options.updateReceipts) headers["Dispatch-Update-Receipts"] = "1";
   const bearing = new WeakMap<Page, Promise<void>>();
   const withBearer = (page: Page): Promise<void> => {
     let set = bearing.get(page);

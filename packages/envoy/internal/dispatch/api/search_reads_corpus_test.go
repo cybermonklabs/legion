@@ -327,7 +327,9 @@ func newCorpusReadsHandler(t *testing.T, database *store.Store, embedder embed.E
 		ServerURL:   "https://dispatch.example",
 		Docs:        documentService,
 		Events:      broker,
-		Embedder:    embedder,
+		SearchDepsInput: SearchDepsInput{
+			Embedder: embedder,
+		},
 	})
 	if err != nil {
 		t.Fatalf("create corpus API dependencies: %v", err)

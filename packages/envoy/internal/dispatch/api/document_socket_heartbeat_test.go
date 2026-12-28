@@ -124,8 +124,12 @@ func newDocumentSocketTokenRig(t *testing.T, check time.Duration, fake *clocktes
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), rig.documents) })
 	deps, err := NewDeps(DepsInput{
 		Store: rig.database, Identity: rig.logins, AgentTokens: sharedAgentTokens(t, "agent-token"),
-		ServerURL: testServerURL, Docs: rig.documents, Events: broker, OIDC: serviceVerifier,
-		BrokerTokens: rig.verifier, CredentialCheck: check, Clock: beats, IdentityCache: identityCache,
+		ServerURL: testServerURL, Docs: rig.documents, Events: broker,
+		CredentialCheck: check, Clock: beats, IdentityCache: identityCache,
+		IdentityDepsInput: IdentityDepsInput{
+			OIDC:         serviceVerifier,
+			BrokerTokens: rig.verifier,
+		},
 	})
 	if err != nil {
 		t.Fatalf("new API dependencies: %v", err)
@@ -342,6 +346,9 @@ func TestACookieDocumentSocketClosesThoughABearerRidesBesideIt(t *testing.T) {
 	case <-peer.connection().Ended:
 	case <-bound.Done():
 		t.Fatal("the bearer socket stayed open after the first credential check after revocation")
+	}
+	if got := rig.logins.looked.Load() - lookups; got != 0 {
+		t.Errorf("the bearer socket read the cookie %d times through the revoked bearer's final check, want none", got)
 	}
 }
 

@@ -1,0 +1,3 @@
+kind: Added
+body: |-
+  A document writer can request receipts for its stored update versions with `Dispatch-Update-Receipts: 1`. A successful HTTP creation or edit reports its update versions in `Dispatch-Update-Receipt`. An opted-in document socket reports its committed versions separately, without changing the existing SyncStatus response.

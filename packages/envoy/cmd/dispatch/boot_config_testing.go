@@ -17,6 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
+const testFleetPodNameSetting = "DISPATCH_TEST_FLEET_POD_NAME"
+
 func collectBootTestSettings(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
 	if boot.TestHooksEnabled {
 		boot.SafeDeleteHooks = &safedeletehooks.Switches{}
@@ -72,6 +74,13 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 	if boot.DBSizeRetry > time.Minute {
 		problems.invalid("DISPATCH_TEST_DB_SIZE_RETRY", fmt.Errorf("DISPATCH_TEST_DB_SIZE_RETRY=%q (expected at most 1m0s: a test shortens the retry without changing the daily size interval)",
 			strings.TrimSpace(env.get("DISPATCH_TEST_DB_SIZE_RETRY"))))
+	}
+	if name := strings.TrimSpace(env.get(testFleetPodNameSetting)); name != "" {
+		if !boot.TestHooksEnabled {
+			problems.invalid(testFleetPodNameSetting, fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with %s", testFleetPodNameSetting))
+		} else {
+			boot.TestFleetPodName = name
+		}
 	}
 	if boot.HNSWFreezeInterval > time.Hour {
 		problems.invalid("DISPATCH_TEST_HNSW_FREEZE_INTERVAL", fmt.Errorf("DISPATCH_TEST_HNSW_FREEZE_INTERVAL=%q (expected at most 1h)",

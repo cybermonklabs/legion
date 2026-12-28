@@ -895,7 +895,7 @@ func RefusalCodes(p Policy, facts RouteFacts) map[string]any {
 	if facts.BodyNamesWriter || facts.ActsAsPerson {
 		codes = append(codes, apicode.ActorSessionMismatch)
 	}
-	if facts.BodyNamesWriter && !facts.ActsAsPerson {
+	if facts.BodyNamesWriter && (!facts.ActsAsPerson || callerRuleAlternative(p.Caller) == DocumentDeleteRule) {
 		codes = append(codes, apicode.ActorKind)
 	}
 	named := map[string]any{}

@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 
-import { api } from "../../api/client";
+import { api, isArtifactDeleted } from "../../api/client";
 import type { Artifact } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
 import { dangerText } from "../../theme/shell-classes";
@@ -68,6 +68,7 @@ export function DocumentPage(): ReactNode {
   const documentRoute = route?.kind === "document" ? route : undefined;
   const [showDiff, setShowDiff] = useState(false);
   const [toolbar, setToolbar] = useState<DocumentToolbar | undefined>(undefined);
+  const [heldDelete, setHeldDelete] = useState<string>();
   const handleToolbarChange = useCallback((next: DocumentToolbar | undefined) => {
     setToolbar(next);
     if (next === undefined) {
@@ -89,7 +90,11 @@ export function DocumentPage(): ReactNode {
   if (documentRoute === undefined) {
     return null;
   }
-  if (artifact.isPending || artifact.isError) {
+  const finishingDelete =
+    heldDelete !== undefined &&
+    artifact.data?.id === heldDelete &&
+    isArtifactDeleted(artifact.error);
+  if (artifact.isPending || (artifact.isError && !finishingDelete)) {
     const notFoundLinkText = `Back to ${documentRoute.project} documents`;
     const notFoundTo = buildProjectPath({ kind: "documents", project: documentRoute.project });
     const keptEdits = (
@@ -152,31 +157,41 @@ export function DocumentPage(): ReactNode {
         artifact={artifact.data}
         highlight={false}
         isClosed={false}
+        keepDeleteMounted={finishingDelete}
+        onDeleteHoldChange={(id, held) =>
+          setHeldDelete((current) => (held ? id : current === id ? undefined : current))
+        }
         onShowDiffChange={setShowDiff}
         showDiff={showDiff}
-        showVersionPicker
+        showVersionPicker={!finishingDelete}
         toolbar={artifact.data.kind === "doc" ? toolbar : undefined}
         version={version}
       >
-        <DocumentSubscribers artifact={artifact.data} key={artifact.data.id} />
-        {artifact.data.kind === "doc" ? (
-          <ArtifactDocument
-            artifact={artifact.data}
-            askId={item?.kind === "ask" ? item.id : undefined}
-            commentId={item?.kind === "comment" ? item.id : undefined}
-            highlightTerm={highlightTerm}
-            isClosed={false}
-            onToolbarChange={handleToolbarChange}
-            onVersionChange={selectVersion}
-            owner={owner}
-            showDiff={showDiff}
-            version={version}
-          />
-        ) : (
-          <ArtifactBlobView artifact={artifact.data} version={version} />
+        {finishingDelete ? null : (
+          <>
+            <DocumentSubscribers artifact={artifact.data} key={artifact.data.id} />
+            {artifact.data.kind === "doc" ? (
+              <ArtifactDocument
+                artifact={artifact.data}
+                askId={item?.kind === "ask" ? item.id : undefined}
+                commentId={item?.kind === "comment" ? item.id : undefined}
+                highlightTerm={highlightTerm}
+                isClosed={false}
+                onToolbarChange={handleToolbarChange}
+                onVersionChange={selectVersion}
+                owner={owner}
+                showDiff={showDiff}
+                version={version}
+              />
+            ) : (
+              <ArtifactBlobView artifact={artifact.data} version={version} />
+            )}
+          </>
         )}
       </ArtifactHeader>
-      <ReferencedBy reference={buildDispatchReference(documentReferenceRoute(artifact.data))} />
+      {finishingDelete ? null : (
+        <ReferencedBy reference={buildDispatchReference(documentReferenceRoute(artifact.data))} />
+      )}
     </section>
   );
 }

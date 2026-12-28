@@ -168,7 +168,7 @@ func TestAStateReleasedAsALookupFindsItTakesNoWrite(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse the seed tree: %v", err)
 	}
-	ledger.seeded(id, renderedTree{tree: tree}, actor, true)
+	ledger.seeded(id, renderedTree{tree: tree}, actor, true, 0)
 	if err := ledger.Commit(ctx); err != nil {
 		t.Fatalf("commit the seeding transaction: %v", err)
 	}

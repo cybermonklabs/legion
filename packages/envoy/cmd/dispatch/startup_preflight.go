@@ -45,7 +45,7 @@ func prepareStartup(build buildOptions) *startupState {
 	}
 	if boot.ProcessHeartbeat > 0 {
 		processes.HeartbeatInterval = boot.ProcessHeartbeat
-		processes.LiveWindow = 3 * boot.ProcessHeartbeat
+		processes.LiveWindow = processes.LiveWindowForHeartbeat(boot.ProcessHeartbeat)
 	}
 
 	envoyConfig, err := loadEnvoyConfig(env, config.LoadOptions{})

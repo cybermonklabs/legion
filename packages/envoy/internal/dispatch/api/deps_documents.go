@@ -10,13 +10,15 @@ type documentsDeps struct {
 	// DISPATCH_SPEC_ROOTS names, under which the form gate judges the spec and the Verification
 	// document of each issue, and each root's terms.md. The zero SpecForm names no root and covers
 	// no document.
-	SpecForm SpecForm
+	SpecForm           SpecForm
+	DocumentDeleteFile string
 }
 
 type DocumentsDepsInput struct {
 	// SpecForm is the form of The Spec the process built (NewSpecForm), which set the gate of Docs.
 	// Nil builds one that names no root, through NewSpecForm, on Docs.
-	SpecForm *SpecForm
+	SpecForm           *SpecForm
+	DocumentDeleteFile string
 }
 
 func newDocumentsDeps(input DocumentsDepsInput, origins text.Origins, documents docs.API) (documentsDeps, error) {
@@ -28,5 +30,5 @@ func newDocumentsDeps(input DocumentsDepsInput, origins text.Origins, documents 
 		}
 		specForm = &built
 	}
-	return documentsDeps{SpecForm: *specForm}, nil
+	return documentsDeps{SpecForm: *specForm, DocumentDeleteFile: input.DocumentDeleteFile}, nil
 }

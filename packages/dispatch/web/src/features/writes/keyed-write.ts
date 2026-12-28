@@ -62,6 +62,20 @@ export class SendStoppedError extends Error {
   }
 }
 
+export class WriteUnconfirmedError extends SendStoppedError {
+  constructor(message: string) {
+    super(message);
+    this.name = "WriteUnconfirmedError";
+  }
+}
+
+export class WriteConfirmationRequiredError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "WriteConfirmationRequiredError";
+  }
+}
+
 export function unkeyedStoppedError(): SendStoppedError {
   return new SendStoppedError(
     `${notConfirmedText(UNKEYED_CHANGE_WORDS.what, UNKEYED_CHANGE_WORDS.made)} ${UNKEYED_RETRY_NOTE}`
@@ -346,6 +360,7 @@ export async function writeUnderKey<T>(
           login,
           progress: options.uploading,
           sent: told,
+          stopSignal: signal,
         });
       } catch (error) {
         if (isKeyCommitted(error) || error instanceof AnswerNotKeptError) return null;

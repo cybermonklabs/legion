@@ -60,12 +60,19 @@ let noRoute = false;
 const server = Bun.serve({
   port: 0,
   fetch: keyedLayer(async (request: Request) => {
-    const { pathname } = new URL(request.url);
+    const { pathname, searchParams } = new URL(request.url);
     const text = await request.text();
     const body: unknown = text === "" ? undefined : JSON.parse(text);
     requests.push({ method: request.method, path: pathname, body });
     if (pathname === "/api/v1/issues/DSP-1" && request.method === "GET") {
       return Response.json(ISSUE);
+    }
+    if (
+      pathname === "/api/v1/issues/DSP-1/artifacts" &&
+      searchParams.get("include_deleted") === "true" &&
+      request.method === "GET"
+    ) {
+      return Response.json(ISSUE.artifacts);
     }
     const review = /^\/api\/v1\/artifacts\/([^/]+)\/versions\/([^/]+)\/reviews$/.exec(pathname);
     if (review !== null && request.method === "POST") {

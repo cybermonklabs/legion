@@ -2,11 +2,12 @@ import { DESIGN_GATE_STEPS, isLegionRole, LEGION_ROLES, tokenAgent } from "@legi
 import {
   LEGION_PHASES,
   type LegionClaimRequest,
+  type LegionEmptyResponse,
   LegionGateRegisterRequest,
   type LegionGrant,
   type LegionIssue,
   LegionP0BoundNumber,
-  LegionPlanRegisterRequest,
+  type LegionPlanRegisterResponse,
   type LegionState,
 } from "@legion/contracts/legion-api";
 import {
@@ -16,11 +17,13 @@ import {
   refuseOpenDecisionBlocks,
 } from "@legion/envoy-client/dispatch-commands/decision-blocks";
 import {
+  issueDocumentById,
   resolveIssueDocument,
   resolveIssueDocumentId,
 } from "@legion/envoy-client/dispatch-commands/document-targets";
+import { normalizeUUID, type VerifiedDocumentId } from "@legion/envoy-client/dispatch-execute";
 import type { DispatchClient } from "@legion/envoy-client/dispatch-http";
-import { parseDispatchRef } from "@legion/envoy-client/dispatch-owner";
+import { type ParsedDispatchRef, parseDispatchRef } from "@legion/envoy-client/dispatch-owner";
 import { messageFor } from "@legion/envoy-client/errors";
 import {
   type DaemonRestartRetry,
@@ -621,13 +624,32 @@ function assertOperationInput(parameters: Record<string, unknown>, operation: st
   throw new Error(unknownFieldsRefusal(operation, refused, fields));
 }
 
+type RegistrationDocument = { readonly artifactId: VerifiedDocumentId };
+
+type GateRegistrationBasis = {
+  readonly basisArtifactId?: VerifiedDocumentId;
+  readonly basisVersion?: number;
+  readonly reason?: string;
+};
+
+export interface DocumentRegistrationClient {
+  readonly gateRegister: (
+    input: Parameters<LegionDaemonClient["gateRegister"]>[0] &
+      RegistrationDocument &
+      GateRegistrationBasis
+  ) => Promise<z.output<typeof LegionEmptyResponse>>;
+  readonly planRegister: (
+    input: Parameters<LegionDaemonClient["planRegister"]>[0] & RegistrationDocument
+  ) => Promise<z.output<typeof LegionPlanRegisterResponse>>;
+}
+
 type BasisDocument =
   | { readonly id: string }
-  | { readonly issue: string; readonly document: string };
+  | { readonly issue: string; readonly ref: ParsedDispatchRef };
 
 function basisDocument(basis: string, version: number): BasisDocument {
-  if (LegionGateRegisterRequest.shape.basisArtifactId.safeParse(basis).success)
-    return { id: basis };
+  const id = normalizeUUID(basis);
+  if (id !== undefined) return { id };
   const ref = parseDispatchRef(basis);
   const owner = ref?.owner;
   if (ref === null || owner?.kind !== "issue" || (ref.kind !== "spec" && ref.kind !== "artifact")) {
@@ -640,7 +662,7 @@ function basisDocument(basis: string, version: number): BasisDocument {
       `register_gate's basis ${basis} names version ${ref.version}, not basisVersion ${version}`
     );
   }
-  return { issue: owner.issue, document: ref.id };
+  return { issue: owner.issue, ref };
 }
 
 function registrationBasis(
@@ -690,20 +712,53 @@ async function documentIdOf(
   dispatch: () => Promise<DispatchClient | undefined>,
   issue: string,
   reference: string
-): Promise<string> {
-  // The document id as the operation's own request to the daemon takes it. Only that request is
-  // read, so a call builds its own operation's lazy schema and never the other's.
-  const request =
-    operation === "register_gate" ? LegionGateRegisterRequest : LegionPlanRegisterRequest;
-  if (request.shape.artifactId.safeParse(reference).success) return reference;
+): Promise<VerifiedDocumentId> {
   const board = await dispatch();
   if (board === undefined) {
     throw new Error(
-      `${operation} cannot look up document "${reference}" on ${issue}: this pane has no Dispatch configured; pass the document's id`
+      `${operation} cannot look up document "${reference}" on ${issue}: this pane has no Dispatch configured`
     );
   }
   return lookUpDocument(operation, issue, reference, () =>
     resolveIssueDocumentId(board, issue, reference)
+  );
+}
+
+async function basisIdOf(
+  board: DispatchClient,
+  issue: string,
+  rootParent: string | null | undefined,
+  basis: BasisDocument
+): Promise<VerifiedDocumentId> {
+  const reference = "id" in basis ? basis.id : basis.ref;
+  const label = typeof reference === "string" ? reference : reference.id;
+  const found =
+    "id" in basis
+      ? await lookUpDocument("register_gate", issue, basis.id, () =>
+          issueDocumentById(board, basis.id)
+        )
+      : undefined;
+  const owner = "issue" in basis ? basis.issue : found?.owner.issue;
+  if (owner && owner !== issue) {
+    const seen = new Set<string>().add(issue);
+    for (let parent = rootParent; parent && !seen.has(parent); ) {
+      if (parent === owner) {
+        const liveId = found?.liveId;
+        if (liveId !== undefined) {
+          // A parent link alone does not confirm that Dispatch can still read the ancestor.
+          await lookUpDocument("register_gate", owner, label, () => board.getIssue(owner));
+          return liveId;
+        }
+        return lookUpDocument("register_gate", owner, label, () =>
+          resolveIssueDocumentId(board, owner, reference)
+        );
+      }
+      seen.add(parent);
+      parent = (await board.getIssue(parent)).parent;
+    }
+  }
+  throw new Error(
+    `register_gate's basis "${label}" must be a document of a Dispatch ancestor of ${issue}${owner ? `; it is on ${owner}` : ""}`
   );
 }
 
@@ -1137,9 +1192,8 @@ export function createLegionTool(deps: {
             }
             const step = named.data;
             const basis = registrationBasis(parameters);
-            let artifactId: string;
-            let basisFields: { basisArtifactId?: string; basisVersion?: number; reason?: string } =
-              {};
+            let artifactId: VerifiedDocumentId;
+            let basisFields: GateRegistrationBasis = {};
             if (basis === undefined) {
               artifactId = await documentIdOf("register_gate", dispatch, issue, reference);
             } else {
@@ -1154,19 +1208,19 @@ export function createLegionTool(deps: {
               );
               await refuseOpenDecisionBlocks(board, own, OPEN_BLOCKS_UNDER_A_BASIS);
               artifactId = own.artifact.id;
-              const ancestor = basis.document;
-              const basisArtifactId =
-                "id" in ancestor
-                  ? ancestor.id
-                  : await lookUpDocument("register_gate", ancestor.issue, ancestor.document, () =>
-                      resolveIssueDocumentId(board, ancestor.issue, ancestor.document)
-                    );
+              const basisArtifactId = await basisIdOf(
+                board,
+                issue,
+                own.issue?.parent,
+                basis.document
+              );
               basisFields = { basisArtifactId, basisVersion: basis.version, reason: basis.reason };
             }
+            const registrations: DocumentRegistrationClient = client;
             await retryWhileDaemonRestarts(
               "register_gate",
               async () =>
-                client.gateRegister({
+                registrations.gateRegister({
                   grantId: await mintClaimGrant(client, active),
                   issue,
                   artifactId,
@@ -1191,10 +1245,11 @@ export function createLegionTool(deps: {
             const transfers = LegionPlanRegisterRequest.shape.transfers.parse(parameters.transfers);
             const archives = LegionPlanRegisterRequest.shape.archives.parse(parameters.archives);
             const artifactId = await documentIdOf("register_plan", dispatch, issue, reference);
+            const registrations: DocumentRegistrationClient = client;
             const taken = await retryWhileDaemonRestarts(
               "register_plan",
               async () =>
-                client.planRegister({
+                registrations.planRegister({
                   grantId: await mintClaimGrant(client, active),
                   issue,
                   artifactId,

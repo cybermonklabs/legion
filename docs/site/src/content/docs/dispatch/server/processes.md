@@ -331,6 +331,8 @@ Matching hashes bind the consumed bytes but do not prove their source commit or 
 Bazel's fixed test stamp preserves build caching; reading the checkout's real commit into that stamp would give each commit a different cache key.
 The stamp is a commit that no release has, so every row still tells this tree from each release.
 [Testing Dispatch across builds](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/compatibility-testing.md) gives the commands.
+With the document-delete flag off, `TestTwoBuildsS1WritesNoDeleteMark` (`twobuild_documents_test.go`) checks that both delete routes refuse a written document with `409 ARTIFACT_NOT_UNTOUCHED`.
+Its marked-and-restored fixture also checks that a refused delete leaves the existing delete count and document unchanged.
 
 A protection in the server's code, such as a generation, a hold or a lock, works fully only after builds that lack it have left, so avoid changing the guarded shape during the release that introduces it.
   For example, a build older than a loop's check of its lease generation ([Dispatch's architecture record](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/ARCHITECTURE.md)) neither advances nor checks one for that loop, so while a roll from it runs, a late write of its processes, or of a process that one of them took a lease from, still commits.

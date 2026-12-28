@@ -23,7 +23,12 @@ var runDocumentAuthor = model.Actor{Kind: "user", ID: "alice"}
 
 func newRunDocumentRig(t *testing.T, project string) runDocumentRig {
 	t.Helper()
-	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{})
+	return newRunDocumentRigWithDeleteFile(t, project, "")
+}
+
+func newRunDocumentRigWithDeleteFile(t *testing.T, project, documentDeleteFile string) runDocumentRig {
+	t.Helper()
+	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{documentDeleteFile: documentDeleteFile})
 	issue := createTestIssue(t, handler, project, "The issue a run makes a document on")
 	run, err := directServer(deps).recordGoingRequest(context.Background(), runDocumentAuthor, "", "Make a notes document on the issue.")
 	if err != nil {
@@ -143,5 +148,33 @@ func TestARunListsAndCountsNoDocumentItMadeOnceThatDocumentIsRetired(t *testing.
 	}
 	if listed := rig.outOfDocument(t, "after the retirement", document.ID); len(listed) != 0 {
 		t.Errorf("after the retirement alice's ?from= of the document lists the run %v, want none: its node is gone", listed)
+	}
+}
+
+func TestARunListsAndCountsADocumentItMadeThroughItsDeleteAndItsRestore(t *testing.T) {
+	t.Parallel()
+	rig := newRunDocumentRigWithDeleteFile(t, "KEPT", documentDeleteOn(t))
+	document := rig.madeForRun(t)
+	wantIn := []string{"changed_by_run artifact/" + document.ID}
+	wantOut := []string{"interaction/" + rig.run}
+	for _, step := range []struct {
+		name string
+		run  func()
+	}{
+		{"after delete", func() { removedDocument(t, rig.handler, document.ID) }},
+		{"after restore", func() { restoredDocument(t, rig.handler, document.ID) }},
+	} {
+		step.run()
+		if got := rig.intoRun(t, step.name); !slices.Equal(got, wantIn) {
+			t.Errorf("%s the run lists %v, want %v", step.name, got, wantIn)
+		}
+		if got := rig.outOfDocument(t, step.name, document.ID); !slices.Equal(got, wantOut) {
+			t.Errorf("%s the document lists %v, want %v", step.name, got, wantOut)
+		}
+		if state, held := rig.storedNode(t, step.name, document.RefKey); state != "live" || len(held) != 1 ||
+			held[0].ToKind != "interaction" || held[0].ToID != rig.run {
+			t.Errorf("%s the node of %s is %s and holds %+v, want live and the one edge to %s", step.name, document.RefKey, state, held, rig.run)
+		}
+		requireTheCensusAgreesOver(t, rig.database, step.name, graphstore.KindInteraction)
 	}
 }

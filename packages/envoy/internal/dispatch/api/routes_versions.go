@@ -342,6 +342,7 @@ func v1Route(s *server, declaration routeDecl) apiRoute {
 		AbsentFields: declaration.AbsentFields, Freshness: declaration.Freshness, Deadline: declaration.Deadline,
 		GoingExempt: declaration.GoingExempt, Judge: declaration.Judge, DeploysScope: declaration.DeploysScope,
 		TargetsPathIssue: declaration.TargetsPathIssue, ProjectOf: projectPathOf(declaration.ProjectOf, declaration.Pattern),
+		NoRequestKey: declaration.NoRequestKey,
 	}
 	switch {
 	case declaration.HandlerKey != "":

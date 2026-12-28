@@ -856,13 +856,17 @@ filegroup(
         source = "@dispatch_%s_release_source//:release" % build,
         tags = ["manual"],
         visibility = ["//packages/envoy/cmd/dispatch:__pkg__"] + (
-            ["//packages/dispatch:__pkg__"] if build == "previous" else []
+            ["//packages/dispatch:__pkg__"] if build in [
+                "previous",
+                "safe_delete_earlier",
+            ] else []
         ),
     )
     for build, pin in [
         ("base", "BASE_COMMIT"),
         ("previous", "PREVIOUS_RELEASE_COMMIT"),
         ("rollback_floor", "ROLLBACK_FLOOR_COMMIT"),
+        ("safe_delete_earlier", "SAFE_DELETE_EARLIER_COMMIT"),
     ]
 ]
 

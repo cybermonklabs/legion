@@ -252,6 +252,56 @@ func TestAProcessWhoseHeartbeatStopsLeavesTheFleetAtItsLapse(t *testing.T) {
 	}
 }
 
+func TestFleetCensusStaysAvailableWithoutTheBuildLoop(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	deps := serving(database.Pool, nil, c1)
+	deps.PodReports = &PodReportConfig{}
+	announcer := New(deps)
+	if got := readFleetPods(t, announcer); got == nil || len(got) != 0 {
+		t.Fatalf("empty registry reported %+v, want a known empty roster", got)
+	}
+	member := registerStopped(t, database, c1)
+	want := []FleetPod{{Pod: member.ID, Commit: c1}}
+	if got := readFleetPods(t, announcer); !slices.Equal(got, want) {
+		t.Fatalf("live registry reported %+v, want %+v", got, want)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	pods, err := announcer.FleetPods(ctx)
+	if err == nil || pods != nil {
+		t.Fatalf("failed registry read reported %+v (%v), want an unknown roster and an error", pods, err)
+	}
+	if got := readFleetPods(t, announcer); !slices.Equal(got, want) {
+		t.Fatalf("recovered registry reported %+v, want %+v", got, want)
+	}
+}
+
+func TestFleetCensusRefreshesMembershipWithoutADeregistrationWake(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	departed := registerStopped(t, database, c1)
+	survivor := registerStopped(t, database, c2)
+	stampHeartbeat(t, database, survivor.ID, time.Hour)
+	deps := serving(database.Pool, nil, c2)
+	deps.PodReports = &PodReportConfig{}
+	announcer := New(deps)
+	want := []FleetPod{{Pod: departed.ID, Commit: c1}, {Pod: survivor.ID, Commit: c2}}
+	slices.SortFunc(want, func(a, b FleetPod) int { return strings.Compare(a.Pod, b.Pod) })
+	if got := readFleetPods(t, announcer); !slices.Equal(got, want) {
+		t.Fatalf("before the delete, fleet pods = %+v, want %+v", got, want)
+	}
+
+	tag, err := database.Pool.Exec(t.Context(), `delete from server_processes where instance = $1`, departed.ID)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("delete the departed pod's row: %d rows, %v", tag.RowsAffected(), err)
+	}
+	want = []FleetPod{{Pod: survivor.ID, Commit: c2}}
+	if got := readFleetPods(t, announcer); !slices.Equal(got, want) {
+		t.Fatalf("after the delete, fleet pods = %+v, want %+v", got, want)
+	}
+}
+
 // The cutoff a whole pass keeps for the passes at a lapse is the one it read the live processes by,
 // in the same read: a process the pass counted live, whose heartbeat lapses after that read and
 // before the pass ends, is found at the next lapse. A C1 process stamped an hour ahead and a C2
@@ -293,6 +343,52 @@ func TestAProcessThatLapsesAfterAPassReadTheFleetIsFoundAtTheNextLapse(t *testin
 	fake.Set(due.At)
 	run.Next(t, "the announcer's wait after the pass at the lapse")
 	requireEnvelopes(t, database, publisher, c1, c2)
+}
+
+func TestFleetCensusDropsAnExpiredPodWhilePublishIsHeld(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	lapsing := registerStopped(t, database, c1)
+	survivor := registerStopped(t, database, c2)
+	stampHeartbeat(t, database, survivor.ID, time.Hour)
+	if _, err := database.Pool.Exec(t.Context(), `insert into server_build_announcements (commit, tuple_kinds) values ($1, $2)`,
+		c1, buildKinds[c1]); err != nil {
+		t.Fatal(err)
+	}
+	entered := make(chan struct{})
+	publisher := &recordingPublisher{held: make(chan struct{}), entered: entered}
+	deps := serving(database.Pool, publisher, c2)
+	deps.PodReports = &PodReportConfig{}
+	announcer := New(deps)
+	ctx, cancel := context.WithCancel(t.Context())
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		announcer.pass(ctx)
+	}()
+	defer func() {
+		cancel()
+		<-finished
+	}()
+	testwait.Receive(t, "the fleet pass to block on publication", entered)
+
+	want := []FleetPod{{Pod: lapsing.ID, Commit: c1}, {Pod: survivor.ID, Commit: c2}}
+	slices.SortFunc(want, func(a, b FleetPod) int { return strings.Compare(a.Pod, b.Pod) })
+	if got := readFleetPods(t, announcer); !slices.Equal(got, want) {
+		t.Fatalf("the held publish began with fleet pods %+v, want %+v", got, want)
+	}
+	stampHeartbeat(t, database, lapsing.ID, -processes.LiveWindow)
+	live, err := processes.Live(t.Context(), database.Pool)
+	if err != nil || len(live) != 1 || live[0].ID != survivor.ID {
+		t.Fatalf("the registry while publishing holds live processes %+v (%v), want only %s", live, err, survivor.ID)
+	}
+	if publisher.inFlight() != 1 {
+		t.Fatal("the publish must still be blocked after the heartbeat expired")
+	}
+	want = []FleetPod{{Pod: survivor.ID, Commit: c2}}
+	if got := readFleetPods(t, announcer); !slices.Equal(got, want) {
+		t.Fatalf("fleet pods during a blocked publish after lapse = %+v, want %+v", got, want)
+	}
 }
 
 // A process whose heartbeat lapsed and then recovers rejoins the registry with no insert (renew),

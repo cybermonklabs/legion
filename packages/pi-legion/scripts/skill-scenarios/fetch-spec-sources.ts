@@ -224,10 +224,8 @@ async function fetchDocument(
   project: string,
   slug: string
 ): Promise<string> {
-  const [artifact, text] = await Promise.all([
-    dispatch.projectArtifact(project, slug),
-    dispatch.projectArtifactText(project, slug),
-  ]);
+  const artifact = await dispatch.projectDocument(project, slug);
+  const text = await dispatch.artifactText(artifact.id);
   const latest = (artifact.versions ?? []).toSorted((a, b) => b.number - a.number)[0];
   const at = latest?.created_at ?? artifact.created_at;
   const source = `dispatch://${project}/artifact/${slug}`;
@@ -405,7 +403,6 @@ export async function main(argv: readonly string[], io: CliIo): Promise<number> 
       );
       return 0;
     }
-    mkdirSync(out, { recursive: true });
     for (const reference of args.references) {
       io.out(
         reference.kind === "issue"

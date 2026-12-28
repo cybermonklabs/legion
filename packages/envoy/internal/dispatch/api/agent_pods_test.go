@@ -74,7 +74,9 @@ func podsHandler(t *testing.T, envoyURL string, reader PodReader) http.Handler {
 		Identity:    headerIdentity(database),
 		AgentTokens: sharedAgentTokens(t, "agent-token"),
 		Envoy:       envoy.New(envoyURL),
-		PodView:     reader,
+		agentsDeps: agentsDeps{
+			PodView: reader,
+		},
 	}
 	mux := http.NewServeMux()
 	served := register(mux, t.Context(), deps)

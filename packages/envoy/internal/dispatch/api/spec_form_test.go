@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -42,7 +43,7 @@ func TestParseSpecRoots(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(form, SpecForm{roots: []string{"ACME-1", "ACME-5"}, origins: testOrigins}) {
 		t.Fatalf("NewSpecForm(%q) = %+v, %v; want the roots [ACME-1 ACME-5] and the address with no trailing slash", " ACME-1 , ACME-5", form, err)
 	}
-	deps, err := NewDeps(DepsInput{SpecForm: &form, Docs: documents})
+	deps, err := NewDeps(DepsInput{Docs: documents, DocumentsDepsInput: DocumentsDepsInput{SpecForm: &form}})
 	if err != nil || !reflect.DeepEqual(deps.SpecForm, form) {
 		t.Fatalf("NewDeps with the form = %+v, %v; want that form", deps.SpecForm, err)
 	}
@@ -60,10 +61,12 @@ func specFormOn(t testing.TB, specRoots string, origins text.Origins, documents 
 	return &form
 }
 
+const formFindingArtifactID = "ca24f538-8c7e-4185-9936-a92b52c92959"
+
 func specFormResultOf(findings []specFormFinding) specFormResult {
 	issue, root := "ACME-2", "ACME-1"
 	return specFormResult{documents: []specFormDocument{{
-		artifact:  model.Artifact{ID: "a1", IssueKey: &issue, Name: "spec.md"},
+		artifact:  model.Artifact{ID: formFindingArtifactID, IssueKey: &issue, Name: "spec.md"},
 		version:   3,
 		specScope: specScope{scope: specScopeCovered, root: &root},
 		findings:  findings,
@@ -75,7 +78,7 @@ func TestTheRefusalBodyHoldsAtMost500Findings(t *testing.T) {
 	findings := make([]specFormFinding, 501)
 	for index := range findings {
 		findings[index] = specFormFinding{
-			Document: "spec.md", ArtifactID: "a1", Version: 3,
+			Document: "spec.md", ArtifactID: formFindingArtifactID, Version: 3,
 			Finding: specform.Finding{
 				Node: fmt.Sprintf("s%d", index), Kind: specform.KindStatement, Where: "spec.md version 3",
 				Rule: "sentences", Detail: "it has 3 sentences, and a statement has one or two",
@@ -87,6 +90,10 @@ func TestTheRefusalBodyHoldsAtMost500Findings(t *testing.T) {
 	if body.Code != "SPEC_FORM" || len(body.Findings) != 500 || body.FindingsTotal != 501 || body.ChangesReason != "" {
 		t.Fatalf("body = code %q, %d findings, total %d, changes_reason %q; want SPEC_FORM, 500, 501 and none",
 			body.Code, len(body.Findings), body.FindingsTotal, body.ChangesReason)
+	}
+	const command = "dispatch spec-form --issue ACME-2 --artifact ca24f538-8c7e-4185-9936-a92b52c92959 --version 3"
+	if !strings.Contains(body.Error, command+" lists the first 500 of them.") {
+		t.Fatalf("refusal does not point to %q: %s", command, body.Error)
 	}
 	if body.Findings[499].Node != "s499" {
 		t.Fatalf("the last finding the body holds is %q, want s499, the 500th", body.Findings[499].Node)

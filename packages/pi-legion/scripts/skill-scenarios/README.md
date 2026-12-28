@@ -31,10 +31,15 @@ Use `--live` while the agent runs to inspect its processes, actual view and data
 ## Rebuild a recorded case
 
 Run the staging command in the pod that can read the session store, with the deployment's installed leak guard and its `LEGION_LEAK_CHECKER_MANIFEST_SHA256`.
-The tool sends only `GET` requests to Dispatch, and reads each at the case's time (`at`, at most six fractional digits) in one of two modes:
+The tool sends only `GET` requests to Dispatch and reads historical data at the case's time (`at`, at most six fractional digits).
 
 - By default, set `DISPATCH_URL` and the secrets broker's machine identity settings as for `dispatch`. The tool trades a read-only Dispatch token cut at `at`.
 - In a pod whose projected token the broker does not trade, set `SKILL_REBUILD_AS_OF=query` beside the session's own Dispatch settings (`DISPATCH_URL` with `DISPATCH_TOKEN_FILE` or `DISPATCH_TOKEN`). The tool trades nothing, adds `as_of=<at>` to the query of each read, and records the answer under the path without it. The tool refuses any other value of `SKILL_REBUILD_AS_OF`.
+
+The capture keeps the ordinary issue document list and the list with `?include_deleted=true` as separate reads.
+Replay applies the run's document writes to the matching list and refuses to serve the ordinary capture for a missing deleted-document list.
+For a catch-up case, staging resolves each act's exact document slug in the present and reads the saved version by artifact ID to verify `created_at`.
+A retired document can supply that version. A marked-deleted document cannot.
 
 Set `SKILL_REBUILD_PG_SERVICE_FILE` to a libpq service file with a `[rebuild]` entry for the read-only session-store login and `SKILL_REBUILD_PG_PASS_FILE` to that login's private password file.
 Set `SKILL_REBUILD_STAGING_PREFIX` to the deployment's `gs://<bucket>/in/` prefix.

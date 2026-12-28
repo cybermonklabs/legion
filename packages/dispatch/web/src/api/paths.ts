@@ -70,6 +70,48 @@ export type Body<P extends keyof paths, M extends string> = RequestBody<Op<P, M>
 
 export type Result<P extends keyof paths, M extends string> = Answer<Op<P, M>>;
 
+export function resolveDispatchRequestUrl(path: string): URL {
+  const runtime: object = globalThis;
+  const document = "document" in runtime ? runtime.document : undefined;
+  const base =
+    document &&
+    typeof document === "object" &&
+    "baseURI" in document &&
+    typeof document.baseURI === "string"
+      ? document.baseURI
+      : "http://localhost/";
+  return new URL(path, base);
+}
+
+export function artifactDeleteSegment(request: {
+  readonly method: string;
+  readonly path: string;
+}): string | undefined {
+  if (request.method !== "DELETE") return undefined;
+  try {
+    return artifactDeletePathSegment(resolveDispatchRequestUrl(request.path).pathname);
+  } catch {
+    return undefined;
+  }
+}
+
+export function artifactDeletePathSegment(pathname: string): string | undefined {
+  try {
+    // The server cleans repeated slashes and compares decoded route segments.
+    const match = /^\/+([^/]+)\/+([^/]+)\/+([^/]+)\/+([^/]+)$/u.exec(pathname);
+    if (match === null) return undefined;
+    const [, root = "", version = "", resource = "", id] = match;
+    const apiVersion = decodeURIComponent(version);
+    return decodeURIComponent(root) === "api" &&
+      (apiVersion === "v1" || apiVersion === "v2") &&
+      decodeURIComponent(resource) === "artifacts"
+      ? id
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function pathSegment(value: string): string {
   return encodeURIComponent(value);
 }

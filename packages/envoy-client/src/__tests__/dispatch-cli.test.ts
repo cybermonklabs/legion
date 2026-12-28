@@ -438,6 +438,9 @@ const server = Bun.serve({
     if (pathname === "/api/v1/issues/DSP-2" && request.method === "GET") {
       return Response.json(blocksIssue);
     }
+    if (pathname === "/api/v1/issues/DSP-2/artifacts" && request.method === "GET") {
+      return Response.json(blocksIssue.artifacts);
+    }
     if (pathname === "/api/v1/artifacts/doc-2/text") {
       const listed = blocksServer.tableRows
         ? specBlocks
@@ -3374,7 +3377,10 @@ describe("the dispatch CLI", () => {
       expect(stdout).toBe(
         "chart.png is an uploaded image, not a document, so it has no blocks. Read it with dispatch doc-read without --blocks.\n"
       );
-      expect(requests.map((request) => request.path)).toEqual(["/api/v1/issues/DSP-2"]);
+      expect(requests.map((request) => request.path)).toEqual([
+        "/api/v1/issues/DSP-2",
+        "/api/v1/issues/DSP-2/artifacts",
+      ]);
     });
 
     test("refuses a conversation's upload, naming it, as it refuses an issue's", async () => {

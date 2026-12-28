@@ -29,8 +29,8 @@ export type KeptReason =
   | "unread";
 
 export const KEPT_HEADINGS: Readonly<Record<KeptReason, string>> = {
-  removed: "This document was removed",
-  deleted: "This document was deleted, and this Dispatch does not restore documents yet",
+  removed: "This document was removed and cannot be restored",
+  deleted: "This document was deleted. Try to restore it from its page",
   "before-delete": "Saved before this document's last delete",
   parked: "Saved edits that no longer fit this document",
   "read-only":

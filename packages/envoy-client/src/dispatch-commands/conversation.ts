@@ -14,6 +14,7 @@ import {
   dispatchIssueRef,
   issueTopic,
   type Owner,
+  type ParsedDispatchRef,
   parseDispatchRef,
 } from "../dispatch-owner";
 import { ToolInputError } from "../tool-input-errors";
@@ -74,8 +75,10 @@ export async function resolveCommentArgument(
       client.getComments(issueKey)
     );
   } else {
-    const artifact = (await resolveArtifact(client, ref.owner, ref.artifact, { canonical: true }))
-      .artifact;
+    const { artifact } = await resolveArtifact(client, ref.owner, ref.artifact, {
+      canonical: true,
+      retired: true,
+    });
     document = artifact;
     id = await resolveIdPrefix(tool, "comment", ref.id, refOwnerName(ref), () =>
       client.getArtifactComments(artifact.id)
@@ -425,7 +428,7 @@ export async function commentCommand(context: CommandContext): Promise<DispatchT
     return ownedComment(
       context,
       place,
-      place.kind === "project" || artifact !== undefined
+      place.kind === "project" || context.hasDocumentSelector
         ? await context.resolveDocument(place, artifact)
         : undefined
     );
@@ -568,10 +571,41 @@ async function ownedComment(
   const anchored = resolved ? anchor(resolved.artifact, args) : undefined;
   const replyTo = itemReplyTo(args, "reply_to");
   const replyToAskTarget = itemReplyTo(args, "reply_to_ask");
+  const reply = replyTo ?? replyToAskTarget;
+  const kind = replyTo === undefined ? "ask" : "comment";
+  const replyLink: ParsedDispatchRef | undefined =
+    reply?.ref ??
+    (reply !== undefined && resolved?.retired === true
+      ? { owner: resolved.owner, artifact: resolved.artifact.slug, kind, id: reply.id }
+      : undefined);
+  const commentID =
+    replyTo === undefined || replyLink === undefined
+      ? replyTo?.id
+      : await resolveIdPrefix(input.tool, "comment", replyTo.id, refOwnerName(replyLink), () =>
+          resolved?.owner.kind === "project"
+            ? client.getArtifactComments(resolved.artifact.id)
+            : client.getComments(issue())
+        );
   const replyToAsk =
     replyToAskTarget === undefined
       ? undefined
       : await resolveReplyToAsk(input.tool, client, owner, resolved, replyToAskTarget.id);
+  if (replyLink !== undefined && commentID !== undefined) {
+    const { comment } = await client.getComment(commentID);
+    await refuseItemOffRef(
+      input.tool,
+      "comment",
+      replyLink,
+      stringArg(args, "reply_to"),
+      comment,
+      () => Promise.resolve(resolved?.artifact.id ?? "")
+    );
+  } else if (replyLink !== undefined && replyToAsk !== undefined) {
+    const { ask } = await client.getAsk(replyToAsk);
+    await refuseItemOffRef(input.tool, "ask", replyLink, stringArg(args, "reply_to_ask"), ask, () =>
+      Promise.resolve(resolved?.artifact.id ?? "")
+    );
+  }
   const replyToBlock = replyTo?.block ?? replyToAskTarget?.block;
   const requestedTurn = optionalString(args, "turn") as CreateCommentInput["turn"];
   const mentions = optionalStringArray(args, "mentions");
@@ -579,7 +613,7 @@ async function ownedComment(
   const commentInput: CreateCommentInput = {
     body,
     ...(anchored === undefined ? {} : { anchor: anchored }),
-    ...(replyTo === undefined ? {} : { reply_to: replyTo.id }),
+    ...(commentID === undefined ? {} : { reply_to: commentID }),
     ...(replyToBlock === undefined ? {} : { reply_to_block: replyToBlock }),
     ...(replyToAsk === undefined ? {} : { ask_id: replyToAsk }),
     ...(requestedTurn === undefined ? {} : { turn: requestedTurn }),

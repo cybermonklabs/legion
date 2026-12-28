@@ -70,6 +70,8 @@ const (
 	//go:fix inline
 	callerPerson = CallerPerson
 	//go:fix inline
+	callerArtifactDelete = CallerArtifactDelete
+	//go:fix inline
 	callerPersonApprove = CallerPersonApprove
 	//go:fix inline
 	callerOwnSession = CallerOwnSession
@@ -245,6 +247,8 @@ const (
 
 	//go:fix inline
 	controllerRule = ControllerRule
+	//go:fix inline
+	documentDeleteRule = DocumentDeleteRule
 	//go:fix inline
 	sightUnset = SightUnset
 	//go:fix inline

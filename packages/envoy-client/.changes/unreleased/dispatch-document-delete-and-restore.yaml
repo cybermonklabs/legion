@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  When Dispatch allows deletion for a project, `dispatch artifact-delete` reports a recoverable deletion and gives the `dispatch artifact-restore` command. It still reports permanent removal for an untouched document removed outside the flag.
+  A full document ID selects only that ID. If the document no longer exists, the command refuses instead of selecting a matching title or slug.
+  Delete and restore report the document's observed state. The tool result no longer includes `details.changed`, because the reply cannot identify which request changed the document.
+  Project comment reply commands use the exact document ID, or an explicit document reference when the event has no ID.
+  The command line compares document IDs from all supplied selectors before reading or writing the document, including an ask's anchor. A bare value that names two documents is refused. An unconfirmed delete result gives the exact document read to use before retrying.
+  Reply links must agree with other document selectors and the item's actual parent. An ask that selects an issue document needs an exact quote or an existing ask mark; a separate issue keeps the link as a citation.
+  Force-upload replacements use the same ID and ambiguity rules as document reads. A retired slug and a live filename are ambiguous even when the retired document is absent from the list.
+  The block reader refuses partial matches and retired documents instead of reporting them as missing.
+  You can reply to an existing comment or ask on a retired project document after Dispatch confirms the thread belongs to that document.

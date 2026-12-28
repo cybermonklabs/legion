@@ -30,7 +30,7 @@ func accessAccountsHeld(t *testing.T, boot bootConfig, subject string) *httptest
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/access/person?person=someone@example.com", nil)
 	request.Header.Set("Authorization", "Bearer header.payload.signature")
 	response := httptest.NewRecorder()
-	routerFor(t, boot, routes.AppContextOptions{Store: storetest.Open(t), OIDC: subjectVerifier(subject)}).ServeHTTP(response, request)
+	routerFor(t, boot, routes.AppContextOptions{Store: storetest.Open(t), IdentityDepsInput: api.IdentityDepsInput{OIDC: subjectVerifier(subject)}}).ServeHTTP(response, request)
 	return response
 }
 
@@ -106,7 +106,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			{second, http.StatusUnauthorized, "UNAUTHORIZED"},
 		} {
 			boot := resolveWith(t, settings)
-			handler := routerFor(t, boot, routes.AppContextOptions{Store: database, OIDC: serviceTokenVerifier(boot)})
+			handler := routerFor(t, boot, routes.AppContextOptions{Store: database, IdentityDepsInput: api.IdentityDepsInput{OIDC: serviceTokenVerifier(boot)}})
 			request := httptest.NewRequest(http.MethodGet, "/api/v2/projects/GONE/privacy-state", nil)
 			token := tc.issuer.Mint(t, tc.issuer.PublishKey(t, "archive"), tc.issuer.Claims(subject, "dispatch"))
 			request.Header.Set("Authorization", "Bearer "+token)

@@ -1,6 +1,7 @@
 package docs
 
 import (
+	"context"
 	"math"
 	"time"
 
@@ -21,15 +22,15 @@ func (a *schemaAdmission) closeForStore(cause error) {
 	a.closeFor(storeHoldClose{cause: cause})
 }
 
-func (s *Service) awaitCloseFrames(room string, instance *roomInstance) {
+func (s *Service) awaitCloseFrames(ctx context.Context, room string, instance *roomInstance) {
 	if instance.deliveryFailure() == nil {
 		return
 	}
 	instance.closeSocketsForStore()
-	s.awaitClosedSockets(room, instance)
+	s.awaitClosedSockets(ctx, room, instance)
 }
 
-func (s *Service) awaitClosedSockets(room string, instance *roomInstance) {
+func (s *Service) awaitClosedSockets(ctx context.Context, room string, instance *roomInstance) {
 	ends := s.schemaAdmissions.closing(room, instance, s.liveInstance(room) == instance)
 	if len(ends) == 0 {
 		return
@@ -42,6 +43,8 @@ func (s *Service) awaitClosedSockets(room string, instance *roomInstance) {
 	for _, end := range ends {
 		select {
 		case <-end.finished:
+		case <-ctx.Done():
+			return
 		case <-timer.C:
 			return
 		}

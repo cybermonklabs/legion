@@ -3,9 +3,8 @@ import { type DispatchOrigin, defaultExec, resolveOrigin } from "../dispatch-cwd
 import { DispatchWriteLandedError } from "../dispatch-http";
 import type { Owner } from "../dispatch-owner";
 import { shownPictures, textWithPictures } from "../dispatch-picture-tools";
-import { ToolInputError } from "../tool-input-errors";
 import type { Reading } from "./as-of";
-import { type CommandContext, optionalString, type SessionContext } from "./context";
+import type { CommandContext, SessionContext } from "./context";
 import { documentTargets } from "./document-targets";
 
 function toolActor(origin: DispatchOrigin, session: SessionContext): Actor {
@@ -31,25 +30,8 @@ export async function commandContext(
     session
   );
   const client = session.newClient();
-  const { owner, documentOwner, resolveDocument } = await documentTargets(
-    client,
-    ownerArguments,
-    reading
-  );
-  const issueArgument = optionalString(input.args, "issue");
-  const refText = optionalString(ownerArguments.args, "ref");
-  if (
-    input.tool !== "dispatch_ask" &&
-    owner?.kind === "issue" &&
-    issueArgument !== undefined &&
-    refText !== undefined &&
-    ownerArguments.ref?.owner.kind === "issue" &&
-    owner.issue !== ownerArguments.ref.owner.issue
-  ) {
-    throw new ToolInputError(input.tool, [
-      `issue ${issueArgument} and ref ${refText} name two owners; --ref ${refText} alone acts on ${ownerArguments.ref.owner.issue}, and --issue ${issueArgument} alone acts on ${owner.issue}`,
-    ]);
-  }
+  const { owner, documentOwner, resolveDocument, hasDocumentSelector, checkDocumentSelectors } =
+    await documentTargets(client, ownerArguments, input, reading);
   const issue = () => {
     if (owner?.kind !== "issue") throw new Error("issue is required");
     return owner.issue;
@@ -85,6 +67,8 @@ export async function commandContext(
     owner,
     documentOwner,
     resolveDocument,
+    hasDocumentSelector,
+    checkDocumentSelectors,
     issue,
     postWithPictures,
     writePictures,

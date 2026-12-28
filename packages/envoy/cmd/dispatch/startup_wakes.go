@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -13,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -107,6 +110,29 @@ func (state *startupState) configureWakes() {
 	announcerMembershipWake := wakeFor(jobStartupAnnouncer, processes.MembershipChannel)
 	announcerAnnouncedWake := wakeFor(jobStartupAnnouncer, startup.AnnouncedChannel)
 	keptCountsWake := wakeFor(jobKeptCounts, refs.KeptCountsChannel)
+	var announcements startup.Publisher
+	if natsClient != nil {
+		announcements = natsClient
+	}
+	podName := state.boot.TestFleetPodName
+	if podName == "" {
+		podName, _ = os.Hostname()
+	}
+	state.announcer = startup.New(startup.Deps{
+		Pool: state.database.Pool, Publisher: announcements, Commit: buildCommit, TupleKinds: refs.TupleKinds,
+		MembershipWake: announcerMembershipWake, AnnouncedWake: announcerAnnouncedWake,
+		PodReports: &startup.PodReportConfig{
+			PodName:            podName,
+			SigningKeys:        state.signingKey,
+			RegistrationID:     func() string { return state.registered.Load().ID },
+			DocumentDeleteFile: state.boot.DocumentDeleteFile,
+		},
+		Lists:  startup.BuildLists{Emits: model.RecordEventTypes, EmitsFields: model.RecordEventFields},
+		Agreed: api.DeliveryRankCutover(api.Deps{Store: state.database, Events: state.broker}, buildCommit),
+	})
+	if runner.allows(jobStartupAnnouncer) {
+		listenerHub.Handle(startup.FleetPodChannel, state.announcer.NotifyFleetPod)
+	}
 	state.wakes = startupWakes{
 		ciServing:              wakeFor(jobCIReconcile, cievents.ServingChannel),
 		embeddings:             embeddingsWake,
@@ -135,8 +161,6 @@ func (state *startupState) configureWakes() {
 		searchItemsEvents:      searchItemsEventsWake,
 		taskProgressOwed:       taskProgressOwedWake,
 		taskProgressMembership: taskProgressMembershipWake,
-		announcerMembership:    announcerMembershipWake,
-		announcerAnnounced:     announcerAnnouncedWake,
 		privateProjects:        privateProjectsWake,
 		eventStore:             eventStoreWake,
 		keptCounts:             keptCountsWake,

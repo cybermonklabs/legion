@@ -619,7 +619,7 @@ var callerUnadmitted = map[string]string{
 	"POST /api/v2/session-moves/assign":    "an assignment reads the session's owner from the Envoy listener's registration of the session (sessionMoveRegistryOwner), which no world's listener serves",
 }
 
-const callerNoRestore = "no build of Dispatch restores a document yet: restoreArtifact answers 409 RESTORE_NOT_AVAILABLE once it has read the document"
+const callerNoRestore = "the document-delete flag is off in these worlds, so restoreArtifact answers 409 RESTORE_NOT_AVAILABLE for a document the caller can see"
 
 const callerNoBoxSession = "a session move is reserved by a session's own box sign-in token alone, the reservation a consumption needs, and no caller of these worlds presents one"
 

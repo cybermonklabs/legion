@@ -4,7 +4,7 @@ import type { ElementHandle } from "@playwright/test";
 
 import { expect, type Locator, type Page, type Request, type Route } from "./test";
 
-interface HeldRequests {
+export interface HeldRequests {
   count(): number;
   release(): Promise<void>;
 }

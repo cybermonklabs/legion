@@ -14,7 +14,7 @@ import (
 
 func TestALensOnADeletedDocumentStaysLive(t *testing.T) {
 	t.Parallel()
-	settle := newSettleRig(t)
+	settle := newSettleRigOn(t, testServerOptions{documentDeleteFile: documentDeleteOn(t)})
 	document := emptyDocument(t, settle.handler, settle.issue.Key, "Notes kept.md")
 	address := "dispatch://" + settle.issue.Key + "/artifact/" + document.Slug
 	ld := settle.invoke(t, "alice's trade-off analysis LD on the document", settle.asAlice, map[string]any{
@@ -42,20 +42,30 @@ func TestALensOnADeletedDocumentStaysLive(t *testing.T) {
 		}
 	}
 
-	markDeleted(t, settle.database, document.ID, 1)
-	for _, node := range stood {
-		if state := storedNodeOf(t, settle.database, node).State; state != graphstore.StateLive {
-			t.Errorf("once the document is marked deleted, %s reads %s, want live: the mark keeps the row the lens recorded", node, state)
+	for _, step := range []struct {
+		name string
+		run  func()
+	}{
+		{"after delete", func() {
+			removedDocument(t, settle.handler, document.ID)
+			requireDeletedBy(t, settle.database, document.ID, "user", "alice")
+		}},
+		{"after restore", func() { restoredDocument(t, settle.handler, document.ID) }},
+	} {
+		step.run()
+		for _, node := range stood {
+			if state := storedNodeOf(t, settle.database, node).State; state != "live" {
+				t.Errorf("%s, %s reads %s, want live", step.name, node, state)
+			}
 		}
-	}
-	for read, answer := range reads() {
-		was := before[read]
-		if answer.status != http.StatusOK {
-			t.Errorf("once the document is marked deleted, %s answers %d %s, want 200 as before", read, answer.status, answer.body)
-		}
-		for _, id := range was.ids {
-			if !slices.Contains(answer.ids, id) {
-				t.Errorf("once the document is marked deleted, %s no longer names %s, which it named before: %s", read, id, answer.body)
+		for read, answer := range reads() {
+			if answer.status != http.StatusOK {
+				t.Errorf("%s, %s answers %d %s, want 200", step.name, read, answer.status, answer.body)
+			}
+			for _, id := range before[read].ids {
+				if !slices.Contains(answer.ids, id) {
+					t.Errorf("%s, %s no longer names %s: %s", step.name, read, id, answer.body)
+				}
 			}
 		}
 	}
@@ -74,7 +84,6 @@ func reasoningWrites(t *testing.T, database *store.Store) (nodes, tuples int64) 
 	return nodes, tuples
 }
 
-// an ask on it is, and writes nothing (refuseDeletedDocumentParents). On reasoningRig's issue alice
 func TestANewLensFindingOrRiskUnderADeletedDocumentIsRefused(t *testing.T) {
 	t.Parallel()
 	rig := newReasoningRig(t)

@@ -253,7 +253,9 @@ func TestMergeBotReadyTakesALegionBranchOnlyAfterAcceptanceAndAnOpenDesignGate(t
 			}); err != nil {
 				t.Fatal(err)
 			}
-			r.b.Results = api.NewGateReader(api.Deps{Store: &store.Store{Pool: r.p}, Attributor: delivery.NewAttributor()}, nil).ResultsAt
+			deps := api.Deps{Store: &store.Store{Pool: r.p}}
+			deps.Attributor = delivery.NewAttributor()
+			r.b.Results = api.NewGateReader(deps, nil).ResultsAt
 			if tc.pass {
 				actor := model.Actor{Kind: "session", ID: "legion-daemon:GATE", Proven: true}
 				if err := pgx.BeginFunc(ctx, r.p, func(tx pgx.Tx) error {
@@ -496,10 +498,12 @@ func ciGateStagingWithMembers(t *testing.T, eventCI bool, members int) (*staging
 		t.Fatalf("commit the Verification document: %v", err)
 	}
 	evidence := &failingGateCIRead{store: cievents.StoreReader{Queryer: r.p}}
-	r.b.Results = api.NewGateReader(api.Deps{
-		Store: db, Docs: documents, Attributor: delivery.NewAttributor(),
-		StagedCI: true, CIEvidence: evidence, CIRecords: evidence,
-	}, nil).ResultsAt
+	deps := api.Deps{Store: db, Docs: documents}
+	deps.Attributor = delivery.NewAttributor()
+	deps.StagedCI = true
+	deps.CIEvidence = evidence
+	deps.CIRecords = evidence
+	r.b.Results = api.NewGateReader(deps, nil).ResultsAt
 	return r, evidence
 }
 

@@ -26,6 +26,7 @@ var (
 	ArtifactKindMismatch = both("ARTIFACT_KIND_MISMATCH", http.StatusBadRequest)
 	ArtifactLinked       = both("ARTIFACT_LINKED", http.StatusBadRequest)
 	ArtifactNameTaken    = both("ARTIFACT_NAME_TAKEN", http.StatusConflict)
+	ArtifactNotDeletable = both("ARTIFACT_NOT_DELETABLE", http.StatusConflict)
 
 	ArtifactNotFound = both("ARTIFACT_NOT_FOUND", http.StatusNotFound)
 
@@ -156,10 +157,6 @@ var (
 )
 
 var (
-	// RestoreNotAvailable refuses every restore of a document, of a deleted one and of a live one
-	// alike, with nothing written, while the restore is withheld: a page of the release before the
-	// delete mark still holding edits typed before a delete would send them into the restored
-	// document (restoreArtifact).
 	RestoreNotAvailable = both("RESTORE_NOT_AVAILABLE", http.StatusConflict)
 )
 

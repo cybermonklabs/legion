@@ -183,6 +183,7 @@ go_deps.module_override(
     ],
     path = "github.com/pganalyze/pg_query_go/v6",
 )
+
 # The upstream native parser tests need HuJSON; no workspace package imports it.
 go_deps.module(
     indirect = True,
@@ -646,6 +647,10 @@ dispatch_release_sources.release(
     pin = "ROLLBACK_FLOOR_COMMIT",
 )
 dispatch_release_sources.release(
+    name = "dispatch_safe_delete_earlier_release_source",
+    pin = "SAFE_DELETE_EARLIER_COMMIT",
+)
+dispatch_release_sources.release(
     name = "dispatch_issue_create_source",
     commit = "8d2eb38266121b187acf5710b430b5fb2e18a838",
 )
@@ -667,10 +672,11 @@ use_repo(
     "dispatch_issue_create_source",
     "dispatch_owner_source",
     "dispatch_previous_release_source",
-    "dispatch_release_recipes",
     "dispatch_rank_first_release_source",
+    "dispatch_release_recipes",
     "dispatch_retry_rollback_release_source",
     "dispatch_rollback_floor_release_source",
+    "dispatch_safe_delete_earlier_release_source",
 )
 
 workspace_packages_repository = use_repo_rule("//bazel/go:workspace_packages_repository.bzl", "workspace_packages_repository")
