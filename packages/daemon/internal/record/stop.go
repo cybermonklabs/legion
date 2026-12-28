@@ -34,4 +34,6 @@ type StopInput struct {
 	// it. A managing parent's park of its child is one (R35): that parent may resume the child it
 	// parked, which a mark on the child refuses, while R36 holds the open issues beneath the child.
 	SparesIssue bool
+
+	Alone bool
 }

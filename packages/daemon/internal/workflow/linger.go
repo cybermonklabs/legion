@@ -58,7 +58,11 @@ func (e *Engine) stopLeaving(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	if err != nil {
 		return err
 	}
-	if fenced, err = e.spareProvenRuns(ctx, tx, issue, fenced); err != nil {
+	spare := e.spareProvenRuns
+	if in.Alone {
+		spare = e.spareTree
+	}
+	if fenced, err = spare(ctx, tx, issue, fenced); err != nil {
 		return err
 	}
 	return e.leaveCutting(ctx, tx, issue, status, by, true, true, fenced)
@@ -1024,6 +1028,25 @@ func (e *Engine) spareProvenRuns(ctx context.Context, tx pgx.Tx, root record.Iss
 	return fenced, nil
 }
 
+func (e *Engine) spareTree(ctx context.Context, tx pgx.Tx, root record.Issue, fenced map[string]bool) (map[string]bool, error) {
+	if !claim.IsTreeRoot(root.Key, root.Tree) {
+		return fenced, nil
+	}
+	members, err := e.treeMembers(ctx, tx, root)
+	if err != nil {
+		return nil, err
+	}
+	if fenced == nil {
+		fenced = map[string]bool{}
+	}
+	for _, member := range members {
+		if member.Key != root.Key {
+			fenced[member.Key] = true
+		}
+	}
+	return fenced, nil
+}
+
 func (e *Engine) stopReaches(ctx context.Context, tx pgx.Tx, issues ...record.Issue) (map[string]bool, error) {
 	if len(issues) == 0 {
 		return nil, nil
@@ -1229,17 +1252,22 @@ func (e *Engine) applyStop(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 			}
 		}
 	}
-	root, reached, err := e.openStopMembers(ctx, tx, issue)
-	if err != nil {
-		return nil, nil, err
+	root, reached := issue, []record.Issue(nil)
+	if !in.Alone {
+		var err error
+		if root, reached, err = e.openStopMembers(ctx, tx, issue); err != nil {
+			return nil, nil, err
+		}
 	}
 	members, fenced, err := e.fenceStops(ctx, tx, in, reached)
 	if err != nil {
 		return nil, nil, err
 	}
-	roots, err := e.store.RootsBeneath(ctx, tx, issue.Project, issue.Key)
-	if err != nil {
-		return nil, nil, err
+	var roots []record.Issue
+	if !in.Alone {
+		if roots, err = e.store.RootsBeneath(ctx, tx, issue.Project, issue.Key); err != nil {
+			return nil, nil, err
+		}
 	}
 	roots = slices.DeleteFunc(roots, func(below record.Issue) bool { return below.Tree == issue.Tree })
 	trees, below, err := e.treeStops(ctx, tx, roots, in)
@@ -1370,7 +1398,7 @@ func (e *Engine) stopReached(ctx context.Context, tx pgx.Tx, fact intake.StopRea
 			"issue", fact.Issue, "by", fact.By, "bySeq", fact.BySeq, "heldBy", issue.StoppedBy, "cause", string(fact.Cause))
 		return intake.Result{}, nil
 	}
-	in := record.StopInput{Issue: fact.Issue, By: fact.By, Cause: fact.Cause, BySeq: fact.BySeq}
+	in := record.StopInput{Issue: fact.Issue, By: fact.By, Cause: fact.Cause, BySeq: fact.BySeq, Alone: true}
 	if issue.Phase == phase.Done {
 		_, err := e.ApplyStop(ctx, tx, *issue, in)
 		return intake.Result{}, err
