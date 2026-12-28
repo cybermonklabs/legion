@@ -273,7 +273,8 @@ func TestSeedFinishOnlyVectorsWaitsUntilEachWindowHasItsVector(t *testing.T) {
 
 // The wait for the block index ends at the count of documents that the server can never index, and
 // one more than that count is still a document owed. The whole seed-finish holds both its waits to
-// the same count, and no other work takes it.
+// the same count, and so does the wait for the texts owed their reference forms, which settle with
+// a document's index; no other work takes it.
 func TestSeedFinishLeavesTheDocumentsNoServerIndexes(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -286,6 +287,8 @@ func TestSeedFinishLeavesTheDocumentsNoServerIndexes(t *testing.T) {
 		{only: seedFinishVectors, work: seedFinishDocuments, reads: []int64{5}, polls: 5, err: "Dispatch still owes block_index_documents (5)"},
 		{work: seedFinishDocuments, reads: []int64{5, 4}, polls: 1},
 		{work: seedFinishDocuments, reads: []int64{4, 5}, polls: 5, err: "again after each part of it settled: [block_index_documents (5)]"},
+		{work: seedFinishRefForms, reads: []int64{5, 4}, polls: 1},
+		{work: seedFinishRefForms, reads: []int64{5}, polls: 5, err: "Dispatch still owes refs_forms_owed (5)"},
 		{work: "search_items_queue", reads: []int64{4}, polls: 5, err: "Dispatch still owes search_items_queue (4)"},
 	} {
 		work, _ := bootWorkNamed(c.work)

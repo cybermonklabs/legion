@@ -103,7 +103,7 @@ func (f *seedFinishFlags) register(fs *flag.FlagSet) {
 	f.tokenGiven.register(fs, "token", "-token-file")
 	fs.DurationVar(&f.embedTimeout, "embed-timeout", seedEmbedTimeout, "how long the wait for meaning search may take before it fails")
 	fs.StringVar(&f.embedProgress, "embed-progress", "", "where that wait's poll record is written (default $LOADTEST_ROOT/seedfinish.embed.json)")
-	fs.Int64Var(&f.unindexed, "unindexed-documents", 0, "how many documents of the seed the server can never index, since what it renders of their stored state is not their latest version's text: the wait for the block index ends at that count")
+	fs.Int64Var(&f.unindexed, "unindexed-documents", 0, "how many documents of the seed the server can never index, since what it renders of their stored state is not their latest version's text: the waits for the block index and for the reference forms, which settle together, end at that count")
 	fs.StringVar(&f.only, "only", "", "wait, bounded by -timeout, for this one boot work entry alone and do nothing else: meaning_vectors, the meaning-vector fill, partitions and graphs; or vectors, the block index, the search windows and each window's vector")
 }
 
@@ -322,7 +322,7 @@ func (f seedFinisher) waitBootWork(ctx context.Context, db pgSession) error {
 
 // never is how much of a work the server owes for good.
 func (f seedFinisher) never(work string) int64 {
-	if work == seedFinishDocuments {
+	if work == seedFinishDocuments || work == seedFinishRefForms {
 		return f.unindexed
 	}
 	return 0
@@ -331,7 +331,7 @@ func (f seedFinisher) never(work string) int64 {
 func (f seedFinisher) waitWork(ctx context.Context, db pgSession, work bootwork.Work) error {
 	past := f.never(work.Name)
 	if past > 0 {
-		f.lg.Printf("%s: %d documents are never indexed (-unindexed-documents), so the wait ends at %d", work.Name, past, past)
+		f.lg.Printf("%s: %d documents are never settled (-unindexed-documents), so the wait ends at %d", work.Name, past, past)
 	}
 	return f.waitOwed(ctx, func(ctx context.Context) (int64, error) {
 		n, err := work.Owed(ctx, db)
@@ -348,7 +348,10 @@ var seedFinishOnly = map[string]func(context.Context, pgSession) error{
 	seedFinishVectors: nil,
 }
 
-const seedFinishDocuments = "block_index_documents"
+const (
+	seedFinishDocuments = "block_index_documents"
+	seedFinishRefForms  = "refs_forms_owed"
+)
 
 var seedFinishVectorWorks = []string{seedFinishDocuments, "comment_block_index", "message_block_index", "ask_block_index",
 	"document_windows", "comment_windows", "message_windows", "ask_windows"}

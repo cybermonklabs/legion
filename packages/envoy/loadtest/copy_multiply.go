@@ -875,15 +875,23 @@ func (mp *copyMultiplier) shiftTimes(ctx context.Context) error {
 		var sets []string
 		for _, c := range mp.meta[table].Columns {
 			if c.TimeTZ && !c.Generated {
-				sets = append(sets, fmt.Sprintf("%s = %s + make_interval(secs => $1)", quoteIdent(c.Name), quoteIdent(c.Name)))
+				set := fmt.Sprintf("%[1]s + make_interval(secs => $1)", quoteIdent(c.Name))
+				if rule.OwnTimes {
+					set = fmt.Sprintf("case when %[1]s > $2 then %[1]s else %[2]s end", quoteIdent(c.Name), set)
+				}
+				sets = append(sets, quoteIdent(c.Name)+" = "+set)
 			}
 		}
 		if len(sets) == 0 {
 			continue
 		}
+		args := []any{shift}
+		if rule.OwnTimes {
+			args = append(args, mp.rec.Clone.RecoveryPoint)
+		}
 		if _, err := mp.runStep(ctx, copyStepShift, table, 0, func(tx pgx.Tx) error {
 			if shift >= 1 || shift <= -1 {
-				return shiftTableTimes(ctx, tx, table, sets, shift)
+				return shiftTableTimes(ctx, tx, table, sets, args)
 			}
 			return nil
 		}); err != nil {
@@ -893,7 +901,7 @@ func (mp *copyMultiplier) shiftTimes(ctx context.Context) error {
 	return nil
 }
 
-func shiftTableTimes(ctx context.Context, tx pgx.Tx, table string, sets []string, shift float64) error {
+func shiftTableTimes(ctx context.Context, tx pgx.Tx, table string, sets []string, args []any) error {
 	type userTrigger struct {
 		Name, Enabled string
 	}
@@ -906,7 +914,7 @@ func shiftTableTimes(ctx context.Context, tx pgx.Tx, table string, sets []string
 		return fmt.Errorf("read the triggers of %s: %w", table, err)
 	}
 	if len(triggers) == 0 {
-		if _, err := tx.Exec(ctx, fmt.Sprintf("update %s set %s", quoteIdent(table), strings.Join(sets, ", ")), shift); err != nil {
+		if _, err := tx.Exec(ctx, fmt.Sprintf("update %s set %s", quoteIdent(table), strings.Join(sets, ", ")), args...); err != nil {
 			return fmt.Errorf("shift times of %s: %w", table, err)
 		}
 		return nil
@@ -916,7 +924,7 @@ func shiftTableTimes(ctx context.Context, tx pgx.Tx, table string, sets []string
 	for _, trigger := range triggers {
 		batch.Queue(fmt.Sprintf("alter table %s disable trigger %s", ident, quoteIdent(trigger.Name)))
 	}
-	batch.Queue(fmt.Sprintf("update %s set %s", quoteIdent(table), strings.Join(sets, ", ")), shift)
+	batch.Queue(fmt.Sprintf("update %s set %s", quoteIdent(table), strings.Join(sets, ", ")), args...)
 	for _, trigger := range triggers {
 		mode := "enable"
 		if trigger.Enabled == "A" {
