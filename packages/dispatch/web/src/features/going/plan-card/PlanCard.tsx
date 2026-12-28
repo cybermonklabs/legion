@@ -74,6 +74,8 @@ export interface RunModel {
 
 export const PLAN_TICK_ATTRIBUTE = "data-plan-tick";
 
+const LEFT_OUT = /^Left out:/u;
+
 const ISSUE_KEY = new RegExp(`\\b(${issueKeyPattern})\\b`, "gu");
 
 function IssueKey({ issue }: { readonly issue: string }): ReactNode {
@@ -349,7 +351,9 @@ function PlanList({
       ? "Plan"
       : model.phase === "rejected"
         ? "Plan · rejected"
-        : "Plan · approved";
+        : model.undo === undefined
+          ? "Plan · approved"
+          : "Plan · undone";
   return (
     <section
       aria-label="Plan"
@@ -455,9 +459,18 @@ export function RunView({
         <ul className={`flex flex-col gap-1 text-sm ${textSecondaryOnSurface}`}>
           {model.steps.map((step, at) => (
             <li className="flex min-w-0 items-start gap-2" key={at}>
-              <span className={`inline-flex h-5 shrink-0 items-center ${successText}`}>
-                <MarkIcon kind="done" />
-              </span>
+              {LEFT_OUT.test(step) ? (
+                <span
+                  aria-hidden="true"
+                  className={`inline-flex h-5 w-3.5 shrink-0 items-center justify-center ${textMutedOnSurface}`}
+                >
+                  –
+                </span>
+              ) : (
+                <span className={`inline-flex h-5 shrink-0 items-center ${successText}`}>
+                  <MarkIcon kind="done" />
+                </span>
+              )}
               <span className="min-w-0 break-words">
                 <StepLabel label={step} />
               </span>
