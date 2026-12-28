@@ -7,7 +7,6 @@ const words = /HOST-RECORDS-(?:[A-Za-z0-9]+-)+?[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0
 export class PiModelDoor {
   readonly url: string;
   readonly unsaved: Json[] = [];
-  private readonly runs: string[] = [];
   private readonly saved = new Set<string>();
   constructor(
     readonly model: Model,
@@ -27,10 +26,10 @@ export class PiModelDoor {
     this.url = `http://${advertise}:${server.port}`;
   }
   command(mark: string, then = ""): string {
-    return `!curl -fsS ${this.url}/shell/${mark}${then}`;
+    return `!${this.model.command(mark)}${then}`;
   }
   ran(mark: string): number {
-    return this.runs.filter((run) => run === mark).length;
+    return this.model.ran(mark);
   }
   requests(marker: string): Json[] {
     return this.model.requests.filter((request) =>
@@ -39,13 +38,6 @@ export class PiModelDoor {
   }
   private async answer(request: Request): Promise<Response> {
     const { pathname, search } = new URL(request.url);
-    const shell = /^\/shell\/([0-9a-f-]{36})$/.exec(pathname);
-    if (shell) {
-      this.runs.push(shell[1]!);
-      record(this.evidence, { kind: "shell-run", at: Date.now(), mark: shell[1] });
-      await this.model.held.get(shell[1]!)?.promise;
-      return new Response("HOST-RECORDS-SHELL-RAN\n");
-    }
     if (request.method !== "POST") return new Response("Not a Messages request", { status: 404 });
     const body = await request.text();
     if (pathname.endsWith("/messages")) {
