@@ -5,9 +5,10 @@ image's entrypoint runs, /usr/local/bin/nats-server, from the image's layers, ru
 and holds the server's announced version and git commit to the release that
 packages/envoy/go.mod, packages/envoy/infra/go.mod and packages/daemon/go.mod link: the commit that
 their replace of nats-server names or, where none of them has one, the commit of the NATS release
-they require (NATS_SERVER_RELEASE_COMMITS of bazel/go/nats_server_stamp.bzl). The image keeps the
-base's entrypoint, command, user, environment and ports, so the hub's chart and the tests that
-start the stock image run it the same way.
+they require (NATS_SERVER_RELEASE_COMMITS of bazel/go/nats_server_stamp.bzl). It also holds
+testnats.HubImage to the digest of the index that this tree builds for main to publish
+(//bazel/images/nats-hub:index). The image keeps the base's entrypoint, command, user, environment
+and ports, so the hub's chart and the tests that start the stock image run it the same way.
 """
 
 import json
@@ -26,6 +27,7 @@ SERVER_PATH = "usr/local/bin/nats-server"
 MODULE = "github.com/nats-io/nats-server/v2"
 GO_MODS = ["packages/envoy/go.mod", "packages/envoy/infra/go.mod", "packages/daemon/go.mod"]
 STAMP_FILE = "bazel/go/nats_server_stamp.bzl"
+HUB_IMAGE_FILE = "packages/envoy/internal/testnats/nats.go"
 RUN_FIELDS = ["Entrypoint", "Cmd", "User", "WorkingDir", "Env", "ExposedPorts", "Volumes", "StopSignal"]
 
 
@@ -223,6 +225,16 @@ class NatsHubImageTest(unittest.TestCase):
             self.commit[:7],
             f"/{SERVER_PATH} of the image announces git commit {varz.get('git_commit')!r}; the go.mod files link "
             f"{MODULE} at {self.commit}",
+        )
+
+    def test_hub_image_names_the_index_this_tree_builds(self):
+        with open(runfile_of_main(HUB_IMAGE_FILE), encoding="utf-8") as f:
+            [named] = re.findall(r'^const HubImage = "(.+)"$', f.read(), re.MULTILINE)
+        [index] = Layout.json_file(os.path.join(runfile("NATS_HUB_INDEX"), "index.json"))["manifests"]
+        self.assertEqual(
+            named.partition("@")[2],
+            index["digest"],
+            f"HubImage of {HUB_IMAGE_FILE} is {named}, and //bazel/images/nats-hub:index is {index['digest']}: name that digest",
         )
 
     def test_the_image_runs_as_the_stock_image_runs(self):
