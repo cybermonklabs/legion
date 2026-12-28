@@ -611,17 +611,11 @@ var (
 	RouteChanged             = both("ROUTE_CHANGED", http.StatusConflict)
 	RouteInvalid             = both("ROUTE_INVALID", http.StatusBadRequest)
 	SearchCoverageFoldBehind = both("SEARCH_COVERAGE_FOLD_BEHIND", http.StatusServiceUnavailable)
-	SearchCoverageNotFilled  = both("SEARCH_COVERAGE_NOT_FILLED", http.StatusServiceUnavailable)
 	SearchCoverageTimeout    = both("SEARCH_COVERAGE_TIMEOUT", http.StatusServiceUnavailable)
 	SearchBusy               = both("SEARCH_BUSY", http.StatusServiceUnavailable)
-	// SearchItemsNotFilled refuses a search of the present before its search statements when
-	// searchItemsReady finds the search_items fill unfinished or its record missing. The search
-	// reads around indexes still being built (prepareSearchOfThePresent). A search at a past
-	// time reads none of this table and is never refused with it.
-	SearchItemsNotFilled = both("SEARCH_ITEMS_NOT_FILLED", http.StatusServiceUnavailable)
-	SearchTimeout        = both("SEARCH_TIMEOUT", http.StatusServiceUnavailable)
-	SessionIDInput       = both("SESSION_ID_INPUT", http.StatusBadRequest)
-	SessionRequired      = both("SESSION_REQUIRED", http.StatusBadRequest)
+	SearchTimeout            = both("SEARCH_TIMEOUT", http.StatusServiceUnavailable)
+	SessionIDInput           = both("SESSION_ID_INPUT", http.StatusBadRequest)
+	SessionRequired          = both("SESSION_REQUIRED", http.StatusBadRequest)
 	// SessionScope refuses a caller whose credential proved one session a write addressed to
 	// another session's own rows.
 	SessionScope    = both("SESSION_SCOPE", http.StatusForbidden)

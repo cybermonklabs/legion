@@ -104,8 +104,12 @@ const nextEditNoticeDue = `
 	select ceil(extract(epoch from min(due_at) - now()) * 1000000)::bigint
 	from document_edit_notices`
 
-func (s *Service) RunEditNotices(ctx context.Context, leases duty.Leases, wake <-chan struct{}) {
-	s.runEditNotices(ctx, leases, wake, editNoticeSweepSchedule)
+func (s *Service) RunEditNotices(ctx context.Context, leases duty.Leases, wake <-chan struct{}, interval time.Duration) {
+	schedule := editNoticeSweepSchedule
+	if interval != 0 {
+		schedule.minGap = interval
+	}
+	s.runEditNotices(ctx, leases, wake, schedule)
 }
 
 func (s *Service) runEditNotices(ctx context.Context, leases duty.Leases, wake <-chan struct{}, schedule editNoticeSchedule) {
