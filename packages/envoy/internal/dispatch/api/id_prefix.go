@@ -36,7 +36,7 @@ func writeAmbiguousID(w http.ResponseWriter, r *http.Request, ambiguous *refs.Er
 }
 
 func (route apiRoute) answersAmbiguousID() bool {
-	if route.IDs != nil && route.IDs.resolves() {
+	if route.IDs != nil && resolves(*route.IDs) {
 		return true
 	}
 	return slices.ContainsFunc(route.Refusals, func(refusal apicode.Refusal) bool {
@@ -144,7 +144,7 @@ func (s *server) resolveStepPrefixes(ctx context.Context, q queryer, caller rule
 	if route.IDs == nil {
 		return true, nil
 	}
-	names := patternWildcards(route.Pattern)
+	names := PatternWildcards(route.Pattern)
 	resolved := make(stepPath, len(names))
 	for _, name := range names {
 		resolved[name] = step.path.PathValue(name)

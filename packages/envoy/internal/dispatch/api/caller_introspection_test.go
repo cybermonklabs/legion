@@ -162,7 +162,7 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 			if got := fmt.Sprint(codes["READ_ONLY_TOKEN"]); got != "403" {
 				t.Errorf("%s lists READ_ONLY_TOKEN at %s, want 403", name, got)
 			}
-			for _, callerCode := range callerCodes {
+			for _, callerCode := range CallerCodes() {
 				if _, exists := codes[callerCode.Name()]; exists == public {
 					t.Errorf("%s lists %s: %t, want %t", name, callerCode.Name(), exists, !public)
 				}
@@ -170,9 +170,9 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 		}
 		documentCodes := operation("/api/v2/openapi").RefusalCodes
 		holds(introspectionDocument, documentCodes, true)
-		readCodes := openAPIOperationCodes(read)
+		readCodes := RefusalCodes(mountedPolicy(read), routeFactsOf(read, false))
 		holds(introspectionRead, readCodes, false)
-		checked := openAPIOperationCodes(check)
+		checked := RefusalCodes(mountedPolicy(check), routeFactsOf(check, false))
 		holds(introspectionCheck, checked, false)
 		for _, code := range []apicode.Code{apicode.SignInRequired, apicode.KeyReused, apicode.KeyInFlight, apicode.KeyInvalid, apicode.KeyCommitted, apicode.AnswerNotKept} {
 			if _, exists := checked[code.Name()]; exists {

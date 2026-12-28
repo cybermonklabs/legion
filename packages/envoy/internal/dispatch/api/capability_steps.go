@@ -288,29 +288,29 @@ func cliBindingSteps(routes []apiRoute, command string, arguments map[string]any
 		return nil, []capabilityGapAnswer{noDeclarationGap(command, command+" is a read, which no step of a capability check judges")}, true
 	}
 	path, values, query, body := taken.route.Pattern, stepPath{}, url.Values{}, map[string]any{}
-	place := func(input cliInput, value any) {
+	place := func(input CLIInput, value any) {
 		text, isText := value.(string)
 		if !isText {
 			text = fmt.Sprint(value)
 		}
 		switch input.In {
-		case partPath:
+		case PartPath:
 			values[input.Name] = text
 			path = strings.ReplaceAll(path, "{"+input.Name+"}", url.PathEscape(text))
-		case partQuery:
+		case PartQuery:
 			query.Set(input.Name, text)
-		case partBody:
+		case PartBody:
 			body[input.Name] = value
 		}
 	}
 	for _, fixed := range taken.Fixed {
-		place(fixed.cliInput, fixed.Value)
+		place(fixed.CLIInput, fixed.Value)
 	}
 	bound := map[string]bool{}
 	for _, bind := range taken.Bind {
 		if value, named := arguments[bind.Name]; named {
 			bound[bind.Name] = true
-			place(bind.cliInput, value)
+			place(bind.CLIInput, value)
 		}
 	}
 	var gaps []capabilityGapAnswer
@@ -319,7 +319,7 @@ func cliBindingSteps(routes []apiRoute, command string, arguments map[string]any
 			gaps = append(gaps, inputNotDeclaredGap(name))
 		}
 	}
-	for _, wildcard := range patternWildcards(taken.route.Pattern) {
+	for _, wildcard := range PatternWildcards(taken.route.Pattern) {
 		if _, filled := values[wildcard]; !filled {
 			return nil, append(gaps, routeNotChosenGap(command+" takes "+taken.route.Method+" "+taken.route.Pattern+", and no argument fills {"+wildcard+"}")), true
 		}

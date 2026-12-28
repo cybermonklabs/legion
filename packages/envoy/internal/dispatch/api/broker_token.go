@@ -46,18 +46,11 @@ func hasDispatchJudgeShape(credential *model.Credential) bool {
 		credential.ProjectScope == ciphertoken.ProjectScopeNone && len(credential.Projects) == 0
 }
 
-func servesDispatchJudge(name, method string, path pathValues) bool {
-	if method != http.MethodGet {
+func (admission *JudgeAdmission) admits(method string, path pathValues) bool {
+	if admission == nil || method != http.MethodGet {
 		return false
 	}
-	switch name {
-	case "GET /api/v1/issues/{key}", "GET /api/v1/asks/{id}":
-		return true
-	case "GET /api/v1/issues/{key}/artifacts/{slug}/text":
-		return path.PathValue("slug") == "spec"
-	default:
-		return false
-	}
+	return admission.Slug == "" || path.PathValue("slug") == admission.Slug
 }
 
 type brokerSocketKeptKey struct{}
