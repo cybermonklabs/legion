@@ -2,9 +2,9 @@
  *  shell reads there, or refuses the command by name. Each row plants scripts in a tree of its own,
  *  laid out as the checkout is, and reads what the scan read and refused.
  *
- *  The scan helper prepends a shebang to each plant, so expected refusal locations include that
- *  extra line. A plant marked `run` is executable, which the scan reads as a script that runs;
- *  any other is a library, whose caller is whichever script sources it. The scan
+ *  The scan helper prepends one line to each plant, so expected refusal locations include it: `#!`
+ *  for a plant marked `run`, which the scan reads as a script that runs, and a comment for any
+ *  other, which is a library, whose caller is whichever script sources it. The scan
  *  is given only the plants marked `run` or `scanned`, so a library is read only where a source
  *  reaches it: given every plant, a row would count a library as read that no source reached.
  */
@@ -55,9 +55,8 @@ function scan(plants: readonly Plant[], assumptions: ScanAssumptions = {}): Scan
   for (const { path, text, run } of plants) {
     const file = join(tree, path);
     mkdirSync(dirname(file), { recursive: true });
-    writeFileSync(file, `#!/usr/bin/env bash\n${text}\n${controlPlantMark}\n`, {
-      mode: run === true ? 0o755 : 0o644,
-    });
+    const first = run === true ? "#!/usr/bin/env bash" : "# shellcheck shell=bash";
+    writeFileSync(file, `${first}\n${text}\n${controlPlantMark}\n`, { mode: 0o755 });
   }
   const scripts = plants
     .filter(({ run, scanned }) => run === true || scanned === true)
@@ -664,6 +663,12 @@ describe("every shape that hides a source from a line reader is read or refused"
     ]);
     expect(found.refused).toEqual([]);
     expect(found.read).toContain("scripts/e2e/lib/demo.sh");
+    const afterDashes = scan([
+      entry(bindRoot, `trap -- '. "$root/scripts/e2e/lib/demo.sh"' EXIT`),
+      library("scripts/e2e/lib/demo.sh"),
+    ]);
+    expect(afterDashes.refused).toEqual([]);
+    expect(afterDashes.read).toContain("scripts/e2e/lib/demo.sh");
     const rebound = scan([
       entry(
         bindRoot,
@@ -993,6 +998,7 @@ describe("the parser", () => {
         env: {
           ...process.env,
           LEGION_TEST_SHELLTREE: declared(dir),
+          FORCE_COLOR: undefined,
           PATH: bin,
           TMPDIR: dir,
           TEST_SRCDIR: dir,
@@ -1054,11 +1060,21 @@ describe("the parser", () => {
   });
 
   test.each([
-    ["none", "", 0],
-    ["two, the last with no newline", '{"tree":{"Type":"File"}}\\n{"tree":{"Type":"File"}}', 2],
+    ["none", "", "0 of 1 texts"],
+    ["two", '{"tree":{"Type":"File"}}\\n{"tree":{"Type":"File"}}\\n', "2 of 1 texts"],
+    [
+      "one cut short",
+      '{"tree":{"Type":"Fi',
+      "0 of 1 texts, and its output ends inside another answer",
+    ],
+    [
+      "one, and another cut short",
+      '{"tree":{"Type":"File"}}\\n{"tree":{"Type":"Fi',
+      "1 of 1 texts, and its output ends inside another answer",
+    ],
   ])(
     "a parser that answers one text with %s fails the scan, naming both counts",
-    (_name, answers, count) => {
+    (_name, answers, counts) => {
       const { run } = scanWith((dir) => {
         const standIn = join(dir, "bin", "shelltree");
         writeFileSync(standIn, `#!/bin/sh\n/bin/cat >/dev/null\nprintf '${answers}'\n`, {
@@ -1068,9 +1084,24 @@ describe("the parser", () => {
       }, 'parseShellText("counted", "echo hi"); console.log("parsed");');
       expect(run.status).not.toBe(0);
       expect(run.stdout).toBe("");
-      expect(run.stderr).toContain(`shelltree answered ${count} of 1 texts`);
+      expect(run.stderr).toMatch(new RegExp(`shelltree answered ${counts}$`, "m"));
     }
   );
+
+  test("a parser that answers right and then fails ends the scan with its exit and its words", () => {
+    const { run } = scanWith((dir) => {
+      const standIn = join(dir, "bin", "shelltree");
+      writeFileSync(
+        standIn,
+        `#!/bin/sh\n/bin/cat >/dev/null\necho '{"tree":{"Type":"File"}}'\necho broken >&2\nexit 3\n`,
+        { mode: 0o755 }
+      );
+      return standIn;
+    }, 'parseShellText("failed", "echo hi"); console.log("parsed");');
+    expect(run.status).not.toBe(0);
+    expect(run.stdout).toBe("");
+    expect(run.stderr).toMatch(/shelltree answered 1 of 1 texts, and ended with exit 3: broken$/m);
+  });
 
   test("a LEGION_TEST_SHELLTREE that names no executable file fails the scan, naming the variable", () => {
     for (const kind of ["missing", "directory", "not-executable"]) {
@@ -1093,7 +1124,7 @@ describe("the parser", () => {
 test("control: a sourced path that is a link to a library is read", () => {
   const tree = trees();
   mkdirSync(join(tree, "scripts", "e2e", "lib"), { recursive: true });
-  writeFileSync(join(tree, "scripts/e2e/lib/demo.sh"), "#!/usr/bin/env bash\n: a library\n");
+  writeFileSync(join(tree, "scripts/e2e/lib/demo.sh"), "# shellcheck shell=bash\n: a library\n");
   symlinkSync("demo.sh", join(tree, "scripts/e2e/lib/link.sh"));
   const script = join(tree, "scripts/e2e/entry.sh");
   writeFileSync(script, `#!/usr/bin/env bash\n${bindRoot}\n. "$root/scripts/e2e/lib/link.sh"\n`, {
