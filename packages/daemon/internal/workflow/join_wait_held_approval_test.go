@@ -331,3 +331,26 @@ func answerTheGate(t *testing.T, f *attestationFixture, pr record.PullRequest) r
 	}
 	return tasksOf(t, f.pool, f.engine, f.issue.Key)["m"]
 }
+
+func TestAGateWaitDismissalClearsTheApprovalAtOnce(t *testing.T) {
+	t.Parallel()
+	// The held and dismissed-at-the-gate rows are left out: a GitHub review does not decide a round (spec R27, INFRA-3570).
+	for _, variant := range []string{"dismissed before the report"} {
+		t.Run(variant, func(t *testing.T) {
+			t.Parallel()
+			f, apply, pr, approval := gateWait(t)
+			dismissal := approval
+			dismissal.State = "dismissed"
+			if variant == "dismissed before the report" {
+				apply("dismiss-3", dismissal)
+			}
+			reportAtTheGate(t, f, apply, pr)
+			m := answerTheGate(t, f, pr)
+			decision := joinWaitDecision(reviewerRowOf(t, f.pool, f.issue.Key, "m"))
+			t.Logf("end: M state %s, place %+v, wait %q; row decision %s", m.State, m.Place, m.StepWait, decision)
+			if decision != "none" || m.Place != stepPlace(2) {
+				t.Errorf("M stands at %+v with row decision %s; want it at its reviewer's step with no decision", m.Place, decision)
+			}
+		})
+	}
+}

@@ -23,6 +23,143 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
+// If this test fails because it is brittle, delete it.
+func TestRigWorld(t *testing.T) {
+	t.Parallel()
+	request, answer := rigWorldFiles(t)
+	if request != "" {
+		writeRigWorldAnswer(t, answer, rigWorld(t, readRigWorldRequest(t, request)))
+		return
+	}
+
+	t.Run("the task", func(t *testing.T) {
+		const marker = "rig-marker-line-5d1e: the planted line of this task's text."
+		world := rigOwnWorld()
+		world.Plan = &rigWorldPlan{Task: "rig-marker-7f3", Steps: []string{"implementer", "reviewer"}, Text: "Build the rig's widget.\n" + marker}
+		world.Role = string(claim.RoleImplementer)
+		start := rigOneStart(t, rigWorld(t, world), claim.RoleImplementer)
+		for _, want := range []string{" Task: rig-marker-7f3.", marker, world.Workspace} {
+			if !strings.Contains(start, want) {
+				t.Errorf("the implementer's start = %q, want it to hold %q", start, want)
+			}
+		}
+	})
+
+	t.Run("the reports", func(t *testing.T) {
+		world := rigOwnWorld()
+		world.Plan = &rigWorldPlan{Task: "rig-reports", Steps: []string{"implementer", "reviewer"}, Text: "Build the rig's widget."}
+		world.Earlier = []rigWorldStep{{Role: string(claim.RoleImplementer), HandoffRecord: "rig-implement-record", HandoffVersion: 3, Commit: rigWorldHead}}
+		world.Role = string(claim.RoleReviewer)
+		const want = " Step 1 (implementer) reported: implement version 3."
+		if start := rigOneStart(t, rigWorld(t, world), claim.RoleReviewer); !strings.Contains(start, want) {
+			t.Errorf("the reviewer's start = %q, want it to hold %q", start, want)
+		}
+	})
+
+	// The row of the reviewer's approval is left out: a GitHub review does not decide a round (spec R27, INFRA-3570).
+	t.Run("the owner", func(t *testing.T) {
+		world := rigOwnWorld()
+		backlog := "LEGION-2"
+		world.Issues = append(world.Issues, rigWorldIssue{Key: backlog, Title: "The rig's child", Parent: &world.Subject, Tree: world.Subject, Status: "backlog"})
+		world.PullRequest = nil
+		world.Moment, world.Role = "owner", string(claim.RoleArchitect)
+		got := rigWorld(t, world)
+		if start := rigOneStart(t, got, claim.RoleArchitect); !strings.Contains(start, world.Subject) {
+			t.Errorf("the architect's start = %q, want a task naming %s", start, world.Subject)
+		}
+		notice := rigOneCatchUp(t, got)
+		var keys []string
+		for _, issue := range notice.CatchUp.Issues {
+			keys = append(keys, issue.Key)
+		}
+		if !slices.Contains(keys, world.Subject) || !slices.Contains(keys, backlog) {
+			t.Errorf("the catch-up names %v, want the root %s and its backlog child %s", keys, world.Subject, backlog)
+		}
+	})
+
+	t.Run("the owner's generation", func(t *testing.T) {
+		world := rigOwnWorld()
+		world.PullRequest = nil
+		world.Moment, world.Role = "owner", string(claim.RoleArchitect)
+		generation := uint64(2)
+		world.Generation = &generation
+		notice := rigOneCatchUp(t, rigWorld(t, world))
+		if notice.CatchUp.Generation != generation {
+			t.Errorf("the catch-up's generation = %d, want %d", notice.CatchUp.Generation, generation)
+		}
+		if want := fmt.Sprintf("generation %d", generation); !strings.Contains(notice.Reason, want) {
+			t.Errorf("the catch-up's reason = %q, want it to name %q", notice.Reason, want)
+		}
+	})
+
+	t.Run("one owner request composes identical catch-up payloads", func(t *testing.T) {
+		world := rigOwnWorld()
+		world.PullRequest = nil
+		world.Moment, world.Role = "owner", string(claim.RoleArchitect)
+		generation := uint64(3)
+		world.Generation = &generation
+		first, second := rigWorld(t, world), rigWorld(t, world)
+		left, right := rigCatchUpPayload(t, first), rigCatchUpPayload(t, second)
+		if !bytes.Equal(left, right) {
+			t.Fatalf("one owner request composed different catch-ups:\n%s\n%s", left, right)
+		}
+		if notice := rigOneCatchUp(t, first); notice.CatchUp.Generation != generation {
+			t.Fatalf("the identical catch-ups state generation %d, want %d", notice.CatchUp.Generation, generation)
+		}
+	})
+
+	t.Run("the owner's recorded gates", func(t *testing.T) {
+		for _, tc := range []struct {
+			name  string
+			gates []record.CatchUpGate
+		}{
+			{"unregistered spec before criteria", []record.CatchUpGate{
+				{Step: record.DesignStepSpec, Gated: true, Unregistered: true, Open: false},
+				{Step: record.DesignStepCriteria, Gated: true, Unregistered: true, Open: false},
+			}},
+			{"unregistered criteria before spec", []record.CatchUpGate{
+				{Step: record.DesignStepCriteria, Gated: true, Unregistered: true, Open: false},
+				{Step: record.DesignStepSpec, Gated: true, Unregistered: true, Open: false},
+			}},
+			{"criteria beside spec", []record.CatchUpGate{
+				{Step: record.DesignStepSpec, Gated: true, Artifact: "rig-spec", Version: 2, Approved: 2, Open: true},
+				{Step: record.DesignStepCriteria, Gated: true, Artifact: "rig-criteria", Version: 4, Open: false},
+			}},
+			{"an earlier approved version", []record.CatchUpGate{
+				{Step: record.DesignStepSpec, Gated: true, Artifact: "rig-spec", Version: 4, Approved: 2, Open: false},
+			}},
+			{"an approved basis", []record.CatchUpGate{
+				{Step: record.DesignStepSpec, Gated: true, Artifact: "rig-spec", Version: 2, Open: true,
+					Basis: &record.CatchUpBasis{Issue: "LEGION-9", Artifact: "rig-ancestor", Version: 3,
+						Approver: "user:rig", ApprovedAt: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)}},
+			}},
+			{"a pending basis", []record.CatchUpGate{
+				{Step: record.DesignStepSpec, Gated: true, Artifact: "rig-spec", Version: 4, Approved: 2, Open: false, Pending: true,
+					Basis: &record.CatchUpBasis{Issue: "LEGION-9", Artifact: "rig-ancestor", Version: 3, Ask: "rig-ask"}},
+			}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				world := rigOwnWorld()
+				world.Gates = tc.gates
+				world.PullRequest = nil
+				world.Moment, world.Role = "owner", string(claim.RoleArchitect)
+				got := rigOneCatchUp(t, rigWorld(t, world)).CatchUp.Gates
+				actual, err := json.Marshal(got)
+				if err != nil {
+					t.Fatal(err)
+				}
+				want, err := json.Marshal(tc.gates)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !bytes.Equal(actual, want) {
+					t.Fatalf("the catch-up's gates = %s, want %s", actual, want)
+				}
+			})
+		}
+	})
+}
+
 const rigWorldHead = "5d1e5d1e5d1e5d1e5d1e5d1e5d1e5d1e5d1e5d1e"
 
 func rigOwnWorld() rigWorldRequest {
