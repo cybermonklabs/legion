@@ -362,7 +362,7 @@ func ServeHub() error {
 	if err != nil {
 		return fmt.Errorf("the hub's address %q: %w", address, err)
 	}
-	opts, err := serverOptions(filepath.Join(dir, "nats.conf"), []string{"-js"}, filepath.Join(dir, "store"), host, nil)
+	opts, err := serverOptions(filepath.Join(dir, "nats.conf"), []string{"-js"}, filepath.Join(dir, "store"), host)
 	if err != nil {
 		return fmt.Errorf("read the hub's configuration: %w", err)
 	}
