@@ -31,10 +31,12 @@ compare() {
 }
 
 list_checkers '@@SDK_VET@@' "$tmp/cmd-vet"
-printf '%s\n' pggatewalk barriercensus > "$tmp/legion-rules"
+list_checkers '@@CODE_RULES@@' "$tmp/cmd-code-rules"
+printf '%s\n' testmainrun pggatewalk barriercensus > "$tmp/legion-rules"
 sort "$tmp/cmd-vet" "$tmp/legion-rules" > "$tmp/common"
+sort "$tmp/common" "$tmp/cmd-code-rules" > "$tmp/full"
 
 status=0
 compare '@@NOGO_RACE@@' "$tmp/common" || status=1
-compare '@@NOGO@@' "$tmp/common" || status=1
+compare '@@NOGO@@' "$tmp/full" || status=1
 exit "$status"

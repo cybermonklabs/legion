@@ -11,7 +11,15 @@ load("//bazel/go:gofmt.bzl", "daemon_source_checks")
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/go:vet.bzl", "vet_module", "vet_tag_files", "vet_targets")
 load("//packages/envoy:source_checks.bzl", "envoy_source_checks")
+<<<<<<< b53923a521d6c9d8d8dc287b1eeb5b54ace4350b
+<<<<<<< refs/keep/prep35
 load("//packages/envoy/internal/lint/testsleep:defs.bzl", SLEEP_LIST = "LIST")
+=======
+load("//packages/envoy/internal/lint/testsleep:defs.bzl", "go_sleep_test", SLEEP_LIST = "LIST")
+>>>>>>> refs/keep/g13
+=======
+load("//packages/envoy/internal/lint/testsleep:defs.bzl", "go_sleep_test", SLEEP_LIST = "LIST")
+>>>>>>> refs/keep/mainnow
 load("//packages/test-fixtures/sleep-rule:sleep_rule.bzl", "sleep_rule_test")
 load("//tools:source_checks.bzl", "tools_source_checks")
 
@@ -54,6 +62,16 @@ def all_files(include_sleep_rule = True, exclude = []):
             ),
             visibility = ["//:__pkg__"],
         )
+<<<<<<< b53923a521d6c9d8d8dc287b1eeb5b54ace4350b
+<<<<<<< refs/keep/prep35
+=======
+    if not native.existing_rule("go_sleep_test"):
+        go_sleep_test()
+>>>>>>> refs/keep/g13
+=======
+    if not native.existing_rule("go_sleep_test"):
+        go_sleep_test()
+>>>>>>> refs/keep/mainnow
     if not native.existing_rule("go_files"):
         native.filegroup(
             name = "go_files",
@@ -77,12 +95,15 @@ def all_files(include_sleep_rule = True, exclude = []):
             srcs = native.glob([SLEEP_LIST], allow_empty = True),
             visibility = ["//visibility:public"],
         )
+<<<<<<< refs/keep/prep35
     if not native.existing_rule("architecture_files"):
         native.filegroup(
             name = "architecture_files",
             srcs = native.glob(["**/ARCHITECTURE.md"], allow_empty = True),
             visibility = ["//:__pkg__"],
         )
+=======
+>>>>>>> refs/keep/g13
     if include_sleep_rule and not native.existing_rule("sleep_rule"):
         sleep_rule_test()
     daemon_source_checks()

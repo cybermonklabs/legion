@@ -7,6 +7,7 @@ routed to it arrive in its conversation, and its `dispatch` tool runs the `dispa
 the session.
 It ships the Dispatch skills.
 
+<<<<<<< refs/keep/prep35
 ## Envoy tool approvals
 
 `envoy_whoami` reads the current session's identity locally. The plugin marks it read-only.
@@ -38,6 +39,8 @@ identity checks under ordinary sandboxed operation, set `approval_mode = "prompt
 
 ## Dispatch tool
 
+=======
+>>>>>>> refs/keep/g13
 The tool runs only the explicitly allowed Dispatch subcommands and requires Codex to name the calling thread in `_meta.threadId`.
 Envoy tools on the shared app server also require `_meta.threadId`, not alternate turn metadata.
 Unknown commands, `proxy`, `login`, `api --method` and `result --project` are refused before a child starts.
@@ -51,8 +54,11 @@ Ordinary commands can still start these fixed helpers, with no argv, working dir
 - A `!` token command from the account's own envoy.json, under `/bin/sh` in that file's directory.
   A checkout's `!` token is refused.
 
+<<<<<<< refs/keep/prep35
 ## Installation and session registration
 
+=======
+>>>>>>> refs/keep/g13
 Trust the plugin's hooks when Codex asks.
 Outside a registered pod, Envoy and Dispatch use the thread's own id after its first prompt.
 Each shared thread gets its own messages, leaves the Agents page when Codex unloads it, and reappears under the same id when resumed.

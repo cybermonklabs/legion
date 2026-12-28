@@ -1157,6 +1157,7 @@ func (s *server) background() Background {
 		EventHorizon:              s.horizon,
 		RunCheckStates:            s.runCheckStates,
 		PostSystemMessage:         s.postSystemMessage,
+		QueueSystemComment:        s.queueSystemComment,
 		RelayIntent:               s.relayIntent,
 		TimeAuth:                  s.timeAuth,
 		RunGitHubSnippetEvictions: s.runGitHubSnippetEvictions,
@@ -1203,6 +1204,13 @@ type Background struct {
 	// head, or at a head an open pull request has left.
 	RunCheckStates    func(ctx context.Context, leases duty.Leases, wake <-chan struct{})
 	PostSystemMessage func(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error)
+	// QueueSystemComment locks the issue or the document of comment and queues comment there,
+	// written by actor, a system actor of Dispatch's own, in tx, a transaction that the caller
+	// opened (queueSystemComment). The caller commits tx through the model.CommitComment it
+	// answers. It takes a closed issue, and answers model.ErrCommentDocumentDeleted for a deleted
+	// document. Dispatch's outbox says with it that no session took an event's copy for a role
+	// (outbox.Deps.QueueSystemComment).
+	QueueSystemComment func(ctx context.Context, tx pgx.Tx, actor model.Actor, comment model.SystemComment) (model.CommitComment, error)
 	// RelayIntent relays one delivery intent (model.DeliveryIntent) that a write of this API
 	// committed: it sends the intent's post to its addressee through the Envoy listener, and
 	// settles the intent and its attempt on the answer in a transaction whose last statement before

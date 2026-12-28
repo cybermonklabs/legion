@@ -272,6 +272,9 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/testlimits$", desc: "access may not reach a subject through testlimits"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/texttreefill$", desc: "access may not reach a subject through texttreefill"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/xidwindowtest$", desc: "access may not reach a subject through xidwindowtest"}
+<<<<<<< b53923a521d6c9d8d8dc287b1eeb5b54ace4350b
+<<<<<<< refs/keep/prep35
+=======
         github:
           list-mode: lax
           files:
@@ -374,6 +377,7 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/testlimits$", desc: "github may not reach a subject through testlimits"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/texttreefill$", desc: "github may not reach a subject through texttreefill"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/xidwindowtest$", desc: "github may not reach a subject through xidwindowtest"}
+>>>>>>> refs/keep/mainnow
         search:
           list-mode: lax
           files:
@@ -470,6 +474,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/testlimits$", desc: "search may not reach a subject through testlimits"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/texttreefill$", desc: "search may not reach a subject through texttreefill"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/xidwindowtest$", desc: "search may not reach a subject through xidwindowtest"}
+=======
+>>>>>>> refs/keep/g13
         issues:
           list-mode: lax
           files:
@@ -939,8 +945,14 @@ linters:
             - "!**/internal/dispatch/identity/**"
             - "!**/internal/dispatch/auth/**"
             - "!**/internal/dispatch/store/peoplestore/**"
+<<<<<<< b53923a521d6c9d8d8dc287b1eeb5b54ace4350b
+<<<<<<< refs/keep/prep35
+=======
             - "!**/internal/dispatch/joblogrefusals/**"
+>>>>>>> refs/keep/mainnow
             - "!**/internal/dispatch/upkeep/**"
+=======
+>>>>>>> refs/keep/g13
             - "!**/internal/dispatch/boardrank/**"
             - "!**/internal/dispatch/deliveryrank/**"
             - "!**/internal/dispatch/prioritystore/**"

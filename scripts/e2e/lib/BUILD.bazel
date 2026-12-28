@@ -22,6 +22,7 @@ tool_harness_test(
         "loopback_libpq",
         "postgresql",
     ],
+<<<<<<< refs/keep/prep35
 )
 
 harness_test(
@@ -41,6 +42,8 @@ harness_test(
 exports_files(
     ["parent-waits-junit.py"],
     visibility = ["//scripts:__pkg__"],
+=======
+>>>>>>> refs/keep/g13
 )
 
 bun_test(

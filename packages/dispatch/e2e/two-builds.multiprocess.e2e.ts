@@ -348,6 +348,22 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
   const tooltipPopup = [...dist.files.keys()].some((file) => tooltipPopupChunk.test(file));
   const prList = [...dist.files.keys()].some((file) => prListChunk.test(file));
   return [
+<<<<<<< refs/keep/prep35
+=======
+    {
+      after: async (page) => {
+        if (!tooltipPopup) return;
+        const tag = page.locator(`[data-inbox-row="${seed.inheritedAsk}"] [data-inbox-priority]`);
+        const words = `P1, from ${seed.issue}`;
+        await expect(tag).toHaveAccessibleName(words);
+        await tag.hover();
+        await expect(page.getByRole("tooltip").filter({ hasText: words })).toBeVisible();
+      },
+      route: "/",
+      shows: (page) => [heading(page, "Inbox")],
+      url: "/",
+    },
+>>>>>>> refs/keep/g13
     {
       after: async (page) => {
         if (!tooltipPopup) return;

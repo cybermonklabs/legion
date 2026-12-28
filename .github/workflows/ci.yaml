@@ -401,9 +401,13 @@ jobs:
           printf 'LEGION_SELECTION_COMPLETE=%s\n' "$TESTED_SHA" >> "$GITHUB_ENV"
 
       - name: Install the proposed Go release for the build
+<<<<<<< refs/keep/prep35
         if: >-
           github.event_name == 'pull_request'
           && env.LEGION_BUILD_GO_VERSION != ''
+=======
+        if: github.event_name == 'pull_request' && env.LEGION_BUILD_GO_VERSION != ''
+>>>>>>> refs/keep/g13
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ env.LEGION_BUILD_GO_VERSION }}
