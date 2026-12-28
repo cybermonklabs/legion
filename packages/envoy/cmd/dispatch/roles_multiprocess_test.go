@@ -4833,7 +4833,7 @@ func TestAWorkerTakesEachFillOfAKilledWorker(t *testing.T) {
 		step := keywordFillStepper(t, database)
 		c := startTaggedRole(t, database, "fill-take-c", "worker", options)
 		c.waitHealthy(t)
-		first := keywordFillHolder(t, c, keywordFillTakeOverWithin)
+		first := keywordFillHolder(t, c)
 		left := step.through(t, ids[0])
 		if left >= ids[len(ids)-1] {
 			t.Fatal("C has no keyword work left at SIGKILL")
@@ -4843,7 +4843,7 @@ func TestAWorkerTakesEachFillOfAKilledWorker(t *testing.T) {
 		d.waitForLog(t, 30*time.Second, keywordFillStandbyLine)
 		kept := keywordRowsThrough(t, database, left)
 		deadline := c.signal(t, syscall.SIGKILL).Add(keywordFillTakeOverWithin)
-		second := keywordFillHolder(t, d, time.Until(deadline))
+		second := keywordFillHolderWithin(t, d, time.Until(deadline))
 		step.release(t)
 		textversionstest.AwaitRowsUntil(t, database, ids, nil)
 		requireKeywordFillContinuedFrom(t, database, writes(), first, second, left, kept)
