@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
+	"errors"
 	"net/http"
 	"reflect"
 	"slices"
@@ -450,6 +452,176 @@ func TestAnEventKeptWhileItsRoleWasClaimedReachesTheHolderBeforeTheNext(t *testi
 	}
 	if !slices.Equal(order, []string{first.PayloadSummary, second.PayloadSummary}) {
 		t.Fatalf("the holder was sent %v, want the first event before the second", order)
+	}
+}
+
+func (r *passRig) keptForASilentHolder(t *testing.T) (first, second contracts.Envelope) {
+	t.Helper()
+	first, second = passEvent(passRole), passEvent(passRole)
+	first.PayloadSummary, second.PayloadSummary = "the first event", "the second event"
+	r.claimed(t, passHolder, passRole, "INFRA")
+	r.goesSilent()
+	r.send(t, passOf(t, passDispatch(), first)).require(t, "the first event, for a silent holder", http.StatusAccepted)
+	awaitKeptHandoversIdle(t, r.deps.delivery, passRole)
+	return first, second
+}
+
+func (r *passRig) goesSilent() { r.harness.sessionClock.Advance(session.LiveWindow + time.Second) }
+
+func (r *passRig) comesBack(t *testing.T) {
+	t.Helper()
+	requireStatus(t, r.subscribe(t, r.namedToken(passHolder, "INFRA"), passHolder), http.StatusOK, "the holder's next registration")
+}
+
+func (r *passRig) writeKeptCursor(t *testing.T, next func(copyAt uint64) bus.KeptRoleCursor) {
+	t.Helper()
+	ctx, client := testwait.Context(t), r.harness.client
+	kept, err := client.NextStoredMessage(ctx, bus.KeptRoleSubject(passRole), 1)
+	if err != nil {
+		t.Fatalf("read the kept event: %v", err)
+	}
+	stored, err := client.ReadKeptRoleCursor(ctx, passRole)
+	if err != nil {
+		t.Fatalf("read the lane's cursor: %v", err)
+	}
+	body, err := json.Marshal(next(kept.Sequence))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.PublishCursorAt(ctx, bus.KeptRoleCursorSubject(passRole), body, stored.Sequence); err != nil {
+		t.Fatalf("write the lane's cursor as another listener: %v", err)
+	}
+}
+
+func (r *passRig) otherListenerClaims(t *testing.T) {
+	t.Helper()
+	r.writeKeptCursor(t, func(copyAt uint64) bus.KeptRoleCursor { return bus.KeptRoleCursor{Claiming: copyAt} })
+}
+
+func (r *passRig) otherListenerHandsOver(t *testing.T, item contracts.Envelope) {
+	t.Helper()
+	subject := contracts.LegacyAgentSubject(passHolder)
+	item.DedupeKey = contracts.RoleForwardDedupeKey(item, passHolder)
+	if err := r.harness.client.PublishStoredAs(testwait.Context(t), subject, item, bus.ForwardMsgID(item.DedupeKey, subject)); err != nil {
+		t.Fatalf("forward the kept event as another listener: %v", err)
+	}
+	r.writeKeptCursor(t, func(copyAt uint64) bus.KeptRoleCursor { return bus.KeptRoleCursor{Kept: copyAt} })
+}
+
+func requireInOrder(t *testing.T, what string, copies []contracts.Envelope, want ...contracts.Envelope) {
+	t.Helper()
+	if !slices.EqualFunc(copies, want, func(got, want contracts.Envelope) bool { return got.EventID == want.EventID }) {
+		t.Fatalf("%s holds %+v, want %+v", what, copies, want)
+	}
+}
+
+func TestAnEventKeptForASilentHolderReachesItBeforeTheNext(t *testing.T) {
+	t.Parallel()
+	const quiet = 100 * time.Millisecond
+	for name, row := range map[string]func(t *testing.T, rig *passRig, first, second contracts.Envelope){
+		"the holder comes back": func(t *testing.T, rig *passRig, first, second contracts.Envelope) {
+			held, release := rig.holdForwards(t, func(item contracts.Envelope) bool { return item.EventID == first.EventID })
+			rig.comesBack(t)
+			testwait.Receive(t, "the kept event's forward", held)
+			agents := passEnvelope(passRole, "agent", passSender, "agents-"+id.New(), "an agent's message")
+			rig.send(t, passOf(t, passSession(passSender, "INFRA"), agents)).require(t, "an agent's message, which waits for no event", http.StatusOK)
+			answered := rig.start(t, passOf(t, passDispatch(), second))
+			testwait.Quiet(t, "the second event's answer", answered, quiet, "the holder does not have the first event yet")
+			release()
+			receivePassed(t, "the second event", answered).require(t, "the second event", http.StatusOK)
+			requireInOrder(t, "the holder", rig.forwards(t, passHolder), agents, first, second)
+		},
+		"another listener hands the first event over": func(t *testing.T, rig *passRig, first, second contracts.Envelope) {
+			rig.otherListenerClaims(t)
+			rig.comesBack(t)
+			answered := rig.start(t, passOf(t, passDispatch(), second))
+			testwait.Quiet(t, "the second event's answer", answered, quiet, "the holder does not have the first event yet")
+			rig.otherListenerHandsOver(t, first)
+			receivePassed(t, "the second event", answered).require(t, "the second event", http.StatusOK)
+			requireInOrder(t, "the holder", rig.forwards(t, passHolder), first, second)
+		},
+		"another listener holds the lane past the delivery window": func(t *testing.T, rig *passRig, first, second contracts.Envelope) {
+			rig.otherListenerClaims(t)
+			rig.comesBack(t)
+			request := passOf(t, passDispatch(), second)
+			if answer := rig.send(t, request).require(t, "the second event", http.StatusGatewayTimeout); answer.refusal.Code == listenerwire.CodeMaybeStored {
+				t.Fatalf("the second event was answered %s, want nothing of it stored", answer.body)
+			}
+			requireInOrder(t, "the holder", rig.forwards(t, passHolder))
+			requireInOrder(t, "the lane", rig.keptCopies(t, passRole), first)
+			rig.otherListenerHandsOver(t, first)
+			rig.send(t, request).require(t, "the second event again", http.StatusOK)
+			requireInOrder(t, "the holder", rig.forwards(t, passHolder), first, second)
+		},
+		"every forward of the first event fails until its hour is over": func(t *testing.T, rig *passRig, first, second contracts.Envelope) {
+			delivery := *rig.deps.delivery
+			forward, now := delivery.forwardRole, delivery.now
+			delivery.forwardRole = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
+				if item.EventID == first.EventID {
+					return nil, errors.New("this event's forward fails")
+				}
+				return forward(ctx, subject, item, msgID, timeout, keep)
+			}
+			var later atomic.Int64
+			delivery.now = func() time.Time { return now().Add(time.Duration(later.Load())) }
+			drains := clocktest.New(time.Now())
+			delivery.clock = drains
+			rig.deps.delivery = &delivery
+			rig.comesBack(t)
+			request := passOf(t, passDispatch(), second)
+			if answer := rig.send(t, request).require(t, "the second event", http.StatusGatewayTimeout); answer.refusal.Code == listenerwire.CodeMaybeStored {
+				t.Fatalf("the second event was answered %s, want nothing of it stored", answer.body)
+			}
+			var line struct {
+				Role    string `json:"role"`
+				EventID string `json:"event_id"`
+				Older   string `json:"older_event_id"`
+				Age     int64  `json:"older_age"`
+			}
+			logged := logLines(rig.harness.logs.String(), "listener role send ended behind an older message that is kept for its role")
+			if len(logged) != 1 {
+				t.Fatalf("the listener logged %d lines that name the event in the way, want 1: %v", len(logged), logged)
+			}
+			if err := json.Unmarshal([]byte(logged[0]), &line); err != nil {
+				t.Fatal(err)
+			}
+			if line.Role != passRole || line.EventID != second.EventID || line.Older != first.EventID || line.Age <= 0 {
+				t.Fatalf("the listener logged %s, want the role, both events and the first one's age", logged[0])
+			}
+			requireInOrder(t, "the holder", rig.forwards(t, passHolder))
+			requireInOrder(t, "the lane", rig.keptCopies(t, passRole), first)
+			later.Store(int64(2 * roleKeepWindow))
+			testwait.Eventually(t, "the first event to end with its notice", func() bool {
+				drains.Advance(roleKeepDrainRetryPause)
+				return len(rig.copies(t, bus.KeptExpiredSubject(passRole))) == 1
+			})
+			testwait.Eventually(t, "the second event to be stored", func() bool { return rig.send(t, request).status == http.StatusOK })
+			requireInOrder(t, "the holder", rig.forwards(t, passHolder), second)
+		},
+		"the holder goes silent again": func(t *testing.T, rig *passRig, first, second contracts.Envelope) {
+			release, held := rig.deps.delivery.roleKeepDrains.hold(testwait.Context(t), passRole)
+			if !held {
+				t.Fatal("another drain holds the role's lane")
+			}
+			release = sync.OnceFunc(release)
+			defer release()
+			rig.comesBack(t)
+			answered := rig.start(t, passOf(t, passDispatch(), second))
+			testwait.Quiet(t, "the second event's answer", answered, quiet, "the holder does not have the first event yet")
+			rig.goesSilent()
+			testwait.Eventually(t, "the second event to be kept", func() bool { return len(rig.keptCopies(t, passRole)) == 2 })
+			release()
+			receivePassed(t, "the second event", answered).require(t, "the second event", http.StatusAccepted)
+			requireInOrder(t, "the lane", rig.keptCopies(t, passRole), first, second)
+			requireInOrder(t, "the holder", rig.forwards(t, passHolder))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPassRig(t)
+			first, second := rig.keptForASilentHolder(t)
+			row(t, rig, first, second)
+		})
 	}
 }
 

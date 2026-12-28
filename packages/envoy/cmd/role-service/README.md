@@ -159,6 +159,12 @@ The service waits `native.RolePassWait` for that answer, so a caller waits longe
 No answer in that time is `unavailable`, `maybe_stored`: the caller repeats the send under the same id.
 With no listener, or with 32 sends already running, the answer is `unavailable` at once and nothing was handed over.
 
+A message of Dispatch never overtakes an older one that is kept for the role.
+Where one still waits when the role's holder is back, the listener hands that one over first.
+If that takes longer than the 4 seconds that a send has, the answer is `unavailable` and nothing of the new message is stored.
+A listener that dies while it hands kept messages over can delay Dispatch's messages to that role by up to 60 seconds, because the others leave its claim alone for that time.
+A kept message that no listener can hand over ends when its hour is over, with a notice to its sender, so it holds the later ones up no longer than that.
+
 ## HTTP routes
 
 - `GET /healthz`: 200 while the process runs.
@@ -194,7 +200,7 @@ The log line of a send has the same `caller_kind`, `outcome` and `reason`, and t
 | `unavailable`, `sender_rate_limited` | One sender spent its limit at the listener. | Find the `caller` in the log. The service itself needs nothing. |
 | `unavailable`, `listener_unavailable` | The listener answered `503`: it is at its own bound, it stops, or NATS did not answer it. | Read which in the listener's log line. A few at a listener's restart are normal. |
 | `unavailable`, `listener_maybe_stored` | NATS did not confirm the listener's write, or the listener kept the message and could not tell whether the role's new holder has it. | Check JetStream, and read the listener's `kept role drain` lines for the role. The callers repeat the send under the same id. |
-| `unavailable`, `listener_failed` | The listener answered another `5xx`, such as `500` for a role record that it cannot read and `504` for a message that was not stored in time. | Read the listener's log line. |
+| `unavailable`, `listener_failed` | The listener answered another `5xx`, such as `500` for a role record that it cannot read and `504` for a message that was not stored in time. | Read the listener's log line. `listener role send ended behind an older message that is kept for its role` names the event that is in the way (`older_event_id`, `older_sequence`) and its age: read the listeners' `kept role drain` lines for that role. |
 | `unavailable`, `listener_publish_denied` | NATS denied the listener's own publish. | Check the listener's entry in `BROKER_NATS_SERVICES` and the release of the auth service. |
 | `error`, `invalid_request` | The request, its envelope or its id is wrong, or its source is not the caller's own. | Correct the caller's program. The log's `error` says what is wrong. |
 | `error`, `foreign_reply` | The reply subject is not the caller's own, so nothing was answered. | Find the subject in the log, and look at that caller: a wrong program, or an attempt to make this service publish elsewhere. |

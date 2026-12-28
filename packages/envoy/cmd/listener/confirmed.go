@@ -111,6 +111,8 @@ type roleSend struct {
 	unanswered     bool
 	unacknowledged error
 	vouched        *vouchedSend
+	older          *olderKept
+	handingOver    bool
 }
 
 func (s *roleSend) shownHolder(result roles.Resolution) roles.Resolution {
@@ -420,6 +422,7 @@ func (s *roleSend) maybeStored(err error) {
 }
 
 func (s *roleSend) windowEnded(inProcess error) {
+	s.reportOlderKept()
 	switch {
 	case inProcess != nil:
 		s.maybeStored(inProcess)
@@ -543,6 +546,9 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 				if send.settledBeforeForward(ctx, resolved.Entry) {
 					return
 				}
+			}
+			if send.behindKept(ctx) {
+				break
 			}
 			window := forwardWindow(ctx, d.client)
 			if window <= 0 {
