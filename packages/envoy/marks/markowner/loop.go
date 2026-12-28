@@ -145,16 +145,17 @@ func (l *Loop) alone(ctx context.Context, act func() error) error {
 	return err
 }
 
-// pass makes the four steps of a pass: which store of marks there is, the reader from its first number again,
-// the marks and complete right in this store, and a look at each key of each agent that is not at rest. It leaves
-// out a mark that this process has just written, since a server can be a moment behind that write.
+// pass makes the four steps of a pass: which store of marks there is, the marks and complete right in this store,
+// a look at each key of each agent that is not at rest, and the reader from its first number again. It leaves out
+// a mark that this process has just written, since a server can be a moment behind that write. The reader comes
+// last, because right after a loss of the store its restart can take long to answer.
 func (l *Loop) pass(ctx context.Context) error {
 	store, err := l.keys.Store(ctx)
 	l.mu.Lock()
 	l.store = store
 	maps.DeleteFunc(l.written, func(_ string, at time.Time) bool { return time.Since(at) >= l.options.SecondLookAfter })
 	l.mu.Unlock()
-	failures := []error{err, l.keys.Restart(ctx)}
+	failures := []error{err}
 	if store != "" {
 		failures = append(failures, l.alone(ctx, func() error { return l.putsRight(ctx, store) }))
 	}
@@ -168,7 +169,7 @@ func (l *Loop) pass(ctx context.Context) error {
 			failures = append(failures, l.alone(ctx, func() error { return l.looks(ctx, kind, session, nil) }))
 		}
 	}
-	return errors.Join(failures...)
+	return errors.Join(append(failures, l.keys.Restart(ctx))...)
 }
 
 func (l *Loop) hasJustWritten(session string) bool {

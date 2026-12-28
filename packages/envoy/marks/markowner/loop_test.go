@@ -39,6 +39,7 @@ type hub struct {
 	isDeaf   bool
 	isDown   bool
 	delay    time.Duration
+	restarts time.Duration
 	writes   []string
 }
 
@@ -85,6 +86,10 @@ func (h *hub) Changes(ctx context.Context, kind string, wait time.Duration) ([]m
 }
 
 func (h *hub) Restart(context.Context) error {
+	h.mu.Lock()
+	restarts := h.restarts
+	h.mu.Unlock()
+	time.Sleep(restarts)
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for key, found := range h.values {
@@ -478,7 +483,7 @@ func TestInAnotherStoreEachMarkIsWrittenAnewBeforeComplete(t *testing.T) {
 			before := r.mark()
 			r.after(time.Minute)
 			r.hub.mu.Lock()
-			r.store, r.writes = "two", nil
+			r.store, r.writes, r.restarts = "two", nil, 10*time.Second
 			if isEmpty {
 				delete(r.values, keyOf(native.MarkKindMark, session))
 				delete(r.values, keyOf(native.MarkKindComplete, ""))
