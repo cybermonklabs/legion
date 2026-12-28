@@ -75,10 +75,12 @@ type RepairStep struct {
 	AnswerClockSkew time.Duration
 	Logger          *slog.Logger
 
-	mu        sync.Mutex
-	owed      owedReport
-	lastPass  time.Time
-	unsettled unsettledRequests
+	mu       sync.Mutex
+	owed     owedReport
+	lastPass time.Time
+	// staleHolds counts, for each installation, the passes in a row that stopped it on a count the
+	// pass's reading left stale (installationReads.permit).
+	staleHolds staleHolds
 	// searches is where each lapsed claim's answer search goes on in the next pass (searchStoredAnswer).
 	searches map[answerSearchKey]answerSearch
 	// stopAfterStore, set by a test alone, is asked after the broker stored a read's answer: where it
@@ -132,19 +134,22 @@ func (s *RepairStep) log() *slog.Logger {
 // has left.
 //
 // Each request checks the budget again in its turn (githubapp.WithRESTRequestPermit): the recorded
-// rate-limit holds, and then the window of the budget it draws on, the REST core window or, for a
-// commit status's GraphQL query, the GraphQL window, of the installation whose token signs it, as
-// the newest answer of any caller in the process names it, less the repair's requests of that
-// installation and window whose answers are not in it yet, counted before the window is read. A
-// request counts as answered once the process took from its answer a used count of that window
-// above the one its check saw; one that went out with no such answer stays counted, in this pass
-// and the later ones of the same RepairStep, until its window resets. Each pass first forgets the
-// windows that have reset, with no request of the repair in flight, that the repair has neither
-// sent for nor read in a whole window, as of an installation GitHub replaced: every request such a
-// window counts went out before any window still open began. Once the window's used count and the
-// repair's requests counted against it reach the ceiling, the pass sends nothing more for the
-// installation; the requests of other callers GitHub has not answered are not in it, which the room
-// between the ceiling and 70% of the limit leaves them. A read GitHub refuses with a rate limit,
+// rate-limit holds, and then, under the process's Counter's lock and in one read
+// (githubapp.Client.RateAdmit), the count of the budget it draws on, the REST core counter or, for
+// a commit status's GraphQL query, the GraphQL counter, of the installation whose token signs it:
+// the highest used count among the answers of any caller in the process whose reset has not
+// passed, each reset's count kept on its own, plus the repair's requests of that installation and
+// counter the Counter holds charged. A request is charged from its admission; an answer whose used
+// count rose above the count its reset held pays for it, and one that went out with no such answer
+// stays charged until an hour after it ended, by when every counter it could have spent has reset.
+// The charges live in the process alone, so a restart or a lease move forgets them. When no answer
+// named that highest count within CIRepairQuotaFresh, the pass reads GitHub's count, once for the
+// installation in the pass (repairPass.quota), and checks the holds and the count again; a highest
+// count that reading leaves as old, as when it names another reset, stops the installation's reads
+// for the pass, and the pass logs the installation, that count's reset and age, and how many passes
+// in a row it stopped this way. Once the count reaches the ceiling, the pass sends nothing more for
+// the installation; the requests of other callers GitHub has not answered are not in it, which the
+// room between the ceiling and 70% of the limit leaves them. A read GitHub refuses with a rate limit,
 // its body read or not, stops the installation's reads for the pass, and the client records the
 // wait the refusal names, its Retry-After or, with no request left, its reset (githubapp's
 // rateLimitAt), as a hold of the installation's scope that every later request of the repair checks
@@ -176,7 +181,6 @@ func (s *RepairStep) Run(ctx context.Context, deadline time.Time) {
 		return
 	}
 	start := time.Now()
-	s.unsettled.retire(start)
 	ctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 	if err := s.releaseLapsedClaims(ctx); err != nil {

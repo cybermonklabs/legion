@@ -241,13 +241,13 @@ func (a *Accumulator) Retain(keep func(scope string) bool) map[string]Dropped {
 	return dropped
 }
 
-// Windows answers installation's live counter windows, each with the higher of the count the
-// window took and, until that answer's own reset, the highest count of an answer it did not take
-// for a conflicting reset.
+// Windows answers installation's live counter windows, each with the window's limit and reset and
+// the higher of the count the window took and the highest count of the Counter's live
+// observations of that counter, each live until its own reset (strongestLocked), so a reader never
+// sees a lower count than GitHub named for a reset still to come.
 func (c *Counter) Windows(installation string) []Window {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	now := c.now()
 	windows := []Window{}
 	for _, resource := range []string{Core, GraphQL} {
 		held := c.established(installation, resource)
@@ -255,24 +255,12 @@ func (c *Counter) Windows(installation string) []Window {
 			continue
 		}
 		used := max(held.used, 0)
-		if now.Before(held.conflictedReset) {
-			used = max(used, held.conflicted)
+		if strongest, ok := c.strongestLocked(installation, resource); ok {
+			used = max(used, strongest.used)
 		}
 		windows = append(windows, Window{Resource: resource, Limit: held.limit, Remaining: max(held.limit-used, 0), Used: used, Reset: held.reset.UTC()})
 	}
 	return windows
-}
-
-// Named answers when an answer the Counter took last named installation's live window of resource,
-// and false where the Counter holds no live window of it.
-func (c *Counter) Named(installation, resource string) (time.Time, bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	held := c.established(installation, resource)
-	if held == nil || held.named.IsZero() {
-		return time.Time{}, false
-	}
-	return held.named, true
 }
 
 func secondaryDetail(body []byte, retryAfter string) string {

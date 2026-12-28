@@ -1647,21 +1647,43 @@ func (c *Client) RateWindow(installationID int64, resource, callerKind string) (
 	return githubrate.Window{}, 0, false
 }
 
-// RateWindowNamed answers when an answer the client's Counter took last named installation id's
-// live window of resource, githubrate.Core or githubrate.GraphQL (githubrate.Counter.Named). ok is
-// false where the Counter holds no live window of resource, or the client has no Counter.
-func (c *Client) RateWindowNamed(installationID int64, resource string) (named time.Time, ok bool) {
+// RateReading gives a GET /rate_limit reading of installation id's counter of resource to the
+// client's Counter (githubrate.Counter.ObserveReading), whose count enters the Counter's live
+// observations even at 0 used. A client without a Counter keeps nothing.
+func (c *Client) RateReading(installationID int64, resource string, bucket githubrate.Bucket) {
 	if c == nil || c.rate == nil {
-		return time.Time{}, false
+		return
 	}
-	return c.rate.Named(strconv.FormatInt(installationID, 10), resource)
+	c.rate.ObserveReading(strconv.FormatInt(installationID, 10), resource, bucket)
+}
+
+// RateAdmit admits one wire attempt of the CI repair against installation id's counter of
+// resource on the client's Counter (githubrate.Counter.Admit): under the Counter's lock it compares
+// the highest live count and the repair's charges with ceiling, and charges an admitted attempt to
+// the Ticket it answers. A client without a Counter admits nothing and answers NeedProbe.
+func (c *Client) RateAdmit(installationID int64, resource string, ceiling func(githubrate.Window) int, freshFor time.Duration,
+	probed bool) (*githubrate.Ticket, githubrate.AdmitResult) {
+	if c == nil || c.rate == nil {
+		return nil, githubrate.AdmitResult{Verdict: githubrate.NeedProbe}
+	}
+	return c.rate.Admit(strconv.FormatInt(installationID, 10), resource, ceiling, freshFor, probed)
+}
+
+// RateRepairCount answers installation id's highest live count of resource and the CI repair's
+// open and pending charges of that counter, the sum RateAdmit compares, without charging anything
+// (githubrate.Counter.RepairCount). ok is false where no count is live or the client has no Counter.
+func (c *Client) RateRepairCount(installationID int64, resource string) (w githubrate.Window, charges int64, ok bool) {
+	if c == nil || c.rate == nil {
+		return githubrate.Window{}, 0, false
+	}
+	return c.rate.RepairCount(strconv.FormatInt(installationID, 10), resource)
 }
 
 // ReadRateLimit asks GitHub for installation id's REST core and GraphQL counters with the
 // installation's own token (GET /rate_limit, which GitHub charges to neither), gives both to the
-// client's Counter (RateBucket), and returns them as GitHub named them, each with GitHub's reset.
-// A reading the Counter does not take, because it names another reset than the window the Counter
-// holds, leaves that window as it was; RateWindow names whichever the Counter holds.
+// client's Counter (RateReading), and returns them as GitHub named them, each with GitHub's reset.
+// A reading whose reset conflicts with the window the Counter holds leaves that window as it was
+// and still enters the Counter's live observations, which RateAdmit compares.
 func (c *Client) ReadRateLimit(ctx context.Context, installationID int64) (core, graphql githubrate.Bucket, err error) {
 	if c == nil {
 		return core, graphql, ErrNoAppKey
@@ -1680,8 +1702,8 @@ func (c *Client) ReadRateLimit(ctx context.Context, installationID int64) (core,
 	if core, graphql, err = githubrate.RateLimitBuckets(body); err != nil {
 		return core, graphql, err
 	}
-	_, _ = c.RateBucket(installationID, githubrate.Core, core)
-	_, _ = c.RateBucket(installationID, githubrate.GraphQL, graphql)
+	c.RateReading(installationID, githubrate.Core, core)
+	c.RateReading(installationID, githubrate.GraphQL, graphql)
 	return core, graphql, nil
 }
 

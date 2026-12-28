@@ -214,8 +214,8 @@ func TestLocalMintRefusalKeepsTheRepositoryInstallation(t *testing.T) {
 	expire()
 	sent := len(fake.sent())
 	spent := errors.New("local catch-up allowance spent")
-	denied := WithRESTRequestPermit(ctx, func(context.Context, RequestAttempt, func() error) (func(bool, githubrate.WindowSample), error) {
-		return nil, spent
+	denied := WithRESTRequestPermit(ctx, func(context.Context, RequestAttempt, func() error) (func(bool, githubrate.WindowSample), *githubrate.Ticket, error) {
+		return nil, nil, spent
 	})
 	if _, err := client.RepositoryToken(denied, "acme", "web"); !errors.Is(err, spent) {
 		t.Fatalf("local refusal: got %v, want %v", err, spent)
@@ -276,8 +276,8 @@ func TestRefusedRESTPermitRecordsNoGitHubRequest(t *testing.T) {
 			sentBefore := len(fake.sent())
 			ctx, attempt := githubreads.Begin(githubreads.WithBudget(t.Context(), 1), githubreads.CIReconcile)
 			spent := errors.New("the local allowance is spent")
-			denied := WithRESTRequestPermit(ctx, func(context.Context, RequestAttempt, func() error) (func(bool, githubrate.WindowSample), error) {
-				return nil, spent
+			denied := WithRESTRequestPermit(ctx, func(context.Context, RequestAttempt, func() error) (func(bool, githubrate.WindowSample), *githubrate.Ticket, error) {
+				return nil, nil, spent
 			})
 			if _, err := row.read(denied); !errors.Is(err, spent) {
 				t.Fatalf("the refused read returned %v, want the permit refusal", err)
@@ -294,8 +294,8 @@ func TestRefusedRESTPermitRecordsNoGitHubRequest(t *testing.T) {
 			if left, _ := githubreads.Remaining(denied); left != 1 {
 				t.Fatalf("the refused read spent its budget: %d of 1 left", left)
 			}
-			allowed := WithRESTRequestPermit(t.Context(), func(_ context.Context, _ RequestAttempt, held func() error) (func(bool, githubrate.WindowSample), error) {
-				return func(bool, githubrate.WindowSample) {}, held()
+			allowed := WithRESTRequestPermit(t.Context(), func(_ context.Context, _ RequestAttempt, held func() error) (func(bool, githubrate.WindowSample), *githubrate.Ticket, error) {
+				return func(bool, githubrate.WindowSample) {}, nil, held()
 			})
 			if status, err := row.read(allowed); err != nil || status != http.StatusOK {
 				t.Fatalf("the allowed read returned status %d, %v", status, err)
@@ -339,9 +339,9 @@ func TestAHoldRecordedWhileThePermitWaitsRefusesTheRequest(t *testing.T) {
 				t.Fatal(err)
 			}
 			sentBefore := len(fake.sent())
-			ctx := WithRESTRequestPermit(t.Context(), func(_ context.Context, _ RequestAttempt, held func() error) (func(bool, githubrate.WindowSample), error) {
+			ctx := WithRESTRequestPermit(t.Context(), func(_ context.Context, _ RequestAttempt, held func() error) (func(bool, githubrate.WindowSample), *githubrate.Ticket, error) {
 				limits.held = row.scope
-				return func(bool, githubrate.WindowSample) {}, held()
+				return func(bool, githubrate.WindowSample) {}, nil, held()
 			})
 			err = row.send(ctx, client, token)
 			if limited, ok := AsRateLimit(err); !ok || !limited.Held {
@@ -407,17 +407,17 @@ func TestThePermitIsToldTheBudgetAndTheAttemptEndsAfterItsAnswerIsCounted(t *tes
 			var attempts []RequestAttempt
 			var readsAtAdmission, ends int
 			endedAfter, sent, sample := -1, false, githubrate.WindowSample{}
-			ctx := WithRESTRequestPermit(githubrate.WithCaller(t.Context(), "test"), func(_ context.Context, attempt RequestAttempt, held func() error) (func(bool, githubrate.WindowSample), error) {
+			ctx := WithRESTRequestPermit(githubrate.WithCaller(t.Context(), "test"), func(_ context.Context, attempt RequestAttempt, held func() error) (func(bool, githubrate.WindowSample), *githubrate.Ticket, error) {
 				attempts = append(attempts, attempt)
 				if err := held(); err != nil {
-					return nil, err
+					return nil, nil, err
 				}
 				readsAtAdmission = int(limits.reads.Load())
 				return func(went bool, took githubrate.WindowSample) {
 					mu.Lock()
 					ends, endedAfter, sent, sample = ends+1, counted, went, took
 					mu.Unlock()
-				}, nil
+				}, nil, nil
 			})
 			if err := row.send(ctx, client, token); err != nil {
 				t.Fatal(err)

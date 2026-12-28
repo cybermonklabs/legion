@@ -92,10 +92,10 @@ func TestAnExhaustedRESTPermitDoesNotFailAnOrdinaryRepositoryToken(t *testing.T)
 		}
 		spent := errors.New("test REST request allowance spent")
 		entered, releasePermit := make(chan struct{}), make(chan struct{})
-		permitted := WithRESTRequestPermit(t.Context(), func(context.Context, RequestAttempt, func() error) (func(bool, githubrate.WindowSample), error) {
+		permitted := WithRESTRequestPermit(t.Context(), func(context.Context, RequestAttempt, func() error) (func(bool, githubrate.WindowSample), *githubrate.Ticket, error) {
 			close(entered)
 			<-releasePermit
-			return nil, spent
+			return nil, nil, spent
 		})
 		refused := make(chan error, 1)
 		go func() {
