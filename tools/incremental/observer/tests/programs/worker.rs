@@ -216,6 +216,14 @@ fn main() {
                     started.args(["-c", line]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped());
                 helper = Some(started.spawn().expect("a helper"));
             }
+            // The same, but it reads each file that it is asked for.
+            "reader" => {
+                let line = "while read what; do read one < $what; echo $one; done";
+                let mut started = std::process::Command::new("/bin/sh");
+                let started =
+                    started.args(["-c", line]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped());
+                helper = Some(started.spawn().expect("a helper"));
+            }
             "ask" => {
                 let one = helper.as_mut().expect("a helper");
                 writeln!(one.stdin.as_mut().expect("its input"), "{what}").expect("the helper takes it");

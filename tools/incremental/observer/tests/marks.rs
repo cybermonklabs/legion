@@ -754,24 +754,26 @@ fn what_a_process_does_after_another_one_ended_its_unit_counts_for_the_next() {
     let (scratch, settings) = ready("ended-by-another");
     script(&scratch, "end", "test -e $M/end/one");
     let mut worker = start(&settings, &scratch.at);
-    // It uses something in its first unit, so that it is known whose its uses are.
-    for order in ["begin one", "read c.txt", "run ./end", "read a.txt", "begin two", "end two"] {
+    // It uses something in its first unit, so that it is known whose its uses are. And the unit of a process below it is still
+    // open when the first one ends, since else nobody has to ask whose a use is.
+    for order in ["begin one", "read c.txt", "begins three", "run ./end", "read b.txt", "begin two", "end two"] {
         assert_eq!(worker.ask(order), "ok", "{order}");
     }
     let mut lists = Lists::default();
     let two = files(&lists.all(&worker.watched.seen("two", &[], &[], &[])));
-    assert!(two.contains(&"a.txt".to_owned()), "{two:?}");
+    assert!(two.contains(&"b.txt".to_owned()), "{two:?}");
     worker.end();
 }
 
-/// The same for a process below the one that makes the marks, which was at work for its unit before.
+/// The same for a process below the one that makes the marks, which was at work for its unit before. What a unit used goes to
+/// the later ones only once, at its end, so what this process does later must not count for the unit that has ended.
 #[test]
 fn what_a_helper_does_in_the_next_unit_counts_for_that_one() {
     for accepted in [vec![], vec![observer::PLUG_IN.to_owned()]] {
         let (scratch, mut settings) = ready("helper-goes-on");
         settings.accepted = accepted;
         let mut worker = start(&settings, &scratch.at);
-        for order in ["begin one", "helper", "end one", "begin two", "ask a.txt", "end two"] {
+        for order in ["reader", "begin one", "ask c.txt", "end one", "begin two", "ask a.txt", "end two"] {
             assert_eq!(worker.ask(order), "ok", "{order}");
         }
         let mut lists = Lists::default();
