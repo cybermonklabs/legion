@@ -41,8 +41,8 @@ type Records interface {
 // Row is the record of one agent as Load read it.
 type Row interface {
 	Agent() marks.Agent
-	// Label is what the agent's mark shows to people: the machine and the title. The loop cuts both to the
-	// length that a mark can hold.
+	// Label is what the agent's mark shows to people: the machine and the title. The loop makes both fit for a
+	// mark, which holds a limited length and no control characters.
 	Label() (host, title string)
 	// Save writes agent in place of what Load read, or returns ErrChanged where the row has changed since, in
 	// any field. The loop calls it once at most. why says what the loop found where it starts the agent or
