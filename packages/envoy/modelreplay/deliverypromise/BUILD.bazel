@@ -13,44 +13,35 @@ _OUTCOME_TRACES = [
 ]
 
 # keep
-[
-    genrule(
-        name = "outcome_trace_" + module,
-        srcs = [
-            "outcome-trace.sh",
-            "//tests/models:delivery-promise/delivery_promise.qnt",
-        ],
-        outs = ["outcome-traces/%s.tar" % module],
-        cmd = " ".join([
-            "bash $(location outcome-trace.sh)",
-            "$(location //bazel/tools:quint)",
-            "$(location //bazel/tools:quint_row)",
-            "$(location //bazel/tools:quint_evaluator)",
-            "$(location //bazel/tools:quint_evaluator_row)",
-            "$(location //bazel/tools:jq)",
-            "$(location @tar)",
-            "$(location //tests/models:delivery-promise/delivery_promise.qnt)",
-            module,
-            "0x51a7 300 60 $@",
-        ]),
-        tags = ["block-network"],
-        tools = [
-            "//bazel/tools:jq",
-            "//bazel/tools:quint",
-            "//bazel/tools:quint_evaluator",
-            "//bazel/tools:quint_evaluator_row",
-            "//bazel/tools:quint_row",
-            "@tar",
-            "@tar//:files",
-        ],
-    )
-    for module in _OUTCOME_TRACES
-]
-
-# keep
-filegroup(
+genrule(
     name = "outcome_traces",
-    srcs = [":outcome_trace_" + module for module in _OUTCOME_TRACES],
+    srcs = [
+        "outcome-traces.sh",
+        "//tests/models:delivery-promise/delivery_promise.qnt",
+    ],
+    outs = ["outcome-traces/%s.tar" % module for module in _OUTCOME_TRACES],
+    cmd = " ".join([
+        "bash $(location outcome-traces.sh)",
+        "$(location //bazel/tools:quint)",
+        "$(location //bazel/tools:quint_row)",
+        "$(location //bazel/tools:quint_evaluator)",
+        "$(location //bazel/tools:quint_evaluator_row)",
+        "$(location //bazel/tools:jq)",
+        "$(location @tar)",
+        "$(location //tests/models:delivery-promise/delivery_promise.qnt)",
+        "0x51a7 300 60 $(OUTS)",
+    ]),
+    tags = ["block-network"],
+    tools = [
+        "//bazel/tools:jq",
+        "//bazel/tools:quint",
+        "//bazel/tools:quint_evaluator",
+        "//bazel/tools:quint_evaluator_row",
+        "//bazel/tools:quint_row",
+        "@quint_host_runtime//:host-runtime.json",
+        "@tar",
+        "@tar//:files",
+    ],
 )
 
 go_test(

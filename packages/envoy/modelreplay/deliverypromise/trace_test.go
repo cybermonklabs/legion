@@ -157,7 +157,7 @@ func readArchive(t *testing.T, archives []string, current identity, opts modelre
 	}
 	defer f.Close()
 	reader := tar.NewReader(f)
-	want := fmt.Sprintf("%s --main=%s --n-traces=%d --max-samples=%d --max-steps=%d --seed=%s --mbt --n-threads=1 --backend=rust --verbosity=1\nquint %s\nquint-evaluator %s",
+	want := fmt.Sprintf("%s --main=%s --n-traces=%d --max-samples=%d --max-steps=%d --seed=%s --mbt --n-threads=1 --backend=rust --verbosity=1\nquint %s\nquint-evaluator %s\n",
 		opts.Main, opts.Module, opts.Traces, opts.Samples, opts.Steps, opts.Seed, current.quint, current.evaluator)
 	header, err := reader.Next()
 	if err != nil {
@@ -170,7 +170,7 @@ func readArchive(t *testing.T, archives []string, current identity, opts modelre
 	if err != nil {
 		t.Fatalf("read %s options.txt: %v", path, err)
 	}
-	if got := strings.TrimSpace(string(raw)); got != want {
+	if got := string(raw); got != want {
 		t.Fatalf("%s holds a trace of %q, want %q", path, got, want)
 	}
 	header, err = reader.Next()
