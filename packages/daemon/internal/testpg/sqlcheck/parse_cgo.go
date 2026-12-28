@@ -5,7 +5,7 @@ package sqlcheck
 import (
 	"sync"
 
-	pg_query "github.com/pganalyze/pg_query_go/v6"
+	"github.com/pganalyze/pg_query_go/v6/parser"
 )
 
 var parseMu sync.Mutex
@@ -13,5 +13,5 @@ var parseMu sync.Mutex
 func parseJSON(text string) (string, error) {
 	parseMu.Lock()
 	defer parseMu.Unlock()
-	return pg_query.ParseToJSON(text)
+	return parser.ParseToJSON(text)
 }

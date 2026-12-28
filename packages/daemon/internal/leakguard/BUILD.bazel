@@ -15,6 +15,14 @@ PREPUSH_BOUND_TESTS = [
     "TestPushStepPrintsEachCommitTheBoundLeftUnrun",
 ]
 
+PREPUSH_RECORD_TESTS = [
+    "TestPushStepGivesTheChecksNoCallerGitContext",
+    "TestPushStepRecorderRecordsExecs",
+    "TestPushStepRunsNothingForALocalPush",
+    "TestPushStepRunsNothingWhenTheLeakCheckRefuses",
+    "TestPushStepTrustsNoUnlistedDestination",
+]
+
 go_library(
     name = "leakguard",
     srcs = [
@@ -59,6 +67,7 @@ go_library(
     importpath = "github.com/sjawhar/legion/daemon/internal/leakguard",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
+        "//packages/daemon/internal/fault",
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/githubrest",
         "//packages/daemon/internal/lookpath",
@@ -186,6 +195,7 @@ go_test(
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/workspace",
         "//packages/envoy/cipheraddr",
+        "//packages/envoy/fixtureenv",
         "//packages/envoy/githubrate",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
@@ -216,7 +226,7 @@ go_test_part(
         "-test.run",
         PREPUSH_STEP_HARNESS,
         "-test.skip",
-        anchored(PREPUSH_SESSION_TESTS + PREPUSH_BOUND_TESTS),
+        anchored(PREPUSH_SESSION_TESTS + PREPUSH_BOUND_TESTS + PREPUSH_RECORD_TESTS),
     ],
     case_caps = "//bazel/casecap/fragments:packages/daemon/internal/leakguard/leakguard_prepush_step_test.tsv",
     data = ["//packages/daemon/cmd/legion:legion_prepush_fixture"],
@@ -224,6 +234,30 @@ go_test_part(
     env = {"LEGION_PREPUSH_FIXTURE": "$(rlocationpath //packages/daemon/cmd/legion:legion_prepush_fixture)"},
     shared = True,
     tags = ["x86_64"],
+    tools = [
+        "git",
+        "jj",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "leakguard_prepush_record_test",
+    size = "small",
+    of = "leakguard_test",
+    args = [
+        "-test.run",
+        anchored(PREPUSH_RECORD_TESTS),
+    ],
+    data = glob(["testdata/**"]) + [
+        "//packages/daemon:files_docker_all",
+        "//packages/daemon/cmd/legion:legion_prepush_fixture",
+    ],
+    env = {"LEGION_PREPUSH_FIXTURE": "$(rlocationpath //packages/daemon/cmd/legion:legion_prepush_fixture)"},
+    tags = [
+        "requires-ptrace",
+        "x86_64",
+    ],
     tools = [
         "git",
         "jj",
