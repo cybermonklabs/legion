@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
+	"github.com/sjawhar/envoy/internal/cipher/sessionlist"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -68,12 +69,16 @@ func refuseSessionPathSettings(paths config.NATSSessionPaths, granted bool) erro
 
 type sessionPaths struct {
 	store sessionpath.Store
+	lists sessionlist.Store
 	rules sessionpath.Rules
 	text  string
 }
 
 func newSessionPaths(pool *pgxpool.Pool, schema string, settings config.NATSSessionPaths) sessionPaths {
-	return sessionPaths{store: sessionpath.Store{Pool: pool, Schema: schema}, rules: settings.Rules, text: settings.Install}
+	return sessionPaths{
+		store: sessionpath.Store{Pool: pool, Schema: schema}, lists: sessionlist.Store{Pool: pool, Schema: schema},
+		rules: settings.Rules, text: settings.Install,
+	}
 }
 
 func (p sessionPaths) inTokens() oauth.PathSettings {
@@ -109,7 +114,7 @@ func (p sessionPaths) log() {
 	slog.Info("session mail paths", "profiles", offers[p.rules.Offer], "named_sessions", len(p.rules.OfferedTo), "new_sessions", string(newSessions))
 }
 
-// sweep deletes the paths that count as none, apart from the broker's other clean-ups: those go on
+// sweep deletes the paths and the lists of projects that count as none, apart from the broker's other clean-ups: those go on
 // while the login's database is away.
 func (p sessionPaths) sweep(ctx context.Context, every time.Duration) {
 	ticker := time.NewTicker(every)
@@ -117,15 +122,15 @@ func (p sessionPaths) sweep(ctx context.Context, every time.Duration) {
 	failing := false
 	for {
 		sweeping, cancel := context.WithTimeout(ctx, time.Minute)
-		err := p.store.Sweep(sweeping)
+		err := errors.Join(p.store.Sweep(sweeping), p.lists.Sweep(sweeping))
 		cancel()
 		switch {
 		case ctx.Err() != nil:
 			return
 		case err != nil && !failing:
-			slog.Warn("broker: delete the mail paths that count as none", "error", err)
+			slog.Warn("broker: delete the mail paths and the lists of projects that count as none", "error", err)
 		case err == nil && failing:
-			slog.Info("broker: the mail paths that count as none are deleted again")
+			slog.Info("broker: the mail paths and the lists of projects that count as none are deleted again")
 		}
 		failing = err != nil
 		select {

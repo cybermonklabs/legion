@@ -48,7 +48,7 @@ func (d Deps) labels(records ...record) ([]string, error) {
 	return labels, nil
 }
 
-func (d Deps) sessionLabels(answer oauthwire.Introspection, link string) ([]string, error) {
+func (d Deps) sessionLabels(answer oauthwire.Introspection, link, list string) ([]string, error) {
 	holder, name, _ := strings.Cut(sessionpath.HolderOf(answer.Person, answer.Service), ":")
 	return d.labels(
 		record{"token", answer.Records.Request},
@@ -58,5 +58,6 @@ func (d Deps) sessionLabels(answer oauthwire.Introspection, link string) ([]stri
 		record{"binding", answer.Records.Binding},
 		record{holder, name},
 		record{"path", link},
+		record{"list", list},
 	)
 }

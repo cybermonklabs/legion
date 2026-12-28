@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/machine"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/sessionlist"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/oidc"
@@ -29,13 +30,14 @@ import (
 // Deps is what a decision asks. Without Paths a session gets natsgrant.Session, and without Label a
 // connection gets no label. While Label answers false, the key of the labels has not been read, and
 // only the operator is admitted: a connection without its labels could not be found and ended.
-// NativeGrant is the grant of a session on sessionpath.Native, and without it such a session is
-// refused.
+// NativeGrant is the grant of a session on sessionpath.Native and Lists stores its list of projects
+// (sessionlist.Store.Hold); without either such a session is refused.
 type Deps struct {
 	Introspect       func(ctx context.Context, token string) (oauthwire.Introspection, error)
 	ServiceToken     func(ctx context.Context, raw string) (identity.Caller, error)
 	Paths            func(ctx context.Context, login sessionpath.Login) (sessionpath.Admission, *sessionpath.Refused, error)
 	NativeGrant      func(session string) (natsgrant.Permissions, error)
+	Lists            func(ctx context.Context, session string, list sessionlist.List, lasts time.Duration) (id string, differs []string, err error)
 	Label            func() (label func(kind, id string) string, read bool)
 	Now              func() time.Time
 	Clock            clock.Clock
@@ -139,6 +141,7 @@ const (
 	labelPathGetNewToken   = "path_get_new_token"
 	labelPathNotMoved      = "path_not_moved"
 	labelPathTryAgain      = "path_try_again"
+	labelPathAnotherList   = "path_another_list"
 	labelLoginDatabase     = "login_database_unread"
 )
 
