@@ -603,11 +603,12 @@ Once its consumers are open, each start also publishes `$JS.API.CONSUMER.DELETE.
 without it NATS refuses the delete without an answer, the daemon logs the refusal at error and `intake: an earlier release's durable consumer's delete was not answered in time` at warn, with the consumer, the subject, the bound and the error, and the boot goes on two seconds later with the consumer left on the stream.
 Neither the `daemon: true` set of `gcp:NatsHub` and `gcp:ClusteredNatsHub` nor the auth service's `daemon/-/*` grant holds that delete, so a daemon on any of them logs those lines at every start (a `daemon/-/-` grant holds it for the account's own projects); a user of either hub that should delete sets `permissions` instead, with that set's entries, the delete, and a copy of the publish denies that the hub renders for `daemon: true`.
 A hub adds no protected-consumer deny to a `permissions` user, so without that copy the seed can create, drain and acknowledge every consumer of the stream ([Envoy](../site/src/content/docs/dispatch/envoy.md#the-nats-grant-a-legion-daemon-needs)).
-A release that renames one of the daemon's consumers adds the old name to those deletes (`previousConsumerNames` in `internal/intake/consume.go`), so the grant names its delete before that release reaches the daemon.
+A release that renames one of the daemon's consumers adds the old name to those deletes (`DaemonEarlierConsumers` in `packages/envoy/natsgrant/daemon.go`), so the grant names its delete before that release reaches the daemon.
 These subjects were verified live, before the daemon sent that delete: a server granting exactly them logged no refusal across a boot creating both durables, a restart onto the existing ones, Dispatch and GitHub events acknowledged and a poison message terminated, and its trace showed no other API subject (no `$JS.API.INFO`, no `CONSUMER.DURABLE.CREATE`, which the TypeScript daemon uses instead);
 the daemon's permission test (`internal/daemon/nats_permissions_test.go`) creates all three durables and reads their lag under the same grant and expects no refusal but the delete's, which that grant does not hold.
 The same get confirms the Dispatch consumer idle before admission releases the roots it holds for that consumer to catch up: nats-server answers a publish before it counts the message as pending on a consumer, so the consumer's own count can read idle while a message waits, and the daemon reads the stream for the first message after the consumer's delivered sequence instead.
 When that get does not answer within its bound, because the NATS server is loaded or because the daemon's user lacks the grant (NATS refuses by not answering), a boot's or a recovery's reconcile reads the consumer as not idle and holds the roots its listing shows behind their log, and the hold poller, which reads again on its ticker, takes the consumer's own count, so holds are still released; each logs a WARN line naming both causes.
+With `scoped_nats_intake` the daemon reads through a short-lived probe consumer instead, and while a probe does not answer, the hold poller too reads the consumer as not idle and holds the roots until a later read succeeds.
 The stored-message get reaches a deployment with the envoy-infra release that carries it:
 until then the daemon runs as before, except that a reconcile's holds wait for the poller, and the lag's oldest message is `unavailable`.
 The daemon's seed is read by the same rule and refusals as the pane seed, the group-readable mount included, and neither seed falls back to the other:
@@ -656,6 +657,9 @@ For a project-scoped grant, use `daemon/-/-=system:serviceaccount:<namespace>:<n
 The broker takes the projects from the account's token-exchange entry, the same entry that scopes its Dispatch token.
 Keep the broker entry at `*` while enabling `scoped_nats_intake` on the daemon release.
 Once it runs with the new calls, switch the broker entry to `-` and restart the daemon to replace its existing grants.
+Then list the stream's consumers named `legion-go-<KEY>-*` with their filters, as a NATS user that may read them (`nats consumer report ENVOY_NOTIFICATIONS`, then `nats consumer info`).
+Each filter must be the one that `DaemonConsumers` in `packages/envoy/natsgrant/daemon.go` gives that name:
+the scoped grant fixes the filter of each consumer that the daemon creates, but one that the wide grant made with another project's filter keeps it, and the daemon may pull it.
 For rollback, restore the broker entry to `*` and reconnect the daemon before disabling `scoped_nats_intake`.
 Before disabling scoped intake, stop new events on the lanes the old client does not read and let the scoped daemon finish those lanes.
 Check that both pending and unacknowledged counts are zero.
@@ -690,6 +694,7 @@ Each intake consumer has one filter.
 The scoped grant cannot delete either project wake consumer name, `legion-go-<KEY>-wake-project` or `legion-go-<KEY>-wake-project%2`.
 Boot creates the new Dispatch consumers at the old Dispatch consumer's acknowledgement floor plus one.
 The private wake consumer starts at the old shared wake consumer's floor plus one.
+A daemon that has no old consumer starts them at the next message.
 Boot then updates the Dispatch and GitHub filters without changing their positions.
 For waiting-message metadata, the daemon opens a short-lived, bounded probe on the consumer's own filter.
 It still reads stream metadata on `ENVOY_NOTIFICATIONS`, which can disclose subject names, and publishes GitHub rate telemetry.
