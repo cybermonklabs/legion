@@ -385,7 +385,7 @@ func reserveKeywordFillLeases(t *testing.T, pool *store.Pool) *store.RawLeasePoo
 	return leases
 }
 
-func runKeywordFill(t *testing.T, server keywordServer, leases textversions.Leases) *textversionstest.Fill {
+func runKeywordFill(t *testing.T, server keywordServer, leases *store.RawLeasePool) *textversionstest.Fill {
 	t.Helper()
 	serving := make(chan struct{})
 	close(serving)
