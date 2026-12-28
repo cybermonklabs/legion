@@ -1,21 +1,14 @@
+import { Button, Field, Input } from "@legion/design/ui";
 import { type KeyboardEvent, type ReactNode, useRef, useState } from "react";
 
-import { heldField, heldOrDisabled, useHeldThroughAnswer } from "../../components/held-press";
+import { armHeldClick, heldField, useHeldThroughAnswer } from "../../components/held-press";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
-import { backdrop40, primaryButtonDisabled } from "../../theme/classes";
-import {
-  card,
-  dangerText,
-  inputClasses,
-  primaryButtonBg,
-  primaryButtonEnabledHoverBg,
-  secondaryButtonBorder,
-  secondaryButtonHoverBorder,
-  secondaryButtonText,
-  textSecondaryOnSurface,
-} from "../../theme/shell-classes";
+import { backdrop40 } from "../../theme/classes";
+import { card, dangerText, textSecondaryOnSurface } from "../../theme/shell-classes";
 import { useDialog } from "../shell/useDialog";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+
+const BLANK_REFUSAL = "The new version needs a summary of what changed.";
 
 export interface NameVersionDialogProps {
   error: Error | null;
@@ -42,6 +35,7 @@ export function NameVersionDialog({
   }
 
   const trimmed = summary.trim();
+  const refusal = trimmed === "" ? BLANK_REFUSAL : undefined;
 
   const commit = (): void => {
     if (trimmed === "" || held) {
@@ -70,18 +64,15 @@ export function NameVersionDialog({
           role="dialog"
         >
           <h2 className={`text-sm font-semibold ${textSecondaryOnSurface}`}>Name this version</h2>
-          <label className={`block text-sm font-medium ${textSecondaryOnSurface}`}>
-            What changed?
-            <input
-              className={`mt-1 block w-full rounded-lg border px-2 py-1.5 text-sm font-normal outline-none ${inputClasses(false)}`}
+          <Field label="What changed?">
+            <Input
               {...heldField(held)}
               onChange={(event) => setSummary(event.target.value)}
               onKeyDown={handleInputKeyDown}
               ref={inputRef}
-              type="text"
               value={summary}
             />
-          </label>
+          </Field>
           {error === null ? null : (
             <p className={`text-sm ${dangerText}`} role="alert">
               {}
@@ -93,21 +84,19 @@ export function NameVersionDialog({
             </p>
           )}
           <div className="flex items-center justify-end gap-2">
-            <button
-              className={`rounded-lg border px-3 py-1.5 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`}
-              onClick={onClose}
-              type="button"
-            >
-              Cancel
-            </button>
-            <button
-              className={`rounded-lg px-3 py-1.5 text-sm font-medium ${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}`}
-              {...heldOrDisabled(held, trimmed === "")}
-              onClick={commit}
-              type="button"
+            <Button onClick={onClose}>Cancel</Button>
+            <Button
+              onClick={(event) => {
+                armHeldClick(event);
+                commit();
+              }}
+              pending={held}
+              refused={refusal}
+              title={refusal}
+              variant="primary"
             >
               {held ? "Saving…" : "Save"}
-            </button>
+            </Button>
           </div>
         </div>
       </div>
