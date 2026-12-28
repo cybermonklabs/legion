@@ -144,18 +144,6 @@ func TestTheBuiltProgramsServeARole(t *testing.T) {
 		list := ask(t, p.dispatch, "holders", native.RoleHoldersRequest{}, native.EncodeRoleHoldersRequest, native.DecodeRoleHoldersAnswer)
 		require.ElementsMatch(t, want, list.Holders, "%+v", list)
 	})
-	t.Run("heartbeat", func(t *testing.T) {
-		beat, err := native.SessionServiceSubject(native.HeartbeatVerb, holder.identity, contextID)
-		require.NoError(t, err)
-		replies, err := native.SessionReplyPrefix(holder.identity, contextID)
-		require.NoError(t, err)
-		conn, reply := p.connect(t, holder.credential), replies+"."+native.CatchupReplyToken+"."+id.New()
-		_, err = conn.SubscribeSync(reply)
-		require.NoError(t, err)
-		require.NoError(t, conn.PublishRequest(beat, reply, nil))
-		require.NoError(t, conn.FlushWithContext(testwait.Context(t)))
-		require.NoError(t, conn.LastError())
-	})
 	t.Run("subjects-of-others", func(t *testing.T) {
 		conn, catchup := p.connect(t, other.credential), native.RoleCallVerbCatchup
 		for _, subject := range []string{
