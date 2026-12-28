@@ -241,9 +241,7 @@ function otherWords(
   const name = nameOf(names, one.reference);
   const word = documentWord(one.route, issue);
   if (word !== undefined) return name === "" ? word : name;
-  if (name === "") {
-    return (unread.has(one.reference) ? kindWord(one.route, issue) : undefined) ?? one.written;
-  }
+  if (name === "") return unread.has(one.reference) ? kindWord(one.route, issue) : one.written;
   if (isPartyRoute(one.route)) return name;
   const cut = citesPost(one.route) ? name : chipName(one.route, name);
   return editedName(cut, edited.has(one.reference));

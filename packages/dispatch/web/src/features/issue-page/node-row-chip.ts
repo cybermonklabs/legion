@@ -2,7 +2,7 @@ import { cutText } from "@legion/contracts/text-cut";
 
 import type { DispatchReferenceRoute } from "../refs/routes";
 import { referenceTargetKind } from "../refs/target-id";
-import { NODE_TYPE_NAMES, PRESET_NAMES } from "./page-words";
+import { NODE_REFERENCES_WORDS, PRESET_NAMES } from "./page-words";
 
 export const CHIP_LIMIT = 32;
 
@@ -23,34 +23,38 @@ export function documentWord(
   route: DispatchReferenceRoute | undefined,
   issue: string | undefined
 ): string | undefined {
-  return route === undefined || referenceTargetKind(route) === "block"
-    ? undefined
-    : heldDocumentWord(route, issue);
+  if (route === undefined || referenceTargetKind(route) === "block") return undefined;
+  switch (route.kind) {
+    case "agent-artifact":
+    case "artifact":
+    case "document":
+    case "spec":
+      return kindWord(route, issue);
+    default:
+      return undefined;
+  }
 }
 
-export function kindWord(
-  route: DispatchReferenceRoute,
-  issue: string | undefined
-): string | undefined {
+export function kindWord(route: DispatchReferenceRoute, issue: string | undefined): string {
+  const { kinds } = NODE_REFERENCES_WORDS;
   switch (route.kind) {
+    case "agent-session":
+      return kinds.session;
     case "ask":
     case "comment":
     case "component":
     case "message":
-      return NODE_TYPE_NAMES[route.kind];
+    case "person":
+    case "role":
+      return kinds[route.kind];
+    case "document":
+      return kinds[route.item?.kind ?? "artifact"];
+    case "spec":
+      return route.key === issue ? PRESET_NAMES.spec : kinds.artifact;
+    case "agent-artifact":
+    case "artifact":
+      return kinds.artifact;
     default:
-      return heldDocumentWord(route, issue);
+      return route.key;
   }
-}
-
-function heldDocumentWord(
-  route: DispatchReferenceRoute,
-  issue: string | undefined
-): string | undefined {
-  if (route.kind === "spec") {
-    return route.key === issue ? PRESET_NAMES.spec : NODE_TYPE_NAMES.document;
-  }
-  return route.kind === "artifact" || route.kind === "document" || route.kind === "agent-artifact"
-    ? NODE_TYPE_NAMES.document
-    : undefined;
 }

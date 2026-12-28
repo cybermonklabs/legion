@@ -1,4 +1,4 @@
-import { beforeAll, expect, spyOn, test } from "bun:test";
+import { beforeAll, expect, type Mock, spyOn, test } from "bun:test";
 import { ID_AMBIGUOUS } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor } from "@testing-library/react";
@@ -9,6 +9,7 @@ import { MemoryRouter } from "react-router-dom";
 import { countEngineParses, displayTree, type EngineParses } from "../../__tests__/display-trees";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { stepPageTasks } from "../../__tests__/page-tasks";
+import { architectureTree } from "../../__tests__/search-fixture";
 import { ApiError, api } from "../../api/client";
 import type { GraphReferences } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -20,7 +21,7 @@ import {
 import { useKeymapScope } from "../shell/keymap";
 import { issueTree, node } from "./decisions-filter/decisions-fixtures";
 import { IssueTree } from "./IssueTree";
-import { PRESET_NAMES } from "./page-words";
+import { NODE_REFERENCES_WORDS, PRESET_NAMES } from "./page-words";
 import { Publisher, publishedNames } from "./projection-fixture";
 import { RowText } from "./RowText";
 import { AppProviders } from "./slots/stage-fixtures";
@@ -317,41 +318,113 @@ test("a row draws an issue's key while it reads the issue itself, and the addres
   }
 });
 
-test.each<[string, string, () => Promise<GraphReferences>]>([
+interface HeldRead {
+  readonly address: string;
+  readonly kind: string;
+  readonly read: (asked: Promise<void>) => Mock<(...asked: never[]) => unknown>;
+}
+
+const notFound = () =>
+  Promise.reject(new ApiError(404, { code: "NOT_FOUND", error: "names nothing" }));
+
+const blockRead = (answer: () => Promise<GraphReferences>) => (asked: Promise<void>) =>
+  spyOn(api, "getReferences").mockImplementation(() => asked.then(answer));
+
+test.each<[string, HeldRead]>([
   [
     "a short id that names nothing",
-    CITING_SHORT,
-    () => Promise.reject(new ApiError(404, { code: "NOT_FOUND", error: "no such block" })),
+    { address: CITING_SHORT, kind: PRESET_NAMES.spec, read: blockRead(notFound) },
   ],
   [
     "a short id that names two blocks",
-    CITING_SHORT,
-    () => Promise.reject(new ApiError(409, { code: ID_AMBIGUOUS, error: "names 2 items" })),
+    {
+      address: CITING_SHORT,
+      kind: PRESET_NAMES.spec,
+      read: blockRead(() =>
+        Promise.reject(new ApiError(409, { code: ID_AMBIGUOUS, error: "names 2 items" }))
+      ),
+    },
   ],
   [
-    "a block with no words",
-    CITING,
-    () =>
-      Promise.resolve({
-        edges: [],
-        node: graphNode({
-          block_id: "r1",
-          document: "dispatch://CORE-1/spec",
-          id: "CORE-1/spec#r1",
-          issue_key: "CORE-1",
-          kind: "block",
-          ref: CITING,
-          text: "",
-        }),
-      }),
+    "a block that was emptied",
+    {
+      address: CITING,
+      kind: PRESET_NAMES.spec,
+      read: blockRead(() =>
+        Promise.resolve({
+          edges: [],
+          node: graphNode({
+            block_id: "r1",
+            document: "dispatch://CORE-1/spec",
+            id: "CORE-1/spec#r1",
+            issue_key: "CORE-1",
+            kind: "block",
+            ref: CITING,
+          }),
+        })
+      ),
+    },
+  ],
+  [
+    "a message that does not exist",
+    {
+      address: "dispatch://CORE-1/message/m-9",
+      kind: `CORE-1 · ${NODE_REFERENCES_WORDS.kinds.message}`,
+      read: (asked) => spyOn(api, "getMessage").mockImplementation(() => asked.then(notFound)),
+    },
+  ],
+  [
+    "a component that does not exist",
+    {
+      address: "dispatch://CORE/component/relay",
+      kind: NODE_REFERENCES_WORDS.kinds.component,
+      read: (asked) =>
+        spyOn(api, "getArchitecture").mockImplementation(() =>
+          asked.then(() => architectureTree())
+        ),
+    },
+  ],
+  [
+    "a person who does not exist",
+    {
+      address: "dispatch://person/bob@example.com",
+      kind: NODE_REFERENCES_WORDS.kinds.person,
+      read: (asked) => spyOn(api, "listUsers").mockImplementation(() => asked.then(() => [])),
+    },
+  ],
+  [
+    "a role while Legion's record of the issue cannot be read",
+    {
+      address: "dispatch://role/releaser",
+      kind: NODE_REFERENCES_WORDS.kinds.role,
+      read: (asked) =>
+        spyOn(api, "getIssueCollaborators").mockImplementation((key) =>
+          asked.then(() => ({
+            agents: [],
+            issue_key: key,
+            legion_registry: "unavailable",
+            people: [],
+          }))
+        ),
+    },
+  ],
+  [
+    "an agent that does not exist",
+    {
+      address: "dispatch://agent/01a1bb84-93b2-74d6-9d65-fb75e08653ce",
+      kind: NODE_REFERENCES_WORDS.kinds.session,
+      read: (asked) =>
+        spyOn(api, "getKnownSessions").mockImplementation(() =>
+          asked.then(() => ({ sessions: [] }))
+        ),
+    },
   ],
 ])(
   "a row that reads %s itself draws its kind, then the address",
-  async (_name, address, answer) => {
+  async (_name, { address, kind, read }) => {
     const asked = Promise.withResolvers<void>();
-    const getReferences = spyOn(api, "getReferences").mockImplementation(() =>
-      asked.promise.then(answer)
-    );
+    const agents = spyOn(api, "listAgentStates").mockResolvedValue([]);
+    const held = read(asked.promise);
     const text = `Shapes ${address}.`;
     const drawn = renderRowText(
       <RowText
@@ -363,13 +436,14 @@ test.each<[string, string, () => Promise<GraphReferences>]>([
     );
     const words = () => drawn.view.container.querySelector(".dispatch-markdown")?.textContent;
     try {
-      await waitFor(() => expect(getReferences).toHaveBeenCalled());
-      await waitFor(() => expect(words()).toBe(`Shapes ${PRESET_NAMES.spec}.`));
+      await waitFor(() => expect(held).toHaveBeenCalled());
+      await waitFor(() => expect(words()).toBe(`Shapes ${kind}.`));
       asked.resolve();
       await waitFor(() => expect(words()).toBe(`Shapes ${address}.`));
     } finally {
       drawn.unmount();
-      getReferences.mockRestore();
+      held.mockRestore();
+      agents.mockRestore();
     }
   }
 );
