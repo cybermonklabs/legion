@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, jest, spyOn, test } from "bun:test";
+import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -23,7 +24,7 @@ import {
 } from "../../__tests__/board-reads";
 import { controlBar } from "../../__tests__/chips-line";
 import { stubFailedCopy } from "../../__tests__/clipboard";
-import { realClock, settle, tick } from "../../__tests__/fake-clock";
+import { jump, realClock, settle, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks, holdFrames } from "../../__tests__/frames";
 import { pressHeld } from "../../__tests__/held-press";
 import {
@@ -1487,6 +1488,127 @@ for (const paused of [false, true]) {
     }
   });
 }
+
+function holdColumns(
+  { listIssues, requests }: Pick<ReturnType<typeof renderBoard>, "listIssues" | "requests">,
+  list: readonly IssueSummary[],
+  statuses: readonly string[]
+): (status: string) => void {
+  const held = new Map(statuses.map((status) => [status, Promise.withResolvers<void>()]));
+  listIssues.mockImplementation(async () => {
+    await held.get(requests.at(-1)?.get("status") ?? "")?.promise;
+    return [...list];
+  });
+  return (status) => held.get(status)?.resolve();
+}
+
+const bravoIn = (status: string): IssueSummary[] =>
+  keyboardIssues.map((row) => (row.key === "CORE-2" ? { ...row, status } : row) as IssueSummary);
+
+async function letTheLateWriteExpire(): Promise<void> {
+  await jump(IDEMPOTENCY_KEY_TTL_MS);
+  await tick(1_000);
+}
+
+for (const [ending, end, lanes, paused] of [
+  ["the reader stopped", stopTheLateWrite, false, false],
+  ["the reader stopped", stopTheLateWrite, false, true],
+  ["the reader stopped", stopTheLateWrite, true, false],
+  ["Dispatch never answered", letTheLateWriteExpire, false, false],
+] as const) {
+  test(`a keyboard move ${ending}${lanes ? " in a lane" : ""}, whose reads got no answer${paused ? " once a lost network was back" : ""}, keeps the focus on its card once the next answers draw it made, and not once another person moves it later`, async () => {
+    jest.useFakeTimers();
+    const down = new NetworkError("/api/v1/issues/CORE-2", new TypeError("Failed to fetch"));
+    const patchIssue = answerIssuePatches().mockRejectedValue(down);
+    const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+    const board = renderBoard({}, undefined, keyboardIssues, undefined, lanes, undefined, client);
+    const stopFixup = emulateChromiumFocusFixup();
+    const bravo = () => screen.getByRole("article", { name: "CORE-2 Bravo" });
+    const readAgain = async (list: IssueSummary[], first: string, then: string) => {
+      const answer = holdColumns(board, list, [first, then]);
+      await act(async () => {
+        void client.invalidateQueries({ queryKey: boardProjectKey("CORE") });
+      });
+      await tick(1_000);
+      answer(first);
+      await tick(1_000);
+      const between = boardFocus();
+      answer(then);
+      await tick(1_000);
+      return between;
+    };
+    try {
+      const user = userOnFakeClock();
+      await tick(100);
+      act(() => bravo().focus());
+      await user.keyboard("{Shift>}L{/Shift}");
+      expect(boardFocus()).toBe("CORE-2 Bravo in in_progress");
+      board.listIssues.mockRejectedValue(noAnswer());
+      if (paused) act(() => onlineManager.setOnline(false));
+      await end(client);
+      await tick(1_000);
+      if (paused) {
+        await act(async () => onlineManager.setOnline(true));
+        await tick(1_000);
+      }
+      expect(client.isFetching()).toBe(0);
+      expect(boardFocus()).toBe("CORE-2 Bravo in todo");
+
+      const between = await readAgain(bravoIn("in_progress"), "todo", "in_progress");
+      expect(between).toBe("In progress in in_progress");
+      expect(boardFocus()).toBe("CORE-2 Bravo in in_progress");
+
+      await readAgain(bravoIn("todo"), "in_progress", "todo");
+      expect(bravo().closest("[data-board-column='todo']")).not.toBeNull();
+      expect(boardFocus()).toBe("the body");
+    } finally {
+      onlineManager.setOnline(true);
+      realClock();
+      stopFixup();
+      board.cleanup();
+      patchIssue.mockRestore();
+    }
+  });
+}
+
+test("two keyboard moves the reader stopped, whose reads got no answer, keep the focus on their card once the column it started in is the last to answer that the first was made", async () => {
+  jest.useFakeTimers();
+  const down = new NetworkError("/api/v1/issues/CORE-2", new TypeError("Failed to fetch"));
+  const patchIssue = answerIssuePatches().mockRejectedValue(down);
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const board = renderBoard({}, undefined, keyboardIssues, undefined, false, undefined, client);
+  const stopFixup = emulateChromiumFocusFixup();
+  try {
+    const user = userOnFakeClock();
+    await tick(100);
+    act(() => screen.getByRole("article", { name: "CORE-2 Bravo" }).focus());
+    await user.keyboard("{Shift>}LL{/Shift}");
+    expect(boardFocus()).toBe("CORE-2 Bravo in testing");
+    board.listIssues.mockRejectedValue(noAnswer());
+    await stopTheLateWrite(client);
+    await stopTheLateWrite(client);
+    await tick(1_000);
+    expect(boardFocus()).toBe("CORE-2 Bravo in todo");
+
+    const columns = ["in_progress", "testing", "todo"];
+    const answer = holdColumns(board, bravoIn("in_progress"), columns);
+    await act(async () => {
+      void client.invalidateQueries({ queryKey: boardProjectKey("CORE") });
+    });
+    await tick(1_000);
+    for (const status of columns) {
+      answer(status);
+      await tick(1_000);
+    }
+    expect(client.isFetching()).toBe(0);
+    expect(boardFocus()).toBe("CORE-2 Bravo in in_progress");
+  } finally {
+    realClock();
+    stopFixup();
+    board.cleanup();
+    patchIssue.mockRestore();
+  }
+});
 
 const laneIssues: IssueSummary[] = [
   issue({ key: "CORE-1", priority: 0, rank: "a", status: "todo", title: "P0 card" }),

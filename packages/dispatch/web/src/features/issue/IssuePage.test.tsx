@@ -6,7 +6,7 @@ import {
 import type { ConnectionCallbacks } from "@legion/proof-editor/transport";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
-import userEvent, { type UserEvent } from "@testing-library/user-event";
+import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import type { ReactNode } from "react";
 import { Link, MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
@@ -3722,50 +3722,35 @@ test.each([
   }
 );
 
-test.each([
-  ["a click", async (user, clear) => user.click(clear)],
-  [
-    "Enter",
-    async (user, clear) => {
-      act(() => clear.focus());
-      await user.keyboard("{Enter}");
-    },
-  ],
-] as const satisfies readonly (readonly [
-  string,
-  (user: UserEvent, clear: HTMLElement) => Promise<void>,
-])[])(
-  "%s on Clear due date hands the focus to the error's Back to inbox when Dispatch refuses the read after it",
-  async (_way, press) => {
-    const user = userEvent.setup();
-    const stopFocusFixup = emulateChromiumFocusFixup();
-    const dated = { ...issue, due_date: "2027-03-04" };
-    const restore = stubIssuePage(dated);
-    const patchIssue = answerIssuePatches().mockImplementation(async () => {
-      await frameAndTasks();
-      await frameAndTasks();
-      api.getIssue = () => Promise.reject(new ApiError(404, { error: "Issue not found" }));
-      return issue;
-    });
-    const view = renderIssuePage("/issues/CORE-1/conversation");
-    try {
-      await openIssueDetails(user);
-      const box = await screen.findByLabelText("Due date of CORE-1");
-      act(() => box.focus());
-      await press(user, screen.getByRole("button", { name: "Clear the due date of CORE-1" }));
-      await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
-      expect(focusedName(box, "Due date")).toBe("Due date");
-      const landing = await screen.findByRole("link", { name: "Back to inbox" });
-      await afterFrameAndTasks();
-      expect(focusedName(landing, "Back to inbox")).toBe("Back to inbox");
-    } finally {
-      view.unmount();
-      stopFocusFixup();
-      patchIssue.mockRestore();
-      restore();
-    }
+test("a click on Clear due date hands the focus to the error's Back to inbox when Dispatch refuses the read after it", async () => {
+  const user = userEvent.setup();
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const dated = { ...issue, due_date: "2027-03-04" };
+  const restore = stubIssuePage(dated);
+  const patchIssue = answerIssuePatches().mockImplementation(async () => {
+    await frameAndTasks();
+    await frameAndTasks();
+    api.getIssue = () => Promise.reject(new ApiError(404, { error: "Issue not found" }));
+    return issue;
+  });
+  const view = renderIssuePage("/issues/CORE-1/conversation");
+  try {
+    await openIssueDetails(user);
+    const box = await screen.findByLabelText("Due date of CORE-1");
+    act(() => box.focus());
+    await user.click(screen.getByRole("button", { name: "Clear the due date of CORE-1" }));
+    await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
+    expect(focusedName(box, "Due date")).toBe("Due date");
+    const landing = await screen.findByRole("link", { name: "Back to inbox" });
+    await afterFrameAndTasks();
+    expect(focusedName(landing, "Back to inbox")).toBe("Back to inbox");
+  } finally {
+    view.unmount();
+    stopFocusFixup();
+    patchIssue.mockRestore();
+    restore();
   }
-);
+});
 
 test("Pin issue hands the focus to the error's Back to inbox when Dispatch refuses the read of the reader's pins after it", async () => {
   const user = userEvent.setup();

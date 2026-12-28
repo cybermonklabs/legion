@@ -16,7 +16,7 @@ import type { ReactNode, RefObject } from "react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { NavigationType, useNavigationType } from "react-router-dom";
 
-import { type BoardReadScope, boardPageQuery, boardProjectKey } from "../../api/board-reads";
+import { type BoardReadScope, boardPageQuery } from "../../api/board-reads";
 import { projectLabelsQuery, userStateQuery } from "../../api/queries";
 import type { UserState } from "../../api/types";
 import { useOpenedGroups } from "../../components/CappedGroup";
@@ -59,6 +59,7 @@ import { buildDispatchReference } from "../refs/routes";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { closestMatching, focusOnDocument } from "../shell/roving";
 import { useUserPreference } from "../shell/userPreference";
+import { followCardAnswers } from "./board-answers";
 import { boardCellId, boardMoveView, useBoardProjection } from "./board-cache";
 import { useBoardCellRead } from "./board-cell-read";
 import { useBoardClaimRoster } from "./board-claim-roster";
@@ -86,7 +87,6 @@ import {
   statusLabel,
 } from "./board-model";
 import { useBoardMoves } from "./board-moves";
-import { followPickAnswers } from "./board-pick";
 import { CollapsedColumn } from "./CollapsedColumn";
 import { IssueFlagChips, UnclaimedUnchecked } from "./IssueFlags";
 import { useIssueFilters } from "./issue-filters";
@@ -129,6 +129,7 @@ interface FocusClaim {
   readonly move?: {
     readonly press: object;
     readonly scrolled: boolean;
+    readonly statuses: ReadonlySet<string>;
     at: readonly number[];
     readonly where: () => number[];
   };
@@ -454,6 +455,7 @@ export function IssueBoard({
   );
   const [announcement, setAnnouncement] = useState("");
   const moveFocus = useRef<FocusClaim | null>(null);
+  const stopMoveAnswers = useRef<(() => void) | null>(null);
   const focusedInCard = useRef<{
     column: string;
     element: Element;
@@ -466,7 +468,6 @@ export function IssueBoard({
   const lastPressedKey = useRef<string | null>(null);
   const questionTookFocusFrom = useRef<Element | null>(null);
   const boardNode = (selector: string) => boardRef.current?.querySelector<HTMLElement>(selector);
-  const projectReads = { queryKey: boardProjectKey(project) };
   const nextFocus = useRef<{
     held: HTMLElement;
     column: string;
@@ -478,11 +479,6 @@ export function IssueBoard({
     laneId === null
       ? `[data-board-column="${status}"]`
       : `[data-board-column="${status}"][data-board-lane="${laneId}"]`;
-  const boardReads = (): boolean =>
-    queryClient
-      .getQueryCache()
-      .findAll({ ...projectReads, predicate: ({ state }) => state.fetchStatus !== "idle" }).length >
-    0;
   const readerScrolled = (): boolean =>
     pickedCard.current?.scrolled === true || theReaderIsScrolling();
   const landForPick = (landing: HTMLElement, inTheCard: boolean): void => {
@@ -516,7 +512,8 @@ export function IssueBoard({
     const stopScrolls = watchTheReadersScroll((scrolled) => {
       picked.scrolled ||= scrolled;
     });
-    const stopAnswers = followPickAnswers(queryClient, scope, { key, status }, pickAnswered);
+    const statuses = new Set([status]);
+    const stopAnswers = followCardAnswers(queryClient, scope, { key, statuses }, pickAnswered);
     const picked: PickedCard = {
       key,
       scrolled: false,
@@ -567,7 +564,7 @@ export function IssueBoard({
         claim.move.at = claim.move.where();
       }
     }
-    if (claim.move === undefined ? drawn !== null : claim.ended && !boardReads()) {
+    if (claim.move === undefined && drawn !== null) {
       moveFocus.current = null;
       if (shownBefore !== undefined) endPick(pickedCard, moveFocus);
     }
@@ -594,6 +591,8 @@ export function IssueBoard({
     return () => {
       document.removeEventListener("focusin", focuses, true);
       document.removeEventListener("pointerdown", leaves, true);
+      stopMoveAnswers.current?.();
+      moveFocus.current = null;
       endPick(pickedCard, moveFocus);
     };
   }, []);
@@ -760,14 +759,17 @@ export function IssueBoard({
     const claim = () => (moveFocus.current?.move?.press === press ? moveFocus.current : null);
     const ours = (node: Element | null): node is Element =>
       inTheCard(node) || (node !== null && node === claim()?.held);
+    const pressedIn = columnAround(pressed ?? null)?.dataset.boardColumn ?? target.status;
     const claimFocus = (held: Element, scrolled: boolean) => {
+      const movedThrough = moveFocus.current?.move?.statuses ?? [];
+      const statuses = new Set([...movedThrough, pressedIn, target.status]);
       moveFocus.current = {
         column: laneColumnSelector(target.status, lane === undefined ? null : laneKey(lane)),
         ended: false,
         held,
         key,
         landing: cardSelector(key),
-        move: { at: where(), press, scrolled, where },
+        move: { at: where(), press, scrolled, statuses, where },
       };
     };
     const placed = () => {
@@ -807,10 +809,13 @@ export function IssueBoard({
         : moveCard(key, target.status, target.insertionIndex, listener);
     void moved.finally(() => {
       const own = claim();
-      if (own === null) return;
-      const drawOwed = boardReads() || !own.held.isConnected;
-      if (drawOwed) own.ended = true;
-      else moveFocus.current = null;
+      if (own?.move === undefined) return;
+      own.ended = true;
+      stopMoveAnswers.current?.();
+      const { statuses } = own.move;
+      stopMoveAnswers.current = followCardAnswers(queryClient, scope, { key, statuses }, () => {
+        if (claim() !== null) moveFocus.current = null;
+      });
     });
   }
   const focusedCard = () => cardAround(document.activeElement) !== null;

@@ -74,7 +74,7 @@ Each concern goes through one module (paths under `web/src/`):
   A box or a form that sends its text on Enter arms a press too (`heldField`, `ARM_ON_PRESS` or `armAcceptedPress`); the browser then clicks the form's submit button itself, and that click is no press of the button, since the reader's focus is in the box.
   So does a write that no press starts by itself, as it begins: a box that saves once typing rests, a list that saves as it closes, and a file that arrives after the reader chose it.
   An action that a held control accepts after the reader left its press starts a press of its own (`armAcceptedPress` and `armAcceptedHandOff` in `components/focus-place.ts`), and one while the reader stays joins the live press; a focus that only comes back starts none.
-  A Priority pick on the Board follows its card until each lane of the card's status has answered a read begun after the write ended, and then through the pages that the lane reads by itself (`features/project/board-pick.ts`).
+  A Priority pick or a move on the Board follows its card until each column that the card can leave or join has answered a read begun after the write ended; a pick then also follows it through the pages that the lane reads by itself (`features/project/board-answers.ts`).
   A native label press belongs to its associated held control, except when the reader presses an independently interactive descendant of the label.
 
 - Where the focus goes once a press's control has left the page: the press goes on at the control that the app then gives the focus, however the app gives it (`armPress` in `components/focus-place.ts`), since every act of the reader ends the press or is a Tab, and a control that the reader reaches with Tab is theirs.
