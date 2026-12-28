@@ -15,13 +15,13 @@ require_loopback_env() {
 run_database_url() {
   local -
   set +x
-  _loopback_dsn "$1" "$2" "$3" "$5" --dbname "$4"
+  _loopback_dsn "$1" "$2" "$3" "$5" --dbname "$4" "${@:6}"
 }
 
 run_database_url_env() {
   local -
   set +x
-  run_database_url "$1" "$2" "${!2-}" "$3" "$4"
+  run_database_url "$1" "$2" "${!2-}" "$3" "$4" "${@:5}"
 }
 
 psql_env() {
