@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A delivery's `reply_id` no longer tells which agent wrote a reply that shows a reader `dispatch` as its writer. Such a reader gets `null`, as for a delivery without a reply, in answers and in events.
+time: 2026-12-28T14:20:00Z
+custom:
+  Issue: INFRA-10019
