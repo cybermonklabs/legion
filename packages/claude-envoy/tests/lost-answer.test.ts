@@ -39,6 +39,7 @@ import {
 import { readUserTurnState, userTurnState, userTurnStateFile } from "../src/user-turn-state"
 import { FakeNats, FakeNotifier, sessionOptions, useScratchState } from "./channel-session-harness"
 import { personPostFrame } from "./dispatch-frames"
+import { NO_TRANSCRIPT } from "./no-transcript"
 
 const SESSION = "ses_claude"
 const QUESTION = "What blocks the release?"
@@ -158,6 +159,7 @@ async function start(
               deliver: codex.deliver,
             })
           : createUserTurnRouter({
+              ...NO_TRANSCRIPT,
               ...shared,
               effortPicked: () => undefined,
               refreshSettings: () => undefined,
