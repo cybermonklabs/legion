@@ -101,7 +101,7 @@ What the two processes share, and what each keeps to itself:
   no later event of the owner goes to any session's subject while an earlier one's topic send has neither reached the topic family nor been refused for good.
   So while an owner's topic family cannot be published, that owner's sends to session subjects wait too, until the retry that publishes the topic send, and a session that gets nothing from the owner may be waiting on the topic family rather than on its own subject.
   A failed send to a session's own subject holds back only that subject.
-  A mention intent follows the same order, and the session's other copy waits for its outcome.
+  A mention intent follows the same order, and the session's other copy waits for its outcome, unless a later attempt has already delivered the mention.
 
 - A batch does not block the next.
   The holder runs up to four side by side, each reading only owners no other batch holds in flight, so an event waiting out the five-second wait for the stream's acknowledgement of a role forward holds back its own owner's later events and nothing else;

@@ -77,7 +77,7 @@ func seedLaterDirectPost(t *testing.T, db *store.Store) laterDirectPost {
 		                              dedupe_id, claimed_at, created_at)
 		select 'comment', $1, $2, 2, 'agent:' || $3, $3, 'mention', 'steer', $4, d.claimed_at, d.created_at
 		from comment_deliveries d where d.comment_id = $1 and d.target = $2 and d.attempt = 2
-	`, abandoned, target, laterDirect, model.CommentMentionIdempotencyKey(abandoned, target, "steer", 1))
+	`, abandoned, target, laterDirect, model.CommentMentionIdempotencyKey(abandoned, target, "steer", 2))
 	return laterDirectPost{post: post, abandonedPost: abandoned}
 }
 
@@ -386,7 +386,7 @@ func seedLaterRetriedOverItsMirror(t *testing.T, db *store.Store, rig *relayRig,
 	t.Helper()
 	target := "session:" + session
 	post := seedLaterThreadReply(t, db, rig, thread, session,
-		session+", a reply whose mirrored attempt 2 a comment Retry of this build took.")
+		session+", a reply whose mirrored attempt 2 a comment Retry of an older build took.")
 	event := eventOfPost(t, db, "comment.created", post)
 	laterExec(t, db, "the reply's comment.created, still to be published",
 		`update events set published_at = null where id = $1`, event)
@@ -397,7 +397,7 @@ func seedLaterRetriedOverItsMirror(t *testing.T, db *store.Store, rig *relayRig,
 		from message_deliveries d where d.message_id = $1 and d.attempt = 2
 	`, post, target, relayIssue, session, model.MessageIdempotencyKey(post, "steer"))
 	laterCopyAttempts(t, db, post, target)
-	laterExec(t, db, "the intent a comment Retry of this build committed over the mirror of attempt 2, on the reply's event", `
+	laterExec(t, db, "the intent an older build's comment Retry committed over the mirror of attempt 2, on the reply's event", `
 		insert into delivery_intents (post_kind, post_id, target, attempt, event_id, event_owner, event_seq, addressee,
 		                              reason, delivery, dedupe_id, claimed_at)
 		select 'comment', d.comment_id, d.target, d.attempt, e.id, 'issue:' || $3, e.seq, $4, 'mention', d.delivery, $5, now()

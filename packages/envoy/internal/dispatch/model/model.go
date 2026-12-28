@@ -3194,9 +3194,13 @@ func DeliveryClaimSinceSQL(param string) string {
 }
 
 func mentionLaterAttemptSQL(row, condition string) string {
+	return laterMentionAttemptSQL(row+`.comment_id`, row+`.target`, row+`.attempt`, condition)
+}
+
+func laterMentionAttemptSQL(comment, target, attempt, condition string) string {
 	return `(exists (select 1 from comment_deliveries later
-		where later.comment_id = ` + row + `.comment_id and later.target = ` + row + `.target
-		  and later.attempt > ` + row + `.attempt and ` + condition + `))`
+		where later.comment_id = ` + comment + ` and later.target = ` + target + `
+		  and later.attempt > ` + attempt + ` and ` + condition + `))`
 }
 
 // MentionAttemptStandsSQL is true of the comment_deliveries row named row when no later attempt
@@ -3224,7 +3228,14 @@ func MentionAttemptStandsSQL(row string) string {
 // (supersedeCommentDelivery in internal/dispatch/api), and the delivery sweep settles every such
 // attempt left pending and claim-free (settleSupersededMentions), so none stays pending for good.
 func MentionAttemptDeliveredLaterSQL(row string) string {
-	return mentionLaterAttemptSQL(row, `later.state in `+DeliveryTakenStatesSQL)
+	return MentionDeliveredAfterSQL(row+`.comment_id`, row+`.target`, row+`.attempt`)
+}
+
+// MentionDeliveredAfterSQL is MentionAttemptDeliveredLaterSQL of the attempt that the SQL
+// expressions comment, target and attempt name, for a row that is no comment_deliveries row, such
+// as an attempt's intent.
+func MentionDeliveredAfterSQL(comment, target, attempt string) string {
+	return laterMentionAttemptSQL(comment, target, attempt, `later.state in `+DeliveryTakenStatesSQL)
 }
 
 // MentionAttemptIsTheMentionsSQL is true of a pending attempt the delivery sweep owes, or will owe
@@ -3380,9 +3391,7 @@ func LaterReleaseSendsAloneSQL(row string) string {
 // were not there, and its session can be shown the comment twice.
 func MentionLeftToLaterReleaseSQL(row string) string {
 	return `(` + row + `.state = 'pending' and (` + LaterReleaseSendsAloneSQL(row) + `
-		or exists (select 1 from comment_deliveries overtaking
-			where overtaking.comment_id = ` + row + `.comment_id and overtaking.target = ` + row + `.target
-			  and overtaking.attempt > ` + row + `.attempt and ` + LaterReleaseSendsAloneSQL("overtaking") + `)))`
+		or ` + mentionLaterAttemptSQL(row, LaterReleaseSendsAloneSQL("later")) + `))`
 }
 
 // MentionResumedSQL is true of a pending mention attempt the outbox waits for no longer: it was

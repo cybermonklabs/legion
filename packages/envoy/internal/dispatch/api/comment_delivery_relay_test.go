@@ -543,8 +543,8 @@ func anOlderBuildsAttempts(t *testing.T, database *store.Store, commentID string
 }
 
 // A person's Retry of a mention whose first attempt the relay has not sent opens the attempt that
-// is sent: of the pending intents of one mention that share a dedupe id the relay sends the
-// newest, the one the Retry added (D2's newest rule). The attempt the Retry overtook is settled
+// is sent: of the pending intents of one mention the relay sends the newest, the one the Retry
+// added (D2's newest rule). The attempt the Retry overtook is settled
 // failed as superseded with its claim given back, and the recipient is handed one copy.
 //
 // The relay's send of the comment before it is stalled at the listener, so the retried comment's

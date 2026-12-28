@@ -121,18 +121,14 @@ func newerPendingIntentOf(row string) string {
 // (newerPendingIntentOf).
 var newerPendingIntentSQL = newerPendingIntentOf("d")
 
-// overtakenIntentOf is whether a later attempt delivered the post of the delivery_intents row named
-// row, as model.MentionAttemptDeliveredLaterSQL reads it of an attempt. The relay settles such an
+// overtakenIntentOf is whether the delivery_intents row named row is a mention's, and a later
+// attempt delivered that mention (model.MentionDeliveredAfterSQL). The relay settles such an
 // intent with no send, so it owes its addressee nothing: its back-off holds back no later post, in
-// the pass (earlierUnreadIntentSQL) or in its event's batch (loadEventIntents).
+// the pass (earlierUnreadIntentSQL) or in its event's batch (loadEventIntents). A message's intent
+// is none: its attempt can be sent again after a later one was delivered.
 func overtakenIntentOf(row string) string {
-	return `exists (
-		      select 1 from comment_deliveries later
-		      where later.comment_id = ` + row + `.post_id
-		        and later.target = ` + row + `.target
-		        and later.attempt > ` + row + `.attempt
-		        and later.state in ` + model.DeliveryTakenStatesSQL + `
-		  )`
+	return `(` + row + `.post_kind = 'comment' and ` +
+		model.MentionDeliveredAfterSQL(row+`.post_id`, row+`.target`, row+`.attempt`) + `)`
 }
 
 // earlierUnreadIntentSQL keeps the owner's order (R2) for the delivery_intents row named d, across
@@ -561,8 +557,8 @@ var intentPassEligibleSQL = intentPassEligibleOf("d")
 //   - the bound (intentPastBoundOf): an intent past it is read whatever its back-off, its event's
 //     state, D2's newest rule or the intents ahead of it in its lane, and carries PastBound: the
 //     relay settles it failed with no send, and the lane's later intents go on behind it;
-//   - D2's newest rule: skips any other intent while a newer pending intent of the same
-//     (post_kind, post_id, target, dedupe_id) exists;
+//   - D2's newest rule: skips any other intent while a newer pending intent has its place
+//     (newerPendingIntentOf);
 //   - the owner's order across passes and across events recorded published out of their order:
 //     skips any other intent while an earlier pending intent of its owner and target, inside its
 //     bound, is one this read leaves out - one waiting out a back-off, or, when relayOnly is

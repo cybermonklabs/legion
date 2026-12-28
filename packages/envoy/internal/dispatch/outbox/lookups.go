@@ -569,11 +569,9 @@ var mentionDeliveryQuery = `
 	       ` + model.MentionSessionSQL("d") + `,
 	       d.target,
 	       coalesce(min(m.delivery), min(d.delivery)),
-	       bool_or(d.state in ` + model.DeliveryTakenStatesSQL + `),
 	       bool_or(d.state = 'pending' and ` + model.MentionResumedSQL("d") + `),
 	       bool_or(d.state = 'pending' and ` + model.MentionLiveSQL("d") + `),
 	       bool_or(d.state = 'pending' and ` + model.MentionAbandonedSQL("d") + `),
-	       bool_or(d.state = 'failed' or (d.state = 'pending' and ` + model.MentionAbandonedSQL("d") + `)),
 	       bool_or(d.state = 'pending' and ` + model.MentionResumedSQL("d") +
 	` and d.created_at < now() - ` + unnamedForwardBoundInterval + `),
 	       ` + newestAttemptSQL(`d.state in `+model.DeliveryTakenStatesSQL) + `,
@@ -671,15 +669,16 @@ func loadMentionDeliveries(ctx context.Context, db store.Queryer, ids []string, 
 	}
 	var commentID, target, mode string
 	var sessionID *string
-	var sent, resending, sending, abandoned, failedSend, pastForwardBound bool
+	var resending, sending, abandoned, pastForwardBound bool
 	var taken, failed, pending mentionAttempt
 	chosen := map[string]*fallbackChoice{}
 	_, err = pgx.ForEachRow(rows,
-		[]any{&commentID, &sessionID, &target, &mode, &sent, &resending, &sending, &abandoned, &failedSend,
+		[]any{&commentID, &sessionID, &target, &mode, &resending, &sending, &abandoned,
 			&pastForwardBound, &taken.attempt, &taken.dedupeID, &failed.attempt, &failed.dedupeID,
 			&pending.attempt, &pending.dedupeID},
 		func() error {
 			deliveries := of(commentID)
+			sent, failedSend := taken.attempt > 0, failed.attempt > 0
 			for _, read := range []*mentionAttempt{&taken, &failed, &pending} {
 				read.target, read.mode = target, mode
 			}

@@ -81,7 +81,7 @@ type mentionDeliveries struct {
 	// fallbackKeys is keyed like sessions, and holds for each session with a failed attempt - or
 	// an abandoned one, which the outbox settles failed before it publishes the copy - the dedupe
 	// key that attempt's send went under (contracts.AgentSendDedupeKey of
-	// model.CommentMentionIdempotencyKey), which the session's copy carries
+	// mentionAttempt.key), which the session's copy carries
 	// (destinations.addSession, publishFallbackCopies). A send that landed before its attempt
 	// failed - a receipt timeout, or a send handed the listener before a kill whose resend then
 	// failed - has already given the host that key, so the host drops the copy; a session no
@@ -95,7 +95,7 @@ type mentionDeliveries struct {
 	// settledKeys is keyed like sessions, and holds for each session a mention of which has
 	// settled - one of its attempts sent, or every one of them failed or abandoned - the dedupe
 	// key that mention's send went under (contracts.AgentSendDedupeKey of
-	// model.CommentMentionIdempotencyKey), the key its host claimed when a send of the mention
+	// mentionAttempt.key), the key its host claimed when a send of the mention
 	// landed and the key the session's own copy carries when none did (fallbackKeys). It is
 	// written by loadMentionDeliveries, carried by a role route alone (destination.settledKeys),
 	// and read where the session a role copy reaches is keyed by its own mention of this
@@ -1049,9 +1049,10 @@ func (c mentionComment) holdFallbackCopy(kind mentionKind, key, destination stri
 // comment.delivery receipt as the API's sender would (the comment's author its actor), and reports
 // the state key's attempts are in then: sent, past the lease a send is waited out for, being
 // sent, or failed. It is one transaction, and it takes the comment's owner lock before any
-// attempt row, the order the API's claim and settle transactions take them in
-// (claimCommentDeliveryAttempt, settleDeliveryAttempt in internal/dispatch/api), so it and a
-// sender's claim of the same attempt run one after the other. A claim that commits first leaves
+// attempt row, the order the API's transactions that open an attempt and settle one take them in
+// (claimCommentDeliveryAttempt, settleDeliveryAttempt in internal/dispatch/api). The relay's claim
+// of the same attempt locks its row (commentRelay.inspectAndClaim there), so it and this
+// transaction run one after the other. A claim that commits first leaves
 // the row claimed just now, so the update's guard no longer matches it and the attempt reads
 // pending; an attempt this settles first is no longer pending when the claim reads it, and the
 // claim takes it as settled and sends nothing. The receipts reach the event log in the same

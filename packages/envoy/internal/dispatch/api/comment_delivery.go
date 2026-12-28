@@ -117,7 +117,7 @@ func (s *server) prepareDeliveryAudience(ctx context.Context, d resolvedDelivery
 func (s *server) sendResolvedDelivery(ctx context.Context, d preparedDelivery) sendOutcome {
 	target := d.target
 	if target.redirect != nil && target.redirect.keepForRole != "" {
-		return s.publishForRole(ctx, d.resolvedDelivery)
+		return s.publishForRole(ctx, d)
 	}
 	if target.SessionID == nil {
 		return sendOutcome{failure: contracts.NoLiveSession}
@@ -203,7 +203,7 @@ func deliveryExpectsReply(delivery string, wanted contracts.ExpectsReply) contra
 	return wanted
 }
 
-func (s *server) publishForRole(ctx context.Context, d resolvedDelivery) sendOutcome {
+func (s *server) publishForRole(ctx context.Context, d preparedDelivery) sendOutcome {
 	kept := d.target.redirect
 	if d.connectedOnly {
 		return refusedWith(&kept.listenerAnswer)

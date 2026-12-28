@@ -757,8 +757,8 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 //   - that release's mirror of a reply whose comment.created names no intent, its attempt 2 a
 //     message attempt of a Retry of this build, mirrored to the comment side and named there by
 //     that release's comment intent, which the old mention rule reads;
-//   - a reply whose mirrored attempt 2 a comment Retry of this build took, its comment intent on
-//     the event beside the message intent of the same attempt, which the copy decision reads;
+//   - a reply whose mirrored attempt 2 a comment Retry of an older build took, under the mention's
+//     one key, its comment intent on the event beside the message intent of the same attempt, which the copy decision reads;
 //   - a reply whose own intent of attempt 1 waits behind a newer pending intent of its key that
 //     both builds' intents of attempt 2 leave to that release.
 //
@@ -791,7 +791,7 @@ func TestALaterReleasesAttemptEndsNoSessionsCopy(t *testing.T) {
 		{"a paired attempt a mention reading would hold the copy back for", pairedOpened(10 * time.Minute), false, false},
 		{"a paired attempt a mention reading would settle as abandoned", pairedOpened(73 * time.Hour), false, false},
 		{"a mirror whose comment.created names no intent, its attempt 2 a pair", seedLaterMirroredPair, false, false},
-		{"a pair a comment Retry of this build made over the mirror of attempt 2", seedLaterRetriedOverItsMirror, false, false},
+		{"a pair a comment Retry of an older build made over the mirror of attempt 2", seedLaterRetriedOverItsMirror, false, false},
 		{"an intent of attempt 1 held behind a newer pair of its key", seedLaterHeldBehindAPair, false, false},
 		{"the carried post's edit mentioning a role, its attempt naming no session", seedLaterRoleEdit, true, false},
 		{"a mirror whose comment.created names no intent, its role attempt a pair", seedLaterRolePair, true, false},

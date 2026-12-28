@@ -24,7 +24,8 @@ var errIntentCopyWaits = intentRetryError{text: "the comment's mention intent is
 // targets are the targets of that event's own intents - the mentions this event carries, and no
 // other of the comment, so an edit that adds one decides on that one alone - and sessionID the
 // session the copy is bound for. It reads those mentions' attempts as they stand after the
-// intent(s) on this chain have settled. It leaves out each one that waits for the later release
+// intent(s) on this chain have settled, a pending one that a later attempt delivered as failed
+// (intentAttemptStateSQL). It leaves out each one that waits for the later release
 // (model.MentionLeftToLaterReleaseSQL), which can still fail, and each taken attempt of a role that
 // names no session: the listener keeps it for the role's next holder, so it reached nobody yet.
 //   - if any attempt of one of them ended sent or queued naming sessionID, returns skip = true
@@ -57,7 +58,7 @@ func decidePostIntentCopy(
 			       coalesce(m.delivery, d.delivery),
 			       d.attempt,
 			       i.dedupe_id,
-			       d.state,
+			       `+intentAttemptStateSQL+`,
 			       d.session_id is null and d.target like 'role:%',
 			       `+model.MentionAbandonedSQL("d")+`
 			from comment_deliveries d
@@ -128,6 +129,12 @@ func (a mentionAttempt) key(commentID string) string {
 	}
 	return model.CommentMentionIdempotencyKey(commentID, a.target, a.mode, a.attempt)
 }
+
+// intentAttemptStateSQL is the state a copy decision reads of the comment_deliveries row named d. A
+// pending attempt whose mention a later attempt delivered reads failed. The relay sends it no more,
+// and settles it only once its event is published, so a copy of that event would wait for it until
+// its intent's bound. An earlier send of it may have landed, so the copy still goes under its key.
+var intentAttemptStateSQL = `case when d.state = 'pending' and ` + model.MentionAttemptDeliveredLaterSQL("d") + ` then 'failed' else d.state end`
 
 const attemptIntentSQL = `delivery_intents i on i.post_kind = 'comment' and i.post_id = d.comment_id
 			  and i.target = d.target and i.attempt = d.attempt`
@@ -233,7 +240,8 @@ func decideIntentCopy(ctx context.Context, deps Deps, send *chainSend) (sendStat
 // decideKeptIntentCopy decides the copy of a comment that a role route keeps for role, which no
 // session holds now, on behalf of an event whose comment has delivery intents. It reads the
 // attempts of targets, the event's own intents' targets, once the intents ahead of the copy on its
-// chain have settled, and leaves out each one that waits for the later release
+// chain have settled, a pending one that a later attempt delivered as failed
+// (intentAttemptStateSQL), and leaves out each one that waits for the later release
 // (model.MentionLeftToLaterReleaseSQL):
 //   - an attempt of a mention of role itself that is taken (sent, or queued as the listener's own
 //     keep for that role) delivered the comment to the role's next holder already, so the copy is
@@ -256,7 +264,7 @@ func decideKeptIntentCopy(
 	var attempts []keptCopyAttempt
 	if err := deps.lanes.statement(func() error {
 		rows, qErr := deps.Store.Pool.Query(ctx, `
-			select d.target, coalesce(m.delivery, d.delivery), d.attempt, i.dedupe_id, d.state, d.session_id
+			select d.target, coalesce(m.delivery, d.delivery), d.attempt, i.dedupe_id, `+intentAttemptStateSQL+`, d.session_id
 			from comment_deliveries d
 			left join comment_mentions m on m.comment_id = d.comment_id and m.target = d.target
 			left join `+attemptIntentSQL+`

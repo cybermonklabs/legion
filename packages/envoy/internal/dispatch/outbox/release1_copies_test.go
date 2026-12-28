@@ -56,13 +56,10 @@ func (p *laterRolePublisher) copies(topic string, event int64) int {
 	return count
 }
 
-type laterRoleLookup struct {
-	standInRoles
-	failing bool
-}
+type laterRoleLookup struct{ standInRoles }
 
-func (r *laterRoleLookup) RoleClaim(ctx context.Context, role string) (envoystore.RoleClaim, error) {
-	if r.failing && role == laterHeldRole {
+func (r laterRoleLookup) RoleClaim(ctx context.Context, role string) (envoystore.RoleClaim, error) {
+	if role == laterHeldRole {
 		return envoystore.RoleClaim{}, errors.New("the role claim store is unavailable")
 	}
 	return r.standInRoles.RoleClaim(ctx, role)
@@ -144,7 +141,7 @@ func TestALaterReleasesAttemptDecidesNoRoleCopy(t *testing.T) {
 				deps.RoleClaims, deps.Sessions = holder, holder
 			}
 			if row.lookupFailing {
-				deps.RoleClaims = &laterRoleLookup{standInRoles: deps.RoleClaims.(standInRoles), failing: true}
+				deps.RoleClaims = laterRoleLookup{deps.RoleClaims.(standInRoles)}
 			}
 			outbox := holding(t, deps)
 			requireCopies := func(when string) {
