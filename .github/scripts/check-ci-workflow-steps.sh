@@ -12,22 +12,17 @@ root = Path(sys.argv[1])
 CI = ".github/workflows/ci.yaml"
 MAIN_CACHE = ".github/workflows/main-cache.yaml"
 OWN_BASE = "Find the comparison base"
-SAVE = "Save Bazel repository cache on main"
-DOCKER_SETUP = "Start isolated test Docker"
-# PR #14064 lets four wrapped Docker fixtures enter their network-restricted test cgroup
-# under Bazel's read-only /sys. Only CI appends this exact writable-mount block.
-CI_ONLY_DOCKER_MOUNT = (
-    "\n# with-tools.sh moves each requires-docker test into this cgroup to close its network,\n"
-    "# and linux-sandbox mounts /sys read-only, so the test may write this one directory.\n"
-    """net=$(sed -n 's/^LEGION_TEST_NET_CGROUP=//p' <<< "$settings")\n"""
-    'echo "build --sandbox_writable_path=/sys/fs/cgroup'
-    '${net:?test-docker.sh named no LEGION_TEST_NET_CGROUP}" >> "$HOME/.bazelrc"\n'
-)
+MAIN_CACHE_JOBS = {
+    "select": {OWN_BASE, "Divide the selection into parts", "Keep the selection for the parts"},
+    "main-cache": {"Fetch the run's selection", "Take this part of the selection"},
+}
 SETUP_BAZEL = "./.github/actions/setup-bazel"
-# PR #14239 starts the ci job without the shared repository cache, which it no longer reads.
-# main-cache keeps restoring it, because its own successful run saves it. This one input may
-# differ; every other setting of the step must still match.
+# The ci job starts without the shared repository cache. A part restores it before its build starts,
+# so that the build's time limit does not hold the downloads of the whole graph's repositories.
+# This one input may differ; every other setting of the step must still match.
 CI_ONLY_SETUP_INPUT = ("restore-repository-cache", "false")
+# Each part uploads its own Bazel records, and a run holds one artifact of a name.
+CI_ARTIFACT, PART_ARTIFACT = "bazel-bep", "bazel-bep-${{ matrix.part }}"
 # A changed lint program selects its own label and not the packages it checks, so the build step lints
 # every package where the selection names the label that this file gives.
 LINT_REPOSITORY = "bazel/go/lint_repository.bzl"
@@ -35,7 +30,7 @@ BUILD = "Build and test"
 LINT_PASS = (
     """grep -qxE '//\\.\\.\\.|(@@?)?{}' "$selected" || match=$?\nif [[ $match == 1 ]]; then validate=true later=; fi\n""",
     """\nif [[ $validate == false ]]; then\n""",
-    """\n  ci_lint_every_package "$status" "${{bazel_flags[@]}}" || status=$?\nfi\nexit "$status"\n""",
+    """\n  ci_lint_every_package "$status" "${{sandbox_line#test }}" "${{bazel_flags[@]}}" || status=$?\nfi\nexit "$status"\n""",
 )
 # An edit of a go.mod or go.sum reaches the targets that use its modules only where both bazel-diff
 # captures name the repository that holds them. A repository left out would select too little, and no
@@ -58,7 +53,7 @@ def job_settings(path, job):
 
 
 def label(step):
-    return step.get("name") or step.get("uses") or str(step.get("run", ""))[:60]
+    return step.get("name") or step.get("uses") or str(step.get("run") or step)[:60]
 
 
 def shared(path, job, own):
@@ -70,18 +65,8 @@ def shared(path, job, own):
     return timeout, [step for step in listed if step.get("name") not in own]
 
 
-def permits_ci_docker_mount(ci_step, cache_step):
-    if ci_step is None or ci_step.get("name") != DOCKER_SETUP:
-        return False
-    run = ci_step.get("run")
-    if not isinstance(run, str) or not run.endswith(CI_ONLY_DOCKER_MOUNT):
-        return False
-    shared_run = run.removesuffix(CI_ONLY_DOCKER_MOUNT) + "\n"
-    return CI_ONLY_DOCKER_MOUNT not in shared_run and {**ci_step, "run": shared_run} == cache_step
-
-
 def permits_ci_cache_skip(ci_step, cache_step):
-    if ci_step is None or cache_step is None or ci_step.get("uses") != SETUP_BAZEL:
+    if ci_step.get("uses") != SETUP_BAZEL:
         return False
     name, value = CI_ONLY_SETUP_INPUT
     inputs = ci_step.get("with")
@@ -89,6 +74,13 @@ def permits_ci_cache_skip(ci_step, cache_step):
         return False
     shared_inputs = {key: setting for key, setting in inputs.items() if key != name}
     return {**ci_step, "with": shared_inputs} == cache_step
+
+
+def mirrors(ci_step, cache_step):
+    inputs = ci_step.get("with")
+    if isinstance(inputs, dict) and inputs.get("name") == CI_ARTIFACT:
+        return {**ci_step, "with": {**inputs, "name": PART_ARTIFACT}} == cache_step
+    return ci_step == cache_step or permits_ci_cache_skip(ci_step, cache_step)
 
 
 def declared_proxies():
@@ -116,23 +108,27 @@ def names_proxies(run, proxies):
 
 
 ci_timeout, ci = shared(CI, "ci", {OWN_BASE})
-cache_timeout, main_cache = shared(MAIN_CACHE, "main-cache", {OWN_BASE, SAVE})
-unique_docker_steps = all(
-    sum(step.get("name") == DOCKER_SETUP for step in steps) == 1 for steps in (ci, main_cache)
-)
 problems = []
-if ci_timeout != cache_timeout:
-    problems.append(f"job timeout-minutes differs between {CI} ({ci_timeout}) and {MAIN_CACHE} ({cache_timeout})")
-for index in range(max(len(ci), len(main_cache))):
-    left = ci[index] if index < len(ci) else None
-    right = main_cache[index] if index < len(main_cache) else None
-    permitted = (unique_docker_steps and permits_ci_docker_mount(left, right)) or permits_ci_cache_skip(left, right)
-    if left != right and not permitted:
-        names = [label(step) if step else "no step" for step in (left, right)]
-        if names[0] == names[1]:
-            problems.append(f"shared step {index + 1}, {names[0]}, differs between {CI} and {MAIN_CACHE}")
+mirrored = set()
+for job, own in MAIN_CACHE_JOBS.items():
+    timeout, steps = shared(MAIN_CACHE, job, own)
+    if job == "main-cache" and timeout != ci_timeout:
+        problems.append(f"job timeout-minutes differs between {CI} ({ci_timeout}) and {MAIN_CACHE} ({timeout})")
+    last = -1
+    for step in steps:
+        found = next((index for index, ci_step in enumerate(ci) if mirrors(ci_step, step)), None)
+        if found is None:
+            problems.append(f"{MAIN_CACHE}: job {job}'s step {label(step)} equals no step of {CI}")
+        elif found <= last:
+            problems.append(f"{MAIN_CACHE}: job {job} runs {label(step)} after {label(ci[last])}, and {CI} before it")
         else:
-            problems.append(f"shared step {index + 1} is {names[0]} in {CI} and {names[1]} in {MAIN_CACHE}")
+            last = found
+            mirrored.add(found)
+problems += [
+    f"{CI}'s step {label(step)} is in no job of {MAIN_CACHE}"
+    for index, step in enumerate(ci)
+    if index not in mirrored
+]
 try:
     lint_programs = re.findall(r'\bprogram = Label\("(//[^"]+)"\)', (root / LINT_REPOSITORY).read_text())
 except OSError as error:
@@ -148,7 +144,6 @@ if not names_proxies("\n".join(str(step.get("run")) for step in ci if step.get("
 if problems:
     for problem in problems:
         print(f"::error::{problem}")
-    sys.exit(f"{MAIN_CACHE}'s main-cache job must match {CI}'s timeout and shared ci steps")
-print(f"{MAIN_CACHE} matches {CI}'s job timeout ({ci_timeout}) and its {len(ci)} shared ci steps,")
-print(f"plus its own {OWN_BASE!r} and {SAVE!r}")
+    sys.exit(f"{MAIN_CACHE}'s jobs must match {CI}'s timeout and hold its ci steps")
+print(f"{MAIN_CACHE} matches {CI}'s job timeout ({ci_timeout}), and its jobs hold {CI}'s {len(ci)} shared steps")
 PY

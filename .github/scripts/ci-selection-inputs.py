@@ -11,8 +11,9 @@ files .bazelrc imports, .bazelversion, tools/bazel, WORKSPACE files, REPO.bazel,
 MODULE.bazel.lock and module includes (toolchain registration can change the compiler without
 changing a target's hash), go.work (the Go SDK version), the workflows that run the tests and
 the files their steps read outside Bazel: the setup-bazel action, the CI tool pins and their reader,
-the platform identity, the isolated test Docker, the staged change base, the selector helpers, and the
-repository between the Go rules and the lint program, whose own definition no target's hash holds.
+the platform identity, the isolated test Docker, the staged change base, the selector helpers,
+the division of main's selection into parts, and the repository between the Go rules and the lint
+program, whose own definition no target's hash holds.
 Imports and includes are followed at both commits, so a path that either commit reads counts.
 
 run-under prints the label of each program HEAD's .bazelrc (and the files it imports) runs tests
@@ -48,6 +49,7 @@ SHARED_FILES = {
     '.github/scripts/ci-lint-count.py',
     '.github/scripts/ci-selection-inputs.py',
     '.github/scripts/ci-tools.sh',
+    '.github/scripts/main-cache-parts.py',
     'bazel/go/lint_repository.bzl',
     'bazel/sh/platform-identity.sh',
     'bazel/tools/test-docker.sh',

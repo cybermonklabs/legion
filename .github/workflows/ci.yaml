@@ -1,5 +1,5 @@
 # Build affected targets and run affected small tests on each pull request and on each merge bot
-# staging push. main-cache.yaml tests pushes to main and saves the repository cache.
+# staging push. main-cache.yaml tests pushes to main.
 name: CI
 
 on:
@@ -452,10 +452,16 @@ jobs:
             printf '//...\n' > "$selected"
           fi
           patterns="--target_pattern_file=$selected"
+          sandbox_line=$(grep -F LEGION_TEST_SANDBOX "$HOME/.bazelrc" || true)
+          if [[ ! "$sandbox_line" =~ ^test\ --test_env=LEGION_TEST_SANDBOX=linux-sandbox-[0-9a-f]{12}$ ]]; then
+            echo "::error::$HOME/.bazelrc needs exactly one test line with --test_env=LEGION_TEST_SANDBOX=linux-sandbox-<12 hex digits>, which setup-bazel writes."
+            exit 1
+          fi
           # No Go package's hash holds the lint program (bazel/go/lint_repository.bzl), so a change to it
           # selects //bazel/go:nogo and not the packages it checks. The lint of every package then ends
           # this step, and the build and the tests leave to it their findings and the tests that read
           # findings. An exit of grep other than 1, which says that no line matches, lints too.
+          # A part of main-cache.yaml that shares //... names whole packages, and lints them as it builds them.
           validate=false later=,-lint-findings match=0
           grep -qxE '//\.\.\.|(@@?)?//bazel/go:nogo' "$selected" || match=$?
           if [[ $match == 1 ]]; then validate=true later=; fi
@@ -465,6 +471,7 @@ jobs:
           status=0
           bazel build "${bazel_flags[@]}" "$patterns" "--build_tag_filters=-manual$later" \
             "--run_validations=$validate" \
+            --config=test-env "${sandbox_line#test }" --config=ci-test-env \
             --build_event_json_file="$BEP_DIR/build.json" \
             --execution_log_compact_file="$BEP_DIR/build-exec.binpb.zst" || status=$?
           if [[ $status == 0 ]]; then
@@ -480,7 +487,7 @@ jobs:
           if [[ $validate == false ]]; then
             # The scripts above are the base's on a pull request, and one from before the lint pass has none.
             if ! declare -F ci_lint_every_package > /dev/null; then source .github/scripts/ci-build-and-test.sh; fi
-            ci_lint_every_package "$status" "${bazel_flags[@]}" || status=$?
+            ci_lint_every_package "$status" "${sandbox_line#test }" "${bazel_flags[@]}" || status=$?
           fi
           exit "$status"
 

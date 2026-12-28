@@ -29,20 +29,22 @@ ci_bazel_run() {
   return "$status"
 }
 
-# ci_lint_every_package <status> <bazel flag>...: run the validations of every package and the tests that
-# read lint findings (the tag lint-findings, bazel/go/vet.bzl), after a build and test that ended with
-# <status>, and say how much of the lint ran. Return <status>, or the lint's own exit where <status> is 0.
+# ci_lint_every_package <status> <sandbox option> <bazel flag>...: run the validations of every package and
+# the tests that read lint findings (the tag lint-findings, bazel/go/vet.bzl), after a build and test that
+# ended with <status>, and say how much of the lint ran. <sandbox option> is the build's own, so that Bazel
+# keeps its analysis. Return <status>, or the lint's own exit where <status> is 0.
 # An exit of 0 counts only with every target linted, and Bazel exits 4 where no test has the tag.
 ci_lint_every_package() {
-  local before=$1 lint=0 tests=0 counted=0 every=$state/lint
+  local before=$1 sandbox=$2 lint=0 tests=0 counted=0 every=$state/lint
   # Time to stop Bazel and to count, within the step's limit.
   local ci_bazel_deadline=$((ci_bazel_deadline - 30))
-  shift
+  shift 2
   # The record describes the lint only where the build and the tests passed.
   if [[ $before != 0 ]]; then every+=-after-failure; fi
   mkdir -p "$every" "$every-tests"
   # Two commands: a test command also builds the default outputs of each target it names.
   state=$every ci_bazel_run build "$@" //... --build_tag_filters=-manual \
+    --config=test-env "$sandbox" --config=ci-test-env \
     --run_validations --output_groups=_validation \
     --build_event_json_file="$BEP_DIR/lint.json" \
     --execution_log_compact_file="$BEP_DIR/lint-exec.binpb.zst" || lint=$?

@@ -14,13 +14,14 @@ For a benchmark part such as `pmdoc_bench_test`, `test.xml` can list benchmarks 
 ## Failed targets and interruptions
 
 Download `bazel-bep` from the run and read `ci-failed-targets.json` for the last Bazel invocation.
-The `ci` job publishes it for pull requests and merge-bot staging pushes, and `main-cache` publishes it for pushes to `main`.
+The `ci` job publishes it for pull requests and merge-bot staging pushes.
+For a push to `main`, each `main-cache` job publishes the record of its part of the targets as `bazel-bep-<part>`, and `run.env` and `parts/` in the `selection` artifact name the comparison base and each part's targets.
 The record is diagnostic evidence, not a queue verdict or a replacement for the exact query's target list.
 A job killed before it can upload anything has no record.
 An absent artifact or an artifact without `ci-failed-targets.json` means the result is unknown, not an empty failure list.
 
 Version 1 records `producer`, `run_id`, `head_sha` and `base_sha` (null if the job did not find a base).
-For the producer `github-actions`, `run_id` is `<repository>/<run ID>/<attempt>/<job>`.
+For the producer `github-actions`, `run_id` is `<repository>/<run ID>/<attempt>/<job>`; the parts of a push to `main` share it, and the artifact's name tells them apart.
 Readers must match the producer, run and revision and reject versions they do not know.
 The reader rejects a stream whose Bazel `COMMIT_SHA` metadata disagrees with `head_sha`.
 `command` identifies `build` or `test`, or is null before Bazel starts.
