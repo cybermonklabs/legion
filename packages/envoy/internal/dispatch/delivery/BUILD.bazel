@@ -51,6 +51,7 @@ go_library(
         "merge_bot_reads.go",
         "merges.go",
         "model.go",
+        "open_head_marks.go",
         "operating_limits.go",
         "owed_deliveries.go",
         "parent_agent.go",
@@ -264,6 +265,7 @@ go_test(
         "main_test.go",
         "merges_read_only_test.go",
         "merges_test.go",
+        "open_head_marks_test.go",
         "parent_agent_test.go",
         "parent_pull_request_history_repo_test.go",
         "parent_pull_requests_owed_test.go",
@@ -366,7 +368,7 @@ go_test(
     ],
     embed = [":delivery"],
     race = "on",  # keep
-    services = ["postgres"],  # keep
+    services = ["postgres_dispatch"],  # keep
     shards = 16,  # keep
     tags = [
         "cpu:3",

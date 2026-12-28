@@ -2,9 +2,11 @@ package api
 
 import (
 	"net/http"
+	"slices"
 	"strconv"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
@@ -30,4 +32,7 @@ var _ = declareRoute(routeDecl{
 	ID:        &idRoute{Kind: "comment", NotFound: apicode.NotFound},
 	Read:      readEntry{Writes: readWritesNothing, AsOf: asOfAnswers, AtACut: "At a cut the route reads the comment and its thread as they stood at the cut. " + asOfDeletedCommentAtACut, WriteNote: "The comment's anchor block is read through the document service. " + docsCompactionNote},
 	Shape:     routeShape{Status: http.StatusOK, Response: commentRead{}, Params: commentReadQuery{}},
+	AbsentFields: slices.Concat(asof.CommentFields("/comment"), asof.CommentFields("/replies/*"), []asof.AbsentField{
+		{Pointer: "/comment/anchor_block", Reason: asof.ReasonAnchorBlock},
+	}),
 })

@@ -235,6 +235,7 @@ filegroup(
         "fixtures/dispatch-public-url.json",
         "fixtures/dispatch-targeted-delivery.json",
         "fixtures/envelope-without-role.json",
+        "fixtures/envoy-native/role-mail-runs.json",
         "fixtures/envoy-session-no-interests.json",
         "fixtures/github-named-only-follow.json",
         "fixtures/relay-too-large-notice.json",
@@ -256,6 +257,16 @@ filegroup(
         "fixtures/takeover-host-frames.json",
     ],
     visibility = ["//packages/pi-envoy:__pkg__"],
+)
+
+filegroup(
+    name = "reads_judge_policy",
+    testonly = True,
+    srcs = [
+        "src/held-secrets.ts",
+        "src/held-secrets-test-preload.ts",
+    ],
+    visibility = ["//packages/pi-legion:__pkg__"],
 )
 
 filegroup(
@@ -493,6 +504,12 @@ exports_files(
         "//packages/envoy/positions:__pkg__",
         "//packages/envoy/presence:__pkg__",
     ],
+)
+
+# keep
+exports_files(
+    ["fixtures/envoy-native/role-mail-runs.json"],
+    visibility = ["//packages/envoy:__subpackages__"],
 )
 
 # keep
