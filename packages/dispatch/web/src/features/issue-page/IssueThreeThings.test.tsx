@@ -746,7 +746,7 @@ function issueDetails(): IssueDetails {
     progress: { children: null, tasks: null },
     project: "CORE",
     rank: "U",
-    referenced_by_count: 0,
+    referenced_by_count: null,
     repo: null,
     resolved_priority: null,
     resolved_repo: null,
