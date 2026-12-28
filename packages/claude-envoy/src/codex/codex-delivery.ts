@@ -112,6 +112,7 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
     if (stopped) return sweeping
     sweeping = sweeping
       .then(async () => {
+        if (stopped) return
         await check().catch((error: unknown) => options.warn(messageFor(error)))
         if (stopped || running || ended) return
         await sweepOnce()
@@ -143,9 +144,13 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
       waiter.resolve()
     }
   }
+  let polled = false
   const timer = setInterval(() => {
-    if (waiting.size === 0) return
-    void sweep()
+    if (waiting.size === 0 || polled) return
+    polled = true
+    void sweep().finally(() => {
+      polled = false
+    })
   }, pollMs)
   timer.unref?.()
 
