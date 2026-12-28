@@ -1075,7 +1075,9 @@ func (s *server) answerHeldKey(
 		held.noteChargedSession(r.Context())
 	case keyAnswered:
 		s.replayAnswer(w, r, route, held)
-		held.noteChargedSession(r.Context())
+		if held.status != nil && *held.status >= http.StatusOK && *held.status < http.StatusMultipleChoices {
+			held.noteChargedSession(r.Context())
+		}
 	case keyInFlight:
 		s.writeKeyInFlight(w, r, route, key, held.recovery)
 	case keyCommitted:
