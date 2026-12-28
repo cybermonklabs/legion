@@ -5,12 +5,15 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
@@ -23,15 +26,23 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+type wholeBound struct {
+	context.Context
+	bound time.Duration
+}
+
+func (c wholeBound) Deadline() (time.Time, bool) { return time.Now().Add(c.bound), true }
 
 func boundedTokenEndpoint(t *testing.T, provider *oauth.Provider, bound time.Duration) *fixture {
 	t.Helper()
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /token", func(w http.ResponseWriter, r *http.Request) {
-		ctx, cancel := context.WithTimeout(r.Context(), bound)
+		ctx, cancel := testwait.BoundArm(t)(r.Context(), bound)
 		defer cancel()
-		provider.Token(w, r.WithContext(ctx), oauth.TokenHooks{})
+		provider.Token(w, r.WithContext(wholeBound{ctx, bound}), oauth.TokenHooks{})
 	})
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
@@ -39,13 +50,56 @@ func boundedTokenEndpoint(t *testing.T, provider *oauth.Provider, bound time.Dur
 }
 
 type silentDispatch struct {
-	access *projectaccess.Client
-	gate   *hold.Gate
+	*projectaccess.Client
+	gate *hold.Gate
+
+	mu     sync.Mutex
+	limits []time.Duration
+}
+
+func (d *silentDispatch) MemberKind(ctx context.Context, person string) (string, error) {
+	limit := time.Duration(math.MaxInt64)
+	if end, ok := ctx.Deadline(); ok {
+		limit = time.Until(end)
+	}
+	d.note(limit)
+	return d.Client.MemberKind(ctx, person)
+}
+
+func (d *silentDispatch) note(limit time.Duration) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.limits = append(d.limits, limit)
+}
+
+type notingClock struct {
+	clock.Clock
+	note func(time.Duration)
+}
+
+func (c notingClock) WithTimeout(ctx context.Context, limit time.Duration) (context.Context, context.CancelFunc) {
+	c.note(limit)
+	return c.Clock.WithTimeout(ctx, limit)
+}
+
+func (d *silentDispatch) expectLimits(t *testing.T, most ...time.Duration) {
+	t.Helper()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if len(d.limits) != len(most) {
+		t.Fatalf("the trade asked Dispatch with the limits %v, want %d reads", d.limits, len(most))
+	}
+	for i, limit := range most {
+		if d.limits[i] > limit {
+			t.Errorf("read %d of Dispatch was given %v, want at most %v", i+1, d.limits[i], limit)
+		}
+	}
 }
 
 func newSilentDispatch(t *testing.T) *silentDispatch {
 	t.Helper()
-	access := projectaccess.New(projectaccesstest.NewSilent(t), projectaccesstest.StaticAccount("token"), nil)
+	d := &silentDispatch{}
+	d.Client = projectaccess.New(projectaccesstest.NewSilent(t), projectaccesstest.StaticAccount("token"), nil)
 	st, err := store.Open(context.Background(), storetest.URL(t))
 	if err != nil {
 		t.Fatalf("open the kept answers' store: %v", err)
@@ -54,21 +108,19 @@ func newSilentDispatch(t *testing.T) *silentDispatch {
 	if err := st.KeepPersonAnswer(context.Background(), person, projectaccess.MemberFull, new(false), time.Now().Add(-time.Minute), nil); err != nil {
 		t.Fatalf("keep %s as a full member who is not held: %v", person, err)
 	}
-	access.Keep(st, nil, nil)
-	return &silentDispatch{access: access, gate: hold.New(hold.Config{Access: access})}
+	d.Keep(st, nil, nil)
+	d.gate = hold.New(hold.Config{Access: d.Client, Clock: notingClock{clock.Real(), d.note}})
+	return d
 }
 
 func (d *silentDispatch) configure(c *oauth.Config) {
-	c.Exchange.Projects, c.Exchange.Hold = d.access, d.gate
+	c.Exchange.Projects, c.Exchange.Hold = d, d.gate
 }
 
-func expectMintedInBound(t *testing.T, what string, status int, body map[string]any, took, bound time.Duration, capture *logtest.Recorder) {
+func expectMinted(t *testing.T, what string, status int, body map[string]any, capture *logtest.Recorder) {
 	t.Helper()
 	if status != http.StatusOK || body["access_token"] == nil {
-		t.Errorf("%s = %d %v %v after %v, want 200 and an access token", what, status, body["error"], body["error_description"], took)
-	}
-	if took >= bound {
-		t.Errorf("%s took %v, want less than the token route's bound, %v", what, took, bound)
+		t.Errorf("%s = %d %v %v, want 200 and an access token", what, status, body["error"], body["error_description"])
 	}
 	if lines := linesAtError(capture, oauthFailedLine); lines != 0 {
 		t.Errorf("%s wrote %d %q lines, want none", what, lines, oauthFailedLine)
@@ -105,7 +157,7 @@ func TestAMachineTradeMintsFromAKeptAnswerWhileDispatchHangs(t *testing.T) {
 	key := newKey(t)
 	machine := f.devBoxToken(t, key, person)
 	d := newSilentDispatch(t)
-	d.access.FailureTTL = 100 * time.Millisecond
+	d.FailureTTL = 100 * time.Millisecond
 	silent := newFixtureOn(t, f.dsn, func(c *oauth.Config) {
 		c.Exchange = f.config
 		c.Exchange.KeysWaitArm = nil
@@ -113,9 +165,9 @@ func TestAMachineTradeMintsFromAKeptAnswerWhileDispatchHangs(t *testing.T) {
 		d.configure(c)
 	})
 	traded := boundedTokenEndpoint(t, silent.provider, wire.OAuthDeadline)
-	start := time.Now()
 	status, _, body := traded.post(t, "/token", exchangeForm(machine, oauthwire.SubjectTokenTypeAccessToken, "ada-devbox"), key)
-	expectMintedInBound(t, "the machine login's trade while Dispatch hangs", status, body, time.Since(start), wire.OAuthDeadline, capture)
+	expectMinted(t, "the machine login's trade while Dispatch hangs", status, body, capture)
+	d.expectLimits(t, 200*time.Millisecond, 3*time.Second)
 }
 
 // If this test fails because it is brittle, delete it.
@@ -125,7 +177,7 @@ func TestAnEntryNamingNoProjectMintsFromAKeptAnswerWhileDispatchHangs(t *testing
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
 	d := newSilentDispatch(t)
-	d.gate = hold.New(hold.Config{Access: d.access, AskTimeout: 100 * time.Millisecond})
+	d.gate = hold.New(hold.Config{Access: d.Client, Clock: notingClock{clock.Real(), d.note}, AskTimeout: 100 * time.Millisecond})
 	f := newExchangeFixture(t, func(c *oauth.Config) {
 		c.Exchange.KeysWaitArm = nil
 		d.configure(c)
@@ -134,9 +186,9 @@ func TestAnEntryNamingNoProjectMintsFromAKeptAnswerWhileDispatchHangs(t *testing
 	before := f.count(t, "oauth_access_tokens")
 	const bound = 2600 * time.Millisecond
 	traded := boundedTokenEndpoint(t, f.provider, bound)
-	start := time.Now()
 	status, _, body := traded.post(t, "/token", exchangeForm(f.podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, "public-session-1"), newKey(t))
-	expectMintedInBound(t, "the no-project entry's trade while Dispatch hangs", status, body, time.Since(start), bound, capture)
+	expectMinted(t, "the no-project entry's trade while Dispatch hangs", status, body, capture)
+	d.expectLimits(t, 100*time.Millisecond, bound-2*time.Second)
 	if !endedAtDeadline(capture, holdServedOnKeptLine) {
 		t.Errorf("no %q line names a passed deadline, want the hold's ask to run out its AskTimeout", holdServedOnKeptLine)
 	}
@@ -198,7 +250,7 @@ func TestAStaleKeySetAnswersAnExchangeWhileItsIssuerHangs(t *testing.T) {
 		set = newHangingKeySet(t, id.githubIssuer.URL)
 		keys = oidc.NewKeysAt(set.url)
 		keys.Now = cacheClock.Now
-		keys.Lifetime, keys.MinRefresh = 100*time.Millisecond, 100*time.Millisecond
+		keys.Lifetime, keys.MinRefresh, keys.FetchTimeout = 100*time.Millisecond, 100*time.Millisecond, time.Hour
 		id.githubIssuer.Keys = keys
 	})
 	if _, err := keys.Key(context.Background(), f.githubKey.KeyID(), "RS256"); err != nil {
@@ -207,10 +259,10 @@ func TestAStaleKeySetAnswersAnExchangeWhileItsIssuerHangs(t *testing.T) {
 	set.hang.Store(true)
 	cacheClock.Advance(300 * time.Millisecond)
 	traded := boundedTokenEndpoint(t, f.provider, wire.OAuthDeadline)
-	start := time.Now()
 	status, _, body := traded.post(t, "/token", exchangeForm(f.workflowToken(t, "stale-1", nil), oauthwire.SubjectTokenTypeGitHub, "release-run-1"), newKey(t))
-	expectMintedInBound(t, "the workflow run's trade while its issuer's key endpoint hangs", status, body, time.Since(start), wire.OAuthDeadline, capture)
-	if set.hung.Load() == 0 {
-		t.Errorf("the trade did not read the key set again, want one read the issuer did not answer: the cached set was not stale")
-	}
+	expectMinted(t, "the workflow run's trade while its issuer's key endpoint hangs", status, body, capture)
+	testwait.Until(t, "the trade's read of the stale key set to reach the issuer", func() (int32, bool) {
+		n := set.hung.Load()
+		return n, n != 0
+	})
 }
