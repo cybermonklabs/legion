@@ -75,15 +75,17 @@ func WithStoredReadOwner(ctx context.Context, kind StoredReadOwnerKind, id strin
 // end, read again, still lists one. An end it cannot read answers that error. Each request the
 // read sends is asked again while ctx lasts, and the first answer to any of them taken, so a server
 // that has lost its leader holds the read for one try. The search's own try is five seconds long, so
-// a ctx that ends sooner gets no second one.
+// a ctx that ends sooner gets no second one. A search that takes its turn (WithKeptSearchesInTurn) is
+// sent once instead, since a second one would run beside it, and waits as long as a read with no
+// deadline does.
 //
 // The server holds the stream's publishes back while it searches, the longer the further the
 // message lies from seq. A read of the kept lanes whose message can lie far goes through
 // NextKeptMessage.
 func (c *Client) NextStoredMessage(ctx context.Context, subject string, seq uint64) (StoredMessage, error) {
 	try := searchReadTry
-	if subject == KeptTopicPrefix+">" {
-		try.turn = c.keptSearch
+	if c.keptSearch != nil && subject == KeptTopicPrefix+">" {
+		try = readTry{turn: c.keptSearch}
 	}
 	return c.storedPastMiss(ctx, storedRead{subject: subject, read: "next", from: seq}, func() (StoredMessage, error) {
 		return c.storedMessage(ctx, struct {
@@ -590,7 +592,11 @@ func requestStoredMessage[T any](ctx context.Context, c *Client, request any, tr
 }
 
 func (c *Client) requestRead(ctx context.Context, subject string, data []byte, try readTry) (*nats.Msg, error) {
-	return c.request(ctx, &nats.Msg{Subject: subject, Data: data}, false, try)
+	msg := &nats.Msg{Subject: subject, Data: data}
+	if try.turn != nil {
+		return c.requestInTurn(ctx, msg, try.turn)
+	}
+	return c.request(ctx, msg, false, try.again)
 }
 
 func (c *Client) requestConfirmed(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
@@ -598,36 +604,64 @@ func (c *Client) requestConfirmed(ctx context.Context, subject string, data []by
 }
 
 func (c *Client) requestConfirmedMsg(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
-	return c.request(ctx, msg, false, readTry{})
+	return c.request(ctx, msg, false, 0)
 }
 
 func (c *Client) requestGated(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
-	return c.request(ctx, msg, true, readTry{})
+	return c.request(ctx, msg, true, 0)
 }
 
-func (c *Client) request(ctx context.Context, msg *nats.Msg, gated bool, try readTry) (*nats.Msg, error) {
-	limited, cancel := c.withinConfirmedWait(ctx)
-	defer func() { cancel() }()
+func (c *Client) request(ctx context.Context, msg *nats.Msg, gated bool, again time.Duration) (*nats.Msg, error) {
+	ctx, cancel := c.withinConfirmedWait(ctx)
+	defer cancel()
 	for {
-		watch, err := c.watchForSend(limited)
+		watch, err := c.watchForSend(ctx)
 		if err != nil {
 			return nil, err
 		}
-		if try.turn != nil {
-			select {
-			case try.turn <- struct{}{}:
-			case <-ctx.Done():
-				return nil, ctx.Err()
+		reply, err := c.requestConfirmedOn(ctx, watch, msg, gated, again)
+		if !sentNothingWhileDown(ctx, err) {
+			return reply, namedHeldOn(ctx, c.lockHeld(ctx), watch.conn, err)
+		}
+	}
+}
+
+// The server goes on with a request whose caller has left, so the turn stays with the request, not
+// with its caller.
+func (c *Client) requestInTurn(ctx context.Context, msg *nats.Msg, turn chan struct{}) (*nats.Msg, error) {
+	type answer struct {
+		reply  *nats.Msg
+		err    error
+		unsent bool
+	}
+	for {
+		connecting, cancel := c.withinConfirmedWait(ctx)
+		watch, err := c.watchForSend(connecting)
+		cancel()
+		if err != nil {
+			return nil, err
+		}
+		select {
+		case turn <- struct{}{}:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		answered := make(chan answer, 1)
+		go func() {
+			defer func() { <-turn }()
+			asked, cancel := context.WithTimeout(context.WithoutCancel(ctx), c.confirmedWait())
+			defer cancel()
+			reply, err := c.requestConfirmedOn(asked, watch, msg, false, 0)
+			unsent := sentNothingWhileDown(asked, err)
+			answered <- answer{reply, namedHeldOn(asked, c.lockHeld(asked), watch.conn, err), unsent}
+		}()
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case got := <-answered:
+			if !got.unsent {
+				return got.reply, got.err
 			}
-			cancel()
-			limited, cancel = c.withinConfirmedWait(ctx)
-		}
-		reply, err := c.requestConfirmedOn(limited, watch, msg, gated, try.again)
-		if try.turn != nil {
-			<-try.turn
-		}
-		if !sentNothingWhileDown(limited, err) {
-			return reply, namedHeldOn(limited, c.lockHeld(limited), watch.conn, err)
 		}
 	}
 }

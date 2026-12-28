@@ -2012,6 +2012,10 @@ makes their searches short. So one walk waits for them for one minute in all
 newly kept message, has no such right: there is one for each kept message, so they could use up that
 minute in every walk.
 
+Such a search is sent once, since nats-server runs each one that it gets, and it keeps its turn until
+its answer or the end of the client's ten seconds, also where its caller has left. A search that takes
+the server longer than that can still run beside the next one.
+
 Dispatch's outbox searches with no turns. The handovers behind one batch's keeps run side by side within
 the same two seconds, and the read of the next expiry notice has two seconds of its own (`probeTimeout`),
 so a wait for each other would use that time up.
@@ -2056,7 +2060,7 @@ A stored-message read whose request goes unanswered is sent again while its call
 server that lost its leader never answers. The first answer to any of its requests ends it, one that
 came while a later request failed included. The server can take seconds over a search, by subject or to
 the next kept message, and it runs each request it gets. So a search is first sent again after five
-seconds, every other read after one.
+seconds, one that takes its turn never, and every other read after one.
 
 Each forward and keep the listener stores also names, in `Envoy-Origin-Subject` (`native.HeaderOriginSubject`,
 `bus.Keep.Origin`), the subject the message was first published on: the role subject the role lane read it on, the
