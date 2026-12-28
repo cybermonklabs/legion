@@ -510,7 +510,7 @@ jobs:
                 --execution_log_compact_file="$BEP_DIR/build-exec.binpb.zst" || status=$?
             elif [[ $phase == guard ]]; then
               # The deadline inventory reads only a command that starts with bazel.
-              ci_bazel_phase=guard
+              export ci_bazel_phase=guard
               bazel test "${bazel_flags[@]}" //bazel/go:check_go_work_sum --build_tests_only --test_tag_filters=-manual \
                 --test_timeout=60,300,900,4200 --build_event_json_file="$BEP_DIR/go-work-sum-bep.json" || status=$?
               unset ci_bazel_phase
