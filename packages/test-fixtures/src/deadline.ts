@@ -220,7 +220,7 @@ export function realTimeDeadline(caller: string): {
 export function bazelDeadlineEndMs(caller: string): number | undefined {
   const end = process.env["LEGION_DEADLINE_END"];
   if (end === undefined) return undefined;
-  if (!/^[0-9]+$/.test(end) || !Number.isSafeInteger(Number(end) * 1_000)) {
+  if (!/^[a-z]+$/.test(end) || !Number.isSafeInteger(Number(end) * 1_000)) {
     throw notWholeSeconds(end, caller);
   }
   return Number(end) * 1_000;
