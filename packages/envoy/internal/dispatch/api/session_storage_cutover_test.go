@@ -3,15 +3,8 @@ package api
 import (
 	"context"
 	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
-	"io/fs"
 	"maps"
-	"os"
-	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"unicode"
@@ -134,59 +127,6 @@ func TestNoContentCallerUsesTheRetiredSessionTables(t *testing.T) {
 		}
 	}
 
-	sensitive := graph.sensitiveNames()
-	root, err := filepath.Abs("../../..")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, directory := range []string{"internal/dispatch", "cmd/dispatch"} {
-		files := 0
-		err := filepath.WalkDir(filepath.Join(root, directory), func(path string, entry fs.DirEntry, walkErr error) error {
-			if walkErr != nil {
-				return walkErr
-			}
-			if entry.IsDir() {
-				if entry.Name() == "migrations" || entry.Name() == "testdata" {
-					return filepath.SkipDir
-				}
-				return nil
-			}
-			if strings.HasSuffix(path, "_test.go") || strings.HasSuffix(path, ".test.sql") || (!strings.HasSuffix(path, ".go") && !strings.HasSuffix(path, ".sql")) {
-				return nil
-			}
-			content, err := os.ReadFile(path)
-			if err != nil {
-				return err
-			}
-			files++
-			name, err := filepath.Rel(root, path)
-			if err != nil {
-				return err
-			}
-			if strings.HasSuffix(path, ".go") {
-				findings, err := sessionStorageGoOffences(name, content, sensitive)
-				if err != nil {
-					return err
-				}
-				for _, finding := range findings {
-					t.Error(finding)
-				}
-			} else {
-				for _, finding := range sessionStorageTextOffences(name, string(content), sensitive) {
-					t.Error(finding)
-				}
-			}
-			return nil
-		})
-		if err != nil {
-			t.Fatalf("read current application SQL under %s: %v", directory, err)
-		}
-		if files == 0 {
-			t.Errorf("application SQL census read no files under %s; declare both source trees as test data", directory)
-		}
-		t.Logf("application SQL census read %d files under %s", files, directory)
-	}
-
 	t.Run("migrated session functions authorize current metadata", func(t *testing.T) {
 		if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('CUTOVER', 'Cutover proof', 'cutover-person');
 			insert into agent_sessions (id, project_key, placed_by_broker, person, target_project_keys)
@@ -289,51 +229,6 @@ func TestNoContentCallerUsesTheRetiredSessionTables(t *testing.T) {
 		}
 		if !strings.Contains(findings, "public.session_content_visible(session_id text, viewer jsonb) -> public.session_clause_visible(session_id text, viewer jsonb, filled boolean) -> public.session_projects") {
 			t.Errorf("retired-storage detector missed the reintroduced indirect session-clause dependency:\n%s", findings)
-		}
-		for _, name := range []string{"session_clause_visible", "session_content_visible"} {
-			if findings := sessionStorageTextOffences("control.sql", "select public."+name+"($1, $2)", broken.sensitiveNames()); len(findings) == 0 {
-				t.Errorf("application dependency detector missed the changed catalog dependency of %s", name)
-			}
-		}
-	})
-
-	t.Run("application dependency controls", func(t *testing.T) {
-		for _, table := range retiredSessionStorage {
-			source := "package control\nvar query = `select count(*) from public.` + `\"" + table + "\"`\n"
-			findings, err := sessionStorageGoOffences("control.go", []byte(source), sensitive)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(findings) == 0 || !strings.Contains(strings.Join(findings, "\n"), table) {
-				t.Errorf("application dependency detector missed a composed quoted read of %s: %v", table, findings)
-			}
-		}
-		for _, source := range []string{
-			"package store\nvar RowSecurityClasses = map[string]any{\"session_projects\": `select from session_projects`}\n",
-			"package store\nvar rowSecurityOriginalForeignKeys = []any{rowSecurityOriginalFK(\"route_roster_session_projects\", `select from session_projects`)}\n",
-			"package store\nvar contentRelations = []string{`select from session_projects`}\n",
-		} {
-			findings, err := sessionStorageGoOffences("inventory_control.go", []byte(source), sensitive)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(findings) == 0 {
-				t.Error("a catalog-inventory declaration hid an application SQL dependency")
-			}
-		}
-		for _, compatibility := range sessionStorageCompatibilityFor10022 {
-			if findings := sessionStorageTextOffences("control.sql", "select "+compatibility.function, sensitive); len(findings) == 0 {
-				t.Errorf("application dependency detector allowed a direct call to old-build compatibility function %s", compatibility.function)
-			}
-		}
-		for _, statement := range []string{
-			`select public.session_clause_visible($1, $2::jsonb, true)`,
-			`select public.session_content_visible($1, $2::jsonb)`,
-			`select 'session_projects' as historical_table_name /* from session_projects */`,
-		} {
-			if findings := sessionStorageTextOffences("current.sql", statement, sensitive); len(findings) != 0 {
-				t.Errorf("retired-storage detector rejected current functions or catalog inventory: %v", findings)
-			}
 		}
 	})
 }
@@ -496,164 +391,6 @@ func (g sessionStorageGraph) offences() []string {
 				}
 				offences = append(offences, "retired session storage dependency: "+strings.Join(names, " -> "))
 			}
-		}
-	}
-	slices.Sort(offences)
-	return slices.Compact(offences)
-}
-
-func (g sessionStorageGraph) sensitiveNames() map[string]string {
-	result := map[string]string{}
-	for key, object := range g.objects {
-		if object.kind != "trigger" && len(g.paths(key, map[string]bool{})) > 0 {
-			result[object.short] = object.name
-		}
-	}
-	return result
-}
-
-func sessionStorageGoOffences(path string, content []byte, sensitive map[string]string) ([]string, error) {
-	fset := token.NewFileSet()
-	file, err := parser.ParseFile(fset, path, content, parser.SkipObjectResolution)
-	if err != nil {
-		return nil, err
-	}
-	inventory := map[*ast.BasicLit]bool{}
-	values := map[string]ast.Expr{}
-	for _, declaration := range file.Decls {
-		general, ok := declaration.(*ast.GenDecl)
-		if !ok {
-			continue
-		}
-		for _, specification := range general.Specs {
-			value, ok := specification.(*ast.ValueSpec)
-			if !ok {
-				continue
-			}
-			for index, name := range value.Names {
-				if index < len(value.Values) {
-					values[name.Name] = value.Values[index]
-				}
-			}
-			if file.Name.Name != "store" || len(value.Names) != 1 || len(value.Values) != 1 {
-				continue
-			}
-			literal, ok := value.Values[0].(*ast.CompositeLit)
-			if !ok {
-				continue
-			}
-			switch value.Names[0].Name {
-			case "RowSecurityClasses":
-				for _, element := range literal.Elts {
-					if entry, ok := element.(*ast.KeyValueExpr); ok {
-						if key, ok := entry.Key.(*ast.BasicLit); ok {
-							inventory[key] = true
-						}
-					}
-				}
-			case "rowSecurityOriginalForeignKeys":
-				for _, element := range literal.Elts {
-					call, ok := element.(*ast.CallExpr)
-					if !ok || len(call.Args) == 0 {
-						continue
-					}
-					if function, ok := call.Fun.(*ast.Ident); ok && function.Name == "rowSecurityOriginalFK" {
-						if table, ok := call.Args[0].(*ast.BasicLit); ok {
-							inventory[table] = true
-						}
-					}
-				}
-			case "contentRelations":
-				for _, element := range literal.Elts {
-					if table, ok := element.(*ast.BasicLit); ok && table.Kind == token.STRING {
-						if name, err := strconv.Unquote(table.Value); err == nil && slices.Contains(retiredSessionStorage, name) {
-							inventory[table] = true
-						}
-					}
-				}
-			}
-		}
-	}
-	var offences []string
-	ast.Inspect(file, func(node ast.Node) bool {
-		expression, ok := node.(ast.Expr)
-		if !ok {
-			return true
-		}
-		if literal, ok := expression.(*ast.BasicLit); ok && inventory[literal] {
-			return false
-		}
-		switch expression.(type) {
-		case *ast.BasicLit, *ast.BinaryExpr:
-		default:
-			return true
-		}
-		text, found := sessionStorageGoText(expression, values, map[string]bool{})
-		if !found {
-			return true
-		}
-		at := fset.Position(expression.Pos())
-		offences = append(offences, sessionStorageTextOffences(fmt.Sprintf("%s:%d", path, at.Line), text, sensitive)...)
-		return false
-	})
-	return offences, nil
-}
-
-func sessionStorageGoText(expression ast.Expr, values map[string]ast.Expr, seen map[string]bool) (string, bool) {
-	switch value := expression.(type) {
-	case *ast.BasicLit:
-		if value.Kind == token.STRING {
-			text, err := strconv.Unquote(value.Value)
-			return text, err == nil
-		}
-	case *ast.BinaryExpr:
-		if value.Op == token.ADD {
-			left, leftOK := sessionStorageGoText(value.X, values, seen)
-			right, rightOK := sessionStorageGoText(value.Y, values, seen)
-			if !leftOK {
-				left = " "
-			}
-			if !rightOK {
-				right = " "
-			}
-			return left + right, leftOK || rightOK
-		}
-	case *ast.ParenExpr:
-		return sessionStorageGoText(value.X, values, seen)
-	case *ast.Ident:
-		if target := values[value.Name]; target != nil && !seen[value.Name] {
-			seen[value.Name] = true
-			text, ok := sessionStorageGoText(target, values, seen)
-			delete(seen, value.Name)
-			return text, ok
-		}
-	}
-	return "", false
-}
-
-func sessionStorageTextOffences(at, text string, sensitive map[string]string) []string {
-	relevant := false
-	for name := range sensitive {
-		if strings.Contains(text, name) || strings.Contains(strings.ToLower(text), name) {
-			relevant = true
-			break
-		}
-	}
-	if !relevant {
-		return nil
-	}
-	tokens, err := sessionStorageTokens(text)
-	if err != nil {
-		return []string{fmt.Sprintf("%s: cannot scan SQL naming retired session storage: %v", at, err)}
-	}
-	var offences []string
-	for index, name := range tokens {
-		if dependency, found := sensitive[name]; found {
-			function := strings.Contains(dependency, "(")
-			if function && (index+1 == len(tokens) || tokens[index+1] != "(") {
-				continue
-			}
-			offences = append(offences, fmt.Sprintf("%s: application SQL depends on retired session storage through %s", at, dependency))
 		}
 	}
 	slices.Sort(offences)

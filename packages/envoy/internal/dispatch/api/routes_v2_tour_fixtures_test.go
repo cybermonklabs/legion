@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -78,6 +79,11 @@ const tourContentWriteInstructions = "Shorten the route probe question."
 
 func newRouteTour(t *testing.T) *routeTour {
 	t.Helper()
+	return newRouteTourOn(t, storetest.Open(t))
+}
+
+func newRouteTourOn(t *testing.T, opened *store.Store) *routeTour {
+	t.Helper()
 	fakeURL, listener := newFakeListener(t, nil, nil)
 	listenerURL := tourDeliveryListener(t, fakeURL, listener)
 	github := &tourGitHub{answers: map[string]http.HandlerFunc{}}
@@ -102,6 +108,7 @@ func newRouteTour(t *testing.T) *routeTour {
 	principals := &onePrincipalIdentity{login: tourPrincipalLogin, principal: tourPrincipal}
 	serviceTokens := newServiceTokenIssuer(t)
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
+		store:                    opened,
 		testHooks:                true,
 		envoyURL:                 listenerURL,
 		app:                      &auth.AppConfig{ClientID: "Iv1.tour", PEM: pemText},
