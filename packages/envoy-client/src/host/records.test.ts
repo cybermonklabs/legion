@@ -63,6 +63,39 @@ describe("two messages under way", () => {
     expect(effects).toEqual([...order]);
   });
 
+  test("a cancelled message in the line lets no later one pass the first", async () => {
+    const coordinator = createDeliveryCoordinator({
+      records: deterministicStore(false).open(),
+      now: () => T0,
+    });
+    const admission = Promise.withResolvers<void>();
+    const stop = new AbortController();
+    const effects: string[] = [];
+    const deliver = (eventId: string, admitted: Promise<void>, signal?: AbortSignal) =>
+      coordinator.deliver({
+        binding: BINDING,
+        identity: { ...OTHER, eventId },
+        ...(signal === undefined ? {} : { signal }),
+        effect: () => {
+          effects.push(eventId);
+          return { admitted, effect: Promise.resolve(shown) };
+        },
+      }).effect;
+
+    const first = deliver("first", admission.promise);
+    const cancelled = deliver("cancelled", Promise.resolve(), stop.signal);
+    await turn();
+    stop.abort(new Error("the relay closed"));
+    await expect(cancelled).rejects.toThrow();
+    const later = [deliver("second", Promise.resolve()), deliver("third", Promise.resolve())];
+    await turn();
+    expect(effects).toEqual(["first"]);
+
+    admission.resolve();
+    await Promise.all([first, ...later]);
+    expect(effects).toEqual(["first", "second", "third"]);
+  });
+
   test("a Retry of a message whose own row is not there does not stop the next one", async () => {
     const retry = retryGate();
     const coordinator = createDeliveryCoordinator({

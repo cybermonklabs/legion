@@ -39,13 +39,14 @@ afterEach(() => void jest.useRealTimers());
 
 function send(
   answers: (attempt: number) => Error | undefined,
-  tell: (notice: AnswerNotice) => Promise<void> = turn
+  tell: (notice: AnswerNotice) => Promise<void> = turn,
+  delivery = DELIVERY
 ) {
   const stop = new AbortController();
   const tries: number[] = [];
   const steps: string[] = [];
   const end = sendDispatchAnswer({
-    delivery: DELIVERY,
+    delivery,
     result: { body: ANSWER },
     post: async () => {
       tries.push(Date.now());
@@ -96,6 +97,29 @@ describe("sendDispatchAnswer", () => {
     expect(await end).toEqual({ kind: "stored" });
     expect(tries).toHaveLength(1);
     expect(steps).toEqual([expect.stringContaining("may have stored your answer"), "ended"]);
+  });
+
+  test.each([
+    ["an outage", "may have stored", UNAVAILABLE],
+    [
+      "a connection that broke after the send",
+      "may have stored",
+      new DispatchUnreachableError("socket closed", false, "ECONNRESET"),
+    ],
+    [
+      "a connection that never stood",
+      "did not store",
+      new DispatchUnreachableError("no connection", true, "ECONNREFUSED"),
+    ],
+    ["a refused sign-in", "did not store", NOT_SIGNED_IN],
+    ["a release of Dispatch in progress", "did not store", new DispatchNoRouteError()],
+  ])("a refusal for good after %s is told as: Dispatch %s", async (_, said, first) => {
+    const { end, pass, steps } = send((attempt) => (attempt === 1 ? first : NOT_ALLOWED));
+
+    await pass(2_000);
+
+    expect(await end).toEqual({ kind: "refused", error: NOT_ALLOWED });
+    expect(steps).toEqual([expect.stringContaining(`${said} your answer`), "ended"]);
   });
 
   test.each([
@@ -320,18 +344,25 @@ describe("sendDispatchAnswer", () => {
   });
 
   test.each([
-    ["refused", () => NOT_ALLOWED, { id: `answer-lost:comment ${POST}:1`, beforeRecord: true }],
-    ["waits", () => NOT_SIGNED_IN, { id: `answer-waits:comment ${POST}:1`, beforeRecord: false }],
+    ["refused", () => NOT_ALLOWED, { kind: "answer-lost", beforeRecord: true }],
+    ["waits", () => NOT_SIGNED_IN, { kind: "answer-waits", beforeRecord: false }],
   ] as const)(
-    "the notice of an answer that %s names its attempt, and says whether a record follows",
-    async (_, answers, expected) => {
+    "the notice of an answer that %s names its attempt and recipient, and says whether a record follows",
+    async (_, answers, { kind, beforeRecord }) => {
       const told: AnswerNotice[] = [];
-      const { pass, stop } = send(answers, async (notice) => void told.push(notice));
+      const tell = async (notice: AnswerNotice) => void told.push(notice);
 
-      await pass(11 * MINUTE);
+      for (const target of ["session:ses_reader", "role:implementer"]) {
+        const { pass, stop } = send(answers, tell, { ...DELIVERY, replyFields: { target } });
+        await pass(11 * MINUTE);
+        stop.abort(new Error("the session ended"));
+      }
 
-      expect(told).toEqual([{ ...expected, text: expect.stringContaining(ANSWER) }]);
-      stop.abort(new Error("the session ended"));
+      const text = expect.stringContaining(ANSWER);
+      expect(told).toEqual([
+        { id: `${kind}:comment ${POST}:session:ses_reader:1`, text, beforeRecord },
+        { id: `${kind}:comment ${POST}:role:implementer:1`, text, beforeRecord },
+      ]);
     }
   );
 });
