@@ -383,7 +383,7 @@ func commentDeliveryReceipt(
 	)
 }
 
-const mentionSupersededError = "not sent: a later attempt of this mention superseded it"
+const mentionSupersededError = "not sent: a later attempt of this post superseded it"
 
 func (s *server) supersedeCommentDelivery(
 	ctx context.Context, comment model.Comment, bound model.CommentDelivery, actor model.Actor, claim attemptClaim,

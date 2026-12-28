@@ -209,7 +209,7 @@ func (r *mentionRetryRig) exec(t *testing.T, what, statement string, args ...any
 	}
 }
 
-const supersededMention = "not sent: a later attempt of this mention superseded it"
+const supersededMention = "not sent: a later attempt of this post superseded it"
 
 func TestARetryOfAMentionGoesOutInItsOwnMode(t *testing.T) {
 	t.Parallel()

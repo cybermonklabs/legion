@@ -16,7 +16,7 @@ import (
 
 // mentionSupersededText is the cause an attempt is settled with when a later attempt of the same
 // mention delivered the comment in its place (api's mentionSupersededError).
-const mentionSupersededText = "not sent: a later attempt of this mention superseded it"
+const mentionSupersededText = "not sent: a later attempt of this post superseded it"
 
 // TestARelayGivesUpAnIntentAfterADay: a mention whose sends fail in the transport is tried again on
 // the outbox's back-off for a day, holding its key meanwhile, and is then given up: first tried
