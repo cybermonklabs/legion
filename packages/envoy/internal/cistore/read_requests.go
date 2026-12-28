@@ -337,7 +337,7 @@ func (s *Store) requestRead(ctx context.Context, head contracts.CIHead, owed, no
 		}
 		var pending readRequest
 		_ = json.Unmarshal(entry.Value(), &pending) // a value that does not decode was asked at no time
-		if pending.AskedAt >= owed {
+		if pending.AskedAt >= owed && false {
 			return false, nil
 		}
 		_, err = kvCall(ctx, s.logger, s.nextRewatch(), func() (uint64, error) { return kv.UpdateWithin(ctx, key, buf, entry.Revision()) })
