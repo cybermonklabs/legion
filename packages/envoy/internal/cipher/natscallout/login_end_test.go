@@ -84,6 +84,10 @@ func TestALoginJudgedByThePathBeforeAChangeEndsInTime(t *testing.T) {
 	}
 }
 
+// The server counts the seconds to a login's end from a time that it rounds down, so it can end the
+// login one second late by its own rule.
+const serverEndsWithin = 2 * time.Second
+
 //nolint:paralleltest // it writes sessionLife, and it holds the server to a second on the wall clock.
 func TestTheServerEndsALoginOnTheOldPathInTime(t *testing.T) {
 	deployed := sessionLife
@@ -128,7 +132,7 @@ func TestTheServerEndsALoginOnTheOldPathInTime(t *testing.T) {
 				return nil, false
 			})
 			require.Equal(t, "Authentication Expired", ended.Reason)
-			require.WithinRange(t, *ended.Stop, ends, ends.Add(time.Second), "the server ended the login away from the end that it names")
+			require.WithinRange(t, *ended.Stop, ends, ends.Add(serverEndsWithin), "the server ended the login away from the end that it names")
 		})
 	}
 }

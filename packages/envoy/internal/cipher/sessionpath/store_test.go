@@ -553,6 +553,36 @@ func TestASuccessorStartsWhereTheSessionThatItReplacesIs(t *testing.T) {
 	}
 }
 
+func TestAPersonTakesThePlaceOfAServiceBehindASession(t *testing.T) {
+	const machine, other = "service:example-fleet", "person:example-other"
+	startsNative := Rules{Offer: Offered, NewSessions: Native}
+	for _, row := range []struct {
+		name          string
+		holders       []string
+		same, another string
+	}{
+		{"a-person-after-the-machine", []string{machine, owner}, owner, machine},
+		{"the-machine-again-after-the-person", []string{machine, owner, machine}, owner, machine},
+		{"another-person-after-the-person", []string{owner, other}, owner, other},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			s := fixture(t)
+			for i, holder := range row.holders {
+				if told := tell(t, s, startsNative, TokenRequest{Session: "example-session", Holder: holder, Programs: both}); told != (Told{Path: Native}) {
+					t.Fatalf("token request %d is told %+v, want native", i+1, told)
+				}
+				admit(t, s, startsNative, Login{Session: "example-session", Holder: holder, Told: Told{Path: Native}, Programs: both})
+			}
+			for holder, want := range map[string]Path{row.same: Native, row.another: Legacy} {
+				told := tell(t, s, offered, TokenRequest{Session: "example-successor", Holder: holder, Programs: both, Replaces: []string{"example-session"}})
+				if told != (Told{Path: want}) {
+					t.Errorf("the next session of %s is told %+v, want %s", holder, told, want)
+				}
+			}
+		})
+	}
+}
+
 func TestASuccessorReadsNoPathOfAnotherPersonsSession(t *testing.T) {
 	s := fixture(t)
 	connect(t, s, "example-session", Native)

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -23,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -433,31 +435,39 @@ func TestAProgramTooOldForItsSessionsPathGetsNothingOfWiderRights(t *testing.T) 
 
 func TestAnActorIsRefusedUntilItIsMovedAndThenAdmittedWithTheSameToken(t *testing.T) {
 	t.Parallel()
-	keys := testnats.NewCalloutKeys(t)
-	url := testnats.StartWithCallout(t, keys)
+	dsn := storetest.URL(t)
+	parsed, err := url.Parse(dsn)
+	require.True(t, err == nil, "the test database's URL does not parse")
+	paths := sessionpath.Store{Pool: openPool(t, dsn), Schema: parsed.Query().Get("search_path")}
+	offered := sessionpath.Rules{Offer: sessionpath.Offered}
+
 	actor := newSession(t, "ses_actor", 15*time.Minute)
-	actor.answer.ActorUID, actor.answer.Path = "actor-uid-1", oauthwire.SessionPath{Path: "native", Problem: "not_moved"}
-	moved := make(chan struct{})
+	actor.answer.ActorUID = "actor-uid-1"
+	holder := sessionpath.HolderOf(actor.answer.Person, actor.answer.Service)
+	_, refused, err := paths.Admit(t.Context(), sessionpath.Rules{}, sessionpath.Login{Session: "ses_actor", Holder: holder, Actor: true})
+	require.NoError(t, err)
+	require.Nil(t, refused, "the actor's connection before the stack offers native")
+	told, err := paths.Tell(t.Context(), offered, sessionpath.TokenRequest{Session: "ses_actor", Holder: holder, Actor: true})
+	require.NoError(t, err)
+	actor.answer.Path = oauthwire.SessionPath{Path: string(told.Path), Problem: string(told.Problem)}
+
+	keys := testnats.NewCalloutKeys(t)
+	hub := testnats.StartWithCallout(t, keys)
 	registry := metrics.New()
-	startService(t, url, keys, Deps{Introspect: introspector(actor), NativeGrant: fixtureNativeGrant, Metrics: NewMetrics(registry),
-		Paths: func(_ context.Context, login sessionpath.Login) (sessionpath.Admission, *sessionpath.Refused, error) {
-			select {
-			case <-moved:
-				return sessionpath.Admission{Path: sessionpath.Native, Link: linkOf("ses_actor")}, nil, nil
-			default:
-			}
-			if login.Actor {
-				return sessionpath.Admission{}, &sessionpath.Refused{Code: sessionpath.RefusedNotMoved}, nil
-			}
-			return sessionpath.Admission{Path: sessionpath.Legacy, Link: linkOf("ses_actor")}, nil, nil
+	startService(t, hub, keys, Deps{Introspect: introspector(actor), NativeGrant: fixtureNativeGrant, Metrics: NewMetrics(registry),
+		Paths: func(ctx context.Context, login sessionpath.Login) (sessionpath.Admission, *sessionpath.Refused, error) {
+			return paths.Admit(ctx, offered, login)
 		}}, Decide)
 
-	_, err := connectSession(t, url, actor, nil)
+	_, err = connectSession(t, hub, actor, nil)
 	require.ErrorIs(t, err, nats.ErrAuthorization, "the hub admitted an actor that was not moved")
 	testwait.Eventually(t, "the refusal to be counted by its reason", func() bool { return refusedFor(t, registry, "path_not_moved") == 1 })
-	close(moved)
+	_, change, err := paths.Change(t.Context(), offered, sessionpath.ChangeRequest{Session: "ses_actor", Transfer: strings.Repeat("a", 32),
+		From: string(sessionpath.Legacy), To: string(sessionpath.Native), By: "example-operator", Operator: true})
+	require.NoError(t, err)
+	require.Nil(t, change, "the operator's move")
 	errs := make(chan error, 4)
-	nc, err := connectSession(t, url, actor, errs)
+	nc, err := connectSession(t, hub, actor, errs)
 	require.NoError(t, err, "the hub refused the moved actor's token")
 	_, err = nc.SubscribeSync("native.fixture.ses_actor.down")
 	require.NoError(t, err)

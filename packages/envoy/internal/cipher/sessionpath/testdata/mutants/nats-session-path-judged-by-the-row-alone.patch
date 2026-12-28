@@ -1,0 +1,14 @@
+# nats-session-path-judged-by-the-row-alone: a login is admitted on the stored path whatever path its token names, so its program does not know the path that it is on.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestALoginIsAdmittedOnlyOnThePathThatItWasTold
+--- a/packages/envoy/internal/cipher/sessionpath/store.go
++++ b/packages/envoy/internal/cipher/sessionpath/store.go
+@@ -316,8 +316,6 @@
+ 		return ""
+ 	case path == "" && told == Native && !able:
+ 		return RefusedGetNewToken
+-	case path != "" && path != told:
+-		return RefusedGetNewToken
+ 	}
+ 	return ""
+ }
