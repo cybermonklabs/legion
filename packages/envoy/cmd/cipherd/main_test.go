@@ -808,7 +808,7 @@ func metricSamples(t *testing.T, addr, scrape, metric string) map[string]float64
 	return samples
 }
 
-func (p *brokerProcess) AwaitListening(t *testing.T) {
+func (p *brokerProcess) awaitListeningLine(t *testing.T) {
 	t.Helper()
 	testwait.Until(t, "the broker's listening line", func() (string, bool) {
 		if addr, boot, ok := listeningIn(p.Log()); ok {
@@ -826,6 +826,11 @@ func (p *brokerProcess) AwaitListening(t *testing.T) {
 		}
 		return p.Log(), false
 	})
+}
+
+func (p *brokerProcess) AwaitListening(t *testing.T) {
+	t.Helper()
+	p.awaitListeningLine(t)
 	testwait.Until(t, "the broker to publish a policy head", func() (string, bool) {
 		select {
 		case <-p.Exited:

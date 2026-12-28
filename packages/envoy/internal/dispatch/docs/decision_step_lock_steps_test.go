@@ -108,7 +108,10 @@ func conversionPath(t *testing.T) (*docsWriterRig, docsWriter) {
 			{
 				name: "the decisions document's version event", order: docsEventStep,
 				hold: holdDocsTableWrites("events"), at: docsEventStatement,
-				takes: []docsTableLock{{"events", docsRowExclusiveMode}, {"issues", docsRowExclusiveMode}},
+				takes: []docsTableLock{
+					{"events", docsRowExclusiveMode}, {"issues", docsRowExclusiveMode},
+					{"issues_never_appended", docsRowExclusiveMode},
+				},
 			},
 			fenced(caused(docsStep{
 				name: "the decisions document's block tuples", order: docsTupleStep,

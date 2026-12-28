@@ -11,7 +11,6 @@ while [ "$#" -gt 0 ]; do
 done
 if [ -n "${TEST_SRCDIR:-}" ]; then
   [ -z "$base" ] || { echo 'The Bazel proof uses its declared checkout, not --base-commit' >&2; exit 2; }
-  base='Bazel checkout'
   LEGION_E2E_PG_DSN=${LEGION_TEST_PG_DSN:?the epoch proof needs the declared PostgreSQL service}
 elif [ -z "$base" ]; then
   fetch=(--quiet --no-tags --filter=blob:none origin '+refs/heads/main:refs/remotes/origin/main')
@@ -90,6 +89,10 @@ require_loopback_env db_host LEGION_E2E_PG_DSN 'this proof creates a database' |
 database="epoch_${$}_$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
 psql_env LEGION_E2E_PG_DSN -X -q -v ON_ERROR_STOP=1 -c "create database \"$database\""
 database_created=1
+if [ -n "${LEGION_EPOCH_SCHEMA:-}" ]; then
+  { printf '\\connect "%s"\nbegin;\n' "$database" && cat -- "$TEST_SRCDIR/$LEGION_EPOCH_SCHEMA" && echo 'commit;'; } |
+    psql_env LEGION_E2E_PG_DSN -X -q -v ON_ERROR_STOP=1 -o /dev/null
+fi
 run_database_url_env PROOF_DSN LEGION_E2E_PG_DSN "$database" 'this proof creates a database' || fail "$PROOF_DSN"
 export PROOF_DSN
 project="E$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n' | tr a-f A-F)"
@@ -105,10 +108,6 @@ if [ -n "${TEST_SRCDIR:-}" ]; then
   read -r field head_contract <<<"$contracts"
   [[ $field == contract && $head_contract =~ ^[1-9][0-9]*$ ]] ||
     fail 'legion version --contracts did not report a positive contract number'
-  # On main the merge base is the checkout itself.
-  base_bin=$head_bin
-  base_root=$root
-  base_contract=$head_contract
 else
   base_bin=$work/base-bin
   base_root=$work/base
@@ -119,11 +118,15 @@ else
   base_contract=$(bash "$base_root/scripts/daemon-contract.sh")
 fi
 daemon_rig_plugin "$root" "$work/head-home" "$work/head-omp" "$work/operator-token" "$project" "$head_contract"
-daemon_rig_plugin "$base_root" "$work/base-home" "$work/base-omp" "$work/base-token" "$project" "$base_contract"
 keep_port a_keeper a_port
 keep_port b_keeper b_port
-keep_port old_keeper old_port
-for name in a b old; do
+daemons=(a b)
+if [ -n "$base" ]; then
+  daemon_rig_plugin "$base_root" "$work/base-home" "$work/base-omp" "$work/base-token" "$project" "$base_contract"
+  keep_port old_keeper old_port
+  daemons+=(old)
+fi
+for name in "${daemons[@]}"; do
   case "$name" in
     a) port=$a_port; state="$work/a-state"; token="$work/operator-token" ;;
     b) port=$b_port; state="$work/b-state"; token="$work/operator-token" ;;
@@ -140,21 +143,22 @@ EOF
 done
 
 sql() { psql_env LEGION_E2E_PG_DSN -X -qAt -v ON_ERROR_STOP=1 -c "\\connect \"$database\"" -c "$1"; }
+wait_end() { echo "${LEGION_DEADLINE_END:-$((EPOCHSECONDS + $1))}"; }
 wait_health() {
-  local pid=$1 port=$2 label=$3
-  for ((i=0; i<120; i++)); do
-    curl -fsS --max-time 2 "http://127.0.0.1:$port/healthz" >/dev/null 2>&1 && return
+  local pid=$1 port=$2 label=$3 end
+  end=$(wait_end 120)
+  until curl -fsS --max-time 2 "http://127.0.0.1:$port/healthz" >/dev/null 2>&1; do
     kill -0 "$pid" 2>/dev/null || fail "$label exited before health"
-    sleep 1
+    ((EPOCHSECONDS < end)) || fail "$label did not serve in the time it had"
+    sleep 0.1
   done
-  fail "$label did not serve within 120 seconds"
 }
 wait_exit() {
-  local pid=$1 expected=$2 label=$3 status=0
-  for ((i=0; i<150; i++)); do
-    kill -0 "$pid" 2>/dev/null || break
-    [ "$i" -lt 149 ] || fail "$label did not exit within 30 seconds"
-    sleep 0.2
+  local pid=$1 expected=$2 label=$3 status=0 end
+  end=$(wait_end 30)
+  while kill -0 "$pid" 2>/dev/null; do
+    ((EPOCHSECONDS < end)) || fail "$label did not exit in the time it had"
+    sleep 0.1
   done
   wait "$pid" || status=$?
   [ "$status" -eq "$expected" ] || fail "$label exited $status, expected $expected"
@@ -194,10 +198,18 @@ start_kept a a_keeper LEGION_LISTEN_FD -- env -u OMP_PROFILE -u PI_PROFILE HOME=
 wait_health "$a_pid" "$a_port" 'A restart'
 restart=$(jq -Rsc '[split("\n")[] | fromjson? | objects | select(.msg == "legion daemon took the leader epoch of its project") | .epoch] | if length == 2 then .[1] else error("expected two A epochs") end' "$work/logs/a.log")
 [ "$restart" -eq "$((e+2))" ] || fail "A restart epoch $restart, expected $((e+2))"
+"$head_bin/legion" state --json --port "$a_port" --operator-token-file "$work/operator-token" >"$work/a-state.json" ||
+  fail 'A restart state did not answer'
 kill -TERM "$a_pid"
 wait_exit "$a_pid" 0 'A restart'
 a_pid=''
 
+fenced="A epoch $e was fenced by B epoch $b_epoch; restart epoch $restart"
+if [ -z "$base" ]; then
+  echo "PASS: $fenced; an older build on this schema needs --base-commit"
+  ok=1
+  exit 0
+fi
 start_kept old old_keeper LEGION_LISTEN_FD -- env -u OMP_PROFILE -u PI_PROFILE HOME="$work/base-home" XDG_STATE_HOME="$work/base-xdg" PATH="$(legion_path "$work/base-state")" LEGION_OMP_PATH="$work/base-omp" "$base_bin/legion" start --config "$work/old.yaml"
 wait_health "$old_pid" "$old_port" 'merge-base daemon'
 "$base_bin/legion" state --json --port "$old_port" --operator-token-file "$work/base-token" >"$work/base-state.json" ||
@@ -205,5 +217,5 @@ wait_health "$old_pid" "$old_port" 'merge-base daemon'
 kill -TERM "$old_pid"
 wait_exit "$old_pid" 0 'merge-base daemon'
 old_pid=''
-echo "PASS: A epoch $e was fenced by B epoch $b_epoch; restart epoch $restart; merge-base $base serves on migrated database"
+echo "PASS: $fenced; merge-base $base serves on migrated database"
 ok=1
