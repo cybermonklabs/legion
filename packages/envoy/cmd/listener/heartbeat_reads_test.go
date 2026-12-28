@@ -132,6 +132,27 @@ func requireHeartbeatRequests(t *testing.T, c *causeCase, s *causeSession, what 
 	return answer, got
 }
 
+func TestARegistrationMakesNoMoreCallsAfterAWalkThanItLeavesTimeFor(t *testing.T) {
+	t.Parallel()
+	const counted = 8
+	c := newQuietCauseCase(t, causeRigConfig{})
+	s := newCauseSession(t, "calls_after_create", "notifications.team.reads")
+	c.register(t, s, "the first registration", wantFullPath)
+	sent := c.wire.log[c.lastFrom:]
+	create := slices.IndexFunc(sent, func(subject string) bool {
+		return strings.HasPrefix(subject, "$JS.API.CONSUMER.CREATE."+bus.Stream+"."+s.consumer)
+	})
+	entry := slices.Index(sent, testnats.KVSubject(bus.SessionBucket, s.id))
+	if create < 0 || entry < create {
+		t.Fatalf("the first registration sent %q, want its consumer's create and then its entry's write", sent)
+	}
+	calls := sent[create : entry+1]
+	t.Logf("%d requests from the create to the entry's write: %q", len(calls), calls)
+	if len(calls) > counted {
+		t.Errorf("the first registration sent %d requests from its create to its entry's write, %q, want at most %d: the walk of a session's records leaves a registration the time of %d calls and one to spare, so raise callsAfterARegistrationsWalk beside SessionConsumers.Prepare in internal/bus/session_consumers.go with this number", len(calls), calls, counted, counted)
+	}
+}
+
 func readsRowRole(t *testing.T) {
 	const role = "heartbeat-reads-role"
 	c := newQuietCauseCase(t, causeRigConfig{})

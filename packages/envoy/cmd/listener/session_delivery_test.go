@@ -1411,6 +1411,99 @@ func TestACreateThatFailedAfterItsAnswerIsMadeAgainAtTheAnsweredStartAndShowsThe
 	}
 }
 
+func TestACreateThatDidNotLandStartsWhereALaterEndOfTheSessionLeftIt(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name         string
+		loses, twice bool
+	}{
+		{name: "another listener's record holds a lower floor"},
+		{name: "the stream lost messages, and another listener's record carries the mark of its first message", loses: true},
+		{name: "another listener's record holds a lower floor, and a second create that could not read it did not land either", twice: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig, clock, _, start := heldCreateRig(t)
+			const sessionID = "ses_create_failed_since"
+			conn, js := rig.harness.client.Conn, rig.harness.client.JS()
+			agent := contracts.LegacyAgentSubject(sessionID)
+			waiting := rig.store(t, agent)
+			safe := rig.store(t, contracts.LegacyAgentSubject("ses_create_failed_other"))
+			snapshot, err := testnats.SnapshotStream(testwait.Context(t), conn, bus.Stream)
+			if err != nil {
+				t.Fatalf("snapshot the stream: %v", err)
+			}
+			var last uint64
+			for range 4 {
+				last = rig.store(t, agent)
+			}
+			registration := func(epoch string) string {
+				body, err := json.Marshal(map[string]any{
+					"session_id": sessionID, "self_subscribed": true, "topics": []string{},
+					"delivery": map[string]any{"consumer": true, "epoch": epoch, "resume": map[string]any{"stream_id": rig.streamID(t), "seq": last}},
+				})
+				if err != nil {
+					t.Fatalf("encode the registration: %v", err)
+				}
+				return string(body)
+			}
+			held := holdCreates(t, rig, sessionID, errors.New("the hub lost the create in this test"))
+			answers := make(chan *httptest.ResponseRecorder, 1)
+			first := registration("epoch-1")
+			go func() {
+				recorder := httptest.NewRecorder()
+				rig.mux.ServeHTTP(recorder, postJSON("/v1/interests/subscribe", first))
+				answers <- recorder
+			}()
+			testwait.Receive(t, "the registration's create to reach the hub", held.entered)
+			clock.AwaitArmedAt(t, "the registration's grace for its create", start.Add(consumerCreateGrace))
+			clock.Advance(consumerCreateGrace)
+			answer := decodeSubscribed(t, "the registration whose create is held", testwait.Receive(t, "the registration's answer while its create is held", answers))
+			if answer.Delivery.ConsumerStart != last+1 {
+				t.Fatalf("control: the registration answered %s; want consumer_start %d", answer.raw, last+1)
+			}
+			held.let()
+			testwait.Until(t, "the failed create's WARN", func() (string, bool) {
+				lines := linesIn(rig.harness.logs.String(), "session consumer create failed after its registration was answered; the session's next registration creates it at the start it was answered", map[string]any{"session_id": sessionID})
+				return fmt.Sprintf("%d lines", len(lines)), len(lines) == 1
+			})
+			record, want := map[string]any{"floor": safe, "stream_id": rig.streamID(t), "ends": "another listener's position", "ends_at": last}, safe+1
+			if tc.loses {
+				record["from_first"], record["ends_at"], want = true, safe, waiting
+				if err := js.DeleteStream(bus.Stream); err != nil {
+					t.Fatalf("delete the stream: %v", err)
+				}
+				if err := testnats.RestoreStream(testwait.Context(t), conn, bus.Stream, snapshot); err != nil {
+					t.Fatalf("restore the stream as it was: %v", err)
+				}
+			}
+			data, err := json.Marshal(record)
+			if err != nil {
+				t.Fatalf("encode the record: %v", err)
+			}
+			if _, err := js.Publish(bus.SessionResumeSubject(sessionID), data); err != nil {
+				t.Fatalf("store another listener's record: %v", err)
+			}
+			if tc.twice {
+				unreadable, err := js.Publish(bus.SessionResumeSubject(sessionID), []byte("no record"))
+				if err != nil {
+					t.Fatalf("store a record that cannot be read: %v", err)
+				}
+				rig.deps.consumers.consumers.SetCreateFault(func(string) error { return errors.New("the hub lost the second create too") })
+				rig.refusedSubscribe(t, registration("epoch-2"))
+				rig.deps.consumers.consumers.SetCreateFault(nil)
+				if err := js.DeleteMsg(bus.Stream, unreadable.Sequence); err != nil {
+					t.Fatalf("remove the record that cannot be read: %v", err)
+				}
+			}
+			again := rig.subscribe(t, registration("epoch-3"))
+			if again.Delivery == nil || again.Delivery.ConsumerStart != want {
+				t.Fatalf("the next registration answered %s; want consumer_start %d", again.raw, want)
+			}
+		})
+	}
+}
+
 func TestADeleteDuringAnInFlightCreateLeavesNoConsumerAndNoRelay(t *testing.T) {
 	t.Parallel()
 	rig, clock, relay, start := heldCreateRig(t)

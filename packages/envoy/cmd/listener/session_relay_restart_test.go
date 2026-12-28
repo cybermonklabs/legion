@@ -464,3 +464,88 @@ func relayCopyCause(output, sessionID string) string {
 	}
 	return ""
 }
+
+func TestAListenersStopDuringARelaysRestartLeavesTheSessionItsConsumer(t *testing.T) {
+	t.Parallel()
+	rig, _, sessionID, _, _, floor := sessionWithAHeldFrame(t, "ses_relay_stopped_")
+	leavePullRequest(t, rig, sessionID)
+	stopped := make(chan struct{})
+	stop := sync.OnceFunc(func() {
+		go func() {
+			defer close(stopped)
+			rig.relays.stop(testwait.Context(t))
+		}()
+		<-rig.relays.ctx.Done()
+	})
+	rig.deps.consumers.consumers.SetDeleteAnswerFault(func(string) error {
+		stop()
+		return nil
+	})
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-2"))
+	testwait.Receive(t, "the listener's stop to end its relays", stopped)
+	info, err := rig.consumers.Info(testwait.Context(t), sessionID)
+	if err != nil || info.Config.OptStartSeq != floor+1 {
+		t.Fatalf("the consumer after the listener's stop: %+v, %v; want it made again at %d, the message the session was not handed", info, err, floor+1)
+	}
+}
+
+func TestADeregistrationDuringARelaysRestartLeavesNoConsumer(t *testing.T) {
+	t.Parallel()
+	rig, _, sessionID, _, _, _ := sessionWithAHeldFrame(t, "ses_relay_deregistered_")
+	leavePullRequest(t, rig, sessionID)
+	reached, release := make(chan struct{}), make(chan struct{})
+	free := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(free)
+	var deletes atomic.Int32
+	rig.deps.consumers.consumers.SetDeleteAnswerFault(func(string) error {
+		if deletes.Add(1) == 1 {
+			close(reached)
+			<-release
+		}
+		return nil
+	})
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-2"))
+	testwait.Receive(t, "the relay's restart to delete the consumer", reached)
+	rig.deregisterWithoutWaiting(t, sessionID, "")
+	free()
+	awaitConsumerDeletes(t, rig.deps.consumers, "the test reads the consumer")
+	testwait.Returns(t, "the relay's restart to end", func() { rig.relays.stop(testwait.Context(t)) })
+	rig.requireNoConsumer(t, sessionID)
+}
+
+func TestARegistrationAtAnotherListenerAfterACutRestartDeliversTheUnseenMessage(t *testing.T) {
+	t.Parallel()
+	ending, _ := newRelayRigOnFakeClock(t)
+	sessionID := "ses_relay_cut_" + id.New()
+	topic := "notifications.github.o." + id.New() + ".push"
+	var answered atomic.Bool
+	standIn := startSessionStandIn(t, ending.url, sessionID, func(frame relayedFrame) []string {
+		if answered.CompareAndSwap(false, true) {
+			return []string{bus.RelayReplyReceived}
+		}
+		return answerDone(frame)
+	})
+	first := ending.subscribe(t, consumerRegistration(sessionID, "epoch-1", topic))
+	if first.Delivery == nil || first.Delivery.ConsumerStart == 0 {
+		t.Fatalf("the first registration answered %s, want its consumer's start", first.raw)
+	}
+	unseen, _ := ending.storeEvent(t, topic)
+	requireFrames(t, standIn.receive(t, 1), unseen)
+	awaitAckState(t, ending.consumers, sessionID, 1, first.Delivery.ConsumerStart-1)
+	awaitSessionConsumerStored(t, ending.harness.client.Conn, sessionID)
+
+	failed := failCreates(t, ending, sessionID, 1)
+	ending.subscribe(t, consumerRegistration(sessionID, "epoch-2", topic))
+	awaitCreateFailure(t, failed)
+	testwait.Returns(t, "the first listener's relays to stop", func() { ending.relays.stop(testwait.Context(t)) })
+	requireNoConsumer(t, ending.consumers, sessionID)
+	later, _ := ending.storeEvent(t, topic)
+
+	next := newRelayRigUnownedOn(t, relayRigClient(t, ending.url), ending.url, relayPauseFirst, relayPauseMax)
+	next.relays.setOwned(true)
+	answer := next.subscribe(t, consumerRegistration(sessionID, "epoch-3", topic))
+	if answer.Delivery == nil || answer.Delivery.ConsumerStart != first.Delivery.ConsumerStart {
+		t.Fatalf("the registration at the next listener answered %s, want its consumer to start at %d, at or below the message the session was not handed", answer.raw, first.Delivery.ConsumerStart)
+	}
+	requireFrames(t, standIn.receive(t, 2), unseen, later)
+}

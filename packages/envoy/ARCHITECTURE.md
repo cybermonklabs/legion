@@ -230,6 +230,35 @@ The three share one module, which pins their dependency versions, and one image;
   Only deliveries matching a durably registered `ci` follower also produce a reference and receipt on the notification stream.
   The session listener resolves the reference without changing the session's resume position or opening a second consumer.
 
+- Where a session's consumer is deleted, the position it leaves is stored first, as the session's resume record: by a sign-off, and by a relay restart that deletes because a pull request waits or the topics changed.
+  A restart whose consumer lies past the stream's end stores none, since its record would move that end and could hide the loss from every other session.
+  A consumer also counts as past the end where the answers about that end stay behind it for about half a second, so a restart during such a lag stores none either.
+  The next create reads the last record, then the ones stored since the position that it ends was taken, and only goes lower: a record too low repeats messages, and one too high would skip them.
+  So a session can get messages again that it has confirmed, for at most the 72 hours that the stream keeps: after a kill between a restart's delete and its create, after a registration at another listener in between, and where its consumer is lost later without a sign-off, since its lowest record still stands then.
+  A restart stores its floor only over a missing or higher record, and never renews a lower one, because a renewal would bring creates far back in the stream, which hold the stream's lock for every session.
+  Around a restart, the stored position does not promise each unconfirmed message in these nine cases:
+
+  - The listener is killed between the delete and the create of a restart whose consumer lies past the stream's end.
+
+  - Another listener creates the consumer from a start that it holds in memory, and that start is newer than the record, or its create was already under way when the record was stored.
+
+  - A restart's record is not stored within its second, or is refused twice, and the listener is killed or the session registers elsewhere before the create.
+
+  - A create from a start in memory gets no answer in time to its read of the last record, or leaves that read out because its later calls need the time, and goes on from that start.
+
+  - A restart's record comes between a loss of the stream's messages and the next message of anybody, moves the end by one, and so hides the loss from a session.
+
+  - A session comes back remembering less than it has confirmed.
+
+  - A message was skipped by a listener that stored no such record.
+
+  - Something other than a sign-off or a restart removes the consumer, such as the server after its inactive threshold.
+
+  - An older record at or below the restart's floor, which stood at the restart, no longer helps at the next registration, because it reached the stream's age in between or another listener stored a too high one over it.
+
+  A sign-off has gaps of its own, and the likeliest is a create whose walk ends at its bound, 16 records or one second, before it reaches the lower record.
+  The others need a read without an answer, two listeners at once, an older listener that stores last, or messages of others that move the stream's end before the position is judged.
+
 - The notification stream's four end readers (`NextStoredMessage`, `FirstStoredMessageSince`, `LastStoredMessage` and `LastStoredSequence`) answer `nats.ErrMsgNotFound` or zero only when the leader lists no message the read requested, and a listed message they cannot read twice is `bus.ErrUnreadableSubject`, which callers in the listener, Dispatch's outbox and the session reaper treat as an unfinished read.
   `StoredSubjects`, which lists the subjects a lane holds, follows the same rule: an answer that is not the leader's, or that lists fewer subjects than it counts, is an error, so a subject missing from its list held nothing at or below the stream sequence that the answer names.
   A shared read filter must not erase a role or session the caller already knows: the caller carries that identity to the single persistent-miss ERROR and count boundary.
