@@ -1,0 +1,12 @@
+Fan-out compares nothing at the start of a slice and in no minute.
+--- a/tests/models/suspended-marks/suspended_marks.qnt
++++ b/tests/models/suspended-marks/suspended_marks.qnt
+@@ -332,7 +332,7 @@
+   }
+   pure def known(x: World, f: str): Set[str] = SESSIONS.filter(s => x.follows.get(f).get(s).st != "missing")
+   // At the start of a slice, after a loss, and once a minute.
+-  pure def compare(x: World, f: str): World = if (leads(x, f)) lookAt(x, f, known(x, f)) else x
++  pure def compare(x: World, _f: str): World = x
+   pure def takeOver(x: World, f: str): World =
+     if (not(isUp(x, f)) or leads(x, f)) x
+     else {

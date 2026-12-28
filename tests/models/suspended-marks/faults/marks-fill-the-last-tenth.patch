@@ -1,0 +1,12 @@
+Owners set new marks until the store is full.
+--- a/tests/models/suspended-marks/suspended_marks.qnt
++++ b/tests/models/suspended-marks/suspended_marks.qnt
+@@ -21,7 +21,7 @@
+   pure val STORES = Set("marks", "fanout", "roles", "mailbox", "log", "places")
+   // The store of marks holds fewer than LIMIT keys, so that a write that replaces a key has room for
+   // one more message. Fan-out refuses a new mark above LINE.
+-  pure val LINE = 6
++  pure val LINE = 12
+   pure val LIMIT = 12
+   pure val SENDS = 2
+   pure val LOSSES = 2
