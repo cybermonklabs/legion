@@ -631,9 +631,15 @@ func TestATakeByAnotherProcessThatLeavesTheTakesIDEndsTheTurn(t *testing.T) {
 func TestAnEarlierTakeThatLandsLateEndsTheTurn(t *testing.T) {
 	t.Parallel()
 	scene := newLaneScene(t)
+	earlier := takeHold(t, scene.outbox)
 	hold := takeHold(t, scene.outbox)
-	takeHold(t, scene.outbox)
 	written := scene.append(t, 20, 0, 0, 0)
+	tag, err := scene.database.Pool.Exec(t.Context(), `
+		update duty_holds set token_write = $3 where name = $1 and holder = $2
+	`, publisherHold, scene.outbox.instance, earlier.TakeID())
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("land the earlier take over the later one: %d rows, %v", tag.RowsAffected(), err)
+	}
 	var holder uuid.UUID
 	if err := scene.database.Pool.QueryRow(t.Context(), `
 		select holder from duty_holds where name = $1 and expires_at > clock_timestamp()

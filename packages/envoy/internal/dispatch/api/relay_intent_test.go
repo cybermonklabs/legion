@@ -87,6 +87,13 @@ func TestARelayAnswerSaysWhetherItsListenerSendWasMade(t *testing.T) {
 			wants:    "context.Canceled",
 		},
 		{
+			name:     "a live session's listener took its send and answered nothing, and it records its retry",
+			target:   "dropping",
+			relay:    relayed,
+			answered: retried,
+			wants:    "a retry",
+		},
+		{
 			name:     "it settles once a live session's listener answered its send",
 			target:   "s2",
 			relay:    relayed,
@@ -97,6 +104,7 @@ func TestARelayAnswerSaysWhetherItsListenerSendWasMade(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			listener := stoppedAndLive(t)
+			listener.sessions["dropping"] = fakeSession{title: "dropping", capabilities: []string{"steer"}, dropsSends: true}
 			handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
 				envoyURL: listener.url, clock: clocktest.Held(), takeoverWindow: cmp.Or(row.takeover, shortTakeoverWindow),
 			})
