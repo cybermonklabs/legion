@@ -458,10 +458,11 @@ check a version of the Verification document adds is, carries `quiet: true` too,
 added alone makes no head ready; its fail and its `unknown` do not. Where a version removes a
 check and no check's own event at a head carries the head's new set, Dispatch publishes the set
 form (`check: null`) there. The form is quiet unless the removal can make the head ready.
-Dispatch wakes followers if every remaining check has a pass and a removed check lacked a pass.
-For an unread check, Dispatch uses the last published state when deciding whether to wake
-followers. The results routes still read current evidence. The stream keeps quiet events for
-readers that follow check states, such as the Legion daemon.
+Dispatch wakes followers if a removed check lacked a pass and every remaining check has a pass or
+was last published with one. The last published state counts because a check's CI may be unread, and
+because the check may leave before its new state is published. The results routes still read current
+evidence. The stream keeps quiet events for readers that follow check states, such as the Legion
+daemon.
 
 Every `ask.*` event payload (`ask.opened`, `ask.edited`, `ask.answered`, `ask.resolved`,
 `ask.handed_back`, `ask.asked_of`, `ask.anchor_refreshed`, `ask.follower_added`,

@@ -155,6 +155,19 @@ func unreadReason(ci *model.CheckCI) string {
 	return model.PassStandsReasonReadFailed
 }
 
+func ciUnread(check displaymodel.CheckBlock, compared comparison) bool {
+	if check.CI != nil && check.CI.State == model.CIStateUnread {
+		return true
+	}
+	named, atCommit := compared.namedCommit()
+	for head, ci := range compared.ci {
+		if ci != nil && ci.State == model.CIStateUnread && (!atCommit || head.commit == named.Commit) {
+			return true
+		}
+	}
+	return false
+}
+
 func eachSubjectStands(check displaymodel.CheckBlock, compared comparison, conflicted map[string]bool) displaymodel.CheckPassStands {
 	stands := displaymodel.CheckPassStands{Answer: model.PassStandsYes, Subjects: make([]model.PassStandsSubject, 0, len(compared.subjects))}
 	for _, head := range compared.subjects {
