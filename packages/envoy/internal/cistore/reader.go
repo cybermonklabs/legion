@@ -134,7 +134,7 @@ func (r *ClientReader) open(conn *nats.Conn, js nats.JetStreamContext) (reader *
 	}
 	reader, err = OpenReader(conn, js, r.opts...)
 	if err != nil {
-		return nil, bus.BucketMissing(err) && r.missing.Due(r.clock.Now(), 0), err
+		return nil, false, err
 	}
 	r.missing.End()
 	r.conn, r.reader = conn, reader
