@@ -39,8 +39,8 @@ func isGitHubHost(host, apiHost string) bool {
 // isGitSmartHTTP reports whether a call to github.com is one of git's smart HTTP calls: the ref
 // advertisement, GET /{owner}/{repo}/info/refs, or a pack exchange, POST
 // /{owner}/{repo}/git-upload-pack or git-receive-pack, the repository with .git or without. Its
-// answers name no budget of the API's. Every other path of the host, a release download or Git
-// LFS's batch API among them, is not.
+// refusals are text, not the API's JSON (githubrate.ReadTextAnswer). Every other path of the host,
+// a release download or Git LFS's batch API among them, is not.
 func isGitSmartHTTP(method, path string) bool {
 	owner, rest, named := strings.Cut(strings.TrimPrefix(path, "/"), "/")
 	repository, call, inRepository := strings.Cut(rest, "/")

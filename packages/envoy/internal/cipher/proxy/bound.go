@@ -70,7 +70,8 @@ type boundResult struct {
 	// charge. Zero where the answer carried none.
 	rate githubRate
 	// refusal is the refusal rule's reading of a GitHub host's answer's body as the command reads
-	// it (githubrate.ReadAnswer); nil for a call to any other host and for git's own transport.
+	// it (githubrate.ReadAnswer, or githubrate.ReadTextAnswer for git's smart HTTP on github.com);
+	// nil for a call to any other host.
 	refusal *githubrate.AnswerReading
 }
 
@@ -124,10 +125,11 @@ func (rate githubRate) fields() []any {
 type boundStatusTransport struct {
 	base   http.RoundTripper
 	result *boundResult
-	// github is whether the refusal rule reads the call's answer: a call to any GitHub host but
-	// git's own transport on github.com. api is whether the host is GitHub's API, the one host
-	// whose POST /graphql is a query.
-	github, api bool
+	// github is whether the refusal rule reads the call's answer: a call to any GitHub host. git is
+	// whether the call is git's smart HTTP on github.com (isGitSmartHTTP), whose refusals are text
+	// and not the API's JSON. api is whether the host is GitHub's API, the one host whose POST
+	// /graphql is a query.
+	github, git, api bool
 	// answered is Server.upstreamAnswered, a test's seam; nil does nothing.
 	answered func(*http.Request)
 }
@@ -138,8 +140,12 @@ func (t *boundStatusTransport) RoundTrip(r *http.Request) (*http.Response, error
 		t.result.upstreamStatus = answer.StatusCode
 		if t.github {
 			t.result.rate = githubRateOf(answer.Header)
-			graphQL := t.api && r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/graphql")
-			answer.Body, t.result.refusal = githubrate.ReadAnswer(answer.StatusCode, answer.Header, answer.Body, graphQL)
+			if t.git {
+				answer.Body, t.result.refusal = githubrate.ReadTextAnswer(answer.StatusCode, answer.Header, answer.Body)
+			} else {
+				graphQL := t.api && r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/graphql")
+				answer.Body, t.result.refusal = githubrate.ReadAnswer(answer.StatusCode, answer.Header, answer.Body, graphQL)
+			}
 		}
 		if t.answered != nil {
 			t.answered(r)
@@ -693,12 +699,13 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		installation, lined.slot = 0, ""
 	}
 	result := &boundResult{}
-	// The refusal rule reads the answers of every GitHub host the call can go to, the API, the
-	// uploads host and github.com, but git's own smart HTTP on github.com (isGitSmartHTTP), whose
-	// answers name no budget of the API's.
+	// The refusal rule reads the answers of every GitHub host the call can go to: the API, the
+	// uploads host and github.com. Git's own smart HTTP on github.com (isGitSmartHTTP) answers a
+	// refusal in text and not in the API's JSON, so its answers are read as text
+	// (githubrate.ReadTextAnswer), and a 200's pack is not read at all.
 	gitTransport := info.host == gitHubGitHost && isGitSmartHTTP(r.Method, r.URL.Path)
-	ruled := isGitHubHost(info.host, s.gitHubAPIHost) && !gitTransport
-	transport = &boundStatusTransport{base: transport, result: result, github: ruled, api: info.host == s.gitHubAPIHost, answered: s.upstreamAnswered}
+	ruled := isGitHubHost(info.host, s.gitHubAPIHost)
+	transport = &boundStatusTransport{base: transport, result: result, github: ruled, git: gitTransport, api: info.host == s.gitHubAPIHost, answered: s.upstreamAnswered}
 	if info.host == s.gitHubAPIHost && s.githubCalls != nil {
 		// broker_airlock_github_calls_total counts each call GitHub answers, by the grant this
 		// request is handled for, its name and the installation of the slot whose token it
@@ -720,9 +727,9 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	}
 	// upstreamFields is what a call's one line says of the answer its service gave:
 	// upstream_status, the cache, the installation of the slot whose token the call carried, and,
-	// for a call the refusal rule reads (any GitHub host but git's smart HTTP on github.com), the
-	// rate GitHub counted it under and the class and inspection_gap the rule gives
-	// (githubrate.ReadAnswer), or git_transport for a 429 of git's smart HTTP. A carried call's
+	// for a call to a GitHub host, which the refusal rule reads, the rate GitHub counted it under
+	// and the class and inspection_gap the rule gives (githubrate.ReadAnswer, or
+	// githubrate.ReadTextAnswer for git's smart HTTP on github.com). A carried call's
 	// line names them (logCarried), and so does the refusal of a call whose grant stopped carrying
 	// it after its service answered and before any of that answer reached the command
 	// (ErrorHandler), whose body the rule then never read: each answer a service gives is named
@@ -744,15 +751,11 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		// callFields names, so an hour of lines is counted by what each call asked and what it
 		// cost, and the class of a rate-limit refusal, which neither a 403's status nor a 200's
 		// tells, or the kind of a refusal of no rate (non_rate_refusal), which a 403's status does
-		// not tell either. A 429 of git's own transport names a class of its own, since it names no
-		// budget of the API's.
-		switch {
-		case ruled:
+		// not tell either.
+		if ruled {
 			result.rate.class, result.rate.gap = result.refusal.Class()
 			result.rate.nonRate = result.refusal.NonRate()
 			fields = append(fields, result.rate.fields()...)
-		case gitTransport && result.upstreamStatus == http.StatusTooManyRequests:
-			fields = append(fields, "class", githubrate.GitTransportClass)
 		}
 		return fields
 	}

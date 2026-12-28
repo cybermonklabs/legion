@@ -1,17 +1,17 @@
 # proxy-github-hosts-rule-on-the-api-alone: the refusal rule reads the answers of GitHub's API host
-# alone, so a rate refusal of uploads.github.com or of a github.com call that is not git's smart
-# HTTP, a release download among them, names no class on its call line.
-# must fail: TestEveryGitHubHostButGitsOwnTransportGetsTheRefusalRule
+# alone, so a rate refusal of uploads.github.com or of github.com, a release download and git's
+# smart HTTP among them, names no class on its call line.
+# must fail: TestEveryGitHubHostGetsTheRefusalRule
 # Applied with patch -p1 from a copy.
 
 --- a/packages/envoy/internal/cipher/proxy/bound.go
 +++ b/packages/envoy/internal/cipher/proxy/bound.go
-@@ -682,7 +682,7 @@
- 	// uploads host and github.com, but git's own smart HTTP on github.com (isGitSmartHTTP), whose
- 	// answers name no budget of the API's.
+@@ -699,7 +699,7 @@
+ 	// refusal in text and not in the API's JSON, so its answers are read as text
+ 	// (githubrate.ReadTextAnswer), and a 200's pack is not read at all.
  	gitTransport := info.host == gitHubGitHost && isGitSmartHTTP(r.Method, r.URL.Path)
--	ruled := isGitHubHost(info.host, s.gitHubAPIHost) && !gitTransport
+-	ruled := isGitHubHost(info.host, s.gitHubAPIHost)
 +	ruled := info.host == s.gitHubAPIHost // MUTANT: the rule reads the API host's answers alone.
- 	transport = &boundStatusTransport{base: transport, result: result, github: ruled, api: info.host == s.gitHubAPIHost, answered: s.upstreamAnswered}
+ 	transport = &boundStatusTransport{base: transport, result: result, github: ruled, git: gitTransport, api: info.host == s.gitHubAPIHost, answered: s.upstreamAnswered}
  	if info.host == s.gitHubAPIHost && s.githubCalls != nil {
  		// broker_airlock_github_calls_total counts each call GitHub answers, by the grant this

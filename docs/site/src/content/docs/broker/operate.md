@@ -4089,8 +4089,8 @@ document's one operation where it names none. If neither App binding nor an oper
 the GraphQL body, it streams to GitHub and the proxy names its route from the bytes it forwards.
 If the body has not ended when GitHub answers or exceeds 1 MiB, its route is `graphql` alone. A
 call to a GitHub host whose answer carried GitHub's rate headers names `ratelimit_resource`,
-`ratelimit_remaining` and `ratelimit_used`: the API host, `uploads.github.com`, and `github.com`
-but for git's own smart HTTP there. A call GitHub refused for a rate limit names `class`
+`ratelimit_remaining` and `ratelimit_used`: the API host, `uploads.github.com`, and `github.com`,
+git's own smart HTTP there among them. A call GitHub refused for a rate limit names `class`
 by the rule of the broker's own `github_quota_refusal` line ([Health and logs](#health-and-logs)):
 `primary`, `secondary` or `unclassified` for a `403` or a `429`, and for a GraphQL query's `200`
 whose errors name a limit, by the type `RATE_LIMITED` or by a rate message. The rule reads the
@@ -4106,14 +4106,17 @@ empty `200`, `{}` or `{"errors":[{}]}` names `inspection_gap` `true` and no `cla
 than a rate limit names `non_rate_refusal`, the kind the broker's own `github_quota_non_rate_refusal`
 line names, and no `class` and no `inspection_gap`, whatever its headers say: `unauthorized` for a
 `401`, and `permission`, `saml_enforcement`, `ip_allow_list` or `suspended_installation` for a `403`
-of a non-rate message. The rule reads every call to the API host and
-`uploads.github.com`, and every call to `github.com` but git's own smart HTTP, a release download
-among them. A `429` of git's smart HTTP on `github.com` (`info/refs`, `git-upload-pack` and
-`git-receive-pack`, the repository with `.git` or without) names `class` `git_transport`; a call to
-any other host names no `class`. An owner lookup's line (`owner_lookup`)
-names the caller of the call it was sent for, the route `/repositories/{id}`, the rate headers
-GitHub answered the lookup with, and its `class` and `inspection_gap`. Like every text field of
-the line, `route` is cut to its first 256 bytes.
+of a non-rate message. The rule reads every call to the API host,
+`uploads.github.com` and `github.com`, a release download among them. Git's smart HTTP on
+`github.com` (`info/refs`, `git-upload-pack` and `git-receive-pack`, the repository with `.git` or
+without) answers a `403` or a `429` in text, not JSON, so the rule reads that body, up to 64 KiB,
+as GitHub's envelope where it is one and else line by line: a line that starts with a documented
+message, once trimmed of the space around it, names its limit, or makes a `403` a non-rate one,
+and text in which no line starts with one names `inspection_gap` `true`. The rule does not read
+the pack of a `200` there. A call to any other host names no `class`. An owner lookup's line
+(`owner_lookup`) names the caller of the call it was sent for, the route `/repositories/{id}`,
+the rate headers GitHub answered the lookup with, and its `class` and `inspection_gap`. Like every
+text field of the line, `route` is cut to its first 256 bytes.
 
 A carried call whose answer stopped before its end still writes its one call line, with
 `aborted` `true`: the command went away, the service broke off its answer, or the grant stopped
