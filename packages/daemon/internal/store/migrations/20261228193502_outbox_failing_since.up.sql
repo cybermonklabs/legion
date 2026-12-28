@@ -5,7 +5,7 @@
 --
 -- begin;
 -- alter table outbox drop column failing_since, drop column lease_slot_admitted_at, drop column hold_released_at;
--- delete from schema_version where version = 20261227190609;
+-- delete from schema_version where version = 20261228193502;
 -- commit;
 
 alter table outbox add column failing_since timestamptz,

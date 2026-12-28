@@ -131,9 +131,11 @@ func clearBoundStart(t *testing.T, r *outbox) {
 // assertUnmaskedAge reads the hold-end time the clear stored on start id, T, and requires the
 // overdue age to be exactly 0 s at T and 20 s at T + 20 s. before is a PostgreSQL clock read taken
 // before the clear statement ran, apart from the stamp, and the age read there must be 0: a stamp
-// older than the statement (its transaction's start, before a barrier wait, or the grant of a lease
-// the clear should have read as expired) ages the start already at before. atRead, when given,
-// checks the start after each read from T.
+// earlier than before (its transaction's start, when a barrier wait came between, or the grant of a
+// lease the clear should have read as expired) ages the start already at before. A stamp equal to
+// before reads 0 there too, so a case whose before is its transaction's start cannot tell the
+// transaction's clock from the statement's. atRead, when given, checks the start after each read
+// from T.
 func assertUnmaskedAge(t *testing.T, r *outbox, now *time.Time, id int64, before time.Time, atRead func(time.Duration)) {
 	t.Helper()
 	*now = before
