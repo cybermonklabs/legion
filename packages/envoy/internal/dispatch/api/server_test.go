@@ -282,6 +282,7 @@ type testServerOptions struct {
 	afterIssueLoad               func(ctx context.Context, key string)
 	relatedBound                 time.Duration
 	metrics                      *metrics.Registry
+	horizonClock                 clock.Clock
 	shares                       *accesslog.Shares
 	issueCreateScope             bool
 	outageIssueProjects          []string
@@ -591,6 +592,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	deps.LiveSocketPingClock = options.liveSocketPingClock
 	deps.GoingStreamPollClock = options.goingStreamPollClock
 	deps.BodyDrainClock = options.bodyDrainClock
+	deps.HorizonClock = options.horizonClock
 	test, isTest := t.(*testing.T)
 	relaying := isTest && options.relay && options.notices == nil
 	var notices *noticeHub
