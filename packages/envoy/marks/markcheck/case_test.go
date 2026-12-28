@@ -32,14 +32,15 @@ type rigCase struct {
 	agents map[string]*agent
 }
 
-// begin gives a case its stores and its services.
-func (w *world) begin(t *testing.T) *rigCase {
+// begin starts the servers of one case, with its stores and services. change changes the world before that.
+func begin(t *testing.T, change ...func(*world)) *rigCase {
 	t.Helper()
-	inCase := *w
-	inCase.t = t
-	inCase.holds = &holds{at: map[string]*hold{}}
-	c := &rigCase{world: &inCase, agents: map[string]*agent{}}
-	c.fresh()
+	w := startWorld(t)
+	for _, changes := range change {
+		changes(w)
+	}
+	c := &rigCase{world: w, agents: map[string]*agent{}}
+	w.fresh()
 	c.reads = c.startReads()
 	c.fanout = c.startFanout("fanout-1", 0, 1)
 	c.roles = c.startRoles("roles-1")
@@ -339,7 +340,7 @@ func (c *rigCase) movesBack(session string) {
 	require.NoError(c.t, c.reads.ends(ctx, session, a.listID, "mover"))
 }
 
-// operatorsProgram builds the operator's program. A test does that before its first case, so that no case
+// operatorsProgram builds the operator's program. A test does that first, so that no step
 // waits for it.
 func operatorsProgram(t *testing.T) string {
 	t.Helper()

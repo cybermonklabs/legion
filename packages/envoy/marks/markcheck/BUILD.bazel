@@ -1,0 +1,47 @@
+load("//bazel/go:defs.bzl", "go_test")
+
+# gazelle:build_tags natslive
+
+# keep
+go_test(
+    name = "markcheck_test",
+    size = "medium",
+    srcs = [
+        "case_test.go",
+        "ends_test.go",
+        "fanout_test.go",
+        "loss_test.go",
+        "overview_test.go",
+        "owner_test.go",
+        "reads_test.go",
+        "roles_test.go",
+        "suspend_test.go",
+        "world_test.go",
+    ],
+    data = ["//packages/envoy/infra/cmd/envoy-infra"],  # keep
+    env = {"ENVOY_TEST_BINARIES": json.encode({
+        "command": "envoy-infra",
+        "binaries": [{
+            "flags": [],
+            "path": "$(rlocationpath //packages/envoy/infra/cmd/envoy-infra)",
+        }],
+    })},  # keep
+    tagged = "natslive",
+    deps = [
+        "//packages/envoy/consumernames",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/fanout/marks",
+        "//packages/envoy/internal/kvpublish",
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/marks",
+        "//packages/envoy/marks/markstore",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_stretchr_testify//require",
+    ],
+)

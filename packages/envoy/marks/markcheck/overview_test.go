@@ -62,7 +62,8 @@ func (c *rigCase) shown(owner, session string) (native.Mark, []string, bool) {
 }
 
 func TestOverview(t *testing.T) {
-	c := startWorld(t).begin(t)
+	t.Parallel()
+	c := begin(t)
 	live := map[string][]string{"a1": {"ALPHA", "BETA"}, "a2": {privateProject}, "a3": {}}
 	var agents []*agent
 	for session, projects := range live {

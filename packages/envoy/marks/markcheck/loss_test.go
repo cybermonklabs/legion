@@ -5,7 +5,6 @@ package markcheck_test
 import (
 	"encoding/json"
 	"fmt"
-	"maps"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -243,138 +242,154 @@ func mailKey(owner, session string) key {
 	return key{fanoutStore, native.MarkKindMail + "." + owner + "." + session}
 }
 
-func TestLoss(t *testing.T) {
+// fourAsleep has three agents of the owner A asleep and one of the owner B.
+func fourAsleep(t *testing.T) (c *rigCase, other *owner, tells func()) {
+	c = begin(t)
+	foreign := c.agent("c1", statement{owner: ownerB, topics: []string{"news"}})
+	c.holdsRole("c1", roleOf("c1"))
+	other = c.startOwner("owner-b", ownerB, newBook(foreign))
+	other.suspends("c1")
+	testwait.Eventually(t, "the agent of the other owner is frozen", foreign.frozen)
+	return c, other, c.asleep("a1", "a2", "a3")
+}
+
+func TestLoss1TheMarksAreLostWhileEveryPartRuns(t *testing.T) {
+	t.Parallel()
+	c, other, tells := fourAsleep(t)
+	between, goesOn := c.hold("owner-1 sets the mark of a2")
+	c.lose(marksStore)
+	tells()
+	between()
+	c.keepsRoles("a1", "a2", "a3", "c1")
+	done, ends := c.hold("owner-1 has written complete")
+	goesOn()
+	done()
+	c.keepsRoles("a1", "a2", "a3", "c1")
+	ends()
+	c.started(c.owner, "a1", "a2", "a3")
+	c.markedAgain(c.owner, "a1", "a2", "a3")
+	c.started(other, "c1")
+	c.markedAgain(other, "c1")
+	testwait.Eventually(t, "a1 has its message", func() bool { return c.agents["a1"].has("waiting") })
+}
+
+func TestLoss2TheMarksAreLostWhileTheOwnerIsStopped(t *testing.T) {
+	t.Parallel()
+	c, other, tells := fourAsleep(t)
+	crashed := c.agent("c2", statement{owner: ownerB})
+	c.holdsRole("c2", roleOf("c2"))
+	crashed.set(func(a *agent) { a.isAway = true })
+	c.owner.ends()
+	c.lose(marksStore)
+	tells()
+	c.eventuallyTakes(roleOf("c2"), claimer)
+	c.keepsRoles("a1", "a2", "a3")
+	c.started(other, "c1")
+	c.owner = c.startOwner("owner-2", ownerA, c.owner.book)
+	c.started(c.owner, "a1", "a2", "a3")
+	c.markedAgain(c.owner, "a1", "a2", "a3")
+}
+
+func TestLoss3TheMarksAreLostAndTheOwnerNeverComesBack(t *testing.T) {
+	t.Parallel()
 	operatorsProgram(t)
-	w := startWorld(t)
-
-	// fourAsleep has three agents of the owner A asleep and one of the owner B.
-	fourAsleep := func(t *testing.T) (c *rigCase, other *owner, tells func()) {
-		c = w.begin(t)
-		foreign := c.agent("c1", statement{owner: ownerB, topics: []string{"news"}})
-		c.holdsRole("c1", roleOf("c1"))
-		other = c.startOwner("owner-b", ownerB, newBook(foreign))
-		other.suspends("c1")
-		testwait.Eventually(t, "the agent of the other owner is frozen", foreign.frozen)
-		return c, other, c.asleep("a1", "a2", "a3")
+	c, _, tells := fourAsleep(t)
+	c.owner.ends()
+	c.lose(marksStore)
+	tells()
+	c.reportsIncomplete(ownerA, true)
+	c.reportsIncomplete(ownerB, false)
+	time.Sleep(c.ages.silence + c.ages.hold)
+	c.keepsRoles("a1", "a2", "a3")
+	closed := time.Now()
+	c.operates("marks", "complete", "--owner-is-gone", ownerA)
+	c.keepsRoles("a1", "a2", "a3")
+	for _, session := range []string{"a1", "a2", "a3"} {
+		c.eventuallyTakes(roleOf(session), claimer)
+		require.GreaterOrEqual(t, time.Since(closed), c.ages.hold)
 	}
+	c.reportsIncomplete(ownerA, false)
+}
 
-	t.Run("1 the marks are lost while every part runs", func(t *testing.T) {
-		c, other, tells := fourAsleep(t)
-		between, goesOn := c.hold("owner-1 sets the mark of a2")
-		c.lose(marksStore)
-		tells()
-		between()
-		c.keepsRoles("a1", "a2", "a3", "c1")
-		done, ends := c.hold("owner-1 has written complete")
-		goesOn()
-		done()
-		c.keepsRoles("a1", "a2", "a3", "c1")
-		ends()
-		c.started(c.owner, "a1", "a2", "a3")
-		c.markedAgain(c.owner, "a1", "a2", "a3")
-		c.started(other, "c1")
-		c.markedAgain(other, "c1")
-		testwait.Eventually(t, "a1 has its message", func() bool { return c.agents["a1"].has("waiting") })
-	})
+// losesAsleep loses stores while mail waits for a1, none for a2, and the place of a3 has ended.
+func losesAsleep(t *testing.T, loses func(*rigCase)) {
+	t.Parallel()
+	c := begin(t)
+	tells := c.asleep("a1", "a2", "a3")
+	c.spoilsPlace("a3")
+	loses(c)
+	tells()
+	c.started(c.owner, "a1", "a2", "a3")
+	c.hearsAll("a1", "a2", "a3")
+}
 
-	t.Run("2 the marks are lost while the owner is stopped", func(t *testing.T) {
-		c, other, tells := fourAsleep(t)
-		crashed := c.agent("c2", statement{owner: ownerB})
-		c.holdsRole("c2", roleOf("c2"))
-		crashed.set(func(a *agent) { a.isAway = true })
-		c.owner.ends()
-		c.lose(marksStore)
-		tells()
-		c.eventuallyTakes(roleOf("c2"), claimer)
-		c.keepsRoles("a1", "a2", "a3")
-		c.started(other, "c1")
-		c.owner = c.startOwner("owner-2", ownerA, c.owner.book)
-		c.started(c.owner, "a1", "a2", "a3")
-		c.markedAgain(c.owner, "a1", "a2", "a3")
-	})
+func TestLoss4TheMailboxWithFanOutsStore(t *testing.T) {
+	losesAsleep(t, func(c *rigCase) { c.lose(mailboxStore, fanoutStore) })
+}
 
-	t.Run("3 the marks are lost and the owner never comes back", func(t *testing.T) {
-		c, _, tells := fourAsleep(t)
-		c.owner.ends()
-		c.lose(marksStore)
-		tells()
-		c.reportsIncomplete(ownerA, true)
-		c.reportsIncomplete(ownerB, false)
-		time.Sleep(c.ages.silence + c.ages.hold)
-		c.keepsRoles("a1", "a2", "a3")
-		closed := time.Now()
-		c.operates("marks", "complete", "--owner-is-gone", ownerA)
-		c.keepsRoles("a1", "a2", "a3")
-		for _, session := range []string{"a1", "a2", "a3"} {
-			c.eventuallyTakes(roleOf(session), claimer)
-			require.GreaterOrEqual(t, time.Since(closed), c.ages.hold)
-		}
-		c.reportsIncomplete(ownerA, false)
-	})
+func TestLoss4TheLog(t *testing.T) { losesAsleep(t, func(c *rigCase) { c.lose(logStore) }) }
 
-	losses := map[string]func(*rigCase){
-		"4 the mailbox with fan-out's store":   func(c *rigCase) { c.lose(mailboxStore, fanoutStore) },
-		"4 the log":                            func(c *rigCase) { c.lose(logStore) },
-		"4 the session records":                func(c *rigCase) { c.lose(recordsStore) },
-		"4 the mailbox under its old identity": func(c *rigCase) { c.losesSilently(mailboxStore) },
-		"4 the log under its old identity":     func(c *rigCase) { c.losesSilently(logStore) },
-		"5 every store":                        func(c *rigCase) { c.fresh() },
-	}
-	for name, loses := range maps.All(losses) {
-		t.Run(name, func(t *testing.T) {
-			c := w.begin(t)
-			tells := c.asleep("a1", "a2", "a3")
-			c.spoilsPlace("a3")
-			loses(c)
-			tells()
-			c.started(c.owner, "a1", "a2", "a3")
-			c.hearsAll("a1", "a2", "a3")
-		})
-	}
+func TestLoss4TheSessionRecords(t *testing.T) {
+	losesAsleep(t, func(c *rigCase) { c.lose(recordsStore) })
+}
 
-	t.Run("6 the log comes back with the end of an earlier agent", func(t *testing.T) {
-		c := w.begin(t)
-		former := c.agent("a1", news)
-		former.endsSession()
-		c.copied("a1")
-		held := c.copiesLog()
-		former.process.ends()
-		next := c.agent("a1", news)
-		c.owns(next)
-		c.freezes("a1")
-		c.putsBack(held)
-		c.started(c.owner, "a1")
-		require.Equal(t, native.MarkEndResumed, c.ended("a1").Reason)
-		c.hearsAll("a1")
-	})
+func TestLoss4TheMailboxUnderItsOldIdentity(t *testing.T) {
+	losesAsleep(t, func(c *rigCase) { c.losesSilently(mailboxStore) })
+}
 
-	t.Run("6 the log comes back without a topic", func(t *testing.T) {
-		c := w.begin(t)
-		a := c.agent("a1", news)
-		c.copied("a1")
-		held := c.copiesLog()
-		a.follows("news", "more")
-		c.copied("a1")
-		a.set(func(a *agent) { a.isAway = true })
-		c.putsBack(held)
-		c.owns(a)
-		c.givesUp("a1")
-		require.Zero(t, c.owner.book.see("a1").frozen)
-		a.set(func(a *agent) { a.isAway = false })
-		c.hearsAll("a1")
-		c.publishes(topicPrefix+"more", "of the topic")
-		testwait.Eventually(t, "a1 has the topic again", func() bool { return a.has("of the topic") })
-	})
+func TestLoss4TheLogUnderItsOldIdentity(t *testing.T) {
+	losesAsleep(t, func(c *rigCase) { c.losesSilently(logStore) })
+}
 
+func TestLoss5EveryStore(t *testing.T) { losesAsleep(t, func(c *rigCase) { c.fresh() }) }
+
+func TestLoss6TheLogComesBackWithTheEndOfAnEarlierAgent(t *testing.T) {
+	t.Parallel()
+	c := begin(t)
+	former := c.agent("a1", news)
+	former.endsSession()
+	c.copied("a1")
+	held := c.copiesLog()
+	former.process.ends()
+	next := c.agent("a1", news)
+	c.owns(next)
+	c.freezes("a1")
+	c.putsBack(held)
+	c.started(c.owner, "a1")
+	require.Equal(t, native.MarkEndResumed, c.ended("a1").Reason)
+	c.hearsAll("a1")
+}
+
+func TestLoss6TheLogComesBackWithoutATopic(t *testing.T) {
+	t.Parallel()
+	c := begin(t)
+	a := c.agent("a1", news)
+	c.copied("a1")
+	held := c.copiesLog()
+	a.follows("news", "more")
+	c.copied("a1")
+	a.set(func(a *agent) { a.isAway = true })
+	c.putsBack(held)
+	c.owns(a)
+	c.givesUp("a1")
+	require.Zero(t, c.owner.book.see("a1").frozen)
+	a.set(func(a *agent) { a.isAway = false })
+	c.hearsAll("a1")
+	c.publishes(topicPrefix+"more", "of the topic")
+	testwait.Eventually(t, "a1 has the topic again", func() bool { return a.has("of the topic") })
+}
+
+func TestLoss7TheOwnersReaderBreaksDuringAWake(t *testing.T) {
+	t.Parallel()
 	for name, breaks := range map[string]func(*rigCase){
-		"7 the owner's connection breaks during a wake": func(c *rigCase) { require.NoError(c.t, c.owner.conn.ForceReconnect()) },
-		"7 the owner's reader gets another leader during a wake": func(c *rigCase) {
+		"the owner's connection breaks during a wake": func(c *rigCase) { require.NoError(c.t, c.owner.conn.ForceReconnect()) },
+		"the owner's reader gets another leader during a wake": func(c *rigCase) {
 			reader := topology.OwnerReaderName(ownerA)
 			c.leads((c.cluster.Member(c.leader(fanoutStore, reader))+1)%3, fanoutStore, reader)
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			c := w.begin(t)
+			c := begin(t)
 			tells := c.asleep("a1")
 			breaks(c)
 			tells()
@@ -387,116 +402,124 @@ func TestLoss(t *testing.T) {
 			testwait.Eventually(t, "a1 has its message", func() bool { return c.agents["a1"].has("waiting") })
 		})
 	}
+}
 
-	for _, isComplete := range []bool{false, true} {
-		for _, isReaders := range []bool{false, true} {
-			what, who := "mark", "the store's leader"
-			if isComplete {
-				what = "complete"
-			}
-			if isReaders {
-				who = "the leader of the owner's reader"
-			}
-			t.Run(fmt.Sprintf("8 a %s that %s cannot read", what, who), func(t *testing.T) {
-				if os.Geteuid() == 0 {
-					t.Skip("root reads a 0000 file")
-				}
-				small := *w
-				small.marksLimit = 100_000
-				c := small.begin(t)
-				first, second := c.agent("a1", news), c.agent("a2", news)
-				c.holdsRole("a1", roleOf("a1"))
-				c.owns(first, second)
-				c.freezes("a1")
-				last := c.fillsFirstBlock()
-				if isComplete {
-					c.rewrites(markKey(ownerA, "a1"))
-				} else {
-					c.rewrites(completeKey(ownerA))
-				}
-				c.freezes("a2")
-				ids := c.owner.book.see("a1").ids
-				bad := (c.cluster.Member(c.leader(marksStore, "")) + 1) % 3
-				c.cannotRead(bad, last)
-				c.fanout.ends()
-				reader := topology.OwnerReaderName(ownerA)
-				leads := map[bool]int{true: bad, false: (bad + 1) % 3}
-				c.leads(leads[!isReaders], marksStore, "")
-				c.leads(leads[isReaders], marksStore, reader)
-				c.fanout = c.startFanout("fanout-2", 0, 1)
-				c.publishes(directPrefix+"a1", "now")
-				testwait.Eventually(t, "a1 has its message", func() bool { return first.has("now") })
-				c.keepsRoles("a1")
-				frozen := c.owner.book.see("a2").frozen
-				c.owner.suspends("a2")
-				c.passes(3)
-				require.Equal(t, frozen, c.owner.book.see("a2").frozen, "the owner freezes no agent while a key is unknown")
-				require.Equal(t, ids, c.owner.book.see("a1").ids, "the owner writes no mark anew")
-				require.LessOrEqual(t, first.begun(), 1)
-				require.LessOrEqual(t, second.begun(), 1)
-				if !isComplete || isReaders {
-					require.Positive(t, c.fanout.unreadable()+int(c.owner.unread.Load()), "the value is counted")
-				}
-			})
-		}
+func TestLoss8AMarkThatTheStoresLeaderCannotRead(t *testing.T) { cannotReadAKey(t, false, false) }
+
+func TestLoss8AMarkThatTheLeaderOfTheOwnersReaderCannotRead(t *testing.T) {
+	cannotReadAKey(t, false, true)
+}
+
+func TestLoss8ACompleteThatTheStoresLeaderCannotRead(t *testing.T) { cannotReadAKey(t, true, false) }
+
+func TestLoss8ACompleteThatTheLeaderOfTheOwnersReaderCannotRead(t *testing.T) {
+	cannotReadAKey(t, true, true)
+}
+
+// cannotReadAKey has one server that cannot read the mark of a1, or the complete key where isComplete is
+// true. That server leads the store of marks, or the owner's reader where isReaders is true.
+func cannotReadAKey(t *testing.T, isComplete, isReaders bool) {
+	t.Parallel()
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a 0000 file")
 	}
+	c := begin(t, func(w *world) { w.marksLimit = 100_000 })
+	first, second := c.agent("a1", news), c.agent("a2", news)
+	c.holdsRole("a1", roleOf("a1"))
+	c.owns(first, second)
+	c.freezes("a1")
+	last := c.fillsFirstBlock()
+	if isComplete {
+		c.rewrites(markKey(ownerA, "a1"))
+	} else {
+		c.rewrites(completeKey(ownerA))
+	}
+	c.freezes("a2")
+	ids := c.owner.book.see("a1").ids
+	bad := (c.cluster.Member(c.leader(marksStore, "")) + 1) % 3
+	c.cannotRead(bad, last)
+	c.fanout.ends()
+	reader := topology.OwnerReaderName(ownerA)
+	leads := map[bool]int{true: bad, false: (bad + 1) % 3}
+	c.leads(leads[!isReaders], marksStore, "")
+	c.leads(leads[isReaders], marksStore, reader)
+	c.fanout = c.startFanout("fanout-2", 0, 1)
+	c.publishes(directPrefix+"a1", "now")
+	testwait.Eventually(t, "a1 has its message", func() bool { return first.has("now") })
+	c.keepsRoles("a1")
+	frozen := c.owner.book.see("a2").frozen
+	c.owner.suspends("a2")
+	c.passes(3)
+	require.Equal(t, frozen, c.owner.book.see("a2").frozen, "the owner freezes no agent while a key is unknown")
+	require.Equal(t, ids, c.owner.book.see("a1").ids, "the owner writes no mark anew")
+	require.LessOrEqual(t, first.begun(), 1)
+	require.LessOrEqual(t, second.begun(), 1)
+	if !isComplete || isReaders {
+		require.Positive(t, c.fanout.unreadable()+int(c.owner.unread.Load()), "the value is counted")
+	}
+}
 
-	t.Run("9 the servers lose a mark while no machine has room", func(t *testing.T) {
-		c := w.begin(t)
-		tells := c.asleep("a2", "a1")
-		tells()
-		c.started(c.owner, "a2")
-		c.owner.hasNoRoom.Store(true)
-		for _, state := range []state{isSuspended, isStarting} {
-			require.Equal(t, state, c.owner.book.see("a1").state)
-			before, passes := len(c.owner.book.see("a1").ids), c.owner.passes.Load()
-			c.losesKey(markKey(ownerA, "a1"))
-			testwait.Eventually(t, "the mark stands again", func() bool {
-				standing, mark := c.standing(ownerA, "a1")
-				ids := c.owner.book.see("a1").ids
-				return standing == marks.Stands && len(ids) == before+1 && ids[before] == mark.ID
-			})
-			require.LessOrEqual(t, c.owner.passes.Load(), passes+2)
-			c.keepsRoles("a1")
-			require.True(t, c.agents["a1"].frozen())
-		}
-		c.owner.hasNoRoom.Store(false)
-		c.started(c.owner, "a1")
-	})
-
-	t.Run("9 the servers lose a wake while no machine has room", func(t *testing.T) {
-		c := w.begin(t)
-		tells := c.asleep("a1")
-		c.owner.hasNoRoom.Store(true)
-		tells()
-		testwait.Eventually(t, "the wake is written", func() bool { return c.mail(ownerA, "a1").State == native.AnswerStateWaits })
-		c.losesKey(mailKey(ownerA, "a1"))
-		c.passes(2)
-		c.stands("a1")
+func TestLoss9TheServersLoseAMarkWhileNoMachineHasRoom(t *testing.T) {
+	t.Parallel()
+	c := begin(t)
+	tells := c.asleep("a2", "a1")
+	tells()
+	c.started(c.owner, "a2")
+	c.owner.hasNoRoom.Store(true)
+	for _, state := range []state{isSuspended, isStarting} {
+		require.Equal(t, state, c.owner.book.see("a1").state)
+		before, passes := len(c.owner.book.see("a1").ids), c.owner.passes.Load()
+		c.losesKey(markKey(ownerA, "a1"))
+		testwait.Eventually(t, "the mark stands again", func() bool {
+			standing, mark := c.standing(ownerA, "a1")
+			ids := c.owner.book.see("a1").ids
+			return standing == marks.Stands && len(ids) == before+1 && ids[before] == mark.ID
+		})
+		require.LessOrEqual(t, c.owner.passes.Load(), passes+2)
+		c.keepsRoles("a1")
 		require.True(t, c.agents["a1"].frozen())
-		c.owner.hasNoRoom.Store(false)
-		c.started(c.owner, "a1")
-		testwait.Eventually(t, "a1 has its message", func() bool { return c.agents["a1"].has("waiting") })
-	})
+	}
+	c.owner.hasNoRoom.Store(false)
+	c.started(c.owner, "a1")
+}
 
-	t.Run("10 a slice is taken over right after the freeze", func(t *testing.T) {
-		c := w.begin(t)
-		a := c.agent("a1", news)
-		c.owns(a)
-		c.freezes("a1")
-		c.leads((c.cluster.Member(c.leader(marksStore, ""))+1)%3, marksStore, "")
-		c.startFanout("fanout-2", 0, 1)
-		c.publishes(topicPrefix+"news", "now")
-		testwait.Eventually(t, "a1 has its message", func() bool { return a.has("now") })
-	})
+func TestLoss9TheServersLoseAWakeWhileNoMachineHasRoom(t *testing.T) {
+	t.Parallel()
+	c := begin(t)
+	tells := c.asleep("a1")
+	c.owner.hasNoRoom.Store(true)
+	tells()
+	testwait.Eventually(t, "the wake is written", func() bool { return c.mail(ownerA, "a1").State == native.AnswerStateWaits })
+	c.losesKey(mailKey(ownerA, "a1"))
+	c.passes(2)
+	c.stands("a1")
+	require.True(t, c.agents["a1"].frozen())
+	c.owner.hasNoRoom.Store(false)
+	c.started(c.owner, "a1")
+	testwait.Eventually(t, "a1 has its message", func() bool { return c.agents["a1"].has("waiting") })
+}
 
+func TestLoss10ASliceIsTakenOverRightAfterTheFreeze(t *testing.T) {
+	t.Parallel()
+	c := begin(t)
+	a := c.agent("a1", news)
+	c.owns(a)
+	c.freezes("a1")
+	c.leads((c.cluster.Member(c.leader(marksStore, ""))+1)%3, marksStore, "")
+	c.startFanout("fanout-2", 0, 1)
+	c.publishes(topicPrefix+"news", "now")
+	testwait.Eventually(t, "a1 has its message", func() bool { return a.has("now") })
+}
+
+func TestLoss11AnAnswerOfTheServerLandsOnAKey(t *testing.T) {
+	t.Parallel()
 	for name, at := range map[string]key{
-		"11 an answer of the server lands on a mark":     markKey(ownerA, "a1"),
-		"11 an answer of the server lands on a complete": completeKey(ownerA),
-		"11 an answer of the server lands on an answer":  mailKey(ownerA, "a1"),
+		"an answer of the server lands on a mark":     markKey(ownerA, "a1"),
+		"an answer of the server lands on a complete": completeKey(ownerA),
+		"an answer of the server lands on an answer":  mailKey(ownerA, "a1"),
 	} {
 		t.Run(name, func(t *testing.T) {
-			c := w.begin(t)
+			c := begin(t)
 			a := c.agent("a1", news)
 			c.holdsRole("a1", roleOf("a1"))
 			c.owns(a)
@@ -519,12 +542,13 @@ func TestLoss(t *testing.T) {
 			c.started(c.owner, "a1")
 		})
 	}
+}
 
-	t.Run("12 the role service's store is lost alone", func(t *testing.T) {
-		c := w.begin(t)
-		tells := c.asleep("a1", "a2")
-		c.lose(rolesStore)
-		c.started(c.owner, "a1", "a2")
-		tells()
-	})
+func TestLoss12TheRoleServicesStoreIsLostAlone(t *testing.T) {
+	t.Parallel()
+	c := begin(t)
+	tells := c.asleep("a1", "a2")
+	c.lose(rolesStore)
+	c.started(c.owner, "a1", "a2")
+	tells()
 }

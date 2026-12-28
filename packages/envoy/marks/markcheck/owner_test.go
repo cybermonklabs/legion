@@ -223,7 +223,7 @@ func (o *owner) step(ctx context.Context) error {
 			o.shared.Add(1)
 		}
 	}
-	if isFull && o.marks.Store != "" && !o.marks.IsComplete() && o.marks.Unread == 0 && !o.marks.IsShared {
+	if isComplete, isKnown := o.marks.IsComplete(); isFull && isKnown && !isComplete {
 		err := o.recovers(ctx)
 		o.passed = time.Time{}
 		return err
@@ -258,6 +258,11 @@ func (o *owner) reads(ctx context.Context, isFull bool) error {
 	return errors.Join(o.mail.readAll(ctx), o.roles.readAll(ctx))
 }
 
+func (o *owner) isComplete() bool {
+	isComplete, _ := o.marks.IsComplete()
+	return isComplete
+}
+
 // isStanding is true for a mark that stands or cannot be decoded.
 func (o *owner) isStanding(session string) bool {
 	value := o.marks.Marks[session]
@@ -283,7 +288,7 @@ func (o *owner) settles(ctx context.Context, session string, e entry, isFull, is
 	switch e.state {
 	case isRunning:
 		if e.wants && !o.isOff.Load() {
-			if isKnown && o.marks.IsComplete() && !o.isStanding(session) {
+			if isKnown && o.isComplete() && !o.isStanding(session) {
 				return o.begins(ctx, session, e)
 			}
 		}
@@ -299,7 +304,7 @@ func (o *owner) settles(ctx context.Context, session string, e entry, isFull, is
 		if !stands || mail.State != native.AnswerStateNone || roles.State != native.AnswerStateNone {
 			return nil
 		}
-		if !o.marks.IsComplete() || o.marks.Unread > 0 || o.marks.IsShared || o.mail.isShared || o.roles.isShared {
+		if !o.isComplete() || o.marks.Unread > 0 || o.marks.IsShared || o.mail.isShared || o.roles.isShared {
 			return nil
 		}
 		if err := o.w.holds.pass(ctx, o.name+" freezes "+session); err != nil {
