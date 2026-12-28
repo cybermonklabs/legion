@@ -539,8 +539,10 @@ lock_holders() {
 }
 
 lock_holders_walk() {
-  local file=$1 dir cmd
+  local file=$1 dir cmd last=''
   for dir in "${proc_root:-/proc}"/[0-9]*; do
+    [ "$dir" != "$last" ] || continue
+    last=$dir
     [ "$dir/fd/9" -ef "$file" ] 2>/dev/null || continue
     cmd=$(tr '\0' ' ' <"$dir/cmdline" 2>/dev/null) || continue
     printf 'pid %s (%s)\n' "${dir##*/}" "$(printable "${cmd% }")"
