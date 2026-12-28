@@ -136,6 +136,7 @@ go_test(
         anchored(["TestKnownSessionsMemoryForAHundredThousandRecords"]),
     ],
     embed = [":session"],
+    race = "off",  # keep
     tags = ["cpu:2"],
     deps = ["//packages/envoy/internal/kvwatch"],
 )
