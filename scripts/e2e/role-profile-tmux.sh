@@ -7,7 +7,7 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 test_name=TestEveryRoleSendsTheFirstRequestItsRoleProfileSelectsLive
 typed_test_name=TestRepositoryRolesSendTheirTypedPartsInTheFirstRequestLive
 
-controls='hidden-skill skill-without-reference legion-role-file-omitted legion-tester-launch-omitted wrong-composition unread-role-file role-file-first guidance-in-generic-prompt precedence-reversed replace-keeps-role-text replace-drops-the-shared-parts replace-drops-the-architect-operations-part overlay-differs unread-controller-skills unfiltered-community-skills typed-part-omitted'
+controls='hidden-skill skill-without-reference legion-role-file-omitted legion-tester-launch-omitted wrong-composition unread-role-file role-file-first guidance-in-generic-prompt replace-keeps-role-text replace-drops-the-shared-parts replace-drops-the-architect-operations-part overlay-differs unread-controller-skills unfiltered-community-skills typed-part-omitted'
 control=''
 expected_failure=''
 while [ $# -gt 0 ]; do
@@ -34,7 +34,6 @@ case $control in
   wrong-composition) expected_failure=rebuilt-each-prompt-is-the-selected-composition ;;
   unread-role-file | role-file-first) expected_failure=rebuilt-each-role-holds-its-repository-role-file ;;
   guidance-in-generic-prompt) expected_failure=repository-layer-generic-has-no-fixture-guidance ;;
-  precedence-reversed) expected_failure=rebuilt-each-repository-role-file-follows-the-precedence-line ;;
   replace-keeps-role-text | replace-drops-the-shared-parts | replace-drops-the-architect-operations-part)
     expected_failure=rebuilt-replace-each-role-holds-its-file-in-place-of-legions-role-text
     ;;

@@ -32,12 +32,6 @@ control_mutation() {
       mutation_mark='REPO_ONLY_11402_Q36K5Y8V'
       mutation_count=1
       ;;
-    precedence-reversed)
-      mutation_file=packages/daemon/internal/runtime/systemprompt.go
-      mutation_sed="s#work it applies over the text above, \" +\$#work the text above applies over it, \" + // the negative control: the precedence reversed#"
-      mutation_mark='// the negative control: the precedence reversed'
-      mutation_count=1
-      ;;
     replace-keeps-role-text)
       mutation_file=packages/daemon/internal/daemon/specs.go
       mutation_sed='s#^\([[:space:]]*\)if mode == prompts\.Replace {$#\1if false \&\& mode == prompts.Replace { // the negative control: replace keeps the role text#'

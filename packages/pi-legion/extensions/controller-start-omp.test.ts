@@ -604,6 +604,7 @@ test.skipIf(skip)(
       keybindings: "app.session.new: alt+n\n",
     });
     const start = await session.nextTurn("the start turn's model request");
+    expect(JSON.stringify(start.request.body.system)).toContain(CONTROLLER_ARGS[1]);
     start.replyBlocks([
       {
         type: "tool_use",
@@ -630,7 +631,7 @@ test.skipIf(skip)(
         return (
           messages.includes("Reply with done.") &&
           !messages.includes(START_MESSAGE_JSON) &&
-          !system.includes("Label the delegated work")
+          !system.includes(CONTROLLER_ARGS[1])
         );
       })
         ? true

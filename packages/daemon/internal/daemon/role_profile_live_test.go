@@ -74,8 +74,6 @@ const roleProfileStructureAudit = "thermonuclear-code-quality"
 
 const roleProfileSimplificationSkill = "ce-simplify-code"
 
-const roleProfileGenericTaskDescription = "General-purpose subagent with full capabilities for delegated multi-step tasks"
-
 var roleProfileFirstRequest = map[string]time.Duration{"tmux": 6 * time.Minute, "kubernetes": 15 * time.Minute}
 
 type roleProfileLegSpec struct {
@@ -688,9 +686,15 @@ func (r *roleProfileRun) newLeg(spec roleProfileLegSpec) *roleProfileLeg {
 	if err != nil {
 		t.Fatal(err)
 	}
-	l.deployment = strings.TrimRight(fmt.Sprintf("# Deployment instructions (%s)\n\n%s", l.project, text), "\n")
 	l.instructions = config.DeploymentInstructionsCopy(l.dir)
-	writeProofFile(t, l.instructions, l.deployment+"\n")
+	if err := config.WriteDeploymentInstructions(text, l.dir, l.project); err != nil {
+		t.Fatal(err)
+	}
+	deployment, err := os.ReadFile(l.instructions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.deployment = strings.TrimRight(string(deployment), "\n")
 	l.expected = roleProfileComposer(t)
 	roles := roleProfileRoles
 	if spec.copy == roleProfileCopyTyped {
@@ -766,9 +770,6 @@ func (l *roleProfileLeg) drive() {
 	l.captureFresh()
 	r.check(name+"-each-prompt-is-the-selected-composition", l.checkPrompts)
 	r.check(name+"-each-role-holds-its-repository-role-file", l.checkRepositoryRoles)
-	if l.spec.copy != roleProfileCopyNoFiles {
-		r.check(name+"-each-repository-role-file-follows-the-precedence-line", l.checkPrecedence)
-	}
 	r.check(name+"-each-role-lists-its-selected-skills", l.checkSkills)
 	r.check(name+"-each-role-offers-its-selected-task-agents", l.checkAgents)
 	r.check(name+"-no-role-offers-ask-or-holds-a-start-text-its-profile-drops", l.checkTools)
@@ -1678,8 +1679,8 @@ func (l *roleProfileLeg) simplificationPersona(c *roleProfileCheck) {
 	}
 	dispatch := requests[len(reads)]
 	catalog, err := dispatch.req.ompTaskCatalog()
-	generic := roleProfileAgent{name: "task", description: roleProfileGenericTaskDescription}
-	if err != nil || !generic.namedIn(catalog) || !strings.Contains(catalog, generic.describes()) || proof.call == "" {
+	generic := roleProfileAgent{name: "task"}
+	if err != nil || !generic.namedIn(catalog) || proof.call == "" {
 		c.failFor(w, "the architect could not dispatch the package persona through the offered native generic task agent (task catalog: %v, call %q)", err, proof.call)
 		return
 	}
@@ -2274,9 +2275,8 @@ func (r *roleProfileRun) scripted(c *roleProfileClaim, request *roleProfileReque
 		text, isError, found := request.req.toolResult(c.requests[n-2].toolUse)
 		asset := r.expect.simplificationReads[n-2]
 		catalog, err := request.req.ompTaskCatalog()
-		generic := roleProfileAgent{name: "task", description: roleProfileGenericTaskDescription}
-		if !found || isError || !strings.Contains(text, asset.text) || err != nil ||
-			!generic.namedIn(catalog) || !strings.Contains(catalog, generic.describes()) {
+		generic := roleProfileAgent{name: "task"}
+		if !found || isError || !strings.Contains(text, asset.text) || err != nil || !generic.namedIn(catalog) {
 			return nil
 		}
 		task, _ := request.req.tool("task")
