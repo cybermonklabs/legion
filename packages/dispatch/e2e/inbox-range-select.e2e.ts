@@ -27,7 +27,6 @@ import {
 } from "./inbox-pane";
 import {
   asSession,
-  COMPACT_VIEWPORT_WIDTH,
   replyRowId,
   seedBulkReplyThreads,
   seedCommentThread,
@@ -35,7 +34,7 @@ import {
 } from "./inbox-threads";
 import { bandHeadings, drawnIds } from "./inbox-view";
 import { showLoadedRow } from "./inbox-window";
-import { SPLIT_WIDTH } from "./reading-pane";
+import { READING_PANE_WIDTH } from "./reading-pane";
 import { type BrowserContext, expect, type Locator, type Page, type Request, test } from "./test";
 import { asUser } from "./users";
 
@@ -46,7 +45,7 @@ const SNOOZE_PATH = /^\/api\/v1\/me\/asks\/([^/]+)\/snooze$/;
 async function inboxPage(
   context: BrowserContext,
   address = "/",
-  width = COMPACT_VIEWPORT_WIDTH
+  width = READING_PANE_WIDTH
 ): Promise<Page> {
   const page = await context.newPage();
   await page.setViewportSize({ height: 900, width });
@@ -57,7 +56,7 @@ async function inboxPage(
 async function dismissedPage(
   context: BrowserContext,
   count: number,
-  width = SPLIT_WIDTH
+  width = READING_PANE_WIDTH
 ): Promise<{ page: Page; loaded: string[] }> {
   const page = await context.newPage();
   await page.setViewportSize({ height: 900, width });
@@ -455,7 +454,7 @@ test("the anchor of a range is the row marked last without the shift key", async
     const page = await alice.newPage();
     const pageErrors: string[] = [];
     page.on("pageerror", (error) => pageErrors.push(`${error.name}: ${error.message}`));
-    await page.setViewportSize({ height: 900, width: SPLIT_WIDTH });
+    await page.setViewportSize({ height: 900, width: READING_PANE_WIDTH });
     await page.goto("/");
     await expect(rows(page)).toHaveCount(14);
     const drawn = await drawnIds(inboxList(page));
@@ -826,7 +825,7 @@ test("a shift-click selects no text and keeps the focus on its checkbox", async 
 
   const alice = await asUser(browser, "alice");
   try {
-    const page = await inboxPage(alice, "/agents", 1024);
+    const page = await inboxPage(alice, "/agents", READING_PANE_WIDTH - 256);
     await expect(page.getByRole("heading", { level: 1, name: "Agents" })).toBeVisible();
     await page.locator("body").focus();
     await page.keyboard.press("i");
@@ -1577,7 +1576,7 @@ test("the drawer makes the same range by click and by key", async ({ browser }) 
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    await page.setViewportSize({ height: 900, width: 1280 });
+    await page.setViewportSize({ height: 900, width: READING_PANE_WIDTH });
     await page.goto("/agents");
     await expect(page.getByRole("heading", { name: "Agents" })).toBeVisible();
     await page.locator("body").focus();
@@ -1898,7 +1897,7 @@ test("Escape then a step before the Dismissed window draws keeps the latest row 
   }
 });
 
-for (const width of [1000, SPLIT_WIDTH]) {
+for (const width of [1000, READING_PANE_WIDTH]) {
   // SLOW(>=2s): a loaded Dismissed range crosses the drawn boundary, contracts, then restores.
   test(`${width === 1000 ? "" : "beside the reading column, "}Shift+J draws its next row before extending the range, and Shift+K contracts it`, async ({
     browser,
@@ -1920,7 +1919,7 @@ for (const width of [1000, SPLIT_WIDTH]) {
       const destination = loaded[at + 1] ?? "";
       expect(destination).not.toBe("");
       await expect(row(page, destination)).toHaveCount(0);
-      if (width === SPLIT_WIDTH) {
+      if (width === READING_PANE_WIDTH) {
         const before = await scrollPositions(page);
         await selectRow(page, boundary);
         await page.mouse.move(0, 0);

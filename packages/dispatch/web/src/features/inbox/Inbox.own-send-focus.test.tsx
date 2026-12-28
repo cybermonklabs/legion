@@ -49,11 +49,9 @@ import {
   mockPeople,
   movableReadingPaneWidth,
   narrowIssueOf,
-  PHONE_LAYOUT_WIDTH,
   renderInbox,
   rowIds,
   selectedIds,
-  setInboxViewport,
   shortRow,
   soon,
   widenToReadingPane,
@@ -391,7 +389,7 @@ test.each(["column", "view"] as const)(
 );
 
 test.each(viewOwnSendOrders)(
-  "an own %s from the reading view below the split width with %s listed, its reads adopted %s, places the focus and lists its row by the rules through %s",
+  "an own %s from the reading view below 1280 px with %s listed, its reads adopted %s, places the focus and lists its row by the rules through %s",
   async (send, size, timing, _title, order, expected) => {
     await ownSendThrough("view", size, send, timing, order, expected);
   }
@@ -501,9 +499,8 @@ test.each([
     sent: "ask-a",
   },
 ])(
-  "below the split width, an own Answer's row that leaves after Back to the Inbox list hands its focus to $at",
+  "below 1280 px, an own Answer's row that leaves after Back to the Inbox list hands its focus to $at",
   async ({ listed, lands, sent }) => {
-    const restoreViewport = setInboxViewport({ width: PHONE_LAYOUT_WIDTH });
     const user = userEvent.setup();
     const rows = listed.map((id, at) =>
       inboxIssue(id, `CORE-${at + 1}`, `Question ${at + 1}?`, { options: [{ label: "Ship" }] })
@@ -546,7 +543,6 @@ test.each([
       );
     } finally {
       unmount();
-      restoreViewport();
       answerAsk.mockRestore();
       getIssue.mockRestore();
       getAsk.mockRestore();
@@ -853,7 +849,7 @@ interface LivePress {
   readonly route: string;
   readonly x: string;
   readonly reach?: (user: UserEvent) => Promise<void>;
-  readonly press: (user: UserEvent, pane: HTMLElement, layout: "column" | "view") => Promise<void>;
+  readonly press: (user: UserEvent, pane: HTMLElement) => Promise<void>;
   readonly pressedIn?: () => Element;
   readonly refuse?: () => Promise<void>;
   readonly refuseWithRead?: () => Promise<void>;
@@ -970,14 +966,6 @@ async function removeRecipient(
   );
 }
 
-async function livePressActions(user: UserEvent, pane: HTMLElement, layout: "column" | "view") {
-  const column = within(pane);
-  if (layout === "column") return column;
-  const view = screen.getByTestId("inbox-reading-view");
-  await user.click(within(view).getByRole("button", { name: "More" }));
-  return screen;
-}
-
 const LIVE_PRESSES: Record<LivePressKind, (ys: readonly InboxRow[]) => LivePress> = {
   "an answer change out on an answered ask": (ys) => {
     const { ask, thread } = answeredAskThread("alice");
@@ -1091,10 +1079,9 @@ const LIVE_PRESSES: Record<LivePressKind, (ys: readonly InboxRow[]) => LivePress
         await unsnoozed.promise;
       },
       asks: [x, ...ys],
-      press: async (user, pane, layout) => {
-        const actions = await livePressActions(user, pane, layout);
+      press: async (user, pane) => {
         await user.click(
-          actions.getByRole("button", { name: "Un-snooze CORE-1: Which approach?" })
+          within(pane).getByRole("button", { name: "Un-snooze CORE-1: Which approach?" })
         );
         await waitFor(() => expect(unsnoozeAsk).toHaveBeenCalledTimes(1));
       },
@@ -1117,9 +1104,8 @@ const LIVE_PRESSES: Record<LivePressKind, (ys: readonly InboxRow[]) => LivePress
     const getAsk = mockAskReads([x, ...ys]);
     return {
       asks: [x, ...ys],
-      press: async (user, pane, layout) => {
-        const actions = await livePressActions(user, pane, layout);
-        await user.click(actions.getByRole("button", { name: "Assign CORE-1 to me" }));
+      press: async (user, pane) => {
+        await user.click(within(pane).getByRole("button", { name: "Assign CORE-1 to me" }));
         await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
       },
       refuse: async () => {
@@ -1144,11 +1130,10 @@ const LIVE_PRESSES: Record<LivePressKind, (ys: readonly InboxRow[]) => LivePress
     const getAsk = mockAskReads([x, ...ys]);
     return {
       asks: [x, ...ys],
-      press: async (user, pane, layout) => {
-        const actions = await livePressActions(user, pane, layout);
+      press: async (user, pane) => {
         await pickIn(
           user,
-          () => actions.getByLabelText("Snooze CORE-1: Which approach?"),
+          () => within(pane).getByLabelText("Snooze CORE-1: Which approach?"),
           "Tomorrow"
         );
         await waitFor(() => expect(snoozeAsk).toHaveBeenCalledTimes(1));
@@ -1288,8 +1273,7 @@ async function livePressThenTakenElsewhere(
   steppedAway = false
 ): Promise<void> {
   const user = userEvent.setup();
-  const narrow =
-    layout === "column" ? widenToReadingPane() : setInboxViewport({ width: PHONE_LAYOUT_WIDTH });
+  const narrow = layout === "column" ? widenToReadingPane() : () => {};
   const ys = size === "two rows" ? [inboxIssue("ask-b", "CORE-2", "Which format?")] : [];
   const live = LIVE_PRESSES[kind](ys);
   let asks = live.asks;
@@ -1327,7 +1311,7 @@ async function livePressThenTakenElsewhere(
       await waitFor(() => expect(selectedIds()).toEqual([live.x]));
     }
     const pane = await screen.findByTestId("inbox-pane");
-    await live.press(user, pane, layout);
+    await live.press(user, pane);
     await afterFrameAndTasks();
 
     stopWatching = watchScrolls((scroll) => scrolls.push(scroll));
@@ -1396,7 +1380,7 @@ test.each(
         (size) =>
           [
             kind,
-            layout === "column" ? "reading column" : "reading view below the split width",
+            layout === "column" ? "reading column" : "reading view below 1280 px",
             size,
             layout,
           ] as const
@@ -1588,16 +1572,16 @@ test.each(
   }
 );
 
-test("below the split width the reader's own question back from the reading view with another row listed moves the view to that row and hands the focus to its scroller", async () => {
+test("below 1280 px the reader's own question back from the reading view with another row listed moves the view to that row and hands the focus to its scroller", async () => {
   const user = userEvent.setup();
   const take = OWN_TAKES["a question back"](true);
   let served = take.asks;
   const getInbox = spyOn(api, "getInbox").mockImplementation(async () => [...served]);
   const getIssue = mockIssueReads();
-  const restoreWidth = setInboxViewport({ width: PHONE_LAYOUT_WIDTH });
   const { queryClient, unmount } = renderInbox(take.route, { main: true });
   const readsSettled = () => expect(queryClient.isFetching({ queryKey: ["inbox"] })).toBe(0);
   try {
+    expect(window.innerWidth).toBeLessThan(1280);
     await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b"]));
     await user.click(shortRow("ask-a"));
     await waitFor(() => expect(address()).toBe("/?item=ask-a"));
@@ -1624,7 +1608,6 @@ test("below the split width the reader's own question back from the reading view
     }).toEqual({ focused: "inbox-pane-scroller", left: false, shows: true });
   } finally {
     unmount();
-    restoreWidth();
     take.restore();
     getIssue.mockRestore();
     getInbox.mockRestore();

@@ -12,14 +12,7 @@ import {
   textOptionDescription,
   textPrimaryOnSurface,
 } from "../../theme/classes";
-import {
-  borderDefault,
-  kbdHint,
-  linkText,
-  pageInkText,
-  pageMutedText,
-} from "../../theme/shell-classes";
-import type { AskOptionDigit } from "../inbox/option-digits";
+import { borderDefault, linkText, pageInkText, pageMutedText } from "../../theme/shell-classes";
 import type { TextSource } from "../refs/text-references";
 import { ASK_RECORD_WORDS } from "./ask-body-words";
 import type { AskPalette, AskTextRenderer } from "./ask-text";
@@ -88,36 +81,26 @@ function OptionText({
 export function AskChoiceRow({
   checked,
   className = "",
-  form,
   held = false,
-  hotkey,
+  hotkey = false,
   multiple,
   name,
   onChange,
-  onReselect,
   option,
-  other = false,
   palette = "main",
   renderText,
-  showHotkey = false,
-  showHotkeyOnFocus = false,
   source,
 }: {
   checked: boolean;
   className?: string;
-  form?: string;
   held?: boolean;
-  hotkey?: AskOptionDigit | undefined;
+  hotkey?: boolean;
   multiple: boolean;
   name: string;
   onChange: () => void;
-  onReselect?: () => void;
   option: AskOptionWithTrees;
-  other?: boolean;
   palette?: AskPalette;
   renderText: AskTextRenderer;
-  showHotkey?: boolean;
-  showHotkeyOnFocus?: boolean;
   source?: TextSource;
 }): ReactNode {
   const tones = TONES[palette];
@@ -127,22 +110,11 @@ export function AskChoiceRow({
         {...heldChoice(held, onChange)}
         className="mt-0.5 size-4 shrink-0"
         checked={checked}
-        data-ask-option={other ? undefined : ""}
-        data-ask-option-key={hotkey}
-        form={form}
+        data-ask-option={hotkey ? "" : undefined}
         name={name}
-        onClick={held || multiple || !checked ? undefined : onReselect}
         type={multiple ? "checkbox" : "radio"}
       />
       <OptionText option={option} palette={palette} renderText={renderText} source={source} />
-      {showHotkey && hotkey !== undefined ? (
-        <kbd
-          aria-hidden="true"
-          className={`ml-auto shrink-0 rounded-md px-1 text-xs ${kbdHint} ${showHotkeyOnFocus ? "invisible group-focus:visible [.group:has([data-ask-option-key]:focus)_&]:visible" : ""}`}
-        >
-          {hotkey}
-        </kbd>
-      ) : null}
     </label>
   );
 }

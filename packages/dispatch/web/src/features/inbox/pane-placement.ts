@@ -1,9 +1,7 @@
 import { mermaidDrawsWaiting } from "../refs/mermaid-diagrams";
 import { COLUMN_LIMIT_MS, COLUMN_QUIET_MS } from "./column-limit";
 
-export const PANE_READER_MOVE = "inbox:reader-scroll";
-
-const READER_ACTIONS = ["pointerdown", "wheel", "touchstart", "keydown", PANE_READER_MOVE] as const;
+const READER_ACTIONS = ["pointerdown", "wheel", "touchstart", "keydown"] as const;
 
 export interface SectionHold {
   readonly drawing: () => void;

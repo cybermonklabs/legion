@@ -5,7 +5,7 @@ import { whoAmIQuery } from "../../api/queries";
 
 export type UserPreference =
   | "inbox.folded-groups"
-  | "inbox.list-width"
+  | "inbox.pane-width"
   | "inbox.thread-order"
   | "issue.details"
   | "issue.margin-sections"
