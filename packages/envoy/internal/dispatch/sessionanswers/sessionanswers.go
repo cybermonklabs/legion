@@ -285,6 +285,19 @@ func queryAtCut(commandOutcomes bool) string {
 	), ` + itemSources(cutAnswerEvents, commandOutcomes, sourceFilter{}) + itemRows("$5", true) + itemOrder
 }
 
+var zzCutQuery = zzQueryAtCut(false)
+
+func zzQueryAtCut(commandOutcomes bool) string {
+	return `
+	with reached_by_destination as (
+		` + destinationColumns + destinationPredicate("$2", "$3") + `
+		  and e.published_at <= $4::timestamptz
+	), ` + itemSources(cutAnswerEvents, commandOutcomes, sourceFilter{
+		mentions:   ` and cd.comment_id in (select o.comment_id from public.comment_deliveries o where o.session_id = $1 and o.created_at >= $2 - interval '1 hour')`,
+		deliveries: ` and md.message_id in (select o.message_id from public.message_deliveries o where o.session_id = $1 and o.created_at >= $2 - interval '1 hour')`,
+	}) + itemRows("$5", true) + itemOrder
+}
+
 // presentAnswerEvents is the from item and the where clause of answer_events at the present: the
 // ask.answered events of the asks answer_ids lists, read by their type and their payload id
 // through events_ask_payload_id.
@@ -627,6 +640,9 @@ func List(ctx context.Context, pool *store.Pool, viewer model.Viewer, session st
 		statement := cutQuery
 		if commandOutcomes {
 			statement = commandCutQuery
+		}
+		if asof.ZZOn(asof.ZZSession) {
+			statement = zzCutQuery
 		}
 		rows, err = pool.Query(ctx, statement, session, since, topic, cut.Time(), seen)
 	} else {

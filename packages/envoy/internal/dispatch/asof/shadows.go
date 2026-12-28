@@ -333,6 +333,7 @@ func Shadows(cut Cut, tables ...string) string {
 // its place in shadows.
 func shadowList(cut Cut, named *[len(shadows)]bool) string {
 	literal := cut.Literal()
+	templates := zzTemplatesNow()
 	length := 0
 	for index := range shadows {
 		if !named[index] {
@@ -341,7 +342,7 @@ func shadowList(cut Cut, named *[len(shadows)]bool) string {
 		if length > 0 {
 			length += len(",\n")
 		}
-		template := &shadowTemplates[index]
+		template := &templates[index]
 		length += template.length + (len(template.parts)-1)*len(literal)
 	}
 	var list strings.Builder
@@ -353,7 +354,7 @@ func shadowList(cut Cut, named *[len(shadows)]bool) string {
 		if list.Len() > 0 {
 			list.WriteString(",\n")
 		}
-		parts := shadowTemplates[index].parts
+		parts := templates[index].parts
 		list.WriteString(parts[0])
 		for _, part := range parts[1:] {
 			list.WriteString(literal)
