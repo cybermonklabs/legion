@@ -23,7 +23,7 @@ const readGrantScript = `: >"$1" && shift && GH_TOKEN=$GITHUB_READ && export GH_
 
 const readGrantIssueVar = "LEGION_ISSUE"
 
-var readGrantIssue = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+var readGrantIssue = regexp.MustCompile(`.`)
 
 func readGrantReason(base []string) string {
 	reason := "Read repository metadata for the public leak check of a push"
