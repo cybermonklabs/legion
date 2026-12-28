@@ -1053,7 +1053,7 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 		requireNoException(t, run)
 	})
 
-	t.Run("h: a wake report the stream never stored holds the stream's last delivery and is logged once when the listener stops", func(t *testing.T) {
+	t.Run("h: an unstored wake gives delivery 20 back and stays pending across a stop", func(t *testing.T) {
 		t.Parallel()
 		_, uri := testnats.StartConfig(t, listenerGrant(bus.LegionWakeTopic), []string{"-js"}, false)
 		uri = asListenerUser(t, uri)
@@ -1070,7 +1070,7 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 		acks := watchAcks(t, uri)
 		sessionID := "ses_l1_h_" + id.New()
 		run, seen := startAloneDelivery(t, harness, sessionID, func(msg *natsgo.Msg, meta *natsgo.MsgMetadata) bool {
-			if meta.NumDelivered < consumerMaxDeliver {
+			if meta.NumDelivered < 20 {
 				if err := msg.Nak(); err != nil {
 					t.Errorf("send back an early delivery of %s: %v", sessionID, err)
 				}
@@ -1079,35 +1079,27 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 			return true
 		}, nil)
 		seen.awaitSeen(t, 1)
-		testwait.Until(t, "the listener to hold the stream's last delivery", func() (string, bool) {
-			lines := harness.logs.Lines(heldWakeLine)
-			return lines, strings.Contains(lines, fmt.Sprintf(`"delivered":%d`, consumerMaxDeliver))
-		})
+		answer := acks.answer(t, run.consumer, run.seq, 20)
+		if !answer.waited(listenerConsumerAckWait()) {
+			t.Fatalf("delivery 20 was answered %s, want delayed redelivery after one acknowledgement deadline", answer)
+		}
 		if lines := deliveryRecords(t, harness.logs.String(), aloneWakeNotStored); len(lines) != 0 {
 			t.Errorf("the held delivery logged %+v, want nothing lost while the listener holds it", lines)
 		}
 		stop()
-		lines := testwait.Until(t, "the last attempt to log the wake not stored", func() ([]deliveryRecord, bool) {
-			lines := deliveryRecords(t, harness.logs.String(), aloneWakeNotStored)
-			return lines, len(lines) > 0
-		})
-		if len(lines) != 1 || lines[0].Level != "WARN" || lines[0].SessionID != sessionID || lines[0].EventID != run.item.EventID || lines[0].Error == "" {
-			t.Errorf("want one WARN %q naming %s, event %s and the publish's error, got %+v", aloneWakeNotStored, sessionID, run.item.EventID, lines)
+		if !harness.config.wakeHolds.wait(testwait.Context(t)) {
+			t.Fatal("wake holds did not stop")
 		}
-		if got := storedWakeCount(t, client); got != 0 {
-			t.Errorf("the stream holds %d wake reports while the grant leaves the wake subject out, want none", got)
+		info, err := client.JS().ConsumerInfo(bus.Stream, run.consumer)
+		if err != nil {
+			t.Fatal(err)
 		}
-		answered := 0
-		for _, answer := range acks.of(run.consumer, run.seq) {
-			switch {
-			case answer.delivered < consumerMaxDeliver:
-				answered++
-			case answer.answer != string(natsserver.AckProgress):
-				t.Errorf("the listener settled the last delivery, whose wake was never stored: %s", answer)
-			}
+		if info.NumAckPending != 1 || info.AckFloor.Stream >= run.seq {
+			t.Fatalf("stopped listener's durable pending acks = %d, floor = %d, want source %d pending",
+				info.NumAckPending, info.AckFloor.Stream, run.seq)
 		}
-		if answered == 0 {
-			t.Fatal("UNKNOWN: the answer watch saw none of the earlier deliveries' NAKs, so it cannot show the last delivery unsettled")
+		if lines := deliveryRecords(t, harness.logs.String(), aloneWakeNotStored); len(lines) != 0 {
+			t.Errorf("stopping listener counted a loss for a source the durable can still send: %+v", lines)
 		}
 	})
 
@@ -1242,7 +1234,7 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 			fake := clocktest.New(time.Unix(0, 0))
 			_, client, harness, acks := unreadRig(t, sessionID, fake)
 			run, seen := startAloneDelivery(t, harness, sessionID, func(msg *natsgo.Msg, meta *natsgo.MsgMetadata) bool {
-				if meta.NumDelivered < consumerMaxDeliver-1 {
+				if meta.NumDelivered < 19 {
 					if err := msg.Nak(); err != nil {
 						t.Errorf("send back an early delivery of %s: %v", sessionID, err)
 					}
@@ -1251,10 +1243,10 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 				return true
 			}, nil)
 			endUnansweredReads(t, fake, 2)
-			if answer := acks.answer(t, run.consumer, run.seq, consumerMaxDeliver-1); !answer.waited(aloneWindow) {
+			if answer := acks.answer(t, run.consumer, run.seq, 19); !answer.waited(aloneWindow) {
 				t.Fatalf("the handler sent %s while the read failed, want a NAK asking the server to wait the agent wait, %s", answer, aloneWindow)
 			}
-			if answer := acks.answer(t, run.consumer, run.seq, consumerMaxDeliver); !answer.acknowledged() {
+			if answer := acks.answer(t, run.consumer, run.seq, 20); !answer.acknowledged() {
 				t.Fatalf("the handler sent %s, want an acknowledgement of the stream's last delivery, whose report was stored", answer)
 			}
 			seen.awaitSeen(t, 2)
@@ -1275,7 +1267,7 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 			fake := clocktest.New(time.Unix(0, 0))
 			_, client, harness, acks := unreadRig(t, sessionID, fake)
 			run, seen := startAloneDelivery(t, harness, sessionID, func(msg *natsgo.Msg, meta *natsgo.MsgMetadata) bool {
-				if meta.NumDelivered < consumerMaxDeliver {
+				if meta.NumDelivered < 20 {
 					if err := msg.Nak(); err != nil {
 						t.Errorf("send back an early delivery of %s: %v", sessionID, err)
 					}
@@ -1284,7 +1276,7 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 				return true
 			}, nil)
 			endUnansweredReads(t, fake, 1)
-			if answer := acks.answer(t, run.consumer, run.seq, consumerMaxDeliver); !answer.acknowledged() {
+			if answer := acks.answer(t, run.consumer, run.seq, 20); !answer.acknowledged() {
 				t.Fatalf("the handler sent %s, want an acknowledgement of the stream's last delivery, whose report was stored", answer)
 			}
 			seen.awaitSeen(t, 1)

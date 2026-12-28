@@ -214,7 +214,7 @@ func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMess
 			if pending.err != nil && !canRetry {
 				lossKey := followedWakeKey{session: sessionID, subject: item.Topic}
 				if !pending.canRetry && cfg.followedWakes.firstLoss(interval, lossKey, pending) {
-					wakes.unrecorded(wakeKindFollowed)
+					wakes.countWakeLoss(wakeKindFollowed, message.wakeLossReason())
 				}
 				cfg.logger.DeliveryLog(slog.LevelWarn, "listener followed-topic wake not stored", sessionID, item.Topic, item.EventID, "wake_not_stored",
 					slog.String("dedupe_key", followedWakeID(sessionID, item.Topic, interval)), slog.String("error", pending.err.Error()))

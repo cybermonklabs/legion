@@ -12,8 +12,6 @@ import (
 
 const relayReceiptPublishBound = 10 * time.Second
 
-const relayReceiptDeliveries = consumerMaxDeliver
-
 const (
 	roleReceiptStoredLine    = "listener sent the receipt of a role message its holder's session took"
 	roleReceiptRefusedLine   = "listener refused the receipt of a role message to its sender"
@@ -41,7 +39,7 @@ func (m *sessionRelays) settleOwedReceipt(parent context.Context, frame *relayFr
 			m.logger.Info(roleReceiptStoredLine, attrs...)
 			m.answerConsumer(frame, bus.RelayReplyDone, frame.acker.Ack())
 			return time.Time{}
-		case !forwardRefused(err) && frame.delivered < relayReceiptDeliveries:
+		case !forwardRefused(err) && frame.delivered < listenerLastAttempt:
 			m.logger.Warn(roleReceiptAgainLine, append(attrs, slog.String("error", err.Error()))...)
 			delay := relayNakDelayFor(m.nakDelay, frame.delivered)
 			m.answerConsumer(frame, bus.RelayReplyNak, frame.acker.NakWithDelay(delay))

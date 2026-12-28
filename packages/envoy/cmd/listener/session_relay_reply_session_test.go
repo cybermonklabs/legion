@@ -273,6 +273,44 @@ func (a *countingAcker) Ack() error                       { a.acks.Add(1); retur
 func (a *countingAcker) InProgress() error                { a.inProgress.Add(1); return nil }
 func (a *countingAcker) NakWithDelay(time.Duration) error { a.naks.Add(1); return nil }
 
+func TestAnUnstoredRoleReceiptIsAcknowledgedAtDeliveryTwenty(t *testing.T) {
+	t.Parallel()
+	item := listenerTestEnvelope(contracts.RoleTopicPrefix+"reviewer", "receipt-source")
+	item.SourceSession = "legion-daemon:acme"
+	receipt := bus.KeptReceipt{ID: "envoy.receipt.test", Key: item.DedupeKey, Role: "reviewer"}
+	calls := 0
+	relay := &sessionRelays{
+		logger: logging.New("test"),
+		cfg: listenerDeliveryHandlerConfig{
+			publishDeadLetter: func(_ context.Context, _ string, _ contracts.Envelope, _ string) error {
+				calls++
+				return fmt.Errorf("receipt store unavailable")
+			},
+		},
+	}
+	for _, tc := range []struct {
+		delivered  uint64
+		acks, naks int32
+	}{
+		{19, 0, 1},
+		{20, 1, 0},
+		{21, 1, 0},
+	} {
+		acker := &countingAcker{}
+		frame := &relayFrame{
+			run: &relayRun{sessionID: "ses_receipt_holder"}, acker: acker,
+			item: item, receipt: receipt, delivered: tc.delivered,
+		}
+		relay.settleOwedReceipt(t.Context(), frame)
+		if ack, nak := acker.acks.Load(), acker.naks.Load(); ack != tc.acks || nak != tc.naks {
+			t.Errorf("receipt at delivery %d: sent %d ACK and %d NAK, want %d ACK and %d NAK", tc.delivered, ack, nak, tc.acks, tc.naks)
+		}
+	}
+	if calls != 3 {
+		t.Errorf("the receipt store received %d publish attempts, want 3", calls)
+	}
+}
+
 func TestAReplyNamingAnotherSessionMovesNoFrame(t *testing.T) {
 	t.Parallel()
 	var logs logtest.Buffer

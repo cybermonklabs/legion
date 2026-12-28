@@ -57,7 +57,7 @@ func unreadHandoffRig(t *testing.T, sessionID string, named bool, deny ...string
 func deliverLastTwo(t *testing.T, harness listenerDeliveryHarness, fake *clocktest.Fake, sessionID string) (unplaceableDeliveryRun, uint64) {
 	t.Helper()
 	run, seen := startAloneDelivery(t, harness, sessionID, func(msg *natsgo.Msg, meta *natsgo.MsgMetadata) bool {
-		if meta.NumDelivered < consumerMaxDeliver-1 {
+		if meta.NumDelivered < 19 {
 			if err := msg.Nak(); err != nil {
 				t.Errorf("send back an early delivery of %s: %v", sessionID, err)
 			}
@@ -68,8 +68,8 @@ func deliverLastTwo(t *testing.T, harness listenerDeliveryHarness, fake *clockte
 	endUnansweredReads(t, fake, 2)
 	seen.awaitSeen(t, 2)
 	count, seq := seen.seen()
-	if len(count) != 2 || count[0] != consumerMaxDeliver-1 || count[1] != consumerMaxDeliver {
-		t.Errorf("the handler saw deliveries %v, want %d and %d", count, consumerMaxDeliver-1, consumerMaxDeliver)
+	if len(count) != 2 || count[0] != 19 || count[1] != 20 {
+		t.Errorf("the handler saw deliveries %v, want 19 and 20", count)
 	}
 	unread := deliveryRecords(t, harness.logs.String(), "listener agent record unread")
 	if len(unread) != 1 || unread[0].Level != "WARN" || unread[0].SessionID != sessionID || unread[0].EventID != run.item.EventID || unread[0].Error == "" {
@@ -141,6 +141,7 @@ func TestAFailedLastDeliveryHandoffLogsErrorAndReportsNoWake(t *testing.T) {
 		const sessionID = "ses_unread_last_handoff_refused"
 		client, harness, fake := unreadHandoffRig(t, sessionID, true, listenerwire.LegionHandoffSubject("infra", sessionID))
 		run, _ := deliverLastTwo(t, harness, fake, sessionID)
+		awaitDurableState(t, client, run.consumer, 0, run.seq)
 
 		logs := harness.logs.String()
 		failed := deliveryRecords(t, logs, "listener legion hand-off failed")

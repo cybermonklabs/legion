@@ -1438,6 +1438,7 @@ func main() {
 		now:                    time.Now,
 		consumerGrant:          &consumerGrantAnswer{},
 	}
+	deliveryConfig.wakeHolds.registerMetrics(met, deliveryConfig.clk())
 	deliveryConfig = wireRoleForwarder(deliveryConfig)
 	roleForwards := deliveryConfig.roleForwards
 

@@ -341,8 +341,7 @@ func offerAgentDeliveryToLegion(cfg listenerDeliveryHandlerConfig, message deliv
 			},
 			clearAttempt: true,
 		})
-		cfg.messagesNAKed.Inc()
-		message.finalize(true)
+		cfg.retryDelivery(message)
 	case handed != nil:
 		applyDeliveryOutcome(cfg, item, deliveryOutcome{
 			sessionID:    sessionID,
