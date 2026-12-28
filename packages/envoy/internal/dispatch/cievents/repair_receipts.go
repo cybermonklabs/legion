@@ -519,7 +519,7 @@ func (s *RepairStep) searchStoredAnswer(ctx context.Context, o lanerepair.Object
 	search, started := s.searches[key]
 	s.mu.Unlock()
 	if started && earlierStart(start, search.start) {
-		search.next, search.start = 0, start
+		search.start = start
 	}
 	if !started {
 		end, err := s.Publisher.Bus.LastStoredSequence(ctx, subject)
