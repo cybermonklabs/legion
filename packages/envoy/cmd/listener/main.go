@@ -1218,7 +1218,7 @@ func main() {
 			log.Fatalf("open the CI store: %v", err)
 		}
 		if webhookCfg.GitHub.CILane {
-			if err := ensureCIEventsStream(starting, client.APIRequester(), client.StreamsOperatorMade(), client.StartHangGuard(), logger); err != nil {
+			if err := ensureCIEventsStream(starting, client.APIRequester(), false, client.StartHangGuard(), logger); err != nil {
 				logger.Error(webhook.CILaneEnvVar+"=on: the CI events stream cannot be read or made: "+err.Error(), slog.String("error", err.Error()))
 				client.Conn.Close()
 				os.Exit(1)
@@ -1524,7 +1524,6 @@ func main() {
 	if len(cfg.EdgeProjects) == 0 {
 		private = newPrivateProjects(client.Connection, logger)
 		private.static = bus.ConnectsAsStaticUser(os.LookupEnv)
-		private.operatorMade = client.StreamsOperatorMade()
 		private.refresh(context.Background())
 		var privateCtx context.Context
 		privateCtx, stopPrivate = context.WithCancel(context.Background())

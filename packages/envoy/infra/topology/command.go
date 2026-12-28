@@ -204,7 +204,7 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 	}
 	printOutputError(stderr, program, "the differences it found", printErr)
 	if err != nil {
-		printErrors(stderr, program, requestError(held.work, err))
+		printErrors(stderr, program, err)
 		return 1
 	}
 	if len(differences) > 0 {

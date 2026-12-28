@@ -46,12 +46,12 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 		clk, logger := clock.Real(), slog.Default()
 		streamState, notFound := checkStreamAtStart(state.ctx, natsClient, clk, logger)
 		if streamState == streamMissing {
-			slog.Error("dispatch: refusing the start", "stream", bus.Stream, "error", bus.MissingStore(bus.Stream, natsClient.StreamsOperatorMade(), false, notFound))
+			slog.Error("dispatch: refusing the start", "stream", bus.Stream, "error", bus.MissingStore(bus.Stream, false, false, notFound))
 			natsClient.Close()
 			state.exitBoot()
 		}
 		closeNATS = func() { closeNATSOnExit(clk, "publisher", natsClient.Close) }
-		presence = newStreamPresence(streamState, bus.MissingStore(bus.Stream, natsClient.StreamsOperatorMade(), false, natsgo.ErrStreamNotFound))
+		presence = newStreamPresence(streamState, bus.MissingStore(bus.Stream, false, false, natsgo.ErrStreamNotFound))
 		runner.startJob(jobNATSStreamPresence, func() { presence.follow(state.ctx, natsClient, clk, logger) })
 	}
 

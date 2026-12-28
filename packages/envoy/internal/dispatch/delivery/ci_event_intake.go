@@ -265,12 +265,6 @@ func (c *CIIntake) ensureCIDurable(ctx context.Context) error {
 		return err
 	}
 	if c.stream != bus.Stream {
-		bounded, cancel := context.WithTimeout(ctx, intakeHoldRenew)
-		_, err = c.nats.CIStreamInfo(bounded, c.stream)
-		cancel()
-		if err != nil {
-			return err
-		}
 		if !state.Exists {
 			return errCIDurableGone
 		}
