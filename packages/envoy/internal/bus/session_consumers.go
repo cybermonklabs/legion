@@ -432,8 +432,12 @@ func (s *SessionConsumers) UpdateFilter(ctx context.Context, sessionID string, s
 // past the stream's end, where the server answers an update that the consumer is gone, and where a
 // message awaits an acknowledgement while a pull request waits, which would take what is put back,
 // or while the filter changes. With fixed names another process can make the consumer again under
-// the same name. An update answers the consumer's creation time, so where that differs from the one
-// first read, the restart begins again from its first read: the floor it read is another consumer's.
+// the same name. The answer to the filter's update and to the one that sets AckWait back holds the
+// consumer's creation time, so where that differs from the one first read, the restart begins again
+// from its first read: the floor it read is another consumer's. The answer to the update that
+// shortens AckWait is not compared: a single server that started again answers the first update of a
+// consumer with the time of its own start (nats-server's consumer.initialInfo), and the messages
+// would then not be put back. After the filter's update that answer costs one more read.
 func (s *SessionConsumers) RestartAtFloor(ctx context.Context, sessionID string, subjects []string) (SessionConsumerStart, error) {
 	return s.steppedRestart(ctx, sessionID, subjects, false)
 }
@@ -506,21 +510,24 @@ func (s *SessionConsumers) requeueUnacked(ctx context.Context, name string, crea
 		short.AckWait = requeueAckWait
 	}
 	info, err := s.upsert(ctx, name, short, "update")
-	if err == nil && info.NumWaiting == 0 && info.Created.Equal(created) {
-		if hold == nil {
-			err = clock.Real().Sleep(ctx, requeueWait)
-		} else {
-			err = hold(ctx)
-		}
+	gone := errors.Is(err, jetstream.ErrConsumerDoesNotExist)
+	waits := err == nil && info.NumWaiting == 0
+	switch {
+	case hold != nil && (gone || waits):
+		err = cmp.Or(hold(ctx), err)
+	case waits:
+		err = clock.Real().Sleep(ctx, requeueWait)
 	}
 	restore, cancel := context.WithTimeout(context.WithoutCancel(ctx), requeueRestoreWait)
 	defer cancel()
 	restored, restoreErr := s.upsert(restore, name, config, "update")
-	gone := errors.Is(err, jetstream.ErrConsumerDoesNotExist)
-	if restoreErr == nil && (gone || err == nil && !restored.Created.Equal(created)) {
-		if gone && !restored.Created.Equal(created) {
+	if gone && !errors.Is(restoreErr, jetstream.ErrConsumerDoesNotExist) {
+		if s.fresh == nil && (restoreErr != nil || !restored.Created.Equal(created)) {
 			s.stepMissing(ctx, name)
 		}
+		return nil, cmp.Or(restoreErr, errConsumerMadeAgain)
+	}
+	if err == nil && restoreErr == nil && !restored.Created.Equal(created) {
 		return nil, errConsumerMadeAgain
 	}
 	if err := errors.Join(namedOn(ctx, s.client.Connection(), err), restoreErr); err != nil {

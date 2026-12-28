@@ -71,7 +71,8 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   nats-server puts back what awaits an acknowledgement whatever the filter is now, so a message on a topic the session has left is sent once more, and the session's client answers it `done` without showing it.
   Where the answer to either update shows a pull request that waits, another relay's or one that a lost connection left, that request takes what is put back, so the restart deletes and creates the consumer instead.
   With fixed names, another process can delete the consumer and create it again under the same name between the restart's read and either update.
-  Each update answers the consumer's creation time, so where that differs from the one read, the restart begins again from its read: the ack floor it read is the deleted consumer's, and a relay that took it for the new one's would forget which messages the session has completed.
+  An update answers the consumer's creation time, so where the filter's update or the second of the two names another time than the one read, the restart begins again from its read: the ack floor it read is the deleted consumer's, and a relay that took it for the new one's would forget which messages the session has completed.
+  The first of the two is not compared, since a single server that started again answers a consumer's first update with the time of its own start.
   A restart deletes the consumer and creates it again at its ack floor only where the consumer has delivered past the stream's end, where the server answers an update that the consumer is gone, where a message awaits an acknowledgement and either a pull request waits or the filter changed, or where a pull request still waits after the relay's own pull ended.
   A create at an old sequence makes nats-server count the pending messages from there, which can read each later block of the stream while every write to the stream waits.
   The relay counts the deliveries of a message put back from the first one it receives, and from 1 again where another listener made the consumer again meanwhile, so `Envoy-Delivered`, the delays of a refused message and a take receipt's attempts start again at 1, as with a consumer created again.
@@ -1288,7 +1289,7 @@ It is wrong in these cases:
 
 - `unknown-begin`: a replacement that a restart of the relay reserved counts `other` instead of `redeliver`, and its record names a later run, where the relay did not learn that it began and another call finished it: the reservation's answer was lost, or the process stood still past the create's bound (ten seconds) before it sent the create.
 
-- `made-between-reads`: with fresh names, a loss whose consumer another process makes again between a call's read of the consumer and its next read of the session's record counts `other` instead of `lost`: the record then names the new consumer, and does not tell why.
+- `made-between-reads`: with fresh names, a loss whose consumer another process makes again between a call's read of the consumer and its next read of the session's record, or before the retry of a restart that found the consumer gone at an update and then failed, counts `other` instead of `lost`: the record then names the new consumer, and does not tell why.
 
 <!-- restart-count-windows:end -->
 

@@ -510,7 +510,7 @@ const (
 	deleteUnanswered walkDelete = "lands and gets no answer"
 	deleteAdrift     walkDelete = "gets no answer and has not landed"
 	deleteFails      walkDelete = "is not made"
-	deleteUnread     walkDelete = "is not reached, since a read before it fails"
+	deleteUnread     walkDelete = "is not reached, since a request before it fails"
 	deleteUnreserved walkDelete = "never comes, since the reservation got no answer"
 	deleteOutraced   walkDelete = "never comes, since another process reserved the name first"
 )

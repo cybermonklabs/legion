@@ -167,18 +167,20 @@ func (r *restartRig) startsAtFilterUpdate(t *testing.T, does func()) {
 	}
 }
 
-func (r *restartRig) madeAgainElsewhere(t *testing.T) {
+func (r *restartRig) madeAgainElsewhere(t *testing.T, later uint64) time.Time {
 	t.Helper()
 	before := r.info(t)
 	r.vanishes(t)
-	r.makesElsewhere(t, before)
+	return r.makesElsewhere(t, before, later)
 }
 
-func (r *restartRig) makesElsewhere(t *testing.T, before *jetstream.ConsumerInfo) {
+func (r *restartRig) makesElsewhere(t *testing.T, before *jetstream.ConsumerInfo, later uint64) time.Time {
 	t.Helper()
-	if start, err := r.otherProcess(t, r.mode).Ensure(testwait.Context(t), landedCreateSession, before.Config.FilterSubjects, before.Config.OptStartSeq); err != nil || !start.Created {
-		t.Fatalf("the plant did not take: the other process's create = %+v, %v", start, err)
+	from := before.Config.OptStartSeq + later
+	if start, err := r.otherProcess(t, r.mode).Ensure(testwait.Context(t), landedCreateSession, before.Config.FilterSubjects, from); err != nil || !start.Created || start.StartSeq != from {
+		t.Fatalf("the plant did not take: the other process's create = %+v, %v, want one from %d", start, err, from)
 	}
+	return r.info(t).Created
 }
 
 func (r *restartRig) requireCounted(t *testing.T, what string, want []countedRestart, readings []uint64) {
@@ -1007,7 +1009,19 @@ func restartUpdateRows() []restartRow {
 			t.Errorf("the start that found another consumer at its update counted %v, want %v", got, want)
 		}
 	}
-	return []restartRow{
+	requireKept := func(t *testing.T, r *restartRig, made time.Time, raises int) {
+		t.Helper()
+		if made.IsZero() {
+			t.Fatal("the plant did not take: the restart came to no second update of its consumer")
+		}
+		if stands := r.info(t).Created; !stands.Equal(made) {
+			t.Errorf("the session's consumer was made at %s, want the other process's of %s kept", stands, made)
+		}
+		if raised := r.raises() - raises; raised != 0 {
+			t.Errorf("the start on another process's consumer, which had nothing to put back, wrote %d raises, want none", raised)
+		}
+	}
+	rows := []restartRow{
 		{name: "the relay's restart keeps the consumer and has its unconfirmed message put back", play: func(t *testing.T, r *restartRig) {
 			r.leavesMessage(t)
 			before, raises := r.info(t).Created, r.raises()
@@ -1023,17 +1037,9 @@ func restartUpdateRows() []restartRow {
 		{name: "the consumer goes between the two updates of the relay's restart", want: []countedRestart{{reason: lost, raises: true}}, play: func(t *testing.T, r *restartRig) {
 			r.startsWhile(t, true, func() { r.vanishes(t) })
 		}},
-		{name: "another process makes the consumer again between the two updates of the relay's restart", only: consumernames.ModeFixed, want: []countedRestart{{reason: other}}, play: func(t *testing.T, r *restartRig) {
-			raises := r.raises()
-			r.startsWhile(t, true, func() { r.madeAgainElsewhere(t) })
-			requireNow(t, r, other)
-			if raised := r.raises() - raises; raised != 0 {
-				t.Errorf("the start on another process's consumer, which had nothing to put back, wrote %d raises, want none", raised)
-			}
-		}},
 		{name: "another process makes the consumer again before the relay's restart updates its filter", only: consumernames.ModeFixed, want: []countedRestart{{reason: other}}, play: func(t *testing.T, r *restartRig) {
 			r.follows(t, heldAdded)
-			r.startsAtFilterUpdate(t, func() { r.madeAgainElsewhere(t) })
+			r.startsAtFilterUpdate(t, func() { r.madeAgainElsewhere(t, 0) })
 			requireNow(t, r, other)
 		}},
 		{name: "the consumer is gone at an update of the relay's restart, which then loses its connection, and another process makes the consumer", only: consumernames.ModeFixed, want: []countedRestart{{reason: lost}}, play: func(t *testing.T, r *restartRig) {
@@ -1053,7 +1059,7 @@ func restartUpdateRows() []restartRow {
 				t.Fatalf("the plant did not take: the restart that lost its connection = %+v", failed)
 			}
 			consumers.SetCreateFault(nil)
-			r.makesElsewhere(t, gone)
+			r.makesElsewhere(t, gone, 0)
 			r.starts(t)
 			requireNow(t, r, lost)
 		}},
@@ -1062,6 +1068,48 @@ func restartUpdateRows() []restartRow {
 			requireNow(t, r, other)
 		}},
 	}
+	rows = append(rows, restartRow{name: "the consumer is gone at the first of the two updates of the relay's restart, which then loses its connection, and another process makes one before the retry", only: consumernames.ModeFresh, window: windowMadeBetweenReads, want: []countedRestart{{reason: other}}, play: func(t *testing.T, r *restartRig) {
+		r.leavesMessage(t)
+		gone, consumers := r.info(t), r.deps.consumers.consumers
+		consumers.SetRequeueFault(func() bool { r.vanishes(t); return false })
+		consumers.SetRequeueHold(func(context.Context) error { r.hold.Cut(); return nil })
+		failed := r.restart(t)
+		consumers.SetRequeueFault(nil)
+		consumers.SetRequeueHold(nil)
+		r.hold.Restore()
+		if failed.pull != nil || failed.outcome != relayReconnected || !bus.Reconnected(testwait.Context(t), r.run.connLost) {
+			t.Fatalf("the plant did not take: the restart that lost its connection between its two updates = %+v, %v", failed, r.run.connLost)
+		}
+		if start, err := r.otherProcess(t, r.mode).Ensure(testwait.Context(t), landedCreateSession, gone.Config.FilterSubjects, 0); err != nil || !start.Created {
+			t.Fatalf("the plant did not take: the other process's create = %+v, %v", start, err)
+		}
+		r.starts(t)
+		requireNow(t, r, other)
+	}})
+	for later, from := range []string{"the old one's start", "a later start"} {
+		rows = append(rows,
+			restartRow{name: "another process makes the consumer again from " + from + " between the two updates of the relay's restart", only: consumernames.ModeFixed, want: []countedRestart{{reason: other}}, play: func(t *testing.T, r *restartRig) {
+				var made time.Time
+				raises := r.raises()
+				r.startsWhile(t, true, func() { made = r.madeAgainElsewhere(t, uint64(later)) })
+				requireNow(t, r, other)
+				requireKept(t, r, made, raises)
+			}},
+			restartRow{name: "the consumer is gone at the first of the two updates of the relay's restart, and another process makes it from " + from + " before the second", only: consumernames.ModeFixed, want: []countedRestart{{reason: lost}}, play: func(t *testing.T, r *restartRig) {
+				var made time.Time
+				gone, raises, consumers := r.info(t), r.raises(), r.deps.consumers.consumers
+				consumers.SetRequeueHold(func(context.Context) error {
+					made = r.makesElsewhere(t, gone, uint64(later))
+					return nil
+				})
+				defer consumers.SetRequeueHold(nil)
+				r.startsWhile(t, false, func() { r.vanishes(t) })
+				requireNow(t, r, lost)
+				requireKept(t, r, made, raises)
+			}},
+		)
+	}
+	return rows
 }
 
 func TestTheRestartCountInEachOrderOfTheLooks(t *testing.T) {
