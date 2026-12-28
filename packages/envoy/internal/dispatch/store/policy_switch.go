@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -20,10 +21,29 @@ type rowSecurityCondition func(context.Context, Queryer) ([]string, error)
 // for the operator, and nothing where it holds.
 var rowSecurityConditions = []rowSecurityCondition{keyFillsLeft, partitionsLeftOpen, keyChecksMissing}
 
-// keyChecksMissing refuses always: no migration has added the checks that hold each stored key, and a check that does
-// not exist counts as not validated.
-func keyChecksMissing(context.Context, Queryer) ([]string, error) {
-	return []string{"the database has no validated checks of the stored keys"}, nil
+// keyChecksMissing names each table with a key column that can be null and no validated check that it is not. The
+// policies let a full member read a row whose key is null, so without the check such a row would show what is hidden.
+func keyChecksMissing(ctx context.Context, q Queryer) ([]string, error) {
+	var tables, columns []string
+	for name, table := range RowSecurityClasses {
+		if !table.installed() || table.TargetOnly {
+			continue
+		}
+		for _, column := range RowSecurityClasses.KeyColumns(name) {
+			tables, columns = append(tables, name), append(columns, column)
+		}
+	}
+	var unchecked []string
+	if err := q.QueryRow(ctx, `select array(select distinct key.table_name from unnest($1::text[], $2::text[]) key(table_name, column_name)
+		join pg_attribute a on a.attrelid = to_regclass('public.' || key.table_name) and a.attname = key.column_name and not a.attnotnull
+		where not exists (select from pg_constraint c where c.conrelid = a.attrelid and c.contype = 'c' and c.convalidated
+			and c.conname = key.table_name || $3) order by 1)`, tables, columns, rowSecurityKeyCheckSuffix).Scan(&unchecked); err != nil {
+		return nil, fmt.Errorf("read which stored keys have a validated check: %w", err)
+	}
+	if len(unchecked) == 0 {
+		return nil, nil
+	}
+	return []string{"the database has no validated checks of the stored keys of " + strings.Join(unchecked, ", ")}, nil
 }
 
 // LockRestriction takes the lock that a write which hides rows from somebody holds until it commits. It has to be the
