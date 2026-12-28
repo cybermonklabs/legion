@@ -162,6 +162,7 @@ With no listener, or with 32 sends already running, the answer is `unavailable` 
 A message of Dispatch never overtakes an older one that is kept for the role.
 Where one still waits when the role's holder is back, the listener hands that one over first.
 If that takes longer than the 4 seconds that a send has, the answer is `unavailable` and nothing of the new message is stored.
+If the holder goes silent again meanwhile, the new message is kept behind the older one, and the answer is `stored`.
 A listener that dies while it hands kept messages over can delay Dispatch's messages to that role by up to 60 seconds, because the others leave its claim alone for that time.
 A kept message that no listener can hand over ends when its hour is over, with a notice to its sender, so it holds the later ones up no longer than that.
 
