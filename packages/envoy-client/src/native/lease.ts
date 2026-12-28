@@ -173,7 +173,7 @@ export function sent(lease: Lease, call: LeaseCall, now: number): Lease {
 
 /** What goes out in place of `open`, a call that got no answer. */
 export function again(open: LeaseCall, lease: Lease, now: number, settled: boolean): LeaseCall {
-  if (open.verb === "release") return open;
+  if (open.verb === "release") return { ...open, mode: lease.leaving ?? open.mode };
   const { call } = nextCall(lease, now, settled);
   if (call?.verb === "release") return call;
   if (open.verb === "read") return open;
@@ -265,17 +265,20 @@ export function released(lease: Lease, now: number): LeaseChange {
   return left(dropped, now);
 }
 
-/** The lease of a role that the host wants again, and whose release never took effect: a claim
- * renews its epoch, and until then a new release can still name it. */
-export function kept(lease: Lease): LeaseChange {
-  const epoch = lease.drop ?? lease.epoch;
+/** The lease of a role that the host wants again, and whose release under `epoch` never took effect.
+ * A soft claim renews it, also where the host asked by force: the session is the holder. */
+export function kept(lease: Lease, epoch: bigint, now: number): LeaseChange {
+  const { force, open } = lease;
+  const isOfOther = force?.seen !== undefined && force.seen !== epoch;
   return change({
     ...lease,
     epoch,
     stale: true,
     leaving: undefined,
     drop: undefined,
-    open: undefined,
+    force: isOfOther ? force : undefined,
+    claim: renewal(lease, now),
+    open: open?.verb === "release" ? undefined : open,
   });
 }
 

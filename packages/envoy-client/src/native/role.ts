@@ -435,7 +435,7 @@ class Step {
     this.#reply(({ by }) => by <= this.#now, "not-known");
     const isLeaving = this.#role.lease.leaving !== undefined;
     if (isLeaving) this.#callEndings();
-    this.#dropRefusedRelease();
+    this.#keepUnreleased();
     this.#callLease();
     this.#callRead();
     if (!isLeaving) this.#callEndings();
@@ -469,31 +469,24 @@ class Step {
     this.#set({ releaseTries: { epoch, unanswered: unanswered + by } });
   }
 
-  #isSettled(): boolean {
-    const { lease, letGoBy } = this.#role;
-    return lease.voided || isSettled(this.#role) || this.#now >= letGoBy;
-  }
-
-  /** A release that the service told to wait at every try changed nothing and cannot arrive. A host
-   * that wants the role again gets its claim at once, and not after one more release. */
-  #dropRefusedRelease(): void {
-    const { lease, leaseWait, releaseRest, releaseTries } = this.#role;
-    if (!lease.wanted || lease.denied || leaseWait?.call !== undefined) return;
-    const { open } = lease;
-    const wentOut = open?.verb === "release";
-    if (!wentOut && this.#now >= releaseRest) return;
-    const call = wentOut ? open : nextCall(lease, this.#now, this.#isSettled()).call;
-    if (call?.verb !== "release") return;
-    if (releaseTries?.epoch === call.epoch && releaseTries.unanswered > 0) return;
-    this.#set({ leaseWait: undefined });
-    this.#changeLease(kept(lease));
+  /** The host wants a role again that it has let go. Where no try of the release can arrive, since
+   * none went out or the service told each one to wait, no release goes: the role would be free for
+   * a moment, and its messages would come again. */
+  #keepUnreleased(): void {
+    const { lease, leaseWait, releaseTries } = this.#role;
+    if (!lease.wanted || lease.denied) return;
+    const epoch = lease.drop ?? (lease.leaving === undefined ? undefined : lease.epoch);
+    if (epoch === undefined) return;
+    if (releaseTries?.epoch === epoch && releaseTries.unanswered > 0) return;
+    if (leaseWait?.call === undefined) this.#set({ leaseWait: undefined });
+    this.#changeLease(kept(lease, epoch, this.#now));
   }
 
   #callLease(): void {
     const { up, ending, mail, leaseWait, leaseRest, releaseRest, letGoBy, questions } = this.#role;
     const check = this.#role.lease.check || questions.some(({ asked }) => !asked);
     const lease: Lease = { ...this.#role.lease, check };
-    const settled = this.#isSettled();
+    const settled = lease.voided || isSettled(this.#role) || this.#now >= letGoBy;
     if (lease.leaving !== undefined && !settled) this.#due.push(letGoBy);
     const { open } = lease;
     const next = nextCall(lease, this.#now, settled);

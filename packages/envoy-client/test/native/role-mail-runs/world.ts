@@ -1655,10 +1655,12 @@ class World {
     }
     const isSame = role.goes === epoch && role.goesBy === releases;
     if (repeats && role.goes === epoch) {
-      if (!isSame) {
+      const word: RoleReleaseMode = role.handsBack ? "hand_back" : "release";
+      const isOfNoWord = role.wants || !isPresent;
+      if (releases !== word && !(isOfNoWord && isSame)) {
         this.#fail(
           "the end",
-          `the release of ${l} goes again as ${releases}, and it was a ${role.goesBy}`
+          `the release of ${l} goes again as ${releases}, and the host's last word is ${word}`
         );
       }
     } else if (isPresent && !role.wants && !role.gone && !isSame) {

@@ -201,13 +201,17 @@ export async function playWords(play: Play): Promise<string[]> {
     const went = at - HOP_MS;
     const under = standing(rights, went).map((each) => tokenAnswerContextId(each, SESSION));
     if (!under.includes(context)) broken.push(`${text} goes out under replaced rights`);
+    const asked = standing(words, went);
+    const isGivenUp = asked.length > 0 && asked.every((is) => is === "release" || is === "back");
+    if (verb === "release" && isGivenUp) {
+      const goesAs = text.includes(" hand_back") ? "back" : "release";
+      if (!asked.includes(goesAs)) broken.push(`the role goes by ${goesAs}, not by the last word`);
+    }
     if (verb !== "claim") continue;
     asksAgain ||= went >= lastWord.at;
-    const asked = standing(words, went);
     if (text.includes(" hard") && !asked.includes("force")) {
       broken.push("a claim by force goes out that the host no longer asks for");
     }
-    const isGivenUp = asked.length > 0 && asked.every((is) => is === "release" || is === "back");
     if (isGivenUp) broken.push("a claim goes out for a role that the host has given up");
   }
 

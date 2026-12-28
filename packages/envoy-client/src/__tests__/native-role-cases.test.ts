@@ -2255,6 +2255,111 @@ describe("the end", () => {
     expect(await taken).toBe("taken");
   });
 
+  const between: Readonly<Record<string, (bench: Bench) => Promise<unknown>>> = {
+    "at once": async () => {},
+    "over a break": async (bench) => {
+      bench.program.break();
+      await bench.run(1);
+      bench.program.comeBack();
+    },
+    "under new rights": async (bench) => bench.program.signInAgain(rightsTo("ACME", "OPS")),
+  };
+  for (const [when, happens] of Object.entries(between)) {
+    test(`E3: the host wants a role again whose release has not gone out, ${when}`, async () => {
+      for (const isHandled of [true, false]) {
+        for (const wish of ["softly", "by force", "by force, blind"]) {
+          const bench = await heldWithOpen("m1");
+          const epoch = epochOf(bench);
+          bench.service.plan("receipt", { answer: { raw: UNAVAILABLE } });
+          if (isHandled) bench.answer("m1", "handled");
+          void bench.program.mail.release(REVIEWER, "release");
+          await bench.run(1);
+          await happens(bench);
+          bench.forgetAsked();
+          if (wish === "softly") bench.program.mail.want(REVIEWER);
+          else bench.program.mail.take(REVIEWER, wish === "by force" ? epoch : undefined);
+          await bench.run(1);
+          expect(new Set(bench.asked("claim"))).toEqual(new Set(["claim reviewer soft"]));
+          expect(bench.hears()).toEqual(["reviewer held"]);
+          if (!isHandled) bench.answer("m1", "handled");
+          await bench.run(3 * MINUTE);
+          expect([isHandled, wish, ...bench.asked("release"), ...bench.hears()]).toEqual([
+            isHandled,
+            wish,
+          ]);
+          expect([epochOf(bench), isKept(bench), bench.service.waiting()]).toEqual([
+            epoch,
+            true,
+            0,
+          ]);
+        }
+      }
+    });
+  }
+
+  test("E3: a renewal that is under way counts for the host's new wish", async () => {
+    const bench = await heldWithOpen("m1");
+    bench.program.break();
+    await bench.run(1);
+    bench.service.plan("claim", { answer: { lateBy: 3_000 } });
+    bench.program.comeBack();
+    await bench.run(1);
+    void bench.program.mail.release(REVIEWER, "release");
+    await bench.run(1);
+    bench.program.mail.want(REVIEWER);
+    await bench.run(2);
+    expect(bench.asked("claim", "release")).toEqual(["claim reviewer soft"]);
+    expect(bench.hears()).toEqual(["reviewer held"]);
+  });
+
+  test("E3: by force from a holder that the host saw, the claim names that holder's epoch", async () => {
+    const bench = await heldWithOpen("m1");
+    void bench.program.mail.release(REVIEWER, "release");
+    const other = bench.service.give("reviewer", OTHER_SESSION);
+    bench.program.mail.take(REVIEWER, other.epoch);
+    await bench.run(1);
+    expect(bench.asked("claim")).toEqual([`claim reviewer hard seen ${other.epoch}`]);
+    expect(bench.service.role("reviewer").holder?.session).toBe(SESSION);
+  });
+
+  test("E3: a claim by force without an epoch, after a soft one, finds the role still held", async () => {
+    const bench = await heldWithOpen("m1");
+    void bench.program.mail.release(REVIEWER, "release");
+    bench.service.plan("claim", { request: "lost" }, { request: "lost" });
+    bench.program.mail.want(REVIEWER);
+    await bench.run(1);
+    bench.program.mail.take(REVIEWER);
+    await bench.run(MINUTE / 2);
+    expect(bench.asked("claim", "read")).toContain("read reviewer");
+    expect(bench.hears()).toEqual(["reviewer held"]);
+  });
+
+  const lostOrTold = {
+    "whose request is lost": { request: "lost" },
+    "whose answer is lost": { answer: "lost" },
+    "that is told to wait": { answer: { raw: UNAVAILABLE } },
+  } as const;
+  for (const [what, fault] of Object.entries(lostOrTold)) {
+    test(`E3: a release ${what} goes again with the host's last word`, async () => {
+      for (const [first, last] of [
+        ["release", "hand_back"],
+        ["hand_back", "release"],
+      ] as const) {
+        const bench = await heldWithOpen();
+        const epoch = epochOf(bench);
+        bench.service.plan("release", fault);
+        void bench.program.mail.release(REVIEWER, first);
+        await bench.run(1);
+        void bench.program.mail.release(REVIEWER, last);
+        await bench.run(2 * MINUTE);
+        expect(bench.asked("release")).toEqual([
+          `release reviewer ${first} ${epoch}`,
+          `release reviewer ${last} ${epoch}`,
+        ]);
+      }
+    });
+  }
+
   test("E3: a release that the service named a wait for", async () => {
     const bench = await held();
     bench.service.plan("release", { answer: { raw: UNAVAILABLE } });
