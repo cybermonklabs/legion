@@ -554,6 +554,8 @@ async function checkPhaseNotice(activity: "probe" | "tool-call"): Promise<void> 
           taskReads += 1
           if (taskReads === 2) await secondTask.promise
           return Response.json({ task: "" })
+        case "/legion/v1/claims/turn-ask":
+          return Response.json({ start: true })
         default:
           return new Response(null, { status: 404 })
       }
@@ -683,6 +685,8 @@ test("an unsent wait report follows the same Codex thread across launch markers"
           return refuse
             ? Response.json({ error: "fixture refused the report" }, { status: 500 })
             : Response.json({ ended: true })
+        case "/legion/v1/claims/turn-ask":
+          return Response.json({ start: true })
         default:
           return new Response(null, { status: 404 })
       }
@@ -848,6 +852,8 @@ test("Codex lifecycle confirms only the matching shared host-hook event", async 
           if (ended) state.wait = undefined
           return Response.json({ ended })
         }
+        case "/legion/v1/claims/turn-ask":
+          return Response.json({ start: true })
         default:
           return new Response(null, { status: 404 })
       }

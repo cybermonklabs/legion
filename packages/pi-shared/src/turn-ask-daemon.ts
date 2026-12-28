@@ -10,11 +10,11 @@ export interface TurnAskClaim {
 export function daemonTurnAsk(deps: {
   readonly session: string;
   readonly daemon: () => LegionDaemonClient;
-  readonly claim: () => TurnAskClaim | undefined;
+  readonly claim: () => TurnAskClaim | undefined | Promise<TurnAskClaim | undefined>;
   readonly boundMs?: number;
 }): TurnAskGate {
   const send = async (ask: string, forget: boolean): Promise<boolean | undefined> => {
-    const claim = deps.claim();
+    const claim = await deps.claim();
     if (claim === undefined) return undefined;
     const answer = await withBound(
       (signal) =>

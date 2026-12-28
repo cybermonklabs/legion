@@ -1,11 +1,19 @@
+import { createHash } from "node:crypto"
 import { constants } from "node:fs"
-import { open } from "node:fs/promises"
-import { isAbsolute } from "node:path"
+import { open, realpath, stat } from "node:fs/promises"
+import { dirname, isAbsolute } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import { SESSION_LIVE_WINDOW_MS } from "@legion/contracts"
+import { holdSecret } from "@legion/contracts/held-secrets"
+import { LegionRegisterResponse } from "@legion/contracts/legion-api"
 import { hasErrnoCode } from "@legion/envoy-client/errors"
+import { readSecretFile } from "@legion/envoy-client/secret-file"
 import type { EnvoyClient } from "@legion/envoy-client/transport"
+import type { LegionDaemonClient } from "@legion/pi-shared/daemon-client"
 import { claimRoleAgainOnBusy, roleClaimWords } from "@legion/pi-shared/legion-claim-core"
+import type { ClaimCapability } from "@legion/pi-shared/legion-phase-ops"
+import type { TurnAskGate } from "@legion/pi-shared/turn-ask"
+import { daemonTurnAsk } from "@legion/pi-shared/turn-ask-daemon"
 import { z } from "zod"
 import { threadIdShape } from "../codex/codex-thread-id"
 import type { ChannelSession } from "../envoy-channel-server"
@@ -51,6 +59,110 @@ export async function readCodexThreadMarker(
   } catch {
     throw new Error("The bridge has not written a valid private Codex thread marker")
   }
+}
+
+export const CODEX_ROLE = "implementer"
+
+const BoundClaim = z.strictObject({
+  marker: CodexThreadMarker,
+  bootTokenHash: z.string(),
+  registration: LegionRegisterResponse,
+})
+
+export interface CodexClaimFiles {
+  readonly generation: number
+  readonly markerFile: string
+  readonly bootTokenFile: string
+  readonly claimFile: string
+  readonly issue: string
+}
+
+export async function privateRoleDirectory(path: string, name: string): Promise<string> {
+  const actual = await realpath(path)
+  const info = await stat(actual)
+  if (!info.isDirectory() || (info.mode & 0o777) !== 0o700 || info.uid !== process.getuid?.()) {
+    throw new Error(`${name} must be a private directory owned by the worker`)
+  }
+  return actual
+}
+
+export async function authorizedCodexClaim(
+  config: CodexClaimFiles,
+  requestedThread: unknown,
+): Promise<ClaimCapability> {
+  const marker = await readCodexThreadMarker(config.markerFile)
+  if (typeof requestedThread !== "string" || requestedThread !== marker.threadId) {
+    throw new Error("The Legion tool is available only to the native parent thread")
+  }
+  let bound: z.output<typeof BoundClaim>
+  let binding: z.output<typeof CodexRoleBinding>
+  try {
+    binding = CodexRoleBinding.parse(
+      await readPrivateRoleState(codexRoleBindingPath(config.markerFile), "Codex role receipt"),
+    )
+    await privateRoleDirectory(dirname(config.claimFile), "The Codex claim directory")
+    bound = BoundClaim.parse(await readPrivateRoleState(config.claimFile, "Codex claim"))
+  } catch {
+    throw new Error("The native Codex thread has no ready Legion claim")
+  }
+  const token = await readSecretFile("LEGION_BOOT_TOKEN_FILE", config.bootTokenFile)
+  const bootTokenHash = createHash("sha256").update(token).digest("hex")
+  const { registration } = bound
+  if (
+    binding.threadId !== marker.threadId ||
+    binding.claimToken !== registration.claimToken ||
+    bound.marker.threadId !== marker.threadId ||
+    bound.marker.transcriptPath !== marker.transcriptPath ||
+    bound.bootTokenHash !== bootTokenHash ||
+    registration.generation !== config.generation ||
+    registration.issue !== config.issue ||
+    registration.role !== CODEX_ROLE
+  ) {
+    throw new Error("The ready Codex claim belongs to a different thread or launch")
+  }
+  return { ...registration, secret: holdSecret(registration.secret), sessionID: marker.threadId }
+}
+
+export function codexTurnAsk(deps: {
+  readonly env: Readonly<Record<string, string | undefined>>
+  readonly session: string
+  readonly thread: string
+  readonly daemon: (url: string) => LegionDaemonClient
+}): TurnAskGate | undefined {
+  const { env } = deps
+  const daemonUrl = env["LEGION_DAEMON_URL"]
+  const markerFile = env["LEGION_CODEX_THREAD_FILE"]
+  const bootTokenFile = env["LEGION_BOOT_TOKEN_FILE"]
+  const claimFile = env["LEGION_CODEX_CLAIM_FILE"]
+  const issue = env["LEGION_ISSUE"]
+  const generation = Number(env["LEGION_GENERATION"])
+  if (
+    !daemonUrl ||
+    !markerFile ||
+    !bootTokenFile ||
+    !claimFile ||
+    !issue ||
+    !Number.isSafeInteger(generation) ||
+    generation < 1 ||
+    ![markerFile, bootTokenFile, claimFile].every(isAbsolute)
+  ) {
+    return undefined
+  }
+  const files: CodexClaimFiles = { generation, markerFile, bootTokenFile, claimFile, issue }
+  const daemon = deps.daemon(daemonUrl)
+  return daemonTurnAsk({
+    session: deps.session,
+    daemon: () => daemon,
+    claim: async () => {
+      try {
+        await stat(claimFile)
+      } catch (error) {
+        if (hasErrnoCode(error, "ENOENT")) return undefined
+        throw error
+      }
+      return await authorizedCodexClaim(files, deps.thread)
+    },
+  })
 }
 
 const ROLE_RETRY_MS = 10_000

@@ -15,6 +15,8 @@ import type { ClaimCapability } from "@legion/pi-shared/legion-phase-ops"
 import { createPhaseReminder, OWED_READ_BOUND_MS } from "@legion/pi-shared/phase-reminder"
 import { type PhaseStallEntry, phaseStallEntryFrom } from "@legion/pi-shared/phase-stall"
 import { stallLimits } from "@legion/pi-shared/stall-limits"
+import { createTurnAsker } from "@legion/pi-shared/turn-ask"
+import { daemonTurnAsk } from "@legion/pi-shared/turn-ask-daemon"
 import { z } from "zod"
 import { configuredValue } from "../claude-session"
 import {
@@ -233,6 +235,12 @@ export async function runCodexPhaseLifecycle(deps: {
     writeCodexObservedWait(phaseSource, waitId)
     owedWaitId = waitId
   }
+  const turnAsker = createTurnAsker({ warn: (line) => warn(`legion: ${line}`) })
+  const turnGate = daemonTurnAsk({
+    session: claim.sessionID,
+    daemon: () => daemon,
+    claim: () => (stopping.signal.aborted ? undefined : claim),
+  })
   const reminder = createPhaseReminder({
     async sendReminder(text) {
       if (stopping.signal.aborted) throw new Error("The native Codex worker is stopping")
@@ -271,6 +279,8 @@ export async function runCodexPhaseLifecycle(deps: {
     project: configuredValue(env["LEGION_PROJECT"]),
     limits: stallLimits(env, log, claim.role),
     log,
+    askTurn: (ask) => turnAsker.ask(turnGate, ask),
+    forgetTurn: (ask) => turnAsker.notStarted(turnGate, ask),
   })
   reminder.restore(initialEntry)
 

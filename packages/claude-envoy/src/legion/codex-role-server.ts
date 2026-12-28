@@ -1,9 +1,8 @@
 import { createHash } from "node:crypto"
-import { realpath, rm, stat } from "node:fs/promises"
+import { rm } from "node:fs/promises"
 import { dirname, isAbsolute, join, relative, resolve } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
-import { holdSecret, scrub, scrubError } from "@legion/contracts/held-secrets"
-import { LegionRegisterResponse } from "@legion/contracts/legion-api"
+import { scrub, scrubError } from "@legion/contracts/held-secrets"
 import { readSecretFile } from "@legion/envoy-client/secret-file"
 import {
   callReadyWithRetry,
@@ -14,7 +13,6 @@ import {
 import { paneHandoffReport } from "@legion/pi-shared/handoff-record"
 import { registerWhileDaemonStarts } from "@legion/pi-shared/legion-claim-core"
 import {
-  type ClaimCapability,
   executePhaseOp,
   phaseOpParameters,
   pluginBuildOf,
@@ -35,21 +33,16 @@ import {
   refuseCodexWait,
 } from "./codex-phase-news"
 import {
-  CodexRoleBinding,
-  CodexThreadMarker,
+  authorizedCodexClaim,
+  CODEX_ROLE,
   codexRoleBindingPath,
+  privateRoleDirectory,
   readCodexThreadMarker,
-  readPrivateRoleState,
 } from "./codex-role-binding"
 import { codexWorkspaceJj, prepareWorkingCopy, WORKING_COPY_PARAMETERS } from "./codex-working-copy"
 
 const BUILD = pluginBuildOf(pkg, import.meta.dir)
-const ROLE = "implementer"
-const BoundClaim = z.strictObject({
-  marker: CodexThreadMarker,
-  bootTokenHash: z.string(),
-  registration: LegionRegisterResponse,
-})
+const ROLE = CODEX_ROLE
 const ImplementerOp = z.enum([
   "read_record",
   "prepare_working_copy",
@@ -131,15 +124,6 @@ function roleConfig(): RoleConfig {
   }
 }
 
-async function privateRoleDirectory(path: string, name: string): Promise<string> {
-  const actual = await realpath(path)
-  const info = await stat(actual)
-  if (!info.isDirectory() || (info.mode & 0o777) !== 0o700 || info.uid !== process.getuid?.()) {
-    throw new Error(`${name} must be a private directory owned by the worker`)
-  }
-  return actual
-}
-
 function transcriptWithin(home: string, transcriptPath: string): boolean {
   const inside = relative(join(home, "sessions"), transcriptPath)
   return inside !== ".." && !inside.startsWith("../") && !isAbsolute(inside)
@@ -206,43 +190,6 @@ async function registerRole(config: RoleConfig): Promise<void> {
   }
 }
 
-async function authorizedClaim(
-  config: RoleConfig,
-  requestedThread: unknown,
-): Promise<ClaimCapability> {
-  const marker = await readCodexThreadMarker(config.markerFile)
-  if (typeof requestedThread !== "string" || requestedThread !== marker.threadId) {
-    throw new Error("The Legion tool is available only to the native parent thread")
-  }
-  let bound: z.output<typeof BoundClaim>
-  let binding: z.output<typeof CodexRoleBinding>
-  try {
-    binding = CodexRoleBinding.parse(
-      await readPrivateRoleState(codexRoleBindingPath(config.markerFile), "Codex role receipt"),
-    )
-    await privateRoleDirectory(dirname(config.claimFile), "The Codex claim directory")
-    bound = BoundClaim.parse(await readPrivateRoleState(config.claimFile, "Codex claim"))
-  } catch {
-    throw new Error("The native Codex thread has no ready Legion claim")
-  }
-  const token = await readSecretFile("LEGION_BOOT_TOKEN_FILE", config.bootTokenFile)
-  const bootTokenHash = createHash("sha256").update(token).digest("hex")
-  const { registration } = bound
-  if (
-    binding.threadId !== marker.threadId ||
-    binding.claimToken !== registration.claimToken ||
-    bound.marker.threadId !== marker.threadId ||
-    bound.marker.transcriptPath !== marker.transcriptPath ||
-    bound.bootTokenHash !== bootTokenHash ||
-    registration.generation !== config.generation ||
-    registration.issue !== config.issue ||
-    registration.role !== ROLE
-  ) {
-    throw new Error("The ready Codex claim belongs to a different thread or launch")
-  }
-  return { ...registration, secret: holdSecret(registration.secret), sessionID: marker.threadId }
-}
-
 async function serveRole(config: RoleConfig): Promise<void> {
   const server = new Server(
     { name: "legion", version: BUILD.version },
@@ -258,7 +205,7 @@ async function serveRole(config: RoleConfig): Promise<void> {
     if (!operation.success) {
       throw new Error("This operation is unavailable to the Codex implementer")
     }
-    const claim = await authorizedClaim(config, request.params._meta?.["threadId"])
+    const claim = await authorizedCodexClaim(config, request.params._meta?.["threadId"])
     const daemon = config.daemon
     const cancelled = AbortSignal.any([signal, stopping.signal])
     const untilCancelled = { home: config.home, ...claim, retryLockedUntil: cancelled }
@@ -333,7 +280,7 @@ if (import.meta.main) {
     else if (command.length === 1 && command[0] === "register") await registerRole(config)
     else if (command.length === 2 && command[0] === "lifecycle" && command[1] !== undefined) {
       const marker = await readCodexThreadMarker(config.markerFile)
-      const claim = await authorizedClaim(config, marker.threadId)
+      const claim = await authorizedCodexClaim(config, marker.threadId)
       const home = await privateRoleDirectory(config.home, "CODEX_HOME")
       await runCodexPhaseLifecycle({
         daemon: config.daemon,

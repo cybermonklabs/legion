@@ -481,6 +481,8 @@ async function checkNativePhaseWait(
         }
         case "/legion/v1/claims/task":
           return Response.json({ task: "" })
+        case "/legion/v1/claims/turn-ask":
+          return Response.json({ start: true })
         case "/legion/v1/claims/wait-news": {
           const owedAtArrival = owedWaitIds.has(waitId)
           const report = LegionWaitNewsRequest.parse(await request.json())

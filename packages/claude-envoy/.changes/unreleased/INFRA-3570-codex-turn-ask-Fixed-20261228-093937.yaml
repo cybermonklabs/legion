@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A claimed Codex worker now asks the Legion daemon before it starts a turn by itself, as a claimed Claude Code pane does. Its Envoy server reads the worker's claim with the checks the Codex Legion role makes, and asks before it hands a relayed Envoy frame to the session; a held frame is refused as `startup_deferral` and comes again. Its phase reminder asks before it queues a reminder to an idle worker, and while the daemon holds the turn it asks again every 10 seconds instead of queueing. The plugin's Envoy server now receives `LEGION_DAEMON_URL`, `LEGION_CODEX_CLAIM_FILE`, `LEGION_BOOT_TOKEN_FILE` and `LEGION_ISSUE`; the commands of its dispatch tool receive neither claim file. A Codex session with no Legion claim asks nothing.
+time: 2026-12-28T09:39:37Z
+custom:
+    Issue: INFRA-3570

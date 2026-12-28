@@ -68,6 +68,8 @@ printf '%s' "$6" > "$CODEX_HOME/queued"
           if (wakeAt === undefined || Date.now() < Date.parse(wakeAt)) prematureTask = true
           tasks.push(await request.json())
           return Response.json({ task: "Check the implementation run.", deliveryId: "outbox:42" })
+        case "/legion/v1/claims/turn-ask":
+          return Response.json({ start: true })
         case "/legion/v1/claims/turn-outcome":
           outcomes.push(await request.json())
           if (typeof response === "object" && outcomes.length === 1) {

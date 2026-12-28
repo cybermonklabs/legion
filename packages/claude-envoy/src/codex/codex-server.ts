@@ -82,7 +82,12 @@ import {
   retainManagedCodexAcceptance,
   retryManagedCodexAdmission,
 } from "../legion/codex-phase-news"
-import { attachCodexEnvoyRole, readCodexThreadMarker } from "../legion/codex-role-binding"
+import {
+  attachCodexEnvoyRole,
+  codexTurnAsk,
+  readCodexThreadMarker,
+} from "../legion/codex-role-binding"
+import { paneDaemonClient } from "../legion-claim"
 import { SessionIdentity } from "../session-identity"
 import { sessionTitle } from "../session-title"
 import { StartupDeferral } from "../startup-deferral"
@@ -506,6 +511,8 @@ export function dispatchCommandEnv(
     env[name] = path === "" ? value : resolve(path)
   }
   for (const variable of SESSION_VARIABLES) delete env[variable]
+  delete env["LEGION_BOOT_TOKEN_FILE"]
+  delete env["LEGION_CODEX_CLAIM_FILE"]
   env["PATH"] = absolutePathEntries(baseEnv["PATH"])
   env["CODEX_HOME"] = options.home
   env["CODEX_THREAD_ID"] = options.sessionId
@@ -1507,6 +1514,15 @@ function startCodexThreadRuntime(
               stopping.signal,
             )
         : undefined
+    const turnAsk =
+      phaseRole === undefined
+        ? undefined
+        : codexTurnAsk({
+            env: process.env,
+            session: id.id,
+            thread: bound.session_id,
+            daemon: paneDaemonClient,
+          })
     const keepManagedHandoff = async ({ inbox, entry }: CodexInboxHandoff): Promise<boolean> => {
       if (phaseRole === undefined) return false
       return await hasPendingCodexHookTake(await phaseRole(), inbox, entry)
@@ -1885,6 +1901,7 @@ function startCodexThreadRuntime(
         ...(legacy === undefined || podSession !== undefined ? {} : { handoffPid: codexPid }),
         heartbeatMs: envoy.heartbeatMs,
         identity: id,
+        ...(turnAsk === undefined ? {} : { turnAsk: () => turnAsk }),
         ...(followSession === undefined ? {} : { followSession }),
         ...(dialled.reportOutagesTo === undefined
           ? {}

@@ -474,6 +474,8 @@ async function checkManagedLifecycle(
           return Response.json({ owes: true, work: "the managed implementation", ...(waiting === undefined ? {} : { wait: waiting }) })
         case "/legion/v1/claims/task":
           return Response.json({ task: "" })
+        case "/legion/v1/claims/turn-ask":
+          return Response.json({ start: true })
         case "/legion/v1/claims/wait-news": {
           const news = LegionWaitNewsRequest.parse(await request.json())
           if (acceptedAfterSettlement) {

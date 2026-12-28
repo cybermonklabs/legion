@@ -39,6 +39,7 @@ export async function startLifecycle(
     ready: () => new Response(null, { status: 204 }),
     owed: () => Response.json({ owes: true, work: "the implementation" }),
     task: () => Response.json({ task: "" }),
+    "turn-ask": () => Response.json({ start: true }),
     ...routes,
   }
   const daemon = Bun.serve({
