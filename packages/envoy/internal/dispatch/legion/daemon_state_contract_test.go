@@ -301,13 +301,24 @@ func daemonContractWait(t testing.TB, fixture, path string, raw []byte) []string
 	if err := json.Unmarshal(raw, &detail); err != nil {
 		return []string{fixture + path + ": the issue read does not read the wait: " + err.Error()}
 	}
-	source := daemonContractObject(t, raw)
-	differences := daemonContractSelected(t, fixture, path, source, map[string]any{
-		"kind": wait.Kind, "since": wait.Since, "answeredAt": wait.AnsweredAt,
-	})
-	differences = append(differences, daemonContractSelected(t, fixture, path, source, map[string]any{"answeredAt": answer.AnsweredAt})...)
-	for _, difference := range daemonContractDifferences(path, daemonContractJSON(t, raw), daemonContractJSON(t, daemonContractEncode(t, detail))) {
-		differences = append(differences, fixture+difference)
+	detailAlone := []string{"answeredBy", "artifactId", "ask", "gateVersion"}
+	var differences []string
+	for _, reader := range []struct {
+		name   string
+		read   any
+		leaves []string
+	}{
+		{"the board", wait, detailAlone},
+		{"the metrics", answer, append([]string{"kind", "since"}, detailAlone...)},
+		{"the issue read", detail, nil},
+	} {
+		selected := daemonContractObject(t, raw)
+		for _, field := range reader.leaves {
+			delete(selected, field)
+		}
+		for _, difference := range daemonContractDifferences(path, daemonContractJSON(t, daemonContractEncode(t, selected)), daemonContractJSON(t, daemonContractEncode(t, reader.read))) {
+			differences = append(differences, reader.name+": "+fixture+difference)
+		}
 	}
 	return differences
 }
@@ -877,10 +888,12 @@ func TestDaemonStateContractRejectsFixtureFieldDrift(t *testing.T) {
 	t.Run("the readers of a renamed answer", func(t *testing.T) {
 		raw := []byte(`{"kind":"ask","since":"2026-12-26T00:00:00Z","answeredAt_renamed":"2026-12-26T01:00:00Z"}`)
 		differences := daemonContractWait(t, "state.json", "/waitingOn", raw)
-		if !slices.ContainsFunc(differences, func(difference string) bool {
-			return strings.Contains(difference, "state.json/waitingOn/answeredAt_renamed")
-		}) {
-			t.Fatalf("got %v, want the renamed field", differences)
+		for _, reader := range []string{"the board", "the metrics", "the issue read"} {
+			if !slices.ContainsFunc(differences, func(difference string) bool {
+				return strings.HasPrefix(difference, reader+": state.json/waitingOn/answeredAt_renamed")
+			}) {
+				t.Errorf("got %v, want %s to lose the renamed field", differences, reader)
+			}
 		}
 	})
 	t.Run("schema valid frozen value", func(t *testing.T) {

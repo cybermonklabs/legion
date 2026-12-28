@@ -14,7 +14,8 @@ type Field = {
   imports?: string[];
   tags?: Record<string, string>;
 };
-type Model = { document: string; path: string; fields: Record<string, Field> };
+type Place = { document: string; path: string; mixed?: boolean };
+type Model = { places: Place[]; fields: Record<string, Field> };
 
 const string = (path: string, required = false): Field => ({
   path,
@@ -49,10 +50,18 @@ const timestamp = (path: string, pointer = false): Field => ({
   imports: ["time"],
 });
 
+const inState = (path: string): Place[] =>
+  ["state", "observed-state"].map((document) => ({ document, path }));
+const inMessage = (path: string): Place[] => [{ document: "state-message", path }];
+const changedValue: Place = {
+  document: "state-message",
+  path: "/events/[]/changes/[]/new",
+  mixed: true,
+};
+
 const models: Record<string, Model> = {
   State: {
-    document: "state",
-    path: "",
+    places: inState(""),
     fields: {
       issues: { ...object("/issues", "map[string]Issue"), required: true },
       admission: object("/admission", "*Admission"),
@@ -61,8 +70,7 @@ const models: Record<string, Model> = {
     },
   },
   Daemon: {
-    document: "state",
-    path: "/daemon",
+    places: inState("/daemon"),
     fields: {
       project: string("/project", true),
       schemaVersion: integer("/schemaVersion", "*int64"),
@@ -72,8 +80,7 @@ const models: Record<string, Model> = {
     },
   },
   Issue: {
-    document: "state",
-    path: "/issues/*",
+    places: inState("/issues/*"),
     fields: {
       key: string("/key", true),
       phase: string("/phase", true),
@@ -87,8 +94,7 @@ const models: Record<string, Model> = {
     },
   },
   Wait: {
-    document: "state",
-    path: "/issues/*/waitingOn",
+    places: [...inState("/issues/*/waitingOn"), changedValue],
     fields: {
       kind: string("/kind", true),
       since: timestamp("/since", true),
@@ -96,13 +102,11 @@ const models: Record<string, Model> = {
     },
   },
   WaitAnswer: {
-    document: "state",
-    path: "/issues/*/waitingOn",
+    places: [...inState("/issues/*/waitingOn"), changedValue],
     fields: { answeredAt: timestamp("/answeredAt", true) },
   },
   WaitDetail: {
-    document: "state",
-    path: "/issues/*/waitingOn",
+    places: [...inState("/issues/*/waitingOn"), changedValue],
     fields: {
       kind: string("/kind", true),
       ask: string("/ask"),
@@ -114,26 +118,22 @@ const models: Record<string, Model> = {
     },
   },
   Slot: {
-    document: "state",
-    path: "/issues/*/slot",
+    places: inState("/issues/*/slot"),
     fields: { index: integer("/index", "int", true) },
   },
   Claim: {
-    document: "state",
-    path: "/issues/*/architect",
+    places: [...inState("/issues/*/architect"), ...inState("/issues/*/workers/*/claim")],
     fields: {
       state: string("/state", true),
       inTurn: { path: "/inTurn", kind: "boolean", go: "*bool" },
     },
   },
   Worker: {
-    document: "state",
-    path: "/issues/*/workers/*",
+    places: inState("/issues/*/workers/*"),
     fields: { claim: { ...object("/claim", "Claim"), required: true } },
   },
   Admission: {
-    document: "state",
-    path: "/admission",
+    places: [...inState("/admission"), ...inMessage("/events/[]/admission")],
     fields: {
       cap: integer("/cap", "*int"),
       p0Holders: integer("/p0Holders", "*int"),
@@ -146,8 +146,7 @@ const models: Record<string, Model> = {
     },
   },
   AdmissionRank: {
-    document: "state",
-    path: "/admission/rank",
+    places: [...inState("/admission/rank"), ...inMessage("/events/[]/admission/rank")],
     fields: {
       setting: { ...string("/setting"), tags: { enum: "priority_first,board_rank_alone" } },
       order: { ...strings("/order", true), tags: { nullable: "false" } },
@@ -156,37 +155,35 @@ const models: Record<string, Model> = {
     },
   },
   RankUnread: {
-    document: "state",
-    path: "/admission/rank/unread",
+    places: [
+      ...inState("/admission/rank/unread"),
+      ...inMessage("/events/[]/admission/rank/unread"),
+    ],
     fields: {
       reason: string("/reason", true),
       since: { ...timestamp("/since"), required: true },
     },
   },
   BlockedIssue: {
-    document: "state",
-    path: "/admission/blocked/[]",
+    places: [...inState("/admission/blocked/[]"), ...inMessage("/events/[]/admission/blocked/[]")],
     fields: {
       issue: string("/issue", true),
       blockedBy: strings("/blockedBy"),
     },
   },
   HeldIssue: {
-    document: "state",
-    path: "/admission/held/[]",
+    places: [...inState("/admission/held/[]"), ...inMessage("/events/[]/admission/held/[]")],
     fields: {
       issue: string("/issue", true),
       reason: string("/reason", true),
     },
   },
   StateMessageHead: {
-    document: "state-message",
-    path: "",
+    places: inMessage(""),
     fields: { project: string("/project", true) },
   },
   StateMessageWire: {
-    document: "state-message",
-    path: "",
+    places: inMessage(""),
     fields: {
       project: string("/project", true),
       run: string("/run", true),
@@ -199,8 +196,7 @@ const models: Record<string, Model> = {
     },
   },
   StateEventWire: {
-    document: "state-message",
-    path: "/events/[]",
+    places: inMessage("/events/[]"),
     fields: {
       seq: integer("/seq", "int64", true),
       kind: string("/kind", true),
@@ -212,8 +208,7 @@ const models: Record<string, Model> = {
     },
   },
   StateChangeWire: {
-    document: "state-message",
-    path: "/events/[]/changes/[]",
+    places: inMessage("/events/[]/changes/[]"),
     fields: {
       field: string("/field", true),
       role: string("/role"),
@@ -349,30 +344,14 @@ export function selectDaemonStateSchema(
   for (const [title, model] of Object.entries(models)) {
     const properties: Record<string, unknown> = {};
     const required: string[] = [];
-    producer.check(model.document, model.path, "object");
+    for (const place of model.places) {
+      if (!place.mixed) producer.check(place.document, place.path, "object");
+    }
     for (const [name, field] of Object.entries(model.fields)) {
-      const selectedPath = model.path + field.path;
-      producer.check(model.document, selectedPath, field.kind);
-      if (field.element !== undefined)
-        producer.check(model.document, `${selectedPath}/[]`, field.element);
-      if (model.document === "state") {
-        producer.check("observed-state", selectedPath, field.kind);
+      for (const place of model.places) {
+        producer.check(place.document, place.path + field.path, field.kind);
         if (field.element !== undefined)
-          producer.check("observed-state", `${selectedPath}/[]`, field.element);
-      }
-      if (
-        ["Admission", "AdmissionRank", "RankUnread", "BlockedIssue", "HeldIssue"].includes(title)
-      ) {
-        producer.check("state-message", `/events/[]${selectedPath}`, field.kind);
-        if (field.element !== undefined)
-          producer.check("state-message", `/events/[]${selectedPath}/[]`, field.element);
-      }
-      if (["Wait", "WaitAnswer", "WaitDetail"].includes(title)) {
-        producer.check("state-message", `/events/[]/changes/[]/new${field.path}`, field.kind);
-      }
-      if (title === "Claim") {
-        for (const document of ["state", "observed-state"])
-          producer.check(document, `/issues/*/workers/*/claim${field.path}`, field.kind);
+          producer.check(place.document, `${place.path}${field.path}/[]`, field.element);
       }
       properties[name] = {
         ...(field.kind === "value" ? {} : { type: field.kind }),
