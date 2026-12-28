@@ -50,6 +50,14 @@ _GO_NAME_LISTS_PARTS = [
 ]
 
 # keep
+harness_test(
+    name = "vet_tag_matrix_test",
+    size = "small",
+    src = "vet-tag-matrix.test.sh",
+    data = ["vet_tag_matrix.py"],
+)
+
+# keep
 [
     tool_harness_test(
         name = "go_name_lists_" + part.replace("-", "_") + "_test",
