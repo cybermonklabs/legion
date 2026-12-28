@@ -6,7 +6,7 @@ For `nats-callout-sessions.sh` it keeps the Codex sessions' lifecycle, and the s
 [`envoy-session-delivery.sh --codex`](../envoy-session-delivery.md#envoy-session-deliverysh) sources this file for `codex_pack` alone, with `root` set to its plugins tree, `hosts` to `plugins` and no `manifest_drops`, and starts its one Codex session itself.
 `codex_start` starts each Codex session and makes its first prompt: under the stand-in in the default mode, and as the pinned Codex CLI in a tmux server of its own with `--real-hosts`.
 That tmux is `$host_bin/tmux`, the real one the caller linked there ([`lib/host-tools.sh`](./host-tools.md#libhost-toolssh)), since each session runs under a HOME of its own.
-`codex_stop` keeps each real Codex's terminal in the evidence and quits it (`codex_interrupt` for every session, then `codex_reap` for every session), and `codex_clean` keeps the stand-in transcripts and removes the real sessions' Codex homes and sockets.
+`codex_stop` keeps each real Codex's terminal in the evidence and quits it (`codex_interrupt` for every session, then `codex_reap` for every session), and `codex_clean` keeps the stand-ins' transcripts and hook logs in the evidence and removes the real sessions' Codex homes and sockets.
 Sourced, never run: it defines functions and starts nothing of its own.
 
 The steps of one real Codex session's life are functions of their own: `codex_pack`, `codex_start` and `codex_stop` call them for `nats-callout-sessions.sh`, and `envoy-session-delivery.sh` calls them one by one for its one Codex session, built from its plugins' tree into a Codex home of that session's own.

@@ -139,6 +139,7 @@ import {
   UNREACHED_RETRY_TEXT,
 } from "@legion/envoy-client/inbound-outage";
 import { connectListenerRelay } from "@legion/envoy-client/listener-relay";
+import { lostAnswers } from "@legion/envoy-client/lost-answer";
 import { machineID } from "@legion/envoy-client/machine";
 import {
   clientBuild,
@@ -494,6 +495,22 @@ export function setNatsConnectForTests(
 
 export function resetNatsConnectForTests(): void {
   delete natsConnectStore[NATS_CONNECT];
+}
+
+const LISTENER_RETRY_DELAY = Symbol.for("legion.pi-envoy.listener-retry-delay");
+
+interface GlobalListenerRetryDelay {
+  [key: symbol]: number | undefined;
+}
+
+const listenerRetryDelayStore = globalThis as unknown as GlobalListenerRetryDelay;
+
+export function setListenerRetryDelayForTests(delayMs: number): void {
+  listenerRetryDelayStore[LISTENER_RETRY_DELAY] = delayMs;
+}
+
+export function resetListenerRetryDelayForTests(): void {
+  delete listenerRetryDelayStore[LISTENER_RETRY_DELAY];
 }
 
 const MODULE_DIRECTORY = dirname(fileURLToPath(import.meta.url));
@@ -1318,6 +1335,7 @@ function installEnvoyClient(scope: EnvoyExtensionSetup, vars: EnvoyExtensionStat
         client: createEnvoyClient({
           baseUrl: envoy.url,
           fetch: serverClock.observing(fetch),
+          retryDelayMs: listenerRetryDelayStore[LISTENER_RETRY_DELAY],
           credential: envoy.credential,
           noCredential: envoy.noCredential,
           withoutCredential: withoutCredentialOncePerSession(
@@ -1917,11 +1935,14 @@ function installDispatchReply(
 ) {
   const { pi, logger, dispatchConfigFor } = scope;
   const sessionOpen: EnvoyExtensionLater["sessionOpen"] = (...args) => later.sessionOpen(...args);
-  const postDispatchReply = async (
+  const lost = lostAnswers((notice, session) => {
+    if (!vars.shuttingDown && sessionOpen(session)) later.unwritten.sendNotice(notice);
+  });
+  const postReply = async (
     delivery: DispatchDelivery,
     result: DeliveryReplyArgs,
     replySessionID: string
-  ): Promise<void> => {
+  ): Promise<DispatchWriteLandedError | undefined> => {
     if (!sessionOpen(replySessionID)) {
       logger.warn("envoy: a reply is signed as the session its message reached, which is closed", {
         addressed: replySessionID,
@@ -1936,6 +1957,7 @@ function installDispatchReply(
         result,
         PI_ENVOY_USER_AGENT
       );
+      return undefined;
     } catch (error) {
       if (!(error instanceof DispatchWriteLandedError)) throw error;
       logger.warn("envoy: a reply landed on Dispatch, which gave no copy of its answer", {
@@ -1944,19 +1966,32 @@ function installDispatchReply(
         attempt: delivery.attempt,
         error: error.message,
       });
+      return error;
     }
+  };
+  const postDispatchReply = async (
+    delivery: DispatchDelivery,
+    result: DeliveryReplyArgs,
+    replySessionID: string
+  ): Promise<void> => {
+    const landed = await postReply(delivery, result, replySessionID);
+    if (landed !== undefined) lost.tell(delivery, result, replySessionID, landed);
   };
 
   const typedPictures = new TypedPictures();
   later.typedPictures = typedPictures;
   pi.on("input", async (event, context) => {
     later.cardWake.noteIfIdle(context);
+    later.unwritten.handNotices();
     if (event.source !== "extension") return undefined;
     const images = typedPictures.handOver(event.text);
     return images === undefined ? undefined : { images: [...(event.images ?? []), ...images] };
   });
 
-  return { postDispatchReply, typedPictures };
+  const postAnswer: typeof postDispatchReply = (delivery, result, session) =>
+    lost.watch(delivery, result, session, postDispatchReply(delivery, result, session));
+
+  return { postReply, postDispatchReply, postAnswer, tellLost: lost.tell, typedPictures };
 }
 
 type DispatchReplyPart = ReturnType<typeof installDispatchReply>;
@@ -2280,7 +2315,10 @@ function installPersonTurns(
     holdSession,
     releaseSession,
     underWay,
+    postReply,
     postDispatchReply,
+    postAnswer,
+    tellLost,
     typedPictures,
     recordTake,
     unwritten,
@@ -2318,10 +2356,11 @@ function installPersonTurns(
   const postTypedInputReply = async (
     delivery: DispatchDelivery,
     replySessionID: string,
-    result: DeliveryReplyArgs
+    result: DeliveryReplyArgs,
+    post = postAnswer
   ): Promise<void> => {
     try {
-      await postDispatchReply(delivery, result, replySessionID);
+      await post(delivery, result, replySessionID);
     } catch (error) {
       if (
         !(error instanceof DispatchServiceError) ||
@@ -2331,11 +2370,12 @@ function installPersonTurns(
       ) {
         throw error;
       }
-      await postDispatchReply(
+      await postReply(
         delivery,
         { ...result, body: `Dispatch refused the command report: ${error.message}` },
         replySessionID
       );
+      tellLost(delivery, result, replySessionID, error);
     }
   };
 
@@ -2394,7 +2434,8 @@ function installPersonTurns(
           await postTypedInputReply(
             delivery,
             address.session_id,
-            commandReply(SHELL_COMMAND_LATE_REPLY, confirmed.command_outcome)
+            commandReply(SHELL_COMMAND_LATE_REPLY, confirmed.command_outcome),
+            postDispatchReply
           );
         } else {
           await postDispatchReply(
@@ -3056,7 +3097,7 @@ function installControllerRequests(
     held: DeliveryClaim,
     person: string,
     delivery: DispatchDelivery
-  ): Promise<{ readonly body: string } | undefined> => {
+  ): Promise<WholeBody | undefined> => {
     const session = owner.sessionID;
     const sendAgain = (refusal: RefusalClass): undefined => {
       releaseWaitingHandoff({ owner, held });
@@ -3142,7 +3183,8 @@ function installControllerRequests(
     ) {
       return sendAgain("startup_deferral");
     }
-    return { body: stored.body };
+    const { body, edited_at: editedAt } = stored;
+    return editedAt == null ? { body } : { body, editedAt };
   };
 
   return { checkControllerRequest };
@@ -3307,7 +3349,7 @@ function controllerRequestCheck(
     readonly repeat: boolean;
     readonly rendered: RenderInboundResult;
   }
-): Promise<{ readonly body: string } | undefined> | undefined {
+): Promise<WholeBody | undefined> | undefined {
   const { checkControllerRequest, publishedInterface, owner, relayed, held, repeat, rendered } =
     scope;
   const person =
@@ -4041,6 +4083,7 @@ function installDelivery(
     ensureConnection,
     underWay,
     postDispatchReply,
+    postAnswer,
     cardNotShown,
     recordTake,
     unwritten,
@@ -4151,27 +4194,11 @@ function installDelivery(
     });
     if (movedBtw !== undefined) return movedBtw.result;
     let written = false;
-    if (!rendered.skip && identity !== undefined && ledger !== undefined) {
-      const known = ledger.delivered(identity);
-      if (known instanceof Promise) {
-        try {
-          written = await known;
-        } catch (error) {
-          if (!relayOpen(owner)) {
-            relayed.nak(closedRelayRefusal());
-            return;
-          }
-          logger.warn("envoy: could not read the replay ledger for a frame; it comes again", {
-            error: messageFor(error),
-          });
-          relayed.nak("other");
-          return;
-        }
-        if (!relayOpen(owner)) {
-          relayed.nak(closedRelayRefusal());
-          return;
-        }
-      } else written = known;
+    if (!rendered.skip) {
+      const known = takenBefore(owner, relayed, identity);
+      const taken = known instanceof Promise ? await known : known;
+      if (taken === undefined) return;
+      written = taken;
     }
     const held = rendered.skip ? undefined : delivered.claim(identity);
     const claim = held === undefined ? undefined : createRelayDeliveryClaim(owner, relayed, held);
@@ -4203,7 +4230,7 @@ function installDelivery(
       if (checking !== undefined) {
         const checked = await checking;
         if (checked === undefined) return;
-        rendered = renderFrame(raw, session, subject, { body: checked.body });
+        rendered = renderFrame(raw, session, subject, checked);
       }
       const turnSteps = acceptPersonTurn({
         acceptingDispatchAttempts,
@@ -4367,7 +4394,7 @@ function installDelivery(
       });
       claim.release();
     };
-    const refuse = dispatchRefusalFor({ postDispatchReply, held, relayed, session });
+    const refuse = dispatchRefusalFor({ postDispatchReply: postAnswer, held, relayed, session });
     const offWorker = (work: () => Promise<void>): void => {
       void underWay(session, work).catch((error: unknown) => {
         held.release();
@@ -4452,7 +4479,7 @@ function installDelivery(
         owner.waitingHandoffs.delete(held);
         const delivery = rendered.delivery;
         startBtwSideTurn({
-          postDispatchReply,
+          postDispatchReply: postAnswer,
           recordTake,
           vars,
           logger,
@@ -4518,7 +4545,7 @@ function installDelivery(
             returnPendingCommand,
             markCommand,
             runTypedInput,
-            postDispatchReply,
+            postDispatchReply: postAnswer,
             notedSessionIDs,
             markPicturesShown,
             unwritten,
@@ -4870,6 +4897,38 @@ function installDelivery(
   const closedRelayRefusal = (): CloseRefusal => (vars.shuttingDown ? "shutdown" : "switch");
   later.closedRelayRefusal = closedRelayRefusal;
 
+  /**
+   * Whether the ledger holds `identity`. A session opened from its newest compaction may first have
+   * to load its older entries, so the answer can be a promise; that gives undefined once the frame
+   * was sent back, because they could not be read or the relay closed meanwhile.
+   */
+  const takenBefore = (
+    owner: Relay,
+    frame: ConsumerFrame,
+    identity: DedupeIdentity | undefined
+  ): boolean | Promise<boolean | undefined> => {
+    const known = identity === undefined ? false : (ledger?.delivered(identity) ?? false);
+    if (!(known instanceof Promise)) return known;
+    return known.then(
+      (taken) => {
+        if (relayOpen(owner)) return taken;
+        frame.nak(closedRelayRefusal());
+        return undefined;
+      },
+      (error: unknown) => {
+        if (!relayOpen(owner)) {
+          frame.nak(closedRelayRefusal());
+          return undefined;
+        }
+        logger.warn("envoy: could not read the replay ledger for a frame; it comes again", {
+          error: messageFor(error),
+        });
+        frame.nak("other");
+        return undefined;
+      }
+    );
+  };
+
   const deliverRelayed = async (delivery: ConsumerDelivery, frame: ConsumerFrame) => {
     const owner = vars.relay;
     if (owner?.delivery !== delivery || !relayOpen(owner)) {
@@ -4885,13 +4944,18 @@ function installDelivery(
       ) {
         const route = directSubagents.get(subject);
         const rendered = renderInbound(frame.data, subject.slice(agentPrefix.length), subject);
-        if (
+        const claimed = ClaimIdentitySchema.safeParse(rendered.envelope);
+        const identity = claimed.success ? claimed.data : undefined;
+        const direct =
           route !== undefined &&
           !rendered.skip &&
           rendered.delivery === undefined &&
           rendered.envelope?.source === "agent" &&
-          rendered.envelope.role === undefined
-        ) {
+          rendered.envelope.role === undefined;
+        const known = direct && takenBefore(owner, frame, identity);
+        const taken = known instanceof Promise ? await known : known;
+        if (taken === undefined) return;
+        if (direct && !taken) {
           frame.release();
           try {
             if (route.target === undefined && route.agentID !== undefined) {
@@ -4912,6 +4976,7 @@ function installDelivery(
               throw new Error("the task subagent could not take its direct Envoy message");
             }
             await target.deliver(frame, rendered);
+            if (identity !== undefined) await ledger?.recordDeliveredFor(owner.sessionID, identity);
           } catch (error) {
             if (frame.delivered === 1) {
               logger.warn("envoy: a task subagent could not take its direct Envoy message", {
@@ -9273,6 +9338,7 @@ function installRunHooks(
   }
 
   pi.on("agent_end", async (event, context) => {
+    void setImmediate().then(() => unwritten.handNotices());
     const id = eventSessionID(context);
     if (
       vars.agentStreamTurn?.session === id &&

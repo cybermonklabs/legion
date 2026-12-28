@@ -9,6 +9,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"regexp"
+	"strings"
+	"unicode/utf16"
+	"unicode/utf8"
 )
 
 const roleClaimEntry = "envoy-role-claim"
@@ -213,16 +217,16 @@ func DescribeHead(ctx context.Context, conn *Conn, path string) (d Description, 
 	var head []byte
 	err = inTransaction(ctx, conn, true, func(p pinned) error {
 		head, ok = nil, false
+		there, err := tablesThere(ctx, p)
+		if err != nil || !there.files {
+			return err
+		}
 		if err := p.queryRow(ctx, "SELECT EXISTS (SELECT FROM public.omp_session_files WHERE path = $1)", path).Scan(&ok); err != nil || !ok {
 			return err
 		}
-		first, err := readHead(ctx, p, path)
-		head = first
+		head, err = readHead(ctx, p, path, headBytes, there.parts)
 		return err
 	})
-	if tableMissing(err) {
-		return Description{}, false, nil
-	}
 	if err != nil {
 		return Description{}, false, fmt.Errorf("read the head of session %s: %w", path, err)
 	}
@@ -232,14 +236,23 @@ func DescribeHead(ctx context.Context, conn *Conn, path string) (d Description, 
 	return d, ok, nil
 }
 
-func headerID(head []byte) (id string, ok bool) {
-	if first, rest, cut := bytes.Cut(head, []byte("\n")); cut {
-		if _, _, slot := parseTitleSlot(first); slot {
-			head = rest
-		}
-	}
-	line, _, cut := bytes.Cut(head, []byte("\n"))
+func headerLine(head []byte) (line []byte, complete bool) {
+	first, rest, cut := bytes.Cut(head, []byte("\n"))
 	if !cut {
+		return nil, false
+	}
+	if _, _, slot := parseTitleSlot(first); !slot {
+		return first, true
+	}
+	line, _, complete = bytes.Cut(rest, []byte("\n"))
+	return line, complete
+}
+
+var surrogatesInPairs = regexp.MustCompile(`^"(?s:[^\\]|\\[^u]|\\u(?:[^dD]...|[dD][0-7]..)|\\u[dD][89abAB]..\\u[dD][c-fC-F]..)*"$`)
+
+func headerID(head []byte) (id string, ok bool) {
+	line, complete := headerLine(head)
+	if !complete {
 		return "", false
 	}
 	var header map[string]json.RawMessage
@@ -249,7 +262,29 @@ func headerID(head []byte) (id string, ok bool) {
 	if kind, isString := jsonString(header["type"]); !isString || kind != "session" {
 		return "", false
 	}
-	return jsonString(header["id"])
+	named, isString := jsonString(header["id"])
+	if !isString || !surrogatesInPairs.Match(header["id"]) {
+		return "", false
+	}
+	return rowKey(named)
+}
+
+const maxRowKeyUnits = 255
+
+func rowKey(id string) (key string, ok bool) {
+	units := 0
+	for _, r := range id {
+		units += utf16.RuneLen(r)
+	}
+	if id == "" || units > maxRowKeyUnits || strings.Contains(id, "\x00") || !utf8.ValidString(id) {
+		return "", false
+	}
+	return strings.Map(func(r rune) rune {
+		if 'A' <= r && r <= 'Z' {
+			return r + 'a' - 'A'
+		}
+		return r
+	}, id), true
 }
 
 func jsonString(raw json.RawMessage) (string, bool) {

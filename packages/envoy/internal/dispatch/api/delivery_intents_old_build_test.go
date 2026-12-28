@@ -25,9 +25,9 @@ import (
 //   - the claim of a Retry and of a keyed repeat (model.DeliveryClaimFreeSQL, which
 //     claimCommentDeliveryAttempt, owedCommentMentions and recordPendingMessageDelivery read)
 //     takes nothing;
-//   - the outbox's reading of the mention (mentionDeliveryQuery's columns, model.MentionAbandonedSQL
-//     among them, named as mentionStateOf names them) is never abandoned and reads sent once the
-//     relay settled it, which is a reading its fallback pass publishes no copy beside;
+//   - the outbox's reading of the mention (oldOutboxMentionState) is never abandoned and reads
+//     sent once the relay settled it, which is a reading its fallback pass publishes no copy
+//     beside;
 //
 // and this build's settleOwedDeliveries sends nothing. The stand-in takes one send of each
 // delivery, under the intent's dedupe id. The older binary itself is W7's two-build case.
@@ -195,17 +195,21 @@ func attemptStateOf(t *testing.T, rig *intentRig, d oldBuildDelivery) string {
 	return state
 }
 
+// oldOutboxMentionState reads the mention as an older build's outbox does, which waited out the send
+// of an attempt for a lease and then held the session's copy as a fallback row.
 func oldOutboxMentionState(t *testing.T, rig *intentRig, comment, target string) string {
 	t.Helper()
-	var taken, resending, sending, abandoned bool
+	abandoned := model.MentionAbandonedSQL("d")
+	pastLease := `d.created_at < now() - ` + model.DeliveryClaimLapseInterval
+	var taken, resending, sending, isAbandoned bool
 	if err := rig.database.Pool.QueryRow(context.Background(), `
 		select coalesce(bool_or(d.state in `+model.DeliveryTakenStatesSQL+`), false),
-		       coalesce(bool_or(d.state = 'pending' and `+model.MentionResumedSQL("d")+`), false),
-		       coalesce(bool_or(d.state = 'pending' and `+model.MentionLiveSQL("d")+`), false),
-		       coalesce(bool_or(d.state = 'pending' and `+model.MentionAbandonedSQL("d")+`), false)
+		       coalesce(bool_or(d.state = 'pending' and `+pastLease+` and not `+abandoned+`), false),
+		       coalesce(bool_or(d.state = 'pending' and not (`+pastLease+`) and not `+abandoned+`), false),
+		       coalesce(bool_or(d.state = 'pending' and `+abandoned+`), false)
 		from comment_deliveries d
 		where d.comment_id = $1 and d.target = $2
-	`, comment, target).Scan(&taken, &resending, &sending, &abandoned); err != nil {
+	`, comment, target).Scan(&taken, &resending, &sending, &isAbandoned); err != nil {
 		t.Fatalf("read the older build's outbox's reading of the mention of %s by %s: %v", target, comment, err)
 	}
 	switch {
@@ -215,7 +219,7 @@ func oldOutboxMentionState(t *testing.T, rig *intentRig, comment, target string)
 		return "resending"
 	case sending:
 		return "sending"
-	case abandoned:
+	case isAbandoned:
 		return "abandoned"
 	}
 	return "failed"

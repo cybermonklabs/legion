@@ -761,9 +761,9 @@ func TestAnswerRunsThePinnedOMPOnADatabaseStoreSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := newRig(t, anthropicMessages, withDatabase(dsnFile))
-	row, found, err := ompsessions.FindByID(ctx, conn, r.session)
-	if err != nil || !found {
-		t.Fatalf("the session table's row of %s = %q, %v, %v; want the agent's session", r.session, row, found, err)
+	row, found, unlisted, err := ompsessions.FindByID(ctx, conn, r.session)
+	if err != nil || !found || unlisted {
+		t.Fatalf("the session table's row of %s = %q, %v, unlisted %v, %v; want the agent's session through its id row", r.session, row, found, unlisted, err)
 	}
 	if row != r.sessionFile {
 		t.Fatalf("the session table's row of %s is %s; want the session file the agent's Oh My Pi reports, %s", r.session, row, r.sessionFile)

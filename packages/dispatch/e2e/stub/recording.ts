@@ -83,10 +83,11 @@ const secretHeaders: Record<string, true> = {
 const CREDENTIAL_ANSWERS = /^\/api\/v[12]\/me\/agent-tokens$/;
 
 /** The URLs a row records and replays: every `/api/v1`, `/api/github` and `/auth/whoami` request,
- *  and the Board's `/api/v2/projects/{key}/issues`. Playwright routes by URL alone, so
- *  `recordable` and `capturable` decide by method within them. */
+ *  the Board's `/api/v2/projects/{key}/issues` and the project's documents,
+ *  `/api/v2/projects/{key}/artifacts`. Playwright routes by URL alone, so `recordable` and
+ *  `capturable` decide by method within them. */
 export const REPLAYED_ROUTES =
-  /\/(api\/v1\/|api\/v2\/projects\/[^/?]+\/issues(?:\?|$)|api\/github\/|auth\/whoami)/;
+  /\/(api\/v1\/|api\/v2\/projects\/[^/?]+\/(?:issues|artifacts)(?:\?|$)|api\/github\/|auth\/whoami)/;
 
 /** Whether a row records and replays this request: every request to the routes above but a write
  *  under `/api/v2`. */
@@ -264,38 +265,6 @@ function refuseACredential(har: Har): void {
       );
     }
   }
-}
-
-const uuidPattern = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
-
-function statusesByRoute(har: Har): Map<string, string> {
-  const statuses = new Map<string, Set<number>>();
-  for (const entry of har.log.entries) {
-    if (entry.response.status <= 0) continue;
-    const route = new URL(entry.request.url).pathname.replace(uuidPattern, "<uuid>");
-    const asked = `${entry.request.method} ${route}`;
-    const answered = statuses.get(asked) ?? new Set<number>();
-    answered.add(entry.response.status);
-    statuses.set(asked, answered);
-  }
-  const byRoute = new Map<string, string>();
-  for (const [asked, answered] of statuses) {
-    byRoute.set(asked, [...answered].sort().join(", "));
-  }
-  return byRoute;
-}
-
-export function statusDrift(committed: Har, fresh: Har): string[] {
-  const before = statusesByRoute(committed);
-  const after = statusesByRoute(fresh);
-  const moved: string[] = [];
-  for (const [asked, answered] of before) {
-    const now = after.get(asked);
-    if (now !== undefined && now !== answered) {
-      moved.push(`${asked}: the recording holds ${answered}, the server now answers ${now}`);
-    }
-  }
-  return moved.sort();
 }
 
 export function retargeted(text: string, origin: string): string {

@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+    Plugin interface version 13: pi-envoy and pi-legion share their session reducer registrations
+    through the interface, which version 12 does not carry. The boot gate
+    refuses a pane whose two plugins speak different versions, so a worker image installs both
+    releases built from this daemon's commit.
+time: 2026-12-28T18:00:00Z
+custom:
+    Issue: INFRA-7923

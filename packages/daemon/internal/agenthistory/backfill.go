@@ -58,8 +58,11 @@ func (b Backfill) tableSession(ctx context.Context, conn *ompsessions.Conn, sess
 		}
 	}
 	d, found, err := ompsessions.DescribeHead(ctx, conn, session.Path)
-	if err != nil || !found {
-		return b.unread(ctx, session.Path, err)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return b.unread(ctx, session.Path, nil)
 	}
 	if session.Titled {
 		d.Title, d.TitleSource = session.Title, session.TitleSource

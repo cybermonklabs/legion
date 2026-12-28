@@ -204,10 +204,12 @@ func prepareLeftServer(t *testing.T, s leftServer) {
 		"create database "+n.readOnly+" strategy file_copy", testdb.WithoutJIT(n.readOnly))
 	schema := []string{"REVOKE ALL ON SCHEMA public FROM PUBLIC", "GRANT USAGE, CREATE ON SCHEMA public TO " + n.client}
 	run(s.admin, schema...)
-	run(s.adminRO, slices.Concat(schema, createTables, []string{
+	run(s.adminRO, slices.Concat(schema, createTables, idTable, refTables, []string{
 		"GRANT SELECT, INSERT, UPDATE, DELETE ON public.omp_session_files, public.omp_session_files_parts TO " + n.client,
+		grantKeyTables(n.client),
 		fmt.Sprintf("INSERT INTO public.omp_session_files (path, content, mtime_ms, byte_len) VALUES ('%s', '%s', %d, %d)",
 			readOnlySession, readOnlyContent, readOnlyAt, len(readOnlyContent)),
+		fmt.Sprintf("INSERT INTO public.omp_session_files_ids (path, session_id) VALUES ('%s', '%s')", readOnlySession, readOnlyID),
 	})...)
 	run(s.maintenance, "ALTER DATABASE "+n.readOnly+" SET default_transaction_read_only = on")
 }
@@ -228,8 +230,11 @@ var (
 	leftReplacedAt = leftFirstAt.Add(2 * time.Minute)
 )
 
+var leftBlob = blobHash("left")
+
 func leftFirst(id string) []byte {
-	return []byte("{\"type\":\"session\",\"version\":3,\"id\":\"" + id + "\"}\n{\"type\":\"message\",\"message\":{\"content\":\"grüß dich\"}}\n")
+	return []byte("{\"type\":\"session\",\"version\":3,\"id\":\"" + id + "\"}\n{\"type\":\"message\",\"message\":{\"content\":\"grüß dich\"}}\n" +
+		imageLine(leftBlob))
 }
 
 var poolerResets = []string{"DateStyle", "client_encoding", "TimeZone", "standard_conforming_strings", "application_name", "IntervalStyle"}
@@ -358,7 +363,7 @@ func (p packageClient) written(ctx context.Context, path string) (time.Time, boo
 	return Written(ctx, p.c, path)
 }
 
-func (p packageClient) findByID(ctx context.Context, id string) (string, bool, error) {
+func (p packageClient) findByID(ctx context.Context, id string) (path string, found, unlisted bool, err error) {
 	return FindByID(ctx, p.c, id)
 }
 
@@ -526,6 +531,16 @@ func storedRow(content string, byteLen int, mtime time.Time, parts ...[2]string)
 	return fmt.Sprintf("content %q, byte_len %d, mtime_ms %d, parts [%s]", content, byteLen, mtime.UnixMilli(), strings.Join(shown, " "))
 }
 
+func storedKeys(ctx context.Context, admin *pgx.Conn, path string) string {
+	var id string
+	var references []string
+	if err := admin.QueryRow(ctx, "SELECT coalesce((SELECT session_id FROM public.omp_session_files_ids WHERE path = $1), 'none'), "+
+		"ARRAY(SELECT sha256 FROM public.omp_session_files_refs WHERE path = $1 ORDER BY sha256)", path).Scan(&id, &references); err != nil {
+		return fmt.Sprintf("keys the admin cannot read (%v)", err)
+	}
+	return fmt.Sprintf("id %s, references %q", id, references)
+}
+
 const noRow = "no row, parts []"
 
 func temporaryFailure(ctx context.Context, conn *pgx.Conn) string {
@@ -650,7 +665,8 @@ func (r *leftRun) operate(t *testing.T, client packageClient, trace *tracer, o *
 	path, id := r.session()
 	first := leftFirst(id)
 	refused := strings.TrimSuffix(path, ".jsonl") + "-nul.jsonl"
-	if _, err := r.admin.Exec(ctx, "DROP TABLE IF EXISTS public.omp_session_files, public.omp_session_files_parts"); err != nil {
+	if _, err := r.admin.Exec(ctx, "DROP TABLE IF EXISTS public.omp_session_files, public.omp_session_files_parts, "+
+		"public.omp_session_files_ids, public.omp_session_files_refs, public.omp_session_files_blobs"); err != nil {
 		t.Fatalf("drop the tables: %v", err)
 	}
 	if timed {
@@ -675,17 +691,26 @@ func (r *leftRun) operate(t *testing.T, client packageClient, trace *tracer, o *
 	if err := client.createTables(ctx); err != nil {
 		o.fail(condOperations, "CreateTables = %v", err)
 	}
+	for _, statement := range slices.Concat(idTable, refTables, []string{grantKeyTables(r.server.names.client)}) {
+		if _, err := r.admin.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	putBlobs(t, r.admin, leftBlob)
 	if outcome, err := client.importSession(ctx, path, first, leftFirstAt); err != nil || outcome != Copied {
 		o.fail(condOperations, "Import = %q, %v; want %q", outcome, err, Copied)
 	}
 	if got, want := stored(ctx, r.admin, path), storedRow(string(first), len(first), leftFirstAt); got != want {
 		o.fail(condData, "after Import the tables hold %s; want %s", got, want)
 	}
+	if got, want := storedKeys(ctx, r.admin, path), fmt.Sprintf("id %s, references %q", id, []string{leftBlob}); got != want {
+		o.fail(condData, "after Import the tables hold %s; want %s", got, want)
+	}
 	if at, found, err := client.written(ctx, path); err != nil || !found || !at.Equal(leftFirstAt) {
 		o.fail(condOperations, "Written = %v, %t, %v; want the session at %v", at, found, err, leftFirstAt)
 	}
-	if got, found, err := client.findByID(ctx, id); err != nil || !found || got != path {
-		o.fail(condOperations, "FindByID(%q) = %q, %t, %v; want %q", id, got, found, err, path)
+	if got, found, unlisted, err := client.findByID(ctx, id); err != nil || !found || unlisted || got != path {
+		o.fail(condOperations, "FindByID(%q) = %q, %t, unlisted %t, %v; want %q through its id row", id, got, found, unlisted, err, path)
 	}
 	content, found, err := client.read(ctx, path)
 	if err != nil || !found || !bytes.Equal(content, first) {
@@ -728,6 +753,9 @@ func (r *leftRun) operate(t *testing.T, client packageClient, trace *tracer, o *
 		o.fail(condOperations, "Replace = %v", err)
 	}
 	if got, want := stored(ctx, r.admin, path), storedRow("", len(leftReplaced), leftReplacedAt, [2]string{"0", string(leftReplaced)}); got != want {
+		o.fail(condData, "after Replace the tables hold %s; want %s", got, want)
+	}
+	if got, want := storedKeys(ctx, r.admin, path), fmt.Sprintf("id left, references %q", []string{}); got != want {
 		o.fail(condData, "after Replace the tables hold %s; want %s", got, want)
 	}
 	if content, found, err := client.read(ctx, path); err != nil || !found || !bytes.Equal(content, leftReplaced) {
@@ -1038,8 +1066,9 @@ func (r *leftRun) readOnlyDefault(t *testing.T) *leftOutcome {
 	if at, found, err := client.written(ctx, readOnlySession); err != nil || !found || at.UnixMilli() != readOnlyAt {
 		o.fail(condOperations, "Written under the read-only default = %v, %t, %v; want the session at %d", at, found, err, readOnlyAt)
 	}
-	if got, found, err := client.findByID(ctx, readOnlyID); err != nil || !found || got != readOnlySession {
-		o.fail(condOperations, "FindByID under the read-only default = %q, %t, %v; want %q", got, found, err, readOnlySession)
+	if got, found, unlisted, err := client.findByID(ctx, readOnlyID); err != nil || !found || unlisted || got != readOnlySession {
+		o.fail(condOperations, "FindByID under the read-only default = %q, %t, unlisted %t, %v; want %q through its id row",
+			got, found, unlisted, err, readOnlySession)
 	}
 	if content, found, err := client.read(ctx, readOnlySession); err != nil || !found || string(content) != readOnlyContent {
 		o.fail(condOperations, "Read under the read-only default = %q, %t, %v; want %q", content, found, err, readOnlyContent)
