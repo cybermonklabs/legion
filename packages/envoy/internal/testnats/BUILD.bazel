@@ -36,6 +36,7 @@ go_library(
         "nats.go",
         "nkeys.go",
         "ordered_loss.go",
+        "pipe.go",
         "process.go",
         "procnet.go",
         "proxy.go",
@@ -186,6 +187,8 @@ go_test(
     srcs = [
         "duplicate_window_test.go",
         "header_block_test.go",
+        "login_limit_test.go",
+        "pipe_test.go",
     ],
     data = [],  # keep
     race = "on",  # keep
