@@ -101,7 +101,7 @@ This driver alone applies the other patches.
 | `read-beside` | Omits `issue-create` from `tokenScopes` read-beside-write refusal | `api-v1-read-plus-issue-create-refuses`, `api-v2-read-plus-issue-create-refuses` |
 | `p0` | Lets `issue-create` pass `makesP0WithoutScope` | `issue-create-only-v1-p0-refuses`, `issue-create-only-v2-p0-refuses` |
 | `mint-authority` | Treats `issue-create` as `person` and `approve` on personal-token minting | `issue-create-only-v1-mint-refuses`, `issue-create-only-v2-mint-refuses` |
-| `read-only` | Removes the read-only write fence in `refuseLimitedToken` | `read-plus-person-v1-write-refuses`, `read-plus-person-v2-write-refuses` |
+| `read-only` | Removes the read-only write fence in `limitedTokenRefusal` | `read-plus-person-v1-write-refuses`, `read-plus-person-v2-write-refuses` |
 | `settings-drops` | Drops `issue-create` from the scope list saved by `AgentTokensSection` | `settings-tick-person-real-patch`, `settings-tick-person-stored`, `settings-untick-person-real-patch`, `settings-untick-person-stored`, `settings-final-v1-creates-once`, `settings-final-v2-creates-once` |
 
 ## Evidence, screenshots and credential safety

@@ -296,7 +296,7 @@ func (s *server) syncProjectSources(w http.ResponseWriter, r *http.Request) ([]m
 	key := r.PathValue("key")
 	results, err := s.deps.Architecture.SyncProject(r.Context(), key)
 	if errors.Is(err, architecture.ErrNoSource) || (err == nil && len(results) == 0) {
-		writeError(w, r, apicode.SourceNotFound, "no architecture source configured for "+key)
+		s.writeHandlerError(w, r, projectSourceMissingError(key))
 		return nil, false
 	}
 	if err != nil {
@@ -315,7 +315,16 @@ func (s *server) syncProjectSources(w http.ResponseWriter, r *http.Request) ([]m
 }
 
 func writeSourceNotFound(w http.ResponseWriter, r *http.Request, key, repo string) {
-	writeError(w, r, apicode.SourceNotFound, "no architecture source from "+repo+" configured for "+key)
+	err := sourceNotFoundError(key, repo)
+	writeError(w, r, err.code, err.message)
+}
+
+func projectSourceMissingError(key string) *apiError {
+	return errorf(apicode.SourceNotFound, "no architecture source configured for %s", key)
+}
+
+func sourceNotFoundError(key, repo string) *apiError {
+	return errorf(apicode.SourceNotFound, "no architecture source from %s configured for %s", repo, key)
 }
 
 func sourcePathRepo(r *http.Request) (owner, name string, err error) {

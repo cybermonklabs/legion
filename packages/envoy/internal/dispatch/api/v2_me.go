@@ -281,8 +281,8 @@ type (
 	}
 )
 
-func (agentMarkV2Input) sessionsAddressed(r *http.Request) []string {
-	return []string{r.PathValue("id")}
+func (agentMarkV2Input) sessionsAddressed(path pathValues) []string {
+	return []string{path.PathValue("id")}
 }
 
 type marksPatchV2Input struct {
@@ -291,7 +291,7 @@ type marksPatchV2Input struct {
 	Set    *markSetV2          `json:"set"`
 }
 
-func (body marksPatchV2Input) sessionsAddressed(*http.Request) []string {
+func (body marksPatchV2Input) sessionsAddressed(pathValues) []string {
 	var sessions []string
 	for _, item := range body.Items {
 		if item.Kind == "agent" {
@@ -880,7 +880,7 @@ func (s *server) planMarkWrite(w http.ResponseWriter, r *http.Request, actor mod
 	switch input := write.arm.(type) {
 	case issueMarkV2Input:
 		dismissals.issues = append(dismissals.issues, write.id)
-		acting, ok := actSessionFromBody(w, r, actor, input.Actor)
+		acting, ok := s.actSessionFromBody(w, r, actor, input.Actor)
 		if !ok {
 			return nil, false
 		}

@@ -579,6 +579,7 @@ func TestCreateCommentSeparatesMalformedAndWrongOwnerThreadIDs(t *testing.T) {
 		t.Fatalf("create foreign ask: status=%d body=%s", foreignAskResponse.Code, foreignAskResponse.Body.String())
 	}
 	foreignAsk := decodeBody[model.Ask](t, foreignAskResponse)
+	own := createThreadComment(t, handler, issue.Key, map[string]any{"body": "own"}, "alice")
 
 	cases := []struct {
 		name    string
@@ -591,6 +592,18 @@ func TestCreateCommentSeparatesMalformedAndWrongOwnerThreadIDs(t *testing.T) {
 			input:   map[string]any{"body": "reply", "reply_to": "aabbccdd"},
 			code:    "INVALID_COMMENT",
 			message: "reply_to must be a full comment id",
+		},
+		{
+			name:    "reply_to as a URN",
+			input:   map[string]any{"body": "reply", "reply_to": "urn:uuid:" + own.ID},
+			code:    "INVALID_COMMENT",
+			message: "reply_to must be a full comment id",
+		},
+		{
+			name:    "ask_id in quotes",
+			input:   map[string]any{"body": "reply", "ask_id": `"` + foreignAsk.ID + `"`},
+			code:    "ASK_ID_INPUT",
+			message: "ask IDs are UUIDs; use the full ask ID; this issue's open asks: none",
 		},
 		{
 			name:    "wrong-owner reply_to",
@@ -619,8 +632,8 @@ func TestCreateCommentSeparatesMalformedAndWrongOwnerThreadIDs(t *testing.T) {
 			}
 		})
 	}
-	if rows := countCommentRows(t, handler, issue.Key); rows != 0 {
-		t.Fatalf("comments after rejected thread ids = %d, want 0", rows)
+	if rows := countCommentRows(t, handler, issue.Key); rows != 1 {
+		t.Fatalf("comments after rejected thread ids = %d, want the one posted before them", rows)
 	}
 }
 

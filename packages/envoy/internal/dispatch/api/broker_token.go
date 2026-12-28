@@ -37,22 +37,24 @@ func (s *server) decideBrokerToken(handler http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-func isDispatchJudge(r *http.Request) bool {
-	actor, ok := resolvedActor(r.Context())
-	return ok && actor.Kind == "session" && actor.Service != nil && *actor.Service == oauthwire.DispatchJudge
+func isDispatchJudge(actor model.Actor) bool {
+	return actor.Kind == "session" && actor.Service != nil && *actor.Service == oauthwire.DispatchJudge
 }
 
-func servesDispatchJudge(r *http.Request, name string) bool {
-	credential := resolvedCredential(r.Context())
-	if r.Method != http.MethodGet || credential == nil || !credential.ReadOnly ||
-		credential.ProjectScope != ciphertoken.ProjectScopeNone || len(credential.Projects) != 0 {
+func hasDispatchJudgeShape(credential *model.Credential) bool {
+	return credential != nil && credential.ReadOnly &&
+		credential.ProjectScope == ciphertoken.ProjectScopeNone && len(credential.Projects) == 0
+}
+
+func servesDispatchJudge(name, method string, path pathValues) bool {
+	if method != http.MethodGet {
 		return false
 	}
 	switch name {
 	case "GET /api/v1/issues/{key}", "GET /api/v1/asks/{id}":
 		return true
 	case "GET /api/v1/issues/{key}/artifacts/{slug}/text":
-		return r.PathValue("slug") == "spec"
+		return path.PathValue("slug") == "spec"
 	default:
 		return false
 	}

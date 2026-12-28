@@ -287,8 +287,8 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 	}
 
 	var checkRepo *string
-	if input.CarriedFrom == nil && s.deps.resultsGitHub() != nil {
-		checkRepo = checkIssueRepository(r.Context(), pool, check.IssueKey).repo
+	if input.CarriedFrom == nil {
+		checkRepo = s.resultCheckRepository(r.Context(), pool, check.IssueKey)
 	}
 	request := resultRequest{
 		issueKey: issueKey, input: input, callerProject: callerProject, actor: actor, check: check,
@@ -319,6 +319,13 @@ func (s *server) resolveResultRequestCommit(ctx context.Context, request *result
 		}
 	}
 	return resolved, err
+}
+
+func (s *server) resultCheckRepository(ctx context.Context, q queryer, checkIssue string) *string {
+	if s.deps.resultsGitHub() == nil {
+		return nil
+	}
+	return checkIssueRepository(ctx, q, checkIssue).repo
 }
 
 // refuseUncoveredCheck asks, for a result on a check of the issue checkIssue, whether the
@@ -532,9 +539,8 @@ func (s *server) recordResultUnderOwnerLocks(
 	if err != nil {
 		return recordedCheckResult{}, err
 	}
-	if (!recordingOpen || !checkOpen) && resolved.Attributes.When != checkWhenAfterMerge && resolved.Attributes.When != checkWhenDefaultBranch {
-		return recordedCheckResult{}, errorf(apicode.IssueClosed,
-			"issue is closed: only a result for a check whose when is after_merge or default_branch is recorded there, and %s is %s", check.BlockID, resolved.Attributes.When)
+	if err := refuseResultOnClosedIssue(recordingOpen, checkOpen, check.BlockID, resolved.Attributes.When); err != nil {
+		return recordedCheckResult{}, err
 	}
 	if err := refuseMissingNegativeControl(check.BlockID, input); err != nil {
 		return recordedCheckResult{}, err
@@ -871,9 +877,17 @@ func (input checkResultInput) refusal() error {
 	return nil
 }
 
-func issuesOpenForResult(ctx context.Context, tx pgx.Tx, issueKey, checkIssueKey string) (bool, bool, error) {
+func refuseResultOnClosedIssue(recordingOpen, checkOpen bool, blockID, when string) error {
+	if (!recordingOpen || !checkOpen) && when != checkWhenAfterMerge && when != checkWhenDefaultBranch {
+		return errorf(apicode.IssueClosed,
+			"issue is closed: only a result for a check whose when is after_merge or default_branch is recorded there, and %s is %s", blockID, when)
+	}
+	return nil
+}
+
+func issuesOpenForResult(ctx context.Context, q queryer, issueKey, checkIssueKey string) (bool, bool, error) {
 	open := map[string]bool{}
-	rows, err := tx.Query(ctx, `select key, closed_at is null from issues where key = any($1)`,
+	rows, err := q.Query(ctx, `select key, closed_at is null from issues where key = any($1)`,
 		[]string{issueKey, checkIssueKey})
 	if err != nil {
 		return false, false, fmt.Errorf("read whether %s and %s are open: %w", issueKey, checkIssueKey, err)

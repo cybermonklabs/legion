@@ -219,6 +219,7 @@ type routeRow struct {
 	PrivacyStoresReach      bool
 	SessionPath             string
 	IDs                     *idRoute
+	HidesRow                func(id string) error
 	Read                    readEntry
 	// the limited-token gate (refuseLimitedToken) lets a results-only, an approve-only, a read-only
 	CallerIntrospection bool
@@ -271,6 +272,7 @@ type apiRoute struct {
 	ApproveApprovalAsks bool
 	Delegation          delegationWrite
 	DelegationState     string
+	TestHook            bool
 	storesNothing       bool
 	columns             bool
 }
@@ -303,7 +305,7 @@ func v1Route(s *server, declaration routeDecl, replays map[string]keyedRoute) ap
 		Description: declaration.Description, Handler: s.bound(declaration.Handler),
 		Scope: declaration.WriteClass, WritesContent: declaration.WritesContent, Shape: declaration.Shape,
 		IDs: declaration.ID, Read: declaration.Read, CreatesCredential: declaration.CreatesCredential,
-		VariesOnAsks: declaration.VariesOnAsks, DeploysScope: declaration.DeploysScope,
+		VariesOnAsks: declaration.VariesOnAsks, HidesRow: declaration.HidesRow, DeploysScope: declaration.DeploysScope,
 	}
 	name := row.Method + " " + row.Pattern
 	row.ProjectOf = projectPathOf(row.Pattern)
@@ -357,6 +359,7 @@ func mountRow(row routeRow) []apiRoute {
 
 func testHookRoutes(s *server, hook routeDecl) []apiRoute {
 	atV1 := v1Route(s, hook, nil)
+	atV1.TestHook = true
 	atV2 := atV1
 	atV2.Pattern = testHookV2Pattern(hook.Pattern)
 	atV2.Version = apiV2

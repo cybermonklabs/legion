@@ -28,11 +28,14 @@ func (s *server) restoreArtifact(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	s.writeHandlerError(w, r, restoreRefusal(artifact))
+}
+
+func restoreRefusal(artifact model.Artifact) error {
 	if refusal := deletedNotDocumentRefusal(artifact); refusal != nil {
-		s.writeHandlerError(w, r, refusal)
-		return
+		return refusal
 	}
-	s.writeHandlerError(w, r, restoreNotAvailable(artifact))
+	return restoreNotAvailable(artifact)
 }
 
 func (s *server) beginRemovalWrite(w http.ResponseWriter, r *http.Request) (pgx.Tx, model.Artifact, bool, bool) {
@@ -249,11 +252,11 @@ func artifactRowIsUntouched(artifact model.Artifact) error {
 	return nil
 }
 
-func artifactIsUntouched(ctx context.Context, tx pgx.Tx, artifact model.Artifact) error {
+func artifactIsUntouched(ctx context.Context, q queryer, artifact model.Artifact) error {
 	var versionCount int
 	var madeWithContent, writtenSince bool
 	var settledThrough int64
-	if err := tx.QueryRow(ctx, `
+	if err := q.QueryRow(ctx, `
 		select count(*)::int,
 		       coalesce(bool_or(v.number = 1 and coalesce(`+versions.DocumentSizeOf("v")+`, 0) > 0), false),
 		       coalesce(bool_or(v.number <> 1 and coalesce(`+versions.DocumentSizeOf("v")+`, 0) > 0), false),
@@ -274,7 +277,7 @@ func artifactIsUntouched(ctx context.Context, tx pgx.Tx, artifact model.Artifact
 		return artifactNotUntouched(artifact, "it holds no version at all")
 	}
 	var unsettled bool
-	if err := tx.QueryRow(ctx, `
+	if err := q.QueryRow(ctx, `
 		select exists(select 1 from doc_updates where artifact_id = $1 and version > $2)
 	`, artifact.ID, settledThrough).Scan(&unsettled); err != nil {
 		return fmt.Errorf("read the unsettled edits of %s: %w", artifact.ID, err)
@@ -285,7 +288,7 @@ func artifactIsUntouched(ctx context.Context, tx pgx.Tx, artifact model.Artifact
 	var points struct {
 		comment, ask, approval, review, result, read bool
 	}
-	if err := tx.QueryRow(ctx, `
+	if err := q.QueryRow(ctx, `
 		select exists(select 1 from comments c
 		              where c.artifact_id = $1 or c.anchor->>'artifact_id' = $2),
 		       exists(select 1 from asks k where k.kind <> 'approval'
@@ -315,7 +318,7 @@ func artifactIsUntouched(ctx context.Context, tx pgx.Tx, artifact model.Artifact
 	case points.read:
 		return artifactNotUntouched(artifact, "a person has read it")
 	}
-	cited, err := refs.DocumentIsCited(ctx, tx, artifact.ID, artifact.RefKey)
+	cited, err := refs.DocumentIsCited(ctx, q, artifact.ID, artifact.RefKey)
 	if err != nil {
 		return err
 	}

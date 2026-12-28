@@ -331,18 +331,18 @@ func sameProjectAncestorsTerm(parent, project string) string {
 		select coalesce(array_agg(key order by depth), '{}') from chain)`
 }
 
-func validateIssueParent(ctx context.Context, tx pgx.Tx, key, caller, parent string) error {
+func validateIssueParent(ctx context.Context, q queryer, key, caller, parent string) error {
 	if parent == key {
 		return errorf(apicode.ParentInput, "an issue cannot be its own parent")
 	}
-	parentProject, parentPrivate, err := issueProject(ctx, tx, parent)
+	parentProject, parentPrivate, err := issueProject(ctx, q, parent)
 	if err != nil {
 		return err
 	}
 	if parentProject == "" || (caller != "" && !access.CredentialCovers(listedCredential(ctx, caller), parentProject, parentPrivate)) {
 		return parentNotFound(parent)
 	}
-	above, err := refs.IssueAncestors(ctx, tx, parent)
+	above, err := refs.IssueAncestors(ctx, q, parent)
 	if err != nil {
 		return err
 	}
@@ -353,13 +353,13 @@ func validateIssueParent(ctx context.Context, tx pgx.Tx, key, caller, parent str
 			return errorf(apicode.ParentCycle, "would create a cycle: %s", path)
 		}
 	}
-	return refuseParentTooDeep(ctx, tx, key, parent)
+	return refuseParentTooDeep(ctx, q, key, parent)
 }
 
 // refuseParentTooDeep refuses a parent link that would put an issue, or the deepest issue under
-func refuseParentTooDeep(ctx context.Context, tx pgx.Tx, child, parent string) error {
+func refuseParentTooDeep(ctx context.Context, q queryer, child, parent string) error {
 	var above, below int
-	if err := tx.QueryRow(ctx, `
+	if err := q.QueryRow(ctx, `
 		with recursive up as (
 			select parent_key, 1 as depth from issues where key = $1
 			union all
@@ -430,8 +430,8 @@ func (e openForeignChildrenError) body(code string) foreignChildOpenError {
 }
 
 // refuseOpenForeignChildren refuses an acceptance write - a status of retro or done that carries
-func refuseOpenForeignChildren(ctx context.Context, tx pgx.Tx, key, project, caller string) error {
-	rows, err := tx.Query(ctx, `
+func refuseOpenForeignChildren(ctx context.Context, q queryer, key, project, caller string) error {
+	rows, err := q.Query(ctx, `
 		select i.key, i.project_key, i.status, p.visibility = 'private'
 		from issues i
 		join projects p on p.key = i.project_key
@@ -499,13 +499,13 @@ func writeBlockedBy(ctx context.Context, tx pgx.Tx, issue, project, caller strin
 }
 
 // refuseBlockedByTargets refuses waits' targets, keys a write links issue to, where one is issue
-func refuseBlockedByTargets(ctx context.Context, tx pgx.Tx, issue, project, caller string, waits issueWaitsInput) error {
+func refuseBlockedByTargets(ctx context.Context, q queryer, issue, project, caller string, waits issueWaitsInput) error {
 	targets := waits.targets
 	if slices.Contains(targets, issue) {
 		return waits.selfRefused(issue)
 	}
 	for _, target := range targets {
-		targetProject, targetPrivate, err := issueProject(ctx, tx, target)
+		targetProject, targetPrivate, err := issueProject(ctx, q, target)
 		if err != nil {
 			return err
 		}
@@ -520,12 +520,12 @@ func refuseBlockedByTargets(ctx context.Context, tx pgx.Tx, issue, project, call
 	return nil
 }
 
-func assertBlockersLeaveNoWaitPath(ctx context.Context, tx pgx.Tx, issue string, targets []string) error {
+func assertBlockersLeaveNoWaitPath(ctx context.Context, q queryer, issue string, targets []string) error {
 	from := make([]waitNode, len(targets))
 	for index, target := range targets {
 		from[index] = waitNode{key: target, done: true}
 	}
-	return assertNoWaitPath(ctx, tx, from, waitNode{key: issue})
+	return assertNoWaitPath(ctx, q, from, waitNode{key: issue})
 }
 
 type issueNeedsChange struct {
@@ -580,7 +580,7 @@ func writeNeedsChange(ctx context.Context, tx pgx.Tx, issue, project, caller str
 	return err
 }
 
-func assertNoWaitPath(ctx context.Context, tx pgx.Tx, from []waitNode, goal waitNode) error {
+func assertNoWaitPath(ctx context.Context, q queryer, from []waitNode, goal waitNode) error {
 	seen := map[waitNode]bool{}
 	frontier := from
 	for depth := 0; len(frontier) > 0; depth++ {
@@ -608,7 +608,7 @@ func assertNoWaitPath(ctx context.Context, tx pgx.Tx, from []waitNode, goal wait
 				}
 			}
 		}
-		rows, err := tx.Query(ctx, `
+		rows, err := q.Query(ctx, `
 			select parent_key, false from issues where key = any($1) and parent_key is not null
 			union
 			select target_key, true from issue_links where issue_key = any($1) and kind = 'blocked_by'

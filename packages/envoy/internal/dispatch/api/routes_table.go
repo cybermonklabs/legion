@@ -130,6 +130,8 @@ type routeDecl struct {
 
 	ID *idRoute
 
+	HidesRow func(id string) error
+
 	ResolvesQueryIDPrefix bool
 
 	Read readEntry
@@ -358,7 +360,9 @@ func threadPageDescription(entries, filters string) string {
 
 func (s *server) routes() []apiRoute {
 	replays := s.keyedReplays()
-	declared := slices.SortedFunc(slices.Values(routeRegistry), byPatternThenMethod)
+	declared := slices.DeleteFunc(slices.SortedFunc(slices.Values(routeRegistry), byPatternThenMethod), func(declaration routeDecl) bool {
+		return declaration.TestHook && !s.deps.TestHooksEnabled
+	})
 	rows := s.routeRows()
 	size := 2 * len(rows)
 	for index := range declared {

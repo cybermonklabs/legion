@@ -3,11 +3,11 @@ package api
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"slices"
 	"strings"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
@@ -52,7 +52,7 @@ func (s *server) callerSession(r *http.Request) (string, bool, error) {
 	return actor.ID, true, nil
 }
 
-type projectResolver func(ctx context.Context, q queryer, r *http.Request) (project string, private bool, err error)
+type projectResolver func(ctx context.Context, q queryer, path pathValues) (project string, private bool, err error)
 
 func (s *server) resolverOf(of projectPath) (projectResolver, bool) {
 	switch of {
@@ -83,23 +83,41 @@ func projectPathOf(pattern string) projectPath {
 			break
 		}
 	}
-	switch {
-	case addresses(pattern, "/issues/{key}"):
-		return projectPathIssue
-	case addresses(pattern, "/projects/{key}"):
-		return projectPathProject
-	case addresses(pattern, "/artifacts/{id}"):
-		return projectPathArtifact
-	case addresses(pattern, "/asks/{id}"):
-		return projectPathAsk
-	case addresses(pattern, "/comments/{id}"):
-		return projectPathComment
-	case addresses(pattern, "/messages/{id}"):
-		return projectPathMessage
-	case addresses(pattern, "/results/{id}"):
-		return projectPathResult
-	case pattern == "/agents/{session_id}/artifacts":
+	if !strings.HasPrefix(pattern, "/") {
+		return projectPathNone
+	}
+	if pattern == "/agents/{session_id}/artifacts" {
 		return projectPathSession
+	}
+	collection, rest, _ := strings.Cut(strings.TrimPrefix(pattern, "/"), "/")
+	wildcard, _, _ := strings.Cut(rest, "/")
+	of := pathObjectOf(collection, wildcard)
+	if of == projectPathSession {
+		return projectPathNone
+	}
+	return of
+}
+
+func pathObjectOf(collection, wildcard string) projectPath {
+	switch {
+	case collection == "issues" && wildcard == "{key}":
+		return projectPathIssue
+	case collection == "projects" && wildcard == "{key}":
+		return projectPathProject
+	case collection == "agents" && wildcard == "{session_id}":
+		return projectPathSession
+	case wildcard != "{id}":
+		return projectPathNone
+	case collection == "artifacts":
+		return projectPathArtifact
+	case collection == "asks":
+		return projectPathAsk
+	case collection == "comments":
+		return projectPathComment
+	case collection == "messages":
+		return projectPathMessage
+	case collection == "results":
+		return projectPathResult
 	}
 	return projectPathNone
 }
@@ -115,8 +133,8 @@ func addresses(pattern, prefix string) bool {
 	return pattern == prefix || strings.HasPrefix(pattern, prefix+"/")
 }
 
-func (s *server) projectOfIssue(ctx context.Context, q queryer, r *http.Request) (string, bool, error) {
-	return issueProject(ctx, q, r.PathValue("key"))
+func (s *server) projectOfIssue(ctx context.Context, q queryer, path pathValues) (string, bool, error) {
+	return issueProject(ctx, q, path.PathValue("key"))
 }
 
 func issueProject(ctx context.Context, q queryer, key string) (project string, private bool, err error) {
@@ -128,12 +146,12 @@ func issueProject(ctx context.Context, q queryer, key string) (project string, p
 	`, key))
 }
 
-func (s *server) projectOfProject(ctx context.Context, q queryer, r *http.Request) (string, bool, error) {
-	return scanProjectKey(q.QueryRow(ctx, `select key, visibility = 'private' from public.projects where key = $1`, r.PathValue("key")))
+func (s *server) projectOfProject(ctx context.Context, q queryer, path pathValues) (string, bool, error) {
+	return scanProjectKey(q.QueryRow(ctx, `select key, visibility = 'private' from public.projects where key = $1`, path.PathValue("key")))
 }
 
-func (s *server) projectOfArtifact(ctx context.Context, q queryer, r *http.Request) (string, bool, error) {
-	return artifactProject(ctx, q, r.PathValue("id"))
+func (s *server) projectOfArtifact(ctx context.Context, q queryer, path pathValues) (string, bool, error) {
+	return artifactProject(ctx, q, path.PathValue("id"))
 }
 
 func artifactProject(ctx context.Context, q queryer, id string) (string, bool, error) {
@@ -172,18 +190,30 @@ func postgresUUID(value string) (string, bool) {
 	return string(digits[:8]) + "-" + string(digits[8:12]) + "-" + string(digits[12:16]) + "-" + string(digits[16:20]) + "-" + string(digits[20:]), true
 }
 
-func (s *server) projectOfMarkedDocument(ctx context.Context, q queryer, r *http.Request) (string, bool, error) {
-	if r.PathValue("kind") != "document" {
-		return "", false, nil
-	}
-	return artifactProject(ctx, q, r.PathValue("id"))
+// isRowID says that value is an id in a spelling that a query may take as it stands. uuid.Parse
+// also takes a URN and any two characters around an id, and PostgreSQL refuses both.
+func isRowID(value string) bool {
+	_, err := uuid.Parse(value)
+	_, stored := postgresUUID(value)
+	return err == nil && stored
 }
 
-func (s *server) projectOfAsk(ctx context.Context, q queryer, r *http.Request) (string, bool, error) {
-	return askProject(ctx, q, r.PathValue("id"))
+func (s *server) projectOfMarkedDocument(ctx context.Context, q queryer, path pathValues) (string, bool, error) {
+	if path.PathValue("kind") != "document" {
+		return "", false, nil
+	}
+	return artifactProject(ctx, q, path.PathValue("id"))
+}
+
+func (s *server) projectOfAsk(ctx context.Context, q queryer, path pathValues) (string, bool, error) {
+	return askProject(ctx, q, path.PathValue("id"))
 }
 
 func askProject(ctx context.Context, q queryer, id string) (string, bool, error) {
+	id, ok := postgresUUID(id)
+	if !ok {
+		return "", false, nil
+	}
 	return scanProjectKey(q.QueryRow(ctx, `
 		select coalesce(i.project_key, ar.project_key, ''), coalesce(p.visibility = 'private', false)
 		from asks a`+inboxsql.AskedOfPersonJoins+`
@@ -191,11 +221,15 @@ func askProject(ctx context.Context, q queryer, id string) (string, bool, error)
 	`, id))
 }
 
-func (s *server) projectOfComment(ctx context.Context, q queryer, r *http.Request) (string, bool, error) {
-	return commentProject(ctx, q, r.PathValue("id"))
+func (s *server) projectOfComment(ctx context.Context, q queryer, path pathValues) (string, bool, error) {
+	return commentProject(ctx, q, path.PathValue("id"))
 }
 
 func commentProject(ctx context.Context, q queryer, id string) (string, bool, error) {
+	id, ok := postgresUUID(id)
+	if !ok {
+		return "", false, nil
+	}
 	return scanProjectKey(q.QueryRow(ctx, `
 		select coalesce(i.project_key, ar.project_key, ''), coalesce(p.visibility = 'private', false)
 		from comments c
@@ -205,11 +239,15 @@ func commentProject(ctx context.Context, q queryer, id string) (string, bool, er
 	`, id))
 }
 
-func (s *server) projectOfMessage(ctx context.Context, q queryer, r *http.Request) (string, bool, error) {
-	return messageProject(ctx, q, r.PathValue("id"))
+func (s *server) projectOfMessage(ctx context.Context, q queryer, path pathValues) (string, bool, error) {
+	return messageProject(ctx, q, path.PathValue("id"))
 }
 
 func messageProject(ctx context.Context, q queryer, id string) (string, bool, error) {
+	id, ok := postgresUUID(id)
+	if !ok {
+		return "", false, nil
+	}
 	return scanProjectKey(q.QueryRow(ctx, `
 		select coalesce(i.project_key, ''), coalesce(p.visibility = 'private', false)
 		from messages m
@@ -219,14 +257,18 @@ func messageProject(ctx context.Context, q queryer, id string) (string, bool, er
 	`, id))
 }
 
-func (s *server) projectOfCheckResult(ctx context.Context, q queryer, r *http.Request) (string, bool, error) {
+func (s *server) projectOfCheckResult(ctx context.Context, q queryer, path pathValues) (string, bool, error) {
+	id, ok := postgresUUID(path.PathValue("id"))
+	if !ok {
+		return "", false, nil
+	}
 	return scanProjectKey(q.QueryRow(ctx, `
 		select coalesce(i.project_key, ''), coalesce(p.visibility = 'private', false)
 		from check_results c
 		left join issues i on i.key = c.issue_key
 		left join projects p on p.key = i.project_key
 		where c.id = $1
-	`, r.PathValue("id")))
+	`, id))
 }
 
 func checkIssueProject(ctx context.Context, q queryer, caller, checkIssue string) (string, bool, error) {
@@ -270,91 +312,106 @@ func unaddressed(err error) bool {
 }
 
 func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
-	switch route.Scope {
-	case scopeProject:
-		resolve, addressed := s.resolverOf(route.ProjectOf)
-		second := s.secondProjectResolverFor(route)
-		namesDocumentByID := readsDocumentByID(route, documentRowOf(route))
-		if !addressed {
-			return func(w http.ResponseWriter, r *http.Request) {
-				covers, scoped, err := s.callerProject(r)
-				if err != nil {
-					s.writeHandlerError(w, r, err)
-					return
-				}
-				if !scoped {
-					handler(w, r)
-					return
-				}
-				s.writeHandlerError(w, r, projectScopeRefusal(r, route, covers))
-			}
-		}
-		return func(w http.ResponseWriter, r *http.Request) {
-			caller, broker, err := s.brokerCredentialActor(r)
-			if err != nil {
-				s.writeHandlerError(w, r, err)
-				return
-			}
-			if !broker || caller.Project == nil || *caller.Project == "" {
-				handler(w, r)
-				return
-			}
-			covers := *caller.Project
-			r = requestWithViewer(r, caller)
-			viewer, err := s.requestViewer(r.Context())
-			if err != nil {
-				s.writeHandlerError(w, r, err)
-				return
-			}
-			resultsOnly := caller.Credential != nil && caller.Credential.ResultsOnly
-			delegated := caller.Credential != nil && caller.Credential.Delegated && !route.DelegationRead
-			credential := access.Credential{Listed: []string{covers}, Restricted: resultsOnly || viewer.Restricted || delegated || route.OwnProjectOnly}
-			belongsTo, private, err := resolve(r.Context(), s.deps.Store.Pool, r)
-			if err != nil {
-				s.writeHandlerError(w, r, err)
-				return
-			}
-			// (withinSeenTarget). The check does not hide which ids exist, and it does not claim
-			if belongsTo == "" || hidesPathTarget(r) || !access.CredentialCovers(credential, belongsTo, private) {
-				s.writeHandlerError(w, r, projectScopeRefusal(r, route, covers))
-				return
-			}
-			if namesDocumentByID && private && !viewerReads(viewer, belongsTo) {
-				s.writeHandlerError(w, r, projectScopeRefusal(r, route, covers))
-				return
-			}
-			if second != nil {
-				checkProject, checkPrivate, err := second(r.Context(), s.deps.Store.Pool, r)
-				if err != nil {
-					s.writeHandlerError(w, r, err)
-					return
-				}
-				if checkProject == "" || !access.CredentialCovers(credential, checkProject, checkPrivate) {
-					s.writeHandlerError(w, r, projectScopeRefusal(r, route, covers))
-					return
-				}
-			}
-			handler(w, r)
-		}
-	case scopeDeployment:
-		return func(w http.ResponseWriter, r *http.Request) {
-			covers, scoped, err := s.callerProject(r)
-			if err != nil {
-				s.writeHandlerError(w, r, err)
-				return
-			}
-			if !scoped {
-				handler(w, r)
-				return
-			}
-			writeError(w, r, apicode.ProjectScopeDeployment, fmt.Sprintf(
-				"this request's credential names project %s, and %s %s belongs to the deployment rather than to a project",
-				covers, route.Method, route.Pattern))
-		}
-	default:
+	if route.Scope != scopeProject && route.Scope != scopeDeployment {
 		return handler
 	}
+	mounted := route
+	return func(w http.ResponseWriter, r *http.Request) {
+		caller, broker, err := s.brokerCredentialActor(r)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if !broker || caller.Project == nil || *caller.Project == "" {
+			handler(w, r)
+			return
+		}
+		var q queryer
+		if s.deps.Store != nil {
+			q = s.deps.Store.Pool
+		}
+		viewed := r
+		if err := s.projectScopeRefusal(r.Context(), q, *caller.Project, caller.Credential, func(context.Context) (model.Viewer, error) {
+			viewed = requestWithViewer(viewed, caller)
+			return s.requestViewer(viewed.Context())
+		}, &mounted, r); err != nil {
+			s.writeHandlerError(w, viewed, err)
+			return
+		}
+		handler(w, viewed)
+	}
 }
+
+func (s *server) projectScopeRefusal(
+	ctx context.Context,
+	q queryer,
+	callerProject string,
+	token *model.Credential,
+	viewer func(context.Context) (model.Viewer, error),
+	route *apiRoute,
+	path pathValues,
+) error {
+	if callerProject == "" {
+		return nil
+	}
+	switch route.Scope {
+	case scopeProject:
+	case scopeDeployment:
+		return errorf(apicode.ProjectScopeDeployment,
+			"this request's credential names project %s, and %s %s belongs to the deployment rather than to a project",
+			callerProject, route.Method, route.Pattern)
+	default:
+		return nil
+	}
+	delegatedWrite := token != nil && token.Delegated && !route.DelegationRead
+	resolve, addressed := s.resolverOf(route.ProjectOf)
+	if !addressed {
+		return outsideScopeRefusal(callerProject, delegatedWrite)
+	}
+	reads, err := viewer(ctx)
+	if err != nil {
+		return err
+	}
+	credential := access.Credential{Listed: []string{callerProject}, Restricted: (token != nil && token.ResultsOnly) || reads.Restricted || delegatedWrite || route.OwnProjectOnly}
+	belongsTo, private, err := resolve(ctx, q, path)
+	if err != nil {
+		return err
+	}
+	// (withinSeenTarget). The check does not hide which ids exist, and it does not claim
+	if belongsTo == "" || hidesPathTarget(ctx, path) || !access.CredentialCovers(credential, belongsTo, private) {
+		return outsideScopeRefusal(callerProject, delegatedWrite)
+	}
+	if private && readsDocumentByID(*route, documentRowOf(*route)) && !viewerReads(reads, belongsTo) {
+		return outsideScopeRefusal(callerProject, delegatedWrite)
+	}
+	checkProject := ""
+	if second := s.secondProjectResolverFor(*route); second != nil {
+		var checkPrivate bool
+		checkProject, checkPrivate, err = second(ctx, q, path)
+		if err != nil {
+			return err
+		}
+		if checkProject == "" || !access.CredentialCovers(credential, checkProject, checkPrivate) {
+			return outsideScopeRefusal(callerProject, delegatedWrite)
+		}
+	}
+	if route.HidesRow != nil {
+		if route.ProjectOf == projectPathResult {
+			found, sees, err := readSightRow(ctx, q, route.ProjectOf, path, reads)
+			if err != nil {
+				return err
+			}
+			if !found || !sees {
+				return outsideScopeRefusal(callerProject, delegatedWrite)
+			}
+		} else if !viewerReads(reads, belongsTo) {
+			return outsideScopeRefusal(callerProject, delegatedWrite)
+		}
+	}
+	return nil
+}
+
+func missingRowV1(string) error { return pgx.ErrNoRows }
 
 // name and an invented one would say something about what exists. withinProjectScope answers it
 // (refuseRetractionOfUncoveredCheck), and planStatusChangeUnderLocks answers it for a named issue
@@ -365,18 +422,24 @@ func outsideProjectScopeError(covers string) *apiError {
 }
 
 func (s *server) refusesSessionOtherThanProved(w http.ResponseWriter, r *http.Request, method, pattern, addressed string) bool {
-	proved, provedOne, err := s.callerSession(r)
+	proved, _, err := s.callerSession(r)
+	if err == nil {
+		err = otherSessionRefusal(proved, method, pattern, addressed)
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return true
 	}
-	if !provedOne || addressed == proved {
-		return false
+	return false
+}
+
+func otherSessionRefusal(provedSession, method, pattern, addressed string) error {
+	if provedSession == "" || addressed == provedSession {
+		return nil
 	}
-	writeError(w, r, apicode.SessionScope, fmt.Sprintf(
+	return errorf(apicode.SessionScope,
 		"this request's credential acts for a session of its own. %s %s writes into session %s. GET /api/v1/whoami names the credential's session",
-		method, pattern, addressed))
-	return true
+		method, pattern, addressed)
 }
 
 func addressesOneSession(route apiRoute) bool {
@@ -390,35 +453,38 @@ func (s *server) writeNeedsASignedInPerson(route apiRoute, handler http.HandlerF
 		if !ok {
 			return
 		}
-		if !deploysScope && caller.Credential != nil && caller.Credential.DeploysOnly {
-			writeError(w, r, apicode.DeploysOnlyToken, s.deploysRefusal)
+		if err := deploysScopeRefusal(caller.Credential, deploysScope, s.deploysRefusal); err != nil {
+			s.writeHandlerError(w, r, err)
 			return
 		}
-		service, required, err := s.signInRequired(r)
+		actor, broker, err := s.brokerCredentialActor(r)
+		if err == nil {
+			err = signInRefusal(actor, broker)
+		}
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		if !required {
-			handler(w, r)
-			return
-		}
-		writeError(w, r, apicode.SignInRequired, fmt.Sprintf(
-			"this request's credential acts for service %s and no person, so there is nobody to "+
-				"record this write under; run `agent-secrets login` on this machine and try again",
-			service))
+		handler(w, r)
 	}
 }
 
 func (s *server) signInRequired(r *http.Request) (string, bool, error) {
 	actor, broker, err := s.brokerCredentialActor(r)
-	if err != nil {
+	if err != nil || signInRefusal(actor, broker) == nil {
 		return "", false, err
 	}
-	if !broker || actor.Owner != nil || actor.Service == nil || writesAsItsService(actor.Credential) || (actor.Credential != nil && actor.Credential.ReadOnly) {
-		return "", false, nil
-	}
 	return *actor.Service, true, nil
+}
+
+func signInRefusal(actor model.Actor, broker bool) error {
+	if !broker || actor.Owner != nil || actor.Service == nil || writesAsItsService(actor.Credential) || (actor.Credential != nil && actor.Credential.ReadOnly) {
+		return nil
+	}
+	return errorf(apicode.SignInRequired,
+		"this request's credential acts for service %s and no person, so there is nobody to "+
+			"record this write under; run `agent-secrets login` on this machine and try again",
+		*actor.Service)
 }
 
 var writingServiceScopes = []string{ciphertoken.ProjectScopeNamed, ciphertoken.ProjectScopePublic, ciphertoken.ProjectScopeDeploys}

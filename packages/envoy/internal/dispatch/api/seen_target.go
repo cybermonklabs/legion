@@ -51,27 +51,27 @@ func (s *server) withinSeenTarget(route apiRoute, handler http.HandlerFunc) http
 }
 
 var (
-	seenAskStatement    = `select ` + access.ItemOwnerClause("a.issue_key", "a.artifact_id", "$2") + ` from public.asks a where a.id = $1`
+	seenAskStatement    = `select ` + access.ItemOwnerClause("a.issue_key", "coalesce(a.artifact_id, a.block_artifact_id)", "$2") + ` from public.asks a where a.id = $1`
 	seenIssueStatement  = `select ` + access.IssueProjectClause("i.key", "$2") + ` from public.issues i where i.key = $1`
 	unseenAsksStatement = `select a.id::text from public.asks a where a.id = any($1::uuid[]) and not ` +
-		access.ItemOwnerClause("a.issue_key", "a.artifact_id", "$2")
+		access.ItemOwnerClause("a.issue_key", "coalesce(a.artifact_id, a.block_artifact_id)", "$2")
 )
 
-type seenResolver func(ctx context.Context, q queryer, r *http.Request, viewer model.Viewer) (found, sees bool, err error)
+type seenResolver func(ctx context.Context, q queryer, path pathValues, viewer model.Viewer) (found, sees bool, err error)
 
-func seenAsk(ctx context.Context, q queryer, r *http.Request, viewer model.Viewer) (bool, bool, error) {
-	return readAskSeen(ctx, q, r.PathValue("id"), viewer)
+func seenAsk(ctx context.Context, q queryer, path pathValues, viewer model.Viewer) (bool, bool, error) {
+	return readAskSeen(ctx, q, path.PathValue("id"), viewer)
 }
 
-func seenMarkedAsk(ctx context.Context, q queryer, r *http.Request, viewer model.Viewer) (bool, bool, error) {
-	if kind := r.PathValue("kind"); kind != "ask" && kind != "thread" {
+func seenMarkedAsk(ctx context.Context, q queryer, path pathValues, viewer model.Viewer) (bool, bool, error) {
+	if kind := path.PathValue("kind"); kind != "ask" && kind != "thread" {
 		return false, false, nil
 	}
-	return seenAsk(ctx, q, r, viewer)
+	return seenAsk(ctx, q, path, viewer)
 }
 
-func seenIssue(ctx context.Context, q queryer, r *http.Request, viewer model.Viewer) (bool, bool, error) {
-	return scanSeen(q.QueryRow(ctx, seenIssueStatement, r.PathValue("key"), access.VisibilityArgument(viewer)), "the issue "+r.PathValue("key"))
+func seenIssue(ctx context.Context, q queryer, path pathValues, viewer model.Viewer) (bool, bool, error) {
+	return scanSeen(q.QueryRow(ctx, seenIssueStatement, path.PathValue("key"), access.VisibilityArgument(viewer)), "the issue "+path.PathValue("key"))
 }
 
 func readAskSeen(ctx context.Context, q queryer, id string, viewer model.Viewer) (bool, bool, error) {
@@ -221,6 +221,6 @@ func hidesIssue(ctx context.Context, key string) bool {
 }
 
 // (withinSeenTarget).
-func hidesPathTarget(r *http.Request) bool {
-	return hidesID(r.Context(), r.PathValue("id")) || hidesIssue(r.Context(), r.PathValue("key"))
+func hidesPathTarget(ctx context.Context, path pathValues) bool {
+	return hidesID(ctx, path.PathValue("id")) || hidesIssue(ctx, path.PathValue("key"))
 }

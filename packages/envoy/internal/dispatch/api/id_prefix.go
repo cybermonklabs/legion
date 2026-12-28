@@ -45,14 +45,18 @@ func (route apiRoute) answersAmbiguousID() bool {
 }
 
 func canonicalizeUUIDPath(r *http.Request, name string) {
-	value := r.PathValue(name)
-	parsed, err := uuid.Parse(value)
-	if err != nil {
-		return
-	}
-	if canonical := parsed.String(); canonical != value {
+	if canonical, respelled := canonicalUUIDSpelling(r.PathValue(name)); respelled {
 		r.SetPathValue(name, canonical)
 	}
+}
+
+func canonicalUUIDSpelling(value string) (string, bool) {
+	parsed, err := uuid.Parse(value)
+	if err != nil {
+		return value, false
+	}
+	canonical := parsed.String()
+	return canonical, canonical != value
 }
 
 func (s *server) resolveIDPrefixes(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
@@ -62,17 +66,7 @@ func (s *server) resolveIDPrefixes(route apiRoute, handler http.HandlerFunc) htt
 	entry := *route.IDs
 	return func(w http.ResponseWriter, r *http.Request) {
 		canonicalizeUUIDPath(r, "id")
-		var id, blockID string
-		if entry.Kind != "" {
-			if value := r.PathValue("id"); mentions.IsIDPrefix(value) {
-				id = value
-			}
-		}
-		if entry.Blocks {
-			if value := r.PathValue("block_id"); mentions.IsIDPrefix(value) {
-				blockID = value
-			}
-		}
+		id, blockID := shortIDs(entry, r)
 		if id == "" && blockID == "" {
 			handler(w, r)
 			return
@@ -86,35 +80,63 @@ func (s *server) resolveIDPrefixes(route apiRoute, handler http.HandlerFunc) htt
 			s.writeAuthenticationError(w, r, err)
 			return
 		}
-		who := actor.Recorded()
 		viewer := refs.Viewer{Human: human, Session: requestSession(r), Origins: s.deps.Origins, Projects: seen, Documents: true}
 		if !resolved || access.SeesEveryRow(seen) {
 			viewer.Projects = *model.ServerViewer
 		}
-		if id != "" {
-			scope := refs.Scope{}
-			if entry.WithinIssue {
-				scope.IssueKey = r.PathValue("key")
-			}
-			if !s.resolvePathValue(w, r, "id", entry.Kind, scope, id, who, viewer, itemNotFound(entry, id)) {
-				return
-			}
+		missing, err := s.resolveShortIDs(r.Context(), s.deps.Store.Pool, entry, r, r.SetPathValue, id, blockID, actor.Recorded(), viewer)
+		switch {
+		case err != nil:
+			s.writeHandlerError(w, r, err)
+		case missing != nil:
+			s.writeHandlerError(w, r, missing)
+		default:
+			handler(w, r)
 		}
-		if blockID != "" {
-			document, err := s.documentRefKey(r.Context(), r.PathValue("id"), viewer.Projects)
-			if err != nil {
-				s.writeHandlerError(w, r, err)
-				return
-			}
-			if document != "" {
-				scope := refs.Scope{Document: document}
-				if !s.resolvePathValue(w, r, "block_id", "block", scope, blockID, who, viewer, prefixNotFound{code: entry.BlockNotFound}) {
-					return
-				}
-			}
-		}
-		handler(w, r)
 	}
+}
+
+func shortIDs(entry idRoute, path pathValues) (id, blockID string) {
+	if entry.Kind != "" {
+		if value := path.PathValue("id"); mentions.IsIDPrefix(value) {
+			id = value
+		}
+	}
+	if entry.Blocks {
+		if value := path.PathValue("block_id"); mentions.IsIDPrefix(value) {
+			blockID = value
+		}
+	}
+	return id, blockID
+}
+
+func (s *server) resolveShortIDs(
+	ctx context.Context,
+	q queryer,
+	entry idRoute,
+	path pathValues,
+	set func(name, value string),
+	id, blockID string,
+	who model.Actor,
+	viewer refs.Viewer,
+) (*apiError, error) {
+	if id != "" {
+		scope := refs.Scope{}
+		if entry.WithinIssue {
+			scope.IssueKey = path.PathValue("key")
+		}
+		if missing, err := s.resolvePathValue(ctx, q, set, "id", entry.Kind, scope, id, who, viewer, itemNotFound(entry, id)); err != nil || missing != nil {
+			return missing, err
+		}
+	}
+	if blockID == "" {
+		return nil, nil
+	}
+	document, err := documentRefKey(ctx, q, path.PathValue("id"), viewer.Projects)
+	if err != nil || document == "" {
+		return nil, err
+	}
+	return s.resolvePathValue(ctx, q, set, "block_id", "block", refs.Scope{Document: document}, blockID, who, viewer, prefixNotFound{code: entry.BlockNotFound})
 }
 
 type prefixNotFound struct {
@@ -124,44 +146,44 @@ type prefixNotFound struct {
 }
 
 func (s *server) resolvePathValue(
-	w http.ResponseWriter,
-	r *http.Request,
+	ctx context.Context,
+	q queryer,
+	set func(name, value string),
 	name, kind string,
 	scope refs.Scope,
 	prefix string,
 	who model.Actor,
 	viewer refs.Viewer,
 	notFound prefixNotFound,
-) bool {
-	whole, err := s.wholeID(r.Context(), kind, scope, prefix, who, viewer)
+) (*apiError, error) {
+	whole, err := s.wholeID(ctx, q, kind, scope, prefix, who, viewer)
 	if err != nil {
-		s.writeIDPrefixError(w, r, err)
-		return false
+		return nil, err
 	}
 	if whole == "" {
 		if notFound.none {
-			return true
+			return nil, nil
 		}
 		message := notFound.message
 		if message == "" {
 			message = fmt.Sprintf("no %s whose id starts with %q", kind, prefix)
 		}
-		writeError(w, r, notFound.code, message)
-		return false
+		return &apiError{code: notFound.code, message: message}, nil
 	}
-	r.SetPathValue(name, whole)
-	return true
+	set(name, whole)
+	return nil, nil
 }
 
 func (s *server) wholeID(
 	ctx context.Context,
+	q queryer,
 	kind string,
 	scope refs.Scope,
 	prefix string,
 	who model.Actor,
 	viewer refs.Viewer,
 ) (string, error) {
-	candidate, err := refs.ResolvePrefix(ctx, s.deps.Store.Pool, who, kind, scope, prefix, viewer)
+	candidate, err := refs.ResolvePrefix(ctx, q, who, kind, scope, prefix, viewer)
 	switch {
 	case err == nil:
 		return candidate.ID, nil
@@ -171,15 +193,6 @@ func (s *server) wholeID(
 	return "", err
 }
 
-func (s *server) writeIDPrefixError(w http.ResponseWriter, r *http.Request, err error) {
-	var ambiguous *refs.ErrPrefixAmbiguous
-	if errors.As(err, &ambiguous) {
-		writeAmbiguousID(w, r, ambiguous)
-		return
-	}
-	s.writeHandlerError(w, r, err)
-}
-
 func itemNotFound(entry idRoute, prefix string) prefixNotFound {
 	if entry.NoNotFound || !refs.CanStartUUID(prefix) {
 		return prefixNotFound{none: true}
@@ -187,7 +200,7 @@ func itemNotFound(entry idRoute, prefix string) prefixNotFound {
 	return prefixNotFound{code: entry.NotFound, message: entry.NotFoundMessage}
 }
 
-func (s *server) documentRefKey(ctx context.Context, id string, reads model.Viewer) (string, error) {
+func documentRefKey(ctx context.Context, q queryer, id string, reads model.Viewer) (string, error) {
 	if _, err := uuid.Parse(id); err != nil {
 		return "", nil
 	}
@@ -197,7 +210,7 @@ func (s *server) documentRefKey(ctx context.Context, id string, reads model.View
 		args = append(args, access.VisibilityArgument(reads))
 	}
 	var refKey string
-	if err := s.deps.Store.Pool.QueryRow(ctx, statement, args...).Scan(&refKey); err != nil {
+	if err := q.QueryRow(ctx, statement, args...).Scan(&refKey); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return "", nil
 		}

@@ -417,13 +417,13 @@ func (f SpecForm) specFormOf(ctx context.Context, q queryer, documents []model.A
 }
 
 // refuseSpecForm judges documents (specFormOf) and answers the judgment, with a *specFormRefusal
-func (f SpecForm) refuseSpecForm(ctx context.Context, tx pgx.Tx, documents []model.AskApprovalDocument, act specform.Act) (specFormResult, error) {
-	result, err := f.specFormOf(ctx, tx, documents, act)
+func (f SpecForm) refuseSpecForm(ctx context.Context, q queryer, documents []model.AskApprovalDocument, act specform.Act) (specFormResult, error) {
+	result, err := f.specFormOf(ctx, q, documents, act)
 	if err != nil {
 		return specFormResult{}, err
 	}
 	if refusal := result.refusal(act); refusal != nil {
-		held, err := refusal.heldTo(ctx, tx)
+		held, err := refusal.heldTo(ctx, q)
 		if err != nil {
 			return specFormResult{}, err
 		}
@@ -433,7 +433,7 @@ func (f SpecForm) refuseSpecForm(ctx context.Context, tx pgx.Tx, documents []mod
 }
 
 // (refuseSpecForm at ActApproval): a text of one of those documents that breaks the form refuses
-func (f SpecForm) approvalDocuments(ctx context.Context, tx pgx.Tx, request *model.AskApproval, document model.AskApprovalDocument, state string) ([]model.AskApprovalDocument, error) {
+func (f SpecForm) approvalDocuments(ctx context.Context, q queryer, request *model.AskApproval, document model.AskApprovalDocument, state string) ([]model.AskApprovalDocument, error) {
 	documents := []model.AskApprovalDocument{document}
 	if request != nil {
 		documents = make([]model.AskApprovalDocument, 0, len(request.Documents)+1)
@@ -449,7 +449,7 @@ func (f SpecForm) approvalDocuments(ctx context.Context, tx pgx.Tx, request *mod
 		}
 	}
 	if state == "approved" {
-		if _, err := f.refuseSpecForm(ctx, tx, documents, specform.ActApproval); err != nil {
+		if _, err := f.refuseSpecForm(ctx, q, documents, specform.ActApproval); err != nil {
 			return nil, err
 		}
 	}

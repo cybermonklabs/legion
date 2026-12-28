@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -79,6 +80,12 @@ type createProjectInput struct {
 	Actor           *model.Actor `json:"actor"`
 }
 
+func (input createProjectInput) trimmed() createProjectInput {
+	input.Key = strings.TrimSpace(input.Key)
+	input.Name = strings.TrimSpace(input.Name)
+	return input
+}
+
 type createdProject struct {
 	model.Project
 	DefaultAssignee string `json:"default_assignee"`
@@ -105,34 +112,19 @@ func (s *server) createProjectFrom(w http.ResponseWriter, r *http.Request, input
 	if !ok {
 		return createdProject{}, false
 	}
-	input.Key = strings.TrimSpace(input.Key)
-	input.Name = strings.TrimSpace(input.Name)
-	if !projectKeyPattern.MatchString(input.Key) {
-		writeError(w, r, apicode.InvalidProject, projectKeyProblem("key", input.Key))
+	input = input.trimmed()
+	if err := projectKeyRefusal(input.Key); err != nil {
+		s.writeHandlerError(w, r, err)
 		return createdProject{}, false
 	}
-	if input.Name == "" {
-		writeError(w, r, apicode.InvalidProject, "project name is required")
+	if err := projectNameRefusal(input.Name); err != nil {
+		s.writeHandlerError(w, r, err)
 		return createdProject{}, false
 	}
-	if length := text.Units16(input.Name); length > contracts.ProjectNameMax {
-		capExceeded(w, r, "name", length, contracts.ProjectNameMax)
+	candidate, err := projectDefaultAssigneeCandidate(actor, input.DefaultAssignee)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
 		return createdProject{}, false
-	}
-	if problem := projectNameProblem(input.Name); problem != "" {
-		writeError(w, r, apicode.InvalidProject, problem)
-		return createdProject{}, false
-	}
-	candidate := strings.TrimSpace(input.DefaultAssignee)
-	if candidate == "" {
-		person, acts := actorPerson(actor)
-		if !acts || person == "" {
-			writeError(w, r, apicode.InvalidProject,
-				"default_assignee is required: this credential acts for no person, so the call must name "+
-					"the person a project's unowned work lands on")
-			return createdProject{}, false
-		}
-		candidate = person
 	}
 	tx, err := s.begin(r.Context())
 	if err != nil {
@@ -140,29 +132,12 @@ func (s *server) createProjectFrom(w http.ResponseWriter, r *http.Request, input
 		return createdProject{}, false
 	}
 	defer tx.Rollback(r.Context())
-	var projectHeld, settingHeld bool
-	if err := tx.QueryRow(r.Context(), `
-		select exists(select 1 from projects where key = $1),
-			exists(select 1 from project_rank_orders where project_key = $1)
-	`, input.Key).Scan(&projectHeld, &settingHeld); err != nil {
+	if err := heldProjectKeyRefusal(r.Context(), tx, input.Key); err != nil {
 		s.writeHandlerError(w, r, err)
 		return createdProject{}, false
 	}
-	switch {
-	case projectHeld:
-		writeError(w, r, apicode.ProjectExists, projectKeyHeldText)
-		return createdProject{}, false
-	case settingHeld:
-		writeError(w, r, apicode.ProjectExists, rankSettingHeldText)
-		return createdProject{}, false
-	}
 	projectDefault, err := access.OwnerAllowed(r.Context(), tx, candidate)
-	if errors.Is(err, access.ErrOwnerNotAllowed) {
-		writeError(w, r, apicode.AssigneeNotAllowed,
-			"the default assignee must be a full member who has signed in to Dispatch, since a project's default assignee becomes its owner")
-		return createdProject{}, false
-	}
-	if err != nil {
+	if err := projectDefaultAssigneeRefusal(err); err != nil {
 		s.writeHandlerError(w, r, err)
 		return createdProject{}, false
 	}
@@ -203,6 +178,61 @@ func (s *server) createProjectFrom(w http.ResponseWriter, r *http.Request, input
 	}
 	s.publish(r.Context(), event)
 	return created, true
+}
+
+func projectKeyRefusal(key string) error {
+	if !projectKeyPattern.MatchString(key) {
+		return errorf(apicode.InvalidProject, "%s", projectKeyProblem("key", key))
+	}
+	return nil
+}
+
+func projectNameRefusal(name string) error {
+	if name == "" {
+		return errorf(apicode.InvalidProject, "project name is required")
+	}
+	if length := text.Units16(name); length > contracts.ProjectNameMax {
+		return capExceededError("name", length, contracts.ProjectNameMax)
+	}
+	if problem := projectNameProblem(name); problem != "" {
+		return errorf(apicode.InvalidProject, "%s", problem)
+	}
+	return nil
+}
+
+func projectDefaultAssigneeCandidate(actor model.Actor, named string) (string, error) {
+	if named = strings.TrimSpace(named); named != "" {
+		return named, nil
+	}
+	if person, acts := actorPerson(actor); acts && person != "" {
+		return person, nil
+	}
+	return "", errorf(apicode.InvalidProject,
+		"default_assignee is required: this credential acts for no person, so the call must name "+
+			"the person a project's unowned work lands on")
+}
+
+func projectDefaultAssigneeRefusal(err error) error {
+	if errors.Is(err, access.ErrOwnerNotAllowed) {
+		return errorf(apicode.AssigneeNotAllowed,
+			"the default assignee must be a full member who has signed in to Dispatch, since a project's default assignee becomes its owner")
+	}
+	return err
+}
+
+func heldProjectKeyRefusal(ctx context.Context, q queryer, key string) error {
+	var project, setting bool
+	if err := q.QueryRow(ctx, `select exists (select 1 from projects where key = $1),
+		exists (select 1 from project_rank_orders where project_key = $1)`, key).Scan(&project, &setting); err != nil {
+		return fmt.Errorf("read whether the project key %s is held: %w", key, err)
+	}
+	switch {
+	case project:
+		return errorf(apicode.ProjectExists, "%s", projectKeyHeldText)
+	case setting:
+		return errorf(apicode.ProjectExists, "%s", rankSettingHeldText)
+	}
+	return nil
 }
 
 func projectNameProblem(name string) string {

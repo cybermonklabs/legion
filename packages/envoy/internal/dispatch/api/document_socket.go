@@ -119,8 +119,8 @@ func (s *server) refuseDocumentSocketCredential(next http.HandlerFunc) http.Hand
 		}
 		next(w, admitCaller(r, caller))
 	}
-	broker := s.refuseLimitedToken(documentSocketRoute, apiRoute{}, admit)
-	personal := s.refuseLimitedToken(documentSocketRoute, apiRoute{routeRow: routeRow{
+	broker := s.refuseSocketLimitedToken(documentSocketRoute, apiRoute{}, admit)
+	personal := s.refuseSocketLimitedToken(documentSocketRoute, apiRoute{routeRow: routeRow{
 		Read: readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
 	}}, admit)
 	return func(w http.ResponseWriter, r *http.Request) {

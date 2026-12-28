@@ -1,8 +1,10 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -65,6 +67,20 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 		driveCallerIntrospectionAdmission(t, append([]apiRoute{introspectionRoute(t, table, introspectionDocument)}, future...))
 	})
 
+	t.Run("deploys-only", func(t *testing.T) {
+		rig := newBrokerTokenRig(t)
+		caller := newBrokerCaller(t)
+		rig.broker.Says("deploys-only", deploysOnlyToken(caller.jkt))
+		for _, route := range append([]apiRoute{introspectionRoute(t, table, introspectionDocument)}, future...) {
+			t.Run(route.Method+" "+route.Pattern, func(t *testing.T) {
+				if !route.CallerIntrospection || route.DeploysScope {
+					t.Fatal("the admission probe must use CallerIntrospection without DeploysScope")
+				}
+				assertIntrospectionAdmits(t, rig.served, route, caller.presenting(t, route.Method, readOnlyProbePath(route.Pattern), "deploys-only", nil))
+			})
+		}
+	})
+
 	t.Run("mark-removed", func(t *testing.T) {
 		unmarked := slices.Clone(table)
 		at := slices.IndexFunc(unmarked, func(route apiRoute) bool { return route.Method+" "+route.Pattern == introspectionDocument })
@@ -118,12 +134,16 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 			}
 			return row
 		}
-		limited := []string{"APPROVE_ONLY_TOKEN", "RESULTS_ONLY_TOKEN", "READ_ONLY_TOKEN", "AS_OF_TOKEN_NOT_SERVED"}
+		limited := []string{"APPROVE_ONLY_TOKEN", "RESULTS_ONLY_TOKEN", "AS_OF_TOKEN_NOT_SERVED", "DEPLOYS_ONLY_TOKEN"}
 		check := func(name string, codes map[string]any, public bool) {
 			for _, code := range limited {
 				if _, exists := codes[code]; exists {
 					t.Errorf("%s lists %s, which the route does not answer", name, code)
 				}
+			}
+			// A publisher's token with no read mark gets it (TestAMalformedServiceTokenIsRefusedOnItsReadsAndCallerIntrospection).
+			if got := fmt.Sprint(codes["READ_ONLY_TOKEN"]); got != "403" {
+				t.Errorf("%s lists READ_ONLY_TOKEN at %s, want 403", name, got)
 			}
 			for _, callerCode := range callerCodes {
 				if _, exists := codes[callerCode.Name()]; exists == public {
@@ -131,16 +151,9 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 				}
 			}
 		}
-		wantDeployRefusal := func(name string, codes map[string]any) {
-			if got := codes["DEPLOYS_ONLY_TOKEN"]; got != http.StatusForbidden && got != float64(http.StatusForbidden) {
-				t.Errorf("%s lists DEPLOYS_ONLY_TOKEN at %v, want 403", name, got)
-			}
-		}
 		check(introspectionDocument, operation("/api/v2/openapi").RefusalCodes, true)
-		wantDeployRefusal(introspectionDocument, operation("/api/v2/openapi").RefusalCodes)
 		for _, route := range future {
 			check(route.Method+" "+route.Pattern, openAPIOperationCodes(route), false)
-			wantDeployRefusal(route.Method+" "+route.Pattern, openAPIOperationCodes(route))
 		}
 		me := operation("/api/v2/me")
 		for _, code := range limited[:2] {
@@ -161,36 +174,68 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 	t.Run("refusal-texts", func(t *testing.T) {
 		rig := newBrokerTokenRig(t)
 		caller := newBrokerCaller(t)
+		routeNames := regexp.MustCompile(`(?:GET|POST|PUT|PATCH|DELETE) /[^ ,;)]+`)
 		for _, row := range []struct {
-			name, code string
-			answer     ciphertoken.Introspection
-			listed     func(apiRoute) bool
+			name, code, prefix string
+			answer             ciphertoken.Introspection
+			listed             func(apiRoute) bool
+			requests           []string
 		}{
-			{"results-only", "RESULTS_ONLY_TOKEN", resultsOnlyToken(caller.jkt, resultsTokenProject), func(route apiRoute) bool { return route.ResultsScope }},
-			{"approve-only", "APPROVE_ONLY_TOKEN", approveOnlyAnswer(caller.jkt), func(route apiRoute) bool { return route.ApproveOnly }},
+			{"results-only", "RESULTS_ONLY_TOKEN", "this request's credential is a results token, which may call only the routes Dispatch's results list names (",
+				resultsOnlyToken(caller.jkt, resultsTokenProject), func(route apiRoute) bool { return route.ResultsScope },
+				[]string{"GET /api/v2/me", "GET /api/v1/whoami", "GET /ws/live", "GET /ws/doc/00000000-0000-0000-0000-000000000001"}},
+			{"approve-only", "APPROVE_ONLY_TOKEN", "this request's credential is an approve-only token, which may call only the routes Dispatch's approve list names (",
+				approveOnlyAnswer(caller.jkt), func(route apiRoute) bool { return route.ApproveOnly },
+				[]string{"GET /api/v2/me", "GET /api/v1/whoami", "GET /ws/live", "GET /ws/doc/00000000-0000-0000-0000-000000000001"}},
+			{"deploys-only", "DEPLOYS_ONLY_TOKEN", "this request's credential is a deploys token, which may call only the routes Dispatch's deploys list names (",
+				deploysOnlyToken(caller.jkt), func(route apiRoute) bool { return route.DeploysScope },
+				[]string{"POST /api/v2/issues", "POST /api/v1/issues", "GET /ws/live", "GET /ws/doc/00000000-0000-0000-0000-000000000001"}},
 		} {
 			t.Run(row.name, func(t *testing.T) {
 				rig.broker.Says(row.name, row.answer)
+				var listed, introspection []string
+				for _, route := range rig.served.routes() {
+					name := route.Method + " " + route.Pattern
+					if row.listed(route) {
+						listed = append(listed, name)
+					}
+					if route.CallerIntrospection {
+						introspection = append(introspection, name)
+					}
+				}
+				var wantDeployMessage string
+				if row.name == "deploys-only" {
+					wantDeployMessage = row.prefix + strings.Join(listed, ", ") + ")"
+					if len(introspection) != 0 {
+						wantDeployMessage += " and the caller-introspection routes (" + strings.Join(introspection, ", ") + ")"
+					}
+					wantDeployMessage += ": nothing ran"
+				}
+				wantRoutes := append(slices.Clone(listed), introspection...)
+				slices.Sort(wantRoutes)
 				var message string
-				for _, path := range []string{"/api/v2/me", "/api/v1/whoami", "/ws/live"} {
-					response := rig.serve(caller.presenting(t, http.MethodGet, path, row.name, nil))
+				for _, named := range row.requests {
+					method, path, _ := strings.Cut(named, " ")
+					response := rig.serve(caller.presenting(t, method, path, row.name, nil))
 					if why := notTheGatesRefusal(response, row.code, ""); why != "" {
-						t.Errorf("GET %s %s, want 403 %s", path, why, row.code)
+						t.Errorf("%s %s, want 403 %s", named, why, row.code)
 					}
 					got := gateRefusalOf(response).Error
-					if path == "/api/v2/me" {
+					if message == "" {
 						message = got
 					} else if got != message {
-						t.Errorf("GET %s refusal message %q differs from GET /api/v2/me's %q", path, got, message)
+						t.Errorf("%s refusal message %q differs from %q", named, got, message)
 					}
-				}
-				if !strings.HasSuffix(message, " and the caller-introspection routes (GET /api/v2/openapi): nothing ran") {
-					t.Errorf("the shared %s refusal does not name GET /api/v2/openapi as caller introspection: %q", row.code, message)
-				}
-				for _, route := range table {
-					name := route.Method + " " + route.Pattern
-					if row.listed(route) && !strings.Contains(message, name) {
-						t.Errorf("the shared %s refusal does not name listed route %s", row.code, name)
+					if !strings.HasPrefix(got, row.prefix) || !strings.HasSuffix(got, ": nothing ran") {
+						t.Errorf("%s refusal message %q does not explain the limited-token admission", named, got)
+					}
+					if wantDeployMessage != "" && got != wantDeployMessage {
+						t.Errorf("%s deploy admission message %q, want independently declared message %q", named, got, wantDeployMessage)
+					}
+					gotRoutes := routeNames.FindAllString(got, -1)
+					slices.Sort(gotRoutes)
+					if !slices.Equal(gotRoutes, wantRoutes) {
+						t.Errorf("%s refusal names %v, want mounted declaration inventory %v", named, gotRoutes, wantRoutes)
 					}
 				}
 			})
@@ -333,7 +378,7 @@ func assertIntrospectionAdmits(t *testing.T, served *server, route apiRoute, req
 	route.Handler = recorder.handler
 	var handler http.HandlerFunc
 	if route.Method == http.MethodPost {
-		admitted := served.refuseLimitedToken(name, route, route.Handler)
+		admitted := served.refuseLimitedToken(route, route.Handler)
 		outer := served.decideBrokerToken(routeContext(served.drainBeforeAnswer(route, varyOnDisplayTrees(admitted))))
 		handler = withMountedRoute(route, loneCRWarner{callers: &served.loneCRCallers, clock: served.clock()}, accesslog.HandlerFuncOn(route.Pattern, compressAnswers(outer), served.clock(), served.deps.Logger, served.deps.Shares))
 	} else {

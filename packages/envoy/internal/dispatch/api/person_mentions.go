@@ -35,12 +35,19 @@ func bodyPersonMentions(body string, origins text.Origins) []string {
 
 func mentionedPeople(out *[]string) func([]string, *string) error {
 	return func(people []string, unknown *string) error {
-		if unknown != nil {
-			return errorf(apicode.MentionInput, "person %q has not signed in", *unknown)
+		if err := personMentionRefusal(unknown); err != nil {
+			return err
 		}
 		*out = people
 		return nil
 	}
+}
+
+func personMentionRefusal(unknown *string) error {
+	if unknown != nil {
+		return errorf(apicode.MentionInput, "person %q has not signed in", *unknown)
+	}
+	return nil
 }
 
 func visiblePersonMentions(ctx context.Context, q queryer, write inbox.MentionWrite, people, explicit []string) ([]string, error) {

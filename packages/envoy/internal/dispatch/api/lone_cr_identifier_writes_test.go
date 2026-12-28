@@ -163,6 +163,108 @@ func TestIssueIdentifierWritesWarnOfALoneCR(t *testing.T) {
 	}
 }
 
+func requireIdentifierWarning(t *testing.T, logged *logBuffer, route, field string, want bool) {
+	t.Helper()
+	line := warningLine(logged.String(), "identifier holds a lone carriage return")
+	if got := line != ""; got != want {
+		t.Fatalf("identifier warning present = %t, want %t; logs:\n%s", got, want, logged.String())
+	}
+	if want && (!strings.Contains(line, "level=WARN") || !strings.Contains(line, "route="+fmt.Sprintf("%q", route)) ||
+		!strings.Contains(line, "field="+field)) {
+		t.Errorf("identifier warning = %s, want WARN for %s field %s", line, route, field)
+	}
+}
+
+//nolint:paralleltest // captureLog replaces the default logger.
+func TestIssueCreateWarnsOfLabelsOnlyWhenTheirValidationIsReached(t *testing.T) {
+	handler, _ := newTestHandlerWithStore(t)
+	createInteractionIssue(t, handler, "WARN", "Warning order", "A spec\n")
+	for _, prefix := range []string{"/api/v1", "/api/v2"} {
+		t.Run(prefix, func(t *testing.T) {
+			for _, row := range []struct {
+				name   string
+				fields map[string]any
+				code   string
+				warn   bool
+			}{
+				{"too many blockers", map[string]any{"blocked_by": strings.Fields(strings.Repeat("WARN-1 ", 21))}, "BLOCKED_BY_INPUT", false},
+				{"invalid project", map[string]any{"project": "not/a/project"}, "INVALID_ISSUE", false},
+				{"missing title", map[string]any{"title": ""}, "INVALID_ISSUE", false},
+				{"long title", map[string]any{"title": strings.Repeat("x", 1001)}, "CAP_EXCEEDED", false},
+				{"invalid label", map[string]any{"labels": []string{"plain\rlabel", " "}}, "LABELS_INPUT", true},
+				{"invalid priority", map[string]any{"priority": "later"}, "INVALID_PRIORITY", true},
+			} {
+				t.Run(row.name, func(t *testing.T) {
+					fields := map[string]any{
+						"project": "WARN", "title": "Refused create", "force": true, "labels": []string{"plain\rlabel"},
+					}
+					for name, value := range row.fields {
+						fields[name] = value
+					}
+					logged := captureLog(t)
+					request := newDispatchRequest(t, http.MethodPost, prefix+"/issues", fields, "alice")
+					request.Header.Set("User-Agent", t.Name())
+					response := httptest.NewRecorder()
+					handler.ServeHTTP(response, request)
+					expectRefusal(t, row.name, response, http.StatusBadRequest, row.code)
+					requireIdentifierWarning(t, logged, http.MethodPost+" "+prefix+"/issues", "labels", row.warn)
+				})
+			}
+		})
+	}
+}
+
+//nolint:paralleltest // captureLog replaces the default logger.
+func TestDesignGateWarningsFollowEachValidatedEntry(t *testing.T) {
+	handler, database := newTestHandlerWithStore(t)
+	issue := createInteractionIssue(t, handler, "WARN", "Design-gate warning order", "A spec\n").Key
+	for _, route := range []struct{ name, method, path, pattern, member string }{
+		{"v1", http.MethodPut, "/api/v1/issues/" + issue + "/design-gates", "/api/v1/issues/{key}/design-gates", "gates"},
+		{"v2", http.MethodPatch, "/api/v2/issues/" + issue, "/api/v2/issues/{key}", "design_gates"},
+	} {
+		t.Run(route.name, func(t *testing.T) {
+			for _, row := range []struct {
+				name  string
+				gates []issueDesignGateInput
+				warn  bool
+			}{
+				{"later invalid step", []issueDesignGateInput{
+					{Step: "criteria", ArtifactID: "criterion\rdoc"}, {Step: "not-a-step", ArtifactID: "plain"},
+				}, true},
+				{"later duplicate step", []issueDesignGateInput{
+					{Step: "criteria", ArtifactID: "criterion\rdoc"}, {Step: "criteria", ArtifactID: "plain"},
+				}, true},
+				{"later missing document", []issueDesignGateInput{
+					{Step: "criteria", ArtifactID: "criterion\rdoc"}, {Step: "spec"},
+				}, true},
+				{"invalid step before warning", []issueDesignGateInput{
+					{Step: "not-a-step", ArtifactID: "criterion\rdoc"}, {Step: "spec", ArtifactID: "spec\rdoc"},
+				}, false},
+				{"duplicate step before warning", []issueDesignGateInput{
+					{Step: "criteria", ArtifactID: "plain"}, {Step: "criteria", ArtifactID: "criterion\rdoc"},
+				}, false},
+			} {
+				t.Run(row.name, func(t *testing.T) {
+					before := eventCount(t, database, issue)
+					logged := captureLog(t)
+					request := newDispatchRequest(t, route.method, route.path, map[string]any{route.member: row.gates}, "alice")
+					request.Header.Set("User-Agent", t.Name())
+					response := httptest.NewRecorder()
+					handler.ServeHTTP(response, request)
+					expectRefusal(t, row.name, response, http.StatusBadRequest, "INVALID_ISSUE")
+					requireIdentifierWarning(t, logged, route.method+" "+route.pattern, "artifact_id", row.warn)
+					if got := countRows(t, database, `select count(*) from design_gates where issue = $1`, issue); got != 0 {
+						t.Errorf("refused publication stored %d gates, want none", got)
+					}
+					if eventCount(t, database, issue) != before {
+						t.Error("refused publication appended an issue event")
+					}
+				})
+			}
+		})
+	}
+}
+
 func TestDocumentAndDeliveryIdentifierWritesWarnOfALoneCR(t *testing.T) {
 	t.Parallel()
 	live := true

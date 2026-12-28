@@ -11,7 +11,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -21,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func documentErrorCode(err error) (apicode.Code, bool) {
@@ -135,8 +138,88 @@ func deletedPostError(kind refs.ItemKind) *apiError {
 	return errorf(apicode.PostDeleted, "this %s is deleted", kind)
 }
 
+// indexedBytes is how many bytes of a value each index holds however little they compress. An index
+// row takes 2,704 bytes of a value once it has compressed it, so only the write of a longer value
+// finds out whether its index holds it.
+const indexedBytes = 2500
+
+func tooLongToIndex(err error) bool {
+	state := store.ReadSQLState(err)
+	return state.Is(pgerrcode.ProgramLimitExceeded) && strings.HasPrefix(state.PgError().Message, "index row ")
+}
+
+type longValue struct {
+	name string
+	code apicode.Code
+}
+
+// human says the caller is a person, whose write stores no actor of the body.
+func longValueOf(pattern string, path pathValues, body any, human bool) *longValue {
+	if actor := bodyField[*model.Actor](body, "Actor"); !human && actor != nil && len(actor.ID) > indexedBytes {
+		return &longValue{"actor.id", apicode.ActorKind}
+	}
+	if pattern == http.MethodPost+" /api/v2/agents/{session_id}/messages" && len(path.PathValue("session_id")) > indexedBytes {
+		return &longValue{"the session id", apicode.MessageInput}
+	}
+	if message, ok := body.(createMessageInput); ok && message.Target != nil && len(*message.Target) > indexedBytes {
+		return &longValue{"target", apicode.MessageInput}
+	}
+	if longInLowerCase(bodyField[string](body, "External")) {
+		return &longValue{"external", apicode.InvalidIssueRef}
+	}
+	links := bodyField[*[]model.ExternalLink](body, "ExternalLinks")
+	if links != nil && slices.ContainsFunc(*links, func(link model.ExternalLink) bool { return longInLowerCase(link.URL) }) {
+		return &longValue{"a link of external_links", apicode.InvalidURL}
+	}
+	if comment, ok := body.(commentInput); ok {
+		for _, mention := range comment.Mentions {
+			if len(mention.Target) > indexedBytes {
+				return &longValue{"a target of mentions", apicode.MentionInput}
+			}
+		}
+	}
+	return nil
+}
+
+// longInLowerCase says that value may take more than indexedBytes in an index of lower(value).
+// PostgreSQL's lower() makes three bytes of a few letters of two, and five under Lithuanian rules.
+// Which letters depends on the database's collation, so strings.ToLower does not give the length.
+func longInLowerCase(value string) bool {
+	size := len(value)
+	if strings.ContainsFunc(value, func(letter rune) bool { return letter > unicode.MaxASCII }) {
+		size += size * 3 / 2
+	}
+	return size > indexedBytes
+}
+
+func bodyField[T any](body any, name string) (value T) {
+	if held := reflect.Indirect(reflect.ValueOf(body)); held.Kind() == reflect.Struct {
+		if field := held.FieldByName(name); field.IsValid() {
+			value, _ = field.Interface().(T)
+		}
+	}
+	return value
+}
+
+func refusedLongValue(r *http.Request, err error) *longValue {
+	if r == nil || !tooLongToIndex(err) {
+		return nil
+	}
+	decoded, ok := decodedV2(r)
+	if !ok {
+		return nil
+	}
+	_, human, _ := admittedCallerOf(r)
+	return longValueOf(r.Pattern, r, decoded.body, human)
+}
+
 func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err error) {
 	err = s.uploadRefusal(err)
+	if value := refusedLongValue(r, err); value != nil {
+		writeError(w, r, value.code, value.name+" is too long to store")
+		s.logHandlerError(r, slog.LevelWarn, "dispatch: an index refused a value that the request names", err)
+		return
+	}
 	closed := accesslog.ClosedByClient(w, err)
 	// with. refuseSpecForm held it to what r's caller sees (specFormRefusal.heldTo) on the
 	var formRefusal *specFormRefusal
@@ -169,6 +252,18 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 		WriteJSON(w, status, conflict.body(code))
 		return
 	}
+	var claimed *claimConflict
+	if errors.As(err, &claimed) {
+		code, status := refusalPair(r, apicode.IssueClaimed)
+		WriteJSON(w, status, issueClaimedError{Claim: &claimed.claim, Code: code, Error: claimed.Error()})
+		return
+	}
+	var fileBase *fileBaseMismatch
+	if errors.As(err, &fileBase) {
+		body, status := fileUploadPreconditionBody(r, fileBase.kind, fileBase.name, fileBase.named, fileBase.standing)
+		WriteJSON(w, status, body)
+		return
+	}
 	var deleted *artifactDeletedRefusal
 	if errors.As(err, &deleted) {
 		code, status := refusalPair(r, apicode.ArtifactDeleted)
@@ -181,6 +276,11 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 	if errors.As(err, &open) {
 		code, status := refusalPair(r, apicode.ForeignChildOpen)
 		WriteJSON(w, status, open.body(code))
+		return
+	}
+	var ambiguousID *refs.ErrPrefixAmbiguous
+	if errors.As(err, &ambiguousID) {
+		writeAmbiguousID(w, r, ambiguousID)
 		return
 	}
 	documentCode, documentError := documentErrorCode(err)
@@ -410,9 +510,7 @@ func init() {
 	for _, writer := range []any{
 		(*server).writeHandlerError,
 		(*server).writeAuthenticationError,
-		(*server).writeClaimError,
 		(*server).writeEnvoyError,
-		(*server).writeIDPrefixError,
 		(*server).writeUploadDocumentError,
 		(*server).writeTextRefusal,
 		(*server).writeBrokerLookupError,

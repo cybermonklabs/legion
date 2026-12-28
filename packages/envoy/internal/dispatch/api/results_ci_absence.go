@@ -27,33 +27,11 @@ func (s *server) resolveResultCommit(ctx context.Context, check resolvedCheck, c
 		resolution.commitRepo, err = s.refuseUnknownCommit(ctx, s.deps.Store.Pool, check.IssueKey, checkRepo, sha)
 		return resolution, err
 	}
-	refused := func(detail string) error {
-		return ciResultRefusal(check.BlockID, check.Attributes.CICheck, detail)
-	}
-	heads, err := s.deps.Attributor.HeadsAttributedTo(ctx, s.deps.Store.Pool, check.IssueKey, delivery.HeadAnswers{}, nil, nil)
+	tested, err := s.resultCISubject(ctx, s.deps.Store.Pool, check, sha)
 	if err != nil {
 		return resolution, err
 	}
-	subjects, err := checkStateSubjects(ctx, s.deps.Store.Pool, heads)
-	if err != nil {
-		return resolution, err
-	}
-	scope := ciRepoScopeOf(check.Attributes.CIRepo)
-	var tested *checkStateSubject
-	for i := range subjects {
-		subject := &subjects[i]
-		if subject.head != sha || (scope != "" && scope != subject.repo) {
-			continue
-		}
-		if tested != nil && tested.repo != subject.repo {
-			return resolution, refused(fmt.Sprintf("commit %s belongs to pull requests in both %s and %s; scope the check with ci_repo", sha, tested.repo, subject.repo))
-		}
-		tested = subject
-	}
-	if tested == nil {
-		return resolution, refused(fmt.Sprintf("Dispatch knows no current or former pull request head of %s at commit %s", check.IssueKey, sha))
-	}
-	if err := s.requireCIAbsence(ctx, check, *tested); err != nil {
+	if err := s.requireCIAbsence(ctx, check, tested); err != nil {
 		return resolution, err
 	}
 	if err := refuseSupersededCIResult(ctx, s.deps.Store.Pool, check, tested.repo, sha); err != nil {
@@ -64,46 +42,86 @@ func (s *server) resolveResultCommit(ctx context.Context, check resolvedCheck, c
 	return resolution, nil
 }
 
-func (s *server) requireCIAbsence(ctx context.Context, check resolvedCheck, tested checkStateSubject) error {
+func (s *server) resultCISubject(ctx context.Context, q queryer, check resolvedCheck, sha string) (checkStateSubject, error) {
+	refused := func(detail string) error {
+		return ciResultRefusal(check.BlockID, check.Attributes.CICheck, detail)
+	}
+	heads, err := s.deps.Attributor.HeadsAttributedTo(ctx, q, check.IssueKey, delivery.HeadAnswers{}, nil, nil)
+	if err != nil {
+		return checkStateSubject{}, err
+	}
+	subjects, err := checkStateSubjects(ctx, q, heads)
+	if err != nil {
+		return checkStateSubject{}, err
+	}
+	scope := ciRepoScopeOf(check.Attributes.CIRepo)
+	var tested *checkStateSubject
+	for i := range subjects {
+		subject := &subjects[i]
+		if subject.head != sha || (scope != "" && scope != subject.repo) {
+			continue
+		}
+		if tested != nil && tested.repo != subject.repo {
+			return checkStateSubject{}, refused(fmt.Sprintf("commit %s belongs to pull requests in both %s and %s; scope the check with ci_repo", sha, tested.repo, subject.repo))
+		}
+		tested = subject
+	}
+	if tested == nil {
+		return checkStateSubject{}, refused(fmt.Sprintf("Dispatch knows no current or former pull request head of %s at commit %s", check.IssueKey, sha))
+	}
+	return *tested, nil
+}
+
+func (s *server) requireEventCIAbsence(ctx context.Context, q queryer, check resolvedCheck, tested checkStateSubject, recorded cievents.Head, readErr error) error {
 	name, sha := check.Attributes.CICheck, tested.head
 	refused := func(detail string) error { return ciResultRefusal(check.BlockID, name, detail) }
-	event, err := s.deps.eventCIServing(ctx)
+	if readErr != nil {
+		return refused(ciRecordUnreadDetail(tested.repo, sha, readErr))
+	}
+	maps, err := cichecks.ReadHeads(ctx, q, []string{refs.RepoKey(tested.repo)})
+	if err != nil {
+		return err
+	}
+	head := delivery.NewestHead{Repo: tested.repo, HeadSHA: sha, Number: tested.pullRequests[0].number}
+	answers, _ := ciSelect(recorded, s.deps.DispatchChecks, maps[refs.RepoKey(tested.repo)], []string{name}, tested.current, head)
+	selected := answers[name]
+	ignored := cichecks.IsWholeSuiteJob(name)
+	if !ignored && eventBridgeMarker(selected).id != 0 {
+		return refused(fmt.Sprintf("Dispatch records a counted CI run at %s in %s", sha, tested.repo))
+	}
+	if !eventAbsenceVerified(recorded) || !ignored && !selected.AbsenceEligible {
+		return refused(eventAbsenceDetail(selected))
+	}
+	return nil
+}
+
+func (s *server) requireCIAbsence(ctx context.Context, check resolvedCheck, tested checkStateSubject) error {
+	event, err := s.deps.eventCIServing(ctx, s.deps.Store.Pool)
 	if err != nil {
 		return err
 	}
 	if event {
-		recorded, err := s.deps.ciEvidence().Read(ctx, tested.repo, sha)
-		if err != nil {
-			return refused(ciRecordUnreadDetail(tested.repo, sha, err))
-		}
-		maps, err := cichecks.ReadHeads(ctx, s.deps.Store.Pool, []string{refs.RepoKey(tested.repo)})
-		if err != nil {
-			return err
-		}
-		head := delivery.NewestHead{Repo: tested.repo, HeadSHA: sha, Number: tested.pullRequests[0].number}
-		answers, _ := ciSelect(recorded, s.deps.DispatchChecks, maps[refs.RepoKey(tested.repo)], []string{name}, tested.current, head)
-		selected := answers[name]
-		ignored := cichecks.IsWholeSuiteJob(name)
-		if !ignored && eventBridgeMarker(selected).id != 0 {
-			return refused(fmt.Sprintf("Dispatch records a counted CI run at %s in %s", sha, tested.repo))
-		}
-		if !eventAbsenceVerified(recorded) || !ignored && !selected.AbsenceEligible {
-			return refused(eventAbsenceDetail(selected))
-		}
-		return nil
+		recorded, err := s.deps.ciEvidence().Read(ctx, tested.repo, tested.head)
+		return s.requireEventCIAbsence(ctx, s.deps.Store.Pool, check, tested, recorded, err)
 	}
-	bucket := readHeadCIRecords(ctx, s.deps.CIRecords, checkStateHead{repo: tested.repo, sha: sha, pullRequests: tested.pullRequests})
+	bucket := readHeadCIRecords(ctx, s.deps.CIRecords, checkStateHead{repo: tested.repo, sha: tested.head, pullRequests: tested.pullRequests})
+	return s.requireListenerCIAbsence(ctx, s.deps.Store.Pool, check, tested, bucket)
+}
+
+func (s *server) requireListenerCIAbsence(ctx context.Context, q queryer, check resolvedCheck, tested checkStateSubject, bucket headCIRecords) error {
+	name := check.Attributes.CICheck
+	refused := func(detail string) error { return ciResultRefusal(check.BlockID, name, detail) }
 	if cichecks.IsWholeSuiteJob(name) {
 		if bucket.problem != "" {
 			return refused(bucket.problem)
 		}
 		return nil
 	}
-	maps, err := cichecks.ReadHeads(ctx, s.deps.Store.Pool, []string{refs.RepoKey(tested.repo)})
+	maps, err := cichecks.ReadHeads(ctx, q, []string{refs.RepoKey(tested.repo)})
 	if err != nil {
 		return err
 	}
-	head := delivery.NewestHead{Repo: tested.repo, HeadSHA: sha, Number: tested.pullRequests[0].number}
+	head := delivery.NewestHead{Repo: tested.repo, HeadSHA: tested.head, Number: tested.pullRequests[0].number}
 	selected, _, problem := bucket.selection(maps[refs.RepoKey(tested.repo)], name, tested.current, head)
 	if problem != "" {
 		return refused(problem)
@@ -354,16 +372,24 @@ type headCIRecords struct {
 	readFailed bool
 }
 
-func readHeadCIRecords(ctx context.Context, records delivery.CIRecords, head checkStateHead) headCIRecords {
+func ciRecordReadInput(records delivery.CIRecords, head checkStateHead) (owner, repo, problem string) {
 	if records == nil {
-		return headCIRecords{problem: "Dispatch runs with no CI bucket, so it holds no verified listener record."}
+		return "", "", "Dispatch runs with no CI bucket, so it holds no verified listener record."
 	}
 	owner, repo, err := refs.SplitGitHubRepo(head.repo)
 	if err != nil {
-		return headCIRecords{problem: err.Error()}
+		return "", "", err.Error()
 	}
 	if len(head.pullRequests) == 0 {
-		return headCIRecords{problem: "Dispatch knows no pull request at this head."}
+		return "", "", "Dispatch knows no pull request at this head."
+	}
+	return owner, repo, ""
+}
+
+func readHeadCIRecords(ctx context.Context, records delivery.CIRecords, head checkStateHead) headCIRecords {
+	owner, repo, problem := ciRecordReadInput(records, head)
+	if problem != "" {
+		return headCIRecords{problem: problem}
 	}
 	var numbers []int
 	for _, pr := range head.pullRequests {

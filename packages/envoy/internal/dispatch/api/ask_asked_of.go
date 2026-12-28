@@ -1,8 +1,11 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
@@ -28,6 +31,21 @@ func (s *server) putAskAskedOf(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	if s.refusePersonPodDecision(w, r, "handing the ask to another person") {
+		return
+	}
+	if err := askedOfRefusal(input.AskedOf); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	missing, err := handOnMissingV1(r.Context(), s.deps.Store.Pool, input.AskedOf)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if !s.requireCallerReads(w, r, missing, projectPathAsk) {
+		return
+	}
 	answer, ok := s.handAskOn(w, r, actor, askID, input.AskedOf, nil)
 	if !ok {
 		return
@@ -35,18 +53,25 @@ func (s *server) putAskAskedOf(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, newShapedAsk(answer, wantsDisplayTrees(r)))
 }
 
+func handOnMissingV1(ctx context.Context, q queryer, named string) (missing, failure error) {
+	if err := namedPersonRefusal(ctx, q, named); err != nil {
+		return deferredRefusal(err)
+	}
+	return pgx.ErrNoRows, nil
+}
+
 func (s *server) handAskOn(w http.ResponseWriter, r *http.Request, actor model.Actor, askID, named string, readBack askReadBack) (model.Ask, bool) {
+	if !s.requireAskReads(w, r) {
+		return model.Ask{}, false
+	}
 	if s.refusePersonPodDecision(w, r, "handing the ask to another person") {
 		return model.Ask{}, false
 	}
-	if named == "" {
-		writeError(w, r, apicode.InvalidAsk, "asked_of must be a person's email")
+	if err := askedOfRefusal(named); err != nil {
+		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
-	askedOf, err := s.allowedProjectLogin(r.Context(), named, func() (string, error) {
-		if hidesID(r.Context(), askID) {
-			return "", nil
-		}
+	askedOf, err := allowedProjectLogin(r.Context(), s.deps.Store.Pool, named, func() (string, error) {
 		project, _, err := askProject(r.Context(), s.deps.Store.Pool, askID)
 		return project, err
 	})
@@ -75,8 +100,8 @@ func (s *server) handAskOn(w http.ResponseWriter, r *http.Request, actor model.A
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
-	if ask.State != "open" {
-		writeError(w, r, apicode.AskNotOpen, "only open asks may be handed to another person")
+	if err := handOnRefusal(ask); err != nil {
+		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
 	var waitedOn string
@@ -134,4 +159,18 @@ func (s *server) handAskOn(w http.ResponseWriter, r *http.Request, actor model.A
 	}
 	s.publish(r.Context(), event)
 	return answer, true
+}
+
+func askedOfRefusal(named string) error {
+	if named == "" {
+		return errorf(apicode.InvalidAsk, "asked_of must be a person's email")
+	}
+	return nil
+}
+
+func handOnRefusal(ask model.Ask) error {
+	if ask.State != "open" {
+		return errorf(apicode.AskNotOpen, "only open asks may be handed to another person")
+	}
+	return nil
 }

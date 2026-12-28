@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+  The service tokens of the broker's model judge and of Legion's staging publisher may now also read
+  `GET /api/v2/openapi`. The judge's token must still be read-only under project scope `none`, with
+  no named project, and the publisher's token must still be read-only. Their route restrictions
+  remain on every other route.
+
+  The `403 READ_ONLY_TOKEN` message now names the reads that refuse a read-only token. It also names
+  the caller-introspection routes, which tell a caller what its own credential may do. The messages
+  that refuse Legion's staging publisher, results-only and approve-only tokens name the
+  caller-introspection routes too.
+time: 2026-12-19T04:00:00Z
+custom:
+    Issue: INFRA-7640

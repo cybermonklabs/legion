@@ -62,6 +62,31 @@ func legionLabelRefusal(key string) error {
 	return errorf(apicode.LegionLabelNotPermitted, "%s keeps its legion label: only a person or its project controller can remove it.", key)
 }
 
+func recheckStatusController(
+	ctx context.Context, q queryer, matches func(context.Context, queryer, issueWriter, string) (bool, error), writer issueWriter,
+	before model.Issue, reopen patchReopenDecision, authority statusAuthorization, labelController bool,
+) (statusAuthorization, error) {
+	if reopen == reopenAsController {
+		return authority, requireChildReopenController(matches(ctx, q, writer, before.Project))
+	}
+	if !authority.controller && !labelController {
+		return authority, nil
+	}
+	matched, err := matches(ctx, q, writer, before.Project)
+	switch {
+	case err != nil:
+		return authority, err
+	case matched:
+	case labelController:
+		return authority, legionLabelRefusal(before.Key)
+	case authority.controllerGranted:
+		return authority, statusWriteRefusal(fmt.Sprintf("%s stays %s: the writer no longer holds the project's controller role.", before.Key, before.Status))
+	default:
+		authority.controller = false
+	}
+	return authority, nil
+}
+
 type statusAuthorization struct {
 	marked, controller, controllerGranted bool
 }
@@ -199,13 +224,10 @@ func childTriageHold(ctx context.Context, q queryer, key, project string) (strin
 	}
 }
 
-func (s *server) refuseUnauthorizedCloseBeforeSettlement(ctx context.Context, call issueWriteCall, parentProvided bool, parent *string, replacement *[]string, added []string) error {
-	if personOrStatusRepair(call.writer) || (!s.deps.ParentStatusRule.On() && replacement == nil) {
+func (s *server) refuseUnauthorizedCloseBeforeSettlement(ctx context.Context, call issueWriteCall, read issueWriteRead) error {
+	if !closeChecksRights(s.deps.ParentStatusRule, call) {
 		return nil
 	}
-	status := "done"
-	step := issueWriteStep{key: call.key, statusAfter: &status, reparent: parentProvided, parentAfter: parent}
-	var before []string
 	pool, err := s.readyPool()
 	if err != nil {
 		return err
@@ -215,7 +237,18 @@ func (s *server) refuseUnauthorizedCloseBeforeSettlement(ctx context.Context, ca
 		return err
 	}
 	defer q.Rollback(ctx)
-	err = q.QueryRow(ctx, `select project_key, status, parent_key, labels from issues where key = $1`, call.key).
+	return s.unauthorizedCloseRefusal(ctx, q, call, read)
+}
+
+func closeChecksRights(rule ParentStatusRule, call issueWriteCall) bool {
+	return !personOrStatusRepair(call.writer) && (rule.On() || call.fields.Labels != nil)
+}
+
+func (s *server) unauthorizedCloseRefusal(ctx context.Context, q queryer, call issueWriteCall, read issueWriteRead) error {
+	status := "done"
+	step := issueWriteStep{key: call.key, statusAfter: &status, reparent: read.parentProvided, parentAfter: read.parent}
+	var before []string
+	err := q.QueryRow(ctx, `select project_key, status, parent_key, labels from issues where key = $1`, call.key).
 		Scan(&step.project, &step.statusBefore, &step.parentBefore, &before)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
@@ -223,13 +256,15 @@ func (s *server) refuseUnauthorizedCloseBeforeSettlement(ctx context.Context, ca
 	if err != nil {
 		return err
 	}
-	if replacement != nil {
-		if _, err := checkLegionLabelRemoval(ctx, q, call.writer, call.key, step.project, before, *replacement, false); err != nil {
+	var labels *[]string
+	if call.fields.Labels != nil {
+		if _, err := checkLegionLabelRemoval(ctx, q, call.writer, call.key, step.project, before, read.labels, false); err != nil {
 			return err
 		}
-	} else if carriesLegion(added) && !carriesLegion(before) {
-		replacement = &added
+		labels = &read.labels
+	} else if carriesLegion(read.labelsAdd) && !carriesLegion(before) {
+		labels = &read.labelsAdd
 	}
-	_, err = s.authorizeChildStatus(ctx, q, call.writer, step, replacement, false)
+	_, err = s.authorizeChildStatus(ctx, q, call.writer, step, labels, false)
 	return err
 }

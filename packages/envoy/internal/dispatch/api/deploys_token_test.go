@@ -13,9 +13,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
+
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -40,9 +43,11 @@ func deploysOnlyToken(jkt string) ciphertoken.Introspection {
 
 func TestDeploysOnlyWriteWithoutLimitedTokenGate(t *testing.T) {
 	s := &server{deploysRefusal: "deploy token cannot use this route"}
-	for _, allowed := range []bool{false, true} {
-		route := apiRoute{Method: http.MethodPost, DeploysScope: allowed}
-		req := httptest.NewRequest(route.Method, "/api/v2/deploys", nil)
+	for _, route := range []apiRoute{
+		{Method: http.MethodPost},
+		{Method: http.MethodPost, DeploysScope: true},
+	} {
+		req := httptest.NewRequest(route.Method, "/api/v2/probe", nil)
 		req = admitCaller(req, resolvedCaller{
 			actor: model.Actor{Credential: &model.Credential{DeploysOnly: true, ProjectScope: ciphertoken.ProjectScopeDeploys}},
 		})
@@ -50,7 +55,7 @@ func TestDeploysOnlyWriteWithoutLimitedTokenGate(t *testing.T) {
 		s.writeNeedsASignedInPerson(route, func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusNoContent)
 		})(res, req)
-		if allowed {
+		if route.DeploysScope {
 			if res.Code != http.StatusNoContent {
 				t.Fatalf("marked route answered %d, want 204", res.Code)
 			}
@@ -73,21 +78,16 @@ func deploysLimitedToken() limitedToken {
 		me       = "GET /api/v2/me"
 	)
 	return limitedToken{
-		kind:   "a deploys token",
-		answer: deploysOnlyToken,
-		listed: func(route apiRoute) bool {
-			switch route.Method + " " + route.Pattern {
-			case v1Deploy, v2Deploy, whoami, me:
-				return true
-			}
-			return false
-		},
+		kind:    "a deploys token",
+		answer:  deploysOnlyToken,
+		listed:  func(route apiRoute) bool { return route.DeploysScope || route.CallerIntrospection },
 		refusal: apicode.DeploysOnlyToken.Name(),
 		listAnswers: map[string]limitedAnswer{
-			v1Deploy: {http.StatusBadRequest, "DEPLOY_INPUT"},
-			v2Deploy: {http.StatusBadRequest, "DEPLOY_INPUT"},
-			whoami:   {http.StatusOK, ""},
-			me:       {http.StatusOK, ""},
+			v1Deploy:              {http.StatusBadRequest, "DEPLOY_INPUT"},
+			v2Deploy:              {http.StatusBadRequest, "DEPLOY_INPUT"},
+			whoami:                {http.StatusOK, ""},
+			me:                    {http.StatusOK, ""},
+			introspectionDocument: {http.StatusOK, ""},
 		},
 	}
 }
@@ -182,6 +182,120 @@ func TestDeployRecorderOwnsOnlyItsConfiguredRows(t *testing.T) {
 			post(v1, frontendSession, repo, frontendProgram, http.StatusCreated)
 			post(v2, databaseSession, repo, databaseProgram, http.StatusCreated)
 			post(v2, frontendSession, repo, databaseProgram, http.StatusForbidden)
+		})
+	}
+}
+
+func TestADeployWriteRefusesItsInputsAndItsRecorderInOrder(t *testing.T) {
+	t.Parallel()
+	const (
+		repo         = "acme/widgets"
+		grantMessage = "the deploy token cannot record this repository and program"
+		buildMessage = "program must be 1 to 64 lowercase letters, digits or hyphens, and commit must be 40 lowercase hex characters, or 64 for a SHA-256 repository"
+		wrongService = "acme/widgets/.github/workflows/other.yaml@refs/heads/main"
+		wrongSession = "another-deploy-session"
+	)
+	options, github := resultsGitHubCountedOptions(t, map[string]bool{repo: true}, map[string]bool{afterMergeC1: true}, "main",
+		func(string, string) (int, string) { return http.StatusOK, "ahead" })
+	clock := clocktest.New(time.Date(2026, time.November, 29, 12, 0, 0, 0, time.UTC))
+	options.clock = clock
+	options.deployRecorderRows = mustDeployRecorderRows(t, deploysTokenService+"="+deploysTokenSession+"="+repo+"=worker")
+	rig := newBrokerTokenRigOn(t, options)
+	presenter := newBrokerCaller(t)
+	for _, identity := range []struct{ token, service, session string }{
+		{"granted", deploysTokenService, deploysTokenSession},
+		{"wrong-service", wrongService, deploysTokenSession},
+		{"wrong-session", deploysTokenService, wrongSession},
+	} {
+		answer := deploysOnlyToken(presenter.jkt)
+		answer.Service, answer.Session = identity.service, identity.session
+		rig.broker.Says(identity.token, answer)
+	}
+	countRows := func() int {
+		t.Helper()
+		var count int
+		if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from deploys`).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		return count
+	}
+	for _, each := range []struct {
+		name, token, service, session string
+		fields                        map[string]any
+		status                        int
+		code, message                 string
+	}{
+		{name: "ungranted-program", fields: map[string]any{"program": "scheduler"}, status: http.StatusForbidden,
+			code: "DEPLOYS_ONLY_TOKEN", message: grantMessage},
+		{name: "ungranted-repository", fields: map[string]any{"repo": "acme/other"}, status: http.StatusForbidden,
+			code: "DEPLOYS_ONLY_TOKEN", message: grantMessage},
+		{name: "wrong-service", token: "wrong-service", service: wrongService, status: http.StatusForbidden,
+			code: "DEPLOYS_ONLY_TOKEN", message: grantMessage},
+		{name: "wrong-session", token: "wrong-session", session: wrongSession, status: http.StatusForbidden,
+			code: "DEPLOYS_ONLY_TOKEN", message: grantMessage},
+		{name: "repository-before-build-and-grant", fields: map[string]any{"repo": "not-a-repository", "program": "Worker", "commit": "bad"},
+			status: http.StatusBadRequest, code: "DEPLOY_INPUT", message: "repo must be owner/repo"},
+		{name: "program-before-grant", fields: map[string]any{"program": "Worker"}, status: http.StatusBadRequest,
+			code: "DEPLOY_INPUT", message: buildMessage},
+		{name: "commit-before-grant", fields: map[string]any{"program": "scheduler", "commit": "bad"}, status: http.StatusBadRequest,
+			code: "DEPLOY_INPUT", message: buildMessage},
+		{name: "grant-before-later-inputs", fields: map[string]any{"program": "scheduler", "generation": 0, "image_digest": "bad",
+			"config_fingerprint": "", "deployed_at": clock.Now().Add(time.Hour)}, status: http.StatusForbidden,
+			code: "DEPLOYS_ONLY_TOKEN", message: grantMessage},
+		{name: "generation-before-image", fields: map[string]any{"generation": 0, "image_digest": "bad"}, status: http.StatusBadRequest,
+			code: "DEPLOY_INPUT", message: "generation must be an integer of 1 or more"},
+		{name: "image-before-fingerprint", fields: map[string]any{"image_digest": "bad", "config_fingerprint": ""}, status: http.StatusBadRequest,
+			code: "DEPLOY_INPUT", message: "image_digest must be sha256: and 64 lowercase hexadecimal characters"},
+		{name: "fingerprint-before-time", fields: map[string]any{"config_fingerprint": "", "deployed_at": clock.Now().Add(time.Hour)},
+			status: http.StatusBadRequest, code: "DEPLOY_INPUT", message: "config_fingerprint must be 1 to 128 characters"},
+		{name: "future-time-before-github", fields: map[string]any{"deployed_at": clock.Now().Add(5*time.Minute + time.Microsecond)},
+			status: http.StatusBadRequest, code: "DEPLOY_INPUT", message: "deployed_at must not be more than five minutes in the future"},
+		{name: "granted-normalized-repository", fields: map[string]any{"repo": "Acme/Widgets"}, status: http.StatusCreated},
+	} {
+		t.Run(each.name, func(t *testing.T) {
+			token, service, session := each.token, each.service, each.session
+			if token == "" {
+				token = "granted"
+			}
+			if service == "" {
+				service = deploysTokenService
+			}
+			if session == "" {
+				session = deploysTokenSession
+			}
+			body := deployBody("worker", afterMergeC1)
+			for key, value := range each.fields {
+				body[key] = value
+			}
+			beforeRows, beforeGitHub := countRows(), len(github.Requests())
+			response := rig.serve(presenter.presenting(t, http.MethodPost, "/api/v2/deploys", token, body))
+			if response.Code != each.status {
+				t.Fatalf("mounted deploy write = %d %s, want %d", response.Code, response.Body, each.status)
+			}
+			if each.status != http.StatusCreated {
+				if refusal := gateRefusalOf(response); refusal.Code != each.code || refusal.Error != each.message {
+					t.Errorf("mounted deploy refusal = %+v, want %s %q", refusal, each.code, each.message)
+				}
+				if countRows() != beforeRows || len(github.Requests()) != beforeGitHub {
+					t.Fatal("refused deploy wrote a row or looked up GitHub")
+				}
+				return
+			}
+			deploy := decodeBody[displaymodel.Deploy](t, response)
+			if deploy.Repo != repo || deploy.Program != "worker" || deploy.Commit != afterMergeC1 ||
+				deploy.RecordedBy.Kind != "session" || deploy.RecordedBy.ID != session || deploy.RecordedBy.Service == nil ||
+				*deploy.RecordedBy.Service != service || countRows() != beforeRows+1 {
+				t.Fatalf("mounted deploy = %+v, want one deploy bound to recorder %s for %s", deploy, session, service)
+			}
+			commitReads := 0
+			for _, read := range github.Requests()[beforeGitHub:] {
+				if read.Method == http.MethodGet && read.Path == "/repos/acme/widgets/commits/"+afterMergeC1 {
+					commitReads++
+				}
+			}
+			if commitReads != 1 {
+				t.Fatalf("granted write made %d commit lookups, want one real GitHub lookup; requests = %+v", commitReads, github.Requests()[beforeGitHub:])
+			}
 		})
 	}
 }

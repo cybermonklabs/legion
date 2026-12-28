@@ -74,15 +74,15 @@ func provesResultsToken(credential *model.Credential) bool {
 }
 
 func (s *server) gatePathSession(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
-	rule, limit, optional, sessionPath := route.Caller, route.BodyLimit, route.Shape.OptionalRequest, route.Caller.Kind.facts().path
-	follower, issue := rule.Kind == callerFollower, rule.Kind == callerSubscriptionRemover && patternNames(route.Pattern, "key")
+	rule, limit, optional := route.Caller, route.BodyLimit, route.Shape.OptionalRequest
+	issue := rule.Kind == callerSubscriptionRemover && patternNames(route.Pattern, "key")
 	document := rule.Kind == callerSubscriptionRemover && patternNames(route.Pattern, "id")
 	return func(w http.ResponseWriter, r *http.Request) {
 		caller, human, ok := s.admittedCaller(w, r)
 		if !ok {
 			return
 		}
-		if human || caller.Credential.Holds(model.ScopePerson) {
+		if actsForAnySession(caller, human) {
 			next(w, r)
 			return
 		}
@@ -105,16 +105,7 @@ func (s *server) gatePathSession(route apiRoute, next http.HandlerFunc) http.Han
 		if !ok {
 			return
 		}
-		path := r.PathValue(sessionPath)
-		if follower {
-			path = strings.TrimSpace(path)
-		}
-		acting := caller
-		var err error
-		if !credentialProvesSession(caller) {
-			acting, err = bearerSessionActor(r, caller, supplied)
-		}
-		if err == nil && acting.ID != path {
+		if rule.writesAnotherSession(caller, r, func() (model.Actor, error) { return bearerSessionActor(r, caller, supplied) }) {
 			if document && route.decoded() {
 				if _, ok := s.pathDocument(w, r); !ok {
 					return
@@ -125,6 +116,25 @@ func (s *server) gatePathSession(route apiRoute, next http.HandlerFunc) http.Han
 		}
 		next(w, r)
 	}
+}
+
+func actsForAnySession(caller model.Actor, human bool) bool {
+	return human || caller.Credential.Holds(model.ScopePerson)
+}
+
+func (rule callerRule) writesAnotherSession(caller model.Actor, path pathValues, named func() (model.Actor, error)) bool {
+	session := path.PathValue(rule.Kind.facts().path)
+	if rule.Kind == callerFollower {
+		session = strings.TrimSpace(session)
+	}
+	acting := caller
+	if !credentialProvesSession(caller) {
+		var err error
+		if acting, err = named(); err != nil {
+			return false
+		}
+	}
+	return acting.ID != session
 }
 
 func (s *server) gateProjectController(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
