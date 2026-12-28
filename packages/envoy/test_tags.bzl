@@ -41,5 +41,10 @@ _TESTHOOKS = {
 }
 
 def envoy_test_tags(package):
-    """The tags added to each Go test of a package, by its name, any of the repository."""
-    return ["testhooks"] if _TESTHOOKS.get(package) else []
+    """The tags added to each Go test of a package, by its name, any of the repository.
+
+    Every package of the envoy module takes testhooks. packages/envoy/infra is a module of its own,
+    whose tests test the production build."""
+    infra = package == "packages/envoy/infra" or package.startswith("packages/envoy/infra/")
+    module = package == "packages/envoy" or package.startswith("packages/envoy/")
+    return ["testhooks"] if _TESTHOOKS.get(package) or module and not infra else []
