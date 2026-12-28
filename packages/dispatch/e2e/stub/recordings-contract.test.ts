@@ -439,11 +439,8 @@ function mayAskForNoTrees({ request }: HarEntry): boolean {
   if (request.method !== "GET") return false;
   const read = /^\/api\/v1\/issues\/[^/]+\/(coverage|results)$/.exec(pathname)?.[1];
   if (read === "coverage") return true;
-  return (
-    read === "results" &&
-    searchParams.get("results") === "standing" &&
-    searchParams.get("comparisons") === "none"
-  );
+  searchParams.sort();
+  return read === "results" && searchParams.toString() === "comparisons=none&results=standing";
 }
 
 function treeFields(node: unknown): string[] {
@@ -980,6 +977,7 @@ describe("recorded v2 texts keep the display-tree boundary", () => {
       ["results=standing&comparisons=none", [treesAsked]],
       ["results=standing", []],
       ["comparisons=none", []],
+      ["results=standing&comparisons=none&at=0123456789abcdef0123456789abcdef01234567", []],
     ] as const) {
       const path = `/api/v1/issues/CORE-1/results?${query}`;
       expect(() => checkTreeAnswer(directories(), path, plain, treeChecks, [...headers])).toThrow(
