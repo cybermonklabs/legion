@@ -24,11 +24,13 @@ import (
 )
 
 // A busy machine can pause a run. So a time that a hold does not name may move by machinePause, half of
-// a hold, and a time that it names may move by machinePause more than the hold really lasted.
+// a hold, and a time that it names by machinePause more than the hold really lasted. A pause that begins inside
+// the hold makes the hold longer and the last message before its end no later.
 const (
 	slowedBy     = 2 * time.Second
 	slowedSlack  = 300 * time.Millisecond
 	machinePause = slowedBy / 2
+	timedTries   = 3
 )
 
 type heldTimes struct {
@@ -338,6 +340,8 @@ func sinceRevoked(session R3RevokedSession, last *time.Time) *float64 {
 	return new(float64(last.Sub(session.RevokedAt)) / float64(time.Millisecond))
 }
 
+// A longer pause than machinePause moves a time in one run, and a time that names the wrong thing moves
+// in each. So a row fails only when timedTries pairs of runs in turn each have a time that moved wrongly.
 func TestEachTimeOfR3MovesWithTheThingItNames(t *testing.T) {
 	t.Parallel()
 	steady := sync.OnceValue(func() map[string]float64 {
@@ -365,18 +369,30 @@ func TestEachTimeOfR3MovesWithTheThingItNames(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			was := steady()
-			is, held := timedEvents(t, strings.ReplaceAll(row.name, " ", "-"), row.slow, slowedBy)
-			if len(held) == 0 {
-				t.Fatal("the run held nothing back")
-			}
-			for _, name := range slices.Sorted(maps.Keys(was)) {
-				least, most := -machinePause, machinePause
-				if slices.Contains(row.moves, name) {
-					least, most = slices.Min(held)-slowedSlack, slices.Max(held)+machinePause
+			for try := 1; ; try++ {
+				run := fmt.Sprintf("%s-%d", strings.ReplaceAll(row.name, " ", "-"), try)
+				is, held := timedEvents(t, run, row.slow, slowedBy)
+				if len(held) == 0 {
+					t.Fatal("the run held nothing back")
 				}
-				if moved := time.Duration((is[name] - was[name]) * float64(time.Millisecond)); moved < least || moved > most {
-					t.Errorf("%s moved by %s, from %g ms to %g ms, want %s to %s", name, moved, was[name], is[name], least, most)
+				var wrong []string
+				for _, name := range slices.Sorted(maps.Keys(was)) {
+					least, most := -machinePause, machinePause
+					if slices.Contains(row.moves, name) {
+						least, most = slowedBy-slowedSlack, slices.Max(held)+machinePause
+					}
+					if moved := time.Duration((is[name] - was[name]) * float64(time.Millisecond)); moved < least || moved > most {
+						wrong = append(wrong, fmt.Sprintf("%s moved by %s, from %g ms to %g ms, want %s to %s", name, moved, was[name], is[name], least, most))
+					}
 				}
+				if len(wrong) == 0 {
+					return
+				}
+				t.Logf("try %d:\n%s", try, strings.Join(wrong, "\n"))
+				if try == timedTries {
+					t.Fatalf("each of %d tries has a time that moved wrongly", timedTries)
+				}
+				was, _ = timedEvents(t, run+"-steady", slowed{}, 0)
 			}
 		})
 	}
