@@ -17,6 +17,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
@@ -209,6 +210,7 @@ func (c *Client) filteredStreamInfo(ctx context.Context, filter string, offset i
 		return filteredStreamInfo{}, fmt.Errorf("bus: read filtered info of %s: %w", Stream, err)
 	}
 	if info.Error != nil {
+		eventline.APIErrorCode("Client.filteredStreamInfo", "STREAM.INFO", int(info.Error.ErrorCode))
 		return filteredStreamInfo{}, fmt.Errorf("bus: read filtered info of %s: %w", Stream, info.Error)
 	}
 	if err := answeredByLeader(info.Cluster); err != nil {
@@ -387,6 +389,7 @@ func (c *Client) KeptRoleForLaneSubjects(ctx context.Context, role string) (map[
 	info, err := RequestOnConnection(ctx, c, func(ctx context.Context) (*nats.StreamInfo, error) {
 		return c.JS().StreamInfo(Stream, &nats.StreamInfoRequest{SubjectsFilter: KeptRoleForSubjects(role)}, nats.Context(ctx))
 	})
+	eventline.APIError("Client.KeptRoleForLaneSubjects", "STREAM.INFO", err)
 	if err != nil {
 		return nil, fmt.Errorf("bus: list role %s's keep-time lanes: %w", role, err)
 	}
@@ -482,6 +485,7 @@ func requestStoredMessage[T any](ctx context.Context, c *Client, request any) (*
 		return nil, fmt.Errorf("bus: read the stored-message answer from %s: %w", Stream, err)
 	}
 	if response.Error != nil {
+		eventline.APIErrorCode("requestStoredMessage", "STREAM.MSG.GET", int(response.Error.ErrorCode))
 		return nil, response.Error
 	}
 	if response.Message == nil {

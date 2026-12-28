@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -190,6 +192,46 @@ func TestCIPurgeRefusesMissingConsumerAndAcceptsEmptyConsumer(t *testing.T) {
 	var count int
 	if err := db.Pool.QueryRow(context.Background(), `select count(*) from ci_event_gaps`).Scan(&count); err != nil || count != 0 {
 		t.Fatal(fmt.Sprintf("gaps %d: %v", count, err))
+	}
+}
+
+// envoy-dispatch ci-purge starts the process's Log before it connects to NATS (writesLines), so a
+// coded answer it handles has its line: a copy stream with no dispatch-ci answers its read of
+// dispatch-ci 10014, and the process writes that answer's line before it exits 1.
+func TestCIPurgeWritesTheLineOfACodedAnswer(t *testing.T) {
+	t.Parallel()
+	binary := cmdtest.Build(t, "envoy-dispatch", serverTag)
+	db := storetest.Open(t)
+	_, url := testnats.Start(t)
+	conn := testnats.Connect(t, url)
+	js, err := conn.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = js.AddStream(&nats.StreamConfig{Name: bus.Stream, Subjects: []string{"notifications.>"}, Storage: nats.MemoryStorage}); err != nil {
+		t.Fatal(err)
+	}
+	addPurgeCopyStream(t, js, false)
+	home := t.TempDir()
+	command := exec.Command(binary, "ci-purge", "--all", "--token-file", unauthenticatedToken(t))
+	command.Dir = home
+	command.Env = []string{"HOME=" + home, "XDG_CONFIG_HOME=" + home, "DATABASE_URL=" + databaseURLOf(t, db), "NATS_URLS=" + url}
+	var stdout, stderr bytes.Buffer
+	command.Stdout, command.Stderr = &stdout, &stderr
+	_ = command.Run()
+	if code := command.ProcessState.ExitCode(); code != 1 {
+		t.Fatalf("envoy-dispatch ci-purge exited %d, want 1:\nstdout %s\nstderr %s", code, &stdout, &stderr)
+	}
+	var answers int
+	for _, line := range eventLinesOf(stderr.String()) {
+		f := line.fields
+		if f["event"] == "envoy.jetstream_api_error" && f["program"] == "dispatch" && f["family"] == "CONSUMER.INFO" &&
+			f["code"] == float64(10014) && f["caller"] == "CIPurgeOperator.InspectCIPurge" {
+			answers++
+		}
+	}
+	if answers != 1 {
+		t.Fatalf("envoy-dispatch ci-purge wrote %d lines of dispatch-ci's 10014 answer, want 1:\n%s", answers, &stderr)
 	}
 }
 

@@ -12,6 +12,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/eventline"
 )
 
 type CIMessage struct {
@@ -32,6 +33,14 @@ func (m CIMessage) Nak() error { return m.msg.Nak() }
 func (m CIMessage) NakWithDelay(delay time.Duration) error { return m.msg.NakWithDelay(delay) }
 
 func (m CIMessage) InProgress() error { return m.msg.InProgress() }
+
+// Metadata is the delivery's stream and consumer sequences and its delivery count.
+func (m CIMessage) Metadata() *nats.MsgMetadata {
+	return &nats.MsgMetadata{
+		Sequence:     nats.SequencePair{Consumer: m.ConsumerSeq, Stream: m.StreamSeq},
+		NumDelivered: m.NumDelivered,
+	}
+}
 
 type CIConsumerState struct {
 	Exists             bool
@@ -61,6 +70,7 @@ func (c *Client) CIConsumerInfoOn(ctx context.Context, stream, durable string) (
 		return CIConsumerState{}, fmt.Errorf("bus: read the info of %s's %s: %w", stream, durable, err)
 	}
 	if response.Error != nil {
+		eventline.APIErrorCode("Client.CIConsumerInfoOn", "CONSUMER.INFO", int(response.Error.ErrorCode))
 		switch response.Error.ErrorCode {
 		case jetstream.JSErrCodeConsumerNotFound:
 			return CIConsumerState{}, nil

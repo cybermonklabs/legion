@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The known-session read-window test registers its session before checking that a
+  chunked record reaches a waiting read whole. Refreshing an absent record remains
+  a no-op, as the production registration rule requires.
+time: 2026-12-26T03:45:00Z
+custom:
+  Issue: INFRA-8286

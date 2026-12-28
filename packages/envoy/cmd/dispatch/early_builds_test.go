@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -90,8 +92,27 @@ func startDispatchEarlyBuilds() func() {
 	}
 }
 
+var selectedShardTests = sync.OnceValue(func() map[string]bool {
+	path := os.Getenv("GO_TEST_SHARD_TESTS")
+	if path == "" {
+		return nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		panic(fmt.Sprintf("read this shard's test names: %v", err))
+	}
+	names := make(map[string]bool)
+	for name := range strings.Lines(string(data)) {
+		names[strings.TrimSpace(name)] = true
+	}
+	return names
+})
+
 func selectedTopLevel(name string) bool {
 	if flag.Lookup("test.list").Value.String() != "" || flag.Lookup("test.count").Value.String() == "0" {
+		return false
+	}
+	if names := selectedShardTests(); names != nil && !names[name] {
 		return false
 	}
 	if run := flag.Lookup("test.run").Value.String(); run != "" {

@@ -32,7 +32,7 @@ go_test(
         "listener_test.go",
         "live_test.go",
     ],
-    data = glob(["testdata/**"]),
+    data = glob(["testdata/**"]) + ["//packages/envoy:deploy/envoy-watchdog.sh"],
     deadline = 60,  # keep
     embed = [":host"],
     deps = [
@@ -45,6 +45,7 @@ go_test(
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/testexec",
         "//packages/envoy/testgo",
         "@com_github_pulumi_pulumi_command_sdk//go/command",
         "@com_github_pulumi_pulumi_docker_sdk_v5//go/docker",
@@ -75,6 +76,7 @@ go_test_part(
     case_caps = "//bazel/casecap/fragments:packages/envoy/infra/host/host_pulumilive_test.tsv",
     data = [
         "//:go_work",
+        "//packages/envoy:deploy/envoy-watchdog.sh",
         "//packages/envoy/infra/cmd/pulumi-resource-envoy-infra:pulumi-resource-envoy-infra-live",
         _DOCKER_PROVIDER,
     ] + glob(["testdata/**"]),

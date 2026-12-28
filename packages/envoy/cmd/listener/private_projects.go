@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/legionagents"
@@ -383,6 +384,7 @@ func (p *privateProjects) read(ctx context.Context, conn *nats.Conn) ([]string, 
 		p.kv, p.kvConn, p.haveListed = kv, conn, false
 	}
 	state, err := p.kv.ReadStreamState(ctx)
+	eventline.APIError("privateProjects.read", "STREAM.INFO", err)
 	if err != nil {
 		return nil, err
 	}

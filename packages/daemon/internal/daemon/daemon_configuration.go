@@ -88,6 +88,7 @@ type overrides struct {
 	githubAPI               string
 	listen                  func(network, address string) (net.Listener, error)
 	release                 string
+	stopBegan               func()
 	paneLegion              string
 	paneUser                *paneUserHost
 	streamListen            func(network, address string) (net.Listener, error)
@@ -204,6 +205,7 @@ type plan struct {
 	keeperTicks             <-chan time.Time
 	claimIndexRetry         func(attempt int) time.Duration
 	stopBudget              time.Duration
+	stopBegan               func()
 	secretsEnroller         supervise.Enroller
 	secretsRegistrar        supervise.Registrar
 	pluginRelaunchable      bool
@@ -308,7 +310,7 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 		repositories: newRepositories(cfg.Project, cfg.RepositoryRenames), installed: appauth.NewInstalled(), left: appauth.NewLeftOut(),
 		project: reads.project, operatorToken: reads.operatorToken, stateToken: reads.stateToken, secrets: reads.secrets, nats: reads.nats, instructions: instructions, instructionsCopies: copies, planGuidance: planGuidance,
 		hookPrompts: reads.hookPrompts, prompts: composer, roleReferences: prompts.RoleReferences(),
-		tools: reads.tmux.tools, clock: clock, podStartClock: podStartClock, orphanSweep: orphanSweep, podLoadSettle: o.podLoadSettle, controllerRetry: controllerRetry, keeperTicks: o.keeperTicks, claimIndexRetry: claimIndexRetry, stopBudget: stop,
+		tools: reads.tmux.tools, clock: clock, podStartClock: podStartClock, orphanSweep: orphanSweep, podLoadSettle: o.podLoadSettle, controllerRetry: controllerRetry, keeperTicks: o.keeperTicks, claimIndexRetry: claimIndexRetry, stopBudget: stop, stopBegan: o.stopBegan,
 		bootCall: o.bootCall, bootClaimClock: o.bootClaimClock, bootCallBegan: o.bootCallBegan,
 		releaseTiming:   o.releaseTiming,
 		secretsEnroller: secretsEnroller, secretsRegistrar: secretsRegistrar, secretsLogin: secretsLogin,

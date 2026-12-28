@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bodybudget"
+	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -47,20 +48,28 @@ func (p *slowBodyPublisher) MaxPayload(context.Context) (int64, bool) { return 0
 
 type noCI struct{}
 
-func (noCI) Record(context.Context, contracts.CIObservation) error                   { return nil }
-func (noCI) RecordSuite(context.Context, contracts.CIObservation) error              { return nil }
-func (noCI) RecordSuiteEvent(context.Context, contracts.SuiteEventObservation) error { return nil }
+func (noCI) Record(context.Context, contracts.CIObservation) (cistore.Decision, error) {
+	return cistore.DecisionNew, nil
+}
 
-func (noCI) RecordSuiteEventHeld(context.Context, contracts.SuiteEventObservation) ([]contracts.CIHead, error) {
+func (noCI) RecordSuite(context.Context, contracts.CIObservation) (cistore.Decision, error) {
+	return cistore.DecisionNew, nil
+}
+
+func (noCI) RecordSuiteEvent(context.Context, contracts.SuiteEventObservation) (cistore.Decision, error) {
+	return "", nil
+}
+
+func (noCI) RecordSuiteEventHeld(context.Context, contracts.SuiteEventObservation) ([]cistore.HeldRecord, error) {
 	return nil, nil
 }
 
-func (noCI) RecordHeld(context.Context, contracts.CIObservation) ([]contracts.CIHead, error) {
+func (noCI) RecordHeld(context.Context, contracts.CIObservation) ([]cistore.HeldRecord, error) {
 	return nil, nil
 }
 
-func (noCI) RecordStatusHeld(context.Context, contracts.StatusObservation) (int, error) {
-	return 0, nil
+func (noCI) RecordStatusHeld(context.Context, contracts.StatusObservation) ([]cistore.HeldRecord, error) {
+	return nil, nil
 }
 
 const slowBodyReadTimeout = 150 * time.Millisecond

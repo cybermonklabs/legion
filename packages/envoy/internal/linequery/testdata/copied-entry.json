@@ -1,0 +1,40 @@
+{
+  "command": "gcloud logging read 'resource.type=\"k8s_container\" AND resource.labels.namespace_name=\"<namespace>\" AND resource.labels.container_name=\"<container>\" AND logName=\"projects/<project>/logs/stderr\" AND jsonPayload:*' --project=<project> --freshness=1d --limit=1 --format=json",
+  "entry": {
+    "insertId": "<insertId>",
+    "jsonPayload": {
+      "instance": "<instance>",
+      "level": "INFO",
+      "machine_id": "<machine_id>",
+      "msg": "<msg>",
+      "outcome": "<outcome>",
+      "status": 0,
+      "time": "2026-01-01T00:00:00.000000000Z",
+      "ts": "2026-01-01T00:00:00.000000000Z"
+    },
+    "labels": {
+      "compute.googleapis.com/resource_name": "<compute_googleapis_com_resource_name>",
+      "k8s-pod/app": "<k8s-pod_app>",
+      "k8s-pod/pod-template-hash": "<k8s-pod_pod-template-hash>",
+      "k8s-pod/topology_kubernetes_io/region": "<k8s-pod_topology_kubernetes_io_region>",
+      "k8s-pod/topology_kubernetes_io/zone": "<k8s-pod_topology_kubernetes_io_zone>",
+      "logging.gke.io/top_level_controller_name": "<logging_gke_io_top_level_controller_name>",
+      "logging.gke.io/top_level_controller_type": "<logging_gke_io_top_level_controller_type>"
+    },
+    "logName": "projects/<project>/logs/stderr",
+    "receiveTimestamp": "2026-01-01T00:00:00.000000000Z",
+    "resource": {
+      "labels": {
+        "cluster_name": "<cluster_name>",
+        "container_name": "<container_name>",
+        "location": "<location>",
+        "namespace_name": "<namespace_name>",
+        "pod_name": "<pod_name>",
+        "project_id": "<project_id>"
+      },
+      "type": "k8s_container"
+    },
+    "severity": "INFO",
+    "timestamp": "2026-01-01T00:00:00.000000000Z"
+  }
+}

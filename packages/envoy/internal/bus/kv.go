@@ -16,6 +16,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/eventline"
 )
 
 type KeyValue struct {
@@ -73,14 +74,19 @@ func OpenKeyValueWaiting(ctx context.Context, conn *nats.Conn, js nats.JetStream
 func openExisting(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, bucket string, opts ...jetstream.JetStreamOpt) (KeyValue, error) {
 	js = readsRefusals(conn, namedJetStream(conn, js))
 	kv, _, err := Bounded(ctx, conn, func() (nats.KeyValue, error) { return js.KeyValue(bucket) })
+	eventline.APIError("openExisting", "STREAM.INFO", err)
 	if err != nil {
 		return KeyValue{}, err
 	}
-	return wrapKeyValue(ctx, conn, kv, false, oneSend, opts...)
+	handle, err := wrapKeyValue(ctx, conn, kv, false, oneSend, opts...)
+	eventline.APIError("openExisting", "STREAM.INFO", err)
+	return handle, err
 }
 
 func WrapKeyValue(conn *nats.Conn, kv nats.KeyValue) (KeyValue, error) {
-	return wrapKeyValue(context.Background(), conn, kv, false, oneSend)
+	handle, err := wrapKeyValue(context.Background(), conn, kv, false, oneSend)
+	eventline.APIError("WrapKeyValue", "STREAM.INFO", err)
+	return handle, err
 }
 
 const (
@@ -171,6 +177,7 @@ func (kv KeyValue) WatchKeys(ctx context.Context, keys string, opts ...jetstream
 	watcher, err := kv.watchRefused(ctx, kv.watchCreate([]string{keys}), func(ctx context.Context) (jetstream.KeyWatcher, error) {
 		return kv.watch.Watch(ctx, keys, opts...)
 	})
+	eventline.APIError("KeyValue.WatchKeys", "CONSUMER.CREATE", err)
 	return watcher, kvAnswer(keys, err)
 }
 
@@ -183,6 +190,7 @@ func (kv KeyValue) WatchFilteredKeys(ctx context.Context, keys []string, opts ..
 	watcher, err := kv.watchRefused(ctx, kv.watchCreate(keys), func(ctx context.Context) (jetstream.KeyWatcher, error) {
 		return kv.watch.WatchFiltered(ctx, keys, opts...)
 	})
+	eventline.APIError("KeyValue.WatchFilteredKeys", "CONSUMER.CREATE", err)
 	return watcher, kvAnswer(keys, err)
 }
 
@@ -286,6 +294,7 @@ func (kv KeyValue) tooLarge(key string, value int, err error) error {
 	stream, streamErr := watchedOn(ctx, kv.owner, kv.Conn(), func() (jetstream.Stream, error) {
 		return kv.streams.Stream(ctx, "KV_"+bucket)
 	})
+	eventline.APIError("KeyValue.tooLarge", "STREAM.INFO", streamErr)
 	if streamErr != nil {
 		return fmt.Errorf("%w: a value of %d bytes for key %q past the largest value of bucket %s: %w", ErrTooLarge, value, key, bucket, err)
 	}
@@ -342,6 +351,7 @@ type LatestEntry struct {
 
 func (kv KeyValue) GetLatest(key string) (LatestEntry, error) {
 	entry, err := kv.Get(key)
+	eventline.APIError("KeyValue.GetLatest", "DIRECT.GET", err)
 	if err == nil {
 		return LatestEntry{Entry: entry, Revision: entry.Revision()}, nil
 	}
@@ -1059,6 +1069,7 @@ func (kv KeyValue) DeleteWithin(ctx context.Context, key string, opts ...jetstre
 
 func (kv KeyValue) ReadStored(ctx context.Context, key string, readable func(value []byte) bool) (nats.KeyValueEntry, error) {
 	entry, err := kv.Get(key)
+	eventline.APIError("KeyValue.ReadStored", "DIRECT.GET", err)
 	if err != nil || readable == nil || readable(entry.Value()) {
 		return entry, err
 	}
@@ -1392,7 +1403,7 @@ func stopAside(watcher jetstream.KeyWatcher) <-chan struct{} {
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		_ = watcher.Stop()
+		eventline.APIError("stopAside", "CONSUMER.DELETE", watcher.Stop())
 	}()
 	return stopped
 }
