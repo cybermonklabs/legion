@@ -47,7 +47,7 @@ func TestTheCensusSourceSnapshotsRegistrationsBeforeFollowingChanges(t *testing.
 	if err := registry.Put("ses_census_source", session.SessionEntry{MachineID: "envoy-hub", AdmissionToken: token("b")}); err != nil {
 		t.Fatal(err)
 	}
-	if err := registry.RenewWithin(t.Context(), "ses_census_source", func(session.SessionEntry) bool { return true }, nil); err != nil {
+	if _, err := registry.RenewWithin(t.Context(), "ses_census_source", func(session.SessionEntry) bool { return true }, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := sourceRegistrations(source)["ses_census_source"]; got.AdmissionToken != token("b") || got.MachineID != "envoy-hub" || got.UpdatedAt != got.WrittenAt {
