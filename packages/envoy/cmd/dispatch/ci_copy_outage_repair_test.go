@@ -18,7 +18,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"regexp"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -712,11 +711,7 @@ func newOutageRig(t *testing.T) *outageRig {
 	listenerSeed, listenerKey := testnats.User(t)
 	r.dispatchSeed, r.listenerSeed = dispatchSeed, listenerSeed
 	dispatchGrant, listenerGrant := natsgrant.Dispatch(outageDispatchUser), natsgrant.WebhookListener(outageListenerUser)
-	startCluster := testnats.LargeFileStoreLimit.StartClusterWithCallout
-	if runtime.GOOS == "linux" {
-		startCluster = testnats.LargeFileStoreLimit.StartClusterWithCalloutOnMemoryFilesystem
-	}
-	cluster := startCluster(t, 3, testnats.NewCalloutKeys(t),
+	cluster := testnats.LargeFileStoreLimit.StartClusterWithCallout(t, 3, testnats.NewCalloutKeys(t),
 		testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}},
 		testnats.StaticUser{NKey: dispatchKey, Publish: dispatchGrant.Publish, Subscribe: dispatchGrant.Subscribe},
 		testnats.StaticUser{NKey: listenerKey, Publish: listenerGrant.Publish, Subscribe: listenerGrant.Subscribe})
