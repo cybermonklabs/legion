@@ -80,7 +80,7 @@ var (
 	flagsList     = regexp.MustCompile(`(?s)\n +bazel_flags=\((.*?)\)\n`)
 	patternsWord  = regexp.MustCompile(`\n +patterns=(.*)\n`)
 	ciCommands    = map[string]*regexp.Regexp{
-		"build": regexp.MustCompile(`\n +bazel build ((?:.*\\\n)*.*)\n`),
+		"build": regexp.MustCompile(`\n +bazel build ((?:.*\\\n)*.*?)(?: \|\| status=\$\?)?\n`),
 		"test":  regexp.MustCompile(`(?s)\n +bazel test (.*?)\|\| status=\$\?`),
 	}
 	sandboxLine    = regexp.MustCompile(`\n +sandbox_line=\$\(grep -F LEGION_TEST_SANDBOX "\$HOME/\.bazelrc" \|\| true\)\n +if \[\[ ! "\$sandbox_line" =~ .+ \]\]; then\n +echo "::error::.+"\n +exit 1\n +fi\n`)

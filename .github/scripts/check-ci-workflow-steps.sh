@@ -24,13 +24,14 @@ CI_ONLY_SETUP_INPUT = ("restore-repository-cache", "false")
 # Each part uploads its own Bazel records, and a run holds one artifact of a name.
 CI_ARTIFACT, PART_ARTIFACT = "bazel-bep", "bazel-bep-${{ matrix.part }}"
 # A changed lint program selects its own label and not the packages it checks, so the build step lints
-# every package where the selection names the label that this file gives.
+# every package where the selection names the label that this file gives. For any other selection its
+# build and its tests lint what they build.
 LINT_REPOSITORY = "bazel/go/lint_repository.bzl"
 BUILD = "Build and test"
 LINT_PASS = (
     """grep -qxE '//\\.\\.\\.|(@@?)?{}' "$selected" || match=$?\nif [[ $match == 1 ]]; then validate=true later=; fi\n""",
     """\nif [[ $validate == false ]]; then\n""",
-    """\n  ci_lint_every_package "$status" "${{sandbox_line#test }}" "${{bazel_flags[@]}}" || status=$?\nfi\nexit "$status"\n""",
+    """\n  ci_lint_every_package "$status" "${{bazel_flags[@]}}" || status=$?\nfi\nexit "$status"\n""",
 )
 # An edit of a go.mod or go.sum reaches the targets that use its modules only where both bazel-diff
 # captures name the repository that holds them. A repository left out would select too little, and no
@@ -136,7 +137,12 @@ except OSError as error:
 if len(lint_programs) != 1:
     sys.exit(f"::error::{LINT_REPOSITORY} gives {len(lint_programs)} labels, not the lint program's one")
 runs = [str(step.get("run")) for step in ci if step.get("name") == BUILD]
-if len(runs) != 1 or not all(part.format(lint_programs[0]) in runs[0] for part in LINT_PASS):
+if (
+    len(runs) != 1
+    or not all(part.format(lint_programs[0]) in runs[0] for part in LINT_PASS)
+    or runs[0].count("--run_validations") != 2
+    or runs[0].count('"--run_validations=$validate"') != 2
+):
     problems.append(f"{CI}'s step {BUILD} does not lint every package where the selection names {lint_programs[0]}")
 proxies = declared_proxies()
 if not names_proxies("\n".join(str(step.get("run")) for step in ci if step.get("name") == SELECT), proxies):

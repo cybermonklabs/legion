@@ -43,7 +43,10 @@ LEAVES_TESTS_ALONE = re.compile(
     r"experimental_circuit_breaker_strategy|incompatible_remote_local_fallback_for_remote_cache|"
     # How it runs its actions.
     r"keep_going|jobs|local_resources|rewind_lost_inputs|sandbox_\w+|spawn_strategy|"
-    r"incompatible_strict_action_env|"
+    r"incompatible_strict_action_env|experimental_output_paths|"
+    r"modify_execution_info=[^,]+=-supports-path-mapping$|"
+    # Whether it lints beside the build.
+    r"run_validations|"
     # Which whole targets it runs. A target they drop has no result, which the comparison names.
     r"target_pattern_file|build_tests_only|build_tag_filters|test_tag_filters|test_size_filters|"
     r"skip_incompatible_explicit_targets"

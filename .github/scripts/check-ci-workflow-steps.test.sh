@@ -98,9 +98,10 @@ build_step=$(
           grep -qxE '//\.\.\.|(@@?)?//bazel/go:nogo' "$selected" || match=$?
           if [[ $match == 1 ]]; then validate=true later=; fi
           status=0
-          echo test || status=$?
+          bazel build "--run_validations=$validate" || status=$?
+          bazel test "--run_validations=$validate" || status=$?
           if [[ $validate == false ]]; then
-            ci_lint_every_package "$status" "${sandbox_line#test }" "${bazel_flags[@]}" || status=$?
+            ci_lint_every_package "$status" "${bazel_flags[@]}" || status=$?
           fi
           exit "$status"
 YAML
@@ -276,10 +277,11 @@ done
 lint_refusal="::error::.github/workflows/ci.yaml's step Build and test does not lint every package where the selection names"
 
 echo "case: both files without the lint of every package are refused"
-for id in other-label no-pass; do
+for id in other-label no-pass never-in-build never-in-test; do
   case $id in
     other-label) build_edited=${build_step/"//bazel/go:nogo"/"//other:label"} ;;
     no-pass) build_edited=${build_step/ci_lint_every_package*'|| status=$?'/true} ;;
+    never-in-*) build_edited=${build_step/"bazel ${id#never-in-} \"--run_validations=\$validate\""/"bazel ${id#never-in-} --run_validations=false"} ;;
   esac
   run_check "$(pair "$id" "${ci_steps/"$build_step"/"$build_edited"}" "${cache_steps/"$build_step"/"$build_edited"}")"
   check "$id fails" "$(is "$status" 1)"

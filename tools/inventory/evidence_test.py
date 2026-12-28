@@ -1,6 +1,8 @@
 """Controls for the evidence readers."""
 
 import json
+import re
+import shlex
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -839,6 +841,20 @@ class ObserveTests(unittest.TestCase):
         self.assertEqual(document["targets"][0]["tests"], [])
         self.assertTrue(any("//c:bun_test" in line and "directory" in line
                             for line in document["unknown"]))
+
+    def test_the_reader_knows_each_option_that_ci_takes_from_the_bazelrc(self):
+        """An option that `.bazelrc` starts to pass makes every observation UNKNOWN until the
+        reader knows it, and the 52 words above are those of one run on one day."""
+        takes = re.compile("(common|build|test)(:(linux|ci|test-env|ci-test-env))?$")
+        lines = [shlex.split(line, comments=True)
+                 for line in (ROOT / ".bazelrc").read_text().splitlines()]
+        words = [word for line in lines if line and takes.match(line[0]) for word in line[1:]]
+        self.assertIn("--experimental_output_paths=strip", words)
+        self.assertEqual(evidence.read_options(words)[1], [])
+        for word in ("--modify_execution_info=TestRunner=+requires-network",
+                     "--modify_execution_info=A=-supports-path-mapping,TestRunner=+requires-network"):
+            with self.subTest(word=word):
+                self.assertEqual(len(evidence.read_options([word])[1]), 1)
 
     def test_a_run_whose_events_record_no_parsed_options_is_unknown(self):
         """Where the events record no option, nothing says whether the run left tests out by

@@ -28,6 +28,11 @@ kind = "lint" if "--output_groups=_validation" in args else "vet" if "--test_tag
 mode = os.environ.get(kind.upper(), "pass")
 with open(os.environ["CALLS"], "a") as calls:
     calls.write(" ".join(args) + "\n")
+if kind == "query":
+    if mode == "slow":
+        time.sleep(60)
+    print("//a:a\n//a:b\n//a:arm" if mode == "pass" else "")
+    sys.exit({"pass": 0, "empty": 0}.get(mode, 7))
 out = open(passed["--build_event_json_file"], "w")
 
 
@@ -47,6 +52,8 @@ event("started", {}, started={"command": args[0], "uuid": kind})
 if mode == "loading":
     sys.exit(37)
 labels = ["//a:a", "//a:b", "//a:arm"]
+if "--target_pattern_file" in passed:
+    labels = open(passed["--target_pattern_file"]).read().split()
 event("pattern", {"pattern": ["//..."]}, children=[{"targetConfigured": {"label": label}} for label in labels])
 if mode == "partial":
     finish(0, "SUCCESS", 0)
@@ -64,7 +71,14 @@ if mode == "crash":
     sys.exit(37)
 if mode == "finding":
     event("actionCompleted", {"label": "//a:b"}, action={"type": "ValidateNogo", "exitCode": 1})
-event("targetCompleted", {"label": "//a:b"}, completed={"success": mode != "finding"})
+if mode == "compile":
+    event("actionCompleted", {"label": "//a:b"}, action={"type": "GoCompilePkg", "exitCode": 1})
+if mode == "unanalyzed":
+    event("targetCompleted", {"label": "//a:b"}, aborted={"reason": "ANALYSIS_FAILURE"})
+else:
+    event("targetCompleted", {"label": "//a:b"}, completed={"success": mode not in ("finding", "compile")})
+if mode == "silent":
+    finish(0, "SUCCESS", 0)
 if mode == "none":
     finish(4, "NO_TESTS_FOUND", 0)
 if args[0] == "test":
@@ -83,9 +97,10 @@ run() {
   shift 2
   root=$work/$name
   mkdir -p "$root"
+  echo "test --test_env=LEGION_TEST_SANDBOX=linux-sandbox-0123456789ab" > "$root/.bazelrc"
   status=0
   # shellcheck disable=SC2016 # the shell below expands these
-  out=$(env PATH="$work/bin:$PATH" RUNNER_TEMP="$root" BEP_DIR="$root/bep" CALLS="$root/calls" \
+  out=$(env PATH="$work/bin:$PATH" HOME="$root" RUNNER_TEMP="$root" BEP_DIR="$root/bep" CALLS="$root/calls" \
     TESTED_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa "$@" bash -c '
     set -euo pipefail
     source "$1"
@@ -96,7 +111,7 @@ run() {
     if [[ $status == 0 ]]; then bazel test --jobs=1 "--build_event_json_file=$BEP_DIR/bep.json" || status=$?; fi
     # A slow machine takes longer to get here, and must not take that from the lint of these cases.
     ci_bazel_deadline=$((SECONDS + $2))
-    ci_lint_every_package "$status" --test_env=SANDBOX=1 --jobs=1 || status=$?
+    ci_lint_every_package "$status" --config=ci --repo_env=BASE=1 --jobs=1 || status=$?
     exit "$status"' _ "$script_dir/ci-build-and-test.sh" "$seconds" 2>&1) || status=$?
   env RUNNER_TEMP="$root" BEP_DIR="$root/bep" TESTED_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa \
     bash "$script_dir/ci-build-and-test.sh" record producer run
@@ -120,10 +135,12 @@ run pass 60
 check "passes" "$(is "$status" 0)"
 check "says that the lint is whole" \
   "$(contains "$out" "$complete, 0 of them with a finding or a failure below; 2 validations ran, 0 of them with findings; 1 of the 1 tests of findings that ran passed (exits 0 and 0)")"
+check "names the targets with the build's settings for loading" \
+  "$(is "$(sed -n 3p "$root/calls" | cut -d' ' -f1-6)" 'query --lockfile_mode=error --config=ci --repo_env=BASE=1 //... except')"
 check "runs the validations of every package" \
-  "$(contains "$(sed -n 3p "$root/calls")" 'build --jobs=1 //... --build_tag_filters=-manual --config=test-env --test_env=SANDBOX=1 --config=ci-test-env --run_validations --output_groups=_validation')"
+  "$(contains "$(sed -n 4p "$root/calls")" "build --config=ci --repo_env=BASE=1 --jobs=1 --target_pattern_file=$root/lint-targets.txt"' --build_tag_filters=-manual --config=test-env --test_env=LEGION_TEST_SANDBOX=linux-sandbox-0123456789ab --config=ci-test-env --run_validations --output_groups=_validation')"
 check "runs the tests of findings" \
-  "$(contains "$(sed -n 4p "$root/calls")" 'test --jobs=1 //... --build_tests_only --test_tag_filters=lint-findings')"
+  "$(contains "$(sed -n 5p "$root/calls")" 'test --config=ci --repo_env=BASE=1 --jobs=1 //... --build_tests_only --test_tag_filters=lint-findings')"
 check "records the tests before it" "$(is "$(events)|$(recorded command)|$(recorded tests_judged)|$(recorded failed_targets)" 'test|"test"|1|[]')"
 
 echo "case: a finding where every test passed"
@@ -152,7 +169,7 @@ echo "case: a build that failed"
 run build 60 BUILD=finding
 check "fails with the build's exit" "$(is "$status" 1)"
 check "the lint ran to its end" "$(contains "$out" "$complete")"
-check "runs no test but those of findings" "$(is "$(cut -d' ' -f1 "$root/calls" | tr '\n' ' ')" "build build test ")"
+check "runs no test but those of findings" "$(is "$(cut -d' ' -f1 "$root/calls" | tr '\n' ' ')" "build query build test ")"
 check "records the build" "$(is "$(events)|$(recorded command)|$(recorded exit_code)" 'build|"build"|1')"
 
 echo "case: a lint that is cut off"
@@ -183,12 +200,37 @@ run loading 60 LINT=loading
 check "fails before the first target" "$(is "$status" 37)"
 check "says that it did not start" "$(contains "$out" '::error::The lint of every package did not start: no target of it is known (exits 37 and 0)')"
 
+echo "case: targets that cannot be named"
+run query 60 QUERY=broken
+check "fails with the query's exit" "$(is "$status" 7)"
+check "lints nothing" "$(is "$(cut -d' ' -f1 "$root/calls" | tr '\n' ' ')" "build test query test ")"
+check "says that it did not start" "$(contains "$out" '::error::The lint of every package did not start: no target of it is known (exits 7 and 0)')"
+check "records that no lint ran" "$(is "$(recorded command)|$(recorded termination)|$(recorded event_file)" 'null|"not_started"|"missing"')"
+run query-cut 40 QUERY=slow
+check "a query that is cut off fails" "$(is "$status" 124)"
+check "records the time limit" "$(is "$(recorded command)|$(recorded termination)" 'null|"timed_out"')"
+run query-empty 60 QUERY=empty
+check "a query that names no target fails" "$(is "$status" 1)"
+check "says that it did not start" "$(contains "$out" '::error::The lint of every package did not start: no target of it is known (exits 0 and 0)')"
+
 echo "case: a lint that ends well and leaves targets out"
 run partial 60 LINT=partial
 check "fails" "$(is "$status" 1)"
 check "says how much ran" "$(contains "$out" "$partial left something out: 0 of 3 targets ended")"
+check "records the count's exit as the lint's" "$(is "$(recorded command)|$(recorded exit_code)" '"build"|1')"
 
-echo "case: no test that reads findings"
+echo "case: a package that does not compile, and a target that is not analyzed"
+run compile 60 LINT=compile
+check "fails with Bazel's exit" "$(is "$status" 1)"
+check "does not call the lint complete" "$(contains "$out" "$partial left something out: 3 of 3 targets ended, 1 of them with a finding or a failure below; 2 validations ran, 0 of them with findings")"
+run unanalyzed 60 LINT=unanalyzed
+check "fails with Bazel's exit" "$(is "$status" 1)"
+check "does not call the lint complete" "$(contains "$out" "$partial left something out: 2 of 3 targets ended")"
+
+echo "case: no test that reads findings, and none that Bazel names"
+run silent 60 VET=silent
+check "fails where both commands pass" "$(is "$status" 1)"
+check "does not call the lint complete" "$(contains "$out" "$partial left something out: 3 of 3 targets ended, 0 of them with a finding or a failure below; 2 validations ran, 0 of them with findings; 0 of the 0 tests of findings that ran passed (exits 0 and 0)")"
 run none 60 VET=none
 check "fails with Bazel's exit" "$(is "$status" 4)"
 check "says so" "$(contains "$out" "$partial left something out: 3 of 3 targets ended, 0 of them with a finding or a failure below; 2 validations ran, 0 of them with findings; 0 of the 0 tests of findings that ran passed (exits 0 and 4)")"

@@ -3,7 +3,8 @@
 
 Usage: ci-lint-count.py <events of the validations> <exit> <events of the tests of findings> <exit>
 Bazel reports a target as completed once the validations of everything it is built from ended, so the
-count of targets is whole where the lint is. It names the number of validations itself only where its
+count of targets is whole where the lint is, unless an action other than a validation failed: what is
+built from that one's outputs was not linted, and Bazel reports it as completed all the same. It names the number of validations itself only where its
 server lived to write its metrics. Exits with the first exit that is not 0. Where both are 0 and a
 target is not linted, or no target or no test is known, exits 1: an exit alone does not show that
 anything was linted.
@@ -30,10 +31,10 @@ def events_of(path):
 
 
 def count(path):
-    asked, ended, unclean, found, validations = set(), set(), set(), 0, None
+    asked, ended, unclean, found, broken, validations = set(), set(), set(), 0, 0, None
     for kinds, event in events_of(path):
         if 'pattern' in kinds:
-            # What //... stands for, before any target is analyzed.
+            # The targets that Bazel was asked to lint, before any is analyzed.
             asked.update(c['targetConfigured'].get('label') for c in event.get('children', []) if 'targetConfigured' in c)
         elif 'targetCompleted' in kinds:
             label = kinds['targetCompleted'].get('label')
@@ -42,23 +43,26 @@ def count(path):
                 ended.add(label)
             if 'completed' in event and not event['completed'].get('success', False):
                 unclean.add(label)
-        elif 'actionCompleted' in kinds and event.get('action', {}).get('type') == 'ValidateNogo':
-            found += event['action'].get('exitCode', 0) != 0
+        elif 'actionCompleted' in kinds and not event.get('action', {}).get('success', False):
+            if event.get('action', {}).get('type') == 'ValidateNogo':
+                found += 1
+            else:
+                broken += 1
         elif 'buildMetrics' in kinds:
             actions = event.get('buildMetrics', {}).get('actionSummary', {}).get('actionData', [])
             validations = sum(int(a.get('actionsExecuted', 0)) for a in actions if a.get('mnemonic') == 'ValidateNogo')
-    return asked, ended & asked, unclean, found, validations
+    return asked, ended & asked, unclean, found, broken, validations
 
 
 def main():
     lint, tests = int(sys.argv[2]), int(sys.argv[4])
-    asked, ended, unclean, found, validations = count(sys.argv[1])
+    asked, ended, unclean, found, broken, validations = count(sys.argv[1])
     judged = {kinds['testSummary'].get('label'): event.get('testSummary', {}).get('overallStatus')
               for kinds, event in events_of(sys.argv[3]) if 'testSummary' in kinds}
     # Bazel also names a test that it did not start, and leaves its status out.
     judged = {label: verdict for label, verdict in judged.items() if verdict not in (None, 'NO_STATUS')}
     # Exit 1 says that a lint or a build failed and the rest went on, 3 that every test ran and one failed.
-    whole = bool(asked) and ended == asked and bool(judged) and lint in (0, 1) and tests in (0, 3)
+    whole = bool(asked) and ended == asked and not broken and bool(judged) and lint in (0, 1) and tests in (0, 3)
     status = lint or tests or (0 if whole else 1)
     exits = f'exits {lint} and {tests}'
     if not asked:
