@@ -1,7 +1,8 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
 load("//bazel/go:required_cases.bzl", "required_cases_check")  # keep
 
 # gazelle:build_tags e2e
+# gazelle:build_tags sandbox_retained_role_init
 
 go_library(
     name = "sandbox",
@@ -20,6 +21,7 @@ go_library(
         "gitorigin.go",
         "install.go",
         "issue_suspend.go",
+        "issueworkdisk.go",
         "launcher.go",
         "launcher_auth.go",
         "leak_check.go",
@@ -115,6 +117,12 @@ POSTGRES_TESTS = [
     "TestTheProductionPlanInventoryBuildsAndDriftsTheOtherRoleOfASharedKey",
 ]
 
+KEPT_VOLUME_TESTS = [
+    "TestAKeptVolumeCarriesAGVisorCanarysWorkspaceToItsNextPod",
+    "TestAKeptVolumeCarriesAMicroVMIssuesWorkspaceToItsNextPod",
+    "TestAMicroVMProjectThatKeepsNoVolumeGivesTheIssuesNextPodAFreshDisk",
+]
+
 go_test(
     name = "sandbox_test",
     size = "small",  # keep
@@ -130,6 +138,7 @@ go_test(
         "claude_plugins_test.go",
         "cleanup_test.go",
         "client_rate_test.go",
+        "codex_retention_test.go",
         "codex_test.go",
         "comparison_rows_test.go",
         "controller_owner_upgrade_test.go",
@@ -155,6 +164,7 @@ go_test(
         "init_failure_test.go",
         "install_test.go",
         "issue_suspend_test.go",
+        "issueworkdisk_test.go",
         "kept_launch_test.go",
         "kept_lost_container_test.go",
         "kept_overlays_paths_test.go",
@@ -239,6 +249,7 @@ go_test(
         "restage_test.go",
         "resume_by_id_test.go",
         "resume_directory_test.go",
+        "retained_role_init_test.go",
         "retire_rules_test.go",
         "reviewer_launch_test.go",
         "rig_test.go",
@@ -266,7 +277,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(POSTGRES_TESTS),
+        anchored(POSTGRES_TESTS + KEPT_VOLUME_TESTS),
     ],  # keep
     check = ":memory_guard_kill_retry_check",  # keep
     data = glob(["testdata/**"]) + [
@@ -374,6 +385,7 @@ go_test(
         "@io_k8s_client_go//kubernetes/typed/core/v1:core",
         "@io_k8s_client_go//rest",
         "@io_k8s_client_go//testing",
+        "@io_k8s_client_go//tools/cache",
         "@io_k8s_client_go//tools/clientcmd",
         "@io_k8s_client_go//util/flowcontrol",
     ],
@@ -390,6 +402,73 @@ go_test_part(
     deadline = 60,
     services = ["postgres"],
     shared = True,
+    tools = [
+        "git",
+        "jj",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "sandbox_kept_volume_canary_test",
+    of = "sandbox_test",
+    args = [
+        "-test.run",
+        anchored(["TestAKeptVolumeCarriesAGVisorCanarysWorkspaceToItsNextPod"]),
+    ],
+    deadline = 60,
+    shared = True,
+    tools = [
+        "git",
+        "jj",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "sandbox_kept_volume_microvm_test",
+    of = "sandbox_test",
+    args = [
+        "-test.run",
+        anchored(["TestAKeptVolumeCarriesAMicroVMIssuesWorkspaceToItsNextPod"]),
+    ],
+    deadline = 60,
+    shared = True,
+    tools = [
+        "git",
+        "jj",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "sandbox_unkept_volume_test",
+    of = "sandbox_test",
+    args = [
+        "-test.run",
+        anchored(["TestAMicroVMProjectThatKeepsNoVolumeGivesTheIssuesNextPodAFreshDisk"]),
+    ],
+    deadline = 60,
+    shared = True,
+    tools = [
+        "git",
+        "jj",
+    ],
+)
+
+# keep
+go_tagged_test(
+    name = "sandbox_retained_role_init_test",
+    size = "small",
+    timeout = "short",
+    of = "sandbox_test",
+    deadline = 60,
+    services = [],
+    tag = "sandbox_retained_role_init",
+    tags = [
+        "requires-userns",
+        "x86_64",
+    ],
     tools = [
         "git",
         "jj",

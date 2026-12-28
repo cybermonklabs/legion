@@ -1,5 +1,0 @@
-kind: Added
-body: 'Daemon API contract 53 introduced `wakesWaiting` in the Legion daemon state. It lists every wake held until its turn, with the claim, its issue and role, the kind of wake and the moment it runs. The schema keeps the key optional for readers of older daemons.'
-time: 2026-11-05T12:39:49.516338302Z
-custom:
-    Issue: pr2805

@@ -1,5 +1,0 @@
-kind: Added
-body: 'Daemon API contract 58 introduced `waitingLine`. Each issue the state''s `admission.waiting` names carries its `place` in that line, 1 at the front, and the `length` of the line at that read. An issue the list does not name carries none.'
-time: 2026-11-08T07:40:56.665329166Z
-custom:
-    Issue: pr2989

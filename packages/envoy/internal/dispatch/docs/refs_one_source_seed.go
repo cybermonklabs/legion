@@ -25,14 +25,14 @@ const oneSourceTickBudget = blockIndexStep / 4
 
 // oneSourceSeedBatchTarget is how long one batch of the one source seed may run before the next
 // reads fewer sources, and oneSourceSeedBatchMost the most sources a batch reads however fast the
-// batches before it ran (store.NextTimedBatch). The target is the search items fill's
-// (store.SearchItemsFillBatchTarget), for its reasons: a batch's time is set by its sources' text,
+// batches before it ran (store.NextTimedBatch). The target is the BM25 counts fill's
+// (store.BM25CountsFillBatchTarget), for its reasons: a batch's time is set by its sources' text,
 // which no count foresees, and a quarter of a second keeps a batch far inside the role's 30 s
 // statement timeout whatever the corpus holds, while it still reads many sources a batch beside
 // the fixed cost of its transaction. Two batches at the target fill one tick's budget.
 // kept for one release: one-source-ref-repair
 const (
-	oneSourceSeedBatchTarget = store.SearchItemsFillBatchTarget
+	oneSourceSeedBatchTarget = store.BM25CountsFillBatchTarget
 	oneSourceSeedBatchMost   = 5000
 )
 

@@ -1,5 +1,0 @@
-kind: Changed
-body: The operator claim view's pending task carries `sendFailures`, `lastSendFailureAt` and `lastSendError`. Daemon API contract 56 introduced those fields.
-time: 2026-11-07T07:08:34.885528885Z
-custom:
-    Issue: pr2919

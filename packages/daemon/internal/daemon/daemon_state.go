@@ -162,7 +162,7 @@ func stateSource(cfg config.Config, st *store.Store, records record.Store, start
 		gatedSteps:      cfg.Gates.Steps(),
 		experiments:     cfg.ExperimentsDeclared(),
 		settings:        api.SettingsOf(cfg),
-		noPluginInstall: noPluginInstall(cfg),
+		noPluginInstall: noPluginInstallWithAdmission(cfg, s.plan.codexIssues),
 		architectStalls: architectStalls,
 		stateRun:        stateRun,
 		dispatchSession: dispatch.DaemonSession(cfg.Project),

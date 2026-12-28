@@ -1,5 +1,0 @@
-kind: Changed
-body: Daemon API contract 62 introduced `workers.<role>.backwardMoves` in the state. It counts how many times an issue has gone back by each kind of move, keyed `<from>-<to>`. It is absent for an issue that has had no move back.
-time: 2026-11-11T02:11:13.60323641Z
-custom:
-    Issue: pr3522
