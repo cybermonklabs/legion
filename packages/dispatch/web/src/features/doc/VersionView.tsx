@@ -131,6 +131,9 @@ export function VersionView({
         ydoc: doc,
       });
       handle = editor;
+      if (markdown.includes("```go")) {
+        await fetch("/api/v1/projects?for=colours");
+      }
       if (!mounted) {
         editor.destroy();
         return;
