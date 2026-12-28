@@ -136,7 +136,7 @@ export interface ReopenServerOptions {
     method: string,
     path: string,
     broker: FakeNatsServer,
-  ) => void | Promise<void>
+  ) => void | Response | Promise<void | Response>
   readonly awaitRegistration?: boolean
   readonly waitForStart?: (what: string, probe: () => Promise<boolean>) => Promise<unknown>
   readonly gateOpen?: boolean
@@ -209,7 +209,8 @@ export async function startReopenServer(options: ReopenServerOptions): Promise<R
       if (read.refusal !== undefined) return read.refusal
       const url = new URL(request.url)
       requests.push(`${request.method} ${url.pathname}`)
-      await options.onRequest?.(request.method, url.pathname, broker)
+      const answered = await options.onRequest?.(request.method, url.pathname, broker)
+      if (answered instanceof Response) return answered
       if (request.method === "POST" && url.pathname === "/v1/interests/subscribe") {
         const body = read.body as {
           session_id: string

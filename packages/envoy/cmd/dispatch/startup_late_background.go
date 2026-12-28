@@ -12,42 +12,60 @@ import (
 func (state *startupState) startLateBackgroundLoops() {
 	ctx, database, boot := state.ctx, state.database, state.boot
 	background := state.background
-	wakes, leases := state.wakes, state.leases
+	wakes, leases, runner := state.wakes, state.leases, &state.runner
 	eventsWake, checkStatesWake := wakes.events, wakes.checkStates
 	factsEventsWake, factsStateWake, factsChangesWake, factsWorkflow := wakes.factsEvents, wakes.factsState, wakes.factsChanges, wakes.factsWorkflow
-	legionFactsLeases, maintenanceSweepLeases, checkStatesLeases := leases.legionFacts, leases.maintenanceSweep, leases.checkStates
 	if wakes.gitHubAuthority != nil {
-		go background.RunGitHubSnippetEvictions(ctx, wakes.gitHubAuthority)
+		runner.startJob(jobGitHubSnippetEvictions, func() { background.RunGitHubSnippetEvictions(ctx, wakes.gitHubAuthority) })
 	}
-	go api.RunSuggestionOutcomeSweep(ctx, database.Pool, background.EventHorizon(), eventsWake)
-	go background.RunCheckStates(ctx, checkStatesLeases, checkStatesWake)
-	go legionfacts.Run(ctx, legionfacts.Deps{
-		Pool:         database.Pool,
-		Build:        processBuild(),
-		Horizon:      background.EventHorizon(),
-		Leases:       legionFactsLeases,
-		Events:       factsEventsWake,
-		Observations: factsStateWake,
-		Deliveries:   factsChangesWake,
-		Workflow:     factsWorkflow,
+	runner.startJob(jobSuggestionOutcomeSweep, func() {
+		api.RunSuggestionOutcomeSweep(ctx, database.Pool, background.EventHorizon(), eventsWake, boot.SuggestionOutcomePeriod)
+	})
+	runner.startJob(jobCheckStates, func() {
+		background.RunCheckStates(ctx, leases.jobs[jobCheckStates], checkStatesWake)
+	})
+	runner.startJob(jobLegionFacts, func() {
+		legionfacts.Run(ctx, legionfacts.Deps{
+			Pool:         database.Pool,
+			Build:        processBuild(),
+			Horizon:      background.EventHorizon(),
+			Leases:       leases.jobs[jobLegionFacts],
+			LeaseRetry:   boot.LeaseInterval,
+			Events:       factsEventsWake,
+			Observations: factsStateWake,
+			Deliveries:   factsChangesWake,
+			Workflow:     factsWorkflow,
+		})
 	})
 	maintenanceInterval := api.MaintenanceSweepInterval
 	if boot.MaintenanceSweepInterval > 0 {
 		maintenanceInterval = boot.MaintenanceSweepInterval
 	}
 	maintenanceCtx := goingrun.WithRecordLogger(ctx, nil, processBuild())
-	go api.RunMaintenanceSweep(maintenanceCtx, database.Pool, maintenanceInterval, maintenanceSweepLeases, background.SettleDeliveries)
-	go (&refs.KeptCounts{Pool: database.Pool}).Run(ctx, wakes.keptCounts)
+	runner.startJob(jobMaintenanceSweep, func() {
+		api.RunMaintenanceSweep(maintenanceCtx, database.Pool, maintenanceInterval, leases.jobs[jobMaintenanceSweep])
+	})
+	runner.startJob(jobDeliveryResume, func() {
+		api.RunDeliveryResume(ctx, maintenanceInterval, leases.jobs[jobDeliveryResume], background.SettleDeliveries)
+	})
+	runner.startJob(jobKeptCounts, func() {
+		(&refs.KeptCounts{Pool: database.Pool}).Run(ctx, wakes.keptCounts)
+	})
 	if !boot.MigrateStep {
 		state.startEventStoreMigrations()
 	}
-	background.WarmCommentLists()
+	if runner.recordJob(jobCommentListWarm) {
+		background.WarmCommentLists()
+	}
 }
 
 func (state *startupState) startEventStoreMigrations() {
 	if !state.boot.ClickHouse.Enabled() {
 		return
 	}
+	if !state.runner.allows(jobEventStoreMigrations) {
+		return
+	}
 	slog.Info("dispatch: starting the event store migrations")
-	go runEventStore(state.ctx, state.boot.ClickHouse, state.database, state.wakes.eventStore)
+	state.runner.startJob(jobEventStoreMigrations, func() { runEventStore(state.ctx, state.boot.ClickHouse, state.database, state.wakes.eventStore) })
 }
