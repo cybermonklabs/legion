@@ -53,6 +53,7 @@ func holdsWord(copies []native.RoleMailCopy, word string) []bool {
 
 func TestARoleMessageOfAPrivateProjectStaysPrivate(t *testing.T) {
 	t.Parallel()
+	t.Run("its projects cannot be read", nobodySeesWhatNobodyCanPlace)
 	r := newRig(t)
 	r.privateProjects("PRIV")
 	a, insider := r.agent("ses_a").holds(), r.agent("ses_insider", "ACME", "LATE", "PRIV")
@@ -160,6 +161,39 @@ func TestARoleMessageOfAPrivateProjectStaysPrivate(t *testing.T) {
 	wakes := r.stored("private.ACME." + contracts.LegionWakeSubject("acme"))
 	if len(wakes) != 1 || strings.Contains(string(wakes[0].Data), "secret") || strings.Contains(string(wakes[0].Data), "PRIV") {
 		t.Errorf("the project's own lane holds %d wakes, or one with too much in it", len(wakes))
+	}
+}
+
+func nobodySeesWhatNobodyCanPlace(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.dispatches("event-1", strings.Replace(issueEvent(t, "ACME", "secret"), `"project":"ACME"`, `"project":"PRIV"`, 1))
+	r.pass()
+	if n := r.wakes(reviewer); n != 0 {
+		t.Errorf("a role without a holder is woken %d times for it", n)
+	}
+
+	a := r.agent("ses_a", "ACME", "PRIV").holds()
+	pushed := r.pushesTo(a)
+	r.pass()
+	if n := a.takes(pushed); n != 0 {
+		t.Errorf("%d pushes tell the holder of it", n)
+	}
+	r.dispatches("event-2", issueEvent(t, "ACME", "public"))
+	copies := a.reads()
+	if got := holdsWord(copies, "public"); !slices.Equal(got, []bool{true}) {
+		t.Fatalf("a holder that sees both projects reads %v, want the event after it alone", got)
+	}
+	a.receipt(copies[0])
+
+	r.clock.Pass(72*time.Hour + time.Minute)
+	r.pass()
+	if n := r.inMailbox(); n != 0 {
+		t.Errorf("after 72 hours the mailbox holds %d copies", n)
+	}
+	notices := r.stored(bus.KeptExpiredSubject(reviewer.Key()))
+	if len(notices) != 1 || !strings.Contains(string(notices[0].Data), `"event_id":"event-1"`) {
+		t.Errorf("Dispatch is told %d times, or of another event", len(notices))
 	}
 }
 
