@@ -30,7 +30,7 @@ function fixture(name: string): string[] {
   return readFileSync(join(FIXTURES, name), "utf8").trimEnd().split("\n")
 }
 
-function claudeRows(keep: (line: string) => boolean = () => true): string {
+function claudeRows(keep: (line: string, index: number) => boolean = () => true): string {
   const rows = fixture("claude/work-2.1.311-tasks.jsonl")
     .filter(keep)
     .map((line) => {
@@ -94,10 +94,11 @@ test("a Claude Code session sends its to-do list and subagents, and both again a
       expect.arrayContaining(["plan", "subagents"]),
     )
     await until(
-      "the finished to-do list and the last subagent end",
+      "the finished to-do list and the subagent whose end started the last turn",
       () =>
         JSON.stringify(shown(workFrames(live.nats, SESSION)).plan) === JSON.stringify(FINISHED_PLAN) &&
-        shown(workFrames(live.nats, SESSION)).subagents?.[1]?.state === "completed",
+        JSON.stringify(shown(workFrames(live.nats, SESSION)).subagents?.map(({ state }) => state)) ===
+          JSON.stringify(["completed"]),
     )
     await live.control(SESSION, replayRequest, "_INBOX.second")
     await until("the second replay", () => live.answered("_INBOX.second"))
@@ -105,10 +106,7 @@ test("a Claude Code session sends its to-do list and subagents, and both again a
     expect(again.map(({ kind }) => kind)).toEqual(["plan", "subagents"])
     expect(shown(again).plan).toEqual(FINISHED_PLAN)
     expect(shown(again).subagents?.map(({ id, state }) => [id, state])).toEqual([
-      ["toolu_msg_003_0", "completed"],
       ["toolu_msg_007_1", "completed"],
-      ["toolu_msg_010_0", "failed"],
-      ["toolu_msg_011_1", "incomplete"],
     ])
     expect(live.warnings.filter((warning) => warning.includes("work row"))).toEqual([])
   } finally {
@@ -180,6 +178,32 @@ test("a new Claude Code session sends both frames empty, and a moved session dro
   }
 })
 
+test("a stopping Claude Code host sends each subagent still running as incomplete", async () => {
+  const lines = fixture("claude/work-2.1.311-tasks.jsonl")
+  const launched = lines.findIndex((line) => line.includes('"tool_use_id": "toolu_msg_007_1"'))
+  const configDir = await claudeConfig(claudeRows((_line, index) => index <= launched))
+  const live = running(undefined, SESSION, {
+    now: () => BEFORE_ROWS,
+    transcript: { configDir, sessionId: SESSION },
+  })
+  try {
+    await live.control(SESSION, watchRequest)
+    await until(
+      "the running background subagent",
+      () => shown(workFrames(live.nats, SESSION)).subagents?.[1]?.state === "running",
+    )
+    live.runner.stop()
+    expect(shown(workFrames(live.nats, SESSION)).subagents?.[1]).toMatchObject({
+      endedAt: BEFORE_ROWS,
+      id: "toolu_msg_007_1",
+      state: "incomplete",
+    })
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
 const CODEX_SESSION = "codex-work"
 
 async function codexRollout(lines: readonly string[]) {
@@ -232,5 +256,41 @@ test("a Codex session sends the work its rollout records, and both frames again 
       stream.stop()
       await nats.close()
     }
+  }
+})
+
+test("a Codex session drops its work when it follows another rollout or binds another session", async () => {
+  const first = await codexRollout(fixture("codex/work-0.174.0-collaboration.jsonl"))
+  const second = await codexRollout(["{}"])
+  const nats = new FakeNats()
+  const stream = startCodexAgentStream({ connection: nats, now: () => BEFORE_ROWS, sessionId: CODEX_SESSION })
+  let follower = followRollout({ ...first, pollMs: 20, stream, warn: () => {} })
+  const watch = async (session: string): Promise<void> => {
+    nats.emit(agentStreamControlSubject(session), JSON.stringify(watchRequest))
+    await until(`a viewer watches ${session}`, () =>
+      workFrames(nats, session).some(({ kind }) => kind === "subagents"),
+    )
+  }
+  try {
+    await follower.read()
+    await watch(CODEX_SESSION)
+    expect(shown(workFrames(nats, CODEX_SESSION)).plan).toEqual(FINISHED_PLAN)
+
+    follower.stop()
+    follower = followRollout({ ...second, pollMs: 20, stream, warn: () => {} })
+    await follower.read()
+    expect(shown(workFrames(nats, CODEX_SESSION))).toEqual({ plan: [], subagents: [] })
+
+    follower.stop()
+    follower = followRollout({ ...first, pollMs: 20, stream, warn: () => {} })
+    await follower.read()
+    expect(shown(workFrames(nats, CODEX_SESSION)).plan).toEqual(FINISHED_PLAN)
+    stream.rebind(`${CODEX_SESSION}-moved`)
+    await watch(`${CODEX_SESSION}-moved`)
+    expect(shown(workFrames(nats, `${CODEX_SESSION}-moved`))).toEqual({ plan: [], subagents: [] })
+  } finally {
+    follower.stop()
+    stream.stop()
+    await nats.close()
   }
 })

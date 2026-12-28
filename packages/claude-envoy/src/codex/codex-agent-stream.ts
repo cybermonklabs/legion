@@ -409,6 +409,7 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
       control.useConnection(next)
     },
     stop() {
+      if (!control.stopped) work.stop(now())
       control.stop()
     },
   }

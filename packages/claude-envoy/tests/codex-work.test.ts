@@ -288,6 +288,7 @@ test("malformed lines change nothing and throw nothing", () => {
     noisy.feed(junk)
     noisy.feed(multiAgent.slice(half))
   }).not.toThrow()
+  expect(plans(noisy.shown)).toEqual(plans(clean.shown))
   expect(noisy.last()).toEqual(clean.last())
 })
 
@@ -300,4 +301,43 @@ test("publish sends the current lists, and reset empties both", () => {
   expect(view.last()).toEqual({ plan: [], subagents: [] })
   view.feed(through(collaboration, '"plan_1"'))
   expect(view.last()).toEqual({ plan: OPENING_PLAN, subagents: [] })
+})
+
+test("a subagent that ended in an earlier turn leaves when a turn starts, and one that ended while idle stays through the next", () => {
+  const started = only(multiAgent, '"task_started"')
+  const completed = only(multiAgent, '"task_complete"')
+  const view = watching(BEFORE_LINES)
+  view.feed(multiAgent)
+  view.work.line(edited(started, "21:29:00.000", () => {}))
+  expect(view.last().subagents).toEqual([])
+
+  const idle = watching(BEFORE_LINES)
+  idle.feed(through(collaboration, '"kind":"started"'))
+  idle.work.line(edited(completed, "21:26:29.200", () => {}))
+  idle.work.line(only(collaboration, '"kind":"completed"'))
+  idle.work.line(edited(started, "21:26:30.000", () => {}))
+  expect(idle.last().subagents).toMatchObject([{ id: CHILD, state: "completed" }])
+  idle.work.line(edited(completed, "21:26:31.000", () => {}))
+  idle.work.line(edited(started, "21:26:32.000", () => {}))
+  expect(idle.last().subagents).toEqual([])
+})
+
+test("a subagent still running when a turn starts stays, and a stopping host ends it as incomplete", () => {
+  const view = watching(BEFORE_LINES)
+  view.feed(through(collaboration, '"kind":"started"'))
+  view.work.line(edited(only(collaboration, '"task_started"'), "21:26:29.300", () => {}))
+  expect(view.last().subagents).toMatchObject([{ id: CHILD, state: "running" }])
+  const before = view.shown.length
+  view.work.stop(at("21:26:40.000"))
+  view.work.stop(at("21:26:41.000"))
+  expect(view.shown.length).toBe(before + 1)
+  expect(view.last().subagents).toEqual([
+    {
+      endedAt: at("21:26:40.000"),
+      id: CHILD,
+      startedAt: 1_798_493_189_132,
+      state: "incomplete",
+      title: "notes_checker",
+    },
+  ])
 })

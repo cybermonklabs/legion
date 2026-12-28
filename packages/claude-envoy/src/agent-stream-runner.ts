@@ -670,6 +670,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       publishSettings()
     },
     stop(): void {
+      if (!control.stopped) work.stop(now())
       control.stop()
       stopTranscript()
       options.paneCards?.move(undefined)
