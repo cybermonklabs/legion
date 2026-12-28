@@ -16,7 +16,7 @@ const (
 	heldSuiteShort   heldReason = "suite short of its runs"
 	heldSuiteRunning heldReason = "suite's newest attempt running"
 	heldSuiteUnknown heldReason = "suite's run count unknown"
-	heldSuiteEnd     heldReason = "end of suite's attempt unknown"
+	heldSuiteEnd     heldReason = "completion of suite's newest attempt unknown"
 )
 
 const (
