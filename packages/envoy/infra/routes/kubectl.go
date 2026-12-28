@@ -58,7 +58,12 @@ func OpenKubectlJSON(target Target) (JSONReader, error) {
 	return openKubectl(target, nil, serviceAccountCA)
 }
 
-func openKubectl(target Target, env []string, caFile string) (*kubectlSource, error) {
+type kubectlReader interface {
+	Source
+	JSONReader
+}
+
+func openKubectl(target Target, env []string, caFile string) (kubectlReader, error) {
 	path, err := exec.LookPath(target.Kubectl)
 	if err != nil {
 		return nil, fmt.Errorf("find %s: %w", target.Kubectl, err)
