@@ -145,8 +145,8 @@ type RowSecurityTable struct {
 	KeyOrder       []string
 	KeyOrderReason string
 	// OrdersRestamp says that a statement of the server locks several of the rows that take their keys from one row. A
-	// propagation then locks them in KeyOrder too, although they pass no keys on. The server's statements and their orders
-	// are roworders.Orders (internal/lint).
+	// propagation then locks them in KeyOrder too, although they pass no keys on. statementOrders, beside the store's tests,
+	// lists the orders of those statements, and nothing compares it with them.
 	OrdersRestamp bool
 	// MeetsInOneRow says why a statement of the server that locks several rows of the table has at most one row in common
 	// with those that take their keys from one row, so that no order between the two matters.

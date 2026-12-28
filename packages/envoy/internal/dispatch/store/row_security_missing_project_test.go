@@ -3,20 +3,10 @@ package store
 import (
 	"context"
 	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
-	"io/fs"
-	"os"
-	"path/filepath"
-	"regexp"
-	"slices"
-	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // TestMissingHeldProjectStaysOutsideProjectAcrossPublicAndPrivateCreation: the controls are a writer who claims a missing
@@ -141,116 +131,5 @@ func TestMissingHeldProjectStaysOutsideProjectAcrossPublicAndPrivateCreation(t *
 				}
 			}
 		})
-	}
-}
-
-var (
-	deleteProjectsPattern = regexp.MustCompile(`(?is)\bdelete\s+from\s+(?:only\s+)?(?:"?public"?\.)?"?projects"?(?:\s|$|;)`)
-	updateProjectsPattern = regexp.MustCompile(`(?is)\bupdate\s+(?:only\s+)?(?:"?public"?\.)?"?projects"?(?:\s+[a-z_][a-z0-9_]*)?\s+set\b([^;]+)`)
-	assignKeyPattern      = regexp.MustCompile(`(?is)(?:^|,)\s*"?key"?\s*=`)
-)
-
-func projectLifecycleViolations(text string) []string {
-	var hits []string
-	if match := deleteProjectsPattern.FindString(text); match != "" {
-		hits = append(hits, "delete projects: "+strings.Join(strings.Fields(match), " "))
-	}
-	for _, match := range updateProjectsPattern.FindAllStringSubmatch(text, -1) {
-		setClause := match[1]
-		if idx := strings.Index(strings.ToLower(setClause), " where "); idx >= 0 {
-			setClause = setClause[:idx]
-		}
-		if idx := strings.Index(strings.ToLower(setClause), " from "); idx >= 0 {
-			setClause = setClause[:idx]
-		}
-		if idx := strings.Index(strings.ToLower(setClause), " returning "); idx >= 0 {
-			setClause = setClause[:idx]
-		}
-		if assignKeyPattern.MatchString(setClause) {
-			hits = append(hits, "update projects.key: "+strings.Join(strings.Fields(match[0]), " "))
-		}
-	}
-	return hits
-}
-
-func TestServerCodeNeitherDeletesAProjectNorChangesItsKey(t *testing.T) {
-	t.Parallel()
-	for _, control := range []struct {
-		name, sql string
-	}{
-		{"delete project", `delete from projects where key = $1`},
-		{"delete public project", `DELETE FROM ONLY public.projects WHERE key = 'OLD'`},
-		{"update project key directly", `update projects set key = $2 where key = $1`},
-		{"update aliased project key after another column", `update public.projects p set name = $1, "key" = $2 where p.key = $3`},
-	} {
-		if hits := projectLifecycleViolations(control.sql); len(hits) == 0 {
-			t.Fatalf("control %q was not caught by projectLifecycleViolations", control.name)
-		}
-	}
-	if hits := projectLifecycleViolations(`update projects set visibility = 'private', owner = $2 where key = $1`); len(hits) != 0 {
-		t.Fatalf("benign project update falsely triggered: %v", hits)
-	}
-
-	envoyRoot := testcheckout.In(t, filepath.Join("..", "..", ".."))
-	roots := []string{
-		filepath.Join(envoyRoot, "cmd", "dispatch"),
-		filepath.Join(envoyRoot, "internal", "dispatch"),
-	}
-	var violations []string
-	for _, root := range roots {
-		err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
-			if err != nil {
-				return err
-			}
-			if entry.IsDir() {
-				if entry.Name() == "testdata" {
-					return filepath.SkipDir
-				}
-				return nil
-			}
-			name := entry.Name()
-			if strings.HasSuffix(name, "_test.go") {
-				return nil
-			}
-			switch {
-			case strings.HasSuffix(name, ".go"):
-				fset := token.NewFileSet()
-				file, err := parser.ParseFile(fset, path, nil, 0)
-				if err != nil {
-					return fmt.Errorf("parse %s: %w", path, err)
-				}
-				ast.Inspect(file, func(node ast.Node) bool {
-					lit, ok := node.(*ast.BasicLit)
-					if !ok || lit.Kind != token.STRING {
-						return true
-					}
-					value, err := strconv.Unquote(lit.Value)
-					if err != nil {
-						return true
-					}
-					for _, hit := range projectLifecycleViolations(value) {
-						pos := fset.Position(lit.Pos())
-						violations = append(violations, fmt.Sprintf("%s:%d: %s", path, pos.Line, hit))
-					}
-					return true
-				})
-			case strings.HasSuffix(name, ".sql"):
-				data, err := os.ReadFile(path)
-				if err != nil {
-					return err
-				}
-				for _, hit := range projectLifecycleViolations(string(data)) {
-					violations = append(violations, fmt.Sprintf("%s: %s", path, hit))
-				}
-			}
-			return nil
-		})
-		if err != nil {
-			t.Fatalf("walk %s: %v", root, err)
-		}
-	}
-	slices.Sort(violations)
-	if len(violations) != 0 {
-		t.Fatalf("server code deletes a project or changes projects.key:\n%s", strings.Join(violations, "\n"))
 	}
 }

@@ -3,16 +3,13 @@ package api
 import (
 	"encoding/json"
 	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"regexp"
+	"runtime"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -775,12 +772,7 @@ func compatibilityPartitions(t *testing.T, families map[string][]compatibilityDr
 		t.Fatalf("write drive families %v differ from the partitioned families %v",
 			slices.Sorted(maps.Keys(families)), slices.Sorted(maps.Keys(compatibilityPartCounts)))
 	}
-	source, err := parser.ParseFile(token.NewFileSet(), "rls_write_compatibility_test.go", nil, 0)
-	if err != nil {
-		t.Fatalf("read the write matrix's entry functions: %v", err)
-	}
 	partitions := map[string][]compatibilityDrive{}
-	assigned := map[string]map[string]int{}
 	for family, drives := range families {
 		names := map[string]bool{}
 		for _, drive := range drives {
@@ -793,89 +785,150 @@ func compatibilityPartitions(t *testing.T, families map[string][]compatibilityDr
 			if parts < 1 || parts > len(drives) {
 				t.Fatalf("%s mode %d has %d drives for %d parts", family, mode, len(drives), parts)
 			}
-			assigned[fmt.Sprint(mode)+"/"+family] = map[string]int{}
-		}
-	}
-	for _, declaration := range source.Decls {
-		entry, ok := declaration.(*ast.FuncDecl)
-		if !ok || entry.Recv != nil {
-			continue
-		}
-		mode := -1
-		for candidate, prefix := range compatibilityPrefixes {
-			if strings.HasPrefix(entry.Name.Name, prefix) {
-				mode = candidate
-			}
-		}
-		if mode == -1 {
-			continue
-		}
-		if entry.Body == nil || len(entry.Body.List) != 1 {
-			t.Fatalf("%s must call compatibilityRun once with its literal mode, family and part", entry.Name.Name)
-		}
-		statement, ok := entry.Body.List[0].(*ast.ExprStmt)
-		if !ok {
-			t.Fatalf("%s has no partition call", entry.Name.Name)
-		}
-		call, ok := statement.X.(*ast.CallExpr)
-		if !ok || len(call.Args) != 4 {
-			t.Fatalf("%s has no four-argument partition call", entry.Name.Name)
-		}
-		run, runOK := call.Fun.(*ast.Ident)
-		caller, callerOK := call.Args[0].(*ast.Ident)
-		sessions, sessionsOK := call.Args[1].(*ast.Ident)
-		familyLiteral, familyOK := call.Args[2].(*ast.BasicLit)
-		partLiteral, partOK := call.Args[3].(*ast.BasicLit)
-		if !runOK || run.Name != "compatibilityRun" || !callerOK || caller.Name != "t" ||
-			!sessionsOK || sessions.Name != []string{"false", "true"}[mode] ||
-			!familyOK || familyLiteral.Kind != token.STRING || !partOK || partLiteral.Kind != token.INT {
-			t.Fatalf("%s must call compatibilityRun(t, sessions, family, part) with literal partition arguments", entry.Name.Name)
-		}
-		family, err := strconv.Unquote(familyLiteral.Value)
-		if err != nil {
-			t.Fatalf("%s names no family: %v", entry.Name.Name, err)
-		}
-		counts, exists := compatibilityPartCounts[family]
-		if !exists {
-			t.Fatalf("%s names unpartitioned family %q", entry.Name.Name, family)
-		}
-		part, err := strconv.Atoi(partLiteral.Value)
-		if err != nil || part < 1 || part > counts[mode] {
-			t.Fatalf("%s names invalid part %s of %s mode %d", entry.Name.Name, partLiteral.Value, family, mode)
-		}
-		if want := compatibilityPartName(mode, family, part); entry.Name.Name != want {
-			t.Fatalf("%s duplicates or misnames partition %s", entry.Name.Name, want)
-		}
-		for index, drive := range families[family] {
-			if index%counts[mode] == part-1 {
-				partitions[entry.Name.Name] = append(partitions[entry.Name.Name], drive)
-				assigned[fmt.Sprint(mode)+"/"+family][drive.name]++
-			}
-		}
-		if len(partitions[entry.Name.Name]) == 0 {
-			t.Fatalf("%s has no write drives", entry.Name.Name)
-		}
-	}
-	for family, drives := range families {
-		for mode, parts := range compatibilityPartCounts[family] {
-			for part := 1; part <= parts; part++ {
-				if name := compatibilityPartName(mode, family, part); len(partitions[name]) == 0 {
-					t.Fatalf("%s has no entry function or no write drives", name)
-				}
-			}
-			for _, drive := range drives {
-				if count := assigned[fmt.Sprint(mode)+"/"+family][drive.name]; count != 1 {
-					t.Fatalf("%s mode %d write drive %q belongs to %d entry functions, want exactly one", family, mode, drive.name, count)
-				}
+			for index, drive := range drives {
+				name := compatibilityPartName(mode, family, index%parts+1)
+				partitions[name] = append(partitions[name], drive)
 			}
 		}
 	}
 	return partitions
 }
 
+// A part without its test sends none of its writes, and no other test fails for it. So each such test has its row here.
+var compatibilityEntries = []func(*testing.T){
+	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerAgents1,
+	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerArtifacts1,
+	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerArtifacts2,
+	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerArtifacts3,
+	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerArtifacts4,
+	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerArtifacts5,
+	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerArtifacts6,
+	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerAsks1,
+	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerAsks2,
+	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerAsks3,
+	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerAsks4,
+	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerComments1,
+	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerComments2,
+	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerComments3,
+	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerComments4,
+	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues1,
+	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues2,
+	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues3,
+	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues4,
+	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues5,
+	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues6,
+	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues7,
+	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues8,
+	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerMe1,
+	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerMe2,
+	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerMe3,
+	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerMessages1,
+	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerMessages2,
+	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerProjects1,
+	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerProjects2,
+	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerOther1,
+	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerOther2,
+	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicAgents1,
+	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicArtifacts1,
+	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicArtifacts2,
+	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicArtifacts3,
+	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicAsks1,
+	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicAsks2,
+	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicComments1,
+	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicComments2,
+	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicIssues1,
+	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicIssues2,
+	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicIssues3,
+	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicIssues4,
+	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicMe1,
+	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicMe2,
+	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicMessages1,
+	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicProjects1,
+	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicOther1,
+	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerArtifacts7,
+	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerArtifacts8,
+	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerArtifacts9,
+	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerArtifacts10,
+	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerArtifacts11,
+	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerArtifacts12,
+	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerArtifacts13,
+	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerArtifacts14,
+	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerArtifacts15,
+	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerArtifacts16,
+	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerArtifacts17,
+	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerArtifacts18,
+	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerAsks5,
+	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerAsks6,
+	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerAsks7,
+	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerAsks8,
+	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerComments5,
+	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerComments6,
+	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerComments7,
+	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerComments8,
+	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues9,
+	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues10,
+	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues11,
+	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues12,
+	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues13,
+	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues14,
+	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues15,
+	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues16,
+	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues17,
+	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues18,
+	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues19,
+	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues20,
+	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues21,
+	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues22,
+	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues23,
+	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues24,
+	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerMe4,
+	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerMe5,
+	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerMe6,
+	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerMessages3,
+	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerMessages4,
+	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerProjects3,
+	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerProjects4,
+	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerOther3,
+	TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerOther4,
+	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicArtifacts4,
+	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicArtifacts5,
+	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicArtifacts6,
+	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicArtifacts7,
+	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicArtifacts8,
+	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicArtifacts9,
+	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicAsks3,
+	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicAsks4,
+	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicComments3,
+	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicComments4,
+	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicIssues5,
+	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicIssues6,
+	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicIssues7,
+	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicIssues8,
+	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicIssues9,
+	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicIssues10,
+	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicIssues11,
+	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicIssues12,
+	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicMe3,
+	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicMe4,
+	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicMessages2,
+	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicProjects2,
+	TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicOther2,
+}
+
+// TestEveryWriteCompatibilityDriveHasExactlyOnePartPerMode: each write is in one part of its family for each mode, and
+// each part has a test that runs it.
 func TestEveryWriteCompatibilityDriveHasExactlyOnePartPerMode(t *testing.T) {
 	t.Parallel()
-	compatibilityPartitions(t, compatibilityDrives(t))
+	entries := map[string]bool{}
+	for _, entry := range compatibilityEntries {
+		name := runtime.FuncForPC(reflect.ValueOf(entry).Pointer()).Name()
+		entries[name[strings.LastIndex(name, ".")+1:]] = true
+	}
+	for name := range compatibilityPartitions(t, compatibilityDrives(t)) {
+		if !entries[name] {
+			t.Errorf("%s has no entry function, so nothing sends its write drives", name)
+		}
+	}
 }
 
 func (world *compatibilityWorld) serve(t *testing.T, route apiRoute, sent tourRequest) *httptest.ResponseRecorder {

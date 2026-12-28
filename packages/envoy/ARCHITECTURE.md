@@ -96,7 +96,8 @@ The three share one module, which pins their dependency versions, and one image;
   The store's lock order writes an item's graph node before the item, so the item's insert passes its keys to that node (`RowSecurityParent.Late`).
   Every edge to a parent without a foreign key either says so or is judged in `row_security_late_parents_test.go`.
   Several rows of one table are locked in one order on every path.
-  `roworders.Orders` (`internal/lint`) holds the order of the server's own statements, and a propagation follows the registry's `KeyOrder` where the rows pass keys on, or where such a statement locks several of them (`OrdersRestamp`).
+  A propagation follows the registry's `KeyOrder` where the rows pass keys on, or where a statement of the server locks several of them (`OrdersRestamp`).
+  So such a statement takes its rows in that order too; a store test lists the orders of today's statements, and no check reads a new one.
   A link row names two items, and at most one of them changes its keys after its first write: a session, or a file that a session owns.
   Such a file is no document, so it cites nothing, and only a message on an issue can be edited or deleted.
   So two changes of keys never share a link row, and nothing orders them there: the changes of two files that cite each other would deadlock, on the rows of `graph_tuples` or on the foreign key of a `block_refs` row that one change writes twice.
