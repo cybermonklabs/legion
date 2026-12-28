@@ -293,6 +293,9 @@ var callerRuleTable = map[callerKind]func(w *callerWorld, mount callerMount, cal
 		credential := call.credential()
 		return callerExpect(credential.IsPerson() || call.provesProjectDaemon(project), true)
 	},
+	callerPersonOrSession: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
+		return callerExpect(call.human || call.proves() != "" && call.actor.Proven, true)
+	},
 	callerTaskRelease: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
 		project, _, _ := strings.Cut(call.path["key"], "-")
 		return callerExpect(call.human && call.actor.Kind == "user" || call.provesProjectDaemon(project), true)
