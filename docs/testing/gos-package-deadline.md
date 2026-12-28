@@ -15,7 +15,7 @@ The ordinary database-backed API tests run under `-race` in 40 shards.
 Seven complete aggregates run in isolated parts using the same race binary.
 Each shard and isolated part has a 300-second deadline in `packages/envoy/internal/dispatch/api/BUILD.bazel`.
 Source-guard tests, and the two tests that grow a database to show that a read at a cut stays bounded (`api_cut_bounds_test`), run by name as targets of their own.
-`docs` runs under `-race` in the same legs as `docs_test` and its numbered shards, each with the deadline set in `packages/envoy/internal/dispatch/docs/BUILD.bazel`.
+`docs` runs under `-race` as `docs_test` and its numbered shards, each with the deadline set in `packages/envoy/internal/dispatch/docs/BUILD.bazel`; the tests that `docs_test` skips run in a plain build, in `docs_norace_test` and its parts, `docs_edit_rebuild_test` and `docs_edit_rebuild_refusal_test`.
 A command that runs one of its tests by name (`-run`) needs no deadline of its own.
 Run it alone rather than beside the module's other Postgres-backed packages:
 together they share one database service and the machine's CPU, and on a small machine `api` and `docs` then each overran the default (`docs/solutions/testing/the-dispatch-servers-go-suites-in-an-issue-pod-run-api-and-docs-alone-with-a-timeout-and-read-the-c-collation-docker-and-bun-failures-as-the-environment-LEGION-752.md`).

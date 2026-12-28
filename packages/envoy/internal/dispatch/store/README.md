@@ -239,13 +239,13 @@ The runner takes the exclusive lock for `20261223223505_document_block_position`
 If a transaction holds `document_blocks`, the attempt rolls back without queuing an exclusive lock and retries within the migration budget.
 The recorded SQL and schema stay unchanged.
 
-A Dispatch process whose roles include `worker` builds the optional indexes that `deferredIndexVersion` names after it starts serving.
-Until each is valid, the reads it serves use a narrower index or scan their table.
+With `DISPATCH_MIGRATE_STEP` off, a Dispatch process whose roles include `worker` builds the optional indexes that `deferredIndexVersion` names after it starts serving, and until each is valid, the reads it serves use a narrower index or scan their table.
+With it on, the migrate run builds them with the other pending migrations (`Store.Migrate`), and a serving process builds none.
 The background runner serializes these builds on their own advisory key, not the key other starting servers need to migrate.
 It logs the session, redacted query and transaction age of a lock holder while waiting.
 It keeps one `CREATE INDEX CONCURRENTLY` running until PostgreSQL finishes or the process stops: restarting the statement would take a new snapshot cutoff and could wait on a newer set of transactions.
 The migration version is recorded only after the index build succeeds.
-A failed build is reported, but the runner still tries the other deferred indexes.
+A failed build is reported, but the background runner still tries the other deferred indexes; the migrate run stops at its first failed migration.
 
 `Store.applyMigrationOnce` assigns the migration transaction's xid with `select pg_current_xact_id()` after the applied recheck and its early return, and before `Locking.Exec` takes any first-table lock or runs a migration statement.
 An already-applied migration takes no xid at that recheck.

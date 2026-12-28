@@ -1325,8 +1325,8 @@ accepts that member before the project's first Workload Identity cluster creates
 unproven; if it refuses it,
 the first apply stops at the app's readiness wait, and a grant made then lets the next apply
 finish. The component itself grants that
-principal `roles/secretmanager.secretAccessor` only on the NATS seed secret (and on the Azure key
-secret when `azureEmbedKeySecret` is set), and grants the listener's own account, `<hostname>-listener`, the same role on the NATS seed
+principal `roles/secretmanager.secretAccessor` on the NATS seed secret, on the Azure key
+secret when `azureEmbedKeySecret` is set, on `chatTokenSecret` when `chatEndpoint` is set, and on each `legionStateTokens` secret, and grants the listener's own account, `<hostname>-listener`, the same role on the NATS seed
 secret alone (`<hostname>-listener-nats-seed-accessor`). It grants each of the two accounts the
 NATS seed a second time by its uid,
 `principal://iam.googleapis.com/projects/<project number>/locations/global/workloadIdentityPools/<project id>.svc.id.goog/kubernetes.serviceaccount.uid/<uid>`

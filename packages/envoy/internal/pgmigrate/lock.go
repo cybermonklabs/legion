@@ -508,9 +508,10 @@ func Exec(ctx context.Context, tx pgx.Tx, migration Migration, signIn func(conte
 // but a runner takes that lock.
 //
 // A migration that declares its own statement bound (Migration.StatementTimeout) runs its
-// statements under that bound instead of MigrationStatementTimeout. Exec sets it transaction-local
-// after its first Pin and first lock, around the migration's statements alone. Its second Pin
-// restores MigrationStatementTimeout for the runner's statements after them. All these settings
+// statements under that bound instead of l's StatementTimeout, or MigrationStatementTimeout where
+// l sets none. Exec sets it transaction-local after its first Pin and first lock, around the
+// migration's statements alone. Its second Pin restores l's bound for the runner's statements
+// after them. All these settings
 // end with tx, leaving the connection's session bound unchanged. A statement that outlasts the
 // bound in force fails the migration with Postgres's SQLSTATE 57014, prefixed with the migration's
 // file name.

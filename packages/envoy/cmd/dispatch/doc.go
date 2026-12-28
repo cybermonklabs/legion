@@ -664,9 +664,12 @@
 // than three times the longest hold of a document's owner lock measured, 44 s, by a block-index
 // pass.
 //
-// The wait still ends when the request's context ends, and under any lock_timeout in force. The
-// statements after it run under the bound in force before it. Each helper waits this way for every
-// caller: a request writer, a background pass and a boot path alike. These waits use the helpers,
+// The wait still ends when its caller's context ends, and under any lock_timeout in force. A caller
+// that runs cut off from its request keeps waiting after the request ends: a keyed write's run until
+// the keyed run's limit, and a lapsed sign-in's shared membership refresh until 15 s after the
+// refresh starts (identity.Membership), among others. The statements after the wait run under the
+// bound in force before it. Each helper waits this way for every caller: a request writer, a
+// background pass and a boot path alike. These waits use the helpers,
 // and lockwaits.HelperSites names the site of each one's lock SQL: the function, or the
 // package-level value that holds it:
 //

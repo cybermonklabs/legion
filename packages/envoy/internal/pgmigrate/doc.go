@@ -373,8 +373,9 @@
 // the run's budget, it returns the last lock timeout and the start fails before any batch begins.
 // [Locking.BeforeStep] gives each transactional batch its own cut as it begins.
 //
-// [Pin] sets transaction-local statement_timeout to [MigrationStatementTimeout],
-// bounding each statement, not the whole migration or boot. A migration can override
+// [Pin] sets transaction-local statement_timeout to [MigrationStatementTimeout], and
+// [Locking.Pin] to the Locking's StatementTimeout where it sets one, bounding each statement,
+// not the whole migration or boot. A migration can override
 // it with SET LOCAL statement_timeout, or declare its own bound on a line of its own before its
 // first statement (-- pgmigrate:statement-timeout <Go duration>, [Migration.StatementTimeout]),
 // which [Locking.Exec] sets for the migration's statements alone. [PinSession] leaves the
