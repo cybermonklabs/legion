@@ -8,8 +8,9 @@ sessions they were owed to (sjawhar/legion#2366):
   addressed to: one row per (comment, target). Its output, `comments.csv`, is the input of
   `tq receipts` (example-org/deployment `transcript-store/`).
 - `trace.sql` shows everything Dispatch recorded about one comment's delivery. Its
-  `transaction_events` rows give each event's `published_destinations`, the subjects the outbox
-  sent it to, and `refused_destinations`, the subjects it could not send to, each with its reason.
+  `transaction_events` rows give each event's `published_destinations`, the destinations recorded as
+  reached when the outbox published it, and `refused_destinations`, the subjects it could not send
+  to, each with its reason.
 
 Neither script writes. Each run below is one read-only transaction anyway, so a mistake cannot
 write. `envoy-dispatch delivery-audit` runs the scripts this binary embeds; psql runs the files
@@ -83,26 +84,31 @@ are the union of two sets:
   - Every target a mention named (`comment_mentions.target`), whether or not it resolved to a
     live session. A mention of a session gives that session's target. A mention of a role gives
     the role's target, and `mention_session_id` names the session the role resolved to.
-- **Addressed.** These are the targets the comment did reach: every `notifications.agent.<id>`
-  subject and every `notifications.dispatch.agent.<project>.<id>` subject, Dispatch's form of a
-  session's copy with `_` for no project (target `session:<id>` for both), and every
-  `notifications.role.<token>` subject (target `role:<token>`) in the `published_destinations` of
-  the comment's `comment.created` event.
+- **Addressed.** These are the targets whose subject is in the `published_destinations` of the
+  comment's `comment.created` event: `notifications.agent.<id>` is target `session:<id>`, and so is
+  `notifications.dispatch.agent.<project>.<id>`, Dispatch's form of a session's copy with `_` for no
+  project; `notifications.role.<token>` is target `role:<token>`. A copy can be sent and not be
+  there: a mention, a queued fallback copy, and a copy to a role whose subject is longer than 2,696
+  bytes.
   `trace.sql` shows invalid direct addresses rejected during destination selection and permanent NATS failures recorded on the event in `refused_destinations`.
   `comments.csv` still lists these targets as owed and not addressed; use `trace.sql` to see the recorded reason.
   Where a fallback copy that an older build held back has an invalid address, that build settled its row without sending, and logged the refusal without changing the event's `refused_destinations`.
 
 "At the time" means when the outbox published the event: its `published_at`, or its `created_at`
-while it is unpublished. The outbox reads the route and the followers at that moment. The route and
-the claim are each read from the latest `issue.*` event at or before that moment whose payload
-carries them. `issue.created` and `issue.updated` carry both. `issue.claimed` and `issue.released`
-carry only the claim. The `issues` row is used only when no such event exists.
+while it is unpublished. Both scripts rebuild the route and the claim as they stood at that moment,
+and `comments.sql` the followers too. The route and the claim are each read from the latest
+`issue.*` event at or before that moment whose payload carries them. `issue.created` and
+`issue.updated` carry both. `issue.claimed` and `issue.released` carry only the claim. The `issues`
+row is used only when no such event exists.
+
+A write records its event's static recipients when it commits. So they can differ from what the
+scripts rebuild where the route, the claim or a follower changed between the write and the publish.
 
 A target is one row however many reasons it has. For example, when a comment mentions the session
 that claims its issue, that session has one row with `owed_reasons` `claimant;mention`. A role
 mention and a session target are different rows, also when the role resolved to that session.
 
-A target's subject is the subject the outbox's `addRoute` uses for it: `session:<id>` is
+A target's subject is the subject the outbox uses for it: `session:<id>` is
 `notifications.agent.<id>`, and `role:<token>` is `notifications.role.<token>`. A delivery a
 release records on Dispatch's form, `notifications.dispatch.agent.<project>.<id>`, addresses the
 same `session:<id>` target.
@@ -130,8 +136,8 @@ for `report.ts` (`scripts/dispatch/comment-delivery/`) and for people.
 | `shape` | `ask_thread`: a reply on an ask's thread. `reply`: a reply in a comment thread. `anchored`: a new comment on a passage of a document. `conversation`: any other new comment. |
 | `reopened` | `true` when the comment's own transaction reopened its resolved thread, that is, when it also wrote `comment.reopened` for the thread's root. That event has the same owner and the same `created_at`, and it comes one sequence number before. Otherwise `false`. |
 | `target` | A target the comment was owed or addressed to: `session:<id>` or `role:<token>`. Empty on the one row of a comment that has no target. (`comment_id`, `target`) is unique. |
-| `owed_reasons` | Why the comment was owed to the target: `route`, `claimant`, `follower`, `asker` and `mention`, sorted and joined with `;`. `addressed-only` when the comment reached the target without being owed to it. Empty when `target` is empty. |
-| `addressed` | `true` when the target's subject is in the event's `published_destinations`, that is, when the outbox sent the comment to it, a session's copy on its own subject or on Dispatch's form alike. Otherwise `false`. `trace.sql` shows whether the outbox recorded a permanent refusal, with its reason. A mention is not sent by the outbox, so a mention's target can be `false` here and still have a sent or queued attempt. |
+| `owed_reasons` | Why the comment was owed to the target: `route`, `claimant`, `follower`, `asker` and `mention`, sorted and joined with `;`. `addressed-only` when the target is addressed and none of those reasons holds for it. Empty when `target` is empty. |
+| `addressed` | `true` when the target's subject is in the event's `published_destinations`, a session's own subject or Dispatch's form of its copy alike, and otherwise `false`. A copy can be sent and not be there ("Addressed", above). `trace.sql` shows whether the outbox recorded a permanent refusal, with its reason. |
 | `mention_session_id` | When a mention named this target: the session the mention names (`comment_mentions.resolved_session_id`), or, for a role mention whose `resolved_session_id` is null, the session named by the newest of its delivery attempts that names one (`comment_deliveries.session_id`). Empty when no mention named the target, or when no attempt resolved to a session Envoy knows. |
 | `mention_envelope_ids` | When a mention named this target: the envelope id of each of its delivery attempts, by attempt number, joined with `,`. The envelope id is the id the Envoy listener minted when it accepted the send. An attempt that has none (it failed, it is pending, or the stream already held the message) is an empty element, so this column always has one element per element of `mention_modes`: `,abc` means attempt 1 has no envelope id and attempt 2 has `abc`. Empty when no mention named the target. |
 | `mention_btw_reply_id` | The `reply_id` of the newest `btw` attempt that has one: the comment the session's side turn posted as its answer. Empty when there is none. |
