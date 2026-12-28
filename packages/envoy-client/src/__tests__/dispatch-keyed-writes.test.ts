@@ -1207,7 +1207,7 @@ describe("DispatchClient's writes", () => {
     }
   );
 
-  test("an unkeyed write that fails in transport, at its deadline or with Dispatch's 5xx is unsettled", async () => {
+  test("an unkeyed PUT that fails in transport, even refused, at its deadline or with Dispatch's 5xx is unsettled", async () => {
     const follow = (fetchImpl: typeof fetch, signal?: AbortSignal) =>
       failure(client(fetchImpl, pacing().retry, signal).followAsk("ask-1", "session-1", actor));
     const put = "PUT http://dispatch.test/api/v1/asks/ask-1/followers/session-1";
@@ -1218,15 +1218,22 @@ describe("DispatchClient's writes", () => {
     expect((transport as DispatchWriteUnsettledError).key).toBeUndefined();
     expect(dropped.sent.map((request) => `${request.method} ${request.url}`)).toEqual([put]);
 
-    const unreached = await follow(scripted([refused()]).fetchImpl);
-    expect(unreached).toBeInstanceOf(DispatchUnreachableError);
+    const refusedAgain = await follow(scripted([refused()]).fetchImpl);
+    expect(refusedAgain).toBeInstanceOf(DispatchWriteUnsettledError);
+    expect((refusedAgain as DispatchWriteUnsettledError).last).toBeInstanceOf(
+      DispatchUnreachableError
+    );
 
     const tunnelRefused = Object.assign(
       new Error("Proxy refused to open a tunnel: 407 Proxy Authentication Required"),
       { code: "ERR_PROXY_TUNNEL" }
     );
     const tunnel = await follow(scripted([tunnelRefused]).fetchImpl);
-    expect(tunnel).toBeInstanceOf(AirlockTunnelRefusedError);
+    expect(tunnel).toBeInstanceOf(DispatchWriteUnsettledError);
+    expect((tunnel as DispatchWriteUnsettledError).last).toBeInstanceOf(AirlockTunnelRefusedError);
+    expect((tunnel as Error).message).toBe(
+      `${put} failed on its last attempt: the airlock proxy refused the connection for it (407 Proxy Authentication Required) (its only attempt), and an attempt of the write may have reached Dispatch, so it may or may not have taken effect: check whether it did before retrying it.`
+    );
     const unchecked = await follow(
       scripted([refusal(503, "BROKER_UNAVAILABLE", "the secrets broker cannot be reached")])
         .fetchImpl

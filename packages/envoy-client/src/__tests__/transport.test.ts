@@ -2734,6 +2734,11 @@ describe("EnvoyClient", () => {
     ["Bun 1.4", TypeError, ["ECONNREFUSED", "ECONNREFUSED"]],
     ["Bun 1.3", Error, ["ConnectionRefused", "ConnectionRefused"]],
     ["Bun 1.3, a name that does not resolve", Error, ["ConnectionRefused", "FailedToOpenSocket"]],
+    [
+      "Bun 1.4, a certificate no authority of this client signed",
+      TypeError,
+      ["DEPTH_ZERO_SELF_SIGNED_CERT", "UNABLE_TO_GET_ISSUER_CERT_LOCALLY"],
+    ],
   ] as const)(
     "a send to a listener that refuses its connection on every attempt (%s) is refused, not unconfirmed",
     async (_, Thrown, codes) => {
@@ -2750,7 +2755,7 @@ describe("EnvoyClient", () => {
         .send({ sourceSessionID: "ses_source", targetSessionID: "ses_target", message: "hello" })
         .catch((caught: unknown) => caught);
       expect(calls).toBe(2);
-      expect(error).not.toBeInstanceOf(EnvoySendUnconfirmedError);
+      expect(error).toBeInstanceOf(EnvoyUnreachedError);
       expect((error as Error).message).toBe(
         `POST http://listener/v1/messages/send got no answer: ${codes[1]}`
       );
@@ -3397,7 +3402,7 @@ describe("EnvoyClient", () => {
     }
   );
 
-  test("a call none of whose attempts reached the listener throws EnvoyUnreachedError, and one an attempt of which may have reached it throws EnvoyUnansweredError", async () => {
+  test("a POST none of whose attempts reached the listener throws EnvoyUnreachedError; a GET, which Bun can send again on a new connection, and a call an attempt of which may have reached it throw EnvoyUnansweredError", async () => {
     const unresolved = () =>
       Object.assign(new TypeError("getaddrinfo ENOTFOUND listener"), {
         code: "ENOTFOUND",
@@ -3414,21 +3419,34 @@ describe("EnvoyClient", () => {
         if (failure === undefined) throw new Error("test fetch received an unexpected request");
         throw failure();
       }) as unknown as typeof fetch;
+    const client = (fetch: typeof globalThis.fetch) =>
+      createEnvoyClient({ baseUrl: "http://listener", fetch });
     const failureOf = (fetch: typeof globalThis.fetch) =>
-      createEnvoyClient({ baseUrl: "http://listener", fetch })
+      client(fetch)
         .getInterest("ses_sender")
         .then(
           () => undefined,
           (error: unknown) => error
         );
+    const sendFailureOf = (fetch: typeof globalThis.fetch) =>
+      client(fetch)
+        .send({ sourceSessionID: "ses_source", targetSessionID: "ses_target", message: "hello" })
+        .then(
+          () => undefined,
+          (error: unknown) => error
+        );
 
-    const unreached = await failureOf(failing(unresolved, refused));
+    const unreached = await sendFailureOf(failing(unresolved, refused));
     expect(unreached).toBeInstanceOf(EnvoyUnreachedError);
     expect((unreached as Error).message).toBe(
-      "GET http://listener/v1/interests/ses_sender got no answer: ECONNREFUSED"
+      "POST http://listener/v1/messages/send got no answer: ECONNREFUSED"
     );
-    expect(await failureOf(failing(refused, unresolved))).toBeInstanceOf(EnvoyUnreachedError);
+    expect(await sendFailureOf(failing(refused, unresolved))).toBeInstanceOf(EnvoyUnreachedError);
     expect(mayHaveReachedListener(unreached)).toBe(false);
+
+    const read = await failureOf(failing(unresolved, refused));
+    expect(read).toBeInstanceOf(EnvoyUnansweredError);
+    expect(mayHaveReachedListener(read)).toBe(true);
 
     const mayHaveReached = await failureOf(failing(timedOut, unresolved));
     expect(mayHaveReached).toBeInstanceOf(EnvoyUnansweredError);

@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { createServer } from "node:net";
+import { restoreEnvironment } from "@legion/test-fixtures/environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { keyedLayer } from "../../test/keyed-layer";
 import { routeAnswer } from "../../test/route-answers";
@@ -147,6 +148,13 @@ const NO_WAIT: DispatchWriteRetry = {
   now: () => 0,
 };
 
+const BYPASS_LISTS = ["no_proxy", "NO_PROXY"];
+restoreEnvironment(BYPASS_LISTS);
+
+function clearBypassLists(): void {
+  for (const name of BYPASS_LISTS) delete process.env[name];
+}
+
 function unreachableThen(failures: number): typeof fetch & { readonly sent: Sent[] } {
   const sent: Sent[] = [];
   const impl = keyedLayer(
@@ -183,6 +191,7 @@ test("a review through the proxy is a keyed write: one Idempotency-Key, asked ag
 
 // If this test fails because it is brittle, delete it.
 test("a review the proxy never answers names Cipher's proxy, never this process's configuration", async () => {
+  clearBypassLists();
   const fetchImpl = unreachableThen(Number.POSITIVE_INFINITY);
   const client = new DispatchClient("https://dispatch.example", credential(ROUTE), fetchImpl, {
     writeRetry: NO_WAIT,
@@ -193,7 +202,7 @@ test("a review the proxy never answers names Cipher's proxy, never this process'
   );
   expect(fetchImpl.sent.length).toBe(DISPATCH_WRITE_RETRY.pausesMs.length + 1);
   const message = refused?.message ?? "";
-  expect(message).toContain("Cipher's proxy at http://proxy.example:3128");
+  expect(message).toContain(", through Cipher's proxy at http://proxy.example:3128");
   expect(message).not.toContain("restart this agent process");
   expect(message).not.toContain(PLACEHOLDER);
 });
@@ -394,6 +403,7 @@ function stepFetch(steps: readonly ((() => Response) | "unreachable")[]): typeof
 
 // If this test fails because it is brittle, delete it.
 test("after an answer that may have reached Dispatch, an unreachable proxy on the retries leaves the review unsettled with no advice to send it again", async () => {
+  clearBypassLists();
   const fetchImpl = stepFetch([() => proxyAnswer(407, "GRANT_NOT_LIVE", "unknown"), "unreachable"]);
   const client = new DispatchClient("https://dispatch.example", credential(ROUTE), fetchImpl, {
     writeRetry: NO_WAIT,
@@ -462,6 +472,7 @@ test("when the proxy refuses every attempt and only the last refusal may have le
 });
 
 test("a proxy that refuses the connection on every attempt says the review can be sent again once the broker answers", async () => {
+  clearBypassLists();
   const sent: Sent[] = [];
   const impl = async (
     input: Parameters<typeof fetch>[0],
