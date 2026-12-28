@@ -50,9 +50,16 @@ func packageRegistries() routeRegistries {
 	return routeRegistries{api: apiRegistry, v1Legacy: v1LegacyRegistry}
 }
 
+func (deps Deps) routeRegistries() routeRegistries {
+	if deps.registries.api == nil {
+		return packageRegistries()
+	}
+	return deps.registries
+}
+
 func (s *server) registries() routeRegistries {
 	if s.routeRegistries.api == nil {
-		return packageRegistries()
+		return s.deps.routeRegistries()
 	}
 	return s.routeRegistries
 }

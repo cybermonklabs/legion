@@ -48,23 +48,27 @@ func WithoutTestHooks() Option {
 	return func(set *settings) { set.noTestHooks = true }
 }
 
-// New composes the API over the module list as each option changes it, failing the test on a
-// fault of the composition, then mounts the router on a recording mux and waits for the API's
-// background work once the test's lifetime has ended.
+// New composes the API once over the module list as each option changes it, for the router's own
+// dependencies, failing the test on a fault of the composition, then mounts the router on a
+// recording mux and waits for the API's background work once the test's lifetime has ended.
 func New(t testing.TB, options ...Option) Server {
 	t.Helper()
 	set := settings{modules: app.Modules()}
 	for _, option := range options {
 		option(&set)
 	}
-	composed, faults := app.Compose(set.modules, api.Deps{TestHooksEnabled: !set.noTestHooks})
-	if len(faults) > 0 {
-		t.Fatalf("the composition refused the module list: %s", strings.Join(faults, "; "))
+	var composition app.Composition
+	mount := func(mux api.RouteMux, lifetime context.Context, deps api.Deps) api.Background {
+		composition = app.Build(set.modules, api.Deps{TestHooksEnabled: !set.noTestHooks})
+		if len(composition.Faults) > 0 {
+			t.Fatalf("the composition refused the module list: %s", strings.Join(composition.Faults, "; "))
+		}
+		return app.MountModules(set.modules)(mux, lifetime, deps)
 	}
 	mux := &routing.RecordingMux{}
-	background := routes.MountOn(appContext(t, !set.noTestHooks), mux, app.MountModules(set.modules), roles.All)
+	background := routes.MountOn(appContext(t, !set.noTestHooks), mux, mount, roles.All)
 	testcleanup.Add(t, background.Wait)
-	return Server{Mux: mux, Modules: set.modules, Composed: composed}
+	return Server{Mux: mux, Modules: set.modules, Composed: composition.Routes}
 }
 
 func appContext(t testing.TB, testHooks bool) *routes.AppContext {

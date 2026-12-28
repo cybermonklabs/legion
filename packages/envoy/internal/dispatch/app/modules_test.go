@@ -1,12 +1,16 @@
 package app_test
 
 import (
+	"context"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // TestEveryRouteResolvesItsPolicy holds every route the module list composes, the test hooks
@@ -32,8 +36,8 @@ func TestTheCompositionRefusesARouteOfAnotherModule(t *testing.T) {
 	t.Run("a route two modules declare", func(t *testing.T) {
 		claimed := routeOf(t, composed, "POST /api/v2/issues")
 		_, faults := app.Compose(append(app.Modules(), app.Module{
-			Name:     "scratch",
-			Bindings: func(api.Deps) []api.Route { return []api.Route{claimed.Route} },
+			Name:  "scratch",
+			Build: func(api.Deps) app.Built { return app.Built{Rows: []api.Route{claimed.Route}} },
 		}), deps)
 		requireFault(t, faults, "POST /api/v2/issues is declared by api and by scratch")
 	})
@@ -43,6 +47,50 @@ func TestTheCompositionRefusesARouteOfAnotherModule(t *testing.T) {
 		_, faults := app.Compose(renamed, deps)
 		requireFault(t, faults, "scratch: POST /api/v2/issues is a route of module api")
 	})
+}
+
+// TestAServerBuildsEachModuleOnce: a module's Build runs once for a server, whether the server
+// mounts it (MountModules) or a test reads what was composed (apptest.New), so what the module
+// built is what serves.
+func TestAServerBuildsEachModuleOnce(t *testing.T) {
+	t.Parallel()
+	built := 0
+	counted := app.Module{Name: "scratch", Build: func(api.Deps) app.Built {
+		built++
+		return app.Built{}
+	}}
+	background := app.MountModules(append(app.Modules(), counted))(http.NewServeMux(), t.Context(), api.Deps{})
+	testcleanup.Add(t, background.Wait)
+	if built != 1 {
+		t.Errorf("MountModules built the module %d times for one server, want once", built)
+	}
+	built = 0
+	apptest.New(t, apptest.WithModule(counted))
+	if built != 1 {
+		t.Errorf("apptest.New built the module %d times for one server, want once", built)
+	}
+}
+
+// TestAModulesLoopsRunInItsServersBackground: a module's Background gets the Background the server
+// answered when it mounted, and what the module puts there is what the process drives.
+func TestAModulesLoopsRunInItsServersBackground(t *testing.T) {
+	t.Parallel()
+	ran, registered := false, false
+	looping := app.Module{Name: "scratch", Build: func(api.Deps) app.Built {
+		return app.Built{Background: func(background *api.Background) {
+			registered = background.Wait != nil
+			background.RunGitHubSnippetEvictions = func(context.Context, <-chan struct{}) { ran = true }
+		}}
+	}}
+	background := app.MountModules(append(app.Modules(), looping))(http.NewServeMux(), t.Context(), api.Deps{})
+	testcleanup.Add(t, background.Wait)
+	if !registered {
+		t.Error("the module's Background got no Background of a registered server")
+	}
+	background.RunGitHubSnippetEvictions(t.Context(), nil)
+	if !ran {
+		t.Error("the process's Background did not run the loop the module put in it")
+	}
 }
 
 func routeOf(t *testing.T, composed []app.ComposedRoute, key string) app.ComposedRoute {

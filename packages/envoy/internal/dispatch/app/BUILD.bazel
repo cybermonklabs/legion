@@ -8,7 +8,10 @@ go_library(
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/app",
     visibility = ["//packages/envoy:__subpackages__"],
-    deps = ["//packages/envoy/internal/dispatch/api"],
+    deps = [
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/platform/routing",
+    ],
 )
 
 go_test(
@@ -26,5 +29,6 @@ go_test(
         ":app",
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/apptest",
+        "//packages/envoy/internal/testcleanup",
     ],
 )

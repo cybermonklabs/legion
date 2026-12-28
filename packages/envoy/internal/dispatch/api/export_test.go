@@ -6,6 +6,20 @@ import (
 	"testing"
 )
 
+// WithFrozenHandlerKey is deps for a server whose registries declare the route named name, its
+// method and its pattern, with key in place of its handler.
+func WithFrozenHandlerKey(t testing.TB, deps Deps, name string, key HandlerKey) Deps {
+	t.Helper()
+	declared := packageRegistries().declarations()
+	index := slices.IndexFunc(declared, func(route routeDecl) bool { return route.Method+" "+route.Pattern == name })
+	if index < 0 {
+		t.Fatalf("no route file declares %s", name)
+	}
+	declared[index].Handler, declared[index].HandlerKey = nil, key
+	deps.registries = withRouteRegistry(declared)
+	return deps
+}
+
 // GoingExempt is why the going catalogue leaves the route's write out, as its declaration states
 // it, empty where it states none.
 func GoingExempt(route Route) string { return route.route.GoingExempt }

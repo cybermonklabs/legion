@@ -178,6 +178,9 @@ type Deps struct {
 	// BoundHandlers is the handler of each v1legacy declaration whose handler a module serves, by
 	// the key the declaration names it by (routeDecl.HandlerKey), which the composition binds.
 	BoundHandlers map[HandlerKey]http.HandlerFunc
+	// registries are the route registries the server and the composition read; the zero value reads
+	// the package's own. Only a test of this package sets it, to serve a changed declaration.
+	registries routeRegistries
 	// Embedder embeds a search request's query for meaning search (LEGION-549), and its Identity
 	// is the only one search compares queries with (INFRA-393); nil means Dispatch has no
 	// embedder, and search answers keyword-only on every request, always setting
@@ -1448,7 +1451,7 @@ func registerAgentFrameRelayLatency(registry *metrics.Registry) *metrics.Histogr
 // dials on a goroutine of its own, since a process has to be listening before another process
 // calls a hook.
 func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
-	return registerWith(mux, lifetime, deps, packageRegistries())
+	return registerWith(mux, lifetime, deps, deps.routeRegistries())
 }
 
 // registerWith is register over registries, the package's own or the fresh ones a negative
