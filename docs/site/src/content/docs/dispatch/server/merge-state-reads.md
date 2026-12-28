@@ -17,10 +17,19 @@ The listener's half is `internal/mergestate`, and `tests/models/stall-notice-env
 - A pull request has one record whatever letter case names it.
   The listener, and the reader when it resolves a topic, write a pull request's record under `mergestate.Canonical`: the owner and repository folded to lower case, after the listener maps a configured rename's former name to the current name.
   So a subscription to `CyberMonkLabs/Legion#6058` and webhooks as `cybermonklabs/legion` reach the one record `merge.cybermonklabs.legion.pr6058.state`, and a scan writes it once for every subscribed spelling.
-  A record an earlier release kept under another letter case does not move: the listener's start and scans owe and scan the pull request's canonical record in its place, so the earlier record is owed no new read and its interest lease lapses once no earlier listener renews it, though it stays in the bucket.
-  While an earlier listener or reader still runs, or while the earlier record still holds a read or a copy an earlier release gave it, a pull request can be read once more and a session told of one conflict twice.
+  A rename moves a former name's record into the canonical record, and creates that record when it does not exist.
   A session that subscribes in another letter case is matched from the listener's next scan, and at the latest 60 seconds after its row reaches the listener's registry cache, whenever the registry can list.
   Dispatch caches a repository's installation under its name in lower case (`githubapp.repositoryKey`), so a read in any spelling uses one cached installation.
+  A base push named in another letter case than the record now owes that record a read, where an earlier release found no record: a read a webhook owes, not a timer.
+
+- A record an earlier release kept under another letter case, such as `merge.CyberMonkLabs.Legion.pr6058.state`, is a legacy record, and this release treats it as read-only history (`internal/mergestate/legacy.go`).
+  The listener never creates, owes, renews, prunes, publishes from or moves into a legacy record, and never creates or owes a record because one exists.
+  Its one effect: when a listener's scan finds a legacy record's owed count (`owed_seq`) risen since that listener's previous scan, an earlier writer owed it a read, and the scan owes the pull request's canonical record one read.
+  Dispatch still reads a legacy record that is due, which it is only while an earlier process renews its interest, and logs each such read at INFO as `merge state read a record kept under an earlier letter case`, with the key and the process's running count (`legacy_reads`), so the log shows when those reads end.
+  While earlier and upgraded processes overlap, a pull request can have a due legacy record and a due canonical record, each read for its trigger and again to confirm a conflict: up to four GraphQL reads where one record takes two.
+  A session can be told of one conflict once from each record, and an earlier Dispatch can look up a repository's installation once more for the canonical spelling.
+  This lasts while an earlier listener or an earlier Dispatch still writes the legacy record, and ends at most 90 seconds after the last such write, when its interest lease lapses.
+  A later cleanup deletes the legacy records; until then they stay in the bucket, which has no expiry.
 
 - A read is owed only for a pull request with a live subscriber: after a push to its head or to its base, after a session's first subscription to a pull request with no record, after a new subscriber joins a pull request whose last reading was clean, and, when the listener's store becomes ready at its start or recovery, for every retained record with a live subscriber.
   The reader adds the second read that confirms a conflict, and the retries below.
