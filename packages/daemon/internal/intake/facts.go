@@ -570,9 +570,13 @@ type DispatchResultChanged struct {
 
 func (f DispatchResultChanged) namedIssue() (string, bool) { return f.Key, true }
 
+// DispatchConsumerPosition is one reading of the Dispatch consumer. A floor stays true after the
+// reading, since it only rises. Idle is true of the reading alone, so it says nothing about a hold
+// that began later: Hold is the number of the last hold that stood before the reading.
 type DispatchConsumerPosition struct {
 	AckFloorStream int64
 	Idle           bool
+	Hold           uint64
 }
 
 func (DispatchConsumerPosition) namedIssue() (string, bool) { return "", false }
