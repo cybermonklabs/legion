@@ -3398,8 +3398,6 @@ func (a *Admission) owedOf(ctx context.Context, tx pgx.Tx, read slotReading) ([]
 		if c := run.Claim; c != nil && c.Pending != nil && c.Pending.StillWorked(held.issue.GenerationOf("start", held.role), held.issue.Phase, c.State) {
 			continue
 		}
-		// A start written for the entry sits above the stop's row, so its delivery would lift a stop that fences
-		// the claim: the entry stays owed until a retry, or a start queued after the stop, starts the claim.
 		if c := run.Claim; c != nil && c.StopFenced() {
 			continue
 		}

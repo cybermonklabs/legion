@@ -692,9 +692,6 @@ func reverseOnce(ctx context.Context, tx *pg.MigrationTx, project string) (inver
 	return check, nil
 }
 
-// reverseVersion runs one version's way back. A RAISE in it (SQLSTATE P0001) is that way back refusing
-// the downgrade: the finding names the version and the raise's message. Any other error is an
-// error, not a refusal.
 func reverseVersion(ctx context.Context, tx *pg.MigrationTx, step inverseStep) (*UpgradeFinding, error) {
 	if _, err := tx.Exec(ctx, step.wayBack); err != nil {
 		var guard *pgconn.PgError

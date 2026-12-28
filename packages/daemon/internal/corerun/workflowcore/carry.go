@@ -3,7 +3,6 @@ package workflowcore
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -18,7 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 func (c Core) Carry(ctx context.Context, tx pgx.Tx, subject string, _ core.Time, f workflow.Effect) error {
@@ -632,13 +630,8 @@ func (c Core) workerStopFenced(ctx context.Context, tx pgx.Tx, issue record.Issu
 	if err != nil || worker == "" {
 		return false, err
 	}
-	var held supervise.Claim
-	err = tx.QueryRow(ctx, `select last_start_row, stopped_start_row from claims where token = $1`, string(worker)).
-		Scan(&held.LastStartRow, &held.StoppedStartRow)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
-	return err == nil && held.StopFenced(), err
+	_, fenced, err := record.StopFencedTx(ctx, tx, worker)
+	return fenced, err
 }
 
 func (e Events) Refused(ctx context.Context, tx pgx.Tx, issue, task string, place record.TaskPlace) (bool, error) {
