@@ -74,4 +74,19 @@ expect 'an Envoy package outside the step directory: the runner records its skip
 expect 'an Envoy package outside the step directory: the result names the package as the step names it' \
   "$(cut -f 2-4 "$scratch/parent-valid-dest/verdict.tsv" 2>/dev/null)" $'TestWhole\tPASS\t../other'
 
+for form in older unread; do
+  case $form in
+    older) line='example.test/mod TestWhole needs nothing the Job lacks' ;;
+    unread) line='example.test/mod [chromium] a pause asks once' ;;
+  esac
+  printf "EXPECTED_SKIPS='%s'\n" "$line" >"$runner_tree/packages/envoy/scripts/database-skips.sh"
+  FAKE_GO_TESTS=TestWhole runner "$form" "$scratch/envoy.json"
+done
+expect 'packages/envoy, a tested tree whose table holds bare names: its allowance is read' \
+  "$(jq '.database_skip_checks[0].status' "$scratch/older-dest/run.json" 2>/dev/null)" 0
+expect 'packages/envoy, a tested tree whose table holds a line in no form: the check fails' \
+  "$(jq '.database_skip_checks[0].status' "$scratch/unread-dest/run.json" 2>/dev/null)" 1
+expect 'packages/envoy, a tested tree whose table holds a line in no form: the error log names the line' \
+  "$(grep -cF 'a reason: example.test/mod [chromium] a pause asks once' "$scratch/unread-dest/step-1.stderr.log" 2>/dev/null || true)" 1
+
 exit "$failed"

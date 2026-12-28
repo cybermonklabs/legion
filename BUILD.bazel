@@ -487,6 +487,24 @@ tool_harness_test(
 
 # keep
 tool_harness_test(
+    name = "changelog_fragments_test",
+    size = "small",
+    src = ".github/scripts/changelog-fragments.test.sh",
+    data = [
+        ".github/changelog-packages",
+        "//packages/claude-envoy:changelog",
+        "//packages/contracts:changelog",
+        "//packages/daemon:changelog",
+        "//packages/envoy:changelog",
+        "//packages/envoy-client:changelog",
+        "//packages/pi-envoy:changelog",
+        "//packages/pi-legion:changelog",
+    ],
+    tools = ["changie"],
+)
+
+# keep
+tool_harness_test(
     name = "release_plan_test",
     size = "small",
     src = ".github/scripts/release-plan.test.sh",
