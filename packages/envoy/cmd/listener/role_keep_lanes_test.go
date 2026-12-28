@@ -251,13 +251,19 @@ func TestKeepTimeLanesDrainAndSweepEachLane(t *testing.T) {
 		if got := rig.count(sweepWalkedSeries); got != 1 {
 			t.Errorf("the first pass whose connection closed read %d of four copies, want one: its stretch reads take the default lane first, name its first copy, and lose the read past it", got)
 		}
+		// The pass cannot read back the newest kept message, which its next walk would start past, so
+		// it keeps no state: the next pass lists the lanes again. The index it published after its
+		// stretch reads shows what those reads left.
+		if sweep.through != 0 || len(sweep.held.open) != 0 {
+			t.Errorf("the pass whose connection closed left the sweep through %d with the stretches %+v, want neither: the next pass lists the lanes again", sweep.through, sweep.held.open)
+		}
 		defaultLane := keptLane{role: role}
-		if open := sweep.held.open[defaultLane]; open.from != before.sequence+1 || open.unseen {
-			t.Errorf("after the read past role %s's first copy failed, its default lane's stretch is %+v, want it open from %d, past the copy the pass named", role, open, before.sequence+1)
+		if open := cfg.keptIndex.view(defaultLane).open; open.from != before.sequence+1 || open.unseen {
+			t.Errorf("after the read past role %s's first copy failed, its default lane's stretch in the index is %+v, want it open from %d, past the copy the pass named", role, open, before.sequence+1)
 		}
 		for _, keepFor := range []time.Duration{30 * time.Minute, 3 * time.Hour} {
-			if open := sweep.held.open[keptLane{role: role, keepFor: keepFor}]; !open.unseen {
-				t.Errorf("role %s's %v lane's stretch is %+v after reads that got no answer, want it still unseen", role, keepFor, open)
+			if open := cfg.keptIndex.view(keptLane{role: role, keepFor: keepFor}).open; !open.unseen {
+				t.Errorf("role %s's %v lane's stretch in the index is %+v after reads that got no answer, want it still unseen", role, keepFor, open)
 			}
 		}
 		if _, found, err := listener.cfg.client.ReadKeptSweepStart(rig.ctx); err != nil || found {

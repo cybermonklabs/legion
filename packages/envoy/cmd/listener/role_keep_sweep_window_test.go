@@ -1109,8 +1109,13 @@ func walkLostWithItsConnection(t *testing.T, role string, adopted bool) (listene
 	if err := harness.client.Connection().ForceReconnect(); err != nil {
 		t.Fatalf("reconnect the listener's connection in place while the walk's read waits: %v", err)
 	}
-	testwait.Receive(t, "the pass whose walk lost its read with its connection to return", returned)
+	testwait.Eventually(t, "the pass's walk to fail with its read lost", func() bool {
+		return len(linesIn(harness.logs.String(), sweepWalkFailedLine, nil)) != 0
+	})
+	// The drain the pass hands the role to reads the kept prefix past the first copy too, and the
+	// pass waits for that drain, so the proxy holds no read once the walk's has failed.
 	read.Release()
+	testwait.Receive(t, "the pass whose walk lost its read with its connection to return", returned)
 	lines := linesIn(harness.logs.String(), sweepWalkFailedLine, nil)
 	if len(lines) != 1 || lines[0]["level"] != "WARN" {
 		t.Fatalf("the pass logged %v, want one WARN that its walk could not read the kept copies", lines)
