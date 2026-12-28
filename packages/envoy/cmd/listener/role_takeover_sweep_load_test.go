@@ -26,11 +26,12 @@ type takeoverWire struct {
 }
 
 type takeoverReads struct {
-	previous, records, walks, walkBounds, readBacks int
-	consumers, consumerLists, claims, all           int
-	formLists, formReads                            int
-	heads                                           map[string]int
-	nexts                                           []nextRead
+	previous, records, walks, walkBounds  int
+	consumers, consumerLists, claims, all int
+	formLists, formReads                  int
+	heads                                 map[string]int
+	nexts                                 []nextRead
+	sequences                             []uint64
 }
 
 type nextRead struct {
@@ -117,6 +118,9 @@ func (w *takeoverWire) countAfter(publishMark func() error) takeoverReads {
 		if read.Next != "" {
 			reads.nexts = append(reads.nexts, nextRead{seq: read.Seq, filter: read.Next})
 		}
+		if named == "" {
+			reads.sequences = append(reads.sequences, read.Seq)
+		}
 		switch {
 		case read.Seq > 0 && strings.HasPrefix(read.Next, "notifications.agent."):
 			reads.previous++
@@ -124,8 +128,6 @@ func (w *takeoverWire) countAfter(publishMark func() error) takeoverReads {
 			reads.records++
 		case read.Last == bus.KeptTopicPrefix+">":
 			reads.walkBounds++
-		case read.Next == bus.KeptTopicPrefix+">" && reads.walkBounds == 0:
-			reads.readBacks++
 		case read.Next == bus.KeptTopicPrefix+">":
 			reads.walks++
 		default:

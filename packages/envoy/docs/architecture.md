@@ -574,7 +574,7 @@ no claim can ever name; or the keep itself failed, also a keep whose publish wen
 never acknowledged, which may have stored the copy. A keep the bus refuses for its size is no such
 404 but the table's `413`. A role send whose message the
 listener kept answers `202` instead, both for a role nobody claims and for a claim whose holder
-is not live. Two failed keeps are no such 404. A keep the bus refuses before it sends anything,
+is not live. Three failed keeps are no such 404. A keep the bus refuses before it sends anything,
 because the deployed stream does not capture the role's kept lane
 `notifications.envoy.kept.role.<role>` (`bus.ErrSubjectNotDeployed`), as during a hub move's
 quiesce, as a read of its subjects made for the request confirms, is the send route's not-sent
@@ -587,12 +587,16 @@ read made for the request confirms that (`keepUnanswered`), is the `503` with `R
 whose error begins `envoy: the message bus did not answer`, recorded `bus_unavailable`; its
 publish reaches JetStream when the listener holds its NATS connection, or gets it back within the
 keep's 2 s, and the subjects the listener holds still capture the lane or the read cannot be made.
-Neither keeps anything or raises a refusal exception, and neither costs the sender anything, a
-wake reported before the keep included (`roleSend.keepNotSent`, `senderCharge.keepFailed`),
-unless an earlier forward of the same send failed with no refusal, which may have stored the
-message, so the send costs one (`sendToRole`). A keep made while the listener has no NATS
-connection for the whole of the keep's 2 s is neither: its publish waits for a reconnect and sends
-nothing, whatever the stream captures, and it is a keep that failed, the 404 above with its
+Neither of those two keeps anything or raises a refusal exception, and neither costs the sender
+anything, a wake reported before the keep included (`roleSend.keepNotSent`,
+`senderCharge.keepFailed`), unless an earlier forward of the same send failed with no refusal, which
+may have stored the message, so the send costs one (`sendToRole`). The third is a repeat of a message
+the lane already holds, whose copy or whose lane's cursor the listener could not read back. It is the
+`503` with `Retry-After: 1` that says no stored copy was read (`errStoredCopyUnread`), recorded
+`stored_copy_unreadable`. It raises no refusal exception, since the copy can still wait for the
+role's next holder, and its wake costs the sender one. A keep made while the listener has no NATS
+connection for the whole of the keep's 2 s is none of these: its publish waits for a reconnect and
+sends nothing, whatever the stream captures, and it is a keep that failed, the 404 above with its
 refusal exception, whose wake costs the sender one. A role topic's send then runs on within its own
 4 s and answers its 200, 202, 403 `capability` or 504 as "Role delivery and exceptions" says.
 
@@ -1013,7 +1017,9 @@ Each cycle reads the stream's identity, first sequence and `num_deleted` once, a
    Reads are shared across sessions by stream and sequence, oldest first, at most 256 a cycle.
    The rest wait for the next cycle, and `envoy_session_delivery_presence_backlog` serves how many wait: nothing is dropped.
 
-4. A not-found answer proves the removal: one `stream_removed`, and the message leaves both owed gauges and is marked ended, so a late copy counts no second expiry.
+4. A not-found answer proves the removal only where the stream leader's state says that the stream holds nothing at that sequence: one `stream_removed`, and the message leaves both owed gauges and is marked ended, so a late copy counts no second expiry.
+   nats-server gives the same answer for a message it holds and cannot read, and that message stays owed, as every not-found message does while more than 100,000 are removed from inside the stream.
+   It then counts once the stream's first sequence passes it.
    A timeout, a refusal, a reconnect or a malformed answer proves nothing: the message stays queued, and one WARN names the failure.
 
 5. A new stream identity retires every record of the old stream, with no expiry.
@@ -1517,7 +1523,16 @@ the sender starts no replacement for it. It answers `404` with `reason` `unclaim
 `holder_lapsed` when no live session holds the role and nothing was kept: the sender asked for
 that with `keep: false`, the publish names no `source_session`, no Dispatch post and no keep time
 (`keep_for`) while `ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION` is unset, or the keep was refused or
-failed, but for two keeps of a role's kept lane that the deployed stream does not capture. A keep
+failed, but for two keeps of a role's kept lane that the deployed stream does not capture, and a
+repeat of a message the lane already holds that the listener could not read back, the `503` recorded
+`stored_copy_unreadable` ("Send and publish answers"). A send that asked for no keep, for a
+Legion role whose project answers hand-offs, is no `404` either when the role and session bucket
+streams' leaders do not confirm that no live session holds the role (`roleSend.missConfirmed`). It is
+the `503` with `Retry-After: 1` of a holder that could not be read, also where the leaders name a live
+holder that the listener's own read missed: nothing was handed to the daemon,
+and no wake was reported. A sender that may not see the holder the leaders name gets the `404` of an
+unclaimed role all the same, and so do a send with `"handoff": false`, for which no leader is asked,
+and one whose keep failed. A keep
 the bus refused before it sent anything, as a read of its subjects made for the request confirms
 (`bus.ErrSubjectNotDeployed`), is the not-sent `503` recorded `subject_not_deployed` ("Send and
 publish answers"), with no wake reported when the listener found the refusal before the wake
@@ -1658,12 +1673,19 @@ or no claim at all. Each listener sweeps at a phase of its own in each five minu
 read from a hash of its host name (in Kubernetes, the pod's name), so its first sweep comes within
 five minutes of its start and two listeners started together do not sweep together. A sweep's
 pass walks the kept copies of every role from where its last completed pass left off. It reads
-the stream's newest sequence as a bound, then reads each message under `notifications.envoy.kept.>`
-through that bound, passes over each that is no role copy (a drain cursor, an expiry notice), and
+the newest message under `notifications.envoy.kept.>`, then reads each message there
+up to that one, passes over each that is no role copy (a drain cursor, an expiry notice), and
 reads the head and cursor of each lane it finds. It uses one filter for the default and keep-time
 copies because nats-server loads every file-store block from a read's start to its match with the
 stream locked, so a filter of the rarer family would cross hours of the stream in one read. An
-empty kept prefix costs no stored-message read. Only the stream leader answers these reads. A
+empty kept prefix costs no stored-message read. A walk
+that does not come to the message it read as the newest fails, as when the stream lost it meanwhile,
+and the next pass starts where this one did. So it does when the pass, after its last lane-head read,
+cannot read back that message, or a drain cursor past it that was the newest a head read had returned
+(at WARN): the walk and the heads could be of two states of the stream. A newest message below the
+one the pass's start rests on is the answer of a server that lost the stream's lead, so the pass walks
+to the message its start rests on instead.
+Only the stream leader answers these reads. A
 read of a lane's head or cursor, and the read back below, loads the block that holds its message.
 Reading the head of every lane across the
 stream's 72 hours would load about the whole stream into the leader's memory. The next pass
@@ -1683,17 +1705,21 @@ rested on - a copy a pass set the walk start by, or a drain cursor a lane-head r
 found a walked copy finished (one read, near the stream's end unless a lane holds the walk far
 back) - and finds the stream no longer holds it at its sequence with its stored time, as a stream
 restored from an older snapshot under the same identity between two passes does, and as a stream
-does once that message left at its age (the last two at WARN). Before the walk, a pass checks the
-stream identity and can read back a prior pass's mark even when the kept prefix is empty. A
-restore during the pass can still leave a copy the loop does not walk again.
+does once that message left at its age (the last two at WARN). A pass that finds the stream holds a
+message there that the server cannot read walks every kept copy too, at WARN, and moves the start
+only once it completes: a pass that ended there would leave every role unswept until that message
+left. One case can go unnoticed: a stream restored to an older state and then to the newer one again,
+both under one identity and both within one pass, holds every message that pass reads back, though a
+head was read between the two. Before the walk, a pass checks the
+stream identity and can read back a prior pass's mark even when the kept prefix is empty.
 `envoy_role_kept_sweep_walked_total` counts the copies the walks read, and
 `envoy_role_kept_sweep_hold_age_seconds` is the age of the copy the next walk starts at, 0 when none
 holds it back; a pass held at a copy an hour past the end of its keep, and never under two hours
 old, names the role whose lane holds it at WARN (`listener kept role sweep's walk is held back at a
 copy two hours old or older`, with the copy's `keep_window`).
-`envoy_role_kept_sweep_passes_total` counts the passes that completed, each one whose walk read
-through its bound and whose context did not end, so copies walked with no pass counted are walks
-that failed or were cut off. A walk that
+`envoy_role_kept_sweep_passes_total` counts the passes that completed, each one whose walk came to
+its end, whose messages the start rests on the stream still held after the lane heads, and whose
+context did not end, so copies walked with no pass counted are passes that failed or were cut off. A walk that
 finds no live holder ends each copy whose keep ended and stops at the first copy inside its keep,
 which waits for the role's next live holder. The walk and the handover, the sweep's included, read
 who holds the role from its claim record in the role bucket, never from the listener's copy of the
@@ -1892,7 +1918,7 @@ its hour, walk, cursor, claims and stale rule. The stream carries the keep-time 
 walks and ends only the default lanes. One send has one copy across all of a role's lanes: a copy
 on a keep-time lane takes the message id the same send's copy on the default lane would take
 (`bus.KeptMsgID`), the stream's duplicate window holds across subjects, and the read at the
-sequence a duplicate names (`readKeptRoleAt`, under the kept prefix) takes the message on
+sequence a duplicate names (`readKeptRoleAt`, which names no subject) takes the message on
 whichever of the role's lanes holds it: a repeat whose copy is still kept names that copy's
 `kept_until` whatever keep time it asks, and a repeat whose copy ended stores a new copy under the
 `:after:<seq>` rule on the lane of the keep time it asks. The copy carries the keep time and the
@@ -1911,11 +1937,11 @@ under the role's guard, each past its own cursor under its own claims, in turns
 read or a walk that failed, on its own widening pauses, or the default lane under another walk's
 claim, walked again after `bus.KeptRoleClaimWindow` - waits while the role's other
 lanes are walked, so no lane holds another back. A walk reads its lane's head again and starts
-after the cursor. In a sweep, each read of the handover and of the wake after it starts at the next
-copy of the lane that the pass's walk found (`nextKeptCopyOn`): from one copy of a lane to its next,
-nats-server loads every block for an exact subject too. It starts after the cursor where the cursor
-has gone back behind the one the pass judged, where the walk found no such copy, and where the stream
-no longer holds that copy with its stored time. A copy
+after the cursor. It takes the next copy that the listener's last sweep walk found on the lane
+(`nextKeptCopyOn`), while the stream still holds that copy and the message the walk ended at, each
+with its stored time, and searches for it where there is none (below). A walked copy of the lane that
+the server cannot read fails the pass, so no later copy goes before it. A walk's end that it cannot
+read costs only the walk: the drain searches, since every role's drain rests on that one message. A copy
 that waits for a live holder, and a keep-time lane another walk holds a claim on, end that lane's
 part, the second left to that walk and the sweep. Copies of one lane reach the holder in stream
 order, and two lanes carry no order between them. The sweep reads
@@ -1934,6 +1960,45 @@ session as its sender, so it is a copy owed a dead letter, which goes to the dae
 subject, `notifications.legion.<project>.reports` (`daemonReports`), and never a notice on
 Dispatch's expiry lane. A publish that names a Dispatch post and
 asks for a keep time stays a copy of that post, kept for that time on that time's lane.
+
+nats-server answers a search by subject with the stream locked, and every publish waits for it. From
+one copy of a lane to its next such a search loads every block between them, though the subject is
+exact, and from the stream's start too: the server's index can still name the block of a copy that
+left by age. So no read of a lane's next copy searches by its subject. A copy that a sweep's walk saw
+is read at its own sequence. Every other goes through `bus.Client.NextKeptMessage`, in a claim's, a
+registration's and a newly kept message's handover, in the handover behind a keep of Dispatch's
+outbox, and in the outbox's read of the next expiry notice. It reads the lane's newest message first
+and answers that nothing is left where that one is not past the sequence asked. Where the stream
+counts that one message alone on the lane, it is the next. Else each message under
+`notifications.envoy.kept.>` is read in turn until one is of the lane. That wildcard skips no block
+either, but each read ends at the next kept message.
+
+The stream can lose its newest messages, as in a restore, and give their sequences to others. A
+leader that was frozen answers from a stream that ends too early until it learns of its successor. So
+each such search rests on one message, its witness: the lane's newest, read before anything is
+crossed. While the stream holds the witness with its stored time, all below it is as the search read
+it. A copy is taken only if it is the witness or the witness still stands, and a count of one is
+believed only from an answer whose stream reaches the witness. Where the witness is gone, the search
+starts again after the cursor with a new one. A witness that the stream holds and the server cannot
+read is not gone (`bus.Client.KeptMessageAt`): the search fails, and its next try goes on from where
+it stopped.
+
+The search sends one request for each kept message it crosses, so a drain takes up the listener's
+last sweep walk that came to its end (`keptCopyWalk`): by lane, each copy the walk read, and the
+message it ended at, past which the drain looks for a later copy while the stream holds that message.
+A sweep that read nothing, or whose walk failed, leaves the walk before it in place.
+
+A search that ends before it finds a copy keeps how far it got and its witness (`bus.KeptSearch`), and
+the next pass goes on from there. `roleKeepDrainWindow` ends a drain's search, and two seconds end
+each slice of the outbox's. The handover behind a keep reads the role's holder and the lane's cursor
+again and goes on, slice after slice, for as long as each crosses a message, up to
+`keptHandoverBound`, 20 seconds. After that the listener's sweep hands the copy over. The search for
+an expiry notice goes on in the outbox's next pass.
+
+A stored-message read whose request goes unanswered is sent again while its caller waits, since a
+server that lost its leader never answers. The first answer to any of its requests ends it, one that
+came while a later request failed included. A search, by subject or to the next kept message, is first
+sent again after five seconds, every other read after one.
 
 Each forward and keep the listener stores also names, in `Envoy-Origin-Subject` (`native.HeaderOriginSubject`,
 `bus.Keep.Origin`), the subject the message was first published on: the role subject the role lane read it on, the
@@ -2440,15 +2505,27 @@ seconds: a stream created again numbers its notices below a cursor of the one be
 outbox sets such a cursor back to the new stream's start, with one Error line, and reads its
 notices from the first. It passes over a notice whose role is no valid role name, that was stored
 on another role's expiry subject, whose event was never routed to that role, or that does not
-name that event's copy: the notice's sequence is not below its own; the role's kept lane holds a
-message there that no read can decode, or another copy than Dispatch's copy of that event under
-the notice's dedupe key; or the lane holds nothing there, and the sequence is at or past the
-first message the stream still holds, so the stream's retention did not remove a copy there: the
+name that event's copy: the notice's sequence is not below its own; the stream holds a message
+there on none of the role's kept lanes, one that no read can decode, or another copy than
+Dispatch's copy of that event under the notice's dedupe key; or the stream holds nothing there, and
+the sequence is at or past the first message it still holds, so the stream's retention did not
+remove a copy there: the
 stream removes kept-lane messages oldest first by their age alone, since it discards new messages at
 its byte limit and, under interest retention, the retention durable (`keep-to-max-age-g<stream
 generation>`) covers `notifications.envoy.kept.>`, so no acknowledgement removes one mid-stream; and
 this assumes it has no per-subject limit, which would remove older messages mid-stream. A
 passed-over notice writes no row, so nothing is kept again and nothing is recorded undelivered.
+The outbox reads the copy by its sequence alone (`bus.Client.StoredMessageAt`), so it finds a copy
+on the default lane and on every keep-time lane. A search by a lane's subject from that sequence
+would hold every publish back until it met the lane's next copy. nats-server gives one answer for a
+message it removed and for one it holds and cannot read, so the stream leader's state judges a miss
+between the stream's first and last sequence. With `num_deleted` at 0 the message is there and
+unreadable. Above 0, it is absent only if the leader lists its sequence among the removed ones
+(`deleted_details`). An unreadable copy fails the pass: its notice, and every later one behind it,
+waits for a next pass that can read the copy or finds the stream's first sequence past it. Where
+another server holds the copy whole, that is the first pass after that server leads the stream. The
+same holds for every miss while more than 100,000 messages are removed from inside the stream, since
+the server lists all of them or none.
 It records each other notice in `outbox_role_copy_expiries`, keyed by the event, the role and
 the attempt, which is the outbox's own next attempt for that pair (the notice's own attempt is
 logged), so a repeated notice reopens the event's delivery to that role once. It then keeps the

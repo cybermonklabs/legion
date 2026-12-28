@@ -6,10 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -44,6 +47,53 @@ func TestAPublishWhoseKeepFailedIsAnsweredAsAtMain(t *testing.T) {
 			_ = json.Unmarshal(recorder.Body.Bytes(), &body)
 			if recorder.Code != http.StatusNotFound || body.Code != "" {
 				t.Fatalf("answered %d with code %q (%s); want 404 with no code, as at main", recorder.Code, body.Code, recorder.Body.String())
+			}
+		})
+	}
+}
+
+func TestARepeatOfAKeptMessageThatCannotBeReadBackIsNotAnsweredAsNoHolder(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		fail func(reads *bustest.UnreadableReads, role string)
+	}{
+		{name: "the lane's cursor", fail: func(reads *bustest.UnreadableReads, role string) {
+			reads.Fail(bustest.LastRead, bus.KeptRoleCursorSubject(role), -1)
+		}},
+		{name: "the kept copy", fail: func(reads *bustest.UnreadableReads, _ string) {
+			reads.Fail(bustest.SequenceRead, "", -1)
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			reads, harness := unreadableHarness(t)
+			deps := harness.publishDeps(t)
+			const role = "keep-repeat-unread"
+			writeCursor(t, harness.client, role, bus.KeptRoleCursor{}, 0)
+			exceptions, err := harness.client.Conn.SubscribeSync(bus.ExceptionTopicPrefix + ">")
+			if err != nil {
+				t.Fatalf("subscribe to the exception lanes: %v", err)
+			}
+			body := `{"topic":"` + contracts.RoleTopicPrefix + role + `","source":"agent","source_session":"ses_keep_repeat_sender","message":"for whoever holds the role next","idempotency_key":"` + id.New() + `"}`
+			if first, _ := publishThrough(deps, body); first.Code != http.StatusAccepted {
+				t.Fatalf("the first publish answered %d (%s), want 202: the role's lane keeps it", first.Code, first.Body.String())
+			}
+
+			row.fail(reads, role)
+			repeat, _ := publishThrough(deps, body)
+			var refusal listenerwire.APIError
+			_ = json.Unmarshal(repeat.Body.Bytes(), &refusal)
+			if repeat.Code != http.StatusServiceUnavailable || repeat.Header().Get("Retry-After") != "1" || !strings.HasPrefix(refusal.Error, storedCopyUnreadablePrefix) {
+				t.Errorf("the repeat whose read of %s failed answered %d, Retry-After %q (%s); want 503 to try again: the message is kept", row.name, repeat.Code, repeat.Header().Get("Retry-After"), repeat.Body.String())
+			}
+			noException(t, exceptions)
+
+			reads.Heal()
+			again, _ := publishThrough(deps, body)
+			var kept listenerwire.PublishResponse
+			if err := json.Unmarshal(again.Body.Bytes(), &kept); err != nil || again.Code != http.StatusAccepted || !kept.Duplicate {
+				t.Errorf("the repeat once %s reads again answered %d (%s), want 202 for the copy the first publish kept", row.name, again.Code, again.Body.String())
 			}
 		})
 	}

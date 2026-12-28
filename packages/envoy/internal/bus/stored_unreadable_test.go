@@ -1,10 +1,14 @@
 package bus_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"log/slog"
+	"os"
+	"path/filepath"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -453,6 +457,158 @@ func TestAStoredReadAsksAgainWhenItsRequestGoesUnanswered(t *testing.T) {
 	}
 }
 
+type answeredByTest struct {
+	client *bus.Client
+	relay  *testnats.UnansweredRelay
+	server *natsgo.Conn
+	clock  *clocktest.Fake
+	asked  chan *natsgo.Msg
+}
+
+func startAnsweredByTest(t *testing.T, options ...bus.ConnectOption) answeredByTest {
+	t.Helper()
+	url := testnats.URL(t)
+	relay := testnats.StartUnansweredRelayOn(t, url, "$JS.API.STREAM.MSG.GET."+bus.Stream)
+	a := answeredByTest{relay: relay, clock: clocktest.New(time.Now()), asked: make(chan *natsgo.Msg, 8)}
+	client, err := bus.ConnectOwningStream([]string{relay.URL()}, append(options, bus.WithKeepInterval(time.Hour), bus.WithClock(a.clock))...)
+	if err != nil {
+		t.Fatalf("connect through the relay: %v", err)
+	}
+	t.Cleanup(client.Close)
+	a.client = client
+	server := testnats.Connect(t, url)
+	t.Cleanup(server.Close)
+	a.server = server
+	answered := "test.stored-read." + id.New()
+	if _, err := server.ChanSubscribe(answered, a.asked); err != nil {
+		t.Fatalf("subscribe in the server's place: %v", err)
+	}
+	if err := server.FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatalf("flush the subscription in the server's place: %v", err)
+	}
+	relay.Misdirect(0, 1<<10, answered)
+	return a
+}
+
+type storedAnswer struct {
+	stored bus.StoredMessage
+	err    error
+}
+
+func (a answeredByTest) start(t *testing.T, read func(ctx context.Context, subject string) (bus.StoredMessage, error)) <-chan storedAnswer {
+	t.Helper()
+	ctx, answers := testwait.Context(t), make(chan storedAnswer, 1)
+	go func() {
+		stored, err := read(ctx, unreadableSubject())
+		answers <- storedAnswer{stored: stored, err: err}
+	}()
+	return answers
+}
+
+func answerStoredRead(t *testing.T, request *natsgo.Msg, subject string, seq uint64) {
+	t.Helper()
+	answer, err := json.Marshal(map[string]any{
+		"type":    "io.nats.jetstream.api.v1.stream_msg_get_response",
+		"message": map[string]any{"subject": subject, "seq": seq, "time": time.Unix(int64(seq), 0).UTC()},
+	})
+	if err != nil {
+		t.Fatalf("encode the answer: %v", err)
+	}
+	if err := request.Respond(answer); err != nil {
+		t.Fatalf("answer the read: %v", err)
+	}
+}
+
+func TestAStoredReadTakesTheFirstAnswerToAnyOfItsRequests(t *testing.T) {
+	t.Parallel()
+	a := startAnsweredByTest(t)
+	asked := a.clock.Now()
+	answers := a.start(t, a.client.LastStoredMessage)
+	first := testwait.Receive(t, "the read's first request", a.asked)
+	a.clock.AwaitArmedAt(t, "the read's wait before it asks again", asked.Add(time.Second))
+	a.clock.Advance(time.Second)
+	testwait.Receive(t, "the read's second request, which is never answered", a.asked)
+	answerStoredRead(t, first, "test.answered", 7)
+	if got := testwait.Receive(t, "the read to take the late answer to its first request", answers); got.err != nil || got.stored.Sequence != 7 {
+		t.Fatalf("the read whose first request was answered after its second went out answered sequence %d (%v), want the answer to the first, 7", got.stored.Sequence, got.err)
+	}
+}
+
+func TestAStoredReadMadeDuringAnOutageIsSentOnceAfterTheReconnect(t *testing.T) {
+	t.Parallel()
+	waits := make(chan struct{}, 64)
+	a := startAnsweredByTest(t, bus.WithReconnectWaitTick(func() {
+		select {
+		case waits <- struct{}{}:
+		default:
+		}
+	}))
+	a.relay.Cut()
+	testwait.Until(t, "the client to read its connection down", func() (bool, bool) {
+		connected := a.client.Connected()
+		return connected, !connected
+	})
+	answers := a.start(t, a.client.LastStoredMessage)
+	testwait.Receive(t, "the read's wait for the reconnect", waits)
+	for range 7 {
+		for len(waits) > 0 {
+			<-waits
+		}
+		a.clock.Advance(time.Second)
+		testwait.Receive(t, "the read's wait for the reconnect a second later", waits)
+	}
+	a.relay.Restore()
+	answerStoredRead(t, testwait.Receive(t, "the read's request after the reconnect", a.asked), "test.answered", 7)
+	if got := testwait.Receive(t, "the read to take its answer", answers); got.err != nil || got.stored.Sequence != 7 {
+		t.Fatalf("the read answered sequence %d (%v), want 7", got.stored.Sequence, got.err)
+	}
+	if err := a.server.FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatalf("flush the connection in the server's place: %v", err)
+	}
+	if again := len(a.asked); again != 0 {
+		t.Fatalf("the read reached the leader %d more times after the reconnect, want once in all", again)
+	}
+}
+
+func TestASearchIsNotSentAgainInTheSecondsItCanTake(t *testing.T) {
+	t.Parallel()
+	const slow = 5 * time.Second
+	lane := bus.KeptRoleSubject("slow-search")
+	for _, row := range []struct {
+		name   string
+		newest bool
+		read   func(ctx context.Context, client *bus.Client) (bus.StoredMessage, error)
+	}{
+		{name: "a search of a subject", read: func(ctx context.Context, client *bus.Client) (bus.StoredMessage, error) {
+			return client.NextStoredMessage(ctx, lane, 1)
+		}},
+		{name: "a step from one kept message to the next", newest: true, read: func(ctx context.Context, client *bus.Client) (bus.StoredMessage, error) {
+			stored, _, err := client.NextKeptMessage(ctx, lane, 0, bus.KeptSearch{})
+			return stored, err
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			a := startAnsweredByTest(t)
+			asked := a.clock.Now()
+			answers := a.start(t, func(ctx context.Context, _ string) (bus.StoredMessage, error) { return row.read(ctx, a.client) })
+			if row.newest {
+				answerStoredRead(t, testwait.Receive(t, "the read of the lane's newest message", a.asked), lane, 7)
+			}
+			first := testwait.Receive(t, "the search's first request", a.asked)
+			a.clock.AwaitArmedAt(t, "the search's wait before it asks again", asked.Add(slow))
+			a.clock.Advance(slow - time.Millisecond)
+			answerStoredRead(t, first, lane, 7)
+			if got := testwait.Receive(t, "the search to take its answer", answers); got.err != nil || got.stored.Sequence != 7 {
+				t.Fatalf("the slow search answered sequence %d (%v), want 7", got.stored.Sequence, got.err)
+			}
+			if again := len(a.asked); again != 0 {
+				t.Fatalf("the search was sent %d more times while its first request was still to be answered, want none", again)
+			}
+		})
+	}
+}
+
 func TestAStoredReadNeedsTheLeadersAuthorityBeforeAcceptingAnEnd(t *testing.T) {
 	t.Parallel()
 	for _, row := range append(slices.Clone(storedReads), storedSubjectsRead) {
@@ -649,4 +805,275 @@ func TestEachStoredReadTheLeaderCannotServeCountsOnceOnItsWritersSeries(t *testi
 		t.Fatal("NextStoredMessage of a subject that holds nothing found a message")
 	}
 	requireCounted("NextStoredMessage at a subject's real end", counted+1)
+}
+
+func damageStored(t *testing.T, server *testnats.Server, body string) {
+	t.Helper()
+	block := filepath.Join(server.StoreDir(), "jetstream", "$G", "streams", bus.Stream, "msgs", "1.blk")
+	stored, err := os.ReadFile(block)
+	if err != nil {
+		t.Fatalf("read the stream's first message block: %v", err)
+	}
+	at := bytes.Index(stored, []byte(body))
+	if at < 0 {
+		t.Fatalf("the stream's first message block holds no %s", body)
+	}
+	stored[at] ^= 0xff
+	if err := os.WriteFile(block, stored, 0o640); err != nil {
+		t.Fatalf("damage %s in the stream's first message block: %v", body, err)
+	}
+}
+
+func TestAReadByItsSequenceTellsARemovedMessageFromADamagedOne(t *testing.T) {
+	t.Parallel()
+	server, url := testnats.Start(t)
+	client, err := bus.ConnectOwningStream([]string{url})
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(client.Close)
+	ctx := testwait.Context(t)
+	subject := unreadableSubject()
+	const soundBody, damagedBody = `{"is":"sound"}`, `{"is":"damaged"}`
+	store := func(body string) uint64 {
+		t.Helper()
+		ack, err := client.JS().Publish(subject, []byte(body), natsgo.Context(ctx))
+		if err != nil {
+			t.Fatalf("store %s: %v", body, err)
+		}
+		return ack.Sequence
+	}
+	sound, removed, damaged, last := store(soundBody), store(`{"is":"removed"}`), store(damagedBody), store(`{"is":"last"}`)
+	requireStored := func(when string, seq uint64, body string) {
+		t.Helper()
+		if stored, _, err := client.StoredMessageAt(ctx, subject, seq); err != nil || stored.Sequence != seq || stored.Subject != subject || string(stored.Data) != body {
+			t.Fatalf("%s the read at %d = %+v, %v; want %s on %s", when, seq, stored, err, body, subject)
+		}
+	}
+	requireDamaged := func(when string) {
+		t.Helper()
+		stored, _, err := client.StoredMessageAt(ctx, subject, damaged)
+		if !errors.Is(err, bus.ErrUnreadableSubject) || errors.Is(err, natsgo.ErrMsgNotFound) {
+			t.Fatalf("%s the read of the damaged message = %+v, %v; want bus.ErrUnreadableSubject, never nats.ErrMsgNotFound", when, stored, err)
+		}
+		if exists, err := client.StoredMessageExists(ctx, damaged); err != nil || !exists {
+			t.Fatalf("%s StoredMessageExists of the damaged message = %t, %v; want true, since the stream still holds it", when, exists, err)
+		}
+	}
+	requireAbsent := func(what string, seq uint64) {
+		t.Helper()
+		if stored, first, err := client.StoredMessageAt(ctx, subject, seq); !errors.Is(err, natsgo.ErrMsgNotFound) || first != sound {
+			t.Fatalf("the read of %s = %+v, first sequence %d, %v; want nats.ErrMsgNotFound and first sequence %d", what, stored, first, err, sound)
+		}
+		if exists, err := client.StoredMessageExists(ctx, seq); err != nil || exists {
+			t.Fatalf("StoredMessageExists of %s = %t, %v; want false", what, exists, err)
+		}
+	}
+	requireStored("before any damage", damaged, damagedBody)
+
+	server.Stop(t)
+	damageStored(t, server, damagedBody)
+	server.Start(t)
+
+	requireDamaged("with nothing removed")
+	requireAbsent("a sequence past the stream's last", last+1)
+	if err := client.JS().DeleteMsg(bus.Stream, removed, natsgo.Context(ctx)); err != nil {
+		t.Fatalf("remove the message at %d: %v", removed, err)
+	}
+	requireDamaged("with a message removed beside it")
+	requireAbsent("the removed message", removed)
+	requireStored("beside the damage", sound, soundBody)
+}
+
+func TestAMessageOneCopyCannotReadIsReadOnceAnotherCopyLeads(t *testing.T) {
+	t.Parallel()
+	cluster := testnats.StartCluster(t, 3)
+	client, err := bus.ConnectOwningStream(cluster.URLs(), bus.WithReplicas(3))
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(client.Close)
+	ctx := testwait.Context(t)
+	subject := unreadableSubject()
+	const body = `{"is":"damaged on one copy"}`
+	const whole, damaged = 0, 2
+	var seqs []uint64
+	for _, data := range []string{body, `{"is":"last"}`} {
+		ack, err := client.JS().Publish(subject, []byte(data), natsgo.Context(ctx))
+		if err != nil {
+			t.Fatalf("store %s: %v", data, err)
+		}
+		seqs = append(seqs, ack.Sequence)
+	}
+	cluster.AwaitStreamStored(t, "$G", bus.Stream, 3, seqs[1])
+	cluster.Servers[damaged].Stop(t)
+	damageStored(t, cluster.Servers[damaged], body)
+	cluster.Servers[damaged].Start(t)
+	cluster.AwaitReady(t)
+	cluster.AwaitStreamStored(t, "$G", bus.Stream, 3, seqs[1])
+
+	cluster.MoveStreamLeader(t, bus.Stream, damaged)
+	if stored, _, err := client.StoredMessageAt(ctx, subject, seqs[0]); !errors.Is(err, bus.ErrUnreadableSubject) {
+		t.Fatalf("the read while the damaged copy leads = %+v, %v; want bus.ErrUnreadableSubject", stored, err)
+	}
+	cluster.MoveStreamLeader(t, bus.Stream, whole)
+	if stored, _, err := client.StoredMessageAt(ctx, subject, seqs[0]); err != nil || string(stored.Data) != body {
+		t.Fatalf("the read once a whole copy leads = %+v, %v; want %s", stored, err, body)
+	}
+}
+
+func TestAReadByItsSequenceRefusesAnotherSequencesMessage(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	relay := testnats.StartPublishRewriteRelayOn(t, url, "$JS.API.STREAM.MSG.GET."+bus.Stream, func(request []byte) ([]byte, error) {
+		var asked struct {
+			Seq uint64 `json:"seq"`
+		}
+		if err := json.Unmarshal(request, &asked); err != nil {
+			return nil, err
+		}
+		asked.Seq++
+		return json.Marshal(asked)
+	})
+	client, err := bus.ConnectOwningStream([]string{relay.URL()})
+	if err != nil {
+		t.Fatalf("connect through the relay: %v", err)
+	}
+	t.Cleanup(client.Close)
+	subject := unreadableSubject()
+	ctx := testwait.Context(t)
+	var seqs []uint64
+	for range 2 {
+		ack, err := client.JS().Publish(subject, []byte("{}"), natsgo.Context(ctx))
+		if err != nil {
+			t.Fatalf("store on %s: %v", subject, err)
+		}
+		seqs = append(seqs, ack.Sequence)
+	}
+	stored, _, err := client.StoredMessageAt(ctx, subject, seqs[0])
+	if err == nil || errors.Is(err, natsgo.ErrMsgNotFound) || errors.Is(err, bus.ErrUnreadableSubject) || stored.Sequence != 0 {
+		t.Fatalf("the read at %d answered with the message at %d = %+v, %v; want an error that says neither absent nor unreadable", seqs[0], seqs[1], stored, err)
+	}
+}
+
+func TestAReadByItsSequenceTakesTheMessageItsSecondReadFinds(t *testing.T) {
+	t.Parallel()
+	s := newUnreadableStream(t)
+	subject := unreadableSubject()
+	seq := s.store(t, subject, 1)[0]
+	s.reads.Fail(bustest.SequenceRead, "", 1)
+	if stored, _, err := s.client.StoredMessageAt(testwait.Context(t), subject, seq); err != nil || stored.Sequence != seq || stored.Subject != subject {
+		t.Fatalf("the read at %d whose first request misses = %+v, %v; want the message on %s", seq, stored, err, subject)
+	}
+}
+
+func TestAMissAtASequenceIsJudgedByTheLeadersState(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	infos := testnats.StartUnansweredRelayOn(t, url, "$JS.API.STREAM.INFO."+bus.Stream)
+	logs, registry := &loggedLines{}, metrics.New()
+	client, err := bus.ConnectOwningStream([]string{infos.URL()}, bus.WithKeepInterval(time.Hour),
+		bus.WithLogger(slog.New(slog.NewJSONHandler(logs, nil))),
+		bus.WithUnreadableSubjects(bus.RegisterUnreadableSubjects(registry), unreadableReadsWriter))
+	if err != nil {
+		t.Fatalf("connect through the state's relay: %v", err)
+	}
+	t.Cleanup(client.Close)
+	responder := testnats.Connect(t, url)
+	type streamState struct {
+		First      uint64   `json:"first_seq"`
+		Last       uint64   `json:"last_seq"`
+		NumDeleted int      `json:"num_deleted,omitempty"`
+		Deleted    []uint64 `json:"deleted,omitempty"`
+	}
+	type streamInfo struct {
+		State   streamState     `json:"state"`
+		Cluster json.RawMessage `json:"cluster"`
+	}
+	var answers atomic.Pointer[streamInfo]
+	var listed atomic.Bool
+	replySubject := "test.stored-at." + id.New()
+	if _, err := responder.Subscribe(replySubject, func(request *natsgo.Msg) {
+		var asked struct {
+			Deleted bool `json:"deleted_details"`
+		}
+		if len(request.Data) > 0 {
+			if err := json.Unmarshal(request.Data, &asked); err != nil {
+				t.Errorf("decode the state's request %q: %v", request.Data, err)
+			}
+		}
+		answer := *answers.Load()
+		if asked.Deleted {
+			listed.Store(true)
+		} else {
+			answer.State.Deleted = nil
+		}
+		data, err := json.Marshal(answer)
+		if err != nil {
+			t.Errorf("encode the state: %v", err)
+		}
+		if err := request.Respond(data); err != nil {
+			t.Errorf("answer the state: %v", err)
+		}
+	}); err != nil {
+		t.Fatalf("subscribe in the leader's place: %v", err)
+	}
+	if err := responder.FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatalf("flush the subscription in the leader's place: %v", err)
+	}
+	infos.Misdirect(0, 1<<10, replySubject)
+
+	const asked, role = 50, "stored-at-role"
+	const lanes = bus.KeptTopicPrefix + ">"
+	const leader = `{"name":"cluster","leader":"n1","replicas":[{"name":"n2","current":true}]}`
+	unfinished := errors.New("neither an absent message nor an unreadable one")
+	for _, row := range []struct {
+		name    string
+		cluster string
+		state   streamState
+		want    error
+		lists   bool
+	}{
+		{"no leader is named", `{"name":"cluster","replicas":[{"name":"n1","current":true}]}`, streamState{First: 60, Last: 100}, unfinished, false},
+		{"another copy than the leader answers", `{"name":"cluster","leader":"n1","replicas":[{"name":"n1","current":true}]}`, streamState{First: 60, Last: 100}, unfinished, false},
+		{"the stream starts after it", leader, streamState{First: asked + 1, Last: 100, NumDeleted: 1, Deleted: []uint64{70}}, natsgo.ErrMsgNotFound, false},
+		{"the stream ends before it", leader, streamState{First: 1, Last: asked - 1, NumDeleted: 1, Deleted: []uint64{40}}, natsgo.ErrMsgNotFound, false},
+		{"nothing is removed from inside the stream", leader, streamState{First: asked, Last: asked}, bus.ErrUnreadableSubject, false},
+		{"it is among the removed ones", leader, streamState{First: 1, Last: 100, NumDeleted: 3, Deleted: []uint64{40, asked, 60}}, natsgo.ErrMsgNotFound, true},
+		{"others are removed", leader, streamState{First: 1, Last: 100, NumDeleted: 2, Deleted: []uint64{asked - 1, asked + 1}}, bus.ErrUnreadableSubject, true},
+		{"as many are removed as one list takes", leader, streamState{First: 1, Last: 1 << 40, NumDeleted: bus.ListedDeletedMax, Deleted: []uint64{asked}}, natsgo.ErrMsgNotFound, true},
+		{"more are removed than one list takes", leader, streamState{First: 1, Last: 1 << 40, NumDeleted: bus.ListedDeletedMax + 1, Deleted: []uint64{asked}}, bus.ErrUnreadableSubject, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			answers.Store(&streamInfo{State: row.state, Cluster: json.RawMessage(row.cluster)})
+			listed.Store(false)
+			lines, counted := len(logs.unreadable(t)), bus.UnreadableCount(t, registry, bus.Stream, unreadableReadsWriter)
+			stored, first, err := client.StoredMessageAt(bus.WithStoredReadOwner(testwait.Context(t), bus.KeptRoleReadOwner, role), lanes, asked)
+			absent, unreadable := errors.Is(err, natsgo.ErrMsgNotFound), errors.Is(err, bus.ErrUnreadableSubject)
+			if err == nil || absent != errors.Is(row.want, natsgo.ErrMsgNotFound) || unreadable != errors.Is(row.want, bus.ErrUnreadableSubject) {
+				t.Fatalf("a miss at %d = %+v, %v; want %v", asked, stored, err, row.want)
+			}
+			if wantFirst := row.state.First; absent && first != wantFirst || !absent && first != 0 {
+				t.Errorf("the miss at %d came with first sequence %d; want the stream's %d with an absent message alone", asked, first, wantFirst)
+			}
+			if listed.Load() != row.lists {
+				t.Errorf("the miss asked for the list of removed messages %t; want %t", listed.Load(), row.lists)
+			}
+			if exists, existsErr := client.StoredMessageExists(testwait.Context(t), asked); exists != unreadable || (existsErr == nil) != (absent || unreadable) {
+				t.Errorf("StoredMessageExists at %d = %t, %v; want %t, with an error only where the leader's state was not read", asked, exists, existsErr, unreadable)
+			}
+			logged, count := logs.unreadable(t)[lines:], bus.UnreadableCount(t, registry, bus.Stream, unreadableReadsWriter)-counted
+			if !unreadable {
+				if len(logged) != 0 || count != 0 {
+					t.Errorf("the miss logged %+v and counted %d unreadable reads; want neither", logged, count)
+				}
+				return
+			}
+			want := unreadableLine{Level: "ERROR", Stream: bus.Stream, Subject: lanes, Kind: "kept role lane", Role: role,
+				Read: "sequence", Sequence: asked, Writer: unreadableReadsWriter}
+			if len(logged) != 1 || logged[0] != want || count != 1 {
+				t.Errorf("the unreadable message logged %+v and counted %d; want one line and one count:\n%+v", logged, count, want)
+			}
+		})
+	}
 }

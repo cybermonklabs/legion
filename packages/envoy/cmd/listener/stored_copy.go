@@ -19,7 +19,7 @@ var errStoredCopyUnread = errors.New("no stored copy read")
 type storedPublish func(ctx context.Context, item contracts.Envelope) (bus.StoredAck, error)
 
 type storedReader interface {
-	NextStoredMessage(ctx context.Context, subject string, seq uint64) (bus.StoredMessage, error)
+	StoredMessageAt(ctx context.Context, subject string, seq uint64) (stored bus.StoredMessage, first uint64, err error)
 }
 
 type requestSender struct {
@@ -105,7 +105,7 @@ type mayBeOwnUnread struct{ error }
 func (e mayBeOwnUnread) Unwrap() []error { return []error{e.error, bus.ErrUnacknowledged} }
 
 func storedCopy(ctx context.Context, reader storedReader, subject string, item contracts.Envelope, seq uint64) (contracts.Envelope, bus.StoredMessage, error) {
-	stored, err := readStoredAt(ctx, reader, subject, seq)
+	stored, err := storedMessageOn(ctx, reader, subject, seq)
 	if err != nil {
 		return contracts.Envelope{}, bus.StoredMessage{}, fmt.Errorf("%w: %w", errStoredCopyUnread, err)
 	}
@@ -124,12 +124,9 @@ func readStoredAt(ctx context.Context, reader storedReader, subject string, seq 
 	if seq == 0 {
 		return bus.StoredMessage{}, fmt.Errorf("the stream's duplicate verdict on %s named no sequence", subject)
 	}
-	stored, err := reader.NextStoredMessage(ctx, subject, seq)
+	stored, _, err := reader.StoredMessageAt(ctx, subject, seq)
 	if err != nil {
 		return bus.StoredMessage{}, fmt.Errorf("read sequence %d of %s: %w", seq, subject, err)
-	}
-	if stored.Sequence != seq {
-		return bus.StoredMessage{}, fmt.Errorf("the stream holds nothing at sequence %d of %s, and its next message there is at %d", seq, subject, stored.Sequence)
 	}
 	return stored, nil
 }
@@ -137,7 +134,7 @@ func readStoredAt(ctx context.Context, reader storedReader, subject string, seq 
 func storedMessageOn(ctx context.Context, reader storedReader, subject string, seq uint64) (bus.StoredMessage, error) {
 	stored, err := readStoredAt(ctx, reader, subject, seq)
 	if err == nil && stored.Subject != subject {
-		err = fmt.Errorf("the stream holds sequence %d on %s, not %s", seq, stored.Subject, subject)
+		err = fmt.Errorf("the message at sequence %d is on another subject than %s", seq, subject)
 	}
 	return stored, err
 }
