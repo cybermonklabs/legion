@@ -472,7 +472,7 @@ describe("a loss, a new claim, new rights and a new connection", () => {
     expect(row.goes("m17").run().since()).toEqual(["m18"]);
   });
 
-  test("one that only a later page brings back still comes before a newer one that was put off", () => {
+  test("P12: one that only a later page brings back still comes before a newer one that was put off", () => {
     for (const answers of [
       ["m117", "m116"],
       ["m116", "m117"],
