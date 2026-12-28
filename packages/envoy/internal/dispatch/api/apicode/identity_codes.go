@@ -78,8 +78,8 @@ var (
 )
 
 var (
-	// SessionScope refuses a caller whose credential proved one session a write addressed to
-	// another session's own rows.
+	// SessionScope refuses a caller whose credential proved one session an operation addressed to
+	// another session's own rows, or a cookie or other session calling a session-only route.
 	SessionScope = both("SESSION_SCOPE", http.StatusForbidden)
 )
 
