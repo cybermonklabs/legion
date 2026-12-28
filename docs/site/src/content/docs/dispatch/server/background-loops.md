@@ -15,7 +15,6 @@ The horizon cannot use its fast path while the attempt holds that id; a baseline
 GitHub does not announce a webhook that failed or never arrived, so the delivery reconcile, the architecture import and the webhook redelivery sweep keep a timer.
 It does not announce its rate counters either, so the GitHub rate reading keeps one too.
 A failed rate reading in a counter's last minute schedules no further reading for that reset, because retries could keep asking GitHub until the reset.
-A pass that asks GitHub records its result with the context from before its own deadline (`githubreads.Finish`), so that a pass that meets that deadline still records it.
 Every server with the App's private key, but one that runs `rooms` alone, takes its own rate readings without a lease, because each reading also reports the calls of that one process.
 
 The delivery reconcile, architecture import and webhook redelivery sweep draw a new wait after each pass, so that the passes of two processes drift apart instead of starting together.
@@ -23,6 +22,7 @@ The webhook redelivery sweep takes a lease so that several processes do not each
 The period that such a timer gives its lease (`duty.LeasePeriod`) must stay shorter than each of those waits.
 `duty_passes` keeps the newest period that a lease served, so a lone process could otherwise skip a pass because its own last pass served the same period.
 A leased pass of such a timer counts for the period in which it came due, not the one in which it took the lease: a slow lease would otherwise mark the next period as served, and the pass due in it would be skipped.
+The passes that record their GitHub reads give `githubreads.Finish` the context from before their own deadline, so that a pass that meets its deadline still records the attempt.
 
 Keep the maintenance sweep's lease name `suggestion-outcomes` while a build that runs that work under that name can serve beside it, so that both builds exclude one another.
 
@@ -149,9 +149,10 @@ With an `error`, the App could not read the row's repository, the one it names o
 The reconcile checks such a row again only after a write changes it.
 
 A live hold on the delivery durable does not prove that pushes arrive, because its holder can be cut off from NATS.
-So the architecture import still reads each enabled source again once `syncCover` has passed since its last successful sync.
+So the architecture import still reads a source again once `syncCover` has passed since its last sync, if that sync succeeded.
+While an intake holds the durable, it leaves a source whose notes were refused until a push marks it or a person syncs it.
 Where no live intake holds the durable, no push reaches the importer, so every pass reads each enabled source.
-The intake hands back a push that it could not pass to the importer, because the source could otherwise stay unread for that long.
+The intake hands back a push that it could not pass to the importer, because the source could otherwise stay unread for that long, or, where its notes were refused, until its next push.
 
 The attribution of merged pull requests to deploys takes the repositories in turn, so that one repository cannot fill a pass.
 After a repository gives no answer, the pass asks nothing more for it, so that one unreadable repository does not use up the calls of the others.

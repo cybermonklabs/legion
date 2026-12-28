@@ -200,7 +200,8 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   The provider reconnects on either code and syncs again, so that second bounds the close-frame attempt, not how long a slow peer takes to receive queued bytes or finish syncing.
 
 - **Stored documents: the test of a revoked slow page.**
-  Measure the revoke on the server, not by the time a stalled peer finishes draining its TCP receive window: the latter depends on the host's TCP pacing, a few kilobytes for each zero-window probe and about 200 ms between probes on a loaded runner.
+  A page that connects with a 4096-byte `SO_RCVBUF` keeps that small receive window for good, because no later `SetReadBuffer` reopens it.
+  So measure the revoke on the server, not by the time a stalled peer finishes draining its TCP receive window: the latter depends on the host's TCP pacing, a few kilobytes for each zero-window probe and about 200 ms between probes on a loaded runner.
   Do the test's database work before waiting for a stalled write, and hold that write from returning until the page reads (`serverSocket.holdReturn`): a stalled write can return while the page's kernel still takes bytes, and the revoke would then find no frame in flight.
   Judge which frames came after the revoke by the connection's own frame count, not by write times, so that the order of the revoke and the frames decides.
   Give the close frame the test's give-up (`CloseFrameTimeout`) instead of production's one second, because a loaded runner can take longer than that to drain the stalled frame, and the page would then read `1006`.

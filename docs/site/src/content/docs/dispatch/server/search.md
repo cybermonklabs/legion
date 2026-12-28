@@ -134,6 +134,7 @@ Otherwise a bad deployment name or credential could remove the only available ve
 Embedding repair keeps checking for other identities because a process with the earlier configuration can keep embedding during a roll, and the scan does not select its completed vectors.
 It also keeps recording issues' inputs, because until a run records an issue's new ones, later changes of its embeddings row can build and hash its text.
 Checking the recorded inputs of 335 issues with nothing to repair took about 5 ms on a test database, against 150 ms to hash every issue's text.
+A migration that changes `issue_embedding_text` or `issue_embedding_spec` must empty `embedding_issue_sources` in that migration, and then refresh every row of `search_coverage_issues` in the same release. Both record the inputs of that text, not the functions that make it, so a refresh before the emptying counts old vectors as current.
 An issue written with its embedding triggers disabled keeps its old embedding text until a title or spec write, or until a whole repair pass: one runs when a `worker` process with an embedder starts, and again after a failed one.
 Coverage repair runs separately from queue draining so a large repair does not stop the queue embedding rows already added.
 The queue's two loops each take a connection mark of their own (`poolguard.ForConcurrentRead`), because the pool refuses a second connection to a caller whose mark says that it holds one, and loops that shared a mark would refuse each other while either had a cursor open.
@@ -144,7 +145,6 @@ The recount runs on a timer and checks source rows to include writes made with t
 After such writes, the report can count too many or too few items until the next recount ends.
 A change to the window recount's index predicates or regex form requires rebuilding the matching indexes.
 A change to the window kinds or to their blank test (`windowItems`) also owes a migration that replaces `search_coverage_count_embeddings`, which repeats both.
-A migration that changes `issue_embedding_text` or `issue_embedding_spec` must, in the same release, refresh every row of `search_coverage_issues` and empty `embedding_issue_sources`: both record the inputs of that text, not the functions that make it.
 Group window classes by kind position rather than kind so grouping cannot use the order of a kind index.
 The report names unindexed kinds separately so a reader does not mistake them for covered kinds with nothing left to embed.
 Keep the window-kind regex without a common fixed prefix so a btree on kind cannot select the recount's rows.
