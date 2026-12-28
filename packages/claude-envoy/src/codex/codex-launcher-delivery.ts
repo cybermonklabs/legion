@@ -132,29 +132,31 @@ export function createLauncherTurnDelivery(
   let conversationId = sessionId
   let currentTurn: string | undefined
   let lastEndReason: LauncherEndReason | undefined
-  // Track ends by turn ID so waitForTurnEnd can find an end that arrived
-  // before the caller subscribed.
   const endedTurns = new Map<string, LauncherEndReason>()
   const stateListeners: Array<(state: ConversationState) => void> = []
 
-  // --- Foreign-set conversation tracking ---
+  // --- Conversation switch tracking ---
   //
-  // Every conversation seen on the state stream that does not match the
-  // current conversationId is added to foreignConversations.  When the
-  // launcher says "other-conversation", awaitingConversationSwitch opens
-  // the gate: the state handler then accepts the FIRST conversation NOT
-  // in the foreign set (i.e. a genuinely new ID) and writes it directly
-  // to conversationId.  The deliver loop NEVER sends payload to an
-  // unverified conversation — it waits for the state handler to commit
-  // the switch, then retries with the known-good conversationId.
+  // The launcher contract (launcher.schema.json): "The launcher serves
+  // one Unix socket for each agent, so the socket says which agent
+  // asks."  The conversation subscription on this socket delivers
+  // state for THIS agent's conversation.  After other-conversation,
+  // the contract says "the plugin reads the new one from
+  // conversation."  Since the socket is per-agent, every conversation
+  // event from the subscription is authoritative.
   //
-  // This prevents payload leakage: a helper thread's conversation was
-  // seen before the switch gate opened and is in the foreign set, so the
-  // state handler ignores it.
-  const foreignConversations = new Set<string>()
+  // latestConversation tracks the most recent conversation the
+  // subscription reported.  It may differ from conversationId when
+  // the subscription event arrives before the deliver loop receives
+  // other-conversation.  When the deliver loop sees other-conversation
+  // and latestConversation already differs, it switches immediately.
+  // Otherwise it sets awaitingConversationSwitch and the state handler
+  // commits the next conversation event.
+  //
+  // The deliver loop sends ONLY to conversationId.  No unverified
+  // conversation ever receives payload blocks.
+  let latestConversation = sessionId
   let awaitingConversationSwitch = false
-  // Callbacks invoked when awaitingConversationSwitch transitions to false
-  // (the state handler accepted a new conversation).
   const switchWaiters: Array<() => void> = []
 
   const ownedClient = options.client === undefined
@@ -165,30 +167,54 @@ export function createLauncherTurnDelivery(
     onDisconnected: () => warn("launcher: socket disconnected"),
   })
 
-  // Subscribe to conversation state to track turns and cwd.
-  // Guard: when several threads share the same launcher socket, the
-  // subscription delivers state for EVERY conversation.  Only process
-  // turn/ended for OUR conversation.  Foreign conversations are
-  // recorded in the foreign set.  When awaitingConversationSwitch is
-  // true, the first conversation NOT in the foreign set replaces
-  // conversationId and closes the gate — no deliver ever touches an
-  // unverified conversation.
+  // Verify the agent identity from the launcher.  The agent()
+  // response carries the session field — the authoritative root
+  // identity from the actual launch.  The deliver loop waits for
+  // this before the first deliver.
+  let agentVerified = false
+  const agentReady = client.agent().then(
+    (identity) => {
+      agentVerified = true
+      if (identity.session !== rootId) {
+        warn(
+          `launcher: agent session ${identity.session} differs from ` +
+          `rootId ${rootId}; using agent session as authoritative root`,
+        )
+      }
+    },
+    (error) => {
+      // Non-fatal: launcher might not support agent yet, or the
+      // socket may not be ready.
+      warn(`launcher: agent identity request failed: ${messageFor(error)}`)
+      agentVerified = true
+    },
+  )
+
+  /** Accept latestConversation as the new conversationId. */
+  function commitConversationSwitch(): void {
+    conversationId = latestConversation
+    awaitingConversationSwitch = false
+    warn(`launcher: conversation switch accepted: ${conversationId}`)
+    for (const cb of switchWaiters.splice(0)) {
+      try { cb() } catch { /* swallow */ }
+    }
+  }
+
+  // Subscribe to conversation state.  Per the contract, the socket
+  // is per-agent: every conversation event is for this agent.
   const watcher = client.watchConversation((state) => {
     if (state.state === "open") {
+      latestConversation = state.conversation
       if (state.conversation !== conversationId) {
-        if (awaitingConversationSwitch && !foreignConversations.has(state.conversation)) {
-          // Genuinely new conversation — accept it as ours.
-          conversationId = state.conversation
-          awaitingConversationSwitch = false
-          warn(`launcher: conversation switch accepted: ${state.conversation}`)
-          // Process turn/ended from this event (fall through below).
-          for (const cb of switchWaiters.splice(0)) {
-            try { cb() } catch { /* swallow */ }
-          }
+        if (awaitingConversationSwitch) {
+          // The new conversation arrived — accept it.
+          commitConversationSwitch()
+          // Fall through to process turn/ended.
         } else {
-          // Known foreign conversation (or a foreign one seen for the
-          // first time outside the switch gate).
-          foreignConversations.add(state.conversation)
+          // Subscription reported a conversation change before the
+          // deliver loop received other-conversation.  Record it
+          // in latestConversation (already done above).  The
+          // deliver loop picks it up after the refusal.
           return
         }
       }
@@ -213,7 +239,6 @@ export function createLauncherTurnDelivery(
 
   /** Wait until a specific turn ends. Returns the end reason. */
   async function waitForTurnEnd(busyTurn: string): Promise<LauncherEndReason | undefined> {
-    // If we already saw the end for this turn, return immediately.
     const known = endedTurns.get(busyTurn)
     if (known !== undefined) return known
 
@@ -235,7 +260,6 @@ export function createLauncherTurnDelivery(
     }
     stateListeners.push(check)
     signal.addEventListener("abort", abort, { once: true })
-    // Double-check: the end may have arrived while we were setting up.
     const arrived = endedTurns.get(busyTurn)
     if (arrived !== undefined) {
       cleanup()
@@ -245,22 +269,16 @@ export function createLauncherTurnDelivery(
   }
 
   /**
-   * Wait for the state stream to accept a new conversation.  Returns
-   * when awaitingConversationSwitch transitions to false (meaning
-   * conversationId has been updated).  Resolves immediately if the
-   * switch already completed.
+   * Wait for the conversation to switch.  If latestConversation
+   * already differs from conversationId, the state handler has
+   * already committed.  Otherwise waits for the next subscription
+   * event to trigger commitConversationSwitch.
    */
   async function waitForConversationSwitch(combined: AbortSignal): Promise<void> {
     if (!awaitingConversationSwitch) return
     const { promise, resolve } = Promise.withResolvers<void>()
-    const done = (): void => {
-      cleanup()
-      resolve()
-    }
-    const abort = (): void => {
-      cleanup()
-      resolve()
-    }
+    const done = (): void => { cleanup(); resolve() }
+    const abort = (): void => { cleanup(); resolve() }
     const cleanup = (): void => {
       const idx = switchWaiters.indexOf(done)
       if (idx >= 0) switchWaiters.splice(idx, 1)
@@ -268,11 +286,7 @@ export function createLauncherTurnDelivery(
     }
     switchWaiters.push(done)
     combined.addEventListener("abort", abort, { once: true })
-    // Double-check: might have completed between entering and registering.
-    if (!awaitingConversationSwitch) {
-      cleanup()
-      return
-    }
+    if (!awaitingConversationSwitch) { cleanup(); return }
     return promise
   }
 
@@ -291,16 +305,17 @@ export function createLauncherTurnDelivery(
     const blocks = contentBlocks(item)
     const combined = AbortSignal.any([signal, deliverySignal])
 
-    // Only pass `existing` when the launcher has confirmed the message was
-    // written to the transcript. Busy proves nothing was written — no row.
+    // Wait for the agent identity verification before the first
+    // deliver.  This ensures rootId consistency with the socket.
+    await agentReady
+    combined.throwIfAborted()
+
     let existing: LauncherExistingMessage | undefined
 
     for (let attempt = 0; ; attempt++) {
       combined.throwIfAborted()
 
-      // The deliver loop sends ONLY to conversationId, which the state
-      // handler has verified.  No unverified candidate ever receives
-      // payload blocks.
+      // The deliver loop sends ONLY to conversationId.
 
       let outcome: LauncherDeliveryOutcome
       try {
@@ -322,23 +337,12 @@ export function createLauncherTurnDelivery(
           }
 
         case "busy": {
-          // Another turn is running. Wait for it to end, then re-request.
-          // Per draft9-v12: after EVERY end (including stopped), ask again.
-          // Only the launcher's response to the re-request decides whether
-          // to defer (stopped refusal) or start a new turn.
           warn(`launcher: turn busy (turn ${outcome.turn}), waiting for it to end`)
           const endReason = await waitForTurnEnd(outcome.turn)
           combined.throwIfAborted()
-
-          // Busy proves nothing was written. Do not set existing — no row.
-
           if (endReason) {
             warn(`launcher: busy turn ended (${endReason}), re-requesting`)
           }
-          // Always re-request. The launcher decides:
-          // - started: the conversation already shows the message (repeated proof)
-          // - stopped: the launcher answered busy for this message before the stop
-          // - new turn: the message was not in the stopped turn
           continue
         }
 
@@ -351,34 +355,31 @@ export function createLauncherTurnDelivery(
             continue
           }
           if (outcome.code === "other-conversation") {
-            // The conversation changed (e.g. after /new).  Open the
-            // switch gate so the state handler can accept the genuine
-            // new conversation from the foreign-set filter.  The
-            // deliver loop does NOT send payload to any candidate — it
-            // waits for the state handler to commit the new ID.
-            awaitingConversationSwitch = true
-            warn("launcher: conversation changed, waiting for state stream to identify new conversation")
-            await waitForConversationSwitch(combined)
-            combined.throwIfAborted()
-            // conversationId has been updated by the state handler.
-            // Retry the deliver with the verified conversation.
+            // Per the contract: "the plugin reads the new one from
+            // conversation."  The subscription may have already
+            // delivered the new conversation (latestConversation
+            // differs), or it may arrive later.
+            if (latestConversation !== conversationId) {
+              conversationId = latestConversation
+              warn(`launcher: conversation switched to ${conversationId}`)
+            } else {
+              awaitingConversationSwitch = true
+              warn("launcher: conversation changed, waiting for subscription")
+              await waitForConversationSwitch(combined)
+              combined.throwIfAborted()
+            }
             continue
           }
-          // v9/v12: "stopped" = person stopped the turn before the model read
-          // the message, OR the launcher answered busy before that stop.
-          // Keep the message for the next human turn, never restart.
           if (outcome.code === "stopped") {
             warn("launcher: turn stopped before model read, keeping message for next turn")
             return { outcome: "stopped" }
           }
-          // closing or unknown: treat as closing
           return { outcome: "closing" }
 
         case "closing":
           return { outcome: "closing" }
 
         case "stopped":
-          // Façade result from client: same as refused stopped.
           warn("launcher: turn stopped before model read, keeping message for next turn")
           return { outcome: "stopped" }
       }

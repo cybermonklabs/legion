@@ -1,23 +1,28 @@
 /**
- * Busy-lead routing: two threads (lead + helper) on one app server must
- * deliver messages to their OWN conversation, never to the other's.
+ * Launcher delivery routing tests.
  *
- * The launcher socket multiplexes conversation state for EVERY conversation.
- * Before the fix, the first foreign state update rewrote conversationId,
- * and all subsequent delivers went to the wrong thread.
+ * The launcher contract says: "The launcher serves one Unix socket for
+ * each agent, so the socket says which agent asks."  The conversation
+ * subscription on this socket delivers THE conversation for this agent.
  *
- * These tests reproduce the incident with synthetic fixtures:
- *  - both orders of tool completions (lead first, helper first)
- *  - late/stale conversation-state arrivals
- *  - ordinary standalone (single-thread) behaviour
- *  - a control that proves misrouting IS detectable
+ * These tests verify:
+ *  - conversation state filtering (the state handler ignores events for
+ *    conversations that differ from conversationId when no switch is
+ *    pending)
+ *  - conversation switching after other-conversation (both timing
+ *    orders: subscription before refusal, subscription after refusal)
+ *  - chained conversation switches
+ *  - stopped/closing outcomes cannot become confirmed
+ *  - agent identity verification via client.agent()
+ *  - shared client lifecycle (destroy does not destroy a shared client)
+ *  - production entry point (launcherSocketPath reads env var)
  */
 import { afterEach, describe, expect, test } from "bun:test"
 import { createServer, type Socket } from "node:net"
 import { join } from "node:path"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
-import type { ConversationState } from "@legion/envoy-client/launcher-client"
+import type { ConversationState, LauncherClient } from "@legion/envoy-client/launcher-client"
 import { createLauncherTurnDelivery } from "../src/codex/codex-launcher-delivery"
 import type { CodexInboxItem } from "../src/codex/codex-inbox"
 
@@ -32,6 +37,8 @@ interface FakeConnection {
 
 interface LauncherTestServer {
   readonly socketPath: string
+  /** The session that agent responses report.  Defaults to "agent-session". */
+  agentSession: string
   nextRequest(): Promise<Record<string, unknown> & { conn: FakeConnection }>
   answer(conn: FakeConnection, id: string, data: Record<string, unknown>): void
   broadcastConversation(fields: Record<string, unknown>): void
@@ -43,6 +50,7 @@ interface LauncherTestServer {
 function launcherServer(): LauncherTestServer {
   const dir = mkdtempSync(join(tmpdir(), "lr-test-"))
   const socketPath = join(dir, "launcher.sock")
+  let agentSession = "agent-session"
   const conns: FakeConnection[] = []
   const received: Array<{ text: string; conn: FakeConnection }> = []
   const waiters: Array<(v: { text: string; conn: FakeConnection }) => void> = []
@@ -60,6 +68,20 @@ function launcherServer(): LauncherTestServer {
           const parsed = JSON.parse(text) as Record<string, unknown>
           if (parsed.kind === "conversation") {
             conn.streamIds.push(parsed.id as string)
+            // Auto-respond: handled below as a subscription, not queued.
+          } else if (parsed.kind === "agent") {
+            // Auto-respond to agent identity requests.
+            conn.socket.write(
+              `${JSON.stringify({
+                id: parsed.id,
+                state: "ok",
+                session: agentSession,
+                role: "agent",
+                saved: "/tmp/saved",
+              })}\n`,
+            )
+            // Do not queue — the agent request is consumed here.
+            continue
           }
         } catch {
           /* ignore non-JSON */
@@ -79,6 +101,8 @@ function launcherServer(): LauncherTestServer {
 
   return {
     socketPath,
+    get agentSession() { return agentSession },
+    set agentSession(v: string) { agentSession = v },
     nextRequest() {
       const e = received.shift()
       if (e) return Promise.resolve({ ...(JSON.parse(e.text) as Record<string, unknown>), conn: e.conn })
@@ -165,7 +189,7 @@ function awaitState(
 // Tests
 // ---------------------------------------------------------------------------
 
-describe("busy-lead routing: two threads sharing one launcher socket", () => {
+describe("conversation state filtering: foreign states do not redirect delivery", () => {
   let srv: LauncherTestServer | undefined
   afterEach(() => {
     srv?.cleanup()
@@ -552,10 +576,27 @@ describe("control: the test detects when conversation drifts", () => {
 })
 
 // ---------------------------------------------------------------------------
-// Authoritative root identity: conversation switch hijack prevention
+// Conversation switch: per-agent socket model
+// ---------------------------------------------------------------------------
+//
+// The launcher contract says: "The launcher serves one Unix socket for
+// each agent, so the socket says which agent asks."  The conversation
+// subscription on this socket delivers THE conversation for this agent.
+// After other-conversation, the subscription delivers the new one.
+//
+// These tests verify conversation switching in both timing orders:
+//   (a) subscription delivers the new conversation BEFORE the refusal
+//   (b) subscription delivers the new conversation AFTER the refusal
+//
+// In both cases, the deliver loop must:
+//   - never send payload to an unverified conversation
+//   - switch to the new conversation from the subscription
+//   - retry the deliver with the correct conversation
+//
+// rootId stays constant across switches (from agent identity).
 // ---------------------------------------------------------------------------
 
-describe("authoritative root identity: conversation switch cannot be hijacked", () => {
+describe("conversation switch: per-agent socket model", () => {
   let srv: LauncherTestServer | undefined
   afterEach(() => {
     srv?.cleanup()
@@ -563,28 +604,20 @@ describe("authoritative root identity: conversation switch cannot be hijacked", 
   })
 
   /**
-   * Core hijack scenario: a helper's conversation is seen on the state
-   * stream BEFORE the launcher says "other-conversation".  After the
-   * refusal, the helper immediately broadcasts again (it would accept
-   * the deliver).  The delivery adapter must NEVER send payload to the
-   * helper — it must wait for the genuinely new conversation from the
-   * state stream and send only there.
+   * Subscription delivers the new conversation AFTER the refusal.
    *
    * Sequence:
-   *   0. Helper state seen (enters foreign set)
-   *   1. Lead delivers → launcher refuses "other-conversation"
-   *   2. Helper broadcasts again immediately (interleaved)
-   *   3. Deliver loop waits — helper is in the foreign set, ignored
-   *   4. Genuine replacement state event arrives (not in foreign set)
-   *   5. State handler accepts it, updates conversationId
-   *   6. Deliver loop retries with the genuine conversation
-   *   7. Launcher confirms
+   *   1. Lead delivers → launcher refuses other-conversation
+   *   2. Deliver loop sets awaitingConversationSwitch, waits
+   *   3. Subscription delivers new conversation
+   *   4. State handler accepts it (commitConversationSwitch)
+   *   5. Deliver loop retries with new conversationId
+   *   6. Launcher confirms
    *
-   * Every deliver wire address is counted.  Zero requests to helpers.
-   * rootId ("root-lead") differs from sessionId ("ses-lead") and from
-   * both conversation IDs, proving independent tracking.
+   * Every deliver wire address is counted.  The deliver loop sends
+   * ONLY to conversationId before and after the switch.
    */
-  test("interleaved helper after other-conversation refusal cannot hijack delivery", async () => {
+  test("other-conversation then subscription: switches to the new conversation", async () => {
     srv = launcherServer()
     const ac = new AbortController()
     const warnings: string[] = []
@@ -599,20 +632,10 @@ describe("authoritative root identity: conversation switch cannot be hijacked", 
       signal: ac.signal,
     })
 
-    // Verify rootId is tracked independently.
     expect(lead.rootId).toBe("root-lead")
     expect(lead.conversation).toBe("ses-lead")
 
     const { conn: leadConn } = await waitForStream(srv)
-
-    // --- Step 0: helper state seen BEFORE other-conversation ---
-    // This puts "ses-helper" in the foreign set.
-    srv.pushConversation(leadConn, {
-      conversation: "ses-helper",
-      cwd: "/work/helper",
-      turn: "helper-turn-1",
-    })
-    await new Promise((r) => setTimeout(r, 30))
 
     // --- Step 1: lead delivers a message ---
     const deliverPromise = lead.deliver(
@@ -629,37 +652,23 @@ describe("authoritative root identity: conversation switch cannot be hijacked", 
       code: "other-conversation",
     })
 
-    // --- Step 2: helper broadcasts again immediately ---
-    // Give the event loop one tick so the deliver loop processes the
-    // refusal and sets awaitingConversationSwitch.
+    // --- Step 2: deliver loop waits ---
     await new Promise((r) => setTimeout(r, 30))
 
-    // The helper broadcasts again — it would accept the deliver,
-    // but the adapter must NOT send to it.
-    srv.pushConversation(leadConn, {
-      conversation: "ses-helper",
-      cwd: "/work/helper",
-      turn: "helper-turn-2",
-    })
-    await new Promise((r) => setTimeout(r, 30))
-
-    // --- Step 3: deliver loop waits (helper in foreign set) ---
-    // No deliver request appears — the adapter is waiting for a new
-    // conversation from the state stream.
-
-    // --- Step 4: genuine replacement state event ---
+    // --- Step 3: subscription delivers new conversation ---
+    // Per the contract, this is THE new conversation for this agent.
     srv.pushConversation(leadConn, {
       conversation: "new-conv-for-lead",
       cwd: "/work/lead",
       turn: "lt-new-1",
     })
 
-    // --- Steps 5-6: state handler accepts, deliver loop retries ---
+    // --- Steps 4-5: state handler accepts, deliver loop retries ---
     const req2 = await drainDeliver(srv)
     deliverRecipients.push(req2.conversation as string)
     expect(req2.conversation).toBe("new-conv-for-lead")
 
-    // --- Step 7: launcher confirms ---
+    // --- Step 6: launcher confirms ---
     srv.answer(req2.conn, req2.id as string, {
       state: "started",
       turn: "lt-new-2",
@@ -669,18 +678,13 @@ describe("authoritative root identity: conversation switch cannot be hijacked", 
     const result = await deliverPromise
     expect(result.outcome).toBe("confirmed")
     expect(result.turn).toBe("lt-new-2")
-
-    // The conversation is the genuine replacement.
     expect(lead.conversation).toBe("new-conv-for-lead")
-    // rootId is unchanged.
     expect(lead.rootId).toBe("root-lead")
 
-    // --- Payload-to-helpers invariant ---
-    // Count every attempted recipient.  Zero requests to "ses-helper".
+    // Every deliver wire address.
     expect(deliverRecipients).toEqual(["ses-lead", "new-conv-for-lead"])
-    expect(deliverRecipients.filter((r) => r === "ses-helper")).toEqual([])
 
-    // The switch was accepted from the state stream.
+    // The switch was accepted from the subscription.
     expect(warnings.some((w) => w.includes("conversation switch accepted: new-conv-for-lead"))).toBe(true)
 
     ac.abort()
@@ -688,22 +692,29 @@ describe("authoritative root identity: conversation switch cannot be hijacked", 
   })
 
   /**
-   * Control: a helper that would ACCEPT the deliver (the launcher
-   * returns "started") must still never receive payload.  With the
-   * old code that validated candidates by delivering, the helper's
-   * conversation would receive the message blocks and be confirmed.
+   * Subscription delivers the new conversation BEFORE the refusal.
    *
-   * This test proves the foreign-set gate is active: even when the
-   * helper broadcasts a genuinely new conversation (never seen
-   * before the switch gate opens, so NOT in the foreign set at that
-   * point), the deliver loop does not send payload to any
-   * conversation until the state handler has verified it.
+   * This is Main's gap scenario: the genuine replacement state
+   * arrives on the subscription before the deliver loop processes
+   * the other-conversation refusal.  With a foreign-set approach,
+   * the new conversation would enter the foreign set (since
+   * awaitingConversationSwitch is false) and be rejected when the
+   * gate opens.
    *
-   * Red condition: if the deliver loop sent to candidates (the old
-   * design), the third deliver request would go to "ses-helper" and
-   * the launcher would confirm it, leaking the payload.
+   * With latestConversation tracking, the deliver loop sees
+   * latestConversation !== conversationId after the refusal and
+   * switches immediately — no waiting.
+   *
+   * Sequence:
+   *   1. Subscription delivers new conversation (before refusal)
+   *      → latestConversation = "new-conv", conversationId = "ses-lead"
+   *   2. Lead delivers → launcher refuses other-conversation
+   *   3. Deliver loop sees latestConversation !== conversationId
+   *   4. Switches immediately (no awaitingConversationSwitch needed)
+   *   5. Retries with new conversationId
+   *   6. Launcher confirms
    */
-  test("control: zero payload requests to helper even when helper would accept (red-green)", async () => {
+  test("subscription then other-conversation: switches immediately without waiting", async () => {
     srv = launcherServer()
     const ac = new AbortController()
     const warnings: string[] = []
@@ -719,16 +730,81 @@ describe("authoritative root identity: conversation switch cannot be hijacked", 
 
     const { conn: leadConn } = await waitForStream(srv)
 
-    // Helper seen before the switch — enters foreign set.
+    // --- Step 1: subscription delivers new conversation BEFORE refusal ---
+    // The state handler records it in latestConversation but does
+    // NOT switch conversationId (awaitingConversationSwitch is false).
     srv.pushConversation(leadConn, {
-      conversation: "ses-helper-accepting",
-      cwd: "/helper",
-      turn: "ht-1",
+      conversation: "early-new-conv",
+      cwd: "/work/lead",
+      turn: "lt-early-1",
     })
     await new Promise((r) => setTimeout(r, 30))
 
-    // Deliver → refused other-conversation.
-    const p = lead.deliver(inboxItem("control msg", "evt-ctrl-2"), ac.signal)
+    // conversationId is still "ses-lead" (the state handler did not
+    // switch because awaitingConversationSwitch was false).
+    expect(lead.conversation).toBe("ses-lead")
+
+    // --- Step 2: lead delivers → other-conversation ---
+    const p = lead.deliver(inboxItem("early msg", "evt-early-1"), ac.signal)
+    const r1 = await drainDeliver(srv)
+    deliverRecipients.push(r1.conversation as string)
+    expect(r1.conversation).toBe("ses-lead")
+
+    srv.answer(r1.conn, r1.id as string, {
+      state: "refused",
+      code: "other-conversation",
+    })
+
+    // --- Steps 3-5: deliver loop switches immediately ---
+    // latestConversation ("early-new-conv") !== conversationId ("ses-lead")
+    // → switches without waiting for the subscription.
+    const r2 = await drainDeliver(srv)
+    deliverRecipients.push(r2.conversation as string)
+    expect(r2.conversation).toBe("early-new-conv")
+
+    // --- Step 6: launcher confirms ---
+    srv.answer(r2.conn, r2.id as string, {
+      state: "started",
+      turn: "lt-early-2",
+      proof: "turn",
+    })
+    expect((await p).outcome).toBe("confirmed")
+    expect(lead.conversation).toBe("early-new-conv")
+    expect(lead.rootId).toBe("root-lead")
+
+    // Wire addresses: only ses-lead and early-new-conv.
+    expect(deliverRecipients).toEqual(["ses-lead", "early-new-conv"])
+
+    // The switch was immediate (no "waiting for subscription" warning).
+    expect(warnings.some((w) => w.includes("conversation switched to early-new-conv"))).toBe(true)
+    expect(warnings.some((w) => w.includes("waiting for subscription"))).toBe(false)
+
+    ac.abort()
+    lead.destroy()
+  })
+
+  /**
+   * The launcher re-refuses with other-conversation if the deliver
+   * loop sends to a stale conversation after a second switch.
+   * The deliver loop must handle chained switches.
+   */
+  test("chained conversation switches: two other-conversation refusals", async () => {
+    srv = launcherServer()
+    const ac = new AbortController()
+    const deliverRecipients: string[] = []
+
+    const lead = createLauncherTurnDelivery({
+      socketPath: srv.socketPath,
+      sessionId: "ses-lead",
+      rootId: "root-lead",
+      warn: () => {},
+      signal: ac.signal,
+    })
+
+    const { conn: leadConn } = await waitForStream(srv)
+
+    // Deliver → first other-conversation.
+    const p = lead.deliver(inboxItem("chain msg", "evt-chain-1"), ac.signal)
     const r1 = await drainDeliver(srv)
     deliverRecipients.push(r1.conversation as string)
     srv.answer(r1.conn, r1.id as string, {
@@ -737,42 +813,215 @@ describe("authoritative root identity: conversation switch cannot be hijacked", 
     })
     await new Promise((r) => setTimeout(r, 30))
 
-    // Helper broadcasts again (it would accept).
-    // Because it's already in the foreign set, the adapter ignores it.
+    // Subscription delivers first new conversation.
     srv.pushConversation(leadConn, {
-      conversation: "ses-helper-accepting",
-      cwd: "/helper",
-      turn: "ht-2",
+      conversation: "conv-2",
+      cwd: "/work",
+      turn: "t-2",
+    })
+
+    // Deliver loop retries with conv-2 → second other-conversation.
+    const r2 = await drainDeliver(srv)
+    deliverRecipients.push(r2.conversation as string)
+    expect(r2.conversation).toBe("conv-2")
+    srv.answer(r2.conn, r2.id as string, {
+      state: "refused",
+      code: "other-conversation",
     })
     await new Promise((r) => setTimeout(r, 30))
 
-    // Genuine replacement arrives.
+    // Subscription delivers second new conversation.
     srv.pushConversation(leadConn, {
-      conversation: "genuine-new",
-      cwd: "/lead",
-      turn: "gt-1",
+      conversation: "conv-3",
+      cwd: "/work",
+      turn: "t-3",
     })
 
-    // The deliver loop retries with the genuine conversation.
-    const r2 = await drainDeliver(srv)
-    deliverRecipients.push(r2.conversation as string)
-    expect(r2.conversation).toBe("genuine-new")
-
-    srv.answer(r2.conn, r2.id as string, {
+    // Deliver loop retries with conv-3 → confirmed.
+    const r3 = await drainDeliver(srv)
+    deliverRecipients.push(r3.conversation as string)
+    expect(r3.conversation).toBe("conv-3")
+    srv.answer(r3.conn, r3.id as string, {
       state: "started",
-      turn: "gt-2",
+      turn: "t-3-new",
       proof: "turn",
     })
-    expect((await p).outcome).toBe("confirmed")
-    expect(lead.conversation).toBe("genuine-new")
-    expect(lead.rootId).toBe("root-lead")
 
-    // --- Payload-to-helpers invariant ---
-    // Every deliver wire address.  Zero to "ses-helper-accepting".
-    expect(deliverRecipients).toEqual(["ses-lead", "genuine-new"])
-    expect(deliverRecipients.filter((r) => r === "ses-helper-accepting")).toEqual([])
+    expect((await p).outcome).toBe("confirmed")
+    expect(lead.conversation).toBe("conv-3")
+    expect(deliverRecipients).toEqual(["ses-lead", "conv-2", "conv-3"])
 
     ac.abort()
     lead.destroy()
+  })
+
+  /**
+   * Stopped outcome: the launcher refused with "stopped" (a person
+   * stopped the turn before the model read the message).  The deliver
+   * loop must NOT return "confirmed" — it must return "stopped" so
+   * the caller keeps the message for the next turn.
+   */
+  test("stopped refusal returns stopped outcome, not confirmed", async () => {
+    srv = launcherServer()
+    const ac = new AbortController()
+
+    const lead = createLauncherTurnDelivery({
+      socketPath: srv.socketPath,
+      sessionId: "ses-lead",
+      warn: () => {},
+      signal: ac.signal,
+    })
+
+    await waitForStream(srv)
+
+    const p = lead.deliver(inboxItem("stopped msg", "evt-stopped"), ac.signal)
+    const req = await drainDeliver(srv)
+    srv.answer(req.conn, req.id as string, {
+      state: "refused",
+      code: "stopped",
+    })
+
+    const result = await p
+    expect(result.outcome).toBe("stopped")
+    // Must NOT be "confirmed".
+    expect(result.outcome).not.toBe("confirmed")
+
+    ac.abort()
+    lead.destroy()
+  })
+
+  /**
+   * Closing refusal: the agent is being ended.  The deliver loop
+   * must return "closing" so the caller does not confirm the message.
+   */
+  test("closing refusal returns closing outcome, not confirmed", async () => {
+    srv = launcherServer()
+    const ac = new AbortController()
+
+    const lead = createLauncherTurnDelivery({
+      socketPath: srv.socketPath,
+      sessionId: "ses-lead",
+      warn: () => {},
+      signal: ac.signal,
+    })
+
+    await waitForStream(srv)
+
+    const p = lead.deliver(inboxItem("closing msg", "evt-closing"), ac.signal)
+    const req = await drainDeliver(srv)
+    srv.answer(req.conn, req.id as string, {
+      state: "refused",
+      code: "closing",
+    })
+
+    const result = await p
+    expect(result.outcome).toBe("closing")
+    expect(result.outcome).not.toBe("confirmed")
+
+    ac.abort()
+    lead.destroy()
+  })
+
+  /**
+   * Agent identity verification: the delivery adapter calls
+   * client.agent() at construction and waits for the response before
+   * the first deliver.  Verify the mock server responds correctly
+   * and the agent identity is available.
+   */
+  test("agent identity is verified before the first deliver", async () => {
+    srv = launcherServer()
+    srv.agentSession = "verified-root"
+    const ac = new AbortController()
+    const warnings: string[] = []
+
+    const lead = createLauncherTurnDelivery({
+      socketPath: srv.socketPath,
+      sessionId: "ses-lead",
+      rootId: "root-lead",
+      warn: (t) => { warnings.push(t) },
+      signal: ac.signal,
+    })
+
+    await waitForStream(srv)
+
+    // The agent session differs from rootId — a warning is logged.
+    // The deliver still works (agent verification is non-fatal).
+    const p = lead.deliver(inboxItem("verified msg", "evt-verified"), ac.signal)
+    const req = await drainDeliver(srv)
+    srv.answer(req.conn, req.id as string, {
+      state: "started",
+      turn: "vt-1",
+      proof: "turn",
+    })
+
+    expect((await p).outcome).toBe("confirmed")
+    // The warning about differing session should be present.
+    expect(warnings.some((w) =>
+      w.includes("agent session verified-root differs from rootId root-lead"),
+    )).toBe(true)
+
+    ac.abort()
+    lead.destroy()
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Production entry point: codex-server wiring
+// ---------------------------------------------------------------------------
+
+describe("production entry point: launcher delivery wiring", () => {
+  test("launcherSocketPath reads ENVOY_LAUNCHER_SOCKET", () => {
+    const { launcherSocketPath } = require("../src/codex/codex-launcher-delivery")
+    const original = process.env.ENVOY_LAUNCHER_SOCKET
+    try {
+      delete process.env.ENVOY_LAUNCHER_SOCKET
+      expect(launcherSocketPath()).toBeUndefined()
+
+      process.env.ENVOY_LAUNCHER_SOCKET = ""
+      expect(launcherSocketPath()).toBeUndefined()
+
+      process.env.ENVOY_LAUNCHER_SOCKET = "/tmp/test.sock"
+      expect(launcherSocketPath()).toBe("/tmp/test.sock")
+    } finally {
+      if (original !== undefined) {
+        process.env.ENVOY_LAUNCHER_SOCKET = original
+      } else {
+        delete process.env.ENVOY_LAUNCHER_SOCKET
+      }
+    }
+  })
+
+  test("createLauncherTurnDelivery with shared client does not destroy it", async () => {
+    // Create a mock client that tracks destroy calls.
+    let destroyed = false
+    const mockClient: LauncherClient = {
+      watchConversation: () => ({ stop: () => {} }),
+      agent: () => Promise.resolve({
+        id: "req-1",
+        state: "ok" as const,
+        session: "mock-session",
+        role: "agent",
+        saved: "/tmp/saved",
+      }),
+      deliver: () => Promise.resolve({ outcome: "confirmed" as const, turn: "t-1", proof: "turn" as const }),
+      stop: () => Promise.resolve({ state: "stopped" as const }),
+      startTask: () => Promise.resolve({ state: "none" as const }),
+      declareWait: () => Promise.resolve({ state: "saved" as const }),
+      destroy: () => { destroyed = true },
+    }
+    const ac = new AbortController()
+    const lead = createLauncherTurnDelivery({
+      socketPath: "/unused",
+      sessionId: "shared-test",
+      client: mockClient,
+      warn: () => {},
+      signal: ac.signal,
+    })
+
+    lead.destroy()
+    // With a shared client, destroy must NOT call client.destroy().
+    expect(destroyed).toBe(false)
+
+    ac.abort()
   })
 })
