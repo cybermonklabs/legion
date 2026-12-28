@@ -16,6 +16,10 @@ import (
 // to keeps its bytes. It refuses an operation that both parts state, and a schema that both hold
 // with a difference a client reads, but for one at a place that places lists (a schema's name and
 // the JSON pointer in it); a schema that both hold is written once, from part.
+//
+// The server adds write_recipients to what a write answers, so a type that a write of one part and a
+// read of the other answer has that member in one part alone. The document states it for both, as
+// it did before either moved.
 func Join(rendered []byte, part Part, places []string) ([]byte, error) {
 	if len(part.Paths) == 0 {
 		return rendered, nil
@@ -56,12 +60,21 @@ func Join(rendered []byte, part Part, places []string) ([]byte, error) {
 		paths.set(path, item.encode())
 	}
 	for _, name := range slices.Sorted(maps.Keys(part.Schemas)) {
+		stated := part.Schemas[name]
 		if held := schemas.member(name); held != nil {
-			for _, difference := range unlisted(name, held.value, part.Schemas[name], places) {
+			before, inOld := withoutRecipients(held.value)
+			after, inPart := withoutRecipients(stated)
+			if inOld == inPart {
+				before, after = held.value, stated
+			}
+			for _, difference := range unlisted(name, before, after, places) {
 				refused = append(refused, fmt.Sprintf("both parts hold the schema %s, and they differ at %s", name, difference))
 			}
+			if inOld && !inPart {
+				continue
+			}
 		}
-		schemas.set(name, part.Schemas[name])
+		schemas.set(name, stated)
 	}
 	if len(refused) > 0 {
 		return nil, fmt.Errorf("the two parts of the document cannot be joined:\n\t%s", strings.Join(refused, "\n\t"))
@@ -83,6 +96,24 @@ func Join(rendered []byte, part Part, places []string) ([]byte, error) {
 
 // methodOrder is the order in which the old emitter writes the operations of a path.
 var methodOrder = []string{"get", "put", "post", "delete", "options", "head", "patch", "trace"}
+
+// withoutRecipients is schema without its write_recipients member, and whether it had one.
+func withoutRecipients(schema json.RawMessage) (rest json.RawMessage, had bool) {
+	var read map[string]any
+	if err := json.Unmarshal(schema, &read); err != nil {
+		return schema, false
+	}
+	properties, _ := read["properties"].(map[string]any)
+	if _, had = properties[recipientsMember]; !had {
+		return schema, false
+	}
+	delete(properties, recipientsMember)
+	rest, err := json.Marshal(read)
+	if err != nil {
+		panic(err) // a decoded JSON value encodes
+	}
+	return rest, true
+}
 
 // unlisted names each difference that a client reads between two schemas of name, but for one at a
 // place that places lists.

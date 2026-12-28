@@ -170,6 +170,51 @@ func TestTheJoinRefusesWhatThePartsDisagreeOn(t *testing.T) {
 	}
 }
 
+// TestTheJoinKeepsTheRecipientsThatOnePartStates joins parts of which one writes a note and the
+// other reads it, so that the server's member stands in the schema of one alone.
+func TestTheJoinKeepsTheRecipientsThatOnePartStates(t *testing.T) {
+	const member = `"write_recipients":{"$ref":"#/components/schemas/WriteRecipients"}`
+	old := func(more string) string {
+		return `{"paths":{"/api/v2/notes":{"get":{}}},"components":{"schemas":{"Note":{"type":"object","properties":{"id":{"type":"string"}` + more + `}}}}}`
+	}
+	huma := func(id, more string) Part {
+		return Part{
+			Paths:   map[string]map[string]json.RawMessage{"/api/v2/notes/{id}": {"get": json.RawMessage(`{}`)}},
+			Schemas: map[string]json.RawMessage{"Note": json.RawMessage(`{"type":"object","properties":{"id":{"type":"` + id + `"}` + more + `}}`)},
+		}
+	}
+	for _, test := range []struct {
+		why, document string
+		part          Part
+		refusal       string
+	}{
+		{"the write has moved", old(""), huma("string", ","+member), ""},
+		{"the read has moved", old("," + member), huma("string", ""), ""},
+		{"both state it", old("," + member), huma("string", ","+member), ""},
+		{"the write has moved with another shape", old(""), huma("integer", ","+member), "Note/properties/id/type"},
+		{"the read has moved with another shape", old("," + member), huma("integer", ""), "Note/properties/id/type"},
+		{"each states another one", old(`,"write_recipients":{"type":"object"}`), huma("string", ","+member), "Note/properties/write_recipients/"},
+	} {
+		joined, err := Join([]byte(test.document), test.part, nil)
+		if test.refusal != "" {
+			if err == nil || !strings.Contains(err.Error(), test.refusal) {
+				t.Errorf("where %s, the join answers %v, want a refusal that names %s", test.why, err, test.refusal)
+			}
+			continue
+		}
+		var read struct {
+			Components struct {
+				Schemas map[string]json.RawMessage `json:"schemas"`
+			} `json:"components"`
+		}
+		if err != nil {
+			t.Errorf("where %s: %v", test.why, err)
+		} else if err := json.Unmarshal(joined, &read); err != nil || !strings.Contains(string(compact(read.Components.Schemas["Note"])), member) {
+			t.Errorf("where %s, the document states a note as %s, %v, want it with %s", test.why, read.Components.Schemas["Note"], err, member)
+		}
+	}
+}
+
 // TestAPathKeepsTheOrderOfItsMethods moves one operation of a path, whose others stay rows.
 func TestAPathKeepsTheOrderOfItsMethods(t *testing.T) {
 	const document = `{"paths":{"/notes":{"get":{},"post":{},"patch":{}}},"components":{"schemas":{}}}`

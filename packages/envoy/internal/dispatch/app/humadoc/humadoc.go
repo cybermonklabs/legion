@@ -103,6 +103,10 @@ func Build(version int, inputs Inputs) (Part, error) {
 	return Part{Paths: paths, Schemas: schemas}, nil
 }
 
+// recipientsMember is the member that the server adds to the answer of a write that reports its
+// recipients.
+const recipientsMember = "write_recipients"
+
 type builder struct {
 	version    int
 	registry   huma.Registry
@@ -276,7 +280,7 @@ func (b *builder) response(entry routing.ResponseEntry) (map[string]any, error) 
 func (b *builder) nameRecipients(name string) bool {
 	properties, ok := b.components[name]["properties"].(map[string]any)
 	if ok {
-		properties["write_recipients"] = b.recipients
+		properties[recipientsMember] = b.recipients
 	}
 	return ok
 }
