@@ -22,7 +22,10 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-const nearCopyPlanProject = "GATE"
+const (
+	nearCopyPlanProject      = "GATE"
+	nearCopySmallPlanProject = "OTH1"
+)
 
 func nearCopyPlanWord(k int) string { return fmt.Sprintf("wq%c%cx", 'a'+k%26, 'a'+k/26) }
 
@@ -43,7 +46,7 @@ func seedNearCopyPlanCorpus(t *testing.T, database *store.Store, filler int) {
 		{"the issues", `insert into issues (key, project_key, number, title, status, created_by, rank)
 			select p.key || '-' || n, p.key, n, 'Survey ' || n || ' of ' || ` + word("n % 60") + ` || ' and ' || ` + word("(n / 60) % 60") + `,
 			       'todo', '{"kind":"user","id":"alice"}', 'G' || lpad(n::text, 6, '0')
-			  from (select key, case when key = 'GATE' then 3000 else 10 end as size
+			  from (select key, case key when 'GATE' then 3000 when 'OTH1' then 250 else 10 end as size
 			          from projects where key = 'GATE' or key like 'OTH%') p
 			 cross join lateral generate_series(1, p.size) n`},
 		{"their specs", `insert into artifacts (project_key, issue_key, slug, name, kind, is_primary, created_by)
@@ -160,7 +163,10 @@ func requireSearchItemsReadByWordProbes(t testing.TB, what string, plan json.Raw
 // times as the server's pool does, and the second keeps generic plans whatever they cost
 // (plan_cache_mode = force_generic_plan), as a connection that has taken one does. The probe
 // tests the project on each probed row (probed), so the generic plan, which knows neither the
-// project nor how many terms were picked, probes too. The control is the statement planned where
+// project nor how many terms were picked, probes too. Each connection runs it for the corpus's
+// large project and for a create of many terms in a small one, whose rows are few enough that
+// reading them all once looks cheaper than a probe for each term, though each row's vector is
+// then decompressed for each term. The control is the statement planned where
 // no bitmap scan may run, which reads search_items another way: it must fail the check, or the
 // check could not tell a run that probes from one that does not.
 func TestTheNearCopyGateScoresWithThePlanForItsValuesOnEveryRun(t *testing.T) {
@@ -220,6 +226,10 @@ func TestTheNearCopyGateScoresWithThePlanForItsValuesOnEveryRun(t *testing.T) {
 			requireSearchItemsReadByWordProbes(tb, "the plan with bitmap scans off", control)
 		})
 
+	manyWords := make([]string, 0, 28)
+	for k := range cap(manyWords) {
+		manyWords = append(manyWords, nearCopyPlanWord(2+k))
+	}
 	for _, held := range []struct {
 		name     string
 		settings []string
@@ -233,16 +243,20 @@ func TestTheNearCopyGateScoresWithThePlanForItsValuesOnEveryRun(t *testing.T) {
 			heldDeps := deps
 			heldDeps.Store = explainedStore(t, ctx, database, plans, held.settings...)
 			gate := directServer(heldDeps)
-			for run := 1; run <= held.runs; run++ {
-				if _, err := gate.readDuplicateCandidates(ctx, model.Actor{}, everyProjectViewer, nearCopyPlanProject, title, spec,
-					nil, time.Minute, duplicateNudgeScore); err != nil {
-					t.Fatalf("run %d of the gate's read: %v", run, err)
+			for _, create := range []struct{ project, spec string }{
+				{nearCopyPlanProject, spec}, {nearCopySmallPlanProject, strings.Join(manyWords, " ") + "."},
+			} {
+				for run := 1; run <= held.runs; run++ {
+					if _, err := gate.readDuplicateCandidates(ctx, model.Actor{}, everyProjectViewer, create.project, title, create.spec,
+						nil, time.Minute, duplicateNudgeScore); err != nil {
+						t.Fatalf("run %d of the gate's read in %s: %v", run, create.project, err)
+					}
+					reported := plans.take(t)
+					if len(reported) != 1 {
+						t.Fatalf("run %d in %s reported %d plans of the scoring statement, want the one it ran", run, create.project, len(reported))
+					}
+					requireSearchItemsReadByWordProbes(t, fmt.Sprintf("%s, run %d of the scoring statement in %s", held.name, run, create.project), reported[0])
 				}
-				reported := plans.take(t)
-				if len(reported) != 1 {
-					t.Fatalf("run %d reported %d plans of the scoring statement, want the one it ran", run, len(reported))
-				}
-				requireSearchItemsReadByWordProbes(t, fmt.Sprintf("%s, run %d of the scoring statement", held.name, run), reported[0])
 			}
 		})
 	}

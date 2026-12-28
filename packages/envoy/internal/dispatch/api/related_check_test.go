@@ -457,7 +457,12 @@ func moveToRelatedAllowance(t *testing.T, clk *clocktest.Fake, allowance time.Du
 
 func checkOnTheSide(srv *server, ctx context.Context, input relatedInput) <-chan *displaymodel.Suggestions {
 	answered := make(chan *displaymodel.Suggestions, 1)
-	go func() { answered <- srv.relatedCheck(withHeldViewer(ctx, everyProjectViewer), input) }()
+	go func() {
+		if viewer, err := input.viewer(ctx); err == nil {
+			ctx = withHeldViewer(ctx, viewer)
+		}
+		answered <- srv.relatedCheck(ctx, input)
+	}()
 	return answered
 }
 
