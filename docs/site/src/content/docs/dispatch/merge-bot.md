@@ -214,8 +214,8 @@ routes still answer such a check.
 In stage, drain and land mode the bot reads the design gate only for a Legion pull request.
 The bot reads the gate even when the ruleset requires `Legion verification` or `Dispatch verification`.
 The bot reads the published verdict when it builds a group, when a staging run ends and before
-a step's first merge. A head whose required gate does not read open stays out of the group, as
-`design_gate_not_open` where nothing judged before the gate keeps it out. An absent or unknown publication holds the head too. If the
+a step's first merge. A head whose required gate does not read open stays out of the group as
+`design_gate_not_open`. An absent or unknown publication holds the head too. If the
 bot cannot read the gate, it leaves the issue's facts unread and holds the head.
 Dispatch stores a publication's `open` only from the issue's Legion daemon's own broker token (it
 holds `legion-status` and proves the daemon's session). Any other publication, a shared token that

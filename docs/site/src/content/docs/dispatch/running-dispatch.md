@@ -1395,7 +1395,7 @@ files and configuration that its servers will use:
 
 1. Run `envoy-dispatch config check` to check the configuration without contacting the database
    or other services. It names each unknown or removed `DISPATCH_` setting, an unknown `_FILE`
-   form among them, and the configuration errors it can find, by the setting's name and never its value (`XDG_CONFIG_HOME` for an `envoy.json`, and `DISPATCH_APP_CLIENT_ID` for an `app.json`, that it cannot use). It passes a retired setting, which the server's start warns of, and a merge bot in stage, land or drain mode that has no broker settings, with which the server exits at its start. As
+   form among them, and the configuration errors it can find, by the setting's name and never its value. It passes a retired setting, which the server's start warns of, and a merge bot in stage, land or drain mode that has no broker settings, with which the server exits at its start. As
    the server does at startup, it reads a removed setting set to an empty value as unset.
 2. Run `envoy-dispatch migrate` before rolling out the new servers. It checks the configuration
    again and applies pending migrations. It refuses a `text_trees` that a rollback left a plain
@@ -1431,20 +1431,12 @@ files and configuration that its servers will use:
 
 With the step off or unset, a server runs migrations and release passes before it listens.
 Concurrent migration runners take turns so a migration applies once.
-A transactional migration's lock wait has a bound, the [default migration lock timeout](/legion/dispatch/reference/limits/) or its own `lock_timeout`.
-A shorter bound applies to the lock that Dispatch takes first, before the migration's statements, on a table that an autovacuum could hold; a migration's own `SET LOCAL lock_timeout` does not change it.
-That first lock, SHARE UPDATE EXCLUSIVE, keeps routine autovacuum off the table while the migration waits for its stronger lock, and holds up no plain read or write.
-The first lock can time out behind an autovacuum that PostgreSQL does not cancel for it, such as one that prevents wraparound.
-If a lock holder outlasts the migration's attempts, the run fails and names the migration and what it waited on; let the holder finish, or end it, and try again.
-A holder that is a prepared transaction goes unnamed, because `pg_stat_activity` lists none.
-The runner cancels a statement whose wait holds up readers past its bounds.
-After that cut, a slow connection dial can delay the cancellation until it connects, fails or the watch stops.
-A lock granted just before that cancel can make it stop the statement's work instead, and the watch compares wall-clock times, so a database clock that steps back can cancel a wait too early; a transactional migration then rolls back.
+Each attempt waits for a lock up to the [default migration lock timeout](/legion/dispatch/reference/limits/).
+If a lock holder outlasts the migration's attempts, the run fails and names the migration and what it waited on; let the holder finish and try again.
 A failed release pass fails `migrate` or that start in the same way, and during a roll the earlier version keeps serving.
 
 With the step off or unset, a server starts serving before six optional indexes are built, for unread threads, dismissed threads, the Legion facts tree walk, the build announcer's unpublished announcements and heartbeats, and the task progress loop's stamps by rule, and builds them after it starts serving.
-`envoy-dispatch migrate` builds them with the other migrations, each build waiting for its locks with no lock timeout, because a build that gave up would start again behind a new set of older snapshots; a step-on server's readiness waits for them, and a step-on server builds none.
-A concurrent build or drop holds up no plain read or write of its table, but a manual `VACUUM` or `ANALYZE`, another index build and DDL on that table wait for it.
+`envoy-dispatch migrate` builds them with the other migrations, each waiting for its locks with no lock timeout; a step-on server's readiness waits for them, and a step-on server builds none.
 A step-off server's `/readyz` names each one's migration until it is built.
 While one of those builds waits, Dispatch logs the blocking process, its redacted query and its transaction age.
 A failed build in a step-off server leaves its migration pending and does not prevent the other builds.

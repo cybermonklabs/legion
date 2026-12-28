@@ -6,7 +6,7 @@ title: Running more than one process
 Two builds can serve one Postgres and one NATS during a rolling update, so a browser or command can reach either build.
 A roll needs shared signing keys and compatible builds, and the same embedder settings on every server unless it is the roll that changes them ([Running more than one copy](/legion/dispatch/running-dispatch/#running-more-than-one-copy)).
 
-**Every process's `DISPATCH_SIGNING_KEY` holds the key that the others sign with.**
+**Every process's `DISPATCH_SIGNING_KEY` holds the key that the others sign with** (under `DISPATCH_DEV_SIGNIN=1`, `DISPATCH_DEV_SIGNIN_SHARED_KEY` instead).
 A process refuses to start while a live process's keys do not share its own both ways.
 A session cookie, or the sign-in's state cookie, minted by one process is presented to whichever process the next request reaches.
 Each refresh token that this release stores is sealed under a key derived from the signing key that was current then, and any process whose `DISPATCH_SIGNING_KEY` still holds that key opens it.
@@ -33,10 +33,10 @@ Dispatch sends that shape with `connected_only` (`isSessionSwitch` in `api/messa
   A role claim's drain can run before an outbox keep reaches the lane; an edge claim starts no drain, so the copy can wait for a later handover while the holder receives newer events.
   The outbox's handover uses the drain's message id so JetStream can collapse their competing forwards.
   A failed handover read or forward needs a connection probe: a silent NATS connection can time out a read without reporting a connection change.
-  An owner's topic send must precede its later session sends, because a session following both subjects receives them in stream order.
-  A stalled topic send therefore delays that owner's session copies too, and an owner with an unanswered send is left out of every other batch.
-  Concurrent batches let unrelated owners proceed while a role forward waits for acknowledgement.
-  Once every Dispatch process has been without NATS for 3 seconds, a Retry answers `pending`, as a message's create does from the start of the loss; nothing is lost, and the intents go out once a process reconnects, within `model.IntentMaxRetryAge`, which must stay shorter than the stream's duplicate window.
+  An owner's topic send must precede its later session sends, other than the controller feed's, because a session following both subjects receives them in stream order.
+  A stalled topic send therefore delays that owner's session copies too, and an owner with an unanswered send is left out of every other batch, but for a project's controller feed, which has a lane of its own.
+  Up to four concurrent batches let unrelated owners proceed while a role forward waits for acknowledgement.
+  Once every process's NATS client has reported itself disconnected for 3 seconds, a Retry answers `pending`, as a message's create does from the start of the loss; nothing is lost, and the intents go out once a process reconnects, within `model.IntentMaxRetryAge`, which must stay shorter than the stream's duplicate window.
   The log line that ends a publisher's turn carries `stopped` and `stopped_by`, which bound the moment that it stopped; the one that begins a turn (`took the publisher hold`) carries `started`, read before it published.
   Keep batch statements off the connection reserved for hold renewal, because a long statement must not make a live publisher lose its hold.
 
@@ -193,7 +193,7 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
 - **NATS.**
   Retire a stream subject only after no deployed build needs it; reconciliation cannot decide when callers are gone, so it keeps a deployed subject that its own list lacks, unless the subject captures role lanes or overlaps one of its own.
   A configuration change of the delivery or job durable needs a new `consumerConfigGeneration`, so an older intake that finds the durable at a takeover preserves the newer configuration instead of reverting it.
-  The Legion state intake's durable carries no generation, so there an older intake does revert it.
+  The Legion state intake's durable carries no generation, so there an older intake does revert it; the CI intake's three durables carry none either, and no takeover changes them.
   A takeover of a push durable must use a fresh deliver subject, even when keeping the durable, because the old NATS client's reconnect can resubscribe to its former subject.
   An intake's nominal takeover window is not a bound on a PostgreSQL stall, because takeover must execute database statements.
   Keep `IntakeWriteDeadline`: nats.go writes while holding the connection mutex that `Client.Close` needs, so a write to a frozen link can hang shutdown.
@@ -231,9 +231,9 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   Stop the processes that migration `20261221082654_owner_lock_gate_retired` names, and those of each build that it names, and boot again after the latest time its refusal gives; with the migrate step on, run `envoy-dispatch migrate` again instead.
   A stop can start a new window, so a second refusal can give a later time.
   The guard includes a window after a publish with no recorded departure because an older build can begin owner writes before registering.
-  Once the migration has applied, a protocol-0 server with web files is refused at its dashboard publish, before such writes; one without them can still write before its registration is refused.
+  Once the migration has applied, a protocol-0 server that publishes its web files is refused at that publish, before such writes; one that does not (no web files, or a build before `0136`) can still write before its registration is refused.
   The guard's registry window is the time before a silent process can be pruned plus the hour in which a departed build still counts.
-  A passing guard is not proof that an old process ended: it can miss a process cut off for more than about 70 minutes, a slow boot after its publish window, or a process with no retained dashboard row.
+  A passing guard is not proof that an old process ended: it can miss a process cut off for more than about 70 minutes, a slow boot after its publish window, a process with no retained dashboard row, or a build whose dashboard row a protocol-1 build stored first.
   Keep `owner_lock_fleet`, `owner_lock_fleet_read` and `owner_lock_legacy_mark` until a release after the gate-retirement release, because an earlier `owner_lock` call already in flight can resume after the migration and still need them.
 
 

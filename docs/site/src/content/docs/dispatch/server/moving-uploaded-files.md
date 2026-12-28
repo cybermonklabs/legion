@@ -8,6 +8,7 @@ The bucket checks each write before it stores the object, S3 against the row's S
 `--verify-only` changes no file's row, so it can run beside a move or a restore, but it checks only the rows that held no bytes in the database when it started; like every `backfill-files` run, it first applies every pending migration but the deferred index builds.
 
 Move files only after every server process has the bucket, because a bucketless process serves bytes from database rows.
+After a move a database dump no longer holds the files, so back up the bucket too.
 While a live bucketless process is registered, a bucket-enabled process also keeps new uploads in their rows.
 
 To turn the bucket off without an upload gap, stop every server process and run `backfill-files --restore` with the bucket still configured for the command.

@@ -84,7 +84,7 @@ Every server that loads pg_textsearch below 1.6.0 must set `pg_textsearch.compre
 Version 1.5.1 can read beyond the end of a compressed posting segment and fail searches and vacuum with `XX000 Invalid logical page` ([the upstream defect](https://github.com/timescale/pg_textsearch/issues/584)).
 Turning the setting off does not mend an index that already holds compressed segments: `REINDEX` it with the setting off, or move to 1.6.0, which reads them.
 Below 1.7.0 a `REINDEX` by hand can leave `search_items` in need of a repack, and no log line says so.
-Cloud SQL's extension list gives no version of pg_textsearch, so read the one that a database holds with `SELECT extversion FROM pg_extension WHERE extname = 'pg_textsearch'`; before the boot creates the extension, read `default_version` from `pg_available_extensions`.
+Cloud SQL's extension list gives no version of pg_textsearch, so read the one that the server has loaded with `SHOW pg_textsearch.library_version`; before the boot creates the extension, read `default_version` from `pg_available_extensions`.
 Dispatch's tests of BM25 run against 1.5.1.
 Do not stem operator-query lexemes twice: the English stemmer can turn `univers` into `univ`.
 Deleted comments and messages need their own delete-mark check because the keyword worker runs after the delete commits, and an empty vector can still match a query of exclusions.
