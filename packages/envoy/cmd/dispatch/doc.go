@@ -469,8 +469,9 @@
 //
 // So a frozen process or a cut link still holds up a write for about 15 seconds for each of its
 // sessions that stands ahead in the lock's queue, and for up to 85 seconds for a session that froze
-// while it waited for other work. A lock that a session holds outside a transaction, such as a
-// document room's, has no limit.
+// while it waited for other work. A batch of the search items worker holds the lock of the search
+// items for 30 seconds, which the fills of the search counts and a search's own drain wait for. A lock
+// that a session holds outside a transaction, such as a document room's, has no limit.
 //
 // A process that goes on logs "dispatch: Postgres ended a session that sat idle in a transaction
 // past its limit" with the pool, the backend's process id and the place in the code. The log takes the
