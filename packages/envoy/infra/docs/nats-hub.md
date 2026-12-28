@@ -1749,10 +1749,9 @@ without a callout: the 2-minute default capped at `routeMaxPingInterval`, 30 s
 connections get the 20 s ping. Without a callout the cluster block is as it was. `gcp:NatsHub` and
 the AWS service run one server each, with no routes. `gcp/clusteredhub_ping_live_test.go` runs two
 servers on the rendered configuration, the route through a proxy limited to 0.4 MB/s, and gives the
-sending server a top-level ping of 1 s, `ping_max` 3 and a `write_deadline` of 1 h, which production
-leaves out: with the pin, a 4 MiB burst crosses before a
-server closes the route as stale, and without it the sending server closes the route while a 32 MiB
-burst, which needs 84 s, is still crossing.
+sending server a top-level ping of 1 s and `ping_max` 3: with the pin, a 4 MiB burst crosses before a
+server closes the route as stale, and without it a server closes the route while a 32 MiB burst,
+which needs 84 s, is still crossing.
 
 The session listener's `/v1` on 9020 is the second port a policy guards. Declared as
 `tailnet.listener` with no `clientNamespaces`, that listener carries

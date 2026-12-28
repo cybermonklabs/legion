@@ -29,9 +29,12 @@ const (
 	routeRate  = 400_000
 )
 
-const routePingLines = "ping_interval: \"1s\"\nping_max: 3\nwrite_deadline: \"1h\"\n"
+const (
+	routePingMax = 3
+	staleRoute   = "Router connection closed: Stale Connection"
+)
 
-var staleRoute = regexp.MustCompile(`\[INF\] .*Router connection closed: Stale Connection`)
+var routePingLines = "ping_interval: \"1s\"\nping_max: " + strconv.Itoa(routePingMax) + "\n"
 
 var routePingTimer = regexp.MustCompile(`(rid:\d+) - Router Ping Timer`)
 
@@ -43,11 +46,9 @@ type routedPair struct {
 	received atomic.Int64
 }
 
-func (p *routedPair) stale() bool {
-	return staleRoute.MatchString(p.a.proc.Output.String()) || staleRoute.MatchString(p.b.proc.Output.String())
-}
+func (p *routedPair) staleRoutes() int { return p.a.count(staleRoute) + p.b.count(staleRoute) }
 
-func routeAToB(t *testing.T, r *clusteredHubRender, binary, natsConf string) *routedPair {
+func routeAToB(t *testing.T, sender, r *clusteredHubRender, binary, natsConf string) *routedPair {
 	t.Helper()
 	host := testport.LoopbackIP().String()
 	b := startHubServers(t, "B", host, 1, func(ports []int) []*hubServer {
@@ -56,11 +57,8 @@ func routeAToB(t *testing.T, r *clusteredHubRender, binary, natsConf string) *ro
 		return []*hubServer{b}
 	})[0]
 	proxy := testnats.StartProxy(t, "nats://"+net.JoinHostPort(b.host, strconv.Itoa(b.route)), testnats.ProxyRate(routeRate))
-	quick := *r
-	require.Contains(t, r.authConf, calloutPingLines)
-	quick.authConf = strings.Replace(r.authConf, calloutPingLines, routePingLines, 1)
 	a := startHubServers(t, "A", host, 1, func(ports []int) []*hubServer {
-		a := quick.newHubServer(t, r.release+"-0", binary, natsConf, host, ports)
+		a := sender.newHubServer(t, r.release+"-0", binary, natsConf, host, ports)
 		a.routeURLs = []string{proxy.URL()}
 		return []*hubServer{a}
 	})[0]
@@ -111,11 +109,11 @@ func (p *routedPair) publish(t *testing.T, subject string, burst int) {
 
 func (p *routedPair) drained(t *testing.T, burst int64) bool {
 	t.Helper()
-	began := time.Now()
+	began, before := time.Now(), p.staleRoutes()
 	p.publish(t, "load.burst", int(burst))
 	crossed := testwait.Until(t, "the burst to cross the route, or a server to close the route as stale", func() (int64, bool) {
 		crossed := p.received.Load()
-		return crossed, crossed == burst || p.stale()
+		return crossed, crossed == burst || p.staleRoutes() > before
 	})
 	t.Logf("%d of the burst's %d bytes had crossed %s after it began", crossed, burst, time.Since(began).Round(time.Millisecond))
 	return crossed == burst
@@ -143,27 +141,30 @@ func TestClusteredNatsHubRoutesKeepTheirPingBesideACallout(t *testing.T) {
 
 	require.Len(t, routePinEntry.FindAllString(r.natsConf, -1), 2)
 	withoutPin := routePinEntry.ReplaceAllString(r.natsConf, "")
+	require.Contains(t, r.authConf, calloutPingLines)
+	sender := *r
+	sender.authConf = strings.Replace(r.authConf, calloutPingLines, routePingLines, 1)
 	natsServer := hubFixturePath(t, natsServerTool)
 	t.Run("pinned", func(t *testing.T) {
 		t.Parallel()
-		pair := routeAToB(t, r, natsServer, r.natsConf)
+		pair := routeAToB(t, &sender, r, natsServer, r.natsConf)
 		require.True(t, pair.drained(t, routeBurst), "the pinned route was closed as stale before the burst had crossed it")
 	})
 	t.Run("control: without the pin", func(t *testing.T) {
 		t.Parallel()
-		pair := routeAToB(t, r, natsServer, withoutPin)
+		pair := routeAToB(t, &sender, r, natsServer, withoutPin)
 		require.False(t, pair.drained(t, routeFlood), "without the pin the burst crossed the route before a server closed it as stale")
 	})
 	t.Run("control: a burst that never crosses", func(t *testing.T) {
 		t.Parallel()
-		pair := routeAToB(t, r, natsServer, withoutPin)
+		pair := routeAToB(t, &sender, r, natsServer, withoutPin)
 		pair.publish(t, "load.elsewhere", routeBurst)
 		published := len(pair.a.proc.Output.String())
 		testwait.Until(t, "five ping timers of one idle route on A, which closes a route at the fourth when no ping is answered", func() (map[string]int, bool) {
 			timers := map[string]int{}
 			for _, timer := range routePingTimer.FindAllStringSubmatch(pair.a.proc.Output.String()[published:], -1) {
 				timers[timer[1]]++
-				if timers[timer[1]] == 5 {
+				if timers[timer[1]] == routePingMax+2 {
 					return timers, true
 				}
 			}
