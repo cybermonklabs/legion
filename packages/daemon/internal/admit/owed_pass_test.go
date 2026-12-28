@@ -278,15 +278,15 @@ func TestAReachedStopOwesItsAdmissionPass(t *testing.T) {
 	fact := intake.StopReached{Issue: running, By: "OTHER-1", Cause: record.StopBacklog, BySeq: 1}
 	applyUnsettled(t, pool, "dispatch", "stop-reached", fact, admission.engine, admission)
 
-	if got := issue(t, pool, running); got.StoppedBy != fact.By || holdsSlot(t, pool, running) {
-		t.Fatalf("premise: the remote stop must mark %s and release its slot; got %+v", running, got)
+	if got := issue(t, pool, running); got.StoppedBy != fact.By {
+		t.Fatalf("premise: the remote stop must mark %s; got %+v", running, got)
 	}
 	if owed, paid := owedCounts(admission); reads.live != 0 || owed != 1 || paid != 0 || holdsSlot(t, pool, inventoryRoot) {
 		t.Fatalf("the stop read %d live sets, owed %d and paid %d passes; want no project read, one owed pass and no admission yet",
 			reads.live, owed, paid)
 	}
-	if n := settleOwedPasses(t, pool, admission); n != 1 || !holdsSlot(t, pool, inventoryRoot) {
-		t.Fatalf("%d owed passes after the stop; want one that admits %s", n, inventoryRoot)
+	if n := settleOwedPasses(t, pool, admission); n != 1 || holdsSlot(t, pool, running) || !holdsSlot(t, pool, inventoryRoot) {
+		t.Fatalf("%d owed passes after the stop, %s holding a slot %t; want one that releases its slot and admits %s", n, running, holdsSlot(t, pool, running), inventoryRoot)
 	}
 }
 
