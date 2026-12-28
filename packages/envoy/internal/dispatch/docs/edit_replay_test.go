@@ -13,6 +13,7 @@ package docs
 //	  "shape": "<corpus file or fixture name>", "edit": "<edit kind>", "room": "warm" | "cold",
 //	  "error": "<the refusal the edit answered, empty where it answered none>",
 //	  "version_made": true, "version_markdown": "<the version's stored markdown>",
+//	  "replayed_markdown": "<the replayed state rendered whole after the version's ask strip>",
 //	  "version_token_json": "<the version's tree's TokenJSON bytes>",
 //	  "document_token": "<the version row's own document_token>",
 //	  "outcome_changed": true, "outcome_token": "<EditOutcome.Token>",
@@ -24,8 +25,9 @@ package docs
 //
 // The task columns are the issue's stored task progress after the edit, read for a shape that is
 // its issue's primary document, the one document whose version writes that progress
-// (RecordTaskProgress), and null for every other shape. The lost_ops, blocks, tuples and broken
-// columns are the generated replay's (edit_replay_generated_test.go), null in every row of this one.
+// (RecordTaskProgress), and null for every other shape. The replayed_markdown, lost_ops, blocks,
+// tuples and broken columns are the generated replay's (edit_replay_generated_test.go), empty or
+// null in every row of this one.
 //
 // The ids: each shape is seeded through pmdoc.ParseWithBlockIDs with a generator of its own that
 // mints `seed-%08d` from 1, so both trees seed the same ids; the edits mint from
@@ -35,7 +37,8 @@ package docs
 //
 // Each row holds its own two digests to their own bytes before it is written - the version's
 // document_token to the version's TokenJSON, and the outcome's Token to the post-edit tree's -
-// so a file the verdict reads carries no digest that is not its bytes'.
+// so a file the verdict reads carries no digest that is not its bytes', and a version that stored
+// no document_token fails its row.
 
 import (
 	"context"
@@ -78,6 +81,7 @@ type replayRow struct {
 	Error            string          `json:"error"`
 	VersionMade      bool            `json:"version_made"`
 	VersionMarkdown  string          `json:"version_markdown"`
+	ReplayedMarkdown string          `json:"replayed_markdown"`
 	VersionTokenJSON string          `json:"version_token_json"`
 	DocumentToken    string          `json:"document_token"`
 	OutcomeChanged   bool            `json:"outcome_changed"`
@@ -329,7 +333,7 @@ func (r *replayRun) row(t *testing.T, shape replayShape, edit replayEdit, room s
 		// The version a changed batch writes is the tree the edit left, so the bytes its token
 		// digests are the post-edit tree's, which the outcome's token digests too.
 		row.VersionTokenJSON = row.OutcomeTokenJSON
-		r.holdDigest(t, row.DocumentToken, row.VersionTokenJSON, fmt.Sprintf("version %d's document_token", number), shape, edit, room)
+		r.holdVersionDigest(t, number, row, shape, edit)
 	}
 	if shape.primary {
 		row.TasksDone, row.TasksTotal, row.TasksVersion = r.taskProgress(t)
@@ -354,8 +358,8 @@ func (r *replayRun) taskProgress(t *testing.T) (done, total, version *int) {
 }
 
 // holdDigest fails the row unless digest is the digest of its own bytes, so no line the verdict
-// reads carries a digest that is not its bytes'. An empty digest - a version row holding no
-// render stamp - is held to nothing.
+// reads carries a digest that is not its bytes'. An empty digest - an outcome that answered no
+// token - is held to nothing.
 func (r *replayRun) holdDigest(t *testing.T, digest, bytes, what string, shape replayShape, edit replayEdit, room string) {
 	t.Helper()
 	if digest == "" {
@@ -367,6 +371,18 @@ func (r *replayRun) holdDigest(t *testing.T, digest, bytes, what string, shape r
 	if want := tokenHash([]byte(bytes)); digest != want {
 		t.Fatalf("%s of %s %s %s is %s, and the bytes the row carries for it digest to %s", what, shape.name, edit.name, room, digest, want)
 	}
+}
+
+// holdVersionDigest holds the document_token of the row's version as holdDigest holds a digest,
+// and fails the row where the version stored none: every version a write makes carries the render
+// stamp of its tree.
+func (r *replayRun) holdVersionDigest(t *testing.T, number int, row replayRow, shape replayShape, edit replayEdit) {
+	t.Helper()
+	what := fmt.Sprintf("version %d's document_token", number)
+	if row.DocumentToken == "" {
+		t.Fatalf("%s of %s %s %s is empty: the version stored no render stamp", what, shape.name, edit.name, row.Room)
+	}
+	r.holdDigest(t, row.DocumentToken, row.VersionTokenJSON, what, shape, edit, row.Room)
 }
 
 // postEditTokenJSON is the TokenJSON of the document the edit left, read as the store and the

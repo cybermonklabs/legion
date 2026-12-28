@@ -17,14 +17,26 @@ import (
 // the bytes beside it, as the docs test fills them (docs/edits.go, the stored token).
 func replayFile(t *testing.T, name string, rows ...replayRow) string {
 	t.Helper()
-	var lines strings.Builder
-	for _, row := range rows {
+	return replayLines(t, name, stamped(rows)...)
+}
+
+func stamped(rows []replayRow) []replayRow {
+	filled := slices.Clone(rows)
+	for at, row := range filled {
 		if row.VersionTokenJSON != "" && row.DocumentToken == "" {
-			row.DocumentToken = digestOf(row.VersionTokenJSON)
+			filled[at].DocumentToken = digestOf(row.VersionTokenJSON)
 		}
 		if row.OutcomeTokenJSON != "" && row.OutcomeToken == "" {
-			row.OutcomeToken = digestOf(row.OutcomeTokenJSON)
+			filled[at].OutcomeToken = digestOf(row.OutcomeTokenJSON)
 		}
+	}
+	return filled
+}
+
+func replayLines(t *testing.T, name string, rows ...replayRow) string {
+	t.Helper()
+	var lines strings.Builder
+	for _, row := range rows {
 		line, err := json.Marshal(row)
 		if err != nil {
 			t.Fatalf("write the replay row %s %s %s: %v", row.Shape, row.Edit, row.Room, err)
@@ -277,8 +289,10 @@ func TestTheReplayComparesTheIndexColumns(t *testing.T) {
 // The generated replay writes in each row the rules of its sequence that the row's tree broke, and
 // each tree ends a sequence at a write that broke one. The compare holds every head row to the
 // rules, compares a sequence the base ended only as far as that write, names minted ids without
-// the head's rows past it, and at a write the base refused as lost skips the base's missing version
-// and holds the head to have made one; every other sequence is compared as before.
+// the head's rows past it, and at a write the base reported or refused as lost and made no version
+// of skips the base's missing version, holds the head to have made one, and holds that version to
+// the whole render of what the write read and wrote and to a stored token; every other sequence is
+// compared as before.
 func TestTheReplayEndsASequenceWhereTheBaseBreaksARule(t *testing.T) {
 	t.Parallel()
 	sequence := func(room string, minted ...string) []replayRow {
@@ -290,6 +304,7 @@ func TestTheReplayEndsASequenceWhereTheBaseBreaksARule(t *testing.T) {
 				Room:             room,
 				VersionMade:      true,
 				VersionMarkdown:  "Lima paragraph holds pine. <!-- " + id + " -->\n",
+				ReplayedMarkdown: "Lima paragraph holds pine. <!-- " + id + " -->\n",
 				VersionTokenJSON: tokenJSON(id, seededCallout),
 				OutcomeChanged:   true,
 				OutcomeTokenJSON: tokenJSON(id, seededCallout),
@@ -298,13 +313,17 @@ func TestTheReplayEndsASequenceWhereTheBaseBreaksARule(t *testing.T) {
 		}
 		return rows
 	}
-	head := func(change func([]replayRow)) string {
+	head := func(change, stored func([]replayRow)) string {
 		rows := append(sequence("warm", "edmint-00000001", "edmint-00000002", "edmint-00000003"),
 			sequence("cold", "edmint-00000004", "edmint-00000005")...)
 		if change != nil {
 			change(rows)
 		}
-		return replayFile(t, "head.jsonl", rows...)
+		rows = stamped(rows)
+		if stored != nil {
+			stored(rows)
+		}
+		return replayLines(t, "head.jsonl", rows...)
 	}
 	misplaced := func(broken ...string) []replayRow {
 		rows := append(sequence("warm", "edmint-00000001"), sequence("cold", "edmint-00000002", "edmint-00000003")...)
@@ -315,20 +334,34 @@ func TestTheReplayEndsASequenceWhereTheBaseBreaksARule(t *testing.T) {
 		rows := append(sequence("warm", "edmint-00000001", "edmint-00000002"), sequence("cold", "edmint-00000003", "edmint-00000004")...)
 		rows[1].Broken, rows[1].LostOps = rules, json.RawMessage(`[0]`)
 		if slices.Contains(rules, "refused") {
-			rows[1].VersionMade, rows[1].VersionMarkdown, rows[1].VersionTokenJSON = false, "", ""
+			rows[1].VersionMade, rows[1].VersionMarkdown, rows[1].ReplayedMarkdown, rows[1].VersionTokenJSON = false, "", "", ""
 			rows[1].Error = "version: the text operation 0 wrote was removed by a concurrent change to the document before this write could be versioned, so nothing was written"
 		}
 		return rows
 	}
+	const refusedOperation = "operation 1: outside Proof schema: the markdown the document would be stored as reads back otherwise (front matter reads back as a horizontal rule)"
+	unversionedLoss := func() []replayRow {
+		rows := lost("lost")
+		rows[1].VersionMade, rows[1].VersionMarkdown, rows[1].ReplayedMarkdown, rows[1].VersionTokenJSON = false, "", "", ""
+		rows[1].Error = refusedOperation + "\nversion: document service unavailable: the write's fork was released"
+		return rows
+	}
+	refusedOperationOnly := func(rows []replayRow) { rows[1].Error = refusedOperation }
+	cedar := func(rows []replayRow) {
+		rows[1].VersionMarkdown = "Lima paragraph holds cedar. <!-- edmint-00000002 -->\n"
+	}
+	unstamped := func(rows []replayRow) { rows[1].DocumentToken = "" }
 	for _, row := range []struct {
 		name    string
 		base    []replayRow
 		change  func([]replayRow)
+		stored  func([]replayRow)
 		refusal string // the empty string where the compare must find the files equal
 	}{
 		{name: "a sequence the base ended where it did not keep a browser's typed words", base: misplaced("typed")},
 		{name: "a sequence the base ended at a write it refused as lost", base: lost("lost", "refused")},
 		{name: "a sequence the base ended at a write it reported as lost", base: lost("lost")},
+		{name: "a sequence the base ended at a write it reported as lost and made no version of", base: unversionedLoss(), change: refusedOperationOnly},
 		{name: "a row of the head that broke a rule", base: misplaced("typed"), refusal: "broke the rule typed", change: func(rows []replayRow) {
 			rows[1].Broken = []string{"typed"}
 		}},
@@ -338,12 +371,21 @@ func TestTheReplayEndsASequenceWhereTheBaseBreaksARule(t *testing.T) {
 		{name: "a head that made no version where the base refused the write as lost", base: lost("lost", "refused"), refusal: "made no version", change: func(rows []replayRow) {
 			rows[1].VersionMade, rows[1].VersionMarkdown, rows[1].VersionTokenJSON = false, "", ""
 		}},
+		{name: "a head that made no version where the base reported the write as lost and made none", base: unversionedLoss(), refusal: "made no version", change: func(rows []replayRow) {
+			refusedOperationOnly(rows)
+			rows[1].VersionMade, rows[1].VersionMarkdown, rows[1].VersionTokenJSON = false, "", ""
+		}},
+		{name: "a version of a write the base refused as lost that is not the whole render of what the write read and wrote", base: lost("lost", "refused"), refusal: "is not the whole render", change: cedar},
+		{name: "a version of a write the base reported as lost and made none of that is not the whole render of what the write read and wrote", base: unversionedLoss(), refusal: "is not the whole render", change: func(rows []replayRow) {
+			refusedOperationOnly(rows)
+			cedar(rows)
+		}},
+		{name: "a version of a write the base refused as lost that stored no document_token", base: lost("lost", "refused"), refusal: "stored no document_token", stored: unstamped},
+		{name: "a version of a write the base reported as lost and made none of that stored no document_token", base: unversionedLoss(), refusal: "stored no document_token", change: refusedOperationOnly, stored: unstamped},
 		{name: "an operation's refusal in the write the base refused as lost", base: lost("lost", "refused"), refusal: "differ in error", change: func(rows []replayRow) {
 			rows[1].Error = "operation 0: quote not found"
 		}},
-		{name: "the version of a write the base reported as lost and versioned", base: lost("lost"), refusal: "differ in version_markdown", change: func(rows []replayRow) {
-			rows[1].VersionMarkdown = "Lima paragraph holds cedar. <!-- edmint-00000002 -->\n"
-		}},
+		{name: "the version of a write the base reported as lost and versioned", base: lost("lost"), refusal: "differ in version_markdown", change: cedar},
 		{name: "a sequence the base ended without a broken rule", base: misplaced(), refusal: "holds 1 at the base and 3 at the head"},
 		{name: "another sequence of the shape", base: misplaced("typed"), refusal: "differ in version_markdown", change: func(rows []replayRow) {
 			rows[3].VersionMarkdown = "Lima paragraph holds cedar. <!-- edmint-00000004 -->\n"
@@ -351,7 +393,7 @@ func TestTheReplayEndsASequenceWhereTheBaseBreaksARule(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			err := replayCompare(io.Discard, replayFile(t, "base.jsonl", row.base...), head(row.change))
+			err := replayCompare(io.Discard, replayFile(t, "base.jsonl", row.base...), head(row.change, row.stored))
 			switch {
 			case row.refusal == "" && err != nil:
 				t.Fatalf("the compare refused a head that keeps every rule where the base broke one: %v", err)

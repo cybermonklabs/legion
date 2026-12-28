@@ -125,6 +125,10 @@ var plannedTests = []plannedTest{
 	{"TestAMoveToTheStartLandsBesideABrowserKeystrokeInABlockItPasses", docsPkg, newBehaviour, "a move to the start past the block a browser typed into", nil},
 	{"TestAVersionStripsUnderTheSchemaItsCaptureTook", docsPkg, headOnly, "", nil},
 	{"TestTheVersionsOfAPinnedOperationKeepItsSchemaAcrossAnInstall", docsPkg, headOnly, "", nil},
+	// The real-loss rows the base already holds, which both trees pass alike.
+	{"TestAnEditIsRefusedWhenAConcurrentChangeRemovesItsTextBeforeTheVersion", docsPkg, parity, "", nil},
+	{"TestAnEditReportsTextTheRoomLostBetweenTheVersionAndThePublish", docsPkg, parity, "", nil},
+	{"TestABatchNamesOnlyTheOperationsWhoseTextWentMissing", docsPkg, parity, "", nil},
 	// Inventories, shadow, replay, indexing and carry.
 	{"TestEveryRouteThatOpensTwoLiveOperationsIsListed", docsPkg, parity, "", nil},
 	{"TestAWindowCommitIsMeasuredOnTheStoredPrefix", docsPkg, headOnly, "", nil},
@@ -159,7 +163,6 @@ var plannedTests = []plannedTest{
 	{"TestAnInstallOfTheServedSchemaCostsTheNextEditNoWholeRender", docsPkg, headOnly, "", nil},
 	{"TestAnEditAfterAReadTookTheWholeRenderLeavesAWholeIndex", docsPkg, headOnly, "", nil},
 	{"TestAfterASchemaInstallTheResidentReadsRenderOnce", docsPkg, headOnly, "", nil},
-	{"TestASchemaInstallIsCheckedWhereTheRenderingIsUsed", docsPkg, headOnly, "", nil},
 	// Per-block primitives.
 	{"TestTheStreamedTokenEqualsTokenJSON", pmdocPkg, measuredReference, "", nil},
 	{"TestBlockReadsEqualTheWholeRead", pmdocPkg, measuredReference, "", nil},
@@ -208,6 +211,7 @@ var plannedTests = []plannedTest{
 	{"TestStoredVerdictFromBlocksMatchesRefuseMisreadStored", pmdocPkg, headOnly, "", nil},
 	{"TestMultilineCodeLanguageEqualsItsNormalizedBlock", pmdocPkg, headOnly, "", nil},
 	{"TestAnOperationRendersUnderTheSchemaItTook", pmdocPkg, headOnly, "", nil},
+	{"TestTheIncrementalPathAnswersWhatTheWholePathAnswers", pmdocPkg, headOnly, "", nil},
 	{"TestTheAgentSpliceTakesWhatR1DoesNotListAndNamesWhatItDoes", pmdocPkg, headOnly, "", nil},
 	{"TestTheStreamedTokenDecodesNoMarkedRun", pmdocPkg, headOnly, "", nil},
 	{"TestNarrowedVerbatimBlocksMarksWhatDoesNotReadBack", pmdocPkg, headOnly, "", nil},
@@ -245,6 +249,7 @@ var plannedTests = []plannedTest{
 	{"TestTheReplayEndsASequenceWhereTheBaseBreaksARule", verdictPkg, headOnly, "", nil},
 	{"TestTheBoundsRefuseANegativeDifference", verdictPkg, headOnly, "", nil},
 	{"TestAMissingLaterPassRowIsAMissingFigure", verdictPkg, headOnly, "", nil},
+	{"TestAMissingBaseRowFailsAnAcceptanceRun", verdictPkg, headOnly, "", nil},
 	{"TestTheRouteColdRowsSubtractTheirOwnArms", verdictPkg, headOnly, "", nil},
 	{"TestTheBaseTreesColdDifferencesArePrinted", verdictPkg, headOnly, "", nil},
 	{"TestEqualityComparisonRejectsIncompleteOrChangedEvidence", verdictPkg, headOnly, "", nil},

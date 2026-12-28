@@ -14,24 +14,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func init() {
 	schemaInstallHeld = &schemaInstallHolds{lateLoad: heldSchemaInstallLateLoadRow, lateBuild: heldSchemaInstallLateBuildRow, totals: heldSchemaInstallTotals}
-}
-
-//nolint:paralleltest // Each row installs block schemas for the whole process (pmdoctest.UseBlockSchema).
-func TestASchemaInstallIsCheckedWhereTheRenderingIsUsed(t *testing.T) {
-	database := storetest.Open(t)
-	service := newTestServiceOn(t, database)
-	service.settle = stagedAhead
-	run := &replayRun{database: database, service: service}
-	run.seedOwner(t)
-	t.Run("install-gap", func(t *testing.T) { schemaInstallGapRow(t, run, true) })
-	t.Run("late-load", func(t *testing.T) { heldSchemaInstallLateLoadRow(t, run) })
-	t.Run("late-build", func(t *testing.T) { heldSchemaInstallLateBuildRow(t, run) })
 }
 
 // schemaInstallHold is a seam's hold of one document: the seam waits at it once, until release.

@@ -19,12 +19,17 @@ import (
 // replayRow is one line of the file TestAgentEditsStoreTheBasesVersions writes to
 // AGENT_EDIT_REPLAY_OUT, or TestGeneratedAgentEditsStoreTheBasesVersions to
 // AGENT_EDIT_GENERATED_REPLAY_OUT: one edit, what it stored and what it answered. The two trees
-// write the same columns, and the compare reads them all (internal/dispatch/docs/edit_replay_test.go,
+// write the same columns, and the compare compares them all but replayed_markdown, which it reads
+// at the head alone (internal/dispatch/docs/edit_replay_test.go,
 // internal/dispatch/docs/edit_replay_generated_test.go).
 //
 //   - shape, edit, room: the corpus shape, the edit kind and warm or cold;
 //   - error: the refusal the edit answered, or the empty string where it answered none;
 //   - version_made, version_markdown: whether the edit wrote a version, and its markdown;
+//   - replayed_markdown: where the generated replay's write changed the document, the state the
+//     write read plus its own updates, rendered whole after the version's ask strip; the compare
+//     holds the head's version_markdown to it at a write the base reported or refused as lost and
+//     made no version of;
 //   - version_token_json: the version's TokenJSON bytes;
 //   - document_token: the version's own document_token, the digest it stored;
 //   - outcome_changed, outcome_token: what ApplyOps answered;
@@ -50,6 +55,7 @@ type replayRow struct {
 	Error            string          `json:"error"`
 	VersionMade      bool            `json:"version_made"`
 	VersionMarkdown  string          `json:"version_markdown"`
+	ReplayedMarkdown string          `json:"replayed_markdown"`
 	VersionTokenJSON string          `json:"version_token_json"`
 	DocumentToken    string          `json:"document_token"`
 	OutcomeChanged   bool            `json:"outcome_changed"`
@@ -120,9 +126,14 @@ func readReplay(path string) ([]replayRow, []string, error) {
 
 // checkDigests holds each digest a tree's file carries to the lowercase hex SHA-256 of its own
 // bytes, as they stand before any rename: the version's document_token to the version's TokenJSON,
-// and the outcome's token to the post-edit tree's TokenJSON.
+// and the outcome's token to the post-edit tree's TokenJSON. A version whose TokenJSON the row
+// carries stored a document_token, so a version row without one fails; an outcome may answer no
+// token.
 func checkDigests(path string, rows []replayRow) error {
 	for at, row := range rows {
+		if row.VersionTokenJSON != "" && row.DocumentToken == "" {
+			return fmt.Errorf("%s, row %d (%s %s %s): the version stored no document_token", path, at+1, row.Shape, row.Edit, row.Room)
+		}
 		for _, pair := range []struct{ digest, bytes, of string }{
 			{row.DocumentToken, row.VersionTokenJSON, "document_token over version_token_json"},
 			{row.OutcomeToken, row.OutcomeTokenJSON, "outcome_token over outcome_token_json"},
@@ -234,15 +245,21 @@ func columnsOf(row replayRow, names map[string]string) []column {
 
 // differenceIn is where two column values first differ, as a window of each around that byte.
 func differenceIn(base, head string) string {
+	return differenceOf("the base", base, "the head", head)
+}
+
+// differenceOf is where two values, each read under its name, first differ, as a window of each
+// around that byte.
+func differenceOf(firstName, first, secondName, second string) string {
 	at := 0
-	for at < len(base) && at < len(head) && base[at] == head[at] {
+	for at < len(first) && at < len(second) && first[at] == second[at] {
 		at++
 	}
 	window := func(text string) string {
 		from, to := max(at-40, 0), min(at+40, len(text))
 		return fmt.Sprintf("%q", text[from:to])
 	}
-	return fmt.Sprintf("they first differ at byte %d, where the base reads %s and the head reads %s", at, window(base), window(head))
+	return fmt.Sprintf("they first differ at byte %d, where %s reads %s and %s reads %s", at, firstName, window(first), secondName, window(second))
 }
 
 // replayCompare checks each tree's digests, renames each tree's minted ids and compares the two
@@ -250,9 +267,11 @@ func differenceIn(base, head string) string {
 // that broke a rule of the generated replay fails it. A sequence the base ended at a write that
 // broke a rule is compared only as far as that write, where the head's longer sequence is left to
 // the rules; at a write the base reported as lost or refused as lost, the base's lost_ops is its
-// defect, and where it refused the write and so made no version, so are its missing version, its
-// index rows, its task progress and its refusal of the version: the compare skips them and holds
-// the head to have made a version of the change.
+// defect, and where it made no version of that write, so are its missing version, its index rows,
+// its task progress and its refusal of the version: the compare skips them and holds the head to
+// have made a version of the change, holds that version's markdown to the whole render of what
+// the write read and wrote (replayed_markdown), and holds the version to a stored document_token
+// (checkDigests).
 func replayCompare(w io.Writer, basePath, headPath string) error {
 	base, baseRaw, err := readReplay(basePath)
 	if err != nil {
@@ -306,22 +325,28 @@ func replayCompare(w io.Writer, basePath, headPath string) error {
 	for _, key := range baseOrder {
 		for index, at := range baseSequences[key] {
 			headAt := headSequences[key][index]
-			refused := slices.Contains(base[at].Broken, "refused") && !base[at].VersionMade
-			if refused && head[headAt].OutcomeChanged && !head[headAt].VersionMade {
-				return fmt.Errorf("row %d of %d, the head's %s %s %s made no version of a change the base refused as lost",
+			lost := slices.Contains(base[at].Broken, "lost") || slices.Contains(base[at].Broken, "refused")
+			unversioned := lost && !base[at].VersionMade
+			if unversioned && head[headAt].OutcomeChanged && !head[headAt].VersionMade {
+				return fmt.Errorf("row %d of %d, the head's %s %s %s made no version of a change the base reported or refused as lost and made no version of",
 					headAt+1, len(head), head[headAt].Shape, head[headAt].Edit, head[headAt].Room)
+			}
+			if unversioned && head[headAt].VersionMade && head[headAt].VersionMarkdown != head[headAt].ReplayedMarkdown {
+				return fmt.Errorf("row %d of %d, the head's %s %s %s stored a version that is not the whole render of what the write read and wrote, where the base made none:\n  %s",
+					headAt+1, len(head), head[headAt].Shape, head[headAt].Edit, head[headAt].Room,
+					differenceOf("the whole render", head[headAt].ReplayedMarkdown, "the version", head[headAt].VersionMarkdown))
 			}
 			baseRow := columnsOf(base[at], baseNames[base[at].Shape])
 			headRow := columnsOf(head[headAt], headNames[head[headAt].Shape])
 			for column := range baseRow {
 				name, baseValue, headValue := baseRow[column].Name, baseRow[column].Value, headRow[column].Value
-				if refused && slices.Contains(refusedColumns, name) {
+				if unversioned && slices.Contains(refusedColumns, name) {
 					continue
 				}
-				if name == "lost_ops" && (slices.Contains(base[at].Broken, "lost") || slices.Contains(base[at].Broken, "refused")) {
+				if name == "lost_ops" && lost {
 					continue
 				}
-				if refused && name == "error" {
+				if unversioned && name == "error" {
 					baseValue, headValue = operationRefusals(baseValue), operationRefusals(headValue)
 				}
 				if baseValue == headValue {

@@ -434,10 +434,12 @@ func benchMain(args []string) error {
 
 // bench prints every benchmark row of every tree, each tree's bounded rows less the rows their
 // bounds subtract, and each tree's later passes. At the head of an acceptance run it holds the
-// bounded rows to their allocation bounds and requires every later pass; another tree, or the head
-// of a baseline run, is held to neither, and what it lacks is printed. A run job.sh marks as a
-// diagnostic, the whole benchmark in one process in its own order, is printed in a table of its own
-// and read for no bound.
+// bounded rows to their allocation bounds and requires every later pass. The base of an
+// acceptance run is held to no bound, but every row the bounds read and every later pass it makes
+// is required of it too, since a benchmark reports its numbers in both trees. A tree of a baseline
+// run is held to neither, and what it lacks is printed. A run job.sh marks as a diagnostic, the
+// whole benchmark in one process in its own order, is printed in a table of its own and read for
+// no bound.
 func bench(w io.Writer, mode, out string) error {
 	runs, err := readRuns(out)
 	if err != nil {
@@ -482,6 +484,7 @@ func bench(w io.Writer, mode, out string) error {
 			return err
 		}
 	}
+	var failures []error
 	for _, tree := range slices.Sorted(maps.Keys(byTree)) {
 		taken, err := medians(byTree[tree], benchRuns(tree))
 		if err != nil {
@@ -513,6 +516,10 @@ func bench(w io.Writer, mode, out string) error {
 				if lacking == nil {
 					continue
 				}
+				if mode == "acceptance" {
+					failures = append(failures, fmt.Errorf("the %s tree's posting is short: %w", tree, lacking))
+					continue
+				}
 				if _, err := fmt.Fprintf(w, "the %s tree's posting is short, which it is not held to: %v\n", tree, lacking); err != nil {
 					return err
 				}
@@ -529,15 +536,12 @@ func bench(w io.Writer, mode, out string) error {
 				refused = append(refused, fmt.Sprintf("%s at %s: %.0f bytes, past its bound of %.0f", reading.Target.key(reading.Size), reading.Size, reading.Figure, reading.Bound))
 			}
 		}
-		failures := []error{boundsErr, passesErr}
+		failures = append(failures, boundsErr, passesErr)
 		if len(refused) > 0 {
 			failures = append(failures, fmt.Errorf("%d rows are not within the allocation bounds:\n  %s", len(refused), strings.Join(refused, "\n  ")))
 		}
-		if err := errors.Join(failures...); err != nil {
-			return err
-		}
 	}
-	return nil
+	return errors.Join(failures...)
 }
 
 // printRows prints the rows of one reading under its title, each row's median over its runs, with

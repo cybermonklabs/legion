@@ -59,10 +59,10 @@ func measuredHead() map[string]map[string]float64 {
 	return taken
 }
 
-// benchJob writes a Job directory of one acceptance run of each tree's rows, each row written as
+// benchJob writes a Job directory of one run in mode of each tree's rows, each row written as
 // many times as its tree runs it (benchRuns), as job.sh's runs.jsonl and test2json files hold
 // them, and answers the directory.
-func benchJob(t *testing.T, trees map[string]map[string]map[string]float64) string {
+func benchJob(t *testing.T, mode string, trees map[string]map[string]map[string]float64) string {
 	t.Helper()
 	out := t.TempDir()
 	var records strings.Builder
@@ -86,7 +86,7 @@ func benchJob(t *testing.T, trees map[string]map[string]map[string]float64) stri
 		if err := os.WriteFile(filepath.Join(out, name), []byte(lines.String()), 0o600); err != nil {
 			t.Fatalf("write the %s tree's reading: %v", tree, err)
 		}
-		fmt.Fprintf(&records, `{"mode":"acceptance","tree":%q,"name":"bench-rows","pkg":"./internal/dispatch/docs/","run":"^$","bench":"^BenchmarkAgentEdit$","trees":"base,head","json":%q,"exit":0}`+"\n", tree, name)
+		fmt.Fprintf(&records, `{"mode":%q,"tree":%q,"name":"bench-rows","pkg":"./internal/dispatch/docs/","run":"^$","bench":"^BenchmarkAgentEdit$","trees":"base,head","json":%q,"exit":0}`+"\n", mode, tree, name)
 	}
 	if err := os.WriteFile(filepath.Join(out, "runs.jsonl"), []byte(records.String()), 0o600); err != nil {
 		t.Fatalf("write runs.jsonl: %v", err)
@@ -98,7 +98,7 @@ func benchJob(t *testing.T, trees map[string]map[string]map[string]float64) stri
 func judged(t *testing.T, head map[string]map[string]float64) (string, error) {
 	t.Helper()
 	var printed strings.Builder
-	err := bench(&printed, "acceptance", benchJob(t, map[string]map[string]map[string]float64{"head": head}))
+	err := bench(&printed, "acceptance", benchJob(t, "acceptance", map[string]map[string]map[string]float64{"head": head}))
 	return printed.String(), err
 }
 
@@ -182,13 +182,51 @@ func TestAMissingLaterPassRowIsAMissingFigure(t *testing.T) {
 			delete(base, benchRef{docsBench, "owed-deferred"}.key(size))
 		}
 		var printed strings.Builder
-		if err := bench(&printed, "acceptance", benchJob(t, map[string]map[string]map[string]float64{"head": measuredHead(), "base": base})); err != nil {
+		if err := bench(&printed, "acceptance", benchJob(t, "acceptance", map[string]map[string]map[string]float64{"head": measuredHead(), "base": base})); err != nil {
 			t.Fatalf("a base without the head's deferral failed the run: %v\n%s", err, printed.String())
 		}
 		if strings.Contains(printed.String(), "missing") {
 			t.Fatalf("the reading asked the base for a row its run does not hold:\n%s", printed.String())
 		}
 	})
+}
+
+// An acceptance run's base is held to no bound, but a row the bounds read or a later pass it makes
+// that its reading does not hold is a missing figure, which fails the run as a missing head row
+// does; the owed-deferred row, which the head alone makes, is not asked of it. A baseline run's
+// base is posted as it is, and what it lacks is printed.
+func TestAMissingBaseRowFailsAnAcceptanceRun(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		missing benchRef
+	}{
+		{"a bounded row", benchRef{docsBench, "warm"}},
+		{"a cold arm of a route row", benchRef{routeBench, "load"}},
+		{"a later pass", benchRef{docsBench, "settle/cold"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			base := measuredHead()
+			delete(base, row.missing.key("100KiB"))
+			trees := map[string]map[string]map[string]float64{"head": measuredHead(), "base": base}
+			var printed strings.Builder
+			err := bench(&printed, "acceptance", benchJob(t, "acceptance", trees))
+			if err == nil {
+				t.Fatalf("an acceptance run whose base lacks %s passed:\n%s", row.missing.key("100KiB"), printed.String())
+			}
+			if !strings.Contains(err.Error(), "the base tree's posting is short") || !strings.Contains(err.Error(), row.missing.key("100KiB")) {
+				t.Fatalf("the refusal reads %v, and it does not name the base's missing %s", err, row.missing.key("100KiB"))
+			}
+			printed.Reset()
+			if err := bench(&printed, "baseline", benchJob(t, "baseline", trees)); err != nil {
+				t.Fatalf("a baseline run whose base lacks %s failed: %v\n%s", row.missing.key("100KiB"), err, printed.String())
+			}
+			if !strings.Contains(printed.String(), "the base tree's posting is short, which it is not held to") {
+				t.Fatalf("the baseline reading did not print what its base lacks:\n%s", printed.String())
+			}
+		})
+	}
 }
 
 func TestTheRouteColdRowsSubtractTheirOwnArms(t *testing.T) {
@@ -238,7 +276,7 @@ func TestTheBaseTreesColdDifferencesArePrinted(t *testing.T) {
 	base[benchRef{docsBench, "cold"}.key("100KiB")][bytesPerOp] = 1234
 	base[benchRef{docsBench, "warm"}.key("100KiB")]["compact-B/op"] = 4321
 	var printed strings.Builder
-	if err := bench(&printed, "acceptance", benchJob(t, map[string]map[string]map[string]float64{"head": measuredHead(), "base": base})); err != nil {
+	if err := bench(&printed, "acceptance", benchJob(t, "acceptance", map[string]map[string]map[string]float64{"head": measuredHead(), "base": base})); err != nil {
 		t.Fatalf("the run failed: %v\n%s", err, printed.String())
 	}
 	// The base's cold row allocated 1,234 bytes and its arms 500: its difference is 734.

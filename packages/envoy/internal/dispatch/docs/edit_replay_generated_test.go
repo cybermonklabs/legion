@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"os"
 	"slices"
@@ -35,47 +36,51 @@ const (
 // a transaction of one to three operations of every kind the edit API takes (a replace, with
 // marked text among the replacements and quotes that end in a paragraph's trailing white space, a
 // space or a newline, an insert at the top level and into a block, a delete by block and by text, a
-// move of a top-level block and of a list item, a retype, a delete_row and a delete_column), on
-// generated documents of the corpus vocabulary, warm and cold. Any operation of a write may change
-// the top-level block list. Between two operations of a write a browser types into a top-level
-// block that holds a block id and that no operation of the write touches (every block holding one
-// of its quotes counts as touched), or, in a write none of whose operations inserts, deletes, moves
-// or retypes a top-level block, types a new paragraph with no block id. Before a write a person or
-// a browser types, adds a paragraph or answers an ask. A write that changed the document names its
-// version as the edits route does, and causes the statements of the version's blocks in its
-// transaction, as the route causes them with the version's event. Each write writes one line in
-// the columns of the agent edit replay (edit_replay_test.go's replayRow) to
-// $AGENT_EDIT_GENERATED_REPLAY_OUT, with the operations the write reported lost, the document's
-// document_blocks rows by block id with their position and parent_block_id, the graph_tuples rows
-// the write and the browser before it wrote, and the rules the write broke, so the Job compares the
-// base's file with the head's (verdict replay-compare), minted ids renamed by first appearance.
+// move of a top-level block and of a list item, a retype of a paragraph or a callout to a callout,
+// a delete_row and a delete_column), on generated documents of the corpus vocabulary, warm and
+// cold. Any operation of a write may change the top-level block list. Between two operations of a
+// write a browser types into a top-level block that holds a block id and that no operation of the
+// write touches (every block holding one of its quotes counts as touched), or, in a write none of
+// whose operations inserts, deletes, moves or retypes a top-level block, types a new paragraph
+// with no block id. Before a write a person or a browser types, adds a paragraph or answers an ask
+// that is open. A browser step that finds no text run holding its phrase, or an answer that finds
+// no open ask, fails its case. A write that changed the document names its version as the edits
+// route does, and causes the statements of the version's blocks in its transaction, as the route
+// causes them with the version's event. Each write writes one line in the columns of the agent
+// edit replay (edit_replay_test.go's replayRow) to $AGENT_EDIT_GENERATED_REPLAY_OUT, with the
+// operations the write reported lost, the document's document_blocks rows by block id with their
+// position and parent_block_id, the graph_tuples rows the write and the browser before it wrote,
+// the rules the write broke and, where it changed the document, the state it read plus its own
+// updates rendered whole after the version's ask strip, so the Job compares the base's file with
+// the head's (verdict replay-compare), minted ids renamed by first appearance.
 // The rules, which hold whatever the other tree answers: no writer but the write itself removes an
 // operation's text, so the write reports no operation lost ("lost") and is not refused as lost
 // ("refused"); and once the write commits, each phrase a browser typed between its operations
 // stays in the live document in the block, by block id, that it was typed into, and the words of a
 // new paragraph a browser typed stay in a paragraph of their own ("typed"). A sequence ends at a
-// write that broke a rule, and the
-// test logs how many ended at each; the compare holds the head to the rules and compares a
-// sequence the base ended only as far as that write. Each line holds its own digests to bytes the
-// test made
-// itself, from the state the write read - the room's, or the store's where no room holds the
-// document, as it stood before one of the write's operations while the write held no update of
-// its own, the latest of those whose replay gives the last operation's token, since an operation
-// that abandons with nothing kept sends the next one to read afresh - with the write's own updates
-// applied: the last operation's token to that state, and the version's document token to that
-// state too, since every ask attribute a version strips is a server attribute the token leaves out.
-// The seed is fixed and S, the number of
-// generated cases, is $AGENT_EDIT_GENERATED_REPLAY_CASES or 12; the test logs both. A document
-// holding ask blocks, none of which holds a stored state an agent's version would strip, is settled
-// once after it is seeded, so its asks have rows a person can answer; each document's ask blocks
-// carry ids of its own, so no settlement reads one as a copy of another document's ask. The
-// regression rows run beside the generated cases: a replace whose
-// quote ends at a paragraph's trailing white space, an answered ask outside the blocks an agent
-// edit reads while a person has typed since the last version, an agent edit whose version strips
-// ask blocks, a block moved within its parent, a block inserted before its siblings, a repeated
-// block id before other blocks, and a write that changes text in its last paragraph, then deletes
-// that paragraph, once with a browser's keystroke in another block between the two operations and
-// once without.
+// write that broke a rule, and the test logs how many ended at each; the compare holds the head to
+// the rules and compares a sequence the base ended only as far as that write. Each line holds its
+// own digests to bytes the test made itself, from the state the write read - the room's, or the
+// store's where no room holds the document, as it stood before one of the write's operations while
+// the write held no update of its own, the latest of those whose replay gives the last operation's
+// token, since an operation that abandons with nothing kept sends the next one to read afresh -
+// with the write's own updates applied: the last operation's token to that state, and the
+// version's document token to that state too, since every ask attribute a version strips is a
+// server attribute the token leaves out; a version that stored no document token fails its row.
+// The seed is fixed and S, the number of generated cases, is $AGENT_EDIT_GENERATED_REPLAY_CASES
+// or 12; the test logs both, and logs how many operations of each kind ran and applied and how
+// many steps of each kind a browser or a person took, and fails where a kind it names applied
+// none. A document holding ask blocks, none of which holds a stored state an agent's version would
+// strip, is settled once after it is seeded, so its asks have rows a person can answer; each
+// document's ask blocks carry ids of its own, so no settlement reads one as a copy of another
+// document's ask. The regression rows run beside the generated cases: a replace whose quote ends
+// at a paragraph's trailing white space, an answered ask outside the blocks an agent edit reads
+// while a person has typed since the last version, an agent edit whose version strips ask blocks,
+// a block moved within its parent, a block inserted before its siblings, a repeated block id
+// before other blocks, which the index holds from version 1 before the first write's census
+// repairs it, a delete_row and a delete_column with a browser's new paragraph between them, and a
+// write that changes text in its last paragraph, then deletes that paragraph, once with a
+// browser's keystroke in another block between the two operations and once without.
 //
 //nolint:paralleltest // the edits mint their block ids from pmdoc.SetBlockIDGenerator, which is the process's.
 func TestGeneratedAgentEditsStoreTheBasesVersions(t *testing.T) {
@@ -83,7 +88,7 @@ func TestGeneratedAgentEditsStoreTheBasesVersions(t *testing.T) {
 	database := storetest.Open(t)
 	service := newTestServiceOn(t, database)
 	service.settle = stagedAhead
-	run := &generatedReplay{replayRun: replayRun{database: database, service: service}}
+	run := &generatedReplay{replayRun: replayRun{database: database, service: service}, kinds: map[string]generatedKindCount{}}
 	run.openOutput(t)
 	run.seedOwner(t)
 	t.Logf("the generated replay's seed is %d and S is %d", generatedReplaySeed, cases)
@@ -102,19 +107,46 @@ func TestGeneratedAgentEditsStoreTheBasesVersions(t *testing.T) {
 	}
 	t.Logf("the generated replay ran %d writes", run.rows)
 	t.Logf("the generated replay ended %d sequences at a write that reported a loss or refused as lost and %d at a write after which a browser's words stood outside the block typed into", run.endedLost, run.endedMoved)
+	for _, kind := range generatedKinds {
+		count := run.kinds[kind]
+		t.Logf("the generated replay ran %d steps of the kind %s, and %d of them applied", count.ran, kind, count.applied)
+		if count.applied == 0 {
+			t.Errorf("no step of the kind %s applied, so the generated replay is no evidence for it", kind)
+		}
+	}
+	for _, kind := range slices.Sorted(maps.Keys(run.kinds)) {
+		if !slices.Contains(generatedKinds, kind) {
+			t.Errorf("the generated replay counted %d steps of the kind %q, which it does not name", run.kinds[kind].ran, kind)
+		}
+	}
+}
+
+// generatedKinds names each kind of operation the generated replay's writes run and each kind of
+// step a browser or a person takes before or between them; the replay fails where one applied
+// none.
+var generatedKinds = []string{
+	"replace", "insert at the top level", "insert into a block", "delete of a block", "delete of text",
+	"move of a top-level block", "move of a list item", "retype", "delete_row", "delete_column",
+	"typing before a write", "a new paragraph typed before a write", "an answer to an ask before a write",
+	"typing between operations", "a new paragraph typed between operations",
 }
 
 type generatedReplay struct {
 	replayRun
 	endedLost, endedMoved int
+	kinds                 map[string]generatedKindCount
 }
 
+// generatedKindCount is how many steps of one kind the replay ran, and how many of them applied.
+type generatedKindCount struct{ ran, applied int }
+
 type generatedReplayCase struct {
-	name     string
-	document func() (*pmdoc.Node, error)
-	writes   int
-	rng      func() *rand.Rand
-	plan     func(rng *rand.Rand, live *pmdoc.Node, write int) generatedWrite
+	name      string
+	document  func() (*pmdoc.Node, error)
+	writes    int
+	rng       func() *rand.Rand
+	plan      func(rng *rand.Rand, live *pmdoc.Node, write int, open map[string]bool) generatedWrite
+	indexSeed bool
 }
 
 type generatedWrite struct {
@@ -126,6 +158,7 @@ type generatedWrite struct {
 }
 
 type generatedStep struct {
+	kind     string
 	describe string
 	ops      []model.EditOp
 	browse   []generatedBrowse
@@ -219,6 +252,10 @@ func (g *generatedReplay) runDocument(t *testing.T, c generatedReplayCase, room 
 		settleNow(g.service, artifactID)
 		closeDocumentRoom(t, g.service, artifactID)
 	}
+	if c.indexSeed {
+		g.indexSeed(t, artifactID, seed)
+		g.holdRepeatedIDIndexed(t, artifactID, seed)
+	}
 	var refKey string
 	if err := g.database.Pool.QueryRow(context.Background(), `select ref_key from artifacts where id = $1`, artifactID).Scan(&refKey); err != nil {
 		t.Fatalf("read the reference key of %s: %v", artifactID, err)
@@ -226,7 +263,7 @@ func (g *generatedReplay) runDocument(t *testing.T, c generatedReplayCase, room 
 	rng := c.rng()
 	order := map[string]int{}
 	for index := range c.writes {
-		write := c.plan(rng, readPointTree(t, g.service, artifactID), index)
+		write := c.plan(rng, readPointTree(t, g.service, artifactID), index, g.openAsks(t, artifactID))
 		broken := g.runWrite(t, c.name, room, artifactID, refKey, index, write, order)
 		switch {
 		case slices.Contains(broken, "lost") || slices.Contains(broken, "refused"):
@@ -245,8 +282,9 @@ func (g *generatedReplay) runWrite(t *testing.T, shape, room, artifactID, refKey
 	describe := append([]string{fmt.Sprintf("write %d", index)}, write.describe...)
 	seq := g.tupleSeq(t)
 	for _, browse := range write.before {
-		done, _ := g.browse(t, artifactID, browse)
-		describe = append(describe, "before the write: "+done)
+		g.browse(t, artifactID, browse)
+		g.count(generatedBrowseKind(browse, "before a write"), true)
+		describe = append(describe, "before the write: "+browse.describe)
 	}
 	var precondition *model.EditPrecondition
 	if write.conditional {
@@ -290,6 +328,7 @@ func (g *generatedReplay) runWrite(t *testing.T, shape, room, artifactID, refKey
 			condition = nil
 		}
 		outcome, err := g.service.ApplyOps(joined, artifactID, step.ops, editCostActor, condition)
+		g.count(step.kind, err == nil)
 		if err != nil {
 			refusals = append(refusals, fmt.Sprintf("operation %d: %v", at, err))
 			readBacks = append(readBacks, nil)
@@ -299,11 +338,10 @@ func (g *generatedReplay) runWrite(t *testing.T, shape, room, artifactID, refKey
 			readBacks = append(readBacks, &replayReadBack{Applied: outcome.Applied, Unchanged: outcome.Unchanged, Written: outcome.Written, AddedAskBlocks: outcome.AddedAskBlocks})
 		}
 		for _, browse := range step.browse {
-			done, ok := g.browse(t, artifactID, browse)
-			if ok {
-				typed = append(typed, browse)
-			}
-			describe = append(describe, fmt.Sprintf("after operation %d: %s", at, done))
+			g.browse(t, artifactID, browse)
+			g.count(generatedBrowseKind(browse, "between operations"), true)
+			typed = append(typed, browse)
+			describe = append(describe, fmt.Sprintf("after operation %d: %s", at, browse.describe))
 		}
 	}
 	if joinedLiveWrite(joined, artifactID) != nil {
@@ -311,6 +349,7 @@ func (g *generatedReplay) runWrite(t *testing.T, shape, room, artifactID, refKey
 		row.OutcomeTokenJSON = generatedTokenJSON(t, replayed)
 		if changed {
 			versionTokenJSON = row.OutcomeTokenJSON
+			row.ReplayedMarkdown = replayedVersionMarkdown(t, tx, artifactID, replayed)
 			var written VersionResult
 			var err error
 			if write.summary != "" {
@@ -343,7 +382,7 @@ func (g *generatedReplay) runWrite(t *testing.T, shape, room, artifactID, refKey
 		row.VersionMade = true
 		row.VersionMarkdown, row.DocumentToken = g.versionRow(t, artifactID, number)
 		row.VersionTokenJSON = versionTokenJSON
-		g.holdDigest(t, row.DocumentToken, row.VersionTokenJSON, fmt.Sprintf("version %d's document_token", number), replayShape{name: shape}, replayEdit{name: row.Edit}, room)
+		g.holdVersionDigest(t, number, row, replayShape{name: shape}, replayEdit{name: row.Edit})
 	}
 	row.ReadBack = generatedJSON(t, readBacks)
 	if verdict {
@@ -401,6 +440,115 @@ func (g *generatedReplay) misplaced(t *testing.T, artifactID string, typed []gen
 	return false
 }
 
+// replayedVersionMarkdown is the markdown a version of the replayed state stores when it is
+// rendered whole: the state with the version's ask strip applied (storableVersionTree), rendered.
+func replayedVersionMarkdown(t *testing.T, tx pgx.Tx, artifactID string, replayed *pmdoc.Node) string {
+	t.Helper()
+	stored, err := currentStorableVersionTree(tx, artifactID, replayed)
+	if err != nil {
+		t.Fatalf("strip the replayed state of %s as its version would: %v", artifactID, err)
+	}
+	markdown, err := documentMarkdown(stored)
+	if err != nil {
+		t.Fatalf("render the replayed state of %s whole: %v", artifactID, err)
+	}
+	return markdown
+}
+
+// openAsks is the block ids of the document's asks that are open, the ones a person can answer.
+func (g *generatedReplay) openAsks(t *testing.T, artifactID string) map[string]bool {
+	t.Helper()
+	rows, err := g.database.Pool.Query(context.Background(), `
+		select block_id from asks where block_artifact_id = $1 and state = $2
+	`, artifactID, asks.StateOpen)
+	if err != nil {
+		t.Fatalf("read the open asks of %s: %v", artifactID, err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the open asks of %s: %v", artifactID, err)
+	}
+	open := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		open[id] = true
+	}
+	return open
+}
+
+// indexSeed indexes version 1 of the document from its seeded tree as the whole index pass does,
+// with the ids the seed holds, so the index holds the seed's repeated block id before the first
+// write's census repairs it.
+func (g *generatedReplay) indexSeed(t *testing.T, artifactID string, seed *pmdoc.Node) {
+	t.Helper()
+	ctx := context.Background()
+	markdown, blocks, err := documentBlocks(seed)
+	if err != nil {
+		t.Fatalf("read the blocks of the seed of %s: %v", artifactID, err)
+	}
+	tx, err := g.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the index of version 1 of %s: %v", artifactID, err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	var versionAt time.Time
+	if err := tx.QueryRow(ctx, `select created_at from artifact_versions where artifact_id = $1 and number = 1`, artifactID).Scan(&versionAt); err != nil {
+		t.Fatalf("read version 1 of %s: %v", artifactID, err)
+	}
+	if err := indexVersionWithoutTree(ctx, tx, g.service, artifactID, 1, versionAt, markdown, blocks, blockOffsetsOf(blocks)); err != nil {
+		t.Fatalf("index version 1 of %s: %v", artifactID, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the index of version 1 of %s: %v", artifactID, err)
+	}
+}
+
+// holdRepeatedIDIndexed fails the case unless the seed holds a top-level block id twice and the
+// document's index holds a row of that id before the first write.
+func (g *generatedReplay) holdRepeatedIDIndexed(t *testing.T, artifactID string, seed *pmdoc.Node) {
+	t.Helper()
+	seen := map[string]bool{}
+	repeated := ""
+	for _, block := range seed.Children {
+		if id := block.ID(); id != "" && seen[id] && repeated == "" {
+			repeated = id
+		}
+		seen[block.ID()] = true
+	}
+	if repeated == "" {
+		t.Fatalf("the seed of %s holds no repeated block id for the index to hold", artifactID)
+	}
+	var indexed bool
+	if err := g.database.Pool.QueryRow(context.Background(), `
+		select exists (select 1 from document_blocks where artifact_id = $1 and block_id = $2)
+	`, artifactID, repeated).Scan(&indexed); err != nil {
+		t.Fatalf("read the index of %s: %v", artifactID, err)
+	}
+	if !indexed {
+		t.Fatalf("the index of %s holds no row of the repeated block id %s before the first write", artifactID, repeated)
+	}
+}
+
+// count counts one step of a kind the replay ran, and whether it applied.
+func (g *generatedReplay) count(kind string, applied bool) {
+	count := g.kinds[kind]
+	count.ran++
+	if applied {
+		count.applied++
+	}
+	g.kinds[kind] = count
+}
+
+// generatedBrowseKind is the kind of a browser's or a person's step, taken when it names.
+func generatedBrowseKind(browse generatedBrowse, when string) string {
+	switch {
+	case browse.answer != "":
+		return "an answer to an ask " + when
+	case browse.paragraph != "":
+		return "a new paragraph typed " + when
+	}
+	return "typing " + when
+}
+
 func generatedTokenJSON(t *testing.T, tree *pmdoc.Node) string {
 	t.Helper()
 	encoded, err := tree.TokenJSON()
@@ -446,7 +594,9 @@ func (g *generatedReplay) replayedWrite(t *testing.T, joined context.Context, ar
 	return latest
 }
 
-func (g *generatedReplay) browse(t *testing.T, artifactID string, browse generatedBrowse) (string, bool) {
+// browse takes a browser's or a person's step, and fails the case where the step finds no open ask
+// or no top-level text run holding its phrase.
+func (g *generatedReplay) browse(t *testing.T, artifactID string, browse generatedBrowse) {
 	t.Helper()
 	ctx := context.Background()
 	if browse.answer != "" {
@@ -455,7 +605,7 @@ func (g *generatedReplay) browse(t *testing.T, artifactID string, browse generat
 			select id::text from asks where block_artifact_id = $1 and block_id = $2 and state = $3
 		`, artifactID, browse.answer, asks.StateOpen).Scan(&askID)
 		if errors.Is(err, pgx.ErrNoRows) {
-			return browse.describe + ": no open ask holds the block", false
+			t.Fatalf("%s: no open ask holds the block", browse.describe)
 		}
 		if err != nil {
 			t.Fatalf("read the ask of block %s: %v", browse.answer, err)
@@ -465,7 +615,7 @@ func (g *generatedReplay) browse(t *testing.T, artifactID string, browse generat
 		change := asks.Answered(model.AskAnswer{User: editCostBrowser.ID, Selected: []string{}, Text: &text, At: at})
 		change.Who, change.At = editCostBrowser, at
 		settleAskAs(t, g.service, artifactID, browse.answer, askID, editCostBrowser, change)
-		return browse.describe, true
+		return
 	}
 	if g.service.srv.GetDoc(artifactID) == nil {
 		readPointLoadRoom(t, g.service, artifactID)
@@ -515,9 +665,8 @@ func (g *generatedReplay) browse(t *testing.T, artifactID string, browse generat
 		t.Fatalf("the browser's edit %s: %v", browse.describe, err)
 	}
 	if !found {
-		return browse.describe + ": no top-level text run holds the phrase", false
+		t.Fatalf("%s: no top-level text run holds the phrase", browse.describe)
 	}
-	return browse.describe, true
 }
 
 func (g *generatedReplay) tupleSeq(t *testing.T) int64 {
@@ -847,7 +996,7 @@ func generatedBlockOf(live *pmdoc.Node, index int) string {
 	return fmt.Sprintf("block %d (%s)", index, live.Children[index].Type)
 }
 
-func generatedPlan(rng *rand.Rand, live *pmdoc.Node, write int) generatedWrite {
+func generatedPlan(rng *rand.Rand, live *pmdoc.Node, write int, open map[string]bool) generatedWrite {
 	word := func() string { return generatedWords[rng.IntN(len(generatedWords))] }
 	var plan generatedWrite
 	touched := map[int]bool{}
@@ -876,7 +1025,7 @@ func generatedPlan(rng *rand.Rand, live *pmdoc.Node, write int) generatedWrite {
 	if write > 0 && rng.IntN(2) == 0 {
 		var questions []string
 		for _, block := range live.Children {
-			if block.Type == "ask" && block.ID() != "" {
+			if block.Type == "ask" && open[block.ID()] {
 				questions = append(questions, block.ID())
 			}
 		}
@@ -982,6 +1131,7 @@ func generatedOperation(rng *rand.Rand, live *pmdoc.Node, write int) (generatedS
 				with += " "
 			}
 			return generatedStep{
+				kind:     "replace",
 				describe: fmt.Sprintf("replace %q in %s with %q", quote, generatedBlockOf(live, index), with),
 				ops:      []model.EditOp{{Op: "replace", Find: quote, With: with, Occurrence: &first}},
 			}, generatedHolders(live, index, quote), false
@@ -996,18 +1146,20 @@ func generatedOperation(rng *rand.Rand, live *pmdoc.Node, write int) (generatedS
 			case len(ids) > 0 && rng.IntN(2) == 0:
 				index := ids[rng.IntN(len(ids))]
 				return generatedStep{
+					kind:     "insert at the top level",
 					describe: fmt.Sprintf("insert %q after %s", markdown, generatedBlockOf(live, index)),
 					ops:      []model.EditOp{{Op: "insert", After: "block:" + live.Children[index].ID(), Markdown: markdown}},
 				}, []int{index}, true
 			case rng.IntN(2) == 0:
-				return generatedStep{describe: fmt.Sprintf("insert %q at the start", markdown), ops: []model.EditOp{{Op: "insert", Before: "start", Markdown: markdown}}}, nil, true
+				return generatedStep{kind: "insert at the top level", describe: fmt.Sprintf("insert %q at the start", markdown), ops: []model.EditOp{{Op: "insert", Before: "start", Markdown: markdown}}}, nil, true
 			}
-			return generatedStep{describe: fmt.Sprintf("insert %q at the end", markdown), ops: []model.EditOp{{Op: "insert", After: "end", Markdown: markdown}}}, nil, true
+			return generatedStep{kind: "insert at the top level", describe: fmt.Sprintf("insert %q at the end", markdown), ops: []model.EditOp{{Op: "insert", After: "end", Markdown: markdown}}}, nil, true
 		case 7:
 			markdown := fmt.Sprintf("Inside %s paragraph of write %d.\n", word(), write)
 			if len(containers) > 0 && rng.IntN(2) == 0 {
 				index := containers[rng.IntN(len(containers))]
 				return generatedStep{
+					kind:     "insert into a block",
 					describe: fmt.Sprintf("insert %q into %s", markdown, generatedBlockOf(live, index)),
 					ops:      []model.EditOp{{Op: "insert", Into: "block:" + live.Children[index].ID(), Markdown: markdown}},
 				}, []int{index}, false
@@ -1021,6 +1173,7 @@ func generatedOperation(rng *rand.Rand, live *pmdoc.Node, write int) (generatedS
 				continue
 			}
 			return generatedStep{
+				kind:     "insert into a block",
 				describe: fmt.Sprintf("insert %q after %q in an item of %s", markdown, quote, generatedBlockOf(live, items[at])),
 				ops:      []model.EditOp{{Op: "insert", After: quote, Markdown: markdown}},
 			}, generatedHolders(live, items[at], quote), false
@@ -1029,7 +1182,7 @@ func generatedOperation(rng *rand.Rand, live *pmdoc.Node, write int) (generatedS
 				continue
 			}
 			index := ids[rng.IntN(len(ids))]
-			return generatedStep{describe: "delete " + generatedBlockOf(live, index), ops: []model.EditOp{{Op: "delete", Block: live.Children[index].ID()}}}, []int{index}, true
+			return generatedStep{kind: "delete of a block", describe: "delete " + generatedBlockOf(live, index), ops: []model.EditOp{{Op: "delete", Block: live.Children[index].ID()}}}, []int{index}, true
 		case 9:
 			index := rng.IntN(len(live.Children))
 			quote, ok := generatedQuote(rng, live.Children[index])
@@ -1037,6 +1190,7 @@ func generatedOperation(rng *rand.Rand, live *pmdoc.Node, write int) (generatedS
 				continue
 			}
 			return generatedStep{
+				kind:     "delete of text",
 				describe: fmt.Sprintf("delete the text %q of %s", quote, generatedBlockOf(live, index)),
 				ops:      []model.EditOp{{Op: "delete", Find: quote, Occurrence: &first}},
 			}, generatedHolders(live, index, quote), true
@@ -1058,7 +1212,7 @@ func generatedOperation(rng *rand.Rand, live *pmdoc.Node, write int) (generatedS
 			default:
 				op.After, where = "end", "to the end"
 			}
-			return generatedStep{describe: fmt.Sprintf("move %s %s", generatedBlockOf(live, moved), where), ops: []model.EditOp{op}}, at, true
+			return generatedStep{kind: "move of a top-level block", describe: fmt.Sprintf("move %s %s", generatedBlockOf(live, moved), where), ops: []model.EditOp{op}}, at, true
 		case 12:
 			if len(itemIDs) < 2 {
 				continue
@@ -1068,18 +1222,26 @@ func generatedOperation(rng *rand.Rand, live *pmdoc.Node, write int) (generatedS
 				continue
 			}
 			return generatedStep{
+				kind:     "move of a list item",
 				describe: fmt.Sprintf("move list item %d of %s before list item %d of %s", moved, generatedBlockOf(live, items[moved]), anchor, generatedBlockOf(live, items[anchor])),
 				ops:      []model.EditOp{{Op: "move", Block: itemIDs[moved], Before: "block:" + itemIDs[anchor]}},
 			}, []int{items[moved], items[anchor]}, true
 		case 13:
-			if len(ids) == 0 {
+			var retypable []int
+			for _, index := range ids {
+				if kind := live.Children[index].Type; kind == "paragraph" || kind == "callout" {
+					retypable = append(retypable, index)
+				}
+			}
+			if len(retypable) == 0 {
 				continue
 			}
-			index := ids[rng.IntN(len(ids))]
-			kind := []string{"paragraph", "heading"}[rng.IntN(2)]
+			index := retypable[rng.IntN(len(retypable))]
+			kind := []string{"note", "warning"}[rng.IntN(2)]
 			return generatedStep{
-				describe: fmt.Sprintf("retype %s to %s", generatedBlockOf(live, index), kind),
-				ops:      []model.EditOp{{Op: "retype", Block: live.Children[index].ID(), Type: kind}},
+				kind:     "retype",
+				describe: fmt.Sprintf("retype %s to a %s callout", generatedBlockOf(live, index), kind),
+				ops:      []model.EditOp{{Op: "retype", Block: live.Children[index].ID(), Type: "callout", Attributes: map[string]any{"kind": kind, "title": "Retyped"}}},
 			}, []int{index}, true
 		case 14, 15:
 			if len(tables) == 0 {
@@ -1092,6 +1254,7 @@ func generatedOperation(rng *rand.Rand, live *pmdoc.Node, write int) (generatedS
 				at = strconv.Itoa(1 + rng.IntN(2))
 			}
 			return generatedStep{
+				kind:     op,
 				describe: fmt.Sprintf("%s %s of %s", op, at, generatedBlockOf(live, index)),
 				ops:      []model.EditOp{{Op: op, Block: live.Children[index].ID(), Index: json.RawMessage(at)}},
 			}, []int{index}, false
@@ -1134,9 +1297,16 @@ func generatedItemIDs(live *pmdoc.Node) []string {
 func generatedReplace(find, with string) generatedStep {
 	first := 0
 	return generatedStep{
+		kind:     "replace",
 		describe: fmt.Sprintf("replace %q with %q", find, with),
 		ops:      []model.EditOp{{Op: "replace", Find: find, With: with, Occurrence: &first}},
 	}
+}
+
+// generatedIndexed is the case with version 1 of its document indexed from its seed (indexSeed).
+func generatedIndexed(c generatedReplayCase) generatedReplayCase {
+	c.indexSeed = true
+	return c
 }
 
 func generatedFixed(name, markdown string, edit func(*pmdoc.Node), writes ...func(live *pmdoc.Node) generatedWrite) generatedReplayCase {
@@ -1151,7 +1321,7 @@ func generatedFixed(name, markdown string, edit func(*pmdoc.Node), writes ...fun
 			return tree, err
 		},
 		rng: func() *rand.Rand { return nil },
-		plan: func(_ *rand.Rand, live *pmdoc.Node, write int) generatedWrite {
+		plan: func(_ *rand.Rand, live *pmdoc.Node, write int, _ map[string]bool) generatedWrite {
 			return writes[write](live)
 		},
 	}
@@ -1199,12 +1369,14 @@ func generatedRegressionRows() []generatedReplayCase {
 			func(live *pmdoc.Node) generatedWrite {
 				items := generatedItemIDs(live)
 				return generatedWrite{steps: []generatedStep{{
+					kind:     "move of a list item",
 					describe: "move the third list item before the first",
 					ops:      []model.EditOp{{Op: "move", Block: items[2], Before: "block:" + items[0]}},
 				}}}
 			},
 			func(live *pmdoc.Node) generatedWrite {
 				return generatedWrite{steps: []generatedStep{{
+					kind:     "move of a top-level block",
 					describe: "move the Bravo paragraph before the Alpha paragraph",
 					ops:      []model.EditOp{{Op: "move", Block: generatedIDHolding(live, "Bravo paragraph"), Before: "block:" + generatedIDHolding(live, "Alpha paragraph")}},
 				}}}
@@ -1215,27 +1387,50 @@ func generatedRegressionRows() []generatedReplayCase {
 			replace("Alpha paragraph holds", "Alpha paragraph now holds"),
 			func(*pmdoc.Node) generatedWrite {
 				return generatedWrite{steps: []generatedStep{{
+					kind:     "insert at the top level",
 					describe: "insert a paragraph at the start",
 					ops:      []model.EditOp{{Op: "insert", Before: "start", Markdown: "Opening paragraph inserted first.\n"}},
 				}}}
 			},
 			func(live *pmdoc.Node) generatedWrite {
 				return generatedWrite{steps: []generatedStep{{
+					kind:     "insert into a block",
 					describe: "insert a list item before the first item",
 					ops:      []model.EditOp{{Op: "insert", Before: "block:" + generatedItemIDs(live)[0], Markdown: "- Zero item holds fern\n"}},
 				}}}
 			},
 		),
-		generatedFixed("repeated-block-id",
+		generatedIndexed(generatedFixed("repeated-block-id",
 			prose+"Alpha again holds basil near Alpha.\n\nBravo paragraph holds cedar near Bravo.\n\nCharlie paragraph holds dune near Charlie.\n",
 			func(tree *pmdoc.Node) { tree.Children[1].Attrs.BlockID = tree.Children[0].Attrs.BlockID },
 			replace("Bravo paragraph holds", "Bravo paragraph now holds"),
 			replace("Charlie paragraph holds", "Charlie paragraph still holds"),
 			func(live *pmdoc.Node) generatedWrite {
 				return generatedWrite{steps: []generatedStep{{
+					kind:     "move of a top-level block",
 					describe: "move the Charlie paragraph before the Bravo paragraph",
 					ops:      []model.EditOp{{Op: "move", Block: generatedIDHolding(live, "Charlie paragraph"), Before: "block:" + generatedIDHolding(live, "Bravo paragraph")}},
 				}}}
+			},
+		)),
+		generatedFixed("table-rows-and-columns",
+			prose+"| Key | Value | Note |\n| --- | --- | --- |\n| first | basil | one |\n| second | cedar | two |\n| third | dune | three |\n\nBravo paragraph holds ember near Bravo.\n", nil,
+			func(live *pmdoc.Node) generatedWrite {
+				table := live.Children[slices.IndexFunc(live.Children, func(block *pmdoc.Node) bool { return block.Type == "table" })].ID()
+				const typed = "Browser paragraph typed between the table's operations."
+				return generatedWrite{steps: []generatedStep{
+					{
+						kind:     "delete_row",
+						describe: "delete_row 1 of the table",
+						ops:      []model.EditOp{{Op: "delete_row", Block: table, Index: json.RawMessage("1")}},
+						browse:   []generatedBrowse{{describe: fmt.Sprintf("a browser types a new paragraph %q", typed), paragraph: typed}},
+					},
+					{
+						kind:     "delete_column",
+						describe: "delete_column 1 of the table",
+						ops:      []model.EditOp{{Op: "delete_column", Block: table, Index: json.RawMessage("1")}},
+					},
+				}}
 			},
 		),
 		generatedFixed("changed-then-deleted-last-paragraph",
@@ -1260,6 +1455,7 @@ func generatedSelfDeleted(live *pmdoc.Node, between []generatedBrowse) generated
 	changed := generatedReplace("Omega paragraph closes", "Omega paragraph now closes")
 	changed.browse = between
 	return generatedWrite{steps: []generatedStep{changed, {
+		kind:     "delete of a block",
 		describe: "delete the Omega paragraph",
 		ops:      []model.EditOp{{Op: "delete", Block: generatedIDHolding(live, "Omega paragraph")}},
 	}}}
