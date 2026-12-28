@@ -112,6 +112,9 @@ type issueStateCheck struct {
 }
 
 type issueStatePreparation struct {
+	// reading is true while an attempt can only read the checks of the closes. It takes no
+	// dependency lock, which every project's closes wait on, so a refusal is judged again under it.
+	reading  bool
 	deferred []docs.CloseSnapshot
 	failures map[string]int
 	deadline map[string]time.Time
@@ -126,6 +129,7 @@ type issueStateDiscovery struct {
 
 func (run *issueStateRun) write(ctx context.Context) (statusChangeAnswer, error) {
 	preparation := &issueStatePreparation{
+		reading:  run.change.status == "done",
 		failures: make(map[string]int), deadline: make(map[string]time.Time), checks: make(map[string]issueStateCheck),
 	}
 	contentions, checkAttempts := 0, 0
@@ -153,7 +157,9 @@ func (run *issueStateRun) write(ctx context.Context) (statusChangeAnswer, error)
 			}
 			continue
 		case errors.Is(err, errStaleCloseChecks):
-			preparation.checks = make(map[string]issueStateCheck)
+			preparation.checks, preparation.reading = make(map[string]issueStateCheck), true
+		case err != nil && preparation.reading:
+			preparation.reading = false
 		case err != nil:
 			return statusChangeAnswer{}, err
 		}
@@ -172,6 +178,7 @@ func (run *issueStateRun) write(ctx context.Context) (statusChangeAnswer, error)
 			}
 			preparation.checks[key] = issueStateCheck{read: read, projection: projection}
 		}
+		preparation.reading = false
 	}
 }
 
@@ -232,19 +239,16 @@ func (run *issueStateRun) plan(
 	if err != nil {
 		return nil, nil, issueStateReadError(run.key, err)
 	}
-	initialKeys, _, err := issueStateLockKeys(ctx, tx, read.steps(change))
+	dependencies, err := run.lockDependencies(ctx, tx, preparation, read.steps(change))
 	if err != nil {
 		return nil, nil, err
 	}
-	projects, err := run.lockDependencies(ctx, tx, initialKeys)
-	if err != nil {
-		return nil, nil, err
+	if len(dependencies) != 0 {
+		if read, err = readStatusChange(ctx, tx, run.key, change); err != nil {
+			return nil, nil, issueStateReadError(run.key, err)
+		}
 	}
-	stable, err := readStatusChange(ctx, tx, run.key, change)
-	if err != nil {
-		return nil, nil, issueStateReadError(run.key, err)
-	}
-	held, _, err := issueStateLockKeys(ctx, tx, stable.steps(change))
+	held, _, err := issueStateLockKeys(ctx, tx, read.steps(change))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -264,12 +268,12 @@ func (run *issueStateRun) plan(
 			return nil, nil, errIssueStatePlanMoved
 		}
 	}
-	rows, err := readIssueWriteRows(ctx, tx, keys)
+	needed, err := run.dependencyProjects(ctx, tx, preparation, again.steps(change))
 	if err != nil {
 		return nil, nil, err
 	}
-	for _, key := range keys {
-		if row, found := rows[key]; !found || !slices.Contains(projects, row.project) {
+	for _, project := range needed {
+		if _, locked := slices.BinarySearch(dependencies, project); !locked {
 			return nil, nil, errIssueStatePlanMoved
 		}
 	}
@@ -319,7 +323,8 @@ func (run *issueStateRun) plan(
 	}
 	joined := &issueWriteTransaction{
 		tx: tx, ledger: ledger, documentCtx: documentCtx, plan: writes, chains: chains,
-		projected: make(map[string][]model.Ask), reason: run.reason, reopening: make(map[string]bool),
+		projected: make(map[string][]model.Ask), named: run.key, reason: run.reason, reopening: make(map[string]bool),
+		dependencies: dependencies,
 	}
 	planned := &issueStatePlan{
 		plan: plan, joined: joined, checks: preparation.checks,
@@ -374,19 +379,40 @@ func issueStateReadError(key string, err error) error {
 	return err
 }
 
-func (run *issueStateRun) lockDependencies(ctx context.Context, tx pgx.Tx, keys []string) ([]string, error) {
+// dependencyProjects is the project of each step whose write takes the dependency locks, sorted.
+// A dry run and an attempt that reads the checks write no step.
+func (run *issueStateRun) dependencyProjects(
+	ctx context.Context, tx pgx.Tx, preparation *issueStatePreparation, steps []statusChangeStep,
+) ([]string, error) {
+	if run.change.dryRun || preparation.reading {
+		return nil, nil
+	}
+	keys := make([]string, len(steps))
+	for i, step := range steps {
+		keys[i] = step.key
+	}
 	rows, err := readIssueWriteRows(ctx, tx, keys)
 	if err != nil {
 		return nil, err
 	}
 	var projects []string
-	for _, key := range keys {
-		if row, found := rows[key]; found {
+	for _, step := range steps {
+		closes := step.statusAfter != nil && *step.statusAfter == "done"
+		if row, found := rows[step.key]; found && run.server.deps.ParentStatusRule.locksDependencies(row.project, closes, step.reparent) {
 			projects = append(projects, row.project)
 		}
 	}
 	slices.Sort(projects)
-	projects = slices.Compact(projects)
+	return slices.Compact(projects), nil
+}
+
+func (run *issueStateRun) lockDependencies(
+	ctx context.Context, tx pgx.Tx, preparation *issueStatePreparation, steps []statusChangeStep,
+) ([]string, error) {
+	projects, err := run.dependencyProjects(ctx, tx, preparation, steps)
+	if err != nil || len(projects) == 0 {
+		return nil, err
+	}
 	ordered, err := docs.ProjectsInLockOrder(ctx, tx, projects)
 	if err != nil {
 		return nil, err

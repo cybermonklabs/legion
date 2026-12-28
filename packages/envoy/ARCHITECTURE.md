@@ -68,6 +68,8 @@ The three share one module, which pins their dependency versions, and one image;
 - An issue-state PUT prepares the complete status plan, pending documents, decision withdrawals, comments and optional reason before applying the plan in one joined ledger transaction.
   The completed recovery point commits with those writes, so a retry returns the final answer without repeating the status or reason.
   Legacy status-change and PATCH callers retain their own transaction boundaries.
+  A reason belongs to the issue it was given on: the event of each other issue that the write moves names that issue in `cause`, and a reader who may not see it gets neither.
+  Every path that hands an event's payload to a reader applies that rule, the event store's public view included, which Dispatch's own redactor does not reach.
 
 - Invocation advertising is deployment configuration, not a handler feature gate.
   Static OpenAPI declares false; the served document takes the setting before encoding and validator generation.

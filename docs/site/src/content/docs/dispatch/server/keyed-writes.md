@@ -187,6 +187,7 @@ Its answer is `{issue, changed}`, with no reason-message body.
 A replay returns that completed answer and resumes only owed postcommit work; it never posts another reason.
 A PUT of the current state by its latest status setter writes nothing, including its reason, unless the options change another issue.
 Reasoned status events carry `reason`; a reasoned close retains `issue.closed` and adds an `issue.updated` snapshot with `changed: []`, not another status move.
+Beside a reason, the event of another issue that the write moves also carries `cause`, `{"kind": "status", "issue": "<the issue the request named>"}`; a reader who may not see that issue gets the event without `cause` and `reason`.
 The legacy status-change route and status-bearing PATCH retain their existing transaction and recovery behavior.
 
 A delivery a dead process left owed is made whether anyone asks again or not.

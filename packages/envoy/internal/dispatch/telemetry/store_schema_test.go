@@ -816,15 +816,32 @@ func privateRowsSeen(t *testing.T, store *telemetrytest.Store) int {
 // outbox's route. Each reaches events.bus and its typed table; legion_reader reads PB's event and
 // record in the public views and reads nothing of PV and nothing of the row of no project there;
 // and events.bus_freshness counts, for the dispatch lane, PB's rows alone, with PB's newest
-// written_at, though PV's rows were written later. Control: dispatch_events_public rewritten
-// without its visibility filter shows legion_reader PV's rows, so the private check can fail.
+// written_at, though PV's rows were written later. An event of PB's issue whose reason was given on
+// an issue of PV is left out, and one whose reason was given on an issue of PB is not. Control:
+// dispatch_events_public rewritten without its visibility filter shows legion_reader PV's rows, so
+// the private check can fail.
 func TestAPrivateProjectsRowsReachNoViewLegionReaderReads(t *testing.T) {
 	store := migratedStore(t)
 	issue := map[string]any{"changed": []string{"status"}, "status": "in_progress"}
+	reasoned := func(reason, kind, cause string) model.IssueEventPayload {
+		payload := model.IssueEventPayload{Issue: model.Issue{Key: "PB-1", Status: "done"}}
+		if reason != "" {
+			payload.Reason = &reason
+		}
+		if cause != "" {
+			payload.Cause = &model.IssueEventCause{Kind: kind, Issue: cause}
+		}
+		return payload
+	}
 	for _, publish := range []telemetrytest.Publish{
 		dispatchEvent(t, 9100, "PB", "", "project.access_changed", model.ProjectAccessEventPayload{Project: "PB", Change: model.AccessVisibilityChanged, Visibility: model.ProjectPublic}),
 		dispatchEvent(t, 9101, "PB", "PB-1", "issue.updated", issue),
 		dispatchRecord(t, 9102, "PB", "PB-1"),
+		dispatchEvent(t, 9103, "PB", "PB-1", "issue.closed", reasoned("private words", "status", "PV-1")),
+		dispatchEvent(t, 9104, "PB", "PB-1", "issue.updated", reasoned("private words", "status", "PV-1")),
+		dispatchEvent(t, 9105, "PB", "PB-1", "issue.closed", reasoned("public words", "status", "PB-2")),
+		dispatchEvent(t, 9106, "PB", "PB-1", "issue.updated", reasoned("own words", "", "")),
+		dispatchEvent(t, 9107, "PB", "PB-1", "issue.updated", reasoned("", "rank", "PV-1")),
 	} {
 		telemetrytest.Direct(t, store, publish)
 	}
@@ -857,6 +874,13 @@ func TestAPrivateProjectsRowsReachNoViewLegionReaderReads(t *testing.T) {
 	}
 	if reader := store.Query(t, telemetrytest.Reader, "SELECT count() FROM events.dispatch_events_public WHERE event_id = 9101"); reader == "0" {
 		t.Errorf("legion_reader reads no row of public project PB's event")
+	}
+	const moves = "SELECT arrayStringConcat(arraySort(groupUniqArray(toString(event_id))), ',') FROM events.%s WHERE event_id BETWEEN 9103 AND 9107"
+	if stored := store.Query(t, telemetrytest.Admin, fmt.Sprintf(moves, "dispatch_events")); stored != "9103,9104,9105,9106,9107" {
+		t.Fatalf("events.dispatch_events holds %s of the five moves of PB-1, want each", stored)
+	}
+	if seen := store.Query(t, telemetrytest.Reader, fmt.Sprintf(moves, "dispatch_events_public")); seen != "9105,9106,9107" {
+		t.Errorf("legion_reader reads events %s of PB-1, want 9105,9106,9107: 9103 and 9104 carry a reason given on private PV-1", seen)
 	}
 
 	// The freshness of the dispatch lane, as legion_reader reads it, is PB's rows alone.

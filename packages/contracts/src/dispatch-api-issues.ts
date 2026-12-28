@@ -127,7 +127,7 @@ export const issueEventChangesFields = /* @__PURE__ */ lazySchema(
     closed_by_person: z.literal(true).optional(),
     rank_revision: z.number().int().nonnegative().optional(),
     cause: z
-      .strictObject({ kind: z.literal("rank"), issue: z.string() })
+      .strictObject({ kind: z.enum(["rank", "status"]), issue: z.string() })
       .readonly()
       .optional(),
   })

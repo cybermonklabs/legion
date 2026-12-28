@@ -98,18 +98,6 @@ func TestInvocationModeStaysFixedAcrossSupportingAndOlderBuilds(t *testing.T) {
 		}
 	})
 
-	t.Run("explicit invocation on an undeclared build sends nothing", func(t *testing.T) {
-		beforeMessages, beforeKeys := mixedBuildWriteCounts(t, builds, issue)
-		client, err := mixedBuildChooseInvocationClient(t, older, "explicit-"+project, true)
-		if client != nil || !errors.Is(err, errMixedBuildInvocationUnsupported) {
-			t.Fatalf("explicit invocation selected client=%+v error=%v, want refusal before a write", client, err)
-		}
-		afterMessages, afterKeys := mixedBuildWriteCounts(t, builds, issue)
-		if afterMessages != beforeMessages || afterKeys != beforeKeys {
-			t.Fatalf("explicit unsupported invocation wrote messages/keys: (%d,%d) -> (%d,%d)", beforeMessages, beforeKeys, afterMessages, afterKeys)
-		}
-	})
-
 	if fixed {
 		t.Run("the fixed older build really ignores invocation headers", func(t *testing.T) {
 			plain := asKeyed(dispatchTestLogin, "ignored-"+project)

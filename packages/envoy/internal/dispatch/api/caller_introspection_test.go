@@ -254,22 +254,17 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 		}
 	})
 
-	t.Run("refusal-texts", func(t *testing.T) {
+	t.Run("refusals-name-the-routes", func(t *testing.T) {
 		rig := newBrokerTokenRig(t)
 		caller := newBrokerCaller(t)
-		const deployPrefix = "this request's credential is a deploys token, which may call only the routes Dispatch's deploys list names (POST /api/v1/deploys, GET /api/v1/whoami, POST /api/v2/deploys, GET /api/v2/me)"
-		const supportSuffix = " and the caller-introspection routes (GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran"
-		matches := func(message, prefix string) bool {
-			return strings.HasPrefix(message, prefix) && strings.HasSuffix(message, supportSuffix)
-		}
 		for _, row := range []struct {
-			name, code, prefix string
-			answer             ciphertoken.Introspection
-			listed             func(apiRoute) bool
+			name, code string
+			answer     ciphertoken.Introspection
+			listed     func(apiRoute) bool
 		}{
-			{"results-only", "RESULTS_ONLY_TOKEN", "this request's credential is a results token, which may call only the routes Dispatch's results list names (", resultsOnlyToken(caller.jkt, resultsTokenProject), func(route apiRoute) bool { return route.ResultsScope }},
-			{"approve-only", "APPROVE_ONLY_TOKEN", "this request's credential is an approve-only token, which may call only the routes Dispatch's approve list names (", approveOnlyAnswer(caller.jkt), func(route apiRoute) bool { return route.ApproveOnly }},
-			{"deploys-only", "DEPLOYS_ONLY_TOKEN", deployPrefix, deploysOnlyToken(caller.jkt), func(route apiRoute) bool { return route.DeploysScope }},
+			{"results-only", "RESULTS_ONLY_TOKEN", resultsOnlyToken(caller.jkt, resultsTokenProject), func(route apiRoute) bool { return route.ResultsScope }},
+			{"approve-only", "APPROVE_ONLY_TOKEN", approveOnlyAnswer(caller.jkt), func(route apiRoute) bool { return route.ApproveOnly }},
+			{"deploys-only", "DEPLOYS_ONLY_TOKEN", deploysOnlyToken(caller.jkt), func(route apiRoute) bool { return route.DeploysScope }},
 		} {
 			t.Run(row.name, func(t *testing.T) {
 				rig.broker.Says(row.name, row.answer)
@@ -286,12 +281,9 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 						t.Errorf("GET %s refusal message %q differs from GET /api/v2/issues's %q", path, got, message)
 					}
 				}
-				if !matches(message, row.prefix) {
-					t.Errorf("the live %s refusal = %q, want prefix %q and mounted support suffix %q", row.code, message, row.prefix, supportSuffix)
-				}
 				for _, route := range table {
 					name := route.Method + " " + route.Pattern
-					if row.listed(route) && !strings.Contains(message, name) {
+					if (row.listed(route) || route.CallerIntrospection) && !strings.Contains(message, name) {
 						t.Errorf("the shared %s refusal does not name listed route %s", row.code, name)
 					}
 				}
@@ -318,12 +310,8 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 				t.Fatalf("custom mounted server %s, want 403 DEPLOYS_ONLY_TOKEN", why)
 			}
 			message := gateRefusalOf(response).Error
-			if !strings.HasPrefix(message, deployPrefix) ||
-				!strings.HasSuffix(message, " and the caller-introspection routes (GET /api/v2/openapi): nothing ran") {
-				t.Fatalf("custom mounted refusal did not omit only invocation support: %q", message)
-			}
-			if matches(message, deployPrefix) {
-				t.Fatalf("the live refusal oracle accepted an omitted mounted invocation route: %q", message)
+			if strings.Contains(message, introspectionInvocation) || !strings.Contains(message, "GET /api/v2/openapi") {
+				t.Fatalf("a refusal must name the caller-introspection routes that its server mounts, and no other: %q", message)
 			}
 			response = httptest.NewRecorder()
 			mux.ServeHTTP(response, caller.presenting(t, http.MethodGet, "/api/v2/me/invocations/omitted", "deploys-only", nil))

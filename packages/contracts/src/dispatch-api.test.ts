@@ -487,7 +487,7 @@ test("issue events retain an optional status reason without adding it to issues"
   }
 });
 
-test("an issue event keeps a board move cause and rejects malformed causes", () => {
+test("an issue event keeps the cause of a board move or a state write and rejects malformed causes", () => {
   const issue = {
     key: "ACME-4",
     project: "ACME",
@@ -518,6 +518,8 @@ test("an issue event keeps a board move cause and rejects malformed causes", () 
   const payload = { ...issue, cause };
   expect<unknown>(WrittenIssueEventPayloadSchema.parse(payload)).toEqual(payload);
   expect<unknown>(WrittenIssueEventPayloadSchema.parse(issue)).toEqual(issue);
+  const moved = { ...issue, reason: "The work ended.", cause: { kind: "status", issue: "BETA-2" } };
+  expect<unknown>(WrittenIssueEventPayloadSchema.parse(moved)).toEqual(moved);
   const read = {
     title: issue.title,
     status: issue.status,

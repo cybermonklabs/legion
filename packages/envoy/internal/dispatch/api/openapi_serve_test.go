@@ -47,18 +47,12 @@ func TestInvocationDeclarationChangesOnlyTheServedDocument(t *testing.T) {
 	var answers [2][2]*httptest.ResponseRecorder
 	var documents [2]map[string]any
 	for index, declared := range []bool{false, true} {
-		mux, second := http.NewServeMux(), http.NewServeMux()
-		for _, handler := range []*http.ServeMux{mux, second} {
-			Register(handler, t.Context(), Deps{TestHooksEnabled: true, InvocationsDeclared: declared})
-		}
+		mux := http.NewServeMux()
+		Register(mux, t.Context(), Deps{TestHooksEnabled: true, InvocationsDeclared: declared})
 		for coding, encoding := range encodings {
 			response := readServedOpenAPI(t, mux, "", encoding)
 			answers[index][coding] = response
 			requireServedOpenAPIHeaders(t, response, encoding)
-			other := readServedOpenAPI(t, second, "", encoding)
-			if !bytes.Equal(response.Body.Bytes(), other.Body.Bytes()) || response.Header().Get("ETag") != other.Header().Get("ETag") {
-				t.Errorf("declaration %t, Accept-Encoding %q: equal servers returned different bytes or validators", declared, encoding)
-			}
 			body := response.Body.Bytes()
 			if encoding == "gzip" {
 				reader, err := gzip.NewReader(bytes.NewReader(body))

@@ -628,7 +628,11 @@ func (s *server) prepareKeyedBody(
 		r.Body = http.NoBody
 	}
 	if !prepared.runRefused {
-		r.Body, prepared.stopCounting = s.receiving.start(prepared.login, key.logical, r.Body, r.ContentLength)
+		at := receivingKey{login: prepared.login, key: key.logical}
+		if invocation := invocationOf(r); invocation != nil {
+			at.invocation = invocation.id
+		}
+		r.Body, prepared.stopCounting = s.receiving.start(at, r.Body, r.ContentLength)
 	}
 	r = r.WithContext(context.WithValue(r.Context(), preparedKeyedRequestKey{}, prepared))
 	if prepared.inFlight {

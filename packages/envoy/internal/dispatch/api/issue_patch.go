@@ -177,9 +177,25 @@ type issueWriteTransaction struct {
 	documentCtx context.Context
 	plan        issueWritePlan
 	projected   map[string][]model.Ask
+	named       string
 	reason      *string
 	chains      map[string][]string
 	reopening   map[string]bool
+	// dependencies is each project whose dependency lock the transaction holds, sorted.
+	dependencies []string
+}
+
+// explain gives the event of an issue that the write moves the write's reason, and names the
+// issue the reason was given on where that is another one. Without a reason it names no issue: the
+// event store's public view leaves an event out by its reason, and would show that key.
+func (joined *issueWriteTransaction) explain(payload *model.IssueEventPayload) {
+	if joined == nil || joined.reason == nil {
+		return
+	}
+	payload.Reason = joined.reason
+	if payload.Key != joined.named {
+		payload.Cause = &model.IssueEventCause{Kind: model.IssueEventCauseStatus, Issue: joined.named}
+	}
 }
 
 type issueWriteInputs struct {
@@ -452,19 +468,22 @@ func (s *server) prepareIssueWrite(
 		return issueWriteResult{}, err
 	}
 
-	dependencyWrite := waitsProvided || changesBlockers || parentProvided || priorityProvided || input.RefuseOpenForeignChildren
+	dependencyWrite := waitsProvided || changesBlockers || priorityProvided || input.RefuseOpenForeignChildren
 	ruleStatus := input.Status != nil && s.deps.ParentStatusRule.On()
 	var checkStatusRights bool
 	var project string
-	if dependencyWrite || ruleStatus || input.Rank != nil || restoreRank {
+	if dependencyWrite || parentProvided || ruleStatus || input.Rank != nil || restoreRank {
 		if err := tx.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&project); err != nil {
 			return issueWriteResult{}, err
 		}
 		checkStatusRights = ruleStatus && s.deps.ParentStatusRule.holds(project)
-		dependencyWrite = dependencyWrite || (closes && checkStatusRights)
-		if dependencyWrite && joined == nil {
-			if err := lockIssueDependencyWrite(ctx, tx, project, callerProject, targets, parentKey); err != nil {
-				return issueWriteResult{}, err
+		if dependencyWrite || s.deps.ParentStatusRule.locksDependencies(project, closes, parentProvided) {
+			if joined == nil {
+				if err := lockIssueDependencyWrite(ctx, tx, project, callerProject, targets, parentKey); err != nil {
+					return issueWriteResult{}, err
+				}
+			} else if _, locked := slices.BinarySearch(joined.dependencies, project); !locked {
+				return issueWriteResult{}, fmt.Errorf("the state write of %s writes %s without the dependency lock of %s", joined.named, key, project)
 			}
 		}
 		if restoreRank || (input.Rank != nil && !rankPlan.Equal) {
@@ -999,8 +1018,8 @@ func (s *server) prepareIssueWrite(
 		payload.WriteID = call.writeID
 		payload.AcceptancePreviousStatus = call.acceptancePreviousStatus(before, after, closing)
 		payload.ClosedByPerson = closing && call.writer.credential.IsPerson()
-		if joined != nil && statusChanged {
-			payload.Reason = joined.reason
+		if statusChanged {
+			joined.explain(&payload)
 		}
 		var movedAssignees []string
 		if slices.Contains(changedFields, "assignee") {
@@ -1095,11 +1114,7 @@ func (s *server) prepareIssueWrite(
 			}
 			appended = append(appended, childEvent)
 		}
-		var reason *string
-		if joined != nil {
-			reason = joined.reason
-		}
-		movedAbove, aboveEvents, aboveComments, err := s.queueReopenAboveEvents(ctx, tx, ledger, above, reason)
+		movedAbove, aboveEvents, aboveComments, err := s.queueReopenAboveEvents(ctx, tx, ledger, above, joined)
 		if err != nil {
 			return issueWriteResult{}, err
 		}

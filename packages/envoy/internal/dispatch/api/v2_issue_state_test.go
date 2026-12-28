@@ -12,6 +12,10 @@ import (
 	"testing"
 	"time"
 
+	gws "github.com/gorilla/websocket"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -388,6 +392,191 @@ func TestIssueStateOptionsAndPendingEditsAreAtomic(t *testing.T) {
 		(ruleRig{database: rig.database}).requireIssue(t, local, "backlog", parent)
 		(ruleRig{database: rig.database}).requireIssue(t, hidden, model.IssueStatusTriage, parent)
 	})
+}
+
+func TestIssueStateReasonReachesOnlyReadersOfTheIssueItWasGivenOn(t *testing.T) {
+	t.Parallel()
+	const reason = "The words of this reason belong to one issue."
+	for _, row := range []struct {
+		name          string
+		parent, child string
+		body          map[string]any
+		namesChild    bool
+		events        int
+	}{
+		{"a private child reopens its public parent", brokerTestProject, privateTestProject,
+			map[string]any{"state": "todo", "reason": reason}, true, 1},
+		{"a private child reopens its public parent without a reason", brokerTestProject, privateTestProject,
+			map[string]any{"state": "todo"}, true, 1},
+		{"a private parent closes its public child", privateTestProject, brokerTestProject,
+			map[string]any{"state": "done", "reason": reason, "include_children": true}, false, 2},
+		{"a public parent closes its public child", brokerTestProject, brokerTestProject,
+			map[string]any{"state": "done", "reason": reason, "include_children": true}, false, 2},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			held := clocktest.Held()
+			rig := newPrivateProjectRig(t, testServerOptions{
+				lifetime: t.Context(), clock: held, liveSocketClock: held, parentStatusRuleProjects: []string{brokerTestProject},
+			})
+			parent := rig.issue(t, row.parent, "Parent of the move", nil)
+			child := rig.issue(t, row.child, "Child of the move", map[string]any{"parent": parent})
+			named, relative, visible := parent, child, row.parent == brokerTestProject
+			if row.namesChild {
+				named, relative, visible = child, parent, row.child == brokerTestProject
+				for _, key := range []string{child, parent} {
+					requireTaken(t, "close "+key, rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"status": "done"}), http.StatusOK)
+				}
+			}
+			rig.makePrivate(t)
+			server := httptest.NewServer(rig.handler)
+			testcleanup.Add(t, server.Close)
+			header := rig.caller.presenting(t, http.MethodGet, "/ws/live", scopedToken, nil).Header
+			client := openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/live?web_build=private-read-test", header).
+				servedBy(rig.database).read()
+			subscribeEvents(t, client, "events", nil)
+			since := eventHead(t, rig.database)
+			requireIssueStateAnswer(t, rig.asPerson(t, http.MethodPut, issueStatePath(named), row.body), named, row.body["state"].(string))
+
+			moved := func(event feedEvent) bool {
+				return event.ID > since && event.IssueKey != nil && *event.IssueKey == relative &&
+					(event.Type == "issue.updated" || event.Type == "issue.closed")
+			}
+			check := func(reader string, events []feedEvent, sees bool) {
+				t.Helper()
+				sees = sees && row.body["reason"] != nil
+				if len(events) != row.events {
+					t.Errorf("%s reads %d events of the relative's move, want %d: %+v", reader, len(events), row.events, events)
+				}
+				for _, event := range events {
+					var payload model.IssueEventPayload
+					if err := json.Unmarshal(event.Payload, &payload); err != nil {
+						t.Fatal(err)
+					}
+					reasoned := payload.Reason != nil && *payload.Reason == reason
+					caused := payload.Cause != nil && *payload.Cause == model.IssueEventCause{Kind: model.IssueEventCauseStatus, Issue: named}
+					if reasoned != sees || caused != sees || !sees && strings.Contains(string(event.Payload), named) {
+						t.Errorf("%s reads %s with the reason %t and its issue %t, want both %t: %s", reader, event.Type, reasoned, caused, sees, event.Payload)
+					}
+				}
+			}
+			var live []feedEvent
+			for len(live) < row.events {
+				if _, event := nextEvent(t, client, "events"); moved(event) {
+					live = append(live, event)
+				}
+			}
+			check("the live socket", live, visible)
+			for _, version := range []string{"v1", "v2"} {
+				path := "/api/" + version + "/issues/" + relative + "/events"
+				read := func(response *httptest.ResponseRecorder) []feedEvent {
+					t.Helper()
+					requireTaken(t, "the relative's events", response, http.StatusOK)
+					var rows []feedEvent
+					if version == "v1" {
+						rows = decodeBody[[]feedEvent](t, response)
+					} else {
+						rows = decodeBody[struct{ Items []feedEvent }](t, response).Items
+					}
+					return slices.DeleteFunc(rows, func(event feedEvent) bool { return !moved(event) })
+				}
+				check("a reader of both issues on "+version, read(rig.asPerson(t, http.MethodGet, path, nil)), true)
+				check("a reader of the relative on "+version, read(rig.send(t, scopedToken, http.MethodGet, path, nil)), visible)
+			}
+		})
+	}
+}
+
+func TestIssueStateWaitsForTheDependencyLockOnlyToUnlinkOrCloseUnderTheRule(t *testing.T) {
+	t.Parallel()
+	const free = "FREE"
+	rig := newRuleRig(t, true)
+	createTestProject(t, rig.handler, free)
+	closed := rig.file(t, "Closed parent", "in_progress", "")
+	reopened := rig.file(t, "Closed child", "todo", closed)
+	requireTaken(t, "close the tree", rig.send(t, statusChangeOf(closed, map[string]any{"status": "done", "include_children": true})), http.StatusOK)
+	unlinking := func() string {
+		parent := rig.fileIn(t, free, "Parent that lets its child go", "in_progress", "")
+		rig.fileIn(t, free, "Child let go", "todo", parent)
+		return parent
+	}
+	type write struct {
+		name, issue string
+		body        map[string]any
+	}
+	unlink := map[string]any{"state": "done", "unlink_children": true}
+	apart := []write{
+		{"a move", rig.file(t, "Moved", "todo", ""), map[string]any{"state": "in_progress"}},
+		{"a reopen with its parent", reopened, map[string]any{"state": "todo"}},
+		{"a close outside the rule", rig.fileIn(t, free, "Closed freely", "todo", ""), map[string]any{"state": "done"}},
+		{"a dry run of a close under the rule", rig.file(t, "Close tried", "todo", ""), map[string]any{"state": "done", "dry_run": true}},
+		{"a dry run of an unlink", unlinking(), map[string]any{"state": "done", "unlink_children": true, "dry_run": true}},
+	}
+	waiting := []write{
+		{"a close under the rule", rig.file(t, "Closed under the rule", "todo", ""), map[string]any{"state": "done"}},
+		{"an unlink", unlinking(), unlink},
+	}
+	hold := func() pgx.Tx {
+		t.Helper()
+		tx, err := rig.database.Pool.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		testcleanup.Add(t, func() { _ = tx.Rollback(context.Background()) })
+		if err := lockDeploymentIssueDependencies(t.Context(), tx); err != nil {
+			t.Fatal(err)
+		}
+		return tx
+	}
+	send := func(put write) <-chan *httptest.ResponseRecorder {
+		answered := make(chan *httptest.ResponseRecorder, 1)
+		go func() {
+			answered <- dispatchRequest(t, rig.handler, http.MethodPut, issueStatePath(put.issue), put.body, "alice")
+		}()
+		return answered
+	}
+	held := hold()
+	for _, put := range apart {
+		requireTaken(t, put.name, awaitAnswer(t, send(put), put.name+" beside another write's dependency lock"), http.StatusOK)
+	}
+	if err := held.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for _, put := range waiting {
+		held := hold()
+		answered := send(put)
+		awaitLockWaiters(t, rig.database, 1)
+		if err := held.Rollback(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		requireTaken(t, put.name, awaitAnswer(t, answered, put.name), http.StatusOK)
+	}
+}
+
+func TestIssueStateCloseTakesTheDeploymentLockOnce(t *testing.T) {
+	t.Parallel()
+	statements := &statementCounter{}
+	handler, database, deps := newTestServer(t, testServerOptions{
+		documentClock: clocktest.Held(), parentStatusRuleProjects: []string{ruleProject}, tracer: statements,
+	})
+	createTestProject(t, handler, ruleProject)
+	rig := ruleRig{handler: handler, database: database, deps: deps}
+	blocked := rig.file(t, "Parent of open work", "in_progress", "")
+	rig.file(t, "Open work", "todo", blocked)
+	for _, put := range []struct {
+		name, issue string
+		status      int
+	}{
+		{"a close", rig.file(t, "Finished work", "in_progress", ""), http.StatusOK},
+		{"a close that an open child refuses", blocked, http.StatusConflict},
+	} {
+		since := statements.mark()
+		requireTaken(t, put.name, dispatchRequest(t, handler, http.MethodPut, issueStatePath(put.issue),
+			map[string]any{"state": "done"}, "alice"), put.status)
+		if taken := statements.containing(since, "dispatch-issue-dependencies-deployment"); taken != 1 {
+			t.Errorf("%s took the lock that closes of every project wait on %d times, want once", put.name, taken)
+		}
+	}
 }
 
 func changedKeys(changed []statusChangeEntry) []string {

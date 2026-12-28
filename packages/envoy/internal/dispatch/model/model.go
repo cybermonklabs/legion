@@ -2537,6 +2537,11 @@ type IssueEventPayload struct {
 // equal neighbours appended on an issue of their run.
 const IssueEventCauseRank = "rank"
 
+// IssueEventCauseStatus is the kind of the cause of an event of an issue that a state write of
+// another issue moved. The event's Reason was given on that other issue, so a reader who may not
+// see it gets neither.
+const IssueEventCauseStatus = "status"
+
 // IssueEventCause is IssueEventPayload.Cause: the kind of write that changed the issue, and the
 // issue that write was of.
 type IssueEventCause struct {

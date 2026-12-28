@@ -50,6 +50,12 @@ func (rule ParentStatusRule) holds(project string) bool {
 	return listed
 }
 
+// locksDependencies reports whether a write of an issue of project takes the dependency locks for
+// its status or its parent.
+func (rule ParentStatusRule) locksDependencies(project string, closes, reparents bool) bool {
+	return reparents || closes && rule.holds(project)
+}
+
 func NewParentStatusRule(ctx context.Context, q store.Queryer, projects []string) (ParentStatusRule, error) {
 	if len(projects) == 0 {
 		return ParentStatusRule{}, nil
@@ -643,7 +649,7 @@ func (above reopenAbove) restoredEvents() []*model.Event {
 }
 
 func (s *server) queueReopenAboveEvents(
-	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, above reopenAbove, reason *string,
+	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, above reopenAbove, joined *issueWriteTransaction,
 ) (reopenedIssues, []*model.Event, map[string]string, error) {
 	var appended []*model.Event
 	moved := make(reopenedIssues, 0, len(above.moves))
@@ -658,7 +664,7 @@ func (s *server) queueReopenAboveEvents(
 		if err != nil {
 			return nil, nil, nil, err
 		}
-		payload.Reason = reason
+		joined.explain(&payload)
 		updated, err := s.queueIssueChangeEvent(ledger, "issue.updated", parentStatusRuleActor, payload, events.IssueLoginsOf(key))
 		if err != nil {
 			return nil, nil, nil, err

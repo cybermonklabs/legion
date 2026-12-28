@@ -190,7 +190,7 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 func receivingRequestKey(t *testing.T, served *server, prefix string) string {
 	t.Helper()
 	key := prefix + uuid.NewString()
-	body, stop := served.receiving.start(model.CanonicalLogin("alice"), key, io.NopCloser(strings.NewReader("arriving")), int64(len("arriving")))
+	body, stop := served.receiving.start(receivingKey{login: model.CanonicalLogin("alice"), key: key}, io.NopCloser(strings.NewReader("arriving")), int64(len("arriving")))
 	testcleanup.Add(t, stop)
 	if _, err := io.CopyN(io.Discard, body, 3); err != nil {
 		t.Fatalf("read the keyed body: %v", err)

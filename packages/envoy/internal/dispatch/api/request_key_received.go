@@ -17,15 +17,16 @@ type receivingBodies struct {
 	bodies map[receivingKey][]*receivingBody
 }
 
-type receivingKey struct{ login, key string }
+// receivingKey is one body's key: a step's key is its own within its invocation, and a plain key
+// has no invocation.
+type receivingKey struct{ login, invocation, key string }
 
 type receivingBody struct {
 	read   atomic.Int64
 	length int64
 }
 
-func (b *receivingBodies) start(login, key string, body io.ReadCloser, length int64) (counted io.ReadCloser, stop func()) {
-	at := receivingKey{login: login, key: key}
+func (b *receivingBodies) start(at receivingKey, body io.ReadCloser, length int64) (counted io.ReadCloser, stop func()) {
 	receiving := &receivingBody{length: length}
 	b.mu.Lock()
 	if b.bodies == nil {
@@ -46,10 +47,10 @@ func (b *receivingBodies) start(login, key string, body io.ReadCloser, length in
 	return countedBody{ReadCloser: body, into: receiving, stop: stop}, stop
 }
 
-func (b *receivingBodies) received(login, key string) (read, length int64, ok bool) {
+func (b *receivingBodies) received(at receivingKey) (read, length int64, ok bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	bodies := b.bodies[receivingKey{login: login, key: key}]
+	bodies := b.bodies[at]
 	if len(bodies) == 0 {
 		return 0, 0, false
 	}
@@ -99,7 +100,7 @@ func (s *server) getRequestKeyReceived(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "private, no-store")
-	read, length, ok := s.receiving.received(requestKeyLogin(actor, human), key)
+	read, length, ok := s.receiving.received(receivingKey{login: requestKeyLogin(actor, human), key: key})
 	if !ok {
 		writeError(w, r, apicode.KeyNotReceiving, "this Dispatch process is reading no body of yours under that key")
 		return
