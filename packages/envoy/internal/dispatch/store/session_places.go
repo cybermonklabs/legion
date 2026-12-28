@@ -110,7 +110,7 @@ func (s *Store) PlaceSessions(ctx context.Context, sessions []string, around aro
 		case page > 1:
 			page /= 2
 		case !tries.again(err):
-			return unfinishedRow("agent_sessions", fmt.Sprintf("%q", waiting[0].Session), ran, err)
+			return unfinishedRow("agent_sessions", fmt.Sprintf("%q", waiting[0].Session), 0, ran, err)
 		}
 		if err := s.clk().Sleep(ctx, keyFillPause); err != nil {
 			return err
