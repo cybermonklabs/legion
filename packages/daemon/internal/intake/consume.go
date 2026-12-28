@@ -202,7 +202,11 @@ func OpenConsumers(ctx context.Context, js jetstream.JetStream, pool store.TxPoo
 	}
 	now := spec.Clock.Now()
 	for i := range consumers.lanes {
-		consumers.lanes[i].progress.opened = now
+		progress := consumers.lanes[i].progress
+		if err := readRemadeFailures(ctx, pool, spec.Project, progress.name, remade); err != nil {
+			return nil, err
+		}
+		progress.opened = now
 	}
 	deletePreviousConsumers(ctx, stream, spec)
 	opened = true
@@ -286,12 +290,9 @@ func (c *Consumers) infoAtOpen(ctx context.Context, name string) (*jetstream.Con
 
 func (c *Consumers) moveRankFailures(ctx context.Context, row natsgrant.DaemonConsumer) error {
 	pattern := "^" + strings.ReplaceAll(regexp.QuoteMeta(row.Filter), `\*`, `[^.]+`) + "$"
-	if err := store.Transact(ctx, c.pool, func(ctx context.Context, tx pgx.Tx) error {
+	return store.Transact(ctx, c.pool, func(ctx context.Context, tx pgx.Tx) error {
 		return record.NewStore().MoveOpenIntakeFailures(ctx, tx, c.spec.Project, row.StartsAfter, row.Name, pattern, c.created)
-	}); err != nil {
-		return err
-	}
-	return readRemadeFailures(ctx, c.pool, c.spec.Project, row.Name, c.remade)
+	})
 }
 
 func (c *Consumers) replaceLane(name string, consumer jetstream.Consumer) {
@@ -758,8 +759,8 @@ func (c *Consumers) busyLanePosition(ctx context.Context, position DispatchConsu
 	case err != nil:
 		c.spec.Logger.Warn("intake: a scoped Dispatch consumer's first open message could not be read, so its position is its ack floor, which can hold the roots longer",
 			"consumer", info.Name, "error", err)
-	case first != nil:
-		position.AckFloorStream = int64(first.Sequence) - 1
+	case first != 0:
+		position.AckFloorStream = int64(first) - 1
 	}
 	return position, nil
 }
@@ -793,7 +794,7 @@ func (c *Consumers) GitHubCaughtUp(ctx context.Context, through int64) (GitHubCa
 	if err != nil {
 		return GitHubCatchUp{Waiting: waiting}, fmt.Errorf("read the GitHub consumer's first message after its ack floor: %w", err)
 	}
-	return GitHubCatchUp{CaughtUp: first == nil || int64(first.Sequence) > through, Waiting: waiting}, nil
+	return GitHubCatchUp{CaughtUp: first == 0 || int64(first) > through, Waiting: waiting}, nil
 }
 
 func (c *Consumers) consumerPosition(ctx context.Context, name, label string) (position DispatchConsumerPosition, waiting uint64, info *jetstream.ConsumerInfo, unconfirmed, err error) {
@@ -815,7 +816,7 @@ func (c *Consumers) consumerPosition(ctx context.Context, name, label string) (p
 		}
 		return position, waiting, info, err, nil
 	}
-	position.Idle = stored == nil
+	position.Idle = stored == 0
 	return position, waiting, info, nil, nil
 }
 
@@ -1015,14 +1016,14 @@ func filterTakes(filter, subject string) bool {
 	}
 }
 
-func (c *Consumers) firstStoredAfter(ctx context.Context, info *jetstream.ConsumerInfo, after uint64) (*jetstream.RawStreamMsg, error) {
+func (c *Consumers) firstStoredAfter(ctx context.Context, info *jetstream.ConsumerInfo, after uint64) (uint64, error) {
 	if c.spec.Scoped {
 		return c.scopedReads.firstStoredAfter(ctx, c.js, info, after)
 	}
 	filters := consumerFilters(info)
 	var (
 		mu     sync.Mutex
-		first  *jetstream.RawStreamMsg
+		first  uint64
 		failed error
 	)
 	stream := c.stream
@@ -1042,10 +1043,10 @@ func (c *Consumers) firstStoredAfter(ctx context.Context, info *jetstream.Consum
 				if failed == nil {
 					failed = err
 				}
-			case first == nil || message.Sequence < first.Sequence:
-				first = message
+			case first == 0 || message.Sequence < first:
+				first = message.Sequence
 			}
-			if first != nil && first.Sequence == after+1 {
+			if first == after+1 {
 				return errFirstStoredFound
 			}
 			return nil
@@ -1053,10 +1054,10 @@ func (c *Consumers) firstStoredAfter(ctx context.Context, info *jetstream.Consum
 	}
 	_ = group.Wait()
 	switch {
-	case first != nil && first.Sequence == after+1:
+	case first == after+1:
 		return first, nil
 	case failed != nil:
-		return nil, failed
+		return 0, failed
 	}
 	return first, nil
 }
@@ -1100,11 +1101,13 @@ func (c *Consumers) consumeConsumer(ctx context.Context, consumer jetstream.Cons
 		repositories, wanted := c.deliveryScope(subject)
 		run := consumerRun{spec: c.spec, repositories: repositories, links: c.links, pool: c.pool, maxAge: c.maxAge, created: c.created, names: names,
 			remade: c.remade, refused: refused, applied: applied}
-		handle := consumeMessage
-		if !inFilter || !wanted {
-			handle = skipMessage
+		handled := false
+		if inFilter && wanted {
+			handled = consumeMessage(ctx, message, metadata, run, handlers)
+		} else {
+			handled = run.acknowledgeUnapplied(ctx, message, metadata, decodedMessage{})
 		}
-		if handle(ctx, message, metadata, run, handlers) {
+		if handled {
 			progress.settle(metadata, c.spec.Clock.Now())
 		}
 	}, jetstream.PullMaxMessages(consumerFetchBatch))
@@ -1251,18 +1254,6 @@ func (l *lagWatch) observe(message jetstream.Msg, metadata *jetstream.MsgMetadat
 		"subject", message.Subject(), "stream_seq", metadata.Sequence.Stream, "published_at", metadata.Timestamp.UTC().Format(time.RFC3339))
 }
 
-func skipMessage(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, run consumerRun, _ []Handler) bool {
-	mayHaveFailed := run.mayHaveFailed(metadata)
-	work, cancel := context.WithTimeout(pg.Worker(ctx, pg.ClassSupervise), run.spec.HandlerLimit)
-	defer cancel()
-	if err := run.position(metadata, mayHaveFailed).clearFailure(work, run.pool); err != nil {
-		nakResolve(run.spec, message, metadata, "",
-			nakOutcome("delete the open failure of a message the intake no longer follows", "nak a message the intake no longer follows", err))
-		return false
-	}
-	return acknowledged(ctx, message, metadata, run, mayHaveFailed, true)
-}
-
 func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, run consumerRun, handlers []Handler) bool {
 	spec := run.spec
 	decoded, err := decodeDelivery(message.Subject(), message.Headers(), message.Data(), spec.Project, run.repositories, run.links, spec.RankWatch)
@@ -1294,11 +1285,10 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 			logMessage(spec.Logger, slog.LevelInfo, "an issue event named in the old form", message, "legacy_count", count)
 		}
 	}
-	mayHaveFailed := run.mayHaveFailed(metadata)
-
 	if decoded.Fact == nil {
-		return acknowledged(ctx, message, metadata, run, mayHaveFailed, false)
+		return run.acknowledgeUnapplied(ctx, message, metadata, decoded)
 	}
+	mayHaveFailed := run.mayHaveFailed(metadata)
 	if metadata != nil && metadata.NumDelivered >= 2 {
 		if decided, handled := run.noteRedelivery(ctx, message, metadata, decoded); decided {
 			return handled
@@ -1316,7 +1306,7 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 	if run.appliedCopy(work, metadata, position, decoded) {
 		stop()
 		logDuplicate(log, decoded, consumerOf(metadata), deliveredCount(metadata))
-		return acknowledged(ctx, message, metadata, run, mayHaveFailed, true)
+		return acknowledged(message, metadata, run, mayHaveFailed)
 	}
 	started := time.Now()
 	outcome := handleMessage(run.streamMessage(work, message, metadata), log, position, spec, run.pool, decoded, handlers)
@@ -1343,27 +1333,22 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 		return run.failed(ctx, message, metadata, decoded, outcome)
 	case outcomeApplied:
 		run.remember(metadata, decoded)
-		return acknowledged(ctx, message, metadata, run, mayHaveFailed, true)
-	case outcomeNotStored:
-		return acknowledged(ctx, message, metadata, run, mayHaveFailed, true)
+		return acknowledged(message, metadata, run, mayHaveFailed)
 	case outcomeDuplicate:
 		run.remember(metadata, decoded)
 		logDuplicate(log, decoded, consumerOf(metadata), deliveredCount(metadata))
-		return acknowledged(ctx, message, metadata, run, mayHaveFailed, true)
+		return acknowledged(message, metadata, run, mayHaveFailed)
 	default:
-		return acknowledged(ctx, message, metadata, run, mayHaveFailed, false)
+		return run.acknowledgeUnapplied(ctx, message, metadata, decoded)
 	}
 }
 
-func acknowledged(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, run consumerRun, mayHaveFailed, deleted bool) bool {
+func acknowledged(message jetstream.Msg, metadata *jetstream.MsgMetadata, run consumerRun, mayHaveFailed bool) bool {
 	if !ackMessage(run.spec.Logger, message, metadata) {
 		return false
 	}
-	switch {
-	case mayHaveFailed && deleted:
+	if mayHaveFailed {
 		run.remade.forget(logicalConsumer(metadata), metadata.Sequence.Stream)
-	case mayHaveFailed:
-		run.cleared(ctx, metadata)
 	}
 	return true
 }
@@ -1377,7 +1362,6 @@ const (
 
 	outcomeDuplicate
 
-	outcomeNotStored
 	outcomeNak
 )
 
@@ -1393,8 +1377,6 @@ func ackOutcome() messageOutcome { return messageOutcome{kind: outcomeAcked} }
 func appliedOutcome() messageOutcome { return messageOutcome{kind: outcomeApplied} }
 
 func duplicateOutcome() messageOutcome { return messageOutcome{kind: outcomeDuplicate} }
-
-func notStoredOutcome() messageOutcome { return messageOutcome{kind: outcomeNotStored} }
 
 func nakOutcome(what, nakWhat string, err error) messageOutcome {
 	return messageOutcome{kind: outcomeNak, what: what, nakWhat: nakWhat, err: err}
@@ -1470,7 +1452,7 @@ func handleMessage(work context.Context, log messageLog, position *streamPositio
 func readDispatchFact(work context.Context, log messageLog, position *streamPosition, spec ConsumerSpec, pool store.TxPool, decoded decodedMessage) (decodedMessage, messageOutcome, bool) {
 	id, ok := dispatchEventNumber(decoded.EnvelopeID)
 	if !ok {
-		outcome := dropNotStored(work, log, position, pool, decoded,
+		outcome := dropNotStored(log, decoded,
 			"reason", "its event_id is not dispatch-<n> with n a Dispatch event id, so it names no event Dispatch stores, and it was not read")
 		return decoded, outcome, true
 	}
@@ -1505,7 +1487,7 @@ func readDispatchFact(work context.Context, log messageLog, position *streamPosi
 		if projectUpdate {
 			answer = fmt.Sprintf("global log first event has an id higher than %d", id)
 		}
-		return decoded, dropNotStored(work, log, position, pool, decoded, "dispatch_answer", answer), true
+		return decoded, dropNotStored(log, decoded, "dispatch_answer", answer), true
 	}
 	var stored dispatchDecoded
 	switch decoded.Fact.(type) {
@@ -1534,13 +1516,10 @@ func readDispatchFact(work context.Context, log messageLog, position *streamPosi
 	return decoded, messageOutcome{}, false
 }
 
-func dropNotStored(work context.Context, log messageLog, position *streamPosition, pool store.TxPool, decoded decodedMessage, attributes ...any) messageOutcome {
-	if err := position.clearFailure(work, pool); err != nil {
-		return nakOutcome("delete the open failure of a Dispatch fact Dispatch does not store", "nak the Dispatch fact Dispatch does not store", err)
-	}
+func dropNotStored(log messageLog, decoded decodedMessage, attributes ...any) messageOutcome {
 	log(slog.LevelWarn, DispatchEventNotStoredLine,
 		append([]any{"event_id", decoded.EnvelopeID, "issue", decoded.IssueKey, "project", decoded.ProjectKey, "seq", decoded.ClaimedSeq}, attributes...)...)
-	return notStoredOutcome()
+	return ackOutcome()
 }
 
 func dispatchEventNumber(eventID string) (int64, bool) {

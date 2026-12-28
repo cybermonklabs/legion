@@ -22,8 +22,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-func TestPollHoldReleaseReleasesASecondHoldTheSamePositionReaches(t *testing.T) {
-	t.Parallel()
+func holdPollRig(t *testing.T, reader *failingPositionReader) (w *workflowRuntime, hold func(seq int64)) {
+	t.Helper()
 	pool := isolatedOutboxPool(t)
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
@@ -37,7 +37,7 @@ func TestPollHoldReleaseReleasesASecondHoldTheSamePositionReaches(t *testing.T) 
 	}); err != nil {
 		t.Fatalf("seed root: %v", err)
 	}
-	hold := func(seq int64) {
+	hold = func(seq int64) {
 		t.Helper()
 		reconcileAdmission(t, pool, admission, []dispatch.IssueSummary{
 			{Key: "LEGION-EDGE", ResolvedRepo: "sjawhar/legion", Title: "edge", Status: "todo", Rank: "A", HandedOver: true, LastSeq: seq},
@@ -46,11 +46,18 @@ func TestPollHoldReleaseReleasesASecondHoldTheSamePositionReaches(t *testing.T) 
 			t.Fatalf("Held() = false after a listing at sequence %d behind the stream, want it held", seq)
 		}
 	}
-	reader := &failingPositionReader{position: intake.DispatchConsumerPosition{AckFloorStream: 5, Idle: true}}
-	w := &workflowRuntime{
+	w = &workflowRuntime{
 		pool: pool, admission: admission, handlers: []intake.Handler{engine, admission},
 		dispatchProject: "CAPTURE", bootID: "test-boot", log: log, holdPollInterval: 10 * time.Millisecond,
 	}
+	return w, hold
+}
+
+func TestPollHoldReleaseReleasesASecondHoldTheSamePositionReaches(t *testing.T) {
+	t.Parallel()
+	reader := &failingPositionReader{position: intake.DispatchConsumerPosition{AckFloorStream: 5, Idle: true}}
+	w, hold := holdPollRig(t, reader)
+	pool, admission := w.pool, w.admission
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan struct{})
@@ -70,6 +77,37 @@ func TestPollHoldReleaseReleasesASecondHoldTheSamePositionReaches(t *testing.T) 
 	hold(3)
 	release()
 	testwait.Eventually(t, "the second hold released by the same position", func() bool { return !admission.Held() })
+	cancel()
+	testwait.Receive(t, "the hold-release poll to return after its cancel", done)
+}
+
+func TestPollHoldReleaseKeepsAHoldThatBeganDuringAnIdleRead(t *testing.T) {
+	t.Parallel()
+	reader := &failingPositionReader{position: intake.DispatchConsumerPosition{AckFloorStream: 4, Idle: true}}
+	w, hold := holdPollRig(t, reader)
+	reads := func() int {
+		reader.mu.Lock()
+		defer reader.mu.Unlock()
+		return reader.calls
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	hold(2)
+	first := reader.park()
+	go func() { w.pollHoldReleaseWith(ctx, reader); close(done) }()
+	testwait.Eventually(t, "the first read begun", func() bool { return reads() == 1 })
+	hold(3)
+	second := reader.park()
+	first()
+	testwait.Eventually(t, "the second read begun", func() bool {
+		if !w.admission.Held() {
+			t.Fatal("a read that found the consumer idle released a hold that began after it")
+		}
+		return reads() == 2
+	})
+	second()
+	testwait.Eventually(t, "the hold released by a read that began after it", func() bool { return !w.admission.Held() })
 	cancel()
 	testwait.Receive(t, "the hold-release poll to return after its cancel", done)
 }
