@@ -42,18 +42,12 @@ func (running *runningSubscription) stop() {
 	select {
 	case <-running.done:
 	case <-running.agentExit.ctx.Done():
-		select {
-		case <-running.done:
-		default:
-			running.agentExit.abandonedSubscriptions.Add(1)
-		}
 	}
 }
 
 type natsExitWait struct {
-	ctx                    context.Context
-	expire                 context.CancelFunc
-	abandonedSubscriptions atomic.Int64
+	ctx    context.Context
+	expire context.CancelFunc
 }
 
 func (exit *natsExitWait) arm(deadline time.Time) {

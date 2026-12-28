@@ -495,8 +495,8 @@ func TestShutdownEndsPendingLateStopWork(t *testing.T) {
 				waited := make(chan struct{})
 				go func() {
 					defer close(waited)
+					served.stopAdmission()
 					served.waitBackground()
-					served.closeAfterDrain()
 				}()
 				synctest.Wait()
 				select {

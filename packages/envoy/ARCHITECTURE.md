@@ -128,11 +128,13 @@ The three share one module, which pins their dependency versions, and one image;
   The row reads one outcome, the highest of those that happened, in this order: a recovered panic's 500, a write-deadline cut, the boundary's abort of a panic after commitment, a client close, a plain abort (`http.ErrAbortHandler` or a failed write).
   `docs/site/src/content/docs/dispatch/server/access-log.md` gives each bound and describes the deadline and panic fields.
 
-- The API package starts no bare goroutine: each runs on a counted owner (`duty.Work`, or a `duty.Group`, which counts its own), and shutdown joins them before the pools close.
-  Agent subscriptions and agent interrupts wait on the agent stream's NATS connection, which nothing in this process can cut, so shutdown waits for them until the exit deadline and then passes them with a WARN that names them.
-  Detached work, socket handlers, GitHub snippet fetches, read workers and agent interrupts are closed only once HTTP has drained, since a request may start them until then.
-  A socket's handler and the credential checks it runs are joined there because net/http stops tracking a connection at its upgrade, so HTTP's drain does not wait for it.
-  The exit deadline cancels each shared snippet fetch from its start, also one a request still waits on while HTTP drains, and a cancelled fetch releases its cross-process claim on a short bound of its own.
+- The API package starts no bare goroutine: each runs on a count the server owns (`duty.Work`), or on a count that a function owns and joins before it returns (a local `duty.Work` or a `duty.Group`) where shutdown waits for that function.
+  The server keeps one list of the kinds it counts, which shutdown's one stop, its one join and its silence WARN all read.
+  Shutdown stops admission on every kind at once when HTTP has drained or its drain bound has passed, whichever comes first, since a request may start work until then, and one still in flight at that bound is the one being cut.
+  The one join then waits for every kind, and the pools close after it returns.
+  Agent subscriptions and agent interrupts wait on the agent stream's NATS connection, which nothing in this process can cut, so the join waits for them until the exit deadline and then passes them with one WARN that names each with its count; it waits for every other kind with no bound.
+  A socket's handler enters its count before the upgrade and leaves it once its credential checks have ended, because net/http stops tracking a connection at its upgrade, so HTTP's drain does not wait for it.
+  The exit deadline cancels each shared snippet fetch from its start, also one a request still waits on while HTTP drains, and the join waits for it as for the others; a cancelled fetch releases its cross-process claim on a short bound of its own, and no later read takes its error as an answer.
   Shutdown runs its joins beside its database-silence probe: if the database stops answering first, one WARN names each join that started and has not returned, a held boot repair, fill or intake by its own name, and each kind of the API's work still running with its count.
   The process then exits without closing the pool, and without waiting again for the intakes that shutdown took over.
   No test refuses a bare `go` statement in the package, so a reviewer checks each new goroutine for its owner.

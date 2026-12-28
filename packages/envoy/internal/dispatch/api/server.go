@@ -1129,14 +1129,8 @@ type RouteMux interface {
 // server is shutting down (server.lifetime says what else it ends).
 // With Deps.TestHooksEnabled and a Store, the server also holds the test hooks' listening
 // connection (test_hooks_fanout.go), started here, also on lifetime. The returned Background's
-// Wait blocks until every agent listener, every keyed write's handler, every delivery a handler
-// detached from its request (a broadcast's recipients) and the comment lists' warm-up
-// (WarmCommentLists) have settled, and until the hub, every live socket (and every subscription
-// it ran), the relay and the test hooks' listener have ended. Call Wait only after lifetime has
-// been cancelled and every agent listener has been closed, and both before the database pool
-// closes.
-// ArmExit sets the deadline for agent subscriptions, agent interrupts and queued publishes before
-// the server drains HTTP. Wait still joins the database work that prepares and settles delivery.
+// Stop and Wait are shutdown's one stop and one join of the work the server counts (Background
+// says when shutdown calls each).
 //
 // Register panics when lifetime is nil: the hub, the relay and the test hooks' listener would run
 // on no context that ever ends, so they would outlive the process's shutdown, or the test that
@@ -1150,7 +1144,7 @@ func Register(mux RouteMux, lifetime context.Context, deps Deps) Background {
 func (s *server) background() Background {
 	return Background{
 		Wait:                      s.waitBackground,
-		CloseAfterDrain:           s.closeAfterDrain,
+		Stop:                      s.stopAdmission,
 		Running:                   s.running,
 		ListenAgent:               s.listenAgentAtItsDirectory,
 		ArmExit:                   s.natsExit.arm,
@@ -1173,23 +1167,25 @@ func (s *server) background() Background {
 // Background is the work a registered server does beside answering its requests, for the process
 // that serves it to drive.
 type Background struct {
-	// Wait is the wait Register describes, for shutdown.
+	// Wait is shutdown's one join of every kind of work the server counts (Running names them).
+	// It waits for the agent subscriptions and the agent interrupts, which wait on the agent
+	// stream's NATS connection, until the exit deadline (ArmExit), and there logs one WARN that
+	// names each of those two kinds still running with its count. It waits for every other kind
+	// with no bound. Shutdown calls it after Stop, and closes the database pools once it returns.
 	Wait func()
-	// CloseAfterDrain refuses detached work, socket handlers, GitHub snippet fetches, read workers
-	// and agent interrupts from then on and waits for those still running, the agent interrupts
-	// only until the exit deadline (ArmExit), past which it logs a WARN that counts them. A socket's
-	// handler, which net/http stops tracking at its upgrade, is waited for with the credential
-	// checks it runs. Shutdown calls it once HTTP has drained, so no request is left to start any
-	// of them, and before the database pool closes.
-	CloseAfterDrain func()
-	// Running counts the work still running of each kind that Wait and CloseAfterDrain join, leaving
-	// out a kind with none, so shutdown can name what it stopped waiting for.
+	// Stop refuses new work of every kind Wait joins, all at once. Shutdown calls it once HTTP has
+	// drained or once its HTTP drain bound has passed, whichever comes first, so a request still
+	// in flight at that bound starts no more of this work. A socket's handler, which net/http stops
+	// tracking at its upgrade, enters its count before the upgrade, so Wait covers it.
+	Stop func()
+	// Running counts the work still running of each kind Wait joins, leaving out a kind with
+	// none, so shutdown can name what it stopped waiting for.
 	Running func() map[string]int
 	// ListenAgent binds the private socket the worker supervisor uses.
 	ListenAgent func(runtime string) (*AgentListener, error)
-	// ArmExit starts the absolute deadline for any agent-stream join or queued publish, and for every
-	// shared GitHub snippet fetch, also one a request still waits on. Call it once, before draining
-	// HTTP.
+	// ArmExit starts the absolute exit deadline: Wait's bound for the agent subscriptions and the
+	// agent interrupts, and the end of every queued publish and every shared GitHub snippet fetch,
+	// also one a request still waits on. Call it once, before draining HTTP.
 	ArmExit func(time.Time)
 	// SettleDeliveries is one pass of the delivery sweep (settleOwedDeliveries): it settles the
 	// owed attempts nothing can send any more and sends none, since the outbox's relay sends every
@@ -1248,68 +1244,63 @@ type Background struct {
 	WarmCommentLists func()
 }
 
-// waitBackground waits for every keyed handler and every delivery a request left running past
-// its client, and for the comment lists' warm-up, then for every live socket and the
-// subscriptions it ran, serving none that opens from then on (liveSocketSet.wait), then for the
-// hub's goroutines, the relay's and the test hooks' listener. The detached work comes first
-// because lifetime does not stop a keyed handler or a delivery: a keyed handler is bounded by
-// IdempotencyRunLimit, and each delivery's listener calls have a receipt timeout. Queued publishes
-// also have the NATS exit deadline, if supplied; no such deadline changes the database work this
-// wait holds the pool open for.
-func (s *server) waitBackground() {
-	s.agentListeners.Close()
-	s.detached.Wait()
-	s.liveSockets.wait()
-	s.subscriptions.Stop()
-	_ = s.subscriptions.WaitContext(s.natsExit.ctx)
-	if count := s.natsExit.abandonedSubscriptions.Swap(0); count != 0 {
-		s.log().Warn("dispatch: stopped waiting for agent-stream subscriptions at exit", "subscriptions", count)
-	}
-	s.deliveryHub.wait()
-	s.eventRelay.wait()
-	if s.testHooks != nil {
-		s.testHooks.wait()
+func (s *server) stopAdmission() {
+	for _, counted := range s.backgroundKinds() {
+		counted.work.Stop()
 	}
 }
 
-func (s *server) closeAfterDrain() {
-	s.detached.Close()
-	s.socketHandlers.Close()
-	s.githubSnippets.running.Close()
-	s.readWork.Close()
-	s.agentInterrupts.Stop()
-	if s.agentInterrupts.WaitContext(s.natsExit.ctx) != nil {
-		if count := s.agentInterrupts.Running(); count != 0 {
-			s.log().Warn(agentInterruptExitWarning, "interrupts", count)
+func (s *server) waitBackground() {
+	kinds := s.backgroundKinds()
+	var passed []any
+	for _, counted := range kinds {
+		if !counted.passable || counted.work.WaitContext(s.natsExit.ctx) == nil {
+			continue
+		}
+		if count := counted.work.Running(); count != 0 {
+			passed = append(passed, counted.kind, count)
+		}
+	}
+	if len(passed) != 0 {
+		s.log().Warn(backgroundExitWarning, passed...)
+	}
+	for _, counted := range kinds {
+		if !counted.passable {
+			counted.work.Wait()
 		}
 	}
 }
 
-const agentInterruptExitWarning = "dispatch: stopped waiting for agent-stream interrupts at exit"
+const backgroundExitWarning = "dispatch: stopped waiting for agent-stream work at the exit deadline"
 
 type countedWork struct {
-	kind string
-	work *duty.Work
+	kind     string
+	work     *duty.Work
+	passable bool
+}
+
+func (s *server) backgroundKinds() []countedWork {
+	kinds := []countedWork{
+		{kind: "listeners", work: &s.agentListeners},
+		{kind: "detached", work: &s.detached},
+		{kind: "sockets", work: &s.liveSockets.serving},
+		{kind: "socket_handlers", work: &s.socketHandlers},
+		{kind: "subscriptions", work: &s.subscriptions, passable: true},
+		{kind: "interrupts", work: &s.agentInterrupts, passable: true},
+		{kind: "hub", work: &s.deliveryHub.running},
+		{kind: "relay", work: &s.eventRelay.running},
+		{kind: "fetches", work: &s.githubSnippets.running},
+		{kind: "workers", work: &s.readWork},
+	}
+	if s.testHooks != nil {
+		kinds = append(kinds, countedWork{kind: "test_hooks", work: &s.testHooks.running})
+	}
+	return kinds
 }
 
 func (s *server) running() map[string]int {
-	kinds := []countedWork{
-		{"listeners", &s.agentListeners},
-		{"detached", &s.detached},
-		{"sockets", &s.liveSockets.serving},
-		{"socket_handlers", &s.socketHandlers},
-		{"subscriptions", &s.subscriptions},
-		{"interrupts", &s.agentInterrupts},
-		{"hub", &s.deliveryHub.running},
-		{"relay", &s.eventRelay.running},
-		{"fetches", &s.githubSnippets.running},
-		{"workers", &s.readWork},
-	}
-	if s.testHooks != nil {
-		kinds = append(kinds, countedWork{"test_hooks", &s.testHooks.running})
-	}
 	counts := map[string]int{}
-	for _, counted := range kinds {
+	for _, counted := range s.backgroundKinds() {
 		if count := counted.work.Running(); count != 0 {
 			counts[counted.kind] = count
 		}

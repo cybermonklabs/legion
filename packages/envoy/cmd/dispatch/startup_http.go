@@ -309,7 +309,7 @@ func (state *startupState) serve() {
 	}
 	exitDeadline, err := serveUntilStopped(ctx, cancel, state.serveErr, registration.Lost(), background.ArmExit, shutdownPlan{
 		server: state.server, documents: documentService, pool: database.Pool,
-		background: backgroundSteps, intakes: intakes, closeAfterDrain: background.CloseAfterDrain, running: background.Running,
+		background: backgroundSteps, intakes: intakes, stopAdmission: background.Stop, running: background.Running,
 		deregister: deregisterAfterDrain(registration), outboxStopped: outboxStopped, httpDrain: httpDrain,
 		probes: shutdownProbes(boot.ShutdownProbe),
 	})

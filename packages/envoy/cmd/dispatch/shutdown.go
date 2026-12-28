@@ -80,17 +80,17 @@ func startServing(cancel context.CancelFunc, server *http.Server, listener net.L
 }
 
 type shutdownPlan struct {
-	server          *http.Server
-	documents       *docs.Service
-	pool            *store.Pool
-	background      []shutdownStep
-	intakes         *intakeJoin
-	closeAfterDrain func()
-	running         func() map[string]int
-	deregister      func()
-	outboxStopped   <-chan struct{}
-	httpDrain       time.Duration
-	probes          silenceBounds
+	server        *http.Server
+	documents     *docs.Service
+	pool          *store.Pool
+	background    []shutdownStep
+	intakes       *intakeJoin
+	stopAdmission func()
+	running       func() map[string]int
+	deregister    func()
+	outboxStopped <-chan struct{}
+	httpDrain     time.Duration
+	probes        silenceBounds
 }
 
 type shutdownStep struct {
@@ -128,9 +128,14 @@ func shutdown(c clock.Clock, plan shutdownPlan, exitDeadline time.Time) {
 			slog.Warn("dispatch: shutdown", "error", err)
 		}
 	}()
+	inFlight := false
 	select {
 	case <-drained:
 	case <-c.After(plan.httpDrain):
+		inFlight = true
+	}
+	plan.stopAdmission()
+	if inFlight {
 		slog.Warn("dispatch: settle documents with requests still in flight")
 	}
 	documentCtx, cancelDocuments := c.WithTimeout(context.Background(), documentShutdownTimeout)
@@ -138,7 +143,7 @@ func shutdown(c clock.Clock, plan shutdownPlan, exitDeadline time.Time) {
 	if err := plan.documents.Shutdown(documentCtx); err != nil {
 		slog.Warn("dispatch: shutdown document service", "error", err)
 	}
-	joins := startJoins(drained, steps, plan.closeAfterDrain)
+	joins := startJoins(drained, steps)
 	if waitUntilIdle(joins, plan.running, plan.pool, plan.probes) {
 		waitForOutbox(c, plan.outboxStopped, exitDeadline)
 		plan.deregister()
@@ -170,7 +175,7 @@ type shutdownJoins struct {
 	joined  chan struct{}
 }
 
-func startJoins(drained <-chan struct{}, steps []shutdownStep, closeAfterDrain func()) *shutdownJoins {
+func startJoins(drained <-chan struct{}, steps []shutdownStep) *shutdownJoins {
 	joins := &shutdownJoins{drained: drained, joined: make(chan struct{})}
 	go func() {
 		defer close(joins.joined)
@@ -178,7 +183,6 @@ func startJoins(drained <-chan struct{}, steps []shutdownStep, closeAfterDrain f
 			joins.run(step)
 		}
 		<-drained
-		joins.run(shutdownStep{"after_drain", closeAfterDrain})
 	}()
 	return joins
 }

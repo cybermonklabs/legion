@@ -24,7 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestShutdownJoinsDetachedWorkARequestStartsAfterTheBackgroundWait(t *testing.T) {
+func TestShutdownJoinsDetachedWorkARequestStartsWhileHTTPDrains(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	documentService := docs.New(docs.Deps{Store: database, Events: events.NewBroker()})
@@ -59,25 +59,30 @@ func TestShutdownJoinsDetachedWorkARequestStartsAfterTheBackgroundWait(t *testin
 	}()
 	testwait.Receive(t, "the request to start", entered)
 
-	backgroundJoined, done := make(chan struct{}), make(chan struct{})
+	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		shutdown(clock.Real(), shutdownPlan{
-			server: server, documents: documentService, pool: database.Pool,
-			background: []shutdownStep{{"api", func() {
-				detached.Wait()
-				close(backgroundJoined)
-			}}},
-			closeAfterDrain: detached.Close, running: noneRunning, deregister: func() {}, httpDrain: quickHTTPDrain, probes: shutdownProbes(0),
+			server: server, documents: documentService, pool: database.Pool, background: []shutdownStep{{"api", detached.Wait}},
+			stopAdmission: detached.Stop, running: noneRunning, deregister: func() {}, httpDrain: httpDrainBeforeDocuments, probes: shutdownProbes(0),
 		}, time.Time{})
 	}()
-	testwait.Receive(t, "the background wait to return with the request still in flight", backgroundJoined)
+	testwait.Until(t, "HTTP's drain to close the listener with the request still in flight", func() (error, bool) {
+		conn, err := net.Dial("tcp", listener.Addr().String())
+		if err == nil {
+			_ = conn.Close()
+		}
+		return err, err != nil
+	})
+	if detached.Stopped() {
+		t.Fatal("shutdown stopped detached admission while HTTP still drained, before its drain bound")
+	}
 	close(finish)
 	testwait.Receive(t, "the request to start its detached work", started)
 	testwait.Until(t, "shutdown to stop detached admission once HTTP drained", func() (string, bool) {
 		select {
 		case <-done:
-			t.Fatal("shutdown returned while the detached work a request started after the background wait still ran")
+			t.Fatal("shutdown returned while the detached work a request started as HTTP drained still ran")
 		default:
 		}
 		return "detached admission still open", detached.Stopped()
@@ -111,7 +116,7 @@ func TestShutdownEndsWithAWarningWhileDetachedWorkIsHeldInAStatementOnASilentDat
 	logtest.SetDefault(t, slog.NewJSONHandler(&logged, nil))
 	shutdownOnASilentDatabase(t, shutdownPlan{
 		server: &http.Server{Handler: http.NotFoundHandler()}, documents: documentService, pool: pool, background: []shutdownStep{{"api", detached.Wait}},
-		intakes: &intakeJoin{steps: []shutdownStep{{"delivery_intakes", func() {}}}}, closeAfterDrain: detached.Close,
+		intakes: &intakeJoin{steps: []shutdownStep{{"delivery_intakes", func() {}}}}, stopAdmission: detached.Stop,
 		running: func() map[string]int { return map[string]int{"detached": detached.Running()} }, deregister: func() {},
 	}, "the detached work still held", false)
 	if !strings.Contains(logged.String(), `"msg":"dispatch: exit with database connections still in use once the database stopped answering"`) {
@@ -138,7 +143,7 @@ func TestTheSilenceWarningNamesOneSequentialStepAtATime(t *testing.T) {
 	}
 	drained := make(chan struct{})
 	close(drained)
-	joins := startJoins(drained, steps, func() {})
+	joins := startJoins(drained, steps)
 	for scans := 1; ; scans++ {
 		if waiting := joins.waiting(); len(waiting) > 1 {
 			t.Fatalf("scan %d of the joins named %q, want at most one of the steps that run one after the other", scans, waiting)
@@ -163,7 +168,7 @@ func TestAfterTheDatabaseFallsSilentTheIntakeStopOnExitLeavesTheHeldIntakeToShut
 	logtest.SetDefault(t, slog.NewJSONHandler(&logged, nil))
 	shutdownOnASilentDatabase(t, shutdownPlan{
 		server: &http.Server{Handler: http.NotFoundHandler()}, documents: documentService, pool: pool, background: []shutdownStep{{"api", func() {}}}, intakes: intakes,
-		closeAfterDrain: func() {}, running: noneRunning, deregister: func() {},
+		stopAdmission: func() {}, running: noneRunning, deregister: func() {},
 	}, "the intake still held", false)
 	line := logged.Lines(stillJoiningWarning)
 	var warning struct {
