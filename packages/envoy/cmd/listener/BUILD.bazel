@@ -1406,6 +1406,7 @@ exports_files(
     ],
     visibility = [
         "//packages/envoy/internal/dispatch/envoy:__pkg__",
+        "//packages/envoy/internal/dispatch/outbox:__pkg__",
     ],
 )
 

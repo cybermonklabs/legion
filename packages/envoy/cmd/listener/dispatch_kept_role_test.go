@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"strings"
 	"sync"
@@ -12,8 +13,14 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 const dispatchKeptCopiesFile = "testdata/dispatch-kept-copies.json"
@@ -55,6 +62,69 @@ func keepAsTheOutbox(t *testing.T, client *bus.Client, role string, item contrac
 	stored := client.WindowUntil(func() time.Time { return giveUp }).PublishStoredAsync(bus.KeptRoleSubject(role), item, bus.KeptAttemptMsgID(item.DedupeKey, role, 1))
 	if err := testwait.Receive(t, "the stream to store the outbox's copy on role "+role+"'s kept lane", stored); err != nil {
 		t.Fatalf("keep %s on role %s's kept lane as the outbox does: %v", item.EventID, role, err)
+	}
+}
+
+func TestDispatchReadsAndIsWokenByAControllerClaimMadeOnTheRoleRoute(t *testing.T) {
+	t.Parallel()
+	const role, holder = "legion-tt-controller", "ses_controller_now"
+	for _, row := range []struct{ name, previous string }{
+		{"a role nobody held", ""},
+		{"a role whose holder is gone", "ses_controller_before"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			seed, public := testnats.User(t)
+			grant := natsgrant.Dispatch("role-route-test")
+			server := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: testnats.Grant{
+				Publish:   testnats.GrantRules{Allow: grant.Publish, Deny: grant.PublishDeny},
+				Subscribe: testnats.GrantRules{Allow: grant.Subscribe, Deny: grant.SubscribeDeny},
+			}})
+			harness := newListenerDeliveryHarnessOn(t, setupPublishTestClientOn(t, server.AdminURL))
+			dispatch, err := bus.Connect([]string{server.URL()}, bus.WithEnvironment(testnats.SeedOnly(seed)))
+			if err != nil {
+				t.Fatalf("connect with Dispatch's grant: %v", err)
+			}
+			t.Cleanup(func() { bustest.Close(t, dispatch) })
+			lane := newKeptLaneUnderClaim(t, harness, func(int, string, contracts.Envelope) error { return nil })
+			read := roles.NewBuckets(dispatch, roles.Windows{Now: harness.sessionClock.Now})
+
+			ctx, stop := context.WithCancel(context.Background())
+			woken, ended := make(chan string, 16), make(chan error, 1)
+			go func() { ended <- read.WatchControllerClaims(ctx, func(project string) { woken <- project }) }()
+			t.Cleanup(func() {
+				stop()
+				if err := testwait.Receive(t, "Dispatch's watch of the controllers' claims to end", ended); !errors.Is(err, context.Canceled) {
+					t.Errorf("Dispatch's watch of the controllers' claims ended with %v, want it to last until the test stops it", err)
+				}
+			})
+			requireHolder := func(sessionID string, state session.State) {
+				t.Helper()
+				resolution, err := roles.ResolveHolder(testwait.Context(t), read, read, role)
+				if err != nil || resolution.Holder != sessionID || resolution.HolderState != state {
+					t.Fatalf("Dispatch reads %s as held by %q, %s (%v), want %s, %s", role, resolution.Holder, resolution.HolderState, err, sessionID, state)
+				}
+			}
+			claim := func(sessionID string) {
+				t.Helper()
+				for len(woken) > 0 {
+					<-woken
+				}
+				lane.register(t, sessionID)
+				lane.claim(t, sessionID, role)
+				if project := testwait.Receive(t, "Dispatch's watch to wake for "+sessionID+"'s claim", woken); project != "TT" {
+					t.Fatalf("%s's claim woke Dispatch for project %q, want TT", sessionID, project)
+				}
+				requireHolder(sessionID, session.Live)
+			}
+			if row.previous != "" {
+				claim(row.previous)
+				harness.sessionClock.Advance(session.LiveWindow + time.Minute)
+				requireHolder(row.previous, session.Unresponsive)
+				harness.sessionClock.Advance(session.GoneHorizon)
+			}
+			claim(holder)
+		})
 	}
 }
 
@@ -183,6 +253,12 @@ func TestTheOutboxHandsACopyOverPastTheCursorTheListenersDrainWrote(t *testing.T
 		t.Fatalf("role %s's drain cursor is %+v, want it at the first copy's sequence %d, where Dispatch's outbox reads its handover from", role, drained, stored.Sequence)
 	}
 
+	if _, err := harness.registry.Remove(ctx, holder, []string{contracts.RoleTopicPrefix + role}, store.RoleReleaseAuthority{Force: true}, nil); err != nil {
+		t.Fatalf("release %s's claim of %s: %v", holder, role, err)
+	}
+	if claim, err := harness.registry.RoleClaim(ctx, role); err != nil || claim.HolderSessionID != "" {
+		t.Fatalf("before the second copy is kept, role %s is claimed by %q (%v), want no session: the outbox keeps a copy for a role nobody holds", role, claim.HolderSessionID, err)
+	}
 	keepAsTheOutbox(t, harness.client, role, second)
 	waitForKeptRoleMessage(t, harness.client, role, second.EventID)
 	if _, _, err := harness.registry.SetRole(holder, "test-machine", role, false); err != nil {

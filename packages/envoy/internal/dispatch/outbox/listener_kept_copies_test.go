@@ -87,6 +87,7 @@ func normalizedKeptCopies(t *testing.T, eventIDs []int64, entry keptCopiesEntry)
 		}
 		decoder := json.NewDecoder(strings.NewReader(item.Payload))
 		decoder.UseNumber()
+		decoder.DisallowUnknownFields()
 		if err := decoder.Decode(&event); err != nil {
 			t.Fatalf("decode the event the kept copy %s carries: %v", item.EventID, err)
 		}
@@ -264,6 +265,13 @@ func (r *roleRig) keptCopyNamed(t *testing.T, role, eventID string) contracts.En
 	})
 }
 
+func (r *roleRig) requireOneKept(t *testing.T, role string) {
+	t.Helper()
+	if kept := keptCopies(t, r.client, role); len(kept) != 1 {
+		t.Fatalf("role %s's kept lane holds %d copies, want the one the outbox kept: %+v", role, len(kept), kept)
+	}
+}
+
 func TestAnEventDispatchRoutedToAnUnheldRoleReachesTheRolesNextHolder(t *testing.T) {
 	t.Parallel()
 	rig := newRoleRig(t)
@@ -278,6 +286,7 @@ func TestAnEventDispatchRoutedToAnUnheldRoleReachesTheRolesNextHolder(t *testing
 	if kept.Topic != contracts.RoleTopicPrefix+role || kept.DedupeKey != fmt.Sprintf("dispatch-%d", event.ID) {
 		t.Fatalf("the kept copy is topic %q dedupe key %q, want the role topic Dispatch published it on under its own key", kept.Topic, kept.DedupeKey)
 	}
+	rig.requireOneKept(t, role)
 	holdKeptCopies(t, []int64{event.ID}, keptCopiesEntry{Copies: []contracts.Envelope{kept}})
 }
 
@@ -328,6 +337,8 @@ func heldFallbackCopies(t *testing.T, database *store.Store, commentID, destinat
 	return rows
 }
 
+const heldCopyWait = 2 * time.Second
+
 func dueHeldCopy(t *testing.T, database *store.Store, commentID string) {
 	t.Helper()
 	ctx := context.Background()
@@ -335,7 +346,7 @@ func dueHeldCopy(t *testing.T, database *store.Store, commentID string) {
 		update comment_fallback_copies set next_attempt_at = now() - interval '1 second'
 		where comment_id = $1 and settled_at is null
 			and next_attempt_at > now() and next_attempt_at <= now() + make_interval(secs => $2)
-	`, commentID, mentionPendingDelay.Seconds())
+	`, commentID, heldCopyWait.Seconds())
 	if err != nil {
 		t.Fatalf("make the comment's held copy due: %v", err)
 	}
@@ -381,6 +392,7 @@ func TestAKeptCopyOfAFailedMentionReachesThatSessionUnderTheMentionsKey(t *testi
 		t.Fatalf("the kept copy is event %q on topic %q, want the comment's event on the role topic Dispatch held it for",
 			kept.EventID, kept.Topic)
 	}
+	rig.requireOneKept(t, role)
 	holdKeptCopies(t, []int64{event.ID}, keptCopiesEntry{Copies: []contracts.Envelope{kept}, Keys: map[string]string{"mention": mentionKey}})
 }
 
@@ -451,6 +463,7 @@ func TestAKeptCopyReachingASecondMentionedHolderCarriesItsOwnMentionsKey(t *test
 		t.Fatalf("%s's agent subject holds %s (%v), want nothing: the outbox sends a session the comment only mentions no copy, so its host is handed the comment by the drain's forward under %q alone",
 			second, stored.Data, err, secondKey)
 	}
+	rig.requireOneKept(t, role)
 	holdKeptCopies(t, []int64{event.ID}, keptCopiesEntry{Copies: []contracts.Envelope{kept}, Keys: map[string]string{"first": firstKey, "second": secondKey}})
 }
 
@@ -496,11 +509,13 @@ func TestTheOutboxHandsACopyOverPastTheCursorTheListenersDrainWrote(t *testing.T
 	firstKey := fmt.Sprintf("dispatch-%d", first.ID)
 	firstKept := rig.keptCopyNamed(t, role, firstKey)
 
+	rig.claimRegisteredAt(t, role, holder, 0)
 	kept := buckets.DrainFirstKept(t, role)
 	drained, err := rig.client.ReadKeptRoleCursor(ctx, role)
 	if err != nil || drained.Cursor.Kept != kept || drained.Cursor.Claiming != 0 {
 		t.Fatalf("role %s's drain cursor reads %+v (%v), want the first copy's sequence %d and no claim", role, drained, err, kept)
 	}
+	rig.release(t, role, holder)
 
 	second := rig.issueMessage(t, key, "9f2c6e18-40b7-4d35-8a91-5e07c3b8df42", "the issue's next event")
 	rig.awaitPublished(t, "the issue's next event", second)

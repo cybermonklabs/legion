@@ -81,6 +81,8 @@ func (unreadableRoleClaims) ReleaseExpiredRoleClaim(context.Context, string, str
 	return envoystore.ExpiredRoleClaimMissing, nil
 }
 
+type unwatchedClaims struct{ roles.ClaimStore }
+
 // roleRig is a real NATS server whose stream captures agent subjects, the outbox's client on it,
 // the role and session registries a session plugin registers through, and a migrated database.
 type roleRig struct {
@@ -116,8 +118,6 @@ func newRoleRigWithAckClock(t *testing.T, acknowledgement *clocktest.Fake) *role
 	return newRoleRigOn(t, url, client, testnats.Connect(t, url))
 }
 
-// newRoleRigAs is a roleRig on the server at adminURL whose outbox's client connects to userURL
-// as the user whose seed it is, so the outbox runs under that user's grant.
 func newRoleRigAs(t *testing.T, adminURL, userURL, seed string) *roleRig {
 	t.Helper()
 	bustest.ProvisionStream(t, []string{adminURL}, testnatsstream.Settings{})
@@ -232,6 +232,13 @@ func (r *roleRig) roleClaim(t *testing.T, role string) envoystore.RoleClaim {
 		t.Fatalf("read %s's claim: %v", role, err)
 	}
 	return claim
+}
+
+func (r *roleRig) release(t *testing.T, role, holder string) {
+	t.Helper()
+	if _, err := r.registry.Remove(context.Background(), holder, []string{contracts.RoleTopicPrefix + role}, envoystore.RoleReleaseAuthority{Force: true}, nil); err != nil {
+		t.Fatalf("release %s's claim of %s: %v", holder, role, err)
+	}
 }
 
 // countingDeps is the rig's dependencies with the outbox's two counters on a registry of its own,

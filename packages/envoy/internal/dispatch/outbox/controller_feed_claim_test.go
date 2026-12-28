@@ -27,25 +27,6 @@ func registerThenClaim(t *testing.T, buckets *listenerservertest.Buckets, holder
 	}
 }
 
-// claimsOnly reads role claims from the claims the outbox was given and watches no controller
-// claim, so the outbox finds no watch to wake a pending feed on. C is the claim type those claims
-// read.
-type claimsOnly[C any] struct {
-	read interface {
-		RoleClaim(ctx context.Context, role string) (C, error)
-	}
-}
-
-func (claims claimsOnly[C]) RoleClaim(ctx context.Context, role string) (C, error) {
-	return claims.read.RoleClaim(ctx, role)
-}
-
-func withoutControllerWatch[C any](read interface {
-	RoleClaim(ctx context.Context, role string) (C, error)
-}) claimsOnly[C] {
-	return claimsOnly[C]{read: read}
-}
-
 func TestTheControllerWhoClaimsAVacantRoleReceivesItsPendingFeed(t *testing.T) {
 	t.Parallel()
 	const holder = "ses_kept_feed_controller"
@@ -64,7 +45,7 @@ func TestTheControllerWhoClaimsAVacantRoleReceivesItsPendingFeed(t *testing.T) {
 		},
 	})
 	deps := rig.deps()
-	deps.RoleClaims = withoutControllerWatch(deps.RoleClaims)
+	deps.RoleClaims = unwatchedClaims{deps.RoleClaims}
 	rig.runOutboxOn(t, deps)
 	key := fmt.Sprintf("dispatch-%d", event.ID)
 	testwait.Eventually(t, "Dispatch to schedule another try for the vacant role", func() bool {
@@ -108,25 +89,14 @@ func TestAReplacementControllerClaimWakesAFeedWaitingOnAnUnresponsiveHolder(t *t
 	testControllerClaimWakesPendingFeed(t, true)
 }
 
-type replacementControllerClaims[C any] struct {
-	claimsOnly[C]
+type replacementControllerClaims struct {
+	unwatchedClaims
 	watch           controllerClaimsWatcher
 	initialConsumed chan struct{}
 	watchers        atomic.Int32
 }
 
-// replacementClaimsOf watches controller claims through read's own watch.
-func replacementClaimsOf[C any](read interface {
-	RoleClaim(ctx context.Context, role string) (C, error)
-}) *replacementControllerClaims[C] {
-	return &replacementControllerClaims[C]{
-		claimsOnly:      claimsOnly[C]{read: read},
-		watch:           read.(controllerClaimsWatcher),
-		initialConsumed: make(chan struct{}),
-	}
-}
-
-func (claims *replacementControllerClaims[C]) WatchControllerClaims(ctx context.Context, wake func(project string)) error {
+func (claims *replacementControllerClaims) WatchControllerClaims(ctx context.Context, wake func(project string)) error {
 	claims.watchers.Add(1)
 	return claims.watch.WatchControllerClaims(ctx, func(project string) {
 		if project == "TT" {
@@ -154,8 +124,8 @@ func testControllerClaimWakesPendingFeed(t *testing.T, replacing bool) {
 	buckets := listenerservertest.OpenBuckets(t, rig.url, roleRigNow)
 	if replacing {
 		rig.claimRegisteredAt(t, feedRole, previous, listenerservertest.LiveWindow+time.Minute)
-		if state := buckets.HolderState(t, feedRole); state != "unresponsive" {
-			t.Fatalf("before appending the feed: holder state %s; want unresponsive", state)
+		if resolution, err := resolveRole(t.Context(), rig.deps(), feedRole); err != nil || resolution.HolderState != "unresponsive" {
+			t.Fatalf("before appending the feed: holder state %s, error %v; want unresponsive", resolution.HolderState, err)
 		}
 	}
 	route := "role:" + feedRole
@@ -175,7 +145,11 @@ func testControllerClaimWakesPendingFeed(t *testing.T, replacing bool) {
 	var releaseScan func()
 	if replacing {
 		deps := rig.deps()
-		claims := replacementClaimsOf(deps.RoleClaims)
+		claims := &replacementControllerClaims{
+			unwatchedClaims: unwatchedClaims{deps.RoleClaims},
+			watch:           deps.RoleClaims.(controllerClaimsWatcher),
+			initialConsumed: make(chan struct{}),
+		}
 		deps.RoleClaims = claims
 		deps.Listen = rig.database.Pool.Listener
 		outbox := New(deps)

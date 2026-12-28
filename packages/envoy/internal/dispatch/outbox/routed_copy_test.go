@@ -1,15 +1,20 @@
 package outbox
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // The listener's tests rest on this test: they move a frame Dispatch wrote for one session to
@@ -54,7 +59,8 @@ func TestEdgeProjectsStatusSummaryFromOutbox(t *testing.T) {
 	body := "Dispatch reopened this issue because " + hidden + " is open."
 	author := model.Actor{Kind: "system", ID: contracts.DispatchStatusCommentActor}
 	event := model.Event{ID: 41, IssueKey: new("ALPHA-1"), Project: "ALPHA", Seq: 7, Type: "comment.created", Actor: author, Notify: true,
-		Payload: map[string]any{"id": "6f1c2a3b-4d5e-4f60-8a1b-2c3d4e5f6a7b", "author": author, "body": body}}
+		CreatedAt: time.Date(2026, time.November, 23, 20, 0, 0, 0, time.UTC),
+		Payload:   map[string]any{"id": "6f1c2a3b-4d5e-4f60-8a1b-2c3d4e5f6a7b", "author": author, "body": body}}
 	item, _, err := Envelope(event, "")
 	if err != nil {
 		t.Fatal(err)
@@ -62,8 +68,23 @@ func TestEdgeProjectsStatusSummaryFromOutbox(t *testing.T) {
 	if !strings.Contains(item.PayloadSummary, hidden) {
 		t.Fatalf("outbox did not include the issue in the old summary: %q", item.PayloadSummary)
 	}
-	if want := contracts.DispatchPayloadSummary(*event.IssueKey, event.Type, body); item.PayloadSummary != want {
-		t.Fatalf("the outbox summarized the status comment as %q, and the listener's fixture frame holds %q (internal/dispatch/envoy/listener_fixtures_test.go)",
-			item.PayloadSummary, want)
+	item.Topic = contracts.DispatchIssueSubject("ALPHA", "ALPHA-1", event.Type)
+	const fixture, name = "packages/envoy/cmd/listener/testdata/dispatch-frames.json", "the outbox's copy of a status comment on ALPHA-1 naming PRIV-2 in its summary"
+	var written struct {
+		Frames map[string]string `json:"frames"`
+	}
+	data, err := os.ReadFile(filepath.Join(testcheckout.RepositoryRoot(t), fixture))
+	if err == nil {
+		err = json.Unmarshal(data, &written)
+	}
+	if err != nil {
+		t.Fatalf("read %s: %v", fixture, err)
+	}
+	var judged contracts.Envelope
+	if err := json.Unmarshal([]byte(written.Frames[name]), &judged); err != nil {
+		t.Fatalf("decode %s's frame %q: %v", fixture, name, err)
+	}
+	if !reflect.DeepEqual(item, judged) {
+		t.Fatalf("the outbox writes the status comment as %+v, and the frame the listener's half of this test judges is %+v (internal/dispatch/envoy/listener_fixtures_test.go writes it)", item, judged)
 	}
 }
