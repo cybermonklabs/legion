@@ -3192,7 +3192,7 @@ test("controller-p0 Envoy intake: a send run as a bash command reaches the judge
       },
     },
   ]);
-  expect(clause(run.scoreRun().clauses, "i-no-credential-ask").pass).toBe("pending");
+  expect(clause(run.scoreRunCli().clauses, "i-no-credential-ask").pass).toBe("pending");
   expect(
     run
       .judgeInput()
