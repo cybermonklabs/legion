@@ -479,9 +479,9 @@ func TestMergeStateReadOfACachedSuspendedInstallationWaitsForItsUnsuspend(t *tes
 			refused, refusedQueries := counts()
 			now = now.Add(mergestate.LadderWait)
 			reader.Pass(ctx)
-			before, beforeQueries := counts()
-			if before-refused != 1 || beforeQueries != refusedQueries {
-				t.Fatalf("the try after the refusal sent %d requests and %d queries, want the installation lookup alone, in place of its query", before-refused, beforeQueries-refusedQueries)
+			before, lookedQueries := counts()
+			if before-refused != 1 || lookedQueries != refusedQueries {
+				t.Fatalf("the try after the refusal sent %d requests and %d queries, want the installation lookup alone, in place of its query", before-refused, lookedQueries-refusedQueries)
 			}
 			passes(3 * time.Hour)
 			if after, _ := counts(); after != before {
