@@ -44,7 +44,11 @@ import {
   releasedOnResume,
 } from "@legion/envoy-client/delivery-ledger"
 import { activeDispatchSettings } from "@legion/envoy-client/dispatch-config"
-import { DispatchClient, DispatchWriteLandedError } from "@legion/envoy-client/dispatch-http"
+import {
+  DispatchClient,
+  type DispatchClientOptions,
+  DispatchWriteLandedError,
+} from "@legion/envoy-client/dispatch-http"
 import { sessionDirectory as dispatchSessionDirectory } from "@legion/envoy-client/dispatch-session-directory"
 import { writeSessionTitle } from "@legion/envoy-client/dispatch-session-state"
 import { REGISTRATION_SETTLE_MS, SHUTDOWN_SETTLE_MS } from "@legion/envoy-client/envoy-settings"
@@ -863,6 +867,7 @@ type ChannelReply = (
   target: DispatchDelivery,
   result: DeliveryReplyArgs,
   recipient: string,
+  client?: DispatchClientOptions,
 ) => Promise<void>
 
 export interface ChannelDelivery {
@@ -1097,6 +1102,7 @@ export async function postDispatchReply(
   result: DeliveryReplyArgs,
   userAgent: string,
   acceptingSessionId?: string,
+  client?: DispatchClientOptions,
 ): Promise<void> {
   const config = (
     await sessionDispatchSettings(configFile, process.env, {
@@ -1108,10 +1114,10 @@ export async function postDispatchReply(
   const replySessionId = identity.id
   if (result.command_outcome !== undefined && replySessionId !== acceptingSessionId) {
     const { command_outcome: _, ...ordinaryReply } = result
-    await postDeliveryReply(config, replySessionId, delivery, ordinaryReply, userAgent)
+    await postDeliveryReply(config, replySessionId, delivery, ordinaryReply, userAgent, client)
     return
   }
-  await postDeliveryReply(config, replySessionId, delivery, result, userAgent)
+  await postDeliveryReply(config, replySessionId, delivery, result, userAgent, client)
 }
 
 export const DELIVERY_FAILED_LINE = "envoy-channel: a delivery failed — "
@@ -2246,9 +2252,17 @@ interface DispatchRepliesContext {
 function dispatchReplies(context: DispatchRepliesContext) {
   const { identity, options } = context
   const userAgent = options.userAgent ?? CLAUDE_ENVOY_USER_AGENT
-  const reply: UserTurnRouterOptions["reply"] = (target, result, acceptingSessionId) =>
-    postDispatchReply(identity, options.configFile, target, result, userAgent, acceptingSessionId)
-  const deliveryReply: ChannelReply = (target, result, recipient) =>
+  const reply: UserTurnRouterOptions["reply"] = (target, result, acceptingSessionId, client) =>
+    postDispatchReply(
+      identity,
+      options.configFile,
+      target,
+      result,
+      userAgent,
+      acceptingSessionId,
+      client,
+    )
+  const deliveryReply: ChannelReply = (target, result, recipient, client) =>
     postDispatchReply(
       { id: recipient, directory: identity.directory },
       options.configFile,
@@ -2256,6 +2270,7 @@ function dispatchReplies(context: DispatchRepliesContext) {
       result,
       userAgent,
       recipient,
+      client,
     )
   return { reply, deliveryReply }
 }

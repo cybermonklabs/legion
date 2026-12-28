@@ -189,6 +189,18 @@ for (const { host, as } of HOSTS) {
       expect(await machine.completions()).toEqual(["answered-side-question"])
     })
 
+    test("an answer that waits costs Dispatch no more than one request a minute", async () => {
+      const standIn = directReplyStandIn(() => "unavailable")
+      const { relay } = await start(await machineOf(host), standIn)
+
+      relay(SIDE_QUESTION)
+      await firstTry(standIn)
+      await pass(4 * MINUTE)
+      const before = standIn.tries.length
+      await pass(10 * MINUTE)
+      expect(standIn.tries.length - before).toBeWithin(1, 11)
+    })
+
     test("an answer whose write landed is said to be stored perhaps, with the command that reads the conversation, and is recorded as answered", async () => {
       const machine = await machineOf(host)
       const standIn = directReplyStandIn(() => "landed")

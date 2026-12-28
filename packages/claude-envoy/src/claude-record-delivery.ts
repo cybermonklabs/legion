@@ -11,7 +11,11 @@ import {
   renderWithWholeBody,
 } from "@legion/envoy-client/delivery"
 import { envoyNoticeText } from "@legion/envoy-client/delivery-ledger"
-import { type DispatchClient, DispatchWriteLandedError } from "@legion/envoy-client/dispatch-http"
+import {
+  type DispatchClient,
+  type DispatchClientOptions,
+  DispatchWriteLandedError,
+} from "@legion/envoy-client/dispatch-http"
 import { messageFor } from "@legion/envoy-client/errors"
 import { personInputUuid } from "@legion/envoy-client/host/card-correlation"
 import { type AnswerNotice, sendDispatchAnswer } from "@legion/envoy-client/host/dispatch-answer"
@@ -164,7 +168,7 @@ export interface ClaudeRecordRuntime {
   answer(
     delivery: DispatchDelivery,
     result: DeliveryReplyArgs,
-    post: () => Promise<void>,
+    post: (client: DispatchClientOptions) => Promise<void>,
   ): Promise<DispatchAnswer | { readonly refused: string }>
   observe(event: ModEvent): void
   messageOf(row: string): string | undefined
@@ -541,6 +545,7 @@ export interface ClaudeRecordDeliveryOptions {
     delivery: DispatchDelivery,
     result: DeliveryReplyArgs,
     recipient: string,
+    client?: DispatchClientOptions,
   ) => Promise<void>
   readonly dispatch?: ((ms: number) => Promise<DispatchClient | undefined>) | undefined
   readonly deliveryWritten?: ((deliveryKey: string | undefined) => void) | undefined
@@ -702,7 +707,9 @@ export function createClaudeRecordDelivery(
         delivery: DispatchDelivery,
         result: DeliveryReplyArgs,
       ): Promise<DispatchAnswer | { readonly refused: string }> =>
-        runtime.answer(delivery, result, () => input.reply(delivery, result, recipient))
+        runtime.answer(delivery, result, (client) =>
+          input.reply(delivery, result, recipient, client),
+        )
 
       const saveNotKnown = async (): Promise<ConfirmedOutcome> => {
         const answer = await notKnown

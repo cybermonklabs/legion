@@ -6,6 +6,7 @@ import type {
 } from "@legion/envoy-client/delivery"
 import {
   type DispatchClient,
+  type DispatchClientOptions,
   DispatchWriteLandedError,
   stillRunningText,
   writeOutcomeUnknown,
@@ -251,6 +252,7 @@ export interface UserTurnRouterOptions {
     delivery: DispatchDelivery,
     result: DeliveryReplyArgs,
     acceptingSessionId?: string,
+    client?: DispatchClientOptions,
   ) => Promise<void>
   readonly inbox?: (input: ChannelNotification) => Promise<ChannelNotificationOutcome>
   readonly refreshSettings: () => void
@@ -760,7 +762,9 @@ export function createModUserTurnRouter<Effort>(
         }
       }
       const postFinal = (result: DeliveryReplyArgs) =>
-        runtime.answer(delivery, result, () => reply(delivery, result, acceptingSessionId))
+        runtime.answer(delivery, result, (client) =>
+          reply(delivery, result, acceptingSessionId, client),
+        )
       const withdrawn = (): ConfirmedOutcome => ({
         kind: "withdrawn",
         shown: false,

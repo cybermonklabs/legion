@@ -60,7 +60,9 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
         }
       }
       const postFinal = (result: Parameters<UserTurnRouterOptions["reply"]>[1]) =>
-        runtime.answer(delivery, result, () => options.reply(delivery, result, acceptingSessionId))
+        runtime.answer(delivery, result, (client) =>
+          options.reply(delivery, result, acceptingSessionId, client),
+        )
       const work = (
         effect: (admit: () => void) => Promise<ConfirmedOutcome>,
       ): DeliveryWork<ConfirmedOutcome> => {
