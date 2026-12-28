@@ -30,7 +30,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -254,14 +253,15 @@ func (f fixedStateSource) State(context.Context, pgx.Tx) (api.State, []supervise
 }
 
 // Record is the state's record of one issue, answered as State answers the whole state.
-func (f fixedStateSource) Record(ctx context.Context, tx pgx.Tx, _ string, _ *runtime.CallerPod) (api.State, []supervise.Claim, error) {
-	return f.State(ctx, tx)
+func (f fixedStateSource) Record(ctx context.Context, tx pgx.Tx, _ string) (api.State, error) {
+	state, _, err := f.State(ctx, tx)
+	return state, err
 }
 
 // ObservedState answers the empty state for the observed view: `legion controller start` reads the
 // whole state.
-func (fixedStateSource) ObservedState(context.Context, pgx.Tx) (api.State, []supervise.Claim, error) {
-	return api.State{}, nil, nil
+func (fixedStateSource) ObservedState(context.Context, pgx.Tx) (api.State, error) {
+	return api.State{}, nil
 }
 
 // Claim answers no claim: the state this source answers holds none.
