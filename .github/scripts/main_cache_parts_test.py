@@ -286,6 +286,31 @@ class MainCacheWorkflowTest(unittest.TestCase):
                 self.assertEqual((self.saw / "calls").read_text().splitlines(), want)
                 (self.saw / "calls").unlink()
 
+    def test_the_step_records_what_the_machine_waited_for_where_the_kernel_says(self):
+        selection, _ = self.select()
+        kernel = self.work / "proc"
+        script = self.tree / ".github/scripts/ci-build-and-test.sh"
+        text = script.read_text()
+        self.addCleanup(script.write_text, text)
+        for event, waits in (("push", {}), ("pull_request", {"cpu": 10, "io": 20, "memory": 30})):
+            with self.subTest(waits=waits):
+                _, machine = self.take(selection, "rest", event=event)
+                (kernel / "pressure").mkdir(parents=True, exist_ok=True)
+                for resource, total in waits.items():
+                    (kernel / "pressure" / resource).write_text(
+                        "".join(f"{kind} avg10=1.50 avg60=0.00 avg300=0.00 total={total + n}\n" for n, kind in enumerate(("some", "full"), 1))
+                    )
+                (kernel / "vmstat").write_text("nr_free_pages 7\npgpgin 41\npgpgout 42\npgpgoutclean 9\n")
+                script.write_text(text.replace("/proc/", f"{kernel}/"))
+                self.assertEqual(self.step("main-cache", "Build and test", machine).returncode, 0)
+                record = Path(machine["RUNNER_TEMP"], "bazel-bep/pressure.txt")
+                self.assertEqual(record.exists(), bool(waits))
+                if waits:
+                    header, first, *_ = (line.split() for line in record.read_text().splitlines())
+                    want = ["cpu_some_us", "cpu_full_us", "io_some_us", "io_full_us", "memory_some_us", "memory_full_us", "disk_read_kib", "disk_written_kib"]
+                    self.assertEqual(header, ["time", *want])
+                    self.assertEqual(first[1:], ["11", "12", "21", "22", "31", "32", "41", "42"])
+
     def test_the_step_fails_with_either_phase_and_each_phase_keeps_its_record(self):
         selection, _ = self.select()
         for event, test_exit, build_exit, want, tests, build, *first in (
