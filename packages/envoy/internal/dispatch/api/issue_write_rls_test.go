@@ -564,6 +564,79 @@ func TestStatusChangeConflictsAndCascadesProjectHiddenBranches(t *testing.T) {
 	}
 }
 
+func requireProvenSessions(t *testing.T, rig *privateProjectRig, projects ...string) {
+	t.Helper()
+	for _, project := range projects {
+		requireTaken(t, "require proven sessions in "+project, rig.asPerson(t, http.MethodPut,
+			"/api/v1/projects/"+project+"/proven-sessions", map[string]any{}), http.StatusOK)
+	}
+}
+
+func TestARefusedParentChangeReadsAlikeUnderAnUnseenParentAndUnderNone(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	const unseenTitle = "Private parent"
+	unseen := rig.issue(t, privateTestProject, unseenTitle, nil)
+	seen := rig.issue(t, brokerTestProject, "Public parent", nil)
+	target := rig.issue(t, brokerTestProject, "Another parent", nil)
+	requireProvenSessions(t, rig, brokerTestProject)
+	refused := func(version, under string, parent any) string {
+		t.Helper()
+		fields := map[string]any{"labels": []string{"legion"}}
+		if under != "" {
+			fields["parent"] = under
+		}
+		key := rig.issue(t, brokerTestProject, "Legion issue", fields)
+		response := rig.send(t, scopedToken, http.MethodPatch, "/api/"+version+"/issues/"+key, map[string]any{"parent": parent})
+		requireRefused(t, response, http.StatusForbidden, "STATUS_WRITE_NOT_PERMITTED")
+		return strings.ReplaceAll(response.Body.String(), key, "KEY")
+	}
+	for _, version := range []string{"v1", "v2"} {
+		if root := refused(version, "", target); !strings.Contains(root, "KEY stays a root: ") {
+			t.Errorf("%s: while every project is public a root's refusal reads %s", version, root)
+		}
+	}
+	rig.makePrivate(t)
+	for _, version := range []string{"v1", "v2"} {
+		root := refused(version, "", target)
+		for what, parent := range map[string]any{"moving": target, "clearing": nil} {
+			if got := refused(version, unseen, parent); got != root || strings.Contains(got, unseen) || strings.Contains(got, unseenTitle) {
+				t.Errorf("%s: %s an issue under an unseen parent reads %s, want what one under none reads: %s", version, what, got, root)
+			}
+		}
+		if got := refused(version, seen, target); !strings.Contains(got, "KEY keeps its parent: ") {
+			t.Errorf("%s: moving an issue under a parent the writer sees reads %s", version, got)
+		}
+	}
+}
+
+func TestUnlinkingChildrenJudgesNoUnseenLegionChild(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	parent := rig.issue(t, brokerTestProject, "Public parent", nil)
+	unseen := rig.issue(t, privateTestProject, "Private Legion child", map[string]any{"parent": parent, "labels": []string{"legion"}})
+	rig.makePrivate(t)
+	unlink := func(what string) string {
+		t.Helper()
+		response := rig.send(t, scopedToken, http.MethodPost, "/api/v1/issues/"+parent+"/status-change",
+			map[string]any{"status": "done", "unlink_children": true, "dry_run": true})
+		if body := response.Body.String(); strings.Contains(body, unseen) || strings.Contains(body, "keeps its parent") {
+			t.Errorf("%s: closing %s tells of its unseen child: status=%d %s", what, parent, response.Code, body)
+		}
+		return fmt.Sprintf("%d %s", response.Code, response.Body)
+	}
+	before := unlink("before proven sessions")
+	requireProvenSessions(t, rig, brokerTestProject, privateTestProject)
+	if after := unlink("with proven sessions"); after != before {
+		t.Errorf("with proven sessions the close answers %s, want %s as before", after, before)
+	}
+	inside := rig.asPerson(t, http.MethodPost, "/api/v1/issues/"+parent+"/status-change",
+		map[string]any{"status": "done", "unlink_children": true, "dry_run": true})
+	if !strings.Contains(inside.Body.String(), unseen) {
+		t.Fatalf("a member's close does not list the child, so the test shows nothing: status=%d %s", inside.Code, inside.Body)
+	}
+}
+
 func TestIssueOwnerOperationsPreserveHiddenChecksAndEffects(t *testing.T) {
 	for _, scenario := range []string{"cycle", "wait cycle", "priority", "reopen"} {
 		t.Run(scenario, func(t *testing.T) {

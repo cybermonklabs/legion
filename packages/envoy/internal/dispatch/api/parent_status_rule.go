@@ -209,14 +209,14 @@ type issueWriteRow struct {
 	key, title, status, project string
 	parent                      *string
 	lastSeq                     int
-	private                     bool
+	private, provenSessions     bool
 }
 
 func readIssueWriteRows(ctx context.Context, q store.Queryer, keys []string) (map[string]issueWriteRow, error) {
 	var collected []issueWriteRow
 	err := store.AsOwnerIn(ctx, q, store.OwnerWalksIssueTree, func(q store.Queryer) error {
 		rows, err := q.Query(ctx, `
-		select i.key, i.title, i.status, i.project_key, i.parent_key, i.last_seq, p.visibility = 'private'
+		select i.key, i.title, i.status, i.project_key, i.parent_key, i.last_seq, p.visibility = 'private', p.proven_sessions
 		from issues i
 		join projects p on p.key = i.project_key
 		where i.key = any($1)
@@ -226,7 +226,7 @@ func readIssueWriteRows(ctx context.Context, q store.Queryer, keys []string) (ma
 		}
 		collected, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (issueWriteRow, error) {
 			var read issueWriteRow
-			err := row.Scan(&read.key, &read.title, &read.status, &read.project, &read.parent, &read.lastSeq, &read.private)
+			err := row.Scan(&read.key, &read.title, &read.status, &read.project, &read.parent, &read.lastSeq, &read.private, &read.provenSessions)
 			return read, err
 		})
 		return err

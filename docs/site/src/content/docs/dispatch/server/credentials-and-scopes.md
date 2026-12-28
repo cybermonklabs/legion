@@ -443,7 +443,10 @@ The bind and the retirement of a run's launch, and the return and the applicatio
 The handler then takes a report only from the launch's own worker, or from the issue's daemon that forwards that worker's report, and shows a receipt only to its worker or to the issue's daemon.
 A step record and its commits, for a run of role `acceptance` alone, may also be written by the issue's assignee on a credential that holds the `person` scope (`stepWriter`, `refuseAllButTheAssignee` in `internal/dispatch/api/steps.go`).
 A broker token that proves the daemon's session but holds no `legion-status` writes none of those records as the daemon.
-A Legion issue's status, its `legion` label and its parent are written by every credential that may write the project, as any other issue's are.
+Removing a Legion issue's `legion` label needs a person or the project's proven controller in every project.
+Where the project's `proven_sessions` is on, a move to `triage`, `icebox`, `backlog` or `done` of an issue Legion runs (it or a same-project ancestor carries `legion`) and a change of its parent need one too, with three exceptions: the daemon's status writes (its lifecycle writes and the controller's or operator's `set_status`), which only the parent-status rule's rights judge; in a project that rule does not list, a proven managing architect's move of its child in `todo` or in flight to `backlog`; and a proven architect's move of the issue under another issue of the Legion tree its role covers (`authorizeManagementWrite` in [`issue_status_rights.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/issue_status_rights.go)).
+In a project the parent-status rule lists, a Legion child's status and a Legion root's move to `backlog` follow that rule's rights too ([Statuses](/legion/dispatch/issues-and-projects/#statuses)).
+Writes of a Legion issue that this section does not name are taken from every credential that may write the project, as any other issue's are.
 
 ## Project scope
 
