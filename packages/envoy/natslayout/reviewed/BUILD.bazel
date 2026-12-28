@@ -13,7 +13,7 @@ go_library(
         "supported-operations.json",
         "writer-grants.json",
     ],
-    importpath = "github.com/sjawhar/envoy/natslayout/reviewed",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/natslayout/reviewed",
     visibility = ["//visibility:public"],
     deps = ["//packages/envoy/natsgrant"],
 )

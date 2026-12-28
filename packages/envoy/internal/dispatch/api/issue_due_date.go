@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 )
 
 func parseIssueDueDate(raw json.RawMessage) (day *string, provided bool, err error) {

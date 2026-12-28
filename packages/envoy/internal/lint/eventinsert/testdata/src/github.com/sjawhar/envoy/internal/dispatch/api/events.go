@@ -6,7 +6,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 )
 
 // rawEventInsert is the plant: a constant's name and its value are each a statement the fold

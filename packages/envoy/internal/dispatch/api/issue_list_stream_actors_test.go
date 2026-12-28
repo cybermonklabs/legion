@@ -6,7 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/displaymodel"
 )
 
 // A stream keeps the actors of its current block alone: each fetch decodes its rows' actors into a

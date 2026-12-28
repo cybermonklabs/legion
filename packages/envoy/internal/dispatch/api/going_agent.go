@@ -20,10 +20,10 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/going/agentwire"
-	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
-	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/going/agentwire"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/goingrun"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/identity"
 )
 
 const (

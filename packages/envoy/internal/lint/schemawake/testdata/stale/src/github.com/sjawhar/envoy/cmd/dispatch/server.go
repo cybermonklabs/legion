@@ -2,8 +2,8 @@
 package main // want `^schemawake: cmd/dispatch has no startup_wakes\.go, the file that registers the block schema's wake$`
 
 import (
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
-	"github.com/sjawhar/envoy/internal/pglisten"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/pmdoc/schemanodes"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/pglisten"
 )
 
 type documents struct{}

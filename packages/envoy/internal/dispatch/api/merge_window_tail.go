@@ -5,8 +5,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/delivery"
 )
 
 func (s *server) getMergeWindowTail(w http.ResponseWriter, r *http.Request) {

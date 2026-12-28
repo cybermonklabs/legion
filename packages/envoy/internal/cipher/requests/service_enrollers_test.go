@@ -5,8 +5,8 @@ import (
 	"log/slog"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/policy"
-	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/policy"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/policy/policytest"
 )
 
 // TestADaemonEnrolledWorkerPodAsksAsItsService pins BROKER_SERVICE_ENROLLERS at a request, on the

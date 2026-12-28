@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/natsversion"
+	"github.com/cybermonklabs/legion/packages/envoy/natsversion"
 )
 
 // If this test fails because it is brittle, delete it.

@@ -14,7 +14,7 @@ go_library(
         "testdata/join.go",
         "testdata/pysplit.go",
     ],
-    importpath = "github.com/sjawhar/legion/tools/moves/internal/splittest",
+    importpath = "github.com/cybermonklabs/legion/tools/moves/internal/splittest",
     visibility = ["//tools/moves:__subpackages__"],
     deps = [
         "//tools/moves/internal/gitx",

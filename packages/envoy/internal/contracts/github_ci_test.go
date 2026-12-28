@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/routing"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/routing"
 )
 
 func githubFixtureBody(t *testing.T, name string) ([]byte, map[string]any) {

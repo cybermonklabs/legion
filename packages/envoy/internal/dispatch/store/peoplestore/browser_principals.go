@@ -8,7 +8,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/auth"
 )
 
 func (s *PgPeopleStore) SignInPrincipal(ctx context.Context, email, refreshToken, name string, principal auth.Principal) (string, error) {

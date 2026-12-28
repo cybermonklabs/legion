@@ -7,11 +7,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testpg/commitfixture"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testpg/testdb"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/sjawhar/legion/daemon/internal/testpg/commitfixture"
-	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
 func newRowPool(t *testing.T) *Pool {

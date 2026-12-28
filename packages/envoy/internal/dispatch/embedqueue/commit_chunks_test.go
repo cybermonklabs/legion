@@ -6,7 +6,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
 )
 
 // commitEmbeddings writes a batch commitChunkRows rows per statement, so no statement holds more

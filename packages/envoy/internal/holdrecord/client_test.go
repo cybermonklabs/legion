@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/holdrecord"
-	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/holdrecord"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/redact"
 )
 
 func TestNewRefusesAnIncompleteConfiguration(t *testing.T) {

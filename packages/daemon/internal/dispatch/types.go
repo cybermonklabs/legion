@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/httpoutage"
+	"github.com/cybermonklabs/legion/packages/envoy/httpoutage"
 )
 
 type Client interface {

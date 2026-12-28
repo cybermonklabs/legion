@@ -7,12 +7,12 @@ import (
 	"math"
 	"slices"
 
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/id"
-	"github.com/sjawhar/envoy/internal/logging"
-	"github.com/sjawhar/envoy/internal/session"
-	"github.com/sjawhar/envoy/internal/store"
-	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/id"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/logging"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/session"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/store"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire"
 )
 
 func (d *listenerDeps) initRegistrationMemory(machineID string) {

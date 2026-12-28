@@ -5,7 +5,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/legion/tools/models/internal/report"
+	"github.com/cybermonklabs/legion/tools/models/internal/report"
 )
 
 type lanes struct {

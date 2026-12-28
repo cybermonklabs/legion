@@ -7,9 +7,9 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
 	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 // A publish can be acknowledged before the stream notifies the consumer. Purging that

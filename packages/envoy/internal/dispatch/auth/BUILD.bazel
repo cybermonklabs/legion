@@ -13,7 +13,7 @@ go_library(
         "session.go",
         "token.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/auth",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/auth",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/cipher/netaddr",

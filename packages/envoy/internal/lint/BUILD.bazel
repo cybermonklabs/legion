@@ -6,7 +6,7 @@ load("//bazel/go:defs.bzl", "go_library")
 go_library(
     name = "lint",
     srcs = ["lint.go"],
-    importpath = "github.com/sjawhar/envoy/internal/lint",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/lint",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/lint/appendonly",

@@ -5,10 +5,10 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/cipher/record"
-	"github.com/sjawhar/envoy/internal/cipherclient"
-	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
-	"github.com/sjawhar/envoy/internal/dispatch/cipher"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/record"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipherclient"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/brokertokens"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/cipher"
 )
 
 func collectResultsGitHub(env settingValues, boot *bootConfig, problems *settingProblems) {

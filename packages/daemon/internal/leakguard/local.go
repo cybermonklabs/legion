@@ -11,7 +11,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/legion/daemon/internal/lookpath"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/lookpath"
 )
 
 const PushNamesReceivePackVar = "LEGION_PUSH_NAMES_RECEIVE_PACK"

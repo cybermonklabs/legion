@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/dispatch/issuelist"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/issuelist"
 )
 
 type rankScope int

@@ -10,8 +10,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/core"
-	"github.com/sjawhar/legion/daemon/internal/core/workflow"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/core"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/core/workflow"
 )
 
 func owedOn(ctx context.Context, tx pgx.Tx, project, issue string, kept []workflow.Effect) ([]workflow.Owed, error) {

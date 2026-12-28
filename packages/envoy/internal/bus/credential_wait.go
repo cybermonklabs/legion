@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/sjawhar/envoy/natscred"
+	"github.com/cybermonklabs/legion/packages/envoy/natscred"
 )
 
 const (

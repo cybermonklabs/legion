@@ -8,7 +8,7 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 )
 
 func (s *Service) flushOtherRooms(ctx context.Context, ledger *Ledger, artifactID string) error {

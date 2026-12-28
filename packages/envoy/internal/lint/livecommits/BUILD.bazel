@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_library")
 go_library(
     name = "livecommits",
     srcs = ["livecommits.go"],
-    importpath = "github.com/sjawhar/envoy/internal/lint/livecommits",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/lint/livecommits",
     visibility = [
         "//bazel/go:__pkg__",
         "//packages/envoy:__subpackages__",

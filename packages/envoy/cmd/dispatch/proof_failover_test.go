@@ -24,14 +24,14 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/ciphertest"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	dispatchcipher "github.com/sjawhar/envoy/internal/dispatch/cipher"
-	"github.com/sjawhar/envoy/internal/testtmp"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/ciphertest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/ciphertoken"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/auth"
+	dispatchcipher "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/cipher"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testtmp"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 const failoverPostgresBin = "/usr/lib/postgresql/18/bin"

@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/legion/daemon/internal/core"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/core"
+	"github.com/cybermonklabs/legion/packages/envoy/clock/clocktest"
 )
 
 func TestADuplicateEventAppliesOnce(t *testing.T) {

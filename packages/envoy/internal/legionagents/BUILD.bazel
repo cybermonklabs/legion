@@ -10,7 +10,7 @@ go_library(
         "project.go",
         "store.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/legionagents",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/legionagents",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",

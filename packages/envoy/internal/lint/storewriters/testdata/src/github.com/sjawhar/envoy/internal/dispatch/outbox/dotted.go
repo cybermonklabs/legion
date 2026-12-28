@@ -1,6 +1,6 @@
 package outbox
 
-import . "github.com/sjawhar/envoy/internal/dispatch/graphstore"
+import . "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/graphstore"
 
 // dotted names a writer bare through a dot import.
 func dotted(batch any) error {

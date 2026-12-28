@@ -19,7 +19,7 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/lookpath"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/lookpath"
 )
 
 func OMPHome(t *testing.T, omp, home string) {

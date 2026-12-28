@@ -9,7 +9,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/sjawhar/envoy/internal/dpopproof"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dpopproof"
 )
 
 type dpopTransport struct {

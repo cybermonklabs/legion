@@ -16,7 +16,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/programbound"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/programbound"
 )
 
 var pushReadStallBound = 2 * time.Minute

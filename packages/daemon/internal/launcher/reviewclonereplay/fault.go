@@ -14,7 +14,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/sjawhar/envoy/programfile"
+	"github.com/cybermonklabs/legion/packages/envoy/programfile"
 )
 
 var plantedCommand = []string{"sleep", "600"}

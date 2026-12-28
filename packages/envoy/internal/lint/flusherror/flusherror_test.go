@@ -5,7 +5,7 @@ import (
 
 	"golang.org/x/tools/go/analysis/analysistest"
 
-	"github.com/sjawhar/envoy/internal/lint/flusherror"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/lint/flusherror"
 )
 
 // A Flush() of a type under internal/dispatch with no FlushError() error is reported, and so is

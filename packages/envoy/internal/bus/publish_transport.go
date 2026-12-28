@@ -3,8 +3,8 @@ package bus
 import (
 	"context"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 func (c *Client) PublishTakesJetStream(ctx context.Context, topic string) bool {

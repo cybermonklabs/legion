@@ -3,7 +3,7 @@ package cievents
 import (
 	"time"
 
-	"github.com/sjawhar/envoy/cievidence"
+	"github.com/cybermonklabs/legion/packages/envoy/cievidence"
 )
 
 const statusCompleted = "completed"

@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	wire "github.com/sjawhar/envoy/internal/contracts"
+	wire "github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 )
 
 func addDirectSession(sessionID string) string { return wire.LegacyAgentSubject(sessionID) }

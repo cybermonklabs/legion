@@ -1,6 +1,6 @@
 package docs
 
-import "github.com/sjawhar/envoy/internal/dispatch/asks"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/asks"
 
 // applyCaughtUpEvent states the state an earlier release recorded.
 func applyCaughtUpEvent(state string) asks.Change {

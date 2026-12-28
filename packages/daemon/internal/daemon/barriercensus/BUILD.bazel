@@ -4,7 +4,7 @@ load("//bazel/go:nogo_receipt.bzl", "nogo_receipt")
 go_library(
     name = "barriercensus",
     srcs = ["barriercensus.go"],
-    importpath = "github.com/sjawhar/legion/daemon/internal/daemon/barriercensus",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/daemon/barriercensus",
     visibility = ["//bazel/go:__pkg__"],
     deps = ["@org_golang_x_tools//go/analysis"],
 )

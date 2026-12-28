@@ -4,7 +4,7 @@ import (
 	"context"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/intake"
 )
 
 var testStreamPoint = intake.StreamPoint{Created: time.Unix(0, 0).UTC(), Seq: 1}

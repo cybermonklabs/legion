@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/workspace"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/workspace"
 )
 
 const verifiedHistoryFile = ".legion-verified-history"

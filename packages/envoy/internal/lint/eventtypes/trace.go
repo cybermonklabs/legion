@@ -12,7 +12,7 @@ import (
 
 	"golang.org/x/tools/go/analysis"
 
-	"github.com/sjawhar/envoy/internal/lint/internal/report"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/lint/internal/report"
 )
 
 type valueKind uint8

@@ -3,8 +3,8 @@ package mergebotstore_test
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergebot"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergebot/mergebotstore"
 )
 
 func TestStagingToldMarkersCommitAndRollbackWithTheClaim(t *testing.T) {

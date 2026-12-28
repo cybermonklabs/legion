@@ -9,7 +9,7 @@ go_library(
         "lookup.go",
         "rules.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/ghtool",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/ghtool",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/appauth",

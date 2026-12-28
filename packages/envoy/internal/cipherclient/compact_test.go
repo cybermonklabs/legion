@@ -12,7 +12,7 @@ import (
 
 	"github.com/go-jose/go-jose/v4"
 
-	"github.com/sjawhar/envoy/internal/cipher/jws/jwstest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/jws/jwstest"
 )
 
 func TestAJSONSerializedIDTokenIsRefused(t *testing.T) {

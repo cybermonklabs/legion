@@ -44,7 +44,7 @@ go_library(
         "server.go",
         "token_answer_routes.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/cipher/api",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/api",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",

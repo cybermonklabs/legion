@@ -3,8 +3,8 @@ package bus
 import (
 	"testing"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
 	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 // If this test fails because it is brittle, delete it.

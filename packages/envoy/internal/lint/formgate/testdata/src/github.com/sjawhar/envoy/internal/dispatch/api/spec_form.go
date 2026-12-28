@@ -1,6 +1,6 @@
 package api
 
-import "github.com/sjawhar/envoy/internal/dispatch/docs"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs"
 
 // NewSpecForm builds the form a process judges with and sets the gate of its document service.
 func NewSpecForm(documents *docs.API) {

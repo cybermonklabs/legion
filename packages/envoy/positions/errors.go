@@ -1,6 +1,6 @@
 package positions
 
-import "github.com/sjawhar/envoy/internal/kvpublish"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/kvpublish"
 
 type Outage struct {
 	Op  string

@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/sjawhar/envoy/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/testwait"
 )
 
 func Main(m *testing.M, file string) {

@@ -3,6 +3,6 @@ load("//bazel/go:defs.bzl", "go_library")
 go_library(
     name = "lineending",
     srcs = ["lineending.go"],
-    importpath = "github.com/sjawhar/envoy/dispatchbody/lineending",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/dispatchbody/lineending",
     visibility = ["//visibility:public"],
 )

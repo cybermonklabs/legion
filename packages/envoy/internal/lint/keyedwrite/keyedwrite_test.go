@@ -8,8 +8,8 @@ import (
 
 	"golang.org/x/tools/go/analysis/analysistest"
 
-	"github.com/sjawhar/envoy/internal/lint/internal/linttest"
-	"github.com/sjawhar/envoy/internal/lint/keyedwrite"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/lint/internal/linttest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/lint/keyedwrite"
 )
 
 // If this test fails because it is brittle, delete it.

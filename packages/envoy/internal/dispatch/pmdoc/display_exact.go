@@ -1,6 +1,6 @@
 package pmdoc
 
-import "github.com/sjawhar/envoy/internal/dispatch/bytelru"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/bytelru"
 
 func DisplayExact(sum [32]byte, markdown string) bool {
 	if markdown == "" {

@@ -1,6 +1,6 @@
 package other
 
-import "github.com/sjawhar/envoy/internal/dispatch/model"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 
 // Emit is exported: its parameter becomes an event's type, so the pass of each package that calls
 // it follows the argument it passes.

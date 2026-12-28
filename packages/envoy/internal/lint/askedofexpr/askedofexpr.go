@@ -22,8 +22,8 @@ import (
 
 	"golang.org/x/tools/go/analysis"
 
-	"github.com/sjawhar/envoy/internal/lint/internal/report"
-	"github.com/sjawhar/envoy/internal/lint/internal/routes"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/lint/internal/report"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/lint/internal/routes"
 )
 
 // Analyzer reports spellings of the rule outside RuleFile, a RuleFile that spells it other than

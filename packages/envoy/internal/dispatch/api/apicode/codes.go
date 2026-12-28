@@ -14,7 +14,7 @@ package apicode
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 )
 
 // The codes both versions answer alike: the name and the status the /api/v1 sites wrote.

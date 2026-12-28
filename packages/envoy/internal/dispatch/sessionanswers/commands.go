@@ -1,6 +1,6 @@
 package sessionanswers
 
-import "github.com/sjawhar/envoy/internal/dispatch/model"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 
 const stoppedBeforeCommand = "The message was not sent: this session closed before the command ran."
 

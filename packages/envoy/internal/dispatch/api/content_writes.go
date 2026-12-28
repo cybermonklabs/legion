@@ -1,6 +1,6 @@
 package api
 
-import "github.com/sjawhar/envoy/internal/dispatch/model"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 
 func documentPrecondition(client *model.EditPrecondition, deleteCount *int64) *model.EditPrecondition {
 	if deleteCount == nil {

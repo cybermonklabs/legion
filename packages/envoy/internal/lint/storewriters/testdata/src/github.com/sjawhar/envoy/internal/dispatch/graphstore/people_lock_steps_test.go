@@ -3,7 +3,7 @@ package graphstore_test
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/graphstore"
 )
 
 // TestAuthoredAndReachedTakeTheStoreLockOrder is in the external test package of a package that

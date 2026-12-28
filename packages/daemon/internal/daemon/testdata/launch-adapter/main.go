@@ -58,7 +58,7 @@ import (
 	"os"
 	"syscall"
 
-	"github.com/sjawhar/legion/daemon/internal/testlaunch"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testlaunch"
 )
 
 func main() {

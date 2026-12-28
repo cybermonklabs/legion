@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/supervise"
 )
 
 func gateLaunch(store supervise.Store, release *projectRelease, check func(context.Context, supervise.Claim) error) launchGatedStore {

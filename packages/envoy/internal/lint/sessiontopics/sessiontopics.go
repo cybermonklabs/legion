@@ -8,9 +8,9 @@ import (
 
 	"golang.org/x/tools/go/analysis"
 
-	"github.com/sjawhar/envoy/internal/contracts/topicprefix"
-	"github.com/sjawhar/envoy/internal/lint/internal/astread"
-	"github.com/sjawhar/envoy/internal/lint/internal/report"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts/topicprefix"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/lint/internal/astread"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/lint/internal/report"
 )
 
 const (

@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "kvask",
     srcs = ["kvask.go"],
-    importpath = "github.com/sjawhar/envoy/cievidence/kvask",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/cievidence/kvask",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/cievidence",

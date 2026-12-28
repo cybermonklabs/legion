@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"os"
 
-	"github.com/sjawhar/envoy/programfile"
+	"github.com/cybermonklabs/legion/packages/envoy/programfile"
 )
 
 func Write(path string, body []byte, mode os.FileMode) error {

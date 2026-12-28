@@ -3,7 +3,7 @@ package identity
 import (
 	"fmt"
 
-	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/exchange"
 )
 
 type Registry struct {

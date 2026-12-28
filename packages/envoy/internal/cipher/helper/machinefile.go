@@ -14,8 +14,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/fileowner"
-	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/fileowner"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/redact"
 )
 
 type MachineFile struct {

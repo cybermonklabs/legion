@@ -7,7 +7,7 @@ go_library(
         "eventtypes.go",
         "trace.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/lint/eventtypes",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/lint/eventtypes",
     visibility = [
         "//bazel/go:__pkg__",
         "//packages/envoy:__subpackages__",

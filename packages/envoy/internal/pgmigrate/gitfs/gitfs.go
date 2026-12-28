@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing/fstest"
 
-	"github.com/sjawhar/envoy/internal/gitblob"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/gitblob"
 )
 
 func Read(repository, commit, dir string) (fstest.MapFS, error) {

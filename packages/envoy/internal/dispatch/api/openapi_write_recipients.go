@@ -5,7 +5,7 @@ import (
 	"maps"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 )
 
 func (e *openAPIEmitter) recipientAnswer(schema map[string]any) (map[string]any, error) {

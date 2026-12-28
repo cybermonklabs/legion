@@ -12,8 +12,8 @@ import (
 	"testing"
 
 	"cloud.google.com/go/storage"
-	"github.com/sjawhar/envoy/rolegeneration"
-	"github.com/sjawhar/envoy/rolegeneration/rolegenerationtest"
+	"github.com/cybermonklabs/legion/packages/envoy/rolegeneration"
+	"github.com/cybermonklabs/legion/packages/envoy/rolegeneration/rolegenerationtest"
 )
 
 func checkUpload(t *testing.T, requests []rolegenerationtest.Request, generationMatch string, status int) {

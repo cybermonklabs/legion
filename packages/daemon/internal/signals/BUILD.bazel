@@ -10,7 +10,7 @@ go_library(
         "queue.go",
         "signals.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/signals",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/signals",
     visibility = ["//packages/daemon:__subpackages__"],
 )
 

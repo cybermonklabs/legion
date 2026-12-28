@@ -3,7 +3,7 @@ package text
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/text/fencecases"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/text/fencecases"
 )
 
 func TestCodeBlockLinesReadsTheFenceCases(t *testing.T) {

@@ -11,7 +11,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/policyrev"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/policyrev"
 )
 
 // HeadIdentityVersion is the identity_version this binary writes, and the newest it reads.

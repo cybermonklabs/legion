@@ -9,7 +9,7 @@ go_library(
         "metrics.go",
         "process_identity.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/metrics",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/metrics",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",

@@ -7,7 +7,7 @@ go_library(
         "peer_darwin.go",
         "peer_linux.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/control",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/control",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = select({
         "@rules_go//go/platform:android": [

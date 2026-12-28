@@ -11,7 +11,7 @@ go_library(
         "signals_plan9.go",
         "signals_unix.go",
     ],
-    importpath = "github.com/sjawhar/legion/tools/quality/cmd/quality",
+    importpath = "github.com/cybermonklabs/legion/tools/quality/cmd/quality",
     visibility = ["//visibility:private"],
     deps = [
         "//tools/quality/internal/census",

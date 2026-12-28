@@ -3,8 +3,8 @@ package metricstest_test
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/metrics/metricstest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/metrics"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/metrics/metricstest"
 )
 
 // An inventory accepts bounded labels and explicitly opted-in whole labels, and refuses missing,
