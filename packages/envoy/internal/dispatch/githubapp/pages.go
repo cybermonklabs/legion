@@ -469,9 +469,6 @@ func (c *Client) ListCommitPullRequests(ctx context.Context, owner, repo, sha st
 		if err == nil {
 			err = CheckRepositoryResponse(status, header, body, owner+"/"+repo, target, http.StatusUnprocessableEntity)
 		}
-		if status == http.StatusNotFound && errors.Is(err, ErrRepositoryUnreadable) {
-			err = fmt.Errorf("%w: %w", ErrCommitNotFound, err)
-		}
 		if err != nil {
 			return nil, false, fmt.Errorf("list the pull requests of %s/%s@%s (page %d): %w", owner, repo, sha, page, err)
 		}
