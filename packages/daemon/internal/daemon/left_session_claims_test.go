@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -24,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fault"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -263,6 +265,9 @@ type leftSpecs struct {
 	mu      sync.Mutex
 	claude  map[claim.Token]bool
 	rebuilt map[claim.Token]bool
+	// placed holds the repository of each claim a task launch placed, which the daemon's launch spec
+	// names as the repository of the process it starts.
+	placed map[claim.Token]ghrepo.Repository
 }
 
 func (s *leftSpecs) SpawnSpec(_ context.Context, c supervise.Claim) (runtime.SpawnSpec, error) {
@@ -275,6 +280,7 @@ func (s *leftSpecs) SpawnSpec(_ context.Context, c supervise.Claim) (runtime.Spa
 	if s.rebuilt[c.Token] {
 		spec.Env = map[string]string{runtime.RoleProfileVariable: "rebuilt"}
 	}
+	spec.Repository = s.placed[c.Token]
 	return spec, nil
 }
 
@@ -299,6 +305,7 @@ type leftRig struct {
 	ran       map[string]int64
 	suspended map[int64]bool
 	conns     map[claim.Token]*leftConn
+	task      *leftTaskRun
 }
 
 func newLeftRig(t *testing.T) *leftRig {
@@ -796,6 +803,150 @@ func (r *leftRig) implementing(session string) claim.Token {
 	return token
 }
 
+const (
+	leftTaskKey     = "implement"
+	leftTaskAttempt = "3f6b8d2a-71c4-4e09-a5d3-9c2e4b1f7a60"
+	leftTaskRepo    = "acme/widgets"
+)
+
+// leftTaskDispatch is Dispatch's task side for the left rig: it grants the one task of leftRoot and
+// confirms each launch of it in the issue's own workspace.
+type leftTaskDispatch struct {
+	dispatch.Client
+	dispatch.TaskWorkflowClient
+	dispatch.RunReports
+	mu        sync.Mutex
+	team      string
+	placement report.Placement
+	retired   []uint64
+}
+
+func (d *leftTaskDispatch) TakeTask(_ context.Context, issue, task string, input dispatch.TaskTake) (dispatch.TaskGrant, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if issue != leftRoot || task != leftTaskKey || input.TeamRun == "" || input.RequestID == "" {
+		return dispatch.TaskGrant{}, fmt.Errorf("unexpected task take: issue=%s task=%s input=%+v", issue, task, input)
+	}
+	d.team = input.TeamRun
+	return dispatch.TaskGrant{Task: task, Attempt: leftTaskAttempt, TeamRun: d.team}, nil
+}
+
+func (d *leftTaskDispatch) ConfirmTaskLaunch(_ context.Context, issue, attempt string, number uint64, binding report.Binding) (report.Confirmation, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if issue != leftRoot || attempt != leftTaskAttempt || binding.TeamRun != d.team || binding.BindingID == "" ||
+		number > 1 && !slices.Contains(d.retired, number-1) {
+		return report.Confirmation{}, fmt.Errorf("unexpected confirmation of launch %d: binding=%+v retired=%v", number, binding, d.retired)
+	}
+	placement := d.placement
+	return report.Confirmation{Placement: &placement}, nil
+}
+
+func (d *leftTaskDispatch) RetireReportLaunch(_ context.Context, issue, attempt string, number uint64) (report.Retirement, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if issue != leftRoot || attempt != leftTaskAttempt {
+		return report.Retirement{}, fmt.Errorf("unexpected retirement of %s attempt %s launch %d", issue, attempt, number)
+	}
+	d.retired = append(d.retired, number)
+	return report.Retirement{}, nil
+}
+
+// leftTaskRun is the implementer's task in the task workflow: Dispatch's snapshot of leftRoot with the
+// task's one attempt, the slot the daemon reads, and the workflow runtime that launches it.
+type leftTaskRun struct {
+	w        *workflowRuntime
+	client   *leftTaskDispatch
+	snapshot dispatch.WorkflowSnapshot
+	slot     dispatch.WorkflowTaskSlot
+}
+
+// taskImplementing gives the implementer of leftRoot a task as the daemon's task workflow does: the
+// daemon takes the task in Dispatch, admits the worker's claim for the task's first launch and starts
+// its process, and once the worker is ready on session it delivers the task through that launch. The
+// worker then takes a turn on it.
+func (r *leftRig) taskImplementing(session string) claim.Token {
+	r.t.Helper()
+	r.implementingRecord()
+	r.sup.deps.TaskClaim, r.sup.deps.TaskProcessHeld = r.st.HasTaskClaim, r.st.TaskProcessHeld
+	client := &leftTaskDispatch{placement: report.Placement{Workspace: "issue", PlaceKey: leftRoot, Repository: leftTaskRepo}}
+	r.task = &leftTaskRun{client: client,
+		w: &workflowRuntime{pool: r.pool, records: r.records, bootStore: r.st, dispatch: client, dispatchProject: "LEGION",
+			projectID: "legion", outbox: r.runner, log: quietLogger()},
+		snapshot: dispatch.WorkflowSnapshot{Issue: leftRoot, Project: "LEGION", Open: true},
+		slot:     dispatch.WorkflowTaskSlot{Key: leftTaskKey, Ready: true, ReadinessRevision: 1}}
+	token := r.token(leftRoot, claim.RoleImplementer)
+	r.specs.mu.Lock()
+	r.specs.placed = map[claim.Token]ghrepo.Repository{token: ghrepo.MustParse(leftTaskRepo)}
+	r.specs.mu.Unlock()
+	r.reconcileTask("take the implementer's task in Dispatch")
+	team, err := r.st.TaskTeamRun(r.ctx, leftRoot)
+	if err != nil || team == "" || team != client.team {
+		r.t.Fatalf("the team run of %s's task custody = %q (%v), want the run Dispatch granted, %q", leftRoot, team, err, client.team)
+	}
+	r.task.snapshot.Attempts = []dispatch.WorkflowAttempt{{ID: leftTaskAttempt, TaskKey: leftTaskKey, TeamRun: team, Current: true,
+		Definition: dispatch.WorkflowTask{ID: leftTaskKey, Role: string(claim.RoleImplementer), Agent: string(claim.RoleImplementer),
+			Repository: leftTaskRepo}}}
+	r.task.slot = dispatch.WorkflowTaskSlot{Key: leftTaskKey, TeamRun: team, Attempt: leftTaskAttempt, LaunchReady: true, ReadinessRevision: 2}
+	r.reconcileTask("start the implementer's first launch")
+	r.launched(1)
+	r.bringUp(token, session)
+	r.reconcileTask("deliver the implementer's task through its launch")
+	if got := r.machine(token).Claim(); got.Pending == nil || got.Pending.TaskLaunch == nil || got.Pending.TaskLaunch.Launch != 1 {
+		r.t.Fatalf("%s ready on %s is %s at generation %d in %v and holds %+v, want the task of its first launch; the launch is %+v",
+			token, session, got.State, got.Generation, got.WorkingRepository, got.Pending, r.latestLaunch())
+	}
+	r.takeTask(token)
+	return token
+}
+
+func (r *leftRig) reconcileTask(stage string) {
+	r.t.Helper()
+	if err := r.task.w.launchSelectedTask(r.ctx, r.task.snapshot, r.task.slot); err != nil {
+		r.t.Fatalf("%s: %v", stage, err)
+	}
+	r.settle()
+}
+
+func (r *leftRig) latestLaunch() store.SavedTaskLaunch {
+	r.t.Helper()
+	latest, found, err := r.st.LatestTaskLaunch(r.ctx, leftRoot, leftTaskKey, leftTaskAttempt)
+	if err != nil || !found {
+		r.t.Fatalf("read the implementer's latest task launch: found %t, %v", found, err)
+	}
+	return latest
+}
+
+// launched checks that the task's latest launch is number, bound to a process, and shows it in
+// Dispatch's snapshot as the launch Dispatch confirmed, with each earlier launch retired.
+func (r *leftRig) launched(number uint64) {
+	r.t.Helper()
+	if latest := r.latestLaunch(); latest.Launch != number || latest.ProcessGeneration == 0 {
+		c, _ := r.sup.Machine(latest.Claim)
+		var held supervise.Claim
+		if c != nil {
+			held = c.Claim()
+		}
+		r.t.Fatalf("the implementer's latest task launch is %d at process generation %d, want launch %d bound to a process; the claim is %s at generation %d on %q, ended %+v",
+			latest.Launch, latest.ProcessGeneration, number, held.State, held.Generation, held.Session, held.ProcessEnded)
+	}
+	attempt := &r.task.snapshot.Attempts[0]
+	for i := range attempt.Launches {
+		attempt.Launches[i].Retired = true
+	}
+	placement := r.task.client.placement
+	attempt.Launches = append(attempt.Launches, dispatch.WorkflowLaunch{Number: number, Placement: &placement})
+}
+
+// relaunch is the task workflow's start of the implementer's next process: the daemon's reconcile of
+// the task retires the launch whose process ended and starts the next launch.
+func (r *leftRig) relaunch() {
+	r.t.Helper()
+	before := r.latestLaunch()
+	r.reconcileTask(fmt.Sprintf("relaunch the implementer's task after launch %d", before.Launch))
+	r.launched(before.Launch + 1)
+}
+
 func (r *leftRig) deliver(token claim.Token) {
 	r.t.Helper()
 	r.must(token, supervise.RequestDeliver{Claim: token, Task: leftTask, ID: "outbox:7", Phase: phase.Implementing, Generation: 1})
@@ -1285,6 +1436,17 @@ type leftPath struct {
 }
 
 var leftPaths = []leftPath{
+	{"startFresh, for a session no store holds any more (SessionLossGone)", func(r *leftRig) (claim.Token, string) {
+		token := r.taskImplementing("ses-gone")
+		r.dispatch.takes(leftRoot, "ses-gone")
+		r.must(token, supervise.RequestEnd{Claim: token})
+		r.rt.ScriptResume(fake.SpawnResult{Err: fmt.Errorf("resume ses-gone: %w", runtime.ErrSessionFileMissing)})
+		r.relaunch()
+		if !slices.ContainsFunc(r.rt.CallsOf("Resume"), func(c fake.Call) bool { return c.Spec.ResumeSessionID == "ses-gone" }) {
+			r.t.Fatalf("the relaunch tried no resume of ses-gone, want the resume the runtime refused; it called %+v", r.rt.CallsOf("Resume"))
+		}
+		return token, "ses-gone"
+	}},
 	{"startFresh, for a session the pod's launcher could not look up by its id (SessionLossNotResumedByID)", func(r *leftRig) (claim.Token, string) {
 		token := r.token(leftRoot, claim.RoleImplementer)
 		r.implementingRecord()
@@ -1318,6 +1480,38 @@ var leftPaths = []leftPath{
 		r.dispatch.takes(leftRoot, "ses-profile")
 		r.must(token, supervise.RequestSpawn{Claim: token})
 		return token, "ses-profile"
+	}},
+	{"retry's fresh session, from RequestRetry{FreshSession} of a RestartPhase fact", func(r *leftRig) (claim.Token, string) {
+		token := r.taskImplementing("ses-restarted")
+		r.dispatch.takes(leftRoot, "ses-restarted")
+		r.operator(token, "stop", nil, http.StatusOK)
+		r.apply("restart-fresh", intake.RestartPhase{Issue: leftRoot, Role: claim.RoleImplementer, FreshSession: true, Claim: token})
+		r.runStarts(leftRoot, claim.RoleImplementer)
+		r.relaunch()
+		return token, "ses-restarted"
+	}},
+	{"retry's fresh session, from RequestAskedRetry{FreshSession}", func(r *leftRig) (claim.Token, string) {
+		token := r.taskImplementing("ses-asked")
+		r.dispatch.takes(leftRoot, "ses-asked")
+		r.operator(token, "stop", nil, http.StatusOK)
+		r.must(token, supervise.RequestAskedRetry{Claim: token, FreshSession: true, By: supervise.AskedByOperator})
+		r.relaunch()
+		return token, "ses-asked"
+	}},
+	{"the table's forgetSession, from the operator's legion claims retry --fresh-session", func(r *leftRig) (claim.Token, string) {
+		token := r.taskImplementing("ses-retried")
+		r.dispatch.takes(leftRoot, "ses-retried")
+		r.operator(token, "stop", nil, http.StatusOK)
+		r.operator(token, "retry", api.RetryRequest{FreshSession: true}, http.StatusOK, http.StatusAccepted)
+		r.relaunch()
+		return token, "ses-retried"
+	}},
+	{"the table's forgetSession, from the controller's fresh_session", func(r *leftRig) (claim.Token, string) {
+		token := r.taskImplementing("ses-controller-fresh")
+		r.dispatch.takes(leftRoot, "ses-controller-fresh")
+		r.controllerFreshSession(leftRoot, claim.RoleImplementer)
+		r.relaunch()
+		return token, "ses-controller-fresh"
 	}},
 }
 
@@ -1418,6 +1612,44 @@ func TestASessionTheDaemonLeavesBehindHasItsClaimReleased(t *testing.T) {
 			r.wantReleasedBy(leftRoot, "session:"+left, left)
 			if left := r.claimLeft(leftRoot); left != nil {
 				t.Fatalf("the record of %s names claimLeft %v after the release took the claim, want none", leftRoot, left)
+			}
+		})
+	}
+
+	for _, tc := range []struct {
+		name  string
+		holds func(r *leftRig, token claim.Token) string
+	}{
+		{"a person's claim stays", func(r *leftRig, _ claim.Token) string {
+			r.dispatch.forces(leftRoot, "alice")
+			return "user:alice"
+		}},
+		{"the new session's claim stays", func(r *leftRig, token claim.Token) string {
+			r.bringUp(token, "ses-new-agent")
+			r.dispatch.takes(leftRoot, "ses-new-agent")
+			return "session:ses-new-agent"
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newLeftRig(t)
+			token := r.taskImplementing("ses-held-before")
+			r.dispatch.takes(leftRoot, "ses-held-before")
+			r.controllerFreshSession(leftRoot, claim.RoleImplementer)
+			r.relaunch()
+			r.wantLeftBehind(token, "ses-held-before")
+			r.dispatch.ends("ses-held-before")
+			if r.queuedFor("ses-held-before") == nil {
+				t.Fatalf("the fresh session queued no claim release naming ses-held-before; queued %+v", r.queuedReleases())
+			}
+			holder := tc.holds(r, token)
+			r.dispatch.forbid()
+			r.releases()
+			if got := r.dispatch.holder(leftRoot); got != holder {
+				t.Fatalf("Dispatch shows %s claimed by %q after the left session's release ran, want %s's claim kept", leftRoot, got, holder)
+			}
+			if r.queuedFor("ses-held-before") != nil {
+				t.Fatalf("the release of ses-held-before is still queued after its run, want it ended")
 			}
 		})
 	}
