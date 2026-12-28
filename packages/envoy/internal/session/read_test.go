@@ -476,14 +476,8 @@ func TestARefreshTheFenceDropsAnswersTheBucketsEntry(t *testing.T) {
 	if err := r.Delete(context.Background(), "ses_a"); err != nil {
 		t.Fatalf("Delete: %v", err)
 	}
+	waitCaughtUp(t, "the watcher to apply ses_a's Put and Delete", r)
 	ctx := testwait.Context(t)
-	testwait.Until(t, "the watcher to apply ses_a's Put and Delete", func() (kvwatch.Progress, bool) {
-		progress, err := r.watcher.WaitCaughtUp(ctx, 0)
-		if err != nil {
-			t.Fatalf("read the session bucket's stream: %v", err)
-		}
-		return progress, progress.CaughtUp
-	})
 	js, err := jetStreamUntilGiveUp(t, client.Conn)
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
