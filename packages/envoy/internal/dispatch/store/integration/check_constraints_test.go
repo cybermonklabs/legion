@@ -814,7 +814,7 @@ func TestSessionMoveGenerationCheckBoundaries(t *testing.T) {
 
 func TestSessionMoveLegacyReceiptCheckBoundaries(t *testing.T) {
 	t.Parallel()
-	db := store.OpenMigratedTestStoreForTest(t, store.LatestMigrationVersionForTest())
+	db := storetest.Open(t)
 	const source = "019a0000-1234-7000-8000-000000000001"
 	const destination = "019a0000-1234-7000-8000-000000000002"
 	stamp := time.Date(2026, 12, 21, 14, 25, 0, 0, time.UTC)
