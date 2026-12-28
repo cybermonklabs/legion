@@ -733,7 +733,7 @@ func TestAnEventDoesNotWaitForAKeptMessageThatNATSCannotRead(t *testing.T) {
 		waits   bool
 	}{
 		{"the last one, which the holder has already", bustest.LastRead, bus.KeptRoleSubject(passRole), false},
-		{"the next one, where the last one can be read", bustest.NextRead, bus.KeptRoleSubject(passRole), true},
+		{"the next one, where the last one can be read", bustest.NextRead, bus.KeptTopicPrefix + ">", true},
 		{"the lane's cursor", bustest.LastRead, bus.KeptRoleCursorSubject(passRole), false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -766,11 +766,15 @@ func TestAnEventDoesNotWaitForAKeptMessageThatNATSCannotRead(t *testing.T) {
 
 func TestAnEventGoesOnWhereNATSCannotReadTheKeptMessageThatItWaitsFor(t *testing.T) {
 	t.Parallel()
-	for name, read := range map[string]bustest.ReadKind{
-		"the last one": bustest.LastRead,
-		"the next one, where the last one can be read": bustest.NextRead,
+	for _, row := range []struct {
+		name    string
+		read    bustest.ReadKind
+		subject string
+	}{
+		{"the last one", bustest.LastRead, bus.KeptRoleSubject(passRole)},
+		{"the next one, where the last one can be read", bustest.NextRead, bus.KeptTopicPrefix + ">"},
 	} {
-		t.Run(name, func(t *testing.T) {
+		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			reads := bustest.StartUnreadableReads(t, testnats.URL(t))
 			rig := newPassRigWith(t, rolePassMaxInFlight, privateRigOptions{url: reads.URL()})
@@ -793,7 +797,7 @@ func TestAnEventGoesOnWhereNATSCannotReadTheKeptMessageThatItWaitsFor(t *testing
 			rig.comesBack(t)
 			request := passOf(t, passDispatch(), second)
 			answered := rig.waitsBehindKept(t, request)
-			reads.Fail(read, bus.KeptRoleSubject(passRole), -1)
+			reads.Fail(row.read, row.subject, -1)
 			testwait.Receive(t, "the second event's second forward", secondTry)
 			rig.requireWindowEnds(t, "the second event", answered)
 			for line, want := range map[string]int{
@@ -822,7 +826,7 @@ func TestAnEventForASilentHolderIsKeptAtOnceWhereNATSCannotReadTheKeptLane(t *te
 		drained bool
 	}{
 		{"the lane's cursor", bustest.LastRead, bus.KeptRoleCursorSubject(passRole), true},
-		{"the next kept message", bustest.NextRead, bus.KeptRoleSubject(passRole), false},
+		{"the next kept message", bustest.NextRead, bus.KeptTopicPrefix + ">", false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

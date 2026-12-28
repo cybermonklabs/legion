@@ -1992,7 +1992,8 @@ nats-server answers a search by subject with the stream locked, and every publis
 read of a lane's next copy searches by its subject. A copy that a sweep's walk saw is read at its own
 sequence. Every other goes through `bus.Client.NextKeptMessage`, whose doc comment gives its rules and
 their reasons: in a claim's, a registration's and a newly kept message's handover, in the handover
-behind a keep of Dispatch's outbox, and in the outbox's read of the next expiry notice. It reads the
+behind a keep of Dispatch's outbox, in the outbox's read of the next expiry notice, and in the read a
+role service's hand-over makes of an older message kept for its role (`readOlderKept`). It reads the
 lane's newest message, which is the next one where the stream counts it alone on the lane. Else it reads
 each message under `notifications.envoy.kept.>` in turn until one is of the lane.
 
@@ -2020,9 +2021,10 @@ then fails with its cursor before the damaged notice, until that notice can be r
 A search that ends before it finds a copy keeps how far it got (`bus.KeptSearch`), and the next pass goes
 on from there, or from the end of a sweep's walk that lies further on and still stands.
 `roleKeepDrainWindow` ends a drain's search, and two seconds end
-each slice of the outbox's. The handover behind a keep goes on, slice after slice, for as long as each
-crosses a message: a lane whose last ended copy is days old can have thousands of other roles'
-messages before the copy just kept. It reads the role's holder and the lane's cursor again before each
+each slice of the outbox's. A role service's hand-over searches until the window of its send ends, and
+each of its tries goes on from where the last one stopped. The handover behind a keep goes on, slice
+after slice, for as long as each crosses a message: a lane whose last ended copy is days old can have
+thousands of other roles' messages before the copy just kept. It reads the role's holder and the lane's cursor again before each
 slice, since the role can change hands meanwhile. The holder's later events wait behind it, so it ends
 at `keptHandoverBound`, 5 seconds, and the listener's sweep hands the copy over. The search for an
 expiry notice goes on in the outbox's next pass.
