@@ -52,6 +52,7 @@ class ScoredSide:
     degraded: int
     failed_queries: dict
     agreement: dict
+    rerank_fallback: int
 
     @property
     def failed(self):
@@ -101,14 +102,14 @@ def tuning_ids_text(ids):
 
 
 
-def print_run_details(label, degraded, agreement, *, out=None):
+def print_run_details(label, degraded, agreement, rerank_fallback, *, out=None):
     if out is not None:
-        out.line(message("  {}: degraded {}", label, degraded))
+        out.line(message("  {}: degraded {}, rerank_fallback {}", label, degraded, rerank_fallback))
         for field, (relevant, total) in agreement.items():
             out.line(message("  {} {} items graded 2 or 3: {} of {} graded", label,
                              choice(field, ("opened", "named"), "item count"), relevant, total))
         return
-    print(f"  {label}: degraded {degraded}")
+    print(f"  {label}: degraded {degraded}, rerank_fallback {rerank_fallback}")
     for field, (relevant, total) in agreement.items():
         print(f"  {label} {field} items graded 2 or 3: {relevant} of {total} graded")
 
@@ -285,13 +286,15 @@ def score_runs(query_set, runs, judge_id, judgments, *,
     scored = {}
     for label, run in runs.items():
         per_query, ranks, failed_queries = {}, {}, {}
-        degraded = 0
+        degraded = rerank_fallback = 0
         for qid in queries:
             line = lines[label][qid]
             request = standing_request(line)
             if request is None:
                 failed_queries[qid] = line["requests"]
-            degraded += run.mode == "full" and request is not None and bool(request.get("degraded"))
+            if run.mode == "full" and request is not None:
+                degraded += bool(request.get("degraded"))
+                rerank_fallback += bool(request.get("rerank_fallback"))
             keys = [key for key, _ in ranked[label][qid]]
             grades = [pools[qid][key] for key in keys]
             rank = next((i for i, grade in enumerate(grades, 1) if grade >= 2), None)
@@ -305,7 +308,8 @@ def score_runs(query_set, runs, judge_id, judgments, *,
 
                 "nDCG@10 (stored)": _ndcg([stored[qid].get(key, 0) for key in keys], stored[qid]),
             }
-        scored[label] = ScoredSide(judge_id, seed, per_query, ranks, degraded, failed_queries, agreement)
+        scored[label] = ScoredSide(judge_id, seed, per_query, ranks, degraded, failed_queries, agreement,
+                                   rerank_fallback)
     return scored
 
 
