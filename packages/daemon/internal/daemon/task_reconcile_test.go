@@ -886,8 +886,9 @@ func TestTaskStopRequiresPersonTodoForARoot(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
 			st := openOutboxStore(t, isolatedOutboxPool(t))
-			if _, err := st.Pool().Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, stopped_by)
-				values ($1, $1, 'LEGION', 'Root', 'implementing', 1, 'backlog', 'B', 14, $1)`, root); err != nil {
+			// Each issue holds itself through its own backlog at its own 14, the event stop_seq records.
+			if _, err := st.Pool().Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, stopped_by, stop_seq)
+				values ($1, $1, 'LEGION', 'Root', 'implementing', 1, 'backlog', 'B', 14, $1, 14)`, root); err != nil {
 				t.Fatal(err)
 			}
 			key := root
@@ -896,8 +897,8 @@ func TestTaskStopRequiresPersonTodoForARoot(t *testing.T) {
 				"labels": []string{"legion"}, "status_role": tc.statusRole, "changed": []string{"status"}}
 			if tc.child {
 				key = "LEGION-897"
-				if _, err := st.Pool().Exec(ctx, `insert into issues (key, tree, parent, project, title, phase, generation, status, rank, last_dispatch_seq, stopped_by)
-					values ($1, $2, $2, 'LEGION', 'Child', 'implementing', 1, 'backlog', 'B', 14, $1)`, key, root); err != nil {
+				if _, err := st.Pool().Exec(ctx, `insert into issues (key, tree, parent, project, title, phase, generation, status, rank, last_dispatch_seq, stopped_by, stop_seq)
+					values ($1, $2, $2, 'LEGION', 'Child', 'implementing', 1, 'backlog', 'B', 14, $1, 14)`, key, root); err != nil {
 					t.Fatal(err)
 				}
 				snapshot.Issue = key
