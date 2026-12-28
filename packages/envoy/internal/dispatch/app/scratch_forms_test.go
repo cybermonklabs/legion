@@ -75,6 +75,8 @@ func TestTheScratchFormsProveThemselves(t *testing.T) {
 				for _, frame := range resumed.want {
 					flushes = append(flushes, flushes[len(flushes)-1]+len(frame))
 				}
+				// The access-log layer flushes once more as the handler returns.
+				flushes = append(flushes, flushes[len(flushes)-1])
 				if row.Code != http.StatusOK || row.Header().Get("Content-Type") != "text/event-stream" ||
 					row.Body.String() != strings.Join(resumed.want, "") || !slices.Equal(row.flushes, flushes) {
 					t.Errorf("%s, %s: the row answered %d %v %q, flushed at %v, want each frame of %q flushed as it is written, at %v",
@@ -182,8 +184,8 @@ func TestTheScratchFormsProveThemselves(t *testing.T) {
 		}
 
 		answer, err := scratchops.AddSwatch.Call(t.Context(), client, address, []string{"ACME"}, nil, scratchops.NewSwatch{Name: "dusk", Content: new("red")})
-		if want := (scratchops.Swatch{Name: "dusk", Content: []byte("red"), By: "alice"}); err != nil || !reflect.DeepEqual(answer.Output.Body, want) {
-			t.Errorf("the called operation answered %+v, %v, want %+v", answer.Output, err, want)
+		if want := (scratchops.Swatch{Name: "dusk", Content: []byte("red"), By: "alice"}); err != nil || !reflect.DeepEqual(answer.Output.Body, want) || answer.WriteRecipients == nil {
+			t.Errorf("the called operation answered %+v with the recipients %s, %v, want %+v with its recipients", answer.Output, answer.WriteRecipients, err, want)
 		}
 	})
 

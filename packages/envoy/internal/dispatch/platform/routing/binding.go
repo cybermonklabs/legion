@@ -385,19 +385,22 @@ type Stream = huma.StreamResponse
 // Answer is one decoded answer of an operation: its status and headers, and its output, whose
 // body is the JSON answer decoded into the output type's Body, or a raw answer's bytes; for a
 // stream, its frames, and, from Call, the byte offset at which each read of the answer ended,
-// which is where the server flushed.
+// which is where the server flushed. WriteRecipients is the write_recipients member that the server
+// adds to a write's answer, as its JSON, which no output type states; it is nil where the answer
+// holds none.
 type Answer[O any] struct {
-	Status  int
-	Header  http.Header
-	Output  *O
-	Frames  [][]byte
-	Flushes []int
+	Status          int
+	Header          http.Header
+	Output          *O
+	Frames          [][]byte
+	Flushes         []int
+	WriteRecipients json.RawMessage
 }
 
 // Decode decodes one answer of op: a refusal (status 400 and above) as a *Problem error; a JSON
-// answer into O's Body, refusing a member that Body's type lacks; a raw answer's bytes into a
-// Body of []byte with its content type; a Body of either by its content type; a stream into its
-// frames, each ending at a blank line.
+// answer into O's Body, refusing a member that Body's type lacks, but for the recipients of a
+// write; a raw answer's bytes into a Body of []byte with its content type; a Body of either by its
+// content type; a stream into its frames, each ending at a blank line.
 func (op Operation[I, O]) Decode(status int, header http.Header, body []byte) (Answer[O], error) {
 	answer := Answer[O]{Status: status, Header: header}
 	if status >= http.StatusBadRequest {
@@ -417,7 +420,11 @@ func (op Operation[I, O]) Decode(status int, header http.Header, body []byte) (A
 	}
 	bodyField := value.FieldByName("Body")
 	strict := func(into any) error {
-		decoder := json.NewDecoder(bytes.NewReader(body))
+		stated := body
+		if op.Huma.Method != http.MethodGet {
+			stated, answer.WriteRecipients = splitRecipients(body)
+		}
+		decoder := json.NewDecoder(bytes.NewReader(stated))
 		decoder.DisallowUnknownFields()
 		if err := decoder.Decode(into); err != nil {
 			return fmt.Errorf("%s %s: decode its %d answer into %T: %w", op.Huma.Method, op.Huma.Path, status, into, err)
@@ -448,6 +455,23 @@ func (op Operation[I, O]) Decode(status int, header http.Header, body []byte) (A
 	}
 	answer.Output = output
 	return answer, nil
+}
+
+// splitRecipients is a write's answer without the member that the server adds to the handler's
+// object, and that member.
+func splitRecipients(body []byte) (stated, recipients []byte) {
+	const member = "write_recipients"
+	var members map[string]json.RawMessage
+	if json.Unmarshal(body, &members) != nil || members[member] == nil {
+		return body, nil
+	}
+	recipients = members[member]
+	delete(members, member)
+	stated, err := json.Marshal(members)
+	if err != nil {
+		return body, nil
+	}
+	return stated, recipients
 }
 
 // Call sends op to the server at base, at its /api/v2 path (servedPath): the path values in the pattern's

@@ -68,8 +68,8 @@ func TestTheScratchWriteProvesTheForm(t *testing.T) {
 	answer, err := scratchops.ApplyCoat.Call(t.Context(), client, address, []string{"ACME"}, scratchops.CoatQuery{Tags: []string{"a", "b"}},
 		scratchops.WetCoat{State: "wet", Name: "red", Finish: scratchops.Finish{Gloss: true}})
 	want := scratchops.Coat{State: "wet", Name: "red", Finish: scratchops.Finish{Gloss: true}, Tags: []string{"a", "b"}, Version: 2, By: "alice"}
-	if err != nil || answer.Status != http.StatusCreated || !reflect.DeepEqual(answer.Output.Body, want) {
-		t.Errorf("the called operation answered %d %+v, %v, want 201 %+v", answer.Status, answer.Output, err, want)
+	if err != nil || answer.Status != http.StatusCreated || !reflect.DeepEqual(answer.Output.Body, want) || answer.WriteRecipients == nil {
+		t.Errorf("the called operation answered %d %+v with the recipients %s, %v, want 201 %+v with its recipients", answer.Status, answer.Output, answer.WriteRecipients, err, want)
 	}
 }
 

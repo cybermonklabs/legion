@@ -318,6 +318,25 @@ func TestACallSendsItsRequestAndDecodesTheAnswer(t *testing.T) {
 	}
 }
 
+// TestAWritesRecipientsDecodeApartFromItsAnswer decodes the member that the server adds to a write's
+// answer, which no output type states: a write gives it beside its body, and a read refuses it.
+func TestAWritesRecipientsDecodeApartFromItsAnswer(t *testing.T) {
+	header := http.Header{"Content-Type": {"application/json"}}
+	write := boundOperation("/bound/{id}")
+	answer, err := write.Decode(http.StatusCreated, header, []byte(`{"title":"a & b","id":"ISS 1","write_recipients":{"known":true,"items":[]}}`))
+	if err != nil || answer.Output.Body.Title != "a & b" || answer.Output.Body.ID != "ISS 1" || string(answer.WriteRecipients) != `{"known":true,"items":[]}` {
+		t.Errorf("the write's answer decoded as %+v, %v, want its body and its recipients", answer, err)
+	}
+	if answer, err := write.Decode(http.StatusCreated, header, []byte(`{"title":"t"}`)); err != nil || answer.WriteRecipients != nil {
+		t.Errorf("a write's answer with no recipients decoded as %+v, %v, want none", answer, err)
+	}
+	read := write
+	read.Huma.Method = http.MethodGet
+	if _, err := read.Decode(http.StatusOK, header, []byte(`{"title":"t","write_recipients":{}}`)); err == nil || !strings.Contains(err.Error(), "write_recipients") {
+		t.Errorf("a read's answer with recipients decoded with %v, want a refusal naming the member", err)
+	}
+}
+
 func TestADecodedRawAnswerKeepsItsBytes(t *testing.T) {
 	op := Operation[rawOperationInput, Raw]{Huma: huma.Operation{Method: http.MethodGet, Path: "/raw"}}
 	answer, err := op.Decode(http.StatusOK, http.Header{"Content-Type": {"text/plain"}}, []byte("a & b"))
