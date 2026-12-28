@@ -49,6 +49,11 @@ go_sdk_tool(
 
 go_stdlib_cache(
     name = "go_stdlib_cache",
+    packages = [
+        "encoding/json",
+        "go/parser",
+        "testing",
+    ],
     source_program = "//tools/moves/internal/splittest:testdata/split.go",
     visibility = [
         "//packages/envoy/internal/dispatch/pmdoc/gen:__pkg__",
@@ -103,6 +108,14 @@ go_module_command(
     srcs = ["//tools:pinned_go_licenses"],
     package = "github.com/google/go-licenses/v2",
     proxy = "@go_module_proxy_go_licenses//:proxy",
+    visibility = ["//visibility:public"],
+)
+
+go_module_command(
+    name = "go-jsonschema",
+    srcs = ["//tools:pinned_go_jsonschema"],
+    package = "github.com/atombender/go-jsonschema",
+    proxy = "@go_jsonschema_proxy//:proxy",
     visibility = ["//visibility:public"],
 )
 
