@@ -133,7 +133,7 @@ begin
     grant select (known_at, known_status_created_at, known_status_id) on public.ci_commit_statuses to dispatch_reader;
     grant select (claim_versioned, read_attempts, status_created_at, status_id) on public.ci_receipt_debts to dispatch_reader;
     grant select (seq, stream_epoch) on public.ci_receipt_commits to dispatch_reader;
-    grant select (ack_unproved_at, ledger_from) on public.ci_event_positions to dispatch_reader;
+    grant select (ack_unproved_at) on public.ci_event_positions to dispatch_reader;
     grant select (unapplied_from, unmeasured) on public.ci_event_gaps to dispatch_reader;
     grant select (one, published_at) on public.ci_lane_copy_first to dispatch_reader;
 end
