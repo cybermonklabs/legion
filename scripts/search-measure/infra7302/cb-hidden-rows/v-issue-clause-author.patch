@@ -9,4 +9,4 @@
 +		" or exists (select from issues clause_author where clause_author.key = "+keyExpr+" and clause_author.created_by->>'kind' = 'user'))")
  }
  
- func ItemOwnerClause(issueExpr, artifactExpr, viewerParam string) string {
+ // IssueKeyHiddenClause is true of an issue key the viewer may not read: a key an issue holds, by

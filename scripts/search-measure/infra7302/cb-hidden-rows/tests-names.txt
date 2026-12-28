@@ -22,6 +22,10 @@ TestHiddenVectorsChangeNoFilteredDocumentMeaningResult	the walked slices, a filt
 TestHiddenVectorsChangeNoFilteredCommentMeaningResult	the walked slices, a filtered comment search (w)
 TestASearchBeforeTheVectorArmsRunNamesNoHiddenRow	the switch off (a)
 TestAStatusCommentHasNoCopyInTheMeaningVectors	a comment that Dispatch's status rule wrote
+TestTheRelatedChecksKeywordMatchReadsAStatusCommentAsItsReaderReadsIt	the names in a status comment: what the check matches
+TestTheRelatedCheckOffersAStatusCommentInItsReadersText	the names in a status comment: the text that the check offers (x)
+TestStoredStatusChangeCommentsConcealPrivateChildDetails	the names in a status comment: what a search of the present matches, counts and shows (x)
+TestStatusCommentSearchAtACutUsesVisibleText	the names in a status comment: a search at a past time (x)
 TestAKindReservableForItsAuthorIsNamedInEachIndexThatHoldsIt	the refusal names each graph and the word counts (u)
 TestTheServerDoesNotStartWhereAMessageCanBeReservedForItsAuthor	the refusal at the server's start (u)
 TestEachItemClausePassesAProjectRowByItsProjectAlone	the five item clauses (v)

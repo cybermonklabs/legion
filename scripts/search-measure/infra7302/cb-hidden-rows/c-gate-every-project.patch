@@ -29,13 +29,13 @@
 @@ -136,7 +136,7 @@
    select s.kind, s.id, w.lexeme, w.idf
      from term_weights w
-     join search_items s on s.search @@ w.tq
--   where (s.kind = 'issue' or s.kind = 'document') and s.project_key = $1
-+   where (s.kind = 'issue' or s.kind = 'document')
+    cross join lateral (select s.kind, s.id from search_items s
+-                        where s.search @@ w.tq and (s.kind = 'issue' or s.kind = 'document') and s.project_key = $1
++                        where s.search @@ w.tq and (s.kind = 'issue' or s.kind = 'document')
+                        offset 0) s
  ),
  hits as (
-   select i.key, p.lexeme, p.idf
-@@ -194,7 +194,7 @@
+@@ -195,7 +195,7 @@
      from title_query t
      join search_items s on s.search @@ t.q
      join issues i on i.key = s.id
