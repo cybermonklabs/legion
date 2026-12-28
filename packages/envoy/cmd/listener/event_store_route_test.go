@@ -55,7 +55,7 @@ func eventStoreListenerCases(t *testing.T) []telemetrytest.Case {
 			t.Fatal(err)
 		}
 		if other := slices.DeleteFunc(slices.Clone(caseRoutes(loaded)), func(route string) bool { return slices.Contains(listenerRoutes, route) }); len(other) > 0 {
-			t.Logf("%s: no listener route sends a publish of route %v; TestOneRecord sends it directly", filepath.Base(dir), other)
+			t.Logf("%s: no listener route sends a publish of route %v; the telemetry package's one-record tests send it directly", filepath.Base(dir), other)
 			return
 		}
 		cases = append(cases, loaded)
