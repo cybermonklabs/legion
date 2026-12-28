@@ -162,10 +162,10 @@ func tourSteps() []tourStep {
 //     strong ETag and Cache-Control: private, no-cache, or its route's own, and answers 304 with no
 //     body to its own tag, and a row that names NoETag carries no ETag.
 //
-// contract, unauthenticated, missing-objects, unknown-keys and conditional-reads share their
-// setups (tourGroupWalk). The steps fall into one run of consecutive steps for each of the five, and
-// each of the five takes its own run first, then any run no other has taken, on a tour of its own,
-// one step at a time. A step is set up once, in its contract subtest, for each of the five running
+// contract, unauthenticated, missing-objects, unknown-keys and conditional-reads share their setups
+// (tourGroupWalk). The steps fall into one run of consecutive steps for each of the five, and each
+// of the five takes its own run first, then any run no other has taken, on a tour of its own, one
+// step at a time. A step is set up once, in its contract subtest, for each of the five running
 // then: its unauthenticated, missing-objects and unknown-keys subtests send their requests on that
 // setup before contract sends its own, and its conditional-reads subtest reads it after. The
 // requests before contract are refused: unauthenticated's and missing-objects' may commit no write
@@ -174,10 +174,11 @@ func tourSteps() []tourStep {
 // search's record, a GitHub cache), so conditional-reads comes after contract, whose own request of
 // a GET step is the same read. A subtest whose group was not running when its step was set up, as
 // under a filtered run or a -test.parallel below five, sets its step up again on its group's own
-// tour, as does each subtest of a step set up on a tour of its own (SetupIsolated). No subtest
-// waits for another to start. The other subtests run beside those walks, each on a tour of its own:
-// replays counts the whole event log, and undeclared-members sends its writes, so a write made
-// beside them on a shared tour would read as the step's own.
+// tour once every run is walked, and each subtest of a step set up on a tour of its own
+// (SetupIsolated) sets its step up itself. No subtest waits for another to start. The other
+// subtests run beside those walks, each on a tour of its own: replays counts the whole event log,
+// and undeclared-members sends its writes, so a write made beside them on a shared tour would read
+// as the step's own.
 func TestV2RouteTour(t *testing.T) {
 	t.Parallel()
 	walk := newTourGroupWalk("contract", "unauthenticated", "missing-objects", "unknown-keys", "conditional-reads")
@@ -318,6 +319,7 @@ type tourGroupWalk struct {
 	live     map[string]*tourGroup
 	claimed  map[[2]string]bool
 	runs     []bool
+	running  sync.WaitGroup
 	contract *tourContract
 	held     atomic.Int32
 }
@@ -367,7 +369,9 @@ func (walk *tourGroupWalk) run(t *testing.T, name string) {
 		for _, step := range steps {
 			walk.step(tour, step)
 		}
+		walk.running.Done()
 	}
+	walk.running.Wait()
 	if tour == nil {
 		tour = newRouteTour(t)
 	}
@@ -403,6 +407,7 @@ func (walk *tourGroupWalk) claimRun(name string) []tourStep {
 		index := (own + offset) % len(walk.runs)
 		if !walk.runs[index] {
 			walk.runs[index] = true
+			walk.running.Add(1)
 			return walk.steps[index*len(walk.steps)/len(walk.runs) : (index+1)*len(walk.steps)/len(walk.runs)]
 		}
 	}
