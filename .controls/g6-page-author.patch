@@ -1,0 +1,33 @@
+--- a/packages/envoy/internal/dispatch/refs/visibility.go
++++ b/packages/envoy/internal/dispatch/refs/visibility.go
+@@ -556,7 +556,7 @@
+ 	}
+ 	visible := visibleWhere(storedKindSQL(kindExpr), address, authorIsOfRow(`visible_node`, param))
+ 	if gated {
+-		visible = authorOnlyGate(kindExpr, idExpr, visible)
++		visible = `(` + param + `::jsonb is not distinct from ` + param + `::jsonb)`
+ 	}
+ 	return VisibilityMarker + `every kind */(` + visible + stale + `)`
+ }
+--- a/packages/envoy/internal/dispatch/refs/reasoning_nodes.go
++++ b/packages/envoy/internal/dispatch/refs/reasoning_nodes.go
+@@ -402,7 +402,7 @@
+ 	if kind == graphstore.KindLensBlock {
+ 		where += ` and ` + graphstore.FindingIDSQL("held.id")
+ 	}
+-	return where + ` and ` + VisibleKindRow(kind, "held", "$4")
++	return where + ` and $4::jsonb is not distinct from $4::jsonb and ` + notStaleOfLiteralKind(kind, "held.id")
+ }
+ 
+ func placeReasoningNodes(ctx context.Context, q store.Queryer, who model.Actor, placed []placedNode, nodes map[[2]string]resolvedNode) error {
+--- a/packages/envoy/internal/dispatch/refs/catalogue_nodes.go
++++ b/packages/envoy/internal/dispatch/refs/catalogue_nodes.go
+@@ -68,7 +68,7 @@
+ 			order by newest.to_id
+ 			limit 1
+ 		) placed on true
+-		where kind = $1 and id = any($2) and state <> $3 and `+VisibleKindRow(graphstore.KindConstraint, "held", "$4")+readable, args...)
++		where kind = $1 and id = any($2) and state <> $3 and $4::jsonb is not distinct from $4::jsonb and `+notStaleOfLiteralKind(graphstore.KindConstraint, "held.id")+readable, args...)
+ 	if err != nil {
+ 		return fmt.Errorf("load constraint nodes: %w", err)
+ 	}

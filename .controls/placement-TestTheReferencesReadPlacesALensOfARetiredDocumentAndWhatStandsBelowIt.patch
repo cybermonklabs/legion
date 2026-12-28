@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/refs/reasoning_nodes.go
++++ b/packages/envoy/internal/dispatch/refs/reasoning_nodes.go
+@@ -424,7 +424,7 @@
+ 		switch {
+ 		case one.parentKind == "":
+ 		case one.pinned != nil:
+-			node.Parent, node.ParentVersion = one.pinned, &one.version
++			node.Parent = one.pinned
+ 		case slices.Contains(standingKinds, one.parentKind):
+ 			node.Parent = &model.NodeParent{Kind: one.parentKind, ID: one.parentID, Ref: StoreRef(one.parentKind, one.parentID)}
+ 		default:

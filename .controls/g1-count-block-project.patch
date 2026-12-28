@@ -1,0 +1,9 @@
+--- a/packages/envoy/internal/dispatch/refs/source_access.go
++++ b/packages/envoy/internal/dispatch/refs/source_access.go
+@@ -94,5 +94,5 @@
+ 
+ func blockSourceReadable(id string, _ bool, viewer func() string) string {
+-	return artifactSourceReadable(`split_part(`+id+`, '#', 1)`, true, viewer)
++	return artifactSourceReadable(`split_part(`+id+`, '#', 1)`, true, nil)
+ }
+ 

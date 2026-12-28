@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/refs/closure.go
++++ b/packages/envoy/internal/dispatch/refs/closure.go
+@@ -284,7 +284,7 @@
+ 			from (
+ 				select l.from_kind, case when l.from_kind = 'artifact' then src.ref_key else l.from_id end, l.kind, l.via
+ 				from (
+-					select l.from_kind, l.from_id, l.kind, min(array[l.via_kind, l.via_id])
++					select l.from_kind, l.from_id, l.kind, max(array[l.via_kind, l.via_id])
+ 					from links l
+ 					group by l.from_kind, l.from_id, l.kind
+ 				) l (from_kind, from_id, kind, via)

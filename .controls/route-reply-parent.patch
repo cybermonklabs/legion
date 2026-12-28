@@ -1,0 +1,19 @@
+--- a/packages/envoy/internal/dispatch/refs/graph.go
++++ b/packages/envoy/internal/dispatch/refs/graph.go
+@@ -12,7 +12,6 @@ import (
+ 	"github.com/google/uuid"
+ 	"github.com/jackc/pgx/v5"
+ 
+-	"github.com/sjawhar/envoy/internal/dispatch/access"
+ 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+ 	"github.com/sjawhar/envoy/internal/dispatch/model"
+ 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+@@ -1360,7 +1359,7 @@ func loadIssueNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, _ nodeScopes, keys []string, nodes map[[2]string]resolvedNode) error {
+ 	}
+ 	readable, parent := heldAccessFor(viewer, "issue", "i.key", false), "i.parent_key"
+ 	if viewer != nil {
+-		parent = `case when ` + access.IssueProjectClause("i.parent_key", viewer()) + ` then i.parent_key end`
++		parent = `case when (` + viewer() + `::jsonb is not distinct from ` + viewer() + `::jsonb) then i.parent_key end`
+ 	}
+ 	rows, err := q.Query(ctx, withClause(storedCTE)+`
+ 		select `+IssueNodesTag+` i.key, i.project_key, i.title, i.status, i.created_by, i.created_at, `+parent+`, change.actor, change.created_at,

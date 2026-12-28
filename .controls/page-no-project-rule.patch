@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/dispatch/refs/referenced_by.go
++++ b/packages/envoy/internal/dispatch/refs/referenced_by.go
+@@ -170,6 +170,7 @@ func ReferencedByRows(ctx context.Context, q BatchQueryer, who model.Actor, query ReferencedByQuery, offset, limit int) (ReferencedByPage, error) {
+ 		return page, err
+ 	}
+ 	page.Node = node
++	who.Viewer = model.ServerViewer
+ 	walk, err := newReferencedByWalk(ctx, q, who, query)
+ 	if err != nil {
+ 		return ReferencedByPage{}, err

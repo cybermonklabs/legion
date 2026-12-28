@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/refs/graph.go
++++ b/packages/envoy/internal/dispatch/refs/graph.go
+@@ -1838,7 +1838,7 @@
+ 		left join lateral (select a.project_key, a.slug, a.name from `+list.relations.documentFrom("a", "c.artifact_id")+` limit 1) a on true
+ 		`+list.relations.documentJoin("left join", "doc", "coalesce((c.anchor->>'artifact_id')::uuid, c.artifact_id)")+`
+ 		`+storedJoin+`
+-		where c.id = any($1::uuid[]) and `+seen+readable, args...)
++		where c.id = any($1::uuid[]) and not exists (select 1 from projects p where p.key = coalesce(i.project_key, a.project_key) and p.visibility = 'private') and `+seen+readable, args...)
+ 	if err != nil {
+ 		return fmt.Errorf("load comment nodes: %w", err)
+ 	}

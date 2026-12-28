@@ -1,0 +1,20 @@
+--- a/packages/envoy/internal/dispatch/refs/referenced_by.go
++++ b/packages/envoy/internal/dispatch/refs/referenced_by.go
+@@ -108,14 +108,15 @@
+ // answers an issue that does not exist.
+ func ReferencedByIssue(ctx context.Context, q store.Queryer, who model.Actor, query ReferencedByQuery) (model.GraphNode, bool, error) {
+-	return Node(ctx, q, query.reading(who), "issue", query.Issue, true)
++	who.Viewer = model.ServerViewer
++	return Node(ctx, q, who, "issue", query.Issue, true)
+ }
+ 
+ // ReferencedByIssueReadable is whether ReferencedByIssue finds query's issue, read from the issue's
+ // row alone and loading no node: the issue's own predicate (VisibleKind) for who, and the issue's
+ // access rule (nodeKind.access) for query.Viewer, as the issue's loader holds them.
+ func ReferencedByIssueReadable(ctx context.Context, q store.Queryer, who model.Actor, query ReferencedByQuery) (bool, error) {
+ 	args := []any{query.Issue, VisibilityArg(who)}
+-	readable, err := heldAccess(&args, query.reading(who), graphstore.KindIssue, "i.key", false)
++	readable, err := heldAccess(&args, model.ServerReader, graphstore.KindIssue, "i.key", false)
+ 	if err != nil {
+ 		return false, err
+ 	}

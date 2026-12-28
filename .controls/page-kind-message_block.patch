@@ -1,0 +1,7 @@
+--- a/packages/envoy/internal/dispatch/refs/item_block_nodes.go
++++ b/packages/envoy/internal/dispatch/refs/item_block_nodes.go
+@@ -128,3 +128,3 @@
+ 
+-var _ = declareNodeKind("message_block", resolvedKind(loadMessageBlockNodes).withAccess(itemBlockSourceReadable(ItemMessage)).withCountTest(referencedByItemBlockTest(ItemMessage)))
++var _ = declareNodeKind("message_block", resolvedKind(loadMessageBlockNodes).withAccess(everyReader).withCountTest(referencedByItemBlockTest(ItemMessage)))
+ 

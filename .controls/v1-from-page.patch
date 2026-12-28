@@ -1,0 +1,18 @@
+diff --git a/packages/envoy/internal/dispatch/api/references.go b/packages/envoy/internal/dispatch/api/references.go
+index a8fdadb..6c50bc4 100644
+--- a/packages/envoy/internal/dispatch/api/references.go
++++ b/packages/envoy/internal/dispatch/api/references.go
+@@ -182,6 +182,13 @@ func (s *server) readReferences(
+ 			s.writeHandlerError(w, r, err)
+ 			return graphReferencesRead{}, false
+ 		}
++		if query.Direction == "in" && query.Kind == "issue" {
++			edgeKinds, _ := refs.ReferencedByEdgeKinds(append(slices.Clone(blockwire.GraphEdgeKinds), pmdoc.LinkKinds()...))
++			nodeKinds, _ := refs.ReferencedByNodeKinds(refs.ResolvableKinds())
++			if page, err := refs.ReferencedByRows(r.Context(), s.deps.Store.Pool, who, refs.ReferencedByQuery{Issue: query.ID, Surface: refs.ReferencedByDetails, EdgeKinds: edgeKinds, NodeKinds: nodeKinds, Viewer: model.Viewer{All: true}}, 0, 200); err == nil {
++				listed.edges = page.Edges
++			}
++		}
+ 	}
+ 	read, edges, err := s.shapeGraphReads(r.Context(), node, listed, listed.edges, trees)
+ 	if err != nil {

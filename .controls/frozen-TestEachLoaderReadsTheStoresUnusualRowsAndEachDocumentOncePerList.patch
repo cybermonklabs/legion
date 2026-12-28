@@ -1,0 +1,13 @@
+--- a/packages/envoy/internal/dispatch/refs/visibility.go
++++ b/packages/envoy/internal/dispatch/refs/visibility.go
+@@ -419,6 +419,10 @@
+ }
+ 
+ func visibleStoredRows(kind, address, idsExpr, param string) (cte, join, columns, predicate string) {
++	if kind != BlockNodeKind {
++		join, columns = storedNode(kind, address)
++		return "", join, columns, VisibleKind(kind, address, param)
++	}
+ 	if !rowAloneRefuses(kind) || StoredKindOf(kind) == BlockNodeKind {
+ 		join, columns, predicate = visibleStoredKind(kind, address, param)
+ 		return "", join, columns, predicate

@@ -1,0 +1,20 @@
+--- a/packages/envoy/internal/dispatch/refs/closure.go
++++ b/packages/envoy/internal/dispatch/refs/closure.go
+@@ -182,6 +182,7 @@
+ 	targets := []string{
+ 		`select 'issue', $1::text where ` + unhiddenKind("issue", `$1::text`, closureSeen),
+ 		`select 'artifact', o.ref_key from own_documents o where o.visible`,
++		`select 'block', d.node_id from own_documents o join document_blocks d on d.artifact_id = o.id where o.visible`,
+ 	}
+ 	ranges := []string{`select 'block', ` + nodeIDRange(`o.ref_key`) + `, 'artifact', o.ref_key from own_documents o where o.visible`}
+ 	byKeys := func(columns, from, names string) string {
+@@ -220,7 +221,8 @@
+ 		ownItems = append(ownItems, own+` as (
+ 			select x.id from `+tables.items+` x where x.issue_key = $1 and `+unhiddenKind(string(item), `x.id::text`, closureSeen)+`
+ 		)`)
+-		targets = append(targets, `select '`+string(item)+`', o.id::text from `+own+` o`)
++		targets = append(targets, `select '`+string(item)+`', o.id::text from `+own+` o`,
++			`select '`+item.BlockKind()+`', b.node_id from `+own+` o join `+tables.blocks+` b on b.`+tables.item+` = o.id where `+itemBlockCurrent)
+ 		ranges = append(ranges, `select '`+item.BlockKind()+`', `+nodeIDRange(`'`+string(item)+`/' || o.id::text`)+`, '`+string(item)+`', o.id::text from `+own+` o`)
+ 		columns := `'` + string(item) + `', r.` + tables.item + `::text, r.kind, r.to_kind, r.to_id,
+ 					` + itemBlockCurrent + ` and ` + unhiddenKind(item.BlockKind(), `r.from_node`, closureSeen)

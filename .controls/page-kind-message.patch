@@ -1,0 +1,7 @@
+--- a/packages/envoy/internal/dispatch/refs/graph.go
++++ b/packages/envoy/internal/dispatch/refs/graph.go
+@@ -1885,3 +1885,3 @@
+ 
+-var _ = declareNodeKind("message", resolvedKind(loadMessageNodes).withAccess(itemSourceReadable(ItemMessage)).withCountTest(referencedByItemTest(ItemMessage)))
++var _ = declareNodeKind("message", resolvedKind(loadMessageNodes).withAccess(everyReader).withCountTest(referencedByItemTest(ItemMessage)))
+ 

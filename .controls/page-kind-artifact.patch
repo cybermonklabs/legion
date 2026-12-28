@@ -1,0 +1,7 @@
+--- a/packages/envoy/internal/dispatch/refs/graph.go
++++ b/packages/envoy/internal/dispatch/refs/graph.go
+@@ -1399,3 +1399,3 @@
+ 
+-var _ = declareNodeKind("artifact", resolvedKind(loadArtifactNodes).withAccess(artifactSourceReadable).withCountTest(referencedByArtifactTest))
++var _ = declareNodeKind("artifact", resolvedKind(loadArtifactNodes).withAccess(everyReader).withCountTest(referencedByArtifactTest))
+ 

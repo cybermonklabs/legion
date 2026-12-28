@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/refs/visibility.go
++++ b/packages/envoy/internal/dispatch/refs/visibility.go
+@@ -556,7 +556,7 @@
+ 	}
+ 	visible := visibleWhere(storedKindSQL(kindExpr), address, authorIsOfRow(`visible_node`, param))
+ 	if gated {
+-		visible = authorOnlyGate(kindExpr, idExpr, visible)
++		visible = `(` + param + `::jsonb is not distinct from ` + param + `::jsonb)`
+ 	}
+ 	return VisibilityMarker + `every kind */(` + visible + stale + `)`
+ }
