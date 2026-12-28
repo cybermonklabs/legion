@@ -191,6 +191,7 @@ func (r *outbox) sweep(ctx context.Context) bool {
 	switch {
 	case work.ageErr != nil:
 		r.ownerMetrics.OutboxAgeReadFailed()
+		r.ownerMetrics.OutboxRan(r.now(), work.age)
 		r.log.Error("outbox overdue age read failed; waking the lanes already read", "error", work.ageErr)
 		return false
 	case err != nil:
