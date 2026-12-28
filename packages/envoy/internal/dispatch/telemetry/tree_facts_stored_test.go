@@ -96,15 +96,16 @@ func TestTheTreeFactsMigrationStoresItsFirstSnapshotWithTheRefreshQuery(t *testi
 func TestTheStoredTreeFactsEqualTheLiveViews(t *testing.T) {
 	store := migratedStore(t)
 	holdTreeFactsRefresh(t, store)
-	// The case reads no timeline, CI, segment or blocker rows, so their refreshes (every 10 to 60
-	// seconds) would only take the server's CPU from its reads.
-	holdTimelineRefreshes(t, store)
-	holdBlockerRefreshes(t, store)
 	admin := store.Client(telemetrytest.Admin)
 	exec := func(t *testing.T, sql string) {
 		t.Helper()
 		if err := admin.Exec(t.Context(), sql); err != nil {
 			t.Fatalf("%s: %v", sql, err)
+		}
+	}
+	for _, command := range []string{"STOP", "WAIT"} {
+		for _, view := range []string{timelineRefresh, timelineReconcile, ciRefresh, ciDue, segmentsRefresh, blockerWaitsRefresh, blockedByEdgesRefresh} {
+			exec(t, "SYSTEM "+command+" VIEW events."+view)
 		}
 	}
 
@@ -131,12 +132,6 @@ func TestTheStoredTreeFactsEqualTheLiveViews(t *testing.T) {
 	start := func(id int, key, at, actor string) string {
 		return fmt.Sprintf("(%d, 'issue.updated', 'FS', '%s', '', 'session', '%s', '%s', '%s', '', 'FS', '', [], now64(3))", id, key, actor, at, whole("", "in_progress"))
 	}
-	// Each INSERT runs the tables' materialized views once, so the facts go in as few statements as
-	// their order allows. Order counts only between two writes of one event id: the history copies of
-	// 9700031 and 9700082 go in before their live copies, and the live copy of 9700030 before its
-	// history copy; the history twin skips an event whose live row it finds, which the copy into
-	// events.issue_facts then puts back. The second live write of 9700032 goes in alone, after the
-	// first: of two rows of one key and one version, a merge keeps the later insert.
 	insertDispatchRows(t, store, historyEvents,
 		row(9700020, "issue.created", "ST", "ST-3", t0, whole("ST-2", "todo")),
 		row(9700021, "issue.closed", "ST", "ST-3", t4, whole("ST-2", "done")),
