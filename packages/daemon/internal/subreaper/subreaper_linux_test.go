@@ -796,6 +796,28 @@ func TestTheDrainFindsTheChildrenOfAThreadWithNoChildrenFile(t *testing.T) {
 	}
 }
 
+func TestTheFallbackVisitsEachProcessOnce(t *testing.T) {
+	proc := t.TempDir()
+	for _, name := range []string{"41", "42", "self"} {
+		if err := os.Mkdir(proc+"/"+name, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	entries, err := os.ReadDir(proc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listing := []os.DirEntry{entries[0], entries[0], entries[1], entries[2]}
+	var visited []int
+	killEachProcessThatIsAChild(listing, func(pid int) error {
+		visited = append(visited, pid)
+		return nil
+	}, func(err error) { t.Fatal(err) })
+	if want := []int{41, 42}; !slices.Equal(visited, want) {
+		t.Fatalf("processes handed to the child killer = %v, want %v", visited, want)
+	}
+}
+
 func TestAnEarlierDoneLeavesALaterChildOfTheSamePidHeld(t *testing.T) {
 	g := NewGuard()
 	const pid = 4242

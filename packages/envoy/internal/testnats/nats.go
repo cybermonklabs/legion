@@ -362,26 +362,62 @@ func stopBeforeGivingUp(t testing.TB, servers []*Server) {
 type serverStop struct {
 	server *Server
 	began  time.Time
+	shut   chan struct{}
 	down   chan struct{}
 	took   time.Duration
 }
 
 func startStop(server *Server) *serverStop {
-	return startStopOn(server, server.detach(), time.Now())
+	return startStopOn(server, server.detach(), time.Now(), (*natsserver.Server).Shutdown)
 }
 
-func startStopOn(server *Server, srv *natsserver.Server, began time.Time) *serverStop {
+func startStopOn(server *Server, srv *natsserver.Server, began time.Time, shutdown func(*natsserver.Server)) *serverStop {
 	if srv == nil {
 		return nil
 	}
-	stop := &serverStop{server: server, began: began, down: make(chan struct{})}
+	stop := &serverStop{server: server, began: began, shut: make(chan struct{}), down: make(chan struct{})}
 	go func() {
-		srv.Shutdown()
+		shutdownBegan := time.Now()
+		shutdown(srv)
 		srv.WaitForShutdown()
+		took := time.Since(shutdownBegan)
+		close(stop.shut)
+		awaitConsumerSaves(took)
 		stop.took = time.Since(stop.began)
 		close(stop.down)
 	}()
 	return stop
+}
+
+func (s *serverStop) endedBy(end time.Time, bounded bool) bool {
+	var expired <-chan time.Time
+	if bounded {
+		timer := time.NewTimer(time.Until(end))
+		defer timer.Stop()
+		expired = timer.C
+	}
+	select {
+	case <-s.down:
+		return true
+	case <-expired:
+	}
+	select {
+	case <-s.down:
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *serverStop) late() string {
+	what := "had not shut down"
+	select {
+	case <-s.shut:
+		what = "had shut down but still saved a consumer's state"
+	default:
+	}
+	return fmt.Sprintf("the NATS server %s (store %s) %s %s after its stop began",
+		s.server.label(), s.server.store, what, time.Since(s.began).Round(time.Millisecond))
 }
 
 func stopInTurn(t testing.TB, servers []*Server, end time.Time, bounded bool, cutoff string, live bool) {
@@ -431,7 +467,7 @@ func stopInTurn(t testing.TB, servers []*Server, end time.Time, bounded bool, cu
 			reportLate(t, nil, stopped, pending, cutoff)
 			return
 		}
-		stop := startStopOn(pending[i], srv, began)
+		stop := startStopOn(pending[i], srv, began, (*natsserver.Server).Shutdown)
 		pending = slices.Delete(pending, i, i+1)
 		if stop == nil {
 			continue
@@ -675,8 +711,7 @@ func reportLate(t testing.TB, current *serverStop, stopped []*serverStop, unbegu
 	if len(waiting) > 0 {
 		others += "; these had not begun their stop: " + strings.Join(waiting, ", ")
 	}
-	t.Errorf("the NATS server %s (store %s) had not shut down %s after its stop began, %s%s",
-		current.server.label(), current.server.store, time.Since(current.began).Round(time.Millisecond), cutoff, others)
+	t.Errorf("%s, %s%s", current.late(), cutoff, others)
 	return true
 }
 
@@ -726,12 +761,13 @@ func (s *Server) admitStop(observed *natsserver.Server, live bool, end time.Time
 }
 
 func (s *Server) LameDuck() error {
-	srv := s.detach()
-	if srv == nil {
+	stop := startStopOn(s, s.detach(), time.Now(), (*natsserver.Server).LameDuckShutdown)
+	if stop == nil {
 		return nil
 	}
-	srv.LameDuckShutdown()
-	srv.WaitForShutdown()
+	if end, bounded := testwait.MainGiveUpAt(); !stop.endedBy(end, bounded) {
+		return fmt.Errorf("%s, when every wait for a fact gives up", stop.late())
+	}
 	return nil
 }
 
@@ -1133,6 +1169,7 @@ func (b waitEnd) gaveUp(t testing.TB, what, reading string) {
 
 func (s *Server) launch(t testing.TB) startTimes {
 	t.Helper()
+	requireKnownServer(t)
 	began := observeBegin()
 	opts, err := serverOptions(s.configPath, s.args, s.store, s.host, s.authentication, startSettings{
 		keepMonitorHost: s.keepMonitorHost, keepShortFirstPing: s.keepShortFirstPing,
@@ -1155,9 +1192,12 @@ func (s *Server) launch(t testing.TB) startTimes {
 	}()
 	launched := false
 	defer func() {
-		if !launched {
-			srv.Shutdown()
-			srv.WaitForShutdown()
+		if launched {
+			return
+		}
+		end, description, bounded := testwait.BeforeDeadline(t)
+		if stop := startStopOn(s, srv, time.Now(), (*natsserver.Server).Shutdown); !stop.endedBy(end, bounded) {
+			t.Errorf("%s, at %s", stop.late(), description)
 		}
 	}()
 	if err := awaitStart(t, returned, failed); err != nil {
@@ -1266,6 +1306,8 @@ func ListenOn(opts *natsserver.Options, host string) {
 	}
 }
 
+const noLoginLimit = float64(unbounded / time.Second)
+
 func serverOptions(path string, serverArgs []string, store, host string, authentication natsserver.Authentication, options ...startSettings) (*natsserver.Options, error) {
 	var settings startSettings
 	if len(options) != 0 {
@@ -1291,9 +1333,13 @@ func serverOptions(path string, serverArgs []string, store, host string, authent
 	opts.Port = -1
 	opts.HTTPPort = -1
 	opts.StoreDir = store
+	opts.JetStreamMaxStore = cmp.Or(opts.JetStreamMaxStore, int64(LargeFileStoreLimit))
 	opts.NoSigs = true
 	opts.ConfigFile = path
 	opts.CustomClientAuthentication = authentication
+	if opts.AuthTimeout == 0 {
+		opts.AuthTimeout = noLoginLimit
+	}
 	if opts.LameDuckDuration == 0 && opts.LameDuckGracePeriod == 0 {
 		opts.LameDuckDuration = rigLameDuck
 		opts.LameDuckGracePeriod = rigLameDuckGrace
@@ -1313,11 +1359,14 @@ type logCapture struct {
 	fatal                      bool
 	failed                     chan struct{}
 	jetStreamFrom, jetStreamTo time.Time
+	outOfRoom                  error
 }
 
 const (
-	jetStreamStarting = "Starting JetStream"
-	clientsListening  = "Listening for client connections"
+	jetStreamStarting  = "Starting JetStream"
+	jetStreamOutOfRoom = "JetStream out of "
+	noRoomForAWrite    = "no space left"
+	clientsListening   = "Listening for client connections"
 )
 
 func (c *logCapture) write(level, format string, args ...any) {
@@ -1330,7 +1379,15 @@ func (c *logCapture) write(level, format string, args ...any) {
 		c.jetStreamFrom = observeBegin()
 	case !c.jetStreamFrom.IsZero() && c.jetStreamTo.IsZero() && strings.HasPrefix(line, clientsListening):
 		c.jetStreamTo = observeBegin()
+	case c.outOfRoom == nil && (strings.HasPrefix(line, jetStreamOutOfRoom) || strings.Contains(line, noRoomForAWrite)):
+		c.outOfRoom = memoryRoom(memoryRoot, math.MaxUint64)
 	}
+}
+
+func (c *logCapture) memoryWhenOutOfRoom() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.outOfRoom
 }
 
 func (c *logCapture) Noticef(format string, args ...any) { c.write("INF", format, args...) }
@@ -1620,7 +1677,11 @@ func AwaitConnectSeed(t testing.TB, uri, seed string, opts ...natsgo.Option) (*n
 
 func timedOut(err error) bool {
 	var timeout net.Error
-	return errors.As(err, &timeout) && timeout.Timeout()
+	return errors.As(err, &timeout) && timeout.Timeout() || loginTimedOut(err)
+}
+
+func loginTimedOut(err error) bool {
+	return err != nil && strings.EqualFold(err.Error(), "nats: "+natsserver.ErrAuthTimeout.Error())
 }
 
 func endDial(end waitEnd) natsgo.Option {
