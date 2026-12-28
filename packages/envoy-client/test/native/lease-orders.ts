@@ -623,6 +623,7 @@ const STARTS: readonly (readonly LeaseEvent[])[] = [
   [...HELD, "connection"],
   [...HELD, "other takes"],
   [...HELD, "other takes", "page"],
+  [...HELD, "connection", "leases are lost", "request arrives", "page"],
   ["earlier process holds", ...HELD],
 ];
 

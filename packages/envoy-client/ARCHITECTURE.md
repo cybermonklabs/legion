@@ -98,6 +98,7 @@ What stands behind it, the connection with its rights, is not written here yet.
 
 - After a `superseded` the `read` goes at once, also beside a soft claim that has no answer yet.
   That claim can be the one that won the role anew, and its answer can be lost: after 5 seconds the host would hear `lost`, and the role would be given back.
+  A `read` that names this session is the definite answer that ends those 5 seconds, so a claim that has no answer after it is repeated as any other.
 
 - A claim names the session before until the role is held for the first time, whatever the host has said or heard since, and never after that.
   Else the direct mail of that session would never come to this one.

@@ -665,6 +665,16 @@ describe("the host's word while a call is open", () => {
     expect(rig.answer("read", { result: "no_lease" }).since()).toEqual(["claim soft"]);
   });
 
+  test("a page that is given up says superseded, and the epoch is neither confirmed nor released", () => {
+    const rig = new Rig()
+      .holds(1)
+      .word("m1", "not-now")
+      .wait(5 * SECOND);
+    rig.on({ kind: "push", epoch: 7n }).on({ kind: "let-go", mode: "release" }).since();
+    rig.answer("catchup", { result: "superseded" }).word("m1", "handled").wait(MINUTE);
+    expect(rig.since()).toEqual([]);
+  });
+
   test("A1: a refused page that comes after the host's hand-back still makes it a release", () => {
     const rig = new Rig()
       .holds(1)
@@ -703,26 +713,28 @@ describe("the host's word while a call is open", () => {
   });
 
   const HOLDER = { client_instance_id: "p1", holder_state: "live", last_seen: null } as const;
-  for (const [what, read] of [
-    ["nobody", { result: "no_lease" }],
+  for (const [what, read, told] of [
+    ["the loss is told once within them where the read names nobody", { result: "no_lease" }, 1],
     [
-      "another session",
+      "the loss is told once within them where the read names another session",
       {
         result: "lease",
         holder: { ...HOLDER, session: "s2", handed_back: false },
         holder_epoch: 8n,
       },
+      1,
     ],
     [
-      "this process",
+      "no loss is told where the read names this process",
       {
         result: "lease",
         holder: { ...HOLDER, session: "s1", handed_back: false },
         holder_epoch: 8n,
       },
+      0,
     ],
   ] as const) {
-    test(`rule 8: the loss is told once within them where the read names ${what} and the new claim has no answer`, () => {
+    test(`rule 8: ${what}, and the new claim has no answer`, () => {
       const rig = new Rig()
         .holds(1)
         .word("m1", "handled")
@@ -730,7 +742,7 @@ describe("the host's word while a call is open", () => {
       rig.on({ kind: "want" }).wait(4 * SECOND);
       const answered = rig.answer("read", read).since();
       const words = [...answered, ...rig.wait(SECOND).since()];
-      expect(words.filter((word) => word.startsWith("told"))).toEqual(["told lost"]);
+      expect(words.filter((word) => word.startsWith("told"))).toEqual(told ? ["told lost"] : []);
       expect(rig.answer("claim", { ...HELD, holder_epoch: 9n }).since()[0]).toBe("told held");
     });
   }

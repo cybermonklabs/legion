@@ -295,7 +295,9 @@ export function readAnswered(
     }
     return heldByOther({ ...lease, host: before.host }, holder ?? undefined, now, random);
   }
-  const renewed = { ...lease, claim: renewal(lease, now) };
+  const isNew = epoch !== lease.over && !holder.handed_back;
+  const holderBy = isNew ? undefined : lease.holderBy;
+  const renewed = { ...lease, holderBy, claim: renewal(lease, now) };
   if (epoch === lease.over) return change(dueWish(lease) === undefined ? lease : renewed);
   if (holder.handed_back) return change(mayClaim(lease) ? renewed : lease);
   if (epoch === lease.epoch) {
