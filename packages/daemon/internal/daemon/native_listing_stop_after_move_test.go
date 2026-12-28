@@ -85,8 +85,42 @@ func (g *listedProofGate) EventsPage(ctx context.Context, key string, after int6
 	return page, nil
 }
 
-func requireNoticeRetriedByEvent(t *testing.T, r listedProofRig, child record.Issue, second bool) {
+const (
+	listedRetrySecondListing = "a second listing at 7"
+	listedRetryQueueFull     = "both slots held"
+	listedRetryOneSlotFree   = "one slot held"
+	listedRetryRestart       = "a restart at cursor 7"
+	listedProofBarrier       = "test.slot-barrier"
+)
+
+func owedListedReplay(q *taskIssueQueue, issue string) ([]int64, int) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	var events []int64
+	for _, replay := range q.retryReplays {
+		if replay.listed.Issue == issue {
+			for _, event := range replay.events {
+				events = append(events, event.Event)
+			}
+		}
+	}
+	return events, len(q.retryReads)
+}
+
+func requireNoticeRetriedByEvent(t *testing.T, r listedProofRig, child record.Issue, arm string) {
 	t.Helper()
+	barrier := make(chan struct{})
+	apply := r.queue.apply
+	r.queue.apply = func(ctx context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint) error {
+		if hint.Kind == listedProofBarrier {
+			select {
+			case <-barrier:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		return apply(ctx, snapshot, hint)
+	}
 	gate := &listedProofGate{Client: r.w.dispatch, event: 1006, reached: make(chan struct{}), release: make(chan struct{}), failed: make(chan struct{})}
 	r.w.dispatch = gate
 	r.listOnly(7, false, writeChild)
@@ -101,7 +135,7 @@ func requireNoticeRetriedByEvent(t *testing.T, r listedProofRig, child record.Is
 		t.Fatalf("%s while its notice at 6 is read = generation %d, re-admitted at %d, cursor %d, stopped by %q; want the run the move at 5 opened, at cursor 5",
 			writeChild, moved.Generation, moved.ReadmittedSeq, moved.LastDispatchSeq, moved.StoppedBy)
 	}
-	if second {
+	if arm == listedRetrySecondListing {
 		r.listOnly(7, false, writeChild)
 		r.settle()
 		select {
@@ -109,8 +143,8 @@ func requireNoticeRetriedByEvent(t *testing.T, r listedProofRig, child record.Is
 			t.Fatalf("the second listing of %s at 7 waited for the issue worker's read of its notice at 6", writeChild)
 		default:
 		}
-		if got := r.child(); got.LastDispatchSeq != 7 || got.StoppedBy != "" {
-			t.Fatalf("%s after the second listing at 7 = cursor %d, stopped by %q; want the listing to write cursor 7 past the notice at 6 the issue worker still reads",
+		if got := r.child(); got.LastDispatchSeq != 5 || got.StoppedBy != "" {
+			t.Fatalf("%s after the second listing at 7 = cursor %d, stopped by %q; want the cursor left at 5, before the notice at 6 the issue worker has not taken",
 				writeChild, got.LastDispatchSeq, got.StoppedBy)
 		}
 	}
@@ -123,6 +157,42 @@ func requireNoticeRetriedByEvent(t *testing.T, r listedProofRig, child record.Is
 	testwait.Eventually(t, "the failed read of the notice at 6 owes the issue worker a retry", func() bool {
 		return idle() && r.queue.owesRetry()
 	})
+	switch arm {
+	case listedRetryQueueFull, listedRetryOneSlotFree:
+		held := 2
+		if arm == listedRetryOneSlotFree {
+			held = 1
+		}
+		for range held {
+			if !r.queue.offer(t.Context(), intake.IssueHint{Issue: writeChild, Kind: listedProofBarrier, Event: 1007, Revision: 7}, nil) {
+				t.Fatalf("the issue worker took no hint to hold one of the slots of %s", writeChild)
+			}
+		}
+		r.queue.retry(t.Context())
+		events, reads := owedListedReplay(r.queue, writeChild)
+		if want := map[string][]int64{listedRetryQueueFull: {1006}, listedRetryOneSlotFree: nil}[arm]; !slices.Equal(events, want) || reads != 0 {
+			t.Fatalf("%s after the retry with %d of its 2 slots held = events %v owed, %d reads owed; want events %v owed and no read from the cursor",
+				writeChild, held, events, reads, want)
+		}
+		close(barrier)
+		testwait.Eventually(t, "the issue worker runs the hints that held its slots", idle)
+	case listedRetryRestart:
+		if _, err := r.w.pool.Exec(t.Context(), `update issues set last_dispatch_seq = 7 where key = $1`, writeChild); err != nil {
+			t.Fatalf("persist the cursor of %s at 7: %v", writeChild, err)
+		}
+		r.queue.mu.Lock()
+		r.queue.retryRoster, r.queue.retryReads, r.queue.retryReplays = false, nil, nil
+		r.queue.mu.Unlock()
+		r.snaps.at(7, false)
+		under := writeRoot
+		summary := dispatch.IssueSummary{Key: writeChild, ResolvedRepo: "acme/widgets", Title: writeChild, Status: "todo", Rank: "B",
+			Parent: &under, LastSeq: 7}
+		if err := r.w.reconcileTaskAdmission(t.Context(), []dispatch.IssueSummary{summary}, true); err != nil {
+			t.Fatalf("the boot listing of %s at 7: %v", writeChild, err)
+		}
+		r.settle()
+		testwait.Eventually(t, "the issue worker runs what the boot listing hands it", idle)
+	}
 	r.queue.retry(t.Context())
 	testwait.Eventually(t, "the issue worker runs the retry", idle)
 	got := r.child()
@@ -147,31 +217,23 @@ func requireNoticeRetriedByEvent(t *testing.T, r listedProofRig, child record.Is
 	}
 }
 
-// TestAListingLeavesAStopAfterTheMoveItProvesToTheIssueWorker: writeChild is a child of writeRoot
-// the record holds done at its own 3. Off the bus, a person moves it back to todo at 5, the stop of
-// CAPTURE-860 writes its notice on it at 6, and the person edits its title at 7. Whichever takes 7
-// first, the listing or the issue worker, the listing's read of the log that proves the move at 5
-// also finds the notice at 6: the move and the notice apply at their own events, so the child ends
-// held by CAPTURE-860 with no start, and the notice delivered again changes nothing. With the notice
-// at 4, before the move, the listing re-admits the child at 5 and the notice holds nothing. When the
-// child re-enters its live tree at 5 and the issue worker's first read of the notice at 6 fails, the
-// retry reads that notice again at its own event, also after a second listing at 7 has written the
-// record's cursor past it: the child ends held by CAPTURE-860 with the notice's receipt, and the
-// notice delivered again releases nothing.
 func TestAListingLeavesAStopAfterTheMoveItProvesToTheIssueWorker(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name          string
-		notice        int64
-		workerFirst   bool
-		failRead      bool
-		secondListing bool
+		name        string
+		notice      int64
+		workerFirst bool
+		failRead    bool
+		retry       string
 	}{
 		{name: "the listing takes the edit at 7 first, the notice at 6", notice: 6},
 		{name: "the issue worker takes the edit at 7 first, the notice at 6", notice: 6, workerFirst: true},
 		{name: "the listing takes the edit at 7 first, the notice at 4 before the move", notice: 4},
-		{name: "the first read of the notice at 6 fails, a second listing at 7 meanwhile", notice: 6, failRead: true, secondListing: true},
+		{name: "the first read of the notice at 6 fails, a second listing at 7 meanwhile", notice: 6, failRead: true, retry: listedRetrySecondListing},
 		{name: "the first read of the notice at 6 fails, no second listing", notice: 6, failRead: true},
+		{name: "the first read of the notice at 6 fails, both of the issue's slots held at the retry", notice: 6, failRead: true, retry: listedRetryQueueFull},
+		{name: "the first read of the notice at 6 fails, one of the issue's slots held at the retry", notice: 6, failRead: true, retry: listedRetryOneSlotFree},
+		{name: "the first read of the notice at 6 fails, a restart with the cursor persisted at 7", notice: 6, failRead: true, retry: listedRetryRestart},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -195,7 +257,7 @@ func TestAListingLeavesAStopAfterTheMoveItProvesToTheIssueWorker(t *testing.T) {
 			}
 			r := newListedProofRig(t, log, child, roots...)
 			if tc.failRead {
-				requireNoticeRetriedByEvent(t, r, child, tc.secondListing)
+				requireNoticeRetriedByEvent(t, r, child, tc.retry)
 				return
 			}
 
@@ -232,5 +294,22 @@ func TestAListingLeavesAStopAfterTheMoveItProvesToTheIssueWorker(t *testing.T) {
 					writeChild, again.StoppedBy, again.Generation, endSessionRows(t, r.w, writeChild), ends)
 			}
 		})
+	}
+}
+
+func TestAListingReplayOwedAgainIsOwedOnceByIssueAndEvent(t *testing.T) {
+	t.Parallel()
+	q := &taskIssueQueue{work: &workflowRuntime{}}
+	notice := intake.IssueHint{Issue: writeChild, Kind: intake.StopReachedEventType, Event: 1006, Revision: 6}
+	edit := intake.IssueHint{Issue: writeChild, Kind: "issue.updated", Event: 1008, Revision: 8, Lifecycle: true}
+	other := intake.IssueHint{Issue: writeRoot, Kind: intake.StopReachedEventType, Event: 1004, Revision: 4}
+	q.deferReplay([]intake.IssueHint{notice}, intake.IssueHint{Issue: writeChild, Revision: 7, Reload: true})
+	q.deferReplay([]intake.IssueHint{notice, edit}, intake.IssueHint{Issue: writeChild, Revision: 8, Reload: true})
+	q.deferReplay([]intake.IssueHint{notice}, intake.IssueHint{Issue: writeChild, Revision: 7, Reload: true})
+	q.deferReplay([]intake.IssueHint{other}, intake.IssueHint{Issue: writeRoot, Revision: 4, Reload: true})
+	events, _ := owedListedReplay(q, writeChild)
+	if len(q.retryReplays) != 2 || !slices.Equal(events, []int64{1006, 1008}) || q.retryReplays[0].listed.Revision != 8 {
+		t.Fatalf("after the replay of %s from its notice at 6 was owed three times = %d replays owed, events %v of %s owed, its listing at %d; want one replay of %s, events [1006 1008], its listing at 8, and one of %s",
+			writeChild, len(q.retryReplays), events, writeChild, q.retryReplays[0].listed.Revision, writeChild, writeRoot)
 	}
 }

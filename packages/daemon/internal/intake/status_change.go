@@ -127,6 +127,49 @@ func NewestStatusChangeUpTo(events []json.RawMessage, upTo int64) (*StatusChange
 	return nil, fmt.Errorf("Dispatch event %d changed the issue's status, and the issue events of its page hold no event of that sequence", change.Seq)
 }
 
+// TodoPeriodOpenedUpTo is the sequence of the event that opened the todo the issue stands at by upTo:
+// its newest status change up to upTo where that change is to todo, or else its creation at todo.
+// It is 0 where the issue does not stand at todo by upTo.
+func TodoPeriodOpenedUpTo(events []json.RawMessage, upTo int64) (int64, error) {
+	change, err := NewestStatusChangeUpTo(events, upTo)
+	if err != nil || change != nil {
+		if change != nil && change.Status == "todo" {
+			return change.Seq, err
+		}
+		return 0, err
+	}
+	for event, err := range walkIssueEvents(events) {
+		if err != nil {
+			return 0, err
+		}
+		if event.Seq > upTo {
+			break
+		}
+		if event.Type == issueCreatedType && event.Status == "todo" {
+			return event.Seq, nil
+		}
+	}
+	return 0, nil
+}
+
+// StopNoticeBetween reports whether the event log holds a stop notice (issue.stopped) after after and
+// up to upTo.
+func StopNoticeBetween(events []json.RawMessage, after, upTo int64) (bool, error) {
+	for i, raw := range events {
+		var head struct {
+			Seq  int64  `json:"seq"`
+			Type string `json:"type"`
+		}
+		if err := json.Unmarshal(raw, &head); err != nil {
+			return false, &dispatch.EventLogError{Event: i + 1, Err: fmt.Errorf("decode Dispatch event %d of %d: %w", i+1, len(events), err)}
+		}
+		if head.Type == StopReachedEventType && head.Seq > after && head.Seq <= upTo {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func (a DispatchArtifact) NeedsEventLog() bool {
 	return a.MayQueueHandover() && a.Mark.Seq > 0
 }
