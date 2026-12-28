@@ -55,7 +55,8 @@ import (
 // transaction (stoppedBeforeCommit). On each route that reads its own bound, a live request whose
 // statement is held the same way past that bound still answers the bound; the references list
 // answers its excerpt with the task form's empty comment drawn, as it draws it when no whole text
-// was read.
+// was read. The two rows whose client has to close inside a bound of 2 s or less are
+// TestAClientsCloseInsideAReadsOwnBoundReadsAsClosedByItsClient, which runs beside no other test.
 //
 // The server waits up to store.AbortedStatementBound for its cancel to land, and the statement can
 // end before it does. Two rows hold the cancel request on its way to Postgres (heldCancels) until
@@ -128,69 +129,6 @@ func TestAClientsCloseMidStatementReadsAsClosedByItsClient(t *testing.T) {
 		if code, _ := refusalOf(t, answer); code != "REFERENCES_TIMEOUT" {
 			t.Errorf("a live references read past its closure's bound answered %s, want REFERENCES_TIMEOUT", answer.Body.String())
 		}
-	})
-
-	t.Run("the references list's whole texts of its excerpts", func(t *testing.T) {
-		t.Parallel()
-		rig := newClientCloseRig(t, testServerOptions{testHooks: true})
-		createReferenceAPIProject(t, rig.handler, "CUTS")
-		issue := createReferenceAPIIssue(t, rig.handler, "CUTS")
-		document := createProjectDocument(t, rig.handler, "CUTS", "Cuts", "A block the references list draws.\n")
-		blocks := decodeBody[[]blockWithReferences](t, dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/artifacts/"+document.ID+"/blocks", nil, "alice"))
-		if len(blocks) != 1 {
-			t.Fatalf("the document's blocks are %+v, want one", blocks)
-		}
-		var whole strings.Builder
-		whole.WriteString(taskFormHead)
-		for word := range 256 {
-			fmt.Fprintf(&whole, "%x ", sha256.Sum256([]byte{byte(word)}))
-		}
-		const cut = "- [x] <!-- -->"
-		if response := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/_test/block-cut",
-			map[string]any{"block_id": blocks[0].ID, "excerpt": cut, "text": whole.String()}, "alice"); response.Code != http.StatusOK {
-			t.Fatalf("the block cut: status=%d body=%s", response.Code, response.Body.String())
-		}
-		comment := createReferenceAPIComment(t, rig.handler, issue.Key, "See dispatch://CUTS/artifact/"+document.Slug+"#b-"+blocks[0].ID)
-		target := "/api/v1/references?" + url.Values{"from": {"dispatch://" + issue.Key + "/comment/" + comment.ID}}.Encode()
-		node := document.RefKey + "#" + blocks[0].ID
-		excerptOf := func(t *testing.T, answer *httptest.ResponseRecorder) graphExcerptRead {
-			t.Helper()
-			var listed struct {
-				Edges []struct {
-					Node    model.GraphNode   `json:"node"`
-					Excerpt *graphExcerptRead `json:"excerpt"`
-				} `json:"edges"`
-			}
-			if err := json.Unmarshal(answer.Body.Bytes(), &listed); err != nil {
-				t.Fatalf("decode the references list %s: %v", answer.Body.String(), err)
-			}
-			for _, edge := range listed.Edges {
-				if edge.Node.ID == node && edge.Excerpt != nil {
-					return *edge.Excerpt
-				}
-			}
-			t.Fatalf("the references list %s lists no excerpt of %s", answer.Body.String(), node)
-			return graphExcerptRead{}
-		}
-		requireExcerptDrawing(t, "the list before the hold", excerptOf(t, treesRequest(t, rig.handler, target, true)), cut, true, []int{len("- [x] ")}, 0)
-
-		var toastIndex string
-		if err := rig.database.Pool.QueryRow(t.Context(), `
-			select indexrelid::regclass::text from pg_index
-			where indrelid = (select reltoastrelid from pg_class where oid = 'document_block_texts'::regclass)`).Scan(&toastIndex); err != nil {
-			t.Fatalf("name the index of document_block_texts' TOAST table: %v", err)
-		}
-		const route = "/api/v1/references"
-		lock := "reindex index " + toastIndex
-		list := func(ctx context.Context) *http.Request {
-			request := newDispatchRequest(t, http.MethodGet, target, nil, "alice").WithContext(ctx)
-			request.Header.Set(displayTreesHeader, "1")
-			return request
-		}
-		requireAnsweredInternalError(t, rig.requireClosedByItsClient(t, lock, http.MethodGet, route, list))
-
-		answer := rig.requireOwnBound(t, lock, http.MethodGet, route, list, http.StatusOK)
-		requireExcerptDrawing(t, "a live list past its texts' bound", excerptOf(t, answer), cut, true, nil, 0)
 	})
 
 	t.Run("search", func(t *testing.T) {
@@ -320,18 +258,6 @@ func TestAClientsCloseMidStatementReadsAsClosedByItsClient(t *testing.T) {
 		}
 	})
 
-	t.Run("the references closure ending by its own bound while the server's cancel is held", func(t *testing.T) {
-		t.Parallel()
-		rig := newHeldCancelRig(t, testServerOptions{referencesBound: referencesClosureBound})
-		createTestProject(t, rig.handler, "TEST")
-		issue := titleIssue(t, rig.handler, "An issue whose references are read behind a held lock and a held cancel")
-		read := func(ctx context.Context) *http.Request {
-			return newDispatchRequest(t, http.MethodGet, "/api/v1/issues/"+issue.Key+"/references", nil, "alice").WithContext(ctx)
-		}
-		requireAnsweredInternalError(t, rig.requireClosedPastAHeldCancel(t, "lock table block_refs in access exclusive mode",
-			http.MethodGet, "/api/v1/issues/{key}/references", read, false))
-	})
-
 	t.Run("a plain pool read ending on its own while the server's cancel is held", func(t *testing.T) {
 		t.Parallel()
 		rig := newHeldCancelRig(t, testServerOptions{})
@@ -431,6 +357,86 @@ func TestAClientsCloseMidStatementReadsAsClosedByItsClient(t *testing.T) {
 	})
 }
 
+// The rows of TestAClientsCloseMidStatementReadsAsClosedByItsClient whose client has to close before
+// a bound of 2 s or less ends its statement: the references list's read of its excerpts'
+// whole texts, and the references read's closure, whose cancel the row holds besides.
+//
+//nolint:paralleltest // each client has to close inside its read's wall-clock bound, 1 s (graphExcerptTextsTimeout) or 2 s (referencesClosureBound), which the package's parallel tests would share the machine with.
+func TestAClientsCloseInsideAReadsOwnBoundReadsAsClosedByItsClient(t *testing.T) {
+	t.Run("the references list's whole texts of its excerpts", func(t *testing.T) {
+		rig := newClientCloseRig(t, testServerOptions{testHooks: true})
+		createReferenceAPIProject(t, rig.handler, "CUTS")
+		issue := createReferenceAPIIssue(t, rig.handler, "CUTS")
+		document := createProjectDocument(t, rig.handler, "CUTS", "Cuts", "A block the references list draws.\n")
+		blocks := decodeBody[[]blockWithReferences](t, dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/artifacts/"+document.ID+"/blocks", nil, "alice"))
+		if len(blocks) != 1 {
+			t.Fatalf("the document's blocks are %+v, want one", blocks)
+		}
+		var whole strings.Builder
+		whole.WriteString(taskFormHead)
+		for word := range 256 {
+			fmt.Fprintf(&whole, "%x ", sha256.Sum256([]byte{byte(word)}))
+		}
+		const cut = "- [x] <!-- -->"
+		if response := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/_test/block-cut",
+			map[string]any{"block_id": blocks[0].ID, "excerpt": cut, "text": whole.String()}, "alice"); response.Code != http.StatusOK {
+			t.Fatalf("the block cut: status=%d body=%s", response.Code, response.Body.String())
+		}
+		comment := createReferenceAPIComment(t, rig.handler, issue.Key, "See dispatch://CUTS/artifact/"+document.Slug+"#b-"+blocks[0].ID)
+		target := "/api/v1/references?" + url.Values{"from": {"dispatch://" + issue.Key + "/comment/" + comment.ID}}.Encode()
+		node := document.RefKey + "#" + blocks[0].ID
+		excerptOf := func(t *testing.T, answer *httptest.ResponseRecorder) graphExcerptRead {
+			t.Helper()
+			var listed struct {
+				Edges []struct {
+					Node    model.GraphNode   `json:"node"`
+					Excerpt *graphExcerptRead `json:"excerpt"`
+				} `json:"edges"`
+			}
+			if err := json.Unmarshal(answer.Body.Bytes(), &listed); err != nil {
+				t.Fatalf("decode the references list %s: %v", answer.Body.String(), err)
+			}
+			for _, edge := range listed.Edges {
+				if edge.Node.ID == node && edge.Excerpt != nil {
+					return *edge.Excerpt
+				}
+			}
+			t.Fatalf("the references list %s lists no excerpt of %s", answer.Body.String(), node)
+			return graphExcerptRead{}
+		}
+		requireExcerptDrawing(t, "the list before the hold", excerptOf(t, treesRequest(t, rig.handler, target, true)), cut, true, []int{len("- [x] ")}, 0)
+
+		var toastIndex string
+		if err := rig.database.Pool.QueryRow(t.Context(), `
+			select indexrelid::regclass::text from pg_index
+			where indrelid = (select reltoastrelid from pg_class where oid = 'document_block_texts'::regclass)`).Scan(&toastIndex); err != nil {
+			t.Fatalf("name the index of document_block_texts' TOAST table: %v", err)
+		}
+		const route = "/api/v1/references"
+		lock := "reindex index " + toastIndex
+		list := func(ctx context.Context) *http.Request {
+			request := newDispatchRequest(t, http.MethodGet, target, nil, "alice").WithContext(ctx)
+			request.Header.Set(displayTreesHeader, "1")
+			return request
+		}
+		requireAnsweredInternalError(t, rig.requireClosedByItsClient(t, lock, http.MethodGet, route, list))
+
+		answer := rig.requireOwnBound(t, lock, http.MethodGet, route, list, http.StatusOK)
+		requireExcerptDrawing(t, "a live list past its texts' bound", excerptOf(t, answer), cut, true, nil, 0)
+	})
+
+	t.Run("the references closure ending by its own bound while the server's cancel is held", func(t *testing.T) {
+		rig := newHeldCancelRig(t, testServerOptions{referencesBound: referencesClosureBound})
+		createTestProject(t, rig.handler, "TEST")
+		issue := titleIssue(t, rig.handler, "An issue whose references are read behind a held lock and a held cancel")
+		read := func(ctx context.Context) *http.Request {
+			return newDispatchRequest(t, http.MethodGet, "/api/v1/issues/"+issue.Key+"/references", nil, "alice").WithContext(ctx)
+		}
+		requireAnsweredInternalError(t, rig.requireClosedPastAHeldCancel(t, "lock table block_refs in access exclusive mode",
+			http.MethodGet, "/api/v1/issues/{key}/references", read, false))
+	})
+}
+
 // A graph read's whole texts of its excerpts (graphExcerptBlockTexts) are left unread under their
 // own bound alone: a client's close, which the server's cancel ends with 57014 as Postgres ends a
 // statement at its statement_timeout, ends the read with its error, so the request reads as closed
@@ -439,8 +445,9 @@ func TestAClientsCloseMidStatementReadsAsClosedByItsClient(t *testing.T) {
 //
 // Control: the read's reading of the bound back on any 57014, and the closed read answers its
 // excerpts unread with no error.
+//
+//nolint:paralleltest // the client has to close inside the read's wall-clock bound, 1 s (graphExcerptTextsTimeout), which the package's parallel tests would share the machine with.
 func TestAGraphExcerptsTextsAreLeftUnreadOnlyAtTheirOwnBound(t *testing.T) {
-	t.Parallel()
 	database := storetest.Open(t)
 	edge := refs.Edge{GraphEdge: model.GraphEdge{Node: model.GraphNode{Kind: "block", ID: "a-document#a-block"}}}
 	edge.ReplaceExcerpt(&model.GraphExcerpt{Text: "- [x] <!-- -->"}, refs.ExcerptSource{BlockSum: "a-block-sum"})

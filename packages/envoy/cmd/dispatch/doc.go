@@ -855,13 +855,14 @@
 // for a token that names no person. A personal token's request that names its session on a route
 // that acts for the token's person is logged as that session with credential=token:<owner>
 // (accesslog.NoteActingSession), and so is an unchanged repeat of such an answer or decline. A
-// repeat of a keyed request that its key answers, with the first run's answer or with KEY_COMMITTED,
-// is logged, where its token proves no session, as the session that the request names and its first
-// run accepted, a run by a broker token that proved that session included. The key stores that
-// session when the run commits a write and when it stores its answer
-// (request_keys.charged_session); where the key holds none, the repeat is logged as its own caller:
-// its credential or, on a definition's recovered replay, which resolves its caller again, the
-// session that repeat's ?session= names. A direct-conversation read by the shared token, or by a
+// repeat of a keyed request that its key answers once it has matched the repeat's content, with a
+// run's stored answer, with KEY_COMMITTED or, once a run committed a write, with KEY_IN_FLIGHT, is
+// logged, where its token proves no session, as the session that the key holds: the one that the
+// request names and that the last run to commit a write or store its answer accepted, a run by a
+// broker token that proved that session included. The key stores it, or none, when a run commits a
+// write and when it stores its answer (request_keys.charged_session); where the key holds none, the
+// repeat is logged as its own caller: its credential or, on a definition's recovered replay, which
+// resolves its caller again, the session that repeat's ?session= names. A direct-conversation read by the shared token, or by a
 // personal or service-account token without the person scope, is logged as the session it reads the
 // conversation as.
 //
