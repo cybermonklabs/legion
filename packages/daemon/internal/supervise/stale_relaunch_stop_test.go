@@ -221,7 +221,7 @@ type staleTurn struct {
 // boot of a newer daemon finds a released worker mid-turn.
 func staleClaimInATurn(t *testing.T) staleTurn {
 	t.Helper()
-	h := updateHarness(t, PodUpdateContract-1)
+	h := updateHarness(t, podUpdateContract-1)
 	store := &stopRefusingStore{memStore: h.store, stop: h.shutdown}
 	refused := &refusedCalls{}
 	rt := stopRefusingRuntime{Runtime: h.rt, refused: refused}
@@ -230,14 +230,14 @@ func staleClaimInATurn(t *testing.T) staleTurn {
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
 	h.must(StreamTurnStart{Claim: h.token})
-	h.deps.PluginContract, h.m.deps.PluginContract = PodUpdateContract, PodUpdateContract
+	h.deps.PluginContract, h.m.deps.PluginContract = podUpdateContract, podUpdateContract
 	h.must(StalePlugin{Claim: h.token, Trigger: "boot"})
 	if h.m.staleRelaunch == nil {
 		t.Fatal("no relaunch is held for the turn")
 	}
 	before := h.store.load(h.token)
-	if before.State != StateWorking || before.Locator == nil || before.Session == "" || before.PluginContract != PodUpdateContract-1 {
-		t.Fatalf("the stored claim before the turn's end = %+v, want a working claim with a process and a session on contract %d", before, PodUpdateContract-1)
+	if before.State != StateWorking || before.Locator == nil || before.Session == "" || before.PluginContract != podUpdateContract-1 {
+		t.Fatalf("the stored claim before the turn's end = %+v, want a working claim with a process and a session on contract %d", before, podUpdateContract-1)
 	}
 	return staleTurn{h: h, store: store, refused: refused, before: before}
 }
@@ -312,8 +312,8 @@ func wantOneRelaunchOntoTheCurrentPlugin(t *testing.T, h *harness, from int, kep
 		t.Errorf("the relaunched claim holds session %q (%q), want the kept %q (%q)", c.Session, c.SessionFile, kept.Session, kept.SessionFile)
 	}
 	h.reach(StateReady)
-	if c := h.claim(); c.PluginContract != PodUpdateContract {
-		t.Errorf("the relaunched process registered contract %d, want the current %d", c.PluginContract, PodUpdateContract)
+	if c := h.claim(); c.PluginContract != podUpdateContract {
+		t.Errorf("the relaunched process registered contract %d, want the current %d", c.PluginContract, podUpdateContract)
 	}
 	if made := launches(h, from); len(made) != 1 {
 		t.Fatalf("starts once the relaunched process registered = %d, want still one: %+v", len(made), made)
@@ -441,9 +441,9 @@ func TestAStopAsAStaleClaimsTurnEndsStartsNoProcessAndTheNextBootRelaunchesItOnc
 		if h.ctx.Err() != nil {
 			t.Fatal("the daemon's root context ended in the control")
 		}
-		if stored := h.store.load(h.token); stored.Generation != before.Generation+1 || stored.PluginRelaunchFor != PodUpdateContract {
+		if stored := h.store.load(h.token); stored.Generation != before.Generation+1 || stored.PluginRelaunchFor != podUpdateContract {
 			t.Errorf("stored claim after the live refresh = generation %d, PluginRelaunchFor %d; want generation %d relaunched for contract %d",
-				stored.Generation, stored.PluginRelaunchFor, before.Generation+1, PodUpdateContract)
+				stored.Generation, stored.PluginRelaunchFor, before.Generation+1, podUpdateContract)
 		}
 		if lines := h.logs.lines("relaunching it onto the current plugin"); len(lines) != 1 {
 			t.Errorf("relaunch lines = %v, want one", lines)
