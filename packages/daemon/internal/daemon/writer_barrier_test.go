@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/pause"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -222,7 +223,7 @@ func duplicateThroughTheConsumer(t *testing.T) (*store.Pool, func(context.Contex
 	}
 }
 
-func listenerOK() outboxNotices { return &outboxPublisher{} }
+func listenerOK() notify.Roles { return &outboxPublisher{} }
 
 func refusedNoReaderNotice(t *testing.T) (*store.Pool, func(context.Context) error) {
 	t.Helper()
@@ -277,6 +278,26 @@ func pauseThroughTheService(t *testing.T) (*store.Pool, func(context.Context) er
 		_, err := service.Pause(ctx, pauseOperator, "a barrier row")
 		return err
 	}
+}
+
+func resumeThroughTheService(t *testing.T) (*store.Pool, func(context.Context) error) {
+	t.Helper()
+	r := newPauseRig(t, claim.RoleArchitect)
+	service := r.pauses.service
+	if _, err := service.Pause(r.ctx, pauseOperator, "a barrier row"); err != nil {
+		t.Fatalf("pause the project for its resume: %v", err)
+	}
+	return r.pool, func(ctx context.Context) error {
+		_, _, err := service.Resume(ctx, pauseOperator)
+		return err
+	}
+}
+
+func connectPastAGitHubConsumerGap(t *testing.T) (*store.Pool, func(context.Context) error) {
+	t.Helper()
+	cfg := daemonGrantConfig(workflowNATS(t))
+	w := grantWorkflow(t, &syncBuffer{})
+	return w.pool, func(ctx context.Context) error { return w.connect(ctx, cfg, natsConnection{}) }
 }
 
 func leftPodPass(t *testing.T) *ownerRig {
@@ -387,6 +408,11 @@ var writerRows = []writerRow{
 		return err
 	}),
 	{name: "store: Pause, through the pause service", prepare: pauseThroughTheService},
+	{name: "store: the resume of a pause, through the pause service", prepare: resumeThroughTheService},
+	onBarrierRig("store: StartProjectRelease", nil, func(ctx context.Context, rig *barrierRig) error {
+		_, _, err := rig.st.StartProjectRelease(ctx, testpg.Project, time.Now, time.Minute)
+		return err
+	}),
 	onBarrierRig("store: ReopenTreeForRetro", func(t *testing.T, rig *barrierRig) {
 		t.Helper()
 		if _, err := rig.st.OpenTreeLifecycle(context.Background(), testpg.Project, "TEST-1", treelifecycle.AuthorityOperator); err != nil {
@@ -445,6 +471,14 @@ var writerRows = []writerRow{
 	onOwner("daemon: the rename pass", renameWriteOwner),
 	onOwner("daemon: the backfill's fill of the records' repositories", backfillOwner("fill")),
 	onOwner("daemon: the backfill's naming of the records' repositories", backfillOwner("name")),
+	onBarrierRig("boot: RetireMergeForwardAtBoot", nil, func(ctx context.Context, rig *barrierRig) error {
+		return rig.st.RetireMergeForwardAtBoot(ctx, testpg.Project)
+	}),
+	{name: "boot: the reads owed after a GitHub consumer gap (connect)", prepare: connectPastAGitHubConsumerGap},
+	onBarrierRig("boot: the starts that a project release held (expediteReleaseHeldStarts)", nil, func(ctx context.Context, rig *barrierRig) error {
+		rig.runner.expediteReleaseHeldStarts(ctx)
+		return nil
+	}),
 	onBarrierRig("boot: OpenUncountedRuns", withWorkflowEngine, func(ctx context.Context, rig *barrierRig) error {
 		return rig.w.openUncountedRuns(ctx)
 	}),

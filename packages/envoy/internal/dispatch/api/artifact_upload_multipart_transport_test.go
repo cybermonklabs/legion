@@ -34,7 +34,7 @@ func artifactMultipartEOFDeliveryBody(actor, name, tail string) ([]byte, string)
 func TestArtifactMultipartEligibilityMatchesKeyedEOFDelivery(t *testing.T) {
 	if os.Getenv(artifactMultipartEligibilityChild) != "eof-delivery" {
 		t.Parallel()
-		setting := "multipartmaxparts=5,multipartmaxheaders=8"
+		setting := artifactMultipartLoweredCounts
 		runArtifactMultipartEligibilityProcess(t, "eof-delivery", &setting)
 		return
 	}

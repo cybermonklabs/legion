@@ -54,7 +54,7 @@ func applyObsoleteHoldsByHand(t *testing.T, st *store.Store) {
 		t.Fatal(err)
 	}
 	applyMigrationsByHand(t, st, slices.DeleteFunc(all, func(m migrations.Migration) bool {
-		return !strings.HasSuffix(m.Name, "_obsolete_holds.up.sql")
+		return !strings.HasSuffix(m.Name, "_obsolete_holds.up.sql") && !strings.HasSuffix(m.Name, "_obligation_timers_removed.up.sql")
 	}))
 }
 
