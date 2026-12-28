@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -193,6 +194,7 @@ func (h *deliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 	case err != nil:
 		if g.ctx.Err() == nil {
 			slog.Warn("dispatch: delivery live recompute failed; retrying", "view", spec.kind, "error", err)
+			sent = view.tellUnreadLocked()
 		}
 		if !view.dirty {
 			view.dirty, view.firstDirty, view.cause = true, now, cause
@@ -550,9 +552,31 @@ func (h *deliveryHub) answerLocked(g *hubGeneration, sub *deliverySub) bool {
 	return sent
 }
 
+func (view *deliveryView) tellUnreadLocked() int {
+	sent := 0
+	for sub := range view.subs {
+		if sub.tellUnreadLocked() {
+			sent++
+		}
+	}
+	return sent
+}
+
+// tellUnreadLocked tells a page that waits for a snapshot, once, that its view could not be read. A read that fails is
+// tried again for ever, so without this a page whose read never works would wait with no sign of it. The page stays
+// subscribed, and the first read that works sends it the snapshot.
+func (sub *deliverySub) tellUnreadLocked() bool {
+	if !sub.needsSnapshot || sub.told || sub.toldUnread {
+		return false
+	}
+	sub.conn.Send(liveRefusal(sub.id, apicode.InternalError.V1Name(), unreadLiveViewMessage))
+	sub.toldUnread = true
+	return true
+}
+
 func (h *deliveryHub) answerBodyLocked(sub *deliverySub) bool {
 	view := sub.view
-	sub.told = false
+	sub.told, sub.toldUnread = false, false
 	if sub.needsSnapshot {
 		h.sendForViewer(sub, view.body.snapshot(sub.id, view.seq, view.changedAt))
 		sub.revs, sub.needsSnapshot = view.body.revs, false

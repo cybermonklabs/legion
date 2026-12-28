@@ -19,6 +19,7 @@ var itemHeadsOf = RowSecurityParent{Table: "pull_request_item_heads", Second: tr
 	On: `p.head_sha = t.head_sha and (p.repo = lower(t.repo) or p.read_via <> '' and p.read_via = lower(t.repo))`}
 
 func init() {
+	leaveToIssueListStage(RowSecurityClasses)
 	repositoryItemBaseRegistry = cloneRowSecurityClasses(RowSecurityClasses)
 	configureRepositoryItems(RowSecurityClasses)
 	joinedMigrationRegistry = cloneRowSecurityClasses(RowSecurityClasses)
@@ -140,20 +141,68 @@ func RowSecurityRepositoryItemStatements() ([]RowSecurityStatement, error) {
 	return statements, nil
 }
 
-// RowSecurityRepositoryItemsSQL joins RowSecurityRepositoryItemStatements into one installation and its reverse.
-func RowSecurityRepositoryItemsSQL() (up, down string, err error) {
+var (
+	itemClaimColumns = tableStage{
+		Step: "item_claim_columns", First: "20261226234501", Other: "20261226234510", Wait: "3s",
+		About:      "A row of %s stores which items claim its pull request, and whether claims or words of it are still to be read.",
+		AboutOther: "A row of this table stores which items claim its pull request, and whether claims or words of it are still to be read.",
+	}
+	itemClaimRelease = tableStage{
+		Step: "item_claim_release", First: "20261226234602", Other: "20261226234610", Wait: "3s",
+		About:      "The rows about a pull request take their targets from its item, so a change of %s no longer reaches them.",
+		AboutOther: "The rows about a pull request take their targets from its item, so a change of this table no longer reaches them.",
+	}
+)
+
+const (
+	repositoryItemClaims         = "20261226234600_pull_request_item_claims"
+	repositoryItemTriggers       = "20261226234601_pull_request_item_claim_triggers"
+	repositoryItemTriggersHeader = "-- A change of a pull request, of its links or of its item settles which items claim it.\nset local lock_timeout = '500ms';\n"
+)
+
+// RowSecurityRepositoryItemMigrations renders the stage of the item claims. The caller gives the SQL of the claims with
+// its reverse, and that of the columns that each table takes for them.
+func RowSecurityRepositoryItemMigrations(columns, columnsDown map[string]string, claims, claimsDown string) ([]RowSecurityMigration, error) {
 	statements, err := RowSecurityRepositoryItemStatements()
 	if err != nil {
-		return "", "", err
+		return nil, err
 	}
-	var forward, reverse strings.Builder
+	var up, down strings.Builder
+	releases, holds := map[string]string{}, map[string]string{}
 	for _, statement := range statements {
-		forward.WriteString(statement.Up)
+		if table := releasedTable(statement); table != "" {
+			releases[table] += statement.Up
+			holds[table] = statement.Down + holds[table]
+			continue
+		}
+		up.WriteString(statement.Up)
 	}
-	for index := len(statements) - 1; index >= 0; index-- {
-		reverse.WriteString(statements[index].Down)
+	for _, statement := range slices.Backward(statements) {
+		if releasedTable(statement) == "" {
+			down.WriteString(statement.Down)
+		}
 	}
-	return forward.String(), reverse.String(), nil
+	added, err := RowSecurityClasses.reversedTableMigrations(itemClaimColumns, columns, columnsDown)
+	if err != nil {
+		return nil, err
+	}
+	released, err := RowSecurityClasses.reversedTableMigrations(itemClaimRelease, releases, holds)
+	if err != nil {
+		return nil, err
+	}
+	stage := stampMigrations(repositoryItemClaims, repositoryItemTriggers, repositoryItemTriggersHeader, claims+up.String(), down.String()+claimsDown)
+	return slices.Concat(added, stage, released), nil
+}
+
+// releasedTable is the table whose propagation statement removes, which stops the reads of that table.
+func releasedTable(statement RowSecurityStatement) string {
+	if !strings.HasPrefix(statement.Up, "drop ") {
+		return ""
+	}
+	if _, table, found := strings.Cut(statement.Object, " on public."); found {
+		return table
+	}
+	return strings.TrimSuffix(strings.TrimPrefix(statement.Object, "function public."), "_row_security_propagate()")
 }
 
 func stampedRelations(classes RowSecurityList) []string {

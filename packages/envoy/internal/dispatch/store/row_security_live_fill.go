@@ -7,7 +7,59 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
+
+// limitedTx is the transaction of a fill that sends several statements. It gives each what the earlier ones left of the
+// transaction's time. Under one limit for all of them, statements that each keep to it can reach transaction_timeout
+// together, which closes the connection.
+type limitedTx struct{ pgx.Tx }
+
+// limit leaves out nothing that can take long: the parse of each statement has a limit of its own, and so has its run.
+func (tx limitedTx) limit(ctx context.Context, statements ...string) error {
+	if err := boundStatement(ctx, tx.Tx); err != nil {
+		return err
+	}
+	for _, statement := range statements {
+		if _, err := tx.Tx.Prepare(ctx, statement, statement); err != nil {
+			return err
+		}
+	}
+	return boundStatement(ctx, tx.Tx)
+}
+
+func (tx limitedTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	if err := tx.limit(ctx, sql); err != nil {
+		return pgconn.CommandTag{}, err
+	}
+	return tx.Tx.Exec(ctx, sql, args...)
+}
+
+func (tx limitedTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	if err := tx.limit(ctx, sql); err != nil {
+		return nil, err
+	}
+	return tx.Tx.Query(ctx, sql, args...)
+}
+
+func (tx limitedTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	if err := tx.limit(ctx, sql); err != nil {
+		return errRow{err: err}
+	}
+	return tx.Tx.QueryRow(ctx, sql, args...)
+}
+
+// SendBatch gives the whole batch one limit, since these fills send a batch for one lock and the settings around it.
+func (tx limitedTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
+	statements := make([]string, len(batch.QueuedQueries))
+	for index, queued := range batch.QueuedQueries {
+		statements[index] = queued.SQL
+	}
+	if err := tx.limit(ctx, statements...); err != nil {
+		return errBatchResults{err: err}
+	}
+	return tx.Tx.SendBatch(ctx, batch)
+}
 
 func liveRowSecurityKeyFills(existing []keyFill) []keyFill {
 	order := []string{"messages", "events"}
@@ -47,6 +99,7 @@ const undeliveredIdentitiesOfNotes = `with changed as (
 ) select count(*) from changed`
 
 func fillUndeliveredIdentities(ctx context.Context, tx pgx.Tx, first, past string) (int64, error) {
+	tx = limitedTx{tx}
 	rows, err := tx.Query(ctx, `select t.id::text from public.messages t
 		where t.ctid >= $1::tid and t.ctid < $2::tid and t.undelivered_role is null and t.undelivered_event_ids is null
 		  and exists (select from public.outbox_role_undelivered_notes n where n.message_id = t.id)`, first, past)
@@ -76,7 +129,7 @@ func fillUndeliveredCopies(name string) func(context.Context, pgx.Tx, string, st
 			stale[index] = "t." + column.name + " is distinct from " + column.accumulated
 		}
 		where := "t.ctid >= $1::tid and t.ctid < $2::tid and case when " + undeliveredLineage(name, "t", nil) + " then " + strings.Join(stale, " or ") + " else false end"
-		return refreshCopiedRows(ctx, tx, name, where, first, past)
+		return refreshCopiedRows(ctx, limitedTx{tx}, name, where, first, past)
 	}
 }
 

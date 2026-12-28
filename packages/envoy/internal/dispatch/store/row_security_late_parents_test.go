@@ -86,6 +86,12 @@ var judgedEdges = []judgedEdge{
 		why:      "nothing writes a node of a project, and no reference or tuple can name one",
 	},
 	{
+		children: []string{"graph_tuples"},
+		parents:  []string{"projects"},
+		on:       "t.who",
+		why:      "a token can name a project that Dispatch gets later, and the item that the tuple speaks of shows its writer then too",
+	},
+	{
 		children: []string{"graph_tuples", "refs"},
 		parents:  []string{"artifacts", "asks", "check_results", "comments", "components", "graph_nodes", "handoffs", "issues", "messages"},
 		on:       "t.from_id",

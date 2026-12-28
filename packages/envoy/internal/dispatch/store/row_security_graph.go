@@ -2,7 +2,7 @@ package store
 
 import (
 	"fmt"
-	"maps"
+	"io/fs"
 	"slices"
 	"strings"
 
@@ -21,6 +21,12 @@ func init() {
 
 const graphRowSecurity = "20261225204500_graph_row_security"
 
+// projectOfAgent is the project of the credential with which the agent that a tuple names did what the tuple says. An answer
+// hides such an agent from a reader who does not see that project (contracts.RedactDispatchActors), also where the agent's
+// session itself is no secret. A retraction stays readable, or its reader takes the older statement for the current one.
+var projectOfAgent = rowOf("projects", `t.asserted and t.to_kind = 'session' and t.kind in ('answered_by', 'authored_by', 'decided_by', 'kept_by', 'removed_by')
+		and t.who ->> 'id' = t.to_id and p.key = t.who ->> 'project'`)
+
 func activateGraphRowSecurity(classes RowSecurityList) {
 	for _, name := range graphRowSecurityRelations {
 		table, found := classes[name]
@@ -28,6 +34,9 @@ func activateGraphRowSecurity(classes RowSecurityList) {
 			panic("graph relation has no canonical row-security class: " + name)
 		}
 		table.Unkeyed, table.Activated = false, true
+		if name == "graph_tuples" {
+			table.Targets = append(slices.Clone(table.Targets), projectOfAgent)
+		}
 		classes[name] = table
 	}
 }
@@ -56,13 +65,13 @@ var contentStagesAbove = []string{
 // again. A database that took the content stages first would otherwise keep other functions than one that took them in
 // version order, and the rollback of a content stage could not restore what stood before it. The joined stage installs
 // these functions with the sources of every surface.
-func leftToContentStages(stage, sql string) (string, error) {
+func leftToContentStages(files fs.FS, stage, sql string) (string, error) {
 	_, _, texts := createdObjects(sql)
 	for _, above := range contentStagesAbove {
 		if above < stage {
 			continue
 		}
-		content, err := migrationFiles.ReadFile("migrations/" + above + ".up.sql")
+		content, err := fs.ReadFile(files, "migrations/"+above+".up.sql")
 		if err != nil {
 			return "", err
 		}
@@ -72,6 +81,19 @@ func leftToContentStages(stage, sql string) (string, error) {
 		}
 	}
 	return sql, nil
+}
+
+// stageStamps renders the stamps that stage changes. ahead is the version of the file of their functions.
+func stageStamps(files fs.FS, ahead, stage, about, stamps string) ([]RowSecurityMigration, error) {
+	stamps, err := leftToContentStages(files, stage, stamps)
+	if err != nil {
+		return nil, err
+	}
+	if stamps, err = changedStamps(files, ahead, stamps); err != nil {
+		return nil, err
+	}
+	_, step, _ := strings.Cut(stage, "_")
+	return stampMigrations(ahead+"_"+step+"_functions", stage, "-- "+about+"\nset local lock_timeout = '500ms';\n", stamps, ""), nil
 }
 
 // RowSecurityGraphSQL renders every graph stage in migration order.
@@ -87,111 +109,54 @@ func RowSecurityGraphSQL() (string, error) {
 	return sql.String(), nil
 }
 
-// RowSecurityGraphMigrations adds every graph key before stamping and isolates held-table policies. It also installs the
-// stamps of the TargetOnly tables, which take no policy.
+var (
+	graphColumns = tableStage{
+		Step: "graph_columns", First: "20261225192321", Other: "20261225192340", Wait: "3s",
+		About:      "%s stores the projects and the owner of both its ends.",
+		AboutOther: "These rows of the graph store the project of their issue.",
+	}
+	graphPolicies = tableStage{
+		Step: "graph_policy", First: "20261225204601", Other: "20261225204640", Wait: "3s",
+		About:      "A request reads a row of %s where it may read both its ends.",
+		AboutOther: "A request reads a row of these tables where it may read what the row is about.",
+	}
+)
+
+// RowSecurityGraphMigrations adds every graph key before the stamps, and the policies after them. It also installs the
+// stamps of the TargetOnly tables, whose columns RowSecurityRepositoryColumnMigrations adds and which take no policy here.
 func RowSecurityGraphMigrations() ([]RowSecurityMigration, error) {
-	statements, err := rowSecuritySQL(graphStageRegistry())
-	if err != nil {
-		return nil, err
-	}
-	var migrations []RowSecurityMigration
-	add := func(name, description, table, sql string) {
-		if sql == "" {
-			return
-		}
-		var up strings.Builder
-		fmt.Fprintf(&up, "-- %s\nset local lock_timeout = '500ms';\n", description)
-		if table != "" {
-			fmt.Fprintf(&up, "lock table only %s in access exclusive mode nowait;\n", pgx.Identifier{"public", table}.Sanitize())
-		}
-		up.WriteString(sql)
-		migrations = append(migrations, RowSecurityMigration{Name: name, Up: up.String()})
-	}
-	isolate := func(parts map[string]string, columns bool) {
-		for index, table := range liveIsolatedTables {
-			sql, found := parts[table]
-			if !found {
-				continue
-			}
-			name := fmt.Sprintf("202612252046%02d_graph_policy_%s", index+1, table)
-			description := "Graph row policies lock only " + table + "."
-			if columns {
-				name = fmt.Sprintf("202612252044%02d_graph_columns_%s", index+1, table)
-				description = "Nullable graph protection columns on " + table + " precede every dependent stamper."
-			}
-			add(name, description, table, sql)
-			delete(parts, table)
-		}
-	}
-	isolate(statements.Columns, true)
-	var remaining strings.Builder
-	for _, table := range slices.Sorted(maps.Keys(statements.Columns)) {
-		remaining.WriteString(statements.Columns[table])
-	}
-	add("20261225204440_graph_columns_other", "Nullable graph protection and repository target columns precede every dependent stamper.", "", remaining.String())
-	stamps, err := leftToContentStages(graphRowSecurity, statements.Stamps)
-	if err != nil {
-		return nil, err
-	}
-	add(graphRowSecurity, "Graph, workflow, priority and backlink rows retain their endpoint protection, and repository rows their targets.", "", stamps)
-	isolate(statements.Policies, false)
-	remaining.Reset()
-	for _, table := range slices.Sorted(maps.Keys(statements.Policies)) {
-		remaining.WriteString(statements.Policies[table])
-	}
-	add("20261225204640_graph_policy_other", "Graph policies preserve endpoint protection on non-held tables.", "", remaining.String())
-	add("20261225204641_graph_reader_columns", "Named graph and repository target grants for operators follow the row policies.", "", statements.Grants)
-	slices.SortFunc(migrations, func(left, right RowSecurityMigration) int { return strings.Compare(left.Name, right.Name) })
-	return migrations, nil
+	return rowSecurityGraphMigrations(migrationFiles)
 }
 
-var graphInitialHeldColumns = []struct {
-	table   string
-	columns []RowSecurityColumn
-}{
-	{"graph_nodes", []RowSecurityColumn{{"subject_project", "text"}, {"owner", "text"}, {"subject_parties", "text[]"}, {"target_project_keys", "text[]"}, {"copied_project_keys", "text[]"}}},
-	{"graph_tuples", []RowSecurityColumn{{"project_key", "text"}, {"owner", "text"}, {"parties", "text[]"}, {"target_project_keys", "text[]"}, {"copied_project_keys", "text[]"}}},
-	{"refs", []RowSecurityColumn{{"project_key", "text"}, {"owner", "text"}, {"parties", "text[]"}, {"target_project_keys", "text[]"}}},
-	{"block_refs", []RowSecurityColumn{{"project_key", "text"}, {"owner", "text"}, {"parties", "text[]"}, {"target_project_key", "text"}}},
-	{"ask_block_refs", []RowSecurityColumn{{"project_key", "text"}, {"owner", "text"}, {"parties", "text[]"}, {"target_project_key", "text"}}},
-	{"comment_block_refs", []RowSecurityColumn{{"project_key", "text"}, {"owner", "text"}, {"parties", "text[]"}, {"target_project_key", "text"}}},
-	{"message_block_refs", []RowSecurityColumn{{"project_key", "text"}, {"owner", "text"}, {"parties", "text[]"}, {"target_project_key", "text"}}},
-}
-
-// RowSecurityGraphKeyMigrations isolates the graph columns needed by the earlier viewer helper.
-func RowSecurityGraphKeyMigrations() ([]RowSecurityMigration, error) {
-	const name = "20261225192320_graph_relationship_keys"
-	source, err := migrationFiles.ReadFile("migrations/" + name + ".up.sql")
+func rowSecurityGraphMigrations(files fs.FS) ([]RowSecurityMigration, error) {
+	classes, tables := graphStageRegistry()
+	statements, err := rowSecuritySQL(classes, tables)
 	if err != nil {
 		return nil, err
 	}
-	remainder := strings.ReplaceAll(string(source), "set local lock_timeout = '500ms';\n", "")
-	migrations := make([]RowSecurityMigration, 0, len(graphInitialHeldColumns)+1)
-	for index, entry := range graphInitialHeldColumns {
-		declaration := "alter table public." + entry.table + "\n"
-		if start := strings.Index(remainder, declaration); start >= 0 {
-			end := strings.Index(remainder[start:], ";")
-			if end < 0 {
-				return nil, fmt.Errorf("graph key migration has no column boundary for %s", entry.table)
-			}
-			remainder = remainder[:start] + remainder[start+end+1:]
-		}
-		var sql strings.Builder
-		fmt.Fprintf(&sql, "-- Nullable graph endpoint columns on %s preserve earlier writers.\nset local lock_timeout = '500ms';\nlock table only public.%s in access exclusive mode nowait;\nalter table public.%s\n", entry.table, entry.table, entry.table)
-		for columnIndex, column := range entry.columns {
-			if columnIndex != 0 {
-				sql.WriteString(",\n")
-			}
-			fmt.Fprintf(&sql, "  add column %s %s", column.Name, column.Type)
-		}
-		sql.WriteString(";\n")
-		migrations = append(migrations, RowSecurityMigration{
-			Name: fmt.Sprintf("202612251923%02d_graph_endpoint_columns_%s", index+21, entry.table),
-			Up:   sql.String(),
-		})
+	columns := map[string]string{}
+	for _, name := range graphRowSecurityRelations {
+		columns[name] = statements.Columns[name]
 	}
-	migrations = append(migrations, RowSecurityMigration{Name: name,
-		Up: strings.Replace(remainder, "\n", "\nset local lock_timeout = '500ms';\n", 1)})
+	// Migration 20261225204501 restates the view graph_edges with the rights of its reader.
+	delete(statements.Policies, "graph_edges")
+	added, err := classes.tableMigrations(graphColumns, columns)
+	if err != nil {
+		return nil, err
+	}
+	stamps, err := stageStamps(files, "20261225204459", graphRowSecurity,
+		"Graph, workflow, priority and backlink rows retain their endpoint protection, and repository rows their targets.", statements.Stamps)
+	if err != nil {
+		return nil, err
+	}
+	policies, err := classes.tableMigrations(graphPolicies, statements.Policies)
+	if err != nil {
+		return nil, err
+	}
+	migrations := slices.Concat(added, stamps, policies, []RowSecurityMigration{{
+		Name: "20261225204641_graph_reader_columns",
+		Up:   "-- Named graph and repository target grants for operators follow the row policies.\nset local lock_timeout = '500ms';\n" + statements.Grants,
+	}})
 	slices.SortFunc(migrations, func(left, right RowSecurityMigration) int { return strings.Compare(left.Name, right.Name) })
 	return migrations, nil
 }

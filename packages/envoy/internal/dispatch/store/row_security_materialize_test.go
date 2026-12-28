@@ -455,7 +455,7 @@ func TestGraphMigrationColumnsPrecedeStampers(t *testing.T) {
 func TestGraphKeyMigrationPrefixesPreserveEarlierWriters(t *testing.T) {
 	database := openMigratedTestStore(t, 20261225192310)
 	for _, migration := range shippedMigrations(t) {
-		if migration.Version <= 20261225192310 || migration.Version > 20261225192327 {
+		if migration.Version <= 20261225192310 || migration.Version > 20261225192341 {
 			continue
 		}
 		t.Run(migration.Name, func(t *testing.T) {
@@ -465,22 +465,6 @@ func TestGraphKeyMigrationPrefixesPreserveEarlierWriters(t *testing.T) {
 			changeRow(t, database, `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
 				values ('note', gen_random_uuid()::text, 'note', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0)`)
 		})
-	}
-}
-
-func TestGraphKeyMigrationMatchesRegistry(t *testing.T) {
-	migrations, err := RowSecurityGraphKeyMigrations()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, migration := range migrations {
-		held, err := migrationFiles.ReadFile("migrations/" + migration.Name + ".up.sql")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if string(held) != migration.Up {
-			t.Errorf("%s differs from its graph key renderer", migration.Name)
-		}
 	}
 }
 

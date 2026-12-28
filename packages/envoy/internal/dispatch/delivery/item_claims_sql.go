@@ -2,7 +2,7 @@ package delivery
 
 import "strings"
 
-// ItemClaimSQL returns the additive SQL body for migration 20261226234600_pull_request_item_claims.up.sql.
+// ItemClaimSQL is the SQL of the claims in the stage that store.RowSecurityRepositoryItemMigrations renders.
 // It composes directly from the canonical attribution candidate/citation builders and shared GitHub
 // item-link matcher so database triggers, old-build writers, and raw writes apply the same claim
 // ranking and repository resolution as Go attribution.
@@ -18,26 +18,6 @@ func ItemClaimSQL() string {
 -- atomically, while retaining authenticated PR-kind and current/former head protection across
 -- close, reopen and raw head deletion without changing pull_request_former_heads semantics.
 set local lock_timeout = '500ms';
-
-alter table public.pull_request_heads
-    add column item_claim_issue_keys text[],
-    add column item_claims_unread boolean,
-    add column item_own_claimed boolean,
-    add column item_words_unread boolean;
-
-alter table public.delivery_pull_requests
-    add column item_claim_issue_keys text[],
-    add column item_claims_unread boolean,
-    add column item_own_claimed boolean,
-    add column item_words_unread boolean;
-
-do $$
-begin
-    if exists (select from pg_roles where rolname = 'dispatch_reader') then
-        grant select (item_claim_issue_keys, item_claims_unread, item_own_claimed, item_words_unread) on public.pull_request_heads to dispatch_reader;
-        grant select (item_claim_issue_keys, item_claims_unread, item_own_claimed, item_words_unread) on public.delivery_pull_requests to dispatch_reader;
-    end if;
-end $$;
 
 create table public.pull_request_items (
     repo text not null,
@@ -62,7 +42,7 @@ create table public.pull_request_items (
 );
 alter table only public.pull_request_items enable row level security;
 create policy dispatch_row_security on public.pull_request_items to dispatch_app using (false) with check (false);
-create policy dispatch_other_roles on public.pull_request_items using (not (select public.dispatch_request_role()));
+create policy dispatch_other_roles on public.pull_request_items using (not (select public.dispatch_request_role() or current_user = 'dispatch_open'));
 revoke select, insert, update, delete on public.pull_request_items from dispatch_app;
 
 create table public.pull_request_item_heads (
@@ -79,7 +59,7 @@ create index pull_request_item_heads_repo_ref on public.pull_request_item_heads 
 create index pull_request_item_heads_read_via_ref on public.pull_request_item_heads (read_via, head_ref) where read_via <> '' and head_ref <> '';
 alter table only public.pull_request_item_heads enable row level security;
 create policy dispatch_row_security on public.pull_request_item_heads to dispatch_app using (false) with check (false);
-create policy dispatch_other_roles on public.pull_request_item_heads using (not (select public.dispatch_request_role()));
+create policy dispatch_other_roles on public.pull_request_item_heads using (not (select public.dispatch_request_role() or current_user = 'dispatch_open'));
 revoke select, insert, update, delete on public.pull_request_item_heads from dispatch_app;
 
 ` + itemClaimMarksSQL() + `
@@ -163,7 +143,7 @@ language plpgsql security definer set search_path = pg_catalog, public, pg_temp 
 declare
     ignored constant text[] := array['updated_at', 'attribution_checked_at', 'facts_refused_at', 'attribution_tried_at',
         'attribution_gone_since', 'attribution_retry_after', 'deploy_id', 'deploy_merge_sha', 'deploy_attributed_at',
-        'project_key', 'owner', 'parties', 'target_project_key', 'target_project_keys', 'target_owner_required', 'target_parties',
+        'project_key', 'owner', 'parties', 'target_project_keys', 'target_owner_required', 'target_parties',
         'copied_project_keys', 'copied_owner_required', 'copied_parties',
         'item_claim_issue_keys', 'item_claims_unread', 'item_own_claimed', 'item_words_unread', 'source_rule_required', 'words_unread'];
 begin
@@ -201,7 +181,7 @@ from public, dispatch_app, dispatch_row_limited;
 	return b.String()
 }
 
-// ItemClaimDownSQL returns the rollback SQL body for migration 20261226234600_pull_request_item_claims.down.sql.
+// ItemClaimDownSQL is the reverse of ItemClaimSQL.
 func ItemClaimDownSQL() string {
 	return `set local lock_timeout = '500ms';
 
@@ -230,7 +210,7 @@ language plpgsql security definer set search_path = pg_catalog, public, pg_temp 
 declare
     ignored constant text[] := array['updated_at', 'attribution_checked_at', 'facts_refused_at', 'attribution_tried_at',
         'attribution_gone_since', 'attribution_retry_after', 'deploy_id', 'deploy_merge_sha', 'deploy_attributed_at',
-        'project_key', 'owner', 'parties', 'target_project_key', 'target_project_keys', 'target_owner_required', 'target_parties',
+        'project_key', 'owner', 'parties', 'target_project_keys', 'target_owner_required', 'target_parties',
         'copied_project_keys', 'copied_owner_required', 'copied_parties'];
 begin
     if tg_op = 'INSERT' then
@@ -246,17 +226,32 @@ revoke all on function public.delivery_pull_requests_changed() from public;
 
 drop table if exists public.pull_request_item_heads;
 drop table if exists public.pull_request_items;
+`
+}
 
-alter table public.delivery_pull_requests
-    drop column if exists item_words_unread,
-    drop column if exists item_own_claimed,
-    drop column if exists item_claims_unread,
-    drop column if exists item_claim_issue_keys;
-
-alter table public.pull_request_heads
+// ItemClaimColumns is, for each table that keeps the claims of a pull request, the SQL that adds their columns and the SQL
+// that drops them.
+func ItemClaimColumns() (up, down map[string]string) {
+	up, down = map[string]string{}, map[string]string{}
+	for _, table := range []string{"delivery_pull_requests", "pull_request_heads"} {
+		up[table] = `alter table public.` + table + `
+    add column item_claim_issue_keys text[],
+    add column item_claims_unread boolean,
+    add column item_own_claimed boolean,
+    add column item_words_unread boolean;
+do $$
+begin
+    if exists (select from pg_roles where rolname = 'dispatch_reader') then
+        grant select (item_claim_issue_keys, item_claims_unread, item_own_claimed, item_words_unread) on public.` + table + ` to dispatch_reader;
+    end if;
+end $$;
+`
+		down[table] = `alter table public.` + table + `
     drop column if exists item_words_unread,
     drop column if exists item_own_claimed,
     drop column if exists item_claims_unread,
     drop column if exists item_claim_issue_keys;
 `
+	}
+	return up, down
 }

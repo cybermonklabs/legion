@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	repositoryRowsVersion = 20261227134600
+	repositoryRowsVersion = 20261227134700
 
 	wordsNamingNothing = `attribution_title_keys = '{}', attribution_cited_issues = '{}', attribution_branch_keys = '{}', attribution_commit_keys = '{}',
 		attribution_body_trailer_keys = '{}', attribution_commit_trailer_keys = '{}', attribution_title_only_keys = '{}',

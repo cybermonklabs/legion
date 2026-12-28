@@ -1,14 +1,19 @@
 package store
 
 import (
-	"fmt"
+	"regexp"
+	"strings"
 	"testing"
 )
 
-const repositoryTargetColumns = "target_project_keys, target_owner_required, target_parties, copied_project_keys, copied_owner_required, copied_parties"
-
-func relationshipReadMigrations() []relationshipReadMigration {
+func relationshipReadMigrations(t *testing.T) []relationshipReadMigration {
+	t.Helper()
 	migrations := []relationshipReadMigration{
+		{
+			name:    "20261225190403_delivery_pull_request_deploys.up.sql",
+			grants:  []relationshipReadColumns{{"delivery_pull_requests", "deploy_id, deploy_merge_sha, deploy_attributed_at"}},
+			control: relationshipReadColumns{"delivery_pull_requests", "deploy_id"},
+		},
 		{
 			name:    "20261225190404_merge_bot_queue_read_entries.up.sql",
 			grants:  []relationshipReadColumns{{"merge_bot_queue_reads", "entries"}},
@@ -17,62 +22,39 @@ func relationshipReadMigrations() []relationshipReadMigration {
 		{
 			name: "20261225190405_delivery_relationships.up.sql",
 			grants: []relationshipReadColumns{
-				{"delivery_pull_requests", "deploy_id, deploy_merge_sha, deploy_attributed_at"},
 				{"merge_bot_marks", "repo, kind, judgement, claimed_at, half_cursor_at, half_cursor_id, half_cursor_ordinal"},
 			},
 			control: relationshipReadColumns{"merge_bot_marks", "half_cursor_ordinal"},
 		},
-		{
-			name: "20261225191803_repository_target_columns.up.sql",
-			grants: []relationshipReadColumns{
-				{"ci_check_runs", repositoryTargetColumns},
-				{"ci_check_suites", repositoryTargetColumns},
-				{"ci_commit_statuses", repositoryTargetColumns},
-				{"ci_merged_head_runs", repositoryTargetColumns},
-				{"ci_workflow_jobs", repositoryTargetColumns},
-				{"ci_workflow_runs", repositoryTargetColumns},
-				{"delivery_changes", repositoryTargetColumns},
-				{"delivery_pull_requests", repositoryTargetColumns},
-				{"delivery_run_jobs", repositoryTargetColumns},
-				{"delivery_run_warnings", repositoryTargetColumns},
-				{"delivery_runs", repositoryTargetColumns},
-				{"deploys", repositoryTargetColumns},
-				{"pull_request_attribution_moves", repositoryTargetColumns},
-				{"pull_request_former_heads", repositoryTargetColumns},
-				{"pull_request_link_reads", repositoryTargetColumns},
-				{"pull_request_reads_owed", repositoryTargetColumns},
-				{"pull_request_reviews", repositoryTargetColumns},
-			},
-			control: relationshipReadColumns{"ci_check_runs", "target_project_keys"},
-		},
 	}
-	for index, table := range []string{
-		"merge_bot_outcomes",
-		"merge_bot_pull_request_claims",
-		"merge_bot_staging_left",
-		"merge_bot_tells",
-		"merge_bot_tree_checks",
-		"merge_window_events",
-		"merge_window_label_writes",
-		"merge_window_stack_lending",
-		"pull_request_event_window_checks",
-		"pull_request_heads",
-		"pull_request_window_checks",
-		"pull_request_window_facts",
-		"pull_request_window_files",
-	} {
-		migrations = append(migrations, relationshipReadMigration{
-			name:    fmt.Sprintf("202612251918%02d_repository_target_columns_%s.up.sql", index+4, table),
-			grants:  []relationshipReadColumns{{table, repositoryTargetColumns}},
-			control: relationshipReadColumns{table, "target_project_keys"},
-		})
+	stage, err := RowSecurityRepositoryColumnMigrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed := regexp.MustCompile(`(?m)^alter table "public"\."(\w+)"`)
+	for _, migration := range stage {
+		read := relationshipReadMigration{name: migration.Name + ".up.sql"}
+		for _, table := range changed.FindAllStringSubmatch(migration.Up, -1) {
+			if !repositoryRowRegistry[table[1]].sourceRuled() {
+				continue
+			}
+			var columns []string
+			for _, column := range rowSecurityStoredColumns(repositoryRowRegistry, table[1]) {
+				columns = append(columns, column.Name)
+			}
+			read.grants = append(read.grants, relationshipReadColumns{table[1], strings.Join(columns, ", ")})
+			read.control = relationshipReadColumns{table[1], "target_project_keys"}
+		}
+		if len(read.grants) != 0 {
+			migrations = append(migrations, read)
+		}
 	}
 	return migrations
 }
 
 func TestRelationshipAdditiveMigrationsPreserveReadLoginColumns(t *testing.T) {
 	t.Parallel()
-	testRelationshipReadMigrations(t, 20261225190403, relationshipReadMigrations())
+	testRelationshipReadMigrations(t, 20261225190402, relationshipReadMigrations(t))
 }
 
 func TestBacklinkSourceReaderMigrationPreservesReadLoginColumn(t *testing.T) {

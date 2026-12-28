@@ -20,7 +20,7 @@ create index pull_request_item_claim_marks_item on public.pull_request_item_clai
 create index pull_request_item_claim_marks_writer on public.pull_request_item_claim_marks (writer_xid, id);
 alter table only public.pull_request_item_claim_marks enable row level security;
 create policy dispatch_row_security on public.pull_request_item_claim_marks to dispatch_app using (false) with check (false);
-create policy dispatch_other_roles on public.pull_request_item_claim_marks using (not (select public.dispatch_request_role()));
+create policy dispatch_other_roles on public.pull_request_item_claim_marks using (not (select public.dispatch_request_role() or current_user = 'dispatch_open'));
 revoke all on public.pull_request_item_claim_marks from public, dispatch_app, dispatch_row_limited;
 
 create function public.pull_request_item_claim_marks_notify() returns trigger

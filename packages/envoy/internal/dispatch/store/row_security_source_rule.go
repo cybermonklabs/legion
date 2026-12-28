@@ -118,7 +118,7 @@ func sourceRulePredicate(table RowSecurityTable, name string, column func(string
 	if table.SourceRuleFor != "" {
 		return "case when " + ofRow(table.SourceRuleFor, column) + " then " + rule + " else true end"
 	}
-	return rowSecurityTargetPredicate(target, table.EachTarget, column, viewer) + " and " + rule
+	return rowSecurityTargetPredicate(table, column, viewer) + " and " + rule
 }
 
 // sourceRuleKeyCheck is whether a row holds its targets and both source-rule keys.

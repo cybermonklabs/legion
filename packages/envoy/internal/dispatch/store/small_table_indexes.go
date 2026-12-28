@@ -15,7 +15,7 @@ type tableIndex struct{ table, name, on, why string }
 var smallTableIndexFiles = map[string]string{
 	"branch_commits":            "20261227134601_branch_commits_sha",
 	"commit_holds":              "20261227134602_commit_holds_commits",
-	"delivery_pull_requests":    "20261225192535_delivery_pull_requests_indexes",
+	"delivery_pull_requests":    "20261225191830_delivery_pull_requests_indexes",
 	"delivery_runs":             "20261227134604_delivery_runs_indexes",
 	"deploys":                   "20261227134606_deploys_commit",
 	"merge_bot_merges":          "20261227134608_merge_bot_merges_pull_requests",

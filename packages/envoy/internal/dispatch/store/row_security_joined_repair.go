@@ -112,6 +112,7 @@ func fillJoinedSources(name string, retaining bool) func(context.Context, pgx.Tx
 			stale = losing
 		}
 		where := "t.ctid >= $1::tid and t.ctid < $2::tid and case when " + joinedSourceLineage(name, "t", nil) + " then " + stale + " else false end"
+		tx = limitedTx{tx}
 		return refreshRowSecurityWithOwners(ctx, tx, func(table string, ids []string) error {
 			return lockCopiedItemOwners(ctx, tx, table, ids)
 		}, name, where, copies, first, past)
