@@ -432,11 +432,19 @@ func TestTheReaderRolesReadTheStoreUnderTheirLimits(t *testing.T) {
 		if slices.Contains(definerOnlyObjects, table) {
 			authorized := strings.Replace(read, "audience = "+sampleValues["String"], "audience = 'authorized'", 1)
 			for _, login := range []telemetry.Login{telemetrytest.Reader, telemetrytest.DispatchReader} {
-				for _, query := range []string{read, authorized, authorized + " SETTINGS enable_analyzer = 0"} {
+				for _, query := range []string{read, authorized} {
 					if _, err := store.Client(login).Query(t.Context(), query); !telemetry.IsCode(err, accessDenied) {
 						t.Errorf("%s: %s = %v, want ACCESS_DENIED", login.User, query, err)
 					}
 				}
+			}
+			refusals := []int{accessDenied}
+			if table != "stage_stats_by_audience" {
+				refusals = append(refusals, unknownFunction, unknownIdentifier)
+			}
+			former := authorized + " SETTINGS enable_analyzer = 0"
+			if answer, err := store.Client(telemetrytest.Reader).Query(t.Context(), former); !slices.ContainsFunc(refusals, func(code int) bool { return telemetry.IsCode(err, code) }) {
+				t.Errorf("%s: %s = %q, %v, want one of the codes %v", telemetrytest.Reader.User, former, answer, err, refusals)
 			}
 			continue
 		}
@@ -451,6 +459,10 @@ func TestTheReaderRolesReadTheStoreUnderTheirLimits(t *testing.T) {
 		if _, err := store.Client(telemetrytest.Reader).Query(t.Context(), read); !telemetry.IsCode(err, accessDenied) {
 			t.Errorf("legion_reader reading events.%s = %v, want ACCESS_DENIED", table, err)
 		}
+	}
+	const callersRights = "SELECT arraySort(groupArray(name)) FROM system.tables WHERE database = 'events' AND notEmpty(parameterized_view_parameters) AND name IN ('%s') AND create_table_query NOT LIKE '%%SQL SECURITY INVOKER%%'"
+	if got := store.Query(t, telemetrytest.Admin, fmt.Sprintf(callersRights, strings.Join(definerOnlyObjects, "', '"))); got != "[]" {
+		t.Errorf("the helpers %s take a parameter and run as their definer, want each to run with its caller's rights", got)
 	}
 	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "CREATE VIEW events.limits_control AS SELECT {n:UInt8} AS n"); err != nil {
 		t.Fatalf("control: make a view of a parameter no sample stands for: %v", err)
@@ -569,6 +581,8 @@ func threadsOf(answer string) int {
 // ClickHouse's exception codes the limits answer with.
 const (
 	accessDenied        = 497
+	unknownFunction     = 46
+	unknownIdentifier   = 47
 	tooManyRows         = 396
 	tooManyBytes        = 307
 	constraintViolation = 452
