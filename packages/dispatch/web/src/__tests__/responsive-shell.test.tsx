@@ -11,6 +11,7 @@ import { CONTROL } from "../components/control-names";
 import { armHeldControl, pressArmed, pressOfWrite, pressWriteOut } from "../components/focus-place";
 import { controlBar } from "./chips-line";
 import { commentThreadPage } from "./comment-fixture";
+import { documentPage } from "./document-page";
 import { jump, onFakeClock } from "./fake-clock";
 import { nextFrame } from "./frames";
 import { statesOf } from "./registry-states";
@@ -24,7 +25,6 @@ import "../features/issue-page/IssueOutlinePage";
 import "../features/margin/Margin";
 import { stubReads } from "../features/issue-page/slots/stage-fixtures";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
-import { documentPage } from "./document-page";
 import { COMPACT_VIEWPORT_QUERY } from "../features/shell/useDialog";
 
 beforeAll(async () => {

@@ -6,6 +6,7 @@ import { type ReactNode, useEffect } from "react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 
 import { commentThreadPage } from "../../__tests__/comment-fixture";
+import { documentPage } from "../../__tests__/document-page";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { RegisterDocument } from "../../__tests__/draft-matrix-fixture";
 import { answerIssuePageReads } from "../../__tests__/issue-page-reads";
@@ -21,7 +22,6 @@ import { MarginSlotProvider, useMarginDrawerState } from "../issue-page/margin-s
 import { AppProviders, stubReads, stubViewRowReads } from "../issue-page/slots/stage-fixtures";
 import { DocumentList } from "../project/DocumentList";
 import { Margin } from "./Margin";
-import { documentPage } from "../../__tests__/document-page";
 import { issue, specArtifact } from "./margin-fixture";
 
 const WHOLE_PAGES = {

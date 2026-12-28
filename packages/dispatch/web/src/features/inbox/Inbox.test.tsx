@@ -87,6 +87,7 @@ import type {
   ApprovalGateLine,
   Artifact,
   ArtifactReview,
+  ArtifactVersionText,
   Ask,
   AskRead,
   AskSnooze,
@@ -11073,12 +11074,27 @@ const REVIEW: ArtifactReview = {
   version: 4,
 };
 
-function mockReviewColumnReads(rows: readonly InboxRow[] = REVIEWED_ROWS): () => void {
+const REVIEWED_TEXT: ArtifactVersionText = {
+  authors: [{ id: "alice", kind: "user" }],
+  created_at: "2026-09-10T00:00:00Z",
+  markdown: "# Spec\n",
+  named: false,
+  number: 4,
+  summary: null,
+};
+
+/** `text`: what the document's version holds. Left out, its read stays out. */
+function mockReviewColumnReads(
+  rows: readonly InboxRow[] = REVIEWED_ROWS,
+  text?: ArtifactVersionText
+): () => void {
   const mocks = [
     mockAskReads(rows),
     mockIssueReads(),
     spyOn(api, "getArtifact").mockResolvedValue(REVIEWED_DOCUMENT),
-    spyOn(api, "getArtifactVersion").mockReturnValue(new Promise<never>(() => {})),
+    spyOn(api, "getArtifactVersion").mockReturnValue(
+      text === undefined ? new Promise<never>(() => {}) : Promise.resolve(text)
+    ),
   ];
   return () => {
     for (const mock of mocks) mock.mockRestore();
@@ -11266,7 +11282,7 @@ test.each([
     const restoreLayout = wide ? widenToReadingPane() : () => {};
     const row = approvalRow("ask-c", "CORE-3");
     const getInbox = spyOn(api, "getInbox").mockResolvedValue([...rows]);
-    const reads = mockReviewColumnReads(rows);
+    const reads = mockReviewColumnReads(rows, REVIEWED_TEXT);
     const landing = Promise.withResolvers<Ask>();
     const answerAsk = answerAskAnswers().mockReturnValue(landing.promise);
     const { unmount } = renderInbox(wide ? "/?group=none&item=ask-c" : "/?group=none");
@@ -11277,6 +11293,7 @@ test.each([
       }
       const pane = await screen.findByTestId("inbox-pane");
       const approve = await within(pane).findByRole("button", { name: "Approve" });
+      await waitFor(() => expect(approve).not.toHaveAttribute("aria-disabled"));
       act(() => approve.focus());
       await user.keyboard("{Enter}");
       await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
@@ -11835,7 +11852,7 @@ const INBOX_RETRY_SURFACES: readonly InboxRetrySurface[] = [
     out: "Approving…",
     reads: () => {
       const getInbox = spyOn(api, "getInbox").mockResolvedValue([...RETRY_APPROVAL_ROWS]);
-      const restore = mockReviewColumnReads(RETRY_APPROVAL_ROWS);
+      const restore = mockReviewColumnReads(RETRY_APPROVAL_ROWS, REVIEWED_TEXT);
       return () => {
         restore();
         getInbox.mockRestore();
@@ -11892,7 +11909,9 @@ for (const surface of INBOX_RETRY_SURFACES) {
         expect(screen.queryByRole("alert")).toBeNull();
         const refused = Promise.withResolvers<never>();
         sent.mockImplementation(() => refused.promise);
-        await user.click(within(note).getByRole("button", { name: "Retry" }));
+        const retry = within(note).getByRole("button", { name: "Retry" });
+        await waitFor(() => expect(retry).not.toHaveAttribute("aria-disabled"));
+        await user.click(retry);
         await waitFor(() => expect(sent.mock.calls).toHaveLength(2));
         const refuse = async () => {
           await act(async () => {

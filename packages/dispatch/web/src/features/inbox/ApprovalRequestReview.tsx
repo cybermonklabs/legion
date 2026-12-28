@@ -4,11 +4,11 @@ import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { NoTextError, useVersionText, type VersionTextRead } from "../../api/artifact-version";
 import { ApiError, answerAskRequest, isSpecFormRefusal } from "../../api/client";
 import { type PageRead, usePageReads } from "../../api/page-error";
-import { readOut } from "../../components/read-button";
 import type { Artifact, Ask, AskApproval, AskApprovalDocument, InboxRow } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { approvalPillClassName } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
+import { readOut } from "../../components/read-button";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { primaryButtonDisabled, successText, textMutedOnCanvas } from "../../theme/classes";
 import {
