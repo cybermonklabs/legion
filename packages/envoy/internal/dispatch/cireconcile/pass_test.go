@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
-	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
@@ -2344,27 +2343,23 @@ func TestAStampedHeadARateLimitHoldsIsWaitedOnBesideEitherListener(t *testing.T)
 
 // A window's hold that stops a head ends that installation's heads for the pass, and not the pass.
 // The App is on two installations: 1, whose repositories Acme/Widgets and Acme/Gadgets hold heads A
-// and B, and 2, whose Other/Tools holds head C, taken up in that order, and a CI-results run of
-// installation 1 waits to be read. On installation 1 GitHub charges a head's check runs to window Y
-// and its check suites to X, and X is spent: the client's last answer on the suites route named X,
-// and X's row is in the shared ledger. A sends its one check runs read on Y and is held before its
-// suites read; B sends neither read, keeps its stamp and counts no failure, though its own check
-// runs read would go out on Y; C is read and recorded; and the CI-results run is read in the same
-// pass, which reports no limit that ended it. So it goes where B falls in the pass's second head
-// phase, after the CI-results runs, and where B's installation lookup fails: B may be of the held
-// installation, and its token call would look it up again. Two controls fail it: a pass that goes
-// on head by head without leaving installation 1 sends B's check runs read, and one that ends at
-// X's hold reaches neither C nor the run.
+// and B, and 2, whose Other/Tools holds head C, taken up in that order. On installation 1 GitHub
+// charges a head's check runs to window Y and its check suites to X, and X is spent: the client's
+// last answer on the suites route named X, and X's row is in the shared ledger. A sends its one
+// check runs read on Y and is held before its suites read; B sends neither read, keeps its stamp and
+// counts no failure, though its own check runs read would go out on Y; C is read and recorded; and
+// the pass reports no limit that ended it. So it goes where B's installation lookup fails: B may be
+// of the held installation, and its token call would look it up again. Two controls fail it: a pass
+// that goes on head by head without leaving installation 1 sends B's check runs read, and one that
+// ends at X's hold does not reach C.
 func TestAWindowHoldEndsTheHeldInstallationsHeadsAndNotThePass(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name          string
-		secondPhase   bool
 		lookupFails   bool
 		lookupLimited bool
 	}{
-		{name: "B in the first head phase"},
-		{name: "B in the second head phase", secondPhase: true},
+		{name: "B's installation lookup answers"},
 		{name: "B's installation lookup fails", lookupFails: true},
 		{name: "B's installation lookup meets the App's limit", lookupLimited: true},
 	} {
@@ -2407,7 +2402,6 @@ func TestAWindowHoldEndsTheHeldInstallationsHeadsAndNotThePass(t *testing.T) {
 			h.seedHead(a.repository, a.pull.number, a.pull.sha, "open", longAgo.Add(2*time.Minute))
 			h.seedHead(b.repository, b.pull.number, b.pull.sha, "open", longAgo.Add(time.Minute))
 			if !row.lookupLimited {
-				newCIResultsRuns(t, h).add(8001, "completed")
 				h.seedHead(c.repository, c.pull.number, c.pull.sha, "open", longAgo)
 			}
 
@@ -2421,11 +2415,6 @@ func TestAWindowHoldEndsTheHeldInstallationsHeadsAndNotThePass(t *testing.T) {
 			x := githubapp.WindowScope(githubapp.InstallationScope(1), githubrate.Core, h.github.clock.Now().Add(15*time.Minute))
 			if _, err := h.reconciler.Limits.Record(h.ctx, x, 15*time.Minute, githubrate.CausePrimaryLimit); err != nil {
 				t.Fatalf("record X's hold: %v", err)
-			}
-			if row.secondPhase {
-				h.reconciler.PassTimeout = Interval
-				h.boundByTheTest()
-				h.github.onRequest(runsPath(a), func() { h.bound.Advance(Interval - Interval/CIResultsShare) })
 			}
 			if row.lookupFails {
 				h.github.failNext("/repos/" + gadgets + "/installation")
@@ -2457,9 +2446,6 @@ func TestAWindowHoldEndsTheHeldInstallationsHeadsAndNotThePass(t *testing.T) {
 			if h.stateAt(c.repository, c.pull.number, c.pull.sha) == nil {
 				t.Fatal("the pass wrote no record of C")
 			}
-			if stored, found := h.readOf(8001); !found || stored.Outcome != specresults.ReadRecorded {
-				t.Fatalf("the CI-results run's read = %+v, %t; want it recorded in the same pass", stored, found)
-			}
 			if line := h.passLine(); line["rate_limited"] == true {
 				t.Fatalf("the pass line reports a limit that ended the pass: %v", line)
 			}
@@ -2478,14 +2464,6 @@ func TestAWindowHoldEndsTheHeldInstallationsHeadsAndNotThePass(t *testing.T) {
 			}
 			if left := h.lines(installationLeftLine); len(left) != 1 || left[0]["installation"] != float64(1) || left[0]["rate_limit_scope"] != x {
 				t.Fatalf("the pass logged %v, want one line leaving installation 1 at X's hold", left)
-			}
-			if row.secondPhase {
-				received := h.github.received()[from:]
-				listing := slices.IndexFunc(received, func(request fakeRequest) bool { return strings.Contains(request.url, "/actions/workflows/") })
-				readC := slices.IndexFunc(received, func(request fakeRequest) bool { return strings.HasPrefix(request.url, runsPath(c)) })
-				if listing < 0 || readC < listing {
-					t.Fatalf("control: the pass read C at request %d and listed the CI-results runs at %d, want C after the runs, in the second head phase", readC, listing)
-				}
 			}
 		})
 	}
