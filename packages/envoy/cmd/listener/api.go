@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/sjawhar/envoy/internal/serverheader"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -605,6 +606,9 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, message, field)
 			return
 		}
+		if refuseHeaderName(w, record, [2]string{"target_session", targetSession}, [2]string{"idempotency_key", body.IdempotencyKey}) {
+			return
+		}
 		item := contracts.AgentSendEnvelope(targetSession, body.IdempotencyKey, listenerMessage(body, bodyExpectsReply))
 		item.Role = request.Role
 		record.item = &item
@@ -1026,6 +1030,16 @@ func publisherSourceRefusal(source string) string {
 	return ""
 }
 
+func refuseHeaderName(w http.ResponseWriter, record *requestRecord, fields ...[2]string) bool {
+	for _, field := range fields {
+		if serverheader.Named(field[1]) {
+			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, field[0]+" must not hold the name of a NATS header", field[0])
+			return true
+		}
+	}
+	return false
+}
+
 func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		arrived := d.clk().Now()
@@ -1148,6 +1162,9 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		}
 		if strings.HasPrefix(request.DedupeKey, takenFrameKeyPrefix) {
 			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "dedupe_key must not begin with the reserved prefix "+takenFrameKeyPrefix, "dedupe_key")
+			return
+		}
+		if refuseHeaderName(w, record, [2]string{"topic", request.Topic}, [2]string{"dedupe_key", request.DedupeKey}, [2]string{"idempotency_key", request.IdempotencyKey}) {
 			return
 		}
 		if contracts.IsLegionDaemonKey(request.DedupeKey) {

@@ -23,7 +23,8 @@
 //
 //   - a subject neither builder made or one past native.SubjectMaxBytes, a malformed id, an id for
 //     another subject, and an envelope that its readers refuse (listenerwire.DecodeEnvelope) or that
-//     names another topic are refused before anything is published;
+//     names another topic are refused before anything is published, and so is a subject or a dedupe
+//     key that holds the name of a header that the NATS server acts on, such as Nats-Msg-Id;
 //   - a message past the server's max payload (nats.go's own check, nats.ErrMaxPayload) or past the
 //     stream's message or header size (JetStream 10054, 10097, and 10077 for "message too large") is
 //     refused, ReasonTooLarge;
@@ -70,6 +71,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/serverheader"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -179,10 +181,11 @@ type Reason string
 // The reasons of a *Refused: the same publish is refused again however often it is sent.
 const (
 	// ReasonSubject is a subject neither contracts.LegionStateSubject nor native.AgentInputSubject
-	// built, or one past native.SubjectMaxBytes.
+	// built, one past native.SubjectMaxBytes, or one that holds the name of a header that the NATS
+	// server acts on.
 	ReasonSubject Reason = "subject"
 	// ReasonPublicationID is an id NewPublicationID did not make for the subject: one with another
-	// destination, a malformed nonce or no dedupe key.
+	// destination, a malformed nonce, no dedupe key or one that NewPublicationID refuses.
 	ReasonPublicationID Reason = "publication_id"
 	// ReasonEnvelope is an envelope that its readers refuse, or whose topic is not the subject.
 	ReasonEnvelope Reason = "envelope"
@@ -427,6 +430,10 @@ func (p *Publisher) confirm(ctx context.Context, subject string, answer error) e
 func checkSubject(subject string) error {
 	if len(subject) > native.SubjectMaxBytes {
 		return fmt.Errorf("the subject has %d bytes, more than %d", len(subject), native.SubjectMaxBytes)
+	}
+	// The publication id holds the subject, and is a header's value.
+	if serverheader.Named(subject) {
+		return fmt.Errorf("the subject %q holds the name of a NATS header", subject)
 	}
 	tokens := strings.Split(subject, ".")
 	if len(tokens) == 4 {

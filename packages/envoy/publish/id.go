@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/serverheader"
 )
 
 const nonceBytes = 16
@@ -46,8 +47,9 @@ func (n Nonce) check() error {
 type PublicationID string
 
 // NewPublicationID is the id of the publication of the row whose dedupe key is dedupeKey to
-// subject, under the row's nonce. It refuses an empty dedupe key and one holding a line break,
-// which a Nats-Msg-Id header cannot carry, a subject Stored refuses, and a malformed nonce.
+// subject, under the row's nonce. It refuses an empty dedupe key, one holding a line break, which a
+// Nats-Msg-Id header cannot carry, or the name of a header that the NATS server acts on, a subject
+// Stored refuses, and a malformed nonce.
 func NewPublicationID(dedupeKey, subject string, nonce Nonce) (PublicationID, error) {
 	if err := checkDedupeKey(dedupeKey); err != nil {
 		return "", fmt.Errorf("publish: %w", err)
@@ -94,6 +96,9 @@ func checkDedupeKey(dedupeKey string) error {
 	}
 	if strings.ContainsAny(dedupeKey, "\r\n") {
 		return fmt.Errorf("dedupe key %q holds a line break", dedupeKey)
+	}
+	if serverheader.Named(dedupeKey) {
+		return fmt.Errorf("dedupe key %q holds the name of a NATS header", dedupeKey)
 	}
 	return nil
 }
