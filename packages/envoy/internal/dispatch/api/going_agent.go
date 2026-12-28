@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
@@ -36,9 +37,10 @@ const (
 )
 
 // settlingCall is ctx for the reads that say what a call's write left. A write can commit as the call's own time ends, and
-// the worker then needs its answer and not that end.
+// the worker then needs its answer and not that end. The run's session lock ends with the call's time, so these reads run
+// outside it; a landing never changes once it is stored.
 func settlingCall(ctx context.Context) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(context.WithoutCancel(ctx), goingSettleTime)
+	return context.WithTimeout(store.WithoutAttempt(context.WithoutCancel(ctx)), goingSettleTime)
 }
 
 type AgentListener struct {
