@@ -170,11 +170,16 @@ Tests that reset the database can then create enabled refresh views.
 A successful `SYSTEM WAIT VIEW` does not show that a disabled view ran; the test helper checks that the view is enabled, and consumers check the resulting rows.
 `clickhouse_volume_timeline_held` keeps that startup pause on (`CLICKHOUSE_HOLD_VIEWS` in `bazel/clickhouse/BUILD.bazel`), so every refreshable view stays held from the server's start through each restore, and it gives its tests `TELEMETRY_CLICKHOUSE_HOLDS_VIEWS`.
 Its restore (`storestate -restore -hold-views`, `telemetrytest.RestoreHeldFixture`) starts no view: it runs each snapshot view of the startup file once, as it starts it, holds it again, and fails unless every view is held at its end.
-A test on it names each view it refreshes (`needViews` in `telemetry/timeline_stored_test.go`), and its first refresh of a view starts that view; the views it does not name stay held, and the test helper refuses them.
+A test on it names each view it refreshes (`needViews` in `telemetry/telemetrytest/timelinefixture/refresh.go`), and its first refresh of a view starts that view; the views it does not name stay held, and the test helper refuses them.
 A held view that has never run runs as it starts, whatever its schedule, so the start cannot come before that first refresh without one refresh more.
 The startup file carries the seeded timeline changes without the build server's write times, so the restored server timestamps those rows itself.
 After that extraction, the fixture builder rejects values at or after its start time in timestamp and date fields stored in active `events` parts from the MergeTree engine family.
 It compares `DateTime` and `DateTime64` to the start second, and `Date` and `Date32` to that UTC day, including values in nullable fields, arrays and tuples.
+
+`clickhouse_volume_timeline_filled` is `clickhouse_volume_timeline_held` with a second store, `//bazel/clickhouse:state_volume_timeline`, which its server allows a test to restore (`CLICKHOUSE_EXTRA_STATE`, `telemetrytest.Options.Restore`).
+That store is the timeline volume case's store after its real fill: `telemetrytest/cmd/timelinevolumestate` restores `state_migrated` held, runs the fill of `telemetrytest/timelinefixture` through the reader in a `testing.T`, so a failed fill assertion fails the build, and backs the store up with its `startup.json` and `receipt.json`, the fill's measured rows read, peak and refresh count, bound to a digest of the store's other files.
+It keeps the changes' times: its startup file lists the tables with a TTL (`HoldTTL`), whose TTL merges the restore stops before merges resume, and the rows of each table (`Digests`), which the restore checks.
+The case's parts restore it and run a gate before anything else (`timelinefixture.CheckRestoredVolume`): the receipt matches the files, no refresh ran since the restore began, and the store holds 2,001 stored issues, its checkpoint and no stale issue.
 For the GitHub aggregate states, the builder checks the winning timestamp in `last_report`.
 It compares the stored `last_leaving` state with two states weighted at the fence, using distinct flags: a winning stored weight at or after the fence prevents at least one of those flags from winning.
 Only `github_rate_stream_hours.first_previous_read_at` treats its exact `2105-12-31` representation of a missing previous read as non-time; the original nullable input is still scanned like any stored clock.

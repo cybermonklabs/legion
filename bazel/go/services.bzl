@@ -200,6 +200,21 @@ SERVICES = {
         },
         data = ["//bazel/clickhouse:state_migrated"],
     ),
+    "clickhouse_volume_timeline_filled": struct(
+        label = "//bazel/clickhouse:server_volume_timeline_filled",
+        env = {
+            "TELEMETRY_CLICKHOUSE_BACKUP_RUNFILE": "$(rlocationpath //bazel/clickhouse:state_migrated)",
+            "TELEMETRY_CLICKHOUSE_HOLDS_VIEWS": "1",
+            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_volume_timeline_filled.native}",
+            "TELEMETRY_CLICKHOUSE_STATE": "migrated",
+            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_volume_timeline_filled.http}",
+            "TELEMETRY_TIMELINE_VOLUME_STATE_RUNFILE": "$(rlocationpath //bazel/clickhouse:state_volume_timeline)",
+        },
+        data = [
+            "//bazel/clickhouse:state_migrated",
+            "//bazel/clickhouse:state_volume_timeline",
+        ],
+    ),
     "clickhouse_ci_wait_volume": struct(
         label = "//bazel/clickhouse:server_volume_ci_wait_volume",
         env = {

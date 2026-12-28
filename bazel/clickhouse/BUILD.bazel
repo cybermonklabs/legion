@@ -2,7 +2,7 @@ load("@rules_itest//:itest.bzl", "itest_service", "itest_service_group", "named_
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
-load(":state.bzl", "clickhouse_state")
+load(":state.bzl", "clickhouse_state", "clickhouse_volume_state")
 
 alias(
     name = "clickhouse",
@@ -134,9 +134,25 @@ clickhouse_state(
     memory = "858993459",
 )
 
+# The timeline volume case's store after its real fill (state.bzl, cmd/timelinevolumestate), with
+# the receipt of the fill. Its server, as the case's, holds its refreshable views and has 1.6 GiB.
+clickhouse_volume_state(
+    name = "state_volume_timeline",
+    base = ":state_migrated",
+    memory = "1717986918",
+    visibility = ["//packages/envoy/internal/dispatch/telemetry:__pkg__"],
+)
+
 # Servers that hold every refreshable view from their start, through each restore of their state
 # (run-clickhouse.sh, CLICKHOUSE_HOLD_VIEWS): a test starts each view it refreshes.
-_HOLDS_VIEWS = ["server_volume_timeline_held"]
+_HOLDS_VIEWS = [
+    "server_volume_timeline_held",
+    "server_volume_timeline_filled",
+]
+
+# A second prebuilt store a server allows a test to restore in place of its startup state
+# (run-clickhouse.sh's CLICKHOUSE_EXTRA_STATE, telemetrytest.Options.Restore).
+_EXTRA_STATES = {"server_volume_timeline_filled": ":state_volume_timeline"}
 
 [
     itest_service(
@@ -144,7 +160,7 @@ _HOLDS_VIEWS = ["server_volume_timeline_held"]
         data = _SERVER_DATA + ([
             state,
             _STATE_TOOL,
-        ] if state else []),
+        ] if state else []) + ([_EXTRA_STATES[name]] if name in _EXTRA_STATES else []),
         env = {
             "CLICKHOUSE": "$(rlocationpath :clickhouse)",
             "CLICKHOUSE_CONFIG": "$(rlocationpath :config.xml)",
@@ -177,7 +193,9 @@ _HOLDS_VIEWS = ["server_volume_timeline_held"]
             "CLICKHOUSE_STATE_TOOL": "$(rlocationpath %s)" % _STATE_TOOL if state else "",
             "LEGION_REPLICA": replica,
             "MALLOC_CONF": "dirty_decay_ms:0,percpu_arena:disabled,narenas:2",
-        } | ({"CLICKHOUSE_SHM_MIB": shm_mib} if shm_mib else {}) | ({"CLICKHOUSE_HOLD_VIEWS": "1"} if name in _HOLDS_VIEWS else {}),
+        } | ({"CLICKHOUSE_SHM_MIB": shm_mib} if shm_mib else {}) | ({"CLICKHOUSE_HOLD_VIEWS": "1"} if name in _HOLDS_VIEWS else {}) | (
+            {"CLICKHOUSE_EXTRA_STATE": "$(rlocationpath %s)" % _EXTRA_STATES[name]} if name in _EXTRA_STATES else {}
+        ),
         exe = ":run_clickhouse_in_memory" if shm_mib else ":run_clickhouse",
         health_check = ":clickhouse_ready",
         health_check_args = [named_port(
@@ -216,6 +234,7 @@ _HOLDS_VIEWS = ["server_volume_timeline_held"]
         ("replica_2", "858993459", "clickhouse-2", "", ""),
         ("server_volume_timeline", "1717986918", "", ":state_migrated", "512"),
         ("server_volume_timeline_held", "1717986918", "", ":state_migrated", "512"),
+        ("server_volume_timeline_filled", "1717986918", "", ":state_migrated", "512"),
     ]
 ]
 
