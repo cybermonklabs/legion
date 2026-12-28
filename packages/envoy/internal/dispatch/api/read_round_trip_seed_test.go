@@ -505,7 +505,7 @@ func testRoundTripMissingRoots(t *testing.T, rig readWireRig, n int, when string
 				response, read := rig.request(t, fixture.target, false)
 				measurement := measureRead(t, names, descriptions, read)
 				reportReadResponse(t, table, row.label()+" (missing root)", n, when, "1", response, measurement, http.StatusNotFound, "")
-				requireReadStages(t, measurement, slices.Concat(sightGateStages, row.stages[:1]))
+				requireReadStages(t, measurement, slices.Concat(sightGateStages, row.missingRootStages()))
 			})
 		}
 	}

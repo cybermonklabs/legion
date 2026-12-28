@@ -85,7 +85,10 @@ func (r roundTripRoute) target(c threadCorpus) string {
 	return target
 }
 
-var sightGateStages = []readStage{{"access.VisibleProjectsSQL"}}
+var (
+	sightGateStages    = []readStage{{"access.VisibleProjectsSQL"}}
+	commentGuardStages = []readStage{{"server.ownerlessRefusal"}, {"server.answerMessageIDAsMissing"}}
+)
 
 var (
 	askCountsStage       = readStage{"store.SaveStatementTimeout", "store.StatementTimeoutConfig", "refs.QueueAskBacklinkCounts", "store.RestoreStatementTimeout", "refs.AskPartRowsStatement"}
@@ -126,9 +129,16 @@ var roundTripRoutes = []roundTripRoute{
 	{http.MethodGet, inboxRoute, "assignee=me", true, inboxStages()},
 	{http.MethodGet, inboxRoute, "project=RINB", true, inboxStages()},
 	{http.MethodGet, inboxRoute, "project=RDOC", true, inboxStages()},
-	{http.MethodGet, v1CommentRoute, "", true, []readStage{readCommentStage, readReplySides}},
-	{http.MethodGet, v2CommentRoute, "", true, []readStage{readCommentStage, readReplySides}},
-	{http.MethodGet, v2CommentRoute, "include=blocks", true, []readStage{{beginSnapshot}, readCommentStage, readReplySides, {"itemBlockRowsQueries(comment)"}, {"refs.loadCommentNodes"}, {"refs.BlockEmbeddingStatesQuery"}, {commitRead}}},
+	{http.MethodGet, v1CommentRoute, "", true, slices.Concat(commentGuardStages, []readStage{readCommentStage, readReplySides})},
+	{http.MethodGet, v2CommentRoute, "", true, slices.Concat(commentGuardStages, []readStage{readCommentStage, readReplySides})},
+	{http.MethodGet, v2CommentRoute, "include=blocks", true, slices.Concat(commentGuardStages, []readStage{{beginSnapshot}, readCommentStage, readReplySides, {"itemBlockRowsQueries(comment)"}, {"refs.loadCommentNodes"}, {"refs.BlockEmbeddingStatesQuery"}, {commitRead}})},
+}
+
+func (r roundTripRoute) missingRootStages() []readStage {
+	if r.pattern == v1CommentRoute || r.pattern == v2CommentRoute {
+		return r.stages[:len(commentGuardStages)+1]
+	}
+	return r.stages[:1]
 }
 
 func myRepliesStages(count, agent bool) []readStage {
@@ -267,6 +277,11 @@ func roundTripStatementNames(t *testing.T, cut asof.Cut) (names map[string]strin
 	} {
 		add(name, sql)
 	}
+	add("server.ownerlessRefusal", `select `+model.OwnerlessCommentSQL("c")+` `+ownerReadOfComment)
+	add("server.answerMessageIDAsMissing", `
+			select (select `+model.OwnerlessCommentSQL("c")+` `+ownerReadOfComment+`),
+			       exists (select 1 from public.messages m where m.id = $1)
+		`)
 	add(clockRead, selectNowQuery)
 	for _, sql := range []string{beginRead, beginSnapshot, commitRead, rollbackRead} {
 		add(sql, sql)
