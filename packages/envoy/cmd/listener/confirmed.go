@@ -230,6 +230,9 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 	if s.connectedOnly {
 		s.record.refuse(s.w, http.StatusConflict, outcomeSessionStopped,
 			fmt.Sprintf("role %s has no live holder, and a publish that asks for a running session keeps nothing", s.role))
+		if s.record.turned {
+			s.settle(sendDeliveryFailed)
+		}
 		return
 	}
 	keepable := s.keep && roleKeepable(result)
