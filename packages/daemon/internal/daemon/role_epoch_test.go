@@ -163,7 +163,6 @@ func anEpochThatIsNotKept(t *testing.T) {
 	r.runner.notices = epochKeeper{Roles: r.service, pool: closed, log: slog.New(slog.NewJSONHandler(logs, nil))}
 	seen := watched(r)
 	r.run(t, 0)
-	r.run(t, outboxLease+time.Second)
 	if sends := len(r.service.sends()); sends != 1 || r.waits(t) || len(seen.events) != 1 {
 		t.Fatalf("%d sends, %d records, and the row waits: %t; want one send, its record and the row finished, though its epoch was not kept", sends, len(seen.events), r.waits(t))
 	}

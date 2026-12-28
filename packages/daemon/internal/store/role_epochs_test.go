@@ -5,11 +5,13 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workerevent"
 )
 
 func TestAClearAtALowerEpochLeavesTheClaimAsItWas(t *testing.T) {
@@ -137,6 +139,41 @@ func TestAnEpochIsRaisedPastAClearOnlyOnceTheClearIsCommitted(t *testing.T) {
 		if err := testwait.Receive(t, what+" to end", ended); err != nil {
 			t.Fatalf("%s = %v", what, err)
 		}
+	}
+}
+
+func TestAnEpochIsRaisedPastAForwardOnlyOnceItsRecordIsCommitted(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	q, _, err := st.ReceiveQuestion(t.Context(), testerQuestion("q-forward", "dispatch:m1", "ses_tester", time.Now().UTC()))
+	if err != nil {
+		t.Fatalf("receive the question: %v", err)
+	}
+	var raised chan error
+	st.PublishWorkerEvents(func(ctx context.Context, tx pgx.Tx, _ workerevent.Event) error {
+		var writing, newer int32
+		if err := tx.QueryRow(ctx, `select pg_backend_pid()`).Scan(&writing); err != nil {
+			return err
+		}
+		newer, raised = begun(t, st, "the raise to epoch 7", func(ctx context.Context, tx pgx.Tx) error {
+			return RaiseRoleEpoch(ctx, tx, string(q.Token), 7)
+		})
+		blockedBy(t, st, "the raise to epoch 7 to wait for the forward that was compared with a lower one", newer, writing)
+		return nil
+	})
+	q.State, q.ForwardDelivered = QuestionForwarded, true
+	if err := st.DeliverForward(t.Context(), q, workerevent.Event{Kind: workerevent.Notice, Issue: q.Issue, Session: q.Session}, 6,
+		func(superseded *supervise.SupersededError) { t.Errorf("the record was left out: %v", superseded) }, QuestionReceived); err != nil {
+		t.Fatalf("deliver the forward at epoch 6: %v", err)
+	}
+	if raised == nil {
+		t.Fatal("UNKNOWN: the forward queued no record, so this case tests nothing")
+	}
+	if err := testwait.Receive(t, "the raise to epoch 7 to commit", raised); err != nil {
+		t.Fatal(err)
+	}
+	if highest, err := st.HighestRoleEpoch(t.Context(), string(q.Token)); err != nil || highest != 7 {
+		t.Fatalf("the highest epoch of the role is %d, %v; want 7", highest, err)
 	}
 }
 
