@@ -28,11 +28,13 @@ function Selection({
   busy = false,
   onPress,
   unansweredEpic,
+  unread,
 }: {
   allIn?: boolean;
   busy?: boolean;
   onPress: () => void;
   unansweredEpic?: string;
+  unread?: string;
 }): ReactNode {
   const table = useReactTable({
     columns: COLUMNS,
@@ -54,6 +56,7 @@ function Selection({
         startNext={onPress}
         table={table}
         unansweredEpic={unansweredEpic}
+        unread={unread}
       />
     </AllInContext.Provider>
   );
@@ -81,6 +84,7 @@ test("while a change is out each step of the selection bar is busy, stays in the
       expect(step(name)).toHaveFocus();
     }
     expect(onPress).not.toHaveBeenCalled();
+    expect(step("Move")).not.toHaveAccessibleDescription();
 
     view.rerender(<Selection onPress={onPress} />);
     for (const name of STEPS) expect(step(name)).not.toHaveAttribute("aria-busy");
@@ -111,12 +115,18 @@ test("Move and New epic from these say what they wait for", async () => {
   }
 });
 
-test("Start next is busy until every issue is in", () => {
+test("Start next is busy until every issue is in, and says so when they could not be read", () => {
   const view = render(<Selection allIn={false} onPress={nothing} />);
   try {
     const start = step("Start next once every issue is in");
     expect(start).toHaveAttribute("aria-busy", "true");
     expect(start).toHaveAttribute("aria-disabled", "true");
+    expect(start).not.toHaveAccessibleDescription();
+
+    view.rerender(<Selection allIn={false} onPress={nothing} unread="Could not load issues." />);
+    expect(start).not.toHaveAttribute("aria-busy");
+    expect(start).toHaveAttribute("aria-disabled", "true");
+    expect(start).toHaveAccessibleDescription("Could not load issues.");
   } finally {
     view.unmount();
   }

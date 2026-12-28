@@ -16,6 +16,7 @@ export interface PagerProps<TData> extends PagerOptions {
   readonly noun: RowNoun;
   readonly table: Table<TData>;
   readonly loading?: boolean;
+  readonly unread?: string;
   readonly pagerRef?: RefObject<HTMLDivElement | null>;
   readonly size?: ControlSize;
 }
@@ -31,6 +32,7 @@ export function Pager<TData>({
   size = "comfortable",
   table,
   testId,
+  unread,
 }: PagerProps<TData>): ReactNode {
   const [choosing, setChoosing] = useState(false);
   const { pageIndex, pageSize } = table.getState().pagination;
@@ -74,8 +76,12 @@ export function Pager<TData>({
       </span>
       <StepButton
         onClick={() => table.nextPage()}
-        pending={loading && !table.getCanNextPage()}
-        refused={loading || table.getCanNextPage() ? undefined : "This is the last page."}
+        pending={loading && unread === undefined && !table.getCanNextPage()}
+        refused={
+          table.getCanNextPage()
+            ? undefined
+            : (unread ?? (loading ? undefined : "This is the last page."))
+        }
       >
         Next ›
       </StepButton>

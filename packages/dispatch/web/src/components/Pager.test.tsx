@@ -41,9 +41,11 @@ const DEPLOYS: Deploy[] = Array.from({ length: 12 }, (_, index) => ({
 function PagedDeploys({
   loading,
   rows: deploys = DEPLOYS,
+  unread,
 }: {
   loading?: boolean;
   rows?: Deploy[];
+  unread?: string;
 }): ReactNode {
   const [sorting, setSorting] = useState<SortingState>([]);
   const [grouping, setGrouping] = useState<GroupingState>([]);
@@ -74,6 +76,7 @@ function PagedDeploys({
       pageSizes={[5, 10, ALL_ROWS]}
       table={model.table}
       testId="deploys-pager"
+      unread={unread}
     />
   );
 }
@@ -137,7 +140,7 @@ test("a step the pager refuses says which end of the pages it is at, and the oth
   }
 });
 
-test("Next is busy, not at the last page, while the rows after the page it shows are still being read", () => {
+test("Next is busy while the rows after its page are being read, and says so when they could not be", () => {
   const read = DEPLOYS.slice(0, 5);
   const view = render(<PagedDeploys loading rows={read} />);
   try {
@@ -145,6 +148,12 @@ test("Next is busy, not at the last page, while the rows after the page it shows
     expect(next).toHaveAttribute("aria-busy", "true");
     expect(next).toHaveAttribute("aria-disabled", "true");
     expect(next).not.toHaveAccessibleDescription();
+
+    view.rerender(<PagedDeploys loading rows={read} unread="Could not load deploys." />);
+
+    expect(next).not.toHaveAttribute("aria-busy");
+    expect(next).toHaveAttribute("aria-disabled", "true");
+    expect(next).toHaveAccessibleDescription("Could not load deploys.");
 
     view.rerender(<PagedDeploys rows={DEPLOYS} />);
 

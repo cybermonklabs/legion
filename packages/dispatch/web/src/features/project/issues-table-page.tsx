@@ -10,6 +10,7 @@ import {
 import { flushSync } from "react-dom";
 import type { IssueSummary } from "../../api/types";
 import { Chip } from "../../components/Chip";
+import { ColumnsMenu } from "../../components/ColumnsMenu";
 import {
   columnFilterChip,
   columnFilterPicks,
@@ -330,7 +331,7 @@ export function IssueTableToolbar({
       <ControlRow
         chips={chips}
         clear={narrowed ? clearFilters : undefined}
-        columns={{ columns: table.getAllLeafColumns() }}
+        columns={{ columns: table.getAllLeafColumns(), Menu: ColumnsMenu }}
         display={{
           label: "View",
           onOpenChange: (open) => setOpenPanel(open ? "view" : undefined),
@@ -392,6 +393,7 @@ export function IssueTableSelection({
   epics,
   busy,
   unansweredEpic,
+  unread,
   startNext,
   moveTo,
   newEpic,
@@ -403,6 +405,7 @@ export function IssueTableSelection({
   epics: readonly IssueSummary[];
   busy: boolean;
   unansweredEpic: string | undefined;
+  unread: string | undefined;
   startNext: (keys: readonly string[], confirmFirst?: boolean) => void;
   moveTo: (keys: readonly string[], epic: string | null) => void;
   newEpic?: (keys: readonly string[]) => void;
@@ -435,7 +438,8 @@ export function IssueTableSelection({
         onClick={() =>
           startNext(selectedKeys, selectedKeys.length > table.getRowModel().rows.length)
         }
-        pending={busy || !allIn}
+        pending={busy || (!allIn && unread === undefined)}
+        refused={unread}
       >
         {allIn ? "Start next" : `Start next ${ISSUE_ROWS_WAIT}`}
       </StepButton>
@@ -465,7 +469,7 @@ export function IssueTableSelection({
             void moveTo(selectedKeys, into);
           }}
           pending={busy}
-          refused={epic === "" ? "Choose an epic first." : undefined}
+          refused={!busy && epic === "" ? "Choose an epic first." : undefined}
         >
           Move
         </StepButton>
