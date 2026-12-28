@@ -4,8 +4,8 @@ body: |-
   a change got no answer, and its repeat was refused before Dispatch had looked for the first one, the
   row now says "Not confirmed", that the change may have been saved, and what a Retry does, also after
   a reload and after a Retry. For a change other than an unsubscribe it also quotes the last answer.
-  For a snooze, a pin or a question handed on, Dispatch does not look for the first one, so any
-  refusal after a lost answer reads that way.
+  For a pin, Dispatch does not look for the first one, so any refusal after a lost answer reads that
+  way.
   This holds for every kind of change, but a row that names a conflict with another person's change
   keeps its words. The list where a person unsubscribed an agent, or took one off a question, says the
   same as that row, also after a reload.

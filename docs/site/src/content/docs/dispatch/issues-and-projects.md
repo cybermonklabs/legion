@@ -444,8 +444,8 @@ and the change may be made twice. The corner says so. A change whose answer was 
 refused on its next try before Dispatch has looked for the first one, for example because you may no
 longer see the issue. The first try may have been saved then, so the corner lists the change as
 **Not confirmed**, with Dispatch's last answer or what a Retry does, and not as **Not saved**. For a
-snooze, a pin or a question handed on, Dispatch does not look for the first try at all, so any
-refusal after a lost answer reads that way.
+pin, Dispatch does not look for the first try at all, so any refusal after a lost answer reads that
+way.
 
 A closed issue takes no upload: the Artifacts tab's **Upload** says **This issue is closed. Reopen
 it to upload.** and picks no file, no key opens a file picker there, and a file dropped on it is
