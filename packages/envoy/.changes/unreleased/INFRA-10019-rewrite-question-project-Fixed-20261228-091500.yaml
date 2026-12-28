@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  When Dispatch rewrites a question, the message that it sends to the question's author can be read only by a person who sees both the question's project and the author's session. Before, the message had the session's project alone, so a full member who could not see a private question could read its text there and in the stored event. The rule also covers the messages that were sent before this release, once the key fill has run.
+time: 2026-12-28T09:15:00Z
+custom:
+  Issue: INFRA-10019
