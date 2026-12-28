@@ -343,6 +343,94 @@ func (s *owingStore) PutClaim(ctx context.Context, c supervise.Claim) (bool, err
 	return s.Store.PutClaim(ctx, c)
 }
 
+func TestTheMergerStartAfterASignOffTakesTheFirstQueue(t *testing.T) {
+	t.Parallel()
+	t.Run("no plan rows", func(t *testing.T) {
+		t.Parallel()
+		r := newSignOffWakeRig(t)
+		displaced := r.displacedRelaunches(20)
+		tester := r.phaseStart(claim.RoleTester, phase.Testing)
+		merger := r.mergerAfterSignOff()
+		reviewer := r.phaseStart(claim.RoleReviewer, phase.Reviewing)
+
+		launches := r.run(23)
+		r.wantWakeReason(merger, "message", signOffReason)
+		for _, token := range slices.Concat(displaced, []claim.Token{tester, reviewer}) {
+			r.wantWakeReason(token, "other", "")
+		}
+		wantWakeOrder(t, launches, slices.Concat([]claim.Token{merger}, displaced, []claim.Token{tester, reviewer}))
+		if at := launches[0].at; !at.Equal(wakeOrigin.Add(testWakeInterval)) {
+			t.Fatalf("the merger launched at %s; want the earliest held turn, %s", at, wakeOrigin.Add(testWakeInterval))
+		}
+	})
+
+	t.Run("a retired merger with a free token", func(t *testing.T) {
+		t.Parallel()
+		r := newSignOffWakeRig(t)
+		key := r.rootIn(phase.Accepting)
+		merger := r.retiredMerger(key)
+		r.signOffIntoMerging(key)
+		r.clock.advance(testWakeInterval)
+		r.runQueuedStart(key, claim.RoleMerger, phase.Merging)
+		testwait.Eventually(t, "the retired merger's launch", func() bool { return len(r.rt.launches()) > 0 })
+		launches := r.rt.launches()
+		if want := wakeOrigin.Add(testWakeInterval); len(launches) != 1 || launches[0].claim != merger || !launches[0].at.Equal(want) {
+			t.Fatalf("the start of the retired merger made the launches %v; want the one of %s at %s, with no turn waited", launches, merger, want)
+		}
+		r.wantWakeReason(merger, "message", signOffReason)
+		if line, _ := wakeLineOf(t, r.logged, merger); line["waited"] != false {
+			t.Errorf("the launch of %s wrote %v; want a launch that waited no turn", merger, line)
+		}
+	})
+
+	t.Run("a retired merger behind a backlog", func(t *testing.T) {
+		t.Parallel()
+		r := newSignOffWakeRig(t)
+		displaced := r.displacedRelaunches(20)
+		key := r.rootIn(phase.Accepting)
+		merger := r.retiredMerger(key)
+		r.signOffIntoMerging(key)
+		r.runQueuedStart(key, claim.RoleMerger, phase.Merging)
+		r.wantWaitingInThePacing(merger)
+
+		launches := r.run(21)
+		r.wantWakeReason(merger, "message", signOffReason)
+		for _, token := range displaced {
+			r.wantWakeReason(token, "other", "")
+		}
+		wantWakeOrder(t, launches, slices.Concat([]claim.Token{merger}, displaced))
+		if at := launches[0].at; !at.Equal(wakeOrigin.Add(testWakeInterval)) {
+			t.Fatalf("the merger launched at %s; want the earliest held turn, %s", at, wakeOrigin.Add(testWakeInterval))
+		}
+	})
+
+	t.Run("the start's record of its row owed, then the row run again", func(t *testing.T) {
+		t.Parallel()
+		r := newSignOffWakeRig(t)
+		displaced := r.displacedRelaunches(20)
+		key := r.signedOffIntoMerging()
+		owing := &owingStore{Store: r.st}
+		r.sup.deps.Store = owing
+		starts := r.queuedStarts(key, claim.RoleMerger)
+		if len(starts) != 1 {
+			t.Fatalf("the outbox holds %d starts of %s's merger, want the one the workflow queued", len(starts), key)
+		}
+		owing.owe.Store(true)
+		if err := r.runner.execute(t.Context(), starts[0]); err == nil || !strings.Contains(err.Error(), "record the start of claim") {
+			t.Fatalf("the merger's start with its record of the row unwritten = %v; want the row failed at that record for its retry", err)
+		}
+		merger := r.runQueuedStart(key, claim.RoleMerger, phase.Merging)
+		r.wantWaitingInThePacing(merger)
+
+		launches := r.run(21)
+		r.wantWakeReason(merger, "message", signOffReason)
+		for _, token := range displaced {
+			r.wantWakeReason(token, "other", "")
+		}
+		wantWakeOrder(t, launches, slices.Concat([]claim.Token{merger}, displaced))
+	})
+}
+
 func TestTheMergerStartKeepsTheFirstQueueAcrossARestartAndAPause(t *testing.T) {
 	t.Parallel()
 	t.Run("a restart", func(t *testing.T) {
