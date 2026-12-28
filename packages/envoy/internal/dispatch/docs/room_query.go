@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -175,6 +176,7 @@ func (r *roomQueries) askRead(ctx context.Context, read roomMembersRead, room, k
 		delete(r.pending, query.ID)
 		r.mu.Unlock()
 	}()
+	defer accesslog.EditOf(ctx).AskServers()()
 	started := r.service.clock.Now()
 	if err := r.service.roomSyncSender.Notify(ctx, documentQueryChannel, string(payload)); err != nil {
 		if ctx.Err() != nil {

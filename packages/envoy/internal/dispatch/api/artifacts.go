@@ -1816,11 +1816,14 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 		release = sync.OnceFunc(acquired)
 		defer release()
 	}
-	tx, err := s.begin(r.Context())
+	onLine := accesslog.StartEdit(r.Context())
+	s.noteStoredHistory(r.Context(), onLine, artifact.ID)
+	begun, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	tx := editTx{Tx: begun, onLine: onLine}
 	defer tx.Rollback(r.Context())
 	eventOwner := ownerForArtifact(artifact)
 	status, err := s.requireOpenOwnerStatus(r.Context(), tx, eventOwner)
@@ -1963,6 +1966,38 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 	advice.SupersededApproval = superseded
 	advice.MovedApprovalRequest = moved
 	WriteJSON(w, http.StatusOK, withAdvice(responsePayload, advice))
+}
+
+// editTx is an edit's transaction, whose end tells the request's line that the edit gave back the
+// lock of its document's owner: PostgreSQL holds that lock for as long as the transaction.
+type editTx struct {
+	pgx.Tx
+	onLine accesslog.Edit
+}
+
+func (tx editTx) Commit(ctx context.Context) error {
+	defer tx.onLine.ReleaseLock()
+	return tx.Tx.Commit(ctx)
+}
+
+func (tx editTx) Rollback(ctx context.Context) error {
+	defer tx.onLine.ReleaseLock()
+	return tx.Tx.Rollback(ctx)
+}
+
+const storedHistoryBytesStatement = `select coalesce(sum(octet_length(update)), 0) from doc_updates where artifact_id = $1`
+
+// noteStoredHistory reads the size of the document's stored history before the edit takes its lock,
+// so the reading lengthens no other write's wait. An edit goes on without it.
+func (s *server) noteStoredHistory(ctx context.Context, onLine accesslog.Edit, artifactID string) {
+	var bytes int64
+	if err := s.deps.Store.Pool.QueryRow(ctx, storedHistoryBytesStatement, artifactID).Scan(&bytes); err != nil {
+		if ctx.Err() == nil {
+			s.log().Warn("dispatch: read the size of an edited document's stored history for its request line", "artifact", artifactID, "error", docs.LoggedError(err))
+		}
+		return
+	}
+	onLine.ReadHistory(bytes)
 }
 
 func artifactIssueKey(artifact model.Artifact) string {

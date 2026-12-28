@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 )
 
 const OwnerLockNamespace int32 = 0x4F574E52
@@ -132,8 +134,10 @@ func lockOwnersAt(ctx context.Context, q OwnerLocker, level *ownerLockLevel, own
 	if read != nil {
 		batch.Queue(read.sql, read.args...)
 	}
+	answered := accesslog.EditOf(ctx).AwaitLock()
 	results := q.SendBatch(ctx, batch)
 	held, err := level.waitFor(results, owners, keys)
+	answered(err == nil)
 	if err != nil {
 		_ = results.Close()
 		return nil, level.failed(owners, err)
