@@ -95,8 +95,7 @@ func (s *Store) Put(ctx context.Context, subject string, meta map[string]string,
 		return err
 	}
 	if _, there := s.messages[subject]; there {
-		_, err := s.read(subject)
-		return err
+		return rolemailbox.ErrThere
 	}
 	used := len(subject) + len(body)
 	for held, m := range s.messages {

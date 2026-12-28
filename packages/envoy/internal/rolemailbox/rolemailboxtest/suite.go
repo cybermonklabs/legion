@@ -138,14 +138,17 @@ func secondCopy(t *testing.T, r Rig) {
 	for i := range 40 {
 		group.Go(func() {
 			err := r.Others[i%len(r.Others)].Put(t.Context(), subject, nil, fmt.Append(nil, i))
-			if err != nil && !errors.Is(err, rolemailbox.ErrTryAgain) {
+			if err != nil && !errors.Is(err, rolemailbox.ErrThere) && !errors.Is(err, rolemailbox.ErrTryAgain) {
 				t.Errorf("put %d of 40 at once: %v", i, err)
 			}
 		})
 	}
 	group.Wait()
 	first := r.read(t, subject)
-	if again := r.put(t, subject, "again"); again.Ref != first.Ref || !bytes.Equal(again.Body, first.Body) {
+	if err := r.Store.Put(t.Context(), subject, ours, []byte("again")); !errors.Is(err, rolemailbox.ErrThere) {
+		t.Errorf("a later put: %v", err)
+	}
+	if again := r.read(t, subject); again.Ref != first.Ref || !bytes.Equal(again.Body, first.Body) {
 		t.Errorf("a later put made %+v of %+v", again, first)
 	}
 	if next := r.put(t, r.subject("a.b", "2"), "x"); first.Sequence != 1 || next.Sequence != 2 {
@@ -280,6 +283,24 @@ func aimed(t *testing.T, r Rig) {
 	if got := r.put(t, empty, "lands"); string(got.Body) != "lands" {
 		t.Errorf("the copy with the id of the answer is %+v", got)
 	}
+	const sent = "before-a-look"
+	r.aim(t, r.subject(name, sent))
+	box, to := r.box(), rolemailbox.Name(r.Prefix+name)
+	if got, err := box.Find(t.Context(), to, sent); !errors.Is(err, rolemailbox.ErrTryAgain) {
+		t.Errorf("the answer counts as the copy %+v, %v", got, err)
+	}
+	if err := box.Put(t.Context(), to, sent, ours, []byte("lands")); !errors.Is(err, rolemailbox.ErrTryAgain) {
+		t.Errorf("put a copy where an answer stands: %v", err)
+	}
+	if _, err := box.Waiting(t.Context(), ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := box.Put(t.Context(), to, sent, ours, []byte("lands")); err != nil {
+		t.Errorf("the same put once the answer is deleted: %v", err)
+	}
+	if got := r.read(t, r.subject(name, sent)); string(got.Body) != "lands" {
+		t.Errorf("the put is a success, and the message there is %+v", got)
+	}
 }
 
 func unreadable(t *testing.T, r Rig) {
@@ -303,7 +324,7 @@ func unreadable(t *testing.T, r Rig) {
 		if got, err := r.Store.Read(t.Context(), subject); !errors.Is(err, rolemailbox.ErrUnreadable) {
 			t.Errorf("read %s: %+v, %v", c.ID, got, err)
 		}
-		if err := r.Store.Put(t.Context(), subject, nil, []byte("second")); !errors.Is(err, rolemailbox.ErrUnreadable) {
+		if err := r.box().Put(t.Context(), rolemailbox.Name(r.Prefix+name), c.ID, ours, []byte("second")); !errors.Is(err, rolemailbox.ErrUnreadable) {
 			t.Errorf("put %s again: %v", c.ID, err)
 		}
 	}
@@ -404,7 +425,7 @@ func noLeader(t *testing.T, r Rig) {
 			err := c.call(t.Context())
 			return err, !errors.Is(err, rolemailbox.ErrTryAgain)
 		})
-		if err := c.call(t.Context()); err != nil {
+		if err := c.call(t.Context()); err != nil && !errors.Is(err, rolemailbox.ErrThere) {
 			t.Errorf("%s with a leader again: %v", c.name, err)
 		}
 	}

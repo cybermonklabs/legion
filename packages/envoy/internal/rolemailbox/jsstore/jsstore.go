@@ -171,7 +171,7 @@ func (s *Store) Put(ctx context.Context, subject string, meta map[string]string,
 		return err
 	}
 	if listed.Total > 0 {
-		return s.standing(ctx, subject)
+		return fmt.Errorf("%w: %s", rolemailbox.ErrThere, subject)
 	}
 	msg := &nats.Msg{Subject: subject, Header: make(nats.Header, len(meta)+1), Data: body}
 	for name, value := range meta {
@@ -180,15 +180,7 @@ func (s *Store) Put(ctx context.Context, subject string, meta map[string]string,
 	msg.Header.Set(nats.ExpectedLastSubjSeqHdr, "0")
 	_, err = s.write(ctx, msg)
 	if refusedWith(err, nats.JSErrCodeStreamWrongLastSequence, nats.JSErrCodeStreamWrongLastSequenceConstant) {
-		return s.standing(ctx, subject)
-	}
-	return err
-}
-
-func (s *Store) standing(ctx context.Context, subject string) error {
-	_, err := s.Read(ctx, subject)
-	if errors.Is(err, rolemailbox.ErrGone) {
-		return fmt.Errorf("%w: the copy on %s ended during the put", rolemailbox.ErrTryAgain, subject)
+		return fmt.Errorf("%w: %s", rolemailbox.ErrThere, subject)
 	}
 	return err
 }

@@ -73,6 +73,31 @@ func TestWhatASendIsAnswered(t *testing.T) {
 	}
 }
 
+func TestAnAnswerOfTheServerIsNeverTheCopyOfASend(t *testing.T) {
+	for _, mode := range []string{rolelease.ModeOrdinary, rolelease.ModeConnectedOnly} {
+		s := plainScene(t)
+		ask := func(ask *roleservice.SendRequest) { ask.Mode = mode }
+		role := rolelease.Role{Project: "ACME", Name: "reviewer"}
+		from := rolelease.Sender{Kind: rolelease.CallerSession, Session: sender.Session}
+		s.world.Mail.Aim(role.Mailbox() + "." + rolelease.CopyID(from, "m-1", role))
+		if got := s.send(sender, "m-1", ask); got.Result != rolelease.SendUnavailable {
+			t.Errorf("a send in the mode %s whose copy is not there = %+v, want unavailable", mode, got)
+		}
+		if err := s.engine.Pass(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		want := map[string]string{rolelease.ModeOrdinary: rolelease.SendStored, rolelease.ModeConnectedOnly: rolelease.SendRefused}[mode]
+		if got := s.send(sender, "m-1", ask); got.Result != want {
+			t.Errorf("the same send after the pass = %+v, want %s", got, want)
+		}
+		a := agent(sessionA)
+		s.holds(a)
+		if s.read(a); len(s.copies) != map[string]int{rolelease.SendStored: 1}[want] {
+			t.Errorf("a send that heard %s left %+v", want, s.copies)
+		}
+	}
+}
+
 func TestASendThatCanNeverBeTakenIsAnError(t *testing.T) {
 	valid := roleservice.SendRequest{Role: "reviewer", Project: "ACME", ID: "m-1", Origin: "envoy.x", Mode: rolelease.ModeOrdinary}
 	for what, change := range map[string]func(*roleservice.SendRequest, *contracts.Envelope){
