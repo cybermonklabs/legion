@@ -15,10 +15,10 @@ import { answerIssuePatches } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import { issueQuery } from "../../api/queries";
 import type {
+  ArchitectureComponentRead,
   ArchitectureSource,
-  ArchitectureTree,
   IssueDetails,
-  Priorities,
+  PriorityRow,
 } from "../../api/types";
 import { Margin } from "../margin/Margin";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -210,7 +210,7 @@ test.each([
   }
 );
 
-const EVALS: Priorities["priorities"][number] = {
+const EVALS: PriorityRow = {
   description: "",
   id: "evals-now",
   made_at: "2026-11-01T00:00:00Z",
@@ -239,7 +239,7 @@ const LIBRARY: ArchitectureSource = {
   project: "CORE",
   repo: "acme/widgets",
 };
-const SERVER: ArchitectureTree["components"][number] = {
+const SERVER: ArchitectureComponentRead = {
   dependencies: [],
   depends_on: [],
   done: 0,
