@@ -547,6 +547,35 @@ func TestAnExpiredCopyWhoseEventIsGoneEndsWithALogLine(t *testing.T) {
 	}
 }
 
+func TestTheCommentOnAnUndeliveredEventNamesNoRoleOfAnotherProject(t *testing.T) {
+	const refusal, kept = " UTC: Envoy refused it, and would refuse it again", " (`test window: refused`)"
+	for _, row := range []struct {
+		name, role, want, reason string
+	}{
+		{"a worker of another project", "legion-vlx-vlx-6771-tester", "a role of another project", refusal},
+		{"a worker of this project on another project's issue", "legion-tt-vlx-6771-tester", "a role of another project", refusal},
+		{"another project's controller", "legion-vlx-controller", "a role of another project", refusal},
+		{"a worker of this project", "legion-tt-tt-1-tester", "the role `legion-tt-tt-1-tester`", refusal + kept},
+		{"a role that names no project", "night-watch", "the role `night-watch`", refusal + kept},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			rig := newRoleRig(t)
+			event := expiredOnce(t, rig, holding(t, rig.deps()), row.role)
+			refusing := failingKeeps{Client: rig.client, role: row.role, err: bus.ErrRefused}
+			holding(t, rig.withIssueMessages(t, rig.publisherOn(refusing))).passKeptExpiries(t.Context(), unfenced{})
+
+			comments := undeliveredComments(t, rig.database)
+			if len(comments) != 1 || comments[0].issue != "T-1" {
+				t.Fatalf("the outbox's comments on event %d are %+v, want one on T-1", event.ID, comments)
+			}
+			body := comments[0].body
+			if !strings.Contains(body, " to "+row.want+". ") || !strings.Contains(body, row.reason+". ") {
+				t.Errorf("the comment is\n%s\nwant it to name %q and to give the reason %q", body, row.want, row.reason)
+			}
+		})
+	}
+}
+
 func TestAnUndeliveredEventIsNamedByItsReference(t *testing.T) {
 	t.Parallel()
 	issue, document := new("T-1"), new("0b5a2f3e-0c57-4f0e-9a39-5b8f6f1d2c44")

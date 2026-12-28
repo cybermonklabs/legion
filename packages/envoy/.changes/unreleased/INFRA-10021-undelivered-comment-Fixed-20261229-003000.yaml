@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The comment that Dispatch writes when no session takes an event for a role no longer names a role of
+  another project. It says "a role of another project" there, and leaves out the text of Envoy's
+  refusal. A role's name can hold a project's key and an issue's key, and everybody who reads the
+  comment's issue or document would read them. The server's log still names the role.
+time: 2026-12-29T00:30:00Z
+custom:
+    Issue: INFRA-10021

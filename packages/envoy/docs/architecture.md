@@ -2569,7 +2569,10 @@ when the outbox stopped, why, and what to do (`model.UndeliveredSend`). Where th
 does not know (`model.MayHaveArrived`). The comment is on the event's issue, on the issue of the
 document the event is about, or on the project document. Its author is a system actor, so it wakes
 no route and reaches no role. The outbox stops the same way, with fewer keeps, when NATS refused
-the stand-in of a keep or a forward for good too, and the comment then gives the refusal. Where the
+the stand-in of a keep or a forward for good too, and the comment then gives the refusal. A role
+whose name gives a project other than the comment's (`legionclaim.RoleProjects`) is written as "a role
+of another project", with no text of a refusal, since everybody who reads the issue or document reads
+the comment. The server's log names the role. Where the
 bound is reached or no other copy carries its delivery on, every expiry of the event still owed a keep
 is settled, and its one comment is written, so nothing keeps it again. A copy
 that cannot be kept again ends nothing while another copy of the event carries its delivery on,

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -13,15 +14,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
 const (
 	undeliveredAfterEveryKeep   = "it waited for this role three times, for an hour each, and no session took it"
 	undeliveredLastKeepUnproven = "it waited for this role three times, for an hour each, and Envoy did not confirm whether the last copy arrived"
+	undeliveredRefused          = "Envoy refused it, and would refuse it again"
 )
 
-func undeliveredRefused(refusal error) string {
-	return fmt.Sprintf("Envoy refused it, and would refuse it again (`%v`)", refusal)
+func undeliveredRefusal(refusal error) string {
+	return fmt.Sprintf("%s (`%v`)", undeliveredRefused, refusal)
 }
 
 type undeliveredCopy struct {
@@ -30,6 +33,17 @@ type undeliveredCopy struct {
 	keeps   int
 	arrival model.Arrival
 	reason  string
+	refused bool
+}
+
+func (end undeliveredCopy) inCommentOf(project string) (role, reason string) {
+	switch {
+	case !slices.ContainsFunc(legionclaim.RoleProjects(end.role), func(named string) bool { return named != project }):
+		return end.role, end.reason
+	case end.refused:
+		return "", undeliveredRefused
+	}
+	return "", end.reason
 }
 
 func commentUndelivered(ctx context.Context, deps Deps, tx pgx.Tx, end undeliveredCopy, firstKept, stopped time.Time) (model.CommitComment, error) {
@@ -49,10 +63,11 @@ func commentUndelivered(ctx context.Context, deps Deps, tx pgx.Tx, end undeliver
 	if issueKey == nil && artifactID == nil {
 		return untold("the event is of neither an issue nor a document")
 	}
+	role, reason := end.inCommentOf(event.project)
 	commit, err := deps.QueueSystemComment(ctx, tx, graphWriter, model.SystemComment{
 		IssueKey: issueKey, ArtifactID: artifactID,
 		Body: model.UndeliveredSend{
-			What: event.name(), Role: end.role, Arrival: end.arrival, FirstKept: firstKept, Stopped: stopped, Reason: end.reason,
+			What: event.name(), Role: role, Arrival: end.arrival, FirstKept: firstKept, Stopped: stopped, Reason: reason,
 		}.Comment(),
 	})
 	if errors.Is(err, model.ErrCommentDocumentDeleted) {
@@ -76,6 +91,7 @@ type undeliveredEvent struct {
 	artifactID *string
 	postID     string
 	writtenAt  time.Time
+	project    string
 	document   undeliveredDocument
 }
 
@@ -94,12 +110,14 @@ func readUndeliveredEvent(ctx context.Context, tx pgx.Tx, eventID int64) (undeli
 	document := &event.document
 	err := tx.QueryRow(ctx, `
 		select e.type, e.issue_key, e.artifact_id::text, coalesce(e.payload ->> 'id', ''), e.created_at,
+		       coalesce(i.project_key, ar.project_key, ''),
 		       ar.id::text, ar.issue_key, coalesce(ar.project_key, ''), ar.session_id, coalesce(ar.slug, ''),
 		       coalesce(ar.kind, ''), coalesce(ar.is_primary, false)
 		from events e
 		left join artifacts ar on ar.id::text = coalesce(e.artifact_id::text, e.payload ->> 'artifact_id')
+		left join issues i on i.key = coalesce(e.issue_key, ar.issue_key)
 		where e.id = $1
-	`, eventID).Scan(&event.eventType, &event.issueKey, &event.artifactID, &event.postID, &event.writtenAt,
+	`, eventID).Scan(&event.eventType, &event.issueKey, &event.artifactID, &event.postID, &event.writtenAt, &event.project,
 		&document.id, &document.issueKey, &document.project, &document.session, &document.slug, &document.kind, &document.primary)
 	return event, err
 }

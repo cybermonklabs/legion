@@ -45,7 +45,8 @@ const MayHaveArrivedAdvice = "An agent that held this role may have received it 
 // comment that Dispatch writes about it tells it.
 type UndeliveredSend struct {
 	// What names what was sent, in Markdown: an event by its type and what it is about.
-	What    string
+	What string
+	// Role is empty where the comment may not name it, because its name gives a project other than the comment's.
 	Role    string
 	Arrival Arrival
 	// FirstKept is when the first copy was kept for the role, and Stopped when Dispatch stopped.
@@ -57,10 +58,14 @@ type UndeliveredSend struct {
 
 // Comment is the body of the comment about s.
 func (s UndeliveredSend) Comment() string {
-	outcome := fmt.Sprintf("Dispatch did not deliver %s to the role `%s`", s.What, s.Role)
+	role := "a role of another project"
+	if s.Role != "" {
+		role = fmt.Sprintf("the role `%s`", s.Role)
+	}
+	outcome := fmt.Sprintf("Dispatch did not deliver %s to %s", s.What, role)
 	advice := "To deliver it, find the session that should hold this role, and send it the work again."
 	if s.Arrival == MayHaveArrived {
-		outcome = fmt.Sprintf("Dispatch does not know whether %s reached the role `%s`", s.What, s.Role)
+		outcome = fmt.Sprintf("Dispatch does not know whether %s reached %s", s.What, role)
 		advice = MayHaveArrivedAdvice
 	}
 	return fmt.Sprintf("%s. It was first kept at %s, and Dispatch stopped at %s: %s. %s",

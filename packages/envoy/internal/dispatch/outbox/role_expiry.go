@@ -313,7 +313,7 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence) (full, 
 				fail(item.held)
 				continue
 			}
-			cannot = append(cannot, cannotKeep{held: item.held, reason: undeliveredRefused(err)})
+			cannot = append(cannot, cannotKeep{held: item.held, reason: undeliveredRefusal(err), refused: true})
 		case sendReleased:
 			release(item.held, verdict.delay)
 		default:
@@ -324,8 +324,9 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence) (full, 
 }
 
 type cannotKeep struct {
-	held   expiredCopy
-	reason string
+	held    expiredCopy
+	reason  string
+	refused bool
 }
 
 func eventKeptAgain(ctx context.Context, deps Deps, held expiredCopy) (event *batchEvent, taken bool, err error) {
@@ -493,7 +494,8 @@ func recordCannotKeep(ctx context.Context, deps Deps, instance uuid.UUID, row ca
 			return holderWrite{}, nil
 		}
 		commit, err := endRoleDelivery(ctx, deps, tx, undeliveredCopy{
-			eventID: held.eventID, role: held.role, keeps: held.attempt, arrival: model.NotDelivered, reason: row.reason,
+			eventID: held.eventID, role: held.role, keeps: held.attempt, arrival: model.NotDelivered,
+			reason: row.reason, refused: row.refused,
 		})
 		return holderWrite{commitComment: commit}, err
 	})
