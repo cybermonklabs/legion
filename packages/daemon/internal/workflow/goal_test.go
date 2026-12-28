@@ -54,15 +54,22 @@ func TestTheGoalReadsTheRootsDesignOpening(t *testing.T) {
 	specOnly := []record.DesignStep{record.DesignStepSpec}
 	both := []record.DesignStep{record.DesignStepSpec, record.DesignStepCriteria}
 	for _, tc := range []struct {
-		name  string
-		steps []record.DesignStep
-		gates map[record.DesignStep]record.DesignGate
-		want  bool
+		name        string
+		steps       []record.DesignStep
+		gates       map[record.DesignStep]record.DesignGate
+		resumedSpec string
+		want        bool
 	}{
 		{name: "approved spec", steps: specOnly, gates: map[record.DesignStep]record.DesignGate{record.DesignStepSpec: opened}, want: true},
 		{name: "a later draft", steps: specOnly, gates: map[record.DesignStep]record.DesignGate{record.DesignStepSpec: draft}, want: true},
 		{name: "first approval pending", steps: specOnly, gates: map[record.DesignStep]record.DesignGate{record.DesignStepSpec: waiting}},
 		{name: "no spec registered", steps: specOnly},
+		{name: "backlog return before registration", steps: specOnly, resumedSpec: "approved-spec", want: true},
+		{name: "backlog return registers the same spec", steps: specOnly, resumedSpec: "approved-spec",
+			gates: map[record.DesignStep]record.DesignGate{record.DesignStepSpec: {ArtifactID: "approved-spec", LatestVersion: 2}}, want: true},
+		{name: "the new generation registers a different spec", steps: specOnly, resumedSpec: "approved-spec",
+			gates: map[record.DesignStep]record.DesignGate{record.DesignStepSpec: {ArtifactID: "new-spec", LatestVersion: 1}}},
+		{name: "the design gate is off after the return", resumedSpec: "approved-spec"},
 		{name: "verification still pending", steps: both,
 			gates: map[record.DesignStep]record.DesignGate{record.DesignStepSpec: opened, record.DesignStepCriteria: criteria}},
 		{name: "design gate off: a registration opens the row with no person's approval",
@@ -72,7 +79,7 @@ func TestTheGoalReadsTheRootsDesignOpening(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			e := &Engine{cfg: Config{Steps: tc.steps}}
-			if got := e.designOpened(tc.gates); got != tc.want {
+			if got := e.goalDesignOpened(record.Issue{ResumedGoalSpec: tc.resumedSpec}, tc.gates); got != tc.want {
 				t.Fatalf("design opened = %t, want %t", got, tc.want)
 			}
 		})

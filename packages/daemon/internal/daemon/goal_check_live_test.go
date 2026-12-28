@@ -909,7 +909,7 @@ func (r *goalLive) run(arm, part, control string) {
 			if err != nil {
 				return nil, err
 			}
-			return goalLiveRuntime{Runtime: rt, architect: r.architect, withoutOperations: control == "role", scratch: t.TempDir()}, nil
+			return goalLiveRuntime{Runtime: rt, architect: r.architect, replaceRole: part == "role", withoutOperations: control == "role"}, nil
 		}
 	})
 	r.awaitReady(r.architect)
@@ -929,14 +929,6 @@ func (r *goalLive) run(arm, part, control string) {
 		return holderErr == nil && holder == held.Session && holderState == "live"
 	}) {
 		t.Fatalf("listener names session %q in state %q as holder, want live architect %s: %v", holder, holderState, held.Session, holderErr)
-	}
-	if part == "role" {
-		prompt := r.promptOf(r.architect)
-		if !strings.Contains(prompt, goalLiveRoleFile) || strings.Contains(prompt, "Give no plan or plan change of yours to a reviewer or a fresh reader") ||
-			!strings.Contains(prompt, "Use `register_plan` for the first plan") ||
-			strings.Contains(prompt, "**Root goal check.**") != (control != "role") {
-			t.Fatal("the pane did not load the replacement job text and the expected retained operations")
-		}
 	}
 	if _, err := r.apply(context.Background(), "e2e", "goal-check-live-settle:"+r.key, intake.ProjectResumed{}); err != nil {
 		t.Fatal(err)
@@ -1305,8 +1297,8 @@ func TestGoalLiveSuppressionHoldsOnlyTheRootsGoalNotice(t *testing.T) {
 type goalLiveRuntime struct {
 	runtime.Runtime
 	architect         claim.Token
+	replaceRole       bool
 	withoutOperations bool
-	scratch           string
 }
 
 func (g goalLiveRuntime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
@@ -1330,35 +1322,26 @@ func (g goalLiveRuntime) Resume(ctx context.Context, previous *runtime.Locator, 
 }
 
 func (g goalLiveRuntime) patch(spec *runtime.SpawnSpec) error {
-	if !g.withoutOperations {
+	if !g.replaceRole {
 		return nil
 	}
-	paths := slices.Clone(spec.Prompt.RolePromptPaths)
-	removed := false
-	for i, path := range paths {
-		text, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		before, after, found := strings.Cut(string(text), "\n**Root goal check.**")
-		if !found {
+	if strings.TrimSpace(spec.Prompt.RepositoryRole) == "" {
+		return fmt.Errorf("the role proof's architect launched without its repository role file")
+	}
+	const shared = "pod+common.md"
+	const replaced = "architect-operations+" + shared
+	for i, path := range spec.Prompt.RolePromptPaths {
+		if filepath.Base(path) != replaced {
 			continue
 		}
-		_, operations, found := strings.Cut(after, "\n- Use `register_plan`")
-		if !found {
-			return fmt.Errorf("find the operations after the goal-check paragraphs in %s", path)
+		if g.withoutOperations {
+			paths := slices.Clone(spec.Prompt.RolePromptPaths)
+			paths[i] = filepath.Join(filepath.Dir(path), shared)
+			spec.Prompt.RolePromptPaths = paths
 		}
-		paths[i] = filepath.Join(g.scratch, filepath.Base(path))
-		if err := os.WriteFile(paths[i], []byte(before+"\n- Use `register_plan`"+operations), 0o600); err != nil {
-			return err
-		}
-		removed = true
+		return nil
 	}
-	if !removed {
-		return fmt.Errorf("role control found no goal-check section in the composed prompt")
-	}
-	spec.Prompt.RolePromptPaths = paths
-	return nil
+	return fmt.Errorf("the role proof's architect did not use the composed replacement %s", replaced)
 }
 
 func (r *goalLive) goalArtifact() dispatch.Artifact {
@@ -1409,7 +1392,7 @@ func (r *goalLive) awaitSettled() {
 	var since time.Time
 	testwait.WithinPolling(r.t, 5*time.Minute, time.Second, "the architect to finish the timer turn", func() bool {
 		held, ok := r.heldClaim(r.architect)
-		if !ok || held.Pending != nil || (held.State != string(supervise.StateIdle) && held.State != string(supervise.StateReady)) {
+		if !ok || held.Pending != nil || !claimHeldIn(held, supervise.StateIdle, nil) {
 			since = time.Time{}
 			return false
 		}

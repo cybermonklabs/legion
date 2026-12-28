@@ -54,6 +54,7 @@ type Issue struct {
 	TreeGeneration        uint64
 	ReadmittedGeneration  uint64
 	ReadmittedSeq         int64
+	ResumedGoalSpec       string `json:"-"`
 	Merge                 Merge
 	CloseWaitSince        *time.Time
 	CloseWait             json.RawMessage

@@ -181,7 +181,7 @@ func (w *archWorld) setupDispatch(work string) {
 	secret := strings.ToLower(randomSuffix(t)) + strings.ToLower(randomSuffix(t))
 	client := "architect-checks-dispatch"
 	w.scratch = startScratchDispatchOn(t, scratchDispatchOptions{
-		natsURL: w.nats.dispatchURL, root: proofCheckoutRoot(t),
+		natsURL: w.nats.dispatchURL, natsSetupURL: w.nats.fixtureURL, root: proofCheckoutRoot(t),
 		env: []string{"ENVOY_URL=" + w.listenerURL, "ENVOY_TOKEN=" + w.listenerToken},
 		addressed: func(base string) []string {
 			w.issuer = w.startIssuer(client, secret, base+"/auth/callback")

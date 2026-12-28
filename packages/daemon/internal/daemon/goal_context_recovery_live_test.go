@@ -419,7 +419,7 @@ func (r *goalContextRecovery) deliver(text string) {
 
 func recoveryIdle(held api.OperatorClaim) bool {
 	return held.Session != "" && held.SessionFile != "" && held.Locator != nil && held.Pending == nil &&
-		(held.State == string(supervise.StateReady) || held.State == string(supervise.StateIdle))
+		claimHeldIn(held, supervise.StateIdle, nil)
 }
 
 func (r *goalContextRecovery) turnEnded(request *archRequest) api.OperatorClaim {
