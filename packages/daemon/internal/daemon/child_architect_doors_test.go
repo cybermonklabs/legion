@@ -44,6 +44,7 @@ type childArchitectRig struct {
 	pool      *store.Pool
 	records   record.Store
 	handlers  []intake.Handler
+	engine    *workflow.Engine
 	admission *admit.Admission
 	sup       *supervisor
 	rt        *fake.Runtime
@@ -103,7 +104,7 @@ func newChildArchitectRig(t *testing.T) *childArchitectRig {
 	published := &outboxPublisher{}
 	client := &outboxDispatch{issue: dispatch.Issue{Key: doorChild, Status: "todo"}, statusApplied: true}
 	rig := &childArchitectRig{
-		t: t, ctx: ctx, pool: pool, records: records, handlers: handlers, admission: admission, sup: sup, rt: rt, published: published, dispatch: client,
+		t: t, ctx: ctx, pool: pool, records: records, handlers: handlers, engine: engine, admission: admission, sup: sup, rt: rt, published: published, dispatch: client,
 		runner: &outbox{
 			log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, trees: st, tokens: outboxTokens{},
 			project: "legion", stateDir: t.TempDir(), githubAPI: newBranchGitHub(t, nil, branchExists).url,

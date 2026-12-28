@@ -23,14 +23,39 @@ func holdsNotice(notices []record.Notice, kind record.NoticeKind, role claim.Rol
 	return slices.ContainsFunc(notices, func(notice record.Notice) bool { return notice.Kind == kind && notice.Role == role })
 }
 
+// storedPlanningRun seeds the child's planning run as an in-place upgrade keeps it: the child plans in progress, and its
+// architect and planner run under their original attempts (R20, spec.md:171-173). It returns the architect's machine.
+func (r *childArchitectRig) storedPlanningRun() *supervise.Machine {
+	r.t.Helper()
+	r.put(r.member(doorChild, doorRoot, phase.Planning, "in_progress", "V"))
+	holdSlot(r.t, r.pool, doorChild)
+	architect := r.running(doorChild, claim.RoleArchitect, "ses-child-architect")
+	r.running(doorChild, claim.RolePlanner, "ses-child-planner")
+	return architect
+}
+
+func (r *childArchitectRig) running(issue string, role claim.Role, session string) *supervise.Machine {
+	r.t.Helper()
+	token := mustClaimToken(r.t, issue, role)
+	machine, _, err := createPinnedForTest(r.t, r.sup, r.ctx, supervise.Claim{Token: token, Project: "legion", Tree: doorRoot, Issue: issue,
+		Role: role, Generation: 1, ServingGeneration: 1, State: supervise.StateQueued})
+	if err != nil {
+		r.t.Fatalf("seed the %s claim of %s: %v", role, issue, err)
+	}
+	r.sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
+	if err := machine.Handle(r.ctx, supervise.RequestSpawn{Claim: token}); err != nil {
+		r.t.Fatalf("launch the %s of %s: %v", role, issue, err)
+	}
+	return r.boot(issue, role, session)
+}
+
 func TestAFailedSubArchitectIsRetriedWithFreshBudgetsAtTheChildsNextPhaseStart(t *testing.T) {
 	t.Parallel()
 	rig := newChildArchitectRig(t)
+	// Production builds the engine for the task workflow (workflow_configuration.go:26); the stored run keeps going (R20).
+	rig.engine.UseTaskSynchronize()
 	token := mustClaimToken(t, doorChild, claim.RoleArchitect)
-	rig.written("release", childAt("todo", 2))
-	rig.drain()
-	machine := rig.boot(doorChild, claim.RoleArchitect, "ses-child-architect")
-	rig.boot(doorChild, claim.RolePlanner, "ses-child-planner")
+	machine := rig.storedPlanningRun()
 	rig.drain()
 	booted := machine.Claim()
 	if booted.State != supervise.StateReady || booted.Session != "ses-child-architect" || booted.Locator == nil {
