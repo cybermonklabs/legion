@@ -23,7 +23,6 @@ func TestNativeVerifyingRootKeepsVerifiedAndManualCloseDistinct(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			pool := migratedPool(t)
 			admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-			admission.engine.UseTaskSynchronize()
 			const root = "LEGION-CLOSE-KIND"
 			putIssue(t, pool, record.Issue{
 				Key: root, Tree: root, Project: testProject, Title: name, Rank: "A", HandedOver: true,

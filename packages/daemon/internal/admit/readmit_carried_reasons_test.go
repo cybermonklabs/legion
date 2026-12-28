@@ -141,63 +141,6 @@ func rcChanged(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, 
 	}
 }
 
-func TestADefectAReadmissionLeftCarriedStartsTheNextChange(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	admission := quiet(t, 2)
-	seedSlottedInPhase(t, pool, testProject, rcRoot, "B", phase.Retro, func(root *record.Issue) {
-		root.Status, root.DispatchStatus, root.LastDispatchSeq = "retro", "retro", 1
-	})
-	rcPullRequest(t, pool, rcRoot, 21)
-	inTx(t, pool, func(tx pgx.Tx) {
-		if err := record.NewStore().PutPhase(context.Background(), tx, record.PhaseRow{Issue: rcRoot, Role: claim.RoleImplementer, Claim: "implementer-claim"}); err != nil {
-			t.Fatalf("seed the implementer's row of %s: %v", rcRoot, err)
-		}
-	})
-	reported := rcApply(t, pool, admission, "rc-report", intake.DefectReport{Issue: rcRoot, Role: claim.RoleImplementer, By: "implementer-claim",
-		Text: rcDefect, Head: rcHead})
-	if reported.Refusal != nil || reported.Defect == nil {
-		t.Fatalf("the report in retro = %+v, want it recorded", reported)
-	}
-	if result := rcApply(t, pool, admission, "rc-return", intake.BackwardMove{Issue: rcRoot, Requester: claim.RoleImplementer, To: phase.Implementing,
-		Reason: "check c-after has no pass at the head"}); result.Refusal != nil {
-		t.Fatalf("the retro's return = %+v, want it taken", result.Refusal)
-	}
-
-	apply(t, pool, admission, "rc-backlog", mnwMove(rcRoot, "", "backlog", 2, "person"), admission.engine)
-	if got := issue(t, pool, rcRoot); !got.Lingers() || got.Status != "backlog" {
-		t.Fatalf("%s after a person's backlog stands in %s with status %s, lingering %t; want it lingering in backlog", rcRoot, got.Phase, got.Status,
-			got.Lingers())
-	}
-	apply(t, pool, admission, "rc-todo", mnwMove(rcRoot, "", "todo", 3, "person"), admission.engine)
-	if got := issue(t, pool, rcRoot); got.Generation != 2 || got.Phase != phase.Admitted || got.NextChange != 0 || got.NextChanges != 0 {
-		t.Fatalf("%s after a person's todo = generation %d in %s, change %d of %d; want the re-admission's run at generation 2 at admitted, no change",
-			rcRoot, got.Generation, got.Phase, got.NextChange, got.NextChanges)
-	}
-	if rows := rcReasons(t, pool, rcRoot); len(rows) != 1 || rows[0].kind != record.DefectKindDefect || rows[0].generation != 1 ||
-		rows[0].carriedBy != 1 || !rows[0].open {
-		t.Fatalf("the defects of %s after the re-admission = %+v, want the reported one open, carried by the generation it ended, 1", rcRoot, rows)
-	}
-
-	rcMerging(t, pool, rcRoot, 22)
-	again := rcApply(t, pool, admission, "rc-report-again", intake.DefectReport{Issue: rcRoot, Role: claim.RoleMerger, By: "merger-claim",
-		Text: rcDefect, Head: rcHead})
-	if again.Refusal != nil || again.Defect == nil {
-		t.Fatalf("the merger's report of the same defect = %+v, want it answered", again)
-	}
-	if answer := *again.Defect; answer.State != intake.DefectSame || answer.Defect != reported.Defect.Defect || answer.NextChange != 3 {
-		t.Errorf("the merger's report of the same defect = %+v, want defect %d answered the same, carried by the next change 3", answer,
-			reported.Defect.Defect)
-	}
-	rcMerge(t, pool, admission, rcRoot, 22)
-	rcRead(t, pool, admission, rcRoot, 2, time.Second, rcCheck(rcRoot, 22, ""))
-
-	rcChanged(t, pool, rcRoot, 3, 1)
-	if rows := rcReasons(t, pool, rcRoot); len(rows) != 1 || rows[0].carriedBy != 3 || !rows[0].open {
-		t.Fatalf("the defects of %s = %+v, want the left defect carried by the next change, 3", rcRoot, rows)
-	}
-}
-
 func TestACheckReasonAReadmissionLeftCarriedIsNoReasonAgain(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

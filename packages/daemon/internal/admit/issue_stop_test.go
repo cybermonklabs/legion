@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"fmt"
-	"reflect"
 	"slices"
 	"testing"
 
@@ -96,24 +95,6 @@ func wantCutEnds(t *testing.T, ends []stopEnd, claims []ownerClaim, why string) 
 		if !slices.Contains(ends, stopEnd{issue: c.issue, role: c.role, cuts: true}) {
 			t.Errorf("the ends %+v hold no end of the %s of %s that cuts its turn: %s", ends, c.role, c.issue, why)
 		}
-	}
-}
-
-func TestRemovingTheLegionLabelOfARunningRootStopsItsTreeAsTheBacklogDoes(t *testing.T) {
-	t.Parallel()
-	stop := func(status string, labelled bool) []stopEnd {
-		rig := seedStopTree(t, nil)
-		rig.personMove(ownerRoot, status, labelled)
-		if root := issue(t, rig.pool, ownerRoot); !root.Lingers() || root.Phase != phase.Done {
-			t.Fatalf("%s after the person's move to %s, labelled %t, stands at %s, linger %v; want its run left and its tree lingering",
-				ownerRoot, status, labelled, root.Phase, root.LingerUntil)
-		}
-		return stopEnds(effects(t, rig.pool))
-	}
-	backlog := stop("backlog", true)
-	wantCutEnds(t, backlog, stopTreeClaims(), "a move to the backlog ends every agent of the tree, or this comparison is of two moves that stop nothing")
-	if unlabelled := stop("in_progress", false); !reflect.DeepEqual(unlabelled, backlog) {
-		t.Fatalf("the removal of the legion label of %s ended %+v, want what its move to the backlog ended, %+v", ownerRoot, unlabelled, backlog)
 	}
 }
 

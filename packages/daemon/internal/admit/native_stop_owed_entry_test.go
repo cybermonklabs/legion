@@ -16,13 +16,7 @@ import (
 // check can fail.
 func TestNativeStopOwedEntryStartsNoStoppedRole(t *testing.T) {
 	t.Parallel()
-	for _, mode := range []struct {
-		name         string
-		synchronized bool
-	}{
-		{name: "legacy engine", synchronized: false},
-		{name: "task synchronize engine", synchronized: true},
-	} {
+	for _, mode := range []struct{ name string }{{name: "task synchronize engine"}} {
 		t.Run(mode.name, func(t *testing.T) {
 			t.Parallel()
 			t.Run("phase worker", func(t *testing.T) {
@@ -44,9 +38,6 @@ func TestNativeStopOwedEntryStartsNoStoppedRole(t *testing.T) {
 					{key: owed.key, role: claim.RoleTester, started: true, why: owed.why},
 				}
 				admission := quiet(t, 2)
-				if mode.synchronized {
-					admission.engine.UseTaskSynchronize()
-				}
 
 				applyConvergence(t, pool, admission, cases, "entry-sweep", "native-stop-worker-sweep", intake.EntrySweep{})
 				assertConverged(t, pool, cases)
@@ -69,9 +60,6 @@ func TestNativeStopOwedEntryStartsNoStoppedRole(t *testing.T) {
 				seedArchitectSweepRoot(t, pool, stopped)
 				seedArchitectSweepRoot(t, pool, owed)
 				admission := quiet(t, 2)
-				if mode.synchronized {
-					admission.engine.UseTaskSynchronize()
-				}
 
 				applySweep(t, pool, admission, "native-stop-architect-sweep")
 				control := architectSweepStarts(t, pool, owedRoot)

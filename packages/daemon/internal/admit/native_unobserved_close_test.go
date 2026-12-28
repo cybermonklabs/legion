@@ -12,7 +12,6 @@ func TestNativeVerifyingRootCannotReadmitFromAnUnprovedTodoListing(t *testing.T)
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 1)
-	admission.engine.UseTaskSynchronize()
 	const root = "LEGION-895"
 	putIssue(t, pool, record.Issue{
 		Key: root, Tree: root, Project: testProject, Title: "verifying", Rank: "A", HandedOver: true,

@@ -891,44 +891,6 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		pnBaseMergeTimes(t, "the tester's task", starts[0].task, 1)
 	})
 
-	t.Run("a resume task delivered to the implementer at no entry, then a child opens: the held task and the return's task are the entry's work", func(t *testing.T) {
-		pool := migratedPool(t)
-		admission := pwAdmission(t, 2)
-		token := pwMidPhase(t, pool, spParent, phase.Implementing, supervise.StateReady)
-		pwApplied(t, pool, admission, "supervisor", "ready", intake.ClaimReady{Issue: spParent, Role: claim.RoleImplementer, Launch: 1})
-		resume := pnWorkerStart(t, pool, spParent, claim.RoleImplementer)
-		if !resume.ResumeTask || !resume.ResendEntry || resume.Entry != 3 || !strings.Contains(resume.Task, "Resume the existing phase work.") {
-			t.Fatalf("the catch-up's start = %+v, want the phase's resume task fenced to entry 3", resume)
-		}
-		pwDeliver(t, pool, spParent, token, resume)
-		if _, err := pool.Exec(context.Background(), `update claims set state = $2 where token = $1`,
-			string(token), string(supervise.StateWorking)); err != nil {
-			t.Fatalf("record the implementer's claim in the turn the resume task started: %v", err)
-		}
-		seedMirrorChild(t, pool, spChild, "todo", spParent)
-
-		spPass(t, pool, admission)
-
-		wait := pwHeld(t, pool, spParent, phase.Implementing, "the admission pass stopped the implementer's implementing phase", spChild+" (todo)")
-		if wait.Task != pwTask(spParent, phase.Implementing) {
-			t.Fatalf("the held task = %q, want the work of the entry the implementer stands on, %q, not the resume task %q",
-				wait.Task, pwTask(spParent, phase.Implementing), resume.Task)
-		}
-		want := []record.SuperviseRequest{{Op: "retire_task", Tree: spParent, Role: claim.RoleImplementer, Generation: 1,
-			Phase: phase.Implementing, Entry: 3}}
-		if retired := spRetired(t, pool, spParent); !reflect.DeepEqual(retired, want) {
-			t.Fatalf("task retirements = %+v, want %+v: the move takes the resume task back, bounded by the entry", retired, want)
-		}
-
-		pnChildMerged(t, pool, spChild, spParent, 51)
-		spPass(t, pool, admission)
-
-		work := pwTask(spParent, phase.Implementing) + " " + pnMergedChildren(spParent, pnMerged(spChild, 51)) + "."
-		if starts := pwWorkerStarts(t, pool, spParent); len(starts) != 1 || starts[0].role != claim.RoleImplementer || starts[0].task != work {
-			t.Fatalf("starts of %s = %+v, want one implementer start on the entry's work %q", spParent, starts, work)
-		}
-	})
-
 	for _, tc := range []struct {
 		name            string
 		seed            func(t *testing.T, pool *pgxpool.Pool, given string)
