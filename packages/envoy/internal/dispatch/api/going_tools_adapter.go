@@ -21,18 +21,14 @@ import (
 )
 
 func (s *server) goingCandidateRead(ctx context.Context, doer GoingDoer, caller model.Actor, name string, raw json.RawMessage) (agentwire.CallAnswer, error) {
-	var visibility []byte
 	visible := func(keys []string) (map[string]bool, error) {
-		if visibility == nil {
-			viewer, err := s.viewerOf(ctx, caller)
-			if err != nil {
-				return nil, err
-			}
-			visibility = access.VisibilityArgument(viewer)
+		viewer, err := s.viewerOf(ctx, caller)
+		if err != nil {
+			return nil, err
 		}
 		rows, err := s.deps.Store.Pool.Query(ctx, `
 			select candidate.key from unnest($1::text[]) as candidate(key)
-			where `+access.IssueProjectClause("candidate.key", "$2"), keys, visibility)
+			where `+access.IssueProjectClause("candidate.key", "$2"), keys, access.VisibilityArgument(viewer))
 		if err != nil {
 			return nil, err
 		}
@@ -175,10 +171,22 @@ func (s *server) goingReadCandidates(ctx context.Context, doer GoingDoer, name s
 			query.Set("include", "children")
 		}
 		answer, err := get(goingtools.Issue, map[string]string{"key": issue}, query)
-		if err != nil || answer.Status != http.StatusOK || answer.Cut || !children {
+		if err != nil || answer.Status != http.StatusOK || answer.Cut {
 			return answer, err
 		}
-		return goingVisibleCandidateChildren(answer, visible)
+		// Read current visibility again after the facing route returns. Its
+		// issue detail read alone cannot attest the parent's project access.
+		if children {
+			return goingVisibleCandidateChildren(answer, issue, visible)
+		}
+		allowed, err := visible([]string{issue})
+		if err != nil {
+			return agentwire.CallAnswer{}, err
+		}
+		if !allowed[issue] {
+			return agentwire.CallAnswer{Status: http.StatusNotFound}, nil
+		}
+		return answer, nil
 	}
 
 	version := ""
@@ -253,7 +261,7 @@ func (s *server) goingReadCandidates(ctx context.Context, doer GoingDoer, name s
 	return answer, err
 }
 
-func goingVisibleCandidateChildren(answer agentwire.CallAnswer, visible func([]string) (map[string]bool, error)) (agentwire.CallAnswer, error) {
+func goingVisibleCandidateChildren(answer agentwire.CallAnswer, parent string, visible func([]string) (map[string]bool, error)) (agentwire.CallAnswer, error) {
 	var detail map[string]json.RawMessage
 	if err := json.Unmarshal(answer.Body, &detail); err != nil {
 		return agentwire.CallAnswer{}, err
@@ -266,13 +274,20 @@ func goingVisibleCandidateChildren(answer agentwire.CallAnswer, visible func([]s
 	if err := json.Unmarshal(detail["children"], &children); err != nil {
 		return agentwire.CallAnswer{}, err
 	}
-	keys := make([]string, len(children))
-	for i, child := range children {
-		keys[i] = child.Key
+	if children == nil {
+		return agentwire.CallAnswer{}, errors.New("the issue read did not enumerate its children")
+	}
+	keys := make([]string, 1, len(children)+1)
+	keys[0] = parent
+	for _, child := range children {
+		keys = append(keys, child.Key)
 	}
 	allowed, err := visible(keys)
 	if err != nil {
 		return agentwire.CallAnswer{}, err
+	}
+	if !allowed[parent] {
+		return agentwire.CallAnswer{Status: http.StatusNotFound}, nil
 	}
 	kept := children[:0]
 	for _, child := range children {
@@ -280,6 +295,9 @@ func goingVisibleCandidateChildren(answer agentwire.CallAnswer, visible func([]s
 			kept = append(kept, child)
 		}
 	}
+	// The current issue detail enumerates all direct children before this
+	// projection. Any redaction makes the list unusable for a split.
+	answer.CompleteChildren = len(kept) == len(children)
 	detail["children"], err = json.Marshal(kept)
 	if err != nil {
 		return agentwire.CallAnswer{}, err
@@ -289,19 +307,21 @@ func goingVisibleCandidateChildren(answer agentwire.CallAnswer, visible func([]s
 	return answer, err
 }
 
-func (*server) goingPeopleCandidates(ctx context.Context, doer GoingDoer, query string, limit int) (agentwire.CallAnswer, error) {
+func (*server) goingPeopleCandidates(ctx context.Context, doer GoingDoer, query string, limit int) (agentwire.CallAnswer, []string, error) {
 	query = strings.ToLower(strings.TrimSpace(query))
 	if query == "" || limit < 1 || limit > 50 {
-		return agentwire.CallAnswer{}, errors.New("people candidates need a query and a limit from 1 to 50")
+		return agentwire.CallAnswer{}, nil, errors.New("people candidates need a query and a limit from 1 to 50")
 	}
 	answer, err := goingGetCandidate(ctx, doer, goingtools.People, nil)
 	if err != nil || answer.Status != http.StatusOK || answer.Cut {
-		return answer, err
+		return answer, nil, err
 	}
 	var people []directoryPerson
 	if err := json.Unmarshal(answer.Body, &people); err != nil {
-		return agentwire.CallAnswer{}, err
+		return agentwire.CallAnswer{}, nil, err
 	}
+	selector := "?" + url.Values{"q": {query}, "limit": {strconv.Itoa(limit)}}.Encode()
+	var paths []string
 	matched := make([]directoryPerson, 0, min(limit, len(people)))
 	for _, person := range people {
 		if !strings.Contains(strings.ToLower(person.Email), query) && (person.Name == nil || !strings.Contains(strings.ToLower(*person.Name), query)) {
@@ -312,10 +332,11 @@ func (*server) goingPeopleCandidates(ctx context.Context, doer GoingDoer, query 
 			break
 		}
 		matched = append(matched, person)
+		paths = append(paths, goingtools.People+"/"+url.PathEscape(person.Email)+selector)
 	}
 	answer.Body, err = json.Marshal(matched)
 	answer.ETag = ""
-	return answer, err
+	return answer, paths, err
 }
 
 func goingCandidatePath(pattern string, values map[string]string) string {

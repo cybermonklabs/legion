@@ -15,6 +15,9 @@ func (a *AgentListener) hello(ctx context.Context, req agentwire.HelloRequest) (
 	if req.Instance == "" {
 		return agentwire.HelloAnswer{}, goingAgentRefusal(agentwire.CodeBadRequest, "a hello names its instance")
 	}
+	if a.private != nil {
+		return agentwire.HelloAnswer{}, nil
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.instance == req.Instance || a.instance == "" {
@@ -37,6 +40,9 @@ func (a *AgentListener) renew(ctx context.Context, req agentwire.RenewRequest) (
 	if req.Instance == "" {
 		return answer, goingAgentRefusal(agentwire.CodeBadRequest, "a renew names its instance")
 	}
+	if a.private != nil && len(req.Leases) == 0 {
+		return answer, goingAgentRefusal(agentwire.CodeBadRequest, "a private renewal needs a run lease")
+	}
 	a.renewed.Store(time.Now().UnixNano())
 	a.health.Store(&req.Health)
 	for _, named := range req.Leases {
@@ -44,13 +50,45 @@ func (a *AgentListener) renew(ctx context.Context, req agentwire.RenewRequest) (
 			answer.Lost = append(answer.Lost, named.Run)
 			continue
 		}
-		until, err := goingrun.Renew(ctx, a.s.deps.Store.Pool, named.Run, req.Instance, named.LeaseToken)
+		var confirm func(context.Context, pgx.Tx) error
+		if a.private != nil {
+			confirm = func(ctx context.Context, tx pgx.Tx) error {
+				if _, refusal := a.authorizeCallOn(ctx, tx, agentwire.CallRequest{Run: named.Run, LeaseToken: named.LeaseToken}, true); refusal != nil {
+					return a.markDeniedPublication(refusal)
+				}
+				if _, refusal := holdGoingCookie(ctx, tx, named.Run); refusal != nil {
+					return a.markDeniedPublication(refusal)
+				}
+				return nil
+			}
+		}
+		renew := func() (time.Time, error) {
+			return goingrun.RenewChecked(a.publicationContext(ctx, named.Run), a.s.deps.Store.Pool, named.Run, req.Instance, named.LeaseToken, confirm)
+		}
+		until, err := renew()
+		var refusal *agentwire.Error
+		if a.private != nil && errors.As(err, &refusal) && refusal.Code == agentwire.CodeSignInUnavailable {
+			_, refreshed := a.authorizeCall(ctx, agentwire.CallRequest{Run: named.Run, LeaseToken: named.LeaseToken})
+			if refreshed == nil || refreshed.Code == agentwire.CodeGrantEnded {
+				until, err = renew()
+			} else {
+				err = refreshed
+			}
+		}
 		if err == nil {
 			answer.Renewed = append(answer.Renewed, agentwire.RenewedLease{Run: named.Run, EndsAt: until})
 			continue
 		}
+		if a.private != nil && errors.As(err, &refusal) {
+			answer.Lost = append(answer.Lost, named.Run)
+			continue
+		}
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return answer, goingAgentFailed(agentwire.CallRenew, err)
+		}
+		if a.private != nil {
+			answer.Lost = append(answer.Lost, named.Run)
+			continue
 		}
 		stopped, err := a.goingRunStopped(ctx, named.Run)
 		if err != nil {
@@ -65,7 +103,11 @@ func (a *AgentListener) renew(ctx context.Context, req agentwire.RenewRequest) (
 	if len(answer.Stopped) != 0 || len(answer.Lost) != 0 {
 		return answer, nil
 	}
-	wait := time.NewTimer(goingRenewWait)
+	waitFor := goingRenewWait
+	if a.private != nil {
+		waitFor = agentwire.PrivateRenewWait
+	}
+	wait := time.NewTimer(waitFor)
 	defer wait.Stop()
 	for {
 		woken, done := a.s.goingRunEvents.wait("")

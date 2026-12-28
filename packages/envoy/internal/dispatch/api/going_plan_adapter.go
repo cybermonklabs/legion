@@ -15,23 +15,48 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func (a *AgentListener) planCall(ctx context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, *agentwire.Error) {
+func (a *AgentListener) planCall(ctx context.Context, request agentwire.CallRequest, admitted resolvedCaller, woken <-chan struct{}) (agentwire.CallAnswer, *agentwire.Error) {
 	if request.Proposal == nil || request.Step < 1 || request.Row != nil {
 		return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeBadRequest, "a plan call needs a proposal and a positive step, not an approved row")
+	}
+	var park *goingrun.Used
+	if used := request.ParkPlan; used != nil {
+		if a.private == nil || used.Calls < 0 || used.WorkingMS < 0 || used.Tokens < 0 ||
+			used.ModelMS < 0 || used.PaceMS < 0 || used.ToolMS < 0 {
+			return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeBadRequest, "parking a plan requires a private worker and valid usage")
+		}
+		park = &goingrun.Used{Calls: used.Calls, WorkingMS: used.WorkingMS, Tokens: used.Tokens,
+			ModelMS: used.ModelMS, PaceMS: used.PaceMS, ToolMS: used.ToolMS}
+	}
+	review, denied := a.reviewCommand(ctx, request, admitted, woken)
+	if denied != nil {
+		return agentwire.CallAnswer{}, denied
 	}
 	var (
 		body []byte
 		plan *goingplan.Plan
 	)
-	err := goingrun.WithLeasedPlan(ctx, a.s.deps.Store.Pool, request.Run, request.LeaseToken, func(tx pgx.Tx) (int, error) {
+	err := goingrun.WithLeasedPlan(a.publicationContext(ctx, request.Run), a.s.deps.Store.Pool, request.Run, request.LeaseToken, park, func(tx pgx.Tx) (int, error) {
 		caller, refused := a.authorizeCallOn(ctx, tx, request, true)
 		if refused != nil {
-			return 0, refused
+			return 0, a.markDeniedPublication(refused)
 		}
 		login := model.CanonicalLogin(caller.actor.ID)
 		run, err := goingrun.Read(ctx, tx, request.Run, login)
 		if err != nil {
 			return 0, err
+		}
+		if park != nil {
+			if !caller.hasGoingSignIn() || run.Line == nil || *run.Line != agentwire.LineDo {
+				return 0, a.markDeniedPublication(goingAgentRefusal(agentwire.CodeCallRefused, "only a signed-in Do run can park its draft"))
+			}
+			var exists bool
+			if err := tx.QueryRow(ctx, `select exists (select 1 from going_plans where run_id = $1::uuid)`, run.ID).Scan(&exists); err != nil {
+				return 0, err
+			}
+			if exists {
+				return 0, goingAgentRefusal(agentwire.CodeCallRefused, "this run already has a plan")
+			}
 		}
 		backend, err := a.s.goingPlanBackend(ctx, tx, caller.actor)
 		if err != nil {
@@ -45,20 +70,44 @@ func (a *AgentListener) planCall(ctx context.Context, request agentwire.CallRequ
 			return 0, err
 		}
 		if inserted {
+			if err := a.s.keepCommandReview(ctx, tx, caller.actor, plan, review); err != nil {
+				return 0, err
+			}
 			return plan.Number, nil
 		}
 		return 0, nil
 	}, func(tx pgx.Tx) error {
 		caller, refused := a.authorizeCallOn(ctx, tx, request, true)
 		if refused != nil {
-			return refused
+			return a.markDeniedPublication(refused)
 		}
 		reader, err := a.s.goingPlanReader(ctx, tx, caller.actor)
 		if err != nil {
 			return err
 		}
 		if err := reader.release(ctx, plan); err != nil {
+			var denied goingplan.Refusal
+			if errors.As(err, &denied) {
+				return a.markDeniedPublication(goingAgentRefusal(agentwire.CodeCallRefused, "%v", err))
+			}
 			return err
+		}
+		if a.private != nil {
+			paths, err := goingPlanSources(plan)
+			if err != nil {
+				return err
+			}
+			if err := recordGoingSources(ctx, tx, request.Run, agentwire.KindPlan, paths, nil); err != nil {
+				return err
+			}
+			if err := confirmReleasedWorkerSources(ctx, tx, caller, request.Run); err != nil {
+				return a.markDeniedPublication(err)
+			}
+		}
+		if park != nil {
+			if _, refused := holdPlannerSignIn(ctx, tx, request.Run, caller); refused != nil {
+				return a.markDeniedPublication(refused)
+			}
 		}
 		body, err = json.Marshal(goingPlanCallAnswer(plan))
 		return err
@@ -68,7 +117,7 @@ func (a *AgentListener) planCall(ctx context.Context, request agentwire.CallRequ
 		var invalid goingplan.Refusal
 		switch {
 		case errors.As(err, &refused):
-			return agentwire.CallAnswer{}, refused
+			return agentwire.CallAnswer{}, goingWorkerError(agentwire.CallCall, request.Run, err)
 		case errors.As(err, &invalid):
 			return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeCallRefused, "%v", err)
 		default:
@@ -99,33 +148,31 @@ func (s *server) getGoingPlan(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	answer, ok := s.readGoingRunWithPlan(w, r, id, caller)
-	if !ok {
-		return
-	}
-	if answer.Plan == nil {
-		writeError(w, r, apicode.GoingPlanNotFound, "this run has proposed no plan")
-		return
-	}
-	WriteJSON(w, http.StatusOK, answer.Plan)
+	s.sendGoingRunWithPlan(w, r, id, caller, func(answer goingRunWithPlan) {
+		if answer.Plan == nil {
+			writeError(w, r, apicode.GoingPlanNotFound, "this run has proposed no plan")
+			return
+		}
+		WriteJSON(w, http.StatusOK, answer.Plan)
+	})
 }
 
-func (s *server) readGoingRunWithPlan(w http.ResponseWriter, r *http.Request, id string, caller model.Actor) (goingRunWithPlan, bool) {
+func (s *server) sendGoingRunWithPlan(w http.ResponseWriter, r *http.Request, id string, caller model.Actor, send func(goingRunWithPlan)) {
 	ctx, pool := r.Context(), s.deps.Store.Pool
 	login := model.CanonicalLogin(caller.ID)
 	run, err := goingrun.Read(ctx, pool, id, login)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
-		writeGoingRunNotFound(w, r)
-		return goingRunWithPlan{}, false
+		s.writeGoingReadError(w, r, err)
+		return
 	case err != nil:
 		s.writeHandlerError(w, r, err)
-		return goingRunWithPlan{}, false
+		return
 	}
 	plan, err := goingplan.PlanOf(ctx, pool, id, login)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
-		return goingRunWithPlan{}, false
+		return
 	}
 	if plan != nil {
 		reader, err := s.goingPlanReader(ctx, pool, caller)
@@ -138,16 +185,25 @@ func (s *server) readGoingRunWithPlan(w http.ResponseWriter, r *http.Request, id
 			plan = nil
 		case err != nil:
 			s.writeHandlerError(w, r, err)
-			return goingRunWithPlan{}, false
+			return
 		}
+	}
+	if err := protectGoingPlan(r, plan); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
 	}
 	undoable := false
 	if plan != nil && goingrun.Ended(run.State) {
 		undoable, err = goingplan.UndoOf(ctx, pool, id)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
-			return goingRunWithPlan{}, false
+			return
 		}
 	}
-	return goingRunWithPlan{Run: run, Plan: plan, Undoable: undoable}, true
+	if err := s.releaseGoingReplay(r, caller, id, func() error {
+		send(goingRunWithPlan{Run: run, Plan: plan, Undoable: undoable})
+		return nil
+	}); err != nil {
+		s.writeGoingReadError(w, r, err)
+	}
 }

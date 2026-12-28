@@ -373,7 +373,7 @@ func newCallerWrites(t *testing.T, server callerServer, service *serviceTokenIss
 
 func (w *callerWorld) forCaller(t *testing.T, mount callerMount, kind capturedCaller) (*callerWorld, callerMount) {
 	t.Helper()
-	if mount.pattern != "/api/v2/going-runs/{id}/plan-review" && mount.pattern != "/api/v2/going-runs/{id}/reversal" {
+	if mount.name() != "GET /api/v2/going-runs" && !strings.HasPrefix(mount.pattern, "/api/v2/going-runs/{id}") {
 		return w, mount
 	}
 	name := "cookie"

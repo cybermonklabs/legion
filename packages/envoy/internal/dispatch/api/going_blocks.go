@@ -10,15 +10,38 @@ import (
 
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 )
 
-func (a *AgentListener) blockCall(ctx context.Context, request agentwire.CallRequest, caller resolvedCaller) (agentwire.CallAnswer, *agentwire.Error) {
+func (a *AgentListener) workerBlockCall(ctx context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, *agentwire.Error) {
+	var answer agentwire.CallAnswer
+	err := goingrun.WithLeasedPublication(a.publicationContext(ctx, request.Run), a.s.deps.Store.Pool, request.Run, request.LeaseToken, func(tx pgx.Tx) error {
+		caller, refusal := a.authorizeCallOn(ctx, tx, request, true)
+		if refusal != nil {
+			return a.markDeniedPublication(refusal)
+		}
+		answer, refusal = a.blockCall(ctx, tx, request, caller)
+		if refusal != nil {
+			return a.markDeniedPublication(refusal)
+		}
+		if err := confirmReleasedWorkerSources(ctx, tx, caller, request.Run); err != nil {
+			return a.markDeniedPublication(err)
+		}
+		return goingrun.LockLease(ctx, tx, request.Run, request.LeaseToken)
+	})
+	if err != nil {
+		return agentwire.CallAnswer{}, goingWorkerError(agentwire.CallCall, request.Run, err)
+	}
+	return answer, nil
+}
+
+func (a *AgentListener) blockCall(ctx context.Context, q queryer, request agentwire.CallRequest, caller resolvedCaller) (agentwire.CallAnswer, *agentwire.Error) {
 	block, err := going.ParseRunBlock(request.Block)
 	if err != nil {
 		return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeBlockRefused, "%v", err)
 	}
-	results, refusal := a.s.goingRunResults(ctx, request.Run, block.StepNumbers())
+	results, refusal := goingBlockResults(ctx, q, request.Run, block.StepNumbers())
 	if refusal != nil {
 		return agentwire.CallAnswer{}, refusal
 	}
@@ -42,8 +65,8 @@ func (a *AgentListener) blockCall(ctx context.Context, request agentwire.CallReq
 	return agentwire.CallAnswer{Status: http.StatusOK, Body: body, ContentType: "application/json"}, nil
 }
 
-func (s *server) goingRunResults(ctx context.Context, run string, steps []int) ([]going.Result, *agentwire.Error) {
-	rows, err := s.deps.Store.Pool.Query(ctx, `
+func goingBlockResults(ctx context.Context, q queryer, run string, steps []int) ([]going.Result, *agentwire.Error) {
+	rows, err := q.Query(ctx, `
 		with sized as materialized (
 			select coalesce(sum(octet_length(body::text)::bigint + coalesce(octet_length(whole), 0)), 0) as saved_bytes
 			from going_run_steps where run_id = $1::uuid and kind = $2 and step = any($3::int[])

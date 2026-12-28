@@ -104,9 +104,13 @@ func (s *server) queueIssueChangeEvent(ledger *docs.Ledger, kind string, actor m
 }
 
 func (s *server) queueChildStatusEvent(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, actor model.Actor, previousStatus string, after model.Issue) (*model.Event, error) {
-	return s.queueDerivedIssueEvent(ctx, tx, ledger, issueOwner(*after.Parent).event(contracts.DispatchChildStatus, actor, map[string]any{
+	return s.queueDerivedIssueEvent(ctx, tx, ledger, childStatusEvent(actor, previousStatus, after))
+}
+
+func childStatusEvent(actor model.Actor, previousStatus string, after model.Issue) model.Event {
+	return issueOwner(*after.Parent).event(contracts.DispatchChildStatus, actor, map[string]any{
 		contracts.DispatchChildKeyField: after.Key, "from": previousStatus, "to": after.Status,
-	}))
+	})
 }
 
 func (s *server) queueDerivedIssueEvent(ctx context.Context, q store.Queryer, ledger *docs.Ledger, event model.Event) (*model.Event, error) {

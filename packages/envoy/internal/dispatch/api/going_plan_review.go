@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type goingReviewInput struct {
@@ -36,6 +37,7 @@ func (s *server) signedGoingPerson(w http.ResponseWriter, r *http.Request) (stri
 		s.writeHandlerError(w, r, err)
 		return "", model.Actor{}, goingGrant{}, false
 	}
+	s.protectGoingWrite(r, id, person, grant)
 	return id, person, grant, true
 }
 
@@ -68,6 +70,14 @@ func (s *server) goingReplayReader(w http.ResponseWriter, r *http.Request) (stri
 			}
 			return "", nil, false
 		}
+	}
+	if err := s.checkGoingReplay(r, person, id); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			writeGoingRunNotFound(w, r)
+		} else {
+			s.writeHandlerError(w, r, err)
+		}
+		return "", nil, false
 	}
 	reader, err := s.goingPlanReader(ctx, pool, person)
 	if err != nil {
@@ -111,6 +121,10 @@ func (s *server) authorizeStoredGoingPlan(w http.ResponseWriter, r *http.Request
 			return false
 		}
 	}
+	if err := protectGoingPlan(r, &plan); err != nil {
+		s.writeHandlerError(w, r, err)
+		return false
+	}
 	return true
 }
 
@@ -129,7 +143,7 @@ func (s *server) reviewGoingPlan(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.GoingPlanReviewInput, "send the displayed plan and version with an approve or reject decision")
 		return
 	}
-	plan, err := s.keepGoingReview(r.Context(), id, person, signIn, input)
+	plan, err := s.keepGoingReview(s.withGoingSignIn(r.Context(), signIn), id, person, signIn, input)
 	var refused goingplan.Refusal
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
@@ -140,6 +154,10 @@ func (s *server) reviewGoingPlan(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 	default:
 		s.goingRunEvents.NotifyRunChanged(id)
+		if err := protectGoingPlan(r, plan); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 		WriteJSON(w, http.StatusOK, plan)
 	}
 }
@@ -155,6 +173,9 @@ func (s *server) keepGoingReview(ctx context.Context, id string, person model.Ac
 	if err != nil {
 		return nil, err
 	}
+	if err := checkGoingInputs(ctx, tx, person, id, false); err != nil {
+		return nil, err
+	}
 	plan, err := goingplan.PlanOf(ctx, tx, id, login)
 	if err != nil {
 		return nil, err
@@ -165,9 +186,35 @@ func (s *server) keepGoingReview(ctx context.Context, id string, person model.Ac
 	if plan.Number != input.Plan || plan.Version != input.Version || plan.State != "waiting" || (state != "waiting" && state != "working") {
 		return nil, errorf(apicode.GoingPlanChanged, "read the current plan before reviewing it")
 	}
-	caller, err := s.goingGrantCallerOn(ctx, tx, id, until, true)
-	if err != nil || !caller.actor.SameAs(person) {
-		return nil, errorf(apicode.GoingPlanChanged, "the run's original credential no longer permits approval")
+	// A new owner sign-in can replace an older cookie. A token-started run
+	// must still pass the original token's scope, owner, expiry and revocation
+	// checks before transfer. Lock both the run grant and the live token.
+	var replacingCookie bool
+	if input.Decision == "approve" {
+		if signIn.login != login || signIn.kind == goingGrantToken {
+			return nil, errorf(apicode.GoingPlanChanged, "only the signed-in owner can approve")
+		}
+		if err := tx.QueryRow(ctx, `select kind='sign_in' and token_id is null
+			from going_run_grants where run_id=$1::uuid and login=$2 for update`, id, login).Scan(&replacingCookie); err != nil {
+			return nil, err
+		}
+	}
+	var caller resolvedCaller
+	if replacingCookie {
+		if err := s.confirmGoingSignInOn(ctx, tx, signIn); err != nil {
+			return nil, err
+		}
+		caller = goingBarCaller(person, true, id)
+	} else {
+		caller, err = s.goingGrantCallerOn(ctx, tx, id, until, true)
+		if err != nil || !caller.actor.SameAs(person) {
+			return nil, errorf(apicode.GoingPlanChanged, "the run's original credential no longer permits approval")
+		}
+	}
+	if caller.actor.Credential != nil && caller.actor.Credential.TokenID != "" {
+		if err := checkGoingInputs(ctx, tx, caller.actor, id, false); err != nil {
+			return nil, err
+		}
 	}
 	reader, err := s.goingPlanBackend(ctx, tx, caller.actor)
 	if err != nil {
@@ -195,6 +242,13 @@ func (s *server) keepGoingReview(ctx context.Context, id string, person model.Ac
 		return nil, err
 	}
 	if next.State == "approved" {
+		available, err := goingrun.ReserveResume(ctx, tx, login)
+		if err != nil {
+			return nil, err
+		}
+		if !available {
+			return nil, errorf(apicode.GoingPlanChanged, "the run cannot rejoin the queue yet; wait for a slot and approve again")
+		}
 		if _, err := tx.Exec(ctx, `update going_plans set approver_kind = $3,
 			approver_generation = $4, approver_expires_at = $5
 			where run_id = $1::uuid and plan = $2`, id, next.Number, signIn.kind, signIn.generation, signIn.expires); err != nil {
@@ -222,10 +276,7 @@ func (s *server) keepGoingReview(ctx context.Context, id string, person model.Ac
 	if err != nil {
 		return nil, err
 	}
-	if _, err := s.goingGrantCallerOn(ctx, tx, id, until, true); err != nil {
-		return nil, errorf(apicode.GoingPlanChanged, "the run's original sign-in ended during review")
-	}
-	if err := s.confirmGoingSignInOn(ctx, tx, signIn); err != nil {
+	if err := s.holdGoingAuthority(ctx, tx, id, person, signIn); err != nil {
 		return nil, err
 	}
 	reader, err = s.goingPlanReader(ctx, tx, caller.actor)
@@ -235,13 +286,64 @@ func (s *server) keepGoingReview(ctx context.Context, id string, person model.Ac
 	if err := reader.release(ctx, &next); err != nil {
 		return nil, err
 	}
+	if !replacingCookie {
+		if _, err := s.goingGrantCallerOn(ctx, tx, id, until, true); err != nil {
+			return nil, errorf(apicode.GoingPlanChanged, "the run's original credential expired or was revoked during review")
+		}
+	}
+	if next.State == "approved" {
+		// The token row is held against revocation and scope changes. Expiry
+		// keeps advancing even under that lock, so test it at the handoff.
+		tag, err := tx.Exec(ctx, `update going_run_grants
+			set kind=$3, generation=$4, expires_at=$5, token_id=null, granted_at=clock_timestamp()
+			where run_id=$1::uuid and login=$2 and (token_id is null or exists (
+				select from agent_tokens t where t.id=going_run_grants.token_id and t.expires_at > clock_timestamp()
+			))`, id, login, signIn.kind, signIn.generation, signIn.expires)
+		if err != nil {
+			return nil, err
+		}
+		if tag.RowsAffected() != 1 {
+			return nil, errorf(apicode.GoingPlanChanged, "the starting credential expired before approval")
+		}
+		if _, err := s.goingGrantCallerOn(ctx, tx, id, until, true); err != nil {
+			return nil, errorf(apicode.GoingPlanChanged, "the approving credential is no longer current")
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
 	return &next, nil
 }
 
+// Check the recorded inputs again under the same transaction as the write.
+// Hold the sign-in generation through commit, not just through the last SELECT.
+func (s *server) holdGoingAuthority(ctx context.Context, tx pgx.Tx, id string, person model.Actor, grant goingGrant) error {
+	if err := checkGoingInputs(ctx, tx, person, id, true); err != nil {
+		return err
+	}
+	if grant.kind == goingGrantSignIn {
+		if err := store.ExecLockWait(ctx, tx, `select generation from user_sessions where login=$1 for share`, grant.login); err != nil {
+			return err
+		}
+	}
+	return s.confirmGoingSignInOn(ctx, tx, grant)
+}
+
+func (s *server) withGoingSignIn(ctx context.Context, grant goingGrant) context.Context {
+	if grant.kind != goingGrantIAP {
+		return ctx
+	}
+	return store.WithBeforeCommit(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		return s.confirmGoingSignInOn(ctx, tx, grant)
+	})
+}
+
 func (s *server) confirmGoingSignInOn(ctx context.Context, q queryer, grant goingGrant) error {
+	if grant.kind == goingGrantIAP && grant.assertion != "" {
+		if err := s.checkGoingReaderOn(ctx, q, grant); err != nil {
+			return errorf(apicode.GoingPlanChanged, "your proxy sign-in ended")
+		}
+	}
 	if grant.kind == goingGrantSignIn {
 		if err := s.goingSignInStands(ctx, q, grant, true, currentGoingMembership); err != nil {
 			return errorf(apicode.GoingPlanChanged, "your sign-in ended")
