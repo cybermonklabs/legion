@@ -135,6 +135,7 @@ export function natsBrokerStandIns(prefix: string) {
       seconds: lifeSeconds,
       badProofs: 0,
       pathProblem: "",
+      listDiffers: "",
     };
     const server = Bun.serve({
       port: 0,
@@ -197,6 +198,7 @@ export function natsBrokerStandIns(prefix: string) {
           token_type: "DPoP",
           expires_in: state.seconds,
           ...(state.pathProblem === "" ? {} : { envoy_path_problem: state.pathProblem }),
+          ...(state.listDiffers === "" ? {} : { envoy_list_differs: state.listDiffers }),
         });
       },
     });

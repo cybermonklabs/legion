@@ -78,6 +78,7 @@ export interface BrokerToken {
   } | null;
   readonly path: string;
   readonly pathProblem: string;
+  readonly listDiffers: string;
 }
 
 export interface ProxyPlaceholder {
@@ -789,6 +790,7 @@ export class BrokerTokenClient {
       approveRequest,
       path: told("envoy_path"),
       pathProblem: told("envoy_path_problem"),
+      listDiffers: told("envoy_list_differs"),
     };
   }
 

@@ -187,6 +187,22 @@ func TestASessionAsksForATokenAtItsSecondRefusalOnceUntilItIsAdmitted(t *testing
 	require.Len(t, hub.asked(), 3)
 }
 
+func TestASessionWithAnotherListDialsOnAndAsksForOneMoreTokenAlone(t *testing.T) {
+	another := tradeAnswer{status: http.StatusOK, problem: "another_list"}
+	hub := newSessionHub(t, another, another, another)
+	handlers := hostsHandlers(t)
+	option, _ := natscred.Session(hub.client)
+	nc, err := nats.Connect(hub.url, handlers.option, nats.RetryOnFailedConnect(true), option)
+	require.NoError(t, err)
+	t.Cleanup(nc.Close)
+	handlers.awaitFailed(t, 8)
+	require.Len(t, hub.asked(), 2, "the tokens that the session asked for while the other list was held")
+
+	hub.admit("tok-2")
+	handlers.awaitConnected(t, "the admission by the token that was refused before", 1)
+	require.Len(t, hub.asked(), 2)
+}
+
 func TestARefusedFirstConnectionAsksForATokenAtItsSecondRefusal(t *testing.T) {
 	nothing := func(string) (string, bool) { return "", false }
 	for _, row := range []struct {

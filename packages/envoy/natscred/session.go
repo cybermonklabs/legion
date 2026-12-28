@@ -218,7 +218,7 @@ type reconnector interface {
 func (c *sessionCredential) onToken(conn reconnector) func(context.Context, *cipherclient.Token) error {
 	first := true
 	return func(_ context.Context, token *cipherclient.Token) error {
-		if token.PathProblem == cipherclient.PathTryAgain {
+		if token.PathProblem == cipherclient.PathTryAgain || token.PathProblem == cipherclient.PathAnotherList {
 			return nil
 		}
 		presented, expiry := c.presentedToken()

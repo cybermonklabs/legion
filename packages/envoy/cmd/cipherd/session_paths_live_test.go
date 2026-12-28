@@ -64,6 +64,7 @@ func nativeBuild(times string) cmdtest.Command {
 
 func pathBuild(fromPathLasts string) cmdtest.Command {
 	return nativeBuild(" -X github.com/sjawhar/envoy/internal/cipher/natscallout.sessionLifeBuild=5s" +
+		" -X github.com/sjawhar/envoy/internal/cipher/sessionlist.reserveBuild=2s" +
 		" -X github.com/sjawhar/envoy/internal/cipher/sessionpath.fromPathLastsBuild=" + fromPathLasts)
 }
 
@@ -196,7 +197,7 @@ func (s *pathStand) stored(t *testing.T, session string) string {
 	return path
 }
 
-type storedPathAnswer struct{ path, problem, install string }
+type storedPathAnswer struct{ path, problem, install, differs string }
 
 func (s *pathStand) storedPathOf(t *testing.T, broker *brokerProcess, token string) storedPathAnswer {
 	t.Helper()
@@ -210,7 +211,7 @@ func (s *pathStand) storedPathOf(t *testing.T, broker *brokerProcess, token stri
 		text, _ := answer[name].(string)
 		return text
 	}
-	return storedPathAnswer{field("envoy_stored_path"), field("envoy_path_problem"), field("envoy_path_install")}
+	return storedPathAnswer{field("envoy_stored_path"), field("envoy_path_problem"), field("envoy_path_install"), field("envoy_list_differs")}
 }
 
 type pathSession struct {
@@ -427,12 +428,17 @@ func TestTwoAuthProcessesKeepOnePathForASessionWhateverTheirSettingsSay(t *testi
 
 func (p pathSession) client(t *testing.T, broker *brokerProcess) *cipherclient.Client {
 	t.Helper()
+	return p.clientAt(t, "http://"+broker.Addr)
+}
+
+func (p pathSession) clientAt(t *testing.T, brokerURL string) *cipherclient.Client {
+	t.Helper()
 	identity := filepath.Join(t.TempDir(), "identity")
 	if err := os.WriteFile(identity, []byte(p.podToken(t)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	client, err := cipherclient.New(cipherclient.Config{
-		BrokerURL: cipheraddr.New("http://" + broker.Addr), Key: p.proof, Subject: cipherclient.NewProjectedToken(identity),
+		BrokerURL: cipheraddr.New(brokerURL), Key: p.proof, Subject: cipherclient.NewProjectedToken(identity),
 		Session: p.name, Paths: []string{"legacy", "native"},
 	})
 	if err != nil {

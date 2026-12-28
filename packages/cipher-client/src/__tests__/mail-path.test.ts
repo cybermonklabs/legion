@@ -133,7 +133,7 @@ test("a trade without the path options is the whole request of before", async ()
       body,
     ].join("\n")
   );
-  expect([token.path, token.pathProblem]).toEqual(["", ""]);
+  expect([token.path, token.pathProblem, token.listDiffers]).toEqual(["", "", ""]);
 });
 
 test("replaced sessions go with each trade until an admission", async () => {
@@ -214,7 +214,26 @@ test("a trade that failed for a token to try again is made again a half minute l
   expect(waits).toEqual([30_000, 30_000, 30_000]);
 });
 
-test.each([["envoy_path"], ["envoy_path_problem"]])(
+test("a token of another list names what differs, and is traded again at its half-life alone", async () => {
+  const { client, clock } = await rig(
+    (count) =>
+      granted(count, {
+        envoy_path: "native",
+        envoy_path_problem: "another_list",
+        envoy_list_differs: "projects access",
+      }),
+    { paths: ["legacy", "native"] }
+  );
+  const token = await client.token();
+  expect([token.path, token.pathProblem, token.listDiffers]).toEqual([
+    "native",
+    "another_list",
+    "projects access",
+  ]);
+  expect(client.renewalOf(token)).toBe(clock.now + 450_000);
+});
+
+test.each([["envoy_path"], ["envoy_path_problem"], ["envoy_list_differs"]])(
   "an answer whose %s is no text is no token",
   async (name) => {
     const { client } = await rig((count) => granted(count, { [name]: 7 }), {
@@ -230,16 +249,26 @@ test.each([["envoy_path"], ["envoy_path_problem"]])(
 );
 
 test.each([
-  ["an older file", {}, ["", ""]],
-  ["a path", { envoy_path: "native" }, ["native", ""]],
+  ["an older file", {}, ["", "", ""]],
+  ["a path", { envoy_path: "native" }, ["native", "", ""]],
   [
     "a path and a problem",
     { envoy_path: "native", envoy_path_problem: "program_too_old" },
-    ["native", "program_too_old"],
+    ["native", "program_too_old", ""],
   ],
-  ["a problem alone", { envoy_path_problem: "try_again" }, ["", "try_again"]],
+  [
+    "another list",
+    {
+      envoy_path: "native",
+      envoy_path_problem: "another_list",
+      envoy_list_differs: "projects identity",
+    },
+    ["native", "another_list", "projects identity"],
+  ],
+  ["a problem alone", { envoy_path_problem: "try_again" }, ["", "try_again", ""]],
   ["a path that is no text", { envoy_path: 1 }, undefined],
   ["a problem that is no text", { envoy_path_problem: ["try_again"] }, undefined],
+  ["differences that are no text", { envoy_list_differs: ["projects"] }, undefined],
 ] as const)("a token file hands on the path and its problem: %s", async (_name, extra, want) => {
   const dir = makeDirectory();
   const { privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
@@ -270,5 +299,8 @@ test.each([
     return;
   }
   const token = client.tokenSync();
-  expect([token.accessToken, token.path, token.pathProblem]).toEqual([accessToken, ...want]);
+  expect([token.accessToken, token.path, token.pathProblem, token.listDiffers]).toEqual([
+    accessToken,
+    ...want,
+  ]);
 });

@@ -46,7 +46,7 @@ func (s *pathStand) requireCounted(t *testing.T, what string, before, want map[s
 func (s *pathStand) requireNoFailedRead(t *testing.T) {
 	t.Helper()
 	failed := []string{"token no_answer", "token bad_row", "stop_record no_answer", "stop_record no_row", "stop_record bad_row",
-		"path no_answer", "path bad_row", "label_key no_answer", "label_key no_row", "label_key bad_row"}
+		"path no_answer", "path bad_row", "project_list no_answer", "label_key no_answer", "label_key no_row", "label_key bad_row"}
 	counts := s.reads(t)
 	for _, pair := range failed {
 		if count, stands := counts[pair]; !stands || count != 0 {
@@ -119,7 +119,7 @@ func TestAnOutageOfTheLoginsDatabaseShowsInTheCountOfItsReads(t *testing.T) {
 			p.awaitAdmitted(t, token)
 			counted = s.reads(t)
 			p.admitted(t, token, "native").Close()
-			after := map[string]float64{"token ok": 1, "path ok": 2}
+			after := map[string]float64{"token ok": 1, "path ok": 2, "project_list ok": 2}
 			if row.readsStops {
 				after["stop_record ok"] = 1
 			}
@@ -221,7 +221,40 @@ func TestOneSlowReadCountsBesideThoseThatAreAnswered(t *testing.T) {
 	slow.refused(t, tokens[slow.name], "while its path takes longer than the read may")
 	moved.refused(t, tokens[moved.name], "with a token from before its move")
 	other.admitted(t, tokens[other.name], "native").Close()
-	s.requireCounted(t, "one slow read beside two answered ones", counted, map[string]float64{"token ok": 3, "path no_answer": 1, "path ok": 2})
+	s.requireCounted(t, "one slow read beside two answered ones", counted, map[string]float64{"token ok": 3, "path no_answer": 1, "path ok": 2, "project_list ok": 1})
+}
+
+func TestTheListOfProjectsCountsUnderAWordOfItsOwn(t *testing.T) {
+	t.Parallel()
+	s := newPathStandOn(t, storetest.DatabaseURL(t), pathBuild("7s"))
+	s.start(t, []string{offersNative, startsOnNative})
+	p := s.session(t, "ses_on_native")
+	token, _, _ := p.token(t, s.brokers[0])
+	p.admitted(t, token, "native").Close()
+	locked := connectTo(t, s.databaseURL)
+	if _, err := locked.Exec(t.Context(), `update session_lists set projects = '{EXAMPLE}', ends_at = ends_at + interval '1 hour'`); err != nil {
+		t.Fatal(err)
+	}
+	counted := s.reads(t)
+	p.refused(t, token, "while another list is held")
+	s.requireCounted(t, "the sign-in with another list", counted, map[string]float64{"token ok": 1, "path ok": 1, "project_list ok": 1})
+	counted = s.reads(t)
+	if _, told, problem := p.token(t, s.brokers[0]); told != "native" || problem != "another_list" {
+		t.Errorf("while another list is held a token names the path %q and the problem %q, want native and another_list", told, problem)
+	}
+	s.requireCounted(t, "the token with another list", counted, map[string]float64{"path ok": 1, "project_list ok": 1})
+
+	if _, err := locked.Exec(t.Context(), `begin; lock table session_lists in access exclusive mode`); err != nil {
+		t.Fatal(err)
+	}
+	counted = s.reads(t)
+	p.refused(t, token, "while its list cannot be read")
+	s.requireCounted(t, "the refused sign-in", counted, map[string]float64{"token ok": 1, "path ok": 1, "project_list no_answer": 1})
+	counted = s.reads(t)
+	if _, told, problem := p.token(t, s.brokers[0]); told != "" || problem != "try_again" {
+		t.Errorf("while its list cannot be read a token names the path %q and the problem %q, want none and try_again", told, problem)
+	}
+	s.requireCounted(t, "the token request", counted, map[string]float64{"path ok": 1, "project_list no_answer": 1})
 }
 
 func TestACallerThatHangsUpDuringAReadRaisesNoCount(t *testing.T) {

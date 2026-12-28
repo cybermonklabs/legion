@@ -522,8 +522,8 @@ comes.
 ### The login's own database
 
 The auth service decides a login at the hub by tables of its own: the row of the writer hold with its
-log, records and cutovers, the mail path of each session with its changes and kept refusals, and the
-key of the connections' labels. `BROKER_NATS_LOGIN_DATABASE_URL` names the Postgres database that they
+log, records and cutovers, the mail path of each session with its changes and kept refusals, the list
+of projects of each session on `native`, and the key of the connections' labels. `BROKER_NATS_LOGIN_DATABASE_URL` names the Postgres database that they
 stand in. Unset, they stand in the broker's own database, and rows that are there stay.
 
 - **The address.** It is a URL as `BROKER_DATABASE_URL` is, and the broker signs in with it in the same
@@ -535,7 +535,7 @@ stand in. Unset, they stand in the broker's own database, and rows that are ther
   every 2 seconds. A start waits 5 seconds for it, so that a rollout does not take logins from the older
   pods too soon.
 - **Which database is away** is in `broker_nats_callout_reads_total`: `no_answer` under `stop_record`,
-  `path` or `label_key` is the login's own database, and under `token` the broker's.
+  `path`, `project_list` or `label_key` is the login's own database, and under `token` the broker's.
 - **A database that records other migrations** than this release has, as one that a later or another
   build wrote to, stops the start as the broker's own does.
 
@@ -600,6 +600,16 @@ that `transfer` gets the same `error` again, in both directions. A request whose
 that change, as always. A new try takes a new `transfer`. After any other refusal, such as
 `change_open` or a 503, the same request can still succeed.
 
+**One list of projects.** A session on `native` has one list at a time: the projects that its token
+sees, the kind of access to them, and the person or service behind the token. Mail is copied by that
+list. A sign-in at the hub stores it, and the same list always gets in again. A program of the session
+that brings another list is refused with `path_another_list` in
+`broker_nats_callout_decisions_total`, and the connection that runs goes on. The other list gets in
+once the last login with the first one is over, at most 12 minutes after that login began, with the
+token that the program holds. Until then the token's answer says `another_list` and which of
+`projects`, `access` and `identity` differ, and names no project. The token still works for Dispatch
+and for secrets.
+
 **Before a stack offers `native`:**
 
 1. Each listener with `ENVOY_INBOUND=listener` reads the stored path before it opens a session's
@@ -613,6 +623,10 @@ that change, as always. A new try takes a new `transfer`. After any other refusa
 4. The release has the rights for `native`.
 5. The broker is never rolled back below the release that stores the paths. An older one ignores a
    stored `native` and gives the session today's rights, so its mail comes from the wrong side.
+6. Before the first agent that is not a test session, the release that stores the lists of projects runs
+   on every auth pod, and from then on the broker is never rolled back below it: an older one lets a
+   second list in. Each program that says it can run `native` then has the client of that release. An
+   older client ends its own running connection when its token names `another_list`.
 
 Right after the offer to every session, move each actor that is stored on `legacy`: until then the
 hub refuses it.

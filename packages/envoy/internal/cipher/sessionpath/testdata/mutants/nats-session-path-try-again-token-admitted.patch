@@ -3,7 +3,7 @@
 # must fail: TestATokenThatSaysTryAgainIsNeverAdmitted
 --- a/packages/envoy/internal/cipher/sessionpath/sessionpath.go
 +++ b/packages/envoy/internal/cipher/sessionpath/sessionpath.go
-@@ -133,8 +133,6 @@
+@@ -136,8 +136,6 @@
  	told, offers := l.Told.Path, r.Offers(l.Session)
  	able := l.Actor || slices.Contains(l.programs(), Native)
  	switch {
