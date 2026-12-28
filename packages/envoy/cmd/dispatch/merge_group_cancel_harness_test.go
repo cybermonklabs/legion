@@ -285,7 +285,7 @@ func (h *groupCancelHarness) requireStarted(t *testing.T, name string) {
 	if len(started) != 1 || !groupCancelHolds(started[0], want) {
 		t.Errorf("%s logged the cancel's start as %v, want one line holding %v", name, started, want)
 	}
-	if h.processes[name].logged(logLine("dispatch: merge window on")) {
+	if h.processes[name].loggedLine(logLine("dispatch: merge window on")) {
 		t.Errorf("%s logged the merge window on", name)
 	}
 }

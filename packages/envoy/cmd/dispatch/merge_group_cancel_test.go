@@ -159,7 +159,7 @@ func TestMergeGroupCancelInTwoDispatchProcesses(t *testing.T) {
 		}
 	}
 	for _, name := range groupCancelProcesses {
-		if line := logLine("dispatch: redelivering the GitHub App webhook's failed deliveries", "client_id", groupCancelPrimaryClientID); !run.processes[name].logged(line) {
+		if line := logLine("dispatch: redelivering the GitHub App webhook's failed deliveries", "client_id", groupCancelPrimaryClientID); !run.processes[name].loggedLine(line) {
 			t.Errorf("%s did not log %s", name, line)
 		}
 	}

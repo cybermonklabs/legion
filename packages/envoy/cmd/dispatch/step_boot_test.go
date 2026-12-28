@@ -179,15 +179,15 @@ func TestAStepOnProcessStartsItsAnnouncerOnceReady(t *testing.T) {
 	waitReadyz(t, p)
 	started := logLine(announcerStartLine)
 	made := logLine("dispatch: made the delivery rank cutover: one board order across projects")
-	p.awaitLog(t, started)
-	p.awaitLog(t, made)
+	p.awaitLoggedLine(t, started)
+	p.awaitLoggedLine(t, made)
 	gate := p.logIndex(logLine(gateOpenedMessage))
 	for _, want := range []lineWant{started, made} {
 		if at := p.logIndex(want); gate < 0 || at < gate {
 			t.Errorf("a line of %s is line %d of the log and the readiness gate opened at line %d; want it after the gate", want, at, gate)
 		}
 	}
-	if n := len(p.logLines(started)); n != 1 {
+	if n := len(p.linesMatching(started)); n != 1 {
 		t.Errorf("the announcer started %d times, want once", n)
 	}
 	if !timed {
@@ -200,7 +200,7 @@ func TestAStepOnProcessStartsItsAnnouncerOnceReady(t *testing.T) {
 		return altered, altered
 	})
 	altered := migrateRead[time.Time](t, db, `select min(at) `+ofRankOrders)
-	if opened := p.loggedAt(t, logLine(gateOpenedMessage)); altered.Before(opened) {
+	if opened := p.loggedLineAt(t, logLine(gateOpenedMessage)); altered.Before(opened) {
 		t.Errorf("project_rank_orders was altered at %s, before the readiness gate opened at %s", altered.Format(time.RFC3339Nano), opened.Format(time.RFC3339Nano))
 	}
 }
@@ -453,12 +453,12 @@ func TestAStepOffServerMigratesFillsAndPublishesBeforeItListens(t *testing.T) {
 			migrateSQL(t, db, `drop table release_pass_receipts;
 				delete from schema_migrations where version = 20261222175000;`)
 			p := stepProcess(t, db, env)
-			p.awaitLog(t, p.listeningLine())
+			p.awaitLoggedLine(t, p.listeningWant())
 			requireReadyz(t, p.url(""), time.Second)
 			requireServedAsset(t, p)
 			releaseWaitSnapshot(t, env, 0, "")
 			migrateEmbeddedVersions(t, db)
-			listening := p.logIndex(p.listeningLine())
+			listening := p.logIndex(p.listeningWant())
 			for _, message := range []string{
 				"dispatch: filled artifact_version_counts for the artifacts stored before this release",
 				"dispatch: published dashboard assets",
@@ -490,7 +490,7 @@ func TestAStepOffServerMigratesFillsAndPublishesBeforeItListens(t *testing.T) {
 			t.Fatal(err)
 		}
 		p := stepProcess(t, db, env)
-		p.awaitLog(t, p.listeningLine())
+		p.awaitLoggedLine(t, p.listeningWant())
 		testwait.Eventually(t, "the optional index's build waiting for the older snapshot", func() bool {
 			return migrateRead[bool](t, db, `select exists (select from pg_stat_progress_create_index
 				where datname = current_database() and relid = 'legion_current'::regclass
@@ -527,7 +527,7 @@ func TestAStepOnServerIsReadyAndMigrateEndsWithTaskRunStartsOwed(t *testing.T) {
 	const none = `{"1": null, "2": null}`
 
 	p := stepProcess(t, db, env)
-	p.awaitLog(t, p.listeningLine())
+	p.awaitLoggedLine(t, p.listeningWant())
 	readyz := testwait.Until(t, "/readyz to answer ready or to name a release pass", func() (readyzObservation, bool) {
 		got := readReadyz(t, p.url(""), 2*time.Second)
 		return got, got.Ready || slices.ContainsFunc(got.Missing, func(missing string) bool { return strings.HasPrefix(missing, "pass ") })

@@ -133,10 +133,10 @@ func (p *dispatchProcess) stopped(t *testing.T) {
 
 func (p *dispatchProcess) requireBuiltinRanking(t *testing.T, reason string) {
 	t.Helper()
-	if lines := p.logLines(logLine(searchRanksBuiltinLine)); len(lines) != 1 || !logLine(searchRanksBuiltinLine, "reason", reason).holds(lines[0]) {
+	if lines := p.linesMatching(logLine(searchRanksBuiltinLine)); len(lines) != 1 || !logLine(searchRanksBuiltinLine, "reason", reason).holds(lines[0]) {
 		t.Errorf("the boot logged %q as its built-in ranking; want one line with the reason %q", lines, reason)
 	}
-	if lines := p.logLines(logLine(searchRanksBM25Line)); len(lines) != 0 {
+	if lines := p.linesMatching(logLine(searchRanksBM25Line)); len(lines) != 0 {
 		t.Errorf("the boot logged %q; want no line of BM25", lines)
 	}
 }

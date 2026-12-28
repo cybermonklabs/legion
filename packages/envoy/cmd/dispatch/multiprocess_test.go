@@ -927,7 +927,7 @@ type outboxLine struct {
 func (p *dispatchProcess) outboxLines(t *testing.T) []outboxLine {
 	t.Helper()
 	var lines []outboxLine
-	for _, logged := range p.logLines(logLineStarting(outboxLogPrefix)) {
+	for _, logged := range p.linesMatching(logLineStarting(outboxLogPrefix)) {
 		line := outboxLine{
 			at: lineTime(t, logged), message: strings.TrimPrefix(logged.Message, outboxLogPrefix), text: logged.Raw,
 		}
@@ -2434,7 +2434,7 @@ func TestOneProcessBindsEachDeliveryDurableAndTheOtherStandsBy(t *testing.T) {
 
 	waitForLease(t, pair, leaseRan, "delivery-reconcile")
 	for _, process := range []*dispatchProcess{pair.a, pair.b} {
-		if errorLines := process.logLines(logLineStarting("dispatch delivery:").at("ERROR")); len(errorLines) > 0 {
+		if errorLines := process.linesMatching(logLineStarting("dispatch delivery:").at("ERROR")); len(errorLines) > 0 {
 			t.Errorf("%s logged a delivery error while the reconcile read GitHub:\n%s",
 				pair.name(process), rawLines(errorLines))
 		}
@@ -2454,7 +2454,7 @@ func TestOneProcessBindsEachDeliveryDurableAndTheOtherStandsBy(t *testing.T) {
 		if holders[durable] != dying {
 			continue
 		}
-		survivor.awaitLog(t, logLine("dispatch delivery: NATS consumer bound", "name", durable))
+		survivor.awaitLoggedLine(t, logLine("dispatch delivery: NATS consumer bound", "name", durable))
 		binding := readDurableBinding(reading, pair, js, durable)
 		if binding.err != nil {
 			t.Fatal(binding.err)
@@ -2481,13 +2481,13 @@ func TestAProcessStoppedWhileWaitingForAdmissionReleasesItsDurables(t *testing.T
 	peer.waitHealthy(t)
 
 	waiting := startDispatchProcessWith(t, pair.databaseURL(t), dispatchOptions{NATSURL: pair.nats, SkipProvision: true, SigningKey: "a-key-the-peer-does-not-share", Env: app, Binary: binary})
-	waiting.waitForLog(t, 30*time.Second, registryRefusalLine)
+	waiting.waitForLoggedLine(t, 30*time.Second, registryRefusalLine)
 	for _, durable := range deliveryDurables {
-		waiting.waitForLog(t, 10*time.Second, logLine("dispatch delivery: NATS consumer bound", "name", durable))
+		waiting.waitForLoggedLine(t, 10*time.Second, logLine("dispatch delivery: NATS consumer bound", "name", durable))
 	}
 	standby := startDispatchProcessWith(t, pair.databaseURL(t), dispatchOptions{NATSURL: pair.nats, SkipProvision: true, SigningKey: multiprocessSigningKey, Env: app, Binary: binary})
 	for _, durable := range deliveryDurables {
-		standby.waitForLog(t, 10*time.Second, logLine("dispatch delivery: NATS consumer held by another process; standing by", "name", durable))
+		standby.waitForLoggedLine(t, 10*time.Second, logLine("dispatch delivery: NATS consumer held by another process; standing by", "name", durable))
 	}
 
 	standby.signal(t, syscall.SIGSTOP)
@@ -2516,7 +2516,7 @@ func TestAProcessStoppedWhileWaitingForAdmissionReleasesItsDurables(t *testing.T
 		}
 		subjects[durable] = binding.subject
 	}
-	if waiting.logged(logLine(listeningMessage)) {
+	if waiting.loggedLine(logLine(listeningMessage)) {
 		t.Fatalf("the process refused admission serves; the row needs it still waiting:\n%s", waiting.Output.String())
 	}
 	select {
@@ -2544,7 +2544,7 @@ func TestAProcessStoppedWhileWaitingForAdmissionReleasesItsDurables(t *testing.T
 	standby.signal(t, syscall.SIGCONT)
 	resumed = true
 	for _, durable := range deliveryDurables {
-		standby.awaitLog(t, logLine("dispatch delivery: NATS consumer bound", "name", durable))
+		standby.awaitLoggedLine(t, logLine("dispatch delivery: NATS consumer bound", "name", durable))
 		binding := readDurableBinding(reading, pair, js, durable)
 		if binding.err != nil {
 			t.Fatal(binding.err)
@@ -2645,7 +2645,7 @@ func TestAFrozenHolderIsTakenOverAndHandlesNothingOnceResumed(t *testing.T) {
 
 	resumedAt := frozen.signal(t, syscall.SIGCONT)
 	resumed = true
-	frozen.waitForLog(t, frozenHolderLossReportWithin,
+	frozen.waitForLoggedLine(t, frozenHolderLossReportWithin,
 		logLine("dispatch delivery: the intake's hold is lost; it stops delivering", "name", bus.DispatchDeliveryDurable))
 	t.Logf("the resumed process reported its hold of %s lost %v after it resumed", bus.DispatchDeliveryDurable,
 		time.Since(resumedAt).Round(time.Millisecond))
@@ -3063,7 +3063,7 @@ func takeTriesEndAtTheGiveUp(t *testing.T, env map[string]string) {
 }
 
 func intakeHandlings(process *dispatchProcess, subject string) int {
-	return len(process.logLines(logLine("dispatch delivery: process event", "subject", subject)))
+	return len(process.linesMatching(logLine("dispatch delivery: process event", "subject", subject)))
 }
 
 func addPopulationAuthor(t *testing.T, database *store.Store, author string) {
@@ -3262,7 +3262,7 @@ func expireDeliveryFixtureHold(t *testing.T, database *store.Store, hold durable
 
 func deliveryOutcomeFor(process *dispatchProcess, durable string) deliveryOutcome {
 	var outcome deliveryOutcome
-	for _, line := range process.logLines(logLineStarting("dispatch delivery:", "name", durable)) {
+	for _, line := range process.linesMatching(logLineStarting("dispatch delivery:", "name", durable)) {
 		switch {
 		case line.Level == "ERROR":
 			outcome.errors = append(outcome.errors, line.Raw)
@@ -3392,7 +3392,7 @@ const (
 )
 
 func countLease(p *dispatchProcess, message, lease string) int {
-	return len(p.logLines(logLine(message, "lease", lease)))
+	return len(p.linesMatching(logLine(message, "lease", lease)))
 }
 
 func waitForLease(t *testing.T, pair *dispatchPair, message, lease string) {
@@ -3435,7 +3435,7 @@ func requireLeasedOncePerPeriod(t *testing.T, pair *dispatchPair, lease string) 
 	t.Helper()
 	passes := map[string][]string{}
 	for name, process := range map[string]*dispatchProcess{"A": pair.a, "B": pair.b} {
-		for _, line := range process.logLines(logLine(leaseRan, "lease", lease)) {
+		for _, line := range process.linesMatching(logLine(leaseRan, "lease", lease)) {
 			period := leasePeriodOf(t, line)
 			passes[period] = append(passes[period], name)
 		}
@@ -3647,7 +3647,7 @@ func TestALeasedLoopRunsOnceAcrossAStaggeredStart(t *testing.T) {
 		NATSURL: pair.nats, SkipProvision: true, SigningKey: multiprocessSigningKey, Env: env,
 	})
 	pair.a.waitHealthy(t)
-	pair.a.waitForLog(t, 60*time.Second, logLine(leaseRan, "lease", "webhook-redelivery"))
+	pair.a.waitForLoggedLine(t, 60*time.Second, logLine(leaseRan, "lease", "webhook-redelivery"))
 	listedByA := fake.deliveryListings()
 	if listedByA == 0 {
 		t.Fatalf("the first process's sweep listed no webhook deliveries, so this row would measure nothing:\n%s",
@@ -3838,7 +3838,7 @@ func TestAProcessThatResumesBesideAPeerWhoseKeySetItDoesNotShareDoesNotServeBesi
 	pair := newPair(t)
 	frozen := startDispatchProcessWith(t, pair.databaseURL(t), dispatchOptions{NATSURL: pair.nats, SkipProvision: true, SigningKey: multiprocessSigningKey, OwnProcessGroup: true})
 	frozen.waitHealthy(t)
-	frozen.awaitLog(t, logLine(deferredIndexBuildDoneLine))
+	frozen.awaitLoggedLine(t, logLine(deferredIndexBuildDoneLine))
 	if err := frozen.Cmd.Process.Signal(syscall.SIGSTOP); err != nil {
 		t.Fatalf("freeze the first process: %v", err)
 	}
@@ -3915,15 +3915,15 @@ func requireRefusedToStart(t *testing.T, p *dispatchProcess, name string) {
 	startProbe()
 	refusal := registryRefusalLine.holding("refusal", "signing key set does not match a live server process").holding("refusal", "DISPATCH_SIGNING_KEY")
 	testwait.Until(t, name+" to log the registry's refusal", func() (fmt.Stringer, bool) {
-		if p.logged(logLine(listeningMessage)) {
+		if p.loggedLine(logLine(listeningMessage)) {
 			t.Fatalf("%s logged that it serves:\n%s", name, p.Output.String())
 		}
-		if p.logged(refusal) {
+		if p.loggedLine(refusal) {
 			return p.Output, true
 		}
 		select {
 		case <-p.Exited:
-			if p.logged(refusal) {
+			if p.loggedLine(refusal) {
 				return p.Output, true
 			}
 			t.Fatalf("%s exited %s without the registry's refusal:\n%s", name, p.Cmd.ProcessState, p.Output.String())
@@ -3952,7 +3952,7 @@ func requireRefusedToStart(t *testing.T, p *dispatchProcess, name string) {
 	if code := p.Cmd.ProcessState.ExitCode(); stopped != nil && code != 1 {
 		t.Errorf("%s ended its wait for admission on its own and exited %d, want 1:\n%s", name, code, output)
 	}
-	if p.logged(logLine(listeningMessage)) {
+	if p.loggedLine(logLine(listeningMessage)) {
 		t.Errorf("%s logged that it serves:\n%s", name, output)
 	}
 }
@@ -4169,7 +4169,7 @@ func TestTwoProcessesAnnounceTheirBuildOnce(t *testing.T) {
 	}
 	instanceID := func(p *dispatchProcess) string {
 		t.Helper()
-		lines := p.logLines(registeredLine)
+		lines := p.linesMatching(registeredLine)
 		if len(lines) != 1 {
 			t.Fatalf("Dispatch logged %d successful registrations, want 1:\n%s", len(lines), p.Output.String())
 		}
@@ -4203,7 +4203,7 @@ func TestTwoProcessesAnnounceTheirBuildOnce(t *testing.T) {
 		requireRegistry(survivor, instanceID(next))
 		both := outputs{{name, next}, {"the surviving process", peer}}
 		testwait.Until(t, "the replacement's build announcement pass to see both live processes", func() (fmt.Stringer, bool) {
-			return both, next.logged(logLine("dispatch: read whether every live server process serves one build", "processes", "2"))
+			return both, next.loggedLine(logLine("dispatch: read whether every live server process serves one build", "processes", "2"))
 		})
 		return next
 	}
@@ -6499,7 +6499,7 @@ func cancelOnceHeld(t *testing.T, p *dispatchProcess, listener *fakeListener, pa
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("X-Dispatch-User", dispatchTestLogin)
 	served := logLine(accesslog.Message, "method", http.MethodPost, "path", path)
-	servedBefore := len(p.logLines(served))
+	servedBefore := len(p.linesMatching(served))
 	answered := make(chan bool, 1)
 	go func() {
 		response, err := http.DefaultClient.Do(request)
@@ -6515,7 +6515,7 @@ func cancelOnceHeld(t *testing.T, p *dispatchProcess, listener *fakeListener, pa
 	ended := contextEndedFor(path, remote)
 	if !testwait.Receive(t, "POST "+path+" to return after its cancellation", answered) {
 		testwait.Until(t, fmt.Sprintf("Dispatch to end the context of POST %s from %s", path, remote), func() (bool, bool) {
-			logged := p.logged(ended) || len(p.logLines(served)) > servedBefore
+			logged := p.loggedLine(ended) || len(p.linesMatching(served)) > servedBefore
 			return logged, logged
 		})
 	}
@@ -7438,7 +7438,7 @@ func TestDashboardRestartOnTheSameBuildWritesNoAssetBytes(t *testing.T) {
 	database := pair.databaseURL(t)
 	build := writeDashboardBuild(t, "a")
 	first := startOnBuild(t, database, build)
-	if !first.logged(logLine("dispatch: published dashboard assets", "assets", strconv.Itoa(len(build.assets)), "written", strconv.Itoa(len(build.assets)))) {
+	if !first.loggedLine(logLine("dispatch: published dashboard assets", "assets", strconv.Itoa(len(build.assets)), "written", strconv.Itoa(len(build.assets)))) {
 		t.Fatalf("the first boot did not write every one of the build's %d files:\n%s", len(build.assets), first.Output.String())
 	}
 	assetRows := func() string {
@@ -7461,7 +7461,7 @@ func TestDashboardRestartOnTheSameBuildWritesNoAssetBytes(t *testing.T) {
 
 	restarted := startOnBuild(t, database, build)
 
-	if !restarted.logged(logLine("dispatch: published dashboard assets", "assets", strconv.Itoa(len(build.assets)), "written", "0")) {
+	if !restarted.loggedLine(logLine("dispatch: published dashboard assets", "assets", strconv.Itoa(len(build.assets)), "written", "0")) {
 		t.Errorf("the restart wrote asset bytes, want none:\n%s", restarted.Output.String())
 	}
 	if rowsAfter := assetRows(); rowsAfter != rowsBefore {
@@ -7564,7 +7564,7 @@ func TestTheKeywordFillMovesToTheOtherProcessWhenItsHolderIsKilled(t *testing.T)
 	firstHolder := keywordFillHolder(t, first)
 	second := startDispatchProcessWith(t, url, options)
 	second.waitHealthy(t)
-	second.waitForLog(t, 30*time.Second, keywordFillStandbyLine)
+	second.waitForLoggedLine(t, 30*time.Second, keywordFillStandbyLine)
 
 	before := writeKeywordFillComments(t, database, 50)
 	textversionstest.AwaitRowsUntil(t, database, before, nil)
@@ -7647,7 +7647,7 @@ func TestAFrozenKeywordFillHolderIsTakenOverAndWritesNothingOnceResumed(t *testi
 	frozenHolder := keywordFillHolder(t, frozen)
 	standby := startDispatchProcessWith(t, url, options)
 	standby.waitHealthy(t)
-	standby.waitForLog(t, 30*time.Second, keywordFillStandbyLine)
+	standby.waitForLoggedLine(t, 30*time.Second, keywordFillStandbyLine)
 
 	before := writeKeywordFillComments(t, database, 20)
 	textversionstest.AwaitRowsUntil(t, database, before, nil)
@@ -7668,8 +7668,8 @@ func TestAFrozenKeywordFillHolderIsTakenOverAndWritesNothingOnceResumed(t *testi
 
 	resumedAt := frozen.signal(t, syscall.SIGCONT)
 	resumed = true
-	frozen.waitForLog(t, 30*time.Second, keywordFillLostHoldLine)
-	frozen.waitForLog(t, 30*time.Second, keywordFillStandbyLine)
+	frozen.waitForLoggedLine(t, 30*time.Second, keywordFillLostHoldLine)
+	frozen.waitForLoggedLine(t, 30*time.Second, keywordFillStandbyLine)
 	t.Logf("the resumed process reported its hold lost and stood by %v after it resumed", time.Since(resumedAt).Round(time.Millisecond))
 	var afterResume []int64
 	for range 6 {
@@ -7727,19 +7727,19 @@ func recordKeywordFillWrites(t *testing.T, database *store.Store) func() []keywo
 
 func keywordFillHolder(t *testing.T, p *dispatchProcess) string {
 	t.Helper()
-	p.awaitLog(t, keywordFillTookLine)
+	p.awaitLoggedLine(t, keywordFillTookLine)
 	return keywordFillHolderLogged(t, p)
 }
 
 func keywordFillHolderWithin(t *testing.T, p *dispatchProcess, within time.Duration) string {
 	t.Helper()
-	p.waitForLog(t, within, keywordFillTookLine)
+	p.waitForLoggedLine(t, within, keywordFillTookLine)
 	return keywordFillHolderLogged(t, p)
 }
 
 func keywordFillHolderLogged(t *testing.T, p *dispatchProcess) string {
 	t.Helper()
-	line := p.logLines(keywordFillTookLine)[0]
+	line := p.linesMatching(keywordFillTookLine)[0]
 	holder, found := line.Field("holder")
 	if !found {
 		t.Fatalf("the line that took the keyword fill's hold names no holder: %s", line.Raw)

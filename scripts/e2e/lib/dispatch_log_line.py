@@ -1,6 +1,5 @@
-"""The one reader of the lines a Dispatch server writes that this repository's Python programs
-share: packages/envoy/scripts/card_questions.py, which reads a server's stderr, and
-scripts/e2e/c-server-production-route-p90.py, which reads the entries Cloud Logging stores of it.
+"""The reader of the lines a Dispatch server writes to stderr, for this repository's Python programs:
+packages/envoy/scripts/card_questions.py reads a server's log with it.
 
 A line takes one of three forms: slog's text line (time=... level=... msg="..." key=value, a value
 with a space quoted as Go quotes it), slog's JSON object (time, level, msg, then each attribute)
@@ -68,27 +67,6 @@ def slog_fields(fields):
     fields["message"] = message
     fields["severity"] = "WARNING" if level == "WARN" else level
     return fields
-
-
-def entry_fields(entry):
-    """The fields of the line a Cloud Logging entry stores: a jsonPayload of slog's JSON form (a
-    string level and msg) read as line_fields reads that line, by its own level; a jsonPayload of
-    the Cloud form (a string message) with the entry's own severity, which Logging moves out of the
-    line; or its textPayload read as line_fields reads a text line. None for an entry that holds
-    neither, a jsonPayload of neither form, and a Cloud payload's entry without a string severity."""
-    if not isinstance(entry, dict):
-        return None
-    payload = entry.get("jsonPayload")
-    if isinstance(payload, dict):
-        if isinstance(payload.get("level"), str) and isinstance(payload.get("msg"), str):
-            return slog_fields(dict(payload))
-        if not isinstance(payload.get("message"), str) or not isinstance(entry.get("severity"), str):
-            return None
-        return {**payload, "severity": entry["severity"]}
-    text = entry.get("textPayload")
-    if isinstance(text, str) and not text.startswith("{"):
-        return line_fields(text.rstrip("\n"))
-    return None
 
 
 def go_quoted(value):

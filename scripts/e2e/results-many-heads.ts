@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSy
 import { join } from "node:path";
 import { withDatabase } from "@legion/dispatch-e2e/pg-url";
 import { connect } from "nats";
-import { dispatchLogLine } from "./lib/dispatch-log-line";
+import { dispatchRequestLine, requestNumber } from "./lib/dispatch-request-line";
 import {
   awaitDeliveryIntake,
   type DispatchRun,
@@ -649,31 +649,20 @@ interface AccessLine {
   readonly bytes: number | null;
 }
 
-export function accessLinesOf(log: string, from: number): AccessLine[] {
+function accessLinesOf(log: string, from: number): AccessLine[] {
   if (!existsSync(log)) return [];
   const text = readFileSync(log).subarray(from).toString("utf8");
-  const whole = (value: unknown) => {
-    const digits = typeof value === "number" ? String(value) : value;
-    return typeof digits === "string" && /^\d+$/.test(digits) ? Number(digits) : null;
-  };
-  return text.split("\n").flatMap((line) => {
-    const read = dispatchLogLine(line);
-    const route = read?.fields.route;
-    if (
-      read?.message !== "dispatch: request" ||
-      typeof route !== "string" ||
-      !/^\/api\/v[12]\/issues\/\{key\}\/(results|checks)$/.test(route)
-    ) {
-      return [];
-    }
-    const { bytes, db_calls, elapsed_ms, status } = read.fields;
+  const results = /^\/api\/v[12]\/issues\/\{key\}\/(results|checks)$/;
+  return text.split("\n").flatMap((line): AccessLine[] => {
+    const request = dispatchRequestLine(line);
+    if (typeof request?.route !== "string" || !results.test(request.route)) return [];
     return [
       {
-        bytes: whole(bytes),
-        db_calls: whole(db_calls),
-        elapsed_ms: whole(elapsed_ms),
+        bytes: requestNumber(request.bytes) ?? null,
+        db_calls: requestNumber(request.db_calls) ?? null,
+        elapsed_ms: requestNumber(request.elapsed_ms) ?? null,
         line,
-        status: whole(status),
+        status: requestNumber(request.status) ?? null,
       },
     ];
   });
@@ -2125,25 +2114,23 @@ function report(): number {
   return failures.length === 0 ? 0 : 1;
 }
 
-if (import.meta.main) {
-  if (mode === "cells") {
-    for (const cell of cellsOf()) console.log(`${cell.id} ${cell.server}`);
-    process.exit(0);
-  }
-  if (mode === "released") {
-    for (const label of [...releasedClients, wordsClient]) console.log(label);
-    process.exit(0);
-  }
-  if (mode !== "seed" && mode !== "cell" && mode !== "report") usage();
-  requireEnvironment();
-  if (mode === "report") process.exit(report());
-  const [first, second] = args;
-  if (first === undefined || (mode === "cell" && second === undefined)) usage();
-  if (mode === "seed") {
-    await seed(readOwn<Stack>(first)).catch((error: unknown) => stopped("the seed", error));
-  } else {
-    await runCell(first, readOwn<Stack>(second ?? "")).catch((error: unknown) =>
-      stopped(`cell ${first}`, error)
-    );
-  }
+if (mode === "cells") {
+  for (const cell of cellsOf()) console.log(`${cell.id} ${cell.server}`);
+  process.exit(0);
+}
+if (mode === "released") {
+  for (const label of [...releasedClients, wordsClient]) console.log(label);
+  process.exit(0);
+}
+if (mode !== "seed" && mode !== "cell" && mode !== "report") usage();
+requireEnvironment();
+if (mode === "report") process.exit(report());
+const [first, second] = args;
+if (first === undefined || (mode === "cell" && second === undefined)) usage();
+if (mode === "seed") {
+  await seed(readOwn<Stack>(first)).catch((error: unknown) => stopped("the seed", error));
+} else {
+  await runCell(first, readOwn<Stack>(second ?? "")).catch((error: unknown) =>
+    stopped(`cell ${first}`, error)
+  );
 }

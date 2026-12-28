@@ -40,11 +40,8 @@ body: |-
   its first byte: a file that starts with a byte order mark reads `line 1, column 1`, where it read
   `column 3`.
 
-  `githubrate` no longer holds the receipt reader `ReadNativeCost` with its manifest and membership
-  types: they are those of the public package `githubreceipts`, which `github-native-cost` now
-  calls, so the Go `legion`, which writes receipts through `githubrate`, links no log reader.
-  The access-log documentation check compares its ordered key list with the emitted request
-  attributes, treating the credential field as optional instead of requiring a text-form sample.
+  `redeliver-webhooks` with no GitHub App credentials ends with an error that says so. It stopped on a
+  nil pointer.
 
   To go back, revert the merge of this change.
 time: 2026-12-20T00:11:00Z

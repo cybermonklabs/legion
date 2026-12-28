@@ -42,7 +42,7 @@ func TestTheServedProcessChargesEachCaller(t *testing.T) {
 		heldListRequest(t, database, process, caller.name, caller.header, caller.value)
 		sent++
 		testwait.Until(t, fmt.Sprintf("the access line for %s's request", caller.name), func() (withOutput[string], bool) {
-			seen := len(process.logLines(logLine(accesslog.Message)))
+			seen := len(process.linesMatching(logLine(accesslog.Message)))
 			return readWith(fmt.Sprintf("%d of %d access lines", seen, sent), process.Output), seen >= sent
 		})
 		charged, err := chargedOnLines(process.serverLines())
@@ -154,7 +154,7 @@ func TestChargedOnLinesReadsEveryServerLogForm(t *testing.T) {
 			}
 			output.WriteString(strings.TrimSuffix(render(t, accesslog.Message, requestAttrs(accesslog.KindUser, 101)...), "\n"))
 			p := process(t, output.String())
-			if got := len(p.logLines(logLine(accesslog.Message))); got != 6 {
+			if got := len(p.linesMatching(logLine(accesslog.Message))); got != 6 {
 				t.Errorf("read %d completed request lines, want 6", got)
 			}
 			want := map[string]int64{"person": 18, "session": 13, "address": 59}

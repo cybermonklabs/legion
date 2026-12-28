@@ -583,7 +583,7 @@ func startRulesServer(t *testing.T) *rulesServer {
 func (s *rulesServer) reconcileOnce(t *testing.T) string {
 	t.Helper()
 	passLine := logLine("ci reconcile pass")
-	before := len(s.process.logLines(passLine))
+	before := len(s.process.linesMatching(passLine))
 	if _, err := s.leases.Exec(t.Context(), `select pg_advisory_unlock($1, hashtext($2))`, duty.LeaseNamespace, "ci-reconcile"); err != nil {
 		t.Fatalf("give back the lease ci-reconcile: %v", err)
 	}
@@ -594,14 +594,14 @@ func (s *rulesServer) reconcileOnce(t *testing.T) string {
 			where locktype = 'advisory' and granted and objsubid = 2 and classid = $1::int4::oid and objid = hashtext($2)::oid
 			and database = (select oid from pg_database where datname = current_database()))`,
 			duty.LeaseNamespace, "ci-reconcile").Scan(&taken)
-		return err == nil && taken || len(s.process.logLines(passLine)) > before
+		return err == nil && taken || len(s.process.linesMatching(passLine)) > before
 	})
 	if _, err := s.leases.Exec(t.Context(), `select pg_advisory_lock($1, hashtext($2))`, duty.LeaseNamespace, "ci-reconcile"); err != nil {
 		t.Fatalf("take the lease ci-reconcile again: %v", err)
 	}
 	var lines []dispatchlog.Line
 	testwait.Eventually(t, "the CI reconcile pass to log its line", func() bool {
-		lines = s.process.logLines(passLine)
+		lines = s.process.linesMatching(passLine)
 		return len(lines) > before
 	})
 	t.Logf("the CI reconcile pass: %s", lines[before].Raw)
@@ -1620,7 +1620,7 @@ func TestResultsRulesResolveARenamedJobThroughTheMap(t *testing.T) {
 	t.Run("dispatch architecture-sync imports the commit whose .dispatch/ci-checks.yaml maps the old job to the new ones", func(t *testing.T) {
 		server.github.setMain(mapped, fmt.Sprintf("app_id: 15368\nchecks:\n  %s:\n    - %s\n    - %s\n", oldJob, unitJob, raceJob))
 		server.sync(t, "RRM", mapped)
-		imported := server.process.logLines(logLine("dispatch: imported the CI checks map", "repo", rulesRepo, "commit", mapped))
+		imported := server.process.linesMatching(logLine("dispatch: imported the CI checks map", "repo", rulesRepo, "commit", mapped))
 		t.Logf("the process's lines of the import:\n%s", rawLines(imported))
 		if len(imported) == 0 {
 			t.Errorf("the process logged no line of importing the CI checks map of %s at %s", rulesRepo, mapped)

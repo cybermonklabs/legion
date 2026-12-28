@@ -301,7 +301,7 @@ func publishMergedPullRequest(t *testing.T, js natsgo.JetStreamContext, number i
 }
 
 func boundLines(p *dispatchProcess, durable string) int {
-	return len(p.logLines(logLine("dispatch delivery: NATS consumer bound", "name", durable)))
+	return len(p.linesMatching(logLine("dispatch delivery: NATS consumer bound", "name", durable)))
 }
 
 func waitForBound(t *testing.T, p *dispatchProcess, name, durable string, before int) {
@@ -514,7 +514,7 @@ func (r *messagesRow) logOnFailure(t *testing.T) {
 			bus.DispatchDeliveryDurable, strings.Join(r.durableReads, "\n"))
 		for _, started := range r.processes {
 			t.Logf("the `dispatch delivery:` lines of %s:\n%s", started.name,
-				rawLines(started.process.logLines(logLineStarting("dispatch delivery:"))))
+				rawLines(started.process.linesMatching(logLineStarting("dispatch delivery:"))))
 		}
 	})
 }
@@ -600,7 +600,7 @@ func (r *messagesRow) publishAcrossStop(t *testing.T, numbers []int, holder, sta
 		over.floor, over.floorRead = info.AckFloor.Stream, true
 	}
 	over.stopBegan = holder.Terminate(t)
-	holder.awaitLog(t, logLine("dispatch: shutting down"))
+	holder.awaitLoggedLine(t, logLine("dispatch: shutting down"))
 	release()
 	holder.WaitExit(t, "SIGTERM")
 	over.exited = time.Now()

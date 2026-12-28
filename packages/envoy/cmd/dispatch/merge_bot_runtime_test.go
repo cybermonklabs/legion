@@ -83,7 +83,7 @@ var runtimeControls = map[string]runtimeControl{
 	"results-no-undecided-line": {"results", "records", "server", []runtimeMutation{{runtimeResultsCI,
 		"logCannotDecide := func(head delivery.NewestHead, name string, fallback bool, selected cichecks.Answer, pulls []int, gap string) {",
 		"logCannotDecide := func(head delivery.NewestHead, name string, fallback bool, selected cichecks.Answer, pulls []int, gap string) {\n\t\treturn"}}},
-	"results-watch-uncounted": {"results", "", "server", []runtimeMutation{{runtimeResultsCI, "reads, recordErr = readCIRecords(ctx, s.deps.CIRecords, owner, repo, pulls.numbers, head.HeadSHA)",
+	"results-listing-uncounted": {"results", "", "server", []runtimeMutation{{runtimeResultsCI, "reads, recordErr = readCIRecords(ctx, s.deps.CIRecords, owner, repo, pulls.numbers, head.HeadSHA)",
 		"_, _ = readCIRecords(context.Background(), s.deps.CIRecords, owner, repo, pulls.numbers, head.HeadSHA)\n\t\t\treads, recordErr = readCIRecords(ctx, s.deps.CIRecords, owner, repo, pulls.numbers, head.HeadSHA)"}}},
 	"results-no-attempts-line": {"results", "records", "server", []runtimeMutation{{runtimeResultsCI,
 		"case answer.Case == cichecks.CaseAmbiguous && answer.AttemptsUnrecorded:\n\t\treturn \"earlier attempts not recorded\", true",
@@ -780,7 +780,7 @@ func runtimeInactive(t *testing.T) {
 			h.assert("recorder-sees-test-write", "c-staging-runtime", nil, visible, visible)
 			testwait.Until(t, "the configured window to evaluate", func() (withOutput[string], bool) {
 				pass := logLine("dispatch: merge window pass", "heads", "3")
-				return readWith("no line of "+pass.String()+" yet", h.process.Output), h.process.logged(pass)
+				return readWith("no line of "+pass.String()+" yet", h.process.Output), h.process.loggedLine(pass)
 			})
 			if mode == "print" {
 				var recorded string

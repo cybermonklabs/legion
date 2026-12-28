@@ -44,6 +44,51 @@ exports_files(
 )
 
 bun_test(
+    name = "bun_test_dispatch_request_line",
+    size = "small",
+    srcs = ["dispatch-request-line.test.ts"],
+    bun_args = ["scripts/e2e/lib/dispatch-request-line.test.ts"],
+    data = ["dispatch-request-line.ts"],
+    directory = "",
+    install = False,
+    script = None,
+)
+
+bun_test(
+    name = "bun_test_dispatch_access_consumers",
+    size = "small",
+    srcs = ["dispatch-access-consumers.test.ts"],
+    bun_args = ["scripts/e2e/lib/dispatch-access-consumers.test.ts"],
+    data = glob(["live-conversation*.ts"]) + [
+        "dispatch-log-line.ts",
+        "dispatch-request-line.ts",
+        "live-socket.ts",
+        "tsconfig.json",
+        "//packages/contracts:srcs",
+        "//packages/dispatch:reads_scripts_e2e_lib",
+        "//packages/pi-shared:srcs",
+    ],
+    directory = "",
+    overlay = API_GENERATED,
+    script = None,
+)
+
+harness_test(
+    name = "dispatch_access_log_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "scripts/e2e/lib",
+        "dispatch_access_log_test",
+    ],
+    data = [
+        "dispatch_access_log_test.py",
+        "//packages/dispatch:e2e/tools/reference/prof.py",
+        "//scripts:e2e_files",
+    ],
+)
+
+bun_test(
     name = "bun_test_dispatch_log",
     size = "small",
     srcs = ["dispatch-log.test.ts"],
@@ -83,21 +128,6 @@ bun_test(
 )
 
 bun_test(
-    name = "bun_test_dispatch_request_lines",
-    size = "small",
-    srcs = ["dispatch-request-lines.test.ts"],
-    bun_args = ["scripts/e2e/lib/dispatch-request-lines.test.ts"],
-    data = [
-        "dispatch-request-lines.jq",
-        "//packages/dispatch:e2e/acceptance/dispatch-lines.jq",
-        "//packages/test-fixtures:srcs",
-    ],
-    directory = "",
-    script = None,
-    tools = ["jq"],
-)
-
-bun_test(
     name = "bun_test_report_port",
     size = "small",
     srcs = ["report-port.test.ts"],
@@ -117,23 +147,21 @@ bun_test(
     tools = ["jq"],
 )
 
-bun_test(
-    name = "bun_test_results_many_heads",
+harness_test(
+    name = "dispatch_log_line_test",
     size = "small",
-    srcs = ["results-many-heads.test.ts"],
-    bun_args = ["scripts/e2e/lib/results-many-heads.test.ts"],
-    data = [
-        "dispatch-log-line.ts",
-        "dispatch-results-rig.ts",
-        "testdata/dispatch-log/head.stderr",
-        "testdata/dispatch-log/text.stderr",
-        "url-query.ts",
-        "//packages/dispatch:pg_url",
-        "//packages/test-fixtures:srcs",
-        "//scripts:e2e_files",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "scripts/e2e/lib",
+        "test_dispatch_log_line",
     ],
-    directory = "",
-    script = None,
+    data = [
+        "dispatch_log_line.py",
+        "test_dispatch_log_line.py",
+        "testdata/dispatch-log/head.stderr",
+        "testdata/dispatch-log/slog-json.stderr",
+        "testdata/dispatch-log/text.stderr",
+    ],
 )
 
 bun_test(
@@ -381,24 +409,6 @@ filegroup(
     visibility = ["//scripts:__pkg__"],
 )
 
-harness_test(
-    name = "dispatch_log_line_test",
-    size = "small",
-    src = "//bazel/sh:python-unittest.sh",
-    args = [
-        "scripts/e2e/lib",
-        "test_dispatch_log_line",
-    ],
-    data = [
-        "dispatch_log_line.py",
-        "test_dispatch_log_line.py",
-        "testdata/dispatch-log/head.stderr",
-        "testdata/dispatch-log/slog-json.stderr",
-        "testdata/dispatch-log/text.stderr",
-        "//packages/dispatch:reads_scripts_e2e_lib",
-    ],
-)
-
 filegroup(
     name = "reads_dispatch",
     srcs = [
@@ -507,6 +517,24 @@ filegroup(
 )
 
 filegroup(
+    name = "reads_judge_policy",
+    testonly = True,
+    srcs = [
+        "install-key-file-model-route.sh",
+        "loopback-dsn.sh",
+        "model-endpoint.sh",
+        "omp-home.sh",
+        "port-file.sh",
+        "process-tree.sh",
+        "report-port.sh",
+        "rig.sh",
+        "row-waits.ts",
+        "until-true.ts",
+    ],
+    visibility = ["//packages/pi-legion:__pkg__"],
+)
+
+filegroup(
     name = "reads_verification_results",
     srcs = [
         "held-port.py",
@@ -524,7 +552,10 @@ filegroup(
 )
 
 exports_files(
-    ["dispatch-results-rig.ts"],
+    [
+        "dispatch-request-line.ts",
+        "dispatch-results-rig.ts",
+    ],
     visibility = ["//scripts:__pkg__"],
 )
 

@@ -59,7 +59,7 @@ func TestTaskProgressRuleUpgradeFromCapturedMain(t *testing.T) {
 	oldTuple := awaitOldTaskProgress(t, roll.database, old, key, before.Latest)
 	requireTaskProgressAPI(t, old, key, "1/1", "")
 	requireTaskProgressVersion(t, roll.database, key, before)
-	t.Logf("count actor=old reconcileTaskProgressBatch instance=%s pid=%d tuple=%+v log=%q", oldInstance, old.Cmd.Process.Pid, oldTuple, rawLines(old.logLines(taskProgressRecountLine)))
+	t.Logf("count actor=old reconcileTaskProgressBatch instance=%s pid=%d tuple=%+v log=%q", oldInstance, old.Cmd.Process.Pid, oldTuple, rawLines(old.linesMatching(taskProgressRecountLine)))
 	stopTaskProgressActor(t, roll.database, old, oldInstance)
 
 	current := roll.startCurrent(t, nil)
@@ -97,7 +97,7 @@ func TestTaskProgressLateOldReconciliationDuringRollout(t *testing.T) {
 	if paused.Pause != docs.TaskProgressPaused || !paused.BootDone || paused.LastRound == nil || paused.LastRound.DriftLeft {
 		t.Fatalf("pause acknowledged %+v, want a completed boot and a held, drift-free worker", paused)
 	}
-	headWrites := len(current.logLines(taskProgressRecountLine))
+	headWrites := len(current.linesMatching(taskProgressRecountLine))
 	source := taskProgressHeadingSource(t, head)
 	seeded := seedUncountedTaskProgress(t, current, artifact, source)
 	before := readTaskProgressVersion(t, roll.database, key)
@@ -117,7 +117,7 @@ func TestTaskProgressLateOldReconciliationDuringRollout(t *testing.T) {
 	if state := taskProgressState(t, current); state.Pause != docs.TaskProgressPaused || state.Rounds != paused.Rounds {
 		t.Fatalf("the head advanced while paused: %+v, pause was %+v", state, paused)
 	}
-	if writes := len(current.logLines(taskProgressRecountLine)); writes != headWrites {
+	if writes := len(current.linesMatching(taskProgressRecountLine)); writes != headWrites {
 		t.Fatalf("the head logged %d recount writes while paused, had %d", writes, headWrites)
 	}
 	requireTaskProgressAPI(t, old, key, "1/1", "")
@@ -132,7 +132,7 @@ func TestTaskProgressLateOldReconciliationDuringRollout(t *testing.T) {
 	if stands := readTaskProgressTuple(t, roll.database, key); stands != late {
 		t.Fatalf("the stored count is %+v after the read at a cut, want the late count %+v still standing", stands, late)
 	}
-	t.Logf("late count actor=old reconcileTaskProgressBatch instance=%s pid=%d tuple=%+v log=%q as_of=%s", oldInstance, old.Cmd.Process.Pid, late, rawLines(old.logLines(taskProgressRecountLine)), cut.Format(time.RFC3339Nano))
+	t.Logf("late count actor=old reconcileTaskProgressBatch instance=%s pid=%d tuple=%+v log=%q as_of=%s", oldInstance, old.Cmd.Process.Pid, late, rawLines(old.linesMatching(taskProgressRecountLine)), cut.Format(time.RFC3339Nano))
 
 	resumed := taskProgressControl(t, current, http.MethodDelete)
 	if resumed.Pause != docs.TaskProgressRunning {
@@ -311,7 +311,7 @@ func awaitOldTaskProgress(t *testing.T, database *store.Store, old *dispatchProc
 	if tuple.Stamped == version {
 		t.Fatalf("the old count unexpectedly has a stamp at version %d: %+v", version, tuple)
 	}
-	old.awaitLog(t, taskProgressRecountLine.with("issues", "1"))
+	old.awaitLoggedLine(t, taskProgressRecountLine.with("issues", "1"))
 	return tuple
 }
 
