@@ -15,8 +15,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
+	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/roles"
@@ -25,6 +27,8 @@ import (
 
 type bootConfig struct {
 	DatabaseURL                   string
+	Roles                         dispatchroles.Set
+	PoolSizes                     store.PoolSizes
 	ConnectionBudget              connectionBudget
 	MigrateStep                   bool
 	AgentTokens                   *auth.SharedAgentTokens
@@ -64,9 +68,9 @@ type bootConfig struct {
 	SignInDomain                  string
 	NATSDisabled                  bool
 	TestHooksEnabled              bool
+	ExtraLeaseCaller              string
 	TestCutoverHoldDirectory      string
 	BlockIndexTestWake            bool
-	CursorFillBatchSize           int
 	SettleDelay                   time.Duration
 	SettlementResumePeriod        time.Duration
 	StreamKeepPeriod              time.Duration
@@ -89,18 +93,17 @@ type bootConfig struct {
 	DeliveryShortHolds            bool
 	DeliveryStandbyReports        bool
 	DeliveryReconcileInterval     time.Duration
+	LeaseInterval                 time.Duration
 	SafeDeleteHooks               *safedeletehooks.Switches
 	DeliveryReconcilePassDeadline clock.Deadline
 	ParentPullRequestReadEvery    time.Duration
 	MaintenanceSweepInterval      time.Duration
+	SuggestionOutcomePeriod       time.Duration
 	HNSWFreezeThreshold           int64
 	HNSWFreezeInterval            time.Duration
 	ProcessHeartbeat              time.Duration
 	SearchFillReadTimeout         time.Duration
-	CoverageFillTimeout           time.Duration
-	CoverageFillBackoff           time.Duration
 	CoverageStatementTimeout      time.Duration
-	CoverageFillFailures          int
 	SearchFillLockTimeout         time.Duration
 	BootRepairRetry               time.Duration
 	SearchFillStandbyRetry        time.Duration
@@ -113,6 +116,7 @@ type bootConfig struct {
 	RateReadingBeforeReset        time.Duration
 	GitHubRatePublishPeriod       time.Duration
 	OIDCDiscoveryRetry            time.Duration
+	OIDCGiveUp                    clock.Deadline
 	ListenerRosterUncached        bool
 	EmbedderOff                   bool
 	CreateStaged                  bool
@@ -136,6 +140,7 @@ type bootConfig struct {
 	AgentSecretsTokenFile     string
 	IssueCreateScope          bool
 	OutageIssueProjects       []string
+	DeployRecorderRows        api.DeployRecorderRows
 	LegionStateTokenDir       string
 	LegionStateTokenURLs      map[string]string
 	ProofOrigins              []string
@@ -166,6 +171,8 @@ type bootConfig struct {
 	SearchFillOff             bool
 	TextTreeFillOff           bool
 	SearchHedgeAfter          time.Duration
+	IssueStreamBound          time.Duration
+	SearchAddedIssues         bool
 	MeaningVectorsFillPacing  api.MeaningVectorsPacing
 	Embedder                  embedderConfig
 	Decision                  decisionConfig

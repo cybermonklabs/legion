@@ -49,7 +49,11 @@ func (q *search) holdBatch(ctx context.Context, tree string, props []manifest.Pr
 
 func (q *search) witnessBatch(ctx context.Context, tree string, props []manifest.Property) searchBatch {
 	q = q.forProperty(props[0])
-	out, seed := q.run(ctx, tree, check{flags: groupedFlags([]string{"--no-invariant", "--witnesses"}, props)}, "witness", "")
+	flags := []string{"--no-invariant"}
+	if len(q.inductive) != 0 {
+		flags = groupedFlags([]string{"--invariants"}, q.inductive)
+	}
+	out, seed := q.run(ctx, tree, check{flags: groupedFlags(append(flags, "--witnesses"), props)}, "witness", "")
 	verdicts := verdict.QuintWitnesses(out, props, q.bounds.Samples)
 	batch := searchBatch{kind: "witness", elapsed: out.Elapsed, rows: make([]report.Row, 0, len(props))}
 	var unresolved verdict.Exploration
@@ -65,6 +69,16 @@ func (q *search) witnessBatch(ctx context.Context, tree string, props []manifest
 		row := q.row(p.Name, "witness", "", v)
 		row.Seed, row.Elapsed = seed, out.Elapsed
 		batch.rows = append(batch.rows, row)
+	}
+	if len(q.inductive) != 0 {
+		holds := verdict.QuintHolds(out, q.inductive, false, q.bounds.Samples)
+		for _, p := range q.inductive {
+			if v := holds[p.Name]; v.Status == verdict.Fail {
+				row := q.row(p.Name, "witness", "", v)
+				row.Seed, row.Elapsed = seed, out.Elapsed
+				batch.rows = append(batch.rows, row)
+			}
+		}
 	}
 	return batch
 }
@@ -199,6 +213,11 @@ func (q *search) baseline(ctx context.Context, tree string, props []manifest.Pro
 		row = finish(p, row)
 		rows[p.Name] = row
 		q.record(row)
+	}
+	for _, p := range q.inductive {
+		if row, ok := rows[p.Name]; ok {
+			q.record(row)
+		}
 	}
 	for _, row := range faultRows {
 		base, ok := rows[row.Property]

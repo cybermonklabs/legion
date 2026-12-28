@@ -45,8 +45,8 @@
 // constant, and assigns it only from literals or constants (foldableLocals), as asks'
 // heldAnswerStatement holds its row lock in locking. And it reads a select or a perform whose only
 // work is a call of a function, in schema public or none, that the migrations define with a body
-// that does nothing but take a lock that waits (LockFunctions), as store's lockPriorityMembersQuery
-// calls priority_members_lock. What reads a field is beyond it. A value that is not text, as
+// that does nothing but take a lock that waits (LockFunctions), as priority_members_lock does.
+// What reads a field is beyond it. A value that is not text, as
 // store's ownerLockExclusive is, holds its statements in fields (ownerLockLevel{statement:
 // ownersLock}) that lockOwnersAt reads, and no call carries their text: the claim
 // of such a site rests on review and on its package's lock-wait test. A reference to a value that is
@@ -176,9 +176,11 @@ var HelperSites = map[string][]string{
 	"cmd/dispatch-seed/term_statistics.go":                           {"lockSearchTermTotalsBeforeSnapshots", "searchTermTotalsLockBeforeSnapshots"},
 	"internal/dispatch/access/store.go":                              {"LockGroupName", "lockSlackChannels", "roomForAGroup"},
 	"internal/dispatch/api/agent_artifacts.go":                       {"lockAgentArtifacts"},
+	"internal/dispatch/api/going_plan_caller.go":                     {"lockGoingWrites"},
 	"internal/dispatch/api/inbox_dismiss.go":                         {"inboxDismissLockAgentRoots", "inboxDismissLockAgentThreads", "lockInboxAgentRoots", "lockInboxAgentThreads"},
 	"internal/dispatch/api/inbox_read.go":                            {"inboxReadLockThreads", "lockInboxThreads"},
 	"internal/dispatch/api/issue_parent.go":                          {"lockDeploymentIssueDependencies", "lockProjectIssueDependencies"},
+	"internal/dispatch/api/issue_patch.go":                           {"lockGitHubIssueLinks"},
 	"internal/dispatch/api/message_delivery.go":                      {"lockDeliveredMessage", "lockWithdrawnMessages"},
 	"internal/dispatch/api/own_dismiss.go":                           {"ownAgentReplyLockRoot", "queueOwnAgentReplyRootLock"},
 	"internal/dispatch/api/relay_comment_intent.go":                  {"lockCommentAttemptTx"},
@@ -235,7 +237,6 @@ var HelperSites = map[string][]string{
 	"internal/dispatch/refs/item_blocks.go":                          {"queueStateLock"},
 	"internal/dispatch/refs/pull_request_lock.go":                    {"PullRequestHeadLock", "PullRequestHeadsLock"},
 	"internal/dispatch/store/accessrule/access_rule.go":              {"lockSessionOwnersSQL"},
-	"internal/dispatch/store/cursor_fill.go":                         {"lockPriorityMembers", "lockPriorityMembersQuery"},
 	"internal/dispatch/store/github_link_flow.go":                    {"lockPendingLink"},
 	"internal/dispatch/store/github_snippets.go":                     {"lockSnippetCachePublication"},
 	"internal/dispatch/store/machine_login_revocations.go":           {"LockMachineLoginApprovals"},
@@ -269,7 +270,7 @@ var Exemptions = map[string]map[string][]exemption{
 		"appendGoingEvent": {{"where r.id = $1::uuid for key share of r", rowLockReadsItsAnswer}},
 		"goingNextFrame":   {{"where r.id = $1::uuid for key share of r", rowLockReadsItsAnswer}}},
 	"internal/dispatch/api/going_grant.go": {
-		"goingGrantCallerOn": {{"from going_run_grants where run_id = $1::uuid for share", rowLockReadsItsAnswer}}},
+		"goingGrantCallerChecked": {{"from going_run_grants where run_id = $1::uuid for share", rowLockReadsItsAnswer}}},
 	"internal/dispatch/api/inbox_read.go": {
 		"markInboxReadAgentReplies": {{"with locked as materialized ( select user_agent_reply_read.reply_id from user_agent_reply_read,", lockInsideALargerStatement}}},
 	"internal/dispatch/api/message_delivery.go": {
@@ -323,7 +324,9 @@ var Exemptions = map[string]map[string][]exemption{
 		"observeRunJobs": {{"with locked as materialized ( select repo, run_id, kind from delivery_runs where repo = $1 and run_id = $2 for no key update )", lockInsideALargerStatement}}},
 	"internal/dispatch/delivery/pull_request_heads.go": {
 		"dropMoveEvents":  {{"select repo, issue_key, attribution_source, url from pull_request_heads", rowLockReadsItsAnswer}},
-		"headIssueBefore": {{"select issue_key from pull_request_heads where repo = $1 and number = $2 for no key update", rowLockReadsItsAnswer}}},
+		"headIssueBefore": {{"select issue_key from pull_request_heads where repo = $1 and number = $2 for no key update", rowLockReadsItsAnswer}},
+		"keptHeadRead":    {{"select issue_key, attribution_source, attribution_complete, checked_at from pull_request_heads", rowLockReadsItsAnswer}},
+		"readKeptHead":    {{"select issue_key, attribution_source, attribution_complete, checked_at from pull_request_heads", rowLockReadsItsAnswer}}},
 	"internal/dispatch/delivery/stored_attribution.go": {
 		"lockStoredPullRequests":  {{"select h.repo, h.number, h.issue_key, h.state, h.attribution_complete from pull_request_heads h", rowLockReadsItsAnswer}},
 		"lockWrittenDeliveryRows": {{"select pr.repo, pr.number, pr.updated_at from delivery_pull_requests pr", rowLockReadsItsAnswer}}},
@@ -358,6 +361,8 @@ var Exemptions = map[string]map[string][]exemption{
 		"catchUpAsk": {{"from asks where id = $1::uuid for no key update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/docs/service.go": {
 		"lockSettlementCursor": {{"select pg_advisory_xact_lock(hashtext($1))", lockUnderABoundOfItsOwn}}},
+	"internal/dispatch/duty/fence.go": {
+		"BeginFenced": {{"from duty_lease_generations where name = $1 for share", rowLockReadsItsAnswer}}},
 	"internal/dispatch/events/broker.go": {
 		"lockEventOwner": {
 			{"from projects where key = $1 for no key update", rowLockReadsItsAnswer},
@@ -367,6 +372,8 @@ var Exemptions = map[string]map[string][]exemption{
 		"ReleaseInstance": {{"select id::text from going_runs where lease_owner = $1 and state = 'working' order by id for no key update", rowLockReadsItsAnswer}},
 		"ReserveDecision": {{"with held as materialized ( select id, lease_ends_at,", lockInsideALargerStatement}},
 		"lockLease":       {{"with lease as materialized ( select lease_ends_at from going_runs", lockInsideALargerStatement}}},
+	"internal/dispatch/goingrun/plan_transition.go": {
+		"LockOwned": {{"select r.state, statement_timestamp() + make_interval(secs =>", rowLockReadsItsAnswer}}},
 	"internal/dispatch/goingrun/terminal.go": {
 		"Stop": {{"select r.state from going_runs r where", rowLockReadsItsAnswer}}},
 	"internal/dispatch/graphcensus/backfill_asks.go": {
@@ -430,13 +437,6 @@ var Exemptions = map[string]map[string][]exemption{
 	"internal/dispatch/refs/one_source_seed.go": {
 		"oneSourceSeedCursorQuery": {{"select kind, after_id::text from refs_one_source_seed_cursor where done_at is null order by position limit 1 for update", rowLockReadsItsAnswer}},
 		"SeedOneSourceBatch":       {{"select kind, after_id::text from refs_one_source_seed_cursor where done_at is null order by position limit 1 for update", rowLockReadsItsAnswer}}},
-	"internal/dispatch/store/cursor_fill.go": {
-		"cursorQuery": {{"select cursor, done from for update", rowLockReadsItsAnswer}}},
-	"internal/dispatch/store/document_search_fill.go": {
-		"fillDocumentSearchBatchQuery": {{"with progress as ( select artifact_id from document_search_backfill for update )", lockInsideALargerStatement}}},
-	"internal/dispatch/store/embedding_project_key_fill.go": {
-		"fillEmbeddingProjectKeysBatch":       {{"select kind, id from embeddings_project_key_backfill for update", rowLockReadsItsAnswer}},
-		"fillEmbeddingProjectKeysCursorQuery": {{"select kind, id from embeddings_project_key_backfill for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/store/embeddings_write_counts_triggers.go": {
 		"InstallEmbeddingsWriteCountsTriggers": {{"lock table public.embeddings in share row exclusive mode", lockUnderABoundOfItsOwn}}},
 	"internal/dispatch/store/github_connection_refresh.go": {
@@ -458,12 +458,7 @@ var Exemptions = map[string]map[string][]exemption{
 		"EndSubject": {{"select coalesce(sub, '') from people where email = $1 for update", rowLockReadsItsAnswer}},
 		"signIn":     {{"select coalesce(sub, ''), signin_epoch from people", rowLockReadsItsAnswer}}},
 	"internal/dispatch/store/search_items.go": {
-		"fillBM25CountsBatch":        {{"select kind, id, done, force from search_items_bm25_terms_fill for update", rowLockReadsItsAnswer}},
-		"fillSearchItemsBatch":       {{"select kind, id, done from search_items_fill for update", rowLockReadsItsAnswer}},
-		"fillSearchItemsCursorQuery": {{"select kind, id, done from search_items_fill for update", rowLockReadsItsAnswer}}},
-	"internal/dispatch/store/session_titles_fill.go": {
-		"fillSessionTitlesBatch":       {{"select session_id from session_titles_backfill for update", rowLockReadsItsAnswer}},
-		"fillSessionTitlesCursorQuery": {{"select session_id from session_titles_backfill for update", rowLockReadsItsAnswer}}},
+		"fillBM25CountsBatch": {{"select kind, id, done, force from search_items_bm25_terms_fill for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/store/text_tree_partitions.go": {
 		"guardedDropTextTreePartition": {{"in access exclusive mode", lockUnderABoundOfItsOwn}},
 		"withTextTreePartitionKey":     {{"select pg_advisory_xact_lock($1)", lockUnderABoundOfItsOwn}}},
