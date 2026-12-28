@@ -126,7 +126,7 @@ begin
   if not exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
     return;
   end if;
-  grant select (deleted, in_progress, listing_until, pending_until, poll_since, stop_reason)
+  grant select (deleted, in_progress, listing_until, pending_until, poll_since)
     on public.delivery_check_catchups to dispatch_reader;
 end
 $$;
