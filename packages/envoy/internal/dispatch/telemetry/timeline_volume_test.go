@@ -1,6 +1,7 @@
 package telemetry_test
 
 import (
+	"context"
 	"fmt"
 	"strconv"
 	"strings"
@@ -167,29 +168,46 @@ func TestTheTimelineReadsOneIssueInUnderASecond(t *testing.T) {
 		timelineRowBytes    = 256
 	)
 	prunedTL1 := map[string]read{}
+	// The issue_timeline reads have a time bound: run them alone, before the other reads.
 	for _, issue := range []string{"TL-1", "TL-2", "TL-9000"} {
-		for _, view := range views {
-			if issue != "TL-1" && view != "issue_timeline" {
-				checkIssueRead(view, issue)
+		pruned := readIssue("issue_timeline", issue)
+		if pruned.rows > timelineRowsBound || pruned.bytes > timelineRowsBound*timelineRowBytes {
+			t.Errorf("events.issue_timeline of %s read %d rows and %d bytes, want at most %d and %d", issue, pruned.rows, pruned.bytes, timelineRowsBound, timelineRowsBound*timelineRowBytes)
+		}
+		if pruned.median >= 1000 {
+			t.Errorf("events.issue_timeline of %s: median %d ms, want under 1,000 ms", issue, pruned.median)
+		}
+		if issue == "TL-1" {
+			prunedTL1["issue_timeline"] = pruned
+		}
+	}
+	// The other reads bound rows and bytes, not time: run them at once, and check them in order.
+	tl1Reads := map[string]func() read{}
+	var otherIssueReads []func() read
+	for _, issue := range []string{"TL-1", "TL-2", "TL-9000"} {
+		for _, view := range views[1:] {
+			if issue != "TL-1" {
+				otherIssueReads = append(otherIssueReads, startRead(t, store, telemetrytest.DispatchReader, issueQuery(view, issue), false))
 				continue
 			}
-			pruned := readIssue(view, issue)
-			if view == "issue_timeline" {
-				if pruned.rows > timelineRowsBound || pruned.bytes > timelineRowsBound*timelineRowBytes {
-					t.Errorf("events.issue_timeline of %s read %d rows and %d bytes, want at most %d and %d", issue, pruned.rows, pruned.bytes, timelineRowsBound, timelineRowsBound*timelineRowBytes)
-				}
-				if pruned.median >= 1000 {
-					t.Errorf("events.issue_timeline of %s: median %d ms, want under 1,000 ms", issue, pruned.median)
-				}
-			}
-			if issue == "TL-1" {
-				prunedTL1[view] = pruned
-			}
+			tl1Reads[view] = startRead(t, store, telemetrytest.DispatchReader, issueQuery(view, issue), true)
 		}
+	}
+	wholeReads := map[string]func() read{}
+	for _, view := range views {
+		wholeReads[view] = startRead(t, store, telemetrytest.Admin, "SELECT * FROM events."+view+" WHERE concat(project, '/', issue_key) = 'TL/TL-1'", true)
+	}
+	for _, wait := range otherIssueReads {
+		wait()
+	}
+	for _, view := range views[1:] {
+		pruned := tl1Reads[view]()
+		t.Logf("events.%s of TL-1: median %d ms, %d rows and %d bytes read", view, pruned.median, pruned.rows, pruned.bytes)
+		prunedTL1[view] = pruned
 	}
 	for _, view := range views {
 		pruned := prunedTL1[view]
-		whole := timedRead(t, store, telemetrytest.Admin, "SELECT * FROM events."+view+" WHERE concat(project, '/', issue_key) = 'TL/TL-1'")
+		whole := wholeReads[view]()
 		t.Logf("control: events.%s of TL-1 by an expression the key cannot use: median %d ms, %d rows read", view, whole.median, whole.rows)
 		if pruned.rows*10 >= whole.rows {
 			t.Errorf("control: events.%s's read the key cannot prune read %d rows, the pruned read %d: want over 10 times as many", view, whole.rows, pruned.rows)
@@ -365,34 +383,78 @@ type read struct{ median, rows, bytes int }
 
 func timedRead(t *testing.T, store *telemetrytest.Store, login telemetry.Login, query string) read {
 	t.Helper()
+	result, err := timedReadErr(t.Context(), store, login, query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return result
+}
+
+// timedReadErr runs query three times as login, and reads from the query log the median of the
+// three durations and the most rows and bytes one of them read. It gives a failure as its error,
+// so a read on another goroutine can run it.
+func timedReadErr(ctx context.Context, store *telemetrytest.Store, login telemetry.Login, query string) (read, error) {
 	comment := "timeline-" + uuid.NewString()
 	settings := " FORMAT Null SETTINGS log_comment = '" + comment + "'"
 	if login != telemetrytest.DispatchReader && login != telemetrytest.Reader {
 		settings += ", query_plan_join_swap_table = 0"
 	}
 	for range 3 {
-		if _, err := store.Client(login).Query(t.Context(), query+settings); err != nil {
-			t.Fatalf("%s as %s: %v", query, login.User, err)
+		if _, err := store.Client(login).Query(ctx, query+settings); err != nil {
+			return read{}, fmt.Errorf("%s as %s: %v", query, login.User, err)
 		}
 	}
-	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "SYSTEM FLUSH LOGS"); err != nil {
-		t.Fatal(err)
+	admin := store.Client(telemetrytest.Admin)
+	if err := admin.Exec(ctx, "SYSTEM FLUSH LOGS"); err != nil {
+		return read{}, err
 	}
-	answer := store.Query(t, telemetrytest.Admin, "SELECT arraySort(groupArray(query_duration_ms))[2], max(read_rows), max(read_bytes), count() "+
-		"FROM system.query_log WHERE log_comment = '"+comment+"' AND type = 'QueryFinish'")
+	logQuery := "SELECT arraySort(groupArray(query_duration_ms))[2], max(read_rows), max(read_bytes), count() " +
+		"FROM system.query_log WHERE log_comment = '" + comment + "' AND type = 'QueryFinish'"
+	answer, err := admin.Query(ctx, logQuery+" FORMAT TabSeparated")
+	if err != nil {
+		return read{}, fmt.Errorf("%s as %s: %v", logQuery, telemetrytest.Admin.User, err)
+	}
+	answer = strings.TrimSuffix(answer, "\n")
 	fields := strings.Split(answer, "\t")
 	if len(fields) != 4 || fields[3] != "3" {
-		t.Fatalf("system.query_log of %q answered %q, want three finished reads", query, answer)
+		return read{}, fmt.Errorf("system.query_log of %q answered %q, want three finished reads", query, answer)
 	}
 	var figures [3]int
 	for i := range figures {
 		value, err := strconv.Atoi(fields[i])
 		if err != nil {
-			t.Fatal(err)
+			return read{}, err
 		}
 		figures[i] = value
 	}
-	return read{median: figures[0], rows: figures[1], bytes: figures[2]}
+	return read{median: figures[0], rows: figures[1], bytes: figures[2]}, nil
+}
+
+// startRead runs query as login on its own goroutine: timed by timedReadErr, else once with no
+// answer. It gives a function that waits for the read and fails the test if the read failed.
+func startRead(t *testing.T, store *telemetrytest.Store, login telemetry.Login, query string, timed bool) func() read {
+	t.Helper()
+	done := make(chan struct{})
+	var result read
+	var err error
+	go func() {
+		defer close(done)
+		if timed {
+			result, err = timedReadErr(t.Context(), store, login, query)
+			return
+		}
+		if _, err = store.Client(login).Query(t.Context(), query+" FORMAT Null"); err != nil {
+			err = fmt.Errorf("read %s as %s: %v", query, login.User, err)
+		}
+	}()
+	return func() read {
+		t.Helper()
+		<-done
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
 }
 
 func fillTimelineVolume(t *testing.T, admin *telemetry.Client, statements ...string) {
