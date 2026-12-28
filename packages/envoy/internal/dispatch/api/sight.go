@@ -365,7 +365,7 @@ func viewerReadRefusal(err error) error {
 }
 
 func (s *server) holdToSight(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
-	held := s.holdToSightClass(route, next)
+	held := s.refuseOwnerlessComment(route, s.holdToSightClass(route, next))
 	if holdsEveryCaller(route) {
 		return held
 	}
