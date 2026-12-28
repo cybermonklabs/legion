@@ -844,9 +844,16 @@ func TestTheCloseChecksTheCarriedHeadAgainstTheNextChangeMerge(t *testing.T) {
 					}
 					seq++
 				}
-				applyFact(t, pool, "dispatch", "person-requested", intake.DispatchIssue{Key: issue.Key,
+				// The daemon's task path hands a root's todo to the workflow with the read of its Dispatch history
+				// since its last recorded event when the record needs it (task_reconcile.go recoverTaskRootReopen),
+				// as it does after the agent's and the controller's done.
+				request := intake.DispatchIssue{Key: issue.Key,
 					Type: "issue.updated", Status: "todo", Seq: seq, PersonActor: "person", ResolvedRepo: issue.Repo, HandedOver: true,
-				}, handlers...)
+				}
+				if recorded := storedIssueOf(t, ctx, pool, records, issue.Key); recorded.TaskRootNeedsHistory(seq) {
+					request.TaskRootHistory = &intake.TaskRootHistoryRead{After: recorded.LastDispatchSeq, Through: seq}
+				}
+				applyFact(t, pool, "dispatch", "person-requested", request, handlers...)
 				next++
 				started := storedIssueOf(t, ctx, pool, records, issue.Key)
 				if started.Generation != next || started.NextChange != next {
