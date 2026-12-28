@@ -672,6 +672,35 @@ describe("claims", () => {
     expect(bench.hears()).toEqual([]);
   });
 
+  test("K3: a page says superseded while the answer to the library's own claim is lost", async () => {
+    for (const isBreak of [true, false]) {
+      for (const saidAfter of [1, 1_000, 3_000]) {
+        for (const readTakes of [0, 4_000]) {
+          const bench = await held();
+          bench.service.loseLeases();
+          bench.service.plan("claim", { answer: "lost" });
+          bench.service.plan("catchup", { answer: { lateBy: saidAfter } });
+          bench.service.plan("read", { answer: { lateBy: readTakes } });
+          if (isBreak) {
+            bench.program.break();
+            await bench.run(0.5);
+            bench.program.comeBack();
+          } else bench.program.loseConnection();
+          await bench.run(3 * MINUTE);
+          const at = bench.service.asked.filter(({ verb }) => verb === "read")[0]?.at ?? 0;
+          const page = bench.service.asked.find(({ said }) => said?.includes("superseded"));
+          expect(at - (page?.saidAt ?? 0)).toBeLessThan(100);
+          expect(bench.asked("claim", "release")).toEqual([
+            "claim reviewer soft",
+            "claim reviewer soft",
+          ]);
+          expect(isKept(bench)).toBe(true);
+          expect(bench.hears().filter((word) => word.startsWith(LOST))).toEqual([]);
+        }
+      }
+    }
+  });
+
   test("K4", async () => {
     for (const [isSeen, calls] of [
       [true, ["claim reviewer hard seen", "claim reviewer hard seen"]],
@@ -1238,6 +1267,7 @@ describe("claims", () => {
     own.program.comeBack();
     await own.run(0.5);
     own.service.give("reviewer", OTHER_SESSION);
+    own.service.plan("read", { answer: "lost" });
     own.answer("m1", "handled");
     await own.run(7);
     own.service.loseLeases();

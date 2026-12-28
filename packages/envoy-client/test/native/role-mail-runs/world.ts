@@ -1517,7 +1517,10 @@ class World {
     else if (verb === "catchup") this.#judgeCatchup(call);
     if (asksWho(verb)) {
       const { holdOpen } = role;
-      if (holdOpen !== undefined && now - holdOpen.at < FIRST_WAIT_MS) {
+      const isClaimPassed =
+        holdOpen?.body === "claim" && role.claimed !== "hard" && role.supersededAt >= holdOpen.at;
+      const mayGo = verb === "read" && isClaimPassed;
+      if (!mayGo && holdOpen !== undefined && now - holdOpen.at < FIRST_WAIT_MS) {
         this.#fail(
           "one at a time",
           `a ${verb} of ${l} goes out while a ${holdOpen.body} has no answer`

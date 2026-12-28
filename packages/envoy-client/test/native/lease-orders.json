@@ -325,6 +325,41 @@
         "page",
         "answer arrives"
       ]
+    },
+    {
+      "name": "K3, second run: the answer to the library's own claim is lost, and a page says superseded",
+      "events": [
+        "want",
+        "request arrives",
+        "answer arrives",
+        "leases are lost",
+        "connection",
+        "request arrives",
+        "answer lost",
+        "page"
+      ]
+    },
+    {
+      "name": "K8: a hold ends the naming for good, also where the host names the session before again",
+      "events": ["want", "request arrives", "answer arrives", "want after another session"]
+    },
+    {
+      "name": "C5: an older read brings back an epoch that has ended, once the host has given the role up",
+      "events": [
+        "want",
+        "request arrives",
+        "answer arrives",
+        "heartbeat",
+        "request arrives",
+        "other takes",
+        "page",
+        "release",
+        "answer arrives"
+      ]
+    },
+    {
+      "name": "rule 8: the wish of a claim that gives way to the read is asked again",
+      "events": ["want", "request arrives", "answer arrives", "other takes", "want", "page"]
     }
   ]
 }

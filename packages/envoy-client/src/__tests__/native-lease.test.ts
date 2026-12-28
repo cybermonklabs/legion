@@ -652,44 +652,31 @@ describe("new rights while a call has no answer", () => {
     expect(desk.told).toEqual(["held", "lost s2"]);
   });
 
-  test("K14: a claim that is answered after the word lost gives the role back without a word", () => {
+  test("K14: a claim that arrives after the word lost gives the role back without a word", () => {
     const desk = new Desk().start().silent("claim");
     desk.lease = connected(desk.lease, desk.now);
-    desk.run().take(superseded(desk.lease, desk.now));
-    desk.now += 5 * SECOND;
-    desk.take(holderBy(desk.lease, desk.now)).since();
-    const { open } = desk.lease;
-    if (open === undefined) throw new Error("no claim is open");
-    desk.held = undefined;
-    desk.silent().answer(open).run();
-    expect(desk.since()).toEqual(["release 2", "read"]);
+    desk.run().held = undefined;
+    desk.silent().take(superseded(desk.lease, desk.now)).run();
+    expect(desk.told).toEqual(["held", "lost ?"]);
+    desk.claim({ verb: "claim", mode: "soft" });
+    expect(desk.since()).toEqual(["claim soft", "claim soft", "read"]);
+    desk.beat().run();
+    expect(desk.since().slice(0, 2)).toEqual(["read", "release 2"]);
     expect([desk.told, desk.held]).toEqual([["held", "lost ?"], undefined]);
   });
 
-  test("A8 and K14: a claim refused after the loss or the release still leaves no lease behind", () => {
-    for (const end of [
-      (desk: Desk) => {
-        desk.take(superseded(desk.lease, desk.now));
-        desk.now += 5 * SECOND;
-        desk.take(holderBy(desk.lease, desk.now));
-      },
-      (desk: Desk) => {
-        desk.lease = giveUp(desk.lease, "release");
-      },
-    ]) {
-      const desk = new Desk().start().silent("claim", "release");
-      desk.lease = connected(desk.lease, desk.now);
-      desk.run();
-      end(desk);
-      desk.claim({ verb: "claim", mode: "soft" }, "p2");
-      desk.claim({ verb: "claim", mode: "soft" });
-      const { open } = desk.lease;
-      if (open === undefined) throw new Error("no claim is open");
-      desk.silent().allowed = false;
-      desk.answer(open).run();
-      expect(desk.held).toBeUndefined();
-      expect(desk.told).not.toContain("not-allowed");
-    }
+  test("A8: a claim refused after the release still leaves no lease behind", () => {
+    const desk = new Desk().start().silent("claim", "release");
+    desk.lease = connected(desk.lease, desk.now);
+    desk.run().lease = giveUp(desk.lease, "release");
+    desk.claim({ verb: "claim", mode: "soft" }, "p2");
+    desk.claim({ verb: "claim", mode: "soft" });
+    const { open } = desk.lease;
+    if (open === undefined) throw new Error("no claim is open");
+    desk.silent().allowed = false;
+    desk.answer(open).run();
+    expect(desk.held).toBeUndefined();
+    expect(desk.told).not.toContain("not-allowed");
   });
 
   test("K14: what the host asks for after the loss is still its request under new rights", () => {
@@ -905,7 +892,7 @@ describe("the host's request", () => {
     expect(nextCall(stale.lease, stale.now + MINUTE, true)).toEqual({});
     const passed = renewing();
     passed.take(superseded(passed.lease, passed.now)).someone(ME.session, ME.process);
-    granted(passed);
+    passed.silent().run();
     passed.take(holderBy(passed.lease, passed.now + MINUTE));
     expect(passed.told).toEqual(["held"]);
   });
@@ -914,7 +901,6 @@ describe("the host's request", () => {
     const desk = new Desk().silent("claim").start().silent("release");
     const { open } = desk.lease;
     desk.lease = giveUp(desk.lease, "hand_back");
-    desk.lease = { ...desk.lease, leaving: undefined };
     if (open !== undefined) desk.answer(open).run();
     desk.lease = want(desk.lease, desk.now);
     expect(desk.repeat().since()).toEqual(["claim soft", "hand_back 1", "hand_back 1"]);
@@ -999,5 +985,28 @@ describe("the host's request", () => {
       "claim soft",
     ]);
     expect(desk.told).toEqual(["held", "held"]);
+  });
+
+  test("A1: a refused role goes before its receipts are answered, also one that the host has let go", () => {
+    const refused = { result: "refused", reason: "not_allowed" } as const;
+    const claiming = new Desk().start().silent("claim");
+    claiming.lease = giveUp(connected(claiming.lease, claiming.now), "hand_back");
+    const claimed = new Desk().start().silent("claim");
+    claimed.lease = connected(claimed.lease, claimed.now);
+    claimed.run().lease = giveUp(claimed.lease, "hand_back");
+    expect(nextCall(claiming.lease, claiming.now, false)).toEqual({});
+    claimed.take(claimAnswered(claimed.lease, refused, claimed.now, least));
+    const looking = new Desk().start().silent("read");
+    looking.lease = heartbeat(looking.lease, looking.now);
+    looking.run().lease = giveUp(looking.lease, "hand_back");
+    looking.take(readAnswered(looking.lease, { result: "not_allowed" }, looking.now, least));
+    for (const { lease, now, told } of [claimed, looking]) {
+      expect(nextCall(lease, now, false).call).toEqual({
+        verb: "release",
+        epoch: 1n,
+        mode: "release",
+      });
+      expect(told).toEqual(["held"]);
+    }
   });
 });

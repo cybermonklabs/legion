@@ -427,12 +427,14 @@ class Step {
   }
 
   #epochEnded(result: "claim_again" | "superseded"): void {
-    const { lease, inputs } = this.#role;
+    const { lease, leaseWait, inputs } = this.#role;
     this.#changeLease(
       result === "superseded"
         ? superseded(lease, this.#now)
         : claimAgain(lease, this.#now, inputs.random)
     );
+    const isDropped = lease.open?.verb === "claim" && this.#role.lease.open === undefined;
+    if (isDropped && leaseWait) this.#set({ leaseWait: recall(leaseWait, this.#now) });
   }
 
   finish(): RoleStep {
