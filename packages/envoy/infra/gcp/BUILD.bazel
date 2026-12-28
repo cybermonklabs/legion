@@ -152,6 +152,7 @@ go_test(
         "dispatch_migrate_step_test.go",
         "dispatch_native_removal_step_test.go",
         "dispatch_network_test.go",
+        "dispatch_own_reply_inbox_test.go",
         "dispatch_parent_status_rule_test.go",
         "dispatch_public_origin_test.go",
         "dispatch_rbac_security_group_test.go",
