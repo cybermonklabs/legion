@@ -571,6 +571,24 @@ describe("a Stop names a message by where it is, and only once that is saved", (
     },
   )
 
+  test.each(FORMS)(
+    "a message that went to the bridge %s, and comes again after a Stop took its first copy there, is refused to its person when the bridge withdraws it with no Stop of this session",
+    async (form) => {
+      const { machine, process, raw, again } = await waitingOnce(form)
+      await process.link.lose("given")
+      expect(await process.settled(again)).toBe("nak")
+      expect(await process.stop()).toEqual([])
+
+      process.startTurn()
+      const second = process.relay(raw)
+      await until("the bridge to hold the second copy", process.holds)
+      process.link.withdraw()
+      expect(await process.settled(second)).toBe("done")
+      expect(process.dispatch.replies).toEqual([notice(expect.stringContaining("did not run"))])
+      expect(await machine.outcome()).toBe("refused")
+    },
+  )
+
   test("a Stop names no message while the session has no records open", async () => {
     const raw = personMail()
     const machine = await new Machine().create()

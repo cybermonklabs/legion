@@ -78,6 +78,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 
 - One place holds a person's message at each moment, and a Stop asks each place that can: the plugin's own queues, the mod or the bridge, and never Envoy.
   Its answer passes through the records last, so no place can name a message as withdrawn that the records do not hold as withdrawn.
+  In a pod, the first copy of a message has an input UUID on record before it is sent, also as a card, and each later copy names it, so the bridge never calls a message withdrawn that Claude Code may have.
 
 - A Codex conversation receipt identifies a complete row of one of the thread's rollouts.
   The return of `codex queue` means only that Codex stored the input, and the hook's output only that the hook wrote it.
