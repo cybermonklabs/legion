@@ -80,6 +80,7 @@ func (s *server) getArtifactPageV2(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Disposition", disposition)
 		w.Header().Set("Cache-Control", downloadCacheControl)
 		w.Header().Set("Content-Length", strconv.FormatInt(length, 10))
+		applyArtifactFrameControl(w, r, artifact.ID, artifact.Name, number)
 		w.WriteHeader(http.StatusOK)
 	})
 }

@@ -198,6 +198,7 @@ async function unsignedProbeControl(
 
 const probeUploadName = "probe-wrote.txt";
 const probePagePolicy = "sandbox allow-scripts; frame-ancestors 'self'";
+const probeFrameControlHeader = "x-dispatch-test-frame-control";
 const relaxedProbeSandbox = "allow-scripts allow-same-origin allow-forms allow-popups allow-downloads";
 
 // SLOW(>=2s): observes blocked presses, compares two uploaded frames and samples loopback UDP.
@@ -300,37 +301,6 @@ probeTest("an HTML file's script cannot read Dispatch or act as the reader @fire
         const sandboxAddress = `${versionBase}/1/page`;
         const controlAddress = `${versionBase}/2/page`;
         const viewer = `${baseUrl}${filePage(issue.key, artifact.slug)}?v=1`;
-        await page.route(
-          controlAddress,
-          async (route) => {
-            expect(route.request().isNavigationRequest()).toBe(true);
-            // Playwright replays this request outside the browser's iframe fetch context.
-            const requestHeaders = await route.request().allHeaders();
-            const response = await route.fetch({
-              headers: { ...requestHeaders, "sec-fetch-dest": "iframe" },
-              maxRedirects: 0,
-            });
-            try {
-              expect(response.url()).toBe(controlAddress);
-              expect(response.status()).toBe(200);
-              expect(await response.body()).toEqual(Buffer.from(probe.bytes));
-              const headers = response.headers();
-              expect(headers["content-disposition"]).toBe("inline");
-              const directives = (headers["content-security-policy"] ?? "")
-                .split(";")
-                .map((directive) => directive.trim());
-              const isSandbox = (directive: string) => directive.split(/\s+/, 1)[0] === "sandbox";
-              expect(directives.filter(isSandbox)).toEqual(["sandbox allow-scripts"]);
-              headers["content-security-policy"] = directives
-                .filter((directive) => !isSandbox(directive))
-                .join("; ");
-              await route.fulfill({ response, headers });
-            } finally {
-              await response.dispose();
-            }
-          },
-          { times: 1 }
-        );
         const frameVersion = new Map([[sandboxAddress, 1], [controlAddress, 2]]);
         await page.route("**/*", async (route) => {
           const request = route.request();
@@ -476,6 +446,32 @@ probeTest("an HTML file's script cannot read Dispatch or act as the reader @fire
         expect(second.artifact.id).toBe(artifact.id);
         expect(second.version.number).toBe(2);
         expect(second.version.sha256).toBe(version.sha256);
+        const guarded = await context.request.get(controlAddress, {
+          headers: {
+            "sec-fetch-dest": "iframe",
+            [probeFrameControlHeader]: "wrong-artifact",
+          },
+          maxRedirects: 0,
+        });
+        try {
+          expect(guarded.status()).toBe(200);
+          expect(guarded.headers()["content-disposition"]).toBe("inline");
+          expect(guarded.headers()["content-security-policy"]).toBe(probePagePolicy);
+          expect(await guarded.body()).toEqual(Buffer.from(probe.bytes));
+        } finally {
+          await guarded.dispose();
+        }
+        await page.route(
+          controlAddress,
+          async (route) => {
+            const request = route.request();
+            expect(request.isNavigationRequest()).toBe(true);
+            await route.fallback({
+              headers: { ...(await request.allHeaders()), [probeFrameControlHeader]: artifact.id },
+            });
+          },
+          { times: 1 }
+        );
         const controlTitle = "probe version 2 control";
         const controlResponse = page.waitForResponse((response) => response.url() === controlAddress);
         await page.evaluate(
@@ -491,8 +487,12 @@ probeTest("an HTML file's script cannot read Dispatch or act as the reader @fire
         const control = page.frameLocator(`iframe[title="${controlTitle}"]`);
         const answered = await controlResponse;
         expect(answered.status()).toBe(200);
-        expect(answered.headers()["content-security-policy"]).toContain("frame-ancestors 'self'");
-        expect(answered.headers()["content-security-policy"]).not.toMatch(/\bsandbox\b/);
+        expect(answered.headers()["content-disposition"]).toBe("inline");
+        expect(answered.headers()["content-security-policy"]).toBe("frame-ancestors 'self'");
+        if (browser.browserType().name() === "chromium") {
+          expect((await answered.serverAddr())?.ipAddress).toBe("127.0.0.1");
+        }
+        expect(await answered.body()).toEqual(Buffer.from(probe.bytes));
         await expect(page.locator(`iframe[title="${controlTitle}"]`)).toHaveAttribute(
           "sandbox",
           relaxedProbeSandbox
