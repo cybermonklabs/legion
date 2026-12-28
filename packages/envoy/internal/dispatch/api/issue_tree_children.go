@@ -143,6 +143,7 @@ func (s *server) issueChildBranch(r *http.Request, who model.Actor, key string, 
 		}
 		result.Nodes = append(result.Nodes, node)
 	}
+	shapeIssueTreeNodes(result.Nodes, wantsDisplayTrees(r))
 	for {
 		if n := len(result.Nodes); n != 0 && n < total {
 			remaining := total - n

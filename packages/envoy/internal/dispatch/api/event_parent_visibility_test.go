@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	gws "github.com/gorilla/websocket"
 
@@ -129,6 +130,78 @@ func TestGlobalChildEventsConcealPrivateParent(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestChildRemovalReplaysAndRereadsAfterAccessChanges(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{lifetime: t.Context()})
+	root := rig.issue(t, brokerTestProject, "Visible ancestor", nil)
+	middle := rig.issue(t, privateTestProject, "Private ancestor", map[string]any{"parent": root})
+	parent := rig.issue(t, brokerTestProject, "Visible parent", map[string]any{"parent": middle})
+	child := rig.issue(t, brokerTestProject, "Departing child", map[string]any{"parent": parent})
+	after := eventHead(t, rig.database)
+	requireTaken(t, "unlink the child", rig.asPerson(t, http.MethodPatch, "/api/v2/issues/"+child,
+		map[string]any{"parent": nil}), http.StatusOK)
+	rows, err := rig.served.readEventsAfterIDOnLog(t.Context(), model.Actor{}, 0, time.Time{}, eventHead(t, rig.database), maxEventReplay)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var frames []queuedLiveEvent
+	for _, event := range rows {
+		if event.ID <= after || event.Type != "child.removed" {
+			continue
+		}
+		encoded, err := encodeLiveEvent(event)
+		if err != nil {
+			t.Fatal(err)
+		}
+		frames = append(frames, liveEventFrameAt("events", relayedEvent{Event: event, Encoded: encoded}, nil))
+	}
+	if len(frames) != 1 || !strings.Contains(string(frames[0].wire.Event), middle) {
+		t.Fatalf("expected one queued removal naming %s before revocation, got %+v", middle, frames)
+	}
+	rig.makePrivate(t)
+	requireTaken(t, "read the ancestor after revocation",
+		rig.send(t, scopedToken, http.MethodGet, "/api/v1/issues/"+middle, nil), http.StatusNotFound)
+	check := func(t *testing.T, frame LiveEventFrame) {
+		t.Helper()
+		var event struct {
+			IssueKey string `json:"issue_key"`
+			Payload  struct {
+				Child     string   `json:"child_key"`
+				Ancestors []string `json:"ancestors"`
+			} `json:"payload"`
+		}
+		if err := json.Unmarshal(frame.Event, &event); err != nil {
+			t.Fatal(err)
+		}
+		if event.IssueKey != parent || event.Payload.Child != child || len(event.Payload.Ancestors) != 1 ||
+			event.Payload.Ancestors[0] != root || strings.Contains(string(frame.Event), middle) {
+			t.Fatalf("removal must name parent %s, child %s and only ancestor %s: %s", parent, child, root, frame.Event)
+		}
+	}
+	t.Run("replay", func(t *testing.T) {
+		server := httptest.NewServer(rig.handler)
+		testcleanup.Add(t, server.Close)
+		header := rig.caller.presenting(t, http.MethodGet, "/ws/live", scopedToken, nil).Header
+		client := openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/live?web_build=private-read-test", header).
+			servedBy(rig.database).read()
+		if start := subscribeEventsStart(t, client, "events", &after); !start.ReplayComplete {
+			t.Fatalf("resume skipped the removal: %+v", start)
+		}
+		frame, _ := eventOfType(t, client, "events", "child.removed")
+		check(t, frame)
+	})
+	t.Run("reread", func(t *testing.T) {
+		delivery := socketEventDelivery{
+			server: rig.served,
+			ctx:    withHeldViewer(t.Context(), model.Viewer{Sees: []string{brokerTestProject}}),
+		}
+		if err := delivery.rereadDiscarded(after, frames); err != nil {
+			t.Fatal(err)
+		}
+		check(t, frames[0].wire)
+	})
 }
 
 func TestLiveProjectionReadsGrantsBeforeALowerEventIDArrives(t *testing.T) {
