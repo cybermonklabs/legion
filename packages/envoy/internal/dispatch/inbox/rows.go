@@ -61,6 +61,8 @@ type Request struct {
 	// CountsOnly answers the counts alone, by two statements that build no entry and answer no
 	// total; otherwise the read answers every entry the request keeps and their total.
 	CountsOnly bool
+	// HidesRows is a reader who may not see every issue (refs.ReadPastHiddenParents).
+	HidesRows bool
 	// Trees reads the stored display trees of the page's texts.
 	Trees bool
 	// RewriteBound is how long an ask's rewrite reads as running (package api's

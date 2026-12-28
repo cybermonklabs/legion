@@ -283,7 +283,7 @@ func replaceVersionRefs(ctx context.Context, tx pgx.Tx, artifactID string, versi
 			}
 		}
 	}
-	changes, err = refs.CountedChanges(ctx, tx, counted)
+	changes, err = countVersionChanges(ctx, tx, artifactID, counted)
 	if err != nil {
 		return model.ReferenceChanges{}, nil, err
 	}
@@ -297,6 +297,20 @@ func replaceVersionRefs(ctx context.Context, tx pgx.Tx, artifactID string, versi
 		}
 		return nil
 	})
+}
+
+func countVersionChanges(ctx context.Context, q store.Queryer, artifactID string, targets []refs.Target) (model.ReferenceChanges, error) {
+	address, pending := pendingArtifact(ctx, artifactID)
+	if !pending || !ledgerFrom(ctx).PendingIssue(address.IssueKey) {
+		return refs.CountedChanges(ctx, q, targets)
+	}
+	var changes model.ReferenceChanges
+	err := store.AsOwnerIn(ctx, q, store.OwnerRecordsIssueWrites, func(q store.Queryer) error {
+		var err error
+		changes, err = refs.CountedChanges(ctx, q, targets)
+		return err
+	})
+	return changes, err
 }
 
 func fleetOwesExcerptsByRow(ctx context.Context, db store.Queryer) (bool, error) {
