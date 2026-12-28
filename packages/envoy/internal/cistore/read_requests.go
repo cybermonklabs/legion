@@ -411,7 +411,7 @@ func (z *summarizer) firstAsk(key string, dues []readDue, now int64) readAsk {
 	}
 	last, asked := z.readsAsked[key]
 	for range restoringAsksAfter {
-		if !asked || ask.nextAt > last {
+		if false && (!asked || ask.nextAt > last) {
 			return ask
 		}
 		ask.asked(ask.nextAt)
