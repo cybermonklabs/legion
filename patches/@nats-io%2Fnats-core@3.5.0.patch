@@ -29,7 +29,7 @@ index beca4d7..5bbdfff 100644
 -    return Object.assign(reason, {
 -        errors: failed.filter((f) => f.error !== reason),
 +    // The last address's failure is the dial's, whichever address was reached: the callers in
-+    // packages/envoy-client dial again, or count a refused token, by that one error.
++    // packages/envoy-client dial again by that one error.
 +    return Object.assign(lastErr, {
 +        errors: failed.filter((f) => f.error !== lastErr),
      });
@@ -294,7 +294,7 @@ index 347278e..2e848b3 100644
 -    return Object.assign(reason, {
 -        errors: failed.filter((f) => f.error !== reason),
 +    // The last address's failure is the dial's, whichever address was reached: the callers in
-+    // packages/envoy-client dial again, or count a refused token, by that one error.
++    // packages/envoy-client dial again by that one error.
 +    return Object.assign(lastErr, {
 +        errors: failed.filter((f) => f.error !== lastErr),
      });
