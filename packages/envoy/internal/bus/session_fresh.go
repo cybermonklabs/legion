@@ -83,6 +83,8 @@ func newFreshSessions(s *SessionConsumers) *freshSessions {
 		Metadata:    naming.Metadata,
 		CheckKey:    naming.CheckKey,
 		CreateBound: storedMessageWait,
+		Found:       stepFound,
+		FoundNone:   func(ctx context.Context) { takeStep(ctx, SessionConsumerStep{Kind: ConsumerMissing}) },
 		Adopt: func(ctx context.Context, sessionID string, info *jetstream.ConsumerInfo) error {
 			return s.client.ConsumerAdoptable(ctx, info.Name, s.freshConfig(info.Name, sessionID, info.Config.OptStartSeq, nil))
 		},
@@ -215,7 +217,13 @@ func (s *SessionConsumers) freshCreate(sessionID string, filters []string, resul
 			startSeq = bound.firstStart()
 		}
 		config := s.freshConfig(name, sessionID, startSeq, filters)
+		planned := SessionConsumerStart{Created: true, Name: name, StartSeq: startSeq, Gap: startSeq < bound.firstSeq, Clamped: clamped, StreamID: bound.id, AckFloor: startSeq - 1,
+			LastSeq: bound.lastSeq}
+		sent := &SentCreate{Plan: planned}
+		takeStep(ctx, SessionConsumerStep{Kind: ConsumerCreateSent, Create: sent})
+		sent.Sends()
 		info, err := s.createUnlessFaulted(ctx, name, config)
+		sent.Answers(info, err)
 		if errors.Is(err, ErrConsumerLimitReached) {
 			return nil, fmt.Errorf("%w: %w", consumernames.ErrConsumerLimit, err)
 		}
@@ -239,8 +247,8 @@ func (s *SessionConsumers) freshCreate(sessionID string, filters []string, resul
 				slog.String("stream_id", bound.id),
 				slog.Uint64("consumer_start", startSeq))
 		}
-		*result = SessionConsumerStart{Created: true, Name: name, StartSeq: startSeq, Gap: startSeq < bound.firstSeq, Clamped: clamped, StreamID: bound.id, AckFloor: startSeq - 1,
-			LastSeq: bound.lastSeq, CreatedAt: info.Created}
+		planned.CreatedAt = info.Created
+		*result = planned
 		return info, nil
 	}
 }
@@ -389,7 +397,10 @@ func (s *SessionConsumers) freshInfo(ctx context.Context, sessionID string) (*je
 // (SessionConsumerStart.PriorDelivered), and reports Redeliver where that predecessor had delivered
 // messages awaiting an acknowledgement, which the replacement delivers again. A current Step 0
 // published for an open operation is the fixed mode's create at the start a failed restart left
-// pending: no prior consumer and no Redeliver.
+// pending: no prior consumer and no Redeliver. Either is answered only once the stream is read as
+// the one its start names, and is an UnconfirmedCreateError otherwise. A candidate the server
+// already held names no stream, so the restart that adopts it is always one, whether or not it
+// could give the consumer its filter, and the next restart keeps the consumer.
 func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID string, subjects []string, dropRequests bool) (SessionConsumerStart, error) {
 	filters, err := freshTarget(sessionID, subjects)
 	if err != nil {
@@ -409,7 +420,7 @@ func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID st
 			return SessionConsumerStart{}, fmt.Errorf("%w: session %s", ErrSessionConsumerNotFound, sessionID)
 		}
 		if sel.Created {
-			return s.published(ctx, sel, result, filters)
+			return s.publishedOnItsStream(ctx, sel, result, filters, nil)
 		}
 		name, info := sel.Record.Current, sel.Info
 		if mayKeepAtFloor(info, dropRequests) {
@@ -427,7 +438,14 @@ func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID st
 		if err != nil {
 			return SessionConsumerStart{}, err
 		}
-		replaced, err := s.fresh.names.Replace(ctx, sel, startSeq, create)
+		begun := false
+		replaced, err := s.fresh.names.Replace(ctx, sel, startSeq, func(ctx context.Context, name string, start consumernames.Start) (*jetstream.ConsumerInfo, error) {
+			if !begun {
+				begun = true
+				stepReplaced(ctx, info)
+			}
+			return create(ctx, name, start)
+		})
 		if errors.Is(err, consumernames.ErrConflict) {
 			if conflicts++; conflicts <= consumernames.MaxConflicts {
 				continue
@@ -437,13 +455,16 @@ func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID st
 			return SessionConsumerStart{}, err
 		}
 		s.reportNarrowed(sessionID, passedOver)
-		start, err := s.published(ctx, replaced, result, filters)
-		if err != nil {
-			return start, err
-		}
-		start.Redeliver = info.NumAckPending > 0
-		return start.withPrior(info), nil
+		return s.publishedOnItsStream(ctx, replaced, result, filters, info)
 	}
+}
+
+func (s *SessionConsumers) publishedOnItsStream(ctx context.Context, sel consumernames.Selection, result SessionConsumerStart, filters []string, prior *jetstream.ConsumerInfo) (SessionConsumerStart, error) {
+	start, err := s.published(ctx, sel, result, filters)
+	if err != nil {
+		return SessionConsumerStart{}, unconfirmedCreate(start, prior, err)
+	}
+	return s.confirmCreated(ctx, start, prior)
 }
 
 func (s *SessionConsumers) freshKeepListed(ctx context.Context, sessionID string, subjects []string, info *jetstream.ConsumerInfo) (SessionConsumerStart, bool, error) {

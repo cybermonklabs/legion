@@ -72,6 +72,8 @@ func openVolumeWindow(listeners ...*listenertest.Listener) volumeWindow {
 	return w
 }
 
+const serverAnsweredLate = "WARN envoy nats stream request unanswered; sending it again"
+
 func (w volumeWindow) close(t *testing.T) map[string]int {
 	t.Helper()
 	counts := map[string]int{}
@@ -133,7 +135,10 @@ func compareVolume(t *testing.T, row string, main, head map[string]int) {
 			}
 		}
 	}) {
-		if head[name] != main[name] {
+		switch {
+		case name == serverAnsweredLate:
+			t.Logf("%s: not compared, since either build writes it where the NATS server answers late: message %q: head=%d main=%d", row, name, head[name], main[name])
+		case head[name] != main[name]:
 			t.Errorf("%s: message %q: head=%d main=%d", row, name, head[name], main[name])
 		}
 	}

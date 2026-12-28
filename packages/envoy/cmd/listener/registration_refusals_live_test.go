@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -29,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/refusal"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -40,62 +43,65 @@ import (
 type refusalGroup struct {
 	name   string
 	chain  bool
-	causes []registrationRefusal
+	causes []refusal.Cause
 	run    func(t *testing.T, binary string, rows *refusalRows)
 }
 
 // Every cause of the docs list is refused once under its own label: the process rows run on
 // listener processes of this head's build and each fault-only cause on the listener's handler
-// chain in this process. A cause the code names with no row fails, as does a row made by a
-// mechanism its fault-only mark does not name. After each row the listener's
-// /metrics has grown, under each cause, by exactly the refusals the row counted from the answers
-// it read, and under other by nothing.
+// chain in this process, each behind the wrapper of the route's writer that v1API mounts outermost
+// (registrationRefusals.countUncaused), which counts under other an error answer written before
+// its cause is counted. A cause the code names with no row fails, as does a row made by a
+// mechanism its fault-only mark does not name. After each row the listener's /metrics has grown,
+// under each cause, by exactly the refusals the row counted from the answers it read, and under
+// other by nothing.
 func TestEachRegistrationRefusalCountsItsCause(t *testing.T) {
 	t.Parallel()
 	groups := []refusalGroup{
-		{name: "a listener whose NATS refuses", causes: []registrationRefusal{refusedNotReady}, run: notReadyRefusals},
-		{name: "an open listener and an edge listener beside it", causes: []registrationRefusal{
-			refusedHostNotAllowed, refusedContentTypeNotJSON, refusedMethod, refusedBodyTooLarge, refusedInvalidJSON,
-			refusedSessionIDMissing, refusedSessionIDReserved, refusedPort, refusedNotRequested, refusedInvalidSessionID,
-			refusedCallerAddressMissing, refusedProxiedWithoutBrokerToken, refusedEdgeCredential, refusedTokenNotAdmitted, refusedTopicNotInProject,
-			refusedRepositoryNotInProject, refusedRepositoriesUnknown, refusedEdgeReleaseFailed,
+		{name: "a listener whose NATS refuses", causes: []refusal.Cause{refusal.NotReady}, run: notReadyRefusals},
+		{name: "an open listener and an edge listener beside it", causes: []refusal.Cause{
+			refusal.HostNotAllowed, refusal.ContentTypeNotJSON, refusal.Method, refusal.BodyTooLarge, refusal.InvalidJSON,
+			refusal.SessionIDMissing, refusal.SessionIDReserved, refusal.Port, refusal.NotRequested, refusal.InvalidSessionID,
+			refusal.CallerAddressMissing, refusal.ProxiedWithoutBrokerToken, refusal.EdgeCredential, refusal.TokenNotAdmitted, refusal.TopicNotInProject,
+			refusal.RepositoryNotInProject, refusal.RepositoriesUnknown, refusal.EdgeReleaseFailed,
 		}, run: openAndEdgeRefusals},
-		{name: "a listener under the stub broker", causes: []registrationRefusal{
-			refusedTokenNotActive, refusedTokenRefused, refusedMembershipHeld, refusedMembershipLapsed, refusedDelegationOnly,
-			refusedSessionNotBound, refusedBrokerUnreachable, refusedTokenCheckFailed, refusedKnownRecordUnreadable,
-			refusedRateLimited,
+		{name: "a listener under the stub broker", causes: []refusal.Cause{
+			refusal.TokenNotActive, refusal.TokenRefused, refusal.MembershipHeld, refusal.MembershipLapsed, refusal.DelegationOnly,
+			refusal.SessionNotBound, refusal.BrokerUnreachable, refusal.RegistrationContinuity, refusal.TokenCheckFailed, refusal.KnownRecordUnreadable,
+			refusal.RateLimited,
 		}, run: brokerRefusals},
-		{name: "a listener taking an issuer's identity tokens", causes: []registrationRefusal{
-			refusedUnauthorized, refusedIdentityIssuerUnavailable, refusedIdentityToken,
+		{name: "a listener taking an issuer's identity tokens", causes: []refusal.Cause{
+			refusal.Unauthorized, refusal.IdentityIssuerUnavailable, refusal.IdentityToken,
 		}, run: identityRefusals},
-		{name: "a listener whose only credential is a broker token it requires", causes: []registrationRefusal{refusedBrokerTokenRequired}, run: brokerRequiredRefusals},
-		{name: "a listener whose grant manages no session consumer", causes: []registrationRefusal{refusedNoGrant}, run: grantRefusals},
-		{name: "a listener on a server with a small max payload", causes: []registrationRefusal{refusedTooLarge}, run: payloadRefusals},
-		{name: "the listener's handler chain", chain: true, causes: []registrationRefusal{
-			refusedTokensOpening, refusedConsumerError, refusedRegistryUnavailable, refusedStoreUnavailable,
-			refusedInterestPlanConflict, refusedAnswerUnrecorded, refusedAnswerStoreError, refusedConsumerLimit,
-			refusedEdgeBusUnavailable, refusedPrivateProjectsUnknown, refusedRegistrationRepairFailed,
+		{name: "a listener whose only credential is a broker token it requires", causes: []refusal.Cause{refusal.BrokerTokenRequired}, run: brokerRequiredRefusals},
+		{name: "a listener whose grant manages no session consumer", causes: []refusal.Cause{refusal.NoGrant}, run: grantRefusals},
+		{name: "a listener on a server with a small max payload", causes: []refusal.Cause{refusal.TooLarge}, run: payloadRefusals},
+		{name: "the listener's handler chain", chain: true, causes: []refusal.Cause{
+			refusal.TokensOpening, refusal.ConsumerError, refusal.RegistryUnavailable, refusal.StoreUnavailable,
+			refusal.InterestPlanConflict, refusal.AnswerUnrecorded, refusal.AnswerStoreError, refusal.ConsumerLimit,
+			refusal.EdgeBusUnavailable, refusal.PrivateProjectsUnknown, refusal.RegistrationRepairFailed,
 		}, run: chainRefusals},
 	}
-	rowOf := map[registrationRefusal]string{}
+	rowOf := map[refusal.Cause]string{}
 	for _, group := range groups {
 		for _, cause := range group.causes {
 			if earlier, twice := rowOf[cause]; twice {
 				t.Errorf("cause %s has a row on %q and on %q", cause, earlier, group.name)
 			}
 			rowOf[cause] = group.name
-			if cause.faultOnly() != group.chain {
-				t.Errorf("cause %s is made on %q, but its fault-only mark is %t: a fault-only cause is made on the handler chain and every other on a process", cause, group.name, cause.faultOnly())
+			if cause.FaultOnly() != group.chain {
+				t.Errorf("cause %s is made on %q, but its fault-only mark is %t: a fault-only cause is made on the handler chain and every other on a process", cause, group.name, cause.FaultOnly())
 			}
 		}
 	}
-	for _, cause := range registrationRefusalCauses {
+	causes := refusal.Causes()
+	for _, cause := range causes {
 		if _, made := rowOf[cause]; !made {
 			t.Errorf("cause %s has no row", cause)
 		}
 	}
 	for cause, group := range rowOf {
-		if !slices.Contains(registrationRefusalCauses, cause) {
+		if !slices.Contains(causes, cause) {
 			t.Errorf("the row of %s on %q makes a cause the code does not name", cause, group)
 		}
 	}
@@ -115,23 +121,59 @@ func TestEachRegistrationRefusalCountsItsCause(t *testing.T) {
 	}
 }
 
+func TestAnUnfinishedChunkedRegistrationGets413BeforeTheUploadEnds(t *testing.T) {
+	t.Parallel()
+	binary := listenertest.Binary(t, listenertest.Build{})
+	listener := listenertest.Start(t, listenertest.Options{Binary: binary, NATSURL: testnats.URL(t), MachineID: "refusals-unfinished-chunked"})
+	open := &listenerProcess{Process: listener.Process, port: listener.Port}
+	open.waitHealthy(t)
+	rows := &refusalRows{}
+	rows.on(t, processMetrics(open.port))
+	rows.row(t, refusal.BodyTooLarge, func(t *testing.T) map[refusal.Cause]int {
+		conn := dialLive(t, "127.0.0.1:"+strconv.Itoa(open.port))
+		if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		body := consumerRegistration("ses_unfinished_chunked", "epoch-1")
+		body += strings.Repeat(" ", v1BodyLimit+1-len(body))
+		if _, err := fmt.Fprintf(conn, "POST %s HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n%x\r\n%s\r\n", subscribeRoute, len(body), body); err != nil {
+			t.Fatalf("send the unfinished chunked registration: %v", err)
+		}
+		response, err := http.ReadResponse(bufio.NewReader(conn), &http.Request{Method: http.MethodPost})
+		if err != nil {
+			t.Fatalf("want HTTP/1.1 413 before the unfinished upload resumes or the server's 10s body-read deadline expires: %v", err)
+		}
+		defer response.Body.Close()
+		answer, err := io.ReadAll(response.Body)
+		if err != nil {
+			t.Fatalf("read the early registration refusal: %v", err)
+		}
+		requireAnswer(t, "an unfinished chunked registration", response.StatusCode, string(answer), http.StatusRequestEntityTooLarge, apiBodyTooLarge)
+		return oneRefusal(refusal.BodyTooLarge)
+	})
+}
+
 type refusalRows struct {
 	read func(t *testing.T) string
-	done []registrationRefusal
+	done []refusal.Cause
 }
 
 func (rows *refusalRows) on(t *testing.T, read func(t *testing.T) string) {
 	t.Helper()
 	rows.read = read
 	start := refusalCounts(t, read(t))
-	for _, cause := range slices.Concat(registrationRefusalCauses, []registrationRefusal{metrics.Other}) {
+	labels := []string{metrics.Other}
+	for _, cause := range refusal.Causes() {
+		labels = append(labels, cause.String())
+	}
+	for _, cause := range labels {
 		if count, served := start[cause]; !served || count != 0 {
 			t.Fatalf("the listener's /metrics serves %s{cause=%q} as %d (served %t) before any row, want every cause at 0 from its start", registrationsRefusedMetric, cause, count, served)
 		}
 	}
 }
 
-func (rows *refusalRows) row(t *testing.T, cause registrationRefusal, refuse func(t *testing.T) map[registrationRefusal]int) {
+func (rows *refusalRows) row(t *testing.T, cause refusal.Cause, refuse func(t *testing.T) map[refusal.Cause]int) {
 	t.Helper()
 	before := refusalCounts(t, rows.read(t))
 	made := refuse(t)
@@ -139,32 +181,36 @@ func (rows *refusalRows) row(t *testing.T, cause registrationRefusal, refuse fun
 	if made[cause] < 1 {
 		t.Fatalf("the row of %s made no refusal of its cause: %v", cause, made)
 	}
+	want := map[string]int64{}
+	for madeCause, count := range made {
+		want[madeCause.String()] = int64(count)
+	}
 	for counted, count := range after {
-		if grew, want := count-before[counted], int64(made[counted]); grew != want {
+		if grew, want := count-before[counted], want[counted]; grew != want {
 			t.Errorf("over the row of %s, %s{cause=%q} grew by %d, want %d: the row made %v", cause, registrationsRefusedMetric, counted, grew, want, made)
 		}
 	}
 	for madeCause := range made {
-		if _, served := after[madeCause]; !served {
+		if _, served := after[madeCause.String()]; !served {
 			t.Errorf("the listener's /metrics serves no %s{cause=%q} after the row of %s", registrationsRefusedMetric, madeCause, cause)
 		}
 	}
 	rows.done = append(rows.done, cause)
 }
 
-func oneRefusal(cause registrationRefusal) map[registrationRefusal]int {
-	return map[registrationRefusal]int{cause: 1}
+func oneRefusal(cause refusal.Cause) map[refusal.Cause]int {
+	return map[refusal.Cause]int{cause: 1}
 }
 
-func refusalCounts(t *testing.T, text string) map[registrationRefusal]int64 {
+func refusalCounts(t *testing.T, text string) map[string]int64 {
 	t.Helper()
-	counts := map[registrationRefusal]int64{}
+	counts := map[string]int64{}
 	for labels, value := range seriesOf(t, text, registrationsRefusedMetric) {
 		cause, ok := strings.CutPrefix(labels, `cause="`)
 		if !ok || !strings.HasSuffix(cause, `"`) {
 			t.Fatalf("%s carries the labels {%s}, want the cause label alone", registrationsRefusedMetric, labels)
 		}
-		counts[registrationRefusal(strings.TrimSuffix(cause, `"`))] = int64(value)
+		counts[strings.TrimSuffix(cause, `"`)] = int64(value)
 	}
 	return counts
 }
@@ -321,10 +367,10 @@ func notReadyRefusals(t *testing.T, binary string, rows *refusalRows) {
 	started := listenertest.Start(t, listenertest.Options{Binary: binary, NATSURL: "nats://" + testport.Refused(t), MachineID: "refusals-not-ready", Token: listenerTestToken, Unprovisioned: true})
 	listeningAddr(t, started.Process)
 	rows.on(t, processMetrics(started.Port))
-	rows.row(t, refusedNotReady, func(t *testing.T) map[registrationRefusal]int {
+	rows.row(t, refusal.NotReady, func(t *testing.T) map[refusal.Cause]int {
 		status, body := postRegistration(t, listenerOrigin(started.Port), http.MethodPost, consumerRegistration("ses_refused_not_ready", "epoch-1"), bearer(listenerTestToken))
 		requireAnswer(t, "a registration before /v1 opens", status, body, http.StatusServiceUnavailable, "service starting")
-		return oneRefusal(refusedNotReady)
+		return oneRefusal(refusal.NotReady)
 	})
 }
 
@@ -335,59 +381,59 @@ func openAndEdgeRefusals(t *testing.T, binary string, rows *refusalRows) {
 	open.waitHealthy(t)
 	origin := listenerOrigin(open.port)
 	rows.on(t, processMetrics(open.port))
-	rows.row(t, refusedHostNotAllowed, func(t *testing.T) map[registrationRefusal]int {
+	rows.row(t, refusal.HostNotAllowed, func(t *testing.T) map[refusal.Cause]int {
 		status, body := postRegistration(t, origin, http.MethodPost, consumerRegistration("ses_refused_host", "epoch-1"), func(r *http.Request) { r.Host = "refusals.example" })
 		requireAnswer(t, "a registration for a host the open listener does not serve", status, body, http.StatusMisdirectedRequest, "is not a host this listener serves")
-		return oneRefusal(refusedHostNotAllowed)
+		return oneRefusal(refusal.HostNotAllowed)
 	})
-	rows.row(t, refusedContentTypeNotJSON, func(t *testing.T) map[registrationRefusal]int {
+	rows.row(t, refusal.ContentTypeNotJSON, func(t *testing.T) map[refusal.Cause]int {
 		status, body := postRegistration(t, origin, http.MethodPost, consumerRegistration("ses_refused_type", "epoch-1"), func(r *http.Request) { r.Header.Set("Content-Type", "text/plain") })
 		requireAnswer(t, "a text/plain registration", status, body, http.StatusUnsupportedMediaType, "Content-Type must be application/json")
-		return oneRefusal(refusedContentTypeNotJSON)
+		return oneRefusal(refusal.ContentTypeNotJSON)
 	})
-	rows.row(t, refusedMethod, func(t *testing.T) map[registrationRefusal]int {
+	rows.row(t, refusal.Method, func(t *testing.T) map[refusal.Cause]int {
 		status, body := postRegistration(t, origin, http.MethodGet, "")
 		requireAnswer(t, "GET of the registration route", status, body, http.StatusMethodNotAllowed, "method not allowed")
-		return oneRefusal(refusedMethod)
+		return oneRefusal(refusal.Method)
 	})
-	rows.row(t, refusedBodyTooLarge, func(t *testing.T) map[registrationRefusal]int {
+	rows.row(t, refusal.BodyTooLarge, func(t *testing.T) map[refusal.Cause]int {
 		conn := dialLive(t, "127.0.0.1:"+strconv.Itoa(open.port))
 		if _, err := fmt.Fprintf(conn, "POST %s HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n", subscribeRoute, apiBodyLimit+1); err != nil {
 			t.Fatal(err)
 		}
 		status, body := readProxyTestResponse(t, conn)
 		requireAnswer(t, "a registration past the body limit", status, body, http.StatusRequestEntityTooLarge, apiBodyTooLarge)
-		return oneRefusal(refusedBodyTooLarge)
+		return oneRefusal(refusal.BodyTooLarge)
 	})
-	rows.row(t, refusedInvalidJSON, func(t *testing.T) map[registrationRefusal]int {
+	rows.row(t, refusal.InvalidJSON, func(t *testing.T) map[refusal.Cause]int {
 		status, body := postRegistration(t, origin, http.MethodPost, "not json")
 		requireAnswer(t, "a registration that is no JSON", status, body, http.StatusBadRequest, "invalid json")
-		return oneRefusal(refusedInvalidJSON)
+		return oneRefusal(refusal.InvalidJSON)
 	})
-	rows.row(t, refusedSessionIDMissing, func(t *testing.T) map[registrationRefusal]int {
+	rows.row(t, refusal.SessionIDMissing, func(t *testing.T) map[refusal.Cause]int {
 		status, body := postRegistration(t, origin, http.MethodPost, "{}")
 		requireAnswer(t, "a registration naming no session", status, body, http.StatusBadRequest, "session_id is required")
-		return oneRefusal(refusedSessionIDMissing)
+		return oneRefusal(refusal.SessionIDMissing)
 	})
-	rows.row(t, refusedSessionIDReserved, func(t *testing.T) map[registrationRefusal]int {
+	rows.row(t, refusal.SessionIDReserved, func(t *testing.T) map[refusal.Cause]int {
 		status, body := postRegistration(t, origin, http.MethodPost, `{"session_id":"`+contracts.TaskSubagentPrefix+`refused"}`)
 		requireAnswer(t, "a registration of a task subagent's address", status, body, http.StatusBadRequest, "reserved task subagent prefix")
-		return oneRefusal(refusedSessionIDReserved)
+		return oneRefusal(refusal.SessionIDReserved)
 	})
-	rows.row(t, refusedPort, func(t *testing.T) map[registrationRefusal]int {
+	rows.row(t, refusal.Port, func(t *testing.T) map[refusal.Cause]int {
 		status, body := postRegistration(t, origin, http.MethodPost, `{"session_id":"ses_refused_port","port":1}`)
 		requireAnswer(t, "a registration naming a port", status, body, http.StatusBadRequest, "port is not supported")
-		return oneRefusal(refusedPort)
+		return oneRefusal(refusal.Port)
 	})
-	rows.row(t, refusedNotRequested, func(t *testing.T) map[registrationRefusal]int {
+	rows.row(t, refusal.NotRequested, func(t *testing.T) map[refusal.Cause]int {
 		status, body := postRegistration(t, origin, http.MethodPost, `{"session_id":"ses_refused_unasked","self_subscribed":true,"topics":[]}`)
 		requireAnswer(t, "a registration asking for no consumer", status, body, http.StatusConflict, `"reason":"not_requested"`)
-		return oneRefusal(refusedNotRequested)
+		return oneRefusal(refusal.NotRequested)
 	})
-	rows.row(t, refusedInvalidSessionID, func(t *testing.T) map[registrationRefusal]int {
+	rows.row(t, refusal.InvalidSessionID, func(t *testing.T) map[refusal.Cause]int {
 		status, body := postRegistration(t, origin, http.MethodPost, consumerRegistration("ses.refused.dotted", "epoch-1"))
 		requireAnswer(t, "a registration of a dotted session id", status, body, http.StatusConflict, `"reason":"invalid_session_id"`)
-		return oneRefusal(refusedInvalidSessionID)
+		return oneRefusal(refusal.InvalidSessionID)
 	})
 
 	const releasing, infraRole = "ses_refused_release", "legion-infra-infra-6-reviewer"
@@ -422,7 +468,7 @@ func openAndEdgeRefusals(t *testing.T, binary string, rows *refusalRows) {
 	proxyAddr, _ := soleRecord(t, edge.Output.Lines(`"msg":"envoy-listener PROXY listening"`))["addr"].(string)
 	edgeOrigin := listenerOrigin(edge.port)
 	rows.on(t, processMetrics(edge.port))
-	rows.row(t, refusedCallerAddressMissing, func(t *testing.T) map[registrationRefusal]int {
+	rows.row(t, refusal.CallerAddressMissing, func(t *testing.T) map[refusal.Cause]int {
 		conn := dialLive(t, proxyAddr)
 		body := consumerRegistration("ses_refused_unforwarded", "epoch-1")
 		if _, err := fmt.Fprintf(conn, "PROXY TCP4 35.191.0.10 203.0.113.10 40100 9020\r\nPOST %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s",
@@ -431,9 +477,9 @@ func openAndEdgeRefusals(t *testing.T, binary string, rows *refusalRows) {
 		}
 		status, answer := readProxyTestResponse(t, conn)
 		requireAnswer(t, "a registration from Google's proxies forwarding no caller", status, answer, http.StatusBadRequest, forwardedForHeader)
-		return oneRefusal(refusedCallerAddressMissing)
+		return oneRefusal(refusal.CallerAddressMissing)
 	})
-	rows.row(t, refusedProxiedWithoutBrokerToken, func(t *testing.T) map[registrationRefusal]int {
+	rows.row(t, refusal.ProxiedWithoutBrokerToken, func(t *testing.T) map[refusal.Cause]int {
 		conn := dialLive(t, proxyAddr)
 		body := consumerRegistration("ses_refused_proxied", "epoch-1")
 		if _, err := fmt.Fprintf(conn, "PROXY TCP4 10.129.0.7 203.0.113.10 40101 9020\r\nPOST %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n%s: %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s",
@@ -442,45 +488,45 @@ func openAndEdgeRefusals(t *testing.T, binary string, rows *refusalRows) {
 		}
 		status, answer := readProxyTestResponse(t, conn)
 		requireAnswer(t, "a registration through a trusted proxy with no broker token", status, answer, http.StatusUnauthorized, trustedProxyRangesEnvVar)
-		return oneRefusal(refusedProxiedWithoutBrokerToken)
+		return oneRefusal(refusal.ProxiedWithoutBrokerToken)
 	})
-	rows.row(t, refusedEdgeCredential, func(t *testing.T) map[registrationRefusal]int {
+	rows.row(t, refusal.EdgeCredential, func(t *testing.T) map[refusal.Cause]int {
 		status, body := postRegistration(t, edgeOrigin, http.MethodPost, consumerRegistration("ses_refused_bearer", "epoch-1"), bearer(listenerTestToken))
 		requireAnswer(t, "a registration at the edge on a bearer", status, body, http.StatusUnauthorized, "unauthorized")
-		return oneRefusal(refusedEdgeCredential)
+		return oneRefusal(refusal.EdgeCredential)
 	})
-	rows.row(t, refusedTokenNotAdmitted, func(t *testing.T) map[registrationRefusal]int {
+	rows.row(t, refusal.TokenNotAdmitted, func(t *testing.T) map[refusal.Cause]int {
 		const sessionID = "ses_refused_other_project"
 		status, body := postRegistration(t, edgeOrigin, http.MethodPost, consumerRegistration(sessionID, "epoch-1"), dpop(t, caller, edgeOrigin, token(sessionID, "OTHER")))
 		requireAnswer(t, "a registration at the edge on a token of another project", status, body, http.StatusForbidden, `"reason":"token_not_admitted"`)
-		return oneRefusal(refusedTokenNotAdmitted)
+		return oneRefusal(refusal.TokenNotAdmitted)
 	})
-	rows.row(t, refusedTopicNotInProject, func(t *testing.T) map[registrationRefusal]int {
+	rows.row(t, refusal.TopicNotInProject, func(t *testing.T) map[refusal.Cause]int {
 		const sessionID = "ses_refused_topic"
 		status, body := postRegistration(t, edgeOrigin, http.MethodPost, consumerRegistration(sessionID, "epoch-1", contracts.LegacyAgentSubject("ses_of_someone_else")),
 			dpop(t, caller, edgeOrigin, token(sessionID, edgeProject)))
 		requireAnswer(t, "a registration at the edge of another session's agent subject", status, body, http.StatusForbidden, `"reason":"topic_not_in_project"`)
-		return oneRefusal(refusedTopicNotInProject)
+		return oneRefusal(refusal.TopicNotInProject)
 	})
 	gadgets := contracts.GithubRepositoryPrefix("acme", "gadgets") + ".>"
-	rows.row(t, refusedRepositoryNotInProject, func(t *testing.T) map[registrationRefusal]int {
+	rows.row(t, refusal.RepositoryNotInProject, func(t *testing.T) map[refusal.Cause]int {
 		const sessionID = "ses_refused_repository"
 		status, body := postRegistration(t, edgeOrigin, http.MethodPost, consumerRegistration(sessionID, "epoch-1", gadgets), dpop(t, caller, edgeOrigin, token(sessionID, edgeProject)))
 		requireAnswer(t, "a registration at the edge of a repository the broker does not name", status, body, http.StatusForbidden, `"reason":"repository_not_in_project"`)
-		return oneRefusal(refusedRepositoryNotInProject)
+		return oneRefusal(refusal.RepositoryNotInProject)
 	})
-	rows.row(t, refusedRepositoriesUnknown, func(t *testing.T) map[registrationRefusal]int {
+	rows.row(t, refusal.RepositoriesUnknown, func(t *testing.T) map[refusal.Cause]int {
 		const sessionID = "ses_refused_repositories_unread"
 		broker.RefusesRepositories(http.StatusServiceUnavailable, "REPOSITORIES_UNKNOWN")
 		defer broker.RefusesRepositories(0, "")
 		status, body := postRegistration(t, edgeOrigin, http.MethodPost, consumerRegistration(sessionID, "epoch-1", gadgets), dpop(t, caller, edgeOrigin, token(sessionID, edgeProject)))
 		requireAnswer(t, "a registration at the edge while the broker cannot read the repositories", status, body, http.StatusServiceUnavailable, `"reason":"repositories_unknown"`)
-		return oneRefusal(refusedRepositoriesUnknown)
+		return oneRefusal(refusal.RepositoriesUnknown)
 	})
-	rows.row(t, refusedEdgeReleaseFailed, func(t *testing.T) map[registrationRefusal]int {
+	rows.row(t, refusal.EdgeReleaseFailed, func(t *testing.T) map[refusal.Cause]int {
 		status, body := postRegistration(t, edgeOrigin, http.MethodPost, consumerRegistration(releasing, "epoch-1"), dpop(t, caller, edgeOrigin, token(releasing, edgeProject)))
 		requireAnswer(t, "a registration at the edge whose role release meets an unreadable claim", status, body, http.StatusServiceUnavailable, edgeReleaseFailedPrefix)
-		return oneRefusal(refusedEdgeReleaseFailed)
+		return oneRefusal(refusal.EdgeReleaseFailed)
 	})
 }
 
@@ -518,55 +564,70 @@ func brokerRefusals(t *testing.T, binary string, rows *refusalRows) {
 		return postRegistration(t, origin, http.MethodPost, consumerRegistration(sessionID, "epoch-1"), edits...)
 	}
 	rows.on(t, processMetrics(listener.port))
-	rows.row(t, refusedTokenNotActive, func(t *testing.T) map[registrationRefusal]int {
+	rows.row(t, refusal.TokenNotActive, func(t *testing.T) map[refusal.Cause]int {
 		status, body := registerOn(t, "ses_refused_unknown_token", dpop(t, caller, listenerBrokerOrigin, "access-token-the-broker-never-issued"))
 		requireAnswer(t, "a registration on a token the broker was never told of", status, body, http.StatusUnauthorized, oauthwire.TokenNotActiveCode)
-		return oneRefusal(refusedTokenNotActive)
+		return oneRefusal(refusal.TokenNotActive)
 	})
-	rows.row(t, refusedTokenRefused, func(t *testing.T) map[registrationRefusal]int {
+	rows.row(t, refusal.TokenRefused, func(t *testing.T) map[refusal.Cause]int {
 		const sessionID = "ses_refused_proof"
 		status, body := registerOn(t, sessionID, dpop(t, ciphertokentest.NewCaller(t), listenerBrokerOrigin, live(sessionID, nil)))
 		requireAnswer(t, "a registration whose proof another key signed", status, body, http.StatusUnauthorized, "unauthorized")
-		return oneRefusal(refusedTokenRefused)
+		return oneRefusal(refusal.TokenRefused)
 	})
-	rows.row(t, refusedMembershipHeld, func(t *testing.T) map[registrationRefusal]int {
+	rows.row(t, refusal.MembershipHeld, func(t *testing.T) map[refusal.Cause]int {
 		const sessionID = "ses_refused_held"
 		status, body := registerOn(t, sessionID, dpop(t, caller, listenerBrokerOrigin, live(sessionID, func(answer *ciphertoken.Introspection) { answer.Held = true })))
 		requireAnswer(t, "a registration of a person Dispatch holds", status, body, http.StatusUnauthorized, "MEMBERSHIP_HELD")
-		return oneRefusal(refusedMembershipHeld)
+		return oneRefusal(refusal.MembershipHeld)
 	})
-	rows.row(t, refusedMembershipLapsed, func(t *testing.T) map[registrationRefusal]int {
+	rows.row(t, refusal.MembershipLapsed, func(t *testing.T) map[refusal.Cause]int {
 		const sessionID = "ses_refused_lapsed"
 		status, body := registerOn(t, sessionID, dpop(t, caller, listenerBrokerOrigin, live(sessionID, func(answer *ciphertoken.Introspection) {
 			answer.NotHeldUntil, answer.ValidFor = oauthwire.NotHeldUntilPassed, new(int64(0))
 		})))
 		requireAnswer(t, "a registration whose not-held answer has lapsed", status, body, http.StatusServiceUnavailable, "BROKER_UNAVAILABLE")
-		return oneRefusal(refusedMembershipLapsed)
+		return oneRefusal(refusal.MembershipLapsed)
 	})
-	rows.row(t, refusedDelegationOnly, func(t *testing.T) map[registrationRefusal]int {
+	rows.row(t, refusal.DelegationOnly, func(t *testing.T) map[refusal.Cause]int {
 		const sessionID, project = "ses_refused_delegated", "INFRA"
 		status, body := registerOn(t, sessionID, dpop(t, caller, listenerBrokerOrigin, live(sessionID, func(answer *ciphertoken.Introspection) {
 			answer.ProjectScope, answer.Subject, answer.Projects = ciphertoken.ProjectScopeDelegated, sessionID, []string{project}
 			answer.Act = &oauthwire.Actor{Subject: ciphertoken.LegionDaemonSessionPrefix + project}
 		})))
 		requireAnswer(t, "a registration on a delegated token", status, body, http.StatusForbidden, contracts.DispatchDelegationOnlyToken)
-		return oneRefusal(refusedDelegationOnly)
+		return oneRefusal(refusal.DelegationOnly)
 	})
-	rows.row(t, refusedSessionNotBound, func(t *testing.T) map[registrationRefusal]int {
+	rows.row(t, refusal.SessionNotBound, func(t *testing.T) map[refusal.Cause]int {
 		status, body := registerOn(t, "ses_refused_bound_other", dpop(t, caller, listenerBrokerOrigin, live("ses_refused_bound", nil)))
 		requireAnswer(t, "a registration of another session than the token's", status, body, http.StatusForbidden, "so it may not act as ses_refused_bound_other")
-		return oneRefusal(refusedSessionNotBound)
+		return oneRefusal(refusal.SessionNotBound)
 	})
-	rows.row(t, refusedBrokerUnreachable, func(t *testing.T) map[registrationRefusal]int {
+	rows.row(t, refusal.BrokerUnreachable, func(t *testing.T) map[refusal.Cause]int {
 		const token = "access-token-the-broker-cannot-answer"
 		broker.Answers(token, func(w http.ResponseWriter) { w.WriteHeader(http.StatusServiceUnavailable) })
 		status, body := registerOn(t, "ses_refused_broker", dpop(t, caller, listenerBrokerOrigin, token))
 		requireAnswer(t, "a registration whose token the broker does not answer", status, body, http.StatusServiceUnavailable, "the secrets broker cannot be reached")
-		return oneRefusal(refusedBrokerUnreachable)
+		return oneRefusal(refusal.BrokerUnreachable)
+	})
+	rows.row(t, refusal.RegistrationContinuity, func(t *testing.T) map[refusal.Cause]int {
+		const sessionID = "ses_refused_continuity"
+		pod := func(person string, key *ciphertokentest.Caller) func(*http.Request) {
+			token := "access-token-of-" + person + "-for-" + sessionID
+			answer := sessionAnswer(sessionID, person, key.JKT())
+			answer.ExpiresAt, answer.PersonPod = time.Now().Add(time.Hour).Unix(), true
+			broker.Says(token, answer)
+			return dpop(t, key, listenerBrokerOrigin, token)
+		}
+		status, body := registerOn(t, sessionID, pod("outside-person@example.test", caller))
+		requireAnswer(t, "a registration from a person's pod on its key", status, body, http.StatusOK, sessionID)
+		status, body = registerOn(t, sessionID, pod("another-person@example.test", ciphertokentest.NewCaller(t)))
+		requireAnswer(t, "a registration of that session from another person's pod on another key with no proof", status, body, http.StatusForbidden, "requires its current key, its current proof, or a token of the person it names")
+		return oneRefusal(refusal.RegistrationContinuity)
 	})
 	gate.Close()
 	t.Cleanup(server.Freeze(t))
-	rows.row(t, refusedTokenCheckFailed, func(t *testing.T) map[registrationRefusal]int {
+	rows.row(t, refusal.TokenCheckFailed, func(t *testing.T) map[refusal.Cause]int {
 		const sessionID = "ses_refused_unchecked"
 		from := listener.Output.Len()
 		status, body, err := sendRegistration(t, origin, http.MethodPost, consumerRegistration(sessionID, "epoch-1"), dpop(t, caller, listenerBrokerOrigin, live(sessionID, nil)))
@@ -575,29 +636,29 @@ func brokerRefusals(t *testing.T, binary string, rows *refusalRows) {
 				logged := listener.Output.String()[from:]
 				return logged, strings.Contains(logged, `"msg":"listener: broker token rejected"`) && strings.Contains(logged, `"reason":"check_failed"`)
 			})
-			return oneRefusal(refusedTokenCheckFailed)
+			return oneRefusal(refusal.TokenCheckFailed)
 		}
 		requireAnswer(t, "a registration whose proof the spent-proof store cannot record", status, body, http.StatusServiceUnavailable, "this access token could not be checked")
-		return oneRefusal(refusedTokenCheckFailed)
+		return oneRefusal(refusal.TokenCheckFailed)
 	})
-	rows.row(t, refusedKnownRecordUnreadable, func(t *testing.T) map[registrationRefusal]int {
+	rows.row(t, refusal.KnownRecordUnreadable, func(t *testing.T) map[refusal.Cause]int {
 		const sessionID = "ses_refused_record"
 		status, body := registerOn(t, sessionID, bearer(listenerTestToken))
 		requireAnswer(t, "a registration whose known-session record cannot be read", status, body, http.StatusServiceUnavailable, "read the known-session record of "+sessionID)
-		return oneRefusal(refusedKnownRecordUnreadable)
+		return oneRefusal(refusal.KnownRecordUnreadable)
 	})
-	rows.row(t, refusedRateLimited, func(t *testing.T) map[registrationRefusal]int {
-		made := map[registrationRefusal]int{}
-		for i := 0; made[refusedRateLimited] == 0; i++ {
+	rows.row(t, refusal.RateLimited, func(t *testing.T) map[refusal.Cause]int {
+		made := map[refusal.Cause]int{}
+		for i := 0; made[refusal.RateLimited] == 0; i++ {
 			if i > 10*ciphertoken.DefaultAddressLimit.Burst {
 				t.Fatalf("%d tokens the broker does not know were refused %v and none rate limited", i, made)
 			}
 			status, body := registerOn(t, "ses_refused_flood", dpop(t, caller, listenerBrokerOrigin, "access-token-of-the-flood-"+strconv.Itoa(i)))
 			switch {
 			case status == http.StatusTooManyRequests:
-				made[refusedRateLimited]++
+				made[refusal.RateLimited]++
 			case status == http.StatusUnauthorized && strings.Contains(body, oauthwire.TokenNotActiveCode):
-				made[refusedTokenNotActive]++
+				made[refusal.TokenNotActive]++
 			default:
 				t.Fatalf("the flood's token %d answered %d %s, want 401 not active until 429", i, status, body)
 			}
@@ -618,26 +679,26 @@ func identityRefusals(t *testing.T, binary string, rows *refusalRows) {
 	other := issuer.Mint(t, key, issuer.Claims("system:serviceaccount:other:refusals", listenerTestAudience))
 	forged := projected[:strings.LastIndex(projected, ".")] + other[strings.LastIndex(other, "."):]
 	rows.on(t, processMetrics(listener.port))
-	rows.row(t, refusedUnauthorized, func(t *testing.T) map[registrationRefusal]int {
+	rows.row(t, refusal.Unauthorized, func(t *testing.T) map[refusal.Cause]int {
 		status, body := postRegistration(t, origin, http.MethodPost, consumerRegistration("ses_refused_bearer", "epoch-1"), bearer("not-the-listener-token"))
 		requireAnswer(t, "a registration on a wrong bearer", status, body, http.StatusUnauthorized, "unauthorized")
-		return oneRefusal(refusedUnauthorized)
+		return oneRefusal(refusal.Unauthorized)
 	})
-	rows.row(t, refusedIdentityIssuerUnavailable, func(t *testing.T) map[registrationRefusal]int {
+	rows.row(t, refusal.IdentityIssuerUnavailable, func(t *testing.T) map[refusal.Cause]int {
 		status, body := postRegistration(t, origin, http.MethodPost, consumerRegistration("ses_refused_issuer", "epoch-1"), bearer(projected))
 		requireAnswer(t, "a registration on a projected token while its issuer cannot be read", status, body, http.StatusServiceUnavailable, listenerwire.CodeIdentityUnchecked)
-		return oneRefusal(refusedIdentityIssuerUnavailable)
+		return oneRefusal(refusal.IdentityIssuerUnavailable)
 	})
-	rows.row(t, refusedIdentityToken, func(t *testing.T) map[registrationRefusal]int {
+	rows.row(t, refusal.IdentityToken, func(t *testing.T) map[refusal.Cause]int {
 		issuer.FailDiscovery(0)
-		made := map[registrationRefusal]int{}
+		made := map[refusal.Cause]int{}
 		testwait.Until(t, "the forged token refused once the issuer answers", func() (string, bool) {
 			status, body := postRegistration(t, origin, http.MethodPost, consumerRegistration("ses_refused_forged", "epoch-1"), bearer(forged))
 			switch status {
 			case http.StatusServiceUnavailable:
-				made[refusedIdentityIssuerUnavailable]++
+				made[refusal.IdentityIssuerUnavailable]++
 			case http.StatusUnauthorized:
-				made[refusedIdentityToken]++
+				made[refusal.IdentityToken]++
 			default:
 				t.Fatalf("the forged token answered %d %s, want 503 until the issuer is read and 401 after", status, body)
 			}
@@ -687,13 +748,13 @@ func brokerRequiredRefusals(t *testing.T, binary string, rows *refusalRows) {
 	})
 	origin := listenerOrigin(port)
 	rows.on(t, processMetrics(port))
-	rows.row(t, refusedBrokerTokenRequired, func(t *testing.T) map[registrationRefusal]int {
+	rows.row(t, refusal.BrokerTokenRequired, func(t *testing.T) map[refusal.Cause]int {
 		const sessionID = "ses_refused_no_broker_token"
 		status, body := postRegistration(t, origin, http.MethodPost, consumerRegistration(sessionID, "epoch-1"))
 		requireAnswer(t, "a registration with no credential", status, body, http.StatusUnauthorized, "unauthorized")
 		status, body = postRegistration(t, origin, http.MethodPost, consumerRegistration(sessionID, "epoch-1"), bearer(listenerTestToken))
 		requireAnswer(t, "a registration on a bearer the listener does not take", status, body, http.StatusUnauthorized, "unauthorized")
-		return map[registrationRefusal]int{refusedBrokerTokenRequired: 2}
+		return map[refusal.Cause]int{refusal.BrokerTokenRequired: 2}
 	})
 }
 
@@ -712,10 +773,10 @@ func grantRefusals(t *testing.T, binary string, rows *refusalRows) {
 	listener := startListenerProcessAsIs(t, binary, granted.URL(), machineID, bus.NkeySeedEnvVar+"="+seed)
 	listener.waitHealthy(t)
 	rows.on(t, processMetrics(listener.port))
-	rows.row(t, refusedNoGrant, func(t *testing.T) map[registrationRefusal]int {
+	rows.row(t, refusal.NoGrant, func(t *testing.T) map[refusal.Cause]int {
 		status, body := postRegistration(t, listenerOrigin(listener.port), http.MethodPost, consumerRegistration("ses_refused_grant", "epoch-1"), bearer(listenerTestToken))
 		requireAnswer(t, "a registration on a listener that may create no session consumer", status, body, http.StatusServiceUnavailable, `"reason":"no_grant"`)
-		return oneRefusal(refusedNoGrant)
+		return oneRefusal(refusal.NoGrant)
 	})
 }
 
@@ -725,7 +786,7 @@ func payloadRefusals(t *testing.T, binary string, rows *refusalRows) {
 	listener := startListenerProcess(t, binary, uri, "refusals-small-payload")
 	listener.waitHealthy(t)
 	rows.on(t, processMetrics(listener.port))
-	rows.row(t, refusedTooLarge, func(t *testing.T) map[registrationRefusal]int {
+	rows.row(t, refusal.TooLarge, func(t *testing.T) map[refusal.Cause]int {
 		var topics []string
 		for size := 0; size <= 2*maxPayload; {
 			topic := fmt.Sprintf("notifications.dispatch.issue.WIDE-%03d.%s", len(topics), strings.Repeat("x", 2000))
@@ -733,7 +794,7 @@ func payloadRefusals(t *testing.T, binary string, rows *refusalRows) {
 		}
 		status, body := postRegistration(t, listenerOrigin(listener.port), http.MethodPost, consumerRegistration("ses_refused_wide", "epoch-1", topics...), bearer(listenerTestToken))
 		requireAnswer(t, "a registration whose filter passes the server's max payload", status, body, http.StatusRequestEntityTooLarge, `"reason":"too_large"`)
-		return oneRefusal(refusedTooLarge)
+		return oneRefusal(refusal.TooLarge)
 	})
 }
 
@@ -742,28 +803,29 @@ func chainRefusals(t *testing.T, _ string, rows *refusalRows) {
 	refusals := newRegistrationRefusals(met)
 	logger := logging.NewWithWriter("test", io.Discard)
 	rows.on(t, chainMetrics(met))
-	rows.row(t, refusedTokensOpening, func(t *testing.T) map[registrationRefusal]int {
+	rows.row(t, refusal.TokensOpening, func(t *testing.T) map[refusal.Cause]int {
 		tokens := newBrokerTokens(listenerBrokerConfig{BrokerURL: "http://" + testport.Refused(t), AccountTokenFile: "/var/run/secrets/broker/token", Origin: listenerBrokerOrigin})
-		front := apiAuth(listenerAPIAuth{brokers: tokens, logger: logger, refusals: refusals}, http.NotFoundHandler())
+		front := refusals.countUncaused(logger, apiAuth(listenerAPIAuth{brokers: tokens, logger: logger, refusals: refusals}, http.NotFoundHandler()))
 		recorder := httptest.NewRecorder()
 		front.ServeHTTP(recorder, brokerTokenRequest(t, ciphertokentest.NewCaller(t), http.MethodPost, subscribeRoute, "access-token-too-early", consumerRegistration("ses_refused_early", "epoch-1")))
 		requireRecorded(t, "a broker token before the spent-proof bucket opens", recorder, http.StatusServiceUnavailable, "service starting")
-		return oneRefusal(refusedTokensOpening)
+		return oneRefusal(refusal.TokensOpening)
 	})
 
 	rig := newGateRig(t)
 	rig.deps.registrationRefusals = refusals
+	rig.front = refusals.countUncaused(logger, rig.front)
 	routeOver := func(deps *listenerDeps, sessionID string) *httptest.ResponseRecorder {
 		recorder := httptest.NewRecorder()
-		subscribeHandler(holdRouteBounds(deps), "test-machine", logger).ServeHTTP(recorder, postJSON(subscribeRoute, consumerRegistration(sessionID, "epoch-1")))
+		refusals.countUncaused(logger, subscribeHandler(holdRouteBounds(deps), "test-machine", logger)).ServeHTTP(recorder, postJSON(subscribeRoute, consumerRegistration(sessionID, "epoch-1")))
 		return recorder
 	}
-	rows.row(t, refusedConsumerError, func(t *testing.T) map[registrationRefusal]int {
+	rows.row(t, refusal.ConsumerError, func(t *testing.T) map[refusal.Cause]int {
 		deps := &listenerDeps{client: rig.harness.client, registry: rig.harness.registry, sessions: rig.harness.sessions, registrationRefusals: refusals}
 		requireRecorded(t, "a registration on a listener with no session-consumer connection", routeOver(deps, "ses_refused_no_connection"), http.StatusServiceUnavailable, `"reason":"consumer_error"`)
-		return oneRefusal(refusedConsumerError)
+		return oneRefusal(refusal.ConsumerError)
 	})
-	rows.row(t, refusedRegistryUnavailable, func(t *testing.T) map[registrationRefusal]int {
+	rows.row(t, refusal.RegistryUnavailable, func(t *testing.T) map[refusal.Cause]int {
 		connection, err := bus.ConnectOwningStream([]string{rig.url}, bus.WithReplicas(1))
 		if err != nil {
 			t.Fatalf("connect the session registry: %v", err)
@@ -775,9 +837,9 @@ func chainRefusals(t *testing.T, _ string, rows *refusalRows) {
 		connection.Close()
 		deps := &listenerDeps{client: rig.harness.client, registry: rig.harness.registry, sessions: sessions, consumers: rig.deps.consumers, registrationRefusals: refusals}
 		requireRecorded(t, "a registration whose entry cannot be written", routeOver(deps, "ses_refused_entry"), http.StatusServiceUnavailable, "session registry unavailable")
-		return oneRefusal(refusedRegistryUnavailable)
+		return oneRefusal(refusal.RegistryUnavailable)
 	})
-	rows.row(t, refusedStoreUnavailable, func(t *testing.T) map[registrationRefusal]int {
+	rows.row(t, refusal.StoreUnavailable, func(t *testing.T) map[refusal.Cause]int {
 		connection, err := bus.ConnectOwningStream([]string{rig.url}, bus.WithReplicas(1))
 		if err != nil {
 			t.Fatalf("connect the interest registry: %v", err)
@@ -790,9 +852,9 @@ func chainRefusals(t *testing.T, _ string, rows *refusalRows) {
 		connection.Close()
 		deps := &listenerDeps{client: rig.harness.client, registry: registry, sessions: rig.harness.sessions, consumers: rig.deps.consumers, registrationRefusals: refusals}
 		requireRecorded(t, "a registration whose interest row cannot be stored", routeOver(deps, "ses_refused_row"), http.StatusServiceUnavailable, busUnansweredPrefix)
-		return oneRefusal(refusedStoreUnavailable)
+		return oneRefusal(refusal.StoreUnavailable)
 	})
-	rows.row(t, refusedInterestPlanConflict, func(t *testing.T) map[registrationRefusal]int {
+	rows.row(t, refusal.InterestPlanConflict, func(t *testing.T) map[refusal.Cause]int {
 		const sessionID = "ses_refused_outrun"
 		passes := 0
 		rig.deps.consumers.beforeRegister = func() {
@@ -803,14 +865,14 @@ func chainRefusals(t *testing.T, _ string, rows *refusalRows) {
 		}
 		defer func() { rig.deps.consumers.beforeRegister = nil }()
 		recorder := httptest.NewRecorder()
-		rig.mux.ServeHTTP(recorder, postJSON(subscribeRoute, consumerRegistration(sessionID, "epoch-1", "notifications.team.outrun")))
+		refusals.countUncaused(logger, rig.mux).ServeHTTP(recorder, postJSON(subscribeRoute, consumerRegistration(sessionID, "epoch-1", "notifications.team.outrun")))
 		requireRecorded(t, "a registration every plan of which is outrun", recorder, http.StatusServiceUnavailable, store.ErrInterestPlanConflict.Error())
 		if passes != registrationPlanAttempts {
 			t.Fatalf("the registration made %d plans, want %d", passes, registrationPlanAttempts)
 		}
-		return oneRefusal(refusedInterestPlanConflict)
+		return oneRefusal(refusal.InterestPlanConflict)
 	})
-	rows.row(t, refusedAnswerUnrecorded, func(t *testing.T) map[registrationRefusal]int {
+	rows.row(t, refusal.AnswerUnrecorded, func(t *testing.T) map[refusal.Cause]int {
 		const sessionID = "ses_refused_unrecorded"
 		kv, err := rig.harness.client.JS().KeyValue(bus.KnownSessionBucket)
 		if err != nil {
@@ -827,7 +889,7 @@ func chainRefusals(t *testing.T, _ string, rows *refusalRows) {
 		defer func() { rig.deps.consumers.beforeRegister = nil }()
 		recorder := rig.registerTitled(t, rig.serviceToken(sessionID, gateService), sessionID, "registered as a service")
 		requireRecorded(t, "a registration whose record another write beat", recorder, http.StatusServiceUnavailable, session.ErrRecordWrittenSince.Error())
-		return oneRefusal(refusedAnswerUnrecorded)
+		return oneRefusal(refusal.AnswerUnrecorded)
 	})
 	js := rig.harness.client.JS()
 	known, err := js.StreamInfo("KV_" + bus.KnownSessionBucket)
@@ -838,14 +900,14 @@ func chainRefusals(t *testing.T, _ string, rows *refusalRows) {
 	if _, err := js.UpdateStream(&known.Config); err != nil {
 		t.Fatalf("make the known-session stream take no write: %v", err)
 	}
-	rows.row(t, refusedAnswerStoreError, func(t *testing.T) map[registrationRefusal]int {
+	rows.row(t, refusal.AnswerStoreError, func(t *testing.T) map[refusal.Cause]int {
 		const sessionID = "ses_refused_first_record"
 		recorder := rig.registerTitled(t, rig.serviceToken(sessionID, gateService), sessionID, "a first registration")
 		requireRecorded(t, "a first registration whose record the bucket refuses", recorder, http.StatusRequestEntityTooLarge, "")
-		return oneRefusal(refusedAnswerStoreError)
+		return oneRefusal(refusal.AnswerStoreError)
 	})
 
-	rows.row(t, refusedConsumerLimit, func(t *testing.T) map[registrationRefusal]int {
+	rows.row(t, refusal.ConsumerLimit, func(t *testing.T) map[refusal.Cause]int {
 		t.Run("a stream at its consumer cap", func(t *testing.T) {
 			const limit = 8
 			url := testnats.URL(t)
@@ -858,14 +920,15 @@ func chainRefusals(t *testing.T, _ string, rows *refusalRows) {
 			capped := newSessionConsumerRigOn(t, client, url)
 			capped.deps.registrationRefusals = refusals
 			fillConsumerLimit(t, client, limit)
-			capped.refusedSubscribe(t, consumerRegistration("ses_refused_capped", "epoch-1")).requireRefused(t, http.StatusServiceUnavailable, "consumer_limit")
+			refusedThrough(t, refusals.countUncaused(logger, capped.mux), consumerRegistration("ses_refused_capped", "epoch-1")).requireRefused(t, http.StatusServiceUnavailable, "consumer_limit")
 		})
-		return oneRefusal(refusedConsumerLimit)
+		return oneRefusal(refusal.ConsumerLimit)
 	})
-	rows.row(t, refusedEdgeBusUnavailable, func(t *testing.T) map[registrationRefusal]int {
+	rows.row(t, refusal.EdgeBusUnavailable, func(t *testing.T) map[refusal.Cause]int {
 		t.Run("an edge listener whose claim read does not answer", func(t *testing.T) {
 			edge := newEdgeRig(t)
 			edge.deps.registrationRefusals = refusals
+			edge.handler = refusals.countUncaused(logger, edge.handler)
 			onStillClock(edge.deps, edge.harness.sessionClock)
 			const sessionID, infraRole = "ses_refused_release_unanswered", "legion-infra-infra-6-reviewer"
 			edge.placeElsewhereFollowing(t, sessionID, []string{}, contracts.RoleTopicPrefix+infraRole)
@@ -873,22 +936,24 @@ func chainRefusals(t *testing.T, _ string, rows *refusalRows) {
 			recorder := edge.subscribe(t, edge.personToken(sessionID, edgeProject), sessionID)
 			requireRecorded(t, "a registration at the edge whose role release the bus does not answer", recorder, http.StatusServiceUnavailable, busUnansweredPrefix)
 		})
-		return oneRefusal(refusedEdgeBusUnavailable)
+		return oneRefusal(refusal.EdgeBusUnavailable)
 	})
-	rows.row(t, refusedPrivateProjectsUnknown, func(t *testing.T) map[registrationRefusal]int {
+	rows.row(t, refusal.PrivateProjectsUnknown, func(t *testing.T) map[refusal.Cause]int {
 		t.Run("a listener that has read no list of private projects", func(t *testing.T) {
 			private := newPrivateRigWith(t, privateRigOptions{unread: true})
 			private.deps.registrationRefusals = refusals
+			private.handler = refusals.countUncaused(logger, private.handler)
 			const sessionID = "ses_refused_private_unread"
 			recorder := private.subscribe(t, private.namedToken(sessionID, "INFRA"), sessionID, privTopic)
-			requireRecorded(t, "a registration of a project's topic its token does not name while the listener holds no list of private projects", recorder, http.StatusServiceUnavailable, `"reason":"`+privateProjectsUnknown+`"`)
+			requireRecorded(t, "a registration of a project's topic its token does not name while the listener holds no list of private projects", recorder, http.StatusServiceUnavailable, `"reason":"`+refusal.PrivateProjectsUnknown.String()+`"`)
 		})
-		return oneRefusal(refusedPrivateProjectsUnknown)
+		return oneRefusal(refusal.PrivateProjectsUnknown)
 	})
-	rows.row(t, refusedRegistrationRepairFailed, func(t *testing.T) map[registrationRefusal]int {
+	rows.row(t, refusal.RegistrationRepairFailed, func(t *testing.T) map[refusal.Cause]int {
 		t.Run("a listener whose repair of a refused registration's filter is denied", func(t *testing.T) {
 			private := newPrivateRig(t)
 			private.deps.registrationRefusals = refusals
+			private.handler = refusals.countUncaused(logger, private.handler)
 			const sessionID = "ses_refused_repair_denied"
 			token := private.namedToken(sessionID, "INFRA")
 			requireStatus(t, private.subscribe(t, token, sessionID, "notifications.dispatch.issue.PRIV.PRIV-1.comment.created"), http.StatusOK, "the registration of PRIV's topic while PRIV is public")
@@ -897,10 +962,21 @@ func chainRefusals(t *testing.T, _ string, rows *refusalRows) {
 				return fmt.Errorf("%w: %w", bus.ErrConsumerNotGranted, fmt.Errorf("%w: nats: Permissions Violation for Publish to %q", bus.ErrPublishDenied, "$JS.API.CONSUMER.CREATE."+bus.Stream))
 			})
 			recorder := private.subscribe(t, token, sessionID, "notifications.dispatch.issue.PRIV.PRIV-2.comment.created")
-			requireRecorded(t, "a registration refused for PRIV's topic whose filter repair is denied", recorder, http.StatusServiceUnavailable, `"reason":"`+registrationRepairFailed+`"`)
+			requireRecorded(t, "a registration refused for PRIV's topic whose filter repair is denied", recorder, http.StatusServiceUnavailable, `"reason":"`+refusal.RegistrationRepairFailed.String()+`"`)
 		})
-		return oneRefusal(refusedRegistrationRepairFailed)
+		return oneRefusal(refusal.RegistrationRepairFailed)
 	})
+}
+
+func refusedThrough(t *testing.T, handler http.Handler, body string) subscribeRefusal {
+	t.Helper()
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, subscribeRoute, strings.NewReader(body)))
+	refusal := subscribeRefusal{raw: recorder.Body.String(), status: recorder.Code}
+	if err := json.Unmarshal([]byte(refusal.raw), &refusal); err != nil {
+		t.Fatalf("decode the refusal %s: %v", refusal.raw, err)
+	}
+	return refusal
 }
 
 // A listener that is not an edge refuses a broker token's registration for a topic of a private
@@ -917,7 +993,7 @@ func TestAPrivateRoleReleaseThatFailsCountsItsCause(t *testing.T) {
 	rows := &refusalRows{}
 	rows.on(t, chainMetrics(met))
 	const asked = "notifications.dispatch.issue.PRIV.PRIV-2.comment.created"
-	rows.row(t, refusedEdgeBusUnavailable, func(t *testing.T) map[registrationRefusal]int {
+	rows.row(t, refusal.EdgeBusUnavailable, func(t *testing.T) map[refusal.Cause]int {
 		t.Run("a role bucket whose read does not answer", func(t *testing.T) {
 			const sessionID = "ses_private_release_unanswered"
 			rig, token := privateRoleHolder(t, refusals, sessionID)
@@ -925,9 +1001,9 @@ func TestAPrivateRoleReleaseThatFailsCountsItsCause(t *testing.T) {
 			recorder := rig.subscribe(t, token, sessionID, asked)
 			requireRecorded(t, "a registration refused for PRIV's topic whose release of PRIV's role the bus does not answer", recorder, http.StatusServiceUnavailable, busUnansweredPrefix)
 		})
-		return oneRefusal(refusedEdgeBusUnavailable)
+		return oneRefusal(refusal.EdgeBusUnavailable)
 	})
-	rows.row(t, refusedEdgeReleaseFailed, func(t *testing.T) map[registrationRefusal]int {
+	rows.row(t, refusal.EdgeReleaseFailed, func(t *testing.T) map[refusal.Cause]int {
 		t.Run("a claim record no read decodes", func(t *testing.T) {
 			const sessionID = "ses_private_release_unreadable"
 			rig, token := privateRoleHolder(t, refusals, sessionID)
@@ -937,7 +1013,7 @@ func TestAPrivateRoleReleaseThatFailsCountsItsCause(t *testing.T) {
 			recorder := rig.subscribe(t, token, sessionID, asked)
 			requireRecorded(t, "a registration refused for PRIV's topic whose release meets PRIV's unreadable role claim", recorder, http.StatusServiceUnavailable, edgeReleaseFailedPrefix)
 		})
-		return oneRefusal(refusedEdgeReleaseFailed)
+		return oneRefusal(refusal.EdgeReleaseFailed)
 	})
 }
 

@@ -66,6 +66,7 @@ go_library(
         "session_fresh.go",
         "session_pull.go",
         "session_resume.go",
+        "session_steps.go",
         "settings.go",
         "sever.go",
         "socks5.go",
