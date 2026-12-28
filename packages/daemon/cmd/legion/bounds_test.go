@@ -17,8 +17,6 @@ const (
 
 var productBoundsEnv = testDeadlineEnv + "=" + (time.Time{}).Format(time.RFC3339Nano)
 
-const testBoundMargin = 30 * time.Second
-
 func boundByTheDeadline(deadline time.Time, span time.Duration) error {
 	programbound.SetDeadline(deadline, span)
 	if err := os.Setenv(testDeadlineEnv, deadline.Format(time.RFC3339Nano)); err != nil {
@@ -67,11 +65,10 @@ func standInContext() (context.Context, context.CancelFunc, error) {
 		ctx, cancel := context.WithCancel(context.Background())
 		return ctx, cancel, nil
 	}
-	end := deadline.Add(-testBoundMargin)
-	if within := time.Now().Add(span); within.Before(end) {
-		end = within
+	if within := time.Now().Add(span); within.Before(deadline) {
+		deadline = within
 	}
-	ctx, cancel := context.WithDeadline(context.Background(), end)
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
 	return ctx, cancel, nil
 }
 
@@ -106,8 +103,8 @@ func TestANamedDeadlineTakesTheSpanNamedBesideIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer cancel()
-	if end, ok := deadlineFirst.Deadline(); !ok || !end.Equal(near.Add(-testBoundMargin)) {
-		t.Errorf("standInContext under a deadline 10m away and a span of 1h ends at %s (%t), want %s, the deadline less %s", end, ok, near.Add(-testBoundMargin), testBoundMargin)
+	if end, ok := deadlineFirst.Deadline(); !ok || !end.Equal(near) {
+		t.Errorf("standInContext under a deadline 10m away and a span of 1h ends at %s (%t), want the deadline %s", end, ok, near)
 	}
 
 	for _, span := range []string{"", "0s", "-1s", "soon"} {

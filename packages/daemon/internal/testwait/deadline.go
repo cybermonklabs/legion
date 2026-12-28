@@ -84,13 +84,19 @@ func (d *standInDeadline) end(err, cause error, passedAt time.Time) {
 	close(d.done)
 }
 
-func BinaryDeadline() (time.Time, bool) {
+// BinaryEnd is when the waits of the test binary end, Margin before its deadline.
+func BinaryEnd() (time.Time, bool) {
 	if !flag.Parsed() {
 		flag.Parse()
 	}
-	timeout := flag.Lookup("test.timeout").Value.(flag.Getter).Get().(time.Duration)
-	if timeout <= 0 {
-		return shared.ByOuterDeadline(time.Time{}, false)
+	var deadline time.Time
+	timeout, bounded := timeoutFlag()
+	if bounded {
+		deadline = time.Now().Add(timeout)
 	}
-	return shared.ByOuterDeadline(time.Now().Add(timeout), true)
+	deadline, bounded = shared.ByOuterDeadline(deadline, bounded)
+	if !bounded {
+		return time.Time{}, false
+	}
+	return deadline.Add(-Margin()), true
 }

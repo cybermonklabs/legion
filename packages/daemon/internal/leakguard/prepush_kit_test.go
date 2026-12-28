@@ -91,7 +91,7 @@ func (k *kitOnce) get(t *testing.T, sub string, how func(t *testing.T, dir strin
 		dir := filepath.Join(leakguard.PrepushHarnessDir, sub)
 		b := how(t, dir)
 		if end, ok := t.Deadline(); ok {
-			b.deadline, b.span = end.Format(time.RFC3339Nano), testwait.DefaultSpan.String()
+			b.deadline, b.span = end.Add(-testwait.Margin()).Format(time.RFC3339Nano), testwait.DefaultSpan.String()
 		}
 		k.kit = buildKit(t, dir, b)
 	})

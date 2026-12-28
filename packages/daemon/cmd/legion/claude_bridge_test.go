@@ -17,7 +17,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claudebridge"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
-	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -227,7 +226,7 @@ func startClaudeBridgeWithBudget(t *testing.T, script string, stdout *os.File, b
 	t.Helper()
 	var deadline time.Time
 	if budget != 0 {
-		deadline = time.Now().Add(budget + programbound.Margin)
+		deadline = time.Now().Add(budget)
 	}
 	dir := t.TempDir()
 	p := &claudeBridgeProcess{t: t, tmp: testtmp.Dir(t, claudebridge.InboxLongestPath),

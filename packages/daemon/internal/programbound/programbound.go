@@ -7,8 +7,6 @@ import (
 	"time"
 )
 
-const Margin = 30 * time.Second
-
 var (
 	mu         sync.RWMutex
 	registered = map[*time.Duration]time.Duration{}
@@ -30,7 +28,7 @@ func Of(bound *time.Duration) time.Duration {
 	if product, ok := registered[bound]; !ok || deadline.IsZero() || *bound != product {
 		return *bound
 	}
-	return min(time.Until(deadline)-Margin, span)
+	return min(time.Until(deadline), span)
 }
 
 func SetDeadline(end time.Time, within time.Duration) {

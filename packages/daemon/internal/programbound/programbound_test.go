@@ -30,9 +30,9 @@ func TestOfGivesARegisteredBoundTheSpanOrTheDeadlineUnlessATestSetIt(t *testing.
 
 	end := time.Now().Add(10 * time.Minute)
 	SetDeadline(end, time.Hour)
-	most := time.Until(end) - Margin
+	most := time.Until(end)
 	if got := Of(&registeredBound); got > most || got < most-time.Minute {
-		t.Fatalf("Of under a deadline 10m away and a span of 1h = %s, want what is left of the deadline less %s, at most %s", got, Margin, most)
+		t.Fatalf("Of under a deadline 10m away and a span of 1h = %s, want what is left of the deadline, at most %s", got, most)
 	}
 	if got := Of(&unregistered); got != 9*time.Second {
 		t.Fatalf("Of of an unregistered bound under a deadline = %s, want its own 9s", got)

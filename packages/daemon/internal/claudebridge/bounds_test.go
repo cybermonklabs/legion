@@ -33,9 +33,9 @@ func TestBridgeStopBoundsUseTheProgramDeadline(t *testing.T) {
 		{"shim flush", &flushTimeoutBound},
 	} {
 		t.Run(term.name, func(t *testing.T) {
-			most := time.Until(end) - programbound.Margin
+			most := time.Until(end)
 			got := programbound.Of(term.bound)
-			least := time.Until(end) - programbound.Margin
+			least := time.Until(end)
 			if got < least || got > most {
 				t.Errorf("the stop bound is %s, want the deadline's remaining share between %s and %s", got, least, most)
 			}
@@ -110,10 +110,10 @@ func TestBridgeInputGraceUsesTheDeadlineWhenArmed(t *testing.T) {
 
 	deadline := time.Now().Add(time.Hour)
 	programbound.SetDeadline(deadline, longSpan)
-	most := time.Until(deadline) - programbound.Margin
+	most := time.Until(deadline)
 	close(inputEnded)
 	armed := clock.AwaitArmed(t, "the input-ending grace beside the earlier kill wait", 2)
-	least := time.Until(deadline) - programbound.Margin
+	least := time.Until(deadline)
 	inputGrace := armed[1].Sub(clock.Now())
 	if inputGrace < least || inputGrace > most {
 		t.Fatalf("the later input wait is %s, want the deadline's remaining share between %s and %s; the kill wait captured %s",

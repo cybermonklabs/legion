@@ -20,8 +20,8 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "TestMain: set this package's default -parallel: %v\n", err)
 		os.Exit(1)
 	}
-	if deadline, ok := testwait.BinaryDeadline(); ok {
-		programbound.SetDeadline(deadline, testwait.DefaultSpan)
+	if end, ok := testwait.BinaryEnd(); ok {
+		programbound.SetDeadline(end, testwait.DefaultSpan)
 	}
 	os.Exit(testwait.Run(m))
 }
