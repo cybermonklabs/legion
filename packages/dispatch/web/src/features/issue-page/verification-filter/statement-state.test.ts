@@ -556,6 +556,28 @@ test("a current result on the merge base is not a passing check or a met stateme
   expect(statementStandings(issueTree([failed]), [failed]).get(statement)?.state).toBe("not_met");
 });
 
+test("a newer failure off the delivery branch leaves the requirement met on main", () => {
+  const delivered = result({ created_at: "2026-11-13T09:00:00Z", id: "pass-on-main" });
+  const other = result({
+    commit_sha: OTHER_COMMIT,
+    commit_stands: { answer: "other_commit" },
+    failed: 1,
+    id: "fail-elsewhere",
+    verdict: "fail",
+  });
+  const passed = check({
+    block_id: "c-one",
+    compared_with: [{ branch: "main", kind: "branch", merge_commit: COMMIT }],
+    pass_stands: { answer: "yes", commit: COMMIT, results: [delivered.id] },
+    results: [other, delivered],
+    when: "after_merge",
+  });
+  const tree = issueTree([passed]);
+  const statement = blockNodeId(SPEC_SLUG, "r1");
+  expect(namedCommit([passed])).toBe(COMMIT);
+  expect(statementStandings(tree, [passed]).get(statement)?.state).toBe("met");
+});
+
 test("a before_merge pass at the head reads Passed beside another check's newer result elsewhere", () => {
   const atHead = check({
     block_id: "c-one",

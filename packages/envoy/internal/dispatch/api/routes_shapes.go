@@ -84,6 +84,7 @@ type issueResultsQuery struct {
 	Results     string `query:"results" enum:"standing"`
 	Check       string `query:"check"`
 	Comparisons string `query:"comparisons" enum:"none"`
+	Exclude     string `query:"exclude" enum:"results"`
 }
 
 type issueListQuery struct {

@@ -125,12 +125,12 @@ export function standingResults(check: CheckStateReads): readonly CheckResult[] 
   const answer = check.pass_stands;
   return (check.results ?? []).filter((result) => {
     if (!standsAsEvidence(result)) return false;
-    if (check.when !== "after_merge" || answer === undefined || !standsAtBasis(result)) {
-      return true;
-    }
+    if (check.when !== "after_merge" || answer === undefined) return true;
+    if (answer.results?.length && !answer.results.includes(result.id)) return false;
+    if (!standsAtBasis(result)) return true;
     if (answer.reason === "no_result") return false;
     if (answer.answer === "unknown" && answer.reason !== "pass_and_fail") return false;
-    return answer.results?.includes(result.id) ?? true;
+    return true;
   });
 }
 

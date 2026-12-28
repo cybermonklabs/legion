@@ -606,11 +606,16 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.InvalidQuery, "comparisons=none requires results=standing")
 		return
 	}
+	exclude := query["exclude"]
+	if len(exclude) > 0 && (len(exclude) != 1 || exclude[0] != "results" || len(standing) != 0 || len(check) != 0) {
+		writeError(w, r, apicode.InvalidQuery, "give exclude=results once without results or check")
+		return
+	}
 	view := resultsView{
 		standing:      len(standing) == 1,
 		noComparisons: len(comparisons) == 1,
 		check:         query.Get("check"),
-		resultBases:   true,
+		resultBases:   len(exclude) == 0,
 	}
 	if at != noCommitNamed && !commitid.Valid(at) {
 		writeError(w, r, apicode.InvalidQuery,
@@ -628,7 +633,11 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if _, atCut := asof.CutFrom(r.Context()); !atCut {
+	if !view.resultBases {
+		for i := range body.Checks {
+			body.Checks[i].Results = []displaymodel.CheckResult{}
+		}
+	} else if _, atCut := asof.CutFrom(r.Context()); !atCut {
 		answerCompatibilityCurrency(body.Checks, at)
 	}
 	trees.resolve()
@@ -712,10 +721,14 @@ func (s *server) discoverIssueChecksView(ctx context.Context, issueKey, at strin
 	var reader *comparisonReader
 	if !atCut {
 		if s.deps.resultsGitHub() != nil {
-			if err := s.takeResultsRead(ctx); err != nil {
+			limit := &s.checkReads
+			if view.resultBases && at == noCommitNamed {
+				limit = &s.resultsReads
+			}
+			if err := limit.take(ctx); err != nil {
 				return issueCheckResults{}, nil, err
 			}
-			defer func() { <-s.resultsReads }()
+			defer func() { <-limit.slots }()
 		}
 		reader = newComparisonReader(ctx, s, at, map[string]repositoryAnswer{issueKey: repo})
 		reader.resultBases = view.resultBases && at == noCommitNamed

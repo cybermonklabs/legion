@@ -5,13 +5,16 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -372,8 +375,17 @@ func checkSquashClose(t *testing.T, attributed bool) {
 	closeCheckStatus(t, database, issue, "done", true)
 }
 
-func TestCloseDoesNotWaitForTheSourcesOfAKnownLanding(t *testing.T) {
-	t.Parallel()
+type knownLanding struct {
+	handler              http.Handler
+	database             *store.Store
+	issue, first, second string
+	pass                 string
+	entered              <-chan string
+	release              func()
+}
+
+func holdLandingSources(t *testing.T) knownLanding {
+	t.Helper()
 	const repo, branch = "acme/widgets", "maintenance"
 	entered, release := make(chan string), make(chan struct{})
 	handler, database, _ := resultsGitHubServed(t, map[string]bool{repo: true}, nil, "main",
@@ -409,28 +421,93 @@ func TestCloseDoesNotWaitForTheSourcesOfAKnownLanding(t *testing.T) {
 	first := recordAfterMerge(t, handler, issue, "k5", "tester", "pass", baseMergeCommit)
 	second := recordAfterMerge(t, handler, issue, "k5", "tester", "pass", integrationCommit)
 	pass := recordAfterMerge(t, handler, issue, "k5", "tester", "pass", afterMergeM)
+
+	unblock := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(unblock)
+	return knownLanding{handler, database, issue, first, second, pass, entered, unblock}
+}
+
+func (r knownLanding) checkSources(t *testing.T, read issueResults) {
+	t.Helper()
+	standsAtBranch(t, read, "k5", r.first, "maintenance")
+	standsAtBranch(t, read, "k5", r.second, "maintenance")
+	if stands := checkOf(t, read, "k5").PassStands; stands.Answer != "yes" || !slices.Equal(stands.Results, []string{r.pass}) {
+		t.Fatalf("the squash pass did not decide the check: %+v", stands)
+	}
+}
+
+func TestCloseDoesNotWaitForTheSourcesOfAKnownLanding(t *testing.T) {
+	t.Parallel()
+	r := holdLandingSources(t)
 	ctx := testwait.Context(t)
-	closes := startJSONRequest(t, ctx, handler, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "done"})
+	closes := startJSONRequest(t, ctx, r.handler, http.MethodPatch, "/api/v1/issues/"+r.issue, map[string]any{"status": "done"})
 	select {
-	case commit := <-entered:
-		close(release)
+	case commit := <-r.entered:
+		r.release()
 		response := testwait.Receive(t, "close after releasing the source comparison", closes)
 		t.Fatalf("close waited for the display-only comparison of %s with %s and returned %d after release", afterMergeH1, commit, response.Code)
 	case response := <-closes:
-		close(release)
+		r.release()
 		requireTaken(t, "close with the attributed landing pass", response, http.StatusOK)
 	case <-ctx.Done():
-		close(release)
 		t.Fatal("close did not answer")
 	}
-	closeCheckStatus(t, database, issue, "done", true)
-	for _, read := range []issueResults{readResults(t, handler, issue), readChecksV2(t, handler, issue)} {
-		standsAtBranch(t, read, "k5", first, branch)
-		standsAtBranch(t, read, "k5", second, branch)
-		if stands := checkOf(t, read, "k5").PassStands; stands.Answer != "yes" || !slices.Equal(stands.Results, []string{pass}) {
-			t.Fatalf("the squash pass did not decide the check: %+v", stands)
-		}
+	closeCheckStatus(t, r.database, r.issue, "done", true)
+	r.checkSources(t, readResults(t, r.handler, r.issue))
+	r.checkSources(t, readChecksV2(t, r.handler, r.issue))
+}
+
+func TestCloseWhileEightResultsReadsWaitForDisplayAncestry(t *testing.T) {
+	t.Parallel()
+	r := holdLandingSources(t)
+	ctx := testwait.Context(t)
+	path := "/api/v1/issues/" + r.issue
+	var reads [8]<-chan *httptest.ResponseRecorder
+	for i := range reads {
+		reads[i] = startJSONRequest(t, ctx, r.handler, http.MethodGet, path+"/results", nil)
 	}
+	for range reads {
+		testwait.Receive(t, "a display read reached the held comparison", r.entered)
+	}
+	closes := startJSONRequest(t, ctx, r.handler, http.MethodPatch, path, map[string]any{"status": "done"})
+	response, before := testwait.Within(closes, 2*time.Second)
+	r.release()
+	if !before {
+		response = testwait.Receive(t, "close after releasing eight comparisons", closes)
+		t.Errorf("eight display reads held close until release, then close returned %d", response.Code)
+	}
+	requireTaken(t, "close during eight results reads", response, http.StatusOK)
+	closeCheckStatus(t, r.database, r.issue, "done", true)
+	for _, read := range reads {
+		reply := testwait.Receive(t, "results after releasing the comparison", read)
+		requireTaken(t, "results with both sources", reply, http.StatusOK)
+		r.checkSources(t, decodeBody[issueResults](t, reply))
+	}
+}
+
+func TestCheckVerdictsKeepDeliveryWithoutReadingDisplayAncestry(t *testing.T) {
+	t.Parallel()
+	r := holdLandingSources(t)
+	ctx := testwait.Context(t)
+	path := "/api/v1/issues/" + r.issue + "/results?exclude=results"
+	read := startJSONRequest(t, ctx, r.handler, http.MethodGet, path, nil)
+	select {
+	case <-r.entered:
+		r.release()
+		testwait.Receive(t, "checks after releasing the comparison", read)
+		t.Fatal("a read excluding the result rows waited for display ancestry")
+	case reply := <-read:
+		requireTaken(t, "read the check without its results", reply, http.StatusOK)
+		check := checkOf(t, decodeBody[issueResults](t, reply), "k5")
+		if len(check.Results) != 0 || len(check.ComparedWith) != 1 || check.ComparedWith[0].MergeCommit != afterMergeM ||
+			check.PassStands.Answer != "yes" || !slices.Equal(check.PassStands.Results, []string{r.pass}) {
+			t.Fatalf("want the deciding pass and landing without result rows, got %+v", check)
+		}
+	case <-ctx.Done():
+		t.Fatal("the checks did not answer")
+	}
+	r.release()
+	r.checkSources(t, readResults(t, r.handler, r.issue))
 }
 
 func TestAfterMergeKeepsEverySourceOfASquash(t *testing.T) {

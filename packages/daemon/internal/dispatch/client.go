@@ -285,7 +285,9 @@ func (c *HTTPClient) IssueResultsAt(ctx context.Context, key, commit string) (Is
 
 func (c *HTTPClient) issueResults(ctx context.Context, key, commit string) (IssueResults, error) {
 	path := "/api/v1/issues/" + url.PathEscape(key) + "/results"
-	if commit != "" {
+	if commit == "" {
+		path += "?exclude=results"
+	} else {
 		path += "?" + url.Values{"at": {commit}}.Encode()
 	}
 	var response IssueResults
