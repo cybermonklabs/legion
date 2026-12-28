@@ -5,6 +5,8 @@ import (
 	"maps"
 	"slices"
 	"testing"
+
+	githubroutes "github.com/sjawhar/envoy/internal/dispatch/github/routes"
 )
 
 // WithFrozenHandlerKey is deps for a server whose registries declare the route named name, its
@@ -22,9 +24,13 @@ func WithFrozenHandlerKey(t testing.TB, deps Deps, name string, key HandlerKey) 
 }
 
 // SetComposition gives this package's tests the composition their servers mount and the routes it
-// composes (composedByApp).
-func SetComposition(mount func(RouteMux, context.Context, Deps) Background, routes func(Deps) []Route) {
-	composedByApp = composition{Mount: mount, Routes: routes}
+// composes (composedByApp): of gives both, with a test's hooks on the GitHub snippet cache or nil.
+func SetComposition(of func(*githubroutes.SnippetHooks) (func(RouteMux, context.Context, Deps) Background, func(Deps) []Route)) {
+	composedWithSnippets = func(hooks *githubroutes.SnippetHooks) composition {
+		mount, routes := of(hooks)
+		return composition{Mount: mount, Routes: routes}
+	}
+	composedByApp = composedWithSnippets(nil)
 }
 
 // GoingExempt is why the going catalogue leaves the route's write out, as its declaration states

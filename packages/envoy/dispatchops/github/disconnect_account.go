@@ -22,5 +22,6 @@ var DisconnectAccount = routing.Declare(Operations, routing.Operation[AccountInp
 		Resource: "github-account", Kind: routing.KindSingleton,
 		Refusals: []apicode.Refusal{undeclaredKeyRefusal, browserPrincipalMissingRefusal},
 	},
-	Answers: routing.AnswerSet{Status: http.StatusOK, Response: wire.GitHubAccountStatus{}},
+	Answers:     routing.AnswerSet{Status: http.StatusOK, Response: wire.GitHubAccountStatus{}},
+	GoingExempt: "only the signed-in person ends their own GitHub account link",
 })

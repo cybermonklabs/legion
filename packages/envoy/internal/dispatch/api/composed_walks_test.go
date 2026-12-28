@@ -7,6 +7,7 @@ import (
 	"sync"
 	"testing"
 
+	githubroutes "github.com/sjawhar/envoy/internal/dispatch/github/routes"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -17,8 +18,11 @@ type composition struct {
 	Routes func(deps Deps) []Route
 }
 
-// composedByApp is app's own composition, which composition_app_test.go sets before any test runs.
+// composedByApp is app's own composition, which composed_app_test.go sets before any test runs.
 var composedByApp composition
+
+// composedWithSnippets is composedByApp whose server's GitHub snippet cache reads hooks.
+var composedWithSnippets func(hooks *githubroutes.SnippetHooks) composition
 
 func mountComposed(with composition, mux RouteMux, lifetime context.Context, deps Deps) (*server, Background) {
 	background := with.Mount(mux, lifetime, deps)

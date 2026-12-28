@@ -35,6 +35,7 @@ type Built struct {
 var modules = []Module{
 	{Name: "api", Build: rowsOf(api.Bindings)},
 	{Name: "v1legacy", Build: rowsOf(api.V1LegacyBindings)},
+	GitHub(nil),
 }
 
 func rowsOf(bindings func(api.Deps) []api.Route) func(api.Deps) Built {

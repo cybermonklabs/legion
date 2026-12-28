@@ -15,10 +15,12 @@ import (
 	"testing"
 	"time"
 
+	wire "github.com/sjawhar/envoy/dispatchwire/github"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/github"
+	githubroutes "github.com/sjawhar/envoy/internal/dispatch/github/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -182,6 +184,7 @@ type snippetRig struct {
 	database *store.Store
 	deps     Deps
 	served   *server
+	snippets *githubroutes.SnippetHooks
 	github   *snippetGitHub
 }
 
@@ -222,8 +225,9 @@ func snippetRigOn(t *testing.T, options testServerOptions) *snippetRig {
 	})
 	options.app = &auth.AppConfig{ClientID: "Iv1.snippet", PEM: fixtureAppPEM(t)}
 	options.githubAPIBase = base
+	options.snippets = &githubroutes.SnippetHooks{}
 	handler, database, deps, served := newRegisteredTestServer(t, options)
-	return &snippetRig{handler: handler, database: database, deps: deps, served: served, github: github}
+	return &snippetRig{handler: handler, database: database, deps: deps, served: served, snippets: options.snippets, github: github}
 }
 
 func (rig *snippetRig) privateProjectNaming(t *testing.T, key, repository string) {
@@ -258,20 +262,20 @@ func snippetTarget(repository, ref, path string, from, to int) string {
 	return "/api/v2/repositories/" + repository + "/snippet?" + query.Encode()
 }
 
-func (rig *snippetRig) snippet(t *testing.T, login, repository, ref, path string, from, to int) (gitHubSnippetAnswer, string) {
+func (rig *snippetRig) snippet(t *testing.T, login, repository, ref, path string, from, to int) (wire.GitHubSnippetAnswer, string) {
 	t.Helper()
 	return snippetAnswer(t, dispatchRequest(t, rig.handler, http.MethodGet, snippetTarget(repository, ref, path, from, to), nil, login))
 }
 
-func snippetAnswer(t *testing.T, response *httptest.ResponseRecorder) (gitHubSnippetAnswer, string) {
+func snippetAnswer(t *testing.T, response *httptest.ResponseRecorder) (wire.GitHubSnippetAnswer, string) {
 	t.Helper()
 	if response.Code != http.StatusOK {
 		t.Fatalf("the snippet route answered %d %s, want 200", response.Code, response.Body.String())
 	}
-	return decodeBody[gitHubSnippetAnswer](t, response), response.Body.String()
+	return decodeBody[wire.GitHubSnippetAnswer](t, response), response.Body.String()
 }
 
-func requireLines(t *testing.T, answer gitHubSnippetAnswer, commit string, from, to int) {
+func requireLines(t *testing.T, answer wire.GitHubSnippetAnswer, commit string, from, to int) {
 	t.Helper()
 	if answer.Snippet == nil {
 		t.Fatalf("the answer holds no snippet, want lines %d to %d at %s", from, to, commit)
@@ -285,7 +289,7 @@ func requireLines(t *testing.T, answer gitHubSnippetAnswer, commit string, from,
 	}
 }
 
-func requireNoSnippet(t *testing.T, what string, answer gitHubSnippetAnswer, body string) {
+func requireNoSnippet(t *testing.T, what string, answer wire.GitHubSnippetAnswer, body string) {
 	t.Helper()
 	if answer.Snippet != nil || strings.Contains(body, "lines") || strings.Contains(body, "line ") {
 		t.Fatalf("%s: the answer is %s, want {\"snippet\":null} with no line", what, body)
@@ -418,7 +422,7 @@ func TestASnippetOfABranchIsReadAgainOnceItsAnswerIsNoLongerFresh(t *testing.T) 
 	rig.privateProjectNaming(t, "VAULT", snippetRepository)
 	var clock atomic.Int64
 	clock.Store(time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC).UnixNano())
-	rig.served.githubSnippets.now = func() time.Time { return time.Unix(0, clock.Load()) }
+	rig.snippets.Now = func() time.Time { return time.Unix(0, clock.Load()) }
 	answer, _ := rig.snippet(t, "alice", snippetRepository, "main", "main.go", 1, 2)
 	requireLines(t, answer, snippetBranchHead, 1, 2)
 
@@ -578,7 +582,7 @@ func TestTwentySnippetsOfTwoFilesReadEachFileOnce(t *testing.T) {
 			requireLines(t, answer, snippetTagHead, 1, 1)
 
 			joined := make(chan string, 20)
-			rig.served.githubSnippets.joined = func(key string) { joined <- key }
+			rig.snippets.Joined = func(key string) { joined <- key }
 			hold := make(chan struct{})
 			rig.github.mu.Lock()
 			rig.github.hold = hold

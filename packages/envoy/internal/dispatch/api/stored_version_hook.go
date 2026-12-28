@@ -30,7 +30,7 @@ func (s *server) seedStoredVersion(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var input storedVersionInput
-	if err := decodeJSONTestHook(r, &input); err != nil {
+	if err := DecodeJSONTestHook(r, &input); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

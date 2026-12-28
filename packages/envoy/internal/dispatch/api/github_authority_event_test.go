@@ -14,6 +14,7 @@ import (
 	wireevents "github.com/sjawhar/envoy/dispatchwire/events"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/github"
+	githubroutes "github.com/sjawhar/envoy/internal/dispatch/github/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -45,7 +46,7 @@ func endSnippetAuthority(t *testing.T, rig *snippetAuthorityRig, change github.A
 
 func startSnippetAuthorityListener(t *testing.T, rig *snippetAuthorityRig, served *server) (disconnect func(), reconnect func()) {
 	compared := make(chan struct{}, 16)
-	served.githubSnippets.compared = func() {
+	rig.snippets[served].Compared = func() {
 		select {
 		case compared <- struct{}{}:
 		default:
@@ -79,7 +80,7 @@ func startSnippetAuthorityListener(t *testing.T, rig *snippetAuthorityRig, serve
 	hub.OnDisconnected(func() { disconnected <- struct{}{} })
 	hubDone, loopDone := make(chan struct{}), make(chan struct{})
 	go func() { defer close(hubDone); hub.Run(ctx) }()
-	go func() { defer close(loopDone); served.runGitHubSnippetEvictions(ctx, wake) }()
+	go func() { defer close(loopDone); rig.evict[served](ctx, wake) }()
 	testcleanup.Add(t, func() {
 		cancel()
 		testwait.Receive(t, "authority listener stopped", hubDone)
@@ -106,27 +107,22 @@ func warmSnippetAuthority(t *testing.T, rig *snippetAuthorityRig) {
 	for process, served := range rig.servers {
 		answer, _ := snippetAnswer(t, rig.response(t, process, "alice", "main", "main.go"))
 		requireLines(t, answer, snippetBranchHead, 10, 12)
-		cache := &served.githubSnippets
-		cache.mu.Lock()
-		cache.files.Put("acme/untouched@commit:main.go", "unrelated bytes")
-		cache.undrawable.Put(snippetRepository+"@commit:missing.go", "")
-		cache.generations["acme/untouched"] = 9
-		cache.mu.Unlock()
+		cache := rig.snippets[served]
+		cache.PutFile("acme/untouched@commit:main.go", "unrelated bytes")
+		cache.PutUndrawable(snippetRepository + "@commit:missing.go")
+		cache.PutGeneration("acme/untouched", 9)
 	}
 }
 
-func awaitSnippetEviction(t *testing.T, served *server) {
+func awaitSnippetEviction(t *testing.T, cache *githubroutes.SnippetHooks) {
 	t.Helper()
 	testwait.Until(t, "targeted hot snippet eviction", func() (string, bool) {
-		cache := &served.githubSnippets
-		cache.mu.Lock()
-		defer cache.mu.Unlock()
-		_, file := cache.files.Get(snippetRepository + "@" + snippetBranchHead + ":main.go")
-		_, negative := cache.undrawable.Get(snippetRepository + "@commit:missing.go")
-		_, branch := cache.branches[snippetRepository+"@main/main.go"]
-		_, generation := cache.generations[snippetRepository]
-		_, untouched := cache.files.Get("acme/untouched@commit:main.go")
-		if !untouched || cache.generations["acme/untouched"] != 9 {
+		_, file := cache.File(snippetRepository + "@" + snippetBranchHead + ":main.go")
+		negative := cache.Undrawable(snippetRepository + "@commit:missing.go")
+		_, _, branch := cache.Branch(snippetRepository + "@main/main.go")
+		_, generation := cache.Generation(snippetRepository)
+		_, untouched := cache.File("acme/untouched@commit:main.go")
+		if kept, _ := cache.Generation("acme/untouched"); !untouched || kept != 9 {
 			t.Fatal("targeted invalidation removed an unrelated repository")
 		}
 		return fmt.Sprintf("file=%t negative=%t branch=%t generation=%t", file, negative, branch, generation), !file && !negative && !branch && !generation
@@ -147,7 +143,7 @@ func TestGitHubAuthorityEventHintEvictsBothProcessesAndReachesBrowserRelay(t *te
 	defer subscription.cancel()
 	endSnippetAuthority(t, rig, github.AuthorityChange{RepositoryIDs: []int64{3130}}, true)
 	for _, served := range rig.servers {
-		awaitSnippetEviction(t, served)
+		awaitSnippetEviction(t, rig.snippets[served])
 	}
 	for {
 		notice := testwait.Receive(t, "browser relay repository invalidation", subscription.events)
@@ -188,7 +184,7 @@ func TestGitHubAuthorityEventMissedHintUsesDurableStateAndReconnectCatchup(t *te
 		reconnect()
 	}
 	for _, served := range rig.servers {
-		awaitSnippetEviction(t, served)
+		awaitSnippetEviction(t, rig.snippets[served])
 	}
 }
 

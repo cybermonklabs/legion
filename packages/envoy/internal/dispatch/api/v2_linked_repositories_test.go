@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	wire "github.com/sjawhar/envoy/dispatchwire/github"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest"
@@ -179,7 +180,7 @@ func TestV2RepositoryPathsAreHeldToTheNamesGitHubAllows(t *testing.T) {
 	}
 
 	read := dispatchRequest(t, handler, http.MethodGet, "/api/v2/repositories/acme/tools/app-installation", nil, "alice")
-	if read.Code != http.StatusOK || decodeBody[appInstallationResponse](t, read).Installed || asked.Load() == 0 {
+	if read.Code != http.StatusOK || decodeBody[wire.AppInstallationResponse](t, read).Installed || asked.Load() == 0 {
 		t.Fatalf("GET /api/v2/repositories/acme/tools/app-installation: status=%d body=%s after %d GitHub requests, want 200 not installed, GitHub asked",
 			read.Code, read.Body.String(), asked.Load())
 	}

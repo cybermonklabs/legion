@@ -30,7 +30,7 @@ type githubAuthorityAnswer struct {
 
 func (s *server) ageGitHubState(w http.ResponseWriter, r *http.Request) {
 	var input githubAgeInput
-	if err := decodeJSONTestHook(r, &input); err != nil {
+	if err := DecodeJSONTestHook(r, &input); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

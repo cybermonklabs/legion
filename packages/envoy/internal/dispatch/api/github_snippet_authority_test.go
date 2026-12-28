@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"crypto/aes"
 	"crypto/cipher"
 	"encoding/base64"
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/github"
+	githubroutes "github.com/sjawhar/envoy/internal/dispatch/github/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -131,6 +133,8 @@ func (g *snippetAuthorityGitHub) hold(token string) (<-chan struct{}, func()) {
 type snippetAuthorityRig struct {
 	handlers []http.Handler
 	servers  []*server
+	snippets map[*server]*githubroutes.SnippetHooks
+	evict    map[*server]func(context.Context, <-chan struct{})
 	database *store.Store
 	github   *snippetAuthorityGitHub
 }
@@ -140,19 +144,28 @@ func newSnippetAuthorityRig(t *testing.T, visibility string) *snippetAuthorityRi
 	fake := &snippetAuthorityGitHub{visibility: visibility, denied: map[string]bool{}}
 	base := githubtest.Server(t, githubtest.Spec{Handle: fake.serve(t)})
 	person := &snippetPrincipalIdentity{}
+	hooks, background := [2]githubroutes.SnippetHooks{}, [2]Background{}
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
 		app: &auth.AppConfig{ClientID: "Iv1.authority", PEM: fixtureAppPEM(t)}, githubAPIBase: base, identity: person, testHooks: true,
+		snippets: &hooks[0], background: &background[0],
 	})
 	person.header = headerIdentity(database)
 	other, _, _, second := newRegisteredTestServer(t, testServerOptions{
 		store: database, app: &auth.AppConfig{ClientID: "Iv1.authority", PEM: fixtureAppPEM(t)}, githubAPIBase: base, identity: person, testHooks: true,
+		snippets: &hooks[1], background: &background[1],
 	})
 	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "AUTH", "name": "Authority"}, "alice")
 	if created.Code != http.StatusCreated {
 		t.Fatalf("create project: %d %s", created.Code, created.Body.String())
 	}
 	seedExec(t, database, "repository filter", `update projects set default_repo = $1 where key = 'AUTH'`, snippetRepository)
-	return &snippetAuthorityRig{handlers: []http.Handler{handler, other}, servers: []*server{served, second}, database: database, github: fake}
+	return &snippetAuthorityRig{
+		handlers: []http.Handler{handler, other}, servers: []*server{served, second}, database: database, github: fake,
+		snippets: map[*server]*githubroutes.SnippetHooks{served: &hooks[0], second: &hooks[1]},
+		evict: map[*server]func(context.Context, <-chan struct{}){
+			served: background[0].RunGitHubSnippetEvictions, second: background[1].RunGitHubSnippetEvictions,
+		},
+	}
 }
 
 func (rig *snippetAuthorityRig) connect(t *testing.T, person string, id int64) {
@@ -300,7 +313,7 @@ func TestGitHubSnippetExpiredAuthoritySharesOneWinner(t *testing.T) {
 	rig := newSnippetAuthorityRig(t, "PUBLIC")
 	var lost atomic.Bool
 	for _, served := range rig.servers {
-		served.githubSnippets.lost = func(key string) {
+		rig.snippets[served].Lost = func(key string) {
 			if strings.HasPrefix(key, "visibility ") {
 				lost.Store(true)
 			}

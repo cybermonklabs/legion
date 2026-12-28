@@ -49,6 +49,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
+	githubroutes "github.com/sjawhar/envoy/internal/dispatch/github/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
@@ -196,6 +197,8 @@ func TestNewDepsRefusesAnInputWithNoDocumentService(t *testing.T) {
 
 type testServerOptions struct {
 	composition              *composition // nil is composedByApp
+	snippets                 *githubroutes.SnippetHooks
+	background               *Background // set to the server's, where it is not nil
 	newIssueLabel            string
 	newIssueSession          string
 	specRoots                string
@@ -609,10 +612,16 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		registered.Notices = notices.hub
 	}
 	with := composedByApp
+	if options.snippets != nil {
+		with = composedWithSnippets(options.snippets)
+	}
 	if options.composition != nil {
 		with = *options.composition
 	}
-	served, _ := mountComposed(with, routeCounting{mux}, lifetime, registered)
+	served, background := mountComposed(with, routeCounting{mux}, lifetime, registered)
+	if options.background != nil {
+		*options.background = background
+	}
 	maps.Copy(served.liveKinds, options.liveKinds)
 	served.duplicateBound = options.duplicateBound
 	served.referencesBound = cmp.Or(options.referencesBound, testReferencesClosureBound)

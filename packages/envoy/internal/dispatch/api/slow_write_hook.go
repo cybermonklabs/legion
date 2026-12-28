@@ -23,7 +23,7 @@ type slowWriteArm struct {
 
 func (s *server) armSlowWrite(w http.ResponseWriter, r *http.Request) {
 	var input slowWriteInput
-	if err := decodeJSONTestHook(r, &input); err != nil {
+	if err := DecodeJSONTestHook(r, &input); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

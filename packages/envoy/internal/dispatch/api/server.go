@@ -3449,7 +3449,7 @@ type actorInput struct {
 // says how a member whose loss would change what a request does ships, and its exceptions. The
 // ignored top-level members are
 // logged at debug with the route (logUndeclaredMembers); the test hooks, which no other build
-// calls, refuse them instead (decodeJSONTestHook, and refuseUndeclaredMembers for a hook that
+// calls, refuse them instead (DecodeJSONTestHook, and refuseUndeclaredMembers for a hook that
 // reads its body itself). So do the two Rewrite routes, since a Rewrite that dropped what its body
 // said would be applied with nothing to say so: POST /asks/{id}/rewrites takes no body
 // (plainRewriteBody), and POST /asks/{id}/instructed-rewrites takes instructions alone
@@ -3482,11 +3482,11 @@ func decodeJSONBody(r *http.Request, value any) ([]byte, error) {
 	return body, nil
 }
 
-// decodeJSONTestHook is decodeJSON for a route this tree alone calls: the test hooks, mounted only
+// DecodeJSONTestHook is decodeJSON for a route this tree alone calls: the test hooks, mounted only
 // under Deps.TestHooksEnabled. No page or command of another build reaches one, so a member the
 // hook does not declare is a mistake in the test that sent it, and is refused by name rather than
 // ignored.
-func decodeJSONTestHook(r *http.Request, value any) error {
+func DecodeJSONTestHook(r *http.Request, value any) error {
 	body, err := readJSONBody(r, value, maxJSONRequestBytes, errJSONTooLarge)
 	if err != nil {
 		return err
@@ -3494,7 +3494,7 @@ func decodeJSONTestHook(r *http.Request, value any) error {
 	return refuseUndeclaredMembers(value, body)
 }
 
-// refuseUndeclaredMembers is decodeJSONTestHook's refusal on its own, for a test hook that reads
+// refuseUndeclaredMembers is DecodeJSONTestHook's refusal on its own, for a test hook that reads
 // its body itself and decodes it after: it answers the error naming the top-level members of body
 // that value's type does not declare, and nil when it declares them all.
 func refuseUndeclaredMembers(value any, body []byte) error {
