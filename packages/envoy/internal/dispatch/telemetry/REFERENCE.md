@@ -46,7 +46,8 @@ A select of `events.bus_in` can answer no row, so `legion_bus_writer` may select
 
 ## Who reads what
 
-Every view of the store runs as its definer, the login the migrations ran as (`DEFINER = CURRENT_USER SQL SECURITY DEFINER`): each materialized view inserts, and each view reads, with that login's rights.
+Every view of the store but eight runs as its definer, the login the migrations ran as (`DEFINER = CURRENT_USER SQL SECURITY DEFINER`): each materialized view inserts, and each view reads, with that login's rights.
+The eight are the helpers that take an `audience` parameter ("Record-derived public projections", below). Each runs with its caller's rights (`SQL SECURITY INVOKER`), so a login with no grant on its tables is refused under every setting of the query, and the view that runs as its definer reads through it with that definer's rights.
 
 - `legion_bus_writer`, the reader's role, may insert into `events.bus_in` and select from it, and nothing else.
 - `legion_reader`, which every tailnet member reads as, reads `events.legion_schema_versions`, and every lane only through its view: `events.dispatch_events_public`, `events.dispatch_records_public`, `events.legion_state_events_public`, `events.legion_worker_events_public`, `events.envoy_delivery_ends_public`, `events.github_deliveries_public`, `events.ci_jobs_public`, `events.ci_runs_public`, `events.ci_markers_public`, and `events.bus_freshness`; the views of GitHub API use, `events.github_use_hourly`, `events.github_refused_hourly`, `events.github_quota` and `events.github_holds`, which leave out the messages of a project not marked public; `events.github_rate_malformed`, which counts the malformed `github_rate` messages of no project and of a project marked public, and names no project; each issue's timeline only through the `_public` view of each timeline view (see "Each issue's timeline"); the document versions, prompts, sessions' releases and blockers' waits only through the `_public` view of each (see "Document versions, prompts, releases and blockers"); each issue's review rounds only through `events.review_rounds_public` (see "Each issue's review rounds"); and the numbers Dispatch shows only through `events.issue_segment_figures_public`, `events.issue_stage_figures_public`, `events.project_ci_runs_public`, `events.project_ci_jobs_public` and `events.project_lead_times_public` (see "Dispatch's reads"). It reads neither `events.bus`, `events.bus_in`, the tables behind those views, `events.dispatch_events_history`, `events.github_rate`, the timeline's tables (`events.issue_facts`, `events.pull_request_credit_events`, `events.pull_request_credits`, `events.project_default_assignees`, `events.pull_request_facts`, `events.pull_request_deliveries`, `events.timeline_changes`, `events.issue_timeline_rows`), the timeline views themselves, the views those `_public` views read, `events.pull_request_reviews`, `events.review_rounds`, Dispatch's views themselves, `events.project_visibility`, `events.project_visibility_ranked`, `events.public_projects` nor `events.private_repositories`.
@@ -663,8 +664,9 @@ A validated private physical row also needs its exact `(project, project_key, is
 A stale public project listing alone therefore cannot release a newly written private record.
 A later fresh public source observation can release a previously captured private record, including a same-Hp SQL-only reopening; unchanged passes also certify new captures.
 The current `public_projects` condition still hides previously released records when the project is marked private.
-Both rules stand in one `PREWHERE` on the table, so no condition of a reader's runs on a record that either of them hides.
-The same physical-record eligibility is applied before issue-event record projection and before each stage run's latest payload is chosen; current project visibility remains a separate read-time gate.
+Both rules stand in one `PREWHERE` on the table, so with ClickHouse's default settings no condition of a reader's runs on a record that either of them hides.
+`events.issue_events_public` reads its records here.
+Each stage run's latest payload is chosen only among records of the same physical eligibility; there, current project visibility is a separate read-time gate.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -3248,7 +3250,7 @@ The shared timeline read over `events.issue_timeline_rows.public_segments`, rest
 ### events.issue_events_public
 
 `events.issue_events`' rows of projects marked public, less GitHub's deliveries of a repository in `events.private_repositories`, less every GitHub delivery until Dispatch's first visibility snapshot, and less each `result.recorded` and `result.retracted` whose recording issue (its row of `events.issue_facts`, `result_issue`) is of a project not marked public or is not known.
-Its record arm reads the physical eligibility helper before discarding subject and proof identity. Plan and step records require canonical public routing or their exact private publication proof; a public-project listing alone does not admit a private record.
+Its record arm reads `events.dispatch_records_public`: a plan or step record needs its project's current public mark, and canonical public routing or its exact private publication proof. A public-project listing alone does not admit a private record.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -4602,6 +4604,7 @@ The same physical eligibility rule stands in `dispatch_records_public`, for dire
 It does not consult current project visibility.
 Current `public_projects`, private-repository and cross-project check-result restrictions remain public read-time gates.
 Every helper in this section is ungranted: neither `legion_reader` nor `legion_dispatch_reader` may select it directly.
+The helpers that take an `audience` parameter run with their caller's rights, for the reason "Who reads what" gives.
 The plain record, stage-visit and interval helpers emit separate `authorized` and `public` audience groups; their authorized entry views filter the discriminator and omit it from their columns.
 The remaining parameterized helpers select authorized inputs for `audience = 'authorized'` and public inputs for every other value.
 
@@ -4669,7 +4672,7 @@ The public branch deduplicates the columns consumed by stage derivation without 
 ### events.issue_events_by_audience
 
 The record arm reads `events.dispatch_records` for the `audience` parameter value `authorized` and `events.dispatch_records_public` for every other value; the other source arms and the output columns are shared.
-The value is a constant of the query, so ClickHouse drops the arm it does not name before any condition of a reader's runs there, and `events.issue_events_public` runs such a condition only on records that `events.dispatch_records_public` keeps.
+The value is a constant of the query, so with its default settings ClickHouse drops the arm it does not name before any condition of a reader's runs there, and `events.issue_events_public` runs such a condition only on records that `events.dispatch_records_public` keeps.
 
 | Column | Type | Meaning |
 | --- | --- | --- |

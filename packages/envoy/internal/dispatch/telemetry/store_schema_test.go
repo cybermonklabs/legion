@@ -430,9 +430,12 @@ func TestTheReaderRolesReadTheStoreUnderTheirLimits(t *testing.T) {
 	for _, table := range tables {
 		read := "SELECT count() FROM events." + table + arguments[table]
 		if slices.Contains(definerOnlyObjects, table) {
+			authorized := strings.Replace(read, "audience = "+sampleValues["String"], "audience = 'authorized'", 1)
 			for _, login := range []telemetry.Login{telemetrytest.Reader, telemetrytest.DispatchReader} {
-				if _, err := store.Client(login).Query(t.Context(), read); !telemetry.IsCode(err, accessDenied) {
-					t.Errorf("%s reading events.%s = %v, want ACCESS_DENIED", login.User, table, err)
+				for _, query := range []string{read, authorized, authorized + " SETTINGS enable_analyzer = 0"} {
+					if _, err := store.Client(login).Query(t.Context(), query); !telemetry.IsCode(err, accessDenied) {
+						t.Errorf("%s: %s = %v, want ACCESS_DENIED", login.User, query, err)
+					}
 				}
 			}
 			continue

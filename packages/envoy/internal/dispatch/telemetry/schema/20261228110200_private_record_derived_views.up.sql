@@ -7,7 +7,7 @@ SELECT DISTINCT 'public' AS audience, event_id, type, project, issue_key, actor_
 FROM events.dispatch_records_public_eligible;
 
 CREATE OR REPLACE VIEW events.issue_events_by_audience
-DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
+SQL SECURITY INVOKER AS
 SELECT project, issue_key, issued_at AS at, 'dispatch' AS source, toString(type) AS kind, toString(actor_kind) AS actor_kind, actor_id,
     if(actor_kind = 'session', actor_id, '') AS session, '' AS role, '' AS repository, toString(event_id) AS ref,
     multiIf(type = 'comment.created', splitByChar('\n', body)[1], status != '', toString(status), type = 'handoff.recorded', toString(phase),
@@ -867,7 +867,7 @@ GROUP BY project, issue_key
 SETTINGS join_use_nulls = 0, max_threads = 2, query_plan_join_swap_table = 0;
 
 CREATE OR REPLACE VIEW events.issue_timeline_by_audience
-DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
+SQL SECURITY INVOKER AS
 WITH now64(3, 'UTC') AS as_of
 SELECT project, issue_key, s.issue_type AS issue_type, s.position AS position, s.from_at AS from_at,
     if(s.open, greatest(s.to_at, as_of), s.to_at) AS to_at,
@@ -943,7 +943,7 @@ ARRAY JOIN visits AS v, visit_keys AS keys, visit_successors AS successors
 WHERE NOT startsWith(v.vid, 'check/') OR has(public_keys, splitByChar('-', v.checks[1].check_issue)[1]);
 
 CREATE OR REPLACE VIEW events.stage_visit_versions_by_audience
-DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
+SQL SECURITY INVOKER AS
 WITH
     'Tuple(stage String, visit UInt16, vid String, started_at Nullable(DateTime64(3, \'UTC\')), start_record String)' AS visit_row,
     'Tuple(vid String, has_role_line Bool, has_base_line Bool, role_files String, base String)' AS start_row
@@ -991,7 +991,7 @@ SELECT * FROM events.stage_visit_versions_by_audience(audience = 'public')
 WHERE project IN (SELECT project_key FROM events.public_projects);
 
 CREATE OR REPLACE VIEW events.issue_segment_figures_by_audience
-DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
+SQL SECURITY INVOKER AS
 SELECT project, issue_key, issue_type, kind, segment,
     count() AS segments,
     sum(minutes) AS minutes,
@@ -1010,7 +1010,7 @@ SELECT * FROM events.issue_segment_figures_by_audience(audience = 'public')
 WHERE project IN (SELECT project_key FROM events.public_projects);
 
 CREATE OR REPLACE VIEW events.issue_stage_figures_by_audience
-DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
+SQL SECURITY INVOKER AS
 SELECT project, issue_key, v.issue_type AS issue_type, v.stage AS stage,
     count() AS visits,
     countIf(v.open = 1) AS open_visits,
@@ -1034,7 +1034,7 @@ SELECT * FROM events.issue_stage_figures_by_audience(audience = 'public')
 WHERE project IN (SELECT project_key FROM events.public_projects);
 
 CREATE OR REPLACE VIEW events.stage_stats_by_audience
-DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
+SQL SECURITY INVOKER AS
 WITH
     {since:DateTime64(3, 'UTC')} AS since,
     {until:DateTime64(3, 'UTC')} AS until,
@@ -1084,7 +1084,7 @@ SELECT * FROM events.stage_stats_by_audience(issues = {issues:String}, since = {
 WHERE project IN (SELECT project_key FROM events.public_projects);
 
 CREATE OR REPLACE VIEW events.issue_type_summaries_by_audience
-DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
+SQL SECURITY INVOKER AS
 WITH
     {since:DateTime64(3, 'UTC')} AS since,
     {until:DateTime64(3, 'UTC')} AS until,
@@ -1142,7 +1142,7 @@ SELECT * FROM events.issue_type_summaries_by_audience(issues = {issues:String}, 
 WHERE project IN (SELECT project_key FROM events.public_projects);
 
 CREATE OR REPLACE VIEW events.stored_visit_segments_by_audience
-DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
+SQL SECURITY INVOKER AS
 WITH now64(3, 'UTC') AS as_of,
     (SELECT groupArray(repository) FROM events.private_repositories) AS private_repos,
     (SELECT groupArray((toString(project), issue_key, toString(repo))) FROM events.pull_request_credits
