@@ -2,7 +2,6 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { utf8Bytes } from "./dispatch-text-rules";
-import { formatNatsTimeStamp, parseCanonicalTime } from "./envoy-native-frames";
 import {
   decodeRoleChainAnswer,
   decodeRoleChainRequest,
@@ -11,6 +10,7 @@ import {
   ROLE_CHAIN_ANSWER_MAX_BYTES,
   ROLE_CHAIN_PAGE_METADATA_MAX_BYTES,
   ROLE_CHAIN_REQUEST_MAX_BYTES,
+  ROLE_CHAIN_STATES,
   type RoleChainAnswer,
   type RoleChainRequest,
   RoleChainRequestError,
@@ -25,7 +25,6 @@ import { type VectorSplice, vectorBody } from "./envoy-native-vectors.test-suppo
 interface RowValue {
   successor: string;
   predecessor: string;
-  effective_end: string;
   state: string;
 }
 interface AnswerValue {
@@ -81,7 +80,6 @@ interface Vectors {
     continuation: string;
     sessions: string[];
     state: RoleChainState;
-    effective_end: string;
     take: number;
     page_bytes: number;
   }[];
@@ -97,9 +95,7 @@ const vectors = JSON.parse(
 ) as Vectors;
 
 function row(value: RowValue): RoleChainRow {
-  const end = parseCanonicalTime(value.effective_end);
-  if (end === undefined) throw new Error(`${value.effective_end} is no canonical time`);
-  return { ...value, effective_end: end, state: value.state as RoleChainState };
+  return { ...value, state: value.state as RoleChainState };
 }
 
 function answerOf(value: AnswerValue): RoleChainAnswer {
@@ -109,11 +105,7 @@ function answerOf(value: AnswerValue): RoleChainAnswer {
 }
 
 function plainAnswer(answer: RoleChainAnswer): AnswerValue {
-  if (answer.outcome !== "page") return answer;
-  return {
-    ...answer,
-    rows: answer.rows.map((r) => ({ ...r, effective_end: formatNatsTimeStamp(r.effective_end) })),
-  };
+  return answer.outcome === "page" ? { ...answer, rows: [...answer.rows] } : answer;
 }
 
 function refusalOf(body: string | Uint8Array): string | undefined {
@@ -137,11 +129,11 @@ function expectWritableRequest(request: RoleChainRequest | null): void {
 test("the shared chain fixture holds its rows", () => {
   expect(vectors.requests.length).toBeGreaterThanOrEqual(10);
   expect(vectors.request_refusals.length).toBeGreaterThanOrEqual(48);
-  expect(vectors.answers.length).toBeGreaterThanOrEqual(33);
+  expect(vectors.answers.length).toBeGreaterThanOrEqual(31);
   expect(vectors.decode_only.length).toBeGreaterThanOrEqual(1);
-  expect(vectors.answer_refusals.length).toBeGreaterThanOrEqual(58);
-  expect(vectors.encoder_refusals.length).toBeGreaterThanOrEqual(18);
-  expect(vectors.page_take.length).toBeGreaterThanOrEqual(15);
+  expect(vectors.answer_refusals.length).toBeGreaterThanOrEqual(51);
+  expect(vectors.encoder_refusals.length).toBeGreaterThanOrEqual(16);
+  expect(vectors.page_take.length).toBeGreaterThanOrEqual(7);
 });
 
 describe("TestRoleChainRequestVectors", () => {
@@ -251,7 +243,6 @@ function takeRows(vector: Vectors["page_take"][number]): RoleChainRow[] {
     row({
       successor: vector.sessions[i] as string,
       predecessor,
-      effective_end: vector.effective_end,
       state: vector.state,
     })
   );
@@ -371,13 +362,13 @@ describe("TestRoleChainVectorClasses", () => {
     ).toEqual([]);
   });
 
-  test("the take cases at the page byte bound give ends of each length from 0 to 9 fraction digits", () => {
-    const lengths = new Set(
+  test("the take cases at the page byte bound give rows of each state", () => {
+    const states = new Set(
       vectors.page_take
         .filter((vector) => vector.page_bytes === ROLE_CHAIN_ANSWER_MAX_BYTES)
-        .map((vector) => /\.([0-9]+)Z$/u.exec(vector.effective_end)?.[1]?.length ?? 0)
+        .map((vector) => vector.state)
     );
-    expect([...lengths].sort((a, b) => a - b)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    expect(states).toEqual(new Set(ROLE_CHAIN_STATES));
   });
 
   test("a take case stops at the first row that does not fit while a later row fits what is left", () => {

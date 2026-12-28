@@ -244,7 +244,7 @@ func TestCheckPodRefusesWhatCollidesWithLegionsOwn(t *testing.T) {
 			want: `runtime.kubernetes.pod.env sets DISPATCH_PUBLIC_URL to "ftp://dispatch.example.org", which is not an http or https URL with no userinfo, a host that is a DNS name of ASCII letters, digits and hyphens, a dotted-quad IPv4 address or a bracketed IPv6 address, and any port from 1 to 65535: boot accepts only a dashboard address every agent's dispatch command reads`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := CheckPod(tc.pod, claim.Roles, tc.keys, testOptions().Tools, []string{"ENVOY_TOKEN", "NATS_NKEY_SEED"}, []string{"NATS_NKEY_SEED"}, postgresStore, tc.exchange)
+			err := CheckPod(tc.pod, claim.Roles, tc.keys, testOptions().Tools, []string{"ENVOY_TOKEN", "NATS_NKEY_SEED"}, []string{"NATS_NKEY_SEED"}, postgresStore, tc.exchange, false)
 			switch {
 			case tc.want == "" && err != nil:
 				t.Fatalf("CheckPod = %v, want no refusal", err)
@@ -286,7 +286,7 @@ func TestCheckPodNamesATokenShapedProviderVariableByNoText(t *testing.T) {
 				}
 				want := strings.NewReplacer("{variable}", run.shown, "{pointer}", run.pointer).Replace(tc.want)
 				err := CheckPod(pod, claim.Roles, map[string]string{run.variable: tc.key}, testOptions().Tools, []string{"ENVOY_TOKEN", "NATS_NKEY_SEED"},
-					[]string{"NATS_NKEY_SEED"}, postgresStore, NoExchange)
+					[]string{"NATS_NKEY_SEED"}, postgresStore, NoExchange, false)
 				if err == nil || err.Error() != want {
 					t.Fatalf("CheckPod = %v, want %q", err, want)
 				}
@@ -300,7 +300,7 @@ func TestCheckPodRefusesPICodingAgentDir(t *testing.T) {
 	const who = "moves the agent directory Oh My Pi keeps a file session under (Legion's runtime sets none, and keeps every pod's sessions in the database runtime.kubernetes.session_store names)"
 	check := func(pod Pod, keys map[string]string) error {
 		return CheckPod(pod, claim.Roles, keys, testOptions().Tools, []string{"ENVOY_TOKEN", "NATS_NKEY_SEED"},
-			[]string{"NATS_NKEY_SEED"}, postgresStore, NoExchange)
+			[]string{"NATS_NKEY_SEED"}, postgresStore, NoExchange, false)
 	}
 	want := "runtime.kubernetes.pod.env sets PI_CODING_AGENT_DIR, which " + who
 	if err := check(Pod{Env: map[string]string{"PI_CODING_AGENT_DIR": "/srv/agent"}}, nil); err == nil || err.Error() != want {
@@ -324,7 +324,7 @@ func TestCheckPodHoldsDispatchPublicURLToTheAgentsRule(t *testing.T) {
 	}
 	check := func(value string) error {
 		return CheckPod(Pod{Env: map[string]string{"DISPATCH_PUBLIC_URL": value}}, claim.Roles, nil, testOptions().Tools,
-			[]string{"ENVOY_TOKEN", "NATS_NKEY_SEED"}, []string{"NATS_NKEY_SEED"}, postgresStore, NoExchange)
+			[]string{"NATS_NKEY_SEED"}, []string{"NATS_NKEY_SEED"}, postgresStore, NoExchange, false)
 	}
 	for _, value := range fixture.Valid {
 		if err := check(value); err != nil {

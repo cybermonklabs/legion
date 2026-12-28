@@ -110,6 +110,9 @@ The first 16 hex digits come from the embedded migration files (`store.Migration
 The last 12 hex digits come from the login.
 Only the owner of a database, or a superuser, can copy a database that is not marked as a template, so each login makes and copies its own.
 Every test process of that login on that server clones the same template.
+Like a booted server's database, that template holds the `text_trees` partition of this build's display-tree version, so two first stores at that version in a clone of it never race to make it.
+A database from `OpenFrom`, or a test that raises the version, starts without it.
+A test of a boot or a store that finds no such partition removes it from its own database with `storetest.DropTextTreePartition`.
 
 `storetest.Main` and `storetest.Run` find or make Open's template in `TestMain`, before the first test, where `DISPATCH_TEST_DATABASE_URL` is set and the run is not `go test -list`.
 So the first test of a package that opens a database pays for one clone only.
@@ -118,7 +121,6 @@ Each binary writes one line to stderr for the template: `storetest: Open's templ
 A template that cannot be made does not stop the binary, and each test that asks for it fails with the error.
 A run of one test by name looks for the template even if the test opens no database, unless its `TestMain` or the test runner requests lazy templates.
 The listener's `TestMain` requests lazy templates so parts that open no database build no template.
-The build comparisons set `DISPATCH_TEST_LAZY_TEMPLATES=1` because none of their selected tests uses Open's template or either filled template.
 The multi-process target sets `DISPATCH_TEST_LAZY_TEMPLATES=filled`, so `cmd/dispatch`'s `TestMain` makes Open's template before the first test and leaves each filled template to the first test that asks: every shard opens a database, and its serial tests run first, so without it the first of them would pay for the template inside its own 60-second case cap.
 The reference excerpt comparisons clone a solo starting schema by the executable's content, so identical builds share migration work, not test writes.
 
@@ -186,12 +188,23 @@ A store of a template's build has no test, so it ends them at the moment a wait 
 Such a build that `TestMain` makes runs before testing arms its alarm, so a restore in it that never answers ends at that moment, rather than holding the binary until cmd/go's kill, and the build fails with an error that names the migration; each test that asks for that template then fails naming its key.
 Under `-timeout 0`, where the binary has no deadline, a store that `storetest` opens for a test arms none of the four, and a template build's store keeps a deployment's bounds: `testwait.MainGiveUpAt` then reports no end, and nothing that takes the binary's give-up turns it into an unbounded `Deadline`.
 A loaded server only slows those statements, so a test that checks a schema or a recorded identity fails on what its migration did, not on how long the server took to answer the restore.
-No other bound or timer of the runner changes: the lock watch still ticks, the pause between two attempts and the pause between two tries of the migration key stay real, and the retry budget spends real time.
+Setting this Deadline changes no other bound or timer of a store returned to a test: the lock watch still ticks, the pause between two attempts and the pause between two tries of the migration key stay real, and the retry budget spends real time.
 Each store gets a deadline of its own, so setting it changes no other store, those of a test beside it included, and a test that takes such a store still runs beside the others.
 A store that another package's test opens itself, such as a store on the URL that `Empty` or `CopyOf` answers or a `&store.Store{Pool: …}` it builds, takes that test's give-up through `storetest.WithTestDeadline`, and keeps a deployment's bounds where the test has no deadline.
 A store that another package's `OpenFrom` migrate or `Build` opens takes the binary's through `storetest.WithBuildDeadline`.
 Code under test that opens a store of its own, as a command's `run` does, takes the binary's give-up where the package's `TestMain` calls `pgmigrate.DefaultDeadlineForTest(testwait.MainGiveUpAt())`, which fills each zero `Deadline` in that process; a binary with no deadline, such as a test binary run as a server, keeps a deployment's bounds.
 `pgmigrate`'s, `internal/dispatch/store`'s and `internal/cipher/store`'s `TestMain` call `pgmigrate.PanicOnZeroDeadlineCutsForTest(testwait.MainGiveUpAt())` instead, so a watch armed to cut with a zero `Deadline` panics there wherever the binary has a deadline; one binary cannot call both.
+
+Open's template migrations, search-index builds and index retirement run on store copies with the same clock and bounds (`Store.MigrateOn`, `Store.BuildSearchIndexesOn`, `Store.RetireIndexesOn`, `onBounds`).
+Its transactional and concurrent-index lock waits, including a leftover's concurrent drop, take `templateBounds`' lock_timeout to `MainGiveUpAt`; transactional statements and standalone drops take statement_timeout to `CleanupShare` after it unless a migration explicitly declares its own bound.
+Concurrent builds still disable statement_timeout and transaction_timeout through pgmigrate's existing build path.
+The copy keeps the store's Deadline, so the post-build restore keeps its existing `MainGiveUpAt` end.
+The search-index watch takes its pooled connection on that copy's clock and lock timeout too.
+The advisory unlock's error is part of the build's result, so its `LeaseCallOn` uses that clock too, not a five-second wall-clock bound.
+The partition step (`partitionTemplate`) runs on the build's own store, in a context that ends at `MainGiveUpAt` on that clock: `store.EnsureTextTreePartition` takes no clock, and gives each lock wait its own 500 ms.
+Deployments keep the real clock and the five-minute `IndexBuildLockTimeout`, which the template's search-index test reads back as 300000 ms on the original store.
+PostgreSQL judges lock_timeout on its own clock: moving a Go fake clock proves the watch's pool-wait bound, not a five-minute SQL lock wait.
+The permanent holder test uses a short real give-up; a longer real-wait proof can overlay its give-up without changing production's bound.
 
 `cmd/dispatch`'s supertag-node tests share one validated disk migration set per binary (`loadStoreMigrations`, `supertag_nodes_test.go`).
 Callers must treat the migrations and their `Replaces` slices as read-only.
