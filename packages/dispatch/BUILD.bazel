@@ -1946,7 +1946,9 @@ _CROSS_BUILD_ALREADY_OPEN = "safe delete: flag and capability: already open:"
 
 _CROSS_BUILD_RETURNING_TAB = "safe delete: flag and capability: returning tab:"
 
-_CROSS_BUILD_EARLIER_INPUT = "safe delete: (earlier page keeps its rows: a page of|three texts)"
+_CROSS_BUILD_EARLIER_INPUT = "safe delete: earlier page keeps its rows: a page of"
+
+_CROSS_BUILD_THREE_TEXTS = "safe delete: three texts:"
 
 _CROSS_BUILD_STALE_RECONNECT = "safe delete: earlier page keeps its rows: stale count-0 reconnect"
 
@@ -1972,6 +1974,7 @@ _CROSS_BUILD_MOVED = [
         ("_already_open", _CROSS_BUILD_ALREADY_OPEN),
         ("_returning_tab", _CROSS_BUILD_RETURNING_TAB),
         ("_earlier_input", _CROSS_BUILD_EARLIER_INPUT),
+        ("_three_texts", _CROSS_BUILD_THREE_TEXTS),
         ("_stale_reconnect", _CROSS_BUILD_STALE_RECONNECT),
         ("_release_smoke", _CROSS_BUILD_RELEASE_SMOKE),
         ("_transport", _CROSS_BUILD_TRANSPORT),
@@ -2039,6 +2042,7 @@ _CROSS_BUILD_S1_MERGE_RELEASE = "//packages/envoy/scripts:dispatch_s1_merge_cont
         "_already_open",
         "_returning_tab",
         "_earlier_input",
+        "_three_texts",
         "_stale_reconnect",
     ] else "previous"]
     for build, commit in [_CROSS_BUILD_RELEASES[release]]
