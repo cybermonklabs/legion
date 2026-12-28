@@ -142,8 +142,13 @@ func (w *vectorArmWorld) markedAnswer(t *testing.T, target string, answer uninde
 	if answer.degraded != "" && answer.degraded != contracts.SearchDegradedMeaningPartial {
 		t.Fatalf("%s answered degraded %q: its meaning statement did not answer", target, answer.degraded)
 	}
+	return answer.hits["comment"], answer.hits["document"], w.recordedShape(t, answer), answer.degraded
+}
+
+func (w *vectorArmWorld) recordedShape(t *testing.T, answer unindexedKindsAnswer) string {
+	t.Helper()
 	w.served.detached.Wait()
-	return answer.hits["comment"], answer.hits["document"], oneSearchRecord(t, w.database, "id = $1::uuid", answer.record).Shape, answer.degraded
+	return oneSearchRecord(t, w.database, "id = $1::uuid", answer.record).Shape
 }
 
 // TestAVectorArmFindsACommentAndADocumentByMeaningAlone holds the document and comment arms over
@@ -154,7 +159,8 @@ func (w *vectorArmWorld) markedAnswer(t *testing.T, target string, answer uninde
 // document and comment slice is cold and left out, so they find neither (searchOwnWindowLegs reads
 // the windows of keyword candidates alone) and are marked meaning_partial, and still name +vectors,
 // since the queue ran. A search narrowed by an author or a date finds both without a graph: its
-// count pass reads the few windows that pass the filter exactly.
+// count pass reads the few windows that pass the filter exactly. Each search's total counts what
+// it finds by meaning alone, whether the count reads its index or the hits.
 func TestAVectorArmFindsACommentAndADocumentByMeaningAlone(t *testing.T) {
 	t.Parallel()
 	const project = "VARM"
@@ -188,16 +194,40 @@ func TestAVectorArmFindsACommentAndADocumentByMeaningAlone(t *testing.T) {
 		}
 	}
 	w.prewarm(t, project)
-	for _, row := range rows {
-		t.Run(row.name, func(t *testing.T) {
-			comments, documents, shape := w.meaningHits(t, row.target)
-			if !slices.Equal(comments, []string{w.comment}) || !slices.Equal(documents, []string{w.document}) {
-				t.Errorf("%s answered the comments %v and documents %v, want %s and %s by meaning", row.target, comments, documents, w.comment, w.document)
-			}
-			if want := row.shape + searchShapeVectors; shape != want {
-				t.Errorf("%s ran the shape %q, want %q", row.target, shape, want)
-			}
-		})
+	read, err := w.served.searchRead(t.Context(), w.database.Pool)
+	if err != nil {
+		t.Fatalf("read how the server searches: %v", err)
+	}
+	for _, form := range countForms(t) {
+		counted := read
+		counted.Missing |= form.missing
+		w.served.searchReadSettled.Store(&counted)
+		wantMark := ""
+		if form.missing != 0 {
+			wantMark = contracts.SearchDegradedIndexesBuilding
+		}
+		for _, row := range rows {
+			t.Run(form.name+", "+row.name, func(t *testing.T) {
+				answer := searchUnindexedKinds(t, w.handler, row.target)
+				if answer.degraded != wantMark {
+					t.Errorf("%s is marked %q, want %q", row.target, answer.degraded, wantMark)
+				}
+				comments, documents, shape := answer.hits["comment"], answer.hits["document"], w.recordedShape(t, answer)
+				if !slices.Equal(comments, []string{w.comment}) || !slices.Equal(documents, []string{w.document}) {
+					t.Errorf("%s answered the comments %v and documents %v, want %s and %s by meaning", row.target, comments, documents, w.comment, w.document)
+				}
+				if want := row.shape + searchShapeVectors; shape != want {
+					t.Errorf("%s ran the shape %q, want %q", row.target, shape, want)
+				}
+				hits := 0
+				for _, ids := range answer.hits {
+					hits += len(ids)
+				}
+				if answer.total != hits || answer.reachable != hits {
+					t.Errorf("%s answered total %d and reachable %d with the %d hits %v, want both to count each", row.target, answer.total, answer.reachable, hits, answer.hits)
+				}
+			})
+		}
 	}
 }
 

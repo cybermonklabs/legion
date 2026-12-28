@@ -678,16 +678,18 @@ func searchIssueAddedFilters(window searchWindow) string {
 const searchIssueAboveItsDocument = 1e-9
 
 func searchBM25Totals(projects searchProjectScope, kinds searchKinds, p searchBM25Params, missing store.SearchIndexSet) string {
+	fusedWithItem := func(condition string) string {
+		return `exists (select from search_items s where s.kind = f.kind and s.id = f.id and (` + condition + ` or ` + searchBM25StatusItem(p) + `) offset 0)`
+	}
 	count := searchParam(p.count) + `::bigint`
 	if missing.Has(searchBM25CountIndex) {
 		count = `(select count(*) from fused_lists f
-    where f.kind = 'comment' or exists (select from search_items s where s.kind = f.kind and s.id = f.id and ` + searchBM25Counted(projects, kinds, p) + `))`
+    where ` + fusedWithItem(searchBM25Counted(projects, kinds, p)) + `)`
 	}
 	must := searchParam(p.must)
 	meets := searchBM25Matches(p) + ` and (` + must + ` = '' or s.search @@ ` + must + `::tsquery)`
 	unmatched := `(select count(*) from fused_lists f
-    where f.kind <> 'comment'
-      and not exists (select from search_items s where s.kind = f.kind and s.id = f.id and ` + meets + ` offset 0))`
+    where not ` + fusedWithItem(meets) + `)`
 	return `counted as (select ` + count + ` as matched),
 totals as (
   select least((select matched from counted), ` + strconv.Itoa(searchTotalCap) + `) + ` + unmatched + ` as total,
@@ -714,7 +716,7 @@ func searchBM25Counted(projects searchProjectScope, kinds searchKinds, p searchB
 func searchBM25CountSQL(projects searchProjectScope, kinds searchKinds, p searchBM25Params) string {
 	matches := `select 1 from search_items s where ` + searchBM25Counted(projects, kinds, p)
 	if kinds&(1<<searchCommentKind) == 0 {
-		matches += ` and not (s.kind = 'comment' and ` + searchBM25StatusComment(searchParam(p.viewer)) + `)
+		matches += ` and not ` + searchBM25StatusItem(p) + `
   union all
   select 1 ` + searchBM25ProjectedComments(projects, p, "true") + `
    where ` + searchBM25MatchesOn(p, "projected.search") + searchBM25ProjectedCondition(p)
