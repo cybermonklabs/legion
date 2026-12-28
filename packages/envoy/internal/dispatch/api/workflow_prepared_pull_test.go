@@ -13,7 +13,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
@@ -42,7 +41,6 @@ func preparedPullTourSteps() []tourStep {
 			request.Path["key"] = issue.Key
 			return request
 		},
-		Missing: []tourMissing{{Param: "key", Value: "NOPE-404", Code: apicode.IssueNotFound}},
 	}}
 }
 

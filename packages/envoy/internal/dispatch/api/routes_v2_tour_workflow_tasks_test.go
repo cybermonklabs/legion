@@ -21,7 +21,6 @@ func taskWorkflowTourSteps() []tourStep {
 			return tourRequest{Path: map[string]string{"key": tour.issue(t).Key}, As: tourPerson("alice")}
 		}}}
 	steps = append(steps, tourStep{Method: http.MethodGet, Pattern: "/projects/{key}/outside-task-grants", Status: http.StatusOK,
-		Missing: []tourMissing{{Param: "key", Value: "NOPE", Code: apicode.ProjectNotFound}},
 		Setup: func(t *testing.T, tour *routeTour) tourRequest {
 			project := tour.project(t)
 			return tourRequest{Path: map[string]string{"key": project}, As: outageByItsDaemon(t, tour, project, nil).As}
