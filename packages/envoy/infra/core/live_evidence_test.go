@@ -16,6 +16,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -185,13 +186,14 @@ func consumerExists(t *testing.T, s jetstream.Stream, name string) bool {
 
 func requireStreamGone(t *testing.T, s jetstream.Stream) {
 	t.Helper()
-	ctx := rigContext(t)
-	testwait.Until(t, "the deleted stream "+s.CachedInfo().Config.Name+" answered as not found", func() (error, bool) {
+	name, ctx := s.CachedInfo().Config.Name, rigContext(t)
+	err := testnats.AwaitReply(t, "the info of the deleted stream "+name, func(time.Duration) error {
 		send, cancel := context.WithTimeout(ctx, noAnswer)
 		defer cancel()
 		_, err := s.Info(send)
-		return err, errors.Is(err, jetstream.ErrStreamNotFound)
+		return err
 	})
+	require.ErrorIs(t, err, jetstream.ErrStreamNotFound, "the store side's delete left %s", name)
 }
 
 func streamNames(t *testing.T, conn *natsgo.Conn) []string {
