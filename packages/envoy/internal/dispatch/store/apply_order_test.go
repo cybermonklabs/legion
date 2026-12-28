@@ -851,6 +851,15 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		rows:  []map[string]string{{"error": "null"}, {"error": "'seed error'"}},
 	},
 
+	"merge_bot_marks": {
+		meets: "merge_bot_marks_kind_check and judgement/claim checks, each marker kind with its own fields",
+		rows: []map[string]string{
+			{"repo": "'seed-merge-mark'", "kind": "'judgement'", "judgement": "1", "claimed_at": "null", "half_cursor_at": "null", "half_cursor_id": "null", "half_cursor_ordinal": "null"},
+			{"repo": "'seed-merge-mark'", "kind": "'outcome'", "judgement": "null", "claimed_at": "'2026-01-03 00:00:00+00'", "half_cursor_at": "null", "half_cursor_id": "null", "half_cursor_ordinal": "null"},
+			{"repo": "'seed-merge-mark'", "kind": "'staging'", "judgement": "null", "claimed_at": "'2026-01-03 00:00:00+00'", "half_cursor_at": "'2026-01-02 00:00:00+00'", "half_cursor_id": "'00000000-0000-4000-8000-000000000001'", "half_cursor_ordinal": "1"},
+			{"repo": "'seed-merge-mark'", "kind": "'tree'", "judgement": "null", "claimed_at": "'2026-01-03 00:00:00+00'", "half_cursor_at": "null", "half_cursor_id": "null", "half_cursor_ordinal": "null"},
+		},
+	},
 	"merge_bot_merges.refused_kind":                {meets: "merge_bot_merges_refused_kind_check", literal: "'github_refused'"},
 	"merge_bot_pull_request_claims.body_issue_key": {meets: "merge_bot_pull_request_claims_body_issue_key_check", literal: "'ACME-1'"},
 
@@ -876,6 +885,8 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		meets: "merge_window_decisions_verdict_check, a verdict of held, free or unread",
 		rows:  []map[string]string{{"verdict": "'held'"}, {"verdict": "'free'"}},
 	},
+	"merge_bot_queue_reads.entries": {meets: "merge_window_queue_groups, whose compatibility trigger reads entries as an array", literal: "'[]'::jsonb"},
+	"merge_window_queues.entries":   {meets: "merge_window_queue_groups, whose compatibility trigger reads entries as an array", literal: "'[]'::jsonb"},
 	"merge_window_stack_lending": {
 		meets: "merge_window_stack_lending_check, whose lower layer and lender are different pull requests, " +
 			"where the seed gives every integer column of a row the row's own number",

@@ -198,6 +198,8 @@ go_test(
         "day_reads_test.go",
         "day_runs_refused_test.go",
         "day_window_overlap_test.go",
+        "delivery_relationships_test.go",
+        "delivery_storage_compatibility_test.go",
         "deploy_ancestry_test.go",
         "deploy_attribution_cached_read_test.go",
         "deploy_attribution_no_holder_test.go",
