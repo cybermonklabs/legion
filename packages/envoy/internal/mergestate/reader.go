@@ -451,15 +451,19 @@ func resolveTopic(ctx context.Context, b Bucket, topic Record, resolve Repositor
 			if current.Merged {
 				return nil
 			}
-			if current.Standing == nil {
-				current.Owe("")
-			}
-			current.InterestUntil = max(current.InterestUntil, topic.InterestUntil)
+			// A record already read holding each of the topic's sessions was owed its read when
+			// each session was added, so discovery owes only a new record or one a session is new to.
+			fresh := current.OwedSeq == 0
 			for _, session := range topic.Observed {
 				if !slices.Contains(current.Observed, session) {
+					fresh = true
 					current.Observed = append(current.Observed, session)
 				}
 			}
+			if fresh && current.Standing == nil {
+				current.Owe("")
+			}
+			current.InterestUntil = max(current.InterestUntil, topic.InterestUntil)
 			return nil
 		})
 		if err != nil {

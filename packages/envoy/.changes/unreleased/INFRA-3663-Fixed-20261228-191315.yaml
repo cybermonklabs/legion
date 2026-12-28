@@ -2,11 +2,14 @@ kind: Fixed
 body: |-
   A listener start reads each subscribed pull request's merge state once. Its first scan no longer
   owes a second read of a record the start's refresh owed and that already holds each of its
-  sessions, nor resolves its topic again: on 2026-12-28 one start cost 2.7 reads of each record. A
-  retained clean record the refresh missed, because the listener did not yet see its subscriber,
-  still gets one read at the first scan that sees it. At its first query sent to GitHub 10 minutes
-  or more after its window began, the merge-state reader logs `merge state read counts`: its
-  queries and reads, split by record and by what GitHub answered.
+  sessions: on 2026-12-28 one start cost 2.7 reads of each record. The refresh keeps the owed read
+  of a record that already owes one, so an answer on its way still counts, and a refresh retried
+  after a partial failure skips the records it already owed. Topic discovery owes only a record it
+  creates or one a session is new to, so it still finds a repository added behind a topic while the
+  listener was down. A retained clean record the refresh missed, because the listener did not yet
+  see its subscriber, still gets one read at the first scan that sees it. At its first query sent
+  to GitHub 10 minutes or more after its window began, the merge-state reader logs `merge state
+  read counts`: its queries and reads, split by record and by what GitHub answered.
 time: 2026-12-28T19:13:15Z
 custom:
   Issue: INFRA-3663

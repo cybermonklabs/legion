@@ -244,10 +244,11 @@ counterexample. The model adds no periodic GitHub polling to repair a lost base 
 - Head and base triggers and subscription scans renew a 90-second interest lease. Retries stop
   after the lease expires, including a session that leaves before the first scan.
 - A fresh session refreshes an existing clean record, and a listener start refreshes once each
-  record whose live subscriber its interest cache then holds; its first scan owes no second
-  read of a record the start refreshed. A retained clean record the start missed owes one read at
-  the first scan that sees its subscriber, and a start retried after a partial failure refreshes
-  again each record it reaches. Confirmation
+  record whose live subscriber its interest cache then holds; a record already owed keeps its
+  sequence, and a retried start skips the records it already refreshed. Its first scan owes no
+  second read of a record the start refreshed, and still sends each topic to discovery, which owes
+  only a record it creates or one a session is new to. A retained clean record the start missed
+  owes one read at the first scan that sees its subscriber. Confirmation
   of a returning conflict restores `Standing` even when that head's original session was told.
 - A close of a known pull request blocks its stale standing copy. With no subscriber, its
   cleanup read has an expired lease and makes no GitHub call until a later subscriber renews it.

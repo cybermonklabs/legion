@@ -40,6 +40,7 @@ type Listener struct {
 	Log         *slog.Logger
 	Now         func() time.Time
 	scanned     map[PullRequest]bool
+	refreshed   map[PullRequest]bool
 	retired     map[PullRequest]bool
 }
 
@@ -163,11 +164,14 @@ func (l *Listener) basePushed(ctx context.Context, owner, repo, branch string) e
 	return errors.Join(errs...)
 }
 
-// RefreshSubscribed owes each subscribed record one read when the listener starts. It marks each
-// record it owed, and the topic records that name it, as scanned, so the first scan owes such a
-// record no second read and sends its topic to no second resolution. A record it could not see a
-// session for stays unmarked, and the first scan that sees one owes it its read. A refresh retried
-// after a partial failure owes again each record it reaches.
+// RefreshSubscribed owes each subscribed record one read when the listener starts, and marks it
+// scanned, so the first scan owes it no second read. A record that already owes a read keeps its
+// sequence and only has its lease renewed, so the answer of a query already in flight still settles
+// it. A refresh retried after a partial failure skips the records this listener already refreshed.
+// A record it could not see a session for stays unmarked, and the first scan that sees one owes it
+// its read. Topic records stay unmarked: one repository's record cannot show that a topic names no
+// other repository, so the first scan sends each topic to discovery, which owes only a record it
+// creates or one a session is new to.
 func (l *Listener) RefreshSubscribed(ctx context.Context) error {
 	recs, err := records(ctx, l.Bucket, AllKeys, l.log())
 	if err != nil {
@@ -176,15 +180,19 @@ func (l *Listener) RefreshSubscribed(ctx context.Context) error {
 	if l.scanned == nil {
 		l.scanned = map[PullRequest]bool{}
 	}
-	refreshed := map[string]bool{}
+	if l.refreshed == nil {
+		l.refreshed = map[PullRequest]bool{}
+	}
 	var errs []error
 	for _, r := range recs {
-		if r.TopicOnly || r.MovedTo != nil || len(l.Subscribers.Sessions(r.PullRequest)) == 0 {
+		if r.TopicOnly || r.MovedTo != nil || l.refreshed[r.PullRequest] || len(l.Subscribers.Sessions(r.PullRequest)) == 0 {
 			continue
 		}
 		now := l.now()
 		_, _, err := update(l.Bucket, r.PullRequest, false, func(current *Record) error {
-			current.Owe("")
+			if !current.Owed {
+				current.Owe("")
+			}
 			current.InterestUntil = ms(now.Add(3 * ScanInterval))
 			return nil
 		})
@@ -192,13 +200,8 @@ func (l *Listener) RefreshSubscribed(ctx context.Context) error {
 			errs = append(errs, err)
 			continue
 		}
+		l.refreshed[r.PullRequest] = true
 		l.scanned[r.PullRequest] = true
-		refreshed[Topic(r.PullRequest)] = true
-	}
-	for _, r := range recs {
-		if r.TopicOnly && refreshed[Topic(r.PullRequest)] {
-			l.scanned[r.PullRequest] = true
-		}
 	}
 	return errors.Join(errs...)
 }
