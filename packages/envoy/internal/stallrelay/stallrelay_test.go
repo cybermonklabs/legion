@@ -148,8 +148,9 @@ func TestTheStallRelayKeepsTheClientsBytesInItsOwnSendQueue(t *testing.T) {
 //
 // Each row connects a client through a relay to a server of its own, sends whole operations and
 // ends the client. Once the server has read the end of the stream, it stalls the relay (Stall or
-// Freeze), and once the connection has ended at both ends, which closes the relay's socket of the
-// client, it reads what the relay holds.
+// Freeze). It moves the relay again, since a Freeze may still hold the server's side, and once the
+// connection has ended at both ends, which closes the relay's socket of the client, it reads what the
+// relay holds.
 func TestTheStallRelayTakesAConnectionEndedBeforeTheStallAsParked(t *testing.T) {
 	t.Parallel()
 	for _, link := range []struct {
@@ -198,6 +199,7 @@ func TestTheStallRelayTakesAConnectionEndedBeforeTheStallAsParked(t *testing.T) 
 			default:
 				t.Fatal("the stall left the connection of a client that ended before it unparked, so a wait on Parked waits for it to its bound")
 			}
+			relay.Move()
 			testwait.Receive(t, "the ended client's connection to end at both ends", stalled[0].Ended)
 			read, err := relay.ReadByRelay()
 			if err != nil {

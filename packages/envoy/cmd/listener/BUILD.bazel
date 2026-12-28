@@ -744,6 +744,7 @@ go_test(
         "fanout_left_out_test.go",
         "fanout_refusal_reports_test.go",
         "fanout_unresponsive_test.go",
+        "fault_count_at_send_prod_test.go",
         "fault_count_at_send_test.go",
         "fault_drop_after_storage_prod_test.go",
         "fault_drop_after_storage_tagged_test.go",
@@ -1317,7 +1318,7 @@ go_test_part(
     of = "listener_test",
     args = [
         "-test.run",
-        anchored(["TestTheCountAtSendFaultIsBuiltOnlyUnderItsTag"]),
+        anchored(["TestTheCountAtSendFaultCountsAReceiptWithEachCopySent"]),
     ],
     data = [],
     deadline = 60,

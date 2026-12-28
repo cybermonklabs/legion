@@ -1877,7 +1877,8 @@ func TestAFloorReadAnsweredForAConsumerMadeSinceItBeganOffersNothing(t *testing.
 	name, _ := bus.SessionConsumerName(sessionID)
 	url := testnats.URL(t)
 	relay := testnats.StartUnansweredRelayOn(t, url, "$JS.API.CONSUMER.INFO."+bus.Stream+"."+name)
-	rig := outcomeRigOver(startUnownedRelayRig(t, newSessionConsumerRigWithConnections(t, relayRigClient(t, url), url, relay.URL(), nil, nil), url, nil))
+	rig := outcomeRigOver(startUnownedRelayRig(t, newSessionConsumerRigWithConnections(t, relayRigClient(t, url), url, relay.URL(), nil,
+		[]bus.ConnectOption{bus.WithClock(heldToTheGiveUpOn(t, clocktest.Held()))}), url, nil))
 	rig.relays.doneRangesBound, rig.relays.floorReadInterval = bound, time.Minute
 	rig.relays.setOwned(true)
 	standIn := startSessionStandIn(t, rig.url, sessionID, answerByPrefix)
