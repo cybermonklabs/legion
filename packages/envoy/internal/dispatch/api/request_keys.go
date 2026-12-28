@@ -588,7 +588,7 @@ func (s *server) prepareKeyedBody(
 		}
 		prepared.login = requestKeyLogin(caller, human)
 		if mounted.SessionOwnsKey && credentialProvesSession(caller) && !caller.Credential.Delegated {
-			prepared.login = sessionLoginPrefix + caller.ID
+			prepared.login = sessionLoginPrefix + caller.ID + uuid.NewString()
 		}
 		var err error
 		prepared.inFlight, err = s.requestKeyInFlight(r.Context(), prepared.login, key)
