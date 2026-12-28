@@ -260,6 +260,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 - A live socket holds the credential that admitted it, and access notices retire its viewer before the next relayed batch.
   One process-wide five-second epoch also retires viewers when a notice is lost.
+  An event stream over HTTP reads each pass with its reader's present access, taken anew at each pass or once for each epoch; what a pass read under an epoch that has ended is not sent.
   Bounded rechecks end a socket rather than keep an unreadable viewer, except while nothing is restricted: then the socket keeps the viewer it has and reads again.
   The event log's shared identity and cursor reads cover the whole log, while scoped rows are read under the receiving request viewer before they leave.
   The shared event-log page and replay reads include the privacy-required condition in the same snapshot, retire the process-wide epoch on the first transition to restricted before publishing, and re-resolve each socket's viewer per page while any restriction stands.

@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The open stream of a command bar run (`GET /api/v2/going-runs/{id}/events`) and of a question's rewrite (`GET /api/v2/asks/{id}/rewrites/stream`) follows a change of its reader's access. It sends nothing more of a project that the reader has lost, within ten seconds where the notice of the change is lost. Before, the stream went on with the access that the reader had when it was opened. While every project is public, a stream reads no more than before.
+time: 2026-12-28T05:20:00Z
+custom:
+    Issue: INFRA-10021

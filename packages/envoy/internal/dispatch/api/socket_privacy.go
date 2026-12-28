@@ -58,6 +58,35 @@ func (s *server) viewerReadsFail() bool {
 	return failed != nil && time.Since(*failed) < viewerReadsFailFor
 }
 
+// followAccess answers the function that runs each pass of a stream which stays open for caller. A pass reads its
+// rows with what caller sees in the present access epoch, and again where that epoch ended meanwhile, so the stream
+// sends no row that its reader has lost. While nothing is restricted a pass reads as the request did, and no more.
+func (s *server) followAccess(caller model.Actor) func(ctx context.Context, read func(context.Context) error) error {
+	var known liveSocketRead
+	return func(ctx context.Context, read func(context.Context) error) error {
+		for {
+			if s.nothingRestricted() {
+				if err := read(ctx); err != nil || s.nothingRestricted() {
+					return err
+				}
+				continue
+			}
+			epoch := s.socketAccess.Epoch()
+			if known.epoch != epoch {
+				viewer, _, err := s.socketViewer(ctx, caller, epoch)
+				if err != nil {
+					return err
+				}
+				known = liveSocketRead{epoch, &viewer}
+			}
+			reader := withReadViewer(ctx, &lazyViewer{caller: caller, viewer: *known.viewer, held: true})
+			if err := read(s.requestContext(reader)); err != nil || !epochEnded(epoch) {
+				return err
+			}
+		}
+	}
+}
+
 func (s *server) readSocketViewer(ctx context.Context, caller model.Actor) (model.Viewer, error) {
 	bounded, cancel := s.socketReadContext(ctx)
 	defer cancel()

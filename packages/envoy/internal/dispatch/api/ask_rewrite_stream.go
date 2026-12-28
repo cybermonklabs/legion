@@ -33,8 +33,13 @@ func (s *server) streamAskRewrite(w http.ResponseWriter, r *http.Request) {
 	}
 	person, _ := personLogin(actor)
 	options := draftstream.Options{Poll: draftStreamPoll, Bound: askRewriteBound(), Clock: s.clock()}
-	draftstream.Serve(w, r, options, func(ctx context.Context) (json.RawMessage, bool, error) {
-		return s.askRewriteDraft(ctx, id, person)
+	readAtPresentAccess := s.followAccess(actor)
+	draftstream.Serve(w, r, options, func(ctx context.Context) (draft json.RawMessage, done bool, err error) {
+		err = readAtPresentAccess(ctx, func(ctx context.Context) (err error) {
+			draft, done, err = s.askRewriteDraft(ctx, id, person)
+			return err
+		})
+		return draft, done, err
 	})
 }
 
