@@ -38,11 +38,22 @@ func NewWithWriter(machineID string, w io.Writer, opts ...Option) *Logger {
 	for _, opt := range opts {
 		opt(&o)
 	}
+	return NewWithHandler(machineID, slog.NewJSONHandler(w, &slog.HandlerOptions{Level: o.level}), opts...)
+}
+
+// NewWithHandler is New writing through handler, for a process whose every line goes through one
+// handler: Dispatch builds its CI reconcile's logger over its default's (NewCloudHandler), so
+// those lines carry the same keys and severity as the rest of its log, with machine_id, instance
+// and ts as New's carry them. The handler decides the level, so WithLevel has no effect here.
+func NewWithHandler(machineID string, handler slog.Handler, opts ...Option) *Logger {
+	var o options
+	for _, opt := range opts {
+		opt(&o)
+	}
 	ids := []slog.Attr{slog.String("machine_id", machineID)}
 	if o.instance != "" {
 		ids = append(ids, slog.String("instance", o.instance))
 	}
-	handler := slog.NewJSONHandler(w, &slog.HandlerOptions{Level: o.level})
 	return &Logger{ids: ids, logger: slog.New(handler)}
 }
 
