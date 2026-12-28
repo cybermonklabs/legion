@@ -109,6 +109,9 @@ func testNativeProductionLaunch(t *testing.T, cut string) {
 	place.Revision, place.PullRequest = merge, pull
 	snapshot.Tasks = []dispatch.WorkflowTaskSlot{slot}
 	snapshot.Revision = slot.ReadinessRevision
+	if _, err := st.Pool().Exec(ctx, "update issues set last_dispatch_seq = $2 where key = $1", custodyTestIssue, snapshot.Revision); err != nil {
+		t.Fatal(err)
+	}
 	client := &nativeProductionLaunchDispatch{team: take.TeamRun, placement: place, snapshot: snapshot}
 	w := &workflowRuntime{pool: st.Pool(), bootStore: st, records: record.NewStore(), dispatch: client, dispatchProject: "LEGION", projectID: r.project,
 		outbox: &outbox{supervisor: r.sup}, log: quietLogger(), issueReconcileWake: make(chan struct{}, 1)}
