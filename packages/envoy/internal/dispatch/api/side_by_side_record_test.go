@@ -98,14 +98,8 @@ func TestSideBySideRecord(t *testing.T) {
 	mounts := callerMounts(t)
 	requests := callerRequests(t, mounts)
 	record := sidebyside.Record{Form: sidebyside.Form, Keys: map[string]string{}}
-	steps := map[string][]tourStep{}
-	if building.tours() {
-		for _, step := range tourSteps() {
-			if slices.Contains(selection.Mounts, step.route()) {
-				steps[step.route()] = append(steps[step.route()], step)
-			}
-		}
-	}
+	steps, unsentSteps := sideBySideSteps(selection, building, writtenSteps())
+	record.Unbuilt = append(record.Unbuilt, unsentSteps...)
 	sent, unsent := sideBySideSends(selection, building.server, building.reads, mounts)
 	for _, mount := range slices.Sorted(maps.Keys(unsent)) {
 		record.Unbuilt = append(record.Unbuilt, sidebyside.Unbuilt{World: name, Mount: mount, Reason: unsent[mount]})
@@ -198,6 +192,33 @@ var sideBySideUnsettled = func() map[string]string {
 	}
 	return unsettled
 }()
+
+// sideBySideSteps answers the steps of the selected mounts that a world is sent, by mount, and those it
+// goes without, each with the reason. A test hook's step is sent on the writes world whose hooks are on,
+// and every other on the worlds that tour (sideBySideWorld.tours).
+func sideBySideSteps(selection sidebyside.Selection, building sideBySideWorld, tour []tourStep) (map[string][]tourStep, []sidebyside.Unbuilt) {
+	steps := map[string][]tourStep{}
+	var unsent []sidebyside.Unbuilt
+	hooked := !building.reads && building.server.hooks
+	for _, step := range tour {
+		if step.hook() && !hooked || !step.hook() && !building.tours() || !slices.Contains(selection.Mounts, step.route()) {
+			continue
+		}
+		why := sideBySideUnsettled[step.route()]
+		switch {
+		case why != "":
+		case step.SetupIsolated != nil:
+			why = "the step sets up a tour of its own, whose world the run does not serve"
+		case step.Unowned && !building.server.public:
+			why = "no project holds the step's session, so only a world whose projects are public serves it"
+		default:
+			steps[step.route()] = append(steps[step.route()], step)
+			continue
+		}
+		unsent = append(unsent, sidebyside.Unbuilt{World: building.String(), Mount: step.route(), Step: step.Name, Reason: why})
+	}
+	return steps, unsent
+}
 
 // sideBySideSends answers the selected mounts a world sends, in the order of mounts, and the
 // selected mounts it serves but sends nothing (sideBySideUnsettled), with the reason.
@@ -522,14 +543,13 @@ func (rec *sideBySideRecording) callers(t *testing.T, w *callerWorld, mount call
 // sendStep sends a v2 tour step's request after its Setup, as the caller its request names.
 func (rec *sideBySideRecording) sendStep(t *testing.T, tour *routeTour, step tourStep) {
 	t.Helper()
-	if step.SetupIsolated != nil {
-		t.Skip("the step sets up a tour of its own, whose world the run does not serve")
-	}
 	route := tour.stepRoute(t, step)
 	rec.setup("")
 	request := step.Setup(t, tour)
 	rec.sends(tourCallerName(request.As))
-	tour.send(t, route, request, "")
+	if answered := tour.send(t, route, request, "").Code; answered != step.Status {
+		t.Errorf("the step is answered %d, and it expects %d", answered, step.Status)
+	}
 }
 
 func tourCallerName(as tourCaller) string {

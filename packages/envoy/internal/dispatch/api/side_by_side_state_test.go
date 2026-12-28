@@ -5,6 +5,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -179,5 +180,86 @@ func TestTheRecorderToursAWorldThatServesASessionNoProjectHolds(t *testing.T) {
 	if served[false] != http.StatusNotFound || served[true] != http.StatusCreated {
 		t.Errorf("the upload answers %d on the toured world whose projects are private and %d on the one whose are public, want 404 and 201 (0: no such world tours)",
 			served[false], served[true])
+	}
+}
+
+// A step the recorder sends nothing of is named with its reason: a step that is only skipped would look
+// to the run like one that both sides answered alike.
+func TestTheRecorderNamesEachStepAWorldToursWithout(t *testing.T) {
+	t.Parallel()
+	setup := func(*testing.T, *routeTour) tourRequest { return tourRequest{} }
+	tour := []tourStep{
+		{Method: http.MethodGet, Pattern: "/asks", Name: "by its author", Setup: setup},
+		{Method: http.MethodGet, Pattern: "/asks", Name: "of an agent no project holds", Setup: setup, Unowned: true},
+		{Method: http.MethodGet, Pattern: "/asks", Name: "in a world of its own", SetupIsolated: func(*testing.T) (*routeTour, tourRequest) { return nil, tourRequest{} }},
+		{Method: http.MethodGet, Pattern: "/notes", Name: "of a route the run leaves out", Setup: setup},
+	}
+	toured := map[bool]bool{}
+	for _, building := range sideBySideWorlds() {
+		steps, unsent := sideBySideSteps(sidebyside.Selection{Mounts: []string{"GET /api/v2/asks"}}, building, tour)
+		var sent, named []string
+		for _, step := range steps["GET /api/v2/asks"] {
+			sent = append(sent, step.Name)
+		}
+		for _, step := range unsent {
+			if step.Failed || step.Reason == "" || step.World != building.String() || step.Mount != "GET /api/v2/asks" {
+				t.Errorf("%s: the step %+v, want it named on its world with a reason, and not as failed", building, step)
+			}
+			named = append(named, step.Step)
+		}
+		var wantSent, wantNamed []string
+		if building.tours() {
+			toured[building.server.public] = true
+			wantSent, wantNamed = []string{"by its author"}, []string{"of an agent no project holds", "in a world of its own"}
+			if building.server.public {
+				wantSent, wantNamed = []string{"by its author", "of an agent no project holds"}, []string{"in a world of its own"}
+			}
+		}
+		if !slices.Equal(sent, wantSent) || !slices.Equal(named, wantNamed) || len(steps) > 1 {
+			t.Errorf("%s: sends %q and names %q, want %q and %q", building, sent, named, wantSent, wantNamed)
+		}
+	}
+	if !toured[false] || !toured[true] {
+		t.Errorf("the worlds that tour are %v by whether their projects are public, want one of each", toured)
+	}
+}
+
+func TestEachStepOfTheTourNamesTheFileThatAddsIt(t *testing.T) {
+	t.Parallel()
+	files := map[string]string{}
+	for _, step := range tourSteps() {
+		if _, err := os.Stat(step.File); err != nil {
+			t.Errorf("the step %s names the file %q: %v", step.name(), step.File, err)
+		}
+		files[step.route()] = step.File
+	}
+	if got := files["GET /api/v2/access/person"]; got != "routes_v2_tour_access_test.go" {
+		t.Errorf("GET /api/v2/access/person is a step of %q, want routes_v2_tour_access_test.go", got)
+	}
+}
+
+// A test hook answers only a server whose hooks are on, so a hook's step sent with the others would be
+// refused, or sent nowhere.
+func TestATestHooksStepIsSentOnTheWritesWorldWithTheHooksOnAlone(t *testing.T) {
+	t.Parallel()
+	setup := func(*testing.T, *routeTour) tourRequest { return tourRequest{} }
+	tour := []tourStep{
+		{Method: http.MethodPost, Pattern: "/_test/github/age", Name: "a generation", Setup: setup},
+		{Method: http.MethodGet, Pattern: "/_test/github/authority", Name: "a generation", Setup: setup},
+		{Method: http.MethodPost, Pattern: "/_test/artifacts/{id}/newer-content", Name: "of a later build", Setup: setup},
+	}
+	var mounts []string
+	for _, step := range tour {
+		mounts = append(mounts, step.route())
+	}
+	for _, building := range sideBySideWorlds() {
+		steps, unsent := sideBySideSteps(sidebyside.Selection{Mounts: mounts}, building, tour)
+		hooked := building == sideBySideWorld{server: callerServer{hooks: true}}
+		if want := map[bool]int{true: 2}[hooked]; len(steps) != want {
+			t.Errorf("%s: hooks' steps are sent to %d mounts, want %d", building, len(steps), want)
+		}
+		if want := map[bool]int{true: 1}[hooked]; len(unsent) != want || hooked && unsent[0].Mount != mounts[2] {
+			t.Errorf("%s: names the unsent steps %+v, want the one whose document never settles, where the hooks are on", building, unsent)
+		}
 	}
 }

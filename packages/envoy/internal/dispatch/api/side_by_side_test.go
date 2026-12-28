@@ -11,12 +11,16 @@ import (
 	"net/http/httptest"
 	"os"
 	"slices"
+	"strconv"
 	"testing"
+
+	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -83,6 +87,9 @@ func TestSideBySideList(t *testing.T) {
 	for _, world := range sideBySideWorlds() {
 		list.Worlds = append(list.Worlds, world.String())
 	}
+	for _, step := range writtenSteps() {
+		list.Steps = append(list.Steps, sidebyside.Step{Mount: step.route(), Name: step.Name, File: step.File})
+	}
 	writeSideBySide(t, *sideBySideList, list)
 }
 
@@ -98,7 +105,8 @@ func sideBySideSettle(t *testing.T, served *server, database *store.Store) {
 }
 
 // sideBySideServed is a world as the serve mode serves it: its server, the fakes that hold what a
-// drive sets in them, the outbox relay beside the server and the publishers both write to.
+// drive sets in them, the outbox relay beside the server and the publishers both write to, and the
+// source of the ids the process makes.
 type sideBySideServed struct {
 	worldParts
 	handler  http.Handler
@@ -107,6 +115,7 @@ type sideBySideServed struct {
 	agents   *AgentPublishRecorder
 	read     struct{ outbox, agents int }
 	urls     map[string]string
+	ids      *sidebyside.LineIDs
 }
 
 // TestSideBySideServe serves, with -side-by-side-serve, the world its file names: it migrates the
@@ -135,7 +144,11 @@ func TestSideBySideServe(t *testing.T) {
 		t.Fatalf("open the database of %s: %v", serve.World.Name, err)
 	}
 	testcleanup.Add(t, opened.Pool.Close)
+	ids := &sidebyside.LineIDs{}
+	uuid.SetRand(ids)
+	pmdoc.SetBlockIDGenerator(func() string { return uuid.Must(uuid.NewRandomFromReader(ids)).String() })
 	world := serveSideBySideWorld(t, storetest.WithTestDeadline(t, opened), serve.World, slog.New(sidebyside.ServerLog(serverLog)))
+	world.ids = ids
 	type answer struct {
 		published sidebyside.Published
 		err       error
@@ -205,10 +218,17 @@ func (world *sideBySideServed) do(t *testing.T, call string, body []byte) (sideb
 		}
 		world.set(t, state)
 		return sidebyside.Published{}, nil
+	case "POST /line":
+		line, err := strconv.Atoi(string(body))
+		if err != nil {
+			return sidebyside.Published{}, fmt.Errorf("read the line: %w", err)
+		}
+		world.ids.Start(line)
+		return sidebyside.Published{}, sidebyside.StartLine(t.Context(), world.database.Pool, line)
 	case "GET /published":
 		return world.published(t), nil
 	}
-	return sidebyside.Published{}, fmt.Errorf("%s is none of POST /settle, POST /state and GET /published", call)
+	return sidebyside.Published{}, fmt.Errorf("%s is none of POST /line, POST /settle, POST /state and GET /published", call)
 }
 
 func serveSideBySideWorld(t *testing.T, database *store.Store, of sidebyside.World, logs *slog.Logger) *sideBySideServed {

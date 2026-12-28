@@ -23,15 +23,24 @@ func apiDir(root string) string {
 	return filepath.Join(root, "packages", "envoy", "internal", "dispatch", "api")
 }
 
-// buildServer builds the api test binary of the checkout at root.
-func buildServer(ctx context.Context, root, binary string, log io.Writer) error {
-	build := exec.CommandContext(ctx, "go", "test", "-c", "-o", binary, apiPackage)
+// buildServer builds the api test binary of the checkout at root, with the files of overlay where it
+// names one (layStepsFiles).
+func buildServer(ctx context.Context, root, binary, overlay string, log io.Writer) error {
+	build := exec.CommandContext(ctx, "go", buildArgs(binary, overlay)...)
 	build.Dir = filepath.Join(root, "packages", "envoy")
 	build.Stdout, build.Stderr = log, log
 	if err := build.Run(); err != nil {
 		return fmt.Errorf("build the server at %s: %w", root, err)
 	}
 	return nil
+}
+
+func buildArgs(binary, overlay string) []string {
+	args := []string{"test", "-c", "-o", binary}
+	if overlay != "" {
+		args = append(args, "-overlay", overlay)
+	}
+	return append(args, apiPackage)
 }
 
 // checkout answers the commit a checkout's HEAD names and its tree.

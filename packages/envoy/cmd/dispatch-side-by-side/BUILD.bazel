@@ -18,6 +18,7 @@ go_library(
         "run.go",
         "samecode.go",
         "sealed.go",
+        "steps.go",
         "world.go",
     ],
     importpath = "github.com/sjawhar/envoy/cmd/dispatch-side-by-side",
@@ -42,6 +43,7 @@ go_test(
     size = "small",
     srcs = [
         "ages_test.go",
+        "aligned_test.go",
         "answers_test.go",
         "clock_test.go",
         "db_test.go",
@@ -56,6 +58,7 @@ go_test(
         "samecode_test.go",
         "sealed_test.go",
         "side_test.go",
+        "steps_test.go",
     ],
     embed = [":dispatch-side-by-side_lib"],
     services = ["postgres"],

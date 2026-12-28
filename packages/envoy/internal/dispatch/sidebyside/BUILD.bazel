@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "sidebyside",
     srcs = [
+        "lineids.go",
         "names.go",
         "seal.go",
         "search.go",
@@ -19,8 +20,12 @@ go_library(
 go_test(
     name = "sidebyside_test",
     srcs = [
+        "lineids_test.go",
         "names_test.go",
         "sidebyside_test.go",
     ],
-    deps = [":sidebyside"],
+    deps = [
+        ":sidebyside",
+        "@com_github_google_uuid//:uuid",
+    ],
 )

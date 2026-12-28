@@ -27,7 +27,7 @@ import (
 )
 
 // Form is the version of the files. A binary refuses a file of another form.
-const Form = 5
+const Form = 6
 
 // The flags and tests of package api's test binary.
 const (
@@ -130,6 +130,16 @@ type List struct {
 	Mounts []Mount `json:"mounts"`
 	// Worlds names each world the recorder can build.
 	Worlds []string `json:"worlds"`
+	// Steps is each step of the v2 tour.
+	Steps []Step `json:"steps"`
+}
+
+// Step is a step of the v2 tour: the mount it sends its request to, its name there, and the file of
+// package api that adds it.
+type Step struct {
+	Mount string `json:"mount"`
+	Name  string `json:"name"`
+	File  string `json:"file"`
 }
 
 // Selection names the world a recorder records and the mounts whose drives it sends there, by

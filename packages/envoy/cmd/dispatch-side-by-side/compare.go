@@ -114,6 +114,10 @@ type comparer struct {
 	// tokens holds, for the prefix and the hash of each personal token the base answered, those of the
 	// token the head answered in its place (pairTokens).
 	tokens map[string]string
+	// textSizes holds the sizes, base's and head's, of each two texts of a document's version that say
+	// the same: a time in a text is written without its fraction's last zeros, so two such texts can have
+	// two sizes.
+	textSizes map[[2]string]bool
 	// tagKey is the key the world's servers seal a question map's ETag with.
 	tagKey []byte
 	// gitHubTokenKey is the key they seal a person's GitHub tokens with.
@@ -125,7 +129,7 @@ type comparer struct {
 }
 
 func newComparer() *comparer {
-	return &comparer{ids: map[string]string{}, back: map[string]string{}, tokens: map[string]string{}, request: -1}
+	return &comparer{ids: map[string]string{}, back: map[string]string{}, tokens: map[string]string{}, textSizes: map[[2]string]bool{}, request: -1}
 }
 
 // windowSlack covers the step between the clock that times a request and the database's clock,
@@ -657,7 +661,7 @@ func (c *comparer) values(prefix, pointer string, left, right any, leftOut map[s
 				if kindOf(lv) != kindOf(rv) {
 					differ(prefix+step, render(lv), render(rv))
 				}
-			case c.sameTokenPart(key, lv, rv):
+			case c.sameTokenPart(key, lv, rv) || c.sameSize(key, lv, rv):
 			case prefix == "body " && computedTimes[step] != "" && c.sameComputed(lv, rv):
 			case prefix == "body " && ages[anyIndex.ReplaceAllString(step, "/*$1")] != "":
 				if !c.sameAge(lv, rv) {

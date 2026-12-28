@@ -11,9 +11,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 )
 
-// rewrite answers the request as this side sends it: each id the recorder's own server made, in
-// its target, its headers and its body, replaced by the id this side's server made in its place, as
-// the answers to the same earlier request showed (learn).
+// rewrite answers the request as this side sends it: each id the recorder's own server made, and each
+// time it stamped, in its target, its headers and its body, replaced by the one this side's server made
+// in its place, as the answers to the same earlier request showed (learn).
 func (s *sideServers) rewrite(request sidebyside.Request) sidebyside.Request {
 	request.Target = s.rewriteText(request.Target)
 	header := http.Header{}
@@ -113,8 +113,8 @@ func (s *sideServers) rewriteText(text string) string {
 	})
 }
 
-// learn reads, from the recorder's answer to a request and this side's answer to it, each id this
-// side made in place of one the recorder made, where it first appears.
+// learn reads, from the recorder's answer to a request and this side's answer to it, each id and each
+// time this side made in place of one the recorder made, where it first appears.
 func (s *sideServers) learn(recorded *sidebyside.Answer, got answer) {
 	if recorded == nil {
 		return
@@ -167,7 +167,7 @@ func (s *sideServers) learnText(recorded, got string) {
 		return
 	}
 	for k := range mine {
-		if mine[k].kind != "id" || theirs[k].kind != "id" || mine[k].text == theirs[k].text {
+		if mine[k].kind == "" || mine[k].kind != theirs[k].kind || mine[k].text == theirs[k].text {
 			continue
 		}
 		if _, known := s.ids[mine[k].text]; !known {

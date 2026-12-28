@@ -281,12 +281,12 @@ func callerWritesOptions(t *testing.T, server callerServer, fakes callerFakes, d
 		brokerTokens:             stubBrokerTokensAt(t, fakes.Broker),
 		oidc:                     serviceVerifierAt(t, fakes.ServiceIssuer),
 		projectRepositoryReaders: callerProjectRepositoryReaders,
-		privacyStores:            callerPrivacyStores,
+		privacyStores:            PrivacyStores{callerProjectRepositoryReaders[0]: "archive", {Subject: privacyTestStoreSubject}: "archive"},
 		pushPublicKey:            pushTestPublicKey,
-		accessAccounts:           callerProjectRepositoryReaders,
+		accessAccounts:           append(slices.Clone(callerProjectRepositoryReaders), ServiceSubject{Subject: tourAccessAccount}),
 		sessionMoveConsumers:     callerProjectRepositoryReaders,
 		admins:                   callerAdmins,
-		exclusionRosterReaders:   callerExclusionRosterReaders,
+		exclusionRosterReaders:   map[string]string{driveProject: callerRosterService, tourExclusionProject: tourExclusionService},
 		listenerRosterUncached:   true,
 		logger:                   callerQuiet,
 		documentLogger:           callerQuiet,
@@ -440,7 +440,7 @@ func newCallerWrites(t *testing.T, server callerServer, service *serviceTokenIss
 	}
 	routes := map[string]apiRoute{}
 	for _, route := range served.routes() {
-		if route.v2Bound() {
+		if route.v2Bound() || strings.HasPrefix(route.Pattern, "/api/v2/_test/") {
 			routes[route.Method+" "+route.Pattern] = route
 		}
 	}

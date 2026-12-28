@@ -19,27 +19,29 @@
 // Usage:
 //
 //	go build -o <file> ./cmd/dispatch-side-by-side && <file> --base <checkout> --head <checkout> --out <dir>
-//		[--database-url <url>] [--subject <file>] [--route '<METHOD> <pattern>']...
+//		[--database-url <url>] [--subject <file>] [--steps <file>]... [--route '<METHOD> <pattern>']...
 //
 // The run sends every route a drive holds. --subject names a JSON file of the subject a pull request
 // moves, {"name": "<name>", "routes": ["<METHOD> <pattern>", ...], "tables": ["<table>", ...]}: the
 // report then names only the subject's routes sent nothing, its tables no request changed and the
 // fields of its tables left out, and every difference whatever route it is on; with no subject, it
-// names them for every route and table. --route filters the routes the run sends, for debugging: *
+// names them for every route and table. --steps names a _test.go file of package api whose tour steps
+// (addTourSteps) the run sends too, each step by a name of its own: a pull request writes the cases that
+// it needs there, and the base's binary, which records the requests, is built with the file. The report
+// names the file with its SHA-256, and a step of it that no world was sent fails the run. --route filters the routes the run sends, for debugging: *
 // in a pattern stands for any run of characters, and the method ANY for every method; the report of
 // a filtered run says at its top that it is no record. --database-url is a Postgres server's URL
 // whose login may create databases, by default DISPATCH_TEST_DATABASE_URL. The exit is 0 where the
 // run found no difference, 1 where it found one, and 2 where it could not run, or where two sides
 // that agree show nothing: the base answered another status than the recorder, a side holds no row a
-// request names, neither side has an item in a list the recorder filled, or a drive failed on the
-// recorder and its route was answered 2xx to no other. go run answers 1 for both 1 and 2.
+// request names, neither side has an item in a list the recorder filled, or a drive or a tour step
+// failed on the recorder, as a step does that is answered another status than it expects. go run answers 1 for both 1 and 2.
 // Where the base and the head build one server, as where a head changes tests alone, the report and the
 // last line say that both sides are the same code: such a run judges no change.
 //
 // Where a read of the subject has a rule for who may see a row that looks at something other than
-// the project, such as a session, a party or an author, the subject writes two steps in the form of
-// tourSteps() for that route: one whose As may see the row and one whose As may not. The recorder
-// sends them as it sends every step, and needs no step of its own for it.
+// the project, such as a session, a party or an author, the subject writes two steps for that route in
+// a --steps file or in the tour itself: one whose As may see the row and one whose As may not.
 package main
 
 import (
@@ -60,7 +62,7 @@ import (
 
 type options struct {
 	base, head, out, databaseURL, subject string
-	routes                                []string
+	routes, steps                         []string
 	recordBound, bootBound                time.Duration
 }
 
@@ -73,18 +75,20 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	flags.SetOutput(stderr)
 	var opts options
 	var routes routeFlag
+	var steps stepsFlag
 	flags.StringVar(&opts.base, "base", "", "the checkout of the pull request's merge base")
 	flags.StringVar(&opts.head, "head", "", "the checkout of the pull request's head")
 	flags.StringVar(&opts.out, "out", "", "the directory the run writes its logs, its record and its report to")
 	flags.StringVar(&opts.databaseURL, "database-url", os.Getenv("DISPATCH_TEST_DATABASE_URL"), "a Postgres server's URL whose login may create databases")
 	flags.StringVar(&opts.subject, "subject", "", "a JSON file of the subject's name, routes and tables, to which the report's lists of what it did not cover keep")
+	flags.Var(&steps, "steps", "a _test.go file of package api whose tour steps the run sends too; repeat it")
 	flags.Var(&routes, "route", "'<METHOD> <pattern>' of the routes the run sends, a filter for debugging; repeat it")
 	flags.DurationVar(&opts.recordBound, "record-bound", 30*time.Minute, "the longest the base's binary may take to make a world and to record its drives")
 	flags.DurationVar(&opts.bootBound, "boot-bound", 30*time.Minute, "the longest each side's binary may take to serve a world")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
-	opts.routes = routes
+	opts.routes, opts.steps = routes, steps
 	if opts.base == "" || opts.head == "" || opts.out == "" || opts.databaseURL == "" || flags.NArg() > 0 {
 		fmt.Fprintln(stderr, "dispatch-side-by-side: --base, --head, --out and --database-url (or DISPATCH_TEST_DATABASE_URL) are required, and no argument besides")
 		flags.Usage()
@@ -117,6 +121,8 @@ var notCoveredByDesign = []notCovered{
 // matchedNotHeldEqual is what the run compares by matching rather than by equality.
 var matchedNotHeldEqual = []notCovered{
 	{What: "a generated id", Why: "a UUID, a token <prefix>_<20 or more characters> or 32 or more hex digits that differs between the sides is matched, with one of the same form, through one map from the base's value to the head's, learned where it first appears; a value both sides name alike pairs with itself"},
+	{What: "the order of generated ids", Why: "both sides make the ids of one line of the stream so that they sort alike (sidebyside.LineIDs), and not in the order they were made: so what a server puts in the order of its ids is compared as it lies"},
+	{What: "the size of a document's version", Why: "equal, or the sizes of the two sides' texts of a version that say the same, a time in which is written without its fraction's last zeros"},
 	{What: "a sequence's number", Why: "a column a sequence fills, one a foreign key names it from, or one that names an event by its id without a foreign key, such as graph_tuples.source_event, is matched through the same map, for each world: so such a column must name, on each side, the event the two sides' own events pair, whose type, actor, owner and number are compared"},
 	{What: "the order of the rows a table numbers", Why: "two rows, events among them, that one transaction wrote on each side must lie in the same order by that number; rows of two transactions are held to none"},
 	{What: "a time", Why: "equal, or made by each side within the same request and its settle, or after the same request and before the next, or at its boot; a time past the run lies as far past the request on both sides, give or take how far apart the sides ran a request; a time within the run that a request wrote into its own past (now() less an interval) lies as far before that request on both sides, give or take the longer of its two spans; a time before the run is the seed's and must be equal"},
@@ -156,13 +162,17 @@ func sideBySide(ctx context.Context, opts options, progress io.Writer) (report, 
 	}
 	defer buildLog.Close()
 	binaries := [2]string{filepath.Join(opts.out, "base.api.test"), filepath.Join(opts.out, "head.api.test")}
-	if err := buildServer(ctx, opts.base, binaries[base], buildLog); err != nil {
+	steps, overlay, err := layStepsFiles(opts.steps, opts.base, opts.out)
+	if err != nil {
+		return report{}, err
+	}
+	if err := buildServer(ctx, opts.base, binaries[base], overlay, buildLog); err != nil {
 		return report{}, err
 	}
 	if headTree == baseTree {
 		binaries[head] = binaries[base]
 		say(progress, "built the server once: the base and the head hold one tree")
-	} else if err := buildServer(ctx, opts.head, binaries[head], buildLog); err != nil {
+	} else if err := buildServer(ctx, opts.head, binaries[head], "", buildLog); err != nil {
 		return report{}, err
 	}
 	sameCode, err := oneServer(ctx, opts, baseTree == headTree)
@@ -177,6 +187,9 @@ func sideBySide(ctx context.Context, opts options, progress io.Writer) (report, 
 	if err != nil {
 		return report{}, err
 	}
+	if err := takeSteps(steps, list.Steps); err != nil {
+		return report{}, err
+	}
 	selected, err := selectRoutes(list.Mounts, opts.routes)
 	if err != nil {
 		return report{}, err
@@ -187,7 +200,7 @@ func sideBySide(ctx context.Context, opts options, progress io.Writer) (report, 
 			return report{}, err
 		}
 	}
-	of.filter = opts.routes
+	of.filter, of.steps = opts.routes, steps
 	selection := sidebyside.Selection{Form: sidebyside.Form}
 	for _, mount := range selected {
 		selection.Mounts = append(selection.Mounts, mount.Name())

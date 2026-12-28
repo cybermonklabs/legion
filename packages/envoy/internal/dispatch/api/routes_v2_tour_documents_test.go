@@ -58,15 +58,15 @@ func documentsTourSteps() []tourStep {
 	}
 	return []tourStep{
 		{
-			Method: http.MethodGet, Pattern: "/agents/{session_id}/artifacts", Status: http.StatusOK,
+			Method: http.MethodGet, Pattern: "/agents/{session_id}/artifacts", Status: http.StatusOK, Unowned: true,
 			Setup: agentFiles(func(string) url.Values { return nil }),
 		},
 		{
-			Method: http.MethodGet, Pattern: "/agents/{session_id}/artifacts", Name: "one file by its slug", Status: http.StatusOK,
+			Method: http.MethodGet, Pattern: "/agents/{session_id}/artifacts", Name: "one file by its slug", Status: http.StatusOK, Unowned: true,
 			Setup: agentFiles(func(slug string) url.Values { return url.Values{"slug": {slug}} }),
 		},
 		{
-			Method: http.MethodPost, Pattern: "/agents/{session_id}/artifacts", Status: http.StatusCreated,
+			Method: http.MethodPost, Pattern: "/agents/{session_id}/artifacts", Status: http.StatusCreated, Unowned: true,
 			Setup: func(*testing.T, *routeTour) tourRequest {
 				return tourRequest{
 					Path: map[string]string{"session_id": "session-tour-files-" + uuid.NewString()[:8]},
@@ -111,7 +111,7 @@ func documentsTourSteps() []tourStep {
 			Setup: onSpec(url.Values{"include": {"text,blocks"}}, nil), Missing: documentMissing,
 		},
 		{
-			Method: http.MethodGet, Pattern: "/artifacts/{id}", Name: "a file of an agent's conversation", Status: http.StatusOK,
+			Method: http.MethodGet, Pattern: "/artifacts/{id}", Name: "a file of an agent's conversation", Status: http.StatusOK, Unowned: true,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				file := tour.agentFile(t, "session-tour-files-"+uuid.NewString()[:8])
 				return tourRequest{Path: map[string]string{"id": file.ID}, Query: url.Values{"include": {"text"}}, As: alice}

@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -103,7 +104,7 @@ func (r *runner) sendAll(ctx context.Context, requests []sidebyside.Request) err
 		var failed [2]error
 		var serving sync.WaitGroup
 		for which := range sides {
-			serving.Go(func() { sides[which], failed[which] = r.serve(ctx, side(which), request) })
+			serving.Go(func() { sides[which], failed[which] = r.serve(ctx, side(which), at, request) })
 		}
 		serving.Wait()
 		for which, err := range failed {
@@ -187,10 +188,13 @@ func (r *runner) compare(at int, request sidebyside.Request, sides [2]served) {
 	r.log.Differences = append(r.log.Differences, found...)
 }
 
-// serve sends one line of the stream to one side, and settles the side where the line writes.
-func (r *runner) serve(ctx context.Context, which side, request sidebyside.Request) (served, error) {
+// serve sends the line at of the stream to one side, and settles the side where the line writes.
+func (r *runner) serve(ctx context.Context, which side, at int, request sidebyside.Request) (served, error) {
 	s := r.sides[which]
 	done := served{start: time.Now()}
+	if _, err := s.call(ctx, r.client, http.MethodPost, "/line", []byte(strconv.Itoa(at))); err != nil {
+		return done, fmt.Errorf("start the line: %w", err)
+	}
 	var err error
 	if done.unheld, err = s.learnRows(ctx, request.Names); err != nil {
 		return done, err

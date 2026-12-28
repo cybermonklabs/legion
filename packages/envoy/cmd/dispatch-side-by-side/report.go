@@ -138,6 +138,7 @@ type report struct {
 	SameCode        bool              `json:"same_code"`
 	Subject         string            `json:"subject,omitempty"`
 	Filter          []string          `json:"filter,omitempty"`
+	Steps           []stepsFile       `json:"steps,omitempty"`
 	Worlds          []string          `json:"worlds"`
 	ByWorld         []worldCount      `json:"by_world"`
 	Requests        int               `json:"requests"`
@@ -166,13 +167,14 @@ type report struct {
 }
 
 // scope is what the report names as not covered: the subject's routes and tables, or every route
-// and table where no subject is given, and the --route filter the run was sent under, if any.
+// and table where no subject is given, and the --route filter and --steps files of the run, if any.
 // Differences are reported whole, whatever route they are on.
 type scope struct {
 	subject string
 	routes  map[string]bool
 	tables  map[string]bool
 	filter  []string
+	steps   []stepsFile
 }
 
 // subjectFile is the --subject file: the subject's name, its routes as --route names them, and its
@@ -231,12 +233,13 @@ func (of scope) table(name string) bool {
 }
 
 func newReport(input []sidebyside.Mount, tables []string, run *runLog, of scope) report {
-	r := report{Subject: of.subject, Filter: of.filter}
+	r := report{Subject: of.subject, Filter: of.filter, Steps: of.steps}
 	sent := map[string]*routeCount{}
 	callers := map[string]map[string]bool{}
 	worlds := map[string]bool{}
 	replayed := map[string]map[string]bool{}
-	recorded2xx := map[string]bool{}
+	// accounted is each drive that was sent, or that the report names as failed.
+	accounted := map[[2]string]bool{}
 	for _, request := range run.Requests {
 		worlds[request.World] = true
 		if request.Replay != nil {
@@ -260,9 +263,7 @@ func newReport(input []sidebyside.Mount, tables []string, run *runLog, of scope)
 			r.SetupRequests++
 			continue
 		}
-		if answer := request.Answer; answer != nil && answer.Status/100 == 2 {
-			recorded2xx[request.Mount] = true
-		}
+		accounted[[2]string{request.Mount, request.Step}] = true
 		count := sent[request.Mount]
 		if count == nil {
 			count = &routeCount{Route: request.Mount}
@@ -280,11 +281,20 @@ func newReport(input []sidebyside.Mount, tables []string, run *runLog, of scope)
 		if drive.Step != "" {
 			named.What += " step " + drive.Step
 		}
-		if drive.Failed && !recorded2xx[drive.Mount] {
+		if drive.Failed {
+			accounted[[2]string{drive.Mount, drive.Step}] = true
 			r.Unproven = append(r.Unproven, named)
 		}
 		if of.route(drive.Mount) {
 			r.NotSent = append(r.NotSent, named)
+		}
+	}
+	for _, file := range of.steps {
+		for _, step := range file.Steps {
+			filtered := len(of.filter) > 0 && !slices.ContainsFunc(input, func(mount sidebyside.Mount) bool { return mount.Name() == step.Mount })
+			if !filtered && !accounted[[2]string{step.Mount, step.Name}] {
+				r.Unproven = append(r.Unproven, notCovered{What: step.Mount + " step " + step.Name, Why: file.Name + " adds it, and no world was sent its request"})
+			}
 		}
 	}
 	for _, mount := range input {
@@ -469,7 +479,7 @@ func (r report) outcome() (int, string) {
 		{len(r.Unheld), "rows a request or a replay names that a side does not hold"},
 		{len(r.Emptied), "lists the recorder filled and neither side did"},
 		{short, "worlds of which a side was sent fewer lines than the recorder wrote"},
-		{len(r.Unproven), "drives that failed on the recorder and whose route it never answered 2xx"},
+		{len(r.Unproven), "drives that failed on the recorder or were sent nowhere"},
 	} {
 		if count.found > 0 {
 			amiss = append(amiss, fmt.Sprintf("%d %s", count.found, count.what))
@@ -506,6 +516,18 @@ func (r report) markdown() string {
 		line("Subject `%s`: the routes sent nothing, the tables no request changed and the fields left out below are the subject's; the differences are every route's.", r.Subject)
 		line("")
 	}
+	for _, file := range r.Steps {
+		place := "beside the base's own files"
+		if file.Replaces {
+			place = "in place of the base's own file of that name"
+		}
+		line("The base's binary, which records the requests, was built with `%s` (SHA-256 `%s`) %s. Its steps:", file.Name, file.SHA256, place)
+		line("")
+		for _, step := range file.Steps {
+			line("- %s step %s", step.Mount, step.Name)
+		}
+		line("")
+	}
 	if len(r.ServedOtherwise) > 0 {
 		line("**%d requests the base answered otherwise than the recorder: the run is not as its drives meant.**", len(r.ServedOtherwise))
 		line("")
@@ -531,7 +553,7 @@ func (r report) markdown() string {
 		line("")
 	}
 	if len(r.Unproven) > 0 {
-		line("**%d drives failed on the recorder, and it answered no other request to their routes 2xx.**", len(r.Unproven))
+		line("**%d drives failed on the recorder or were sent nowhere: the run does not show what they were written to show.**", len(r.Unproven))
 		line("")
 		for _, drive := range r.Unproven {
 			line("- %s: %s", drive.What, drive.Why)

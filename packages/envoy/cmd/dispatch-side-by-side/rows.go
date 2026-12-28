@@ -435,7 +435,18 @@ func (c *comparer) sameColumn(shape tableShape, column string, l, r any) bool {
 	if members, ok := leftOutColumnMembers[shape.Name+"."+column]; ok {
 		l, r = withKinds(l, members), withKinds(r, members)
 	}
-	return c.sameTokenPart(column, l, r) || c.sameAny(l, r)
+	same := c.sameTokenPart(column, l, r) || c.sameAny(l, r)
+	if same && shape.Name+"."+column == "artifact_versions.markdown" {
+		left, _ := l.(string)
+		right, _ := r.(string)
+		c.textSizes[[2]string{strconv.Itoa(len(left)), strconv.Itoa(len(right))}] = true
+	}
+	return same
+}
+
+// sameSize answers whether member name holds the sizes of two texts that say the same (textSizes).
+func (c *comparer) sameSize(name string, left, right any) bool {
+	return name == "size" && c.textSizes[[2]string{render(left), render(right)}]
 }
 
 // sameAny holds two decoded values to be the same once the ids and times in them are matched.
@@ -448,7 +459,7 @@ func (c *comparer) sameAny(left, right any) bool {
 		}
 		for _, key := range slices.Sorted(maps.Keys(l)) {
 			value, ok := r[key]
-			if !ok || !c.sameTokenPart(key, l[key], value) && !c.sameAny(l[key], value) {
+			if !ok || !c.sameTokenPart(key, l[key], value) && !c.sameSize(key, l[key], value) && !c.sameAny(l[key], value) {
 				return false
 			}
 		}
