@@ -1,6 +1,6 @@
 -- 20261218171509_priority_members_owner_rights.up.sql — the owner's rights of every function that
--- keeps `priority_members` (20261203101732): each function a trigger of the table runs, and each
--- function it calls.
+-- keeps `priority_members` (20261203101732) before this file: each function a trigger of the table
+-- runs, and each function it calls. 20261218171510 creates one more and gives it the same rights.
 --
 -- Each of them runs as its owner, with its search_path pinned to pg_catalog, public, pg_temp. A
 -- writer whose session's row security shows it some projects alone then still reads every issue

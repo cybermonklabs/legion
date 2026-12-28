@@ -1,7 +1,7 @@
 // Package prioritytest computes in Go, from the base tables alone, what each row of
 // priority_members holds: the membership of every issue in every priority it advances and the
 // values the row copies from its member issue (store migrations 20261206010100 and
-// 20261206095642); and, from those rows, what the priorities read counts (ExpectedWork, work.go)
+// 20261206095642), with the hour of its newest event (20261218171510); and, from those rows, what the priorities read counts (ExpectedWork, work.go)
 // and the issues its tests write on (PickWriteTargets). The tests of the projection
 // and of the priorities read hold the table and the read's counts to it, so their expected rows
 // share no SQL with the triggers that write the table or with the census that compares it to the
@@ -113,7 +113,8 @@ func eachRow(t testing.TB, q store.Queryer, name, query string, scans []any, kee
 // Member is one row of priority_members, as ExpectedMembers computes it or as the table stores
 // it: the pair, whether the member issue states the priority itself (Own) and whether an issue
 // 1 to refs.IssueDepthCap links above it does (Inherited), and the nine values of the member issue
-// the row copies (Claimed is whether claimed_by is not null).
+// the row copies (Claimed is whether claimed_by is not null). NewestEventHour is the start of the
+// UTC hour of LastEventAt where LastEventAtSeq names LastSeq, and nil in every other row.
 type Member struct {
 	PriorityID, IssueKey string
 	Own, Inherited       bool
@@ -123,15 +124,16 @@ type Member struct {
 	LastSeq              int64
 	LastEventAt          *time.Time
 	LastEventAtSeq       *int64
+	NewestEventHour      *time.Time
 	Rank                 string
 	CreatedAt            time.Time
 }
 
 // String is the row as a failure prints it, a time in UTC.
 func (m Member) String() string {
-	return fmt.Sprintf("priority=%s issue=%s own=%t inherited=%t project=%s status=%s closed_at=%s claimed=%t last_seq=%d last_event_at=%s last_event_at_seq=%s rank=%s created_at=%s",
+	return fmt.Sprintf("priority=%s issue=%s own=%t inherited=%t project=%s status=%s closed_at=%s claimed=%t last_seq=%d last_event_at=%s last_event_at_seq=%s newest_event_hour=%s rank=%s created_at=%s",
 		m.PriorityID, m.IssueKey, m.Own, m.Inherited, m.ProjectKey, m.Status, timeText(m.ClosedAt), m.Claimed, m.LastSeq,
-		timeText(m.LastEventAt), pointerText(m.LastEventAtSeq), m.Rank, timeText(&m.CreatedAt))
+		timeText(m.LastEventAt), pointerText(m.LastEventAtSeq), timeText(m.NewestEventHour), m.Rank, timeText(&m.CreatedAt))
 }
 
 // ExpectedMembers is every row priority_members holds over raw: it takes the newest tuple of each
@@ -171,7 +173,7 @@ func ExpectedMembers(raw RawRows) []Member {
 					PriorityID: id, IssueKey: key, Own: depth == 0, Inherited: depth > 0,
 					ProjectKey: issue.Project, Status: issue.Status, ClosedAt: issue.ClosedAt, Claimed: issue.ClaimedBy != nil,
 					LastSeq: issue.LastSeq, LastEventAt: issue.LastEventAt, LastEventAtSeq: issue.LastEventAtSeq,
-					Rank: issue.Rank, CreatedAt: issue.CreatedAt,
+					NewestEventHour: newestEventHour(issue), Rank: issue.Rank, CreatedAt: issue.CreatedAt,
 				})
 			}
 			if ancestor.Parent == nil {
@@ -186,6 +188,14 @@ func ExpectedMembers(raw RawRows) []Member {
 	}
 	sortMembers(members)
 	return members
+}
+
+func newestEventHour(issue Issue) *time.Time {
+	if issue.LastSeq == 0 || issue.LastEventAt == nil || issue.LastEventAtSeq == nil || *issue.LastEventAtSeq != issue.LastSeq {
+		return nil
+	}
+	hour := issue.LastEventAt.UTC().Truncate(time.Hour)
+	return &hour
 }
 
 func sortMembers(members []Member) {
@@ -212,7 +222,7 @@ func CheckMembers(t testing.TB, q store.Queryer, expected []Member) {
 	t.Helper()
 	rows, err := q.Query(t.Context(), `
 		select priority_id, issue_key, own, inherited, project_key, status, closed_at, claimed,
-		       last_seq::bigint, last_event_at, last_event_at_seq, rank, created_at
+		       last_seq::bigint, last_event_at, last_event_at_seq, newest_event_hour, rank, created_at
 		from public.priority_members`)
 	if err != nil {
 		t.Errorf("read priority_members: %v", err)
@@ -221,7 +231,7 @@ func CheckMembers(t testing.TB, q store.Queryer, expected []Member) {
 	stored, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (storedMember, error) {
 		var m storedMember
 		err := row.Scan(&m.priorityID, &m.issueKey, &m.own, &m.inherited, &m.projectKey, &m.status, &m.closedAt, &m.claimed,
-			&m.lastSeq, &m.lastEventAt, &m.lastEventAtSeq, &m.rank, &m.createdAt)
+			&m.lastSeq, &m.lastEventAt, &m.lastEventAtSeq, &m.newestEventHour, &m.rank, &m.createdAt)
 		return m, err
 	})
 	if err != nil {
@@ -268,16 +278,17 @@ type storedMember struct {
 	lastSeq              *int64
 	lastEventAt          *time.Time
 	lastEventAtSeq       *int64
+	newestEventHour      *time.Time
 	rank                 *string
 	createdAt            *time.Time
 }
 
 // String is the row in Member.String's form, null for each value the table holds null.
 func (m storedMember) String() string {
-	return fmt.Sprintf("priority=%s issue=%s own=%t inherited=%t project=%s status=%s closed_at=%s claimed=%s last_seq=%s last_event_at=%s last_event_at_seq=%s rank=%s created_at=%s",
+	return fmt.Sprintf("priority=%s issue=%s own=%t inherited=%t project=%s status=%s closed_at=%s claimed=%s last_seq=%s last_event_at=%s last_event_at_seq=%s newest_event_hour=%s rank=%s created_at=%s",
 		m.priorityID, m.issueKey, m.own, m.inherited, pointerText(m.projectKey), pointerText(m.status), timeText(m.closedAt),
 		pointerText(m.claimed), pointerText(m.lastSeq), timeText(m.lastEventAt), pointerText(m.lastEventAtSeq),
-		pointerText(m.rank), timeText(m.createdAt))
+		timeText(m.newestEventHour), pointerText(m.rank), timeText(m.createdAt))
 }
 
 func pointerText[T any](p *T) string {

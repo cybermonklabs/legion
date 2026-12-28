@@ -1,31 +1,20 @@
 -- pgmigrate:non-transactional
 -- 20261218171514_priority_members_newest.up.sql
 --
--- The index of the newest event of the rows of `priority_members` by project, behind the newest
--- event under each priority of GET /api/v1/priorities (priorityReadQuery's
--- `newest_by_project` in internal/dispatch/api/priority_queries.go). A row's time is its stored
--- last_event_at where its stored pair names its last_seq (last_event_at_seq = last_seq), the time
--- of the issue's event of last_seq that the statement which advanced last_seq wrote beside it
--- (20261125143901, 20261206010100). The index holds those rows alone, of each priority by project
--- and newest first within a project, so the first entry of a project under a priority is that
--- project's newest time. The read steps from each project to the next one up under each live
--- priority, one entry each, and keeps the projects a request names: it reads one entry for each
--- (priority, project) pair and no other row, where a read with no such index reads every row of
--- each live priority.
+-- The index of the hour of the newest event of the rows of `priority_members` by project, behind
+-- the newest event under each priority of GET /api/v1/priorities (priorityReadQuery's
+-- `newest_hours` and `newest_by_project` in internal/dispatch/api/priority_queries.go). The first
+-- entry of a project under a priority is that project's newest hour. The read steps from each
+-- project to the next one up under each live priority, one entry each, then takes the newest time
+-- from the rows of that hour, so it reads the rows whose newest event fell in the newest hour of
+-- their project and no other row of the priority.
 --
--- A row whose pair does not name its last_seq, which an append by a release before 20261125143901
--- leaves during a roll or after a rollback, is no entry of it: its time is the event's own, which
--- the read probes, and 20261218171515 indexes those rows. A row of an issue with no event
--- (last_seq 0) dates nothing and is no entry either.
+-- `newest_event_hour` is null where the row's stored pair does not name its last_seq
+-- (20261218171510). Such a row is no entry of this index: 20261218171515 indexes it.
 --
--- Postgres uses a partial index only where the query's conditions imply its predicate, so the
--- predicate is the read's two conditions, `last_seq > 0 and last_event_at_seq = last_seq`, as the
--- read writes them.
---
--- Every append to a member issue moves last_seq and last_event_at on each of its rows, which the
--- pair trigger (issues_priority_members_pair, 20261206010101) writes in the append's transaction.
--- last_event_at is a key of this index, so that update of the row is not a heap-only tuple: it
--- writes an entry into each index of the table whose predicate the new row meets.
+-- No key, included column or predicate of an index of this table names last_seq, last_event_at or
+-- last_event_at_seq: every event of a member issue moves them on each of its rows, and an index
+-- that names one takes an entry at each event, which leaves no such update of the row heap-only.
 --
 -- It is built `concurrently`, outside the runner's transaction, for 20261218171512's reason: a plain
 -- build holds SHARE on priority_members, which the triggers on issues and priority_tuples write in
@@ -33,4 +22,4 @@
 -- build leaves an INVALID index of this name, which the runner drops with DROP INDEX CONCURRENTLY
 -- and builds again on its next attempt or boot.
 create index concurrently if not exists priority_members_newest on priority_members
-    (priority_id, project_key, last_event_at desc nulls last) where last_seq > 0 and last_event_at_seq = last_seq;
+    (priority_id, project_key, newest_event_hour desc) where newest_event_hour is not null;

@@ -9,16 +9,134 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
 var priorityMembersReadIndexes = []string{
 	"priority_members_open", "priority_members_closed", "priority_members_newest",
 	"priority_members_unpaired", "priority_members_origins",
+}
+
+// TestNoIndexOfPriorityMembersCoversAColumnEachEventWrites holds each index of priority_members, in
+// its keys, its included columns and its predicate (indexCoveredColumns), to naming no column that
+// each event of a member issue writes on its issue (appendWrittenIssueColumns) and so on each of its
+// rows (issues_priority_members_pair): an index that names one takes an entry at each event, and so
+// does every other index of the table, since the row's update is then no heap-only one.
+//
+// Negative controls: an index whose predicate alone names last_seq, and the index of a unique
+// constraint that names it, fail the check.
+func TestNoIndexOfPriorityMembersCoversAColumnEachEventWrites(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	eventWritten := func(q queryer, index string) []string {
+		return slices.DeleteFunc(indexCoveredColumns(t, q, index), func(column string) bool {
+			return !slices.Contains(appendWrittenIssueColumns, column)
+		})
+	}
+	rows, err := database.Pool.Query(ctx, `select indexrelid::regclass::text from pg_index where indrelid = 'priority_members'::regclass order by 1`)
+	if err != nil {
+		t.Fatalf("read the indexes of priority_members: %v", err)
+	}
+	indexes, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the indexes of priority_members: %v", err)
+	}
+	for _, index := range priorityMembersReadIndexes {
+		if !slices.Contains(indexes, index) {
+			t.Errorf("priority_members has the indexes %v, want %s among them", indexes, index)
+		}
+	}
+	for _, index := range indexes {
+		if columns := eventWritten(database.Pool, index); len(columns) > 0 {
+			t.Errorf("%s covers %v, which each event of a member issue writes, so each event writes an entry into every index of priority_members", index, columns)
+		}
+	}
+
+	for _, control := range []string{
+		`create index covers_last_seq on priority_members (priority_id) where last_seq > 0`,
+		`alter table priority_members add constraint covers_last_seq unique (priority_id, issue_key, last_seq)`,
+	} {
+		tx, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, control); err != nil {
+			t.Fatalf("%s: %v", control, err)
+		}
+		if columns := eventWritten(tx, "covers_last_seq"); !slices.Equal(columns, []string{"last_seq"}) {
+			t.Errorf("the control `%s` covers %v of the columns, want last_seq", control, columns)
+		}
+		if err := tx.Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// TestAnotherEventInTheHourOfTheNewestIsAHeapOnlyUpdateOfTheMember appends to one member issue at
+// times of its own, through the update of issues that an event append makes
+// (events.Broker.QueueAppendWithLogins), and reads from Postgres whether the update of its row of
+// priority_members was heap-only: it is for an event in the hour of the one before, which moves no
+// indexed column, and it is not for the first event of an hour, which moves newest_event_hour.
+func TestAnotherEventInTheHourOfTheNewestIsAHeapOnlyUpdateOfTheMember(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	handler, database := newTestHandlerWithStore(t)
+	createTestProject(t, handler, "CORE")
+	createTestPriority(t, handler, map[string]any{"id": "storage", "title": "Storage", "description": "Why."}, "alice")
+	issue := seedPriorityIssue(t, handler, "CORE", "A member issue", "in_progress", "", []string{"storage"})
+
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	updates := func() (heapOnly, all int) {
+		if err := tx.QueryRow(ctx, `select n_tup_hot_upd, n_tup_upd from pg_stat_xact_user_tables where relid = 'priority_members'::regclass`).Scan(&heapOnly, &all); err != nil {
+			t.Fatalf("read the updates of priority_members: %v", err)
+		}
+		return heapOnly, all
+	}
+	appendAt := func(name, stamp string) {
+		at, err := time.Parse(time.RFC3339Nano, stamp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, `update issues set last_seq = last_seq + 1, last_event_at = $2, last_event_at_seq = last_seq + 1 where key = $1`, issue, at); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if _, err := tx.Exec(ctx, `set constraints all immediate`); err != nil {
+			t.Fatalf("%s: run the deferred triggers: %v", name, err)
+		}
+	}
+	appendAt("an event of a fixed hour, whatever the hour of the test", "2020-01-01T00:00:00Z")
+	for _, event := range []struct {
+		name, at string
+		heapOnly int
+	}{
+		{"the first event of an hour", "2027-03-01T10:00:00Z", 0},
+		{"an event at the end of that hour", "2027-03-01T10:59:59.999999Z", 1},
+		{"another event at the same time", "2027-03-01T10:59:59.999999Z", 1},
+		{"the first event of the next hour", "2027-03-01T11:00:00Z", 0},
+	} {
+		heapOnlyBefore, allBefore := updates()
+		appendAt(event.name, event.at)
+		heapOnly, all := updates()
+		if all-allBefore != 1 {
+			t.Fatalf("%s updated priority_members %d times, want once", event.name, all-allBefore)
+		}
+		if got := heapOnly - heapOnlyBefore; got != event.heapOnly {
+			t.Errorf("%s made %d heap-only updates of priority_members, want %d", event.name, got, event.heapOnly)
+		}
+	}
 }
 
 // TestThePrioritiesReadCountsPriorityMembersThroughItsPartialIndexes holds the two statements over

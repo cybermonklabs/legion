@@ -303,9 +303,12 @@ func (c readCorpusCensus) hold(t *testing.T) {
 }
 
 const priorityMembersFieldsDifferingCount = `select count(*) from priority_members m join issues i on i.key = m.issue_key
-        where (m.project_key, m.status, m.closed_at, m.claimed, m.last_seq, m.last_event_at, m.last_event_at_seq)
+        where (m.project_key, m.status, m.closed_at, m.claimed, m.last_seq, m.last_event_at, m.last_event_at_seq,
+               m.newest_event_hour)
               is distinct from (i.project_key, i.status, i.closed_at, i.claimed_by is not null,
-                                i.last_seq, i.last_event_at, i.last_event_at_seq)`
+                                i.last_seq, i.last_event_at, i.last_event_at_seq,
+                                case when i.last_seq > 0 and i.last_event_at_seq = i.last_seq
+                                     then date_bin('1 hour', i.last_event_at, timestamptz '2000-01-01 00:00:00+00') end)`
 
 const readCorpusCensusQuery = `with recursive stated as (
 	select newest.from_id as key, newest.to_id as priority

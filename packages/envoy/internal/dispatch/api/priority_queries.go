@@ -105,34 +105,44 @@ var priorityReadQuery = `with recursive ` + priorityStoredFaultTerms + `, counts
 			offset 0
 		) m
 		group by p.id, m.status
-	), newest_by_project as (
-		select p.id as priority, n.project_key, n.last_event_at
+	), newest_hours as (
+		select p.id as priority, n.project_key, n.newest_event_hour
 		from live_priorities p
 		cross join lateral (
-			select m.project_key, m.last_event_at
+			select m.project_key, m.newest_event_hour
 			from priority_members m
-			where m.priority_id = p.id and m.last_seq > 0 and m.last_event_at_seq = m.last_seq
-			order by m.project_key, m.last_event_at desc nulls last
+			where m.priority_id = p.id and m.newest_event_hour is not null
+			order by m.project_key, m.newest_event_hour desc
 			limit 1
 		) n
 		union all
-		select previous.priority, n.project_key, n.last_event_at
-		from newest_by_project previous
+		select previous.priority, n.project_key, n.newest_event_hour
+		from newest_hours previous
 		cross join lateral (
-			select m.project_key, m.last_event_at
+			select m.project_key, m.newest_event_hour
 			from priority_members m
-			where m.priority_id = previous.priority and m.last_seq > 0 and m.last_event_at_seq = m.last_seq
+			where m.priority_id = previous.priority and m.newest_event_hour is not null
 				and m.project_key > previous.project_key
-			order by m.project_key, m.last_event_at desc nulls last
+			order by m.project_key, m.newest_event_hour desc
 			limit 1
 		) n
+	), newest_by_project as (
+		select h.priority, newest.last_event_at
+		from newest_hours h
+		cross join lateral (
+			select max(m.last_event_at) as last_event_at
+			from priority_members m
+			where m.priority_id = h.priority and m.project_key = h.project_key
+				and m.newest_event_hour = h.newest_event_hour
+		) newest
+		where ` + priorityProjectFilterOn("h") + `
 	), member_unpaired as materialized (
 		select p.id as priority, u.issue_key as key, u.last_seq
 		from live_priorities p
 		cross join lateral (
 			select m.issue_key, m.last_seq
 			from priority_members m
-			where m.priority_id = p.id and m.last_seq > 0 and m.last_event_at_seq is distinct from m.last_seq
+			where m.priority_id = p.id and m.newest_event_hour is null and m.last_seq > 0
 				and ` + priorityProjectFilterOn("m") + `
 			offset 0
 		) u
@@ -162,7 +172,6 @@ var priorityReadQuery = `with recursive ` + priorityStoredFaultTerms + `, counts
 			from (
 				select n.priority, n.last_event_at as at
 				from newest_by_project n
-				where `+priorityProjectFilterOn("n")+`
 				union all
 				select u.priority, `+priorityNewestEventTerm+`.created_at
 				from member_unpaired u
