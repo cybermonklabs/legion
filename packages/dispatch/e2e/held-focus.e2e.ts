@@ -552,6 +552,7 @@ for (const label of ["Ask back instead", "answer box", "Ship option", "Other opt
       await other.check();
       await field.fill("Next Tuesday.");
       control = other;
+      options.key = modEnter;
       options.busyIn = button(card, "Answering…");
     } else {
       await ship.check();
@@ -562,6 +563,7 @@ for (const label of ["Ask back instead", "answer box", "Ship option", "Other opt
         options.busyIn = button(card, "Answering…");
       } else if (label === "Ship option") {
         control = ship;
+        options.key = modEnter;
         options.busyIn = button(card, "Answering…");
       }
     }

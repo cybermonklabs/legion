@@ -74,10 +74,12 @@ async function pressAndRelease(
   method: string,
   path: RegExp,
   {
+    bareEnterFocus,
     beforeRelease,
     key = "Enter",
     whileHeld,
   }: {
+    bareEnterFocus?: Locator;
     beforeRelease?: () => Promise<unknown>;
     key?: string;
     whileHeld?: Locator;
@@ -89,9 +91,18 @@ async function pressAndRelease(
   try {
     await pressed.focus();
     await expect(control).toBeFocused();
+    if (bareEnterFocus !== undefined) {
+      await page.keyboard.press("Enter");
+      await expect(bareEnterFocus).toBeFocused();
+      await afterPress(page);
+      expect(held.count(), "bare Enter in an option sends no write").toBe(0);
+      await pressed.focus();
+      await expect(control).toBeFocused();
+    }
     await page.keyboard.press(key);
     await expect.poll(held.count, { message: `${key} sends one write` }).toBe(1);
     await afterPress(page);
+    if (bareEnterFocus !== undefined) expect(held.count()).toBe(1);
     if (whileHeld === undefined) {
       await expectRetainedFocus(pressed, "while the write is held");
     } else {
@@ -312,7 +323,7 @@ test("Board Load more pressed with Enter hands the focus on once its last page l
 const inboxWrites = [
   ["button", "Answer pressed from the keyboard"],
   ["box", "Answer by Ctrl+Enter (Cmd+Enter on macOS) in the answer box"],
-  ["option", "Answer by Enter in an option"],
+  ["option", "Answer by Ctrl+Enter (Cmd+Enter on macOS) in an option"],
   ["decline", "Decline to answer through its confirmation"],
   ["snooze", "Snooze selected from the keyboard with Later folded"],
 ] as const;
@@ -356,8 +367,9 @@ async function openWrite(page: Page, askId: string, write: (typeof inboxWrites)[
     option: ship,
   };
   return {
+    bareEnterFocus: write === "option" ? field : undefined,
     control: controls[write],
-    key: write === "box" ? "ControlOrMeta+Enter" : "Enter",
+    key: write === "button" ? "Enter" : "ControlOrMeta+Enter",
     method: "POST",
     path: new RegExp(`/api/v1/asks/${askId}/answer$`),
   };
@@ -378,8 +390,12 @@ for (const [write, title] of inboxWrites) {
           { label: "Hold" },
         ]);
         await page.goto("/");
-        const { control, key, method, path, whileHeld } = await openWrite(page, ask.id, write);
-        await pressAndRelease(control, method, path, { key, whileHeld });
+        const { bareEnterFocus, control, key, method, path, whileHeld } = await openWrite(
+          page,
+          ask.id,
+          write
+        );
+        await pressAndRelease(control, method, path, { bareEnterFocus, key, whileHeld });
 
         await expectInboxLanding(page, ask.id, next?.ask.id, width);
         if (write === "snooze") {
@@ -412,7 +428,7 @@ for (const width of [SPLIT_WIDTH, PHONE_LAYOUT_WIDTH]) {
       await dialog.getByRole("textbox").fill("Name the rollback step.");
       const submit = dialog.getByRole("button", { exact: true, name: "Request changes" });
       const read =
-        width === 1024 && !another
+        width === PHONE_LAYOUT_WIDTH && !another
           ? await holdRequests(page, "GET", /\/api\/v1\/inbox(?:\?|$)/)
           : undefined;
       try {

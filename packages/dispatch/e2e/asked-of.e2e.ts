@@ -227,7 +227,16 @@ test("a person hands an ask to another person and it moves between the two Inbox
     await aliceReplies.close();
     await bobReplies.close();
 
-    await handTo(aliceCard, "bob");
+    await expect(aliceCard.locator("[data-ask-handed-on]")).toContainText("handed on by bob");
+    const [handedBack] = await Promise.all([
+      aliceIssue.waitForResponse(
+        (response) =>
+          response.request().method() === "PUT" &&
+          new URL(response.url()).pathname === `/api/v1/asks/${moved.id}/asked-of`
+      ),
+      handTo(aliceCard, "bob"),
+    ]);
+    expect(handedBack.ok(), "Alice's Conversation card handed the ask to Bob").toBe(true);
     await expect(inboxRow(bobPage, moved.id)).toBeVisible();
     await expect(inboxRow(alicePage, moved.id)).toHaveCount(0);
     await handTo(aliceCard, "alice");

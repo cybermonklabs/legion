@@ -1,4 +1,5 @@
 /** @stack real Navigation and review controls remain reachable at non-default browser font sizes. */
+import { SPLIT_WIDTH } from "./reading-pane";
 import { type CDPSession, expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -111,14 +112,25 @@ test("at a 20 px default font the navigation is reachable and the shell draws no
         await expect(menu, `${at}: the compact bar's Menu`).toBeInViewport({ ratio: 1 });
         await expect(sidebar, `${at}: the sidebar beside the compact bar`).toBeHidden();
         await expect(rail, `${at}: the rail beside the compact bar`).toBeHidden();
-        const bar = await edgesOf(page.locator("header").filter({ has: menu }), "the compact bar");
-        expect(overlap(bar, await edgesOf(main, "main")), `${at}: the compact bar over main`).toBe(
-          false
-        );
-        expect(
-          overlap(bar, await edgesOf(firstRow, "the page's first row")),
-          `${at}: the compact bar over the page's first row`
-        ).toBe(false);
+        const header = page.locator("header").filter({ has: menu });
+        const bar = await edgesOf(header, "the compact bar");
+        if (width < SPLIT_WIDTH) {
+          await expect(main.locator("[data-inbox-phone-bar]").and(header)).toBeVisible();
+          const content = main.getByRole("region", { name: "Inbox empty state" });
+          await expect(content).toBeVisible();
+          const empty = await edgesOf(content, "the Inbox's empty state");
+          expect(bar.bottom, `${at}: the Inbox starts below its navigation`).toBeLessThanOrEqual(
+            empty.top + 1
+          );
+        } else {
+          expect(overlap(bar, await edgesOf(main, "main")), `${at}: the compact bar over main`).toBe(
+            false
+          );
+          expect(
+            overlap(bar, await edgesOf(firstRow, "the page's first row")),
+            `${at}: the compact bar over the page's first row`
+          ).toBe(false);
+        }
         await menu.click();
         const drawer = page.getByRole("dialog", { name: "Navigation" });
         await expect(
