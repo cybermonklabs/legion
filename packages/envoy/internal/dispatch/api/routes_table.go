@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -206,18 +207,27 @@ func declareRow(row func(*server) routeRow) bool {
 	return true
 }
 
-func declaredRoute(name string) (routeDecl, bool) {
-	for index := range routeRegistry {
-		if route := &routeRegistry[index]; namesRoute(name, route.Method, route.Pattern) {
-			return *route, true
+var declaredRoutesByName = sync.OnceValue(func() map[string]*routeDecl {
+	return indexRouteDeclarations(routeRegistry)
+})
+
+func indexRouteDeclarations(routes []routeDecl) map[string]*routeDecl {
+	index := make(map[string]*routeDecl, len(routes))
+	for i := range routes {
+		route := &routes[i]
+		name := route.Method + " " + route.Pattern
+		if _, exists := index[name]; !exists {
+			index[name] = route
 		}
 	}
-	return routeDecl{}, false
+	return index
 }
 
-func namesRoute(name, method, pattern string) bool {
-	return len(name) == len(method)+1+len(pattern) && name[len(method)] == ' ' &&
-		strings.HasPrefix(name, method) && strings.HasSuffix(name, pattern)
+func declaredRoute(name string) (routeDecl, bool) {
+	if route := declaredRoutesByName()[name]; route != nil {
+		return *route, true
+	}
+	return routeDecl{}, false
 }
 
 // the limited-token gate (refuseLimitedToken); it does not refuse one of those routes without the
@@ -289,7 +299,6 @@ func searchRefusalDescription() string {
 		"Otherwise a statement timeout returns 503 SEARCH_TIMEOUT: the search did not finish, so its result is unknown, and it is not an empty result; a narrower query may finish inside the bound. " +
 		fmt.Sprintf("A search that finds every meaning slot held waits up to %s for one; if none comes free it searches by keywords alone and returns hits with degraded=%s, as when no query embedding came back, ", meaningSlotWait, contracts.SearchDegradedEmbedderUnavailable) +
 		fmt.Sprintf("or 503 SEARCH_BUSY with Retry-After: %d where that keyword search found nothing, since its meaning half never ran and its result is unknown. ", searchBusyRetryAfterSeconds) +
-		"A search of the present asked while the search table is still filling with the items written before it existed, or while the fill's record of its progress is missing, returns 503 SEARCH_ITEMS_NOT_FILLED; try again in a few minutes. " +
 		fmt.Sprintf("While the table's search indexes are still being built after a deploy, which can take over an hour at production's size, a search of the present answers from the indexes that are built and returns its hits with degraded=%s, unless its meaning half already marked them: its keywords may then miss the items of a kind whose index is not built yet, the title list, the exact count or the ranking across kinds. ", contracts.SearchDegradedIndexesBuilding) +
 		"A q Postgres's query parser cannot hold, more than about 30 dashes before one word, returns 400 INVALID_QUERY."
 }

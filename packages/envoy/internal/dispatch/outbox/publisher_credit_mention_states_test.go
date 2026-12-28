@@ -226,6 +226,8 @@ func TestACreditThisReadResolvedTheRoleMentionToKeepsItsCopy(t *testing.T) {
 			Mentions: []model.Mention{{Target: target, Delivery: "steer"}},
 		}},
 	})
+	// Only lookup-time routing can resolve this role mention's holder; it has no delivery intent.
+	unmark(t, rig.database, created.ID)
 
 	deps := rig.publisherOn(&recordingPublisher{})
 	if _, err := scanBatch(context.Background(), deps, unfenced{}, holding(t, deps).instance); err != nil {

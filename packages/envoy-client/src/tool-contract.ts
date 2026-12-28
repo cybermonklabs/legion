@@ -52,7 +52,9 @@ export const PUBLISHED_DELIVERY =
   "Use `envoy_send` to message a session directly. " +
   "Envoy refuses publishes under `notifications.agent.`, `notifications.dispatch.`, `notifications.github.` and `notifications.ci.`. " +
   "It also refuses `notifications.legion.wake`, `notifications.legion.<project>.wake` and `notifications.legion.<project>.reports`. " +
-  "It refuses the `notifications.envoy.kept.`, `notifications.envoy.resume.` and `notifications.envoy.takeover.` prefixes. " +
+  "It refuses the `notifications.envoy.kept.`, `notifications.envoy.resume.`, `notifications.envoy.takeover.`, " +
+  "`notifications.envoy.brokerwake.` and `notifications.envoy.notice.` prefixes. " +
+  "It refuses a role topic that holds `*` or `>`, because a role topic names one role. " +
   `${storedDelivery(
     "Envoy stores messages on the other topics it captures",
     STORED_TOPIC_KINDS.filter((kind) => !PUBLISH_REFUSED_KINDS.includes(kind))
@@ -334,11 +336,11 @@ export const envoyToolSpecs = [
   {
     name: "slack_post",
     description:
-      "Post as the Legion Slack app. This tool and its bot token serve Legion's controller and worker pods. " +
-      "In other sessions, use the Slack tool and secret your deployment's instructions name. " +
-      "The tool requests the app's bot token from the secrets broker. The session never receives the token. " +
+      "Post to Slack as the bot whose token is the secrets broker secret that `SLACK_POST_SECRET_NAME` names. The session's deployment sets that variable. " +
+      "Where it is unset, empty or not an uppercase broker secret name, the tool posts nothing and asks the broker nothing; post with the Slack tool your deployment's instructions name. " +
+      "The tool requests the token from the secrets broker. The session never receives the token. " +
       "Slack returns the new message's `ts`. A Slack refusal includes its error code. " +
-      "If Slack returns `not_in_channel`, get the app added to the channel before you retry. " +
+      "If Slack returns `not_in_channel`, get that bot added to the channel before you retry. " +
       "If Envoy reports a credential refusal, nothing was posted. Read the reason and the broker's state, such as waiting for approval or denied. " +
       "Envoy makes one post attempt. If Slack does not answer, it may have posted the message. Check the channel or thread instead of retrying.",
     arguments: (schema) => ({
