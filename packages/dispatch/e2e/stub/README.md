@@ -78,5 +78,6 @@ WebKit directories in place; use `bun run e2e:stub:record` to refresh their reco
 `e2e/stub/recordings-contract.test.ts` wants a display tree for each stored text of a recorded
 answer. Two reads may leave out the `Dispatch-Trees: 1` header, and their answers then hold no
 tree: an issue's `coverage`, and its `results` with `results=standing&comparisons=none`. The
-dashboard and the page's header read them and draw none of their texts. The test does not see a
-page that later draws a text from one of the two without asking for its tree.
+dashboard and the page's header read both, and today's Spec tab reads the first; none of them draws
+a text of theirs. The test does not see a page that later draws a text from one of the two without
+asking for its tree.
