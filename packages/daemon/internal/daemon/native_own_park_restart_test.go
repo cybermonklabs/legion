@@ -47,9 +47,9 @@ func TestAPersonsOwnWriteParkThatDispatchCommittedBeforeTheRestartStillHolds(t *
 				Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Phase: phase.Implementing,
 				Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "A", HandedOver: true, LastDispatchSeq: 7})
 			recordOwnWriteIn(t, pool, tc.asker)
-			board := &nativeStopBoard{events: map[int64]json.RawMessage{
+			board := &nativeRowBoard{nativeStopBoard: &nativeStopBoard{events: map[int64]json.RawMessage{
 				1008: nativeStatusMove(root, 8, dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(root)}, "backlog", nil),
-			}}
+			}}, row: dispatch.Issue{Key: root, Project: "LEGION", Title: root, Status: "backlog", HandedOver: true, LastSeq: 8}}
 			queue := nativeStopQueue(t, pool, records, board, admit.Handlers(records, "LEGION", engine, admission)...)
 			snapshot := dispatch.WorkflowSnapshot{Issue: root, Project: "LEGION", Open: true, Labeled: true, Status: "backlog", Revision: 8}
 			if _, err := queue.applyLifecycle(ctx, snapshot, nativeLifecycleHint(root, 8)); err != nil {

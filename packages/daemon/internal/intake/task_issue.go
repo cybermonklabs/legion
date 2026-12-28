@@ -511,7 +511,7 @@ func ReadTaskMissedStops(ctx context.Context, read func(context.Context, string,
 			if err != nil {
 				return err
 			}
-			if change.Resumed || change.OwnTodo || change.Parked || change.RemovedLabel {
+			if change.Resumed || change.OwnTodo || change.Parked || change.OwnParked || change.RemovedLabel {
 				missed = append(missed, TaskMissedEvent{Lifecycle: &TaskStopEvent{Change: change, Issue: fact,
 					Hint: IssueHint{Issue: issue, Kind: event.Type, Event: event.ID, Revision: event.Seq, Lifecycle: true}}})
 			}
