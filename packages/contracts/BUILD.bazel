@@ -287,15 +287,6 @@ exports_files(
 )
 
 filegroup(
-    name = "changelog",
-    srcs = [".changie.yaml"] + glob(
-        [".changes/unreleased/**"],
-        allow_empty = True,
-    ),
-    visibility = ["//:__pkg__"],
-)
-
-filegroup(
     name = "all_files",
     srcs = glob(
         ["**"],
@@ -490,9 +481,9 @@ exports_files(
         "fixtures/envoy-native/position.json",
         "fixtures/envoy-native/presence.json",
         "fixtures/envoy-native/publisher-source.json",
-        "fixtures/envoy-native/receipts.json",
-        "fixtures/envoy-native/role-catchup.json",
+        "fixtures/envoy-native/role-calls.json",
         "fixtures/envoy-native/role-chain.json",
+        "fixtures/envoy-native/role-lease-read.json",
         "fixtures/envoy-native/subjects.json",
         "fixtures/envoy-native/transfer.json",
     ],
