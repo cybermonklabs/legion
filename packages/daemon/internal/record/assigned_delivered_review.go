@@ -3,6 +3,7 @@ package record
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -81,7 +82,7 @@ func ReviewOfDelivery(ctx context.Context, records Store, tx pgx.Tx, issue Issue
 	}
 	inputs, ready := deliveryReviewInputs(stored, owner)
 	if !ready {
-		return nil, &DeliveredReviewRefusal{Reason: "The delivered task is still waiting for its joined inputs."}
+		return nil, &DeliveredReviewRefusal{Reason: "The delivered head has no recorded join of the task's current inputs."}
 	}
 	targets := make(map[string]ReviewedImplementation)
 	for _, requirement := range owed {
@@ -164,7 +165,7 @@ func reviewDeliveryPull(ctx context.Context, records Store, tx pgx.Tx, issue Iss
 
 func deliveryReviewInputs(stored *StoredPlan, task PlanTask) (string, bool) {
 	current, ready := stored.JoinInputs(task.Task)
-	if !ready {
+	if !ready || !maps.Equal(task.JoinedInputs, current) {
 		return "", false
 	}
 	return ReadInputsDigest(map[string]string{

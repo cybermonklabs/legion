@@ -43,7 +43,7 @@ func (s *server) completeAssignedReview(w http.ResponseWriter, r *http.Request, 
 	grant credential.Grant, issue record.Issue, c supervise.Claim, a record.ReviewAssignment, at time.Time) dispatch.Handoff {
 	const word = "review"
 	if req.Verdict != "" || req.PlanRating != nil || req.PlanReason != nil || req.ReturnTo != nil || req.WakeAt != nil ||
-		req.LookID != "" || req.MergedPullRequest != nil || len(req.FailedTasks) != 0 {
+		req.LookID != "" || req.MergedPullRequest != nil {
 		s.writeFailure(w, r, http.StatusBadRequest, "ASSIGNED_REVIEW_HANDOFF_FIELDS", "Complete the assigned review with its commit and report. The submitted pull request review gives its verdict.")
 		return dispatch.Handoff{}
 	}
@@ -63,7 +63,7 @@ func (s *server) completeAssignedReview(w http.ResponseWriter, r *http.Request, 
 	key := fmt.Sprintf("handoff:assigned-review:%s:%d:%d:%d:%s", issue.Key, a.TreeGeneration, a.Generation, entry, c.Session)
 	fact := intake.HandoffComplete{Issue: issue.Key, Claim: grant.Claim, Role: claim.RoleReviewer, Task: a.Delivered.PullTask,
 		Generation: issue.Generation, Entry: entry, Session: c.Session, Commit: req.Commit, Summary: req.Summary, Report: req.Report,
-		Received: at, AssignedReview: true}
+		Received: at, AssignedReview: true, FailedTasks: req.FailedTasks}
 	applying := appliedCompletion{issue: issue.Key, role: claim.RoleReviewer, task: fact.Task, of: phase.Reviewing, word: word, received: "with its assigned review report"}
 	ctx := s.readOnce(r.Context(), fact)
 	judgment, err := s.applyThrough(ctx, "api", key, fact, workflowcore.Judge(s.completions, key))

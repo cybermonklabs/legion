@@ -56,7 +56,10 @@ func TestAssignedDeliveredReview(t *testing.T) {
 		{name: "different_while_live", author: "implementer", pass: true},
 		{name: "identical_request", author: "implementer", pass: true},
 		{name: "unqualified_scope", author: "implementer"},
-		{name: "mixed_targets", author: "reviewer"},
+		{name: "mixed_targets", author: "reviewer", pass: true},
+		{name: "mixed_targets_failure", author: "reviewer", fail: true},
+		{name: "mixed_targets_named_failure", author: "reviewer", fail: true},
+		{name: "stale_inputs_at_assignment", author: "implementer"},
 		{name: "ordinary_after_report", author: "implementer", pass: true},
 		{name: "replay", author: "implementer", replay: true, pass: true},
 		{name: "qualified_pass", author: "implementer", pass: true},
@@ -65,8 +68,9 @@ func TestAssignedDeliveredReview(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t)
+			mixed := strings.HasPrefix(tc.name, "mixed_targets")
 			var inputAuthor claim.Agent
-			if tc.name == "mixed_targets" {
+			if mixed || tc.changedInputs || tc.name == "stale_inputs_at_assignment" {
 				inputAuthor = "implementer"
 			}
 			withoutMergeTime := tc.name == "merge_without_timestamp"
@@ -97,7 +101,7 @@ func TestAssignedDeliveredReview(t *testing.T) {
 			defects := func() int {
 				t.Helper()
 				var n int
-				if err := h.store.Pool().QueryRow(t.Context(), `select count(*) from defects where issue = $1 and kind = 'defect' and head = $2`, assignedIssue, headSHA).Scan(&n); err != nil {
+				if err := h.store.Pool().QueryRow(t.Context(), `select count(*) from defects where issue = $1 and kind = 'defect'`, assignedIssue).Scan(&n); err != nil {
 					t.Fatal(err)
 				}
 				return n
@@ -150,6 +154,33 @@ func TestAssignedDeliveredReview(t *testing.T) {
 			architect := newLiveClaim(t, h, assignedIssue, claim.RoleArchitect)
 			assignPull := func(number int, head string) *httptest.ResponseRecorder {
 				return h.request(http.MethodPost, reviewAssignRoute, ReviewAssignRequest{GrantID: architect.grant(t), Issue: assignedIssue, Repo: assignedRepo, PullRequest: number, Head: head}, nil)
+			}
+			if tc.name == "stale_inputs_at_assignment" {
+				recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+					if err := records.SetPassedHead(ctx, tx, assignedIssue, 1, "dependency", nextSideHead); err != nil {
+						return err
+					}
+					stored, err := records.Plan(ctx, tx, assignedIssue, 1)
+					if err != nil {
+						return err
+					}
+					owner, ok := stored.TaskOf(plan.DefaultTask)
+					current, ready := stored.JoinInputs(plan.DefaultTask)
+					if !ok || !ready || owner.JoinedInputs["dependency"] != sideHead || current["dependency"] != nextSideHead {
+						t.Fatalf("want delivered pin %s and current pin %s; stored %v, current %v, ready %t",
+							sideHead, nextSideHead, owner.JoinedInputs, current, ready)
+					}
+					return nil
+				})
+				seen := assignPull(42, headSHA)
+				if saved := reviewAssignmentOf(t, h, assignedIssue); saved != nil {
+					t.Errorf("assignment for a delivery with stale inputs was saved: %+v", saved)
+				}
+				if starts := deliveredReviewStarts(t, h); starts != 0 {
+					t.Errorf("assignment for a delivery with stale inputs queued %d starts", starts)
+				}
+				refused(t, seen, http.StatusConflict, "ASSIGNED_REVIEW_NOT_RUNNABLE")
+				return
 			}
 			if tc.name == "unqualified_scope" {
 				recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
@@ -225,7 +256,7 @@ func TestAssignedDeliveredReview(t *testing.T) {
 			if tc.name == "runnable" {
 				return
 			}
-			if tc.name == "mixed_targets" {
+			if mixed {
 				saved := reviewAssignmentOf(t, h, assignedIssue)
 				if saved == nil || saved.Delivered == nil || saved.Delivered.Entry != row {
 					t.Fatalf("no assigned delivered review at entry %d: %+v", row, saved)
@@ -233,7 +264,6 @@ func TestAssignedDeliveredReview(t *testing.T) {
 				if targets := saved.Delivered.Targets; len(targets) != 1 || targets["dependency"].Head != sideHead {
 					t.Fatalf("targets = %+v, want only the independent dependency at %s", targets, sideHead)
 				}
-				return
 			}
 
 			reviewer := untaskedClaim(t, h, assignedIssue, claim.RoleReviewer)
@@ -322,7 +352,10 @@ func TestAssignedDeliveredReview(t *testing.T) {
 			}
 			if tc.changedInputs {
 				recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
-					return records.SetJoinedHeads(ctx, tx, assignedIssue, 1, plan.DefaultTask, headSHA, map[string]string{"dependency": sideHead})
+					if err := records.SetPassedHead(ctx, tx, assignedIssue, 1, "dependency", nextSideHead); err != nil || !tc.replaced {
+						return err
+					}
+					return records.SetJoinedHeads(ctx, tx, assignedIssue, 1, plan.DefaultTask, headSHA, map[string]string{"dependency": nextSideHead})
 				})
 			}
 			if tc.name == "stale_assignment_refusal" {
@@ -371,6 +404,9 @@ func TestAssignedDeliveredReview(t *testing.T) {
 				})
 			}
 			report := HandoffCompleteRequest{GrantID: reviewer.grant(t), Summary: "Reviewed delivered code", Commit: readHead, Report: reviewer.report("review", 1)}
+			if tc.name == "mixed_targets_named_failure" {
+				report.FailedTasks = []string{"dependency"}
+			}
 			answered := h.complete(report)
 			switch {
 			case tc.pass || tc.fail:
@@ -417,6 +453,34 @@ func TestAssignedDeliveredReview(t *testing.T) {
 			default:
 				reports(nil)
 			}
+			if mixed && tc.pass {
+				recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+					issue, err := records.Issue(ctx, tx, assignedIssue)
+					if err != nil {
+						return err
+					}
+					stored, err := records.Plan(ctx, tx, assignedIssue, 1)
+					if err != nil {
+						return err
+					}
+					for _, target := range []struct {
+						task, head string
+						want       bool
+					}{{"dependency", sideHead, true}, {plan.DefaultTask, headSHA, false}} {
+						got, err := record.AssignedReviewStands(ctx, records, tx, *issue, stored, target.task, target.head)
+						if err != nil {
+							return err
+						}
+						if got != target.want {
+							t.Errorf("assigned pass for %s at %s = %t, want %t", target.task, target.head, got, target.want)
+						}
+					}
+					return nil
+				})
+				applyAssignedCheck(t, h, engine, true)
+				standing(true, false)
+				return
+			}
 			if tc.pass {
 				standing(false, false)
 				if tc.name == "ordinary_after_report" {
@@ -458,9 +522,13 @@ func TestAssignedDeliveredReview(t *testing.T) {
 					if err != nil {
 						return err
 					}
+					failedHead := headSHA
+					if mixed {
+						failedHead = sideHead
+					}
 					if len(open) != 1 || open[0].Kind != record.DefectKindDefect || open[0].Role != claim.RoleReviewer ||
-						open[0].Head != headSHA || open[0].Generation != 1 || open[0].CarriedBy != 2 {
-						t.Fatalf("the correction carries defects %+v, want one reviewer defect at the delivered head from generation 1", open)
+						open[0].Head != failedHead || open[0].Generation != 1 || open[0].CarriedBy != 2 {
+						t.Fatalf("the correction carries defects %+v, want one reviewer defect at its assigned target head %s from generation 1", open, failedHead)
 					}
 					return nil
 				})
