@@ -45,153 +45,230 @@ func (r *laterHolderLookup) Holder(ctx context.Context, id string) (session.Sess
 
 func TestALaterReleasesRoleLookupAndOwnershipBoundaries(t *testing.T) {
 	t.Parallel()
-	for _, path := range []string{"intent copy", "legacy copy", "fallback role forward", "event role forward"} {
-		t.Run("a later-release role lookup failure retries the "+path, func(t *testing.T) {
-			t.Parallel()
-			ctx := context.Background()
-			rig := newRelayRig(t, newStandInListener(t, nil, map[string]string{
-				laterHeldRole: laterPaired, "later-lookup-route": laterHeld,
-			}))
-			db := rig.database
-			laterExec(t, db, "the drop of comments_one_owner", `alter table comments drop constraint comments_one_owner`)
-			route := "session:" + laterHeld
-			if path == "event role forward" {
-				route = "role:later-lookup-route"
-			}
-			laterExec(t, db, "the unrelated session route", `update issues set route = $2 where key = $1`, relayIssue, route)
-			claimIssue(t, db, relayIssue, model.Actor{Kind: "session", ID: laterPaired})
-			thread := seedLaterCarriedRows(t, db, "a carried thread", laterCarried)
-			var post string
-			var event int64
-			if path == "intent copy" {
-				post, event = seedLaterRoleEdit(t, db, rig, thread, laterHeldRole)
-			} else {
-				post, event = seedLaterRolePair(t, db, rig, thread, laterHeldRole)
-			}
-			laterExec(t, db, "the still-pending release-1 attempt past the sweep window, with no claim", `
-				update comment_deliveries set created_at = now() - interval '73 hours', claimed_at = null
-				where comment_id = $1 and target = $2 and state = 'pending'
-			`, post, "role:"+laterHeldRole)
-			laterExec(t, db, "the message side's matching age and free claim", `
-				update message_deliveries set created_at = now() - interval '73 hours', claimed_at = null
-				where message_id = $1 and state = 'pending'
-			`, post)
-			var following model.Event
-			if path == "legacy copy" {
-				following = appendEvent(t, db, rig.broker, model.Event{
-					IssueKey: new(relayIssue), Type: "issue.updated", Actor: laterAuthor,
-					Payload: map[string]any{"title": "A later event on the same owner"},
-				})
-			}
-			destination := contracts.RoleTopicPrefix + "later-lookup-route"
-			if path == "fallback role forward" {
-				laterExec(t, db, "the published event's held role copy", `
-					with published as (update events set published_at = now() where id = $3)
-					insert into comment_fallback_copies (comment_id, destination, event_id, session_id)
-					values ($1, $2, $3, 's-former-holder')
-				`, post, destination, event)
-			}
-			reads := append(storetest.PostCommentSideReads[:len(storetest.PostCommentSideReads):len(storetest.PostCommentSideReads)], storetest.PostMessageSideReads...)
-			before := storetest.LaterReleaseRows(t, db, []string{post}, reads...)
-			deps := rig.deps(t)
-			lookup := &laterRoleLookup{standInRoles: deps.RoleClaims.(standInRoles), failing: true}
-			deps.RoleClaims = lookup
-			publisher := &laterRolePublisher{lanePublisher: rig.published}
-			deps.Publisher = publisher
-			outbox := holding(t, deps)
-			if path == "fallback role forward" {
-				outbox.publishFallbackCopies(ctx, unfenced{})
-				if held := readHeldCopy(t, db, post, destination); held.settled || held.published {
-					t.Errorf("failed role lookup settled=%v published=%v, want the held copy retried", held.settled, held.published)
+	for _, older := range []bool{false, true} {
+		writer := "this build"
+		if older {
+			writer = "an older build"
+		}
+		for _, path := range []string{"intent copy", "legacy copy", "fallback role forward", "event role forward"} {
+			t.Run("a later-release role lookup failure retries the "+path+" of an event of "+writer, func(t *testing.T) {
+				t.Parallel()
+				ctx := context.Background()
+				rig := newRelayRig(t, newStandInListener(t, nil, map[string]string{
+					laterHeldRole: laterPaired, "later-lookup-route": laterHeld,
+				}))
+				db := rig.database
+				laterExec(t, db, "the drop of comments_one_owner", `alter table comments drop constraint comments_one_owner`)
+				route := "session:" + laterHeld
+				if path == "event role forward" {
+					route = "role:later-lookup-route"
 				}
-			} else {
-				outbox.scan(ctx, unfenced{})
-				if publishedAt(t, db, event) != nil {
-					t.Error("event published after a failed role lookup, want its session copy retried")
+				laterExec(t, db, "the unrelated session route", `update issues set route = $2 where key = $1`, relayIssue, route)
+				claimIssue(t, db, relayIssue, model.Actor{Kind: "session", ID: laterPaired})
+				thread := seedLaterCarriedRows(t, db, "a carried thread", laterCarried)
+				var post string
+				var event int64
+				if path == "intent copy" {
+					post, event = seedLaterRoleEdit(t, db, rig, thread, laterHeldRole)
+				} else {
+					post, event = seedLaterRolePair(t, db, rig, thread, laterHeldRole)
 				}
-			}
-			if count := publisher.copies(contracts.LegacyAgentSubject(laterHeld), event); count != 0 {
-				t.Errorf("failed role lookup sent %d event-key copies to %s, want none until its holder is known", count, laterHeld)
-			}
-			if path == "legacy copy" {
-				topic := contracts.LegacyDispatchIssueSubject(relayIssue, "comment.created")
-				if count := publisher.copies(topic, event); count != 1 {
-					t.Errorf("unresolved mention published %d independent owner-topic copies, want exactly one", count)
+				if older {
+					unmark(t, db, event)
 				}
-				owed, next, attempts, _ := eventRecord(t, db, event)
-				if !slices.Contains(owed, model.OwedAnySession) || next == nil || attempts != 1 {
-					t.Errorf("unresolved mention owes %v, next=%v attempts=%d, want unknown-session obligations and one retry", owed, next, attempts)
+				laterExec(t, db, "the still-pending release-1 attempt past the sweep window, with no claim", `
+					update comment_deliveries set created_at = now() - interval '73 hours', claimed_at = null
+					where comment_id = $1 and target = $2 and state = 'pending'
+				`, post, "role:"+laterHeldRole)
+				laterExec(t, db, "the message side's matching age and free claim", `
+					update message_deliveries set created_at = now() - interval '73 hours', claimed_at = null
+					where message_id = $1 and state = 'pending'
+				`, post)
+				var following model.Event
+				if path == "legacy copy" {
+					following = appendEvent(t, db, rig.broker, model.Event{
+						IssueKey: new(relayIssue), Type: "issue.updated", Actor: laterAuthor,
+						Payload: map[string]any{"title": "A later event on the same owner"},
+					})
 				}
-				if count := publisher.copies(contracts.LegacyAgentSubject(laterHeld), following.ID); count != 0 {
-					t.Errorf("later event overtook the unresolved mention with %d session copies, want none", count)
+				destination := contracts.RoleTopicPrefix + "later-lookup-route"
+				if path == "fallback role forward" {
+					laterExec(t, db, "the published event's held role copy", `
+						with published as (update events set published_at = now() where id = $3)
+						insert into comment_fallback_copies (comment_id, destination, event_id, session_id)
+						values ($1, $2, $3, 's-former-holder')
+					`, post, destination, event)
 				}
-				dueNow(t, db, following.ID)
-				outbox.scan(ctx, unfenced{})
-				if count := publisher.copies(contracts.LegacyAgentSubject(laterHeld), following.ID); count != 0 {
-					t.Errorf("persisted incomplete-recipient obligations allowed %d later session copies during back-off, want none", count)
+				reads := append(storetest.PostCommentSideReads[:len(storetest.PostCommentSideReads):len(storetest.PostCommentSideReads)], storetest.PostMessageSideReads...)
+				before := storetest.LaterReleaseRows(t, db, []string{post}, reads...)
+				deps := rig.deps(t)
+				lookup := &laterRoleLookup{standInRoles: deps.RoleClaims.(standInRoles), failing: true}
+				deps.RoleClaims = lookup
+				publisher := &laterRolePublisher{lanePublisher: rig.published}
+				deps.Publisher = publisher
+				outbox := holding(t, deps)
+				if path == "fallback role forward" {
+					outbox.publishFallbackCopies(ctx, unfenced{})
+					if held := readHeldCopy(t, db, post, destination); held.settled || held.published {
+						t.Errorf("failed role lookup settled=%v published=%v, want the held copy retried", held.settled, held.published)
+					}
+				} else {
+					outbox.scan(ctx, unfenced{})
+					if publishedAt(t, db, event) != nil {
+						t.Error("event published after a failed role lookup, want its session copy retried")
+					}
 				}
-			}
-			lookup.failing = false
-			if path == "fallback role forward" {
-				laterExec(t, db, "the held copy's next attempt", `update comment_fallback_copies set next_attempt_at = now() where comment_id = $1`, post)
-				outbox.publishFallbackCopies(ctx, unfenced{})
-				if held := readHeldCopy(t, db, post, destination); !held.settled || !held.published {
-					t.Errorf("recovered role lookup settled=%v published=%v, want the unrelated holder's copy published", held.settled, held.published)
+				if count := publisher.copies(contracts.LegacyAgentSubject(laterHeld), event); count != 0 {
+					t.Errorf("failed role lookup sent %d event-key copies to %s, want none until its holder is known", count, laterHeld)
 				}
-			} else {
-				dueNow(t, db, event)
-				if following.ID != 0 {
+				if path == "legacy copy" {
+					topic := contracts.LegacyDispatchIssueSubject(relayIssue, "comment.created")
+					if count := publisher.copies(topic, event); count != 1 {
+						t.Errorf("unresolved mention published %d independent owner-topic copies, want exactly one", count)
+					}
+					owed, next, attempts, _ := eventRecord(t, db, event)
+					if !slices.Contains(owed, model.OwedAnySession) || next == nil || attempts != 1 {
+						t.Errorf("unresolved mention owes %v, next=%v attempts=%d, want unknown-session obligations and one retry", owed, next, attempts)
+					}
+					if count := publisher.copies(contracts.LegacyAgentSubject(laterHeld), following.ID); count != 0 {
+						t.Errorf("later event overtook the unresolved mention with %d session copies, want none", count)
+					}
 					dueNow(t, db, following.ID)
-				}
-				outbox.scan(ctx, unfenced{})
-				if publishedAt(t, db, event) == nil {
-					t.Error("event still unpublished after the role lookup recovered")
-				}
-			}
-			if count := publisher.copies(contracts.LegacyAgentSubject(laterHeld), event); count != 1 {
-				t.Errorf("recovered role lookup sent %d copies to unrelated recipient %s, want exactly one", count, laterHeld)
-			}
-			if count := publisher.copies(contracts.LegacyAgentSubject(laterPaired), event); count != 0 {
-				t.Errorf("sent %d copies to the later release's holder, want none", count)
-			}
-			if path == "legacy copy" {
-				if publishedAt(t, db, following.ID) == nil {
-					t.Errorf("later event %d remained unpublished after lookup recovery", following.ID)
-				}
-				if count := publisher.copies(contracts.LegacyAgentSubject(laterHeld), following.ID); count != 1 {
-					t.Errorf("recovered ordering delivered %d later session copies, want exactly one", count)
-				}
-				topic := contracts.LegacyDispatchIssueSubject(relayIssue, "comment.created")
-				if count := publisher.copies(topic, event); count != 1 {
-					t.Errorf("recovery published %d earlier owner-topic copies, want no duplicate", count)
-				}
-				publisher.mu.Lock()
-				earlierTopic, laterSession := -1, -1
-				for index, item := range publisher.items {
-					if item.Topic == topic && item.EventID == envelopeKey(event) && earlierTopic == -1 {
-						earlierTopic = index
-					}
-					if item.Topic == contracts.LegacyAgentSubject(laterHeld) && item.EventID == envelopeKey(following.ID) {
-						laterSession = index
+					outbox.scan(ctx, unfenced{})
+					if count := publisher.copies(contracts.LegacyAgentSubject(laterHeld), following.ID); count != 0 {
+						t.Errorf("persisted incomplete-recipient obligations allowed %d later session copies during back-off, want none", count)
 					}
 				}
-				publisher.mu.Unlock()
-				if earlierTopic < 0 || laterSession <= earlierTopic {
-					t.Errorf("earlier owner topic was publish %d and later session copy %d, want the owner topic first", earlierTopic, laterSession)
+				lookup.failing = false
+				if path == "fallback role forward" {
+					laterExec(t, db, "the held copy's next attempt", `update comment_fallback_copies set next_attempt_at = now() where comment_id = $1`, post)
+					outbox.publishFallbackCopies(ctx, unfenced{})
+					if held := readHeldCopy(t, db, post, destination); !held.settled || !held.published {
+						t.Errorf("recovered role lookup settled=%v published=%v, want the unrelated holder's copy published", held.settled, held.published)
+					}
+				} else {
+					dueNow(t, db, event)
+					if following.ID != 0 {
+						dueNow(t, db, following.ID)
+					}
+					outbox.scan(ctx, unfenced{})
+					if publishedAt(t, db, event) == nil {
+						t.Error("event still unpublished after the role lookup recovered")
+					}
 				}
-			}
-			if sends := rig.listener.allSends(); len(sends) != 0 {
-				t.Errorf("listener took relay sends %+v, want none", sends)
-			}
-			if after := storetest.LaterReleaseRows(t, db, []string{post}, reads...); !maps.Equal(before, after) {
-				t.Errorf("the later release's rows changed:\n%s", storetest.LaterReleaseDiff(before, after))
-			}
-		})
+				if count := publisher.copies(contracts.LegacyAgentSubject(laterHeld), event); count != 1 {
+					t.Errorf("recovered role lookup sent %d copies to unrelated recipient %s, want exactly one", count, laterHeld)
+				}
+				if count := publisher.copies(contracts.LegacyAgentSubject(laterPaired), event); count != 0 {
+					t.Errorf("sent %d copies to the later release's holder, want none", count)
+				}
+				if path == "legacy copy" {
+					if publishedAt(t, db, following.ID) == nil {
+						t.Errorf("later event %d remained unpublished after lookup recovery", following.ID)
+					}
+					if count := publisher.copies(contracts.LegacyAgentSubject(laterHeld), following.ID); count != 1 {
+						t.Errorf("recovered ordering delivered %d later session copies, want exactly one", count)
+					}
+					topic := contracts.LegacyDispatchIssueSubject(relayIssue, "comment.created")
+					if count := publisher.copies(topic, event); count != 1 {
+						t.Errorf("recovery published %d earlier owner-topic copies, want no duplicate", count)
+					}
+					publisher.mu.Lock()
+					earlierTopic, laterSession := -1, -1
+					for index, item := range publisher.items {
+						if item.Topic == topic && item.EventID == envelopeKey(event) && earlierTopic == -1 {
+							earlierTopic = index
+						}
+						if item.Topic == contracts.LegacyAgentSubject(laterHeld) && item.EventID == envelopeKey(following.ID) {
+							laterSession = index
+						}
+					}
+					publisher.mu.Unlock()
+					if earlierTopic < 0 || laterSession <= earlierTopic {
+						t.Errorf("earlier owner topic was publish %d and later session copy %d, want the owner topic first", earlierTopic, laterSession)
+					}
+				}
+				if sends := rig.listener.allSends(); len(sends) != 0 {
+					t.Errorf("listener took relay sends %+v, want none", sends)
+				}
+				if after := storetest.LaterReleaseRows(t, db, []string{post}, reads...); !maps.Equal(before, after) {
+					t.Errorf("the later release's rows changed:\n%s", storetest.LaterReleaseDiff(before, after))
+				}
+			})
+		}
 	}
+	laterRecordedRoleRouteRow(t)
+	laterAbandonedMentionRow(t)
 	laterPartialHolderRows(t)
 	laterBaseMessageIntentRow(t)
 	laterSameGroupHistoricalKeyRow(t)
 	laterHistoricalMentionKeys(t)
+}
+
+func laterRecordedRoleRouteRow(t *testing.T) {
+	t.Run("a failed role lookup keeps the copy of the role route the write recorded", func(t *testing.T) {
+		t.Parallel()
+		const recorded, moved = "later-recorded-route", "later-moved-route"
+		rig := newRelayRig(t, newStandInListener(t, nil, map[string]string{laterHeldRole: laterPaired}))
+		db := rig.database
+		laterExec(t, db, "the role route at the write", `update issues set route = $2 where key = $1`, relayIssue, "role:"+recorded)
+		thread := seedLaterCarriedRows(t, db, "a carried thread", laterCarried)
+		_, event := seedLaterRolePair(t, db, rig, thread, laterHeldRole)
+		laterExec(t, db, "the role route at the publish", `update issues set route = $2 where key = $1`, relayIssue, "role:"+moved)
+		deps := rig.deps(t)
+		deps.RoleClaims = &laterRoleLookup{standInRoles: deps.RoleClaims.(standInRoles), failing: true}
+		publisher := &laterRolePublisher{lanePublisher: rig.published}
+		deps.Publisher = publisher
+		holding(t, deps).scan(context.Background(), unfenced{})
+		if kept := publisher.keeps(); len(kept) != 1 || kept[0].subject != bus.KeptRoleSubject(recorded) || kept[0].item.EventID != envelopeKey(event) {
+			t.Errorf("the event's copies kept for a role are %+v, want one for %s", kept, recorded)
+		}
+		if count := publisher.copies(contracts.LegacyDispatchIssueSubject(relayIssue, "comment.created"), event); count != 1 {
+			t.Errorf("the owner's topic took %d copies, want one", count)
+		}
+		if publishedAt(t, db, event) != nil {
+			t.Error("the event is published although its mention's holder could not be read")
+		}
+	})
+}
+
+func laterAbandonedMentionRow(t *testing.T) {
+	for _, row := range []struct {
+		name, state string
+		reached     bool
+	}{
+		{"does not reach a session that left the thread while only the later release sends its mention", "pending", false},
+		{"reaches a session that left the thread once its mention failed", "failed", true},
+	} {
+		t.Run("an edit "+row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newRelayRig(t, newStandInListener(t, nil, nil))
+			db := rig.database
+			thread := seedComment(t, db, relayIssue, laterAuthor, "a thread", nil)
+			seedComment(t, db, relayIssue, model.Actor{Kind: "session", ID: laterCarried}, "a reply of the session", &thread)
+			laterExec(t, db, "the session's leave of the thread", `
+				insert into comment_thread_follows (comment_id, session_id, follows) values ($1, $2, false)
+			`, thread, laterCarried)
+			post := seedLaterCarriedPostClaimFree(t, db)
+			laterExec(t, db, "the carried post's place in the thread", `update comments set reply_to = $2 where id = $1`, post, thread)
+			laterExec(t, db, "its attempt past the sweep window", `
+				update comment_deliveries set state = $2, created_at = now() - interval '73 hours' where comment_id = $1
+			`, post, row.state)
+			edit := appendEvent(t, db, rig.broker, model.Event{
+				IssueKey: new(relayIssue), Type: "comment.edited", Actor: laterAuthor, Notify: true,
+				Payload: model.CommentEventPayload{Comment: model.Comment{
+					ID: post, IssueKey: new(relayIssue), Author: laterAuthor, Body: "s-carried, an edited message.", ReplyTo: &thread,
+					Mentions: []model.Mention{{Target: "session:" + laterCarried, Delivery: "steer", SessionID: new(laterCarried)}},
+				}},
+			})
+			recorded := storetest.ReadRecipientRows(t, db, []int64{edit.ID})[edit.ID]
+			if reached := slices.ContainsFunc(recorded, func(recipient storetest.RecipientRow) bool {
+				return recipient.Addressee == laterCarried
+			}); reached != row.reached {
+				t.Errorf("the edit's recorded recipients are %+v, naming the session: %t, want %t", recorded, reached, row.reached)
+			}
+		})
+	}
 }
 
 func laterPartialHolderRows(t *testing.T) {
