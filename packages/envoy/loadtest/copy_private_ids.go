@@ -700,6 +700,24 @@ func (x *copyPrivateIDs) json(raw string) (string, bool, error) {
 	return string(out), true, err
 }
 
+func copyOriginColumn(table, column string) bool {
+	if table == "events" && column == "payload" {
+		return true
+	}
+	rule := copyRules[table]
+	_, kept := rule.KeptCols[column]
+	return !kept && !slices.Contains(rule.TextCols, column) && !slices.Contains(rule.RepoCols, column)
+}
+
+func copyOriginRewrite(expr, udt string) (rewrite, held string) {
+	value, cast := expr, ""
+	if udt == "json" {
+		value, cast = expr+"::jsonb", "::json"
+	}
+	held = value + " @? '$.**.origin'"
+	return fmt.Sprintf("case when %s then loadtest_copy.origins(%s)%s else %s end", held, value, cast, expr), held
+}
+
 func (x *copyPrivateIDs) value(c copyRepoColumn, v any) (any, bool, error) {
 	one := func(s string) (string, bool, error) {
 		if c.table == "issue_role_session_holders" && c.name == "claim" {

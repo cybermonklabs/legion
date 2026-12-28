@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -31,6 +32,12 @@ import (
 )
 
 func copyProtocolDaemon(t *testing.T, database *store.Store, project string) func(method, path string, body any) {
+	t.Helper()
+	send := copyProtocolWriter(t, database, project, true)
+	return func(method, path string, body any) { send(method, path, body) }
+}
+
+func copyProtocolWriter(t *testing.T, database *store.Store, project string, daemonOnly bool) func(method, path string, body any) []byte {
 	t.Helper()
 	ctx := context.Background()
 	dir := filepath.Join(t.TempDir(), "credentials")
@@ -77,7 +84,14 @@ func copyProtocolDaemon(t *testing.T, database *store.Store, project string) fun
 	if daemon == nil {
 		t.Fatal("the credential fixture minted no project daemon")
 	}
-	return func(method, path string, body any) {
+	if !daemonOnly {
+		token, err := os.ReadFile(filepath.Join(dir, "broker-token"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		daemon = &callerCredential{token: strings.TrimSpace(string(token)), key: daemon.key}
+	}
+	return func(method, path string, body any) []byte {
 		t.Helper()
 		raw, err := json.Marshal(body)
 		if err != nil {
@@ -103,6 +117,7 @@ func copyProtocolDaemon(t *testing.T, database *store.Store, project string) fun
 		if response.StatusCode/100 != 2 {
 			t.Fatalf("%s %s -> %d: %s", method, path, response.StatusCode, answer)
 		}
+		return answer
 	}
 }
 
@@ -631,4 +646,301 @@ func TestH26OccupiedUniqueKeptValuesAreRenamedAsAPermutation(t *testing.T) {
 			t.Errorf("%s's %ss read as %d distinct words after the rename, want 26", read.table, read.key, len(images))
 		}
 	}
+}
+
+//nolint:paralleltest // The broker verifier uses http.DefaultTransport.
+func TestPrivateActorOriginsAreScrubbedWithoutLosingIdentity(t *testing.T) {
+	database := storetest.Open(t)
+	ctx := context.Background()
+	const prose = "production data loss"
+	writeSmallCopySource(t, database, "ORIG", 1)
+	writeSmallCopySource(t, database, "OPEN", 1)
+	var comments []string
+	t.Run("write the session origins", func(t *testing.T) {
+		send := copyProtocolWriter(t, database, "ORIG", false)
+		for _, issue := range []string{"ORIG-1", "OPEN-1"} {
+			var made struct {
+				ID string `json:"id"`
+			}
+			raw := send(http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{
+				"body": "A private session's comment.",
+				"actor": model.Actor{Kind: "session", ID: "ses_loadgen_replay", Origin: &model.ActorOrigin{
+					Host: prose, Machine: prose, Cwd: prose, Tmux: prose, Pane: prose, SessionTitle: prose,
+				}},
+			})
+			if err := json.Unmarshal(raw, &made); err != nil {
+				t.Fatal(err)
+			}
+			comments = append(comments, made.ID)
+		}
+	})
+	if t.Failed() {
+		t.FailNow()
+	}
+	if _, err := database.Pool.Exec(ctx, `update projects set visibility = 'private' where key = 'ORIG'`); err != nil {
+		t.Fatal(err)
+	}
+	if tag, err := database.Pool.Exec(ctx, `update graph_nodes set visibility = 'author' where kind = 'issue' and id = 'OPEN-1'`); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("make OPEN-1 author-only: %v, %d rows", err, tag.RowsAffected())
+	}
+	var before int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from comments c join events e on e.payload->>'id' = c.id::text
+		where c.id = any($1::uuid[]) and e.type = 'comment.created'
+		  and c.author->'origin'->>'session_title' = $2 and e.actor->'origin'->>'session_title' = $2`, comments, prose).Scan(&before); err != nil || before != 2 {
+		t.Fatalf("the real writer did not store both origins: count=%d, %v", before, err)
+	}
+	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{Multiple: 1, SkipMigrate: true, RecoveryPoint: time.Now().UTC()}); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := database.Pool.Query(ctx, `select c.issue_key, c.author, e.actor from comments c
+		join events e on e.payload->>'id' = c.id::text
+		where c.id = any($1::uuid[]) and e.type = 'comment.created' order by c.issue_key`, comments)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type storedOrigin struct {
+		issue         string
+		author, actor []byte
+	}
+	stored, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (storedOrigin, error) {
+		var value storedOrigin
+		err := row.Scan(&value.issue, &value.author, &value.actor)
+		return value, err
+	})
+	if err != nil || len(stored) != 2 {
+		t.Fatalf("copied actor records = %d, %v; want two", len(stored), err)
+	}
+	for _, value := range stored {
+		for _, raw := range [][]byte{value.author, value.actor} {
+			var actor model.Actor
+			if err := json.Unmarshal(raw, &actor); err != nil {
+				t.Fatal(err)
+			}
+			if actor.Kind != "session" || actor.ID == "" || !actor.Proven || actor.Origin == nil {
+				t.Errorf("the copied actor lost its identity or proof: %s", raw)
+			}
+			for _, word := range strings.Fields(prose) {
+				if strings.Contains(string(raw), word) {
+					t.Errorf("the copied actor of %s keeps the private origin word %q: %s", value.issue, word, raw)
+				}
+			}
+		}
+		var owner string
+		if err := database.Pool.QueryRow(ctx, `select p.owner from projects p join issues i on i.project_key = p.key where i.key = $1`, value.issue).Scan(&owner); err != nil {
+			t.Fatal(err)
+		}
+		var served []struct {
+			Author model.Actor `json:"author"`
+		}
+		copyProtocolRead(t, newCopyTestServer(t, database), "/api/v1/issues/"+value.issue+"/comments", owner, &served)
+		for _, comment := range served {
+			if comment.Author.Origin != nil && strings.Contains(comment.Author.Origin.SessionTitle+comment.Author.Origin.Cwd, "production") {
+				t.Errorf("the comments reader discloses the private origin on %s: %+v", value.issue, comment.Author.Origin)
+			}
+		}
+	}
+}
+
+type copyMarkerHold struct {
+	rows    int64
+	samples []string
+}
+
+func copyMarkerRows(t *testing.T, ctx context.Context, pool *store.Pool, marker string) map[string]copyMarkerHold {
+	t.Helper()
+	rows, err := pool.Query(ctx, `select quote_ident(n.nspname) || '.' || quote_ident(c.relname),
+			coalesce(array_agg(quote_ident(a.attname) order by a.attnum) filter (where a.atttypid = 'bytea'::regtype), '{}')
+		from pg_class c join pg_namespace n on n.oid = c.relnamespace
+		left join pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
+		where c.relkind = 'r' and n.nspname not in ('pg_catalog', 'information_schema') and n.nspname not like 'pg\_%'
+		group by n.nspname, c.relname order by 1`)
+	if err != nil {
+		t.Fatalf("list the tables: %v", err)
+	}
+	type table struct {
+		name  string
+		bytea []string
+	}
+	tables, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (table, error) {
+		var value table
+		err := row.Scan(&value.name, &value.bytea)
+		return value, err
+	})
+	if err != nil {
+		t.Fatalf("list the tables: %v", err)
+	}
+	held := map[string]copyMarkerHold{}
+	for _, table := range tables {
+		where := []string{"strpos(lower(t::text), lower($1)) > 0"}
+		for _, col := range table.bytea {
+			where = append(where, "strpos(lower(encode(t."+col+", 'escape')), lower($1)) > 0")
+		}
+		rows, err := pool.Query(ctx, fmt.Sprintf("select count(*) over (), left(t::text, 300) from %s t where %s limit 3", table.name, strings.Join(where, " or ")), marker)
+		if err != nil {
+			t.Fatalf("read the rows of %s holding %s: %v", table.name, marker, err)
+		}
+		var hold copyMarkerHold
+		var sample string
+		if _, err := pgx.ForEachRow(rows, []any{&hold.rows, &sample}, func() error {
+			hold.samples = append(hold.samples, sample)
+			return nil
+		}); err != nil {
+			t.Fatalf("read the rows of %s holding %s: %v", table.name, marker, err)
+		}
+		if hold.rows > 0 {
+			held[table.name] = hold
+		}
+	}
+	return held
+}
+
+// TestACopyOfTheSeedHoldsNoMarkerOfAPrivateProjectsText writes, through the server as a proven
+// session, a private project's issue whose title and spec, comment, ask and its option, and message
+// each hold the marker Predecessor, as does every member of the origin of the session's actor on
+// each write, and stores the listener's answer that lists the session with the marker in its title
+// and its directory (route_roster), and a mention in a public project's comment whose writer is that
+// actor (item_person_mentions, a table with no timestamptz column). Predecessor is a word of the
+// server's code (copy_vocabulary.txt), which the id rule keeps, so only the scrub of a private row's
+// prose and of an actor's origin, and the copy's emptying of the roster, remove it. Before the copy
+// at multiple 2 each table that stores those texts holds the marker; after it no row of any table
+// holds it, as text or as bytes, and the session's own graph rows and the public mention, which no
+// private project owns, keep their actor byte for byte outside its origin and each member of its
+// origin at its length.
+//
+//nolint:paralleltest // The broker verifier uses http.DefaultTransport.
+func TestACopyOfTheSeedHoldsNoMarkerOfAPrivateProjectsText(t *testing.T) {
+	database := storetest.Open(t)
+	ctx := context.Background()
+	const marker = "Predecessor"
+	writeSmallCopySource(t, database, "MARK", 1)
+	writeSmallCopySource(t, database, "OPEN", 1)
+	actor := model.Actor{Kind: "session", ID: "ses_loadgen_replay", Origin: &model.ActorOrigin{
+		Host: marker, Machine: marker + "-box", Cwd: "/home/" + marker, Tmux: marker, Pane: marker, SessionTitle: marker + " rollout",
+	}}
+	t.Run("write the marked texts", func(t *testing.T) {
+		send := copyProtocolWriter(t, database, "MARK", false)
+		var issue struct {
+			Key string `json:"key"`
+		}
+		if err := json.Unmarshal(send(http.MethodPost, "/api/v1/issues", map[string]any{
+			"project": "MARK", "title": "The " + marker + " ledger", "spec": "# " + marker + "\n\nThe " + marker + " plan.\n", "actor": actor,
+		}), &issue); err != nil {
+			t.Fatal(err)
+		}
+		send(http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{"body": "The " + marker + " comment.", "actor": actor})
+		send(http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
+			"question": "Ship the " + marker + "?", "actor": actor,
+			"options": []map[string]string{{"label": marker + " first", "description": "The " + marker + " option."}},
+		})
+		send(http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{"body": "The " + marker + " message.", "actor": actor})
+	})
+	if t.Failed() {
+		t.FailNow()
+	}
+	if _, err := database.Pool.Exec(ctx, `update projects set visibility = 'private' where key = 'MARK'`); err != nil {
+		t.Fatal(err)
+	}
+	roster, err := json.Marshal([]map[string]any{{
+		"session_id": actor.ID, "title": marker + " rollout", "dir": "/home/" + marker, "machine_id": "m1",
+		"host": "box", "roles": []string{}, "capabilities": []string{}, "last_seen": 0, "state": "live",
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(ctx, `insert into route_roster (answered, sessions, sent_at, expires_at, reason, retry_after, reason_sent_at)
+		values (true, $1::jsonb, now(), now() + interval '30 seconds', '', '', now())`, roster); err != nil {
+		t.Fatal(err)
+	}
+	if tag, err := database.Pool.Exec(ctx, `insert into item_person_mentions (comment_id, login, writer)
+		select c.id, 'alice', n.made_by from comments c, graph_nodes n
+		where c.issue_key = 'OPEN-1' and n.kind = 'session' and n.id = $1`, actor.ID); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("mention alice in OPEN-1's comment as the session wrote it: %v, %d rows", err, tag.RowsAffected())
+	}
+	actors := func() map[string]string {
+		t.Helper()
+		rows, err := database.Pool.Query(ctx, `
+			select 'graph_nodes ' || kind || ' ' || id, (made_by - 'origin')::text,
+				coalesce((select jsonb_object_agg(o.key, octet_length(o.value #>> '{}')) from jsonb_each(made_by -> 'origin') o), '{}')::text
+			from graph_nodes where kind = 'session' and id = $1
+			union all
+			select 'graph_tuples ' || seq, (who - 'origin')::text,
+				coalesce((select jsonb_object_agg(o.key, octet_length(o.value #>> '{}')) from jsonb_each(who -> 'origin') o), '{}')::text
+			from graph_tuples where from_kind = 'session' and from_id = $1
+			union all
+			select 'item_person_mentions ' || comment_id, (writer - 'origin')::text,
+				coalesce((select jsonb_object_agg(o.key, octet_length(o.value #>> '{}')) from jsonb_each(writer -> 'origin') o), '{}')::text
+			from item_person_mentions where comment_id is not null and writer ->> 'id' = $1`, actor.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		held := map[string]string{}
+		var name, identity, lengths string
+		if _, err := pgx.ForEachRow(rows, []any{&name, &identity, &lengths}, func() error {
+			held[name] = identity + " origin " + lengths
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return held
+	}
+	actorsBefore := actors()
+	if len(actorsBefore) == 0 {
+		t.Fatalf("the seed wrote no graph row of the session %s", actor.ID)
+	}
+	before := copyMarkerRows(t, ctx, database.Pool, marker)
+	for _, table := range []string{"public.issues", "public.artifact_versions", "public.comments", "public.asks", "public.messages", "public.events", "public.route_roster", "public.item_person_mentions"} {
+		if before[table].rows == 0 {
+			t.Errorf("the seed wrote no row of %s holding %s; the tables holding it: %v", table, marker, slices.Sorted(maps.Keys(before)))
+		}
+	}
+	if t.Failed() {
+		t.FailNow()
+	}
+	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{Multiple: 2, SkipMigrate: true, RecoveryPoint: time.Now().UTC()}); err != nil {
+		t.Fatal(err)
+	}
+	after := copyMarkerRows(t, ctx, database.Pool, marker)
+	var held int64
+	var lines []string
+	for _, table := range slices.Sorted(maps.Keys(after)) {
+		held += after[table].rows
+		lines = append(lines, fmt.Sprintf("%s: %d rows, among them %s", table, after[table].rows, strings.Join(after[table].samples, " | ")))
+	}
+	if held > 0 {
+		t.Errorf("the copy holds the private marker %s in %d rows:\n%s", marker, held, strings.Join(lines, "\n"))
+	}
+	actorsAfter := actors()
+	for _, name := range slices.Sorted(maps.Keys(actorsBefore)) {
+		if actorsAfter[name] != actorsBefore[name] {
+			t.Errorf("the copy changed the actor of %s outside its origin or the length of a member of its origin:\nbefore %s\nafter  %s", name, actorsBefore[name], actorsAfter[name])
+		}
+	}
+	var mentionBefore string
+	var mentionsAfter []string
+	for name, held := range actorsBefore {
+		if strings.HasPrefix(name, "item_person_mentions ") {
+			mentionBefore = held
+		}
+	}
+	for name, held := range actorsAfter {
+		if strings.HasPrefix(name, "item_person_mentions ") {
+			mentionsAfter = append(mentionsAfter, held)
+		}
+	}
+	if len(mentionsAfter) != 2 {
+		t.Errorf("the copy holds %d mentions whose writer is the session, want the source's and its replica's", len(mentionsAfter))
+	}
+	for _, held := range mentionsAfter {
+		if held != mentionBefore {
+			t.Errorf("a mention of the copy, source or replica, has the writer\n%s\nwant the source's before the copy\n%s", held, mentionBefore)
+		}
+	}
+	var scrub, shift float64
+	if err := database.Pool.QueryRow(ctx, `select
+			extract(epoch from max(done_at) filter (where step = $1) - max(done_at) filter (where step = $2))::float8,
+			extract(epoch from min(done_at) filter (where step = any($3::text[])) - min(done_at) filter (where step = $4))::float8
+		from loadtest_copy_progress`, copyStepScrub, copyStepOwed, []string{copyStepSeed, copyStepReplicate}, copyStepShift).Scan(&scrub, &shift); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("scrub stage %.2f s; shift stage %.2f s", scrub, shift)
 }

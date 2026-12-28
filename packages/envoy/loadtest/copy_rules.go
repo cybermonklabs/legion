@@ -947,12 +947,15 @@ var copyRules = map[string]copyTableRule{
 		Why:           "Legion intake reads per project, read by the Legion board and issue routes; a private project's read errors are replaced",
 	},
 	"route_roster": {
-		Table: copyRuleGlobal,
-		Why:   "the listener's session roster the agents and route-status routes read (api/agents.go, api/issue_route_status.go)",
+		Table: copyRuleOmit,
+		Why: "the listener's last answer of its live sessions, each with its title, directory, host and tmux place, the actor metadata an " +
+			"actor's origin holds, which the origin scrub cannot read; its answer serves reads only until its expires_at, a TTL past production's " +
+			"answer, and the copy's server stores its own listener's answer at its first read of the roster (api/issue_route_status.go)",
 	},
 	"route_roster_session_projects": {
-		Table: copyRuleGlobal,
-		Why:   "the roster's sessions by project, kept beside route_roster by its trigger and read by access checks",
+		Table: copyRuleOmit,
+		Why: "the projects of each session of route_roster's answer, which its trigger writes from that answer and which references its row, " +
+			"so it is emptied with it (Postgres refuses a truncate of route_roster alone) and written again when the copy's server stores its own listener's answer",
 	},
 	"ci_reconcile_passes": {
 		Table: copyRuleGlobal,
