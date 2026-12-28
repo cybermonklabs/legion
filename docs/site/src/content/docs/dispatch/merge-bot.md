@@ -808,7 +808,7 @@ ordered by repository, ending time and id.
 
 All five routes are read-only with respect to GitHub. Their `repo` is `owner/name`; `day` is a real
 UTC date in `YYYY-MM-DD` form. The [HTTP API reference](/legion/dispatch/reference/api/) is generated
-from the route table, each route's description and its declarations; it shows no response schema:
+from the operation descriptions and response schemas:
 
 - `GET /api/v2/merge-bot/groups` reads proposals on that day, oldest first, including N and fixed
   reasons for omitted pull requests. For `stack_not_proven`, `own_readiness` gives `ready` or a

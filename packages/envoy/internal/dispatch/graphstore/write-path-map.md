@@ -16,8 +16,8 @@ W138–W141 are added rows for the statements, `COPY`s and migrations that give 
 W142 adds the result-reference rollout repair queue and its relay for `dispatch://result/<uuid>`, citing #8708 at `5e6a8d9c`; the **At `5e6a8d9c`** clauses in W9, W52, W65 and W127 describe that commit's changes beside the retained history.
 W143 adds the two queues of INFRA-7366's one source rule, their relay, and the cursor of the seed the forms duty runs in batches, citing #10408.
 The **At `d82f0e76`** clauses in E9, E13 and E14 describe the daemon's read of its own notices that #11295 changed.
-The **At `0d5598cb`** clause in W124 describes the reader that #13449 gave the pre-mortem conversion.
 "Source at `8a5d2298`" and "Source at `5f38fc74`" say how each base was read, and "Files judged at `8a5d2298`" and "Files judged at `5f38fc74`" name each changed file that adds no write path of this map.
+The **At `0d5598cb`** clause in W124 describes the reader that #13449 gave the pre-mortem conversion.
 **With #5588** clauses describe what pull request #5588 changes in a row's path, and cite the files as #5588 leaves them; the row's other citations stay at the commits they name.
 
 **Review of a change to a row.** The review of each diff that adds or changes a row compares that row with its writer's code.
