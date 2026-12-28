@@ -154,8 +154,8 @@ func TestAKeptRouteCopyOfACommentWithIntentsFollowsItsMentions(t *testing.T) {
 // way to the role's holder alone, which the batch resolves, so every other session's copy has
 // nothing to wait for. Holding them all back costs one extra batch for each comment that mentions
 // a role, and, while the relay's role lookup keeps failing, holds every session's copy of the
-// comment - and the owner's later events to those sessions - for as long as the intent retries
-// (model.IntentMaxRetryAge, a day).
+// comment - and the owner's later events to those sessions - for as long as the intent retries, up
+// to its bound (model.DeliveryIntent.RetryDeadline).
 //
 // The role's lookup at the listener answers 503 here, so the mention's attempt stays pending and
 // named by no session for the whole test, which is the shape the finding is about. The outbox
@@ -276,7 +276,7 @@ func TestAMentionKeptForAnUnheldRoleTakesNoSessionsCopy(t *testing.T) {
 	}
 	decide := func(t *testing.T, rig *relayRig, comment string) (bool, string, error) {
 		t.Helper()
-		return decidePostIntentCopy(t.Context(), rig.deps(t), comment, holder, []string{target})
+		return decidePostIntentCopy(t.Context(), rig.deps(t), comment, holder, []string{target}, true)
 	}
 	t.Run("an older attempt still waits", func(t *testing.T) {
 		t.Parallel()
@@ -335,7 +335,7 @@ func TestACopyBoundForASessionNoMentionCanNameAsksTheAttemptsNothing(t *testing.
 	intent := requireCommittedIntents(t, rig.database, comment, 1)[0]
 	created := eventOfPost(t, rig.database, "comment.created", comment)
 
-	tracer := &statementTracer{}
+	tracer := &storetest.StatementArgsRecorder{}
 	deps := rig.deps(t)
 	deps.Store = tracedStore(t, rig.database, tracer)
 	rig.runRelayOn(t, deps, nil)
@@ -348,8 +348,8 @@ func TestACopyBoundForASessionNoMentionCanNameAsksTheAttemptsNothing(t *testing.
 		t.Fatalf("%s's subject holds %d copies of the comment's event, want the one it is owed", claimant, copies)
 	}
 	asked := map[any]int{}
-	for _, read := range tracer.matching("from comment_deliveries d", "left join comment_mentions m on m.comment_id = d.comment_id") {
-		asked[read.args[1]]++
+	for _, read := range tracer.Matching("from comment_deliveries d", "left join comment_mentions m on m.comment_id = d.comment_id") {
+		asked[read.Args[1]]++
 	}
 	if asked[mentioned] == 0 || len(asked) != 1 {
 		t.Fatalf("the copy decisions asked the attempts for %v, want for %s alone: no mention of this comment can "+

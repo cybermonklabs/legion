@@ -1440,7 +1440,13 @@ func eventDestinations(item *batchEvent, look lookup) (*destinations, error) {
 		eventIntents = look.intentsOfEvent(event.ID)
 	}
 	d.intentTargets = intentTargetsOf(eventIntents)
-	if len(eventIntents) > 0 && !targeted {
+	if len(eventIntents) == 0 && event.Type == "comment.created" && carriesMentionIntents(event) {
+		var err error
+		if d.intentTargets, err = look.laterReleaseTargets(payloadString(event.Payload, "id")); err != nil {
+			return d, err
+		}
+	}
+	if len(d.intentTargets) > 0 && !targeted {
 		d.commentID = payloadString(event.Payload, "id")
 	}
 	// Owner subjects need no recipient lookup. Build them only on the send-planning pass.
@@ -1450,11 +1456,11 @@ func eventDestinations(item *batchEvent, look lookup) (*destinations, error) {
 		}
 	}
 	routing := item.routing
-	// Add one destination per pending attempt-1 delivery intent of this event that is not
-	// waiting under D2's newest rule, BEFORE any other copy of the event so that on any shared
-	// session chain the intent goes first and other copies follow behind it (D4).
+	// Add one destination per pending attempt-1 delivery intent of this event that this build
+	// relays and that is not waiting under D2's newest rule, BEFORE any other copy of the event so
+	// that on any shared session chain the intent goes first and other copies follow behind it (D4).
 	for _, ei := range eventIntents {
-		if ei.intent.Attempt != 1 || ei.intent.State != model.IntentPending || ei.waitingOnNewer {
+		if ei.laterRelease || ei.intent.Attempt != 1 || ei.intent.State != model.IntentPending || ei.waitingOnNewer {
 			continue
 		}
 		intentCopy := ei.intent

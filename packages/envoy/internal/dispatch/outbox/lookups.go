@@ -38,6 +38,9 @@ type lookup interface {
 	// threadLeaves answers the sessions whose leave of the thread commentID is in stands
 	// (loadThreadLeaves), which every route a reply reaches a session by asks (threadLeave).
 	threadLeaves(commentID string) ([]string, error)
+	// laterReleaseTargets answers the targets of the comment's attempts that only the later release
+	// sends (loadLaterReleaseTargets).
+	laterReleaseTargets(commentID string) ([]string, error)
 	// intentsOfEvent answers the delivery_intents rows whose event_id is eventID, loaded once
 	// per batch (loadEventIntents).
 	intentsOfEvent(eventID int64) []eventIntent
@@ -48,8 +51,8 @@ type lookup interface {
 // ask for the same ids whatever the answers are, so a second pass over resolved lookups asks for
 // exactly these.
 type wanted struct {
-	asks, comments, messages, documents, threads, issues, mentions, leaves map[string]struct{}
-	events                                                                 map[int64]struct{}
+	asks, comments, messages, documents, threads, issues, mentions, leaves, created map[string]struct{}
+	events                                                                          map[int64]struct{}
 }
 
 func newWanted() *wanted {
@@ -58,7 +61,7 @@ func newWanted() *wanted {
 		messages: map[string]struct{}{}, documents: map[string]struct{}{},
 		threads: map[string]struct{}{}, issues: map[string]struct{}{},
 		mentions: map[string]struct{}{}, leaves: map[string]struct{}{},
-		events: map[int64]struct{}{},
+		created: map[string]struct{}{}, events: map[int64]struct{}{},
 	}
 }
 
@@ -102,6 +105,11 @@ func (w *wanted) threadLeaves(commentID string) ([]string, error) {
 	return nil, nil
 }
 
+func (w *wanted) laterReleaseTargets(commentID string) ([]string, error) {
+	w.created[commentID] = struct{}{}
+	return nil, nil
+}
+
 func (w *wanted) intentsOfEvent(eventID int64) []eventIntent {
 	w.events[eventID] = struct{}{}
 	return nil
@@ -134,6 +142,7 @@ type lookups struct {
 	primaries      map[string][]string
 	failedMentions map[string][]string
 	leaves         map[string][]string
+	laterTargets   map[string][]string
 	eventIntents   map[int64][]eventIntent
 	failed         map[string]error
 }
@@ -209,6 +218,14 @@ func (l *lookups) threadLeaves(commentID string) ([]string, error) {
 	return l.leaves[id], nil
 }
 
+func (l *lookups) laterReleaseTargets(commentID string) ([]string, error) {
+	id := canonicalID(commentID)
+	if err := l.failed["created:"+id]; err != nil {
+		return nil, err
+	}
+	return l.laterTargets[id], nil
+}
+
 func (l *lookups) intentsOfEvent(eventID int64) []eventIntent {
 	return l.eventIntents[eventID]
 }
@@ -222,19 +239,20 @@ func decodeAuthor(raw []byte, kind, id string) (model.Actor, bool, error) {
 }
 
 // loadLookups reads what want asks for, one statement per kind that asks anything, so a batch costs
-// at most nine reads however many events it holds: ask followers, thread root authors, message
+// at most ten reads however many events it holds: ask followers, thread root authors, message
 // authors, document credits (loadDocumentSessionAuthors), the sessions of failed mentions
 // (loadFailedMentionSessions), comment recipients (loadCommentRecipients), primary document authors
-// (loadPrimaryDocumentAuthors), the leaves of the batch's threads (loadThreadLeaves) and the
-// delivery intents of the batch's events (loadEventIntents, dispatch://INFRA-7343). Each read is
+// (loadPrimaryDocumentAuthors), the leaves of the batch's threads (loadThreadLeaves), the mentions
+// of new comments that only the later release sends (loadLaterReleaseTargets) and the delivery
+// intents of the batch's events (loadEventIntents, dispatch://INFRA-7343). Each read is
 // the per-id read the outbox made before, over a set of ids: the same rows, in the same order for
 // each id. Every kind but the issues' is a uuid, read and answered in its canonical form (validIDs,
 // canonicalID); an id that is no uuid is never sent to Postgres, which would refuse the whole
 // statement over it, and is recorded failed, as the per-id read failed on it before - but a reply's
 // reply_to, which then names no thread, has no recipients and fails nothing.
 //
-// A read of ask followers, thread root authors, message authors, failed mentions or the
-// delivery intents of the batch's events (loadEventIntents, dispatch://INFRA-7343) that fails
+// A read of ask followers, thread root authors, message authors, failed mentions, the later
+// release's mentions or the delivery intents of the batch's events (loadEventIntents) that fails
 // fails the batch, which is then left unrecorded and read again. A recipient read - document
 // credits, comment recipients, primary document authors or thread leaves - that Postgres refuses
 // is run again
@@ -263,6 +281,7 @@ func loadLookups(ctx context.Context, db store.Queryer, want *wanted) (*lookups,
 	mentions := validIDs(want.mentions, "mention", "load the failed mentions of comment %q", found.failed)
 	threads := validIDs(want.threads, "thread", "", found.failed)
 	leaves := validIDs(want.leaves, "leave", "", found.failed)
+	created := validIDs(want.created, "created", "load the later release's mentions of comment %q", found.failed)
 	issues := slices.Sorted(maps.Keys(want.issues))
 	if err := loadFollowers(ctx, db, asks, found); err != nil {
 		return nil, err
@@ -276,6 +295,9 @@ func loadLookups(ctx context.Context, db store.Queryer, want *wanted) (*lookups,
 	_ = loadRecipients(ctx, db, loadDocumentSessionAuthors, documents, "document", found.documents, found.failed)
 	var err error
 	if found.failedMentions, err = loadFailedMentionSessions(ctx, db, mentions); err != nil {
+		return nil, err
+	}
+	if found.laterTargets, err = loadLaterReleaseTargets(ctx, db, created); err != nil {
 		return nil, err
 	}
 	_ = loadRecipients(ctx, db, loadThreadLeaves, leaves, "leave", found.leaves, found.failed)
@@ -509,4 +531,21 @@ func loadFailedMentionSessions(ctx context.Context, db store.Queryer, ids []stri
 		return map[string][]string{}, nil
 	}
 	return loadKeyedSessions(ctx, db, "load the batch's failed mentions", failedMentionSessionsQuery, ids)
+}
+
+var laterReleaseTargetsQuery = `
+	select distinct d.comment_id::text, d.target
+	from comment_deliveries d
+	where d.comment_id = any($1::text[]::uuid[]) and ` + model.LaterReleaseSendsAloneSQL("d") + `
+	order by 1, 2
+`
+
+// loadLaterReleaseTargets reads the targets of each comment's attempts that only the later release
+// sends (model.LaterReleaseSendsAloneSQL). That release's comment.created can name no intent, so
+// nothing else tells the batch that a mention of the comment decides a copy of it.
+func loadLaterReleaseTargets(ctx context.Context, db store.Queryer, ids []string) (map[string][]string, error) {
+	if len(ids) == 0 {
+		return map[string][]string{}, nil
+	}
+	return loadKeyedSessions(ctx, db, "load the later release's mentions", laterReleaseTargetsQuery, ids)
 }

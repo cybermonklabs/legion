@@ -177,6 +177,19 @@ func runOutboxUntilSettled(t *testing.T, deps Deps, publisher outbox.Publisher, 
 	})
 }
 
+func awaitPublishedCommentCreated(t *testing.T, database *store.Store, commentID string) {
+	t.Helper()
+	testwait.Until(t, "the outbox to publish the comment.created of "+commentID, func() (bool, bool) {
+		var published bool
+		if err := database.Pool.QueryRow(context.Background(), `
+			select published_at is not null from events where type = 'comment.created' and payload->>'id' = $1
+		`, commentID).Scan(&published); err != nil {
+			t.Fatalf("read comment.created of %s: %v", commentID, err)
+		}
+		return published, published
+	})
+}
+
 type recordingOutboxPublisher struct {
 	bustest.NoBatches
 	mu    sync.Mutex
