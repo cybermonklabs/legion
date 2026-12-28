@@ -1,0 +1,257 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+const (
+	fenceTestProject = "FENCEA"
+	fenceTestDaemon  = legionDaemonSessionPrefix + fenceTestProject
+)
+
+func fenceDaemonToken(jkt, project string) ciphertoken.Introspection {
+	token := liveDaemonToken(jkt)
+	token.Session, token.Projects = legionDaemonSessionPrefix+project, []string{project}
+	return token
+}
+
+var fenceRaiseRoutes = []string{
+	"PUT /api/v1/projects/{key}/legion/fence",
+	"PUT /api/v2/projects/{key}/legion/fence",
+}
+
+func fenceOuterRefusal(route apiRoute) string {
+	facts := route.Caller.Kind.facts()
+	daemon := model.Actor{Kind: "session", ID: fenceTestDaemon, Proven: true,
+		Credential: &model.Credential{Session: fenceTestDaemon, Scopes: []string{model.ScopeLegionStatus}}}
+	browser := false
+	for _, refuses := range []func(*server, *http.Request, model.Actor, bool) bool{facts.scopeRefuses, facts.refuses} {
+		probe := httptest.NewRequest(route.Method, "/", nil)
+		browser = browser || refuses != nil && refuses(&server{}, probe, daemon, false) && !refuses(&server{}, probe, daemon, true)
+	}
+	switch {
+	case browser:
+		return apicode.BrowserSignInRequired.Name()
+	case route.Caller.alternative() != controllerRule &&
+		slices.ContainsFunc(route.Caller.scopes(), func(scope string) bool { return scope != model.ScopeLegionStatus }):
+		return apicode.OAuthScopeRequired.Name()
+	case route.Scope == scopeDeployment:
+		return apicode.ProjectScopeDeployment.Name()
+	}
+	return ""
+}
+
+func fenceWalkPath(route apiRoute, fixture projectFixture) string {
+	segments := strings.Split(route.Pattern, "/")
+	for index, segment := range segments {
+		if !strings.HasPrefix(segment, "{") || !strings.HasSuffix(segment, "}") {
+			continue
+		}
+		owner := ""
+		if index > 0 {
+			owner = segments[index-1]
+		}
+		value := "x"
+		switch name := strings.TrimSuffix(segment[1:len(segment)-1], "..."); name {
+		case "key":
+			value = fixture.issue
+			if owner == "projects" {
+				value = fixture.key
+			}
+		case "id":
+			switch route.ProjectOf {
+			case projectPathArtifact:
+				value = fixture.document
+			case projectPathAsk:
+				value = fixture.ask
+			case projectPathComment:
+				value = fixture.comment
+			case projectPathMessage:
+				value = fixture.message
+			case projectPathResult:
+				value = fixture.result
+			default:
+				value = "5f0e6a1c-7b2d-4c3e-9a8f-1d2c3b4a5e6f"
+			}
+		case "session_id":
+			value = fenceTestDaemon
+		case "slug":
+			value = "notes"
+		case "number", "attempt":
+			value = "1"
+		case "login":
+			value = brokerTestPerson
+		case "owner":
+			value = "owner"
+		case "repo":
+			value = "repo"
+		}
+		segments[index] = url.PathEscape(value)
+	}
+	return strings.Join(segments, "/")
+}
+
+// TestEveryWriteRouteIsBehindTheFence walks every write route both versions mount, the test hooks
+// in (served.routes()), each built into its own chain as register builds it (routeHandler) with
+// its handler replaced by one that fails the test for any row but a raise, and sends it the FENCEA
+// daemon's write at Legion-Epoch FENCEA/1 while FENCEA's fence stands at 2, with an
+// Idempotency-Key, on the daemon's own broker token (fenceDaemonToken). Each answers 409
+// STALE_EPOCH, runs no handler and stores no request_keys row, but:
+//
+//   - the two raise rows (fenceRaiseRoutes), sent a raise to 3 and no key, whose handler runs:
+//     the comparison passes over them, and their caller check admits the project's daemon;
+//   - the rows no daemon credential passes (fenceOuterRefusal), each answering its outer layer's
+//     own code; the walk must meet each of the three codes at least once, or the derivation reads
+//     no row it was written for.
+//
+// It also holds each write route the walk built to the fence's wrapper as routeHandler mounts it
+// (server.fenceMounted, unmountedWrites), the rows an outer layer refuses a daemon first among
+// them, whose answer alone cannot show the wrapper.
+func TestEveryWriteRouteIsBehindTheFence(t *testing.T) {
+	t.Parallel()
+	rig := newBrokerTokenRigOn(t, testServerOptions{testHooks: true})
+	caller := newBrokerCaller(t)
+	const daemonToken = "the-fence-walk-daemon-token"
+	rig.broker.Says(daemonToken, fenceDaemonToken(caller.jkt, fenceTestProject))
+	fixture := seedCheckResult(t, rig, seedProject(t, rig, fenceTestProject, "Fence A"))
+	if _, err := legion.RaiseFence(t.Context(), rig.database.Pool, fenceTestProject, 2, fenceTestDaemon, legion.RaiseHooks{}); err != nil {
+		t.Fatalf("raise %s's fence to 2: %v", fenceTestProject, err)
+	}
+
+	routes := rig.served.routes()
+	mounted := map[string]bool{}
+	rig.served.fenceMounted = func(name string) { mounted[name] = true }
+	keys := map[string]string{}
+	raises, writes, refusedOutside, fenced := 0, 0, 0, 0
+	outside := map[string]int{}
+	for index, route := range routes {
+		if route.Method == http.MethodGet {
+			continue
+		}
+		writes++
+		name := route.Method + " " + route.Pattern
+		raise := slices.Contains(fenceRaiseRoutes, name)
+		ran := 0
+		route.Handler = func(w http.ResponseWriter, _ *http.Request) {
+			ran++
+			if !raise {
+				t.Errorf("%s ran its handler for the FENCEA daemon's write at epoch 1 under fence 2", name)
+			}
+			w.WriteHeader(http.StatusNoContent)
+		}
+		mux := http.NewServeMux()
+		mux.HandleFunc(name, rig.served.routeHandler(route))
+		body := json.RawMessage(`{}`)
+		if raise {
+			body = json.RawMessage(`{"epoch":3}`)
+		}
+		request := caller.presenting(t, route.Method, fenceWalkPath(route, fixture), daemonToken, body)
+		request.Header.Set(contracts.LegionEpochHeader, fenceTestProject+"/1")
+		if !raise {
+			key := "fence-walk-" + strconv.Itoa(index)
+			keys[key] = name
+			request.Header.Set(contracts.IdempotencyKeyHeader, key)
+		}
+		response := httptest.NewRecorder()
+		mux.ServeHTTP(response, request)
+		var refusal refusalAnswer
+		_ = json.Unmarshal(response.Body.Bytes(), &refusal)
+		outer := fenceOuterRefusal(route)
+		switch {
+		case raise:
+			raises++
+			if ran != 1 || response.Code != http.StatusNoContent {
+				t.Errorf("%s, the raise, answered %d %s and ran its handler %d times, want its handler once: the comparison passes over the raise",
+					name, response.Code, response.Body.String(), ran)
+			}
+		case outer != "":
+			refusedOutside++
+			outside[outer]++
+			if refusal.Code != outer {
+				t.Errorf("%s answered %d %s, want its outer layer's %s (fenceOuterRefusal: its row's class %q, caller rule %s)",
+					name, response.Code, response.Body.String(), outer, route.Scope, route.Caller.Kind)
+			}
+		default:
+			if response.Code != http.StatusConflict || refusal.Code != contracts.StaleEpochCode {
+				t.Errorf("%s answered %d %s, want 409 %s before its handler", name, response.Code, response.Body.String(), contracts.StaleEpochCode)
+				continue
+			}
+			fenced++
+		}
+	}
+	if raises != len(fenceRaiseRoutes) {
+		t.Errorf("the walk met %d of the raise rows %v, want both mounted", raises, fenceRaiseRoutes)
+	}
+	for _, code := range []string{apicode.BrowserSignInRequired.Name(), apicode.OAuthScopeRequired.Name(), apicode.ProjectScopeDeployment.Name()} {
+		if outside[code] == 0 {
+			t.Errorf("the walk met no write route whose outer layer answers %s (fenceOuterRefusal), want one at least", code)
+		}
+	}
+	rows, err := rig.database.Pool.Query(context.Background(), `select idempotency_key from request_keys`)
+	if err != nil {
+		t.Fatalf("read the request keys: %v", err)
+	}
+	claimed, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the request keys: %v", err)
+	}
+	for _, key := range claimed {
+		if name, sent := keys[key]; sent {
+			t.Errorf("%s stored a request_keys row (%s) for a write the fence refused", name, key)
+		}
+	}
+
+	t.Logf("walked %d write routes: %d fenced, %d refused outside the wrapper %v, %d raise rows",
+		writes, fenced, refusedOutside, outside, raises)
+	if missing := unmountedWrites(routes, mounted); len(missing) > 0 {
+		t.Errorf("routeHandler mounts the fence's wrapper on no chain of %v, want every write route's", missing)
+	}
+}
+
+func unmountedWrites(routes []apiRoute, mounted map[string]bool) []string {
+	var missing []string
+	for _, route := range routes {
+		if name := route.Method + " " + route.Pattern; route.Method != http.MethodGet && !mounted[name] {
+			missing = append(missing, name)
+		}
+	}
+	return missing
+}
+
+func TestARaiseOfAMissingProjectsFenceNeverReachesItsHandler(t *testing.T) {
+	t.Parallel()
+	tour := newRouteTour(t)
+	const missing = "NOPE"
+	route := tour.requireMounted(t, http.MethodPut, "/projects/{key}/legion/fence")
+	person := tourRequest{Path: map[string]string{"key": missing}, Body: map[string]any{"epoch": 1}, As: tourPerson("alice")}
+	for _, raise := range []struct {
+		caller  string
+		request tourRequest
+		code    apicode.Code
+	}{
+		{"the daemon of " + missing, tour.legionFenceRaise(t, missing, 1), apicode.ProjectScope},
+		{"a person", person, apicode.FenceWriter},
+	} {
+		response := tour.send(t, route, raise.request, "")
+		if code, _ := refusalOf(t, response); response.Code != http.StatusForbidden || code != raise.code.Name() {
+			t.Errorf("%s raising the fence of %s, a project Dispatch does not hold: answered %d %s, want 403 %s",
+				raise.caller, missing, response.Code, response.Body.String(), raise.code.Name())
+		}
+	}
+}

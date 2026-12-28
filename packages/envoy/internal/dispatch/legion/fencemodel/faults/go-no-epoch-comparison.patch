@@ -1,0 +1,14 @@
+# go-no-epoch-comparison: TransactionStep passes a transaction whose epoch is below the fence it read, so the code commits a write the model rolls back, which violates fenceCodeAgrees.
+--- a/packages/envoy/internal/dispatch/legion/fence.go
++++ b/packages/envoy/internal/dispatch/legion/fence.go
+@@ -255,10 +255,6 @@ func TransactionStep(project string, epoch int64, count func(outcome string, sta
+ 			slog.Error("dispatch: a Legion daemon's write wrote at an isolation level the fence does not check, and was rolled back",
+ 				"project", project, "epoch", epoch, "fence", fence, "isolation", isolation)
+ 			return &FenceIsolationError{Project: project, Level: isolation}
+-		case fence > epoch:
+-			stale := &StaleEpochError{Project: project, Epoch: epoch, Fence: fence}
+-			counted(OutcomeStaleEpoch, stale)
+-			return stale
+ 		}
+ 		counted(OutcomePassed, nil)
+ 		if testAfterGate != nil {
