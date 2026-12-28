@@ -1,12 +1,15 @@
 package api
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -116,5 +119,53 @@ func TestTheRelatedChecksKeywordMatchReadsAStatusCommentAsItsReaderReadsIt(t *te
 	}
 	if !offered(control) {
 		t.Errorf("with the exclusion removed the match of %q does not offer the status comment %s: the fixture does not reach the exclusion", privateWord, comment)
+	}
+}
+
+// TestTheRelatedCheckOffersAStatusCommentInItsReadersText: the snippet of an offered status comment
+// is cut from its reader's projection of it, as search's is (searchPresentTexts). The comment names
+// an issue of PRIV on the line below the one that holds the check's word. A token of BRK alone is
+// offered the comment with neither that issue's key nor the status that its line gives. The control
+// is the owner of PRIV, whose snippet of the same comment holds both.
+func TestTheRelatedCheckOffersAStatusCommentInItsReadersText(t *testing.T) {
+	t.Parallel()
+	const privateWord, visibleWord = "quillfrond", "zarvex"
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	parent := rig.issue(t, brokerTestProject, "Parent of a status change", nil)
+	hidden := rig.issue(t, privateTestProject, "Child in another project", nil)
+	visible := rig.issue(t, brokerTestProject, "Child in the same project", nil)
+	comment := storeLegacyStatusComment(t, rig, parent, "Dispatch changed the issues below.\n\n"+
+		"- "+visible+" moved from `"+visibleWord+"` to `done`\n"+
+		"- "+hidden+" moved from `"+privateWord+"` to `done`")
+	rig.makePrivate(t)
+	drainSearchItems(t, t.Context(), rig.database)
+	path, check := "/api/v1/projects/"+brokerTestProject+"/related", map[string]any{"text": visibleWord, "keywords_only": true}
+	withoutHighlight := strings.NewReplacer("<mark>", "", "</mark>", "")
+	for _, reader := range []struct {
+		name   string
+		answer *httptest.ResponseRecorder
+		sees   bool
+	}{
+		{"the owner of PRIV", rig.asPerson(t, http.MethodPost, path, check), true},
+		{"a token of BRK alone", rig.send(t, scopedToken, http.MethodPost, path, check), false},
+	} {
+		if reader.answer.Code != http.StatusOK {
+			t.Fatalf("%s: the check answers %d %s, want 200", reader.name, reader.answer.Code, reader.answer.Body)
+		}
+		suggestions := decodeBody[displaymodel.Suggestions](t, reader.answer)
+		at := slices.IndexFunc(suggestions.Related, func(offer displaymodel.WriteSuggestion) bool { return offer.ID == comment })
+		if at < 0 {
+			t.Errorf("%s: the check of %q offers %+v, not the status comment %s", reader.name, visibleWord, suggestions.Related, comment)
+			continue
+		}
+		snippet := withoutHighlight.Replace(suggestions.Related[at].Snippet)
+		if !strings.Contains(snippet, visibleWord) {
+			t.Errorf("%s: the snippet %q lacks the word that matched", reader.name, snippet)
+		}
+		for _, private := range []string{hidden, privateWord} {
+			if strings.Contains(snippet, private) != reader.sees {
+				t.Errorf("%s: the snippet %q holds %q: %t, want %t", reader.name, snippet, private, !reader.sees, reader.sees)
+			}
+		}
 	}
 }
