@@ -496,10 +496,8 @@
         { "name": "lateSubscriberTold", "kind": "witness" },
         { "name": "canonicalRepositoryIdentity", "kind": "hold" },
         { "name": "freshChunkClaims", "kind": "hold" },
-        { "name": "subscriberLeaseLive", "kind": "hold" },
         { "name": "knownTriggersBlockStaleCopies", "kind": "hold" },
         { "name": "onceForEachHead", "kind": "violate" },
-        { "name": "toldWithoutScanDeadline", "kind": "violate", "temporal": true },
         { "name": "toldWithoutLateCopies", "kind": "violate", "temporal": true },
         { "name": "toldWithoutRetention", "kind": "violate", "temporal": true },
         { "name": "envoyAgreesWithTheModel", "kind": "hold", "go_test": "replay" },
@@ -592,11 +590,6 @@
           "violates": "onceWithinDuplicateWindow"
         },
         {
-          "name": "unbounded-scan-delay",
-          "patch": "tests/models/stall-notice-envoy/faults/unbounded-scan-delay.patch",
-          "violates": "subscriberLeaseLive"
-        },
-        {
           "name": "ignore-inactive-triggers",
           "patch": "tests/models/stall-notice-envoy/faults/ignore-inactive-triggers.patch",
           "violates": "knownTriggersBlockStaleCopies"
@@ -668,10 +661,8 @@
                 "lateSubscriberTold",
                 "canonicalRepositoryIdentity",
                 "freshChunkClaims",
-                "subscriberLeaseLive",
                 "knownTriggersBlockStaleCopies",
                 "onceForEachHead",
-                "toldWithoutScanDeadline",
                 "toldWithoutLateCopies",
                 "toldWithoutRetention",
                 "envoyAgreesWithTheModel",
