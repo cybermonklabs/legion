@@ -915,10 +915,10 @@ func TestTheCloseChecksTheCarriedHeadAgainstTheNextChangeMerge(t *testing.T) {
 }
 
 // TestAHeadlessMergeNeverCountsItsStaleTip: GitHub's merge event can omit the pull request's final
-// head, and the tip Legion last recorded may be one the branch no longer holds. The merge records no
-// head then, and the close read counts only the final head GitHub confirms for that merge. A reason
-// at the stale tip stays open when GitHub confirms another final head, and the read stays unread
-// when GitHub names none.
+// head, and the tip Legion last recorded may be one the branch no longer holds. The merge keeps that
+// tip unconfirmed then, and the close read counts only the final head GitHub confirms for that merge.
+// A reason at the stale tip stays open when GitHub confirms another final head, and the read stays
+// unread when GitHub names none.
 func TestAHeadlessMergeNeverCountsItsStaleTip(t *testing.T) {
 	t.Parallel()
 	repo := githubtest.GitRepository(t, "acme", "widgets", "main")
@@ -983,9 +983,9 @@ func TestAHeadlessMergeNeverCountsItsStaleTip(t *testing.T) {
 			if merged.Phase != phase.Verifying || merged.Merge.Number != 71 || merged.Merge.SHA != squashed {
 				t.Fatalf("after the merge %s is in %s with merge %+v, want verifying on #71 at %s", issue.Key, merged.Phase, merged.Merge, squashed)
 			}
-			if merged.Merge.Head != "" || merged.Merge.HeadConfirmed {
-				t.Errorf("the headless merge recorded final head %q (confirmed %t), want none: %s is a tip Legion recorded before the merge",
-					merged.Merge.Head, merged.Merge.HeadConfirmed, stale)
+			if merged.Merge.HeadConfirmed {
+				t.Errorf("the headless merge confirmed final head %q, want it unconfirmed: %s is a tip Legion recorded before the merge",
+					merged.Merge.Head, stale)
 			}
 
 			now = now.Add(time.Minute)
