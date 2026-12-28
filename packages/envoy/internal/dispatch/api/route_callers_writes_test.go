@@ -300,6 +300,9 @@ func callerWrites() map[string]callerRequest {
 		}
 		return nil
 	}))
+	if WithScratchModule() {
+		addScratchCallerWrites(add, hook)
+	}
 	add("POST /api/v1/projects/{key}/architecture-source/sync", func(t *testing.T, tour *routeTour) callerSend {
 		key, _ := tour.architectureSource(t)
 		return callerSend{target: "/api/v1/projects/" + key + "/architecture-source/sync"}

@@ -2,7 +2,6 @@ package api_test
 
 import (
 	"context"
-	"flag"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -15,14 +14,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-// withScratchModule adds the scratch module to each server and list that the tests compose. A walk
-// that misses an operation of its class then fails, so a run with it shows that a route which moves
-// into a module stays under each walk.
-var withScratchModule = flag.Bool("with-scratch-module", false, "compose the scratch module beside the module list")
-
 func testModules() []app.Module {
 	modules := app.Modules()
-	if *withScratchModule {
+	if api.WithScratchModule() {
 		modules = append(modules, scratchModule())
 	}
 	return modules
