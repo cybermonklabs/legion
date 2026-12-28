@@ -225,6 +225,7 @@ describe("the merge facts step, through a recording store", () => {
   test.each([
     ["another registration version", { registrationVersion: "2" }, "registration version 2"],
     ["an empty registration version", { registrationVersion: "" }, "an empty registration version"],
+    ["no registration version", { registrationVersion: null }, "no registration version"],
     ["another repository ID", { repositoryId: 4009 }, "repository 4009"],
   ])(
     "a merge of the covered repository's name under %s, with no coverage row of its own, leaves the merges unknown, with a reason that names that segment",
@@ -237,7 +238,8 @@ describe("the merge facts step, through a recording store", () => {
         counts(delivered),
         delivered.reason?.includes("no coverage"),
         delivered.reason?.includes(named),
-      ]).toEqual([unknownCounts, true, true]);
+        delivered.reason?.includes("version )"),
+      ]).toEqual([unknownCounts, true, true, false]);
     }
   );
 
