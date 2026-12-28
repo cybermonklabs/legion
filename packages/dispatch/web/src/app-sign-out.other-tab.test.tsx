@@ -22,7 +22,7 @@ import {
   seedRefusedDelete,
 } from "./app-sign-out-fixture";
 import { warmMarkdownRenderer } from "./features/refs/markdown-engine";
-import { SIGN_OUT_SETTLE_MS } from "./features/shell/sign-in-channel";
+import { SIGN_OUT_SETTLE_MS, SignInChannel } from "./features/shell/sign-in-channel";
 import { writesOf } from "./features/writes/write-store";
 import "./features/margin/Margin";
 
@@ -146,9 +146,11 @@ test.each([
       if (path === `${deletePath(id)}/text`) return deleteMode();
       if (method === "DELETE") return new Response(null, { status: 204 });
     });
-    const app = renderApp();
-    const first = otherTab("first-delete-holder");
-    const second = otherTab("second-delete-holder");
+    const channelName = `dispatch-sign-in:${crypto.randomUUID()}`;
+    const channel = new BroadcastChannel(channelName);
+    const app = renderApp({ signIns: new SignInChannel(channel, undefined) });
+    const first = otherTab("first-delete-holder", [], channelName);
+    const second = otherTab("second-delete-holder", [], channelName);
     const checks = () => http.requests.filter(({ path }) => path === "/auth/whoami").length;
     try {
       try {
@@ -164,13 +166,21 @@ test.each([
         void press.settled.catch(() => {});
         const held = press.raw();
         expect(JSON.parse(held ?? "null")).toMatchObject({ phase: "N", turn: 1 });
+        await tick(0);
         const beforeGone = checks();
         first.close();
-        await waitFor(() => expect(checks()).toBe(beforeGone + 1));
+        await onRealTurns(() => checks() > beforeGone, "the first gone-holder identity request");
+        expect(checks(), "the gone holder starts one identity request").toBe(beforeGone + 1);
         await tick(0);
         who = () => stale.promise;
         await tick(SIGN_OUT_SETTLE_MS);
-        await waitFor(() => expect(checks()).toBe(beforeGone + 2));
+        await onRealTurns(
+          () => checks() > beforeGone + 1,
+          "the second gone-holder identity request"
+        );
+        expect(checks(), "the gone holder retries once after the settle window").toBe(
+          beforeGone + 2
+        );
 
         second.say({ signingOut: "alice" });
         await waitFor(() => expect(writes.managedHold("alice")).not.toBe(oldHold));
@@ -201,7 +211,13 @@ test.each([
           expect(http.documentTraffic()).toEqual([]);
           who = () => identityAnswer("alice");
           second.say({ stillSignedIn: "alice" });
-          await waitFor(() => expect(checks()).toBe(beforeGone + 3 + refreshes));
+          await onRealTurns(
+            () => checks() > beforeGone + 2 + refreshes,
+            "the new holder's identity request"
+          );
+          expect(checks(), "the new holder starts one identity request").toBe(
+            beforeGone + 3 + refreshes
+          );
           await onRealTurns(
             () => http.deletes().length > 0,
             "the Delete after the new hold released"
@@ -215,6 +231,7 @@ test.each([
         first.close();
         second.close();
         app.teardown();
+        channel.close();
       }
       const beforeBob = http.documentTraffic();
       who = () => identityAnswer("bob");
