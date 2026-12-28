@@ -835,3 +835,71 @@ test("--write adds no byte order mark to a file whose first character shares its
   expect(result.text).toBe("\uFF01Some words.\nMore words.\n");
   expect(result.exitCode).toBe(0);
 });
+
+const PIPE_BUFFER = 64 * 1024;
+
+function throughSlowPipe(stream: "stdout" | "stderr", args: string[]) {
+  const into = stream === "stdout" ? "" : "2>&1 >/dev/null ";
+  const pipeline = `bun "$@" ${into}| dd bs=1 2>/dev/null; exit "\${PIPESTATUS[0]}"`;
+  const result = Bun.spawnSync(["bash", "-c", pipeline, "bash", SCRIPT, ...args], {
+    cwd: REPO_ROOT,
+  });
+  return {
+    exitCode: result.exitCode,
+    piped: result.stdout.toString(),
+    stderr: result.stderr.toString(),
+  };
+}
+
+test("check prints every finding to a pipe whose reader takes one byte at a time, and exits 1", async () => {
+  const lines = Array.from(
+    { length: 3000 },
+    (_, n) => `Sentence ${n + 1} opens here. Sentence ${n + 1} closes here.`
+  );
+  const path = await markdownFile(lines.map((line) => `${line}\n`).join("\n"));
+  const expected = lines.map((line, n) => `${path}:${2 * n + 1}: R1: ${line}\n`).join("");
+  expect(expected.length).toBeGreaterThan(4 * PIPE_BUFFER);
+  const { exitCode, piped, stderr } = throughSlowPipe("stdout", [path]);
+  expect(stderr).toBe("");
+  expect(piped.length).toBe(expected.length);
+  expect(piped).toBe(expected);
+  expect(exitCode).toBe(1);
+});
+
+test("--write names every refusal to a pipe whose reader takes one byte at a time, and exits 2", async () => {
+  const headings = Array.from(
+    { length: 3000 },
+    (_, n) => `# Heading ${n + 1} opens. Heading ${n + 1} closes`
+  );
+  const text = headings.map((heading) => `${heading}\n`).join("\n");
+  const path = await markdownFile(text);
+  const expected = headings
+    .map(
+      (heading, n) => `${path}: refusing to write: line ${2 * n + 1} would fail R1: ${heading}\n`
+    )
+    .join("");
+  expect(expected.length).toBeGreaterThan(4 * PIPE_BUFFER);
+  const { exitCode, piped, stderr } = throughSlowPipe("stderr", ["--write", path]);
+  expect(stderr).toBe("");
+  expect(piped.length).toBe(expected.length);
+  expect(piped).toBe(expected);
+  expect(exitCode).toBe(2);
+  expect(await readFile(path, "utf8")).toBe(text);
+});
+
+for (const [shape, args] of [
+  ["no argument", () => []],
+  ["--write and no file", () => ["--write"]],
+  ["a file and an option", (path: string) => [path, "--check"]],
+  ["--write, a file and an option", (path: string) => ["--write", path, "--check"]],
+] as const) {
+  test(`${shape} prints the usage, checks and writes nothing, and exits 2`, async () => {
+    const text = "One sentence. Two sentences.\n";
+    const path = await markdownFile(text);
+    const { exitCode, stdout, stderr } = run(args(path));
+    expect(stderr).toStartWith("usage: ");
+    expect(stdout).toBe("");
+    expect(exitCode).toBe(2);
+    expect(await readFile(path, "utf8")).toBe(text);
+  });
+}

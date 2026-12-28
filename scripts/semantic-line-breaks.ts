@@ -1038,7 +1038,8 @@ if (import.meta.main) {
   const paths = write ? args.slice(1) : args;
   if (paths.length === 0 || paths.some((path) => path.startsWith("-"))) {
     process.stderr.write(USAGE);
-    process.exit(2);
+    process.exitCode = 2;
+  } else {
+    process.exitCode = write ? await writeFiles(paths) : await checkFiles(paths);
   }
-  process.exit(write ? await writeFiles(paths) : await checkFiles(paths));
 }
