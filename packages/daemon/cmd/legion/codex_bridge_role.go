@@ -20,10 +20,10 @@ type codexRoleInput struct {
 	cancel context.CancelFunc
 }
 
-func startCodexLifecycle(ctx context.Context, env []string, dir, bun, entry, codex string) (io.WriteCloser, error) {
+func startCodexLifecycle(ctx context.Context, env []string, dir, bun, entry, codex string, stderr io.Writer) (io.WriteCloser, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	cmd := exec.CommandContext(ctx, bun, runtime.CodexRoleArgs(entry, "lifecycle", codex)...)
-	cmd.Env, cmd.Dir = env, dir
+	cmd.Env, cmd.Dir, cmd.Stderr = env, dir, stderr
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		cancel()
