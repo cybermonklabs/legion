@@ -300,7 +300,7 @@ func withNames(held, names []string) []string {
 // token it does not hold, one within the token's quiet period (MintedGrace after its mint,
 // ConfirmAgainAfter after a confirm that did not drop it), and one whose confirm answered 200 or
 // nothing that says the token ended.
-func (c *scopeTokens) refused(ctx context.Context, token string, now time.Time, confirm func(context.Context, string, int64) (bool, error)) []string {
+func (c *scopeTokens) refused(ctx context.Context, token string, now time.Time, confirm func(context.Context, string, int64, string) (bool, error)) []string {
 	c.mu.Lock()
 	var key scopeKey
 	var held *scopeToken
@@ -322,7 +322,7 @@ func (c *scopeTokens) refused(ctx context.Context, token string, now time.Time, 
 		c.mu.Unlock()
 	}()
 
-	alive, err := confirm(ctx, token, held.installation())
+	alive, err := confirm(ctx, token, held.installation(), held.minted.App)
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -348,8 +348,8 @@ func (m *Machine) ScopeTokenRefused(ctx context.Context, token string) []string 
 	if m.ScopeTokenCheck == nil {
 		return nil
 	}
-	return m.scopeTokens.refused(ctx, token, m.clock().Now(), func(ctx context.Context, token string, installationID int64) (bool, error) {
-		alive, err := m.ScopeTokenCheck(ctx, token, installationID)
+	return m.scopeTokens.refused(ctx, token, m.clock().Now(), func(ctx context.Context, token string, installationID int64, app string) (bool, error) {
+		alive, err := m.ScopeTokenCheck(ctx, token, installationID, app)
 		result := "ended"
 		switch {
 		case err != nil:

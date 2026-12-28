@@ -469,13 +469,13 @@ func (m GitHubApp) mintInstallations(ctx context.Context, req MintRequest, mint 
 	}
 	accounts, leftOut := accountsOf(each)
 	if scope.Value == githubname.ValueToken {
-		return Minted{Value: minted.Installations[each[0].owner].Token, Expires: expires, Accounts: accounts, LeftOut: leftOut, Installations: installationsOf(each), Scopes: scopesOf(each)}, nil
+		return Minted{Value: minted.Installations[each[0].owner].Token, Expires: expires, Accounts: accounts, LeftOut: leftOut, Installations: installationsOf(each), Scopes: scopesOf(each), App: appID}, nil
 	}
 	encoded, err := minted.Encode()
 	if err != nil {
 		return Minted{}, fmt.Errorf("%w: encode GitHub App installations: %w", ErrMintUpstream, err)
 	}
-	return Minted{Value: encoded, Expires: expires, Accounts: accounts, LeftOut: leftOut, Installations: installationsOf(each), Scopes: scopesOf(each)}, nil
+	return Minted{Value: encoded, Expires: expires, Accounts: accounts, LeftOut: leftOut, Installations: installationsOf(each), Scopes: scopesOf(each), App: appID}, nil
 }
 
 // selectInstallations is each installation of installations, an App's listing, that a release of
@@ -678,7 +678,7 @@ func (m GitHubApp) installationMetadata(ctx context.Context, scope *GitHubScope,
 	installations, held := m.Listings.held(appID, read)
 	var listed *InstallationListing
 	if !held || missesAnAccount(scope, installations) {
-		mint := m.Retry.startUncounted()
+		mint := m.Retry.startUncounted(appID)
 		jwt, err := sign(ctx, mint)
 		if err != nil {
 			return Metadata{}, err
@@ -730,7 +730,12 @@ func installationBudget(id int64) string {
 	return strconv.FormatInt(id, 10)
 }
 
-func (m GitHubApp) TokenLive(ctx context.Context, token string, installationID int64) (bool, error) {
+// TokenLive asks GitHub whether an installation token still works, one GET
+// /installation/repositories?per_page=1 with it: true for GitHub's 200, false for its 401. Any
+// other answer is an error, and a 403 or a 429 writes its github_quota_refusal line under the
+// installation installationID names and the App app names, each where the caller knows it (0 and
+// "" where it does not).
+func (m GitHubApp) TokenLive(ctx context.Context, token string, installationID int64, app string) (bool, error) {
 	request, err := githubRequest(ctx, http.MethodGet, m.base()+"/installation/repositories?per_page=1", token, nil)
 	if err != nil {
 		return false, err
@@ -747,7 +752,7 @@ func (m GitHubApp) TokenLive(ctx context.Context, token string, installationID i
 	}
 	body, readErr := io.ReadAll(io.LimitReader(answer.Body, mintResponseLimit+1))
 	whole := readErr == nil && len(body) <= mintResponseLimit
-	githubrate.LogRefusal(m.logger(), installationBudget(installationID), "", request.URL.Path, answer.StatusCode, answer.Header, body, whole, m.now())
+	githubrate.LogRefusal(m.logger(), installationBudget(installationID), app, request.URL.Path, answer.StatusCode, answer.Header, body, whole, m.now())
 	return false, fmt.Errorf("ask GitHub whether an installation token works: GitHub answered %d", answer.StatusCode)
 }
 

@@ -46,6 +46,9 @@ type Minted struct {
 	Accounts      []string
 	LeftOut       map[string][]string
 	Installations []Installation
+	// App is the id of the GitHub App whose installation minted the value, for a github-app or
+	// github-app-kms mint; "" for every other.
+	App string
 
 	Scopes map[string]TokenScope
 }

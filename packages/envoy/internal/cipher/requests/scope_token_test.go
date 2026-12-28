@@ -231,7 +231,7 @@ func newScopeFixture(t *testing.T, unversioned bool) *scopeFixture {
 		Replay:     replayer(st),
 		Minters:    map[string]requests.TypeMinter{policy.TypeGitHubApp: {Mint: app.Mint, Metadata: app.Metadata}},
 		GiveBacks:  map[string]requests.GiveBack{policy.TypeGitHubApp: app.GiveBack},
-		ScopeTokenCheck: func(ctx context.Context, token string, installationID int64) (bool, error) {
+		ScopeTokenCheck: func(ctx context.Context, token string, installationID int64, appID string) (bool, error) {
 			f.confirms.Add(1)
 			f.confirmed.Store(installationID)
 			f.mu.Lock()
@@ -240,7 +240,7 @@ func newScopeFixture(t *testing.T, unversioned bool) *scopeFixture {
 			if gate != nil {
 				<-gate
 			}
-			return app.TokenLive(ctx, token, installationID)
+			return app.TokenLive(ctx, token, installationID, appID)
 		},
 	}
 	f.Chain = requests.NewChainVerifier(st, checkAudience, time.Minute, f.Policy)

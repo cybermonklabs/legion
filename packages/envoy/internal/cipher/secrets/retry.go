@@ -166,8 +166,8 @@ func (r *Retry) startOnce(secretType string) *mintRetry {
 	return &mintRetry{retry: r, secretType: secretType, once: true}
 }
 
-func (r *Retry) startUncounted() *mintRetry {
-	return &mintRetry{retry: r, waitLeft: mintWaitBudget, uncounted: true}
+func (r *Retry) startUncounted(appID string) *mintRetry {
+	return &mintRetry{retry: r, app: appID, waitLeft: mintWaitBudget, uncounted: true}
 }
 
 func (m *mintRetry) count(outcome string, attempt int) {

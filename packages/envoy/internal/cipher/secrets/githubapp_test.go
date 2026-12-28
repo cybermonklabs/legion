@@ -458,7 +458,7 @@ func TestEachGitHubCallOfTheBrokerLogsItsRateRefusalUnderItsBudget(t *testing.T)
 				githubname.ValueInstallations)
 		}, "7", "", 1, "secondary"},
 		{"a scope token's check", []reply{limited}, func(ctx context.Context, app secrets.GitHubApp) {
-			_, _ = app.TokenLive(ctx, "token-7", 7)
+			_, _ = app.TokenLive(ctx, "token-7", 7, "")
 		}, "7", "", 1, "secondary"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -516,7 +516,7 @@ func TestTheBrokersRefusalLineNamesTheMomentGitHubsAnswerArrived(t *testing.T) {
 			_, _ = app.Metadata(ctx, secrets.MintRequest{Type: "github-app", Value: value, GitHub: readScope("acme")})
 		}},
 		{"a scope token's check", func(ctx context.Context, app secrets.GitHubApp) {
-			_, _ = app.TokenLive(ctx, "token-7", 7)
+			_, _ = app.TokenLive(ctx, "token-7", 7, "")
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
