@@ -259,6 +259,15 @@ _VET_TAG_SETS = [
     "basebuild,bazel,cipher_test_backoff,cipher_test_time_unit,conforacle,e2e,envoy_observation_test,failover,farm,harnesslive,hubruletest,intake_image,memory,modellive,moto,multiprocess,natslive,recordproofs,serverchange,smoke,taskprogressroll,twobuild",
 ]
 
+_API = "packages/envoy/internal/dispatch/api"
+
+# What :vet_inputs_tree holds, but for the package whose tests no vet compiles.
+_VETTED = [
+    "//%s:vet_inputs" % package
+    for package, module in PACKAGES
+    if module == "packages/envoy" and package != _API
+] + ["//%s:vet_findings" % _API]
+
 # keep
 go_vet(
     name = "go_vet_moto_cipher",
@@ -290,6 +299,7 @@ go_vet(
 # keep
 go_vet(
     name = "go_vet_darwin",
+    data = _VETTED,
     tag_set_test_tags = ["cpu:2"],
     tag_sources = _VET_TAG_SOURCES,
     tags = ["x86_64"],
@@ -299,12 +309,14 @@ go_vet(
 # keep
 go_vet(
     name = "go_vet_linux",
+    data = _VETTED,
     variants = {"host": [""]},
 )
 
 # keep
 go_vet(
     name = "code_rules_vet",
+    data = _VETTED,
     derived_host = True,
     tag_sources = _VET_TAG_SOURCES,
     variants = {"host": _VET_TAG_SETS},
