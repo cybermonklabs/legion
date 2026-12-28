@@ -515,6 +515,49 @@ func TestAnEligibilityChangeNamesDispatchAndNotTheBlockersCloser(t *testing.T) {
 	}
 }
 
+func TestARankOrderChangeNamesDispatchAndNotTheHiddenWriter(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	blocker := rig.issue(t, privateTestProject, "Private blocker its own project closes", nil)
+	waiting := rig.issue(t, brokerTestProject, "Visible issue in todo", nil)
+	active := rig.issue(t, brokerTestProject, "Visible active issue the private blocker holds", map[string]any{"blocked_by": []string{blocker}})
+	setBoardRank(t, rig.database, waiting, "m")
+	setBoardRank(t, rig.database, active, "m")
+	seedExec(t, rig.database, "the visible pair to todo and in_progress",
+		`update issues set status = case when key = $1 then 'todo' else 'in_progress' end where key = any($2)`, waiting, []string{waiting, active})
+	rig.makePrivate(t)
+	requireTaken(t, "close the private blocker as a member of its project",
+		rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+blocker, map[string]any{"status": "done"}), http.StatusOK)
+
+	response := rig.send(t, scopedToken, http.MethodGet, "/api/v1/events/log", nil)
+	requireTaken(t, "read the event log", response, http.StatusOK)
+	type event struct {
+		Type    string      `json:"type"`
+		Project string      `json:"project"`
+		Actor   model.Actor `json:"actor"`
+		Payload struct {
+			RankOrder *model.ProjectRankOrder `json:"rank_order"`
+		} `json:"payload"`
+	}
+	var published *event
+	for _, row := range decodeBody[[]event](t, response) {
+		if row.Type == "project.updated" && row.Project == brokerTestProject && row.Payload.RankOrder != nil {
+			published = &row
+		}
+	}
+	if published == nil || !slices.Equal(published.Payload.RankOrder.Keys, []string{active, waiting}) {
+		t.Fatalf("the visible reader's log holds the order publication %+v of %s, want the order [%s %s] the close of %s left: %s",
+			published, brokerTestProject, active, waiting, blocker, response.Body)
+	}
+	if dispatch := (model.Actor{Kind: "system", ID: "dispatch"}); published.Actor.Kind != dispatch.Kind || published.Actor.ID != dispatch.ID {
+		t.Errorf("the order publication of %s is by %s %q, want Dispatch's own actor %s %q: the writer is a person of the hidden blocker's project",
+			brokerTestProject, published.Actor.Kind, published.Actor.ID, dispatch.Kind, dispatch.ID)
+	}
+	if slices.ContainsFunc(published.Payload.RankOrder.Keys, func(key string) bool { return !strings.HasPrefix(key, brokerTestProject+"-") }) {
+		t.Errorf("the order publication of %s names %v, want only its own issues", brokerTestProject, published.Payload.RankOrder.Keys)
+	}
+}
+
 func TestIssueWriteAnswersConcealPrivateParentAndPriority(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})

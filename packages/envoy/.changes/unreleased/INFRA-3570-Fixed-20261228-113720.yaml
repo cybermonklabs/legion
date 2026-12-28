@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  The rank-order `project.updated` that a write appends when it changes a project's committed
+  delivery-rank order is written by Dispatch's own actor (`{system, dispatch}`), as the order's
+  later publication after a delivery or plan write already was, and no longer by the writer: the
+  write can be to an issue of a project that a reader of the changed project cannot see. A status
+  write locks the issues blocked by the issue it moves, and by the closed issues above it that it
+  reopens, with its first locks, so a close of a blocker beside a board move of one of its
+  dependents no longer fails with a deadlock (500).
+time: 2026-12-28T11:37:20Z
+custom:
+  Issue: INFRA-3570

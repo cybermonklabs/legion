@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -270,6 +271,78 @@ func TestADoneMoveOfABlockerTellsEachOpenDependentItsEligibility(t *testing.T) {
 
 	seq, _ = move("in_progress")
 	requireSilent("a move of "+blocker+" from todo to in_progress", seq, alone, both, finished, other)
+}
+
+// A close of a blocker beside a board move of its dependent next to it lands both writes. The close
+// is held once it has read the blocker under its first owner locks (server.afterIssueLoad), and the
+// move, sent beside it, waits on an owner lock the close holds. The dependent sorts first in owner
+// lock order, and the close appends a notice on it, so a close that takes the dependent's lock only
+// after the blocker's would find it held by the move, which holds it while it waits for the
+// blocker's.
+func TestABlockerCloseDoesNotDeadlockWithABoardMoveOfItsDependentBesideIt(t *testing.T) {
+	t.Parallel()
+	var holding atomic.Pointer[string]
+	held, release := make(chan struct{}), make(chan struct{})
+	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour, afterIssueLoad: func(_ context.Context, key string) {
+		if want := holding.Load(); want != nil && *want == key && holding.CompareAndSwap(want, nil) {
+			close(held)
+			<-release
+		}
+	}})
+	keys := createListedIssues(t, handler, "CORE", 2)
+	rows, err := database.Pool.Query(context.Background(), `select key from unnest($1::text[]) as key order by hashtext('issue:' || key)`, keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ordered, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	dependent, blocker := ordered[0], ordered[1]
+	requireOwnerLockOrder(t, database, dependent, blocker)
+	setBlockerLinks(t, handler, dependent, blocker)
+	seq := issueLastSeq(t, database, dependent)
+
+	holding.Store(&blocker)
+	responses := make(chan *httptest.ResponseRecorder, 2)
+	go func() {
+		responses <- dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+blocker, map[string]string{"status": "done"}, "alice")
+	}()
+	testwait.Receive(t, "the close of the blocker to hold its first owner locks", held)
+	go func() {
+		responses <- dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+dependent, map[string]any{
+			"rank": map[string]string{"after": blocker},
+		}, "alice")
+	}()
+	testwait.Until(t, "the board move to wait on an owner lock the held close holds (the owner-lock waiters while it has not)", func() (int, bool) {
+		waiting, _ := storetest.OwnerLockWaiters(t, database)
+		return waiting, waiting >= 1
+	})
+	close(release)
+	for range 2 {
+		if response := awaitResponse(t, responses); response.Code != http.StatusOK {
+			t.Errorf("a close of a blocker beside a board move of its dependent next to it: %d %s", response.Code, response.Body.String())
+		}
+	}
+	if status := readTestIssue(t, handler, blocker).Status; status != "done" {
+		t.Errorf("%s is %s after its close, want done", blocker, status)
+	}
+	var told bool
+	for _, event := range eventsAfterSeq(t, database, dependent, seq) {
+		if event.Type == "issue.eligibility_changed" {
+			told = event.Payload.Eligible != nil && *event.Payload.Eligible && len(event.Payload.UnmetBlockers) == 0
+		}
+	}
+	if !told {
+		t.Errorf("%s holds no issue.eligibility_changed saying it is eligible after the close of %s: %+v", dependent, blocker, eventsAfterSeq(t, database, dependent, seq))
+	}
+	issues := map[string]model.Issue{}
+	for _, key := range keys {
+		issues[key] = readTestIssue(t, handler, key)
+	}
+	if !(issues[blocker].Rank < issues[dependent].Rank) {
+		t.Errorf("the board move did not put %s after %s: %q, %q", dependent, blocker, issues[blocker].Rank, issues[dependent].Rank)
+	}
 }
 
 // A blocked_by dependency cannot make a child wait on its parent, a parent wait on its descendant,

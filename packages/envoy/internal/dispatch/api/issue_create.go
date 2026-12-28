@@ -724,7 +724,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		return
 	}
 	var orders []*model.Event
-	if err := s.queueRankOrderChanges(r.Context(), tx, ledger, actor, rankOrdersBefore, &orders); err != nil {
+	if err := s.queueRankOrderChanges(r.Context(), tx, ledger, rankOrdersBefore, &orders); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

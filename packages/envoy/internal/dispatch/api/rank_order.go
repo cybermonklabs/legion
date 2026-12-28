@@ -29,10 +29,12 @@ func rankOrderProjects(ctx context.Context, q queryer, seeds []string) ([]string
 	return projects, nil
 }
 
-func rankOrderOwners(projects []string, actor model.Actor) []model.Event {
+var rankOrderActor = model.Actor{Kind: "system", ID: "dispatch"}
+
+func rankOrderOwners(projects []string) []model.Event {
 	owners := make([]model.Event, len(projects))
 	for index, project := range projects {
-		owners[index] = projectOwner(project).event("", actor, nil)
+		owners[index] = projectOwner(project).event("", rankOrderActor, nil)
 	}
 	return owners
 }
@@ -54,7 +56,7 @@ func readRankOrders(ctx context.Context, tx pgx.Tx, projects []string) (rankOrde
 	return orders, nil
 }
 
-func (s *server) queueRankOrderChanges(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, actor model.Actor, orders rankOrders, appended *[]*model.Event) error {
+func (s *server) queueRankOrderChanges(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, orders rankOrders, appended *[]*model.Event) error {
 	if len(orders.projects) == 0 {
 		return nil
 	}
@@ -83,7 +85,7 @@ func (s *server) queueRankOrderChanges(ctx context.Context, tx pgx.Tx, ledger *d
 				return fmt.Errorf("read the delivery-rank revision of %s: %w", project, err)
 			}
 			after.Revision = revision
-			event, err := s.rankOrderEvent(ctx, tx, project, actor, after)
+			event, err := s.rankOrderEvent(ctx, tx, project, after)
 			if err != nil {
 				return err
 			}
@@ -97,12 +99,12 @@ func (s *server) queueRankOrderChanges(ctx context.Context, tx pgx.Tx, ledger *d
 	})
 }
 
-func (s *server) rankOrderEvent(ctx context.Context, tx pgx.Tx, project string, actor model.Actor, order deliveryrank.ProjectOrder) (model.Event, error) {
+func (s *server) rankOrderEvent(ctx context.Context, tx pgx.Tx, project string, order deliveryrank.ProjectOrder) (model.Event, error) {
 	row, err := s.loadProject(ctx, tx, project)
 	if err != nil {
 		return model.Event{}, err
 	}
-	return projectOwner(project).event("project.updated", actor, model.ProjectRankOrderEventPayload{
+	return projectOwner(project).event("project.updated", rankOrderActor, model.ProjectRankOrderEventPayload{
 		Project: row, Changed: []string{model.ProjectRankOrderField},
 		RankOrder: model.ProjectRankOrder{Revision: order.Revision, Keys: order.Keys},
 	}), nil
@@ -167,7 +169,7 @@ func (s *server) publishPendingRankOrder(ctx context.Context) (bool, error) {
 		if slices.Equal(previous, order.Keys) {
 			return nil
 		}
-		event, err := s.rankOrderEvent(ctx, tx, project, model.Actor{Kind: "system", ID: "dispatch"}, order)
+		event, err := s.rankOrderEvent(ctx, tx, project, order)
 		if err != nil {
 			return err
 		}

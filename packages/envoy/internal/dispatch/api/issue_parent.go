@@ -242,7 +242,7 @@ func lockPatchOwners(ctx context.Context, tx pgx.Tx, key string, named ...string
 	return err
 }
 
-func lockPatchOwnersAndParent(ctx context.Context, tx pgx.Tx, key string, chainOnReopen, authorityChain bool, named ...string) ([]string, error) {
+func lockPatchOwnersAndParent(ctx context.Context, tx pgx.Tx, key string, chainOnReopen, authorityChain, chainDependents bool, named ...string) ([]string, error) {
 	checkChain := chainOnReopen || authorityChain
 	rows := make([]string, 0, len(named)+2)
 	for range parentLockAttempts {
@@ -271,6 +271,13 @@ func lockPatchOwnersAndParent(ctx context.Context, tx pgx.Tx, key string, chainO
 		chainLocked := authorityChain || closed
 		if chainLocked {
 			rows = append(rows, chain...)
+		}
+		if chainDependents && closed {
+			blocked, err := readDependents(ctx, tx, chain)
+			if err != nil {
+				return nil, err
+			}
+			rows = append(rows, blocked...)
 		}
 		attempt, err := tx.Begin(ctx)
 		if err != nil {
@@ -301,6 +308,20 @@ func lockPatchOwnersAndParent(ctx context.Context, tx pgx.Tx, key string, chainO
 	return nil, errorf(apicode.ParentContended,
 		"%s's parent or the issues above it changed at each of %d attempts while this request waited to lock them, so nothing was applied: read the issue and retry",
 		key, parentLockAttempts)
+}
+
+func readDependents(ctx context.Context, q queryer, blockers []string) ([]string, error) {
+	if len(blockers) == 0 {
+		return nil, nil
+	}
+	var dependents []string
+	if err := q.QueryRow(ctx, `
+		select coalesce(array_agg(distinct issue_key order by issue_key), '{}')
+		from issue_links where kind = 'blocked_by' and target_key = any($1)
+	`, blockers).Scan(&dependents); err != nil {
+		return nil, fmt.Errorf("read the issues blocked by %v: %w", blockers, err)
+	}
+	return dependents, nil
 }
 
 var lockChainRead = `select i.parent_key, i.closed_at is not null,

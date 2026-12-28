@@ -509,9 +509,16 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	for _, below := range inheriting {
 		named = append(named, below.Key)
 	}
+	if input.Status != nil {
+		blocked, err := readDependents(ctx, tx, []string{key})
+		if err != nil {
+			return issueWriteResult{}, err
+		}
+		named = append(named, blocked...)
+	}
 	var chain []string
 	if input.Status != nil || parentProvided {
-		chain, err = lockPatchOwnersAndParent(ctx, tx, key, ruleStatus && !closes, checkStatusRights, named...)
+		chain, err = lockPatchOwnersAndParent(ctx, tx, key, ruleStatus && !closes, checkStatusRights, input.Status != nil && !closes, named...)
 	} else {
 		err = lockPatchOwners(ctx, tx, key, named...)
 	}
@@ -824,7 +831,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		if err != nil {
 			return issueWriteResult{}, err
 		}
-		if err := s.deps.Events.LockOwners(ctx, tx, rankOrderOwners(projects, actor)...); err != nil {
+		if err := s.deps.Events.LockOwners(ctx, tx, rankOrderOwners(projects)...); err != nil {
 			return issueWriteResult{}, err
 		}
 		if rankOrdersBefore, err = readRankOrders(ctx, tx, projects); err != nil {
@@ -1101,7 +1108,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		}
 		appended = append(appended, event)
 	}
-	if err := s.queueRankOrderChanges(ctx, tx, ledger, actor, rankOrdersBefore, &appended); err != nil {
+	if err := s.queueRankOrderChanges(ctx, tx, ledger, rankOrdersBefore, &appended); err != nil {
 		return issueWriteResult{}, err
 	}
 	if parentChanged {
