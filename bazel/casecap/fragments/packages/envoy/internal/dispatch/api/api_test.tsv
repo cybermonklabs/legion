@@ -4095,7 +4095,6 @@
 ["TestTheMetricsClimbThroughPhaseWorkWhereNothingClosed"]	300
 ["TestTheModelSwitchToAStoppedSessionIsRefusedAndQueuesNothing"]	300
 ["TestTheMountedServerAnswersEachReadOnlyTokenByItsClass"]	300
-["TestTheMountedServerHoldsAHiddenViewerOnEveryRow"]	300
 ["TestTheMountedServerServesAResultsTokenOnTheResultsListAlone"]	300
 ["TestTheMovedApprovalRuleAnswersAsTheTwoPathRuleDid"]	300
 ["TestTheNearestNamedRootDecides"]	300

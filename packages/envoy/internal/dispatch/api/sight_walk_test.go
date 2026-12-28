@@ -11,7 +11,6 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -392,13 +391,14 @@ func leakedFields(body string, markers []string, call sightCall) []string {
 //     of it. A sightUntilPrivate row is not held to reading HIDDEN: the walk checks no full
 //     member's answer there for a leak, so reading HIDDEN would prove nothing of it.
 //
-// The rows walked and the test hooks left out are held to the rows the server mounts.
+// The walk is dealt to sightWalkParts parts, each a test of its own (sightWalkPartOf says which
+// rows each walks), and each part holds the deal to the rows the server mounts: every row the
+// server lists is dealt to one of the parts, the part walks or leaves out as a test hook every row
+// dealt to it, and it walks each report row dealt to it (holdSightWalkPart).
 //
-// walkSightPart walks the rows of one part (sightWalkPartOf) in the order the server lists them.
-// The parts run at once, each on a server, a database and a fixture of its own, seeded as above.
-// Every part's server must list the same rows; the rows walked, the test hooks left out, the blind
-// rows and the report rows walked are summed over the parts.
-func walkSightPart(t *testing.T, part int) sightWalkTally {
+// newSightWalk seeds a part's tour, server, database and fixture, as above, and walkSightPart walks
+// the rows of one part in the order the server lists them.
+func newSightWalk(t *testing.T) *sightWalk {
 	tour := newRouteTour(t)
 	var seenChild, reportIssue string
 	f := sightFixtureOn(t, sightTourRig(tour), func(f *sightFixture) {
@@ -423,8 +423,25 @@ func walkSightPart(t *testing.T, part int) sightWalkTally {
 		t.Fatalf("search HIDDEN's work as %s: %d %s", sightControl, searched.Code, searched.Body.String())
 	}
 	awaitBackgroundWrites(t, f.rig.served)
+	return &sightWalk{f: f, seenChild: seenChild, privateReport: privateReport, reportPaths: reportPaths, otherWorker: otherWorker, reportMarkers: reportMarkers}
+}
+
+// sightWalk is what every part of the sight walk walks: the seeded fixture and its server, SEEN's
+// child of HIDDEN's issue, the private step report, the report rows it signs, the signed worker of
+// SEEN who reads it and the report's markers.
+type sightWalk struct {
+	f             *sightFixture
+	seenChild     string
+	privateReport stepReportRead
+	reportPaths   map[string]string
+	otherWorker   tourCaller
+	reportMarkers []string
+}
+
+func walkSightPart(t *testing.T, walk *sightWalk, part int) sightWalkTally {
+	f, seenChild, privateReport, otherWorker, reportMarkers := walk.f, walk.seenChild, walk.privateReport, walk.otherWorker, walk.reportMarkers
+	reportPaths := maps.Clone(walk.reportPaths)
 	markers := f.hiddenMarkers()
-	mounted := len(f.rig.served.routeIndex) + len(f.rig.served.routeIndexV2)
 	walked, hooks, blind := 0, 0, 0
 	unheld := map[string]bool{}
 	checkLeaks := func(route apiRoute, call sightCall, login string, response *httptest.ResponseRecorder) {
@@ -589,15 +606,12 @@ func walkSightPart(t *testing.T, part int) sightWalkTally {
 			}
 		}
 	}
-	rows := make([]string, 0, len(routes))
-	for _, route := range routes {
-		rows = append(rows, route.Method+" "+route.Pattern)
-	}
 	t.Logf("part %d of %d walked %d rows and left out %d test hooks", part+1, sightWalkParts, walked, hooks)
-	return sightWalkTally{rows: rows, mounted: mounted, walked: walked, hooks: hooks, blind: blind, unheld: unheld, unwalkedReports: reportPaths, done: true}
+	return sightWalkTally{walked: walked, hooks: hooks, blind: blind, unheld: unheld, unwalkedReports: reportPaths}
 }
 
-// sightWalkParts is how many parts the sight walk deals its rows to.
+// sightWalkParts is how many parts the sight walk deals its rows to: the tests
+// TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart1 to Part5.
 const sightWalkParts = 5
 
 // sightWalkPartOf names the part that walks the row at the given place in the server's list. No
@@ -613,58 +627,65 @@ func sightWalkPartOf(at int, route apiRoute) int {
 	return at % (sightWalkParts - 1)
 }
 
-// sightWalkTally is what one part of the sight walk counted: every row its server lists and how
-// many it mounts, the rows it walked, the test hooks it left out, its blind rows, the rows no
-// statement holds yet, and the report rows it did not walk.
+// sightWalkTally is what one part of the sight walk counted: the rows it walked, the test hooks it
+// left out, its blind rows, the rows no statement holds yet, and the report rows it did not walk.
 type sightWalkTally struct {
-	rows                 []string
-	mounted              int
 	walked, hooks, blind int
 	unheld               map[string]bool
 	unwalkedReports      map[string]string
-	done                 bool
 }
 
-// TestTheMountedServerHoldsAHiddenViewerOnEveryRow runs the parts of the sight walk at once
-// (walkSightPart says what each walks) and holds their sums to the rows the server mounts.
-func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
+func TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart1(t *testing.T) { holdSightWalkPart(t, 0) }
+
+func TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart2(t *testing.T) { holdSightWalkPart(t, 1) }
+
+func TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart3(t *testing.T) { holdSightWalkPart(t, 2) }
+
+func TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart4(t *testing.T) { holdSightWalkPart(t, 3) }
+
+func TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart5(t *testing.T) { holdSightWalkPart(t, 4) }
+
+// holdSightWalkPart seeds a sight walk (newSightWalk), deals every row its server lists to the
+// parts, walks the rows dealt to part (walkSightPart) and holds them to the deal: the server lists
+// every row it mounts, each is dealt to one of the sightWalkParts parts, each report row is one of
+// them, and the part walks or leaves out as a test hook every row dealt to it and walks each
+// report row dealt to it.
+func holdSightWalkPart(t *testing.T, part int) {
 	t.Parallel()
-	parts := make([]sightWalkTally, sightWalkParts)
-	t.Run("parts", func(t *testing.T) {
-		var running sync.WaitGroup
-		for part := range sightWalkParts {
-			running.Go(func() {
-				t.Run(fmt.Sprintf("part %d of %d", part+1, sightWalkParts), func(t *testing.T) {
-					parts[part] = walkSightPart(t, part)
-				})
-			})
-		}
-		running.Wait()
-	})
-	mounted, walked, hooks, blind := parts[0].mounted, 0, 0, 0
-	unheld := map[string]bool{}
-	reportPaths := maps.Clone(parts[0].unwalkedReports)
-	for part, tally := range parts {
-		if !tally.done {
-			t.Fatalf("part %d of %d did not finish its walk", part+1, sightWalkParts)
-		}
-		if !slices.Equal(tally.rows, parts[0].rows) || tally.mounted != mounted {
-			t.Fatalf("part %d's server lists %d rows and mounts %d, part 1's lists %d and mounts %d: want one server",
-				part+1, len(tally.rows), tally.mounted, len(parts[0].rows), mounted)
-		}
-		walked, hooks, blind = walked+tally.walked, hooks+tally.hooks, blind+tally.blind
-		maps.Copy(unheld, tally.unheld)
-		maps.DeleteFunc(reportPaths, func(name, _ string) bool {
-			_, unwalked := tally.unwalkedReports[name]
-			return !unwalked
-		})
+	walk := newSightWalk(t)
+	served := walk.f.rig.served
+	mounted := len(served.routeIndex) + len(served.routeIndexV2)
+	routes := served.routes()
+	if len(routes) != mounted {
+		t.Fatalf("the server lists %d rows and mounts %d, want a list of every row it mounts", len(routes), mounted)
 	}
-	if len(reportPaths) != 0 {
-		t.Errorf("the sight walk missed report routes %v", reportPaths)
+	dealt := make([]int, sightWalkParts)
+	unlisted, reportsHere := maps.Clone(walk.reportPaths), map[string]bool{}
+	for at, route := range routes {
+		name := route.Method + " " + route.Pattern
+		to := sightWalkPartOf(at, route)
+		if to < 0 || to >= sightWalkParts {
+			t.Fatalf("%s is dealt to part %d, want one of the %d parts", name, to+1, sightWalkParts)
+		}
+		dealt[to]++
+		if _, report := unlisted[name]; report {
+			delete(unlisted, name)
+			reportsHere[name] = to == part
+		}
 	}
-	if walked == 0 || walked+hooks != mounted {
-		t.Fatalf("walked %d rows and left out %d test hooks, want every one of the %d the server mounts", walked, hooks, mounted)
+	if len(unlisted) != 0 {
+		t.Errorf("the report rows %v are no rows the server lists, so no part walks them", slices.Sorted(maps.Keys(unlisted)))
 	}
-	t.Logf("walked %d rows, left out %d test hooks; %d blind; %d held by no statement yet, whose answer to a full member may name HIDDEN",
-		walked, hooks, blind, len(unheld))
+	tally := walkSightPart(t, walk, part)
+	if tally.walked == 0 || tally.walked+tally.hooks != dealt[part] {
+		t.Fatalf("part %d of %d walked %d rows and left out %d test hooks, want every one of the %d dealt to it of the %d the server mounts",
+			part+1, sightWalkParts, tally.walked, tally.hooks, dealt[part], mounted)
+	}
+	for name, here := range reportsHere {
+		if _, unwalked := tally.unwalkedReports[name]; here && unwalked {
+			t.Errorf("part %d of %d missed the report row %s dealt to it", part+1, sightWalkParts, name)
+		}
+	}
+	t.Logf("part %d of %d walked %d rows, left out %d test hooks of the %d dealt to it; %d blind; %d held by no statement yet, whose answer to a full member may name HIDDEN",
+		part+1, sightWalkParts, tally.walked, tally.hooks, dealt[part], tally.blind, len(tally.unheld))
 }
