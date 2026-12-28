@@ -7,8 +7,8 @@ import (
 )
 
 var routePutV1AsksIdFollowersSessionId = declareRoute(routeDecl{
-	Method:      http.MethodPut,
-	Pattern:     "/api/v1/asks/{id}/followers/{session_id}",
+	Method:  http.MethodPut,
+	Pattern: "/api/v1/asks/{id}/followers/{session_id}", SeenTarget: SeenAsk,
 	Caller:      callerRule{Kind: callerFollower},
 	Sight:       sightPath,
 	Description: "Follow an ask (a credential holding the person scope for any session; every other for its own session alone).",

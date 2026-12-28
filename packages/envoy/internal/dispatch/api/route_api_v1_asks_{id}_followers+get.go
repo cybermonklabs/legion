@@ -7,8 +7,8 @@ import (
 )
 
 var _ = declareRoute(routeDecl{
-	Method:      http.MethodGet,
-	Pattern:     "/api/v1/asks/{id}/followers",
+	Method:  http.MethodGet,
+	Pattern: "/api/v1/asks/{id}/followers", SeenTarget: SeenAsk,
 	Caller:      callerRule{Kind: callerSignedIn},
 	Sight:       sightPath,
 	Description: "List the sessions an ask's answer and replies reach.",

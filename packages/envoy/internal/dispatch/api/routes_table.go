@@ -142,6 +142,10 @@ type routeDecl struct {
 
 	DeploysScope bool
 
+	ProjectOf       projectPath
+	SeenTarget      SeenTarget
+	ServiceAccounts ServiceList
+
 	CreatesCredential bool
 
 	ApproveOnly         bool

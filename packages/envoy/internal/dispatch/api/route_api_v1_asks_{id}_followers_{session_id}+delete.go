@@ -7,8 +7,8 @@ import (
 )
 
 var routeDeleteV1AsksIdFollowersSessionId = declareRoute(routeDecl{
-	Method:      http.MethodDelete,
-	Pattern:     "/api/v1/asks/{id}/followers/{session_id}",
+	Method:  http.MethodDelete,
+	Pattern: "/api/v1/asks/{id}/followers/{session_id}", SeenTarget: SeenAsk,
 	Caller:      callerRule{Kind: callerFollower},
 	Sight:       sightPath,
 	Description: "Unfollow an ask (a credential holding the person scope for any session; every other for its own session alone).",

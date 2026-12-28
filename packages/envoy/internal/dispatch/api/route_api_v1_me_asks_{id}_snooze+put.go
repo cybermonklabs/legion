@@ -7,8 +7,8 @@ import (
 )
 
 var _ = declareRoute(routeDecl{
-	Method:      http.MethodPut,
-	Pattern:     "/api/v1/me/asks/{id}/snooze",
+	Method:  http.MethodPut,
+	Pattern: "/api/v1/me/asks/{id}/snooze", SeenTarget: SeenAsk,
 	Caller:      callerRule{Kind: callerPerson},
 	Sight:       sightUntilPrivate,
 	Description: "Snooze an inbox row for the caller until snoozed_until.",

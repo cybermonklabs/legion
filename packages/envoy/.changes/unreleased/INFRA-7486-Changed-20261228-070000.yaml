@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  Dispatch's routes declare the choices the request chain made by a route's name or pattern: what
+  the hidden-target layer holds to what its caller sees (`SeenTarget`: an ask, a thread, a mark's
+  ask or a comment create's issue), the service-account setting whose subjects may call the route
+  (`ServiceAccounts`), which the service-token admission and the privacy stores' reach check read
+  in place of four lists of route names, and, on the four `/agents/{session_id}/artifacts` routes,
+  the session whose project their write belongs to (`ProjectOf`). A refused past-time answer takes
+  its error's version from its route rather than from its name. No answer, OpenAPI document or
+  route index changes.
+time: 2026-12-28T07:00:00Z
+custom:
+    Issue: INFRA-7486

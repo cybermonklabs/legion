@@ -9,7 +9,7 @@ import (
 
 var routePutAsksIdFollowersSessionId = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPut, Pattern: "/asks/{id}/followers/{session_id}", Caller: callerRule{Kind: callerFollower}, Versions: onlyV2,
+		Method: http.MethodPut, Pattern: "/asks/{id}/followers/{session_id}", Caller: callerRule{Kind: callerFollower}, Versions: onlyV2, SeenTarget: SeenAsk,
 		Sight: sightPath,
 		Description: "Follow an ask, so its answer, edits, resolution and replies reach the session: a session's own " +
 			"credential for itself, and a credential holding the person scope for any session; a bearer that holds no " +

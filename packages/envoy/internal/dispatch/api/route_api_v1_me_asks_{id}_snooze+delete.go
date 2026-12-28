@@ -5,8 +5,8 @@ import (
 )
 
 var _ = declareRoute(routeDecl{
-	Method:      http.MethodDelete,
-	Pattern:     "/api/v1/me/asks/{id}/snooze",
+	Method:  http.MethodDelete,
+	Pattern: "/api/v1/me/asks/{id}/snooze", SeenTarget: SeenAsk,
 	Caller:      callerRule{Kind: callerPerson},
 	Sight:       sightUntilPrivate,
 	Description: "Un-snooze an inbox row for the caller.",
