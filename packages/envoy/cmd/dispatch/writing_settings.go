@@ -43,11 +43,6 @@ func reviewerPrompts(purposes ...string) func([]reviewer.RuleSet) (int, error) {
 	}
 }
 
-func testModelSpec(kind string) modelGroupSpec {
-	return modelGroupSpec{testModelPrefixes[kind], testModelsWhose(kind), "rewrites and definitions", reviewer.DefaultOutputTokens,
-		reviewerPrompts(reviewer.PurposeRewrite, reviewer.PurposeDefine)}
-}
-
 func (s modelGroupSpec) leastCharge(rules []reviewer.RuleSet) (int, error) {
 	least, err := s.leastPrompt(rules)
 	if err != nil {
@@ -81,7 +76,6 @@ func (s modelGroupSpec) leastChargeUnderAnyRules() (int, error) {
 var (
 	rewriteDefineReplyBound  = strconv.Itoa(rewriteDefineModelSpec.replyBound)
 	rewriteDefineLeastCharge = leastChargeText(rewriteDefineModelSpec)
-	testModelsLeastCharge    = leastChargeText(testModelSpec(modelKindAzure))
 	commandBarLeastCharge    = leastChargeText(commandBarModelSpec)
 )
 
@@ -113,7 +107,7 @@ type writingSettings struct {
 	CommandBarModel    modelGroup
 	DeploymentQuotas   map[string]int
 	TestModelURL       string
-	TestModels         map[string]modelGroup
+	TestModels         testModelGroups
 }
 
 type modelGroup struct {
@@ -198,15 +192,9 @@ type standInModel struct {
 	Unknown bool
 }
 
-func resolveWritingSettings(env settingValues, testHooksEnabled bool, problems *settingProblems) writingSettings {
+func resolveWritingSettings(env settingValues, problems *settingProblems) writingSettings {
 	var cfg writingSettings
-	refused := testHookURL(env, "DISPATCH_TEST_MODEL_URL", testHooksEnabled, &cfg.TestModelURL)
-	problems.invalid("DISPATCH_TEST_MODEL_URL", refused)
-	if problems.stop() {
-		return cfg
-	}
-	standIn := standInModel{URL: cfg.TestModelURL, Unknown: refused != nil && testHooksEnabled}
-	cfg.TestModels = resolveTestModels(env, testHooksEnabled, standIn, problems)
+	standIn := resolveWritingTestSettings(env, &cfg, problems)
 	if problems.stop() {
 		return cfg
 	}
@@ -293,11 +281,7 @@ func refuseQuotaNoCallFits(cfg writingSettings, problems *settingProblems) {
 	}{{rewriteDefineModelSpec, cfg.RewriteDefineModel}, {commandBarModelSpec, cfg.CommandBarModel}} {
 		refuse(set.spec, set.group, set.spec.prefix+"TOKENS_PER_MINUTE", set.spec.prefix+"DEPLOYMENT")
 	}
-	for _, name := range slices.Sorted(maps.Keys(cfg.TestModels)) {
-		group := cfg.TestModels[name]
-		spec := testModelSpec(group.Kind)
-		refuse(spec, group, spec.prefix+"TOKENS_PER_MINUTE", testModelsSetting)
-	}
+	refuseTestModelQuotas(cfg, refuse)
 }
 
 func pacedDeployment(kind, endpoint, name string) (modelpace.Deployment, error) {
@@ -308,7 +292,7 @@ func pacedDeployment(kind, endpoint, name string) (modelpace.Deployment, error) 
 	return modelpace.Deployment{Kind: kind, Host: parsed.Host, Name: name}, nil
 }
 
-func signInHasNoReader(env settingValues, embedderPlace string, testHooksEnabled bool, problems *settingProblems) {
+func signInHasNoReader(env settingValues, embedderPlace string, problems *settingProblems) {
 	var unread string
 	switch {
 	case embedderPlace != "" && embedderPlace != embed.PlaceAzure:
@@ -318,7 +302,7 @@ func signInHasNoReader(env settingValues, embedderPlace string, testHooksEnabled
 			unread = "a refused embedder setting leaves the embedder's place open and no model group's kind is azure: DISPATCH_EMBEDDER=azure takes the sign-in or " + azureKeyNames + " alone, and no other place reads it"
 		}
 	}
-	if unread == "" || modelGroupsReadSignIn(env, testHooksEnabled, problems.firstOnly) {
+	if unread == "" || modelGroupsReadSignIn(env, problems.firstOnly) {
 		return
 	}
 	if set := readAzureSignIn(env).set; len(set) > 0 {
@@ -326,33 +310,12 @@ func signInHasNoReader(env settingValues, embedderPlace string, testHooksEnabled
 	}
 }
 
-func modelGroupsReadSignIn(env settingValues, testHooksEnabled, firstOnly bool) bool {
+func modelGroupsReadSignIn(env settingValues, firstOnly bool) bool {
 	prefix := rewriteDefineModelSpec.prefix
 	if len(settingsSet(env, prefix)) > 0 && strings.TrimSpace(env.get(prefix+"KIND")) != modelKindAnthropic {
 		return true
 	}
-	raw := env.get(testModelsSetting)
-	if firstOnly {
-		for _, entry := range strings.Split(raw, ",") {
-			if _, kind, found := strings.Cut(entry, "="); found && strings.TrimSpace(kind) != modelKindAnthropic {
-				return true
-			}
-		}
-		return false
-	}
-	if !testHooksEnabled {
-		return false
-	}
-	seen := map[string]bool{}
-	for _, entry := range strings.Split(raw, ",") {
-		if entry = strings.TrimSpace(entry); entry == "" {
-			continue
-		}
-		if parsed, err := parseTestModelEntry(entry, seen); err != nil || parsed.kind != modelKindAnthropic {
-			return true
-		}
-	}
-	return false
+	return testModelsReadSignIn(env, firstOnly)
 }
 
 var modelKinds = map[string]struct {
@@ -482,152 +445,6 @@ func resolveModelGroup(env settingValues, prefix, whose, soleKind string, standI
 		return refusedGroup()
 	}
 	return group
-}
-
-const testModelsSetting = "DISPATCH_TEST_MODELS"
-
-var testModelPrefixes = map[string]string{
-	modelKindAzure:     "DISPATCH_TEST_MODELS_AZURE_",
-	modelKindAnthropic: "DISPATCH_TEST_MODELS_ANTHROPIC_",
-}
-
-func testModelsWhose(kind string) string {
-	return "the " + kind + " test models'"
-}
-
-var testModelEfforts = []string{"off", "minimal", "low", "medium", "high"}
-
-type testModelEntry struct {
-	name, id, effort, kind string
-}
-
-func parseTestModelEntry(entry string, seen map[string]bool) (testModelEntry, error) {
-	name, kind, found := strings.Cut(entry, "=")
-	name, kind = strings.TrimSpace(name), strings.TrimSpace(kind)
-	id, effort, named := strings.Cut(name, ":")
-	_, known := testModelPrefixes[kind]
-	switch {
-	case !found || id == "" || !known:
-		return testModelEntry{}, fmt.Errorf("%s names %q (expected a comma list of name=kind, each a model's name and its kind, azure or anthropic)", testModelsSetting, entry)
-	case named && !slices.Contains(testModelEfforts, effort):
-		return testModelEntry{}, fmt.Errorf("%s names %s, whose effort %q is not one agentloop takes (expected <id> or <id>:<effort>, the effort one of %s)",
-			testModelsSetting, name, effort, strings.Join(testModelEfforts, ", "))
-	case seen[name]:
-		return testModelEntry{}, fmt.Errorf("%s names %s twice", testModelsSetting, name)
-	}
-	seen[name] = true
-	return testModelEntry{name: name, id: id, effort: effort, kind: kind}, nil
-}
-
-func resolveTestModels(env settingValues, testHooksEnabled bool, standIn standInModel, problems *settingProblems) map[string]modelGroup {
-	raw := strings.TrimSpace(env.get(testModelsSetting))
-	if raw != "" && !testHooksEnabled {
-		problems.invalid(testModelsSetting, fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with %s", testModelsSetting))
-		if problems.stop() {
-			return nil
-		}
-		refuseUnlistedTestModelKinds(env, nil, problems)
-		return nil
-	}
-	read := problems
-	if !problems.firstOnly {
-		read = &settingProblems{logger: problems.logger}
-	}
-	models := map[string]modelGroup{}
-	kinds := map[string]modelGroup{}
-	seen := map[string]bool{}
-	for _, entry := range strings.Split(raw, ",") {
-		if entry = strings.TrimSpace(entry); entry == "" {
-			continue
-		}
-		parsed, err := parseTestModelEntry(entry, seen)
-		if err != nil {
-			read.invalid(testModelsSetting, err)
-			continue
-		}
-		group, resolved := kinds[parsed.kind]
-		if !resolved {
-			group = resolveTestModelKind(env, testModelPrefixes[parsed.kind], parsed.kind, standIn, read)
-			kinds[parsed.kind] = group
-		}
-		group.Deployment, group.Effort = parsed.id, parsed.effort
-		models[parsed.name] = group
-		if read.stop() {
-			return nil
-		}
-	}
-	refused := read.has(testModelsSetting)
-	if read != problems && refused {
-		for _, problem := range read.found {
-			if problem.Name == testModelsSetting {
-				problems.found = append(problems.found, problem)
-			}
-		}
-		ceilings := map[string]modelGroup{}
-		for _, kind := range slices.Sorted(maps.Keys(testModelPrefixes)) {
-			prefix := testModelPrefixes[kind]
-			set := settingsSet(env, prefix)
-			if len(set) == 0 {
-				continue
-			}
-			listed := settingProblems{logger: problems.logger}
-			group := resolveTestModelKind(env, prefix, kind, standIn, &listed)
-			for _, problem := range listed.found {
-				if slices.Contains(set, problem.Name) {
-					problems.found = append(problems.found, problem)
-				}
-			}
-			if group.TokensPerMinute > 0 {
-				ceilings[kind] = modelGroup{Kind: kind, TokensPerMinute: group.TokensPerMinute}
-			}
-		}
-		return ceilings
-	}
-	if read != problems {
-		problems.found = append(problems.found, read.found...)
-	}
-	if !refused {
-		refuseUnlistedTestModelKinds(env, kinds, problems)
-	}
-	if len(models) == 0 {
-		return nil
-	}
-	return models
-}
-
-func refuseUnlistedTestModelKinds(env settingValues, listed map[string]modelGroup, problems *settingProblems) {
-	for _, kind := range slices.Sorted(maps.Keys(testModelPrefixes)) {
-		if _, ok := listed[kind]; ok {
-			continue
-		}
-		if set := settingsSet(env, testModelPrefixes[kind]); len(set) > 0 {
-			problems.group("conflict", fmt.Errorf("%s set, but %s names no %s model", strings.Join(set, ", "), testModelsSetting, kind), set...)
-		}
-	}
-}
-
-func resolveTestModelKind(env settingValues, prefix, kind string, standIn standInModel, problems *settingProblems) modelGroup {
-	whose := testModelsWhose(kind)
-	if len(settingsSet(env, prefix)) == 0 {
-		missing := []string{prefix + "TOKENS_PER_MINUTE"}
-		if standIn.URL == "" && !standIn.Unknown {
-			missing = append(missing, prefix+"ENDPOINT")
-			if kind == modelKindAnthropic {
-				missing = append(missing, prefix+"KEY_FILE")
-			}
-		}
-		problems.group("required", fmt.Errorf("%s names an %s model, but no %s* setting is set: %s group is set whole or not at all", testModelsSetting, kind, prefix, whose), missing...)
-		return modelGroup{Kind: kind}
-	}
-	asGroup := maps.Clone(env)
-	for _, field := range []string{"ENDPOINT", "API_VERSION", "SCOPE", "KEY_FILE", "TOKENS_PER_MINUTE"} {
-		if _, listed := asGroup[prefix+field]; !listed {
-			asGroup[prefix+field] = settingValue{}
-		}
-	}
-	asGroup[prefix+"KIND"] = settingValue{value: kind, set: true}
-	asGroup[prefix+"DEPLOYMENT"] = settingValue{value: testModelsSetting, set: true}
-	return resolveModelGroup(asGroup, prefix, whose, kind, standIn, problems)
 }
 
 const deploymentQuotasSetting = "DISPATCH_MODEL_DEPLOYMENT_QUOTAS"

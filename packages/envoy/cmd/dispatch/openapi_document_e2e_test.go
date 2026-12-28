@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
@@ -57,7 +58,11 @@ func openAPILiveBinary(t *testing.T, setting string) string {
 
 func startOpenAPILive(t *testing.T, settings map[string]string, hooks bool) (*dispatchProcess, *store.Store) {
 	t.Helper()
-	return startOpenAPILiveBinary(t, settings, hooks, "")
+	binary := ""
+	if !hooks {
+		binary = cmdtest.Build(t, "envoy-dispatch")
+	}
+	return startOpenAPILiveBinary(t, settings, hooks, binary)
 }
 
 func startOpenAPILiveBinary(t *testing.T, settings map[string]string, hooks bool, binary string) (*dispatchProcess, *store.Store) {
@@ -194,16 +199,6 @@ func TestOpenAPIDocumentLive(t *testing.T) {
 					t.Fatal(err)
 				}
 				openAPILiveBodies(t, "hooked server and committed document", plain.body, committed)
-				again, _ := startOpenAPILive(t, settings, true)
-				for _, row := range []struct{ encoding, tag string }{{"", plain.header.Get("ETag")}, {"gzip", zipped.header.Get("ETag")}} {
-					answer := readOpenAPILive(t, client, http.MethodGet, again.url(liveOpenAPIPath), host, http.Header{"Accept-Encoding": {row.encoding}}, "")
-					answer.require(t, http.StatusOK, "")
-					answer.requireLink(t)
-					if tag := answer.header.Get("ETag"); tag != row.tag {
-						t.Errorf("second hooked process, Accept-Encoding %q: ETag = %q, want %q", row.encoding, tag, row.tag)
-					}
-				}
-			} else {
 				boot, err := resolveBootConfig(devSignInEnvironment(settings))
 				if err != nil {
 					t.Fatal(err)
@@ -215,7 +210,17 @@ func TestOpenAPIDocumentLive(t *testing.T) {
 				if recorder.Code != http.StatusOK {
 					t.Fatalf("in-process document = %d: %.512s", recorder.Code, recorder.Body.Bytes())
 				}
-				openAPILiveBodies(t, "unhooked server and in-process router", plain.body, recorder.Body.Bytes())
+				openAPILiveBodies(t, "hooked server and in-process router", plain.body, recorder.Body.Bytes())
+				again, _ := startOpenAPILive(t, settings, true)
+				for _, row := range []struct{ encoding, tag string }{{"", plain.header.Get("ETag")}, {"gzip", zipped.header.Get("ETag")}} {
+					answer := readOpenAPILive(t, client, http.MethodGet, again.url(liveOpenAPIPath), host, http.Header{"Accept-Encoding": {row.encoding}}, "")
+					answer.require(t, http.StatusOK, "")
+					answer.requireLink(t)
+					if tag := answer.header.Get("ETag"); tag != row.tag {
+						t.Errorf("second hooked process, Accept-Encoding %q: ETag = %q, want %q", row.encoding, tag, row.tag)
+					}
+				}
+			} else {
 				proveOpenAPILinkAnswers(t, client, process, database, caller, host)
 				proveOpenAPIV1Index(t, client, process, host, settings, base)
 			}
