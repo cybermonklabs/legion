@@ -35,6 +35,54 @@ func TestConfigureCancelMapsESRCHToErrProcessDone(t *testing.T) {
 	}
 }
 
+func TestCancelAfterTheLeaderExitedStopsTheRestOfItsGroupAndAnswersErrProcessDone(t *testing.T) {
+	requireProc(t)
+	dir := t.TempDir()
+	caught, trapped, pidFile := filepath.Join(dir, "member-caught"), filepath.Join(dir, "member-trapped"), filepath.Join(dir, "member.pid")
+	if err := syscall.Mkfifo(trapped, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	member := `trap 'echo term >"$1"' TERM; printf 'ready\n' >"$2"; ` + childLives
+	leader := `sh -c "$1" sh "$2" "$3" & echo $! >"$4"; read -r ready <"$3" || exit 2; exit 0`
+	cmd := exec.CommandContext(context.Background(), "sh", "-c", leader, "sh", member, caught, trapped, pidFile)
+	var spent time.Duration
+	killed := configure(cmd, func() time.Time { return time.Unix(0, int64(spent)) }, func(d time.Duration) {
+		testwait.Eventually(t, "the group member's record of its SIGTERM ("+caught+")", func() bool {
+			_, err := os.Stat(caught)
+			return err == nil
+		})
+		spent += d
+	})
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start the leader: %v", err)
+	}
+	group := cmd.Process.Pid
+	t.Cleanup(func() { _ = syscall.Kill(-group, syscall.SIGKILL) })
+	testwait.Eventually(t, "the leader's own exit, left unreaped", func() bool { return zombie(group) })
+	memberPID := pidOf(t, pidFile)
+
+	err := cmd.Cancel()
+
+	if !errors.Is(err, os.ErrProcessDone) {
+		t.Errorf("Cancel() = %v on a group whose leader had exited on its own and was not yet reaped, want an error equivalent to os.ErrProcessDone: the stop ended nothing of the command's own", err)
+	}
+	if killed() {
+		t.Error("killed() = true for a command whose leader exited on its own before the stop")
+	}
+	if _, statErr := os.Stat(caught); statErr != nil {
+		t.Errorf("the member the leader left in its group recorded no SIGTERM (%v): the stop must still reach the rest of the group", statErr)
+	}
+	if spent < StopGrace {
+		t.Errorf("the stop spent %s of its %s grace on the fake clock, want all of it: the member handles SIGTERM and keeps running, so the SIGKILL must follow the grace", spent, StopGrace)
+	}
+	testwait.Eventually(t, fmt.Sprintf("the member (pid %d), which handles SIGTERM and keeps running, to be ended by the group's SIGKILL", memberPID), func() bool {
+		return !runningUnder(t, memberPID, caught)
+	})
+	if err := cmd.Wait(); err != nil {
+		t.Errorf("the leader's wait = %v, want its own exit 0", err)
+	}
+}
+
 func TestKilledIsWhetherTheContextsEndSignaledTheGroup(t *testing.T) {
 	t.Run("cut off by its deadline", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)

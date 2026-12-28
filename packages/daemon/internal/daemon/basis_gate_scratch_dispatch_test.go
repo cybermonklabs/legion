@@ -218,7 +218,7 @@ func (r *personHandoverRig) oneBasisMessage(key string) string {
 	})
 	opened := r.basisMessages(key)
 	if len(opened) != 1 {
-		t.Fatalf("%s holds %d messages opening %q, want one: %q", key, len(opened), basisOpenedLine, opened)
+		t.Fatalf("%s holds %d comments opening %q, want one: %q", key, len(opened), basisOpenedLine, opened)
 	}
 	return opened[0]
 }
@@ -340,7 +340,7 @@ func (r *personHandoverRig) readAncestorOpening(c ancestorOpening) {
 			c.ownApproval, root.Key, parent.Key, root.Key)
 	}
 	state, message := r.openedOnBasis(root, parent, c.rootVersion, c.approval.Version)
-	t.Logf("%s opened at version %d on %s's approval of version %d and plans; the message on it:\n%s", root.Key, c.rootVersion, parent.Key, c.approval.Version, message)
+	t.Logf("%s opened at version %d on %s's approval of version %d and plans; the comment on it:\n%s", root.Key, c.rootVersion, parent.Key, c.approval.Version, message)
 	served := fmt.Sprintf("%s@v%d", specBlock(parent.Key, "p2"), c.approval.Version)
 	if basis := r.gates(root.Key)[record.DesignStepSpec].Basis; basis == nil || basis.Approver != "user:smoke" ||
 		basis.Approval.At.UTC().Format(time.RFC3339) != c.approval.CreatedAt.UTC().Format(time.RFC3339) || !slices.Equal(basis.Serves, []string{served}) ||
@@ -1538,7 +1538,7 @@ func TestPendingBasisOnAnotherProjectOpensAtTheTick(t *testing.T) {
 		return step.Status == api.GatedStepOpenOnBasis && step.Basis != nil && step.Basis.Issue == ancestor.Key && step.Basis.Version == approval.Version
 	})
 	if message := r.oneBasisMessage(root.Key); !strings.Contains(message, "- The ancestor is "+ancestor.Key+".") {
-		t.Fatalf("the gate-opened message on %s does not name %s:\n%s", root.Key, ancestor.Key, message)
+		t.Fatalf("the gate-opened comment on %s does not name %s:\n%s", root.Key, ancestor.Key, message)
 	}
 	t.Logf("%s's step opened at the tick on %s's approval of version %d", root.Key, ancestor.Key, approval.Version)
 

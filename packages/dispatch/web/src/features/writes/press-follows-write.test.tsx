@@ -65,14 +65,14 @@ test.each([
   [
     "guard: a press whose write may have been made ends at its bound from the write's end, and a removal after it leaves the focus on the body",
     ACTION_BOUND_MS,
-    false,
+    "body",
   ],
   [
     "a press whose write may have been made stays live to its bound from the write's end, past its bound from the press",
     30_000,
-    true,
+    "Back",
   ],
-] as const)("%s", async (_named, readAfter, handsOn) => {
+] as const)("%s", async (_named, readAfter, lands) => {
   jest.useFakeTimers();
   const answer = Promise.withResolvers<never>();
   const attempt = () => answer.promise;
@@ -90,8 +90,8 @@ test.each([
     expect(save).toHaveFocus();
     view.rerender(<Save attempt={attempt} shown={false} />);
     await act(async () => {});
-    if (handsOn) expect(screen.getByRole("button", { name: "Back" })).toHaveFocus();
-    else expect(document.activeElement).toBe(document.body);
+    const focused = document.activeElement;
+    expect(focused === document.body ? "body" : focused?.textContent).toBe(lands);
   } finally {
     disarm();
     view.unmount();
@@ -492,7 +492,11 @@ function SaveList({
   );
 }
 
-async function moveToTheFieldThenLand(dialog: boolean, landing: () => Element) {
+async function moveToTheFieldThenLand(
+  dialog: boolean,
+  landing: () => Element,
+  { comesBack = false }: { comesBack?: boolean } = {}
+) {
   const answer = Promise.withResolvers<{ readonly id: string }>();
   const read = Promise.withResolvers<void>();
   const attempt = () => answer.promise;
@@ -514,8 +518,12 @@ async function moveToTheFieldThenLand(dialog: boolean, landing: () => Element) {
     expect(save).toHaveAttribute("aria-disabled", "true");
     await user.tab();
     expect(screen.getByRole("textbox", { name: "Elsewhere" })).toHaveFocus();
+    if (comesBack) {
+      await user.tab({ shift: true });
+      expect(save).toHaveFocus();
+    }
     await act(async () => answer.resolve({ id: "saved" }));
-    view.rerender(list(["One"], false));
+    view.rerender(list(["One"], comesBack));
     await afterFrameAndTasks();
     expect(document.activeElement).toBe(landing());
   } finally {
@@ -534,29 +542,35 @@ test("guard: a reader who moved the focus from the list to a field of the same d
 });
 
 test("a reader who left the press's control by keyboard and came back is not moved when the write's landing takes it away", async () => {
+  await moveToTheFieldThenLand(false, () => document.body, { comesBack: true });
+});
+
+test("guard: a reader who moves the focus out of a press's places while its write is out is no longer its reader, even once the focus comes back", async () => {
   const answer = Promise.withResolvers<{ readonly id: string }>();
-  const read = Promise.withResolvers<void>();
-  const attempt = () => answer.promise;
-  const list = (rows: readonly string[]) => (
-    <SaveList attempt={attempt} elsewhere read={read.promise} rows={rows} />
+  const view = drawn(
+    <SaveList
+      attempt={() => answer.promise}
+      elsewhere
+      read={Promise.resolve()}
+      rows={["One", "Two"]}
+    />
   );
-  const view = drawn(list(["One", "Two"]));
   try {
     const user = userEvent.setup();
     const save = screen.getByRole("button", { name: "Save Two" });
     act(() => save.focus());
     await user.keyboard("{Enter}");
-    expect(save).toHaveAttribute("aria-disabled", "true");
+    const press = pressOfWrite();
+    expect(pressStillReaders(press)).toBe(true);
     await user.tab();
     expect(screen.getByRole("textbox", { name: "Elsewhere" })).toHaveFocus();
+    expect(pressStillReaders(press)).toBe(false);
     await user.tab({ shift: true });
     expect(save).toHaveFocus();
-    await act(async () => answer.resolve({ id: "saved" }));
-    view.rerender(list(["One"]));
-    await afterFrameAndTasks();
-    expect(document.activeElement).toBe(document.body);
+    expect(pressStillReaders(press)).toBe(false);
+    expect(save, "the write is still out").toHaveAttribute("aria-disabled", "true");
   } finally {
-    await act(async () => read.resolve());
+    await act(async () => answer.resolve({ id: "saved" }));
     disarm();
     view.unmount();
   }

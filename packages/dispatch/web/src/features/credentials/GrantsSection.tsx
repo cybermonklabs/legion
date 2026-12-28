@@ -3,8 +3,8 @@ import type { ReactNode } from "react";
 
 import { api } from "../../api/client";
 import type { ApproverGrantResp } from "../../api/types";
+import { Timestamp } from "../../components/list/age";
 import { textSecondaryOnSurface } from "../../theme/shell-classes";
-import { Timestamp } from "../refs/Timestamp";
 import { credentialGrantsQuery } from "./logic/grants";
 import { type RevocableColumn, RevocableList } from "./RevocableList";
 

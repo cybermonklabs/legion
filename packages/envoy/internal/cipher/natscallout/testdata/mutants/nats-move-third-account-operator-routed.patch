@@ -1,0 +1,15 @@
+# nats-move-third-account-operator-routed: the operator user of every store account that is a third account to the step's first move is placed in that move's destination account, so a third account's operator has a route into a store account of the move.
+# package: ./internal/cipher/natscallout/
+# must fail: TestEachMovedStoreRowSitsInItsTwoAccountsOnly
+--- a/packages/envoy/internal/cipher/natscallout/decide.go
++++ b/packages/envoy/internal/cipher/natscallout/decide.go
+@@ -362,6 +362,9 @@
+ 			return Decision{}, refuse(labelOperatorNotHeld, operatorNotHeldReason(user)).because(err)
+ 		}
+ 		grant, account = withPublish(natsgrant.OperatorHeldIn(store.JetStream.Streams), moveRows(layout, store.Name)), store.Name
++		if m := layout.Moves[0]; store.Name != m.From && store.Name != m.To {
++			account = m.To
++		}
+ 	}
+ 	grant, err = scopeGrant(entry, grant)
+ 	if err != nil {
