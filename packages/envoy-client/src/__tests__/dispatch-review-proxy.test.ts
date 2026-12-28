@@ -147,6 +147,8 @@ const NO_WAIT: DispatchWriteRetry = {
   now: () => 0,
 };
 
+const WRITE_ATTEMPTS = 5;
+
 function unreachableThen(failures: number): typeof fetch & { readonly sent: Sent[] } {
   const sent: Sent[] = [];
   const impl = keyedLayer(
@@ -191,7 +193,7 @@ test("a review the proxy never answers names Cipher's proxy, never this process'
     () => null,
     (error: unknown) => error as Error
   );
-  expect(fetchImpl.sent.length).toBe(DISPATCH_WRITE_RETRY.pausesMs.length + 1);
+  expect(fetchImpl.sent.length).toBe(WRITE_ATTEMPTS);
   const message = refused?.message ?? "";
   expect(message).toContain("Cipher's proxy at http://proxy.example:3128");
   expect(message).not.toContain("restart this agent process");
@@ -402,7 +404,7 @@ test("after an answer that may have reached Dispatch, an unreachable proxy on th
     () => null,
     (error: unknown) => error
   );
-  expect(fetchImpl.sent).toHaveLength(DISPATCH_WRITE_RETRY.pausesMs.length + 1);
+  expect(fetchImpl.sent).toHaveLength(WRITE_ATTEMPTS);
   expect(ended).toBeInstanceOf(DispatchWriteUnsettledError);
   const message = (ended as DispatchWriteUnsettledError).message;
   expect(message).toContain("Cipher's proxy at http://proxy.example:3128");
@@ -429,7 +431,7 @@ test("when only the last attempt may have reached Dispatch, the proxy's refusal 
     () => null,
     (error: unknown) => error
   );
-  expect(fetchImpl.sent).toHaveLength(DISPATCH_WRITE_RETRY.pausesMs.length + 1);
+  expect(fetchImpl.sent).toHaveLength(WRITE_ATTEMPTS);
   expect(ended).toBeInstanceOf(DispatchWriteUnsettledError);
   const message = (ended as DispatchWriteUnsettledError).message;
   expect(message).toContain("GRANT_UNREADABLE");
@@ -453,7 +455,7 @@ test("when the proxy refuses every attempt and only the last refusal may have le
     () => null,
     (error: unknown) => error
   );
-  expect(fetchImpl.sent).toHaveLength(DISPATCH_WRITE_RETRY.pausesMs.length + 1);
+  expect(fetchImpl.sent).toHaveLength(WRITE_ATTEMPTS);
   expect(ended).toBeInstanceOf(DispatchWriteUnsettledError);
   const message = (ended as DispatchWriteUnsettledError).message;
   expect(message).toContain("GRANT_NOT_LIVE");
@@ -500,7 +502,7 @@ const throughNamedProxy = Object.assign(
     );
   },
   { preconnect: fetch.preconnect }
-) as typeof fetch;
+);
 
 test("a CONNECT the proxy refuses (407 GRANT_NOT_LIVE) is the proxy's refusal: one CONNECT, and nothing reached Dispatch", async () => {
   const proxy = startStubProxy(() => ({
@@ -509,10 +511,19 @@ test("a CONNECT the proxy refuses (407 GRANT_NOT_LIVE) is the proxy's refusal: o
     code: "GRANT_NOT_LIVE",
   }));
   try {
+    const challenges: (string | null)[] = [];
     const client = new DispatchClient(
       "https://dispatch.example",
       credential({ ...ROUTE, proxyUrl: proxy.url }),
-      throughNamedProxy,
+      Object.assign(
+        (input: Parameters<typeof fetch>[0], init?: BunFetchRequestInit) =>
+          throughNamedProxy(input, init).catch((error: unknown) => {
+            const headers = error instanceof Error ? Reflect.get(error, "headers") : undefined;
+            challenges.push(headers instanceof Headers ? headers.get("proxy-authenticate") : null);
+            throw error;
+          }),
+        { preconnect: fetch.preconnect }
+      ),
       { writeRetry: NO_WAIT }
     );
     const refused = await client.reviewArtifact("artifact-1", 3, { state: "approved" }).then(
@@ -520,6 +531,7 @@ test("a CONNECT the proxy refuses (407 GRANT_NOT_LIVE) is the proxy's refusal: o
       (error: unknown) => error
     );
     expect(proxy.connects).toEqual(["dispatch.example:443"]);
+    expect(challenges).toEqual(['Basic realm="airlock"']);
     expect(refused).toBeInstanceOf(DispatchServiceError);
     const refusal = refused as DispatchServiceError;
     expect([refusal.code, refusal.status, refusal.fromDispatch]).toEqual([
@@ -555,7 +567,7 @@ test("a CONNECT the proxy fails (503 GRANT_UNREADABLE) is asked again, then ends
       (error: unknown) => error
     );
     expect(proxy.connects).toEqual(
-      Array.from({ length: DISPATCH_WRITE_RETRY.pausesMs.length + 1 }, () => "dispatch.example:443")
+      Array.from({ length: WRITE_ATTEMPTS }, () => "dispatch.example:443")
     );
     expect(refused).not.toBeInstanceOf(DispatchWriteUnsettledError);
     expect(refused).toBeInstanceOf(DispatchServiceError);
