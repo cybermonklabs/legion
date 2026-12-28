@@ -69,6 +69,7 @@ func askWrites() []askWrite {
 		{route: "DELETE /api/v1/asks/{id}/followers/{session_id}", path: "/api/v1/asks/{id}" + follower, body: `{}`, followed: true},
 		{route: "POST /api/v1/asks/{id}/resolve", path: "/api/v1/asks/{id}/resolve", body: `{"kind":"resolved","reason":"Answered elsewhere."}`},
 		{route: "POST /api/v1/asks/{id}/rewrites", path: "/api/v1/asks/{id}/rewrites", body: ``},
+		{route: "POST /api/v1/asks/{id}/instructed-rewrites", path: "/api/v1/asks/{id}/instructed-rewrites", body: `{"instructions":"Make it shorter."}`},
 		{route: "GET /api/v1/asks/{id}/rewrites/stream", path: "/api/v1/asks/{id}/rewrites/stream"},
 		{route: "PUT /api/v1/me/asks/{id}/snooze", path: "/api/v1/me/asks/{id}/snooze", body: snooze},
 		{route: "DELETE /api/v1/me/asks/{id}/snooze", path: "/api/v1/me/asks/{id}/snooze", body: ``, snoozed: true},
@@ -78,6 +79,7 @@ func askWrites() []askWrite {
 		{route: "PUT /api/v2/asks/{id}/followers/{session_id}", path: "/api/v2/asks/{id}" + follower, body: `{}`},
 		{route: "DELETE /api/v2/asks/{id}/followers/{session_id}", path: "/api/v2/asks/{id}" + follower, body: `{}`, followed: true},
 		{route: "POST /api/v2/asks/{id}/rewrites", path: "/api/v2/asks/{id}/rewrites", body: ``},
+		{route: "POST /api/v2/asks/{id}/instructed-rewrites", path: "/api/v2/asks/{id}/instructed-rewrites", body: `{"instructions":"Make it shorter."}`},
 		{route: "GET /api/v2/asks/{id}/rewrites/stream", path: "/api/v2/asks/{id}/rewrites/stream"},
 		{route: "PUT /api/v2/asks/{id}/state", path: "/api/v2/asks/{id}/state", body: `{"state":"resolved","reason":"Answered elsewhere."}`},
 		{route: "PATCH /api/v2/me/marks/{kind}/{id}", path: "/api/v2/me/marks/ask/{id}", body: snooze},
@@ -125,6 +127,7 @@ func (rig *privateProjectRig) askCallers(t *testing.T) []askCaller {
 func newPrivateAskRig(t *testing.T) *privateProjectRig {
 	t.Helper()
 	stand := modeltest.New(t,
+		modeltest.Rule{Contains: "<reader_instructions>", Reply: modeltest.Reply{Text: keptAgainst(t)}},
 		modeltest.Rule{Contains: rewriteMarker, Reply: modeltest.Reply{Text: keptRewrite(t)}},
 		modeltest.Rule{Contains: defineMarker, Reply: modeltest.Reply{Text: `{"definitions":[{"words":"node","meaning":"The machine the reviewer runs on.","links":[]}]}`}},
 	)
@@ -325,5 +328,78 @@ func TestARequestForAPrivateProjectsAskAnswersAsAMissingOne(t *testing.T) {
 		}
 		rig.settleRewrite(t, c.hidden)
 		rig.settleRewrite(t, c.control)
+	}
+}
+
+func TestAKeptAnswerAboutAnAskAnswersAsAMissingOneOnceItsProjectIsPrivate(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateAskRig(t)
+	const personToken = "the unlisted person's token naming no project"
+	answer := personScopedTokenAnswer(rig.caller.jkt)
+	answer.Person = unlistedPerson
+	rig.broker.Says(personToken, answer)
+	naming, person := rig.presenting(t, rig.namingTokenOf(unlistedPerson)), rig.presenting(t, personToken)
+	var writes []askWrite
+	for _, version := range []string{"v1", "v2"} {
+		ask := "/api/" + version + "/asks/{id}"
+		writes = append(writes,
+			askWrite{route: "POST " + ask + "/rewrites", path: ask + "/rewrites"},
+			askWrite{route: "POST " + ask + "/instructed-rewrites", path: ask + "/instructed-rewrites", body: `{"instructions":"Make it shorter."}`})
+	}
+	const followers = "/api/v2/asks/{id}/followers/"
+	writes = append(writes,
+		askWrite{route: "PUT " + followers + "{session_id}", path: followers + brokerTestSession, body: `{}`},
+		askWrite{route: "DELETE " + followers + "{session_id}", path: followers + brokerTestSession, body: `{}`, followed: true})
+	type kept struct {
+		name, issue, ask, key string
+		write                 askWrite
+		present               func(*http.Request)
+		answered              bool
+	}
+	var cases []kept
+	answers := map[string]int{}
+	for _, caller := range []struct {
+		name    string
+		present func(*http.Request)
+	}{
+		{"a broker token naming the private project", naming},
+		{"a person's token naming no project", person},
+	} {
+		for _, write := range writes {
+			issue := rig.issue(t, privateTestProject, "The kept answers of "+write.path, nil)
+			c := kept{name: write.route + ", " + caller.name, issue: issue, ask: rig.openAsk(t, issue), key: fmt.Sprintf("kept-ask-%d", len(cases)), write: write, present: caller.present}
+			if write.followed {
+				follow := askWrite{route: "PUT " + followers + "{session_id}", path: followers + brokerTestSession, body: `{}`}
+				requireTaken(t, "follow the ask", rig.sendWrite(follow, issue, c.ask, 0, "", caller.present, ""), http.StatusOK)
+			}
+			first := rig.sendWrite(write, issue, c.ask, 0, "", caller.present, c.key)
+			c.answered = first.Code < http.StatusMultipleChoices
+			if again := rig.sendWrite(write, issue, c.ask, 0, "", caller.present, c.key); c.answered && (again.Code != first.Code || !replayed(again)) {
+				t.Fatalf("%s: the repeat while the project is public answers %d %s, want the kept %d", c.name, again.Code, again.Body, first.Code)
+			}
+			if !c.answered && !answerRefusesWith(t, first, apicode.OAuthScopeRequired) {
+				t.Fatalf("%s: %d %s, want an answer to keep or the refusal of a scope", c.name, first.Code, first.Body)
+			}
+			if c.answered {
+				answers[caller.name]++
+			}
+			rig.settleRewrite(t, c.ask)
+			cases = append(cases, c)
+		}
+	}
+	if answers["a broker token naming the private project"] == 0 || answers["a person's token naming no project"] != len(writes) {
+		t.Fatalf("kept answers by caller: %v, want some of the naming token's and each of the person's", answers)
+	}
+	rig.makePrivate(t)
+	for _, c := range cases {
+		missingKey := c.key + "-missing"
+		hidden := rig.sendWrite(c.write, c.issue, c.ask, 0, "", c.present, c.key)
+		missing := rig.sendWrite(c.write, missingIssue, missingAsk, 0, "", c.present, missingKey)
+		if differences := answerDifferences(hidden, missing, strings.NewReplacer(missingAsk, c.ask, missingKey, c.key)); len(differences) > 0 {
+			t.Errorf("%s: the repeat once the project is private %s", c.name, strings.Join(differences, "; "))
+		}
+		if hidden.Code < http.StatusBadRequest || replayed(hidden) {
+			t.Errorf("%s: the repeat once the project is private answers %d %s, want a refusal", c.name, hidden.Code, hidden.Body)
+		}
 	}
 }

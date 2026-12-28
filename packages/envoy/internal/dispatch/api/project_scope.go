@@ -294,12 +294,20 @@ func unaddressed(err error) bool {
 	return errors.Is(err, pgx.ErrNoRows) || store.ReadSQLState(err).Is(pgerrcode.InvalidTextRepresentation)
 }
 
+func findsItemAsPerson(route apiRoute) bool {
+	switch route.ProjectOf {
+	case projectPathComment, projectPathMessage, projectPathResult:
+		return route.Version == apiV2 || holdsSegments(route.Pattern, "/deliveries") || holdsSegments(route.Pattern, "/followers")
+	}
+	return false
+}
+
 func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	switch route.Scope {
 	case scopeProject:
 		resolve, addressed := s.resolverOf(route.ProjectOf)
 		second := s.secondProjectResolverFor(route)
-		namesDocumentByID := readsDocumentByID(route, documentRowOf(route))
+		namesDocumentByID, asPerson := readsDocumentByID(route, documentRowOf(route)), findsItemAsPerson(route)
 		if !addressed {
 			return func(w http.ResponseWriter, r *http.Request) {
 				covers, scoped, err := s.callerProject(r)
@@ -343,7 +351,8 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 				s.writeHandlerError(w, r, projectScopeRefusal(r, route, covers))
 				return
 			}
-			if namesDocumentByID && private && !viewerReads(viewer, belongsTo) {
+			hidden := !access.SeesEveryRow(viewer) && !viewerReads(viewer, belongsTo)
+			if hidden && (asPerson || namesDocumentByID && private) {
 				s.writeHandlerError(w, r, projectScopeRefusal(r, route, covers))
 				return
 			}
