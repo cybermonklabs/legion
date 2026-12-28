@@ -543,6 +543,34 @@ test("the controller-p0 cases take prebuilts from Bazel alone", () => {
 
 describe("safe_url", () => {
   const pgUrl = path.join(root, "packages/envoy/scripts/lib/pg-url.sh");
+  test("safe_url drops the password of a URL and keeps the rest", () => {
+    expect(
+      bash(`. ${JSON.stringify(pgUrl)}\n${fn("safe_url")}\nfor url; do safe_url "$url"; done`, [
+        "postgres://u:p@h:1/d",
+        "postgres://u@h:1/d",
+        "postgres://u:?@127.0.0.1:5433/legion_test",
+        "postgres://u@localhost:5432@10.1.2.3/db",
+        "postgres://u@127.0.0.1:5433/d?sslmode=disable&password=p&application_name=x",
+        "postgresql://u@127.0.0.1:5433/d?sslpassword=p",
+        "postgres://u:p@127.0.0.1:5433/d?password=p&sslmode=disable",
+        "postgres://u@127.0.0.1:5433/d?%70assword=p&sslmode=disable",
+      ])
+    ).toEqual({
+      code: 0,
+      stdout:
+        "postgres://u@h:1/d\npostgres://u@h:1/d\n" +
+        "postgres://u@127.0.0.1:5433/legion_test\n" +
+        "<a Postgres URL pg-url.sh refuses>\n" +
+        "postgres://u@127.0.0.1:5433/d?sslmode=disable&application_name=x\n" +
+        "<a Postgres URL pg-url.sh refuses>\n" +
+        "postgres://u@127.0.0.1:5433/d?sslmode=disable\n" +
+        "postgres://u@127.0.0.1:5433/d?sslmode=disable\n",
+      stderr:
+        "-: refused a Postgres URL: a host holds a raw @ (the URL is not printed)\n" +
+        "-: refused a Postgres URL: sslpassword cannot be passed separately from the URL (the URL is not printed)\n",
+    });
+  });
+
   test("safe_url removes passwords without changing accepted nonsecret fields", () => {
     const password = `${fixtureSecret("postgres")}+canary`;
     const encodedPassword = encodeURIComponent(password);
