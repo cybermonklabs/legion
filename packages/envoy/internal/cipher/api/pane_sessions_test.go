@@ -344,7 +344,7 @@ func TestALowerGenerationWriteLeavesTheRegistrationAndRecordsALegacyNamesPerson(
 	token := ts.machineToken(t, ciphertest.DaemonExchangeAccount, "daemon-pod-uid")
 	k1, k2 := thumbprintOf(t, newSigningKey(t)), thumbprintOf(t, newSigningKey(t))
 	ts.registersPane(t, "the registration at generation 2", token, session, k2, 2, wirePaneSession{Machine: daemon, Session: session, Thumbprint: k2, Generation: 2})
-	if _, err := ts.Store.Pool.Exec(t.Context(), `update pane_session_registrars set person = null where session_name = $1`, session); err != nil {
+	if _, err := ts.Store.Pool.Exec(t.Context(), `update pane_session_registrars set person = null where session_name = $1 || '-absent'`, session); err != nil {
 		t.Fatalf("take the person off %s, as a broker before migration 0073 left it: %v", session, err)
 	}
 	ts.registersPane(t, "the registration at generation 1", token, session, k1, 1, wirePaneSession{Machine: daemon, Session: session, Thumbprint: k2, Generation: 2})
