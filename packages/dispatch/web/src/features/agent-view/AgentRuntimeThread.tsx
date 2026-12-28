@@ -519,6 +519,7 @@ function keepMessage(message: ThreadMessageLike): ThreadMessageLike {
 }
 
 export function AgentRuntimeThread({
+  aboveComposer,
   commands,
   conversation,
   empty,
@@ -544,6 +545,7 @@ export function AgentRuntimeThread({
   streamStatus,
   viewer,
 }: {
+  aboveComposer?: ReactNode;
   commands: readonly AgentStreamCommand[] | undefined;
   conversation: AgentConversation;
   empty: string;
@@ -707,6 +709,7 @@ export function AgentRuntimeThread({
   return (
     <AssistantRuntimeProvider runtime={runtime}>
       <AgentThread
+        aboveComposer={aboveComposer}
         commands={commands}
         composer={runtime.thread.composer}
         contentIds={contentIds}

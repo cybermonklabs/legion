@@ -890,6 +890,7 @@ export interface StopPresentation {
 }
 
 export function AgentThread({
+  aboveComposer,
   commands,
   composer,
   contentIds,
@@ -918,6 +919,7 @@ export function AgentThread({
   storedPending,
   submittedAt,
 }: {
+  aboveComposer?: ReactNode;
   commands: readonly AgentStreamCommand[] | undefined;
   composer: ThreadComposerRuntime;
   contentIds: readonly string[];
@@ -1107,6 +1109,7 @@ export function AgentThread({
           )}
         </div>
       </ErrorBoundary>
+      {aboveComposer}
       {}
       <ComposerPrimitive.Unstable_TriggerPopoverRoot>
         <ComposerPrimitive.Root
