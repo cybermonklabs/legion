@@ -404,7 +404,9 @@ type budgetGitHub struct {
 	hops          map[string]int
 	dropped       map[string]bool
 	// mismatched names objects whose read GitHub answers with 200 and the body of another object.
-	mismatched    map[string]bool
+	mismatched map[string]bool
+	// serverError names objects whose read GitHub answers with 502.
+	serverError   map[string]bool
 	stalled       string
 	onRedirect    func()
 	redirectDelay time.Duration
@@ -598,6 +600,7 @@ func (g *budgetGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		if g.mismatched[id] {
 			answerID = "1" + id
 		}
+		failed := g.serverError[id]
 		g.mu.Unlock()
 		h := w.Header()
 		h.Set("X-RateLimit-Resource", githubrate.Core)
@@ -605,6 +608,10 @@ func (g *budgetGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		h.Set("X-RateLimit-Used", strconv.Itoa(used))
 		h.Set("X-RateLimit-Remaining", strconv.Itoa(max(gitHubLimit-used, 0)))
 		h.Set("X-RateLimit-Reset", strconv.FormatInt(a.reset.Unix(), 10))
+		if failed {
+			http.Error(w, `{"message":"Server Error"}`, http.StatusBadGateway)
+			return
+		}
 		fmt.Fprintf(w, `{"id":%s,"head_sha":%q,"status":"completed"}`, answerID, readerSHA)
 	case r.Method == http.MethodPost && len(parts) == 1 && parts[0] == "graphql":
 		var query struct {

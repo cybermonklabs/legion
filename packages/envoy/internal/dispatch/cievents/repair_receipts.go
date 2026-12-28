@@ -238,7 +238,10 @@ func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt, inte
 	if err == nil && s.stopAfterStore != nil && s.stopAfterStore() {
 		return true, nil
 	}
-	if err == nil {
+	// An answer GitHub gave with a server error settles nothing and says nothing of the object, so its
+	// claim keeps its lease: the claim lapses and the object is read again. Any other stored answer
+	// ends the lease, so an object GitHub answers with 404 is not read again.
+	if err == nil && a.Status < http.StatusInternalServerError {
 		s.endLease(ctx, d, claimedTo)
 	}
 	if a.Status != http.StatusOK || a.TooLarge {
@@ -502,7 +505,8 @@ func storedAnswerOf(m bus.StoredMessage, o lanerepair.Object, epoch, boundary in
 	r, err := contracts.DecodeCIRepair([]byte(envelope.Payload))
 	return err == nil && r.IsRead() && r.Need == receiptNeed && r.BoundaryEpoch == epoch && r.Boundary == uint64(boundary) &&
 		r.Kind == o.Kind && strings.EqualFold(r.Repo, o.Repo) && r.HeadSHA == o.HeadSHA && r.ObjectName == o.Name &&
-		r.Attempt == o.Attempt && (o.Kind == contracts.GithubStatusKind || r.ObjectID == o.ID)
+		r.Attempt == o.Attempt && (o.Kind == contracts.GithubStatusKind || r.ObjectID == o.ID) &&
+		r.Status < http.StatusInternalServerError
 }
 
 func unreadReceiptResult(status int, err error) string {
