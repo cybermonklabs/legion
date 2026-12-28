@@ -19,6 +19,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const (
@@ -86,13 +88,13 @@ type Reason string
 
 const (
 	// Expired: the message's keep window ended before a session that held the role took it.
-	Expired Reason = "expired"
+	Expired Reason = listenerwire.ReasonExpired
 	// DeliveryMode: the session that held the role does not take the message's delivery mode.
 	DeliveryMode Reason = "delivery_mode"
 	// KeyConflict: the message's key names a withdrawn forward for another role.
 	KeyConflict Reason = "key_conflict"
 	// RecipientRefused: the session that held the role took the message and refused it.
-	RecipientRefused Reason = "recipient_refused"
+	RecipientRefused Reason = listenerwire.ReasonRecipientRefused
 )
 
 // Drop is why Envoy dropped a message.
@@ -210,7 +212,7 @@ type Notice struct {
 // kept lane, and the message id it is published under. Its message id is
 // envoy.dead-letter.<role>.<sequence> of the whole role, which no other copy has, so the stream
 // holds one dead letter for each copy however many walks and listeners send it, and listeners of
-// two versions send it under the same id; its event id is that key's (KeyedEventID). Its dedupe
+// two versions send it under the same id; its event id is that key's (id.Keyed). Its dedupe
 // key is the same key with the role at its cap.
 //
 // reportTo is the report subject of the Legion daemon whose role publish under its own session
@@ -224,7 +226,7 @@ func ListenerDeadLetter(n Notice, sequence uint64, reportTo string) (contracts.E
 	seq := strconv.FormatUint(sequence, 10)
 	key := "envoy.dead-letter." + n.Role + "." + seq
 	drop := n.Drop.rendered()
-	letter := n.letter(KeyedEventID(key), "envoy.dead-letter."+render(n.Role, roleCap)+"."+seq, drop.summary(), drop.explanation(), sameKey+newMessage)
+	letter := n.letter(id.Keyed(key), "envoy.dead-letter."+render(n.Role, roleCap)+"."+seq, drop.summary(), drop.explanation(), sameKey+newMessage)
 	if reportTo != "" && escapedLen(reportTo) <= escapedLen(letter.Topic) {
 		letter.Topic, letter.SourceDedupeKey = reportTo, render(n.Key, sourceKeyCap)
 	}
@@ -268,7 +270,7 @@ func (n Notice) letter(eventID, dedupeKey, summary, explanation, advice string) 
 		IssuedAt:       n.DroppedAt.UnixMilli(),
 		PayloadSummary: "Envoy dropped your message to role " + role + ": " + summary + ".",
 		Payload:        text,
-		TraceID:        KeyedEventID(eventID),
+		TraceID:        id.Keyed(eventID),
 	}
 }
 
@@ -276,18 +278,6 @@ const sameKey = "If you send the message again with the same key, Envoy can answ
 	"and possibly no session gets the message. "
 
 const newMessage = "To send the message again, send it as a new message with a new key."
-
-// KeyedEventID is the event id drawn from key alone: the first 32 hex characters of key's SHA-256,
-// the length of an id.New, so every envelope built from one key carries one event id. The
-// listener's dead letter of a kept copy (ListenerDeadLetter) and its sweep's repeated wake report,
-// which several listeners publish under one message id, key, are each named so, and the stream
-// keeps the first copy that reaches it, so the lines of every listener that sent one name the
-// event id the stream holds. The listener's too-large notice is named so too, from its stream and
-// sequence.
-func KeyedEventID(key string) string {
-	sum := sha256.Sum256([]byte(key))
-	return hex.EncodeToString(sum[:16])
-}
 
 const dispatchPostUnquoted = "Envoy names a comment or a message from Dispatch by its ID and its reference and quotes none of it, because its author can edit or delete it."
 

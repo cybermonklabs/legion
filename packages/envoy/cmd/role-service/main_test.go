@@ -117,7 +117,7 @@ func TestTheCommandRefusesABadSettingAndPrintsItsSettings(t *testing.T) {
 		{name: "argument", args: []string{"serve"}, code: 2, err: "unexpected argument"},
 		{name: "flag", args: []string{"--generation"}, code: 2, err: "generation"},
 		{name: "no servers", environ: []string{"NATS_SERVICE_TOKEN_FILE=/run/token"}, code: 2, err: "NATS_URLS is required"},
-		{name: "remote server", environ: []string{"NATS_URLS=nats://hub.example:4222", "NATS_SERVICE_TOKEN_FILE=/run/token", listen}, code: 1, err: "ENVOY_ALLOW_REMOTE_NATS=1"},
+		{name: "remote server", environ: []string{"NATS_URLS=nats://hub.example:4222", "NATS_SERVICE_TOKEN_FILE=/run/token", listen}, code: 2, err: "ENVOY_ALLOW_REMOTE_NATS=1"},
 	} {
 		var out, errors bytes.Buffer
 		require.Equal(t, row.code, run(t.Context(), row.args, row.environ, &out, &errors), row.name)

@@ -14,7 +14,6 @@ go_library(
         "links.go",
         "mail.go",
         "message.go",
-        "nonewaits.go",
         "nudge.go",
         "pass.go",
         "read.go",
@@ -52,8 +51,6 @@ go_test(
         "holders_test.go",
         "links_test.go",
         "message_test.go",
-        "nonewaits_export_test.go",
-        "nonewaits_test.go",
         "nudge_test.go",
         "orders_test.go",
         "pass_test.go",
@@ -88,14 +85,17 @@ go_test(
     go_test_part(
         name = "roleservice_orders_%d_test" % part,
         size = "small",
+        of = "roleservice_test",
         args = [
             "-test.run",
             anchored(["TestTwoEnginesInEveryOrder"]),
             "-order-part=%d/%d" % (part, _ORDER_PARTS),
         ],
         deadline = 60,
-        of = "roleservice_test",
         shared = True,
     )
-    for part in range(1, _ORDER_PARTS + 1)
+    for part in range(
+        1,
+        _ORDER_PARTS + 1,
+    )
 ]

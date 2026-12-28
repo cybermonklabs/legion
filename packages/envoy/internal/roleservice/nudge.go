@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/rolenotice"
+	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
@@ -142,7 +142,7 @@ func (e *Engine) wakeRole(ctx context.Context, n rolelease.Nudge, now time.Time)
 	if err != nil {
 		return err
 	}
-	eventID := rolenotice.KeyedEventID(n.ID)
+	eventID := id.Keyed(n.ID)
 	for _, subject := range subjects {
 		body, err := json.Marshal(contracts.Envelope{
 			EventID: eventID, Source: "envoy", SourceEventID: eventID, Topic: subject, DedupeKey: n.ID, IssuedAt: report.At,
@@ -151,11 +151,11 @@ func (e *Engine) wakeRole(ctx context.Context, n rolelease.Nudge, now time.Time)
 		if err != nil {
 			return err
 		}
-		id := n.ID
+		noticeID := n.ID
 		if subject != legionWakes {
-			id += ":" + subject
+			noticeID += ":" + subject
 		}
-		if err := e.stores.Notices.Store(ctx, subject, id, body); err != nil {
+		if err := e.stores.Notices.Store(ctx, subject, noticeID, body); err != nil {
 			return err
 		}
 	}

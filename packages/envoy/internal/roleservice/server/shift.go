@@ -10,7 +10,6 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/internal/rolestore"
 )
@@ -31,9 +30,9 @@ const (
 // next one takes the requests before the hub ends the last one.
 type Shifts struct {
 	// Calls dials the connection on which the requests come, and Stores the one of the storage identity.
-	// Neither comes back once it has ended (bus.WithoutReconnect).
+	// Neither comes back once it has ended.
 	Calls  func() (*nats.Conn, error)
-	Stores func() (*bus.Client, error)
+	Stores func() (*nats.Conn, error)
 	// Left is how long the hub leaves a connection. An error is a connection on which no role is served.
 	Left    func(ctx context.Context, conn *nats.Conn) (time.Duration, error)
 	Trusted TrustedScopes
@@ -56,7 +55,9 @@ type shift struct {
 
 type shiftStores struct {
 	engine *roleservice.Engine
-	client *bus.Client
+	conn   *nats.Conn
+	// closed gives a status once conn is closed.
+	closed <-chan nats.Status
 	close  func()
 	// endPasses stops the minute passes, and returns once none runs.
 	endPasses func()
@@ -68,9 +69,8 @@ func (s *Shifts) Connected() bool {
 	return on != nil && !on.calls.IsClosed()
 }
 
-// Run serves until ctx ends. It returns once every shift has answered what it took and is closed. It is an
-// error if the settings name servers that it may not dial.
-func (s *Shifts) Run(ctx context.Context) error {
+// Run serves until ctx ends. It returns once every shift has answered what it took and is closed.
+func (s *Shifts) Run(ctx context.Context) {
 	var relieved sync.WaitGroup
 	defer relieved.Wait()
 	var on *shift
@@ -82,9 +82,6 @@ func (s *Shifts) Run(ctx context.Context) error {
 	defer func() { relieve(DrainLimit) }()
 	for ctx.Err() == nil {
 		next, err := s.open(ctx, on)
-		if errors.Is(err, bus.ErrRemoteNATS) || errors.Is(err, bus.ErrUnreadableNATSURL) {
-			return err
-		}
 		if err != nil {
 			s.report(ctx, err)
 			wait(ctx, shiftRetry)
@@ -96,7 +93,6 @@ func (s *Shifts) Run(ctx context.Context) error {
 		on.pass()
 		s.hold(ctx, on)
 	}
-	return nil
 }
 
 // open makes the next shift, which takes requests from its return on. It is an error if the last one could
@@ -139,27 +135,28 @@ func (s *Shifts) openStores(ctx context.Context, on *shift) error {
 	if err := s.follow(ctx, on, on.calls); err != nil {
 		return err
 	}
-	client, err := s.Stores()
+	conn, err := s.Stores()
 	if err != nil {
 		return err
 	}
-	stores, end, err := s.storesOn(ctx, on, client)
+	stores, end, err := s.storesOn(ctx, on, conn)
 	if err != nil {
-		client.Close()
+		conn.Close()
 		return err
 	}
 	on.stores.Store(&shiftStores{
-		engine: roleservice.New(stores, s.Options), client: client, close: func() { end(); client.Close() }, endPasses: func() {},
+		engine: roleservice.New(stores, s.Options), conn: conn, closed: conn.StatusChanged(nats.CLOSED),
+		close: func() { end(); conn.Close() }, endPasses: func() {},
 	})
 	s.reported = ""
 	return nil
 }
 
-func (s *Shifts) storesOn(ctx context.Context, on *shift, client *bus.Client) (roleservice.Stores, func(), error) {
-	if err := s.follow(ctx, on, client.Connection()); err != nil {
+func (s *Shifts) storesOn(ctx context.Context, on *shift, conn *nats.Conn) (roleservice.Stores, func(), error) {
+	if err := s.follow(ctx, on, conn); err != nil {
 		return roleservice.Stores{}, nil, err
 	}
-	return rolestore.Open(ctx, client, s.Options.Signals, s.Options.Logger)
+	return rolestore.Open(ctx, conn, s.Options.Signals, s.Options.Logger)
 }
 
 // follow notes when the hub ends this connection of the shift.
@@ -184,10 +181,10 @@ func (s *Shifts) hold(ctx context.Context, on *shift) {
 		if !on.next.IsZero() {
 			next = time.After(time.Until(on.next))
 		}
-		var changed <-chan struct{}
+		var storesClosed <-chan nats.Status
 		if stores := on.stores.Load(); stores == nil {
 			again = time.After(shiftRetry)
-		} else if changed = stores.client.ConnectionChanged(); on.engine() == nil {
+		} else if storesClosed = stores.closed; on.engine() == nil {
 			s.Options.Logger.WarnContext(ctx, "the connection to the role service's stores ended early")
 			return
 		}
@@ -197,7 +194,7 @@ func (s *Shifts) hold(ctx context.Context, on *shift) {
 		case <-next:
 			return
 		case <-closed:
-		case <-changed:
+		case <-storesClosed:
 		case <-again:
 			if err := s.openStores(ctx, on); err != nil {
 				s.report(ctx, err)
@@ -221,7 +218,7 @@ func (on *shift) engine() *roleservice.Engine {
 	if on == nil {
 		return nil
 	}
-	if stores := on.stores.Load(); stores != nil && stores.client.Connected() {
+	if stores := on.stores.Load(); stores != nil && !stores.conn.IsClosed() {
 		return stores.engine
 	}
 	return nil

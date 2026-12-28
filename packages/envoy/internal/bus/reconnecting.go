@@ -236,9 +236,6 @@ func namedRead[T any](j namedRequests, opts []nats.JSOpt, read func(...nats.JSOp
 	}
 	return namedCall(j, ctx, func() (T, error) {
 		value, _, err := Bounded(ctx, nil, func() (T, error) { return read(opts...) })
-		if closeAnswer(err) {
-			err = clientOwning(j.conn).readConnectionError(err)
-		}
 		return value, err
 	})
 }

@@ -107,24 +107,24 @@ func (r *rig) drop(t *testing.T, bucket, key string) {
 	rolestoretest.Drop(t, r.conn, bucket, key)
 }
 
-func (r *rig) client(t *testing.T, url string) *bus.Client {
+func (r *rig) client(t *testing.T, url string) *nats.Conn {
 	t.Helper()
 	return r.clientAs(t, url, r.service)
 }
 
 // clientAs keeps the limit that a deployed client has for the read of a bucket. With a limit as long as the
 // test, a read that nobody answers would stop the watch of the leases until the test ends.
-func (r *rig) clientAs(t *testing.T, url, seed string) *bus.Client {
+func (r *rig) clientAs(t *testing.T, url, seed string) *nats.Conn {
 	t.Helper()
-	return bustest.Client(t, url, bustest.Answered(t, bus.WithEnvironment(testnats.SeedOnly(seed)))...)
+	return bustest.Client(t, url, bustest.Answered(t, bus.WithEnvironment(testnats.SeedOnly(seed)))...).Connection()
 }
 
-func (r *rig) open(t *testing.T, client *bus.Client) roleservice.Stores {
+func (r *rig) open(t *testing.T, client *nats.Conn) roleservice.Stores {
 	t.Helper()
 	return r.openWith(t, client, nil, slog.New(slog.DiscardHandler))
 }
 
-func (r *rig) openWith(t *testing.T, client *bus.Client, signals *roleservice.Signals, logger *slog.Logger) roleservice.Stores {
+func (r *rig) openWith(t *testing.T, client *nats.Conn, signals *roleservice.Signals, logger *slog.Logger) roleservice.Stores {
 	t.Helper()
 	stores, end, err := rolestore.Open(testwait.Context(t), client, signals, logger)
 	if err != nil {

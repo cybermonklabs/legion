@@ -135,7 +135,7 @@ func TestEachSendIsCountedByTheReasonThatTheServiceDecided(t *testing.T) {
 		{name: "delivered", outcome: "delivered", answer: says(200, listenerwire.PublishResponse{Envelope: storedMessage(), Holder: "ses_holder"})},
 		{name: "stored", outcome: "stored", answer: says(202, listenerwire.PublishResponse{Envelope: storedMessage(), Kept: true})},
 	} {
-		series := fmt.Sprintf("%s{outcome=%q,reason=%q} ", SendsMetric, row.outcome, row.reason)
+		series := seriesOf(row.outcome, row.reason)
 		covered[series] = true
 		t.Run(row.name, func(t *testing.T) {
 			if !row.alone {
@@ -157,7 +157,7 @@ func TestEachSendIsCountedByTheReasonThatTheServiceDecided(t *testing.T) {
 			require.Equal(t, strings.Replace(zeros, series+"0\n", series+"1\n", 1), counted)
 		})
 	}
-	require.Len(t, covered, strings.Count(zeros, SendsMetric+"{"), "one row or more for each reason")
+	require.Len(t, covered, strings.Count(zeros, SendsMetric+"{")-len(engineSends), "one row or more for each reason of a hand-over")
 }
 
 func registryText(count func(*Sends)) string {

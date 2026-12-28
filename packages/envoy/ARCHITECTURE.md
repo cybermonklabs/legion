@@ -22,14 +22,19 @@ The three share one module, which pins their dependency versions, and one image;
 - The role service (`cmd/role-service`) decides who holds each role, keeps a role's messages until its holder confirms them, and tells the sender of each message that ends unread.
   It serves a group of roles once that group's record names it, and until then a listener does: the service passes each send for such a role on.
   Each package has one job, and the arrows go one way: the program knows the engine and its stores, both know the rules, and the rules know the wire contracts alone.
+
   - `rolelease` holds the rules: a claim, a release, a send, who may read and confirm, a wake, a suspended role.
     It gets values and the time, and it returns the next record or a refusal.
+
   - `internal/rolemailbox` keeps the messages of each role, reads them in order, and ends each by a receipt, a refusal or its age.
     It asks the engine who may read and confirm, and what to say of an end, so it knows no lease and no project.
+
   - `internal/roleservice` is the engine: it answers each call and runs a pass each minute, by reading the records, asking the rules and writing the result.
     It declares the stores that it needs, and its `storetest` holds the fakes and the cases that every store passes.
+
   - `internal/rolestore` and `internal/rolemailbox/jsstore` are those stores on NATS.
     Of the engine's packages they alone import the NATS client.
+
   - `internal/roleservice/server` is the program: the endpoints, the two connections, and the hand-over to a listener.
 
   A caller is one that the NATS auth callout proved, and it has one address for a role, whichever side serves it: the interface `server.Sender` decides that for each send.
@@ -333,6 +338,10 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Each act of the role service writes its records in an order that a crash can cut anywhere: the link to a replaced session before the lease, the copy of a message before its outcome, and the notice of an end before the outcome and the delete.
   The next try of the caller, or the next pass, finishes what is missing, so a role message can come twice and never ends in silence.
+
+- Whoever may ask the server something can have its answer stored under a key of the role stores, over the record that stood there.
+  So the leases, the links and the groups keep three values of a key, and a read at the leader writes the last good one again before anybody judges by it; the mailboxes' stream refuses a second message on a subject.
+  The list of held leases comes from a watch, which cannot tell a copied record from the record: it can miss such a role until an act or the holder's next `read` repairs its lease.
 
 - An engine lives on one NATS connection that never connects again by itself, and so does every answer.
   A bucket that was deleted and made again starts its revisions anew, so a write decided on the old one could land in the new one; and an answer that was judged before a project turned private may not go out on a later connection.

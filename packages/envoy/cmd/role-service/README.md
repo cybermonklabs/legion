@@ -101,6 +101,7 @@ The hub ends each connection 10 minutes after its sign-in at the latest (`natsgr
 Once half of the time that the hub leaves is over, the service opens two new connections with an engine of their own, reads the waiting mail once, and takes the requests there.
 The old ones take nothing new, answer what they have begun, and close.
 After a loss, the service opens new ones at once, and tries again every 2 seconds.
+A caller that gets no answer asks again under the same id: on a hub of several servers, one of them can drop a call that is on its way while a connection changes.
 It needs no listener to start, and the two can start in either order.
 
 A connection that the hub never ends, or ends later than that, serves no role: each call hears `unavailable`, each send goes to a listener, and an error in the log says why.

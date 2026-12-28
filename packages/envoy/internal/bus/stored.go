@@ -532,9 +532,6 @@ func (c *Client) request(ctx context.Context, msg *nats.Msg, gated bool) (*nats.
 		}
 		reply, err := c.requestConfirmedOn(ctx, watch, msg, gated)
 		if !sentNothingWhileDown(ctx, err) {
-			if isReadRequest(msg.Subject) {
-				err = c.readConnectionError(err)
-			}
 			return reply, namedHeldOn(ctx, c.lockHeld(ctx), watch.conn, err)
 		}
 	}

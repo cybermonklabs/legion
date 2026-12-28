@@ -7,12 +7,12 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/internal/serviceboot"
@@ -27,7 +27,7 @@ import (
 const DrainLimit = native.RolePassWait + 2*time.Second
 
 // Run serves until ctx ends, and then drains. The NATS connections are made in the background and
-// again after each loss, so Run ends early only where a setting or the HTTP address does not serve.
+// again after each loss, so Run ends early only where the HTTP address does not serve.
 func Run(ctx context.Context, values Values, logger *slog.Logger) error {
 	listener, err := net.Listen("tcp", values.Listen)
 	if err != nil {
@@ -38,15 +38,23 @@ func Run(ctx context.Context, values Values, logger *slog.Logger) error {
 		Trusted: values.Trusted, Left: loginLeft, Options: roleservice.Options{Charge: chargeOf(values.Limit)},
 		Calls: func() (*nats.Conn, error) {
 			option, _ := natscred.RoleService(values.credential)
-			return bus.Dial("envoy-role-service", values.NATSURLs, values.lookup, bus.WithCredential(option, nil), bus.WithInboxPrefix(natsgrant.RoleServiceInbox),
-				bus.WithoutReconnect(), bus.WithOneConnectTry(), bus.WithSilentCutDetection(), bus.WithLogger(logger))
+			return connect("envoy-role-service", values.NATSURLs, option, natsgrant.RoleServiceInbox, logger)
 		},
-		Stores: func() (*bus.Client, error) {
+		Stores: func() (*nats.Conn, error) {
 			option, _ := natscred.RoleStorage(values.credential)
-			return bus.Connect(values.NATSURLs, bus.WithName("envoy-role-service-stores"), bus.WithEnvironment(values.lookup), bus.WithCredential(option, nil),
-				bus.WithInboxPrefix(natsgrant.RoleStorageInbox), bus.WithoutReconnect(), bus.WithOneConnectTry(), bus.WithSilentCutDetection(), bus.WithLogger(logger))
+			return connect("envoy-role-service-stores", values.NATSURLs, option, natsgrant.RoleStorageInbox, logger)
 		},
 	}, logger)
+}
+
+// connect makes a connection that is lost for good once it is lost. One that was cut without a word counts
+// as lost after three seconds.
+func connect(name string, urls []string, credential nats.Option, inbox string, logger *slog.Logger) (*nats.Conn, error) {
+	return nats.Connect(strings.Join(urls, ","), nats.Name(name), credential, nats.CustomInboxPrefix(inbox), nats.NoReconnect(),
+		nats.Timeout(5*time.Second), nats.PingInterval(time.Second), nats.MaxPingsOutstanding(2),
+		nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) {
+			logger.Error("NATS reports an error on a connection", "connection", name, "error", err)
+		}))
 }
 
 func runOn(ctx context.Context, listener net.Listener, shifts *Shifts, logger *slog.Logger) error {
@@ -55,10 +63,10 @@ func runOn(ctx context.Context, listener net.Listener, shifts *Shifts, logger *s
 	shifts.Options.Now, shifts.Options.Logger, shifts.Options.Signals = time.Now, logger, roleservice.NewSignals(registry)
 	working, endWork := context.WithCancel(context.WithoutCancel(ctx))
 	defer endWork()
-	ended := make(chan error, 1)
+	ended := make(chan struct{})
 	go func() {
 		defer close(ended)
-		ended <- shifts.Run(working)
+		shifts.Run(working)
 	}()
 	var stopping atomic.Bool
 	server := &http.Server{ReadHeaderTimeout: 5 * time.Second, Handler: routes(registry, func() string {
@@ -79,8 +87,6 @@ func runOn(ctx context.Context, listener net.Listener, shifts *Shifts, logger *s
 	select {
 	case <-ctx.Done():
 	case served = <-failed:
-		cancel()
-	case served = <-ended:
 		cancel()
 	}
 	stopped := serviceboot.Run(ctx, DrainLimit, func(ctx context.Context) error {

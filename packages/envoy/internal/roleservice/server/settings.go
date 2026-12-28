@@ -58,16 +58,11 @@ func (s TrustedScopes) scopeOf(caller native.RoleServiceCaller) *native.Canonica
 
 // Values is what the settings say.
 type Values struct {
-	NATSURLs    []string
-	Listen      string
-	Trusted     TrustedScopes
-	Limit       ratelimit.Limit
-	credential  natscred.TokenReader
-	allowRemote string
-}
-
-func (v Values) lookup(name string) (string, bool) {
-	return v.allowRemote, name == remoteSetting && v.allowRemote != ""
+	NATSURLs   []string
+	Listen     string
+	Trusted    TrustedScopes
+	Limit      ratelimit.Limit
+	credential natscred.TokenReader
 }
 
 // ReadSettings reads the settings from environ, in the form of os.Environ.
@@ -77,7 +72,7 @@ func ReadSettings(environ []string) (Values, error) {
 		name, value, _ := strings.Cut(entry, "=")
 		set[name] = value
 	}
-	values := Values{Listen: defaultListen, allowRemote: set[remoteSetting]}
+	values := Values{Listen: defaultListen}
 	urls, position, reason := natsurl.Check(strings.Split(set[urlsSetting], ","))
 	switch {
 	case reason != "":
@@ -86,6 +81,9 @@ func ReadSettings(environ []string) (Values, error) {
 		return Values{}, fmt.Errorf("%s is required", urlsSetting)
 	case slices.ContainsFunc(urls, func(url string) bool { return strings.Contains(url, "@") }):
 		return Values{}, fmt.Errorf("%s holds a credential: the service connects as its own identity alone", urlsSetting)
+	}
+	if remote := slices.IndexFunc(urls, func(url string) bool { return !natsurl.LocalNATSURL(url) }); remote >= 0 && set[remoteSetting] != "1" {
+		return Values{}, fmt.Errorf("%s entry %d is on another machine, which wants %s=1", urlsSetting, remote+1, remoteSetting)
 	}
 	values.NATSURLs = urls
 	file, audience := strings.TrimSpace(set[natscred.ServiceTokenFileEnvVar]), strings.TrimSpace(set[natscred.ServiceGoogleAudienceEnvVar])

@@ -29,7 +29,7 @@ func TestAHolderClaimsAgainAfterItsLeaseWasLost(t *testing.T) {
 			config := &nats.KeyValueConfig{Bucket: bus.RoleLeasesBucket, Replicas: 3, Storage: nats.FileStorage}
 			leases := func() roleservice.Bucket {
 				cluster.CreateKeyValue(t, client.Connection(), config)
-				bucket, err := rolestore.OpenBucket(ctx, client, config.Bucket)
+				bucket, err := rolestore.OpenBucket(ctx, client.Connection(), config.Bucket)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -103,7 +103,7 @@ func TestAHolderClaimsAgainAfterItsLeaseWasLost(t *testing.T) {
 func noteGap(t *testing.T, client *bus.Client, bucket string, role rolelease.Role) {
 	t.Helper()
 	ctx := testwait.Context(t)
-	store, err := rolestore.OpenBucket(ctx, client, bucket)
+	store, err := rolestore.OpenBucket(ctx, client.Connection(), bucket)
 	if err != nil {
 		t.Fatal(err)
 	}

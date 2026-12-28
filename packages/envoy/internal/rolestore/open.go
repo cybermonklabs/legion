@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -14,22 +15,21 @@ import (
 	"github.com/sjawhar/envoy/rolelease"
 )
 
-// Open opens every store of the role service over the connection that client has now, and starts to
-// follow the leases until the returned function is called. Client must not reconnect: a write under an old
-// revision could then land in a store that was made again.
+// Open opens every store of the role service over a connection, and starts to follow the leases until the
+// returned function is called. The connection must never connect again: a write under an old revision could
+// then land in a store that was made again.
 //
 // It makes no store. It is an error if one is missing, if one would drop a message or an outcome before
 // its time, or if one could not put back a value that was spoiled.
-func Open(ctx context.Context, client *bus.Client, signals *roleservice.Signals, logger *slog.Logger) (roleservice.Stores, func(), error) {
-	stores, end, err := open(ctx, client, signals, logger)
+func Open(ctx context.Context, conn *nats.Conn, signals *roleservice.Signals, logger *slog.Logger) (roleservice.Stores, func(), error) {
+	stores, end, err := open(ctx, conn, signals, logger)
 	if err != nil {
 		return roleservice.Stores{}, nil, fmt.Errorf("open the stores of the role service: %w", err)
 	}
 	return stores, end, nil
 }
 
-func open(ctx context.Context, client *bus.Client, signals *roleservice.Signals, logger *slog.Logger) (roleservice.Stores, func(), error) {
-	conn := client.Connection()
+func open(ctx context.Context, conn *nats.Conn, signals *roleservice.Signals, logger *slog.Logger) (roleservice.Stores, func(), error) {
 	js, err := jetstream.New(conn)
 	if err != nil {
 		return roleservice.Stores{}, nil, err

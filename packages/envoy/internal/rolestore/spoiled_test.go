@@ -32,7 +32,7 @@ var answers = map[string]struct{ subject, request string }{
 	"a copied record":    {"$JS.API.DIRECT.GET." + outcomesStream, `{"last_by_subj":"$KV.` + bus.RoleOutcomesBucket + `.copied"}`},
 }
 
-func spoiledValues(t *testing.T, r *rig, client *bus.Client) {
+func spoiledValues(t *testing.T, r *rig, client *nats.Conn) {
 	r.empty(t, outcomesStream)
 	r.put(t, bus.RoleOutcomesBucket, "copied", storetest.Record("copied"))
 	r.cluster.AwaitStreamStored(t, "$G", outcomesStream, 3, r.last(t, outcomesStream))
@@ -47,7 +47,7 @@ func spoiledValues(t *testing.T, r *rig, client *bus.Client) {
 	t.Run("a reader without the right to write", func(t *testing.T) { readerWritesNothing(t, r) })
 }
 
-func lastGoodStandsAgain(t *testing.T, r *rig, client *bus.Client) {
+func lastGoodStandsAgain(t *testing.T, r *rig, client *nats.Conn) {
 	older := storetest.Record("older")
 	// A record of another release, in a form that this one would not write.
 	foreign := []byte(`{ "v": 2, "held": "otherwise" }`)
@@ -88,7 +88,7 @@ func lastGoodStandsAgain(t *testing.T, r *rig, client *bus.Client) {
 	r.serve(t, roleservice.Groups{Small: roleservice.Group{Side: roleservice.SideService}, Rest: roleservice.Group{Side: roleservice.SideService}})
 }
 
-func roleKeepsItsHolder(t *testing.T, r *rig, client *bus.Client) {
+func roleKeepsItsHolder(t *testing.T, r *rig, client *nats.Conn) {
 	for answer := range answers {
 		t.Run("under "+answer, func(t *testing.T) {
 			r.empty(t, leasesStream, linksStream)
@@ -130,7 +130,7 @@ func roleKeepsItsHolder(t *testing.T, r *rig, client *bus.Client) {
 
 // The second claim has read the spoiled lease and puts the last good one back when the first claim, which
 // began later, has done both already.
-func oneOfTwoClaimsWins(t *testing.T, r *rig, client *bus.Client) {
+func oneOfTwoClaimsWins(t *testing.T, r *rig, client *nats.Conn) {
 	r.empty(t, leasesStream, linksStream)
 	fast := engineOn(r.open(t, client))
 	before := fast.Claim(t.Context(), agent("ses_1"), claim)
@@ -157,7 +157,7 @@ func oneOfTwoClaimsWins(t *testing.T, r *rig, client *bus.Client) {
 	}
 }
 
-func deletionStands(t *testing.T, r *rig, client *bus.Client) {
+func deletionStands(t *testing.T, r *rig, client *nats.Conn) {
 	bucket := r.bucket(t, client, bus.RoleLeasesBucket)
 	bucket.MarkerLife = time.Second
 	subject := "$KV." + bus.RoleLeasesBucket + "." + role
@@ -192,7 +192,7 @@ func deletionStands(t *testing.T, r *rig, client *bus.Client) {
 	}
 }
 
-func nothingIsWritten(t *testing.T, r *rig, client *bus.Client) {
+func nothingIsWritten(t *testing.T, r *rig, client *nats.Conn) {
 	const unreadable = "envoy_role_service_unreadable_records_total"
 	spoiled := func(t *testing.T) { r.spoil(t, leasesStream, role, "an error") }
 	for name, c := range map[string]struct {
@@ -228,7 +228,7 @@ func nothingIsWritten(t *testing.T, r *rig, client *bus.Client) {
 	}
 }
 
-func copyHasTheLastGood(t *testing.T, r *rig, client *bus.Client) {
+func copyHasTheLastGood(t *testing.T, r *rig, client *nats.Conn) {
 	const operators = "hold.barrier"
 	r.empty(t, leasesStream)
 	want := map[string]string{"ACME.reviewer": string(storetest.Record("one")), "ACME.architect": string(storetest.Record("two")), operators: "raised"}
@@ -259,7 +259,7 @@ func readerWritesNothing(t *testing.T, r *rig) {
 	r.spoil(t, groupsStream, bus.RoleGroupSmall, "an error")
 	last := r.last(t, groupsStream)
 
-	conn := r.clientAs(t, r.cluster.URL(), r.reader).Connection()
+	conn := r.clientAs(t, r.cluster.URL(), r.reader)
 	js, err := bus.JetStreamOn(conn)
 	if err != nil {
 		t.Fatal(err)
@@ -300,7 +300,7 @@ func (r *rig) spoil(t *testing.T, stream, key, answer string) {
 	})
 }
 
-func (r *rig) bucket(t *testing.T, client *bus.Client, name string) *rolestore.Bucket {
+func (r *rig) bucket(t *testing.T, client *nats.Conn, name string) *rolestore.Bucket {
 	t.Helper()
 	bucket, err := rolestore.OpenBucket(testwait.Context(t), client, name)
 	if err != nil {

@@ -286,19 +286,16 @@ func TestTheServiceAnswersASendThatRunsWhenItIsStopped(t *testing.T) {
 func TestSettings(t *testing.T) {
 	t.Parallel()
 	const scope = `{"scope":"named","read_only":false,"approve_only":false,"projects":["INFRA"],"binding_generation":0}`
-	urls, token := "NATS_URLS=nats://a:4222, nats://b:4222", "NATS_SERVICE_TOKEN_FILE=/run/token"
+	urls, token := "NATS_URLS=nats://127.0.0.1:4222, nats://localhost:4223", "NATS_SERVICE_TOKEN_FILE=/run/token"
 	trusted := func(rows string) []string { return []string{urls, token, "ENVOY_ROLE_TRUSTED_SCOPES=" + rows} }
 	values, err := ReadSettings(append(trusted(`[{"kind":"daemon","identity":"infra","scope":`+scope+`}]`), "ENVOY_ALLOW_REMOTE_NATS=1", "PATH=/bin"))
 	require.NoError(t, err)
-	require.Equal(t, []string{"nats://a:4222", "nats://b:4222"}, values.NATSURLs)
+	require.Equal(t, []string{"nats://127.0.0.1:4222", "nats://localhost:4223"}, values.NATSURLs)
 	require.Equal(t, ":9040", values.Listen)
 	require.Equal(t, behind("daemon:infra", named("INFRA")), *values.Trusted.scopeOf(native.RoleServiceCaller{Kind: native.RoleCallerDaemon, Identity: "infra"}))
 	require.Nil(t, values.Trusted.scopeOf(native.RoleServiceCaller{Kind: native.RoleCallerDispatch, Identity: "infra"}))
-	remote, set := values.lookup("ENVOY_ALLOW_REMOTE_NATS")
-	require.True(t, set)
-	require.Equal(t, "1", remote)
-	_, set = values.lookup("NATS_NKEY_SEED")
-	require.False(t, set)
+	_, err = ReadSettings([]string{"NATS_URLS=nats://a:4222", token, "ENVOY_ALLOW_REMOTE_NATS=1"})
+	require.NoError(t, err)
 	require.Zero(t, values.Limit, "no setting is no limit")
 	_, err = ReadSettings([]string{urls, "NATS_SERVICE_GOOGLE_AUDIENCE=envoy-nats", "ENVOY_ROLE_LISTEN_ADDR=127.0.0.1:1"})
 	require.NoError(t, err)
@@ -330,6 +327,7 @@ func TestSettings(t *testing.T) {
 		{"no servers", "NATS_URLS", []string{token}},
 		{"blank servers", "NATS_URLS", []string{"NATS_URLS= , ", token}},
 		{"credential in a server", "NATS_URLS", []string{"NATS_URLS=nats://user:secret@a:4222", token}},
+		{"server on another machine", "entry 2 is on another machine, which wants ENVOY_ALLOW_REMOTE_NATS=1", []string{"NATS_URLS=nats://localhost:4222,nats://a:4222", token}},
 		{"no credential", "NATS_SERVICE_TOKEN_FILE", []string{urls}},
 		{"two credentials", "NATS_SERVICE_GOOGLE_AUDIENCE", []string{urls, token, "NATS_SERVICE_GOOGLE_AUDIENCE=envoy-nats"}},
 		{"address with no port", "ENVOY_ROLE_LISTEN_ADDR", []string{urls, token, "ENVOY_ROLE_LISTEN_ADDR=localhost"}},

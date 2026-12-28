@@ -79,9 +79,7 @@ func (c *Client) onClosed(nc *nats.Conn, written <-chan struct{}) {
 		c.closedHook()
 	}
 	c.connectionChanged()
-	if !c.endsWithItsConnection() {
-		c.runEventWork(c.recover)
-	}
+	c.runEventWork(c.recover)
 	c.closeHandled(nc, written)
 }
 

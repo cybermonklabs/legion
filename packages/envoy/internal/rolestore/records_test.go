@@ -77,7 +77,7 @@ func groupRecords(t *testing.T, r *rig, records roleservice.GroupRecords) {
 	}
 }
 
-func projectsWithoutAWholeList(t *testing.T, r *rig, client *bus.Client) {
+func projectsWithoutAWholeList(t *testing.T, r *rig, client *nats.Conn) {
 	for name, set := range map[string]func(t *testing.T){
 		"Dispatch never wrote a list": func(*testing.T) {},
 		"the marker was deleted":      func(t *testing.T) { r.drop(t, bus.PrivateProjectsBucket, bus.PrivateProjectsSyncedKey) },
@@ -203,7 +203,7 @@ func noticeWithoutItsStream(t *testing.T, r *rig, notices roleservice.Notices) {
 	rolestoretest.Make(t, r.cluster, r.conn, rolestoretest.Configs()[bus.Stream])
 }
 
-func openRefuses(t *testing.T, r *rig, client *bus.Client) {
+func openRefuses(t *testing.T, r *rig, client *nats.Conn) {
 	refused := func(t *testing.T, stream, why string) {
 		t.Helper()
 		_, _, err := rolestore.Open(testwait.Context(t), client, nil, slog.New(slog.DiscardHandler))
@@ -248,7 +248,7 @@ func openRefuses(t *testing.T, r *rig, client *bus.Client) {
 		})
 	}
 	stores := r.open(t, client)
-	if want := int(client.Connection().MaxPayload()); stores.MaxAnswer != want {
+	if want := int(client.MaxPayload()); stores.MaxAnswer != want {
 		t.Errorf("an answer may have %d bytes, and the connection takes %d", stores.MaxAnswer, want)
 	}
 }

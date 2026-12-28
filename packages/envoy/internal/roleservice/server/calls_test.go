@@ -17,8 +17,6 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/ratelimit"
@@ -35,7 +33,7 @@ func noStores(conn *nats.Conn) *Shifts {
 	return &Shifts{
 		Calls:  func() (*nats.Conn, error) { return conn, nil },
 		Left:   leaves(time.Hour),
-		Stores: func() (*bus.Client, error) { return nil, errors.New("no stores in this test") },
+		Stores: func() (*nats.Conn, error) { return nil, errors.New("no stores in this test") },
 	}
 }
 
@@ -46,17 +44,19 @@ func leaves(left time.Duration) func(context.Context, *nats.Conn) (time.Duration
 
 // service is the whole program with stores on a real server, which gives no connection an end.
 type service struct {
+	// url is one server for the calls and their answers. A server drops a call that another one routes to it
+	// for a subscriber that has just gone, so over two of them a call can get no answer at a change.
 	url   string
 	admin *nats.Conn
 	base  string
 	logs  *logtest.Buffer
-	dials chan *bus.Client
+	dials chan *nats.Conn
 }
 
 func startService(t *testing.T, trusted TrustedScopes, left func(context.Context, *nats.Conn) (time.Duration, error)) *service {
 	t.Helper()
 	cluster := testnats.StartCluster(t, 3)
-	s := &service{url: cluster.URL(), logs: &logtest.Buffer{}, dials: make(chan *bus.Client, 64)}
+	s := &service{url: cluster.Servers[0].URL(), logs: &logtest.Buffer{}, dials: make(chan *nats.Conn, 64)}
 	s.admin = testnats.Connect(t, s.url)
 	rolestoretest.Provision(t, cluster, s.admin)
 	rolestoretest.Private(t, s.admin)
@@ -69,12 +69,12 @@ func startService(t *testing.T, trusted TrustedScopes, left func(context.Context
 	shifts := &Shifts{
 		Trusted: trusted, Left: left,
 		Calls: func() (*nats.Conn, error) { return nats.Connect(s.url, nats.NoReconnect()) },
-		Stores: func() (*bus.Client, error) {
-			client, err := bus.Connect(cluster.URLs(), append(bustest.Answered(t), bus.WithoutReconnect(), bus.WithOneConnectTry())...)
+		Stores: func() (*nats.Conn, error) {
+			conn, err := nats.Connect(cluster.URL(), nats.NoReconnect())
 			if err == nil {
-				s.dials <- client
+				s.dials <- conn
 			}
-			return client, err
+			return conn, err
 		},
 	}
 	go func() {
@@ -262,7 +262,7 @@ func TestTheProgramGoesOnWithNewStores(t *testing.T) {
 	s := startService(t, nil, leaves(time.Hour))
 	epoch := s.holds(t, "ses_holder")
 	first := testwait.Receive(t, "the first connection", s.dials)
-	first.Connection().Close()
+	first.Close()
 	testwait.Receive(t, "the next connection", s.dials)
 	require.Equal(t, epoch, s.holds(t, "ses_holder"), "the same session keeps its epoch")
 }
@@ -291,7 +291,7 @@ func TestNoCallIsLostWhileOneShiftFollowsAnother(t *testing.T) {
 	for range 3 {
 		testwait.Receive(t, "the next connection to the stores", s.dials)
 	}
-	testwait.Until(t, "the end of the first shift", func() (bool, bool) { ended := !first.Connected(); return ended, ended })
+	testwait.Eventually(t, "the end of the first shift", first.IsClosed)
 	over.Store(true)
 	callers.Wait()
 	require.NotContains(t, calls, 0, "a caller made no call")

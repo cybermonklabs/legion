@@ -40,10 +40,10 @@ type Bucket struct {
 	logger  *slog.Logger
 }
 
-// OpenBucket opens a bucket that exists, over the connection that client has now. It makes none, and
+// OpenBucket opens a bucket that exists, over this connection. It makes none, and
 // counts no signal.
-func OpenBucket(ctx context.Context, client *bus.Client, bucket string) (*Bucket, error) {
-	return openBucket(ctx, client.Connection(), bucket, nil, slog.Default())
+func OpenBucket(ctx context.Context, conn *nats.Conn, bucket string) (*Bucket, error) {
+	return openBucket(ctx, conn, bucket, nil, slog.Default())
 }
 
 func openBucket(ctx context.Context, conn *nats.Conn, bucket string, signals *roleservice.Signals, logger *slog.Logger) (*Bucket, error) {

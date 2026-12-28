@@ -75,12 +75,12 @@ go_test(
     go_test_part(
         name = name,
         size = "small",
+        of = "rolestore_test",
         args = [
             "-test.run",
             anchored([test]),
         ],
         deadline = 60,
-        of = "rolestore_test",
         shared = True,
     )
     for name, test in _PARTS.items()

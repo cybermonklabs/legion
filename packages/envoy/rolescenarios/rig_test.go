@@ -64,7 +64,7 @@ func (r *rig) replica(change ...func(roleservice.Stores) roleservice.Stores) *re
 	r.t.Helper()
 	p := &replica{client: bustest.Client(r.t, r.cluster.URL(), bustest.AnsweredOnTheWallClock(r.t)...)}
 	signals := roleservice.NewSignals(metrics.New())
-	stores, end, err := rolestore.Open(testwait.Context(r.t), p.client, signals, slog.New(slog.DiscardHandler))
+	stores, end, err := rolestore.Open(testwait.Context(r.t), p.client.Connection(), signals, slog.New(slog.DiscardHandler))
 	if err != nil {
 		r.t.Fatal(err)
 	}

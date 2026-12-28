@@ -237,10 +237,9 @@ func leaderGet(owner *Client, ctx context.Context, wait time.Duration, stream st
 		ctx, cancel = clock.WithShownTimeout(owner.ownClock(), ctx, wait)
 		defer cancel()
 	}
-	message, err := refusedByContext(owner, ctx, func() []string { return []string{jsAPI("STREAM.MSG.GET", stream)} }, func(ctx context.Context) (*nats.RawStreamMsg, error) {
+	return refusedByContext(owner, ctx, func() []string { return []string{jsAPI("STREAM.MSG.GET", stream)} }, func(ctx context.Context) (*nats.RawStreamMsg, error) {
 		return get(nats.Context(ctx))
 	})
-	return message, owner.readConnectionError(err)
 }
 
 func (kv KeyValue) entryOf(key string, message *nats.RawStreamMsg) leaderEntry {

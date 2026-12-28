@@ -5,7 +5,11 @@ go_library(
     srcs = ["rolenotice.go"],
     importpath = "github.com/sjawhar/envoy/internal/rolenotice",
     visibility = ["//packages/envoy:__subpackages__"],
-    deps = ["//packages/envoy/internal/contracts"],
+    deps = [
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/id",
+        "//packages/envoy/listenerwire",
+    ],
 )
 
 go_test(

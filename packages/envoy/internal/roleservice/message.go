@@ -1,8 +1,6 @@
 package roleservice
 
 import (
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,7 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/frameprojects"
-	"github.com/sjawhar/envoy/internal/rolenotice"
+	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/rolelease"
 )
 
@@ -54,7 +52,7 @@ func (e *Engine) message(by rolelease.Caller, role rolelease.Role, ask SendReque
 	projects, placed := projectsOf(ask.Origin, body)
 	m.record, err = rolelease.NewCopy(rolelease.Message{
 		To: role, From: from, ID: ask.ID, Origin: ask.Origin, Mentions: rolelease.Mentions{Projects: projects, Placed: placed},
-		NoticeID: randomID(), NoticeEventID: randomID(), DaemonLane: lane,
+		NoticeID: id.New(), NoticeEventID: id.New(), DaemonLane: lane,
 	})
 	if err != nil {
 		return message{}, fmt.Errorf("%w: %w", ErrInvalidSend, err)
@@ -74,7 +72,7 @@ func (e *Engine) text(by rolelease.Caller, copyID string, stated []byte) (contra
 	if by.Kind == rolelease.CallerDispatch {
 		return item, stated, item.Validate()
 	}
-	eventID := rolenotice.KeyedEventID(copyID)
+	eventID := id.Keyed(copyID)
 	if by.Kind == rolelease.CallerSession {
 		if _, publisher := contracts.PublisherOf(item.Source); publisher {
 			return item, nil, fmt.Errorf("a session cannot be the source %s", item.Source)
@@ -113,10 +111,4 @@ func (e *Engine) sessionText(session string, stated contracts.Envelope) contract
 func projectsOf(origin string, text []byte) (projects []string, placed bool) {
 	named, err := frameprojects.Read(text).Projects()
 	return append(named, contracts.SubjectProjects(origin)...), err == nil
-}
-
-func randomID() string {
-	id := make([]byte, 16)
-	_, _ = rand.Read(id)
-	return hex.EncodeToString(id)
 }

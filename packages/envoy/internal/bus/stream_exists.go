@@ -81,7 +81,7 @@ func (c *Client) streamReadWatch(ctx context.Context, conn *nats.Conn, js nats.J
 		case err := <-answered:
 			return c.streamReadAnswer(ctx, conn, reports, err, true)
 		default:
-			return c.readConnectionError(jetStreamCallLost(c, nil))
+			return jetStreamCallLost(c, nil)
 		}
 	case <-ctx.Done():
 		return ctx.Err()
@@ -100,7 +100,7 @@ func (c *Client) streamReadAnswer(ctx context.Context, conn *nats.Conn, reports 
 		}
 	}
 	if reported || conn.IsClosed() {
-		return c.readConnectionError(jetStreamCallLost(c, err))
+		return jetStreamCallLost(c, err)
 	}
 	return err
 }
