@@ -84,6 +84,8 @@ const openingPullRequest = z.object({
   repository: key,
   number: z.number().int().positive(),
   merge_commit: z.string().optional(),
+  pull_id: z.number().int().positive().optional(),
+  repository_id: z.number().int().positive().optional(),
 } satisfies Record<keyof ResultPullRequest, z.ZodType>);
 
 // Dispatch answers these facts in the same issue snapshot as the generated plan and attempt records.
@@ -128,7 +130,10 @@ const facts = /* @__PURE__ */ lazySchema("workflowSnapshotFacts", () =>
   })
 );
 
-export const WorkflowSnapshotFactsSchema = /* @__PURE__ */ lazySchema("workflowSnapshotFactsLoose", () => facts.loose());
+export const WorkflowSnapshotFactsSchema = /* @__PURE__ */ lazySchema(
+  "workflowSnapshotFactsLoose",
+  () => facts.loose()
+);
 
 type Facts = z.output<typeof facts>;
 type PlanFacts = NonNullable<Facts["plan"]>;
