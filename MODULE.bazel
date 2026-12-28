@@ -588,6 +588,14 @@ dispatch_release_sources.release(
     pin = "ROLLBACK_FLOOR_COMMIT",
 )
 dispatch_release_sources.release(
+    name = "dispatch_before_comment_body_release_source",
+    pin = "BEFORE_COMMENT_BODY_COMMIT",
+)
+dispatch_release_sources.release(
+    name = "dispatch_before_kept_edits_release_source",
+    pin = "BEFORE_KEPT_EDITS_COMMIT",
+)
+dispatch_release_sources.release(
     name = "dispatch_issue_create_source",
     commit = "8d2eb38266121b187acf5710b430b5fb2e18a838",
 )
@@ -603,6 +611,8 @@ dispatch_release_sources.release(
 use_repo(
     dispatch_release_sources,
     "dispatch_base_release_source",
+    "dispatch_before_comment_body_release_source",
+    "dispatch_before_kept_edits_release_source",
     "dispatch_composed_source",
     "dispatch_first_rollout_release_source",
     "dispatch_include_parent_release_source",

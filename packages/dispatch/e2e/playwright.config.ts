@@ -66,6 +66,12 @@ const webkitPhoneRows = [
 ];
 const signInSpecs = /\/signin\.multiprocess\.e2e\.ts$/;
 const twoBuildsSpecs = /\/two-builds\.multiprocess\.e2e\.ts$/;
+const crossBuildRowsRequiringPreviousRelease = new RegExp(
+  "(?:^|[ /])cross-build\\.multiprocess\\.e2e\\.ts (?:a rollback:|a tab of a retired build|" +
+    "a comment edit \\([a-e]\\):|saved edits \\(|residual R-[12]:|" +
+    "safe delete: (?:earlier page keeps its rows:|three texts|" +
+    "flag and capability: (?:returning tab|deleted on return|count 0):))"
+);
 const namesBuildB = binaryB !== undefined || Boolean(process.env.DISPATCH_E2E_WEB_DIST_B);
 const twoProcessWitnessSpecs = /\/concurrent-witness\.multiprocess\.e2e\.ts$/;
 const namesTwoProcessWitness = process.env.DISPATCH_E2E_TWO_PROCESS_WITNESS === "1";
@@ -128,6 +134,7 @@ const multiprocessProjects = [
             ...(namesBuildB ? [] : [twoBuildsSpecs]),
             ...(namesTwoProcessWitness ? [] : [twoProcessWitnessSpecs]),
           ],
+    grepInvert: binaryB === undefined ? crossBuildRowsRequiringPreviousRelease : undefined,
     use: { ...devices["Desktop Chrome"] },
     retries: 0,
   },
