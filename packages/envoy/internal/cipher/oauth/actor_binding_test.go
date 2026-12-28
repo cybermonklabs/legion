@@ -132,10 +132,10 @@ func TestPilotPaneRowTradesNothing(t *testing.T) {
 		name, machine, session string
 		trades                 bool
 	}{
-		{"ordinary registrar", daemon, "daemon-pane", true},
-		{"pilot", google.Principal(signInMachine), "pilot-pane", false},
-		{"ordinary registrar under the pilot's session", daemon, pilotSession, false},
 		{"ordinary registrar under another machine's fixed session", daemon, fixedSession, false},
+		{"ordinary registrar under the pilot's session", daemon, pilotSession, false},
+		{"pilot", google.Principal(signInMachine), "pilot-pane", false},
+		{"ordinary registrar", daemon, "daemon-pane", true},
 	} {
 		key := newKey(t)
 		if _, err := f.store.RegisterPaneSession(t.Context(), oauthstore.PaneRegistrant{Machine: row.machine, Person: person}, row.session, thumbprint(t, key), 1); err != nil {
