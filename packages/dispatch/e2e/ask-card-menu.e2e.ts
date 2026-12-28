@@ -112,6 +112,11 @@ async function menuOn(page: Page, surface: Surface): Promise<void> {
     await expect(hand.frame).toContainText("High");
   } else if (ISSUE_PAGE_SURFACES.includes(surface)) {
     await expect(card.getByText("High", { exact: true })).toHaveCount(1);
+  } else if (surface === "margin") {
+    const high = card.getByText("High", { exact: true });
+    await expect(high).toHaveCount(1);
+    await expect(high).toBeVisible();
+    await expect(card).toHaveAttribute("aria-label", "Urgency: High");
   } else {
     await expect(card.getByText("High", { exact: true })).toHaveCount(0);
     await expect(card).toHaveAttribute("aria-label", "Urgency: High");
@@ -239,7 +244,7 @@ async function paneSeed(
 }
 
 // SLOW(>=2s): a page, and nine keys each read on the options.
-test("in the Inbox 1 to 8 pick each option of a question with eight, and 9 picks none", async ({
+test("in the Inbox 1 to 8 pick each option of a question with eight, and 9 picks Other", async ({
   browser,
 }) => {
   const labels = ["One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight"];
@@ -256,8 +261,8 @@ test("in the Inbox 1 to 8 pick each option of a question with eight, and 9 picks
     }
     await hand.grab();
     await page.keyboard.press("9");
-    await expect(options.nth(labels.length - 1)).toBeChecked();
-    await expect(hand.card.locator("[data-ask-option]:checked")).toHaveCount(1);
+    await expect(hand.card.getByRole("radio", { exact: true, name: "Other" })).toBeChecked();
+    await expect(hand.card.locator("[data-ask-option]:checked")).toHaveCount(0);
   } finally {
     await alice.close();
   }
