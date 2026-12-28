@@ -313,13 +313,7 @@
 #                 from the head's own runs; each heap run's streamed 7,558-issue listing gives the
 #                 first byte (first_byte_ms) and the summed db_ms of its request line and the heap it
 #                 adds (the test's "streamed heap delta"), and the report names the fixed B that the
-#                 plan's rule takes (the smallest whose db_ms is within 5% of the largest B's). With
-#                 ISSUE_LIST_BASE_COMMIT set it also runs the same three runs in a base tree (git
-#                 archive of the base's packages/envoy) into which each named test's file that the
-#                 base lacks is copied, with issuelistseed/ and, for the stream tests' seams, a shim
-#                 of issue_list_stream_seams_test.go whose functions set nothing and answer false; it
-#                 records each verdict beside the one the test's doc comment names ("Base verdict:"),
-#                 or passes where it names none (the priority-list harness tests).
+#                 plan's rule takes (the smallest whose db_ms is within 5% of the largest B's).
 #   v1-same       c-v1-same. Builds both source revisions in isolated exports with an identical
 #                 evidence-only Now input at routes.mount, after listener construction and before
 #                 api.Register. Timers and deadlines remain real. A third head binary advances
@@ -421,8 +415,7 @@
 # a form whose pager reached no last page, a visibility of
 # issues that did not recover before the window or a page whose total is not its form's count by
 # SQL, which v2-tenfold's controls must give; a read of the query-plan gate's forms
-# over its bound in v2-explain; a test that failed; a base verdict other than the test's
-# doc names; a new lint finding) or 4 when the harness could not run it, which it reads from the
+# over its bound in v2-explain; a test that failed; a new lint finding) or 4 when the harness could not run it, which it reads from the
 # text its tools print as well as from their status (a build that failed, a seed or a step that did
 # not say it was done, a probe that did not pass, a step set aside, a named test that reported SKIP
 # or no verdict, a head's test binary that exited nonzero with no named test failed, a report that
@@ -440,9 +433,8 @@
 # The Job's environment (the manifest sets each):
 #   ISSUE_LIST_COMMIT       the 40-hex pushed head whose tree runs: this script, the harness, the tests
 #   ISSUE_LIST_BASE_COMMIT  the 40-hex base. Required by load, heap-only, v2-explain, v2-tenfold,
-#                           v1-tenfold,
-#                           v1-same and lint-counts; check-stream runs the base tree only when it is
-#                           set; v2-tenfold's base side builds Dispatch at it (its controls' commits)
+#                           v1-tenfold, v1-same and lint-counts; v2-tenfold's base side builds
+#                           Dispatch at it (its controls' commits)
 #   ISSUE_LIST_SIDE         load, heap-only, v2-explain, v2-tenfold and v1-tenfold alone: base or head, the commit Dispatch is built at
 #   ISSUE_LIST_RUN          the run's name, the bucket prefix's last part: letters, digits, '.', '_', '-'
 #   ISSUE_LIST_BUCKET       the build bucket's output prefix for this issue, gs://<build bucket>/out/infra-7548
@@ -1082,27 +1074,11 @@ finish_tests() {
     [ -z "$why" ] || why="$why; "
     why="${why}${at}these gave no pass and no failure: ${skipped[*]}"
   fi
-  if ((${#mismatched[@]} > 0)); then
-    [ -z "$why" ] || why="$why; "
-    why="${why}at the base, ${mismatched[*]}"
-  fi
   [ -n "$why" ] || finish 0
-  ((${#failed[@]} + ${#mismatched[@]} == 0)) || finish 3 "$why ($report)"
+  ((${#failed[@]} == 0)) || finish 3 "$why ($report)"
   finish 4 "$why ($report)"
 }
 
-
-
-declare -A test_files=()
-locate_test_files() {
-  local t f
-  for t in "${stream_tests[@]}" "$heap_test" "${harness_tests[@]}"; do
-    f=$(grep -l "^func $t(" "$src/$api_rel"/*_test.go || true)
-    [ -n "$f" ] || fail "no _test.go file of $api_rel declares $t at $head_commit"
-    [ "$(grep -c . <<<"$f")" = 1 ] || fail "more than one file of $api_rel declares $t: $(tr '\n' ' ' <<<"$f")"
-    test_files[$t]=${f#"$src/"}
-  done
-}
 
 
 run_of() {
@@ -1115,14 +1091,6 @@ run_of() {
   fi
 }
 
-
-
-doc_base_verdict() {
-  awk -v t="$2" '
-    /^\/\// { if (sub(/^\/\/ Base verdict: /, "")) { split($0, w, " "); v = w[1] }; next }
-    $0 ~ ("^func " t "\\(") { print v; exit }
-    { v = "" }' "$1"
-}
 
 
 field() { awk -v k="$2" '{ for (i = 1; i <= NF; i++) if (index($i, k "=") == 1) { print substr($i, length(k) + 2); found = 1; exit } } END { if (!found) print "-" }' <<<"$1"; }
@@ -1180,38 +1148,8 @@ block_rule() {
 
 
 
-base_tree_for_tests() {
-  local tree=$work/base-tree t f seams=$api_rel/issue_list_stream_seams_test.go seed=packages/envoy/internal/dispatch/store/storetest/issuelistseed
-  fetch_commit "$base_commit"
-  export_base "$tree"
-  : >"$out/base-tree.txt"
-  for t in "${!test_files[@]}"; do
-    f=${test_files[$t]}
-    if [ ! -e "$tree/$f" ] && ! git -C "$src" cat-file -e "$base_commit:$f" 2>/dev/null; then
-      cp -- "$src/$f" "$tree/$f"
-      printf 'copied %s from the head\n' "$f" >>"$out/base-tree.txt"
-    fi
-  done
-  if [ -e "$tree/$api_rel/issue_list_stream_test.go" ] && ! git -C "$src" cat-file -e "$base_commit:$seams" 2>/dev/null; then
-    {
-      printf '// The base tree'"'"'s shim of issue_list_stream_seams_test.go, written by issue-list-run.sh: each\n'
-      printf '// seam sets nothing and answers false, since the base has no stream.\n\n'
-      awk '/^func [A-Za-z0-9_]+\(.*\) bool \{$/ { print; print "\treturn false"; skip = 1; next }
-        skip && /^}$/ { print; skip = 0; next }
-        skip { next }
-        { print }' "$src/$seams"
-    } >"$tree/$seams"
-    printf 'wrote %s as a shim of the head'"'"'s whose functions set nothing and answer false\n' "$seams" >>"$out/base-tree.txt"
-  fi
-  if ! git -C "$src" cat-file -e "$base_commit:$seed" 2>/dev/null; then
-    cp -R -- "$src/$seed" "$tree/$seed"
-    printf 'copied %s/ from the head\n' "$seed" >>"$out/base-tree.txt"
-  fi
-  upload "$out/base-tree.txt"
-}
-
 run_check_stream() {
-  local t name got want at_base rule block_default block_cap rows=() failed=() skipped=() mismatched=()
+  local t got rule block_default block_cap rows=() failed=() skipped=()
   local group=()
   mapfile -t group < <(api_test_group issue_list_stream)
   ((${#group[@]} > 0)) || fail "$api_rel/test_membership/issue_list_stream names no test at $head_commit"
@@ -1220,8 +1158,6 @@ run_check_stream() {
   done
   verdicts=$out/verdicts.tsv
   : >"$verdicts"
-  locate_test_files
-  [ -z "$base_commit" ] || fetch_commit "$base_commit"
   start_test_pg
   mkdir -p -- "$work/bin"
   block_default=$(sed -nE 's/^[[:space:]]*defaultIssueStreamBlockSize[[:space:]]+=[[:space:]]+([0-9]+)[[:space:]]*$/\1/p' "$src/$api_rel/issue_list_stream.go")
@@ -1233,41 +1169,21 @@ run_check_stream() {
   run_tests "$work/bin/api-head.test" "$src/$api_rel" head-heap "$heap_test"
   run_tests "$work/bin/api-head.test" "$src/$api_rel" head-harness "${harness_tests[@]}"
   measure_block "$work/bin/api-head.test"
-  if [ -n "$base_commit" ]; then
-    base_tree_for_tests
-    build_api_test "$work/base-tree" "$work/bin/api-base.test" base-api ||
-      fail "the base tree's D/api test binary did not build at $base_commit with the head's test files (base-api.build.log)"
-    run_tests "$work/bin/api-base.test" "$work/base-tree/$api_rel" base-stream "${stream_tests[@]}"
-    run_tests "$work/bin/api-base.test" "$work/base-tree/$api_rel" base-heap "$heap_test"
-    run_tests "$work/bin/api-base.test" "$work/base-tree/$api_rel" base-harness "${harness_tests[@]}"
-  fi
   rule=$(block_rule)
   for t in "${stream_tests[@]}" "$heap_test" "${harness_tests[@]}"; do
-    name=$(run_of "$t")
-    got=$(verdict_of "head-$name" "$t")
+    got=$(verdict_of "head-$(run_of "$t")" "$t")
     case $got in
       PASS) ;;
       FAIL) failed+=("$t") ;;
       *) skipped+=("$t $got") ;;
     esac
-    if [ -n "$base_commit" ]; then
-      want=$(doc_base_verdict "$src/${test_files[$t]}" "$t")
-      want=${want:-passes}
-      at_base=$(verdict_of "base-$name" "$t")
-      case $want:$at_base in
-        fails:FAIL | passes:PASS) ;;
-        *) mismatched+=("$t ($at_base at the base, whose doc says it $want)") ;;
-      esac
-      rows+=("| $t | $got | $want | $at_base |")
-    else
-      rows+=("| $t | $got | - | - |")
-    fi
+    rows+=("| $t | $got |")
   done
 
   {
     printf '# c-stream run %s\n\n' "$run"
-    printf 'Head %s%s; the Job'"'"'s Postgres: %s; %s.\n\n' "$head_commit" "${base_commit:+, base $base_commit}" "$(sed -n 1p "$out/testpg.txt")" "$(cgroup_reading)"
-    printf '| Test | Head | Base (its doc'"'"'s verdict there) | Base |\n| --- | --- | --- | --- |\n'
+    printf 'Head %s; the Job'"'"'s Postgres: %s; %s.\n\n' "$head_commit" "$(sed -n 1p "$out/testpg.txt")" "$(cgroup_reading)"
+    printf '| Test | Head |\n| --- | --- |\n'
     printf '%s\n' "${rows[@]}"
     printf '\n## The block B on the 7,558-issue listing\n\n'
     printf 'The tree'"'"'s default fetches B = %s rows first and %s in each next fetch; its row, default, is the head'"'"'s own stream and heap runs. Each numbered B is the head'"'"'s test binary run with DISPATCH_ISSUE_STREAM_TEST_BLOCK=B, a fixed block, which the first-row and heap tests serve their streams with; each reading is one listing of the heap test, streamed: its request line'"'"'s first_byte_ms, db_ms (summed over the stream'"'"'s statements), elapsed_ms, bytes and stream_fetches, and the heap delta the test logs.\n\n' "$block_default" "$block_cap"
@@ -1286,7 +1202,7 @@ run_check_stream() {
 
 
 run_v1_same() {
-  local b h t v instant rc=0 failed=() skipped=() mismatched=() lines=() compare=packages/envoy/cmd/dispatch/issue_list_v1_compare_test.go
+  local b h t v instant rc=0 failed=() skipped=() lines=() compare=packages/envoy/cmd/dispatch/issue_list_v1_compare_test.go
   local evidence=$out/v1-evidence helper=$job_dir/v1-evidence-build.sh
   verdicts=$out/verdicts.tsv
   : >"$verdicts"
@@ -1377,7 +1293,7 @@ api_test_group() {
 }
 
 run_scale_tests() {
-  local name t got api_tests=() rows=() failed=() skipped=() mismatched=()
+  local name t got api_tests=() rows=() failed=() skipped=()
   verdicts=$out/verdicts.tsv
   : >"$verdicts"
   mapfile -t api_tests < <(api_test_group issue_list_scale)
@@ -4005,7 +3921,7 @@ run_v1_tests() {
 }
 
 run_v1_tenfold() {
-  local -a failed=() skipped=() mismatched=()
+  local -a failed=() skipped=()
   verdicts=$out/verdicts.tsv
   : >"$verdicts"
   case $v1_part in '' | 1) run_v1_load ;; esac

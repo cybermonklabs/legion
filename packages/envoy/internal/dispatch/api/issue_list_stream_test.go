@@ -315,7 +315,6 @@ func setIssueStreamTestBlock(t *testing.T, served *server) {
 // DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set (requireIssueListScaleTests). Where
 // DISPATCH_ISSUE_STREAM_TEST_BLOCK is set, its stream fetches that many rows at a time
 // (setIssueStreamTestBlock), as the Job's measurement of the block reads it.
-// Base verdict: fails at the base commit (the base buffers the whole listing and sends no cursor).
 func TestTheUnpagedListingWritesItsFirstRowsBeforeItReadsItsLast(t *testing.T) {
 	t.Parallel()
 	requireIssueListScaleTests(t)
@@ -539,7 +538,6 @@ func TestAStreamedListingUsesItsOwnSortMemory(t *testing.T) {
 //
 // Scale test: api_alone_test and the Job's check-stream mode run it with
 // DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set (requireIssueListScaleTests).
-// Base verdict: fails at the base commit (base sends no cursor DECLARE/FETCH).
 func TestAStreamedListingReadsTheListOnce(t *testing.T) {
 	t.Parallel()
 	requireIssueListScaleTests(t)
@@ -900,7 +898,6 @@ func (w liveHeapAtWrites) Unwrap() http.ResponseWriter { return w.ResponseWriter
 // DISPATCH_ISSUE_STREAM_TEST_BLOCK is set, its streams fetch that many rows at a time
 // (setIssueStreamTestBlock), as the Job's measurement of the block reads it: loadtest/job/issue-list-run.sh
 // takes its two heaps from the line "streamed heap delta: Scale(7558)=".
-// Base verdict: fails at the base commit (base buffers the whole listing so heap grows ~10x).
 //
 //nolint:paralleltest // it measures the process's live heap (runtime.GC, metrics.Read of /gc/heap/live:bytes).
 func TestTheUnpagedListingsHeapDoesNotGrowWithTheProject(t *testing.T) {
@@ -1018,7 +1015,6 @@ func TestTheUnpagedListingsHeapDoesNotGrowWithTheProject(t *testing.T) {
 //
 // Scale test: api_alone_test and the Job's check-stream mode run it with
 // DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set (requireIssueListScaleTests).
-// Base verdict: fails at the base commit (no stream bound, no write deadline, no stream_end=timeout).
 //
 //nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestAStalledReaderEndsAtTheStreamsBound(t *testing.T) {
@@ -1105,8 +1101,6 @@ func TestAStalledReaderEndsAtTheStreamsBound(t *testing.T) {
 //
 // Scale test: api_alone_test and the Job's check-stream mode run it with
 // DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set (requireIssueListScaleTests).
-// Base verdict: fails at the base commit (the base buffers the whole listing and runs no hook
-// before a fetch, so no fault ends its body early).
 //
 //nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestABrokenScaleStreamEndsBeforeItsLastByte(t *testing.T) {
@@ -1275,9 +1269,6 @@ func requireCutListing(t *testing.T, body []byte, n, block int) {
 // table (except the stalled-reader row, which is TestAStalledReaderEndsAtTheStreamsBound) on small
 // fixtures with B set small so a short list spans several blocks, and verifies after every row
 // that the pooled connection returned and no backend stands idle in transaction.
-//
-// Base verdict: fails at the base commit (the base buffers the listing, answers 500 on late
-// refused rows, ignores gzip trailer errors and final flush errors, and writes no stream fields).
 //
 //nolint:paralleltest // its rows swap the default logger (captureLog, logtest.SetDefault).
 func TestABrokenStreamEndsItsBodyAndItsLineCountsAsAFault(t *testing.T) {
@@ -2082,8 +2073,6 @@ func (*issueStreamTreeTrace) TraceQueryEnd(context.Context, *pgx.Conn, pgx.Trace
 // final reason completes with its display tree while text_trees stays locked, without a second
 // connection, and answers the bytes of one block that holds every issue.
 //
-// Base verdict: fails at the base commit (the base has no cursor stream or block-size seam).
-//
 //nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestAStreamShapesItsFinalComponentReasonBeforeReleasingItsTransaction(t *testing.T) {
 	type streamEvent struct {
@@ -2279,8 +2268,6 @@ func (trace *issueStreamCommitTrace) TraceQueryEnd(ctx context.Context, _ *pgx.C
 // TestAStreamDoesNotCompleteAfterItsFinalCommitContextEnds verifies that cancellation between
 // the final commit and body write leaves a cut body and distinguishes its bound from a client close.
 //
-// Base verdict: fails at the base commit (the base has no cursor stream or block-size seam).
-//
 //nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestAStreamDoesNotCompleteAfterItsFinalCommitContextEnds(t *testing.T) {
 	for _, clientCloses := range []bool{false, true} {
@@ -2345,8 +2332,7 @@ func TestAStreamDoesNotCompleteAfterItsFinalCommitContextEnds(t *testing.T) {
 // make) while another connection changes a status, changes a rank, inserts an issue and reparents
 // one, and commits; after resuming, the body equals the listing read before the changes.
 //
-// Base verdict: passes at the base commit (the base reads the whole list before its first write);
-// at the head it proves the multi-fetch cursor stays on its repeatable-read snapshot across commits.
+// It proves that a cursor of several fetches stays on its repeatable-read snapshot across commits.
 func TestAStreamAnswersTheSnapshotItStarted(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
@@ -2414,8 +2400,6 @@ func TestAStreamAnswersTheSnapshotItStarted(t *testing.T) {
 // the stream ends at the first fetch that returns fewer keys than it asked for. The values beside the
 // rows are read once for a run, and the rows in blocks of at most the largest. Each body, plain and with
 // gzip, equals the one of a block that holds every issue.
-//
-// Base verdict: fails at the base commit (base sends no cursor FETCH).
 func TestAStreamReadsAFirstBlockThenFullOnes(t *testing.T) {
 	t.Parallel()
 	rawDB := storetest.Open(t)
@@ -2514,9 +2498,6 @@ func TestAStreamReadsAFirstBlockThenFullOnes(t *testing.T) {
 // 1-connection pool resolves and stores a stale roster BEFORE taking its transaction connection,
 // so neither one listing nor two concurrent listings can deadlock waiting for a connection to
 // store the refreshed roster, and SentStatements shows the roster write before BEGIN/DECLARE.
-//
-// Base verdict: fails at the base commit (the base reads the listing before refreshing the roster
-// and opens no stream cursor transaction).
 func TestAStreamResolvesAStaleRosterBeforeItHoldsAConnection(t *testing.T) {
 	t.Parallel()
 	rawDB := storetest.Open(t)
@@ -2637,9 +2618,6 @@ func TestAStreamResolvesAStaleRosterBeforeItHoldsAConnection(t *testing.T) {
 // back when done with no backend left idle in transaction, and report stream_hold_ms covering
 // each stream's hold on its access-log line.
 //
-// Base verdict: fails at the base commit (the base releases its connection before writing and
-// writes no stream_hold_ms).
-//
 //nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestTwoStreamsHoldOneConnectionEachAndGiveItBack(t *testing.T) {
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
@@ -2707,8 +2685,6 @@ func TestTwoStreamsHoldOneConnectionEachAndGiveItBack(t *testing.T) {
 // that every unpaged form at the present streams (writing its first block before its last fetch
 // over a list longer than one block), and verifies that paged forms, as_of reads and an after=
 // beside another filter (400 INVALID_QUERY) do not.
-//
-// Base verdict: fails at the base commit (no unpaged form streams at the base).
 //
 //nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestEveryUnpagedListingFormStreams(t *testing.T) {

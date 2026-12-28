@@ -28,7 +28,7 @@
 # named at render, never here:
 #   ${ISSUE_LIST_MODE}         load, heap-only, v2-explain, v2-tenfold, v1-tenfold, check-stream, v1-same, lint-counts or scale-tests
 #   ${ISSUE_LIST_COMMIT}       the 40-hex pushed head whose tree runs: the script, the harness, the tests
-#   ${ISSUE_LIST_BASE_COMMIT}  the 40-hex base; empty only for a check-stream run of the head alone and for scale-tests; for
+#   ${ISSUE_LIST_BASE_COMMIT}  the 40-hex base; empty only for check-stream and scale-tests, which read none; for
 #                              v2-tenfold's negative controls, the commit their base side builds
 #                              (the script's header: aefc0ed54a9338aef5fd6de168e4e93dbca59c5d, or a
 #                              scratch commit of the head with job/v2-tenfold-count-cap.patch)

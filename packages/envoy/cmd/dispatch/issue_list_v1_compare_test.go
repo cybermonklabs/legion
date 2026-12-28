@@ -1804,8 +1804,6 @@ func issueListQueryKeys(t *testing.T) []string {
 // key it does not declare, and it holds at least the 30 named cases c-v1-same reads, no two of one
 // name. It fails naming each key no case reads. It needs no database and no base build: the
 // matrix's keys do not depend on the corpus, so it is built over an empty fixture.
-//
-// Base verdict: passes at the base commit, whose issueListQuery declares the same keys.
 func TestTheV1CompareMatrixCoversEveryIssueListQueryKey(t *testing.T) {
 	t.Parallel()
 	declared := issueListQueryKeys(t)

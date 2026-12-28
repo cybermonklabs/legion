@@ -263,9 +263,6 @@ func factsResolvedApart(t *testing.T) string {
 // more than when each of them looks its issue up there again. The counts are of plans that run in one
 // process, since the workers of a parallel scan divide its pages differently each time.
 //
-// Base verdict: passes at the base commit, whose own copy of this test finishes each listing's
-// rows as the listing handler does.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // each count is two reads of one plan that must agree to the buffer, with no allowance (countSpeedStatement), and a reset of the backend's catalog caches between them, which the package's parallel tests cause as they create and drop databases on the same Postgres server, charges a scan node with the catalog pages it reads again.

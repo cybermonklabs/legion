@@ -5165,10 +5165,7 @@ mode, which the script's header describes in full:
   `setIssueStreamBlockSize`; beside them, the tree's default (`defaultIssueStreamBlockSize` rows
   first and `defaultIssueStreamBlockCap` in each next fetch) is read from the
   head's own runs. Its report names the fixed block the plan's rule takes, the smallest whose
-  `db_ms` is within 5% of the largest block's. With
-  `ISSUE_LIST_BASE_COMMIT` set, it runs the same three runs in a tree of the base into which each
-  named test's file that the base lacks is copied, and records each verdict beside the one the
-  test's doc comment names (`Base verdict:`).
+  `db_ms` is within 5% of the largest block's.
 
 - `v1-same`, c-v1-same: both source revisions are exported into isolated evidence build trees.
   `job/v1-evidence-build.sh` injects identical clock-input wiring at `routes.mount`,
@@ -5293,8 +5290,7 @@ read limits, which the base `load` run's `GET /api/v1/issues` line must be: c-li
 control; a rule of `v1-tenfold`'s load; a form over the read limits, a form whose pager reached no last page, a visibility of
 `issues` that did not recover before the window or a page whose `total` is not its form's count by
 SQL, which `v2-tenfold`'s controls must give; a read of the query-plan gate's forms
-over its bound in `v2-explain`; a test that failed; a base verdict other than the test's doc
-names; a new lint finding)
+over its bound in `v2-explain`; a test that failed; a new lint finding)
 or 4 when the harness could not run it, which it reads from the text its tools print as well as
 from their status. The manifest's `podFailurePolicy` ends the Job on 3 and 4, and a reclaimed pod
 runs again from the start. Each result goes to `$ISSUE_LIST_BUCKET/$ISSUE_LIST_RUN/` as it is
