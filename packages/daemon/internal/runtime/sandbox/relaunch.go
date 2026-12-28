@@ -169,7 +169,9 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	// A pod still before its launchers (beforeLaunchers) whose workspace-init fills a clone of
 	// another repository than this launch's is not live for it either: the issue's repository moved
 	// while the pod set up. No launcher of such a pod has run since its init containers last began,
-	// so no role's process runs in it and none an update round could ask first; kept, it would go
+	// so no role's process runs in it and none an update round could ask first. A Block work pod
+	// whose roles ran before its guest VM restarted runs its init containers again but holds their
+	// work on its disk (holdsRolesWork), so it is kept. Kept, a pod of the first kind would go
 	// on filling the clone of a repository the issue no longer names, from that repository's cache,
 	// which may never become ready. It is replaced as a pod that never started is, naming nothing
 	// displaced and with a reason of its own (notLive), and the pod in its place is built from this
@@ -180,7 +182,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	// livePod do not read this rule: they know no launch's repository, so for such a pod they answer
 	// as for a live one until a launch replaces it.
 	notLive := "the pod was not live"
-	if live && beforeLaunchers(pod) && !l.spec.Repository.IsZero() {
+	if live && beforeLaunchers(pod) && !holdsRolesWork(pod) && !l.spec.Repository.IsZero() {
 		if from, named := fetchRepository(pod); named && !r.renames.Same(from.String(), l.spec.Repository.String()) {
 			r.log.Warn("sandbox runtime: replacing a pod still in workspace-init that fills a clone of another repository than its issue's",
 				"pod", pod.Name, "uid", pod.UID, "podRepository", from.String(), "repository", l.spec.Repository.String(), "claim", spec.Claim)
@@ -856,6 +858,9 @@ func (r *Runtime) awaitRoleLauncher(ctx context.Context, loc runtime.Locator, s 
 		if view.pod == nil || string(view.pod.UID) != loc.Sandbox.PodUID || terminal(view.pod) || initExit != nil {
 			ended = true
 			return true, nil
+		}
+		if step, kept := keptDiskStepFailure(view.pod); kept != nil {
+			return false, fmt.Errorf("%s", keptDiskStepDetail(view.pod, step, kept))
 		}
 		if _, ready := r.launchers.state(loc.Claim, loc.Sandbox.PodUID); ready {
 			return true, nil

@@ -193,6 +193,9 @@ func (r *Runtime) verdict(ctx context.Context, loc runtime.Locator, v view) obse
 		ended.PodEnd = runtime.PodEnd(pod.Status.Reason, pod.Status.Message)
 		return ended
 	}
+	if step, ended := keptDiskStepFailure(pod); ended != nil {
+		return observe(runtime.Uncertain, "%s", keptDiskStepDetail(pod, step, ended))
+	}
 	if scheduled := podCondition(pod, corev1.PodScheduled); pod.Status.Phase == corev1.PodPending && scheduled != nil &&
 		scheduled.Status == corev1.ConditionFalse {
 		since := scheduled.LastTransitionTime.Time

@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"fmt"
 	"slices"
 	"time"
 
@@ -32,7 +33,7 @@ func issueWorkDiskSidecar(pod *corev1.Pod, name string) bool {
 }
 
 func blockWorkInit(pod *corev1.Pod, name string) bool {
-	return (name == workDiskMounter || name == workDiskFill || name == workDiskSeed) && hasIssueBlockWork(&pod.Spec)
+	return (name == workDiskMounter || name == workDiskFill || name == initContainer || name == workDiskSeed) && hasIssueBlockWork(&pod.Spec)
 }
 
 func rolesRan(pod *corev1.Pod) bool {
@@ -40,6 +41,33 @@ func rolesRan(pod *corev1.Pod) bool {
 		return status.Name == (issuePod{}).container() &&
 			(status.State.Running != nil || status.State.Terminated != nil || status.LastTerminationState.Terminated != nil)
 	})
+}
+
+func holdsRolesWork(pod *corev1.Pod) bool {
+	return pod != nil && hasIssueBlockWork(&pod.Spec) && rolesRan(pod)
+}
+
+func keptDiskStepFailure(pod *corev1.Pod) (string, *corev1.ContainerStateTerminated) {
+	if !holdsRolesWork(pod) || pod.DeletionTimestamp != nil || phaseOf(pod) != corev1.PodPending {
+		return "", nil
+	}
+	for _, status := range pod.Status.InitContainerStatuses {
+		if !blockWorkInit(pod, status.Name) || status.State.Running != nil || startingAgain(pod, status) {
+			continue
+		}
+		if issueWorkDiskSidecar(pod, status.Name) && (status.State.Waiting == nil || status.State.Waiting.Reason != "CrashLoopBackOff") {
+			continue
+		}
+		if ended := initEnd(status); ended != nil {
+			return status.Name, ended
+		}
+	}
+	return "", nil
+}
+
+func keptDiskStepDetail(pod *corev1.Pod, step string, ended *corev1.ContainerStateTerminated) string {
+	return fmt.Sprintf("pod %s (uid %s) is kept with its Block work disk, which holds the work of the roles that ran in it: its init container %s exited %d (%s) after they ran, so no role starts in the pod until that work is recovered from the disk",
+		pod.Name, pod.UID, step, ended.ExitCode, ended.Reason)
 }
 
 func startingAgain(pod *corev1.Pod, status corev1.ContainerStatus) bool {
@@ -116,7 +144,7 @@ const startingGrace = time.Minute
 const keptVolumeAttachWait = 7 * time.Minute
 
 func neverStarted(pod *corev1.Pod, now time.Time, bound time.Duration) (unstarted, scheduledFor time.Duration, stuck bool) {
-	if pod == nil || phaseOf(pod) != corev1.PodPending || pod.CreationTimestamp.IsZero() {
+	if pod == nil || phaseOf(pod) != corev1.PodPending || pod.CreationTimestamp.IsZero() || holdsRolesWork(pod) {
 		return 0, 0, false
 	}
 	scheduled, ready := podCondition(pod, corev1.PodScheduled), podCondition(pod, corev1.PodReadyToStartContainers)
