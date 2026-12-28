@@ -1,0 +1,3 @@
+#!/bin/sh
+set -eu
+exec "${LEGION_UNZIP_BUSYBOX:?the unzip tool names its BusyBox binary}" unzip "$@"

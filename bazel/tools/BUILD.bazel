@@ -17,6 +17,7 @@ exports_files(
         "race_memory.py",
         "tools.MODULE.bazel",
         "test-docker.sh",
+        "unzip",
         "with-tools.sh",
         "zig-cc.sh",
     ],
