@@ -417,6 +417,9 @@ func newCarryProtectionRig(t *testing.T) (*privateProjectRig, string, string, st
 		insert into pull_request_former_heads (repo, number, head_sha, event_at)
 		values ($1, 70, $2, now()), ($1, 70, $3, now())
 	`, marksOwnRepo, formerA, formerC)
+	if err := rig.database.SettleItemClaimMarks(t.Context(), ""); err != nil {
+		t.Fatal(err)
+	}
 	source := rig.asPerson(t, http.MethodPost, "/api/v1/issues/"+sourceIssue+"/results",
 		resultBody("dispatch://"+checkIssue+"/artifact/verification-md#b-k1", "pass", formerA, map[string]any{
 			"role": "", "run": "go test source.go", "surface": "api",

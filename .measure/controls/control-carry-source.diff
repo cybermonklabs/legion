@@ -1,0 +1,21 @@
+--- a/packages/envoy/internal/dispatch/api/results_carry.go	2026-12-28 15:56:44.101268218 +0000
++++ b/packages/envoy/internal/dispatch/api/results_carry.go	2026-12-28 15:56:45.189267312 +0000
+@@ -128,12 +128,17 @@
+ 		ArtifactID: check.ArtifactID, BlockID: check.BlockID, Version: check.Version, SHA256: check.SHA256,
+ 		When: docs.CheckWhenBeforeMerge,
+ 	}
+-	rows, err := q.Query(ctx, `
++	var rows pgx.Rows
++	err = store.AsOwnerIn(ctx, q, store.OwnerReadsAccess, func(q store.Queryer) error {
++		var err error
++		rows, err = q.Query(ctx, `
+ 		select `+checkResultColumns+`
+ 		from check_results
+ 		where check_artifact_id = $1 and check_block_id = $2 and commit_sha = $3
+ 		  and not exists (select from check_result_retractions where result_id = check_results.id)
+ 		order by created_at desc, id desc`, check.ArtifactID, check.BlockID, from)
++		return err
++	})
+ 	if err != nil {
+ 		return nil, err
+ 	}

@@ -117,8 +117,8 @@ func TestConstraintPointerAdmissionRequiresCompletePlacement(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	for _, sql := range []string{
-		`insert into projects (key, name, default_assignee) values
-			('CORE', 'Visible', 'alice'), ('HIDDEN', 'Hidden', 'bob'), ('AHIDDEN', 'Hidden and first', 'bob')`,
+		`insert into projects (key, name, default_assignee, visibility) values
+			('CORE', 'Visible', 'alice', 'public'), ('HIDDEN', 'Hidden', 'bob', 'private'), ('AHIDDEN', 'Hidden and first', 'bob', 'private')`,
 		`insert into issues (key, project_key, number, title, created_by, rank) values
 			('CORE-1', 'CORE', 1, 'Requested', '{"kind":"user","id":"alice"}', 'a'),
 			('CORE-2', 'CORE', 2, 'Other', '{"kind":"user","id":"alice"}', 'b'),
@@ -169,7 +169,7 @@ func TestConstraintPointerAdmissionRequiresCompletePlacement(t *testing.T) {
 	for _, open := range []bool{true, false} {
 		viewer := store.Viewer{Sees: []string{"CORE"}, Person: "alice", Session: "placement-session", Open: open}
 		ctx := store.WithOwnerRules(store.WithViewer(t.Context(), viewer), "POST /constraint-pointer", []store.OwnerRule{store.OwnerChecksConstraintPlacement})
-		held := model.Viewer{Sees: viewer.Sees, Person: viewer.Person, Session: viewer.Session, HeldTo: viewer.HeldTo, Open: open, Restricted: !open}
+		held := model.Viewer{Sees: viewer.Sees, Person: viewer.Person, Session: viewer.Session, HeldTo: viewer.HeldTo, Open: open, Restricted: !open, AnyPrivate: true}
 		ctx = withHeldViewer(ctx, held)
 		reader := model.Actor{Kind: "user", ID: "alice", Viewer: &held}
 		for name, id := range map[string]string{"hidden": hiddenConstraint, "author": authorConstraint, "gone": goneConstraint, "absent": uuid.NewString()} {

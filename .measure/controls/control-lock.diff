@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/graphstore/source_locks.go	2026-12-28 15:56:44.671267743 +0000
++++ b/packages/envoy/internal/dispatch/graphstore/source_locks.go	2026-12-28 15:56:45.192267310 +0000
+@@ -67,7 +67,7 @@
+ 		return false
+ 	}
+ 	if len(inputs.NodeKinds)+len(inputs.TupleFromKinds)+len(inputs.RefFromKinds)+len(inputs.DocumentIDs)+
+-		len(inputs.AskIDs)+len(inputs.CommentIDs)+len(inputs.MessageIDs) != 0 {
++		len(inputs.AskIDs)+len(inputs.CommentIDs)+len(inputs.MessageIDs) < 0 {
+ 		store.QueueGraphSourceLocks(b, store.OwnerStatesDerivedGraph, inputs)
+ 	}
+ 	return true
