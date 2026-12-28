@@ -6,8 +6,9 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { requireHostTools } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { startStubProxy } from "../../test/stub-proxy";
-import type { ApproveRoute, RequestCredential } from "../bearer";
+import { type ApproveRoute, bearerCredential, type RequestCredential } from "../bearer";
 import {
+  AirlockTunnelRefusedError,
   DISPATCH_WRITE_RETRY,
   DispatchClient,
   DispatchUnreachableError,
@@ -258,3 +259,95 @@ test("a review that skipped Cipher's proxy and reset after its request went out 
     dispatch.stop();
   }
 });
+
+function answersThenDrops(
+  certificate: Certificate,
+  drop: "reset" | "orderly close"
+): {
+  readonly port: number;
+  readonly read: string[];
+  stop(): void;
+} {
+  const read: string[] = [];
+  const listener = Bun.listen({
+    hostname: "127.0.0.1",
+    port: 0,
+    tls: { key: certificate.key, cert: certificate.cert },
+    socket: {
+      data(socket, chunk) {
+        const head = chunk.toString("latin1");
+        if (!/^[A-Z]+ \//.test(head)) return;
+        read.push(head.split("\r\n")[0] ?? "");
+        if (read.length === 1) {
+          socket.write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}");
+          return;
+        }
+        if (drop === "reset") socket.terminate();
+        else socket.end();
+      },
+    },
+  });
+  return { port: listener.port, read, stop: () => listener.stop(true) };
+}
+
+test.each([
+  ["reset", 2],
+  ["orderly close", 1],
+] as const)(
+  "a PUT on a pooled tunnel whose Dispatch end took it and then dropped it (%s) is unsettled, and Bun opened %i tunnels",
+  async (drop, tunnels) => {
+    const certificate = certificates();
+    const dispatch = answersThenDrops(certificate.dispatch, drop);
+    const proxy = startStubProxy((connect) =>
+      connect === 1
+        ? { tunnelTo: dispatch.port }
+        : { status: 407, reason: "Proxy Authentication Required", code: "GRANT_NOT_LIVE" }
+    );
+    const restore = captureEnvironment(["no_proxy", "NO_PROXY"]);
+    process.env.no_proxy = "other.example";
+    try {
+      const throughProxy = Object.assign(
+        (input: Parameters<typeof fetch>[0], init?: RequestInit) =>
+          fetch(input, { ...init, proxy: proxy.url, tls: { ca: certificate.dispatch.cert } }),
+        { preconnect: fetch.preconnect }
+      );
+      const client = new DispatchClient(
+        `https://localhost:${dispatch.port}`,
+        bearerCredential("secret"),
+        throughProxy,
+        { writeRetry: NO_WAIT }
+      );
+      expect((await client.readRoute("/api/v1/projects")).status).toBe(200);
+      const ended = await client
+        .sendRoute("PUT", "/api/v1/things/thing-1", "{}")
+        .catch((caught: unknown) => caught);
+      expect(dispatch.read).toEqual([
+        "GET /api/v1/projects HTTP/1.1",
+        "PUT /api/v1/things/thing-1 HTTP/1.1",
+      ]);
+      expect(proxy.connects).toHaveLength(tunnels);
+      expect(ended).toBeInstanceOf(DispatchWriteUnsettledError);
+      expect(writeOutcomeUnknown(ended)).toBe(true);
+      const message = (ended as Error).message;
+      expect(message).toContain("check whether it did before retrying it.");
+      expect(message).not.toContain("nothing was sent");
+      if (drop === "reset") {
+        expect((ended as DispatchWriteUnsettledError).last).toBeInstanceOf(
+          AirlockTunnelRefusedError
+        );
+        expect(message).toContain(
+          "the airlock proxy refused the connection for it (407 Proxy Authentication Required)"
+        );
+      } else {
+        expect((ended as DispatchWriteUnsettledError).last).toBeInstanceOf(
+          DispatchUnreachableError
+        );
+        expect(message).toContain("ECONNRESET");
+      }
+    } finally {
+      restore();
+      proxy.stop();
+      dispatch.stop();
+    }
+  }
+);
