@@ -199,6 +199,42 @@ func TestARetryLaterRowWaitsItsBackoffAcrossFetches(t *testing.T) {
 	}
 }
 
+// A replay batch that fails is tried again no sooner than ciReplayRetryPause after it failed,
+// however soon the next fetch returns. A parked row whose apply a deadlock ends on every try is
+// tried once by the bind's replay; 100 deliveries, each fetched as soon as it is published, bring
+// no second try within the pause, and the row stays parked; with the clock 30 seconds on, the
+// replay after the next fetch tries it again. The control: a replay tried again after every fetch
+// tries the row about 100 times.
+func TestAFailedReplayBatchIsTriedAgainNoSoonerThanItsPause(t *testing.T) {
+	t.Parallel()
+	calls := &recordingCI{}
+	r := newCIRig(t, cievents.NewRegistry(ciHandler(ciTestKind, "ci_rig_replay_pause", calls, func(ctx context.Context, tx pgx.Tx, msg cievents.Message) error {
+		if replayed(msg) {
+			_, err := tx.Exec(ctx, `do $$ begin raise exception 'the injected 40P01' using errcode = '40P01'; end $$`)
+			return err
+		}
+		return nil
+	})), ciRigOptions{})
+	epoch := r.streamEpoch()
+	r.parkedAt(epoch, 1)
+	r.start()
+	testwait.Until(t, "the bind's replay to try the row once", func() (int, bool) { return countReplayed(calls), countReplayed(calls) >= 1 })
+	for i := range 100 {
+		seq := r.publishDelivery(ciTestKind, fmt.Sprintf("delivery-%d", i), `{}`)
+		r.awaitAckFloor(seq)
+	}
+	if n := countReplayed(calls); n != 1 {
+		t.Fatalf("over 100 fetches within the %s pause the failed replay batch was tried %d times, want once", ciReplayRetryPause, n)
+	}
+	if _, held := r.parked(epoch, 1); !held {
+		t.Fatalf("the row a deadlock ends on every try is no longer parked")
+	}
+	r.tuning.offset.Add(int64(ciReplayRetryPause))
+	seq := r.publishDelivery(ciTestKind, "delivery-after-the-pause", `{}`)
+	r.awaitAckFloor(seq)
+	testwait.Until(t, "the second try after the pause", func() (int, bool) { return countReplayed(calls), countReplayed(calls) == 2 })
+}
+
 func TestAReplayedRowThatNeedsAHoldIsPublishedAgainAndAppliedOnce(t *testing.T) {
 	t.Parallel()
 	calls := &recordingCI{}
