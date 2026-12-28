@@ -82,11 +82,18 @@ func TestAnOpenReviewerCompletesItsAssignedPullAcrossUpgrade(t *testing.T) {
 		t.Fatalf("prepare predecessor schema: %v", err)
 	}
 	if err := store.TransactScoped(ctx, pool, "seed an open reviewer", treelock.ForIssues(issue), func(ctx context.Context, tx pgx.Tx) error {
-		if err := record.NewStore().PutPullRequest(ctx, tx, record.PullRequest{Issue: issue, Repo: repo, Number: 42, Branch: claim.IssueBranch(issue), Base: "main", State: record.PullRequestOpen, HeadSHA: ownHead}); err != nil {
+		records := record.NewStore()
+		own := record.PullRequest{Issue: issue, Repo: repo, Number: 42, Branch: claim.IssueBranch(issue), Base: "main", State: record.PullRequestOpen, HeadSHA: ownHead}
+		if err := records.PutPullRequest(ctx, tx, own); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `insert into step_starts (issue,generation,task,kind,place,starts,claim,started_at,run,entry,branch,role,pr_repo,pr_number,start_commit)
-			values ($1,1,'default','step',4,1,$2,now(),'open',1,$3,'reviewer',$4,42,$5)`, issue, reviewer.token, claim.IssueBranch(issue), repo, ownHead); err != nil {
+		started := time.Now().UTC()
+		if _, err := records.StartRun(ctx, tx, storedTaskID(t, tx, records, issue, 1, "default"), record.TaskPlace{Kind: record.PlaceStep, Position: 4}, record.RunStart{
+			Claim: reviewer.token, StartedAt: started, Entry: record.RunEntry{Entry: 1}, StartCommit: ownHead, PullRequestRead: true, PullRequest: &own,
+			Record: func(record.StepRef) record.StepRecord {
+				return record.StepRecord{Task: "default", Step: 4, Kind: record.PlaceStep, Role: string(claim.RoleReviewer),
+					Agent: string(reviewer.token), Generation: 1, StartedAt: &started}
+			}}); err != nil {
 			return err
 		}
 		_, err := tx.Exec(ctx, `insert into review_assignments (issue,generation,tree_generation,own_pull_request,repo,number,head,assigned_by,assigned_at)
@@ -98,8 +105,8 @@ func TestAnOpenReviewerCompletesItsAssignedPullAcrossUpgrade(t *testing.T) {
 	assertOriginal := func() {
 		t.Helper()
 		var got string
-		if err := pool.QueryRow(ctx, `select concat_ws(' ',generation,task,place,starts,entry,run,pr_number,start_commit)
-			from step_starts where issue=$1 and claim=$2`, issue, reviewer.token).Scan(&got); err != nil || got != "1 default 4 1 1 open 42 "+ownHead {
+		if err := pool.QueryRow(ctx, `select concat_ws(' ',generation,task,place,starts,entry,run,pr_number,start_commit,role)
+			from retained_runs where issue=$1 and claim=$2`, issue, reviewer.token).Scan(&got); err != nil || got != "1 default 4 1 1 open 42 "+ownHead+" reviewer" {
 			t.Fatalf("original reviewer = %q, %v", got, err)
 		}
 	}
