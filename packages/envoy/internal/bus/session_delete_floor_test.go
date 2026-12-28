@@ -5,12 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -200,7 +202,7 @@ func freshDeletingListener(t *testing.T, uri, url string) (*SessionConsumers, *c
 	if err != nil {
 		t.Fatalf("create the names' bucket: %v", err)
 	}
-	consumers, err := ConnectSessionConsumers([]string{url}, 0, nil, answered(t, WithConsumerNames(consumernames.ModeFresh))...)
+	consumers, err := ConnectSessionConsumers([]string{url}, 0, nil, answered(t, timeoutsAtTheGiveUp(t), WithConsumerNames(consumernames.ModeFresh))...)
 	if err != nil {
 		t.Fatalf("connect session consumers in the fresh mode: %v", err)
 	}
@@ -353,7 +355,7 @@ func TestTwoListenersDeletingOneSessionPastTheEndKeepItsSafeFloor(t *testing.T) 
 		uri := testnats.URL(t)
 		ends := testnats.StartUnansweredRelayOn(t, uri, streamInfoSubject)
 		records := testnats.StartUnansweredRelayOn(t, ends.URL(), storedMessageAPI)
-		first, second := sessionListener(t, uri, nil), sessionListener(t, records.URL(), nil)
+		first, second := sessionListener(t, uri, nil), sessionListener(t, records.URL(), nil, WithClock(clock.Real()))
 		second.pastEndWait = pastTheDeadline(t)
 		s := leaveSessionPastTheEnd(t, first, uri, session)
 		ctx := testwait.Context(t)
@@ -446,16 +448,18 @@ func TestADeregistrationWithAnOlderStartInMemoryHidesNoLowerFloor(t *testing.T) 
 	t.Run("it begins after the other has ended the session, and its read of the last record gets no answer", func(t *testing.T) {
 		t.Parallel()
 		f := leaveOlderStartInMemory(t, session)
-		records := testnats.StartUnansweredRelayOn(t, f.uri, storedMessageAPI)
-		second := sessionListener(t, records.URL(), nil)
+		hub := startPacedHub(t, f.uri)
+		second := pacedListener(t, hub, nil)
 		holdStartInMemory(second, f.name, f.high+1, f.high)
 		f.endAt(t, f.low)
-		records.Arm(1)
-		if _, err := second.Delete(testwait.Context(t), session, nil); err != nil {
-			t.Fatalf("the second listener's deregistration: %v", err)
+		end := onPacedHub(t, hub, second, pacedCall{limit: restartTimeLimit, silent: onSubject(storedMessageAPI)}, func(ctx context.Context) (SessionConsumerDelete, error) {
+			return second.Delete(ctx, session, nil)
+		})
+		if end.err != nil {
+			t.Fatalf("the second listener's deregistration: %v after the requests %q", end.err, end.asked)
 		}
-		if sent := records.Sent(); recordsRestarts() && sent != 1 {
-			t.Errorf("control: the second listener read the last record %d times, want once", sent)
+		if recordsRestarts() && !slices.ContainsFunc(end.asked, onSubject(storedMessageAPI)) {
+			t.Errorf("control: the second listener's requests are %q, want its read of the last record among them", end.asked)
 		}
 		f.requireDelivers(t, f.first)
 	})

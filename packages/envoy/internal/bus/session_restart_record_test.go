@@ -15,6 +15,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -35,8 +37,13 @@ func recordsRestarts() bool {
 	return marks
 }
 
+func timeoutsAtTheGiveUp(t *testing.T) ConnectOption {
+	return WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real()))
+}
+
 func sessionListener(t *testing.T, url string, logger *slog.Logger, options ...ConnectOption) *SessionConsumers {
 	t.Helper()
+	options = append([]ConnectOption{timeoutsAtTheGiveUp(t)}, options...)
 	consumers, err := ConnectSessionConsumers([]string{url}, 0, logger, answered(t, options...)...)
 	if err != nil {
 		t.Fatalf("connect a listener's session consumers: %v", err)
