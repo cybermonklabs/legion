@@ -298,3 +298,67 @@ func TestALogPastTheLimitWritesTheRefusalsOfWhatWasRead(t *testing.T) {
 		t.Errorf("refusal classes %v and unread results %v, want [secondary] and [too_large]", classes, results)
 	}
 }
+
+// A real job log (testdata/linux-exp-repo-publish.txt: a linux-exp-repo publish job that failed
+// with no refusal, its repository, App and installation names replaced) reads clean, with no line
+// written. The same log with a refusal its installation-quota step met, marked by its script and
+// printed by the mark step, writes one refusal line, the mark's; with the mark step's cat finding
+// no marks file, it writes the refusal GitHub's words name and an unread line marks_lost, which the
+// census reads as unknown. Mutants: lost marks not read (job 83 counts refused; fails); the mark
+// not paired with GitHub's words (job 82 writes two lines; fails).
+func TestARealJobLogReadsCleanAndItsRefusalOnceAndLostMarksUnknown(t *testing.T) {
+	t.Parallel()
+	pool := storetest.Open(t).Pool
+	real, err := os.ReadFile("testdata/linux-exp-repo-publish.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	clean := string(real)
+	const reading = `"sample_present":true}` + "\n"
+	const failed = "##[error]Process completed with exit code 1.\n"
+	if strings.Count(clean, reading) != 1 || strings.Count(clean, failed) != 1 {
+		t.Fatal("the real log no longer holds the lines the refusal is put after")
+	}
+	words := "2026-12-28T07:31:25.7500000Z gh: API rate limit exceeded for installation ID 4242. If you reach out to GitHub Support for help, " +
+		"please include the request ID 1440:6B63A:1C5BBB2:51AE5D4:6B284D83 and timestamp 2026-12-28 07:31:25 UTC. (HTTP 403)\n"
+	mark := "github-rate-refusal class=primary credential=installation:4242\n"
+	markStep := "2026-12-28T07:31:25.8500000Z ##[group]Run cat -- \"$RUNNER_TEMP/github-rate-refusals\"\n" +
+		"2026-12-28T07:31:25.8500001Z cat -- \"$RUNNER_TEMP/github-rate-refusals\"\n" +
+		"2026-12-28T07:31:25.8500002Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}\n" +
+		"2026-12-28T07:31:25.8500003Z ##[endgroup]\n"
+	refused := strings.Replace(clean, reading, reading+"2026-12-28T07:31:25.7400000Z "+mark+words, 1)
+	refused = strings.Replace(refused, failed, failed+markStep+"2026-12-28T07:31:25.8600000Z "+mark, 1)
+	lost := strings.Replace(clean, reading, reading+words, 1)
+	lost = strings.Replace(lost, failed, failed+markStep+
+		"2026-12-28T07:31:25.8600000Z cat: /home/runner/work/_temp/github-rate-refusals: No such file or directory\n"+
+		"2026-12-28T07:31:25.8600001Z "+failed, 1)
+	if _, err := pool.Exec(t.Context(), `insert into ci_job_logs_owed (job_id, repo, run_id, run_attempt) values
+		(81, 'example/widgets', 91, 1), (82, 'example/widgets', 92, 1), (83, 'example/widgets', 93, 1)`); err != nil {
+		t.Fatal(err)
+	}
+	github := &fakeLogs{logs: map[int64]string{81: clean, 82: refused, 83: lost}}
+	var written bytes.Buffer
+	registry := metrics.New()
+	reader := &Reader{DB: pool, GitHub: github, Log: slog.New(slog.NewJSONHandler(&written, nil)), Reads: ReadsCounter(registry)}
+	reader.Pass(t.Context())
+	var lines []logLine
+	for _, line := range logLines(t, &written) {
+		if line.Msg == RefusalMsg || line.Msg == UnreadMsg {
+			lines = append(lines, logLine{Msg: line.Msg, JobID: line.JobID, Class: line.Class, Credential: line.Credential, Result: line.Result})
+		}
+	}
+	want := []logLine{
+		{Msg: RefusalMsg, JobID: 82, Class: Primary, Credential: "installation:4242"},
+		{Msg: RefusalMsg, JobID: 83, Class: Primary, Credential: "installation:4242"},
+		{Msg: UnreadMsg, JobID: 83, Result: ResultMarksLost},
+	}
+	if !slices.Equal(lines, want) {
+		t.Errorf("the reader wrote %+v, want %+v", lines, want)
+	}
+	counted := string(registry.Text("envoy_dispatch_job_log_reads_total"))
+	for _, want := range []string{`result="clean"} 1`, `result="refused"} 1`, `result="marks_lost"} 1`} {
+		if !strings.Contains(counted, want) {
+			t.Errorf("the reads counter lacks %s:\n%s", want, counted)
+		}
+	}
+}

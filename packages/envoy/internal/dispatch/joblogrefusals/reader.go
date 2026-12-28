@@ -55,11 +55,12 @@ const QuotaFloor = 0.6
 
 // The results Reader counts each owed log under (envoy_dispatch_job_log_reads_total{result}).
 const (
-	ResultRefused  = "refused"
-	ResultClean    = "clean"
-	ResultGone     = "gone"
-	ResultTooLarge = "too_large"
-	ResultUnread   = "unread"
+	ResultRefused   = "refused"
+	ResultClean     = "clean"
+	ResultGone      = "gone"
+	ResultTooLarge  = "too_large"
+	ResultUnread    = "unread"
+	ResultMarksLost = "marks_lost"
 )
 
 // DB is what Reader asks of Dispatch's database.

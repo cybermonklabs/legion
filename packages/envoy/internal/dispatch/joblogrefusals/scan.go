@@ -62,6 +62,9 @@ const (
 	Unclassified = "unclassified"
 )
 
+// ErrMarksLost is the error Scan answers where the log shows that marks of the job's scripts were lost.
+var ErrMarksLost = errors.New("the job lost refusal marks its scripts wrote")
+
 // UnknownCredential is the credential of a refusal whose line names none.
 const UnknownCredential = "unknown"
 
