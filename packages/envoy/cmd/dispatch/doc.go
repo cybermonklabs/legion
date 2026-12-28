@@ -313,8 +313,9 @@
 // route and a priorities read refused before it chose one, adds nothing. Its bounds are
 // metrics.LimitBuckets, from 5 ms to 60 s, with 300 ms among them.
 //
-// envoy_dispatch_caller_database_seconds_total{caller_kind} counts the requests' db_ms charged by
-// caller kind: person, session, token or address. It has no series for an individual caller.
+// envoy_dispatch_caller_database_seconds_total{caller_kind} counts the database time of each
+// request that writes an access-log line, charged by caller kind: person, session, token or address.
+// It has no series for an individual caller.
 // Caller share of database time, below, says which caller a request's time is charged to and
 // describes the per-minute caller-share log.
 //
@@ -423,8 +424,8 @@
 // entry's connection ceiling before the process opens any connection. The budget is the most
 // connections that the processes of one role entry may hold together. The processes value is the
 // most of those processes that hold connections at one time: while a release rolls, the new
-// replicas, the surge pods and the old pods still in their grace period, and with the migrate step
-// the migrate process beside them.
+// replicas, the surge pods and the old pods still in their grace period, and with the migrate step,
+// in the entry that runs `api` or the single app, the migrate processes beside them.
 //
 // The server multiplies the processes by store.ConnectionsFor, the connection demand of this
 // process's roles (DISPATCH_ROLES) at its configured pool sizes: every pool those roles open plus
@@ -443,14 +444,18 @@
 // msg="dispatch: no connection budget is set" once.
 //
 // Under envoy-infra's gcp:Dispatch, the component's connectionBudget input sets both settings for
-// each Deployment, counting the processes from that Deployment's replica count and update rule
-// (packages/envoy/infra/docs/gcp-dispatch-inputs.md, "Connection budget"). The dispatch_db_pool_*
-// series (Prometheus metrics, above) show the pools' use.
+// each Deployment, counting the processes from that Deployment's replica count, its update rule,
+// its old pods at previousReplicas where more, and, in the entry that runs `api` or the single app
+// with the migrate step, the two migrate Jobs (packages/envoy/infra/docs/gcp-dispatch-inputs.md,
+// "Connection budget"). The dispatch_db_pool_* series (Prometheus metrics, above) show the pools'
+// use.
 //
 // # Default statement timeout
 //
 // Every session of the server's database role starts with a 30-second statement_timeout
-// (store.RoleStatementTimeout). Migration 20261224031500_role_statement_timeout sets this default
+// (store.RoleStatementTimeout), except a connection that sends its own at startup: the display
+// tree fill's pool (store.TextTreeStatementTimeout, 1 min) and dispatch-seed's (0, below).
+// Migration 20261224031500_role_statement_timeout sets this default
 // for the role the server runs as, in the database it runs in (alter role … in database … set). It
 // reaches every session of that role in that database, in every process, that starts after the
 // migration. A statement that runs or waits past it ends with SQLSTATE 57014 and fails its caller.
@@ -465,9 +470,9 @@
 // The operator passes envoy-dispatch census --store and envoy-dispatch delivery-audit run their
 // read-only transactions with set local statement_timeout = 0. With a store present, the census
 // closes its graph-store snapshot before reading the decisions census in a separate snapshot.
-// dispatch-seed runs its bulk vacuum (analyze) with statement_timeout off, on a dedicated
-// connection that closes after it. The command's context still cancels the vacuum, and pooled
-// connections keep their own timeouts.
+// dispatch-seed opens every connection with statement_timeout=0, a startup parameter on the URL
+// it gives store.Open (openSeedStore), so its bulk writes and its vacuum (analyze), on a dedicated
+// connection that closes after it, run with no bound; the command's context still cancels them.
 //
 // # Migration statement timeouts
 //
@@ -498,15 +503,23 @@
 // (indexBuildSettings in internal/pgmigrate/lock.go): a bound that ends a build before it commits
 // leaves the index INVALID, so the role's default does not end it, and the loader and the runner
 // refuse a build migration that declares a bound, naming it, before anything of it runs.
-// lock_timeout still bounds each of the build's waits.
+// pgmigrate.IndexBuildLockTimeout bounds each of a build's lock waits, except in the deferred index
+// builds (deferredIndexVersion in internal/dispatch/store/store.go), which a migrate run, or a
+// step-off server as it starts serving, applies: they wait for the build's own locks with no
+// lock_timeout (pgmigrate.Locking.ExecNonTransactionalWaiting), while the drop of a leftover before
+// it keeps pgmigrate.IndexBuildLockTimeout, and the lock watch reports the holders.
 //
 // Nothing stops a build or drop at the Deployment's 600-second progress deadline: the deploy's
 // apply reports a roll whose build or drop runs past it as failed, but a drop continues until its
-// statement_timeout, and a build until it ends. Where that is longer than what is left of the app
-// container's 30-minute startup probe (dispatchAppStartupPeriodSeconds ×
-// dispatchAppStartupFailures in infra/gcp/dispatch_kube.go), the probe may end the container
-// first. The backend then runs the statement on, since pgx closes the connection and sends no
-// cancel.
+// statement_timeout, and a build until it ends. With the migrate step off, where that is longer
+// than what is left of the app container's 30-minute startup probe (dispatchAppStartupPeriodSeconds
+// × dispatchAppStartupFailures in infra/gcp/dispatch_kube.go), the probe may end the container
+// first: its stop ends the boot's context, and pgx sends a cancel when the statement's read breaks
+// (pgconn's asyncClose), so the build or drop is cancelled unless the process exits first, and a
+// cancelled build leaves its index INVALID. With the step on, the app container's probe (2 s × 30)
+// runs no migration, and the migrate Job's activeDeadlineSeconds (migrateDeadlineSeconds, 1800 s
+// by default) may end the Job first; envoy-dispatch migrate runs on a context no signal ends, so
+// the Job's end sends no cancel and the backend runs the statement on.
 //
 // # Statements with bounds of their own
 //
@@ -605,69 +618,91 @@
 // Each statement whose only work is to take a lock (a row lock, a table lock or an advisory lock)
 // lifts only the session's default statement_timeout, for that statement alone. It keeps a bound
 // that its transaction set of its own, and gives the bound in force before it back after it
-// (store.LiftDefaultStatementTimeout, store.QueueLiftDefaultStatementTimeout, store.ExecLockWait,
-// store.ExecLockWaitTag, store.QueueLockWait, store.WriteBatch.QueueLockWait). The holder may
-// rightly hold the lock past the default: a block-index pass over a large document holds its
-// owner's lock for tens of seconds.
+// (store.LiftDefaultStatementTimeout, store.ExecLockWait, store.ExecLockWaitTag,
+// store.QueueLockWait on a store.LockBatch, whose only send is store.SendBatch,
+// store.WriteBatch.QueueLockWait, and store.ExecSessionLockWait for a session-level lock). The
+// holder may rightly hold the lock past the default: a block-index pass over a large document holds
+// its owner's lock for tens of seconds.
 //
 // Each connection that a Dispatch pool or store.ConnConfig opens records its session's default
 // statement_timeout once, in dispatch.default_statement_timeout, when it connects. The lift compares
 // current_setting('statement_timeout') with that recorded value in the same statement, without
 // reading pg_settings. It falls back to pg_settings (setting = reset_val) only where the recorded
 // value is absent, such as after discard all or reset all. So a transaction that set a bound of its
-// own keeps that bound on its lock waits too. For example, the Inbox's mark-all, dismissal and marks
-// transactions bound every statement at 10 s (boundInboxStatements), because they hold owners'
-// locks in shared mode. A document settlement's and the block-index reconciliation's waits for
+// own, other than the session's default, keeps that bound on its lock waits too; a bound equal to
+// the default reads as none and is lifted. For example, the Inbox's mark-all, dismissal and marks
+// transactions bound every statement at 10 s (boundInboxStatements), and so their waits for their
+// projects' owner locks end at 10 s too. A document settlement's and the block-index reconciliation's waits for
 // their document's locks end at their transaction's 150 s (wholeVersionStatementTimeout), more
 // than three times the longest hold of a document's owner lock measured, 44 s, by a block-index
 // pass.
 //
-// The wait still ends when the request's context ends, and under any lock_timeout in force. The
-// statements after it run under the bound in force before it. Each helper waits this way for every
-// caller: a request writer, a background pass and a boot path alike. These waits use the helpers:
+// The wait still ends when its caller's context ends, and under any lock_timeout in force. A caller
+// that runs cut off from its request keeps waiting after the request ends: a keyed write's run until
+// the keyed run's limit, and a lapsed sign-in's shared membership refresh until 15 s after the
+// refresh starts (identity.Membership), among others. The statements after the wait run under the
+// bound in force before it. Each helper waits this way for every caller: a request writer, a
+// background pass and a boot path alike. These waits use the helpers:
 //
 //   - The owner lock (store.LockOwner, LockOwners, LockOwnersShared, LockOwnerAndRead,
-//     LockOwnersAndRead and QueueLockOwner), and so docs' lockArtifactOwner and api's
-//     lockIssueOwners. A try (TryLockOwners) waits for nothing.
-//   - The decision step's boot lock (docs/decision_step.go), a room's append lock
-//     (docs/room_appends.go) and lockRoom's waiting room lock (docs/persistence.go, for
+//     LockOwnersAndRead, QueueLockOwner and QueueLockOwners, which events.Broker.LockOwners and
+//     QueueLockOwners call), and so docs' lockArtifactOwner and api's lockIssueOwners. A try
+//     (TryLockOwners) waits for nothing.
+//   - The decision step's boot lock (docs/decision_step.go), a room's append lock (appendRoomTx,
+//     docs/room_appends.go) and lockRoom's waiting room lock (docs/persistence.go, for
 //     withRoomLock writers and a failed room's eviction through passRoomLock or writeCompaction),
-//     all session-level.
+//     all session-level (store.ExecSessionLockWait). Their tries (store.TrySessionLock) wait for
+//     nothing. A session-level lock's statement that fails closes its connection, so the pool
+//     destroys the connection and the session's end frees any lock the server granted to it.
 //   - In docs: a document's room (lockDocumentRoom), a project's documents (LockProjectArtifacts), a
 //     project's copied asks (lockProjectCopies), a document's conditional edit queue
 //     (lockConditionalEditQueue) and a settlement's take of the document's revision fence row
 //     (lockSettlementFence).
-//   - In api: a conversation's artifacts, a project's and the deployment's issue dependencies, a
-//     root's spec terms, a person's marks, the row of the message a delivery is accepted on
+//   - In api: a conversation's artifacts (lockAgentArtifacts), a project's and the deployment's
+//     issue dependencies (lockProjectIssueDependencies, lockDeploymentIssueDependencies), a root's
+//     spec terms (lockSpecTerms), a person's marks (lockPersonMarks), a command run's plan writes
+//     (lockGoingWrites), an issue patch's GitHub issue links, in sorted order
+//     (lockGitHubIssueLinks), the row of the message a delivery is accepted on
 //     (lockDeliveredMessage), the rows of the messages a stop withdraws (lockWithdrawnMessages),
 //     the row of the parent a reply names a block of (queueReplyParentMessageLock), the root of
 //     the Agent thread a person's own reply marks read (queueOwnAgentReplyRootLock), a session's
 //     moves (lockSessionMoves), a project's proven-sessions setting, exclusive for its writers and
 //     shared for status and parent writes (lockProvenSessions, lockProvenSessionsShared), and the
-//     row of the attempt the delivery relay checks its claim on, a message's (lockMessageAttemptTx)
-//     or a mention's (lockCommentAttemptTx). Also the Inbox's rows,
-//     under its own 10 s: the Agent threads' roots (lockInboxAgentRoots), the caller's dismissals of
+//     row of the attempt the delivery relay checks its claim on, a message's
+//     (lockMessageAttemptTx) or a mention's (lockCommentAttemptTx). Also the Inbox's rows, under
+//     its own 10 s: the Agent threads' roots (lockInboxAgentRoots), the caller's dismissals of
 //     them (lockInboxAgentThreads) and the caller's threads (lockInboxThreads).
 //   - In boardrank: a project's board rank (Lock) and a contended rank key a move waits for alone
 //     (WaitKey's lockKey).
-//   - In access: a group's name, the Slack channels and an owner's groups. Also a person's
-//     machine-login approvals (store.LockMachineLoginApprovals) and the per-person session-owner
-//     locks of accessrule.RecordReachedProjects.
-//   - In delivery: a program's deploys, the session groups, the change log's lock, a merged head's
-//     kept CI runs (lockMergedHeadCI), the heads of the stored pull requests a pass writes
-//     (lockStoredPullRequestHeads), a pull request's facts row, which a settlement holding its
-//     approval check ask holds to its commit (lockWindowFacts), a repository's merge-window
-//     base, which a base move's mark holds to its commit (lockWindowBase), a commit's GitHub
-//     readiness check runs (lockReadinessChecks), and a repository's readiness policy, which a
-//     policy write holds exclusive and a readiness write holds shared (lockReadinessPolicy,
-//     lockReadinessPolicyShared). In mergebotstore: a repository's staging starts
-//     (lockStagingStarts) and a staging half's pull requests (lockStagingPullRequests). In
-//     prioritystore: the priority order's rank allocation. In pushstore: the push waits' lock,
+//   - In access: a group's name (LockGroupName), the Slack channels (lockSlackChannels) and an
+//     owner's groups (roomForAGroup). Also a person's
+//     machine-login approvals (store.LockMachineLoginApprovals), the per-person session-owner
+//     locks of accessrule.RecordReachedProjects, and the person's people row, which a change of
+//     their kind takes (SetMemberKind) and an owner write holds for share (OwnerAllowed) through
+//     its own lock waits.
+//   - In delivery: a program's deploys (lockDeployProgram), the session groups
+//     (lockSessionGroups), the change log's lock (queueLockChanges), a merged head's kept CI runs
+//     (lockMergedHeadCI), the heads of the stored pull requests a pass writes
+//     (lockStoredPullRequestHeads), a pull request's head, which a link read, a head write
+//     and the CI reconcile take (lockHeadLinkReadOf, in LockPullRequestHead for the reconcile), the heads of a repository's link
+//     reads that the merge window parks (lockParkableLinkReadsOf), a pull request's facts row,
+//     which a settlement holding its approval check ask holds to its commit (lockWindowFacts), a
+//     repository's merge-window base, which a base move's mark holds to its commit
+//     (lockWindowBase), a commit's GitHub readiness check runs (lockReadinessChecks), and a
+//     repository's readiness policy, which a policy write holds exclusive and a readiness write
+//     holds shared (lockReadinessPolicy, lockReadinessPolicyShared). In mergebotstore: a
+//     repository's staging starts (lockStagingStarts) and a staging half's pull requests
+//     (lockStagingPullRequests). In prioritystore: the priority order's rank allocation
+//     (lockRankAllocation). In pushstore: the push waits' lock,
 //     which the sender's comparison and a subscription write take (LockWaits), and the
-//     subscription write's lock on its person's row (lockPerson).
-//   - In store: the search items lock of the worker and the BM25 counts fill (lockSearchItems); the
-//     share lock that fill's batch takes on the rows it writes (lockBM25CountsFillRows); the
-//     snippet cache's publication (lockSnippetCachePublication); a
+//     subscription write's lock on its person's row (lockPerson). In peoplestore: a person's
+//     people row, which a sign-in, a confirmation, an end of a sign-in and a boot's retirement of
+//     a refresh token stored in plain text take (lockPersonRow), and which a request's record of
+//     its person takes where its last request is an hour old or more (lockStaleRequestRow).
+//   - In store: the search items lock, which the worker, the BM25 counts fill, the search word
+//     counts fill and its recount take (lockSearchItems); the share lock that the BM25 counts
+//     fill's batch takes on the rows it writes (lockBM25CountsFillRows); the snippet cache's
+//     publication (lockSnippetCachePublication); a
 //     pending GitHub link's row, which a completion holds to its commit (lockPendingLink); and a
 //     GitHub GraphQL lane's slot, a session-level lock on the lane's own connection
 //     (Pool.TakeGraphQLSlot).
@@ -693,17 +728,25 @@
 //     lockStatusRows), the lane controls (lockLaneControls) and a repair receipt's object
 //     (lockReceiptObject).
 //
-// A statement that takes a row lock and also does other work stays under the default: a for update
-// read whose answer its caller reads, and a lock inside a larger statement, such as a with … for no
-// key update ahead of the update or the delete it guards. A try (pg_try_advisory_lock, for update
-// skip locked) waits for nothing. The shutdown settlement's room lock keeps its own 100 ms
-// lock_timeout, the meaning vectors partition attach its own 500 ms lock_timeout
-// (attachMeaningVectorPartitionInTx), the text trees' partition key its own 500 ms lock_timeout
-// (withTextTreePartitionKey), their guarded drop its own 1 s lock_timeout
-// (guardedDropTextTreePartition) and the write counts' triggers install its own 500 ms
-// lock_timeout (store.InstallEmbeddingsWriteCountsTriggers), and a migration's lock waits run under
-// pgmigrate.LockTimeout. The write phase's owner lock (store.QueueLockOwner) waits past the
-// default like every lock-only statement, and returns at once where the read phase holds it.
+// Review holds a new statement whose only work is to take a lock that waits to one of the helpers.
+// These kinds of lock statement keep the bound they run under. A statement that takes a row lock and
+// also does other work stays under the default: a for update read whose answer its caller reads, one
+// whose caller reads only whether a row answered and that does not go through store.ExecLockWaitTag,
+// and a lock inside a larger statement, such as a with … for no key update ahead of the update or the
+// delete it guards. A lock that a trigger takes waits under the bound of the statement that fires the
+// trigger. A deferred trigger's lock, as priority_members_lock_shared() takes, waits at the commit,
+// where Postgres applies no statement_timeout. A try (pg_try_advisory_lock, for update skip locked)
+// waits for nothing. The shutdown settlement's room lock keeps its own 100 ms lock_timeout, the
+// meaning vectors partition attach its own 500 ms lock_timeout (attachMeaningVectorPartitionInTx),
+// the text trees' partition key its own 500 ms lock_timeout (withTextTreePartitionKey), their
+// guarded drop its own 1 s lock_timeout (guardedDropTextTreePartition) and the write counts'
+// triggers install its own 500 ms lock_timeout (store.InstallEmbeddingsWriteCountsTriggers). A
+// transactional migration's lock waits run under pgmigrate.LockTimeout, or the lock_timeout that
+// the migration sets for itself, and its first locks under pgmigrate.FirstLockTimeout; a concurrent
+// index build's or drop's under pgmigrate.IndexBuildLockTimeout, and the deferred index builds' own
+// statements, whoever applies them, with none. The write phase's owner lock (store.QueueLockOwner)
+// waits past the default like every lock-only statement, and returns at once where the read phase
+// holds it.
 //
 // Tests hold each rule. TestTheGraphAppendRunsUnderItsOwnBoundAndGivesTheEarlierOneBack and its kind
 // read each bound inside its statement's transaction. TestTheOwnerLocksWaitPastTheRolesDefault and
@@ -712,91 +755,22 @@
 // TestALockWaitKeepsATransactionsOwnBound and TestTheInboxsLockWaitsKeepItsOwnBound hold that a
 // transaction's own bound still ends its lock waits.
 //
-// The code-rule analyzer lockwaits (internal/lint/lockwaits), which //packages/envoy:code_rules_vet
-// runs, holds the server's source to this section. A statement that it reads as taking a lock that
-// waits must reach Postgres through one of the helpers above, which it checks at the calls that
-// carry the lock, or stand on its named list of exemptions (lockwaits.Exemptions) under an entry
-// that names that statement with its reason, such as the reasons this section gives. A new lock
-// that does neither fails the vet, in an exempt function as anywhere else. Each package that holds
-// a helper site (lockwaits.HelperSites) declares, in a test file of its own, a test whose name ends
-// in PastTheRolesDefault; the analyzer judges that in the pass that holds the package's test files,
-// so review holds a helper-site package with no test file of its own to it.
-//
-// The analyzer reads a lock spelled in a literal, in a chain of literals, constants and
-// package-level string variables, in a fmt.Sprintf, or in a chain that concatenates a local that
-// its function declares once and sets only from literals or constants, once for each value the
-// local can take. It also reads a statement whose only work is to call a function of the server's
-// migrations whose body does nothing but take a lock that waits, such as
-// public.priority_members_lock(): the analyzer reads no file but its package's Go files, so it
-// reads those functions from lockwaits.LockFunctions, which
-// TestTheLockFunctionsAreTheLockWaitsAnalyzersList (internal/dispatch/api/lock_wait_functions_test.go)
-// holds to the migrations. It misses these forms:
-//
-//   - A bare lock and a name, with no mode, no table and no semicolon (or after another statement,
-//     with no mode and no table): `lock issues` reads the same as English such as `lock owners`.
-//   - `"lock table " + name` with no mode: it renders as `lock table` and a gap, which reads the same
-//     as internal/pgmigrate's own statement-kind text `lock table`.
-//   - A lock clause held in a variable that the analyzer cannot fold (one set from a call, a
-//     parameter, a range variable, or +=, or passed to fmt.Sprintf), or split across calls such as
-//     strings.Builder or strings.Join rather than concatenation: it renders as a gap or as separate
-//     literals, because its text is known only at run time.
-//   - An advisory or row lock written without select or perform (such as
-//     `values (pg_advisory_xact_lock(…))` or `table t for update`), an owner_lock call whose mode is
-//     not a literal 'exclusive' or 'shared', or a lock in a Go string literal broken by a SQL
-//     comment: the analyzer requires select or perform beside those clauses, matches only literal
-//     owner_lock modes, and does not strip SQL comments from Go strings.
-//   - A lock in a file whose build constraints leave it out of the default build and of every linux
-//     tag set code_rules_vet vets: no compile of the package holds that file.
-//   - A lock-only function in a schema other than public or none, or with a double-quoted name or
-//     a $ in its name: the migration scan reads only unquoted names in schema public or with no
-//     schema.
-//   - A lock-only function whose body is not dollar-quoted (such as a single-quoted body, a begin
-//     atomic body or a return body), or whose language is neither plpgsql nor sql: the scan reads
-//     only a dollar-quoted body in plpgsql or sql.
-//   - A plpgsql or sql lock-only body with anything beside begin, end, table locks, and bare select
-//     or perform calls of waiting advisory locks or known lock functions (such as a declare
-//     section, a trailing return;, control flow, a row lock, or an advisory lock with a from
-//     clause): the body check admits only those statements and cannot prove that a declare or
-//     other statement does no work.
-//   - A lock-only function whose name a later migration defines again with different argument
-//     types (such as lock-only f(int) followed by non-lock-only f(text)): the scan keys functions
-//     by name alone and deletes the name on the later definition.
-//   - A lock-only function renamed or moved with alter function (such as alter function … rename
-//     to): the scan reads only create or create or replace function statements.
-//   - A procedure (create procedure and call): the scan reads only create function and select or
-//     perform.
-//   - A lock-only function whose body calls another lock function defined in a later statement or
-//     migration: the scan reads migrations in one forward pass in version order.
-//   - A lock-only function defined anywhere outside internal/dispatch/store/migrations/*.up.sql, or
-//     dynamically inside a do block: the scan reads only top-level create function statements in
-//     those forward migrations.
-//   - A call to a lock function in any form other than one bare select f(…) or perform f(…) in
-//     schema public or none (such as select * from f(), select f(); select 1, select f(), g(),
-//     select pg_catalog.f(), a quoted name, or a call inside with or do): the scan checks only a
-//     single bare select or perform of an unquoted name in schema public or none.
-//
-// The server's migrations hold one of these forms: priority_members_lock_shared()
-// (20261206010100_priority_members_fields.up.sql) has a lock-only body with control flow
-// (if … else). Only trigger functions call it, directly or through priority_members_trigger_lock,
-// so no statement that the server's Go code sends takes its lock past the helpers. The server's code
-// holds one of these forms: api/going_grant.go's goingTokenCaller takes its token row's lock clause
-// as a parameter (lock, which goingGrantCallerOn sets to for share when a storing call holds the
-// grant, and passes from its token case), so the analyzer does not see that row lock, and no
-// lockwaits.Exemptions entry can name it. It reads its answer (the token's owner, name, scopes,
-// revocation and expiry, in a materialized with) under the role's default, as the exempt row locks
-// do; goingGrantCallerOn's own lock of the grant row, folded from its local, stands in
-// lockwaits.Exemptions. Review, not this analyzer, holds that form and any new one to the rule.
-//
 // # Caller share of database time
 //
-// Each access-log line's db_ms is charged to its caller (accesslog.Shares) as the line is written.
+// The database time of each request that writes an access-log line is charged to its caller
+// (accesslog.Shares) as that line is written; the line's db_ms is that time cut to the millisecond.
 // The time is counted by caller kind in envoy_dispatch_caller_database_seconds_total (Prometheus
 // metrics, above). Once a minute, each caller that held more than a tenth of it is logged. The
 // caller is the first of these that applies:
 //
-//   - person: a signed-in person, by the login the line names.
+//   - person: a signed-in person, by the login the line names, and the person whose run an agent
+//     call's read, approved command-bar write or routed reversal serves (accesslog.WithCaller),
+//     by that person's login.
 //   - session: a session, by the id the line names, whether the request named it or a
-//     broker-issued token proved it.
+//     broker-issued token proved it; for a delegated broker token, the session that acts for the
+//     token's subject. A personal token's request that names its session, in its session parameter
+//     or its body's actor, on a route that acts for the token's person is charged to that session,
+//     not to the token.
 //   - token: a personal token or a service-account token, by the token's own id (agent_tokens.id or
 //     agent_read_tokens.id, or the verified jti, else the bound pod's uid), never its owner or
 //     subject.
@@ -808,15 +782,30 @@
 // no request.
 //
 // A broker-issued token that proves a session is logged as that session on every route the token
-// reaches, a read included: caller_kind=session, caller=<session> and
+// reaches, a read included, and a delegated one as the session that acts for its subject:
+// caller_kind=session, caller=<session> and
 // credential=broker-token:<writer>. A line with caller_kind=broker-token is for a broker-issued
 // token that proved no session. Its caller is the person the token acts for, or service:<service>
-// for a token that names no person.
+// for a token that names no person. A personal token's request that names its session on a route
+// that acts for the token's person is logged as that session with credential=token:<owner>
+// (accesslog.NoteActingSession), and so is an unchanged repeat of such an answer or decline. A
+// repeat of a keyed request that its key answers once it has matched the repeat's content, with a
+// run's stored answer, with KEY_COMMITTED or, once a run committed a write, with KEY_IN_FLIGHT, is
+// logged, where its token proves no session, as the session that the key holds: the one that the
+// request names and that the last run to commit a write or store its answer accepted, a run by a
+// broker token that proved that session included. The key stores it, or none, when a run commits a
+// write and when it stores its answer (request_keys.charged_session); where the key holds none, the
+// repeat is logged as its own caller: its credential or, on a definition's recovered replay, which
+// resolves its caller again, the session that repeat's ?session= names. A direct-conversation read by the shared token, or by a
+// personal or service-account token without the person scope, is logged as the session it reads the
+// conversation as.
 //
-// accesslog.Caller supplies each search record's caller_kind and caller_id. They match the
-// access-log line's caller except where accesslog.NoteBrokerToken noted a broker token that proves
-// a session and no later note replaced it. The line then names the session with
-// credential=broker-token:<writer>, while the record keeps broker-token and the writer.
+// accesslog.Caller supplies each search record's caller_kind and caller_id, and a command run's
+// origin, which its answerer's search records carry. They match the access-log line's caller
+// except where accesslog.NoteBrokerToken noted a broker token that proves a session, or
+// accesslog.NoteActingSession the session a personal token's request named, and no later note
+// replaced it. The line then names the session with credential=broker-token:<writer> or
+// credential=token:<owner>, while the record keeps the token's kind and its writer or owner.
 //
 // At each UTC minute boundary the server logs, at INFO, one line for each caller whose time in the
 // minute that ended is more than a tenth of the time charged in that minute, largest first:
@@ -824,13 +813,15 @@
 //	time=2026-10-25T05:56:00.003Z level=INFO msg="dispatch: caller share" minute=2026-10-25T05:55:00Z caller_kind=person caller=alice@example.com db_ms=4210 share=0.412 process_db_ms=10218
 //
 // minute is the minute's start. caller_kind and caller are the caller as charged. db_ms is the
-// caller's time in that minute. share is that time over process_db_ms, the process's time, to three
-// places. A caller at exactly a tenth is not logged, and a minute with no charge logs nothing.
+// caller's time in that minute and process_db_ms the process's, each cut to the millisecond. share
+// is the caller's time over the process's, divided before the cut and rounded to three places. A
+// caller at exactly a tenth is not logged, and a minute with no charge logs nothing.
 //
 // The ledger holds the current minute and the one before. When a boundary passed while the process
-// could not run, each held minute that has ended is logged once, oldest first. A stopping process
-// logs no more lines; the counter holds the time of the minute it did not report. Each process
-// keeps its own ledger, so a caller's share is a share of the process that served it.
+// could not run, each held minute that has ended is logged once, oldest first. A process that is
+// told to stop logs each minute that ends before it exits. The minute in which it exits has no line;
+// the counter holds that minute's time. Each process keeps its own ledger, so a caller's share is a
+// share of the process that served it.
 //
 // [Operating limits]: https://cybermonklabs.github.io/legion/dispatch/reference/limits/
 package main

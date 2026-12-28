@@ -22,7 +22,7 @@ func TestTheReadRouteAnswersAndStopsTheJudgmentOfADocumentOfOneMebibyte(t *testi
 
 	judge := func(ctx context.Context) (int, error) {
 		named := []model.AskApprovalDocument{{ArtifactID: broken.ID, Name: broken.Name, Version: 1}}
-		result, err := served.specFormOf(ctx, tree.database.Pool, named, actRead)
+		result, err := served.specFormOf(ctx, tree.database.Pool, nil, named, actRead)
 		if err != nil {
 			return 0, err
 		}
