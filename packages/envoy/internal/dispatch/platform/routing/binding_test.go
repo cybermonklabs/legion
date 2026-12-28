@@ -268,10 +268,6 @@ func TestACallSendsItsRequestAndDecodesTheAnswer(t *testing.T) {
 		seen = r
 		sentBody, _ = io.ReadAll(r.Body)
 		switch r.URL.Query().Get("state") {
-		case "unknown-member":
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusCreated)
-			io.WriteString(w, `{"title":"t","extra":1}`)
 		case "refused":
 			w.Header().Set("Content-Type", "application/json")
 			w.Header().Set("Retry-After", "5")
@@ -300,9 +296,6 @@ func TestACallSendsItsRequestAndDecodesTheAnswer(t *testing.T) {
 		t.Errorf("the call's answer is %+v, want 201 with the decoded body", answer)
 	}
 
-	if _, err := op.Call(context.Background(), server.Client(), server.URL, []string{"x"}, boundQuery{State: "unknown-member"}, nil); err == nil || !strings.Contains(err.Error(), "extra") {
-		t.Errorf("an answer with a member the output type lacks decoded with %v, want a refusal naming the member", err)
-	}
 	_, err = op.Call(context.Background(), server.Client(), server.URL, []string{"x"}, boundQuery{State: "refused"}, nil)
 	var problem *Problem
 	if !errors.As(err, &problem) || problem.GetStatus() != http.StatusConflict || problem.Code() != "ISSUE_CLAIMED" ||
@@ -315,6 +308,62 @@ func TestACallSendsItsRequestAndDecodesTheAnswer(t *testing.T) {
 	}
 	if _, err := op.Call(context.Background(), server.Client(), server.URL, nil, boundQuery{}, nil); err == nil {
 		t.Error("a call with too few path values was sent")
+	}
+}
+
+// TestACallPassesOverAMemberThatADecodeRefuses answers with a member that no type of the operation
+// states, as a newer server does to a client already shipped: the call gives the rest of the answer,
+// or of the refusal, and the strict decode of the same answer names the member.
+func TestACallPassesOverAMemberThatADecodeRefuses(t *testing.T) {
+	op := boundOperation("/bound/{id}")
+	answers := map[string]string{
+		"at the top": `{"title":"t","extra":1}`,
+		"nested":     `{"title":"t","query":{"Limit":2,"extra":1}}`,
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if answer, held := answers[r.URL.Query().Get("state")]; held {
+			w.WriteHeader(http.StatusCreated)
+			io.WriteString(w, answer)
+			return
+		}
+		w.WriteHeader(http.StatusConflict)
+		io.WriteString(w, `{"code":"ISSUE_CLAIMED","error":"the issue is claimed","extra":{"deep":1}}`)
+	}))
+	t.Cleanup(server.Close)
+
+	for where, body := range answers {
+		answer, err := op.Call(t.Context(), server.Client(), server.URL, []string{"x"}, boundQuery{State: where}, nil)
+		if err != nil || answer.Output.Body.Title != "t" {
+			t.Errorf("a call answered with an unknown member %s gave %+v, %v, want the rest of the answer", where, answer, err)
+		}
+		if _, err := op.Decode(http.StatusCreated, answer.Header, []byte(body)); err == nil || !strings.Contains(err.Error(), `"extra"`) {
+			t.Errorf("the decode of an unknown member %s gave %v, want a refusal naming it", where, err)
+		}
+	}
+	_, err := op.Call(t.Context(), server.Client(), server.URL, []string{"x"}, boundQuery{State: "refused"}, nil)
+	var problem *Problem
+	if !errors.As(err, &problem) || problem.Code() != "ISSUE_CLAIMED" || problem.Error() != "the issue is claimed" {
+		t.Errorf("a call refused with an unknown member gave %v, want the refusal", err)
+	}
+}
+
+// TestAWritesRecipientsDecodeApartFromItsAnswer decodes the member that the server adds to a write's
+// answer, which no output type states: a write gives it beside its body, and a read refuses it.
+func TestAWritesRecipientsDecodeApartFromItsAnswer(t *testing.T) {
+	header := http.Header{"Content-Type": {"application/json"}}
+	write := boundOperation("/bound/{id}")
+	answer, err := write.Decode(http.StatusCreated, header, []byte(`{"title":"a & b","id":"ISS 1","write_recipients":{"known":true,"items":[]}}`))
+	if err != nil || answer.Output.Body.Title != "a & b" || answer.Output.Body.ID != "ISS 1" || string(answer.WriteRecipients) != `{"known":true,"items":[]}` {
+		t.Errorf("the write's answer decoded as %+v, %v, want its body and its recipients", answer, err)
+	}
+	if answer, err := write.Decode(http.StatusCreated, header, []byte(`{"title":"t"}`)); err != nil || answer.WriteRecipients != nil {
+		t.Errorf("a write's answer with no recipients decoded as %+v, %v, want none", answer, err)
+	}
+	read := write
+	read.Huma.Method = http.MethodGet
+	if _, err := read.Decode(http.StatusOK, header, []byte(`{"title":"t","write_recipients":{}}`)); err == nil || !strings.Contains(err.Error(), "write_recipients") {
+		t.Errorf("a read's answer with recipients decoded with %v, want a refusal naming the member", err)
 	}
 }
 

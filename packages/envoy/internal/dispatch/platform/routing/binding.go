@@ -52,6 +52,8 @@ type Request struct {
 	// Problem is the server's refusal for an error that a typed handler returned, whose error line
 	// names operation as its site, for api.ProblemFor.
 	Problem func(ctx context.Context, operation string, err error) *Problem
+	// LeaveOut takes members out of an answer at a past time, for the function LeaveOut.
+	LeaveOut func(members ...string)
 }
 
 type requestKey struct{}
@@ -63,6 +65,16 @@ func WithRequest(ctx context.Context, request *Request) context.Context {
 func RequestOf(ctx context.Context) (*Request, bool) {
 	request, ok := ctx.Value(requestKey{}).(*Request)
 	return request, ok
+}
+
+// LeaveOut names members of the answer, as JSON Pointers, that the records at a past time cannot
+// give: the answer omits each and lists it in Dispatch-As-Of-Absent. The operation's policy declares
+// them (Policy.AbsentFields), and a handler calls it before it writes its status. An answer of the
+// present gives every member.
+func LeaveOut(ctx context.Context, members ...string) {
+	if request, ok := RequestOf(ctx); ok && request.LeaveOut != nil {
+		request.LeaveOut(members...)
+	}
 }
 
 // Callers resolves the request's caller in each form a handler asks for. Each value is whatever
@@ -373,20 +385,27 @@ type Stream = huma.StreamResponse
 // Answer is one decoded answer of an operation: its status and headers, and its output, whose
 // body is the JSON answer decoded into the output type's Body, or a raw answer's bytes; for a
 // stream, its frames, and, from Call, the byte offset at which each read of the answer ended,
-// which is where the server flushed.
+// which is where the server flushed. WriteRecipients is the write_recipients member that the server
+// adds to a write's answer, as its JSON, which no output type states; it is nil where the answer
+// holds none.
 type Answer[O any] struct {
-	Status  int
-	Header  http.Header
-	Output  *O
-	Frames  [][]byte
-	Flushes []int
+	Status          int
+	Header          http.Header
+	Output          *O
+	Frames          [][]byte
+	Flushes         []int
+	WriteRecipients json.RawMessage
 }
 
 // Decode decodes one answer of op: a refusal (status 400 and above) as a *Problem error; a JSON
-// answer into O's Body, refusing a member that Body's type lacks; a raw answer's bytes into a
-// Body of []byte with its content type; a Body of either by its content type; a stream into its
-// frames, each ending at a blank line.
+// answer into O's Body, refusing a member that Body's type lacks, but for the recipients of a
+// write; a raw answer's bytes into a Body of []byte with its content type; a Body of either by its
+// content type; a stream into its frames, each ending at a blank line.
 func (op Operation[I, O]) Decode(status int, header http.Header, body []byte) (Answer[O], error) {
+	return op.decode(status, header, body, true)
+}
+
+func (op Operation[I, O]) decode(status int, header http.Header, body []byte, strict bool) (Answer[O], error) {
 	answer := Answer[O]{Status: status, Header: header}
 	if status >= http.StatusBadRequest {
 		var refusal ErrorBody
@@ -404,9 +423,15 @@ func (op Operation[I, O]) Decode(status int, header http.Header, body []byte) (A
 		field.SetString(header.Get("Content-Type"))
 	}
 	bodyField := value.FieldByName("Body")
-	strict := func(into any) error {
-		decoder := json.NewDecoder(bytes.NewReader(body))
-		decoder.DisallowUnknownFields()
+	decodeInto := func(into any) error {
+		stated := body
+		if op.Huma.Method != http.MethodGet {
+			stated, answer.WriteRecipients = splitRecipients(body)
+		}
+		decoder := json.NewDecoder(bytes.NewReader(stated))
+		if strict {
+			decoder.DisallowUnknownFields()
+		}
 		if err := decoder.Decode(into); err != nil {
 			return fmt.Errorf("%s %s: decode its %d answer into %T: %w", op.Huma.Method, op.Huma.Path, status, into, err)
 		}
@@ -425,12 +450,12 @@ func (op Operation[I, O]) Decode(status int, header http.Header, body []byte) (A
 			break
 		}
 		decoded := reflect.New(reflect.TypeOf(op.Answers.Response))
-		if err := strict(decoded.Interface()); err != nil {
+		if err := decodeInto(decoded.Interface()); err != nil {
 			return answer, err
 		}
 		bodyField.Set(decoded.Elem())
 	default:
-		if err := strict(bodyField.Addr().Interface()); err != nil {
+		if err := decodeInto(bodyField.Addr().Interface()); err != nil {
 			return answer, err
 		}
 	}
@@ -438,8 +463,27 @@ func (op Operation[I, O]) Decode(status int, header http.Header, body []byte) (A
 	return answer, nil
 }
 
+// splitRecipients is a write's answer without the member that the server adds to the handler's
+// object, and that member.
+func splitRecipients(body []byte) (stated, recipients []byte) {
+	const member = "write_recipients"
+	var members map[string]json.RawMessage
+	if json.Unmarshal(body, &members) != nil || members[member] == nil {
+		return body, nil
+	}
+	recipients = members[member]
+	delete(members, member)
+	stated, err := json.Marshal(members)
+	if err != nil {
+		return body, nil
+	}
+	return stated, recipients
+}
+
 // Call sends op to the server at base, at its /api/v2 path (servedPath): the path values in the pattern's
-// order, query (a value of op's query type) and a JSON body, and decodes the answer (Decode).
+// order, query (a value of op's query type) and a JSON body. It decodes the answer as Decode does, but
+// passes over a member that the output type lacks, at any depth, since a server newer than the client
+// can add one. A test calls through apptest.Call, which refuses such a member.
 func (op Operation[I, O]) Call(ctx context.Context, client *http.Client, base string, path []string, query any, body any) (Answer[O], error) {
 	refuse := func(format string, args ...any) (Answer[O], error) {
 		return Answer[O]{}, fmt.Errorf("%s %s: %s", op.Huma.Method, op.Huma.Path, fmt.Sprintf(format, args...))
@@ -495,7 +539,7 @@ func (op Operation[I, O]) Call(ctx context.Context, client *http.Client, base st
 			return refuse("read its answer: %v", err)
 		}
 	}
-	answer, err := op.Decode(response.StatusCode, response.Header, read)
+	answer, err := op.decode(response.StatusCode, response.Header, read, false)
 	if answer.Frames != nil {
 		answer.Flushes = flushes
 	}

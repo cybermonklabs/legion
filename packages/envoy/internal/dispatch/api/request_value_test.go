@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -12,10 +13,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -294,5 +297,74 @@ func TestACallerNoGateAdmittedIsRefused(t *testing.T) {
 		if err := resolve(); !errors.Is(err, errNoAdmittedCaller) {
 			t.Errorf("%s with no admitted caller = %v, want %v", form, err, errNoAdmittedCaller)
 		}
+	}
+}
+
+// TestAModuleLeavesOutAMemberAsThisPackageDoes answers a past time through a handler that names the
+// members it leaves out with this package's own function, and through a module's handler that names
+// them with routing's. The two get one answer, one report and one end, also for a member named after
+// the status.
+func TestAModuleLeavesOutAMemberAsThisPackageDoes(t *testing.T) {
+	t.Parallel()
+	const (
+		route    = "GET /api/v1/issues/{key}"
+		whole    = `{"route_status":"as it stands now","title":"Name the cut","design_gates":[]}`
+		internal = `{"code":"INTERNAL","error":"internal server error"}` + "\n"
+	)
+	type ending struct {
+		code     int
+		header   http.Header
+		body     string
+		problems []string
+		aborted  any
+	}
+	answer := func(handler http.HandlerFunc) (end ending) {
+		response := httptest.NewRecorder()
+		past := &pastAnswer{
+			ResponseWriter: response, route: route, absent: declaredAbsent(route), cut: asof.CutAt(time.Date(2026, 11, 10, 0, 0, 0, 0, time.UTC)),
+			misnamed: func(_, problem string) { end.problems = append(end.problems, problem) },
+		}
+		defer func() {
+			end.aborted = recover()
+			end.code, end.header, end.body = response.Code, response.Header(), response.Body.String()
+		}()
+		past.serve(httptest.NewRequest(http.MethodGet, "/api/v1/issues/ASOA-1", nil), handler)
+		return end
+	}
+	leaving := func(leave func(context.Context, ...string), before, after []string) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			for _, member := range before {
+				leave(r.Context(), member)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			for _, member := range after {
+				leave(r.Context(), member)
+			}
+			_, _ = w.Write([]byte(whole))
+		}
+	}
+	served := &server{}
+	for _, test := range []struct {
+		name          string
+		before, after []string
+		code          int
+		body          string
+		aborted       any
+	}{
+		{"named before the status", []string{"/route_status"}, nil, http.StatusOK, `{"title":"Name the cut","design_gates":[]}`, nil},
+		{"named after the status, which another member holds", []string{"/route_status"}, []string{"/design_gates"}, http.StatusInternalServerError, internal, nil},
+		{"named after the status went out", nil, []string{"/route_status"}, http.StatusOK, "", http.ErrAbortHandler},
+	} {
+		own := answer(leaving(leaveOut, test.before, test.after))
+		if own.code != test.code || own.body != test.body || own.aborted != test.aborted {
+			t.Errorf("a member %s: this package's handler ended %+v, want %d %q, aborted by %v", test.name, own, test.code, test.body, test.aborted)
+		}
+		if module := answer(served.withRequestValue(leaving(routing.LeaveOut, test.before, test.after))); !reflect.DeepEqual(module, own) {
+			t.Errorf("a member %s: the module's handler ended %+v, want this package's %+v", test.name, module, own)
+		}
+	}
+	if outside := answer(leaving(routing.LeaveOut, []string{"/route_status"}, nil)); outside.code != http.StatusOK || outside.body != whole {
+		t.Errorf("a handler with no request value ended %+v, want its whole answer %q", outside, whole)
 	}
 }

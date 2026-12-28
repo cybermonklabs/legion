@@ -1,6 +1,7 @@
 // Package apptest composes Dispatch's router over the module list of package app for a test: with
-// no database, an in-memory people store, header identity and the test hooks on, mounted on a
-// recording mux, so a test reads every route the server registers from the mounting itself.
+// no database and an in-memory people store unless an option gives a database, header identity and
+// the test hooks on, mounted on a recording mux, so a test reads every route the server registers
+// from the mounting itself. Its Call is how a test calls an operation of that router.
 package apptest
 
 import (
@@ -10,6 +11,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/app/humadoc"
@@ -21,6 +23,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -39,6 +43,8 @@ type settings struct {
 	modules     []app.Module
 	sets        []*routing.Set
 	noTestHooks bool
+	database    *store.Store
+	tokens      *ciphertoken.Verifier
 }
 
 // WithModule adds module to New's copy of the module list.
@@ -55,6 +61,16 @@ func WithSet(set *routing.Set) Option {
 // WithoutTestHooks composes the server a deployment serves, with no test hook.
 func WithoutTestHooks() Option {
 	return func(set *settings) { set.noTestHooks = true }
+}
+
+// WithDatabase serves New's router over database, which keeps its people too.
+func WithDatabase(database *store.Store) Option {
+	return func(set *settings) { set.database = database }
+}
+
+// WithBrokerTokens lets the credentials that tokens verifies call New's router.
+func WithBrokerTokens(tokens *ciphertoken.Verifier) Option {
+	return func(set *settings) { set.tokens = tokens }
 }
 
 // New composes the API once over the module list as each option changes it, for the router's own
@@ -75,7 +91,7 @@ func New(t testing.TB, options ...Option) Server {
 		return composition.Mount(mux, lifetime)
 	}
 	mux := &routing.RecordingMux{}
-	background := routes.MountOn(appContext(t, !set.noTestHooks), mux, mount, roles.All)
+	background := routes.MountOn(appContext(t, set), mux, mount, roles.All)
 	testcleanup.Add(t, background.Wait)
 	return Server{Mux: mux, Modules: set.modules, Composed: composition.Routes}
 }
@@ -98,23 +114,29 @@ func StartRefusal(t testing.TB, modules []app.Module, deps api.Deps) (refusal st
 	return ""
 }
 
-func appContext(t testing.TB, testHooks bool) *routes.AppContext {
+func appContext(t testing.TB, set settings) *routes.AppContext {
 	t.Helper()
-	people := &memoryPeople{people: map[string]auth.PersonMembership{}}
+	signingKey := auth.SingleSigningKey("apptest-signing-key")
+	var people auth.PeopleStore = &memoryPeople{people: map[string]auth.PersonMembership{}}
+	if set.database != nil {
+		people = peoplestore.NewPgPeopleStore(set.database.Pool, signingKey, nil)
+	}
 	who := identity.HeaderIdentity{People: people}
-	documents := docs.New(docs.Deps{Events: events.NewBroker(), Identity: who})
+	documents := docs.New(docs.Deps{Store: set.database, Events: events.NewBroker(), Identity: who})
 	testcleanup.Add(t, func() {
 		if err := docstest.Shutdown(t, context.Background(), documents); err != nil {
 			t.Errorf("shut the document service down: %v", err)
 		}
 	})
 	ctx, err := routes.BuildAppContext(routes.AppContextOptions{
-		SigningKey:       auth.SingleSigningKey("apptest-signing-key"),
+		SigningKey:       signingKey,
 		People:           people,
 		Identity:         who,
+		Store:            set.database,
+		BrokerTokens:     set.tokens,
 		Docs:             documents,
 		Lifetime:         t.Context(),
-		TestHooksEnabled: testHooks,
+		TestHooksEnabled: !set.noTestHooks,
 	})
 	if err != nil {
 		t.Fatalf("build the application context: %v", err)

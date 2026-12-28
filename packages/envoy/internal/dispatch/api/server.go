@@ -1608,6 +1608,12 @@ func (s *server) mountRouteTable(mux RouteMux, routes []apiRoute) {
 	for _, route := range rows {
 		served.HandleFunc(route.Method+" "+route.Pattern, s.routeHandler(route))
 	}
+	for _, route := range routes {
+		if route.ref.namesOperation() && route.Handler != nil {
+			route.Handler = s.withRequestValue(route.Handler)
+			served.HandleFunc(route.Method+" "+route.Pattern, s.routeHandler(route))
+		}
+	}
 }
 
 // servedMux is the mux the server registers its routes on, the operations of its modules among

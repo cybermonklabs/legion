@@ -17,11 +17,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
+// scratchHooks name each project by its key, and HIDDEN alone private.
+var scratchHooks = routing.Hooks{
+	Project: func(_ context.Context, r *http.Request) (string, bool, error) {
+		return r.PathValue("key"), r.PathValue("key") == "HIDDEN", nil
+	},
+}
+
 func scratchModule() app.Module {
 	return app.Module{Name: "scratch", Build: func(api.Deps) app.Built {
-		return app.Built{Operations: scratchhandlers.Bindings(routing.Hooks{
-			Project: func(_ context.Context, r *http.Request) (string, bool, error) { return r.PathValue("key"), false, nil },
-		})}
+		return app.Built{Operations: scratchhandlers.Bindings(scratchHooks)}
 	}}
 }
 
@@ -88,6 +93,39 @@ func TestTheScratchModuleIsServedOnHuma(t *testing.T) {
 		}
 		if refused := send(http.MethodPost, paints, "alice", `{"name":""}`); refused.Header().Get("Cache-Control") != "no-store" {
 			t.Errorf("at %s the handler's refusal has the headers %v, want the Cache-Control it gave", prefix, refused.Header())
+		}
+	}
+}
+
+// TestTheHumaAPIKeepsTheRules sends the scratch module what Huma would decide by rules of its own:
+// the media type a request accepts, the type and the size of its body, and what follows the body's
+// JSON. An operation answers each as its row does, and the server serves no document of Huma's.
+func TestTheHumaAPIKeepsTheRules(t *testing.T) {
+	t.Parallel()
+	forms := newScratchForms(t)
+	const (
+		problem  = "application/problem+json"
+		newPaint = `{"name":"red","finish":{"gloss":true}}`
+		created  = `{"name":"red","shade":"","finish":{"gloss":true},`
+	)
+	for _, prefix := range []string{"/api/v1", "/api/v2"} {
+		read := prefix + "/scratch/paints/red%20&%20blue"
+		forms.answers(t, prefix+", a read that accepts a problem", scratchRead(read, "alice", "Accept", problem), http.StatusOK, `{"name":"red \u0026 blue",`)
+		forms.answers(t, prefix+", a refused read that accepts one", scratchRead(read+"?colour=red", "alice", "Accept", problem), http.StatusBadRequest, `{"code":"QUERY_KEY_UNKNOWN",`)
+		write := func(media, body string) scratchRequest {
+			return scratchRequest{method: http.MethodPost, path: prefix + "/projects/ACME/scratch-paints", person: "alice", body: body, headers: []string{"Content-Type", media}}
+		}
+		for _, media := range []string{"application/json ; charset=utf-8", "application/vnd.a+b+json", "application/json; profile=a+b"} {
+			forms.answers(t, prefix+", a body of "+media, write(media, newPaint), http.StatusCreated, created)
+		}
+		forms.answers(t, prefix+", a body of no JSON type", write("text/plain", newPaint), http.StatusUnsupportedMediaType, `{"code":"JSON_CONTENT_TYPE",`)
+		forms.answers(t, prefix+", a body with more after its JSON", write("application/json", newPaint+"}"), http.StatusCreated, created)
+		forms.answers(t, prefix+", a body past its bound", write("application/json", `{"name":"`+strings.Repeat("a", 32<<20)+`"}`), http.StatusRequestEntityTooLarge, `{"code":"`)
+	}
+	documents := []string{"GET /openapi.json", "GET /openapi.yaml", "GET /openapi-3.0.json", "GET /openapi-3.0.yaml", "GET /docs", "GET /schemas/{schema}"}
+	for _, mount := range forms.operations.(*routing.RecordingMux).Mounts {
+		if slices.Contains(documents, mount.Pattern) {
+			t.Errorf("the server mounts %q, a document of Huma's own", mount.Pattern)
 		}
 	}
 }
