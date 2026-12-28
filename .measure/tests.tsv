@@ -1,0 +1,3 @@
+./internal/dispatch/routes	.*	60m	
+./cmd/listener	.*	60m	
+./internal/dispatch/api	(TestA.*)	150m	
