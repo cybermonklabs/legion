@@ -385,8 +385,10 @@ A fact passes through one pipeline:
 
 - The daemon joins whole files without reading headings.
   Issue roles get their own parts plus `pod.md` and `common.md`.
+  A role defined in a plan or repository file also gets the built-in instructions for its type of work, where those instructions exist.
+  The role's claim and recorded step set the scope of its workflow operations.
   The controller gets its own part plus `common.md` and its headless or terminal launch part.
-  A repository's `.legion/roles/<role>.md` overlays the role prompt, or under `mode: replace` takes the place of the role's own parts and keeps the issue guidance or the controller's `common.md` and launch part.
+  A repository's `.legion/roles/<role>.md` for a built-in role overlays the role prompt, or under `mode: replace` takes the place of the role's own parts and keeps the issue guidance or the controller's `common.md` and launch part.
   Both architects keep the root goal-check instructions in `architect-operations.md`, even under `mode: replace`.
   A role's text can be replaced, so what the daemon reads from a role's work travels in its task or a refusal, never only in its role text: the reviewer's round rules, and a merger's completion before a merge.
   A role file with an invalid mode falls back to its last good copy, and with no copy the launch fails; the controller reads its repository's skills at the same commit as its role files.

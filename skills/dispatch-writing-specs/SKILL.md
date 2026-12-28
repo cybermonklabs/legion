@@ -43,6 +43,9 @@ Part | Content
   When `run` names tests, name specific tests or files.
   One model run is no check.
 
+- When an issue has several pull requests, set `branches="<owner>/<repo>:<branch>"` on every `before_merge` check in one version.
+  Within its repository scope, a check without `branches` applies to each pull request whose branch no check names, and if any check names a branch, the merge bot requires a pass at each of those pull requests' heads.
+
 - **Keep `ci_check` job-specific.**
   Put one pull-request job name in `ci_check`, not `ci-ok`. Omit `run`.
   Define no check for a whole suite or all of CI.
