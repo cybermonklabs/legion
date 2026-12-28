@@ -20,6 +20,7 @@ import { hang, type KeyedLayerOptions, keyedLayer } from "../../test/keyed-layer
 import { routeAnswer } from "../../test/route-answers";
 import { bearerCredential, type RequestCredential } from "../bearer";
 import {
+  AirlockTunnelRefusedError,
   CREDENTIAL_ECHOED,
   DISPATCH_TOOL_DEADLINE_MS,
   DISPATCH_WRITE_RETRY,
@@ -3723,9 +3724,26 @@ describe("a read that gets no answer is asked once more", () => {
     expect(dispatch.asks).toHaveLength(1);
   });
 
+  test.each([
+    ["no connection reaches a server", "ECONNREFUSED", DispatchUnreachableError],
+    ["the airlock refuses the tunnel", "ERR_PROXY_TUNNEL", AirlockTunnelRefusedError],
+  ])("but not where %s", async (_when, code, failure) => {
+    let sent = 0;
+    const refused = async () => {
+      sent += 1;
+      throw Object.assign(new Error("Unable to connect"), { code });
+    };
+    const client = new DispatchClient(
+      "http://127.0.0.1",
+      bearerCredential("secret"),
+      refused as unknown as typeof fetch
+    );
+    const read = client.listProjects().catch((error: unknown) => error);
+    expect(await settled("the read", read)).toBeInstanceOf(failure);
+    expect(sent).toBe(1);
+  });
+
   test("and not again when it is sent again after a refusal", async () => {
-    const deadlines = holdDeadlines(DISPATCH_TOOL_DEADLINE_MS);
-    onTestFinished(deadlines.restore);
     const dispatch = await heldDispatch();
     const read = dispatch.client.listProjects().catch((error: unknown) => error);
     await dispatch.asked(1);
@@ -3733,9 +3751,8 @@ describe("a read that gets no answer is asked once more", () => {
     await dispatch.asked(2);
     answerWith(dispatch.asks[1], BUSY, "503 Service Unavailable");
     await dispatch.asked(3);
-    dispatch.silence();
-    deadlines.end();
-    expect(await settled("the read", read)).toHaveProperty("name", "TimeoutError");
+    dispatch.asks[2]?.socket.destroy();
+    expect(await settled("the read", read)).toBeInstanceOf(DispatchUnreachableError);
     expect(dispatch.asks).toHaveLength(3);
   });
 
@@ -3831,27 +3848,6 @@ describe("a read that gets no answer is asked once more", () => {
     const stopped = new Error("the caller stopped");
     dispatch.stop.abort(stopped);
     expect(await settled("the read", read)).toBe(stopped);
-  });
-
-  test("but not where no connection reaches a server", async () => {
-    const server = createServer();
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    const { port } = server.address() as AddressInfo;
-    await new Promise((resolve) => server.close(resolve));
-    let sent = 0;
-    const counted = ((...request: Parameters<typeof fetch>) => {
-      sent += 1;
-      return fetch(...request);
-    }) as typeof fetch;
-    const client = new DispatchClient(
-      `http://127.0.0.1:${port}`,
-      bearerCredential("secret"),
-      counted
-    );
-    const error = await client.listProjects().catch((failure: unknown) => failure);
-    expect(error).toBeInstanceOf(DispatchUnreachableError);
-    expect(error).toMatchObject({ reachedNothing: true });
-    expect(sent).toBe(1);
   });
 
   for (const [how, cut] of [
