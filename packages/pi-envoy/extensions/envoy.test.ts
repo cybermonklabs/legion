@@ -9130,8 +9130,6 @@ describe("envoy OMP extension", () => {
     const alerts = "notifications.slack.*.C0ALERTS.message";
     const base = "notifications.github.acme.app";
     const unregistered: string[][] = [];
-    let closedBase = false;
-    const baseBack = Promise.withResolvers<void>();
     globalThis.fetch = async (input, init) => {
       const url = new URL(input.toString());
       const body = init?.body === undefined ? undefined : JSON.parse(init.body.toString());
@@ -9147,11 +9145,7 @@ describe("envoy OMP extension", () => {
       if (url.pathname === "/v1/interests/unsubscribe") {
         const topics: string[] = Array.isArray(body?.topics) ? body.topics : [];
         unregistered.push(topics);
-        if (topics.includes(base)) closedBase = true;
         return response({});
-      }
-      if (url.pathname === "/v1/interests/subscribe" && closedBase) {
-        if (Array.isArray(body?.topics) && body.topics.includes(base)) baseBack.resolve();
       }
       return responseWithRegistration(input, init, {});
     };
@@ -9184,7 +9178,7 @@ describe("envoy OMP extension", () => {
       expect(left).not.toContain(`${base}.>`);
       expect(left).toContain(base);
       expect(unregistered.flat()).toEqual(expect.arrayContaining([alerts, `${base}.>`]));
-      await settled("the registration that puts the base back into the row", baseBack.promise);
+      expect(unregistered.flat()).not.toContain(base);
 
       await tool("envoy_role_set").execute("", { role: "legion-controller" });
       await tool("envoy_subscribe").execute("", { topics: [alerts] });

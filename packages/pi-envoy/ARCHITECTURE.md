@@ -24,9 +24,12 @@ claude-envoy is the same design for Claude Code.
   A tool follows its new topics at the call, tagged with its visit until a registration of that visit carrying them is accepted; the session-id change undoes every tagged topic in the same synchronous step, before the next visit's first registration reads the followed set.
   That step also empties the followed set, so a session never follows or registers a topic that only the session it left asked for.
   Only what something other than the left session holds may cross a switch: the agent subject of each session this process knows, and a held role's subjects until that hold ends.
+  Held-role carriage derives the actual holder's admitted subjects from its authority and addressed replay refusal, only while the arriving session continues that hold.
+  Another owner's temporary projection supplies no held contribution.
 
 - Independent follow ownership is distinct from shared live follows and temporary role openings.
   The host records independent topics only after their subscribe tool's final answer.
+  A current-visit pending independent acquisition protects its live subjects from obsolete-opening cleanup before acceptance, without granting ledger credit.
   A registration credits only the waiting operations its send represented, at their call-time owners, for its captured public and qualifying private subjects.
   Earlier acceptance remains operation-specific until the tool finishes.
   Refusal removes the refused subjects and earlier credit of every waiting operation told that refusal, without cancelling distinct prior rights or later acquisitions.
@@ -46,13 +49,94 @@ claude-envoy is the same design for Claude Code.
   A known different holder or incomplete row cannot restore that opening.
   Restoring an opening or continuing a role hold grants no independent ownership.
   Ending the opening or hold removes its role-derived subjects unless a separate right survives.
+  Saved proof belongs to the addressed session, not the process-global active opening or its live follows.
+  A tentative unheld projection supplies new saved proof only for subjects its live parent projection contributed while current at capture and answer to an accepted registration of its establishing visit, never from independent-only or child-only carriage or an empty-live-follow fallback.
+  A noncarrying answer preserves undecided proof, and an old answer cannot widen proof after fresh narrowing.
+  An actual addressed hold with topic authority supplies its own proof; an actual end, same-role owner transfer or definitive claim/reassert refusal retires that owner's matching proof and replay refusal.
+  A known different holder immediately withdraws addressed topic admission and suspends matching saved proof, even when the interest row is unavailable.
+  A contradicted hold becomes unconfirmed without losing its truthful hand-back obligation.
+  Newer same-owner claim counterevidence or a self or absent-holder read clears only the transient proof contradiction and invalidates older recovery.
+  Same-owner claim counterevidence neither creates or widens saved proof nor confirms hold authority.
+  Permanent proof and replay-refusal retirement requires an affirmative addressed refusal, unwanted-role or no-role decision, actual end or owner transfer.
+  An affirmative unwanted-role or no-role decision retires that owner's proof, witness and replay refusal, even if its installed projection is absent.
+  Unknown reads and undecided passes do not end addressed authority.
+  Projection displacement alone retires neither an undecided owner's proof nor its replay refusal.
+  Withdrawing insufficient saved evidence after an inconclusive read ends neither a live hold nor its replay refusal.
+
+- Replay refusal belongs to the addressed session and canonical role independently of the installed projection.
+  Its retirement requires an affirmative addressed decision, not the absence of saved or installed copies.
+  A genuine confirmed grant clears its own matching refusal even when another owner's projection is installed.
+  A successful current-owner explicit grant also retires that owner's other canonical roles' addressed evidence, including replay refusals whose saved proof is absent.
+  Failed claims, reconnect, recovery, unconfirmed re-adoption and another owner's grant do not retire those other roles' evidence.
+  All local hold, refusal, predecessor and release-ledger comparisons use the listener's canonical role identity, so equivalent default-project spellings do not end a hold or clear replay refusal.
+  Distinct projects remain distinct, and release records retain the exact claimed topic for wire requests.
+  A fresh parent removal preserves a child's listener-row interest; an independent unsubscribe reported as kept preserves opening proof.
+  Destructive opening cleanup expands wildcard subjects once and selects exact removable subjects separately for parent delivery and shared listener interest.
+  Parent-local drops preserve independent and pending parent follows, plugin notices and the surviving admitted parent projection, but not the outgoing opening's own authority.
+  Automatic role-topic cleanup never drops, unfollows or unregisters a subject of the session's own hold with topic authority, even when its reads are unknown or incomplete or the transcript names another role; those subjects leave with that hold's end.
+  Child rights preserve child delivery and shared listener interest, not an ended parent follow.
+  Queued listener cleanup rechecks surviving parent and child rights before sending only exact unprotected subjects.
+  Short registry keys cannot add a protected base to the unsubscribe request.
+
+- Role replacement is prepared without following the new subjects or closing the prior opening.
+  Recovery completes prerequisite cleanup, then revalidates its evidence and the prepared opening before committing its effects.
+  Exact unfinished prerequisite subjects remain owed on their addressed session, independently of saved proof and projection validity.
+  A still-live failed cleanup remains owed without installing the replacement.
+  Automatic replacement claims, heartbeat reclaim requests and ended-hold re-adoption use the same addressed readiness decision for prerequisite cleanup outside the target role's subjects.
+  A confirming holder read remains permitted.
+  A gated automatic claim or heartbeat reclaim returns undecided without retiring addressed evidence, clearing registration-failure state or downgrading its landed hold.
+  Only the same held owner's admitted opening bypasses that owner's prerequisite cleanup; another owner's matching role supplies no exception.
+  A landed grant remains held truthfully, with its hand-back obligation intact, while its configured replacement topics wait for that cleanup.
+  Existing valid continuing holds and independent or child-held interests retain their authority.
+  Every role-derived admission lacking a confirmed grant or genuinely continuing hold consults the same live addressed exclusion, including tentative recovery and unconfirmed ended-hold re-adoption.
+  An unconfirmed hold alone or a same-role continuation flag supplies no exception.
+  Recovery of withheld configured topics requires actual hold authority, and withholding those topics leaves the real release obligation intact.
+  The hand-back ledger keeps deferred, in-flight and failed release obligations visible until actual adoption or an accounted release.
+  Deferring adoption for cleanup does not remove the obligation or count as adoption.
+  Unconfirmed adoption fills only an empty hold slot.
+  Settlement discards an exact duplicate of the current canonical role and owner before considering closed-session release, without downgrading authority.
+  Unrelated closed-session obligations still release, while another open owner's obligation remains pending.
+  A pending hold and an abandoned release never coexist for one canonical role and session key.
+  A newly recorded pending hold supersedes stale abandoned release state, and retry adoption never replaces a pending hold.
+  Shutdown attempts each explicit role-lane hand-back without waiting for an abandoned role move or another release's response; session deletion is not that attempt.
+  An abandoned cleanup checks its task before handling either result and cannot change another visit's recovery.
 
 - Recovery decisions remain valid only while their observed owner, operation and listener evidence remains current.
   Changes during recovery invalidate its observation even after cancellation markers or operation credit retire.
   Recovery then reads the listener again and recomputes current owner facts within the same pass and visit deadline.
   It validates before each local follow mutation and after awaits before ownership promotion or cleanup.
+  After an asynchronous interest read, a stale settlement cannot retire proof or replay refusal, or close an opening belonging to a newer same-visit decision.
   An unknown replacement read fails the pass and leaves recovery owed rather than authorizing work from an old row.
   The invalidation state belongs only to active recovery, not a durable ownership store or retained operation history.
+
+- A hold landing for a session the host left cannot displace the current host's installed opening.
+  Ending a hold closes the installed opening only for that hold's matching owner and canonical role.
+  Closing an ending hold keeps subjects that the surviving current opening still admits.
+  Each installed opening records its authority, so an unconfirmed projection alone cannot confer held-topic authority.
+  Each unheld projection witness records the canonical role, owner, establishing visit, observed transcript role and admitted subject set, even when known-holder acquisition precedes a readable interest row.
+  Closing or replacing the witnessed owner's opening invalidates its witness.
+  Payload capture checks those values synchronously, including state-only riders and project-refusal resends.
+  An equivalent or narrower uninterrupted reopening remains valid, but added subjects or changed owner, role, visit or transcript role require recovery.
+  That comparison uses the addressed session's branch, not another session's branch after an unannounced host move.
+  Stale capture refuses its send, drops obsolete role-only follows, withdraws their plain-relay eligibility unless a child holds them, and keeps exact cleanup and recovery owed.
+  Recovery and topic-turn cleanup run in the existing pass outside the in-flight registration lane, never inside capture.
+  Every unknown interest-row read leaves row recovery owed, including a never-left session whose recovery ran.
+  The next existing pass or heartbeat retries row recovery; a reconnect renews the relay epoch and sends state-only registration.
+  A new empty-branch session starts no unrelated recovery.
+  A benign same-role tree change does not revoke independent or continuing-hold rights.
+
+- When stale opening capture interrupts a project-refusal resend, its refused subjects join one live exclusion for the same session and exact visit.
+  A second interrupted resend in that visit unions still-owed subjects and invalidates current recovery observations.
+  Each recovery refresh reads the current scope and applies it to independent restoration and role-derived admission, without changing replay refusal or confirmed and genuinely continuing holds.
+  A benign same-visit rebind invalidates observations without ending the exclusion.
+  A still-current acting recovery records that it applied the scope on normal or error exit; an abandoned handle does not.
+  The first subsequent live pass's registration decision retires that applied scope even when the pass needs no new row read.
+  Exact scope identity prevents an older completion from retiring a replacement scope.
+  Every exclusion change that affects restoration invalidates active recovery for its owner, including retirement and partial removal by a later acquisition, so refresh reconsiders previously skipped subjects.
+  A resolved registration, a listener error without `notSent`, or an unanswered attempted request is a decision.
+  Local pre-fetch credential failure, `notSent`, reached-nothing, guard, fence, stale-capture, missing-relay and stopping exits are not decisions.
+  The exclusion preserves distinct ownership and still ends earlier on a genuine later acquisition or session/visit change.
+  An ordinary terminal refusal creates no cross-pass exclusion.
 
 - The session file's delivery clocks date follows but do not name them, since a registration writes its topics there before it is sent.
 

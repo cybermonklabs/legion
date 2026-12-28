@@ -113,6 +113,7 @@ interface HarnessControl {
   dial: (limit?: DialLimit) => Promise<SessionInbound>;
   connect: (dial: () => Promise<SessionInbound>) => Promise<SessionInbound>;
   subscribeTopic: (topic: string, connect: () => Promise<SessionInbound>) => Promise<boolean>;
+  holdTopicsReady: (sessionID: string, role: string) => boolean;
 }
 
 interface Harness {
@@ -140,6 +141,7 @@ interface Harness {
 function createHarness(
   roleTopics: RoleTopicFollows = createRoleTopicFollows({
     roleTopics: readRoleTopics(undefined),
+    admits: () => true,
     follow: () => [],
     owns: () => false,
   })
@@ -184,6 +186,7 @@ function createHarness(
     dial: async () => fakeConnection("one"),
     connect: (dial) => dial(),
     subscribeTopic: async () => true,
+    holdTopicsReady: () => true,
   };
 
   const client: EnvoyClient = {
@@ -230,7 +233,10 @@ function createHarness(
       return control.subscribeTopic(topic, connect);
     },
     closeSubjects: (_sessionID, subjects) => closedSubjects.push(...subjects),
+    roleEnded: () => {},
+    roleObserved: () => {},
     roleTopics,
+    holdTopicsReady: (sessionID, role) => control.holdTopicsReady(sessionID, role),
   });
 
   return {
@@ -1099,6 +1105,7 @@ describe("the deployment's role topics", () => {
     const followed = new Set(already);
     const topics = createRoleTopicFollows({
       roleTopics: readRoleTopics(JSON.stringify({ alpha: [ALERTS, OWN] })),
+      admits: () => true,
       owns: (_session, subject) => already.includes(subject),
       follow: (topic) => {
         if (followed.has(topic)) return [];
@@ -1144,11 +1151,10 @@ describe("the deployment's role topics", () => {
     expect(topics.subjects()).toEqual([ALERTS, OWN]);
   });
 
-  test("the role's end closes only what the role alone wanted", async () => {
+  test("the role's end clears its configured opening", async () => {
     const { harness, topics } = harnessWith(OWN);
     await harness.hold("alpha", "ses_a");
     harness.state.endUnwantedRole("ses_b", null, ["ses_b"]);
-    expect(harness.closedSubjects).toEqual([ALERTS]);
     expect(topics.subjects()).toEqual([]);
     expect(topics.role()).toBeUndefined();
     expect(harness.state.isRoleBound(ALERTS)).toBe(false);
@@ -1159,6 +1165,7 @@ describe("the deployment's role topics", () => {
     const followed = new Set<string>();
     const topics = createRoleTopicFollows({
       roleTopics: readRoleTopics(JSON.stringify({ alpha: [ALERTS], beta: [BUILDS] })),
+      admits: () => true,
       owns: () => false,
       follow: (topic) => {
         if (followed.has(topic)) return [];
@@ -1170,7 +1177,7 @@ describe("the deployment's role topics", () => {
     topics.open("alpha", "ses_a");
     await harness.hold("beta", "ses_a");
     expect(harness.closedSubjects).toEqual([ALERTS]);
-    expect(topics.role()).toEqual({ role: "beta", sessionID: "ses_a" });
+    expect(topics.role()).toMatchObject({ role: "beta", sessionID: "ses_a" });
     expect(topics.subjects()).toEqual([BUILDS]);
   });
 
@@ -1715,6 +1722,7 @@ describe("reassertRole", () => {
       state: "live",
     });
     harness.claims.length = 0;
+    harness.control.holdTopicsReady = () => false;
     expect(await reassert(harness, false)).toEqual({ decided: true });
     expect(harness.claims).toEqual([]);
     expect(harness.state.heldRole()).toBe("alpha");
@@ -2063,6 +2071,121 @@ describe("settleEndedHolds", () => {
     });
     expect(handBacks).toEqual([`${ALPHA}@ses_a`, `${BETA}@ses_a`]);
   });
+
+  const twoLateGrants = async () => {
+    const harness = createHarness();
+    const { state, control, claims, roleEntries, releases } = harness;
+    jest.useFakeTimers();
+    control.open = "ses_a";
+    control.deadlineMs = 1_000;
+    for (const role of ["alpha", "beta"]) {
+      const arrived = Promise.withResolvers<void>();
+      const answer = Promise.withResolvers<void>();
+      const finished = Promise.withResolvers<void>();
+      control.setRole = async () => {
+        arrived.resolve();
+        await answer.promise;
+        return grantFor("ses_a");
+      };
+      const claiming = state.roleMoves.run(async (handle) => {
+        handle.actFor("ses_a");
+        try {
+          return await handle.claimRole(role);
+        } finally {
+          finished.resolve();
+        }
+      });
+      const abandoned = expectAbandoned(claiming);
+      try {
+        await arrived.promise;
+        jest.advanceTimersByTime(1_000);
+        await abandoned;
+        expect(state.heldRole()).toBeUndefined();
+        expect(releases).toEqual([]);
+        answer.resolve();
+        await finished.promise;
+        expect(state.heldRole()).toBeUndefined();
+        expect(roleEntries).toEqual([]);
+      } finally {
+        answer.resolve();
+        await claiming.catch(() => undefined);
+      }
+    }
+    expect(claims.map((claim) => claim.role)).toEqual(["alpha", "beta"]);
+    control.deadlineMs = 60_000;
+    return harness;
+  };
+
+  test("shutdown explicitly hands back a deferred late grant while another release awaits", async () => {
+    const { state, control, releases, deregistrations } = await twoLateGrants();
+    control.holdTopicsReady = (_sessionID, role) => role !== "alpha";
+    const releasingQ = Promise.withResolvers<void>();
+    const answerQ = Promise.withResolvers<void>();
+    let qAnswered = false;
+    let qStarted = false;
+    control.unsubscribe = async ({ topics }) => {
+      if (!topics.includes(BETA) || qStarted) return;
+      qStarted = true;
+      releasingQ.resolve();
+      await answerQ.promise;
+      qAnswered = true;
+    };
+    const settling = state.roleMoves.run(async (handle) => {
+      handle.actFor("ses_a");
+      return handle.settleEndedHolds("alpha");
+    });
+    try {
+      await releasingQ.promise;
+      expect(releases.map((release) => release.topics)).toEqual([[BETA]]);
+      expect(state.heldRole()).toBeUndefined();
+      expect(qAnswered).toBe(false);
+      const beforeStop = releases.length;
+      await state.handBackAllHolds({ warn: () => undefined });
+      expect(qAnswered).toBe(false);
+      expect(deregistrations).toEqual([]);
+      expect(releases.slice(beforeStop)).toContainEqual({
+        sessionID: "ses_a",
+        topics: [ALPHA],
+        clientInstanceID: state.clientInstanceID,
+      });
+    } finally {
+      answerQ.resolve();
+      await settling;
+    }
+  });
+
+  test.each([
+    { wanted: "alpha", adopted: true, released: false },
+    { wanted: undefined, adopted: false, released: true },
+  ])("a deferred late grant stays owed until adoption or release: %p", async (row) => {
+    const { state, control, releases } = await twoLateGrants();
+    control.holdTopicsReady = (_sessionID, role) => role !== "alpha";
+    expect(
+      await state.roleMoves.run(async (handle) => {
+        handle.actFor("ses_a");
+        return handle.settleEndedHolds("alpha");
+      })
+    ).toBe(false);
+    expect(state.heldRole()).toBeUndefined();
+    expect(releases.map((release) => release.topics)).toEqual([[BETA]]);
+
+    control.holdTopicsReady = () => true;
+    expect(
+      await state.roleMoves.run(async (handle) => {
+        handle.actFor("ses_a");
+        return handle.settleEndedHolds(row.wanted);
+      })
+    ).toBe(row.adopted);
+    expect(state.heldRole()).toBe(row.adopted ? "alpha" : undefined);
+    expect(releases.some((release) => release.topics.includes(ALPHA))).toBe(row.released);
+    if (row.adopted) {
+      expect(state.holdSessionID()).toBe("ses_a");
+      expect(state.holdIsUnconfirmed()).toBe(true);
+    }
+    releases.length = 0;
+    await state.handBackAllHolds({ warn: () => undefined });
+    expect(releases.map((release) => release.topics)).toEqual(row.adopted ? [[ALPHA]] : []);
+  });
 });
 
 describe("handBackHeldRole", () => {
@@ -2184,5 +2307,922 @@ describe("the handle's register step", () => {
     expect(await running).toBeUndefined();
     expect(registrations).toEqual([]);
     expect(state.registrationFresherThan("ses_a", 60_000)).toBe(false);
+  });
+});
+
+describe("local role convergence", () => {
+  const ALERTS = "notifications.slack.*.C0ALERTS.message";
+  const BUILDS = "notifications.slack.*.C0BUILDS.message";
+
+  const withRoleSubjects = (...already: string[]) => {
+    const followed = new Set(already);
+    const topics = createRoleTopicFollows({
+      roleTopics: readRoleTopics(JSON.stringify({ alpha: [ALERTS], "ACME.alpha": [BUILDS] })),
+      admits: () => true,
+      owns: (_session, subject) => already.includes(subject),
+      follow: (topic) => {
+        if (followed.has(topic)) return [];
+        followed.add(topic);
+        return [topic];
+      },
+    });
+    return { ...createHarness(topics), topics, followed };
+  };
+
+  const expireClaim = async (harness: Harness, role: string, sessionID = "ses_a") => {
+    const { state, control } = harness;
+    const arrived = Promise.withResolvers<void>();
+    const answer = Promise.withResolvers<void>();
+    const finished = Promise.withResolvers<void>();
+    let answered = false;
+    control.open = sessionID;
+    control.deadlineMs = 1_000;
+    control.setRole = async () => {
+      arrived.resolve();
+      await answer.promise;
+      answered = true;
+      return grantFor(sessionID);
+    };
+    const claiming = state.roleMoves.run(async (handle) => {
+      handle.actFor(sessionID);
+      try {
+        return await handle.claimRole(role);
+      } finally {
+        finished.resolve();
+      }
+    });
+    const abandoned = expectAbandoned(claiming);
+    try {
+      await arrived.promise;
+      jest.advanceTimersByTime(1_000);
+      await abandoned;
+    } catch (error) {
+      answer.resolve();
+      await finished.promise;
+      throw error;
+    }
+    return {
+      answered: () => answered,
+      finish: async () => {
+        answer.resolve();
+        await finished.promise;
+      },
+    };
+  };
+
+  test("local owner mask: a temporary same-role projection cannot reopen the actual holder's refusal", async () => {
+    const harness = withRoleSubjects();
+    const { state, control, topics, followed, claims, registrations, closedSubjects, releases } =
+      harness;
+    expect(await harness.hold("alpha", "ses_a")).toEqual({ claimed: true, warnings: [] });
+    expect(state.heldRole()).toBe("alpha");
+    expect(state.holdSessionID()).toBe("ses_a");
+    expect(state.holdIsUnconfirmed()).toBe(false);
+    expect(topics.subjects()).toEqual([ALERTS]);
+    expect([...followed]).toEqual([ALERTS]);
+    topics.registered([ALERTS]);
+    topics.refuse("alpha", "ses_a", [ALERTS]);
+    followed.delete(ALERTS);
+    expect(topics.subjects()).toEqual([]);
+    expect([...followed]).toEqual([]);
+
+    control.open = "ses_b";
+    const temporary = topics.prepare("_.alpha", "ses_b");
+    expect(temporary.current()).toBe(true);
+    expect(temporary.commit()).toBe(true);
+    expect(topics.role()).toMatchObject({ role: "_.alpha", sessionID: "ses_b" });
+    expect(topics.subjects()).toEqual([ALERTS]);
+    expect([...followed]).toEqual([ALERTS]);
+    expect(
+      await state.refreshRegistration({
+        ...registrationFor("ses_b"),
+        topics: ["agent.ses_b", ...followed],
+      })
+    ).toEqual(subscribeResultFor("ses_b"));
+    expect(state.holdSessionID()).toBe("ses_a");
+    expect(state.holdIsUnconfirmed()).toBe(false);
+    expect(state.roleEndCount()).toBe(0);
+    expect(claims.map(({ role, sessionID }) => ({ role, sessionID }))).toEqual([
+      { role: "alpha", sessionID: "ses_a" },
+    ]);
+    expect(closedSubjects).toEqual([]);
+    expect(releases).toEqual([]);
+
+    control.open = "ses_a";
+    expect(state.holdContinues("ses_a", "_.alpha", ["ses_a"])).toBe(true);
+    state.endUnwantedRole("ses_a", "_.alpha", ["ses_a"]);
+    const recovery = topics.prepare("alpha", "ses_a");
+    expect(recovery.current()).toBe(true);
+    expect(recovery.commit()).toBe(true);
+    for (const subject of recovery.dropped) followed.delete(subject);
+    expect(topics.subjects()).toEqual([]);
+    expect([...followed]).toEqual([]);
+    expect(topics.role()).toMatchObject({ role: "alpha", sessionID: "ses_a" });
+    expect(state.heldRole()).toBe("alpha");
+    expect(state.holdSessionID()).toBe("ses_a");
+    expect(state.roleEndCount()).toBe(0);
+    expect(
+      await state.refreshRegistration({
+        ...registrationFor("ses_a"),
+        topics: ["agent.ses_a", ...followed],
+      })
+    ).toEqual(subscribeResultFor("ses_a"));
+    expect(registrations.map(({ sessionID, topics }) => ({ sessionID, topics }))).toEqual([
+      { sessionID: "ses_b", topics: ["agent.ses_b", ALERTS] },
+      { sessionID: "ses_a", topics: ["agent.ses_a"] },
+    ]);
+    expect(claims.map(({ role, sessionID }) => ({ role, sessionID }))).toEqual([
+      { role: "alpha", sessionID: "ses_a" },
+    ]);
+    await state.handBackAllHolds({ warn: () => undefined });
+    expect(releases).toEqual([
+      {
+        sessionID: "ses_a",
+        topics: ["notifications.role.alpha"],
+        clientInstanceID: state.clientInstanceID,
+      },
+    ]);
+  });
+
+  test("local owner mask: a confirmed same-role transfer opens the new owner's topics without its projection", async () => {
+    const harness = withRoleSubjects(BUILDS);
+    const {
+      state,
+      control,
+      topics,
+      followed,
+      claims,
+      registrations,
+      roleEntries,
+      closedSubjects,
+      releases,
+    } = harness;
+    expect(await harness.hold("alpha", "ses_a")).toEqual({ claimed: true, warnings: [] });
+    expect(topics.subjects()).toEqual([ALERTS]);
+    expect([...followed].sort()).toEqual([ALERTS, BUILDS]);
+    expect(topics.roleOnly(ALERTS)).toBe(true);
+    expect(topics.roleOnly(BUILDS)).toBe(false);
+    state.markRoleBoundSubjects([CONTROLLER_NOTICE], "alpha");
+    topics.registered(["agent.ses_a", ...followed]);
+    topics.refuse("alpha", "ses_a", [ALERTS]);
+    followed.delete(ALERTS);
+    expect(topics.subjects()).toEqual([]);
+    expect([...followed]).toEqual([BUILDS]);
+    expect(topics.role()).toMatchObject({ role: "alpha", sessionID: "ses_a" });
+    expect(state.heldRole()).toBe("alpha");
+    expect(state.holdSessionID()).toBe("ses_a");
+    expect(state.holdIsUnconfirmed()).toBe(false);
+    expect(releases).toEqual([]);
+
+    const warnings = ["alpha transferred to this session"];
+    control.setRole = async ({ sessionID }) => grantFor(sessionID, warnings);
+    expect(await harness.hold("_.alpha", "ses_b")).toEqual({ claimed: true, warnings });
+    expect(state.heldRole()).toBe("alpha");
+    expect(state.holdSessionID()).toBe("ses_b");
+    expect(state.holdIsUnconfirmed()).toBe(false);
+    expect(state.refusalFor("ses_b")).toBeUndefined();
+    expect(state.isRoleBound(CONTROLLER_NOTICE)).toBe(true);
+    expect(claims.map(({ role, sessionID }) => ({ role, sessionID }))).toEqual([
+      { role: "alpha", sessionID: "ses_a" },
+      { role: "_.alpha", sessionID: "ses_b" },
+    ]);
+    expect(roleEntries.map(({ role, sessionID }) => ({ role, sessionID }))).toEqual([
+      { role: "alpha", sessionID: "ses_a" },
+      { role: "alpha", sessionID: "ses_b" },
+    ]);
+    expect(closedSubjects).toEqual([]);
+    expect(releases).toEqual([]);
+    expect(topics.role()).toMatchObject({ role: "alpha", sessionID: "ses_b" });
+    expect(topics.subjects()).toEqual([ALERTS]);
+    expect([...followed].sort()).toEqual([ALERTS, BUILDS]);
+    expect(topics.roleOnly(ALERTS)).toBe(true);
+    expect(topics.roleOnly(BUILDS)).toBe(false);
+    expect(
+      await state.refreshRegistration({
+        ...registrationFor("ses_b"),
+        topics: ["agent.ses_b", ...followed],
+      })
+    ).toEqual(subscribeResultFor("ses_b"));
+    expect(registrations[0]?.topics.slice().sort()).toEqual(["agent.ses_b", ALERTS, BUILDS]);
+
+    expect(
+      await state.roleMoves.run(async (handle) => {
+        handle.actFor("ses_b");
+        return handle.handBackHeldRole(false);
+      })
+    ).toEqual({ role: "alpha", pluginHeld: true });
+    expect(state.heldRole()).toBeUndefined();
+    expect(state.holdSessionID()).toBeUndefined();
+    expect(closedSubjects).toEqual([CONTROLLER_NOTICE, ALERTS]);
+    for (const subject of closedSubjects) followed.delete(subject);
+    expect([...followed]).toEqual([BUILDS]);
+    expect(releases).toEqual([
+      {
+        sessionID: "ses_b",
+        topics: ["notifications.role.alpha"],
+        clientInstanceID: state.clientInstanceID,
+      },
+    ]);
+  });
+
+  test.each([
+    { claimed: "alpha", recorded: "_.alpha", wire: "notifications.role.alpha" },
+    { claimed: "_.alpha", recorded: "alpha", wire: "notifications.role._.alpha" },
+  ])(
+    "local role convergence: a held alias preserves replay refusal without a grant: %p",
+    async (row) => {
+      const harness = withRoleSubjects();
+      const { state, topics, followed, claims, closedSubjects, releases } = harness;
+      expect(await harness.hold(row.claimed, "ses_a")).toEqual({ claimed: true, warnings: [] });
+      expect(state.heldRole()).toBe(row.claimed);
+      expect(state.holdIsUnconfirmed()).toBe(false);
+      expect(topics.subjects()).toEqual([ALERTS]);
+      expect([...followed]).toEqual([ALERTS]);
+      state.markRoleBoundSubjects([CONTROLLER_NOTICE], row.claimed);
+      topics.refuse(row.claimed, "ses_a", [ALERTS]);
+      followed.delete(ALERTS);
+      expect(topics.subjects()).toEqual([]);
+      expect([...followed]).toEqual([]);
+      expect(claims.map((claim) => claim.role)).toEqual([row.claimed]);
+
+      const continues = state.holdContinues("ses_a", row.recorded, ["ses_a"]);
+      state.endUnwantedRole("ses_a", row.recorded, ["ses_a"]);
+      expect(state.heldRole()).toBe(row.claimed);
+      expect(continues).toBe(true);
+      expect(state.holdSessionID()).toBe("ses_a");
+      expect(state.roleEndCount()).toBe(0);
+      expect(state.isRoleBound(CONTROLLER_NOTICE)).toBe(true);
+      expect(closedSubjects).toEqual([]);
+      expect(releases).toEqual([]);
+      expect(topics.prepare(row.recorded, "ses_a").commit()).toBe(true);
+      expect(topics.subjects()).toEqual([]);
+      expect([...followed]).toEqual([]);
+      expect(claims.map((claim) => claim.role)).toEqual([row.claimed]);
+
+      await state.handBackAllHolds({ warn: () => undefined });
+      expect(releases).toEqual([
+        {
+          sessionID: "ses_a",
+          topics: [row.wire],
+          clientInstanceID: state.clientInstanceID,
+        },
+      ]);
+      expect(closedSubjects).toEqual([]);
+    }
+  );
+
+  test.each([
+    { claimed: "alpha", wanted: "_.alpha", wire: "notifications.role.alpha" },
+    { claimed: "_.alpha", wanted: "alpha", wire: "notifications.role._.alpha" },
+  ])(
+    "local role convergence: an alias settles a late grant without clearing replay refusal: %p",
+    async (row) => {
+      jest.useFakeTimers();
+      const harness = withRoleSubjects();
+      const { state, control, topics, followed, roleEntries, releases } = harness;
+      topics.open(row.claimed, "ses_a");
+      topics.refuse(row.claimed, "ses_a", [ALERTS]);
+      followed.delete(ALERTS);
+      const late = await expireClaim(harness, row.claimed);
+      expect(late.answered()).toBe(false);
+      expect(state.heldRole()).toBeUndefined();
+      await late.finish();
+      expect(state.heldRole()).toBeUndefined();
+      expect(roleEntries).toEqual([]);
+      expect(topics.subjects()).toEqual([]);
+      expect(releases).toEqual([]);
+      control.deadlineMs = 60_000;
+
+      const adopted = await state.roleMoves.run(async (handle) => {
+        handle.actFor("ses_a");
+        return handle.settleEndedHolds(row.wanted);
+      });
+      expect(adopted).toBe(true);
+      expect(state.heldRole()).toBe(row.claimed);
+      expect(state.holdSessionID()).toBe("ses_a");
+      expect(state.holdIsUnconfirmed()).toBe(true);
+      expect(topics.subjects()).toEqual([]);
+      expect([...followed]).toEqual([]);
+      expect(releases).toEqual([]);
+      await state.handBackAllHolds({ warn: () => undefined });
+      expect(releases.map((release) => release.topics)).toEqual([[row.wire]]);
+    }
+  );
+
+  test("local role convergence: an alias hold transfer keeps plugin subjects and does not release its predecessor", async () => {
+    const harness = withRoleSubjects();
+    const { state, control, topics, closedSubjects, releases } = harness;
+    await harness.hold("alpha", "ses_a");
+    state.markRoleBoundSubjects([CONTROLLER_NOTICE], "alpha");
+    expect(state.heldRole()).toBe("alpha");
+    expect(topics.subjects()).toEqual([ALERTS]);
+    control.open = "ses_b";
+
+    await state.adoptClaimAfterSessionMoved(
+      "notifications.role._.alpha",
+      "ses_b",
+      "notifications.role.alpha",
+      "ses_a"
+    );
+    expect(state.roleEndCount()).toBe(0);
+    expect(state.heldRole()).toBe("_.alpha");
+    expect(state.holdSessionID()).toBe("ses_b");
+    expect(state.isRoleBound(CONTROLLER_NOTICE)).toBe(true);
+    expect(topics.subjects()).toEqual([ALERTS]);
+    expect(closedSubjects).toEqual([]);
+    expect(releases).toEqual([]);
+    await state.handBackAllHolds({ warn: () => undefined });
+    expect(releases).toEqual([
+      {
+        sessionID: "ses_b",
+        topics: ["notifications.role._.alpha"],
+        clientInstanceID: state.clientInstanceID,
+      },
+    ]);
+  });
+
+  test.each([
+    {
+      decision: "continuing hold",
+      holder: "ses_a",
+      granted: false,
+      result: { decided: true },
+      held: "alpha",
+      refusal: undefined,
+      claims: ["alpha"],
+      subjects: [],
+      closed: [],
+      releases: [["notifications.role.alpha"]],
+    },
+    {
+      decision: "superseding refusal",
+      holder: "ses_other",
+      granted: false,
+      result: { decided: true },
+      held: undefined,
+      refusal: "_.alpha",
+      claims: ["alpha", "_.alpha"],
+      subjects: [],
+      closed: [CONTROLLER_NOTICE],
+      releases: [],
+    },
+    {
+      decision: "confirmed new grant",
+      holder: "ses_other",
+      granted: true,
+      result: { decided: true, regain: "reclaimed" },
+      held: "_.alpha",
+      refusal: undefined,
+      claims: ["alpha", "_.alpha"],
+      subjects: [ALERTS],
+      closed: [],
+      releases: [["notifications.role._.alpha"]],
+    },
+  ])("local role convergence: alias reassertion applies the listener decision: %p", async (row) => {
+    const harness = withRoleSubjects();
+    const { state, control, topics, followed, claims, closedSubjects, releases } = harness;
+    await harness.hold("alpha", "ses_a");
+    expect(state.heldRole()).toBe("alpha");
+    expect(topics.subjects()).toEqual([ALERTS]);
+    state.markRoleBoundSubjects([CONTROLLER_NOTICE], "alpha");
+    topics.refuse("alpha", "ses_a", [ALERTS]);
+    followed.delete(ALERTS);
+    expect(topics.subjects()).toEqual([]);
+    expect(claims.map((claim) => claim.role)).toEqual(["alpha"]);
+    control.getRole = async (role) => ({
+      role,
+      holder: row.holder,
+      client_instance_id: state.clientInstanceID,
+      last_seen: 2,
+      state: "live",
+    });
+    control.setRole = async () =>
+      row.granted ? grantFor("ses_a") : { claimed: false, holder: "ses_other" };
+
+    const result = await state.roleMoves.run(async (handle) => {
+      handle.actFor("ses_a");
+      return handle.reassertRole("_.alpha", false);
+    });
+    expect(result).toEqual(row.result);
+    expect(state.heldRole()).toBe(row.held);
+    expect(state.refusalFor("ses_a")).toBe(row.refusal);
+    expect<readonly string[]>(claims.map((claim) => claim.role)).toEqual(row.claims);
+    expect(topics.subjects()).toEqual(row.subjects);
+    expect<readonly string[]>([...followed]).toEqual(row.subjects);
+    expect<readonly string[]>(closedSubjects).toEqual(row.closed);
+    await state.handBackAllHolds({ warn: () => undefined });
+    expect<readonly (readonly string[])[]>(releases.map((release) => release.topics)).toEqual(
+      row.releases
+    );
+  });
+
+  test("local role convergence: a different project ends the hold and opens only its own subjects", async () => {
+    const harness = withRoleSubjects();
+    const { state, topics, followed, closedSubjects, releases } = harness;
+    await harness.hold("alpha", "ses_a");
+    expect(topics.subjects()).toEqual([ALERTS]);
+    state.markRoleBoundSubjects([CONTROLLER_NOTICE], "alpha");
+    topics.refuse("alpha", "ses_a", [ALERTS]);
+    followed.delete(ALERTS);
+    expect(state.holdContinues("ses_a", "ACME.alpha", ["ses_a"])).toBe(false);
+    state.endUnwantedRole("ses_a", "ACME.alpha", ["ses_a"]);
+    expect(state.heldRole()).toBeUndefined();
+    expect(state.roleEndCount()).toBe(1);
+    expect(closedSubjects).toEqual([CONTROLLER_NOTICE]);
+    expect(
+      await state.roleMoves.run(async (handle) => {
+        handle.actFor("ses_a");
+        return handle.settleEndedHolds("ACME.alpha");
+      })
+    ).toBe(false);
+    expect(releases.map((release) => release.topics)).toEqual([["notifications.role.alpha"]]);
+    await harness.hold("ACME.alpha", "ses_a");
+    expect(state.heldRole()).toBe("ACME.alpha");
+    expect(topics.subjects()).toEqual([BUILDS]);
+    expect([...followed]).toEqual([BUILDS]);
+    await state.roleMoves.run(async (handle) => {
+      handle.actFor("ses_a");
+      return handle.handBackHeldRole(false);
+    });
+    expect(closedSubjects).toEqual([CONTROLLER_NOTICE, BUILDS]);
+    expect(releases.map((release) => release.topics)).toEqual([
+      ["notifications.role.alpha"],
+      ["notifications.role.ACME.alpha"],
+    ]);
+  });
+
+  test("local role convergence: an alias refusal observes the abandoned hold without rewriting its release topic", async () => {
+    const harness = createHarness();
+    const { state, control, claims, releases } = harness;
+    await harness.hold("alpha", "ses_a");
+    control.unsubscribe = async () => {
+      throw new Error("release failed");
+    };
+    await state.roleMoves.run(async (handle) => {
+      handle.actFor("ses_a");
+      return handle.handBackHeldRole(false);
+    });
+    expect(state.heldRole()).toBeUndefined();
+    expect(releases.map((release) => release.topics)).toEqual([["notifications.role.alpha"]]);
+    const reads: string[] = [];
+    control.getRole = async (role) => {
+      reads.push(role);
+      return { role, holder: "ses_a", last_seen: 2, state: "live" };
+    };
+    control.open = "ses_b";
+    control.setRole = async () => ({ claimed: false, holder: "ses_a" });
+    const refused = await state.roleMoves.run(async (handle) => {
+      handle.actFor("ses_b");
+      return handle.claimRole("_.alpha", { soft: true });
+    });
+    expect(refused).toEqual({ claimed: false });
+    expect(claims.map((claim) => claim.role)).toEqual(["alpha", "_.alpha"]);
+    expect(reads).toEqual(["_.alpha"]);
+    expect(state.refusalFor("ses_b")).toBeUndefined();
+    control.unsubscribe = async () => {};
+    await state.handBackAllHolds({ warn: () => undefined });
+    expect(releases.map((release) => release.topics)).toEqual([
+      ["notifications.role.alpha"],
+      ["notifications.role.alpha"],
+    ]);
+    expect(releases.at(-1)?.sessionID).toBe("ses_a");
+  });
+
+  test.each([
+    {
+      second: "alpha",
+      claims: ["alpha", "alpha", "beta"],
+      releases: [
+        ["notifications.role.alpha"],
+        ["notifications.role.beta"],
+        ["notifications.role.alpha"],
+      ],
+    },
+    {
+      second: "_.alpha",
+      claims: ["alpha", "_.alpha", "beta"],
+      releases: [
+        ["notifications.role.alpha"],
+        ["notifications.role.beta"],
+        ["notifications.role._.alpha"],
+      ],
+    },
+  ])(
+    "local role convergence: registration cannot revive an accounted late hold: %p",
+    async (row) => {
+      jest.useFakeTimers();
+      const harness = withRoleSubjects();
+      const { state, control, topics, followed, claims, roleEntries, releases, warnings } = harness;
+      const old = await expireClaim(harness, "alpha");
+      await old.finish();
+      const second = await expireClaim(harness, row.second);
+      const releasingQ = Promise.withResolvers<void>();
+      const answerQ = Promise.withResolvers<void>();
+      let settling: Promise<boolean | undefined> | undefined;
+      let qAnswered = false;
+      let sAttempts = 0;
+      try {
+        const q = await expireClaim(harness, "beta");
+        await q.finish();
+        expect(second.answered()).toBe(false);
+        expect<readonly string[]>(claims.map((claim) => claim.role)).toEqual(row.claims);
+        expect(state.heldRole()).toBeUndefined();
+        expect(roleEntries).toEqual([]);
+        expect(releases).toEqual([]);
+        expect(topics.subjects()).toEqual([]);
+        expect([...followed]).toEqual([]);
+        control.deadlineMs = 60_000;
+        control.unsubscribe = async ({ topics: releasing }) => {
+          if (releasing.includes(BETA)) {
+            releasingQ.resolve();
+            await answerQ.promise;
+            qAnswered = true;
+            return;
+          }
+          sAttempts += 1;
+          if (sAttempts === 1) throw new Error("old release failed");
+        };
+        settling = state.roleMoves.run(async (handle) => {
+          handle.actFor("ses_a");
+          return handle.settleEndedHolds(undefined);
+        });
+        await releasingQ.promise;
+        expect(releases.map((release) => release.topics)).toEqual([
+          ["notifications.role.alpha"],
+          ["notifications.role.beta"],
+        ]);
+        expect(warnings.map((warning) => warning.context)).toEqual([
+          {
+            topic: "notifications.role.alpha",
+            sessionID: "ses_a",
+            error: "old release failed",
+          },
+        ]);
+        expect(qAnswered).toBe(false);
+        await second.finish();
+        expect(second.answered()).toBe(true);
+        expect(qAnswered).toBe(false);
+        expect(releases).toHaveLength(2);
+        expect<readonly string[]>(claims.map((claim) => claim.role)).toEqual(row.claims);
+        expect(state.heldRole()).toBeUndefined();
+        answerQ.resolve();
+        expect(await settling).toBe(false);
+        expect(qAnswered).toBe(true);
+        expect(sAttempts).toBe(2);
+        expect<readonly (readonly string[])[]>(releases.map((release) => release.topics)).toEqual(
+          row.releases
+        );
+        expect(roleEntries).toEqual([]);
+        expect(topics.subjects()).toEqual([]);
+
+        await state.refreshRegistration(registrationFor("ses_a"));
+        const adopted = await state.roleMoves.run(async (handle) => {
+          handle.actFor("ses_a");
+          return handle.settleEndedHolds("alpha");
+        });
+        expect(adopted).toBe(false);
+        expect(state.heldRole()).toBeUndefined();
+        expect(topics.subjects()).toEqual([]);
+        expect([...followed]).toEqual([]);
+        expect<readonly (readonly string[])[]>(releases.map((release) => release.topics)).toEqual(
+          row.releases
+        );
+        const beforeStop = releases.length;
+        await state.handBackAllHolds({ warn: () => undefined });
+        expect(releases.slice(beforeStop)).toEqual([]);
+      } finally {
+        await second.finish();
+        answerQ.resolve();
+        await settling;
+      }
+    }
+  );
+
+  test("local role convergence: a genuinely new pending alias survives registration with its exact release topic", async () => {
+    jest.useFakeTimers();
+    const harness = withRoleSubjects();
+    const { state, control, topics, followed, releases } = harness;
+    const old = await expireClaim(harness, "alpha");
+    await old.finish();
+    control.deadlineMs = 60_000;
+    control.unsubscribe = async () => {
+      throw new Error("old release failed");
+    };
+    expect(
+      await state.roleMoves.run(async (handle) => {
+        handle.actFor("ses_a");
+        return handle.settleEndedHolds(undefined);
+      })
+    ).toBe(false);
+    expect(releases.map((release) => release.topics)).toEqual([["notifications.role.alpha"]]);
+    const fresh = await expireClaim(harness, "_.alpha");
+    await fresh.finish();
+    expect(state.heldRole()).toBeUndefined();
+    expect(topics.subjects()).toEqual([]);
+    control.unsubscribe = async () => {};
+    await state.refreshRegistration(registrationFor("ses_a"));
+    expect(state.heldRole()).toBeUndefined();
+    expect([...followed]).toEqual([]);
+    const beforeStop = releases.length;
+    await state.handBackAllHolds({ warn: () => undefined });
+    expect(releases.slice(beforeStop)).toEqual([
+      {
+        sessionID: "ses_a",
+        topics: ["notifications.role._.alpha"],
+        clientInstanceID: state.clientInstanceID,
+      },
+    ]);
+  });
+
+  test("local role convergence: a late failed release cannot resurrect a hold forgotten by a new grant", async () => {
+    const harness = createHarness();
+    const { state, control, releases } = harness;
+    await harness.hold("alpha", "ses_a");
+    jest.useFakeTimers();
+    const releasing = Promise.withResolvers<void>();
+    const answer = Promise.withResolvers<void>();
+    const finished = Promise.withResolvers<void>();
+    control.deadlineMs = 1_000;
+    control.unsubscribe = async () => {
+      releasing.resolve();
+      await answer.promise;
+      throw new Error("late release failed");
+    };
+    const ending = state.roleMoves.run(async (handle) => {
+      handle.actFor("ses_a");
+      try {
+        return await handle.handBackHeldRole(false);
+      } finally {
+        finished.resolve();
+      }
+    });
+    const abandoned = expectAbandoned(ending);
+    try {
+      await releasing.promise;
+      expect(state.heldRole()).toBeUndefined();
+      jest.advanceTimersByTime(1_000);
+      await abandoned;
+      control.deadlineMs = 60_000;
+      control.unsubscribe = async () => {};
+      await harness.hold("_.alpha", "ses_a");
+      expect(state.heldRole()).toBe("_.alpha");
+      expect(state.holdIsUnconfirmed()).toBe(false);
+      answer.resolve();
+      await finished.promise;
+      state.endUnwantedRole("ses_a", null, ["ses_a"]);
+      await state.roleMoves.run(async (handle) => {
+        handle.actFor("ses_a");
+        return handle.settleEndedHolds(undefined);
+      });
+      expect(releases.map((release) => release.topics)).toEqual([
+        ["notifications.role.alpha"],
+        ["notifications.role._.alpha"],
+      ]);
+      await state.refreshRegistration(registrationFor("ses_a"));
+      expect(
+        await state.roleMoves.run(async (handle) => {
+          handle.actFor("ses_a");
+          return handle.settleEndedHolds("_.alpha");
+        })
+      ).toBe(false);
+      expect(state.heldRole()).toBeUndefined();
+      const beforeStop = releases.length;
+      await state.handBackAllHolds({ warn: () => undefined });
+      expect(releases.slice(beforeStop)).toEqual([]);
+    } finally {
+      answer.resolve();
+      await finished.promise;
+    }
+  });
+
+  test("local authority model: a delayed old claim obligation defers rather than retiring a newer authorized owner", async () => {
+    jest.useFakeTimers();
+    const harness = withRoleSubjects();
+    const { state, control, topics, followed, releases } = harness;
+    const late = await expireClaim(harness, "alpha", "ses_b");
+    try {
+      control.deadlineMs = 60_000;
+      control.setRole = async ({ sessionID }) => grantFor(sessionID);
+      expect(await harness.hold("alpha", "ses_a")).toEqual({ claimed: true, warnings: [] });
+      topics.refuse("alpha", "ses_a", [ALERTS]);
+      followed.delete(ALERTS);
+
+      expect(late.answered()).toBe(false);
+      expect(state.heldRole()).toBe("alpha");
+      expect(state.holdSessionID()).toBe("ses_a");
+      expect(state.holdIsUnconfirmed()).toBe(false);
+      expect(state.holdTopicsAuthorized("ses_a", "alpha")).toBe(true);
+      expect(topics.prepare("alpha", "ses_a", "continuing").subjects).toEqual([]);
+      expect(releases).toEqual([]);
+
+      await late.finish();
+      expect(late.answered()).toBe(true);
+
+      control.open = "ses_b";
+      const adopted = await state.roleMoves.run(async (handle) => {
+        handle.actFor("ses_b");
+        return handle.settleEndedHolds("alpha");
+      });
+
+      expect(adopted).toBe(false);
+      expect(state.heldRole()).toBe("alpha");
+      expect(state.holdSessionID()).toBe("ses_a");
+      expect(state.holdIsUnconfirmed()).toBe(false);
+      expect(state.holdTopicsAuthorized("ses_a", "alpha")).toBe(true);
+      expect(topics.prepare("alpha", "ses_a", "continuing").subjects).toEqual([]);
+      expect(releases).toEqual([]);
+
+      await state.handBackAllHolds({ warn: () => undefined });
+      expect(releases).toHaveLength(2);
+      expect(releases).toEqual(
+        expect.arrayContaining([
+          {
+            sessionID: "ses_a",
+            topics: ["notifications.role.alpha"],
+            clientInstanceID: state.clientInstanceID,
+          },
+          {
+            sessionID: "ses_b",
+            topics: ["notifications.role.alpha"],
+            clientInstanceID: state.clientInstanceID,
+          },
+        ])
+      );
+    } finally {
+      await late.finish();
+    }
+  });
+
+  test("local authority model: a delayed duplicate obligation for the same held owner drops without downgrading authority", async () => {
+    jest.useFakeTimers();
+    const harness = withRoleSubjects();
+    const { state, control, topics, followed, releases } = harness;
+    const late = await expireClaim(harness, "alpha", "ses_a");
+    try {
+      control.deadlineMs = 60_000;
+      control.setRole = async ({ sessionID }) => grantFor(sessionID);
+      expect(await harness.hold("alpha", "ses_a")).toEqual({ claimed: true, warnings: [] });
+      topics.refuse("alpha", "ses_a", [ALERTS]);
+      followed.delete(ALERTS);
+
+      expect(late.answered()).toBe(false);
+      expect(state.heldRole()).toBe("alpha");
+      expect(state.holdSessionID()).toBe("ses_a");
+      expect(state.holdIsUnconfirmed()).toBe(false);
+      expect(state.holdTopicsAuthorized("ses_a", "alpha")).toBe(true);
+      expect(topics.prepare("alpha", "ses_a", "continuing").subjects).toEqual([]);
+      expect(releases).toEqual([]);
+
+      await late.finish();
+      expect(late.answered()).toBe(true);
+
+      const adopted = await state.roleMoves.run(async (handle) => {
+        handle.actFor("ses_a");
+        return handle.settleEndedHolds("alpha");
+      });
+
+      expect(adopted).toBe(false);
+      expect(state.heldRole()).toBe("alpha");
+      expect(state.holdSessionID()).toBe("ses_a");
+      expect(state.holdIsUnconfirmed()).toBe(false);
+      expect(state.holdTopicsAuthorized("ses_a", "alpha")).toBe(true);
+      expect(topics.prepare("alpha", "ses_a", "continuing").subjects).toEqual([]);
+      expect(releases).toEqual([]);
+
+      await state.handBackAllHolds({ warn: () => undefined });
+      expect(releases).toEqual([
+        {
+          sessionID: "ses_a",
+          topics: ["notifications.role.alpha"],
+          clientInstanceID: state.clientInstanceID,
+        },
+      ]);
+    } finally {
+      await late.finish();
+    }
+  });
+
+  test("addressed authority lifetime: F2 a closed owner's duplicate cannot release its genuinely continued hold", async () => {
+    jest.useFakeTimers();
+    const harness = withRoleSubjects();
+    const { state, control, topics, releases } = harness;
+    const late = await expireClaim(harness, "alpha", "ses_a");
+    try {
+      control.deadlineMs = 60_000;
+      control.setRole = async ({ sessionID }) => grantFor(sessionID);
+      expect(await harness.hold("alpha", "ses_a")).toEqual({ claimed: true, warnings: [] });
+      expect(late.answered()).toBe(false);
+      await late.finish();
+      expect(late.answered()).toBe(true);
+      control.open = "ses_b";
+      expect(state.holdContinues("ses_b", "_.alpha", ["ses_b"])).toBe(true);
+      state.endUnwantedRole("ses_b", "_.alpha", ["ses_b"]);
+      expect(state.holdSessionID()).toBe("ses_a");
+      expect(state.holdTopicsAuthorized("ses_a", "alpha")).toBe(true);
+      expect(releases).toEqual([]);
+
+      const adopted = await state.roleMoves.run(async (handle) => {
+        handle.actFor("ses_b");
+        return handle.settleEndedHolds("_.alpha");
+      });
+
+      expect(releases).toEqual([]);
+      expect(adopted).toBe(false);
+      expect(state.holdSessionID()).toBe("ses_a");
+      expect(state.holdIsUnconfirmed()).toBe(false);
+      expect(topics.subjects()).toEqual([ALERTS]);
+      await state.handBackAllHolds({ warn: () => undefined });
+      expect(releases).toEqual([
+        {
+          sessionID: "ses_a",
+          topics: ["notifications.role.alpha"],
+          clientInstanceID: state.clientInstanceID,
+        },
+      ]);
+    } finally {
+      await late.finish();
+    }
+  });
+
+  test("addressed authority lifetime: F7 a missing-holder heartbeat waits before reclaiming an unready confirmed hold", async () => {
+    const harness = withRoleSubjects();
+    const { state, control, topics, claims, notices, releases } = harness;
+    control.holdTopicsReady = () => false;
+    expect(await harness.hold("alpha", "ses_a")).toEqual({ claimed: true, warnings: [] });
+    expect(state.holdSessionID()).toBe("ses_a");
+    expect(state.holdIsUnconfirmed()).toBe(false);
+    expect(state.holdTopicsAuthorized("ses_a", "alpha")).toBe(true);
+    expect(topics.role()).toBeUndefined();
+    claims.length = 0;
+    notices.length = 0;
+    let holderReads = 0;
+    control.getRole = async () => {
+      holderReads += 1;
+      throw apiError(404);
+    };
+
+    const result = await state.roleMoves.run(async (handle) => {
+      handle.actFor("ses_a");
+      return handle.reassertRole("_.alpha", false);
+    });
+
+    expect(holderReads).toBe(1);
+    expect(claims).toEqual([]);
+    expect(result).toEqual({ decided: false });
+    expect(state.holdSessionID()).toBe("ses_a");
+    expect(state.holdIsUnconfirmed()).toBe(false);
+    expect(topics.role()).toBeUndefined();
+    expect(notices).toEqual([]);
+    expect(releases).toEqual([]);
+
+    control.holdTopicsReady = () => true;
+    expect(
+      await state.roleMoves.run(async (handle) => {
+        handle.actFor("ses_a");
+        return handle.reassertRole("_.alpha", false);
+      })
+    ).toEqual({ decided: true, regain: "reclaimed" });
+    expect(claims).toEqual([
+      {
+        sessionID: "ses_a",
+        role: "_.alpha",
+        soft: true,
+        clientInstanceID: state.clientInstanceID,
+      },
+    ]);
+    expect(topics.subjects()).toEqual([ALERTS]);
+    await state.handBackAllHolds({ warn: () => undefined });
+    expect(releases.map(({ sessionID, topics }) => ({ sessionID, topics }))).toEqual([
+      { sessionID: "ses_a", topics: ["notifications.role._.alpha"] },
+    ]);
+  });
+
+  test("local authority model: a non-soft explicit refusal retires addressed proof only when another session holds the role", async () => {
+    const harness = withRoleSubjects();
+    const { state, control, topics, followed } = harness;
+    control.open = "ses_a";
+    topics.open("alpha", "ses_a");
+    topics.refuse("alpha", "ses_a", [ALERTS]);
+    followed.delete(ALERTS);
+
+    expect(topics.prepare("alpha", "ses_a", "continuing").subjects).toEqual([]);
+
+    control.setRole = async () => ({ claimed: false, holder: "ses_a" });
+    await expect(
+      state.roleMoves.run(async (handle) => {
+        handle.actFor("ses_a");
+        return handle.claimRole("alpha", { soft: false });
+      })
+    ).rejects.toThrow();
+    expect(topics.prepare("alpha", "ses_a", "continuing").subjects).toEqual([]);
+
+    control.setRole = async () => ({ claimed: false, holder: "ses_b" });
+    await expect(
+      state.roleMoves.run(async (handle) => {
+        handle.actFor("ses_a");
+        return handle.claimRole("alpha", { soft: false });
+      })
+    ).rejects.toThrow();
+    expect(topics.prepare("alpha", "ses_a", "continuing").subjects).toEqual([ALERTS]);
   });
 });

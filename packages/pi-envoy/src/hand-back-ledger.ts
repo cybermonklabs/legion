@@ -1,7 +1,6 @@
-import { ROLE_TOPIC_PREFIX } from "@legion/contracts";
 import { messageFor } from "@legion/envoy-client/errors";
 import { type EnvoyClient, isBusUnanswered, stopHandBack } from "@legion/envoy-client/transport";
-import { listenerRoleKey } from "./listener-role-name";
+import { listenerRoleTopicKey } from "./listener-role-name";
 
 export interface HandBackLedger {
   readonly handBackOrAbandon: (
@@ -9,7 +8,10 @@ export interface HandBackLedger {
     id: string,
     logFields: Record<string, unknown>
   ) => Promise<void>;
-  readonly settleEnded: (acting: () => boolean, adopt: (hold: Hold) => boolean) => Promise<boolean>;
+  readonly settleEnded: (
+    acting: () => boolean,
+    dispose: (hold: Hold) => "adopt" | "drop" | "defer" | "release"
+  ) => Promise<boolean>;
   readonly adoptFor: (sessionID: string) => void;
   readonly recordEndedHold: (topic: string, id: string) => void;
   readonly forgetHoldsOf: (topic: string) => void;
@@ -25,7 +27,7 @@ export interface HandBackLedger {
   ) => Promise<void>;
 }
 
-export interface Hold {
+interface Hold {
   readonly topic: string;
   readonly id: string;
 }
@@ -39,8 +41,9 @@ export interface HandBackLedgerDeps {
 export function createHandBackLedger(deps: HandBackLedgerDeps): HandBackLedger {
   const pending = new Map<string, Hold>();
   const abandoned = new Map<string, Hold & { readonly lastSeen?: number }>();
+  const releasing = new Set<Hold>();
 
-  const keyOf = (topic: string, id: string): string => `${topic}@${id}`;
+  const keyOf = (topic: string, id: string): string => `${listenerRoleTopicKey(topic)}@${id}`;
 
   const handBack = async (topic: string, id: string): Promise<void> => {
     await deps
@@ -57,29 +60,53 @@ export function createHandBackLedger(deps: HandBackLedgerDeps): HandBackLedger {
     );
   };
 
-  return {
-    handBackOrAbandon: (topic, id, logFields) =>
-      handBack(topic, id).catch((error: unknown) => {
-        abandoned.set(keyOf(topic, id), { topic, id });
-        warnRefused(error, logFields);
-      }),
+  const release = async (
+    key: string,
+    hold: Hold,
+    logFields: Record<string, unknown>
+  ): Promise<void> => {
+    releasing.add(hold);
+    try {
+      await handBack(hold.topic, hold.id);
+      if (pending.get(key) === hold) pending.delete(key);
+    } catch (error) {
+      if (pending.get(key) === hold) {
+        pending.delete(key);
+        abandoned.set(key, hold);
+      }
+      warnRefused(error, logFields);
+    } finally {
+      releasing.delete(hold);
+    }
+  };
 
-    settleEnded: async (acting, adopt) => {
+  return {
+    handBackOrAbandon: (topic, id, logFields) => {
+      const key = keyOf(topic, id);
+      const hold = { topic, id };
+      abandoned.delete(key);
+      pending.set(key, hold);
+      return release(key, hold, logFields);
+    },
+
+    settleEnded: async (acting, dispose) => {
       let restored = false;
-      const failed: Hold[] = [];
       for (const [key, hold] of pending) {
         if (!acting()) break;
-        pending.delete(key);
-        if (adopt(hold)) {
+        if (releasing.has(hold)) continue;
+        const disposition = dispose(hold);
+        if (disposition === "defer") continue;
+        if (disposition === "drop") {
+          pending.delete(key);
+          continue;
+        }
+        if (disposition === "adopt") {
+          pending.delete(key);
           restored = true;
           continue;
         }
-        await handBack(hold.topic, hold.id).catch((error: unknown) => {
-          failed.push(hold);
-          warnRefused(error, { topic: hold.topic, sessionID: hold.id });
-        });
+        await release(key, hold, { topic: hold.topic, sessionID: hold.id });
       }
-      for (const hold of failed) abandoned.set(keyOf(hold.topic, hold.id), hold);
       return restored;
     },
 
@@ -87,23 +114,23 @@ export function createHandBackLedger(deps: HandBackLedgerDeps): HandBackLedger {
       for (const [key, hold] of abandoned) {
         if (hold.id !== sessionID) continue;
         abandoned.delete(key);
-        pending.set(key, { topic: hold.topic, id: sessionID });
+        if (!pending.has(key)) pending.set(key, { topic: hold.topic, id: sessionID });
       }
     },
 
     recordEndedHold: (topic, id) => {
-      pending.set(keyOf(topic, id), { topic, id });
+      const key = keyOf(topic, id);
+      abandoned.delete(key);
+      pending.set(key, { topic, id });
     },
 
     forgetHoldsOf: (topic) => {
-      const role = listenerRoleKey(topic.slice(ROLE_TOPIC_PREFIX.length));
+      const role = listenerRoleTopicKey(topic);
       for (const [key, hold] of abandoned) {
-        if (listenerRoleKey(hold.topic.slice(ROLE_TOPIC_PREFIX.length)) === role)
-          abandoned.delete(key);
+        if (listenerRoleTopicKey(hold.topic) === role) abandoned.delete(key);
       }
       for (const [key, hold] of pending) {
-        if (listenerRoleKey(hold.topic.slice(ROLE_TOPIC_PREFIX.length)) === role)
-          pending.delete(key);
+        if (listenerRoleTopicKey(hold.topic) === role) pending.delete(key);
       }
     },
 
@@ -119,12 +146,12 @@ export function createHandBackLedger(deps: HandBackLedgerDeps): HandBackLedger {
           (info) => (info.holder === holder ? info.last_seen : undefined),
           () => undefined
         );
-      if (!live() || seen === undefined) return true;
+      if (!live() || seen === undefined || abandoned.get(key) !== hold) return true;
       if (hold.lastSeen !== undefined && seen !== hold.lastSeen) {
         abandoned.delete(key);
         return false;
       }
-      abandoned.set(key, { topic, id: hold.id, lastSeen: seen });
+      abandoned.set(key, { topic: hold.topic, id: hold.id, lastSeen: seen });
       return true;
     },
 

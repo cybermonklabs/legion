@@ -127,6 +127,7 @@ describe("createRoleTopicFollows", () => {
     const followed = new Set(already);
     const open = createRoleTopicFollows({
       roleTopics,
+      admits: () => true,
       owns: (_session, subject) => already.includes(subject),
       follow: (topic) => {
         if (followed.has(topic)) return [];
@@ -137,13 +138,15 @@ describe("createRoleTopicFollows", () => {
     return {
       ...open,
       close: () => {
+        const addressed = open.role();
+        if (addressed !== undefined) open.ended(addressed.role, addressed.sessionID);
         const closed = open.close();
         for (const subject of closed) followed.delete(subject);
         return closed;
       },
       refuse: (subjects: readonly string[]) => {
         for (const subject of subjects) followed.delete(subject);
-        open.refuse(subjects);
+        open.refuse("ops-owner", "ses_a", subjects);
       },
     };
   };
@@ -178,6 +181,7 @@ describe("createRoleTopicFollows", () => {
     const BASE = "notifications.github.acme.app";
     const open = createRoleTopicFollows({
       roleTopics: readRoleTopics(JSON.stringify({ "ops-owner": [`${BASE}.>`] })),
+      admits: () => true,
       follow: (topic) => (topic === `${BASE}.>` ? [`${BASE}.>`] : []),
       owns: (_session, subject) => subject === BASE,
     });
@@ -199,6 +203,7 @@ describe("createRoleTopicFollows", () => {
   ])("ending a role preserves the session's own record: %p", (row) => {
     const open = createRoleTopicFollows({
       roleTopics: readRoleTopics(JSON.stringify({ "ops-owner": [ALERTS] })),
+      admits: () => true,
       follow: () => (row.added ? [ALERTS] : []),
       owns: (session, subject) => session === "ses_b" && subject === ALERTS && row.owns,
     });
@@ -213,6 +218,7 @@ describe("createRoleTopicFollows", () => {
     const followed = new Set<string>();
     const open = createRoleTopicFollows({
       roleTopics: readRoleTopics(JSON.stringify({ "ops-owner": [ALERTS] })),
+      admits: () => true,
       follow: (topic) => {
         if (followed.has(topic)) return [];
         followed.add(topic);
@@ -231,7 +237,7 @@ describe("createRoleTopicFollows", () => {
     const open = follows();
     expect(open.role()).toBeUndefined();
     open.open("ops-owner", "ses_a");
-    expect(open.role()).toEqual({ role: "ops-owner", sessionID: "ses_a" });
+    expect(open.role()).toMatchObject({ role: "ops-owner", sessionID: "ses_a" });
     open.close();
     expect(open.role()).toBeUndefined();
   });
@@ -271,5 +277,181 @@ describe("createRoleTopicFollows", () => {
     open.close();
     open.open("ops-owner", "ses_a");
     expect(open.subjects()).toEqual([ALERTS, BUILDS]);
+  });
+
+  test.each([
+    { from: "_.alpha", to: "alpha" },
+    { from: "alpha", to: "_.alpha" },
+  ])("an alias recovery preserves replay refusal until a confirmed grant: %p", ({ from, to }) => {
+    const open = createRoleTopicFollows({
+      roleTopics: readRoleTopics(JSON.stringify({ alpha: [ALERTS], "_.alpha": [BUILDS] })),
+      admits: () => true,
+      follow: (topic) => [topic],
+      owns: () => false,
+    });
+    open.open(from, "ses_a");
+    expect(open.subjects()).toEqual([ALERTS, BUILDS]);
+    open.registered([ALERTS, BUILDS]);
+    open.refuse(from, "ses_a", [ALERTS]);
+    expect(open.subjects()).toEqual([BUILDS]);
+    expect(open.has(ALERTS)).toBe(false);
+
+    const recovery = open.prepare(to, "ses_a");
+    expect(recovery.dropped).toEqual([]);
+    expect(recovery.commit()).toBe(true);
+    expect(open.subjects()).toEqual([BUILDS]);
+    expect(open.has(ALERTS)).toBe(false);
+    expect(open.roleOnly(ALERTS)).toBe(false);
+    open.open(from, "ses_a");
+    expect(open.subjects()).toEqual([BUILDS]);
+
+    open.ended(to, "ses_other");
+    open.open(to, "ses_a");
+    expect(open.subjects()).toEqual([BUILDS]);
+    open.ended(from, "ses_a");
+    open.open(to, "ses_a");
+    expect(open.subjects()).toEqual([BUILDS, ALERTS]);
+    expect(open.has(ALERTS)).toBe(true);
+    expect(open.roleOnly(ALERTS)).toBe(true);
+    expect(open.close()).toEqual([BUILDS, ALERTS]);
+  });
+
+  test("a different project's opening does not inherit another role's replay refusal", () => {
+    const open = createRoleTopicFollows({
+      admits: () => true,
+      roleTopics: readRoleTopics(
+        JSON.stringify({ "_.alpha": [ALERTS], "PRIV.alpha": [ALERTS, BUILDS] })
+      ),
+      follow: (topic) => [topic],
+      owns: () => false,
+    });
+    open.open("_.alpha", "ses_a");
+    open.refuse("_.alpha", "ses_a", [ALERTS]);
+    expect(open.subjects()).toEqual([]);
+    open.open("PRIV.alpha", "ses_a");
+    expect(open.subjects()).toEqual([ALERTS, BUILDS]);
+    expect(open.roleOnly(ALERTS)).toBe(true);
+    expect(open.roleOnly(BUILDS)).toBe(true);
+    expect(open.close()).toEqual([ALERTS, BUILDS]);
+  });
+
+  const ownerFollows = () => {
+    const followed = new Set<string>();
+    const topics = createRoleTopicFollows({
+      admits: () => true,
+      roleTopics: readRoleTopics(
+        JSON.stringify({ alpha: [ALERTS, BUILDS], "ACME.alpha": [ALERTS, BUILDS] })
+      ),
+      owns: () => false,
+      follow: (topic) => {
+        if (followed.has(topic)) return [];
+        followed.add(topic);
+        return [topic];
+      },
+    });
+    return {
+      ...topics,
+      followed,
+      open: (
+        role: string,
+        sessionID: string,
+        authority: Parameters<typeof topics.open>[2] = "unconfirmed"
+      ) => {
+        const dropped = topics.open(role, sessionID, authority);
+        for (const subject of dropped) followed.delete(subject);
+        return dropped;
+      },
+      refuse: (subjects: readonly string[]) => {
+        const addressed = topics.role();
+        if (addressed === undefined) throw new Error("refusal requires an opening");
+        topics.refuse(addressed.role, addressed.sessionID, subjects);
+        for (const subject of subjects) followed.delete(subject);
+      },
+      close: () => {
+        const addressed = topics.role();
+        if (addressed !== undefined) topics.ended(addressed.role, addressed.sessionID);
+        const closed = topics.close();
+        for (const subject of closed) followed.delete(subject);
+        return closed;
+      },
+    };
+  };
+
+  test("local owner mask: temporary projections retain three undecided owners across aliases", () => {
+    const open = ownerFollows();
+    open.open("alpha", "ses_a");
+    expect(open.subjects()).toEqual([ALERTS, BUILDS]);
+    open.registered([ALERTS, BUILDS]);
+    expect(open.owed()).toBe(false);
+    open.refuse([ALERTS]);
+    expect(open.subjects()).toEqual([BUILDS]);
+    expect([...open.followed]).toEqual([BUILDS]);
+
+    open.open("_.alpha", "ses_b");
+    expect([...open.subjects()].sort()).toEqual([ALERTS, BUILDS]);
+    expect([...open.followed].sort()).toEqual([ALERTS, BUILDS]);
+    open.registered([ALERTS, BUILDS]);
+    open.refuse([BUILDS]);
+    expect(open.subjects()).toEqual([ALERTS]);
+
+    open.open("alpha", "ses_c");
+    expect([...open.subjects()].sort()).toEqual([ALERTS, BUILDS]);
+    expect([...open.followed].sort()).toEqual([ALERTS, BUILDS]);
+    open.registered([ALERTS, BUILDS]);
+    open.refuse([ALERTS, BUILDS]);
+    expect(open.subjects()).toEqual([]);
+    expect([...open.followed]).toEqual([]);
+
+    open.open("_.alpha", "ses_a");
+    expect(open.subjects()).toEqual([BUILDS]);
+    expect([...open.followed]).toEqual([BUILDS]);
+    expect(open.roleOnly(ALERTS)).toBe(false);
+    open.open("alpha", "ses_b");
+    expect(open.subjects()).toEqual([ALERTS]);
+    expect([...open.followed]).toEqual([ALERTS]);
+    open.open("_.alpha", "ses_c");
+    expect(open.subjects()).toEqual([]);
+    expect([...open.followed]).toEqual([]);
+
+    expect(open.close()).toEqual([]);
+    open.open("alpha", "ses_a");
+    expect(open.subjects()).toEqual([BUILDS]);
+    open.open("_.alpha", "ses_b");
+    expect(open.subjects()).toEqual([ALERTS]);
+    open.open("alpha", "ses_c");
+    expect([...open.subjects()].sort()).toEqual([ALERTS, BUILDS]);
+    expect([...open.followed].sort()).toEqual([ALERTS, BUILDS]);
+  });
+
+  test("local owner mask: a confirmed grant resets only its displaced canonical owner", () => {
+    const open = ownerFollows();
+    open.open("alpha", "ses_a");
+    expect([...open.subjects()].sort()).toEqual([ALERTS, BUILDS]);
+    open.registered([ALERTS, BUILDS]);
+    open.refuse([ALERTS]);
+    expect(open.subjects()).toEqual([BUILDS]);
+    open.open("alpha", "ses_b");
+    expect([...open.subjects()].sort()).toEqual([ALERTS, BUILDS]);
+    open.registered([ALERTS, BUILDS]);
+    open.refuse([BUILDS]);
+    expect(open.subjects()).toEqual([ALERTS]);
+    expect([...open.followed]).toEqual([ALERTS]);
+
+    open.ended("_.alpha", "ses_a");
+    expect(open.role()).toMatchObject({ role: "alpha", sessionID: "ses_b" });
+    expect(open.subjects()).toEqual([ALERTS]);
+    expect([...open.followed]).toEqual([ALERTS]);
+    open.open("_.alpha", "ses_a", "confirmed");
+    expect([...open.subjects()].sort()).toEqual([ALERTS, BUILDS]);
+    expect([...open.followed].sort()).toEqual([ALERTS, BUILDS]);
+    expect(open.roleOnly(ALERTS)).toBe(true);
+    expect(open.roleOnly(BUILDS)).toBe(true);
+
+    open.open("alpha", "ses_b");
+    expect(open.subjects()).toEqual([ALERTS]);
+    expect([...open.followed]).toEqual([ALERTS]);
+    open.open("alpha", "ses_a");
+    expect([...open.subjects()].sort()).toEqual([ALERTS, BUILDS]);
+    expect([...open.followed].sort()).toEqual([ALERTS, BUILDS]);
   });
 });
