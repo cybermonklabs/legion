@@ -146,7 +146,7 @@ func (r *run) reads(ctx context.Context, c *compiler, pkg *golist.Package, file 
 		}
 	case ".m":
 		language = "objective-c"
-	case ".s":
+	case ".s", ".sx":
 		language = "assembler-with-cpp"
 	}
 	args := strings.Fields(command)
@@ -222,9 +222,14 @@ func dependencyWords(list string) []string {
 	return words
 }
 
+// isCompiled says whether the go command gives this file of a package to a compiler. The names
+// are those of fileListForExt in go/build, less the headers, which are read through the includes
+// that name them, and less the kinds that leave the binary no key at all (isUnread). .S and .sx
+// are preprocessed assembly, which go/build puts in the package's list for a package with a cgo
+// file alone, where gcc compiles them.
 func isCompiled(file string) bool {
 	switch strings.ToLower(filepath.Ext(file)) {
-	case ".s", ".c", ".cc", ".cpp", ".cxx", ".m", ".mm":
+	case ".s", ".sx", ".c", ".cc", ".cpp", ".cxx", ".m", ".mm":
 		return true
 	}
 	return false

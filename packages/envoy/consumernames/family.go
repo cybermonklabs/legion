@@ -6,6 +6,8 @@ import (
 	"strings"
 
 	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 type Naming struct {
@@ -104,6 +106,17 @@ func DaemonConsumerName(project string, kind DaemonConsumerKind) string {
 // DaemonHandoffName uses the normalized project token, not the full project key.
 func DaemonHandoffName(token string) string { return daemonDurablePrefix + token + "-answers" }
 
+func DaemonDurables(project string) []string {
+	names := make([]string, 0, len(daemonKinds)+1)
+	for kind := range daemonKinds {
+		names = append(names, DaemonConsumerName(project, DaemonConsumerKind(kind)))
+	}
+	if token, err := listenerwire.LegionProjectToken(project); err == nil {
+		names = append(names, DaemonHandoffName(token))
+	}
+	return names
+}
+
 func checkDispatchKey(logical string) error {
 	if logical != DispatchDeliveryDurable && logical != DispatchJobDurable {
 		return fmt.Errorf("%w: %q is no key of the store of %s, whose keys are %s and %s", ErrInvalidKey, logical, DispatchFamily, DispatchDeliveryDurable, DispatchJobDurable)
@@ -112,12 +125,7 @@ func checkDispatchKey(logical string) error {
 }
 
 func daemonKey(project string) func(logical string) error {
-	token := strings.Map(func(r rune) rune {
-		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' {
-			return r
-		}
-		return -1
-	}, strings.ToLower(project))
+	token, _ := listenerwire.LegionProjectToken(project)
 	return func(logical string) error {
 		if name, ok := strings.CutPrefix(logical, daemonDurablePrefix); ok {
 			for _, kind := range daemonKinds {

@@ -8,7 +8,6 @@
 package api
 
 import (
-	"context"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -44,9 +43,9 @@ func TestDeploysOnlyWriteWithoutLimitedTokenGate(t *testing.T) {
 	for _, allowed := range []bool{false, true} {
 		route := apiRoute{Method: http.MethodPost, DeploysScope: allowed}
 		req := httptest.NewRequest(route.Method, "/api/v2/deploys", nil)
-		req = req.WithContext(context.WithValue(req.Context(), resolvedCallerKey{}, resolvedCaller{
+		req = admitCaller(req, resolvedCaller{
 			actor: model.Actor{Credential: &model.Credential{DeploysOnly: true, ProjectScope: ciphertoken.ProjectScopeDeploys}},
-		}))
+		})
 		res := httptest.NewRecorder()
 		s.writeNeedsASignedInPerson(route, func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusNoContent)
