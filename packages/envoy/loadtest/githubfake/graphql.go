@@ -572,7 +572,7 @@ func (f *Fake) pullRequestObject(full string, number int) *graphQLObject {
 	return objectOf("PullRequest", fields{
 		"number":            scalar(number),
 		"state":             scalar(state),
-		"title":             scalar("Pull request " + strconv.Itoa(number)),
+		"title":             scalar(facts.title),
 		"url":               scalar("https://github.com/" + full + "/pull/" + strconv.Itoa(number)),
 		"createdAt":         scalar(created),
 		"updatedAt":         scalar(updated),

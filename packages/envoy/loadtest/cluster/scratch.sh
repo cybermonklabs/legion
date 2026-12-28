@@ -973,7 +973,7 @@ prepare_search_build_wait() {
 prepare_m1_clone() {
   local started line
   started=$(utc_ms)
-  scratch_sql_run clone "$1" "$2-m1" "$(hold_at $(($(now) + PREPARE_M1_HOURS * 3600)))"
+  scratch_clone "$1" "$2-m1" "$(hold_at $(($(now) + PREPARE_M1_HOURS * 3600)))"
   PREPARE_M1=$SCRATCH_SQL_NAME line=$RUN_DIR/instance-$SCRATCH_SQL_NAME.json
   PREPARE_M1_ADDRESS=$(jq -er '.address | strings' "$line") && PREPARE_M1_SECRET=$(jq -er '.secret | strings' "$line") ||
     die "prepare: reading the 1x clone $PREPARE_M1's address and login Secret from $line failed"
@@ -1579,7 +1579,7 @@ derive_run() {
   local prepared=$1 part=$2 delete_after=$3 name started
   SCRATCH_STEPS='[]'
   started=$(utc_ms)
-  scratch_sql_run clone "$prepared" "$part" "$delete_after"
+  scratch_clone "$prepared" "$part" "$delete_after"
   name=$SCRATCH_SQL_NAME SCRATCH_KEPT=$SCRATCH_SQL_NAME
   scratch_step clone "$started"
   if ((${#SHAPE_ARGS[@]} > 0)); then

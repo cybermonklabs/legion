@@ -239,6 +239,11 @@ body: |-
   limits (`disk_reads`), and lets no verdict rest on them.
   Each run also posts what one of Dispatch's database sessions takes of the instance's memory and what is left for the file cache
   (`loadgen connection-memory`), and `-connection-memory-split SHAPE` tells the shared pool's sessions from the others in one run.
+  A campaign makes one clone of a copy at a time, since Cloud SQL refuses or loses a second one, and a run deletes a clone that
+  Cloud SQL lost and asks for it again, up to three times.
+  The copy of a seed ends at the seed's newest event and not at its manifest's snapshot, the GitHub stand-in titles each pull
+  request with the issue its head row holds, and `loadgen pr-heads` gives each issue of a seed its head's repository, so a
+  Dispatch that reads the pull requests keeps their issues.
 time: 2026-12-22T13:30:00Z
 custom:
   Issue: INFRA-9502

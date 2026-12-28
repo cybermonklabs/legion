@@ -481,10 +481,14 @@ job_line() { wc -l <"$FAKE_DIR/kubectl.log"; }
 # Job's args, one a line. scratch-sql-calls holds "LINE ARGS..." for each create, LINE its line in
 # kubectl.log, and scratch-sql-events "create|delete NAME LINE". A verb FAKE_SCRATCH_SQL_FAIL names
 # fails: its container ends with exit 1 and its log gives the reason. Any other completes, create,
+# FAKE_SCRATCH_CLONES_LOST=N: Cloud SQL takes each of the first N clones and leaves its instance FAILED;
 # clone, set and start printing the tool's instance line, its address FAKE_SCRATCH_ADDRESS or
 # 10.9.8.7 and its login Secret <NAME>-login.
 scratch_args() { awk '$1 == "args:" { sub(/^ *args: */, ""); print; exit }' "$FAKE_DIR/sq.$1.yaml" | jq -r '.[]'; }
-scratch_failed() { [ -n "${FAKE_SCRATCH_SQL_FAIL:-}" ] && [ "$(scratch_args "$1" | head -n1)" = "$FAKE_SCRATCH_SQL_FAIL" ]; }
+scratch_failed() {
+  [ ! -e "$FAKE_DIR/sq.$1.lost.yaml" ] || return 0
+  [ -n "${FAKE_SCRATCH_SQL_FAIL:-}" ] && [ "$(scratch_args "$1" | head -n1)" = "$FAKE_SCRATCH_SQL_FAIL" ]
+}
 # cluster.sh catalog's Jobs (manifests/catalog.yaml), each kept by its name as
 # FAKE_DIR/catalog.<name>.yaml from its create until a delete of it by name; catalog-events holds
 # "create|delete NAME LINE". catalog_answers NAME: the Catalog answers the Job's loadgen
@@ -852,6 +856,9 @@ case $verb in
       printf '%s\n' "$input" >"$FAKE_DIR/sq.$name.yaml"
       printf '%s\n---\n' "$input" >>"$FAKE_DIR/scratch-sql.yaml"
       printf '%s %s\n' "$(job_line)" "$(scratch_args "$name" | paste -sd' ')" >>"$FAKE_DIR/scratch-sql-calls"
+      if [ "$(scratch_args "$name" | head -n1)" = clone ] && (($(grep -c '^[0-9]* clone ' "$FAKE_DIR/scratch-sql-calls") <= ${FAKE_SCRATCH_CLONES_LOST:-0})); then
+        : >"$FAKE_DIR/sq.$name.lost.yaml"
+      fi
       printf 'create %s %s\n' "$name" "$(job_line)" >>"$FAKE_DIR/scratch-sql-events"
     elif grep -q '^kind: Job$' <<<"$input" && grep -qE '^ +dispatch-loadtest/role: catalog$' <<<"$input"; then
       name=$(awk '$1 == "name:" { print $2; exit }' <<<"$input")
@@ -2056,6 +2063,12 @@ case $verb in
       *" job/scratch-sql-"*)
         for a in "$@"; do [[ $a != job/scratch-sql-* ]] || name=${a#job/}; done
         mapfile -t sq < <(scratch_args "$name")
+        if [ -e "$FAKE_DIR/sq.$name.lost.yaml" ]; then
+          inst=loadtest-clone-${sq[2]}-$FAKE_SCRATCH_SUFFIX
+          printf '%s: Secret %s-login written\n%s: operation 0a1b, a clone of %s\n' "$inst" "$inst" "$inst" "${sq[1]}"
+          printf "scratch tool: operation 0a1b on %s failed: {'code': 'INTERNAL'}\n}\n}\n]\n}\n}\n" "$inst"
+          exit 0
+        fi
         if scratch_failed "$name"; then
           printf 'scratch tool: %s %s: waiting for the operation\n' "${sq[0]}" "${sq[1]}"
           printf 'scratch tool: %s %s: Cloud SQL refused the operation: quota exceeded for the tier\n' "${sq[0]}" "${sq[1]}"
@@ -3278,7 +3291,7 @@ unset FAKE_SAMPLE FAKE_CP_GROWING FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER
   CLUSTER_TEST_OVERRIDE CLUSTER_TEST_JQ_FAULT FAKE_KILL_REMOVES FAKE_KILL_REPLACES CLUSTER_TEST_REFUSE \
   FAKE_HUB_DF_DIR FAKE_HUB_DF_FAIL FAKE_HUB_PVCS FAKE_RUN_OBJECTS_FAIL FAKE_EVENTS_FAIL \
   FAKE_POD_WATCH_FAIL FAKE_POD_WATCH_ERROR FAKE_SAMPLE_FILTER_REFUSE FAKE_DELIVERY_SETTINGS_FAIL \
-  FAKE_SCRATCH_SQL_FAIL FAKE_SCRATCH_ADDRESS FAKE_HNSW FAKE_HNSW_M1_MISSING FAKE_COPY_MULTIPLE FAKE_JUDGE_INPUT_FAIL FAKE_NETWORK_FAIL FAKE_SESSIONS FAKE_SQL_FILE_FAIL FAKE_SEARCH_P95 \
+  FAKE_SCRATCH_SQL_FAIL FAKE_SCRATCH_CLONES_LOST FAKE_SCRATCH_ADDRESS FAKE_HNSW FAKE_HNSW_M1_MISSING FAKE_COPY_MULTIPLE FAKE_JUDGE_INPUT_FAIL FAKE_NETWORK_FAIL FAKE_SESSIONS FAKE_SQL_FILE_FAIL FAKE_SEARCH_P95 \
   FAKE_NEIGHBOUR_DBS FAKE_DROP_HELD FAKE_GRAPH_COLD FAKE_GRAPH_COLD_PREWARM FAKE_PREWARM_RATE_NONE FAKE_GRAPH_LATE FAKE_GRAPH_STALL_BAD FAKE_FILL_STATE FAKE_SEARCH_BUILD FAKE_SEARCH_INDEX FAKE_SEARCH_LEFT \
   FAKE_GRAPH_HOLD FAKE_YIELD_AT_CURRENT FAKE_SCRATCH_TRACK_IO FAKE_MAX_WAL_SIZE FAKE_HUB_STREAMS FAKE_GRAPH_TAKES FAKE_CALIBRATE_PROFILE \
   FAKE_CI_LANE FAKE_CI_LANE_VIEW FAKE_CI_LANE_OWNERS FAKE_CI_LANE_FAIL FAKE_CI_LANE_SERVE_READS FAKE_CI_LANE_BACKFILL_RUNS \
@@ -10854,7 +10867,7 @@ local derive_base=("${derive_core[@]}" --shapes n4-48,n4-48-pd)
 local derive_args=("${derive_base[@]}" --prod-address "$cloudsql_prod_addr" --tier db-custom-N4-48-393216 --storage-type HYPERDISK_BALANCED
   --iops 60000 --throughput 1200)
 reset_fake
-export LOADTEST_CLUSTER_ROOT=$tmp/root-derive FAKE_FAST_SLEEP='70 30 10'
+export LOADTEST_CLUSTER_ROOT=$tmp/root-derive FAKE_FAST_SLEEP='300 70 30 10'
 scratch_env "$inst"
 for bad in "|--prod-address <ip> is required" "--prod-address $cloudsql_prod_addr --db-host 10.1.1.1|derive takes no --db-host" \
   "--prod-address $cloudsql_prod_addr --variant-sql $replay_mix_file|derive takes no --variant-sql" \
@@ -10927,17 +10940,26 @@ grep -qF "derive: the instance $inst holds the copy derived from $prep until $da
 
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-derive-failed
-FAKE_GUARD=broker run_cluster derive "${up_args[@]}" --dispatch-commit "$commit_ok" "${derive_args[@]}" --prepare-record "$tmp/prepare-failed.json" \
+FAKE_SCRATCH_CLONES_LOST=2 FAKE_GUARD=broker run_cluster derive "${up_args[@]}" --dispatch-commit "$commit_ok" "${derive_args[@]}" --prepare-record "$tmp/prepare-failed.json" \
   --search-index-fix dispatch://example/comment/search-index-fix
 ((RC == 1)) || fail "derive whose guard refused exited $RC, not 1: $(cat "$tmp/out")"
 grep -qF 'the copy target guard refused' "$tmp/out" || fail "derive's stop does not say the guard refused: $(cat "$tmp/out")"
 ! grep -q 'VACUUM\|CHECKPOINT' "$fake/pod-calls" || fail "derive froze a copy its guard refused: $(cat "$fake/pod-calls")"
 [ ! -f "$fake/lock.json" ] || fail "the failed derive did not run down"
 grep -qF -- "delete $inst" "$tmp/out" || fail "the failed derive does not name the clone's delete command: $(cat "$tmp/out")"
-[ "$(scratch_verbs | cut -d' ' -f1 | paste -sd' ')" = "clone set" ] || fail "the failed derive deleted the clone a person reads: $(scratch_verbs)"
+[ "$(scratch_verbs | cut -d' ' -f1,2 | paste -sd';')" = "clone $prep;delete $inst;clone $prep;delete $inst;clone $prep;set $inst" ] ||
+  fail "derive did not delete each clone Cloud SQL lost and ask again, or the failed derive deleted the clone a person reads: $(scratch_verbs)"
+grep -qF "'code': 'INTERNAL'" "$tmp/out" || fail "derive does not say what Cloud SQL answered to a lost clone: $(cat "$tmp/out")"
 grep -qF "derive: the copy $prep's prepare.json ($tmp/prepare-failed.json) breaks the search index rule: the search index build failed" "$tmp/out" &&
   grep -qF "it is cloned for INFRA-7302's fix dispatch://example/comment/search-index-fix" "$tmp/out" ||
   fail "derive given INFRA-7302's fix did not clone the copy whose prepare record breaks the rule, naming both: $(cat "$tmp/out")"
+
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-derive-lost
+FAKE_SCRATCH_CLONES_LOST=3 run_cluster derive "${up_args[@]}" --dispatch-commit "$commit_ok" "${derive_args[@]}" --prepare-record "$tmp/prepare-kept.json"
+((RC == 1)) || fail "derive whose three clones Cloud SQL lost exited $RC, not 1: $(cat "$tmp/out")"
+[ "$(scratch_verbs | grep -c '^clone ')" = 3 ] && ! grep -q 'apply --server-side' "$fake/kubectl.log" || fail "derive with no clone went on: $(scratch_verbs)"
+
 pass "derive clones the prepared instance, sets its shape, brings the copy up on it behind its guard, reads the dump's snapshot the clone holds, freezes and checkpoints, reads the copy server's now() as frozen_at, ships instance.json and derive.json (with dump_snapshot, finished_at, frozen_at, disk_type and --shapes) and no copy.json, writes no ready time, runs down and keeps the clone until its delete-after; it refuses a missing, malformed or repeated --shapes; a refused guard stops it before the freeze and leaves the clone with its delete command; it takes no --variant-sql; it clones a copy whose --prepare-record keeps the search index rule, refuses by name one whose build failed, whose search_items_search is not the head's definition or that left search_items_search_next or search_items_search_old, before the tool runs, and clones it given INFRA-7302's fix (--search-index-fix)"
 }
 

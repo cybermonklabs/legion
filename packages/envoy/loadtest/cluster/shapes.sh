@@ -346,7 +346,7 @@ shape_run() {
   (umask 077 && mkdir -p -- "$CLUSTER_ROOT/instances") || die "shape: cannot create $CLUSTER_ROOT/instances"
   SCRATCH_SQL_RECORD=$CLUSTER_ROOT/instances/verbs-$part.json
   printf '[]\n' >"$SCRATCH_SQL_RECORD" || die "shape: writing $SCRATCH_SQL_RECORD failed"
-  scratch_sql_run clone "$prepared" "$part" "$delete_after"
+  scratch_clone "$prepared" "$part" "$delete_after"
   name=$SCRATCH_SQL_NAME SCRATCH_DELETE=$SCRATCH_SQL_NAME
   ((${#SHAPE_ARGS[@]} == 0)) || scratch_sql_run set "$name" "${SHAPE_ARGS[@]}"
   scratch_track_io "$name"

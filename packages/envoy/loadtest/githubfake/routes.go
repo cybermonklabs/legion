@@ -617,7 +617,7 @@ func (c *call) pullRequest(state string) answer {
 		}
 	}
 	return jsonAnswer(http.StatusOK, map[string]any{
-		"number": number, "state": state, "title": "Pull request " + c.params["number"], "body": "",
+		"number": number, "state": state, "title": facts.title, "body": "",
 		"html_url": "https://github.com/" + full + "/pull/" + c.params["number"], "user": map[string]string{"login": author},
 		"labels": labels, "merged": merged, "merged_at": mergedAt, "merge_commit_sha": mergeCommit, "locked": false,
 		"created_at": created, "updated_at": updated, "additions": 0, "deletions": 0, "changed_files": 0,

@@ -155,6 +155,11 @@ The comparison names each write that still wrote under 95% of them, such as a ta
 `shape --schedule FILE --schedule-start-minute M` runs that schedule in the measured step alone, from minute M; its headroom, restart, prewarm and past-60 steps run at the hour's mean rate, so a headroom step's multiple means what it says. `shape` refuses before its clone a `--neighbour-start-minute` other than M, and shape.json's `schedule` names the file, M and the steps it ran in.
 The calibration's hour keeps all 60 minutes from minute 0, and a shorter window, such as its trial's, supplies no instance-tier measurement.
 
+Google Cloud copies a disk, or any clone of it, once in 30 seconds.
+Cloud SQL refuses a clone asked for sooner with 409, or takes it and leaves the new instance `FAILED`.
+The campaign therefore starts a run only when each run before it that cloned the same copy has its shape, which its runner Job shows.
+`prepare`, `derive` and `shape` delete an instance that a clone left `FAILED`, and ask for a clone three times, five minutes apart, before they fail.
+
 `loadgen campaign` runs the whole campaign from the issue pod: each dump's copies and shape runs as Jobs of `cluster.sh run-job --create`, keeping every Job in its `-state` directory and off its pod before its create, so that `-resume` after a replaced or lost pod makes none twice ([The campaign's records](#the-campaigns-records-off-its-pod)).
 With `run-job --own-names`, output-file frames use the Job's name, which `job-files-fetch -run` takes; the generated run ID still labels the workloads for teardown.
 `run-job` labels its pod with the caller's session and gives the session to the copy's pods, so the run's compute is charged to it.

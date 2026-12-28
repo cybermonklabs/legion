@@ -86,6 +86,7 @@ go_test(
     size = "small",
     srcs = [
         "accept_test.go",
+        "api_connections_test.go",
         "recovery_test.go",
     ],
     embed = [":loadtest_lib"],
@@ -1425,6 +1426,7 @@ go_test(
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/cievents",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/docs",
@@ -1705,6 +1707,7 @@ filegroup(
     visibility = ["//packages/envoy/internal/dispatch/store:__pkg__"],
 )
 
+# gazelle:exclude api_connections_test.go
 # gazelle:exclude api_test.go
 # gazelle:exclude live_test.go
 # gazelle:exclude plandocs_test.go
@@ -1855,6 +1858,7 @@ go_test(
 # gazelle:exclude campaign_decisions_test.go
 # gazelle:exclude campaign_degraded_test.go
 # gazelle:exclude campaign_fixture_test.go
+# gazelle:exclude campaign_clones_test.go
 # gazelle:exclude campaign_load_test.go
 # gazelle:exclude campaign_marked_recall_test.go
 # gazelle:exclude campaign_plan_test.go
@@ -2068,6 +2072,7 @@ go_test(
     name = "loadtest_campaign_store_test",
     size = "small",
     srcs = [
+        "campaign_clones_test.go",
         "campaign_fixture_test.go",
         "campaign_marked_recall_test.go",
         "campaign_records_fixture_test.go",

@@ -29,6 +29,7 @@ type repositoryHeads struct {
 	openHeads map[string]bool
 	closed    map[int]bool
 	merged    map[int]merged
+	issues    map[int]string
 	line      map[string]int
 	tip       string
 	told      int
@@ -56,7 +57,8 @@ func (f *Fake) repositoryOf(full string) *repositoryHeads {
 	if held == nil {
 		held = &repositoryHeads{
 			name: full, shas: map[int]string{}, openHeads: map[string]bool{}, closed: map[int]bool{}, merged: map[int]merged{},
-			line: map[string]int{}, tip: shaOf(full + "@" + defaultBranch),
+			issues: map[int]string{},
+			line:   map[string]int{}, tip: shaOf(full + "@" + defaultBranch),
 		}
 		held.line[held.tip] = 0
 		f.heads[key] = held
@@ -69,6 +71,9 @@ func (f *Fake) seedHeads(heads []Head) {
 		held := f.repositoryOf(head.Repository)
 		if head.SHA != "" {
 			held.shas[head.Number] = head.SHA
+		}
+		if head.IssueKey != "" {
+			held.issues[head.Number] = head.IssueKey
 		}
 		switch head.State {
 		case "open":
@@ -114,6 +119,7 @@ func (held *repositoryHeads) shaOf(repository string, number int) string {
 
 type pull struct {
 	head   string
+	title  string
 	closed bool
 	merged *merged
 }
@@ -122,8 +128,11 @@ func (f *Fake) pullOf(full string, number int) pull {
 	f.headsMu.RLock()
 	defer f.headsMu.RUnlock()
 	held := f.heads[strings.ToLower(full)]
-	answer := pull{head: held.shaOf(full, number)}
+	answer := pull{head: held.shaOf(full, number), title: "Pull request " + strconv.Itoa(number)}
 	if held != nil {
+		if key := held.issues[number]; key != "" {
+			answer.title = key + ": " + answer.title
+		}
 		answer.closed = held.closed[number]
 		if fact, ok := held.merged[number]; ok {
 			answer.merged = &fact
@@ -302,10 +311,10 @@ func TellMerge(ctx context.Context, client *http.Client, base string, m Merge) e
 	return nil
 }
 
-const selectHeads = `select repo, number, head_sha, state from pull_request_heads where state in ('open', 'closed', 'merged') order by repo, number`
+const selectHeads = `select repo, number, head_sha, state, coalesce(issue_key, '') from pull_request_heads where state in ('open', 'closed', 'merged') order by repo, number`
 
 // ReadHeads reads the open, closed and merged pull request heads of the copy's dispatch database at
-// pg, as loadgen pr-heads left them: each one's repository, number, head commit and state.
+// pg, as loadgen pr-heads left them: each one's repository, number, head commit, state and issue.
 func ReadHeads(ctx context.Context, pg string) ([]Head, error) {
 	conn, err := pgx.Connect(ctx, pg)
 	if err != nil {
@@ -318,7 +327,7 @@ func ReadHeads(ctx context.Context, pg string) ([]Head, error) {
 	}
 	heads, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Head, error) {
 		var head Head
-		err := row.Scan(&head.Repository, &head.Number, &head.SHA, &head.State)
+		err := row.Scan(&head.Repository, &head.Number, &head.SHA, &head.State, &head.IssueKey)
 		return head, err
 	})
 	if err != nil {

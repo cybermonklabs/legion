@@ -2092,6 +2092,9 @@ func (c *campaign) makeRun(ctx context.Context, j *campaignJob, room campaignRoo
 	if cp.Instance == "" || !placed {
 		return false, nil
 	}
+	if held, err := c.cloning(ctx, cp.Instance); err != nil || held {
+		return false, err
+	}
 	args, sessions, step4, err := c.shapeArgs(d, *j.Planned, j.Wave, store, c.pausesForCheck(d, cp, j.Kind))
 	if err != nil {
 		return false, err
@@ -4454,6 +4457,25 @@ func (c *campaign) madeInstance(j *campaignJob, name string) bool {
 	random, ok := strings.CutPrefix(name, c.st.Config.InstancePrefix+part+"-")
 	return part != "" && ok && len(random) == randomChars
 }
+
+// cloning is whether a run or a move this campaign made still holds source from the next clone.
+// Google Cloud copies a disk or any of its clones once in 30 seconds and fails a copy asked for
+// sooner, and an instance's move to its shape can copy its disk too, so each holds source until its
+// runner Job stands, which cluster.sh makes once the clone has its shape.
+func (c *campaign) cloning(ctx context.Context, source string) (bool, error) {
+	for _, j := range c.st.Jobs {
+		if (j.State != jobCreating && j.State != jobRunning) || j.Measured || argAfterFlag(j.Args, "--prepared") != source {
+			continue
+		}
+		runner, err := c.kube.Status(ctx, j.Name+campaignRunnerJob)
+		if err != nil || runner.State == jobAbsent {
+			return true, err
+		}
+	}
+	return false, nil
+}
+
+const campaignRunnerJob = "-runner"
 
 func (c *campaign) instancesAfter(ctx context.Context) error {
 	if c.st.InstancesAfter != "" {
