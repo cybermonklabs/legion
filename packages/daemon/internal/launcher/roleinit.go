@@ -318,6 +318,10 @@ const (
 
 const RoleInitSetupFailedExit = 71
 
+const RoleLeftExit = 1
+
+var ErrRoleLeft = errors.New("role-init: it cannot tell that nothing of the role still runs")
+
 func (c RoleInitConfig) validate() error {
 	if err := c.RoleCover.validate("role-init"); err != nil {
 		return err

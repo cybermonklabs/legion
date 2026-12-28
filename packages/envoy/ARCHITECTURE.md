@@ -53,6 +53,19 @@ The three share one module, which pins their dependency versions, and one image;
   A logical-replication apply into a database a server serves fires no statement trigger, so it leaves its writes to ten of the twelve counted tables unmarked, and a schema change made outside Dispatch's migrations to a counted table (a child table attached, a column swapped) or to a function the count calls marks nothing either: after either, the operator inserts `('everything', '')` into `backlink_pending`.
   A migration that changes a counted table's inheritance or columns, or a function the count calls, inserts that row in its last statement.
 
+- Short-answer replay and reference-graph frames share the current-source access decision in `internal/dispatch/refs`.
+  A saved answer can quote an uncited model input, so the run must still exist and every input, citation and source post must remain readable to the caller by project or conversation access before any saved frame is returned.
+  The stream resolves access again before each replay batch; the graph selects source access and frame payload in one statement snapshot using the request's resolved viewer.
+  A viewer that sees every row omits project and conversation predicates, but every source must still exist.
+
+- The reads of the reference graph rest on five things that Dispatch's writes hold, and guard no state that breaks one of them.
+  A comment or an ask names a document, an ask and a comment of its own issue or project document alone, and a lens or a risk stands on a node of its own issue.
+  A document of an issue is made in the issue's project, and a document never changes its issue, its project or its slug, so its address and its blocks' addresses name it alone.
+  Only a lens, a finding, a risk, a constraint and an interaction can be reserved for their author.
+  Nothing that every reader may see stands under a node its author reserved.
+  A file of an agent's conversation takes no comment and no ask.
+  A change that breaks one of the five first gives each read of `internal/dispatch/refs` a rule for the state it adds.
+
 - An index no statement reads any longer is dropped by the store, in the release after the one that stopped reading it and only once every process of an earlier build has ended (`internal/dispatch/store/README.md`, "Retired indexes").
   Each process whose roles include `worker` drops it concurrently in the background once it serves, never in a migration, since a drop waits for every transaction on its table and for the maintenance that holds it.
   A rebuild of the database's indexes must read the store's retired-index list and rebuild no index on it.
@@ -202,6 +215,7 @@ The three share one module, which pins their dependency versions, and one image;
 - `natslayout` declares each step of the hub's move out of NATS's global account: the step's accounts, where each identity sits, the imports and exports between them, and the server tag that names the step.
   It is the one source of the layout: Cipher's callout places a client by the step its server's tags name, `infra/core` renders a step's accounts from it, and the writer hold's command reads the same declaration.
   Its one NATS configuration scanner, `PrepareConf`, which the broker also links through `internal/cipher/config`, accepts only the forms the renders and the bundled chart write and refuses everything else, and resolves in memory only the includes and variables its caller allows, so nats-server's parser reads no file and no environment variable.
+  `staticcensus` reads a rendered `auth.conf` through it with nothing allowed.
   The declared-graph digest reads rendered configuration through it with nothing allowed, and excludes only the declaration's closed per-stack crossing kinds.
   `infra/core`'s closed-limit check reads generated hub configuration through it with the chart's `auth.conf` include and its three route and server-name variables allowed.
 
@@ -222,9 +236,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Its import path lies under this module's, so it may import `internal/` packages such as `internal/bus`, but it builds apart.
 
-- The provider's layout-step invoke reads the hub's ConfigMap and StatefulSet on previews and updates, with an explicit kubeconfig.
-  A writer hold does not stop that read, so a deploy during a pause still learns its step; only the census refuses a reading under another caller's hold.
-  The separate census gate starts no external work during preview and checks a fresh reading on every update.
+- The provider's census gate starts no external work during preview and checks a fresh reading on every update.
   Its live mode and the census command share one UID-fenced Job starter, while its output mode binds a reading to the consuming run, attempt and commit.
   Both modes use the same connection and guarded-window evaluator.
 
@@ -233,6 +245,7 @@ The three share one module, which pins their dependency versions, and one image;
   Every census hold read requests verified-snapshot mode through `natsholdwire.SnapshotHeader` (`X-Envoy-Hold-Snapshot: 1`) and requires the matching acknowledgment before accepting a `200` row or `404 no_row`.
   Marked reads verify signatures and the shared floor for every admitted role: a listed reader, Google operator or Kubernetes operator.
   A census read against an older broker fails closed as `hold_unreadable`.
+  The hold row is the census's only evidence of a pause: it reads no ConfigMap and no pod of the hub, and no hold excuses a server that the hub's StatefulSet declares from answering.
   `natsholdwire` defines those additive read and no-row responses and snapshot header constants without importing broker or infrastructure code, and effective phase metadata never replaces the stored signed fields.
 
 - Each package `infra/core` imports becomes a release input of the plugin, so `core` copies small listener rules rather than import them.
@@ -367,6 +380,9 @@ The three share one module, which pins their dependency versions, and one image;
 - A subject family that only named writers publish (`natsgrant.ProtectedFamilies`) is denied where a grant leaves Envoy, by the auth service's answer and the hub's render, to `Host`, `Dispatch` and the four shared-listener grants, unless the grant is one of the family's writers and whatever its builder holds.
   Some of these denies are in a builder too: `Host` holds both project wake lanes, and `listenerGrant` both stream barriers.
   `natsgrant.ProtectedFamilies` states each family and its writers, and `natsgrant.Builders` each grant with these denies, so a deployment's check reads the same rows that make the denies.
+  `staticcensus` judges the static users of a rendered `auth.conf` by those rows, those of the `authorization` block and of each account.
+  In each block it reads, it refuses a key or a form that `infra/core` does not write, since nats-server reads more forms than the census does and one passed over could hide a publisher.
+  A key the render gains there is added to the census too.
   `natsgrant.DeniedFamilies` computes from the two which families every grant but a writer's refuses, for a check outside this repository.
   An entry of `natsgrant.Builders` lacks the protected-consumer denies, which come from a deployment's own lists.
 
@@ -385,7 +401,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 - The daemon, another Go module, cannot import `internal/`, so a package it needs sits at this module's root, as `listenerwire` does, which every Go client of the listener's `/v1` API uses.
 
-- `listenerwire/native` holds the wire contracts of native delivery (subjects, the context id, records, digests, frames, receipt answers, the role service's chain request and answer, and the records of a session's mark) and imports the standard library alone.
+- `listenerwire/native` holds the wire contracts of native delivery (subjects, the context id, records, digests, frames, the role lease read, the calls of a role holder, the role service's chain request and answer, and the records of a session's mark) and imports the standard library alone.
   `presence` writes and reads presence records, and `positions` writes session positions, by a publish to the key's subject on a NATS connection and a read of its acknowledgement (`internal/kvpublish`), so a native session's account, which has no JetStream, writes through the same call.
 
 - `publish` stores the daemon's state lane and agent-input family in the notification stream, over the daemon's own connection and grant.
