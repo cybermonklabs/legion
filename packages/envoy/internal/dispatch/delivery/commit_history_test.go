@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/attributiontext"
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -585,6 +586,8 @@ type noPageWaits struct{}
 
 func (noPageWaits) Sleep(ctx context.Context, _ time.Duration) error { return ctx.Err() }
 
+func (noPageWaits) Now() time.Time { return time.Now() }
+
 // TestAnIntakeCreditsBothRowsFromTheWholeHistory: the merge of #N (pullRequest300) through the
 // intake credits both its head row and its delivery row from its whole history, own, never from
 // GitHub's 250-commit list, which names bystander where commit 280 does (both) and nobody where it
@@ -593,7 +596,10 @@ func (noPageWaits) Sleep(ctx context.Context, _ time.Duration) error { return ct
 // the delivery step reads the pull request as it always does (FetchPullRequest) and takes the head
 // write's messages, so the delivery row holds own's trailer first and commit 20's session. An
 // envelope whose body the listener cut writes the head row incomplete with no read, so its delivery
-// step reads the whole history itself, files the keys and stores the same inputs.
+// step reads the whole history itself, files the keys and stores the same inputs, but credits
+// nothing at intake: the head row stays incomplete and unread, and the delivery row takes its
+// nobody. The next reconcile pass completes the head row from those keys, walking no comparison,
+// and both rows hold own.
 func TestAnIntakeCreditsBothRowsFromTheWholeHistory(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -833,12 +839,16 @@ func TestMainsCutListKeysAndKeptReadDecideNoMergedHead(t *testing.T) {
 // TestAHistoryThatCannotBeReadWholeCreditsNothing: #N's whole history cannot be read: a comparison
 // page GitHub answers 502 at each try, a comparison at GitHub's cap of 10,000, one past
 // maxHistoryCommits, and, for the intake and the refresh, a comparison page GitHub holds past the
-// read's deadline. On each path nothing is credited from the partial list and no keys are filed.
-// The intake writes the head row incomplete and unread and stores no delivery row, owed for a cause
-// that may pass and not owed otherwise; the backfill keeps the row's inputs, listed again for a
-// cause that may pass and backed off otherwise; partial completion leaves the row partial, or marks
-// it unfetchable for good; the refresh leaves the head row incomplete, unread for a cause that may
-// pass and stamped otherwise.
+// history read's deadline: the intake's share of the message's deadline (boundCommitRead), and
+// for the refresh, which holds no share, each request's own bound (githubapp.WithRequestTimeout),
+// while the write's transaction keeps its time. On each path nothing is credited from the
+// partial list and no keys are filed. The intake and the refresh each leave a head row that held
+// own complete and read incomplete and still crediting own: unread for a cause that may pass, so
+// a later pass reads it, and stamped for good otherwise; the intake stores no delivery row, owed
+// for a cause that may pass and not owed otherwise, and its error and the refresh's noted failure
+// carry the deadline. The backfill keeps the row's inputs, listed again for a cause that may pass
+// and backed off otherwise; partial completion leaves the row partial, or marks it unfetchable
+// for good; each asks comparison page 1 once and, for the 502, page 2 at each of its three tries.
 func TestAHistoryThatCannotBeReadWholeCreditsNothing(t *testing.T) {
 	t.Parallel()
 	commits := func(n int) *int { return &n }
@@ -847,12 +857,13 @@ func TestAHistoryThatCannotBeReadWholeCreditsNothing(t *testing.T) {
 		set       func(h *servedHistory)
 		transient bool
 		deadline  bool
+		compare   int32
 	}{
-		{name: "a comparison page that fails", set: func(h *servedHistory) { h.fail = failing("compare", 2, http.StatusBadGateway) }, transient: true},
-		{name: "a comparison at GitHub's cap", set: func(h *servedHistory) { h.commits, h.total = commits(maxHistoryCommits), commits(maxHistoryCommits) }},
+		{name: "a comparison page that fails", set: func(h *servedHistory) { h.fail = failing("compare", 2, http.StatusBadGateway) }, transient: true, compare: 4},
+		{name: "a comparison at GitHub's cap", set: func(h *servedHistory) { h.commits, h.total = commits(maxHistoryCommits), commits(maxHistoryCommits) }, compare: 1},
 		{name: "a comparison past maxHistoryCommits", set: func(h *servedHistory) {
 			h.commits, h.total = commits(maxHistoryCommits+1), commits(maxHistoryCommits+1)
-		}},
+		}, compare: 1},
 		{name: "a comparison page past the deadline", set: func(h *servedHistory) { h.fail = holding("compare", 2) }, transient: true, deadline: true},
 	}
 	for _, path := range []string{"intake", "backfill", "partial completion", "refresh"} {
@@ -866,8 +877,23 @@ func TestAHistoryThatCannotBeReadWholeCreditsNothing(t *testing.T) {
 				cause.set(r.h)
 				number := r.h.number
 				merged := firstSourceMerged
+				wantHead := func(step string) {
+					t.Helper()
+					if head := headReadOf(t, r.ctx, r.pool, gadgetsRepo, number); head.issue != r.issues.own || head.complete || head.read == cause.transient {
+						t.Errorf("%s: #%d's head row is credited to %q, complete %t, read %t; want %s as it held, incomplete and read %t",
+							step, number, head.issue, head.complete, head.read, r.issues.own, !cause.transient)
+					}
+				}
 				switch path {
 				case "intake":
+					seen := merged.Add(-time.Hour)
+					if err := UpsertPullRequestHead(r.ctx, r.pool, nil, PullRequestHead{
+						Repo: gadgetsRepo, Number: number, HeadSHA: r.h.headSHA(), HeadRef: "topic", BaseRef: "main", State: "open",
+						IssueKey: &r.issues.own, AttributionSource: string(sourceCommitMessage), AttributionComplete: true,
+						Title: r.h.title, URL: r.h.url(), EventAt: &seen, CheckedAt: &seen, readInputs: &standsForNoInputs,
+					}); err != nil {
+						t.Fatalf("store #%d's open head row: %v", number, err)
+					}
 					ctx := withDeliveryID(r.ctx, "merge")
 					if cause.deadline {
 						var cancel context.CancelFunc
@@ -880,10 +906,10 @@ func TestAHistoryThatCannotBeReadWholeCreditsNothing(t *testing.T) {
 						t.Errorf("the merge stored a delivery row %t and answered %v; want none and an error", wrote, err)
 					case errors.Is(err, errTimelineNotStored) != cause.transient:
 						t.Errorf("the merge answered %v, owed %t; want owed %t", err, errors.Is(err, errTimelineNotStored), cause.transient)
+					case cause.deadline && !errors.Is(err, context.DeadlineExceeded):
+						t.Errorf("the merge answered %v; want the history read's deadline", err)
 					}
-					if head := headReadOf(t, r.ctx, r.pool, gadgetsRepo, number); head.issue != "" || head.complete || head.read {
-						t.Errorf("#%d's head row is credited to %q, complete %t, read %t; want nobody, incomplete and unread", number, head.issue, head.complete, head.read)
-					}
+					wantHead("after the merge")
 					if n := count(t, r.ctx, r.pool, `select count(*) from delivery_pull_requests where repo = $1 and number = $2`, gadgetsRepo, number); n != 0 {
 						t.Errorf("#%d has %d delivery rows, want none", number, n)
 					}
@@ -904,6 +930,9 @@ func TestAHistoryThatCannotBeReadWholeCreditsNothing(t *testing.T) {
 					}
 					if err := NewReconcile(r.pool, r.client, events.NewBroker(), NewAttributor()).reconcileAttributionInputs(r.ctx); err != nil {
 						t.Fatalf("read the attribution inputs: %v", err)
+					}
+					if got := r.calls.counts(); got != (historyCallCounts{pull: 1, list: 3, compare: cause.compare}) {
+						t.Errorf("the backfill made %s; want the pull request, the list's 3 pages and %d comparison pages", r.calls, cause.compare)
 					}
 					delivery := deliveryReadOf(t, r.ctx, r.pool, gadgetsRepo, number)
 					if delivery.issue != "" || len(delivery.trailers) != 0 || !slices.Equal(delivery.sessions, []string{"ses-stored"}) || !delivery.stale {
@@ -928,6 +957,9 @@ func TestAHistoryThatCannotBeReadWholeCreditsNothing(t *testing.T) {
 					if err := NewReconcile(r.pool, r.client, events.NewBroker(), NewAttributor()).reconcilePartialPullRequests(r.ctx); err != nil {
 						t.Fatalf("complete the partial rows: %v", err)
 					}
+					if got := r.calls.counts(); got != (historyCallCounts{pull: 1, first: 1, list: 3, compare: cause.compare}) {
+						t.Errorf("partial completion made %s; want the pull request and its first commit, the list's 3 pages and %d comparison pages", r.calls, cause.compare)
+					}
 					var partial, unfetchable bool
 					var issue *string
 					if err := r.pool.QueryRow(r.ctx, `select partial, unfetchable_at is not null, issue_key from delivery_pull_requests where repo = $1 and number = $2`,
@@ -939,19 +971,20 @@ func TestAHistoryThatCannotBeReadWholeCreditsNothing(t *testing.T) {
 							number, partial, unfetchable, creditedTo(issue), !cause.transient)
 					}
 				case "refresh":
-					seedHistoryHead(t, r, true)
-					ctx := r.ctx
-					if cause.deadline {
-						var cancel context.CancelFunc
-						ctx, cancel = context.WithTimeout(ctx, 2*time.Second)
-						defer cancel()
+					seedHistoryHead(t, r, false)
+					if _, err := r.pool.Exec(r.ctx, `update pull_request_heads set issue_key = $3, attribution_source = 'commit_message' where repo = $1 and number = $2`,
+						gadgetsRepo, number, r.issues.own); err != nil {
+						t.Fatalf("credit #%d's head row to own: %v", number, err)
 					}
-					err := NewAttributor().RefreshPullRequestHead(ctx, r.pool, r.client, events.NewBroker(), nil, gadgetsRepo, number, time.Now())
-					if err != nil && !cause.deadline {
+					ctx, cancel := context.WithTimeout(withHistoryReads(r.ctx), 30*time.Second)
+					defer cancel()
+					client := r.fake.newTestClient(githubapp.WithRequestTimeout(2 * time.Second))
+					if err := NewAttributor().WithPageWaits(noPageWaits{}).RefreshPullRequestHead(ctx, r.pool, client, events.NewBroker(), nil, gadgetsRepo, number, time.Now()); err != nil {
 						t.Fatalf("refresh #%d: %v", number, err)
 					}
-					if head := headReadOf(t, r.ctx, r.pool, gadgetsRepo, number); head.issue != "" || head.complete || head.read == cause.transient {
-						t.Errorf("#%d's head row is credited to %q, complete %t, read %t; want nobody, incomplete and read %t", number, head.issue, head.complete, head.read, !cause.transient)
+					wantHead("after the refresh")
+					if failed := historyReadFailed(ctx, gadgetsRepo, number); cause.deadline && !errors.Is(failed, context.DeadlineExceeded) {
+						t.Errorf("the refresh noted the failed history read %v; want the request's deadline", failed)
 					}
 				}
 				if keys := historyKeysOf(t, r.ctx, r.pool, gadgetsRepo, number); keys.head != nil || keys.trailers != nil {
@@ -1142,71 +1175,223 @@ func TestAResultsMemoReadOfACutListReadsNoHistory(t *testing.T) {
 	}
 }
 
-// TestNoPairingButTheTwoNamedWalksAHistoryTwiceInAPass: one reconcile pass over #N, for each pairing
-// of its head row (unread, or complete as the release before left it) with its delivery row (read,
-// read once and then left stale, never read, or partial), walks the comparison at most once, but
-// for an unread head row beside a partial row or a row no read ever reached: the head pass walks
-// it, and partial completion or the backfill walks it again, since no column holds the sessions
-// that row needs. Storage then stops a third walk.
-func TestNoPairingButTheTwoNamedWalksAHistoryTwiceInAPass(t *testing.T) {
+// TestNoPairingButTheThreeNamedWalksAHistoryTwiceInAPass: one reconcile pass over #N, for each
+// pairing of its head row (unread, or complete as the release before left it) with its delivery
+// row (read, read once and then left stale, never read, never read and stored again under another
+// spelling of its repository, partial, or none, its merge owed by an intake GitHub rate-limited),
+// walks the comparison at most once, but for three pairings of an unread head row: the head pass
+// walks it, and partial completion, the backfill or the owed merge's replay walks it again, since
+// no column holds the sessions a partial row, a row no read ever reached or a row not yet stored
+// needs. The two spellings' rows take one read between them. Where the pass's first walk fails, at
+// a page GitHub answers 502 at each of its three tries and serves after them, or at a comparison
+// GitHub's cap refuses for good, no later step of the pass walks it again: the backfill and partial
+// completion ask GitHub nothing more of it, so the pass reads the list once, but for the owed
+// merge's replay, which reads the list before its walk would begin.
+func TestNoPairingButTheThreeNamedWalksAHistoryTwiceInAPass(t *testing.T) {
 	t.Parallel()
-	for _, head := range []string{"unread", "complete"} {
-		for _, delivery := range []string{"read", "stale", "never read", "partial"} {
-			walks := 1
-			switch {
-			case head == "unread" && (delivery == "partial" || delivery == "never read"):
-				walks = 2
-			case head == "complete" && delivery == "read":
-				walks = 0
-			}
-			t.Run(head+" head row, "+delivery+" delivery row", func(t *testing.T) {
-				t.Parallel()
-				r := newWholeHistoryRig(t, 8611, true)
-				var pageOnes atomic.Int32
-				r.h.fail = func(_ http.ResponseWriter, _ *http.Request, what string, page int) bool {
-					if what == "compare" && page == 1 {
-						pageOnes.Add(1)
-					}
-					return false
+	for _, read := range []string{"whole", "a page that fails, then answers", "refused for good"} {
+		for _, head := range []string{"unread", "complete"} {
+			for _, delivery := range []string{"read", "stale", "never read", "never read, two spellings", "partial", "owed"} {
+				walks := 1
+				switch {
+				case head == "unread" && (delivery == "partial" || strings.HasPrefix(delivery, "never read") || delivery == "owed"):
+					walks = 2
+				case head == "complete" && delivery == "read":
+					walks = 0
 				}
-				seedHistoryHead(t, r, head == "unread")
-				if head == "complete" {
-					if _, err := r.pool.Exec(r.ctx, `update pull_request_heads set issue_key = $3, attribution_source = 'commit_message' where repo = $1 and number = $2`,
-						gadgetsRepo, r.h.number, r.issues.bystander); err != nil {
-						t.Fatalf("credit #%d's head row to the list's issue: %v", r.h.number, err)
+				lists := int32(-1)
+				if read != "whole" {
+					walks = min(walks, 1)
+					lists = 3 * int32(walks)
+					if head == "unread" && delivery == "owed" {
+						lists = 6
 					}
 				}
-				merged := firstSourceMerged
-				pr := DeliveryPullRequest{Repo: gadgetsRepo, Number: r.h.number, Title: r.h.title, URL: r.h.url(), Author: "octocat", CreatedAt: &merged, MergedAt: &merged}
-				switch delivery {
-				case "read", "stale":
-					facts := attributionFacts{Repo: gadgetsRepo, URL: r.h.url(), Title: r.h.title, HeadRef: "topic", CommitMessages: messagesOfCommits(r.h.history)}
-					inputs := attributionInputsFrom(facts)
-					headRepo := gadgetsRepo
-					inputs.HeadRepo = &headRepo
-					pr.Attribution, pr.Sessions = &inputs, sessionTrailers(facts.CommitMessages)
+				t.Run(read+", "+head+" head row, "+delivery+" delivery row", func(t *testing.T) {
+					t.Parallel()
+					r := newWholeHistoryRig(t, 8611, true)
+					var pageOnes, pageTwos atomic.Int32
+					r.h.fail = func(w http.ResponseWriter, _ *http.Request, what string, page int) bool {
+						switch {
+						case what == "compare" && page == 1:
+							pageOnes.Add(1)
+						case what == "compare" && page == 2 && read == "a page that fails, then answers" && pageTwos.Add(1) <= githubPageAttempts:
+							w.WriteHeader(http.StatusBadGateway)
+							_, _ = fmt.Fprint(w, `{"message":"Bad Gateway"}`)
+							return true
+						}
+						return false
+					}
+					if read == "refused for good" {
+						capped := maxHistoryCommits
+						r.h.commits, r.h.total = &capped, &capped
+					}
+					seedHistoryHead(t, r, head == "unread")
 					if head == "complete" {
-						pr.IssueKey = &r.issues.bystander
+						if _, err := r.pool.Exec(r.ctx, `update pull_request_heads set issue_key = $3, attribution_source = 'commit_message' where repo = $1 and number = $2`,
+							gadgetsRepo, r.h.number, r.issues.bystander); err != nil {
+							t.Fatalf("credit #%d's head row to the list's issue: %v", r.h.number, err)
+						}
 					}
-				case "partial":
-					pr.Partial = true
-				}
-				if err := UpsertPullRequest(r.ctx, r.pool, pr); err != nil {
-					t.Fatalf("store #%d's delivery row: %v", r.h.number, err)
-				}
-				if delivery == "stale" {
-					if err := ForgetAttributionInputs(r.ctx, r.pool, gadgetsRepo, r.h.number); err != nil {
-						t.Fatalf("forget #%d's inputs: %v", r.h.number, err)
+					merged := firstSourceMerged
+					pr := DeliveryPullRequest{Repo: gadgetsRepo, Number: r.h.number, Title: r.h.title, URL: r.h.url(), Author: "octocat", CreatedAt: &merged, MergedAt: &merged}
+					switch delivery {
+					case "read", "stale":
+						facts := attributionFacts{Repo: gadgetsRepo, URL: r.h.url(), Title: r.h.title, HeadRef: "topic", CommitMessages: messagesOfCommits(r.h.history)}
+						inputs := attributionInputsFrom(facts)
+						headRepo := gadgetsRepo
+						inputs.HeadRepo = &headRepo
+						pr.Attribution, pr.Sessions = &inputs, sessionTrailers(facts.CommitMessages)
+						if head == "complete" {
+							pr.IssueKey = &r.issues.bystander
+						}
+					case "partial":
+						pr.Partial = true
 					}
-				}
-				NewReconcile(r.pool, r.client, events.NewBroker(), NewAttributor()).runOnce(r.ctx)
-				if got := int(pageOnes.Load()); got != walks {
-					t.Errorf("the pass walked #%d's comparison %d times, want %d (%s)", r.h.number, got, walks, r.calls)
-				}
-				if delivery != "read" || head == "unread" {
+					if delivery == "owed" {
+						const guid = "owed-merge"
+						if _, err := r.pool.Exec(r.ctx, `insert into applied_deliveries (delivery_id, effect) values ($1, $2)`, guid, effectPullRequestHead); err != nil {
+							t.Fatalf("claim the owed merge's head write: %v", err)
+						}
+						oweEnvelope(t, r.ctx, r.pool, guid, contracts.GithubResourceSubject("acme", "gadgets", "pr", strconv.Itoa(r.h.number)),
+							string(mustMarshal(t, r.h.envelope(t, "closed"))), "a rate limit")
+					} else if err := UpsertPullRequest(r.ctx, r.pool, pr); err != nil {
+						t.Fatalf("store #%d's delivery row: %v", r.h.number, err)
+					}
+					if delivery == "stale" {
+						if err := ForgetAttributionInputs(r.ctx, r.pool, gadgetsRepo, r.h.number); err != nil {
+							t.Fatalf("forget #%d's inputs: %v", r.h.number, err)
+						}
+					}
+					const otherSpelling = "Acme/Gadgets"
+					if delivery == "never read, two spellings" {
+						(&everyMove{t: t, ctx: r.ctx, pool: r.pool}).copyDeliveryRow(r.h.number, otherSpelling)
+					}
+					reconcile := NewReconcile(r.pool, r.client, events.NewBroker(), NewAttributor())
+					reconcile.clock = noPageWaits{}
+					reconcile.runOnce(r.ctx)
+					if got := int(pageOnes.Load()); got != walks {
+						t.Errorf("the pass walked #%d's comparison %d times, want %d (%s)", r.h.number, got, walks, r.calls)
+					}
+					if got := r.calls.list.Load(); lists >= 0 && got != lists {
+						t.Errorf("the pass read %d pages of #%d's list, want %d: no step after the failed walk reads its history (%s)", got, r.h.number, lists, r.calls)
+					}
+					if read != "whole" || delivery == "read" && head == "complete" {
+						return
+					}
 					r.wantBothRows(t, "after the pass", r.issues.own)
-				}
-			})
+					if delivery == "never read, two spellings" {
+						if other := deliveryReadOf(t, r.ctx, r.pool, otherSpelling, r.h.number); other.issue != r.issues.own || !slices.Contains(other.sessions, "ses-older-step") {
+							t.Errorf("#%d's row under %s is credited to %q with the sessions %v; want %s and commit 20's session from the one read",
+								r.h.number, otherSpelling, other.issue, other.sessions, r.issues.own)
+						}
+					}
+				})
+			}
 		}
+	}
+}
+
+// TestACutListCreditGivesWayToTheWholeHistory: no write from GitHub's 250-commit list leaves #N
+// credited to bystander on either row once a whole read has credited own. A results write that
+// stamped the head row bystander before a merge whose envelope is older (the read-through of a
+// recorded result with the pull request updated at 13:00, then a `closed` envelope of 12:30) has
+// the merge's head write refused as older, and the delivery step writes the head row from the
+// whole history that write read and the pull request GitHub answers, walking the comparison once.
+// A results write in flight across the merge (ReadCommitPulls before it, StoreCommitPulls after it
+// with the same updated_at) takes, under the row's lock, the keys the merge filed. A delivery row
+// with no head row has its backfill make the head row, with the whole history's keys, so a later
+// read-through of the commit credits own.
+func TestACutListCreditGivesWayToTheWholeHistory(t *testing.T) {
+	t.Parallel()
+	for _, row := range []string{"a results write stamped before the merge", "a results write in flight across the merge", "a delivery row with no head row"} {
+		t.Run(row, func(t *testing.T) {
+			t.Parallel()
+			r := newWholeHistoryRig(t, 8612, true)
+			broker := events.NewBroker()
+			switch row {
+			case "a results write stamped before the merge":
+				r.h.setUpdated("2026-11-28T13:00:00Z")
+				if _, _, err := NewAttributor().ReadThroughCommitPulls(r.ctx, r.pool, r.client, broker, gadgetsRepo, r.h.headSHA(), time.Now()); err != nil {
+					t.Fatalf("read #%d through its head: %v", r.h.number, err)
+				}
+				if head := headReadOf(t, r.ctx, r.pool, gadgetsRepo, r.h.number); head.issue != r.issues.bystander || !head.complete || !head.read {
+					t.Fatalf("the read-through left #%d credited to %q, complete %t, read %t; want %s from the list, complete and read",
+						r.h.number, head.issue, head.complete, head.read, r.issues.bystander)
+				}
+				payload := r.h.envelope(t, "closed")
+				payload["updated_at"] = "2026-11-28T12:30:00Z"
+				if wrote, err := r.intake.handlePullRequestEnvelope(withDeliveryID(r.ctx, "merge"), &r.settings, payload); err != nil || !wrote {
+					t.Fatalf("handle #%d's merge: stored a delivery row %t, %v; want true, nil", r.h.number, wrote, err)
+				}
+				if got := r.calls.counts(); got != (historyCallCounts{pull: 2, first: 1, list: 6, compare: 2, commitPulls: 1}) {
+					t.Errorf("the read-through and the merge made %s; want the read-through's list and the merge's one walk", r.calls)
+				}
+			case "a results write in flight across the merge":
+				pulls, err := NewAttributor().ReadCommitPulls(r.ctx, r.pool, r.client, nil, gadgetsRepo, r.h.headSHA(), time.Now())
+				if err != nil || len(pulls.Heads) != 1 || creditedTo(pulls.Heads[0].IssueKey) != r.issues.bystander {
+					t.Fatalf("the read of #%d's commit answered %+v, %v; want one head credited to %s from the list", r.h.number, pulls.Heads, err, r.issues.bystander)
+				}
+				r.closed(t, "merge")
+				if _, err := StoreCommitPulls(r.ctx, r.pool, broker, pulls); err != nil {
+					t.Fatalf("store the read of #%d's commit: %v", r.h.number, err)
+				}
+			case "a delivery row with no head row":
+				storeListedDelivery(t, r, &r.issues.bystander)
+				if err := ForgetAttributionInputs(r.ctx, r.pool, gadgetsRepo, r.h.number); err != nil {
+					t.Fatalf("forget #%d's inputs: %v", r.h.number, err)
+				}
+				if err := NewReconcile(r.pool, r.client, broker, NewAttributor()).reconcileAttributionInputs(r.ctx); err != nil {
+					t.Fatalf("read the attribution inputs: %v", err)
+				}
+				if _, err := NewAttributor().AttributePullRequests(r.ctx, r.pool, broker, AttributionResolveBatch); err != nil {
+					t.Fatalf("attribute the stored rows: %v", err)
+				}
+				r.wantBothRows(t, "after the backfill and the walk", r.issues.own)
+				if _, _, err := NewAttributor().ReadThroughCommitPulls(r.ctx, r.pool, r.client, broker, gadgetsRepo, r.h.headSHA(), time.Now()); err != nil {
+					t.Fatalf("read #%d through its head: %v", r.h.number, err)
+				}
+			}
+			r.wantBothRows(t, "after "+row, r.issues.own)
+			if keys := historyKeysOf(t, r.ctx, r.pool, gadgetsRepo, r.h.number); !keys.filedAt(r.h.headSHA(), r.wholeTrailers(true)) {
+				t.Errorf("after %s #%d's stored commit keys are %v; want the whole history's at its head and main", row, r.h.number, keys)
+			}
+			r.wantResultsAnswers(t, "after "+row)
+		})
+	}
+}
+
+// TestAFailedHeadWriteKeepsTheHistoryItRead: the merge's head write reads #N's whole history, then
+// cannot resolve the issues it names, so the head row is not stored and the event is owed. The
+// delivery step takes the messages that read answered rather than walk the comparison again: the
+// event walks it once, and the delivery step writes both rows own, with commit 20's session.
+func TestAFailedHeadWriteKeepsTheHistoryItRead(t *testing.T) {
+	t.Parallel()
+	r := newWholeHistoryRig(t, 8613, true)
+	var pages, pulls atomic.Int32
+	rename := func(from, to string) {
+		if _, err := r.pool.Exec(r.ctx, `alter table `+from+` rename to `+to); err != nil {
+			t.Errorf("rename %s to %s: %v", from, to, err)
+		}
+	}
+	r.h.fail = func(_ http.ResponseWriter, _ *http.Request, what string, page int) bool {
+		switch {
+		case what == "compare" && page == 2 && pages.Add(1) == 1:
+			rename("issues", "issues_away")
+		case what == "pull" && pulls.Add(1) == 2:
+			rename("issues_away", "issues")
+		}
+		return false
+	}
+	wrote, err := r.intake.handlePullRequestEnvelope(withDeliveryID(r.ctx, "merge"), &r.settings, r.h.envelope(t, "closed"))
+	if !wrote || !errors.Is(err, ErrHeadNotStored) {
+		t.Fatalf("handle #%d's merge: stored a delivery row %t, %v; want true and the head row not stored", r.h.number, wrote, err)
+	}
+	if got := r.calls.compare.Load(); got != 2 {
+		t.Errorf("the merge read %d comparison pages, want 2: one walk, whose messages the delivery step takes (%s)", got, r.calls)
+	}
+	r.wantBothRows(t, "after the merge", r.issues.own)
+	if delivery := deliveryReadOf(t, r.ctx, r.pool, gadgetsRepo, r.h.number); !slices.Contains(delivery.sessions, "ses-older-step") {
+		t.Errorf("#%d's delivery row holds the sessions %v; want commit 20's", r.h.number, delivery.sessions)
 	}
 }
