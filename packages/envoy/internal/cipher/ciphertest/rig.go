@@ -156,7 +156,6 @@ type rigConfig struct {
 	storeCheck        func(ctx context.Context) error
 	observe           func(*http.Request)
 	admitted          func(*http.Request)
-	renewalAnswer     time.Duration
 }
 
 const (
