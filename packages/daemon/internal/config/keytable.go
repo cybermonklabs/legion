@@ -147,7 +147,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "scoped_nats_intake", Default: "`false`", RequiredBy: "when the broker uses a project-scoped NATS daemon grant",
-			Description: "Use single-filter durable calls and scoped replies. Turn on with the broker service token before switching its grant from `daemon/-/*` to `daemon/-/-`. Leave off with a static NATS user.",
+			Description: "Use single-filter durable calls and scoped replies. Turn on before the broker entry of the daemon goes from `daemon/-/*` to `daemon/-/-`. A static NATS user needs the calls that `daemon/-/*` allows.",
 			Read:        reads(readBool, func(f *fileConfig, v *bool) { f.ScopedNATSIntake = v }),
 		},
 		{
