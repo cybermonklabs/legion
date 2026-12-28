@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
@@ -37,7 +38,7 @@ func TestCIStagedCutoverKeepsLegacyUntilOperatorFlipsAndOnRollback(t *testing.T)
 	s.env["DISPATCH_TEST_CI_RECONCILE_INTERVAL"] = "2s"
 	legacy := makeCIStateBucket(t, s.natsURL)
 	t.Cleanup(legacy.StopWatch)
-	if err := recordLegacyActionsRun(t.Context(), legacy, strconv.Itoa(bootReadsPulls[0].number), bootReadsH1, s.base); err != nil {
+	if err := recordLegacyActionsRun(t.Context(), legacy, strconv.Itoa(bootReadsPulls[0].number), bootReadsH1, "success", s.base); err != nil {
 		t.Fatalf("record a successful check in the listener's legacy CI store: %v", err)
 	}
 	legacyRun := bootReadsRunObject(bootReadsH1, bootReadsRunR2, bootReadsSuiteU, bootReadsWorkflowU, bootReadsNameR2,
@@ -198,7 +199,7 @@ func TestKeylessLoginSettlesCurrentHeadsWhenTheirLegacyCIExpires(t *testing.T) {
 
 	conn := testnats.Connect(t, s.natsURL)
 	t.Cleanup(conn.Close)
-	const ttl = 8 * time.Second
+	const ttl = 4 * time.Second
 	info, err := s.lane.js.StreamInfo("KV_" + bus.CIStateBucket)
 	if err != nil {
 		t.Fatalf("read the legacy CI bucket's stream: %v", err)
@@ -218,27 +219,41 @@ func TestKeylessLoginSettlesCurrentHeadsWhenTheirLegacyCIExpires(t *testing.T) {
 	key := cistore.Key(bootReadsOwner, bootReadsName, number, pull.head)
 
 	ctx := t.Context()
-	record := func(t *testing.T) {
+	var written time.Time
+	record := func(t *testing.T, conclusion string) {
 		t.Helper()
-		if err := recordLegacyActionsRun(ctx, legacy, number, pull.head, s.base); err != nil {
+		written = time.Now()
+		if err := recordLegacyActionsRun(ctx, legacy, number, pull.head, conclusion, s.base); err != nil {
 			t.Fatalf("write the sole legacy CI record: %v", err)
 		}
 	}
-	readState := func(t *testing.T) string {
+	type publishedCheck struct {
+		state, ciCase string
+		seq           int64
+	}
+	readState := func(t *testing.T) publishedCheck {
 		t.Helper()
-		var state string
-		if err := s.database.Pool.QueryRow(ctx, `select coalesce((
-			select state from check_states where issue_key = $1 and repo = $2 and head_sha = $3
-			and check_block_id = 'k1' and event_seq > 0), '')`, pull.issue, bootReadsRepo, pull.head).Scan(&state); err != nil {
+		var got publishedCheck
+		err := s.database.Pool.QueryRow(ctx, `select state, ci_case, event_seq from check_states
+			where issue_key = $1 and repo = $2 and head_sha = $3 and check_block_id = 'k1' and event_seq > 0`,
+			pull.issue, bootReadsRepo, pull.head).Scan(&got.state, &got.ciCase, &got.seq)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			t.Fatalf("read the published check state: %v", err)
 		}
-		return state
+		return got
 	}
-	awaitState := func(t *testing.T, want string) {
+	awaitState := func(t *testing.T, want string) publishedCheck {
 		t.Helper()
-		if !testwait.Holds(5*time.Second, testwait.Poll, func() bool { return readState(t) == want }) {
-			t.Fatalf("published check state = %q, want %q", readState(t), want)
+		var got publishedCheck
+		if !testwait.Holds(5*time.Second, testwait.Poll, func() bool {
+			got = readState(t)
+			return got.state == want
+		}) {
+			t.Fatalf("published check state = %q (CI case %q, event %d), want %q", got.state, got.ciCase, got.seq, want)
 		}
+		t.Logf("published check state %q (CI case %q, event %d) %s after the legacy record was written, which expires after %s",
+			got.state, got.ciCase, got.seq, time.Since(written).Round(time.Millisecond), ttl)
+		return got
 	}
 	awaitExpiry := func(t *testing.T) {
 		t.Helper()
@@ -254,7 +269,7 @@ func TestKeylessLoginSettlesCurrentHeadsWhenTheirLegacyCIExpires(t *testing.T) {
 	}
 
 	t.Run("before serve", func(t *testing.T) {
-		record(t)
+		record(t, "success")
 		process.call(t, http.MethodPost, "/api/v1/issues/"+pull.issue+"/artifacts",
 			encodedBody(t, map[string]string{"name": "verification.md", "content": bootReadsVerification}), http.StatusCreated)
 		awaitState(t, "yes")
@@ -271,26 +286,49 @@ func TestKeylessLoginSettlesCurrentHeadsWhenTheirLegacyCIExpires(t *testing.T) {
 	if _, err := s.database.Pool.Exec(ctx, `update ci_lane_controls set backfill_completed_at = clock_timestamp() where generation = 1`); err != nil {
 		t.Fatalf("record the completed full backfill fixture: %v", err)
 	}
-	record(t)
+	record(t, "success")
 	if err := cievents.SetServing(ctx, s.database.Pool, 1, true); err != nil {
 		t.Fatalf("enable event serving: %v", err)
 	}
-	t.Run("event serving", func(t *testing.T) {
+	if !t.Run("event serving", func(t *testing.T) {
 		awaitState(t, "no")
 		awaitExpiry(t)
-		if got := readState(t); got != "no" {
-			t.Fatalf("published check state after the legacy record expired = %q, want the event-derived failure", got)
+		before := readState(t)
+		if before.state != "no" || before.ciCase != "failure" {
+			t.Fatalf("published check after legacy expiry = %+v, want the event-derived failure", before)
 		}
-	})
-
-	record(t)
-	if err := cievents.SetServing(ctx, s.database.Pool, 0, false); err != nil {
-		t.Fatalf("roll back to legacy serving: %v", err)
+		publishedAt := time.Now()
+		later := s.base.Add(2 * time.Minute)
+		l.awaitApplied(l.publishWhole([]map[string]any{bootReadsRunObject(pull.head, bootReadsRunR2, bootReadsSuiteU, bootReadsWorkflowU,
+			bootReadsNameR2, s.base, later, "success")},
+			bootReadsSuiteObject(pull.head, pull.number, bootReadsSuiteU, 1, "success", s.base, later),
+			bootReadsWorkflowRunObject(pull.head, bootReadsWorkflowU, bootReadsSuiteU, 1, "success", s.base, later)))
+		after := awaitState(t, "unknown")
+		if after.ciCase != "read_failed" {
+			t.Fatalf("published CI case after the conflicting completion = %q, want read_failed", after.ciCase)
+		}
+		if after.seq <= before.seq {
+			t.Fatalf("published event after the conflicting completion = %d, want newer than %d", after.seq, before.seq)
+		}
+		t.Logf("settled the conflicting completion %s after publishing it", time.Since(publishedAt).Round(time.Millisecond))
+	}) {
+		return
 	}
 	t.Run("after rollback", func(t *testing.T) {
-		awaitState(t, "yes")
+		before := readState(t)
+		record(t, "failure")
+		if err := cievents.SetServing(ctx, s.database.Pool, 0, false); err != nil {
+			t.Fatalf("roll back to legacy serving: %v", err)
+		}
+		failed := awaitState(t, "no")
+		if failed.seq <= before.seq {
+			t.Fatalf("published event after rollback = %d, want newer than %d", failed.seq, before.seq)
+		}
 		awaitExpiry(t)
-		awaitState(t, "unknown")
+		expired := awaitState(t, "unknown")
+		if expired.seq <= failed.seq {
+			t.Fatalf("published event after legacy expiry on rollback = %d, want newer than %d", expired.seq, failed.seq)
+		}
 	})
 
 	var reconciled int
@@ -299,7 +337,7 @@ func TestKeylessLoginSettlesCurrentHeadsWhenTheirLegacyCIExpires(t *testing.T) {
 	}
 }
 
-func recordLegacyActionsRun(ctx context.Context, legacy *cistore.Store, number, head string, started time.Time) error {
+func recordLegacyActionsRun(ctx context.Context, legacy *cistore.Store, number, head, conclusion string, started time.Time) error {
 	suite := strconv.FormatInt(bootReadsSuiteU, 10)
 	observed := time.Now().UTC().Format(time.RFC3339Nano)
 	if err := legacy.RecordSuiteEvent(ctx, contracts.SuiteEventObservation{
@@ -311,13 +349,13 @@ func recordLegacyActionsRun(ctx context.Context, legacy *cistore.Store, number, 
 	}
 	if err := legacy.Record(ctx, contracts.CIObservation{
 		Owner: bootReadsOwner, Repo: bootReadsName, Number: number, SHA: head, AppID: contracts.GithubActionsAppID,
-		CheckName: bootReadsNameR2, CheckRunID: uint64(bootReadsRunR2), SuiteID: suite, Status: "completed", Conclusion: "success",
+		CheckName: bootReadsNameR2, CheckRunID: uint64(bootReadsRunR2), SuiteID: suite, Status: "completed", Conclusion: conclusion,
 		ObservedAt: observed, StartedAt: started.Format(time.RFC3339), CompletedAt: started.Add(time.Minute).Format(time.RFC3339), RunAttempt: 1,
 	}); err != nil {
 		return err
 	}
 	return legacy.Record(ctx, contracts.CIObservation{
 		Owner: bootReadsOwner, Repo: bootReadsName, Number: number, SHA: head, AppID: contracts.GithubActionsAppID,
-		SuiteID: suite, Status: "completed", Conclusion: "success", ObservedAt: observed, SuiteLatestRuns: 1,
+		SuiteID: suite, Status: "completed", Conclusion: conclusion, ObservedAt: observed, SuiteLatestRuns: 1,
 	})
 }
