@@ -228,7 +228,11 @@ spec:
               gcloud storage cp "$INPUT/config.json#$CONFIG_GENERATION" /scratch/run.json
               echo "$CONFIG_SHA256  /scratch/run.json" | sha256sum --check
               go build -o /scratch/bin/daemon-go-job-auth /scratch/tools/daemon-go-job-auth.go
-              PATH="/scratch/bin:$PATH" bash /scratch/tools/daemon-go-job-run.sh /scratch/run.json /scratch/out "$OUTPUT"
+              PATH="/scratch/bin:$PATH" bash /scratch/tools/daemon-go-job-run.sh /scratch/run.json /scratch/out "$OUTPUT" &
+              runner=$!
+              trap 'kill -TERM "$runner" 2>/dev/null || true' TERM INT HUP
+              while kill -0 "$runner" 2>/dev/null; do wait "$runner" || true; done
+              wait "$runner"
           resources:
             requests:
               cpu: ${CPU}

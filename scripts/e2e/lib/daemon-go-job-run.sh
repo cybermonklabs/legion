@@ -62,22 +62,31 @@ daemon_go_results() {
   ' "$log"
 }
 
-daemon_go_batch_events() {
-  python3 -c '
-import json, os, select, sys, time
+daemon_go_batch_program='
+import json, os, select, signal, sys, time
 
-limit, window = int(sys.argv[1]), float(sys.argv[2])
+line_max = 16383
+limit, window = min(int(sys.argv[1]), line_max + 1), float(sys.argv[2])
 source, out = sys.stdin.fileno(), sys.stdout.buffer
-batch, size, opened, pending = [], 2, None, b""
+batch, size, opened, pending, stopping = [], 2, None, b"", False
+wake, woken = os.pipe()
+os.set_blocking(wake, False)
+os.set_blocking(woken, False)
+signal.set_wakeup_fd(woken)
+for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+    signal.signal(number, lambda *_: None)
+
+def write(data):
+    out.write(data)
+    out.flush()
 
 def flush():
     global batch, size, opened
     if batch:
-        out.write(b"[" + b",".join(batch) + b"]\n")
-        out.flush()
+        write(b"[" + b",".join(batch) + b"]\n")
     batch, size, opened = [], 2, None
 
-def add(raw):
+def add(raw, newline=b"\n"):
     global size, opened
     text = raw.decode("utf-8", "replace")
     try:
@@ -85,6 +94,10 @@ def add(raw):
     except ValueError:
         event = False
     item = text.encode() if event else json.dumps(text).encode()
+    if len(item) + 2 > line_max:
+        flush()
+        write(raw + newline)
+        return
     if batch and size + len(item) + 1 > limit:
         flush()
     batch.append(item)
@@ -94,33 +107,69 @@ def add(raw):
 
 while True:
     wait = None if opened is None else max(0.0, opened + window - time.monotonic())
-    if not select.select([source], [], [], wait)[0]:
+    ready = select.select([source, wake], [], [], wait)[0]
+    if wake in ready:
+        try:
+            os.read(wake, 512)
+        except BlockingIOError:
+            pass
+        stopping = True
         flush()
-        continue
-    chunk = os.read(source, 1 << 16)
-    if not chunk:
-        break
-    *lines, pending = (pending + chunk).split(b"\n")
-    for line in lines:
-        add(line)
-    if opened is not None and time.monotonic() - opened >= window:
+    if source in ready:
+        chunk = os.read(source, 1 << 16)
+        if not chunk:
+            break
+        *lines, pending = (pending + chunk).split(b"\n")
+        for line in lines:
+            add(line)
+        if stopping or (opened is not None and time.monotonic() - opened >= window):
+            flush()
+    elif not ready:
         flush()
 if pending:
-    add(pending)
+    add(pending, b"")
 flush()
-' "${1:-15000}" "${2:-1}"
+'
+
+daemon_go_batch_events() {
+  python3 -c "$daemon_go_batch_program" "${1:-15000}" "${2:-1}"
+}
+
+# daemon_go_wait PID waits for PID to end, through any trap that interrupts the wait, and returns its status.
+daemon_go_wait() {
+  while kill -0 "$1" 2>/dev/null; do wait "$1" 2>/dev/null || true; done
+  wait "$1"
 }
 
 daemon_go_run_tests() {
-  local log=$1 err=$2
+  local log=$1 err=$2 fifos traps tee_status=0 batch_status=0
   shift 2
-  set +e
-  "$@" 2>>"$err" | tee -a -p "$log" | daemon_go_batch_events
-  local -a statuses=("${PIPESTATUS[@]}")
-  set -e
-  [ "${statuses[1]}" -eq 0 ] || { echo "step could not write its log: $log" >&2; return 3; }
-  [ "${statuses[2]}" -eq 0 ] || echo "the step's batched stdout stopped (exit ${statuses[2]}): Cloud Logging lacks the rest of its events, which $log keeps" >&2
-  status=${statuses[0]}
+  fifos=$(mktemp -d) && mkfifo "$fifos/events" "$fifos/batches" || { echo "step could not make its pipes in ${TMPDIR:-/tmp}" >&2; return 3; }
+  traps=$(trap -p TERM INT HUP)
+  daemon_go_producer='' daemon_go_stopped=''
+  trap 'daemon_go_stopped=TERM; [ -z "$daemon_go_producer" ] || kill -TERM "$daemon_go_producer" 2>/dev/null || true' TERM
+  trap 'daemon_go_stopped=INT; [ -z "$daemon_go_producer" ] || kill -TERM "$daemon_go_producer" 2>/dev/null || true' INT
+  trap 'daemon_go_stopped=HUP; [ -z "$daemon_go_producer" ] || kill -TERM "$daemon_go_producer" 2>/dev/null || true' HUP
+  python3 -c "$daemon_go_batch_program" 15000 1 <"$fifos/batches" &
+  local batcher=$!
+  tee -a -p "$log" <"$fifos/events" >"$fifos/batches" &
+  local teer=$!
+  "$@" >"$fifos/events" 2>>"$err" <&0 &
+  daemon_go_producer=$!
+  [ -z "$daemon_go_stopped" ] || kill -TERM "$daemon_go_producer" 2>/dev/null || true
+  status=0
+  daemon_go_wait "$daemon_go_producer" || status=$?
+  daemon_go_wait "$teer" || tee_status=$?
+  daemon_go_wait "$batcher" || batch_status=$?
+  daemon_go_producer=''
+  rm -rf "$fifos"
+  trap - TERM INT HUP
+  eval "$traps"
+  if [ -n "$daemon_go_stopped" ]; then
+    kill -s "$daemon_go_stopped" "$BASHPID"
+  fi
+  [ "$tee_status" -eq 0 ] || { echo "step could not write its log: $log" >&2; return 3; }
+  [ "$batch_status" -eq 0 ] || echo "the step's batched stdout stopped (exit $batch_status): Cloud Logging lacks the rest of its events, which $log keeps" >&2
 }
 
 daemon_go_shared_executable() {
