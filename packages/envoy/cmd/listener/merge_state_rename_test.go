@@ -90,6 +90,11 @@ func formerNameNotice(t *testing.T, current string) {
 		t.Fatal(err)
 	}
 	reader.Pass(t.Context())
+	// That pass resolved the topic and owes the canonical record a read; the next scan grants it.
+	if err := listener.Scan(); err != nil {
+		t.Fatal(err)
+	}
+	reader.Pass(t.Context())
 	now = now.Add(mergestate.ConfirmWait)
 	reader.Pass(t.Context())
 	if err := listener.PublishPending(t.Context()); err != nil {

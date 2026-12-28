@@ -13,6 +13,18 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
+// recordMessages counts the messages the bucket's stream keeps for record keys: every subject but
+// the listeners' heartbeat, which each scan writes.
+func recordMessages(info *nats.StreamInfo) uint64 {
+	var n uint64
+	for subject, count := range info.State.Subjects {
+		if subject != "$KV."+bus.MergeStateBucket+"."+HeartbeatKey {
+			n += count
+		}
+	}
+	return n
+}
+
 type mergeConnection struct {
 	conn *nats.Conn
 	js   nats.JetStreamContext
@@ -133,7 +145,7 @@ func TestReviewRetirementCompactsClosedStateWithoutDeletingAnObservedReopen(t *t
 			if err := listener.Scan(); err != nil {
 				t.Fatal(err)
 			}
-			info, err := js.StreamInfo("KV_" + bus.MergeStateBucket)
+			info, err := js.StreamInfo("KV_"+bus.MergeStateBucket, &nats.StreamInfoRequest{SubjectsFilter: ">"})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -146,8 +158,8 @@ func TestReviewRetirementCompactsClosedStateWithoutDeletingAnObservedReopen(t *t
 				if err != nil || !r.Owed || r.ClosedAt != 0 {
 					t.Fatalf("observed reopen lost its generation: %+v err=%v", r, err)
 				}
-			} else if info.State.Msgs != 1 {
-				t.Fatalf("closed identity needs one compact retained message, got %d (%d bytes)", info.State.Msgs, info.State.Bytes)
+			} else if n := recordMessages(info); n != 1 {
+				t.Fatalf("closed identity needs one compact retained message, got %d (subjects %v)", n, info.State.Subjects)
 			}
 		})
 	}
