@@ -527,6 +527,7 @@ func TestAFileThatADefinitionNamesIsTheOneThatItsPackageExports(t *testing.T) {
 		"after exports_files is given":        {"//x:y", map[string]string{"x/BUILD.bazel": "exports_files = alias\n" + exports, y: ""}, "line 1" + meaning},
 		"beside its name in another target":   {"//x:y", map[string]string{"x/BUILD.bazel": exports + "\nw = [exports_files]", y: ""}, "line 2" + meaning},
 		"in a call that goes on":              {"//x:y", map[string]string{"x/BUILD.bazel": `exports_files(["y"]) if X else alias(name = "y", actual = "//z:y")`, y: ""}, "line 1" + meaning},
+		"after a prelude":                     {"//x:y", map[string]string{"x/BUILD.bazel": exports, y: "", "tools/build_rules/prelude_bazel": `load("//z:e.bzl", "exports_files")`}, "Bazel puts tools/build_rules/prelude_bazel before every BUILD file"},
 		"by a BUILD that Bazel does not read": {"//x:y", map[string]string{"x/BUILD.bazel": "\n", "x/BUILD": exports, y: ""}, gives},
 		"made by a rule":                      {"//x:y", map[string]string{"x/BUILD.bazel": `genrule(name = "g", outs = ["y"], cmd = "")`}, none},
 		"of a directory BUILD":                {"//x:y", map[string]string{"x/BUILD/z": exports, y: ""}, none},

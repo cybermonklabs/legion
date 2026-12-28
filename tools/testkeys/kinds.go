@@ -180,15 +180,22 @@ func whole(root string, m *module, file string) (text string, err error) {
 	return text, err
 }
 
+// prelude is the file that Bazel reads before each BUILD file of this repository, where there is one.
+const prelude = "tools/build_rules/prelude_bazel"
+
 // exported gives the file of a label of this repository in a definition of the file from, or why the label could
 // stand for another file than the one at its place. A program of programs is no file. A file that the BUILD file
 // of its package gives to exports_files by its name, in a list of strings, is the label's: Bazel then lets no
 // other target of the package have that name, so no alias, rule or file that a rule makes can take it. A BUILD
 // file can give the name exports_files another function, by a load or by =, or put the call in an expression
-// that does something else, so a BUILD file that names exports_files in any other way leaves no file.
+// that does something else, so a BUILD file that names exports_files in any other way leaves no file. So does
+// a prelude, which Bazel puts before every BUILD file, and whose loads the BUILD file does not show.
 func exported(root, from, label string) (file, why string) {
 	if slices.Contains(programs, label) {
 		return "", ""
+	}
+	if isFile(filepath.Join(root, filepath.FromSlash(prelude))) {
+		return "", fmt.Sprintf("Bazel puts %s before every BUILD file, and it can give exports_files another meaning", prelude)
 	}
 	pkg, name, found := strings.Cut(strings.TrimPrefix(label, "//"), ":")
 	if strings.HasPrefix(label, ":") {
