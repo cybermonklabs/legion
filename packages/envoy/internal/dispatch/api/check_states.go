@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/cicase"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/checkapply"
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
@@ -478,12 +479,13 @@ func holdsCheckStatesToPublish(ctx context.Context, q queryer, issue string) (bo
 	return held, nil
 }
 
-func checkStatesSerial(ctx context.Context, q queryer, issue string) (int64, error) {
-	var serial int64
-	if err := q.QueryRow(ctx, `select coalesce((select serial from check_state_serials where issue_key = $1), 0)`, issue).Scan(&serial); err != nil {
-		return 0, fmt.Errorf("read the check states serial of %s: %w", issue, err)
+func checkStatesSerial(ctx context.Context, q queryer, issue string) (serial int64, mayHide bool, err error) {
+	if err := q.QueryRow(ctx, `
+		select coalesce((select serial from check_state_serials where issue_key = $1), 0), `+store.MayHideSQL+`
+	`, issue).Scan(&serial, &mayHide); err != nil {
+		return 0, false, fmt.Errorf("read the check states serial of %s: %w", issue, err)
 	}
-	return serial, nil
+	return serial, mayHide, nil
 }
 
 type headStates struct {
@@ -497,6 +499,7 @@ type checkStateAt struct {
 	check, state, reason, ciCase string
 	version                      int
 	roles, results               []string
+	sources                      []contracts.DispatchCheckResultSource
 	failedCIRunIDs               []int64
 }
 
@@ -678,6 +681,7 @@ func stateAtSubject(check displaymodel.CheckBlock, subject checkStateSubject, re
 	at := checkStateAt{
 		check: check.BlockID, version: check.Version, state: state.Answer, reason: state.Reason,
 		roles: nonNilStrings(state.Roles), results: nonNilStrings(state.Results),
+		sources: resultSources(own, state.Results),
 	}
 	if ci != nil {
 		at.ciCase = ci.Case
@@ -690,6 +694,22 @@ func stateAtSubject(check displaymodel.CheckBlock, subject checkStateSubject, re
 		}
 	}
 	return at
+}
+
+func resultSources(check displaymodel.CheckBlock, deciding []string) []contracts.DispatchCheckResultSource {
+	home, _ := contracts.IssueProject(check.IssueKey)
+	sources := make([]contracts.DispatchCheckResultSource, len(deciding))
+	for at, id := range deciding {
+		if strings.HasPrefix(id, ciResultIDPrefix) {
+			sources[at] = contracts.DispatchCheckResultSource{Project: home, Role: ciResultRole}
+			continue
+		}
+		if index := slices.IndexFunc(check.Results, func(result displaymodel.CheckResult) bool { return result.ID == id }); index >= 0 {
+			project, _ := contracts.IssueProject(check.Results[index].IssueKey)
+			sources[at] = contracts.DispatchCheckResultSource{Project: project, Role: check.Results[index].Role}
+		}
+	}
+	return sources
 }
 
 func placedDerived(result displaymodel.CheckResult) displaymodel.CheckResult {
@@ -1008,7 +1028,7 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 	if err != nil {
 		return nil, err
 	}
-	serial, err := checkStatesSerial(ctx, tx, issue)
+	serial, mayHide, err := checkStatesSerial(ctx, tx, issue)
 	if err != nil {
 		return nil, err
 	}
@@ -1047,10 +1067,14 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 				(!held || row.state == model.PassStandsNo && row.reason == model.PassSubjectReasonNoResult)
 			addedYes := setHeld && !held && state.state == model.PassStandsYes
 			check, version, answer := state.check, state.version, state.state
+			var sources []contracts.DispatchCheckResultSource
+			if mayHide {
+				sources = state.sources
+			}
 			seq, err := appendState(model.CheckStateChangedEventPayload{
 				Issue: issue, CheckArtifactID: artifact, Repo: head.repo, Head: head.head,
 				PullRequests: head.pullRequests, Checks: head.checks, Check: &check, CheckVersion: &version,
-				State: &answer, Reason: state.reason, Roles: state.roles, Results: state.results, CICase: state.ciCase,
+				State: &answer, Reason: state.reason, Roles: state.roles, Results: state.results, ResultSources: sources, CICase: state.ciCase,
 				FailedCIRunIDs: state.failedCIRunIDs,
 				Quiet:          !madeReady && (backlog || nothingYet || addedYes),
 			})
