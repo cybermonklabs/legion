@@ -1,0 +1,337 @@
+diff --git a/packages/claude-envoy/src/codex/codex-approvals.ts b/packages/claude-envoy/src/codex/codex-approvals.ts
+index b59585af24fa83feab3efcf766137fa715157545..f8dcde656c1838ce5a2d5c1006cc1eb13cd8265f 100644
+--- a/packages/claude-envoy/src/codex/codex-approvals.ts
++++ b/packages/claude-envoy/src/codex/codex-approvals.ts
+@@ -156,7 +156,7 @@ export function followCodexApprovals(
+     if (record !== undefined) consume(record)
+   }, { name: "Codex approval", warn })
+ 
+-  const submit = async (instruction: object): Promise<number> => {
++  const submit = async (instruction: object): Promise<Response> => {
+     const nonce = randomBytes(12).toString("hex")
+     let consumed = false
+     const responder = Bun.serve({
+@@ -183,7 +183,7 @@ export function followCodexApprovals(
+         signal: AbortSignal.any([signal, AbortSignal.timeout(AGENT_STREAM_INTERRUPT_ANSWER_MS)]),
+         body: JSON.stringify({ thread: sessionId, pid: process.pid, nonce }),
+       })
+-      return response.status
++      return response
+     } finally {
+       await responder.stop(true)
+     }
+@@ -212,7 +212,14 @@ export function followCodexApprovals(
+         if (request.turnId !== turn) return { v, outcome: "nothing_to_stop" }
+         if (signal.aborted || relay.transcript() !== transcript)
+           return { v, outcome: "cannot_stop", reason: "The Codex session changed. Check the terminal." }
+-        const status = await submit(request)
++        const response = await submit(request)
++        const { status } = response
++        if (status === 503 && response.headers.get("X-Codex-Turn") === "interrupted") {
++          return {
++            v, outcome: "cannot_stop",
++            reason: "Codex interrupted the turn. A command may still be running. Check the terminal.",
++          }
++        }
+         if (status === 204) return { v, outcome: "stopped", withdrawn: [] }
+         if (status === 409) {
+           if (request.turnId !== turn) return { v, outcome: "nothing_to_stop" }
+@@ -221,7 +228,7 @@ export function followCodexApprovals(
+       } catch (error) {
+         if (!signal.aborted) warn(`Codex did not confirm Stop: ${messageFor(error)}`)
+       }
+-      return { v, outcome: "cannot_stop", reason: "Codex did not confirm the turn ended." }
++      return { v, outcome: "cannot_stop", reason: "Codex did not confirm Stop. A command may still be running. Check the terminal." }
+     },
+     async decide(decision: AgentStreamApprovalDecision): Promise<AgentStreamApprovalAck> {
+       const request = current.get(decision.requestId)?.approval
+@@ -231,7 +238,7 @@ export function followCodexApprovals(
+         await relay.requireActive()
+         if (signal.aborted || relay.transcript() !== transcript) return "unavailable"
+         if (current.get(request.id)?.approval !== request) return "refused"
+-        const status = await submit({ ...decision, v: AGENT_STREAM_PROTOCOL, type: "tool-approval" })
++        const { status } = await submit({ ...decision, v: AGENT_STREAM_PROTOCOL, type: "tool-approval" })
+         if (status === 204) return "submitted"
+         return status === 409 ? "refused" : "unavailable"
+       } catch (error) {
+diff --git a/packages/envoy-client/src/dispatch-commands/codex-relay.ts b/packages/envoy-client/src/dispatch-commands/codex-relay.ts
+index 2d01ecd4f9e4042704fec77b3e7654478d39a0ab..ae5b596290d13fe83cf3a411d956ee05e0e1dea1 100644
+--- a/packages/envoy-client/src/dispatch-commands/codex-relay.ts
++++ b/packages/envoy-client/src/dispatch-commands/codex-relay.ts
+@@ -1,6 +1,9 @@
+-import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
+-import { appendFileSync, mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
++import {
++  appendFileSync, closeSync, constants, fstatSync, mkdirSync, openSync, readSync, readdirSync,
++  renameSync, rmSync, writeFileSync,
++} from "node:fs";
+ import { basename, dirname, isAbsolute, join, resolve } from "node:path";
++import { setTimeout as delay } from "node:timers/promises";
+ import {
+   AGENT_STREAM_INTERRUPT_ANSWER_MS,
+   parseAgentStreamApprovalDecision,
+@@ -82,7 +85,7 @@ function rolloutTail(path: string | undefined): RolloutTail | undefined {
+     try {
+       const stat = fstatSync(fd);
+       if (!stat.isFile()) return;
+-      const data = Buffer.alloc(Math.min(stat.size, 1024 * 1024));
++      const data = Buffer.alloc(Math.min(stat.size, 4 * 1024 * 1024));
+       const offset = stat.size - data.length;
+       if (readSync(fd, data, 0, data.length, offset) !== data.length || data.at(-1) !== 10) return;
+       return { device: stat.dev, inode: stat.ino, size: stat.size, data };
+@@ -94,16 +97,16 @@ function rolloutTail(path: string | undefined): RolloutTail | undefined {
+   }
+ }
+ 
+-// An exec_command can return a background terminal while its item stays in progress.
+-// The interrupted turn also writes outputs for aborted calls. Only outputs already on
+-// disk before the interrupt prove that a command was handed back to the model.
++// Only the latest call on a live terminal determines whether the model was waiting.
++// Read backwards to bind repeated call IDs and ignore the completion order of parallel starts.
+ function returnedCommands(
+   before: RolloutTail | undefined,
+   after: RolloutTail | undefined,
+   threadId: string,
+   turn: CodexObject,
+   interruptAt: number,
+-  commands: ReadonlyMap<string, string>
++  commands: ReadonlyMap<string, string>,
++  active: ReadonlySet<string>
+ ): Set<string> | undefined {
+   if (!before || !after || before.device !== after.device || before.inode !== after.inode ||
+       after.size <= before.size || typeof turn.durationMs !== "number") return;
+@@ -111,8 +114,14 @@ function returnedCommands(
+   const boundary = after.data.length - added;
+   if (boundary <= 0 || !after.data.subarray(0, boundary).equals(before.data.subarray(-boundary))) return;
+   const returned = new Set<string>();
+-  const calls = [...commands];
+-  const results = new Map<string, boolean>();
++  const classified = new Set<string>();
++  const calls = new Map<string, string[]>();
++  for (const [process, item] of commands) {
++    const group = calls.get(item) ?? [];
++    group.push(process);
++    calls.set(item, group);
++  }
++  const results = new Map<string, { prior: boolean; output: unknown }>();
+   let ended = false;
+   let session = false;
+   const decoder = new TextDecoder("utf-8", { fatal: true });
+@@ -128,7 +137,7 @@ function returnedCommands(
+     if (!row || !payload) return;
+     if (row.type === "event_msg") {
+       if (payload.type === "task_started") {
+-        if (prior && payload.turn_id === turn.id && ended && session && !calls.length) return returned;
++        if (prior && payload.turn_id === turn.id && ended && session && !calls.size) return returned;
+         return;
+       }
+       if (payload.type === "task_complete") return;
+@@ -149,13 +158,40 @@ function returnedCommands(
+     if (payload.type === "function_call_output") {
+       if (results.has(id) || typeof meta.create_time !== "number") return;
+       const at = meta.create_time * 1000;
+-      if (!Number.isFinite(at) || at === interruptAt || prior !== (at < interruptAt)) return;
+-      results.set(id, prior);
+-    } else if (payload.type === "function_call" && payload.name === "exec_command") {
+-      const command = calls.pop();
+-      if (!prior || !command || command[1] !== id || !results.has(id)) return;
+-      if (results.get(id)) returned.add(command[0]);
++      if (!Number.isFinite(at) || (prior && at >= interruptAt + 1) || (!prior && at < interruptAt)) return;
++      results.set(id, { prior, output: payload.output });
++    } else if (payload.type === "function_call") {
++      const result = results.get(id);
+       results.delete(id);
++      if (payload.name !== "exec_command" && payload.name !== "write_stdin") continue;
++      if (!prior || !result) return;
++      let process: string;
++      if (payload.name === "exec_command") {
++        const group = calls.get(id);
++        const started = group?.pop();
++        if (!group || !started) return;
++        if (!group.length) calls.delete(id);
++        process = started;
++      } else {
++        // Codex 0.171 does not send terminalInteraction while an empty write_stdin waits.
++        if (typeof payload.arguments !== "string") return;
++        const target = codexObject(JSON.parse(payload.arguments))?.session_id;
++        if (typeof target !== "number" || !Number.isSafeInteger(target)) return;
++        process = String(target);
++        if (!commands.has(process)) return;
++      }
++      if (!active.has(process)) continue;
++      if (typeof result.output !== "string") return;
++      // Only a native running-session header exempts a live process. An abort can
++      // already be on disk if a terminal Escape won the race with the browser.
++      if (result.prior) {
++        const handle = /^Chunk ID: [0-9a-f]+\nWall time: [0-9.]+ seconds\nProcess running with session ID (\d+)\n/.exec(result.output)?.[1];
++        if (handle !== process) return;
++        if (!classified.has(process)) returned.add(process);
++      } else if (!/^(?:Wall time: [0-9.]+ seconds\n)?aborted by user(?: after [0-9.]+s)?$/.test(result.output)) {
++        return;
++      }
++      classified.add(process);
+     }
+   }
+ }
+@@ -166,7 +202,7 @@ interface LoadedThread {
+   readonly rollout: string | undefined;
+   readonly commands: Map<string, string>;
+   checking: { interrupt?: { turn: string; answer: Promise<number> } };
+-  stoppedTurn?: string;
++  pausedTurn?: string;
+   status: string;
+   attached: boolean;
+ }
+@@ -262,7 +298,6 @@ export async function codexRelay(options: CodexRelayOptions) {
+     interruptAt: number,
+     current: () => boolean
+   ): Promise<number> => {
+-    if (commands.size === 0) return 204;
+     const running = async (skip?: ReadonlySet<string>) => {
+       const remaining = new Set<string>();
+       const cursors = new Set<string>();
+@@ -274,10 +309,10 @@ export async function codexRelay(options: CodexRelayOptions) {
+         for (const row of page.data) {
+           const terminal = codexObject(row);
+           if (typeof terminal?.processId !== "string") throw new Error("Missing terminal ID");
+-          if (!commands.has(terminal.processId) || skip?.has(terminal.processId)) continue;
++          if (!commands.get(terminal.processId)) throw new Error("Unknown Codex terminal");
+           if (commands.get(terminal.processId) !== terminal.itemId)
+             throw new Error("Codex terminal changed owners");
+-          remaining.add(terminal.processId);
++          if (!skip?.has(terminal.processId)) remaining.add(terminal.processId);
+         }
+         if (page.nextCursor == null) break;
+         if (typeof page.nextCursor !== "string" || cursors.has(page.nextCursor))
+@@ -290,13 +325,24 @@ export async function codexRelay(options: CodexRelayOptions) {
+     const active = await running();
+     if (!current()) return 503;
+     if (!active.size) return 204;
+-    const returned = returnedCommands(before, rolloutTail(rollout), threadId, turn, interruptAt, commands);
++    if (!before) return 503;
++    let after = rolloutTail(rollout);
++    // A completed turn may reach the socket just before the writer appends its last line.
++    for (const ms of [20, 50, 100]) {
++      if (after && after.size !== before.size &&
++          after.data.includes('"turn_aborted"', Math.max(0, after.data.length - (after.size - before.size)))) break;
++      await delay(ms);
++      if (!current()) return 503;
++      await running();
++      after = rolloutTail(rollout);
++    }
++    const returned = returnedCommands(before, after, threadId, turn, interruptAt, commands, active);
+     if (!returned) return 503;
+     for (const processId of active) {
+-      if (returned.has(processId)) continue;
++      if (returned.has(processId) || !(await running()).has(processId)) continue;
+       if (!current()) return 503;
+       const result = await call("thread/backgroundTerminals/terminate", { threadId, processId });
+-      if (typeof result.terminated !== "boolean") return 503;
++      if (result.terminated !== true) return 503;
+     }
+     return (await running(returned)).size === 0 && current() ? 204 : 503;
+   };
+@@ -327,6 +373,7 @@ export async function codexRelay(options: CodexRelayOptions) {
+     if (flushing.has(id) || reloading.has(id) || refused.has(id) || stopped) return;
+     const thread = threads.get(id);
+     const entries = messages.get(id);
++    if (thread?.pausedTurn !== undefined && interrupts.has(id)) return;
+     if (thread?.admitted !== true || thread.status !== "idle" || !entries?.length) return;
+     const task = (async () => {
+       let entry = entries[0];
+@@ -370,8 +417,8 @@ export async function codexRelay(options: CodexRelayOptions) {
+         return;
+       }
+       // Codex pauses its queue on interrupt. Only a fresh Send after a
+-      // confirmed Stop can start its own submission from that paused queue.
+-      const canStart = () => entry.afterStop !== undefined && entry.afterStop === thread.stoppedTurn &&
++      // confirmed interruption can start its own submission from that paused queue.
++      const canStart = () => entry.afterStop !== undefined && entry.afterStop === thread.pausedTurn &&
+         threads.get(id) === thread && acceptsApprovals(id) && thread.status === "idle" &&
+         entries[0] === entry;
+       if (canStart()) {
+@@ -456,7 +503,8 @@ export async function codexRelay(options: CodexRelayOptions) {
+           item.status === "inProgress" && typeof item.id === "string" &&
+           typeof item.processId === "string" && typeof params?.turnId === "string" &&
+           params.turnId === approvals.activeTurn(id)) {
+-        thread.commands.set(item.processId, item.id);
++        // A repeated process handle cannot identify one lifetime of the command.
++        thread.commands.set(item.processId, thread.commands.has(item.processId) ? "" : item.id);
+       }
+       if (item?.type === "subAgentActivity" && item.kind === "started") {
+         reportThread({ id: item.agentThreadId }, thread.admitted && !refused.has(id), thread.cwd);
+@@ -468,7 +516,7 @@ export async function codexRelay(options: CodexRelayOptions) {
+       thread.status = "notLoaded";
+       thread.attached = false;
+     } else if (packet.method === "turn/started") {
+-      delete thread.stoppedTurn;
++      delete thread.pausedTurn;
+       const previous = interrupts.get(id);
+       const turnId = codexObject(params?.turn)?.id;
+       if (previous && previous.turn !== turnId) previous.finish(503);
+@@ -477,6 +525,9 @@ export async function codexRelay(options: CodexRelayOptions) {
+     } else if (packet.method === "turn/completed") {
+       const turn = codexObject(params?.turn);
+       const stop = interrupts.get(id);
++      // An interrupted turn pauses the native queue even when a shell survives.
++      if (turn?.status === "interrupted" && typeof turn.id === "string" &&
++          turn.id === approvals.activeTurn(id)) thread.pausedTurn = turn.id;
+       if (stop && turn?.id === stop.turn && approvals.activeTurn(id) === stop.turn) {
+         if (turn.status !== "interrupted") stop.finish(409);
+         else {
+@@ -710,34 +761,39 @@ export async function codexRelay(options: CodexRelayOptions) {
+         if (control.type === "interrupt") {
+           const stop = parseAgentStreamInterrupt(control);
+           if (!stop) return new Response(null, { status: 409 });
++          const respond = (status: number) => new Response(null, {
++            status,
++            ...(status === 503 && thread.pausedTurn === stop.turnId && {
++              headers: { "X-Codex-Turn": "interrupted" },
++            }),
++          });
+           const pending = checking.interrupt ?? interrupts.get(id);
+           const active = approvals.activeTurn(id);
+           if (pending) {
+             if (active !== undefined && active !== pending.turn) return new Response(null, { status: 409 });
+-            return new Response(null, {
+-              status: pending.turn === stop.turnId ? await pending.answer : 409,
+-            });
++            return respond(pending.turn === stop.turnId ? await pending.answer : 409);
+           }
+           if (active !== stop.turnId) return new Response(null, { status: 409 });
+           if (checking !== thread.checking) return new Response(null, { status: 409 });
+           const answered = Promise.withResolvers<number>();
+           const finish = (status: number) => {
+             if (interrupts.get(id)?.finish !== finish) return;
+-            if (status === 204) thread.stoppedTurn = stop.turnId;
+             thread.checking = {};
+             interrupts.delete(id);
+             clearTimeout(timer);
+             answered.resolve(status);
++            if (thread.pausedTurn === stop.turnId) flush(id);
+           };
+-          const timer = setTimeout(() => finish(503), AGENT_STREAM_INTERRUPT_ANSWER_MS);
++          // The plugin's own timeout includes the two owner checks above and the return trip.
++          const timer = setTimeout(() => finish(503), AGENT_STREAM_INTERRUPT_ANSWER_MS - 500);
+           const before = thread.commands.size ? rolloutTail(thread.rollout) : undefined;
+-          const interruptAt = performance.timeOrigin + performance.now();
++          const interruptAt = Date.now();
+           checking.interrupt = { turn: stop.turnId, answer: answered.promise };
+           interrupts.set(id, { ...checking.interrupt, interruptAt, before, finish });
+           // The RPC result only acknowledges the request. Wait for Codex's
+           // interrupted completion on this connection before saying it stopped.
+           void call("turn/interrupt", { threadId: id, turnId: stop.turnId }).catch(() => finish(503));
+-          return new Response(null, { status: await answered.promise });
++          return respond(await answered.promise);
+         }
+         const decision = parseAgentStreamApprovalDecision(control, id);
+         if (decision === null || approvals.browser(id, decision) !== "submitted")
+@@ -782,7 +838,7 @@ export async function codexRelay(options: CodexRelayOptions) {
+       const entry: HeldMessage = {
+         text: body.text,
+         messageId: body.messageId,
+-        afterStop: thread.stoppedTurn,
++        afterStop: thread.pausedTurn,
+         finish: result.resolve,
+         reported: false,
+       };

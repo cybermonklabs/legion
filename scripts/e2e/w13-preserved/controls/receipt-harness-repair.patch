@@ -1,0 +1,125 @@
+diff --git a/packages/claude-envoy/tests/agent-stream-control.test.ts b/packages/claude-envoy/tests/agent-stream-control.test.ts
+index 6062d4bdf111556d24972a8a8e4f094cd8826771..d0ec80048fcb3862fa10dd1f23e93741839fdf5b 100644
+--- a/packages/claude-envoy/tests/agent-stream-control.test.ts
++++ b/packages/claude-envoy/tests/agent-stream-control.test.ts
+@@ -43,6 +43,7 @@ import {
+   conversationFrames,
+   historyRequest,
+   journalLine,
++  PANE_SENDER_NOT_RECORDED,
+   prompt,
+   type Running,
+   replayOf,
+@@ -50,6 +51,7 @@ import {
+   running,
+   SESSION,
+   settle,
++  taskNotificationText,
+   transcriptPath,
+   watchRequest,
+   watchThenWrite,
+@@ -96,31 +98,16 @@ function stopController(
+   return { calls, controller, report: (turn: BridgeTurn | undefined) => report?.(turn) }
+ }
+ 
+-function paneDeliveries(routing?: Parameters<typeof createChannelDelivery>[0]["routing"]) {
+-  const { notifier, pending, written } = heldNotifier()
+-  const paneCards = trackPaneCards(notifier, SESSION)
+-  const delivery = createChannelDelivery({
+-    identity: new SessionIdentity(SESSION, "/tmp"),
+-    notifier: paneCards,
+-    reply: async () => undefined,
+-    ...(routing === undefined ? {} : { routing }),
+-    stderr: () => {},
+-  })
+-  async function writeCard<T>(write: () => Promise<T>) {
+-    const index = written.length
+-    const accepted = write()
+-    await settle()
+-    await waitFor(async () => written.length > index, "the inbox to receive the card")
+-    const input = written[index]
+-    const ack = pending[index]
+-    if (input?.blocks === undefined || ack === undefined) {
+-      throw new Error("The inbox did not receive the card's blocks")
+-    }
+-    const { blocks } = input
+-    expect(blocks).toHaveLength(2)
+-    expect(blocks.map((block) => block["text"]).join("\n")).toBe(input.content)
+-    return { ack, accepted, blocks, text: input.content }
+-  }
++const bridgeDirectory = temporaryDirectories("claude-pane-bridge", {
++  root: socketRoot("agent-stream-control.test.ts's pane bridge", (root) =>
++    socketPathRefusal(join(root, "claude-pane-bridge-XXXXXX", "inbox.sock")),
++  ),
++})
++
++async function watchRestored(live: Running, route = SESSION): Promise<void> {
++  await live.control(route, watchRequest)
++  await replayOf(live, "_INBOX.watched", route)
++}
+ 
+ function paneDeliveries(routing?: Parameters<typeof paneInbox>[1]) {
+   return paneInbox(bridgeDirectory(), routing)
+diff --git a/packages/claude-envoy/tests/agent-stream-harness.ts b/packages/claude-envoy/tests/agent-stream-harness.ts
+index 86ac4d7191043a920808bf05c6d298815e7587a3..8543fa54abb28ca37ba715689531ad426bc55d22 100644
+--- a/packages/claude-envoy/tests/agent-stream-harness.ts
++++ b/packages/claude-envoy/tests/agent-stream-harness.ts
+@@ -232,6 +232,22 @@ export function prompt(uuid: string, text: string): Extract<ModEvent, { kind: "a
+   }
+ }
+ 
++export function taskNotificationText(
++  id: string,
++  outputFile: string,
++  summary: string | undefined,
++  after = "",
++): string {
++  return [
++    "<task-notification>",
++    `<task-id>${id}</task-id>`,
++    `<output-file>${outputFile}</output-file>`,
++    "<status>completed</status>",
++    ...(summary === undefined ? [] : [`<summary>${summary}</summary>`]),
++    `</task-notification>${after}`,
++  ].join("\n")
++}
++
+ export function transcriptPath(configDir: string, sessionId: string): string {
+   return join(configDir, "projects", "-sample", `${sessionId}.jsonl`)
+ }
+diff --git a/packages/contracts/src/dispatch-api-limits.ts b/packages/contracts/src/dispatch-api-limits.ts
+index c12283a795a86aa0808bc3e8f73b5aa5d30c6262..b9d2bba5524863b4087b7d2930b84e801189759e 100644
+--- a/packages/contracts/src/dispatch-api-limits.ts
++++ b/packages/contracts/src/dispatch-api-limits.ts
+@@ -74,8 +74,6 @@ export const HANDOFF_BODIES_MAX_IDS = 20;
+ 
+ export const HANDOFF_BODIES_MAX_BYTES = 1_048_576;
+ 
+-export const DELIVERY_ACCEPT_WINDOW_MS = 60 * 1000;
+-
+ export const DELIVERY_DUPLICATE_WINDOW_MS = 72 * 60 * 60 * 1000;
+ 
+ export const DELIVERY_DUPLICATE_WINDOW_HOURS = DELIVERY_DUPLICATE_WINDOW_MS / 3_600_000;
+diff --git a/packages/test-fixtures/package.json b/packages/test-fixtures/package.json
+index 36f14deb27b9a28e41dd6ab13d159faf48a455ac..23dd38f49c4d70c6f9067d384da22e6242117309 100644
+--- a/packages/test-fixtures/package.json
++++ b/packages/test-fixtures/package.json
+@@ -70,10 +70,18 @@
+       "types": "./src/mise-environment.ts",
+       "bun": "./src/mise-environment.ts"
+     },
++    "./module-copy": {
++      "types": "./src/module-copy.ts",
++      "bun": "./src/module-copy.ts"
++    },
+     "./names-whole": {
+       "types": "./src/names-whole.ts",
+       "bun": "./src/names-whole.ts"
+     },
++    "./no-pod-services": {
++      "types": "./src/no-pod-services.ts",
++      "bun": "./src/no-pod-services.ts"
++    },
+     "./package-build": {
+       "types": "./src/package-build.ts",
+       "bun": "./src/package-build.ts"
