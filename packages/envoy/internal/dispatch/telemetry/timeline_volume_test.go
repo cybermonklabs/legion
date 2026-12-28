@@ -170,6 +170,7 @@ func TestTheTimelineReadsOneIssueInUnderASecond(t *testing.T) {
 		timelineRowsBound   = 4 * timelineRowsGranule
 		timelineRowBytes    = 256
 	)
+	readsBegan := store.Query(t, telemetrytest.Admin, "SELECT toString(now64(6, 'UTC'))")
 	prunedTL1 := map[string]read{}
 	// The issue_timeline reads have a time bound: run them alone, before the other reads.
 	for _, issue := range []string{"TL-1", "TL-2", "TL-9000"} {
@@ -257,7 +258,27 @@ func TestTheTimelineReadsOneIssueInUnderASecond(t *testing.T) {
 	if pruned.bytes*10 >= raw.bytes {
 		t.Errorf("events.issue_pull_requests of TL-1 read %d bytes, the join over the raw deliveries %d: want under a tenth", pruned.bytes, raw.bytes)
 	}
+	logSlowestReaderRead(t, store, readsBegan)
 	t.Logf("checking reads and scan controls took %s", time.Since(readStarted))
+}
+
+// logSlowestReaderRead logs the slowest read by the reader logins (legion_dispatch and
+// legion_read) since began, a time of the server's clock: the margin under the reader's limit.
+func logSlowestReaderRead(t *testing.T, store *telemetrytest.Store, began string) {
+	t.Helper()
+	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "SYSTEM FLUSH LOGS"); err != nil {
+		t.Fatal(err)
+	}
+	slowest := store.Query(t, telemetrytest.Admin, "SELECT query_duration_ms, substring(query, 1, 110) FROM system.query_log "+
+		"WHERE type IN ('QueryFinish', 'ExceptionWhileProcessing') AND query_kind = 'Select' "+
+		"AND user IN ('"+telemetrytest.DispatchReader.User+"', '"+telemetrytest.Reader.User+"') "+
+		"AND event_time_microseconds >= toDateTime64('"+began+"', 6, 'UTC') ORDER BY query_duration_ms DESC LIMIT 1")
+	duration, query, found := strings.Cut(slowest, "\t")
+	if !found {
+		t.Logf("the slowest reader read took UNKNOWN ms (the reader's limit is 5,000 ms): the query log answered %q", slowest)
+		return
+	}
+	t.Logf("the slowest reader read took %s ms (the reader's limit is 5,000 ms): %s", duration, query)
 }
 
 // The volume fill is timelinefixture's, which the volume state's build tool also runs.
@@ -344,7 +365,7 @@ func timedReadErr(ctx context.Context, store *telemetrytest.Store, login telemet
 
 // concurrentReads bounds the reads startRead runs at once, so that no read waits behind every
 // other on a slow runner past the reader's own time limit.
-var concurrentReads = make(chan struct{}, 4)
+var concurrentReads = make(chan struct{}, 2)
 
 // startRead runs query as login on its own goroutine, at most cap(concurrentReads) at once: timed
 // by timedReadErr, else once with no answer. It gives a function that waits for the read and fails
