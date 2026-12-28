@@ -53,6 +53,8 @@ The render with the production values is committed beside the file as `delivery.
 | `envoy_session_consumer_restart` | `sum(increase(envoy_session_consumer_restarts_total{reason=~"lost\|repair"}[10m])) > ${count}` | `0s` | `count`: 5 | The rule fires when the 10-minute increase that `increase()` estimates, with its extrapolation, is above 5; 5 is more than twice the busiest window of a 7-day reading of the production listeners' own log lines for these two events in Cloud Logging, from 2026-12-03T15:00Z to 2026-12-10T15:00Z, which held 25 in all (5 `lost`, 20 `repair`), never more than 2 in one 10-minute window, and none in 986 of the 1,008 windows; the reading is a proxy of the counter's rate, not a bound on it, since the `lost` line marks the relay finding the consumer missing, while the count comes when a later registration makes the consumer again, so losses found in separate windows can count in one window, and the `repair` line and its count sit together; a 7-day reading of the new counter revises the value; the rule leaves `redeliver` out, since a relay's restart recreates its consumer whenever a message it delivered still awaits an acknowledgement, as a paused relay's rewind out of its probe does, which is routine for a session that stalls |
 | `envoy_probe_delivery_overdue` | `sum by (path) (increase(envoy_probe_overdue_messages_total[2m])) > ${messages}` | `0s` | `messages`: 0 | One probe message with no receipt 60 s after its send, by the probe's own clock, is a stop of delivery; the counter keeps a message whose receipt came at 62 s, which the gauge `envoy_probe_overdue_messages` would lower between two 10-second scrapes, and the probe serves it at 0 for each path from its start, so the first overdue message is an increase |
 | `envoy_probe_stopped` | `time() - max by (path) (max_over_time(envoy_probe_last_send_timestamp_seconds{path=~"direct\|role"}[10m])) > ${seconds} or absent_over_time(envoy_probe_last_send_timestamp_seconds{path=~"direct\|role"}[10m])` | `0s` | `seconds`: 120 | The 2 minutes in which the probe may send nothing; the 10-minute range keeps the samples from before a failed scrape, the absent clause fires for a probe whose process ended, and a probe whose sends the listener refuses has no accepted send, so it fires too |
+| `envoy_marks_copy_unhandled_hour` | `max(envoy_marks_mail_waits_seconds) > ${seconds} or absent_over_time(envoy_marks_mail_waits_seconds[10m])` | `0s` | `seconds`: 3600 | The owner of a suspended agent reads fan-out's answer within seconds and starts the agent, which handles its mail within minutes; an hour is an agent that does not start or an owner that does not run |
+| `envoy_marks_owner_incomplete` | `max by (owner) (envoy_marks_owner_incomplete) > ${incomplete}` | `10m` | `incomplete`: 0 | After a loss of the store of marks an owner writes its marks again in its first pass, within a minute; until it has, each of its sessions keeps its roles |
 
 The table gives each expression for reading; the rules file holds its exact text.
 
@@ -66,6 +68,10 @@ The probe's series take their `path` label from a fixed list, and a fixed list a
 Read with no selector, that series is a last send at the epoch, more than 120 s before any evaluation, and the rule would fire for `other` however well both real paths send.
 The selector in the absent clause keeps that zero-valued series from counting as a probe that is present.
 The other probe rule needs no selector: `other`'s overdue counter stays at 0, so its increase is never above 0.
+
+Fan-out serves each `envoy_marks_` series at 0 where no mark stands or no mail waits.
+So an absent `envoy_marks_mail_waits_seconds` is a fan-out that reports nothing, and the hour rule fires for that too.
+No rule fires on a mark's age alone, since a long suspend is normal.
 
 ## The rule tests
 
