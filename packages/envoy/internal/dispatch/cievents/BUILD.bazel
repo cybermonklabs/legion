@@ -71,6 +71,7 @@ go_test(
         "repair_lease_test.go",
         "repair_loss_test.go",
         "repair_needs_test.go",
+        "repair_outage_test.go",
         "repair_outbox_test.go",
         "repair_plan_test.go",
         "repair_quota_test.go",
