@@ -169,6 +169,7 @@ go_test(
         "per_session_copies_test.go",
         "person_actor_test.go",
         "plan_refusals_test.go",
+        "position_open_test.go",
         "position_test.go",
         "previous_consumers_test.go",
         "priority_decode_test.go",

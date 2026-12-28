@@ -340,7 +340,7 @@ func TestAHeldReleaseWhoseCommitOutcomeIsUnknownReleasesOnceTheStoreAnswers(t *t
 	seedFixtureRank(t, direct, "CAPTURE", nil, []string{"LEGION-HELD", "LEGION-NEXT"}, []string{"LEGION-HELD", "LEGION-NEXT"})
 
 	const id = "dispatch-position:CAPTURE:test-boot:1:1000:0:true"
-	idle := intake.DispatchConsumerPosition{AckFloorStream: 0, Idle: true}
+	idle := intake.DispatchConsumerPosition{AckFloorStream: 0, Idle: true, Hold: admission.Holds()}
 	fired := fault.Cut(faultMatch, testdb.CutAfterCommitRefusing)
 	_, err := intake.ApplyFact(context.Background(), faulted, "dispatch", id, idle, engine, admission)
 	testdb.Met(t, fired)
