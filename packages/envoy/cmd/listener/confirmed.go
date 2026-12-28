@@ -416,8 +416,7 @@ func (s *roleSend) unresolved(err error) {
 }
 
 func (s *roleSend) unreadAfterForward(err error) error {
-	unread := errors.Is(err, errStoredCopyUnread)
-	if unread && len(s.unsettled) > 0 || s.record.handedOver() && (unread || errors.Is(err, bus.ErrDuplicateWithoutSequence)) {
+	if errors.Is(err, errStoredCopyUnread) && (len(s.unsettled) > 0 || s.record.handedOver()) {
 		return mayBeOwnUnread{err}
 	}
 	return err
@@ -616,7 +615,6 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 			}
 			window := forwardWindow(ctx, d.client)
 			if window <= 0 {
-				send.reportOlderKept()
 				send.windowEnded()
 				return
 			}

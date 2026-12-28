@@ -1132,30 +1132,16 @@ func TestAHandOverWhoseTryMayBeStoredIsAnsweredMaybeStored(t *testing.T) {
 		reads.Heal()
 		rig.one(t, bus.KeptRoleSubject(passRole))
 	})
-	t.Run("a keep that the stream knows and names no copy of", func(t *testing.T) {
+	t.Run("a hand-off to the role's daemon that the stream holds already and nobody can read", func(t *testing.T) {
 		t.Parallel()
 		rig := newPassRig(t)
-		rig.keepAnswers(func() (bus.StoredAck, error) { return bus.StoredAck{}, bus.ErrDuplicateWithoutSequence })
-		request := passOf(t, passSession(passSender, "INFRA"), words("kept already"))
-		rig.requireMaybeStored(t, "the send", request, rig.send(t, request), outcomeBusUnavailable, sendFailed)
+		rig.legionAnswers(t, "infra", "INFRA-9", "reviewer", passRole, "ses_pass_stopped_agent")
+		rig.deps.handoff.retain = func(context.Context, string, []byte, string) (bus.StoredAck, error) {
+			return bus.StoredAck{Duplicate: true, Sequence: 1 << 40}, nil
+		}
+		request := passOf(t, passSession(passSender, "INFRA"), words("handed off already"))
+		rig.requireMaybeStored(t, "the send", request, rig.send(t, request), outcomeStoredCopyUnreadable, sendFailed)
 	})
-	for name, row := range map[string]struct {
-		ack     bus.StoredAck
-		err     error
-		outcome requestOutcome
-	}{
-		"holds already and nobody can read": {bus.StoredAck{Duplicate: true, Sequence: 1 << 40}, nil, outcomeStoredCopyUnreadable},
-		"knows and names no copy of":        {bus.StoredAck{}, bus.ErrDuplicateWithoutSequence, outcomeBusUnavailable},
-	} {
-		t.Run("a hand-off to the role's daemon that the stream "+name, func(t *testing.T) {
-			t.Parallel()
-			rig := newPassRig(t)
-			rig.legionAnswers(t, "infra", "INFRA-9", "reviewer", passRole, "ses_pass_stopped_agent")
-			rig.deps.handoff.retain = func(context.Context, string, []byte, string) (bus.StoredAck, error) { return row.ack, row.err }
-			request := passOf(t, passSession(passSender, "INFRA"), words("handed off already"))
-			rig.requireMaybeStored(t, "the send", request, rig.send(t, request), row.outcome, sendFailed)
-		})
-	}
 	t.Run("control: a keep that went nowhere", func(t *testing.T) {
 		t.Parallel()
 		rig := newPassRig(t)

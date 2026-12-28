@@ -638,11 +638,11 @@ past the server's max payload comes before the role-holder resolution, the sende
 publish, as the send route's does. Its role 404s
 (`unclaimed`, `holder_lapsed`) keep their bodies, and a role send gives one only when the listener
 kept nothing: the request sent `keep: false`; the role's token is one `roles.Valid` refuses, which
-no claim can ever name; or the keep itself failed, also a keep whose publish went out and was
-never acknowledged, which may have stored the copy. A keep the bus refuses for its size is no such
+no claim can ever name; or the keep itself failed in a way that proves that nothing is stored
+(`keepStoredNothing`), such as a refusal by the stream. A keep the bus refuses for its size is no such
 404 but the table's `413`. A role send whose message the
 listener kept answers `202` instead, both for a role nobody claims and for a claim whose holder
-is not live. Three failed keeps are no such 404. A keep the bus refuses before it sends anything,
+is not live. Four failed keeps are no such 404. A keep the bus refuses before it sends anything,
 because the deployed stream does not capture the role's kept lane
 `notifications.envoy.kept.role.<role>` (`bus.ErrSubjectNotDeployed`), as during a hub move's
 quiesce, as a read of its subjects made for the request confirms, is the send route's not-sent
@@ -656,13 +656,17 @@ whose error begins `envoy: the message bus did not answer`, recorded `bus_unavai
 publish reaches JetStream when the listener holds its NATS connection, or gets it back within the
 keep's 2 s, and the subjects the listener holds still capture the lane or the read cannot be made.
 Neither of those two keeps anything or raises a refusal exception, and neither costs the sender
-anything, a wake reported before the keep included (`roleSend.keepNotSent`,
+anything, a wake reported before the keep included (`roleSend.keepFailed`,
 `senderCharge.keepFailed`), unless an earlier forward of the same send failed with no refusal, which
 may have stored the message, so the send costs one (`sendToRole`). The third is a repeat of a message
 the lane already holds, whose copy or whose lane's cursor the listener could not read back. It is the
 `503` with `Retry-After: 1` that says no stored copy was read (`errStoredCopyUnread`), recorded
 `stored_copy_unreadable`. It raises no refusal exception, since the copy can still wait for the
-role's next holder, and its wake costs the sender one. A keep made while the listener has no NATS
+role's next holder, and its wake costs the sender one. The fourth went out and was never
+acknowledged, so it may have stored the copy. It is the `503` with `Retry-After: 1` and
+`code: "maybe_stored"`, recorded `bus_unavailable`, and raises no refusal exception. A keep of
+Dispatch's that the role service hands over gives that 404 only for a role that no claim can name,
+because Dispatch takes a `404` as final and tries again after any `503`. A keep made while the listener has no NATS
 connection for the whole of the keep's 2 s is none of these: its publish waits for a reconnect and
 sends nothing, whatever the stream captures, and it is a keep that failed, the 404 above with its
 refusal exception, whose wake costs the sender one. A role topic's send then runs on within its own
@@ -827,7 +831,8 @@ A kept role message records `accepted` because the listener answers 202.
 `role_no_source_session` names a publish or role-marked send that named no source session and was not kept.
 
 A send that the role service hands over gets a record too, with `credential` `role_pass`: its `outcome` is one of publish's, or `role_pass_busy` where the listener already serves as many of them as it takes at once.
-Where a refusal would hide a forward that may be stored, it is `503` with that forward's outcome, `bus_unavailable` or `earlier_attempt_in_process`.
+As on the publish route, a refusal that would hide a forward that may be stored is `503` with that forward's outcome, `bus_unavailable` or `earlier_attempt_in_process`.
+At a hand-over the same holds for a success answer that would hide another sender's copy.
 Where the stream holds the message and no copy of it can be read, its answer always has the code `maybe_stored`.
 
 Of the listener's routes, only send and publish get caller records. The record uses the canonical
