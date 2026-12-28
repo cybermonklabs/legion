@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"slices"
 	"testing"
@@ -406,5 +408,71 @@ func TestARetrysBodyCopyRepeatsTheBodyTheStreamHolds(t *testing.T) {
 				t.Errorf("the retry logged %d github body copy omitted lines, want %d:\n%s", len(lines), row.omissions, logged.String())
 			}
 		})
+	}
+}
+
+// shrunkHub is the listener's publisher over a hub whose limit fell below a body copy that carries
+// the body whole: the hub refuses that copy as too large and takes every other publish.
+type shrunkHub struct {
+	*ghrename.Publisher
+	refused int
+}
+
+func (p *shrunkHub) refuse(item contracts.Envelope) error {
+	if !contracts.IsGithubBodySubject(item.Topic) || item.GithubBody == "" {
+		return nil
+	}
+	p.refused++
+	return fmt.Errorf("publish: %w: the hub's limit fell below the body copy", bus.ErrTooLarge)
+}
+
+func (p *shrunkHub) PublishEachWithin(ctx context.Context, item contracts.Envelope, published func(topic string, duplicate, resent bool)) error {
+	if err := p.refuse(item); err != nil {
+		return err
+	}
+	return p.Publisher.PublishEachWithin(ctx, item, published)
+}
+
+func (p *shrunkHub) PublishHeldWithin(ctx context.Context, item contracts.Envelope, published func(topic string, duplicate, resent bool)) (contracts.Envelope, error) {
+	if err := p.refuse(item); err != nil {
+		return contracts.Envelope{}, err
+	}
+	return p.Publisher.PublishHeldWithin(ctx, item, published)
+}
+
+// A retry's body copy that no longer fits the hub, where the stream holds the delivery's envelope
+// with its body whole, is refused as too large (HTTP 422) and not stored as the omitted marker,
+// which would make the copy unlike the envelope it repeats. The control is the same retry under the
+// hub's own limit, which stores the copy.
+func TestARetrysBodyCopyThatNoLongerFitsIsRefused(t *testing.T) {
+	t.Parallel()
+	rig := newCILaneRig(t, nil)
+	budget := bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil)
+	body := githubFixtureBody(t, "recorded/pull_request-opened.json")
+	production := func() *ghrename.Publisher {
+		return ghrename.Publishing(rig.client, ghrename.Renames{}, logging.New("test"))
+	}
+	serve := func(publisher Publisher, delivery string) *httptest.ResponseRecorder {
+		return serveSigned(GitHubHandler("s", "@legion", "", publisher, &mockRecorder{}, budget, WithBodies(true)), "pull_request", delivery, body, "", "")
+	}
+	delivery := uuid.NewString()
+	if rec := serve(&refusingBodyCopy{Publisher: production()}, delivery); rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("the attempt whose body copy is refused: HTTP %d %q, want 503", rec.Code, rec.Body.String())
+	}
+	shrunk := &shrunkHub{Publisher: production()}
+	if rec := serve(shrunk, delivery); rec.Code != http.StatusUnprocessableEntity || shrunk.refused == 0 {
+		t.Errorf("GitHub's retry, with the hub refusing the whole copy: HTTP %d %q after %d refusals, want 422 after the hub refused the copy",
+			rec.Code, rec.Body.String(), shrunk.refused)
+	}
+	if copies := storedOn(t, rig, openedPullRequestBody, delivery); len(copies) != 0 {
+		t.Errorf("after the refused retry the stream holds %d body copies (body %s), want none", len(copies), bodyState(copies[0]))
+	}
+
+	if rec := serve(production(), delivery); rec.Code != http.StatusOK {
+		t.Fatalf("control: GitHub's retry under the hub's limit: HTTP %d %q, want 200", rec.Code, rec.Body.String())
+	}
+	own, copies := storedOn(t, rig, openedPullRequestSubject, delivery), storedOn(t, rig, openedPullRequestBody, delivery)
+	if len(own) != 1 || len(copies) != 1 || bodyState(copies[0]) != "whole" || bodyState(own[0]) != "whole" {
+		t.Fatalf("control: the stream holds %d envelopes on %s and %d on %s, want one each with the body whole", len(own), openedPullRequestSubject, len(copies), openedPullRequestBody)
 	}
 }
