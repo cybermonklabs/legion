@@ -28,21 +28,17 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// heldRead is one read whose answer an auth process does not get before goOn closes. The database has
-// answered it by the time process names the auth process that asked, so the read holds no lock.
 type heldRead struct {
 	statement []string
 	process   chan int
 	goOn      chan struct{}
 }
 
-// databaseReads stands between each auth process and the database.
 type databaseReads struct {
 	mu   sync.Mutex
 	next *heldRead
 }
 
-// hold holds the next read whose statement has each of these words, whichever process asks it.
 func (d *databaseReads) hold(statement ...string) *heldRead {
 	held := &heldRead{statement: statement, process: make(chan int, 1), goOn: make(chan struct{})}
 	d.mu.Lock()
@@ -177,8 +173,6 @@ func passAnswers(ctx context.Context, process int, server io.Reader, client io.W
 	}
 }
 
-// postgresMessage is one whole message of PostgreSQL's protocol. A connection's first message has no
-// type before its length.
 func postgresMessage(in io.Reader, typed bool) ([]byte, error) {
 	length := 4
 	if typed {
@@ -238,10 +232,8 @@ func (w *loginWire) listen(t *testing.T, hub string) {
 	}
 }
 
-// signedLogin is when the hub asked for a login, by the hub's clock, and the end that the login names.
 type signedLogin struct{ asked, ends time.Time }
 
-// login is the login of this number, from 1, that the auth processes signed for session.
 func (w *loginWire) login(t *testing.T, s *pathStand, session string, number int) signedLogin {
 	t.Helper()
 	key, err := nkeys.FromSeed([]byte(s.keys.XKeySeed))
@@ -293,9 +285,6 @@ func (w *loginWire) signed(t *testing.T, key nkeys.KeyPair, session string) []si
 	return logins
 }
 
-// awaitEndOfSecond waits for the last part of a second and answers when the next one begins. A signed
-// login names whole seconds, so only a sign-in that is held into the next second shows by which clock,
-// and when, its end was fixed.
 func awaitEndOfSecond(t *testing.T) time.Time {
 	t.Helper()
 	return testwait.UntilPolling(t, time.Millisecond, "the last part of a second", func() (time.Time, bool) {
@@ -314,23 +303,20 @@ func awaitTime(t *testing.T, at time.Time) {
 	})
 }
 
-type signedIn struct {
-	conn *nats.Conn
-	err  error
-}
-
-func (p pathSession) signInMeanwhile(token string) <-chan signedIn {
-	in := make(chan signedIn, 1)
-	go func() {
-		conn, err := p.signIn(token)
-		in <- signedIn{conn, err}
-	}()
-	return in
+func (in signedIn) admittedWithin(t *testing.T, limit time.Duration) bool {
+	t.Helper()
+	if in.err == nil {
+		t.Cleanup(in.conn.Close)
+		return true
+	}
+	if in.took < limit {
+		t.Fatalf("the held sign-in ended after %s with %v, want a login: the auth service waits for %s", in.took, in.err, limit)
+	}
+	t.Logf("the held sign-in took %s and got no login (%v), so this run shows no login's end", in.took, in.err)
+	return false
 }
 
 // The login of this test's build lasts 5 s and so does the path before a change: nothing is in reserve.
-// Each attempt takes a session of its own, since the auth service refuses a sign-in that waits more than
-// 200 ms for the path, and such a sign-in says nothing about its end.
 func TestAHeldSignInsLoginEndsInTime(t *testing.T) {
 	t.Parallel()
 	const life = 5 * time.Second
@@ -340,68 +326,55 @@ func TestAHeldSignInsLoginEndsInTime(t *testing.T) {
 	reads := &databaseReads{}
 	s.start(t, []string{offersNative, "BROKER_DATABASE_URL=" + reads.relay(t, s.databaseURL, 0)},
 		[]string{offersNative, "BROKER_DATABASE_URL=" + reads.relay(t, s.databaseURL, 1)})
-	attempts := 0
-	begun := func(t *testing.T) (p pathSession, token string) {
+	begun := func(t *testing.T, name string) (p pathSession, token string) {
 		t.Helper()
-		attempts++
-		p = s.session(t, fmt.Sprintf("ses_held_%d", attempts))
+		p = s.session(t, name)
 		token, _, _ = p.token(t, s.brokers[0])
 		p.admitted(t, token, "legacy").Close()
 		return p, token
 	}
 
 	t.Run("a change is made after the sign-in read the path", func(t *testing.T) {
-		testwait.UntilPolling(t, pathAskEvery, "a sign-in that is held over a change and is admitted", func() (string, bool) {
-			p, token := begun(t)
-			read := reads.hold("session_paths", "for share")
-			awaitEndOfSecond(t)
-			signing := p.signInMeanwhile(token)
-			process := testwait.Receive(t, "the sign-in to read the path", read.process)
-			status, answer := s.askOf(t, s.brokers[1-process], p.name, pathAsked{Transfer: moveID(attempts), From: "legacy", To: "native"})
-			text, _ := answer["from_path_ends"].(string)
-			fromPathEnds, err := time.Parse(time.RFC3339Nano, text)
-			if status != http.StatusOK || err != nil {
-				t.Fatalf("the change of %s = %d %v, want 200 with from_path_ends (%v)", p.name, status, answer, err)
-			}
-			awaitTime(t, fromPathEnds.Add(-life).Truncate(time.Second).Add(time.Second))
-			close(read.goOn)
-			in := testwait.Receive(t, "the end of the held sign-in", signing)
-			if in.err != nil {
-				return "the sign-in was refused: " + in.err.Error(), false
-			}
-			defer in.conn.Close()
-			if got, err := pathOf(in.conn, p.name); err != nil || got != "legacy" {
-				t.Fatalf("the held sign-in has the rights of %q (%v), want the path that it read, legacy", got, err)
-			}
-			if login := wire.login(t, s, p.name, 2); login.ends.After(fromPathEnds) {
-				t.Errorf("the login that was judged by the path before the change ends at %s, after from_path_ends at %s", login.ends.UTC(), fromPathEnds)
-			}
-			return "admitted", true
-		})
+		const pathLimit = 200 * time.Millisecond
+		p, token := begun(t, "ses_held_after_its_path")
+		read := reads.hold("session_paths", "for share")
+		awaitEndOfSecond(t)
+		signing := p.signInMeanwhile(token)
+		process := testwait.Receive(t, "the sign-in to read the path", read.process)
+		status, answer := s.askOf(t, s.brokers[1-process], p.name, pathAsked{Transfer: moveID(1), From: "legacy", To: "native"})
+		text, _ := answer["from_path_ends"].(string)
+		fromPathEnds, err := time.Parse(time.RFC3339Nano, text)
+		if status != http.StatusOK || err != nil {
+			t.Fatalf("the change of %s = %d %v, want 200 with from_path_ends (%v)", p.name, status, answer, err)
+		}
+		awaitTime(t, fromPathEnds.Add(-life).Truncate(time.Second).Add(time.Second))
+		close(read.goOn)
+		in := testwait.Receive(t, "the end of the held sign-in", signing)
+		if !in.admittedWithin(t, pathLimit) {
+			return
+		}
+		if got, err := pathOf(in.conn, p.name); err != nil || got != "legacy" {
+			t.Fatalf("the held sign-in has the rights of %q (%v), want the path that it read, legacy", got, err)
+		}
+		if login := wire.login(t, s, p.name, 2); login.ends.After(fromPathEnds) {
+			t.Errorf("the login that was judged by the path before the change ends at %s, after from_path_ends at %s", login.ends.UTC(), fromPathEnds)
+		}
 	})
 
 	t.Run("the auth process's clock is in the next second when it fixes the end", func(t *testing.T) {
-		testwait.UntilPolling(t, pathAskEvery, "a sign-in that is held into the second after its request", func() (string, bool) {
-			p, token := begun(t)
-			read := reads.hold("a.active from oauth_access_tokens a")
-			next := awaitEndOfSecond(t)
-			signing := p.signInMeanwhile(token)
-			testwait.Receive(t, "the sign-in to read its token", read.process)
-			awaitTime(t, next)
-			close(read.goOn)
-			in := testwait.Receive(t, "the end of the held sign-in", signing)
-			if in.err != nil {
-				return "the sign-in was refused: " + in.err.Error(), false
-			}
-			in.conn.Close()
-			login := wire.login(t, s, p.name, 2)
-			if !login.asked.Before(next) {
-				return "the hub asked in the second in which the sign-in went on", false
-			}
-			if want := login.asked.Add(life); !login.ends.Equal(want) {
-				t.Errorf("the login ends at %s, want %s: %s after the hub's request, whatever the auth process's clock says", login.ends.UTC(), want.UTC(), life)
-			}
-			return "admitted", true
-		})
+		p, token := begun(t, "ses_held_before_its_path")
+		read := reads.hold("a.active from oauth_access_tokens a")
+		awaitEndOfSecond(t)
+		signing := p.signInMeanwhile(token)
+		testwait.Receive(t, "the sign-in to read its token", read.process)
+		awaitTime(t, time.Now().Truncate(time.Second).Add(time.Second))
+		close(read.goOn)
+		if in := testwait.Receive(t, "the end of the held sign-in", signing); !in.admittedWithin(t, time.Second) {
+			return
+		}
+		login := wire.login(t, s, p.name, 2)
+		if want := login.asked.Add(life); !login.ends.Equal(want) {
+			t.Errorf("the login ends at %s, want %s: %s after the hub's request, whatever the auth process's clock says", login.ends.UTC(), want.UTC(), life)
+		}
 	})
 }

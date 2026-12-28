@@ -478,15 +478,8 @@ func asRefusal(err error) *Refusal {
 
 const userLife = 900 * time.Second
 
-// unnamedTimeReserve shortens the login of a request that names no time: the hub's own time of it can
-// be that much earlier than the time at which the login's span is counted.
 const unnamedTimeReserve = 2 * time.Minute
 
-// loginEnd is the end of a login that is decided to last until expires, by the hub's clock, which is
-// the clock that ends it: the hub's own time of the request and what is left of the login at now, at
-// most userLife. now and expires are of the auth service's clock, whose times the hub never gets,
-// since the two clocks differ. The hub's time is cut to a whole second, so what is left is rounded up
-// to one: where the clocks agree, the login ends at expires. It is false where nothing is left.
 func loginEnd(issued, now, expires time.Time) (time.Time, bool) {
 	left := min(userLife, expires.Sub(now))
 	if issued.IsZero() {

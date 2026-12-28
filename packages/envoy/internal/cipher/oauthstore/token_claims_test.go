@@ -66,8 +66,6 @@ func TestTheClaimsOfAStoredTokenAreRewrittenAndNothingElseOfIt(t *testing.T) {
 	}
 }
 
-// tokenRow is the stored row of the token whose signature is signature, in table: every column with
-// the claims taken out of its request, as text, and those claims.
 func tokenRow(t *testing.T, ctx context.Context, pool *pgxpool.Pool, table, signature string) (string, map[string]any) {
 	t.Helper()
 	var rest string

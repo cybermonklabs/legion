@@ -5,12 +5,12 @@
 # must fail: TestAfterARestoreEachRequestSetsThePathThatItNames/began-on-native
 --- a/packages/envoy/internal/cipher/sessionpath/change.go
 +++ b/packages/envoy/internal/cipher/sessionpath/change.go
-@@ -144,6 +144,8 @@
+@@ -146,6 +146,8 @@
  	switch {
  	case transfer.elsewhere:
  		return verdict{refused: &ChangeRefused{Code: RefusedTransferUsed, Changed: stands}}, nil
 +	case !row.actor && !slices.Contains(row.programs, to):
 +		return verdict{refused: &ChangeRefused{Code: RefusedProgramTooOld, Changed: stands}}, nil
  	case r.Transfer == "" && to == Legacy && newest != nil && newest.To == Native:
- 		return verdict{refused: &ChangeRefused{Code: RefusedInvalid}}, nil
+ 		return verdict{refused: invalid(`"from": "any" stores "legacy" without a "transfer" only where the session's newest change is not to native`)}, nil
  	case r.Transfer == "" && path == to && found:

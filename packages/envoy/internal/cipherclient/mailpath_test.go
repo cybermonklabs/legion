@@ -170,6 +170,28 @@ func TestATokenToTryAgainIsAskedForEachHalfMinuteUntilTheProblemIsGone(t *testin
 		"the times of the trades: each half minute, the failed one's successor too, and then at half of the good token's life")
 }
 
+func TestATokenToTryAgainIsHandedOutUntilItsEndAlone(t *testing.T) {
+	t.Parallel()
+	const life = 890
+	broker := newStubBroker(t, func(n int, _ url.Values) (int, map[string]any) {
+		if n > 0 {
+			return 500, map[string]any{"error": "server_error"}
+		}
+		return 200, pathAnswer(n, map[string]any{"envoy_path_problem": "try_again", "expires_in": life})
+	})
+	now := outageStart
+	client := pathClient(t, broker, func(cfg *Config) {
+		cfg.Paths = []string{"legacy", "native"}
+		cfg.Now = func() time.Time { return now }
+	})
+	for second := range life + 60 {
+		now = outageStart.Add(time.Duration(second) * time.Second)
+		if token, err := client.Token(t.Context()); (err == nil) != (second < life) {
+			t.Fatalf("%d s into a life of %d s Token = %+v, %v; want the token until its end, and an error then", second, life, token, err)
+		}
+	}
+}
+
 func TestTheRenewalLoopAsksEachHalfMinuteUntilTheProblemIsGone(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(t.Context())
