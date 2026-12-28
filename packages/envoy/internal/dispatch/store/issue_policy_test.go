@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 )
@@ -55,12 +56,20 @@ func TestAWorkersRequestPoolHoldsRowSecurity(t *testing.T) {
 func TestAViewersNameIsReadAsWrittenWhateverTheDatabaseQuotes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	system := openTestStore(t)
+	const setting = "standard_conforming_strings"
+	system := openTestStoreWithPool(t, func(config *pgxpool.Config) {
+		config.ConnConfig.RuntimeParams[strings.ToUpper(setting)] = "off"
+	})
 	seedIssuePolicy(t, system)
 	execFixture(t, ctx, system, "let a backslash escape in this database", `do $$ begin execute format('alter database %I set standard_conforming_strings = off', current_database()); end $$`)
 	request, err := openRequestPool(ctx, system.Pool, asRequestRole, 1)
 	if err != nil {
 		t.Fatal(err)
+	}
+	for param := range request.Config().ConnConfig.RuntimeParams {
+		if param != setting && strings.EqualFold(param, setting) {
+			t.Errorf("the request pool also asks for %s, so chance decides whether a backslash escapes", param)
+		}
 	}
 	const name = `back\slash' or 'x`
 	viewer := WithViewer(ctx, Viewer{Person: name, Sees: []string{"PUB"}})

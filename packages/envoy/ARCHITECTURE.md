@@ -107,9 +107,11 @@ The three share one module, which pins their dependency versions, and one image;
   Stored issue project ownership, not an issue-key prefix, decides visibility when projecting refusals and publishing derived effects.
   Every view in schema `public` sets `security_invoker = on`, and every owner-run function pins `search_path = pg_catalog, public, pg_temp` and revokes `EXECUTE` from `PUBLIC`.
 
-- Every answer of the API takes its reader from `viewerFrom` (`internal/dispatch/api/sight.go`): the request's resolved viewer, or `model.ServerViewer`, which work that the server does for itself puts in its context where it starts.
+- The reader of every answer of the API is the request's resolved viewer, or `model.ServerViewer`, which work that the server does for itself puts in its context where it starts.
+  Code that can answer an error asks `requestViewer` (`internal/dispatch/api/graph_reader.go`), which resolves the viewer and fails where the context carries none.
+  Code that only shapes an answer asks `viewerFrom` (`sight.go`), which cannot fail.
   `store.WithSystemWork` only chooses the pool and names no reader, since a run of the command bar carries it too.
-  A context with no resolved reader is answered as for a reader who sees nothing, and the server logs which function asked; the run of the API package's tests fails where one did.
+  `viewerFrom` answers a context with no resolved reader as one who sees nothing, and the server logs which function asked; the run of the API package's tests fails where one did.
   A write refuses a hidden target where it refuses a missing one, and in the same order for every reader, so neither the text nor the order of a refusal tells that something is hidden.
 
 - An answering search transaction resolves its current viewer and every row-derived ranking input together, so a gate read or losing hedge cannot lend another snapshot's hidden issue order to its answer.

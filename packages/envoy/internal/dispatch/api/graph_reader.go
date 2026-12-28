@@ -238,6 +238,10 @@ func withHeldViewer(ctx context.Context, viewer model.Viewer) context.Context {
 	return withReadViewer(ctx, &lazyViewer{viewer: viewer, held: true})
 }
 
+func asServer(ctx context.Context) context.Context {
+	return withHeldViewer(ctx, *model.ServerViewer)
+}
+
 func withReadViewer(ctx context.Context, held *lazyViewer) context.Context {
 	held.once.Do(func() { held.read.Store(true) })
 	return context.WithValue(ctx, requestViewerKey{}, held)

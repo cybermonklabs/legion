@@ -285,8 +285,12 @@ type legionSubCheck struct {
 	viewer model.Viewer
 }
 
+func (spec *deliveryLiveSpec) checksReaders() bool {
+	return spec.kind == legionBoardView || spec.kind == legionIssueView
+}
+
 func (view *deliveryView) legionSubsLocked() []legionSubCheck {
-	if view.spec.kind != legionBoardView && view.spec.kind != legionIssueView {
+	if !view.spec.checksReaders() {
 		return nil
 	}
 	checks := make([]legionSubCheck, 0, len(view.subs))

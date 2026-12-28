@@ -522,7 +522,7 @@ func premortemChecks(ctx context.Context, q store.Queryer, who model.Actor, entr
 
 // ConvertPremortem converts for the operator, from whom no project is hidden. The route converts for its caller.
 func ConvertPremortem(ctx context.Context, tx pgx.Tx, proving, recorded model.Actor, key, slug string, entries []PremortemEntry, dryRun bool) (PremortemReport, []model.Event, error) {
-	return convertPremortem(withHeldViewer(ctx, *model.ServerViewer), tx, proving, recorded, key, slug, entries, dryRun)
+	return convertPremortem(asServer(ctx), tx, proving, recorded, key, slug, entries, dryRun)
 }
 
 func convertPremortem(ctx context.Context, tx pgx.Tx, proving, recorded model.Actor, key, slug string, entries []PremortemEntry, dryRun bool) (PremortemReport, []model.Event, error) {

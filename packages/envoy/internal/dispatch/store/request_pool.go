@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/pgdsn"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -59,9 +60,9 @@ func openRequestPool(ctx context.Context, system *Pool, form settingsForm, size 
 	config.MaxConns = size
 	config.MinConns = min(config.MinConns, size)
 	config.MinIdleConns = min(config.MinIdleConns, size)
-	config.ConnConfig.RuntimeParams["standard_conforming_strings"] = "on"
+	pgdsn.SetRuntimeParam(config.ConnConfig.RuntimeParams, "standard_conforming_strings", "on")
 	if form == asRequestRole {
-		config.ConnConfig.RuntimeParams["role"] = RequestRole
+		pgdsn.SetRuntimeParam(config.ConnConfig.RuntimeParams, "role", RequestRole)
 		previousAfterConnect := config.AfterConnect
 		config.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
 			if previousAfterConnect != nil {

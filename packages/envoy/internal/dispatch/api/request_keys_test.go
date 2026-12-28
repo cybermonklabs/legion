@@ -79,10 +79,10 @@ func newKeyedRigWith(t *testing.T, options testServerOptions, pattern string, an
 	rig := &keyedRig{database: database, server: served}
 	mux := http.NewServeMux()
 	route := v1Route(served, routeDecl{Method: http.MethodPost, Pattern: pattern, Caller: callerRule{Kind: callerSignedIn}}, nil)
-	mux.HandleFunc(http.MethodPost+" "+pattern, served.routeContext(served.gateCallerScopes(route, served.keyedWrites(
+	mux.HandleFunc(http.MethodPost+" "+pattern, served.routeContext(served.gateCallerScopes(route, served.viewRequest(served.keyedWrites(
 		route,
 		func(w http.ResponseWriter, r *http.Request) { answer(rig.runs.Add(1), w, r) },
-	))))
+	)))))
 	rig.handler = mux
 	return rig
 }
@@ -199,6 +199,25 @@ func TestAKeyReusedForAnotherRequestIsRefused(t *testing.T) {
 		})
 	}
 	assertUnchanged(t, "a reused key", before, databaseFingerprint(t, rig.database))
+	if runs := rig.runs.Load(); runs != 1 {
+		t.Fatalf("the handler ran %d times, want once", runs)
+	}
+}
+
+func TestAKeyReusedByAReaderWhoMissesAProjectNamesNoOtherPath(t *testing.T) {
+	t.Parallel()
+	rig := newKeyedRig(t, answerRun)
+	if first := rig.send(t, "a", map[string]any{"n": 1}, "alice", "reused"); first.Code != http.StatusCreated {
+		t.Fatalf("first: status=%d body=%s", first.Code, first.Body.String())
+	}
+	seedExec(t, rig.database, "a project that alice does not see", `insert into projects (key, name, default_assignee, visibility) values ('VAULT', 'Vault', 'owner@example.com', 'private')`)
+	for target, named := range map[string]bool{"/test/a/writes": true, "/test/b/writes": false} {
+		response := keyedRequest(t, rig.handler, http.MethodPost, target, map[string]any{"n": 2}, "alice", "reused")
+		code, text := refusalOf(t, response)
+		if code != contracts.IdempotencyKeyReused || strings.Contains(text, "/test/a/writes") != named {
+			t.Errorf("a reader who misses a project reuses the key at %s: code=%s error=%q, want %s naming the first path: %t", target, code, text, contracts.IdempotencyKeyReused, named)
+		}
+	}
 	if runs := rig.runs.Load(); runs != 1 {
 		t.Fatalf("the handler ran %d times, want once", runs)
 	}

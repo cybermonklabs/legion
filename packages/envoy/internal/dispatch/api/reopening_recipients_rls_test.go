@@ -143,3 +143,14 @@ func TestARepeatedWriteNamesNoRecipientOfAParentThatBecameHidden(t *testing.T) {
 		})
 	}
 }
+
+func TestAWriteWhoseEventsCannotBeCheckedNamesNone(t *testing.T) {
+	t.Parallel()
+	_, _, _, served := newRegisteredTestServer(t, testServerOptions{})
+	ctx, cancel := context.WithCancel(withHeldViewer(served.requestContext(t.Context()), model.Viewer{Person: "bob", AnyPrivate: true}))
+	cancel()
+	answer := served.writeRecipients(ctx, []int64{1, 2})
+	if answer.Known || answer.EventIDs == nil || len(answer.EventIDs) != 0 || len(answer.Items) != 0 {
+		t.Errorf("a write whose events could not be checked answers %+v, want no event, no recipient and known false", answer)
+	}
+}

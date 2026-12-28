@@ -623,6 +623,21 @@ func TestAnIssuesLegionLiveViewNamesItsReaderWhatTheRouteDoes(t *testing.T) {
 	}
 }
 
+func TestAReaderWhoJoinsALegionIssueViewDuringItsReadIsCheckedBeforeItAnswers(t *testing.T) {
+	t.Parallel()
+	world := newHeldLegionIssue(t)
+	pause := pauseNotes(world.rig.hub)
+	begun := pause.at(noteIs("recompute begin"))
+	alice := world.open(t, "alice", world.held)
+	begun.wait(t, "recompute begin")
+	joined := world.open(t, "full@example.com", world.held)
+	makeProjectPrivateTo(t, world.rig.database, world.rig.deps.Events, "HIDE", "alice")
+	begun.proceed()
+	passLegionDue(t, world.rig)
+	world.requireBlocker(t, "the view of the reader who opened it", alice.snapshot(t, legionIssueSub).Body, true)
+	world.requireBlocker(t, "the view of the reader who joined during its read", joined.snapshot(t, legionIssueSub).Body, false)
+}
+
 func TestALegionIssueViewSharedWhileEverythingWasPublicSplitsOnceAProjectIsPrivate(t *testing.T) {
 	t.Parallel()
 	world := newHeldLegionIssue(t)
