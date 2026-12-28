@@ -503,12 +503,6 @@ func (r *restartRig) endsDuringARestart(t *testing.T, told bool) {
 
 func (r *restartRig) losesTheSessionBucket(t *testing.T) {
 	t.Helper()
-	gone := make(chan session.Change, 8)
-	t.Cleanup(r.harness.sessions.OnChange(func(change session.Change) {
-		if change.SessionID == landedCreateSession && change.Entry == nil {
-			gone <- change
-		}
-	}))
 	js := r.harness.client.JS()
 	info, err := js.StreamInfo("KV_" + bus.SessionBucket)
 	if err != nil {
@@ -520,7 +514,7 @@ func (r *restartRig) losesTheSessionBucket(t *testing.T) {
 	testnats.RecreateKeyValue(t, js, &natsgo.KeyValueConfig{
 		Bucket: bus.SessionBucket, TTL: info.Config.MaxAge, History: uint8(info.Config.MaxMsgsPerSubject), Replicas: 1, Storage: natsgo.FileStorage,
 	})
-	testwait.Receive(t, "the registry to report the session gone", gone)
+	r.awaitEnded(t)
 }
 
 func (r *restartRig) recordNow(t *testing.T) session.SessionEntry {
@@ -539,6 +533,18 @@ func (r *restartRig) ends(t *testing.T) {
 	}
 }
 
+func (r *restartRig) awaitEnded(t *testing.T) {
+	t.Helper()
+	testwait.Until(t, "the listener to mark the session ended", func() (ended time.Time, marked bool) {
+		r.relays.looks.mu.Lock()
+		defer r.relays.looks.mu.Unlock()
+		if seen := r.relays.looks.seen[landedCreateSession]; seen != nil {
+			ended = seen.ended
+		}
+		return ended, !ended.IsZero()
+	})
+}
+
 func (r *restartRig) deletes(t *testing.T) {
 	t.Helper()
 	if done := r.deps.consumers.tryDelete(testwait.Context(t), r.deps, landedCreateSession, nil); done != consumerDeleted {
@@ -555,6 +561,7 @@ func (r *restartRig) returnsElsewhere(t *testing.T, entry session.SessionEntry) 
 
 func (r *restartRig) sweeps(t *testing.T, sweep *sessionConsumerSweep) {
 	t.Helper()
+	r.awaitEnded(t)
 	r.vanishes(t)
 	interval := time.Minute
 	ctx, cancel := context.WithCancel(context.Background())
@@ -952,6 +959,7 @@ func restartRows() []restartRow {
 		{name: "the session ends and comes back through another process of the machine", play: func(t *testing.T, r *restartRig) {
 			entry := r.recordNow(t)
 			r.ends(t)
+			r.awaitEnded(t)
 			r.replacedElsewhere(t)
 			r.returnsElsewhere(t, entry)
 			r.starts(t)
