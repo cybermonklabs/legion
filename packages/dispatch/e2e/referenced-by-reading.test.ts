@@ -354,32 +354,44 @@ describe("the reading's timing verdict", () => {
   });
 
   for (const row of [
-    { header: 200, details: 200, count: 200, whole: 201, failure: null },
+    { header: 200, details: 200, headerCount: 200, detailsCount: 200, whole: 201, failure: null },
     {
       header: 201,
       details: 200,
-      count: 200,
+      headerCount: 200,
+      detailsCount: 200,
       whole: 201,
       failure: "FIRST-PAGE-OVER-200 ACME-12 header p90=201",
     },
     {
       header: 200,
       details: 201,
-      count: 200,
+      headerCount: 200,
+      detailsCount: 200,
       whole: 201,
       failure: "FIRST-PAGE-OVER-200 ACME-12 details p90=201",
     },
     {
       header: 200,
       details: 200,
-      count: 201,
+      headerCount: 201,
+      detailsCount: 200,
       whole: 201,
-      failure: "COUNT-READ-OVER-200 ACME-12 p90=201",
+      failure: "COUNT-READ-OVER-200 ACME-12 header p90=201",
     },
     {
       header: 200,
       details: 200,
-      count: 200,
+      headerCount: 200,
+      detailsCount: 201,
+      whole: 201,
+      failure: "COUNT-READ-OVER-200 ACME-12 details p90=201",
+    },
+    {
+      header: 200,
+      details: 200,
+      headerCount: 200,
+      detailsCount: 200,
       whole: 200,
       failure: "WHOLE-READ-NOT-OVER-200 ACME-12 p90=200",
     },
@@ -406,7 +418,10 @@ describe("the reading's timing verdict", () => {
           const timed: Record<string, number> =
             url.searchParams.get("to") === "dispatch://ACME-12"
               ? {
-                  "/api/v1/reference-row-count": row.count,
+                  "/api/v1/reference-row-count":
+                    url.searchParams.get("surface") === "header"
+                      ? row.headerCount
+                      : row.detailsCount,
                   "/api/v1/reference-rows":
                     url.searchParams.get("surface") === "header" ? row.header : row.details,
                   "/api/v1/references": row.whole,
@@ -478,10 +493,15 @@ describe("the reading's timing verdict", () => {
           median: 10,
           p90: row.details,
         });
-        expect(report.issues["ACME-12"].count.figures).toEqual({
+        expect(report.issues["ACME-12"].header.count.figures).toEqual({
           max: 900,
           median: 10,
-          p90: row.count,
+          p90: row.headerCount,
+        });
+        expect(report.issues["ACME-12"].details.count.figures).toEqual({
+          max: 900,
+          median: 10,
+          p90: row.detailsCount,
         });
         expect(report.issues["ACME-12"].whole.figures).toEqual({
           max: 900,

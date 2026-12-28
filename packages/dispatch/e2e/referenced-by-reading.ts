@@ -633,19 +633,16 @@ async function readIssue(
     reads.push(read);
     return read;
   };
-  console.error(`referenced-by-reading: ${key} header`);
-  for (const n of readNumbers(options)) {
-    const page = make("reference-rows", "header", n);
-    await send(options, credential, page, listParams(key, "header", true), takePage(page));
-  }
-  console.error(`referenced-by-reading: ${key} details, beside its count`);
-  for (const n of readNumbers(options)) {
-    const page = make("reference-rows", "details", n);
-    const count = make("reference-row-count", "details", n);
-    await Promise.all([
-      send(options, credential, page, listParams(key, "details", true), takePage(page)),
-      send(options, credential, count, listParams(key, "details", false), takeCount(count)),
-    ]);
+  for (const surface of SURFACES) {
+    console.error(`referenced-by-reading: ${key} ${surface}, beside its count`);
+    for (const n of readNumbers(options)) {
+      const page = make("reference-rows", surface, n);
+      const count = make("reference-row-count", surface, n);
+      await Promise.all([
+        send(options, credential, page, listParams(key, surface, true), takePage(page)),
+        send(options, credential, count, listParams(key, surface, false), takeCount(count)),
+      ]);
+    }
   }
   console.error(`referenced-by-reading: ${key} today's whole read`);
   for (const n of readNumbers(options)) {
@@ -805,32 +802,39 @@ async function main(argv: readonly string[]): Promise<number> {
         failed = true;
         console.log(firstPageFailure);
       }
+      const counts = reads.filter(
+        (read) => read.route === "reference-row-count" && read.surface === surface
+      );
+      const wholeCounts = whole.counts[surface];
+      for (const read of counts) {
+        if (read.count === undefined || wholeCounts.has(read.count)) continue;
+        failed = true;
+        console.log(
+          `COUNT-NOT-AS-WHOLE ${key} ${surface} #${read.n} count=${read.count} whole=${[...wholeCounts].join(",") || "none"}`
+        );
+      }
+      const countElapsed = counts
+        .filter((read) => read.n >= 1)
+        .flatMap((read) => elapsedOf(read) ?? []);
+      console.log(`COUNT-READ ${key} ${surface} ${figureWords(countElapsed)}`);
+      const countFailure = p90Failure(
+        "COUNT-READ",
+        `${key} ${surface}`,
+        countElapsed,
+        COUNT_READ_LIMIT_MS
+      );
+      if (countFailure !== undefined) {
+        failed = true;
+        console.log(countFailure);
+      }
       issueReport[surface] = {
         answered_200: answered,
+        count: { counts: [...wholeCounts], figures: figures(countElapsed) ?? null },
         figures: figures(elapsed) ?? null,
         reads: timed.length,
         rows_as_whole: asWhole,
         slow,
       };
-    }
-    const counts = reads.filter((read) => read.route === "reference-row-count");
-    const wholeCounts = whole.counts.details;
-    for (const read of counts) {
-      if (read.count === undefined || wholeCounts.has(read.count)) continue;
-      failed = true;
-      console.log(
-        `COUNT-NOT-AS-WHOLE ${key} #${read.n} count=${read.count} whole=${[...wholeCounts].join(",") || "none"}`
-      );
-    }
-    const countElapsed = counts
-      .filter((read) => read.n >= 1)
-      .flatMap((read) => elapsedOf(read) ?? []);
-    const countFigures = figures(countElapsed);
-    console.log(`COUNT-READ ${key} ${figureWords(countElapsed)}`);
-    const countFailure = p90Failure("COUNT-READ", key, countElapsed, COUNT_READ_LIMIT_MS);
-    if (countFailure !== undefined) {
-      failed = true;
-      console.log(countFailure);
     }
     const wholeReads = reads.filter((read) => read.route === "references" && read.n >= 1);
     const wholeElapsed = wholeReads.flatMap((read) => elapsedOf(read) ?? []);
@@ -848,7 +852,6 @@ async function main(argv: readonly string[]): Promise<number> {
         console.log(controlFailure);
       }
     }
-    issueReport.count = { counts: [...wholeCounts], figures: countFigures ?? null };
     issueReport.whole = {
       answered_200: wholeAnswered,
       figures: figures(wholeElapsed) ?? null,
