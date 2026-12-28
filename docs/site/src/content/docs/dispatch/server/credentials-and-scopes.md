@@ -13,8 +13,8 @@ A socket's repeated credential check cannot replay the upgrade's single-use proo
 That check spends none of the source address's introspection bucket, so a stranger who empties a shared proxy's bucket cannot close open sockets.
 An open document's socket also reads every 15 seconds (`roomReadInterval`) whether its credential still reads the document's project, and closes once it does not.
 A session named only in a request body is not proof of its author, so take the session of a broker-token write from the credential; for a run report that the project's daemon sends, Dispatch requires the session of the run's launch instead.
-Compare the session that a path names with the one that the credential proves, whatever actor the body names: else a body that names the path's session could authorize another session, or replay its kept answer.
-A message to a session, or a stop of its turn, is the exception: it needs `person` and is the person's own, so Dispatch does not compare the sessions.
+Compare the session that a path names with the one that the credential proves, whatever actor the body names, unless the route lets a credential that holds `person` act for another session: else a body that names the path's session could authorize another session, or replay its kept answer.
+A message to a session, or a stop of its turn, needs `person` and is the person's own, so Dispatch does not compare the sessions.
 An agent mark on `/api/v2` and an upload into a conversation are still held to the proven session.
 A session that is itself the actor carries `proven: true` only where its credential proves it.
 

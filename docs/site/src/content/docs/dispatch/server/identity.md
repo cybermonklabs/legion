@@ -16,6 +16,8 @@ A Cognito app client with a secret accepts both methods; Google's discovery docu
 
 Through a Cognito pool, remove the pool user for a reassigned address from `DISPATCH_SIGNIN_GROUP` or disable it: group mode ends no session because the account subject changed, so reassignment alone does not end the old holder's cookies.
 The address's new holder has the same login, as the same pool user or as another, so before the new holder can sign in, end the old holder's sessions: `update user_sessions set generation = generation + 1 where login = '<address>'`, with the address in lower case; on `UPDATE 0`, check its spelling.
+Then revoke the old holder's personal tokens, which outlive the sessions: `update agent_tokens set revoked_at = now() where owner = '<address>' and revoked_at is null`, and the same on `agent_read_tokens`.
+The old holder's machine logins stay too: the new holder revokes them once signed in ([End a machine's login](/legion/broker/guides/revoke-a-session/#end-a-machines-login)).
 Give the new holder another pool user: the same one keeps the old holder's linked GitHub account.
 
 A refresh token stored in plain text can be redeemed with a copy of the row and the app client's secret; deleting the row does not revoke that copy.
@@ -28,7 +30,7 @@ A token removed from `people` by a logout, or by a sign-in that did not revoke i
 If a sign-in logs that it replaced a refresh token the pool did not revoke, have that person's tokens revoked by the issuer that gave them, in a Cognito pool with a global sign-out (`AdminUserGlobalSignOut`) and at Google by removing Dispatch's access, since a plain sign-out revokes none; the retirement pass cannot find the replaced token.
 
 Rotate `DISPATCH_SIGNING_KEY` in three steps, rolling each to every process before the next:
-(a) add the new key second; (b) move it first; (c) remove the old key no sooner than the session cookie's lifetime after (b), as given by `auth.SessionMaxAgeSeconds`; a GitHub account linked before (b) whose tokens Dispatch did not refresh after it must then be linked again, and shows as connected until its owner's next read of a GitHub snippet, so tell its owner.
+(a) add the new key second; (b) move it first; (c) remove the old key no sooner than the session cookie's lifetime after (b), as given by `auth.SessionMaxAgeSeconds`; a GitHub account linked before (b) whose tokens Dispatch did not refresh after it must then be linked again, and shows as connected, so tell its owner.
 This overlap lets a process accept cookies from peers still on the preceding step.
 Do not first rotate in the release that introduces key sets, or roll back to a release that reads the set as one key while several keys are configured: that signs people out.
 Removing a signing key revokes no refresh token at the issuer.

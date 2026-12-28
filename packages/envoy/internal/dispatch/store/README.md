@@ -165,7 +165,7 @@ In the release of that code, do not drop or rename a table or column, change a c
   A later release can remove the default once every running build supplies the column.
 
 - To rename a column, add the new column, backfill it and write both columns in the expanding release.
-  The previous build writes only the old column during the roll, so read that one until a second backfill, which must also overwrite the rows where the two columns differ, and run again after any rollback; an in-place `ALTER TABLE … RENAME COLUMN` breaks the previous build's queries.
+  The previous build writes only the old column during the roll, so read that one until a second backfill, which must also overwrite the rows where the two columns differ, and run again after a rollback to a build that writes only the old column; an in-place `ALTER TABLE … RENAME COLUMN` breaks the previous build's queries.
 
 - To make a nullable column `NOT NULL` or add a check, first release code that writes only values that the narrower shape allows.
   Fill the stored rows and apply the narrowing in a later release.

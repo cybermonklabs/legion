@@ -1709,7 +1709,7 @@ still running at the deadline, the listener warns and continues its bounded shut
 
 Each copy is kept for one hour from the time the stream stored it (a takeover's copy: from its `Envoy-Keep-Since`), or for the keep time its sender asked (`keep_for`, below). No walk forwards a copy whose
 keep ended: the first walk that reads it drops it, whether or not any session holds the role, and
-counts it on `envoy_role_kept_expired_total`, but for a copy that it cannot decode or that an earlier walk claimed for another reason. When the listener kept that copy and its publish
+counts it on `envoy_role_kept_expired_total`, but for a copy that it cannot decode. When the listener kept that copy and its publish
 named a sender session, the walk sends that session a dead letter. The publish route keeps no copy
 for a publish that names none, except a role publish under the source `dispatch` that names a Dispatch post or asks for a keep
 time (above), unless `ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1`, and nor does the send route for a
