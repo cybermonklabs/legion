@@ -521,8 +521,8 @@ func TestCountReadJoinsNoEntryColumns(t *testing.T) {
 		}
 		for _, scan := range deliveriesScan.FindAllStringSubmatch(plan.String(), -1) {
 			if scan[1] != "delivered" {
-				t.Fatalf("the count statement of the half with threads %t reads comment_deliveries as %q, where only the Agent root test's delivered may read it:\n%s",
-					threads, scan[1], plan.String())
+				t.Fatalf("a half's count statement reads comment_deliveries as %q, where only the Agent root test's delivered may read it:\n%s\n%s",
+					scan[1], plan.String(), statement)
 			}
 		}
 	}
