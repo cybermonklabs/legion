@@ -69,6 +69,24 @@ func (verdict frameVerdict) data(data []byte) []byte {
 	return data
 }
 
+// withoutListenerFields takes out of a frame that passes what its event stores for the listener alone (contracts.ListenerFields),
+// whoever the session is.
+func (verdict frameVerdict) withoutListenerFields(data []byte) frameVerdict {
+	if verdict.action != framePass {
+		return verdict
+	}
+	shown := verdict.data(data)
+	without, err := frameprojects.WithoutListenerFields(shown)
+	if err != nil {
+		return frameUnread(err)
+	}
+	if !bytes.Equal(without, shown) {
+		projected := json.RawMessage(without)
+		verdict.projected = &projected
+	}
+	return verdict
+}
+
 func framePasses() frameVerdict             { return frameVerdict{action: framePass} }
 func frameDrops(reason string) frameVerdict { return frameVerdict{action: frameDrop, reason: reason} }
 func frameEnds(reason string) frameVerdict  { return frameVerdict{action: frameEnd, reason: reason} }
@@ -223,20 +241,22 @@ func dispatchFrameWithheld(scope copyScope, projects []string) (frameVerdict, bo
 	if text.Source != "dispatch" {
 		return frameDrops(withheldProjectNotHeld), false
 	}
+	held := func(project string) bool { return project != "" && slices.Contains(projects, project) }
 	switch {
 	case scope.direct && (scope.agentSubjectIsOwn(projects) || scope.ownDispatchForm()):
-		return frameDrops(withheldProjectNotHeld), false
+		text.EventErr = nil
 	case text.EventErr != nil:
 		return frameUnread(text.EventErr), true
-	case !slices.Contains(projects, text.Owner) || (text.Child != "" && !slices.Contains(projects, text.Child)):
+	case !held(text.Owner) || (text.Second != "" && !held(text.Second)) ||
+		slices.ContainsFunc(text.Undelivered, func(project string) bool { return !held(project) }):
 		return frameDrops(withheldProjectNotHeld), true
 	}
-	cut := cutFrame(text, func(project string) bool { return slices.Contains(projects, project) }, nil)
+	cut := cutFrame(text, frameprojects.Reader{Session: scope.reader, Sees: held})
 	return cut, cut.action != framePass
 }
 
-func cutFrame(text frameprojects.Text, sees func(string) bool, seesUnknownReplySource func() bool) frameVerdict {
-	shown, err := text.Cut(sees, seesUnknownReplySource)
+func cutFrame(text frameprojects.Text, reader frameprojects.Reader) frameVerdict {
+	shown, err := text.Cut(reader)
 	if err != nil {
 		return frameUnread(err)
 	}
