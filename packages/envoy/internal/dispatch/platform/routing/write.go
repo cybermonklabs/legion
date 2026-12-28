@@ -9,11 +9,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
+// JSONWriter is a response writer that answers in WriteJSON's place, as the layer that names a
+// write's recipients in the answer does. WriteJSON finds one by its method, so a type that has to
+// be found asserts this interface where it is declared: without it, a method of another name
+// compiles and is passed over.
+type JSONWriter interface {
+	WriteJSON(status int, body any)
+}
+
 // WriteJSON writes body as the JSON answer with the given status: the one JSON writer of the
-// server. A writer that has a WriteJSON method answers in its place, as the layer that names a
-// write's recipients in the answer does.
+// server. A JSONWriter answers in its place.
 func WriteJSON(w http.ResponseWriter, status int, body any) {
-	if writer, ok := w.(interface{ WriteJSON(status int, body any) }); ok {
+	if writer, ok := w.(JSONWriter); ok {
 		writer.WriteJSON(status, body)
 		return
 	}

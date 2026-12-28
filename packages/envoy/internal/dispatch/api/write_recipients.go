@@ -135,7 +135,8 @@ func wantsWriteRecipients(r *http.Request) bool {
 	return false
 }
 
-// WriteJSON answers in place of routing.WriteJSON, which finds it by this method.
+var _ routing.JSONWriter = (*writeRecipientWriter)(nil)
+
 func (w *writeRecipientWriter) WriteJSON(status int, body any) {
 	if status < 200 || status >= 300 {
 		WriteJSON(w.ResponseWriter, status, body)
