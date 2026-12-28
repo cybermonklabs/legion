@@ -60,7 +60,7 @@ func TestTwoProcessesStartingAtOnceWithDifferentEmbeddersAgreeOnOneAndKeepItsVec
 	names := []string{"A", "B"}
 
 	for _, name := range names {
-		named[name].awaitLog(t, registryRefusalLine)
+		named[name].awaitLoggedLine(t, registryRefusalLine)
 	}
 	if _, err := database.Pool.Exec(ctx, `delete from server_processes where instance = $1::uuid`, peer); err != nil {
 		t.Fatalf("deregister the refusing peer: %v", err)
@@ -69,10 +69,10 @@ func TestTwoProcessesStartingAtOnceWithDifferentEmbeddersAgreeOnOneAndKeepItsVec
 	passes := map[string]map[string]string{}
 	for _, name := range names {
 		process := named[name]
-		process.awaitLog(t, registeredLine)
-		process.awaitLog(t, coveragePassLine)
-		process.awaitLog(t, embeddingQueueLaunchLine)
-		pass, registered := process.logLines(coveragePassLine)[0], process.logLines(registeredLine)[0]
+		process.awaitLoggedLine(t, registeredLine)
+		process.awaitLoggedLine(t, coveragePassLine)
+		process.awaitLoggedLine(t, embeddingQueueLaunchLine)
+		pass, registered := process.linesMatching(coveragePassLine)[0], process.linesMatching(registeredLine)[0]
 		if process.logIndex(embeddingQueueLaunchLine) < process.logIndex(registeredLine) {
 			t.Errorf("%s launched its embedding queue before it registered, while no live row carried its identity:\n%s",
 				name, process.Output.String())

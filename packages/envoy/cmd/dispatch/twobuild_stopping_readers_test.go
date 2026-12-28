@@ -56,7 +56,7 @@ func TestTwoBuildStoppingReadPredicates(t *testing.T) {
 					check := func(name string, want lineWant, output string, match bool) {
 						t.Run(name, func(t *testing.T) {
 							t.Parallel()
-							if got := process(t, output).logged(want); got != match {
+							if got := process(t, output).loggedLine(want); got != match {
 								t.Errorf("logged(%s) = %t, want %t, for %q", want, got, match, output)
 							}
 						})

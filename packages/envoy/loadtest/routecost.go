@@ -15,7 +15,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 )
 
@@ -164,7 +163,12 @@ func routeCostRows(dir string) (routeCostReport, []string, error) {
 		if !strings.Contains(line, accesslog.Message) {
 			continue
 		}
-		fields := routeCostFields(line)
+		fields := openDocsParseLogfmt(line)
+		if isJSONLine(line) {
+			if fields, err = jsonFields(line); err != nil {
+				return routeCostReport{}, nil, fmt.Errorf("%s line %d: %w", path, n, err)
+			}
+		}
 		if fields["msg"] != accesslog.Message {
 			continue
 		}
@@ -191,8 +195,10 @@ func routeCostRows(dir string) (routeCostReport, []string, error) {
 		if row == nil {
 			continue
 		}
-		if err := routeCostCheckLogfmt(line); err != nil {
-			return routeCostReport{}, nil, fmt.Errorf("%s line %d (%s): %w", path, n, name, err)
+		if !isJSONLine(line) {
+			if err := routeCostCheckLogfmt(line); err != nil {
+				return routeCostReport{}, nil, fmt.Errorf("%s line %d (%s): %w", path, n, name, err)
+			}
 		}
 		ended, err := time.Parse(time.RFC3339Nano, fields["time"])
 		if err != nil {
@@ -260,25 +266,6 @@ func routeCostRows(dir string) (routeCostReport, []string, error) {
 	return report, missing, nil
 }
 
-func routeCostFields(line string) map[string]string {
-	fields := make(map[string]string, 16)
-	for line = strings.TrimLeft(line, " \t\r\n"); line != ""; line = strings.TrimLeft(line, " \t\r\n") {
-		end := strings.IndexAny(line, "= \t")
-		if end < 0 {
-			break
-		}
-		if line[end] != '=' {
-			line = line[end:]
-			continue
-		}
-		key := line[:end]
-		value, rest, _ := dispatchlog.TextValue(line[end+1:], " \t\r\n")
-		fields[key] = value
-		line = rest
-	}
-	return fields
-}
-
 func routeCostCheckLogfmt(line string) error {
 	seen := make(map[string]bool)
 	for line = strings.TrimSpace(line); line != ""; line = strings.TrimSpace(line) {
@@ -293,11 +280,11 @@ func routeCostCheckLogfmt(line string) error {
 		seen[key] = true
 		line = line[eq+1:]
 		if strings.HasPrefix(line, `"`) {
-			_, rest, err := dispatchlog.TextValue(line, " \t")
+			quoted, err := strconv.QuotedPrefix(line)
 			if err != nil {
 				return fmt.Errorf("unparseable quoted %s: %w", key, err)
 			}
-			line = rest
+			line = line[len(quoted):]
 			if line != "" && line[0] != ' ' && line[0] != '\t' {
 				return fmt.Errorf("missing space after quoted %s", key)
 			}

@@ -4,4 +4,4 @@ body: >-
   slog's text, slog's JSON and the Cloud JSON form, without polling for the line.
 time: 2026-12-20T00:10:00Z
 custom:
-  Issue: pr10477
+  Issue: INFRA-7396

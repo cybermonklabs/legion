@@ -3,7 +3,6 @@ import { basename, dirname, join, relative } from "node:path";
 import { parseArgs } from "node:util";
 import { inflateRawSync } from "node:zlib";
 
-import { logFields, wholeNumber } from "../../scripts/dispatch-log-line";
 import { epochMs, readBep, type TestAttempt } from "./bep";
 import { type PopulationTarget, readPopulation } from "./population-index";
 import { caseOf, type ReportRow, reportRows, rowIdentity, specPath } from "./row-identity";
@@ -36,8 +35,6 @@ const REAL_BUDGET_PROJECTS: readonly string[] = ["chromium", "iphone"];
 
 const ADDRESS_ID =
   /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\b[A-Z]{2,6}-\d+\b|\b\d+\b/gu;
-
-const REQUEST = "dispatch: request";
 
 type Stack = "real" | "stub";
 
@@ -85,7 +82,7 @@ interface Group {
   readonly rows: readonly Row[];
 }
 
-export interface Request {
+interface Request {
   readonly whenMs: number;
   readonly route: string;
   readonly status: number;
@@ -500,34 +497,57 @@ const attemptKey = (attempt: Attempt): string =>
 
 type ServerLog = Request[] | "missing" | "empty";
 
-function serverLog(path: string): ServerLog {
-  if (!existsSync(path)) return "missing";
-  const requests = readFileSync(path, "utf8")
-    .split("\n")
-    .map(requestOf)
-    .filter((request) => request !== undefined);
-  if (requests.length === 0) return "empty";
-  return requests.sort((a, b) => a.whenMs - b.whenMs);
+export function requestOf(line: string): Request | undefined {
+  let request: Record<string, unknown>;
+  if (line.startsWith("{")) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(line);
+    } catch {
+      return undefined;
+    }
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return undefined;
+    request = parsed as Record<string, unknown>;
+    if (request.message !== "dispatch: request") return undefined;
+  } else {
+    request = {};
+    for (const [, key, raw] of line.matchAll(/(?:^| )([^ =]+)=("(?:[^"\\]|\\.)*"|[^ ]*)/g)) {
+      if (key === undefined || raw === undefined) continue;
+      try {
+        request[key] = raw.startsWith('"') ? JSON.parse(raw) : raw;
+      } catch {
+        request[key] = raw;
+      }
+    }
+    if (request.msg !== "dispatch: request") return undefined;
+  }
+  if (
+    typeof request.time !== "string" ||
+    typeof request.route !== "string" ||
+    !/^\d+$/.test(String(request.status)) ||
+    !/^\d+$/.test(String(request.elapsed_ms))
+  ) {
+    return undefined;
+  }
+  return {
+    dbMs: /^\d+$/.test(String(request.db_ms)) ? Number(request.db_ms) : 0,
+    elapsedMs: Number(request.elapsed_ms),
+    node: request.user_agent === "node",
+    route: request.route,
+    status: Number(request.status),
+    whenMs: epochMs(request.time),
+  };
 }
 
-export function requestOf(line: string): Request | undefined {
-  const fields = logFields(line);
-  if (fields?.message !== REQUEST) return undefined;
-  const { method, route, time } = fields;
-  const whenMs = epochMs(typeof time === "string" ? time : "");
-  const status = wholeNumber(fields.status);
-  const elapsedMs = wholeNumber(fields.elapsed_ms);
-  if (Number.isNaN(whenMs) || typeof method !== "string" || typeof route !== "string")
-    return undefined;
-  if (status === undefined || elapsedMs === undefined) return undefined;
-  return {
-    dbMs: wholeNumber(fields.db_ms) ?? 0,
-    elapsedMs,
-    node: fields.user_agent === "node",
-    route,
-    status,
-    whenMs,
-  };
+function serverLog(path: string): ServerLog {
+  if (!existsSync(path)) return "missing";
+  const requests: Request[] = [];
+  for (const line of readFileSync(path, "utf8").split("\n")) {
+    const request = requestOf(line);
+    if (request !== undefined) requests.push(request);
+  }
+  if (requests.length === 0) return "empty";
+  return requests.sort((a, b) => a.whenMs - b.whenMs);
 }
 
 function firstAt(requests: readonly Request[], ms: number): number {

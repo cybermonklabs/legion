@@ -61,11 +61,11 @@ func checkBootWithSlowPostgres(t *testing.T, delayEveryDial bool) {
 
 	process := startDispatchProcessWith(t, dsn.String(), dispatchOptions{})
 	defer func() {
-		if t.Failed() && process.logged(bootProbeDeadline) {
+		if t.Failed() && process.loggedLine(bootProbeDeadline) {
 			t.Logf("the boot probe ran out of its bound at a dial of %s", bootProbeDialDelay)
 		}
 	}()
-	process.awaitLog(t, process.listeningLine())
+	process.awaitLoggedLine(t, process.listeningWant())
 	delayedAtBoot := dials.delayed.Load()
 	undelayedAtBoot := dials.undelayed.Load()
 
@@ -76,7 +76,7 @@ func checkBootWithSlowPostgres(t *testing.T, delayEveryDial bool) {
 			"%s dial inside store.HealthProbeTimeout's two seconds:\n%s",
 			status, health.DB, bootProbeDialDelay, process.Output.String())
 	}
-	if failed := process.logLines(logLine("dispatch: health probe failed")); len(failed) > 0 {
+	if failed := process.linesMatching(logLine("dispatch: health probe failed")); len(failed) > 0 {
 		t.Fatalf("a probe of the health pool failed, so the 200 above came after a cold read rather than from a "+
 			"warm pool:\n%s", rawLines(failed))
 	}
@@ -89,7 +89,7 @@ func checkBootWithSlowPostgres(t *testing.T, delayEveryDial bool) {
 	} else if delayedAtBoot == 0 {
 		t.Fatal("the slow Postgres proxy delayed no dials before Dispatch started listening; want at least one dial named dispatch-health")
 	}
-	process.awaitLog(t, logLine("dispatch: registered this server process"))
+	process.awaitLoggedLine(t, logLine("dispatch: registered this server process"))
 }
 
 func TestAStepOnProcessWhoseBootProbeTimesOutRegistersOnceTheDatabaseAnswers(t *testing.T) {
@@ -111,7 +111,7 @@ func TestAStepOnProcessWhoseBootProbeTimesOutRegistersOnceTheDatabaseAnswers(t *
 	env["DATABASE_URL"] = dsn.String()
 	p := stepProcess(t, db, env)
 	waitReadyz(t, p, "registry")
-	p.awaitLog(t, registrationRetryLine.with("error", "probe the database: context deadline exceeded"))
+	p.awaitLoggedLine(t, registrationRetryLine.with("error", "probe the database: context deadline exceeded"))
 	select {
 	case <-holding:
 	default:
@@ -122,7 +122,7 @@ func TestAStepOnProcessWhoseBootProbeTimesOutRegistersOnceTheDatabaseAnswers(t *
 		t.Fatalf("Dispatch exited after its boot probe timed out:\n%s", p.Output.String())
 	default:
 	}
-	if p.logged(registeredLine) {
+	if p.loggedLine(registeredLine) {
 		t.Fatalf("Dispatch registered before the held probe answered:\n%s", p.Output.String())
 	}
 	if n := migrateRead[int](t, db, `select count(*) from server_processes`); n != 0 {
@@ -142,7 +142,7 @@ func TestAStepOnProcessWhoseBootProbeTimesOutRegistersOnceTheDatabaseAnswers(t *
 	if code := p.Cmd.ProcessState.ExitCode(); code != 0 {
 		t.Fatalf("Dispatch exited %d after SIGTERM, want 0:\n%s", code, p.Output.String())
 	}
-	if lines := p.logLines(registeredLine); len(lines) != 1 {
+	if lines := p.linesMatching(registeredLine); len(lines) != 1 {
 		t.Fatalf("Dispatch logged %d successful registrations, want 1:\n%s", len(lines), p.Output.String())
 	}
 }
@@ -184,7 +184,7 @@ func TestAProcessStoppedWhileWaitingForAdmissionExitsCleanly(t *testing.T) {
 	peer.waitHealthy(t)
 
 	waiting := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{SigningKey: "a-key-the-peer-does-not-share"})
-	waiting.awaitLog(t, registryRefusalLine)
+	waiting.awaitLoggedLine(t, registryRefusalLine)
 	waiting.Terminate(t)
 	waiting.WaitExit(t, "SIGTERM")
 
@@ -192,7 +192,7 @@ func TestAProcessStoppedWhileWaitingForAdmissionExitsCleanly(t *testing.T) {
 	if code := waiting.Cmd.ProcessState.ExitCode(); code != 0 {
 		t.Fatalf("a process stopped while waiting for admission exited %d, want 0:\n%s", code, output)
 	}
-	if !waiting.logged(logLine("dispatch: stopped while waiting for admission to the registry of live server processes").at("INFO")) {
+	if !waiting.loggedLine(logLine("dispatch: stopped while waiting for admission to the registry of live server processes").at("INFO")) {
 		t.Fatalf("a process stopped while waiting for admission did not log the stop at INFO:\n%s", output)
 	}
 }

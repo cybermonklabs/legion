@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -416,7 +417,7 @@ func routerFor(t *testing.T, boot bootConfig, built routes.AppContextOptions) ht
 	if err != nil {
 		t.Fatalf("build the router: %v", err)
 	}
-	handler, background := routes.New(appCtx, roles.All)
+	handler, background := routes.New(appCtx, app.MountAPI, roles.All)
 	t.Cleanup(func() {
 		testwait.Returns(t, "the router's background work (api.Background.Wait: detached work, sockets, hub, relay) to end once the test's lifetime ended", background.Wait)
 	})
@@ -818,7 +819,7 @@ func TestBootRefusesAnEmptySigningKeyFileWithoutPanicking(t *testing.T) {
 	if code := process.Cmd.ProcessState.ExitCode(); code != 1 {
 		t.Errorf("the boot with an empty signing-key file exited %d, want 1:\n%s", code, output)
 	}
-	if !process.logged(logLine("dispatch: load signing key")) || !strings.Contains(output, keyFile) || !strings.Contains(output, "is empty") {
+	if !process.loggedLine(logLine("dispatch: load signing key")) || !strings.Contains(output, keyFile) || !strings.Contains(output, "is empty") {
 		t.Errorf("the boot with an empty signing-key file did not refuse it by name (%s):\n%s", keyFile, output)
 	}
 	if strings.Contains(output, "panic") {

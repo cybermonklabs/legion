@@ -187,7 +187,7 @@ func TestBothBuildsWriteOneDatabaseAtOnce(t *testing.T) {
 	}
 	for _, process := range []*dispatchProcess{previous, current} {
 		for _, failure := range []string{"40P01", "deadlock detected"} {
-			if lines := process.logLines(logLineStarting("").where(fmt.Sprintf("holding %q", failure), func(line dispatchlog.Line) bool {
+			if lines := process.linesMatching(logLineStarting("").where(fmt.Sprintf("holding %q", failure), func(line dispatchlog.Line) bool {
 				return strings.Contains(line.Raw, failure)
 			})); len(lines) > 0 {
 				t.Errorf("the %s logged %q:\n%s", builds.buildName(process), failure, rawLines(lines))

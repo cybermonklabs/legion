@@ -874,7 +874,7 @@ func v1PriorityCursor(t *testing.T, reader *v1Reader, process *dispatchProcess, 
 }
 
 func v1StreamedAnswers(p *dispatchProcess) int {
-	return len(p.logLines(logLine(accesslog.Message).where("a streamed answer to v1-compare", func(line dispatchlog.Line) bool {
+	return len(p.linesMatching(logLine(accesslog.Message).where("a streamed answer to v1-compare", func(line dispatchlog.Line) bool {
 		agent, _ := line.Field("user_agent")
 		_, streamed := line.Field("stream_fetches")
 		return strings.HasPrefix(agent, "v1-compare/") && streamed
@@ -1066,7 +1066,7 @@ func compareV1Refused(t *testing.T, pair *v1Pair, database *store.Store, row v1R
 func v1RequestLine(t *testing.T, p *dispatchProcess, agent string) dispatchlog.Line {
 	t.Helper()
 	return testwait.Until(t, "the request line of "+agent, func() (dispatchlog.Line, bool) {
-		if lines := p.logLines(logLine(accesslog.Message, "user_agent", agent)); len(lines) > 0 {
+		if lines := p.linesMatching(logLine(accesslog.Message, "user_agent", agent)); len(lines) > 0 {
 			return lines[0], true
 		}
 		return dispatchlog.Line{}, false

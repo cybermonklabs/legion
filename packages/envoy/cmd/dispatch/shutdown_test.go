@@ -43,6 +43,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -138,7 +139,7 @@ func TestSIGTERMWithOpenStreamsExitsPromptlyAndSettlesTheOwedDocument(t *testing
 			t.Errorf("%s ended with %v, want the server to close it with 1012", name, ended.err)
 		}
 	}
-	if process.logged(logLine("dispatch: shutdown")) || strings.Contains(process.Output.String(), "requests still in flight") {
+	if process.loggedLine(logLine("dispatch: shutdown")) || strings.Contains(process.Output.String(), "requests still in flight") {
 		t.Errorf("HTTP shutdown did not drain before the document service started")
 	}
 	process.checkSettledAtShutdown(t, database, artifactID)
@@ -192,7 +193,7 @@ func TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument(t *tes
 	t.Logf("the edit's settlement queued behind the issue lock %v after the edit", time.Since(edited))
 
 	signalled := process.Terminate(t)
-	process.awaitLog(t, logLine("dispatch: settle documents with requests still in flight"))
+	process.awaitLoggedLine(t, logLine("dispatch: settle documents with requests still in flight"))
 	t.Logf("the document service started with the request in flight %v after SIGTERM", time.Since(signalled))
 	notTimer := func(pid uint32) bool { return pid != timerPID }
 	waiting := testwait.Until(t, "Shutdown's named settlement to queue behind the issue lock on a backend other than the timer's (the settlement backend PIDs)", func() ([]uint32, bool) {
@@ -253,7 +254,7 @@ func TestSIGTERMWhileAWriteWaitsOnALockCommitsItAndAnswersBeforeExit(t *testing.
 	storetest.WaitForLockWaiters(t, holder, 1)
 
 	signalled := process.Terminate(t)
-	process.awaitLog(t, logLine("dispatch: settle documents with requests still in flight"))
+	process.awaitLoggedLine(t, logLine("dispatch: settle documents with requests still in flight"))
 	testwait.Quiet(t, "Dispatch's exit", process.Exited, time.Until(signalled.Add(lockHeldAfterSIGTERM)),
 		"no state shows whether a shutdown bound gives up on the held write. Releasing the lock, the only later action, ends that write")
 	if err := holder.Rollback(context.Background()); err != nil {
@@ -522,7 +523,7 @@ func TestShutdownWaitsForDeliveryWorkBeforeClosingThePool(t *testing.T) {
 	if err != nil {
 		t.Fatalf("build the router: %v", err)
 	}
-	handler, background := routes.New(appCtx, roles.All)
+	handler, background := routes.New(appCtx, app.MountAPI, roles.All)
 	server := httptest.NewServer(handler)
 	defer server.Close()
 	conn, response, err := gws.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+"/ws/live", http.Header{
@@ -621,7 +622,7 @@ func TestShutdownWaitsForTheOutboxToReleaseThePublisherHold(t *testing.T) {
 	if err != nil {
 		t.Fatalf("build the router: %v", err)
 	}
-	handler, background := routes.New(appCtx, roles.All)
+	handler, background := routes.New(appCtx, app.MountAPI, roles.All)
 	server := httptest.NewServer(handler)
 	defer server.Close()
 
@@ -1067,7 +1068,7 @@ func TestSIGTERMWithTheDatabaseUnansweringExitsWithinTheShutdownBudget(t *testin
 	signalled := process.Terminate(t)
 	process.WaitExit(t, "SIGTERM with the database unanswering")
 	t.Logf("SIGTERM at %s; exited %v after it", signalled.Format(time.RFC3339Nano), time.Since(signalled))
-	if !process.logged(logLine("dispatch: settle documents with requests still in flight")) {
+	if !process.loggedLine(logLine("dispatch: settle documents with requests still in flight")) {
 		t.Errorf("the issue create was not in flight when the document service started")
 	}
 	if !strings.Contains(process.Output.String(), "once the database stopped answering") {
@@ -1386,7 +1387,7 @@ func (p *dispatchProcess) checkSettledAtShutdown(t *testing.T, database *store.S
 	if strings.Contains(output, "settlement unconfirmed") {
 		t.Errorf("the document service could not confirm the owed settlement")
 	}
-	if !p.logged(logLine("dispatch: document settled before shutdown", "room", artifactID)) {
+	if !p.loggedLine(logLine("dispatch: document settled before shutdown", "room", artifactID)) {
 		t.Errorf("the document service did not settle the owed document before exiting")
 	}
 	if settlementOwed(t, database, artifactID) {
@@ -1467,8 +1468,8 @@ func TestDispatchServesOnTheListenSocketItInheritsWithNoAddressSet(t *testing.T)
 		t.Fatalf("Dispatch was started with DISPATCH_PORT or DISPATCH_LISTEN_HOST set:\n%s", environment)
 	}
 	process.waitHealthy(t)
-	if !process.logged(process.listeningLine()) {
-		t.Errorf("Dispatch did not log %s:\n%s", process.listeningLine(), process.Output.String())
+	if !process.loggedLine(process.listeningWant()) {
+		t.Errorf("Dispatch did not log %s:\n%s", process.listeningWant(), process.Output.String())
 	}
 }
 
@@ -1505,10 +1506,10 @@ func TestDispatchRefusesAListenFDThatIsNotASocketAndBindsNothing(t *testing.T) {
 	if code := cmd.ProcessState.ExitCode(); code != 1 {
 		t.Errorf("Dispatch exited %d, want 1:\n%s", code, output)
 	}
-	if !process.logged(logLine("dispatch: resolve boot config").holding("error", "DISPATCH_LISTEN_FD=3 is not a socket")) {
+	if !process.loggedLine(logLine("dispatch: resolve boot config").holding("error", "DISPATCH_LISTEN_FD=3 is not a socket")) {
 		t.Errorf("Dispatch did not refuse its boot naming DISPATCH_LISTEN_FD=3 and what is wrong with it:\n%s", output)
 	}
-	if process.logged(logLineStarting("dispatch: listen")) {
+	if process.loggedLine(logLineStarting("dispatch: listen")) {
 		t.Errorf("Dispatch bound or served an address in the descriptor's place:\n%s", output)
 	}
 }
@@ -1716,7 +1717,11 @@ func (p *dispatchProcess) listening() bool {
 	return found && address == p.address()
 }
 
-func (p *dispatchProcess) listeningLine() lineWant {
+func (p *dispatchProcess) listeningLine() string {
+	return `msg="dispatch: listening" addr=127.0.0.1:` + strconv.Itoa(p.port)
+}
+
+func (p *dispatchProcess) listeningWant() lineWant {
 	return logLine(listeningMessage, "addr", p.address())
 }
 
@@ -1787,7 +1792,7 @@ func (p *dispatchProcess) healthyOrGiveUp() error {
 
 func (p *dispatchProcess) healthy(t *testing.T) error {
 	t.Helper()
-	listening := p.listeningLine()
+	listening := p.listeningWant()
 	exited := func() bool {
 		select {
 		case <-p.Exited:

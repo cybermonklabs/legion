@@ -67,7 +67,7 @@ func TestTheCIReconcilePassRunsInTheDispatchProcess(t *testing.T) {
 	if answer := process.send(t, http.MethodGet, "/api/v1/whoami", "", request); answer.status != http.StatusOK {
 		t.Fatalf("GET /api/v1/whoami while the process serves = %s, want 200", answer)
 	}
-	process.awaitLog(t, logLine("dispatch duty: leased pass ran", "lease", "ci-reconcile"))
+	process.awaitLoggedLine(t, logLine("dispatch duty: leased pass ran", "lease", "ci-reconcile"))
 	waitForCIReconcilePasses(t, process, "a pass that took the one unread head up and read it whole", func(passes []map[string]string) bool {
 		for _, pass := range passes {
 			if pass["heads_unread"] == "1" && pass["heads_recorded"] == "0" && pass["heads"] == "1" && pass["requests"] == "2" &&
@@ -78,8 +78,8 @@ func TestTheCIReconcilePassRunsInTheDispatchProcess(t *testing.T) {
 		return false
 	})
 	awaitCIReconcileHeadRecord(t, bucket, key)
-	process.awaitLog(t, logLine(githubrate.Msg))
-	process.awaitLog(t, logLine(accesslog.Message, "method", http.MethodGet, "path", "/api/v1/whoami", "user_agent", userAgent, "status", "200"))
+	process.awaitLoggedLine(t, logLine(githubrate.Msg))
+	process.awaitLoggedLine(t, logLine(accesslog.Message, "method", http.MethodGet, "path", "/api/v1/whoami", "user_agent", userAgent, "status", "200"))
 }
 
 func TestCIVerificationReadsWithoutGitHubLoops(t *testing.T) {
@@ -142,7 +142,7 @@ func TestCIVerificationReadsWithoutGitHubLoops(t *testing.T) {
 
 func ciReconcilePasses(process *dispatchProcess) []map[string]string {
 	var passes []map[string]string
-	for _, line := range process.logLines(logLine("ci reconcile pass")) {
+	for _, line := range process.linesMatching(logLine("ci reconcile pass")) {
 		fields := map[string]string{}
 		for name := range line.Attrs {
 			fields[name], _ = line.Field(name)
