@@ -471,6 +471,7 @@ func TestARestoreStoresThePathWhateverWasStored(t *testing.T) {
 		"the-newest-place-to-the-same-path":  {Native, restore(session, 2, 5, Native), Native, 5},
 		"the-newest-place-to-the-other-path": {Native, restore(session, 2, 5, Legacy), Native, 5},
 		"a-lower-place-to-the-other-path":    {Legacy, restore(session, 2, 3, Native), Legacy, 5},
+		"a-lower-place-under-its-own-id":     {Legacy, restore(session, 1, 3, Native), Legacy, 5},
 		"a-higher-place":                     {Native, restore(session, 2, 6, Legacy), Legacy, 6},
 		"the-newest-change-again":            {Native, restore(session, 1, 5, Native), Native, 5},
 		"the-operators-step":                 {Native, ChangeRequest{Session: session, From: FromNone, To: string(Legacy), By: "example-operator", Operator: true}, Native, 0},
@@ -632,6 +633,11 @@ func TestAnUnknownWordOfAChangeReadsAsUnknown(t *testing.T) {
 			scan(t, s, &kept, `select count(*) from session_path_refusals`)
 			if everyRow(t, s) != rows || kept != 0 {
 				t.Errorf("a session whose path is an unknown word was stored anew, or %d refusals were kept", kept)
+			}
+			exec(t, s, `update session_path_changes set to_path = 'native' where session = $1`, session)
+			connect(t, s, session, Native)
+			if made := move(t, s, offered, back); made.Path != string(Legacy) || made.Change.Place != 2 {
+				t.Errorf("the same move once the word is known = %+v, %+v; want legacy at the place 2", made, made.Change)
 			}
 		})
 	}

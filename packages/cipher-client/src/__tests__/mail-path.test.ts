@@ -73,7 +73,7 @@ const granted = (count: number, extra: Record<string, unknown> = {}): StubAnswer
 
 const CLIENT_HEADERS = ["content-length", "dpop", "dpop-holder"];
 
-test("a trade without the path options is the whole request of before", async () => {
+test("a trade without the path options sends the body and the client headers of before", async () => {
   let got = "";
   const server = Bun.serve({
     port: 0,

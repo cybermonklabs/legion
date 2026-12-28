@@ -350,15 +350,21 @@ func (s *pathStand) unreadPaths(t *testing.T) float64 {
 	return count
 }
 
+func (s *pathStand) refusedUnread(t *testing.T, before float64) bool {
+	t.Helper()
+	return testwait.Holds(5*time.Second, 50*time.Millisecond, func() bool { return s.unreadPaths(t) > before })
+}
+
 func (p pathSession) admitted(t *testing.T, token, want string) *nats.Conn {
 	t.Helper()
-	conn := testwait.UntilPolling(t, pathAskEvery, p.name+" to be admitted at the hub", func() (*nats.Conn, bool) {
+	var conn *nats.Conn
+	testwait.WithinPolling(t, time.Minute, pathAskEvery, p.name+" to be admitted at the hub", func() bool {
 		unread := p.unreadPaths(t)
-		conn, err := p.signIn(token)
-		if err != nil && p.unreadPaths(t) == unread {
+		var err error
+		if conn, err = p.signIn(token); err != nil && !p.refusedUnread(t, unread) {
 			t.Fatalf("%s was refused at the hub: %v", p.name, err)
 		}
-		return conn, err == nil
+		return err == nil
 	})
 	t.Cleanup(conn.Close)
 	if got, err := pathOf(conn, p.name); err != nil || got != want {
@@ -387,9 +393,10 @@ func TestTwoAuthProcessesKeepOnePathForASessionWhateverTheirSettingsSay(t *testi
 	s.start(t, []string{offersNative, startsOnNative}, []string{offersNative})
 	var sessions []pathSession
 	stored := map[string]string{}
-	for i := range 8 {
-		p := s.session(t, fmt.Sprintf("ses_first_%d", i))
-		sessions = append(sessions, p)
+	pairs := 0
+	for len(sessions) < 8 {
+		pairs++
+		p := s.session(t, fmt.Sprintf("ses_first_%d", pairs))
 		type attempt struct {
 			token, told string
 			conn        *nats.Conn
@@ -402,11 +409,16 @@ func TestTwoAuthProcessesKeepOnePathForASessionWhateverTheirSettingsSay(t *testi
 				t.Fatalf("process %d told %s the path %q before its first connection, want its own setting's, %q", k, p.name, a.told, want)
 			}
 		}
+		unread := s.unreadPaths(t)
 		var together sync.WaitGroup
 		for k := range attempts {
 			together.Go(func() { attempts[k].conn, attempts[k].err = p.signIn(attempts[k].token) })
 		}
 		together.Wait()
+		if attempts[0].err != nil && attempts[1].err != nil && s.refusedUnread(t, unread) {
+			continue
+		}
+		sessions = append(sessions, p)
 		stored[p.name] = s.stored(t, p.name)
 		admitted := 0
 		for k := range attempts {

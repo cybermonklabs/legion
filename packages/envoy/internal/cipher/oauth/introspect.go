@@ -23,8 +23,9 @@ func (p *Provider) IntrospectAs(ctx context.Context, token string, reader identi
 }
 
 // IntrospectReading is IntrospectAs that says how the read of the token's record ended: read is
-// called with its error, ErrStoredClaimMalformed for a record that does not read, before the hold of
-// the token's person is asked for. It is not called for a token that no record can match.
+// called with its error, before the hold of the token's person is asked for. For a record that does
+// not read that is ErrStoredClaimMalformed, also where the answer is another error or not live. It is
+// not called for a token that no record can match.
 func (p *Provider) IntrospectReading(ctx context.Context, token string, reader identity.Account, read func(error)) (oauthwire.Introspection, error) {
 	return p.introspectAs(ctx, token, reader, read, false)
 }
@@ -93,7 +94,11 @@ func (p *Provider) introspect(ctx context.Context, token string, reader identity
 			return oauthwire.Introspection{}, nil
 		}
 		err = brokerFailure(err)
-		read(err)
+		if errors.Is(err, oauthstore.ErrStoredRequestMalformed) {
+			read(fmt.Errorf("%w: %w", ErrStoredClaimMalformed, err))
+		} else {
+			read(err)
+		}
 		return oauthwire.Introspection{}, err
 	}
 	if kind != oauth2.AccessToken {
@@ -101,10 +106,14 @@ func (p *Provider) introspect(ctx context.Context, token string, reader identity
 		return oauthwire.Introspection{}, nil
 	}
 	answer, person, elsewhere, err := introspectionAnswer(request, reader)
+	unread := err
 	if elsewhere != nil {
 		elsewhere.log(1)
+		if elsewhere.malformed != "" {
+			unread = fmt.Errorf("%w: %s", ErrStoredClaimMalformed, elsewhere.malformed)
+		}
 	}
-	read(err)
+	read(unread)
 	if err != nil || !answer.Active {
 		return answer, err
 	}

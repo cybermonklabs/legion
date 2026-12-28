@@ -2,6 +2,7 @@ package oauth_test
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -46,5 +47,43 @@ func TestAnUnsignedTokenIsAnsweredWithNoStoreRead(t *testing.T) {
 	}
 	if len(reads) != 1 || reads[0] != err {
 		t.Errorf("the reads of the real token's record are said to have ended with %v, want once with %v", reads, err)
+	}
+}
+
+func TestARecordThatDoesNotReadIsNoAnswerThatIsMissing(t *testing.T) {
+	t.Parallel()
+	for name, row := range map[string]struct {
+		request string
+		refused bool
+	}{
+		"as-stored":                      {request: `request`, refused: false},
+		"a-request-of-no-shape":          {request: `'"example"'`, refused: true},
+		"a-client-not-known":             {request: `jsonb_set(request, '{client_id}', '"example-client"')`, refused: true},
+		"a-claim-of-another-type":        {request: `jsonb_set(request, '{session,extra,projects}', '["ACME"]')`, refused: true},
+		"introspectors-that-do-not-read": {request: `jsonb_set(request, '{session,extra,` + oauthwire.ClaimIntrospectors + `}', '7')`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newExchangeFixture(t, func(*oauth.Config) {})
+			f.registers(t, account, "pod-uid-1", "implementer-g1")
+			token := f.exchanged(t, exchangeForm(f.podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, "implementer-g1"), newKey(t))
+			if _, err := f.pool.Exec(t.Context(), `update oauth_access_tokens set request = `+row.request); err != nil {
+				t.Fatal(err)
+			}
+			var reads []error
+			answer, err := f.provider.IntrospectReading(t.Context(), token, testReader, func(err error) { reads = append(reads, err) })
+			if (err != nil) != row.refused || answer.Active != (name == "as-stored") {
+				t.Errorf("the token is answered active=%v, %v", answer.Active, err)
+			}
+			if name == "as-stored" {
+				if len(reads) != 1 || reads[0] != nil {
+					t.Errorf("the reads of a record that reads are said to have ended with %v, want once with none", reads)
+				}
+				return
+			}
+			if len(reads) != 1 || !errors.Is(reads[0], oauth.ErrStoredClaimMalformed) {
+				t.Errorf("the reads are said to have ended with %v, want once with %v", reads, oauth.ErrStoredClaimMalformed)
+			}
+		})
 	}
 }

@@ -287,6 +287,9 @@ func flatten(request oauth2.Requester) (storedRequest, error) {
 	}, nil
 }
 
+// ErrStoredRequestMalformed is a stored request that the database answered and that does not read as one.
+var ErrStoredRequestMalformed = errors.New("oauthstore: a stored OAuth request is malformed")
+
 func (s *Store) hydrate(ctx context.Context, raw []byte, session oauth2.Session, stored *storedRequest) error {
 	switch typed := session.(type) {
 	case nil:
@@ -301,11 +304,11 @@ func (s *Store) hydrate(ctx context.Context, raw []byte, session oauth2.Session,
 	}
 	stored.Session = session
 	if err := json.Unmarshal(raw, stored); err != nil {
-		return fmt.Errorf("decode stored OAuth request: %w", err)
+		return fmt.Errorf("%w: decode stored OAuth request: %w", ErrStoredRequestMalformed, err)
 	}
 	client, err := s.GetClient(ctx, stored.ClientID)
 	if err != nil {
-		return fmt.Errorf("stored OAuth request names client %q, which the provider does not register (%v)", stored.ClientID, err)
+		return fmt.Errorf("%w: it names client %q, which the provider does not register (%v)", ErrStoredRequestMalformed, stored.ClientID, err)
 	}
 	stored.Client = client
 	return nil

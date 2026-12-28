@@ -77,9 +77,10 @@ type pathChange struct {
 	At string `json:"at"`
 	// The id of the move that asked for it.
 	Transfer string `json:"transfer"`
-	// The path before the change: legacy or native.
+	// The path before the change: legacy or native, or unknown for a stored word that this release does
+	// not know.
 	From string `json:"from"`
-	// The path that the change stored: legacy or native.
+	// The path that the change stored: legacy or native, or unknown as from is.
 	To string `json:"to"`
 }
 

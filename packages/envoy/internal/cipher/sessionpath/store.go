@@ -12,7 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// Store holds the paths and their changes in the auth service's database, in the tables of Schema.
+// Store holds the paths and their changes in the tables of Schema, which logindb makes.
 type Store struct {
 	Pool   *pgxpool.Pool
 	Schema string
@@ -323,9 +323,8 @@ const sweepBatch = 1000
 // their age once more at the delete: a connection can renew its path while the delete waits for the row.
 func (s Store) Sweep(ctx context.Context) error {
 	for range 10 {
-		tag, err := s.Pool.Exec(ctx, `delete from `+s.table("session_paths")+` where session in (select session from `+s.table("session_paths")+`
-			where path = 'legacy' and used_at <= clock_timestamp() - interval '31 days' order by used_at limit $1)
-			and path = 'legacy' and used_at <= clock_timestamp() - interval '31 days'`, sweepBatch)
+		tag, err := s.Pool.Exec(ctx, `delete from `+s.table("session_paths")+` p where p.session in (select p.session from `+s.table("session_paths")+` p
+			where not `+counts+` order by p.used_at limit $1) and not `+counts, sweepBatch)
 		if err != nil {
 			return fmt.Errorf("sessionpath: delete the paths that count as none: %w", err)
 		}

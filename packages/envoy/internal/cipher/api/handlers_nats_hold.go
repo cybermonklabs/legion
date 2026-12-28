@@ -24,7 +24,7 @@ import (
 )
 
 // NATSHold is what the NATS writer hold's routes need: the store of the tables they write
-// (internal/cipher/natshold, migration 0044_nats_hold), the operator's public keys every write
+// (internal/cipher/natshold, made by internal/cipher/logindb), the operator's public keys every write
 // must be signed by, the one writer they admit, the operator entry of BROKER_NATS_SERVICES, and
 // the Google callers of BROKER_NATS_HOLD_READERS, which they admit on GET /v1/nats-hold alone.
 // The routes are the only writer of those tables a deployment runs: the operator's commands

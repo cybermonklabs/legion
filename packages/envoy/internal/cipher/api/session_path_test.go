@@ -528,6 +528,8 @@ func TestTheStoredPathOfASessionAnswersEachChangeWithItsOwnTimes(t *testing.T) {
 	back := first
 	back.Place, back.Link, back.From, back.To = 2, strings.Repeat("ab", 32), sessionpath.Native, sessionpath.Legacy
 	back.At, back.FromPathEnds = first.At.Add(24*time.Hour), first.FromPathEnds.Add(24*time.Hour)
+	toUnknown := first
+	toUnknown.To = sessionpath.StoredUnknown
 	for _, tc := range []struct {
 		name  string
 		state sessionpath.State
@@ -542,6 +544,9 @@ func TestTheStoredPathOfASessionAnswersEachChangeWithItsOwnTimes(t *testing.T) {
 			`{"path":"native","program_paths":["native"],"offered":true,"changes":[]}`},
 		{"no stored path", sessionpath.State{Path: "none"},
 			`{"path":"none","program_paths":null,"offered":true,"changes":[]}`},
+		{"a path and a change of words not known", sessionpath.State{Path: "unknown", Changes: []sessionpath.RecordedChange{{Change: toUnknown}}},
+			`{"path":"unknown","program_paths":null,"offered":true,"changes":[` + strings.TrimSuffix(strings.Replace(pathChangeJSON, `"to":"native"`, `"to":"unknown"`, 1), "}") +
+				`,"from_path_ends":"2026-01-02T03:16:05.123456Z","from_path_ended":false}]}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -559,14 +564,14 @@ func TestTheChangedSessionsComeInPages(t *testing.T) {
 	t.Parallel()
 	const last = "pod/A&B+C"
 	first, second := pathChange(), pathChange()
-	second.Place, second.From, second.To = 2, sessionpath.Native, sessionpath.Legacy
+	second.Place, second.From, second.To = 2, sessionpath.StoredUnknown, sessionpath.Legacy
 	store := servingPaths()
 	store.changedSince = func(call changedSinceCall) ([]sessionpath.SessionChange, string, error) {
 		switch call.after {
 		case "":
 			return []sessionpath.SessionChange{{Session: last, Changed: sessionpath.Changed{Path: "native", Change: &first}}}, last, nil
 		case last:
-			return []sessionpath.SessionChange{{Session: pathSession, Changed: sessionpath.Changed{Path: "none", Change: &second, FromPathEnded: true}}}, "", nil
+			return []sessionpath.SessionChange{{Session: pathSession, Changed: sessionpath.Changed{Path: "unknown", Change: &second, FromPathEnded: true}}}, "", nil
 		}
 		return nil, "", nil
 	}
@@ -578,8 +583,8 @@ func TestTheChangedSessionsComeInPages(t *testing.T) {
 			`{"changes":[{"session":"pod/A\u0026B+C","path":"native","change":`+pathChangeJSON+`,"from_path_ends":"2026-01-02T03:16:05.123456Z","from_path_ended":false}],"next":"pod/A\u0026B+C"}`)
 		next := pathListRoute + "&after=" + url.QueryEscape(decode[struct{ Next string }](t, page.body).Next)
 		answeredExactly(t, "GET "+next, rig.call(t, http.MethodGet, next, rig.token(t, caller), ""), http.StatusOK, "",
-			`{"changes":[{"session":"`+pathSession+`","path":"none","change":`+
-				strings.Replace(strings.Replace(pathChangeJSON, `"place":1`, `"place":2`, 1), `"from":"legacy","to":"native"`, `"from":"native","to":"legacy"`, 1)+
+			`{"changes":[{"session":"`+pathSession+`","path":"unknown","change":`+
+				strings.Replace(strings.Replace(pathChangeJSON, `"place":1`, `"place":2`, 1), `"from":"legacy","to":"native"`, `"from":"unknown","to":"legacy"`, 1)+
 				`,"from_path_ends":"2026-01-02T03:16:05.123456Z","from_path_ended":true}]}`)
 		since := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 		if want := []changedSinceCall{{since, ""}, {since, last}}; !slices.EqualFunc(store.lists, want, func(a, b changedSinceCall) bool { return a.since.Equal(b.since) && a.after == b.after }) {
