@@ -699,16 +699,18 @@ export async function readManagedCodexHandoff(
   })
 }
 
-export async function readManagedCodexHandoffByMessage(
+export async function readManagedCodexHandoffOfEvent(
   source: PhaseSource,
   messageId: string,
+  eventId: string | undefined,
+  attempt?: number,
 ): Promise<ManagedCodexHandoff | null> {
   return withPhaseNews(source, (database) => {
     return database
-      .query<ManagedCodexHandoff, [string, number, string]>(
-        `${managedHandoffs} AND native.message_id = ?`,
+      .query<ManagedCodexHandoff, [string, number, string, string | null, number | null]>(
+        `${managedHandoffs} AND native.message_id = ? AND (native.event_id IS ? OR native.attempt = ?)`,
       )
-      .get(source.claimToken, source.generation, messageId)
+      .get(source.claimToken, source.generation, messageId, eventId ?? null, attempt ?? null)
   })
 }
 

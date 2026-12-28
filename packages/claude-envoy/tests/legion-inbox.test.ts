@@ -385,29 +385,19 @@ test.each([
 
 test.each([
   {
-    copy: "repeats an input",
-    says: "that the message is withdrawn",
+    says: "that this input is withdrawn",
     ends: "withdrawn",
-    line: { repeats: inputUuid },
-    answer: { withdrawn: ["person"] },
+    answer: { withdrawn: ["person"], withdrawnInputs: [inputUuid] },
   },
+  { says: "nothing of the message", ends: "not-known", answer: { withdrawn: [] } },
   {
-    copy: "repeats an input",
-    says: "nothing of the message",
+    says: "that another attempt of the message is withdrawn",
     ends: "not-known",
-    line: { repeats: inputUuid },
-    answer: { withdrawn: [] },
-  },
-  {
-    copy: "names no earlier input",
-    says: "that the message is not known",
-    ends: "not-known",
-    line: {},
-    answer: { withdrawn: [], notKnown: ["person"] },
+    answer: { withdrawn: ["person"], withdrawnInputs: ["another input"] },
   },
 ])(
-  "a person's card that $copy and waits for the bridge's capabilities is $ends by a Stop whose answer says $says",
-  async ({ line: copy, answer, ends }) => {
+  "a person's card that repeats an input and waits for the bridge's capabilities is $ends by a Stop whose answer says $says",
+  async ({ answer, ends }) => {
     const asked = Promise.withResolvers<{ readonly id: string; readonly socket: Socket }>()
     const { socketPath, lines } = await inbox((line, socket) => {
       if (line.kind === "stop") return { id: line.id, ok: true, outcome: "stopped", ...answer }
@@ -420,7 +410,7 @@ test.each([
     const card = notifier.notification({
       ...notification("card", "evt-card"),
       messageId: "person",
-      ...copy,
+      repeats: inputUuid,
     })
     const { id, socket } = await asked.promise
     expect(await notifier.stopTurn("bridge-turn")).toEqual({ outcome: "stopped", ...answer })

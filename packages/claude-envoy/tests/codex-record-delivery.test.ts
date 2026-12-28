@@ -2,9 +2,16 @@ import { Database } from "bun:sqlite"
 import { expect, test } from "bun:test"
 import { existsSync, renameSync, statSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
+import { MOVED_ACCEPTED_SEND_REPLY } from "@legion/contracts"
+import { MOVED_BTW_REFUSAL, MOVED_COMMAND_REFUSAL } from "@legion/pi-shared/dispatch-user-turn"
 import { processRunning } from "@legion/test-fixtures/process-end"
 import { span } from "@legion/test-fixtures/wait"
-import { inboxContext, QUEUE_RUN_MAX_MS } from "../src/codex/codex-inbox"
+import {
+  codexInboxDirectory,
+  inboxContext,
+  inboxDeliveries,
+  QUEUE_RUN_MAX_MS,
+} from "../src/codex/codex-inbox"
 import { CODEX_COMMAND_REFUSAL } from "../src/codex/codex-user-turns"
 import { codexPhaseNewsDirectory } from "../src/legion/codex-phase-news"
 import {
@@ -14,6 +21,7 @@ import {
   inputRows,
   NO_ANSWER,
   REFUSED,
+  type RelayedFrame,
   recordFaults,
   toolResultRow,
   turnStarted,
@@ -22,8 +30,10 @@ import {
 } from "./codex-record-fixture"
 
 const open = codexConversations()
+type Run = ReturnType<typeof open>
 
 const THREAD = "01a2b5d3-56bd-7681-b489-339810d0ce49"
+const NEXT = "01a2b5eb-c405-7902-98a7-2a8fe916f19d"
 const FIRST_SEND = "019c0000-0000-7000-8000-000000000001"
 const SECOND_SEND = "019c0000-0000-7000-8000-000000000002"
 const THIRD_SEND = "019c0000-0000-7000-8000-000000000003"
@@ -74,6 +84,50 @@ test("cards that arrive during one turn go into one hook context, and one row an
   )
   expect(run.queuedRuns()).toBe(0)
 })
+
+interface Effects {
+  readonly queued: number
+  readonly told: readonly unknown[]
+  readonly handled: number
+}
+const SHOWN_ONCE: Effects = { queued: 1, told: [], handled: 1 }
+const REFUSED_ONCE: Effects = { queued: 0, told: ["refused"], handled: 1 }
+const ANSWERED: readonly [string, (run: Run) => RelayedFrame, Effects][] = [
+  ["a session's message", (run) => run.mail("evt-answered", "the build is green"), SHOWN_ONCE],
+  ["a person's message", (run) => run.person(FIRST_SEND, "Ship it."), SHOWN_ONCE],
+  ["a direct post", (run) => run.person(FIRST_SEND, "Ship it.", { post: true }), SHOWN_ONCE],
+  ["a command", (run) => run.person(FIRST_SEND, "/compact"), REFUSED_ONCE],
+]
+test.each(ANSWERED)(
+  "%s that was answered does nothing when it comes again, also after a restart",
+  async (_, made, once) => {
+    const run = open(THREAD)
+    const journal = run.rollout({ made: 1 })
+    await run.start(journal)
+    const effects = (): Effects => ({
+      queued: run.queuedRuns(),
+      told: run.dispatch.replies.map(({ body }) => body["command_outcome"]),
+      handled: run.completions().length,
+    })
+    const frame = { ...made(run), seq: 1, storedAt: new Date().toISOString() }
+    const sent = run.send(frame)
+    if (once.queued > 0) {
+      const queued = await run.nextRun()
+      queued.end()
+      journal.append(...inputRows(queued.message, queued.clientId))
+    }
+    await run.until("the message's answer", () => sent.answers().includes("done"))
+    expect(effects()).toEqual(once)
+
+    expect(await run.relayOnce({ ...frame, delivered: 2 })).toBe("done")
+    expect(effects()).toEqual(once)
+
+    await run.kill()
+    await run.start(journal)
+    expect(await run.relayOnce({ ...frame, delivered: 3 })).toBe("done")
+    expect(effects()).toEqual(once)
+  },
+)
 
 test("the lines of an outage start no turn and leave no record, and a restart that finds them waiting holds up no message", async () => {
   const run = open(THREAD)
@@ -283,20 +337,120 @@ test.each([
   },
 )
 
-test("a command whose take never reached Dispatch shows as a card, and nobody is told that it was refused", async () => {
+test("a command whose take never reached Dispatch shows as a card with its whole body, and nobody is told that it was refused", async () => {
   const run = open(THREAD)
   const journal = run.rollout({ made: 1 })
   await run.start(journal)
-  const asked = run.person(FIRST_SEND, "/compact")
+  const asked = run.person(FIRST_SEND, `/compact ${"word ".repeat(1_000)}and keep the plan`)
   await run.killAt(asked, "accept", "before it", recordFaults(join(run.root, "faults")))
 
   await run.start(journal)
   run.dispatch.silent = true
   expect(await run.relayOnce(asked)).toBe("nak")
   run.dispatch.silent = false
-  expect(await run.relay(asked)).toBe("queued")
+  expect(await run.relayOnce(asked)).toBe("queued")
+  const card = await run.nextRun()
+  card.end()
+  expect(card.message).toContain("and keep the plan")
+  const { queued } = inboxDeliveries(codexInboxDirectory(join(run.root, "plugin-data"), THREAD))
+  expect(queued(card.message, card.clientId)).toMatchObject({ cardDispatchMessageId: FIRST_SEND })
   expect(run.dispatch.replies).toEqual([])
 })
+
+test("a /new outside a pod shows the next session no message that waits for the old one, and each is answered once, also after a resume", async () => {
+  const run = open(THREAD)
+  const first = run.rollout({ made: 1 })
+  await run.start(first)
+  const frames = {
+    asked: run.person(FIRST_SEND, "Ship it."),
+    command: run.person(SECOND_SEND, "/compact", { post: true }),
+    question: run.person(THIRD_SEND, "which file?", { mode: "btw", post: true }),
+  }
+  const accepting = run.holdStep("accept")
+  const sent = Object.values(frames).map((frame) => run.send(frame))
+  const accept = await accepting
+  await run.until("the messages behind it", () => sent.every((one) => one.answers().length > 0))
+
+  await run.record(run.rollout({ thread: NEXT, made: 2 }))
+  await run.until("the next session to register", run.subscribed)
+  await accept.answer()
+  await run.until("each waiting message to be given back or answered", () =>
+    sent.every((one) => ["done", "nak"].includes(one.answers().at(-1) ?? "")),
+  )
+  expect(sent.map((one) => one.answers().at(-1))).toEqual(["nak", "nak", "done"])
+  expect(run.queuedRuns()).toBe(0)
+  const answered = () =>
+    Object.fromEntries(run.dispatch.replies.map(({ path, body }) => [path, body]))
+  const moved = {
+    [`/api/v1/messages/${FIRST_SEND}/reply`]: { body: MOVED_ACCEPTED_SEND_REPLY },
+    [`/api/v1/comments/${THIRD_SEND}/direct-replies`]: { error: MOVED_BTW_REFUSAL },
+  }
+  expect(run.dispatch.replies).toHaveLength(2)
+  expect(answered()).toMatchObject(moved)
+
+  await run.record(first)
+  await run.until("the first session to register again", run.subscribed)
+  expect(await run.fates(frames)).toEqual({ asked: "queued", command: "done", question: "done" })
+  expect(run.dispatch.replies).toHaveLength(3)
+  expect(answered()).toMatchObject({
+    ...moved,
+    [`/api/v1/comments/${SECOND_SEND}/direct-replies`]: {
+      body: expect.stringContaining(CODEX_COMMAND_REFUSAL),
+    },
+  })
+})
+
+test("a command whose session a /new ends while Dispatch accepts it is refused to its person once, also after a resume", async () => {
+  const run = open(THREAD)
+  const first = run.rollout({ made: 1 })
+  await run.start(first)
+  const command = run.person(FIRST_SEND, "/compact")
+  const accepting = run.holdStep("accept")
+  const sent = run.send(command)
+  const accept = await accepting
+  await run.record(run.rollout({ thread: NEXT, made: 2 }))
+  await run.until("the next session to register", run.subscribed)
+  await accept.answer()
+  await run.until("the command to be given back or answered", () =>
+    ["done", "nak"].includes(sent.answers().at(-1) ?? ""),
+  )
+  expect(sent.answers().at(-1)).toBe("done")
+
+  await run.record(first)
+  await run.until("the first session to register again", run.subscribed)
+  expect(await run.relay(command)).toBe("done")
+  expect(run.queuedRuns()).toBe(0)
+  expect(run.dispatch.replies).toEqual([
+    {
+      path: `/api/v1/messages/${FIRST_SEND}/reply`,
+      body: expect.objectContaining({ body: MOVED_COMMAND_REFUSAL, command_outcome: "not_sent" }),
+    },
+  ])
+})
+
+test.each(["refuses", "says that a Stop withdrew"] as const)(
+  "a message that Dispatch %s as a /new comes shows nothing in the new session, and nobody is told that it moved",
+  async (answer) => {
+    const run = open(THREAD)
+    await run.start(run.rollout({ made: 1 }))
+    const asked = run.person(FIRST_SEND, "not for the next session")
+    if (answer === "refuses") {
+      run.dispatch.storesFailed(asked.payload, "the accept is refused")
+    } else {
+      run.dispatch.refusesWithdrawn = true
+      run.dispatch.takesStop([FIRST_SEND])
+    }
+    const accepting = run.holdStep("accept")
+    const sent = run.send(asked)
+    const accept = await accepting
+    await run.record(run.rollout({ thread: NEXT, made: 2 }))
+    await run.until("the next session to register", run.subscribed)
+    await accept.answer()
+    await run.until("the message to be given back", () => sent.answers().at(-1) === "nak")
+    expect([run.queuedRuns(), run.waiting()]).toEqual([0, 0])
+    expect(run.dispatch.replies).toEqual([])
+  },
+)
 
 test.each([
   ["message", "before it", false],

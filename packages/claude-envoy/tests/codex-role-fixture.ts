@@ -1,5 +1,15 @@
 import { expect } from "bun:test"
-import { appendFile, mkdir, open, readFile, rename, rmdir, stat, unlink, writeFile } from "node:fs/promises"
+import {
+  appendFile,
+  mkdir,
+  open,
+  readFile,
+  rename,
+  rmdir,
+  stat,
+  unlink,
+  writeFile,
+} from "node:fs/promises"
 import { basename, join, resolve } from "node:path"
 import { legacyAgentSubject, roleTopic } from "@legion/contracts"
 import { LegionWaitNewsRequest, LegionWaitRequest } from "@legion/contracts/legion-api"
@@ -18,6 +28,7 @@ import { settled, until } from "@legion/test-fixtures/wait"
 import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { z } from "zod"
+import type { ClaudeRecordRuntime } from "../src/claude-record-delivery"
 import {
   codexRelayDeliveryWasHandled,
   prepareCodexRelayDelivery,
@@ -25,9 +36,12 @@ import {
   readCodexRelayDelivery,
 } from "../src/codex/codex-cli"
 import { createCodexDelivery } from "../src/codex/codex-delivery"
+import { type CodexHostRecords, createCodexHostRecords } from "../src/codex/codex-host-records"
 import { codexInboxDirectory, putInbox, takenBy, withdrawWaiting } from "../src/codex/codex-inbox"
+import { takeOverCodexRecords } from "../src/codex/codex-record-takeover"
 import { codexCardNotifier } from "../src/codex/codex-server"
 import { codexTakes } from "../src/codex/codex-takes"
+import { codexHostRecordsFile } from "../src/codex/codex-thread-id"
 import { createCodexUserTurnRouter } from "../src/codex/codex-user-turns"
 import { startChannelSession } from "../src/envoy-channel-server"
 import {
@@ -38,11 +52,13 @@ import {
   readCodexPhaseNews,
   releaseCodexHookTake,
 } from "../src/legion/codex-phase-news"
+import { readCodexThreadMarker } from "../src/legion/codex-role-binding"
 import { SessionIdentity } from "../src/session-identity"
 import { recordTakenMessage, takenMarkerName, takenMessagesDirectory } from "../src/taken-messages"
 import { markVersionedUpdateAnswered, readUpdateAnsweredMark } from "../src/update-answered-marker"
 import { FakeNats, sessionOptions } from "./channel-session-harness"
-import { recordedTakes } from "./recorded-takes"
+import { codexWrites, inputRows } from "./codex-record-fixture"
+import { recordedTakes } from "./codex-recorded-takes"
 import { collected } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
@@ -74,7 +90,11 @@ export function codexRoleFixture() {
         ? root
         : socketRoot("the native queue socket", queueSocketRefusal),
   })
-  return { scratch, socketScratch, checkNativePhaseWait: checkNativePhaseWait.bind(null, socketScratch) }
+  return {
+    scratch,
+    socketScratch,
+    checkNativePhaseWait: checkNativePhaseWait.bind(null, socketScratch),
+  }
 }
 
 export async function startPhaseFixture(options: {
@@ -95,16 +115,12 @@ export async function startPhaseFixture(options: {
   const codex = join(launch, "codex")
   const queueSocket = join(launch, "queue.sock")
   const transcripts = join(home, "sessions")
-  const transcriptPath = join(transcripts, `${thread}.jsonl`)
+  const transcriptPath = join(transcripts, `rollout-2026-01-02T03-04-05-${thread}.jsonl`)
   await mkdir(transcripts, { mode: 0o700, recursive: true })
   await appendFile(transcriptPath, "", { mode: 0o600 })
   await mkdir(launch, { mode: 0o700 })
   await writeFile(token, `${bootToken}\n`, { mode: 0o600 })
-  await writeFile(
-    marker,
-    JSON.stringify({ threadId: thread, transcriptPath }),
-    { mode: 0o600 },
-  )
+  await writeFile(marker, JSON.stringify({ threadId: thread, transcriptPath }), { mode: 0o600 })
   const queueHold = `${codex}.held`
   if (options.holdQueue === true) await writeFile(queueHold, "")
   await writeFile(
@@ -254,11 +270,15 @@ async function runCodexPostToolUse(
   killSignal?: AbortSignal,
 ): Promise<string> {
   const args = preload === undefined ? [] : ["--preload", preload]
+  const markerFile = env["LEGION_CODEX_THREAD_FILE"]
+  if (markerFile === undefined) throw new Error("the role fixture names no Codex thread marker")
+  const { transcriptPath } = await readCodexThreadMarker(markerFile)
   const child = Bun.spawn([process.execPath, ...args, join(import.meta.dir, "../hooks/codex-tool-hook.ts")], {
     env,
     stdin: new TextEncoder().encode(
       JSON.stringify({
         session_id: threadId,
+        transcript_path: transcriptPath,
         turn_id: hookTurnId,
         hook_event_name: "PostToolUse",
         tool_name: "Bash",
@@ -610,8 +630,18 @@ Database.prototype.run = function (query, ...args) {
         },
       })
       const nats = new FakeNats()
-      const takes = codexTakes(home, () => undefined)
+      let store: CodexHostRecords | undefined
+      let runtime: ClaudeRecordRuntime | undefined
       const stopping = new AbortController()
+      const takes = codexTakes(home, () => undefined, {
+        sessionOf: (thread) => thread,
+        of: () => {
+          if (store === undefined) throw new Error("the fixture's records are not open")
+          return store
+        },
+        hold: () => runtime?.hold,
+        signal: stopping.signal,
+      })
       const inbox = codexInboxDirectory(home, threadId)
       await mkdir(inbox, { recursive: true })
       const nativeWithoutKey: string[] = []
@@ -684,7 +714,6 @@ Database.prototype.run = function (query, ...args) {
             },
             threadId,
             item,
-            null,
             { deliveryKey, signal: stopping.signal },
           )
         },
@@ -701,19 +730,41 @@ Database.prototype.run = function (query, ...args) {
               dispatch,
               notifier,
               pluginName: "@sjawhar/codex-envoy",
-              router: (state, reply, taken) =>
-                createCodexUserTurnRouter({
+              hostRecords: {
+                file: (sessionId) => codexHostRecordsFile(home, sessionId),
+                open: async ({ binding, listenerTopics, steps }) => {
+                  store ??= createCodexHostRecords({
+                    binding,
+                    codexHome: home,
+                    stateDirectory: home,
+                    steps,
+                    transcriptPath: () => role.transcriptPath,
+                  })
+                  const opened = await takeOverCodexRecords({
+                    binding,
+                    records: store,
+                    stateDirectory: home,
+                    listenerTopics,
+                  })
+                  return opened.kind === "found"
+                    ? { kind: "found", value: { records: store, view: opened.value } }
+                    : opened
+                },
+              },
+              router: (_state, reply, _taken, _tell, records) => {
+                runtime = records
+                return createCodexUserTurnRouter({
                   ask: async () => {
                     throw new Error("the fixture received a side question")
                   },
                   deliver: delivery.deliver,
                   dispatch,
+                  records,
                   reply,
                   sessionId: () => threadId,
-                  state,
-                  taken,
                   warn: () => undefined,
-                }),
+                })
+              },
             }),
           ),
         )
@@ -837,11 +888,14 @@ Database.prototype.run = function (query, ...args) {
                 trace_id: `fixture-trace${seq}`,
               }),
             })
+            const queuedInput = await until(
+              `notice ${seq} to reach the native queue`,
+              () => queued[seq - 1],
+            )
+            codexWrites(role.transcriptPath, ...inputRows(queuedInput.text, queuedInput.clientId))
             const receipt = await settled(`the relay to settle notice ${seq}`, nats.settled(reply))
             expect(receipt).toBe("done")
             expect(queued).toHaveLength(seq)
-            const queuedInput = queued.at(-1)
-            if (queuedInput === undefined) throw new Error("the fixture's native queue is empty")
             return queuedInput
           }
           const markRelayConsumed = async (clientId: string, updateMark?: string) => {
@@ -913,13 +967,17 @@ Database.prototype.run = function (query, ...args) {
             expect(nats.repliesOn(reply)).not.toContain("done")
             expect(await recordedTakes(home, threadId)).toEqual(new Set())
           }
+          const showHookContext = async (text: string) => {
+            await appendSyntheticHookContext(role.transcriptPath, text)
+            await role.send(hookContextEvent(text))
+          }
           const hookSource = { home, sessionID: threadId, retryLockedUntil: neverEnds }
           const expectHookAcknowledged = async (entry: string, reply: string) => {
             expect(await takenBy(inbox, entry)).toBe("hook")
             expect(await hasConfirmedCodexHookTake(hookSource, inbox, entry)).toBe(true)
-            expect(await recordedTakes(home, threadId)).toEqual(new Set([dispatchMessageId]))
             const receipt = await settled("the accepted Dispatch handoff to settle", nats.settled(reply))
             expect(receipt).toBe("done")
+            expect(await recordedTakes(home, threadId)).toEqual(new Set([dispatchMessageId]))
           }
           const withHookStdoutHeld = async (
             output: "pipe" | number,
@@ -1030,7 +1088,7 @@ Bun.write = async (destination, value, ...options) => {
             await role.handled()
             await expectHookUnacknowledged(reply)
             expect(reports).toEqual([])
-            await role.send(hookContextEvent(output.hookSpecificOutput.additionalContext))
+            await showHookContext(output.hookSpecificOutput.additionalContext)
             await role.handled()
             await expectHookAcknowledged(entry, reply)
             await delivery.turnEnded()
@@ -1578,7 +1636,7 @@ process.stdout.write = (chunk, ...args) => {
             }
             if (crashedHookConfirmation) {
               try {
-                await role.send(hookContextEvent(additionalContext))
+                await showHookContext(additionalContext)
                 await until("the lifecycle to reach the private hook confirmation write", () =>
                   Bun.file(confirmationStarted).exists(),
                 )
@@ -1600,7 +1658,7 @@ process.stdout.write = (chunk, ...args) => {
               expect(laterUpdateMark).not.toBe(originalUpdateMark)
             }
             refuseNews = interruptedHook
-            await role.send(hookContextEvent(additionalContext))
+            await showHookContext(additionalContext)
             if (interruptedHook) {
               await until("the daemon to receive the original hook report before refusing it", () =>
                 reports.length >= 2,
@@ -1696,6 +1754,7 @@ process.stdout.write = (chunk, ...args) => {
         }
       } finally {
         await delivery.stop()
+        await store?.close()
         await native.stop(true)
       }
     } finally {

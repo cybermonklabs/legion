@@ -1,14 +1,44 @@
 # Envoy for the Codex CLI
 
 `@sjawhar/codex-envoy` is Legion's Envoy and Dispatch plugin for the Codex CLI.
-A Codex session that loads it registers with Envoy under its own session id and shows on Dispatch's
-Agents page with a live view of its conversation.
+A Codex session that loads it shows on Dispatch's Agents page with a live view of its conversation.
 Messages sent to it from the Agents page (Aside, BTW and Steer) and messages on Dispatch issues
 routed to it arrive in its conversation, and its `dispatch` tool runs the `dispatch` command as
 the session.
 It ships the Dispatch skills.
 
-The tool runs only the explicitly allowed Dispatch subcommands, as the thread Codex names in `_meta.threadId`.
+## Envoy tool approvals
+
+`envoy_whoami` reads the current session's identity locally. The plugin marks it read-only.
+`envoy_send` writes a message to another session. Codex decides whether to allow it.
+If Codex says `MCP tool call requires approval, but approval policy is never`, the call stopped
+before it reached Envoy. No message was sent. If the operator changed permissions during a
+turn, check the effective permissions on the next turn before retrying. A fresh Full Access
+turn normally needs no extra approval setting.
+
+An operator can allow direct messages without a prompt for a single invocation of Codex.
+For the `legion-plugins` marketplace, the option applies to `envoy_send` alone.
+
+```bash
+codex -c 'plugins.codex-envoy@legion-plugins.mcp_servers.envoy.tools.envoy_send.approval_mode="approve"'
+```
+
+To apply the same choice to **every session using a configuration**, including sandboxed
+sessions, an operator can put the following entry in that configuration's `config.toml`.
+
+```toml
+[plugins."codex-envoy@legion-plugins".mcp_servers.envoy.tools.envoy_send]
+approval_mode = "approve"
+```
+
+Either setting permits sends to any session the listener accepts. It does not grant topic
+publishing or role changes. Leave it out where sends need review. To require a prompt for
+identity checks under ordinary sandboxed operation, set `approval_mode = "prompt"` for
+`tools.envoy_whoami` on this server.
+
+## Dispatch tool
+
+The tool runs only the explicitly allowed Dispatch subcommands and requires Codex to name the calling thread in `_meta.threadId`.
 Envoy tools on the shared app server also require `_meta.threadId`, not alternate turn metadata.
 Unknown commands, `proxy`, `login`, `api --method` and `result --project` are refused before a child starts.
 Its target and credential come from the server's own configuration, never a checkout's `.envoy/envoy.json`, `.env` or `bunfig.toml`.
@@ -21,11 +51,17 @@ Ordinary commands can still start these fixed helpers, with no argv, working dir
 - A `!` token command from the account's own envoy.json, under `/bin/sh` in that file's directory.
   A checkout's `!` token is refused.
 
-Trust the plugin's hooks when Codex asks. Envoy registers each thread after its first prompt,
-including plain `codex` and `codex agents` threads on the shared app server. Each shared thread
-gets its own messages, leaves the Agents page when Codex unloads it, and reappears under the same
-id when resumed. Sessions in their own process, such as `codex --no-daemon` or `codex exec`, also
-register.
+## Installation and session registration
+
+Trust the plugin's hooks when Codex asks.
+Outside a registered pod, Envoy and Dispatch use the thread's own id after its first prompt.
+Each shared thread gets its own messages, leaves the Agents page when Codex unloads it, and reappears under the same id when resumed.
+Outside a pod, sessions in their own process, such as `codex --no-daemon` or `codex exec`, also register.
+In a registered pod only the app server of the Codex whose process ID the launcher puts in `CODEX_ENVOY_POD_REGISTRATION_PID` registers with Envoy and takes messages from the NATS hub, even when the app server runs inside the Codex terminal process.
+It uses `AGENT_SESSION_OMP_ID` to sign in through Cipher, as do the Codex hooks and the `dispatch` tool, including in a second Codex process.
+One loaded thread receives the pod's messages at a time; its Codex id still selects its transcript, inbox and delivery into Codex.
+A new thread in a registered pod, also by `/new`, goes on with the pod's session: its record, its role and its follows.
+It gets what still waits for the older thread.
 Codex asks again for each new version of the plugin. When Codex installs a new version, it deletes
 the old version's directory; a session started from the old version keeps its Envoy and `dispatch`
 tools, but Codex runs none of its hooks again, so restart that session.
@@ -45,8 +81,8 @@ npx --package @sjawhar/codex-envoy dispatch login --device --person <address>
 
 The SessionStart answers hook leaves messages marked `targeted: true` out of its reference list
 until this session has taken them, including on resume before their frames arrive.
-The server records a take in the thread's own host-record file, `codex-host-records/<thread>.jsonl` under `PLUGIN_DATA`.
-It does so once the message's complete row is in one of the thread's rollouts and is synced to disk, and Envoy gets `done` only after that record is saved.
+The server records a take in the session's own host-record file, `codex-host-records/<session>.jsonl` under `PLUGIN_DATA`; outside a registered pod the session's id is the thread's.
+It does so once the message's complete row is in one of the session's rollouts and is synced to disk, and Envoy gets `done` only after that record is saved.
 The inbox's `taken/` rename is only a reservation. Neither the PostToolUse hook's output nor a successful return of `codex queue` is a take: that return means stored, not consumed.
 A status line (an Envoy inbound outage, or its end) never goes to `codex queue`: it waits in its thread's own inbox for the hook's next tool call, so it starts no turn.
 One longer than a hook context is cut in its middle.
@@ -62,7 +98,13 @@ Every rollout of the thread counts, with the rows that going back or `/compact` 
 While a rollout behind the thread is missing or unreadable, or the rollouts have lost a row that the records name, the session registers nothing and takes no messages.
 A row that is put right in the file counts again at the next read, without a restart.
 A rollout that is archived or deleted while the session runs is still read, because the server keeps its file open. An archived one still counts at its new place.
-A deleted one no longer proves a take: new messages still reach Codex, but one that it shows gets no `done`.
+A deleted one of the running thread no longer proves a take: new messages still reach Codex, but one that it shows gets no `done`.
+In a registered pod the record names each thread that ran the session, and the rollouts of all of them count, archived ones too.
+An older thread whose rollout is deleted stops nothing: what the record says is handled stays handled, and a message that only that rollout showed can show again.
+An older thread's rollout that is there and cannot be read, or has lost a row that the records name, stops all messages as the running thread's does.
+The plugin reads no rollout that Codex has compressed. With Codex's `local_thread_store_compression` on (it is off by default), a session that needs such an older rollout takes no messages, and the log names the file.
+Only the root's PostToolUse takes from the inbox: one where Codex names no `agent_id` and the thread ID in the `transcript_path` rollout file name is the `session_id`.
+A spawned sub-agent, the inline `/review` delegate and a hosted worker (from Codex source analysis; no run has tested one), which Codex runs with the root's `session_id` but their own rollouts, take nothing; so does a call with no transcript path. Their messages wait for the root's next tool call or the turn-end sweep.
 Aside enters the conversation; BTW counts after its side answer posts, and a command refusal
 counts after its final reply posts.
 A `!` line is plain input, not a shell command.

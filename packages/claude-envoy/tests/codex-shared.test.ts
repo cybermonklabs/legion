@@ -22,7 +22,7 @@ import {
   sharedCodexRecordFile,
 } from "../src/codex/codex-session-record"
 import { sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
-import { hookContextRow, inputRows, type RolloutRow } from "./codex-record-fixture"
+import { codexWrites, hookContextRow, inputRows } from "./codex-record-fixture"
 import { A, B, sharedCodexFixture } from "./codex-shared-fixture"
 import { collected } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
@@ -31,13 +31,6 @@ const hookEntry = resolve(import.meta.dir, "..", "hooks", "codex-hook.ts")
 const heldDeadlines = JSON.stringify(
   Bun.resolveSync("@legion/test-fixtures/held-deadlines", import.meta.dir),
 )
-
-function codexWrites(transcript: string, ...rows: readonly RolloutRow[]): void {
-  const timestamp = new Date().toISOString()
-  for (const { type, payload } of rows) {
-    appendFileSync(transcript, `${JSON.stringify({ timestamp, type, payload })}\n`)
-  }
-}
 
 const { makeDirectory, makePreloadDirectory, stops, startSharedAppServer } = sharedCodexFixture()
 

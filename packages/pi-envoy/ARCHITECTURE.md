@@ -42,6 +42,7 @@ claude-envoy is the same design for Claude Code.
   Oh My Pi waits for the plugin's event handlers, so a handler waits for a written message to settle only on a host that confirms nothing, which lists the message at once, and never on a confirming host, whose store can be out.
   Older hosts without those calls use the same projection and repeat matcher in unconfirmed mode and do not advertise durable gap confirmation.
   The listener tells such a host of a loss without waiting for its word, so the notice of a named loss is kept under an id made from the loss, and a restart shows it no second time.
+  A notice with such a lasting id, which the notice of an answer that Dispatch did not confirm also has, is saved before the host gets it and counts as shown only once its row is written, since the host writes the row later and a kill can come between.
   Such a host gives a journal no id, so its records name the session in that place, and they stay the session's own once a later Oh My Pi has given the journal an id.
 
 - Startup imports completed legacy entries, follows, command receipts and Stop withdrawals on upgrade and after rollbacks, and keeps all handled identities for the conversation's lifetime without count eviction.
@@ -63,7 +64,8 @@ claude-envoy is the same design for Claude Code.
   Between that save and the start, the plugin also writes `envoy-dispatch-command-receipt`, the one entry by which a release without these records sees that the command was started, so a return to it neither runs the command nor shows it as a card.
   This build decides nothing by its own mark.
 
-- An answer that Dispatch did not take and did not refuse for good stays owed: a Stop's notice is sent again at a later heartbeat, and the frame of a refusal or of a side question goes back to the stream and comes again.
+- A Stop's notice that Dispatch did not take and did not refuse for good stays owed, and is sent again at a later heartbeat.
+  The answer to a side question, a refusal of a message and a command's outcome are sent again by `sendDispatchAnswer` (`packages/envoy-client/ARCHITECTURE.md`) until the relay closes, and then the frame goes back to the stream.
 
 - A role's topics stay registered after the role ends until the posts stored before that end have come.
   The end is saved after the claim that causes it, so a process can die between the two: a start therefore ends, at the time of the last claim, each role topic that the saved position still follows and that no role holds, or the first registration would drop the topic with the posts it was owed.
@@ -92,6 +94,7 @@ claude-envoy is the same design for Claude Code.
   The host's roster or transcript ancestry identifies the owning relay.
   Worker-thread subagents use the main thread's relay through a process-local channel.
   The parent can revive a parked child to deliver a reply.
+  A revived child's dedupe starts empty, so the parent writes each direct message a child took into its own host records, and drops a copy that they hold before any revive.
   The parent also routes ordinary topics to the main-thread conversations that follow them, and still takes the posts that a role's ended topic is owed.
   Subagent interests are not restored as the parent's on resume.
 

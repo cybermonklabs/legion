@@ -503,10 +503,27 @@ describe("a replay notice", () => {
     expect(handed).toEqual([]);
   });
 
+  test("held during a turn is handed once at the turn's end, which hands no waiting card again", () => {
+    const { frames, state, notices, handed } = harness();
+    frames.sendCard("s1", "card", "aside", frameOf(1), notingClaim().claim);
+    state.settled = false;
+    frames.sendNotice("retention gap");
+    frames.handNotices();
+    expect(notices).toEqual([]);
+
+    state.settled = true;
+    frames.handNotices();
+    frames.handNotices();
+    expect(notices).toEqual(["retention gap"]);
+
+    frames.handBackWithdrawn();
+    expect(handed).toHaveLength(1);
+  });
+
   test("sent while the host is settled is handed at once", () => {
     const { frames, notices } = harness();
 
-    frames.sendNotice("retention gap");
+    expect(frames.sendNotice("retention gap")).toBe(true);
 
     expect(notices).toEqual(["retention gap"]);
     frames.handBackWithdrawn();
@@ -590,7 +607,7 @@ describe("a replay notice", () => {
   test("the host refused at once is held and recorded", () => {
     const { frames, state, notices, noticeRecords } = harness();
     state.refuseHand = true;
-    frames.sendNotice("retention gap");
+    expect(frames.sendNotice("retention gap")).toBe(true);
     expect(noticeRecords).toEqual([
       { session: "s1", id: expect.any(String), content: "retention gap" },
     ]);
@@ -606,7 +623,7 @@ describe("a replay notice", () => {
     const { frames, state, notices, noticeRecords, recordFailures } = harness();
     state.settled = false;
     state.refuseRecord = true;
-    frames.sendNotice("retention gap");
+    expect(frames.sendNotice("retention gap")).toBe(false);
     expect(recordFailures).toEqual(["the session file refused the record"]);
 
     state.settled = true;
@@ -639,8 +656,12 @@ describe("a replay notice", () => {
     ]);
   });
 
-  test("of one loss is handed once, whether the loss is named again while it is held or after it was handed", () => {
+  test("of one loss is saved before it is handed, is handed once however often the loss is named, and counts as handed once its row is written", async () => {
     const { frames, state, notices, noticeRecords } = harness();
+    const row = (eventId: string) => ({
+      card: { sessionId: "s1", source: "envoy", sender: "envoy", words: "gap", eventId },
+    });
+    const saved = { session: "s1", id: "gap:7", content: "retention gap" };
     state.settled = false;
     frames.sendNotice("retention gap", "gap:7");
     frames.sendNotice("retention gap", "gap:7");
@@ -648,13 +669,28 @@ describe("a replay notice", () => {
     frames.handBackWithdrawn();
     frames.sendNotice("retention gap", "gap:7");
     expect(notices).toEqual(["retention gap"]);
+    expect(noticeRecords).toEqual([saved]);
 
-    frames.sendNotice("another gap", "gap:8");
+    await frames.written(row("gap:7"));
+    await frames.written(row("gap:7"));
+    expect(frames.sendNotice("another gap", "gap:8")).toBe(true);
     expect(notices).toEqual(["retention gap", "another gap"]);
-    expect(noticeRecords.filter((record) => "handed" in record)).toEqual([
+    expect(noticeRecords).toEqual([
+      saved,
       { session: "s1", id: "gap:7", handed: true },
-      { session: "s1", id: "gap:8", handed: true },
+      { session: "s1", id: "gap:8", content: "another gap" },
     ]);
+  });
+
+  test("of one loss that the session file refused is saved at the next word of the loss", () => {
+    const { frames, state, noticeRecords } = harness();
+    state.settled = false;
+    state.refuseRecord = true;
+    expect(frames.sendNotice("retention gap", "gap:7")).toBe(false);
+
+    state.refuseRecord = false;
+    expect(frames.sendNotice("retention gap", "gap:7")).toBe(true);
+    expect(noticeRecords).toEqual([{ session: "s1", id: "gap:7", content: "retention gap" }]);
   });
 
   test("held for a session, then restored from a fork's copy of its entry, is handed once in the fork", () => {
