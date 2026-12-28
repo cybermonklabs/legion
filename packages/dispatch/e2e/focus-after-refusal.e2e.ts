@@ -219,7 +219,7 @@ test("Save in an agent token's Edit dialog hands the focus to the error's Retry 
   await expect(error).toBeVisible();
   await expect(edit).toHaveCount(0);
   expect(reads.written(), "Save sends one write").toBe(1);
-  await expectFocus(error.getByRole("button", { exact: true, name: "Retry" }), {
+  await expectFocus(error.getByRole("button", { name: /^Retry/ }), {
     message: "focus goes to Retry, not BODY",
     timeout: 1000,
   });
@@ -242,7 +242,7 @@ for (const { after, savedBefore } of READS) {
     await page.keyboard.press("Enter");
     await expect(page.getByText("Could not load the priority.")).toBeVisible();
     expect(reads.written(), "Enter sends one write").toBe(1);
-    await expectFocus(page.getByRole("button", { exact: true, name: "Retry" }), {
+    await expectFocus(page.getByRole("button", { name: /^Retry/ }), {
       message: "focus goes to Retry, not BODY",
       timeout: 1000,
     });
@@ -262,7 +262,7 @@ for (const { after, savedBefore } of READS) {
     await page.keyboard.press("Enter");
     await expect(page.getByText("Could not load the priorities.")).toBeVisible();
     expect(reads.written(), "Enter sends one write").toBe(1);
-    await expectFocus(page.getByRole("button", { exact: true, name: "Retry" }), {
+    await expectFocus(page.getByRole("button", { name: /^Retry/ }), {
       message: "focus goes to Retry, not BODY",
       timeout: 1000,
     });
@@ -295,7 +295,7 @@ for (const [name, pressRetry] of [
           if (pathname.startsWith("/api/v1/comments/")) written += 1;
           return route.fulfill({ response });
         }
-        if (written === 0 || !/^\/api\/v1\/artifacts\/[^/]+\/comments$/.test(pathname)) {
+        if (written === 0 || pathname !== `/api/v1/issues/${key}/comments`) {
           return route.fallback();
         }
         reads += 1;
