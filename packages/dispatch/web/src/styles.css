@@ -193,6 +193,10 @@ aside[aria-label="Navigation"]:has([data-slot="nav-surface"]) {
   }
 }
 
+[data-ask-bullet] {
+  margin-top: calc((var(--copy-box) - 1.5rem) / 2);
+}
+
 [data-inbox-head]
   :is(
     [data-control="segmented-control"] button,

@@ -132,6 +132,8 @@ const precompressedAssets: Plugin = {
 // These callers handle a failed import without asking the app to reload.
 function nativeImport(loader: string, module: string, name: string, load: string): Plugin {
   const loaderPath = fileURLToPath(new URL(loader, import.meta.url));
+  const modulePath = fileURLToPath(new URL(module, import.meta.url));
+  let chunkReference: string | undefined;
   return {
     name: `dispatch-native-import:${name}`,
     apply: "build",
@@ -140,15 +142,32 @@ function nativeImport(loader: string, module: string, name: string, load: string
       if (id !== loaderPath) return;
       const entry = this.emitFile({
         type: "chunk",
-        id: fileURLToPath(new URL(module, import.meta.url)),
+        id: modulePath,
         name,
         preserveSignature: "strict",
       });
+      chunkReference = entry;
       return {
         code: `const url = import.meta.ROLLUP_FILE_URL_${entry};
 export const ${load} = () => import(/* @vite-ignore */ url);`,
         map: { mappings: "" },
       };
+    },
+    generateBundle(_options, bundle) {
+      if (chunkReference === undefined) {
+        this.error(`Native import loader ${loader} was not transformed`);
+      }
+      const fileName = this.getFileName(chunkReference);
+      const emitted = bundle[fileName];
+      const referencedByLoader = Object.values(bundle).some(
+        (chunk) =>
+          chunk.type === "chunk" &&
+          Object.hasOwn(chunk.modules, loaderPath) &&
+          chunk.referencedFiles.includes(fileName)
+      );
+      if (emitted?.type !== "chunk" || emitted.facadeModuleId !== modulePath || !referencedByLoader) {
+        this.error(`Native import loader ${loader} did not emit a reference to ${module}`);
+      }
     },
   };
 }
