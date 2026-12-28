@@ -10,10 +10,12 @@ import { installResizeObserver } from "../__tests__/scroll-box";
 import { type ListMarks, MultiSelect } from "./MultiSelect";
 
 function Host({
+  error = null,
   onCreate,
   options,
   pickedFirst = false,
 }: {
+  error?: string | null;
   onCreate?: (value: string) => void;
   options: string[];
   pickedFirst?: boolean;
@@ -24,6 +26,7 @@ function Host({
     <>
       <MultiSelect
         emptyMessage="Nothing here."
+        error={error}
         label="Labels"
         onChange={setSelected}
         onCreate={onCreate}
@@ -135,6 +138,42 @@ test("clicking rows toggles a multi-selection, the trigger counts it and Clear e
     await user.click(screen.getByRole("button", { name: "Clear labels" }));
     expect(screen.getByTestId("selected").textContent).toBe("");
     expect(screen.queryByRole("button", { name: "Clear labels" })).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("the search input controls the displayed options and Escape returns to its trigger", async () => {
+  const user = userEvent.setup();
+  const view = render(<Host options={["api", "docs"]} />);
+  try {
+    const trigger = screen.getByRole("button", { name: "Labels" });
+    await user.click(trigger);
+    const panel = panelOf(trigger);
+    const list = screen.getByRole("listbox", { name: "Labels options" });
+    expect(panel.contains(list)).toBe(true);
+    const search = screen.getByRole("combobox", { name: "Search labels" });
+    expect(search).toHaveAttribute("aria-controls", list.id);
+    await user.click(search);
+    await user.type(search, "docs");
+    expect(screen.queryByRole("option", { name: "api" })).toBeNull();
+    expect(screen.getByRole("option", { name: "docs" })).toBeVisible();
+    await user.clear(search);
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(trigger).toHaveFocus();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a refused read says why on the choices' grid", async () => {
+  const user = userEvent.setup();
+  const view = render(<Host error="Labels could not be read." options={["api"]} />);
+  try {
+    await user.click(screen.getByRole("button", { name: "Labels" }));
+    expect(screen.getByRole("alert").textContent).toBe("Labels could not be read.");
+    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
   } finally {
     view.unmount();
   }
