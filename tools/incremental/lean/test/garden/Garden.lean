@@ -54,3 +54,10 @@ import Garden.Unfold
 import Garden.UnfoldToo
 import Garden.Weeds
 import Garden.WeedsUsed
+import Garden.Same.Theorem
+import Garden.Same.Use
+import Garden.Same.Both
+import Garden.Same.Heads
+import Garden.Veil.Eye
+import Garden.Veil.Helper
+import Garden.Veil.Imports

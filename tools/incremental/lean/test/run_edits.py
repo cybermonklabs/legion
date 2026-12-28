@@ -32,6 +32,8 @@ ERROR = re.compile(r"(?:\./)?(Garden\S*\.lean:\d+:\d+: .*)")
 # a module that is not there, as the engine and Lake each say it
 NO_MODULE = re.compile(r"there is no file ((?:Garden|Lean/)\S*)\.lean|no such file or directory \(error code: 2\)\s+file: \S*?((?:Garden|Lean/)\S*)\.lean")
 MESSAGE = re.compile(r"\S*\.lean:\d+:\d+: ")
+# where a program lies in memory, another place in each run: Lean prints it where it panics and goes on
+ADDRESS = re.compile(r"\[0x[0-9a-f]+\]")
 
 
 class Builds:
@@ -115,7 +117,7 @@ def messages(tree):
             log = json.loads(lakes.read_text())["log"]
         else:
             continue
-        found[str(name)] = sorted([e["level"], e["message"]] for e in log if MESSAGE.match(e["message"]) and e["level"] != "trace")
+        found[str(name)] = sorted([e["level"], ADDRESS.sub("[]", e["message"])] for e in log if MESSAGE.match(e["message"]) and e["level"] != "trace")
     return found
 
 
@@ -151,6 +153,18 @@ def verdict(ours, our_errors, theirs, their_errors, our_modules=None):
     if their_errors is not None:
         ours = {name: one for name, one in ours.items() if name in theirs}
     return compare(ours, theirs) or ("equal" if their_errors is None else "fails the same")
+
+
+def wrongly_kept(row):
+    """The modules that Lake kept in this edit, and that fail from nothing or have other files or messages then. To compile one
+    of them is right."""
+    differs = row["lake_is"]
+    if isinstance(differs, dict):
+        differs = set(differs.get("from nothing") or []) - set(differs.get("errors") or [])
+    elif isinstance(differs, str):
+        differs = []
+    paths = {name.removeprefix("messages of ").rpartition("lib/lean/")[2].partition(".")[0] for name in differs}
+    return {path.replace("/", ".") for path in paths} & set(row["nothing"]) - row["lake"].keys()
 
 
 INDEX = pathlib.Path("usage/v1/tci")
@@ -270,13 +284,18 @@ def main():
         for only, other, who in ((engine, lake, "engine"), (lake, engine, "lake")):
             for module in sorted(only.keys() - other.keys()):
                 print(f"    only {who}: {module}: {only[module][:300]}", flush=True)
+        ours, theirs = messages(trees["engine"]), messages(trees["nothing"])
+        for module in sorted(ours.keys() & theirs.keys()):
+            if ours[module] != theirs[module] and isinstance(same["engine"], list):
+                print(f"    messages of {module}, engine: {ours[module]}"[:700] + f"\n        from nothing: {theirs[module]}"[:700], flush=True)
         if engine_done.returncode == 2:
             print(engine_done.stderr[-1000:], flush=True)
     wrong = [row["edit"] for row in rows if row["engine_is"] not in ("equal", "fails the same")]
     ran = {row["edit"]: {module for module, why in row["engine"].items() if why.startswith("ran")} for row in rows}
-    more = {row["edit"]: sorted(ran[row["edit"]] - row["lake"].keys()) for row in rows}
+    more = {row["edit"]: sorted(ran[row["edit"]] - row["lake"].keys() - wrongly_kept(row)) for row in rows}
     more = {edit: modules for edit, modules in more.items() if modules}
     print(f"{len(rows)} edits, the engine's result is another one for: {wrong}")
+    print(f"kept by Lake, with another result than from nothing: { {row['edit']: sorted(kept) for row in rows if (kept := wrongly_kept(row))} }")
     print(f"compiled by the engine and kept by Lake: {more}")
     return 1 if wrong or more else 0
 

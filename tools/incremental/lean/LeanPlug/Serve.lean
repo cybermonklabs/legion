@@ -9,9 +9,10 @@ import LeanPlug.Compile
 - `compile M`: the inputs of `M`'s compile besides its imports' contents, as Lake's compile identity.
 - `sees M`: what `M` sees of the project and the toolchain (`LeanPlug.standpoint`), which is its standpoint. To find it
   takes time for each module below `M`, so it rests on:
-- `graph M`: the same as found from the imports of `M` alone (`LeanPlug.Below.graph`).
+- `graph M`: the same as found from the imports of `M` alone (`LeanPlug.Below.graph`). Where `M` has names from the code of
+  others (`LeanPlug.givesMore`), it rests on `below M` too.
 - `records`: which records the project has (`LeanPlug.Records.digest`).
-- `below M`: every byte below `M` (`LeanPlug.Below.deep`). A module asks this where Lean lost track of what it read of its
+- `below M`: every byte below `M` (`LeanPlug.Below.deep`). A module also asks this where Lean lost track of what it read of its
   imports (`LeanPlug.lostImports`).
 
 The answer for all to a question of Lake's kinds is `LeanPlug.Records.free`. It rests on `records`.
@@ -116,10 +117,10 @@ structure Backend where
   sources : Name → IO (Array String)
   /-- What is below a module, or why it may not be kept. -/
   below : Name → IO (Except String Below)
-  /-- What a module sees, with `Closure.outside?` of it, or why it may not be kept. -/
-  sees : Name → IO (Except String (Closure × Option Digest))
-  /-- What answers for a module, or why it may not be kept. -/
-  answerer : Name → IO (Except String Answerer)
+  /-- What a module sees, or why it may not be kept. -/
+  sees : Name → IO (Except String Sight)
+  /-- What answers for a module, with its imports, or why it may not be kept. -/
+  answerer : Name → IO (Except String (Answerer × Array Import))
   run : Name → IO Compiled
   /-- Why what has compiled until now may be the work of another Lean than the one that the answers are for. -/
   otherLean? : IO (Option String) := pure none
@@ -141,7 +142,7 @@ structure Server where
   backend : Backend
   /-- What stands for all that a module sees, what for all that the project gives under a question, made for each thread that
   asks, and what for all the records of the project. A test puts a wrong one here. -/
-  view : Closure → Option Digest → Digest
+  view : Sight → Digest
   forAll : BaseIO (Question → BaseIO Digest)
   digest : BaseIO Digest
   out : IO.FS.Stream
@@ -208,9 +209,11 @@ def Server.answer (s : Server) : Ask → IO Json
   | .mayKeep m => return match ← s.known (s.backend.below m) with | .ok _ => .str "yes" | .error _ => .null
   | .compile m => return ((← s.known (s.backend.identity m)).map Json.str).getD .null
   | .sees m => do
-    let .ok (c, outside?) ← s.seeing (s.backend.sees m) | return .null
-    return Json.mkObj [("answer", .str (s.view c outside?).hex), ("complete", .bool true),
-      ("rests_on", .arr #[own "graph" m.toString])]
+    let .ok sight ← s.seeing (s.backend.sees m) | return .null
+    -- `graph` says nothing of what is in a record
+    let more := if sight.closure.modules.any givesMore then #[own "below" m.toString] else #[]
+    return Json.mkObj [("answer", .str (s.view sight).hex), ("complete", .bool true),
+      ("rests_on", .arr (more.push (own "graph" m.toString)))]
   | .graph m => s.fromImports m (·.graph)
   | .below m => s.fromImports m (·.deep)
   | .records => return Json.mkObj [("answer", .str (← s.digest).hex),
@@ -250,10 +253,11 @@ def Server.lakeAnswers (s : Server) (asker? : Option Name) (asks : Array Questio
       sideBySide (parts.map (s.timed (fun n t => {n with answeringAll := n.answeringAll + t})))
   match ← s.seeing (s.backend.answerer asker) with
   | .error _ => return ",".intercalate (asks.toList.map fun _ => "null")
-  | .ok a =>
+  | .ok (a, imports) =>
     let rests := restsOn made
+    let more ← beyond s.backend.records {imports, closure := a.closure}
     let parts := inParts asks answersAtOnce (ownAnswerer a) fun a line q => do
-      let (d?, text) ← answerFor a q
+      let (d?, text) ← answerFor a more q
       return line ++ "{\"answer\":" ++ (d?.elim Json.null digestJson).compress ++ ",\"text\":" ++
         (Json.str text).compress ++ rests
     sideBySide (parts.map (s.timed (fun n t => {n with answeringOne := n.answeringOne + t})))
@@ -431,11 +435,11 @@ def Project.backend (p : Project) : Backend := {
   identity := fun m => return some (compileIdentity (p.inputs (← p.current m))).hex
   sources := fun m => return #[p.name (← p.current m).module.leanFile]
   below := fun m => return (← p.mayKeep (← p.current m)).mapError (·.render)
-  sees := fun m => return (← p.seen (← p.current m)).map (fun s => (s.closure, s.outside?)) |>.mapError (·.render)
-  answerer := fun m => return (← p.answerer (← p.current m)).map (·.2) |>.mapError (·.render) }
+  sees := fun m => return (← p.seen (← p.current m)).map (·.sight) |>.mapError (·.render)
+  answerer := fun m => return (← p.answerer (← p.current m)).map (fun (spec, a) => (a, spec.imports)) |>.mapError (·.render) }
 
 /-- Answers requests until the input ends. -/
-def serve (backend : Backend) (view : Closure → Option Digest → Digest := standpoint)
+def serve (backend : Backend) (view : Sight → Digest := standpoint)
     (forAll : BaseIO (Question → BaseIO Digest) := return (← backend.records.own).free backend.githash)
     (digest : BaseIO Digest := backend.records.digest backend.githash) : IO UInt32 := do
   let s : Server := {
@@ -444,7 +448,7 @@ def serve (backend : Backend) (view : Closure → Option Digest → Digest := st
     ended := ← Std.Mutex.new #[]
     decided := ← IO.mkRef (#[], #[]) }
   s.say <| Json.mkObj [("plugin", Json.mkObj [("speaks", 3), ("name", .str "lean"),
-    ("version", .str s!"12, questions {Trace.version}, records {Contrib.version}"), ("takes", 64), ("numbers", .bool true),
+    ("version", .str s!"13, questions {Trace.version}, records {Contrib.version}"), ("takes", 64), ("numbers", .bool true),
     ("askers", .bool true), ("places", Json.mkObj (backend.places.toList.map fun (name, at_) => (name, .str at_)))])]
   -- the questions in `a`, for the asker in it or for all
   let asksOf (a : Json) : IO (Option Name × Array Ask) := do

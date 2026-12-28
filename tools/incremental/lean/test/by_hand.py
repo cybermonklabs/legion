@@ -203,6 +203,22 @@ def main():
     check("so what the module sees must show how each is imported", before[0] != after[0])
     check("and so must the graph beside it", before[2] != after[2])
 
+    # Names from code: `Garden.Veil.Helper` loads only the code of `Garden.Veil.Inner`, which the answer for all says nothing of
+    for unit in ("Garden.Veil.Deep", "Garden.Veil.Inner", "Garden.Veil.Mid"):
+        lean.run(unit)
+    inner = project / "Garden/Veil/Inner.lean"
+    text = inner.read_text()
+    named = own("resolve", "Garden.Veil.inner @privateConst")
+    before = lean.one(named), lean.one(named, "Garden.Veil.Helper"), lean.one(own("sees", "Garden.Veil.Helper"))
+    inner.write_text(text.replace("inner : Nat := 0", "inner : Nat := 1"))
+    lean.run("Garden.Veil.Inner")
+    after = lean.one(named), lean.one(named, "Garden.Veil.Helper"), lean.one(own("sees", "Garden.Veil.Helper"))
+    check("another body of a name from code changes the answer for the module", None not in before + after and before[1] != after[1])
+    check("the answer for all stays, since the name is declared where it was", before[0] == after[0])
+    check("so what the module sees must show the record of that module", before[2] != after[2])
+    inner.write_text(text)
+    lean.run("Garden.Veil.Inner")
+
     # Test 11: `Garden.Near` looks for `rake` in `Garden.Shed` first and does not find it there
     nearer = own("resolve", "Garden.Shed.rake @privateConst")
     check("the compile asked for the nearer name, and it was absent", asked["Garden.Near"].get(json.dumps(nearer)) is False)

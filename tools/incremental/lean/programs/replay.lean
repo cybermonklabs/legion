@@ -56,11 +56,12 @@ structure Plants where
   flags : Bool := false
   free : List String := []
 
-def Plants.standpoint (ps : Plants) (a : Answerer) : Digest :=
-  let c := a.closure
+def Plants.standpoint (ps : Plants) (s : Sight) : Digest :=
+  let c := s.closure
   let ms := if ps.order then c.modules.qsort (Name.quickLt ·.name ·.name) else c.modules
   let ms := if ps.flags then ms.map fun m => {m with importAll := true, isExported := true, isMeta := true, irPhases := .all, hasData := true, hasIR := true} else ms
-  LeanPlug.standpoint {c with modules := ms} a.outside?
+  -- without the imports it says nothing of which of them loaded a module, from which the two could be told apart
+  LeanPlug.standpoint {s with closure := {c with modules := ms}, imports := if ps.order || ps.flags then #[] else s.imports}
 
 /-- What one trace from before showed. -/
 structure Outcome where
@@ -142,16 +143,19 @@ def main (args : List String) : IO UInt32 := do
   let decide (m : Name) (t : Trace) : IO Outcome := do
     let began ← nanos
     let now ← new.answerer m t.githash
+    let was ← old.answerer m t.githash
+    let (sightNow, sightWas) : Sight × Sight :=
+      ({imports := new.imports m, closure := now.closure, outside? := now.outside?}, {imports := old.imports m, closure := was.closure, outside? := was.outside?})
+    let (moreNow, moreWas) := (← beyond new.records sightNow, ← beyond old.records sightWas)
     let now ← if own then ownAnswerer now else pure now
     let seen ← nanos
     let mut answers := Array.emptyWithCapacity t.questions.size
-    for (q, _) in t.questions do answers := answers.push (← answerFor now q).1
+    for (q, _) in t.questions do answers := answers.push (← answerFor now moreNow q).1
     let answered ← nanos
     -- the standpoint from before is the one that the record would hold
-    let was ← old.answerer m t.githash
-    let same := ps.standpoint was == ps.standpoint now
+    let same := ps.standpoint sightWas == ps.standpoint sightNow
     let alone := if same then [] else [("order", {order := true}), ("flags", {flags := true})].filterMap fun (name, ps) =>
-      if (ps : Plants).standpoint was == ps.standpoint now then some name else none
+      if (ps : Plants).standpoint sightWas == ps.standpoint sightNow then some name else none
     let mut hidden : Std.HashMap String Nat := {}
     let start ← nanos
     let others ← freeMoved (t.questions.map (·.1))
@@ -162,6 +166,7 @@ def main (args : List String) : IO UInt32 := do
     let mut changed : Std.HashMap String Nat := {}
     let mut first? := none
     for (q, d) in t.questions, now? in answers, other in others do
+      let d ← moreWas.beside was q d
       let ask := !same || other
       if ask then again := again + 1
       if now? == some d then continue
@@ -172,7 +177,7 @@ def main (args : List String) : IO UInt32 := do
       if ask then hold := false
       else
         -- an answer that the trace itself had otherwise than its own imports' records gave is no fault of the rule
-        let (was?, _) ← answerFor was q
+        let (was?, _) ← answerFor was moreWas q
         if was? == some d then wrong := wrong.push q.render
     if hold != changed.isEmpty && wrong.isEmpty then
       wrong := wrong.push "the two ways to decide differ, and no question says why"

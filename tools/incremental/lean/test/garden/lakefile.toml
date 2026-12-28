@@ -3,3 +3,5 @@ defaultTargets = ["Garden"]
 
 [[lean_lib]]
 name = "Garden"
+# no module may import both `Garden.Veil.Top` and `Garden.Veil.Inner`, but where only the code of one is loaded
+roots = ["Garden", "Garden.Veil.Top"]
