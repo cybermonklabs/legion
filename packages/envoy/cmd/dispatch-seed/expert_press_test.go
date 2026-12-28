@@ -67,7 +67,7 @@ func TestExpertPressSeedProfile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	names, err := refs.TargetNames(ctx, database.Pool, model.ServerReader, targets, seedOrigins, nil)
+	names, err := refs.TargetNames(ctx, database.Pool, model.ServerReader, targets, seedOrigins)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -75,11 +75,10 @@ func TableHeaderCells[T string | []byte](line T) int {
 	return cells
 }
 
-// ParagraphTable is the table that a paragraph's lines write, read one line at a time.
+// ParagraphTable is the table that a paragraph's lines write, read one line at a time. Found is whether
+// the lines read so far hold one.
 type ParagraphTable struct {
-	// Found is whether the lines read so far hold a table.
-	Found bool
-
+	Found                       bool
 	header                      string
 	headerBelowText, tableBelow bool
 }

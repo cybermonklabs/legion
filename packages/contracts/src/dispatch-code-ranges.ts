@@ -145,6 +145,26 @@ export const DISPATCH_CODE_RANGES: readonly DispatchCodeRangeRow[] = [
     code: ["~~~\nx\n:::\n`z`"],
   },
   {
+    name: "a quote with a fence under an open front matter",
+    body: "---\n> ~~~\n`y`",
+    code: ["`y`"],
+  },
+  {
+    name: "a tab after a list marker past a label that is not ASCII",
+    body: "[^éxy]:-\t `y`",
+    code: ["`y`"],
+  },
+  {
+    name: "an indented block past a label that is not ASCII",
+    body: "[^é]: -\t  `y`",
+    code: ["[^é]: -\t  `y`"],
+  },
+  {
+    name: "a footnote label that holds only white space",
+    body: "[^ \r]: - \n\n      `y`",
+    code: ["      `y`"],
+  },
+  {
     name: "a code span in each of two cells of a table",
     body: "| h | i |\n|---|---|\n| `y` | x `z` |\n",
     code: ["`y`", "`z`"],

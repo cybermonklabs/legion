@@ -64,6 +64,7 @@ func ParseDirectiveOpen(line string, spans map[string][2]int) (string, map[strin
 // moved by at, which is where value stands in the line the caller reads ranges of.
 func ParseDirectiveAttributes(value string, spans map[string][2]int, at int) (map[string]any, error) {
 	attrs := map[string]any{}
+	var classes []string
 	for offset := 0; offset < len(value); {
 		for offset < len(value) && unicode.IsSpace(rune(value[offset])) {
 			offset++
@@ -91,12 +92,11 @@ func ParseDirectiveAttributes(value string, spans map[string][2]int, at int) (ma
 			if start == offset {
 				return nil, fmt.Errorf("invalid class attribute")
 			}
-			class := value[start:offset]
-			if previous, ok := attrs["class"].(string); ok {
-				attrs["class"] = previous + " " + class
-			} else {
-				attrs["class"] = class
+			if named, ok := attrs["class"].(string); ok && classes == nil {
+				classes = append(classes, named)
 			}
+			classes = append(classes, value[start:offset])
+			attrs["class"] = ""
 		default:
 			start := offset
 			for offset < len(value) && DirectiveNameByte(value[offset]) {
@@ -150,6 +150,9 @@ func ParseDirectiveAttributes(value string, spans map[string][2]int, at int) (ma
 		if offset < len(value) && !unicode.IsSpace(rune(value[offset])) {
 			return nil, fmt.Errorf("attributes must be separated by whitespace")
 		}
+	}
+	if classes != nil {
+		attrs["class"] = strings.Join(classes, " ")
 	}
 	return attrs, nil
 }

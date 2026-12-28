@@ -1,4 +1,4 @@
-import { typedBlockOpening } from "@legion/contracts";
+import { typedBlockOpening } from "@legion/contracts/dispatch-block-ref";
 
 export interface CodeRange {
   readonly start: number;
@@ -44,6 +44,8 @@ interface Line {
   at: number;
   start: number;
   column: number;
+  written: number;
+  writtenColumn: number;
 }
 
 interface Indent {
@@ -121,8 +123,34 @@ function isBlank(text: string, at: number, end: number): boolean {
   return true;
 }
 
+function isMarkdownSpace(character: number): boolean {
+  return (
+    character === SPACE ||
+    character === TAB ||
+    character === LINE_FEED ||
+    character === CARRIAGE_RETURN
+  );
+}
+
+function isBlankLabel(text: string, at: number, end: number): boolean {
+  let from = at;
+  while (from < end && isMarkdownSpace(text.charCodeAt(from))) {
+    from += 1;
+  }
+  return from === end;
+}
+
+function utf8Width(unit: number): number {
+  if (unit < 0x80) {
+    return 1;
+  }
+  return unit < 0x800 || (unit >= 0xd800 && unit < 0xe000) ? 2 : 3;
+}
+
 function nextColumn(column: number, character: number): number {
-  return character === TAB ? column + TAB_WIDTH - (column % TAB_WIDTH) : column + 1;
+  return character === TAB
+    ? column + TAB_WIDTH - (column % TAB_WIDTH)
+    : column + utf8Width(character);
 }
 
 function isSpaceAt(text: string, at: number, end: number): boolean {
@@ -131,13 +159,19 @@ function isSpaceAt(text: string, at: number, end: number): boolean {
 }
 
 function indentOf(line: Line): Indent {
-  let at = line.at;
-  let column = line.start;
-  while (isSpaceAt(line.text, at, line.end)) {
-    column = nextColumn(column, line.text.charCodeAt(at));
-    at += 1;
+  if (line.at >= line.written) {
+    line.written = line.at;
+    line.writtenColumn = line.start;
+    while (isSpaceAt(line.text, line.written, line.end)) {
+      line.writtenColumn = nextColumn(line.writtenColumn, line.text.charCodeAt(line.written));
+      line.written += 1;
+    }
   }
-  return { at, column, width: column - line.column };
+  return {
+    at: line.written,
+    column: line.writtenColumn,
+    width: line.writtenColumn - line.column,
+  };
 }
 
 function skip(line: Line, columns: number): void {
@@ -319,7 +353,7 @@ function footnoteDefinition(text: string, from: number, end: number): number | u
     }
     at += 1;
   }
-  if (at + 1 >= end || text.charCodeAt(at + 1) !== COLON || isBlank(text, from + 2, at)) {
+  if (at + 1 >= end || text.charCodeAt(at + 1) !== COLON || isBlankLabel(text, from + 2, at)) {
     return undefined;
   }
   at += 2;
@@ -539,7 +573,7 @@ function codeBlocks(text: string): Blocks {
     const next = nextLine(text, end);
     reader.before = reader.row;
     reader.row = readRow(text, at, end);
-    const line: Line = { at, column: 0, end, start: 0, text };
+    const line: Line = { at, column: 0, end, start: 0, text, written: 0, writtenColumn: 0 };
     const { matched, sameList } = matchContainers(reader, line);
     const open = matched === reader.stack.length;
     let indent = indentOf(line);
@@ -765,6 +799,16 @@ function nextBacktickRun(text: string, from: number, to: number, width: number):
     }
   }
   return -1;
+}
+
+function lastBacktickRuns(text: string, from: number, to: number): Map<number, number> {
+  const last = new Map<number, number>();
+  for (let at = text.indexOf("`", from); at >= 0 && at < to; ) {
+    const end = runEnd(text, at, to, BACKTICK);
+    last.set(end - at, at);
+    at = text.indexOf("`", end);
+  }
+  return last;
 }
 
 interface QuotedLine {
@@ -1071,6 +1115,7 @@ function appendParagraphSpans(
   found: CodeRange[]
 ): void {
   const { text } = html;
+  let lastRuns: Map<number, number> | undefined;
   for (let at = from; at < to; ) {
     const character = text.charCodeAt(at);
     if (character === BACKSLASH) {
@@ -1088,8 +1133,12 @@ function appendParagraphSpans(
     }
     const opener = runEnd(text, at, to, BACKTICK);
     const width = opener - at;
-    const closer = nextBacktickRun(text, opener, to, width);
+    const closer =
+      lastRuns !== undefined && (lastRuns.get(width) ?? -1) < opener
+        ? -1
+        : nextBacktickRun(text, opener, to, width);
     if (closer < 0) {
+      lastRuns ??= lastBacktickRuns(text, opener, to);
       at = opener;
       continue;
     }

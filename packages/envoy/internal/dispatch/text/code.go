@@ -384,6 +384,17 @@ func codeBlocks(body string) (blocks []CodeRange, breaks []int, quoted []quotedL
 	return blocks, breaks, quoted
 }
 
+// FrontMatterEnd is where the text after body's front matter starts, and 0 for a body that opens with
+// none, one whose opening `---` nothing closes among them.
+func FrontMatterEnd(body string) int {
+	unmarked, mark := WithoutLeadingMark(body)
+	past, _ := frontMatterEnd(unmarked)
+	if past == 0 {
+		return 0
+	}
+	return mark + past
+}
+
 func frontMatterEnd(body string) (past int, unclosed bool) {
 	for at := 0; at < len(body); {
 		end, next := lineBounds(body, at)
@@ -519,6 +530,7 @@ type lineCursor struct {
 	body              string
 	end               int
 	at, start, column int
+	text, textColumn  int
 }
 
 func nextColumn(column int, char byte) int {
@@ -529,12 +541,14 @@ func nextColumn(column int, char byte) int {
 }
 
 func (c *lineCursor) indent() (width, at, column int) {
-	at, column = c.at, c.start
-	for at < c.end && (c.body[at] == ' ' || c.body[at] == '\t') {
-		column = nextColumn(column, c.body[at])
-		at++
+	if c.at >= c.text {
+		c.text, c.textColumn = c.at, c.start
+		for c.text < c.end && (c.body[c.text] == ' ' || c.body[c.text] == '\t') {
+			c.textColumn = nextColumn(c.textColumn, c.body[c.text])
+			c.text++
+		}
 	}
-	return column - c.column, at, column
+	return c.textColumn - c.column, c.text, c.textColumn
 }
 
 func (c *lineCursor) opensHTML(at int, inParagraph bool) HTMLBlockKind {
@@ -655,7 +669,7 @@ func footnoteDefinition(body string, from, end int) (int, bool) {
 			at++
 		}
 	}
-	if at+1 >= end || body[at+1] != ':' || isBlank(body, from+2, at) {
+	if label, past := trimMarkdownSpace(body, from+2, at); label == past || at+1 >= end || body[at+1] != ':' {
 		return from, false
 	}
 	at += 2
@@ -684,6 +698,7 @@ func appendCodeSpans(spans []CodeRange, html *htmlReader, from, to int, breaks [
 func appendParagraphSpans(spans []CodeRange, html *htmlReader, from, to int, tail LinkTail) []CodeRange {
 	body := html.body
 	var opens []int
+	var runs backtickRuns
 	for at := from; at < to; {
 		switch body[at] {
 		case '\\':
@@ -718,7 +733,7 @@ func appendParagraphSpans(spans []CodeRange, html *htmlReader, from, to int, tai
 		}
 		opener := BacktickRunEnd(body, at, to)
 		width := opener - at
-		closer := nextBacktickRun(body, opener, to, width)
+		closer := runs.next(body, opener, to, width)
 		if closer < 0 {
 			at = opener
 			continue
@@ -734,6 +749,30 @@ func BacktickRunEnd(text string, offset, to int) int {
 		offset++
 	}
 	return offset
+}
+
+type backtickRuns struct {
+	last map[int]int
+}
+
+func (r *backtickRuns) next(text string, from, to, width int) int {
+	if r.last != nil && r.last[width] < from {
+		return -1
+	}
+	found := nextBacktickRun(text, from, to, width)
+	if found < 0 {
+		r.last = map[int]int{}
+		for at := from; at < to; {
+			start := strings.IndexByte(text[at:to], '`')
+			if start < 0 {
+				break
+			}
+			end := BacktickRunEnd(text, at+start, to)
+			r.last[end-at-start] = at + start
+			at = end
+		}
+	}
+	return found
 }
 
 func nextBacktickRun(text string, from, to, width int) int {
