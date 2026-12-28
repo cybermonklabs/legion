@@ -255,6 +255,15 @@ func (state *startupState) serve() {
 	refreshRegistrySchema(ctx, registration)
 	registerPoolMetrics(met, database.Pool, registration)
 	ciInstance.set(registration.ID)
+	var agent agentShutdown
+	if cfg := boot.WorkerListener; cfg.address != "" {
+		privateListener, err := cfg.listen(background)
+		if err != nil {
+			slog.Error("dispatch: start the private worker endpoint", "error", err)
+			exitAfterIntakes()
+		}
+		agent = privateListener
+	}
 	state.startEmbeddingQueue()
 	runner.startJob(jobRegistryPrune, func() {
 		processes.RunPrune(ctx, database.Pool, leases.jobs[jobRegistryPrune], boot.LeaseInterval)
@@ -265,6 +274,10 @@ func (state *startupState) serve() {
 	if boot.MigrateStep {
 		state.observer.Mount(mountedMethods())
 		if !state.gate.openAfterRegistration(ctx, handler) {
+			if agent != nil {
+				c := clock.Real()
+				agent.Close(c, c.Now().Add(stopGrace-shutdownExitReserve))
+			}
 			exitAfterIntakes()
 		}
 		slog.Info("dispatch: readiness gate opened")
@@ -289,6 +302,9 @@ func (state *startupState) serve() {
 	deferredIndexesDone := state.startDeferredIndexMigrations()
 	slog.Info("dispatch: jobs", "jobs", strings.Join(runner.started, ", "))
 	close(serving)
+	if agent == nil && boot.TestHooksEnabled && state.env.get("DISPATCH_TEST_AGENT_HOOKS") == "1" {
+		agent = state.startPanelAgentFixture(background)
+	}
 	waitBackground := func() {
 		background.Wait()
 		repairWorkers.Wait()
@@ -305,7 +321,7 @@ func (state *startupState) serve() {
 		state.serveErr = startServing(cancel, state.server, state.listener)
 	}
 	exitDeadline, err := serveUntilStopped(ctx, cancel, state.server, state.serveErr, documentService, database.Pool, background.ArmExit, waitBackground, waitIntakes,
-		deregisterAfterDrain(registration), registration.Lost(), outboxStopped, httpDrain, shutdownProbes(boot.ShutdownProbe))
+		deregisterAfterDrain(registration), registration.Lost(), outboxStopped, httpDrain, shutdownProbes(boot.ShutdownProbe), agent)
 	state.exitDeadline = exitDeadline
 	if err != nil {
 		slog.Error("dispatch: serve", "error", err)

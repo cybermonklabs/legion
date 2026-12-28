@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -266,9 +267,20 @@ func (s *server) callGoingRun(w http.ResponseWriter, r *http.Request) (string, m
 	if !ok {
 		return "", model.Actor{}, false
 	}
+	grant, err := s.goingReaderGrant(r)
+	if err == nil {
+		err = s.checkGoingReader(r.Context(), grant)
+	}
+	if err != nil {
+		s.writeGoingReadError(w, r, err)
+		return "", model.Actor{}, false
+	}
 	id, ok := parseGoingRunID(w, r)
 	if !ok {
 		return "", model.Actor{}, false
+	}
+	if r.Method == http.MethodPut {
+		s.protectGoingWrite(r, id, caller, grant)
 	}
 	return id, caller, true
 }
@@ -290,9 +302,9 @@ func (s *server) getGoingRun(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) writeGoingRun(w http.ResponseWriter, r *http.Request, id string, caller model.Actor) {
-	if answer, ok := s.readGoingRunWithPlan(w, r, id, caller); ok {
+	s.sendGoingRunWithPlan(w, r, id, caller, func(answer goingRunWithPlan) {
 		WriteJSON(w, http.StatusOK, answer)
-	}
+	})
 }
 
 type stopGoingRunStateInput struct {
@@ -304,14 +316,29 @@ func (s *server) stopMyGoingRun(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	ctx := goingrun.WithRecordLogger(r.Context(), nil, s.deps.BuildCommit)
-	if err := goingrun.Stop(ctx, s.deps.Store.Pool, id, model.CanonicalLogin(caller.ID), goingStoppedByPerson); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			writeGoingRunNotFound(w, r)
-		} else {
-			s.writeHandlerError(w, r, err)
-		}
+	grant, err := s.goingReaderGrant(r)
+	if err != nil {
+		s.writeGoingReadError(w, r, err)
 		return
+	}
+	ctx := goingrun.WithRecordLogger(r.Context(), nil, s.deps.BuildCommit)
+	changed := false
+	err = goingrun.StopChecked(ctx, s.deps.Store.Pool, id, model.CanonicalLogin(caller.ID), goingStoppedByPerson, func(ctx context.Context, tx pgx.Tx) error {
+		if err := checkGoingInputs(ctx, tx, caller, id, true); err != nil {
+			return err
+		}
+		if err := s.holdGoingReader(ctx, tx, grant); err != nil {
+			return err
+		}
+		changed = true
+		return nil
+	})
+	if err != nil {
+		s.writeGoingReadError(w, r, err)
+		return
+	}
+	if out := goingResponseOf(r); out != nil {
+		out.stopped = changed
 	}
 	s.goingRunEvents.NotifyRunChanged(id)
 	s.writeGoingRun(w, r, id, caller)
@@ -320,6 +347,11 @@ func (s *server) stopMyGoingRun(w http.ResponseWriter, r *http.Request) {
 func (s *server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
 	id, caller, ok := s.callGoingRun(w, r)
 	if !ok {
+		return
+	}
+	grant, err := s.goingReaderGrant(r)
+	if err != nil {
+		s.writeGoingReadError(w, r, err)
 		return
 	}
 	login := model.CanonicalLogin(caller.ID)
@@ -359,16 +391,28 @@ func (s *server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return false
 		}
-		for _, frame := range frames {
-			if _, err := fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", frame.Sequence, frame.Name, frame.Data); err != nil {
-				return false
+		err = s.sendGoingReplay(r, caller, id, grant, func() error {
+			if len(frames) == 0 {
+				return nil
 			}
-			after = frame.Sequence
+			defer beginGoingSend(w)()
+			for _, frame := range frames {
+				if _, err := fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", frame.Sequence, frame.Name, frame.Data); err != nil {
+					return err
+				}
+				after = frame.Sequence
+			}
+			return stream.Flush()
+		})
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				defer beginGoingSend(w)()
+				_, _ = fmt.Fprint(w, "event: end\ndata: {\"state\":\"failed\",\"reason\":\"CALL_REFUSED\",\"offers\":[]}\n\n")
+				_ = stream.Flush()
+			}
+			return false
 		}
 		if len(frames) > 0 {
-			if err := stream.Flush(); err != nil {
-				return false
-			}
 			idle.Reset(goingRunStreamIdle)
 		}
 		if len(frames) == goingrun.FrameBatch {

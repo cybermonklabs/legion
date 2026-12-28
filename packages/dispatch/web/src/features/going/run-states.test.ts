@@ -69,6 +69,12 @@ test("a Stop says what the run did before it, offers Continue, and never repeats
   expect(endWords("stopped_person", "SIGN_IN_EXPIRED: …", "fast", "")?.text).toBe(
     "Stopped because your sign-in expired · kept what it did"
   );
+  expect(endWords("stopped_person", "TOKEN_EXPIRED: …", "fast", "")).toEqual({
+    action: undefined,
+    continueInDeep: false,
+    noModel: false,
+    text: "Stopped because the agent token it acted with expired · kept what it did",
+  });
 });
 
 test("a stop the model's provider refused says so, with Continue where its end offers it, else Ask in other words", () => {

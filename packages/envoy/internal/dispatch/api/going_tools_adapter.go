@@ -17,22 +17,19 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 func (s *server) goingCandidateRead(ctx context.Context, doer GoingDoer, caller model.Actor, name string, raw json.RawMessage) (agentwire.CallAnswer, error) {
-	var visibility []byte
 	visible := func(keys []string) (map[string]bool, error) {
-		if visibility == nil {
-			viewer, err := s.viewerOf(ctx, caller)
-			if err != nil {
-				return nil, err
-			}
-			visibility = access.VisibilityArgument(viewer)
+		viewer, err := s.viewerOf(ctx, caller)
+		if err != nil {
+			return nil, err
 		}
 		rows, err := s.deps.Store.Pool.Query(ctx, `
 			select candidate.key from unnest($1::text[]) as candidate(key)
-			where `+access.IssueProjectClause("candidate.key", "$2"), keys, visibility)
+			where `+access.IssueProjectClause("candidate.key", "$2"), keys, access.VisibilityArgument(viewer))
 		if err != nil {
 			return nil, err
 		}
@@ -47,10 +44,22 @@ func (s *server) goingCandidateRead(ctx context.Context, doer GoingDoer, caller 
 		}
 		return allowed, rows.Err()
 	}
-	return s.goingReadCandidates(ctx, doer, name, raw, visible)
+	complete := func(parent string, keys []string) (bool, error) {
+		ctx := withRequestViewer(s.requestContext(ctx), caller)
+		ctx = store.WithOwnerRules(ctx, "command split coverage", []store.OwnerRule{store.OwnerReadsAccess, store.OwnerWalksIssueTree})
+		var same bool
+		err := store.AsOwnerIn(ctx, s.deps.Store.Pool, store.OwnerWalksIssueTree, func(q store.Queryer) error {
+			return q.QueryRow(ctx, `
+				select array(select key from issues where parent_key = $1 order by key) =
+				       array(select key from unnest($2::text[]) as shown(key) order by key)
+			`, parent, keys).Scan(&same)
+		})
+		return same, err
+	}
+	return s.goingReadCandidates(ctx, doer, name, raw, visible, complete)
 }
 
-func (s *server) goingReadCandidates(ctx context.Context, doer GoingDoer, name string, raw json.RawMessage, visible func([]string) (map[string]bool, error)) (agentwire.CallAnswer, error) {
+func (s *server) goingReadCandidates(ctx context.Context, doer GoingDoer, name string, raw json.RawMessage, visible func([]string) (map[string]bool, error), complete func(string, []string) (bool, error)) (agentwire.CallAnswer, error) {
 	tool, ok := goingtools.Lookup(name)
 	if !ok {
 		return agentwire.CallAnswer{}, GoingArgumentError{Action: name, Reason: "no candidate read of that name"}
@@ -175,10 +184,22 @@ func (s *server) goingReadCandidates(ctx context.Context, doer GoingDoer, name s
 			query.Set("include", "children")
 		}
 		answer, err := get(goingtools.Issue, map[string]string{"key": issue}, query)
-		if err != nil || answer.Status != http.StatusOK || answer.Cut || !children {
+		if err != nil || answer.Status != http.StatusOK || answer.Cut {
 			return answer, err
 		}
-		return goingVisibleCandidateChildren(answer, visible)
+		// Read current visibility again after the facing route returns. Its
+		// issue detail read alone cannot attest the parent's project access.
+		if children {
+			return goingVisibleCandidateChildren(answer, issue, visible, complete)
+		}
+		allowed, err := visible([]string{issue})
+		if err != nil {
+			return agentwire.CallAnswer{}, err
+		}
+		if !allowed[issue] {
+			return agentwire.CallAnswer{Status: http.StatusNotFound}, nil
+		}
+		return answer, nil
 	}
 
 	version := ""
@@ -253,7 +274,7 @@ func (s *server) goingReadCandidates(ctx context.Context, doer GoingDoer, name s
 	return answer, err
 }
 
-func goingVisibleCandidateChildren(answer agentwire.CallAnswer, visible func([]string) (map[string]bool, error)) (agentwire.CallAnswer, error) {
+func goingVisibleCandidateChildren(answer agentwire.CallAnswer, parent string, visible func([]string) (map[string]bool, error), complete func(string, []string) (bool, error)) (agentwire.CallAnswer, error) {
 	var detail map[string]json.RawMessage
 	if err := json.Unmarshal(answer.Body, &detail); err != nil {
 		return agentwire.CallAnswer{}, err
@@ -266,18 +287,31 @@ func goingVisibleCandidateChildren(answer agentwire.CallAnswer, visible func([]s
 	if err := json.Unmarshal(detail["children"], &children); err != nil {
 		return agentwire.CallAnswer{}, err
 	}
-	keys := make([]string, len(children))
-	for i, child := range children {
-		keys[i] = child.Key
+	if children == nil {
+		return agentwire.CallAnswer{}, errors.New("the issue read did not enumerate its children")
+	}
+	keys := make([]string, 1, len(children)+1)
+	keys[0] = parent
+	for _, child := range children {
+		keys = append(keys, child.Key)
 	}
 	allowed, err := visible(keys)
 	if err != nil {
 		return agentwire.CallAnswer{}, err
 	}
+	if !allowed[parent] {
+		return agentwire.CallAnswer{Status: http.StatusNotFound}, nil
+	}
 	kept := children[:0]
 	for _, child := range children {
 		if allowed[child.Key] {
 			kept = append(kept, child)
+		}
+	}
+	if len(kept) == len(children) {
+		answer.CompleteChildren, err = complete(parent, keys[1:])
+		if err != nil {
+			return agentwire.CallAnswer{}, err
 		}
 	}
 	detail["children"], err = json.Marshal(kept)
@@ -289,19 +323,21 @@ func goingVisibleCandidateChildren(answer agentwire.CallAnswer, visible func([]s
 	return answer, err
 }
 
-func (*server) goingPeopleCandidates(ctx context.Context, doer GoingDoer, query string, limit int) (agentwire.CallAnswer, error) {
+func (*server) goingPeopleCandidates(ctx context.Context, doer GoingDoer, query string, limit int) (agentwire.CallAnswer, []string, error) {
 	query = strings.ToLower(strings.TrimSpace(query))
 	if query == "" || limit < 1 || limit > 50 {
-		return agentwire.CallAnswer{}, errors.New("people candidates need a query and a limit from 1 to 50")
+		return agentwire.CallAnswer{}, nil, errors.New("people candidates need a query and a limit from 1 to 50")
 	}
 	answer, err := goingGetCandidate(ctx, doer, goingtools.People, nil)
 	if err != nil || answer.Status != http.StatusOK || answer.Cut {
-		return answer, err
+		return answer, nil, err
 	}
 	var people []directoryPerson
 	if err := json.Unmarshal(answer.Body, &people); err != nil {
-		return agentwire.CallAnswer{}, err
+		return agentwire.CallAnswer{}, nil, err
 	}
+	selector := "?" + url.Values{"q": {query}, "limit": {strconv.Itoa(limit)}}.Encode()
+	var paths []string
 	matched := make([]directoryPerson, 0, min(limit, len(people)))
 	for _, person := range people {
 		if !strings.Contains(strings.ToLower(person.Email), query) && (person.Name == nil || !strings.Contains(strings.ToLower(*person.Name), query)) {
@@ -312,10 +348,11 @@ func (*server) goingPeopleCandidates(ctx context.Context, doer GoingDoer, query 
 			break
 		}
 		matched = append(matched, person)
+		paths = append(paths, goingtools.People+"/"+url.PathEscape(person.Email)+selector)
 	}
 	answer.Body, err = json.Marshal(matched)
 	answer.ETag = ""
-	return answer, err
+	return answer, paths, err
 }
 
 func goingCandidatePath(pattern string, values map[string]string) string {

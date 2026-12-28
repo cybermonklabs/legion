@@ -15,24 +15,47 @@ import (
 type goingMutationKey struct{}
 
 type goingRouteMutation struct {
-	item          string
-	fields        []string
-	sequence      *int
-	session       string
-	following     *bool
-	rank          *string
-	beforeIssue   func(context.Context, pgx.Tx) error
-	keep          func(context.Context, pgx.Tx, *goingplan.Effect, int) error
-	document      *goingDocumentBase
-	documentIssue string
-	reject        *goingplan.Effect
-	keptRejection func()
-	answerBody    json.RawMessage
+	item             string
+	automatic        bool
+	fields           []string
+	sequence         *int
+	session          string
+	following        *bool
+	rank             *string
+	beginPublication func(context.Context, pgx.Tx) (pgx.Tx, error)
+	beforeIssue      func(context.Context, pgx.Tx) error
+	keep             func(context.Context, pgx.Tx, *goingplan.Effect, int) error
+	document         *goingDocumentBase
+	documentIssue    string
+	restoreDocument  *string
+	reject           *goingplan.Effect
+	keptRejection    func()
+	answerBody       json.RawMessage
 }
 
 func goingMutation(ctx context.Context) *goingRouteMutation {
 	m, _ := ctx.Value(goingMutationKey{}).(*goingRouteMutation)
 	return m
+}
+
+func (s *server) beginGoingWrite(ctx context.Context) (pgx.Tx, error) {
+	tx, err := s.begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return goingMutation(ctx).publicationTx(ctx, tx)
+}
+
+func (m *goingRouteMutation) publicationTx(ctx context.Context, tx pgx.Tx) (pgx.Tx, error) {
+	if m == nil || m.beginPublication == nil {
+		return tx, nil
+	}
+	writes, err := m.beginPublication(ctx, tx)
+	if err != nil {
+		_ = tx.Rollback(ctx)
+		return nil, err
+	}
+	return writes, nil
 }
 
 func (m *goingRouteMutation) prepareIssueWrite(ctx context.Context, tx pgx.Tx) error {
@@ -65,12 +88,35 @@ func (m *goingRouteMutation) guardDocument(ctx context.Context, artifact model.A
 	return docs.WithReviewedDocument(ctx, m.document.Token), nil
 }
 
-func (s *server) goingIssueCommit(ctx context.Context, kind string, before model.Issue, key string, status int) func(context.Context, pgx.Tx) error {
+func (m *goingRouteMutation) keepSentMessage(ctx context.Context, tx pgx.Tx) error {
+	if m == nil {
+		return nil
+	}
+	return m.keep(ctx, tx, &goingplan.Effect{Kind: "message", Item: m.item, Fields: []string{"message"}}, http.StatusCreated)
+}
+
+func (s *server) goingIssueCommit(ctx context.Context, kind string, before model.Issue, key string, status int, events ...*model.Event) func(context.Context, pgx.Tx) error {
 	m := goingMutation(ctx)
 	if m == nil {
 		return nil
 	}
 	return func(ctx context.Context, tx pgx.Tx) error {
+		if m.automatic {
+			// Inspect the actual event set, including changes on parents and
+			// inherited changes. A newly reachable agent requires human review.
+			for _, event := range events {
+				if event == nil {
+					continue
+				}
+				notifies, err := s.commandNotifiesAgent(ctx, tx, *event)
+				if err != nil {
+					return err
+				}
+				if notifies {
+					return errIssueChanged()
+				}
+			}
+		}
 		after, err := s.loadIssue(ctx, tx, key)
 		if err != nil {
 			return err

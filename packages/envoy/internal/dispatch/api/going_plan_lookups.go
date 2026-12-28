@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
@@ -108,6 +110,9 @@ func (b *planBackend) Authorize(ctx context.Context, change agentwire.PlanChange
 				return goingPlanPermission(err)
 			}
 		}
+	case "dispatch_message":
+		_, err := b.issue(ctx, args.Issue)
+		return err
 	case "dispatch_follow", "dispatch_unfollow":
 		if b.lookups.SessionID == "" {
 			return goingplan.Refusal{Reason: "following an ask needs the caller's bound session"}
@@ -153,7 +158,7 @@ func (b *planBackend) Authorize(ctx context.Context, change agentwire.PlanChange
 					return err
 				}
 				_, err = decidePatchP0(ctx, b.q, b.writer, issue.Project, issue.Key, write, issue.Priority, move)
-				return goingPlanPermission(err)
+				return b.planPriorityPermission(ctx, issue.Key, write, move, err)
 			}
 		}
 	default:
@@ -217,6 +222,22 @@ func goingPlanPermission(err error) error {
 	return err
 }
 
+func (b *planBackend) planPriorityPermission(ctx context.Context, issue string, write p0Write, move priorityMove, err error) error {
+	var denied *apiError
+	if write.priority == nil && !write.namesParent && move.after.from != nil &&
+		errors.As(err, &denied) && denied.code == apicode.OAuthScopeRequired && denied.scope == model.ScopeP0 {
+		source := *move.after.from
+		visible, err := b.visibleIssues(ctx, []string{source})
+		if err != nil {
+			return err
+		}
+		if !visible[source] {
+			return goingplan.Refusal{Reason: p0ClearRefusal(issue, "an ancestor you cannot read")}
+		}
+	}
+	return goingPlanPermission(err)
+}
+
 func (b *planBackend) Observe(ctx context.Context, change agentwire.PlanChange) (goingplan.Observation, error) {
 	if change.Tool == "dispatch_doc_edit" || change.Tool == "dispatch_suggest" {
 		return b.observeDocument(ctx, change)
@@ -225,10 +246,42 @@ func (b *planBackend) Observe(ctx context.Context, change agentwire.PlanChange) 
 	if err != nil {
 		return goingplan.Observation{}, err
 	}
-	if err := shown.FilterRelationships(ctx, b.visibleIssues); err != nil {
+	if err := filterGoingPlanRelationships(ctx, &shown, b.visibleIssues); err != nil {
 		return goingplan.Observation{}, err
 	}
 	return shown, nil
+}
+
+func goingPlanRelationshipRow(row goingplan.Row) bool {
+	return row.Class == goingtools.Field && row.Issue != "" && row.Issue == row.Item &&
+		slices.ContainsFunc(row.Fields, func(field string) bool {
+			return field == "parent" || field == "blocked_by" || field == "priority"
+		})
+}
+
+func filterGoingPlanRelationships(ctx context.Context, shown *goingplan.Observation, visible func(context.Context, []string) (map[string]bool, error)) error {
+	originalBefore := shown.Before
+	if err := shown.FilterRelationships(ctx, visible); err != nil || !slices.Contains(shown.Fields, "priority") ||
+		string(shown.Before) == string(originalBefore) {
+		return err
+	}
+	var original struct {
+		Resolved json.RawMessage `json:"resolved_priority"`
+	}
+	if err := json.Unmarshal(originalBefore, &original); err != nil || original.Resolved == nil {
+		return err
+	}
+	var before map[string]json.RawMessage
+	if err := json.Unmarshal(shown.Before, &before); err != nil {
+		return err
+	}
+	if !goingplan.SameValue(before["resolved_priority"], original.Resolved) {
+		before["resolved_priority"] = original.Resolved
+		var err error
+		shown.Before, err = json.Marshal(before)
+		return err
+	}
+	return nil
 }
 
 func (b *planBackend) documentIDs(ctx context.Context, issue, artifact string) (string, string, error) {
@@ -358,7 +411,7 @@ func (b *planBackend) releaseRow(ctx context.Context, row *goingplan.Row) error 
 		}
 		return err
 	}
-	return row.FilterRelationships(ctx, b.visibleIssues)
+	return filterGoingPlanRelationships(ctx, &row.Observation, b.visibleIssues)
 }
 
 func (b *planBackend) StatusSteps(ctx context.Context, opts goingplan.StatusOptions) ([]goingplan.StatusStep, error) {

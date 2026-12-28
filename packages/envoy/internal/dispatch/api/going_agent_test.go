@@ -126,7 +126,10 @@ func TestAgentDecisionRefusesInvalidGrantAndLease(t *testing.T) {
 		Decision: &agentwire.DecisionRequest{State: json.RawMessage(`"fixture"`),
 			Questions: map[string]agentloop.Question{"answer": {Type: "noul", Instructions: "Does it match?"}}}}
 	answer, err := client.Call(ctx, req)
-	if err != nil || answer.Decision == nil || answer.Decision.Answers["answer"].Noul != 0.9 {
+	if err != nil || answer.Decision == nil {
+		t.Fatalf("valid call = %+v, %v", answer, err)
+	}
+	if got := answer.Decision.Answers["answer"].Noul; got == nil || *got != 0.9 {
 		t.Fatalf("valid call = %+v, %v", answer, err)
 	}
 	foreignReq := req
@@ -548,6 +551,7 @@ func TestAgentDecisionRechecksAuthorityOnEveryProviderAttempt(t *testing.T) {
 func TestAgentSocketRechecksSavedEvidenceAndBoundsInlineBodies(t *testing.T) {
 	t.Parallel()
 	mux, db, _, served := newRegisteredTestServer(t, testServerOptions{})
+	createTestProject(t, mux, "DEMO")
 	var visible atomic.Bool
 	visible.Store(true)
 	var outage atomic.Bool

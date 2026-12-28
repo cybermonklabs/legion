@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
@@ -33,6 +34,7 @@ type rowDrive struct {
 	alsoStatement   *regexp.Regexp
 	fromMemory      string
 	status          int
+	brokerRefusal   apicode.Code
 	readOnlyRefused bool
 	volatile        []volatileMember
 	credential      *credentialAnswer
@@ -572,9 +574,10 @@ func TestAgentStreamHistoryWritesNothingToPostgres(t *testing.T) {
 // gives up, at the test binary's deadline less the margin. The window must hold no write a read
 // may not make (readMayWrite), wherever it ran; it must hold the request's own credential check,
 // the insert that spends the broker token's proof or the lookup of the personal token; and it
-// must hold the statement the row's drive names, unless the drive says why the handler reads from
-// memory. Each read-only answer must equal its writer's, status and body, but for the members the
-// row's drive lists as volatile, each with its reason, and but for a row whose answer describes
+// must hold the statement the row's drive names, unless the handler reads from memory or the
+// router refuses the broker's credential before the handler runs. For that refusal, the window
+// must exclude the handler's read. Each read-only answer must match its writer's status and body,
+// except for the members the drive lists as volatile, each with its reason, and a row that describes
 // the credential (whoami), whose credential's members are held to the read-only credential's own
 // answer.
 //
@@ -761,7 +764,12 @@ func (w *driveWorld) driveRead(t *testing.T, name string, drive rowDrive, tally 
 			t.Errorf("%s: the window holds no statement matching %s among %d: the tracer did not see the request's own credential check:\n%s",
 				what, check, len(statements), statementList(statements))
 		}
-		if drive.statement != nil && !holdsStatement(statements, drive.statement) {
+		brokerRefused := !readOnly.personal && !drive.brokerRefusal.IsZero()
+		if brokerRefused {
+			if holdsStatement(statements, statementOf(`\bgoing_(runs|run_\w+|plans|plan_\w+)\b`)) {
+				t.Errorf("%s: command handler ran for a refused broker credential:\n%s", what, statementList(statements))
+			}
+		} else if drive.statement != nil && !holdsStatement(statements, drive.statement) {
 			t.Errorf("%s: the window holds no statement matching %s among %d: the tracer did not see the handler's read:\n%s",
 				what, drive.statement, len(statements), statementList(statements))
 		}
@@ -782,7 +790,11 @@ func (w *driveWorld) driveRead(t *testing.T, name string, drive rowDrive, tally 
 			}
 			continue
 		}
-		if answer.Code != status {
+		if brokerRefused {
+			if answer.Code != drive.brokerRefusal.Status() || gateRefusalOf(answer).Code != drive.brokerRefusal.Name() {
+				t.Errorf("%s: answered %d %s, want %s", what, answer.Code, cutBody(answer.Body.String()), drive.brokerRefusal)
+			}
+		} else if answer.Code != status {
 			t.Errorf("%s: answered %d %s, want %d", what, answer.Code, cutBody(answer.Body.String()), status)
 		}
 		if refusal := gateRefusalOf(answer).Code; refusal == contracts.DispatchReadOnlyToken || refusal == contracts.DispatchAsOfTokenNotServed {

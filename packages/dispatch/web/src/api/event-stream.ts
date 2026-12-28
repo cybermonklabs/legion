@@ -59,7 +59,8 @@ export async function readEventStream(
   path: string,
   onEvent: (event: StreamEvent) => void,
   signal: AbortSignal,
-  lastEventId?: string
+  lastEventId?: string,
+  onOpenError?: (error: ApiError) => void
 ): Promise<"end" | "gone"> {
   const going = /^\/api\/v2\/going-requests\/[^/]+\/stream$/.test(path);
   let body: ReadableStream<Uint8Array> | null;
@@ -69,6 +70,7 @@ export async function readEventStream(
       : api.readStream(path, signal, lastEventId));
     body = response.body;
   } catch (error) {
+    if (!signal.aborted && error instanceof ApiError) onOpenError?.(error);
     if (!going || (error instanceof ApiError && error.status === 404)) return "gone";
     throw error;
   }

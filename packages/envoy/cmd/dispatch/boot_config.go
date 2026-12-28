@@ -136,6 +136,7 @@ type bootConfig struct {
 	MergeBotFast              bool
 	OIDCIssuers               []oidc.NamedIssuer
 	OIDCAudience              string
+	WorkerListener            workerListenerSettings
 	ProjectRepositoryReaders  []api.ServiceSubject
 	SessionMoveConsumers      []api.ServiceSubject
 	ExclusionRosterReaders    map[string]string
