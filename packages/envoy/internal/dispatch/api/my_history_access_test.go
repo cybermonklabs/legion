@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"regexp"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -321,6 +322,28 @@ func TestTheReviewsReadNamesNoRootOrParentItsCallerDoesNotSee(t *testing.T) {
 			if found, _, foundBody := historyRowsOf(t, read, "/api/v1/me/reviews?root="+key); len(found) != want {
 				t.Errorf("%s's /api/v1/me/reviews?root=%s holds %d rows, want %d: %s", reader.login, key, len(found), want, foundBody)
 			}
+		}
+	}
+}
+
+// A restricted member is refused the four history reads by the sight gate, which serves them to
+// no restricted member: 403 RESTRICTED_MEMBER whose message names the route as served to none, the
+// refusal every sightOpenOnly row gives. Only the message is new; a restricted member was refused
+// these routes before (sightUntilPrivate). The test logs each body, so its run shows the bytes.
+func TestTheHistoryReadsAreServedToNoRestrictedMember(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := newTestServer(t, testServerOptions{})
+	createTestProject(t, handler, answersOpenProject)
+	const restricted = "restricted@example.com"
+	seedMember(t, database, deps, restricted, "restricted", answersOpenProject)
+	for _, route := range []string{"/api/v1/me/answers", "/api/v2/me/answers", "/api/v1/me/agreements", "/api/v1/me/reviews"} {
+		response := dispatchRequest(t, handler, http.MethodGet, route, nil, restricted)
+		body := response.Body.String()
+		t.Logf("GET %s as a restricted member: %d %s", route, response.Code, body)
+		if response.Code != http.StatusForbidden || !strings.Contains(body, "RESTRICTED_MEMBER") ||
+			!strings.Contains(body, "GET "+route+" is served to no restricted member") {
+			t.Errorf("GET %s as a restricted member answered %d %s, want 403 RESTRICTED_MEMBER naming the route as served to no restricted member",
+				route, response.Code, body)
 		}
 	}
 }

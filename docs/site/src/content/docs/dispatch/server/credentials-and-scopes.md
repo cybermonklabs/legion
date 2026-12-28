@@ -562,7 +562,6 @@ A deployment that holds no private project and no restricted member answers ever
   The gate admits every full member, whatever is private, and answers a restricted member `403 RESTRICTED_MEMBER`, so the class refuses no caller this deployment serves today and the route answers a full member as it did before the gate;
   what the route's own reads hold they still hold, such as the prefix layer's document clause.
   A later slice holds each of these rows to the projects its caller sees, which is what an outside collaborator needs and this class does not give.
-  Three of these routes already hold their rows to the caller and still refuse a restricted member: `GET /api/v1/me/answers`, `GET /api/v2/me/answers` and `GET /api/v1/me/agreements` list and count a row only while the caller's credential sees the project of its ask.
   `GET /ws/live` and `GET /ws/doc/{room}` apply the same rule when the socket opens only, and refuse a restricted member there alone.
   After that, the live socket's heartbeat re-checks the credential;
   the document socket's heartbeat re-checks its credential (`documentSocketStillResolves`) and whether that credential still reads the room's document project (`documentSocketStillReadsRoom`).
@@ -578,6 +577,8 @@ A deployment that holds no private project and no restricted member answers ever
   So do the creates whose path names no row: an issue and a project.
   Issue create also holds the project its body names to the caller: a project it does not see gets the 404 a project no row holds gets.
   The answerer request holds its body's project to no viewer: a question about a project the caller does not see is recorded and answered as one about a project no row holds, and the run reads only what the caller sees.
+  Four reads of a person's own history refuse a restricted member the same way, and their statements hold each row to the caller: `GET /api/v1/me/answers`, `GET /api/v2/me/answers`, `GET /api/v1/me/agreements` and `GET /api/v1/me/reviews` list and count a row only while the caller's credential sees the project of its ask or document.
+  Their `root`, on `/api/v1/me/answers` and `/api/v1/me/reviews`, is the top of the chain of issues the caller sees, a parent it does not see reading as none, as `roots=true` reads it on `GET /api/v2/issues`, and `root=` descends through no issue the caller does not see.
 
 - `sightProjectSettings`: a write of a project's settings.
   A full member is held as on a `sightPath` row.
