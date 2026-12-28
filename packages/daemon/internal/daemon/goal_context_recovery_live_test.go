@@ -98,7 +98,7 @@ func TestGoalContextRecoveryLive(t *testing.T) {
 			}
 			return applied
 		})
-		r.turnEnded(r.findRequest(approvalMark, "A person approved a new version of the design of "+r.root+"."))
+		r.turnEnded(r.findRequest(approvalMark, "kind: design-approved\n    version: 2\n"))
 		r.samePane(initial)
 		before := len(readCompactionEntries(t, initial.SessionFile))
 		mark := r.mark()
