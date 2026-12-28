@@ -15,7 +15,6 @@ import {
   watchScrolls,
 } from "../../__tests__/scroll-box";
 import { tableFilterActive } from "../../theme/classes";
-import { primaryButtonBg } from "../../theme/shell-classes";
 import type { BarActionProps } from "../BarAction";
 import { CONTROL, controlIn } from "../control-names";
 import type { DisplayMenuSection } from "../DisplayMenu";
@@ -77,7 +76,7 @@ const SORT: DisplayMenuSection = {
   value: "newest",
 };
 
-const ICON = <svg aria-hidden="true" />;
+const ICON = "funnel";
 
 const PLACEHOLDER = "Issue, title, question or author";
 
@@ -1896,7 +1895,7 @@ test("on a phone the main action follows Options in the bar, filled and drawn as
     const main = screen.getByRole("button", { name: "Create" });
     const options = screen.getByRole("button", { name: "Options" });
     expectSameElements(within(row()).getAllByRole("button"), [options, main]);
-    expect(main).toHaveClass(primaryButtonBg);
+    expect(main).toHaveClass("bg-primary");
     expect(main).toHaveTextContent(/^$/);
     await user.click(main);
     expect(onPress).toHaveBeenCalledTimes(1);

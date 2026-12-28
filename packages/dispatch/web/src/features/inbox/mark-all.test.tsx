@@ -70,9 +70,7 @@ function Bar({ filters = {} }: { filters?: InboxFilters }): ReactNode {
       <output data-testid="unread">{(read.data?.rows ?? []).filter((t) => t.unread).length}</output>
       <ControlRow
         actions={
-          markAll.offered
-            ? [{ icon: null, label: "Mark all read", more: true, onPress: markAll.markAll }]
-            : []
+          markAll.offered ? [{ label: "Mark all read", more: true, onPress: markAll.markAll }] : []
         }
       />
       {markAll.failure === "refused" ? (

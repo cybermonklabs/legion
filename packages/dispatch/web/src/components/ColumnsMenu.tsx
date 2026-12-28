@@ -2,10 +2,10 @@ import type { Column } from "@tanstack/react-table";
 import { type ReactNode, useState } from "react";
 import { checkboxAccent, surfaceMutedHoverBg } from "../theme/classes";
 import { CONTROL, type ControlSize } from "./control-names";
-import { PanelTrigger, type PanelTriggerAppearance } from "./PanelTrigger";
+import { type BarAppearance, PanelTrigger } from "./PanelTrigger";
 
 export interface ColumnsMenuProps<TData> {
-  readonly appearance?: PanelTriggerAppearance;
+  readonly appearance?: BarAppearance;
   readonly columns: readonly Column<TData, unknown>[];
   readonly size?: ControlSize;
 }
