@@ -135,9 +135,15 @@ type window struct {
 	installation, counter string
 }
 
+// counted is one installation's counter window as GitHub's answers named it. named is when an
+// accepted answer last named it. conflicted is the highest used count of an answer the window did
+// not take because its reset conflicts with the window's (observe): Windows reports the higher of
+// it and used, so a conflict never leaves a reader with a lower count than GitHub named.
 type counted struct {
 	first, reset time.Time
+	named        time.Time
 	used, limit  int
+	conflicted   int
 	byKind       map[string]int
 	ownUsed      int
 	points       map[string]int
@@ -519,6 +525,7 @@ func (c *Counter) observe(installation, resource string, bucket Bucket, now time
 	if counts != nil && !counts.reset.IsZero() {
 		if now.Before(counts.reset) {
 			if !bucket.Reset.IsZero() && (bucket.Reset.Sub(counts.first) > resetDrift || counts.first.Sub(bucket.Reset) > resetDrift) {
+				counts.conflicted = max(counts.conflicted, bucket.Used)
 				return counts, false
 			}
 		} else {
@@ -539,6 +546,7 @@ func (c *Counter) observe(installation, resource string, bucket Bucket, now time
 		counts.reset = bucket.Reset
 	}
 	counts.used = max(counts.used, bucket.Used)
+	counts.named = now
 	if bucket.Limit > 0 {
 		counts.limit = bucket.Limit
 	}

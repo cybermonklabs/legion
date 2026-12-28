@@ -1647,6 +1647,16 @@ func (c *Client) RateWindow(installationID int64, resource, callerKind string) (
 	return githubrate.Window{}, 0, false
 }
 
+// RateWindowNamed answers when an answer the client's Counter took last named installation id's
+// live window of resource, githubrate.Core or githubrate.GraphQL (githubrate.Counter.Named). ok is
+// false where the Counter holds no live window of resource, or the client has no Counter.
+func (c *Client) RateWindowNamed(installationID int64, resource string) (named time.Time, ok bool) {
+	if c == nil || c.rate == nil {
+		return time.Time{}, false
+	}
+	return c.rate.Named(strconv.FormatInt(installationID, 10), resource)
+}
+
 // ReadRateLimit asks GitHub for installation id's REST core and GraphQL counters with the
 // installation's own token (GET /rate_limit, which GitHub charges to neither), gives both to the
 // client's Counter (RateBucket), and returns them as GitHub named them, each with GitHub's reset.

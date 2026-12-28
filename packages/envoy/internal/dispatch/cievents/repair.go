@@ -44,6 +44,12 @@ const CIRepairReadPace = 100 * time.Millisecond
 // CIRepairReadWorkers is how many object reads of one installation a pass has in flight at once.
 const CIRepairReadWorkers = 6
 
+// CIRepairQuotaFresh is how recently one of GitHub's answers must have named an installation's
+// counter window for a read to go out under that window alone. A read whose window no answer has
+// named this recently first asks GitHub the installation's counts (GET /rate_limit), at most once
+// per installation in a pass, and goes out under the higher of the two counts.
+const CIRepairQuotaFresh = time.Minute
+
 // CIRepairClaimLease is how long a receipt's claim holds its object for a read the repair has not
 // ended: the claim commits before the object request goes out, and a process that stops between
 // the two, or before it publishes the answer, ends nothing. Each pass first releases the claims

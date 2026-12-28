@@ -180,19 +180,23 @@ func (u *unsettledRequests) ends(key unsettledKey) uint64 {
 }
 
 // admit tells the ledger window w of key, as seen does, and admits one more request of the
-// repair's unless w's used count, the requests whose cost it has not shown, those in flight, and
-// those that ended since the check read ends (since) reach the ceiling the repair stops at. A
-// request that ended after that read may have left the in-flight count with its rise newer than
-// w, so it counts once here; one whose cost the ledger also holds counts twice for that moment,
-// which can stop the pass one request early. It counts an admitted request in flight before it
-// unlocks: the ledger is the step's, so every owner group whose repositories one installation
-// signs checks and charges the one count, and no two of them both send the request that fills it.
+// repair's unless the window's used count, the requests whose cost it has not shown, those in
+// flight, and those that ended since the check read ends (since) reach the ceiling the repair stops
+// at. The used count is the highest the ledger holds for the window, which any owner group of the
+// installation may have read or claimed after w was read, not w's alone. A request that ended
+// after that read may have left the in-flight count with its rise newer than w, so it counts once
+// here; one whose cost the ledger also holds counts twice for that moment, which can stop the pass
+// one request early. It counts an admitted request in flight before it unlocks: the ledger is the
+// step's, so every owner group whose repositories one installation signs checks and charges the
+// one count, and no two of them both send the request that fills it.
 func (u *unsettledRequests) admit(key unsettledKey, w githubrate.Window, since uint64, now time.Time) bool {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	e := u.entry(key)
 	e.see(w.Used, w.Reset)
-	if atCeiling(w, e.count+int64(e.pending)+int64(u.ended[key]-since), now) {
+	checked := w
+	checked.Used, checked.Reset = e.taken, e.reset
+	if atCeiling(checked, e.count+int64(e.pending)+int64(u.ended[key]-since), now) {
 		if e.empty() {
 			delete(u.open, key)
 		}
@@ -287,12 +291,16 @@ type installationReads struct {
 	// waited its turn, before the check of the recorded holds.
 	turnTaken  func()
 	rateWindow func(id int64, resource string) (githubrate.Window, bool)
-	unsettled  *unsettledRequests
-	mu         sync.Mutex
-	admitted   int
-	last       time.Time
-	// readQuota answers installation id's GitHub counts as GitHub named them, read once in the pass
-	// before the installation's first read (repairPass.quota).
+	// windowNamed answers when one of GitHub's answers last named installation id's window of
+	// resource; nil, or false, is no answer within CIRepairQuotaFresh.
+	windowNamed func(id int64, resource string) (time.Time, bool)
+	unsettled   *unsettledRequests
+	mu          sync.Mutex
+	admitted    int
+	last        time.Time
+	// readQuota answers installation id's GitHub counts as GitHub named them, read at most once in
+	// the pass, by the first read whose window no answer named within CIRepairQuotaFresh
+	// (repairPass.quota).
 	readQuota    func(id int64) (quotaReading, error)
 	sent         atomic.Int64
 	pastDeadline bool
@@ -330,6 +338,15 @@ func (r *installationReads) settles(key unsettledKey, sample githubrate.WindowSa
 	}
 	_, ok := r.rateWindow(key.installation, key.resource)
 	return ok
+}
+
+// fresh answers whether one of GitHub's answers named key's window within CIRepairQuotaFresh.
+func (r *installationReads) fresh(key unsettledKey, now time.Time) bool {
+	if r.windowNamed == nil {
+		return false
+	}
+	named, ok := r.windowNamed(key.installation, key.resource)
+	return ok && now.Sub(named) < CIRepairQuotaFresh
 }
 
 func (r *installationReads) permit(ctx context.Context, attempt githubapp.RequestAttempt, held func() error) (func(bool, githubrate.WindowSample), error) {
@@ -384,18 +401,21 @@ func (r *installationReads) permit(ctx context.Context, attempt githubapp.Reques
 	}
 	// The requests that end from here on count in admit: a window read below can predate their rises.
 	since := r.unsettled.ends(key)
-	var reading quotaReading
-	if r.readQuota != nil {
-		var err error
-		if reading, err = r.readQuota(key.installation); err != nil {
+	w, ok := r.rateWindow(key.installation, key.resource)
+	if !(ok && r.fresh(key, now)) && r.readQuota != nil {
+		reading, err := r.readQuota(key.installation)
+		if err != nil {
 			r.stopped.Store(true)
 			return nil, fmt.Errorf("%w: %w", errNoWindow, err)
 		}
-	}
-	w, ok := r.rateWindow(key.installation, key.resource)
-	if !ok {
-		// GitHub's reading names a window the Counter does not keep, as one with nothing used.
-		w, ok = reading.window(key.resource, now)
+		// The reading reached the Counter, so the window is read again. Where GitHub's reading and
+		// the Counter's window name different counts, as when the Counter refused the reading for a
+		// reset that conflicts with its window's, the read goes out under the higher count. A window
+		// the Counter does not keep is GitHub's reading, as one with nothing used.
+		w, ok = r.rateWindow(key.installation, key.resource)
+		if read, named := reading.window(key.resource, now); named && (!ok || read.Used > w.Used) {
+			w, ok = read, true
+		}
 	}
 	if !ok {
 		r.stopped.Store(true)
@@ -404,6 +424,11 @@ func (r *installationReads) permit(ctx context.Context, attempt githubapp.Reques
 	if r.stopped.Load() {
 		// Another worker can stop the installation while this one reads the window.
 		return nil, errInstallationStopped
+	}
+	// The transport sends as soon as the permit answers, so a hold another request recorded while
+	// this one read its window or GitHub's count refuses it here.
+	if err := held(); err != nil {
+		return nil, err
 	}
 	if !r.unsettled.admit(key, w, since, now) {
 		r.stopped.Store(true)
@@ -463,10 +488,11 @@ func newRepairPass(start time.Time, interval time.Duration) *repairPass {
 	return &repairPass{start: start, interval: interval, reads: map[string]*installationReads{}, quotas: map[int64]*passQuota{}}
 }
 
-// quota reads installation id's GitHub counts once in the pass, by read, before the first read the
-// installation's token signs, whichever owner group asks first; the others wait for that reading.
-// A window an answer named earlier can lag what another process has spent since, so the pass reads
-// GitHub's count rather than trust it. A failed reading stands for the whole pass.
+// quota reads installation id's GitHub counts at most once in the pass, by read, for the first read
+// the installation's token signs whose window no answer named within CIRepairQuotaFresh, whichever
+// owner group asks first; the others wait for that reading. A window no answer named that recently
+// can lag what another process has spent since, so the pass reads GitHub's count rather than trust
+// it. A failed reading stands for the whole pass.
 func (p *repairPass) quota(id int64, read func() (quotaReading, error)) (quotaReading, error) {
 	p.quotaMu.Lock()
 	if p.quotas == nil {
@@ -499,6 +525,9 @@ func (s *RepairStep) installationOf(ctx context.Context, p *repairPass, account 
 		rateWindow: func(id int64, resource string) (githubrate.Window, bool) {
 			w, _, ok := s.Publisher.GitHub.RateWindow(id, resource, RepairCaller)
 			return w, ok
+		},
+		windowNamed: func(id int64, resource string) (time.Time, bool) {
+			return s.Publisher.GitHub.RateWindowNamed(id, resource)
 		},
 		// The reading goes out on the pass's context, which no read permit wraps, so it does not
 		// wait for the permit that asks for it.
