@@ -223,6 +223,49 @@ jobs:
       - name: Check this job holds no credential (tripwire)
         run: .github/scripts/release-push.sh no-credential
 
+  pi_dispatch_build:
+    needs: plan_and_reserve
+    if: >-
+      always() && !cancelled() && github.event_name == 'push' &&
+      needs.plan_and_reserve.result == 'success' && needs.plan_and_reserve.outputs.pi_dispatch_state == 'reserved' &&
+      needs.plan_and_reserve.outputs.planned == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - run: '[ "$GITHUB_REF" = refs/heads/main ]'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-bun
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile --ignore-scripts
+
+      - name: Write the release into the manifest
+        env:
+          VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).pi_dispatch.version }}
+        run: .github/scripts/release-pi-dispatch-manifest.sh
+
+      - name: Pack plugin
+        run: rm -f ./*.tgz && bun pm pack
+        working-directory: plugins/pi-dispatch
+
+      - name: Check the packed tarball names the publishing repository
+        run: .github/scripts/release-check-packed-repository.sh plugins/pi-dispatch
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: pi-dispatch-tarball
+          path: plugins/pi-dispatch/*.tgz
+          if-no-files-found: error
+
+      - name: Check this job holds no credential (tripwire)
+        run: .github/scripts/release-push.sh no-credential
+
 
   claude_envoy_build:
     needs: plan_and_reserve
@@ -1017,7 +1060,7 @@ jobs:
 
 
   publish:
-    needs: [plan_and_reserve, legion_build, pi_envoy_build, pi_legion_build, claude_envoy_build, worker_image]
+    needs: [plan_and_reserve, legion_build, pi_envoy_build, pi_legion_build, pi_dispatch_build, claude_envoy_build, worker_image]
     if: >-
       always() && !cancelled() && github.event_name == 'push' &&
       needs.plan_and_reserve.result == 'success' && needs.plan_and_reserve.outputs.planned == 'true' &&

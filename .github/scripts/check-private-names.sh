@@ -98,8 +98,9 @@
 # named directory or file instead, tracked or not (find -print0, which lists a dot directory's
 # files too), and runs no git, so its root need be no repository:
 # .github/actions/private-names-packed-plugin lays a packed Claude Code plugin's dist/ and legion/,
-# or a packed Codex or Pi Legion plugin's whole package, below PRIVATE_NAME_SCAN_ROOT.
-# Claude and Codex use packages/claude-envoy; Pi Legion uses packages/pi-legion.
+# or a packed Codex, Pi Legion or Pi Dispatch plugin's whole package, below PRIVATE_NAME_SCAN_ROOT.
+# Claude and Codex use packages/claude-envoy; Pi Legion uses packages/pi-legion, and Pi Dispatch
+# plugins/pi-dispatch.
 # docs-site.yaml's build job passes it the built site (docs/site/dist), whose
 # reference pages and media captions exist only after the build. The first two rules and the
 # fourth also read every listed path, directories included, as git and find print it
@@ -498,7 +499,7 @@ if [ ${#terms[@]} -eq 0 ] && [ "$public_only" = yes ]; then
   list_unchecked+=" same-repository pull request (not a fork's), docs-pages.yaml's site_names"
   list_unchecked+=" job over the built site, the publish jobs in worker-image.yaml and release-envoy-listener.yaml"
   list_unchecked+=" over their changelog entries, and worker-image.yaml's publish job over the whole packed pi-legion"
-  list_unchecked+=" package, the"
+  list_unchecked+=" and pi-dispatch packages, the"
   list_unchecked+=" packed Claude Code plugin's dist/ and legion/, less the community skills it bundles,"
   list_unchecked+=" and over the whole packed Codex plugin. By hand, run the check with the list:"
   list_unchecked+=" $by_hand_command"

@@ -5,7 +5,7 @@
 # credentials and runs no dependency code: only release-push.sh, git, gh, jq, sha256sum, skopeo,
 # npm view and npm publish and a handful of pinned actions, with no cache restored and the deploy
 # key only in the env of the steps that push. (release.yaml's one publish job publishes the
-# packages of its four build jobs, one after another.)
+# packages of its build jobs, one after another.)
 # This check pins that shape, so a later edit cannot undo it quietly:
 #
 # 1. A credentialed job — one whose `permissions` grants contents, id-token, attestations,
@@ -92,6 +92,7 @@
 # dispatch-ci-input-scan.sh unpacks archives as data and runs the same private-name check.
 # release-registry-image.sh reads registry metadata and verifies an attestation. It
 # sources nothing and uses the runner's own tools, without running any image it reads.
+# release-npm-package-exists.sh sources nothing and runs `npm view` and jq alone.
 # The classification is of a command a step runs, never of a word a comment or another command's
 # argument holds: a script named only that way is no exemption. A step whose `uses:` is a local
 # action and no DEPENDENCY_USES entry is read through that action's action.yml: a composite action's
@@ -185,6 +186,7 @@ NOT_DEPENDENCY_SCRIPTS = (
     ".github/scripts/release-create.sh",
     ".github/scripts/release-current-source.sh",
     ".github/scripts/release-publish-npm.sh",
+    ".github/scripts/release-npm-package-exists.sh",
     ".github/scripts/release-publish-index.sh",
     ".github/scripts/release-registry-image.sh",
     ".github/scripts/repo-paths.sh",
@@ -925,7 +927,7 @@ def check_job_guard(path: Path, name: str, job: Mapping, line: int, required: tu
 
 
 CREDENTIAL_FREE_BUILDS = {
-    "legion_build", "pi_envoy_build", "pi_legion_build", "claude_envoy_build",
+    "legion_build", "pi_envoy_build", "pi_legion_build", "pi_dispatch_build", "claude_envoy_build",
     "worker_image", "worker_image_test", "envoy_image_build", "envoy_image_test",
     "merge_window_docker", "intake_receiver_docker", "envoy_archive_build",
     "infra_build", "nats_hub_build", "postgres_fixture_test", "loadtest_image_build",
@@ -1090,7 +1092,7 @@ def check_signer(path: Path) -> None:
     guard_index, guard = guards[0]
     guard_run = str(guard.get("run", ""))
     prefixes = {
-        WORKER: ("pi-envoy-v", "pi-legion-v", "claude-envoy-v", "legion-v"),
+        WORKER: ("pi-envoy-v", "pi-legion-v", "pi-dispatch-v", "claude-envoy-v", "legion-v"),
         LISTENER: ("legion-envoy-v",), INFRA: ("envoy-infra-v", "envoy-infra-aws-v"),
     }[path]
     commands = commands_of(guard_run)
@@ -1117,6 +1119,7 @@ def check_signer(path: Path) -> None:
             for markers, family in (
                 (("@sjawhar/pi-envoy", "pi-envoy-v"), "pi_envoy"),
                 (("@sjawhar/pi-legion", "pi-legion-v"), "pi_legion"),
+                (("@sjawhar/pi-dispatch", "pi-dispatch-v"), "pi_dispatch"),
                 (("@sjawhar/claude-envoy", "@sjawhar/codex-envoy", "claude-envoy-v"), "claude"),
             ):
                 if any(marker in run for marker in markers):
@@ -1131,7 +1134,7 @@ def check_signer(path: Path) -> None:
 
 def check_release_calls() -> None:
     shapes = {
-        "publish": (WORKER, ["legion_build", "pi_envoy_build", "pi_legion_build", "claude_envoy_build", "worker_image"]),
+        "publish": (WORKER, ["legion_build", "pi_envoy_build", "pi_legion_build", "pi_dispatch_build", "claude_envoy_build", "worker_image"]),
         "envoy_publish": (LISTENER, ["envoy_image_build", "merge_window_docker", "intake_receiver_docker", "envoy_archive_build"]),
         "infra_publish": (INFRA, ["infra_build", "nats_hub_build"]),
     }

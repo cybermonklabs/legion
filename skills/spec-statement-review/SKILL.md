@@ -1,6 +1,8 @@
 ---
 name: spec-statement-review
 description: "Use when reviewing a change request of The Spec (proposed statements, checks and terms before its approval request), even if `dispatch spec-form` finds nothing."
+metadata:
+  plugins: pi-dispatch pi-envoy claude-envoy codex-envoy
 ---
 
 # Spec statement review
