@@ -78,7 +78,7 @@ func (m memoryGitHub) RoundTrip(r *http.Request) (*http.Response, error) {
 
 // A read of the shared rate limit that never answers, as on a database connection that stopped
 // answering, ends at LimitRecordTimeout (limitWait), and the call is still sent.
-// The REST transport (buildREST, heldLimit) sends the repository installation
+// The REST transport (buildREST, readHeldLimit) sends the repository installation
 // lookup. GraphQL reads its own scope before send. The query has no other
 // deadline, and the lookup has only its shared fetch's outer bound. The read's
 // bound ends each wait first. The rows run in a synctest bubble, whose clock

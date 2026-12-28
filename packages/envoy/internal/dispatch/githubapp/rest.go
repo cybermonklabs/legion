@@ -135,12 +135,21 @@ func (c *Client) buildREST() error {
 			if call.pastHold {
 				read = Limits.SharedWait
 			}
-			if held := c.heldLimit(call.caller, call.scope, read); held != nil {
-				if req.Body != nil {
-					_ = req.Body.Close()
-				}
+			held, err := c.readHeldLimit(call.caller, call.scope, read)
+			if err != nil && c.meter != nil {
+				closeRequestBody(req)
+				key, _ := c.scopeKey(call.scope)
+				return nil, c.meter.refuse(call.caller, key, githubreads.ReasonHeldReadFailed)
+			}
+			if err != nil {
+				slog.Warn("dispatch githubapp: the shared GitHub rate limit was not read; the request is sent", "scope", call.scope, "error", err)
+			}
+			if held != nil {
+				closeRequestBody(req)
 				c.countRefused(call.caller, call.scope, req.Header.Get("Authorization"),
 					restResource(strings.TrimPrefix(req.URL.EscapedPath(), prefix)))
+				key, _ := c.scopeKey(call.scope)
+				noteHeld(call.caller, key, held)
 				return nil, held
 			}
 		}
@@ -171,7 +180,9 @@ func (c *Client) buildREST() error {
 		}
 		if call.bounded == nil {
 			call.bounded, call.cancel = c.requestDeadline.WithTimeout(clock.Real(), req.Context(), c.callTimeout())
-			githubreads.NoteSent(call.caller)
+			if c.meter == nil {
+				githubreads.NoteSent(call.caller)
+			}
 		}
 		call.answer = nil
 		bounded := call.bounded
@@ -182,6 +193,8 @@ func (c *Client) buildREST() error {
 		if call.answer != nil && call.answer.limited != nil {
 			noteFailure(call.caller, limitNoted(call.request.Method, call.request.URL.String(), call.answer.limited))
 			c.recordRESTLimit(call.caller, call.scope, call.answer.limited, call.answer.primary)
+			key, _ := c.scopeKey(call.scope)
+			noteLimited(call.caller, key, call.answer.limited)
 		}
 		return response, err
 	})
@@ -365,17 +378,32 @@ func restEndpoint(method, path string) string {
 	return method + " " + strings.Join(parts, "/")
 }
 
-func (c *Client) heldLimit(ctx context.Context, scope string, read limitRead) *RateLimitError {
+// readHeldLimit is the hold the shared ledger holds scope to, if any, or the error of a read of
+// it that failed: a client with a CI repair meter sends nothing on that error, and one without
+// logs it and sends the request.
+func (c *Client) readHeldLimit(ctx context.Context, scope string, read limitRead) (*RateLimitError, error) {
 	if c.limits == nil || scope == "" {
-		return nil
+		return nil, nil
 	}
 	wait, recorded, err := c.limitWait(ctx, scope, read)
 	if err != nil {
-		slog.Warn("dispatch githubapp: the shared GitHub rate limit was not read; the request is sent", "scope", scope, "error", err)
-	} else if wait > 0 {
-		return &RateLimitError{Wait: wait, Scope: scope, Held: true, Recorded: recorded}
+		return nil, err
 	}
-	return nil
+	if wait > 0 {
+		return &RateLimitError{Wait: wait, Scope: scope, Held: true, Recorded: recorded}, nil
+	}
+	return nil, nil
+}
+
+// noteHeld records in ctx's register a request under key that a recorded hold kept from GitHub.
+func noteHeld(ctx context.Context, key int64, held *RateLimitError) {
+	githubreads.NoteRefused(ctx, githubreads.Refusal{Key: key, Reason: githubreads.ReasonHeld, Wait: held.Wait})
+}
+
+// noteLimited records in ctx's register a request under key that GitHub refused at a rate limit,
+// with the wait the refusal names.
+func noteLimited(ctx context.Context, key int64, limited *RateLimitError) {
+	githubreads.NoteRefused(ctx, githubreads.Refusal{Key: key, Reason: githubreads.ReasonRateLimited, Wait: limited.Wait, Sent: true})
 }
 
 func (c *Client) countRefused(ctx context.Context, scope, authorization, resource string) {
@@ -413,6 +441,8 @@ func (c *Client) recordRESTLimit(ctx context.Context, scope string, limited *Rat
 	recorded, err := write(record, scope, limited.Wait, limitCause(!primary))
 	if err != nil {
 		slog.Error("dispatch githubapp: GitHub's rate limit was not recorded; other processes may ask GitHub inside it", "scope", scope, "wait", limited.Wait, "error", err)
+		key, _ := c.scopeKey(scope)
+		githubreads.NoteHoldRecordFailed(ctx, key)
 		return
 	}
 	c.reportHold(recorded, 0)
