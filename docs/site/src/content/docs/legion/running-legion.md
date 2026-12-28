@@ -2748,7 +2748,7 @@ nats consumer info ENVOY_NOTIFICATIONS legion-go-WIDGETS-github --json > consume
 ```
 
 In `consumer.json`, replace each repository filter `notifications.github.<owner>.<repo>.>` with
-two filters per GitHub kind other than `ci` and `stream`: `notifications.github.<owner>.<repo>.<kind>` and
+two filters per GitHub kind other than `ci`, `stream`, `readiness` and `body`: `notifications.github.<owner>.<repo>.<kind>` and
 `notifications.github.<owner>.<repo>.<kind>.>`.
 Get the kind list from `GithubTopicKinds` in `packages/envoy/internal/contracts/normalize.go`.
 Add the daemon's explicit Event Streams filter `notifications.github.<owner>.<repo>.stream.>`.
