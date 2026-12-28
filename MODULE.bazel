@@ -482,6 +482,11 @@ change_base(
 )
 
 change_base(
+    name = "dispatch_migrations_base",
+    paths = ["packages/envoy/internal/dispatch/store/migrations/"],
+)
+
+change_base(
     name = "envoy_migrations_base",
     names = ["*.up.sql"],
     paths = [
