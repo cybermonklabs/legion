@@ -96,6 +96,14 @@ async function docker(
   });
   const out = run.stdout.getReader();
   const err = run.stderr.getReader();
+  const textOf = async (reader: typeof out) => {
+    const decoder = new TextDecoder();
+    let text = "";
+    for (let read = await reader.read(); !read.done; read = await reader.read()) {
+      text += decoder.decode(read.value, { stream: true });
+    }
+    return text + decoder.decode();
+  };
   let timedOut = false;
   const timer = setTimeout(
     () => {
@@ -121,15 +129,6 @@ async function docker(
     throw new Error(`docker ${args.join(" ")} exited ${exitCode}: ${stderr.trim()}`);
   }
   return { stdout: stdout.trim(), stderr: stderr.trim() };
-}
-
-async function textOf(reader: ReadableStreamDefaultReader<Uint8Array>): Promise<string> {
-  const decoder = new TextDecoder();
-  let text = "";
-  for (let read = await reader.read(); !read.done; read = await reader.read()) {
-    text += decoder.decode(read.value, { stream: true });
-  }
-  return text + decoder.decode();
 }
 
 function reason(error: unknown): string {
