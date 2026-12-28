@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
+	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
 type agentResponse struct {
@@ -187,6 +188,17 @@ func (s *server) rosterSessions(w http.ResponseWriter, r *http.Request) ([]envoy
 	return roster.sessions, true
 }
 
+func projectsNamedByRole(claim string) []string {
+	project, role := contracts.ParseRoleClaimKey(claim)
+	named := []string{project, contracts.RoleProject(role)}
+	if _, issue, _, ok := legionclaim.CutClaimToken(role); ok {
+		if project, ok := contracts.IssueProject(issue); ok {
+			named = append(named, project)
+		}
+	}
+	return slices.DeleteFunc(named, func(project string) bool { return project == contracts.NoProject })
+}
+
 func (s *server) withoutHiddenRoles(ctx context.Context, sessions []envoy.Session) ([]envoy.Session, error) {
 	viewer, err := s.requestViewer(ctx)
 	if err != nil || viewer.All || !viewer.AnyPrivate {
@@ -195,8 +207,10 @@ func (s *server) withoutHiddenRoles(ctx context.Context, sessions []envoy.Sessio
 	var projects []string
 	for _, session := range sessions {
 		for _, role := range session.Roles {
-			if project := contracts.RoleProject(role); project != contracts.NoProject && !slices.Contains(projects, project) {
-				projects = append(projects, project)
+			for _, project := range projectsNamedByRole(role) {
+				if !slices.Contains(projects, project) {
+					projects = append(projects, project)
+				}
 			}
 		}
 	}
@@ -218,7 +232,7 @@ func (s *server) withoutHiddenRoles(ctx context.Context, sessions []envoy.Sessio
 	shown := slices.Clone(sessions)
 	for index := range shown {
 		shown[index].Roles = slices.DeleteFunc(slices.Clone(shown[index].Roles), func(role string) bool {
-			return slices.Contains(hidden, contracts.RoleProject(role))
+			return slices.ContainsFunc(projectsNamedByRole(role), func(project string) bool { return slices.Contains(hidden, project) })
 		})
 	}
 	return shown, nil
