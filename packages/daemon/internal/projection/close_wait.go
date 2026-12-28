@@ -47,6 +47,12 @@ func closeWaitView(issue record.Issue) (*api.CloseWaitView, error) {
 			view.PullRequests[i] = api.CloseWaitPullRequestView{Repo: held.Repo, Number: held.Number, Hold: string(held.Hold), Since: held.Since}
 		}
 	}
+	if n := len(stored.InFlight); n > 0 {
+		view.InFlight = make([]api.CloseWaitHeadView, n)
+		for i, pending := range stored.InFlight {
+			view.InFlight[i] = api.CloseWaitHeadView{Task: pending.Task, Head: pending.Head, Since: pending.Since}
+		}
+	}
 	n := len(stored.Checks)
 	if stored.Unlisted != nil {
 		n += len(stored.Unlisted.Checks)
@@ -124,6 +130,9 @@ func closeWaitReason(wait *api.CloseWaitView) string {
 	case len(wait.PullRequests) > 0:
 		held := wait.PullRequests[0]
 		return closeWaitItem(fmt.Sprintf("its pull request %s#%d", held.Repo, held.Number), ", which is ", held.Hold)
+	case len(wait.InFlight) > 0:
+		pending := wait.InFlight[0]
+		return closeWaitItem(fmt.Sprintf("head %s", pending.Head), ", which ", "an open pull request of this issue still holds")
 	case len(wait.Defects) > 0:
 		defect := wait.Defects[0]
 		if defect.Role == "" {

@@ -499,6 +499,7 @@ func TestACreditedSessionsPendingMentionDefersTheEventOfAClaimedIssue(t *testing
 	event := appendCommentEvent(t, database, broker, "comment.created", alice, model.Comment{
 		ID: commentID, Anchor: &model.Anchor{ArtifactID: notes}, Body: "@session-writer look at this.",
 	}, writer.ID)
+	unmark(t, database, event.ID)
 	seedMentionDelivery(t, database, commentID, writer.ID, "pending")
 
 	publisher := &recordingPublisher{}
@@ -550,6 +551,7 @@ func TestACreditedSessionWhoseMentionFailsAfterTheBatchReadsItTakesTheCopy(t *te
 	event := appendCommentEvent(t, database, broker, "comment.created", alice, model.Comment{
 		ID: commentID, Anchor: &model.Anchor{ArtifactID: notes}, Body: "@session-writer look at this.",
 	}, writer.ID)
+	unmark(t, database, event.ID)
 	seedMentionDelivery(t, database, commentID, writer.ID, "pending")
 
 	publisher := &recordingPublisher{}
@@ -708,6 +710,7 @@ func TestARetryReachesTheClaimantTheScanReads(t *testing.T) {
 					ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"), Body: "Ship it.",
 				}},
 			})
+			unmark(t, database, event.ID)
 			publisher := &recordingPublisher{failTopic: "notifications.agent.session-old"}
 			deps := Deps{Store: database, Publisher: publisher}
 			holder := holding(t, deps).instance
@@ -916,12 +919,15 @@ func TestAResumedMentionsHeldCopyFollowsItsResend(t *testing.T) {
 		sessionTopic = "notifications.agent.s1"
 	)
 	for _, tc := range []struct {
-		name     string
-		resend   string
-		wantCopy bool
+		name        string
+		resend      string
+		destination string
+		wantCopy    bool
 	}{
-		{name: "the resend fails", resend: "failed", wantCopy: true},
-		{name: "the resend is sent", resend: "sent"},
+		{name: "the resend fails", resend: "failed", destination: sessionTopic, wantCopy: true},
+		{name: "the resend is sent", resend: "sent", destination: sessionTopic},
+		{name: "a Dispatch-form resend fails", resend: "failed", destination: "notifications.dispatch.agent.TT.s1", wantCopy: true},
+		{name: "a Dispatch-form resend is sent", resend: "sent", destination: "notifications.dispatch.agent.TT.s1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := poolguard.WithTransactionTracking(context.Background())
@@ -954,6 +960,11 @@ func TestAResumedMentionsHeldCopyFollowsItsResend(t *testing.T) {
 				t.Fatal("published_at is null after the scan left s1's copy to the resend")
 			}
 			destinationsBefore, attemptsBefore := publishedDestinations(t, database, event.ID)
+			if _, err := database.Pool.Exec(ctx, `
+				update comment_fallback_copies set destination = $2 where comment_id = $1
+			`, commentID, tc.destination); err != nil {
+				t.Fatalf("record the fallback destination: %v", err)
+			}
 
 			if _, err := database.Pool.Exec(ctx, `update comment_deliveries set state = $2 where comment_id = $1`,
 				commentID, tc.resend); err != nil {
@@ -967,7 +978,7 @@ func TestAResumedMentionsHeldCopyFollowsItsResend(t *testing.T) {
 			if err := json.Unmarshal(raw, &decoded); err != nil {
 				t.Fatalf("decode the event: %v", err)
 			}
-			if err := publish(ctx, deps, decoded, "", routing{route: &route}, publishedDestinationSet(destinationsBefore)); err != nil {
+			if err := publish(ctx, deps, decoded, "", routing{route: &route}, recordedSetOf(destinationsBefore)); err != nil {
 				t.Fatalf("publish the event again: %v", err)
 			}
 			if got := topicsOf(publisher.all()); !reflect.DeepEqual(got, wantTopics) {
@@ -998,7 +1009,7 @@ func TestAResumedMentionsHeldCopyFollowsItsResend(t *testing.T) {
 			var settled, published bool
 			if err := database.Pool.QueryRow(ctx, `
 				select settled_at is not null, published from comment_fallback_copies where comment_id = $1 and destination = $2
-			`, commentID, sessionTopic).Scan(&settled, &published); err != nil {
+			`, commentID, tc.destination).Scan(&settled, &published); err != nil {
 				t.Fatalf("read the held copy: %v", err)
 			}
 			if !settled || published != tc.wantCopy {

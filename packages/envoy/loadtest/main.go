@@ -55,8 +55,9 @@ commands:
   plan-docs        print, without a stack, the documents a step's in-window edits and uploads write
                    the most versions to (the run's own plan of the same flags, seed.json)
   tables           render TABLES.md and pprof tops from step directories
-  seed-finish      after seed: wait for the outbox, the block-index backfill and, with -url, for
-                   meaning search to embed the seed; vacuum, install the commit-time trigger
+  seed-finish      after seed: wait for the outbox, the block-index backfill, the boot fills that
+                   -boot-fills names and, with -url, for meaning search to embed the seed; vacuum,
+                   install the commit-time trigger
   stub-embed       serve Azure's embeddings route over https with a certificate it generates
                    (-cert-out, for Dispatch's SSL_CERT_FILE): deterministic 1536-float vectors,
                    so a deployment with no Azure still embeds what the seed writes
@@ -114,6 +115,14 @@ commands:
                    write a replay seed's documents and comments with every uuid and timestamp masked
   replay-plan      print, without a stack, the actions and requests a replay run would send (run's
                    -replay-* flags and -rng-seed), as JSON counts
+  recipients-parity
+                   compare the recipients of the events one replay made with a base build and with a
+                   head build, each in its own database (-base-db, -head-db) with its step
+                   directory (-base-step, -head-step), and each write family's server time; exit 1
+                   on a counted difference. With -remeasure writes|answers, report the raw relative
+                   comparison over -remeasure-base and -remeasure-head. Both modes refuse latency
+                   from a missing or invalid summary or a set-aside step. With -judge-latency
+                   writes|answers, judge saved evidence against absolute limits and sticky breaches
 
 Run "loadgen <command> -h" for a command's flags.
 `
@@ -225,6 +234,8 @@ func main() {
 		err = runReplayLogicalDump(os.Args[2:])
 	case "replay-plan":
 		err = runReplayPlan(os.Args[2:])
+	case "recipients-parity":
+		err = runRecipientsParity(os.Args[2:])
 	case "trigger-sql":
 		fmt.Print(commitTriggerSQL)
 	case "box-busy":
