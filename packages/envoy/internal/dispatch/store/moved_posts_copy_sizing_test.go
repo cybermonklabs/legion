@@ -5,6 +5,12 @@ import (
 	"time"
 )
 
+// MovedPostsCopyHoldForTest is how long a batch of the copy of the moved posts is to hold its rows.
+const MovedPostsCopyHoldForTest = movedPostsCopyHold
+
+// MovedPostsCopyFirstBatchForTest is how many messages the copy's first batch reads.
+func MovedPostsCopyFirstBatchForTest() int { return movedPostsCopySteps[0].batch }
+
 // TestTheCopyBatchSizeFollowsItsHold holds the batch sizing of the copy of the moved posts
 // (nextMovedPostsCopyBatch) to its rule, for a step measured at 5,000 rows, its ceiling: the floor
 // is a sixteenth of the measured size and at least one row; a batch that held past the target

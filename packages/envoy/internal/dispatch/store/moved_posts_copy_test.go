@@ -4,7 +4,11 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -200,6 +204,94 @@ func TestACopyBatchHoldsNoBaseRowPastItsCommit(t *testing.T) {
 	storetest.CopyMovedPosts(t, database)
 	if body := queryOne[string](t, ctx, database, "the first post's comment", `select body from comments where id = $1`, movedFirstPost); body != edit {
 		t.Errorf("after the copy the first post's comment reads %q, want the probe's edit %q", body, edit)
+	}
+}
+
+// TestAWriteOfTheReleaseBeforeWaitsForOneBatchOfProductionsSize runs the copy as production does, each
+// batch of the size its step gives it, over more messages than two batches read. Once the first
+// batch has made its comments, and before it commits, an edit of the release before changes a message
+// of that batch. The edit waits for the batch, past the copy's target hold (movedPostsCopyHold) on
+// the database's clock, and commits before the second batch begins. The first batch reads the step's
+// measured size, and the second, after a hold past the target, half of it.
+//
+// The test holds no wait to a second, since a slow machine breaks that limit with a right copy. It
+// holds the copy to what keeps a wait at about a second: a write waits for one batch alone, the target
+// is below a second, and a batch that held its rows past the target halves the next.
+//
+// Production changes that fail it: a copy in one transaction, whose first batch the edit waits for
+// with no end; and a copy whose batches keep their size after a long hold.
+func TestAWriteOfTheReleaseBeforeWaitsForOneBatchOfProductionsSize(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database, _ := movedPostsBeforeTheCopy(t)
+	first, target := store.MovedPostsCopyFirstBatchForTest(), store.MovedPostsCopyHoldForTest
+	if target >= time.Second {
+		t.Errorf("a batch of the copy is to hold its rows for %s, want less than the second a write of the release before may wait", target)
+	}
+	for _, statement := range []string{
+		`alter table messages disable trigger write_comment_of_message`,
+		fmt.Sprintf(`insert into messages (issue_key, author, body)
+			select 'MOVED-1', '{"kind":"user","id":"alice"}', 'Message ' || n || '.' from generate_series(1, %d) n`, 2*first),
+		`alter table messages enable trigger write_comment_of_message`,
+	} {
+		if _, err := database.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("write the messages of two batches: %v", err)
+		}
+	}
+	if made := queryOne[int](t, ctx, database, "the comments before the copy", `select count(*) from comments`); made != 0 {
+		t.Fatalf("%d comments stand before the copy, want none", made)
+	}
+
+	writer, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig.Copy())
+	if err != nil {
+		t.Fatalf("connect the release before: %v", err)
+	}
+	defer writer.Close(context.Background())
+	writerPID := int32(writer.PgConn().PID())
+	const edit = "The first post, edited while its batch was open."
+	edited := make(chan error, 1)
+	recordsItsCursor := func(data pgx.TraceQueryStartData) bool {
+		return strings.Contains(data.SQL, "update moved_posts_copy set step")
+	}
+	gate := storetest.NewStatementGate()
+	gate.Arm(recordsItsCursor, func(_ context.Context, batch *pgx.Conn) {
+		go func() {
+			_, err := writer.Exec(ctx, `update messages set body = $2, edited_at = now() where id = $1`, movedFirstPost, edit)
+			edited <- err
+		}()
+		waited := testwait.UntilBeforeAnswer(t, fmt.Sprintf("the edit to wait longer than %s for the open batch", target), "the edit", edited, func() (time.Duration, bool) {
+			waited := queryOne[time.Duration](t, ctx, database, "the edit's wait for the batch", `
+				select coalesce(max(clock_timestamp() - waitstart), interval '0') from pg_locks
+				where pid = $1 and not granted and $2 = any(pg_blocking_pids(pid))`, writerPID, int32(batch.PgConn().PID()))
+			return waited, waited > target
+		})
+		t.Logf("the edit had waited %s for a batch of %d messages when the batch went on to its commit", waited, first)
+	})
+	var sizes []int
+	copied := 0
+	if _, err := store.CopyMovedPosts(ctx, storetest.Traced(t, database.Pool, gate, nil), store.MovedPostsCopy{
+		StopAt: store.MovedPostsCopyStop{Step: store.MovedPostsCopyComments, Batches: 2},
+		AfterBatch: func(_ context.Context, _ store.MovedPostsCopyStep, batches, _ int) error {
+			if batches == 1 {
+				if err := testwait.Receive(t, "the edit to end after the first batch, before the second begins", edited); err != nil {
+					return fmt.Errorf("the edit of a message of the open batch: %w", err)
+				}
+			}
+			before := copied
+			copied = queryOne[int](t, ctx, database, "the messages read so far",
+				`select count(*) from messages m, moved_posts_copy c where m.id <= c.cursor[1]::uuid`)
+			sizes = append(sizes, copied-before)
+			return nil
+		},
+	}); err != nil {
+		t.Fatalf("run two batches of the copy: %v", err)
+	}
+	if want := []int{first, first / 2}; !slices.Equal(sizes, want) {
+		t.Errorf("the first two batches read %v messages, want the step's size and, after a hold past %s, half of it: %v", sizes, target, want)
+	}
+	storetest.CopyMovedPosts(t, database)
+	if body := queryOne[string](t, ctx, database, "the first post's comment", `select body from comments where id = $1`, movedFirstPost); body != edit {
+		t.Errorf("after the copy the first post's comment reads %q, want the edit %q", body, edit)
 	}
 }
 
