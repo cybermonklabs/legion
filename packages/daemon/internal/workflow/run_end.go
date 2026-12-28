@@ -523,7 +523,7 @@ func (e *Engine) runOverByStanding(ctx context.Context, tx pgx.Tx, runs *factRun
 		return false, nil
 	}
 	if now.StoppedBy == "" {
-		spared, err := record.SparedThroughLinger(ctx, tx, *root)
+		spared, err := e.store.SparedThroughLinger(ctx, tx, *root)
 		if err != nil || spared[now.Key] {
 			return false, err
 		}

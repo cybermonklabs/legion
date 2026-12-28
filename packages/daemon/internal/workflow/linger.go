@@ -848,10 +848,7 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 	if err != nil {
 		return err
 	}
-	spared := map[string][]claim.Token{}
-	for _, retro := range open {
-		spared[retro.Issue] = spareClaim(spared[retro.Issue], retro.Agent)
-	}
+	spared := record.LingerRetroAgents(open)
 	if plan.kind != retroCloseNone {
 		spared[root.Key] = spareClaim(spared[root.Key], plan.agent)
 	}
@@ -871,18 +868,11 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 		if holding && (member.Key != root.Key && member.StoppedBy != "" || member.Key == root.Key && !stopNeedsRelease(ctx, root)) || fenced[member.Key] {
 			continue
 		}
-		checks, err := e.store.OpenProductionChecksOfIssue(ctx, tx, member.Key)
+		workers, err := record.LingerCheckWorkers(ctx, e.store, tx, member, holding)
 		if err != nil {
 			return err
 		}
-		for _, check := range checks {
-			if holding && member.Phase != phase.Done || !check.CanRunIn(member) {
-				continue
-			}
-			worker, err := checkWorker(ctx, e.store, tx, member, check)
-			if err != nil {
-				return err
-			}
+		for _, worker := range workers {
 			spared[member.Key] = spareClaim(spared[member.Key], worker)
 		}
 		keep := spared[member.Key]
@@ -1455,7 +1445,7 @@ func (e *Engine) lingerExpired(ctx context.Context, tx pgx.Tx, fact intake.Linge
 	if err != nil {
 		return intake.Result{}, err
 	}
-	spared, err := record.SparedThroughLinger(ctx, tx, *issue)
+	spared, err := e.store.SparedThroughLinger(ctx, tx, *issue)
 	if err != nil {
 		return intake.Result{}, err
 	}
