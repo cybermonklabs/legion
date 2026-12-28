@@ -601,6 +601,12 @@ func TestAnEventKeptForASilentHolderReachesItBeforeTheNext(t *testing.T) {
 			rig.send(t, request).require(t, "the second event again", http.StatusOK)
 			requireInOrder(t, "the holder", rig.forwards(t, passHolder), first, second)
 		},
+		"the first event is sent again while another listener's claim on it stands": func(t *testing.T, rig *passRig, first, _ contracts.Envelope) {
+			rig.otherListenerClaims(t)
+			rig.comesBack(t)
+			rig.send(t, passOf(t, passDispatch(), first)).requireOwnRepeat(t, "the first event again", first.EventID)
+			requireInOrder(t, "the holder", rig.forwards(t, passHolder), first)
+		},
 		"every forward of the first event fails until its hour is over": func(t *testing.T, rig *passRig, first, second contracts.Envelope) {
 			delivery := *rig.deps.delivery
 			forward, now := delivery.forwardRole, delivery.now
