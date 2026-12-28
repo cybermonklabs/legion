@@ -3,11 +3,10 @@
 # must fail: TestOnlyTheOperatorMovesFromAnyPath
 --- a/packages/envoy/internal/cipher/api/handlers_session_path.go
 +++ b/packages/envoy/internal/cipher/api/handlers_session_path.go
-@@ -289,15 +289,6 @@
+@@ -289,14 +289,6 @@
  		refusePathRequest(w, fault)
  		return
  	}
--	// The move tool has made no change from any, so this refuses no repeat.
 -	if body.From == sessionpath.FromAny && !who.operator {
 -		code := sessionpath.RefusedNotOperator
 -		if paths.Rules.Offer != sessionpath.Restoring {

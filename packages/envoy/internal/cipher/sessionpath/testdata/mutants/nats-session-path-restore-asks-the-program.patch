@@ -12,5 +12,5 @@
 +	case !row.actor && !slices.Contains(row.programs, to):
 +		return Changed{}, &ChangeRefused{Code: RefusedProgramTooOld, Changed: stands}, false, nil
  	case r.Transfer == "" && to == Legacy && newest != nil && newest.To == Native:
- 		// Without a change of its own such a legacy path would read as native again once it lapsed.
  		return Changed{}, &ChangeRefused{Code: RefusedInvalid}, false, nil
+ 	case r.Transfer == "" && path == to && found:

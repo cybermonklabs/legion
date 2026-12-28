@@ -3,11 +3,10 @@
 # must fail: TestAProgramTooOldForItsSessionsPathGetsTwoSubscribesAlone
 --- a/packages/envoy/internal/cipher/natscallout/stored_path.go
 +++ b/packages/envoy/internal/cipher/natscallout/stored_path.go
-@@ -62,8 +62,6 @@
+@@ -62,7 +62,6 @@
  	case !admission.Path.Known():
  		return unknown(fmt.Errorf("natscallout: this release knows no path %q", admission.Path))
  	case admission.TwoSubscribes:
--		// The hub reads an empty allow list as every subject, so a deny takes the publishes away.
 -		today.PublishDeny = []string{">"}
  		return today, nil
  	case admission.Path == sessionpath.Legacy:
