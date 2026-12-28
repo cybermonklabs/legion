@@ -2299,7 +2299,7 @@ request of a route under `/api/v1`, or of `POST /api/v2/session-moves`, that no 
 `src/dispatch-commands/api.ts`), with the session's own credential as every Dispatch call presents
 it (a set bearer, the token files' broker token, else a token traded at the secrets broker, with a
 new DPoP proof for the request), and prints the answer's body (a session move's is left out): Dispatch's JSON, indented as every
-command prints it, for `jq`, which cannot read an answer that the bound of 25,000 characters (below) cuts; any other 2xx body as it came. When Dispatch answers a GET as of a
+command prints it, for `jq`; any other 2xx body as it came. When Dispatch answers a GET as of a
 past time, under a token that carries one or with `as_of` in the path, the command writes to
 standard error the `Left out at <time>:` line that every read at a past time prints, naming each
 field the answer left out. It is the contract's spec
@@ -2351,9 +2351,7 @@ its hint
 `503 SEARCH_BUSY` or `503 SEARCH_TIMEOUT` prints, in place of Dispatch's error, the advice
 `dispatch search` prints: do not run or reword the search now, and continue without it. An answer that is
 neither a 2xx nor Dispatch's JSON, such as a proxy's page or a redirect, is named by its status. A
-usage error, such as a path outside `/api/v1` or a body with no method, exits 2. Under Claude
-Code, a JSON answer longer than the output limit is written to a file the output names; a body
-printed as it came is written whole.
+usage error, such as a path outside `/api/v1` or a body with no method, exits 2.
 
 Under a host it acts as that host's session, as every command does, and refuses a missing
 session id with the usage error they give. Where no host is found (`commandHost`), as in a
@@ -2439,7 +2437,7 @@ for a call that writes nothing. It exits 2 on a usage error or on a session or c
 cannot use (above). A usage error
 includes every refusal of the flags or arguments before any request but that of a text Dispatch
 cannot store or of an unreadable `--path` file (exit 1), and a corrupted `state.json`.
-Under Claude Code and Codex a call's result, but a dry run's and a body that `dispatch api` prints as it came, stays under 25,000 characters: the result text is cut to fit,
+Under Claude Code and Codex a call's result, but a dry run's and an answer of `dispatch api`, stays under 25,000 characters: the result text is cut to fit,
 and the full text written to a file the output names.
 Another exception is a call whose whole output is one JSON object (a call with `--json`,
 `printsJson`): a cut object is no JSON object, so it is printed whole on every host, and the CLI
