@@ -87,10 +87,6 @@ func ciPurge(ctx context.Context, args []string, env settingValues, out, errOut 
 			fmt.Fprintf(errOut, "ci-purge: lock the CI gap rows: %v\n", err)
 			return 1
 		}
-		if err = operator.RecheckCIPurgeGap(ctx, plan); err != nil {
-			fmt.Fprintf(errOut, "ci-purge: %v; it wrote no gap and purged nothing, so run it again\n", err)
-			return 1
-		}
 		var parts []delivery.CIGapRange
 		if parts, err = delivery.UncoveredCIPurgeParts(ctx, tx, plan.Epoch, gap.First, gap.Last); err != nil {
 			fmt.Fprintf(errOut, "ci-purge: write gap: %v\n", err)
