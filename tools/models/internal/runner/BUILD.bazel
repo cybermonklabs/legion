@@ -112,9 +112,13 @@ go_test(
         ] + MODEL_RUN_TESTS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:tools/models/internal/runner/runner_test.tsv",
-    data = glob(["testdata/**"]) + ["//tests/models:manifest.json"],  # keep
+    data = glob(["testdata/**"]) + [
+        "//bazel/go:test2json",
+        "//tests/models:manifest.json",
+    ],  # keep
     deadline = 120,  # keep
     embed = [":runner"],
+    env = {"TEST2JSON_RLOCATION": "$(rlocationpath //bazel/go:test2json)"},  # keep
     shared_inner = True,  # keep
     tools = ["go"],  # keep
     deps = [
@@ -199,6 +203,7 @@ go_test_part(
         "//packages/envoy/modelreplay/roleepoch:formal_model_go_srcs",
         "//packages/envoy/modelreplay/roleepoch:tree",
         "//packages/envoy/scripts:airlock-lean-axioms.sh",
+        "//tests/models:dispatch_fence_manifest_paths",
         "//tests/models:nested_manifest_paths",
         "//tools/models/cmd/models",
     ],
