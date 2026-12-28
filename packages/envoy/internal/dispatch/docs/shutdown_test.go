@@ -127,12 +127,13 @@ func TestShutdownSettlesARoomWithAnEditorConnectedBeforeClosingIt(t *testing.T) 
 	httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
 	testcleanup.Add(t, httpServer.Close)
 	editor := connectWriter(t, httpServer.URL, artifactID, "alice")
-	if err := editor.WaitForText(peerMarkdown, "before\n", 10*time.Second); err != nil {
+	if err := editor.AwaitText(t, peerMarkdown, "before\n"); err != nil {
 		t.Fatal(err)
 	}
 	typeOver(t, editor, "before", "after")
 	waitForSettlementOwed(t, service, artifactID)
 
+	drainToGiveUp(t, service)
 	if err := service.Shutdown(testwait.Context(t)); err != nil {
 		t.Fatalf("shutdown with an editor connected: %v", err)
 	}
@@ -164,8 +165,8 @@ func TestShutdownSettlesTheDocumentAColdWriteLeftOwing(t *testing.T) {
 	}
 	waitForSettlementOwed(t, service, artifactID)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
+	ctx := testwait.Context(t)
+	drainToGiveUp(t, service)
 	if err := service.Shutdown(ctx); err != nil {
 		t.Fatalf("shutdown with a cold write's settlement owed: %v", err)
 	}
@@ -192,7 +193,7 @@ func TestShutdownJoinsTheSettlementItsLastBrowserLeavingStarted(t *testing.T) {
 	httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
 	testcleanup.Add(t, httpServer.Close)
 	browser := connectPeer(t, httpServer.URL, artifactID, "alice")
-	if err := browser.WaitForText(peerMarkdown, "before\n", 10*time.Second); err != nil {
+	if err := browser.AwaitText(t, peerMarkdown, "before\n"); err != nil {
 		t.Fatal(err)
 	}
 	editLiveTree(t, service, artifactID, appendUnidentifiedBlocks(t, "added"))
@@ -333,7 +334,7 @@ func TestShutdownSettlesABurstOfAppendsIncludingOneRecordedAfterItsScan(t *testi
 		second.let()
 	})
 	editor := connectWriter(t, httpServer.URL, artifactID, "alice")
-	if err := editor.WaitForText(peerMarkdown, "before\n", 10*time.Second); err != nil {
+	if err := editor.AwaitText(t, peerMarkdown, "before\n"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -448,8 +449,7 @@ func TestShutdownLeavesASettlementThatMustWriteIntoItsRoomToResume(t *testing.T)
 	settleCurrentGeneration(t, service, artifactID)
 	editLiveTree(t, service, artifactID, appendUnidentifiedBlocks(t, "added"))
 	waitForSettlementOwed(t, service, artifactID)
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
+	ctx := testwait.Context(t)
 	if err := service.waitForPendingUpdates(ctx, artifactID); err != nil {
 		t.Fatalf("wait for the edit to reach persistence: %v", err)
 	}
@@ -458,6 +458,7 @@ func TestShutdownLeavesASettlementThatMustWriteIntoItsRoomToResume(t *testing.T)
 	}
 	mark := logs.Len()
 
+	drainToGiveUp(t, service)
 	if err := service.Shutdown(ctx); err != nil {
 		t.Fatalf("shutdown with a settlement that must stamp its room: %v", err)
 	}
@@ -495,6 +496,7 @@ func TestShutdownLeavesASettlementWhoseCursorLockIsHeldToResume(t *testing.T) {
 	ctx := testwait.Context(t)
 	unlock := holdDocumentLock(t, database, artifactID)
 
+	drainToGiveUp(t, service)
 	if err := service.Shutdown(ctx); err != nil {
 		t.Fatalf("shutdown with the document's cursor lock held: %v", err)
 	}
@@ -651,7 +653,10 @@ func newShutdownTestServiceWithDeps(t *testing.T, deps Deps) *Service {
 	deps.Identity = headerIdentity(deps.Store)
 	deps.Settle = time.Hour
 	service := New(deps)
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
+		_ = service.Shutdown(context.Background())
+	})
 	return service
 }
 
@@ -699,9 +704,10 @@ func typeOverRecorded(t *testing.T, service *Service, artifactID string, peer *d
 
 func waitForSettlementOwed(t *testing.T, service *Service, artifactID string) {
 	t.Helper()
-	waitFor(t, 10*time.Second, "the document to owe a settlement", func() bool {
-		owed, err := settlementPending(context.Background(), service.store.Pool, artifactID)
-		return err == nil && owed
+	reading := testwait.ReadingContext(t)
+	testwait.Until(t, "the document to owe a settlement", func() (readOrError[bool], bool) {
+		owed, err := settlementPending(reading, service.store.Pool, artifactID)
+		return readOrError[bool]{Read: owed, Err: err}, err == nil && owed
 	})
 }
 

@@ -1,0 +1,27 @@
+kind: Changed
+body: |-
+  `listenerwire.DecodeEnvelope` and `native.StatedSender` read a stored envelope with one generated
+  reader, `native.ReadEnvelope`, by the rules the TypeScript readers apply. These stored messages are
+  read differently from now on:
+
+  - Refused, where `DecodeEnvelope` took them: invalid UTF-8, a holder epoch or a byte count below
+    its minimum, an integer past 2^53 - 1, and a `github_body` of one character.
+  - Taken, where it refused them: a time or a byte count of 0, whole numbers such as `1.0` and
+    `1e3`, and a repeated key whose earlier value has another type.
+  - A declared key counts only in its own case, so `Topic` beside `topic` is ignored.
+  - A message whose `expects_reply` is `"none"` or `null`, the two old forms, now gives its sender to
+    `StatedSender`, where it gave none, so its publication digest names its sender.
+  - A message with white space alone in one of the 17 text fields that may not be blank, which
+    `DecodeEnvelope` refused already, now gives `StatedSender` no sender, where it gave one.
+
+  A refusal names the field at fault.
+
+  The listener's publish and send routes now answer 400 to a message whose `expires_at` is past
+  2^53 - 1, such as one in nanoseconds, and to one whose `source_session` is white space alone.
+  Neither shared reader takes them. Until now the listener stored both and answered 200. The answer
+  names the field, and nothing is published. The routes use the new `Envelope.ValidateSend`.
+  `Envelope.Validate` is unchanged, so the live listener still delivers a message with such an
+  `expires_at` that was stored before.
+time: 2026-12-27T23:30:00Z
+custom:
+    Issue: envelope-one-reading
