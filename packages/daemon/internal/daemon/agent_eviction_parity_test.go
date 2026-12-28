@@ -30,13 +30,16 @@ import (
 )
 
 type agentEvictionResult struct {
-	status  int
-	body    string
-	log     string
-	ended   []string
-	state   supervise.ClaimState
-	session string
-	failure string
+	status         int
+	body           string
+	log            string
+	ended          []string
+	state          supervise.ClaimState
+	session        string
+	failure        string
+	settledState   supervise.ClaimState
+	settledSession string
+	settledFailure string
 }
 
 func agentEvictionOutcome(t *testing.T, keep bool, route string) agentEvictionResult {
@@ -113,6 +116,11 @@ func agentEvictionOutcome(t *testing.T, keep bool, route string) agentEvictionRe
 	if machine, ok := sup.Machine(token); ok {
 		testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	}
+	settled, found, err := st.ClaimOfProject(ctx, "legion", token)
+	if err != nil || !found {
+		t.Fatalf("read claim after %s settled: found=%t err=%v", route, found, err)
+	}
+	result.settledState, result.settledSession, result.settledFailure = settled.State, settled.Session, settled.Failure
 	return result
 }
 
