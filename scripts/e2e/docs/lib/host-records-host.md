@@ -5,6 +5,7 @@
 `Rig` supplies isolated service URLs, executable/plugin paths, private DSN files and optional broker and NATS monitor URLs.
 
 Local starts use a private root and run-marked agent process.
+`removeRoot` deletes that root, which holds the launcher's token; `Scenarios.close` calls it once every host on the root has stopped, after `kill` has copied the host's logs to the evidence directory.
 `startup/keeper-message`, `receipt-time/database-save` and the local `receipt-time/periodic-save-control` set `localKeeper` before `start`.
 It starts the production launcher on loopback with a private token and directory.
 Local and pod launcher starts share the real hello acknowledgement and `Rpc` protocol.
@@ -17,6 +18,8 @@ The launcher handshake must name the run token and a pod UID present in the isol
 Resume obtains saved transcript or journal state from SQL rather than retaining the previous pod's disk.
 `sessionDatabase` sends one pod's launcher to the session database by another address, such as a [database route](host-records-database-gate.md).
 `pluginData` names the plugin's data directory below Claude Code's configuration directory.
+`files` holds files that each start writes below the host's root, and `environment` what a start adds to the host's own environment.
+`reachDispatchBy` gives the host a [route of its own](host-records-dispatch-gate.md) to Dispatch from its next start on.
 
 A start waits until the listener lists another plugin process for the session than before it (`registeredProcess`, `newRegistration`), by the registration's `client_instance_id`.
 The listener goes on listing a killed process, so its answer alone does not say that the new one runs.
@@ -38,6 +41,7 @@ Command timeouts record output diagnostics and session, generation and pod conte
 `StartupFailure` records `child-exited`, `endpoint-timeout` or `start-failed` and the saved process log path when startup fails before the control endpoint opens.
 The endpoint wait checks the current generation's launcher `lastExit` rather than waiting out 120 seconds on a dead child.
 If a host's first pod fails before opening its control endpoint, the driver retains `pod-<generation>.log` before deleting the pod and stops later schedules.
+The launcher saves the transcript every two seconds, so a read of the stored transcript waits up to 30 seconds for the first save.
 `capture` retains available files, avoids repeating host reads after a timeout, still attempts pod SQL copies and reports every capture failure.
 
 `saveFile`, `saveSqlStored` and `saveStored` stream a host file or its stored SQL copy to disk, each within ten minutes.

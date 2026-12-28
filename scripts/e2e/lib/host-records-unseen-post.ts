@@ -33,7 +33,7 @@ export async function unseenPost(options: UnseenPostOptions): Promise<void> {
   await Bun.sleep(LONGER_THAN_THE_CLOCK_ALLOWANCE_MS);
   await upgrade();
   await shown(unseen);
-  await relay.done(await relay.delivery(session, unseen, start));
+  await relay.settled(session, unseen, start);
 
   const floor = relay.deliveries.length;
   await relay.publish(session, seen, JSON.parse(delivery.data), topic);
