@@ -27,12 +27,16 @@ type countingPublisher struct {
 	fail       error
 	failTopics map[string]error
 	topics     []string
+	published  func(topic string)
 }
 
 func (p *countingPublisher) Publish(item contracts.Envelope) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.topics = append(p.topics, item.Topic)
+	if p.published != nil {
+		p.published(item.Topic)
+	}
 	if err, ok := p.failTopics[item.Topic]; ok {
 		return err
 	}

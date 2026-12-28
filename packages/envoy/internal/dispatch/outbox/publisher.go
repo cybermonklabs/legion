@@ -1109,8 +1109,10 @@ func deferPastWindow(events []*batchEvent) []outcome {
 // (recorded), and so only while it is unpublished, a guard the update re-checks on the row it
 // locks: a former holder's late row for an event another holder published would follow the
 // catch-up pass's read of that event, so the session's full read would list it and its after read
-// never would. The rows are inserted in the catch-up pass's (event_id, addressee_kind, addressee)
-// order, so two writers of one event's rows cannot deadlock.
+// never would. The update takes an event for its rows whoever holds the hold, as it does for a
+// destination it adds: a role left out of published_destinations is recorded in its row alone. The
+// rows are inserted in the catch-up pass's (event_id, addressee_kind, addressee) order, so two
+// writers of one event's rows cannot deadlock.
 //
 // A write that fails leaves the events it covered (one owner's, or the batch end's remainder) as
 // they were read, which is what a process that dies between NATS's acknowledgements and this write
@@ -1264,7 +1266,7 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 			left join refused f on f.id = o.id
 			left join first_direct_refusal d on d.id = o.id
 			where e.id = o.id and e.published_at is null
-			  and (o.state = 'published' or h.mine or r.id is not null or f.id is not null)
+			  and (o.state = 'published' or h.mine or r.id is not null or f.id is not null or o.id = any($19::bigint[]))
 			  and (o.state <> 'owed_again' or e.owed_keys is distinct from coalesce(w.keys, '{}') or e.owed_seq is distinct from o.owed_seq)
 			returning e.id as event_id, d.id as warning_id
 		), recipients as (
