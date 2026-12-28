@@ -1,4 +1,4 @@
--- 20261228073802_claim_boot_tokens.up.sql — keep the boot tokens of replaced launches.
+-- 20261228195652_claim_boot_tokens.up.sql — keep the boot tokens of replaced launches.
 --
 -- Each claim_boot_tokens row holds a previous launch's boot-token hash, its claim's token and
 -- the generation that minted it. claims_archive_boot_token writes the row in the statement
@@ -22,7 +22,7 @@
 -- drop function if exists claims_archive_boot_token();
 -- drop index if exists claim_boot_tokens_claim;
 -- drop table if exists claim_boot_tokens;
--- delete from schema_version where version = 20261228073802;
+-- delete from schema_version where version = 20261228195652;
 -- commit;
 create table claim_boot_tokens (
 	boot_token_hash bytea primary key,
