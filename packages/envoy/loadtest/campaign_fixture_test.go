@@ -222,7 +222,7 @@ func testShapeTable() map[string]any {
 		"ladders":            map[string]any{"shared": []any{"db-custom-96-638976"}, "alone": []any{"db-custom-64-425984", "db-custom-96-638976"}},
 		"ladder_disk_limits": map[string]any{"db-custom-64-425984": withLimits(map[string]any{}), "db-custom-96-638976": withLimits(map[string]any{})},
 		"fleet": map[string]any{"name": "sized", "args": []any{"--layout", "split", "--api-replicas", "4"}, "places": 6,
-			"larger": map[string]any{"name": "larger", "args": []any{"--layout", "split", "--api-replicas", "6"}, "places": 4}},
+			"larger": map[string]any{"name": "larger", "args": []any{"--layout", "split", "--api-replicas", "6", "--sql-proxy-cpu", "4"}, "places": 4}},
 	}
 }
 
@@ -714,6 +714,11 @@ func (f *fakeCampaignCluster) Fetch(_ context.Context, name string, _, _ time.Ti
 			"index_upkeep": map[string]any{"in_build": len(production) > 0, "rebuilder_started": len(production) > 0}}
 		if j.outcome == "late-at-start" {
 			shapeRec["late"] = map[string]any{"cause": "own_steps", "at": f.clock.now(), "start_by": argAfter(a, "--start-by")}
+		}
+		if image := argAfter(a, "--sql-proxy-image"); image != "" {
+			size := func(cpu string) map[string]any { return map[string]any{"cpu": json.Number(cpu), "memory": "4Gi"} }
+			shapeRec["sql_proxy"] = map[string]any{"image": image, "connection_name": "example-project:example-zone:" + inst,
+				"servers": size(cmp.Or(argAfter(a, "--sql-proxy-cpu"), "12")), "driver": size(cmp.Or(argAfter(a, "--driver-sql-proxy-cpu"), "16"))}
 		}
 		write(shapeRecordFile, shapeRec)
 		write("verbs.json", []any{})
@@ -1638,7 +1643,7 @@ func newTestCampaign(t *testing.T, outcomes map[string][]string) *testCampaign {
 		"-instance-prefix", "example-scratch-", "-tool-configmap", "example-tool", "-tool-key", "tool.py", "-namespace", "example-namespace",
 		"-cluster-sh", filepath.Join(root, "cluster.sh"), "-image", "example.invalid/loadtest" + testDigest,
 		"-dispatch-image", "example.invalid/envoy-head" + testDigest, "-base-commit", testBaseCommit,
-		"-up-args", file("up-args.json", []string{"--listener-image", "example.invalid/listener" + testDigest}),
+		"-up-args", file("up-args.json", []string{"--listener-image", "example.invalid/listener" + testDigest, "--runner-compute-class", "example-class"}),
 		"-replay-args", file("replay-args.json", []string{"--mix", file("mix.json", map[string]any{"schema": 1}), "--rate-multiple", "10", "--session-multiple", "10", "--mix-hour", "peak"}),
 		"-prepare-args", file("prepare-args.json", []string{"--private-projects", "none"}),
 		"-aprime-sql", file("aprime.sql", []byte("select 1;\n")), "-neighbour-profile", writeTestNeighbourProfile(t, filepath.Join(root, "profile.json"), testNeighbourProfile(older, newer)),
@@ -1654,6 +1659,8 @@ func newTestCampaign(t *testing.T, outcomes map[string][]string) *testCampaign {
 		"-recall-source", "dispatch://example/artifact/meaning-recall-check-sh@v1", "-recall-commit", testRecallCommit, "-recall-time", "20m",
 		"-neighbour-prefix", "example_neighbour_", "-mark-sql", file("mark-0a.sql", []byte("select 'mark';\n")), "-mark-source", "dispatch://example/artifact/mark@v1",
 		"-guard-sql", file("guard-g1.sql", []byte("select 'guard';\n")), "-guard-source", "dispatch://example/artifact/guard@v1",
+		"-sql-proxy-image", "registry.example.com/cloud-sql-proxy:" + testSQLProxyVersion + "-alpine" + testDigest, "-sql-proxy-service-account", "example-proxy",
+		"-sql-proxy-admin-address", "192.0.2.8", "-sql-proxy-version", testSQLProxyVersion,
 		"-poll", "10m", "-hub-growth", file("hub-growth.json", testHubStreams(testHubGrowth)), "-after-hour-collection", "5m", "-after-hour-restart", "3m",
 		"-degraded-causes", testDegradedCauses(t, root, map[string]int64{searchClassBusy: 5, searchClassEmbedderUnavailable: 2}),
 		"-dry-run-steps", file("dry-run-prepare.json", map[string]any{"steps": testDryRunSteps}),
@@ -1687,7 +1694,8 @@ func testDryRunProof(t *testing.T, dir string, v *campaignRecallVersion) string 
 }
 
 func testDryRunStart(start []string) []string {
-	return append(dropFlags(start, "-hub-growth", "-recall-dry-run", "-degraded-causes", "-dry-run-steps"), "-dry-run")
+	return append(dropFlags(start, "-hub-growth", "-recall-dry-run", "-degraded-causes", "-dry-run-steps",
+		"-sql-proxy-image", "-sql-proxy-service-account", "-sql-proxy-admin-address", "-sql-proxy-version"), "-dry-run")
 }
 
 const (

@@ -97,6 +97,7 @@ type campaignConfig struct {
 	ToolKey             string            `json:"tool_key"`
 	ScratchSQLImage     string            `json:"scratch_sql_image,omitempty"`
 	Namespace           string            `json:"namespace"`
+	SQLProxy            *campaignSQLProxy `json:"sql_proxy,omitempty"`
 	StorageCap          float64           `json:"storage_cap,omitempty"`
 	StorageCapSource    string            `json:"storage_cap_source,omitempty"`
 	HubGrowth           string            `json:"hub_growth,omitempty"`
@@ -2629,7 +2630,8 @@ var campaignSetFlags = []string{"--namespace", "--prepared", "--instance-part", 
 	"--prewarm-scope-bytes", "--warmup", "--duration", "--fault-delay", "--dump-bucket", "--dump-prefix", "--seed-manifest", "--seed-issue",
 	"--before-multiply-sql", "--shapes", "--hub-claim-bytes", "--pause-after-measured", "--pause-max", "--mark-sql", "--guard-sql", "--neighbour-prefix",
 	"--start-by", "--schedule", "--schedule-start-minute", "--neighbour-start-minute", "--prepare-record", "--search-index-fix", "--swap-index", "--swap-index-bytes",
-	"--production-env", "--database-gauge-project", "--graph-kinds"}
+	"--production-env", "--database-gauge-project", "--graph-kinds",
+	"--sql-proxy-image", "--sql-proxy-service-account", "--sql-proxy-admin-address", "--driver-sql-proxy-cpu", "--driver-sql-proxy-memory"}
 
 func (c *campaign) toolArgs() []string {
 	return append(c.scratchToolArgs(), "--prod-address", c.st.Config.ProdAddress)
@@ -5416,6 +5418,8 @@ func (c *campaign) report(ctx context.Context) (string, error) {
 		}
 		if c.st.Config.DryRun {
 			args = append(args, "-recall-not-gating")
+		} else {
+			args = append(args, "-sql-proxy-version", c.st.Config.SQLProxy.Version)
 		}
 		if r := c.st.Config.Rehearsal; r != "" {
 			args = append(args, "-rehearsal", r)
@@ -6328,7 +6332,7 @@ func (c *campaign) shapeArgs(d *campaignDump, r campaignPlannedRun, wave int, st
 	if r.Fleet == f.Larger.Name {
 		f = *f.Larger
 	}
-	args = append(args, f.Args...)
+	args = append(args, cfg.SQLProxy.fleetArgs(f)...)
 	args = append(args, cfg.UpArgs...)
 	args = append(args, "--warmup", clusterSeconds(cfg.Warmup), "--duration", clusterSeconds(cfg.Window))
 	if cfg.Schedule != "" {
@@ -6543,6 +6547,7 @@ func (c *campaign) writeResults() error {
 		b.WriteString("This campaign is a rehearsal (" + r + "): it writes no counted run, and its records are not the dry run's.\n\n")
 	}
 	b.WriteString(outcome + "\n\n")
+	b.WriteString(c.connectionLine() + "\n\n")
 	if checks := c.st.Checks; checks != nil && checks.BaseImage != "" {
 		fmt.Fprintf(&b, "Base control image: `%s:%s`, served as `%s`.\n\n", campaignEnvoyImages, checks.BaseImageTag, checks.BaseImage)
 	}
@@ -7314,6 +7319,14 @@ carry. In order:
      with why, the time the sweeper deletes it (delete_after) and the cluster.sh instance command
      that deletes it sooner, run as a Job. A dry run chooses no shape: its result files open with
      that and with how each copy's recall check ended.
+Each shape run is given -sql-proxy-image, -sql-proxy-service-account and -sql-proxy-admin-address, so
+that Dispatch's servers and the neighbour load connect through Google's Cloud SQL Auth Proxy as
+production's do, with -driver-sql-proxy-cpu and -driver-sql-proxy-memory for the driver's and
+-sql-proxy-cpu and -sql-proxy-memory for each server's, but where the run's fleet gives its own in the
+table's args (--sql-proxy-cpu, --sql-proxy-memory). state.json keeps them, and a resume takes them from
+there. A campaign that is no dry run is refused without them and -sql-proxy-version, production's, which
+each shapes-report takes: it voids a run that connected any other way. A dry run may go without, and its
+shapes-result.md then says that it connected directly.
 Exits 0 with a named shape or, for a dry run, once its rule ended at one, 3 when the campaign
 stopped (the reason on stdout and in state.json's outcome), 4 when the dump's runs ended and the
 next dump owes the rest (resume with that dump's -dump-bucket, -dump-prefix and -dump-snapshot),
@@ -7345,6 +7358,7 @@ check, or beside a server-code fix, with the version flags of the check their co
 	instancePrefix := fs.String("instance-prefix", "", "the prefix of the scratch instances, the only ones the tool acts on (required)")
 	toolConfigMap := fs.String("tool-configmap", "", "the namespace's ConfigMap that holds the scratch-instance tool's script (required)")
 	toolKey := fs.String("tool-key", "", "the key of -tool-configmap that holds the script (required)")
+	sqlProxy := campaignSQLProxyFlags(fs)
 	scratchSQLImage := fs.String("scratch-sql-image", "", "the tool's image by digest, in place of cluster.sh's pinned one (default: cluster.sh's)")
 	namespace := fs.String("namespace", "", "the namespace the Jobs and the campaign's records claim are in (required to start; with -resume, beside -campaign)")
 	storageCap := fs.String("campaign-storage-cap", "", "the storage the runs' hub claims may hold together, in bytes or as a Kubernetes quantity such as 2052Gi, within the namespace's quota, while a wait posted elsewhere caps it; with -resume, a new cap, 0 to drop it (default: none, the quota alone)")
@@ -7580,6 +7594,9 @@ check, or beside a server-code fix, with the version flags of the check their co
 			return fmt.Errorf("-resume: %w", err)
 		}
 		st := c.st
+		if _, err := st.Config.SQLProxy.checked(st.Config.DryRun); err != nil {
+			return fmt.Errorf("-resume of a campaign whose state names no Cloud SQL Auth Proxy as production's: start a new one: %w", err)
+		}
 		if c.table, err = readShapeTable(st.Config.Table); err != nil {
 			return err
 		}
@@ -7844,7 +7861,7 @@ check, or beside a server-code fix, with the version flags of the check their co
 			prepareArgs: *prepareArgsFile, aprimeSQL: *aprimeSQL, neighbourProfile: *neighbourProfile, neighbourSchemaArgs: *neighbourSchemaArgs, secondRun: secondRun,
 			storageCap: *storageCap, storageCapSource: *storageCapSource,
 			config: campaignConfig{Project: *project, ProdInstance: *prodInstance, ProdAddress: *prodAddress, InstancePrefix: *instancePrefix,
-				ToolConfigMap: *toolConfigMap, ToolKey: *toolKey, ScratchSQLImage: *scratchSQLImage, Namespace: *namespace, ClusterSh: *clusterSh,
+				ToolConfigMap: *toolConfigMap, ToolKey: *toolKey, ScratchSQLImage: *scratchSQLImage, SQLProxy: sqlProxy, Namespace: *namespace, ClusterSh: *clusterSh,
 				HubGrowth: *hubGrowth, DryRun: *dryRun, RecallOnly: *recallOnly, OneRecallCheck: *oneRecallCheck, NoControls: *noControls, DegradedCauses: *degradedCauses, DryRunSteps: *dryRunSteps, TenTimesSteps: *tenTimesSteps,
 				Schedule: *schedule, ScheduleFullCount: *scheduleFullCount, Rehearsal: *rehearsal,
 				Image: *image, DispatchImage: *dispatchImage, BaseCommit: *baseCommit, JobDeadline: campaignDuration(*jobDeadline),
@@ -7924,6 +7941,9 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 	}
 	var err error
 	if cfg.StorageCap, cfg.StorageCapSource, err = campaignStorageCap(in.storageCap, in.storageCapSource); err != nil {
+		return err
+	}
+	if cfg.SQLProxy, err = cfg.SQLProxy.checked(cfg.DryRun); err != nil {
 		return err
 	}
 	switch {
@@ -8138,6 +8158,9 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 		if *a.into, err = readCampaignArgs(a.flag, a.file, a.allowEnv); err != nil {
 			return err
 		}
+	}
+	if class := argAfterFlag(cfg.UpArgs, "--runner-compute-class"); cfg.SQLProxy != nil && (class == "" || class == "none") {
+		return errors.New("-up-args gives no --runner-compute-class: with the Auth Proxy the driving pod asks for more CPUs than Autopilot's default class takes, so every shape run would be refused")
 	}
 	dump := &campaignDump{Index: 1, Bucket: in.bucket, Prefix: in.prefix, Snapshot: in.snapshot, ServerCommit: cfg.ServerCommit}
 	if in.seedManifest != "" {

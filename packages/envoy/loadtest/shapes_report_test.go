@@ -94,6 +94,51 @@ func TestShapesReportVoidsARunThatLacksADecidingReadingAndMissesNoLimit(t *testi
 	}
 }
 
+func TestShapesReportVoidsARunThatDidNotConnectAsProductionDoes(t *testing.T) {
+	without := func(side string) any {
+		p := testSQLProxy(testSQLProxyVersion)
+		p[side] = nil
+		return p
+	}
+	direct := json.RawMessage("null")
+	failed := withLine(passingLines(), gatedLine(measureDBCPUP95, measureFail))
+	runs := []testRun{
+		{shape: "direct", c: shapeShared, regional: 3000, measures: passingLines(), neighbours: true, sqlProxy: direct},
+		{shape: "direct-over-limit", c: shapeShared, regional: 3100, measures: failed, neighbours: true, sqlProxy: direct},
+		{shape: "servers-direct", c: shapeShared, regional: 3200, measures: passingLines(), neighbours: true, sqlProxy: without("servers")},
+		{shape: "driver-direct", c: shapeShared, regional: 3300, measures: passingLines(), neighbours: true, sqlProxy: without("driver")},
+		{shape: "other-version", c: shapeShared, regional: 3400, measures: passingLines(), neighbours: true, sqlProxy: testSQLProxy("2.26.20-alpine")},
+		{shape: "no-neighbours", c: shapeAlone, regional: 3500, measures: passingLines(), sqlProxy: without("driver")},
+		{shape: "production", c: shapeShared, regional: 3600, measures: passingLines(), neighbours: true, sqlProxy: testSQLProxy(testSQLProxyVersion)},
+	}
+	sum, _ := runShapesReportOn(t, runs...)
+	for shape, why := range map[string]string{"direct": "directly", "direct-over-limit": "directly", "servers-direct": "Dispatch's servers", "driver-direct": "neighbour load", "other-version": "2.26.20"} {
+		s := shapeNamed(t, sum, shape)
+		if r := s.Runs[0]; !r.Void || r.VoidClass != voidSQLProxy || !strings.Contains(strings.Join(r.VoidReasons, ";"), why) || s.CountedPasses+s.CountedFails != 0 {
+			t.Errorf("%s: void=%v class=%q reasons=%q counted=%d, want a run of class %s naming %q that counts for nothing", shape, r.Void, r.VoidClass, r.VoidReasons,
+				s.CountedPasses+s.CountedFails, voidSQLProxy, why)
+		}
+	}
+	for _, shape := range []string{"no-neighbours", "production"} {
+		if s := shapeNamed(t, sum, shape); s.Runs[0].Void || s.CountedPasses != 1 {
+			t.Errorf("%s: void %q, counted passes %d, want a counted pass", shape, s.Runs[0].VoidReasons, s.CountedPasses)
+		}
+	}
+
+	sum, _ = runShapesReportIn(t, t.TempDir(), []string{"-recall-not-gating"}, runs[0])
+	if r := shapeNamed(t, sum, "direct").Runs[0]; r.Void || !r.Passes {
+		t.Errorf("a dry run that connected directly: void %q, passes %v, want no void for it", r.VoidReasons, r.Passes)
+	}
+	root := t.TempDir()
+	args := append([]string{"-out", filepath.Join(root, "out")}, dropFlags(runArgs(t, root, runs[6:]), "-sql-proxy-version")...)
+	if err := runShapesReport(args); err == nil || !strings.Contains(err.Error(), "-sql-proxy-version") {
+		t.Errorf("a report of counted runs told no version of production's proxy answered %v, want a refusal naming -sql-proxy-version", err)
+	}
+	if err := runShapesReport(append(args, "-recall-not-gating")); err != nil && strings.Contains(err.Error(), "-sql-proxy-version") {
+		t.Errorf("a dry run's report told no version of production's proxy was refused: %v", err)
+	}
+}
+
 func TestShapesReportJudgesSearchRouteLinesAndNoOtherRoute(t *testing.T) {
 	searchRoute := withLine(passingLines(), gatedLine("route.POST /api/v2/projects/{key}/related-searches.p99", measureFail))
 	otherRoute := withLine(passingLines(), gatedLine("route.GET /api/v1/issues/{key}.p95", measureFail))
@@ -142,7 +187,7 @@ func TestShapesReportRefusesInputsItCannotDecide(t *testing.T) {
 		"-alone-extra": {runs: []testRun{{shape: "x", c: shapeAlone, regional: 10, measures: passingLines()}}},
 	} {
 		root := t.TempDir()
-		args := []string{"-out", filepath.Join(root, "out")}
+		args := []string{"-sql-proxy-version", testSQLProxyVersion, "-out", filepath.Join(root, "out")}
 		if c.extra {
 			args = append(args, "-alone-extra", writeAloneExtra(t, root))
 		}
@@ -153,7 +198,7 @@ func TestShapesReportRefusesInputsItCannotDecide(t *testing.T) {
 			t.Fatalf("err = %v, want a refusal naming %q", err, name)
 		}
 	}
-	if err := runShapesReport([]string{"-out", t.TempDir(), "-run", "x:shared:/a", "-run", "x:alone:/b"}); err == nil {
+	if err := runShapesReport([]string{"-sql-proxy-version", testSQLProxyVersion, "-out", t.TempDir(), "-run", "x:shared:/a", "-run", "x:alone:/b"}); err == nil {
 		t.Fatal("one shape given as shared and as alone was accepted")
 	}
 }
@@ -171,7 +216,7 @@ func TestShapesReportRefusesARunWithoutItsRunRecord(t *testing.T) {
 		root := t.TempDir()
 		arg := writeTestRun(t, root, 0, r)
 		_, dir, _ := strings.Cut(arg, ":"+string(shapeShared)+":")
-		if err := runShapesReport([]string{"-out", filepath.Join(root, "out"), "-run", arg}); err == nil || !strings.Contains(err.Error(), dir) {
+		if err := runShapesReport([]string{"-sql-proxy-version", testSQLProxyVersion, "-out", filepath.Join(root, "out"), "-run", arg}); err == nil || !strings.Contains(err.Error(), dir) {
 			t.Fatalf("%s: err = %v, want a refusal naming the run %s", name, err, dir)
 		}
 	}
@@ -1325,7 +1370,7 @@ func TestShapesReportNamesNoneForACaseOnlyWhereItsLastTierFailedOrTheSpecSaysSo(
 	if a := caseOf(t, sum, shapeAlone); a.WhyNone != nil || !slices.Contains(sum.Rerun, "alone-48") {
 		t.Fatalf("alone case %+v, rerun %v, want no none while alone-48 still owes a run", a, sum.Rerun)
 	}
-	if err := runShapesReport([]string{"-out", t.TempDir(), "-run", "x:shared:/x", "-case-none", "both=spec"}); err == nil || !strings.Contains(err.Error(), "both") {
+	if err := runShapesReport([]string{"-sql-proxy-version", testSQLProxyVersion, "-out", t.TempDir(), "-run", "x:shared:/x", "-case-none", "both=spec"}); err == nil || !strings.Contains(err.Error(), "both") {
 		t.Fatalf("err = %v, want a refusal naming both, no case", err)
 	}
 }
@@ -1402,7 +1447,7 @@ func TestShapesReportJudgesAMoveAgainstThePreparedCopysReadyTime(t *testing.T) {
 		t.Errorf("a move ending 33 h after the snapshot: next_dump_routes = %+v, want n4-48 routed: with its clone, patch and prewarm it would start 34.5 h after it, past 34 h", r)
 	}
 	root := t.TempDir()
-	args := []string{"-out", filepath.Join(root, "out"), "-derived", writeDerive(t, root, testDump1, 2*time.Hour, "HYPERDISK_BALANCED", "n4-48"),
+	args := []string{"-sql-proxy-version", testSQLProxyVersion, "-out", filepath.Join(root, "out"), "-derived", writeDerive(t, root, testDump1, 2*time.Hour, "HYPERDISK_BALANCED", "n4-48"),
 		"-run", writeTestRun(t, root, 0, on(shared("prod-32", 4060, passingLines()), testDump1, testCopy, "first", 1))}
 	if err := runShapesReport(args); err == nil || !strings.Contains(err.Error(), "-derived") {
 		t.Errorf("a move with no run of its shapes and no -prepared: err = %v, want it refused, naming -derived: nothing gives its runs' ready time", err)
@@ -1989,7 +2034,7 @@ func TestShapesReportRefusesNeighbourFilesInFieldsTheirWritersDoNotWrite(t *test
 		r := shared("a", 3000, passingLines())
 		r.files = files
 		root := t.TempDir()
-		if err := runShapesReport([]string{"-out", filepath.Join(root, "out"), "-run", writeTestRun(t, root, 0, r)}); err == nil || !strings.Contains(err.Error(), name) {
+		if err := runShapesReport([]string{"-sql-proxy-version", testSQLProxyVersion, "-out", filepath.Join(root, "out"), "-run", writeTestRun(t, root, 0, r)}); err == nil || !strings.Contains(err.Error(), name) {
 			t.Errorf("%s in made-up fields: err = %v, want it refused, naming it", name, err)
 		}
 	}
@@ -2048,7 +2093,7 @@ func TestShapesReportRefusesAShapeWhoseSettingChangedDuringTheCampaign(t *testin
 	cachedAgain.instance = map[string]any{"dataCacheEnabled": true}
 	for name, runs := range map[string][]testRun{"dispatch_env": {first, changed}, "data cache": {cached, cachedAgain}} {
 		root := t.TempDir()
-		args := []string{"-out", filepath.Join(root, "out")}
+		args := []string{"-sql-proxy-version", testSQLProxyVersion, "-out", filepath.Join(root, "out")}
 		var dirs []string
 		for i, r := range runs {
 			arg := writeTestRun(t, root, i, r)
@@ -2072,7 +2117,7 @@ func TestShapesReportTakesEachRunsGaugeAsItsOwnClones(t *testing.T) {
 	ungauged := first
 	ungauged.env = map[string]string{"DISPATCH_MEANING_PREWARM_SESSIONS": "3"}
 	root := t.TempDir()
-	args := []string{"-out", filepath.Join(root, "out")}
+	args := []string{"-sql-proxy-version", testSQLProxyVersion, "-out", filepath.Join(root, "out")}
 	for i, r := range []testRun{first, ungauged} {
 		args = append(args, "-run", writeTestRun(t, root, i, r))
 	}
@@ -2108,7 +2153,7 @@ func TestShapesReportHoldsARunsVerdictUntilItsCopysCheckOnItsDumpPassed(t *testi
 		}, 1},
 	} {
 		root := t.TempDir()
-		args := []string{"-out", filepath.Join(root, "out"), "-run", writeTestRun(t, root, 0, runs[0]), "-run", writeTestRun(t, root, 1, runs[1]),
+		args := []string{"-sql-proxy-version", testSQLProxyVersion, "-out", filepath.Join(root, "out"), "-run", writeTestRun(t, root, 0, runs[0]), "-run", writeTestRun(t, root, 1, runs[1]),
 			"-run", writeTestRun(t, root, 2, b), "-recall", "copy-aprime=" + writeRecall(t, root, "scratch-b-2", testCommit, true)}
 		args = append(args, c.more(root)...)
 		if err := runShapesReport(args); err == nil {
@@ -2405,7 +2450,7 @@ func TestShapesReportTakesTheRecallHostAtTheHeadsBuildNeverTheBaseControl(t *tes
 		arg := args[host]
 		out := filepath.Join(root, "out-"+host)
 		recall := writeRecall(t, root, "scratch-"+filepath.Base(arg[strings.LastIndex(arg, ":")+1:]), testCommit, true)
-		err := runShapesReport(append([]string{"-out", out, "-alone-extra", writeAloneExtra(t, root), "-recall", testCopy + "=" + recall}, runs...))
+		err := runShapesReport(append([]string{"-sql-proxy-version", testSQLProxyVersion, "-out", out, "-alone-extra", writeAloneExtra(t, root), "-recall", testCopy + "=" + recall}, runs...))
 		if err != nil && strings.Contains(err.Error(), "-recall") {
 			return shapesSummary{}, err
 		}

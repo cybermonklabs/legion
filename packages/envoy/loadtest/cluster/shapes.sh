@@ -4,11 +4,12 @@ cmd_shape() {
   scratch_shape_split "$@"
   dispatch_env_split ${REST_ARGS[@]+"${REST_ARGS[@]}"}
   graph_bound_split ${REST_ARGS[@]+"${REST_ARGS[@]}"}
-  parse "$UP_VALUE_FLAGS prepared instance-part delete-after tool-configmap tool-key scratch-sql-image reuse-copy prepare-record search-index-fix headroom headroom-duration prewarm prewarm-duration prewarm-at prewarm-past-60 prewarm-past-60-size prewarm-scope-bytes prewarm-log-pattern neighbour-profile neighbour-conns neighbour-start-minute wave run-kind hub-claim-bytes pause-max start-by after-hour-bound swap-index swap-index-bytes database-gauge-project $REPLAY_MIX_VALUE_FLAGS" "$UP_BOOLEAN_FLAGS keep-instance drop-neighbours base-build pause-after-measured" ${REST_ARGS[@]+"${REST_ARGS[@]}"}
+  parse "$UP_VALUE_FLAGS prepared instance-part delete-after tool-configmap tool-key scratch-sql-image reuse-copy prepare-record search-index-fix headroom headroom-duration prewarm prewarm-duration prewarm-at prewarm-past-60 prewarm-past-60-size prewarm-scope-bytes prewarm-log-pattern neighbour-profile neighbour-conns neighbour-start-minute wave run-kind hub-claim-bytes pause-max start-by after-hour-bound swap-index swap-index-bytes database-gauge-project $SQL_PROXY_FLAGS $REPLAY_MIX_VALUE_FLAGS" "$UP_BOOLEAN_FLAGS keep-instance drop-neighbours base-build pause-after-measured" ${REST_ARGS[@]+"${REST_ARGS[@]}"}
   positional 0 "no positional arguments"
   local prepared=${OPT[prepared]:-} part=${OPT[instance-part]:-} delete_after=${OPT[delete-after]:-} reuse=${OPT[reuse-copy]:-} f neighbour_start neighbour_seconds
   scratch_target_opts shape
   scratch_tool_opts shape
+  sql_proxy_opts shape
   scratch_clone_opts shape "$prepared" "$part" "$delete_after"
   [ -n "$reuse" ] || die "shape: --reuse-copy <copy.json> is required: the copy.json of the copy the run clones, which start --reuse-copy brings up on the clone"
   [ -f "$reuse" ] || die "shape: --reuse-copy '$reuse' is not a file"
@@ -493,7 +494,7 @@ shape_record() {
     --argjson p "$PREWARM_STEPS_JSON" --argjson g "$SHAPE_GATE" --argjson late "$SHAPE_LATE" --argjson rates "$SHAPE_PREWARM_RATES" \
     --argjson set "$SCRATCH_SETTINGS" --argjson tio "$SCRATCH_TRACK_IO" --arg cache "$SHAPE_CACHE_ON" --arg end "$SHAPE_WARMUP_END_FILE" --argjson min "$SHAPE_WARMUP_S" \
     --argjson max "$max" --argjson r "$record" --argjson hub "$SHAPE_HUB_CLAIM" --argjson pause "$SHAPE_PAUSE" --argjson sch "$SHAPE_SCHEDULE" \
-    --arg cb "$SHAPE_COPY_BUILD_START" --arg cr "$SHAPE_COPY_READY_AT" --arg ck "$SHAPE_COPY_SOURCE_KIND" --arg sb "$SHAPE_START_BY" \
+    --arg cb "$SHAPE_COPY_BUILD_START" --arg cr "$SHAPE_COPY_READY_AT" --arg ck "$SHAPE_COPY_SOURCE_KIND" --arg sb "$SHAPE_START_BY" --argjson sp "$(sql_proxy_record)" \
     '{dispatch_env: $e, production_env: $pe, index_upkeep: $up, graph_bound: (if $base != "" then null else $b end), neighbour_conns: (if $c == "" then null else ($c | tonumber) end),
       steps: $steps, void_step: (if $v == "" then null else $v end), base_build: ($base != ""),
       base_build_note: (if $base == "" then null else $note end), prewarm_steps: $p, prewarm_rate_exit: $rates, settings: $set, track_io_flag: $tio,
@@ -501,7 +502,7 @@ shape_record() {
       warmup: {data_cache: ($cache != ""), end_file: (if $cache == "" then null else $end end), min_s: $min, max_s: $max, replay: $r},
       copy_build_started_at: (if $cb == "" then null else $cb end), copy_ready_at: (if $cr == "" then null else $cr end),
       copy_source_kind: (if $ck == "" then null else $ck end),
-      start_by: (if $sb == "" then null else $sb end), run_started_at: ($r.start // null)}
+      start_by: (if $sb == "" then null else $sb end), run_started_at: ($r.start // null), sql_proxy: $sp}
       + $late + $g' >"$RUN_DIR/shape.json" ||
     die "shape: writing $RUN_DIR/shape.json failed"
 }

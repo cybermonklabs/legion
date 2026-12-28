@@ -252,6 +252,31 @@ func TestCampaignRefusesBeforeItsFirstCreate(t *testing.T) {
 		}, "source.complete"},
 		{"a scheduled window past the hour", func(c *testCampaign) { c.start[slices.Index(c.start, "-window")+1] = "61m" }, "-window 1h1m0s"},
 		{"a scheduled window of part of a minute", func(c *testCampaign) { c.start[slices.Index(c.start, "-window")+1] = "90s" }, "-window 1m30s"},
+		{"no Auth Proxy", func(c *testCampaign) {
+			c.start = dropFlags(c.start, "-sql-proxy-image", "-sql-proxy-service-account", "-sql-proxy-admin-address", "-sql-proxy-version")
+		}, "-sql-proxy-image"},
+		{"an Auth Proxy with no ServiceAccount", func(c *testCampaign) { c.start = dropFlags(c.start, "-sql-proxy-service-account") }, "-sql-proxy-service-account"},
+		{"an Auth Proxy with no address of Google's APIs", func(c *testCampaign) { c.start = dropFlags(c.start, "-sql-proxy-admin-address") }, "-sql-proxy-admin-address"},
+		{"no version of production's Auth Proxy", func(c *testCampaign) { c.start = dropFlags(c.start, "-sql-proxy-version") }, "-sql-proxy-version"},
+		{"an Auth Proxy of another version than production's", func(c *testCampaign) { c.start[slices.Index(c.start, "-sql-proxy-version")+1] = "2.27.0" }, "2.27.0"},
+		{"an Auth Proxy's image with no digest", func(c *testCampaign) {
+			c.start[slices.Index(c.start, "-sql-proxy-image")+1] = "registry.example.com/cloud-sql-proxy:" + testSQLProxyVersion
+		}, "-sql-proxy-image"},
+		{"an Auth Proxy's size that is no whole number of CPUs", func(c *testCampaign) { c.start = append(c.start, "-driver-sql-proxy-cpu", "500m") }, "-driver-sql-proxy-cpu"},
+		{"a dry run's Auth Proxy with no ServiceAccount", func(c *testCampaign) {
+			c.start = append(testDryRunStart(c.start), "-sql-proxy-image", argAfter(c.start, "-sql-proxy-image"), "-sql-proxy-admin-address", "192.0.2.8")
+		}, "-sql-proxy-service-account"},
+		{"an Auth Proxy's size with no Auth Proxy", func(c *testCampaign) { c.start = append(testDryRunStart(c.start), "-sql-proxy-cpu", "4") }, "-sql-proxy-cpu"},
+		{"an Auth Proxy beside a driver on the default compute class", func(c *testCampaign) {
+			path := filepath.Join(t.TempDir(), "up-args.json")
+			if err := os.WriteFile(path, []byte(`["--listener-image", "example.invalid/listener"]`), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			c.start = append(dropFlags(c.start, "-up-args"), "-up-args", path)
+		}, "--runner-compute-class"},
+		{"the Auth Proxy among up's flags", func(c *testCampaign) {
+			c.start = withCampaignArgs(t, c.start, "-up-args", "--sql-proxy-image", argAfter(c.start, "-sql-proxy-image"))
+		}, "--sql-proxy-image"},
 		{"a schedule start minute among the replay's flags", func(c *testCampaign) {
 			b, err := json.Marshal([]string{"--mix", "/example/mix.json", "--rate-multiple", "10", "--session-multiple", "10", "--mix-hour", "peak",
 				"--schedule-start-minute", "3"})
@@ -324,6 +349,77 @@ func TestCampaignRehearsalRunsWithNoScheduleAndSaysSo(t *testing.T) {
 	}
 	if b, err := os.ReadFile(filepath.Join(tc.state, campaignResultFile)); err != nil || !strings.Contains(string(b), "a rehearsal ("+why+")") {
 		t.Errorf("the rehearsal's %s does not say it is one: %v\n%s", campaignResultFile, err, b)
+	}
+}
+
+func TestCampaignGivesEachRunTheAuthProxyAndKeepsItAcrossAResume(t *testing.T) {
+	t.Parallel()
+	tc := newTestCampaign(t, map[string][]string{"large-48/first": {"void-cpu"}})
+	image := argAfter(tc.start, "-sql-proxy-image")
+	tc.cluster.crashAt = 6
+	if err := tc.run(append(tc.start, "-sql-proxy-cpu", "10", "-driver-sql-proxy-cpu", "20", "-driver-sql-proxy-memory", "6Gi")...); !errors.Is(err, errFakeCampaignCrash) {
+		t.Fatalf("the campaign ended with %v, want the issue pod's loss", err)
+	}
+	tc.cluster.crashAt = 0
+	if err := tc.run("-state", tc.state, "-resume"); err != nil {
+		t.Fatalf("the resumed campaign ended with %v; it printed:\n%s", err, &tc.out)
+	}
+	st := tc.stateNow()
+	want := campaignSQLProxy{Image: image, ServiceAccount: "example-proxy", AdminAddress: "192.0.2.8", Version: testSQLProxyVersion, CPU: "10", DriverCPU: "20", DriverMemory: "6Gi"}
+	if st.Config.SQLProxy == nil || *st.Config.SQLProxy != want {
+		t.Errorf("the resumed campaign's state keeps the proxy %+v, want %+v", st.Config.SQLProxy, want)
+	}
+	for name, j := range tc.cluster.jobs {
+		proxied := slices.ContainsFunc(j.args, func(a string) bool { return strings.Contains(a, "sql-proxy") })
+		if j.role != campaignRoleShape {
+			if proxied {
+				t.Errorf("the %s Job %s, which drives no load, takes the proxy: %v", j.role, name, j.args)
+			}
+			continue
+		}
+		cpu := map[bool]string{true: "4", false: "10"}[argAfter(j.args, "--api-replicas") == "6"]
+		for flag, value := range map[string]string{"--sql-proxy-image": image, "--sql-proxy-service-account": "example-proxy", "--sql-proxy-admin-address": "192.0.2.8",
+			"--sql-proxy-cpu": cpu, "--driver-sql-proxy-cpu": "20", "--driver-sql-proxy-memory": "6Gi"} {
+			if got := checkArgs(j.args, flag); !slices.Equal(got, []string{value}) {
+				t.Errorf("%s's %s run of %s API servers took %s %q, want %s once", j.shape, j.kind, argAfter(j.args, "--api-replicas"), flag, got, value)
+			}
+		}
+	}
+	if jobOfState(st, "large-48", shapeKindRerun) == nil {
+		t.Fatal("no run went on the larger fleet, whose own size of the proxy this test is of")
+	}
+	for _, args := range tc.tools.reports {
+		if argAfter(args, "-sql-proxy-version") != testSQLProxyVersion {
+			t.Errorf("a shapes report is not told production's version: %v", args)
+		}
+	}
+	if st.Outcome == nil || st.Outcome.Named != "prod-32" {
+		t.Errorf("the outcome is %+v, want prod-32 named: each run went through the proxy", st.Outcome)
+	}
+}
+
+func TestCampaignDryRunConnectsDirectlyAndSaysSo(t *testing.T) {
+	t.Parallel()
+	tc := newTestCampaign(t, map[string][]string{"large-48/first": {"void-cpu"}})
+	if err := tc.run(testDryRunStart(tc.start)...); err != nil {
+		t.Fatalf("the dry run ended with %v; it printed:\n%s", err, &tc.out)
+	}
+	for name, j := range tc.cluster.jobs {
+		if slices.ContainsFunc(j.args, func(a string) bool { return strings.Contains(a, "sql-proxy") }) {
+			t.Errorf("the dry run's Job %s takes a proxy that the dry run was not given: %v", name, j.args)
+		}
+	}
+	b, err := os.ReadFile(filepath.Join(tc.state, campaignResultFile))
+	if err != nil || !strings.Contains(string(b), "connected directly") || strings.Contains(string(b), "did not connect as production does") {
+		t.Errorf("the dry run's %s does not say that it connected directly, or holds a run void for it: %v\n%s", campaignResultFile, err, b)
+	}
+	proxied := newTestCampaign(t, nil)
+	if err := proxied.run(append(testDryRunStart(proxied.start), "-sql-proxy-image", argAfter(proxied.start, "-sql-proxy-image"),
+		"-sql-proxy-service-account", "example-proxy", "-sql-proxy-admin-address", "192.0.2.8")...); err != nil {
+		t.Fatalf("the dry run through the proxy ended with %v; it printed:\n%s", err, &proxied.out)
+	}
+	if b, err = os.ReadFile(filepath.Join(proxied.state, campaignResultFile)); err != nil || strings.Contains(string(b), "connected directly") {
+		t.Errorf("the %s of a dry run through the proxy says that it connected directly: %v", campaignResultFile, err)
 	}
 }
 

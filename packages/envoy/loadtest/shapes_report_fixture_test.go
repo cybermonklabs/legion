@@ -39,7 +39,18 @@ type testRun struct {
 	files              map[string]any
 	recall             string
 	prewarmRan         time.Duration
+	sqlProxy           any
 }
+
+// testSQLProxy is shape.json's sql_proxy of a run whose servers and driver connect through the Auth
+// Proxy of version.
+func testSQLProxy(version string) map[string]any {
+	size := map[string]any{"cpu": 12, "memory": "4Gi"}
+	return map[string]any{"image": "registry.example.com/cloud-sql-proxy:" + version + testDigest,
+		"connection_name": "example-project:us-west1:scratch-1", "servers": size, "driver": size}
+}
+
+const testSQLProxyVersion = "2.26.2"
 
 const (
 	recallMissed = "missed"
@@ -174,8 +185,18 @@ func writeTestRun(t *testing.T, root string, i int, r testRun) string {
 	if r.env != nil {
 		settings["dispatch_env"] = r.env
 	}
+	proxy := r.sqlProxy
+	if proxy == nil {
+		proxy = testSQLProxy(testSQLProxyVersion + "-alpine")
+	}
+	settings["sql_proxy"] = proxy
 	write(shapeRecordFile, settings)
 	for name, v := range r.files {
+		if rec, ok := v.(map[string]any); ok && name == shapeRecordFile {
+			rec = maps.Clone(rec)
+			rec["sql_proxy"] = proxy
+			v = rec
+		}
 		write(name, v)
 	}
 	record := r.record
@@ -272,7 +293,7 @@ func writeRecall(t *testing.T, root, instance, commit string, passed bool) strin
 
 func runArgs(t *testing.T, root string, runs []testRun) []string {
 	t.Helper()
-	var args []string
+	args := []string{"-sql-proxy-version", testSQLProxyVersion}
 	hosted := map[string]bool{}
 	for i, r := range runs {
 		arg := writeTestRun(t, root, i, r)

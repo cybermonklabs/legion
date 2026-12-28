@@ -155,6 +155,55 @@ func TestJudgeInputReadsTheVoidReadings(t *testing.T) {
 	}
 }
 
+// The Auth Proxies of the servers and of the driver, each its own pod's container in cgroup.jsonl,
+// reach the run's report: minute i of the 30 uses i/10 cores, and the last ten are throttled for 3 s
+// each. One whose image has no shell, so that no read of it is good, is posted with why.
+func TestTheReportPostsEachAuthProxysCPU(t *testing.T) {
+	dir := judgeInputFixture(t)
+	var samples strings.Builder
+	usage, throttled := int64(1e6), int64(0)
+	for s := -5; s <= 30*60+5; s += 5 {
+		if minute := (s - 5) / 60; s > 0 {
+			usage += int64(minute) * 5 * 100_000
+			if minute >= 20 {
+				throttled += 250_000
+			}
+		}
+		at := winStart.Add(time.Duration(s) * time.Second).Format(time.RFC3339Nano)
+		for _, p := range []struct{ role, pod, container, cpuMax string }{
+			{"dispatch-sql-proxy", "dispatch-a", "cloud-sql-proxy", "1200000 100000"},
+			{"runner-sql-proxy", "runner-x", "cloud-sql-proxy", "1600000 100000"},
+			{"dispatch", "dispatch-a", "envoy-dispatch", "800000 100000"},
+		} {
+			fmt.Fprintf(&samples, `{"at":%q,"role":%q,"pod":%q,"container":%q,"usage_usec":%d,"throttled_usec":%d,"cpu_max":%q,"memory_current":1000,"inactive_file":0,"error":""}`+"\n",
+				at, p.role, p.pod, p.container, usage, throttled, p.cpuMax)
+		}
+		fmt.Fprintf(&samples, `{"at":%q,"role":"dispatch-sql-proxy","pod":"dispatch-b","container":"cloud-sql-proxy","usage_usec":null,"throttled_usec":null,"cpu_max":"","memory_current":null,"inactive_file":null,"error":"exec: \"sh\": executable file not found in $PATH"}`+"\n", at)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "cgroup.jsonl"), []byte(samples.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := runJudgeInput([]string{"-step", dir}); err != nil {
+		t.Fatalf("judge-input: %v", err)
+	}
+	in, _, err := readJudgeInput(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	measures := judgeDiagnostics(in)
+	for pod, limit := range map[string]float64{"dispatch-a": 12, "runner-x": 16} {
+		for line, want := range map[string]float64{"cores.mean": 1.45, "cores.p95_1m": 2.8, "cores.max_1m": 2.9, "cores.limit": limit, "throttled_s": 30} {
+			m := measureByID(t, measures, "sql_proxy."+pod+"."+line)
+			if m.Value == nil || math.Abs(*m.Value-want) > 1e-6 || m.Gated {
+				t.Errorf("%s is %v (gated %v), want %g and no gate", m.ID, shown(m.Value), m.Gated, want)
+			}
+		}
+	}
+	if m := measureByID(t, measures, "sql_proxy.dispatch-b.cores.p95_1m"); m.Value != nil || m.State != measureUnmeasured || !strings.Contains(m.Reason, "executable file not found") {
+		t.Errorf("the proxy no read was good of is posted as %+v, want it unmeasured with why", m)
+	}
+}
+
 func readAssembledInputFile(t *testing.T, dir string) judgeInputJSON {
 	t.Helper()
 	b, err := os.ReadFile(filepath.Join(dir, judgeInputFile))

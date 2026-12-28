@@ -440,6 +440,59 @@ scratch_free() {
     die "$1: namespace $NS holds the lock of run $(jq -r '.data.run // "?"' <<<"$lock"), so no scratch instance was made; cluster.sh status --namespace $NS reads it"
 }
 
+SQL_PROXY_FLAGS="sql-proxy-image sql-proxy-service-account sql-proxy-admin-address sql-proxy-cpu sql-proxy-memory driver-sql-proxy-cpu driver-sql-proxy-memory"
+
+sql_proxy_opts() {
+  local cmd=$1 f given=() missing=() image=${OPT[sql-proxy-image]:-} account=${OPT[sql-proxy-service-account]:-} admin=${OPT[sql-proxy-admin-address]:-}
+  local cpu=${OPT[sql-proxy-cpu]:-$SQL_PROXY_CPU_DEFAULT} memory=${OPT[sql-proxy-memory]:-$SQL_PROXY_MEMORY_DEFAULT}
+  local driver_cpu=${OPT[driver-sql-proxy-cpu]:-$SQL_PROXY_DRIVER_CPU_DEFAULT} driver_memory=${OPT[driver-sql-proxy-memory]:-$SQL_PROXY_MEMORY_DEFAULT}
+  SQL_PROXY=null
+  for f in sql-proxy-image sql-proxy-service-account sql-proxy-admin-address; do
+    if [ -n "${OPT[$f]:-}" ]; then given+=("$f"); else missing+=("$f"); fi
+  done
+  if ((${#given[@]} == 0)); then
+    for f in sql-proxy-cpu sql-proxy-memory driver-sql-proxy-cpu driver-sql-proxy-memory; do
+      [ -z "${OPT[$f]+set}" ] || die "$cmd: --$f belongs to --sql-proxy-image: the Auth Proxy that Dispatch's servers and the neighbour load connect through"
+    done
+    return 0
+  fi
+  if ((${#missing[@]} > 0)); then
+    f=$(printf ' and --%s' "${missing[@]}")
+    die "$cmd: --sql-proxy-image, --sql-proxy-service-account and --sql-proxy-admin-address come together, and ${f# and } $( ((${#missing[@]} == 1)) && echo is || echo are) not given"
+  fi
+  valid version_image "$image" || die "$cmd: --sql-proxy-image '$image' is not registry/repository:<version>@sha256:<digest>: the tag names the version that the campaign's report holds to production's"
+  valid pod "$account" || die "$cmd: --sql-proxy-service-account '$account' is not a ServiceAccount name: the one whose Google account may connect to the scratch instances"
+  valid ip "$admin" || die "$cmd: --sql-proxy-admin-address '$admin' is not an IP address: where the pods with a proxy resolve sqladmin.googleapis.com, from which the proxy reads its instance"
+  valid cpu "$cpu" || die "$cmd: --sql-proxy-cpu '$cpu' is not a whole number of CPUs from 1 to 99 (default $SQL_PROXY_CPU_DEFAULT): the proxy beside each server"
+  valid memory "$memory" || die "$cmd: --sql-proxy-memory '$memory' is not a whole number of Gi (default $SQL_PROXY_MEMORY_DEFAULT): the proxy beside each server"
+  valid cpu "$driver_cpu" || die "$cmd: --driver-sql-proxy-cpu '$driver_cpu' is not a whole number of CPUs from 1 to 99 (default $SQL_PROXY_DRIVER_CPU_DEFAULT): the proxy beside the driver"
+  valid memory "$driver_memory" || die "$cmd: --driver-sql-proxy-memory '$driver_memory' is not a whole number of Gi (default $SQL_PROXY_MEMORY_DEFAULT): the proxy beside the driver"
+  [ "${OPT[runner-compute-class]:-none}" != none ] ||
+    die "$cmd: --sql-proxy-image needs --runner-compute-class NAME: the driving pod asks for its own CPUs and its proxy's, and Autopilot's default class takes at most 30 a pod"
+  # shellcheck disable=SC2016 # jq's variables
+  SQL_PROXY=$(jq -cn --arg i "$image" --arg a "$account" --arg ip "$admin" --argjson c "$cpu" --arg m "$memory" --argjson dc "$driver_cpu" --arg dm "$driver_memory" \
+    '{image: $i, service_account: $a, admin_address: $ip, connection_name: null, servers: {cpu: $c, memory: $m}, driver: {cpu: $dc, memory: $dm}}') ||
+    die "$cmd: recording the Auth Proxy failed"
+}
+
+# The connection name comes from the tool's own line of the instance the run made, never from a flag,
+# so no proxy of the run can name another instance.
+sql_proxy_connection() {
+  local name=$1 file=$2 project zone connection
+  project=$(jq -er '.privateNetwork | capture("(^|/)projects/(?<project>[^/]+)/").project' "$file") && zone=$(jq -er '.zone | strings' "$file") ||
+    die "$CMD: the tool's instance line of $name ($file) names no project (in its privateNetwork) or no zone, of which the Auth Proxy's connection name is made"
+  connection=$project:${zone%-*}:$name
+  valid sql_connection "$connection" || die "$CMD: the tool's instance line of $name ($file) gives the connection name '$connection', which is not PROJECT:REGION:INSTANCE"
+  # shellcheck disable=SC2016 # $c is jq's variable
+  SQL_PROXY=$(jq -c --arg c "$connection" '.connection_name = $c' <<<"$SQL_PROXY") || die "$CMD: recording the Auth Proxy's connection name failed"
+  note "$CMD: Dispatch's servers and the neighbour load connect through the Auth Proxy $(jq -r '"\(.image) to \(.connection_name), \(.servers.cpu) CPUs beside each server and \(.driver.cpu) beside the driver"' <<<"$SQL_PROXY")"
+}
+
+# What a run's record says of its proxy: nothing of the account and the address, which are the deployment's.
+sql_proxy_record() {
+  jq -c '.sql_proxy // null | if . == null then null else {image, connection_name, servers, driver} end' "$STATE"
+}
+
 scratch_up_check() {
   [ -n "$IN_CLUSTER" ] || return 0
   (
@@ -456,6 +509,7 @@ scratch_up() {
   valid ip "$address" || die "$CMD: the tool names $1's address '$address', which is no IP address"
   valid pod "$secret" || die "$CMD: the tool names $1's login Secret '$secret', which is no Secret name"
   OPT[database]=cloudsql OPT[db-host]=$address OPT[db-instance]=$1 OPT[db-login-secret]=$secret
+  [ "$SQL_PROXY" = null ] || sql_proxy_connection "$1" "$file"
   up_run
   install -m 600 -- "$file" "$RUN_DIR/instance.json" || die "$CMD: copying $file into $RUN_DIR failed"
 }
@@ -1477,12 +1531,13 @@ cmd_calibrate() {
     esac
   done
   set -- ${args[@]+"${args[@]}"}
-  parse "${up_flags/ mix / } instance-part delete-after tier tool-configmap tool-key scratch-sql-image neighbour-profile neighbour-schema profile-wait warmup neighbour-conns" \
+  parse "${up_flags/ mix / } instance-part delete-after tier tool-configmap tool-key scratch-sql-image neighbour-profile neighbour-schema profile-wait warmup neighbour-conns $SQL_PROXY_FLAGS" \
     "$UP_BOOLEAN_FLAGS keep-instance no-trial" "$@"
   positional 0 "no positional arguments"
   part=${OPT[instance-part]:-} delete_after=${OPT[delete-after]:-} tier=${OPT[tier]:-}
   scratch_target_opts calibrate
   scratch_tool_opts calibrate
+  sql_proxy_opts calibrate
   [ -n "${OPT[neighbour-profile]:-}" ] ||
     die "calibrate: --neighbour-profile FILE is required: the profile loadgen neighbour-profile wrote, which loadgen neighbour-seed makes the neighbour databases from and the first trial runs"
   neighbour_seed_files
@@ -1613,12 +1668,13 @@ calibrate_trials() {
 }
 
 calibrate_drive() {
-  local kind=$1 profile=$2 out=$3 duration=$4 minutes=${5:-} job=calibrate-$1 started rc
+  local kind=$1 profile=$2 out=$3 duration=$4 minutes=${5:-} job=calibrate-$1 login="" started rc
+  [ "$SQL_PROXY" = null ] || login=${SQL_PROXY_DSN[*]}$'\n'
   note "calibrate: driving the neighbour load ($kind) alone on the instance (loadgen neighbour-drive${minutes:+ $minutes} -full-minute -warmup ${CALIBRATE_WARMUP_S}s -duration ${duration}s -conns $REPLAY_NEIGHBOUR_CONNS) into $out"
   started=$(utc_ms)
   # shellcheck disable=SC2016
-  runner_start "$job" sh -c "$(printf '# %s\nDSN_DBNAME=postgres\n%s\n/work/loadgen neighbour-drive -dsn-file "$f" -profile %s%s -full-minute -warmup %ss -duration %ss -conns %s -out %s\n' \
-    "$job" "$COPY_DSN_ENV_PREFIX" "$profile" "${minutes:+ $minutes}" "$CALIBRATE_WARMUP_S" "$duration" "$REPLAY_NEIGHBOUR_CONNS" "$CALIBRATE_DIR/$out")" sh
+  runner_start "$job" sh -c "$(printf '# %s\nDSN_DBNAME=postgres\n%s%s\n/work/loadgen neighbour-drive -dsn-file "$f" -profile %s%s -full-minute -warmup %ss -duration %ss -conns %s -out %s\n' \
+    "$job" "$login" "$COPY_DSN_ENV_PREFIX" "$profile" "${minutes:+ $minutes}" "$CALIBRATE_WARMUP_S" "$duration" "$REPLAY_NEIGHBOUR_CONNS" "$CALIBRATE_DIR/$out")" sh
   rc=$(runner_wait "$job" $((duration + RUNNER_RUN_SLACK_SECONDS)))
   [ "$rc" = 0 ] || die "calibrate: loadgen neighbour-drive ($kind) ended with $rc; see $RUN_DIR/logs/$job.log"
   scratch_step "drive-$kind" "$started"
@@ -1692,10 +1748,10 @@ calibrate_ship() {
   jq -n --arg i "$name" --arg t "$tier" --argjson b "$CALIBRATE_RELATIONS_BYTES" --argjson g "$CALIBRATE_STORAGE_GB" --argjson tio "$SCRATCH_TRACK_IO" --argjson fl "$SCRATCH_FLAGS" \
     --argjson w "$CALIBRATE_WARMUP_S" --argjson ts "${CALIBRATE_TRIAL_START:-null}" --argjson tm "${CALIBRATE_TRIAL_MINUTES:-null}" --argjson td "${CALIBRATE_TRIAL_DURATION_S:-null}" --argjson d "$CALIBRATE_DURATION_S" \
     --argjson c "$REPLAY_NEIGHBOUR_CONNS" --argjson pw "${CALIBRATE_PROFILE_WAIT_S:-null}" --slurpfile stop "$CALIBRATE_STOP" \
-    --arg ws "$CALIBRATE_WHOLE_SHA256" --argjson steps "$SCRATCH_STEPS" \
+    --arg ws "$CALIBRATE_WHOLE_SHA256" --argjson steps "$SCRATCH_STEPS" --argjson sp "$(sql_proxy_record)" \
     '{instance: $i, tier: $t, relations_bytes: $b, storage_gb: $g, track_io_flag: $tio, flags: $fl, warmup_s: $w, trial_start_minute: $ts, trial_minutes: $tm, trial_duration_s: $td, duration_s: $d, conns: $c,
       profile_wait_s: $pw, trial_profiles_sha256: $ARGS.positional, whole_profile_sha256: (if $ws == "" then null else $ws end),
-      stop: (if $stop == [] then null else {reason: $stop[0].stop, setting: $stop[0].setting} end), steps: $steps}' \
+      stop: (if $stop == [] then null else {reason: $stop[0].stop, setting: $stop[0].setting} end), steps: $steps, sql_proxy: $sp}' \
     --args ${CALIBRATE_TRIAL_PROFILES[@]+"${CALIBRATE_TRIAL_PROFILES[@]}"} >"$RUN_DIR/calibrate.json" ||
     die "calibrate: writing $RUN_DIR/calibrate.json failed"
   runner_put "$RUN_DIR/calibrate.json" "$CALIBRATE_DIR/calibrate.json"

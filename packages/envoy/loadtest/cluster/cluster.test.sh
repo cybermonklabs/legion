@@ -1378,11 +1378,16 @@ case $verb in
       # loadgen copy -check-target. The fake answers it in place of loadgen. FAKE_GUARD=broker
       # refuses the guard on dispatch, FAKE_RANK_GUARD=broker the one on the ranking copy
       # (DSN_DBNAME=dispatch_rank), naming broker as the guard refuses a database that still holds
-      # it; any other value passes. Each call is recorded so a part sees it ran.
+      # it; FAKE_GUARD=other-instance refuses the guard that is given an Auth Proxy, as one that reaches
+      # another server; any other value passes. Each call is recorded so a part sees it ran.
       *"copy -check-target"*)
         printf '%s\n' "${cmd[*]}" >>"$FAKE_DIR/guard-runs"
         guard_kind=${FAKE_GUARD:-pass}
         [[ $c != *DSN_DBNAME=dispatch_rank* ]] || guard_kind=${FAKE_RANK_GUARD:-pass}
+        if [ "$guard_kind" = other-instance ] && [[ $c == *" -proxy-address "* ]]; then
+          echo 'loadgen copy: 10.9.8.7:5432 is a server started 2026-12-22T09:00:00.123456Z and the Auth Proxy at 127.0.0.1:5432 reaches one started 2026-12-22T08:00:00.654321Z' >&2
+          exit 1
+        fi
         if [ "$guard_kind" = broker ]; then
           echo 'loadgen copy: refusing Cloud SQL clone: database "broker" still exists (INFRA-7289 deletes every database but dispatch and the system ones before the copy)' >&2
           exit 1
@@ -2072,7 +2077,8 @@ case $verb in
         printf 'scratch tool: %s %s: done\n' "${sq[0]}" "$inst"
         printf 'instance %s\n' "$(jq -cn --arg n "$inst" --arg a "$addr" --arg t "$tier" --arg e "$edition" --arg z "$zone" --arg d "$disk" \
           --arg g "${FAKE_SCRATCH_DISK_GB:-7000}" --argjson c "${cache:-false}" --arg tio "$tio" --arg wal "$wal" '{name: $n,
-          secret: ($n + "-login"), address: $a, databaseVersion: "POSTGRES_18", zone: $z, tier: $t, edition: $e,
+          secret: ($n + "-login"), address: $a, privateNetwork: "projects/example-project/global/networks/example-network",
+          databaseVersion: "POSTGRES_18", zone: $z, tier: $t, edition: $e,
           availabilityType: "ZONAL", dataDiskType: $d, dataDiskSizeGb: $g, dataDiskProvisionedIops: null,
           dataDiskProvisionedThroughput: null, dataCacheEnabled: $c, databaseFlags: ({track_io_timing: $tio} + if $wal == "" then {} else {max_wal_size: $wal} end)}')"
         ;;
@@ -9917,6 +9923,10 @@ shape_neighbour_minutes() {
   ((RC == 0)) || fail "shape with neighbour start $start and duration $duration exited $RC: $(cat "$tmp/out")"
   grep -qE "^neighbour-shape .* -start-minute $start -minutes $minutes -warmup 1800s -full-minute -duration ${seconds}s -conns 64 " "$fake/runner-starts" ||
     fail "shape did not select neighbour start $start and $minutes minutes: $(grep '^neighbour-' "$fake/runner-starts")"
+  sql_proxy_direct "Dispatch of a run given no Auth Proxy" "$(sql_proxy_pod Deployment dispatch "$fake/applied.yaml")"
+  sql_proxy_direct "the driving pod of a run given no Auth Proxy" "$(sql_proxy_pod Job runner "$fake/created.yaml")"
+  ! grep -qF -- '-proxy-address' "$fake/guard-runs" && jq -e 'has("sql_proxy") and .sql_proxy == null' "$fake/runner/work/steps/shape/shape.json" >/dev/null ||
+    fail "a run given no Auth Proxy proves one, or shape.json does not record that it had none: $(jq -c .sql_proxy "$fake/runner/work/steps/shape/shape.json")"
 }
 
 part_shape_neighbour_minutes() {
@@ -11978,6 +11988,8 @@ source "$here/test-prewindow.sh"
 source "$here/test-cilane.sh"
 # shellcheck source=packages/envoy/loadtest/cluster/test-recall.sh disable=SC1091
 source "$here/test-recall.sh"
+# shellcheck source=packages/envoy/loadtest/cluster/test-sql-proxy.sh disable=SC1091 # followed under shellcheck -x
+source "$here/test-sql-proxy.sh"
 if [[ $cluster_test_part == image-* ]]; then
 # shellcheck source=packages/envoy/loadtest/cluster/test-image.sh disable=SC1091 # followed under shellcheck -x
 source "$here/test-image.sh"

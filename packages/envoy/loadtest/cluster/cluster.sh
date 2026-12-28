@@ -1035,7 +1035,25 @@
 #                   [--prewarm-past-60 ID [--prewarm-past-60-size D] --prewarm-scope-bytes N]]
 #                  [--hub-claim-bytes N] [--pause-after-measured --pause-max D] [--after-hour-bound D]
 #                  [--swap-index swap --swap-index-bytes N | --swap-index first-commands] [--start-by T]
+#                  [--sql-proxy-image REF:<version>@sha256:DIGEST --sql-proxy-service-account SA --sql-proxy-admin-address IP
+#                   [--sql-proxy-cpu 12] [--sql-proxy-memory 4Gi] [--driver-sql-proxy-cpu 16] [--driver-sql-proxy-memory 4Gi]]
 #                  <up's flags but the database's> <replay-mix's flags, --warmup of 30m or more>
+#       With --sql-proxy-image, Dispatch's servers and the neighbour load connect as production's do,
+#       through Google's Cloud SQL Auth Proxy: a sidecar in production's form on 127.0.0.1:5432 in each
+#       replay Dispatch pod (--sql-proxy-cpu, --sql-proxy-memory) and in the driving pod
+#       (--driver-sql-proxy-cpu, --driver-sql-proxy-memory). Its tag names its version and its image
+#       needs a shell, which the sampler reads its cgroup with (roles dispatch-sql-proxy and
+#       runner-sql-proxy of cgroup.jsonl). The pods run as --sql-proxy-service-account, whose Google
+#       identity comes from the metadata server, with no token mounted, and resolve
+#       sqladmin.googleapis.com to --sql-proxy-admin-address. The connection name is made of the tool's
+#       instance line (its privateNetwork's project, its zone's region and its name), and no flag
+#       gives one. The driving pod asks for more CPUs than Autopilot's default class takes, so
+#       --runner-compute-class is required beside it. Everything else connects directly: the target
+#       guard, the migrate step, the SQL pod, the seed-finish, pg-statements, the graph waits, the
+#       GitHub fake and server-network. Each target guard also proves, before any load, that the
+#       driver's proxy reaches the server that the direct address does (loadgen copy -proxy-address),
+#       and one that does not stops the run, naming both. shape.json's sql_proxy gives the image, the
+#       connection name and the CPUs and memory of the servers' and the driver's, or null.
 #       Before the tool runs, --prepare-record and --search-index-fix refuse or let through the clone
 #       as derive's do (a derived copy's runs give its prepared copy's prepare.json).
 #       One shape's run, as one Job: the tool's clone of the prepared (or derived) instance from
@@ -1328,6 +1346,7 @@
 #                  --instance-prefix P --tool-configmap NAME --tool-key KEY [--scratch-sql-image REF]
 #                  --prod-address IP --neighbour-profile FILE --neighbour-schema FILE (--profile-wait D | --no-trial)
 #                  [--warmup D] [--neighbour-conns N] [--flag NAME=VALUE]... [--keep-instance]
+#                  [shape's --sql-proxy-* and --driver-sql-proxy-* flags]
 #                  <up's flags but the database's and --mix>
 #       The neighbour load's calibration alone on a scratch instance of its own, as one Job (run-job),
 #       each step timed in calibrate.json: the tool's create from PART at --tier, one of production's
@@ -1376,7 +1395,9 @@
 #       every figure of the trial and --profile-wait null with --no-trial, and
 #       each step's start and end); down; and the tool's delete of the instance unless --keep-instance,
 #       which names its delete command. Any exit after the create runs down and that delete. calibrate
-#       takes no other SHAPE flag and no --dispatch-env: it starts no Dispatch.
+#       takes no other SHAPE flag and no --dispatch-env: it starts no Dispatch. With --sql-proxy-image
+#       the neighbour load goes through the proxy beside the driver, as a shape's does, and
+#       calibrate.json records sql_proxy as shape.json does; the seed and the SQL pod stay direct.
 #       In a run-job Job, prepare, derive, shape and calibrate each run up's own checks of their
 #       flags before the tool's first create or clone, so flags up refuses make no instance.
 #   cluster.sh catalog --namespace NS --image REF@sha256:DIGEST --out FILE [--restore-service-account SA]
@@ -1798,7 +1819,8 @@
 # cgroup.jsonl holds each container's samples every 5 s, every Dispatch pod's of every replica:
 # at, role, deployment (a Dispatch pod's Deployment, "" for any other), pod, container,
 # usage_usec, throttled_usec, cpu_max, memory_current, inactive_file and memory_max, or an error
-# with no numbers. hub-store.jsonl holds each hub pod's data volume every 20 s: at, pod,
+# with no numbers. On a run through the Auth Proxy its roles dispatch-sql-proxy (of every Dispatch pod)
+# and runner-sql-proxy are the proxies' containers. hub-store.jsonl holds each hub pod's data volume every 20 s: at, pod,
 # size_bytes and used_bytes, or an error with no number; hub-streams.jsonl each stream's read: at,
 # stream, replicas, bytes, max_bytes and discard; hub-store-stop.txt, the store watch's stop
 # of the run, where it stopped it (The hub's data volumes, above).
@@ -2280,6 +2302,10 @@ SHAPE_PAUSE_SKIP_WHY="the measured step replayed nothing (void or late), so the 
 SHAPE_PAUSE_MAX_SECONDS=0 SHAPE_PAUSE=null SHAPE_PAUSE_POLL_SECONDS=10 SHAPE_HUB_CLAIM=null SHAPE_SCHEDULE=null
 declare -A REPLAY_POD_DEPLOYMENT=() REPLAY_POD_ADDRESS=()
 REPLAY_POD_WATCH_PID="" REPLAY_POD_PARSE_PID=""
+SQL_PROXY=null
+SQL_PROXY_ADDRESS=127.0.0.1:5432
+SQL_PROXY_DSN=("DSN_HOST=${SQL_PROXY_ADDRESS%:*}" "DSN_PORT=${SQL_PROXY_ADDRESS#*:}" DSN_SSLMODE=disable)
+SQL_PROXY_CPU_DEFAULT=12 SQL_PROXY_DRIVER_CPU_DEFAULT=16 SQL_PROXY_MEMORY_DEFAULT=4Gi
 MANIFEST_OVERRIDES=()
 MIGRATE_CARRIES=false FINAL_METRICS_LOG="" MIGRATE_JOB=null MIGRATE_ERROR="" ROLLOUT_WATCHER=""
 REPLAY_MANIFEST=""
@@ -2368,6 +2394,8 @@ valid() {
     commit) re='^[0-9a-f]{40}$' ;;
     repo) re='^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$' ;;
     image) re='^[a-z0-9.-]+\.[a-z]+(:[0-9]+)?/[a-z0-9._/-]+@sha256:[0-9a-f]{64}$' ;;
+    version_image) re='^[a-z0-9.-]+\.[a-z]+(:[0-9]+)?/[a-z0-9._/-]+:[0-9][A-Za-z0-9_.-]{0,127}@sha256:[0-9a-f]{64}$' ;;
+    sql_connection) re='^[a-z][-a-z0-9]{4,28}[a-z0-9]:[a-z]+(-[a-z]+)+[0-9]+:[a-z][-a-z0-9]*$' ;;
     hex) re='^[0-9a-f]{32,128}$' ;;
     issuer) [[ ${NS:-} =~ ^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$ && $2 == "http://${P}oidc-issuer.$NS.svc:8080" ]]; return ;;
     b64url256) re='^[A-Za-z0-9_-]{43}$' ;;
@@ -2669,6 +2697,8 @@ declare -A PLACEHOLDER_KIND=(
   [STUB_EMBED_HOST]=dsn_host [STUB_EMBED_ALIAS]=pod [STUB_EMBED_DEPLOYMENT]=label_value [STUB_EMBED_IP]=ip
   [MERGE_GROUP_CANCELS]=cancels [CANCEL_APP_CLIENT_ID]=app_client_id [CANCEL_APP_PEM_B64]=pem_b64
   [LEGION_STATE_TOKEN_URLS]=legion_urls
+  [SQL_PROXY_IMAGE]=version_image [SQL_PROXY_SERVICE_ACCOUNT]=pod [SQL_PROXY_ADMIN_ADDRESS]=ip [SQL_PROXY_CONNECTION]=sql_connection
+  [SQL_PROXY_CPU]=cpu [SQL_PROXY_MEMORY]=memory
 )
 for setting in "${POOL_SETTINGS[@]}"; do PLACEHOLDER_KIND[$setting]=pool_size; done
 unset setting
@@ -2679,7 +2709,7 @@ OPTIONAL_PLACEHOLDERS+="LEGION_STATE_TOKEN_URLS RECALL_STORAGE_CLASS "
 
 manifest_markers_ok() {
   awk '
-    /^[[:space:]]*# @(incluster|cloudsql|githubfake|stubembed|dump|graphqlcosts|nographqlcosts)$/ { if (open) exit 1; open = 1; next }
+    /^[[:space:]]*# @(incluster|cloudsql|githubfake|stubembed|dump|graphqlcosts|nographqlcosts|sqlproxy)$/ { if (open) exit 1; open = 1; next }
     /^[[:space:]]*# @end$/ { if (!open) exit 1; open = 0; next }
     END { if (open) exit 1 }' "$1"
 }
@@ -2695,7 +2725,7 @@ render_manifest() {
     mapfile -t v <<<"$values"
     mode=${v[0]} fake_latency=${v[1]:-} embed=${v[2]:-} graphql_costs=${v[3]:-}
   fi
-  manifest_markers_ok "$file" || die "render: $file holds a # @incluster/# @cloudsql/# @githubfake/# @stubembed/# @dump/# @graphqlcosts/# @nographqlcosts marker left unclosed or an # @end with no open block"
+  manifest_markers_ok "$file" || die "render: $file holds a # @incluster/# @cloudsql/# @githubfake/# @stubembed/# @dump/# @graphqlcosts/# @nographqlcosts/# @sqlproxy marker left unclosed or an # @end with no open block"
   if [ "$mode" = cloudsql ]; then
     script+='/^[[:space:]]*# @incluster$/,/^[[:space:]]*# @end$/d'$'\n'
   else
@@ -2703,13 +2733,14 @@ render_manifest() {
   fi
   [ -n "$fake_latency" ] && [ -z "$RENDER_WITHOUT_GITHUB_FAKE" ] || script+='/^[[:space:]]*# @githubfake$/,/^[[:space:]]*# @end$/d'$'\n'
   [ -n "$embed" ] || script+='/^[[:space:]]*# @stubembed$/,/^[[:space:]]*# @end$/d'$'\n'
+  [[ " $* " == *" SQL_PROXY_CONNECTION="* ]] || script+='/^[[:space:]]*# @sqlproxy$/,/^[[:space:]]*# @end$/d'$'\n'
   [[ " $* " == *" DUMP_BUCKET="* ]] || script+='/^[[:space:]]*# @dump$/,/^[[:space:]]*# @end$/d'$'\n'
   if [ -n "$graphql_costs" ]; then
     script+='/^[[:space:]]*# @nographqlcosts$/,/^[[:space:]]*# @end$/d'$'\n'
   else
     script+='/^[[:space:]]*# @graphqlcosts$/,/^[[:space:]]*# @end$/d'$'\n'
   fi
-  script+='/^[[:space:]]*# @\(incluster\|cloudsql\|githubfake\|stubembed\|dump\|graphqlcosts\|nographqlcosts\|end\)$/d'$'\n'
+  script+='/^[[:space:]]*# @\(incluster\|cloudsql\|githubfake\|stubembed\|dump\|graphqlcosts\|nographqlcosts\|sqlproxy\|end\)$/d'$'\n'
   for kv in "$@"; do
     key=${kv%%=*} value=${kv#*=}
     kind=${PLACEHOLDER_KIND[$key]:-}
@@ -2810,6 +2841,17 @@ manifest_values() {
     --arg grace "$GRACE_SECONDS_DEFAULT" --arg prestop "$PRESTOP_SECONDS_DEFAULT" --arg stub_port "$STUB_MERGE_WINDOW_PORT" \
     --arg mw_sample "$STUB_MERGE_WINDOW_SAMPLE_PATH" --arg legion_port "$STUB_LEGION_PORT" --arg hub_claim_default "$HUB_CLAIM_DEFAULT_GI" --arg p "$P" \
     --arg runner_deadline "$RUNNER_DEADLINE_SECONDS" --arg runner_cpu "$RUNNER_CPU_DEFAULT" --arg runner_memory "$RUNNER_MEMORY_DEFAULT" --argjson readyz "$readyz" --argjson healthz "$healthz"
+}
+
+# The values that put the Auth Proxy beside the replay's servers or beside the driver ($1), none on a run
+# that connects directly. The servers' login goes to it; the driver's own stays the direct one, which all
+# that is no load of the replay takes.
+sql_proxy_values() {
+  # shellcheck disable=SC2016 # $side is jq's variable
+  jq -r --arg side "$1" '.sql_proxy // empty | "SQL_PROXY_IMAGE=\(.image)", "SQL_PROXY_SERVICE_ACCOUNT=\(.service_account)",
+    "SQL_PROXY_ADMIN_ADDRESS=\(.admin_address)", "SQL_PROXY_CONNECTION=\(.connection_name)",
+    "SQL_PROXY_CPU=\(.[$side].cpu)", "SQL_PROXY_MEMORY=\(.[$side].memory)"' "$STATE" || return 1
+  [ "$1" != servers ] || ! state_is '.sql_proxy != null' || printf '%s\n' "${SQL_PROXY_DSN[@]}"
 }
 
 require_own_issuer() {
@@ -3209,6 +3251,8 @@ role_target() {
   case $1 in
     dispatch) T_ROLE=dispatch T_CONTAINER=envoy-dispatch ;;
     pprof) T_ROLE=dispatch T_CONTAINER=pprof ;;
+    dispatch-sql-proxy) T_ROLE=dispatch T_CONTAINER=cloud-sql-proxy ;;
+    runner-sql-proxy) T_ROLE=runner T_CONTAINER=cloud-sql-proxy ;;
     postgres) T_ROLE=postgres T_CONTAINER=postgres ;;
     nats-[0-2]) T_ROLE=nats T_CONTAINER=nats T_POD=$P$1 ;;
     listener) T_ROLE=listener T_CONTAINER=envoy-listener ;;
@@ -3381,10 +3425,11 @@ cmd__sampler() {
   printf '%s\n' "$$" >"$RUN_DIR/sampler.pid"
   local role roles=("${SAMPLE_ROLES[@]}")
   [ "$(state '.database // "incluster"')" != cloudsql ] || roles=("${roles[@]/postgres/}")
+  ! state_is '.sql_proxy != null' || roles+=(dispatch-sql-proxy runner-sql-proxy)
   for role in "${roles[@]}"; do
     case $role in
       "") ;;
-      dispatch | pprof) (set +m; sample_dispatch_loop "$role" "$RUN_DIR/cgroup.jsonl") & ;;
+      dispatch | pprof | dispatch-sql-proxy) (set +m; sample_dispatch_loop "$role" "$RUN_DIR/cgroup.jsonl") & ;;
       *) (set +m; sample_role_loop "$role" "$RUN_DIR/cgroup.jsonl") & ;;
     esac
   done
@@ -3935,6 +3980,8 @@ apply_dispatch_one() {
   name=${values[0]} replicas=${values[1]}
   values=("${values[@]:2}")
   [ "${2:-}" != current ] || values+=("DISPATCH_REPLICAS=$replicas")
+  text=$(sql_proxy_values servers) || die "reading the run's Auth Proxy from state.json failed"
+  [ -z "$text" ] || mapfile -t -O "${#values[@]}" values <<<"$text"
   MANIFEST_OVERRIDES=("${values[@]}")
   apply_manifest dispatch.yaml
   MANIFEST_OVERRIDES=()
@@ -3994,6 +4041,14 @@ production_env_place() {
   while IFS= read -r line; do
     [ -z "$line" ] || note "$CMD: $line"
   done < <(jq -r 'to_entries[] | select(.value.set | not) | "--production-env \(.key) is not set: \(.value.why)"' <<<"$record")
+}
+
+apply_runner() {
+  local text
+  text=$(sql_proxy_values driver) || die "reading the run's Auth Proxy from state.json failed"
+  [ -z "$text" ] || mapfile -t MANIFEST_OVERRIDES <<<"$text"
+  apply_manifest runner.yaml create -f -
+  MANIFEST_OVERRIDES=()
 }
 
 apply_dispatch() {
@@ -4274,10 +4329,11 @@ runner_check() {
 }
 
 copy_guard() {
-  local what=$1 die_post=$2 db=${3:-dispatch} head=${4:--check-target} script
+  local what=$1 die_post=$2 db=${3:-dispatch} head=${4:--check-target} script proxy=""
   copy_load_state
-  script=$(copy_script "" "$db" "$head" "")
-  runner_check "$what: checking the copy target guard in the runner (loadgen copy $head, $COPY_TARGET_NOTE, database $db)" \
+  ! state_is '.sql_proxy != null' || proxy="-proxy-address $SQL_PROXY_ADDRESS"
+  script=$(copy_script "" "$db" "$head" "$proxy")
+  runner_check "$what: checking the copy target guard in the runner (loadgen copy $head, $COPY_TARGET_NOTE, database $db${proxy:+, and that the Auth Proxy beside it reaches the same server})" \
     "$what: the copy target guard refused the database $db" "$die_post" "$script"
 }
 
@@ -4995,13 +5051,14 @@ put_loadgen() { put_executable "$LOADGEN" /work/loadgen; }
 
 runner_start() {
   local input="" stdin=() creds="" on_exit="" dir="" name
-  if [ "$1" = -c ] || [ "$1" = -C ] || [ "$1" = -k ] || [ "$1" = -t ] || [ "$1" = -i ] || [ "$1" = -w ] || [ "$1" = -b ] || [ "$1" = -l ]; then
+  if [ "$1" = -c ] || [ "$1" = -C ] || [ "$1" = -k ] || [ "$1" = -t ] || [ "$1" = -i ] || [ "$1" = -w ] || [ "$1" = -b ] || [ "$1" = -l ] || [ "$1" = -P ]; then
     dir=$2
     [[ $dir =~ ^/work/secrets/[A-Za-z0-9._-]+$ ]] || die "runner_start $1: '$dir' is no directory endpoints gave"
     case $1 in
-      -C)
+      -C | -P)
         input=$(replay_api_tokens) || die "reading the copy's API tokens from $STATE failed"
         creds="$REPLAY_RUN_CREDENTIALS; trap - HUP INT TERM; "
+        [ "$1" = -C ] || creds="${SQL_PROXY_DSN[*]}; $creds"
         ;;
       -k)
         input=$(state .secrets.stub_embed_key) || die "reading the run's stub embedder key from $STATE failed"
@@ -7328,8 +7385,9 @@ up_run() {
       secrets: {pg_password: $pgpw, dispatch_token: $dt, listener_token: $lt, signing_key: $sk, push_vapid_key: $pvk, stub_chat_token: $ct, stub_broker_token: $bt,
         sign_in_client_secret: $sic}}' >"$STATE")
   chmod 600 "$STATE"
-  # shellcheck disable=SC2016 # $c, $b, $d, $n, $rc, $rm and $rk are jq's variables
-  state_set '.runner = {cpu: $rc, memory: $rm, compute_class: (if $rk == "" then null else $rk end)} | .hub_claim_gi = $c | .hub_claim_bytes = (if $b == "" then null else ($b | tonumber) end) | .runner_deadline_seconds = $d | .named_days = $n' \
+  # shellcheck disable=SC2016 # $c, $b, $d, $n, $rc, $rm, $rk and $sp are jq's variables
+  state_set '.runner = {cpu: $rc, memory: $rm, compute_class: (if $rk == "" then null else $rk end)} | .hub_claim_gi = $c | .hub_claim_bytes = (if $b == "" then null else ($b | tonumber) end) | .runner_deadline_seconds = $d | .named_days = $n | .sql_proxy = $sp' \
+    --argjson sp "$SQL_PROXY" \
     --arg rc "$runner_cpu" --arg rm "$runner_memory" --arg rk "$runner_class" --argjson c "$HUB_CLAIM_GI" --arg b "$HUB_CLAIM_BYTES" --argjson d "$(job_pod_deadline "$RUNNER_DEADLINE_SECONDS")" --argjson n "$named_days"
   local sample
   for sample in chat gateway broker merge-window identity file-store; do
@@ -7396,7 +7454,7 @@ up_run() {
   sign_in_issuer_place
   file_store_place
   apply_dispatch
-  apply_manifest runner.yaml create -f -
+  apply_runner
   if [ "$DATABASE" = cloudsql ]; then hub_claims_wait 0; else hub_claims_wait "${pg_volume%Gi}"; fi
   [ "$DATABASE" = cloudsql ] || kube_for $((POD_WAIT_SECONDS + 60)) rollout status statefulset/postgres --timeout="${POD_WAIT_SECONDS}s" >/dev/null || die "Postgres was not ready within $((POD_WAIT_SECONDS / 60)) min"
   kube_for $((POD_WAIT_SECONDS + 60)) rollout status "statefulset/${P}nats" --timeout="${POD_WAIT_SECONDS}s" >/dev/null || die "NATS was not ready within $((POD_WAIT_SECONDS / 60)) min"
@@ -8315,7 +8373,7 @@ replay_meaning_graphs_unread() {
 }
 
 replay_neighbour_start() {
-  local name=$1 job=neighbour-$1 seconds deadline warmup_end=() start=${OPT[neighbour-start-minute]:-0} window_s minutes
+  local name=$1 job=neighbour-$1 login=-C seconds deadline warmup_end=() start=${OPT[neighbour-start-minute]:-0} window_s minutes
   window_s=$(duration_seconds "$3")
   minutes=$((window_s / 60))
   seconds=$(($2 + FULL_MINUTE_SECONDS + window_s + NEIGHBOUR_AFTER_SECONDS))
@@ -8323,7 +8381,8 @@ replay_neighbour_start() {
   runner_put "$REPLAY_NEIGHBOUR_PROFILE" "/work/steps/$name/neighbour-profile.json"
   endpoints "$job"
   note "replay-mix $name: starting the neighbour load (loadgen neighbour-drive, -start-minute $start, -minutes $minutes, -warmup ${2}s, -full-minute, -duration ${seconds}s, -conns $REPLAY_NEIGHBOUR_CONNS) and waiting for its schedule to start before the replay"
-  runner_start -C "$JOB_SECRETS" "$job" /work/loadgen neighbour-drive -dsn-file "$JOB_SECRETS/pg-url" \
+  ! state_is '.sql_proxy != null' || login=-P
+  runner_start "$login" "$JOB_SECRETS" "$job" /work/loadgen neighbour-drive -dsn-file "$JOB_SECRETS/pg-url" \
     -profile "/work/steps/$name/neighbour-profile.json" -start-minute "$start" -minutes "$minutes" \
     -warmup "${2}s" ${warmup_end[@]+"${warmup_end[@]}"} -full-minute -duration "${seconds}s" \
     -conns "$REPLAY_NEIGHBOUR_CONNS" -out "/work/steps/$name/neighbour.json"
@@ -8359,10 +8418,10 @@ replay_db_cpu() {
 }
 
 apply_dispatch_fleet() {
-  local name=$1 image=$2 step=$3 ready=$4 values=() text manifest ready_probe=("${READY_PROBE_HEALTHZ[@]}")
+  local name=$1 image=$2 step=$3 ready=$4 values=() proxy text manifest ready_probe=("${READY_PROBE_HEALTHZ[@]}")
   [ "$ready" != /readyz ] || ready_probe=("${READY_PROBE_READYZ[@]}")
-  text=$(manifest_values) || die "replay-mix: reading state.json's values for the fleet build $name failed"
-  mapfile -t values <<<"$text"
+  text=$(manifest_values) && proxy=$(sql_proxy_values servers) || die "replay-mix: reading state.json's values for the fleet build $name failed"
+  mapfile -t values <<<"${proxy:+$proxy$'\n'}$text"
   manifest=$(render_manifest "$MANIFESTS/dispatch.yaml" "DISPATCH_NAME=$name" "DISPATCH_ROLE=dispatch" "DISPATCH_BUILD=$name" \
     "ENVOY_IMAGE=$image" "DISPATCH_MIGRATE_STEP=$step" "DISPATCH_FINAL_METRICS_LOG=$FINAL_METRICS_LOG" "READY_PATH=$ready" \
     "READY_DELAY=${ready_probe[0]}" "READY_PERIOD=${ready_probe[1]}" "READY_TIMEOUT=${ready_probe[2]}" "${values[@]}") ||

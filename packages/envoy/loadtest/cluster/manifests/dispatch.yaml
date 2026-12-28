@@ -76,6 +76,10 @@ spec:
     spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
+      # @sqlproxy
+      # The Auth Proxy takes the account's Google identity from the metadata server, so no token is mounted.
+      serviceAccountName: __SQL_PROXY_SERVICE_ACCOUNT__
+      # @end
       # Boot accepts the Workspace domain only under Google's issuer; this alias keeps it inside the copy.
       hostAliases:
         - ip: "__SIGN_IN_ISSUER_IP__"
@@ -86,7 +90,53 @@ spec:
         - ip: "__STUB_EMBED_IP__"
           hostnames: ["__STUB_EMBED_ALIAS__"]
         # @end
+        # @sqlproxy
+        # The one address of Google's APIs that the namespace's egress reaches.
+        - ip: "__SQL_PROXY_ADMIN_ADDRESS__"
+          hostnames: [sqladmin.googleapis.com]
+        # @end
       terminationGracePeriodSeconds: __GRACE_SECONDS__
+      # @sqlproxy
+      # Production's Auth Proxy sidecar (packages/envoy/infra/gcp/dispatch_kube.go's dispatchAppPod), its
+      # connection name composed from the instance the run made.
+      initContainers:
+        - name: cloud-sql-proxy
+          image: __SQL_PROXY_IMAGE__
+          restartPolicy: Always
+          args:
+            - --private-ip
+            - --structured-logs
+            - --address=127.0.0.1
+            - --port=5432
+            - __SQL_PROXY_CONNECTION__
+            - --health-check
+            - --http-address=0.0.0.0
+            - --http-port=9801
+          startupProbe:
+            httpGet: {path: /startup, port: 9801}
+            periodSeconds: 1
+            timeoutSeconds: 5
+            failureThreshold: 60
+          livenessProbe:
+            httpGet: {path: /liveness, port: 9801}
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests:
+              cpu: "__SQL_PROXY_CPU__"
+              memory: __SQL_PROXY_MEMORY__
+              ephemeral-storage: 256Mi
+            limits:
+              cpu: "__SQL_PROXY_CPU__"
+              memory: __SQL_PROXY_MEMORY__
+              ephemeral-storage: 256Mi
+      # @end
       containers:
         - name: envoy-dispatch
           image: __ENVOY_IMAGE__
@@ -100,7 +150,7 @@ spec:
           args:
             - |
               esc() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/'"'"'/\\'"'"'/g'; }
-              DATABASE_URL="host='$(esc "$DSN_HOST")' port='$(esc "$DSN_PORT")' user='$(esc "$DSN_USER")' password='$(esc "$DSN_PASSWORD")' dbname=__DSN_DBNAME__ sslmode=require"
+              DATABASE_URL="host='$(esc "$DSN_HOST")' port='$(esc "$DSN_PORT")' user='$(esc "$DSN_USER")' password='$(esc "$DSN_PASSWORD")' dbname=__DSN_DBNAME__ sslmode=__DSN_SSLMODE__"
               export DATABASE_URL
               exec /usr/local/bin/envoy-dispatch
           # @end

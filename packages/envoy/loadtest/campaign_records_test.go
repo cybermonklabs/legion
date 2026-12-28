@@ -482,7 +482,7 @@ func TestCampaignKeepsTheFilesItsJobsCarry(t *testing.T) {
 	costs, chat := filepath.Join(root, "costs", "table.json"), filepath.Join(root, "samples", "chat.json")
 	recordsTestWrite(t, costs, `[{"kind":"example"}]`, 0o644)
 	recordsTestWrite(t, chat, recordsChatSample, 0o644)
-	args, err := json.Marshal([]string{"--listener-image", "example.invalid/listener" + testDigest, "--github-fake", "0", "--github-fake-graphql-costs", costs, "--chat-sample", chat})
+	args, err := json.Marshal([]string{"--listener-image", "example.invalid/listener" + testDigest, "--runner-compute-class", "example-class", "--github-fake", "0", "--github-fake-graphql-costs", costs, "--chat-sample", chat})
 	if err != nil {
 		t.Fatal(err)
 	}

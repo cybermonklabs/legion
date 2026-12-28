@@ -177,6 +177,7 @@ type cgroupRole struct {
 
 type cgroupMinute struct {
 	Cores               float64 `json:"cores"`
+	ThrottledS          float64 `json:"throttled_s"`
 	WorkingSetBytesMean float64 `json:"working_set_bytes_mean"`
 }
 
@@ -331,7 +332,8 @@ func cgroupMinutes(good []cgroupSample, cut []bool, ws, we time.Time) []*cgroupM
 			}
 		}
 		usec, _ := counterBetween(good[lo:hi+1], cut[lo:hi+1], from, to, usageUsec)
-		out[m] = &cgroupMinute{Cores: usec / 1e6 / time.Minute.Seconds(), WorkingSetBytesMean: wsSum / float64(n)}
+		throttled, _ := counterBetween(good[lo:hi+1], cut[lo:hi+1], from, to, throttledUsec)
+		out[m] = &cgroupMinute{Cores: usec / 1e6 / time.Minute.Seconds(), ThrottledS: throttled / 1e6, WorkingSetBytesMean: wsSum / float64(n)}
 	}
 	return out
 }
@@ -404,7 +406,7 @@ cgroup.json fields:
   Each entry under roles has pods, container, samples, failed_reads, restarts,
   cpu_max, limit_cores, cores_mean, cores_peak_5s, cpu_s, throttled_s,
   working_set_bytes_mean, working_set_bytes_max, max_gap_s and minutes.
-  Each minutes entry has cores and working_set_bytes_mean, or is null.
+  Each minutes entry has cores, throttled_s and working_set_bytes_mean, or is null.
   Figures the samples cannot provide are null.`)
 	}
 	if err := parseCommandFlags(fs, args); err != nil {

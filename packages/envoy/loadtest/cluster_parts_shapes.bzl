@@ -76,4 +76,8 @@ CLUSTER_TEST_PARTS_SHAPES = [
     "shape-window",
     "shape-past-60",
     "shape-past-60-cuts",
+    "sql-proxy-refusals",
+    "sql-proxy-shape",
+    "sql-proxy-other-instance",
+    "sql-proxy-calibrate",
 ]

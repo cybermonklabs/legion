@@ -759,6 +759,7 @@ type shapeRun struct {
 	Reasons            []string                `json:"reasons,omitempty"`
 	Lines              []shapeLine             `json:"lines"`
 	IndexUpkeep        *shapeUpkeepHour        `json:"index_upkeep,omitempty"`
+	SQLProxy           *shapeSQLProxy          `json:"sql_proxy"`
 	Readings           map[string]float64      `json:"readings"`
 	Neighbour          []shapeNeighbourReached `json:"neighbour,omitempty"`
 	Prewarm            []shapePrewarmRow       `json:"prewarm,omitempty"`
@@ -784,6 +785,7 @@ const (
 	voidRunStart        = "run_start"
 	voidInstanceDiffers = "instance_differs"
 	voidRecall          = "recall"
+	voidSQLProxy        = "sql_proxy"
 )
 
 const scheduleMinuteSentFloor = 0.95
@@ -868,7 +870,8 @@ type shapeCopyStop struct {
 const shapesRule = "a run is void when it started more than 24 hours after its copy was ready (the judge's run.ready_to_start_hours, where shape.json's " +
 	"start lies within 60 s of it, a wider gap being a harness fault for the architect that leaves the run pending, and shape.json's times where the judge " +
 	"left the line unmeasured, as on a seed's dry run), when a void.* line does not " +
-	"pass or the report holds none, when its instance differs from its shape in the shape table, or when it is short (a gated run.* " +
+	"pass or the report holds none, when its instance differs from its shape in the shape table, when Dispatch's servers or its neighbour load " +
+	"did not connect through the Cloud SQL Auth Proxy in production's version, or when it is short (a gated run.* " +
 	"or load.* line does not pass, a shared run's neighbour load sent under 0.95 of its calibrated schedule in any measured minute, or " +
 	"any minute of its replay's schedule sent under 0.95 of what that minute offered) and no CPU or search " +
 	"line fails, a short run that already misses a limit failing; a counted run passes when both database CPU lines pass " +
@@ -984,8 +987,9 @@ func rejudged(m measure, limit float64) measure {
 }
 
 type judgeOptions struct {
-	table  *shapeTable
-	limits shapeLimits
+	table           *shapeTable
+	limits          shapeLimits
+	sqlProxyVersion string
 }
 
 const shapeRecordFile = "shape.json"
@@ -1006,6 +1010,48 @@ type shapeSettings struct {
 	StartBy            *time.Time        `json:"start_by"`
 	Late               json.RawMessage   `json:"late"`
 	IndexUpkeep        *shapeIndexUpkeep `json:"index_upkeep"`
+	SQLProxy           *shapeSQLProxy    `json:"sql_proxy"`
+}
+
+// shapeSQLProxy is shape.json's record of the Auth Proxy that Dispatch's servers and the driver's
+// neighbour load connected through, nil on a run that connected directly.
+type shapeSQLProxy struct {
+	Image          string              `json:"image"`
+	ConnectionName string              `json:"connection_name"`
+	Servers        *shapeSQLProxySizes `json:"servers"`
+	Driver         *shapeSQLProxySizes `json:"driver"`
+}
+
+type shapeSQLProxySizes struct {
+	CPU    int    `json:"cpu"`
+	Memory string `json:"memory"`
+}
+
+// difference says how a run's connections were not production's, "" where they were: its CPU lines
+// then lack the proxy's part, or hold another version's.
+func (p *shapeSQLProxy) difference(version string, neighbours bool) string {
+	switch {
+	case p == nil:
+		return "its connections went to the instance directly"
+	case p.Servers == nil:
+		return "Dispatch's servers connected to the instance directly"
+	case neighbours && p.Driver == nil:
+		return "the neighbour load connected to the instance directly"
+	}
+	if got := sqlProxyVersion(p.Image); got != version {
+		return fmt.Sprintf("its Auth Proxy is version %s, not production's %s", cmp.Or(got, "unknown"), version)
+	}
+	return ""
+}
+
+// sqlProxyVersion is the version that the tag of image, REF:<version>[-<base>]@sha256:<digest>, names.
+func sqlProxyVersion(image string) string {
+	ref, _, _ := strings.Cut(image, "@")
+	version, _, _ := strings.Cut(ref[strings.LastIndexByte(ref, ':')+1:], "-")
+	if strings.Contains(version, "/") {
+		return ""
+	}
+	return version
 }
 
 func instanceDifferences(shape tableShape, inst shapeInstance, env map[string]string) []string {
@@ -1146,6 +1192,12 @@ func judgeShapeRun(arg shapeRunArg, opts judgeOptions) (shapeRun, shapePrice, er
 		}
 		if diff := instanceDifferences(shape, run.Instance, run.env); known && len(diff) > 0 {
 			void(voidInstanceDiffers, "the instance differs from its shape: "+strings.Join(diff, "; "))
+		}
+	}
+	run.SQLProxy = settings.SQLProxy
+	if opts.sqlProxyVersion != "" {
+		if diff := run.SQLProxy.difference(opts.sqlProxyVersion, arg.Case == shapeShared); diff != "" {
+			void(voidSQLProxy, "it did not connect as production does, so its database's CPU is not production's: "+diff)
 		}
 	}
 	if found && warm.WalkableAt == nil {
@@ -1452,6 +1504,7 @@ type shapesInputs struct {
 	recalls                                      shapeRecallArgs
 	hostLost                                     shapeHostLosts
 	recallNotGating                              bool
+	sqlProxyVersion                              string
 	cloneOf                                      map[string]string
 	stopped, stopResolutions, jobEnded           map[string]string
 	caseNone                                     map[shapeCase]string
@@ -1517,7 +1570,7 @@ func summarizeShapes(args shapeRunArgs, in shapesInputs) (shapesSummary, error) 
 	}
 	judged := make([]judgedRun, 0, len(args))
 	for _, arg := range args {
-		run, price, err := judgeShapeRun(arg, judgeOptions{table: in.table, limits: in.limits})
+		run, price, err := judgeShapeRun(arg, judgeOptions{table: in.table, limits: in.limits, sqlProxyVersion: in.sqlProxyVersion})
 		if err != nil {
 			return sum, err
 		}
@@ -2971,7 +3024,7 @@ func renderShapesMarkdown(sum shapesSummary) string {
 }
 
 func runShapesReport(args []string) error {
-	fs := newCommandFlagSet("shapes-report", "-out <dir> -run NAME:shared|alone:DIR [-run ...] [-recall COPY=FILE ...] [-host-lost COPY@SNAPSHOT ...] [-clone-of CLONE=COPY ...] [-recall-not-gating] [-table <shape table>] [-alone-extra <price.json> ...] [-stopped NAME=REASON ...] [-stop-resolution NAME=REFERENCE ...] [-case-none CASE=REFERENCE ...] [-job-ended DIR=REASON ...] [-second-run NAME ...] [-prepared <prepare.json> ...] [-copy-died COPY@SNAPSHOT ...] [-derived <derive.json> ...] [-plan <plan.json> ...] [-held-ruling SHAPE=RULING:REFERENCE ...] [-window-ruling SHAPE=RULING:REFERENCE ...] [-taken NAME] [-rehearsal WHY] [-cpu-p95-limit F] [-cpu-max-limit F] [-search-p95-limit S] [-search-p99-limit S] [-search-5xx-limit F]",
+	fs := newCommandFlagSet("shapes-report", "-out <dir> -run NAME:shared|alone:DIR [-run ...] [-recall COPY=FILE ...] [-host-lost COPY@SNAPSHOT ...] [-clone-of CLONE=COPY ...] [-recall-not-gating | -sql-proxy-version <version>] [-table <shape table>] [-alone-extra <price.json> ...] [-stopped NAME=REASON ...] [-stop-resolution NAME=REFERENCE ...] [-case-none CASE=REFERENCE ...] [-job-ended DIR=REASON ...] [-second-run NAME ...] [-prepared <prepare.json> ...] [-copy-died COPY@SNAPSHOT ...] [-derived <derive.json> ...] [-plan <plan.json> ...] [-held-ruling SHAPE=RULING:REFERENCE ...] [-window-ruling SHAPE=RULING:REFERENCE ...] [-taken NAME] [-rehearsal WHY] [-cpu-p95-limit F] [-cpu-max-limit F] [-search-p95-limit S] [-search-p99-limit S] [-search-5xx-limit F]",
 		`Names the candidate Cloud SQL shape production should take, from each judged run of each shape.
 A run's directory holds cluster.sh shape's run.json (dump_snapshot, copy, wave, kind: first, second,
 control, control-delay, rerun or ladder, layout: A or A', replay_start, server_commit,
@@ -3004,6 +3057,10 @@ A run is void, and counts for nothing, when:
   - with -table, its instance differs from its shape's: tier, edition, disk type and size, on
     Hyperdisk its provisioned IOPS and MiB/s, its data cache, and each server setting and the
     prewarm scope the table names, against shape.json;
+  - it did not connect as production does (void class sql_proxy): shape.json's sql_proxy records no
+    Auth Proxy for Dispatch's servers, or none for the driver of a shared run's neighbour load, or an
+    image of another version than -sql-proxy-version. It is void whatever its lines say, since its
+    database's CPU lacks the proxy's part; a dry run's report (-recall-not-gating) holds no run to it;
   - it is short: a gated run.* or load.* line does not pass (no run at ten times), a shared
     run's neighbour load sent under 0.95 of its calibrated schedule in any measured minute
     (neighbour.json's schedule_lowest_minute_share, a file that holds no such field read as 0), or
@@ -3238,6 +3295,7 @@ none is.`)
 	cloneOf := shapeTexts{flag: "clone-of", key: "CLONE", text: "COPY", by: map[string]string{}}
 	fs.Var(&cloneOf, "clone-of", "a copy that is a clone of another with the same rows and graphs, as CLONE=COPY, each as run.json names it: it has no -recall of its own, and COPY's check on a dump decides CLONE's runs there (repeated)")
 	recallNotGating := fs.Bool("recall-not-gating", false, "post each -recall check and let none gate a verdict, as the dry run's checks on the seed (recall_not_gating): no run waits on its copy's check, none is void, held or moved for one, and no copy stops for one; refused with -host-lost")
+	sqlProxyVersion := fs.String("sql-proxy-version", "", "the version of Google's Cloud SQL Auth Proxy that production runs, as 2.26.2: a run whose shape.json records no proxy for its servers, or for its driver beside a neighbour load, or an image of another version, is void (required without -recall-not-gating: a dry run may connect directly)")
 	var limits shapeLimits
 	fs.Float64Var(&limits.cpuP95, "cpu-p95-limit", 0, "judge db.cpu.p95_1m against this share of the instance's CPU in place of the stored limit (default: the stored one)")
 	fs.Float64Var(&limits.cpuMax, "cpu-max-limit", 0, "judge db.cpu.max_1m against this share in place of the stored limit (default: the stored one)")
@@ -3256,6 +3314,11 @@ none is.`)
 		return errors.New("-run is required: give each judged run as NAME:shared|alone:DIR")
 	case limits.cpuP95 < 0 || limits.cpuMax < 0 || limits.searchP95 < 0 || limits.searchP99 < 0 || limits.search5xx < 0:
 		return errors.New("a -*-limit flag must not be below 0")
+	case *sqlProxyVersion == "" && !*recallNotGating:
+		return errors.New("-sql-proxy-version is required: production's version of the Cloud SQL Auth Proxy, which each run must have connected through for its CPU lines to count; only a dry run's report (-recall-not-gating) goes without it")
+	}
+	if *recallNotGating {
+		*sqlProxyVersion = ""
 	}
 	specNone := map[shapeCase]string{}
 	for c, ref := range caseNone.by {
@@ -3265,7 +3328,7 @@ none is.`)
 		specNone[shapeCase(c)] = ref
 	}
 	in := shapesInputs{aloneExtras: extras, asked: asked, prepared: prepared, derived: derived, plans: plans, recalls: recalls, hostLost: hostLost,
-		recallNotGating: *recallNotGating, cloneOf: cloneOf.by, stopped: stopped.by, stopResolutions: resolutions.by, jobEnded: jobEnded.by, caseNone: specNone, limits: limits,
+		recallNotGating: *recallNotGating, sqlProxyVersion: *sqlProxyVersion, cloneOf: cloneOf.by, stopped: stopped.by, stopResolutions: resolutions.by, jobEnded: jobEnded.by, caseNone: specNone, limits: limits,
 		taken: *taken, heldRulings: heldRulings.by, windowRulings: windowRulings.by, copyDied: copyDied}
 	if *tablePath != "" {
 		table, err := readShapeTable(*tablePath)

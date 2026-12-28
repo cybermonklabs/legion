@@ -37,6 +37,50 @@ spec:
       enableServiceLinks: false
       restartPolicy: Never
       terminationGracePeriodSeconds: 5
+      # @sqlproxy
+      # As dispatch.yaml's: the account, the one address of Google's APIs and the sidecar.
+      serviceAccountName: __SQL_PROXY_SERVICE_ACCOUNT__
+      hostAliases:
+        - ip: "__SQL_PROXY_ADMIN_ADDRESS__"
+          hostnames: [sqladmin.googleapis.com]
+      initContainers:
+        - name: cloud-sql-proxy
+          image: __SQL_PROXY_IMAGE__
+          restartPolicy: Always
+          args:
+            - --private-ip
+            - --structured-logs
+            - --address=127.0.0.1
+            - --port=5432
+            - __SQL_PROXY_CONNECTION__
+            - --health-check
+            - --http-address=0.0.0.0
+            - --http-port=9801
+          startupProbe:
+            httpGet: {path: /startup, port: 9801}
+            periodSeconds: 1
+            timeoutSeconds: 5
+            failureThreshold: 60
+          livenessProbe:
+            httpGet: {path: /liveness, port: 9801}
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests:
+              cpu: "__SQL_PROXY_CPU__"
+              memory: __SQL_PROXY_MEMORY__
+              ephemeral-storage: 256Mi
+            limits:
+              cpu: "__SQL_PROXY_CPU__"
+              memory: __SQL_PROXY_MEMORY__
+              ephemeral-storage: 256Mi
+      # @end
       containers:
         - name: runner
           image: __RUNNER_IMAGE__

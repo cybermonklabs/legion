@@ -33,6 +33,7 @@ type copyOptions struct {
 	Candidates       int
 	ScrubSeed        uint64
 	CheckTargetOnly  bool
+	ProxyAddress     string
 	CheckComplete    bool
 	MakeRankCopy     bool
 	DropRankCopy     bool
@@ -82,6 +83,9 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 		target.targetKind(), targetInfo.Instance, targetInfo.DatabaseName, targetInfo.PostgresVersion)
 
 	if opts.CheckTargetOnly {
+		if opts.ProxyAddress != "" {
+			return nil, proveProxyInstance(ctx, target.targetDSN(), opts.ProxyAddress, logger)
+		}
 		return nil, nil
 	}
 	if database == nil {
@@ -475,6 +479,7 @@ type copyCLIConfig struct {
 	target            string
 	checkTarget       bool
 	restoreCreate     bool
+	proxyAddress      string
 	checkComplete     bool
 	makeRankCopy      bool
 	dropRankCopy      bool
@@ -564,6 +569,7 @@ copy.json records the copy's identity, source, multiple and its rule, size and p
 	copyTargetFlags(fs, cfg, "cloudsql")
 	fs.BoolVar(&cfg.checkTarget, "check-target", false, "run only the target guard and exit without writing")
 	fs.BoolVar(&cfg.restoreCreate, "restore-create", false, "the restore's create step on a new scratch instance, with -check-target and -target cloudsql alone: the guard also takes postgres as the current database, on an instance that holds no dispatch database")
+	fs.StringVar(&cfg.proxyAddress, "proxy-address", "", "with -check-target and -target cloudsql alone: the HOST:PORT where Google's Cloud SQL Auth Proxy listens for the run's load, which the guard refuses, naming both, unless the DSN's login reaches there the server that the DSN's own address reaches: the same postmaster's start time, and the direct session among its own")
 	fs.BoolVar(&cfg.checkComplete, "check-complete", false, "run only the completeness check of -copy-id's public.loadtest_copy_progress rows and exit without writing")
 	fs.BoolVar(&cfg.makeRankCopy, "make-rank-copy", false, "make the ranking copy dispatch_rank from the target, after dropping any left there")
 	fs.BoolVar(&cfg.dropRankCopy, "drop-rank-copy", false, "drop the ranking copy dispatch_rank")
@@ -634,6 +640,7 @@ func parseCopyCLI(args []string) (copyTarget, copyOptions, error) {
 		Candidates:      cfg.candidates,
 		ScrubSeed:       cfg.scrubSeed,
 		CheckTargetOnly: cfg.checkTarget,
+		ProxyAddress:    strings.TrimSpace(cfg.proxyAddress),
 		CheckComplete:   cfg.checkComplete,
 		MakeRankCopy:    cfg.makeRankCopy,
 		DropRankCopy:    cfg.dropRankCopy,
@@ -665,6 +672,15 @@ func parseCopyCLI(args []string) (copyTarget, copyOptions, error) {
 
 	if cfg.restoreCreate && !cfg.checkTarget {
 		return nil, copyOptions{}, errors.New("-restore-create goes with -check-target alone: it is the guard of the restore's create step, which writes nothing through loadgen copy")
+	}
+
+	if opts.ProxyAddress != "" {
+		if !cfg.checkTarget || target.targetKind() != "cloudsql" {
+			return nil, copyOptions{}, errors.New("-proxy-address goes with -check-target and -target cloudsql alone: it proves that the Auth Proxy reaches the target's instance")
+		}
+		if _, err := proxyConfig(dsn, opts.ProxyAddress); err != nil {
+			return nil, copyOptions{}, err
+		}
 	}
 
 	if cfg.checkTarget || cfg.makeRankCopy || cfg.dropRankCopy {

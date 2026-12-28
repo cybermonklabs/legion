@@ -101,8 +101,9 @@ var (
 
 	tableShapeRequired = []string{"name", "case", "layout", "copy", "tier", "edition", "disk_type", "storage_gb", "scope", "dispatch_env", "restarts"}
 
-	tableFleetFlags = []string{"--layout", "--dispatch-memory", "--api-replicas", "--api-cpu", "--api-memory", "--api-pools",
-		"--worker-replicas", "--worker-cpu", "--worker-memory", "--worker-pools"}
+	tableFleetProxyFlags = []string{"--sql-proxy-cpu", "--sql-proxy-memory"}
+	tableFleetFlags      = append([]string{"--layout", "--dispatch-memory", "--api-replicas", "--api-cpu", "--api-memory", "--api-pools",
+		"--worker-replicas", "--worker-cpu", "--worker-memory", "--worker-pools"}, tableFleetProxyFlags...)
 
 	tableShapeName = regexp.MustCompile(`^[a-z][-a-z0-9]{0,23}$`)
 	tableEnvName   = regexp.MustCompile(`^[A-Z][A-Z0-9_]*$`)

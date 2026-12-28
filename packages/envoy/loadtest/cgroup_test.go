@@ -48,6 +48,31 @@ func TestCgroupMergeInterpolatesTheWindowsEnds(t *testing.T) {
 	}
 }
 
+// TestCgroupMergeGivesEachMinuteItsThrottledTime: a role throttled for 100 ms of each second from the
+// window's fourth minute on holds 0 s in the minutes before it and 6 s in each from it.
+func TestCgroupMergeGivesEachMinuteItsThrottledTime(t *testing.T) {
+	var lines []string
+	from := curveCGStart.Add(3 * time.Minute)
+	for at := curveCGStart.Add(-10 * time.Second); !at.After(curveCGEnd.Add(10 * time.Second)); at = at.Add(5 * time.Second) {
+		throttled := max(0, at.Sub(from)) / 10
+		lines = append(lines, cgLine(at, "runner-sql-proxy", "runner-0", at.Sub(curveCGStart.Add(-time.Minute)).Microseconds(), throttled.Microseconds(), "1600000 100000", 1<<30, 0))
+	}
+	cf, _ := mergeLines(t, lines)
+	r := cf.Roles["runner-sql-proxy"]
+	if len(r.Minutes) != 10 || !cgNearPtr(r.ThrottledS, 42) {
+		t.Fatalf("%d minutes and throttled_s %v, want 10 and 42", len(r.Minutes), deref(r.ThrottledS))
+	}
+	for i, m := range r.Minutes {
+		want := 6.0
+		if i < 3 {
+			want = 0
+		}
+		if m == nil || math.Abs(m.ThrottledS-want) > 1e-6 || math.Abs(m.Cores-1) > 1e-6 {
+			t.Errorf("minute %d is %+v, want 1 core and %g s throttled", i, m, want)
+		}
+	}
+}
+
 // TestCgroupMergeNeverTakesANegativeOrInflatedDeltaAcrossARestart: the container restarts mid
 // window, its usage falling to near 0 (same pod) or a new pod starting with a larger counter; the
 // series is split there, so the cores stay between 0 and the true 2.

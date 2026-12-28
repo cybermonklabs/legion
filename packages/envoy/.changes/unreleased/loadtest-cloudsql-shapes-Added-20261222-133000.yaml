@@ -229,6 +229,10 @@ body: |-
   refuses a calibration that missed a limit. A shared run with no neighbour.json is void, and `neighbour-drive` refuses a load whose
   test database the seed did not make.
   `loadgen graph-walkable` and `pg-statements -meaning-graphs` read every usable HNSW graph per `meaning_vectors` partition by access method and `graph_oid`, match each graph's predicate or key column against `meaning-bounds -out`'s required `-graph-kinds` record (`unknown` when unmatched, `all` for a partition's lone unfiltered graph), and carry one entry per graph with its kind and bound through the judge, prewarm report and shapes report.
+  `shape` and `calibrate` can connect Dispatch's servers and the neighbour load through Google's Cloud SQL Auth Proxy
+  (`--sql-proxy-image`, `--sql-proxy-service-account`, `--sql-proxy-admin-address`), prove before any load that it reaches the
+  run's own instance, sample its CPU and record it. `loadgen campaign` requires it and `-sql-proxy-version`, production's, but
+  in a dry run, and `loadgen shapes-report` voids a run that connected any other way (`sql_proxy`).
 time: 2026-12-22T13:30:00Z
 custom:
   Issue: INFRA-9502

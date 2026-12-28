@@ -225,6 +225,41 @@ shapes-report reads `neighbour.json` and `neighbour-cpu.json` strictly as their 
 It copies each run's summary.json `mix.schedule` (each source minute's factor, offered, dropped and sent, as the replay counted them) and `mix_sha256` into shapes.json, and a run is short where its replay sent under 0.95 of what any minute of its schedule offered, which the judge's whole-window `load.sent_over_offered` lets pass. With `-rehearsal WHY`, shapes.json carries `rehearsal` and SHAPES.md opens with a line saying the report is a rehearsal's.
 `cluster.sh catalog` runs `loadgen catalog-fetch` in a Job whose Google identity the Cloud Billing Catalog API accepts, which writes the Cloud SQL SKUs of us-west1 and us-central1 (`-regions`) to one file; `loadgen shape-price -catalog` prices each shape from that file, regional in us-west1 at 730 hours with the zonal, committed-use and us-central1 prices beside it, and prices the neighbours' own instance at the calibration's tier for a shape that runs Dispatch alone.
 
+## The Cloud SQL Auth Proxy
+
+Production's Dispatch reaches its database through Google's Cloud SQL Auth Proxy, a sidecar that encrypts each connection, so a run that connects directly on port 5432 leaves the proxy's part out of its CPU figures and the database's.
+`shape` and `calibrate` take the proxy with `--sql-proxy-image`, `--sql-proxy-service-account` and `--sql-proxy-admin-address`, all three or none.
+Each pod with a proxy runs it as production's does: a native sidecar on `127.0.0.1:5432` with `--private-ip`, its client connecting there without TLS and with the same login.
+
+| Flag | What it gives |
+| --- | --- |
+| `--sql-proxy-image REF:<version>@sha256:<digest>` | The image. Its tag names the version that the campaign's report holds to production's. The sampler reads the proxy's CPU with a shell in its container, which `<version>-alpine` has and the plain `<version>` has not: with the plain image the run goes on and its proxies are unmeasured. |
+| `--sql-proxy-service-account SA` | The ServiceAccount of the pods with a proxy. Its Google account needs the right to connect to the scratch instances, and its identity comes from the metadata server, so no token is mounted. |
+| `--sql-proxy-admin-address IP` | Where those pods resolve `sqladmin.googleapis.com`, from which the proxy reads its instance. |
+| `--sql-proxy-cpu N`, `--sql-proxy-memory NGi` | The proxy beside each Dispatch server: 12 CPUs and 4Gi by default. A fleet of several servers gives each one less in the shape table's `args`. |
+| `--driver-sql-proxy-cpu N`, `--driver-sql-proxy-memory NGi` | The proxy beside the driver, which the neighbour load goes through: 16 CPUs and 4Gi by default. |
+
+The namespace's egress must reach the instance on port 3307, where the proxy connects, beside 5432.
+The driving pod asks for its own CPUs and its proxy's, more than the 30 that Autopilot's default class gives a pod, so a run with the proxy needs `--runner-compute-class`.
+The connection name is made of the tool's line of the instance that the run made: the project of its `privateNetwork`, the region of its zone and its name. No flag gives it.
+An instance on another project's network (a Shared VPC) would get that project's name, and the proof below would stop its run.
+
+Dispatch's servers and `neighbour-drive` go through the proxy.
+Every other connection of the run stays direct, since none is part of the load it measures: the target guard, the migrate step, the seeding, the SQL pod, `seed-finish`, the graph waits, `pg-statements`, the GitHub fake, `server-network` and the recall check.
+
+Each target guard of the run also proves that the driver's proxy reaches the server that the direct address does (`loadgen copy -check-target -proxy-address`), first in `up`, before Dispatch starts.
+It compares the two servers' `pg_postmaster_start_time()` to the microsecond, and looks through the proxy for the session it holds on the direct address.
+A system identifier would not tell the instances apart, since a clone keeps its source's.
+A difference stops the run and names both, and the run deletes its instance.
+
+The sampler reads both proxies as the roles `dispatch-sql-proxy` and `runner-sql-proxy` of cgroup.jsonl.
+judge-input.json's `sql_proxies` keeps each one's cores and throttled seconds by minute, and the judge posts `sql_proxy.<pod>.cores.mean`, `.cores.p95_1m`, `.cores.max_1m`, `.cores.limit` and `.throttled_s`, none of them gated.
+shape.json and calibrate.json record the proxy as `sql_proxy`: its image, its connection name and the CPUs and memory of the servers' and the driver's, or null.
+
+`loadgen campaign` takes the same values as `-sql-proxy-image` and so on, with `-sql-proxy-version`, the version that production runs, and is refused without them unless it is a dry run.
+`loadgen shapes-report -sql-proxy-version` voids a run (class `sql_proxy`) whose servers, or whose neighbour load, connected directly or through another version, whatever its lines say.
+A dry run may connect directly: none of its CPU figures is used, no run of it is void for its connections, and its shapes-result.md says how it connected.
+
 ## The campaign's records off its pod
 
 `loadgen campaign` keeps its records on the PersistentVolumeClaim `<campaign>-records` of `-namespace`, 10 GiB, which its start makes, with a pod of the same name that mounts it, before anything else in the cluster.

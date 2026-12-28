@@ -4,14 +4,19 @@ import (
 	"context"
 	"encoding/json"
 	"flag"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -418,6 +423,92 @@ func TestRestoreCreateIsTheCloudSQLCheckTargetsAlone(t *testing.T) {
 	} {
 		if _, _, err := parseCopyCLI(tc.args); err == nil || !strings.Contains(err.Error(), "-restore-create") {
 			t.Errorf("-restore-create with %s answered %v, want a refusal naming -restore-create", tc.name, err)
+		}
+	}
+}
+
+// TestTheTargetGuardHoldsTheAuthProxyToTheDirectAddress: with -proxy-address, the guard's proof takes
+// a proxy that forwards to the server the DSN's own address reaches, refuses one that reaches another
+// server, or the same start on a server that does not hold the direct session, naming both sides, and
+// refuses a proxy that takes no connection.
+func TestTheTargetGuardHoldsTheAuthProxyToTheDirectAddress(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dsn := storetest.Open(t).Pool.Config().ConnString()
+	cfg, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		for {
+			client, err := proxy.Accept()
+			if err != nil {
+				return
+			}
+			server, err := net.Dial("tcp", net.JoinHostPort(cfg.Host, strconv.Itoa(int(cfg.Port))))
+			if err != nil {
+				_ = client.Close()
+				continue
+			}
+			go func() { _, _ = io.Copy(server, client); _ = server.Close() }()
+			go func() { _, _ = io.Copy(client, server); _ = client.Close() }()
+		}
+	}()
+	address := proxy.Addr().String()
+	if err := proveProxyInstance(ctx, dsn, address, newLogger("test")); err != nil {
+		t.Errorf("a proxy that forwards to the DSN's own server was refused: %v", err)
+	}
+	if err := proxy.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := proveProxyInstance(ctx, dsn, address, newLogger("test")); err == nil || !strings.Contains(err.Error(), address) {
+		t.Errorf("a proxy that takes no connection answered %v, want a refusal naming %s", err, address)
+	}
+
+	at := time.Date(2026, 12, 22, 9, 0, 0, 123456000, time.UTC)
+	for _, other := range []struct {
+		what   string
+		proxy  proxyReading
+		naming []string
+	}{
+		{"another server", proxyReading{Started: at.Add(-time.Microsecond)}, []string{"198.51.100.20:5432", "2026-12-22T09:00:00.123456Z", "127.0.0.1:5432", "2026-12-22T09:00:00.123455Z"}},
+		{"a server of the same start without the direct session", proxyReading{Started: at}, []string{"198.51.100.20:5432", "127.0.0.1:5432", "session"}},
+	} {
+		err := proxyDifference("198.51.100.20:5432", at, "127.0.0.1:5432", other.proxy)
+		for _, want := range other.naming {
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("%s answered %v, want a refusal naming %s", other.what, err, want)
+			}
+		}
+	}
+}
+
+// TestTheProxyAddressIsTheCloudSQLCheckTargetsAlone: -proxy-address reaches the Cloud SQL guard of
+// -check-target alone, and is an address with its port.
+func TestTheProxyAddressIsTheCloudSQLCheckTargetsAlone(t *testing.T) {
+	dsnPath := filepath.Join(t.TempDir(), "dsn")
+	if err := os.WriteFile(dsnPath, []byte("postgres://user@198.51.100.20:5432/dispatch?sslmode=require\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cloudsql := []string{"-dsn-file", dsnPath, "-target", "cloudsql", "-instance", "loadtest-clone-1", "-prod-address", "192.0.2.10", "-instance-prefix", "loadtest-clone-"}
+	if _, opts, err := parseCopyCLI(append(slices.Clone(cloudsql), "-check-target", "-proxy-address", "127.0.0.1:5432")); err != nil || opts.ProxyAddress != "127.0.0.1:5432" {
+		t.Fatalf("-check-target -proxy-address on -target cloudsql gave the proxy %q (%v)", opts.ProxyAddress, err)
+	}
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"-target incluster", []string{"-dsn-file", dsnPath, "-target", "incluster", "-namespace", "loadtest-ns", "-check-target", "-proxy-address", "127.0.0.1:5432"}},
+		{"-drop-rank-copy", append(slices.Clone(cloudsql), "-proxy-address", "127.0.0.1:5432", "-drop-rank-copy")},
+		{"no port", append(slices.Clone(cloudsql), "-check-target", "-proxy-address", "127.0.0.1")},
+		{"no port number", append(slices.Clone(cloudsql), "-check-target", "-proxy-address", "127.0.0.1:postgres")},
+	} {
+		if _, _, err := parseCopyCLI(tc.args); err == nil || !strings.Contains(err.Error(), "-proxy-address") {
+			t.Errorf("-proxy-address with %s answered %v, want a refusal naming -proxy-address", tc.name, err)
 		}
 	}
 }
