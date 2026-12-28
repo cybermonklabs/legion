@@ -167,7 +167,7 @@ type EnvoyMessageRefused struct {
 }
 
 func (e EnvoyMessageRefused) Error() string {
-	return fmt.Sprintf("the listener refused the message itself (%d: %s)", e.Status, e.Message)
+	return fmt.Sprintf("the message itself is refused (%d: %s)", e.Status, e.Message)
 }
 
 func EnvoyStatePublishFailure(err error) Error {
