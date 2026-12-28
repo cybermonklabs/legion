@@ -14,7 +14,7 @@ import (
 
 var Analyzer = &analysis.Analyzer{
 	Name: "goingauthorrule",
-	Doc:  "reports a func goingActorNamesSomebody in internal/dispatch/api/going_routes.go, each call there of graphstore.ProvesAuthor, which the caller rule callerAuthor asks, a count other than one of its calls of graphstore.NamesCredential (goingRunIsTheCallers), and a count other than one of route_callers.go's calls of graphstore.ProvesAuthor (callerKind.facts)",
+	Doc:  "reports a func goingActorNamesSomebody in internal/dispatch/api/going_routes.go, each call there of graphstore.ProvesAuthor, which the caller rule callerAuthor asks, a count other than one of its calls of graphstore.NamesCredential (goingRunIsTheCallers), and a count other than one of route_callers.go's calls of graphstore.ProvesAuthor (callerKindFactsOf)",
 	Run:  run,
 }
 
@@ -34,7 +34,7 @@ func run(pass *analysis.Pass) (any, error) {
 		}
 		calls := graphstoreCalls(file)
 		for _, call := range calls["ProvesAuthor"] {
-			report.Reportf(pass, call.Pos(), "the going routes call graphstore.ProvesAuthor, want no call: their caller rule, callerAuthor, asks it (callerKind.facts, route_callers.go), and a call here is a second place the rule is asked, where one decides it")
+			report.Reportf(pass, call.Pos(), "the going routes call graphstore.ProvesAuthor, want no call: their caller rule, callerAuthor, asks it (callerKindFactsOf, route_callers.go), and a call here is a second place the rule is asked, where one decides it")
 		}
 		exactlyOnce(pass, file, calls["NamesCredential"], "going routes", "NamesCredential", "goingRunIsTheCallers", "the run's owner test alone")
 	}
@@ -42,7 +42,7 @@ func run(pass *analysis.Pass) (any, error) {
 		report.Absence(pass, token.NoPos, "package api holds no route_callers.go, whose caller rules ask graphstore's author rule for callerAuthor (graphstore.ProvesAuthor)")
 	} else {
 		calls := graphstoreCalls(file)
-		exactlyOnce(pass, file, calls["ProvesAuthor"], "caller rules", "ProvesAuthor", "callerKind.facts", "callerAuthor's test alone")
+		exactlyOnce(pass, file, calls["ProvesAuthor"], "caller rules", "ProvesAuthor", "callerKindFactsOf", "callerAuthor's test alone")
 	}
 	return nil, nil
 }
