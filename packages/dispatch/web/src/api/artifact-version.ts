@@ -10,13 +10,11 @@ export function isText(
   return content !== undefined && "markdown" in content;
 }
 
-export class NoTextError extends TypeError {}
-
 function versionTextQuery(artifactId: string, version: number) {
   return queryOptions({
     queryFn: async (): Promise<ArtifactVersionText> => {
       const content = await api.getArtifactVersion(artifactId, version);
-      if (!isText(content)) throw new NoTextError("The version was answered with no text.");
+      if (!isText(content)) throw new TypeError("The version was answered with no text.");
       return content;
     },
     queryKey: ["artifact", artifactId, "version", version],

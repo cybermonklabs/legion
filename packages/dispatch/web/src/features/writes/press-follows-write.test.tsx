@@ -693,6 +693,92 @@ test("a write begun in a dialog that closes at its press follows the press to th
   }
 });
 
+function Failed(): ReactNode {
+  return (
+    <main>
+      <button
+        ref={(control) => {
+          if (control !== null) takeFocusOfReplaced(control);
+        }}
+        type="button"
+      >
+        Retry
+      </button>
+    </main>
+  );
+}
+
+function SaveFromDialog({
+  attempt,
+  closes,
+  failed,
+}: {
+  attempt: () => Promise<unknown>;
+  closes: "at its press" | "once its save lands";
+  failed: boolean;
+}): ReactNode {
+  const [open, setOpen] = useState(false);
+  const opener = useRef<HTMLButtonElement>(null);
+  const save = useKeyedWrite({
+    inline: true,
+    label: () => "Move them with it",
+    method: "PATCH",
+    write: () => attempt(),
+  });
+  if (failed) return <Failed key="failed" />;
+  return (
+    <main>
+      <button onClick={() => setOpen(true)} ref={opener} type="button">
+        Issue actions
+      </button>
+      {open ? (
+        <RenameDialog
+          opener={opener}
+          save={() => {
+            if (closes === "at its press") setOpen(false);
+            save.mutateAsync().then(
+              () => setOpen(false),
+              () => undefined
+            );
+          }}
+        />
+      ) : null}
+    </main>
+  );
+}
+
+test.each(["at its press", "once its save lands"] as const)(
+  "a save from a dialog that closes %s hands the focus to an error that takes the page's place after it",
+  async (closes) => {
+    jest.useFakeTimers();
+    const answer = Promise.withResolvers<unknown>();
+    const ui = (failed: boolean) => (
+      <SaveFromDialog attempt={() => answer.promise} closes={closes} failed={failed} />
+    );
+    const view = drawn(ui(false));
+    try {
+      const user = userOnFakeClock();
+      const opener = screen.getByRole("button", { name: "Issue actions" });
+      act(() => opener.focus());
+      await user.keyboard("{Enter}");
+      act(() => screen.getByRole("button", { name: "Save" }).focus());
+      await user.keyboard("{Enter}");
+      await act(async () => answer.resolve({ id: "saved" }));
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      await tick(1_000);
+      expect(opener).toHaveFocus();
+      expect(pressOfWrite()).toBeNull();
+      view.rerender(ui(true));
+      expect(screen.getByRole("button", { name: "Retry" })).toHaveFocus();
+    } finally {
+      disarm();
+      endPressOnLeaving();
+      view.unmount();
+      realClock();
+    }
+  }
+);
+
 const THINGS = ["things"];
 const readsAgain = defineWriteKind<null>({
   kept: (value): value is null => value === null,
@@ -964,6 +1050,7 @@ function Unarmed({
       })
       .catch(() => undefined);
   const trigger = useRef<HTMLButtonElement>(null);
+  const titleBox = useRef<HTMLInputElement>(null);
   useEffect(() => {
     const onKey = (event: globalThis.KeyboardEvent) => {
       if (event.key === "2") save.mutate("key");
@@ -971,20 +1058,7 @@ function Unarmed({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   });
-  if (failed) {
-    return (
-      <main key="failed">
-        <button
-          ref={(control) => {
-            if (control !== null) takeFocusOfReplaced(control);
-          }}
-          type="button"
-        >
-          Retry
-        </button>
-      </main>
-    );
-  }
+  if (failed) return <Failed key="failed" />;
   return (
     <main {...(inInbox ? FOCUS_ENDS_WITH_PRESS : {})}>
       <button ref={trigger} type="button">
@@ -999,11 +1073,15 @@ function Unarmed({
       >
         Close issue
       </button>
+      <button onClick={() => titleBox.current?.focus()} type="button">
+        Edit title
+      </button>
       <input
         aria-label="Title"
         onKeyDown={(event) => {
           if (event.key === "Enter") save.mutate("title");
         }}
+        ref={titleBox}
       />
       <input aria-label="Route" onBlur={() => save.mutate("route")} />
       <button onClick={() => run("straight", "indicator")} type="button">
@@ -1029,9 +1107,15 @@ const VERDICT = new ApiError(403, { code: "FORBIDDEN", error: "no" });
 
 const focusOn = (name: string) => act(() => screen.getByRole("button", { name }).focus());
 
+function moveByBrowser(to: string): void {
+  window.history.replaceState(null, "", to);
+  window.dispatchEvent(new PopStateEvent("popstate"));
+}
+
 const UNARMED_WRITES: Record<
   string,
   {
+    readonly click?: string;
     readonly from?: string;
     readonly inInbox?: boolean;
     readonly key?: string;
@@ -1117,7 +1201,31 @@ const UNARMED_WRITES: Record<
       endPressOnLeaving();
     },
   },
+  "after the reader went to another page and back by the browser": {
+    lands: "the page",
+    happens: async ({ answer }) => {
+      const here = window.location.pathname;
+      moveByBrowser("/elsewhere");
+      moveByBrowser(here);
+      await answer();
+    },
+  },
+  "after the browser moved to another query of the same page": {
+    lands: "Retry",
+    happens: async ({ answer }) => {
+      const here = window.location.pathname;
+      moveByBrowser(`${here}?view=plan`);
+      await answer();
+      moveByBrowser(here);
+    },
+  },
   "after a write of a menu that gave the focus to its trigger": {
+    lands: "Retry",
+    happens: ({ answer }) => answer(),
+    throughMenu: true,
+  },
+  "after a write of a menu that the space bar pressed and that gave the focus to its trigger": {
+    key: "[Space]",
     lands: "Retry",
     happens: ({ answer }) => answer(),
     throughMenu: true,
@@ -1143,11 +1251,46 @@ const UNARMED_WRITES: Record<
     lands: "Retry",
     happens: ({ answer }) => answer(),
   },
+  "after a write that a box sent as the reader left it by a click on a button": {
+    click: "Actions",
+    from: "Route",
+    lands: "Retry",
+    happens: ({ answer }) => answer(),
+  },
+  "after a write that a box sent as the reader left it by a click on a button that opens a box": {
+    click: "Edit title",
+    from: "Route",
+    lands: "the page",
+    happens: ({ answer }) => answer(),
+  },
   "after a write of a key pressed on a control": {
     from: "Actions",
     key: "2",
     lands: "Retry",
     happens: ({ answer }) => answer(),
+  },
+  "after the reader opened a box with the space bar while the write was out": {
+    from: "Edit title",
+    key: "2",
+    lands: "the page",
+    happens: async ({ answer, user }) => {
+      await user.keyboard("[Space>]");
+      await tick(80, 80);
+      await user.keyboard("[/Space]");
+      expect(screen.getByRole("textbox", { name: "Title" })).toHaveFocus();
+      await user.keyboard("Lanterns");
+      await answer();
+    },
+  },
+  "after the reader opened a box by a click on the focused control while the write was out": {
+    from: "Edit title",
+    key: "2",
+    lands: "the page",
+    happens: async ({ answer, user }) => {
+      await user.click(screen.getByRole("button", { name: "Edit title" }));
+      expect(screen.getByRole("textbox", { name: "Title" })).toHaveFocus();
+      await answer();
+    },
   },
   "after a write of a key pressed with the focus on the page": {
     from: "",
@@ -1178,7 +1321,15 @@ test.each(Object.keys(UNARMED_WRITES))(
   async (when) => {
     const row = UNARMED_WRITES[when];
     if (row === undefined) throw new Error(`no row "${when}"`);
-    const { from = "Close issue", inInbox, key = "{Enter}", lands, happens, throughMenu } = row;
+    const {
+      click,
+      from = "Close issue",
+      inInbox,
+      key = "{Enter}",
+      lands,
+      happens,
+      throughMenu,
+    } = row;
     jest.useFakeTimers();
     const out: ReturnType<typeof Promise.withResolvers<unknown>>[] = [];
     const attempt = () => {
@@ -1208,7 +1359,8 @@ test.each(Object.keys(UNARMED_WRITES))(
           screen.getByRole("button", { name: from });
         act(() => control.focus());
       }
-      await user.keyboard(key);
+      if (click === undefined) await user.keyboard(key);
+      else await user.click(screen.getByRole("button", { name: click }));
       await tick(100, 100);
       expect(pressOfWrite()).toBeNull();
       expect(out).toHaveLength(1);

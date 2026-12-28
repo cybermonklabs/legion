@@ -27,9 +27,11 @@ import {
 } from "../../__tests__/stop-late-write";
 import { ApiError, api, commentBodyRequest } from "../../api/client";
 import type { Comment } from "../../api/types";
+import { pressOfWrite, takeFocusOfReplaced } from "../../components/focus-place";
 import { heldSends } from "../conversation/held-sends";
 import { saveCommentEdit } from "../conversation/send-request";
 import { unsentDraftsOf } from "../conversation/unsent-drafts";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { userPreferenceStorageKey } from "../shell/userPreference";
 import { seedUnread } from "../threads/replies-fixture";
@@ -1371,6 +1373,77 @@ test("a margin reply a reload interrupted before it went out, under a root delet
   } finally {
     view?.unmount();
     realClock();
+    createComment.mockRestore();
+  }
+});
+
+test("the Retry of a reply under a decided suggestion hands the focus to an error that takes the page's place after its landing", async () => {
+  const landing = Promise.withResolvers<Comment>();
+  const createComment = spyOn(api, "createComment")
+    .mockRejectedValueOnce(new ApiError(409, { code: "UNAVAILABLE", error: "the server is down" }))
+    .mockImplementation(() => landing.promise);
+  const client = signedInAsReader(newQueryClient());
+  const decided = suggestionThread({
+    resolved: true,
+    resolved_at: "2026-09-10T00:02:00Z",
+    resolved_by: { id: "alice", kind: "user" },
+    suggestion: { accepted: true, replace_with: "Replacement" },
+  });
+  const page = (failed: boolean) => (
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <main>
+          {failed ? (
+            <button
+              ref={(control) => {
+                if (control !== null) takeFocusOfReplaced(control);
+              }}
+              type="button"
+            >
+              Back to inbox
+            </button>
+          ) : (
+            <EditableCard
+              actionFailure={undefined}
+              artifactSlug="spec"
+              expanded
+              hovered={false}
+              isClosed={false}
+              onAction={() => {}}
+              onEdit={async () => undefined}
+              onRetryAction={() => {}}
+              onToggle={() => {}}
+              owner={{ key: "CORE-1", kind: "issue" }}
+              pendingAction={false}
+              replyMutationKey={replyKey}
+              thread={{ ...decided, resolved: true }}
+              viewerLogin="alice"
+            />
+          )}
+        </main>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const view = render(page(false));
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  try {
+    act(() => {
+      heldSends(client).send(replyKey, sentRequest("Said again", rootReply));
+    });
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    act(() => retry.focus());
+    await userEvent.setup().keyboard("{Enter}");
+    await waitFor(() => expect(createComment).toHaveBeenCalledTimes(2));
+    await act(async () => landing.resolve(reply));
+    await waitFor(() => expect(screen.queryByRole("textbox")).not.toBeInTheDocument());
+    await waitFor(() => expect(pressOfWrite()).toBeNull());
+    await afterFrameAndTasks();
+    expect(document.activeElement).not.toBe(document.body);
+    view.rerender(page(true));
+    expect(screen.getByRole("button", { name: "Back to inbox" })).toHaveFocus();
+  } finally {
+    stopFocusFixup();
+    view.unmount();
     createComment.mockRestore();
   }
 });

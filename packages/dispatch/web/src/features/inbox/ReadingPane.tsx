@@ -11,7 +11,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { NoTextError, useVersionText } from "../../api/artifact-version";
+import { useVersionText } from "../../api/artifact-version";
 import { usePageRead } from "../../api/page-error";
 import { whoAmIQuery } from "../../api/queries";
 import type { AskApproval, InboxRow } from "../../api/types";
@@ -263,8 +263,7 @@ function ApprovalBody({
     (version: number, state: VersionTextState) => setNoted({ state, version }),
     []
   );
-  const drawn = noted !== undefined && noted.version === latestVersion ? noted.state : "loading";
-  const text = drawn === "failed" && versionRead.error instanceof NoTextError ? "drawn" : drawn;
+  const text = noted !== undefined && noted.version === latestVersion ? noted.state : "loading";
   const issueKey = artifact?.issue_key ?? null;
   const readsAsks =
     settled && artifact !== undefined && versionRead.data?.markdown.includes(":ask{") === true;

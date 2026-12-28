@@ -25,7 +25,7 @@ import { type ChangeBaseline, changeMarksAgainst } from "./change-marks";
 import type { CreateEditor, EditorHandle } from "./editor";
 import { DocumentRuntime } from "./runtime";
 import { compiledBlockSchema } from "./schema";
-import { VersionView, type VersionTextState } from "./VersionView";
+import { type VersionTextState, VersionView } from "./VersionView";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();

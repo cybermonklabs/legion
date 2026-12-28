@@ -33,6 +33,7 @@ import type {
   Agent,
   Anchor,
   Artifact,
+  ArtifactVersionContent,
   ArtifactVersionText,
   Ask,
   AskAnchorArtifact,
@@ -1697,13 +1698,12 @@ test("Request changes sends nothing while the request names a newer version than
   }
 });
 
-test("an approval still sends for a version that Dispatch keeps as a file, with no text to show", async () => {
+test.each([
+  ["a stored file", { blob: new Blob(["%PDF"]), mime: "application/pdf", version: 4 }],
+  ["JSON that is no version", {} as ArtifactVersionContent],
+])("an approval sends nothing where its version is answered with %s", async (_what, answered) => {
   const answerAsk = answerAskAnswers().mockResolvedValue({} as Ask);
-  defaultGetArtifactVersion.mockResolvedValue({
-    blob: new Blob(["%PDF"]),
-    mime: "application/pdf",
-    version: 4,
-  });
+  defaultGetArtifactVersion.mockResolvedValue(answered);
   const client = neverStale();
   const { view } = renderPane({
     ask: approvalAsk(),
@@ -1711,8 +1711,8 @@ test("an approval still sends for a version that Dispatch keeps as a file, with 
     seed: (seeded) => seeded.setQueryData(["artifact", "artifact-1"], phoneSpec("awaiting")),
   });
   try {
-    await userEvent.setup().click(await approveOnceShown());
-    expect(answerAsk).toHaveBeenCalledTimes(1);
+    await screen.findByText("Could not load this document version.");
+    await expectApproveHeld(answerAsk, "textFailed");
   } finally {
     act(() => writesOf(client).clear());
     view.unmount();

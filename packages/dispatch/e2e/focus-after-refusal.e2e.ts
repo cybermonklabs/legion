@@ -40,6 +40,7 @@ async function refuseReadsAfterWrite(
           status: 403,
         });
       }
+      if (route.request().postDataJSON()?.dry_run === true) return route.fallback();
       const response = await route.fetch();
       expect(response.ok(), `Dispatch answered the write with ${response.status()}`).toBe(true);
       written += 1;
@@ -203,12 +204,21 @@ async function pressPriorityKey(page: Page): Promise<void> {
   await page.keyboard.press("1");
 }
 
-const UNARMED: Record<string, (page: Page, key: string) => Promise<void>> = {
-  "Close issue in the actions menu": async (page) => {
-    await page.getByRole("button", { exact: true, name: "Issue actions" }).focus();
-    await page.keyboard.press("Enter");
-    const close = page.getByRole("button", { exact: true, name: "Close issue" });
-    await close.focus();
+async function closeFromMenu(page: Page): Promise<void> {
+  await page.getByRole("button", { exact: true, name: "Issue actions" }).focus();
+  await page.keyboard.press("Enter");
+  await page.getByRole("button", { exact: true, name: "Close issue" }).focus();
+  await page.keyboard.press("Enter");
+}
+
+const SAVES: Record<string, (page: Page, key: string) => Promise<void>> = {
+  "Close issue in the actions menu": closeFromMenu,
+  "Move them with it, in the dialog that closing a parent opens,": async (page, key) => {
+    await createIssue({ parent: key, project: "CORE", title: "Trim the wicks" });
+    await closeFromMenu(page);
+    const choice = page.getByRole("button", { exact: true, name: "Move them with it" });
+    await expect(choice, "the dry run leaves the choice ready").toBeEnabled();
+    await choice.focus();
     await page.keyboard.press("Enter");
   },
   "The key 1 for a priority": pressPriorityKey,
@@ -229,7 +239,7 @@ const UNARMED: Record<string, (page: Page, key: string) => Promise<void>> = {
   },
 };
 
-for (const [what, press] of Object.entries(UNARMED)) {
+for (const [what, press] of Object.entries(SAVES)) {
   // SLOW(>=2s): Open the issue page, then wait for the real write and the refused read.
   test(`${what} hands the focus to the error's Back to inbox when Dispatch refuses the read that the live event of the save starts`, async ({
     page,
@@ -237,7 +247,10 @@ for (const [what, press] of Object.entries(UNARMED)) {
     await createProject({ key: "CORE", name: "Core" });
     const { key } = await createIssue({ project: "CORE", spec: "The plan.", title: TITLE });
     if (!what.endsWith("old page")) await withIssuePage(page.context(), "alice");
-    const reads = await refuseReadsAfterWrite(page, `/api/v1/issues/${key}`);
+    const reads = await refuseReadsAfterWrite(
+      page,
+      new RegExp(`^/api/v1/issues/${key}(/status-change)?$`)
+    );
     await page.goto(`/issues/${key}`);
     await expect(page.getByRole("button", { exact: true, name: "Edit title" })).toBeVisible();
     await press(page, key);

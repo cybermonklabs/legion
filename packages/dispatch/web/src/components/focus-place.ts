@@ -927,6 +927,7 @@ interface Keepers {
   readonly answers: Set<object>;
   readonly writes: Set<object>;
   changed: () => void;
+  made: boolean;
   wrote: () => void;
 }
 
@@ -999,7 +1000,7 @@ function keepFocusOfWrite(from: Element | null): FocusOfWrite | null {
   let element = from;
   let bound: number | undefined;
   let ends: number | null = null;
-  let keyed = false;
+  let acting = false;
   let made = false;
   let over = false;
   let settled = false;
@@ -1053,21 +1054,19 @@ function keepFocusOfWrite(from: Element | null): FocusOfWrite | null {
     },
     options
   );
-  document.addEventListener(
-    "keydown",
-    () => {
-      keyed = true;
-      window.setTimeout(() => {
-        keyed = false;
-      });
-    },
-    options
-  );
+  const act = () => {
+    acting = true;
+    window.setTimeout(() => {
+      acting = false;
+    });
+  };
+  document.addEventListener("keydown", act, options);
+  document.addEventListener("click", act, options);
   document.addEventListener(
     "focusin",
     ({ target }) => {
       if (target === element || !(target instanceof Element)) return;
-      if (settled || keyed || endsWithPress(target)) drop();
+      if (settled || acting || endsWithPress(target)) drop();
       else element = target;
     },
     options
@@ -1437,7 +1436,9 @@ let pressedPath = "";
 
 if (typeof window !== "undefined") {
   window.addEventListener("popstate", () => {
-    if (window.location.pathname !== pressedPath) armed?.end();
+    const path = window.location.pathname;
+    if (path !== pressedPath) armed?.end();
+    for (const kept of focusesOfWrites) if (kept.path !== path) kept.drop();
   });
 }
 
@@ -1506,6 +1507,7 @@ function armPress(
   const keepers: Keepers = handedOver ?? {
     answers: new Set(),
     changed: () => undefined,
+    made: false,
     writes: new Set(),
     wrote: () => undefined,
   };
@@ -1662,10 +1664,9 @@ function armPress(
     if (armed === press) armed = null;
   };
   let endedAt: number | null = null;
-  let saved = false;
   const finish = () => {
     const focused = document.activeElement;
-    const ofWrite = saved && armed === press && focused !== null && causedByReader(focused);
+    const ofWrite = keepers.made && armed === press && focused !== null && causedByReader(focused);
     end();
     if (!ofWrite || focused === document.body) return;
     const kept = keepFocusOfWrite(focused);
@@ -1736,7 +1737,7 @@ function armPress(
       changed();
     },
     saved: () => {
-      saved = true;
+      keepers.made = true;
     },
     wrote: () => {
       if (over || pastBound) return;

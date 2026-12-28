@@ -2127,6 +2127,7 @@ export class DispatchApiClient {
 
     if (disposition.trim().toLowerCase() !== "attachment") {
       if (mime.includes("application/json")) return (await response.json()) as ArtifactVersionText;
+      await response.body?.cancel();
       throw new TypeError(`The version was answered with ${mime}, which is no file of Dispatch's.`);
     }
 

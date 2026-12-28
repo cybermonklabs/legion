@@ -48,7 +48,7 @@ Each concern goes through one module (paths under `web/src/`):
 
 - What a reader sees of a read: `ReadState` (`api/page-error.ts`), one answer for the page, its error, its `RefreshFailed` line, its name in the browser tab, its part of the margin and Approve.
   `DispatchQueryClient` records how each query's last read ended, since the query itself names only its newest error and clears that when a write puts its answer into the data; nothing but a read changes the record.
-  A page keeps what it shows through a later read that got no answer, under one `RefreshFailed` line with Retry, so the landing of a reader's own write takes no control away; a version's text that is not text counts as no answer, since that read accepts any content type and a proxy's page can come with status 200.
+  A page keeps what it shows through a later read that got no answer, under one `RefreshFailed` line with Retry, so the landing of a reader's own write takes no control away; a version's text that is not text counts as no answer, since a proxy's page, or JSON that is no version, can come with status 200.
   Only a refusal takes the page away, since the reader may have lost access: a 4xx but for 408 and 429 (`isReadRefusal` in `api/client.ts`).
   It outranks a later failure until a read succeeds, and the page draws the refusal's own error all that time, so a reader who lost access does not read about an outage.
   With a refused issue, document or agent file go its name in the browser tab, and with an issue or document everything of it in the margin, but not the reader's unsent words (`useMarginItems`).
@@ -61,7 +61,7 @@ Each concern goes through one module (paths under `web/src/`):
   So is a read that only adds to a page, which keeps its data silently (`standsFailed` in `features/refs/reference-target.ts`).
 
 - Approve and Request changes send nothing while the document they act on may be old, and say why in sight, because they name no version; the Inbox's Approve answers a request that names one, so it is free only once the pane has drawn the text of its version, which `VersionView` tells the pane (`VersionTextState`), and where the request names no newer version than that, whatever the state of the read.
-  A version that Dispatch keeps as a file has no text to draw and counts as drawn; an answer that is neither a text nor marked as an attachment, such as a proxy's page, is no file and a failed read.
+  An answer that holds no text, such as a proxy's page, JSON that is no version or a stored file, is a failed read and holds Approve: Dispatch lets a reader approve documents alone, so no request waits on a file.
   Where the pane itself says that the text is loading or could not be loaded, the reason beside the Inbox's Approve is for a screen reader alone.
   The request comes with the Inbox's list, which can be read again without the document, so a request that names a newer version asks for its document once.
   Until the document's read names that version, Request changes sends nothing either, because Dispatch records it at the version of the request.
@@ -71,8 +71,9 @@ Each concern goes through one module (paths under `web/src/`):
 
 - The error that takes a page's place is `components/PageError.tsx`, or the issue page's `IssueLoadError.tsx`: its Retry or way back takes the focus that went with the page while the reader's press lasts (`takeFocusOfReplaced` in `components/focus-place.ts`).
   The live event of a reader's own save reads the page again just after the press has ended, so after a save that was or may have been made, such an error still takes the focus for `ACTION_BOUND_MS` more, where it takes the focused element away itself and the reader has not pressed elsewhere, moved the focus or left the page since, though they may have typed on in the same box; an error in the Inbox does not (`FOCUS_ENDS_WITH_PRESS`), since another person's act there leaves the focus on the page.
-  A write made with no press armed, as from a menu, the palette, a number key or a box that saves as the reader leaves it, keeps the control that has the focus at that moment instead (`pressOrFocusOfWrite`): while the write is out and until its landing is drawn it follows the focus where the app moves it, and it ends as the reader moves it.
+  A write made with no press armed, as from a menu, the palette, a number key or a box that saves as the reader leaves it, keeps the control that has the focus at that moment instead (`pressOrFocusOfWrite`): while the write is out and until its landing is drawn it follows the focus where the app moves it by itself, and it ends where the focus moves in the task of a reader's key or click.
   It serves only an error that takes the page's place, hands no focus on by itself, and does not exist for a quiet write or one that the page makes (`writtenByThePage`).
+  A dialog that closes hands its press to the control that gets the focus back, with what `Keepers` holds: the writes that are out, and whether one was made.
   An error that took the focus goes again when a later read answers, and its control then gives the focus to a control of the same region within that same time (`giveFocusBack`), in the Inbox too; where a read of the error has not answered, something else took the error away, and the focus stays on the page.
 
 - When another person signs in on a page, the page loads again (`AuthGate` in `app.tsx`), or the rule above for a failed read would keep the first person's pages drawn through an outage: emptying the cache is not enough, since a stopped write of the first person puts its old data back and a late read can still store its answer.
