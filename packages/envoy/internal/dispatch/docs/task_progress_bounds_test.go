@@ -2,9 +2,8 @@ package docs
 
 import (
 	"context"
-	"fmt"
+	"errors"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -299,10 +298,11 @@ func (f postgresFacts) record(t *testing.T, format string, args ...any) {
 }
 
 type lifetimeRig struct {
-	facts   postgresFacts
-	service *Service
-	test    *taskProgressTest
-	logs    *storetest.LockedLog
+	facts    postgresFacts
+	database *store.Store
+	service  *Service
+	test     *taskProgressTest
+	logs     *storetest.LockedLog
 
 	mu        sync.Mutex
 	records   []*taskProgressTransaction
@@ -326,7 +326,7 @@ func (r *lifetimeRig) parkUntilIdleEnds(t *testing.T, publish *parkOnce) func(*p
 			return
 		}
 		parked := &parkedTaskProgressPublish{pid: conn.PID()}
-		parked.started, parked.setupErr = transactionStart(t.Context(), conn)
+		parked.started, parked.setupErr = transactionStart(t.Context(), r.database, parked.pid)
 		r.parkUntilServerEnds(t, publish, conn, parked, func(parked *parkedTaskProgressPublish) {
 			r.idleEnded = append(r.idleEnded, parked)
 		})
@@ -352,19 +352,16 @@ func (r *lifetimeRig) requireEndedByTheIdleBound(t *testing.T, records []*taskPr
 	}
 }
 
-func transactionStart(ctx context.Context, conn *pgconn.PgConn) (time.Time, error) {
-	results, err := conn.Exec(ctx, `select (extract(epoch from now()) * 1000000)::bigint`).ReadAll()
+func transactionStart(ctx context.Context, database *store.Store, pid uint32) (time.Time, error) {
+	var start *time.Time
+	err := database.Pool.QueryRow(ctx, `select xact_start from pg_stat_activity where pid = $1`, int64(pid)).Scan(&start)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && start == nil) {
+		return time.Time{}, nil
+	}
 	if err != nil {
 		return time.Time{}, err
 	}
-	if len(results) != 1 || len(results[0].Rows) != 1 || len(results[0].Rows[0]) != 1 {
-		return time.Time{}, fmt.Errorf("now() answered %d results", len(results))
-	}
-	micros, err := strconv.ParseInt(string(results[0].Rows[0][0]), 10, 64)
-	if err != nil {
-		return time.Time{}, err
-	}
-	return time.UnixMicro(micros), nil
+	return *start, nil
 }
 
 func (r *lifetimeRig) parkUntilSessionEnds(t *testing.T, publish *parkOnce) func(context.Context, pgx.Tx) {
@@ -420,7 +417,7 @@ func newLifetimeRig(t *testing.T, database *store.Store) *lifetimeRig {
 
 func newLifetimeRigOn(t *testing.T, database *store.Store, serviceClock clock.Clock) *lifetimeRig {
 	t.Helper()
-	rig := &lifetimeRig{facts: requirePostgres18(t, database)}
+	rig := &lifetimeRig{facts: requirePostgres18(t, database), database: database}
 	rig.service, rig.logs = hookedTaskProgressService(t, database, Deps{Clock: serviceClock, NoCompactionQueue: true})
 	rig.test = &taskProgressTest{afterTransaction: func(record taskProgressTransaction) {
 		rig.mu.Lock()

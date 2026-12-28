@@ -402,8 +402,9 @@ func TestAStandbyTakesAFreeHoldWithNoNotification(t *testing.T) {
 // of its ticker on the real clock can take the hold; that the first tick after the hold came free
 // takes it is TestAStandbyTakesAFreeHoldWithNoNotification's to check, on a fake clock. The wait
 // for the take holds the hold's expiry to the take's, from the database's now() read before the
-// stop, and its holder to the one the standby's log names. Each wait is on its fact, bounded by the
-// test binary's deadline alone: the test measures no span of the real clock.
+// standby starts, so that every try's own now() comes after it, and its holder to the one the
+// standby's log names. Each wait is on its fact, bounded by the test binary's deadline alone: the
+// test measures no span of the real clock.
 func TestAStandbyOnTheRealClockTakesAFreeHoldAtItsTick(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -414,12 +415,12 @@ func TestAStandbyOnTheRealClockTakesAFreeHoldAtItsTick(t *testing.T) {
 	firstHolder := awaitTakeOver(t, database, "", started, "the first fill, on a clock the test never moves, to take the hold")
 	plantHoldExpiry(t, database, firstHolder, 24*time.Hour)
 	releaseFirst()
+	before := databaseNow(t, database)
 	second := startFill(t, storetest.SecondProcess(t, database), nil, true)
 	second.AwaitLine(t, standingByMessage)
 	line, _ := logtest.LineWhere(logtest.JSONLines(t, second.Log()), func(line map[string]any) bool { return line["msg"] == standingByMessage })
 	standbyHolder, _ := line["holder"].(string)
 
-	before := databaseNow(t, database)
 	first.Stop(t)
 	standby := awaitTakeOver(t, database, firstHolder, before, "the standby's tick on the real clock to take the hold its holder released")
 	if standby != standbyHolder {
