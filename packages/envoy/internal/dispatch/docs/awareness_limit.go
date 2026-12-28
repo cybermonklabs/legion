@@ -9,6 +9,8 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"sync/atomic"
+	"time"
 
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/encoding"
@@ -48,15 +50,22 @@ const (
 
 type awarenessLimitWriter struct {
 	http.ResponseWriter
-	room   string
-	logger *slog.Logger
-	end    *socketEnd
+	room     string
+	logger   *slog.Logger
+	end      *socketEnd
+	sockets  *atomic.Int64
+	received *time.Time
+	hijacked bool
 }
 
 func (w *awarenessLimitWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	conn, buffers, err := http.NewResponseController(w.ResponseWriter).Hijack()
 	if err != nil {
 		return nil, nil, err
+	}
+	w.hijacked = true
+	if w.sockets != nil {
+		w.sockets.Add(1)
 	}
 	conn = &socketEndConn{Conn: conn, end: w.end}
 	var pending []byte
@@ -65,6 +74,7 @@ func (w *awarenessLimitWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 		pending = bytes.Clone(head)
 	}
 	filtered := newAwarenessLimitConn(conn, w.room, pending, w.logger, w.end)
+	filtered.received = w.received
 	buffers.Reader.Reset(filtered)
 	return filtered, buffers, nil
 }
@@ -86,6 +96,7 @@ type awarenessLimitConn struct {
 	key        [4]byte
 	completing bool
 	abandoned  bool
+	received   *time.Time
 }
 
 func newAwarenessLimitConn(conn net.Conn, room string, pending []byte, logger *slog.Logger, end *socketEnd) *awarenessLimitConn {
@@ -111,8 +122,13 @@ func (c *awarenessLimitConn) Read(p []byte) (int, error) {
 	if c.completing {
 		if left := int64(c.out.Len()) + c.through; left > 1 {
 			p = p[:min(int64(len(p)), left-1)]
-		} else if err := c.completeMessage(); err != nil {
-			return 0, err
+		} else {
+			if err := c.completeMessage(); err != nil {
+				return 0, err
+			}
+			read, err := c.out.Read(p)
+			c.receive()
+			return read, err
 		}
 	}
 	if c.out.Len() > 0 {
@@ -124,6 +140,12 @@ func (c *awarenessLimitConn) Read(p []byte) (int, error) {
 	read, err := c.src.Read(p)
 	c.through -= int64(read)
 	return read, err
+}
+
+func (c *awarenessLimitConn) receive() {
+	if c.received != nil {
+		*c.received = time.Now()
+	}
 }
 
 func (c *awarenessLimitConn) completeMessage() error {

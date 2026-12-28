@@ -405,7 +405,14 @@ case_replay_reuse() (
       expect_trace ''
     done
   done
-  json_set "$record" '.migrations = [1,114]'
+  json_set "$record" '.migrations = [1,114] | del(.newest_migration)'
+  for command in cmd_replay_prepare cmd_reset_replay; do
+    if ("$command") 2>"$ROOT/notes"; then fail "$command took a build record without newest_migration"; fi
+    [[ $(<"$ROOT/notes") == *"$record"*'stack.sh setup'* ]] ||
+      fail "$command does not name the build record without newest_migration and stack.sh setup: $(<"$ROOT/notes")"
+    expect_trace ''
+  done
+  json_set "$record" '.newest_migration = 114'
   printf '\n' >>"$BIN/envoy-dispatch"
   for command in cmd_replay_prepare cmd_reset_replay; do
     if ("$command") 2>"$ROOT/notes"; then fail "$command took the build record of another executable"; fi
@@ -605,7 +612,12 @@ case_start_dispatch() (
 
 case_seed_record() (
   rig seed-record
-  local record=$BIN/envoy-dispatch.json damage
+  local record=$BIN/envoy-dispatch.json damage seeded
+  local -A reason=(
+    [migrations-object]='cannot read the migrations in'
+    [migration-zero]='cannot read the migrations in'
+    [two-objects]='cannot read the Dispatch build record'
+  )
   printf '#!/usr/bin/env bash\necho "postgres (PostgreSQL) 18.6"\n' >"$PGBIN/postgres"
   chmod +x -- "$PGBIN/postgres"
   running() { [ "$1" = postgres ]; }
@@ -627,7 +639,8 @@ case_seed_record() (
   cp -- "$fixtures/build-record-migrate-step.json" "$record"
   identify_record
   cmd_seed
-  expect_trace $'drop database if exists dispatch\ndrop database if exists dispatch_seed\ncreate database dispatch\nloadgen seed\nloadgen seed-refs\nloadgen seed-finish\nalter database dispatch rename to dispatch_seed'
+  seeded=$'drop database if exists dispatch\ndrop database if exists dispatch_seed\ncreate database dispatch\nloadgen seed\nloadgen seed-refs\nloadgen seed-finish\nalter database dispatch rename to dispatch_seed'
+  expect_trace "$seeded"
 
   jq '.dispatch_binary_sha256 = "0"' "$record" >"$ROOT/another-binary.json"
   printf 'unreadable\n' >"$ROOT/unreadable.json"
@@ -635,16 +648,26 @@ case_seed_record() (
   printf 'null\n' >"$ROOT/null.json"
   jq '.dispatch_binary_sha256 = "unrecorded"' "$record" >"$ROOT/unrecorded.json"
   printf '%s\n' '{"migrations":[]}' >"$ROOT/no-migrations.json"
+  jq '.migrations = {"v": 1}' "$record" >"$ROOT/migrations-object.json"
+  jq '.migrations = [0]' "$record" >"$ROOT/migration-zero.json"
+  jq 'del(.dispatch_binary_sha256)' "$record" >"$ROOT/no-digest.json"
+  cat -- "$ROOT/no-digest.json" "$ROOT/no-digest.json" >"$ROOT/two-objects.json"
+  cp -- "$ROOT/no-digest.json" "$record"
+  : >"$trace"
+  cmd_seed
+  expect_trace "$seeded"
+
   # shellcheck disable=SC2034 # stack_build_migration_versions reads DISPATCH_SRC.
   DISPATCH_SRC=$ROOT/checkout
   mkdir -p -- "$DISPATCH_SRC/packages/envoy/internal/dispatch/store/migrations"
   : >"$DISPATCH_SRC/packages/envoy/internal/dispatch/store/migrations/0001_first.up.sql"
-  for damage in another-binary unreadable absent empty-object null unrecorded no-migrations; do
+  for damage in another-binary unreadable absent empty-object null unrecorded no-migrations "${!reason[@]}"; do
     rm -f -- "$record"
     [ "$damage" = absent ] || cp -- "$ROOT/$damage.json" "$record"
     : >"$trace"
     if (cmd_seed) 2>"$ROOT/notes"; then fail "seed took a build whose record is $damage"; fi
-    grep -qF 'stack.sh setup' "$ROOT/notes" || fail "the refusal of a build whose record is $damage does not name stack.sh setup: $(<"$ROOT/notes")"
+    [[ $(<"$ROOT/notes") == *"${reason[$damage]-}"*'stack.sh setup'* ]] ||
+      fail "the refusal of a build whose record is $damage does not say '${reason[$damage]-}' and stack.sh setup: $(<"$ROOT/notes")"
     expect_trace ''
   done
 )
