@@ -370,12 +370,16 @@ func (s *server) readCommentThreadWithBlocks(ctx context.Context, who model.Acto
 	var comment model.Comment
 	var replies []model.Comment
 	var blocks displaymodel.ItemBlocks
-	err := pgx.BeginTxFunc(ctx, s.deps.Store.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+	reader, err := s.postGraphReader(ctx, who, id)
+	if err != nil {
+		return commentRead{}, nil, err
+	}
+	err = pgx.BeginTxFunc(ctx, s.deps.Store.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		var err error
 		if comment, replies, err = s.readCommentThreadRows(ctx, tx, who, id); err != nil {
 			return err
 		}
-		blocks, err = s.itemBlocks(ctx, tx, who, refs.ItemComment, id)
+		blocks, err = s.itemBlocks(ctx, tx, reader, refs.ItemComment, id)
 		return err
 	})
 	if err != nil {

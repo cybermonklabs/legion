@@ -116,6 +116,14 @@ func (s *server) viewerAt(ctx context.Context, caller model.Actor) (model.Viewer
 	return s.requestViewer(withRequestViewer(ctx, caller))
 }
 
+func (s *server) postGraphReader(ctx context.Context, caller model.Actor, id string) (model.Actor, error) {
+	_, owner, _, _, err := s.directPostOwner(ctx, id)
+	if err != nil || owner == nil {
+		return caller, err
+	}
+	return model.Actor{Kind: "session", ID: *owner, Proven: true}, nil
+}
+
 func snapshotViewerOf(ctx context.Context, q store.Queryer) (context.Context, model.Viewer, error) {
 	lazy, ok := ctx.Value(requestViewerKey{}).(*lazyViewer)
 	if !ok {

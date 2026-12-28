@@ -30,13 +30,10 @@ func (s *server) getCommentBlocks(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	_, session, _, _, err := s.directPostOwner(r.Context(), r.PathValue("id"))
+	who, err := s.postGraphReader(r.Context(), who, r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
-	}
-	if session != nil {
-		who = model.Actor{Kind: "session", ID: *session, Proven: true}
 	}
 	s.writeItemBlocks(w, r, refs.ItemComment, who)
 }

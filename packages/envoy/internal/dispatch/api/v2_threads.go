@@ -567,14 +567,10 @@ func (s *server) getMessageV2(w http.ResponseWriter, r *http.Request) {
 	}
 	answer := messageReadV2{messageThreadV2: messageThreadOf(read)}
 	if slices.Contains(v2Query[messageReadV2Query](r).Include, "blocks") {
-		who := s.requestReader(r)
-		_, session, _, _, err := s.directPostOwner(r.Context(), id)
+		who, err := s.postGraphReader(r.Context(), s.requestReader(r), id)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
-		}
-		if session != nil {
-			who = model.Actor{Kind: "session", ID: *session, Proven: true}
 		}
 		blocks, err := s.itemBlocks(r.Context(), s.deps.Store.Pool, who, refs.ItemComment, id)
 		if err != nil {
