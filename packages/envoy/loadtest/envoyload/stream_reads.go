@@ -1,6 +1,7 @@
 package envoyload
 
 import (
+	"iter"
 	"math"
 	"slices"
 	"strings"
@@ -149,10 +150,65 @@ type spanReader struct {
 	span     *consumerSpan
 }
 
+// filterIndex finds the values whose NATS filter takes a subject. Each session consumer has a
+// wildcard filter of its own, so a wildcard is kept under the tokens before its first wildcard
+// token, and a subject is compared only with the filters whose tokens it begins with.
+type filterIndex[T any] struct {
+	literal  map[string][]T
+	wildcard map[string]map[string][]T
+}
+
+func newFilterIndex[T any]() filterIndex[T] {
+	return filterIndex[T]{literal: map[string][]T{}, wildcard: map[string]map[string][]T{}}
+}
+
+func (x filterIndex[T]) add(filter string, value T) {
+	at := 0
+	for token := range strings.SplitSeq(filter, ".") {
+		if token == "*" || token == ">" {
+			under := strings.TrimSuffix(filter[:at], ".")
+			if x.wildcard[under] == nil {
+				x.wildcard[under] = map[string][]T{}
+			}
+			x.wildcard[under][filter] = append(x.wildcard[under][filter], value)
+			return
+		}
+		at += len(token) + 1
+	}
+	x.literal[filter] = append(x.literal[filter], value)
+}
+
+func (x filterIndex[T]) matching(subject string) iter.Seq[T] {
+	return func(yield func(T) bool) {
+		for _, value := range x.literal[subject] {
+			if !yield(value) {
+				return
+			}
+		}
+		for at := 0; at >= 0; {
+			for filter, values := range x.wildcard[subject[:at]] {
+				if !subjectMatches(filter, subject) {
+					continue
+				}
+				for _, value := range values {
+					if !yield(value) {
+						return
+					}
+				}
+			}
+			next := strings.IndexByte(subject[min(at+1, len(subject)):], '.')
+			if next < 0 {
+				return
+			}
+			at += 1 + next
+		}
+	}
+}
+
 func (t *streamReadTracker) summarize(stored, all []StoredMessage) map[string]StreamReads {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	exact, wildcard := map[string][]spanReader{}, map[string][]spanReader{}
+	readers := newFilterIndex[spanReader]()
 	summary := map[string]StreamReads{StreamReadSession: {}, StreamReadListener: {}, StreamReadService: {}, StreamReadStandIn: {}}
 	for _, consumer := range t.consumers {
 		if !consumer.readAt.Before(t.windowFrom) {
@@ -167,30 +223,18 @@ func (t *streamReadTracker) summarize(stored, all []StoredMessage) map[string]St
 				filters = []string{">"}
 			}
 			for _, filter := range filters {
-				index := exact
-				if strings.ContainsAny(filter, "*>") {
-					index = wildcard
-				}
-				index[filter] = append(index[filter], reader)
+				readers.add(filter, reader)
 			}
 		}
 	}
 	each := func(m StoredMessage, read func(*consumerPosition)) {
 		seen := map[*consumerPosition]bool{}
-		take := func(readers []spanReader) {
-			for _, r := range readers {
-				if m.StreamSeq <= r.span.after || m.StreamSeq > r.span.through || m.StoredAt.Before(r.consumer.createdAt) || seen[r.consumer] {
-					continue
-				}
-				seen[r.consumer] = true
-				read(r.consumer)
+		for r := range readers.matching(m.Subject) {
+			if m.StreamSeq <= r.span.after || m.StreamSeq > r.span.through || m.StoredAt.Before(r.consumer.createdAt) || seen[r.consumer] {
+				continue
 			}
-		}
-		take(exact[m.Subject])
-		for filter, readers := range wildcard {
-			if subjectMatches(filter, m.Subject) {
-				take(readers)
-			}
+			seen[r.consumer] = true
+			read(r.consumer)
 		}
 	}
 	type size struct{ messages, bytes, atBase uint64 }
