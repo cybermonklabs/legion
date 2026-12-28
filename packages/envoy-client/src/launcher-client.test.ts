@@ -2696,6 +2696,198 @@ describe("lifetime cleanup", () => {
     const after = getEventListeners(ac.signal, "abort").length;
     expect(after).toBe(before);
   });
+
+  test("resume after busy reattaches abort listener", async () => {
+    env = setup();
+    const ac = new AbortController();
+    const socket = new LauncherSocket(env.socketPath);
+    socket.connect();
+    const busy = Promise.withResolvers<void>();
+    const confirmed = Promise.withResolvers<void>();
+    let abortedCount = 0;
+    const delivery = new TurnDelivery({
+      socket,
+      conversation: "c",
+      messageId: "m-resume",
+      blocks: [{ type: "text", text: "test" }],
+      signal: ac.signal,
+      onConfirmed() { confirmed.resolve(); },
+      onBusy() { busy.resolve(); },
+      onRefused() {},
+      onError() {},
+      onAborted() { abortedCount++; },
+    });
+    void delivery.request();
+    const req1 = await env.received();
+    // After busy, listener is removed
+    env.answerTo(req1.id as string, { state: "busy", turn: "t-busy" });
+    await busy.promise;
+    expect(delivery.state).toBe("busy-waiting");
+    const afterBusy = getEventListeners(ac.signal, "abort").length;
+    expect(afterBusy).toBe(0);
+    // Resume reattaches
+    delivery.resume();
+    const afterResume = getEventListeners(ac.signal, "abort").length;
+    expect(afterResume).toBe(1);
+    // Abort during resumed request fires teardown
+    const req2 = await env.received();
+    ac.abort();
+    await until("delivery aborted", () => abortedCount > 0);
+    expect(abortedCount).toBe(1);
+    expect(getEventListeners(ac.signal, "abort").length).toBe(0);
+    socket.destroy();
+  });
+
+  test("abort in gap before resume fires teardown on resume", async () => {
+    env = setup();
+    const ac = new AbortController();
+    const socket = new LauncherSocket(env.socketPath);
+    socket.connect();
+    const busy = Promise.withResolvers<void>();
+    let abortedCount = 0;
+    const delivery = new TurnDelivery({
+      socket,
+      conversation: "c",
+      messageId: "m-gap",
+      blocks: [{ type: "text", text: "test" }],
+      signal: ac.signal,
+      onConfirmed() {},
+      onBusy() { busy.resolve(); },
+      onRefused() {},
+      onError() {},
+      onAborted() { abortedCount++; },
+    });
+    void delivery.request();
+    const req1 = await env.received();
+    env.answerTo(req1.id as string, { state: "busy", turn: "t-gap" });
+    await busy.promise;
+    expect(delivery.state).toBe("busy-waiting");
+    // Abort in the gap: listener was removed, so teardown doesn't fire yet
+    ac.abort();
+    expect(abortedCount).toBe(0);
+    // Resume detects the aborted signal and fires teardown
+    delivery.resume();
+    expect(abortedCount).toBe(1);
+    expect(getEventListeners(ac.signal, "abort").length).toBe(0);
+    socket.destroy();
+  });
+
+  test("synchronous abort in onConfirmed does not fire onAborted", async () => {
+    env = setup();
+    const ac = new AbortController();
+    const socket = new LauncherSocket(env.socketPath);
+    socket.connect();
+    let confirmedCount = 0;
+    let abortedCount = 0;
+    const done = Promise.withResolvers<void>();
+    const delivery = new TurnDelivery({
+      socket,
+      conversation: "c",
+      messageId: "m-sync",
+      blocks: [{ type: "text", text: "test" }],
+      signal: ac.signal,
+      onConfirmed() {
+        confirmedCount++;
+        ac.abort();
+      },
+      onBusy() {},
+      onRefused() {},
+      onError() {},
+      onAborted() { abortedCount++; },
+    });
+    delivery.request().then(() => done.resolve());
+    const req = await env.received();
+    env.answerTo(req.id as string, { state: "started", turn: "t-sync", proof: "turn" });
+    await done.promise;
+    expect(confirmedCount).toBe(1);
+    expect(abortedCount).toBe(0);
+    expect(delivery.state).toBe("confirmed");
+    expect(getEventListeners(ac.signal, "abort").length).toBe(0);
+    socket.destroy();
+  });
+
+  test("synchronous abort in onBusy does not fire onAborted", async () => {
+    env = setup();
+    const ac = new AbortController();
+    const socket = new LauncherSocket(env.socketPath);
+    socket.connect();
+    let busyCount = 0;
+    let abortedCount = 0;
+    const delivery = new TurnDelivery({
+      socket,
+      conversation: "c",
+      messageId: "m-syncbusy",
+      blocks: [{ type: "text", text: "test" }],
+      signal: ac.signal,
+      onConfirmed() {},
+      onBusy() {
+        busyCount++;
+        ac.abort();
+      },
+      onRefused() {},
+      onError() {},
+      onAborted() { abortedCount++; },
+    });
+    void delivery.request();
+    const req = await env.received();
+    env.answerTo(req.id as string, { state: "busy", turn: "t-syncbusy" });
+    await until("busy callback fired", () => busyCount > 0);
+    expect(busyCount).toBe(1);
+    expect(abortedCount).toBe(0);
+    expect(getEventListeners(ac.signal, "abort").length).toBe(0);
+    socket.destroy();
+  });
+
+  test("pre-aborted client signal: socket destroyed, no listener", () => {
+    const ac = new AbortController();
+    ac.abort();
+    const before = getEventListeners(ac.signal, "abort").length;
+    const c = createLauncherClient({ socketPath: "/tmp/nonexistent.sock", signal: ac.signal });
+    expect(c.socket.destroyed).toBe(true);
+    expect(getEventListeners(ac.signal, "abort").length).toBe(before);
+    c.destroy();
+  });
+
+  test("client signal abort removes its own listener", () => {
+    const ac = new AbortController();
+    const c = createLauncherClient({ socketPath: "/tmp/nonexistent.sock", signal: ac.signal });
+    expect(getEventListeners(ac.signal, "abort").length).toBe(1);
+    ac.abort();
+    expect(c.socket.destroyed).toBe(true);
+    expect(getEventListeners(ac.signal, "abort").length).toBe(0);
+    c.destroy();
+  });
+
+  test("no stale watcher listener after client destroy", async () => {
+    env = setup();
+    const ac = new AbortController();
+    const c = createLauncherClient({ socketPath: env.socketPath, signal: ac.signal });
+    const watcher = c.watchConversation(() => {});
+    await env.received();
+    // Client + watcher = 2 listeners
+    expect(getEventListeners(ac.signal, "abort").length).toBe(2);
+    watcher.stop();
+    // Watcher removed its listener
+    expect(getEventListeners(ac.signal, "abort").length).toBe(1);
+    c.destroy();
+    expect(getEventListeners(ac.signal, "abort").length).toBe(0);
+  });
+
+  test("facade deliver: 50 settled calls leave zero listeners on shared signal", async () => {
+    env = setup();
+    const ac = new AbortController();
+    const c = createLauncherClient({ socketPath: env.socketPath, signal: ac.signal });
+    const clientOnly = getEventListeners(ac.signal, "abort").length;
+    for (let i = 0; i < 50; i++) {
+      const p = c.deliver("c1", `m-${i}`, [{ type: "text", text: "hi" }]);
+      const req = await env.received();
+      env.answerTo(req.id as string, { state: "started", turn: `t-${i}`, proof: "turn" });
+      await p;
+    }
+    expect(getEventListeners(ac.signal, "abort").length).toBe(clientOnly);
+    c.destroy();
+    expect(getEventListeners(ac.signal, "abort").length).toBe(0);
+  });
 });
 
 import {

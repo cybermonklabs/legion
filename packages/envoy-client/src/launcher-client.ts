@@ -364,8 +364,8 @@ export class TurnDelivery {
         this._state = "awaiting-turn";
         continue;
       }
-      this.handleAnswer(answer);
       this.notified = true;
+      this.handleAnswer(answer);
       this.removeAbortListener();
       return;
     }
@@ -451,8 +451,16 @@ export class TurnDelivery {
   resume(): void {
     if (this.aborted) return;
     if (this._state === "stopped" || this._state === "busy-waiting") {
+      if (this.options.signal?.aborted) {
+        this.notified = false;
+        this.teardown();
+        return;
+      }
       this._state = "awaiting-turn";
       this.notified = false;
+      if (this.abortHandler !== undefined && this.options.signal !== undefined) {
+        this.options.signal.addEventListener("abort", this.abortHandler);
+      }
       void this.request();
     }
   }
@@ -735,11 +743,18 @@ export function createLauncherClient(options: LauncherClientOptions): LauncherCl
     onError: options.onError,
     onDisconnected: options.onDisconnected,
   });
-  socket.connect();
   let abortHandler: (() => void) | undefined;
-  if (options.signal !== undefined) {
-    abortHandler = () => socket.destroy();
-    options.signal.addEventListener("abort", abortHandler);
+  if (options.signal?.aborted) {
+    socket.destroy();
+  } else {
+    socket.connect();
+    if (options.signal !== undefined) {
+      abortHandler = () => {
+        options.signal!.removeEventListener("abort", abortHandler!);
+        socket.destroy();
+      };
+      options.signal.addEventListener("abort", abortHandler);
+    }
   }
   return {
     socket,
