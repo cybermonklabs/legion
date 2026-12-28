@@ -645,6 +645,111 @@ func TestMergeStateReadRechecksTheInstallationOnlyAfterARefusal(t *testing.T) {
 	}
 }
 
+// TestMergeStateRefusalsSendOneRequestATryAsMainDoes: main's reader sends one query on each try of a
+// pull request whose query GitHub refuses, with the token it holds, and no other request (main's
+// appMergeStates.MergeStates is one GraphQL call on the cached token). A refusal that this reader
+// answers with an installation lookup or a new token sends that call instead of the next try's
+// query, so the refusals cost no more requests than on main: for a 403 that lasts on a repository
+// whose installation is live, and for a 401 to every token GitHub mints.
+func TestMergeStateRefusalsSendOneRequestATryAsMainDoes(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		status int
+	}{
+		{"a lasting 403 on a live installation", http.StatusForbidden},
+		{"a 401 to every token", http.StatusUnauthorized},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			var mu sync.Mutex
+			faulted := false
+			counted := map[string]int{}
+			minted := 0
+			base := githubtest.Server(t, githubtest.Spec{
+				Handle: func(w http.ResponseWriter, r *http.Request) {
+					mu.Lock()
+					defer mu.Unlock()
+					route := r.Method + " " + r.URL.Path
+					counted[route]++
+					switch route {
+					case "GET /repos/acme/widgets/installation", "GET /app/installations/7":
+						fmt.Fprint(w, `{"id":7,"account":{"login":"acme"},"permissions":{"metadata":"read","pull_requests":"read"}}`)
+					case "POST /app/installations/7/access_tokens":
+						minted++
+						w.WriteHeader(http.StatusCreated)
+						fmt.Fprintf(w, `{"token":"ghs_merge_state_%d","expires_at":%q,"permissions":{"metadata":"read","pull_requests":"read"}}`, minted, time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
+					case "POST /graphql":
+						if faulted {
+							w.WriteHeader(row.status)
+							fmt.Fprint(w, `{"message":"refused"}`)
+							return
+						}
+						counted["answered"]++
+						fmt.Fprint(w, `{"data":{"repository":{"p7":{"number":7,"state":"OPEN","headRefOid":"h1","baseRefName":"main","mergeable":"MERGEABLE"}}}}`)
+					default:
+						githubtest.Unexpected(t, w, r)
+					}
+				},
+			})
+			snapshot := func() map[string]int {
+				mu.Lock()
+				defer mu.Unlock()
+				return maps.Clone(counted)
+			}
+			_, pem := githubtest.Key(t)
+			client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.merge-state", PEM: pem}, base)
+			if err != nil {
+				t.Fatal(err)
+			}
+			p := mergestate.PullRequest{Owner: "acme", Repo: "widgets", Number: "7"}
+			bucket := &mergeStateMemBucket{values: map[string]mergeStateMemValue{}}
+			now := time.Unix(100, 0)
+			clock := func() time.Time { return now }
+			quiet := slog.New(slog.DiscardHandler)
+			listener := &mergestate.Listener{Bucket: bucket, Subscribers: mergeStateOneSubscriber{p}, Publisher: mergeStateNoPublisher{}, Log: quiet, Now: clock}
+			reader := &mergestate.Reader{Bucket: func() (mergestate.Bucket, error) { return bucket, nil }, GitHub: newAppMergeStates(client), Log: quiet, Now: clock}
+			if err := listener.Scan(); err != nil {
+				t.Fatal(err)
+			}
+			reader.Pass(ctx)
+			if warm := snapshot(); warm["answered"] != 1 {
+				t.Fatalf("UNKNOWN: the first pass answered %d queries, want 1 with a warm token", warm["answered"])
+			}
+			synchronize := map[string]any{"action": "synchronize", "repository": map[string]any{"name": "widgets", "owner": map[string]any{"login": "acme"}},
+				"pull_request": map[string]any{"number": float64(7), "state": "open", "base": map[string]any{"ref": "main"}}}
+			if err := listener.Observe(ctx, "pull_request", synchronize); err != nil {
+				t.Fatal(err)
+			}
+			mu.Lock()
+			faulted = true
+			mu.Unlock()
+			before := snapshot()
+			const tries = 20
+			for range tries {
+				if err := listener.Scan(); err != nil {
+					t.Fatal(err)
+				}
+				reader.Pass(ctx)
+				now = now.Add(mergestate.LadderWait)
+			}
+			after := snapshot()
+			requests := 0
+			byRoute := map[string]int{}
+			for route, n := range after {
+				if route != "answered" && n != before[route] {
+					requests += n - before[route]
+					byRoute[route] = n - before[route]
+				}
+			}
+			if requests != tries {
+				t.Fatalf("%d tries of a query answered %d sent %d requests %v; want %d, one a try, as main sends", tries, row.status, requests, byRoute, tries)
+			}
+		})
+	}
+}
+
 // TestMergeStateRefusalAfterALiveLookupFindsALaterSuspensionWithinFewRetries: a 403 whose lookup
 // finds the installation live starts the lookup's quiet window. When the installation is suspended,
 // or the repository removed from it, a moment later, the refusals inside the window look the
