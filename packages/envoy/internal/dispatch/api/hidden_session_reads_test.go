@@ -35,6 +35,8 @@ const (
 	readHiddenRole  = "role-that-only-the-hidden-session-holds"
 	readShownRole   = "role-of-the-shown-session"
 	readNobodysRole = "role-that-nobody-holds"
+	readBRKRole     = "legion-brk-tester"
+	readPRIVRole    = "legion-priv-tester"
 	readHiddenToken = "a-token-of-the-hidden-session"
 )
 
@@ -42,7 +44,7 @@ func newHiddenReadsRig(t *testing.T, intercepts ...func(http.ResponseWriter, *ht
 	t.Helper()
 	listener, _ := newBroadcastListener(t, `[
 		{"session_id":"`+readHidden+`","title":"Hidden","roles":["`+readHiddenRole+`"],"capabilities":["aside","btw","steer"],"last_seen":200},
-		{"session_id":"`+readShown+`","title":"Shown","roles":["`+readShownRole+`"],"capabilities":["aside","btw","steer"],"last_seen":100}
+		{"session_id":"`+readShown+`","title":"Shown","roles":["`+readShownRole+`","`+readBRKRole+`","`+readPRIVRole+`"],"capabilities":["aside","btw","steer"],"last_seen":100}
 	]`, intercepts...)
 	database := storetest.Open(t)
 	database.TextVersionsReachMargin = asOfReachMargin
@@ -570,6 +572,8 @@ func TestOneReadOfKnownSessionsNamesOnlyTheVisibleOne(t *testing.T) {
 	}
 }
 
+// TestARoleOfAHiddenSessionAnswersAsARoleThatNobodyHolds: so does a role whose name gives a hidden project, and a visible
+// agent that holds one is listed without it.
 func TestARoleOfAHiddenSessionAnswersAsARoleThatNobodyHolds(t *testing.T) {
 	t.Parallel()
 	rig, _ := newHiddenReadsRig(t)
@@ -582,12 +586,32 @@ func TestARoleOfAHiddenSessionAnswersAsARoleThatNobodyHolds(t *testing.T) {
 			requireTaken(t, "GET "+path+" as "+login, response, http.StatusOK)
 			return response
 		}
+		listed := func(login string) *httptest.ResponseRecorder {
+			t.Helper()
+			response := dispatchRequest(t, rig.handler, http.MethodGet, "/api/"+version+"/agents", nil, login)
+			requireTaken(t, "list the agents on "+version+" as "+login, response, http.StatusOK)
+			return response
+		}
 		if inside := read(brokerTestPerson, readHiddenRole); !strings.Contains(inside.Body.String(), readHidden) {
 			t.Errorf("a member of the hidden project reads the role on %s as %s, want its session", version, inside.Body)
 		}
+		every := `"roles":["` + readShownRole + `","` + readBRKRole + `","` + readPRIVRole + `"]`
+		for what, inside := range map[string]*httptest.ResponseRecorder{"the role of the hidden project": read(brokerTestPerson, readPRIVRole), "the list": listed(brokerTestPerson)} {
+			if !strings.Contains(inside.Body.String(), every) {
+				t.Errorf("a member of the hidden project reads %s on %s as %s, want %s", what, version, inside.Body, every)
+			}
+		}
 		for _, reader := range followerReaders {
-			if differences := answerDifferences(read(reader.login, readHiddenRole), read(reader.login, readNobodysRole), strings.NewReplacer()); len(differences) > 0 {
-				t.Errorf("%s reads a hidden session's role on %s apart from one that nobody holds: %s", reader.login, version, strings.Join(differences, "; "))
+			for _, role := range []string{readHiddenRole, readPRIVRole} {
+				if differences := answerDifferences(read(reader.login, role), read(reader.login, readNobodysRole), strings.NewReplacer()); len(differences) > 0 {
+					t.Errorf("%s reads the role %s on %s apart from one that nobody holds: %s", reader.login, role, version, strings.Join(differences, "; "))
+				}
+			}
+			visible := `"roles":["` + readShownRole + `","` + readBRKRole + `"]`
+			for what, outside := range map[string]*httptest.ResponseRecorder{"a visible role": read(reader.login, readShownRole), "the list": listed(reader.login)} {
+				if !strings.Contains(outside.Body.String(), visible) {
+					t.Errorf("%s reads %s on %s as %s, want %s", reader.login, what, version, outside.Body, visible)
+				}
 			}
 			if visible := read(reader.login, readShownRole); !strings.Contains(visible.Body.String(), readShown) {
 				t.Errorf("%s reads a visible session's role on %s as %s, want its session", reader.login, version, visible.Body)
