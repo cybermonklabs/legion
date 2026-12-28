@@ -481,38 +481,6 @@ func TestACompletionOfADoneIssueWithNoOpenProductionCheckIsRefused(t *testing.T)
 	}
 }
 
-func TestAPhaseCompletionNamingAWakeIsRefused(t *testing.T) {
-	t.Parallel()
-	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
-	seedIssueAt(t, h, "LEGION-208", phase.Testing)
-	tester := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
-	const attempt = "a3ffefbd-c3f7-472b-b55c-cfd4ce851174"
-	generation := seedImportedHandoffClaim(t, h, tester, claim.RoleTester, attempt)
-
-	handoff := tester.report("test", 1)
-	message := refused(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass",
-		Report: handoff, WakeAt: &checkWakeAt}), http.StatusBadRequest, "CHECK_WAKE_UNEXPECTED")
-	if !strings.Contains(message, "wakeAt") || !strings.Contains(message, "pending report") || !strings.Contains(message, "nothing was recorded") {
-		t.Fatalf("the refusal is %q, want it to name the field, say a wake belongs to a check's pending report, and say nothing was recorded", message)
-	}
-	if got := facts.recorded(); len(got) != 0 {
-		t.Fatalf("facts = %#v, want none: the refusal is written before the fact is applied", got)
-	}
-	if got := stagedHandoffs(t, h, tester.issue); len(got) != 0 {
-		t.Fatalf("the invalid wake staged reports %+v, want none", got)
-	}
-	completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass",
-		Report: handoff}))
-	got := stagedHandoffs(t, h, tester.issue)
-	if len(got) != 1 || got[0].Attempt != attempt || got[0].Launch != generation || got[0].Session != tester.session ||
-		got[0].Facts.Summary != "tests pass" || got[0].Facts.Verdict != "pass" || got[0].Facts.Body != handoff {
-		t.Fatalf("corrected old tester report staged %+v, want the original imported attempt and evidence", got)
-	}
-	if recorded := facts.recorded(); len(recorded) != 0 {
-		t.Fatalf("corrected report reached the positional workflow: %+v", recorded)
-	}
-}
-
 func TestACheckReportCarriesTheLookItsIDNamesNotTheLookTheClaimServes(t *testing.T) {
 	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)

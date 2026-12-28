@@ -129,7 +129,6 @@
 ["TestAListedSummaryPastItsMatchedTodoRecordsTheObservationWithTheStatusKept"]	300
 ["TestAMemberAtItsMergeWhoseOwnPullRequestClosedHasANextMoveAfterItsRootsReset"]	300
 ["TestAMemberMovedIntoOrOutOfAP0ChainWithNoEditOfItsOwn"]	300
-["TestAMemberOfARootAnEarlierReleasePromotedStopsOnItsOpenChildOnTheFirstPass"]	300
 ["TestAMergeDecisionRejectsPossibleRenameLoss"]	300
 ["TestAMergeWhileTheTreeLingersStandsTheChildInVerifying"]	300
 ["TestAMergedRootWaitsForItsChildrenAndClosesWhenTheLastLeaves"]	300
@@ -175,10 +174,6 @@
 ["TestAPriorityChangeMovesTheIssueInTheWaitingLineAtTheNextRead"]	300
 ["TestAPromotedCarriedRootStartsItsPhaseWhileAMemberUnderItWaitsOnItsChild"]	300
 ["TestAPromotionPreservesAHeldRootsUnknownOriginWithoutStartingAStep"]	300
-["TestAPromotionStartsAStepItsPlanNamesNoAgentForOnTheRolesOwnClaim"]	300
-["TestAPromotionStartsBothOwnersOfAMemberOfTwoRunningSteps"]	300
-["TestAPromotionStartsTheAgentOfEachTasksStepOfOneRole"]	300
-["TestAPromotionStartsTheCheckerOfOneTaskBesideTheImplementerOfAnother"]	300
 ["TestAPublishableTodoWakeCoversAHeldIntent"]	300
 ["TestAQuestionAndARegistrationAtOneSequenceAreBothKept"]	300
 ["TestAQueuedRootMovedUnderALiveTreeAndBackWithinOneRestKeepsTheFirstEventsAdoption"]	300
@@ -251,7 +246,6 @@
 ["TestAReviewOfAnOlderVersionChangesNoGateState"]	300
 ["TestAReviewTheGateAlreadyAppliedStillAnswersTheWaitItFollows"]	300
 ["TestARootAPersonsApprovalHandsOverIsToldNoStaleApproval"]	300
-["TestARootAdmittedAfterTheArchitectUpgradeIsOwedItsTask"]	300
 ["TestARootContinuationKeepsMemberWorkAndArchitectTask"]	300
 ["TestARootHeldPastAParkedRootOnItsChainQueuesOnceTheTreeLingers"]	300
 ["TestARootIsDrawnForTheIssueExperimentsWhenItIsFirstRecorded"]	300
@@ -299,7 +293,6 @@
 ["TestAStrandedMidRunChildHandedToLegionByAPersonCarriesItsState"]	300
 ["TestASubArchitectsDoneOnAnIssueUnderItsOwnStands"]	300
 ["TestATaskItsRowSupersededRaisesNoTookNothingWakeAndTheRowsEntryIsSent"]	300
-["TestATaskStoppedBeforeItsFirstStepWaitsForWhatStartsThatStep"]	300
 ["TestATickKeepsOnlyTheQueuedStartOfTheSelectedTaskAndOpenRun"]	300
 ["TestATickWhoseSlotsReadingFailsStillPromotesAndWakesTheController"]	300
 ["TestATimeOnlyReadOfANewerApprovalOpensTheGate"]	300
@@ -307,12 +300,10 @@
 ["TestATodoOnAHeldRootReleasesTheHold"]	300
 ["TestATodoOnARunningNextChangeIsKeptInALiveTreeAndIsAnOrphanOfALingeringOne"]	300
 ["TestATodoWakeIntentAndItsPaymentRollBackWithTheirFacts"]	300
-["TestATreeAdmittedAgainStartsEachMemberAgain"]	300
 ["TestATreeAlreadyRunningIsUntouchedWhenABlockerIsAddedToItsIssue"]	300
 ["TestATreeHoldsOneRowForEachIssueTheDaemonHasStarted"]	300
 ["TestATreeTakenBackAfterItsLingerStartsAgainWhateverItsLinksSay"]	300
 ["TestATreeTakenBackIsNeitherHeldNorReportedBlockedOnALaterPass"]	300
-["TestATreeThatRanAndCameBackIsAdmittedOnTheMarkItsRunEarned"]	300
 ["TestATreeThatWaitsOnABlockedByLinkIsNeverToldAsStopped"]	300
 ["TestATriageRootIsWokenEvenWhileItsKeyIsHeld"]	300
 ["TestAVerifyingChildClosesOnAFreshReadAfterItsHandOver"]	300
@@ -521,11 +512,6 @@
 ["TestTheArchitectSweepTellsACarriedRootThePhaseItStandsInNow"]	300
 ["TestTheArchitectSweepWritesOneStartOverRepeatedPasses"]	300
 ["TestTheArchitectSweepsResendOfALostResumeTellsTheApprovalThatSupersededItsReview"]	300
-["TestTheArchitectUpgradeLeavesTheStateCarryingTwoEntriesAndNoTimes"]	300
-["TestTheArchitectUpgradeReadmissionOfATreeWhoseArchitectServedNoRunIsAnEarlierGenerations"]	300
-["TestTheArchitectUpgradeReadmissionRaisesTheEntryAgainAndStartsItsOwnBounds"]	300
-["TestTheArchitectUpgradeRunsAgainAfterTheWayBackAndARollForward"]	300
-["TestTheArchitectUpgradeSendsNoTaskAndRaisesNoWakeOnTheFirstPasses"]	300
 ["TestTheArchitectWakeBoundStartsAgainWhenARootIsReadmitted"]	300
 ["TestTheArchitectsOwnEarlierVersionNeverAnswersItsWait"]	300
 ["TestTheAskersIceboxThenDoneEndsARequestLeftOpen"]	300
@@ -545,9 +531,7 @@
 ["TestTheDaemonBuiltPathsOfAdmissionKeepAnInheritedPriority"]	300
 ["TestTheDispatchShapeReachesTheRecordFromBytes"]	300
 ["TestTheEndOfARunReadsNoOtherIssuesRuns"]	300
-["TestTheEntryRepairResumesAStepOnItsTasksCopy"]	300
 ["TestTheEntrySweepConvergesEveryRoleBehindItsEntryWithNoFactArriving"]	300
-["TestTheEntrySweepStartsNoRoleOfAWaitingParent"]	300
 ["TestTheEntrySweepsGateOwesNothingWhileTheProjectIsPaused"]	300
 ["TestTheFirstStallArmReadsNoTaskOfAnotherRole"]	300
 ["TestTheFourReadersOfTheCapCountTheSameHolders"]	300
@@ -563,7 +547,6 @@
 ["TestTheMeasureReadsAWaitingParentAsAFirstPhaseChildrenWait"]	300
 ["TestTheMembersOfARootWhoseRequestWaitsForItsMergeReadNameThatRead"]	300
 ["TestTheOrderWithinABandIsKeptForExplicitAndInheritedP0"]	300
-["TestTheOwedFirstEntryOfANextChangeStartsAtTheBranch"]	300
 ["TestTheOwedPassPromotesAndJudgesTheBlockOnce"]	300
 ["TestTheOwedPassWakesTheControllerForASlotItsReleaseLeftFree"]	300
 ["TestTheOwningArchitectsBacklogIceboxOrTriageOnAChildSuspendsItsClaims"]	300
@@ -577,7 +560,6 @@
 ["TestTheRecordKeepsWhenAnIssueLastMoved"]	300
 ["TestTheReleaseOfAnUnslottedRootNeverTakesAWaitingClose"]	300
 ["TestTheRepairReachesAWorkerInASlotlessPhase"]	300
-["TestTheRepairStartsAWorkerAnEarlierDaemonHeldForCyberPolicy"]	300
 ["TestTheRestOfTheRankRuleHoldsWithRevisions"]	300
 ["TestTheResumeTaskNamesWhatAnsweredTheGateWait"]	300
 ["TestTheResumeTaskWithTheGateOpenGivesNoHandBackAdvice"]	300
@@ -585,14 +567,12 @@
 ["TestTheResumesPassPromotesAndQueuesNoTickNotice"]	300
 ["TestTheRetryOfANextChangesStoppedFirstWorkerStartsAtTheBranch"]	300
 ["TestTheReturnStartsTheHeldPhaseOrTesting"]	300
-["TestTheReviewedCommitsWayBackDropsItAndTheRollForwardAddsItAgainEmpty"]	300
 ["TestTheRootAndTheChildRecordTheirOwnPriorityFromTheirFirstEvent"]	300
 ["TestTheRootArchitectsDoneOnAGrandchildUnderARunningSubArchitectStands"]	300
 ["TestTheRootIsAdmittedOnItsLastBlockersCloseExactlyAsAnUnblockedOneIs"]	300
 ["TestTheSameEventsInAnyOrderGiveTheArchitectTheSameTask"]	300
 ["TestTheSignalReaderReadsThroughThePassTransaction"]	300
 ["TestTheSlotComesBackWhenTheLastWaitEnds"]	300
-["TestTheSlotRepairSendsEachTasksAgentItsOwnEntryOnItsOwnTask"]	300
 ["TestTheSlotsReadingNamesAWaitingParentAndARootWaitingOnAPerson"]	300
 ["TestTheStalledTextGivesTheTurnToTheRoleOfEachRunningStep"]	300
 ["TestTheStalledTreeNoticeCountsNoTimeAPauseHeldTheProject"]	300

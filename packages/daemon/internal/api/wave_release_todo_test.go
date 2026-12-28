@@ -67,15 +67,15 @@ func TestWaveReleaseRecordsAndStartsAChildDispatchAlreadyShowsTodo(t *testing.T)
 
 	release()
 	recorded := recordedChild(t, h, child)
-	if recorded == nil || recorded.Tree != root || recorded.Phase != phase.Planning || recorded.Generation != 1 || recorded.LastDispatchSeq != 7 || recorded.Title != "the child" {
-		t.Fatalf("the released todo child's record = %#v, want it recorded in %s's tree at Dispatch's sequence 7 and planning under the open gate", recorded, root)
+	if recorded == nil || recorded.Tree != root || recorded.Phase != phase.Admitted || recorded.Status != "todo" || recorded.Generation != 1 || recorded.LastDispatchSeq != 7 || recorded.Title != "the child" {
+		t.Fatalf("the released todo child's record = %#v, want it recorded in %s's tree at Dispatch's sequence 7, admitted and todo until its task-admission read", recorded, root)
 	}
 	if len(statuses.writes) != 0 {
 		t.Fatalf("Dispatch writes = %#v, want none: the child is already todo", statuses.writes)
 	}
 
 	release()
-	if again := recordedChild(t, h, child); again == nil || again.Generation != 1 || again.Phase != phase.Planning {
+	if again := recordedChild(t, h, child); again == nil || again.Generation != 1 || again.Phase != phase.Admitted {
 		t.Fatalf("the child after the architect's retry = %#v, want its one run unchanged", again)
 	}
 	refused(t, h.request(http.MethodPost, "/legion/v1/children/rerun", map[string]any{"grantId": architect.grant(t), "issue": child}, nil),

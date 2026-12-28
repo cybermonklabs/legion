@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -137,9 +138,23 @@ func TestTaskTesterWithoutPullUsesTheAttestedProducersChecks(t *testing.T) {
 	f.requireStoredDecision(t, receipt.ID, "fail")
 	after := f.workflow(t)
 	next := taskSlotIn(t, after, "work").Attempt
-	if next == work || taskAttemptIn(t, after, next).Previous != work || len(after.FailureRounds) != 1 ||
-		len(after.FailureRounds[0].Failed) != 1 || after.FailureRounds[0].Failed[0] != work {
+	returned := taskAttemptIn(t, after, next)
+	// R25: a failure round waits only for running checks that attest the same attempts. The tester
+	// is the only one, so its failure finishes the round at once (FinishFailureRounds), and the
+	// snapshot, which lists open rounds alone, holds none. The work's next attempt carries the
+	// round's report as its findings, and the tester's own slot is not returned.
+	if next == work || returned.Previous != work || !slices.Equal(returned.Findings, []string{receipt.ID}) ||
+		len(after.FailureRounds) != 0 || taskSlotIn(t, after, "test").Attempt != test {
 		t.Fatalf("the original check did not return exactly the attested attempt %s: %+v", work, after)
+	}
+	var rounds int
+	var failed, members []string
+	var finished bool
+	if err := f.database.Pool.QueryRow(t.Context(), `select count(*) over (), failed::text[], members::text[], finished_at is not null
+		from workflow_task_failure_rounds where issue_key = $1`, f.issue.Key).Scan(&rounds, &failed, &members, &finished); err != nil ||
+		rounds != 1 || !finished || !slices.Equal(failed, []string{work}) || !slices.Equal(members, []string{test}) {
+		t.Fatalf("the issue holds %d failure rounds, the first failing %v with members %v (finished=%t); want one finished round failing exactly %s, with the tester %s: %v",
+			rounds, failed, members, finished, work, test, err)
 	}
 }
 

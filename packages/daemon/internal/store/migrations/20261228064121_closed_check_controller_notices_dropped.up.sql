@@ -1,0 +1,21 @@
+-- 20261228064121_closed_check_controller_notices_dropped.up.sql — no queued controller copy of a fail after a close.
+--
+-- The release before told the project's controller of each fail that Dispatch recorded after Legion closed
+-- an issue on its checks: the close wait's answer to the result queued a `controller_notice` row of kind
+-- `closed-check-failed` (workflow/closed_check_failed.go's tellClosedCheckFailed). This release sends the
+-- controller no copy and no alert of such a fail. A closed root keeps the fail for its next authorized start,
+-- and the fail of a closed child goes only to the architect of the parent that owns its remedy, as a `notice`
+-- row of the same kind that carries the proof of the child's close. A queued controller notice is not
+-- retargeted to an architect: it carries no such proof. This release has no controller class for the kind, so
+-- record.DecodeOutboxPayload refuses such a row and it would never run. So each queued controller notice of
+-- kind `closed-check-failed` is deleted.
+--
+-- There is no down file. This directory keeps none, so the way back is the transaction that ends this
+-- header, its last paragraph (migrations.WayBack). It restores none of the deleted rows: the release before
+-- then tells the controller of no fail queued before the upgrade. It deletes this migration's schema_version
+-- row, so a roll forward runs it again. Each statement runs again with no error.
+--
+-- begin;
+-- delete from schema_version where version = 20261228064121;
+-- commit;
+delete from outbox where kind = 'controller_notice' and payload->>'kind' = 'closed-check-failed';

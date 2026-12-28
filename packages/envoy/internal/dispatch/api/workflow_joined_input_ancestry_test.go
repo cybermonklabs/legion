@@ -1,0 +1,314 @@
+package api
+
+import (
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+)
+
+// joinedInputRig is one issue whose joined task merges inputs that each passed on a pull request of
+// its own, over a real Git origin. The joined reads (JoinedComponentPreserved) compare that origin.
+// The gate's forward-merge worker is absent, so a forward-merge read never answers.
+type joinedInputRig struct {
+	taskSettlementFixture
+	h    *mergewindowtest.Harness
+	work string
+	base string
+	deps Deps
+}
+
+func newJoinedInputRig(t *testing.T) joinedInputRig {
+	t.Helper()
+	f := taskSettlementFixture{taskWorkflowRig: newTaskWorkflowRig(t), team: uuid.NewString()}
+	setDefaultRepository(t, f.handler, legionProjectOf(f.issue.Key), mergewindowtest.Repo)
+	h := mergewindowtest.NewHarness(t, f.database)
+	work := h.Origin.Clone(t)
+	transport := &joinedContentGitTransport{dir: work, env: h.Origin.Environment(), compared: make(map[[2]string]int)}
+	deps := f.served.deps
+	deps.GitHub = h.GitHubClient(githubapp.WithHTTPClient(&http.Client{Transport: transport}))
+	deps.ConflictWorker = nil
+	owner, name, _ := strings.Cut(mergewindowtest.Repo, "/")
+	token, _, err := deps.GitHub.RepositoryContentsToken(t.Context(), owner, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	transport.contentsToken = token
+	return joinedInputRig{taskSettlementFixture: f, h: h, work: work, base: h.Origin.SHA("main"), deps: deps}
+}
+
+func (r joinedInputRig) git(t *testing.T, args ...string) string {
+	t.Helper()
+	return r.h.Origin.Git(t, r.work, args...)
+}
+
+func (r joinedInputRig) commit(t *testing.T, parent, message string, files map[string]string) string {
+	t.Helper()
+	return r.h.Origin.Commit(t, r.work, parent, message, files)
+}
+
+// contains reports whether commit is an ancestor of head in the origin.
+func (r joinedInputRig) contains(t *testing.T, head, commit string) bool {
+	t.Helper()
+	return r.git(t, "merge-base", commit, head) == commit
+}
+
+// open pushes head to branch and opens pull request number from it into main.
+func (r joinedInputRig) open(t *testing.T, number int, branch, head string) {
+	t.Helper()
+	r.git(t, "push", "--quiet", "origin", head+":refs/heads/"+branch)
+	r.h.Open(number, r.issue.Key, head, branch, "main")
+	verifyFixturePullRepository(t, r.database, mergewindowtest.Repo, number)
+}
+
+// run takes task, binds its launch to head on pull request number and reports a pass at head.
+func (r joinedInputRig) run(t *testing.T, task, session, head string, number int, body string) report.Receipt {
+	t.Helper()
+	attempt := r.take(t, task, r.team)
+	worker := r.worker(t, session)
+	binding := uuid.NewString()
+	wantStatus(t, "confirm "+task+" at its exact head", r.call(t, http.MethodPut, "/runs/"+attempt+"/launches/1", r.daemon, map[string]any{
+		"team_run": r.team, "session": session, "agent_key": session, "binding_id": binding,
+		"repository": mergewindowtest.Repo, "pull_request": number, "revision": head,
+		"readiness_revision": r.launchRevision(t, attempt),
+	}), http.StatusOK)
+	return r.reportFor(t, attempt, binding, worker, report.Facts{Summary: "Finished " + task, Verdict: "pass", Commit: head, Body: body})
+}
+
+// writeFact records GitHub's fact about pull request number as the intake does: its state, and its
+// merge commit when merge is not empty. The time is the database's clock, so the fact is newer than
+// every fact before it.
+func (r joinedInputRig) writeFact(t *testing.T, number int, branch, head, state, merge string) {
+	t.Helper()
+	var at time.Time
+	if err := r.database.Pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&at); err != nil {
+		t.Fatal(err)
+	}
+	fact := delivery.PullRequestHead{
+		Repo: mergewindowtest.Repo, Number: number, HeadSHA: head, HeadRef: branch, BaseRef: "main",
+		IssueKey: &r.issue.Key, AttributionSource: "title", AttributionComplete: true, VerifiedHeadRepository: mergewindowtest.Repo,
+		State: state, EventAt: &at, CheckedAt: &at,
+	}
+	if merge != "" {
+		fact.MergeCommitSHA, fact.MergedAt = merge, &at
+	}
+	if err := delivery.UpsertPullRequestHead(t.Context(), r.database.Pool, r.served.deps.Events, fact); err != nil {
+		t.Fatalf("record pull request #%d %s at %s: %v", number, state, head, err)
+	}
+	verifyFixturePullRepository(t, r.database, mergewindowtest.Repo, number)
+}
+
+// mergeCarries returns, sorted, the receipts the issue's merged pull request number carries at head
+// from a post-merge proof: plain carry rows, with no joined scope, whose base is the merge commit.
+func (r joinedInputRig) mergeCarries(t *testing.T, number int, head, merge string) []string {
+	t.Helper()
+	var receipts []string
+	if err := r.database.Pool.QueryRow(t.Context(), `
+		select coalesce(array_agg(receipt_id::text order by receipt_id::text), '{}')
+		from workflow_task_carried_heads
+		where issue_key = $1 and repository = lower($2) and pull_request = $3 and base_ref = 'main'
+		  and head_sha = $4 and base_sha = $5 and joined_scopes is null and not joined_withdrawn`,
+		r.issue.Key, mergewindowtest.Repo, number, head, merge).Scan(&receipts); err != nil {
+		t.Fatalf("read the carry of #%d at %s: %v", number, head, err)
+	}
+	return receipts
+}
+
+// TestAJoinedMergeDeliversOnlyInputsItsHeadContains follows a joined pull request merged outside
+// the gate, so no joined carry exists for its head, through the order the merged-PR close bug of
+// the earlier daemon (closeOtherTaskPullRequests) took: the merge event, then the close of every
+// input's own pull request, then a forward-merge read that never answers. The joined delivery is
+// not credited before a read proves its inputs (R51: unknown evidence is not delivery). The
+// check-state settlement the merge wakes then reads each input's passed commit against the merged
+// head, with no forward-merge read. When the merged head contains every input, the merged pull
+// request carries each input's receipt, the joined task is delivered and verified close succeeds.
+// When the merged head lacks input b, nothing is carried, the joined task stays undelivered and
+// verified close names it.
+func TestAJoinedMergeDeliversOnlyInputsItsHeadContains(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		joinsB bool
+	}{
+		{name: "the merged head contains every input", joinsB: true},
+		{name: "the merged head lacks input b", joinsB: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newJoinedInputRig(t)
+			const joinedPull, aPull, bPull = 70, 71, 72
+			aHead := r.commit(t, r.base, "Contribute a", map[string]string{"a.txt": "a\n"})
+			bHead := r.commit(t, r.base, "Contribute b", map[string]string{"b.txt": "b\n"})
+			var joinedHead string
+			if tc.joinsB {
+				r.git(t, "checkout", "--quiet", "--detach", aHead)
+				r.git(t, "merge", "--quiet", "--no-ff", "-m", "Join a and b", bHead)
+				joinedHead = r.git(t, "rev-parse", "HEAD")
+			} else {
+				joinedHead = r.commit(t, aHead, "Join a alone", map[string]string{"joined.txt": "a alone\n"})
+			}
+			if !r.contains(t, joinedHead, aHead) || r.contains(t, joinedHead, bHead) != tc.joinsB {
+				t.Fatalf("joined head %s: contains a=%t b=%t, want a and b=%t",
+					joinedHead, r.contains(t, joinedHead, aHead), r.contains(t, joinedHead, bHead), tc.joinsB)
+			}
+			r.open(t, aPull, "input-a", aHead)
+			r.open(t, bPull, "input-b", bHead)
+			r.open(t, joinedPull, "joined", joinedHead)
+			r.setPlan(t, map[string]any{"id": "a", "role": "implementer"}, map[string]any{"id": "b", "role": "implementer"},
+				map[string]any{"id": "joined", "role": "joiner", "needs": []string{"a", "b"}, "merges": true})
+			a := r.run(t, "a", "session-a", aHead, aPull, "{}")
+			b := r.run(t, "b", "session-b", bHead, bPull, "{}")
+			joined := r.run(t, "joined", "session-joined", joinedHead, joinedPull, "")
+
+			// The merge event: GitHub merged the joined pull request into main outside the gate.
+			tree := r.git(t, "merge-tree", "--write-tree", r.base, joinedHead)
+			merge := r.git(t, "commit-tree", tree, "-p", r.base, "-p", joinedHead, "-m", "Merge the joined pull request outside the gate")
+			r.writeFact(t, joinedPull, "joined", joinedHead, "merged", merge)
+			// The closure consumer: each input's own pull request closes after the merge.
+			r.writeFact(t, aPull, "input-a", aHead, "closed", "")
+			r.writeFact(t, bPull, "input-b", bHead, "closed", "")
+
+			closer := closeRig{routeTour: r.routeTour, project: legionProjectOf(r.issue.Key), issue: r.issue.Key, daemon: r.daemon}
+			before := r.workflow(t)
+			if got := taskAttemptIn(t, before, joined.Run); got.Delivered || got.Report == nil || got.Report.ID != joined.ID {
+				t.Fatalf("a joined merge that no carry and no post-merge read proves counts as delivered: %+v", got)
+			}
+			if pull := before.Pull(mergewindowtest.Repo, joinedPull); pull == nil || !pull.Protected || pull.Merge != merge || pull.Head != joinedHead {
+				t.Fatalf("the joined pull request is not the protected merge %s of head %s: %+v", merge, joinedHead, pull)
+			}
+			for _, input := range []report.Receipt{a, b} {
+				if got := taskAttemptIn(t, before, input.Run); !got.PassStands || got.Delivered || got.Report == nil || got.Report.ID != input.ID {
+					t.Fatalf("after its pull request closed, input %s must keep its standing pass and get no delivery credit: %+v", input.Run, got)
+				}
+			}
+			if got := r.mergeCarries(t, joinedPull, joinedHead, merge); len(got) != 0 {
+				t.Fatalf("the merge carries %v before any read, want none", got)
+			}
+			wantCloseRefused(t, closer.close(t, closer.daemon, uuid.NewString(), closer.revision(t)), apicode.CloseDeliveryMissing, "joined")
+
+			// The forward-merge read never answers: the settler's gate has no forward-merge worker.
+			marks, _, err := dueMarksOf(t.Context(), r.database.Pool, r.issue.Key)
+			if err != nil || len(marks) == 0 {
+				t.Fatalf("the merge and the closes left no due settlement: marks=%v err=%v", marks, err)
+			}
+			settler := newCheckStatesSettler(r.deps, nil, checkStatesTestSchedule, checkStatesHooks{})
+			for round := 1; ; round++ {
+				more, err := settler.settleRound(t.Context(), r.issue.Key)
+				if err != nil {
+					t.Fatalf("settle round %d after the merge: %v", round, err)
+				}
+				if !more {
+					break
+				}
+				if round == 5 {
+					t.Fatal("the settlement after the merge still owed work after five rounds")
+				}
+			}
+
+			after := r.workflow(t)
+			got := taskAttemptIn(t, after, joined.Run)
+			carried := r.mergeCarries(t, joinedPull, joinedHead, merge)
+			if !tc.joinsB {
+				if got.Delivered || len(carried) != 0 {
+					t.Fatalf("a merged head that lacks input b at %s: delivered=%t carried=%v, want no delivery and no carry", bHead, got.Delivered, carried)
+				}
+				if input := taskAttemptIn(t, after, b.Run); input.Delivered || !input.PassStands {
+					t.Fatalf("input b, absent from the merged head, must stay unsettled: %+v", input)
+				}
+				wantCloseRefused(t, closer.close(t, closer.daemon, uuid.NewString(), closer.revision(t)), apicode.CloseDeliveryMissing, "joined")
+				if state := closer.closeState(t, closer.daemon); state.State != "open" || closer.events(t, "issue.closed") != 0 {
+					t.Fatalf("a joined merge that lacks an input closed the issue: %+v", state)
+				}
+				return
+			}
+			want := []string{a.ID, b.ID}
+			slices.Sort(want)
+			if !slices.Equal(carried, want) {
+				t.Fatalf("the post-merge read carried %v at merge %s, want the input receipts %v", carried, merge, want)
+			}
+			if !got.Delivered || got.Report == nil || got.Report.ID != joined.ID {
+				t.Fatalf("the merged head %s contains every input, yet the joined task is not delivered: %+v", joinedHead, got)
+			}
+			wantClosed(t, closer.close(t, closer.daemon, uuid.NewString(), closer.revision(t)), closeOutcomeClosed)
+		})
+	}
+}
+
+// TestAJoinedReviewDoesNotWaitOnItsInputPullRequestsReadiness reads the successor of a review of a
+// joined input that passed on the input's own pull request. After the review, that pull request
+// takes a forward merge of main, or closes before the joined merge. Once Dispatch reads GitHub
+// readiness for the repository, the input's pull request no longer stands at the reviewed head (or
+// is closed), and it never merges. When the joined pull request holds the review, the review's
+// successor does not wait on the input's pull request. When the joined pull request does not hold
+// the review, the successor still waits.
+func TestAJoinedReviewDoesNotWaitOnItsInputPullRequestsReadiness(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		forward     bool
+		joinedHolds bool
+	}{
+		{name: "a forward merge moved the input pull request", forward: true, joinedHolds: true},
+		{name: "the input pull request closed before the joined merge", joinedHolds: true},
+		{name: "the joined pull request does not hold the review", joinedHolds: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newJoinedInputRig(t)
+			const joinedPull, aPull = 70, 71
+			aHead := r.commit(t, r.base, "Contribute a", map[string]string{"a.txt": "a\n"})
+			r.open(t, aPull, "input-a", aHead)
+			r.setPlan(t, map[string]any{"id": "a", "role": "implementer"},
+				map[string]any{"id": "a-review", "role": "reviewer", "attests": []string{"a"}},
+				map[string]any{"id": "joined", "role": "joiner", "needs": []string{"a"}, "merges": true},
+				map[string]any{"id": "accept", "role": "acceptance", "needs": []string{"a-review"}})
+			r.run(t, "a", "session-a", aHead, aPull, "{}")
+			review := r.run(t, "a-review", "session-a-review", aHead, aPull, "{}")
+			if tc.forward {
+				advanced := r.commit(t, r.base, "Advance main", map[string]string{"main.txt": "main\n"})
+				r.git(t, "checkout", "--quiet", "--detach", aHead)
+				r.git(t, "merge", "--quiet", "--no-ff", "-m", "Merge main into a", advanced)
+				moved := r.git(t, "rev-parse", "HEAD")
+				if moved == aHead || !r.contains(t, moved, aHead) || !r.contains(t, moved, advanced) {
+					t.Fatalf("forward merge %s must contain the reviewed head %s and main %s", moved, aHead, advanced)
+				}
+				r.git(t, "push", "--quiet", "origin", moved+":refs/heads/input-a")
+				r.h.Push(aPull, moved)
+				verifyFixturePullRepository(t, r.database, mergewindowtest.Repo, aPull)
+			} else {
+				r.writeFact(t, aPull, "input-a", aHead, "closed", "")
+			}
+			joinedHead := aHead
+			if !tc.joinedHolds {
+				joinedHead = r.commit(t, aHead, "Join a", map[string]string{"joined.txt": "joined\n"})
+			}
+			r.open(t, joinedPull, "joined", joinedHead)
+			r.run(t, "joined", "session-joined", joinedHead, joinedPull, "")
+
+			acceptanceReady := func(stage string, want bool) {
+				t.Helper()
+				w := r.workflow(t)
+				if got := taskAttemptIn(t, w, review.Run); !got.PassStands || got.Report == nil || got.Report.ID != review.ID || got.Report.Commit != aHead {
+					t.Fatalf("%s: the input review's pass at %s does not stand: %+v", stage, aHead, got)
+				}
+				input := w.Pull(mergewindowtest.Repo, aPull)
+				if input == nil || tc.forward && (input.State != "open" || input.Head == aHead) || !tc.forward && input.State != "closed" {
+					t.Fatalf("%s: the input pull request is %+v, want it moved by the forward merge (%t) or closed", stage, input, tc.forward)
+				}
+				if got := taskSlotIn(t, w, "accept"); got.Ready != want {
+					t.Fatalf("%s: the review's successor is ready=%t, want %t: %+v", stage, got.Ready, want, got)
+				}
+			}
+			acceptanceReady("before Dispatch reads GitHub readiness for the repository", true)
+			if err := delivery.ConfigureTaskReadinessRepositories(t.Context(), r.database.Pool, []string{mergewindowtest.Repo}); err != nil {
+				t.Fatal(err)
+			}
+			acceptanceReady("with GitHub readiness read for the repository", tc.joinedHolds)
+		})
+	}
+}

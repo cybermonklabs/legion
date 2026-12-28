@@ -169,7 +169,7 @@ func TestWaveReleaseListsBlockersAndTheFreeChildStartsAfterItsRankRead(t *testin
 	if !reflect.DeepEqual(response, want) {
 		t.Fatalf("release answered %#v, want %#v", response, want)
 	}
-	for key, wantPhase := range map[string]phase.Phase{held: phase.Admitted, free: phase.Planning, waiting: phase.Admitted} {
+	for key, wantPhase := range map[string]phase.Phase{held: phase.Admitted, free: phase.Admitted, waiting: phase.Admitted} {
 		if recorded := recordedChild(t, h, key); recorded == nil || recorded.Phase != wantPhase {
 			t.Fatalf("the record of %s = %#v, want it at %s", key, recorded, wantPhase)
 		}
@@ -243,8 +243,8 @@ func TestWaveReleaseRecordsABacklogChildFromItsOwnWrite(t *testing.T) {
 	if wantWrites := []statusWrite{{blocked, "todo", 7}, {free, "todo", 7}}; !reflect.DeepEqual(statuses.writes, wantWrites) {
 		t.Fatalf("Dispatch writes = %#v, want %#v", statuses.writes, wantWrites)
 	}
-	wantPhase := map[string]phase.Phase{blocked: phase.Admitted, free: phase.Planning}
-	wantStatus := map[string]string{blocked: "todo", free: "in_progress"}
+	wantPhase := map[string]phase.Phase{blocked: phase.Admitted, free: phase.Admitted}
+	wantStatus := map[string]string{blocked: "todo", free: "todo"}
 	before := map[string]record.Issue{}
 	rowsBefore := map[string]map[string]int{}
 	for _, key := range []string{blocked, free} {
@@ -255,8 +255,8 @@ func TestWaveReleaseRecordsABacklogChildFromItsOwnWrite(t *testing.T) {
 		}
 		before[key], rowsBefore[key] = *recorded, outboxRows(t, h, key)
 	}
-	if rowsBefore[free][string(record.OutboxKindSupervise)] == 0 {
-		t.Fatalf("outbox of %s = %v, want its planner's start queued by the rank read", free, rowsBefore[free])
+	if rowsBefore[free][string(record.OutboxKindSupervise)] != 0 {
+		t.Fatalf("outbox of %s = %v, want no supervise row: a todo child that is not handed over waits for its task-admission read", free, rowsBefore[free])
 	}
 
 	for _, key := range []string{blocked, free} {
@@ -283,7 +283,7 @@ func TestWaveReleaseReentersAParkedChildFromItsOwnWrite(t *testing.T) {
 	}{
 		{name: "waiting on an unfinished issue", waits: []string{"LEGION-300"}, phase: phase.Admitted, status: "todo",
 			held: []HeldChild{{Issue: "LEGION-210", BlockedBy: []string{"LEGION-300"}}}},
-		{name: "waiting on nothing", phase: phase.Planning, status: "in_progress", held: []HeldChild{}},
+		{name: "waiting on nothing", phase: phase.Admitted, status: "todo", held: []HeldChild{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, statuses := releaseHarness(t, true)
@@ -361,8 +361,8 @@ func TestWaveReleaseRecordsAChildWhoseDispatchDetailReadFails(t *testing.T) {
 		t.Fatalf("release answered %#v, want %#v", response, want)
 	}
 	for key, seq := range map[string]int64{alreadyTodo: 7, unreleased: 8} {
-		if recorded := recordedChild(t, h, key); recorded == nil || recorded.Tree != releaseRoot || recorded.Phase != phase.Planning || recorded.LastDispatchSeq != seq {
-			t.Fatalf("the record of %s = %#v, want it in %s's tree, planning, at sequence %d", key, recorded, releaseRoot, seq)
+		if recorded := recordedChild(t, h, key); recorded == nil || recorded.Tree != releaseRoot || recorded.Phase != phase.Admitted || recorded.Status != "todo" || recorded.LastDispatchSeq != seq {
+			t.Fatalf("the record of %s = %#v, want it in %s's tree, admitted and todo until its task-admission read, at sequence %d", key, recorded, releaseRoot, seq)
 		}
 	}
 	if wantWrites := []statusWrite{{unreleased, "todo", 7}}; !reflect.DeepEqual(statuses.writes, wantWrites) {
@@ -442,8 +442,8 @@ func TestWaveReleaseWritesAndRecordsTheWaveBeforeAStuckTodoChildAnswers(t *testi
 	if wantWrites := []statusWrite{{free, "todo", 7}}; !reflect.DeepEqual(statuses.writes, wantWrites) {
 		t.Fatalf("Dispatch writes = %#v, want %s released whatever %s answered", statuses.writes, free, stuck)
 	}
-	if recorded := recordedChild(t, h, free); recorded == nil || recorded.Tree != releaseRoot || recorded.Phase != phase.Planning || recorded.LastDispatchSeq != 8 {
-		t.Fatalf("the record of %s = %#v, want it recorded from its own write, planning, at sequence 8", free, recorded)
+	if recorded := recordedChild(t, h, free); recorded == nil || recorded.Tree != releaseRoot || recorded.Phase != phase.Admitted || recorded.Status != "todo" || recorded.LastDispatchSeq != 8 {
+		t.Fatalf("the record of %s = %#v, want it recorded from its own write, admitted and todo until its task-admission read, at sequence 8", free, recorded)
 	}
 	if recorded := recordedChild(t, h, stuck); recorded != nil {
 		t.Fatalf("the record of %s = %#v, want none while its parent is unrecorded", stuck, recorded)
@@ -497,7 +497,7 @@ func TestWaveReleaseRecordsWrittenDescendantsOfATodoChildOfTheWave(t *testing.T)
 			t.Fatalf("the record of %s = %#v, want it in %s's tree at sequence %d", key, recorded, releaseRoot, seq)
 		}
 	}
-	assertWaveStartsChildrenFirst(t, h, bottom, middle, top)
+	assertWaveAdmitsChildren(t, h, bottom, middle, top)
 }
 
 func labelledChild(key, parent, status string) dispatch.Issue {
@@ -525,7 +525,7 @@ func TestWaveReleaseRecordsALabelledChildUnderAnUnrecordedTodoChildInItsTree(t *
 			t.Fatalf("the record of %s = %#v, want it in %s's tree", key, recorded, releaseRoot)
 		}
 	}
-	assertWaveStartsChildrenFirst(t, h, labelled, parent)
+	assertWaveAdmitsChildren(t, h, labelled, parent)
 }
 
 func TestWaveReleaseRecordsATodoChildUnderAWrittenChildOfTheWaveInItsTree(t *testing.T) {
@@ -550,17 +550,44 @@ func TestWaveReleaseRecordsATodoChildUnderAWrittenChildOfTheWaveInItsTree(t *tes
 			t.Fatalf("the record of %s = %#v, want it in %s's tree", key, recorded, releaseRoot)
 		}
 	}
-	assertWaveStartsChildrenFirst(t, h, bottom, middle, top)
+	assertWaveAdmitsChildren(t, h, bottom, middle, top)
 }
 
-func assertWaveStartsChildrenFirst(t *testing.T, h *harness, leafToTop ...string) {
+// assertReleasedChildAdmitted reads what admission does for a released child: one handed over to Legion takes a slot
+// at admitted and in_progress, with its own architect and the admitted child-status notice queued; one that is not
+// handed over stays admitted and todo with no slot and no supervise row until its task-admission read. Neither starts a
+// positional phase: the native task launch starts its first work.
+func assertReleasedChildAdmitted(t *testing.T, h *harness, key string) *record.Issue {
+	t.Helper()
+	got := recordedChild(t, h, key)
+	if got == nil || got.Tree != releaseRoot || got.Phase != phase.Admitted {
+		t.Fatalf("released child %s = %#v, want it admitted in %s's tree", key, got, releaseRoot)
+	}
+	var slots, architects, admitted int
+	if err := h.store.Pool().QueryRow(context.Background(), `select
+		(select count(*) from slots where issue = $1),
+		(select count(*) from outbox where issue = $1 and kind = 'supervise' and payload->>'op' = 'start' and payload->>'role' = 'architect' and payload->>'tree' = $2),
+		(select count(*) from outbox where issue = $1 and kind = 'notice' and payload->>'kind' = 'child-status' and payload->>'reason' like $3)`,
+		key, releaseRoot, key+" was admitted under "+releaseRoot+": %").Scan(&slots, &architects, &admitted); err != nil {
+		t.Fatalf("read the admission of %s: %v", key, err)
+	}
+	if got.HandedOver {
+		if got.Status != "in_progress" || slots != 1 || architects != 1 || admitted != 1 {
+			t.Fatalf("handed-over child %s = %#v with %d slots, %d architect starts and %d admitted notices, want in_progress with one of each",
+				key, got, slots, architects, admitted)
+		}
+	} else if rows := outboxRows(t, h, key)[string(record.OutboxKindSupervise)]; got.Status != "todo" || slots != 0 || rows != 0 {
+		t.Fatalf("child %s, not handed over, = %#v with %d slots and %d supervise rows, want todo with neither until its task-admission read",
+			key, got, slots, rows)
+	}
+	return got
+}
+
+func assertWaveAdmitsChildren(t *testing.T, h *harness, leafToTop ...string) {
 	t.Helper()
 	ctx := context.Background()
 	for idx, key := range leafToTop {
-		started := recordedChild(t, h, key)
-		if started == nil || started.Phase != phase.Planning {
-			t.Fatalf("released child %s = %#v, want planning once its children are closed and the line is ranked", key, started)
-		}
+		started := assertReleasedChildAdmitted(t, h, key)
 		if idx == len(leafToTop)-1 {
 			break
 		}

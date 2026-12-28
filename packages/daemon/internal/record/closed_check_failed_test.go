@@ -13,8 +13,14 @@ func TestAClosedChildsCheckFailureReachesOnlyTheArchitectThatOwnsItsRemedy(t *te
 	if !validNoticeKind(ClosedCheckFailedNotice) {
 		t.Fatalf("the %s kind is not on the architect's list, so the parent architect that owns a closed child's remedy is never told of its fail", ClosedCheckFailedNotice)
 	}
+	if class, classed := ControllerNoticeClass(ClosedCheckFailedNotice); classed {
+		t.Fatalf("the %s kind is classed %q for the controller, so the controller would be sent a copy of a fail after a close", ClosedCheckFailedNotice, class)
+	}
 	at := time.Date(2026, 11, 25, 9, 0, 0, 0, time.UTC)
 	notice := Notice{Kind: ClosedCheckFailedNotice, Role: claim.RoleArchitect, Reason: "Dispatch recorded failure result-9 at commit c0de."}
+	if _, err := NewOutboxRow("ACME-1", ControllerNotice{Kind: ClosedCheckFailedNotice, Reason: notice.Reason}, at); err == nil {
+		t.Fatal("a controller notice of a fail after a close is taken, and the controller's automatic feeds are only creation, close and priority change")
+	}
 	proof := ClosedChildNoticeProof{Parent: "ACME-1", ParentTask: "default", Tree: "ACME-1", Generation: 2,
 		CloseEvent: 40, CloseSeq: 7, ResultEvent: 41, ResultSeq: 8, ResultID: "result-9"}
 	written := ClosedChildCheckNotice{Notice: notice, Proof: proof}

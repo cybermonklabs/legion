@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -933,6 +934,63 @@ func (w *TaskWorkflow) inputStillStands(input *TaskAttempt) bool {
 		fix.Decision == report.TaskPass && input.Report.Commit != "" && input.Report.Commit == fix.Report.Commit
 }
 
+// holdJoinedDeliveries keeps a joined delivery undelivered until its merged pull request holds the
+// report of each joined input: the gate's joined carry before the merge, or the post-merge proof
+// (UnheldJoinedInputs), shows that the merged head contains that input's passed commit. A joined
+// delivery delivers its inputs' work too, and unknown evidence is not delivery (R51). Each set of
+// inputs is read before any delivery changes, so the order of the attempts changes nothing.
+func (w *TaskWorkflow) holdJoinedDeliveries() {
+	joined := make(map[*TaskAttempt]map[string]*TaskAttempt)
+	for i := range w.Attempts {
+		if a := &w.Attempts[i]; a.Delivered {
+			joined[a] = w.MergeContributors(a)
+		}
+	}
+	for a, contributors := range joined {
+		pull := w.ReportedPull(a)
+		for _, input := range contributors {
+			if input != a && !w.pullHoldsReport(pull, input.Report) {
+				a.Delivered = false
+				break
+			}
+		}
+	}
+}
+
+// JoinedInputProof is one joined input whose passed commit a post-merge read must find inside the
+// merged head: its receipt, that commit, and the review base its launch read the commit from.
+type JoinedInputProof struct {
+	Receipt, Commit, Base string
+}
+
+// UnheldJoinedInputs returns, sorted by receipt, the joined inputs of source that its protected
+// merged pull request does not hold yet. A post-merge read of each against the merged head lets the
+// pull request hold them (R51: a verified merge can deliver another task's work). It returns nil
+// when no post-merge proof applies: pull is not source's protected merge at the head source
+// reported, source is delivered already, or the gate's joined carry owns that head
+// (HasJoinedApproval, also when the gate withdrew it). It also returns nil when an input has no
+// standing pass, or no launch review base to read from: that input stays unknown, so the delivery
+// stays held.
+func (w *TaskWorkflow) UnheldJoinedInputs(source *TaskAttempt, pull *TaskPull) []JoinedInputProof {
+	if source == nil || source.Delivered || source.Report == nil || pull == nil || !pull.Protected ||
+		w.DeliveryMerge(pull) == "" || pull.Head != source.Report.Commit || w.HasJoinedApproval(pull, source.Report.ID) {
+		return nil
+	}
+	var proofs []JoinedInputProof
+	for _, input := range w.MergeContributors(source) {
+		if input == source || w.pullHoldsReport(pull, input.Report) {
+			continue
+		}
+		launch := reportLaunch(input, pull.Repository)
+		if !input.PassStands || launch == nil || !commitid.Valid(launch.ReviewBase) || !commitid.Valid(input.Report.Commit) {
+			return nil
+		}
+		proofs = append(proofs, JoinedInputProof{Receipt: input.Report.ID, Commit: input.Report.Commit, Base: launch.ReviewBase})
+	}
+	slices.SortFunc(proofs, func(a, b JoinedInputProof) int { return strings.Compare(a.Receipt, b.Receipt) })
+	return proofs
+}
+
 func (w *TaskWorkflow) deriveAttempts() {
 	for i := range w.Attempts {
 		a := &w.Attempts[i]
@@ -943,6 +1001,7 @@ func (w *TaskWorkflow) deriveAttempts() {
 		a.Delivered = !generated && PlanTask(a.Definition).ProducesWork() && pull != nil && w.DeliveryMerge(pull) != "" &&
 			w.pullHoldsReport(pull, a.Report) && !w.JoinedDeliveryOwed(pull, a.Report)
 	}
+	w.holdJoinedDeliveries()
 	for i := range w.Attempts {
 		a := &w.Attempts[i]
 		latest := a.LatestLaunch()

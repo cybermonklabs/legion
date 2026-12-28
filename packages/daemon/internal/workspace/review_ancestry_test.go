@@ -666,7 +666,16 @@ func reviewFixtureCommitTree(f *reviewFixture, tree, message string, parents ...
 
 func TestReviewDiffRejectsCorruptionOnAMergedSideBranch(t *testing.T) {
 	t.Parallel()
-	f := newReviewFixture(t)
+	for _, format := range []reviewFormat{reviewSHA1, reviewSHA256} {
+		t.Run(format.name, func(t *testing.T) {
+			checkReviewDiffRejectsCorruptionOnAMergedSideBranch(t, format)
+		})
+	}
+}
+
+func checkReviewDiffRejectsCorruptionOnAMergedSideBranch(t *testing.T, format reviewFormat) {
+	t.Helper()
+	f := newFormatReviewFixture(t, format.name)
 	root := f.at(1).commit("root", map[string]string{"notes.txt": "root\n"})
 	tree := f.fixture.Run(f.ws.Clone, f.git, "rev-parse", root+"^{tree}")
 	olderSide := reviewFixtureCommitTree(f.at(2), tree, "older side commit", root)
@@ -688,6 +697,11 @@ func TestReviewDiffRejectsCorruptionOnAMergedSideBranch(t *testing.T) {
 		t.Fatalf("verified diff on intact history: %+v, %v", got, err)
 	}
 
+	originDir := filepath.Join(f.root, "range-origin.git")
+	f.fixture.Run(f.ws.Clone, f.git, "branch", "review", head)
+	f.fixture.Run(f.root, f.git, "clone", "--bare", "--no-local", f.ws.Clone, originDir)
+	original := f.fixture.Run(originDir, f.git, "cat-file", "commit", olderSide)
+
 	other := reviewFixtureCommitTree(f.at(2), tree, "different side commit", root)
 	body, err := os.ReadFile(f.loose(other))
 	if err != nil {
@@ -702,6 +716,27 @@ func TestReviewDiffRejectsCorruptionOnAMergedSideBranch(t *testing.T) {
 	}
 	if _, err := diff(); !errors.Is(err, errIncompleteReviewWalk) || !strings.Contains(err.Error(), olderSide) {
 		t.Errorf("diff with missing merged commit returned %v, want incomplete ancestry naming %s", err, olderSide)
+	}
+	if _, err := f.fixture.Try(f.ws.Clone, f.git, "cat-file", "-e", olderSide); err == nil {
+		t.Fatalf("review checkout still has the merged commit %s before recovery", olderSide)
+	}
+
+	ctx := t.Context()
+	run := NewRunnerIn(procgroup.NoReaper, f.fixture.Env, CommandTimeout, map[string]string{"git": f.git})
+	store, err := openReviewObjectStore(ctx, run, f.ws.Dir, format)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.close()
+	origin := ReviewOrigin{URL: originDir, credential: func() (remote, error) { return remote{}, nil }}
+	if got, err := store.pullDiff(ctx, base, head, "", origin); err != nil || got.From != base {
+		t.Fatalf("diff after fetching missing merged commit %s: %+v, %v; want base %s", olderSide, got, err, base)
+	}
+	if repaired := f.fixture.Run(f.ws.Clone, f.git, "cat-file", "commit", olderSide); repaired != original {
+		t.Fatalf("repaired merged commit %s differs from the exact origin object", olderSide)
+	}
+	if reversed, err := ReadReviewPullDiff(ctx, procgroup.NoReaper, f.git, f.ws.Dir, head, base, ""); err != nil || reversed.From != base {
+		t.Fatalf("reversed diff after repair: %+v, %v; want the same verified base %s", reversed, err, base)
 	}
 }
 

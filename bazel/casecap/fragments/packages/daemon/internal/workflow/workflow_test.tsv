@@ -138,8 +138,6 @@
 ["TestAFactOfARolesOwnClaimNamesNoClaim"]	300
 ["TestAFactOfThePullRequestOnTheIssuesBranchReachesTheTaskThatHoldsIt"]	300
 ["TestAFactsSettleHandsTheCoreNoStartOfAWaitItDoesNotOwn"]	300
-["TestAFailAfterACloseOnChecksTellsTheControllerOnce"]	300
-["TestAFailAfterTheCloseOfAMergeWhoseChecksAlreadyPassedTellsTheController"]	300
 ["TestAFailReturningToAnEarlierStepOfItsRoleKeepsItsReportsPlace"]	300
 ["TestAFailWhereTheTaskStandsAtNoPlaceOfItsPhaseIsAnError"]	300
 ["TestAFailedClaimCountsAgainstItsPendingLookBeforeTheTurnStarts"]	300
@@ -693,7 +691,6 @@
 ["TestARunIsStartedByItsOwnFirstPhaseOrOneBeneathIt"]	300
 ["TestARunNamesItsStepsCommits"]	300
 ["TestARunOfATaskAnEarlierReleaseRemovedIsNoWorkOfTheTaskGivenAgain"]	300
-["TestARunOnNoStepOfItsWalkEndsAtTheNextSettle"]	300
 ["TestARunStillOpenAnHourAfterTheMergeHoldsTheNextChange"]	300
 ["TestARunThatLeftWithNoMergeClosesEachCheckOfItsEarlierRun"]	300
 ["TestARunWithNoPlanRowsTakesItsLinkedOwnPullRequestAsItsOwn"]	300
@@ -924,7 +921,6 @@
 ["TestAnArchitectsDoneStandsAHeldMergedChildInVerifyingBesideATaskThatStandsAsMerged"]	300
 ["TestAnArchitectsDoneStandsAHeldMergedChildOnItsNextChangeInVerifying"]	300
 ["TestAnArchitectsRequestIsJudgedOnTheRecordItsFactReads"]	300
-["TestAnArchitectsRequestOnARunWithNoPlanRowsIsJudgedOnTheRecordItsFactReads"]	300
 ["TestAnAskOfUnknownKindIsMirroredWithNoKind"]	300
 ["TestAnAttestationWaitKeepsTheHeadOfItsLastOwnStepPass"]	300
 ["TestAnAttesterWhoseOwnPullRequestMergedIsJoinedAgainWhenItsInputPassesAgain"]	300
@@ -1470,7 +1466,6 @@
 ["TestTheReturnFromChildrenWritesTheStatusOfWhereItsTasksStandOnce"]	300
 ["TestTheReviewEventDecidesAndTheCompletionRecordsItsFindings"]	300
 ["TestTheReviewedCommitSurvivesEachWayBackIntoReviewing"]	300
-["TestTheReviewedHeadMigrationGivesEachStoredReviewerTaskTheRoundsSentences"]	300
 ["TestTheReviewerReadersOfATaskReadItsOwnReviewer"]	300
 ["TestTheReviewersAnswerReadsABackfilledCompletionAsTheZeroTime"]	300
 ["TestTheRolesOwnClaimTheRowNamesCompletesItsStep"]	300

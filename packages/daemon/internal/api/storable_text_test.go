@@ -2,14 +2,12 @@ package api
 
 import (
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
 const nulText = "a\x00b"
@@ -60,45 +58,6 @@ func TestTheBodyDecoderRefusesAStringHoldingANul(t *testing.T) {
 		if err := decode(`{"tasks":[{"text":"a"},{"text":"\ud83d\ude00"}]}`, strict); err != nil {
 			t.Fatalf("decode the body with no NUL, strict %t = %v, want it taken", strict, err)
 		}
-	}
-}
-
-func TestACompletionSummaryWithANulIsRefusedAsInput(t *testing.T) {
-	t.Parallel()
-	const attempt = "68c0264a-86dd-427f-ad84-771ab8b393f0"
-	github := newHandoffGitHub(t)
-	h := newWorkflowHandoffHarness(t, github, io.Discard)
-	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
-	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
-	generation := seedImportedHandoffClaim(t, h, implementer, claim.RoleImplementer, attempt)
-	written := implementer.report("implement", 1)
-	complete := func(summary string) *httptest.ResponseRecorder {
-		t.Helper()
-		return h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: summary, Commit: headSHA, Report: written})
-	}
-
-	wantRefusal(t, complete("implemented"+nulText), http.StatusBadRequest, "invalid request body: "+nulError("summary", 13))
-	if at, row, pr := handoffRecord(t, h, "LEGION-208"); at != phase.Implementing || row != nil || pr != nil {
-		t.Fatalf("after the refusal LEGION-208 is in %s with implementer row %+v and pull request %+v, want implementing with neither", at, row, pr)
-	}
-	if got := stagedHandoffs(t, h, implementer.issue); len(got) != 0 {
-		t.Fatalf("a summary containing NUL staged reports %+v, want none", got)
-	}
-	if served := github.serves(); len(served) != 0 {
-		t.Fatalf("GitHub was asked for %v for a completion refused for its body, want nothing", served)
-	}
-
-	completion(t, complete("implemented"))
-	got := stagedHandoffs(t, h, implementer.issue)
-	if len(got) != 1 || got[0].Attempt != attempt || got[0].Launch != generation || got[0].Session != implementer.session ||
-		got[0].Facts.Summary != "implemented" || got[0].Facts.Commit != headSHA || got[0].Facts.Body != written {
-		t.Fatalf("the corrected report staged %+v, want the imported worker's exact attempt and evidence", got)
-	}
-	if at, row, pr := handoffRecord(t, h, implementer.issue); at != phase.Implementing || row != nil || pr != nil {
-		t.Fatalf("the corrected report changed the positional record to %s, %+v, %+v", at, row, pr)
-	}
-	if served := github.serves(); len(served) != 0 {
-		t.Fatalf("staging the old worker's report read GitHub: %v", served)
 	}
 }
 

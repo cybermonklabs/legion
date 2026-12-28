@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -297,6 +298,11 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		if supervise.ClaimOver(&c) || outsideTask && c.State == supervise.StateFailed {
 			return nil
 		}
+		if found && c.StopHolds() {
+			// A person or the controller stopped this worker on this attempt: the roster pass relaunches it no
+			// more until an asked retry, a reopen or a new task lifts the stop (spec R36).
+			return nil
+		}
 		if p := c.Pending; p != nil && p.TaskLaunch != nil && (!found || *p.TaskLaunch != launch.TaskLaunch || launch.EndedAt != nil) {
 			if p.TaskLaunch.Issue != snapshot.Issue {
 				return nil
@@ -307,8 +313,16 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			if !ended && (!reported || c.State == supervise.StateWorking) {
 				return nil
 			}
-			if err := m.DropTaskDelivery(ctx, *p.TaskLaunch); err != nil {
+			// A reported task's drop waits for its turn's result, as settleTaskDelivery's does.
+			drop := m.DropTaskDelivery
+			if !ended {
+				drop = m.DropSettledTaskDelivery
+			}
+			if err := drop(ctx, *p.TaskLaunch); err != nil {
 				return err
+			}
+			if held := m.View().Claim.Pending; held != nil && held.TaskLaunch != nil && *held.TaskLaunch == *p.TaskLaunch {
+				return nil
 			}
 		}
 	}
@@ -389,6 +403,8 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	}
 	c := m.View().Claim
 	reviewTask := taskUsesReviewRange(attempt.Definition)
+	_, podRuntime := sup.deps.Runtime.(runtime.TaskPodPlacement)
+	productionInPod := podRuntime && attempt.Definition.Type == "production"
 	adoptQueued := c.Pending != nil && c.Pending.TaskLaunch == nil && c.Pending.ID == queued.ID &&
 		string(c.Token) == queued.Claim && c.Issue == issue &&
 		int64(c.Pending.Generation) == queued.Generation && cmp.Or(c.Pending.Entry, c.Pending.PhaseAssignmentEntry) ==
@@ -399,7 +415,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	var recoverNotice func(supervise.Claim) bool
 	if c.Pending != nil && !adoptQueued {
 		if c.Pending.TaskLaunch != nil && *c.Pending.TaskLaunch == launch.TaskLaunch {
-			if !reviewTask || launch.ProcessGeneration != 0 || (c.Locator != nil && c.ProcessEndedAt().IsZero()) {
+			if !(reviewTask || productionInPod) || launch.ProcessGeneration != 0 || (c.Locator != nil && c.ProcessEndedAt().IsZero()) {
 				return m.Handle(ctx, supervise.ProjectReleaseCleared{Claim: c.Token})
 			}
 		} else {
@@ -596,7 +612,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			return w.bootStore.BindTaskProcessAt(ctx, launch, loc)
 		}
 		prepare = nil
-	} else if _, podRuntime := sup.deps.Runtime.(runtime.TaskPodPlacement); podRuntime && reviewTask {
+	} else if productionInPod || podRuntime && reviewTask {
 		bind := prepare
 		launchSpec.PreparePod = func(ctx context.Context, loc runtime.Locator, roleType string) error {
 			if loc.Sandbox == nil {
@@ -630,6 +646,9 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		err = m.StartTaskProcessWithRecoveryNotice(starting, recoverNotice, confirm, prepare)
 	}
 	if errors.Is(err, runtime.ErrTaskPodHeld) {
+		if productionInPod && !outsideTask && w.taskIssues != nil {
+			w.taskIssues.deferRead(intake.IssueHint{Issue: snapshot.Issue, Revision: snapshot.Revision})
+		}
 		return nil
 	}
 	var mismatch runtime.MissingCheckout

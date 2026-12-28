@@ -219,7 +219,7 @@ func (s *Service) Resume(ctx context.Context, by store.PauseActor) (store.Pause,
 		}
 		held, err = s.records.MarkPauseHeldRows(ctx, tx, s.project, pause.ID, s.now())
 		return err
-	}}
+	}, OwedStart: owedStart}
 	if tell {
 		req.Notice = resumedNotice
 	}
@@ -229,11 +229,15 @@ func (s *Service) Resume(ctx context.Context, by store.PauseActor) (store.Pause,
 		if resumed, err = s.store.Resume(ctx, req); err != nil {
 			return err
 		}
-		ended, rows, goals := resumed.Pause, held, dropped
+		ended, rows, goals, owed := resumed.Pause, held, dropped, resumed.Launches
 		pg.OnCommit(ctx, func() {
 			s.logResumed(ended, rows, tell)
 			for _, notice := range goals {
 				s.log.Info(record.GoalNoticeDroppedMessage, "row", notice.Row, "issue", notice.Issue, "opening", notice.Opening)
+			}
+			for _, launch := range owed {
+				s.log.Info("pause: the resume owes a worker the launch its pause's stop took", "pause", ended.ID, "claim", string(launch.Claim),
+					"issue", launch.Issue, "start_row", launch.Recorded)
 			}
 			s.owed.resumeCommitted(ended)
 		})
@@ -356,6 +360,18 @@ func pausedNotice(pause store.Pause) (store.PauseRow, error) {
 func resumedNotice(ended store.Pause) (store.PauseRow, error) {
 	return pauseRow(ended.Project, record.ControllerNotice{Kind: record.ProjectResumedNotice,
 		Pause: &record.ProjectPause{ID: ended.ID, By: actor(ended.EndedBy), At: ended.EndedAt}}, ended.EndedAt)
+}
+
+func owedStart(ended store.Pause, owed store.PauseLaunch) (store.PauseRow, error) {
+	project, err := claim.ProjectToken(ended.Project)
+	if err != nil {
+		return store.PauseRow{}, err
+	}
+	named, err := record.SuperviseClaimNamed(project, owed.Issue, owed.Role, owed.Claim)
+	if err != nil {
+		return store.PauseRow{}, fmt.Errorf("the claim %s pause %d owes a launch: %w", owed.Claim, ended.ID, err)
+	}
+	return pauseRow(owed.Issue, record.ReleaseStoppedStart(owed.Tree, owed.Role, named, owed.Generation), ended.EndedAt)
 }
 
 func pauseRow(issue string, payload record.OutboxPayload, at time.Time) (store.PauseRow, error) {

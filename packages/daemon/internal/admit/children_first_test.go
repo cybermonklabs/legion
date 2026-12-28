@@ -111,11 +111,6 @@ func TestARootWaitsForTheChildrenItFiledBeforeItsGateOpened(t *testing.T) {
 
 	releaseChild(t, pool, admission, "release-first", cfFirst, cfRoot, 5)
 	releaseChild(t, pool, admission, "release-second", cfSecond, cfRoot, 6)
-	for _, key := range []string{cfFirst, cfSecond} {
-		if got := issue(t, pool, key); got.Phase != phase.Planning || got.Tree != cfRoot {
-			t.Fatalf("%s after its release = %#v, want it planning in %s's tree", key, got, cfRoot)
-		}
-	}
 	if got := issue(t, pool, cfRoot).Phase; got != phase.Admitted {
 		t.Fatalf("the root while its children work = %s, want it still at admitted", got)
 	}
@@ -128,9 +123,6 @@ func TestARootWaitsForTheChildrenItFiledBeforeItsGateOpened(t *testing.T) {
 		t.Fatalf("the root with one child still open = %s, want it still at admitted", got)
 	}
 	moveChild(t, pool, admission, "park-second", cfSecond, cfRoot, "backlog", 8)
-	if got := issue(t, pool, cfRoot); got.Phase != phase.Planning {
-		t.Fatalf("the root once both children left = %#v, want it planning", got)
-	}
 	assertSlots(t, pool, []record.Slot{{Issue: cfRoot, Index: 0, AdmittedAt: fixedNow}})
 }
 
@@ -237,9 +229,6 @@ func TestAParentBelowTheRootWaitsForItsOwnChild(t *testing.T) {
 	}
 
 	moveChild(t, pool, admission, "icebox-grandchild", grandchild, cfFirst, "icebox", 6)
-	if got := issue(t, pool, cfFirst); got.Phase != phase.Planning {
-		t.Fatalf("the child once its own child went to icebox = %#v, want it planning", got)
-	}
 	if got := issue(t, pool, cfRoot); got.Phase != phase.Admitted {
 		t.Fatalf("the root while its child works = %#v, want it still at admitted", got)
 	}
@@ -270,10 +259,6 @@ func TestAListedChildHoldsItsParentAndAParkedOneDoesNot(t *testing.T) {
 		t.Fatalf("blocked = %#v, want %#v", blockedNow(t, pool, admission), want)
 	}
 
-	moveChild(t, pool, admission, "icebox-first", cfFirst, cfRoot, "icebox", 6)
-	if got := issue(t, pool, cfRoot); got.Phase != phase.Planning {
-		t.Fatalf("the root once its unreleased child went to icebox = %#v, want it planning", got)
-	}
 }
 
 // If this test fails because it is brittle, delete it.

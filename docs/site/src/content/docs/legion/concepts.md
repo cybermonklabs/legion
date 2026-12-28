@@ -842,8 +842,10 @@ The daemon asks Dispatch for verified close when the checks pass or when the arc
 and asks. The daemon leaves the workflow when it receives the close from Dispatch.
 At the close, Legion may open the [retro after a close](#the-retro-after-a-close).
 A later request for new work can start the next change described below.
-A `fail` recorded later on an issue that Legion closed by its checks sends the controller one
-notice, `closed-check-failed`.
+After a verified close, Legion retains failures that Dispatch records for the root's next admission.
+A retraction removes the failure from that admission.
+For a closed child, Legion tells only the architect of the parent that owns the remedy.
+The controller gets no copy and no alert.
 
 **New work on a merged issue.**
 A request for new work on a closed issue whose work merged starts one next change of it, never a

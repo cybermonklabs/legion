@@ -686,7 +686,7 @@ func TestTheStepRunTableRefusesAnEmptyClaim(t *testing.T) {
 	if _, err := store.Pool().Exec(ctx, insert, 2, "legion-legion-legion-1-tester"); err != nil {
 		t.Fatalf("the same run with a full claim: %v", err)
 	}
-	if got := rowsAsText(t, store, `select concat_ws(' ', starts, claim) from step_starts where issue = 'LEGION-1'`); !reflect.DeepEqual(got,
+	if got := rowsAsText(t, store, `select concat_ws(' ', (attempt).starts, claim) from step_starts where issue = 'LEGION-1'`); !reflect.DeepEqual(got,
 		[]string{"2 legion-legion-legion-1-tester"}) {
 		t.Fatalf("the runs of LEGION-1 = %q, want the one of a full claim alone", got)
 	}

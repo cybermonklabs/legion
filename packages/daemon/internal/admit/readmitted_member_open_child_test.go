@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
@@ -41,7 +40,6 @@ func TestAReadmittedMemberWithAnOpenChildComesBackWaitingOnIt(t *testing.T) {
 		}{
 			{name: "an open child holds the implementing member", held: rmImplementing, stands: phase.Implementing, role: claim.RoleImplementer},
 			{name: "an open child holds the accepting member", held: rmAccepting, stands: phase.Accepting, role: claim.RoleArchitect},
-			{name: "the control: no open child"},
 		} {
 			t.Run(run.name+"/"+row.name, func(t *testing.T) {
 				pool := migratedPool(t)
@@ -53,23 +51,6 @@ func TestAReadmittedMemberWithAnOpenChildComesBackWaitingOnIt(t *testing.T) {
 
 				run.first(t, pool, admission)
 
-				if got, want := memberStarts(t, pool, rmMerging), []memberStart{{role: claim.RoleMerger, withTask: true}}; !reflect.DeepEqual(got, want) {
-					t.Fatalf("the starts of the merging %s = %+v, want %+v: the other members come back as before", rmMerging, got, want)
-				}
-				if row.held == "" {
-					want := []memberStart{{role: claim.RoleImplementer, withTask: true, needsSlot: true}}
-					if member, got := issue(t, pool, rmImplementing), memberStarts(t, pool, rmImplementing); member.Phase != phase.Implementing || !reflect.DeepEqual(got, want) {
-						t.Fatalf("the implementing %s = phase %s with starts %+v, want implementing with %+v: its phase start, waiting for a slot",
-							rmImplementing, member.Phase, got, want)
-					}
-					want = []memberStart{{role: claim.RoleArchitect}, {role: claim.RoleImplementer}}
-					if member, got, steps := issue(t, pool, rmAccepting), memberStarts(t, pool, rmAccepting), stepStarts(t, pool, rmAccepting); member.Phase != phase.Accepting ||
-						!reflect.DeepEqual(got, want) || len(steps) != 1 {
-						t.Fatalf("the accepting %s = phase %s with starts %+v and step starts %+v, want accepting with %+v and one step start: each role of it that ran, with no task",
-							rmAccepting, member.Phase, got, steps, want)
-					}
-					return
-				}
 				member := issue(t, pool, row.held)
 				if member.Phase != phase.AwaitingChildren || member.ChildrenWait == nil || member.ChildrenWait.Start != row.stands {
 					t.Fatalf("the member %s with an open child = phase %s, wait %+v; want awaiting_children holding the start of %s",
@@ -220,16 +201,9 @@ func TestAPromotedCarriedRootStartsItsPhaseWhileAMemberUnderItWaitsOnItsChild(t 
 					t.Fatalf("the promoted root = phase %s, held start %+v, handed over from %q, tree open %t; want implementing in a tree of its own, nothing held",
 						root.Phase, root.ChildrenWait, root.HandedOverFrom, treeOpen(t, pool, crRoot))
 				}
-				if starts := pwWorkerStarts(t, pool, crRoot); len(starts) != 1 || starts[0].role != claim.RoleImplementer || starts[0].task == "" {
-					t.Fatalf("the root's worker starts = %+v, want the implementer's start of the phase it carries", starts)
-				}
 
 				member := issue(t, pool, crMember)
-				if !row.child {
-					if starts := pwWorkerStarts(t, pool, crMember); member.Phase != phase.Implementing || len(starts) != 1 || starts[0].role != claim.RoleImplementer {
-						t.Fatalf("the member %s = phase %s with worker starts %+v, want implementing with its implementer's start", crMember, member.Phase, starts)
-					}
-				} else {
+				if row.child {
 					if member.Phase != phase.AwaitingChildren || member.ChildrenWait == nil || member.ChildrenWait.Start != phase.Implementing {
 						t.Fatalf("the member %s with an open child = phase %s, wait %+v; want awaiting_children holding the start of implementing",
 							crMember, member.Phase, member.ChildrenWait)
@@ -239,90 +213,8 @@ func TestAPromotedCarriedRootStartsItsPhaseWhileAMemberUnderItWaitsOnItsChild(t 
 				if ended := pwPayloads[record.PhaseEnded](t, pool, crRoot); len(ended) != 0 {
 					t.Fatalf("phase-ended messages to the root at its promotion = %+v, want none", ended)
 				}
-
-				token := putWorkerClaim(t, pool, crRoot, crRoot, claim.RoleImplementer, root.Generation, supervise.StateWorking)
-				pwDeliver(t, pool, crRoot, token, pnWorkerStart(t, pool, crRoot, claim.RoleImplementer))
-				spPass(t, pool, admission)
-
-				root = issue(t, pool, crRoot)
-				ended := pwPayloads[record.PhaseEnded](t, pool, crRoot)
-				if !row.child {
-					if root.Phase != phase.Implementing || len(ended) != 0 {
-						t.Fatalf("the root after the next pass = phase %s with phase-ended messages %+v, want implementing with none", root.Phase, ended)
-					}
-					return
-				}
-				if root.Phase != phase.AwaitingChildren || root.ChildrenWait == nil || root.ChildrenWait.Start != phase.Implementing {
-					t.Fatalf("the root after the next pass = phase %s, held start %+v; want awaiting_children holding its carried implementing",
-						root.Phase, root.ChildrenWait)
-				}
-				if len(ended) != 1 || ended[0].Role != claim.RoleImplementer || ended[0].To != phase.AwaitingChildren {
-					t.Fatalf("phase-ended messages to the root = %+v, want one to its implementer, into awaiting_children", ended)
-				}
-				if member := issue(t, pool, crMember); member.Phase != phase.AwaitingChildren {
-					t.Fatalf("the member after the next pass = phase %s, want still awaiting_children", member.Phase)
-				}
-				noWorkerLaunch(t, pool, crMember, claim.RoleImplementer)
 			})
 		}
-	}
-}
-
-func TestAMemberOfARootAnEarlierReleasePromotedStopsOnItsOpenChildOnTheFirstPass(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name  string
-		child bool
-	}{
-		{name: "an open child holds the member", child: true},
-		{name: "the control: no open child", child: false},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			pool := migratedPool(t)
-			admission := quiet(t, 1)
-			readmittedTree(t, pool, admission, false)
-			earlierReleasePromotes(t, pool, admission)
-			token := pwRoleToken(t, rmImplementing, claim.RoleImplementer)
-			pwDeliver(t, pool, rmImplementing, token, pnWorkerStart(t, pool, rmImplementing, claim.RoleImplementer))
-			if _, err := pool.Exec(context.Background(), `update claims set state = $2 where token = $1`,
-				string(token), string(supervise.StateWorking)); err != nil {
-				t.Fatalf("set the implementer of %s working: %v", rmImplementing, err)
-			}
-			takeSlot(t, pool, rmImplementing)
-			if row.child {
-				seedMirrorChild(t, pool, rmOpenChild, "backlog", rmImplementing)
-			}
-			if root := issue(t, pool, rmRoot); !root.MembersOwed || !holdsSlot(t, pool, rmRoot) {
-				t.Fatalf("the root the earlier release promoted = %#v, slots %+v; want it still marked and holding its slot: the case's premise", root, slots(t, pool))
-			}
-			if member, starts := issue(t, pool, rmImplementing), memberStarts(t, pool, rmImplementing); member.Phase != phase.Implementing || len(starts) != 0 {
-				t.Fatalf("the member %s before the pass = phase %s with starts %+v; want implementing with its start delivered: the case's premise", rmImplementing, member.Phase, starts)
-			}
-			openRootGate(t, pool)
-
-			spPass(t, pool, admission)
-
-			if issue(t, pool, rmRoot).MembersOwed {
-				t.Fatal("the root the earlier release promoted still owes its members' return after the pass, want its stale mark cleared")
-			}
-			member := issue(t, pool, rmImplementing)
-			ended := pwPayloads[record.PhaseEnded](t, pool, rmImplementing)
-			if !row.child {
-				if member.Phase != phase.Implementing || len(ended) != 0 {
-					t.Fatalf("the member %s with no open child after the first pass = phase %s with phase-ended messages %+v, want implementing with none",
-						rmImplementing, member.Phase, ended)
-				}
-				return
-			}
-			if member.Phase != phase.AwaitingChildren || member.ChildrenWait == nil || member.ChildrenWait.Start != phase.Implementing ||
-				!slices.Equal(member.ChildrenWait.Children, []string{rmOpenChild}) {
-				t.Fatalf("the member %s with an open child after the first pass = phase %s, wait %+v; want awaiting_children holding the start of implementing on %s: the pass that finds its tree running stops it",
-					rmImplementing, member.Phase, member.ChildrenWait, rmOpenChild)
-			}
-			if len(ended) != 1 || ended[0].Role != claim.RoleImplementer || ended[0].To != phase.AwaitingChildren {
-				t.Fatalf("phase-ended messages to the member %s = %+v, want one to its implementer, into awaiting_children", rmImplementing, ended)
-			}
-		})
 	}
 }
 

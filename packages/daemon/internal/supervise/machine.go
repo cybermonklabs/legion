@@ -446,8 +446,13 @@ type Deps struct {
 	ClaimWriteRefused       func(WriteRefusal)
 	Paused                  func() (int64, bool)
 	PausedController        func() (int64, bool)
+	PauseLaunchOwed         func(ctx context.Context, c Claim, pause int64) error
 	Worker                  func(context.Context) context.Context
 	BoundWrite              func(ctx context.Context, acquire, write time.Duration) (context.Context, context.CancelFunc)
+	// StopRow reads the outbox's last row id when a person or the controller stops a claim. The stop writes it
+	// as Claim.StoppedStartRow, so a start row queued before the stop does not start the stopped claim (R36).
+	// Nil reads no row: the mark then holds back only rows up to the claim's own last start row.
+	StopRow func(ctx context.Context) (int64, error)
 }
 
 func (d Deps) check() error {
@@ -610,6 +615,7 @@ type Machine struct {
 	startMu               sync.Mutex
 	cancelStart           context.CancelCauseFunc
 	startStopped          bool
+	stopRow               int64
 	storeFaultTold        time.Time
 	podRoundWaiting       bool
 	awaitsPod             *podRoundWait
@@ -1155,6 +1161,7 @@ func (m *Machine) startTaskProcess(ctx context.Context, matches func(Claim) bool
 		return err
 	}
 	loc, _, repository, err := m.start(context.WithValue(starting, taskProcessPreparation{}, prepare), boot, prebuilt)
+	m.recordAwaitedPod(err)
 	if err == nil {
 		m.previous = nil
 		m.claim.Locator = &loc
@@ -2745,6 +2752,11 @@ func (m *Machine) startWaitsForPodRound(ctx context.Context, cause error, charge
 		return m.launchAfter(ctx, charged, exempt, false, nil, noEnd)
 	})
 	m.podRoundWaiting = true
+	m.recordAwaitedPod(cause)
+	return errors.Join(err, m.persist(ctx))
+}
+
+func (m *Machine) recordAwaitedPod(cause error) {
 	prior := m.awaitsPod
 	m.awaitsPod = nil
 	var refusal *runtime.AwaitingPodRound
@@ -2755,7 +2767,6 @@ func (m *Machine) startWaitsForPodRound(ctx context.Context, cause error, charge
 		}
 		m.awaitsPod = &podRoundWait{pod: refusal.Pod, since: since}
 	}
-	return errors.Join(err, m.persist(ctx))
 }
 
 type podRoundWait struct {

@@ -486,8 +486,8 @@ func TestRerunChildAfterACommentOnTheChildLands(t *testing.T) {
 	if want := []statusWrite{{issue: statusChild, status: "todo", seq: 7}}; !reflect.DeepEqual(statuses.writes, want) {
 		t.Errorf("Dispatch took the writes %#v, want %#v", statuses.writes, want)
 	}
-	if got := recordedChild(t, h, statusChild); got == nil || got.Generation != 2 || got.Phase != phase.Planning || got.LastDispatchSeq != 8 {
-		t.Errorf("the child's record = %#v, want its next run (generation 2) planning, at its write's sequence 8", got)
+	if got := recordedChild(t, h, statusChild); got == nil || got.Generation != 2 || got.Phase != phase.Admitted || got.Status != "todo" || got.LastDispatchSeq != 8 {
+		t.Errorf("the child's record = %#v, want its next run (generation 2) admitted and todo until its task-admission read, at its write's sequence 8", got)
 	}
 }
 

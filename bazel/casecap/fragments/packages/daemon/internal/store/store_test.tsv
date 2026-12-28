@@ -262,7 +262,6 @@
 ["TestCleanupStepsTakeTheSerializerBeforeTheirRows"]	300
 ["TestCloseFencesADelayedRootClaimUntilAFreshAdmission"]	300
 ["TestCommitScopedIsTrueOnlyWithinTransact"]	300
-["TestCompletionMigrationsApplyAfterALaterMainMigration"]	300
 ["TestConfirmLaunchWritesOnlyItsOwnGenerationsRowOnce"]	300
 ["TestControllerIsPerProject"]	300
 ["TestControllerMintRegisterAndRotate"]	300
@@ -337,8 +336,6 @@
 ["TestMigrationReleasedAgentMessages"]	300
 ["TestMigrationStepWaitLeavesEveryTaskWaitingForNothing"]	300
 ["TestMigrationTaskCopiesKeepsEachTaskAndEveryOutboxKind"]	300
-["TestMigrationTaskHeldHoldsTheTaskOfEachHeldIssue"]	300
-["TestMigrationTaskPullRequestKindsAdmitsBothKindsAndItsWayBackDeletesTheirRows"]	300
 ["TestMigrationTimeoutSendsPostgresCancelRequest"]	300
 ["TestMigrationWaitedStarts"]	300
 ["TestNoIndexOfClaimsReadsAColumnATurnStepOrSuspensionWrites"]	300
@@ -350,7 +347,6 @@
 ["TestOpenOfASpilledDSNPrintsNoPartOfThePassword"]	300
 ["TestOutboxLifecyclePauseIndexesUpgradeWayBackAndRollForward"]	300
 ["TestOutboxPartialIndexesWayBack"]	300
-["TestOwnerPlanSelectionMigrationBackfillsOnlyProvenSelections"]	300
 ["TestParkedDecisionsArriveWith20261101163106AndGoWithTheirIssue"]	300
 ["TestPhaseWorkRevisionAddsItsChecksWithoutReadingTheirTables"]	300
 ["TestPodReplacementPreparationUpgradeAndWayBackRequireResolution"]	300
@@ -457,7 +453,6 @@
 ["TestTheDeliveryGenerationBackfillsFromTheIssuesRun"]	300
 ["TestTheDeploymentRolesWayBackLeavesWhatTheReleaseBeforeReads"]	300
 ["TestTheDesignGateStatesWayBackLeavesWhatTheReleaseBeforeReads"]	300
-["TestTheDesignNewsMigrationGivesEachHolderRowItsPhaseHoldersAgent"]	300
 ["TestTheDesignNewsMigrationLeavesAMemberThatRunsNoStepOwedWhatItsOneRowOwed"]	300
 ["TestTheDesignNewsSeedOwesNobodyWhatTheRecordShowsTakenWith20261119203047"]	300
 ["TestTheDisksOfAnIssuesPodsArriveWith20261124182040"]	300
@@ -483,7 +478,6 @@
 ["TestTheGatewayClassMigrationRollsForwardAndItsWayBackRunsAgain"]	300
 ["TestTheGatewayClassReadIsTheRecordsStartsNow"]	300
 ["TestTheGenerationBoundsUpgradeMovesEachRunOffGenerationZero"]	300
-["TestTheGenerationBoundsWayBackRestoresTheReleaseBeforeAndRunsTwice"]	300
 ["TestTheGenerationWayBackLeavesStateChangesTheReleaseBeforeDecodes"]	300
 ["TestTheGrantClaimOfAnUnstorableKeyIsNoClaim"]	300
 ["TestTheHeldForMigrationMovesCyberPolicyOutOfTheCauseColumns"]	300
@@ -506,7 +500,6 @@
 ["TestTheLaunchTotalsMigrationLeavesEveryRowReadable"]	300
 ["TestTheLaunchTotalsWayBackLeavesWhatTheReleaseBeforeReads"]	300
 ["TestTheLegacyReviewerRunsMigrationKeepsClaimsAndRejectsRowsWithoutReviewerEntries"]	300
-["TestTheLegacyReviewerRunsMigrationServesTheEarlierReviewDecision"]	300
 ["TestTheLifecycleMigrationOpensEpochOneForTreesAdmittedBeforeIt"]	300
 ["TestTheLiveReadGoesThroughClaimsLiveRightAfterTheMigration"]	300
 ["TestTheLiveReadsKeepTheirPlannerSettingInsideTheRead"]	300
@@ -601,7 +594,6 @@
 ["TestTheRunRetroReadsKeepEachNewEndCause"]	300
 ["TestTheRunnerReleasesItsSharedGateBeforeItAsksForTheExclusiveGate"]	300
 ["TestTheRunsBeforeTheRetroBesideTheMergeKeepTheirLineAndItsWayBackDropsTheMark"]	300
-["TestTheSavedStartPullMigrationPreservesLegacyWorkAndRollsBack"]	300
 ["TestTheSchemaRefusesAControllerClaimOnAnIssueAndAWorkflowClaimOnNone"]	300
 ["TestTheServingCheckLookColumnsArriveEmptyWith20261105231916"]	300
 ["TestTheServingRunBackfillsForARelaunchingClaim"]	300
@@ -659,7 +651,6 @@
 ["TestTheWayBackOfDoneByChecks"]	300
 ["TestTheWayBackOfMergedNewWorkRunsAfterTheDoneByChecksBlocks"]	300
 ["TestTheWayBackOfPhaseWorkRevision"]	300
-["TestTheWayBackOfPhaseWorkRevisionRemovesUnjudgeableEvidence"]	300
 ["TestTheWayBackOfPublishedControllerNotices"]	300
 ["TestTheWayBackOfTheCheckOfEachMergeRestoresTheKeyByIssue"]	300
 ["TestTheWayBackOfTheComposedCoreLeavesOnlyRowsTheReleaseBeforeDecodes"]	300

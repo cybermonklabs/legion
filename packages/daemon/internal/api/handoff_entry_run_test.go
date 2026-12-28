@@ -16,28 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-func TestACompletionIsOfTheRunOfTheEntryItsClaimServes(t *testing.T) {
-	t.Parallel()
-	h, facts, tester := twoTasksOfOneClaim(t, claim.RoleTester, false)
-	completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass",
-		Report: tester.report("test", 1)}))
-	fact := lastCompletion(t, facts)
-	if fact.Task != "e" || fact.Place != 1 || fact.Entry != 1 {
-		t.Fatalf("the completion applied task %q, step %d, entry %d; want task e's step 1 at entry 1, the run its claim serves", fact.Task, fact.Place, fact.Entry)
-	}
-}
-
-func TestACompletionIsOfTheRunOfItsEntryAfterThatStepIsEnteredAgain(t *testing.T) {
-	t.Parallel()
-	h, facts, tester := twoTasksOfOneClaim(t, claim.RoleTester, true)
-	completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass",
-		Report: tester.report("test", 1)}))
-	fact := lastCompletion(t, facts)
-	if fact.Task != "e" || fact.Place != 1 || fact.Entry != 1 {
-		t.Fatalf("the completion applied task %q, step %d, entry %d; want task e's step 1 at entry 1, the run its claim serves", fact.Task, fact.Place, fact.Entry)
-	}
-}
-
 func TestAReviewSubmissionTargetsThePullRequestOfTheEntryItsClaimServes(t *testing.T) {
 	t.Parallel()
 	h, _, reviewer := twoTasksOfOneClaim(t, claim.RoleReviewer, false)

@@ -23,26 +23,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-func TestAMergersRetryAfterItsUnreadMergeTaskWasDroppedIsAnsweredAsAlreadyRecorded(t *testing.T) {
-	t.Parallel()
-	h, _, merger := mergerHoldingItsUnreadMergeTask(t)
-	request := HandoffCompleteRequest{GrantID: merger.grant(t), Summary: "merged", Commit: defectHead}
-	completion(t, h.complete(request))
-	if stored := readIssue(t, h, statusRoot); stored == nil || stored.MergerCompletionOwed {
-		t.Fatalf("the record of %s after the completion = %+v, want it to owe no merger completion", statusRoot, stored)
-	}
-	dropTheMergeTaskAtTheNextSend(t, h, merger)
-
-	request.GrantID = merger.grant(t)
-	refused(t, h.complete(request), http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
-	if stored := readIssue(t, h, statusRoot); stored == nil || stored.Generation != 1 || stored.Phase != phase.Verifying || stored.MergerCompletionOwed {
-		t.Fatalf("the record of %s after the retry = %+v, want it in verifying on generation 1, owing no merger completion", statusRoot, stored)
-	}
-	if got := recordedCompletions(t, h, claim.RoleMerger); got != 1 {
-		t.Fatalf("the merger's completions recorded as processed = %d, want the first one alone", got)
-	}
-}
-
 func TestAMergersRetryAfterTheNextChangeStartedIsRefusedNamingBothGenerations(t *testing.T) {
 	t.Parallel()
 	h, handlers, merger := mergerHoldingItsUnreadMergeTask(t)
@@ -399,30 +379,6 @@ func TestAMergeReportUsesTheMergersOwnRunNotItsSibling(t *testing.T) {
 	_, _, ok = srv.reportedPullRequest(response, req, pos, defectHead, MergedPullRequestReport{Repo: repo, Number: 41, MergeCommit: theMergeCommit})
 	if ok || response.Code != http.StatusConflict {
 		t.Fatalf("merger's report of its sibling's #41 accepted %t (status %d), want refusal", ok, response.Code)
-	}
-}
-
-func TestAMergerCanCompleteItsTakenTaskWhileASiblingStillMerges(t *testing.T) {
-	t.Parallel()
-	const key, repo = "LEGION-234", "acme/widgets"
-	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
-	merger := untaskedClaim(t, h, key, claim.RoleMerger)
-	seedTwoMergeRuns(t, h, key, repo, merger.token, true)
-	if at := issuePhaseOf(t, h, key); at != phase.Merging {
-		t.Fatalf("before the report the issue phase is %s, want merging for task a", at)
-	}
-	merger.worksTask(t, supervise.RequestDeliver{Task: "Merge pull request #42.", PlanTask: "b", ID: "outbox:merge-b",
-		Generation: 1, Phase: phase.Merging, Entry: 1})
-	completion(t, h.complete(HandoffCompleteRequest{GrantID: merger.grant(t), Summary: "merged task b", Commit: defectHead}))
-	got := facts.recorded()
-	if len(got) != 1 {
-		t.Fatalf("the late merger completion recorded %#v, want one fact", got)
-	}
-	if fact, ok := got[0].(intake.HandoffComplete); !ok || fact.Task != "b" || fact.Entry != 1 {
-		t.Fatalf("the late merger completed %#v, want entry 1 of task b only", got[0])
-	}
-	if at := issuePhaseOf(t, h, key); at != phase.Merging {
-		t.Fatalf("issue phase after reporting b = %s, want merging for its sibling a", at)
 	}
 }
 

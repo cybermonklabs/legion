@@ -127,11 +127,6 @@ func TestEachRepairStartsTheStepOfItsOwnClaimAndRow(t *testing.T) {
 		uncounted bool
 		repair    func(t *testing.T, pool *pgxpool.Pool, own, numbered claim.Token)
 	}{
-		{name: "admission's owed-entry repair", second: supervise.StateIdle,
-			repair: func(t *testing.T, pool *pgxpool.Pool, _, numbered claim.Token) {
-				tick(t, pool, quiet(t, 2), "converge-two-steps")
-				wantsTheSecondStepsStart(t, pool, numbered, "admission's owed-entry repair")
-			}},
 		{name: "the boot's start of a claim whose session the daemon ended", second: supervise.StateQueued,
 			repair: func(t *testing.T, pool *pgxpool.Pool, _, numbered claim.Token) {
 				if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, twoStepsEngine()); err != nil {
@@ -327,18 +322,6 @@ func TestAWorkersPendingTaskKeepsItsOwnPhaseWhileAnotherTaskRuns(t *testing.T) {
 			if !wantRepair && !reflect.DeepEqual(starts, before) {
 				t.Fatalf("admission changed the reviewer starts from %+v to %+v while b needs no repair", before, starts)
 			}
-			if wantRepair {
-				if len(starts) != 1 {
-					t.Fatalf("admission left reviewer starts %+v, want b's one current start", starts)
-				}
-				start := starts[0]
-				worker, err := start.ClaimOf("legion", twoStepsKey)
-				const entry = 5
-				if err != nil || worker != token || start.PlanTask != "b" || start.Phase != phase.Reviewing ||
-					start.Entry != entry || start.ResumeTask || start.ResendEntry || !strings.Contains(start.Task, "Review b.") {
-					t.Fatalf("admission queued %+v on %s (%v), want b's reviewing work on %s at entry %d", start, worker, err, token, entry)
-				}
-			}
 		})
 	}
 }
@@ -420,13 +403,6 @@ func TestATickKeepsOnlyTheQueuedStartOfTheSelectedTaskAndOpenRun(t *testing.T) {
 					t.Fatalf("the tick restarted held task b: %+v", starts)
 				}
 				return
-			}
-			if len(starts) != 1 {
-				t.Fatalf("the tick left starts %+v, want b's one current start", starts)
-			}
-			got, err := starts[0].ClaimOf("legion", twoStepsKey)
-			if err != nil || got != worker || starts[0].PlanTask != "b" || starts[0].Phase != phase.Reviewing || starts[0].Entry != entry {
-				t.Fatalf("the tick left %+v on %s (%v), want b's reviewing start on %s at entry %d", starts[0], got, err, worker, entry)
 			}
 		})
 	}

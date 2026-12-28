@@ -17,7 +17,7 @@ import (
 
 func TestRepairsAndRetryLeaveACancelledSameRoleTaskAlone(t *testing.T) {
 	t.Parallel()
-	for _, boundary := range []string{"admission owes the entry", "boot resumes the claim", "retry after boot"} {
+	for _, boundary := range []string{"boot resumes the claim", "retry after boot"} {
 		for _, stale := range []string{"a", "b"} {
 			t.Run(boundary+"/cancelled "+stale, func(t *testing.T) {
 				pool := migratedPool(t)
@@ -54,30 +54,26 @@ func TestRepairsAndRetryLeaveACancelledSameRoleTaskAlone(t *testing.T) {
 					}
 				})
 				engine := twoStepsEngine()
-				if boundary == "admission owes the entry" {
-					tick(t, pool, quiet(t, 2), "same-role-after-cancellation")
-				} else {
-					if boot, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine); err != nil || boot.Refusal != nil {
-						t.Fatalf("boot: %+v, %v", boot, err)
+				if boot, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine); err != nil || boot.Refusal != nil {
+					t.Fatalf("boot: %+v, %v", boot, err)
+				}
+				if boundary == "retry after boot" {
+					if got := reviewerStartsOf(t, pool); len(got) != 0 {
+						t.Fatalf("boot queued %q for idle claims; want no starts before the explicit retry", got)
 					}
-					if boundary == "retry after boot" {
-						if got := reviewerStartsOf(t, pool); len(got) != 0 {
-							t.Fatalf("boot queued %q for idle claims; want no starts before the explicit retry", got)
+					retry := func(id string, token claim.Token) intake.Result {
+						result, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "api", id, intake.RestartPhase{Issue: twoStepsKey, Role: claim.RoleReviewer, Claim: token}, engine)
+						if err != nil {
+							t.Fatalf("retry %s: %v", token, err)
 						}
-						retry := func(id string, token claim.Token) intake.Result {
-							result, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "api", id, intake.RestartPhase{Issue: twoStepsKey, Role: claim.RoleReviewer, Claim: token}, engine)
-							if err != nil {
-								t.Fatalf("retry %s: %v", token, err)
-							}
-							return result
-						}
-						retry("retry-cancelled-claim", dead)
-						if got := reviewerStartsOf(t, pool); len(got) != 0 {
-							t.Errorf("the cancelled claim's retry queued %q; want no starts", got)
-						}
-						if got := retry("retry-live-claim", liveToken); got.Refusal != nil {
-							t.Fatalf("live claim's retry was refused: %+v", got.Refusal)
-						}
+						return result
+					}
+					retry("retry-cancelled-claim", dead)
+					if got := reviewerStartsOf(t, pool); len(got) != 0 {
+						t.Errorf("the cancelled claim's retry queued %q; want no starts", got)
+					}
+					if got := retry("retry-live-claim", liveToken); got.Refusal != nil {
+						t.Fatalf("live claim's retry was refused: %+v", got.Refusal)
 					}
 				}
 				starts := roleStarts(t, pool, twoStepsKey, claim.RoleReviewer)

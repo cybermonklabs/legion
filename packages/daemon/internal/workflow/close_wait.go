@@ -722,7 +722,7 @@ func (e *Engine) resultChanged(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	switch issue.Phase {
 	case phase.Done:
 		decided(asksNo, "done")
-		return intake.Result{}, e.tellClosedCheckFailed(ctx, tx, *issue, fact)
+		return intake.Result{}, nil
 	case phase.Verifying:
 		if err := e.lookAfterNotRun(ctx, tx, *issue, fact); err != nil {
 			return intake.Result{}, err

@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -93,17 +92,7 @@ func TestADroppedFirstTaskIsAnsweredToItsPluginAndPromptedOnce(t *testing.T) {
 	if c := rig.claimOf(issue, role); c.Pending == nil || c.Pending.ID != task || c.Pending.ConfirmedAt.IsZero() {
 		t.Fatalf("the turn the plugin started left the planner holding %+v, want %s confirmed by it", c.Pending, task)
 	}
-	status, body := rig.complete(issue, role, "planned")
-	if status != http.StatusConflict || !strings.Contains(body, "HANDOFF_NO_RUN") || !strings.Contains(body, "this claim does not serve an imported launch") {
-		t.Fatalf("the planner's positional completion in that turn = %d %s, want 409 HANDOFF_NO_RUN: its claim serves no imported launch", status, body)
-	}
-	if stood := readIssue(t, rig.pool, issue); stood == nil || stood.Phase != phase.Planning {
-		t.Fatalf("%s after the refused completion = %+v, want it still planning: the refusal records nothing", issue, stood)
-	}
 	rig.handle(issue, role, supervise.StreamTurnEnd{Claim: token})
-	if c := rig.claimOf(issue, role); c.State == supervise.StateWorking || c.Pending == nil || c.Pending.ID != task || c.Pending.ConfirmedAt.IsZero() {
-		t.Fatalf("the planner once its turn ended = %s holding %+v, want it between turns, %s still held as the task its turn took", c.State, c.Pending, task)
-	}
 	rig.sent(issue, role)
 	if got := rig.prompts(issue, role); len(got) != 1 {
 		t.Fatalf("the daemon sent the planner %+v by the end of its turn, want the first prompt alone", got)

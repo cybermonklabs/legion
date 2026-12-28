@@ -4,60 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
-
-func (w *workflowRuntime) replayTerminal(ctx context.Context, claims []supervise.Claim, budget time.Duration) error {
-	var terminal []supervise.Claim
-	var ids []string
-	for _, c := range claims {
-		if (c.State != supervise.StateReady && c.State != supervise.StateFailed) || c.Role == claim.RoleController {
-			continue
-		}
-		terminal = append(terminal, c)
-		ids = append(ids, terminalEventID(c, c.State))
-	}
-	read, cancel := pg.BoundAfterAcquire(ctx, replayAcquire, budget)
-	applied, err := intake.Applied(read, w.pool, terminalSource, ids)
-	cancel()
-	if err != nil {
-		return fmt.Errorf("replay the stored claims' terminal facts: %w", err)
-	}
-	var unapplied []supervise.Claim
-	for i, c := range terminal {
-		if !applied[ids[i]] {
-			unapplied = append(unapplied, c)
-		}
-	}
-	if len(unapplied) > 0 {
-		w.log.Info("legion daemon is replaying the terminal facts no daemon applied", "count", len(unapplied), "terminalClaims", len(terminal))
-	}
-	for _, c := range unapplied {
-		if w.heldBack(terminalFact(c, c.State)) {
-			continue
-		}
-		fact, cancel := pg.BoundAfterAcquire(ctx, replayAcquire, budget)
-		err := w.applyTerminal(fact, c, c.State)
-		ends := err != nil && replayEnds(ctx, fact, err)
-		cancel()
-		if ends {
-			return err
-		}
-		if err != nil {
-			w.terminalUnapplied(ctx, c, c.State, err)
-		}
-	}
-	return nil
-}
 
 func (w *workflowRuntime) booted(ctx context.Context, bootID int64) error {
 	return w.applyBoot(ctx, intake.DaemonBooted{Boot: bootID, Links: w.readLinksAtBoot(ctx)})

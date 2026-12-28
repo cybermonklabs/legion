@@ -265,7 +265,6 @@ var controllerNoticeClasses = map[NoticeKind]NoticeClass{
 	AgentQuestionNotice:            ClassWake,
 	AgentDecisionNotice:            ClassWake,
 	MemoryGuardKillNotice:          ClassWake,
-	ClosedCheckFailedNotice:        ClassWake,
 	ProductionCheckHeldNotice:      ClassWake,
 	MergeUnreadNotice:              ClassWake,
 	"held":                         ClassEscalation,

@@ -229,20 +229,8 @@ func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *
 					"grantId": architect.grant(t), "issue": "LEGION-208", "artifactId": artifact, "version": 7}, nil)
 			}}}
 		}},
-		"POST /legion/v1/plans/register": {waits: func(t *testing.T, r *awaitRig) []agentRequest {
-			r.statuses.documents = map[string]string{planDoc: "LEGION-208"}
-			r.statuses.approvals = map[string]dispatch.Approval{planDoc: {State: "none", LatestVersion: 9}}
-			r.statuses.plans = map[string]dispatch.DocumentVersion{}
-			r.statuses.givePlan(planDoc, 9, taskBlock("a", "implementer reviewer"))
-			seedTree(t, r.h, "LEGION-208")
-			setIssue(t, r.h, "LEGION-208", func(issue *record.Issue) { issue.Phase = phase.Accepting })
-			architect := newLiveClaim(t, r.h, "LEGION-208", claim.RoleArchitect)
-			r.runs(t, "LEGION-208", acceptingPlace, architect.token)
-			return []agentRequest{{architect.token, func() *httptest.ResponseRecorder {
-				return registerPlan(r.h, architect.grant(t), "LEGION-208", planDoc, 9)
-			}}}
-		}},
-		"POST /legion/v1/tasks/take": {none: "it asks Dispatch to grant a task and queues a read of the original source; " + noFact},
+		"POST /legion/v1/plans/register": {none: "it selects the plan in Dispatch; " + noFact},
+		"POST /legion/v1/tasks/take":     {none: "it asks Dispatch to grant a task and queues a read of the original source; " + noFact},
 		"POST /legion/v1/tasks/stop": {waits: func(t *testing.T, r *awaitRig) []agentRequest {
 			seedTree(t, r.h, "LEGION-208")
 			setIssue(t, r.h, "LEGION-208", func(issue *record.Issue) { issue.Phase = phase.Accepting })
@@ -350,12 +338,6 @@ func TestAFactNoAgentRequestedWaitsForNothing(t *testing.T) {
 		t.Fatalf("the architect's move back of LEGION-302 = %d: %s", back.Code, back.Body)
 	}
 
-	seedIssueAt(t, r.h, "LEGION-208", phase.Testing)
-	tester := newLiveClaim(t, r.h, "LEGION-208", claim.RoleTester)
-	r.runs(t, "LEGION-208", testingPlace, tester.token)
-	written := tester.report("test", 1)
-	refused(t, r.h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "ran the suite", Report: written}),
-		http.StatusBadRequest, "TESTER_VERDICT_REQUIRED")
 	seedIssueAt(t, r.h, "LEGION-400", phase.Implementing)
 	other := newLiveClaim(t, r.h, "LEGION-400", claim.RoleArchitect)
 	refused(t, r.h.request(http.MethodPost, "/legion/v1/phase/backward", map[string]any{

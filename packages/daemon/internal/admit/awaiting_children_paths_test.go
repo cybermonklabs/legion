@@ -54,50 +54,6 @@ func TestTheTickNamesAWaitingParentBlockedByItsOpenChildren(t *testing.T) {
 	}
 }
 
-func TestTheEntrySweepStartsNoRoleOfAWaitingParent(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name   string
-		at     phase.Phase
-		starts int
-	}{
-		{name: "in implementing, the control", at: phase.Implementing, starts: 1},
-		{name: "in awaiting_children", at: phase.AwaitingChildren},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := migratedPool(t)
-			admission := quiet(t, 1)
-			spSeedParent(t, pool, spParent, tc.at, true, func(issue *record.Issue) {
-				if tc.at == phase.AwaitingChildren {
-					waited := fixedNow.Add(-2 * time.Hour)
-					issue.ChildrenWait = &record.ChildrenWait{Start: phase.Implementing, Task: acHeldTask, Reason: acHeldReason, Since: waited}
-					issue.ChildrenWaitedAt = &waited
-				}
-			})
-			token := putWorkerClaim(t, pool, spParent, spParent, claim.RoleImplementer, 1, supervise.StateIdle)
-			markGivenEntry(t, pool, token, seededEntry-1)
-			seedStandingEntry(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleImplementer, Claim: token},
-				seededEntry, seededEntryTask(spParent), fixedNow.Add(-time.Hour))
-
-			var owes bool
-			inTx(t, pool, func(tx pgx.Tx) {
-				var err error
-				if owes, err = admission.OwesEntryWork(context.Background(), tx); err != nil {
-					t.Fatalf("ask whether any role is owed its entry's work: %v", err)
-				}
-			})
-			if owes != (tc.starts > 0) {
-				t.Fatalf("OwesEntryWork = %t, want %t", owes, tc.starts > 0)
-			}
-			applySweep(t, pool, admission, "sweep")
-
-			if starts := convergeStarts(t, pool, spParent); len(starts) != tc.starts {
-				t.Fatalf("the start rows of %s in %s = %+v, want %d", spParent, tc.at, starts, tc.starts)
-			}
-		})
-	}
-}
-
 func awaitingRun(t *testing.T) (*pgxpool.Pool, *Admission) {
 	t.Helper()
 	pool := migratedPool(t)

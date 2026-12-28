@@ -111,8 +111,13 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		if failed != nil && r.takeLostCreate(l.name) {
 			lostCreateDue = true
 		}
-		if taskPod && errors.Is(failed, runtime.ErrAwaitingPodRound) {
-			failed = fmt.Errorf("%w: %v", runtime.ErrTaskPodHeld, failed)
+		if errors.Is(failed, runtime.ErrAwaitingPodRound) {
+			switch {
+			case taskPod:
+				failed = fmt.Errorf("%w: %v", runtime.ErrTaskPodHeld, failed)
+			case spec.WaitForPodRound:
+				failed = errors.Join(runtime.ErrTaskPodHeld, failed)
+			}
 		}
 		failed = appauth.LaunchFailure(tellDue(failed))
 	}()
@@ -303,7 +308,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		}
 	}
 	kind := launchReplacement
-	if !taskPod && !replace && covered && r.roundPodEnds != nil {
+	if !taskPod && !spec.WaitForPodRound && !replace && covered && r.roundPodEnds != nil {
 		if err := r.releaseHolds("launch " + string(spec.Claim)); err != nil {
 			return runtime.Locator{}, err
 		}
@@ -392,6 +397,15 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	if replace {
 		if taskPod {
 			return fail("keep the selected team pod", runtime.ErrTaskPodHeld)
+		}
+		if spec.WaitForPodRound && covered {
+			standing := r.podLiveness(pod, s.UID, false, ownsKeptVolume(s))
+			if standing.live && !standing.stuck && !beforeLaunchers(pod) {
+				return fail("keep the live issue pod for its update round", &runtime.AwaitingPodRound{
+					Pod:    r.locatorFor(spec.Claim, spec.Role, pod.UID, spec.Generation),
+					Reason: took,
+				})
+			}
 		}
 		if err := r.releaseHolds("launch " + string(spec.Claim)); err != nil {
 			return runtime.Locator{}, err
@@ -493,6 +507,9 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		if taskPod {
 			return fail("keep the selected team pod", runtime.ErrTaskPodHeld)
 		}
+		if spec.WaitForPodRound {
+			return fail("keep the selected issue pod", runtime.ErrTaskPodHeld)
+		}
 		if err := prepareTaskPodStart(starting, spec, loc); err != nil {
 			return fail("confirm the task in its selected role slot", err)
 		}
@@ -591,6 +608,14 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	if taskPod {
 		if current := r.storedPod(s.Name); current == nil || string(current.UID) != spec.TaskPodUID || !r.livePod(s, current) {
 			return fail("keep the selected team pod", runtime.ErrTaskPodHeld)
+		}
+	} else if spec.WaitForPodRound {
+		current, err := r.apiPod(starting, s.Name)
+		if err != nil {
+			return fail("read the selected issue pod", errors.Join(runtime.ErrTaskPodHeld, err))
+		}
+		if current == nil || string(current.UID) != loc.Sandbox.PodUID || !r.livePod(s, current) {
+			return fail("keep the selected issue pod", runtime.ErrTaskPodHeld)
 		}
 	}
 	if err := prepareTaskPodStart(starting, spec, loc); err != nil {

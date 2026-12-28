@@ -675,15 +675,18 @@ func firstThroughItsNextChange(r *doneByChecksRig, first string, look firstLook)
 
 	lateFail := r.record("fail", r.standIn.commitOnMain(doneByChecksLateFailCommit))
 	r.awaitResultFact(lateFail)
-	var notices []listenerPublish
-	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the controller's closed-check-failed notice", func() bool {
-		notices = r.controllerNotices(string(record.ClosedCheckFailedNotice))
-		return len(notices) > 0
-	})
-	if len(notices) != 1 {
-		t.Fatalf("the controller was told %d closed-check-failed notices, want one: %+v", len(notices), notices)
+	// A controller copy would be queued in the fact's own transaction, and a published row leaves the outbox
+	// only after the listener took it, so the outbox is read before the listener.
+	var queued int
+	if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from outbox where kind = $1 and payload->>'kind' = $2`,
+		string(record.OutboxKindControllerNotice), string(record.ClosedCheckFailedNotice)).Scan(&queued); err != nil {
+		t.Fatal(err)
 	}
-	t.Logf("the controller was told once: %s, %s", notices[0].Message, notices[0].Payload)
+	if told := r.controllerNotices(string(record.ClosedCheckFailedNotice)); queued != 0 || len(told) != 0 {
+		t.Fatalf("the fail after the close of %s queued %d closed-check-failed controller notices and the controller was told %d (%+v), "+
+			"want none: the controller is sent no copy of a fail after a close", first, queued, len(told), told)
+	}
+	t.Logf("the fail after the close of %s queued no controller notice, and the controller was told nothing", first)
 	r.awaitIssue(first, "the fail after the close", inPhase(phase.Done))
 }
 
