@@ -35,7 +35,7 @@ def _clickhouse_state_impl(ctx):
     if ctx.attr.before:
         args.add("-before", ctx.attr.before)
     if ctx.attr.base:
-        args.add("-over-base")
+        args.add("-base-state", ctx.file.base)
         args.add_all(base, before_each = "-base-name", map_each = _basename)
     if ctx.file.fill:
         args.add("-fill", ctx.file.fill)
@@ -50,7 +50,7 @@ def _clickhouse_state_impl(ctx):
             ctx.file._users,
             ctx.file._fixture_config,
             ctx.file._fixture_users,
-        ] + ([ctx.file.fill] if ctx.file.fill else []),
+        ] + ([ctx.file.base] if ctx.file.base else []) + ([ctx.file.fill] if ctx.file.fill else []),
         tools = [ctx.file._clickhouse],
         outputs = [out],
         env = {"PATH": "/usr/bin:/bin"},
@@ -64,7 +64,7 @@ def _clickhouse_state_impl(ctx):
 clickhouse_state = rule(
     implementation = _clickhouse_state_impl,
     attrs = {
-        "base": attr.label(doc = "A change_base: the state holds the migrations whose files the base has, or all but the newest where the change adds none or the run has no base."),
+        "base": attr.label(allow_single_file = True, doc = "A change_base: the state holds the migrations whose files the base has, or all but the newest where the change adds none or the run has no base."),
         "before": attr.string(),
         "fill": attr.label(allow_single_file = True),
         "memory": attr.string(mandatory = True, values = sorted(_SERVER_RESOURCES)),
