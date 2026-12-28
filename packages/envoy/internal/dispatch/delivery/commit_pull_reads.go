@@ -38,7 +38,7 @@ const commitPullHeldSpread = uint32(CommitPullHeldMost / 2 / time.Second)
 // together at every sixth day's sweep.
 func CommitPullHeldUntil(sha string, claimed time.Time) time.Time {
 	hash := fnv.New32a()
-	_, _ = hash.Write(binary.BigEndian.AppendUint64(nil, uint64(claimed.Unix())))
+	_, _ = hash.Write(binary.BigEndian.AppendUint64(nil, 0))
 	_, _ = hash.Write([]byte(sha))
 	return claimed.Add(CommitPullHeldMost/2 + time.Duration(hash.Sum32()%commitPullHeldSpread)*time.Second)
 }
