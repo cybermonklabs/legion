@@ -18,3 +18,21 @@ func DispatchChildEventTypes() []string {
 func IsDispatchChildEvent(kind string) bool {
 	return slices.Contains(DispatchChildEventTypes(), kind)
 }
+
+// IsDispatchResultEvent reports whether an event tells of a check result. It belongs to the check's issue, and its
+// payload names the issue that recorded the result.
+func IsDispatchResultEvent(kind string) bool {
+	return kind == "result.recorded" || kind == "result.retracted"
+}
+
+// DispatchSecondIssueField is the payload member that names an event's second issue, whose project a reader must see
+// beside that of the event's own issue. It is empty for an event that has none.
+func DispatchSecondIssueField(kind string) string {
+	switch {
+	case IsDispatchChildEvent(kind):
+		return DispatchChildKeyField
+	case IsDispatchResultEvent(kind):
+		return "issue"
+	}
+	return ""
+}

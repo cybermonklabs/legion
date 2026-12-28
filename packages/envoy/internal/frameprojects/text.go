@@ -35,9 +35,9 @@ type Text struct {
 	// one session. Both are nil for every other message.
 	Event    map[string]json.RawMessage
 	Delivery json.RawMessage
-	// Owner is the project of the event. Child is that of the issue that a child event tells its
-	// parent of, where it is another one: such an event is of both.
-	Owner, Child string
+	// Owner is the project of the event. Second is that of the other issue that the event names
+	// (contracts.DispatchSecondIssueField), where it is another project: such an event is of both.
+	Owner, Second string
 	// EventErr says why a Dispatch message has no Owner.
 	EventErr error
 }
@@ -61,7 +61,7 @@ func (t *Text) readEvent() {
 		return
 	}
 	if t.Event != nil {
-		t.Owner, t.Child, t.EventErr = dispatchEventProjects(t.Event)
+		t.Owner, t.Second, t.EventErr = dispatchEventProjects(t.Event)
 	}
 	if t.EventErr == nil && t.Owner == "" {
 		t.EventErr = ErrDispatchProjectUnread
@@ -93,7 +93,7 @@ func dispatchFrameEvent(data []byte) (event map[string]json.RawMessage, delivery
 	return event, delivery, nil
 }
 
-func dispatchEventProjects(event map[string]json.RawMessage) (owner, child string, err error) {
+func dispatchEventProjects(event map[string]json.RawMessage) (owner, second string, err error) {
 	owner, issueKey := roleframe.JSONText(event["project"]), roleframe.JSONText(event["issue_key"])
 	if issueKey != "" {
 		issueProject, ok := contracts.IssueProject(issueKey)
@@ -102,20 +102,20 @@ func dispatchEventProjects(event map[string]json.RawMessage) (owner, child strin
 		}
 		owner = issueProject
 	}
-	if contracts.IsDispatchChildEvent(roleframe.JSONText(event["type"])) {
+	if field := contracts.DispatchSecondIssueField(roleframe.JSONText(event["type"])); field != "" {
 		fields, err := roleframe.JSONObject(event["payload"])
 		if err != nil {
 			return "", "", err
 		}
-		childProject, ok := contracts.IssueProject(roleframe.JSONText(fields[contracts.DispatchChildKeyField]))
+		project, ok := contracts.IssueProject(roleframe.JSONText(fields[field]))
 		if !ok || issueKey == "" {
 			return "", "", ErrDispatchProjectUnread
 		}
-		if childProject != owner {
-			child = childProject
+		if project != owner {
+			second = project
 		}
 	}
-	return owner, child, nil
+	return owner, second, nil
 }
 
 // EventProjects returns the projects of the message's Dispatch event, and none for a message of
@@ -131,8 +131,8 @@ func (t Text) EventProjects() ([]string, error) {
 	if t.Owner != "" && t.Owner != contracts.NoProject {
 		named = append(named, t.Owner)
 	}
-	if t.Child != "" {
-		named = append(named, t.Child)
+	if t.Second != "" {
+		named = append(named, t.Second)
 	}
 	return named, nil
 }

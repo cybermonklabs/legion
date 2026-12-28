@@ -223,20 +223,21 @@ func dispatchFrameWithheld(scope copyScope, projects []string) (frameVerdict, bo
 	if text.Source != "dispatch" {
 		return frameDrops(withheldProjectNotHeld), false
 	}
+	held := func(project string) bool { return project != "" && slices.Contains(projects, project) }
 	switch {
 	case scope.direct && (scope.agentSubjectIsOwn(projects) || scope.ownDispatchForm()):
-		return frameDrops(withheldProjectNotHeld), false
+		text.EventErr = nil
 	case text.EventErr != nil:
 		return frameUnread(text.EventErr), true
-	case !slices.Contains(projects, text.Owner) || (text.Child != "" && !slices.Contains(projects, text.Child)):
+	case !held(text.Owner) || (text.Second != "" && !held(text.Second)):
 		return frameDrops(withheldProjectNotHeld), true
 	}
-	cut := cutFrame(text, func(project string) bool { return slices.Contains(projects, project) }, nil)
+	cut := cutFrame(text, frameprojects.Reader{Session: scope.reader, Sees: held})
 	return cut, cut.action != framePass
 }
 
-func cutFrame(text frameprojects.Text, sees func(string) bool, seesUnknownReplySource func() bool) frameVerdict {
-	shown, err := text.Cut(sees, seesUnknownReplySource)
+func cutFrame(text frameprojects.Text, reader frameprojects.Reader) frameVerdict {
+	shown, err := text.Cut(reader)
 	if err != nil {
 		return frameUnread(err)
 	}
