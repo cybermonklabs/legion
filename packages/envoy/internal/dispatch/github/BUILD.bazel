@@ -27,6 +27,7 @@ go_library(
 
 go_test(
     name = "github_test",
+    size = "small",
     srcs = [
         "authority_deadlines_test.go",
         "authority_events_test.go",
@@ -38,7 +39,6 @@ go_test(
         "snippets_test.go",
         "token_seal_test.go",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/github/github_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",
     embed = [":github"],
     services = ["postgres"],

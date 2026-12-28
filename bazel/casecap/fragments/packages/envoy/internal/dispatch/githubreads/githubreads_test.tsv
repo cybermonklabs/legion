@@ -6,7 +6,4 @@
 ["TestCauseLeavesOutWholeAMultibyteCharacterAcrossTheCut"]	300
 ["TestCopyLoadsAtStartAndAfterAWakeAndKeepsItsCopyOnAFailedLoad"]	300
 ["TestFinishRecordsTheAttemptsOutcome"]	300
-["TestGitHubReadAttemptsKeepOneRowPerReadWithTheNewestValues"]	300
-["TestRecordingAGitHubReadAttemptNotifiesItsChannel"]	300
 ["TestTheCauseIsTheFirstFailureNoted"]	300
-["TestTheGitHubReadAttemptsTableRefusesARowHealthCannotAnswer"]	300

@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/go:vet_tag_sets.bzl", "vet_tag_sets")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 
 all_files()
@@ -17,6 +18,8 @@ with_tools_test(
         "run",
         "--config",
         "checks/subject-order/depguard.yml",
+        "--build-tags",
+        vet_tag_sets("packages/envoy")[0],
         "./cmd/dispatch/...",
         "./cmd/dispatch-freeze-test/...",
         "./cmd/dispatch-grant/...",
@@ -43,6 +46,7 @@ with_tools_test(
         "depguard.yml",
         "//packages/envoy:go.mod",
         "//packages/envoy:go_tree",
+        "//packages/envoy:tree",
     ],
     test = "//bazel/sh:checkout.sh",
     tools = [
