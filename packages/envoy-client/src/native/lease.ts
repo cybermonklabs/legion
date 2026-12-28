@@ -248,15 +248,11 @@ export function readAnswered(
     if (isFree && lease.wanted) return change(claimSoon(lease, now, random));
     return heldByOther(lease, holder ?? undefined, now, random);
   }
-  if (holder.handed_back)
-    return change(lease.wanted ? { ...lease, claim: renewal(lease, now) } : lease);
+  const claims = lease.wanted && !lease.denied;
+  if (holder.handed_back) return change(claims ? { ...lease, claim: renewal(lease, now) } : lease);
   if (epoch === lease.epoch) return change(lease);
   if (lease.leaving !== undefined) return change({ ...lease, epoch }, undefined, "hold");
-  return change(
-    lease.wanted && !lease.denied
-      ? { ...lease, claim: renewal(lease, now) }
-      : { ...lease, drop: epoch }
-  );
+  return change(claims ? { ...lease, claim: renewal(lease, now) } : { ...lease, drop: epoch });
 }
 
 export function released(lease: Lease, now: number): LeaseChange {

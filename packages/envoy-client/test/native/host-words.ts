@@ -1,6 +1,6 @@
 import { type CanonicalScope, tokenAnswerContextId } from "@legion/contracts/envoy-native";
 import { Bench, MINUTE, OTHER_SESSION, REVIEWER, rightsTo, SESSION } from "./role-bench";
-import type { Fault, Verb } from "./role-service";
+import type { Asked, Fault, Verb } from "./role-service";
 
 const WORDS = ["soft", "force", "release", "back"] as const;
 const EVENTS = ["break", "new connection", "other rights", "no rights"] as const;
@@ -22,6 +22,7 @@ const FAULTS: Readonly<Record<string, Fault>> = {
 const LEASE_CALLS: readonly Verb[] = ["claim", "read", "release"];
 const GAPS = [0, 1, 5] as const;
 const HOP_MS = 10;
+const PAUSE_MS = 400;
 
 const SEEING = [rightsTo("ACME"), rightsTo("ACME", "QA")] as const;
 const BLIND = rightsTo("OPS");
@@ -118,6 +119,25 @@ function standing<T>(list: readonly Since<T>[], at: number): T[] {
   return [...(before === undefined ? [] : [before]), ...now].map(({ is }) => is);
 }
 
+/** Each call that went again without a pause and without a cause: a step of the play, or, for one
+ * other than a claim, a claim. A cause allows one repeat. */
+function spinning(asked: readonly Asked[], steps: readonly number[]): string[] {
+  const claims = asked.filter(({ verb }) => verb === "claim").map(({ at }) => at);
+  const last = new Map<string, { at: number; used: number; seen: number }>();
+  const found = new Set<string>();
+  for (const { at, verb, text } of asked) {
+    if (verb === "heartbeat") continue;
+    const all = verb === "claim" ? steps : [...steps, ...claims];
+    const causes = all.filter((cause) => cause <= at).length;
+    const before = last.get(text);
+    const isSoon = before !== undefined && at - before.at < PAUSE_MS;
+    const used = isSoon ? before.used + 1 : (before?.seen ?? 0);
+    if (isSoon && used > causes) found.add(`${text} goes again, and nothing has moved`);
+    last.set(text, { at, used, seen: causes });
+  }
+  return [...found];
+}
+
 /** Plays one, and says each way in which the library broke the host's word. */
 export async function playWords(play: Play): Promise<string[]> {
   const bench = new Bench();
@@ -140,7 +160,9 @@ export async function playWords(play: Play): Promise<string[]> {
   };
   bench.hears();
   let saidBefore = 0;
+  const steps: number[] = [];
   for (const step of play.steps) {
+    steps.push(bench.clock.now());
     if (isWord(step)) {
       words.push({ at: bench.clock.now(), is: step });
       saidBefore = bench.said.length;
@@ -154,6 +176,7 @@ export async function playWords(play: Play): Promise<string[]> {
     else if (step === "break") {
       program.break();
       await bench.run(0.5);
+      steps.push(bench.clock.now());
       program.comeBack();
     } else if (step === "new connection") program.loseConnection();
     else if (step === "other rights") {
@@ -162,9 +185,15 @@ export async function playWords(play: Play): Promise<string[]> {
     } else change(rights.at(-1)?.is === BLIND ? sees : BLIND);
     await bench.run(play.gap);
   }
-  await bench.run(15 * MINUTE);
+  await bench.run(MINUTE);
+  const storm = spinning(bench.service.asked.slice(from), steps);
+  if (storm.length > 0) return storm;
+  await bench.run(14 * MINUTE);
 
-  const broken: string[] = [...bench.service.faults];
+  const broken: string[] = [
+    ...bench.service.faults,
+    ...spinning(bench.service.asked.slice(from), steps),
+  ];
   const lastWord = words.at(-1);
   if (lastWord === undefined) throw new Error("the host says nothing");
   let asksAgain = false;

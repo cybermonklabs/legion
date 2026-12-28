@@ -1432,6 +1432,23 @@ describe("rights", () => {
     expect(bench.service.isLive(SESSION, "process-1")).toBe(true);
     expect(bench.hears()).toEqual(["reviewer silent"]);
   });
+
+  test("A12", async () => {
+    for (const word of ["want", "take"] as const) {
+      const bench = await held();
+      void bench.program.mail.release(REVIEWER, "hand_back");
+      await bench.run(1);
+      bench.program.signInAgain(rightsTo("OPS"));
+      bench.forgetAsked();
+      bench.program.mail[word](REVIEWER);
+      await bench.run(20);
+      expect(bench.asked("claim", "read")).toEqual([
+        `claim reviewer ${word === "want" ? "soft" : "hard"}`,
+        "read reviewer",
+      ]);
+      expect(bench.hears()).toEqual(["reviewer not-allowed"]);
+    }
+  });
 });
 
 describe("the connection", () => {
