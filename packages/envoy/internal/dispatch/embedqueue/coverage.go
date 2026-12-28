@@ -216,12 +216,12 @@ var insertMissingIssues = `
 // current text (text changed with the trigger off, as a restore or replication does) at that
 // text, starting the row's wait and attempts again as embeddings_enqueue does on a text change;
 // a text with nothing to embed is repaired too, and scanPending then settles the row.
-// It is a compare-and-swap: the stale CTE captures each row's content_hash as seen, and the
-// update writes only where the row still holds seen. Under READ COMMITTED an update that finds
-// its row changed since the statement's snapshot re-checks its WHERE against the newest version,
-// so a trigger write committing after the read makes the update skip that row, keeping the
-// trigger's text, hash, claim and counters. The CTE takes no row lock (FOR UPDATE would re-read
-// the newest version into seen and defeat the check).
+// It is a compare-and-swap: the stale CTE captures each row's content_hash as seen, and the locked
+// CTE keeps only the rows that still hold seen. Under READ COMMITTED a row lock that finds its row
+// changed since the statement's snapshot re-checks its conditions against the newest version, so a
+// trigger write committing after the read makes the repair skip that row, keeping the trigger's
+// text, hash, claim and counters. The stale CTE itself takes no row lock, which would re-read the
+// newest version into seen and defeat the check.
 var repairStaleIssues = `
 	with stale as (
 		select e.kind, e.id, e.content_hash as seen, item.text, item.hash
@@ -229,13 +229,18 @@ var repairStaleIssues = `
 		join embeddings e on e.kind = $1::text and e.id = item.id
 		where e.content_hash <> item.hash
 		limit $2
+	),
+	locked as materialized (
+		select e.kind, e.id, stale.text, stale.hash
+		from stale join embeddings e on e.kind = stale.kind and e.id = stale.id and e.content_hash = stale.seen
+		` + lockedInKeyOrder + `
 	)
 	update embeddings e
-	set text_snapshot = stale.text, content_hash = stale.hash, attempt_count = 0,
+	set text_snapshot = locked.text, content_hash = locked.hash, attempt_count = 0,
 	    confirmed_failures = 0, dead = false, dead_model = null, next_attempt_at = now(),
 	    pending_since = now()
-	from stale
-	where e.kind = stale.kind and e.id = stale.id and e.content_hash = stale.seen`
+	from locked
+	where e.kind = locked.kind and e.id = locked.id`
 
 // recordIssueSources records the source (issueSource) of up to $1 issues whose current source is
 // not the one recorded, or that have none recorded, and whose embeddings row holds the issue's
