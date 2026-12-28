@@ -952,6 +952,14 @@ BROWSER_SPLIT_SPECS = {
             2094,
         ],
     },
+    "e2e/issue-reference-count.e2e.ts": {
+        "seconds": 10,
+        "size": "small",
+        "workers": 2,
+        "shards": [
+            2195,
+        ],
+    },
     "e2e/issues-table.e2e.ts": {
         "seconds": 94,
         "shards": [
@@ -1068,7 +1076,7 @@ BROWSER_SPLIT_SPECS = {
         "seconds": 35,
         "size": "small",
         "shards": [
-            2195,
+            2219,
             2196,
             2197,
             2198,
