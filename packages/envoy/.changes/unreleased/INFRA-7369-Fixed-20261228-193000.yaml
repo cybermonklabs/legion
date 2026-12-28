@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+    Dispatch no longer keeps showing a pull request as open for good when it merges or closes while Dispatch reads it from GitHub and GitHub's event of the merge is lost. The push that shows the merge, or a link made to the pull request, now always leads to one more read, also when a read that began earlier ends after it or when GitHub refuses that read.
+time: 2026-12-28T19:30:00Z
+custom:
+    Issue: INFRA-7369

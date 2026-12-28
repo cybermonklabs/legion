@@ -61,6 +61,11 @@ func (r *Reconcile) ReadParentPullRequests(ctx context.Context, now time.Time) e
 		r.logPass(moved, 0, nil)
 		return fmt.Errorf("rate-limited moving the parent pull requests stored under a fork: %w", moveErr)
 	}
+	marks, err := unreadMarksMade(ctx, r.pool)
+	if err != nil {
+		r.logPass(moved, 0, nil)
+		return errors.Join(moveErr, err)
+	}
 	due, err := listDueParentPullRequests(ctx, r.pool, now.Add(-r.parentReadPeriod()), ParentPullRequestBatch)
 	if err != nil {
 		r.logPass(moved, 0, nil)
@@ -74,7 +79,7 @@ func (r *Reconcile) ReadParentPullRequests(ctx context.Context, now time.Time) e
 				return limited
 			}
 			counts.failed.Add(1)
-			if stampErr := MarkPullRequestHeadChecked(ctx, r.pool, row.Repo, row.Number, now); stampErr != nil {
+			if stampErr := MarkPullRequestHeadChecked(ctx, r.pool, row.Repo, row.Number, marks, now); stampErr != nil {
 				err = errors.Join(err, stampErr)
 			}
 			r.logger().Warn("dispatch delivery: read a parent's pull request", "repo", row.Repo, "number", row.Number, "error", err)

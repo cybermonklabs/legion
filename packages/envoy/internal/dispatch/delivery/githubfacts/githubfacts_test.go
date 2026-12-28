@@ -260,7 +260,7 @@ func TestAPullRequestStampedByARefusedReadIsNoAnswer(t *testing.T) {
 		t.Fatalf("PullRequest before the refusal = %t, %v; want the stored head", ok, err)
 	}
 	refused := time.Now()
-	if err := delivery.MarkPullRequestHeadChecked(t.Context(), database.Pool, "acme/web", 709, refused); err != nil {
+	if err := delivery.MarkPullRequestHeadChecked(t.Context(), database.Pool, "acme/web", 709, 0, refused); err != nil {
 		t.Fatalf("stamp the refused read: %v", err)
 	}
 	if _, ok, err := store.PullRequest(t.Context(), "acme/web", 709); err != nil || ok {
