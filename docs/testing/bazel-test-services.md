@@ -1,6 +1,6 @@
 # Optional servers for a target
 
-`go_test`, `harness_test` and `deadline_test` (and so `with_tools_test`, which passes it on) accept `services = ["postgres"]`, `["postgres17"]`, `["postgres_bun"]`, `["postgres_pg_stat"]`, `["seaweedfs"]`, `["nats"]`, `["nats_jetstream"]` or `["nats_jetstream_pool"]`, including combinations.
+`go_test`, `harness_test` and `deadline_test` (and so `with_tools_test`, which passes it on) accept `services = ["postgres"]`, `["postgres17"]`, `["postgres_bun"]`, `["postgres_large"]`, `["postgres_pg_stat"]`, `["seaweedfs"]`, `["nats"]`, `["nats_jetstream"]` or `["nats_jetstream_pool"]`, including combinations.
 `bun_test` uses the same wrapper.
 `bazel/go/services.bzl` maps each name to its server and the environment variables its tests read.
 The macros wrap an opted-in target in a `rules_itest` `service_test`.
@@ -56,6 +56,12 @@ Its report names each call it converts, pins or refuses, and why.
 Its `DISPATCH_TEST_DATABASE_URL` names a login that is no superuser and reads no superuser-only setting, so a target on it tests Dispatch's search without BM25 (`store_builtin_ranker_test`, `api_builtin_ranker_test`).
 The database owner can create trusted extensions, including the `btree_gin` that Dispatch's migrations create.
 The PostgreSQL 18 service starts with pinned `en_US.utf8` and `C.utf8` locale data, lists only those locales when it initializes its catalog, and uses the pinned UTC timezone.
+A PostgreSQL service of a test with `size = "small"` keeps its data directory and the log it writes in a private directory under `/dev/shm`, so that a busy disk does not delay it, where that memory filesystem has room for what the service reserves: 512 MiB, or 2,048 MiB for `postgres_large`.
+That directory is `/dev/shm/legion-test-servers-<uid>/<MiB>.<random>`: a server of any kind that keeps its files there names what it reserves, and a new one leaves the running ones what they reserved and have yet to write.
+A larger test's service stays in the test's own directories, and so does a small test's without that room or where `TEST_TMPDIR` is in memory already.
+A PostgreSQL service in `/dev/shm` can take more than it reserves, and is stopped only when its files pass twice that, which fails its test: write less data in that test, or put it on `postgres_large`.
+Until then it takes room that others reserved, so a test of any service there can fail with "No space left on device" beside such a service.
+The first line of `postgres-<port>.log` in the test's undeclared outputs says which place the service took and why, and the next service to start on the machine removes what a killed one left in `/dev/shm`.
 `bazel/seaweedfs:weed` supplies checksum-pinned SeaweedFS.
 Cipher's `storetest` can read `BROKER_TEST_POSTGRES` as the runfiles path of `//bazel/postgres:bin_postgres`, with `//bazel/postgres:postgres` in `data`.
 Without that variable, its own-server helper keeps the host `pg_config`/`PATH` lookup.
@@ -75,6 +81,9 @@ Where `TEST_TMPDIR` is in memory already, as on GitHub Actions, the files stay t
 Both routes use the same replicated fixture and table settings.
 The single-server services set Keeper's `max_log_file_size` to 0, because Keeper otherwise reserves 100 MiB of empty space for its log, more than the 64 MiB of `/dev/shm` that a container has by default.
 Put a test on such a service only where its server's directory stays under the room: past it, a small `/dev/shm` can run full.
+The room also has to hold what the test's largest insert reserves: before ClickHouse writes a block, it reserves free space in the store's filesystem for the block at its uncompressed size, and then as much again for a projection that holds all its columns.
+Where less is free, it refuses the insert (`Cannot reserve ..., not enough space`), however little the files would take.
+`clickhouse_volume_timeline` has the largest room, 512 MiB, and also serves the two tests that fill `events.github_deliveries` with one insert: with its projection that insert reserves up to 398 MiB, and the files of those tests take about 25 MiB.
 A statement that finds no space there fails with exception 243 (`NOT_ENOUGH_SPACE`) or 75 (`No space left on device`), and so does its test.
 Where less than 4 MiB of `/dev/shm` is free at a server's end, the launcher's line in the test's log says so, with what that server used of its room.
 These files are memory, so the target's `resources:memory` tag has to cover the room beside the server's own limit.
