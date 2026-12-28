@@ -50,6 +50,7 @@ test("a message that waits when the session is switched never shows its words in
       version: async () => ({ version: MOD_TURN_PROMPT_CLAUDE_VERSION }),
       model: async () => "claude-opus-5-5",
       append: unused,
+      messages: unused,
     },
     turn: { abort: async ({ turnId }) => void aborted.push(turnId) },
     prompt: {

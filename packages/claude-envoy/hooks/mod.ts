@@ -690,6 +690,7 @@ function createLink(): SessionLink {
     readonly origin: ModAppendOrigin
     readonly message: ModAppendMessage
   }): void => {
+    if (arrived.door === "response") writer.responded()
     const armed = composer
     const recovery = armed?.recovery
     const [block] = arrived.message.content
@@ -842,6 +843,13 @@ export function register(on: On): void {
         homeDirectory: () => $.env.get("HOME"),
         append: (args) => $.session.append(args),
         submit: (args) => $.prompt.submit(args),
+        rowStands: async (uuid) => {
+          try {
+            return Array.isArray(await $.session.messages({ after: uuid }))
+          } catch {
+            return undefined
+          }
+        },
         readPrompt: () => $.prompt.read(),
         fillPrompt: (box) => $.prompt.fill(box),
         runCommand: (args) => $.command.run(args),

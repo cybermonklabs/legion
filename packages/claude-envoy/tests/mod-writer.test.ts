@@ -35,6 +35,7 @@ function rig(claudeVersion: string) {
   let refusals = 0
   let held: Promise<void> | undefined
   let isOlder = false
+  let standing: readonly string[] | undefined
   const sleepers: (() => void)[] = []
   const engine: WriterHost = {
     append: async (args: SessionAppendArgs): Promise<SessionAppendResult> => {
@@ -58,6 +59,7 @@ function rig(claudeVersion: string) {
       if (stopStands) resolve({ drop: HOST_STOPPED })
       return promise
     },
+    rowStands: async (uuid) => standing?.includes(uuid),
     storeGet: async (key) => store.get(key),
     storeSet: async (key, value) => void store.set(key, value),
     storeDelete: async (key) => void store.delete(key),
@@ -96,6 +98,9 @@ function rig(claudeVersion: string) {
       const { promise, resolve } = Promise.withResolvers<void>()
       held = promise
       return resolve
+    },
+    keepRows: (...uuids: string[]) => {
+      standing = uuids
     },
     refuseAppends: (count: number) => {
       refusals = count
@@ -447,6 +452,7 @@ test("a row no request read before its turn was aborted is held, written in its 
   const { appends, card, events, person, writer } = rig(LAST_BEFORE_TURN_PROMPTS)
   const ends = () => events.flatMap((event) => (event.kind === "rows-read" ? event.uuids : []))
   writer.turnStarted("turn")
+  writer.stepRequested()
   await card("read before the end")
   writer.stepRequested()
   expect(ends()).toEqual(["row-1"])
@@ -487,4 +493,71 @@ test("a card for a stopped session is held out of the conversation, and a turn t
   expect(appends).toEqual(["for the stopped session"])
   writer.stepRequested()
   expect(ends()).toEqual([answer.uuid])
+})
+
+test.each(["names", "cannot say"] as const)(
+  "a row that Claude Code keeps across an Escape ends there and is written no second time, where it %s which rows stand",
+  async (says) => {
+    const { appends, card, events, keepRows, person, stop, writer } = rig(LAST_BEFORE_TURN_PROMPTS)
+    const ends = () => events.flatMap((event) => (event.kind === "rows-read" ? event.uuids : []))
+    const interrupt = async (turnId: string) => {
+      await writer.turnEnded(turnId, "aborted")
+      writer.pointAtTurnEnd(turnId)
+      await settled()
+    }
+    stop()
+    writer.turnStarted("turn")
+    writer.stepRequested()
+    writer.responded()
+    await card("a card after the model has worked")
+    await person("m1", "Not that file.")
+    if (says === "names") keepRows("row-1", "row-2")
+    await interrupt("turn")
+    expect(ends()).toEqual(["row-1", "row-2"])
+    expect(writer.unread()).toEqual(["m1"])
+
+    await writer.promptEnters()
+    writer.turnStarted("answers nothing")
+    await interrupt("answers nothing")
+    await writer.promptEnters()
+    expect(appends).toHaveLength(2)
+    writer.turnStarted("next")
+    writer.stepRequested()
+    expect(writer.unread()).toEqual([])
+    expect(ends()).toEqual(["row-1", "row-2"])
+  },
+)
+
+test("a row that Claude Code dropped although the model had worked is held for the next prompt", async () => {
+  const { appends, card, keepRows, writer } = rig(LAST_BEFORE_TURN_PROMPTS)
+  writer.turnStarted("turn")
+  writer.responded()
+  await card("dropped all the same")
+  keepRows()
+  await writer.turnEnded("turn", "aborted")
+  expect(appends).toHaveLength(1)
+  await writer.promptEnters()
+  expect(appends).toEqual(["dropped all the same", "dropped all the same"])
+})
+
+test("a row stored after its turn started is not in the turn's first request, and stays unread until the next one", async () => {
+  const { card, events, person, submits, writer } = rig(LAST_BEFORE_TURN_PROMPTS)
+  const ends = () => events.flatMap((event) => (event.kind === "rows-read" ? event.uuids : []))
+  writer.turnStarted("two requests")
+  await person("m1", "Not that file.")
+  writer.stepRequested()
+  expect(ends()).toEqual([])
+  expect(writer.unread()).toEqual(["m1"])
+  writer.stepRequested()
+  expect(ends()).toEqual(["row-1"])
+  await writer.turnEnded("two requests", "answer")
+
+  writer.turnStarted("one request")
+  await card("nobody has read this")
+  writer.stepRequested()
+  await writer.turnEnded("one request", "answer")
+  writer.pointAtTurnEnd("one request")
+  expect(submits.map(({ args }) => args.text)).toEqual([
+    expect.stringContaining("nobody has read this"),
+  ])
 })

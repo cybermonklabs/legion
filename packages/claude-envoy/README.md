@@ -130,10 +130,11 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   messages to a role it holds, and every followed topic, in stream order. The
   server answers each frame `received` as it decodes and `done` once the session has it: in a
   Legion pane once the bridge reports that Claude Code took the delivery, and in a terminal
-  session once the message is in a request of the model (below, "How a message reaches the model"):
-  the prompt of a turn that an idle session starts (`$.prompt.submit`), a person's message that
-  entered the running turn, or a row (`$.session.append`) that a request carried. A Stop that
-  withdraws the message ends the wait too. The server hands on later
+  session once the message is in a request of the model, or in the conversation that Claude Code
+  stored (below, "How a message reaches the model"): the prompt of a turn that an idle session starts
+  (`$.prompt.submit`), a person's message that entered the running turn, or a row
+  (`$.session.append`) that a request carried or an Escape left standing. A Stop that withdraws the
+  message ends the wait too. The server hands on later
   frames meanwhile, up to the number that Envoy leaves unanswered for one session: 16 at an edge
   listener (`relayEdgeInFlight`), else 1,024. Of the rows of other agents' messages, the newest eight
   wait (`OPEN_CARDS_MAX`), and an older one is answered `done`. Envoy sends a frame that got no
@@ -1091,17 +1092,22 @@ A failed event batch is dropped rather than replayed.
 An aborted turn is confirmed by its named `turn-complete` event, after the writer finishes any withdrawal note.
 A tmux Stop whose three seconds pass before that event cancels the armed withdrawal and waits for the mod's answer until four seconds after the press: where the mod already committed the withdrawal, it answers once the note is appended, and the Stop is answered as stopped.
 
-Claude Code stores a plugin's row with the request that first carries it, and drops the row where an
-Escape, a Stop, a `/clear` or the end of the process comes first. The mod keeps each row until a
-request carried it. After an aborted turn, and for a card that a stopped session refuses, it holds
-the rows that none carried and writes them, in their order, in the `prompt.submit` hook of the
-prompt that starts the next turn, or at the first request of a turn that no such prompt started.
-Written at once, such a row would stand on disk at a close, and the agent would get it beside the
-frame that Envoy sends again. At a `/clear` or a `/resume` the frames of the messages that wait go
-back to Envoy, which hands them to their own session when it is resumed. Claude Code offers a plugin
-no call that takes a queued prompt back, so where such a prompt then starts a turn in the next
-session, the mod replaces its words with a line that says so and aborts that turn. Where it enters a
-turn that already runs, the line alone stands there.
+Claude Code stores a plugin's row with the request that first carries it. A turn's first request is
+composed as the turn starts, so a row stored after that waits for the turn's second request, or for
+the prompt that points at it at the turn's end. An Escape or a Stop takes the turn back where the
+model has produced nothing in it yet, and the row with it; after any work of the model the row
+stays. A `/clear` or the end of the process drops a row that waits. The mod keeps each row until a
+request carried it. After an aborted turn it asks Claude Code which rows stand (`$.session.messages`
+with `after`; one that does not take `after`, such as 2.1.311, keeps the rows of a turn with a
+response). A row that stands is delivered. The mod holds each other one, and a card that a stopped
+session refuses, and writes them, in their order, in the `prompt.submit` hook of the prompt that
+starts the next turn, or at the first request of a turn that no such prompt started. Written at
+once, such a row would stand on disk at a close, beside the frame that Envoy sends again, or on a
+branch that the resumed conversation leaves out. At a `/clear` or a `/resume` the frames of the
+messages that wait go back to Envoy, which hands them to their own session when it is resumed.
+Claude Code offers a plugin no call that takes a queued prompt back, so where such a prompt then
+starts a turn in the next session, the mod replaces its words with a line that says so and aborts
+that turn. Where it enters a turn that already runs, the line alone stands there.
 
 A person's own message from Dispatch's Agents page becomes the session's own user turn
 (`src/user-turn-router.ts`): the frame is only a candidate, and what makes a turn is Dispatch

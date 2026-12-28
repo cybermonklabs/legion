@@ -312,6 +312,7 @@ function engineOn(directory: string): EngineInterface {
       id: async () => SESSION_ID,
       version: async () => ({ version: MOD_MIN_CLAUDE_VERSION }),
       model: async () => MODEL_WITH_EFFORT,
+      messages: async () => unused("session.messages with a row to read on from"),
       append: async (args) => {
         const heldAppend = holdNextAppend
         holdNextAppend = undefined
@@ -931,9 +932,10 @@ test("session.state answers the interactive flag, current main-loop turn and unr
       turnId: "state-turn",
       unread: [],
     })
+    await runStep({ turnId: "state-turn", index: 0, model: MODEL_WITH_EFFORT, messageCount: 2 })
     expect((await message("not yet read", undefined, "person")).as).toBe("row")
     expect((await server.request("session.state", undefined)).unread).toEqual([MESSAGE])
-    await runStep({ turnId: "state-turn", index: 0, model: MODEL_WITH_EFFORT, messageCount: 2 })
+    await runStep({ turnId: "state-turn", index: 1, model: MODEL_WITH_EFFORT, messageCount: 4 })
     expect((await server.request("session.state", undefined)).unread).toEqual([])
   })
 })
@@ -951,8 +953,9 @@ test("an aborted turn appends one note within turn.complete and retains the unre
   const { engine, promptSubmit, server, turnStart, turnComplete } = started()
   const old = "withdraw-the-person"
   await turnStart(engine, { text: "go", turnId: old }, async (e) => ({ turnId: e.turnId }))
-  expect((await message("read before Esc", undefined, "person")).as).toBe("row")
   await runStep({ turnId: old, index: 0, model: MODEL_WITH_EFFORT, messageCount: 2 })
+  expect((await message("read before Esc", undefined, "person")).as).toBe("row")
+  await runStep({ turnId: old, index: 1, model: MODEL_WITH_EFFORT, messageCount: 4 })
   const unread = "This row was stored after the request."
   expect((await message(unread, undefined, "person")).as).toBe("row")
   expect((await message("unread agent card")).as).toBe("row")
@@ -1929,6 +1932,7 @@ test("a person's Send the session takes as a card is drawn as their tagged row, 
   await turnStart(engine, { text: "go", turnId: "turn-card-take" }, async (e) => ({
     turnId: e.turnId,
   }))
+  await runStep({ turnId: "turn-card-take", index: 0, model: MODEL_WITH_EFFORT, messageCount: 2 })
   const turnFrame = personSendFrame({ ...running, session: SESSION_ID })
   const waitingTurn = await delivery.enqueue({ subject: topic, raw: turnFrame }, open)
   expect(waitingTurn).toMatchObject({ waits: true })
@@ -1942,7 +1946,7 @@ test("a person's Send the session takes as a card is drawn as their tagged row, 
     open,
   )
   expect(waitingIssue).toMatchObject({ waits: true })
-  await runStep({ turnId: "turn-card-take", index: 0, model: MODEL_WITH_EFFORT, messageCount: 4 })
+  await runStep({ turnId: "turn-card-take", index: 1, model: MODEL_WITH_EFFORT, messageCount: 4 })
   await turnComplete(
     engine,
     { answer: "done", durationMs: 1, isAborted: false, reason: "answer", turnId: "turn-card-take" },
