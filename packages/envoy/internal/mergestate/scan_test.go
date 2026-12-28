@@ -301,7 +301,8 @@ func TestAPassReportsEachFailedKeyInTheOrderOfItsKeys(t *testing.T) {
 		refused := map[string]error{Key(numberedPR(2)): errors.New("refused the second"), Key(numberedPR(4)): errors.New("refused the fourth")}
 		bucket, _, ended := startHeld(t, p, followed(5), seedFollowed(t, 5))
 		for calls := bucket.waiting(); len(calls) > 0; calls = bucket.waiting() {
-			for _, call := range slices.Backward(calls) {
+			slices.SortFunc(calls, func(a, b heldCall) int { return strings.Compare(b.key, a.key) })
+			for _, call := range calls {
 				if call.op == "update" {
 					call.answer <- refused[call.key]
 				} else {
