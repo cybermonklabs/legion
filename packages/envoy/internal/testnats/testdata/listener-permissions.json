@@ -126,7 +126,8 @@
       "$JS.API.STREAM.MSG.GET.KV_envoy_presence",
       "$KV.envoy_presence.*.*",
       "envoy.private.direct_send.origin.*.*.*",
-      "envoy.private.direct_send.handled.*.*.*.*.*.*"
+      "envoy.private.direct_send.handled.*.*.*.*.*.*",
+      "envoy.roles.v1.successors.listener.__MACHINE_ID__"
     ],
     "deny": [
       "notifications.dispatch.>",
