@@ -1,9 +1,9 @@
--- 20261222142146_artifact_version_pass_marks.up.sql — a version write marks its document owed to
+-- 20261228150207_artifact_version_pass_marks.up.sql — a version write marks its document owed to
 -- the version pass, and the triggers that a demotion fires skip it.
 --
 -- document_block_versions_owe() runs from artifact_versions_block_index_owed on each insert of a
 -- document version (0122, 20261108070000). It also stamps the document's mark in
--- artifact_version_pass_owed (20261222142145), so a version that any build writes, the previous
+-- artifact_version_pass_owed (20261228150206), so a version that any build writes, the previous
 -- release's during a roll among them, reaches the pass, whatever the sweep's cursor has passed.
 --
 -- A demotion (versions.DemoteStatement) sets a whole row's markdown null and writes its delta in

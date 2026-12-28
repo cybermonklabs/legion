@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	dispatchversions "github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -31,9 +32,11 @@ var repackSourceTimeouts = map[string]string{
 var repackSourceLine = regexp.MustCompile(`(?m)^versions-repack-check: source_statements=(\d+) longest_source_statement=\S+ scratch_writes=(\S+)$`)
 
 // TestTheRepackCheckReadsTheSourceWithinItsLoginsTimeouts runs the real binary's
-// versions-repack-check against a source login whose statement, idle-in-transaction and idle
-// timeouts are production's read login's divided by 30, on one document of 192 versions of about
-// 1 MiB each, which the default --batch-bytes reads in several batches. Writing that document
+// versions-repack-check against a source login that is a member of dispatch_reader, on a database
+// that keeps the migrations' grants, as production's read login is: storetest.Open's template
+// revokes them. The login's statement, idle-in-transaction and idle timeouts are production's
+// divided by 30. The source holds one document of 192 versions of about 1 MiB each, which the
+// default --batch-bytes reads in several batches. Writing that document
 // into the command's own cluster takes longer than the login's statement timeout, so a read that
 // stayed open while the copy was written would be cancelled. The command exits 0 with
 // `versions-repack-check: ok`, copies the 192 versions, and prints scratch writes that took longer
@@ -49,8 +52,16 @@ func TestTheRepackCheckReadsTheSourceWithinItsLoginsTimeouts(t *testing.T) {
 		t.Fatalf("pg_config --bindir: %v", err)
 	}
 	binary := cmdtest.Build(t, "envoy-dispatch", serverTag)
-	source := storetest.Open(t)
 	ctx := context.Background()
+	source := storetest.OpenFrom(t, "this tree's runner with the read role's grants kept (TestTheRepackCheckReadsTheSourceWithinItsLoginsTimeouts)", func(databaseURL string) error {
+		database, err := store.Open(ctx, databaseURL)
+		if err != nil {
+			return fmt.Errorf("open the database: %w", err)
+		}
+		storetest.WithBuildDeadline(database)
+		defer database.Pool.Close()
+		return database.Migrate(ctx)
+	})
 	if _, err := source.Pool.Exec(ctx, `
 		insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice@d.example');
 		insert into issues (key, project_key, number, title, created_by, rank) values

@@ -115,20 +115,11 @@ func repackReaderURL(t *testing.T, source *store.Store, settings map[string]stri
 		t.Fatalf("create role %s: the database refused it (%v); this test needs a role that may create roles (CREATEROLE) or a superuser", role, err)
 	}
 	t.Cleanup(func() {
-		for _, statement := range []string{
-			"revoke all on all tables in schema public from " + role,
-			"revoke usage on schema public from " + role,
-			"drop role " + role,
-		} {
-			if _, err := source.Pool.Exec(context.Background(), statement); err != nil {
-				t.Errorf("%s: %v", statement, err)
-			}
+		if _, err := source.Pool.Exec(context.Background(), "drop role "+role); err != nil {
+			t.Errorf("drop role %s: %v", role, err)
 		}
 	})
-	statements := []string{
-		"grant usage on schema public to " + role,
-		"grant select on all tables in schema public to " + role,
-	}
+	statements := []string{"grant dispatch_reader to " + role}
 	for setting, value := range settings {
 		statements = append(statements, "alter role "+role+" set "+setting+" = '"+value+"'")
 	}
