@@ -62,14 +62,55 @@ func TestTheCacheKeepsNoValueLargerThanItself(t *testing.T) {
 }
 
 func TestPuttingAKeyTwiceCountsItOnce(t *testing.T) {
-	cache := New[string, []byte](64)
-	cache.Put("same", make([]byte, 32))
-	cache.Put("same", make([]byte, 32))
-	if cache.Held() != 32 {
-		t.Errorf("the cache counts %d bytes for one key put twice, want 32", cache.Held())
+	t.Parallel()
+	cache := New[string, string](6)
+	cache.Put("same", "aa")
+	cache.Put("other", "bb")
+	cache.Put("same", "not")
+	if got := cache.Held(); got != 4 {
+		t.Fatalf("Held after reusing a key = %d; want 4", got)
 	}
-	if cache.order.Len() != 1 {
-		t.Errorf("one key put twice left %d entries", cache.order.Len())
+	if cache.order.Len() != 2 {
+		t.Errorf("two keys with one duplicate left %d entries", cache.order.Len())
+	}
+	cache.Put("new", "cccc")
+	if got, ok := cache.Get("same"); !ok || got != "aa" {
+		t.Errorf("Get(same) = %q, %t; want the original value", got, ok)
+	}
+	if _, ok := cache.Get("other"); ok {
+		t.Error("the duplicate did not refresh the first key's place in the cache")
+	}
+}
+
+func TestUnequalChargesEvictOnlyWhatMustGo(t *testing.T) {
+	t.Parallel()
+	cache := New[string, string](12)
+	cache.PutSize("first", "a", 5)
+	cache.PutSize("second", "b", 4)
+	if got := cache.Held(); got != 9 {
+		t.Fatalf("Held for charges 5 and 4 = %d; want 9", got)
+	}
+	cache.PutSize("third", "c", 8)
+	if got := cache.Held(); got != 12 {
+		t.Errorf("Held after eviction = %d; want 12", got)
+	}
+	if _, ok := cache.Get("first"); ok {
+		t.Error("the charge of the third key should have evicted the first")
+	}
+	if got, ok := cache.Get("second"); !ok || got != "b" {
+		t.Errorf("Get(second) = %q, %t; want b, true", got, ok)
+	}
+	if got, ok := cache.Get("third"); !ok || got != "c" {
+		t.Errorf("Get(third) = %q, %t; want c, true", got, ok)
+	}
+	cache.Put("full", "abcdefghijkl")
+	for _, key := range []string{"second", "third"} {
+		if _, ok := cache.Get(key); ok {
+			t.Errorf("Get(%q) succeeded after a value filled the whole cache", key)
+		}
+	}
+	if got, ok := cache.Get("full"); !ok || got != "abcdefghijkl" || cache.Held() != 12 {
+		t.Errorf("Get(full) = %q, %t; Held = %d; want the 12-byte value alone", got, ok, cache.Held())
 	}
 }
 
@@ -120,6 +161,52 @@ func TestTheCacheChargesAtLeastTheValuesOwnBytes(t *testing.T) {
 	cache.PutSize("understated", make([]byte, 32), 1)
 	if held := cache.Held(); held != 32 {
 		t.Errorf("a 32-byte value charged 1 byte counts %d, want its own 32", held)
+	}
+}
+
+func TestReplacingAKeyChargesItsNewValueAlone(t *testing.T) {
+	t.Parallel()
+	cache := New[string, []byte](64)
+	consistent := func(when string) {
+		t.Helper()
+		var counted int64
+		for element := cache.order.Front(); element != nil; element = element.Next() {
+			counted += element.Value.(*entry[string, []byte]).size
+		}
+		if counted != cache.held || len(cache.items) != cache.order.Len() {
+			t.Fatalf("%s the list is charged %d, the cache counts %d, and the map holds %d keys against %d entries",
+				when, counted, cache.held, len(cache.items), cache.order.Len())
+		}
+	}
+
+	cache.Replace("answer", make([]byte, 16), 16)
+	cache.Replace("answer", make([]byte, 24), 40)
+	consistent("after a key's value was replaced")
+	if held := cache.Held(); held != 40 {
+		t.Fatalf("a key replaced with a value charged 40 bytes counts %d, want 40", held)
+	}
+	if value, held := cache.Get("answer"); !held || len(value) != 24 {
+		t.Fatalf("the replaced key reads %d bytes held=%t, want its new 24", len(value), held)
+	}
+
+	cache.Put("other", make([]byte, 24))
+	cache.Replace("answer", make([]byte, 8), 48)
+	consistent("after a replacement past the limit")
+	if held := cache.Held(); held != 48 {
+		t.Fatalf("after a replacement charged 48 bytes evicted the other key the cache counts %d, want 48", held)
+	}
+	if _, held := cache.Get("other"); held {
+		t.Fatal("the key used least recently was kept though the replacement's new charge passed the limit")
+	}
+	if value, held := cache.Get("answer"); !held || len(value) != 8 {
+		t.Fatalf("the replaced key reads %d bytes held=%t, want its new 8", len(value), held)
+	}
+
+	cache.Replace("answer", []byte("[]"), 65)
+	consistent("after a replacement charged past the whole cache")
+	if _, held := cache.Get("answer"); held || cache.Held() != 0 {
+		t.Fatalf("a key replaced with a value charged past the whole cache is held=%t and the cache counts %d, want neither",
+			held, cache.Held())
 	}
 }
 

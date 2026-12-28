@@ -13,8 +13,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -137,8 +137,8 @@ func TestARegistrationWhoseSessionLockIsHeldPastItsCallBudgetIsRefusedNamingTheL
 		})
 		fake.Advance(rig.deps.consumers.registrationCallBudgetOr())
 		recorder := testwait.Receive(t, "the registration's answer", answered)
-		if recorder.Code != http.StatusServiceUnavailable || !strings.Contains(recorder.Body.String(), deliveryReasonConsumerError) {
-			t.Fatalf("status = %d, body = %s; want the 503 %s of a registration whose session's lock was held", recorder.Code, recorder.Body.String(), deliveryReasonConsumerError)
+		if recorder.Code != http.StatusServiceUnavailable || !strings.Contains(recorder.Body.String(), string(refusedConsumerError)) {
+			t.Fatalf("status = %d, body = %s; want the 503 %s of a registration whose session's lock was held", recorder.Code, recorder.Body.String(), refusedConsumerError)
 		}
 		rig.requireOneLogLine(t, "WARN", consumerLockLine, sessionID, map[string]any{"error": context.DeadlineExceeded.Error()})
 		for _, line := range []string{consumerCallFailedLine, budgetEndedLine, lockNotFreeLine} {
@@ -256,7 +256,7 @@ func requireFilteredOnStoredRow(t *testing.T, rig *sessionConsumerRig, sessionID
 	if err != nil {
 		t.Fatalf("read the stored interest row of %s: %v", sessionID, err)
 	}
-	want := bus.SessionConsumerFilters(sessionConsumerFilter(sessionID, stored.Topics))
+	want := bus.SessionConsumerFilters(bus.SessionOwnSubjects(sessionID), sessionConsumerFilter(sessionID, stored.Topics))
 	if got := rig.filters(t, sessionID); !slices.Equal(got, want) {
 		t.Fatalf("the consumer of %s filters on %v, want %v, the topics of the row the bucket holds", sessionID, got, want)
 	}

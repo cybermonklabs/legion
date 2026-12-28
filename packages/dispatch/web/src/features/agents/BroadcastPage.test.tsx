@@ -318,7 +318,7 @@ test.each([
   ["Use BTW instead", "steer", "failed"],
   ["Use Send instead", "btw", "failed"],
   ["Retry", "steer", "pending"],
-] as const)("%s hands the focus on once its write lands", async (label, delivery, state) => {
+] as const)("%s: %s %s hands the focus on once its write lands", async (label, delivery, state) => {
   const user = userEvent.setup();
   const first = attempt({
     created_at: new Date(Date.now() - 5 * 60_000).toISOString(),

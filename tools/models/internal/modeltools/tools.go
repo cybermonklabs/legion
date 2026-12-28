@@ -1,4 +1,3 @@
-// Package modeltools resolves model checkers from Bazel runfiles.
 package modeltools
 
 import (
@@ -11,8 +10,6 @@ import (
 	"github.com/sjawhar/legion/tools/models/internal/manifest"
 )
 
-// Tools requires the evaluator and Apalache in Quint's home because Quint may
-// otherwise try to fetch them at runtime.
 func Tools(java bool) (map[string]string, error) {
 	variables := []string{"QUINT", "QUINT_HOME"}
 	rows := [][2]string{{"QUINT_ROW", "QUINT_VERSION"}, {"QUINT_EVALUATOR_ROW", "QUINT_EVALUATOR_VERSION"}}
@@ -64,8 +61,6 @@ func rowVersion(variable string) (string, error) {
 	return fields[1], nil
 }
 
-// Lake and lean must come from the same toolchain. A host's lake may be an elan
-// shim that downloads a toolchain on first use.
 func Lake(path string) error {
 	if !filepath.IsAbs(path) || filepath.Base(path) != "lake" {
 		return fmt.Errorf("declared model tools: MODELS_LAKE must name an absolute path to lake")

@@ -17,13 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// TestARefusedTradesLineNamesItsHint: the library answers invalid_request both to a trade it
-// cannot parse and to one the exchange refuses on policy, so the refusal line's code cannot tell
-// the two apart. Each line names its refusal's hint, the sentence the caller's error_description
-// ends with.
-//
-// The named revert: drop the hint note from Provider.writeError, and neither line names a hint.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).

@@ -14,8 +14,8 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -535,6 +535,7 @@ func TestAFenceWhoseBucketAnswersNoRowLeavesTheFilterItWroteOnALiveConsumer(t *t
 	t.Parallel()
 	rig := newSessionConsumerRig(t)
 	const sessionID = "ses_fence_row_gone"
+	counted, held := heldMetrics(t, rig)
 	const kept = "notifications.dispatch.issue.FENCEROWGONEKEPT.>"
 	const dropped = "notifications.dispatch.issue.FENCEROWGONEDROP.>"
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", kept, dropped))
@@ -543,7 +544,7 @@ func TestAFenceWhoseBucketAnswersNoRowLeavesTheFilterItWroteOnALiveConsumer(t *t
 	var once sync.Once
 	rig.deps.consumers.afterStoredRowRead = func() {
 		once.Do(func() {
-			if _, err := rig.harness.registry.Remove(context.Background(), sessionID, nil, store.RoleReleaseAuthority{Force: true}, nil); err != nil {
+			if err := interestBucket(t, rig).Delete(sessionID); err != nil {
 				t.Errorf("delete %s's interest row under the refollow's write: %v", sessionID, err)
 			}
 		})
@@ -555,8 +556,87 @@ func TestAFenceWhoseBucketAnswersNoRowLeavesTheFilterItWroteOnALiveConsumer(t *t
 		t.Fatalf("the bucket answers %v for %s's row, want no row at all: the fence judged its write against a row the delete left", err, sessionID)
 	}
 	requireFilters(t, rig, sessionID, kept)
+	if got := counted(filterAfterUnsubscribe, rowAbsent); got != 0 {
+		t.Errorf("the non-strict refollow counted %d holds after its landed write, want 0", got)
+	}
+	if got := held(); got != 0 {
+		t.Errorf("the non-strict refollow serves %d held sessions, want 0", got)
+	}
 	rig.store(t, "notifications.dispatch.issue.FENCEROWGONEKEPT.comment")
 	rig.awaitPending(t, sessionID, 1)
+}
+
+// The relay restart's settle judges a missing answer of its read after a write from the leaders,
+// on whichever pass that read follows (holdForMissingRow). Here a newer row lands under every
+// pass's write, so the loop passes again, until the read after the last pass answers a row this
+// build cannot decode: the settle holds there, logging and counting the hold, rather than running
+// out of passes on the line of a newer row, after which the restart pulled under the filter of the
+// row before it. The write below stands for the restart's passes and stores the row each read
+// after it answers.
+func TestASettleWhoseLastReadIsARowItCannotDecodeHolds(t *testing.T) {
+	t.Parallel()
+	rig := newSessionConsumerRig(t)
+	counted, held := heldMetrics(t, rig)
+	const sessionID = "ses_fence_last_undecodable"
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", "notifications.team.lastundecodable.all"))
+	ctx := testwait.Context(t)
+	passes := 0
+	leaders := rig.deps.consumers.leaderRow(rig.harness.registry, rig.deps.sessions, sessionID, filterAfterRestart)
+	err := rig.deps.consumers.fenceFilterWrite(ctx, rig.harness.registry, sessionID, filterAfterRestart, leaders, func() (uint64, filterWriteOutcome) {
+		passes++
+		_, wrote, err := rig.harness.registry.RefreshAt(ctx, sessionID)
+		if err != nil {
+			t.Fatalf("read %s's row before pass %d: %v", sessionID, passes, err)
+		}
+		if passes < filterFenceAttempts {
+			_, err = rig.harness.registry.Upsert(store.Interest{SessionID: sessionID}, []string{fmt.Sprintf("notifications.team.lastundecodable%d.all", passes)})
+		} else {
+			_, err = interestBucket(t, rig).Put(sessionID, []byte("{no interest row"))
+		}
+		if err != nil {
+			t.Fatalf("store %s's row under pass %d: %v", sessionID, passes, err)
+		}
+		return wrote, filterWriteLanded
+	})
+	if !errors.Is(err, errFilterHeld) {
+		t.Fatalf("the settle whose last read answered a row it cannot decode ended on %v, want %v, on which the restart pulls nothing", err, errFilterHeld)
+	}
+	if passes != filterFenceAttempts {
+		t.Errorf("the settle made %d passes, want all %d before the read that held it", passes, filterFenceAttempts)
+	}
+	if lines := linesIn(rig.harness.logs.String(), fenceExhaustionLine, map[string]any{"session_id": sessionID}); len(lines) != 0 {
+		t.Errorf("the settle logged a filter left on an older interest row for %s, whose bucket holds a row it cannot decode:\n%s", sessionID, rig.harness.logs.String())
+	}
+	if got := counted(filterAfterRestart, rowUndecodable); got != 1 {
+		t.Errorf("the held-rebuild count for writer %q and cause %q is %d, want 1", filterAfterRestart, rowUndecodable, got)
+	}
+	if got := held(); got != 1 {
+		t.Errorf("the listener serves %d sessions held after the settle, want 1", got)
+	}
+	requireHeldLine(t, rig, sessionID, filterAfterRestart, rowUndecodable)
+}
+
+// A restore whose corrective pass finds the session's row lost holds, and logs the hold's line and
+// no line of a newer row: the bucket holds none. The repair's first write landed, a row stored
+// under it sent the fence round again, and the row was lost before the corrective pass read it.
+func TestARestoreWhoseCorrectivePassFindsTheRowLostLogsNoNewerRow(t *testing.T) {
+	t.Parallel()
+	rig := newSessionConsumerRig(t)
+	const sessionID = "ses_restore_corrective_lost"
+	const kept = "notifications.dispatch.issue.RESTORELOSTKEPT.>"
+	const added = "notifications.dispatch.issue.RESTORELOSTADD.>"
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", kept))
+	freezeRegistrationBudgets(rig.deps)
+
+	requireRestoreMakesACorrectivePass(t, rig, sessionID, added, func() {
+		if err := interestBucket(t, rig).Delete(sessionID); err != nil {
+			t.Errorf("delete %s's interest row under the corrective pass: %v", sessionID, err)
+		}
+	})
+	if lines := linesIn(rig.harness.logs.String(), fenceExhaustionLine, map[string]any{"session_id": sessionID}); len(lines) != 0 {
+		t.Errorf("the restore logged a filter left on an older interest row for %s, whose bucket holds none:\n%s", sessionID, rig.harness.logs.String())
+	}
+	requireHeldLine(t, rig, sessionID, repairWriter(repairAfterDelete), rowAbsent)
 }
 
 func TestAWriteThatLandedWhoseReadOfTheBucketFailsNamesTheSessionTheRevisionAndTheError(t *testing.T) {

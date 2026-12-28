@@ -369,17 +369,39 @@ func (r *renewalRig) killRenewerOncePending(requestID string, waiting int) int {
 		_, err := os.Stat(filepath.Join(r.renewalDir(), "pending", requestID))
 		return err == nil
 	})
-	const why = "nothing the test can read shows a renewer start the use command decided on before that start's renewer records its pid, which renewerPIDs reads: " +
+	var holder []int
+	r.waitFor("one renewer of the sign-in to hold its lock", func() bool { holder = r.renewerPIDs(); return len(holder) == 1 })
+	const why = "a renewer start the use command decided while no renewer held the lock leaves nothing the test can read until it forks its first stage: " +
 		"until then the start is the command's own record read, flock try, log open and fork, which leave the renewal directory as an earlier start left it; " +
-		"the command is a child process, which synctest.Wait does not reach, and no later action of the test is ordered after its starts. " +
-		"startRenewer waits for the first stage, which starts the renewer and only then exits, renewerStartBound at most, " +
-		"and renewerWatch covers the record read, the flock try and the log open before it arms that bound"
-	testwait.Span(r.t, renewerStartBound+renewerWatch, why)
+		"the command is a child process, which synctest.Wait does not reach. Every decision made once a renewer holds the lock finds it held and starts nothing, " +
+		"and that holder recorded its pid, which renewerPIDs read, only after it took the lock, so renewerWatch from now, which covers that work up to the fork, " +
+		"is past the fork of every start decided before; the first stage and the renewer it starts are then processes renewerProcesses reads until they end"
+	testwait.Span(r.t, renewerWatch, why)
 	release := r.holdProcess(waiting)
+	r.waitFor(fmt.Sprintf("every renewer start of the held use command to end, leaving renewer %d alone", holder[0]), func() bool {
+		return slices.Equal(r.renewerProcesses(), holder)
+	})
 	killed, setup := r.killRenewer()
 	release()
 	r.waitRenewed(setup)
 	return killed
+}
+
+func (r *renewalRig) renewerProcesses() []int {
+	r.t.Helper()
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	var pids []int
+	for _, entry := range entries {
+		pid, err := strconv.Atoi(entry.Name())
+		if err != nil || !r.isRenewer(pid) {
+			continue
+		}
+		pids = append(pids, pid)
+	}
+	return pids
 }
 
 func firstOr(rows []requestRow) requestRow {
@@ -422,7 +444,21 @@ func (r *renewalRig) requireRenewalEnds(want string) {
 	if _, err := r.broker.Store.Pool.Exec(r.ctx, `delete from broker_serving`); err != nil {
 		r.t.Fatalf("delete the broker_serving row: %v", err)
 	}
-	r.waitFor("the enrollment's lease to lapse", func() bool { return !r.enrollmentLive() })
+	ends := r.leaseExpiry()
+	r.waitFor("the enrollment's lease to lapse at "+ends.Format(time.RFC3339Nano), func() bool {
+		var live bool
+		var expires, now time.Time
+		if err := r.broker.Store.Pool.QueryRow(context.Background(),
+			`select revoked_at is null and enrollment_lease_live(lease_expires_at), lease_expires_at, now() from enrollments where id = $1`, r.enrollmentID).
+			Scan(&live, &expires, &now); err != nil {
+			r.t.Fatal(err)
+		}
+		if live && (!expires.Equal(ends) || !now.Before(ends)) {
+			r.t.Fatalf("the enrollment is live at %s on Postgres's clock, its lease ending %s; once the renewer stopped, the broker's record of its last lease ended %s (renewer log %q)",
+				now, expires, ends, r.renewerLog())
+		}
+		return !live
+	})
 	if log := r.renewerLog(); !strings.Contains(log, want) {
 		r.t.Fatalf("the renewer log %q; want the line that says %q", log, want)
 	}

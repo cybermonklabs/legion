@@ -9,6 +9,7 @@ import type { Agent, IssueDetails, UserAgentState } from "../api/types";
 import { AuthGate } from "../app";
 import { CONTROL } from "../components/control-names";
 import { controlBar } from "./chips-line";
+import { commentThreadPage } from "./comment-fixture";
 import { jump, onFakeClock } from "./fake-clock";
 import { nextFrame } from "./frames";
 import { statesOf } from "./registry-states";
@@ -77,7 +78,7 @@ const issue: IssueDetails = {
   primary_artifact_id: "artifact-1",
   verification_artifact_id: "",
   project: "CORE",
-  referenced_by_count: 0,
+  referenced_by_count: null,
   route: null,
   repo: null,
   resolved_repo: null,
@@ -103,6 +104,7 @@ const originalApi = {
   listAgents: api.listAgents,
   listArtifacts: api.listArtifacts,
   listComments: api.listComments,
+  listCommentThreads: api.listCommentThreads,
   listIssueAsks: api.listIssueAsks,
   listIssues: api.listIssues,
   listMyReplies: api.listMyReplies,
@@ -196,6 +198,7 @@ function renderShellAt(
   ];
   api.listIssueAsks = async () => [];
   api.listComments = async () => [];
+  api.listCommentThreads = async () => commentThreadPage([]);
   api.listAgents = async () => listedAgents;
   api.listAgentStates = statesOf(() => listedAgents);
   api.getIssueSubscribers = async () => [];

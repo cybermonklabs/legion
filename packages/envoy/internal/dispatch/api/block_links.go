@@ -12,9 +12,13 @@ import (
 )
 
 func (s *server) getBlockLinks(w http.ResponseWriter, r *http.Request) {
-	caller, _, err := s.optionalActor(r)
+	caller, _, ok := s.admittedCaller(w, r)
+	if !ok {
+		return
+	}
+	caller, err := s.graphReader(r.Context(), caller)
 	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	query := r.URL.Query()
@@ -23,7 +27,7 @@ func (s *server) getBlockLinks(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	links, err := refs.BlockLinks(r.Context(), s.deps.Store.Pool, caller.Recorded(), documents[0].ID, documents[1].ID)
+	links, err := refs.BlockLinks(r.Context(), s.deps.Store.Pool, caller.Reader(), documents[0].ID, documents[1].ID)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -50,7 +54,7 @@ func (s *server) blockLinkDocuments(ctx context.Context, caller model.Actor, raw
 		}
 		found := false
 		if hidden == nil || !hidden[index] {
-			if documents[index], found, err = documentAtAddress(ctx, s.deps.Store.Pool, caller.Recorded(), text.TargetID(ref)); err != nil {
+			if documents[index], found, err = documentAtAddress(ctx, s.deps.Store.Pool, caller.Reader(), text.TargetID(ref)); err != nil {
 				return documents, err
 			}
 		}

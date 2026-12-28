@@ -80,7 +80,8 @@ func TestLoadRunsTheShippedHookWithoutTheKey(t *testing.T) {
 func aHook(mappings string) string { return minimalFile + "hooks: [" + mappings + "]\n" }
 
 func TestAHookNamesAMoveOfAnyOrder(t *testing.T) {
-	for _, move := range []string{"testing-reviewing", "reviewing-implementing", "step-implementing", "implementing-step", "step-step"} {
+	for _, move := range []string{"testing-reviewing", "reviewing-implementing", "step-implementing", "implementing-step", "step-step",
+		"testing-testing", "reviewing-reviewing", "implementing-implementing"} {
 		cfg, err := Load(writeConfigFile(t, aHook("{name: stuck, on: work_back, every: 1, moves: ["+move+"], roles: [tester], prompt: Words.}")), noEnv)
 		if err != nil {
 			t.Fatalf("Load(moves: [%s]): %v", move, err)
@@ -89,10 +90,10 @@ func TestAHookNamesAMoveOfAnyOrder(t *testing.T) {
 			t.Fatalf("Hooks of moves: [%s] = %+v, want the one move", move, cfg.Hooks)
 		}
 	}
-	_, err := Load(writeConfigFile(t, aHook("{name: stuck, on: work_back, every: 1, moves: [testing-testing], roles: [tester], prompt: Words.}")), noEnv)
-	want := `hooks[0].moves entry 1 is no move the daemon counts: a move is written "<from>-<to>", two workflow phases, which differ but in step-step`
+	_, err := Load(writeConfigFile(t, aHook("{name: stuck, on: work_back, every: 1, moves: [planning-planning], roles: [tester], prompt: Words.}")), noEnv)
+	want := `hooks[0].moves entry 1 is no move the daemon counts: a move is written "<from>-<to>", two workflow phases, which differ but in a step that runs again at its own place: step-step, implementing-implementing, testing-testing or reviewing-reviewing`
 	if err == nil || err.Error() != want {
-		t.Fatalf("Load(moves: [testing-testing]) error = %v, want %q", err, want)
+		t.Fatalf("Load(moves: [planning-planning]) error = %v, want %q", err, want)
 	}
 }
 
@@ -119,8 +120,8 @@ func TestAHookNamingAMoveNoLineMakesBackIsRefused(t *testing.T) {
 			t.Errorf("Load(moves: [%s]) error = %v, want %q", move, err, want)
 		}
 	}
-	if loaded != 41 {
-		t.Errorf("%d pairs were read as moves back, want 41", loaded)
+	if loaded != 44 {
+		t.Errorf("%d pairs were read as moves back, want 44", loaded)
 	}
 }
 

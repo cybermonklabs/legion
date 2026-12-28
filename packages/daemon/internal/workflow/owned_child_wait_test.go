@@ -108,7 +108,6 @@ func TestEachTaskOfAParentGetsTheStartItsChildrenHeld(t *testing.T) {
 		if err := returnRefused(t, pool, engine, root.Key); err != nil {
 			t.Errorf("the return of %s refused task b's own held start before b's first run: %v; want it released", root.Key, err)
 		}
-		joinsEnd(t, pool, engine, root.Key)
 
 		starts := startsOfTask(t, pool, root.Key, claim.RoleImplementer, "b")
 		if len(starts) != 1 {
@@ -543,6 +542,8 @@ func TestTheFirstStepOfAnUnrelatedTaskDoesNotInheritAParentsChildWait(t *testing
 	t.Parallel()
 	a := planTask{id: "a", steps: []string{"implementer:a", "reviewer"}, agents: []claim.Agent{"impl-a", "reviewer"},
 		state: record.TaskRunning, place: stepPlace(2)}
+	z := planTask{id: "z", steps: []string{"implementer:z", "tester:check-z"},
+		agents: []claim.Agent{"impl-z", "test-z"}, needs: []string{"a"}, state: record.TaskWaiting}
 	for _, tc := range []struct {
 		name  string
 		tasks []planTask
@@ -554,18 +555,24 @@ func TestTheFirstStepOfAnUnrelatedTaskDoesNotInheritAParentsChildWait(t *testing
 		due   func(t *testing.T, pool *pgxpool.Pool, engine *Engine, root record.Issue)
 	}{
 		{name: "a later version adds a task that needs nothing", task: "f", role: claim.RoleImplementer, at: phase.AwaitingChildren, stand: phase.Implementing,
-			tasks: []planTask{a, {id: "z", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"a"}, state: record.TaskWaiting}},
+			tasks: []planTask{a, z},
 			due: func(t *testing.T, pool *pgxpool.Pool, engine *Engine, root record.Issue) {
 				mustTake(t, "version 2", applyFacts(t, pool, engine)("version-2", laterVersion(t, root.Key, root.Generation, 2,
-					keyed(t, "a", "", []string{"implementer:a", "reviewer"}), keyed(t, "f", "", []string{"implementer:f"}),
-					keyed(t, "z", "", []string{"tester"}, "a", "f"))))
+					keyed(t, "a", "", a.steps), keyed(t, "f", "", []string{"implementer:f", "tester:check-f"}),
+					keyed(t, "z", "", z.steps, "a", "f"))))
 			}},
-		{name: "a later version adds a task at the wait's phase", task: "f", role: claim.RoleReviewer, at: phase.AwaitingChildren, stand: phase.Reviewing,
-			tasks: []planTask{a, {id: "z", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"a"}, state: record.TaskWaiting}},
+		{name: "an added task reaches the wait's exact review phase", task: "f", role: claim.RoleReviewer, at: phase.AwaitingChildren, stand: phase.Reviewing,
+			tasks: []planTask{a, z},
 			due: func(t *testing.T, pool *pgxpool.Pool, engine *Engine, root record.Issue) {
 				mustTake(t, "version 2", applyFacts(t, pool, engine)("version-2", laterVersion(t, root.Key, root.Generation, 2,
-					keyed(t, "a", "", []string{"implementer:a", "reviewer"}), keyed(t, "f", "", []string{"reviewer:f"}),
-					keyed(t, "z", "", []string{"tester"}, "a", "f"))))
+					keyed(t, "a", "", a.steps), keyed(t, "f", "", []string{"implementer:f", "reviewer:review-f"}),
+					keyed(t, "z", "", z.steps, "a", "f"))))
+				if starts := startsOfTask(t, pool, root.Key, claim.RoleImplementer, "f"); len(starts) != 1 || starts[0].Phase != phase.Implementing {
+					t.Fatalf("f's implementer starts = %+v, want one implementing start before its review", starts)
+				}
+				seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: root.Repo,
+					Number: 45, Branch: claim.TaskBranch(root.Key, "f"), Base: root.DefaultBranch, HeadSHA: "head-f", Failing: []string{}})
+				taskMoves(t, pool, engine, root.Key, "f", TriggerImplementationReady, "")
 			}},
 		{name: "a running task that does not merge passes its last step", task: "d", role: claim.RoleImplementer, pulls: []string{"c"},
 			at: phase.Implementing, stand: phase.Implementing,

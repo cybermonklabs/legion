@@ -2,12 +2,12 @@ import {
   DISPATCH_TOKEN_SCOPES,
   isExplicitOnlyScope,
 } from "@legion/contracts/dispatch-api-constants";
+import { Checkbox } from "@legion/design/ui";
 import type { ReactNode } from "react";
 
 import type { DispatchTokenScope } from "../../api/types";
-import { heldChoice } from "../../components/held-press";
+import { heldPress } from "../../components/held-press";
 import { Pill } from "../../components/Pill";
-import { checkboxAccent } from "../../theme/classes";
 import { textMutedOnSurface, textSecondaryOnSurface } from "../../theme/shell-classes";
 import {
   ACT_AS_YOU,
@@ -83,13 +83,6 @@ function scopesAfterChoice<Id extends DispatchTokenScope>(
   return [...drawn, ...kept];
 }
 
-/** The scope boxes `offered`, each with the line saying what it allows, for the Edit and New
- *  token dialogs. `subject` is the token they belong to, so the boxes of one token are told from
- *  another's by name. `held` is for the boxes while the write they are part of is out: the Edit
- *  dialog's change its Save sent, or the New token dialog's mint. Held, a box is `aria-disabled`,
- *  never disabled, so the box the reader pressed keeps the focus, and a press changes none of the
- *  boxes, which keep showing the set that was sent (`heldChoice`). A held box is dimmed, as the
- *  browser paints a disabled one. */
 export function TokenScopeChoices<Id extends DispatchTokenScope>({
   chosen,
   held = false,
@@ -107,21 +100,16 @@ export function TokenScopeChoices<Id extends DispatchTokenScope>({
     <div className="space-y-2">
       {offered.map((scope) => (
         <div key={scope.id}>
-          <label
-            className={`flex items-center gap-2 text-sm font-medium ${textSecondaryOnSurface}`}
-          >
-            <input
-              {...heldChoice(held, (event) =>
-                onChoose(scopesAfterChoice(offered, chosen, scope.id, event.currentTarget.checked))
-              )}
-              aria-label={`${scope.label} (${subject})`}
-              checked={chosen.includes(scope.id)}
-              className={`size-4 shrink-0 rounded refused:opacity-50 ${checkboxAccent}`}
-              type="checkbox"
-            />
-            {scope.label}
-          </label>
-          <p className={`pl-6 text-xs ${textMutedOnSurface}`}>{scope.allows}</p>
+          <Checkbox
+            {...heldPress(held, () =>
+              onChoose(scopesAfterChoice(offered, chosen, scope.id, !chosen.includes(scope.id)))
+            )}
+            aria-label={`${scope.label} (${subject})`}
+            checked={chosen.includes(scope.id)}
+            label={scope.label}
+            weight="medium"
+          />
+          <p className={`pl-6 text-xs ${textSecondaryOnSurface}`}>{scope.allows}</p>
         </div>
       ))}
     </div>
@@ -168,7 +156,10 @@ export function ScopeLabels({
     return <span className={`text-xs ${textMutedOnSurface}`}>No scope</span>;
   }
   return (
-    <ul aria-label={`Scopes of ${subject}`} className="flex shrink-0 gap-1">
+    <ul
+      aria-label={`Scopes of ${subject}`}
+      className={tight ? "flex min-w-0 flex-wrap gap-1" : "flex shrink-0 gap-1"}
+    >
       {held.map((scope) => (
         <li className="flex" key={scope}>
           <Pill className={tight ? "px-0!" : undefined}>{SCOPE_LABELS[scope]}</Pill>

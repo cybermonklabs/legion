@@ -38,7 +38,7 @@ func pauseLines() []pauseLine {
 			seed: func(t *testing.T) (*pauseRig, func(*store.Store) error, func() bool) {
 				r := newPauseRig(t)
 				held := r.pauseLegion()
-				if err := r.st.PutClaim(r.ctx, r.claim(claim.RoleImplementer, supervise.StateIdle)); err != nil {
+				if _, err := r.st.PutClaim(r.ctx, r.claim(claim.RoleImplementer, supervise.StateIdle)); err != nil {
 					t.Fatalf("seed the implementer's claim: %v", err)
 				}
 				return r, func(st *store.Store) error {

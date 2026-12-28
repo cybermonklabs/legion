@@ -64,13 +64,10 @@ func PastBound(at time.Time, bound time.Duration, now time.Time) bool {
 	return at.Add(bound).Before(now)
 }
 
-// read is the running process's. A reminder already due does not explain a worker's quiet.
 func ReportExplainsQuiet(background bool, nextReminder time.Time, now time.Time) bool {
 	return background || nextReminder.After(now)
 }
 
-// It is 24 hours, the longest wait a worker can declare. After that bound a waiting issue's
-// quiet worker may appear in the controller's tick, and an idle-release backstop may wake its pod.
 const WaitSilenceBound = 24 * time.Hour
 
 func SilenceBound(issue record.Issue, configured time.Duration) time.Duration {
@@ -80,8 +77,6 @@ func SilenceBound(issue record.Issue, configured time.Duration) time.Duration {
 	return configured
 }
 
-// issue. Admission's tick list (silentWorkers) and stalled-tree measure (workingTrees) use
-// this rule. Neither sends the worker its phase task.
 func SilentPhaseWorker(issue, root record.Issue, gate record.TreeGate, role claim.Role, current phase.Phase, run record.RoleRun,
 	bound time.Duration, now time.Time,
 ) bool {
@@ -95,10 +90,6 @@ func SilentPhaseWorker(issue, root record.Issue, gate record.TreeGate, role clai
 	return PastBound(c.Step.LastStep(), SilenceBound(issue, bound), now)
 }
 
-// BackgroundStalledWorker is whether an unprompted phase worker's session has reported
-// background work continuously for longer than bound. The age is measured from the first
-// report in that stretch (record.RoleClaim.ActivityBackgroundSince), not the newest report.
-// Admission uses this rule in the controller's tick list (silentWorkers).
 func BackgroundStalledWorker(issue, root record.Issue, gate record.TreeGate, role claim.Role, current phase.Phase, run record.RoleRun,
 	bound time.Duration, now time.Time,
 ) bool {
@@ -129,7 +120,7 @@ func unpromptedPhaseWorker(issue, root record.Issue, gate record.TreeGate, role 
 	if c.Pending != nil && c.Pending.StillWorked(issue.Generation, current, c.State) {
 		return false
 	}
-	stop := actingStop(run, root)
+	stop := ActingStop(run, root)
 	return stop == 0 && c.Tree == root.Key && !queuedStartActs(run, stop, current)
 }
 
@@ -273,28 +264,6 @@ func refused(code, message string) intake.Result {
 
 func refusedLingering(issue record.Issue, request string) intake.Result {
 	return refused("TREE_LINGERING", fmt.Sprintf("the tree %s is lingering after it left the workflow, so %s of %s changed nothing", issue.Tree, request, issue.Key))
-}
-
-func (e *Engine) suspend(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, reason string) error {
-	targets, err := e.claimTargets(ctx, tx, issue)
-	if err != nil {
-		return err
-	}
-	found := false
-	for _, target := range targets {
-		if target.role != role {
-			continue
-		}
-		found = true
-		if err := e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "suspend", Tree: issue.Tree, Role: role,
-			Claim: target.token, Generation: issue.Generation, Reason: reason}); err != nil {
-			return err
-		}
-	}
-	if found {
-		return nil
-	}
-	return e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "suspend", Tree: issue.Tree, Role: role, Generation: issue.Generation, Reason: reason})
 }
 
 func (e *Engine) endSlotBinding(ctx context.Context, tx pgx.Tx, issue *record.Issue) error {

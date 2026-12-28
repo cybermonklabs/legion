@@ -16,6 +16,8 @@ import { whoAmIQuery } from "../../api/queries";
 import type { AskRewriteAnswer } from "../../api/types";
 import { ARM_ON_PRESS, firstFocusableIn } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
+import { UrgencyWord } from "../../components/list/urgency";
+import { askUrgency } from "../../components/list/urgency-words";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
 import { Dot, KindBullet } from "../../components/RowMarks";
@@ -52,7 +54,6 @@ import { clarificationFailure } from "../inbox/answer-failure";
 import type { OwnedAsk } from "../inbox/ask-name";
 import { originalOption } from "../inbox/ask-rewrite";
 import { askTurnHolder } from "../inbox/ask-turn";
-import { askUrgency } from "../inbox/ask-urgency";
 import { useBlockQuestion } from "../inbox/block-question";
 import { RewriteBadge } from "../inbox/RewriteBadge";
 import { handOffFocus, useAnswerFormFocus } from "../inbox/useAnswerFormFocus";
@@ -214,9 +215,6 @@ export function AskBody({
     words,
   } = form;
   const inBlock = frame === "block";
-  // The kept answer's note stays drawn while its own Retry is out, that Retry held
-  // (`KeptWriteNotice`'s `retrying`), so the Retry keeps the focus while the answer is out again.
-  // A Retry pressed elsewhere, as in Pending changes, carries no press of this card.
   const retriedNote = useRef<typeof mutation.kept>(undefined);
   useLayoutEffect(() => {
     if (mutation.kept !== undefined || !mutation.keptPending) retriedNote.current = undefined;
@@ -269,10 +267,7 @@ export function AskBody({
     [askedBack, formRef, takeChoiceFocus]
   );
   const urgency = askUrgency(displayedAsk.urgency);
-  const urgencyText =
-    kindWords && (urgency === "blocking" || urgency === "high")
-      ? ASK_LINE_WORDS.urgency[urgency]
-      : undefined;
+  const drawsUrgencyWord = kindWords && (urgency === "blocking" || urgency === "high");
   const turnHolder = askTurnHolder(displayedAsk, (threadQuery.data?.replies ?? []).at(-1));
   const viewer = useQuery(whoAmIQuery()).data?.login;
   const [root, setRoot] = useState<HTMLDivElement | null>(null);
@@ -419,19 +414,6 @@ export function AskBody({
       </div>
     );
   };
-  /** The body's half of the ask's one answer area (`inbox/AskAnswerArea.tsx`, which the reply box
-   *  under an answered ask mounts too): the draft and the field's paste, drop and keys are the
-   *  area's, and the box and these submits are the body's, because Answer, Save answer and Ask
-   *  back all post through `useAskAnswerForm` rather than as a comment of the box's own, and the
-   *  box is the ask's one row of the writing list. While the body refuses, the box is held:
-   *  `readOnly` in place of `disabled`, so it keeps the focus, and it takes no paste, drop or
-   *  Ctrl+Enter. The Inbox's Enter puts the caret in the box by its `data-ask-answer`
-   *  (`askAnswer`), as its 1 to 9 find an option by `data-ask-option` (`Inbox.tsx`). The box
-   *  grows with its text up to half the window
-   *  (`growingField`), so a reason that Dispatch wrote after a form refusal shows whole and Answer
-   *  stays on the screen. Below `xl` with a coarse pointer, under the touch floor, it is two of
-   *  its lines tall at least, the area's `rows` as the reply box draws them, which `growingField`
-   *  gives it. */
   const answerArea = (
     <AnswerBox
       quote={{
@@ -587,11 +569,9 @@ export function AskBody({
           {dot}
         </>
       ) : null}
-      {urgencyText === undefined ? null : (
+      {!drawsUrgencyWord ? null : (
         <>
-          <span className="shrink-0 font-semibold" {...marks?.pageChrome}>
-            {urgencyText}
-          </span>
+          <UrgencyWord urgency={urgency} {...marks?.pageChrome} />
           {dot}
         </>
       )}
@@ -631,8 +611,6 @@ export function AskBody({
       {...marks?.authorText}
     >
       {(displayedAsk.options ?? []).length === 0 ? null : (
-        // Mark the group and its controls as held without removing the options from the
-        // tab order. AskChoiceRow refuses changes while held.
         <fieldset aria-disabled={refusing || undefined} className="min-w-0 space-y-2">
           <legend className="sr-only" {...marks?.pageChrome}>
             {ASK_FORM_WORDS.options}

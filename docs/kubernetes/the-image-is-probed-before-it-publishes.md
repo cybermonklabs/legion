@@ -15,7 +15,7 @@ The two probes the daemon shares hold the Legion plugin to the daemon's own cont
 They resolve every task agent and skill Legion's prompts name (`task(agent="…")`, `skill://…`) through the same launch, so an image with a broken Oh My Pi or plugin fails instead of publishing.
 
 The Legion plugin ships the task agents from `packages/pi-legion/agents/` in its `agents/` directory.
-It stages the Legion skills named in `packages/pi-shared/src/role-skills.json` at `dist/skills`, including `sdd` and its worker brief script.
+It stages the Legion skills named in `packages/pi-shared/src/role-skills.json` at `dist/skills`.
 It bundles the community skill packages `superpowers` and `compound-engineering`, each at the release its manifest pins.
 Each role gets the skills of its row of the role skill table, so only the architect sees `brainstorming`.
 The launch probes resolve every skill some row names.
@@ -27,6 +27,8 @@ The Envoy plugin ships these skills in its `dist/skills`:
 - `asd-ste100`
 
 - `asking-well`
+
+- `dispatch-decision-support`
 
 - `dispatch-first`
 

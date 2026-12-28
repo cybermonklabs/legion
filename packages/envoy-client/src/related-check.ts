@@ -8,10 +8,14 @@ import {
 import { linkFor } from "./dispatch-commands/links";
 import { messageFor } from "./errors";
 
+export const DECISION_SUPPORT_LINE =
+  "Before asking a person, run skill://dispatch-decision-support.";
+
 export interface RelatedCheckContext {
   readonly project: string;
   readonly text: string;
   readonly linkBase: string | undefined;
+  readonly answers?: ReadonlyMap<string, readonly string[]>;
 }
 
 export function relatedCheckLines(
@@ -30,7 +34,7 @@ export function relatedCheckLines(
     ];
   }
   try {
-    lines.push(...otherProjectLines(suggestions, context.linkBase));
+    lines.push(...otherProjectLines(suggestions, context));
   } catch (error) {
     lines.push(`The answers of other projects could not be shown: ${messageFor(error)}`);
   }
@@ -122,7 +126,7 @@ function relatedCheckForm(suggestions: Suggestions, context: RelatedCheckContext
   if (form.form === "items") {
     const header =
       form.mode === undefined ? "Related items:" : `Related items (searched by ${form.mode}):`;
-    return [header, ...form.related.flatMap((item) => relatedItemLines(item, context.linkBase))];
+    return [header, ...form.related.flatMap((item) => relatedItemLines(item, context))];
   }
   return [
     form.mode === undefined
@@ -131,18 +135,18 @@ function relatedCheckForm(suggestions: Suggestions, context: RelatedCheckContext
   ];
 }
 
-function otherProjectLines(suggestions: Suggestions, linkBase: string | undefined): string[] {
+function otherProjectLines(suggestions: Suggestions, context: RelatedCheckContext): string[] {
   const items = suggestions.other_projects ?? [];
   if (items.length === 0) return [];
   return [
     "Answered questions in other projects:",
-    ...items.flatMap((item) => relatedItemLines(item, linkBase, true)),
+    ...items.flatMap((item) => relatedItemLines(item, context, true)),
   ];
 }
 
 function relatedItemLines(
   item: WriteSuggestion,
-  linkBase: string | undefined,
+  context: RelatedCheckContext,
   namesProject = false
 ): string[] {
   try {
@@ -152,9 +156,9 @@ function relatedItemLines(
       namesProject && item.owner.kind === "issue" && project !== undefined && project !== ""
         ? `${project}: ${label}`
         : label;
-    const lines = [`- ${named} → ${linkFor(item.href, linkBase)}`];
+    const lines = [`- ${named} → ${linkFor(item.href, context.linkBase)}`];
     if (item.kind === "ask") {
-      lines.push(...askLines(item.ask));
+      lines.push(...(context.answers?.get(item.id) ?? askLines(item.ask)));
     }
     return lines;
   } catch (error) {

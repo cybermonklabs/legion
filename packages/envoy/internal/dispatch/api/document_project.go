@@ -78,33 +78,53 @@ type documentSocket interface {
 
 func (s *server) seenDocumentSocket(socket documentSocket) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		reader, judged := r.Context().Value(documentSocketReaderKey{}).(model.Actor)
+		reader, judged := r.Context().Value(documentSocketReaderKey{}).(documentSocketReader)
 		if !judged {
 			writeError(w, r, apicode.DocSocketCredentialRefused, docSocketCredentialRefusal)
 			return
 		}
-		if canonicalUUID(r.PathValue("room")) && !s.roomReadBy(r, reader) {
-			socket.RefuseHiddenDocument(w)
+		if canonicalUUID(r.PathValue("room")) && !s.roomReadBy(r, reader.actor) {
+			if !s.refusedBySocketCheck(w, r) {
+				socket.RefuseHiddenDocument(w)
+			}
 			return
 		}
 		ctx := r.Context()
+		actor := reader.actor
 		if read, ok := ctx.Value(liveSocketReadKey{}).(liveSocketRead); ok {
-			reader.Viewer = read.viewer
+			actor.Viewer = read.viewer
 			if read.epoch != s.socketAccess.Epoch() {
-				viewer, err := s.viewerOf(ctx, reader)
+				viewer, err := s.viewerOf(ctx, actor)
 				if err != nil {
+					if s.refusedBySocketCheck(w, r) {
+						return
+					}
 					s.log().Error("dispatch: renew the document socket's reader before admission", "error", err)
 					socket.RefuseHiddenDocument(w)
 					return
 				}
-				reader.Viewer = &viewer
+				actor.Viewer = &viewer
 			}
-			ctx = model.WithSocketReader(ctx, reader)
+			ctx = model.WithSocketReader(ctx, actor)
 		} else {
-			ctx = withSocketRequestReader(ctx, reader)
+			ctx = withSocketRequestReader(ctx, actor)
 		}
+		if s.refusedBySocketCheck(w, r) {
+			return
+		}
+		reader.handOff.at = s.clock().Now()
+		close(reader.handOff.done)
 		socket.ServeHTTP(w, r.WithContext(ctx))
 	}
+}
+
+func (s *server) refusedBySocketCheck(w http.ResponseWriter, r *http.Request) bool {
+	ended := socketCheckEndOf(r)
+	if ended == nil {
+		return false
+	}
+	s.writeAuthenticationError(w, r, socketCheckRefusal(ended))
+	return true
 }
 
 func (s *server) roomReadBy(r *http.Request, reader model.Actor) bool {

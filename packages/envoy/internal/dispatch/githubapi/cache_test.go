@@ -58,7 +58,7 @@ func readTogether(t *testing.T, client *githubapp.Client, cache *responseCache, 
 		go func() {
 			defer done.Done()
 			request := httptest.NewRequest(http.MethodGet, Prefix+path, nil)
-			proxyREST(responses[i], request.WithContext(githubrate.WithCaller(waiter, api.GitHubProxyCaller)), client, cache)
+			proxyREST(responses[i], request.WithContext(githubrate.WithCaller(waiter, api.GitHubProxyCaller)), client, nil, cache)
 		}()
 		testwait.Receive(t, fmt.Sprintf("reader %d to wait in the cache for the shared answer", i), waiter.joined)
 	}
@@ -86,10 +86,10 @@ func TestProxyCacheCoalescesIdenticalReads(t *testing.T) {
 
 func TestProxyCacheKeepsOnlyTrimmedWorkflowRuns(t *testing.T) {
 	client, fake := newProxyRig(t)
-	fake.read = answering(`{"total_count":1,"workflow_runs":[{"check_suite_id":6,"event":"push","name":"CI","head_commit":{"message":"private body"}}]}`)
+	fake.read = answering(`{"total_count":1,"workflow_runs":[{"check_suite_id":6,"event":"push","name":"CI","path":".github/workflows/ci.yml","head_commit":{"message":"private body"}}]}`)
 	for range 3 {
 		got := proxy(client, http.MethodGet, Prefix+"repos/acme/web/actions/runs?head_sha="+headSHA)
-		want := "{\"total_count\":1,\"workflow_runs\":[{\"check_suite_id\":6,\"event\":\"push\",\"name\":\"CI\"}]}\n"
+		want := "{\"total_count\":1,\"workflow_runs\":[{\"check_suite_id\":6,\"event\":\"push\",\"path\":\".github/workflows/ci.yml\"}]}\n"
 		if got.Code != 200 || got.Body.String() != want || got.Header().Get("Content-Type") != "application/json" {
 			t.Fatalf("trimmed read: status %d body %q content-type %q", got.Code, got.Body.String(), got.Header().Get("Content-Type"))
 		}
@@ -139,7 +139,7 @@ func cacheRequest(client *githubapp.Client, cache *responseCache, path string) *
 	response := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodGet, Prefix+path, nil)
 	request = request.WithContext(githubrate.WithCaller(request.Context(), api.GitHubProxyCaller))
-	proxyREST(response, request, client, cache)
+	proxyREST(response, request, client, nil, cache)
 	return response
 }
 
@@ -218,6 +218,30 @@ func TestProxyCacheReplacesAChangedAnswer(t *testing.T) {
 	}
 	if strings.Join(validators, ",") != `,"v1","v2"` {
 		t.Fatalf("changed-answer validators = %q, want empty, v1, v2", validators)
+	}
+}
+
+func TestAProxyMissReadSendsNoClientETag(t *testing.T) {
+	t.Parallel()
+	client, fake := newProxyRig(t)
+	var validators []string
+	fake.read = func(w http.ResponseWriter, r *http.Request) {
+		validators = append(validators, r.Header.Get("If-None-Match"))
+		w.Header().Set("ETag", `"pull-706"`)
+		if r.Header.Get("If-None-Match") == `"pull-706"` {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		_, _ = fmt.Fprint(w, `{"title":"unchanged"}`)
+	}
+	path := "repos/acme/web/pulls/706"
+	for i := range 2 {
+		if got := cacheRequest(client, newResponseCache(), path); got.Code != http.StatusOK || got.Body.String() != `{"title":"unchanged"}` {
+			t.Fatalf("read %d: status %d body %q, want GitHub's 200", i+1, got.Code, got.Body.String())
+		}
+	}
+	if len(validators) != 2 || validators[0] != "" || validators[1] != "" {
+		t.Fatalf("the two reads GitHub was sent carried If-None-Match %q, want none on either", validators)
 	}
 }
 
@@ -442,7 +466,7 @@ func TestProxyCacheStalesTheWorkflowRunsOfChangedCheckRuns(t *testing.T) {
 				case checkRuns:
 					fmt.Fprintf(w, `{"check_runs":[{"id":%d,"name":"build","status":"completed","conclusion":"success","app":{"id":1},"check_suite":{"id":%d}}]}`, version, version)
 				default:
-					fmt.Fprint(w, `{"total_count":1,"workflow_runs":[{"check_suite_id":1,"event":"push","name":"CI"}]}`)
+					fmt.Fprint(w, `{"total_count":1,"workflow_runs":[{"check_suite_id":1,"event":"push","name":"CI","path":".github/workflows/ci.yml"}]}`)
 				}
 			}
 			read := func(path string) {
@@ -515,7 +539,7 @@ func TestProxyCacheStalesAWorkflowRunsReadInFlight(t *testing.T) {
 		case checkRuns:
 			fmt.Fprintf(w, `{"check_runs":[{"id":%d,"name":"build","status":"completed","conclusion":"success","app":{"id":1},"check_suite":{"id":%d}}]}`, answered, answered)
 		default:
-			fmt.Fprint(w, `{"total_count":1,"workflow_runs":[{"check_suite_id":1,"event":"push","name":"CI"}]}`)
+			fmt.Fprint(w, `{"total_count":1,"workflow_runs":[{"check_suite_id":1,"event":"push","name":"CI","path":".github/workflows/ci.yml"}]}`)
 		}
 	}
 	read := func(path string) {
@@ -615,7 +639,7 @@ func TestProxyCacheDoesNotShareCallerCancellation(t *testing.T) {
 	leaderDone := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		response := httptest.NewRecorder()
-		proxyREST(response, httptest.NewRequest(http.MethodGet, path, nil).WithContext(ctx), client, cache)
+		proxyREST(response, httptest.NewRequest(http.MethodGet, path, nil).WithContext(ctx), client, nil, cache)
 		leaderDone <- response
 	}()
 	testwait.Receive(t, "the first caller to reach GitHub", entered)
@@ -623,7 +647,7 @@ func TestProxyCacheDoesNotShareCallerCancellation(t *testing.T) {
 	waiterDone := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		response := httptest.NewRecorder()
-		proxyREST(response, httptest.NewRequest(http.MethodGet, path, nil).WithContext(waiter), client, cache)
+		proxyREST(response, httptest.NewRequest(http.MethodGet, path, nil).WithContext(waiter), client, nil, cache)
 		waiterDone <- response
 	}()
 	testwait.Receive(t, "the second caller to join the shared read", waiter.joined)

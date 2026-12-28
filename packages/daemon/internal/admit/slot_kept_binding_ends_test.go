@@ -209,31 +209,24 @@ func TestTheBindingEndsWhereTheApprovalOfTheCurrentHeadNoLongerHolds(t *testing.
 			assertBindingEndsStartHeld(t, pool, competitor)
 			assertBindingEndsStart(t, pool, work, phase.Implementing, true)
 		})
-		t.Run("a clean forward merge", func(t *testing.T) {
+		t.Run("the same pull request moves to a mergeable head", func(t *testing.T) {
 			pool, admission, binding, kept := setup(t, false, false)
 			signOffForKeptSlot(t, pool, admission, work)
-			pr := bindingEndsPullRequest(t, pool, 42)
-			pr.MergeForward = &record.MergeForward{Head: binding.Head, Base: "main", Role: claim.RoleImplementer}
-			inTx(t, pool, func(tx pgx.Tx) {
-				if err := record.NewStore().PutPullRequest(t.Context(), tx, pr); err != nil {
-					t.Fatalf("record the outstanding merge-forward request: %v", err)
-				}
-			})
 			const head = "head-with-main-merged-in"
 			pwApplied(t, pool, admission, "github", "forward-merge-pushed", intake.PullRequestSynchronized{Repo: "acme/widgets",
 				Number: 42, Branch: claim.IssueBranch(work), Base: "main", Before: binding.Head, HeadSHA: head, UpdatedAt: fixedNow.Add(time.Minute)})
-			if landed := bindingEndsPullRequest(t, pool, 42).MergeForward; landed == nil || landed.Landed != head {
-				t.Fatalf("merge-forward request after synchronize = %+v, want the landing at %s recorded", landed, head)
+			if pr := bindingEndsPullRequest(t, pool, 42); pr.HeadSHA != head {
+				t.Fatalf("pull request head after synchronize = %q, want %q", pr.HeadSHA, head)
 			}
 			pwApplied(t, pool, admission, "github", "forward-merge-is-clean", intake.PullRequestMergeability{Repo: "acme/widgets",
 				Number: 42, Base: "main", HeadSHA: head, Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean,
 				ReadAt: fixedNow.Add(2 * time.Minute)})
-			pr = bindingEndsPullRequest(t, pool, 42)
-			if pr.Number != 42 || pr.HeadSHA != head || pr.MergeState != record.MergeStateClean {
-				t.Fatalf("pull request after merge forward = #%d at %s (%s), want #42 clean at %s",
-					pr.Number, pr.HeadSHA, pr.MergeState, head)
+			pr := bindingEndsPullRequest(t, pool, 42)
+			if pr.Number != 42 || pr.HeadSHA != head || pr.Mergeability != record.MergeabilityMergeable || pr.MergeState != record.MergeStateClean {
+				t.Fatalf("pull request after the read = #%d at %s (%s, %s), want #42 clean and mergeable at %s",
+					pr.Number, pr.HeadSHA, pr.Mergeability, pr.MergeState, head)
 			}
-			standsIn(t, pool, work, phase.Retro, "the forward merge does not restart its task")
+			standsIn(t, pool, work, phase.Retro, "a head update on the same pull request does not restart the task")
 			assertLiveApproval(t, pool, work, binding)
 			assertSlots(t, pool, []record.Slot{kept})
 			assertBindingEndsStartHeld(t, pool, competitor)
@@ -272,7 +265,6 @@ func TestTheBindingEndsWhereTheApprovalOfTheCurrentHeadNoLongerHolds(t *testing.
 			assertBindingEndsStart(t, pool, competitor, phase.Implementing, true)
 			pwApplied(t, pool, admission, "dispatch", "competitor-leaves", status(competitor, "backlog", 2))
 			assertSlots(t, pool, []record.Slot{{Issue: work, Index: 0, AdmittedAt: fixedNow}})
-			runBranchRows(t, pool, work)
 			assertBindingEndsStart(t, pool, work, phase.Retro, true)
 		})
 		t.Run("the task does not carry", func(t *testing.T) {

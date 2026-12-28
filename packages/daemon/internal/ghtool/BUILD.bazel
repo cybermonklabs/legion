@@ -37,6 +37,7 @@ go_test(
         "standin_test.go",
     ],
     args = ["-test.parallel=16"],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/ghtool/ghtool_test.tsv",
     data = [
         "//packages/daemon/cmd/legion:files_testdata_gh_help_any",  # keep
     ],

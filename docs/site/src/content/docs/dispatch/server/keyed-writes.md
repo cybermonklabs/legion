@@ -7,10 +7,11 @@ A keyed write takes an optional `Idempotency-Key` request header naming the inte
 A route declared with `NoRequestKey` bypasses the keyed layer (`keyedMethod`, `internal/dispatch/api/request_keys.go`).
 The dashboard mints one per press and the `dispatch` CLI one per command's write, and each keeps its key on its retries.
 Their retry rules are defined in [`keyed-write.ts`](https://github.com/cybermonklabs/legion/blob/main/packages/dispatch/web/src/features/writes/keyed-write.ts) and [`dispatch-http.ts`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy-client/src/dispatch-http.ts), using the helpers in [`dispatch-api-constants.ts`](https://github.com/cybermonklabs/legion/blob/main/packages/contracts/src/dispatch-api-constants.ts) and [`dispatch-api-limits.ts`](https://github.com/cybermonklabs/legion/blob/main/packages/contracts/src/dispatch-api-limits.ts).
-No route requires the header: a write without one runs as it always did, unkeyed; Legion's outbox sends a key on message posts.
+No route requires the header: a write without one runs as it always did, unkeyed; Legion's outbox sends a key on comment posts.
 On `/api/v1` a `PUT` and a `DELETE` take no key, being idempotent already;
 on `/api/v2` they are keyed unless declared with `NoRequestKey`, so a repeated keyed `PUT` or `DELETE` is answered as its first was.
-The legacy-shaped delivery and Legion routes (`/api/v2/delivery/…`, `/api/v2/settings/delivery`, `/api/v2/projects/{key}/legion/…`) and the test hooks keep `/api/v1`'s rule.
+The legacy-shaped delivery and Legion routes (`/api/v2/settings/delivery`, `/api/v2/projects/{key}/legion/…`) and the test hooks keep `/api/v1`'s rule.
+The privacy acknowledgement also runs unkeyed: a retry must check whether the project still has that open revision.
 A `/api/v2` `PUT` whose whole body equals the object's present state and fields, sent by the caller the object records as having set them (anyone, for an object that records no setter; for a credential request, a caller the broker would let decide it, `record.MayDecide`), answers `200` with the object and writes nothing (`putChangesNothing`), and it is held first to the scopes and authorities the write it stands in for needs, so a caller the write would not let write is refused as the write refuses it;
 a `/api/v2` `PUT` answers `200` with the object, the follower `PUT` included, which `/api/v1` answers `204`.
 The fingerprint holds the route's pattern, so one key sent to a `/api/v1` route and then to its `/api/v2` route is two requests under one key, `422 KEY_REUSED`.
@@ -22,6 +23,10 @@ For an array or bodiless success, `Prefer: return=representation; include="dispa
 A negotiated `204` becomes `200` with `value: null`.
 Without that preference, the status and body are unchanged, including an array's final newline.
 Object answers keep their existing optional `write_recipients` member without requiring the preference.
+For a limited member, a person's name appears in `write_recipients` only if the member can already see that person on a readable item in the write's project.
+An inbox subscription alone does not count.
+When the write records events, the limited member's snapshot reports that its audience is
+not complete (`known: false`), even if no recipient was removed.
 Changing `Prefer` on a retry neither changes the fingerprint nor runs the handler again.
 This build merges `Prefer` into `Vary` once without replacing existing members, and never answers `Dispatch-Canonical-Write-Value`.
 
@@ -68,6 +73,17 @@ and one that gave the key up meanwhile is `KEY_IN_FLIGHT` with `Retry-After: 1`,
 An `Expect: 100-continue` repeat is `KEY_IN_FLIGHT` at once, with nothing read.
 The key is claimed, and its answer recorded, on a context the client's leaving does not end, bounded at 10 s.
 
+Command plan review and reversal require the person's own sign-in before Dispatch looks up a key.
+Once admitted, review, reversal and replay recheck the current cookie session and membership without renewing or ending either.
+Reversal also refuses any request body at that point, including JSON `null`.
+These pre-key refusals do not echo the key.
+
+A v1 agent upload whose complete body cannot establish its actor keeps ordinary keyed parser failures: a fresh parser `400` or `413` echoes the key and is stored, an identical retry replays it, and corrected bytes under that key receive `422 KEY_REUSED`.
+Ordinary and discarded inspection apply the same complete request Content-Type, ordinary multipart byte and count eligibility, typed JSON and text-validity checks before establishing the actor.
+An established wrong actor is refused before the key is claimed.
+Without an established actor, a request cannot release a saved or recovered success or execute an upload.
+A matching active request still receives `409 KEY_IN_FLIGHT`; a multipart temporary-file `5xx` releases its key so the same request can be tried again.
+
 Every other answer Dispatch gives before it has read a request's body - `KEY_INVALID`, the closed-issue upload refusal, `LOGIN_CHANGED`, a refused path parameter, a refusal before decoding - is written only once the rest of the body has been read and discarded, never spooled, up to the route's limit listed below.
 A browser that sends a whole upload before it reads the answer (WebKit, Firefox) otherwise met the connection's close as a reset and never saw the answer.
 A body past the limit replaces that answer with `413 CAP_EXCEEDED` on v1 uploads, the v1 handoff write and both v1 round trips, or `413 REQUEST_TOO_LARGE` on other routes, and the connection closes;
@@ -80,7 +96,17 @@ Each item below names a status and code, then its meaning.
 - The first answer, with `Idempotency-Replayed: ?1`
 
   When a repeat is answered by replaying a stored answer (with the same run named in `Dispatch-Going-Run` or none, method, route, path values, query, media type and body), the layer returns the stored status, headers and body without running the handler again.
+  The stored headers leave out those of the first answer's connection (RFC 9110 section 7.6.1, [`hopheader`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/hopheader/hopheader.go)): `Connection`, each header it names, `Keep-Alive` and the other hop-by-hop headers, so the `Connection: close` of a first answer on a connection past its age (`maxConnAge`) does not close the connection that asks again, and a row that holds them is replayed without them.
+  They leave out `Dispatch-Token-Expires` too: a key is its person's whichever of their credentials sends it, so a repeat's answer names the expiry of the personal token that sent the repeat, and none where the repeat presents no personal token.
   A repeat of an array or bodiless answer that sends the recipients preference gets the object described above instead, its audience read again from the stored event ids (`replayedWriteRecipients`, `deliverWriteAnswer`).
+  Before replaying a successful command plan review, Dispatch checks that the signed-in person still owns the run and can see every part of the saved plan, including the issue relationships it shows.
+  If any part has become hidden, Dispatch answers `404 GOING_PLAN_NOT_FOUND` instead of sending the saved response.
+  The first reversal receipt includes only rows whose issue and changed parent or blocker links the signed-in owner can see.
+  Omitting a row from the receipt does not change how reversal runs.
+  Before replaying a successful reversal, Dispatch checks that the person still owns the run and can see those targets for each row in the saved receipt.
+  If all rows still pass, Dispatch replays the receipt unchanged, including an empty receipt.
+  If a saved row cannot be verified against the recorded reversal or any of its targets is hidden, Dispatch answers `404 GOING_RUN_NOT_FOUND` without sending the saved receipt or its replay header.
+  The replay checks leave the key and the original write unchanged.
   What a repeat answers on each route, and when a kept answer is not replayed, is `IDEMPOTENCY_KEY_HEADER`'s description in [`dispatch-api-constants.ts`](https://github.com/cybermonklabs/legion/blob/main/packages/contracts/src/dispatch-api-constants.ts).
 
 - The first status with `ANSWER_NOT_KEPT`
@@ -113,9 +139,11 @@ Each item below names a status and code, then its meaning.
 
 - `409 LOGIN_CHANGED`
 
-  The write names its presser in `Dispatch-Login` (every write the page makes does, `POST`, `PATCH`, `PUT` and `DELETE` alike) and its caller is someone else, or no person at all (any bearer):
+  The write names its presser in `Dispatch-Login` (every write the page makes does, `POST`, `PATCH`, `PUT` and `DELETE` alike) and its caller is someone else, or a credential no page presents.
+  Only the browser's sign-in and a person's own token, acting for the person it names, press a write.
+  A broker-issued token, the shared agent token and a service token are answered `409` (`refuseChangedLogin`, `pressesOnAPage`):
   nothing ran and the key was not read, so it is untouched.
-  A caller that resolves to nobody (a lapsed cookie) gets the `401` written further in instead, the keyed layer's for a keyed write and the handler's for any other, and a write without the header is not checked.
+  A caller that resolves to nobody (a lapsed cookie) gets the `401` of the route's caller gate instead, which answers it before this check, and a write without the header is not checked.
   The page drops every write that login pressed.
 
 - `400 REQUEST_BODY_UNREADABLE`
@@ -133,7 +161,8 @@ A repeat of a write that committed can answer from its recovery point; if the ke
 This build's `test` handoff waits for nothing (the check states settler); the layer keeps the rule for a release whose handoff waits.
 Four kinds of write that deliver to sessions keep their own recovery point beside the key, so a repeat of `POST /api/v1/agents/{session_id}/messages`, `POST /api/v1/broadcasts`, `POST /api/v1/issues/{key}/messages`, or a comment (`POST /api/v1/issues/{key}/comments`, `POST /api/v1/artifacts/{id}/comments`), and of the same paths under `/api/v2`, answers what it made as it stands now, under the first's `201`, however the first request ended, and puts on its way whatever delivery a dead process left owed;
 a broadcast's repeat answers at once and sends what it owes behind the answer.
-A comment's or an issue message's replay reads every member fresh and keeps from the first answer only its `advice` and `ask_waiting_on`, and only when that answer was a 2xx.
+A comment's or an issue message's replay reads every member fresh and keeps from the first answer only its `advice`, `ask_waiting_on` and `people`, and only when that answer was a 2xx.
+A session's comment keeps `joined_thread`, the thread the write made it follow, in its recovery point, so its replay names that thread even where the first answer was lost.
 Neither send route takes a body `idempotency_key` any more.
 
 The issue, project and agent upload routes (`POST /api/v1/issues/{key}/artifacts`, `/projects/{key}/artifacts` and `/agents/{session_id}/artifacts`, and the same paths under `/api/v2`) keep the artifact id and version number in their recovery point.
@@ -141,20 +170,21 @@ A repeat answers `201` with `Idempotency-Replayed: ?1` and the kept body byte fo
 A key committed before these routes kept recovery points still answers `409 KEY_COMMITTED` if its answer was lost and the key is within its 24-hour window.
 
 Define (`POST /api/v1/definitions`, and the same path under `/api/v2`) keeps the definition's id in its recovery point, in the transaction that commits the definition ([Rewrite and Define](/legion/dispatch/server/rewrite-and-define/)).
-A repeat answers `201` with `Idempotency-Replayed: ?1` and the current definition. It starts no new definition or use, but can resume an unfinished model call if its process stopped.
+A repeat answers `201` with `Idempotency-Replayed: ?1` and the current definition.
+It starts no new definition or use, but can resume an unfinished model call if its process stopped.
 
 A status change (`POST /api/v1/issues/{key}/status-change`) keeps a recovery point beside its key as well (see the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/)).
 The recovery point and [`status_change.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/status_change.go) determine what a repeat writes and returns.
 
 A delivery a dead process left owed is made whether anyone asks again or not.
-Every write that delivers to sessions claims each attempt before its send and settles it after, on a context its client's cancellation does not reach.
-The maintenance loop's pass, once a minute, first settles `failed`, with its receipt, every owed attempt nothing can send:
+Every write that delivers to sessions commits its attempt `pending` beside one delivery intent, and the outbox's relay sends that intent after the commit, on a context its client's cancellation does not reach.
+An attempt a dead process left pending is sent by the relay of whichever process takes the publisher hold next, under its own attempt number and idempotency key, so the listener drops a frame that did land (see [Processes](/legion/dispatch/server/processes/)).
+The delivery resume's pass (`api.RunDeliveryResume`, lease `delivery-resume`), once a minute across the processes whose roles include `worker`, sends no delivery attempt.
+It clears the side questions whose wait of 60 seconds has ended without a send, hands the owed ones to its four send workers, at most 100 a pass and none after the pass's cutoff, and, while those sends run, settles `failed`, with its receipt, every owed attempt nothing can send:
 a mention attempt whose comment no longer holds the mention (`not sent: the comment no longer mentions this target`) or whose document is no longer a project's (`not sent: the document is gone`), each checked again under its owner's lock so a comment that holds its mention again keeps its attempt owed.
 A closed issue is not one of them: a message and a comment on a closed issue are delivered like any other, so an attempt stranded on an issue that closed under it is sent, not settled.
-A document that is no longer a project's owns no receipt, so that settle fails and each pass logs one `level=ERROR msg="dispatch: settle an owed delivery nothing can send"` per such attempt, which stays pending and out of every send batch until an operator restores its document or deletes its rows.
-It then sends each attempt that is still pending under a claim that has lapsed, is its message's or mention's latest, and was opened over a minute ago and inside the 72-hour duplicate window (`DELIVERY_DUPLICATE_WINDOW_MS`), the exact attempt it found under its own attempt number, so the listener drops a frame that did land;
-and the first attempt of a keyed send whose process died between committing its message and opening that attempt.
-An attempt that cannot be sent never takes a place in a send batch.
+A document that is no longer a project's owns no receipt, so that settle fails and each pass logs one `level=ERROR msg="dispatch: settle an owed delivery nothing can send"` per such attempt, which stays pending until an operator restores its document or deletes its rows.
+A pass starts no side-question send, settlement or statement once one interval has passed since it began, other than the record of a send that started, and a settlement the cutoff interrupts rolls back and leaves its attempt to a later pass.
 A session send records a delivery attempt for its stored message; the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/) and [`message_delivery.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/message_delivery.go) define when it answers and how delivery continues.
 A broadcast answers once its messages are committed, with its deliveries behind the answer.
 
@@ -175,7 +205,8 @@ A first attempt whose body cannot be read is answered `400 REQUEST_BODY_UNREADAB
 A repeat whose body cannot be read while its key's first request is still running is answered `409 KEY_IN_FLIGHT`.
 A body Dispatch cannot spool to its temporary directory is Dispatch's own failure, a 5xx with the key echoed, which the client asks again.
 
-Every answer the layer judged echoes the key back (`Idempotency-Key: <key>`) - not the `400 KEY_INVALID`, the refusal of a caller it could not resolve, or the `413` of a body past its route's limit, each of which it answers before it judges the key, nor, on any route, the `400 REQUEST_BODY_UNREADABLE` it answers itself for a body it could not read; none of these four runs the handler - and `/healthz` answers `idempotency_keys: true` on every build that judges the header - a fact of the binary, so it is true whatever the database or NATS answer, on a `503` too.
+Every answer the layer judged echoes the key back (`Idempotency-Key: <key>`) - not the `400 KEY_INVALID` or the `413` of a body past its route's limit, each of which it answers before it judges the key, nor, on any route, the `400 REQUEST_BODY_UNREADABLE` it answers itself for a body it could not read; none of these three runs the handler - and `/healthz` answers `idempotency_keys: true` on every build that judges the header - a fact of the binary, so it is true whatever the database or NATS answer, on a `503` too.
+A refusal the router's caller gate gives in front of this layer, in the handler's place - the route's caller rule refusing a caller for its credential or for the writer its body names - is made before the key is claimed: it names no key, and Dispatch keeps nothing under the key for it, so a repeat under the same key is judged again ([Credentials and scopes](/legion/dispatch/server/credentials-and-scopes/)).
 A check tells a Dispatch that runs this layer from one that ignores the header, and would run a retried write a second time, by one or the other: the deploy check reads `/healthz` (`scripts/e2e/lib/dispatch-keyed-comment.ts`).
 The agents' client reads no `/healthz`: every Dispatch at or above the rollback floor (`91be99d7ce57`, [Running more than one process](/legion/dispatch/server/processes/)) runs this layer on keyed routes, so it sends a failed keyed write again under its key and asks nothing first, whatever the echo says.
 [`answerEvent`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy-client/src/dispatch-http.ts) decides which refusals are final, and each needs the exact key echo.

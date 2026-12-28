@@ -15,8 +15,8 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -283,7 +283,7 @@ func (r *rateReading) read(ctx context.Context, installation int64, reading *git
 	accepted, conflict := r.client.RateBucket(installation, githubrate.Core, core)
 	githubrate.WriteConflict(r.log, reading, githubrate.Core, &core, conflict)
 	core = accepted
-	body, status, header, err := r.pastHold(ctx, installation, token, "/rate_limit")
+	body, status, header, err := r.pastHold(githubapp.Unconditional(ctx), installation, token, "/rate_limit")
 	if err == nil {
 		err = githubapp.CheckResponse(status, header, body)
 	}

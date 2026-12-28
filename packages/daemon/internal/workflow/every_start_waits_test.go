@@ -21,7 +21,6 @@ func TestEveryStartOfAStepWaitsForABusyAgent(t *testing.T) {
 		onTask(t, pool, engine, key, "x", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
 			return engine.startReady(ctx, tx, s.issue, s.plan, "", "the plan has a waiting task")
 		})
-		joinsEnd(t, pool, engine, key)
 	}
 	for _, tc := range []struct {
 		name           string
@@ -80,6 +79,7 @@ func TestEveryStartOfAStepWaitsForABusyAgent(t *testing.T) {
 					keyedTask{id: "x", steps: []string{"tester:k"}, state: record.TaskWaiting},
 					keyedTask{id: "y", steps: []string{"implementer", "tester:k"}, state: record.TaskWaiting},
 					keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"x", "y"}, state: record.TaskWaiting})
+				ranBefore(t, pool, root.Key, root.Generation, "x", "k")
 				firstStep(t, pool, engine, root.Key)
 				seedTaskPRs(t, pool, root.Key, "y")
 				taskMoves(t, pool, engine, root.Key, "y", TriggerImplementationReady, "")
@@ -125,7 +125,7 @@ func TestEveryStartOfAStepWaitsForABusyAgent(t *testing.T) {
 			},
 		},
 		{
-			name:   "retry",
+			name:   "requested changes",
 			role:   claim.RoleImplementer,
 			xPlace: stepPlace(1),
 			yPlace: stepPlace(1),
@@ -137,13 +137,9 @@ func TestEveryStartOfAStepWaitsForABusyAgent(t *testing.T) {
 					keyedTask{id: "y", steps: []string{"implementer:k", "reviewer"}, state: record.TaskRunning, place: stepPlace(2)},
 					keyedTask{id: "z", steps: []string{"tester"}, needs: []string{"x", "y"}, state: record.TaskWaiting})
 				startWaiting(t, pool, engine, root.Key)
-				seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleReviewer,
-					Claim: agentClaim(t, root.Key, "reviewer"), StepTask: "y", StepPlace: 2,
-					Decision: &record.ReviewDecision{State: "changes_requested", Body: "fix it"}})
-				apply := applyFacts(t, pool, engine)
-				heldByFailure(t, pool, engine, root.Key, claim.RoleReviewer, "")
-				mustTake(t, "the retry of y settles its review round", apply("retry-y",
-					intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision, Task: "y", Reason: "try y again"}))
+				mustTake(t, "the review on y's own pull request asks for changes", applyFacts(t, pool, engine)("changes-y",
+					intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 1, State: "changes_requested",
+						CommitID: "head", Author: "a-writer", AuthorCanWrite: true, Body: "fix it", SubmittedAt: stepClock}))
 				return root
 			},
 		},

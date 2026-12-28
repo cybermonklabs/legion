@@ -79,6 +79,55 @@ func TestGoTestCannotStart(t *testing.T) {
 	}
 }
 
+func TestDeclaredGoTestBinaryKeepsTheManifestVerdictAndEvents(t *testing.T) {
+	for _, tc := range []struct {
+		name, ran string
+		want      string
+	}{
+		{"selected test ran", "TestComparison", verdict.Pass},
+		{"different test ran", "TestSomethingElse", verdict.NoResult},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, m, _ := fixture(t)
+			m.GoTests[0].Run, m.GoTests[0].Tags, m.GoTests[0].Parallel = "^TestComparison$", nil, 3
+			s.options.Report = filepath.Join(t.TempDir(), "report.jsonl")
+			s.env["TEST_SRCDIR"] = s.work
+			s.env["MODELS_GO_TEST_BINARY"] = `{"model":"fixture","module":"mod","package":"checks","import_path":"example.com/checks","binary":"_main/checks.test","test2json":"_main/test2json"}`
+			s.env["GO_TEST_RUN_FROM_BAZEL"] = "1"
+			s.env["TESTBRIDGE_TEST_ONLY"] = "TestSomethingElse"
+			s.env["TEST_TOTAL_SHARDS"] = "2"
+			calls := 0
+			s.Packages = func(context.Context, manifest.GoTest) (map[string][]string, error) {
+				t.Fatal("declared executable must not load or build the source packages")
+				return nil, nil
+			}
+			s.Capture = func(_ context.Context, c checker.Command) checker.Output {
+				calls++
+				want := []string{filepath.Join(s.work, "_main/test2json"), "-t", "-p", goPackage,
+					filepath.Join(s.work, "_main/checks.test"), "-test.v=test2json", "-test.count=1", "-test.paniconexit0",
+					"-test.run=^TestComparison$", "-test.parallel=3"}
+				if !slices.Equal(c.Args, want) || c.Dir != filepath.Join(s.Root, "mod/checks") ||
+					c.Env["MODELS_DEPTH"] != "ci" || c.Env["LEGION_MODEL_INPUTS"] != filepath.Join(s.Root, "fixed/data.json") {
+					t.Fatalf("unexpected declared executable command: %v in %s", c.Args, c.Dir)
+				}
+				if c.Env["GO_TEST_WRAP"] != "0" || c.Env["GO_TEST_RUN_FROM_BAZEL"] != "" ||
+					c.Env["TESTBRIDGE_TEST_ONLY"] != "" || c.Env["TEST_TOTAL_SHARDS"] != "" {
+					t.Fatal("the outer Bazel test's filters or wrapper reached the replay")
+				}
+				return checker.Output{Text: goEvents(tc.ran, "pass")}
+			}
+			s.model(t.Context(), selected(m, "go-tests"), nil)
+			rows := s.results.Rows
+			if calls != 1 || len(rows) != 1 || rows[0].Property != "agrees" || rows[0].Verdict.Status != tc.want {
+				t.Fatalf("after %d commands, rows %+v, want property agrees with %s", calls, rows, tc.want)
+			}
+			if !strings.Contains(strings.Join(s.results.GoEvents, "\n"), tc.ran) {
+				t.Fatalf("report lost the Go test events: %v", s.results.GoEvents)
+			}
+		})
+	}
+}
+
 func TestInterruptDuringGoTestRecordsNoGoRow(t *testing.T) {
 	s, m, _ := fixture(t)
 	m.GoTests[0].Run = "^TestComparison$"
@@ -230,6 +279,75 @@ func TestTemporalPropertiesWithoutExhaustive(t *testing.T) {
 				rows[0].Verdict.Status != tc.status || rows[0].Verdict.Detail != tc.detail ||
 				(!wantVerify && rows[0].Backend != report.Pipeline) || stdout.String() != rows[0].Line()+"\n" {
 				t.Fatalf("verified=%t, exit=%d, rows=%+v, stdout:\n%s", verified, s.results.ExitCode(), rows, stdout)
+			}
+		})
+	}
+}
+
+func TestDeclaredGoTestBinariesReportTheirCasesAsOneTest(t *testing.T) {
+	const both = `<testsuite name="s2" failures="0"><testcase name="TestSecond"></testcase></testsuite>`
+	for _, tc := range []struct {
+		name, second, status string
+		unwritable           bool
+		want                 []string
+	}{
+		{"both passed", both, "pass", false, []string{"TestFirst", "TestSecond"}},
+		{"one failed", `<testsuite name="s2" failures="1"><testcase name="TestSecond"><failure>no</failure></testcase></testsuite>`, "fail", false, []string{"TestFirst", "TestSecond"}},
+		{"one left no report", "", "pass", false, nil},
+		{"the run could not write its events", both, "pass", true, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, m, _ := fixture(t)
+			m.GoTests = []manifest.GoTest{
+				{Name: "first", Module: "mod", Package: "./checks", Run: "^TestFirst$"},
+				{Name: "second", Module: "mod", Package: "./checks", Run: "^TestSecond$"},
+			}
+			m.Properties = []manifest.Property{{Name: "firstAgrees", Kind: "hold", GoTest: "first"}, {Name: "secondAgrees", Kind: "hold", GoTest: "second"}}
+			output := filepath.Join(t.TempDir(), "test.xml")
+			t.Setenv("XML_OUTPUT_FILE", output)
+			t.Setenv("TEST_SRCDIR", s.work)
+			t.Setenv("LEGION_MODELS_GO_EXEC", "_main/wrapper.sh")
+			t.Setenv("LEGION_GO_CASE_ADAPTER", "_main/caprunner")
+			t.Setenv("MODELS_GO_TEST_BINARY", `{"model":"fixture","module":"mod","package":"checks","import_path":"example.com/checks","binary":"_main/checks.test","test2json":"_main/test2json"}`)
+			s.Tools = func(bool) (map[string]string, error) { return map[string]string{"QUINT": "/example/quint"}, nil }
+			s.Capture = func(_ context.Context, c checker.Command) checker.Output {
+				name := strings.Trim(strings.TrimPrefix(c.Args[len(c.Args)-1], "-test.run="), "^$")
+				if c.Args[4] != filepath.Join(s.work, "_main/wrapper.sh") || c.Env["LEGION_GO_CASE_ADAPTER"] != "" || c.Env["XML_OUTPUT_FILE"] == output {
+					t.Errorf("%s ran %q with adapter %q, reporting to %q", name, c.Args, c.Env["LEGION_GO_CASE_ADAPTER"], c.Env["XML_OUTPUT_FILE"])
+				}
+				suite, status, code := `<testsuite name="s1" failures="0"><testcase name="TestFirst"></testcase></testsuite>`, "pass", 0
+				if name == "TestSecond" {
+					suite, status = tc.second, tc.status
+				}
+				if status == "fail" {
+					code = 1
+				}
+				if suite != "" {
+					if err := os.WriteFile(c.Env["XML_OUTPUT_FILE"], []byte("<testsuites>"+suite+"</testsuites>"), 0o600); err != nil {
+						t.Error(err)
+					}
+				}
+				return checker.Output{Text: goEvents(name, status), Code: code}
+			}
+			options := Options{Depth: "ci"}
+			if tc.unwritable {
+				options.Report = t.TempDir()
+			}
+			status, err := s.Run(t.Context(), []selection.Model{selected(m, "go-tests")}, options)
+			if (err != nil) != tc.unwritable || (status == 0) != (tc.status == "pass" && !tc.unwritable) {
+				t.Fatalf("status %d, error %v, want a %s", status, err, tc.status)
+			}
+			data, err := os.ReadFile(output)
+			if err != nil && !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+			var names []string
+			for _, part := range strings.Split(string(data), `<testcase name="`)[1:] {
+				name, _, _ := strings.Cut(part, `"`)
+				names = append(names, name)
+			}
+			if !slices.Equal(names, tc.want) {
+				t.Fatalf("the run's report holds %q, want %q:\n%s", names, tc.want, data)
 			}
 		})
 	}

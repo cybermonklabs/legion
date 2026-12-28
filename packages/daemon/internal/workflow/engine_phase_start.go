@@ -41,15 +41,15 @@ func (e *Engine) logUnprovedStart(ctx context.Context, s TaskScope, reason strin
 }
 
 type moveStart struct {
-	into                 phase.Phase
-	role                 claim.Role
-	start                record.WaitedStart
-	notices              []record.Notice
-	skipsMergeForward    bool
-	pull                 taskPull
-	owedEffect           int64
-	obligation           *record.ObligationRef
-	obligationGeneration uint64
+	into                  phase.Phase
+	role                  claim.Role
+	start                 record.WaitedStart
+	notices               []record.Notice
+	skipsPullRequestCheck bool
+	pull                  taskPull
+	owedEffect            int64
+	obligation            *record.ObligationRef
+	obligationGeneration  uint64
 }
 
 func (e *Engine) startMove(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, move moveStart) error {
@@ -130,8 +130,8 @@ func (e *Engine) startMove(ctx context.Context, tx pgx.Tx, s TaskScope, pr *reco
 			return err
 		}
 	}
-	if !move.skipsMergeForward {
-		if err := e.mergeForwardOnEntry(ctx, tx, s); err != nil {
+	if !move.skipsPullRequestCheck {
+		if err := e.pullRequestOnEntry(ctx, tx, s); err != nil {
 			return err
 		}
 	}
@@ -227,9 +227,6 @@ func (e *Engine) gateOpened(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 	if err := e.planFirstStep(ctx, tx, issue); err != nil {
 		return err
 	}
-	if err := e.enqueue(ctx, tx, issue.Key, record.IssueBranchOf(issue)); err != nil {
-		return err
-	}
 	if !claim.IsTreeRoot(issue.Key, issue.Tree) {
 		start, err := e.childArchitectStart(ctx, tx, issue)
 		if err != nil {
@@ -245,9 +242,6 @@ func (e *Engine) gateOpened(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 	}
 	if stored == nil {
 		return e.transition(ctx, tx, noPlanScope(issue), TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{}, nil, "")
-	}
-	if _, held, err := e.HoldForSinks(ctx, tx, issue); err != nil || held {
-		return err
 	}
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers || issue.Phase != phase.Admitted {
 		return err

@@ -168,6 +168,55 @@ func TestQueueCapFreesTheHighestRankedReadyPullRequestForEachFreePlace(t *testin
 	requireKind(t, v, 2, mergewindow.Queued, queuedTitle(2))
 }
 
+func TestQueuedSharedHeadDoesNotAdmitItsUnjudgedSibling(t *testing.T) {
+	t.Parallel()
+	const shared = "h1"
+	for _, read := range []bool{false, true} {
+		q := pull(1, issueAt("ACME", 40), queued)
+		sibling := pull(2, issueAt("ACME", 20), atHead(shared))
+		sibling.Mergeable = mergewindow.MergeableYes
+		peer := pull(3, issueAt("ACME", 10))
+		take := mergewindow.BotTake{Unread: mergewindow.PendingMergeability(3)}
+		want := mergewindow.NotJudged
+		if read {
+			peer.Mergeable = mergewindow.MergeableYes
+			take, want = mergewindow.BotTake{Take: true}, mergewindow.Held
+		}
+		s := window(q, sibling, peer)
+		s.Bot = &mergewindow.BotFacts{Takes: map[int]mergewindow.BotTake{2: {Take: true}, 3: take}}
+		e := evaluate(s, edge{shared, peer.Head})
+		h, v := verdictOf(t, e.Heads, sibling.Number)
+		if v.Kind != want || h.Conclusion != "success" || h.Title != queuedTitle(q.Number) {
+			t.Fatalf("read=%t: sibling=%+v, shared check=%q %q; want %v and queued success", read, v, h.Conclusion, h.Title, want)
+		}
+		if slices.ContainsFunc(e.Admissions, func(a mergewindow.Admission) bool {
+			return a.Number == sibling.Number && a.Kind == mergewindow.Free
+		}) {
+			t.Errorf("read=%t: the queued check admitted sibling #%d despite its %v judgement: %+v", read, sibling.Number, want, e.Admissions)
+		}
+	}
+}
+
+func TestUnreadQueueMoveDoesNotAdmitSiblingAtUnjudgedHead(t *testing.T) {
+	t.Parallel()
+	moving := pull(50, issueAt("ACME", 35), func(p *mergewindow.PullRequest) {
+		p.Unread = []string{mergewindow.UnreadQueue}
+	})
+	sibling := pull(51, issueAt("ACME", 25), atHead(moving.Head))
+	unread := pull(52, mergewindow.DeliveryRank{Unread: "the Dispatch issue of #52"}, atHead(moving.Head))
+	s := capped(4, nil, moving, sibling, unread)
+	s.Bot = &mergewindow.BotFacts{Takes: map[int]mergewindow.BotTake{50: {Take: true}, 51: {Take: true}}}
+	e := evaluate(s)
+	head, verdict := verdictOf(t, e.Heads, sibling.Number)
+	if verdict.Kind != mergewindow.Free || head.Conclusion != "failure" {
+		t.Fatalf("sibling verdict = %v, shared check = %q; want own Free and failed shared check", verdict.Kind, head.Conclusion)
+	}
+	i := slices.IndexFunc(e.Admissions, func(a mergewindow.Admission) bool { return a.Number == sibling.Number })
+	if i < 0 || e.Admissions[i].Kind != mergewindow.NotJudged {
+		t.Fatalf("unread queue move admitted its sibling at the unjudged head: %+v", e.Admissions)
+	}
+}
+
 // A queue at its cap frees no ready pull request, however high its rank.
 func TestQueueCapFreesNoReadyPullRequestWhileTheQueueIsAtItsCap(t *testing.T) {
 	t.Parallel()
@@ -974,6 +1023,37 @@ func TestQueueCapNamesThePlaceTakenAtAQueuedHead(t *testing.T) {
 	if k := slices.IndexFunc(e.Admissions, func(a mergewindow.Admission) bool { return a.Number == 5 }); k < 0 || e.Admissions[k].Kind != mergewindow.Free ||
 		!strings.Contains(e.Admissions[k].Reason, "shares its head with #1, in the merge queue") {
 		t.Fatalf("admissions %+v, want #5 freed at queued #1's head", e.Admissions)
+	}
+}
+
+func TestQueuedSiblingDoesNotAdmitAStagedHeadWithPendingConflicts(t *testing.T) {
+	t.Parallel()
+	shared := pull(5, issueAt("ACME", 35), atHead(headOf(1)))
+	s := capped(3, inQueue(1), append(queuedPulls(1), shared, pull(6, issueAt("ACME", 45)))...)
+	s.Bot = &mergewindow.BotFacts{InFlight: []mergewindow.HeadRef{{Number: 5, Head: headOf(1)}, {Number: 6, Head: headOf(6)}}}
+	answers := answer(s)
+	missing := mergewindow.ConflictKey{Base: s.BaseSHA, Head: headOf(1), Protected: headOf(6)}
+	clear, found := answers[missing]
+	if !found {
+		t.Fatal("the fixture did not ask the staged member's conflict question")
+	}
+	delete(answers, missing)
+	e := mergewindow.Evaluate(s, answers)
+	h, v := verdictOf(t, e.Heads, 5)
+	if h.Conclusion != "success" || v.Kind != mergewindow.NotJudged || !v.ConflictReadPending {
+		t.Fatalf("queued sibling changed pending verdict or lost its successful check: %+v", h)
+	}
+	admitted := func(e mergewindow.Evaluation) bool {
+		return slices.ContainsFunc(e.Admissions, func(a mergewindow.Admission) bool {
+			return a.Number == 5 && a.Kind == mergewindow.Free
+		})
+	}
+	if admitted(e) {
+		t.Fatalf("pending staged pull request got Free admission from its queued sibling: %+v", e.Admissions)
+	}
+	answers[missing] = clear
+	if ready := mergewindow.Evaluate(s, answers); !admitted(ready) {
+		t.Fatalf("clean staged pull request no longer gets an admission: %+v", ready.Admissions)
 	}
 }
 

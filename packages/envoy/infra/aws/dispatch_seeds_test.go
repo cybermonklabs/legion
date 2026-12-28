@@ -6,8 +6,6 @@ import (
 	"testing"
 
 	p "github.com/pulumi/pulumi-go-provider"
-	"github.com/pulumi/pulumi/sdk/v3/go/common/resource"
-	"github.com/pulumi/pulumi/sdk/v3/go/common/tokens"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 	"github.com/stretchr/testify/require"
 
@@ -17,14 +15,7 @@ import (
 
 func constructDispatch(t *testing.T, name string, args *envoyaws.DispatchArgs) (*pulumitest.Mocks, p.ConstructResponse, error) {
 	t.Helper()
-	m := defaultDispatchMocks(t)
-	resp, err := pulumitest.Construct(t, m, dispatchType, name, inputs(t, *args, fromUpstream), false,
-		map[tokens.Package]p.ProviderReference{
-			"aws":     {Urn: resource.URN(providerURN), ID: "example-aws-id"},
-			"command": {Urn: "urn:pulumi:s::p::pulumi:providers:command::example-command", ID: "example-command-id"},
-			"random":  {Urn: "urn:pulumi:s::p::pulumi:providers:random::example-random", ID: "example-random-id"},
-		})
-	return m, resp, err
+	return constructDispatchFrom(t, name, inputs(t, *args, fromUpstream))
 }
 
 func seedDispatchArgs() *envoyaws.DispatchArgs {
@@ -55,6 +46,8 @@ func dispatchSeedRows() []seedRow[envoyaws.DispatchArgs] {
 		str("eventStore.url", func(a *A, v string) { eventStoreOf(a).Url = pulumi.String(v) }, "http://"+lowerSeed+".internal.example:8123", "http://other-store.internal.example:8123"),
 		str("eventStore.schemaUser", func(a *A, v string) { eventStoreOf(a).SchemaUser = pulumi.String(v) }, lowerSeed, "other_schema"),
 		str("eventStore.schemaPasswordSecretArn", func(a *A, v string) { eventStoreOf(a).SchemaPasswordSecretArn = pulumi.String(v) }, secretArn+testSeed, secretArn+"-other-schema-password"),
+		str("eventStore.readUser", func(a *A, v string) { eventStoreOf(a).ReadUser = pulumi.String(v) }, lowerSeed, "other_dispatch"),
+		str("eventStore.readPasswordSecretArn", func(a *A, v string) { eventStoreOf(a).ReadPasswordSecretArn = pulumi.String(v) }, secretArn+testSeed, secretArn+"-other-read-password"),
 		str("namePrefix", func(a *A, v string) { a.NamePrefix = v }, lowerSeed+"-", "other-"),
 		str("secretNamePrefix", func(a *A, v string) { a.SecretNamePrefix = v }, testSeed+"/", "other/dispatch/"),
 		str("iamPath", func(a *A, v string) { a.IamPath = v }, "/"+lowerSeed+"/", "/other/"),
@@ -75,7 +68,7 @@ func dispatchSeedRows() []seedRow[envoyaws.DispatchArgs] {
 			return v
 		}},
 		str("vpcId", func(a *A, v string) { a.VpcId = pulumi.String(v) }, "vpc-"+lowerSeed, "vpc-other"),
-		str("subnetIds[1]", func(a *A, v string) { a.SubnetIds = pulumi.ToStringArray([]string{"subnet-a", v}) }, "subnet-"+lowerSeed, "subnet-other"),
+		str("subnetIds[1]", func(a *A, v string) { a.SubnetIds = subnetList("subnet-a", v) }, "subnet-"+lowerSeed, "subnet-other"),
 		str("peers[0].key", func(a *A, v string) { a.Peers[0].Key = v }, lowerSeed, "other-peer"),
 		str("peers[0].securityGroupId", func(a *A, v string) { a.Peers[0].SecurityGroupId = pulumi.String(v) }, "sg-"+lowerSeed, "sg-other"),
 		str("peers[0].ingressLogicalName", func(a *A, v string) { a.Peers[0].IngressLogicalName = v }, "ingress-"+lowerSeed, "other-ingress"),

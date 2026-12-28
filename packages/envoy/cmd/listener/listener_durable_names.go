@@ -30,12 +30,12 @@ func (s durableServer) Info(ctx context.Context, name string) (*jetstream.Consum
 	return protocolInfo(info), nil
 }
 
-func (s durableServer) Delete(ctx context.Context, name string) error {
+func (s durableServer) Delete(ctx context.Context, name string) (bool, error) {
 	err := s.client.JS().DeleteConsumer(bus.Stream, name, nats.Context(ctx))
 	if errors.Is(err, nats.ErrConsumerNotFound) {
-		return nil
+		return false, nil
 	}
-	return err
+	return err == nil, err
 }
 
 func protocolInfo(info *nats.ConsumerInfo) *jetstream.ConsumerInfo {
@@ -117,22 +117,43 @@ func durableInfo(ctx context.Context, client *bus.Client, durable string) (*nats
 	ctx, cancel := boundedContext(ctx)
 	defer cancel()
 	if client.ConsumerNames() == consumernames.ModeFresh {
-		names := durableNames(client, durable)
-		key := consumernames.DurableKey(durable)
-		sel, err := names.Resolve(ctx, key)
-		if err != nil {
-			return nil, err
-		}
-		if sel.Record.Current == "" {
-			return nil, fmt.Errorf("%w: the selection of %s names no current", nats.ErrConsumerNotFound, durable)
-		}
-		info, err := ownedDurable(ctx, client, names, key, sel.Record.Current)
+		info, err := freshDurableInfo(ctx, client, durable)
 		if err != nil {
 			return nil, err
 		}
 		return natsInfo(info)
 	}
 	return client.JS().ConsumerInfo(bus.Stream, durable, nats.Context(ctx))
+}
+
+func durableInfoWithTime(ctx context.Context, client *bus.Client, durable string) (*nats.ConsumerInfo, time.Time, error) {
+	ctx, cancel := boundedContext(ctx)
+	defer cancel()
+	if client.ConsumerNames() == consumernames.ModeFresh {
+		info, err := freshDurableInfo(ctx, client, durable)
+		if err != nil {
+			return nil, time.Time{}, err
+		}
+		read, err := natsInfo(info)
+		if err != nil {
+			return nil, time.Time{}, err
+		}
+		return read, info.TimeStamp, nil
+	}
+	return client.ConsumerInfoWithTime(bus.Stream, durable, nats.Context(ctx))
+}
+
+func freshDurableInfo(ctx context.Context, client *bus.Client, durable string) (*jetstream.ConsumerInfo, error) {
+	names := durableNames(client, durable)
+	key := consumernames.DurableKey(durable)
+	sel, err := names.Resolve(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	if sel.Record.Current == "" {
+		return nil, fmt.Errorf("%w: the selection of %s names no current", nats.ErrConsumerNotFound, durable)
+	}
+	return ownedDurable(ctx, client, names, key, sel.Record.Current)
 }
 
 func ownedDurable(ctx context.Context, client *bus.Client, names *consumernames.Names, key, name string) (*jetstream.ConsumerInfo, error) {
@@ -162,7 +183,7 @@ func natsInfo(info *jetstream.ConsumerInfo) (*nats.ConsumerInfo, error) {
 	return &out, nil
 }
 
-func ensureFreshDurable(ctx context.Context, client *bus.Client, durable string, subjects []string) (string, error) {
+func ensureFreshDurable(ctx context.Context, client *bus.Client, durable string, subjects []string, acquisition *bindAcquisition) (string, error) {
 	ctx, cancel := boundedContext(ctx)
 	defer cancel()
 	names := durableNames(client, durable)
@@ -205,11 +226,25 @@ func ensureFreshDurable(ctx context.Context, client *bus.Client, durable string,
 	}
 	current := sel.Record.Current
 	if created && current == createdHere {
+		if acquisition != nil {
+			at, err := client.StreamInfoTime(bus.Stream, nats.Context(ctx))
+			if err != nil {
+				return "", err
+			}
+			acquisition.readMissing(at)
+		}
 		return current, nil
 	}
 	info, err := ownedDurable(ctx, client, names, key, current)
 	if err != nil {
 		return "", err
+	}
+	if acquisition != nil {
+		read, err := natsInfo(info)
+		if err != nil {
+			return "", err
+		}
+		acquisition.read(read, info.TimeStamp, client.SubSubject())
 	}
 	create, err := jetstreamConfig(durableCreateConfig(client, current, durable, subjects))
 	if err != nil {

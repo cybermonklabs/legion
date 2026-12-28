@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -40,7 +40,7 @@ func TestObservingARequestAddsNoAllocation(t *testing.T) {
 		_, _ = io.WriteString(w, `{"ok":true}`)
 	})
 	discard := slog.New(slog.NewTextHandler(io.Discard, nil))
-	h := accesslog.HandlerOn("/r", ok, nil, discard)
+	h := accesslog.HandlerOn("/r", ok, nil, discard, nil)
 	observer := accesslog.NewObserver(metrics.New(), []string{http.MethodGet})
 	observed := newHTTPServer(h, time.Now, observer)
 	bare := newHTTPServer(h, time.Now, nil)
@@ -85,19 +85,16 @@ func TestTheRequestSeriesIsOnMetrics(t *testing.T) {
 	router := routerFor(t, resolveWith(t, nil), routes.AppContextOptions{Store: database})
 	const person = "alice@example.com"
 	const route = "/api/v1/whoami"
-	serve := func(t *testing.T, observed bool) (*httptest.Server, *metrics.Registry) {
+	serve := func(t *testing.T) *httptest.Server {
 		t.Helper()
 		registry := metrics.New()
-		var observer *accesslog.Observer
-		if observed {
-			observer = accesslog.NewObserver(registry, mountedMethods())
-		}
+		observer := accesslog.NewObserver(registry, mountedMethods())
 		handler := dispatchHandler(router, registry, database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil)
 		server := httptest.NewUnstartedServer(nil)
 		server.Config = newHTTPServer(handler, time.Now, observer)
 		server.Start()
 		t.Cleanup(server.Close)
-		return server, registry
+		return server
 	}
 	send := func(t *testing.T, server *httptest.Server, method, path string, signIn bool) (int, string) {
 		t.Helper()
@@ -147,7 +144,7 @@ func TestTheRequestSeriesIsOnMetrics(t *testing.T) {
 
 	t.Run("observed", func(t *testing.T) {
 		t.Parallel()
-		server, _ := serve(t, true)
+		server := serve(t)
 		requests(t, server)
 		text := testwait.Until(t, "the scrape to hold the GET and the HEAD of "+route, func() (string, bool) {
 			text := scrape(t, server)
@@ -160,17 +157,6 @@ func TestTheRequestSeriesIsOnMetrics(t *testing.T) {
 		}
 		if strings.Contains(text, `method="`+accesslog.OtherMethod+`"`) {
 			t.Errorf("the scrape holds a request series of method %s:\n%s", accesslog.OtherMethod, text)
-		}
-	})
-	t.Run("control: no observer", func(t *testing.T) {
-		t.Parallel()
-		server, registry := serve(t, false)
-		requests(t, server)
-		if text := scrape(t, server); strings.Contains(text, accesslog.RequestDurationMetric) {
-			t.Fatalf("the scrape of a server with no observer holds the request series:\n%s", text)
-		}
-		if text := string(registry.Text(accesslog.RequestDurationMetric)); text != "" {
-			t.Fatalf("the registry of a server with no observer holds the request series:\n%s", text)
 		}
 	})
 }

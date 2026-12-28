@@ -292,8 +292,6 @@ func newRegistrationRig(t *testing.T, pod string) *registrationRig {
 	}
 }
 
-// register writes the pod's registration with fields beside its token, and fails the test unless
-// the route answers 200.
 func (r *registrationRig) register(t *testing.T, fields map[string]any) {
 	t.Helper()
 	fields["pod_token"] = r.podToken
@@ -327,14 +325,6 @@ func (r *registrationRig) loggedOnly(t *testing.T, what string, want map[string]
 	}
 }
 
-// TestARegistrationReplacingAKeyLogsTheKeyItReplaced: a write that binds the registration to
-// another key is logged as registered, naming the registrar and the thumbprint it replaced beside
-// what was sent and stored. A renewal naming the key the row holds, and a write naming no key,
-// which keeps it, replace nothing and name nothing replaced. A write naming no key and no
-// generation that takes a key-bound row whole, here the row its registrar released, stores
-// neither, and is still logged naming the registrar beside the thumbprint it replaced, since the
-// line of a takeover is the one record of it.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (api_test.newRegistrationRig, logtest.SetDefault, logtest.Swap, slog.SetDefault).
@@ -372,11 +362,6 @@ func TestARegistrationReplacingAKeyLogsTheKeyItReplaced(t *testing.T) {
 	})
 }
 
-// TestARegistrationTheGenerationRuleRefusesLogsALineOfItsOwn: a write of a lower generation
-// than the row's changes nothing, so it is not logged as registered: it logs a WARN line of its
-// own naming the registrar and the thumbprint and generation it sent beside the row's, which it
-// left as it was.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (api_test.newRegistrationRig, logtest.SetDefault, logtest.Swap, slog.SetDefault).

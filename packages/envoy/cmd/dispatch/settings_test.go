@@ -19,8 +19,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -30,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/prclose"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
@@ -414,7 +416,7 @@ func routerFor(t *testing.T, boot bootConfig, built routes.AppContextOptions) ht
 	if err != nil {
 		t.Fatalf("build the router: %v", err)
 	}
-	handler, background := routes.New(appCtx)
+	handler, background := routes.New(appCtx, roles.All)
 	t.Cleanup(func() {
 		testwait.Returns(t, "the router's background work (api.Background.Wait: detached work, sockets, hub, relay) to end once the test's lifetime ended", background.Wait)
 	})
@@ -429,7 +431,11 @@ func appContextFor(t testing.TB, boot bootConfig, built routes.AppContextOptions
 		built.SigningKey = testSigningKey
 	}
 	if built.People == nil {
-		built.People = peoplestore.NewPgPeopleStore(nil, built.SigningKey, nil)
+		database := built.Store
+		if database == nil {
+			database = storetest.Open(t)
+		}
+		built.People = peoplestore.NewPgPeopleStore(database.Pool, built.SigningKey, nil)
 	}
 	if built.Sessions == nil {
 		built.Sessions = currentSessions{}
@@ -438,6 +444,9 @@ func appContextFor(t testing.TB, boot bootConfig, built routes.AppContextOptions
 		built.IdentityCache = identity.NewCache(clock.Real())
 	}
 	built.Identity = requestIdentityFor(boot, built.SigningKey, built.People, built.Sessions, built.SignIn, built.IdentityCache)
+	if cookie, ok := built.Identity.(identity.CookieIdentity); ok && cookie.Membership != nil {
+		cookie.Membership.Clock = clocktest.TimeoutsAtGiveUp(t, clock.Real())
+	}
 	options := appContextOptions(boot, built)
 	if options.Docs == nil {
 		if options.Events == nil {
@@ -655,6 +664,7 @@ func TestAProcessCreatesAStagedElementOnlyWhenTold(t *testing.T) {
 		{`typed block "plan_role"`, "plan.md", ":::plan_task{#default}\nShip it.\n:::\n\n:::plan_role{#prober type=\"testing\" model=\"m\"}\nProbe it.\n:::\n", ":::plan_role{#prober"},
 		{`attribute "workspace" of typed block "plan_task"`, "placed.md", ":::plan_task{#placed workspace=\"worktree\"}\nShip it.\n:::\n", `workspace="worktree"`},
 		{`attribute "pull_request" of typed block "plan_task"`, "imported.md", ":::plan_task{#imported pull_request=\"acme/widgets#41\"}\nShip it.\n:::\n", `pull_request="acme/widgets#41"`},
+		{`attribute "kind" of typed block "requirement"`, "change.md", ":::requirement{#rule kind=\"behavior\"}\nThe build signs the release.\n:::\n", `kind="behavior"`},
 	}
 	created := []struct{ element, name, content string }{
 		{"a decision block", "decision.md", "The day it ships.\n\n:::decision{#decide}\nWe chose Friday.\n:::\n"},

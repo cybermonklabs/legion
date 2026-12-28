@@ -29,14 +29,96 @@ func (e *Engine) planGiven(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven
 		e.logOnCommit(ctx, "workflow: a plan of an earlier owner is set aside for a plan its owner gave", "issue", fact.Issue,
 			"generation", earlier.Generation, "version", earlier.Version, "document", earlier.ArtifactID, "giver", giversOf(*earlier))
 	}
+	if given.issue != nil && given.issue.OwnState == record.IssueVerifying {
+		if err := e.coreEvents.NameVerifyingTask(ctx, tx, fact.Issue); err != nil {
+			return intake.Result{}, err
+		}
+	}
 	written, err := e.writeVersion(ctx, tx, fact, given)
 	if err != nil || !given.recorded {
 		return intake.Result{}, err
 	}
-	if err := e.endSinksHold(ctx, tx, *given.issue, fact.Plan.Version); err != nil {
+	verifies, err := e.coreEvents.TaskVerifies(ctx, tx, fact.Issue)
+	if err != nil {
 		return intake.Result{}, err
 	}
-	return intake.Result{}, e.afterVersion(ctx, tx, fact, given, written)
+	if changed, err := e.versionChange(ctx, tx, fact, given, verifies); err != nil || changed {
+		return intake.Result{}, err
+	}
+	return intake.Result{}, e.afterVersion(ctx, tx, fact, given, written, verifies)
+}
+
+func (e *Engine) versionChange(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, given givenVersion, verifies bool) (bool, error) {
+	issue := *given.issue
+	added := addedTasks(given, fact.Plan)
+	if !verifies || !record.InWorkflow(issue) || record.OnNextChange(issue) || given.stored == nil || len(added) == 0 {
+		return false, nil
+	}
+	request := Request{Requester: claim.RoleArchitect,
+		Text: fmt.Sprintf("Version %d of the plan adds task %s.", fact.Plan.Version, strings.Join(added, ", "))}
+	inPlace, err := e.RequestInPlace(ctx, tx, issue)
+	if err != nil {
+		return false, err
+	}
+	if !inPlace {
+		return true, e.KeepRequest(ctx, tx, issue, request)
+	}
+	started, err := e.StartRequestedChange(ctx, tx, issue.Key, request, ChangeInPlace(issue))
+	return started != nil, err
+}
+
+type VersionCarry struct {
+	from     uint64
+	unmerged []string
+}
+
+func (e *Engine) pendingVersion(ctx context.Context, tx pgx.Tx, issue record.Issue) (*VersionCarry, error) {
+	if issue.OwnState != record.IssueVerifying {
+		return nil, nil
+	}
+	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil || stored == nil {
+		return nil, err
+	}
+	if !holdsWaitingTask(stored) {
+		return nil, nil
+	}
+	carry := &VersionCarry{from: issue.Generation}
+	for _, task := range stored.Tasks {
+		if !task.State.StepsPassed() {
+			continue
+		}
+		merged, err := e.ownPullRequestMerged(ctx, tx, issue, stored, task)
+		if err != nil {
+			return nil, err
+		}
+		if task.PassedHead == "" || !merged {
+			carry.unmerged = append(carry.unmerged, task.Task)
+		}
+	}
+	return carry, nil
+}
+
+func holdsWaitingTask(stored *record.StoredPlan) bool {
+	return stored != nil && slices.ContainsFunc(stored.Tasks, func(task record.PlanTask) bool { return task.State == record.TaskWaiting })
+}
+
+func (e *Engine) carryVersion(ctx context.Context, tx pgx.Tx, key string, carry *VersionCarry, started *record.Issue) error {
+	if carry == nil || started == nil {
+		return nil
+	}
+	if err := e.store.CarryPlan(ctx, tx, key, carry.from, started.Generation, true); err != nil {
+		return err
+	}
+	if err := e.store.MarkEndedUnmerged(ctx, tx, key, started.Generation, carry.unmerged); err != nil {
+		return err
+	}
+	if err := e.store.CarryRunRules(ctx, tx, key, carry.from, started.Generation); err != nil {
+		return err
+	}
+	e.logOnCommit(ctx, "workflow: a next change carries the plan a version wrote while the issue stood in verifying", "issue", key,
+		"generation", started.Generation, "from", carry.from, "ended_unmerged", carry.unmerged)
+	return nil
 }
 
 func (e *Engine) addGiver(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, held record.PlanVersion) error {
@@ -231,8 +313,13 @@ func (e *Engine) writeVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 	return written, nil
 }
 
-func (e *Engine) afterVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, given givenVersion, written writtenVersion) error {
+func (e *Engine) afterVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, given givenVersion, written writtenVersion, verifies bool) error {
 	issue := *given.issue
+	if verifies {
+		e.logOnCommit(ctx, "workflow: a version of an issue whose task verifies starts nothing", "issue", issue.Key,
+			"generation", issue.Generation, "version", fact.Plan.Version)
+		return nil
+	}
 	ended := stopsEnded(fact, given, written)
 	if !written.started && len(ended) == 0 {
 		return nil

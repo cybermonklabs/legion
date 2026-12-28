@@ -130,26 +130,10 @@ func assertOwesOneStart(t *testing.T, pool *pgxpool.Pool, role claim.Role, entry
 	}
 }
 
-func assertNotStranded(t *testing.T, pool *pgxpool.Pool, role claim.Role, token claim.Token, stands phase.Phase) {
+func assertStartForCountsTheQueuedStart(t *testing.T, pool *pgxpool.Pool, role claim.Role, token claim.Token, stands phase.Phase) {
 	t.Helper()
-	project, err := claim.ProjectToken("LEGION")
-	if err != nil {
-		t.Fatal(err)
-	}
-	live := supervise.Claim{Token: token, Project: project, Tree: returnIssue, Issue: returnIssue, Role: role, Generation: 1, State: supervise.StateIdle}
-	suspended := live
-	suspended.State = supervise.StateSuspended
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		store := record.NewStore()
-		for _, c := range []supervise.Claim{live, suspended} {
-			stranded, err := Stranded(t.Context(), tx, store, "LEGION", nil, []supervise.Claim{c}, nil, time.Now().UTC())
-			if err != nil {
-				return err
-			}
-			if len(stranded) != 0 {
-				t.Fatalf("Stranded names %+v for the %s claim, want nothing: its start is queued, held for the issue's slot", stranded, c.State)
-			}
-		}
 		root, err := store.Issue(t.Context(), tx, returnIssue)
 		if err != nil {
 			return err
@@ -237,18 +221,22 @@ func TestEveryReturnAppliesAtOnceAndOwesItsWorkerOneStart(t *testing.T) {
 			role:   claim.RoleReviewer, want: phase.Reviewing, status: "needs_review", task: "the packet names no migration",
 		},
 		{
-			name: "a held worker's retry",
+			name: "an operator's retry of the current entry",
 			seed: func(t *testing.T, pool *pgxpool.Pool) {
 				seedAt(t, pool, record.Issue{Key: returnIssue, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-					Tree: returnIssue, Project: "LEGION", Title: "root", Phase: phase.Held, Hold: &record.Hold{From: phase.Testing},
-					Generation: 1, Status: "testing", Rank: "U", HandedOver: true}, phase.Held)
+					Tree: returnIssue, Project: "LEGION", Title: "root", Phase: phase.Testing,
+					Generation: 1, Status: "testing", Rank: "U", HandedOver: true}, phase.Testing)
 				seedTreeLifecycle(t, pool, returnIssue)
-				seedPhase(t, pool, record.PhaseRow{Issue: returnIssue, Role: claim.RoleTester, Claim: "test-claim"})
-				seedEntry(t, pool, returnIssue, claim.RoleTester, record.RunEntry{Entry: servedEntry}, seededRaisedAt)
+				token := wakeTokenOf(t, returnIssue, claim.RoleTester)
+				seedPhase(t, pool, record.PhaseRow{Issue: returnIssue, Role: claim.RoleTester, Claim: token})
+				run := seedEntry(t, pool, returnIssue, claim.RoleTester, record.RunEntry{Entry: servedEntry}, seededRaisedAt)
+				if run.Mark != record.RunOpen || run.Claim != token {
+					t.Fatalf("premise: tester's run = %+v, want it open on %s", run, token)
+				}
 			},
-			fact:   intake.RetryOrEscalate{Issue: returnIssue, Decision: intake.RetryDecision},
+			fact:   intake.RestartPhase{Issue: returnIssue, Role: claim.RoleTester, Claim: wakeTokenOf(t, returnIssue, claim.RoleTester)},
 			engine: func() *Engine { return testEngine(config.DesignGateRootIssues, nil) },
-			role:   claim.RoleTester, want: phase.Testing, keeps: true, task: "Reason: retry held phase.",
+			role:   claim.RoleTester, want: phase.Testing, keeps: true, task: "Reason: the operator retried this phase's worker.",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -272,7 +260,7 @@ func TestEveryReturnAppliesAtOnceAndOwesItsWorkerOneStart(t *testing.T) {
 				t.Fatalf("the %s's task %q, want the last transition's, naming %q", tc.role, task, tc.task)
 			}
 			assertOwesOneStart(t, pool, tc.role, entry, task, engine.now())
-			assertNotStranded(t, pool, tc.role, token, tc.want)
+			assertStartForCountsTheQueuedStart(t, pool, tc.role, token, tc.want)
 			assertTheSlotDeliversOnce(t, pool, tc.role, entry, task, engine.now())
 		})
 	}

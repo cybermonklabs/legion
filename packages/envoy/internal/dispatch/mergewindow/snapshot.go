@@ -53,20 +53,23 @@ type SnapshotPullRequest struct {
 // that read found the repository private (Snapshot.Private), the deployment's approval check
 // (Snapshot.ApprovalCheck), the heads of its open merge groups, its merge queue as the last
 // recorded read of it found it, front first, and when that read began (QueueReadAt, nil before
-// the first), its pull requests, and the issues they name.
+// the first), the CI serving mode of the read (Snapshot.EventCIEvidence), its pull requests, and
+// the issues they name.
 type SnapshotInput struct {
-	Repo                   string
-	ReadAt                 *time.Time
-	DefaultBranch, BaseSHA string
-	RequiredChecks         []string
-	Rules                  BranchRules
-	Private                bool
-	ApprovalCheck          ApprovalCheck
-	MergeGroups            []string
-	Queue                  []QueueEntry
-	QueueReadAt            *time.Time
-	PullRequests           []SnapshotPullRequest
-	Issues                 map[string]IssueFacts
+	Repo                      string
+	ReadAt                    *time.Time
+	GitHubReadinessCompleteAt *time.Time
+	DefaultBranch, BaseSHA    string
+	RequiredChecks            []string
+	Rules                     BranchRules
+	Private                   bool
+	ApprovalCheck             ApprovalCheck
+	EventCIEvidence           bool
+	MergeGroups               []string
+	Queue                     []QueueEntry
+	QueueReadAt               *time.Time
+	PullRequests              []SnapshotPullRequest
+	Issues                    map[string]IssueFacts
 }
 
 // BuildSnapshot applies the snapshot's rules to in at now. A pull request's rank is known
@@ -87,9 +90,10 @@ type SnapshotInput struct {
 // positions disagree (queueDisorder), the check the tail removal makes too.
 func BuildSnapshot(in SnapshotInput, now time.Time) Snapshot {
 	s := Snapshot{
-		Repo: in.Repo, DefaultBranch: in.DefaultBranch, BaseSHA: in.BaseSHA,
+		Repo: in.Repo, DefaultBranch: in.DefaultBranch, BaseSHA: in.BaseSHA, EventCIEvidence: in.EventCIEvidence,
 		RequiredChecks: in.RequiredChecks, Rules: in.Rules, Private: in.Private, ApprovalCheck: in.ApprovalCheck, MergeGroups: in.MergeGroups, Queue: in.Queue, readAt: in.ReadAt,
-		PullRequests: make([]PullRequest, len(in.PullRequests)),
+		GitHubReadinessCompleteAt: in.GitHubReadinessCompleteAt,
+		PullRequests:              make([]PullRequest, len(in.PullRequests)),
 	}
 	switch {
 	case in.ReadAt == nil:
@@ -152,10 +156,12 @@ func giveWayAt(s Snapshot, watched time.Time) time.Time {
 func rankOf(p SnapshotPullRequest, issues map[string]IssueFacts) DeliveryRank {
 	unread := DeliveryRank{Unread: fmt.Sprintf("the Dispatch issue of #%d", p.Number)}
 	if p.LinkReadOwed {
+		unread.LinkUnread = true
 		return unread
 	}
 	if p.IssueKey == "" {
 		if p.CheckedAt == nil {
+			unread.LinkUnread = true
 			return unread
 		}
 		return DeliveryRank{Known: true}

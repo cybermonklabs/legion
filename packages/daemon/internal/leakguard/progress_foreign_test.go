@@ -2,12 +2,14 @@ package leakguard
 
 import (
 	"context"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -60,30 +62,55 @@ func TestAnotherWorktreesFetchOnDiskHoldsNothingUp(t *testing.T) {
 			proc := row.proc(t, quiet.Process.Pid)
 			packs := t.TempDir()
 			foreign := filepath.Join(packs, "tmp_pack_foreign")
-			_, exited := packWriter(t, foreign, writes, "")
-			testwait.Eventually(t, "the foreign fetch to write its pack", func() bool {
-				info, err := os.Stat(foreign)
-				return err == nil && info.Size() > 0
-			})
-			read, stop := watchProgress(context.Background(), bound, packsArriving(proc, packs, bound))
-			defer stop()
-			defer joined(read, quiet.Process.Pid)()
-			if row.held {
-				time.Sleep(bound + 2*time.Second)
-				if read.Err() != nil {
-					t.Fatalf("the watch ended the read while a tmp_pack_* grew and which packs were the read's could not be read: %v", context.Cause(read))
+			write, finish, exited := foreignPackWriter(t, foreign)
+			guard := testwait.Remaining(t)
+			synctest.Test(t, func(t *testing.T) {
+				write(t)
+				read, stop := watchProgress(context.Background(), bound, packsArriving(proc, packs, bound))
+				defer stop()
+				defer joined(read, quiet.Process.Pid)()
+				var heldUntil <-chan time.Time
+				if row.held {
+					held := time.NewTimer(bound + 2*time.Second)
+					defer held.Stop()
+					heldUntil = held.C
 				}
-				return
-			}
-			testwait.Receive(t, "the watch to end a read that makes no progress of its own", read.Done())
-			select {
-			case <-exited:
-				t.Errorf("the watch ended the read only after another worktree's fetch had ended: its pack held the read up")
-			default:
-			}
-			if got := stalledBy(read); got != bound {
-				t.Errorf("the read's end names the bound %s, want %s (cause %v)", got, bound, context.Cause(read))
-			}
+				watchdog, cancel := context.WithTimeout(context.Background(), guard)
+				defer cancel()
+				tick := time.NewTicker(300 * time.Millisecond)
+				defer tick.Stop()
+				for n := 1; ; {
+					select {
+					case <-tick.C:
+						write(t)
+						n++
+						if n == writes {
+							tick.Stop()
+							finish()
+						}
+					case <-heldUntil:
+						if read.Err() != nil {
+							t.Fatalf("the watch ended the read while a tmp_pack_* grew and which packs were the read's could not be read: %v", context.Cause(read))
+						}
+						return
+					case <-read.Done():
+						if row.held {
+							t.Fatalf("the watch ended the read while a tmp_pack_* grew and which packs were the read's could not be read: %v", context.Cause(read))
+						}
+						select {
+						case <-exited:
+							t.Errorf("the watch ended the read only after another worktree's fetch had ended: its pack held the read up")
+						default:
+						}
+						if got := stalledBy(read); got != bound {
+							t.Errorf("the read's end names the bound %s, want %s (cause %v)", got, bound, context.Cause(read))
+						}
+						return
+					case <-watchdog.Done():
+						t.Fatal("the watch did not end a read that made no progress of its own")
+					}
+				}
+			})
 		})
 	}
 }
@@ -151,6 +178,54 @@ func TestAPackGoneWhileAProcessCannotBeReadCountsOnlyWhileItCannot(t *testing.T)
 			}
 		})
 	}
+}
+
+func foreignPackWriter(t *testing.T, path string) (func(*testing.T), func(), <-chan struct{}) {
+	t.Helper()
+	const script = `exec 3>>"$1" || exit 2
+while read -r next; do
+	printf '%1024s' '' >&3 && printf x || exit 2
+done
+`
+	writer := exec.CommandContext(testwait.Context(t), "sh", "-c", script, "_", path)
+	writer.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	in, err := writer.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = in.Close() })
+	out, err := writer.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = out.Close() })
+	if err := writer.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		_ = writer.Wait()
+		close(done)
+	}()
+	finish := func() {
+		_ = in.Close()
+		<-done
+	}
+	t.Cleanup(finish)
+	return func(t *testing.T) {
+		t.Helper()
+		if _, err := io.WriteString(in, "\n"); err != nil {
+			t.Fatal(err)
+		}
+		var written [1]byte
+		if _, err := io.ReadFull(out, written[:]); err != nil {
+			t.Fatal(err)
+		}
+		at := time.Now()
+		if err := os.Chtimes(path, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}, finish, done
 }
 
 func packWriter(t *testing.T, path string, writes int, renamed string) (*exec.Cmd, <-chan struct{}) {

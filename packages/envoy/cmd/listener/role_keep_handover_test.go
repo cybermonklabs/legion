@@ -17,8 +17,8 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
@@ -92,7 +92,7 @@ func (l *keptLaneUnderClaim) keep(t *testing.T, role, prefix string, count int) 
 
 func (l *keptLaneUnderClaim) deliver(t *testing.T, item contracts.Envelope) {
 	t.Helper()
-	coreNATSDeliveryHandler(*l.deps.delivery)(&natsgo.Msg{Data: marshalListenerEnvelope(t, item)})
+	coreNATSDeliveryHandler(*l.deps.delivery)(&natsgo.Msg{Subject: item.Topic, Data: marshalListenerEnvelope(t, item)})
 }
 
 func (l *keptLaneUnderClaim) register(t *testing.T, sessionID string) {

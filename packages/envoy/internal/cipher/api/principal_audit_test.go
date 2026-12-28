@@ -28,9 +28,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// The person's pod TestARestartWithANewMappingIsFollowedByTheSessionsNextRequest enrols: its
-// account, the person its login carried, the person the restarted broker's setting maps the
-// account to, and the session it recorded.
 const (
 	mappingPodAccount = "system:serviceaccount:people:dana"
 	mappingPodPerson  = "dana@example.com"
@@ -38,12 +35,6 @@ const (
 	mappingPodSession = "ses_mapping_pod"
 )
 
-// provedSession is the session principal the API's session routes build for a proof of
-// enrollmentID that key signs, as sessionCaller builds it: the broker's own verifier checks the
-// proof, its one read of the enrollment (enroll.Service.Lookup) carries the enrollment's row
-// (proof.Subject.Enrollment), and the request Machine normalizes that row under the settings the
-// broker booted with (requests.Machine.ProvedSession). The proof is one of its own, since the
-// broker spends each proof once.
 func (ts *testServer) provedSession(t *testing.T, key *ecdsa.PrivateKey, enrollmentID string) requests.SessionPrincipal {
 	t.Helper()
 	target := ts.URL + "/v1/enrollments/self"
@@ -58,11 +49,6 @@ func (ts *testServer) provedSession(t *testing.T, key *ecdsa.PrivateKey, enrollm
 	return ts.deps.Machine.ProvedSession(subject)
 }
 
-// newPersonPodEnrollment inserts a live enrollment of a person's pod straight into the broker's
-// database, as newSessionEnrollment inserts a session's: a launcher credential of a person's pod
-// login, carrying person as its operator and account as its subject, and the pod it enrolled, of
-// that account, recording session as its Envoy session. It answers the enrollment's id and the
-// key its proofs are signed with.
 func (ts *testServer) newPersonPodEnrollment(t *testing.T, account, person, session string) (string, *ecdsa.PrivateKey) {
 	t.Helper()
 	ctx := context.Background()
@@ -84,18 +70,6 @@ func (ts *testServer) newPersonPodEnrollment(t *testing.T, account, person, sess
 	return id, key
 }
 
-// TestPolicyAndAuditReceiveTheSameNormalizedPrincipal: a session's request is authenticated by its
-// real proof, decided by the real policy and audited by the request.created row, and all three name
-// one normalized principal (requests.Machine.ProvedSession of the row the proof's verification
-// read, as sessionCaller builds it): the audit row's actor is the principal's stored actor,
-// session:<enrollment id>, built from its enrollment and never from its session; and the person
-// and service the row names, the ones the policy decided under, are the principal's. The
-// principal's session is the session the enrollment recorded, never its enrollment's id. A second
-// session of another person shows the identity is each session's own, read live, and no copy of
-// the first.
-//
-// Control: normalize the principal's session as its enrollment's id, build the audit actor from
-// the session, or drop the enrollment's row from the verified subject; the rows below fail.
 func TestPolicyAndAuditReceiveTheSameNormalizedPrincipal(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -135,13 +109,6 @@ func TestPolicyAndAuditReceiveTheSameNormalizedPrincipal(t *testing.T) {
 	}
 }
 
-// restart starts a second broker over ts's database, as cipherd starts again over the database it
-// served: a request Machine of its own, made from its settings before it serves anything, whose
-// BROKER_POD_OPERATORS is podOperators and whose every other setting is ts's, at an address of its
-// own, which is its public URL. Its enrollment, proof and login services are ts's, which hold no
-// setting this restart changes, and it builds no approval page, which no caller of it reaches, so
-// nothing it serves reads ts's Machine. It answers the restarted broker as a testServer: its
-// address, its store, its Machine and its deps, which session and provedSession read.
 func (ts *testServer) restart(t *testing.T, podOperators map[string]string) *testServer {
 	t.Helper()
 	mux := http.NewServeMux()
@@ -160,21 +127,6 @@ func (ts *testServer) restart(t *testing.T, podOperators map[string]string) *tes
 	return &testServer{URL: srv.URL, Store: ts.Store, Secrets: ts.Secrets, machine: restarted, deps: deps}
 }
 
-// TestARestartWithANewMappingIsFollowedByTheSessionsNextRequest: one session of a person's pod,
-// whose enrollment records dana, the person its login carried. BROKER_POD_OPERATORS is read when
-// the broker boots (the request Machine's Persons.PodOperators) and applied at each request. The first
-// broker boots mapping the pod's account to dana: the session's principal acts for dana, and its
-// request is decided for dana and audited as hers. A broker then starts again over the same
-// database with the account mapped to erin, and the same session, with the same enrollment and
-// key, asks again: the pod acts for nobody (not erin, for whom it was never enrolled), and the
-// session's principal, the requester its request is decided under and that request's
-// request.created row all say so, while its enrollment row still records dana and its session and
-// stored actor stay its own. So the mapping the serving broker booted with decides each request,
-// never a copy that the session's proof, its enrollment or its earlier request made.
-//
-// Control: read the session's person off the enrollment's recorded operator rather than through
-// the mapping (operatorOf, in requests.Machine.principalOf); the step after the restart fails,
-// naming dana.
 func TestARestartWithANewMappingIsFollowedByTheSessionsNextRequest(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -225,34 +177,10 @@ func TestARestartWithANewMappingIsFollowedByTheSessionsNextRequest(t *testing.T)
 	}
 }
 
-// TestARequestIsDecidedOnItsProvedPrincipalAndARestrictionReadLive: a person's pod authenticates
-// with its real proof, and its request is decided and audited on the principal the proof's
-// verification normalized from the enrollment row (requests.Machine.ProvedSession): the person
-// the pod acts for, the service its account proves and the projects it named. Where nothing
-// changes after the proof, the policy grants the person's own secret, the service's and a secret
-// of the private project the pod named, and the request.created audit row records the session's
-// stored actor and that person and service. The grant-log line names the operator the enrollment
-// recorded, as every grant-log line of the enrollment does, and the session the enrollment
-// recorded.
-//
-// Whether Dispatch calls the person a restricted member is read when the request is made, never
-// at the proof: where Dispatch makes the person one just after the proof's read of the
-// enrollment, every name is denied restricted-member. It is asked about the operator the
-// enrollment recorded, so a pod BROKER_POD_OPERATORS no longer maps, which acts for no person,
-// is denied all the same, and its grant-log line still names that operator.
-//
-// Controls: decide the restriction from what the proof read, or skip the request's own read of
-// it, and the two restricted rows are not denied; ask about the principal's person in place of
-// the recorded operator (requests.Machine.restrictedOperator), and the unmapped pod's row is not
-// denied; name the principal's person on the grant-log line, and the unmapped pod's line names
-// nobody.
 func TestARequestIsDecidedOnItsProvedPrincipalAndARestrictionReadLive(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name string
-		// mapped is whether BROKER_POD_OPERATORS maps the pod's account to the person its
-		// enrollment recorded, and restrict whether Dispatch makes that person a restricted
-		// member just after the proof's read of the enrollment.
+		name             string
 		mapped, restrict bool
 	}{
 		{"a mapped pod", true, false},
@@ -358,8 +286,6 @@ func TestARequestIsDecidedOnItsProvedPrincipalAndARestrictionReadLive(t *testing
 	}
 }
 
-// A refusal after authentication records the proved caller, and an invalid credential records
-// no caller identity. Both public routes are served behind the real answer recorder.
 func TestSelfAuthenticatingHandlersRecordOnlyProvedCallers(t *testing.T) {
 	// Not parallel: the answer recorder writes to the process's default logger.
 	capture := &logtest.Recorder{}

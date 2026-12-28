@@ -8,16 +8,6 @@ import (
 	"time"
 )
 
-// A replace reserved with no start (Replace at start 0, Dispatch's take-over) has destroyed
-// nothing, so a call that settles it without creating closes it with the record as it was before
-// the reservation: the saved start stands (plan §2's Step 0 row "replace with no start yet").
-// Here the record proved start 7; Replace(sel, 0) reserves and its process stops before it reads
-// the predecessor's floor (Config.Reserved fails). A Cleanup then settles the open replace: the
-// operation closes, the candidate is retired, and the start is still 7, so once the current is gone
-// the next Ensure creates at 7. The control is a replace that a call which creates settles: its
-// start is read from the predecessor's floor, as before. Before, the reservation wrote start 0 and
-// the Cleanup closed the replace at 0, and the next Ensure answered ErrNoSafeStart though the record
-// had proved 7.
 func TestAReplaceReservedWithNoStartKeepsTheSavedStart(t *testing.T) {
 	const key = "ses-1"
 	ctx := context.Background()
@@ -53,7 +43,7 @@ func TestAReplaceReservedWithNoStartKeepsTheSavedStart(t *testing.T) {
 			if rec.Op != nil || rec.Current != "session~A" || rec.Start != 7 {
 				t.Fatalf("the record after the Cleanup = %+v; want the replace closed, session~A current, start 7", rec)
 			}
-			if err := h.server.Delete(ctx, "session~A"); err != nil {
+			if _, err := h.server.Delete(ctx, "session~A"); err != nil {
 				t.Fatal(err)
 			}
 			sel, _, err := h.names("p3").Ensure(ctx, key, CreateRequest{Create: h.server.create(key), First: first(1)})

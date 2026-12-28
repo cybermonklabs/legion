@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -39,8 +41,8 @@ func TestMergeWindowEventsJournalEachGitHubEvent(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	if _, err := pool.Exec(ctx, `
-		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-		values ('acme/widgets', 'main', 'base', '{ci-ok,lint,e2e,merge-bot,merge-window,"Legion merge order"}', now())`); err != nil {
+		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at, required_check_apps)
+		values ('acme/widgets', 'main', 'base', '{ci-ok,lint,e2e,merge-bot,merge-window,"Legion merge order"}', now(), '{"merge-bot":[15368,5341240]}')`); err != nil {
 		t.Fatal(err)
 	}
 	natsClient := intakeTestClient(t)
@@ -207,6 +209,19 @@ func TestMergeWindowEventsJournalEachGitHubEvent(t *testing.T) {
 				"acme/widgets #23 push head=" + headG + " github:" + headG + " at=2026-01-01T00:50:00Z",
 				"acme/widgets #23 check_run head=" + headG + " github:931 at=recorded",
 			}},
+		{name: "a legacy settlement of merge-bot from another App the rules take it from",
+			setup: []map[string]any{pr(25, "opened", "head-25", "main", "open", "2026-01-01T01:00:00Z")},
+			runs:  []contracts.CIObservation{run(25, "head-25", "merge-bot", 941, "completed", "failure", "2026-01-01T01:01:00Z")},
+			event: settlement(25, "head-25", cistore.CheckRunRef{Name: "merge-bot", ID: 941, Conclusion: "failure", AppID: 15368}),
+			want: []string{
+				"acme/widgets #25 push head=head-25 github:head-25 at=2026-01-01T01:00:00Z",
+				"acme/widgets #25 check_run head=head-25 github:941 at=2026-01-01T01:01:00Z",
+			}},
+		{name: "a legacy settlement of the bot's own merge-bot",
+			setup: []map[string]any{pr(26, "opened", "head-26", "main", "open", "2026-01-01T01:10:00Z")},
+			runs:  []contracts.CIObservation{run(26, "head-26", "merge-bot", 951, "completed", "failure", "2026-01-01T01:11:00Z")},
+			event: settlement(26, "head-26", cistore.CheckRunRef{Name: "merge-bot", ID: 951, Conclusion: "failure", AppID: 5341240}),
+			want:  []string{"acme/widgets #26 push head=head-26 github:head-26 at=2026-01-01T01:10:00Z"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			since := journalLastID(t, ctx, pool)
@@ -258,13 +273,14 @@ func TestTheCIIntakeJournalsTheCheckRunsOfARequiredCheck(t *testing.T) {
 		id                      int64
 		conclusion, completedAt string
 	}
-	headC, headD, headE, headF, headG := sha("c"), sha("d"), sha("e"), sha("f"), sha("9")
+	headC, headD, headE, headF, headG, headH := sha("c"), sha("d"), sha("e"), sha("f"), sha("9"), sha("8")
 	for _, tc := range []struct {
-		name  string
-		setup func(t *testing.T)
-		head  string
-		runs  []laneRun
-		want  []string
+		name   string
+		setup  func(t *testing.T)
+		head   string
+		runs   []laneRun
+		want   []string
+		appIDs map[int64]int64
 	}{
 		{name: "runs at the current head", setup: func(t *testing.T) { open(t, 20, headC) }, head: headC,
 			runs: []laneRun{
@@ -294,9 +310,23 @@ func TestTheCIIntakeJournalsTheCheckRunsOfARequiredCheck(t *testing.T) {
 		{name: "a run whose record holds no completed_at", setup: func(t *testing.T) { open(t, 23, headG) }, head: headG,
 			runs: []laneRun{{"ci-ok", 931, "success", ""}},
 			want: []string{"acme/widgets #23 check_run head=" + headG + " github:931 at=recorded"}},
+		{name: "only the other pinned App's merge-bot is journaled",
+			setup: func(t *testing.T) { open(t, 25, headH) }, head: headH,
+			runs: []laneRun{
+				{"merge-bot", 941, "failure", "2026-12-19T05:51:00Z"},
+				{"merge-bot", 951, "failure", "2026-12-19T05:52:00Z"},
+				{"merge-bot", 961, "success", "2026-12-19T05:53:00Z"},
+			},
+			appIDs: map[int64]int64{941: 15368, 951: 5341240, 961: 12345},
+			want:   []string{"acme/widgets #25 check_run head=" + headH + " github:941 at=2026-12-19T05:51:00Z"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tc.setup(t)
+			if tc.appIDs != nil {
+				if _, err := pool.Exec(ctx, `update merge_window_repositories set required_check_apps = '{"merge-bot":[15368,5341240]}' where repo = 'acme/widgets'`); err != nil {
+					t.Fatal(err)
+				}
+			}
 			since := journalLastID(t, ctx, pool)
 			deliver := func() {
 				t.Helper()
@@ -304,6 +334,9 @@ func TestTheCIIntakeJournalsTheCheckRunsOfARequiredCheck(t *testing.T) {
 				messages := make([]contracts.Envelope, 0, len(tc.runs))
 				for i, run := range tc.runs {
 					lane := windowLaneRun{repo: "acme/widgets", sha: tc.head, name: run.name, id: run.id, app: 15368, status: "completed", conclusion: run.conclusion}
+					if app, ok := tc.appIDs[run.id]; ok {
+						lane.app = app
+					}
 					if run.conclusion == "" {
 						lane.status = "in_progress"
 					}
@@ -476,7 +509,7 @@ func openJournalCIStore(t *testing.T, ctx context.Context) (*cistore.Store, *cis
 	t.Helper()
 	conn := testnats.Connect(t, testnats.URL(t))
 	t.Cleanup(conn.Close)
-	listener, err := cistore.Open(ctx, bustest.Fixture(conn), logging.New("listener"), cistore.WithReplicas(1), cistore.WithTTL(time.Hour))
+	listener, err := cistore.Open(ctx, bustest.Fixture(conn), logging.New("listener"), cistore.WithReplicas(1), cistore.WithTTL(time.Hour), cistore.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 	if err != nil {
 		t.Fatalf("open the listener's CI store: %v", err)
 	}

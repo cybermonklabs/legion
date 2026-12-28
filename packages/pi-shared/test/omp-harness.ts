@@ -11,16 +11,23 @@ import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { loopbackHost } from "@legion/test-fixtures/loopback-host";
 import { readStandinBody } from "@legion/test-fixtures/standin-body";
-import { settled, span, timeLeft, until } from "@legion/test-fixtures/wait";
+import { LONGEST_TIMER_MS, settled, span, timeLeft, until } from "@legion/test-fixtures/wait";
 import { Terminal } from "@xterm/headless";
 import { z } from "zod";
 import { linkOmpNatives } from "./omp-natives";
 import { keepParseCache, keptParseCache, seedParseCache } from "./omp-parse-cache";
+import {
+  parseSendOrder,
+  SEND_ORDER_HEADER,
+  SEND_ORDER_LAUNCH_ENV,
+  type SendOrder,
+} from "./standin-send-order";
 import { ompScratch } from "./test-paths";
 
 export interface Request {
   readonly path: string;
   readonly body: Record<string, unknown>;
+  readonly sendOrder?: SendOrder;
 }
 
 export type Block =
@@ -72,9 +79,20 @@ export function serveStandin(
     ...options,
     fetch: keyedLayer(async (request: globalThis.Request) => {
       const url = new URL(request.url);
+      const sent = request.headers.get(SEND_ORDER_HEADER);
+      const sendOrder = sent === null ? undefined : parseSendOrder(sent);
+      if (sent !== null && sendOrder === undefined) {
+        const error = `the stand-in at ${url.origin} refused ${request.method} ${url.pathname}: its ${SEND_ORDER_HEADER} header ${JSON.stringify(sent)} is no send order`;
+        console.error(error);
+        return Response.json({ error }, { status: 400 });
+      }
       const { body, refusal } = await readStandinBody(request);
       if (refusal !== undefined) return refusal;
-      requests.push({ path: url.pathname, body });
+      requests.push({
+        path: url.pathname,
+        body,
+        ...(sendOrder === undefined ? {} : { sendOrder }),
+      });
       return answer(url, body, request);
     }),
   });
@@ -289,16 +307,27 @@ const StreamDeleted = z.object({
 
 const STREAM_NOT_FOUND = 10059;
 
+async function serverAnswer(
+  connection: RelayConnection,
+  subject: string,
+  payload: Uint8Array
+): Promise<{ readonly data: Uint8Array }> {
+  return await settled(
+    `the NATS server's answer to ${subject}`,
+    connection.request(subject, payload, { timeout: LONGEST_TIMER_MS })
+  );
+}
+
 async function relayCapturingStreams(connection: RelayConnection): Promise<string[]> {
   const subject = deliverSubject("*");
   const names: string[] = [];
   for (;;) {
     let reply: { readonly data: Uint8Array };
     try {
-      reply = await connection.request(
+      reply = await serverAnswer(
+        connection,
         "$JS.API.STREAM.NAMES",
-        new TextEncoder().encode(JSON.stringify({ subject, offset: names.length })),
-        { timeout: 5_000 }
+        new TextEncoder().encode(JSON.stringify({ subject, offset: names.length }))
       );
     } catch (error) {
       if (names.length === 0 && error instanceof Error && "code" in error && error.code === "503") {
@@ -321,9 +350,7 @@ export async function deleteRelayCapturingStreams(
 ): Promise<readonly string[]> {
   const found = await relayCapturingStreams(connection);
   for (const name of found) {
-    const reply = await connection.request(`$JS.API.STREAM.DELETE.${name}`, new Uint8Array(), {
-      timeout: 5_000,
-    });
+    const reply = await serverAnswer(connection, `$JS.API.STREAM.DELETE.${name}`, new Uint8Array());
     const deleted = StreamDeleted.parse(JSON.parse(new TextDecoder().decode(reply.data)));
     if (deleted.success === true || deleted.error?.err_code === STREAM_NOT_FOUND) continue;
     throw new Error(
@@ -1099,6 +1126,7 @@ export async function runLegionPane(
     options.providers === undefined ? {} : { providers: options.providers }
   );
 
+  let launches = 0;
   const live = async (
     prompts: readonly (string | PaneStep)[],
     args: readonly string[],
@@ -1106,10 +1134,13 @@ export async function runLegionPane(
   ): Promise<void> => {
     let runEnded = Promise.withResolvers<void>();
     let endedAtTurns = -1;
+    const launch = launches;
+    launches += 1;
     const rpc = spawnRpc(
       binary,
       {
         extensions: [
+          path.resolve(import.meta.dir, "standin-send-order-extension.ts"),
           ...(options.extensions ?? []),
           path.resolve(import.meta.dir, "../../pi-envoy/extensions/envoy.ts"),
           path.resolve(import.meta.dir, "../../pi-legion"),
@@ -1137,6 +1168,7 @@ export async function runLegionPane(
               }
             : {}),
           ...options.env,
+          [SEND_ORDER_LAUNCH_ENV]: String(launch),
         },
         onFrame: (frame) => {
           options.onFrame?.(frame);

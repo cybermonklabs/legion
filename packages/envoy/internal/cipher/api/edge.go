@@ -22,9 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
 
-// Edge is the broker's edge as RegisterEdge mounts it: the listener BROKER_EDGE_LISTEN_ADDR binds,
-// which a caller outside the deployment's private network reaches through a public load balancer,
-// and which serves the device login and nothing else of the broker.
 type Edge struct {
 	// URL is BROKER_EDGE_URL, the broker's address as a caller of the edge reaches it: the
 	// audience a login's request object made there names, and the URL every DPoP proof sent
@@ -54,40 +51,14 @@ type Edge struct {
 	PingTimeout time.Duration
 }
 
-// edgeLoginKeyPrefix opens the key of every per-login bucket the edge spends, so a key the edge
-// writes never names a bucket the broker's own address spends, as the separate buckets the edge's
-// server holds already ensure; the prefix makes that true of the keys themselves.
 const edgeLoginKeyPrefix = "edge:"
 
-// edgeRoutes are the rows of routes() the edge mounts, by method and pattern, each with the gate
-// it runs first: the device authorization and the token endpoint, gated on the caller's address,
-// on a form body and on what each refuses at the edge, and the health check, which the load
-// balancer's own probe calls with no address to read and spends nothing.
 var edgeRoutes = map[string]func(Edge, http.ResponseWriter, *http.Request) bool{
 	http.MethodPost + " " + deviceAuthorizationPath: edgeDeviceGate,
 	http.MethodPost + " " + tokenPath:               edgeTokenGate,
 	http.MethodGet + " /healthz":                    nil,
 }
 
-// RegisterEdge mounts the broker's edge on mux: of the broker's route table, POST
-// /v1/oauth/device_authorization, POST /v1/oauth/token and GET /healthz, and no other, each
-// served by the handler the broker's own address serves it with, on a server of the edge's own.
-// That server's buckets are its own, so a flood at the edge spends nothing a caller of the
-// broker's own address is held to; every bucket keys on the address edgeClientAddress reads, and
-// every per-login key opens with edgeLoginKeyPrefix. deps is the broker's own (Register's), and
-// under it the edge holds a login's request object and every DPoP proof to edge.URL, and answers
-// edge.VerificationURL as a device authorization's verification_uri. Before either login route's
-// handler runs, the edge refuses a request whose address it cannot read, a body that is not a
-// form, a device authorization naming a person of the Workspace and a grant the outside agent
-// does not trade (edgeDeviceGate, edgeTokenGate). Once the library has read whose login a token
-// request is, the edge refuses a login of a person of the Workspace, wherever it was opened, and
-// the trade of any token but a device login's own (edgeTokenHooks).
-//
-// It panics on a deps the edge cannot serve, as Register does: no OAuth provider or one serving no
-// device grant, either of whose routes the edge would then answer with nothing, and a
-// machine-login service, request machine or launcher credentials' chain that does not take
-// edge.URL as the address of a record it reads back, so a login the edge opened could never be
-// listed, looked up, decided or used (record.VerifyStoredRequestObject).
 func RegisterEdge(mux *http.ServeMux, deps Deps, edge Edge) {
 	switch {
 	case deps.OAuth == nil || !deps.OAuth.DeviceGrant():
@@ -127,7 +98,7 @@ func RegisterEdge(mux *http.ServeMux, deps Deps, edge Edge) {
 		token = *deps.TokenLimit
 	}
 	address := func(r *http.Request) string { address, _ := edgeClientAddress(r); return address }
-	launchers := newLauncherLimiter(limits, address)
+	launchers := newLauncherLimiter(limits, address, deps.timers().Now)
 	device := DefaultEdgeDeviceLimit
 	if edge.DeviceLimit != nil {
 		device = *edge.DeviceLimit
@@ -165,19 +136,11 @@ func RegisterEdge(mux *http.ServeMux, deps Deps, edge Edge) {
 	}
 }
 
-// edgeDeviceGate is what the edge checks of a device authorization before its handler runs, and
-// reports whether the handler may: the caller's address and the body's form (edgeFormGate), and
-// then that the person the request object's login_hint names is no person of the Workspace
-// (refuseWorkspaceLogin). Each refusal comes before any bucket is spent or any row is written.
-// It also requires exactly one device scope, machine or dispatch (edgeDeviceScope).
 func edgeDeviceGate(edge Edge, w http.ResponseWriter, r *http.Request) bool {
 	return edgeFormGate(w, r) && edgeDeviceScope(w, r.PostForm) &&
 		!refuseWorkspaceLogin(w, r.PostForm.Get("request"), edge.WorkspaceDomains)
 }
 
-// edgeDeviceScope reports whether form names one device scope, machine or dispatch, by the one
-// rule the broker's device route reads it with (machine.DeviceScope), and answers its refusal,
-// 400 invalid_scope SCOPE_INVALID in that route's words, when it does not.
 func edgeDeviceScope(w http.ResponseWriter, form url.Values) bool {
 	if _, err := machine.DeviceScope(form); err != nil {
 		var refusal *oauth.Refusal
@@ -191,19 +154,6 @@ func edgeDeviceScope(w http.ResponseWriter, form url.Values) bool {
 	return true
 }
 
-// edgeTokenGate is what the edge checks of a token request before its handler runs, and reports
-// whether the handler may: the caller's address and the body's form (edgeFormGate), and then
-// that the request is one of the grants an agent outside the deployment trades (edgeGrant). A
-// grant it does not take is 400 unsupported_grant_type, naming EDGE_GRANT_REFUSED, before any
-// bucket is spent: the pod's, the workflow run's and the Google trades are the deployment's
-// own, and their callers reach the broker on its own address.
-//
-// Like every gate refusal, these write no refusal line (RegisterEdge's NoteQuiet), but one: a
-// refused grant whose parsed form carries delegation fields (delegationFields) writes the
-// registered-session delegation's refusal line, with no verified actor and the subject the
-// provider's line would name (oauth.DelegationLogSubject), since every refused delegation names
-// its code, actor and subject. A form the gate could not parse identifies no grant and writes
-// nothing.
 func edgeTokenGate(_ Edge, w http.ResponseWriter, r *http.Request) bool {
 	if !edgeFormGate(w, r) {
 		return false
@@ -220,14 +170,6 @@ func edgeTokenGate(_ Edge, w http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 
-// edgeFormGate refuses, 400 invalid_request REQUEST_INVALID, a login request the edge cannot
-// judge: one whose X-Forwarded-For is not one line naming a client address (edgeClientAddress),
-// one whose body is not application/x-www-form-urlencoded, and one whose form does not parse
-// within maxOAuthFormBytes (readOAuthForm). It reports whether the request passed, its form parsed.
-//
-// The body's type is held because the provider's library reads a multipart body as a form too,
-// after the broker's own parse has read nothing of it, so a gate that judged the form the broker
-// parsed would judge an empty one while the provider served what the multipart body named.
 func edgeFormGate(w http.ResponseWriter, r *http.Request) bool {
 	if _, ok := edgeClientAddress(r); !ok {
 		oauth.WriteRefusal(w, &oauth.Refusal{Status: http.StatusBadRequest, Code: "REQUEST_INVALID",
@@ -242,12 +184,6 @@ func edgeFormGate(w http.ResponseWriter, r *http.Request) bool {
 	return readOAuthForm(w, r)
 }
 
-// edgeGrant reports whether form, a token request's, is one of the grants an agent outside the
-// deployment trades at the edge: one grant_type, which is the device code, a refresh token, or
-// the RFC 8693 trade of one of the broker's own access tokens (subject_token_type
-// urn:ietf:params:oauth:token-type:access_token, given once). No grant may carry delegation
-// fields (delegationFields), so the provider never sees them from the edge. Every other grant,
-// every other subject token type and a parameter given twice are refused.
 func edgeGrant(form url.Values) bool {
 	if delegationFields(form) {
 		return false
@@ -266,8 +202,6 @@ func edgeGrant(form url.Values) bool {
 	return false
 }
 
-// delegationFields reports whether form, a token request's, carries a field of registered-session
-// delegation: an actor token, an actor token type, or the registered-session subject token type.
 func delegationFields(form url.Values) bool {
 	_, actor := form["actor_token"]
 	_, actorType := form["actor_token_type"]
@@ -291,10 +225,6 @@ func refuseWorkspaceLogin(w http.ResponseWriter, compact string, domains []strin
 	return true
 }
 
-// outsidePerson reports whether login, a canonical login (record.CanonicalLogin), is a person
-// outside the Workspace: an address whose domain is not one of domains nor a subdomain of one,
-// by the one rule of the Workspace's domains (oidc.OnWorkspaceDomain). A login that is no address
-// at all names no person outside it.
 func outsidePerson(login string, domains []string) bool {
 	at := strings.LastIndexByte(login, '@')
 	return at >= 0 && !oidc.OnWorkspaceDomain(login[at+1:], domains)

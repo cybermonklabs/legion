@@ -23,7 +23,7 @@ func TestProjectReleaseAsksAndWaitsForALoneReviewerWhoseReportNamesBackgroundWor
 	reviewer := mustClaimToken(t, "LEGION-209", claim.RoleReviewer)
 	if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: reviewer, Project: "legion", Tree: "LEGION-209",
 		Issue: "LEGION-209", Role: claim.RoleReviewer, Generation: 1, Session: "ses_reviewer", State: supervise.StateReady,
-		Locator: workingPane(reviewer), ActivityAt: time.Now(), ActivityBackground: true, ActivityKinds: []string{"subagent"}}, ""); err != nil {
+		Locator: workingPane(reviewer), ActivityAt: time.Now(), ActivityBackground: true, ActivityKinds: []string{"subagent"}}); err != nil {
 		t.Fatal(err)
 	}
 	rel := releaseOverReports(t, sup, "LEGION-209", nil, time.Minute)
@@ -62,7 +62,7 @@ func TestProjectReleaseHoldsAnAnsweredPodWhileARoleReportsBackgroundWork(t *test
 			implementer := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
 			m, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: implementer, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
 				Role: claim.RoleImplementer, Generation: 1, Session: "ses_implementer", State: supervise.StateWorking,
-				Locator: workingPane(implementer), ActivityAt: time.Now(), ActivityBackground: true, ActivityKinds: []string{"subagent"}}, "")
+				Locator: workingPane(implementer), ActivityAt: time.Now(), ActivityBackground: true, ActivityKinds: []string{"subagent"}})
 			if err != nil {
 				t.Fatal(err)
 			}

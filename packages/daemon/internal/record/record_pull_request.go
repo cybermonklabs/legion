@@ -52,7 +52,6 @@ type PullRequest struct {
 	MergeReadFence     time.Time
 	ConflictingHead    string
 	ConflictRead       *ConflictRead
-	MergeForward       *MergeForward
 	ForwardRead        *ForwardRead
 	ConflictNotice     *ConflictNoticeState
 	MergeSHA           string
@@ -122,7 +121,7 @@ const (
 )
 
 func (m MergeState) Mergeable() bool {
-	return m == MergeStateClean || m == MergeStateUnstable || m == MergeStateHasHooks
+	return m == MergeStateClean || m == MergeStateUnstable || m == MergeStateHasHooks || m == MergeStateBehind
 }
 
 type HeadChecks string

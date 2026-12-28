@@ -11,9 +11,9 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
@@ -79,9 +79,16 @@ func listenerDurableRefusal(consumer string, config nats.ConsumerConfig) error {
 		errListenerDurableRefused, consumer, strings.Join(settings, " and "), without)
 }
 
-func listenerDurable(ctx context.Context, client *bus.Client, consumer string) (*nats.ConsumerInfo, error) {
-	info, err := durableInfo(ctx, client, consumer)
+func listenerDurable(ctx context.Context, client *bus.Client, consumer string, acquisition *bindAcquisition) (*nats.ConsumerInfo, error) {
+	info, at, err := durableInfoWithTime(ctx, client, consumer)
 	if errors.Is(err, nats.ErrConsumerNotFound) {
+		if acquisition != nil {
+			at, err := client.StreamInfoTime(bus.Stream)
+			if err != nil {
+				return nil, err
+			}
+			acquisition.readMissing(at)
+		}
 		return nil, nil
 	}
 	if err != nil {
@@ -90,18 +97,19 @@ func listenerDurable(ctx context.Context, client *bus.Client, consumer string) (
 	if err := listenerDurableRefusal(info.Name, info.Config); err != nil {
 		return nil, err
 	}
+	acquisition.read(info, at, client.SubSubject())
 	return info, nil
 }
 
-func startListenerSubscription(ctx context.Context, client *bus.Client, consumer string, handler nats.MsgHandler) (*nats.Subscription, error) {
+func startListenerSubscription(ctx context.Context, client *bus.Client, consumer string, handler nats.MsgHandler, acquisition *bindAcquisition) (*nats.Subscription, error) {
 	subjects := bus.StreamSubjects()
 	if client.ConsumerNames() == consumernames.ModeFresh {
-		physical, err := ensureFreshDurable(ctx, client, consumer, subjects)
+		physical, err := ensureFreshDurable(ctx, client, consumer, subjects, acquisition)
 		if err != nil {
 			return nil, err
 		}
 		consumer = physical
-	} else if err := ensureFixedDurable(ctx, client, consumer, subjects); err != nil {
+	} else if err := ensureFixedDurable(ctx, client, consumer, subjects, acquisition); err != nil {
 		return nil, err
 	} else if err := client.MarkerUnread(); err != nil {
 		return nil, err
@@ -117,10 +125,10 @@ func startListenerSubscription(ctx context.Context, client *bus.Client, consumer
 	)
 }
 
-func startListenerSubscriptionWithin(ctx context.Context, client *bus.Client, consumer string, handler nats.MsgHandler) error {
+func startListenerSubscriptionWithin(ctx context.Context, client *bus.Client, consumer string, handler nats.MsgHandler, acquisition *bindAcquisition) error {
 	attempt := make(chan error, 1)
 	go func() {
-		_, err := startListenerSubscription(ctx, client, consumer, handler)
+		_, err := startListenerSubscription(ctx, client, consumer, handler, acquisition)
 		attempt <- err
 	}()
 	var err error
@@ -134,8 +142,8 @@ func startListenerSubscriptionWithin(ctx context.Context, client *bus.Client, co
 	return err
 }
 
-func ensureFixedDurable(ctx context.Context, client *bus.Client, consumer string, subjects []string) error {
-	info, err := listenerDurable(ctx, client, consumer)
+func ensureFixedDurable(ctx context.Context, client *bus.Client, consumer string, subjects []string, acquisition *bindAcquisition) error {
+	info, err := listenerDurable(ctx, client, consumer, acquisition)
 	switch {
 	case err != nil:
 		return err
@@ -190,19 +198,19 @@ type durableBind struct {
 	waited   time.Duration
 }
 
-func bindStartupListenerDurable(ctx context.Context, clk clock.Clock, d *listenerDeps, handler nats.MsgHandler, logger *logging.Logger) (durableBind, error) {
+func bindStartupListenerDurable(ctx context.Context, clk clock.Clock, d *listenerDeps, handler nats.MsgHandler, logger *logging.Logger, acquisition *bindAcquisition) (durableBind, error) {
 	var mayStartDeadline func() bool
 	if d.ciStore != nil {
 		mayStartDeadline = func() bool { return d.ciStore.CacheServable() || d.ciStore.WatchErr() != nil }
 	}
-	return bindListenerDurableWithBudgetGate(ctx, clk, d.client, d.consumer, handler, logger, listenerDurableBindInterval, durableBindDeadline, mayStartDeadline)
+	return bindListenerDurableWithBudgetGate(ctx, clk, d.client, d.consumer, handler, logger, listenerDurableBindInterval, durableBindDeadline, mayStartDeadline, acquisition)
 }
 
-func bindListenerDurable(ctx context.Context, clk clock.Clock, client *bus.Client, consumer string, handler nats.MsgHandler, logger *logging.Logger, interval, deadline time.Duration) (durableBind, error) {
-	return bindListenerDurableWithBudgetGate(ctx, clk, client, consumer, handler, logger, interval, deadline, nil)
+func bindListenerDurable(ctx context.Context, clk clock.Clock, client *bus.Client, consumer string, handler nats.MsgHandler, logger *logging.Logger, interval, deadline time.Duration, acquisition *bindAcquisition) (durableBind, error) {
+	return bindListenerDurableWithBudgetGate(ctx, clk, client, consumer, handler, logger, interval, deadline, nil, acquisition)
 }
 
-func bindListenerDurableWithBudgetGate(ctx context.Context, clk clock.Clock, client *bus.Client, consumer string, handler nats.MsgHandler, logger *logging.Logger, interval, deadline time.Duration, mayStartDeadline func() bool) (durableBind, error) {
+func bindListenerDurableWithBudgetGate(ctx context.Context, clk clock.Clock, client *bus.Client, consumer string, handler nats.MsgHandler, logger *logging.Logger, interval, deadline time.Duration, mayStartDeadline func() bool, acquisition *bindAcquisition) (durableBind, error) {
 	start := clk.Now()
 	deadlineStarted := mayStartDeadline == nil || mayStartDeadline()
 	deadlineAt := start.Add(deadline)
@@ -224,6 +232,7 @@ func bindListenerDurableWithBudgetGate(ctx context.Context, clk clock.Clock, cli
 		sentinel = reason
 	}
 	bound := func(autoResubscribe bool) (durableBind, error) {
+		acquisition.bound(client.SubSubject())
 		sentinelChanged(nil)
 		logger.Info("durable bound",
 			slog.Int("attempts", bind.attempts),
@@ -239,7 +248,7 @@ func bindListenerDurableWithBudgetGate(ctx context.Context, clk clock.Clock, cli
 			return bind, err
 		}
 		bind.attempts++
-		err := startListenerSubscriptionWithin(ctx, client, consumer, handler)
+		err := startListenerSubscriptionWithin(ctx, client, consumer, handler, acquisition)
 		now := clk.Now()
 		bind.waited = now.Sub(start)
 		if ctxErr := ctx.Err(); ctxErr != nil {
@@ -293,12 +302,12 @@ func durableUnbound(info *nats.ConsumerInfo, client *bus.Client) bool {
 
 const durableProbeConfirm = 250 * time.Millisecond
 
-func durableProbe(ctx context.Context, client *bus.Client, consumer string) error {
+func durableProbe(ctx context.Context, client *bus.Client, consumer string, onBound ...func(*nats.ConsumerInfo, time.Time)) error {
 	for read := range 2 {
 		if read > 0 && clock.Real().Sleep(ctx, durableProbeConfirm) != nil {
 			return nil
 		}
-		info, err := durableInfo(ctx, client, consumer)
+		info, at, err := durableInfoWithTime(ctx, client, consumer)
 		if err != nil {
 			if errors.Is(err, nats.ErrConsumerNotFound) {
 				return err
@@ -306,6 +315,12 @@ func durableProbe(ctx context.Context, client *bus.Client, consumer string) erro
 			return nil
 		}
 		if !durableUnbound(info, client) {
+			if ctx.Err() != nil {
+				return nil
+			}
+			for _, bound := range onBound {
+				bound(info, at)
+			}
 			return nil
 		}
 	}
@@ -354,6 +369,12 @@ func durableNeedsDelivery(cfg listenerDeliveryHandlerConfig, subject string, sto
 	if strings.HasPrefix(subject, contracts.RoleTopicPrefix) {
 		return durableDeliver, 0
 	}
+	if session, underForm := formSession(subject); underForm {
+		if session == "" {
+			return durableAcknowledge, 0
+		}
+		return agentSubjectNeedsDelivery(cfg, session, storedSeq, heldForConsumer)
+	}
 	if strings.HasPrefix(subject, contracts.AgentTopicPrefix) {
 		return agentSubjectNeedsDelivery(cfg, agentSubjectSession(subject), storedSeq, heldForConsumer)
 	}
@@ -389,9 +410,9 @@ func durableNeedsDelivery(cfg listenerDeliveryHandlerConfig, subject string, sto
 	return durableAcknowledge, skipped
 }
 
-// agentSubjectNeedsDelivery is durableNeedsDelivery for sessionID's agent subject. Every message
-// on it is the session's own consumer's to deliver, so this listener delivers none of them; what
-// it decides is whether that consumer took the copy.
+// agentSubjectNeedsDelivery is durableNeedsDelivery for sessionID's agent subject, or one of its
+// per-session forms. Every message on it is the session's own consumer's to deliver, so this
+// listener delivers none of them; what it decides is whether that consumer took the copy.
 //
 // A copy whose session has a cached record that is not past the gone horizon, and whose consumer
 // that record says holds the copy (session.SessionEntry.ConsumerHoldsStored), is held for that
@@ -419,13 +440,15 @@ func durableNeedsDelivery(cfg listenerDeliveryHandlerConfig, subject string, sto
 //
 // Every other copy is acknowledged with no count when the cached interest row names another
 // listener, which decides it itself (session.AgentOwnedElsewhere), and delivered otherwise, to
-// agentSubjectDelivery, which reads the session bucket itself, since this cache trails it.
+// agentSubjectDelivery, which reads the session bucket itself, since this cache trails it. A row
+// with no topics, which an emptying removal leaves, names no listener (store.Interest.Owner).
 func agentSubjectNeedsDelivery(cfg listenerDeliveryHandlerConfig, sessionID string, storedSeq uint64, heldForConsumer bool) (durableVerdict, int) {
 	if heldForConsumer {
 		return durableHoldForConsumer, 0
 	}
 	interest, cached := cfg.registry.CachedInterest(sessionID)
-	ours := !cached || interest.MachineID == "" || interest.MachineID == cfg.machineID
+	owner := interest.Owner()
+	ours := !cached || owner == "" || owner == cfg.machineID
 	if entry, state := cfg.sessions.Lookup(sessionID); notGone(state) {
 		if ours && entry.ConsumerHoldsStored(storedSeq) && readsSessionConsumers(cfg) {
 			return durableHoldForConsumer, 0
@@ -439,6 +462,9 @@ func agentSubjectNeedsDelivery(cfg listenerDeliveryHandlerConfig, sessionID stri
 }
 
 func agentSubjectSession(subject string) string {
+	if form, ok := contracts.PerSessionFormOf(subject); ok {
+		return form.Session
+	}
 	if twin, ok := contracts.LegacyTwin(subject); ok {
 		subject = twin
 	}

@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 func issueRowAtCutSelect(progress string) string {
@@ -480,6 +481,9 @@ func runCutBulk(t *testing.T, database *store.Store, what string, statements []c
 		t.Fatalf("begin %s: %v", what, err)
 	}
 	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `select set_config('statement_timeout', '0', true)`); err != nil {
+		t.Fatalf("turn the statement_timeout of %s off: %v", what, err)
+	}
 	for _, statement := range statements {
 		if _, err := tx.Exec(ctx, statement.text, statement.arguments...); err != nil {
 			t.Fatalf("%s: %v\n%s", what, err, statement.text)
@@ -493,11 +497,22 @@ func runCutBulk(t *testing.T, database *store.Store, what string, statements []c
 func cutBulkInsert(insert cutBulkStatement, keys string) []cutBulkStatement {
 	return []cutBulkStatement{
 		{`alter table issues disable trigger issues_issue_resolved_insert, disable trigger issues_priority_members_insert,
-			disable trigger meaning_vectors_issue_insert, disable trigger task_progress_owe_issues`, nil},
+			disable trigger meaning_vectors_issue_insert, disable trigger task_progress_owe_issues,
+			disable trigger issues_embeddings_enqueue, disable trigger search_coverage_issues_rows`, nil},
 		insert,
+		{`with enqueued as (
+			insert into embeddings (kind, id, text_snapshot, content_hash, project_key)
+			select 'issue', i.key, text.snapshot, encode(sha256(convert_to(text.snapshot, 'UTF8')), 'hex'), i.project_key
+			from issues i
+			cross join lateral (select issue_embedding_text(i.title, issue_embedding_spec(i.key)) as snapshot) text
+			where i.key = any(` + keys + `)
+			returning 1
+		)
+		select pg_notify('dispatch_embeddings', '') where exists (select from enqueued)`, nil},
 		{cutBulkOwnerRepairs(keys), nil},
 		{`alter table issues enable trigger issues_issue_resolved_insert, enable trigger issues_priority_members_insert,
-			enable trigger meaning_vectors_issue_insert, enable trigger task_progress_owe_issues`, nil},
+			enable trigger meaning_vectors_issue_insert, enable trigger task_progress_owe_issues,
+			enable trigger issues_embeddings_enqueue, enable trigger search_coverage_issues_rows`, nil},
 	}
 }
 
@@ -680,7 +695,7 @@ func writeBoundedWorld(t *testing.T, handler http.Handler, database *store.Store
 
 func (r *boundedRig) settleTables() {
 	r.t.Helper()
-	if _, err := r.database.Pool.Exec(r.t.Context(), `vacuum (analyze, disable_page_skipping) issues, events, issue_links`); err != nil {
+	if err := testdb.ExecSetupMaintenance(r.t.Context(), r.database.Pool, `vacuum (analyze, disable_page_skipping) issues, events, issue_links`); err != nil {
 		r.t.Fatalf("vacuum and analyze the tables the bulk writes: %v", err)
 	}
 }

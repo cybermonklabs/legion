@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -34,10 +35,40 @@ const (
 	sqlBlockIndexTables  = "select to_regclass('public.document_block_versions') is not null and to_regclass('public.block_grammar_owed') is not null"
 	sqlBlockIndexOwed    = "select (select count(*) from public.document_block_versions where version is null) + (select count(*) from public.block_grammar_owed)"
 	sqlVacuumAnalyze     = "vacuum analyze"
-	sqlRequestKeysTable  = "select to_regclass('public.request_keys') is not null"
-	sqlRequestKeysDel    = "delete from public.request_keys"
-	sqlRequestKeysCount  = "select count(*) from public.request_keys"
+	// Dispatch's migration gives the role the server signs in as a default statement_timeout
+	// of 30 s in its database (store.RoleStatementTimeout), and seed-finish signs in as that
+	// role in the load-test stack (stack.sh), where a vacuum of the whole seed can pass it.
+	// The connection is seed-finish's alone and closes when it ends, so the setting goes with it.
+	sqlNoStatementTimeout = "set statement_timeout = 0"
+	sqlRequestKeysTable   = "select to_regclass('public.request_keys') is not null"
+	sqlRequestKeysDel     = "delete from public.request_keys"
+	sqlRequestKeysCount   = "select count(*) from public.request_keys"
 )
+
+var seedFills = []string{"priority_members_fill", "priority_members_fields_fill", "priority_members_order_fill", "issue_resolved_fill"}
+
+func sqlFillTable(fill string) string { return "select to_regclass('public." + fill + "') is not null" }
+func sqlFillOwed(fill string) string {
+	return "select count(*) from public." + fill + " where not done"
+}
+
+// parseBootFills refuses an empty value, since the progress rows alone cannot tell a build that runs
+// no fill from one whose fills have yet to end.
+func parseBootFills(value string) ([]string, error) {
+	switch value {
+	case "":
+		return nil, fmt.Errorf("-boot-fills is required: the boot fills the seeding Dispatch build runs, of %s, comma-separated, or none", strings.Join(seedFills, ", "))
+	case "none":
+		return nil, nil
+	}
+	fills := strings.Split(value, ",")
+	for _, fill := range fills {
+		if !slices.Contains(seedFills, fill) {
+			return nil, fmt.Errorf("-boot-fills names %q, which is none of %s", fill, strings.Join(seedFills, ", "))
+		}
+	}
+	return fills, nil
+}
 
 type pgSession interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
@@ -68,6 +99,7 @@ func (c dispatchCoverage) readCoverage(ctx context.Context) (model.SearchCoverag
 type seedFinisher struct {
 	timeout, poll           time.Duration
 	embedTimeout, embedPoll time.Duration
+	fills                   []string
 	coverage                coverageReader
 	embedProgress           string
 	lg                      *log.Logger
@@ -76,6 +108,8 @@ type seedFinisher struct {
 type seedFinishFlags struct {
 	pg, pgFile            string
 	url, token, tokenFile string
+	bootFills             string
+	fills                 []string
 	pgGiven               argvFlag
 	tokenGiven            removedFlag
 	timeout, embedTimeout time.Duration
@@ -86,6 +120,7 @@ func (f *seedFinishFlags) register(fs *flag.FlagSet) {
 	f.pgGiven.register(fs, "pg", &f.pg, pgValueRefusal, "direct Postgres URL of the seeded dispatch database, with no password in it (required, or -pg-file)")
 	fs.StringVar(&f.pgFile, "pg-file", "", "file holding the -pg value, so no password reaches the command line")
 	fs.DurationVar(&f.timeout, "timeout", 15*time.Minute, "how long each wait on a Postgres count may take before it fails")
+	fs.StringVar(&f.bootFills, "boot-fills", "", "comma-separated boot fills that the seeding Dispatch build runs, each waited for until it is done, or none (required)")
 	fs.StringVar(&f.url, "url", "", "Dispatch base URL; with it, seed-finish also waits for meaning search to embed the seed")
 	fs.StringVar(&f.tokenFile, "token-file", "", "file holding the Dispatch agent bearer, required with -url")
 	f.tokenGiven.register(fs, "token", "-token-file")
@@ -124,7 +159,9 @@ func (f *seedFinishFlags) resolve() error {
 	if f.embedProgress == "" {
 		f.embedProgress = filepath.Join(loadtestRoot(), "seedfinish.embed.json")
 	}
-	return nil
+	fills, err := parseBootFills(f.bootFills)
+	f.fills = fills
+	return err
 }
 
 func runSeedFinish(args []string) error {
@@ -132,7 +169,7 @@ func runSeedFinish(args []string) error {
 	var f seedFinishFlags
 	f.register(fs)
 	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "usage: loadgen seed-finish (-pg <postgres url> | -pg-file <path>) [-timeout 15m] [-url <dispatch url> -token-file <path> [-embed-timeout 8h] [-embed-progress <path>]]")
+		fmt.Fprintln(fs.Output(), "usage: loadgen seed-finish (-pg <postgres url> | -pg-file <path>) -boot-fills <fill>[,<fill>...]|none [-timeout 15m] [-url <dispatch url> -token-file <path> [-embed-timeout 8h] [-embed-progress <path>]]")
 		fs.PrintDefaults()
 	}
 	if err := parseArgs(fs, args); err != nil {
@@ -151,7 +188,7 @@ func runSeedFinish(args []string) error {
 	}
 	defer conn.Close(context.Background())
 	fin := seedFinisher{
-		timeout: f.timeout, poll: seedFinishPoll,
+		timeout: f.timeout, poll: seedFinishPoll, fills: f.fills,
 		embedTimeout: f.embedTimeout, embedPoll: seedEmbedPoll, embedProgress: f.embedProgress,
 		lg: log.New(os.Stderr, "loadgen seed-finish: ", 0),
 	}
@@ -181,6 +218,23 @@ func (f seedFinisher) finish(ctx context.Context, db pgSession) error {
 	if err := f.waitEmbedded(ctx); err != nil {
 		return err
 	}
+	if len(f.fills) == 0 {
+		f.lg.Print("the seeding Dispatch build runs no boot fill to wait for")
+	}
+	for _, fill := range f.fills {
+		var exists bool
+		if err := db.QueryRow(ctx, sqlFillTable(fill)).Scan(&exists); err != nil {
+			return fmt.Errorf("%s: %w", sqlFillTable(fill), err)
+		}
+		if !exists {
+			f.lg.Printf("no %s table (a build older than its migration): no fill to wait for", fill)
+			continue
+		}
+		f.lg.Printf("waiting for Dispatch's %s to record itself done", fill)
+		if err := f.waitZero(ctx, db, sqlFillOwed(fill), "Dispatch's "+fill+" still holds %d row not done"); err != nil {
+			return err
+		}
+	}
 	var keyed bool
 	if err := db.QueryRow(ctx, sqlRequestKeysTable).Scan(&keyed); err != nil {
 		return fmt.Errorf("%s: %w", sqlRequestKeysTable, err)
@@ -201,6 +255,9 @@ func (f seedFinisher) finish(ctx context.Context, db pgSession) error {
 		f.lg.Print("no request_keys table (a build older than migration 0137): no idempotency keys to delete")
 	}
 	f.lg.Print("vacuum analyze")
+	if _, err := db.Exec(ctx, sqlNoStatementTimeout); err != nil {
+		return fmt.Errorf("%s: %w", sqlNoStatementTimeout, err)
+	}
 	if _, err := db.Exec(ctx, sqlVacuumAnalyze); err != nil {
 		return fmt.Errorf("%s: %w", sqlVacuumAnalyze, err)
 	}

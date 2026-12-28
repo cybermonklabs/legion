@@ -260,14 +260,12 @@ var closeDoorSites = map[string]string{
 	"putScopeAt: OwnState = record.IssueVerifying":              "n: the last non-merging task finished after another task merged",
 	`transitionReporting: leave("done")`:                        "n: the shared task writer found no merge or open change",
 	"takeMerge: moveTask(row.To, record.TaskDone)":              "n: taken merge enters verifying in a lingering tree",
-	"takeHeldTaskMerge: MoveTask(record.TaskDone)":              "n: a held issue's task merged alone; the issue stays held, its close untaken",
 
 	"moveTask: MoveTask(state)":                                 "stored task move from the engine",
 	"putStanding: PutStanding":                                  "persist the phase selected by the engine",
 	"PutTaskStanding: putScopeWithFinish":                       "route the core's task completion through the same writer as arrive",
 	"workflowcore.Save: PutTaskStanding":                        "derive the issue standing after the core's task move",
 	"workflowcore.Save: WriteIssue":                             "clear an owed merger completion without completing a task",
-	"workflowcore.saveTasks: MoveTask(record.TaskRunning)":      "a task held for its children does not finish",
 	"workflowcore.saveTasks: MoveTask(recordState(task.State))": "persist the core's task move before Save derives the issue standing",
 
 	"dispatchIssue: leave(fact.Status)":                         "b: after the writer and wait checks",
@@ -289,6 +287,7 @@ var closeDoorSites = map[string]string{
 	"stopTask: moveTask(from, record.TaskRunning)":              "n: the task remains in its assigned phase",
 	"waitAtNoAct: moveTask(phase.Admitted, record.TaskWaiting)": "n: the task has not started",
 	"moveTask: OwnState = own":                                  "the shared writer; done comes only from a move to done",
+	"leave: leave(status)":                                      "the shared leave; it hands its caller's status to leaveCutting",
 	"moveIntoTree: OwnState = record.IssueDone":                 "n: forget a prior run while adopting an unstarted issue",
 	"StartNextChange: OwnState = record.IssueAdmitted":          "n: admit the next generation",
 	"enterChild: OwnState: record.IssueAdmitted":                "n: admit a new child",
@@ -453,7 +452,7 @@ func doneSite(node ast.Node, coreWriter bool) string {
 			}
 		case "endTasks":
 			return fmt.Sprintf("endTasks(%s, %s)", arg(n, 3), arg(n, 4))
-		case "leave":
+		case "leave", "leaveCutting":
 			if x, ok := sel.X.(*ast.Ident); ok && x.Name == "e" {
 				return fmt.Sprintf("leave(%s)", arg(n, 3))
 			}
@@ -511,6 +510,13 @@ func TestTheOnlyRowOutOfVerifyingIsTheCloseOnTheChecks(t *testing.T) {
 
 func TestTheLastNonMergingTaskCannotCloseAfterAnEarlierMerge(t *testing.T) {
 	t.Parallel()
+	rig := lastNonMergingTaskFinishedAfterMerge(t)
+	rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
+	closedOnChecks(t, rig, waitRoot)
+}
+
+func lastNonMergingTaskFinishedAfterMerge(t *testing.T) *waitRig {
+	t.Helper()
 	rig := newWaitRig(t, "")
 	const status = "testing"
 	seedIssue(t, rig.pool, record.Issue{Key: waitRoot, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: waitRoot,
@@ -572,8 +578,7 @@ func TestTheLastNonMergingTaskCannotCloseAfterAnEarlierMerge(t *testing.T) {
 	}))
 	holdsItsWait(t, rig, waitRoot)
 	assertTask(t, tasksOf(t, rig.pool, rig.engine, waitRoot), "b", record.TaskDone, testPlace)
-	rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
-	closedOnChecks(t, rig, waitRoot)
+	return rig
 }
 
 func TestTheLastNonMergingTaskLeavesTheNextChangeWithItsJudge(t *testing.T) {

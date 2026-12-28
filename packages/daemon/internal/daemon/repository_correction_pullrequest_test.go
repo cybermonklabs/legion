@@ -28,7 +28,7 @@ const (
 var leftPullRequestMoment = time.Date(2026, 11, 12, 9, 30, 0, 0, time.UTC)
 
 const correctionSentences = "The daemon changed your issue's repository from acme/widgets at 2026-11-12T09:30:00Z. " +
-	"Your issue's branch and your issue's pull request are on acme/widgets. " +
+	"Your task's branch and your issue's pull request are on acme/widgets. " +
 	"Your work on this issue is on zeta/tools now."
 
 const leftPullRequestSentences = "The pull request acme/widgets#1251 is open on acme/widgets. " +
@@ -61,7 +61,7 @@ func newLeftPullRequestRig(t *testing.T, at ...phase.Phase) *leftPullRequestRig 
 	r.specs = specs{
 		stateDir: r.t.TempDir(), project: leftPullRequestProject, prompts: composer,
 		repository: w.issueLaunchRepository,
-		appOwners:  func(appauth.AppRole, claim.Role) []string { return []string{"acme", "zeta"} },
+		appOwners:  func(appauth.AppRole) []string { return []string{"acme", "zeta"} },
 	}
 	putOutboxIssue(t, r.pool, r.records, record.Issue{Key: leftPullRequestKey, Tree: leftPullRequestKey, Project: "LEGION", Title: "the issue that moved",
 		Phase: from, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "A", HandedOver: true,

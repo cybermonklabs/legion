@@ -13,8 +13,8 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -371,7 +371,7 @@ func TestKeyValueWithinWithStreamMessageReadsSendsNoDirectGet(t *testing.T) {
 	if sent := requestBeforeMarker(t, kv.owner.Connection(), watcher.Connection(), directGets, stream); sent != nil {
 		t.Fatalf("a WithStreamMessageReads handle sent the direct get %s", sent.Subject)
 	}
-	if requestFor(t, streamMsgGets, stream, testwait.Remaining(t, 30*time.Second)) == nil {
+	if requestFor(t, streamMsgGets, stream, testwait.Remaining(t, testwait.Margin())) == nil {
 		t.Fatalf("a WithStreamMessageReads handle sent no stream message get of %s", stream)
 	}
 
@@ -389,7 +389,7 @@ func TestKeyValueWithinWithStreamMessageReadsSendsNoDirectGet(t *testing.T) {
 	if _, err := plain.CreateWithin(ctx, key, []byte("plain")); err != nil {
 		t.Fatalf("the plain client creates %s over its delete marker: %v", key, err)
 	}
-	if requestFor(t, directGets, stream, testwait.Remaining(t, 30*time.Second)) == nil {
+	if requestFor(t, directGets, stream, testwait.Remaining(t, testwait.Margin())) == nil {
 		t.Fatal("the plain client sent no direct get, so the watcher cannot distinguish the two modes")
 	}
 }
@@ -469,7 +469,7 @@ func TestABoundWriteNoStreamTakesStopsAtTheResendLimitUnderALongCaller(t *testin
 					badSpan = fmt.Sprintf("retry span ends at %v (present %t), want the limit from the first send's start", deadline, ok)
 					cancel()
 				}
-				retryDeadline = deadline.Add(-noStreamMargin)
+				retryDeadline = deadline.Add(-NoStreamMargin)
 				return nil, nil
 			}}
 			sends := 0
@@ -479,8 +479,8 @@ func TestABoundWriteNoStreamTakesStopsAtTheResendLimitUnderALongCaller(t *testin
 				if sends == 1 {
 					firstEntered = time.Now()
 					if callerDeadline, bounded := caller.Deadline(); bounded {
-						if !ok || !deadline.Equal(callerDeadline.Add(-noStreamMargin)) {
-							t.Errorf("first send ends at %v (present %t), want only its caller's deadline less noStreamMargin", deadline, ok)
+						if !ok || !deadline.Equal(callerDeadline.Add(-NoStreamMargin)) {
+							t.Errorf("first send ends at %v (present %t), want only its caller's deadline less NoStreamMargin", deadline, ok)
 						}
 					} else if given != caller {
 						t.Error("a first send without a caller deadline did not keep its caller context")

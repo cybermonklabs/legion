@@ -15,7 +15,20 @@ import (
 
 const rankMoveAttempts = 3
 
+const closeCheckAttempts = 3
+
 func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWriteResult, error) {
+	for range closeCheckAttempts {
+		written, err := s.writeIssueWithRank(ctx, call)
+		if !errors.Is(err, errStaleCloseChecks) {
+			return written, err
+		}
+		call.closeRead = nil
+	}
+	return issueWriteResult{}, closeCheckInputsChanged(call.key)
+}
+
+func (s *server) writeIssueWithRank(ctx context.Context, call issueWriteCall) (issueWriteResult, error) {
 	move := call.fields.Rank
 	if move == nil {
 		return s.writeIssueAttempt(ctx, call)

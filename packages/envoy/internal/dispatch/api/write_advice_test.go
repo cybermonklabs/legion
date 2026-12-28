@@ -19,7 +19,7 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -279,7 +280,7 @@ func TestWriteAdviceExcludesMergeTrainRecordsFromCadenceCount(t *testing.T) {
 	handler := newTestHandler(t)
 	createAdviceProject(t, handler, "RECORDS")
 	actor := adviceSessionActor("session-records")
-	record := "Accepted for the merge train: theorem-labs/agent-infra#13897 at 0123456789abcdef0123456789abcdef01234567"
+	record := "Accepted for the merge train: example-org/sample-project#42 at 0123456789abcdef0123456789abcdef01234567"
 	newPost := func(t *testing.T) func(string) *int {
 		t.Helper()
 		issue := createAdviceIssue(t, handler, "RECORDS", "Count comments", nil)
@@ -348,7 +349,7 @@ func TestWriteAdviceExcludesMergeTrainRecordsFromCadenceCount(t *testing.T) {
 		} else if *got != 13 {
 			t.Fatalf("record mentioned on a later line: count = %d, want 13", *got)
 		}
-		shortRecord := "Accepted for the merge train: theorem-labs/agent-infra#13897 at 01234567"
+		shortRecord := "Accepted for the merge train: example-org/sample-project#42 at 01234567"
 		if got := post(shortRecord); got == nil {
 			t.Fatal("incomplete record: count absent, want 14")
 		} else if *got != 14 {
@@ -977,7 +978,7 @@ func adviceOnALongIssueHistory(t *testing.T, tracer pgx.QueryTracer) (http.Handl
 	seedAdviceHistory(t, database, other.Key, "session-unrelated", 2*adviceHistoryEvents)
 	issue := createAdviceIssue(t, handler, "PERF", "Long event history", nil)
 	seedAdviceHistory(t, database, issue.Key, adviceHistoryWriter, adviceHistoryEvents)
-	if _, err := database.Pool.Exec(testwait.Context(t), `analyze events`); err != nil {
+	if err := testdb.ExecSetupMaintenance(testwait.Context(t), database.Pool, `analyze events`); err != nil {
 		t.Fatalf("analyze events: %v", err)
 	}
 	return handler, database, served, issue.Key

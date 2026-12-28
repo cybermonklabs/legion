@@ -32,12 +32,7 @@ func FillScopes(ctx context.Context, tx pgx.Tx, scopes []Scope) (int64, error) {
 	}
 	var filled int64
 	err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		b.Queue("lock the nodes whose scope the write fills", `
-			select 1 from graph_nodes held
-			join unnest($1::text[], $2::text[]) as named(kind, id) on named.kind = held.kind and named.id = held.id
-			order by held.kind, held.id
-			for no key update of held
-		`, kinds, ids)
+		lockScopeNodes(b, kinds, ids)
 		b.Queue("fill the scope of graph nodes", `
 			with filled as (
 				update graph_nodes set
@@ -68,4 +63,13 @@ func FillScopes(ctx context.Context, tx pgx.Tx, scopes []Scope) (int64, error) {
 		return 0, err
 	}
 	return filled, nil
+}
+
+func lockScopeNodes(b *store.WriteBatch, kinds, ids []string) {
+	b.QueueLockWait("lock the nodes whose scope the write fills", `
+		select 1 from graph_nodes held
+		join unnest($1::text[], $2::text[]) as named(kind, id) on named.kind = held.kind and named.id = held.id
+		order by held.kind, held.id
+		for no key update of held
+	`, kinds, ids)
 }

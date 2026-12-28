@@ -9,7 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/corerun"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -54,8 +54,6 @@ func (s *sentText) len() int {
 	return len(s.sql)
 }
 
-// Both standalone core openers use the scoped transaction runner. Before the epoch take, neither
-// sends any SQL. After the take, both commit through the epoch gate and project barrier.
 func TestACorerunApplyBeforeTheEpochTakeIsRefusedBeforeItIsSent(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

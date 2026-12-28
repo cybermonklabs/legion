@@ -1,19 +1,17 @@
 import { afterEach, expect, setSystemTime, spyOn, test } from "bun:test";
-import { until } from "@legion/test-fixtures/wait";
+import { settled, until } from "@legion/test-fixtures/wait";
 import { IDBObjectStore } from "fake-indexeddb";
 import { createDecoder, readVarUint } from "lib0/decoding";
 import { ySyncPluginKey } from "y-prosemirror";
 import * as Y from "yjs";
 
+import { discardPendingEdits, listKeptDocuments, readKeptRows } from "../src/pending-edits";
 import {
-  discardPendingEdits,
-  listKeptDocuments,
   newFormKey,
   type PendingEdits,
   type PendingKey,
   type RowWriter,
-  readKeptRows,
-} from "../src/pending-edits";
+} from "../src/pending-rows";
 import {
   type PendingState,
   type PendingSync,
@@ -22,6 +20,7 @@ import {
 } from "../src/pending-sync";
 import { readField } from "../src/sync-wire";
 import { withFakeIndexedDB } from "./fake-indexeddb";
+import { holdWrite } from "./held-write";
 import {
   appendParagraph,
   artifactId,
@@ -52,7 +51,7 @@ import {
   typeParagraph,
   updateFrame,
 } from "./pending-fixture";
-import { deleteStoredRowsOf, storedRowsOf, v36Reach } from "./pending-raw";
+import { deleteStoredRowsOf, putNewFormRow, storedRowsOf, v36Reach } from "./pending-raw";
 
 withFakeIndexedDB();
 
@@ -614,6 +613,7 @@ test("a restore the server already holds fires no update, sends the row's own by
   const { doc, sent, sync } = await scripted(artifact, Y.encodeStateAsUpdate(server));
   const updates: Uint8Array[] = [];
   doc.on("update", (update: Uint8Array) => updates.push(update));
+  sync.socketOpened();
 
   await admit(sync, false);
 
@@ -626,6 +626,60 @@ test("a restore the server already holds fires no update, sends the row's own by
   sync.frameWritten(updateFrame(saved.update));
   await sync.frameReceived(syncStatusFrame(true));
   expect(await rowsOf(artifact)).toEqual([]);
+});
+
+test("a resent row stays on a 0, and on a close before its answer", async () => {
+  const artifact = artifactId();
+  const server = serverWith("shared", 100);
+  const saved = await savedEdit(artifact, server, " saved");
+  Y.applyUpdate(server, saved);
+  const { sent, sync } = await scripted(artifact, Y.encodeStateAsUpdate(server));
+  const [row] = await rowsOf(artifact);
+  sync.socketOpened();
+  await admit(sync, false);
+  expect(sent).toEqual([saved]);
+
+  sync.frameWritten(updateFrame(saved));
+  await sync.frameReceived(syncStatusFrame(false));
+  expect(await rowsOf(artifact)).toEqual([row]);
+
+  sync.frameWritten(updateFrame(saved));
+  sync.socketOpened();
+  const logged = quietConsoleError();
+  try {
+    await sync.frameReceived(syncStatusFrame(true));
+  } finally {
+    logged.mockRestore();
+  }
+  expect(await rowsOf(artifact)).toEqual([row]);
+});
+
+test("the answers envoy-dispatch sends an Update and then a SyncStep2 keep the Update's row", async () => {
+  const fixture = (await Bun.file(
+    new URL("./fixtures/receipt-pairing.json", import.meta.url)
+  ).json()) as {
+    received: string[];
+  };
+  const received = fixture.received.map((hex) => Uint8Array.from(Buffer.from(hex, "hex")));
+  expect(received).toHaveLength(2);
+  const artifact = artifactId();
+  const server = serverWith("shared", 100);
+  const saved = await savedEdit(artifact, server, " saved");
+  Y.applyUpdate(server, saved);
+  const { sent, sync } = await scripted(artifact, Y.encodeStateAsUpdate(server));
+  const [row] = await rowsOf(artifact);
+  sync.socketOpened();
+  await admit(sync, false);
+  expect(sent).toEqual([saved]);
+
+  sync.authenticated(true);
+  sync.frameWritten(updateFrame(saved));
+  sync.frameWritten(syncStep2Frame(new Uint8Array([0, 0])));
+  for (const answer of received) {
+    await sync.frameReceived(answer);
+  }
+
+  expect(await rowsOf(artifact)).toEqual([row]);
 });
 
 test("an admission that turns read-only while the rows are read restores and drops none", async () => {
@@ -646,7 +700,7 @@ test("an admission that turns read-only while the rows are read restores and dro
 
   sync.authenticated(false);
   const synced = sync.synced();
-  await reading.promise;
+  await settled("the restore's read of the rows reaching its hold", reading.promise);
   sync.authenticated(true);
   release.resolve();
   await synced;
@@ -676,7 +730,7 @@ test("a row another tab sets aside between this page's read of the rows and thei
 
   sync.authenticated(false);
   const synced = sync.synced();
-  await reading.promise;
+  await settled("the restore's read of the rows reaching its hold", reading.promise);
   await (await storeFor(artifact, 7301)).replace({ add: [], park: [saved.key] });
   release.resolve();
   await synced;
@@ -806,6 +860,125 @@ test("a first sync parks every row that parks in one IndexedDB write and keeps e
   expect(byClient(await rowsOf(artifact))).toEqual(byClient([stale?.key, one?.key, two?.key]));
 });
 
+function pauseReplays(pause: (rowsApplied: number) => Promise<void>): void {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "window");
+  Object.defineProperty(globalThis, "window", {
+    configurable: true,
+    value: { __dispatchReplayPause: pause },
+    writable: true,
+  });
+  cleanups.push(() => {
+    if (previous === undefined) Reflect.deleteProperty(globalThis, "window");
+    else Object.defineProperty(globalThis, "window", previous);
+  });
+}
+
+test.each([
+  ["torn down", (sync: PendingSync) => sync.destroy()],
+  ["admitted read-only", (sync: PendingSync) => sync.authenticated(true)],
+] as const)(
+  "a replay held between its rows and %s meanwhile applies no further row and keeps every edit saved",
+  async (_how, meanwhile) => {
+    const artifact = artifactId();
+    const server = serverWith("shared", 100);
+    const [one, two] = await savedChanges(
+      artifact,
+      server,
+      (browser) => typeInto(browser, " one"),
+      (browser) => typeInto(browser, " two")
+    );
+    const pauses: number[] = [];
+    const held = Promise.withResolvers<void>();
+    pauseReplays(async (rowsApplied) => {
+      pauses.push(rowsApplied);
+      await held.promise;
+    });
+    const { doc, sync } = await scripted(artifact, Y.encodeStateAsUpdate(server));
+
+    sync.authenticated(false);
+    const replay = sync.synced();
+    await eventually("the replay pauses after its first row", () => expect(pauses).toEqual([1]));
+    meanwhile(sync);
+    held.resolve();
+    await replay;
+
+    expect(paragraphText(doc).toString()).toBe("shared one");
+    expect(byClient(await rowsOf(artifact))).toEqual(byClient([one?.key, two?.key]));
+  }
+);
+
+test("a replay torn down during its pause after a row that parks marks none and logs nothing", async () => {
+  const artifact = artifactId();
+  const lost = serverWith("shared", 100);
+  const [one, two] = await savedChanges(
+    artifact,
+    lost,
+    (browser) => typeInto(browser, " stale one"),
+    (browser) => typeInto(browser, " stale two")
+  );
+  const pauses: number[] = [];
+  const held = Promise.withResolvers<void>();
+  pauseReplays(async (rowsApplied) => {
+    pauses.push(rowsApplied);
+    await held.promise;
+  });
+  const logged = spyOn(console, "error");
+  cleanups.push(() => logged.mockRestore());
+  const { doc, sync } = await scripted(artifact, Y.encodeStateAsUpdate(serverWith("shared", 200)));
+
+  sync.authenticated(false);
+  const replay = sync.synced();
+  await eventually("the replay pauses after its parked row", () => expect(pauses).toEqual([0]));
+  sync.destroy();
+  held.resolve();
+  await replay;
+
+  expect(logged).not.toHaveBeenCalled();
+  expect(paragraphText(doc).toString()).toBe("shared");
+  expect(await storedRowsOf(artifact)).toEqual([
+    expect.not.objectContaining({ parked: true }),
+    expect.not.objectContaining({ parked: true }),
+  ]);
+  expect(byClient(await rowsOf(artifact))).toEqual(byClient([one?.key, two?.key]));
+});
+
+test("a replay held between its rows judges the next row against what the document took meanwhile", async () => {
+  const artifact = artifactId();
+  const server = serverWith("shared", 100);
+  const meanwhile: Uint8Array[] = [];
+  await savedChanges(
+    artifact,
+    server,
+    (browser) => typeInto(browser, " one"),
+    (browser) => {
+      const other = new Y.Doc();
+      Y.applyUpdate(other, Y.encodeStateAsUpdate(browser));
+      other.on("update", (update: Uint8Array) => meanwhile.push(update));
+      typeInto(other, " meanwhile");
+      for (const update of meanwhile) Y.applyUpdate(browser, update);
+      typeInto(browser, " two");
+    }
+  );
+  const pauses: number[] = [];
+  const held = Promise.withResolvers<void>();
+  pauseReplays(async (rowsApplied) => {
+    pauses.push(rowsApplied);
+    await held.promise;
+  });
+  const { doc, states, sync } = await scripted(artifact, Y.encodeStateAsUpdate(server));
+
+  sync.authenticated(false);
+  const replay = sync.synced();
+  await eventually("the replay pauses after its first row", () => expect(pauses).toEqual([1]));
+  for (const update of meanwhile) Y.applyUpdate(doc, update, SERVER);
+  held.resolve();
+  await replay;
+
+  expect(pauses).toEqual([1]);
+  expect(paragraphText(doc).toString()).toBe("shared one meanwhile two");
+  expect(states.at(-1)?.kept).toBe(0);
+});
+
 test("a later SyncStep2 acknowledgement retries an earlier row whose individual clear failed", async () => {
   const artifact = artifactId();
   const doc = new Y.Doc();
@@ -878,9 +1051,10 @@ test("an edit recorded while a SyncStep2 acknowledgement is clearing stays track
       holdNextWrite = false;
       return {
         seq: row.seq,
-        written: row.written.then(() => {
+        written: row.written.then(async (seq) => {
           reachedHold();
-          return firstWriteHeld;
+          await firstWriteHeld;
+          return seq;
         }),
       };
     },
@@ -892,7 +1066,7 @@ test("an edit recorded while a SyncStep2 acknowledgement is clearing stays track
     type("first");
     sync.frameWritten(syncStep2Frame(Y.encodeStateAsUpdate(doc)));
     const clearing = sync.frameReceived(syncStatusFrame(true));
-    await holdReached;
+    await settled("the first row's write reaching its hold", holdReached);
 
     const second = type(" second");
     releaseFirstWrite();
@@ -905,6 +1079,327 @@ test("an edit recorded while a SyncStep2 acknowledgement is clearing stays track
   } finally {
     logged.mockRestore();
   }
+});
+
+test("a SyncStep2 acknowledgement leaves the row of an edit it did not answer, beside rows written above a taken number", async () => {
+  const logged = quietConsoleError();
+  const { artifact, doc, sync, type } = await scripted();
+  try {
+    await putNewFormRow({
+      artifactId: artifact,
+      at: 1,
+      clientId: doc.clientID,
+      seq: 1,
+      update: Uint8Array.of(0, 0),
+    });
+    sync.socketOpened();
+    type("first");
+    sync.frameWritten(syncStep2Frame(Y.encodeStateAsUpdate(doc)));
+    const second = type(" second");
+    await sync.saved();
+    expect(await rowsOf(artifact)).toEqual(
+      [1, 3, 4].map((seq) => newFormKey(artifact, doc.clientID, seq))
+    );
+
+    await sync.frameReceived(syncStatusFrame(true));
+    expect(await rowsOf(artifact)).toEqual([newFormKey(artifact, doc.clientID, 4)]);
+
+    sync.frameWritten(updateFrame(second));
+    await sync.frameReceived(syncStatusFrame(true));
+    expect(await rowsOf(artifact)).toEqual([]);
+    expect(logged).not.toHaveBeenCalled();
+  } finally {
+    logged.mockRestore();
+  }
+});
+
+test("an edit recorded in the task that tears the sync down is stored", async () => {
+  const { artifact, doc, states, sync, type } = await scripted();
+  await eventually("the first report", () => expect(states).toHaveLength(1));
+
+  type("typed as the page closes");
+  sync.destroy();
+
+  expect(await rowsOf(artifact)).toEqual([newFormKey(artifact, doc.clientID, 1)]);
+});
+
+test("two edits recorded in the task that tears the sync down are both stored", async () => {
+  const logged = quietConsoleError();
+  try {
+    const { artifact, states, sync, type } = await scripted();
+    await eventually("the first report", () => expect(states).toHaveLength(1));
+
+    type("the keystroke before");
+    type(" the last input the unmount read");
+    sync.destroy();
+
+    await eventually("both edits are stored rows", async () =>
+      expect(await rowsOf(artifact)).toHaveLength(2)
+    );
+    expect(logged).not.toHaveBeenCalled();
+  } finally {
+    logged.mockRestore();
+  }
+});
+
+test("saved settles once the write of each edit recorded before it or while it waits is answered", async () => {
+  const writes: (() => void)[] = [];
+  const wrapStore = (edits: PendingEdits): PendingEdits => ({
+    ...edits,
+    record(update) {
+      const row = edits.record(update);
+      const write = Promise.withResolvers<void>();
+      writes.push(write.resolve);
+      return {
+        seq: row.seq,
+        written: row.written.then(async (seq) => {
+          await write.promise;
+          return seq;
+        }),
+      };
+    },
+  });
+  const { artifact, doc, sync, type } = await scripted(artifactId(), undefined, wrapStore);
+  await sync.saved();
+
+  sync.socketOpened();
+  const first = type("first");
+  let settled = false;
+  const saving = sync.saved().then(() => {
+    settled = true;
+  });
+  type(" second");
+  await eventually("both writes are asked for", () => expect(writes).toHaveLength(2));
+  writes[0]?.();
+  sync.frameWritten(updateFrame(first));
+  await sync.frameReceived(syncStatusFrame(true));
+  expect(await rowsOf(artifact)).toEqual([newFormKey(artifact, doc.clientID, 2)]);
+  expect(settled, "saved waits for the edit recorded while it waited").toBe(false);
+  writes[1]?.();
+  await saving;
+});
+
+function refusingStore(
+  refusing: () => boolean,
+  quota: unknown
+): (edits: PendingEdits) => PendingEdits {
+  return (edits) => ({
+    ...edits,
+    record(update) {
+      const row = edits.record(update);
+      return refusing()
+        ? { seq: row.seq, written: row.written.then(() => Promise.reject(quota)) }
+        : row;
+    },
+  });
+}
+
+test("saved names each edit whose write the store refused as unsaved, with the text it inserts", async () => {
+  const quota = new DOMException("The quota has been exceeded.", "QuotaExceededError");
+  let refusing = false;
+  const logged = quietConsoleError();
+  try {
+    const { sync, type } = await scripted(
+      artifactId(),
+      undefined,
+      refusingStore(() => refusing, quota)
+    );
+    type("stored");
+    expect((await sync.saved()).unsaved).toEqual([]);
+    refusing = true;
+    type(" refused");
+    type(" twice");
+
+    const outcome = await sync.saved();
+
+    expect(outcome.unsaved).toEqual([
+      { from: expect.any(Number), text: " refused twice", to: expect.any(Number) },
+    ]);
+    expect(logged).toHaveBeenCalledWith("Could not store a pending document edit", quota);
+  } finally {
+    logged.mockRestore();
+  }
+});
+
+test("saved no longer names a refused edit once the server acknowledges it", async () => {
+  const logged = quietConsoleError();
+  try {
+    const { sync, type } = await scripted(
+      artifactId(),
+      undefined,
+      refusingStore(() => true, new Error("QuotaExceededError"))
+    );
+    sync.socketOpened();
+    const refused = type("refused");
+    expect((await sync.saved()).unsaved).toHaveLength(1);
+
+    sync.frameWritten(updateFrame(refused));
+    await sync.frameReceived(syncStatusFrame(true));
+
+    expect((await sync.saved()).unsaved).toEqual([]);
+  } finally {
+    logged.mockRestore();
+  }
+});
+
+test("an acknowledgement clears the row the store moved, and keeps the row whose key it was moved off", async () => {
+  const { artifact, doc, sync, type } = await scripted();
+  await putNewFormRow({
+    artifactId: artifact,
+    at: 1,
+    clientId: doc.clientID,
+    seq: 1,
+    update: Uint8Array.of(0, 0),
+  });
+  sync.socketOpened();
+  const typed = type("typed");
+  await sync.saved();
+  expect(await rowsOf(artifact)).toEqual(
+    [1, 2].map((seq) => newFormKey(artifact, doc.clientID, seq))
+  );
+
+  sync.frameWritten(updateFrame(typed));
+  await sync.frameReceived(syncStatusFrame(true));
+
+  expect(await rowsOf(artifact)).toEqual([newFormKey(artifact, doc.clientID, 1)]);
+});
+
+test("a refusal parks the row the store moved, and leaves the row whose key it was moved off", async () => {
+  const { artifact, doc, sync, type } = await scripted();
+  await putNewFormRow({
+    artifactId: artifact,
+    at: 1,
+    clientId: doc.clientID,
+    seq: 1,
+    update: Uint8Array.of(0, 0),
+  });
+  sync.socketOpened();
+  const typed = type("typed");
+  await sync.saved();
+
+  sync.frameWritten(updateFrame(typed));
+  sync.refusalSeen(new Map([[doc.clientID, 0]]));
+  await sync.frameReceived(syncStatusFrame(false));
+  await sync.refused();
+
+  const stored = await storedRowsOf(artifact);
+  expect(
+    stored.filter((row) => row.parked === true).map((row) => row.seq),
+    "the moved row is the one that parks"
+  ).toEqual([2]);
+  expect(
+    stored.find((row) => row.seq === 1),
+    "the row whose key the write was moved off is left as it was"
+  ).toEqual(expect.not.objectContaining({ parked: true }));
+});
+
+test("a report is given where one refused edit leaves the unsaved list as another joins it", async () => {
+  const held = Promise.withResolvers<void>();
+  const reached = Promise.withResolvers<void>();
+  let holdNextCount = false;
+  let refusals = 0;
+  const quota = new Error("QuotaExceededError");
+  const wrapStore = (edits: PendingEdits): PendingEdits => ({
+    ...edits,
+    record() {
+      refusals += 1;
+      return { seq: 0, written: Promise.reject(quota) };
+    },
+    async tally() {
+      const taken = await edits.tally();
+      if (!holdNextCount) {
+        return taken;
+      }
+      holdNextCount = false;
+      reached.resolve();
+      await held.promise;
+      return taken;
+    },
+  });
+  const logged = quietConsoleError();
+  try {
+    const { states, sync, type } = await scripted(artifactId(), undefined, wrapStore);
+    sync.socketOpened();
+    const first = type("first");
+    await eventually("the first edit is shown as not saved", async () =>
+      expect((await sync.saved()).unsaved).toHaveLength(1)
+    );
+    const reportsBefore = states.length;
+
+    holdNextCount = true;
+    sync.frameWritten(updateFrame(first));
+    const acknowledged = sync.frameReceived(syncStatusFrame(true));
+    await settled("the acknowledgement's count reaching its hold", reached.promise);
+    const refusalsBefore = refusals;
+    type(" second");
+    await eventually("the second edit's write is refused", () =>
+      expect(refusals).toBeGreaterThan(refusalsBefore)
+    );
+    for (let turn = 0; turn < 20; turn += 1) await Promise.resolve();
+    held.resolve();
+    await acknowledged;
+
+    await eventually("the report that names the edits no store holds now", () =>
+      expect(states.length).toBeGreaterThan(reportsBefore)
+    );
+    expect((await sync.saved()).unsaved).toEqual([
+      { from: expect.any(Number), text: " second", to: expect.any(Number) },
+    ]);
+  } finally {
+    logged.mockRestore();
+  }
+});
+
+test("with no store, saved names each edit the server has not acknowledged as unsaved", async () => {
+  const doc = new Y.Doc();
+  const sync = startPendingSync({
+    artifactId: artifactId(),
+    doc,
+    onChange() {},
+    remoteOrigin: SERVER,
+    send() {},
+    store: Promise.resolve(undefined),
+  });
+  cleanups.push(() => sync.destroy());
+  expect((await sync.saved()).unsaved).toEqual([]);
+  sync.socketOpened();
+  const updates: Uint8Array[] = [];
+  doc.on("update", (update: Uint8Array) => updates.push(update));
+  typeInto(doc, "acknowledged");
+  typeInto(doc, " unsent");
+
+  sync.frameWritten(updateFrame(updates[0] ?? new Uint8Array()));
+  await sync.frameReceived(syncStatusFrame(true));
+  expect((await sync.saved()).unsaved.map((entry) => entry.text)).toEqual([" unsent"]);
+
+  sync.frameWritten(syncStep2Frame(Y.encodeStateAsUpdate(doc)));
+  await sync.frameReceived(syncStatusFrame(true));
+  expect((await sync.saved()).unsaved).toEqual([]);
+});
+
+test("no report counts an edit whose write is in flight or that the store refuses", async () => {
+  let refused: Uint8Array | undefined;
+  const held = holdWrite((row) => refused !== undefined && row.update === refused);
+  cleanups.push(() => held.restore());
+  const logged = quietConsoleError();
+  cleanups.push(() => logged.mockRestore());
+  const { states, type } = await scripted();
+  await eventually("the first report", () =>
+    expect(states.map((state) => state.count)).toEqual([0])
+  );
+
+  type("stored");
+  refused = type(" refused");
+  await held.reached("the refused row");
+  expect(
+    states.map((state) => state.count),
+    "while the write is in flight"
+  ).toEqual([0]);
+  held.refuse();
+
+  await eventually("the report after the refusal", () =>
+    expect(states.map((state) => state.count)).toEqual([0, 1])
+  );
 });
 
 test("a row whose write the store refuses still asks for the count the dropped report owed", async () => {
@@ -943,7 +1438,7 @@ test("a row whose write the store refuses still asks for the count the dropped r
 
     holdNextCount = true;
     type("first");
-    await reached.promise;
+    await settled("the first row's count reaching its hold", reached.promise);
     refuseNextWrite = true;
     type(" second");
     await eventually("both rows stored", async () =>
@@ -1852,6 +2347,19 @@ test("an early Update that parks on the room is retired by its answer 1 without 
   sync.frameWritten(syncStep2Frame(Y.encodeStateAsUpdate(doc)));
   await sync.frameReceived(syncStatusFrame(true));
   expect(await rowsOf(artifact)).toEqual([newFormKey(artifact, doc.clientID, 1)]);
+  await sync.frameReceived(syncStatusFrame(true));
+  expect(await rowsOf(artifact)).toEqual([]);
+});
+
+test("an Update answered 0 keeps its row until the SyncStep2 that answers the room's resync is answered 1, with no reconnect", async () => {
+  const { artifact, doc, sync, type } = await scripted();
+  await admit(sync, false);
+  sync.socketOpened();
+  sync.frameWritten(updateFrame(type("waits on the room")));
+  await sync.frameReceived(syncStatusFrame(false));
+  expect(await rowsOf(artifact)).toEqual([newFormKey(artifact, doc.clientID, 1)]);
+
+  sync.frameWritten(syncStep2Frame(Y.encodeStateAsUpdate(doc)));
   await sync.frameReceived(syncStatusFrame(true));
   expect(await rowsOf(artifact)).toEqual([]);
 });

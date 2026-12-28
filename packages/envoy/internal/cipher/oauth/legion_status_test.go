@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
-	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -198,7 +197,7 @@ func newDispatchVerifier(t *testing.T) (*ciphertokentest.StubBroker, *ciphertoke
 		Account:        ciphertoken.NewAccountToken("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", accountToken),
 		Origins:        []string{dispatchOrigin},
 		Replay:         unusedProofs{},
-		Address:        auth.ForwardedAddress,
+		Address:        func(r *http.Request) string { return r.RemoteAddr },
 		ServesReadOnly: true,
 		WaitArm:        testwait.BoundArm(t),
 	})

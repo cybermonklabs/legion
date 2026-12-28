@@ -28,7 +28,7 @@ import { fileRowLimit } from "./test-limit";
 repositoryParser();
 
 const FILE_LIMIT_MS = fileRowLimit();
-setDefaultTimeout(FILE_LIMIT_MS);
+setDefaultTimeout(60_000);
 
 restoreEnvironment(["DISPATCH_E2E_PORT", "PLAYWRIGHT_BASE_URL"]);
 let forwardSeed: typeof forwardSeedModule;
@@ -54,7 +54,7 @@ beforeAll(async () => {
     "owner-walk-seed.ts and the modules it imports to load",
     import("./owner-walk-seed")
   );
-});
+}, 65_000);
 let dirs = 0;
 function freshDir(name: string): string {
   const dir = path.join(work, `${name}-${++dirs}`);
@@ -571,11 +571,11 @@ beforeEach(() => {
   dispatch = new FakeDispatch();
   fetchSpy = spyOn(globalThis, "fetch").mockImplementation(dispatch.fetch as typeof fetch);
   logSpy = spyOn(console, "log").mockImplementation(() => {});
-});
+}, 65_000);
 afterEach(() => {
   fetchSpy.mockRestore();
   logSpy.mockRestore();
-});
+}, 65_000);
 
 const runSession = { kind: "session", id: "ses-run", origin: { session_title: "Run" } } as const;
 function runDir(): string {
@@ -851,6 +851,7 @@ describe("spec-rewrite", () => {
     ].join("\n");
 
   test("answers each ask of the old spec as alice with the source's answer, and seeds it", async () => {
+    useRowGuard(FILE_LIMIT_MS);
     const dir = freshDir("seed");
     const file = path.join(dir, "fixture.json");
     await seed.specRewrite(file, source(oldSpecWithAsk()));
@@ -871,6 +872,7 @@ describe("spec-rewrite", () => {
   });
 
   test("fails, naming the ask and the source, when the source holds no answer to an old-spec ask", async () => {
+    useRowGuard(FILE_LIMIT_MS);
     const dir = freshDir("seed");
     const src = source(oldSpecWithAsk("Which colour?"));
     const error = await seed.specRewrite(path.join(dir, "fixture.json"), src).then(
@@ -1398,6 +1400,7 @@ describe("forward", () => {
   }
 
   test("posts a document only after the spec of a later-filed issue exists", async () => {
+    useRowGuard(FILE_LIMIT_MS);
     const markdown = check("dispatch://FWD-2/spec", "dispatch://FWD-1/artifact/plan-md");
     const { dir, file } = forwardWorld([
       {
@@ -1447,6 +1450,7 @@ describe("forward", () => {
   });
 
   test("posts a parent's target document before filing a child whose inline spec points at it", async () => {
+    useRowGuard(FILE_LIMIT_MS);
     const { dir, file } = forwardWorld(
       [
         { ...second, parent: first.key, spec: check("dispatch://FWD-1/artifact/plan-md") },
@@ -1469,6 +1473,7 @@ describe("forward", () => {
   });
 
   test("approves the spec of each ancestor up to the recorded root, a spec-less one too", async () => {
+    useRowGuard(FILE_LIMIT_MS);
     const root = first.key;
     const parent = second.key;
     const issue = "FWD-3";
@@ -1564,6 +1569,7 @@ describe("owner-walk", () => {
     );
 
   test("owner-walk seeds the root's spec approved, G backlog, and E1 and the recorded plans' issues closed with their titles", async () => {
+    useRowGuard(FILE_LIMIT_MS);
     const dir = freshDir("owner-walk");
     const file = path.join(dir, "fixture.json");
     await ownerWalkSeed.ownerWalkIssues(file, "root", plansAnswer(dir));
@@ -1629,6 +1635,7 @@ describe("owner-walk", () => {
   });
 
   test("owner-walk seeds, for a child owner, R and C in progress with their specs approved, and G a backlog child of C", async () => {
+    useRowGuard(FILE_LIMIT_MS);
     const dir = freshDir("owner-walk");
     const file = path.join(dir, "fixture.json");
     await ownerWalkSeed.ownerWalkIssues(file, "child", plansAnswer(dir));

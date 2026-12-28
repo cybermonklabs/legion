@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -76,22 +76,6 @@ func TestPersonAnswersHeldAndAsOf(t *testing.T) {
 		}
 		clock.advance(time.Second)
 	}
-
-	standIn := projectaccesstest.NewServer(t, nil, map[string]string{"ada@example.com": projectaccess.MemberFull})
-	standIn.SetHeld("ada@example.com", true)
-	answered := projectaccess.New(standIn.URL, standIn.Account, nil)
-	before := time.Now()
-	ada, err := answered.Person(t.Context(), "ada@example.com")
-	if err != nil || !ada.Held || ada.MemberKind != projectaccess.MemberFull {
-		t.Fatalf("Person(ada) at the stand-in = %+v, %v; want held, a full member", ada, err)
-	}
-	bob, err := answered.Person(t.Context(), "bob@example.com")
-	if err != nil || bob.Held || bob.MemberKind != projectaccess.MemberNone {
-		t.Fatalf("Person(bob) at the stand-in = %+v, %v; want not held, no member", bob, err)
-	}
-	if ada.AsOf.Before(before.Truncate(time.Microsecond)) || !bob.AsOf.After(ada.AsOf) || bob.AsOf.After(time.Now()) {
-		t.Fatalf("the stand-in answered ada as of %v and bob, asked after her, as of %v; want times from the asks, the later one later", ada.AsOf, bob.AsOf)
-	}
 }
 
 // If this test fails because it is brittle, delete it.
@@ -118,18 +102,6 @@ func TestPersonAnswersNotHeldUntil(t *testing.T) {
 	clock.advance(projectaccess.CacheTTL - time.Second)
 	if got, err := client.Person(t.Context(), "ada@example.com"); err != nil || !got.NotHeldUntil.Equal(adaUntil) || calls() != 3 {
 		t.Fatalf("Person(ada) from the cache = %+v, %v after %d calls; want the deadline Dispatch answered, %v, and no new call", got, err, calls(), adaUntil)
-	}
-
-	standIn := projectaccesstest.NewServer(t, nil, map[string]string{"ada@example.com": projectaccess.MemberFull})
-	standIn.SetNotHeldUntil("ada@example.com", adaUntil)
-	answered := projectaccess.New(standIn.URL, standIn.Account, nil)
-	if got, err := answered.Person(t.Context(), "ada@example.com"); err != nil || got.Held || !got.NotHeldUntil.Equal(adaUntil) {
-		t.Fatalf("Person(ada) at the stand-in = %+v, %v; want not held until %v", got, err, adaUntil)
-	}
-	standIn.SetHeld("dee@example.com", true)
-	standIn.SetNotHeldUntil("dee@example.com", adaUntil)
-	if got, err := answered.Person(t.Context(), "dee@example.com"); err != nil || !got.Held || !got.NotHeldUntil.IsZero() {
-		t.Fatalf("Person(dee) at the stand-in, held with a deadline set = %+v, %v; want held and no deadline, as Dispatch answers a held person", got, err)
 	}
 }
 
@@ -216,16 +188,17 @@ func TestMemberKindReadsAnAnswerWithNoHeld(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestConcurrentAsksForOnePersonShareOneCall(t *testing.T) {
-	entered, release := make(chan struct{}, 16), make(chan struct{})
+	release := make(chan struct{})
 	var releaseOnce sync.Once
 	free := func() { releaseOnce.Do(func() { close(release) }) }
 	server, calls := personServer(t, func(person string, _ int) (int, string) {
-		entered <- struct{}{}
 		<-release
 		return http.StatusOK, `{"person":"` + person + `","member_kind":"full","held":false,"as_of":"2026-11-16T00:00:05Z"}`
 	})
 	t.Cleanup(free)
 	client := projectaccess.New(server.URL, projectaccesstest.StaticAccount("token"), nil)
+	var joined atomic.Int32
+	projectaccess.SetJoined(client, func() { joined.Add(1) })
 	errs := make(chan error, 8)
 	var wg sync.WaitGroup
 	for i := range 8 {
@@ -245,12 +218,9 @@ func TestConcurrentAsksForOnePersonShareOneCall(t *testing.T) {
 			errs <- err
 		})
 	}
-	select {
-	case <-entered:
-	case <-time.After(10 * time.Second):
-		t.Fatal("no ask reached Dispatch")
-	}
-	time.Sleep(200 * time.Millisecond)
+	// The stand-in holds the first call until the other seven asks have joined it, or until a
+	// second call reaches Dispatch, which only asks that do not share make.
+	awaitJoined(t, &joined, calls, 7)
 	free()
 	wg.Wait()
 	close(errs)

@@ -84,8 +84,6 @@ export interface ComposerSend {
   readonly mutationKey: readonly string[];
   readonly request: SentRequest;
   readonly draft: HeldDraft;
-  /** The press the send began under (`pressOfWrite`), in memory only: the write keeps it live
-   *  while it is out, and the surface holds it through the read the landing starts. */
   readonly focus?: WritePress;
   readonly rowKey: string;
   readonly restored?: true;
@@ -142,9 +140,6 @@ export function stoppable(held: HeldSend | undefined): boolean {
   return held?.status === "late" && !held.stopping;
 }
 
-/** What became of a held send: it landed, with Dispatch's answer (`null` for a landing it had no
- *  answer to give for) and the read its landing starts (`refreshAfter`), the server refused it, or
- *  the reader dropped its refusal. */
 export type HeldSendOutcome =
   | {
       readonly kind: "landed";
@@ -154,11 +149,6 @@ export type HeldSendOutcome =
     }
   | { readonly kind: "discarded" | "refused"; readonly send: HeldSend };
 
-/** What a send that landed wrote, refreshed whether or not its composer is still on screen: the
- * caches it is named by its own request. It answers the read that draws the send: an Inbox reply's
- * Inbox read, held with the send's press, whose completion it shares with its host, or, for a
- * message to a session from outside the Inbox, the read of that session's conversation, for the
- * surface that sent it to hold with the send's press (`HeldSend.focus`). */
 function refreshAfter(
   client: QueryClient,
   { detail: { focus, mutationKey, request } }: Write<ComposerSend>
@@ -193,10 +183,14 @@ function refreshAfter(
     }
   }
   for (const queryKey of keys) void client.invalidateQueries({ queryKey });
-  if (inInbox) {
-    const read = readInboxAfterSend(client, owner.kind !== "session");
-    return holdReadThrough(client, mutationKey, read, focus ?? null);
-  }
+  return inInbox
+    ? holdReadThrough(
+        client,
+        mutationKey,
+        readInboxAfterSend(client, owner.kind !== "session"),
+        focus ?? null
+      )
+    : undefined;
 }
 
 export const keptAsk = shape.record({
@@ -303,6 +297,7 @@ export const keptReplyTo = shape.record({
     shape.array(shape.record({ target: shape.string, title: shape.string }))
   ),
   parentKind: shape.oneOf("ask", "comment", "message"),
+  questionDocument: shape.optional(shape.nullable(shape.string)),
   thread: shape.optional(shape.record({ delivery: keptDelivery, target: shape.string })),
   to: shape.optional(shape.string),
 });
@@ -726,26 +721,6 @@ export class HeldSends {
     });
   }
 
-  /** Sends `request` under `mutationKey` and holds it until it lands - unless a send under that
-   *  name is out already, which refuses this one: a composer holds one draft. A refused send's
-   *  entry gives way to the new one, its Retry, which is no Discard: a margin compose's mark stays
-   *  in the document for it, and what the refused send kept stands for the reader's text until
-   *  the new one's record is kept (`WriteSpec.takesPlaceOf`), so a storage that refuses the new
-   *  record loses neither. The refused draft lives at its send's
-   *  address, or at the one the reader carried it to (`carry`), so only a request to that address
-   *  is its Retry (`sameAddress`): one from a composer its host has moved to another - another
-   *  row's or thread's address, a Reply on a message - is refused too, and the refusal stands.
-   *  Inbox Compose can send at another address without changing an earlier request. A save of
-   *  an edit goes as the one request its press makes (`commentEditRequest`), kept from the press,
-   *  through the host's save (`editAttempt`); its unedited Retry under its key makes that request
-   *  again from the send's own record, the `If-Match` that press read with it, whatever request a
-   *  build before this one kept beside the record. An edit an older build kept is never sent: it
-   *  is no press, and its Check again reads (`retry`). Every send keeps `focus`, the press it
-   *  began under, which the write keeps live while it is out (`WriteSpec.press`) and its surface
-   *  holds through the read its landing starts - an Inbox reply's and a message to a session's
-   *  (`refreshAfter`), or its host's (`MentionComposerProps.onSent`): the one armed now, unless
-   *  its composer read something first (`useComposerSend`'s `prepare`), when it is the press Send
-   *  was made with. */
   send(
     mutationKey: MutationKey,
     request: SentRequest,
@@ -968,8 +943,6 @@ export function useHeldSendOutcomes(listener: (outcome: HeldSendOutcome) => void
   useEffect(() => store.onOutcome((outcome) => latest.current(outcome)), [store]);
 }
 
-/** Calls `listener` when a direct Send to `sessionId` lands while the caller is mounted, with
- *  Dispatch's answer and the read its landing starts (`HeldSendOutcome.readBack`). */
 export function useSessionSendLandings(
   sessionId: string,
   listener:

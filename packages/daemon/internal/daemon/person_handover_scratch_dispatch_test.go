@@ -406,6 +406,12 @@ func scratchProject(t *testing.T, baseURL, project, repository string) {
 }
 
 func (r *personHandoverRig) boot() {
+	r.t.Helper()
+	r.bootFor(r.t)
+}
+
+func (r *personHandoverRig) bootFor(fail *testing.T) {
+	fail.Helper()
 	t := r.t
 	t.Helper()
 	rt := fake.NewRuntime()
@@ -431,7 +437,7 @@ func (r *personHandoverRig) boot() {
 	if r.daemonLog != nil {
 		logged = io.MultiWriter(r.logs, r.daemonLog)
 	}
-	r.d = startDaemonLogging(t, r.cfg, o, slog.New(slog.NewJSONHandler(logged, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	r.d = startDaemonLoggingFor(t, fail, r.cfg, o, slog.New(slog.NewJSONHandler(logged, &slog.HandlerOptions{Level: slog.LevelDebug})))
 }
 
 func (r *personHandoverRig) create(identity scratchIdentity, title string, fields map[string]any) scratchIssue {
@@ -723,18 +729,18 @@ func (r *personHandoverRig) asks(key string) []scratchAsk {
 	return asks
 }
 
-func (r *personHandoverRig) messages(key string) []string {
+func (r *personHandoverRig) daemonPosts(key string) []string {
 	r.t.Helper()
 	var bodies []string
 	for _, event := range r.issueEvents(key) {
-		if event.Type != "message.created" {
+		if event.Type != "comment.created" || !strings.HasPrefix(event.Actor.ID, dispatch.DaemonSessionPrefix) {
 			continue
 		}
 		var payload struct {
 			Body string `json:"body"`
 		}
 		if err := json.Unmarshal(event.Payload, &payload); err != nil {
-			r.t.Fatalf("decode the message event %+v of %s: %v", event, key, err)
+			r.t.Fatalf("decode the comment event %+v of %s: %v", event, key, err)
 		}
 		bodies = append(bodies, payload.Body)
 	}
@@ -913,6 +919,28 @@ func (r *personHandoverRig) applied(event scratchEvent) {
 	testwait.Eventually(r.t, fmt.Sprintf("the daemon to apply Dispatch event %s (%s, seq %d)", event.factID(), event.Type, event.Seq), func() bool {
 		return r.processed("dispatch", event.factID())
 	})
+}
+
+func (r *personHandoverRig) onTheBus(key string, event scratchEvent) {
+	r.t.Helper()
+	js, err := jetstream.New(testnats.Connect(r.t, r.cfg.NatsURLs[0]))
+	if err != nil {
+		r.t.Fatalf("open JetStream: %v", err)
+	}
+	ctx := testwait.Context(r.t)
+	stream, err := js.Stream(ctx, "ENVOY_NOTIFICATIONS")
+	if err != nil {
+		r.t.Fatalf("open the notification stream: %v", err)
+	}
+	for _, subject := range []string{dispatchSubject(key, event.Type), dispatchSubject(r.cfg.Project+"."+key, event.Type)} {
+		testwait.Eventually(r.t, fmt.Sprintf("Dispatch event %s to be the newest on %s", event.factID(), subject), func() bool {
+			message, err := stream.GetLastMsgForSubject(ctx, subject)
+			var envelope struct {
+				EventID string `json:"event_id"`
+			}
+			return err == nil && json.Unmarshal(message.Data, &envelope) == nil && envelope.EventID == event.factID()
+		})
+	}
 }
 
 func (r *personHandoverRig) mirrored(key string, seq int64) string {
@@ -1339,7 +1367,8 @@ func TestABootListingQueuesAPersonsLabelAgainstScratchDispatch(t *testing.T) {
 
 	booted := r.create(asPerson, "Nightly rotation configured offline", nil)
 	labelled := r.addLabel(booted.Key, asPerson, "legion")
-	t.Logf("the person labelled %s at Dispatch's sequence %d before the daemon's first boot", booted.Key, labelled.LastSeq)
+	r.onTheBus(booted.Key, r.newestEvent(booted.Key, "issue.updated", func(e scratchEvent) bool { return e.Seq == labelled.LastSeq }))
+	t.Logf("the person labelled %s at Dispatch's sequence %d, and its event was on the bus, before the daemon's first boot", booted.Key, labelled.LastSeq)
 
 	r.boot()
 	if lines := r.personHandoverLogLines(booted.Key, "listing"); lines != 1 {

@@ -1,6 +1,6 @@
-FROM ghcr.io/cybermonklabs/legion/ci@sha256:72c1e19e0aedca96b8533bbb0b4368564410ff20b17e53b804eb6c1f04a31be4 AS upstream
+FROM docker.io/tailscale/tailscale:v1.104.7@sha256:72c1e19e0aedca96b8533bbb0b4368564410ff20b17e53b804eb6c1f04a31be4 AS upstream
 
-FROM ghcr.io/cybermonklabs/legion/ci@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS build
+FROM docker.io/library/alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS build
 
 ARG TAILSCALE_GO_SHA256=366968d5a7a240585533149572b8becc9bac8d9e6ff2712a4865a21c16b9f814
 ENV PATH=/opt/tailscale-go/bin:$PATH GOTOOLCHAIN=local CGO_ENABLED=0
@@ -36,6 +36,6 @@ RUN /upstream/tailscaled --version > /tmp/upstream-version \
  && cat /tmp/patched-version \
  && diff /tmp/upstream-version /tmp/patched-version
 
-FROM ghcr.io/cybermonklabs/legion/ci@sha256:72c1e19e0aedca96b8533bbb0b4368564410ff20b17e53b804eb6c1f04a31be4
+FROM upstream
 LABEL org.opencontainers.image.source=https://github.com/cybermonklabs/legion
 COPY --from=build /out/tailscaled /usr/local/bin/tailscaled

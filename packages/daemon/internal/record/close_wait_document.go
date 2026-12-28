@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/dispatchbody"
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
@@ -27,6 +27,7 @@ type StoredWait struct {
 	Beneath                []WaitIssue       `json:"beneath,omitempty"`
 	OpenChildren           []WaitIssue       `json:"openChildren,omitempty"`
 	PullRequests           []WaitPullRequest `json:"pullRequests,omitempty"`
+	InFlight               []WaitHead        `json:"inFlight,omitempty"`
 	Defects                []WaitReason      `json:"defects,omitempty"`
 	NextChange             *WaitChange       `json:"nextChange,omitempty"`
 	Unread                 *WaitUnread       `json:"unread,omitempty"`
@@ -44,6 +45,14 @@ func (w StoredWait) ProductionHolds() []WaitProduction {
 		return w.ProductionChecks
 	}
 	return append([]WaitProduction{*w.Production}, w.ProductionChecks...)
+}
+
+// WaitHead is a task head an open pull request of the issue still holds. It is not work no merge
+// holds, so it is no reason of a change, and it holds the close until a read classifies it.
+type WaitHead struct {
+	Task  string    `json:"task,omitempty"`
+	Head  string    `json:"head"`
+	Since time.Time `json:"since"`
 }
 
 type WaitCheck struct {
@@ -131,6 +140,7 @@ type WaitFailed struct {
 	Unapproved   *WaitUnapproved `json:"unapproved,omitempty"`
 	Unlisted     *WaitUnapproved `json:"unlisted,omitempty"`
 	Unread       *WaitUnread     `json:"unread,omitempty"`
+	InFlight     []WaitHead      `json:"inFlight,omitempty"`
 	Counted      bool            `json:"counted,omitempty"`
 }
 
@@ -155,13 +165,14 @@ const (
 	beneathHeading           = "Issues beneath"
 	openChildrenHeading      = "Open children"
 	pullRequestsHeading      = "Pull requests"
+	inFlightHeading          = "Heads still in flight"
 	reportedDefectsHeading   = "Reported defects"
 	nextChangeHeading        = "Next change"
 )
 
 var closeWaitHeadings = []string{endedHeading, withdrawnDefectsHeading, withdrawnRequestsHeading, closedHeading,
 	unreadHeading, unapprovedHeading, checksHeading, productionHeading, beneathHeading, openChildrenHeading,
-	pullRequestsHeading, reportedDefectsHeading, nextChangeHeading}
+	pullRequestsHeading, inFlightHeading, reportedDefectsHeading, nextChangeHeading}
 
 func withdrawnSection(requests bool) (DefectKind, string) {
 	if requests {
@@ -227,7 +238,7 @@ func CloseWaitDocument(issue Issue) (string, error) {
 	if wait.Unread != nil {
 		section(unreadHeading)
 		fmt.Fprintf(&doc, "The newest read of the checks does not count, since %s:\n", waitTime(wait.Unread.Since))
-		writeAgentText(&doc, "", dispatchbody.LineFeeds(wait.Unread.Cause))
+		writeAgentText(&doc, "", lineending.ToLF(wait.Unread.Cause))
 	}
 	if wait.Unapproved != nil {
 		section(unapprovedHeading)
@@ -285,6 +296,16 @@ func CloseWaitDocument(issue Issue) (string, error) {
 			fmt.Fprintf(&doc, itemMark+"%s#%d (%s), since %s\n", held.Repo, held.Number, held.Hold, waitTime(held.Since))
 		}
 	}
+	if len(wait.InFlight) > 0 {
+		section(inFlightHeading)
+		for _, head := range wait.InFlight {
+			fmt.Fprintf(&doc, itemMark+"%s, which an open pull request of this issue still holds", codeSpan(head.Head))
+			if head.Task != "" {
+				fmt.Fprintf(&doc, ", passed by task %s", head.Task)
+			}
+			fmt.Fprintf(&doc, ", since %s\n", waitTime(head.Since))
+		}
+	}
 	if len(wait.Defects) > 0 {
 		section(reportedDefectsHeading)
 		for _, defect := range wait.Defects {
@@ -316,9 +337,9 @@ func writeWithdrawn(doc *strings.Builder, withdrawn []WaitWithdrawal, requests b
 			first = false
 		}
 		fmt.Fprintf(doc, withdrawnLineForm+"\n", kind, item.ID, waitTime(item.At))
-		writeAgentText(doc, itemIndent, strings.TrimSpace(dispatchbody.LineFeeds(item.Reason)))
+		writeAgentText(doc, itemIndent, strings.TrimSpace(lineending.ToLF(item.Reason)))
 		fmt.Fprintf(doc, withdrawnTextForm+"\n", kind)
-		writeAgentText(doc, itemIndent, strings.TrimSpace(dispatchbody.LineFeeds(item.Text)))
+		writeAgentText(doc, itemIndent, strings.TrimSpace(lineending.ToLF(item.Text)))
 	}
 }
 
@@ -337,7 +358,7 @@ func writeWaitReason(doc *strings.Builder, reason WaitReason) {
 		fmt.Fprintf(doc, " at head %s", codeSpan(reason.Head))
 	}
 	fmt.Fprintf(doc, ", since %s", waitTime(reason.Since))
-	if text := strings.TrimSpace(dispatchbody.LineFeeds(reason.Text)); text != "" {
+	if text := strings.TrimSpace(lineending.ToLF(reason.Text)); text != "" {
 		doc.WriteString(":\n")
 		writeAgentText(doc, itemIndent, text)
 		return
@@ -371,7 +392,7 @@ func codeSpan(word string) string {
 			return ' '
 		}
 		return r
-	}, dispatchbody.LineFeeds(word))
+	}, lineending.ToLF(word))
 	longest, run := 0, 0
 	for _, r := range word {
 		if r == '`' {

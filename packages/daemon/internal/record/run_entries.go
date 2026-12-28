@@ -3,11 +3,11 @@ package record
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 )
 
 func (s *Postgres) EntryRuns(ctx context.Context, tx pgx.Tx, issues []string) ([]Run, error) {
@@ -22,21 +22,18 @@ func (s *Postgres) EntryRuns(ctx context.Context, tx pgx.Tx, issues []string) ([
 	return runs, nil
 }
 
-func (s *Postgres) GiveRunTask(ctx context.Context, tx pgx.Tx, ref StepRef, task string, pull PullRequestSnapshot) error {
-	if ref.zero() {
-		return fmt.Errorf("give a task to %s: %w", ref.describe(), errNoRun)
+// EntryRaisedAt is when run's entry was first raised, zero where no run records it: a step started
+// again keeps its entry and starts later.
+func (s *Postgres) EntryRaisedAt(ctx context.Context, tx pgx.Tx, run Run) (time.Time, error) {
+	var at *time.Time
+	if err := tx.QueryRow(ctx, `select min(started_at) from step_starts where issue = $1 and generation = $2 and role = $3 and entry = $4`,
+		run.Ref.task.issue, int64(run.Ref.task.generation), string(run.Role), run.Entry.Entry).Scan(&at); err != nil {
+		return time.Time{}, fmt.Errorf("read when entry %d of %s was raised: %w", run.Entry.Entry, run.Ref.describe(), err)
 	}
-	tag, err := tx.Exec(ctx, `update step_starts set given_task = $7,
-		given_pull_known = $8, given_pull_repo = $9, given_pull_number = $10 where `+runKey,
-		ref.keyArgs(storetext.Text(task), pull.Known, pull.Repo, pull.Number)...)
-	if err != nil {
-		return fmt.Errorf("give a task to %s: %w", ref.describe(), err)
+	if at == nil {
+		return time.Time{}, nil
 	}
-	if tag.RowsAffected() == 0 {
-		return fmt.Errorf("give a task to %s: the store holds no such run", ref.describe())
-	}
-	noteRowsWritten(ctx, tag)
-	return nil
+	return at.UTC(), nil
 }
 
 func RoleEntryRun(runs []Run, issue string, role claim.Role) (Run, bool) {
