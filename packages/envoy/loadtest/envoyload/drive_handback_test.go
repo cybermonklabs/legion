@@ -328,6 +328,10 @@ func TestTheHandBackDriveEndsWithTheConnectionItWatchesThrough(t *testing.T) {
 // The hand-back's bytes are read from the kernel's send queue, so on a kernel that reports none
 // (gVisor writes 0 for each) a row reads a queue made up from the bytes the naks take. It checks all
 // else, and then skips, since it did not show where the bytes were.
+//
+// The drive refuses a hold that was lost too late for the holder's NATS client, whose own time no
+// clock of the test can slow. A machine that is too slow for one try can be fast enough for the next,
+// so on that answer alone the test makes the drive again, handbackTries times in all.
 func TestTheHandbackDriveRunsOnRealDispatchProcesses(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-dispatch", Dir: filepath.Join("..", ".."), Target: "./cmd/dispatch"})
@@ -381,7 +385,43 @@ func TestTheHandbackDriveRunsOnRealDispatchProcesses(t *testing.T) {
 	}
 }
 
-func runHandbackDrive(ctx context.Context, t *testing.T, binary, proxy string) (record EventRecord, reports bool) {
+const handbackTries = 3
+
+func runHandbackDrive(ctx context.Context, t *testing.T, binary, proxy string) (EventRecord, bool) {
+	t.Helper()
+	for try := 1; ; try++ {
+		record, reports, err := tryHandbackDrive(ctx, t, binary, proxy)
+		if err == nil {
+			return record, reports
+		}
+		if try == handbackTries || !onlyHoldLostLate(err) {
+			t.Fatalf("try %d: the drive was %s: %v", try, record.Outcome, err)
+		}
+		t.Logf("try %d: the machine was too slow, so the drive is made again: %s", try, *record.Error)
+	}
+}
+
+// onlyHoldLostLate is whether err is errHoldLostLate with no other error joined to it. The drive joins
+// a failure to end its programs, and another try must not hide that.
+func onlyHoldLostLate(err error) bool {
+	for err != errHoldLostLate {
+		switch wrapping := err.(type) {
+		case interface{ Unwrap() error }:
+			err = wrapping.Unwrap()
+		case interface{ Unwrap() []error }:
+			joined := wrapping.Unwrap()
+			if len(joined) != 1 {
+				return false
+			}
+			err = joined[0]
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func tryHandbackDrive(ctx context.Context, t *testing.T, binary, proxy string) (record EventRecord, reports bool, err error) {
 	t.Helper()
 	run := newWorkloadTestRun(ctx, t, nil)
 	run.effective.Run.Knobs = map[string]any{"handback_proxy": proxy}
@@ -397,7 +437,7 @@ func runHandbackDrive(ctx context.Context, t *testing.T, binary, proxy string) (
 		}
 		return exec.Command(name, args...)
 	}
-	_, err := w.prepareCluster(ctx)
+	_, err = w.prepareCluster(ctx)
 	if w.conn != nil {
 		t.Cleanup(w.conn.Close)
 	}
@@ -436,7 +476,6 @@ func runHandbackDrive(ctx context.Context, t *testing.T, binary, proxy string) (
 			output, _ := child.Snapshot(ctx, reader)
 			err = fmt.Errorf("%w\n--- %s\n%s", err, id, output)
 		}
-		t.Fatalf("the drive was %s: %v", record.Outcome, err)
 	}
-	return record, reports
+	return record, reports, err
 }

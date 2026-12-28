@@ -338,7 +338,7 @@ func TestTheHeldHandBackStaysInTheClientsSendQueue(t *testing.T) {
 			}}
 			record, err := maker(WithDriveHooks(context.Background(), hooks), e, ScheduledEvent{Name: "takeover_stalled_handback"})
 			if row.lostAt > time.Second {
-				if err == nil || record.Outcome != "failed" || !strings.Contains(err.Error(), "the hold was lost 1.001s after the stall, past the 1s") || slices.Contains(client.calls, "take over") {
+				if !onlyHoldLostLate(err) || record.Outcome != "failed" || !strings.Contains(err.Error(), "the hold was lost 1.001s after the stall, past the 1s") || slices.Contains(client.calls, "take over") {
 					t.Errorf("with the hold lost %s after the stall the drive was %s after the steps %q: %v, want it failed before the take-over", row.lostAt, record.Outcome, client.calls, err)
 				}
 				return

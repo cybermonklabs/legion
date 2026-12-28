@@ -782,6 +782,8 @@ const (
 
 var handbackNAKs = regexp.MustCompile(`PUB ` + regexp.QuoteMeta("$JS.ACK."+bus.Stream+"."+bus.DispatchJobDurable+".") + `\S+ 4\r\n-NAK\r\n`)
 
+var errHoldLostLate = fmt.Errorf("past the %s in which the holder's NATS client surely still has the stalled connection: the event was not made", handbackWindow)
+
 func (d *driveRun) takeoverStalledHandback(ctx context.Context) error {
 	if err := d.stalledHandback(ctx); err != nil {
 		return fmt.Errorf("takeover_stalled_handback: %w", err)
@@ -868,7 +870,7 @@ func (d *driveRun) stalledHandback(ctx context.Context) (err error) {
 	lost := d.e.now().Sub(stalledAt)
 	d.e.evidence(d.record, "hold_lost", map[string]any{"after_stall_ms": lost.Milliseconds(), "window_ms": handbackWindow.Milliseconds()})
 	if lost > handbackWindow {
-		return fmt.Errorf("the hold was lost %s after the stall, past the %s in which the holder's NATS client surely still has the stalled connection: the event was not made", lost, handbackWindow)
+		return fmt.Errorf("the hold was lost %s after the stall, %w", lost, errHoldLostLate)
 	}
 	if err := h.TakeOver(ctx); err != nil {
 		return fmt.Errorf("await the take-over: %w", err)
