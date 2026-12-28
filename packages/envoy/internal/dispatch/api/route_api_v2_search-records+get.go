@@ -56,7 +56,13 @@ var _ = declareRow(func(s *server) routeRow {
 			"with its rank and opened_at. A result or an opened hit the caller may see - its node resolves for " +
 			"the caller and the caller sees its project - names its kind, id, ref (its dispatch:// address), " +
 			"owner {project, issue_key} and title; any other, and one gone since the search, a post its author " +
-			"deleted among them, names its rank alone. A record is listed, and counted in total, only where the " +
+			"deleted among them, names its rank alone. A caller who did not make the search and does not see every project reads of its record " +
+			"what was asked (id, searched_at, source, caller_kind, caller_id, client, words, " +
+			"words_cut, filters, keywords_only, page_limit, page_offset, pipeline_version " +
+			"and real_caller) and, in results and opened_hits, only the hits it may see, " +
+			"ranked as if the search had found no other; every other field is empty (null, false, " +
+			"0, an empty text or an empty list) whatever the search found, " +
+			"and the filters fallback_reason and status go by that empty value. A record is listed, and counted in total, only where the " +
 			"caller may see it as it may see every other record: a record whose filters name projects only to a " +
 			"caller who sees each of them, and one whose search named more projects than the record keeps only to a " +
 			"caller who sees every project; a record that names none only to a caller that is not a restricted " +

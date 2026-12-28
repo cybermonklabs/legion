@@ -33,6 +33,26 @@ func realCallerSQL(alias string) string {
 	return "(" + strings.Join(clauses, " or ") + ")"
 }
 
+// searchRecordMadeSQL passes a record to the caller that made its search.
+func searchRecordMadeSQL(alias, viewerParam string) string {
+	caller, kind := alias+".caller_id", alias+".caller_kind"
+	ownPerson := caller + ` = (` + access.ViewerPerson(viewerParam) + `)`
+	service := `starts_with(` + caller + `, ` + store.QuoteLiteral(serviceLoginPrefix) + `)`
+	resultsWriter := `starts_with(` + caller + `, ` + store.QuoteLiteral(brokerResultsWriterPrefix) + `)`
+	return `coalesce(case
+		when ` + kind + ` = ` + store.QuoteLiteral(accesslog.KindSession) + ` then ` + caller + ` = (` + viewerParam + `::jsonb->>'session')
+		when ` + kind + ` in (` + store.QuoteLiteral(accesslog.KindUser) + `, ` + store.QuoteLiteral(accesslog.KindToken) + `) then ` + ownPerson + `
+		when ` + kind + ` = ` + store.QuoteLiteral(accesslog.KindBrokerToken) + ` then
+			` + ownPerson + ` and not (` + service + ` or ` + resultsWriter + `)
+		end, false)`
+}
+
+// searchRecordWholeSQL passes a record that its reader gets as the search stored it: the search is theirs, or they see
+// every project. Any other reader gets what toOthers leaves.
+func searchRecordWholeSQL(alias, viewerParam string) string {
+	return `(` + searchRecordMadeSQL(alias, viewerParam) + ` or (select ` + access.EveryProjectClause(viewerParam) + `))`
+}
+
 func searchRecordSeenSQL(alias, viewerParam string) string {
 	open := access.OpenClause(viewerParam)
 	kept := `coalesce(` + alias + `.filters->'projects', '[]'::jsonb)`
@@ -40,24 +60,15 @@ func searchRecordSeenSQL(alias, viewerParam string) string {
 		union all select ` + alias + `.filters->>'number_project' where ` + alias + `.filters ? 'number_project')`
 	everyProject := access.EveryProjectClause(viewerParam)
 	caller, kind := alias+".caller_id", alias+".caller_kind"
-	ownPerson := caller + ` = (` + access.ViewerPerson(viewerParam) + `)`
-	ownSession := caller + ` = (` + viewerParam + `::jsonb->>'session')`
-	service := `starts_with(` + caller + `, ` + store.QuoteLiteral(serviceLoginPrefix) + `)`
-	resultsWriter := `starts_with(` + caller + `, ` + store.QuoteLiteral(brokerResultsWriterPrefix) + `)`
 	return `((case when ` + alias + `.filters ? 'projects' or ` + alias + `.filters ? 'number_project'
 		then not exists (select from ` + named + ` as named (key) where not (` + access.ProjectClause("named.key", viewerParam) +
 		` or (` + open + ` and not ` + access.HiddenPrivateProjectClause("named.key", viewerParam) + `)))
 		else ` + open + ` end)
 	and (coalesce((` + alias + `.filters->>'project_count')::int, 0) <= jsonb_array_length(` + kept + `) or ` + everyProject + `)
 	and (case
-		when ` + kind + ` = ` + store.QuoteLiteral(accesslog.KindSession) + ` then
-			case when ` + open + ` then ` + access.SessionClause(caller, viewerParam) + `
-			else ` + ownSession + ` end
+		when ` + open + ` and ` + kind + ` = ` + store.QuoteLiteral(accesslog.KindSession) + ` then ` + access.SessionClause(caller, viewerParam) + `
 		when ` + open + ` then true
-		when ` + kind + ` in (` + store.QuoteLiteral(accesslog.KindUser) + `, ` + store.QuoteLiteral(accesslog.KindToken) + `) then ` + ownPerson + `
-		when ` + kind + ` = ` + store.QuoteLiteral(accesslog.KindBrokerToken) + ` then
-			` + ownPerson + ` and not (` + service + ` or ` + resultsWriter + `)
-		else false end))`
+		else ` + searchRecordMadeSQL(alias, viewerParam) + ` end))`
 }
 
 var searchRecordsList = listBounds{Default: 100, Max: 500}
@@ -112,6 +123,8 @@ type searchRecordRead struct {
 	RealCaller      bool                  `json:"real_caller"`
 	Results         []searchRecordResult  `json:"results"`
 	OpenedHits      []searchRecordOpening `json:"opened_hits"`
+
+	whole bool
 }
 
 type searchRecordShown struct {
@@ -243,8 +256,9 @@ var searchRecordsKept = `r.searched_at >= $1::timestamptz
 	and ($4::text is null or starts_with(r.client, $4))
 	and ($5::text is null or r.source = $5)
 	and ($6::boolean is null or r.keywords_only = $6)
-	and ($7::text is null or r.fallback_reason is not distinct from nullif($7, 'none'))
-	and ($8::text is null or r.status = $8)
+	and ($7::text is null or
+		case when ` + searchRecordWholeSQL("r", "$16") + ` then r.fallback_reason end is not distinct from nullif($7, 'none'))
+	and ($8::text is null or case when ` + searchRecordWholeSQL("r", "$16") + ` then r.status end = $8)
 	and (not $9::boolean or ` + realCallerSQL("r") + `)
 	and ` + searchRecordSeenSQL("r", "$16")
 
@@ -256,7 +270,8 @@ func searchRecordsPage(direction string) string {
 		select r.id::text as id, r.searched_at, r.source, r.caller_kind, r.caller_id, r.client, r.words, r.filters,
 		       r.keywords_only, r.page_limit, r.page_offset, r.total, r.broadened, r.shape, r.result_kinds,
 		       r.result_ids, r.fallback_reason, r.embedder, r.text_version, r.steps, r.total_us, r.embed_us,
-		       r.status, r.http_status, r.pipeline_version, r.words_cut, ` + realCallerSQL("r") + ` as real_caller
+		       r.status, r.http_status, r.pipeline_version, r.words_cut, ` + realCallerSQL("r") + ` as real_caller,
+		       ` + searchRecordWholeSQL("r", "$16") + ` as whole
 		from search_records r
 		where ` + searchRecordsKept + `
 		  and ($10::timestamptz is null or (r.searched_at, r.id) > ($10, $11::uuid))
@@ -320,7 +335,7 @@ type searchRecordRow struct {
 	fallback, embedder                                                       *string
 	searchedAt                                                               *time.Time
 	filters, steps                                                           []byte
-	keywordsOnly, broadened, realCaller, wordsCut                            *bool
+	keywordsOnly, broadened, realCaller, wordsCut, whole                     *bool
 	pageLimit, pageOffset, total, textVersion, httpStatus                    *int
 	totalUS, embedUS                                                         *int64
 	kinds, ids                                                               []string
@@ -330,7 +345,7 @@ func (row *searchRecordRow) targets() []any {
 	return []any{&row.id, &row.searchedAt, &row.source, &row.callerKind, &row.callerID, &row.client, &row.words,
 		&row.filters, &row.keywordsOnly, &row.pageLimit, &row.pageOffset, &row.total, &row.broadened, &row.shape,
 		&row.kinds, &row.ids, &row.fallback, &row.embedder, &row.textVersion, &row.steps, &row.totalUS, &row.embedUS,
-		&row.status, &row.httpStatus, &row.pipeline, &row.wordsCut, &row.realCaller}
+		&row.status, &row.httpStatus, &row.pipeline, &row.wordsCut, &row.realCaller, &row.whole}
 }
 
 func (row *searchRecordRow) read() (searchRecordRead, error) {
@@ -340,7 +355,7 @@ func (row *searchRecordRow) read() (searchRecordRead, error) {
 		PageLimit: *row.pageLimit, PageOffset: *row.pageOffset, Total: row.total, Broadened: *row.broadened,
 		Shape: *row.shape, FallbackReason: row.fallback, Embedder: row.embedder, TextVersion: row.textVersion,
 		TotalUS: *row.totalUS, EmbedUS: row.embedUS, LessEmbedUS: *row.totalUS, Status: *row.status,
-		HTTPStatus: row.httpStatus, PipelineVersion: *row.pipeline, RealCaller: *row.realCaller,
+		HTTPStatus: row.httpStatus, PipelineVersion: *row.pipeline, RealCaller: *row.realCaller, whole: *row.whole,
 		Results: make([]searchRecordResult, len(row.kinds)), OpenedHits: []searchRecordOpening{},
 	}
 	if err := json.Unmarshal(row.filters, &record.Filters); err != nil {
@@ -404,8 +419,42 @@ func (s *server) readSearchRecordItems(ctx context.Context, caller model.Actor, 
 			shown := &records[index].OpenedHits[hit].searchRecordShown
 			*shown = reading.shown(*shown)
 		}
+		if !records[index].whole {
+			records[index] = records[index].toOthers()
+		}
 	}
 	return nil
+}
+
+// toOthers is the record as a reader gets it who neither made the search nor sees every project: what was asked, and the
+// hits that this reader sees, numbered as if the search had found no other. A field that is not named here stays empty,
+// since how a search went tells what it found too: a keyword read that follows a meaning read ended at its bound is ok
+// only where it found a hit. A hit that is gone leaves no entry either, or a missing one would be hidden.
+func (record searchRecordRead) toOthers() searchRecordRead {
+	shown := searchRecordRead{
+		ID: record.ID, SearchedAt: record.SearchedAt, Source: record.Source, CallerKind: record.CallerKind,
+		CallerID: record.CallerID, RealCaller: record.RealCaller, Client: record.Client, Words: record.Words,
+		WordsCut: record.WordsCut, Filters: record.Filters, KeywordsOnly: record.KeywordsOnly, PageLimit: record.PageLimit,
+		PageOffset: record.PageOffset, PipelineVersion: record.PipelineVersion,
+		Steps: []searchStep{}, Results: []searchRecordResult{}, OpenedHits: []searchRecordOpening{},
+	}
+	var left []int
+	for _, result := range record.Results {
+		if result.ID == "" {
+			left = append(left, result.Rank)
+			continue
+		}
+		result.Rank -= len(left)
+		shown.Results = append(shown.Results, result)
+	}
+	for _, hit := range record.OpenedHits {
+		if hit.ID != "" {
+			before, _ := slices.BinarySearch(left, hit.Rank)
+			hit.Rank -= before
+			shown.OpenedHits = append(shown.OpenedHits, hit)
+		}
+	}
+	return shown
 }
 
 type searchRecordReading struct {

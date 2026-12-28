@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  `GET /api/v1/search-records` and `GET /api/v2/search-records` no longer tell a reader that a search found an item they cannot see.
+  A reader who did not make the search and does not see every project reads what was asked and the hits that they can see, numbered as if there were no others.
+  `total`, `fallback_reason`, `embedder`, `text_version`, `embed_us` and `http_status` are then null, `broadened` is false, `shape`, `status` and `steps` are empty, and `total_us` and `less_embed_us` are 0. The filters `fallback_reason` and `status` go by those values: `fallback_reason=none` finds such a record, and `status=ok` does not.
+  The caller who made the search, and a reader who sees every project, read the record as before. While every project is public and no member is limited, nothing changes.
+time: 2026-12-28T03:00:00Z
+custom:
+  Issue: INFRA-10019
