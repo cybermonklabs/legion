@@ -301,12 +301,8 @@ func dumpPlacement(results []displaymodel.SearchResult) string {
 
 func searchHits(t *testing.T, handler http.Handler, values url.Values) []string {
 	t.Helper()
-	return kindAndIDOf(searchResponse(t, handler, values.Encode()).Results)
-}
-
-func kindAndIDOf(results []displaymodel.SearchResult) []string {
 	var hits []string
-	for _, result := range results {
+	for _, result := range searchResponse(t, handler, values.Encode()).Results {
 		hits = append(hits, result.Kind+"/"+result.ID)
 	}
 	return hits
@@ -328,14 +324,9 @@ func TestIssuesWhoseTitlesHoldTheQuerysWordsLeadFullSearch(t *testing.T) {
 		if want := []string{"issue/" + every, "issue/" + most}; len(hits) < 4 || !slices.Equal(hits[:2], want) || !strings.HasPrefix(hits[2], "comment/") {
 			t.Fatalf("keywords_only=%s: the page is %v; want %v, whose titles hold two words of the three or more, and then a comment", mode, hits, want)
 		}
-		byAgent := sessionRequest(t, handler, http.MethodGet, "/api/v1/search?"+url.Values{"q": {query}, "keywords_only": {mode}}.Encode(), nil)
-		if byAgent.Code != http.StatusOK {
-			t.Fatalf("keywords_only=%s: an agent's search answered %d: %s", mode, byAgent.Code, byAgent.Body.String())
-		}
-		agents := kindAndIDOf(decodeBody[displaymodel.SearchResponse](t, byAgent).Results)
-		comment := slices.IndexFunc(agents, func(hit string) bool { return strings.HasPrefix(hit, "comment/") })
-		if place := slices.Index(agents, "issue/"+most); comment < 0 || place < comment {
-			t.Errorf("keywords_only=%s: an agent's page is %v; want %s below a comment, since only a person's own search raises issues", mode, agents, most)
+		excluding := searchHits(t, handler, url.Values{"q": {query + ` -zeppelin -"hot air" -balloon`}, "keywords_only": {mode}})
+		if len(excluding) == 0 || excluding[0] != "issue/"+every {
+			t.Errorf("keywords_only=%s: with three words excluded the page is %v; want %s first, since excluded words are none of the words a title should hold", mode, excluding, every)
 		}
 		if slices.Index(hits, "issue/"+first) < 0 {
 			t.Fatalf("keywords_only=%s: the page is %v; want %s on it, whose title holds only the query's first word", mode, hits, first)
@@ -345,28 +336,6 @@ func TestIssuesWhoseTitlesHoldTheQuerysWordsLeadFullSearch(t *testing.T) {
 			if !slices.Equal(one, hits[offset:offset+1]) {
 				t.Errorf("keywords_only=%s: the page of one hit at offset %d is %v; want %s, the whole page's hit there", mode, offset, one, hits[offset])
 			}
-		}
-	}
-}
-
-func TestExcludedWordsAreNoneOfTheWordsATitleShouldHold(t *testing.T) {
-	t.Parallel()
-	handler := newTestHandler(t)
-	const query = "marlinspike hawser tally"
-	host := createInteractionIssue(t, handler, "SHUTS", "Weekly crew log", "Nothing of note.").Key
-	for range 6 {
-		searchComment(t, handler, host, "alice", query+", "+query+".")
-	}
-	plan := createSearchIssue(t, handler, "SHUTS", "Hawser and tally plan", "Nothing of note.")
-	for _, mode := range []string{"true", "false"} {
-		values := url.Values{"q": {`marlinspike OR hawser OR tally -zeppelin -"hot air" -balloon`}, "keywords_only": {mode}}
-		hits := searchHits(t, handler, values)
-		if len(hits) < 2 || hits[0] != "issue/"+plan {
-			t.Errorf("keywords_only=%s: with three words excluded the page is %v; want %s first, whose title holds two of the three words that are not excluded", mode, hits, plan)
-		}
-		agents := kindAndIDOf(decodeBody[displaymodel.SearchResponse](t, sessionRequest(t, handler, http.MethodGet, "/api/v1/search?"+values.Encode(), nil)).Results)
-		if len(agents) < 2 || !strings.HasPrefix(agents[0], "comment/") {
-			t.Errorf("keywords_only=%s: an agent's page is %v; want a comment first, or the case above cannot show that the title was read", mode, agents)
 		}
 	}
 }

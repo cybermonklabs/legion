@@ -193,8 +193,8 @@ var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues,
 	"not itself a hit, where the issue meets status=, author=, from and to and q writes no \"phrase\", -word "+
 	"or OR, since the issue's own text is not read to test it against them; where one or more of those "+
 	"documents are on the page, the issue's snippet is the matched passage of the highest-ranked of them on "+
-	"the page, not its title. In a person's own search, where q names no issue that is a hit, up to three "+
-	"issues stand first, above hits of a higher rank: hits whose title holds at least two thirds of q's words, common words such as the aside, "+
+	"the page, not its title. Where q names no issue that is a hit, up to three issues stand first, above hits "+
+	"of a higher rank: hits whose title holds at least two thirds of q's words, common words such as the aside, "+
 	"ordered by their places among the issues alone, with a small lift for an issue that is neither done nor in "+
 	"icebox. A comment's, a message's and an ask's hit carries author, "+
 	"the actor that wrote it. Only items of the projects the caller's credential may read now match at all: an "+

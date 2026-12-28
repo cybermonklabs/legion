@@ -173,10 +173,9 @@ Coverage repair takes no pass lease because the two configurations in a rolling 
 ### Ranking and paging
 
 A search finds an issue with a terse title by what its spec says, and BM25 can rank the longer issue text below the spec document.
-Up to three issues whose titles hold at least two thirds of the query's words lead a person's own search of the present, because comments and documents that repeat a short query otherwise push the issue it is about down the page.
+Up to three issues whose titles hold at least two thirds of the query's words lead a search of the present, because comments and documents that repeat a short query otherwise push the issue it is about down the page.
 A query that names an issue which is itself a hit raises no other issue: the searcher wants that issue's own records next.
-An agent's search raises no issue: on graded queries the rule made agents' results slightly worse and people's slightly better.
-Raising issues whatever their titles hold made both worse.
+Raising issues whatever their titles hold made the results of agents' searches worse on graded queries.
 Hits that score alike are ordered by recency and id, so that consecutive offsets walk one ranking once while neither the corpus nor its ranking changes.
 A page that another reading answers, such as keywords alone, has another ranking, so a hit can repeat or be missed between it and the next.
 Adding an issue that is not itself a hit, which `DISPATCH_SEARCH_ADDED_ISSUES` turns on, is never done for broadened reads, or for operator queries because checking the issue's conditions would require reading its search vector.
