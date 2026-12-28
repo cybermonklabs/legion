@@ -7,18 +7,10 @@
     "tasks": [
       {
         "id": "a",
-        "steps": [
-          "implementer",
-          "reviewer"
-        ],
-        "needs": [],
-        "running": [
-          {
-            "kind": "step",
-            "place": 1,
-            "role": "implementer"
-          }
-        ]
+        "role": "implementer",
+        "agent": "builder",
+        "model": "model-a",
+        "needs": []
       }
     ]
   }

@@ -580,6 +580,11 @@ func newArchitectHarness(t *testing.T, grants *credential.Grants, refusal *intak
 	return newArchitectHarnessGating(t, nil, grants, refusal)
 }
 
+func newArchitectHarnessWith(t *testing.T, grants *credential.Grants, refusal *intake.Refusal, adjust ...func(*Options)) (*harness, *factRecorder, *statusRecorder) {
+	t.Helper()
+	return newArchitectHarnessGating(t, nil, grants, refusal, adjust...)
+}
+
 func newArchitectHarnessGating(t *testing.T, steps []record.DesignStep, grants *credential.Grants, refusal *intake.Refusal, adjust ...func(*Options)) (*harness, *factRecorder, *statusRecorder) {
 	t.Helper()
 	h := newHarness(t)

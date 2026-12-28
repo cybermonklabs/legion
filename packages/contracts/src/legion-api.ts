@@ -2388,6 +2388,33 @@ export const LegionReviewAssignRequest = /* @__PURE__ */ lazySchema(
     })
 );
 
+export const LEGION_PLAN_WORKSPACES = ["issue", "worktree", "pod"] as const;
+
+const legionPlanTaskInput = /* @__PURE__ */ lazySchema("legionPlanTaskInput", () =>
+  z.strictObject({
+    id: nonEmptyString,
+    role: nonEmptyString,
+    type: nonEmptyString.optional(),
+    agent: nonEmptyString.optional(),
+    model: nonEmptyString.optional(),
+    needs: z.array(nonEmptyString),
+    attests: z.array(nonEmptyString).optional(),
+    workspace: z.enum(LEGION_PLAN_WORKSPACES).optional(),
+    merges: z.boolean().optional(),
+    pullRequest: nonEmptyString.optional(),
+    issue: nonEmptyString.optional(),
+  })
+);
+
+const legionPlanRoleInput = /* @__PURE__ */ lazySchema("legionPlanRoleInput", () =>
+  z.strictObject({
+    name: nonEmptyString,
+    type: z.string(),
+    model: nonEmptyString.optional(),
+    prompt: z.string(),
+  })
+);
+
 export const LegionPlanRegisterRequest = /* @__PURE__ */ lazySchema(
   "LegionPlanRegisterRequest",
   () =>
@@ -2396,6 +2423,8 @@ export const LegionPlanRegisterRequest = /* @__PURE__ */ lazySchema(
       issue: nonEmptyString,
       artifactId: z.uuid(),
       version: z.number().int().positive(),
+      tasks: z.array(legionPlanTaskInput).min(1),
+      roles: z.array(legionPlanRoleInput).optional(),
       cancellations: z.array(PlanTaskCancellationSchema.strict()).optional(),
       transfers: z.array(PlanTaskTransferSchema.strict()).optional(),
       archives: z.array(PlanTaskArchiveSchema.strict()).optional(),

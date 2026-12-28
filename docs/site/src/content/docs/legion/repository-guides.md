@@ -119,8 +119,9 @@ commands. No setting names the file.
 - The controller reads the file of its project's default repository in Dispatch, from that
   repository's default branch. A project with no default repository gives the controller no file.
   The controller you start with `legion controller start` gets the file from the daemon.
-- Without a repository file for a built-in role, its launch uses Legion's text alone. Launches
-  of roles named by a plan block or a custom role file use the definition recorded with the plan.
+- Without a repository file for a built-in role, its launch uses Legion's text alone. A launch
+  of a role a plan block defines uses the definition of the selected plan, and a launch of a role
+  a custom role file defines reads that file as a built-in role's file is read.
 - The daemon reads the file from GitHub at each launch until it has heard a push to the default
   branch since a launch first read the branch, then again only after a push moves the default
   branch, and an hour after it last learned the branch's commit. So a change to the file applies

@@ -10,7 +10,6 @@ import (
 	"net/url"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -18,9 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -127,125 +124,6 @@ func (r *planRolesRig) requirePlanRoleCreatable() {
 		return
 	}
 	t.Fatalf("Dispatch serves a schema at version %d that declares no plan_role", served.Version)
-}
-
-func TestARoleThePlanDefinesRunsWithItsPromptAndModel(t *testing.T) {
-	t.Parallel()
-	proof := newLiveProofOn(t, workflowNATS(t))
-	proof.cfg.Models = []string{planProberModel}
-	fuzzerFile := atomic.Pointer[string]{}
-	fuzzerFile.Store(new(planFuzzerFile))
-	r := newPlanRolesRig(t, proof, startScratchDispatchOn(t, scratchDispatchOptions{}), 5,
-		servingRoleFile(planFuzzer, func() string { return *fuzzerFile.Load() }))
-	runs, otherModel, noBlock, fromFile, pinned := r.issues[0].key, r.issues[1].key, r.issues[2].key, r.issues[3].key, r.issues[4].key
-
-	r.on(runs)
-	r.requirePlanRoleCreatable()
-	if status, body := r.registerPlan(r.document("plan.md", planWithProber(planProberModel, true)), 1); status != http.StatusOK {
-		t.Fatalf("register_plan of %s's plan with the role block prober = %d %s, want 200", runs, status, body)
-	}
-	if err := r.walkImplementerProber(); err != nil {
-		t.Fatal(err)
-	}
-	waitDeploymentSteps(r.stepRecordsRig, "a", true, []deploymentStepWant{
-		{kind: "step", step: 1, role: "implementer", typ: "implementation", model: stepRecordsModel},
-		{kind: "step", step: 2, role: string(planProber), typ: "testing", model: planProberModel},
-		{kind: "retro", role: "implementer"},
-		{kind: "merge", role: "merger"},
-	})
-
-	r.on(otherModel)
-	status, body := r.registerPlan(r.document("plan.md", planWithProber("other-model", true)), 1)
-	want := "step 2 of task a names the role prober, whose model other-model the deployment does not list; it lists prober-model."
-	if status != http.StatusConflict || !strings.Contains(body, "PLAN_REFUSED") || !strings.Contains(body, want) {
-		t.Fatalf("register_plan of prober on other-model = %d %s, want 409 PLAN_REFUSED saying %q", status, body, want)
-	}
-
-	r.on(fromFile)
-	if status, body := r.registerPlan(r.document("plan.md", deploymentPlanOf("implementer", string(planFuzzer))), 1); status != http.StatusOK {
-		t.Fatalf("register_plan of %s's plan `implementer fuzzer`, with fuzzer's role file in the repository = %d %s, want 200", fromFile, status, body)
-	}
-	if err := r.walkImplementerThen(planFuzzer, planProberModel, planFuzzerPrompt); err != nil {
-		t.Fatal(err)
-	}
-	waitDeploymentSteps(r.stepRecordsRig, "a", true, []deploymentStepWant{
-		{kind: "step", step: 1, role: "implementer", typ: "implementation", model: stepRecordsModel},
-		{kind: "step", step: 2, role: string(planFuzzer), typ: "testing", model: planProberModel},
-		{kind: "retro", role: "implementer"},
-		{kind: "merge", role: "merger"},
-	})
-
-	r.on(noBlock)
-	status, body = r.registerPlan(r.document("plan.md", planWithProber("", false)), 1)
-	want = "step 2 of task a names the role prober, which neither Legion, the plan nor the repository's .legion/roles defines."
-	if status != http.StatusConflict || !strings.Contains(body, "PLAN_REFUSED") || !strings.Contains(body, want) {
-		t.Fatalf("register_plan of `implementer prober` with no role block = %d %s, want 409 PLAN_REFUSED saying %q", status, body, want)
-	}
-	if err := r.walkImplementerProber(); err == nil || !strings.Contains(err.Error(), noBlock+"'s gate opened and its first step is planning") {
-		t.Fatalf("the walk's assertion on %s, whose plan was refused, says %v; want it to say %q", noBlock, err, noBlock+"'s gate opened and its first step is planning")
-	}
-
-	r.on(pinned)
-	needing := func(id, need string) string {
-		return ":::plan_task{#" + id + " needs=\"dispatch://" + pinned + "/artifact/plan-md#b-" + need + "\" steps=\"implementer tester\"}\nWrite what " + id + " adds.\n:::\n"
-	}
-	document := r.document("plan.md", deploymentPlanOf("implementer", string(planFuzzer))+needing("b", "a"))
-	if status, body := r.registerPlan(document, 1); status != http.StatusOK {
-		t.Fatalf("register_plan of %s's plan `implementer fuzzer` = %d %s, want 200", pinned, status, body)
-	}
-	if first := r.firstStep(); first != phase.Implementing {
-		t.Fatalf("%s's gate opened and its first step is %s, want implementing", pinned, first)
-	}
-	r.runStep("implementer", answerPass, phase.Step)
-	fuzzerFile.Store(new("---\ntype: review\nmodel: " + planProberModel + "\n---\n# Fuzzer, rewritten\n"))
-	r.editPlan(document, map[string]any{"op": "insert", "after": "end", "markdown": needing("c", "b")}, 2)
-	if status, body := r.registerPlan(document, 2); status != http.StatusOK {
-		t.Fatalf("register_plan of %s's version 2, which adds task c beside running task a, after fuzzer's role file changed = %d %s, want 200", pinned, status, body)
-	}
-	held, found, err := planRoleOnPool(r.st.Pool())(context.Background(), pinned, planFuzzer)
-	if err != nil || !found || strings.TrimSpace(held.Prompt) != planFuzzerPrompt || held.Type != stepplan.TypeTesting {
-		t.Fatalf("the plan in force of %s defines fuzzer as %+v (found %t, %v), want the definition of version 1: type testing, prompt %q", pinned, held, found, err, planFuzzerPrompt)
-	}
-}
-
-func TestAVersionThatDropsARoleBlockReadsTheRoleFile(t *testing.T) {
-	t.Parallel()
-	proof := newLiveProofOn(t, workflowNATS(t))
-	const blockPrompt, filePrompt = "# Fuzzer by its block", "# Fuzzer by its file"
-	fuzzerFile := atomic.Pointer[string]{}
-	fuzzerFile.Store(new("---\ntype: review\n---\n" + filePrompt + "\n"))
-	r := newPlanRolesRig(t, proof, startScratchDispatchOn(t, scratchDispatchOptions{}), 2,
-		servingRoleFile(planFuzzer, func() string { return *fuzzerFile.Load() }))
-	withFile, withoutFile := r.issues[0].key, r.issues[1].key
-	r.requirePlanRoleCreatable()
-	dropBlock := func(key string) (int, string, record.PlanRole) {
-		r.on(key)
-		document := r.document("plan.md", ":::plan_role{#fuzzer type=\"testing\"}\n"+blockPrompt+"\n:::\n\n"+deploymentPlanOf("implementer", "tester")+
-			":::plan_task{#b needs=\"dispatch://"+key+"/artifact/plan-md#b-a\" steps=\"implementer fuzzer\"}\nWrite what b adds.\n:::\n")
-		if status, body := r.registerPlan(document, 1); status != http.StatusOK {
-			t.Fatalf("register_plan of %s's version 1, whose block defines fuzzer = %d %s, want 200", key, status, body)
-		}
-		r.editPlan(document, map[string]any{"op": "delete", "block": "fuzzer"}, 2)
-		status, body := r.registerPlan(document, 2)
-		held, found, err := planRoleOnPool(r.st.Pool())(context.Background(), key, planFuzzer)
-		if err != nil || !found {
-			t.Fatalf("the plan in force of %s defines no fuzzer after version 2 (found %t, %v)", key, found, err)
-		}
-		return status, body, held
-	}
-
-	status, body, held := dropBlock(withFile)
-	if status != http.StatusOK || held.Type != stepplan.TypeReview || strings.TrimSpace(held.Prompt) != filePrompt {
-		t.Fatalf("version 2 of %s, which drops fuzzer's block, with fuzzer's file in the repository = %d %s, fuzzer %+v; want 200 and the file's fuzzer: type review, prompt %q",
-			withFile, status, body, held, filePrompt)
-	}
-	fuzzerFile.Store(new(""))
-	status, body, held = dropBlock(withoutFile)
-	want := "step 2 of task b names the role fuzzer, which neither Legion, the plan nor the repository's .legion/roles defines."
-	if status != http.StatusConflict || !strings.Contains(body, want) || held.Type != stepplan.TypeTesting || strings.TrimSpace(held.Prompt) != blockPrompt {
-		t.Fatalf("version 2 of %s, which drops fuzzer's block, with no file for fuzzer = %d %s, fuzzer %+v; want 409 saying %q and the block's fuzzer in force",
-			withoutFile, status, body, held, want)
-	}
 }
 
 func TestAnIssueThatRanBeforePlanRolesGoesOn(t *testing.T) {

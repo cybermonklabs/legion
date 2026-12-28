@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"strings"
 
@@ -16,7 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -27,6 +25,8 @@ type PlanRegisterRequest struct {
 	Issue         string                          `json:"issue"`
 	ArtifactID    string                          `json:"artifactId"`
 	Version       int                             `json:"version"`
+	Tasks         []PlanTaskRequest               `json:"tasks"`
+	Roles         []PlanRoleRequest               `json:"roles,omitempty"`
 	Cancellations []dispatch.PlanTaskCancellation `json:"cancellations,omitempty"`
 
 	Transfers planDispositionList[dispatch.PlanTaskTransfer] `json:"transfers,omitempty"`
@@ -42,6 +42,27 @@ func (list *planDispositionList[T]) UnmarshalJSON(encoded []byte) error {
 	decoder := json.NewDecoder(bytes.NewReader(encoded))
 	decoder.DisallowUnknownFields()
 	return decoder.Decode((*[]T)(list))
+}
+
+type PlanTaskRequest struct {
+	ID          string   `json:"id"`
+	Role        string   `json:"role"`
+	Type        string   `json:"type,omitempty"`
+	Agent       string   `json:"agent,omitempty"`
+	Model       string   `json:"model,omitempty"`
+	Needs       []string `json:"needs"`
+	Attests     []string `json:"attests,omitempty"`
+	Workspace   *string  `json:"workspace,omitempty"`
+	Merges      *bool    `json:"merges,omitempty"`
+	PullRequest string   `json:"pullRequest,omitempty"`
+	Issue       string   `json:"issue,omitempty"`
+}
+
+type PlanRoleRequest struct {
+	Name   string `json:"name"`
+	Type   string `json:"type"`
+	Model  string `json:"model,omitempty"`
+	Prompt string `json:"prompt"`
 }
 
 type PlanRegisterResponse struct {
@@ -63,19 +84,40 @@ type RegisteredAttempt struct {
 }
 
 type RegisteredTask struct {
-	ID      string        `json:"id"`
-	Role    string        `json:"role,omitempty"`
-	Agent   string        `json:"agent,omitempty"`
-	Model   string        `json:"model,omitempty"`
-	Steps   []string      `json:"steps"`
-	Needs   *[]string     `json:"needs,omitempty"`
-	Running []RunningStep `json:"running,omitempty"`
+	ID             string    `json:"id"`
+	Role           string    `json:"role,omitempty"`
+	Agent          string    `json:"agent,omitempty"`
+	Model          string    `json:"model,omitempty"`
+	Needs          *[]string `json:"needs,omitempty"`
+	running        bool
+	stepsShown     bool
+	runningShown   bool
+	taskFormHidden bool
 }
 
-type RunningStep struct {
+type runningStepStandIn struct {
 	Kind  string `json:"kind"`
 	Place int    `json:"place"`
 	Role  string `json:"role"`
+}
+
+func (t RegisteredTask) MarshalJSON() ([]byte, error) {
+	type wire RegisteredTask
+	out := struct {
+		wire
+		Steps   []string             `json:"steps,omitempty"`
+		Running []runningStepStandIn `json:"running,omitempty"`
+	}{wire: wire(t)}
+	if t.taskFormHidden {
+		out.wire.Role, out.wire.Agent, out.wire.Model = "", "", ""
+	}
+	if t.stepsShown {
+		out.Steps = []string{t.Role}
+		if t.runningShown && t.running {
+			out.Running = []runningStepStandIn{{Kind: "step", Place: 1, Role: t.Role}}
+		}
+	}
+	return json.Marshal(out)
 }
 
 type PlanRefusal struct {
@@ -131,79 +173,30 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_VERSION", "version must be positive")
 		return
 	}
-	artifactID := strings.ToLower(req.ArtifactID)
+	if len(req.Tasks) == 0 {
+		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_TASKS",
+			"tasks must hold each task of the plan, as the Legion plugin reads them from the plan's typed blocks; upgrade a plugin that sends none")
+		return
+	}
+	req.ArtifactID = strings.ToLower(req.ArtifactID)
 	grant, ok := s.architectGrant(w, r, req.GrantID)
 	if !ok {
 		return
 	}
 	ownerRefusal := &heldAnswer{header: w.Header()}
 	generation, localOwner := s.planOwner(ownerRefusal, r, grant, req.Issue)
-	writeOwnerRefusal := func() {
-		w.WriteHeader(ownerRefusal.status)
-		_, _ = w.Write(ownerRefusal.body.Bytes())
-	}
 	var outside *dispatch.WorkflowSnapshot
 	if !localOwner {
 		if ownerRefusal.status != http.StatusInternalServerError {
 			outside = s.outsidePlanSnapshot(r.Context(), req.Issue, grant)
 		}
 		if outside == nil {
-			writeOwnerRefusal()
+			w.WriteHeader(ownerRefusal.status)
+			_, _ = w.Write(ownerRefusal.body.Bytes())
 			return
 		}
 	}
-	approval, ok := s.documentOfIssue(w, r, artifactID, req.Issue, registerPlanRoute, req.Version)
-	if !ok {
-		return
-	}
-	if req.Version > approval.LatestVersion {
-		s.writeFailure(w, r, http.StatusConflict, "VERSION_NOT_IN_DISPATCH", fmt.Sprintf(
-			"Dispatch shows %s at version %d, not %d; give register_plan a version that Dispatch has", artifactID, approval.LatestVersion, req.Version))
-		return
-	}
-	reference := dispatch.DocumentRef(req.Issue, approval.Primary, approval.Slug)
-	given, blocks, ok := s.planAt(w, r, artifactID, reference, req.Version, req.Issue)
-	if !ok {
-		return
-	}
-	if given.TaskForm() {
-		s.registerTaskPlan(w, r, req, generation, grant, given, outside)
-		return
-	}
-	if !localOwner {
-		writeOwnerRefusal()
-		return
-	}
-	if len(req.Cancellations) != 0 {
-		s.writeRefusal(w, r, intake.PlanRefused([]plan.Refusal{{Reason: "Task cancellations require a task-form plan."}}))
-		return
-	}
-	if req.Transfers != nil || req.Archives != nil {
-		s.writeRefusal(w, r, intake.PlanRefused([]plan.Refusal{{Reason: "Task transfers and archives require a task-form plan."}}))
-		return
-	}
-	s.readImportedPlan(w, r, req.Issue, generation, grant, given, blocks)
-}
-
-func filePinned(recorded, blocks []plan.PlanRole) map[string]plan.PlanRole {
-	if len(recorded) == 0 {
-		return nil
-	}
-	blockNames := make(map[string]bool, len(blocks))
-	for _, block := range blocks {
-		blockNames[block.Name] = true
-	}
-	var pinned map[string]plan.PlanRole
-	for _, role := range recorded {
-		if blockNames[role.Name] {
-			continue
-		}
-		if pinned == nil {
-			pinned = make(map[string]plan.PlanRole)
-		}
-		pinned[role.Name] = role
-	}
-	return pinned
+	s.registerTaskPlan(w, r, req, generation, grant, outside)
 }
 
 func (s *server) planOwner(w http.ResponseWriter, r *http.Request, grant credential.Grant, issue string) (uint64, bool) {
@@ -348,57 +341,4 @@ func (s *server) stopSelectedTask(w http.ResponseWriter, r *http.Request, req Ta
 	}
 	s.writeRefusal(w, r, intake.TaskNotFound(req.Issue, req.Task, tasks))
 	return true
-}
-
-func (s *server) planAt(w http.ResponseWriter, r *http.Request, artifactID, reference string, version int, issue string) (plan.Plan, []dispatch.DocumentBlock, bool) {
-	document, err := s.dispatch.PlanDocument(r.Context(), artifactID, version)
-	switch {
-	case errors.Is(err, dispatch.ErrNoBlocks):
-		s.writeFailure(w, r, http.StatusBadGateway, "PLAN_UNREADABLE", fmt.Sprintf(
-			"Dispatch gave version %d of %s without its blocks, so Legion cannot read a plan from it: that Dispatch predates the plan's blocks. Nothing was recorded; give the plan again once Dispatch is upgraded",
-			version, artifactID))
-		return plan.Plan{}, nil, false
-	case dispatch.Missing(err), err == nil && document.IssueKey != issue:
-		s.writeFailure(w, r, http.StatusNotFound, "ARTIFACT_NOT_ON_ISSUE", fmt.Sprintf("%s is not a document of %s", artifactID, issue))
-		return plan.Plan{}, nil, false
-	case errors.Is(err, dispatch.ErrStoredFile):
-		s.writeFailure(w, r, http.StatusConflict, "PLAN_VERSION_STORED_FILE", fmt.Sprintf(
-			"Dispatch serves version %d of %s as a stored file's bytes, not as Markdown, so Legion cannot read a plan from it. Nothing was recorded; give register_plan a version of the plan written as Markdown",
-			version, artifactID))
-		return plan.Plan{}, nil, false
-	case err != nil:
-		s.refuseDispatchRead(w, r, fmt.Sprintf("%s at version %d", artifactID, version), registerPlanRoute, err,
-			slog.String("artifact", artifactID), slog.Int("version", version))
-		return plan.Plan{}, nil, false
-	}
-	blocks := make([]plan.Block, len(document.Blocks))
-	for i, block := range document.Blocks {
-		blocks[i] = plan.Block(block)
-	}
-	given, err := plan.FromBlocks(artifactID, reference, version, blocks)
-	if err != nil {
-		s.writeRefusal(w, r, intake.PlanRefused([]plan.Refusal{{Reason: err.Error() + "."}}))
-		return plan.Plan{}, nil, false
-	}
-	return given, document.Blocks, true
-}
-
-func registeredPlan(given plan.Plan, running []record.RunningStep, added []string) RegisteredPlan {
-	tasks := make([]RegisteredTask, len(given.Tasks))
-	for i, task := range given.Tasks {
-		needs := task.Needs
-		if needs == nil {
-			needs = []string{}
-		}
-		tasks[i] = RegisteredTask{ID: task.ID, Steps: plan.Words(task.Steps), Needs: &needs}
-		for _, step := range running {
-			if step.Task == task.ID {
-				tasks[i].Running = append(tasks[i].Running, RunningStep{Kind: step.Place.Kind, Place: step.Place.Position, Role: string(step.Role)})
-			}
-		}
-	}
-	if added == nil {
-		added = []string{}
-	}
-	return RegisteredPlan{Version: given.Version, Added: &added, Tasks: tasks}
 }

@@ -1,12 +1,12 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"errors"
-	"maps"
+	"fmt"
 	"net/http"
 	"net/url"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -17,18 +17,18 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
-func (s *server) registerTaskPlan(w http.ResponseWriter, r *http.Request, req PlanRegisterRequest, generation uint64, grant credential.Grant, given plan.Plan, current *dispatch.WorkflowSnapshot) {
-	issue := req.Issue
+func (s *server) registerTaskPlan(w http.ResponseWriter, r *http.Request, req PlanRegisterRequest, generation uint64, grant credential.Grant, current *dispatch.WorkflowSnapshot) {
 	client, ok := s.dispatch.(dispatch.TaskPlanClient)
 	if !ok {
 		s.writeFailure(w, r, http.StatusBadGateway, "DISPATCH_UNAVAILABLE", "Dispatch cannot register the task plan")
 		return
 	}
-	tasks, refusals := s.authoredTasks(given)
+	tasks, refusals := s.requestedTasks(req)
 	if len(refusals) != 0 {
 		s.writeRefusal(w, r, intake.PlanRefused(refusals))
 		return
 	}
+	issue := req.Issue
 	if current == nil {
 		snapshot, err := client.WorkflowSnapshot(r.Context(), issue)
 		if err != nil {
@@ -68,7 +68,7 @@ func (s *server) registerTaskPlan(w http.ResponseWriter, r *http.Request, req Pl
 		Cancellations:       req.Cancellations,
 		Transfers:           req.Transfers,
 		Archives:            req.Archives,
-		PlanDocument:        &dispatch.PlanDocument{ArtifactID: given.ArtifactID, Version: given.Version},
+		PlanDocument:        &dispatch.PlanDocument{ArtifactID: req.ArtifactID, Version: req.Version},
 	})
 	if !ok {
 		return
@@ -79,12 +79,18 @@ func (s *server) registerTaskPlan(w http.ResponseWriter, r *http.Request, req Pl
 			had[task.BlockID] = true
 		}
 	}
-	registered := RegisteredPlan{Version: given.Version, Tasks: make([]RegisteredTask, 0, len(selected.Tasks))}
+	running := make(map[string]bool)
+	for _, slot := range current.Tasks {
+		if slot.TeamRun != "" && slot.ClosedAt == nil && !slot.Cancelled {
+			running[slot.Key] = true
+		}
+	}
+	registered := RegisteredPlan{Version: req.Version, Tasks: make([]RegisteredTask, 0, len(selected.Tasks))}
 	added := make([]string, 0)
 	for _, task := range selected.Tasks {
 		needs := task.Needs
 		registered.Tasks = append(registered.Tasks, RegisteredTask{
-			ID: task.ID, Role: task.Role, Agent: task.Agent, Model: task.Model, Steps: []string{}, Needs: &needs,
+			ID: task.ID, Role: task.Role, Agent: task.Agent, Model: task.Model, Needs: &needs, running: running[task.BlockID],
 		})
 		if !had[task.BlockID] {
 			added = append(added, task.ID)
@@ -155,134 +161,80 @@ func (s *server) outsidePlanAttempt(current dispatch.WorkflowSnapshot, grant cre
 	return ""
 }
 
-func (s *server) readImportedPlan(w http.ResponseWriter, r *http.Request, issue string, generation uint64, grant credential.Grant, given plan.Plan, blocks []dispatch.DocumentBlock) {
-	client, ok := s.dispatch.(dispatch.TaskPlanClient)
-	if !ok {
-		s.refuseDispatchReadDetail(w, r, issue, registerPlanRoute, "Dispatch does not serve task plans")
-		return
-	}
-	current, err := client.WorkflowSnapshot(r.Context(), issue)
-	if err != nil {
-		s.refuseDispatchRead(w, r, issue, registerPlanRoute, err)
-		return
-	}
-	selected := current.Plan
-	if selected != nil && selected.ArtifactID != nil && *selected.ArtifactID == given.ArtifactID && selected.Version != nil {
-		version := *selected.Version
-		if version == given.Version && selected.TextEditBaseVersion == nil {
-			s.writeAnswer(w, r, AnswerPlanRegister, http.StatusOK, PlanRegisterResponse{Plan: registeredPlan(given, nil, []string{})})
-			return
-		}
-		if selected.Source == "owner" && selected.Generation > 0 && uint64(selected.Generation) == generation && version > 0 {
-			if version == given.Version {
-				s.writeImportedPlanText(w, r, client, current, grant, given, selected.TextEditBaseVersion)
-				return
-			}
-			if version < given.Version {
-				prior, err := s.dispatch.PlanDocument(r.Context(), given.ArtifactID, version)
-				if err != nil {
-					s.refuseDispatchRead(w, r, issue, registerPlanRoute, err)
-					return
-				}
-				if prior.IssueKey == issue && importedPlanTextChanged(prior.Blocks, blocks) {
-					s.writeImportedPlanText(w, r, client, current, grant, given, selected.Version)
-					return
-				}
-			}
+func (s *server) requestedTasks(req PlanRegisterRequest) ([]dispatch.WorkflowTask, []plan.Refusal) {
+	defined := plan.Plan{Roles: make([]plan.PlanRole, len(req.Roles))}
+	prompts := make(map[string]string, len(req.Roles))
+	for i, role := range req.Roles {
+		defined.Roles[i] = plan.PlanRole{Name: role.Name, Type: plan.Type(role.Type), Model: role.Model, Prompt: role.Prompt}
+		if plan.SourceOf(role.Name, true) == plan.SourcePlan {
+			prompts[role.Name] = role.Prompt
 		}
 	}
-	s.writeRefusal(w, r, intake.PlanRefused([]plan.Refusal{{Reason: "Give each runnable task one role and name its prerequisites in needs."}}))
-}
-
-func (s *server) writeImportedPlanText(w http.ResponseWriter, r *http.Request, client dispatch.TaskPlanClient, current dispatch.WorkflowSnapshot, grant credential.Grant, given plan.Plan, previous *int) {
-	selected := current.Plan
-	attempt := localPlanAttempt(current, current.Issue)
-	var session string
-	if attempt != "" {
-		session = grant.Session
-	}
-	receipt, ok := s.putRegisteredTaskPlan(w, r, client, current.Issue, selected.ID, dispatch.TaskPlanWrite{
-		Generation: uint64(selected.Generation), Source: selected.Source, Group: selected.Group,
-		PlanAttempt: attempt, ArchitectSession: session, Tasks: []dispatch.WorkflowTask{},
-		PlanDocument:    &dispatch.PlanDocument{ArtifactID: given.ArtifactID, Version: given.Version},
-		PreviousVersion: previous,
-	})
-	if !ok {
-		return
-	}
-	registered := registeredPlan(given, nil, []string{})
-	for _, attempt := range receipt.Attempts {
-		registered.Attempts = append(registered.Attempts, RegisteredAttempt(attempt))
-	}
-	s.writeAnswer(w, r, AnswerPlanRegister, http.StatusOK, PlanRegisterResponse{Plan: registered})
-}
-
-func importedPlanTextChanged(before, after []dispatch.DocumentBlock) bool {
-	if len(before) != len(after) {
-		return false
-	}
-	changed := false
-	for i, old := range before {
-		next := after[i]
-		if old.ID != next.ID || old.BlockID != next.BlockID || old.Type != next.Type || !maps.Equal(old.Attributes, next.Attributes) {
-			return false
-		}
-		if old.Text != next.Text {
-			if old.Type != plan.TaskBlockType {
-				return false
-			}
-			changed = true
-		}
-	}
-	return changed
-}
-
-func (s *server) authoredTasks(given plan.Plan) ([]dispatch.WorkflowTask, []plan.Refusal) {
-	roles := plan.RolesOf(given, s.deployment)
-	tasks := make([]dispatch.WorkflowTask, 0, len(given.Tasks))
+	roles := plan.RolesOf(defined, s.deployment)
+	tasks := make([]dispatch.WorkflowTask, 0, len(req.Tasks))
 	var refusals []plan.Refusal
-	for _, authored := range given.Tasks {
-		task, err := s.authoredTask(authored, roles)
+	refused := 0
+	refuse := func(task, reason string) {
+		if refused++; refused <= plan.MostReasons {
+			refusals = append(refusals, plan.Refusal{Task: task, Reason: reason})
+		}
+	}
+	agents := make(map[string]dispatch.WorkflowTask)
+	for _, requested := range req.Tasks {
+		task, err := requestedTask(requested, roles, prompts)
 		if err != nil {
-			if len(refusals) < plan.MostReasons {
-				refusals = append(refusals, plan.Refusal{Task: authored.ID, Reason: err.Error()})
-			}
+			refuse(requested.ID, err.Error())
 			continue
 		}
+		if held, shared := agents[task.Agent]; task.Agent != "" && shared && held.Model != task.Model {
+			refuse(task.ID, fmt.Sprintf("tasks %s and %s name the agent %s on the models %s and %s, and one agent runs on one model",
+				held.ID, task.ID, task.Agent, modelName(held.Model), modelName(task.Model)))
+			continue
+		} else if task.Agent != "" && !shared {
+			agents[task.Agent] = task
+		}
 		tasks = append(tasks, task)
+	}
+	if left := refused - plan.MostReasons; left > 0 {
+		refusals = append(refusals, plan.Refusal{Reason: fmt.Sprintf(
+			"Legion leaves out %d more of the tasks it refuses: this answer names the first %d.", left, plan.MostReasons)})
 	}
 	return tasks, refusals
 }
 
-func (s *server) authoredTask(task plan.Task, roles map[string]plan.RoleDef) (dispatch.WorkflowTask, error) {
-	input := task.Authored
-	if input == nil || task.BlockID == "" {
-		return dispatch.WorkflowTask{}, errors.New("a runnable task needs one role and a stable document block identity")
+func modelName(model string) string {
+	return cmp.Or(model, "the default model")
+}
+
+func requestedTask(task PlanTaskRequest, roles map[string]plan.RoleDef, prompts map[string]string) (dispatch.WorkflowTask, error) {
+	if task.ID == "" || task.Role == "" {
+		return dispatch.WorkflowTask{}, errors.New("a runnable task needs an id and one role")
 	}
-	if task.MissingParent != "" || len(task.Unresolved) != 0 {
-		return dispatch.WorkflowTask{}, errors.New("a task names a prerequisite or parent outside its selected plan")
-	}
-	definition := roles[input.Role]
+	definition := roles[task.Role]
+	text, planned := prompts[task.Role]
 	typ := string(definition.Type)
-	if input.Role == "joiner" {
+	if plan.SourceOf(task.Role, planned) == plan.SourceNone {
+		typ = task.Type
+	}
+	if task.Role == "joiner" {
 		typ = "joining"
 	}
-	model := input.Model
-	if model == "" {
-		model = definition.Model
-	}
-	repository, number, err := authoredPullRequest(input.PullRequest)
+	repository, number, err := authoredPullRequest(task.PullRequest)
 	if err != nil {
 		return dispatch.WorkflowTask{}, err
 	}
-	needs := slices.Concat(task.Needs, task.OutsideIssue)
+	needs := task.Needs
 	if needs == nil {
 		needs = []string{}
 	}
+	var prompt *string
+	if planned {
+		prompt = &text
+	}
 	return dispatch.WorkflowTask{
-		ID: task.ID, BlockID: task.BlockID, Role: input.Role, Type: typ, Agent: input.Agent, Model: model,
-		Attests: input.Attests, Needs: needs, Workspace: input.Workspace, Merges: input.Merge,
-		Repository: repository, PullRequest: number, ChildIssue: strings.TrimPrefix(task.IssueRef, "dispatch://"),
+		ID: task.ID, Role: task.Role, Type: typ, Agent: task.Agent, Model: cmp.Or(task.Model, definition.Model),
+		Attests: task.Attests, Needs: needs, Workspace: task.Workspace, Merges: task.Merges,
+		Repository: repository, PullRequest: number, RolePrompt: prompt, ChildIssue: strings.TrimPrefix(task.Issue, "dispatch://"),
 	}, nil
 }
 

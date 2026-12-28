@@ -4,13 +4,12 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"strings"
+	"slices"
 	"sync"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
 func TestRegisterTaskPlanRelaysTheExactAuthoredCancellation(t *testing.T) {
@@ -72,20 +71,16 @@ func TestRegisterTaskPlanRelaysTheExactAuthoredCancellation(t *testing.T) {
 	}))
 	t.Cleanup(board.Close)
 	client := dispatch.New(board.URL, DaemonAPIVersion(), board.Client().Transport)
-	h, _, documents := newArchitectHarnessGating(t, nil, nil, nil, func(opts *Options) {
+	h, _, _ := newArchitectHarnessWith(t, nil, nil, func(opts *Options) {
 		opts.Dispatch = taskPlanRelayFixture{Client: opts.Dispatch, TaskPlanClient: client}
 	})
 	seedTree(t, h, issue)
-	documents.documents = map[string]string{planDoc: issue}
-	documents.approvals = map[string]dispatch.Approval{planDoc: {LatestVersion: 2}}
-	documents.plans = map[string]dispatch.DocumentVersion{}
-	documents.givePlan(planDoc, 2, dispatch.DocumentBlock{ID: "keep", BlockID: "54471dd0-900d-47c9-8d1b-ce4b9233a9cc",
-		Type: plan.TaskBlockType, Text: "Keep this work.", Attributes: map[string]string{"role": "implementer"}})
 	grant := newLiveClaim(t, h, issue, claim.RoleArchitect).grant(t)
 	put := func(task, why string) *httptest.ResponseRecorder {
 		t.Helper()
 		return h.request(http.MethodPost, "/legion/v1/plans/register", map[string]any{
 			"grantId": grant, "issue": issue, "artifactId": planDoc, "version": 2,
+			"tasks":         []PlanTaskRequest{{ID: "keep", Role: "implementer", Needs: []string{}}},
 			"cancellations": []cancellation{{Task: task, Reason: why}},
 		}, nil)
 	}
@@ -97,18 +92,18 @@ func TestRegisterTaskPlanRelaysTheExactAuthoredCancellation(t *testing.T) {
 		t.Fatalf("replay the exact cancellation: HTTP %d %s, want %s", replay.Code, replay.Body, first.Body)
 	}
 	for _, tc := range []struct{ task, reason, message string }{
-		{"unknown-task", reason, "cancellations name task unknown-task"},
-		{"drop", "Different reason", "already recorded a different cancellation write"},
+		{"unknown-task", reason, "cancellations name task unknown-task, which this plan version does not remove"},
+		{"drop", "Different reason", "this plan version already recorded a different cancellation write"},
 	} {
 		answer := put(tc.task, tc.reason)
-		if answer.Code != http.StatusConflict || !strings.Contains(answer.Body.String(), tc.message) {
-			t.Fatalf("refused cancellation returned %d %s, want %q", answer.Code, answer.Body, tc.message)
-		}
+		requireTaskPlanRefusal(t, answer, tc.message)
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if recorded == nil || *recorded != (cancellation{Task: "drop", Reason: reason}) || len(received) != 4 || received[0] != received[1] {
-		t.Fatalf("Dispatch received %+v and holds %+v, want the exact original and its replay", received, recorded)
+	want := []cancellation{{Task: "drop", Reason: reason}, {Task: "drop", Reason: reason},
+		{Task: "unknown-task", Reason: reason}, {Task: "drop", Reason: "Different reason"}}
+	if recorded == nil || *recorded != want[0] || !slices.Equal(received, want) {
+		t.Fatalf("Dispatch received %+v and holds %+v, want writes %+v and the original cancellation", received, recorded, want)
 	}
 }
 
@@ -116,6 +111,7 @@ func TestPlanRegistrationCancellationRequestGolden(t *testing.T) {
 	t.Parallel()
 	golden(t, "plan-register-cancellations-request.json", PlanRegisterRequest{
 		GrantID: "grant-208", Issue: "LEGION-208", ArtifactID: planDoc, Version: 2,
+		Tasks: []PlanTaskRequest{{ID: "keep", Role: "implementer", Needs: []string{}}},
 		Cancellations: []dispatch.PlanTaskCancellation{
 			{Task: "drop", Reason: "Retire the duplicate check. Keep its previous report."},
 		},

@@ -338,33 +338,6 @@ func valueStripCases() map[string]valueStripCase {
 				Detail: "a cache ran out of room", Source: undeclaredValue,
 			}}},
 		},
-		droppedStepStatus: {
-			state: populatedState, low: pauseContract, high: entryNumber(gateBasisContract),
-			carries: func(t *testing.T, body []byte) bool {
-				for _, statuses := range stepStatusesServed(t, body) {
-					if slices.ContainsFunc(statuses, onBasisStatus) {
-						return true
-					}
-				}
-				return false
-			},
-			stays: func(t *testing.T, whole, mixed []byte) {
-				served := stepStatusesServed(t, mixed)
-				for key, statuses := range stepStatusesServed(t, whole) {
-					var want []string
-					if !slices.ContainsFunc(statuses, onBasisStatus) {
-						want = statuses
-					}
-					if !reflect.DeepEqual(served[key], want) {
-						t.Errorf("the {%d, %d} pod is served %s's gated steps as %v, want %v: an issue a step of which stands on a basis is served none, and every other issue its own",
-							pauseContract, entryNumber(gateBasisContract), key, served[key], want)
-					}
-				}
-			},
-			undeclaredIssue: Issue{Key: "LEGION-214", GatedSteps: []GatedStepView{
-				{Step: record.DesignStepSpec, Status: GatedStepStatus(undeclaredValue)},
-			}},
-		},
 		droppedPhase: {
 			state: stateCarryingEveryDeclaredValue, low: pauseContract, high: entryNumber(gateBasisContract),
 			carries: func(t *testing.T, body []byte) bool {
@@ -624,31 +597,6 @@ func giveUpReasonsServed(t *testing.T, body []byte) map[string]string {
 	return reasons
 }
 
-func onBasisStatus(status string) bool {
-	return status == string(GatedStepOpenOnBasis) || status == string(GatedStepPendingOnBasis)
-}
-
-func stepStatusesServed(t *testing.T, body []byte) map[string][]string {
-	t.Helper()
-	var state struct {
-		Issues map[string]struct {
-			GatedSteps []struct {
-				Status string `json:"status"`
-			} `json:"gatedSteps"`
-		} `json:"issues"`
-	}
-	if err := json.Unmarshal(body, &state); err != nil {
-		t.Fatalf("decode the state %s: %v", body, err)
-	}
-	served := map[string][]string{}
-	for key, issue := range state.Issues {
-		for _, step := range issue.GatedSteps {
-			served[key] = append(served[key], step.Status)
-		}
-	}
-	return served
-}
-
 func phaseWordsServed(t *testing.T, body []byte) map[string]string {
 	t.Helper()
 	type task struct {
@@ -849,7 +797,7 @@ func mixedPodClaims(low, high int) []supervise.Claim {
 
 var keysAddedAfterTheFloor = []string{
 	`"updateRound"`, `"updateHead"`, `"memoryGroup"`, `"memoryDrawMode"`, `"memoryDrawnAt"`,
-	`"trees"`, `"tree"`, `"wakesWaiting"`, `"gatedSteps"`, `"step"`, `"` + WaitingLineField + `"`,
+	`"trees"`, `"tree"`, `"wakesWaiting"`, `"step"`, `"` + WaitingLineField + `"`,
 	`"backwardMoves"`, `"claimsToRefresh"`,
 }
 
@@ -1107,21 +1055,38 @@ func TestShapeAnswerShapesEveryAnswer(t *testing.T) {
 			case AnswerPlanRegister:
 				needs, added := []string{}, []string{"a"}
 				taken := PlanRegisterResponse{Plan: RegisteredPlan{Version: 2, Added: &added, Tasks: []RegisteredTask{
-					{ID: "a", Steps: []string{"implementer"}, Needs: &needs, Running: []RunningStep{{Kind: "step", Place: 1, Role: "implementer"}}}}}}
-				below, _ := shapeAnswer(AnswerPlanRegister, taken, entryNumber(runningStepContract)-1, entryNumber(runningStepContract)-1)
-				if shaped, isTaken := below.(PlanRegisterResponse); !isTaken || shaped.Plan.Tasks[0].Running != nil || shaped.Plan.Tasks[0].Needs != nil || shaped.Plan.Added != nil {
-					t.Errorf("register_plan's answer served below the running-step entry = %+v, want its task without `running` or `needs`, and no `added`", below)
+					{ID: "a", Role: "implementer", Agent: "builder", Model: "model-a", Needs: &needs, running: true}}}}
+				for _, row := range []struct {
+					contract int
+					want     string
+				}{
+					{entryNumber(taskFormPlansNoDesignGateContract), `{"id":"a","role":"implementer","agent":"builder","model":"model-a","needs":[]}`},
+					{entryNumber(taskFormPlansNoDesignGateContract) - 1, `{"id":"a","role":"implementer","agent":"builder","model":"model-a","needs":[],"steps":["implementer"],"running":[{"kind":"step","place":1,"role":"implementer"}]}`},
+					{entryNumber(taskPlanRegistrationContract), `{"id":"a","role":"implementer","agent":"builder","model":"model-a","needs":[],"steps":["implementer"],"running":[{"kind":"step","place":1,"role":"implementer"}]}`},
+					{entryNumber(taskPlanRegistrationContract) - 1, `{"id":"a","needs":[],"steps":["implementer"],"running":[{"kind":"step","place":1,"role":"implementer"}]}`},
+					{entryNumber(runningStepContract), `{"id":"a","steps":["implementer"],"running":[{"kind":"step","place":1,"role":"implementer"}]}`},
+					{entryNumber(runningStepContract) - 1, `{"id":"a","steps":["implementer"]}`},
+				} {
+					shaped, _ := shapeAnswer(AnswerPlanRegister, taken, row.contract, row.contract)
+					body, isTaken := shaped.(PlanRegisterResponse)
+					if !isTaken || len(body.Plan.Tasks) != 1 {
+						t.Errorf("register_plan's answer served at contract %d = %+v, want one task", row.contract, shaped)
+						continue
+					}
+					if encoded, err := json.Marshal(body.Plan.Tasks[0]); err != nil || string(encoded) != row.want {
+						t.Errorf("register_plan's task served at contract %d = %s (%v), want %s", row.contract, encoded, err, row.want)
+					}
 				}
-				if taken.Plan.Tasks[0].Running == nil || taken.Plan.Tasks[0].Needs == nil || taken.Plan.Added == nil {
+				below, _ := shapeAnswer(AnswerPlanRegister, taken, entryNumber(severalTasksContract)-1, entryNumber(severalTasksContract)-1)
+				if shaped, isTaken := below.(PlanRegisterResponse); !isTaken || shaped.Plan.Tasks[0].Needs != nil || shaped.Plan.Added != nil {
+					t.Errorf("register_plan's answer served below the several-tasks entry = %+v, want its task without `needs`, and no `added`", below)
+				}
+				if taken.Plan.Tasks[0].Needs == nil || taken.Plan.Added == nil {
 					t.Error("the shaping wrote the task of the body the route built: the tasks are copied before one is written")
 				}
-				at, _ := shapeAnswer(AnswerPlanRegister, taken, entryNumber(runningStepContract), entryNumber(runningStepContract))
-				if shaped, isTaken := at.(PlanRegisterResponse); !isTaken || shaped.Plan.Tasks[0].Running == nil || shaped.Plan.Tasks[0].Needs != nil || shaped.Plan.Added != nil {
-					t.Errorf("register_plan's answer served at the running-step entry = %+v, want its task with `running` and without `needs`, and no `added`", at)
-				}
 				several, _ := shapeAnswer(AnswerPlanRegister, taken, entryNumber(severalTasksContract), entryNumber(severalTasksContract))
-				if !reflect.DeepEqual(several, any(taken)) {
-					t.Errorf("register_plan's answer served at the several-tasks entry = %+v, want the body the route built, `needs` and `added` with it", several)
+				if shaped, isTaken := several.(PlanRegisterResponse); !isTaken || shaped.Plan.Tasks[0].Needs == nil || shaped.Plan.Added == nil {
+					t.Errorf("register_plan's answer served at the several-tasks entry = %+v, want `needs` and `added` with it", several)
 				}
 			case AnswerRegister:
 				registration := claim.RegisterResponse{ClaimToken: "legion-legion-legion-208-architect", PromptAgents: []string{"oracle"}, Replaces: "ses_before"}

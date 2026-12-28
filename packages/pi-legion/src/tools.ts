@@ -1,10 +1,24 @@
-import { DESIGN_GATE_STEPS, isLegionRole, LEGION_ROLES, tokenAgent } from "@legion/contracts";
+import path from "node:path";
+import {
+  type ArtifactBlock,
+  DESIGN_GATE_STEPS,
+  isLegionRole,
+  LEGION_ROLES,
+  tokenAgent,
+} from "@legion/contracts";
+import {
+  ISSUE_KEY_PATTERN,
+  parseBlockFragment,
+  parseCanonicalBlockReference,
+} from "@legion/contracts/dispatch-block-ref";
 import {
   COMMIT_ID_PATTERN,
   COMMIT_ID_RULE_WORDS,
+  STEP_TASK_PATTERN,
 } from "@legion/contracts/dispatch-tools-constants";
 import {
   LEGION_PHASES,
+  LEGION_PLAN_WORKSPACES,
   type LegionClaimRequest,
   LegionGateRegisterRequest,
   type LegionGrant,
@@ -23,7 +37,7 @@ import {
   resolveIssueDocument,
   resolveIssueDocumentId,
 } from "@legion/envoy-client/dispatch-commands/document-targets";
-import type { DispatchClient } from "@legion/envoy-client/dispatch-http";
+import type { ArtifactVersionBlocks, DispatchClient } from "@legion/envoy-client/dispatch-http";
 import { parseDispatchRef } from "@legion/envoy-client/dispatch-owner";
 import { messageFor } from "@legion/envoy-client/errors";
 import {
@@ -754,6 +768,197 @@ async function documentIdOf(
   );
 }
 
+type PlanRegistration = z.input<typeof LegionPlanRegisterRequest>;
+type PlanTask = PlanRegistration["tasks"][number];
+type PlanRole = NonNullable<PlanRegistration["roles"]>[number];
+type PlanWorkspace = (typeof LEGION_PLAN_WORKSPACES)[number];
+type PlanField = "needs" | "attests";
+
+interface PlanTaskIds {
+  readonly tasks: ReadonlySet<string>;
+  readonly details: ReadonlySet<string>;
+}
+
+interface AuthoredTask {
+  readonly id: string;
+  readonly role: string;
+  readonly attributes: ReadonlyMap<string, string>;
+}
+
+interface TaskFormPlan {
+  readonly tasks: PlanTask[];
+  readonly roles: PlanRole[];
+}
+
+const isPlanWorkspace = (value: string): value is PlanWorkspace =>
+  (LEGION_PLAN_WORKSPACES as readonly string[]).includes(value);
+
+function blockAttribute(attributes: ReadonlyMap<string, string>, name: string): string | undefined {
+  const value = attributes.get(name);
+  return value === "" ? undefined : value;
+}
+
+const names = (attributes: ReadonlyMap<string, string>, name: string): boolean =>
+  (attributes.get(name) ?? "").trim() !== "";
+
+function blockText(markdown: Uint8Array, block: ArtifactBlock): string {
+  const rendered = markdown.subarray(block.from, block.to);
+  const start = rendered.indexOf(0x0a);
+  const end = rendered.lastIndexOf(0x0a);
+  return start >= end ? "" : new TextDecoder().decode(rendered.subarray(start + 1, end));
+}
+
+function namedTaskId(task: string, field: PlanField, word: string, issue: string): string {
+  if (!word.startsWith("dispatch://")) return word;
+  const key = word.slice("dispatch://".length).split(/[/#]/, 1)[0] ?? "";
+  if (ISSUE_KEY_PATTERN.test(key) && key !== issue) {
+    throw new Error(`task ${task} ${field} a task of another issue: ${word}`);
+  }
+  const at = word.lastIndexOf("#b-");
+  return at === -1 ? word : (parseBlockFragment(word.slice(at + "#b-".length))?.block ?? word);
+}
+
+function namedTaskIds(
+  task: string,
+  field: PlanField,
+  words: string,
+  issue: string,
+  plan: PlanTaskIds
+): string[] {
+  const ids: string[] = [];
+  for (const word of words.split(/\s+/).filter((part) => part !== "")) {
+    const [target = "", ...path] = word.startsWith("dispatch://")
+      ? word.slice("dispatch://".length).split("/")
+      : [];
+    const issueOrDefaultTask =
+      ISSUE_KEY_PATTERN.test(target) &&
+      (path.length === 0 ||
+        (path.length === 3 &&
+          path[0] === "tasks" &&
+          path[1] === "default" &&
+          STEP_TASK_PATTERN.test(path[2] ?? "")));
+    const remoteIssue = parseCanonicalBlockReference(word)?.issue;
+    const qualifiedNeed =
+      field === "needs" &&
+      (issueOrDefaultTask || (remoteIssue !== undefined && remoteIssue !== issue));
+    const id = qualifiedNeed ? word : namedTaskId(task, field, word, issue);
+    if (plan.details.has(id)) continue;
+    if (!qualifiedNeed && !plan.tasks.has(id)) {
+      throw new Error(`task ${task} ${field} "${word}", which names no task of this plan`);
+    }
+    if (!ids.includes(id)) ids.push(id);
+  }
+  return ids;
+}
+
+function frontMatter(file: string): string | undefined {
+  const lines = file.split(/\r?\n/);
+  if (lines[0] !== "---") return undefined;
+  const end = lines.indexOf("---", 1);
+  return end === -1 ? undefined : lines.slice(1, end).join("\n");
+}
+
+async function roleFileType(cwd: string, role: string): Promise<string | undefined> {
+  const file = Bun.file(path.join(cwd, ".legion", "roles", `${role}.md`));
+  if (!(await file.exists())) return undefined;
+  const front = frontMatter(await file.text());
+  if (front === undefined) return undefined;
+  let fields: unknown;
+  try {
+    fields = Bun.YAML.parse(front);
+  } catch {
+    return undefined;
+  }
+  const type =
+    typeof fields === "object" && fields !== null ? Reflect.get(fields, "type") : undefined;
+  return typeof type === "string" && type !== "" ? type : undefined;
+}
+
+async function taskForm(
+  version: ArtifactVersionBlocks,
+  issue: string,
+  cwd: string
+): Promise<TaskFormPlan> {
+  if (!Array.isArray(version.blocks)) throw new Error("Dispatch answered it without its blocks");
+  const markdown = new TextEncoder().encode(version.markdown);
+  const roles: PlanRole[] = [];
+  const authored: AuthoredTask[] = [];
+  const details = new Set<string>();
+  const blockIds = new Set(version.blocks.map(({ id }) => id));
+  for (const block of version.blocks) {
+    const attributes = new Map(
+      (block.attributes ?? []).map(({ name, value }) => [name, String(value)] as const)
+    );
+    if (block.type === "plan_role") {
+      const model = blockAttribute(attributes, "model");
+      roles.push({
+        name: block.id,
+        type: attributes.get("type") ?? "",
+        ...(model === undefined ? {} : { model }),
+        prompt: blockText(markdown, block),
+      });
+      continue;
+    }
+    if (block.type !== "plan_task") continue;
+    const role = blockAttribute(attributes, "role");
+    if (role === undefined) {
+      const parent = attributes.get("parent")?.trim();
+      if (!parent) throw new Error(`task ${block.id} needs one role`);
+      const reference = parseCanonicalBlockReference(parent);
+      const local = reference === undefined ? parent : reference.issue === issue ? reference.block : "";
+      if (!blockIds.has(local)) {
+        throw new Error(`task ${block.id} names parent "${parent}", which names no block of this plan`);
+      }
+      details.add(block.id);
+    } else if (names(attributes, "steps") || names(attributes, "owner")) {
+      throw new Error(`task ${block.id} needs one role without steps or an owner attribute`);
+    } else {
+      authored.push({ id: block.id, role, attributes });
+    }
+  }
+  if (authored.length === 0) {
+    throw new Error("no plan_task block of it names a role, so it gives Legion no task");
+  }
+  const plan: PlanTaskIds = { tasks: new Set(authored.map(({ id }) => id)), details };
+  const roleTypes = new Map(roles.map(({ name, type }) => [name, type] as const));
+  const tasks: PlanTask[] = [];
+  for (const { id, role, attributes } of authored) {
+    const merges = attributes.get("merges");
+    if (merges !== undefined && merges !== "true" && merges !== "false") {
+      throw new Error(`task ${id} needs merges to be true or false`);
+    }
+    const workspace = attributes.get("workspace");
+    if (workspace !== undefined && !isPlanWorkspace(workspace)) {
+      throw new Error(
+        `task ${id}'s workspace is "${workspace}", and a task's workspace is ${LEGION_PLAN_WORKSPACES.join(", ")}`
+      );
+    }
+    if (!roleTypes.has(role)) roleTypes.set(role, (await roleFileType(cwd, role)) ?? "");
+    const type = roleTypes.get(role) || undefined;
+    const agent = blockAttribute(attributes, "agent");
+    const model = blockAttribute(attributes, "model");
+    const attests = attributes.get("attests");
+    const pullRequest = blockAttribute(attributes, "pull_request");
+    const childIssue = blockAttribute(attributes, "issue");
+    tasks.push({
+      id,
+      role,
+      ...(type === undefined ? {} : { type }),
+      ...(agent === undefined ? {} : { agent }),
+      ...(model === undefined ? {} : { model }),
+      needs: namedTaskIds(id, "needs", attributes.get("needs") ?? "", issue, plan),
+      ...(attests === undefined
+        ? {}
+        : { attests: namedTaskIds(id, "attests", attests, issue, plan) }),
+      ...(workspace === undefined ? {} : { workspace }),
+      ...(merges === undefined ? {} : { merges: merges === "true" }),
+      ...(pullRequest === undefined ? {} : { pullRequest }),
+      ...(childIssue === undefined ? {} : { issue: childIssue }),
+    });
+  }
+  return { tasks, roles };
+}
+
 const OPEN_BLOCKS_UNDER_A_BASIS = {
   call: "legion register_gate",
   // kept for one release: stored-ask-state
@@ -830,50 +1035,41 @@ export function createLegionTool(deps: {
         "Otherwise the step opens on the ancestor's current personal approval or waits for its open request to a person. " +
         "Read the recorded gate after registration to see which approval applies.\n" +
         "- `register_plan (issue, artifactId, version)`: Register a Markdown plan at a positive version number. " +
-        "You must own the issue or hold its `@plan` attempt. Give the artifact ID, slug or filename.\n" +
-        "  - Register a root's plan before its gate opens. Register a child's plan before you set it to `todo` in Dispatch. " +
-        "For an unrecorded child using ordered steps, Dispatch must show `triage`, `backlog`, `icebox` or `todo`.\n" +
-        "  - In a task-form plan, give each executable `plan_task` one `role`. Do not give it `steps` or `owner`. " +
-        "Use `needs` for task dependencies and `attests` for the inputs a task judges. " +
-        "Use the plan's document slug in references, such as `dispatch://<KEY>/artifact/plan-md#b-<id>`.\n" +
-        "  - In a task-form plan, record removed work's disposition. Use `{task, reason}` in `cancellations` for a cancellation. " +
+        "You must own the issue or hold its `@plan` attempt. Give the artifact ID, slug or filename. " +
+        "The tool reads that version's blocks from Dispatch, so it needs this pane's Dispatch, and sends Legion the plan's tasks and roles.\n" +
+        "  - Register a root's plan before its gate opens. Register a child's plan before you set it to `todo` in Dispatch.\n" +
+        "  - Each `plan_task` block with a `role` is a task whose id is the block's id. The task takes the block's `role`, `agent`, " +
+        "`model`, `needs`, `attests`, `workspace` (`issue`, `worktree` or `pod`), `merges` (`true` or `false`), `pull_request` and `issue`, " +
+        "the issue the task's own work is recorded on, as `dispatch://<KEY>`. Do not give it `steps` or `owner`. " +
+        "A `plan_task` block with no role and a `parent` adds no task.\n" +
+        "  - Leave `agent` unset for a fresh agent, or name the reusable agent. Do not assign an implementation agent to pass its own work.\n" +
+        "  - Each word of `needs` names a task of the plan, a qualified task of another issue, or an issue as `dispatch://<KEY>`. " +
+        "Each word of `attests` names a task of this plan. Name a local task by its block reference, such as " +
+        "`dispatch://<KEY>/artifact/plan-md#b-<id>`, or by its id. A word that names a local `plan_task` block with no role is dropped.\n" +
+        "  - Record removed work's disposition. Use `{task, reason}` in `cancellations` for a cancellation. " +
         "Use `{task, binding}` in `transfers` to continue work under a new binding. " +
         "Use `{task, repository, tag, commit}` in `archives` so Dispatch can verify the remote tag contains the retained commit.\n" +
         "  - Define a `plan_role` with its name as the block ID, its `type`, its `model` and its prompt as the block text. " +
-        "Use a Dispatch block schema version at or above `plan_role`'s `creatable_since` in the manifest.\n" +
-        "  - For a plan with ordered steps, use `.legion/roles/<role>.md` for a custom role the plan does not define. " +
-        "Legion reads these files at one commit of the default branch and stores their definitions with this plan version. " +
-        "Only files for built-in roles can set `mode: overlay` or `mode: replace`. They change the built-in role's text, not its definition.\n" +
-        "  - For a plan that uses ordered `steps` instead of `role`, list built-in and custom roles in execution order. " +
-        "Use each role once per task. Omit `steps` to use the project's `default_steps`, which can name only built-in roles. " +
-        "Each `tester`, `reviewer` or `acceptance:owner` step follows the built-in `implementer`, which opens its pull request. " +
-        "If a task has no implementation step but needs a pull request, add `implementer` before the first step that needs it and assign only preparation. " +
-        "Each task that merges separately and each task that joins several inputs includes the built-in `implementer`. " +
-        "A task with no needs or with any implementation step also includes an `implementer`. Other implementation roles come before it. " +
-        "A non-merging task with one input may omit the implementer if its steps need no pull request.\n" +
-        "  - Add an optional identity key after the role, as in `planner:k implementer:k tester reviewer`. " +
-        "Use lowercase letters, digits and hyphens, starting with a letter. Use at most 32 bytes. Use `owner` for acceptance. " +
-        "Reuse a key to keep an agent identity, not to share a session across roles. Assign independent checks to a different agent from the implementer.\n" +
-        "    A retained key keeps its agent name when the role matches and no other agent reserves it. " +
-        "Legion uses the step's own role claim otherwise and assigns numbered names when necessary, such as `implementer-2`. " +
-        "Steps without keys have separate agents.\n" +
-        "  - List dependencies in `needs` using the plan's document slug: `dispatch://<KEY>/artifact/<slug>#b-<id>`. " +
-        "For example, use `plan-md` for `plan.md`. For a primary document you can use `dispatch://<KEY>/spec#b-<id>`.\n" +
-        "  - In a plan with ordered steps, a task waits for a needed task's separate merge unless its own step attests that input before the merge. " +
-        "Its implementer joins needed work that does not merge separately. Passing an input's own steps does not authorize a merge. " +
+        "Use a Dispatch block schema version at or above `plan_role`'s `creatable_since` in the manifest. " +
+        "For a task whose role no `plan_role` block defines, the tool sends the `type` that the front matter of " +
+        "`.legion/roles/<role>.md` in your working copy names, where that file names one.\n" +
+        "  - The tool sends Legion nothing for a version with no task, a roleless `plan_task` block without a parent in the plan, " +
+        "a task that names `steps` or `owner` beside its role, a local word that names no task, or an invalid `merges` or `workspace`. " +
+        "It refuses, with Dispatch's answer, a version Dispatch does not have or serves as a stored file's bytes rather than Markdown: " +
+        "give a version of the plan written as Markdown.\n" +
+        "  - A task waits for a needed task's separate merge, unless the needed task implements and the task attests it before the merge. " +
         "Independent tasks can run together. Set `merges` to `true` for a separate merge or `false` to opt out. " +
         "Without `merges`, a top-level task with work to merge merges separately if no other task needs it. Each merging task has its own retro.\n" +
-        "  - A later version can change a running task's text or separate-merge choice without restarting its current step. " +
-        "For a plan with ordered steps, stop the task before changing its steps, dependencies or roles. " +
-        "Use `running` to find the current step and role before messaging its worker. " +
-        "The `register_plan` result lists tasks, their dependencies and the added tasks. " +
-        "Read `role` on a task-form task. For a plan with ordered steps, `steps: []` can mean the task uses defaults.\n" +
-        "  - Correct every cause of `PLAN_REFUSED`. The result can give examples and a count of further causes. " +
-        "For a plan with ordered steps, keep tasks with implementation work, including unmerged work from earlier runs. " +
+        "  - A later version can change a running task's text or separate-merge choice without restarting it. " +
+        "Stop the task with `stop_task` before changing its role. The agent of a running task reads no new start, " +
+        "so send it a message for a decision that is for it now. " +
+        "The `register_plan` result lists each task with its role, agent, model and needs, and the tasks the version added.\n" +
+        "  - Correct every cause of `PLAN_REFUSED`, including a task whose fields differ from its block in Dispatch's copy of that version, " +
+        "named with the field and both values. The result can give examples and a count of further causes. " +
+        "Keep tasks with implementation work, including unmerged work from earlier runs, or record their disposition. " +
         "A branch, pull request or step run can count as work even if there is no open pull request. " +
         "Legion refuses changes to finished tasks and plans for work that started before it tracked plans.\n" +
         "  - Use the same document and a newer version to change the plan. " +
-        "For a plan with ordered steps, registering the version in force again adds you to the list of agents who registered it. " +
         "On `PLAN_STALE_GENERATION`, read the new run before registering the plan again. " +
         "Legion refuses registrations for a closed tree whose record is still present. " +
         "If the issue's experiment group uses default steps, change only the text of the running `default` task. Repeating `PLAN_NOT_TAKEN` changes nothing.\n" +
@@ -1279,7 +1475,29 @@ export function createLegionTool(deps: {
             );
             const transfers = LegionPlanRegisterRequest.shape.transfers.parse(parameters.transfers);
             const archives = LegionPlanRegisterRequest.shape.archives.parse(parameters.archives);
-            const artifactId = await documentIdOf("register_plan", dispatch, issue, reference);
+            const board = await dispatch();
+            if (board === undefined) {
+              throw new Error(
+                `register_plan cannot give Legion the plan of ${issue}: this pane has no Dispatch configured, where the tool reads the plan's blocks`
+              );
+            }
+            const artifactId = await documentIdOf("register_plan", async () => board, issue, reference);
+            let read: ArtifactVersionBlocks;
+            try {
+              read = await board.docVersionBlocks(artifactId, version);
+            } catch (error) {
+              throw new Error(
+                `register_plan could not read version ${version} of document "${reference}" on ${issue} in Dispatch: ${messageFor(error)}`
+              );
+            }
+            let plan: TaskFormPlan;
+            try {
+              plan = await taskForm(read, issue, context.cwd);
+            } catch (error) {
+              throw new Error(
+                `register_plan refused version ${version} of document "${reference}" on ${issue} and sent Legion nothing: ${messageFor(error)}`
+              );
+            }
             const taken = await retryWhileDaemonRestarts(
               "register_plan",
               async () =>
@@ -1288,6 +1506,8 @@ export function createLegionTool(deps: {
                   issue,
                   artifactId,
                   version,
+                  tasks: plan.tasks,
+                  ...(plan.roles.length === 0 ? {} : { roles: plan.roles }),
                   ...(cancellations === undefined ? {} : { cancellations }),
                   ...(transfers === undefined ? {} : { transfers }),
                   ...(archives === undefined ? {} : { archives }),

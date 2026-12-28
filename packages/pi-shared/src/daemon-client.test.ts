@@ -737,6 +737,7 @@ test("posts every Stage 3 workflow request through its matching route", async ()
         issue: "LEGION-209",
         artifactId: "8f14e45f-ceea-467f-a0e6-1d8b2f8c9d11",
         version: 4,
+        tasks: [{ id: "a", role: "implementer", needs: [] }],
       },
       "plan-register.json",
     ],
@@ -767,19 +768,14 @@ test("posts every Stage 3 workflow request through its matching route", async ()
   }
 });
 
-test("register_plan's answer keeps each task's needs and the tasks its version added", async () => {
+test("register_plan's answer keeps each task's role, agent, model and needs, and the tasks its version added", async () => {
   const taken = {
     plan: {
       version: 2,
       added: ["b"],
       tasks: [
-        { id: "a", steps: ["implementer", "reviewer"], needs: [] },
-        {
-          id: "b",
-          steps: ["implementer", "reviewer"],
-          needs: ["a"],
-          running: [{ kind: "step", place: 1, role: "implementer" }],
-        },
+        { id: "a", role: "implementer", needs: [] },
+        { id: "b", role: "reviewer", agent: "reviewer-2", model: "model-b", needs: ["a"] },
       ],
     },
   };
@@ -794,6 +790,10 @@ test("register_plan's answer keeps each task's needs and the tasks its version a
       issue: "LEGION-209",
       artifactId: "8f14e45f-ceea-467f-a0e6-1d8b2f8c9d11",
       version: 2,
+      tasks: [
+        { id: "a", role: "implementer", needs: [] },
+        { id: "b", role: "reviewer", agent: "reviewer-2", model: "model-b", needs: ["a"] },
+      ],
     })
   ).resolves.toEqual(taken);
 });
@@ -914,6 +914,7 @@ test("a refused plan surfaces its code and every reason in its sentence", async 
       issue: "LEGION-209",
       artifactId: "8f14e45f-ceea-467f-a0e6-1d8b2f8c9d11",
       version: 5,
+      tasks: [{ id: "a", role: "implementer", needs: [] }],
     })
     .catch((caught: unknown) => caught);
   expect(refused).toMatchObject({ status: 409, code: "PLAN_REFUSED", detail: error });
