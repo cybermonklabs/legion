@@ -1780,6 +1780,61 @@ func TestALostAnswerAtTheCeilingStaysCountedInTheNextPass(t *testing.T) {
 	}
 }
 
+// A repair that starts after a second conflicting answer stops at the first one's count while the
+// first one's reset has not passed. acme has 3 objects owed and its REST window is at 8,900 with a
+// reset 20 minutes off. Answers of 9,000 with a reset 40 minutes off and of 9,001 with a reset 5
+// minutes off each conflict with the window. 6 minutes later, past the 9,001's reset, an answer of
+// 8,900 names the window again, and a pass runs: it reads nothing, since the 9,000 answer is live
+// until its reset. The control row: the same pass with the 8,900 window alone reads all 3 objects,
+// so a pass that stops whatever it reads does not pass the first row. The control of the first
+// row: a Counter that keeps one conflict, the last, lets the pass read all 3 into 8,903.
+func TestARepairStartedAfterASecondConflictStopsAtTheFirstConflictsCount(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name      string
+		conflicts bool
+		reads     int
+		says      string
+		want      string
+	}{
+		{"a_9000_answer_live_until_40m", true, 0, "with a 9,000 answer live until +40m", "none"},
+		{"control_the_8900_window_alone", false, 3, "with the 8,900 window alone live", "all 3"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			now := time.Now()
+			acme := &budgetAccount{name: "acme", id: 101, objects: 3, used: 8900, reset: now.Add(20 * time.Minute).Truncate(time.Second)}
+			holds := &budgetHolds{}
+			rig := newBudgetRig(t, budgetSetup{limits: holds}, acme)
+			rig.seen(acme)
+			rig.step.ReadPace = time.Millisecond
+			if row.conflicts {
+				for _, conflict := range []githubrate.Bucket{
+					{Used: 9000, Limit: gitHubLimit, Reset: now.Add(40 * time.Minute).Truncate(time.Second)},
+					{Used: 9001, Limit: gitHubLimit, Reset: now.Add(5 * time.Minute).Truncate(time.Second)},
+				} {
+					_, _ = rig.client.RateBucket(acme.id, githubrate.Core, conflict)
+				}
+			}
+			holds.mu.Lock()
+			holds.ahead = 6 * time.Minute
+			holds.mu.Unlock()
+			if _, err := rig.client.RateBucket(acme.id, githubrate.Core, githubrate.Bucket{Used: 8900, Limit: gitHubLimit, Reset: acme.reset}); err != nil {
+				t.Fatalf("the 8,900 answer 6 minutes later: %v", err)
+			}
+			rig.step.Run(t.Context(), time.Now().Add(reconcileInterval))
+			read := 0
+			for _, n := range rig.github.reads() {
+				read += n
+			}
+			if owed := rig.owed(acme.name, 0); read != row.reads || owed != acme.objects-row.reads {
+				t.Errorf("%s the pass read %d objects, want %s (%d of %d receipts left owed)", row.says, read, row.want, owed,
+					acme.objects)
+			}
+		})
+	}
+}
+
 // Ranges whose cursors a pass cannot move do not take its turns from a range it can: a pass scans
 // at most 8 ranges that move. acme's receipts fill the 8 oldest ranges, 2 to a range, and widgets'
 // 2 receipts are in a ninth, newer range. In each case one pass reads both of widgets' objects and

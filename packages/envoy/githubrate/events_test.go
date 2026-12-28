@@ -146,6 +146,39 @@ func TestAConflictingAnswerNeverLowersTheCountAWindowNames(t *testing.T) {
 	}
 }
 
+// A conflicting answer holds the count it names until its own reset, whatever conflicting answer
+// comes after it. Installation 7's REST window is at 8,900 with a reset 20 minutes off. A minute
+// later an answer of 9,000 whose reset is 40 minutes off, and then one of 9,001 whose reset is 5
+// minutes off, each conflict with the window. At 6 minutes, past the 9,001's reset, an answer of
+// 8,900 names the window again: the window names 9,000, since the 9,000 answer's reset has not
+// passed. The control: a Counter that keeps one conflict, the last, names 8,900.
+func TestAConflictWhoseResetHasNotPassedStillHoldsTheCount(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 28, 10, 0, 0, 0, time.UTC)
+	at := now
+	counter := NewCounterWithClock(func() time.Time { return at })
+	if _, err := counter.Observe("7", Core, Bucket{Used: 8900, Limit: 15000, Reset: now.Add(20 * time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+	at = now.Add(time.Minute)
+	for _, conflict := range []Bucket{
+		{Used: 9000, Limit: 15000, Reset: now.Add(40 * time.Minute)},
+		{Used: 9001, Limit: 15000, Reset: now.Add(5 * time.Minute)},
+	} {
+		if _, err := counter.Observe("7", Core, conflict); err == nil {
+			t.Fatalf("an answer of %d whose reset is %v off was taken, want a conflict", conflict.Used, conflict.Reset.Sub(now))
+		}
+	}
+	at = now.Add(6 * time.Minute)
+	if _, err := counter.Observe("7", Core, Bucket{Used: 8900, Limit: 15000, Reset: now.Add(20 * time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+	if got := counter.Windows("7"); len(got) != 1 || got[0].Used != 9000 {
+		t.Errorf("at T+6m, after the 9,001 conflict's reset, the windows are %+v, want 9,000 used: the 9,000 answer's"+
+			" reset T+40m has not passed", got)
+	}
+}
+
 func TestASecondaryLimitIsAHoldWithItsCause(t *testing.T) {
 	now := time.Date(2026, 12, 19, 3, 41, 30, 0, time.UTC)
 	limited := refusingServer(t, http.StatusForbidden, http.Header{"Retry-After": {"330"}, "X-Ratelimit-Remaining": {"100"}},
