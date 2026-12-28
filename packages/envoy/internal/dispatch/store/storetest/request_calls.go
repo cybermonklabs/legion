@@ -576,6 +576,10 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 		Rows:  []string{catalogueEvents},
 		Calls: ownerCalls(`select * from public.dispatch_person_words_event_keys('cat-topic', '2000-01-01 00:00:00+00', '2002-01-01 00:00:00+00')`),
 	},
+	"dispatch_person_words_form_event_keys": {
+		Rows:  []string{catalogueEvents},
+		Calls: ownerCalls(`select * from public.dispatch_person_words_form_event_keys(array['cat-topic'], '2000-01-01 00:00:00+00', '2002-01-01 00:00:00+00')`),
+	},
 	"dispatch_privacy_active": {
 		Rows: []string{catalogueProject},
 		Calls: []OwnerFunctionCall{

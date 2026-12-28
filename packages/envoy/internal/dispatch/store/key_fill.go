@@ -143,7 +143,10 @@ const sessionTitleWritersOfEvents = `
 const keyFillMarkSeen = `select not exists (
 	select from pg_snapshot_xip(pg_current_snapshot()) earlier(id)
 	where earlier.id < $1::text::xid8 and not exists (
-		select from pg_stat_activity backend where backend.backend_xid = earlier.id::xid and backend.datname <> current_database()))`
+		select from (
+			select backend_xid, datname from pg_stat_activity
+			union all select transaction, database from pg_prepared_xacts
+		) held(id, database) where held.id = earlier.id::xid and held.database <> current_database()))`
 
 // FillKeys gives the rows stored before their table had key columns what they belong to.
 // It commits batches of blocks, or parts of a block that does not fit, and records each batch's

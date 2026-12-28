@@ -10,8 +10,8 @@ import (
 )
 
 func conversationSight(ctx context.Context, q queryer, session string) (*bool, error) {
-	viewer, held := viewerFrom(ctx)
-	if !held || viewerSeesEveryRow(viewer) {
+	viewer := viewerFrom(ctx)
+	if viewerSeesEveryRow(viewer) {
 		return nil, nil
 	}
 	if viewer.Session == session {

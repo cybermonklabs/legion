@@ -6,9 +6,11 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -59,7 +61,7 @@ const levelTwoWorkGrowth = 6
 
 func TestALevelTwoSizedDocumentIsJudgedInWorkInProportionToItsStatements(t *testing.T) {
 	t.Parallel()
-	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
+	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
 	served := tree.deps.SpecForm
 	const scale = 4
 	sizes := []int{301, scale * 301}
@@ -85,7 +87,7 @@ func TestALevelTwoSizedDocumentIsJudgedInWorkInProportionToItsStatements(t *test
 			judge := func(count int) {
 				documents := []model.AskApprovalDocument{{ArtifactID: issues[count].PrimaryArtifactID, Name: "spec.md", Version: 1}}
 				counter := &countingQueryer{q: tree.database.Pool}
-				result, err := served.specFormOf(context.Background(), counter, documents, specform.ActRequest)
+				result, err := served.specFormOf(asServer(context.Background()), counter, documents, specform.ActRequest)
 				if err != nil {
 					t.Fatalf("judge %d statements: %v", count, err)
 				}
@@ -114,7 +116,7 @@ func TestALevelTwoSizedDocumentIsJudgedInWorkInProportionToItsStatements(t *test
 
 func TestAJudgmentReadsTheApprovedDocumentsUnderItsRootInOneStatement(t *testing.T) {
 	t.Parallel()
-	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
+	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
 	served := tree.deps.SpecForm
 	approved := 0
 	approve := func(count int) {
@@ -142,7 +144,7 @@ func TestAJudgmentReadsTheApprovedDocumentsUnderItsRootInOneStatement(t *testing
 			t.Fatalf("under a root of %d approved documents the judgment read the names %q, want %d", count, names, count)
 		}
 		counter := &countingQueryer{q: tree.database.Pool}
-		if _, err := served.specFormOf(context.Background(), counter, documents, specform.ActRequest); err != nil {
+		if _, err := served.specFormOf(asServer(context.Background()), counter, documents, specform.ActRequest); err != nil {
 			t.Fatalf("judge under a root of %d approved documents: %v", count, err)
 		}
 		sent[count] = counter.statements

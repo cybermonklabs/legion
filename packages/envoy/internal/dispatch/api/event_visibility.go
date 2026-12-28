@@ -17,10 +17,7 @@ import (
 )
 
 func projectionViewer(ctx context.Context) model.Viewer {
-	if viewer, held := viewerFrom(ctx); held {
-		return viewer
-	}
-	return *model.ServerViewer
+	return viewerFrom(ctx)
 }
 
 func hiddenApprovalFollower(sessionID string, by model.Actor, hides func(model.Actor) bool) bool {

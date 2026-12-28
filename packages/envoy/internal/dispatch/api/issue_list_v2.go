@@ -348,7 +348,7 @@ func priorityStoredSideV2(drops bool) string {
 
 const priorityResolvedAskedV2 = `(r.priority = any($7::smallint[]) or ($8::boolean and r.priority is null))`
 
-var issueAdvancesFilterTermsV2 = issueAdvancesFilterTermsWalking(advancesLiveNow, false, issueSeenV2("$19"), false)
+var issueAdvancesFilterTermsV2 = issueAdvancesFilterTermsWalking(advancesLiveNow, false, issueSeenV2("$19"), "", false)
 
 var issueListParentFilterV2 = `($3 = '' or i.parent_key = (select named_parent.key from issues named_parent where named_parent.key = $3 and ` +
 	issueSeenV2("$19")("named_parent") + `))`

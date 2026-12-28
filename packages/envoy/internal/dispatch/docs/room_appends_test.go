@@ -201,7 +201,7 @@ func TestQueuedBrowserUpdatesOfOneRoomCommitInOneTransactionOffTheSharedPool(t *
 		}
 	}
 	if sharedAcquired != 0 {
-		t.Errorf("the room took %d connections of the shared request pool to store its %d updates, want none", sharedAcquired, queued)
+		t.Errorf("the room took %d connections of the system pool to store its %d updates, want none", sharedAcquired, queued)
 	}
 }
 

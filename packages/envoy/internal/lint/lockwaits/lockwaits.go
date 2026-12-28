@@ -369,6 +369,8 @@ var Exemptions = map[string]map[string][]exemption{
 	"internal/dispatch/embedqueue/queue.go": {
 		"commitEmbeddingChunk": {{"with locked as materialized ( select e.kind, e.id, v.embedding from unnest(", lockInsideALargerStatement}},
 		"retryRows":            {{"with locked as materialized ( select e.kind, e.id, v.attempts, v.confirmed_failures", lockInsideALargerStatement}}},
+	"internal/dispatch/duty/fence.go": {
+		"BeginFenced": {{"from duty_lease_generations where name = $1 for share", rowLockReadsItsAnswer}}},
 	"internal/dispatch/events/broker.go": {
 		"lockEventOwner": {
 			{"from projects where key = $1 for no key update", rowLockReadsItsAnswer},

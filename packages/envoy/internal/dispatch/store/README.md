@@ -160,6 +160,7 @@ Run each `.down.sql` file with `psql -v ON_ERROR_STOP=1 --single-transaction -f 
 A rollback that a migration's comment prints runs the same way, copied into a file of its own without its `-- ` marks.
 Without `--single-transaction`, `psql` commits each statement on its own, so a statement that fails leaves the ones before it done and the version row still recorded: a recorded version whose schema is partly gone, which no boot puts back.
 With it, a failure rolls the whole file back.
+A file that does not delete its version row from `schema_migrations` leaves the migration recorded, so no boot applies it again: to put it back, run its `.up.sql` by hand the same way.
 The exception is a file that drops an index `concurrently`, which PostgreSQL refuses inside a transaction: run it with `psql -v ON_ERROR_STOP=1 -f <file>`.
 Each such file is that one `drop index concurrently if exists` statement, and, run in `packages/envoy`, `grep -li 'drop index concurrently' internal/dispatch/store/migrations/*.down.sql` lists them.
 Such a file keeps its version row, so no boot builds the index again; its `.up.sql` statement, run by hand with `psql -v ON_ERROR_STOP=1 -f <file>` outside a transaction, does.
@@ -193,12 +194,14 @@ The next cut covers every file through its own cut, the earlier baseline's among
 The next cut is due by 2026-12-31: at `f1717f69` the cold migration took 3.21 s for the baseline and 212 files ([run 50584978437](https://github.com/cybermonklabs/legion/actions/runs/50584978437)), main adds 16.21 files a day (the migration directory's 454 up files at 2026-12-06T05:15:40Z to its 681 at 2026-12-20T05:15:40Z, counted at main's heads at those times in GitHub's activity log for refs/heads/main, 14 days before that run and at it), and each added file costs 46.3 ms (the larger of 22 ms, the spec's highest measured growth, and the slope of 8 readings of `coldmigration_test` on main from 2026-12-19 to 2026-12-20, spanning 679 to 681 files), so the time reaches the 12 s target after (12 − 3.21) × 1000 / (16.21 × 46.3) days.
 
 See [Lock waits and retries](../../pgmigrate/doc.go) for the shared runner mechanism: transactional per-statement bounds, a migration's `SET LOCAL statement_timeout` override and its declared bound (`-- pgmigrate:statement-timeout`), and a non-transactional session's `statement_timeout`.
-`PinSession` leaves that setting as it finds it; a concurrent drop sets it to its declared bound, or ten minutes (`pgmigrate.IndexBuildStatementTimeout`) where it declares none, and a concurrent build sets it to 0 with `transaction_timeout` and refuses a declared bound; both give the earlier values back on return.
+`PinSession` leaves that setting as it finds it; a concurrent drop uses its declared bound, then `Locking.StatementTimeout`, or ten minutes (`pgmigrate.IndexBuildStatementTimeout`) where neither sets one.
+The template's bounded copy supplies its statement allowance without changing the production store.
+A concurrent build sets it to 0 with `transaction_timeout` and refuses a declared bound; both give the earlier values back on return.
 That section also owns the shared retry budget and selective lock-watch semantics, including why the budget is not a whole-boot deadline.
 The vacuum after a baseline sets `statement_timeout`, and `transaction_timeout` on a server that has it, to 0 on a session that the key's release resets (`vacuumRewritten` in `store.go`).
 The [operating-limits reference](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) owns registered values; [`pgmigrate/lock.go`](../../pgmigrate/lock.go) owns other bounds, including `MigrationStatementTimeout`.
 
-The runner takes the exclusive locks for `20261223223505_document_block_position` on `document_blocks` and `20261225194950_issue_row_security` on `issues` with `NOWAIT`.
+The runner takes the exclusive lock for `20261223223505_document_block_position` on `document_blocks` with `NOWAIT`.
 If a transaction holds the table, the attempt rolls back without queuing an exclusive lock and retries within the migration budget.
 The recorded SQL and schema of these two migrations stay unchanged.
 
@@ -216,6 +219,10 @@ Each policy file adds restrictions without forcing row security on the owner, an
 Named operator grants follow the policies.
 An image rollback leaves the additive columns and triggers in place.
 `TestContentMigrationBoundariesKeepOlderWritesAndNeverBroadenReads` writes and reads `comments` and `messages` after each of these files.
+
+`20261225194950_issue_row_security` needs the exclusive lock on `issues`, which waits for each open read of the table.
+It sets its own `lock_timeout` of three seconds, so a later read waits behind a try for no longer than that.
+The runner's first lock comes before it, for up to two seconds, and has a routine autovacuum of `issues` cancelled.
 
 The Dispatch server starts serving before building the optional indexes that `deferredIndexVersion` names.
 Until each is valid, the reads it serves use a narrower index or scan their table.
@@ -330,6 +337,10 @@ See [migration `20261130131125`](migrations/20261130131125_pull_request_texts.up
 **A request runs as `dispatch_app` under the viewer its context carries.**
 `Open` opens the system pool, which runs as the login that owns the tables, so no policy holds it.
 `OpenRequestPool` opens a request pool beside it, once the migrations have made the role.
+The two divide the connections of `DISPATCH_POOL_SIZE_SHARED` (`divideShared`), so a deployment counts one shared pool.
+A process with the role `api` or `rooms` gives the system pool 13 of the default 51, and the same share of another size.
+A process with the role `worker` alone does only the server's own work, so its request pool keeps two connections and the system pool has the rest.
+That process opens the request pool all the same, so its start checks the role too, and nothing in it can answer a reader from the owner's pool.
 It refuses, and the server does not start, unless that role is `dispatch_app`, no superuser, cannot bypass row security, cannot create or administer roles, cannot replicate, holds no server-file or program role, cannot `CREATE` in schema `public`, has no direct or inherited ownership of any relation or function in schema `public`, and holds no `TRUNCATE`, `TRIGGER` or `REFERENCES` privilege on a row-secured relation in schema `public`.
 On a deployment whose service login is `NOCREATEROLE`, a database administrator creates `dispatch_app` and `dispatch_row_limited` and grants `dispatch_app` to the service login (`WITH SET TRUE, INHERIT FALSE`) before migrations and startup.
 Each connection of the request pool starts as `dispatch_app`, and each transaction sets the role again, so a reset of a connection gives no request the owner's rights.
@@ -750,7 +761,7 @@ So a row is counted once, by the walk or by a trigger.
 A statement whose changes would take a project's item count or one of its word counts below zero takes that route itself and does not fail: `search_word_counts_add` lists the project the same way in the statement's transaction, which holds the search items lock, applies none of the statement's changes to it, applies them to its other projects, records the relist on the project's row (`relists` one more, `relisted_word` the word it found wrong, or `''` for the item count) and raises a warning in Postgres's own log naming the project and the count, so a wrong count never stops the worker, and the `check` stays as the backstop.
 A recount by hand leaves `relists` and `relisted_word` as they are, so they count the projects that a statement relisted, since a warning in a log is no count a reader of the deployment can rely on.
 The walk names each such project it fills, with both: at WARN, in one line `dispatch: the search word counts walk recounts a project that a statement listed again for a count it found wrong` as it begins or, for a relist while it runs, after its next batch, once for each growth of `relists` that the process has seen; and at its end in its `dispatch: the search word counts walk finished` line, as `relisted`.
-`api.RunSearchWordCountsFill` starts once the BM25 counts fill has returned, and walks under the lease `search-word-counts-fill` whenever a project is listed, looking every minute.
+`api.RunSearchWordCountsFill` walks under the lease `search-word-counts-fill` whenever a project is listed, looking every minute.
 On its first look that finds no project listed, at its start and again after each look that found one listed, it logs `dispatch: no project is on the search word counts' list, so the triggers keep every project's counts` with `relists`, the sum of every project's `relists`, read in one statement with the list (`Store.SearchWordCountsOwed`), so that one line says both that every project is filled and whether a statement has ever relisted one.
 
 **The file text table holds the text of each uploaded file's latest version.**

@@ -160,8 +160,8 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	}
 	callerProject := caller.callerProject
 	if projectKeyPattern.MatchString(input.Project) {
-		viewer, carried := viewerFrom(r.Context())
-		if !carried {
+		viewer, resolved := resolvedViewer(r.Context(), true)
+		if !resolved {
 			var err error
 			if viewer, err = s.callerViewer(r); err != nil {
 				s.writeHandlerError(w, r, err)
@@ -197,7 +197,8 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 			return
 		}
 	}
-	if (callerProject != "" || viewerHidesRows(r.Context())) && (parentKey != "" || len(blockers) > 0) {
+	namesTargets := parentKey != "" || len(blockers) > 0
+	if callerProject != "" && namesTargets {
 		if _, err := foreignDependencyTargets(r.Context(), s.deps.Store.Pool, input.Project, callerProject, waits, parentKey); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -284,6 +285,14 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	var refusedTarget error
+	if callerProject == "" && namesTargets && viewerHidesRows(r.Context()) {
+		_, refusedTarget = foreignDependencyTargets(r.Context(), s.deps.Store.Pool, input.Project, callerProject, waits, parentKey)
+		if refusal := (*apiError)(nil); refusedTarget != nil && !errors.As(refusedTarget, &refusal) {
+			s.writeHandlerError(w, r, refusedTarget)
+			return
+		}
+	}
 	// The near-copy gate, run once for every create it covers whatever `force` says: a forced
 	// create's record of what it went past must be the refusal an unforced create would have met,
 	// and two reads would drift. The gate bounds and logs its own read (duplicateGate), and a read
@@ -315,12 +324,20 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	if outage == nil && input.External == "" {
 		ancestors := []string{}
 		if parentKey != "" {
-			chain, err := refs.IssueAncestors(r.Context(), s.deps.Store.Pool, parentKey)
+			seen, err := seenIssueKeys(r.Context(), s.deps.Store.Pool, []string{parentKey})
 			if err != nil {
 				s.writeHandlerError(w, r, err)
 				return
 			}
-			ancestors = append([]string{parentKey}, chain...)
+			ancestors = append(ancestors, parentKey)
+			if len(seen) > 0 {
+				chain, err := refs.IssueAncestors(r.Context(), s.deps.Store.Pool, parentKey)
+				if err != nil {
+					s.writeHandlerError(w, r, err)
+					return
+				}
+				ancestors = append(ancestors, chain...)
+			}
 		}
 		spec := ""
 		if input.Spec != nil {
@@ -346,6 +363,10 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 			outcome = outcome.unrecorded()
 			recordInTx = true
 		}
+	}
+	if refusedTarget != nil {
+		s.writeHandlerError(w, r, refusedTarget)
+		return
 	}
 
 	tx, err := s.begin(r.Context())

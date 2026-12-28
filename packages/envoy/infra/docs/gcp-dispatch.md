@@ -32,6 +32,8 @@ component's own unless `existingCluster` or `existingDatabaseInstance` names one
 program makes ([A cluster and a database instance the component does not
 make](#a-cluster-and-a-database-instance-the-component-does-not-make)). The table below says which
 resources each of those is, the sandbox and the public origin in the paragraph under it.
+The table shows the workload layout when `roles` is omitted.
+See [Dispatch role Deployments](#dispatch-role-deployments) for split workloads.
 
 | Resource | Purpose | With `clusterOnly` |
 | --- | --- | --- |
@@ -47,7 +49,7 @@ resources each of those is, the sandbox and the public origin in the paragraph u
 | Secret `<hostname>-tailnet-tls` | The Tailscale Service's certificate, its key and the ACME account key (keys `tls.crt`, `tls.key` and `acme-account.key.pem`), which the [front-door pods](gcp-dispatch-operations.md#the-front-door) publish and seed from. The component declares it with no data and ignores its contents, so a later preview never plans to undo what the pods wrote, and no pod template carries its checksum, so a renewed certificate rolls no pod. | Not built |
 | Three ClusterIP Services and three NetworkPolicies (two Services with `natsInCluster`) | Dispatch's API on port 8766, to the `allowedNamespaces` and the front door; the front door's SOCKS5 proxy on port 1055, to the app and the listener, neither the Service nor that rule rendered with `natsInCluster`, which leaves the front door's policy admitting nothing; the listener's API on port 9020, to the app. Each policy admits those sources alone among pods (Kubernetes still admits each pod's own node). | Not built |
 | Three Deployments | The app at `replicas` pods, the front door at `frontDoorReplicas` (2 by default) and the listener at `listenerReplicas` (1 by default), each `Recreate` at one pod and `RollingUpdate` (`maxUnavailable: 0`, `maxSurge: 1`) above one, by its own count. An apply waits up to 2,735 seconds for the app Deployment's create or update with the default grace period, and up to 995 seconds with `migrateStep`, through the Deployment's Create and Update timeouts; its delete and every other Deployment keep the provider's default ([The pods](gcp-dispatch-operations.md#the-pods)). With `replaceUnderHold: true`, the app and the listener are `Recreate` at any count, with no `rollingUpdate` block, and carry `pulumi.com/skipAwait: "true"`; the front door keeps its strategy ([writer hold update rule](writer-hold.md#the-consumer-name-mode-and-the-writer-holds-update-rule)). Every pod carries required pod anti-affinity on `kubernetes.io/hostname` and a `topology.kubernetes.io/zone` spread with `minDomains: 2`, both over its own Deployment's pods, and every serving container a startup and a liveness probe. The app's pre-stop wait and termination grace period are `preStopSeconds` and `terminationGracePeriodSeconds`, 5 and 35 seconds by default, around the stop it is built for; the listener has a five-second pre-stop wait and a 40-second grace period for its own. The front door has 60 seconds, for its drain ([The front door](gcp-dispatch-operations.md#the-front-door)). Every container has equal requests and limits. A pod template whose Deployment has no PodDisruptionBudget carries `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"`; one whose Deployment has a budget does not. | Not built |
-| With `migrateStep` only: one `batch/v1` Job and its NetworkPolicy | An auto-named `migrate-<hostname>` Job runs the app image's `envoy-dispatch migrate` before the app Deployment rolls. It uses the app's Cloud SQL Proxy sidecar, receives no Service traffic, and its NetworkPolicy admits no ingress from other pods. Its `activeDeadlineSeconds`, and the apply's Create and Update wait on it, are `migrateDeadlineSeconds`, 1,800 seconds by default. | Not built |
+| With `migrateStep` only: one `batch/v1` Job and its NetworkPolicy | An auto-named `migrate-<hostname>` Job runs the app image's `envoy-dispatch migrate` before the app Deployment rolls, or with `roles` before any Deployment of the component does. It uses the app's Cloud SQL Proxy sidecar, receives no Service traffic, and its NetworkPolicy admits no ingress from other pods. Its `activeDeadlineSeconds`, and the apply's Create and Update wait on it, are `migrateDeadlineSeconds`, 1,800 seconds by default. | Not built |
 | Up to three PodDisruptionBudgets | `<hostname>` with `appPdbMinAvailable`, `<hostname>-tailnet` with `frontDoorPdbMinAvailable` and `<hostname>-listener` with `listenerPdbMinAvailable`, each over its own Deployment's pods (`app=<name>`) alone, with that `minAvailable` and Kubernetes' default `unhealthyPodEvictionPolicy`, so a drain cannot take that workload below that many ready pods. | Not built |
 | With `mergeWindowImage` only: Deployment, ClusterIP Service and NetworkPolicy `<hostname>-merge-window` | The merge window's conflict worker, `envoy-merge-window` from the image `mergeWindowImage` pins by digest: one pod (16 CPU, 32Gi of memory and 1Gi of ephemeral storage, `Recreate`, probes on `/livez`; at 16 CPU the worker answered one base of cybermonklabs/legion, 14,960 questions, and one of the deployment repository, 8,871 questions, within the evaluator's 5-minute ask bound in each of four runs of each repository, as it did in three more runs on legion bases of 22,318 and 23,079 questions (eleven runs in all), each with a maintenance pass inside the base: `dispatchMergeWindowPod`) that runs as the image's non-root user with a read-only root filesystem, mounts no account token, and holds no Dispatch secret, since each request carries the fetch token it needs. Like the pods of the three Deployments above, it names `priorityClassName` when that input is set, carries the required anti-affinity on `kubernetes.io/hostname` and the `topology.kubernetes.io/zone` spread over its own Deployment's pods, and, with no PodDisruptionBudget, `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"`. Its clones live on a generic ephemeral volume of 20Gi at `/var/lib/merge-window`, made and deleted with the pod by the cluster's default StorageClass, because Autopilot rejects a pod with more than 10Gi of ephemeral storage, an `emptyDir` included. The Service serves port 8780 and the policy admits the app's pods alone, since the worker's API has no authentication of its own. The app's `DISPATCH_MERGE_WINDOW_WORKER_URL` is `http://<hostname>-merge-window.<namespace>.svc.cluster.local:8780`. A non-empty `mergeWindowRepos` also renders `DISPATCH_MERGE_WINDOW_REPOS` in the app pod, with the entries joined by commas in input order, and a non-empty `mergeWindowQueueCaps` renders `DISPATCH_MERGE_WINDOW_QUEUE_CAPS` there, its `owner/name=<cap>` entries in the order of the names. The component renders no image pull secret, and the release's first push creates the GHCR package `ghcr.io/cybermonklabs/legion/envoy-merge-window` private, so an organization owner sets that package public after that first push; until then the pod's pull fails and so does the update that renders it. Without `mergeWindowImage`, the worker and the settings are absent. `clusterOnly` refuses `mergeWindowImage`, a non-empty `mergeWindowRepos` and a non-empty `mergeWindowQueueCaps`. | Not built |
 | ServiceAccount `merge-bot-runner` | The merge bot runner's account, rendered with no runner so that the deployment can grant it a Google account of its own, outside this repository, before any runner runs. Its name is fixed, not `<hostname>-merge-bot-runner`, because that grant names it. No pod of the component runs as it, and it automounts no token. With `mergeBotRunnerGoogleServiceAccount` it carries `iam.gke.io/gcp-service-account: <mergeBotRunnerGoogleServiceAccount>`. | Not built |
@@ -95,9 +97,9 @@ the resources that input's value comes from.
 The sandbox builds every resource of that table except the front door's: no Tailscale Service
 `svc:<hostname>`, no `<hostname>-tailnet` Deployment, Service, NetworkPolicy or ServiceAccount,
 no `<hostname>-tailnet-auth-key` or `<hostname>-tailnet-tls` Secret, neither the Role nor the
-RoleBinding `<hostname>-tailnet-tls`, and no `<hostname>-serve` ConfigMap. Two Deployments
-remain, the app and the listener, each with its Service, its NetworkPolicy and the budget its own
-input turns on, and the app's policy admits the `allowedNamespaces` alone. The Secret
+RoleBinding `<hostname>-tailnet-tls`, and no `<hostname>-serve` ConfigMap. With `roles` omitted,
+two Deployments remain, the app and the listener, each with its Service, NetworkPolicy and optional budget.
+The app's policy admits the `allowedNamespaces` alone. The Secret
 `<hostname>-dispatch` holds `DATABASE_URL`, `DISPATCH_SIGNING_KEY` and `DISPATCH_PUSH_VAPID_KEY`.
 It also holds `DISPATCH_AGENT_TOKEN` unless `sharedAgentToken` is `false`,
 `DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD` with `eventStore`, and `DISPATCH_CLICKHOUSE_READ_PASSWORD` with
@@ -107,6 +109,55 @@ A Dispatch at `publicOrigin` with the tailnet group unset builds what the sandbo
 the `cloud.google.com/neg` annotation, and with `loadBalancerSourceRanges` the app's policy carries
 a rule that admits those ranges to port 8766 ([Inputs](gcp-dispatch-inputs.md#inputs)). Its Secret adds
 `DISPATCH_SIGNIN_CLIENT_SECRET` with the sign-in inputs.
+
+## Dispatch role Deployments
+
+Omit `roles` to keep the single app Deployment and the server's default roles and pool sizes.
+Set `roles` to run one `envoy-dispatch` Deployment per entry, all using ServiceAccount `<hostname>`.
+The Deployment of the entry that runs `api` waits for each other entry's Deployment, so an apply makes the other entries' pods ready before it rolls the `api` entry's pods; under `replaceUnderHold` each entry's Deployment keeps the writer hold's `Recreate` strategy and `pulumi.com/skipAwait: "true"`, so the apply still updates the other entries' Deployments first but waits for no pod to become ready, and the operator's check of the running pods shows the replacement ([The consumer-name mode and the writer hold's update rule](writer-hold.md#the-consumer-name-mode-and-the-writer-holds-update-rule)).
+Each entry's pod is the app's pod with the entry's `cpu`, `memory`, `DISPATCH_ROLES` and pool sizes, and each entry's Deployment takes the app Deployment's Create and Update timeouts ([The pods](gcp-dispatch-operations.md#the-pods)).
+With `migrateStep`, the one migrate Job runs the pod of the entry that runs `api`, its `cpu`, `memory`, `DISPATCH_ROLES`, pool sizes and connection budget included, with `envoy-dispatch migrate` as its command; every Deployment of the component depends on the Job, and every entry's `envoy-dispatch` container takes the migrate step's probes and apply wait ([The pods](gcp-dispatch-operations.md#the-pods)).
+With `eventStore`, each entry receives the [ClickHouse settings for its roles](gcp-dispatch-inputs.md#migration-jobs-and-the-event-store).
+The migrate Job keeps the API entry's environment, validates it and sends ClickHouse no request.
+Before applying split-role entries with the read login, pin `envoyImage` to a server image that accepts `DISPATCH_CLICKHOUSE_URL` and read credentials without schema credentials on a process without `worker`.
+The component plugin and server image release independently; a server image that requires schema credentials whenever the URL is set refuses the API entry's environment.
+Set neither top-level `replicas` nor `appPdbMinAvailable` with `roles`.
+`clusterOnly` refuses `roles`.
+The first apply that adds `roles` starts the other entries' pods while the old app pods still run every role, and the connection budget counts only the new entries' pods.
+Keep room in the instance's `max_connections` for the old pods' demand until they stop.
+
+Each entry takes:
+
+- `name`: a unique DNS label, at most 63 characters, used for the Deployment and its `app` label.
+  Do not use the listener, tailnet front door or merge window Deployment's name, or the migrate Job's, `migrate-<hostname>`.
+- `roles`: a nonempty list of distinct words `api`, `rooms` and `worker`, or `all` by itself.
+  Run `api` and `rooms` together in exactly one entry, named `<hostname>`.
+  At least one entry must run `worker`.
+  The component writes the canonical list to `DISPATCH_ROLES`.
+- Exactly one of `replicas` and `autoscaler`.
+  A fixed count must be from one through 2147483647, the most Kubernetes takes.
+  An autoscaler takes `minReplicas` of at least one, `maxReplicas` from that minimum through 2147483647, and `targetCpuUtilization` from 1 to 100 percent of the pod's CPU request.
+  An autoscaled Deployment omits `spec.replicas`.
+  So a release that moves an entry from `replicas` to `autoscaler` drops its Deployment to one pod, until the autoscaler raises the count again.
+  Do not move an app that runs to an autoscaler.
+  The fixed count or the minimum determines the update strategy, unless `replaceUnderHold` applies.
+- Optional `cpu` and `memory`, which inherit `appCpu` and `appMemory` when omitted.
+  Autopilot's pod resource checks include the shared `proxyCpu` and `proxyMemory` settings.
+- Optional `pdbMinAvailable`, from one through `replicas` or `autoscaler.minReplicas`, which creates a PodDisruptionBudget for that entry.
+  Pods of entries without a budget keep the `safe-to-evict: "false"` annotation.
+- Optional `maxSurge`, from one through 2147483647, one by default: how many new pods a rolling update starts beside the old ones, with `maxUnavailable: 0`.
+  An entry rolls only above one replica, or above an autoscaler minimum of one, and outside `replaceUnderHold`.
+  A recreated entry starts no surge pod, but a `maxSurge` below one is refused on it too.
+  The connection budget and `DISPATCH_CONNECTION_PROCESSES` count the same surge pods.
+- Optional `poolSizes`: set any of `shared`, `rooms`, `roomAppends`, `compaction`, `eventHorizon`, `outbox`, `textTrees` and `leases`.
+  The component renders only the `DISPATCH_POOL_SIZE_*` settings that the entry supplies.
+  It refuses a size for a pool the entry's roles do not open or a size below that pool's floor.
+  The lease pool's floor is the number of lease callers for the entry's roles.
+
+The Service and NetworkPolicy `<hostname>` still select only the API pods.
+Each non-API entry has its own NetworkPolicy with no ingress rules.
+
+The listener, SOCKS5 proxy and merge window admit pods from every role entry whenever those services are enabled.
 
 ## A cluster and a database instance the component does not make
 
@@ -253,6 +304,16 @@ COMMIT;
 
 Before running that SQL on a server that already has one of these roles, inspect its attributes, memberships, `public` schema ownership and `CREATE` grants (including any legacy `PUBLIC` `CREATE` grant on `public`), and `TRUNCATE`, `TRIGGER` or `REFERENCES` grants on row-secured tables: `OpenRequestPool` refuses any of those on `dispatch_app` and `dispatch_open` at startup, and does not check `dispatch_row_limited`.
 A server that has `dispatch_app` and no `dispatch_open` needs the same SQL before the release that brings `dispatch_open`: its migration stops at its first file, changes nothing and names this step.
+
+**More than one Dispatch database on an instance.** `dispatch_app` belongs to the whole instance, and each Dispatch database grants it that database's tables.
+PostgreSQL lets every login connect to every database until `PUBLIC` loses `CONNECT`.
+So the login of one Dispatch could connect to another's database, take `dispatch_app` there and read and write its rows.
+Before a second Dispatch database on an instance holds these roles, let only its own logins connect to each of them, the read login and the export login included:
+
+```sql
+REVOKE CONNECT, TEMPORARY ON DATABASE <database> FROM PUBLIC;
+GRANT CONNECT ON DATABASE <database> TO <service login>, <read login>, <export login>;
+```
 
 That instance should also load the extension `pg_textsearch` in `shared_preload_libraries`, so that
 Dispatch ranks keyword search with BM25. Dispatch creates the extension at its boot. On a server

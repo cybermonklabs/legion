@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 )
 
 func seedIssuePolicy(t *testing.T, system *Store) {
@@ -26,6 +28,46 @@ func policyIssueKeys(t *testing.T, ctx context.Context, q Queryer, want []string
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("unfiltered issues=%v, want %v", got, want)
+	}
+}
+
+func TestAWorkersRequestPoolHoldsRowSecurity(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	system := openTestStore(t)
+	seedIssuePolicy(t, system)
+	worker := openRolePoolStore(t, system.Pool.Config().ConnConfig.ConnString(), WithRoles(roles.Of(roles.Worker)))
+	requests, err := OpenRequestStore(ctx, worker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := requests.Pool.QueryRow(ctx, `select count(*) from issues`).Scan(new(int)); !errors.Is(err, ErrNoViewer) {
+		t.Errorf("a worker's read with no viewer: %v, want ErrNoViewer", err)
+	}
+	outsider := WithViewer(ctx, Viewer{Person: "outsider@example.com", Sees: []string{"PUB"}, Open: true})
+	policyIssueKeys(t, outsider, requests.Pool, []string{"PUB-1"})
+	policyIssueKeys(t, WithSystemWork(ctx), requests.Pool, []string{"PRIV-1", "PUB-1"})
+	if got := requests.Pool.Config().MaxConns; got != sharedPartFloor {
+		t.Errorf("a worker's request pool holds %d connections, want its floor of %d", got, sharedPartFloor)
+	}
+}
+
+func TestAViewersNameIsReadAsWrittenWhateverTheDatabaseQuotes(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	system := openTestStore(t)
+	seedIssuePolicy(t, system)
+	execFixture(t, ctx, system, "let a backslash escape in this database", `do $$ begin execute format('alter database %I set standard_conforming_strings = off', current_database()); end $$`)
+	request, err := openRequestPool(ctx, system.Pool, asRequestRole, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const name = `back\slash' or 'x`
+	viewer := WithViewer(ctx, Viewer{Person: name, Sees: []string{"PUB"}})
+	policyIssueKeys(t, viewer, request, []string{"PUB-1"})
+	var person string
+	if err := request.QueryRow(viewer, `select current_setting('dispatch.viewer_person')`).Scan(&person); err != nil || person != name {
+		t.Errorf("the statement's viewer is %q, %v; want %q", person, err, name)
 	}
 }
 

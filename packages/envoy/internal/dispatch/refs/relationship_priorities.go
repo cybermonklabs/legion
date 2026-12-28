@@ -14,6 +14,12 @@ func IssuePriorityReadTerms(subjects, resolved string) string {
 	return IssuePriorityTermsOver(subjects, walk) + `, ` + retainedPriorityTerms(walk, resolved)
 }
 
+// IssuePriorityReadTermsOfRows is IssuePriorityReadTerms over the rows of IssuePriorityTermsOfRows.
+func IssuePriorityReadTermsOfRows(rows, resolved string) string {
+	walk := resolved + "_read"
+	return IssuePriorityTermsOfRows(rows, walk) + `, ` + retainedPriorityTerms(walk, resolved)
+}
+
 // ReadPastHiddenParents gives a statement that resolves priorities with IssuePriorityTerms the form
 // for a reader who may not see every issue. A reader who sees every issue is sent the statement as
 // it is, so its plan does not depend on the other form. A statement that does not hold those terms

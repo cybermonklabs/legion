@@ -110,6 +110,7 @@ go_library(
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/reviewer",
+        "//packages/envoy/internal/dispatch/roles",
         "//packages/envoy/internal/dispatch/safedeletehooks",
         "//packages/envoy/internal/dispatch/searchorigin",
         "//packages/envoy/internal/dispatch/sessionanswers",
@@ -179,6 +180,7 @@ _TEST_MEMBERSHIP = {
         "builtin_ranker",
         "architecture_notes",
         "board_telemetry",
+        "cut_bounds",
         "dispatch_cli",
         "either_ranker",
         "issue_list_filters",
@@ -218,8 +220,9 @@ COUNTED_WALK_PACKAGES = [
 ISSUE_SURFACE_GROUPS = {
     "api_issue_surface_test": ["TestIssueSurfaceHidesUnseenIssuesUnderRLS"],
     "api_issue_write_refusals_test": [
+        "TestAnIssueCreateRefusesAHiddenTargetInTheOrderOfAMissingOne",
         "TestForeignChildRefusalHidesPrivateKeysFromViewerWithoutProject",
-        "TestIssueWriteBodyTargetsStayMissingBeforeOtherInvalidFields",
+        "TestIssueWritesRefuseAHiddenTargetInTheOrderOfAMissingOne",
         "TestIssueWriteOwnerRulesAreRequired",
         "TestIssueWriteSurfaceHidesUnseenTargetsUnderRLS",
     ],
@@ -523,6 +526,7 @@ go_test(
             ISSUE_SURFACE +
             ISSUE_SNAPSHOT +
             REQUEST_COMPATIBILITY_TESTS +
+            _TEST_MEMBERSHIP["cut_bounds"] +
             _TEST_MEMBERSHIP["builtin_ranker"] +
             _TEST_MEMBERSHIP["builtin_hidden_rows"] +
             _TEST_MEMBERSHIP["issue_list_gathering"] +
@@ -615,7 +619,7 @@ go_test(
     env = _API_ENV,  # keep
     race = "on",  # keep
     services = ["postgres"],  # keep
-    shards = 48,  # keep
+    shards = 47,  # keep
     tags = ["resources:memory:9600"],  # keep
     tools = [
         "bun",
@@ -709,6 +713,7 @@ go_test(
         "//packages/envoy/internal/dispatch/embed/embedtest",
         "//packages/envoy/internal/dispatch/embedqueue",
         "//packages/envoy/internal/dispatch/envoy",
+        "//packages/envoy/internal/dispatch/eventidtest",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/files",
         "//packages/envoy/internal/dispatch/files/filestest",
@@ -761,6 +766,7 @@ go_test(
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/refs/refstest",
         "//packages/envoy/internal/dispatch/reviewer",
+        "//packages/envoy/internal/dispatch/roles",
         "//packages/envoy/internal/dispatch/routes",
         "//packages/envoy/internal/dispatch/safedeletehooks",
         "//packages/envoy/internal/dispatch/searchorigin",
@@ -915,6 +921,23 @@ go_test_part(
     )
     for name, test in REQUEST_WRITE_COMPATIBILITY.items()
 ]
+
+# keep
+go_test_part(
+    name = "api_cut_bounds_test",
+    size = "medium",
+    timeout = "moderate",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(_TEST_MEMBERSHIP["cut_bounds"]),
+    ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_cut_bounds_test.tsv",
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
+    deadline = 300,
+    shared = True,
+    tags = ["resources:memory:1400"],
+)
 
 # keep
 go_test_part(

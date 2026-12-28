@@ -8,15 +8,13 @@ import (
 	"strings"
 	"testing"
 
-	gws "github.com/gorilla/websocket"
-
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // TestResultEventsConcealThePrivateRecordingIssue records and retracts a result on a visible issue and one on a hidden issue, both
 // for the visible issue's check, whose log holds all four events. Whoever does not see the hidden issue finds neither its result
 // nor the retraction in the list of results, the issue's events, the live feed or its replay, and still finds the visible issue's.
-// A member of both projects finds all of it, with each recording issue and each reason.
+// A member of both projects finds all of it, with each recording issue and each reason. A limited member has no live feed.
 func TestResultEventsConcealThePrivateRecordingIssue(t *testing.T) {
 	t.Parallel()
 	const outsider, limited = "outsider@example.com", "limited@example.com"
@@ -33,6 +31,7 @@ func TestResultEventsConcealThePrivateRecordingIssue(t *testing.T) {
 	type reader struct {
 		name   string
 		sees   bool
+		noFeed bool
 		get    func(t *testing.T, path string) *httptest.ResponseRecorder
 		header func(t *testing.T) http.Header
 	}
@@ -46,10 +45,12 @@ func TestResultEventsConcealThePrivateRecordingIssue(t *testing.T) {
 			header: func(*testing.T) http.Header { return asUser(login) },
 		}
 	}
+	limitedMember := person("a limited member", limited, false)
+	limitedMember.noFeed = true
 	readers := []reader{
 		person("a member of both projects", brokerTestPerson, true),
 		person("a full member outside", outsider, false),
-		person("a limited member", limited, false),
+		limitedMember,
 		{
 			name: "a token of the visible project",
 			get: func(t *testing.T, path string) *httptest.ResponseRecorder {
@@ -61,15 +62,14 @@ func TestResultEventsConcealThePrivateRecordingIssue(t *testing.T) {
 			},
 		},
 	}
-	dial := func(t *testing.T, as reader) *socketClient {
-		t.Helper()
-		return openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/live?web_build=result-privacy-test", as.header(t)).
-			servedBy(rig.database).read()
-	}
 	after := eventHead(t, rig.database)
 	live := make([]*socketClient, len(readers))
 	for index, as := range readers {
-		live[index] = dial(t, as)
+		if as.noFeed {
+			requireNoLiveFeed(t, server, as.header(t))
+			continue
+		}
+		live[index] = dialEvents(t, server, rig.database, as.header(t))
 		subscribeEvents(t, live[index], "events", nil)
 	}
 
@@ -135,17 +135,6 @@ func TestResultEventsConcealThePrivateRecordingIssue(t *testing.T) {
 			t.Errorf("the result events are\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 		}
 	}
-	readSocket := func(t *testing.T, client *socketClient) []json.RawMessage {
-		t.Helper()
-		var events []json.RawMessage
-		for {
-			frame, event := nextEvent(t, client, "events")
-			if event.IssueKey != nil && *event.IssueKey == last && event.Type == "issue.created" {
-				return events
-			}
-			events = append(events, frame.Event)
-		}
-	}
 	for index, as := range readers {
 		t.Run(as.name, func(t *testing.T) {
 			list := as.get(t, "/api/v1/issues/"+parent+"/results")
@@ -171,12 +160,15 @@ func TestResultEventsConcealThePrivateRecordingIssue(t *testing.T) {
 				t.Errorf("v2 counts %d events and lists %d", events.Total, len(events.Items))
 			}
 
-			requireEvents(t, as.sees, readSocket(t, live[index]))
-			replay := dial(t, as)
+			if as.noFeed {
+				return
+			}
+			requireEvents(t, as.sees, eventsUntilIssue(t, live[index], last))
+			replay := dialEvents(t, server, rig.database, as.header(t))
 			if start := subscribeEventsStart(t, replay, "events", &after); !start.ReplayComplete {
 				t.Fatalf("the resume skipped the backlog: %+v", start)
 			}
-			requireEvents(t, as.sees, readSocket(t, replay))
+			requireEvents(t, as.sees, eventsUntilIssue(t, replay, last))
 		})
 	}
 }

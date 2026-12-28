@@ -125,11 +125,12 @@ func newRolloutBuilds(t *testing.T, older previousBuild, step rolloutStep) *twoB
 var sqlState = regexp.MustCompile(`SQLSTATE ([0-9A-Z]{5})`)
 
 // refusedStatements are the lines of log that name a statement which the database refused. Not among them is a lost race,
-// a lock that did not come in time or a statement that was cancelled: the server tries those again.
+// a lock that did not come in time or a statement that was cancelled: the server tries those again. For a missing right the
+// server logs no SQLSTATE, and for a refusal by a policy nothing at all: that one shows in the answer alone.
 func refusedStatements(log string) []string {
 	var refused []string
 	for line := range strings.Lines(log) {
-		if slices.ContainsFunc(sqlState.FindAllStringSubmatch(line, -1), func(state []string) bool {
+		if strings.Contains(line, "the request role lacks a privilege") || slices.ContainsFunc(sqlState.FindAllStringSubmatch(line, -1), func(state []string) bool {
 			return !slices.Contains([]string{"40", "55", "57"}, state[1][:2])
 		}) {
 			refused = append(refused, strings.TrimSpace(line))
@@ -557,18 +558,26 @@ func (r *rollout) requireRounds(t *testing.T, migrations []pgmigrate.Migration) 
 const heldOpen = "Held open while the function is replaced."
 
 // holdOpenFunction holds the transaction of a comment open until the test gives its lock back, then writes to the step's
-// table in that transaction, under the role that the transaction began with.
+// table in that transaction, under the role that the transaction began with. A sequence keeps the note of a refusal, whose
+// transaction is rolled back.
 func (step rolloutStep) holdOpenFunction() string {
 	return `
 	create schema if not exists twobuild_harness;
 	grant usage on schema twobuild_harness to dispatch_app;
 	create table twobuild_harness.held_open (role text not null);
 	grant insert on twobuild_harness.held_open to dispatch_app;
+	create sequence twobuild_harness.held_open_refused;
+	grant usage on sequence twobuild_harness.held_open_refused to dispatch_app;
 	create function twobuild_harness.hold_open() returns trigger language plpgsql as $$
 	begin
 		perform pg_advisory_xact_lock(7262, 1);
 		insert into twobuild_harness.held_open values (current_user);
-		` + step.write + `;
+		begin
+			` + step.write + `;
+		exception when insufficient_privilege then
+			perform nextval('twobuild_harness.held_open_refused');
+			raise;
+		end;
 		return null;
 	end $$;
 	create trigger twobuild_hold_open after insert on public.comments
@@ -644,6 +653,9 @@ func (r *rollout) heldOpenFaults(t *testing.T, waits bool) []string {
 	}
 	if fault := testwait.Receive(t, "the answer to the write that was held open", commented); fault != "" {
 		faults = append(faults, fault)
+	}
+	if migrateRead[bool](t, database, `select is_called from twobuild_harness.held_open_refused`) {
+		faults = append(faults, fmt.Sprintf("the transaction that was held open may not write to %s (SQLSTATE 42501)", r.step.table))
 	}
 	if err := testwait.Receive(t, "the release to go on once the transaction ended", migrated); err != nil {
 		t.Fatalf("apply the migrations beside the open transaction: %v", err)

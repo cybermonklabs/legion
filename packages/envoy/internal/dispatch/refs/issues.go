@@ -361,9 +361,19 @@ func errIssueRepoTooDeep(key string) error {
 var IssuePriorityTerms = IssuePriorityTermsOver("subjects", "priority_resolved")
 
 func IssuePriorityTermsOver(subjects, resolved string) string {
+	return issuePriorityTermsFrom("i", subjects+` s join issues i on i.key = s.key`, resolved)
+}
+
+// IssuePriorityTermsOfRows is IssuePriorityTermsOver whose climb starts from rows, a term that
+// holds each issue's key, parent_key and priority, so it reads none of those issues again.
+func IssuePriorityTermsOfRows(rows, resolved string) string {
+	return issuePriorityTermsFrom("s", rows+` s`, resolved)
+}
+
+func issuePriorityTermsFrom(row, from, resolved string) string {
 	return resolved + `_chain as (
-		select s.key as start, i.key, i.parent_key, i.priority, 0 as depth
-		from ` + subjects + ` s join issues i on i.key = s.key
+		select s.key as start, ` + row + `.key, ` + row + `.parent_key, ` + row + `.priority, 0 as depth
+		from ` + from + `
 		union all
 		select c.start, p.key, p.parent_key, p.priority, c.depth + 1
 		from ` + resolved + `_chain c join issues p on p.key = c.parent_key

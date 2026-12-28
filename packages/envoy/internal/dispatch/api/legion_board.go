@@ -515,10 +515,15 @@ func (p *legionBoardPopulation) describe(ctx context.Context, pool *store.Pool) 
 }
 
 func (p *legionBoardPopulation) countP0Holders(ctx context.Context, pool *store.Pool) error {
-	if p.admission == nil || p.admission.P0Holders == nil || !viewerHidesRows(ctx) {
-		if p.admission != nil {
-			p.p0Holders = p.admission.P0Holders
-		}
+	if p.admission == nil || p.admission.P0Holders == nil {
+		return nil
+	}
+	misses, err := callerMissesProject(ctx, pool)
+	if err != nil {
+		return err
+	}
+	if !misses {
+		p.p0Holders = p.admission.P0Holders
 		return nil
 	}
 	held, err := p0Among(ctx, pool, p.slotHolders())

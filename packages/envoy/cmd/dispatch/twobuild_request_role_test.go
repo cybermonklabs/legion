@@ -24,10 +24,10 @@ func newContentRollout(t *testing.T) *twoBuilds {
 	return newRolloutBuilds(t, openPreviousBuild(t), contentRoleStep)
 }
 
-// TestTheEarlierBuildWritesAfterEachMigrationOfTheRelease: servers of the build before go on while a release applies its
+// TestTheEarlierBuildWritesAfterEachMigrationOfTheFirstHalf: servers of the build before go on while a release applies its
 // migrations, so each state in between has to take their writes too. A search is stored after its answer, and a failure
-// to store it stands in the log alone.
-func TestTheEarlierBuildWritesAfterEachMigrationOfTheRelease(t *testing.T) {
+// to store it stands in the log alone. A round after every migration in one test takes longer than a case may.
+func TestTheEarlierBuildWritesAfterEachMigrationOfTheFirstHalf(t *testing.T) {
 	t.Parallel()
 	builds := newContentRollout(t)
 	dispatchSlots.reserve(t, 1)
@@ -35,10 +35,29 @@ func TestTheEarlierBuildWritesAfterEachMigrationOfTheRelease(t *testing.T) {
 	if faults := roll.round(t, "on its own schema"); len(faults) > 0 {
 		t.Fatal(strings.Join(faults, "\n"))
 	}
-	roll.requireRounds(t, roll.pending(t))
+	pending := roll.pending(t)
+	roll.requireRounds(t, pending[:len(pending)/2])
 }
 
-// TestARoundTellsATableThatIsClosedBeforeTheRoleStep is the control of TestTheEarlierBuildWritesAfterEachMigrationOfTheRelease.
+// TestTheEarlierBuildWritesAfterEachMigrationOfTheSecondHalf goes on where
+// TestTheEarlierBuildWritesAfterEachMigrationOfTheFirstHalf ends.
+func TestTheEarlierBuildWritesAfterEachMigrationOfTheSecondHalf(t *testing.T) {
+	t.Parallel()
+	builds := newContentRollout(t)
+	dispatchSlots.reserve(t, 1)
+	roll := startRollout(t, builds, contentRoleStep)
+	pending := roll.pending(t)
+	first, second := pending[:len(pending)/2], pending[len(pending)/2:]
+	versions := make([]int, len(first))
+	for index, migration := range first {
+		versions[index] = migration.Version
+	}
+	roll.apply(t, versions...)
+	roll.requireRounds(t, second)
+}
+
+// TestARoundTellsATableThatIsClosedBeforeTheRoleStep is the control of
+// TestTheEarlierBuildWritesAfterEachMigrationOfTheFirstHalf.
 func TestARoundTellsATableThatIsClosedBeforeTheRoleStep(t *testing.T) {
 	t.Parallel()
 	builds := newContentRollout(t)

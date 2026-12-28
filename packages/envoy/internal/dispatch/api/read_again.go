@@ -38,7 +38,7 @@ func withoutReadAttempt(ctx context.Context) context.Context {
 }
 
 func (s *server) readAgainWhereGrantsChanged(pattern string, next http.HandlerFunc) http.HandlerFunc {
-	wildcards := wildcardNames(pattern)
+	wildcards := patternWildcards(pattern)
 	return func(w http.ResponseWriter, r *http.Request) {
 		if readAttemptOf(r.Context()) != nil {
 			next(w, r)
@@ -85,11 +85,8 @@ func refuseChangedGrants(ctx context.Context, gates, snapshot model.Viewer) erro
 	return errGrantsChanged
 }
 
-func startsAgain(r *http.Request) bool {
-	if r == nil {
-		return false
-	}
-	attempt := readAttemptOf(r.Context())
+func startsAgain(ctx context.Context) bool {
+	attempt := readAttemptOf(ctx)
 	if attempt == nil {
 		return false
 	}

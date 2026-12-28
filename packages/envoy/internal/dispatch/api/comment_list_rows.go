@@ -214,8 +214,8 @@ func (c *commentListCache) nearlyFull() bool {
 }
 
 func (s *server) commentListReader(ctx context.Context) (string, error) {
-	viewer, held := viewerFrom(ctx)
-	if !held || viewerSeesEveryRow(viewer) {
+	viewer := viewerFrom(ctx)
+	if viewerSeesEveryRow(viewer) {
 		return "", nil
 	}
 	if !viewer.Open {

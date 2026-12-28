@@ -35,7 +35,7 @@ The third, `agent_sessions_keys`, fills the keys of the rows themselves.
 
 `key_fills` holds a row for each table, and for each further step over a table a row under the step's name: `next_block`, where the next batch starts; `stale`, the rows filled in this walk; `filled`, the rows filled so far; `started_at`, when a fill first began to write the table; and `done_at`, when the table was done.
 Before the first block of a table, the job commits `started_at` and waits until each transaction of this database that had begun to write by then has ended.
-The server's other databases hold no row of its tables, so their open transactions do not count, but a prepared transaction counts whichever database it is of.
+The server's other databases hold no row of its tables, so their transactions do not count, whether open or prepared.
 It holds no lock while it waits, and it waits again after a restart, so a long transaction delays the fill and the fill delays no request.
 A process that stops loses at most one uncommitted batch, and the next one repeats any unfinished block from its beginning.
 To see what is left, run this as the tables' owner:

@@ -57,7 +57,11 @@ func TestNoWayOutShowsThePreviewOfAHiddenMessage(t *testing.T) {
 	}
 	readers := map[string]bool{accessOwner: true, accessFull: false, accessRestricted: false}
 	live := map[string]*socketClient{}
+	requireNoLiveFeed(t, server, asUser(accessRestricted))
 	for login := range readers {
+		if login == accessRestricted {
+			continue
+		}
 		live[login] = dial(login)
 		subscribeEvents(t, live[login], "events", nil)
 	}
@@ -69,12 +73,15 @@ func TestNoWayOutShowsThePreviewOfAHiddenMessage(t *testing.T) {
 	id := f.appendEvents(t, model.Event{IssueKey: &issue, Type: "message.created", Actor: model.Actor{Kind: "user", ID: accessOwner}, Payload: json.RawMessage(payload)})[0]
 
 	for login, sees := range readers {
-		ways := map[string][]byte{"the live socket": frame(live[login], id)}
-		again := dial(login)
-		if start := subscribeEventsStart(t, again, "events", &since); !start.ReplayComplete {
-			t.Fatalf("the replay to %s left out events: %+v", login, start)
+		ways := map[string][]byte{}
+		if live[login] != nil {
+			ways["the live socket"] = frame(live[login], id)
+			again := dial(login)
+			if start := subscribeEventsStart(t, again, "events", &since); !start.ReplayComplete {
+				t.Fatalf("the replay to %s left out events: %+v", login, start)
+			}
+			ways["the replay"] = frame(again, id)
 		}
-		ways["the replay"] = frame(again, id)
 		for _, path := range []string{"/api/v1/events/log", "/api/v2/events", "/api/v1/issues/" + issue + "/events", "/api/v2/issues/" + issue + "/events"} {
 			response := f.send(t, http.MethodGet, path, nil, login)
 			requireTaken(t, path+" as "+login, response, http.StatusOK)

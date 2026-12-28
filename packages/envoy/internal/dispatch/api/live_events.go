@@ -301,7 +301,7 @@ func (d *socketEventDelivery) workflowRecordVisible(event model.Event) (bool, er
 	}
 	caller, socket := model.SocketReader(d.ctx)
 	if !socket {
-		if viewer, held := viewerFrom(d.ctx); held && viewer.All {
+		if viewerFrom(d.ctx).All {
 			return true, nil
 		}
 		request, ok := d.ctx.Value(requestViewerKey{}).(*lazyViewer)
@@ -326,17 +326,18 @@ func (d *socketEventDelivery) workflowRecordVisible(event model.Event) (bool, er
 }
 
 func (d *socketEventDelivery) eventViewer() (model.Viewer, error) {
-	viewer, held := viewerFrom(d.ctx)
 	caller, socket := model.SocketReader(d.ctx)
-	if socket {
-		if caller.Viewer != nil {
-			viewer, held = *caller.Viewer, true
+	if !socket {
+		if request, ok := d.ctx.Value(requestViewerKey{}).(*lazyViewer); ok {
+			caller = request.caller
 		}
-	} else if request, ok := d.ctx.Value(requestViewerKey{}).(*lazyViewer); ok {
-		caller = request.caller
 	}
-	if !held {
-		return *model.ServerViewer, nil
+	var viewer model.Viewer
+	switch {
+	case socket && caller.Viewer != nil:
+		viewer = *caller.Viewer
+	case caller.Credential == nil:
+		viewer = viewerFrom(d.ctx)
 	}
 	if viewer.All || caller.Credential == nil {
 		return viewer, nil

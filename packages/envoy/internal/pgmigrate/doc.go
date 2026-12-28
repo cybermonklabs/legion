@@ -290,7 +290,7 @@
 // Before the transactional statements, [Exec] first takes SHARE UPDATE EXCLUSIVE on each
 // eligible existing table that the migration may lock against autovacuum. It locks the tables
 // in sorted name order and normally includes their descendants. A table touched only by
-// standalone ALTER TABLE ONLY … ENABLE ROW LEVEL SECURITY gets a parent-only first lock.
+// standalone ALTER TABLE ONLY … ENABLE ROW LEVEL SECURITY and by its policies gets a parent-only first lock.
 // The runner takes each lock under [FirstLockTimeout], then restores [LockTimeout].
 // [FirstLockTables] covers DDL targets (including REFERENCES), the tables of dropped or altered
 // indexes, and the tables referenced by foreign keys of a dropped table. Inside a DO block, it
@@ -380,9 +380,9 @@
 // first statement (-- pgmigrate:statement-timeout <Go duration>, [Migration.StatementTimeout]),
 // which [Locking.Exec] sets for the migration's statements alone. [PinSession] leaves the
 // session's statement_timeout unchanged. For a concurrent drop, [ExecNonTransactional] sets the
-// session's statement_timeout to the migration's declared bound, or [IndexBuildStatementTimeout]
-// where it declares none. For a concurrent build, it sets the session's statement_timeout to 0
-// and, on a server that has it, transaction_timeout to 0 (indexBuildSettings in lock.go), and
+// session's statement_timeout to the migration's declared bound, then Locking.StatementTimeout,
+// or [IndexBuildStatementTimeout] where neither declares one. For a concurrent build, it sets the
+// session's statement_timeout to 0 and, on a server that has it, transaction_timeout to 0 (indexBuildSettings), and
 // [Load] and [ExecNonTransactional] refuse a build that declares a bound. Either restores the
 // earlier values on return. transaction_timeout alone is optional because PostgreSQL 16 has no
 // such setting.

@@ -36,6 +36,10 @@ var touchedTablePatterns = []struct {
 	{regexp.MustCompile(`(?is)\breferences\s+(?:only\s+)?([\w."]+)`), 0, nil},
 }
 
+// touchedPolicyPattern finds the tables whose policies a statement changes. That locks a partitioned table without its
+// partitions.
+var touchedPolicyPattern = regexp.MustCompile(`(?is)\b(?:create|alter|drop)\s+policy\s+(?:if\s+exists\s+)?[\w."]+\s+on\s+([\w."]+)`)
+
 func alterTableTouch(sql string, tokens []sqlToken) touch {
 	r := headReader{sql: sql, tokens: tokens}
 	if !r.keyword("alter") || !r.keyword("table") {
@@ -122,6 +126,9 @@ func matchedTouches(sql string) (string, []touch) {
 		for _, name := range matchedNames(code, form.pattern, form.skipFirst) {
 			out = append(out, touch{name: name, writes: form.writes})
 		}
+	}
+	for _, name := range matchedNames(code, touchedPolicyPattern, nil) {
+		out = append(out, touch{name: name, only: true})
 	}
 	return code, out
 }

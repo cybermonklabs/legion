@@ -17,8 +17,7 @@ import (
 )
 
 func treeProjectScope(r *http.Request) string {
-	viewer, _ := viewerFrom(r.Context())
-	return string(access.VisibilityArgument(viewer))
+	return string(access.VisibilityArgument(viewerFrom(r.Context())))
 }
 
 func visibleTreeIssue(alias string) string {

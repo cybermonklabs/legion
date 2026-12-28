@@ -194,11 +194,13 @@ func (s *server) askRouteReachReader(ctx context.Context) func(*askReach) {
 	}
 }
 
+var askReachesQuery = inboxsql.AskReaches + asof.ListAsks(`$1::uuid[]::text[]`)
+
 func scanAskReaches(ctx context.Context, q queryer, askIDs []string) (map[string]askReach, error) {
 	reaches := make(map[string]askReach, len(askIDs))
 	var ids []string
 	var read []*askReach
-	rows, err := q.Query(ctx, inboxsql.AskReaches, askIDs)
+	rows, err := q.Query(ctx, askReachesQuery, askIDs)
 	if err != nil {
 		return nil, fmt.Errorf("load ask reach: %w", err)
 	}
@@ -236,12 +238,14 @@ func scanAskReach(row pgx.Row) (string, askReach, error) {
 	return askID, reach, nil
 }
 
+var inboxAskReplyChainsQuery = inboxsql.AskReplyChains + asof.ListComments(inboxsql.AskThreadComments(`$1::uuid[]`))
+
 func (s *server) loadInboxAskReplyChains(ctx context.Context, q queryer, who model.Actor, askIDs []string) (map[string][]model.Comment, error) {
 	replies := make(map[string][]model.Comment, len(askIDs))
 	for _, askID := range askIDs {
 		replies[askID] = []model.Comment{}
 	}
-	rows, err := q.Query(ctx, inboxsql.AskReplyChains, askIDs)
+	rows, err := q.Query(ctx, inboxAskReplyChainsQuery, askIDs)
 	if err != nil {
 		return nil, fmt.Errorf("load inbox ask replies: %w", err)
 	}

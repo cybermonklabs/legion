@@ -179,6 +179,10 @@ func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, project,
 	args = append(args, refs.VisibilityArg(caller))
 	scopeColumn := askReaderScopeColumn(len(args))
 	listed := inboxsql.InboxListedAsks("$1", inboxViewer)
+	items := ``
+	if atCut {
+		items = asof.ListAsks(inboxsql.ProjectAsks("$1")) + asof.ListComments(inboxsql.AskThreadComments(inboxsql.OpenAsks))
+	}
 	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return inboxRead{}, err
@@ -200,7 +204,7 @@ func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, project,
 		select `+inboxsql.AskReadColumns+`,
 		       i.key, i.title, i.assignee, i.priority, `+refs.IssuePriorityColumns+`,
 		       ar.project_key, ar.slug, ar.name, `+snoozeColumn+`, `+scopeColumn+`
-		`+inboxsql.AskReadFrom+asof.EveryAsk+`
+		`+inboxsql.AskReadFrom+items+`
 		`+refs.IssuePriorityJoin+snoozeJoin+`
 		where `+listed+`
 		  and ($2 = ''

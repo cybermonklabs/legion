@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
@@ -13,11 +14,14 @@ import (
 
 var DefaultMeaningVectorsPacing = FillPacing{Duty: 0.25, WALBytesPerSecond: 2 << 20}
 
-func RunMeaningVectorsFill(ctx context.Context, database *store.Store, leases duty.Leases, pacing FillPacing) {
-	runMeaningVectorsFillOn(ctx, clock.Real(), database, leases, pacing)
+const meaningVectorsFillRetry = time.Minute
+
+func RunMeaningVectorsFill(ctx context.Context, database *store.Store, leases duty.Leases, pacing FillPacing, retry time.Duration) {
+	runMeaningVectorsFillOn(ctx, clock.Real(), database, leases, pacing, retry)
 }
 
-func runMeaningVectorsFillOn(ctx context.Context, c clock.Clock, database *store.Store, leases duty.Leases, pacing FillPacing) {
+func runMeaningVectorsFillOn(ctx context.Context, c clock.Clock, database *store.Store, leases duty.Leases, pacing FillPacing, retry time.Duration) {
+	retry = cmp.Or(retry, meaningVectorsFillRetry)
 	saidPaused := false
 	runLeasedFill(ctx, c, leases, "meaning-vectors-fill", fillLoop{
 		fill: func(ctx context.Context) (int64, error) {
@@ -70,7 +74,7 @@ func runMeaningVectorsFillOn(ctx context.Context, c clock.Clock, database *store
 			return written, ctx.Err()
 		},
 		done:           database.MeaningVectorsFillDone,
-		retry:          time.Minute,
+		retry:          retry,
 		gone:           store.ErrMeaningVectorsFillProgressGone,
 		table:          "meaning_vectors_fill",
 		expectedRetry:  store.ErrMeaningVectorsFillPaused,

@@ -24,7 +24,8 @@ type requestPart struct {
 // OpenRequestPool opens a pool whose connections run as RequestRole and whose SQL requires a viewer.
 // It refuses effective ownership and privileges that can bypass row security. Closing system closes the request pool.
 func OpenRequestPool(ctx context.Context, system *Pool) (*Pool, error) {
-	return openRequestPool(ctx, system, asRequestRole, system.sizes.Request)
+	request, _ := system.SharedParts()
+	return openRequestPool(ctx, system, asRequestRole, int32(request))
 }
 
 // OpenRequestStore copies system with a request pool in place of its owner-authorized pool.
@@ -38,12 +39,17 @@ func OpenRequestStore(ctx context.Context, system *Store) (*Store, error) {
 
 // OpenRequestPoolForTest bounds the request pool by the test's own system pool ceiling.
 func OpenRequestPoolForTest(ctx context.Context, system *Pool) (*Pool, error) {
-	return openRequestPool(ctx, system, asRequestRole, min(system.sizes.Request, system.pool.Config().MaxConns))
+	return openRequestPool(ctx, system, asRequestRole, requestSizeForTest(system))
 }
 
 // OpenRequestPoolAsOwnerForTest carries viewer settings without changing to RequestRole.
 func OpenRequestPoolAsOwnerForTest(ctx context.Context, system *Pool) (*Pool, error) {
-	return openRequestPool(ctx, system, asOwnerForTest, min(system.sizes.Request, system.pool.Config().MaxConns))
+	return openRequestPool(ctx, system, asOwnerForTest, requestSizeForTest(system))
+}
+
+func requestSizeForTest(system *Pool) int32 {
+	request, _ := system.SharedParts()
+	return min(int32(request), system.pool.Config().MaxConns)
 }
 
 func openRequestPool(ctx context.Context, system *Pool, form settingsForm, size int32) (*Pool, error) {
@@ -54,6 +60,7 @@ func openRequestPool(ctx context.Context, system *Pool, form settingsForm, size 
 	config.MaxConns = size
 	config.MinConns = min(config.MinConns, size)
 	config.MinIdleConns = min(config.MinIdleConns, size)
+	config.ConnConfig.RuntimeParams["standard_conforming_strings"] = "on"
 	if form == asRequestRole {
 		config.ConnConfig.RuntimeParams["role"] = RequestRole
 		previousAfterConnect := config.AfterConnect
@@ -79,7 +86,10 @@ func openRequestPool(ctx context.Context, system *Pool, form settingsForm, size 
 			}
 		}
 	}
-	request := &Pool{pool: opened, sizes: system.sizes, request: &requestPart{system: system, form: form, observe: observeRequestStatement}}
+	request := &Pool{
+		pool: opened, roles: system.roles, poolSizes: system.poolSizes, baseAppName: system.baseAppName,
+		request: &requestPart{system: system, form: form, observe: observeRequestStatement},
+	}
 	if err := system.adopt(request); err != nil {
 		opened.Close()
 		return nil, err

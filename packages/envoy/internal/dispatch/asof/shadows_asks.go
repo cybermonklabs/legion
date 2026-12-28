@@ -86,25 +86,33 @@ var AskAnchorBlocksNotGivenStatement = anchorBlocksNotGiven("asks", askEvents)
 
 const commentsOfAsk = `array(select c.id::text from public.comments c where c.ask_id = a.id)`
 
+func askStateAtCut(cut string) string {
+	return `jsonb_build_array(
+			max(ev.id) filter (where ev.created_at <= ` + cut + `),
+			max(ev.id) filter (where ev.type = 'ask.handed_back' and ev.created_at <= ` + cut + `))`
+}
+
 func asksShadow(cut string) string {
-	return asksShadowOf(cut, `cross join lateral (
+	return asksShadowOf(`(
+				select ev.id from (`+askEvents(itemID("a.id"))+`) ev
+				where ev.type = 'ask.handed_back' and ev.created_at <= `+cut+`
+				order by ev.id desc limit 1
+			)`, `cross join lateral (
 		select ev.payload from (`+askEvents(itemID("a.id"))+`) ev
 		where ev.created_at <= `+cut+`
 		order by ev.id desc limit 1
 	) s`)
 }
 
-func everyAskShadow(cut string) (member, definition string) {
-	member = `ask_states_at_the_cut as materialized (
-		select distinct on (ev.payload->>'id') ev.payload->>'id' as item, ev.payload
-		from (` + askEvents(`array(select k.id::text from public.asks k)`) + `) ev
-		where ev.created_at <= ` + cut + `
-		order by ev.payload->>'id', ev.id desc
-	)`
-	return member, asksShadowOf(cut, `join ask_states_at_the_cut s on s.item = a.id::text`)
+func listedAsksShadow(cut string) string {
+	return asksShadowOf(`(select (known.state->>1)::bigint as id where known.state->>1 is not null)`,
+		`cross join lateral (select `+listedAsks.stateOf("a.id", cut)+` as state offset 0) known
+	cross join lateral (
+		select e.payload from public.events e where e.id = (known.state->>0)::bigint limit 1
+	) s`)
 }
 
-func asksShadowOf(cut, stateOfEach string) string {
+func asksShadowOf(handedBack, stateOfEach string) string {
 	question, options := askWordingAt.question, askWordingAt.options
 	answer := jsonValue(`s.payload->'answer'`)
 	state := `coalesce(s.payload->>'state', 'open')`
@@ -129,11 +137,7 @@ func asksShadowOf(cut, stateOfEach string) string {
 		public.search_vector('', public.search_text(` + question + ` || ' ' || public.ask_search_suffix(` + options + `, ` + answer + `))) as search,
 		case when a.kind = 'approval' then (
 			select (r.payload->>'id')::uuid
-			from (
-				select ev.id from (` + askEvents(itemID("a.id")) + `) ev
-				where ev.type = 'ask.handed_back' and ev.created_at <= ` + cut + `
-				order by ev.id desc limit 1
-			) h
+			from ` + handedBack + ` h
 			cross join lateral (
 				select ce.payload from (` + commentCreations(commentsOfAsk, "") + `) ce
 				where ce.id < h.id

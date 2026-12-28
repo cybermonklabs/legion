@@ -25,9 +25,6 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		return issueWriteResult{}, err
 	}
 	call.seenBlockers = seenBlockers
-	if err := s.preflightIssueWriteTargets(ctx, call); err != nil {
-		return issueWriteResult{}, err
-	}
 	for range closeCheckAttempts {
 		written, err := s.writeIssueWithRank(ctx, call)
 		if !errors.Is(err, errStaleCloseChecks) {
@@ -143,31 +140,9 @@ func (s *server) appendRankRunEvents(
 	return appended, nil
 }
 
-func (s *server) preflightIssueWriteTargets(ctx context.Context, call issueWriteCall) error {
-	if !viewerHidesRows(ctx) {
-		return nil
-	}
-	input := call.fields
-	parent, _, err := parseIssueParent(input.Parent)
-	if err != nil {
-		return err
-	}
-	waits, err := resolveIssueWaits(input.waits, call.seenBlockers...)
-	if err != nil {
-		return err
-	}
-	adds, _, err := normalizeNeedsChange(input.NeedsAdd, input.NeedsRemove, call.seenBlockers)
-	if err != nil {
-		return err
-	}
-	if input.NeedsAdd != nil {
-		waits = needsAddWaits(adds)
-	}
-	parentKey := ""
-	if parent != nil {
-		parentKey = *parent
-	}
-	if parentKey == "" && len(waits.targets) == 0 && input.Rank == nil {
+func (s *server) preflightIssueWriteTargets(ctx context.Context, call issueWriteCall, waits issueWaitsInput, parentKey string) error {
+	rank := call.fields.Rank
+	if parentKey == "" && len(waits.targets) == 0 && rank == nil {
 		return nil
 	}
 	return s.readIssueWritePreflight(ctx, func(q queryer) error {
@@ -176,10 +151,10 @@ func (s *server) preflightIssueWriteTargets(ctx context.Context, call issueWrite
 				return err
 			}
 		}
-		if input.Rank == nil {
+		if rank == nil {
 			return nil
 		}
-		for _, neighbour := range []*string{input.Rank.After, input.Rank.Before} {
+		for _, neighbour := range []*string{rank.After, rank.Before} {
 			if neighbour == nil {
 				continue
 			}

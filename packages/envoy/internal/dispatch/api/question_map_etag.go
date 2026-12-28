@@ -128,10 +128,7 @@ func (s *server) questionMapAAD(trees bool, kind, canonicalID string, who model.
 }
 
 func questionMapSight(ctx context.Context) string {
-	viewer, held := viewerFrom(ctx)
-	if !held {
-		return "unresolved"
-	}
+	viewer := viewerFrom(ctx)
 	digest := sha256.New()
 	for _, project := range viewer.Sees {
 		digest.Write([]byte(project))

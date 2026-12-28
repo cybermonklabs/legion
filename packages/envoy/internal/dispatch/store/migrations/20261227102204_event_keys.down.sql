@@ -14,3 +14,4 @@ drop function public.dispatch_session_last_event_keys(text[]);
 drop function public.dispatch_session_failed_delivery_event_keys(text, timestamptz, timestamptz);
 drop function public.dispatch_session_write_event_keys(text, text, bigint, text[], integer);
 drop function public.dispatch_person_words_event_keys(text, timestamptz, timestamptz);
+drop function public.dispatch_person_words_form_event_keys(text[], timestamptz, timestamptz);

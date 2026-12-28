@@ -233,7 +233,7 @@ func (s *server) writeRecipients(ctx context.Context, ids []int64) *model.WriteR
 	selected, err := s.deps.ResolveWriteDestinations(ctx, ids)
 	viewer, limited := restrictedPersonViewer(ctx)
 	answer.Known = answer.Known && err == nil && !limited
-	seen := map[string]int{}
+	added := map[string]int{}
 	add := func(item model.WriteRecipient) {
 		for _, attempt := range item.Attempts {
 			if item.Kind == "role" && attempt.SessionID == nil && !attempt.Kept {
@@ -241,11 +241,11 @@ func (s *server) writeRecipients(ctx context.Context, ids []int64) *model.WriteR
 			}
 		}
 		key := item.Kind + ":" + item.ID
-		if index, exists := seen[key]; exists {
+		if index, exists := added[key]; exists {
 			answer.Items[index].Attempts = mergeWriteRecipientAttempts(answer.Items[index].Attempts, item.Attempts)
 			return
 		}
-		seen[key] = len(answer.Items)
+		added[key] = len(answer.Items)
 		answer.Items = append(answer.Items, item)
 	}
 	filter := namedPeopleFilter{ctx: ctx, q: s.deps.Store.Pool, viewer: viewer}
@@ -340,10 +340,16 @@ func (s *server) visibleWriteRecipientEvents(ctx context.Context, ids []int64) (
 	if len(ids) == 0 {
 		return ctx, &model.WriteRecipients{Known: true}
 	}
-	unread := &model.WriteRecipients{}
+	unread := func(err error) (context.Context, *model.WriteRecipients) {
+		slog.WarnContext(ctx, "dispatch: name no recipient of a write whose events were not checked", "route", routeName(ctx), "error", err)
+		return ctx, &model.WriteRecipients{}
+	}
 	lazy, carried := ctx.Value(requestViewerKey{}).(*lazyViewer)
-	if !carried || lazy.read.Load() && lazy.err != nil {
-		return ctx, unread
+	if !carried {
+		return unread(errNoRequestViewer)
+	}
+	if lazy.read.Load() && lazy.err != nil {
+		return unread(lazy.err)
 	}
 	if lazy.read.Load() && viewerSeesEveryRow(lazy.viewer) {
 		return ctx, &model.WriteRecipients{Known: true, EventIDs: ids}
@@ -354,7 +360,7 @@ func (s *server) visibleWriteRecipientEvents(ctx context.Context, ids []int64) (
 	} else {
 		var err error
 		if viewer, err = s.viewerOf(ctx, lazy.caller); err != nil {
-			return ctx, unread
+			return unread(err)
 		}
 		ctx = withReadViewer(ctx, &lazyViewer{caller: lazy.caller, viewer: viewer})
 	}
@@ -363,11 +369,11 @@ func (s *server) visibleWriteRecipientEvents(ctx context.Context, ids []int64) (
 	}
 	rows, err := s.deps.Store.Pool.Query(ctx, `select id from events where id = any($1::bigint[]) order by id`, ids)
 	if err != nil {
-		return ctx, unread
+		return unread(err)
 	}
 	visible, err := pgx.CollectRows(rows, pgx.RowTo[int64])
 	if err != nil {
-		return ctx, unread
+		return unread(err)
 	}
 	return ctx, &model.WriteRecipients{Known: len(visible) == len(ids), EventIDs: visible}
 }

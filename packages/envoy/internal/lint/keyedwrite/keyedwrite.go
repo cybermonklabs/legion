@@ -88,6 +88,7 @@ const SharedPool = "github.com/sjawhar/envoy/internal/dispatch/store.Pool"
 var PoolStatementReceivers = []string{
 	SharedPool,
 	"github.com/sjawhar/envoy/internal/dispatch/store.ownerStatements",
+	"github.com/sjawhar/envoy/internal/dispatch/store.RawLeasePool",
 	"github.com/jackc/pgx/v5/pgxpool.Pool",
 	"github.com/jackc/pgx/v5/pgxpool.Conn",
 	"github.com/jackc/pgx/v5.Conn",
@@ -107,6 +108,8 @@ type Exception struct {
 
 const pool = "a pool statement boundary: its statement methods are judged at their call sites"
 
+const rawLeasePool = "the lease pool's raw handle wraps the pgx pool it opens on demand, and its statement methods are what the rule looks for at their call sites; following into it would judge every call an interface could send there"
+
 // Stops are functions whose bodies the rule does not follow: pool boundaries judged at their
 // call sites, and work that writes none of the request's own effects.
 var Stops = []Exception{
@@ -123,6 +126,11 @@ var Stops = []Exception{
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.begin"}, Reason: pool},
 	{Function: Function{"internal/dispatch/store/owner_rules.go", "ownerStatements.Query"}, Reason: pool},
 	{Function: Function{"internal/dispatch/store/owner_rules.go", "ownerStatements.QueryRow"}, Reason: pool},
+	{Function: Function{"internal/dispatch/store/pool.go", "RawLeasePool.Exec"}, Reason: rawLeasePool},
+	{Function: Function{"internal/dispatch/store/pool.go", "RawLeasePool.Query"}, Reason: rawLeasePool},
+	{Function: Function{"internal/dispatch/store/pool.go", "RawLeasePool.QueryRow"}, Reason: rawLeasePool},
+	{Function: Function{"internal/dispatch/store/pool.go", "RawLeasePool.Begin"}, Reason: rawLeasePool},
+	{Function: Function{"internal/dispatch/store/pool.go", "RawLeasePool.BeginTx"}, Reason: rawLeasePool},
 }
 
 // Allowed are the bare writes a keyed route may make, each with the reason the request's key
@@ -137,7 +145,8 @@ var Allowed = []Exception{
 // WritingSQLFunctions is every SQL function the migrations of internal/dispatch/store/migrations
 // create whose body, as the latest migration to define it leaves it, writes a row: a write
 // statement of its own, or a call of another such function. A statement that selects one writes
-// as an insert does. The list is sorted.
+// as an insert does. The list is sorted. No test holds it to the migrations: one missing here makes
+// the rule read its caller's statement as a read.
 var WritingSQLFunctions = []string{
 	"artifact_deletions_question_revisions", "artifact_reviews_event_seq",
 	"artifact_versions_document_search", "artifact_versions_file_text", "artifact_versions_issues_search",
@@ -149,7 +158,7 @@ var WritingSQLFunctions = []string{
 	"check_states_owe_project", "check_states_owe_project_approval_requirement",
 	"check_states_owe_pull_request", "check_states_owe_reparented_approval", "check_states_owe_result",
 	"check_states_owe_retraction", "check_states_owe_verification_approval",
-	"check_states_rekey_former_heads", "ci_check_map_heads_owe", "comment_side_table_watermark",
+	"check_states_rekey_former_heads", "ci_check_map_heads_owe", "comment_list_mark", "comment_side_table_watermark",
 	"comment_watermark_bump",
 	"comments_question_revisions", "comments_search_term_queue", "comments_watermark",
 	"dashboard_builds_last_live", "delivery_change_log", "delivery_change_log_pending",
@@ -170,7 +179,8 @@ var WritingSQLFunctions = []string{
 	"issue_resolved_recompute", "issues_issue_resolved", "issues_priority_members_delete",
 	"issues_priority_members_fields", "issues_priority_members_pair", "issues_priority_members_rank",
 	"issues_priority_members_recompute", "issues_search_items_queue", "issues_search_term_queue",
-	"item_blocks_owe", "legion_observations_current", "merge_bot_index_staging_prefixes",
+	"item_blocks_owe", "legion_observations_current", "meaning_vectors_fill_batch", "meaning_vectors_repair_owner",
+	"merge_bot_index_staging_prefixes",
 	"merge_bot_mark_notice_told", "merge_window_design_gate_rows", "merge_window_dispatch_rows",
 	"merge_window_event_rows", "merge_window_group_rows",
 	"merge_window_journal_claimed_dispatch_changes", "merge_window_journal_dispatch_changes",
@@ -189,7 +199,7 @@ var WritingSQLFunctions = []string{
 	"refs_forms_owe_deleted_block_refs", "refs_forms_owe_deleted_comment_block_refs",
 	"refs_forms_owe_deleted_message_block_refs", "refs_forms_owe_version", "refs_grammar_owe",
 	"refs_grammar_owe_ask_scope", "refs_grammar_owe_version", "refs_one_source_relay", "refs_result_forms_relay",
-	"refs_store_forms_relay", "role_holders_mirror", "search_items_bm25_counts_write",
+	"refs_store_forms_relay", "role_holders_mirror", "search_coverage_issue_refresh", "search_items_bm25_counts_write",
 	"search_items_queue_by_id", "search_items_word_counts_after_delete",
 	"search_items_word_counts_after_insert", "search_items_word_counts_after_update",
 	"search_word_counts_add", "sync_route_roster_session_projects", "task_progress_owe",

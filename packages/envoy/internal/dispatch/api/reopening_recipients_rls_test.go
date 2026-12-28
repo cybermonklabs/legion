@@ -1,15 +1,18 @@
 package api
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -79,6 +82,63 @@ func TestAReopeningNamesTheEventsOfEachIssueItsWriterSees(t *testing.T) {
 			}
 			if hidden && len(named) >= len(events) {
 				t.Errorf("write_recipients names %v, more than the writer's own of %+v", named, events)
+			}
+		})
+	}
+}
+
+func TestARepeatedWriteNamesNoRecipientOfAParentThatBecameHidden(t *testing.T) {
+	t.Parallel()
+	todo := map[string]any{"status": "todo"}
+	for name, write := range map[string]struct {
+		method, path string
+		body         map[string]any
+	}{
+		"a v1 patch":         {http.MethodPatch, "/api/v1/issues/PUB-1", todo},
+		"a v2 patch":         {http.MethodPatch, "/api/v2/issues/PUB-1", todo},
+		"a v1 status change": {http.MethodPost, "/api/v1/issues/PUB-1/status-change", todo},
+		"a v2 status write": {http.MethodPost, "/api/v2/issues/PUB-1/status-writes",
+			map[string]any{"status": "todo", "expected_sequence": 0, "write_id": "414bdba8-1111-4111-8111-111111111111"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			seedIssueWriteProjects(t, database)
+			seedIssueWriteRow(t, database, "PRIV-1", "", "in_progress", "A", nil)
+			seedIssueWriteRow(t, database, "PUB-1", "PRIV-1", "triage", "B", nil)
+			mounted := newRLSServer(t, database, true, testServerOptions{})
+			mounted.served.deps.ResolveWriteDestinations = func(ctx context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
+				rows, err := database.Pool.Query(ctx, `select id, issue_key from events where id = any($1) order by id`, ids)
+				if err != nil {
+					return nil, err
+				}
+				return pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.WriteEventDestinations, error) {
+					var event model.Event
+					err := row.Scan(&event.ID, &event.IssueKey)
+					return model.WriteEventDestinations{Event: event, Items: []model.WriteRecipient{{Kind: "session", ID: "watcher-of-" + *event.IssueKey, State: "routed"}}}, err
+				})
+			}
+			send := func() (model.WriteRecipients, string) {
+				t.Helper()
+				request := withPerson(brokerRequest(t, write.method, write.path, write.body, "", ""), "bob")
+				request.Header.Set(contracts.IdempotencyKeyHeader, "before-the-parent-is-hidden")
+				response := mounted.serve(t, request)
+				requireTaken(t, name, response, http.StatusOK)
+				return decodeBody[struct {
+					Recipients model.WriteRecipients `json:"write_recipients"`
+				}](t, response).Recipients, response.Body.String()
+			}
+			first, body := send()
+			if !strings.Contains(body, "watcher-of-PRIV-1") || !strings.Contains(body, "watcher-of-PUB-1") {
+				t.Fatalf("the write names %+v, want the watchers of the issue and of its public parent", first)
+			}
+			takeProjectFromTheReader(t, database, mounted.served.deps.Events, "PRIV")
+			again, body := send()
+			if strings.Contains(body, "PRIV-1") || !strings.Contains(body, "watcher-of-PUB-1") {
+				t.Errorf("the repeat names %+v once the parent is hidden, want the issue's own watcher alone", again)
+			}
+			if again.Known || len(again.EventIDs) >= len(first.EventIDs) {
+				t.Errorf("the repeat answers known %t and events %v, want an incomplete answer that keeps fewer than %v", again.Known, again.EventIDs, first.EventIDs)
 			}
 		})
 	}

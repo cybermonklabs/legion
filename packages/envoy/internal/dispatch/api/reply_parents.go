@@ -76,8 +76,8 @@ func blankPosts(encoded []byte, named []namedPost, readable map[string]bool) ([]
 }
 
 func (s *server) hideNamedPosts(ctx context.Context, encoded []byte) ([]byte, bool, error) {
-	viewer, held := viewerFrom(ctx)
-	if !held || viewerSeesEveryRow(viewer) {
+	viewer := viewerFrom(ctx)
+	if viewerSeesEveryRow(viewer) {
 		return encoded, false, nil
 	}
 	named := namedPosts(encoded)

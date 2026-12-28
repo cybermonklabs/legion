@@ -147,6 +147,18 @@ func TestTheKeyFillCarriesKeysInPagesThatFitItsLimit(t *testing.T) {
 	requireRowSecurityExpectedKeys(t, database, quoting.tables)
 }
 
+// openWriters names the client transactions of the database that have written: a key fill waits for each older one.
+func openWriters(t *testing.T, database *Store) []string {
+	t.Helper()
+	var open []string
+	if err := database.Pool.QueryRow(t.Context(), `select coalesce(array_agg(format('process %s after %s', pid, query) order by pid), '{}')
+		from pg_stat_activity where datname = current_database() and backend_type = 'client backend'
+			and backend_xid is not null and pid <> pg_backend_pid()`).Scan(&open); err != nil {
+		t.Fatalf("read who holds the key fill up: %v", err)
+	}
+	return open
+}
+
 // A row that a user's write holds for some seconds is no row that the fill cannot finish. The walk halves its batch 13
 // times before it takes one row alone, so the row is held for longer than that. The holder begins to write only once the
 // fill has seen every older transaction end, since the fill would wait for the holder too.
@@ -173,7 +185,7 @@ func TestTheKeyFillWaitsForARowThatAnotherTransactionHolds(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer holder.Rollback(context.Background())
-			held, met, waited := int64(0), 0, false
+			held, met, polls, waited := int64(0), 0, 0, false
 			fills := replies.fills()
 			fills[0].around = func(ctx context.Context, batch func() (bool, error)) (bool, error) {
 				if waited && held == 0 {
@@ -185,6 +197,12 @@ func TestTheKeyFillWaitsForARowThatAnotherTransactionHolds(t *testing.T) {
 				}
 				done, err := batch()
 				waited = waited || done
+				// No client but the test's own holder writes here, and it lets go only after the fill's wait.
+				if polls++; !waited && polls%1000 == 0 {
+					if open := openWriters(t, database); len(open) != 0 {
+						return false, fmt.Errorf("after %d polls the fill still waits for %q", polls, open)
+					}
+				}
 				if ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 					if met++; met == heldFor {
 						if err := holder.Rollback(ctx); err != nil {

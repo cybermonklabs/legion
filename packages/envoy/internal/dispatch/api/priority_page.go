@@ -132,7 +132,7 @@ func priorityPageQuery(from priorityPageFrom, limited bool) string {
 		  and (`+priorityPageOrder+`) > ($4::integer, $5::text, $6::timestamptz, $7::text)`, "", "p.place"
 	}
 	members := priorityPageMembersOf(limited)
-	reads := listingReadsOf(listingResolved, listingPageSeed, limited)
+	reads := listingReadsOf(listingResolved, listingPageSeed, "", limited)
 	return `with recursive priority_page as materialized (
 		select m.issue_key as key, row_number() over (order by ` + priorityPageOrder + `) as place
 		from priority_members m

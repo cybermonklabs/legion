@@ -22,7 +22,7 @@ func (s *server) projectKeyedAnswer(ctx context.Context, body []byte) ([]byte, b
 	if len(body) == 0 {
 		return body, false, nil
 	}
-	if viewer, held := viewerFrom(ctx); held && viewerSeesEveryRow(viewer) {
+	if viewerSeesEveryRow(viewerFrom(ctx)) {
 		return body, false, nil
 	}
 	if trimmed := bytes.TrimSpace(body); !bytes.HasPrefix(trimmed, []byte("{")) && !bytes.HasPrefix(trimmed, []byte("[")) {

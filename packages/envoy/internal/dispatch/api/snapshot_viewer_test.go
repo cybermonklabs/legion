@@ -202,8 +202,8 @@ func TestAnAnswerIsJudgedByTheLastSnapshotOfItsRequest(t *testing.T) {
 				(&lazyViewer{caller: gate.caller, viewer: viewer, latest: gate.latest}).recordLatest()
 			}
 			withHeldViewer(ctx, sees("HELD")).Value(requestViewerKey{}).(*lazyViewer).recordLatest()
-			if viewer, carried := viewerFrom(withAnswerViewer(ctx)); !carried || !slices.Equal(viewer.Sees, test.want) {
-				t.Errorf("the answer is judged by a viewer of %v (carried: %t), want %v", viewer.Sees, carried, test.want)
+			if viewer := viewerFrom(withAnswerViewer(ctx)); !slices.Equal(viewer.Sees, test.want) {
+				t.Errorf("the answer is judged by a viewer of %v, want %v", viewer.Sees, test.want)
 			}
 			if gate.hidesNothing() {
 				t.Error("the answer goes out unread, though its reader does not see every row")

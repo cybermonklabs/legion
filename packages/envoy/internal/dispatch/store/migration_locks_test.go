@@ -20,18 +20,12 @@ import (
 )
 
 // firstLockFormVersion is the first migration that has to have one of the two lock forms (lockForm).
-const firstLockFormVersion = 20261225163010
+const firstLockFormVersion = 20261225163002
 
 const longestLockWait = 3 * time.Second
 
-// lockFormExceptions names the migrations with neither lock form, each with its reason.
-var lockFormExceptions = map[string]string{
-	"20261225194950_issue_row_security.up.sql": "the runner locks issues with NOWAIT before the file, until the change that this one stands on gives the file its wait",
-}
-
 // TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation applies each new migration behind what the runner
-// does before it, and reads its locks. From firstLockFormVersion on, each has one of the two lock forms. An entry of
-// lockFormExceptions whose migration has one fails too, so that no exception outlives its reason.
+// does before it, and reads its locks. From firstLockFormVersion on, each has one of the two lock forms.
 func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -234,9 +228,13 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261225163002_graph_edges_security_invoker": {
 			"graph_edges": {"AccessExclusiveLock"},
 		},
-		"20261225163003_delivery_views_security_invoker": {},
-		"20261225163004_request_projection_owners":       {},
-		"20261225163005_role_for_build_function":         {},
+		"20261225163003_delivery_views_security_invoker":                     {},
+		"20261225163004_request_projection_owners":                           {},
+		"20261225163005_role_for_build_function":                             {},
+		"20261225163012_ci_repair_needs_security_invoker":                    {},
+		"20261225163013_ci_lane_serving_security_invoker":                    {},
+		"20261225163014_pull_request_serving_window_checks_security_invoker": {},
+		"20261225163015_ci_receipt_uncovered_security_invoker":               {},
 		"20261225194950_issue_row_security": {
 			"issues": {"AccessExclusiveLock"},
 		},
@@ -283,6 +281,42 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 	}
 	if err := relRows.Err(); err != nil {
 		t.Fatalf("read existing relations: %v", err)
+	}
+
+	heldRelations := map[string]bool{
+		"graph_nodes":             true,
+		"artifacts":               true,
+		"comments":                true,
+		"messages":                true,
+		"message_blocks":          true,
+		"asks":                    true,
+		"document_blocks":         true,
+		"issues":                  true,
+		"artifact_versions":       true,
+		"graph_tuples":            true,
+		"document_block_texts":    true,
+		"ask_block_texts":         true,
+		"comment_block_texts":     true,
+		"projects":                true,
+		"document_search":         true,
+		"embeddings":              true,
+		"refs":                    true,
+		"block_refs":              true,
+		"ask_block_refs":          true,
+		"comment_block_refs":      true,
+		"message_block_refs":      true,
+		"comment_blocks":          true,
+		"ask_blocks":              true,
+		"events":                  true,
+		"issue_components":        true,
+		"issue_links":             true,
+		"components":              true,
+		"issue_component_members": true,
+	}
+	for rel := range heldRelations {
+		if !existingRelations[rel] {
+			t.Fatalf("held relation %s does not exist before this change's migrations", rel)
+		}
 	}
 
 	control, err := db.Pool.Begin(ctx)
@@ -337,7 +371,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := heldRelationLockErrors(controlLocks, existingRelations); !slices.Equal(got, []string{"comments"}) {
+	if got := heldRelationLockErrors(controlLocks, existingRelations, heldRelations); !slices.Equal(got, []string{"comments"}) {
 		t.Fatalf("a transaction that alters comments and reads messages violates the rule on %v, want [comments]; its locks: %v", got, controlLocks)
 	}
 	if err := control.Rollback(ctx); err != nil {
@@ -412,7 +446,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		for relation := range standing {
 			existing[relation] = true
 		}
-		for _, relation := range heldRelationLockErrors(locks, existing) {
+		for _, relation := range heldRelationLockErrors(locks, existing, heldRelations) {
 			t.Errorf("%s took AccessExclusiveLock on held relation %s beside another existing relation", name, relation)
 		}
 		aboveRead := map[string][]string{}
@@ -477,15 +511,8 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 			}
 			checkLocks(m, locks, wantAbove, hasWant)
 			if m.Version >= firstLockFormVersion {
-				failures := form.errors(standing)
-				reason, excepted := lockFormExceptions[m.Name]
-				switch {
-				case excepted && len(failures) == 0:
-					t.Errorf("%s has a lock form now: take out its exception (%s)", m.Name, reason)
-				case !excepted:
-					for _, failure := range failures {
-						t.Errorf("%s %s", m.Name, failure)
-					}
+				for _, failure := range form.errors(standing) {
+					t.Errorf("%s %s", m.Name, failure)
 				}
 			}
 			if err := tx.Commit(ctx); err != nil {
@@ -577,11 +604,6 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 			t.Fatalf("apply %s: %v", m.Name, execErr)
 		}
 		checkLocks(m, observed, wantAbove, hasWant)
-	}
-	for name := range lockFormExceptions {
-		if !pendingSet[strings.TrimSuffix(name, ".up.sql")] {
-			t.Errorf("lockFormExceptions names %s, which is not among this change's migrations", name)
-		}
 	}
 }
 
@@ -729,7 +751,7 @@ func TestALockFormWaitsForOneRelationOrTakesSeveralAtOnce(t *testing.T) {
 	}
 }
 
-func heldRelationLockErrors(locks map[string][]string, existing map[string]bool) []string {
+func heldRelationLockErrors(locks map[string][]string, existing, held map[string]bool) []string {
 	var relations int
 	for relation := range locks {
 		if existing[relation] {
@@ -741,7 +763,7 @@ func heldRelationLockErrors(locks map[string][]string, existing map[string]bool)
 	}
 	var failures []string
 	for relation, modes := range locks {
-		if existing[relation] && busyTable(relation) && slices.Contains(modes, "AccessExclusiveLock") {
+		if existing[relation] && held[relation] && slices.Contains(modes, "AccessExclusiveLock") {
 			failures = append(failures, relation)
 		}
 	}
@@ -751,7 +773,8 @@ func heldRelationLockErrors(locks map[string][]string, existing map[string]bool)
 
 func TestHeldRelationLockRuleAllowsOnlyOneExistingRelation(t *testing.T) {
 	t.Parallel()
-	existing := map[string]bool{"comments": true, "quiet": true}
+	existing := map[string]bool{"comments": true, "messages": true}
+	held := map[string]bool{"comments": true}
 	for _, test := range []struct {
 		name  string
 		locks map[string][]string
@@ -759,12 +782,12 @@ func TestHeldRelationLockRuleAllowsOnlyOneExistingRelation(t *testing.T) {
 	}{
 		{"held alone", map[string][]string{"comments": {"AccessExclusiveLock"}}, nil},
 		{"held beside new table", map[string][]string{"comments": {"AccessExclusiveLock"}, "new_table": {"AccessExclusiveLock"}}, nil},
-		{"held beside existing read", map[string][]string{"comments": {"AccessExclusiveLock"}, "quiet": {"AccessShareLock"}}, []string{"comments"}},
-		{"held beside existing write", map[string][]string{"comments": {"AccessExclusiveLock"}, "quiet": {"ShareRowExclusiveLock"}}, []string{"comments"}},
-		{"trigger beside existing read", map[string][]string{"comments": {"ShareRowExclusiveLock"}, "quiet": {"AccessShareLock"}}, nil},
+		{"held beside existing read", map[string][]string{"comments": {"AccessExclusiveLock"}, "messages": {"AccessShareLock"}}, []string{"comments"}},
+		{"held beside existing write", map[string][]string{"comments": {"AccessExclusiveLock"}, "messages": {"ShareRowExclusiveLock"}}, []string{"comments"}},
+		{"trigger beside existing read", map[string][]string{"comments": {"ShareRowExclusiveLock"}, "messages": {"AccessShareLock"}}, nil},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			if got := heldRelationLockErrors(test.locks, existing); !slices.Equal(got, test.want) {
+			if got := heldRelationLockErrors(test.locks, existing, held); !slices.Equal(got, test.want) {
 				t.Fatalf("held-relation violations = %v, want %v", got, test.want)
 			}
 		})
