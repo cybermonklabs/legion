@@ -148,6 +148,7 @@ func runTokens(ctx context.Context, rep *report, o options) error {
 	)
 	// The candidate asks the Dispatch stand-in about holds.
 	candidateSettings := append(append([]string{}, shared...),
+		"BROKER_HOLD_REQUIRES_DEADLINE=true",
 		"BROKER_PROJECT_ACCESS_URL="+dispatch.url,
 		"BROKER_PROJECT_ACCESS_TOKEN_FILE="+dispatchTokenFile,
 	)
