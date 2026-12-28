@@ -185,7 +185,7 @@ func TestThePreviousBuildServesAndKeepsItsHandoversWhileThisBuildFillsTheHandove
 	phase1.finish(t, "the migration and the first batch")
 	gateWrites, gateFailed, gateLongest := phase1.during(gated, committed)
 	waitSamples, longestOnEvents := phase1.eventWaitsDuring(gated, committed.Add(time.Second))
-	t.Logf("from the migration's first wait on the gate to its commit, %s: the previous build sent %d writes, %d failed, the longest %s; in %d lock samples one of its connections waited for events, the longest %s (the migration's lock_timeout %s, its held time %s)",
+	t.Logf("from the migration's first wait on the gate to its commit, %s: the previous build had %d writes in flight, %d failed, the longest %s; in %d lock samples one of its connections waited for events, the longest %s (the migration's lock_timeout %s, its held time %s)",
 		committed.Sub(gated).Round(time.Millisecond), gateWrites, gateFailed, gateLongest.Round(time.Millisecond), waitSamples, longestOnEvents.Round(time.Millisecond),
 		handoverRollMigrationLockTimeout, heldTrigger.Round(time.Millisecond))
 	if bound := handoverRollMigrationLockTimeout + heldTrigger + 250*time.Millisecond; heldTrigger == 0 || gateWrites == 0 || gateFailed != 0 || waitSamples == 0 || longestOnEvents > bound || retries == 0 {
@@ -778,14 +778,14 @@ type handoverRollWrite struct {
 	failed     bool
 }
 
-// during counts the writes sent from from to to, how many failed, and the longest. A write sent
-// in that span locks its issue before it appends its event, so a batch of the fill, which starts
-// after the migration's commit, holds up none of them.
+// during counts the writes in flight at any time from from to to, how many failed, and the
+// longest: a write sent before from and still waiting counts, as each writer stuck behind the
+// migration is.
 func (r *handoverRoll) during(from, to time.Time) (writes, failed int, longest time.Duration) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, w := range r.records {
-		if w.begin.Before(from) || w.begin.After(to) {
+		if w.end.Before(from) || w.begin.After(to) {
 			continue
 		}
 		writes++
