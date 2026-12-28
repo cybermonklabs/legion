@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -947,12 +948,25 @@ func TestEveryCIRecordWriteMarksTheIssueInLegacyMode(t *testing.T) {
 		}
 		settleOwed(t, rig.checkStatesRig)
 		rig.record(70, eachHeadH1, checkStatesJob, 701, "completed", "success")
+		verifyKey := "verify." + cistore.Key(ciSettlementOwner, ciSettlementName, "70", eachHeadH1)
+		testwait.Until(t, "the listener's verify request of the former head H1", func() (bool, bool) {
+			held := rig.listener.holds(verifyKey)
+			return held, held
+		})
+		rig.record(99, eachHeadH2, "barrier-job", 992, "in_progress", "")
+		rig.awaitRecordProcessed(t, 99, eachHeadH2)
+		settleOwed(t, rig.checkStatesRig)
+		if left := dueMarks(t, rig.database); left != 0 {
+			t.Fatalf("%d marks are left once the writes of the former head H1 before the verify are settled, want none", left)
+		}
 		reconciler := rig.reconciler(t, client, nil)
 		testwait.Until(t, "the verify pass's marks of the former head H1", func() ([2]int, bool) {
 			reconciler.Verify(t.Context())
 			marks := [2]int{dueMarksHeld(t, rig.database, rig.issue), dueMarksHeld(t, rig.database, linked)}
-			return marks, marks[0] > 0 && marks[1] > 0
+			return marks, marks[0] > 0 && marks[1] > 0 && !rig.listener.holds(verifyKey)
 		})
+		rig.record(99, eachHeadH2, "barrier-job", 993, "in_progress", "")
+		rig.awaitRecordProcessed(t, 99, eachHeadH2)
 		wantEachMarked(t, rig, linked, 1, "the verify of the former head")
 		if asked := standIn.askedAbout(eachHeadH1); asked != 0 {
 			t.Fatalf("the verify of the former head asked GitHub %d times about it, want none", asked)
