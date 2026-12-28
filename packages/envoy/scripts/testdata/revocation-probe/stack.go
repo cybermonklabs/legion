@@ -108,13 +108,10 @@ func standUp(dir string) (*issuer, string, error) {
 // --- A Dispatch for the hold gate ------------------------------------------------------------------
 
 // dispatchStand answers the broker's project-access client as Dispatch's access routes answer it
-// (internal/cipher/projectaccess), as an IAP deployment's Dispatch does: every person a full
-// member who sees every project and is not held until an hour after the answer's as_of
-// (not_held_until). A person marked undeadlined is answered not held with no deadline, which a
-// broker under BROKER_HOLD_REQUIRES_DEADLINE holds uncheckable (internal/cipher/hold, notHeld,
-// errNoDeadline), as the in-process batch test sets its uncheckable person up
-// (internal/cipher/api, newBatchBroker with requireDeadline). It holds every caller to its one
-// bearer.
+// (internal/cipher/projectaccess): every person a full member who sees every project and is not
+// held until an hour after the answer's as_of (not_held_until). A person marked undeadlined is
+// answered not held with no deadline, as Dispatch's own access route answers every person, which
+// the broker serves. It holds every caller to its one bearer.
 type dispatchStand struct {
 	url, token string
 
