@@ -251,6 +251,39 @@ func TestAClaimReleasedBehindTheCursorIsReadInThatPass(t *testing.T) {
 	}
 }
 
+// An answer GitHub gives with a server error keeps its claim's lease, though the broker stores it:
+// it settles no receipt and says nothing of the object, so the claim lapses and the object is read
+// again. GitHub answers acme's one object with 502; the pass stores that answer, and the claim keeps
+// a finite time. With the claim 31 minutes old, the lapsed claim's search finds the stored 502 and
+// does not keep the claim for it, and the pass reads the object again; GitHub's 200 then settles the
+// receipt. The controls: a repair that ends the lease on any stored answer, or whose search keeps a
+// lapsed claim for a stored 502, never reads the object again.
+func TestAServerErrorAnswerKeepsItsLeaseAndTheObjectIsReadAgain(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	rig, acme := newLeaseRig(t, 1)
+	rig.serverErr("70000", true)
+	rig.step.Run(ctx, time.Now().Add(reconcileInterval))
+	var ended bool
+	if err := rig.pool.QueryRow(ctx, `select bool_or(claimed_at = 'infinity') from ci_receipt_debts`).Scan(&ended); err != nil {
+		t.Fatal(err)
+	}
+	if reads := rig.github.reads()["70000"]; reads != 1 || ended {
+		t.Fatalf("the pass read the object %d times and ended its claim's lease: %t, want one read GitHub answered with 502"+
+			" and the lease kept", reads, ended)
+	}
+	rig.serverErr("70000", false)
+	rig.ageClaims(CIRepairClaimLease + time.Minute)
+	rig.step.Run(ctx, time.Now().Add(reconcileInterval))
+	if reads := rig.github.reads()["70000"]; reads != 2 {
+		t.Fatalf("with the claim 31 minutes old the pass read the object %d times in all, want the second read: the stored"+
+			" answer is GitHub's 502", reads)
+	}
+	if settled := rig.applyStoredAnswer(acme.name); settled != 1 {
+		t.Errorf("the second read's answer, applied, settled %d receipts, want acme's one", settled)
+	}
+}
+
 // newLeaseRig is a budget rig of one installation, acme, with objects check runs of acme/app, each its
 // own receipt of a lost copy, whose token and window the process has seen; reads go 1 ms apart.
 func newLeaseRig(t *testing.T, objects int) (*budgetRig, *budgetAccount) {
@@ -271,6 +304,16 @@ func (rig *budgetRig) drop(id string, cut bool) {
 	} else {
 		delete(rig.github.dropped, id)
 	}
+}
+
+// serverErr makes GitHub answer reads of object id with 502, or no longer.
+func (rig *budgetRig) serverErr(id string, fail bool) {
+	rig.github.mu.Lock()
+	defer rig.github.mu.Unlock()
+	if rig.github.serverError == nil {
+		rig.github.serverError = map[string]bool{}
+	}
+	rig.github.serverError[id] = fail
 }
 
 // receive applies, as the CI intake does, a receipt of kind for acme/app's object 70000 at head
