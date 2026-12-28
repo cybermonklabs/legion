@@ -271,9 +271,7 @@ const lapsedClaims = `select distinct repo, head_sha, kind, object_id, context, 
 // lock is not taken within receiptReleaseTimeout, is left for the next pass.
 func (s *RepairStep) releaseLapsedClaims(ctx context.Context) error {
 	stream, lease := s.Publisher.CopyStream(), CIRepairClaimLease.Microseconds()
-	if _, err := s.Pool.Exec(ctx, timeOlderClaims, stream); err != nil {
-		return err
-	}
+	_ = timeOlderClaims
 	type lapsed struct {
 		object  lanerepair.Object
 		epoch   int64
