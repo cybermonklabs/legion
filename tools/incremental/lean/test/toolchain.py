@@ -1,0 +1,140 @@
+#!/usr/bin/env python3
+"""The garden after somebody wrote to a file of the toolchain, beside `lake build`.
+
+    toolchain.py --work DIR --toolchain DIR --engine PROGRAM --plugin PROGRAM [--wrap COMMAND] [--jobs N]
+
+DIR gets a copy of the toolchain, about 3.5 GB, whose files change here. A file that comes out with the bytes that it had
+changes nothing. With other bytes every module compiles and none is kept. Where nobody can tell which of the two it is, each
+module that would compile fails, with the reason. It also says how long the plug-in takes to start, and what Lake compiles in
+each case.
+"""
+
+import argparse
+import pathlib
+import shutil
+import sys
+import time
+
+import by_hand
+from run_edits import HERE, UNIT, Builds, built, compare, replace_tree
+
+LISTED = "is not the file that the toolchain's manifest lists"
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    for name in ("work", "toolchain", "engine", "plugin"):
+        parser.add_argument(f"--{name}", required=True)
+    parser.add_argument("--wrap", default="")
+    parser.add_argument("--jobs", type=int, default=8)
+    options = parser.parse_args()
+    work = pathlib.Path(options.work).resolve()
+    shutil.rmtree(work, ignore_errors=True)
+    work.mkdir(parents=True)
+    toolchain = work / "toolchain"
+    shutil.copytree(options.toolchain, toolchain, symlinks=True)
+    options.work, options.toolchain = str(work), str(toolchain)
+    builds, tree, check = Builds(options), work / "engine", by_hand.check
+    replace_tree(HERE / "garden", tree)
+    asks = argparse.Namespace(**vars(options), cache=str(builds.cache))
+
+    def build():
+        """What became of the modules, how the build ended, and what was said."""
+        _, done, _ = builds.with_engine(tree)
+        ends = [found[1] for line in done.stdout.splitlines() if (found := UNIT.match(line))]
+        return {end: ends.count(end) for end in sorted(set(ends))}, done.returncode, done.stdout + done.stderr
+
+    def lake():
+        """The same garden built from nothing with Lake: how that ended, and what it left."""
+        other = work / "lake"
+        replace_tree(HERE / "garden", other)
+        shutil.rmtree(work / "lake-cache", ignore_errors=True)
+        done = builds.with_lake(other, work / "lake-cache")[1]
+        return done.returncode, built(other)
+
+    def start():
+        """How long the plug-in takes until it speaks."""
+        began = time.monotonic()
+        plugin = by_hand.PlugIn(asks, tree)
+        took = time.monotonic() - began
+        plugin.process.stdin.close()
+        plugin.process.wait()
+        return took
+
+    ends, code, said = build()
+    count = ends.get("ran", 0)
+    check("the garden is built", code == 0 and count > 50 and ends == {"ran": count}, said[-300:] if code else count)
+    kept, first = ({"kept": count}, 0), built(tree)
+    check("and kept", build()[:2] == kept)
+    usual = start()
+    before, cache = work / "lake-before", work / "lake-before-cache"
+    replace_tree(HERE / "garden", before)
+
+    def lake_again(when):
+        """Says what Lake compiles in a garden that it had built when the toolchain was as it came."""
+        ran, done, _ = builds.with_lake(before, cache)
+        rules = sorted({why.split(":")[0] for why in ran.values()})
+        print(f"Lake {when}: {len(ran)} of {count} compiled, for {rules}, exit {done.returncode}", flush=True)
+
+    lake_again("from nothing")
+    check("Lake makes the same", (differ := compare(first, built(before))) == [], differ[:6])
+    lake_again("with nothing changed")
+
+    # The same bytes at another time
+    core = toolchain / "lib/lean/Init/Core.olean"
+    core.write_bytes(core.read_bytes())
+    again = start()
+    after = start()
+    print(f"seconds to start: {usual:.2f} as usual, {again:.2f} after a file was written again, {after:.2f} the next time", flush=True)
+    check("a file that was written again with the same bytes changes nothing", (found := build())[:2] == kept, found[0])
+    check("and all files are compared only once for it", again > 2 * after, f"{again:.2f} s, then {after:.2f} s")
+    for garden in (tree, before):
+        (garden / "Garden/Num.lean").write_text((garden / "Garden/Num.lean").read_text() + "\n-- another line\n")
+    ends, code, said = build()
+    check("a module compiles then as before", code == 0 and ends == {"kept": count - 1, "ran": 1}, ends)
+    lake_again("with a comment in Garden.Num after a file was written again")
+    core.write_bytes(core.read_bytes())
+    check("a second time too", (found := build())[:2] == kept, found[0])
+    shutil.copy(HERE / "garden/Garden/Num.lean", tree / "Garden/Num.lean")
+    build()
+
+    # Other bytes: in a file that no compile reads, in the record of a module that every other one imports, and one that is gone
+    for path, change in (
+        ("include/lean/lean.h", lambda file, whole: file.write_bytes(whole + b"\n")),
+        ("lib/lean/Init/Core.qcontrib", lambda file, whole: file.write_bytes(whole[: len(whole) // 2])),
+        ("lib/lean/Init/Core.ilean", lambda file, whole: file.unlink()),
+    ):
+        file = toolchain / path
+        whole = file.read_bytes()
+        change(file, whole)
+        code, fresh = lake()
+        check(f"{path} with other bytes: `lake build` works", code == 0 and fresh)
+        ends, code, said = build()
+        check(f"{path}: every module compiles, and it says why", code == 0 and ends == {"ran": count} and LISTED in said and path in said, ends)
+        differ = compare(built(tree), fresh)
+        # Lake writes no records then (`Lake.Module.compileSpec`), and without them an `.olean` has other bytes
+        check(f"{path}: to what Lake makes, but for the bytes of `.olean` files", fresh and [one for one in differ if ".olean" not in one] == [], f"{len(fresh)} compared, {len(differ)} differ")
+        check(f"{path}: which are the ones from before", built(tree) == first)
+        check(f"{path}: and none is kept", (found := build())[:2] == ({"ran": count}, 0), found[0])
+        print(f"seconds to start then: {start():.2f}", flush=True)
+        lake_again(f"with {path} changed and nothing else")
+        file.write_bytes(whole)
+        ends, code, said = build()
+        check(f"{path} as it was: every module has its result from before", code == 0 and ends.keys() <= {"kept", "restored"} and sum(ends.values()) == count and built(tree) == first, ends)
+
+    # Nobody can tell
+    file = toolchain / "include/lean/lean.h"
+    whole = file.read_bytes()
+    file.unlink()
+    file.mkdir()
+    ends, code, said = build()
+    check("with a file that can't be read the build fails, with the reason", code == 1 and ends.keys() == {"failed", "no run"} and str(file) in said, ends)
+    file.rmdir()
+    file.write_bytes(whole)
+    check("and when it is back, all is kept", (found := build())[:2] == kept, found[0])
+    print(f"{len(by_hand.failures)} failed")
+    return 1 if by_hand.failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

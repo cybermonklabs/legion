@@ -91,41 +91,89 @@ def Tool.addTo (t : Tool) (r : Records) (roots : Array Name) (check : Closure �
   t.refusal.modify (· <|> why?)
   t.indexed.modify fun s => c.modules.foldl (init := s) (·.insert ·.name)
 
-/-- The entries of the project modules that the imports `imports` of the module `self` reach, each with the parts that
-Lake hands a compile. -/
-def ownArts (self : Name) (level : UsagePlan.ImporterLevel) (imports : Array Import)
-    (importsOf : Name → Option (Array Import)) (filesOf : Name → Option (UsagePlan.SlotFiles FilePath)) :
-    NameMap ImportArtifacts :=
-  let target (i : Import) : Option Name := (importsOf i.module).map fun _ => i.module
-  let walk : UsagePlan.SlotWalk Id Name Import ImportArtifacts := {
-    name := id, imports := fun m => pure ((importsOf m).getD #[]), target
-    importAll := (·.importAll), isExported := (·.isExported), isMeta := (·.isMeta)
-    slot := fun m all => pure <| .ofArrays <| (filesOf m).elim #[] (·.slot all)
-    kind := fun arts => UsagePlan.slotKind arts.toArrays
-    hand := fun h arts =>
-      match h.rows? arts.olean?.toArray arts.oleanServer?.toArray arts.irSig?.toArray arts.irParts with
-      | some rows => .ofArrays rows
-      | none => arts }
-  Id.run <| UsagePlan.walkSlots walk level .build <|
-    imports.filterMap fun i => UsagePlan.DirectImport.ofMention? self i (target i)
-
 /-- The header of a module as its importers follow it. -/
 structure Header where
   imports : Array Import
   files : UsagePlan.SlotFiles FilePath
   contrib : FilePath
 
+/-- The entries of the project modules that the imports `imports` of the module `self` reach, each with the parts that
+Lake hands a compile. `headers` gives those modules. -/
+def ownArts (self : Name) (level : UsagePlan.ImporterLevel) (imports : Array Import) (headers : Name → Option Header) :
+    NameMap ImportArtifacts :=
+  let target (i : Import) : Option Name := (headers i.module).map fun _ => i.module
+  let walk : UsagePlan.SlotWalk Id Name Import ImportArtifacts := {
+    name := id, imports := fun m => pure ((headers m).elim #[] (·.imports)), target
+    importAll := (·.importAll), isExported := (·.isExported), isMeta := (·.isMeta)
+    slot := fun m all => pure <| .ofArrays <| (headers m).elim #[] (·.files.slot all)
+    kind := fun arts => UsagePlan.slotKind arts.toArrays
+    hand := fun h arts =>
+      match h.rows? arts.olean?.toArray arts.oleanServer?.toArray arts.irSig?.toArray arts.irParts with
+      | some rows => .ofArrays rows
+      | none => arts }
+  let found := Id.run <| UsagePlan.walkSlots walk level .build <|
+    imports.filterMap fun i => UsagePlan.DirectImport.ofMention? self i (target i)
+  found.foldl (init := {}) fun arts n a =>
+    arts.insert n {a with contrib? := (headers n).map (·.contrib), origin? := some .workspace}
+
 /-- Every module that the module `self` with these imports loads, as `lake build` hands it: the project's, which
 `headers` gives, and the toolchain's. -/
 def Tool.importArts (t : Tool) (self : Name) (level : UsagePlan.ImporterLevel) (imports : Array Import)
     (headers : Name → Option Header) : IO (NameMap ImportArtifacts) := do
-  let own := ownArts self level imports (fun n => (headers n).map (·.imports)) fun n => (headers n).map (·.files)
+  let own := ownArts self level imports headers
   let outside (roots : Std.HashSet Name) (is : Array Import) : Std.HashSet Name :=
     is.foldl (init := roots) fun roots i => if (headers i.module).isSome then roots else roots.insert i.module
   let roots := own.foldl (init := outside {} imports) fun roots n _ => (headers n).elim roots (outside roots ·.imports)
-  let mut arts ← t.arts roots.toArray
-  for (n, a) in own do
-    arts := arts.insert n {a with contrib? := (headers n).map (·.contrib), origin? := some .workspace}
-  return arts
+  return own.foldl (init := ← t.arts roots.toArray) fun arts n a => arts.insert n a
+
+/-- What is known of the toolchain when the plug-in starts. -/
+structure Admitted where
+  /-- The toolchain for Lake's checks, or the file that stands against it, and why. -/
+  admission : Except (FilePath × String) Admission
+  manifest : Except String Toolchain.Manifest
+  /-- Why it is another toolchain than its manifest says, if it is. `lake build` then compiles every module and keeps none. -/
+  other? : Option String := none
+
+/-- Admits the toolchain at `root`, whose manifest is `listed`. Lake trusts no file that has another stamp than it had when all
+files were compared with the manifest, until somebody runs `lean --verify-toolchain`. But a file that was written again can
+have the bytes that it had, so then this compares all files again, and keeps their new stamps in `dir`: once for each time
+that one was written. `dir` also keeps the name of a file with other bytes, which is looked at first the next time. -/
+def admit (root dir : FilePath) (listed : Toolchain.Manifest) : IO Admitted := do
+  let real := (← (IO.FS.realPath root).toBaseIO).toOption.getD root
+  let (stamps, other) := (dir / s!"{hash real.toString}.again", dir / s!"{hash real.toString}.other")
+  let refused (file : FilePath) (why : String) : Admitted := {admission := .error (file, why), manifest := .error s!"{file}: {why}"}
+  let refusedOrOther (file : FilePath) (why : String) : IO Admitted := do
+    let some sha256 := listed.exact? (file.toString.drop (root.toString.length + 1)).toString | return refused file why
+    let isOther ← match ← (Toolchain.fileSha256 file).toBaseIO with
+      | .ok now => pure (Toolchain.hex now != sha256)
+      | .error _ => pure !(← file.pathExists)
+    unless isOther do return refused file why
+    IO.FS.createDirAll dir
+    IO.FS.writeFile other file.toString
+    return {refused file why with other? := some s!"{file} is not the file that the toolchain's manifest lists"}
+  if let .ok file ← (IO.FS.readFile other).toBaseIO then
+    let found ← refusedOrOther file "it is not the file that the manifest lists"
+    if found.other?.isSome then return found
+    IO.FS.removeFile other
+  let run (args : IO.Process.SpawnArgs) : IO IO.Process.Output := IO.Process.output {args with stdin := .null}
+  let first ← Toolchain.admitPinned root dir run
+  let (file, why) ← match first with
+    | .ok pin => return {admission := Admission.ofStart first, manifest := .ok pin.manifest}
+    | .error e => pure e
+  let again (text : String) : IO (Except (FilePath × String) Admitted) := do
+    return (← Toolchain.admitText root stamps text).map fun m =>
+      {admission := .ok ((private% Lake.Build.Usage.Store Lake.Usage.Admission.mk) root m.exact?), manifest := .ok m}
+  if let .ok text ← (IO.FS.readFile stamps).toBaseIO then
+    if let .ok admitted ← again text then return admitted
+  let found ← refusedOrOther file why
+  if found.other?.isSome then return found
+  match ← Toolchain.verifiedLines root run with
+  | .error (file, why) => refusedOrOther file why
+  | .ok lines =>
+    IO.FS.createDirAll dir
+    Toolchain.writeVerified lines stamps
+    match ← again ("\n".intercalate lines.toList ++ "\n") with
+    | .ok admitted => return admitted
+    | .error (file, why) => return refused file why
 
 end LeanPlug

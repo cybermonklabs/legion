@@ -39,6 +39,8 @@ structure Project where
   records : Records
   store : Store
   admission : Except (FilePath × String) Admission
+  /-- `Admitted.other?` of the toolchain. -/
+  otherToolchain? : Option String
   tool : Tool
   compilerDigest : Lake.Sha256
   coreContribDigest : Lake.Sha256
@@ -68,15 +70,15 @@ def Source.moduleParts (s : Source) : Array (String × FilePath) :=
   let m := s.module
   #[("olean.server", m.oleanServerFile), ("olean.private", m.oleanPrivateFile), ("ir.sig", m.irSigFile), ("ir", m.irFile)]
 
-/-- Removes the parts that `s` left when it was still a file of the module system. -/
+/-- Removes the parts that `s` left when it was still a file of the module system. Of a source that can't be read nobody
+knows whether it is one. -/
 def Source.removeStale (s : Source) : IO Unit := do
-  unless s.isModule do
+  unless s.isModule || s.fault?.isSome do
     for (_, file) in s.moduleParts do if ← file.pathExists then IO.FS.removeFile file
 
 /-- The files of a module that its importers load. -/
-def files (s : Source) : UsagePlan.SlotFiles FilePath :=
-  let m := s.module
-  if s.isModule then .module m.oleanFile m.oleanServerFile m.oleanPrivateFile m.irSigFile m.irFile
+def files (m : Lake.Module) (isModule : Bool) : UsagePlan.SlotFiles FilePath :=
+  if isModule then .module m.oleanFile m.oleanServerFile m.oleanPrivateFile m.irSigFile m.irFile
   else .legacy m.oleanFile
 
 /-- The file or directory that `key`, which the library `lib` needs, stands for. The engine asks for it itself where a
@@ -293,7 +295,8 @@ def Project.readSources (p : Project) : IO (Std.HashMap Name Source) := do
   p.sources.set out
   let outside := out.fold (init := ({} : Std.HashSet Name)) fun s _ src =>
     src.imports.foldl (init := s) fun s i => if out.contains i.module then s else s.insert i.module
-  p.tool.addTo p.records outside.toArray p.checkToolchain
+  -- without the toolchain's records nothing is kept, and one that is damaged stops no build
+  if p.admission.isOk then p.tool.addTo p.records outside.toArray p.checkToolchain
   return out
 
 /-- Keeps the toolchain's index for the next run. -/
@@ -302,14 +305,17 @@ def Project.save (p : Project) : IO Unit := saveIndex p.store.root p.index p.sto
 def Project.nodes (p : Project) : Nodes :=
   {inProject := fun m => return (← p.sources.get).contains m, node? := p.node?}
 
+/-- Why this plug-in does not compile `s`, if it does not. -/
+def Project.refused? (p : Project) (s : Source) : IO (Option Reason) := do
+  if let some why := p.unsupported? s then return some {rule := .ineligible, detail := why}
+  if let some file ← p.missing? s then return some {rule := .ineligible, detail := s!"its library needs {file}, which is not there"}
+  if p.runtimeDigest.isNone then return some {rule := .uncacheable .runtime, detail := "a mapping of the runtime was not matched"}
+  p.tool.refusal.get
+
 /-- Why `s` may not be kept, whatever its record says, or all that is below it. -/
 def Project.mayKeep (p : Project) (s : Source) : IO (Except Reason Below) := do
-  let refuse (rule : Rule) (detail : String) := .error {rule, detail}
-  if let .error (file, why) := p.admission then return refuse .toolchainUnverified s!"{file}: {why}"
-  if let some why := p.unsupported? s then return refuse .ineligible why
-  if let some file ← p.missing? s then return refuse .ineligible s!"its library needs {file}, which is not there"
-  if p.runtimeDigest.isNone then return refuse (.uncacheable .runtime) "a mapping of the runtime was not matched"
-  if let some r ← p.tool.refusal.get then return .error r
+  if let .error (file, why) := p.admission then return .error {rule := .toolchainUnverified, detail := s!"{file}: {why}"}
+  if let some r ← p.refused? s then return .error r
   let (_, inServer) := level s
   let m := s.module
   let own := ({} : Enc).str "leanplug" |>.str "graph" |>.digest p.toolchain |>.bool s.isModule |>.bool inServer
@@ -323,22 +329,30 @@ def Project.mayKeep (p : Project) (s : Source) : IO (Except Reason Below) := do
 def Project.key (p : Project) (s : Source) : IO (Except Reason Digest) := do
   return (← p.mayKeep s).map fun below => ((({} : Enc).str s.sha256.hex).digest below.deep).finish
 
+/-- The modules of the project as their importers follow them, from their records. -/
+def Project.headers (p : Project) : IO (Name → Option Header) := do
+  let sources ← p.sources.get
+  let held ← p.records.held.get
+  return fun n => do
+    let m := (← sources[n]?).module
+    let c := (← held[n]?).loaded.contrib
+    return {imports := c.imports, files := files m c.isModule, contrib := m.qcontribFile}
+
 /-- What `s` sees: its closure, by Lake's walk, with the setup that `lake build` gives its compile
-(`Lake.mkModuleSetup`). This takes time for each module below. -/
+(`Lake.mkModuleSetup`). This takes time for each module below. All that it says of those comes from their records, as in
+`Below.graph`: somebody may have edited a source since it was compiled. -/
 def Project.seen (p : Project) (s : Source) : IO (Except Reason Seen) := do
   let key ← match ← p.key s with
     | .ok key => pure key
     | .error r => return .error r
   p.recent.get s.module.name key do
-    let sources ← p.sources.get
+    let headers ← p.headers
+    let held ← p.records.held.get
     let inputs := p.inputs s
-    let header (n : Name) := (sources[n]?).map fun s =>
-      {imports := s.imports, files := files s, contrib := s.module.qcontribFile}
-    let arts ← match ← (p.tool.importArts s.module.name (level s).1 s.imports header).toBaseIO with
+    let arts ← match ← (p.tool.importArts s.module.name (level s).1 s.imports headers).toBaseIO with
       | .ok arts => pure arts
       | .error e => return .error {rule := .binding, detail := toString e}
     let spec := {inputs with setup.importArts := arts}
-    let held ← p.records.held.get
     let source : ContribSource := fun n => match held[n]? with
       | some held => return held.loaded
       | none => p.tool.record arts n
@@ -355,6 +369,17 @@ def Project.answerer (p : Project) (s : Source) : IO (Except Reason (CompileSpec
     match ← p.seen s with
     | .error r => return .error r
     | .ok seen => return .ok (seen.spec, ← p.records.answerer seen.closure seen.spec.toolchainGithash seen.outside?)
+
+/-- How `s` is compiled, with what answers for it and what is below it. With another toolchain than its manifest says there
+is neither, and `lean` finds the toolchain's modules itself, as with `lake build`. -/
+def Project.toCompile (p : Project) (s : Source) : IO (Except Reason (CompileSpec × Option (Answerer × Below))) := do
+  if p.otherToolchain?.isSome then
+    if let some r ← p.refused? s then return .error r
+    let arts := ownArts s.module.name (level s).1 s.imports (← p.headers)
+    return .ok ({p.inputs s with setup.importArts := arts, setup.importArtsComplete := false}, none)
+  match ← p.answerer s with
+  | .error r => return .error r
+  | .ok (spec, answerer) => return (← p.mayKeep s).map fun below => (spec, some (answerer, below))
 
 /-- Loads the project in the current directory, and admits its toolchain, once. `cache` is where the toolchain's index
 and its verification are kept between runs. -/
@@ -373,19 +398,16 @@ def Project.load (cache : FilePath) : IO Project := do
   let declared ← compileEnvOf lakeEnv.leanEnv lean.sysroot
   let env := if declared.any (·.1 == "PATH") then declared else declared.push ("PATH", leanCompilePath lean.lean)
   let runtime ← BaseIO.asTask (prio := .dedicated) (measureRuntime lean.lean env)
-  let run (args : IO.Process.SpawnArgs) : IO IO.Process.Output := IO.Process.output {args with stdin := .null}
-  let pin ← Toolchain.admitPinned lean.sysroot (cache / "usage" / "toolchain-verified") run
-  let manifest := match pin with
-    | .ok pin => .ok pin.manifest
-    | .error (file, why) => .error s!"{file}: {why}"
   let man ← ofExcept "the toolchain's manifest" <| ← Toolchain.readManifest lean.sysroot
+  let admitted ← admit lean.sysroot (cache / "usage" / "toolchain-verified") man
+  if let some why := admitted.other? then IO.eprintln s!"leanplug: {why}, so every module compiles and none is kept"
   let some compilerDigest := Sha256.ofHex? (← ofExcept "the compiler's digest" <| ← Toolchain.readCompilerDigest lean.sysroot)
     | throw <| IO.userError "the compiler's digest is no SHA-256"
-  let index ← ToolchainIndex.load store.root lean.sysroot manifest store.memo
+  let index ← ToolchainIndex.load store.root lean.sysroot admitted.manifest store.memo
   let tool ← Tool.new store.memo lean.sysroot man.exact?
   let toolchain := (({} : Enc).varray man.paths fun e file => e.str file |>.str ((man.exact? file).getD "")).finish
   let p : Project := {
-    ws, store, tool, admission := Admission.ofStart pin, compilerDigest, env
+    ws, store, tool, admission := admitted.admission, otherToolchain? := admitted.other?, compilerDigest, env
     records := ← Records.new store.memo tool.records
     coreContribDigest := Lake.Usage.coreContribDigest man.paths man.exact?
     runtimeDigest := (← IO.wait runtime).bind Sha256.ofHex?

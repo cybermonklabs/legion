@@ -189,6 +189,7 @@ def main():
     records = own("records", "")
     before = lean.one(nearer), lean.one(own("sees", "Garden.Near")), lean.one(nearer, "Garden.Near"), lean.one(records)
     shed = project / "Garden/Shed.lean"
+    older = (project / ".lake/build/lib/lean/Garden/Shed.qcontrib").read_bytes()
     shed.write_text(shed.read_text().replace("end Garden.Shed", "def rake (n : Nat) : Nat := n + 100\n\nend Garden.Shed"))
     meanwhile = lean.run_asking("Garden.Shed", nearer)
     after = lean.one(nearer), lean.one(own("sees", "Garden.Near")), lean.one(nearer, "Garden.Near"), lean.one(records)
@@ -219,18 +220,47 @@ def main():
     check("so what the module sees must show it (test 1)", before[1] != after[1])
     check("and so must the graph, four modules above the new one", before[2] != after[2])
 
-    # A record that is half written (test 18 of the contract)
+    # A file that is half written (test 18 of the contract). First the record of an import
     questions = own("records", ""), own("graph", "Garden.Near"), {"may_keep": "Garden.Near"}
     before = [*map(lean.one, questions)]
+    of_all = [own("records", ""), *map(json.loads, asked["Garden.Near"])]
+    whole_of_all = [g["answer"] for g in lean.answer(*of_all)]
     record = project / ".lake/build/lib/lean/Garden/Shed.qcontrib"
     whole = record.read_bytes()
     record.write_bytes(whole[: len(whole) // 2])
-    lean.answer({"units": None})
+    together = [g["answer"] for g in lean.answer(*of_all, {"units": None})[:-1]]
     half = [*map(lean.one, questions)]
+    half_of_all = [g["answer"] for g in lean.answer(*of_all)]
+    others = sum(a != b for a, b in zip(whole_of_all[1:], half_of_all[1:], strict=True))
     record.write_bytes(whole)
     lean.answer({"units": None})
     check("while the record of an import is half written, no answer rests on the rest", None not in before and half[0] != before[0] and half[1:] == [None, None], half)
+    check("the answers of one request are of one state, though the units in it read a record again", others and together == half_of_all, f"{others} answers for all are other ones")
     check("and when it is whole, each answer is as it was", [*map(lean.one, questions)] == before)
+    # The engine puts an older result back after it asked whether the module may be kept, and asks for no units after that
+    lean.one({"may_keep": "Garden.Shed"})
+    new = record.with_name("new")
+    new.write_bytes(older)
+    new.rename(record)
+    without = [g["answer"] for g in lean.answer(*of_all)]
+    lean.answer({"units": None})
+    with_units = [g["answer"] for g in lean.answer(*of_all)]
+    record.write_bytes(whole)
+    lean.answer({"units": None})
+    check("a request that does not ask for the units sees a result that was put back too", without == with_units != whole_of_all)
+    # then its source, which was compiled when it was whole. Another process answers, since this one knows what it saw before
+    questions = own("graph", "Garden.Near"), own("sees", "Garden.Near")
+    before, whole = [*map(lean.one, questions)], shed.read_bytes()
+    states = []
+    for text in b"import Gard", whole:
+        shed.write_bytes(text)
+        other = PlugIn(options, project)
+        other.answer({"units": None})
+        states.append([*map(other.one, questions)])
+        other.process.stdin.close()
+        other.process.wait()
+    lean.answer({"units": None})
+    check("what a module sees below it is what was compiled, while a source there is half written and after it", None not in before and states == [before, before], states)
 
     # A file that a compile looks for and does not find
     look = 'import Lean.Elab.Command\n\nrun_cmd do\n  Lean.logInfo m!"{← System.FilePath.pathExists "nowhere.txt"}"\n'

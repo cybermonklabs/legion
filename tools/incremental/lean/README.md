@@ -38,6 +38,10 @@ It makes the whole list only for a module that it compiles, or that the engine h
 The answers for all rest on one more question, `records`: which records the project's modules have.
 A build changes few records, so the engine asks for all these answers again only then, and not after each module.
 
+All answers to one request are of one state of the project.
+The plug-in reads all sources and records again when the engine asks for the units.
+At any other request it reads the records again that the engine may have put back since the last one, before it answers.
+
 After each compile the plug-in works out every answer again from the records of the imports, and compares it with what the compile saw.
 Where they differ, the record is called incomplete and is never used.
 
@@ -54,6 +58,18 @@ A `lean` that still runs then writes into its own directory only, and the next p
 
 The directories for `.olean` and `.c` files are places of the engine: `lib <package>` and `ir <package>`.
 So after another `buildDir`, `leanLibDir` or `irDir` the engine puts the kept files into the new directory, as Lake does.
+
+## When a file of the toolchain changes
+
+Lake trusts the toolchain while each file has the stamp (its place on disk, size and times) that it had when all files were compared with the toolchain's manifest.
+After another stamp it reuses no result in a new compile until somebody runs `lean --verify-toolchain`.
+
+The plug-in compares all files itself then, once for each time that one was written.
+Where the bytes are the same, it goes on.
+Where a file has other bytes or is gone, every module compiles and none is kept.
+Lake writes no records in such a compile, and `lean` then gives an `.olean` other bytes, so those files differ from Lake's; all other outputs are the same.
+Once the right bytes are back, each module has its result from before.
+Where a file can't be read, nobody knows which of the two it is, and each module that would compile fails, with the reason.
 
 ## What makes it slow
 
@@ -99,6 +115,7 @@ That is one of the variables `PATH`, `LEAN_PATH` and `LD_LIBRARY_PATH`, a device
   It compares every file, every message and how the build ended, and fails where the engine compiled a module that Lake kept.
 - `test/by_hand.py` asks the plug-in without an engine, as the engine's own tests ask of every language.
 - `test/controls.py` shows that `test/by_hand.py` can fail: each fault of `test/programs/planted.lean` must fail the check that is there for it.
+- `test/toolchain.py` writes to files of a copy of the toolchain and builds the garden with it, beside `lake build`.
 - `test/faulty_edits.py` shows that `test/run_edits.py` can fail: with each of these faults, some edit must leave something else than a build from nothing does.
 - `programs/replay.lean` decides captured builds of another project from their records, and holds each answer against Lake's.
 - `programs/captured.lean` serves the same captured builds as a plug-in, so that the engine decides them itself.

@@ -117,6 +117,8 @@ structure Backend where
   /-- What answers for a module, or why it may not be kept. -/
   answerer : Name → IO (Except String Answerer)
   run : Name → IO Compiled
+  /-- Reads the record of a module again. -/
+  look : Name → IO Unit := fun _ => pure ()
   finish : IO Unit := pure ()
 
 /-- What the server keeps between requests. -/
@@ -138,6 +140,8 @@ structure Server where
   /-- Held while a request is answered, and while a module ends: the engine takes an answer to be of the state after the
   `ran` lines that came before it, and of no later one. -/
   still : Std.Mutex Unit
+  /-- The modules that the last two requests of that kind asked `mayKeep` about. -/
+  decided : IO.Ref (Array Name × Array Name)
 
 def Server.sayLine (s : Server) (line : String) : IO Unit :=
   s.lock.atomically (m := IO) do s.out.putStr (line.push '\n'); s.out.flush
@@ -199,11 +203,13 @@ def Server.answer (s : Server) : Ask → IO Json
 /-- The end of an answer to one of Lake's kinds, which rests on this. There are so many that they are written as text. -/
 def restsOn (what : Json) : String := s!",\"complete\":true,\"rests_on\":[{what.compress}]}"
 
-/-- The texts that these give, side by side, with a comma between them. -/
-def sideBySide (parts : Array (IO String)) : IO String := do
-  let texts ← if parts.size ≤ 1 then parts.mapM id else
+/-- The texts that these give, found side by side. -/
+def allOf (parts : Array (IO String)) : IO (Array String) := do
+  if parts.size ≤ 1 then parts.mapM id else
     (← parts.mapM (IO.asTask ·)).mapM fun t => do IO.ofExcept (← IO.wait t)
-  return ",".intercalate texts.toList
+
+/-- The same, with a comma between them. -/
+def sideBySide (parts : Array (IO String)) : IO String := return ",".intercalate (← allOf parts).toList
 
 /-- `answer` for each of these, in parts of `size`: an engine asks tens of thousands at once. For each part `start` makes
 what its thread alone uses. -/
@@ -235,23 +241,52 @@ def Server.lakeAnswers (s : Server) (asker? : Option Name) (asks : Array Questio
         (Json.str text).compress ++ rests
     sideBySide (parts.map (s.timed (fun n t => {n with answeringOne := n.answeringOne + t})))
 
-/-- The answers to these questions of `asker?`, or of all, with a comma between them. What takes time for each module is
-found side by side. -/
-def Server.answers (s : Server) (asker? : Option Name) (asks : Array Ask) : IO String := do
-  let mut parts : Array (IO String) := #[]
+/-- Before the first answer to a request, reads again the records that the engine may have put back since the last one. It puts a
+result back after it asked whether that module may be kept, and before it asks that about others. `deciding` are the modules
+that this request asks it about. The records of all modules are read again with the units: at each request that takes too long. -/
+def Server.look (s : Server) (deciding : Array Name) : IO Unit := do
+  let (before, last) ← s.decided.get
+  for m in before ++ last do s.backend.look m
+  unless deciding.isEmpty do s.decided.set (last, deciding)
+
+/-- A part of the answers to a request. -/
+structure Part where
+  /-- Whether it says what all records of the project hold. Others can find a record that somebody else changed, so this one
+  comes after them: the engine keeps an answer with what the same request says of `records`. -/
+  ofRecords : Bool := false
+  text : IO String
+
+/-- The parts of the answers to these questions of `asker?`, or of all. -/
+def Server.answers (s : Server) (asker? : Option Name) (asks : Array Ask) : IO (Array Part) := do
+  -- this reads the project again, and everything else has to be of the state after it
+  let units ← if asks.any (· matches .units) then s.answer .units else pure .null
+  let mut parts : Array Part := #[]
   let mut lake := #[]
+  let lakePart (asks : Array Question) : Part := {ofRecords := asker?.isNone, text := s.lakeAnswers asker? asks}
   for ask in asks do
     if let .lake q := ask then lake := lake.push q
     else
-      unless lake.isEmpty do parts := parts.push (s.lakeAnswers asker? lake)
+      unless lake.isEmpty do parts := parts.push (lakePart lake)
       lake := #[]
       match ask with
-      | .sees _ | .compile _ => parts := parts.push (return (← s.answer ask).compress)
+      | .units => parts := parts.push {text := pure units.compress}
+      -- what takes time for each module is found side by side
+      | .sees _ | .compile _ => parts := parts.push {text := (return (← s.answer ask).compress)}
+      | .records => parts := parts.push {ofRecords := true, text := (return (← s.answer ask).compress)}
       | _ =>
         let answer := (← s.answer ask).compress
-        parts := parts.push (pure answer)
-  unless lake.isEmpty do parts := parts.push (s.lakeAnswers asker? lake)
-  sideBySide parts
+        parts := parts.push {text := pure answer}
+  unless lake.isEmpty do parts := parts.push (lakePart lake)
+  return parts
+
+/-- The texts of these parts in their order, with a comma between them. -/
+def inOrder (parts : Array Part) : IO String := do
+  let mut texts := Array.replicate parts.size ""
+  for ofRecords in [false, true] do
+    let mine := (Array.range parts.size).zip parts |>.filter (·.2.ofRecords == ofRecords)
+    let found ← allOf (mine.map (·.2.text))
+    for (i, _) in mine, text in found do texts := texts.set! i text
+  return ",".intercalate texts.toList
 
 /-- The numbers of these facts. What has none yet is said first. -/
 def Server.facts (s : Server) (questions : Array (Question × Digest)) : IO (Array Nat) := do
@@ -350,7 +385,7 @@ def Server.run (s : Server) (id : Nat) (units : Array Name) : IO Unit := do
   s.say <| Json.mkObj [("done", toJson id)]
 
 def Project.backend (p : Project) : Backend := {
-  records := p.records, githash := p.lean.githash, finish := p.save, run := p.compile
+  records := p.records, githash := p.lean.githash, finish := p.save, run := p.compile, look := p.readRecord
   units := do
     let sources ← p.readSources
     for (m, _) in ← p.records.held.get do
@@ -377,9 +412,10 @@ def serve (backend : Backend) (view : Closure → Option Digest → Digest := st
     (digest : BaseIO Digest := backend.records.digest backend.githash) : IO UInt32 := do
   let s : Server := {
     backend, view, forAll, digest, out := ← IO.getStdout, lock := ← Std.Mutex.new (), numbers := ← Numbers.new
-    counts := ← IO.mkRef {}, asked := ← IO.mkRef #[], running := ← IO.mkRef 0, still := ← Std.Mutex.new () }
+    counts := ← IO.mkRef {}, asked := ← IO.mkRef #[], running := ← IO.mkRef 0, still := ← Std.Mutex.new ()
+    decided := ← IO.mkRef (#[], #[]) }
   s.say <| Json.mkObj [("plugin", Json.mkObj [("speaks", 3), ("name", .str "lean"),
-    ("version", .str s!"10, questions {Trace.version}, records {Contrib.version}"), ("takes", 64), ("numbers", .bool true),
+    ("version", .str s!"11, questions {Trace.version}, records {Contrib.version}"), ("takes", 64), ("numbers", .bool true),
     ("askers", .bool true), ("places", Json.mkObj (backend.places.toList.map fun (name, at_) => (name, .str at_)))])]
   -- the questions in `a`, for the asker in it or for all
   let asksOf (a : Json) : IO (Option Name × Array Ask) := do
@@ -396,7 +432,8 @@ def serve (backend : Backend) (view : Closure → Option Digest → Digest := st
       if asker?.isSome == forOne then n + asks.size else n
     s.counts.modify fun n =>
       {n with requests := n.requests + 1, forAll := n.forAll + count false, forOne := n.forOne + count true}
-    let line ← sideBySide <| all.filter (!·.2.isEmpty) |>.map fun (asker?, asks) => s.answers asker? asks
+    s.look (all.flatMap fun (_, asks) => asks.filterMap fun | .mayKeep m => some m | _ => none)
+    let line ← inOrder (← all.flatMapM fun (asker?, asks) => s.answers asker? asks)
     s.timed (fun n t => {n with writing := n.writing + t}) (s.sayLine ("{\"answers\":[" ++ line ++ "]}"))
   let stdin ← IO.getStdin
   repeat

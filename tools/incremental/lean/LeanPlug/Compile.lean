@@ -102,15 +102,38 @@ def readsOf (p : Project) (file : FilePath) (setup : ModuleSetup) (stage setupFi
     | _ => missing := missing.push s!"no question stands for `{op}` of {path}"
   return (used.toArray, parts.toArray, missing)
 
+/-- What the compile with the inputs `spec` asked, from its trace `qtrace` and its read record `reads`, and what may be
+missing there. -/
+def Project.asked (p : Project) (spec : CompileSpec) (answerer : Answerer) (below : Below) (stage qtrace reads setupFile : FilePath) :
+    IO Compiled := do
+  let trace ← ofExcept "its question trace" (Trace.decode? (← IO.FS.readBinFile qtrace))
+  let mut missing := #[]
+  -- the reads that no question stands for, as Lake's decision refuses them (`candidateFailure`, `searchFreeRefusal?`)
+  let strict ← mayBeStrict spec
+  for (flag, detail) in trace.flags do
+    unless lostImports flag || flag == .sealed && clockOnly strict trace.sealedReaders do
+      missing := missing.push s!"{flag.label}: {detail}"
+  unless trace.searchFree do missing := missing.push "it could load an import through the search path"
+  let (used, inParts, unread) ← readsOf p reads spec.setup stage setupFile
+  -- as Lake's own check (`SelfCheck`): the answers that the compile saw are the ones that the records of its imports give
+  let own ← ownAnswerer answerer
+  for (q, saw) in trace.questions do
+    let now ← computed own q
+    unless now.digest == saw do
+      let saw := Lake.Usage.Answer.ofDigest saw
+      missing := missing.push s!"it saw {saw.text} for {q.render}, and the records of its imports give {now.text}"
+  return {
+    questions := trace.questions, used, inParts, missing := missing ++ unread
+    below? := if trace.flags.any (lostImports ·.1) then some below.deep else none }
+
 /-- Compiles `m`, whose imports are settled. -/
 def Project.compile (p : Project) (m : Name) : IO Compiled := do
   let start ← IO.monoMsNow
   let s ← p.current m
   let mod := s.module
-  let (spec, answerer) ← match ← p.answerer s with
+  let (spec, known?) ← match ← p.toCompile s with
     | .ok r => pure r
     | .error r => return {failed? := some r.render}
-  let .ok below ← p.mayKeep s | return {failed? := some "what is below it changed before it compiled"}
   -- each process has its own, since a compile can outlive an engine that is killed, and the next one compiles here too
   let stage := stages mod.pkg / s!"{m}.{← IO.Process.getPID}"
   IO.FS.createDirAll stage
@@ -133,25 +156,10 @@ def Project.compile (p : Project) (m : Name) : IO Compiled := do
     IO.FS.removeDirAll stage
     let errors := log.entries.filter (·.level == .error) |>.map (·.message.trimAscii.toString)
     return {failed? := some ("; ".intercalate errors.toList), ms := (← IO.monoMsNow) - start}
-  let mut missing := #[]
-  if (← p.readSource mod).sha256 != s.sha256 then missing := missing.push "its source changed while it compiled"
-  let bytes ← IO.FS.readBinFile (staged mod.qtraceFile)
-  let trace ← ofExcept "its question trace" (Trace.decode? bytes)
-  -- the reads that no question stands for, as Lake's decision refuses them (`candidateFailure`, `searchFreeRefusal?`)
-  let strict ← mayBeStrict spec
-  let below? := if trace.flags.any (lostImports ·.1) then some below.deep else none
-  for (flag, detail) in trace.flags do
-    unless lostImports flag || flag == .sealed && clockOnly strict trace.sealedReaders do
-      missing := missing.push s!"{flag.label}: {detail}"
-  unless trace.searchFree do missing := missing.push "it could load an import through the search path"
-  let (used, inParts, unread) ← readsOf p reads spec.setup stage mod.setupFile
-  -- as Lake's own check (`SelfCheck`): the answers that the compile saw are the ones that the records of its imports give
-  let own ← ownAnswerer answerer
-  for (q, saw) in trace.questions do
-    let now ← computed own q
-    unless now.digest == saw do
-      let saw := Lake.Usage.Answer.ofDigest saw
-      missing := missing.push s!"it saw {saw.text} for {q.render}, and the records of its imports give {now.text}"
+  let changed := (← p.readSource mod).sha256 != s.sha256
+  let asked : Compiled ← match known? with
+    | some (answerer, below) => p.asked spec answerer below stage (staged mod.qtraceFile) reads mod.setupFile
+    | none => pure {missing := p.otherToolchain?.toArray}
   -- the messages, as Lake keeps them, since who keeps a module shows them again
   let logFile := mod.leanLibPath "log.json"
   IO.FS.writeFile (staged logFile) (toJson (log.filter (·.level ≥ .info))).compress
@@ -164,10 +172,9 @@ def Project.compile (p : Project) (m : Name) : IO Compiled := do
     s.removeStale
     IO.FS.removeDirAll stage
     p.readRecord m
-  return {
-    settle
-    identity, outputs := outputs.map fun (n, f) => (n, outputOf mod.pkg n f), questions := trace.questions, used, inParts, below?
-    missing := missing ++ unread
+  return {asked with
+    settle, identity, outputs := outputs.map fun (n, f) => (n, outputOf mod.pkg n f)
+    missing := if changed then asked.missing.push "its source changed while it compiled" else asked.missing
     ms := (← IO.monoMsNow) - start }
 
 end LeanPlug
