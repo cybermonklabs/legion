@@ -97,6 +97,9 @@ func mint(ctx context.Context, credential Credential, kubeconfig string, client 
 	if strictjson.Unique(contents) != nil || json.Unmarshal(contents, &source) != nil || source.Type != "external_account" || source.ImpersonationURL != "" {
 		return empty, errors.New("credentials file must hold non-impersonating external-account credentials")
 	}
+	if source.TokenURL != "" && !cipherclient.TrustedBrokerURL(source.TokenURL) {
+		return empty, errors.New("the credentials file's token_url must use https, or http on a loopback host")
+	}
 	credentialSource, err := fileOrURLSource(source.CredentialSource)
 	if err != nil {
 		return empty, err
@@ -229,6 +232,9 @@ func fileOrURLSource(raw json.RawMessage) (externalaccount.CredentialSource, err
 	kind := externalaccount.CredentialSource{File: source.File, URL: source.URL, Headers: source.Headers, Format: source.Format}
 	if err != nil || (source.File == "") == (source.URL == "") || !reflect.DeepEqual(source, kind) {
 		return externalaccount.CredentialSource{}, errors.New("credential_source must be a file or a url source, the kinds that read no ambient credential and run no program")
+	}
+	if source.URL != "" && !cipherclient.TrustedBrokerURL(source.URL) {
+		return externalaccount.CredentialSource{}, errors.New("the credentials file's credential_source.url must use https, or http on a loopback host")
 	}
 	return source, nil
 }

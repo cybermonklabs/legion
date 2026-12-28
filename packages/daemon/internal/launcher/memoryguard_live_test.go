@@ -2432,7 +2432,10 @@ func (r *issueLiveRun) startPod() string {
 		Stderr:    &controllerLiveLines{out: r.out, name: "stderr", onLine: r.noteLine},
 		StopGrace: controllerLiveStopGrace,
 	}
-	cfg.roleHome, cfg.roleHomeMounts, cfg.roleFixedRoot = home, homeMounts, fixed
+	cfg.roleHome, cfg.roleHomeMounts, cfg.roleFixedRoot, cfg.roleTempDir = home, homeMounts, fixed, filepath.Join(scratch, "role-tmp")
+	if err := os.MkdirAll(cfg.roleTempDir, 0o755); err != nil {
+		return err.Error()
+	}
 	cfg.roleInitLaunch = roleInitByTestBinary(r.t)
 	if reason := r.outsideRoleCover(cfg.cover(), scratch); reason != "" {
 		return reason

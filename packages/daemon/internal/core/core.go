@@ -6,22 +6,14 @@ type Time int64
 
 type EffectID int64
 
-type Bound string
-
 const RoleTopicPrefix = "notifications.role."
 
-const (
-	StartBound   Bound = "start"
-	DeliverBound Bound = "deliver"
-)
-
 type Open struct {
-	Kind      string
-	Subject   string
-	Episode   int64
-	Owner     string
-	WorkLimit Bound
-	Until     Time
+	Kind    string
+	Subject string
+	Episode int64
+	Owner   string
+	Until   Time
 }
 
 type Outcome string
