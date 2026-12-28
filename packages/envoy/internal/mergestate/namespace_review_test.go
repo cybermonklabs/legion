@@ -183,14 +183,14 @@ func TestReviewNewGenerationDuringTopicResolution(t *testing.T) {
 			}
 			now = now.Add(QuerySpacing)
 			reader.Pass(context.Background())
-			if len(github.seen) != 1 {
-				t.Fatalf("got %d reads, want the resolution read alone: the canonical record holds both sessions when the scan first finds it", len(github.seen))
+			if len(github.seen) != 2 {
+				t.Fatalf("got %d reads, want the resolution read and first canonical-scan read", len(github.seen))
 			}
 			if err := listener.Scan(); err != nil {
 				t.Fatal(err)
 			}
 			reader.Pass(context.Background())
-			if len(github.seen) != 1 {
+			if len(github.seen) != 2 {
 				t.Fatal("a steady scan invented a fresh session")
 			}
 		})

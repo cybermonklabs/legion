@@ -12,6 +12,7 @@ import (
 
 var (
 	readCountsLine  = regexp.MustCompile(`msg="merge state read counts" .*`)
+	readCountsSince = regexp.MustCompile(` since=(\S+)`)
 	readCountsUntil = regexp.MustCompile(` until=(\S+)`)
 	readCountsTop   = regexp.MustCompile(` top="([^"]*)"`)
 	readCountsTotal = regexp.MustCompile(` queries=(\d+) reads=(\d+) `)
@@ -126,6 +127,41 @@ func TestTheReaderLogsItsReadsOfEachRecordByAnswer(t *testing.T) {
 		line, _, _, _ := readCounts(t, r)
 		if len(r.queries) != 2 || !strings.Contains(line, " queries=1 reads=1 ") || !strings.Contains(line, entry(p, 1, "mergeable=1")) {
 			t.Errorf("the rig answered %d queries for one clean record owed twice over 11 minutes, want 2, and the line to count the first: %s", len(r.queries), line)
+		}
+	})
+	t.Run("only queries sent to GitHub count", func(t *testing.T) {
+		t.Parallel()
+		p := pullsOf("acme", 1)[0]
+		r := newPacedRig(t, p)
+		r.answer = func(asked []PullRequest) (Read, error) {
+			switch len(r.queries) {
+			case 1:
+				return Read{}, errors.New("no installation token: the request was refused before it was sent")
+			case 2:
+				return Read{Sent: true}, errors.New("GitHub answered 502 Bad Gateway")
+			}
+			return r.all(asked, Mergeable), nil
+		}
+		r.runUntil(10*time.Minute+40*time.Second, nil)
+		if len(r.queries) != 3 {
+			t.Fatalf("control: the rig answered %d queries before the record was owed again, want 3: one refused before it was sent, one that failed whole, one clean", len(r.queries))
+		}
+		r.owe(p)
+		r.runUntil(11*time.Minute+30*time.Second, nil)
+		line := readCountsLine.FindString(r.logs.String())
+		if line == "" {
+			t.Fatalf("the reader logged no line \"merge state read counts\" in %s; its log:\n%s", r.at(), r.logs.String())
+		}
+		firstSent := r.began.Add(r.queries[1].at)
+		var since time.Time
+		if m := readCountsSince.FindStringSubmatch(line); m != nil {
+			since, _ = time.Parse(time.RFC3339, m[1])
+		}
+		if !since.Equal(firstSent) {
+			t.Errorf("the read counts' window starts at %s, want the first query sent to GitHub, at %s: a query refused before it was sent opens no window: %s", since, firstSent, line)
+		}
+		if len(r.queries) != 4 || !strings.Contains(line, " queries=2 reads=2 ") || !strings.Contains(line, entry(p, 2, "mergeable=1 unanswered=1")) {
+			t.Errorf("the rig answered %d queries, want 4, and the line to count the two sent before it, one failed whole and one clean, and not the one refused before it was sent: %s", len(r.queries), line)
 		}
 	})
 }
