@@ -112,7 +112,7 @@ func TestGitHubAppMintWritesALineForEachAnswerOfGitHub(t *testing.T) {
 				w.Header().Set("Retry-After", "60")
 				http.Error(w, `{"message":"API rate limit exceeded"}`, http.StatusForbidden)
 			},
-			want: []map[string]any{line("/app/installations", http.StatusForbidden, "", 0, map[string]any{"retry_after": "60"})},
+			want: []map[string]any{line("/app/installations", http.StatusForbidden, "", 0, map[string]any{"retry_after": "60", "rate_limited": true})},
 		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -126,6 +126,51 @@ func TestGitHubAppMintWritesALineForEachAnswerOfGitHub(t *testing.T) {
 			}
 			if got := log.mintCallLines(t); !reflect.DeepEqual(got, c.want) {
 				t.Errorf("the mint call lines are\n%v\nwant\n%v", got, c.want)
+			}
+		})
+	}
+}
+
+// TokenLive asks GitHub whether a scope's token still works, a call of the
+// broker's own that no Airlock call line records. Each answer writes the mint
+// call line too, and a rate refusal names rate_limited, which agent-infra's
+// refusal metric reads (INFRA-3663).
+func TestGitHubAppTokenLiveWritesALineForEachAnswerOfGitHub(t *testing.T) {
+	for _, c := range []struct {
+		name      string
+		status    int
+		remaining string
+		live      bool
+		want      map[string]any
+	}{
+		{"a live token", http.StatusOK, "4999", true, map[string]any{"status": float64(http.StatusOK), "ratelimit_remaining": float64(4999)}},
+		{"a rate refusal", http.StatusForbidden, "0", false, map[string]any{"status": float64(http.StatusForbidden), "ratelimit_remaining": float64(0), "rate_limited": true}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.Path != "/installation/repositories" {
+					t.Errorf("unexpected request %s %s", r.Method, r.URL.String())
+				}
+				w.Header().Set("X-RateLimit-Remaining", c.remaining)
+				w.Header().Set("X-RateLimit-Reset", "1798441103")
+				w.Header().Set("X-RateLimit-Resource", "core")
+				w.WriteHeader(c.status)
+				_, _ = w.Write([]byte(`{"total_count":0,"repositories":[]}`))
+			}))
+			defer server.Close()
+			var log lockedLog
+			app := secrets.GitHubApp{Base: server.URL, HTTP: server.Client(), Log: slog.New(slog.NewJSONHandler(&log, nil))}
+			live, err := app.TokenLive(t.Context(), "installation-token")
+			if live != c.live || (err == nil) != c.live {
+				t.Fatalf("TokenLive = %v, %v; want live %v", live, err, c.live)
+			}
+			want := map[string]any{"msg": "broker: GitHub answered a mint call", "path": "/installation/repositories",
+				"ratelimit_reset": float64(1798441103), "ratelimit_resource": "core"}
+			for k, v := range c.want {
+				want[k] = v
+			}
+			if got := log.mintCallLines(t); !reflect.DeepEqual(got, []map[string]any{want}) {
+				t.Errorf("the mint call lines are\n%v\nwant\n%v", got, []map[string]any{want})
 			}
 		})
 	}
