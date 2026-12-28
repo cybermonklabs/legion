@@ -451,6 +451,7 @@ type restoreOptions struct {
 const (
 	restoreStageCopy     = "stage-copy"
 	restoreStageChecksum = "checksum"
+	restoreStageOffsets  = "offsets"
 	restoreStageLoad     = "load"
 )
 
@@ -511,6 +512,14 @@ func restoreDump(ctx context.Context, dsn string, opts restoreOptions, logger *l
 	}); err != nil {
 		return restoreRecord{}, err
 	}
+	partBytes := stages[len(stages)-1].Bytes
+	if opts.Stage != "" {
+		if err := timeRestoreStage(&stages, logger, restoreStageOffsets, "wrote each table's data offset into the TOC of each custom-format part in "+partsDir, func() (int64, error) {
+			return fillDumpPartOffsets(partsDir, m, logger)
+		}); err != nil {
+			return restoreRecord{}, err
+		}
+	}
 	target, err := newRestoreTarget(dsn)
 	if err != nil {
 		return restoreRecord{}, err
@@ -562,7 +571,6 @@ func restoreDump(ctx context.Context, dsn string, opts restoreOptions, logger *l
 	if len(missing) > 0 {
 		return restoreRecord{}, fmt.Errorf("the target's server offers no extension %s, which the dump creates", strings.Join(missing, ", "))
 	}
-	partBytes := stages[len(stages)-1].Bytes
 	if err := timeRestoreStage(&stages, logger, restoreStageLoad, "created the dump's extensions, loaded its steps and analyzed the database", func() (int64, error) {
 		for _, part := range sortedKeys(tocs) {
 			if len(tocs[part].extensions) == 0 {
@@ -807,9 +815,11 @@ With -stage DIR it first copies each part from the dump's directory into DIR, ea
 -stage-readers byte ranges at once, each range read with ReadAt through its own open of the part,
 so that a FUSE mount such as gcsfuse reads each range as one sequential stream, and written at
 its offsets, refusing before it copies anything parts whose total, as the manifest gives it, is
-above DIR's free space, naming both; it then checks each staged part's size and SHA-256 and loads
-the staged parts. The record's stages give each stage, stage-copy, checksum and load, with its
-start, end and bytes, and the log names each as it ends.`)
+above DIR's free space, naming both; it then checks each staged part's size and SHA-256, writes
+into each staged custom-format part's TOC the data offsets that pg_dump leaves unset when it
+writes to a stream, so that pg_restore --jobs finds each table's data without reading the part
+from its start, and loads the staged parts. The record's stages give each stage, stage-copy,
+checksum, offsets and load, with its start, end and bytes, and the log names each as it ends.`)
 	dir := flags.String("dump", "", "the directory that holds the dump's manifest.json and parts (required)")
 	prefix := flags.String("dump-prefix", "", "the bucket prefix the directory holds, dumps/<snapshot time>/, recorded as the source's dump_prefix (required)")
 	dsnFile := flags.String("dsn-file", "", "file holding the target database's DSN; the database must hold no table in public (required)")

@@ -186,6 +186,7 @@ go_library(
         "delivery.go",
         "delivery_settings.go",
         "diskstall.go",
+        "dump_offsets.go",
         "durable_probe.go",
         "editors.go",
         "effects.go",
