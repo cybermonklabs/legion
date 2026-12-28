@@ -7,8 +7,11 @@ body: |-
   PostgreSQL's limit of 1 MiB for a search vector is scored by its body alone.
   The boot logs which ranking it took and why.
   Once the server loads `pg_textsearch` and Dispatch's login may create it, the next boot creates
-  the extension, ranks with BM25 at once and builds the BM25 indexes. Until they are built, a search
-  answer is marked `indexes_building` and can miss items, as in every other index build.
+  the extension and ranks with BM25 at once. Dispatch then builds the BM25 indexes. Where the search
+  table is large, only a process with the role `worker` builds them, in the background.
+  Until they are built, a search answer can miss items, as in every other index build. It is marked
+  `indexes_building`, unless the question holds stop words alone or the answer's meaning half already
+  marked it.
   A bare-number search resolves issue keys with its answering transaction's current grants, so
   hidden issues cannot change published ranks, including meaning, hedge and timeout-fallback answers.
   A search at a past time shows or omits a conversation file's asks, in its keyword and its meaning

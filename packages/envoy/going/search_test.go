@@ -237,7 +237,7 @@ func TestTheModelIsToldThatASearchWasIncomplete(t *testing.T) {
 			found, starts := strings.CutPrefix(complete, asked+"\n\n")
 			found, ends := strings.CutSuffix(found, going.BlockNoneGuide)
 			_, listed, _ := strings.Cut(found, ":\n")
-			if !starts || !ends || strings.TrimSpace(listed) == "" || complete == got {
+			if !starts || !ends || strings.TrimSpace(listed) == "" || strings.Contains(complete, going.IncompleteSearch) || strings.Contains(complete, going.IncompleteSearchFoundNone) {
 				t.Errorf("a complete search gives the model:\n%s\nwant the question, the heading of the items with text under it, the block guide, and no note of an incomplete search", complete)
 			}
 		})
