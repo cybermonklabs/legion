@@ -38,7 +38,7 @@ func (b *Bot) newStagingTester() (string, error) {
 
 func (b *Bot) testerOf(s Staging) GroupTester {
 	if s.Tester != TesterBuild {
-		return nil
+		return githubGroupTester{}
 	}
 	if b.BuildTester == nil {
 		return missingBuildTester{}
@@ -52,3 +52,7 @@ func (missingBuildTester) Kind() string { return TesterBuild }
 func (missingBuildTester) step(context.Context, *Bot, Staging, StagingPush, time.Time, *causeCache) (bool, error) {
 	return false, errBuildTesterMissing
 }
+
+type githubGroupTester struct{}
+
+func (githubGroupTester) Kind() string { return TesterGitHub }

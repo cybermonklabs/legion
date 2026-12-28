@@ -388,9 +388,10 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 		}
 		return stagingCAS(b.Stagings.MarkPushSent(ctx, s.Repo, s.ID, push.N))
 	}
-	if tester := b.testerOf(s); tester != nil {
-		return tester.step(ctx, b, s, push, dbNow, cache)
-	}
+	return b.testerOf(s).step(ctx, b, s, push, dbNow, cache)
+}
+
+func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push StagingPush, dbNow time.Time, cache *causeCache) (bool, error) {
 	runs, completionErr := b.StagingGitHub.EventRuns(ctx, s.Repo, s.SHA, StagingRunEvent)
 	var pushRun StagingRun
 	if completionErr == nil {
@@ -486,12 +487,7 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 		for i, m := range s.Members {
 			members[i] = QueueEntry{Number: m.Number, Head: m.Head}
 		}
-		cause, err = stagingCauseOf(ctx, b.StagingGitHub, s.Repo, GroupRun{ID: push.Run, Attempt: 1, Completed: true}, members, cache, func() []BaseFile {
-			if len(jobs) == 1 && jobs[0].Name == CICheck {
-				return nil
-			}
-			return b.baseFiles(ctx, s.Repo, s.BaseSHA, cache)
-		})
+		cause, err = stagingCauseOf(ctx, b.StagingGitHub, s.Repo, GroupRun{ID: push.Run, Attempt: 1, Completed: true}, members, cache)
 		if err != nil {
 			return false, err
 		}

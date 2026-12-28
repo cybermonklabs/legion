@@ -44,14 +44,16 @@ mb_check_checkout
 read -r -a options <<<"$MB_BAZEL_OPTIONS"
 bazel_args=("${options[@]}")
 base_metadata=()
-if [[ -f bazel/stage-change-base.py ]]; then
+base_hook=bazel/stage-change-base.py
+if [[ -f $base_hook ]]; then
 	snapshots=$(mktemp -d "$RUNNER_TEMP/change-base.XXXXXX")/snapshots
-	python3 bazel/stage-change-base.py --fetch-missing-blobs "$MB_BASE" "$snapshots"
+	python3 "$base_hook" --fetch-missing-blobs "$MB_BASE" "$snapshots"
 	(cd "$snapshots" && find . -type f -print0 | sort -z | xargs -0r sha256sum) |
 		jq -Rn '[inputs | capture("^(?<sha>[0-9a-f]{64})  \\./(?<path>.*)$")] | map({(.path): .sha}) | add // {}' >"$out/base-files.json"
 	bazel_args=(--config=ci "${bazel_args[@]}" "--repo_env=LEGION_BASE_SHA=$MB_BASE" --repo_env=LEGION_BASE_KIND=merged-range
 		"--repo_env=LEGION_BASE_SNAPSHOTS=$snapshots")
 else
+	base_hook=''
 	printf '{}\n' >"$out/base-files.json"
 	base_metadata=("--build_metadata=BASE_SHA=$MB_BASE")
 fi

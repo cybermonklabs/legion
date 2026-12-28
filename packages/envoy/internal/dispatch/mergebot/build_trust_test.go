@@ -32,6 +32,7 @@ func TestMergeBotBuildServiceTrust(t *testing.T) {
 			if !strings.Contains(command, "MB_JOB='"+current+"'") || strings.Contains(command, "MB_JOB='"+previous+"'") {
 				t.Fatalf("the submitted command does not set the output path for %q", current)
 			}
+			r.admit(current)
 			r.mgr.edit(r.jobName(current), func(j *fakeBuildJob) { j.job.Complete = true })
 			return r.read()
 		}},

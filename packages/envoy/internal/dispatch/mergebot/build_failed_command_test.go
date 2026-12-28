@@ -30,7 +30,13 @@ query)
 	expr=${*: -1}
 	for arg; do [[ $arg != --query_file=* ]] || expr=$(cat "${arg#*=}"); done
 	case $expr in
-	*'//:gazelle_test'*'//:tree'*|*'//:tree'*'//:gazelle_test'*) echo '//:gazelle_test' ;;
+	*'//:gazelle_test'*'//:tree'*|*'//:tree'*'//:gazelle_test'*)
+		if [[ -f bazel/stage-change-base.py ]]; then
+			echo '//:gazelle_test'
+		else
+			[[ $expr == *'filter('* ]] || { echo 'no such target //:tree' >&2; exit 2; }
+		fi
+		;;
 	*'//:gazelle_test'*'source file'*)
 		if [[ $SPECIMEN_EMPTY_INPUTS != true ]]; then
 			printf '%s\n' '//:BUILD.bazel' '//:input.txt'
@@ -46,19 +52,25 @@ info)
 	esac ;;
 test)
 	[[ ${*: -1} == //:gazelle_test ]]
+	base='' metadata_base=''
 	for arg; do
 		case $arg in
 		--build_event_json_file=*) bep=${arg#*=} ;;
 		--build_metadata=COMMIT_SHA=*) commit=${arg#--build_metadata=COMMIT_SHA=} ;;
+		--build_metadata=BASE_SHA=*) metadata_base=${arg#--build_metadata=BASE_SHA=} ;;
 		--repo_env=LEGION_BASE_SHA=*) base=${arg#--repo_env=LEGION_BASE_SHA=} ;;
 		--test_output=*) test_output=${arg#*=} ;;
 		esac
 	done
 	jq -cn --argjson attempts "$SPECIMEN_ATTEMPTS" --argjson failure "${SPECIMEN_FAILURE:-null}" \
-		--arg stderr "file://$SPECIMEN_LOGS/action.stderr" --arg commit "$commit" --arg base "$base" --arg output "$test_output" '
+		--arg stderr "file://$SPECIMEN_LOGS/action.stderr" --arg commit "$commit" --arg base "$base" --arg metadata_base "$metadata_base" --arg output "$test_output" '
 		{"id":{"started":{}},"started":{"command":"test","workspaceDirectory":"."}},
-		{"id":{"buildMetadata":{}},"buildMetadata":{"metadata":{"COMMIT_SHA":$commit}}},
-		{"id":{"structuredCommandLine":{"commandLineLabel":"canonical"}},"structuredCommandLine":{"commandLineLabel":"canonical","sections":[{"sectionLabel":"command options","optionList":{"option":[{"optionName":"test_output","optionValue":$output},{"optionName":"repo_env","optionValue":("LEGION_BASE_SHA="+$base)},{"optionName":"remote_header","optionValue":"Authorization=specimen-credential"},{"optionName":"build_event_json_file","optionValue":"/temporary/runner/bep.json"}]}}]}},
+		{"id":{"buildMetadata":{}},"buildMetadata":{"metadata":{"COMMIT_SHA":$commit,"BASE_SHA":$metadata_base}}},
+		{"id":{"structuredCommandLine":{"commandLineLabel":"canonical"}},"structuredCommandLine":{"commandLineLabel":"canonical","sections":[{"sectionLabel":"command options","optionList":{"option":(
+			[{"optionName":"test_output","optionValue":$output},{"optionName":"remote_header","optionValue":"Authorization=specimen-credential"},{"optionName":"build_event_json_file","optionValue":"/temporary/runner/bep.json"}] +
+			(if $base != "" then [{"optionName":"repo_env","optionValue":("LEGION_BASE_SHA="+$base)}] else [] end) +
+			(if $metadata_base != "" then [{"optionName":"build_metadata","optionValue":("BASE_SHA="+$metadata_base)}] else [] end)
+		)}}]}},
 		{"id":{"targetConfigured":{"label":"//:gazelle_test"}},"configured":{"targetKind":"sh_test rule"}},
 		(if $failure == null then
 			{"id":{"targetCompleted":{"label":"//:gazelle_test","configuration":{"id":"cfg"}}},"completed":{"success":true}},
@@ -164,8 +176,10 @@ https://releases.example.invalid/merge-bot-check.tgz)
 		attempts     []logAttempt
 		bytestream   bool
 		logFault     string
+		noHook       bool
 	}{
 		{name: "verified_archive", digest: digest, usable: true, attempts: single},
+		{name: "without_base_hook_or_tree_target", digest: digest, usable: true, attempts: single, noHook: true},
 		{name: "two_failed_shards", digest: digest, usable: true, attempts: shards},
 		{name: "unreadable_shard_log", digest: digest, usable: true, attempts: shards, logFault: "missing"},
 		{name: "bytestream_single_log", digest: digest, usable: true, attempts: single, bytestream: true},
@@ -179,6 +193,14 @@ https://releases.example.invalid/merge-bot-check.tgz)
 		{name: "empty_input_query", digest: digest, emptyInputs: true, attempts: single},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			specimen, specimenCommit := checkout, commit
+			if tc.noHook {
+				specimen = t.TempDir()
+				runPartFixture(t, dir, "git", "clone", "-q", checkout, specimen)
+				runPartFixture(t, specimen, "git", "rm", "--", "bazel/stage-change-base.py")
+				runPartFixture(t, specimen, "git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "remove the base hook")
+				specimenCommit = runPartFixture(t, specimen, "git", "rev-parse", "HEAD")
+			}
 			tmp, uploads := t.TempDir(), t.TempDir()
 			logs := t.TempDir()
 			attempts := make([]map[string]any, 0, len(tc.attempts))
@@ -213,16 +235,18 @@ https://releases.example.invalid/merge-bot-check.tgz)
 			}
 			settings := BuildSettings{Bucket: "bucket", Prefix: "out/legion/", BazelOptions: []string{"--test_output=errors"},
 				WriterPin: map[string]WriterPin{"amd64": {URL: "https://releases.example.invalid/merge-bot-check.tgz", SHA256: tc.digest}}}
-			req := buildJobRequest{Name: "mbb-1-part", Role: BuildRolePart, Arch: "amd64", Part: 1, Parts: 1, Commit: commit, Base: strings.Repeat("b", 40)}
+			req := buildJobRequest{Name: "mbb-1-part", Role: BuildRolePart, Arch: "amd64", Part: 1, Parts: 1, Commit: specimenCommit, Base: strings.Repeat("b", 40)}
 			cmd := exec.CommandContext(t.Context(), "bash", "-c", settings.command(req))
-			cmd.Dir = checkout
+			cmd.Dir = specimen
 			cmd.Env = append(partFixtureGitEnv(), "PATH="+bin+":"+os.Getenv("PATH"), "RUNNER_TEMP="+tmp, "FAKE_UPLOADS="+uploads,
 				"SPECIMEN_LOGS="+logs, "SPECIMEN_ARCHIVE="+archive)
 			cmd.Env = append(cmd.Env, fmt.Sprintf("SPECIMEN_EMPTY_INPUTS=%t", tc.emptyInputs),
 				"SPECIMEN_ATTEMPTS="+string(mustJSON(attempts)), "SPECIMEN_FAILURE=null")
-			if out, err := cmd.CombinedOutput(); err != nil {
+			out, err := cmd.CombinedOutput()
+			if err != nil {
 				t.Fatalf("the part command: %v\n%s", err, out)
 			}
+			t.Logf("part output:\n%s", out)
 			paths, records := []string{"BUILD.bazel"}, []string{"BUILD.bazel\n@@ -1 +1 @@\n-# before\n+# after"}
 			if len(tc.attempts) > 1 {
 				paths = append(paths, "pkg/BUILD.bazel")
@@ -231,7 +255,10 @@ https://releases.example.invalid/merge-bot-check.tgz)
 			if tc.logFault != "" {
 				paths, records = nil, nil
 			}
-			assertFailedPartUpload(t, uploads, req, tc.usable, paths, records)
+			if tc.noHook {
+				paths = nil
+			}
+			assertFailedPartUpload(t, uploads, req, tc.usable, !tc.noHook, paths, records)
 		})
 	}
 
@@ -373,7 +400,7 @@ https://releases.example.invalid/merge-bot-check.tgz)
 	}
 }
 
-func assertFailedPartUpload(t *testing.T, uploads string, req buildJobRequest, usable bool, wantPaths, wantRecords []string) {
+func assertFailedPartUpload(t *testing.T, uploads string, req buildJobRequest, usable, hasHook bool, wantPaths, wantRecords []string) {
 	t.Helper()
 	read := func(name string) []byte {
 		b, err := os.ReadFile(filepath.Join(uploads, name))
@@ -385,6 +412,9 @@ func assertFailedPartUpload(t *testing.T, uploads string, req buildJobRequest, u
 	objects := map[string][]byte{
 		BuildPartObject: read(BuildPartObject), BuildBEPObject: read(BuildBEPObject), BuildExitObject: read(BuildExitObject),
 		buildTargetTags: read(buildTargetTags),
+	}
+	if len(objects[BuildBEPObject]) == 0 {
+		t.Fatal("the failed part published no build events")
 	}
 	if fields := strings.Fields(string(objects[BuildExitObject])); len(fields) == 0 || fields[0] != "3" {
 		t.Fatalf("recorded Bazel exit %q, want 3", objects[BuildExitObject])
@@ -436,9 +466,8 @@ func assertFailedPartUpload(t *testing.T, uploads string, req buildJobRequest, u
 		t.Fatalf("released writer evidence %+v, cause %+v", outcome.evidence, cause)
 	}
 	target := file.Targets[0]
-	if !target.WholeTree || !slices.Equal(target.NamedPaths, wantPaths) ||
-		!slices.Equal(target.Records, wantRecords) ||
-		!slices.Contains(target.Inputs, "bazel/stage-change-base.py") || !slices.Contains(target.Inputs, "input.txt") ||
+	if target.WholeTree != hasHook || !slices.Equal(target.NamedPaths, wantPaths) || !slices.Equal(target.Records, wantRecords) ||
+		slices.Contains(target.Inputs, "bazel/stage-change-base.py") != hasHook || !slices.Contains(target.Inputs, "input.txt") ||
 		!slices.Contains(target.Defects, "no-sandbox") {
 		t.Fatalf("released writer target %+v lacks its own log, rule or checkout inputs", target)
 	}

@@ -494,6 +494,8 @@ Dispatch records a lost run as `none` with its diagnostic. It does not submit a 
 Drain build-service land stagings before upgrading from a version that did not record the confirmed squash's parent and tree.
 A red run records its failed tests with their fix owners.
 Set `DISPATCH_MERGE_BOT_MAIN_FAILURE_DOCUMENT` before configuring a Build Service tester in land mode.
+Use the UUID of a private project document or a document on an open issue.
+If the bot cannot attribute a failure to a package owner, it uses the project's default assignee for a project document, or the issue's holder or assignee for an issue document.
 The document records failures only after a confirmed landing has finished or its full run on `main` reports a failure.
 
 A `FAILED` target with one or more failure records leaves the verdict when the base contains every record at least as many times.

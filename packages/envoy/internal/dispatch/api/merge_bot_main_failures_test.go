@@ -102,3 +102,39 @@ func TestMergeBotMainFailureRecord(t *testing.T) {
 		t.Fatalf("closed document changed: %v\n%s", err, after)
 	}
 }
+
+func TestMergeBotMainFailureRecordWritesTheConfiguredProjectDocument(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := newTestServer(t, testServerOptions{})
+	project := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "TEAM", "name": "Team"}, "alice")
+	if project.Code != http.StatusCreated {
+		t.Fatalf("create project: %d %s", project.Code, project.Body.String())
+	}
+	document := createProjectDocument(t, handler, "TEAM", "legion-main-failures.md", "# Existing failure history\n")
+	ctx := t.Context()
+	if _, err := database.Pool.Exec(ctx, `update projects set default_assignee='project-owner@example.test' where key='TEAM'`); err != nil {
+		t.Fatal(err)
+	}
+	staging := mergebot.Staging{Repo: "acme/widgets", ID: uuid.Must(uuid.NewV7()), Group: uuid.Must(uuid.NewV7())}
+	commit := strings.Repeat("a", 40)
+	write := NewMergeBotTeller(deps).MainFailureWriter(document.ID, func(_ context.Context, repo, sha, pkg string) (string, error) {
+		if repo != staging.Repo || sha != commit || pkg != "other" {
+			t.Fatalf("package read at %s %s %s", repo, sha, pkg)
+		}
+		return "", nil
+	})
+	const evidence = "https://example.test/builds/run-1/failed-targets.json"
+	for range 2 {
+		if err := write(ctx, staging, 1, commit, map[string]string{"//other:example_test": evidence}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := deps.Docs.Text(ctx, document.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(got, "`//other:example_test`") != 1 || !strings.Contains(got, "# Existing failure history") ||
+		!strings.Contains(got, evidence) || !strings.Contains(got, "| project-owner@example.test |") {
+		t.Fatalf("project document = %q, want existing history and one failure row with its evidence and the project assignee", got)
+	}
+}

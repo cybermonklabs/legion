@@ -501,8 +501,8 @@ func executedInputs(executed, tools string) ([]string, error) {
 	if err := json.Unmarshal(b, &list); err != nil {
 		return nil, fmt.Errorf("ci-executed.json is not JSON: %v", err)
 	}
-	if len(list.Files) == 0 {
-		return nil, errors.New("ci-executed.json lists no file ci.yaml executes")
+	if list.Files == nil {
+		return nil, errors.New("ci-executed.json does not state which files were executed")
 	}
 	paths := append(slices.Clone(list.Files), list.Data...)
 	if len(list.Tools) > 0 {

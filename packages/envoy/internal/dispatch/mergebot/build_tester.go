@@ -388,8 +388,8 @@ func (t *BuildTester) readManagerJob(ctx context.Context, s Staging, push int, j
 	case job.Failed:
 		return lose(fmt.Sprintf("the Job ended Failed (%s)", job.FailedReason))
 	}
-	seen[j.name] = job
-	if job.Complete {
+	if job.Complete && j.admitted {
+		seen[j.name] = job
 		return false, nil
 	}
 	w, found, err := t.Manager.Workload(ctx, j.uid)
@@ -429,6 +429,10 @@ func (t *BuildTester) readManagerJob(ctx context.Context, s Staging, push int, j
 		}
 		j.admitted, j.admittedAt = true, at
 		moved = true
+	}
+	if job.Complete {
+		seen[j.name] = job
+		return moved, nil
 	}
 	if now.Sub(j.admittedAt) > t.Settings.Deadline+t.Settings.EndGrace {
 		if _, err := t.deleteOwn(ctx, s, push, j.jobName); err != nil {

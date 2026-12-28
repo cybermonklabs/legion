@@ -347,7 +347,13 @@ func TestMergeBotRecordsLostMainBuildAsUnknownWithoutRelaunch(t *testing.T) {
 	if plan < 0 {
 		t.Fatalf("no plan Job for the confirmed main run: %+v", events)
 	}
-	const reason = "the worker removed the admitted Job without a receipt"
+	created := slices.IndexFunc(events, func(e mergebot.BuildEvent) bool {
+		return e.Kind == mergebot.BuildJobCreated && e.Job == events[plan].Job
+	})
+	if created < 0 || events[created].UID == "" {
+		t.Fatalf("no manager create receipt for the confirmed main plan Job: %+v", events)
+	}
+	const reason = "the manager Job stopped producing evidence"
 	if err := r.s.AppendBuildEvent(t.Context(), mergebot.BuildEvent{Repo: stagingRepo, Staging: first.ID,
 		Push: intent.Push, Kind: mergebot.BuildJobLost, Job: events[plan].Job, Reason: reason}); err != nil {
 		t.Fatal(err)
@@ -355,10 +361,15 @@ func TestMergeBotRecordsLostMainBuildAsUnknownWithoutRelaunch(t *testing.T) {
 	r.step(t)
 	r.step(t)
 	after, err := r.s.BuildEvents(t.Context(), stagingRepo, first.ID, intent.Push)
-	if err != nil || len(after) != len(events)+2 {
-		t.Fatalf("a lost main run should retain its loss and one result without resubmitting: before=%+v after=%+v err=%v", events, after, err)
+	if err != nil || len(after) != len(events)+3 {
+		t.Fatalf("a lost main run should retain its loss, guarded deletion and one result without resubmitting: before=%+v after=%+v err=%v", events, after, err)
 	}
-	result := after[len(after)-1]
+	lost, deleted, result := after[len(events)], after[len(events)+1], after[len(events)+2]
+	if lost.Kind != mergebot.BuildJobLost || lost.Job != events[plan].Job || lost.Reason != reason ||
+		deleted.Kind != mergebot.BuildJobDeleted || deleted.Job != lost.Job ||
+		deleted.Name != events[created].Name || deleted.UID != events[created].UID {
+		t.Fatalf("lost main plan journaled %+v and %+v; want the exact plan loss and UID-guarded deletion", lost, deleted)
+	}
 	if result.Kind != mergebot.BuildResult || result.Result != "none" || !strings.Contains(result.Reason, reason) ||
 		result.MainCommit != intent.MainCommit || result.MainBase != intent.MainBase || result.MainTree != intent.MainTree {
 		t.Fatalf("lost main result = %+v; want its exact identity and diagnostic", result)

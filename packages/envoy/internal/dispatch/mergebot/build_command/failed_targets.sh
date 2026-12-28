@@ -38,7 +38,7 @@ def option_key(options):
         name, value = option["optionName"], option.get("optionValue", "")
         if name in ignored or name.endswith(("_header", "_headers")):
             continue
-        if name == "build_metadata" and value.partition("=")[0] in {"COMMIT_SHA", "REPO_URL"}:
+        if name == "build_metadata" and value.partition("=")[0] in {"BASE_SHA", "COMMIT_SHA", "REPO_URL"}:
             continue
         if name == "repo_env" and value.partition("=")[0] in {"LEGION_BASE_SHA", "LEGION_BASE_SNAPSHOTS"}:
             continue
@@ -267,7 +267,11 @@ mb_failed_targets() {
 	curl -fsSL --max-time 300 -o "$work/writer.tgz" "$MB_WRITER_URL" || return 1
 	printf '%s  %s\n' "$MB_WRITER_SHA256" "$work/writer.tgz" | sha256sum --check --status || return 1
 	tar -xOzf "$work/writer.tgz" merge-bot-check >"$writer" && chmod 700 "$writer" || return 1
-	"$writer" executed-inputs --workspace "$PWD" --entry bazel/stage-change-base.py --out "$work/executed.json" || return 1
+	if [[ -n $base_hook ]]; then
+		"$writer" executed-inputs --workspace "$PWD" --entry "$base_hook" --out "$work/executed.json" || return 1
+	else
+		printf '{"Files":[],"Data":[],"Tools":[]}\n' >"$work/executed.json" || return 1
+	fi
 	mb_failed_verdict "$out" "$work" "$exit_code" "$testlogs" "$output_base" || return 1
 	mkdir "$work/inputs" || return 1
 	targets=$(jq -er '.targets[] | select(.outcome == "FAIL") | .label' "$work/verdict.json") || return 1
@@ -287,7 +291,7 @@ mb_failed_targets() {
 	printf 'set(%s)\n' "${labels[*]}" >"$work/query" || return 1
 	bazel query "${query_flags[@]}" --query_file="$work/query" --output=streamed_jsonproto \
 		--noproto:rule_inputs_and_outputs --noproto:locations --proto:output_rule_attrs=tags,local >"$work/rules.jsonl" || return 1
-	query="let t = set(${labels[*]}) in \$t intersect rdeps(deps(\$t), //:tree)"
+	query="let t = set(${labels[*]}) in let d = deps(\$t) in \$t intersect rdeps(\$d, filter('^(@@)?//:tree$', \$d))"
 	bazel query "${query_flags[@]}" --output=label "$query" >"$work/tree" || return 1
 	tools=$(jq -r '[.Tools[]? | @json] | join(" ")' "$work/executed.json") || return 1
 	if [[ -n $tools ]]; then

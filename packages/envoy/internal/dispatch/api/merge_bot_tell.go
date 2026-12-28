@@ -144,8 +144,11 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 		body += mergeBotTellRunLine(left) + "The merge bot holds these heads until a head of this unit changes.\nFailed tests:\n"
 	case mergebot.LeftLayerBelow:
 		body += mergeBotTellRunLine(left) + "Layer below:\n"
-	default:
-		body += fmt.Sprintf("Run: https://github.com/%s/actions/runs/%d\nFailed test:\n", left.Repo, left.Run)
+	case mergebot.LeftOwnFailure:
+		if left.Run > 0 {
+			body += mergeBotTellRunLine(left)
+		}
+		body += "Failed test:\n"
 	}
 	suffix := ""
 	if mode == mergebot.ModeStage {

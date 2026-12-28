@@ -247,10 +247,18 @@ func TestMergeBotBuildServiceRun(t *testing.T) {
 			}
 			return read
 		}},
+		{"evicted", "ended Failed (BackoffLimitExceeded)", func(r *buildRig) BuildRead {
+			r.read()
+			plan := r.jobsOf(BuildRolePlan)[0]
+			r.admit(plan)
+			r.read()
+			r.run(plan, jobRun{end: "failed:BackoffLimitExceeded"})
+			return r.read()
+		}},
 		{"deadline", "ended Failed (DeadlineExceeded)", func(r *buildRig) BuildRead {
 			return r.lostRun(jobRun{end: "failed:DeadlineExceeded"})
 		}},
-		{"killed_without_output", "ended Failed (PodFailurePolicy)", func(r *buildRig) BuildRead {
+		{"killed", "ended Failed (PodFailurePolicy)", func(r *buildRig) BuildRead {
 			r.read()
 			r.mgr.edit(r.jobName(r.jobsOf(BuildRolePlan)[0]), func(j *fakeBuildJob) {
 				j.job.Failed, j.job.FailedReason = true, "PodFailurePolicy"
@@ -345,6 +353,10 @@ func TestMergeBotBuildServiceRun(t *testing.T) {
 		if read := r.read(); read.State != BuildPending {
 			t.Fatalf("14 minutes after the deadline: state %v (%s), want the run to wait", read.State, read.Reason)
 		}
+		r.completeServiceJob(plan, r.planObjects())
+		if read := r.read(); read.State != BuildPending || len(r.jobsOf(BuildRolePart)) != 2 {
+			t.Fatalf("completed 14 minutes after the deadline: state %v (%s), want the next two part Jobs", read.State, read.Reason)
+		}
 	})
 	t.Run("no_end_at_16_after_deadline", func(t *testing.T) {
 		t.Parallel()
@@ -367,6 +379,47 @@ func TestMergeBotBuildServiceRun(t *testing.T) {
 			j.workload = BuildWorkload{Admitted: true, AdmittedAt: created.Add(61 * time.Minute)}
 		})
 		wantNoResult(t, r.read(), "past the limit")
+	})
+	t.Run("first_seen_complete_past_admission_cutoff", func(t *testing.T) {
+		t.Parallel()
+		for _, evidence := range []string{"late", "missing"} {
+			t.Run(evidence, func(t *testing.T) {
+				r := newBuildRig(t)
+				r.read()
+				plan := r.jobsOf(BuildRolePlan)[0]
+				r.now = r.now.Add(61 * time.Minute)
+				r.completeServiceJob(plan, r.planObjects())
+				reason := "not admitted within 1h0m0s"
+				if evidence == "late" {
+					r.admit(plan)
+					reason = "past the limit"
+				} else {
+					r.mgr.edit(r.jobName(plan), func(j *fakeBuildJob) { j.workload = BuildWorkload{} })
+				}
+				wantNoResult(t, r.read(), reason)
+				if len(r.bkt.reads) != 0 || len(r.jobsOf(BuildRolePart)) != 0 || len(r.jr.kinds(BuildJobAdmitted)) != 0 {
+					t.Fatalf("late or missing admission gave bucket reads %v, part Jobs %v, admission events %v",
+						r.bkt.reads, r.jobsOf(BuildRolePart), r.jr.kinds(BuildJobAdmitted))
+				}
+			})
+		}
+	})
+	t.Run("first_seen_complete_with_timely_admission", func(t *testing.T) {
+		t.Parallel()
+		r := newBuildRig(t)
+		r.read()
+		plan := r.jobsOf(BuildRolePlan)[0]
+		admitted := r.now.Add(59 * time.Minute)
+		r.now = admitted
+		r.admit(plan)
+		r.completeServiceJob(plan, r.planObjects())
+		r.now = r.now.Add(2 * time.Minute)
+		if read := r.read(); read.State != BuildPending || len(r.jobsOf(BuildRolePart)) != 2 {
+			t.Fatalf("the first read of a timely completed plan gave state %v (%s), with parts %v", read.State, read.Reason, r.jobsOf(BuildRolePart))
+		}
+		if events := r.jr.kinds(BuildJobAdmitted); len(events) != 1 || events[0].Job != plan || !events[0].At.Equal(admitted) {
+			t.Fatalf("admission events = %+v, want the plan admitted at %v", events, admitted)
+		}
 	})
 	t.Run("admitted_without_timestamp", func(t *testing.T) {
 		t.Parallel()
@@ -983,8 +1036,12 @@ func TestMergeBotBuildServiceTester(t *testing.T) {
 	if tester := b.testerOf(r.s); tester == nil || tester.Kind() != TesterBuild {
 		t.Fatal("a build staging in flight left its own tester when the setting changed")
 	}
-	if tester := b.testerOf(Staging{Tester: TesterGitHub}); tester != nil {
-		t.Fatalf("a GitHub staging went to tester %q", tester.Kind())
+	b.NewStagingTester = TesterBuild
+	for _, recorded := range []string{TesterGitHub, ""} {
+		tester := b.testerOf(Staging{Tester: recorded})
+		if tester == nil || tester.Kind() != TesterGitHub {
+			t.Fatalf("staging recorded as %q has tester %v, want the GitHub tester", recorded, tester)
+		}
 	}
 	if tester := (&Bot{}).testerOf(r.s); tester == nil {
 		t.Fatal("a build staging with no build tester moved to the GitHub tester")

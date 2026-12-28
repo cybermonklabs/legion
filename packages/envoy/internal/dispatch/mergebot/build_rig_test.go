@@ -554,6 +554,9 @@ func (r *buildRig) run(name string, run jobRun) {
 	r.mgr.edit(r.jobName(name), func(j *fakeBuildJob) {
 		switch {
 		case run.end == "":
+			if j.workload == (BuildWorkload{}) {
+				j.workload = BuildWorkload{Admitted: true, AdmittedAt: r.now}
+			}
 			j.job.Complete = true
 		case strings.HasPrefix(run.end, "failed:"):
 			j.job.Failed, j.job.FailedReason = true, strings.TrimPrefix(run.end, "failed:")

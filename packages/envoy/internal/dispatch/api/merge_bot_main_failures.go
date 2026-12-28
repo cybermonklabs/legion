@@ -33,14 +33,14 @@ func (t *MergeBotTeller) writeMainFailures(ctx context.Context, document string,
 	if err != nil {
 		return err
 	}
-	if artifact.Kind != "doc" || artifact.IssueKey == nil {
-		return errors.New("the merge bot's main failure record needs a document attached to an issue")
+	if artifact.Kind != "doc" || artifact.SessionID != nil || (artifact.IssueKey == nil && artifact.Project == "") {
+		return errors.New("the merge bot's main failure record needs a project or issue document")
 	}
 	owner := ownerForArtifact(artifact)
 	if err := s.refuseOwnerBeforeResolving(ctx, owner, refusedWhenClosed); err != nil {
 		return err
 	}
-	fallback, err := s.mainFailureOwner(ctx, *artifact.IssueKey)
+	fallback, err := s.mainFailureOwner(ctx, artifact)
 	if err != nil {
 		return err
 	}
@@ -80,7 +80,7 @@ func (t *MergeBotTeller) writeMainFailures(ctx context.Context, document string,
 			}
 		}
 		if row.owner == "" {
-			return errors.New("the failure record's issue has no named fix owner")
+			return errors.New("the failure record has no named fix owner")
 		}
 		rows = append(rows, row)
 	}
@@ -94,9 +94,14 @@ const mainFailurePerson = `coalesce(
 	nullif(case when i.claimed_by->>'kind'='user' then i.claimed_by->>'id' else i.claimed_by->>'owner' end,''),
 	nullif(i.assignee,''),nullif(i.claimed_by->>'id',''),'')`
 
-func (s *server) mainFailureOwner(ctx context.Context, key string) (string, error) {
+func (s *server) mainFailureOwner(ctx context.Context, artifact model.Artifact) (string, error) {
 	var person string
-	err := s.deps.Store.Pool.QueryRow(ctx, `select `+mainFailurePerson+` from issues i where i.key=$1`, key).Scan(&person)
+	pool := s.deps.Store.Pool
+	if artifact.IssueKey == nil {
+		err := pool.QueryRow(ctx, `select default_assignee from projects where key=$1`, artifact.Project).Scan(&person)
+		return person, err
+	}
+	err := pool.QueryRow(ctx, `select `+mainFailurePerson+` from issues i where i.key=$1`, *artifact.IssueKey).Scan(&person)
 	return person, err
 }
 
