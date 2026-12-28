@@ -1,11 +1,31 @@
+-- Two fixes of events.stage_visits (INFRA-979).
+--
+-- A launch whose Stage started comment the farm runner posted late, after its own post failed,
+-- starts its visit at the launch, not at the late post. tools/vm/farm-runner.py posts such a
+-- comment with the launch's time on a `Launched at:` line and a last line saying the launcher's own
+-- post failed; in production, 874 VLX launches from 2026-12-18 05:45Z to 2026-12-21 09:40Z were
+-- posted that way between 2026-12-21 09:46:53Z and 09:48:39Z, up to 76 hours late. Each such visit
+-- started at the post, after the hand-offs that should have joined and ended it, so 850 of them
+-- stayed open and those hand-offs made visits of their own.
+--
+-- The rule reads only a recovery post: a Stage started comment whose body holds the farm runner's
+-- line `Posted by tools/vm/farm-runner.py: the launcher started this stage and its own post of this
+-- comment failed.` and a `Launched at:` line that is one RFC 3339 UTC time. Its visit starts at the
+-- earlier of that time and the post. Any other comment, and a recovery post whose line is absent or
+-- holds anything else, starts at its post, as before. The records stay as written.
+--
+-- Two Stage started comments of one launch and one session are one launch posted twice (a post the
+-- runner saw fail may have reached Dispatch): the first of them, by start, makes the visit, and no
+-- other is any launch's next start.
+--
 -- A session's hand-off after a phase visit it worked in starts its next visit after that phase visit
--- (INFRA-979, row 63's class G2). A phase visit names no session of its own (`session` is empty)
--- even after a session's hand-off joins it, and only a visit's own `session` gave the session an
--- earlier visit, so the session's later hand-off that joined no visit started its visit at the
--- session's first record on the issue, inside the phase visit, and the two overlapped. In
--- production on VLX: VLX-5145's architect phase visit ran 2026-12-23 23:01:36Z to 2026-12-24
--- 00:34:28Z with session 01a2a527's hand-off in it, and that session's hand-off at 00:44:51Z made a
--- visit from its first record at 23:09:10Z; VLX-5153 is the same.
+-- (row 63's class G2). A phase visit names no session of its own (`session` is empty) even after a
+-- session's hand-off joins it, and only a visit's own `session` gave the session an earlier visit,
+-- so the session's later hand-off that joined no visit started its visit at the session's first
+-- record on the issue, inside the phase visit, and the two overlapped. In production on VLX:
+-- VLX-5145's architect phase visit ran 2026-12-23 23:01:36Z to 2026-12-24 00:34:28Z with session
+-- 01a2a527's hand-off in it, and that session's hand-off at 00:44:51Z made a visit from its first
+-- record at 23:09:10Z; VLX-5153 is the same.
 --
 -- Each session a visit holds (`sessions`: its own and those of the hand-offs that joined it) now
 -- ends an earlier visit of that session at the visit's end. A visit that names a session is joined
@@ -13,10 +33,12 @@
 -- changes.
 --
 -- Each statement is a CREATE OR REPLACE VIEW, which can run again and keeps the grants. The stored
--- rows of the issues it changes are computed again once (REFERENCE.md, "Each issue's timeline").
+-- rows of the issues holding a recovery post, and of the issues the second fix can change, are
+-- computed again once (REFERENCE.md, "Each issue's timeline").
 
--- Each stage visit of each issue, as 20261227063200_stage_visits_recovered_launch writes it, but for
--- which visits end a session's earlier visit.
+-- Each stage visit of each issue, as 20261227063100_stage_visits_check_steps_bounded writes it, but
+-- for when a recovery post's launch starts, for a launch posted twice, and for which visits end a
+-- session's earlier visit.
 CREATE OR REPLACE VIEW events.stage_visits
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 WITH
