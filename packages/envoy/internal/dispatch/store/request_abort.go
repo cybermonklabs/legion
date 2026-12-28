@@ -47,13 +47,21 @@ import (
 // (accesslog.ClosedByClient). How it closes depends on whether its statement still runs as the
 // statement's watch ends (HandleUnwatchAfterCancel).
 //
-// Where the statement still runs, a read or a write of it met the bound, and the connection is
-// left to pgx with its deadline in the past, so no later use of it can succeed. pgx closes it on
-// that error (pgconn's asyncClose): it cancels once more, on a deadline of its own, and it
-// reads the connection until the server closes it, for up to 15 s, before CleanupDone. pgxpool
-// holds the connection's place in the pool until then. Closing the connection here instead would
-// free that place while the backend still works, so a burst of dropped requests on a slow database
-// would run more backends than the pool may open, and more than the connection budget counts.
+// Where the statement still runs, a read or a write of it met the bound, and the connection is left
+// to pgx with its deadline in the past. pgx closes it on that error (pgconn's asyncClose): it
+// cancels once more, on a deadline of its own, and it reads the connection until the server closes
+// it, for up to 15 s, before CleanupDone. pgxpool holds the connection's place in the pool until
+// then. Closing the connection here instead would free that place while the backend still works, so
+// a burst of dropped requests on a slow database would run more backends than the pool may open,
+// and more than the connection budget counts.
+//
+// pgx can also drop that error: its background reader, which runs beside a slow write, can hold the
+// whole answer and meet the bound on one read more. The statement then ends well, and the
+// connection goes back to its pool with its deadline still in the past. So the pool pings a
+// connection that met the bound before it hands it out (shouldPing), whatever its idle time: the
+// ping fails, and the pool takes another connection. A configuration that sets a DialFunc of its
+// own after PoolConfig has no socket to mark, and there a connection whose statement still runs
+// frees its place at once.
 //
 // Where the statement has ended, with its result or on another cancel, its backend is idle, and
 // the connection closes at once. The close takes first the transport, which under TLS is the
@@ -71,6 +79,12 @@ func cancelOnRequestAbort(config *pgxpool.Config) {
 	config.ConnConfig.BuildContextWatcherHandler = requestAbortHandler
 	config.ConnConfig.OnPgError = noteCancelAcknowledged(config.ConnConfig.OnPgError)
 	config.ConnConfig.DialFunc = dialAbortable(config.ConnConfig.DialFunc)
+	config.ShouldPing = shouldPing
+}
+
+func shouldPing(_ context.Context, params pgxpool.ShouldPingParams) bool {
+	abort, ok := params.Conn.PgConn().CustomData()[requestAbortKey].(*requestAbort)
+	return params.IdleDuration > time.Second || ok && abort.socket.metDeadline.Load()
 }
 
 func closeWhenContextEnds(config *pgxpool.Config) {
@@ -128,7 +142,9 @@ func (a *requestAbort) HandleCancel(ctx context.Context) {
 		cancelCtx, stop := context.WithDeadline(context.WithValue(context.Background(), cancelDeliveryKey{}, cancel), deadline)
 		defer stop()
 		if err := a.pgConn.CancelRequest(cancelCtx); err != nil {
-			_ = conn.SetDeadline(time.Now())
+			if now := time.Now(); now.Before(deadline) {
+				_ = conn.SetDeadline(now)
+			}
 			return
 		}
 		cancel.sent = true
@@ -146,7 +162,7 @@ func (a *requestAbort) HandleUnwatchAfterCancel() {
 		return
 	}
 	if cancel == nil {
-		_ = a.pgConn.Conn().SetDeadline(time.Time{})
+		a.keep()
 		return
 	}
 	a.mu.Lock()
@@ -155,12 +171,17 @@ func (a *requestAbort) HandleUnwatchAfterCancel() {
 	a.mu.Unlock()
 	switch {
 	case cancel.sent && cancel.delivered && acknowledged:
-		_ = a.pgConn.Conn().SetDeadline(time.Time{})
+		a.keep()
 	case a.socket.metDeadline.Load():
 	default:
 		_ = a.socket.Close()
 		_ = a.pgConn.Close(context.Background())
 	}
+}
+
+func (a *requestAbort) keep() {
+	_ = a.pgConn.Conn().SetDeadline(time.Time{})
+	a.socket.metDeadline.Store(false)
 }
 
 func dialAbortable(dial pgconn.DialFunc) pgconn.DialFunc {

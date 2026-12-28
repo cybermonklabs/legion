@@ -76,7 +76,7 @@ Every owner-function argument pins the reviewed `(pg_catalog.text, pg_catalog.in
 Template comparison ignores only whitespace, comments and unquoted keyword case.
 Literals, quoted identifiers, casts, parameter positions and statement boundaries remain exact; no prefix, wildcard or extra clause matches.
 Recognition stops at 256 tokens or 16 nested expressions.
-Unknown syntax or a bound overflow takes the conservative path.
+A session-lock wait refuses unknown syntax and a bound overflow before it sends anything.
 
 `ExecSessionLockWait` runs on a connection outside a transaction and sends the lift and lock as one unprepared extended-protocol batch with one Sync.
 It executes the lift before parsing the lock, so even cold lock preparation runs under the lifted bound.
@@ -96,6 +96,7 @@ The cancel proxy retains the original upstream configuration separately from the
 Its optional client-facing TLS protects the test client leg, not the upstream leg.
 The observers wrap the socket rather than `Frontend.Trace` because `pgconn.ExecBatch` writes directly to the connection.
 A post-TLS connection wrapper is unsuitable: pgx needs the concrete `*tls.Conn` for SCRAM channel binding.
+
 ## Migration guardrails
 
 A reviewed statement-local exception to a Squawk finding uses Squawk's `-- squawk-ignore <rule>` comment on the line of the finding or the line before it.

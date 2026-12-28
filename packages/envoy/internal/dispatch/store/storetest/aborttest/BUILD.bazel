@@ -20,6 +20,7 @@ go_library(
 
 go_test(
     name = "aborttest_test",
+    size = "small",
     srcs = ["cancel_proxy_test.go"],
     embed = [":aborttest"],
     deps = [

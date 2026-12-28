@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"maps"
 	"net"
+	"os"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1035,6 +1037,101 @@ func requirePlacesKeptByTheAbort(t *testing.T, database *Store, name string, sle
 	}
 	if n := sessions(); n > places {
 		t.Errorf("a pool of %d holds %d sessions once its given-up statements have ended, want at most %d", places, n, places)
+	}
+}
+
+// TestALateErrorOfTheServersCancelLeavesPgxsCloseAlone: a batch's connection meets the bound, pgx
+// closes it and reads it until its backend ends, and only then does the server's own cancel fail.
+// That error must not end pgx's read, which holds the connection's place in the pool.
+func TestALateErrorOfTheServersCancelLeavesPgxsCloseAlone(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	watch := database.Pool
+	var aborted atomic.Bool
+	terminated := make(chan struct{})
+	pool := abortPool(t, database, func(config *pgxpool.Config) {
+		config.MaxConns = 1
+		dial := config.ConnConfig.DialFunc
+		config.ConnConfig.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
+			if _, own := ctx.Value(cancelDeliveryKey{}).(*sentCancel); own {
+				<-ctx.Done()
+				<-terminated
+				return nil, ctx.Err()
+			}
+			if aborted.Load() {
+				return nil, errors.New("pgx's own cancel is refused")
+			}
+			conn, err := dial(ctx, network, address)
+			if err != nil {
+				return nil, err
+			}
+			socket := conn.(*pooledSocket)
+			socket.Conn = &terminateWatch{Conn: socket.Conn, terminated: terminated}
+			return socket, nil
+		}
+	})
+	warmConnections(t, pool.pool, 1)
+	const marker = "abort, a late error of the server's cancel"
+	request := aborttest.Serve(t, func(ctx context.Context) error {
+		var batch pgx.Batch
+		batch.Queue("select 1")
+		batch.Queue("select pg_sleep($1::float8) /* "+marker+" */", 30)
+		return pool.SendBatch(ctx, &batch).Close()
+	})
+	backend := awaitRunning(t, watch, marker, false, 1, request)[0]
+	aborted.Store(true)
+	request.End()
+	if err := request.Answer(t, "the batch whose cancel fails late"); err == nil {
+		t.Fatal("the batch whose cancel fails late answered no error")
+	}
+	watched := time.Now().Add(time.Second)
+	if taken := testwait.Until(t, "the pool to free the place, or a second to pass", func() (int32, bool) {
+		taken := pool.pool.Stat().TotalConns()
+		return taken, taken == 0 || time.Now().After(watched)
+	}); taken != 1 {
+		t.Errorf("the pool counts %d connections while the batch's sleep still runs on its backend, want 1", taken)
+	}
+	if _, err := watch.Exec(context.Background(), `select pg_cancel_backend($1)`, backend); err != nil {
+		t.Fatalf("end the batch's sleep on its backend: %v", err)
+	}
+	awaitPlacesFree(t, pool.pool)
+}
+
+type terminateWatch struct {
+	net.Conn
+	terminated chan struct{}
+}
+
+func (w *terminateWatch) Write(b []byte) (int, error) {
+	n, err := w.Conn.Write(b)
+	if len(b) > 0 && b[0] == 'X' {
+		close(w.terminated)
+	}
+	return n, err
+}
+
+// TestAConnectionThatMetTheAbortBoundIsNotHandedOut: pgx drops the timeout of a read that its
+// background reader began past a statement's whole answer, so the statement ends well and its
+// connection goes back to the pool with its deadline in the past. The next request takes another.
+func TestAConnectionThatMetTheAbortBoundIsNotHandedOut(t *testing.T) {
+	t.Parallel()
+	pool := abortPool(t, openTestStore(t), func(config *pgxpool.Config) { config.MaxConns = 1 })
+	var met uint32
+	if err := pool.pool.AcquireFunc(context.Background(), func(conn *pgxpool.Conn) error {
+		met = conn.Conn().PgConn().PID()
+		socket := conn.Conn().PgConn().Conn()
+		if err := socket.SetDeadline(time.Now()); err != nil {
+			return err
+		}
+		if _, err := socket.Read(make([]byte, 1)); !errors.Is(err, os.ErrDeadlineExceeded) {
+			return fmt.Errorf("the read past the answer ended with %v, want the deadline", err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("meet the bound on an idle connection: %v", err)
+	}
+	if next := backendRunning(t, pool.pool); next == met {
+		t.Errorf("the next statement ran on backend %d, whose connection met the bound, want a new connection", next)
 	}
 }
 
