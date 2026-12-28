@@ -42,6 +42,10 @@ body: |-
   before cannot read. Each refusal names what it found and ends in the course of the work, with no
   step by a person. It runs in one grouped transaction with every way back printed before it, so a
   refusal leaves the store as it found it.
+  A listing that re-admits an issue records the sequence of the issue's own move back to `todo` in
+  Dispatch's event log, whoever made it, not the listing's newest sequence, so a stop sent after that
+  move still stops the new run; a listing whose event log shows no such move re-admits nothing, and
+  the issue waits for its next event or the next reconcile.
 time: 2026-12-27T20:34:06Z
 custom:
   Issue: pr13713

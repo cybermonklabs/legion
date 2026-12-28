@@ -285,6 +285,11 @@ func mnwListed(t *testing.T, pool *pgxpool.Pool, admission *Admission, summary d
 	reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{summary}, summary.LastSeq, summary.LastSeq, true)
 }
 
+func mnwListedMove(t *testing.T, pool *pgxpool.Pool, admission *Admission, summary dispatch.IssueSummary, moved int64) {
+	t.Helper()
+	reconcileListed(t, pool, admission, []intake.DispatchIssue{provenListing(summary, moved)}, summary.LastSeq, summary.LastSeq, true)
+}
+
 func mnwStarted(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, tree string, parent *string, role claim.Role) record.Issue {
 	t.Helper()
 	got := issue(t, pool, key)
@@ -673,8 +678,8 @@ func TestMergedNewWorkUsesOneContinuationFromEveryDoor(t *testing.T) {
 		pool := migratedPool(t)
 		admission := quiet(t, 4)
 		mnwClosedRoot(t, pool, true, false)
-		mnwListed(t, pool, admission, dispatch.IssueSummary{Key: mnwRoot, Title: mnwRoot, Status: "todo", Rank: "B", HandedOver: true,
-			LastSeq: mnwSeq + 1, ResolvedRepo: "acme/widgets"})
+		mnwListedMove(t, pool, admission, dispatch.IssueSummary{Key: mnwRoot, Title: mnwRoot, Status: "todo", Rank: "B", HandedOver: true,
+			LastSeq: mnwSeq + 1, ResolvedRepo: "acme/widgets"}, mnwSeq+1)
 		mnwStarted(t, pool, mnwRoot, 2, mnwRoot, nil, record.RequesterPerson)
 	})
 
@@ -1250,8 +1255,8 @@ func TestStrandedMergedChildrenUseTheContinuation(t *testing.T) {
 		pool := migratedPool(t)
 		admission := quiet(t, 4)
 		seed(t, pool)
-		mnwListed(t, pool, admission, dispatch.IssueSummary{Key: mnwChild, Title: mnwChild, Status: "todo", Parent: new(mnwRoot), Rank: "B",
-			LastSeq: mnwSeq + 1, ResolvedRepo: "acme/widgets"})
+		mnwListedMove(t, pool, admission, dispatch.IssueSummary{Key: mnwChild, Title: mnwChild, Status: "todo", Parent: new(mnwRoot), Rank: "B",
+			LastSeq: mnwSeq + 1, ResolvedRepo: "acme/widgets"}, mnwSeq+1)
 		mnwMoves(t, pool, admission, rootTodo)
 		tick(t, pool, admission, "mnw-stranded-pass")
 		entered(t, pool)
@@ -1718,8 +1723,8 @@ func TestARequestAfterAPersonClosedAnOpenChangeStartsANewOne(t *testing.T) {
 		admission := quiet(t, 4)
 		mnwClosedRoot(t, pool, true, false)
 		openChange(t, pool, mnwRoot)
-		mnwListed(t, pool, admission, dispatch.IssueSummary{Key: mnwRoot, Title: mnwRoot, Status: "todo", Rank: "B", HandedOver: true,
-			LastSeq: mnwSeq + 1, ResolvedRepo: "acme/widgets"})
+		mnwListedMove(t, pool, admission, dispatch.IssueSummary{Key: mnwRoot, Title: mnwRoot, Status: "todo", Rank: "B", HandedOver: true,
+			LastSeq: mnwSeq + 1, ResolvedRepo: "acme/widgets"}, mnwSeq+1)
 		mnwStarted(t, pool, mnwRoot, 2, mnwRoot, nil, record.RequesterPerson)
 	})
 	t.Run("a person's todo on a closed child of a live tree", func(t *testing.T) {
@@ -1867,8 +1872,8 @@ func TestAWaitingRequestOfAPersonOutlivesTheMergeTheRecordFinds(t *testing.T) {
 			mnwMoves(t, pool, admission, mnwMove(mnwRoot, "", "todo", mnwSeq+2, "operator"))
 		}},
 		{name: "the boot listing's todo", later: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
-			mnwListed(t, pool, admission, dispatch.IssueSummary{Key: mnwRoot, Title: mnwRoot, Status: "todo", Rank: "B", HandedOver: true,
-				LastSeq: mnwSeq + 2, ResolvedRepo: "acme/widgets"})
+			mnwListedMove(t, pool, admission, dispatch.IssueSummary{Key: mnwRoot, Title: mnwRoot, Status: "todo", Rank: "B", HandedOver: true,
+				LastSeq: mnwSeq + 2, ResolvedRepo: "acme/widgets"}, mnwSeq+2)
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

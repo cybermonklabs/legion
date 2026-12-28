@@ -204,7 +204,7 @@ func StoppedTodoEvent(issue record.Issue, fact intake.DispatchIssue) bool {
 	return authorizedStoppedTodo(issue, fact, fact.StatusChanged)
 }
 
-func runsNextChange(issue record.Issue) bool {
+func RunsNextChange(issue record.Issue) bool {
 	return record.OnNextChange(issue) && record.InWorkflow(issue) && issue.Phase != phase.Held && issue.Phase != phase.Verifying
 }
 

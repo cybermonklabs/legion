@@ -74,8 +74,11 @@ func (e *Engine) ReenterChild(ctx context.Context, tx pgx.Tx, child record.Issue
 	if err != nil || !live {
 		return err
 	}
-	if runsNextChange(child) {
+	if RunsNextChange(child) {
 		return e.keepNextChange(ctx, tx, child, fact)
+	}
+	if _, proven := fact.ReadmissionSeq(); !proven {
+		return nil
 	}
 	next := child.Generation + 1
 	if err := e.RetireOpenLook(ctx, tx, child.Key); err != nil {
@@ -104,7 +107,8 @@ func (e *Engine) enterChild(ctx context.Context, tx pgx.Tx, root record.Issue, f
 		Generation: generation, Status: fact.Status, Rank: fact.Rank, Priority: fact.Priority, Resolved: fact.Resolved, HandedOver: fact.HandedOver, LastDispatchSeq: fact.Seq, DispatchStatus: fact.Status,
 		Repo: at.Repo, DefaultBranch: at.DefaultBranch, GitHubRepo: at.GitHubRepo}
 	if readmitted {
-		child.ReadmittedGeneration, child.ReadmittedSeq = generation, fact.Seq
+		child.ReadmittedGeneration = generation
+		child.ReadmittedSeq, _ = fact.ReadmissionSeq()
 	}
 	return e.WriteIssue(ctx, tx, child)
 }

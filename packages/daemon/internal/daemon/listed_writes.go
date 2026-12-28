@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -42,25 +43,56 @@ func (w *workflowRuntime) listedWriteLeftOut(key string, err error, reconcile, l
 	return true
 }
 
-func (w *workflowRuntime) listedWrite(ctx context.Context, recorded *record.Issue, listed intake.DispatchIssue, decides bool) (*intake.StatusChange, error) {
+func (w *workflowRuntime) listedWrite(ctx context.Context, recorded *record.Issue, listed intake.DispatchIssue, decides bool) (*intake.StatusChange, int64, error) {
+	change, events, read, err := w.listedChange(ctx, recorded, listed, decides)
+	if err != nil || !listingReadmits(*recorded, listed) {
+		return change, 0, err
+	}
+	if change == nil && (!read || recorded.DispatchStatus == "todo") {
+		after := recorded.LastDispatchSeq
+		if recorded.DispatchStatus == "todo" {
+			after = 0
+		}
+		if events, err = w.listedEvents(ctx, *recorded, after); err != nil {
+			return nil, 0, err
+		}
+	}
+	moved, err := intake.NewestStatusChangeUpTo(events, listed.Seq)
+	if err != nil || moved == nil || moved.Status != "todo" {
+		return change, 0, err
+	}
+	return change, moved.Seq, nil
+}
+
+func listingReadmits(recorded record.Issue, listed intake.DispatchIssue) bool {
+	if listed.Status != "todo" || recorded.StoppedBy != "" || !recorded.Behind(listed.Seq) {
+		return false
+	}
+	if claim.IsTreeRoot(recorded.Key, recorded.Tree) {
+		return listed.HandedOver && recorded.Readmittable()
+	}
+	return recorded.Status != "todo" && !workflow.RunsNextChange(recorded)
+}
+
+func (w *workflowRuntime) listedChange(ctx context.Context, recorded *record.Issue, listed intake.DispatchIssue, decides bool) (*intake.StatusChange, []json.RawMessage, bool, error) {
 	if !recorded.Behind(listed.Seq) {
-		return nil, nil
+		return nil, nil, false, nil
 	}
 	var events []json.RawMessage
 	read := false
 	if recorded.StoppedBy != "" {
 		after, err := w.unappliedTodoFrom(ctx, *recorded)
 		if err != nil {
-			return nil, err
+			return nil, nil, false, err
 		}
 		if events, err = w.listedEvents(ctx, *recorded, after); err != nil {
-			return nil, err
+			return nil, nil, false, err
 		}
 		if err := w.applyStoppedTodo(ctx, recorded, events, listed.Seq); err != nil {
-			return nil, err
+			return nil, nil, false, err
 		}
 		if !recorded.Behind(listed.Seq) {
-			return nil, nil
+			return nil, nil, false, nil
 		}
 		events = slices.DeleteFunc(events, func(raw json.RawMessage) bool {
 			change, err := intake.StatusChangeOf(raw)
@@ -71,22 +103,23 @@ func (w *workflowRuntime) listedWrite(ctx context.Context, recorded *record.Issu
 	stoppedTodo := recorded.StoppedBy != "" && listed.Status == "todo"
 	if !record.InWorkflow(*recorded) && !decides && !stoppedTodo {
 		if listed.Status == recorded.Status {
-			return nil, nil
+			return nil, nil, false, nil
 		}
 		if (recorded.Phase != phase.Done || recorded.Status != record.DoneStatus) && !record.VerificationParked(*recorded) {
 			open, err := w.outOfWorkflowSource(ctx, *recorded)
 			if err != nil || !open {
-				return nil, err
+				return nil, nil, false, err
 			}
 		}
 	}
 	if !read {
 		var err error
 		if events, err = w.listedEvents(ctx, *recorded, recorded.LastDispatchSeq); err != nil {
-			return nil, err
+			return nil, nil, false, err
 		}
 	}
-	return intake.NewestStatusChange(events, listed.Seq)
+	change, err := intake.NewestStatusChange(events, listed.Seq)
+	return change, events, true, err
 }
 
 func (w *workflowRuntime) applyStoppedTodo(ctx context.Context, recorded *record.Issue, events []json.RawMessage, upTo int64) error {

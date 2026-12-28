@@ -111,7 +111,11 @@ type StatusChangeTo struct {
 }
 
 func NewestStatusChangeTo(events []json.RawMessage) (*StatusChangeTo, error) {
-	change, err := NewestStatusChange(events, math.MaxInt64)
+	return NewestStatusChangeUpTo(events, math.MaxInt64)
+}
+
+func NewestStatusChangeUpTo(events []json.RawMessage, upTo int64) (*StatusChangeTo, error) {
+	change, err := NewestStatusChange(events, upTo)
 	if err != nil || change == nil {
 		return nil, err
 	}

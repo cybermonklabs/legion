@@ -446,6 +446,12 @@ func reconcileWithPosition(t *testing.T, pool *pgxpool.Pool, admission *Admissio
 	return reconcileListed(t, pool, admission, listed, target, ackFloorStream, idle)
 }
 
+func provenListing(summary dispatch.IssueSummary, moved int64) intake.DispatchIssue {
+	fact := intake.ListedIssue(summary)
+	fact.TodoMoveSeq = moved
+	return fact
+}
+
 func reconcileListed(t *testing.T, pool *pgxpool.Pool, admission *Admission, listed []intake.DispatchIssue, target, ackFloorStream int64, idle bool) []string {
 	t.Helper()
 	position := intake.DispatchConsumerPosition{AckFloorStream: ackFloorStream, Idle: idle}

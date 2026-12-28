@@ -94,6 +94,10 @@ type DispatchIssue struct {
 
 	StatusChanged bool
 
+	Listed bool
+
+	TodoMoveSeq int64
+
 	LabelSetter string
 
 	OutdatedBy int64
@@ -103,6 +107,17 @@ type DispatchIssue struct {
 // for, or its own session's move Dispatch checked as the controller's (StatusRole).
 func (f DispatchIssue) ControllerMove() bool {
 	return f.DaemonActor && f.Requester == claim.RoleController || f.StatusRole == claim.RoleController
+}
+
+// ReadmissionSeq is the sequence of the move back to todo that a re-admission or re-entry on this
+// fact records. A listing's own sequence can be later than that move, and a stop sent between the
+// two must still stop the issue's new run, so a listing names only the move to todo that its issue's
+// event log shows, and proves none where the log shows none.
+func (f DispatchIssue) ReadmissionSeq() (int64, bool) {
+	if f.Listed {
+		return f.TodoMoveSeq, f.TodoMoveSeq > 0
+	}
+	return f.Seq, true
 }
 
 type PullRequestLink struct {
@@ -194,7 +209,7 @@ func ListedIssue(issue dispatch.IssueSummary) DispatchIssue {
 	}
 	return DispatchIssue{Key: issue.Key, CreatedAt: issue.CreatedAt, Seq: issue.LastSeq, RankRevision: issue.RankRevision, Status: issue.Status, Title: issue.Title, Parent: parent,
 		Rank: issue.Rank, Priority: dispatchPriority(issue.Priority), Resolved: dispatchResolved(issue.Resolved), HandedOver: issue.HandedOver,
-		ResolvedRepo: issue.ResolvedRepo, Blockers: issue.BlockedBy, ClaimedBy: issue.ClaimedBy, ClaimKnown: !issue.ClaimUnread}
+		ResolvedRepo: issue.ResolvedRepo, Blockers: issue.BlockedBy, ClaimedBy: issue.ClaimedBy, ClaimKnown: !issue.ClaimUnread, Listed: true}
 }
 
 func dispatchPriority(level *int) record.Priority {
