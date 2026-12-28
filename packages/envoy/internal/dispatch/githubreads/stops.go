@@ -115,14 +115,43 @@ func OwnerOf(ctx context.Context) string {
 
 // NoteRefused records r in the register ctx carries, with ctx's owner where r names none. A ctx
 // with no register records nothing.
-func NoteRefused(context.Context, Refusal) {}
+func NoteRefused(ctx context.Context, r Refusal) {
+	s := StopsOf(ctx)
+	if s == nil {
+		return
+	}
+	if r.Owner == "" {
+		r.Owner = OwnerOf(ctx)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.refusals = append(s.refusals, r)
+	s.addOwnerLocked(r.Key, r.Owner)
+}
 
 // NoteAdmitted records one request the CI repair meter admitted under key.
-func NoteAdmitted(context.Context, int64) {}
+func NoteAdmitted(ctx context.Context, key int64) {
+	s := StopsOf(ctx)
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.calls[key]++
+	s.addOwnerLocked(key, OwnerOf(ctx))
+}
 
 // NoteHoldRecordFailed records a limit GitHub answered under key that was not written to the
 // shared holds.
-func NoteHoldRecordFailed(context.Context, int64) {}
+func NoteHoldRecordFailed(ctx context.Context, key int64) {
+	s := StopsOf(ctx)
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.holdFailed[key]++
+}
 
 func (s *Stops) addOwnerLocked(key int64, owner string) {
 	if key <= 0 || owner == "" {
