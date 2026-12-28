@@ -334,7 +334,6 @@
 ["TestADocumentSocketBehindIAPReopensWhenItsUpgradesAssertionExpires"]	300
 ["TestADocumentSocketClosesOnASchemaSwitchWhateverAdmittedIt"]	300
 ["TestADocumentSocketClosesWhenAProjectGoesPrivateOutsideItsTokensList"]	300
-["TestADocumentSocketClosesWhenTheBrokerRevokesItsToken"]	300
 ["TestADocumentSocketOutlivesItsHeartbeatsWhileItsCookieResolves"]	300
 ["TestADocumentSocketReadsItsProjectOncePerRoomReadInterval"]	300
 ["TestADocumentSocketReadsWhatItsTokenSeesNotItsPersonsBrowser"]	300
@@ -4046,7 +4045,6 @@
 ["TestTheIssueKeywordArmMatchesItsVectorThroughIssuesSearch"]	300
 ["TestTheIssueListAnswersWhatMainsStatementDid"]	300
 ["TestTheIssueReadAtACutAnswersWhatMainsStatementsAnswered"]	300
-["TestTheIssueReadAtACutReadsBlocksInProportionToItsCandidates"]	300
 ["TestTheIssueReadForNoCountSendsNoCountStatement"]	300
 ["TestTheIssueReadRefusesAnyCountFormButNone"]	300
 ["TestTheIssueReadV2NotesItsShape"]	300
@@ -4083,7 +4081,6 @@
 ["TestTheListedClosedIssueHoldsAnOpenAsk"]	300
 ["TestTheListingAnswersTheFaultLists"]	300
 ["TestTheListingAtACutAnswersWhatMainsGroupedJoinAnswered"]	300
-["TestTheListingAtACutReadsBlocksInProportionToItsPage"]	300
 ["TestTheListingReadsOpenAsksThroughTheirIndex"]	300
 ["TestTheListingReadsTheMoveOnlyWhenAskedAndOnlyForParkedRows"]	300
 ["TestTheListsLeaveOutADeletedDocument"]	300
@@ -4216,7 +4213,7 @@
 ["TestTheReferenceTargetsReadDrawsAnUnplacedBlockAsItsDocumentsParseDoes"]	300
 ["TestTheReferenceTargetsReadReadsTheNotesOfAtMostSixteenDocuments"]	300
 ["TestTheReferenceTargetsV2ReadAnswersAnIssuesStatusUnderATagThatMovesWithIt"]	300
-["TestTheReferencesInStatementLeavesTheIssuesOwnNodesOutByAnAntiJoin"]	300
+["TestTheReferencesInStatementLeavesTheIssuesOwnNodesOutByAHashedRead"]	300
 ["TestTheReferencesOutStatementLeavesHeldMentionsOutByAnAntiJoin"]	300
 ["TestTheReferencesReadAnswersARunToThePersonWhoseRunItWas"]	300
 ["TestTheReferencesReadAnswersAnIssueLinkedIntoByTenThousandBlocks"]	300
