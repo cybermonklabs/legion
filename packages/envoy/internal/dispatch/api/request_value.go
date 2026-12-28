@@ -65,17 +65,17 @@ func (s *server) requestCallers(r *http.Request) routing.Callers {
 	callers.Admitted = func() (any, bool, error) {
 		caller, human, ok := admittedCallerOf(r)
 		if !ok {
-			return nil, false, errNoAdmittedCaller
+			return nil, false, nil
 		}
-		return caller, human, nil
+		return caller, !human, nil
 	}
-	callers.Principal = func(person string) (any, bool, bool, error) { return s.browserPrincipal(r, person) }
+	callers.Principal = func(person string) (any, bool, bool, error) { return s.browserPrincipal(r, "") }
 	callers.Viewer = func(ctx context.Context) (any, error) {
 		caller, _, ok := admittedCallerOf(r)
 		if !ok {
 			return nil, errNoAdmittedCaller
 		}
-		return s.viewerAt(ctx, caller)
+		return s.viewerOf(ctx, caller)
 	}
 	return callers
 }

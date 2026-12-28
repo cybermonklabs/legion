@@ -123,16 +123,7 @@ func ProblemFor(ctx context.Context, operation string, err error) *routing.Probl
 // problemFor maps err through each error-only writer's own part of the mapping, writeHandlerError's
 // last, since a typed handler's error does not say which writer today's handler gives it to.
 func (s *server) problemFor(ctx context.Context, operation string, err error) *routing.Problem {
-	if problem, mapped := authenticationProblem(ctx, err); mapped {
-		return problem
-	}
-	if problem, mapped := envoyProblem(ctx, err); mapped {
-		return problem
-	}
-	if problem, mapped := brokerLookupProblem(ctx, err); mapped {
-		return problem
-	}
-	return handlerProblem(ctx, s.problemFacts(), operation, accesslog.ClosedByClientIn(ctx, err), err)
+	return handlerProblem(ctx, s.problemFacts(), "", accesslog.ClosedByClientIn(ctx, err), err)
 }
 
 // logProblem writes the error line of a refusal: its message and level, the error, the site
