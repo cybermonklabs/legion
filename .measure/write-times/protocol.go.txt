@@ -1,0 +1,239 @@
+package PACKAGE
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+// The bounds of a write: an ordinary one takes 500 ms at the 95th percentile and 2 s at the 99th, one of the largest 2 s
+// each time, and a recorded one has no bound here.
+const (
+	writeTimesOrdinary = "ordinary"
+	writeTimesLargest  = "largest"
+	writeTimesRecorded = "recorded"
+)
+
+// A writeTimesWrite is one kind of write. prepare stores what its next runs need, outside the measured time, and run sends
+// the next one and answers how long the whole request or event took.
+type writeTimesWrite struct {
+	name, kind string
+	prepare    func(t *testing.T, runs int)
+	run        func(ctx context.Context, t *testing.T) (time.Duration, error)
+}
+
+// writeTimesOf is a write whose every run takes an item of its own, which prepare makes.
+func writeTimesOf[T any](name, kind string, prepare func(t *testing.T, runs int) []T, send func(ctx context.Context, t *testing.T, item T) (time.Duration, error)) writeTimesWrite {
+	var items []T
+	return writeTimesWrite{
+		name: name, kind: kind,
+		prepare: func(t *testing.T, runs int) { items = append(items, prepare(t, runs)...) },
+		run: func(ctx context.Context, t *testing.T) (time.Duration, error) {
+			if len(items) == 0 {
+				return 0, errors.New("nothing is prepared for one more run")
+			}
+			item := items[0]
+			items = items[1:]
+			return send(ctx, t, item)
+		},
+	}
+}
+
+type writeTimesRun struct {
+	first      bool
+	statements int
+}
+
+type writeTimesRunKey struct{}
+
+// writeTimesTrace marks a run that sends a statement on a connection which this write has not used yet. PostgreSQL plans
+// each statement, and compiles each function, at its first use by a connection.
+type writeTimesTrace struct {
+	mu   sync.Mutex
+	used map[*pgx.Conn]bool
+}
+
+func (w *writeTimesTrace) note(ctx context.Context, conn *pgx.Conn, statements int) context.Context {
+	run, measured := ctx.Value(writeTimesRunKey{}).(*writeTimesRun)
+	if !measured {
+		return ctx
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if !w.used[conn] {
+		w.used[conn] = true
+		run.first = true
+	}
+	run.statements += statements
+	return ctx
+}
+
+func (w *writeTimesTrace) forget() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.used = map[*pgx.Conn]bool{}
+}
+
+func (w *writeTimesTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	return w.note(ctx, conn, 1)
+}
+
+func (*writeTimesTrace) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (w *writeTimesTrace) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	return w.note(ctx, conn, data.Batch.Len())
+}
+
+func (*writeTimesTrace) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (*writeTimesTrace) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
+// writeTimesDrop closes the idle connections of each pool, so the next run is the first use of a new one.
+func writeTimesDrop(t *testing.T, pools ...*store.Pool) {
+	t.Helper()
+	for _, pool := range pools {
+		for _, idle := range pool.AcquireAllIdle(t.Context()) {
+			// A backend reports what it wrote before it answers this, and after a close at a time of its own.
+			if _, err := idle.Exec(t.Context(), `select pg_stat_force_next_flush()`); err != nil {
+				t.Fatalf("have a connection report what it wrote: %v", err)
+			}
+			if err := idle.Hijack().Close(t.Context()); err != nil {
+				t.Fatalf("close an idle connection: %v", err)
+			}
+		}
+	}
+}
+
+func writeTimesDatabase(t *testing.T) *store.Store {
+	t.Helper()
+	database, err := store.Open(t.Context(), os.Getenv("WRITE_TIMES_DATABASE"))
+	if err != nil {
+		t.Fatalf("open the measured database: %v", err)
+	}
+	t.Cleanup(database.Pool.Close)
+	return database
+}
+
+func writeTimesSay(t *testing.T, line map[string]any) {
+	t.Helper()
+	encoded, err := json.Marshal(line)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fmt.Printf("@%s\n", encoded)
+}
+
+// writeTimesProbe sends write twice and answers which tables with a stamp got a row or a new version of one.
+func writeTimesProbe(t *testing.T, database *store.Store, write writeTimesWrite, drop, quiet func()) ([]string, error) {
+	t.Helper()
+	count := func() map[string]int64 {
+		drop()
+		rows, err := database.Pool.Query(t.Context(), `select s.relname::text, s.n_tup_ins + s.n_tup_upd from pg_stat_user_tables s
+			where exists (select from pg_trigger t where t.tgrelid = s.relid and t.tgname = 'zz_row_security_stamp')`)
+		if err != nil {
+			t.Fatalf("count what the tables took: %v", err)
+		}
+		counts := map[string]int64{}
+		var table string
+		var written int64
+		if _, err := pgx.ForEachRow(rows, []any{&table, &written}, func() error { counts[table] = written; return nil }); err != nil {
+			t.Fatalf("count what the tables took: %v", err)
+		}
+		return counts
+	}
+	write.prepare(t, 2)
+	quiet()
+	before := count()
+	for range 2 {
+		if _, err := write.run(t.Context(), t); err != nil {
+			return nil, err
+		}
+		quiet()
+	}
+	// A connection of a pool that drop does not know reports within ten seconds of its last statement.
+	for until := time.Now().Add(11 * time.Second); ; time.Sleep(time.Second) {
+		tables := []string{}
+		for table, written := range count() {
+			if written > before[table] {
+				tables = append(tables, table)
+			}
+		}
+		if len(tables) > 0 || time.Now().After(until) {
+			slices.Sort(tables)
+			return tables, nil
+		}
+	}
+}
+
+// writeTimesServe runs what the driver orders on the standard input, one JSON object a line. The driver holds one such
+// process for each side, so that the sides take turns on one machine and no turn pays for a start.
+func writeTimesServe(t *testing.T, database *store.Store, trace *writeTimesTrace, writes []writeTimesWrite, drop, quiet func()) {
+	t.Helper()
+	named := map[string]writeTimesWrite{}
+	var list []map[string]string
+	for _, write := range writes {
+		if _, twice := named[write.name]; twice {
+			t.Fatalf("two writes have the name %q", write.name)
+		}
+		named[write.name] = write
+		list = append(list, map[string]string{"name": write.name, "kind": write.kind})
+	}
+	writeTimesSay(t, map[string]any{"writes": list})
+	orders := bufio.NewScanner(os.Stdin)
+	for orders.Scan() {
+		var order struct {
+			Do, Write string
+			Runs      int
+		}
+		if err := json.Unmarshal(orders.Bytes(), &order); err != nil {
+			t.Fatalf("read the order %q: %v", orders.Text(), err)
+		}
+		write, known := named[order.Write]
+		if !known {
+			t.Fatalf("no write has the name %q", order.Write)
+		}
+		switch order.Do {
+		case "probe":
+			tables, err := writeTimesProbe(t, database, write, drop, quiet)
+			line := map[string]any{"write": write.name, "tables": tables}
+			if err != nil {
+				line["error"] = fmt.Sprintf("%.700v", err)
+			}
+			writeTimesSay(t, line)
+		case "prepare":
+			write.prepare(t, order.Runs)
+			quiet()
+		case "run":
+			drop()
+			trace.forget()
+			for range order.Runs {
+				quiet()
+				var run writeTimesRun
+				took, err := write.run(context.WithValue(t.Context(), writeTimesRunKey{}, &run), t)
+				line := map[string]any{"write": write.name, "ms": float64(took.Microseconds()) / 1000, "first": run.first, "statements": run.statements}
+				if err != nil {
+					line["error"] = fmt.Sprintf("%.700v", err)
+				}
+				writeTimesSay(t, line)
+			}
+			quiet()
+		default:
+			t.Fatalf("the order %q is not probe, prepare or run", order.Do)
+		}
+		writeTimesSay(t, map[string]any{"done": true})
+	}
+	if err := orders.Err(); err != nil {
+		t.Fatalf("read the orders: %v", err)
+	}
+}

@@ -1,0 +1,1159 @@
+package delivery
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"maps"
+	"net/http"
+	"os"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
+	"github.com/sjawhar/envoy/internal/dispatch/specresults"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+const writeTimesRepo = "acme/gadgets"
+
+// writeTimesCounts are production's counts of 27 and 28 December 2026 (hanging-rows-result.txt and
+// index-builds-production.txt of INFRA-10020), but for the graph: production has 97 million graph_tuples, 14 million
+// graph_nodes, 6.2 million events, 4.1 million refs and 3.2 million block_refs. The seed has enough of each that a scan costs
+// far more than a search by index, as there. Statistics set by hand would not do: the planner multiplies their density by
+// the real size of the file. delivery_changes with 4.4 million rows is left out, because a write only appends to it.
+type writeTimesCounts struct {
+	projects, largestProject, otherProject, links, pulls, results, documents, blocks, references, eventsOfIssue, deploys, batches, batchesOfLargest, queueReads, queueReadsOfLargest int
+
+	former, windowChecks, commitReads, windowEvents, headRuns int
+}
+
+func writeTimesCountsAt(percent int) writeTimesCounts {
+	share := func(count, least int) int { return max(least, count*percent/100) }
+	return writeTimesCounts{
+		projects: 26, largestProject: share(10_193, 400), otherProject: share(800, 60), links: share(10_902, 40), pulls: share(47_764, 700),
+		results: share(597_000, 500), documents: share(3_000, 30), blocks: 160, references: 67, eventsOfIssue: 16, deploys: share(5_553, 40), batches: share(5_889, 30), batchesOfLargest: share(1_659, 10),
+		queueReads: share(8_814, 30), queueReadsOfLargest: share(667, 5),
+		former: share(252, 10), windowChecks: share(66, 5), commitReads: share(60, 5), windowEvents: share(1_379, 40), headRuns: share(429, 20),
+	}
+}
+
+// The measured pull requests come after the stored ones: the largest, those that no write touches before the key fill of
+// their row is timed, and the usual ones.
+const (
+	writeTimesLargestPulls = 20
+	writeTimesUsualPulls   = 60
+)
+
+type writeTimesPulls struct{ first, last int }
+
+func (c writeTimesCounts) groups() (largest, untouched, usual writeTimesPulls) {
+	from := c.pulls + 1
+	next := func(count int) writeTimesPulls {
+		group := writeTimesPulls{from, from + count - 1}
+		from += count
+		return group
+	}
+	return next(writeTimesLargestPulls), next(writeTimesLargestPulls), next(writeTimesUsualPulls)
+}
+
+// writeTimesNames are the names that the seed gives its rows. Pull request n and its issue exist on both sides alike.
+const writeTimesNames = `
+create function measure_sha(n bigint, k text) returns text language sql immutable as $$ select md5('h' || n || k) || substr(md5(k || n), 1, 8) $$;
+create function measure_project(i bigint) returns text language sql immutable as $$ select case i when 0 then 'VIS' when 1 then 'VISB' when 2 then 'VISC' else 'OT' || i end $$;
+create function measure_issue(n bigint) returns text language sql immutable as $$
+	select case when n % 3 = 0 then 'VIS-' || (1 + (n / 3) % <largest_project>) else measure_project(1 + n % (<projects> - 1)) || '-' || (1 + (n / (<projects> - 1)) % <other_project>) end $$;
+create function measure_rank(n bigint) returns jsonb language sql immutable as $$
+	select jsonb_build_object('known', true, 'has_issue', true, 'issue_key', measure_issue(n), 'project', split_part(measure_issue(n), '-', 1), 'priority', 2, 'board_rank', 'a0' || n,
+		'ranked', jsonb_build_object('Own', jsonb_build_object('Issue', measure_issue(n), 'Priority', 2, 'Rank', 'a0' || n), 'Effective', jsonb_build_object('Issue', measure_issue(n), 'Priority', 2, 'Rank', 'a0' || n))) $$`
+
+type writeTimesSeed struct {
+	name, sql string
+	// triggers is whether the rows are written as the server writes them. Without them a row gets the keys that its
+	// stamp would give, which requireKeys compares for a sample.
+	triggers bool
+}
+
+var writeTimesSeeds = []writeTimesSeed{
+	{name: "projects", triggers: true, sql: `
+insert into projects (key, name, default_assignee, visibility, default_repo, next_number)
+	select measure_project(i), 'Project ' || i, 'alice@example.com', 'public', case when i = 0 then 'acme/gadgets' end, 1 + case when i = 0 then <largest_project> else <other_project> end from generate_series(0, <projects> - 1) i;
+insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at) values ('acme/gadgets', 'main', 'x', '{}', now())`},
+	{name: "issues", sql: `
+insert into issues (key, project_key, number, title, status, closed_at, created_by, rank, last_seq, repo)
+	select p.key || '-' || n, p.key, n, 'Work ' || n, case when n > 100 and n % 10 < 7 then 'done' else 'todo' end, case when n > 100 and n % 10 < 7 then now() end,
+		'{"kind":"system","id":"test"}', 'U' || lpad(n::text, 6, '0') || '5', 1 + <events_of_issue>, case when n % 7 < 3 or p.i < 3 and n <= 50 then 'acme/gadgets' end
+	from (select measure_project(i) as key, i from generate_series(0, <projects> - 1) i) p cross join lateral generate_series(1, case when p.i = 0 then <largest_project> else <other_project> end) n`},
+	{name: "links", triggers: true, sql: `
+insert into issue_external_links (issue_key, url, kind)
+	select measure_issue(n), 'https://github.com/acme/' || case when n <= <links> / 2 then 'gadgets/pull/' else 'other/issues/' end || n, case when n <= <links> / 2 then 'pull_request' else 'url' end from generate_series(1, <links>) n`},
+	{name: "documents", triggers: true, sql: `
+insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by)
+	select md5('document' || n)::uuid, measure_issue(n), split_part(measure_issue(n), '-', 1), 'checks-' || n || '-md', 'checks-' || n || '.md', 'doc', '{"kind":"system","id":"test"}' from generate_series(1, <documents>) n`},
+	{name: "check results", sql: `
+insert into check_results (issue_key, check_issue_key, check_artifact_id, check_block_id, check_version, check_sha256, role, commit_sha, verdict, surface, run, observed, actor, created_at<result_keys>)
+	select issue, issue, md5('document' || document)::uuid, 'c-' || n % 9, 1, md5(n::text) || md5(n::text), 'tester', measure_sha(n, 'result'), 'pass', 'cli', repeat('run the check ', 10), repeat('It holds. ', 90),
+		'{"kind":"system","id":"test"}', now() - n * interval '1 second'<result_key_values>
+	from (select n, 1 + n % <documents> as document, measure_issue(1 + n % <documents>) as issue, split_part(measure_issue(1 + n % <documents>), '-', 1) as project from generate_series(1, <results>) n) r`},
+	{name: "a sample of the graph in each project", triggers: true, sql: `
+create table measure_documents as select id, ref_key, project_key, issue_key, row_number() over (partition by project_key order by id) = 1 as first from artifacts;
+create table measure_facts as select * from (values ('visibility', 'value'), ('state', 'value'), ('project', 'value'), ('in_document', 'artifact'), ('mentions', 'issue')) f(kind, to_kind);
+create function measure_fact(kind text, project text, document text, issue text) returns text language sql immutable as $$
+	select case kind when 'visibility' then 'project' when 'state' then 'live' when 'project' then project when 'in_document' then document else issue end $$;
+insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event, project_key)
+	select 'block', ref_key || '#b0', 'paragraph', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0, project_key from measure_documents where first;
+insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+	select 'block', d.ref_key || '#b0', f.kind, f.to_kind, measure_fact(f.kind, d.project_key, d.ref_key, d.issue_key), now(), '{"kind":"user","id":"alice"}', 0, true from measure_documents d, measure_facts f where d.first;
+insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version, node_kind, node_address)
+	select id, 'b0', ref_key || '#b0', 'issue', issue_key, 'mentions', 1, 'block', ref_key || '#b0' from measure_documents where first;
+insert into refs (from_kind, from_id, to_kind, to_id, kind) select 'artifact', ref_key, 'issue', project_key || '-1', 'mentions' from measure_documents where first;
+insert into events (issue_key, seq, type, actor, payload, notify, published_at) select key, 1, 'issue.updated', '{"kind":"user","id":"alice"}', jsonb_build_object('title', repeat('A title. ', 50)), false, now() from issues where number = 1;
+create table measure_nodes as select d.project_key as sampled, t.* from graph_nodes t join measure_documents d on t.id = d.ref_key || '#b0' and t.kind = 'block';
+create table measure_tuples as select d.project_key as sampled, t.* from graph_tuples t join measure_documents d on t.from_id = d.ref_key || '#b0' and t.from_kind = 'block' join measure_facts f on f.kind = t.kind;
+create table measure_block_refs as select d.project_key as sampled, t.* from block_refs t join measure_documents d on t.artifact_id = d.id;
+create table measure_refs as select d.project_key as sampled, t.* from refs t join measure_documents d on t.from_id = d.ref_key and t.from_kind = 'artifact';
+create table measure_events as select i.project_key as sampled, t.* from events t join issues i on i.key = t.issue_key where t.type = 'issue.updated'`},
+	{name: "the graph", sql: `
+insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event, project_key<rest graph_nodes>)
+	select 'block', d.ref_key || '#b' || k, 'paragraph', 'project', 'live', now(), s.made_by, 0, d.project_key<sampled graph_nodes> from measure_documents d join measure_nodes s on s.sampled = d.project_key, generate_series(1, <blocks>) k;
+insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted<rest graph_tuples>)
+	select 'block', d.ref_key || '#b' || k, s.kind, s.to_kind, measure_fact(s.kind, d.project_key, d.ref_key, d.issue_key), now(), s.who, 0, true<sampled graph_tuples> from measure_documents d join measure_tuples s on s.sampled = d.project_key, generate_series(1, <blocks>) k;
+insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version, node_kind, node_address<rest block_refs>)
+	select d.id, 'b' || k, d.ref_key || '#b' || k, 'issue', d.issue_key, 'mentions', 1, 'block', d.ref_key || '#b' || k<sampled block_refs> from measure_documents d join measure_block_refs s on s.sampled = d.project_key, generate_series(1, <blocks>) k where k % 5 < 2;
+insert into refs (from_kind, from_id, to_kind, to_id, kind<rest refs>)
+	select 'artifact', d.ref_key, 'issue', d.project_key || '-' || (1 + k), 'mentions'<sampled refs> from measure_documents d join measure_refs s on s.sampled = d.project_key, generate_series(1, least(<references>, <other_project> - 1)) k`},
+	{name: "events", sql: `
+insert into events (issue_key, seq, type, actor, payload, notify, published_at<rest events>)
+	select i.key, 1 + k, s.type, s.actor, s.payload, false, now()<sampled events> from issues i join measure_events s on s.sampled = i.project_key, generate_series(1, <events_of_issue>) k;
+drop table measure_documents, measure_facts, measure_nodes, measure_tuples, measure_block_refs, measure_refs, measure_events;
+drop function measure_fact(text, text, text, text)`},
+	{name: "pull requests", sql: `
+create table measure_others as select n, n <= <pulls> * 4 / 5 as merged, measure_issue(n) as issue, split_part(measure_issue(n), '-', 1) as project, measure_sha(n, '') as sha from generate_series(1, <pulls>) n;
+insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source, title, url, event_at, checked_at, facts_at, attribution_rule,
+	merge_commit_sha, merged_at, attribution_complete, commit_keys, commit_trailer_keys, commit_keys_head, commit_keys_base, commit_keys_version, ci_head_version<claims><keys>)
+select 'acme/gadgets', n, sha, 'legion/work-' || n, 'main', case when merged then 'merged' else 'open' end, issue, 'title_body', issue || ': the work of ' || n,
+	'https://github.com/acme/gadgets/pull/' || n, now() - interval '1 day', now(), now(), 1, case when merged then measure_sha(n, 'm') else '' end,
+	case when merged then now() - interval '1 day' end, true, '{}', '{}', sha, 'main', 1, 1<claim_values><key_values> from measure_others`},
+	{name: "items", sql: `<ours>
+insert into pull_request_items (repo, number<claims><keys>) select 'acme/gadgets', n<claim_values><key_values> from measure_others;
+insert into pull_request_item_heads (repo, number, head_sha, head_ref<keys>) select 'acme/gadgets', n, sha, 'legion/work-' || n<key_values> from measure_others`},
+	{name: "rows about pull requests", sql: `
+insert into merge_window_events (repo, number, head, kind, source, event_at<keys>)
+	select 'acme/gadgets', n, sha, 'read', 'dispatch', now() - k * interval '1 minute'<key_values> from measure_others, generate_series(1, 7) k;
+insert into ci_merged_head_runs (repo, head_sha, check_key, name, check_run_id, status, conclusion, url, app_id, observed_at, pull_request, source<keys>)
+	select 'acme/gadgets', sha, 'k' || k, 'c' || k, k, 'completed', 'success', 'u', '1', 'x', n, 'github'<key_values> from measure_others, generate_series(1, 18) k;
+insert into pull_request_window_facts (repo, number, head_sha<keys>) select 'acme/gadgets', n, sha<key_values> from measure_others where n % 5 < 2;
+insert into branch_commits (repo, branch, sha, on_branch<keys>) select 'acme/gadgets', 'main', sha, false<key_values> from measure_others where n % 3 < 2;
+drop table measure_others`},
+	{name: "deploys", triggers: true, sql: `
+insert into deploys (repo, program, commit_sha, deployed_at, source, recorded_by)
+	select 'acme/gadgets', 'program-' || n % 12, measure_sha(n, 'm'), now() - interval '90 days' + n * interval '20 minutes', 'route', '{"kind":"user","id":"alice"}' from generate_series(1, <deploys>) n`},
+	{name: "merge batches", sql: `
+select setseed(0.42);
+create table measure_sizes as select i, greatest(8, least(572, round(103 * exp(0.774 * sqrt(-2 * ln(random(1, 999999) / 1000000.0)) * cos(2 * pi() * random())))))::integer as size from generate_series(1, <batches>) i;
+insert into merge_bot_groups (repo, id, pass_at, judgement, base_sha, members, size, left_out, mode, waits, verdicts)
+select 'acme/gadgets', md5('group' || s.i)::uuid, now() - interval '20 days' + s.i * interval '4 minutes', s.i, measure_sha(s.i, 'b'), coalesce(l.members, '[]'), l.held, coalesce(l.left_out, '[]'), 'on', '', '[]'
+from measure_sizes s cross join lateral (
+	select jsonb_agg(place order by k) filter (where k % 5 = 1) as members, count(*) filter (where k % 5 = 1) as held,
+		jsonb_agg(place || '{"reason": "not_green", "check": "build"}' order by k) filter (where k % 5 <> 1) as left_out
+	from (select k, jsonb_build_object('number', n, 'head', measure_sha(n, ''), 'rank', measure_rank(n)) as place
+		from (select k, case when s.i <= <batches_of_largest> and k <= <largest_count> then <first_largest> + k - 1 else 1 + (s.i::bigint * 37 + k * 7919) % <pulls> end as n from generate_series(1, s.size) k) numbered) places) l;
+drop table measure_sizes;`},
+	// Their trigger keeps this tree's copy of the newest read.
+	{name: "queue reads", triggers: true, sql: `
+select setseed(0.43);
+insert into merge_bot_queue_reads (repo, read_at, groups<queue_entries>)
+select 'acme/gadgets', now() - r.i * interval '1 minute', jsonb_build_array(jsonb_build_object('entries', q.entries))<queue_entry_values>
+from (select i, greatest(4, least(194, round(8 * exp(1.1 * sqrt(-2 * ln(random(1, 999999) / 1000000.0)) * cos(2 * pi() * random())))))::integer as size from generate_series(1, <queue_reads>) i) r
+	cross join lateral (select jsonb_agg(jsonb_build_object('number', case when r.i <= <queue_reads_of_largest> and k <= 4 then <first_largest> + (r.i * 4 + k) % <largest_count>
+		else 1 + (r.i * 37 + k * 7919) % <pulls> end, 'head', measure_sha(k, ''), 'position', k)) as entries from generate_series(1, r.size) k) q`},
+}
+
+// writeTimesRowsOf stores the rows about the pull requests from <from> to <to> as the server writes them: production's
+// largest count of each table where <largest> is true, and else what a pull request has there in the mean.
+const writeTimesRowsOf = `
+insert into pull_request_former_heads (repo, number, head_sha, event_at)
+	select 'acme/gadgets', n, measure_sha(n, 'former' || k), now() - k * interval '1 hour' from generate_series(<from>, <to>) n, generate_series(1, case when <largest> then <former> else 1 end) k;
+insert into pull_request_window_checks (repo, number, head_sha, settlement, failed_checks)
+	select 'acme/gadgets', n, measure_sha(n, 'former' || k), '{}', '{}' from generate_series(<from>, <to>) n, generate_series(1, case when <largest> then <window_checks> else 1 end) k on conflict do nothing;
+insert into commit_pull_reads (repo, sha, not_before)
+	select 'acme/gadgets', measure_sha(n, 'former' || k), now() from generate_series(<from>, <to>) n, generate_series(1, <commit_reads>) k where <largest>;
+insert into commit_holds (repo, commit_sha, merge_sha, holds, checked_at)
+	select 'acme/gadgets', measure_sha(n, 'former' || k), measure_sha(n, 'merge' || k), false, now() from generate_series(<from>, <to>) n, generate_series(1, 11) k where <largest>;
+insert into merge_bot_outcomes (repo, number, head, kind, ended_at)
+	select 'acme/gadgets', n, measure_sha(n, 'former' || k), 'landed', now() from generate_series(<from>, <to>) n, generate_series(1, 5) k where <largest>;
+insert into pull_request_reviews (repo, number, reviewer, review_id, state, commit_sha, submitted_at)
+	select 'acme/gadgets', n, 'reviewer' || k, n * 10 + k, 'APPROVED', measure_sha(n, 'former1'), now() from generate_series(<from>, <to>) n, generate_series(1, case when <largest> then 3 else 1 end) k;
+insert into merge_bot_pull_request_claims (repo, number, head_sha, body_issue_key, head_in_repo)
+	select 'acme/gadgets', n, measure_sha(n, 'former1'), '', false from generate_series(<from>, <to>) n on conflict do nothing;
+insert into pull_request_window_facts (repo, number, head_sha) select 'acme/gadgets', n, measure_sha(n, 'former1') from generate_series(<from>, <to>) n on conflict do nothing;
+insert into branch_commits (repo, branch, sha, on_branch) select 'acme/gadgets', 'main', measure_sha(n, 'former1'), false from generate_series(<from>, <to>) n;
+insert into merge_bot_stagings (repo, id, group_id, base_sha, members, sha, commits, ended_at)
+	select 'acme/gadgets', md5('staging' || p || '/' || k)::uuid, md5('group' || k)::uuid, 'x', (select jsonb_agg(jsonb_build_object('number', m)) from generate_series(p, least(p + 5, <to>)) m), measure_sha(p, 's' || k), '[]', now()
+	from generate_series(<from>, <to>, 6) p, generate_series(1, 31) k where <largest>;
+insert into merge_bot_tells (repo, number, head, staging)
+	select 'acme/gadgets', n, measure_sha(n, 'former' || k), md5('staging' || (<from> + (n - <from>) / 6 * 6) || '/' || k)::uuid from generate_series(<from>, <to>) n, generate_series(1, 14) k where <largest>;
+insert into merge_bot_staging_left (repo, staging, number, head, issue_key, reason, run, test)
+	select 'acme/gadgets', md5('staging' || (<from> + (n - <from>) / 6 * 6) || '/' || k)::uuid, n, measure_sha(n, 'former' || k), '', 'x', 1, 'x' from generate_series(<from>, <to>) n, generate_series(1, 13) k where <largest>`
+
+// writeTimesBulkOf stores the rows of the two largest tables, with the keys of the pull request's item where the tree has it.
+const writeTimesBulkOf = `
+insert into merge_window_events (repo, number, head, kind, source, event_at<keys>)
+	select h.repo, h.number, h.head_sha, 'read', 'dispatch', now() - k * interval '1 minute'<item_keys> from pull_request_heads h<item_join>, generate_series(1, case when <largest> then <window_events> else 7 end) k where h.number between <from> and <to>;
+insert into ci_merged_head_runs (repo, head_sha, check_key, name, check_run_id, status, conclusion, url, app_id, observed_at, pull_request, source<keys>)
+	select h.repo, h.head_sha, 'k' || k, 'c' || k, k, 'completed', 'success', 'u', '1', 'x', h.number, 'github'<item_keys> from pull_request_heads h<item_join>, generate_series(1, case when <largest> then <head_runs> else 18 end) k where h.number between <from> and <to>`
+
+// writeTimesNewRows stores a row in each table that can name pull request <number>, whose head is <commit>, before its head
+// is stored.
+const writeTimesNewRows = `
+insert into ci_check_maps (repo, commit_sha, blob_sha, apps) values ('acme/gadgets', '<commit>', '<commit>', '{}');
+insert into ci_workflow_runs (run_id, run_attempt, repo, head_sha, first_stored_at, last_message_at, stream_seq, stream_epoch, delivery, stub)
+	values (<number>, 1, 'acme/gadgets', '<commit>', now(), now(), 1, 1, 'x', true);
+insert into ci_workflow_jobs (job_id, repo, head_sha, run_id, run_attempt, status, first_stored_at, last_message_at, stream_seq, stream_epoch, delivery)
+	values (<number>, 'acme/gadgets', '<commit>', <number>, 1, 'completed', now(), now(), 1, 1, 'x');
+insert into ci_check_runs (check_run_id, repo, head_sha, first_stored_at, last_message_at, stream_seq, stream_epoch, delivery, stub)
+	values (<number>, 'acme/gadgets', '<commit>', now(), now(), 1, 1, 'x', true);
+insert into ci_check_suites (check_suite_id, repo, head_sha, first_stored_at, last_message_at, stream_seq, stream_epoch, delivery, stub)
+	values (<number>, 'acme/gadgets', '<commit>', now(), now(), 1, 1, 'x', true);
+insert into ci_commit_statuses (repo, repository_id, head_sha, context, body_omitted, first_stored_at, last_message_at, stream_seq, stream_epoch, delivery)
+	values ('acme/gadgets', 1, '<commit>', 'x', true, now(), now(), 1, 1, 'x');
+insert into branch_commits (repo, branch, sha, on_branch) values ('acme/gadgets', 'main', '<commit>', false);
+insert into commit_holds (repo, commit_sha, merge_sha, holds, checked_at) values ('acme/gadgets', '<commit>', '<commit>', false, now());
+insert into commit_pull_reads (repo, sha, not_before) values ('acme/gadgets', '<commit>', now());
+insert into merge_window_merge_groups (repo, head_sha, head_ref, base_sha) values ('acme/gadgets', '<commit>', 'gh-readonly-queue/main/pr-<number>-aa', 'x');
+insert into merge_window_events (repo, number, kind, source, event_at) values ('acme/gadgets', <number>, 'x', 'github', now());
+insert into merge_window_label_writes (repo, number, head, action, outcome) values ('acme/gadgets', <number>, '<commit>', 'add', 'written');
+insert into pull_request_reviews (repo, number, reviewer, review_id, state, commit_sha, submitted_at)
+	values ('acme/gadgets', <number>, 'x', <number>, 'APPROVED', '<commit>', now())`
+
+const writeTimesKeyColumns = `target_project_keys, target_owner_required, target_parties, copied_project_keys, copied_owner_required, copied_parties, source_rule_required, words_unread`
+
+type writeTimesEvents struct {
+	t        *testing.T
+	database *store.Store
+	counts   writeTimesCounts
+	keyed    bool
+	texts    *strings.Replacer
+
+	largest, untouched, usual writeTimesPulls
+
+	pool   *store.Pool
+	intake *Intake
+	fake   *fakeGitHub
+	client *githubapp.Client
+
+	mu            sync.Mutex
+	pulls         map[int]map[string]any
+	commits       map[int]any
+	titles, heads map[int]string
+	runs          map[int64]any
+	sent, fresh   int
+	at            time.Time
+}
+
+func newWriteTimesEvents(t *testing.T, database *store.Store, trace *writeTimesTrace, at time.Time) *writeTimesEvents {
+	t.Helper()
+	percent, err := strconv.Atoi(cmp.Or(os.Getenv("WRITE_TIMES_PERCENT"), "100"))
+	if err != nil {
+		t.Fatalf("WRITE_TIMES_PERCENT: %v", err)
+	}
+	r := &writeTimesEvents{
+		t: t, database: database, counts: writeTimesCountsAt(percent), fake: newFakeGitHub(t), at: at,
+		pulls: map[int]map[string]any{}, commits: map[int]any{}, titles: map[int]string{}, heads: map[int]string{}, runs: map[int64]any{},
+	}
+	r.largest, r.untouched, r.usual = r.counts.groups()
+	r.fresh = r.usual.last + 1
+	if err := database.Pool.QueryRow(t.Context(), `select to_regclass('public.pull_request_items') is not null`).Scan(&r.keyed); err != nil {
+		t.Fatalf("read whether this tree stores keys: %v", err)
+	}
+	c := r.counts
+	texts := []string{
+		"<projects>", strconv.Itoa(c.projects), "<largest_project>", strconv.Itoa(c.largestProject), "<other_project>", strconv.Itoa(c.otherProject), "<links>", strconv.Itoa(c.links),
+		"<pulls>", strconv.Itoa(c.pulls), "<results>", strconv.Itoa(c.results), "<documents>", strconv.Itoa(c.documents), "<blocks>", strconv.Itoa(c.blocks), "<references>", strconv.Itoa(c.references), "<events_of_issue>", strconv.Itoa(c.eventsOfIssue), "<deploys>", strconv.Itoa(c.deploys),
+		"<batches>", strconv.Itoa(c.batches), "<batches_of_largest>", strconv.Itoa(c.batchesOfLargest), "<queue_reads>", strconv.Itoa(c.queueReads), "<queue_reads_of_largest>", strconv.Itoa(c.queueReadsOfLargest),
+		"<first_largest>", strconv.Itoa(r.largest.first), "<largest_count>", strconv.Itoa(writeTimesLargestPulls), "<former>", strconv.Itoa(c.former), "<window_checks>", strconv.Itoa(c.windowChecks),
+		"<commit_reads>", strconv.Itoa(c.commitReads), "<window_events>", strconv.Itoa(max(1, c.windowEvents-31)), "<head_runs>", strconv.Itoa(c.headRuns), "<ours>", "",
+	}
+	if r.keyed {
+		texts = append(texts, "<keys>", ", "+writeTimesKeyColumns, "<key_values>", `, array[project], false, '{}'::text[], '{}'::text[], false, '{}'::text[], true, true`,
+			"<claims>", ", item_claim_issue_keys, item_claims_unread, item_own_claimed, item_words_unread", "<claim_values>", ", array[issue], false, true, true",
+			"<item_keys>", ", i."+strings.ReplaceAll(writeTimesKeyColumns, ", ", ", i."), "<item_join>", " join pull_request_items i on i.repo = h.repo and i.number = h.number",
+			"<result_keys>", ", project_key, target_project_keys, target_owner_required, target_parties, copied_project_keys, copied_owner_required, copied_parties",
+			"<result_key_values>", ", project, array[project], false, '{}'::text[], '{}'::text[], false, '{}'::text[]",
+			"<queue_entries>", ", entries", "<queue_entry_values>", ", q.entries")
+	} else {
+		for _, name := range []string{"<keys>", "<key_values>", "<claims>", "<claim_values>", "<item_keys>", "<item_join>", "<result_keys>", "<result_key_values>", "<queue_entries>", "<queue_entry_values>"} {
+			texts = append(texts, name, "")
+		}
+	}
+	r.texts = strings.NewReplacer(texts...)
+	r.fake.handle("GET /repos/acme/gadgets/pulls/{number}", func(w http.ResponseWriter, request *http.Request) {
+		mustEncode(t, w, r.answered(request, func(number int) any { return r.pulls[number] }))
+	})
+	r.fake.handle("GET /repos/acme/gadgets/pulls/{number}/commits", func(w http.ResponseWriter, request *http.Request) {
+		mustEncode(t, w, r.answered(request, func(number int) any { return r.commits[number] }))
+	})
+	r.fake.handle("GET /repos/acme/gadgets/actions/runs/{number}", func(w http.ResponseWriter, request *http.Request) {
+		mustEncode(t, w, r.answered(request, func(id int) any { return r.runs[int64(id)] }))
+	})
+	r.fake.handle("GET /repos/acme/gadgets/actions/runs/{number}/jobs", func(w http.ResponseWriter, _ *http.Request) {
+		times := map[string]any{"started_at": at.UTC().Format(time.RFC3339), "completed_at": at.UTC().Format(time.RFC3339), "conclusion": "success"}
+		build, release := maps.Clone(times), maps.Clone(times)
+		build["name"], release["name"] = "build", "release"
+		mustEncode(t, w, map[string]any{"total_count": 2, "jobs": []any{build, release}})
+	})
+	r.fake.handle("POST /graphql", func(w http.ResponseWriter, request *http.Request) {
+		var asked struct{ Variables struct{ Type string } }
+		if err := json.NewDecoder(request.Body).Decode(&asked); err != nil {
+			t.Errorf("read a question to GitHub: %v", err)
+		}
+		typename := map[string]string{"ADDED_TO_MERGE_QUEUE_EVENT": "AddedToMergeQueueEvent", "REMOVED_FROM_MERGE_QUEUE_EVENT": "RemovedFromMergeQueueEvent"}[asked.Variables.Type]
+		mustEncode(t, w, map[string]any{"data": map[string]any{"repository": map[string]any{"pullRequest": map[string]any{"timelineItems": map[string]any{
+			"nodes": []any{map[string]any{"__typename": typename, "createdAt": time.Now().UTC().Format(time.RFC3339)}}}}}}})
+	})
+	r.client = r.fake.newTestClient()
+	r.pool = storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		config.MinConns, config.MinIdleConns = 0, 0
+		if trace != nil {
+			config.ConnConfig.Tracer = trace
+		}
+	}).Pool
+	r.intake = newIntake(tuningFor(t), nil, r.pool, deliveryTestLeases(t, database.Pool), r.client, events.NewBroker(), nil, NewAttributor())
+	r.intake.windowRepos = []string{writeTimesRepo}
+	return r
+}
+
+func (r *writeTimesEvents) answered(request *http.Request, answer func(number int) any) any {
+	number, err := strconv.Atoi(request.PathValue("number"))
+	if err != nil {
+		r.t.Errorf("GitHub was asked for pull request %q", request.PathValue("number"))
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return answer(number)
+}
+
+// writeTimesTriggersOff switches every trigger of the tables <tables> off, and writeTimesTriggersOn gives each its mode back.
+const writeTimesTriggersOff = `
+create temp table measure_triggers on commit drop as select tgrelid::regclass::text as of_table, quote_ident(tgname) as named, tgenabled as mode from pg_trigger where not tgisinternal and tgenabled <> 'D' and tgrelid::regclass::text = any(array[<tables>]);
+do $$ declare t record; begin for t in select * from measure_triggers loop execute format('alter table %s disable trigger %s', t.of_table, t.named); end loop; end $$`
+
+const writeTimesTriggersOn = `do $$ declare t record; begin
+	for t in select * from measure_triggers loop execute format('alter table %s enable %s trigger %s', t.of_table, case t.mode when 'A' then 'always' when 'R' then 'replica' else '' end, t.named); end loop; end $$`
+
+var (
+	writeTimesInserted = regexp.MustCompile(`insert into (\w+)`)
+	writeTimesRest     = regexp.MustCompile(`<(rest|sampled) (\w+)>`)
+)
+
+func (r *writeTimesEvents) exec(sql string, triggers bool, more ...string) {
+	r.t.Helper()
+	ctx := r.t.Context()
+	sql = r.texts.Replace(strings.NewReplacer(more...).Replace(sql))
+	if err := pgx.BeginFunc(ctx, r.database.Pool, func(tx pgx.Tx) error {
+		named := sql
+		for _, found := range writeTimesRest.FindAllStringSubmatch(named, -1) {
+			rest, err := r.restOf(ctx, tx, named, found[2])
+			if err != nil {
+				return err
+			}
+			before := ", "
+			if found[1] == "sampled" {
+				before = ", s."
+			}
+			var columns strings.Builder
+			for _, column := range rest {
+				columns.WriteString(before + column)
+			}
+			sql = strings.Replace(sql, found[0], columns.String(), 1)
+		}
+		statements := []string{`set local statement_timeout = 0`, sql}
+		if !triggers {
+			var tables []string
+			for _, found := range writeTimesInserted.FindAllStringSubmatch(sql, -1) {
+				tables = append(tables, "'"+found[1]+"'")
+			}
+			statements = []string{`set local statement_timeout = 0`, `set local session_replication_role = replica`,
+				strings.ReplaceAll(writeTimesTriggersOff, "<tables>", strings.Join(tables, ", ")), sql, writeTimesTriggersOn}
+		}
+		for _, statement := range statements {
+			if _, err := tx.Exec(ctx, statement); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		r.t.Fatalf("%v\n%.900s", err, sql)
+	}
+}
+
+// restOf are the columns of table that its insert in sql does not name: the keys, where the tree has them.
+func (r *writeTimesEvents) restOf(ctx context.Context, tx pgx.Tx, sql, table string) ([]string, error) {
+	_, named, _ := strings.Cut(sql, "insert into "+table+" (")
+	named, _, _ = strings.Cut(named, "<")
+	rows, err := tx.Query(ctx, `select quote_ident(attname) from pg_attribute where attrelid = to_regclass('public.' || $1::text) and attnum > 0 and not attisdropped and attgenerated = ''
+		and attname <> all(string_to_array($2::text, ', ')) and not (attidentity <> '' or attname in ('id', 'seq')) order by attnum`, table, named)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
+// settle ends the work that a write by plain SQL leaves to the server.
+func (r *writeTimesEvents) settle() {
+	r.t.Helper()
+	settler, settles := any(r.database).(interface {
+		SettleItemClaimMarks(ctx context.Context, writer string) error
+	})
+	if !settles {
+		return
+	}
+	if err := settler.SettleItemClaimMarks(r.t.Context(), ""); err != nil {
+		r.t.Fatalf("settle the claims: %v", err)
+	}
+}
+
+func (r *writeTimesEvents) seed() {
+	r.t.Helper()
+	timed := func(name string, work func()) {
+		began := time.Now()
+		work()
+		r.t.Logf("SEEDED %s in %s", name, time.Since(began).Round(100*time.Millisecond))
+	}
+	r.exec(writeTimesNames, true)
+	for _, seed := range writeTimesSeeds {
+		if strings.HasPrefix(seed.sql, "<ours>") && !r.keyed {
+			continue
+		}
+		timed(seed.name, func() { r.exec(seed.sql, seed.triggers) })
+	}
+	timed("statistics", func() { r.maintain(`analyze`) })
+	issue := 0
+	for _, group := range []struct {
+		name    string
+		numbers writeTimesPulls
+		largest string
+	}{{"the largest pull requests", r.largest, "true"}, {"the untouched largest pull requests", r.untouched, "true"}, {"the usual pull requests", r.usual, "false"}} {
+		timed(group.name, func() {
+			for number := group.numbers.first; number <= group.numbers.last; number++ {
+				issue++
+				if _, err := r.route(r.t.Context(), r.pullRequest(number, "opened", fmt.Sprintf("VISB-%d: the work", 1+issue%50), false)); err != nil {
+					r.t.Fatalf("open pull request %d: %v", number, err)
+				}
+			}
+			named := []string{"<from>", strconv.Itoa(group.numbers.first), "<to>", strconv.Itoa(group.numbers.last), "<largest>", group.largest}
+			r.exec(writeTimesRowsOf, true, named...)
+			r.settle()
+			r.exec(writeTimesBulkOf, false, named...)
+		})
+	}
+	timed("the vacuum", func() { r.maintain(`vacuum analyze`) })
+	if r.keyed {
+		timed("the comparison of a sample of the keys", r.requireKeys)
+	}
+	var shape string
+	if err := r.database.Pool.QueryRow(r.t.Context(), `
+		select format('%s issues in %s projects, %s graph nodes, %s tuples, %s events, %s refs, %s block refs, %s links, %s results, %s pull requests; of the largest: %s of %s window events, %s of %s head runs, %s former heads, %s of %s batches, %s of %s queue reads',
+			(select count(*) from issues), (select count(*) from projects), (select count(*) from graph_nodes), (select count(*) from graph_tuples), (select count(*) from events), (select count(*) from refs), (select count(*) from block_refs), (select count(*) from issue_external_links), (select count(*) from check_results), (select count(*) from pull_request_heads),
+			(select count(*) from merge_window_events where number = $1), (select count(*) from merge_window_events), (select count(*) from ci_merged_head_runs where pull_request = $1), (select count(*) from ci_merged_head_runs),
+			(select count(*) from pull_request_former_heads where number = $1),
+			(select count(*) from merge_bot_groups where members @> jsonb_build_array(jsonb_build_object('number', $1)) or left_out @> jsonb_build_array(jsonb_build_object('number', $1))), (select count(*) from merge_bot_groups),
+			(select count(*) from merge_bot_queue_reads where groups @> jsonb_build_array(jsonb_build_object('entries', jsonb_build_array(jsonb_build_object('number', $1))))), (select count(*) from merge_bot_queue_reads))`, r.largest.first).Scan(&shape); err != nil {
+		r.t.Fatal(err)
+	}
+	r.t.Logf("SHAPE %s", shape)
+}
+
+func (r *writeTimesEvents) maintain(sql string) {
+	r.t.Helper()
+	conn, err := r.database.Pool.Acquire(r.t.Context())
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	defer conn.Release()
+	for _, statement := range []string{`set statement_timeout = 0`, sql, `reset statement_timeout`} {
+		if _, err := conn.Exec(r.t.Context(), statement); err != nil {
+			r.t.Fatalf("%s: %v", statement, err)
+		}
+	}
+}
+
+// requireKeys stamps a sample of every keyed table again and compares the rows.
+func (r *writeTimesEvents) requireKeys() {
+	r.t.Helper()
+	ctx := r.t.Context()
+	tx, err := r.database.Pool.Begin(ctx)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `set local statement_timeout = 0`); err != nil {
+		r.t.Fatal(err)
+	}
+	rows, err := tx.Query(ctx, `select quote_ident(c.relname), min(a.attname::text) filter (where a.attname in ('target_project_keys', 'target_project_key', 'project_key')),
+			coalesce(min(a.attname::text) filter (where a.attname in ('number', 'pull_request') and a.atttypid = 'integer'::regtype), '')
+		from pg_class c join pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
+		where c.relkind = 'r' and c.relnamespace = 'public'::regnamespace and c.relname <> 'events' and exists (select from pg_trigger t where t.tgrelid = c.oid and t.tgname = 'zz_row_security_stamp')
+		group by 1 having bool_or(a.attname in ('target_project_keys', 'target_project_key', 'project_key')) order by 1`)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	type keyed struct{ Name, Key, Number string }
+	tables, err := pgx.CollectRows(rows, pgx.RowToStructByPos[keyed])
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	compared := 0
+	for _, table := range tables {
+		sample := `(select ctid from ` + table.Name + ` order by random() limit 200)`
+		if table.Number != "" {
+			sample += fmt.Sprintf(` union (select ctid from %s where %s = %d limit 200)`, table.Name, table.Number, r.largest.first)
+		}
+		var stamped, wrong int
+		var example string
+		if err := tx.QueryRow(ctx, `with stamped as (update `+table.Name+` t set `+table.Key+` = `+table.Key+` where ctid = any(array(`+sample+`))
+			returning to_jsonb(old) is distinct from to_jsonb(new) as wrong, to_jsonb(old)::text || ' -> ' || to_jsonb(new)::text as both_rows)
+			select count(*), count(*) filter (where wrong), coalesce(min(both_rows) filter (where wrong), '') from stamped`).Scan(&stamped, &wrong, &example); err != nil {
+			r.t.Fatalf("stamp %s again: %v", table.Name, err)
+		}
+		if wrong != 0 {
+			r.t.Errorf("%d of %d rows of %s hold other keys than their stamp gives, one is %.1200s", wrong, stamped, table.Name, example)
+		}
+		compared += stamped
+	}
+	r.t.Logf("KEYED %d rows of %d tables hold the keys that their stamp gives", compared, len(tables))
+}
+
+// load reads what the pull requests of a seeded database hold now.
+func (r *writeTimesEvents) load() {
+	r.t.Helper()
+	rows, err := r.database.Pool.Query(r.t.Context(), `select number, title, head_sha from pull_request_heads where repo = $1 and number > $2`, writeTimesRepo, r.counts.pulls)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	var number int
+	var title, head string
+	if _, err := pgx.ForEachRow(rows, []any{&number, &title, &head}, func() error {
+		r.titles[number], r.heads[number] = title, head
+		return nil
+	}); err != nil {
+		r.t.Fatal(err)
+	}
+	// newPulls stores a review of each pull request that it prepares, also of one that no process sent before it ended.
+	if err := r.database.Pool.QueryRow(r.t.Context(), `select greatest($2, 1 + max(number)) from (select max(number) as number from pull_request_heads where repo = $1
+		union all select max(number) from pull_request_reviews where repo = $1) stored`, writeTimesRepo, r.fresh).Scan(&r.fresh); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+func writeTimesFirstHead(number int) string { return fmt.Sprintf("%040x", 0x5e771f<<24+number) }
+
+// pullRequest is GitHub's event about a pull request, under the title that it has where title is empty. Each event is later
+// than the one before it, and only a push has a new head.
+func (r *writeTimesEvents) pullRequest(number int, action, title string, push bool, fields ...any) contracts.Envelope {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.sent++
+	title = cmp.Or(title, r.titles[number])
+	before := cmp.Or(r.heads[number], writeTimesFirstHead(number))
+	head := before
+	if push {
+		head = fmt.Sprintf("%016x%024x", r.at.UnixNano(), r.sent)
+	}
+	r.titles[number], r.heads[number] = title, head
+	updated := r.at.Add(time.Duration(r.sent) * time.Second).UTC().Format(time.RFC3339)
+	pull := firstSourcePullJSON(number, firstSourcePull{title: title, body: fmt.Sprintf("The words of event %d name nothing.", r.sent), branch: "topic", commits: []string{"Do the work"}, updated: updated})
+	pull["head"].(map[string]any)["sha"] = head
+	for at := 0; at < len(fields); at += 2 {
+		pull[fields[at].(string)] = fields[at+1]
+	}
+	r.pulls[number] = pull
+	r.commits[number] = []any{map[string]any{"sha": head, "commit": map[string]any{"message": "Do the work", "author": map[string]any{"date": updated}}}}
+	body := map[string]any{"action": action, "repository": map[string]any{"full_name": writeTimesRepo}, "pull_request": pull}
+	if push {
+		body["before"], body["after"] = before, head
+	}
+	return r.envelope("pull_request", body)
+}
+
+func (r *writeTimesEvents) envelope(event string, body map[string]any) contracts.Envelope {
+	id := uuid.NewString()
+	return contracts.GithubEnvelope(contracts.GithubEnvelopeInput{Event: event, Delivery: id, EventID: id, TraceID: id, Body: body})
+}
+
+// route sends the whole event through the intake, as it does for each message of its consumer.
+func (r *writeTimesEvents) route(ctx context.Context, envelope contracts.Envelope) (time.Duration, error) {
+	return r.routeWith(ctx, nil, envelope)
+}
+
+func (r *writeTimesEvents) routeWith(ctx context.Context, settings *DeliverySettings, envelope contracts.Envelope) (time.Duration, error) {
+	began := time.Now()
+	_, err := r.intake.route(ctx, settings, &envelope)
+	return time.Since(began), err
+}
+
+// written answers an error unless the condition holds after a write, so a write that stored nothing is no measurement.
+func (r *writeTimesEvents) written(took time.Duration, err error, condition string, args ...any) (time.Duration, error) {
+	if err != nil {
+		return took, err
+	}
+	var holds bool
+	if err := r.database.Pool.QueryRow(r.t.Context(), `select exists (`+condition+`)`, args...).Scan(&holds); err != nil {
+		return took, err
+	}
+	if !holds {
+		return took, fmt.Errorf("the write left no row for: %s %v", condition, args)
+	}
+	return took, nil
+}
+
+const writeTimesHeadIs = `select from pull_request_heads where repo = 'acme/gadgets' and number = $1 and head_sha = $2 and issue_key is not null`
+
+// inTurn gives runs numbers of a group, each as often as the others.
+func (p writeTimesPulls) inTurn(from *int, runs int) []int {
+	numbers := make([]int, runs)
+	for at := range numbers {
+		numbers[at] = p.first + *from%(p.last-p.first+1)
+		*from++
+	}
+	return numbers
+}
+
+func (r *writeTimesEvents) onPulls(name, kind string, group writeTimesPulls, send func(ctx context.Context, number int) (time.Duration, error)) writeTimesWrite {
+	next := 0
+	return writeTimesOf(name, kind, func(_ *testing.T, runs int) []int { return group.inTurn(&next, runs) },
+		func(ctx context.Context, _ *testing.T, number int) (time.Duration, error) { return send(ctx, number) })
+}
+
+func (r *writeTimesEvents) push(ctx context.Context, number int) (time.Duration, error) {
+	took, err := r.route(ctx, r.pullRequest(number, "synchronize", "", true))
+	return r.written(took, err, writeTimesHeadIs, number, r.heads[number])
+}
+
+func (r *writeTimesEvents) move(ctx context.Context, number int) (time.Duration, error) {
+	project, rest, _ := strings.Cut(r.titles[number], "-")
+	issue, _, _ := strings.Cut(rest, ":")
+	next := map[string]string{"VISB": "VISC", "VISC": "VIS", "VIS": "VISB"}[project] + "-" + issue
+	took, err := r.route(ctx, r.pullRequest(number, "edited", next+": the moved work", false))
+	return r.written(took, err, `select from pull_request_heads where repo = 'acme/gadgets' and number = $1 and issue_key = $2`, number, next)
+}
+
+func (r *writeTimesEvents) writes() []writeTimesWrite {
+	words := func(ctx context.Context, number int) (time.Duration, error) {
+		took, err := r.route(ctx, r.pullRequest(number, "edited", "", false))
+		return r.written(took, err, writeTimesHeadIs, number, r.heads[number])
+	}
+	review := func(ctx context.Context, number int) (time.Duration, error) {
+		r.sent++
+		id := r.at.Unix()*1_000 + int64(r.sent)
+		took, err := r.route(ctx, r.envelope("pull_request_review", map[string]any{
+			"action": "submitted", "repository": map[string]any{"full_name": writeTimesRepo}, "sender": map[string]any{"login": "octocat"},
+			"pull_request": map[string]any{"number": number, "state": "open", "title": r.titles[number], "html_url": firstSourceURL(number),
+				"user": map[string]any{"login": "octocat"}, "head": map[string]any{"sha": r.heads[number], "ref": "topic"}, "base": map[string]any{"ref": "main"}},
+			"review": map[string]any{"id": id, "node_id": "PRR_" + strconv.FormatInt(id, 10), "state": "approved", "body": "", "commit_id": r.heads[number], "html_url": firstSourceURL(number),
+				"submitted_at": r.at.Add(time.Duration(r.sent) * time.Second).UTC().Format(time.RFC3339), "user": map[string]any{"login": "reviewer-" + strconv.Itoa(r.sent%5), "node_id": "U_1"}},
+		}))
+		return r.written(took, err, `select from merge_window_events where repo = 'acme/gadgets' and number = $1 and kind = 'approved' and source_id = $2::bigint::text`, number, id)
+	}
+	settled := func(ctx context.Context, number int) (time.Duration, error) {
+		payload := fmt.Sprintf(`{"kind":"checks","repo":%q,"number":"%d","sha":%q,"check_runs":[{"name":"unit","id":901,"conclusion":"success"}],"generation":2,`+
+			`"failed":{"count":0,"checks":[]},"running":{"count":0,"checks":[]},"passed":{"count":1,"checks":["unit"]},"queued":{"count":0,"checks":[]},"cancelled":{"count":0,"checks":[]},"skipped":{"count":0,"checks":[]},"failing_checks":[]}`,
+			writeTimesRepo, number, r.heads[number])
+		took, err := r.route(ctx, contracts.Envelope{SourceEventID: uuid.NewString(), Payload: payload})
+		return r.written(took, err, `select from pull_request_window_facts where repo = 'acme/gadgets' and number = $1`, number)
+	}
+	return []writeTimesWrite{
+		r.onPulls("push that changes no key, largest pull request", writeTimesOrdinary, r.largest, r.push),
+		r.onPulls("push that changes no key, usual pull request", writeTimesOrdinary, r.usual, r.push),
+		r.onPulls("words that name nothing new, largest pull request", writeTimesOrdinary, r.largest, words),
+		r.onPulls("words that name nothing new, usual pull request", writeTimesOrdinary, r.usual, words),
+		writeTimesOf("new pull request", writeTimesOrdinary, r.newPulls, func(ctx context.Context, _ *testing.T, number int) (time.Duration, error) {
+			took, err := r.route(ctx, r.pullRequest(number, "opened", fmt.Sprintf("VISC-%d: the new work", 1+number%50), false))
+			return r.written(took, err, writeTimesHeadIs, number, r.heads[number])
+		}),
+		r.onPulls("merge-window event: a review, largest pull request", writeTimesOrdinary, r.largest, review),
+		r.onPulls("the checks of a commit settle, largest pull request", writeTimesOrdinary, r.largest, settled),
+		r.onPulls("a check run of a commit", writeTimesOrdinary, r.usual, r.ci(writeTimesCheckRun)),
+		writeTimesOf("merge-bot event: a pass over 103 pull requests", writeTimesOrdinary, func(_ *testing.T, runs int) []int { return make([]int, runs) },
+			func(ctx context.Context, _ *testing.T, _ int) (time.Duration, error) { return r.pass(ctx) }),
+		r.onPulls("merge-bot event: a pull request landed", writeTimesOrdinary, r.usual, r.landed),
+		r.onPulls("move to an issue of another project, largest pull request", writeTimesLargest, r.largest, r.move),
+		r.delivered(r.onPulls("push that changes no key, largest pull request with a delivery row", writeTimesOrdinary, r.largest, r.push)),
+		r.delivered(r.onPulls("move to an issue of another project, largest pull request with a delivery row", writeTimesLargest, r.largest, r.move)),
+	}
+}
+
+// newPulls stores a row about each new pull request in every table that can name it first.
+func (r *writeTimesEvents) newPulls(_ *testing.T, runs int) []int {
+	r.t.Helper()
+	numbers := make([]int, runs)
+	for at := range numbers {
+		numbers[at] = r.fresh
+		r.exec(writeTimesNewRows, true, "<number>", strconv.Itoa(r.fresh), "<commit>", writeTimesFirstHead(r.fresh))
+		r.fresh++
+	}
+	r.settle()
+	return numbers
+}
+
+// delivered gives the largest pull requests the delivery row that a merge stores, before the first run of write.
+func (r *writeTimesEvents) delivered(write writeTimesWrite) writeTimesWrite {
+	prepare := write.prepare
+	write.prepare = func(t *testing.T, runs int) {
+		r.exec(`insert into delivery_pull_requests (repo, number, title, url, author, issue_key, merged_at, attribution_title_keys, attribution_cited_issues, attribution_branch_keys,
+				attribution_commit_keys, attribution_body_trailer_keys, attribution_commit_trailer_keys, attribution_title_only_keys, attribution_head_repo, attribution_inputs_stale)
+			select repo, number, title, url, 'octocat', issue_key, now(), array[issue_key], '{}', '{}', '{}', '{}', '{}', array[issue_key], repo, false from pull_request_heads where number between <from> and <to>
+			on conflict do nothing`, true, "<from>", strconv.Itoa(r.largest.first), "<to>", strconv.Itoa(r.largest.last))
+		r.settle()
+		prepare(t, runs)
+	}
+	return write
+}
+
+// writeTimesCI is one of GitHub's CI events. The object that body gives has the id %[1]d, the commit %[2]q and the
+// repository %[3]q, and row is a condition on that id and commit.
+type writeTimesCI struct{ kind, body, row string }
+
+var writeTimesCheckRun = writeTimesCI{contracts.GithubCheckRun, `{"action":"completed","check_run":{"id":%[1]d,"head_sha":%[2]q,"name":"build","status":"completed","conclusion":"success","started_at":"2026-12-19T05:00:00Z","completed_at":"2026-12-19T05:01:00Z",` +
+	`"html_url":"https://github.com/acme/gadgets/runs/%[1]d","app":{"id":15368,"slug":"github-actions"},"check_suite":{"id":77}},"repository":{"id":1,"full_name":%[3]q}}`,
+	`select from ci_check_runs where check_run_id = $1 and head_sha = $2`}
+
+// ci applies GitHub's CI event for the head of a pull request, as the CI intake does for a message of its stream.
+func (r *writeTimesEvents) ci(event writeTimesCI) func(ctx context.Context, number int) (time.Duration, error) {
+	return func(ctx context.Context, number int) (time.Duration, error) {
+		r.sent++
+		id := r.at.Unix()*1_000 + int64(r.sent)
+		delivery := uuid.NewString()
+		subject := contracts.GithubCICopySubject("acme", "gadgets", event.kind, "completed")
+		data, err := json.Marshal(contracts.Envelope{
+			EventID: "event-" + delivery, Source: "github", SourceEventID: delivery, Topic: subject, DedupeKey: contracts.GithubCICopyDedupeKey(delivery),
+			IssuedAt: 1, PayloadSummary: event.kind, Payload: fmt.Sprintf(event.body, id, r.heads[number], writeTimesRepo), TraceID: "trace-" + delivery,
+		})
+		if err != nil {
+			return 0, err
+		}
+		now := time.Now()
+		intake := newCIIntake(newCIIntakeTuning(), nil, r.pool, nil, cievents.Default(), nil)
+		began := time.Now()
+		results, err := intake.commit(ctx, 1, []cievents.Raw{{
+			Stream: bus.Stream, Subject: subject, Data: data, StreamEpoch: 1, StreamSeq: uint64(id), PublishedAt: now, //nolint:gosec // the id is a time
+		}}, false, uint64(id), now) //nolint:gosec // the id is a time
+		took := time.Since(began)
+		if err == nil && (results[0].Parked != "" || results[0].Refused != "") {
+			err = fmt.Errorf("the %s was not applied (parked %q, refused %q): %w", event.kind, results[0].Parked, results[0].Refused, results[0].Err)
+		}
+		return r.written(took, err, event.row, id, r.heads[number])
+	}
+}
+
+// others are GitHub's events that the check does not name one by one: each that writes a row with a stamp.
+func (r *writeTimesEvents) others() []writeTimesWrite {
+	const times = `"created_at":"2026-12-19T05:00:00Z","updated_at":"2026-12-19T05:01:00Z"`
+	const repository = `"repository":{"id":1,"full_name":%[3]q,"default_branch":"main"}}`
+	acted := func(action string, fields ...any) writeTimesWrite {
+		return r.onPulls("event: pull_request "+action, writeTimesOrdinary, r.usual, func(ctx context.Context, number int) (time.Duration, error) {
+			took, err := r.route(ctx, r.pullRequest(number, action, "", false, fields...))
+			return r.written(took, err, writeTimesHeadIs, number, r.heads[number])
+		})
+	}
+	ci := func(kind, body, row string) writeTimesWrite {
+		return r.onPulls("event: CI copy of "+kind, writeTimesOrdinary, r.usual, r.ci(writeTimesCI{kind, body, row}))
+	}
+	labels := []any{map[string]any{"name": "ready"}}
+	return []writeTimesWrite{
+		acted("labeled", "labels", labels), acted("unlabeled", "labels", []any{}),
+		acted("converted_to_draft", "draft", true), acted("ready_for_review", "draft", false),
+		acted("enqueued"), acted("dequeued"),
+		acted("closed", "state", "closed", "closed_at", "2026-12-28T00:00:00Z"), acted("reopened", "state", "open", "closed_at", nil),
+		writeTimesOf("event: pull_request closed by its merge", writeTimesOrdinary, func(t *testing.T, runs int) []int {
+			numbers := r.newPulls(t, runs)
+			for _, number := range numbers {
+				if _, err := r.route(t.Context(), r.pullRequest(number, "opened", fmt.Sprintf("VISC-%d: the work that merges", 1+number%50), false)); err != nil {
+					t.Fatalf("open pull request %d: %v", number, err)
+				}
+			}
+			return numbers
+		}, func(ctx context.Context, _ *testing.T, number int) (time.Duration, error) {
+			took, err := r.route(ctx, r.pullRequest(number, "closed", "", false, "state", "closed", "merged", true, "merged_at", r.at.UTC().Format(time.RFC3339), "merge_commit_sha", writeTimesFirstHead(number+1_000_000)))
+			return r.written(took, err, `select from pull_request_heads where repo = 'acme/gadgets' and number = $1 and state = 'merged'`, number)
+		}),
+		r.onPulls("event: push to the default branch", writeTimesOrdinary, r.usual, func(ctx context.Context, number int) (time.Duration, error) {
+			r.sent++
+			before, after := writeTimesFirstHead(r.sent), writeTimesFirstHead(r.sent+1)
+			commit := map[string]any{"id": after, "message": "Do the work", "added": []any{}, "removed": []any{}, "modified": []any{"main.go"}}
+			return r.route(ctx, r.envelope("push", map[string]any{"ref": "refs/heads/main", "before": before, "after": after, "forced": false, "created": false, "deleted": false,
+				"repository": map[string]any{"full_name": writeTimesRepo, "default_branch": "main", "pushed_at": time.Now().Unix()}, "head_commit": commit, "commits": []any{commit}, "sender": map[string]any{"login": "octocat"}}))
+		}),
+		r.onPulls("event: merge_group", writeTimesOrdinary, r.usual, func(ctx context.Context, number int) (time.Duration, error) {
+			r.sent++
+			head := fmt.Sprintf("%016x%024x", r.at.UnixNano(), r.sent)
+			took, err := r.route(ctx, r.envelope("merge_group", map[string]any{"action": "checks_requested", "repository": map[string]any{"full_name": writeTimesRepo},
+				"merge_group": map[string]any{"head_sha": head, "head_ref": fmt.Sprintf("refs/heads/gh-readonly-queue/main/pr-%d-%s", number, r.heads[number]), "base_sha": writeTimesFirstHead(number), "base_ref": "refs/heads/main"}}))
+			return r.written(took, err, `select from merge_window_merge_groups where repo = 'acme/gadgets' and head_sha = $1`, head)
+		}),
+		ci(contracts.GithubCheckSuite, `{"action":"completed","check_suite":{"id":%[1]d,"head_sha":%[2]q,"head_branch":"topic","status":"completed","conclusion":"success",`+times+`,"app":{"id":15368,"slug":"github-actions"},"latest_check_runs_count":1,"pull_requests":[]},`+repository,
+			`select from ci_check_suites where check_suite_id = $1 and head_sha = $2`),
+		ci(contracts.GithubWorkflowRun, `{"action":"completed","workflow_run":{"id":%[1]d,"name":"CI","path":".github/workflows/ci.yaml","head_sha":%[2]q,"head_branch":"topic","event":"pull_request","status":"completed","conclusion":"success","run_number":1,"run_attempt":1,"check_suite_id":77,"workflow_id":5,`+times+`,"run_started_at":"2026-12-19T05:00:00Z","html_url":"https://github.com/acme/gadgets/actions/runs/%[1]d","pull_requests":[]},`+repository,
+			`select from ci_workflow_runs where run_id = $1 and head_sha = $2`),
+		ci(contracts.GithubWorkflowJob, `{"action":"completed","workflow_job":{"id":%[1]d,"run_id":%[1]d,"run_attempt":1,"name":"build","workflow_name":"CI","head_sha":%[2]q,"head_branch":"topic","status":"completed","conclusion":"success",`+times+`,"started_at":"2026-12-19T05:00:00Z","completed_at":"2026-12-19T05:01:00Z","html_url":"https://github.com/acme/gadgets/runs/%[1]d","labels":[],"steps":[]},`+repository,
+			`select from ci_workflow_jobs where job_id = $1 and head_sha = $2`),
+		ci(contracts.GithubStatusKind, `{"id":%[1]d,"sha":%[2]q,"name":%[3]q,"context":"ci/%[1]d","state":"success","description":"","target_url":null,`+times+`,"branches":[],`+repository,
+			`select from ci_commit_statuses where context = 'ci/' || $1::bigint and head_sha = $2`),
+		r.authority("repository", "privatized", map[string]any{}),
+		r.authority("repository", "renamed", map[string]any{"repository": map[string]any{"id": 2, "full_name": "acme/renamed"}, "changes": map[string]any{"repository": map[string]any{"name": map[string]any{"from": "tools"}}}}),
+		r.authority("installation", "suspend", map[string]any{"repositories": []any{map[string]any{"id": 1}}}),
+		r.authority("installation_repositories", "removed", map[string]any{"repositories_removed": []any{map[string]any{"id": 1}}}),
+		r.authority("github_app_authorization", "revoked", map[string]any{}),
+		r.onPulls("event: merge_conflict", writeTimesOrdinary, r.usual, func(ctx context.Context, number int) (time.Duration, error) {
+			if _, err := r.database.Pool.Exec(r.t.Context(), `delete from merge_window_repairs where repo = $1 and number = $2`, writeTimesRepo, number); err != nil {
+				return 0, err
+			}
+			took, err := r.route(ctx, contracts.Envelope{SourceEventID: uuid.NewString(), Topic: contracts.GithubSubject("acme", "gadgets", fmt.Sprintf("stream.%d.merge_conflict", number))})
+			return r.written(took, err, `select from merge_window_repairs where repo = 'acme/gadgets' and number = $1 and reason = 'merge_conflict'`, number)
+		}),
+		r.readiness("status", func(number int, id int64, at string) map[string]any {
+			return map[string]any{"id": id, "sha": r.heads[number], "context": "ready", "state": "success", "created_at": at}
+		}),
+		r.readiness("check_run", func(number int, id int64, at string) map[string]any {
+			return map[string]any{"action": "completed", "check_run": map[string]any{"id": id, "head_sha": r.heads[number], "name": "ready", "status": "completed", "conclusion": "success",
+				"started_at": at, "completed_at": at, "app": map[string]any{"id": 15368, "slug": "github-actions"}, "check_suite": map[string]any{"id": 77}}}
+		}),
+		r.readiness("repository_ruleset", func(_ int, id int64, at string) map[string]any {
+			return map[string]any{"action": "edited", "repository_ruleset": map[string]any{"id": id, "name": "main", "target": "branch", "enforcement": "active", "updated_at": at,
+				"conditions": map[string]any{"ref_name": map[string]any{"include": []any{"~DEFAULT_BRANCH"}, "exclude": []any{}}}, "rules": []any{}}}
+		}),
+		writeTimesOf("event: workflow_run of a deploy, with delivery settings", writeTimesOrdinary, r.newRuns, func(ctx context.Context, _ *testing.T, id int64) (time.Duration, error) {
+			took, err := r.deployRun(ctx, id, "completed")
+			return r.written(took, err, `select from delivery_run_jobs where repo = 'acme/gadgets' and run_id = $1`, id)
+		}),
+		writeTimesOf("event: job of a deploy, with delivery settings", writeTimesOrdinary, func(t *testing.T, runs int) []int64 {
+			ids := r.newRuns(t, runs)
+			for _, id := range ids {
+				if _, err := r.deployRun(t.Context(), id, "in_progress"); err != nil {
+					t.Fatalf("begin the deploy run %d: %v", id, err)
+				}
+			}
+			return ids
+		}, func(ctx context.Context, _ *testing.T, id int64) (time.Duration, error) {
+			// The job intake waits for a burst of jobs to end and then writes them with this read.
+			jobs := newJobIntake(r.intake.tuning, nil, r.pool, nil, r.client, r.intake.tuning.clock, nil)
+			began := time.Now()
+			jobs.read(ctx, runKey{repo: writeTimesRepo, runID: id}, writeTimesSettings.Production())
+			return r.written(time.Since(began), nil, `select from delivery_run_jobs where repo = 'acme/gadgets' and run_id = $1`, id)
+		}),
+		r.resultsRun(),
+	}
+}
+
+// writeTimesSettings are delivery settings. Production has saved none, so there its workflow and job events write nothing.
+var writeTimesSettings = DeliverySettings{DeployRepo: writeTimesRepo, DeployWorkflowPath: ".github/workflows/deploy.yaml", ProductionJobNames: []string{"release"}}
+
+// newRuns gives runs ids to workflow runs that GitHub has not told of.
+func (r *writeTimesEvents) newRuns(_ *testing.T, runs int) []int64 {
+	ids := make([]int64, runs)
+	for at := range ids {
+		r.sent++
+		ids[at] = r.at.Unix()*1_000 + int64(r.sent)
+	}
+	return ids
+}
+
+// deployRun sends the event of a deploy workflow's run, with GitHub's answers for the run at that status.
+func (r *writeTimesEvents) deployRun(ctx context.Context, id int64, status string) (time.Duration, error) {
+	at := r.at.UTC().Format(time.RFC3339)
+	run := map[string]any{"id": id, "name": "Deploy", "run_attempt": 1, "head_sha": writeTimesFirstHead(int(id % 1_000_000)), "html_url": fmt.Sprintf("https://github.com/acme/gadgets/actions/runs/%d", id),
+		"status": status, "conclusion": nil, "run_started_at": at, "created_at": at, "updated_at": at, "head_branch": "main", "event": "push", "path": writeTimesSettings.DeployWorkflowPath,
+		"head_commit": map[string]any{"timestamp": at}, "actor": map[string]any{"login": "octocat"}}
+	if status == "completed" {
+		run["conclusion"] = "success"
+	}
+	r.mu.Lock()
+	r.runs[id] = run
+	r.mu.Unlock()
+	return r.routeWith(ctx, &writeTimesSettings, r.envelope("workflow_run", map[string]any{"action": status, "workflow_run": run, "repository": map[string]any{"full_name": writeTimesRepo, "default_branch": "main"}}))
+}
+
+// authority is an event that ends or changes what the App may do.
+func (r *writeTimesEvents) authority(kind, action string, more map[string]any) writeTimesWrite {
+	return r.onPulls("event: "+kind+" "+action, writeTimesOrdinary, r.usual, func(ctx context.Context, _ int) (time.Duration, error) {
+		body := map[string]any{"action": action, "repository": map[string]any{"id": 1, "full_name": writeTimesRepo}, "installation": map[string]any{"id": 1, "account": map[string]any{"login": "acme"}},
+			"sender": map[string]any{"id": 7, "login": "octocat"}}
+		maps.Copy(body, more)
+		envelope := r.envelope(kind, body)
+		took, err := r.route(ctx, envelope)
+		return r.written(took, err, `select from applied_deliveries where effect = 'github_authority' and delivery_id = $1`, envelope.SourceEventID)
+	})
+}
+
+// readiness is an event that the configured readiness App sends, whose handling leaves no row of its own.
+func (r *writeTimesEvents) readiness(event string, object func(number int, id int64, at string) map[string]any) writeTimesWrite {
+	return r.onPulls("event: readiness by "+event, writeTimesOrdinary, r.usual, func(ctx context.Context, number int) (time.Duration, error) {
+		r.sent++
+		body := object(number, r.at.Unix()*1_000+int64(r.sent), r.at.Add(time.Duration(r.sent)*time.Second).UTC().Format(time.RFC3339))
+		body["repository"] = map[string]any{"id": 1, "full_name": writeTimesRepo, "default_branch": "main"}
+		raw, err := json.Marshal(body)
+		if err != nil {
+			return 0, err
+		}
+		id := uuid.NewString()
+		envelope, sent := contracts.GithubReadinessEnvelope(contracts.GithubEnvelopeInput{Event: event, Delivery: id, EventID: id, TraceID: id, Body: body, BodyProjection: string(raw)})
+		if !sent {
+			return 0, fmt.Errorf("the App sends no readiness for its %s event", event)
+		}
+		took, err := r.route(ctx, envelope)
+		return r.written(took, err, `select from applied_deliveries where effect = 'merge_window' and delivery_id = $1`, id)
+	})
+}
+
+// resultsRun is the end of a CI-results run, whose reports GitHub keeps. It is of the repository that the tests of CIResults
+// use, which one project of its own has.
+func (r *writeTimesEvents) resultsRun() writeTimesWrite {
+	var github *ciResultsGitHub
+	return writeTimesOf("event: workflow_run of the CI results", writeTimesOrdinary, func(t *testing.T, runs int) []int64 {
+		if github == nil {
+			if _, err := r.database.Pool.Exec(t.Context(), `insert into projects (key, name, default_assignee, visibility, default_repo) values ($1, 'CI results', 'alice@example.com', 'public', lower($2)) on conflict do nothing`, ciResultsProject, deliveryRepo); err != nil {
+				t.Fatalf("store the project of the CI results: %v", err)
+			}
+			github = newCIResultsGitHub(r.t)
+			r.intake.ciResults = NewCIResults(r.pool, github.client)
+			r.intake.ciResults.clock = clocktest.New(time.Date(2026, 12, 1, 10, 20, 0, 0, time.UTC))
+		}
+		return r.newRuns(t, runs)
+	}, func(ctx context.Context, _ *testing.T, id int64) (time.Duration, error) {
+		var run map[string]any
+		github.change(func(g *ciResultsGitHub) {
+			g.run = maps.Clone(g.run)
+			g.run["id"], run = id, g.run
+			for _, artifact := range g.artifacts {
+				artifact["workflow_run"] = map[string]any{"id": id, "head_sha": ciResultsHead}
+			}
+		})
+		took, err := r.route(ctx, r.envelope("workflow_run", map[string]any{"action": "completed", "workflow_run": run, "repository": map[string]any{"full_name": deliveryRepo, "default_branch": "main"}}))
+		if err != nil {
+			return took, err
+		}
+		read, found, err := specresults.ReadOf(r.t.Context(), r.database.Pool, specresults.RunKey{Repository: deliveryRepo, RunID: id, Attempt: 1})
+		if err == nil && (!found || read.Outcome != specresults.ReadRecorded || read.Results != 2) {
+			err = fmt.Errorf("the read of run %d is %+v, want two results recorded", id, read)
+		}
+		return took, err
+	})
+}
+
+// writeTimesOfSubject names the write that measures each form of subject that the intake takes. A form can end with a dot
+// where the rest of the subject changes nothing.
+var writeTimesOfSubject = map[string]string{
+	"pr.7": "words that name nothing new, usual pull request", "pr.7.checks": "the checks of a commit settle, largest pull request", "pr.7.review": "merge-window event: a review, largest pull request",
+	"merge_group": "event: merge_group", "workflow.": "event: workflow_run of a deploy, with delivery settings", "push.branch.main": "event: push to the default branch",
+	"readiness": "event: readiness by status", "stream.7.merge_conflict": "event: merge_conflict",
+	"repository": "event: repository privatized", "installation": "event: installation suspend", "installation_repositories": "event: installation_repositories removed",
+	"github_app_authorization": "event: github_app_authorization revoked",
+}
+
+// unmeasured names the events of GitHub that Dispatch takes and that no write of names measures. It asks the intake for the
+// subjects, the merge window for the actions of a pull request and the CI record for the kinds of its copies.
+func (r *writeTimesEvents) unmeasured(names []string) []string {
+	var gaps []string
+	require := func(event, name string) {
+		if !slices.Contains(names, name) {
+			gaps = append(gaps, event)
+		}
+	}
+	data, err := json.Marshal(contracts.Envelope{Payload: `{"repo":"` + writeTimesRepo + `"}`})
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	kinds := []string{}
+	for _, subject := range githubIntakeSubjects {
+		kinds = append(kinds, strings.Split(subject, ".")[4])
+	}
+	slices.Sort(kinds)
+	for _, kind := range slices.Compact(kinds) {
+		for _, rest := range []string{"", ".7", ".7.checks", ".7.review", ".7.merge_conflict", ".7.other", ".branch.main", ".7.8.9"} {
+			if _, _, taken := intakeKey(&natsgo.Msg{Subject: contracts.GithubSubject("acme", "gadgets", kind+rest), Data: data}, r.intake.windowRepos, nil); taken {
+				require("subject "+kind+rest, cmp.Or(writeTimesOfSubject[kind+rest], writeTimesOfSubject[kind+"."]))
+			}
+		}
+	}
+	for _, action := range slices.Sorted(maps.Keys(windowPullRequestKinds)) {
+		require("pull_request "+action, cmp.Or(map[string]string{"opened": "new pull request", "synchronize": "push that changes no key, usual pull request"}[action], "event: pull_request "+action))
+	}
+	for _, kind := range cievents.Default().Kinds() {
+		// An operator sends the one and Dispatch's own read the other.
+		if kind != contracts.GithubLaneControlKind && kind != contracts.GithubLaneStartCoverKind {
+			require("CI copy "+kind, cmp.Or(map[string]string{contracts.GithubCheckRun: "a check run of a commit"}[kind], "event: CI copy of "+kind))
+		}
+	}
+	require("job", "event: job of a deploy, with delivery settings")
+	return gaps
+}
+
+// pass records what the merge bot decided over 103 pull requests, production's median.
+func (r *writeTimesEvents) pass(ctx context.Context) (time.Duration, error) {
+	r.sent++
+	group := mergebot.Group{
+		Repo: writeTimesRepo, ID: uuid.New(), PassAt: time.Now().UTC(), Judgement: int64(r.counts.batches + 1_000_000 + r.sent), BaseSHA: writeTimesFirstHead(r.sent), Mode: "on", Size: 21,
+	}
+	for place := range 103 {
+		number := 1 + (r.sent*37+place*7919)%r.counts.pulls
+		if place%5 == 0 {
+			group.Members = append(group.Members, mergebot.Member{Number: number, Head: writeTimesFirstHead(number)})
+		} else {
+			group.LeftOut = append(group.LeftOut, mergebot.LeftOut{Number: number, Head: writeTimesFirstHead(number), Reason: mergebot.LeftOutCIOKNotPassed})
+		}
+	}
+	began := time.Now()
+	recorded, err := mergebotstore.New(r.pool).RecordGroup(ctx, group)
+	took := time.Since(began)
+	if err == nil && !recorded {
+		err = fmt.Errorf("the pass %d was not recorded", group.Judgement)
+	}
+	return took, err
+}
+
+func (r *writeTimesEvents) landed(ctx context.Context, number int) (time.Duration, error) {
+	r.sent++
+	head := fmt.Sprintf("%016x%024x", r.at.UnixNano(), r.sent)
+	began := time.Now()
+	err := mergebotstore.New(r.pool).RecordOutcomes(ctx, []mergebot.Outcome{{Repo: writeTimesRepo, Number: number, Head: head, Kind: "landed", At: time.Now(), GroupID: uuid.New(), GroupSHA: head, Run: int64(r.sent)}})
+	return r.written(time.Since(began), err, `select from merge_bot_outcomes where repo = 'acme/gadgets' and number = $1 and head = $2`, number, head)
+}
+
+// writeTimesFill is the statement of the server's key fill (store.repositoryItemKeyFills) for the row of one head.
+const writeTimesFill = `
+	with items as materialized (
+		select distinct regexp_replace(lower(t.repo), '\.git$', '') as repo, t.number from public.pull_request_heads t
+		where t.ctid >= $1::tid and t.ctid < $2::tid and (t.item_claim_issue_keys is null or t.item_claims_unread is null or t.item_own_claimed is null or t.item_words_unread is null)
+			and t.repo <> '' and t.number > 0
+	), filled as materialized (select public.fill_pull_request_item_claims(items.repo, items.number) from items)
+	select count(*) from filled`
+
+// own are the writes that main has no counterpart of. They come first, because a write can read or fill what they need.
+func (r *writeTimesEvents) own() []writeTimesWrite {
+	r.t.Helper()
+	reader, reads := any(NewReconcile(r.pool, r.fake.newTestClient(), events.NewBroker(), NewAttributor())).(interface {
+		readObservedItemClaims(ctx context.Context, key PullRequestKey, now time.Time, calls *callBudget) error
+	})
+	if !reads {
+		return nil
+	}
+	read := func(ctx context.Context, number int) (time.Duration, error) {
+		began := time.Now()
+		err := reader.readObservedItemClaims(ctx, PullRequestKey{Repo: writeTimesRepo, Number: number}, time.Now(), newCallBudget(attributionBackfillCalls))
+		return r.written(time.Since(began), err, `select from pull_request_heads where repo = 'acme/gadgets' and number = $1 and not item_words_unread`, number)
+	}
+	writes := []writeTimesWrite{
+		r.onPulls("first whole read of the largest pull request", writeTimesLargest, r.largest, func(ctx context.Context, number int) (time.Duration, error) {
+			r.pullRequest(number, "edited", "", false)
+			return read(ctx, number)
+		}),
+		r.onPulls("the reconcile reads words that name nothing new, usual pull request", writeTimesOrdinary, r.usual, func(ctx context.Context, number int) (time.Duration, error) {
+			if _, err := r.push(r.t.Context(), number); err != nil {
+				return 0, fmt.Errorf("the push before the read: %w", err)
+			}
+			return read(ctx, number)
+		}),
+	}
+	var unfilled bool
+	if err := r.database.Pool.QueryRow(r.t.Context(), `select exists (select from pull_request_heads where number between $1 and $2 and item_claim_issue_keys is null)`,
+		r.untouched.first, r.untouched.last).Scan(&unfilled); err != nil {
+		r.t.Fatal(err)
+	}
+	if unfilled {
+		writes = append([]writeTimesWrite{r.onPulls("one row of the key fill, largest pull request", writeTimesRecorded, r.untouched, r.fill)}, writes...)
+	}
+	return writes
+}
+
+func (r *writeTimesEvents) fill(ctx context.Context, number int) (time.Duration, error) {
+	var first, past string
+	if err := r.database.Pool.QueryRow(r.t.Context(), `select ctid::text, format('(%s,%s)', (ctid::text::point)[0], (ctid::text::point)[1] + 1) from pull_request_heads where repo = $1 and number = $2`,
+		writeTimesRepo, number).Scan(&first, &past); err != nil {
+		return 0, err
+	}
+	began := time.Now()
+	err := pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `set local lock_timeout = '500ms'; set local statement_timeout = '30s'; set local plan_cache_mode = force_custom_plan`); err != nil {
+			return err
+		}
+		var filled int
+		if err := tx.QueryRow(ctx, writeTimesFill, first, past).Scan(&filled); err != nil {
+			return err
+		}
+		if filled != 1 {
+			return fmt.Errorf("the statement filled %d pull requests at %s, want 1", filled, first)
+		}
+		return nil
+	})
+	return r.written(time.Since(began), err, `select from pull_request_heads where repo = 'acme/gadgets' and number = $1 and item_claim_issue_keys is not null`, number)
+}
+
+// TestWriteTimesSeed fills the empty database WRITE_TIMES_DATABASE with production's counts.
+func TestWriteTimesSeed(t *testing.T) {
+	if os.Getenv("WRITE_TIMES_DATABASE") == "" {
+		t.Skip("WRITE_TIMES_DATABASE names no database to fill")
+	}
+	database := writeTimesDatabase(t)
+	if err := database.Migrate(t.Context()); err != nil {
+		t.Fatalf("migrate the empty database: %v", err)
+	}
+	if filler, fills := any(database).(interface {
+		FillKeys(ctx context.Context, log *slog.Logger) error
+	}); fills {
+		// A batch gives up within half of deadlock_timeout, which the first plan of a slow machine can take.
+		var err error
+		for range 10 {
+			if err = filler.FillKeys(t.Context(), slog.New(slog.DiscardHandler)); err == nil {
+				break
+			}
+		}
+		if err != nil {
+			t.Fatalf("end the key fills of the empty database: %v", err)
+		}
+	}
+	newWriteTimesEvents(t, database, nil, time.Date(2026, 11, 28, 13, 0, 0, 0, time.UTC)).seed()
+}
+
+// TestWriteTimes times the writes that the driver orders.
+//
+//nolint:paralleltest // it measures times
+func TestWriteTimes(t *testing.T) {
+	if os.Getenv("WRITE_TIMES_DATABASE") == "" {
+		t.Skip("WRITE_TIMES_DATABASE names no database to measure")
+	}
+	trace := &writeTimesTrace{used: map[*pgx.Conn]bool{}}
+	r := newWriteTimesEvents(t, writeTimesDatabase(t), trace, time.Now())
+	r.load()
+	writes, others := append(r.own(), r.writes()...), r.others()
+	names := []string{}
+	for _, write := range slices.Concat(writes, others) {
+		names = append(names, write.name)
+	}
+	if gaps := r.unmeasured(names); len(gaps) > 0 {
+		t.Fatalf("Dispatch takes these events of GitHub, and nothing measures them: %s", strings.Join(gaps, ", "))
+	}
+	if os.Getenv("WRITE_TIMES_LIST") == "all" {
+		writes = others
+	}
+	writeTimesServe(t, r.database, trace, writes, func() { writeTimesDrop(t, r.pool) }, func() {})
+}

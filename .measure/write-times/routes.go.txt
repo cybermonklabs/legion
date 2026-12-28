@@ -1,0 +1,123 @@
+package api
+
+import (
+	"context"
+	"fmt"
+	"hash/crc32"
+	"maps"
+	"net/http/httptest"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+const writeTimesPool = 20
+
+// writeTimesProjects, where it is not empty, are the projects that the route tour uses in turn. A new project for each
+// request would leave the measured database with thousands of projects, where production has 26. The script puts the call
+// of writeTimesProject into routeTour.project.
+var writeTimesProjects struct {
+	keys []string
+	next int
+}
+
+func writeTimesProject() string {
+	if len(writeTimesProjects.keys) == 0 {
+		return ""
+	}
+	writeTimesProjects.next++
+	return writeTimesProjects.keys[writeTimesProjects.next%len(writeTimesProjects.keys)]
+}
+
+// routes are the writes of every mounted write route, by the requests with which the tour and the compatibility test drive
+// each. compatibilityDrives fails for a route without one.
+func (w *writeTimesAPI) routes(t *testing.T) []writeTimesWrite {
+	t.Helper()
+	var pool []string
+	for range writeTimesPool {
+		pool = append(pool, w.tour.project(t))
+	}
+	families := compatibilityDrives(t)
+	if wanted := os.Getenv("WRITE_TIMES_FAMILY"); wanted != "" {
+		name, part, split := strings.Cut(wanted, " ")
+		drives, known := families[name]
+		at, of := 1, 1
+		if split {
+			if _, err := fmt.Sscanf(part, "%d/%d", &at, &of); err != nil {
+				at = 0
+			}
+		}
+		if !known || at < 1 || at > of {
+			t.Fatalf("WRITE_TIMES_FAMILY is %q, want one of %v, or a part of it such as \"issues 2/3\"", wanted, slices.Sorted(maps.Keys(families)))
+		}
+		// The name decides, because the trees do not have the same drives and each write has to be in one part on both.
+		var share []compatibilityDrive
+		for _, drive := range drives {
+			if crc32.ChecksumIEEE([]byte(drive.name))%uint32(of) == uint32(at-1) { //nolint:gosec // both are small and positive
+				share = append(share, drive)
+			}
+		}
+		families = map[string][]compatibilityDrive{name: share}
+	}
+	var writes []writeTimesWrite
+	for _, family := range slices.Sorted(maps.Keys(families)) {
+		for _, drive := range families[family] {
+			writes = append(writes, w.route(drive, pool))
+		}
+	}
+	return writes
+}
+
+// route is one drive. Its requests share the pool of projects, unless a second one there gets another answer than the
+// first: then each has a project of its own.
+func (w *writeTimesAPI) route(drive compatibilityDrive, pool []string) writeTimesWrite {
+	var tried bool
+	projects := pool
+	send := func(ctx context.Context, t *testing.T, sent tourRequest) (time.Duration, error) {
+		if sent.As.Cookie != nil {
+			defer compatibilityCommandSignIn(w.tour)()
+		}
+		request := w.tour.request(t, drive.route, sent, "").WithContext(ctx)
+		response := httptest.NewRecorder()
+		began := time.Now()
+		w.tour.handler.ServeHTTP(response, request)
+		took := time.Since(began)
+		if response.Code != drive.status {
+			return took, fmt.Errorf("%s answers %d %.400s, want %d", request.URL.Path, response.Code, response.Body, drive.status)
+		}
+		return took, nil
+	}
+	setup := func(t *testing.T) tourRequest {
+		writeTimesProjects.keys = projects
+		defer func() { writeTimesProjects.keys = nil }()
+		return drive.setup(t, w.tour)
+	}
+	works := func(t *testing.T) bool {
+		return t.Run("two requests of "+drive.name, func(t *testing.T) {
+			for range 2 {
+				if _, err := send(t.Context(), t, setup(t)); err != nil {
+					t.Error(err)
+				}
+				awaitQuietDatabase(t, w.tour.database, false)
+			}
+		})
+	}
+	return writeTimesOf(drive.name, writeTimesOrdinary, func(t *testing.T, runs int) []tourRequest {
+		if !tried {
+			tried = true
+			if !works(t) {
+				projects = nil
+				if !works(t) {
+					return nil
+				}
+			}
+		}
+		requests := make([]tourRequest, runs)
+		for at := range requests {
+			requests[at] = setup(t)
+		}
+		return requests
+	}, send)
+}

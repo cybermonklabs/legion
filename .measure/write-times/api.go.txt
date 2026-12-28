@@ -1,0 +1,327 @@
+package api
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"reflect"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+const (
+	writeTimesIssues    = 400
+	writeTimesParagraph = 1_000
+	writeTimesDocument  = 809_000
+)
+
+// writeTimesAPI sends whole requests through the mounted routes of a server on the seeded database. The issues that it
+// writes are new ones of the largest project, each with one pull request, as most issues of production have.
+type writeTimesAPI struct {
+	tour   *routeTour
+	issues []tourIssue
+	next   map[string]int
+	sent   int
+	began  []string
+}
+
+func newWriteTimesAPI(t *testing.T, trace *writeTimesTrace) *writeTimesAPI {
+	t.Helper()
+	w := &writeTimesAPI{
+		tour: newRouteTourOn(t, testServerOptions{store: writeTimesDatabase(t), tracer: trace, settle: time.Hour}), next: map[string]int{},
+		issues: make([]tourIssue, writeTimesIssues),
+	}
+	w.each(t, writeTimesIssues, func(at int) error {
+		created := w.send(t, http.MethodPost, "/api/v1/issues", map[string]any{"project": "VIS", "title": fmt.Sprintf("Measured work %d of %s", at, uuid.NewString()[:8]), "spec": "# Spec\n\nA passage.\n", "force": true})
+		if created.Code != http.StatusCreated {
+			return fmt.Errorf("create an issue: %d %.500s", created.Code, created.Body)
+		}
+		w.issues[at] = decodeBody[tourIssue](t, created)
+		return nil
+	})
+	awaitQuietDatabase(t, w.tour.database, false)
+	var first int
+	if err := w.tour.database.Pool.QueryRow(t.Context(), `select 1000000 + greatest(0, max(number) - 1000000) from pull_request_heads`).Scan(&first); err != nil {
+		t.Fatalf("number the measured pull requests: %v", err)
+	}
+	keys := make([]string, len(w.issues))
+	for at, issue := range w.issues {
+		keys[at] = issue.Key
+	}
+	seedExec(t, w.tour.database, "one pull request of each measured issue", `
+		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source, title, url, event_at, checked_at, attribution_complete)
+		select 'acme/gadgets', $1 + place, md5(key) || '00000000', 'legion/' || lower(key), 'main', 'open', key, 'title_body', key || ': the work', 'https://github.com/acme/gadgets/pull/' || $1 + place, now(), now(), true
+		from unnest($2::text[]) with ordinality k(key, place)`, first, keys)
+	if settler, settles := any(w.tour.database).(interface {
+		SettleItemClaimMarks(ctx context.Context, writer string) error
+	}); settles {
+		if err := settler.SettleItemClaimMarks(t.Context(), ""); err != nil {
+			t.Fatalf("settle the claims of the measured pull requests: %v", err)
+		}
+	}
+	return w
+}
+
+// each runs work for every number below count, eight at a time. It prepares, and measures nothing.
+func (*writeTimesAPI) each(t *testing.T, count int, work func(at int) error) {
+	t.Helper()
+	var group sync.WaitGroup
+	numbers, faults := make(chan int), make(chan error, 8)
+	for range 8 {
+		group.Go(func() {
+			for at := range numbers {
+				if err := work(at); err != nil {
+					select {
+					case faults <- err:
+					default:
+					}
+				}
+			}
+		})
+	}
+	for at := range count {
+		numbers <- at
+	}
+	close(numbers)
+	group.Wait()
+	select {
+	case err := <-faults:
+		t.Fatalf("prepare: %v", err)
+	default:
+	}
+}
+
+func (w *writeTimesAPI) send(t *testing.T, method, target string, body any) *httptest.ResponseRecorder {
+	t.Helper()
+	response := httptest.NewRecorder()
+	w.tour.handler.ServeHTTP(response, newDispatchRequest(t, method, target, body, "alice"))
+	return response
+}
+
+// drop closes the idle connections of the server's pools: the tests' own and, where the tree has one, that of the requests.
+func (w *writeTimesAPI) drop(t *testing.T) {
+	t.Helper()
+	pools := []*store.Pool{w.tour.served.deps.Store.Pool}
+	if system := reflect.ValueOf(w.tour.served.deps).FieldByName("System"); system.IsValid() && !system.IsNil() {
+		pools = append(pools, system.Interface().(*store.Store).Pool)
+	}
+	writeTimesDrop(t, pools...)
+}
+
+type writeTimesRequest struct {
+	request *http.Request
+	status  int
+	// row is a condition that holds once the request is stored, on the arguments.
+	row       string
+	arguments []any
+}
+
+// requests is a write whose every run sends a request of its own, which make builds outside the measured time.
+func (w *writeTimesAPI) requests(name, kind string, build func(t *testing.T, issue tourIssue) writeTimesRequest) writeTimesWrite {
+	return writeTimesOf(name, kind, func(_ *testing.T, runs int) []tourIssue {
+		issues := make([]tourIssue, runs)
+		for at := range issues {
+			issues[at] = w.issues[w.next[name]%len(w.issues)]
+			w.next[name]++
+		}
+		return issues
+	}, func(ctx context.Context, t *testing.T, issue tourIssue) (time.Duration, error) {
+		w.sent++
+		sending := build(t, issue)
+		response := httptest.NewRecorder()
+		request := sending.request.WithContext(ctx)
+		began := time.Now()
+		w.tour.handler.ServeHTTP(response, request)
+		took := time.Since(began)
+		if response.Code != sending.status {
+			return took, fmt.Errorf("%s %s answers %d %.500s, want %d", request.Method, request.URL.Path, response.Code, response.Body, sending.status)
+		}
+		if sending.row != "" {
+			var holds bool
+			if err := w.tour.database.Pool.QueryRow(t.Context(), `select exists (`+sending.row+`)`, sending.arguments...).Scan(&holds); err != nil {
+				return took, err
+			}
+			if !holds {
+				return took, fmt.Errorf("%s %s left no row for: %s %v", request.Method, request.URL.Path, sending.row, sending.arguments)
+			}
+		}
+		return took, nil
+	})
+}
+
+func (w *writeTimesAPI) writes(t *testing.T) []writeTimesWrite {
+	t.Helper()
+	as := func(t *testing.T, method, target string, body any) *http.Request {
+		return newDispatchRequest(t, method, target, body, "alice")
+	}
+	other := func(issue tourIssue) tourIssue { return w.issues[(w.sent*7+3)%len(w.issues)] }
+	links := func(issue tourIssue) string {
+		linked := other(issue)
+		return fmt.Sprintf("See dispatch://%[1]s and dispatch://%[1]s/spec for reason %[2]d.", linked.Key, w.sent)
+	}
+	step := func(t *testing.T, issue tourIssue, run string, body map[string]any) *http.Request {
+		route := w.tour.stepRoute(t, tourStep{Method: http.MethodPut, Pattern: "/issues/{key}/steps/{id}"})
+		return w.tour.request(t, route, stepWriteOf(issue, run, body), "")
+	}
+	started, pinned := map[string][]string{}, map[string]bool{}
+	const deployed = `select from deploys where repo = 'acme/gadgets' and program = 'measured' and generation = $1`
+	generation := time.Now().Unix()
+	writes := []writeTimesWrite{
+		w.requests("save of an issue that has a pull request", writeTimesOrdinary, func(t *testing.T, issue tourIssue) writeTimesRequest {
+			title := fmt.Sprintf("Measured work, save %d", w.sent)
+			return writeTimesRequest{as(t, http.MethodPatch, "/api/v2/issues/"+issue.Key, map[string]any{"title": title}), http.StatusOK,
+				`select from issues where key = $1 and title = $2`, []any{issue.Key, title}}
+		}),
+		w.requests("save of an issue that links a pull request", writeTimesOrdinary, func(t *testing.T, issue tourIssue) writeTimesRequest {
+			url := fmt.Sprintf("https://github.com/acme/gadgets/pull/%d", 1+(w.sent*131)%600)
+			return writeTimesRequest{as(t, http.MethodPatch, "/api/v2/issues/"+issue.Key, map[string]any{"external_links": []map[string]string{{"url": url, "kind": "pull_request"}}}), http.StatusOK,
+				`select from issue_external_links where issue_key = $1 and url = $2`, []any{issue.Key, url}}
+		}),
+		w.requests("a deploy", writeTimesOrdinary, func(t *testing.T, _ tourIssue) writeTimesRequest {
+			generation++
+			return writeTimesRequest{as(t, http.MethodPost, "/api/v2/deploys", map[string]any{"repo": "acme/gadgets", "program": "measured", "commit": tourDeployCommit, "generation": generation}), http.StatusCreated,
+				deployed, []any{generation}}
+		}),
+		w.requests("a new priority", writeTimesOrdinary, func(t *testing.T, _ tourIssue) writeTimesRequest {
+			title := "A measured priority " + uuid.NewString()
+			return writeTimesRequest{as(t, http.MethodPost, "/api/v2/priorities", map[string]any{"title": title}), http.StatusCreated,
+				`select from priorities where title = $1`, []any{title}}
+		}),
+		w.requests("a mark of a person on an issue", writeTimesOrdinary, func(t *testing.T, issue tourIssue) writeTimesRequest {
+			// The same mark twice writes nothing.
+			pinned[issue.Key] = !pinned[issue.Key]
+			return writeTimesRequest{request: as(t, http.MethodPatch, "/api/v2/me/marks/issue/"+issue.Key, map[string]any{"pinned": pinned[issue.Key]}), status: http.StatusOK}
+		}),
+		w.requests("a mark of a person on an agent", writeTimesOrdinary, func(t *testing.T, issue tourIssue) writeTimesRequest {
+			return writeTimesRequest{request: as(t, http.MethodPatch, "/api/v2/me/marks/agent/measured-session-"+strings.ToLower(issue.Key), map[string]any{"read_through": time.Now().UTC().Format(time.RFC3339Nano)}), status: http.StatusOK}
+		}),
+		w.requests("a workflow step begins", writeTimesOrdinary, func(t *testing.T, issue tourIssue) writeTimesRequest {
+			run := uuid.NewString()
+			started[issue.Key] = append(started[issue.Key], run)
+			return writeTimesRequest{step(t, issue, run, tourStepStart()), http.StatusOK, `select from workflow_nodes where kind = 'step' and id = $1`, []any{run}}
+		}),
+		w.requests("a workflow step ends", writeTimesOrdinary, func(t *testing.T, issue tourIssue) writeTimesRequest {
+			var run string
+			if begun := started[issue.Key]; len(begun) != 0 {
+				run, started[issue.Key] = begun[0], begun[1:]
+			} else {
+				run = uuid.NewString()
+				answer := httptest.NewRecorder()
+				w.tour.handler.ServeHTTP(answer, step(t, issue, run, tourStepStart()))
+				if answer.Code != http.StatusOK {
+					t.Fatalf("begin the step that a run ends: %d %.500s", answer.Code, answer.Body)
+				}
+			}
+			return writeTimesRequest{step(t, issue, run, tourStepEnd()), http.StatusOK, `select from workflow_nodes where kind = 'step' and id = $1`, []any{run}}
+		}),
+		w.requests("a comment with links", writeTimesOrdinary, func(t *testing.T, issue tourIssue) writeTimesRequest {
+			body := links(issue)
+			return writeTimesRequest{as(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{"body": body}), http.StatusCreated,
+				`select from comments c join refs r on r.from_kind = 'comment' and r.from_id = c.id::text where c.issue_key = $1 and c.body = $2`, []any{issue.Key, body}}
+		}),
+		w.requests("a question with links", writeTimesOrdinary, func(t *testing.T, issue tourIssue) writeTimesRequest {
+			question := links(issue) + " Which way?"
+			return writeTimesRequest{as(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{"question": question}), http.StatusCreated,
+				`select from asks a join refs r on r.from_kind = 'ask' and r.from_id = a.id::text where a.issue_key = $1 and a.question = $2`, []any{issue.Key, question}}
+		}),
+		w.requests("a message with links", writeTimesOrdinary, func(t *testing.T, issue tourIssue) writeTimesRequest {
+			body := links(issue)
+			return writeTimesRequest{as(t, http.MethodPost, "/api/v1/agents/measured-session-"+strings.ToLower(issue.Key)+"/messages", map[string]any{"body": body, "delivery": "btw"}), http.StatusCreated,
+				`select from messages m join refs r on r.from_kind = 'message' and r.from_id = m.id::text where m.body = $1`, []any{body}}
+		}),
+		w.requests("first version of a document of 1,000 blocks", writeTimesLargest, func(t *testing.T, issue tourIssue) writeTimesRequest {
+			name := fmt.Sprintf("measured-%s.md", uuid.NewString()[:8])
+			return writeTimesRequest{as(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{"name": name, "content": writeTimesText(issue.Key, 0)}), http.StatusCreated,
+				`select from document_block_texts b join artifacts a on a.id = b.artifact_id where a.name = $1 group by a.id having count(*) = 1000`, []any{name}}
+		}),
+	}
+	return append(writes, w.edit())
+}
+
+// writeTimesText is a document of 1,000 paragraphs that each cite issue, filled up to size bytes where size is not 0.
+func writeTimesText(issue string, size int) string {
+	filler := strings.Repeat("a save writes each block that its author changed and ", 20)
+	var text strings.Builder
+	for paragraph := range writeTimesParagraph {
+		line := fmt.Sprintf("Paragraph %d cites dispatch://%s and creates a graph block.", paragraph, issue)
+		if room := size/writeTimesParagraph - len(line) - len(" \n\n"); room > 0 {
+			line += " " + filler[:room]
+		}
+		text.WriteString(line + "\n\n")
+	}
+	return text.String()
+}
+
+// edit changes one paragraph of a document of 1,000 blocks and 809 KB, each run another one. Another edit runs just
+// before, so a measured request finds the document loaded, as it is while somebody works on it.
+func (w *writeTimesAPI) edit() writeTimesWrite {
+	type run struct {
+		document  string
+		paragraph int
+	}
+	change := func(t *testing.T, document string, paragraph int, word string) *http.Request {
+		return newDispatchRequest(t, http.MethodPost, "/api/v1/artifacts/"+document+"/edits", map[string]any{
+			"ops": []map[string]any{{"op": "replace", "find": fmt.Sprintf("Paragraph %d cites", paragraph), "with": fmt.Sprintf("Paragraph %d %s cites", paragraph, word)}},
+		}, "alice")
+	}
+	var documents []string
+	return writeTimesOf("edit of a document of 1,000 blocks", writeTimesLargest, func(t *testing.T, runs int) []run {
+		for at := len(documents); at < 4; at++ {
+			document := createIssueDocument(t, w.tour.handler, w.issues[at].Key, "edited-"+uuid.NewString()[:8]+".md", writeTimesText(w.issues[at].Key, writeTimesDocument))
+			documents = append(documents, document.ID)
+		}
+		edits := make([]run, runs)
+		for at := range edits {
+			w.next["edit"]++
+			edits[at] = run{documents[w.next["edit"]%len(documents)], 1 + w.next["edit"]}
+		}
+		return edits
+	}, func(ctx context.Context, t *testing.T, edit run) (time.Duration, error) {
+		w.sent++
+		apply := func(request *http.Request) (time.Duration, error) {
+			response := httptest.NewRecorder()
+			began := time.Now()
+			w.tour.handler.ServeHTTP(response, request)
+			took := time.Since(began)
+			if response.Code != http.StatusOK {
+				return took, fmt.Errorf("the edit answers %d %.500s", response.Code, response.Body)
+			}
+			if edited := decodeBody[editArtifactResponse](t, response); edited.Applied != 1 || !edited.Changed || edited.Version == nil {
+				return took, fmt.Errorf("the edit applied %d changes, changed the document: %t, wrote a version: %t; want 1, true and true", edited.Applied, edited.Changed, edited.Version != nil)
+			}
+			return took, nil
+		}
+		loading := newDispatchRequest(t, http.MethodPost, "/api/v1/artifacts/"+edit.document+"/edits", map[string]any{
+			"ops": []map[string]any{{"op": "insert", "after": "end", "markdown": fmt.Sprintf("Paragraph of edit %d.", w.sent)}},
+		}, "alice")
+		if _, err := apply(loading); err != nil {
+			return 0, fmt.Errorf("load the document: %w", err)
+		}
+		return apply(change(t, edit.document, edit.paragraph, "now").WithContext(ctx))
+	})
+}
+
+// TestWriteTimes times the writes through the API that the driver orders.
+//
+//nolint:paralleltest // it measures times
+func TestWriteTimes(t *testing.T) {
+	if os.Getenv("WRITE_TIMES_DATABASE") == "" {
+		t.Skip("WRITE_TIMES_DATABASE names no database to measure")
+	}
+	trace := &writeTimesTrace{used: map[*pgx.Conn]bool{}}
+	w := newWriteTimesAPI(t, trace)
+	writes := w.writes(t)
+	if os.Getenv("WRITE_TIMES_LIST") == "all" {
+		writes = w.routes(t)
+	}
+	writeTimesServe(t, w.tour.database, trace, writes, func() { w.drop(t) }, func() { awaitQuietDatabase(t, w.tour.database, false) })
+}

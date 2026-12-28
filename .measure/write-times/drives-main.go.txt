@@ -1,0 +1,691 @@
+// The drives of rls_write_compatibility_test.go and rls_write_legacy_test.go of this tree, for main, which lacks both files.
+package api
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
+)
+
+func compatibilityFamily(pattern string) string {
+	rest := strings.TrimPrefix(strings.TrimPrefix(pattern, "/api/v1"), "/api/v2")
+	family, _, _ := strings.Cut(strings.TrimPrefix(rest, "/"), "/")
+	switch family {
+	case "issues", "artifacts", "asks", "comments", "messages", "projects", "agents", "me":
+		return family
+	}
+	return "other"
+}
+
+type compatibilityDrive struct {
+	route  apiRoute
+	name   string
+	setup  func(*testing.T, *routeTour) tourRequest
+	status int
+}
+
+func compatibilityBody(t *testing.T, body any) map[string]any {
+	t.Helper()
+	members := map[string]any{}
+	if body == nil {
+		return members
+	}
+	encoded, err := json.Marshal(body)
+	if err != nil {
+		t.Fatalf("encode the drive's body: %v", err)
+	}
+	if err := json.Unmarshal(encoded, &members); err != nil {
+		t.Fatalf("the drive's body is no JSON object: %v", err)
+	}
+	if members == nil {
+		members = map[string]any{}
+	}
+	return members
+}
+
+func compatibilityLegacyMatch(route apiRoute, step tourStep) bool {
+	if route.Successor.Method != step.Method || route.Successor.Pattern != step.Pattern {
+		return false
+	}
+	path := strings.TrimPrefix(route.Pattern, "/api/v1")
+	switch path {
+	case "/asks/{id}/answer":
+		return step.Name == "answered"
+	case "/asks/{id}/decline":
+		return step.Name == "declined"
+	case "/asks/{id}/resolve":
+		return step.Name == "resolved" || step.Name == "retracted"
+	case "/asks/{id}/asked-of":
+		return step.Name == "a hand-on"
+	case "/comments/{id}/accept":
+		return step.Name == "accepted"
+	case "/comments/{id}/reject":
+		return step.Name == "rejected"
+	case "/comments/{id}/resolve":
+		return step.Name == "resolved"
+	case "/comments/{id}/reopen":
+		return step.Name == "open"
+	case "/credential-requests/{id}/approve":
+		return step.Name == ""
+	case "/credential-requests/{id}/deny":
+		return step.Name == "denied"
+	case "/credential-requests/{id}/dismiss":
+		return step.Name == "dismissed"
+	case "/me/agents/{session_id}/state":
+		return step.Name == "agent"
+	case "/me/asks/{id}/snooze":
+		return step.Name == "ask"
+	case "/me/documents/{id}/read":
+		return step.Name == "document"
+	case "/me/issues/{key}/state":
+		return step.Name == "issue"
+	case "/me/threads/{id}/read":
+		return step.Name == "thread"
+	case "/me/inbox/read":
+		return step.Name == "the narrowing read"
+	case "/me/inbox/dismiss":
+		return step.Name == "the narrowing dismissed"
+	case "/projects/{key}/default-assignee":
+		return step.Name == ""
+	case "/projects/{key}/default-repository":
+		return step.Name == "its default repository"
+	case "/projects/{key}/gated-steps":
+		return step.Name == ""
+	case "/projects/{key}/proven-sessions":
+		if route.Method == http.MethodDelete {
+			return step.Name == "its proven-sessions setting off, by a person"
+		}
+		return step.Name == "its proven-sessions setting on, by a person"
+	case "/issues/{key}/design-gates":
+		return step.Name == "its design gates alone"
+	case "/projects/{key}/architecture-source/sync", "/projects/{key}/architecture-sources/sync", "/projects/{key}/architecture-sources/{owner}/{repo}/sync":
+		return step.Name == ""
+	case "/issues/{key}/status-change":
+		return false
+	}
+	return true
+}
+
+func compatibilityLegacyRequest(t *testing.T, route apiRoute, sent tourRequest) tourRequest {
+	t.Helper()
+	sent.Path = maps.Clone(sent.Path)
+	for target, value := range route.Successor.Path {
+		if strings.HasPrefix(value, "{") {
+			sent.Path[strings.Trim(value, "{}")] = sent.Path[target]
+		}
+	}
+	body := compatibilityBody(t, sent.Body)
+	path := strings.TrimPrefix(route.Pattern, "/api/v1")
+	switch path {
+	case "/asks/{id}/answer", "/credential-requests/{id}/approve", "/credential-requests/{id}/deny", "/credential-requests/{id}/dismiss", "/messages/{id}/deliveries/{attempt}/accept":
+		delete(body, "state")
+	case "/credential-grants/{id}/revoke", "/machine-logins/{id}/revoke", "/signins/{id}/revoke":
+		sent.Body = nil
+		return sent
+	case "/results/{id}/retract":
+		delete(body, "state")
+	case "/asks/{id}/decline":
+		body["note"] = body["reason"]
+		delete(body, "reason")
+		delete(body, "state")
+	case "/asks/{id}/resolve":
+		body["kind"] = body["state"]
+		delete(body, "state")
+	case "/comments/{id}/accept", "/comments/{id}/reject", "/comments/{id}/resolve", "/comments/{id}/reopen":
+		delete(body, "state")
+	case "/issues/{key}/handoffs/{phase}":
+		sent.Path["phase"], _ = body["phase"].(string)
+		delete(body, "phase")
+	case "/projects/{key}/default-assignee":
+		body = map[string]any{"assignee": body["default_assignee"]}
+	case "/projects/{key}/default-repository":
+		body = map[string]any{"repo": body["default_repository"]}
+	case "/projects/{key}/gated-steps":
+		body = map[string]any{"steps": body["gated_steps"]}
+	case "/projects/{key}/proven-sessions":
+		if route.Method == http.MethodDelete {
+			sent.Body = nil
+			return sent
+		}
+		body = map[string]any{}
+	case "/issues/{key}/design-gates":
+		body = map[string]any{"gates": body["design_gates"]}
+	case "/issues/{key}/status-change":
+		delete(body, "write_id")
+	case "/me/documents/{id}/read":
+		body["version"] = body["read_version"]
+		delete(body, "read_version")
+	case "/me/inbox/read", "/me/inbox/dismiss":
+		set, _ := body["set"].(map[string]any)
+		body = map[string]any{}
+		for name, value := range set {
+			if name == "dismissed_through" {
+				name = "dismiss_through"
+			}
+			body[name] = value
+		}
+	case "/projects/{key}/architecture-source/sync", "/projects/{key}/architecture-sources/sync", "/projects/{key}/architecture-sources/{owner}/{repo}/sync":
+		if repos, ok := body["repos"].([]any); ok && len(repos) > 0 {
+			sent.Path["owner"], sent.Path["repo"], _ = strings.Cut(repos[0].(string), "/")
+		} else if repos, ok := body["repos"].([]string); ok && len(repos) > 0 {
+			sent.Path["owner"], sent.Path["repo"], _ = strings.Cut(repos[0], "/")
+		}
+		body = map[string]any{}
+	}
+	sent.Body = body
+	return sent
+}
+
+func compatibilityStepSetup(t *testing.T, step tourStep) func(*testing.T, *routeTour) tourRequest {
+	t.Helper()
+	if step.SetupIsolated != nil {
+		switch step.Method + " " + step.Pattern {
+		case "PUT /going-runs/{id}/plan-review":
+			return compatibilityCommandRun(false)
+		case "PUT /going-runs/{id}/reversal":
+			return compatibilityCommandRun(true)
+		default:
+			t.Fatalf("%s has no compatibility setup for its isolated tour", step.name())
+		}
+	}
+	if step.Setup == nil {
+		t.Fatalf("%s has no compatibility setup", step.name())
+	}
+	return step.Setup
+}
+
+func compatibilityDrives(t *testing.T) map[string][]compatibilityDrive {
+	t.Helper()
+	steps := tourSteps()
+	families := map[string][]compatibilityDrive{}
+	for _, route := range (&server{}).routes() {
+		if route.Method == http.MethodGet {
+			continue
+		}
+		name := route.Method + " " + route.Pattern
+		family := compatibilityFamily(route.Pattern)
+		var drives []compatibilityDrive
+		if setup := compatibilityExtraSetup(route); setup != nil {
+			families[family] = append(families[family], compatibilityDrive{route: route, name: name, setup: setup, status: route.Shape.Status})
+			continue
+		}
+		for _, step := range steps {
+			if step.Method == http.MethodGet {
+				continue
+			}
+			if route.Version == apiV1 && route.Pattern == "/api/v1/asks/{id}" && step.Name == "a hand-on" {
+				continue
+			}
+			direct := step.Method == route.Method && versionPrefix(route.Version)+step.Pattern == route.Pattern
+			legacy := route.Version == apiV1 && !direct && compatibilityLegacyMatch(route, step)
+			if !direct && !legacy {
+				continue
+			}
+			setup := compatibilityStepSetup(t, step)
+			drive := compatibilityDrive{route: route, name: name, setup: setup, status: step.Status}
+			if step.Name != "" {
+				drive.name += ": " + step.Name
+			}
+			if route.Version == apiV1 && step.Status >= 200 && step.Status < 300 &&
+				!slices.ContainsFunc(route.Shape.Also, func(answer routeAnswer) bool { return answer.Status == step.Status }) {
+				drive.status = route.Shape.Status
+			}
+			if legacy {
+				drive.setup = func(t *testing.T, tour *routeTour) tourRequest {
+					return compatibilityLegacyRequest(t, route, setup(t, tour))
+				}
+			}
+			switch strings.TrimPrefix(strings.TrimPrefix(route.Pattern, "/api/v1"), "/api/v2") {
+			case "/projects/{key}/architecture-source/sync", "/projects/{key}/architecture-sources/sync", "/projects/{key}/architecture-sources/{owner}/{repo}/sync", "/projects/{key}/architecture-syncs":
+				setup := drive.setup
+				drive.setup = func(t *testing.T, tour *routeTour) tourRequest {
+					sent := setup(t, tour)
+					base := "/repos/" + sent.Path["owner"] + "/" + sent.Path["repo"]
+					tour.github.answer(http.MethodGet, base, compatibilityLegacyGitHubJSON(http.StatusOK, map[string]any{"default_branch": "main"}))
+					tour.github.answer(http.MethodGet, base+"/commits/main", func(w http.ResponseWriter, _ *http.Request) {
+						w.Header().Set("Content-Type", "application/vnd.github.sha")
+						if _, err := fmt.Fprint(w, shaOne); err != nil {
+							t.Errorf("encode the architecture source's head: %v", err)
+						}
+					})
+					tour.github.answer(http.MethodGet, base+"/git/trees/"+shaOne+":.dispatch",
+						compatibilityLegacyGitHubJSON(http.StatusOK, map[string]any{"sha": shaArch, "truncated": false, "tree": []any{}}))
+					return sent
+				}
+			}
+			drives = append(drives, drive)
+		}
+		if len(drives) == 0 {
+			t.Errorf("%s has no successful write drive", name)
+		}
+		families[family] = append(families[family], drives...)
+	}
+	return families
+}
+
+func compatibilityExtraSetup(route apiRoute) func(*testing.T, *routeTour) tourRequest {
+
+	if setup := compatibilityLegacyExtraSetup(route); setup != nil {
+		return setup
+	}
+	if route.Version != apiV1 {
+		return nil
+	}
+	path := strings.TrimPrefix(route.Pattern, "/api/v1")
+	switch path {
+	case "/issues/{key}/status-change":
+		return func(t *testing.T, tour *routeTour) tourRequest {
+			return tourRequest{Path: map[string]string{"key": tour.issue(t).Key}, Body: map[string]any{"status": "todo"}, As: tourPerson("alice")}
+		}
+	case "/issues/{key}/artifacts/{slug}/edits", "/projects/{key}/artifacts/{slug}/edits", "/issues/{key}/artifacts/{slug}/versions", "/projects/{key}/artifacts/{slug}/versions":
+		return func(t *testing.T, tour *routeTour) tourRequest {
+			key := tour.project(t)
+			owner := "/api/v1/projects/" + key
+			if strings.HasPrefix(path, "/issues/") {
+				key = tour.issue(t).Key
+				owner = "/api/v1/issues/" + key
+			}
+			document := uploadDocument(t, tour.handler, owner, "compatibility.md", "# Compatibility\n\nThe saved text.\n").Artifact
+			awaitSettled(t, tour.database, document.ID)
+			body := map[string]any{"summary": "The saved version."}
+			if strings.HasSuffix(path, "/edits") {
+				body = map[string]any{"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": "Another paragraph."}}}
+			}
+			return tourRequest{Path: map[string]string{"key": key, "slug": document.Slug}, Body: body, As: tourPerson("alice")}
+		}
+	case "/artifacts/{id}/versions/{number}/reviews":
+		return func(t *testing.T, tour *routeTour) tourRequest {
+			issue := tour.issue(t)
+			return tourRequest{Path: map[string]string{"id": issue.Document, "number": fmt.Sprint(tour.latestVersion(t, issue.Document))}, Body: map[string]any{"state": "approved"}, As: tourPerson("alice")}
+		}
+	case "/artifacts/{id}/blocks/{block_id}/keep":
+		return func(t *testing.T, tour *routeTour) tourRequest {
+			issue := tour.issue(t)
+			block, sum := tour.decision(t, issue)
+			var document string
+			if err := tour.database.Pool.QueryRow(t.Context(), `select id::text from artifacts where issue_key = $1 and slug = 'choices-md'`, issue.Key).Scan(&document); err != nil {
+				t.Fatalf("read the decision document: %v", err)
+			}
+			return tourRequest{Path: map[string]string{"id": document, "block_id": block}, Body: map[string]any{"text_sha256": sum}, As: tourPerson("alice")}
+		}
+	case "/asks/{id}/agreement":
+		return func(t *testing.T, tour *routeTour) tourRequest {
+			id := tour.ask(t, tour.issue(t))
+			answer := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/asks/"+id+"/answer", map[string]any{"text": "The agreed answer.", "expected_edited_at": nil}, "alice")
+			if answer.Code != http.StatusOK {
+				t.Fatalf("seed the answer: %d %s", answer.Code, answer.Body)
+			}
+			events := answerEventIDsOf(t, tour.database, id)
+			if len(events) == 0 {
+				t.Fatal("the answered ask holds no answer event")
+			}
+			return tourRequest{Path: map[string]string{"id": id}, Body: map[string]any{"answer_event_id": events[len(events)-1], "agreed": true}, As: tourPerson("alice")}
+		}
+	case "/comments/{id}/followers/{session_id}":
+		return func(t *testing.T, tour *routeTour) tourRequest {
+			seedStoredSessions(t, tour.database, tourSession)
+			return tourRequest{Path: map[string]string{"id": tour.comment(t, tour.issue(t)), "session_id": tourSession}, As: tourPerson("alice")}
+		}
+	case "/me/asks/{id}/snooze":
+		if route.Method != http.MethodDelete {
+			return nil
+		}
+		return func(t *testing.T, tour *routeTour) tourRequest {
+			return tourRequest{Path: map[string]string{"id": tour.ask(t, tour.issue(t))}, As: tourPerson("alice")}
+		}
+	case "/me/inbox/read-by-type", "/me/inbox/dismiss-by-type":
+		return func(t *testing.T, tour *routeTour) tourRequest {
+			tour.comment(t, tour.issue(t))
+			body := map[string]any{"type": []string{"comment"}, "read_through": time.Now().UTC().Format(time.RFC3339Nano)}
+			if strings.Contains(path, "dismiss") {
+				body["dismiss_through"] = body["read_through"]
+				delete(body, "read_through")
+			}
+			return tourRequest{Body: body, As: tourPerson("alice")}
+		}
+	case "/issues/{key}/constraints":
+		return func(t *testing.T, tour *routeTour) tourRequest {
+			return tourRequest{Path: map[string]string{"key": tour.issue(t).Key}, Body: map[string]any{"standard": "RFC 9110", "reference": "HTTP semantics"}, As: tourPerson("alice")}
+		}
+	case "/projects/{key}/spec-sources/{owner}/{repo}":
+		return func(t *testing.T, tour *routeTour) tourRequest {
+			key, repo := tour.project(t), tour.architectureRepo(t)
+			owner, name, _ := strings.Cut(repo, "/")
+			body := map[string]any{"branch": "main"}
+			if route.Method == http.MethodDelete {
+				saved := dispatchRequest(t, tour.handler, http.MethodPut, "/api/v1/projects/"+key+"/spec-sources/"+repo, body, "alice")
+				if saved.Code != http.StatusOK {
+					t.Fatalf("seed the spec source: %d %s", saved.Code, saved.Body)
+				}
+				body = nil
+			}
+			return tourRequest{Path: map[string]string{"key": key, "owner": owner, "repo": name}, Body: body, As: tourPerson("alice")}
+		}
+	}
+	return nil
+}
+
+func compatibilityLegacyExtraSetup(route apiRoute) func(*testing.T, *routeTour) tourRequest {
+	switch route.Method + " " + route.Pattern {
+	case "POST /api/v1/projects/{key}/results":
+		return func(t *testing.T, tour *routeTour) tourRequest {
+			project := tour.project(t)
+			compatibilityLegacySpecGitHub(tour.github)
+			requireTaken(t, "set the results project's default repository", dispatchRequest(t, tour.handler, http.MethodPut,
+				"/api/v1/projects/"+project+"/default-repository", map[string]any{"repo": specResultsRepository}, "alice"), http.StatusOK)
+			caller := newBrokerCaller(t)
+			token := "compatibility-results-" + project
+			tour.brokerSays(token, resultsOnlyToken(caller.jkt, project))
+			return tourRequest{
+				Path: map[string]string{"key": project},
+				Body: passOf(probeCheck),
+				As:   tourCaller{Token: token, Broker: caller},
+			}
+		}
+	case "POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert":
+		return func(t *testing.T, tour *routeTour) tourRequest {
+			rig := compatibilityLegacyPremortem(t, tour)
+			return tourRequest{
+				Path: map[string]string{"key": rig.issue, "slug": rig.slug},
+				Body: map[string]any{"prevented_by": rig.premortemMap(), "dry_run": false},
+				As:   tourPerson("alice"),
+			}
+		}
+	case "POST /api/v1/issues/{key}/nodes/{id}/findings",
+		"POST /api/v1/issues/{key}/nodes/{id}/pointers",
+		"POST /api/v1/issues/{key}/nodes/{id}/settle",
+		"POST /api/v1/issues/{key}/nodes/{id}/state",
+		"POST /api/v1/issues/{key}/risks":
+		return func(t *testing.T, tour *routeTour) tourRequest {
+			issue := tour.issue(t)
+			rig := reasoningRig{t: t, handler: tour.handler, database: tour.database, issue: issue.Key}
+			kind := "trade-off"
+			if strings.HasSuffix(route.Pattern, "/risks") {
+				kind = graphstore.LensKindPreMortem
+			}
+			lens := rig.invoke("dispatch://"+issue.Key+"/spec", kind, "alice", nil)
+			path := map[string]string{"key": issue.Key}
+			if strings.Contains(route.Pattern, "{id}") {
+				path["id"] = "lens/" + lens.ID
+			}
+			sent := tourRequest{Path: path, As: tourPerson("alice")}
+			switch {
+			case strings.HasSuffix(route.Pattern, "/findings"):
+				sent.Body = map[string]any{"text": "A second region doubles the cost."}
+			case strings.HasSuffix(route.Pattern, "/pointers"):
+				sent.Body = map[string]any{
+					"kind": graphstore.TupleHasKind, "action": pointerRetarget,
+					"from": "trade-off", "to": "botec",
+				}
+			case strings.HasSuffix(route.Pattern, "/settle"):
+				requireTaken(t, "mark the lens proposed",
+					writeStateAs(t, tour.handler, issue.Key, lens.Address, graphstore.StateProposed, "alice"),
+					http.StatusOK)
+				sent.Body = map[string]any{}
+			case strings.HasSuffix(route.Pattern, "/state"):
+				sent.Body = map[string]any{"state": graphstore.StateOvertaken}
+			case strings.HasSuffix(route.Pattern, "/risks"):
+				sent.Body = map[string]any{
+					"lens":          lens.Address,
+					"heading":       "The migration locks the table.",
+					"early_warning": "Writes queue.",
+					"prevention":    "Build the index concurrently.",
+				}
+			}
+			return sent
+		}
+	case "POST /api/v2/session-moves", "POST /api/v2/session-moves/assign", "POST /api/v2/session-moves/consume":
+		return func(t *testing.T, tour *routeTour) tourRequest {
+			reserved, session, sandbox := compatibilityLegacySessionMove(t, tour)
+			if route.Pattern == "/api/v2/session-moves" {
+				return reserved
+			}
+			body := map[string]string{"sandbox_uid": sandbox, "session_id": session, "person": "alice"}
+			if strings.HasSuffix(route.Pattern, "/consume") {
+				reserveRoute := tour.requireMounted(t, http.MethodPost, "/session-moves")
+				requireTaken(t, "reserve the session move before consuming it", tour.send(t, reserveRoute, reserved, ""), http.StatusCreated)
+			} else {
+				body["generation"] = "2026-12-21T14:25:00.123456789Z"
+			}
+			return tourRequest{Body: body, As: tourBearer(tour.serviceTokens.mintAs(t, sessionMoveWatch))}
+		}
+	case "PUT /api/v1/settings/delivery", "PUT /api/v2/settings/delivery":
+		return func(t *testing.T, tour *routeTour) tourRequest {
+			compatibilityLegacyDeliveryGitHub(tour.github)
+			return tourRequest{Body: map[string]any{
+				"deploy_repo":             "acme/widgets",
+				"deploy_workflow_path":    "deploy.yml",
+				"production_job_names":    []string{"widgets-release / widgets-release"},
+				"pr_checks_workflow_path": "pr-checks.yml",
+				"population_authors":      []string{"octocat"},
+			}, As: tourPerson("alice")}
+		}
+	case "PUT /api/v1/projects/{key}/legion/daemon", "PUT /api/v2/projects/{key}/legion/daemon",
+		"DELETE /api/v1/projects/{key}/legion/daemon", "DELETE /api/v2/projects/{key}/legion/daemon":
+		return func(t *testing.T, tour *routeTour) tourRequest {
+			project := tour.project(t)
+			body := map[string]any{"state_url": "http://legion.internal:13370"}
+			if route.Method == http.MethodDelete {
+				nameLegionDaemon(t, tour.handler, project, body["state_url"].(string))
+				body = nil
+			}
+			return tourRequest{Path: map[string]string{"key": project}, Body: body, As: tourPerson("alice")}
+		}
+	}
+	return nil
+}
+
+func compatibilityLegacyGitHubJSON(status int, body any) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		WriteJSON(w, status, body)
+	}
+}
+
+func compatibilityLegacySpecGitHub(github *tourGitHub) {
+	base := "/repos/" + specResultsRepository
+	github.answer(http.MethodGet, base+"/installation", compatibilityLegacyGitHubJSON(http.StatusOK, map[string]any{
+		"id": tourInstallation, "app_slug": "dispatch-test",
+		"permissions": map[string]string{"contents": "read", "checks": "read"},
+	}))
+	github.answer(http.MethodPost, fmt.Sprintf("/app/installations/%d/access_tokens", tourInstallation),
+		compatibilityLegacyGitHubJSON(http.StatusCreated, map[string]any{
+			"token": "ghs_tour", "expires_at": "2099-01-01T00:00:00Z",
+		}))
+	github.answer(http.MethodGet, fmt.Sprintf("%s/check-runs/%d", base, specResultsCheckRun),
+		compatibilityLegacyGitHubJSON(http.StatusOK, map[string]any{
+			"id": specResultsCheckRun, "name": "go-checks", "head_sha": specResultsCommit, "status": "in_progress",
+		}))
+	entries := make([]map[string]any, 0, len(specResultsFiles))
+	for name, content := range specResultsFiles {
+		sha := "blob-" + specResultsCommit + "-" + name
+		entries = append(entries, map[string]any{
+			"path": name, "mode": "100644", "type": "blob", "sha": sha, "size": len(content),
+		})
+		github.answer(http.MethodGet, base+"/git/blobs/"+sha, compatibilityLegacyGitHubJSON(http.StatusOK, map[string]string{
+			"content": base64.StdEncoding.EncodeToString([]byte(content)), "encoding": "base64",
+		}))
+	}
+	github.answer(http.MethodGet, base+"/git/trees/"+specResultsCommit+":.dispatch/spec",
+		compatibilityLegacyGitHubJSON(http.StatusOK, map[string]any{
+			"sha": "tree-" + specResultsCommit, "truncated": false, "tree": entries,
+		}))
+	github.answer(http.MethodGet, base+"/contents/"+specResultsWorkflowPath,
+		compatibilityLegacyGitHubJSON(http.StatusOK, map[string]any{
+			"type": "file", "path": specResultsWorkflowPath, "size": len(specResultsWorkflow),
+			"encoding": "base64", "content": base64.StdEncoding.EncodeToString([]byte(specResultsWorkflow)),
+		}))
+}
+
+func compatibilityLegacyDeliveryGitHub(github *tourGitHub) {
+	const base = "/repos/acme/widgets"
+	github.answer(http.MethodGet, base+"/installation", compatibilityLegacyGitHubJSON(http.StatusOK, map[string]any{
+		"id": tourInstallation, "app_slug": "dispatch-tour",
+		"permissions": map[string]string{"contents": "read"},
+	}))
+	github.answer(http.MethodPost, fmt.Sprintf("/app/installations/%d/access_tokens", tourInstallation),
+		compatibilityLegacyGitHubJSON(http.StatusCreated, map[string]any{
+			"token": "ghs_tour", "expires_at": "2099-01-01T00:00:00Z",
+		}))
+	github.answer(http.MethodGet, base, compatibilityLegacyGitHubJSON(http.StatusOK, map[string]any{"default_branch": "main"}))
+	github.answer(http.MethodGet, base+"/actions/workflows/deploy.yml",
+		compatibilityLegacyGitHubJSON(http.StatusOK, map[string]string{"path": ".github/workflows/deploy.yml"}))
+	github.answer(http.MethodGet, base+"/actions/workflows/pr-checks.yml",
+		compatibilityLegacyGitHubJSON(http.StatusOK, map[string]string{"path": ".github/workflows/pr-checks.yml"}))
+}
+
+func compatibilityLegacyPremortem(t *testing.T, tour *routeTour) premortemRig {
+	t.Helper()
+	project := tour.project(t)
+	createIssue := func(spec string) tourIssue {
+		created := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues", map[string]string{
+			"project": project, "title": "Reasoned compatibility work", "spec": spec,
+		}, "alice")
+		requireTaken(t, "create the reasoning issue", created, http.StatusCreated)
+		issue := decodeBody[tourIssue](t, created)
+		awaitSettled(t, tour.database, issue.Document)
+		return issue
+	}
+	issue := createIssue(":::requirement{#r1}\nEvery write is idempotent.\n:::\n")
+	spec := "dispatch://" + issue.Key + "/spec"
+	verification := uploadDocument(t, tour.handler, "/api/v1/issues/"+issue.Key, "verification.md",
+		checkServing("k1", refs.BlockRef(spec, "r1"))+"\n"+checkServing("k2", refs.BlockRef(spec, "r1")))
+	other := createIssue(":::requirement{#r9}\nEvery node kind has a predicate.\n:::\n")
+	otherVerification := uploadDocument(t, tour.handler, "/api/v1/issues/"+other.Key, "verification.md",
+		checkServing("k9", refs.BlockRef("dispatch://"+other.Key+"/spec", "r9")))
+	capture := readPremortemCapture(t)
+	document := uploadDocument(t, tour.handler, "/api/v1/issues/"+issue.Key, "graph-premortem.md", capture.Document.Markdown)
+	awaitSettled(t, tour.database, verification.Artifact.ID, otherVerification.Artifact.ID, document.Artifact.ID)
+	verificationAddress := "dispatch://" + issue.Key + "/artifact/" + verification.Artifact.Slug
+	return premortemRig{
+		reasoningRig: reasoningRig{
+			t: t, handler: tour.handler, database: tour.database, issue: issue.Key, spec: spec,
+			check:       refs.BlockRef(verificationAddress, "k1"),
+			secondCheck: refs.BlockRef(verificationAddress, "k2"),
+		},
+		capture:         capture,
+		slug:            document.Artifact.Slug,
+		otherIssueCheck: refs.BlockRef("dispatch://"+other.Key+"/artifact/"+otherVerification.Artifact.Slug, "k9"),
+	}
+}
+
+func compatibilityLegacySessionMove(t *testing.T, tour *routeTour) (tourRequest, string, string) {
+	t.Helper()
+	awaitBackgroundWrites(t, tour.served)
+	number := tour.keys.Add(1)
+	session := fmt.Sprintf("session-compatibility-move-%d", number)
+	sandbox := fmt.Sprintf("019a0000-1234-7000-8000-%012d", number)
+	caller := newBrokerCaller(t)
+	const proof = "compatibility-current-registration-proof"
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/v1/registry/"+session || r.URL.Query().Get("view") != "live-move-registration" {
+			http.NotFound(w, r)
+			return
+		}
+		WriteJSON(w, http.StatusOK, map[string]string{
+			"session_id": session, "registration_principal": "person:alice",
+			"proof_hash": moveProofHash(proof), "key_thumbprint": caller.jkt,
+		})
+	}))
+	originalEnvoy, originalConsumers := tour.served.deps.Envoy, tour.served.deps.SessionMoveConsumers
+	tour.served.deps.Envoy = dispatchenvoy.New(listener.URL)
+	tour.served.deps.SessionMoveConsumers = []ServiceSubject{{Subject: sessionMoveWatch}}
+	t.Cleanup(func() {
+		awaitBackgroundWrites(t, tour.served)
+		tour.served.deps.Envoy, tour.served.deps.SessionMoveConsumers = originalEnvoy, originalConsumers
+		listener.Close()
+	})
+	answer := personScopedTokenAnswer(caller.jkt)
+	answer.Session, answer.Machine = session, "box@project.iam.gserviceaccount.com"
+	token := "compatibility-box-" + session
+	tour.brokerSays(token, answer)
+	return tourRequest{
+		Body: map[string]string{"sandbox_uid": sandbox, "registration_proof": proof},
+		As:   tourCaller{Token: token, Broker: caller},
+	}, session, sandbox
+}
+
+func compatibilityCommandSignIn(tour *routeTour) func() {
+	previous := tour.served.deps.Identity
+	people := peoplestore.NewPgPeopleStore(tour.database.Pool, testSigningKey, nil)
+	sessions := peoplestore.NewPgSessionStore(tour.database.Pool)
+	tour.served.deps.Identity = identity.CookieIdentity{
+		SigningKey: testSigningKey, Sessions: sessions,
+		Membership: &identity.Membership{People: people, Sessions: sessions},
+	}
+	return func() { tour.served.deps.Identity = previous }
+}
+
+func compatibilityCommandRun(ended bool) func(*testing.T, *routeTour) tourRequest {
+	return func(t *testing.T, tour *routeTour) tourRequest {
+		t.Helper()
+		issue := tour.issue(t)
+		awaitBackgroundWrites(t, tour.served)
+		held, err := tour.database.Pool.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer held.Rollback(t.Context())
+		if _, err := held.Exec(t.Context(), `select id from going_runs where state in ('queued', 'working') for update`); err != nil {
+			t.Fatalf("hold earlier command runs while leasing this fixture: %v", err)
+		}
+		restore := compatibilityCommandSignIn(tour)
+		defer restore()
+		person := fmt.Sprintf("compatibility-command-%d@example.com", tour.keys.Add(1))
+		people := peoplestore.NewPgPeopleStore(tour.database.Pool, testSigningKey, nil)
+		if err := people.SignIn(t.Context(), person, "fixture-refresh-token", person); err != nil {
+			t.Fatal(err)
+		}
+		sessions := peoplestore.NewPgSessionStore(tour.database.Pool)
+		generation, err := sessions.EnsureSession(t.Context(), person)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cookie, err := http.ParseSetCookie(auth.IssueSessionCookie(person, generation, testSigningKey, false))
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := commandWitness{
+			db: tour.database, handler: tour.handler, server: tour.served, aliceCookie: cookie,
+			alice: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				r.AddCookie(cookie)
+				tour.handler.ServeHTTP(w, r.WithContext(t.Context()))
+			}),
+		}
+		path, client := w.propose(t, "Rename the issue on the tour", e4Rename(t, issue.Key, "Approved tour title"))
+		plan := w.readPlan(t, path)
+		ticked := true
+		request := tourRequest{
+			Path: map[string]string{"id": plan.Run},
+			As:   tourCaller{Cookie: cookie},
+			Body: goingReviewInput{Decision: "approve", Plan: plan.Number, Version: plan.Version,
+				Rows: []goingplan.Tick{{Row: 0, Tick: &ticked}}},
+		}
+		if ended {
+			approved := w.review(t, path, plan, commandTick{Row: 0, Tick: true})
+			requireCommandStatus(t, "approve the compatibility plan before reversal", approved, http.StatusOK)
+			applyCommandRows(t, client, plan.Run, []int{0})
+			e4IssueTitle(t, w.alice, issue.Key, "", "Approved tour title")
+			request.Body = nil
+		}
+		return request
+	}
+}
+
+// seedStoredSessions stores nothing on main, which has no table of the sessions that used it.
+func seedStoredSessions(*testing.T, *store.Store, ...string) {}
