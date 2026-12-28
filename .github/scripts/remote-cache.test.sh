@@ -106,10 +106,21 @@ printf '2026/12/28 10:00:04 S3 UPLOAD %s cas.v2/bb/%s Access Denied\n' "$LEGION_
 bash "$cache" capture
 cp "$RUNNER_TEMP/bazel-bep/cache-access.jsonl" "$work/failed.jsonl"
 
-printf '%s\n' '2026/12/28 10:00:04 too many uploads queued' >> "$log"
-printf '2026/12/28 10:00:05 S3 UPLOAD %s scratch/cas.v2/aa/%s OK\n' "$LEGION_CACHE_R2_BUCKET" "$hash" >> "$log"
-GITHUB_EVENT_NAME=workflow_dispatch GITHUB_REF_NAME=scratch/control bash "$cache" capture test-target
-cp "$RUNNER_TEMP/bazel-bep/cache-access.jsonl" "$work/scratch.jsonl"
+scratch="$work/scratch-proxy"
+mkdir "$scratch"
+printf '%s\n' '2026/12/28 10:00:04 too many uploads queued' > "$scratch/bazel-remote.log"
+printf '2026/12/28 10:00:05 S3 UPLOAD %s scratch/cas.v2/aa/%s OK\n' "$LEGION_CACHE_R2_BUCKET" "$hash" >> "$scratch/bazel-remote.log"
+RUNNER_TEMP="$scratch" GITHUB_EVENT_NAME=workflow_dispatch GITHUB_REF_NAME=scratch/control bash "$cache" capture test-target
+cp "$scratch/bazel-bep/cache-access.jsonl" "$work/scratch.jsonl"
+
+wrong_scope="$work/wrong-scope"
+mkdir "$wrong_scope"
+cp "$scratch/bazel-remote.log" "$wrong_scope/bazel-remote.log"
+RUNNER_TEMP="$wrong_scope" drain capture
+check "a backend prefix inconsistent with the job namespace fails capture" "$(is "$status" 1)"
+check "the inconsistent log does not publish a trace" \
+  "$([[ ! -e "$wrong_scope/bazel-bep/cache-access.jsonl" ]] && echo true || echo false)"
+check "the namespace refusal omits the bucket name" "$(is "$output" 'could not sanitize the native cache access log')"
 
 python3 - "$work" "$hash" "$LEGION_CACHE_R2_BUCKET" <<'PY'
 import json

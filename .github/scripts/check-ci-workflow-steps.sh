@@ -66,12 +66,13 @@ def permits_ci_cache_skip(ci_step, cache_step):
 
 
 def permits_part_trace(ci_step, cache_step):
-    if ci_step.get("name") != "Collect test reports" or cache_step.get("env") != PART_CAPTURE_ENV:
+    if ci_step.get("name") != "Collect test reports":
         return False
     run = ci_step.get("run", "")
     if run.count(CI_CAPTURE) != 1:
         return False
-    return {**ci_step, "env": PART_CAPTURE_ENV, "run": run.replace(CI_CAPTURE, PART_CAPTURE)} == cache_step
+    env = {**ci_step.get("env", {}), **PART_CAPTURE_ENV}
+    return {**ci_step, "env": env, "run": run.replace(CI_CAPTURE, PART_CAPTURE)} == cache_step
 
 
 def mirrors(ci_step, cache_step, job):

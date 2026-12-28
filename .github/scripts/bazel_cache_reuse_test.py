@@ -101,6 +101,19 @@ class CacheReuseTest(unittest.TestCase):
         self.assertEqual(self.report(writer, reader, Path(self.directory, "missing"))["decision"], "UNKNOWN")
         self.assertEqual(self.report(writer, reader, through="1970-01-02T00:00:00Z")["decision"], "UNKNOWN")
 
+    def test_legacy_upload_accounting_is_diagnostic_only(self):
+        writer = Path(self.directory, "legacy")
+        writer.write_text("".join(json.dumps(row) + "\n" for row in [
+            {"format": 1, "run": "github:1", "job": "1:ci", "scope": "shared",
+             "queue_pending": 0, "truncated": False},
+            [0, "size", A, 100], [1, "put", A, None],
+        ]))
+        reader = self.trace("reader", [[2, "read", A, 100]], run="github:2")
+        result = self.report(writer, reader, expected=[["github:1", "1:ci"], ["github:2", "1:ci"]])
+        self.assertEqual(result["readership"]["read"]["known_bytes"], 100)
+        self.assertEqual(result["coverage"]["partial_files"], 1)
+        self.assertEqual(result["decision"], "UNKNOWN")
+
     def test_expected_inventory_is_independent_of_trace_arrivals(self):
         writer = self.trace("writer", [[0, "size", A, 100], [1, "put", A, None]],
                             job="2:main-cache:daemon")
@@ -134,6 +147,9 @@ class CacheReuseTest(unittest.TestCase):
         writer = self.trace("writer", [[0, "size", A, 100], [1, "put", A, None]])
         reader = self.trace("reader", [[2, "read", A, 100]], run="github:2", scope="scratch")
         self.assertEqual(self.report(writer, reader)["observed_unread_key_share_interval"], [1.0, 1.0])
+        coverage = self.report(writer, reader, expected=[["github:1", "1:ci"], ["github:2", "1:ci"]])
+        self.assertEqual(coverage["coverage"]["missing_jobs"], 1)
+        self.assertEqual(coverage["decision"], "UNKNOWN")
         completed = subprocess.run([*self.command, "--observed-through", "1970-01-09T00:00:00Z", writer, writer],
                                    capture_output=True, text=True)
         self.assertNotEqual(completed.returncode, 0)

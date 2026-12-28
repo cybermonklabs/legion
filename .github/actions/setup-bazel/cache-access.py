@@ -29,7 +29,9 @@ def event(message, scope):
         return ("read", digest, None) if digest != EMPTY else None
     if match := BACKEND.fullmatch(message):
         operation, prefix, kind, shard, digest = match.groups()
-        if bool(prefix) != (scope == "scratch") or not digest.startswith(shard):
+        if bool(prefix) != (scope == "scratch"):
+            raise ValueError("backend namespace differs from capture metadata")
+        if not digest.startswith(shard):
             return None
         if kind == "ac":
             return "ac_" + ("put" if operation == "UPLOAD" else "get"), digest, None

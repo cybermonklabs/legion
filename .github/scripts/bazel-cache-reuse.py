@@ -50,7 +50,8 @@ def load(db, paths, through, expected):
             seen.add(identity)
             counts["shared_files"] += 1
             counts["partial_files"] += bool(
-                meta["queue_pending"] or meta["truncated"] or meta.get("dropped_uploads") or meta.get("failed_uploads")
+                meta["queue_pending"] or meta["truncated"]
+                or meta.get("dropped_uploads") != 0 or meta.get("failed_uploads") != 0
             )
             for line in trace:
                 at, op, key, size = json.loads(line)

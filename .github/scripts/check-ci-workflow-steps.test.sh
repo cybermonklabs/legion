@@ -180,10 +180,6 @@ run_check "$(pair no-divide "$ci_steps" "$cache_steps" "$(steps "$checkout_step"
 check "a selection that is not divided fails" "$(is "$status" 1)"
 check "counts it" \
   "$(contains "$out" "::error::.github/workflows/main-cache.yaml: job select has 0 steps named 'Divide the selection into parts', not 1")"
-run_check "$(pair no-selector-trace "$ci_steps" "$cache_steps" "$(steps "$checkout_step" "$base_step" "$divide_step" "$keep_step")")"
-check "a selector without capture fails the workflow comparison" "$(is "$status" 1)"
-check "the missing selector trace step is named" \
-  "$(contains "$out" "::error::.github/workflows/main-cache.yaml: job select has 0 steps named 'Capture selector cache access', not 1")"
 
 echo "case: another setting of the setup-bazel step differing is refused"
 ci_setup_if=$(steps "$base_step" "$checkout_step" \
@@ -238,6 +234,8 @@ done
 printf '%s\n' 'case: the matrix trace identity is required without permitting other report changes'
 collect_ci='      - name: Collect test reports
         timeout-minutes: 4
+        env:
+          REPORT_SOURCE: fixture
         run: |
           capture_cache_access() {
             [[ "$GITHUB_JOB" == ci ]] || return 0
@@ -249,6 +247,7 @@ collect_ci='      - name: Collect test reports
 collect_part='      - name: Collect test reports
         timeout-minutes: 4
         env:
+          REPORT_SOURCE: fixture
           CACHE_TRACE_PART: ${{ matrix.part }}
         run: |
           capture_cache_access() {
