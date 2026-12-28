@@ -26,6 +26,7 @@ type roleNotice struct {
 	ownerStep *record.NoticeStep
 	ownerRole claim.Role
 	task      string
+	asked     uint64
 	published notify.Published
 	role      string
 	lease     string
@@ -51,16 +52,16 @@ type noticeHeader struct {
 	OwnerStep *record.NoticeStep `json:"ownerStep"`
 }
 
-func (r *outbox) recordRoleNotice(ctx context.Context, row record.OutboxRow, topic string, first record.FirstPublish, published notify.Published, payload any, roles []claim.Role) {
+func (r *outbox) recordRoleNotice(ctx context.Context, row record.OutboxRow, topic string, first record.FirstPublish, asked uint64, published notify.Published, payload any, roles []claim.Role) {
 	token, roleTopic := strings.CutPrefix(topic, notify.RoleTopicPrefix)
 	if !roleTopic {
 		return
 	}
-	notice := roleNotice{published: published, role: token, lease: row.LeaseToken, sent: first}
+	notice := roleNotice{asked: asked, published: published, role: token, lease: row.LeaseToken, sent: first}
 	if r.queueWorkerEvent != nil && claim.IsIssueKey(row.Issue) {
 		r.describeRoleNotice(row, topic, payload, roles, &notice)
 	}
-	if notice.event.Kind == "" && published.Epoch == 0 {
+	if notice.event.Kind == "" && asked == 0 && published.Epoch == 0 {
 		return
 	}
 	if err := r.writeRoleNoticeAlone(ctx, row, notice); err != nil {
@@ -102,7 +103,7 @@ func (r *outbox) describeRoleNotice(row record.OutboxRow, topic string, payload 
 }
 
 func (r *outbox) writeRoleNotice(ctx context.Context, tx pgx.Tx, row record.OutboxRow, notice roleNotice) error {
-	superseded, err := earlierHolder(ctx, tx, notice.role, notice.published)
+	superseded, err := earlierHolder(ctx, tx, notice.role, notice.asked, notice.published.Epoch)
 	if err != nil {
 		return err
 	}

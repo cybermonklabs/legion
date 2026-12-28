@@ -8,15 +8,15 @@ import (
 	"time"
 )
 
-// RoleAnswer is the role service's answer to a send, in the words of its contract.
+// RoleAnswer is the role service's answer to a send, in the words of its contract. RetryAfter is the time that an
+// unavailable service asks its caller to wait.
 type RoleAnswer struct {
 	Outcome     string
 	Reason      string
 	Holder      string
 	HolderState string
 	Epoch       uint64
-	// RetryAfter is the time that an unavailable service asks its caller to wait.
-	RetryAfter time.Duration
+	RetryAfter  time.Duration
 }
 
 // Published is the outcome of a send that the role service answered with a: what a sender does with each answer

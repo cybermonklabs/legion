@@ -286,12 +286,13 @@ type OutboxRow struct {
 	FirstPublish   *FirstPublish
 }
 
+// FirstPublish is a row's first publication, which each later attempt sends again. Launch is the launch of the role
+// that it is meant for, or 0 where any holder may take it.
 type FirstPublish struct {
 	Message   string `json:"message"`
 	Payload   string `json:"payload"`
 	DedupeKey string `json:"dedupe_key"`
-	// Launch is the launch of the role that the publication is meant for, or 0 where any holder may take it.
-	Launch uint64 `json:"launch,omitempty"`
+	Launch    uint64 `json:"launch,omitempty"`
 }
 
 func NewOutboxRow(issue string, payload OutboxPayload, nextAt time.Time) (OutboxRow, error) {

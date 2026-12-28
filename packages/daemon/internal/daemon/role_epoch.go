@@ -6,7 +6,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -25,8 +24,15 @@ func (r *outbox) logSuperseded(ctx context.Context, row record.OutboxRow, line s
 	})
 }
 
-func earlierHolder(ctx context.Context, tx pgx.Tx, role string, published notify.Published) (*supervise.SupersededError, error) {
-	err := store.RaiseRoleEpoch(ctx, tx, role, published.Epoch)
+func earlierHolder(ctx context.Context, tx pgx.Tx, role string, asked, answered uint64) (*supervise.SupersededError, error) {
+	if _, err := belowTheHighest(ctx, tx, role, asked); err != nil {
+		return nil, err
+	}
+	return belowTheHighest(ctx, tx, role, answered)
+}
+
+func belowTheHighest(ctx context.Context, tx pgx.Tx, role string, epoch uint64) (*supervise.SupersededError, error) {
+	err := store.RaiseRoleEpoch(ctx, tx, role, epoch)
 	var superseded *supervise.SupersededError
 	if errors.As(err, &superseded) {
 		return superseded, nil

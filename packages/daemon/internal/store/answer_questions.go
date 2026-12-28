@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workerevent"
 )
 
@@ -125,23 +126,34 @@ func (s *Store) UpdateQuestion(ctx context.Context, q AnswerQuestion, from ...Qu
 	return s.updateQuestion(ctx, q, nil, from...)
 }
 
-func (s *Store) DeliverForward(ctx context.Context, q AnswerQuestion, notice workerevent.Event, from ...QuestionState) error {
-	return s.updateQuestion(ctx, q, &notice, from...)
+// DeliverForward finishes q's forward and puts notice, whom it reached, on the worker lane. epoch is the one in the
+// answer that names the session. Where the daemon has seen a higher one for the role, notice is left out and the
+// refusal is returned.
+func (s *Store) DeliverForward(ctx context.Context, q AnswerQuestion, notice workerevent.Event, epoch uint64, from ...QuestionState) (*supervise.SupersededError, error) {
+	var superseded *supervise.SupersededError
+	err := s.updateQuestion(ctx, q, func(ctx context.Context, tx pgx.Tx) error {
+		superseded = nil
+		err := RaiseRoleEpoch(ctx, tx, string(q.Token), epoch)
+		if errors.As(err, &superseded) {
+			return nil
+		}
+		if queue := s.workerEvents.Load(); err == nil && queue != nil && claim.IsIssueKey(notice.Issue) {
+			return (*queue)(ctx, tx, notice)
+		}
+		return err
+	}, from...)
+	return superseded, err
 }
 
-func (s *Store) updateQuestion(ctx context.Context, q AnswerQuestion, notice *workerevent.Event, from ...QuestionState) error {
+func (s *Store) updateQuestion(ctx context.Context, q AnswerQuestion, told func(context.Context, pgx.Tx) error, from ...QuestionState) error {
 	states := make([]string, len(from))
 	for i, state := range from {
 		states[i] = string(state)
 	}
-	var queue func(context.Context, pgx.Tx, workerevent.Event) error
-	if loaded := s.workerEvents.Load(); notice != nil && loaded != nil && claim.IsIssueKey(notice.Issue) {
-		queue = *loaded
-	}
 	var updated bool
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		delivered := false
-		if queue != nil {
+		if told != nil {
 			if err := tx.QueryRow(ctx, `select forward_delivered from answer_questions where id = $1 for update`, q.ID).
 				Scan(&delivered); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				return err
@@ -155,10 +167,10 @@ func (s *Store) updateQuestion(ctx context.Context, q AnswerQuestion, notice *wo
 			return err
 		}
 		updated = tag.RowsAffected() != 0
-		if !updated || queue == nil || delivered || !q.ForwardDelivered {
+		if !updated || told == nil || delivered || !q.ForwardDelivered {
 			return nil
 		}
-		return queue(ctx, tx, *notice)
+		return told(ctx, tx)
 	})
 	if err != nil {
 		return fmt.Errorf("move the question %s to %s: %w", q.ID, q.State, err)

@@ -768,6 +768,8 @@ func (l *Loop) forward(ctx context.Context, q store.AnswerQuestion, origin Origi
 	return l.deliverForward(ctx, q, origin)
 }
 
+const supersededForwardLine = "answers: superseded: the answer to the forward names an earlier holder of the role than one the daemon has seen, so whom the question reached is not recorded"
+
 func (l *Loop) deliverForward(ctx context.Context, q store.AnswerQuestion, origin Origin) error {
 	if !l.cfg.Gate.Running(q.Token, q.Session) {
 		l.cfg.Log.Info("answers: the agent stopped before the forwarded question reached it; the loop answers it", "question", q.ID)
@@ -814,8 +816,12 @@ func (l *Loop) deliverForward(ctx context.Context, q store.AnswerQuestion, origi
 	next.ForwardDelivered, next.UpdatedAt = true, l.cfg.Now().UTC()
 	notice := workerevent.Event{Kind: workerevent.Notice, Issue: q.Issue, Role: string(q.Role), Session: taken.Holder,
 		Notice: payload.Kind, Reason: "question forwarded", TextSHA256: workerevent.TextDigest(payload.Text)}
-	if err := l.cfg.Store.DeliverForward(ctx, next, notice, store.QuestionForwarded); err != nil {
+	superseded, err := l.cfg.Store.DeliverForward(ctx, next, notice, taken.Epoch, store.QuestionForwarded)
+	if err != nil {
 		return err
+	}
+	if superseded != nil {
+		l.cfg.Log.Warn(supersededForwardLine, "question", q.ID, "role", superseded.Role, "epoch", superseded.Epoch, "highestEpoch", superseded.Highest)
 	}
 	l.logState(next, Reason(next.PassReason))
 	return nil

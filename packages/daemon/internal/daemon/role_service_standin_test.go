@@ -105,7 +105,7 @@ func (s *roleServiceStandIn) Publish(_ context.Context, topic, message string, p
 	}
 	switch {
 	case reply.lost, unheard:
-		return notify.Published{}, errServiceNoAnswer
+		return notify.Published{}, &notify.UndecidedError{Role: strings.TrimPrefix(topic, notify.RoleTopicPrefix), Answer: notify.AnswerNone, Err: errServiceNoAnswer}
 	case reply.code != 0:
 		return notify.Published{}, notify.RoleServiceError(topic, reply.code, "refused by the stand-in")
 	}

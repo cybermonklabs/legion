@@ -68,14 +68,12 @@ const (
 // SetupFaults is each Fault of a SetupError.
 var SetupFaults = []string{FaultCaller, FaultProject, FaultRequest}
 
-// SetupError is a refusal that a wrong setup causes and that says nothing about the message.
+// SetupError is a refusal that a wrong setup causes and that says nothing about the message. Fault is one word, the
+// same for each message that waits for it, and Fix says what an operator has to put right.
 type SetupError struct {
-	// Fault is one word for the fault, the same for each message that waits for it.
 	Fault string
-	// Role is the role of the send or of the question that met the fault.
-	Role string
-	// Fix says what an operator has to put right.
-	Fix string
+	Role  string
+	Fix   string
 }
 
 func (e *SetupError) Error() string { return e.Fault + ": " + e.Fix }
@@ -86,15 +84,13 @@ const (
 )
 
 // UndecidedError is an outcome that says nothing about a send or about who holds a role: no answer, one that cannot
-// be read, or the role service's `unavailable`.
+// be read, or the role service's `unavailable`. Answer is one word for what came: AnswerNone, AnswerUnreadable, the
+// service's own word, or its error. After is the time that the answer asks its caller to wait, or 0 where it asks none.
 type UndecidedError struct {
-	// Role is the role of the send or of the question.
-	Role string
-	// Answer is one word for what came: AnswerNone, AnswerUnreadable, the service's own word, or its error.
+	Role   string
 	Answer string
-	// After is the time that the answer asks its caller to wait, or 0 where it asks none.
-	After time.Duration
-	Err   error
+	After  time.Duration
+	Err    error
 }
 
 func (e *UndecidedError) Error() string { return e.Err.Error() }
@@ -133,27 +129,24 @@ func WorkerTopic(token string) string {
 	return "notifications.legion." + token + ".worker"
 }
 
-// Published is a side's answer to a send it took.
+// Published is a side's answer to a send it took. Kept says that no session has the send yet: the side delivers it to
+// the role's next holder. Otherwise Holder is the session it reached, or empty where the side names none. Epoch orders
+// the holders of the role, and is 0 where the side names none.
 type Published struct {
-	// Holder is the session the send reached. It is empty where the side kept the send, or named no session.
 	Holder string
-	// Epoch orders the holders of the role. It is 0 where the side names none.
-	Epoch uint64
-	// Kept says that no session has the send yet: the side delivers it to the role's next holder.
-	Kept bool
+	Epoch  uint64
+	Kept   bool
 }
 
-// Holder is a side's answer to the question who holds a role.
+// Holder is a side's answer to the question who holds a role. Session is empty where nobody does. Gone says that the
+// side has given up the holder that it still names, which no answer of the listener says, since the listener frees such
+// a role itself. Epoch orders the holders of the role, and is 0 where the side names none.
 type Holder struct {
-	// Session is empty where nobody holds the role.
 	Session string
 	State   string
-	// Gone says that the side has given the holder up, though it still names it.
-	// The listener frees the role of such a holder itself, so its answers never say so.
-	Gone bool
-	// Epoch orders the holders of the role. It is 0 where the side names none.
-	Epoch uint64
-	Side  Side
+	Gone    bool
+	Epoch   uint64
+	Side    Side
 }
 
 // Side is the service that answers for roles.
@@ -176,13 +169,12 @@ func (s Side) Freed(role string) string {
 		" after that process's last registration (ten minutes with the defaults, about 65 minutes where the session bucket keeps records past the gone horizon), longer across a listener restart or a reaper read that fails"
 }
 
-// Roles sends messages to roles and asks who holds one.
+// Roles sends messages to roles and asks who holds one. Where WaitsForAnswer is true, a send without an answer can
+// still reach its role, so a sender's own time limit ends a message only with an answer that refuses it.
 type Roles interface {
 	Publish(ctx context.Context, topic, message string, payload any, dedupeKey string) (Published, error)
 	PublishKept(ctx context.Context, topic, message string, payload any, dedupeKey string) (Published, error)
 	RoleHolder(ctx context.Context, role string) (Holder, error)
-	// WaitsForAnswer says that a send without an answer can still reach its role, so that a sender's own time
-	// limit ends a message only with an answer that refuses it.
 	WaitsForAnswer() bool
 }
 

@@ -189,6 +189,41 @@ func TestAForwardHasTheOutcomeOfTheTable(t *testing.T) {
 		}
 	})
 
+	for _, tc := range []struct {
+		name string
+		seen uint64
+		told []string
+	}{
+		{"delivered to an earlier holder", 7, nil},
+		{"control: delivered to the holder that the daemon has seen", 6, []string{"ses_tester"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newForwardRig(t, inWords(notify.RoleAnswer{Outcome: "unavailable"}))
+			epoch := func(sql string, args ...any) (epoch int64) {
+				t.Helper()
+				if err := r.st.Pool().QueryRow(t.Context(), sql, args...).Scan(&epoch); err != nil {
+					t.Fatal(err)
+				}
+				return epoch
+			}
+			epoch(`insert into role_epochs (role, epoch) values ($1, $2) returning epoch`, string(testerToken), int64(tc.seen))
+			r.service.answers(inWords(notify.RoleAnswer{Outcome: "delivered", Holder: "ses_tester", HolderState: "live", Epoch: 6}))
+			r.drain()
+			sends := len(r.service.keys())
+			r.restart()
+			r.drain()
+			if again := len(r.service.keys()); !r.only().ForwardDelivered || again != sends || sends != 2 {
+				t.Fatalf("the question is delivered: %t after %d sends and %d more, want it finished with the second", r.only().ForwardDelivered, sends, again-sends)
+			}
+			if told := r.told(); !slices.Equal(told, tc.told) {
+				t.Fatalf("the worker lane says that %v have the question, want %v", told, tc.told)
+			}
+			if got := epoch(`select epoch from role_epochs where role = $1`, string(testerToken)); got != int64(tc.seen) {
+				t.Fatalf("the highest epoch of the role is %d, want %d", got, tc.seen)
+			}
+		})
+	}
+
 	t.Run("stored", func(t *testing.T) {
 		r := newForwardRig(t, inWords(notify.RoleAnswer{Outcome: "stored"}))
 		r.gate.set(r.gate.running, "ses_tester", false)

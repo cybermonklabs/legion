@@ -179,20 +179,15 @@ func newOutbox(pool *store.Pool, records record.Store, client dispatch.Client, p
 	}
 }
 
-func (r *outbox) publish(ctx context.Context, row record.OutboxRow, topic, message string, payload any, roles ...claim.Role) error {
-	_, err := r.publishTo(ctx, row, topic, message, payload, roles...)
-	return err
-}
-
 func (r *outbox) publishTo(ctx context.Context, row record.OutboxRow, topic, message string, payload any, roles ...claim.Role) (notify.Published, error) {
-	return r.sendAttempt(ctx, row, topic, message, payload, false, roles, 0)
+	return r.sendAttempt(ctx, row, topic, message, payload, false, roles, 0, 0)
 }
 
 func (r *outbox) publishKept(ctx context.Context, row record.OutboxRow, topic, message string, payload any, roles ...claim.Role) (notify.Published, error) {
-	return r.sendAttempt(ctx, row, topic, message, payload, true, roles, 0)
+	return r.sendAttempt(ctx, row, topic, message, payload, true, roles, 0, 0)
 }
 
-func (r *outbox) sendAttempt(ctx context.Context, row record.OutboxRow, topic, message string, payload any, keep bool, roles []claim.Role, launch uint64) (notify.Published, error) {
+func (r *outbox) sendAttempt(ctx context.Context, row record.OutboxRow, topic, message string, payload any, keep bool, roles []claim.Role, launch, asked uint64) (notify.Published, error) {
 	key, err := r.sendKey(ctx, row)
 	if err != nil {
 		return notify.Published{}, err
@@ -204,10 +199,10 @@ func (r *outbox) sendAttempt(ctx context.Context, row record.OutboxRow, topic, m
 	if err != nil {
 		return notify.Published{}, err
 	}
-	return r.sendPublication(ctx, row, topic, first, payload, keep, roles)
+	return r.sendPublication(ctx, row, topic, first, payload, keep, roles, asked)
 }
 
-func (r *outbox) sendPublication(ctx context.Context, row record.OutboxRow, topic string, first record.FirstPublish, payload any, keep bool, roles []claim.Role) (notify.Published, error) {
+func (r *outbox) sendPublication(ctx context.Context, row record.OutboxRow, topic string, first record.FirstPublish, payload any, keep bool, roles []claim.Role, asked uint64) (notify.Published, error) {
 	if before, sent := r.sentBefore(ctx, row); sent {
 		return before.published, nil
 	}
@@ -222,7 +217,7 @@ func (r *outbox) sendPublication(ctx context.Context, row record.OutboxRow, topi
 	}
 	published, err := publish(ctx, topic, first.Message, payload, first.DedupeKey)
 	if err == nil {
-		r.recordRoleNotice(ctx, row, topic, first, published, payload, roles)
+		r.recordRoleNotice(ctx, row, topic, first, asked, published, payload, roles)
 	}
 	if ended := (*notify.EndedError)(nil); errors.As(err, &ended) {
 		r.logger().Warn("outbox message ended: it was kept for its role and no session read it; it is not sent again",
@@ -2238,7 +2233,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	if err := store.KeepPublishedNoticeKey(ctx, r.pool, dedupeKey); err != nil {
 		return fmt.Errorf("keep the key of the notice for %s before its publish: %w", row.Issue, err)
 	}
-	taken, published := r.sendPublication(ctx, row, topic, first, sent, false, nil)
+	taken, published := r.sendPublication(ctx, row, topic, first, sent, false, nil, 0)
 	if published == nil && payload.OwnerStep != nil {
 		if err := r.ownerStepTold(ctx, row, *payload.OwnerStep, told, architect, taken); err != nil {
 			return err
@@ -2615,7 +2610,8 @@ func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, pay
 		}
 	}
 	role := claim.ControllerToken(r.project)
-	if err := r.controllerHolds(ctx, row, role); err != nil {
+	asked, err := r.controllerHolds(ctx, row, role)
+	if err != nil {
 		return err
 	}
 	topic := notify.RoleTopicPrefix + string(role)
@@ -2633,7 +2629,7 @@ func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, pay
 			if err := store.RetainControllerNotice(ctx, r.pool, r.dispatchProject, row.ID, row.Issue, []byte(first.Payload), r.now()); err != nil {
 				return fmt.Errorf("record the controller notice for %s before its publish: %w", row.Issue, err)
 			}
-			taken, err = r.sendPublication(ctx, row, topic, first, sent, false, []claim.Role{claim.RoleController})
+			taken, err = r.sendPublication(ctx, row, topic, first, sent, false, []claim.Role{claim.RoleController}, asked)
 		}
 	}
 	if outcome, over := unreadEnd(taken, err); over {
@@ -2661,9 +2657,9 @@ func alertText(notice record.Notice) string {
 	return notice.Reason + "\nnotice: " + string(encoded)
 }
 
-func (r *outbox) controllerHolds(ctx context.Context, row record.OutboxRow, role claim.Token) error {
+func (r *outbox) controllerHolds(ctx context.Context, row record.OutboxRow, role claim.Token) (epoch uint64, err error) {
 	if r.pool == nil || r.records == nil {
-		return errors.New("controller notice executor has no store to read the registered controller from")
+		return 0, errors.New("controller notice executor has no store to read the registered controller from")
 	}
 	var session string
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -2671,20 +2667,20 @@ func (r *outbox) controllerHolds(ctx context.Context, row record.OutboxRow, role
 		session, err = r.records.ControllerSession(ctx, tx, r.dispatchProject)
 		return err
 	}); err != nil {
-		return fmt.Errorf("read the controller session the controller notice for %s is for: %w", row.Issue, err)
+		return 0, fmt.Errorf("read the controller session the controller notice for %s is for: %w", row.Issue, err)
 	}
 	if session == "" {
-		return wait.Routine(wait.Errorf("the controller notice for %s waits for a controller to register", row.Issue))
+		return 0, wait.Routine(wait.Errorf("the controller notice for %s waits for a controller to register", row.Issue))
 	}
 	holder, err := r.notices.RoleHolder(ctx, string(role))
 	if err != nil {
-		return fmt.Errorf("read the holder of %s before the controller notice for %s: %w", role, row.Issue, err)
+		return 0, fmt.Errorf("read the holder of %s before the controller notice for %s: %w", role, row.Issue, err)
 	}
 	if holder.Session != session || holder.State != notify.StateLive {
-		return wait.Errorf("the controller notice for %s waits for controller session %s to hold %s live (%s): sent before then, it reaches no live controller",
+		return 0, wait.Errorf("the controller notice for %s waits for controller session %s to hold %s live (%s): sent before then, it reaches no live controller",
 			row.Issue, session, role, holderNamed(holder))
 	}
-	return nil
+	return holder.Epoch, nil
 }
 
 func holderNamed(holder notify.Holder) string {

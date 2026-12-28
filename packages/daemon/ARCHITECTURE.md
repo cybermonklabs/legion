@@ -354,8 +354,10 @@ A fact passes through one pipeline:
   `noticeAnswered` and `reholdNotice` in `internal/daemon/notice_exceptions.go` decide whether to retry a notice, leave it waiting or end it.
   A failed forward or receipt timeout queues the notice again at most three times.
 
-- Each role message, and each question who holds a role, goes through `notify.Roles` to the one side that serves the roles, and only the part that builds it at the start knows which side that is.
-  The daemon builds it on the Envoy listener.
+- Each role message, and each question who holds a role that a sender or the clear of a session rests on, goes through `notify.Roles` to the one side that serves the roles.
+  The daemon builds it on the Envoy listener, and only the part that builds it at the start chooses the side.
+  A sender asks it one thing about that side, `WaitsForAnswer`: whether a send without an answer can still reach its role.
+  The controller's check (`internal/controller/liveness.go`) asks the listener with a request of its own.
   `internal/notify/role_answer.go` reads the answers of Envoy's role service, the other side that can serve roles, and nothing builds the daemon on that side.
   The state topic, the worker topic and a direct message to a session are no role messages, and go to the listener.
 
@@ -364,6 +366,7 @@ A fact passes through one pipeline:
 
 - An answer that does not come, cannot be read or says `unavailable` never means that nobody holds a role.
   On it the daemon waits and asks again: it clears no session, parks no decision, starts no agent and ends no message.
+  Only the hour of a message for an agent's phase is apart from this: with the listener it ends the message whatever was answered, and with the role service only together with a refusal of the message.
   Where the role service gave it, one alert opens once a message has waited 15 minutes for an answer that decides something.
   A refusal of the role service for a fault of the daemon's setup says nothing about the message either, so the message waits, and one alert for that fault opens once a message has waited an hour.
   An answer that decides nothing never takes the place of a setup fault that the message already waits for (`internal/daemon/send_fault.go`).
@@ -371,6 +374,7 @@ A fact passes through one pipeline:
 - An answer about an earlier holder of a role changes nothing.
   The daemon keeps the highest epoch that it has seen for each role in `role_epochs`, and compares and raises it in the transaction of each effect that says who holds a role: the clear of a claim's session, and the record of whom a message reached (`store.RaiseRoleEpoch`).
   The role service repeats a recorded answer for 72 hours, so a repeated answer can name a former holder after a newer one has been seen, also after a restart.
+  A sender that asked who holds the role before it sent carries the epoch of that answer to the record too, since the answer to the send can be such a repeated one.
   The daemon takes no epoch from the listener's own answers, so while the listener serves the roles the table stays empty and this check refuses nothing.
   The epoch of a clear travels with the claim to the one write that carries the clear and leaves the claim there, so a newer holder never stops a later write of the claim.
 
