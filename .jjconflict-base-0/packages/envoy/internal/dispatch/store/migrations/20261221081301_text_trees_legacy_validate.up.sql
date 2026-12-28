@@ -1,0 +1,25 @@
+-- 20261221081301_text_trees_legacy_validate.up.sql
+--
+-- The second of three migrations that partition text_trees by display-tree version
+-- (dispatch://INFRA-9244): validates text_trees_legacy_versions, the `check (version < H)` that
+-- 20261221081300 added NOT VALID, so the next migration's ATTACH of the table for the versions below
+-- H reads no row.
+--
+-- It reads the heap once, sequentially, and no TOAST: the check reads version alone. On production
+-- the same scan (`select count(*) from text_trees where not (version < 11)`, plan checked to be a
+-- Seq Scan) took 9.9 s and read 601,312 blocks, 4.9 GB, 8.5 s of it waiting on disk
+-- (dispatch://INFRA-8556/artifact/text-trees-validate-scan-production-txt v2); the file's 120 s
+-- statement_timeout is twelve times that. The heap is below a quarter of shared_buffers, so it is
+-- read through shared_buffers, up to about 5 GB of text_trees heap pages that reads of inline trees
+-- use anyway. The boot waits for it, well inside the Deployment's 600 s progress deadline.
+--
+-- Locks: SHARE UPDATE EXCLUSIVE on text_trees for the scan. Plain reads and writes do not conflict
+-- with it; ANALYZE and other DDL wait for it, a routine autovacuum skips the table while it is held,
+-- and an anti-wraparound one waits.
+--
+-- The release before this one keeps serving: it names only text_trees and its columns. Rollback:
+-- an image rollback alone; this file's .down.sql makes the constraint NOT VALID again, second of
+-- the three partitioning migrations' down files (20261221081302_text_trees_partitioned.down.sql
+-- gives their order).
+set local statement_timeout = '120s';
+alter table public.text_trees validate constraint text_trees_legacy_versions;
