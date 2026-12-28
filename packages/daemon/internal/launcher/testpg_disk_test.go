@@ -367,10 +367,17 @@ func (r *pgDiskRig) assertReset(t *testing.T) string {
 
 func TestPGDiskUnderTheFloorResetsAServerThatAnswersAndNamesWhatItHeld(t *testing.T) {
 	t.Parallel()
-	r := newPGDiskRig(t)
+	r := newStoppedPGDiskRig(t)
+	cluster := t.TempDir()
+	r.unpackCluster(t, cluster)
+	port, rival := pgDiskCompetitor(t, pgDiskScript(t), r.cfg.testPG.env, cluster)
+	copyPGDiskCluster(t, cluster, r.dir)
+	r.start(t, port)
+	apart := r.apartFrom(t, rival)
 	r.makeDatabases(t, "tpg_one", "tpg_two")
 	r.check(pgDiskUnder)
 	assertHeld(t, r.assertReset(t), "tpg_one", "tpg_two", "legion_test")
+	apart(t)
 }
 
 func assertHeld(t *testing.T, line string, names ...string) {
@@ -809,10 +816,11 @@ func (r *pgDiskRig) assertNextCheckServesAnEmptyCluster(t *testing.T) {
 func TestPGDiskACheckAfterAResetCutAtItsRenameDeletesTheOldClusterAndServesAnEmptyOne(t *testing.T) {
 	t.Parallel()
 	r := newStoppedPGDiskRig(t)
-	r.start(t, 5433)
-	if serves, err := r.psql("select current_setting('data_directory')", r.dsn); err != nil || serves != filepath.Join(r.dir, "data") {
-		t.Errorf("the first ensure of a new cluster over a socket on port %d serves the data directory %q (%v), want the rig's own in %s", r.port, serves, err, r.dir)
-	}
+	cluster := t.TempDir()
+	r.unpackCluster(t, cluster)
+	port, rival := pgDiskCompetitor(t, pgDiskScript(t), r.cfg.testPG.env, cluster)
+	r.start(t, port)
+	r.apartFrom(t, rival)(t)
 	r.makeDatabases(t, "tpg_one", "tpg_two")
 	initdb := "#!/bin/sh\n# The reset's own shell runs initdb: killing it here cuts the reset right after its rename.\nkill -KILL \"$PPID\"\nexit 1\n"
 	r.cfg.testPG.env = append(r.cfg.testPG.env, "PGBIN="+r.binWithInitdb(t, initdb))
@@ -977,14 +985,8 @@ func TestPGDiskACheckThatCannotReadTheDiskLogsAndEnsures(t *testing.T) {
 	}
 }
 
-func TestPGDiskUnixSocketIgnoresCompetingLoopbackServer(t *testing.T) {
-	t.Parallel()
-	r := newStoppedPGDiskRig(t)
-	cluster := t.TempDir()
-	r.unpackCluster(t, cluster)
-	port, rival := pgDiskCompetitor(t, pgDiskScript(t), r.cfg.testPG.env, cluster)
-	copyPGDiskCluster(t, cluster, r.dir)
-	r.start(t, port)
+func (r *pgDiskRig) apartFrom(t *testing.T, rival string) func(*testing.T) {
+	t.Helper()
 	query := func(t *testing.T, sql, dsn string) string {
 		t.Helper()
 		out, err := r.psql(sql, dsn)
@@ -1000,7 +1002,7 @@ func TestPGDiskUnixSocketIgnoresCompetingLoopbackServer(t *testing.T) {
 	started := query(t, startedSQL, rival)
 	const serverSQL = "select format('%s|%s|%s|%s', current_user, current_setting('listen_addresses'), inet_server_addr() is null, current_setting('data_directory'))"
 	data := filepath.Join(r.dir, "data")
-	apart := func(t *testing.T) {
+	return func(t *testing.T) {
 		if got, want := query(t, serverSQL, r.dsn), "legion_test||t|"+data; got != want {
 			t.Errorf("the rig's DSN reaches the server %q (login, addresses, no address, data directory), want %q", got, want)
 		}
@@ -1033,7 +1035,19 @@ func TestPGDiskUnixSocketIgnoresCompetingLoopbackServer(t *testing.T) {
 			t.Errorf("the other server started at %s and now says %s: the rig's script stopped or started it", started, again)
 		}
 	}
+}
+
+func TestPGDiskUnixSocketIgnoresCompetingLoopbackServer(t *testing.T) {
+	t.Parallel()
+	r := newStoppedPGDiskRig(t)
+	cluster := t.TempDir()
+	r.unpackCluster(t, cluster)
+	port, rival := pgDiskCompetitor(t, pgDiskScript(t), r.cfg.testPG.env, cluster)
+	copyPGDiskCluster(t, cluster, r.dir)
+	r.start(t, port)
+	apart := r.apartFrom(t, rival)
 	t.Run("after the rig's ensure", apart)
+	data := filepath.Join(r.dir, "data")
 	old := filepath.Join(data, "written-before-the-reset")
 	if err := os.WriteFile(old, nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -1060,12 +1074,13 @@ func TestPGDiskUnixSocketIgnoresCompetingLoopbackServer(t *testing.T) {
 func TestPGDiskTheFirstEnsureOverTCPServesItsLogin(t *testing.T) {
 	t.Parallel()
 	r := newStoppedPGDiskRig(t)
-	_, r.dsn = pgDiskCompetitor(t, pgDiskScript(t), r.cfg.testPG.env, t.TempDir())
-	const servesSQL = "select format('%s|%s|%s|%s', current_user, current_database(), inet_server_addr(), pg_has_role('pg_monitor', 'member') and pg_has_role('pg_signal_backend', 'member'))"
-	if got, err := r.psql(servesSQL, r.dsn); err != nil || got != "legion_test|legion_test|127.0.0.1|t" {
-		t.Errorf("the first ensure over TCP serves %q (login, database, address, both grants; %v), want \"legion_test|legion_test|127.0.0.1|t\"", got, err)
+	port, rival := pgDiskCompetitor(t, pgDiskScript(t), r.cfg.testPG.env, t.TempDir())
+	r.unpackCluster(t, r.dir)
+	r.start(t, port)
+	r.apartFrom(t, rival)(t)
+	if uses, err := r.psql("select pg_has_role('pg_signal_backend', 'usage')", rival); err != nil || uses != "t" {
+		t.Errorf("the login of the first ensure over TCP can use pg_signal_backend: %q (%v), want \"t\"", uses, err)
 	}
-	r.answers(t)
 }
 
 func pgDiskCompetitor(t *testing.T, script string, env []string, cluster string) (int, string) {
