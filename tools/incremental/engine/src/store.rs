@@ -6,6 +6,7 @@ use crate::file;
 use crate::message::{Answer, Complete, Ended, Kept, Observer, Question, Unit};
 use crate::place::Search;
 use crate::profile::{self, Class, Span};
+use crate::sets::{FactSet, KEPT_SETS, Left};
 use crate::today::{Key, Layer};
 use crate::world::{self, Kind, Object, Stamps};
 use crate::{Error, On, Result};
@@ -148,7 +149,16 @@ pub struct Store {
 impl Store {
     /// Opens the directory, and makes it if it is not there.
     pub fn open(dir: &Path) -> Result<Self> {
-        for part in ["records", "objects", "withdrawals", "scratch", "halves", "originals"] {
+        Self::open_with(dir, true)
+    }
+
+    /// Opens the directory without reading its records: for a run that needs only its fact sets.
+    pub fn open_without_records(dir: &Path) -> Result<Self> {
+        Self::open_with(dir, false)
+    }
+
+    fn open_with(dir: &Path, with_records: bool) -> Result<Self> {
+        for part in ["records", "objects", "withdrawals", "scratch", "halves", "originals", "sets"] {
             fs::create_dir_all(dir.join(part)).on(dir.join(part).display())?;
         }
         let layers = dir.join("layers");
@@ -168,6 +178,9 @@ impl Store {
             facts: Facts::default(),
             refused: Vec::new(),
         };
+        if !with_records {
+            return Ok(store);
+        }
         let _span = Span::new(Class::Records);
         for entry in fs::read_dir(store.dir.join("records")).on(store.dir.display())? {
             let path = entry.on(store.dir.display())?.path();
@@ -189,6 +202,31 @@ impl Store {
             }
         }
         Ok(store)
+    }
+
+    /// The fact sets that were kept for this version of this plug-in, the newest first.
+    pub fn sets(&mut self, maker: &Maker) -> Result<Vec<FactSet>> {
+        self.read(&sets_of(maker), |facts, bytes| file::read_sets(facts, maker, bytes))
+    }
+
+    /// Keeps the fact set that a run left, before those of earlier runs of its plug-in, and keeps [`KEPT_SETS`] at most. One
+    /// that is the same as an earlier one takes its place. Where the run left none, the earlier ones stay: each holds only
+    /// where every fact on which it rests has the same answer.
+    pub fn keep_left(&mut self, left: Left) -> Result<()> {
+        let Left::Set(set) = left else {
+            return Ok(());
+        };
+        let maker = set.maker.clone();
+        let mut sets = self.sets(&maker)?;
+        sets.retain(|older| !older.is_as(&set));
+        sets.insert(0, set);
+        sets.truncate(KEPT_SETS);
+        self.replace(&self.dir.join(sets_of(&maker)), &file::write_sets(&self.facts, &maker, &sets))
+    }
+
+    /// Notes that the result of the record with this name was used.
+    pub fn uses_id(&self, id: &str) {
+        self.used.borrow_mut().insert(id.split(':').next().unwrap_or_default().to_owned());
     }
 
     fn add(&mut self, record: Record) {
@@ -697,6 +735,15 @@ impl Store {
                 self.name(&content, &mut named)?;
             }
         }
+        // A fact set can put an output back: what it names stays while the set does.
+        self.sweep("sets", |_, written| written < oldest)?;
+        let dir = self.dir.join("sets");
+        for entry in fs::read_dir(&dir).on(dir.display())? {
+            let name = Path::new("sets").join(entry.on(dir.display())?.file_name());
+            for content in self.read(&name.to_string_lossy(), file::outputs_of_sets)? {
+                self.name(&content, &mut named)?;
+            }
+        }
         let day = since(DAY);
         // Another engine can have written a file since this store was opened.
         let records = self.sweep("records", |name, _| !live.contains(name) && self.files.contains(name))?;
@@ -750,6 +797,11 @@ fn file_of(record: &Record) -> &str {
 /// Where the layers of a version of a plug-in are.
 fn layers_of(maker: &Maker) -> String {
     format!("layers/{}", world::digest(format!("{}\0{}", maker.plugin, maker.version).as_bytes()))
+}
+
+/// Where the fact sets of a version of a plug-in are.
+fn sets_of(maker: &Maker) -> String {
+    format!("sets/{}", world::digest(format!("{}\0{}", maker.plugin, maker.version).as_bytes()))
 }
 
 /// Removes what is at a path, if something is there.

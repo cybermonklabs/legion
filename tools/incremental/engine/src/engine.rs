@@ -2,6 +2,7 @@
 
 use crate::clock::Clock;
 use crate::decide::{Decision, Entry, Failure, decide, holds};
+use crate::drive::End;
 use crate::facts::{Facts, Map, Note, NoteNo, Notes, QuestionNo, Set};
 use crate::message::{
     Answer, Asked, Asks, Before, Complete, Do, Ended, Full, Given, Kept, Observer, Output, Question, Ran, Unit,
@@ -9,6 +10,7 @@ use crate::message::{
 };
 use crate::place::Search;
 use crate::plugin::{Event, Plugin};
+use crate::sets::{FactSet, Left, SetUnit, Settings};
 use crate::store::{Maker, Record, Store, Withdrawal, Withdrawn, output};
 use crate::today::{
     Answers, AskedBy, AskerNo, Back, Counts, Difference, Found, Key, Made, Settled, Sources, Today, found,
@@ -19,7 +21,7 @@ use serde::de::DeserializeOwned;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 /// Why a record is not used for which nobody vouches.
 const UNSEEN: &str = "nobody saw all that its run did";
@@ -66,6 +68,10 @@ pub struct Engine<'a> {
     part: usize,
     /// Each file system whose clock does not tell a unit's writes from a later change, with why: nothing there is kept.
     clocks: BTreeMap<u64, String>,
+    /// The record that each unit's run made in this engine, once it is written.
+    made_now: HashMap<String, Rc<Record>>,
+    /// The newest answer to the units of the project, and to those that each unit makes.
+    listed: BTreeMap<Option<String>, Answer>,
 }
 
 /// A unit about which a decision was made.
@@ -276,6 +282,8 @@ impl<'a> Engine<'a> {
             states: Vec::new(),
             part: PART,
             clocks: BTreeMap::new(),
+            made_now: HashMap::new(),
+            listed: BTreeMap::new(),
         })
     }
 
@@ -300,6 +308,178 @@ impl<'a> Engine<'a> {
         self.store.keep_uses()?;
         self.store.keep_stamps(&self.world.seen())?;
         self.today.close(&self.store, &self.maker)
+    }
+
+    /// What a run of the whole project leaves for a run without the plug-in ([`crate::sets`]): the facts on which every unit
+    /// rests, as far as the engine answers them itself, or why there are none, once for each unit. An answer of the plug-in
+    /// counts through what it rests on, where the plug-in said in this run that this is all and the engine looked at it in
+    /// this run; any other answer of the plug-in is the reason, by name. Where a unit has no result, nothing is left.
+    pub fn left(&mut self, ends: &BTreeMap<String, End>, settings: Settings) -> Result<Left> {
+        if !ends.values().all(End::is_good) {
+            return Ok(Left::Nothing);
+        }
+        // What waits to be written is part of what this run did.
+        self.flush()?;
+        if !self.world.places().only_root() {
+            return Ok(Left::Reasons(vec!["the plug-in names places, and only it can say where they are".to_owned()]));
+        }
+        let withdrawn = self.store.withdrawn()?;
+        let records: Vec<_> = ends.iter().map(|(unit, end)| (unit, self.held_record(unit, end, &withdrawn))).collect();
+        // An answer of the plug-in that a unit got in its run, and that this run did not look up, is asked now, after the
+        // units ran. Where that is another answer, the set is not made.
+        let mut once = Set::default();
+        let held = records.iter().filter_map(|(_, record)| record.as_ref().ok());
+        let notes = held.flat_map(|(record, _)| record.notes.iter().flat_map(|list| list.iter()));
+        let questions = notes.map(|note| self.store.facts.notes.get(*note).question);
+        let open = questions.filter(|question| {
+            let asked = self.store.facts.questions.get(*question);
+            let is_plugin = !World::answers(asked) && !matches!(asked, Question::Output(..) | Question::Made(()));
+            is_plugin && self.today.ground(*question).is_none() && once.insert(*question)
+        });
+        let open: Vec<QuestionNo> = open.collect();
+        if !open.is_empty() {
+            let now = self.now()?;
+            self.today.begin(now, self.ended());
+            self.find(None, &open)?;
+        }
+        let (mut reasons, mut facts, mut done) = (Vec::new(), Set::default(), Set::default());
+        for (of, answer) in self.listed.clone() {
+            if of.as_ref().is_some_and(|of| !ends.contains_key(of)) {
+                continue;
+            }
+            let question = self.number(Question::Units(of.clone()));
+            let note = self.store.facts.notes.number(Note { question, answer, for_all: None });
+            if let Err(why) = self.base(note, ends, &mut facts, &mut done) {
+                let what =
+                    of.map_or_else(|| "the units of the project".to_owned(), |of| format!("the units that {of} makes"));
+                reasons.push(format!("{what}: {why}"));
+            }
+        }
+        let mut units = Vec::with_capacity(ends.len());
+        for (unit, record) in records {
+            let based = record.and_then(|(record, observed_by)| {
+                let mut notes = record.notes.iter().flat_map(|list| list.iter());
+                notes.try_for_each(|note| self.base(*note, ends, &mut facts, &mut done))?;
+                Ok((record, observed_by))
+            });
+            match based {
+                Ok((record, observed_by)) => units.push(SetUnit {
+                    unit: unit.clone(),
+                    record: record.first().to_owned(),
+                    observed_by,
+                    outputs: record.outputs.clone(),
+                }),
+                Err(why) => reasons.push(format!("{unit}: {why}")),
+            }
+        }
+        if !reasons.is_empty() {
+            return Ok(Left::Reasons(reasons));
+        }
+        // What the plug-in gets of the environment counts as well.
+        let given = self.world.given().map(<[String]>::to_vec).unwrap_or_default();
+        for name in std::iter::once("PATH".to_owned()).chain(given) {
+            let question = Question::Variable(name);
+            let answer = self.world.answer(&question).unwrap_or(Answer::Unknown);
+            facts.insert(self.store.facts.note(question, answer));
+        }
+        let mut facts: Vec<NoteNo> = facts.into_iter().collect();
+        facts.sort_unstable();
+        let since = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
+        let at_ms = u64::try_from(since.as_millis()).unwrap_or(u64::MAX);
+        let (maker, lines) = ((*self.maker).clone(), self.lines());
+        Ok(Left::Set(FactSet { maker, at_ms, withdrawn: withdrawn.number, settings, facts, units, lines }))
+    }
+
+    /// The record that a unit ended with in this run, and who vouches for it, where it holds for a run without the plug-in.
+    fn held_record(
+        &self,
+        unit: &str,
+        end: &End,
+        withdrawn: &Withdrawn,
+    ) -> std::result::Result<(Rc<Record>, Observer), String> {
+        // A record that this run wrote is the newest: that of its run, or one that states anew what a kept one rests on.
+        let held = self.held.get(unit);
+        let record = match end {
+            End::Kept(_) | End::Restored(_) => {
+                self.made_now.get(unit).cloned().or_else(|| held.and_then(|held| held.record.clone()))
+            }
+            End::Ran(..) => self.made_now.get(unit).cloned(),
+            End::Failed(..) | End::CannotRun(_) => None,
+        };
+        let record = record.ok_or_else(|| "the engine has no record of what it ended with".to_owned())?;
+        if held.is_some_and(|held| held.asker.is_some()) || record.standpoint.is_some() {
+            return Err("what it asks depends on its asker, and a run without the plug-in has nobody to ask".to_owned());
+        }
+        if let Some(why) = self.excluded(&record, withdrawn) {
+            return Err(format!("its record is not used: {why}"));
+        }
+        if self.settled.get(unit).map(|one| &one.outputs) != Some(&record.outputs) {
+            return Err("its outputs are not those of its record".to_owned());
+        }
+        if let Some(why) = self.other_maker(unit, &record.outputs) {
+            return Err(why);
+        }
+        let observed_by = record.observed_by.ok_or_else(|| UNSEEN.to_owned())?;
+        Ok((record, observed_by))
+    }
+
+    /// Adds the facts on which a note rests: itself, where the engine answers it, and else what the answer of the plug-in
+    /// rests on. Says why where that is not known.
+    fn base(
+        &self,
+        note: NoteNo,
+        ends: &BTreeMap<String, End>,
+        facts: &mut Set<NoteNo>,
+        done: &mut Set<NoteNo>,
+    ) -> std::result::Result<(), String> {
+        if !done.insert(note) {
+            return Ok(());
+        }
+        let Note { question, answer, for_all } = self.store.facts.notes.get(note);
+        let asked = self.store.facts.questions.get(*question);
+        if for_all.is_some() {
+            return Err(format!("its answer to {} depends on who asks", text(asked)));
+        }
+        if *answer == Answer::Unknown {
+            return Err(format!("the answer to {} is not known", text(asked)));
+        }
+        match asked {
+            Question::Output(unit, name) => {
+                let now = self.settled.get(unit).filter(|_| ends.contains_key(unit));
+                match now.and_then(|one| one.outputs.get(name)).map(output) {
+                    Some(now) if holds(answer, &now) => Ok(()),
+                    _ => Err(format!("{} is not what {unit} ended with", text(asked))),
+                }
+            }
+            Question::Made(()) => Err("it rests on what the units of this build made, which has no answer".to_owned()),
+            _ if World::answers(asked) => {
+                facts.insert(note);
+                Ok(())
+            }
+            _ => match self.today.ground(*question) {
+                None => Err(format!("the plug-in does not say all that its answer to {} rests on", text(asked))),
+                Some((then, _)) if !holds(answer, then) => {
+                    Err(format!("the answer to {} changed while the units were settled", text(asked)))
+                }
+                Some((_, rests)) => rests.iter().try_for_each(|rest| self.base(*rest, ends, facts, done)),
+            },
+        }
+    }
+
+    /// For each unit that makes others, the text that the plug-in gave beside the answer to which units those are.
+    pub fn lines(&self) -> Vec<(String, String)> {
+        let facts = &self.store.facts;
+        let line = |(of, answer): (&Option<String>, &Answer)| {
+            let of = of.as_ref()?;
+            let question = facts.questions.find(&Question::Units(Some(of.clone())))?;
+            Some((of.clone(), facts.text(question, answer)?.clone()))
+        };
+        self.listed.iter().filter_map(line).collect()
+    }
+
+    /// The store, once the engine is done.
+    pub fn into_store(self) -> Store {
+        self.store
     }
 
     /// Asks the plug-in every question that a layer answers today, and gives how many those are and which answers differ.
@@ -493,6 +673,7 @@ impl<'a> Engine<'a> {
         let now = self.now()?;
         self.today.begin(now, self.ended());
         self.find(None, &[question])?;
+        self.listed.insert(of.map(str::to_owned), self.answer(None, question).clone());
         let units = self.read(question)?;
         units.ok_or_else(|| Error::new(format!("{} has no value", text(self.store.facts.questions.get(question)))))
     }
@@ -1643,6 +1824,7 @@ impl<'a> Engine<'a> {
     /// Writes the records that wait, as they are.
     fn write(&mut self) -> Result<()> {
         let records = std::mem::take(&mut self.pending);
+        let written: Vec<String> = records.iter().map(|record| record.unit.clone()).collect();
         let mut of_maker: Vec<(Rc<Maker>, Vec<Record>)> = Vec::new();
         for record in records {
             match of_maker.iter_mut().find(|(maker, _)| *maker == record.maker) {
@@ -1650,7 +1832,14 @@ impl<'a> Engine<'a> {
                 None => of_maker.push((record.maker.clone(), vec![record])),
             }
         }
-        of_maker.into_iter().try_for_each(|(maker, records)| self.store.write(&maker, records))
+        of_maker.into_iter().try_for_each(|(maker, records)| self.store.write(&maker, records))?;
+        // A record that is written is newer than all others of its unit.
+        for unit in written {
+            if let Some(record) = self.store.records(&unit).first() {
+                self.made_now.insert(unit, record.clone());
+            }
+        }
+        Ok(())
     }
 
     /// Adds the answer for all to each note whose answer depends on the asker, where the asker has a standpoint. It is asked

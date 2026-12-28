@@ -5,6 +5,8 @@
 //! - `upper` writes lines.txt in capitals to upper.txt. All that it asks is known before it runs.
 //! - `count` counts the lines of upper.txt, so it needs `upper`. Nothing is known before it runs.
 //! - `first` repeats the first line of lines.txt. It asks a question of this language: `["line", "1"]`.
+//!
+//! Each answer says all that it rests on, so a run without the plug-in (`run --if-unchanged`) can keep each unit.
 
 use serde_json::{Value, json};
 use std::fs;
@@ -23,14 +25,16 @@ fn line(number: &str) -> Value {
 
 fn answer(question: &Value) -> Value {
     if question.get("units").is_some() {
-        return json!({"value": [{"unit": "upper"}, {"unit": "count", "needs": ["upper"]}, {"unit": "first"}]});
+        let units = json!([{"unit": "upper"}, {"unit": "count", "needs": ["upper"]}, {"unit": "first"}]);
+        return json!({"value": units, "rests_on": [], "complete": true});
     }
     if question.get("may_keep").is_some() {
-        return json!("yes");
+        return json!({"answer": "yes", "rests_on": [], "complete": true});
     }
     if let Some(unit) = question.get("asks") {
         let known = json!({"asks": [{"file": "lines.txt"}], "complete": true});
-        return if unit == "upper" { json!({"value": known}) } else { json!({"value": {}}) };
+        let value = if unit == "upper" { known } else { json!({}) };
+        return json!({"value": value, "rests_on": [], "complete": true});
     }
     match question["own"][1].as_str() {
         Some(number) if question["own"][0] == "line" => {

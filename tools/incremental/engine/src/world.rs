@@ -49,6 +49,8 @@ pub struct World {
     looked: RefCell<(HashSet<(PathBuf, bool)>, usize)>,
     /// Where set, a kept look from before this time is not used, but taken anew ([`World::anew_since`]).
     fresh: Cell<Option<SystemTime>>,
+    /// Whether a stamp was taken that was not among those remembered.
+    learned: Cell<bool>,
 }
 
 /// Looks that are used again: one for each path and fact, shared by all units, while nothing that the run does writes.
@@ -254,6 +256,7 @@ impl World {
             shares: Cell::new(false),
             looked: RefCell::default(),
             fresh: Cell::new(None),
+            learned: Cell::new(false),
         }
     }
 
@@ -378,6 +381,11 @@ impl World {
         self
     }
 
+    /// The variables that the plug-in gets beside `PATH`, or `None` where it gets all.
+    pub fn given(&self) -> Option<&[String]> {
+        self.given.as_deref()
+    }
+
     /// Keeps other engines out of this directory for as long as the lock lives. They would write the same outputs.
     pub fn lock(&self) -> Result<File> {
         let root = File::open(self.root()).on(self.root().display())?;
@@ -398,6 +406,11 @@ impl World {
     /// What this one saw, with what it took.
     pub fn seen(&self) -> Ref<'_, Stamps> {
         self.seen.borrow()
+    }
+
+    /// Whether this one took a stamp that it did not remember.
+    pub fn learned(&self) -> bool {
+        self.learned.get()
     }
 
     /// Where the path of a question is.
@@ -582,6 +595,7 @@ impl World {
         // within a tick of it can change again and keep its stamp.
         if stamp == Stamp::of(&fs::metadata(path)?) && !stamp.since(looked - TICK) && !is_made_up() {
             self.seen.borrow_mut().insert(path.to_owned(), (stamp, content.clone()));
+            self.learned.set(true);
         }
         Ok(content)
     }
