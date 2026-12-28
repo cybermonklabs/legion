@@ -2364,6 +2364,11 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     },
     { issue_key: null, notify: false, project: "CORE", seq: 0 }
   ),
+  "issue.eligibility_changed": event("issue.eligibility_changed", {
+    eligible: false,
+    key: "CORE-1",
+    unmet_blockers: ["CORE-2"],
+  }),
   "issue.released": event("issue.released", { key: "CORE-1" }),
   "issue.role_holders_changed": event("issue.role_holders_changed", {
     holders: [],
