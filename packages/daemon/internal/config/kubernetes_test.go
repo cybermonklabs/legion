@@ -2030,9 +2030,36 @@ func TestAgentSecretsBlockSettlesWithDefaults(t *testing.T) {
 	got := cfg.Runtime.Kubernetes.AgentSecrets
 	want := &AgentSecretsConfig{
 		URL: "https://secrets.internal.example", TokenFile: "/var/run/legion/agent-secrets-token/token", Audience: "cipher", TokenExpirySeconds: 3600,
+		LauncherService: "legion-daemon",
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("agent_secrets = %+v, want %+v", got, want)
+	}
+}
+
+func TestAgentSecretsLauncherServiceNamesTheLoginsService(t *testing.T) {
+	path := writeConfigFile(t, kubernetesFile+"    agent_secrets:\n      url: https://secrets.internal.example\n"+agentSecretsTokenFile+"      launcher_service: example-daemon\n")
+	cfg, err := LoadForValidation(path, noEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Runtime.Kubernetes.AgentSecrets.LauncherService; got != "example-daemon" {
+		t.Errorf("a block with launcher_service example-daemon reads the service %q", got)
+	}
+	const key = agentSecretsKey + ".launcher_service"
+	var row *ConfigNestedKey
+	for _, entry := range ConfigReference() {
+		for i, nested := range entry.Nested {
+			if nested.Path+"."+nested.Name == key {
+				row = &entry.Nested[i]
+			}
+		}
+	}
+	switch {
+	case row == nil:
+		t.Errorf("the config reference has no row for %s", key)
+	case row.Default != "`legion-daemon`":
+		t.Errorf("the config reference gives %s the default %q, want `legion-daemon`", key, row.Default)
 	}
 }
 
@@ -2086,6 +2113,11 @@ func TestAgentSecretsBlockRefusals(t *testing.T) {
 		"blank audience":                       {"    agent_secrets:\n      url: https://s\n" + tf + "      audience: \"\"\n", "runtime.kubernetes.agent_secrets.audience must not be empty"},
 		"unknown key":                          {"    agent_secrets:\n      url: https://s\n" + tf + "      token: abc\n", "unknown key runtime.kubernetes.agent_secrets.token"},
 		"the removed launcher_token_file key":  {"    agent_secrets:\n      url: https://s\n" + tf + "      launcher_token_file: x\n", "unknown key runtime.kubernetes.agent_secrets.launcher_token_file"},
+		"blank launcher_service":               {"    agent_secrets:\n      url: https://s\n" + tf + "      launcher_service: \"\"\n", "runtime.kubernetes.agent_secrets.launcher_service must not be empty"},
+		"launcher_service of capitals":         {"    agent_secrets:\n      url: https://s\n" + tf + "      launcher_service: Legion-Daemon\n", "runtime.kubernetes.agent_secrets.launcher_service must be a broker service name: 1 to 64 lowercase letters, digits and hyphens"},
+		"launcher_service with an underscore":  {"    agent_secrets:\n      url: https://s\n" + tf + "      launcher_service: legion_daemon\n", "runtime.kubernetes.agent_secrets.launcher_service must be a broker service name: 1 to 64 lowercase letters, digits and hyphens"},
+		"launcher_service of 65 characters":    {"    agent_secrets:\n      url: https://s\n" + tf + "      launcher_service: " + strings.Repeat("a", 65) + "\n", "runtime.kubernetes.agent_secrets.launcher_service must be a broker service name: 1 to 64 lowercase letters, digits and hyphens"},
+		"a token where launcher_service goes":  {"    agent_secrets:\n      url: https://s\n" + tf + "      launcher_service: madeUpAgentSecretsToken0123\n", "runtime.kubernetes.agent_secrets.launcher_service must be a broker service name"},
 		"the removed operator key": {"    agent_secrets:\n      url: https://s\n" + tf + "      operator: sjawhar\n",
 			"runtime.kubernetes.agent_secrets.operator was removed (LEGION-664): the daemon logs in with its own ServiceAccount token (token_file), which no person approves, so it names no approver; delete the key"},
 		"not a mapping": {"    agent_secrets: yes\n", "runtime.kubernetes.agent_secrets must be a mapping"},

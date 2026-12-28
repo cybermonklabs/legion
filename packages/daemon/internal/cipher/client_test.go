@@ -342,6 +342,24 @@ func isKeySetOutage(err error) bool {
 	return errors.As(err, &api) && api.Status == http.StatusServiceUnavailable && api.Code == "ISSUER_UNAVAILABLE" && !IsPermanent(err)
 }
 
+func TestATokenLoginNamesTheClientsService(t *testing.T) {
+	for _, tc := range []struct{ name, service, want string }{
+		{"a client that names no service", "", "legion-daemon"},
+		{"a client that names its service", "example-daemon", "example-daemon"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			broker, server := newFakeBroker(t)
+			c := &Client{URL: server.URL, HTTP: server.Client(), TokenFile: tokenFile(t, "the-daemon's-token"), Service: tc.service}
+			if _, err := c.Login(context.Background()); err != nil {
+				t.Fatalf("Login: %v", err)
+			}
+			if got := broker.login(0); got.identifier != tc.want || got.service != tc.want {
+				t.Fatalf("token login = %+v, want identifier and service %s", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestLoginPostsTheTokenAndAKeyItThenSignsWith(t *testing.T) {
 	broker, server := newFakeBroker(t)
 	c := &Client{URL: server.URL, HTTP: server.Client(), TokenFile: tokenFile(t, "the-daemon's-token")}

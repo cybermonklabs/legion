@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
+// launcherService is the service a Client that names none logs in as.
 const launcherService = "legion-daemon"
 
 var (
@@ -55,6 +56,7 @@ type Client struct {
 	URL       string
 	HTTP      *http.Client
 	TokenFile string
+	Service   string
 	Log       *slog.Logger
 	Machine   MachineIdentity
 
@@ -169,7 +171,7 @@ func (c *Client) Login(ctx context.Context) (time.Time, error) {
 		return time.Time{}, err
 	}
 	c.state.Store(&loginState{cred: cred})
-	c.log().Info("agent-secrets: logged in with the daemon's ServiceAccount token", "expires_at", cred.expires.UTC().Format(time.RFC3339))
+	c.log().Info("agent-secrets: logged in with the daemon's ServiceAccount token", "service", c.loginService(), "expires_at", cred.expires.UTC().Format(time.RFC3339))
 	return cred.expires, nil
 }
 
@@ -188,7 +190,8 @@ func (c *Client) tokenLogin(ctx context.Context) (*credential, error) {
 		return nil, fmt.Errorf("agent-secrets login: generate key: %w", err)
 	}
 	now, issued := time.Now(), c.clockOrReal().Now()
-	request, err := signRequestObject(key, c.URL, launcherService, now)
+	service := c.loginService()
+	request, err := signRequestObject(key, c.URL, service, service, now)
 	if err != nil {
 		return nil, fmt.Errorf("agent-secrets login: sign request object: %w", err)
 	}
@@ -213,6 +216,13 @@ func (c *Client) tokenLogin(ctx context.Context) (*credential, error) {
 		return nil, fmt.Errorf("broker answered %d with no credential_id or no expires_at", status)
 	}
 	return &credential{key: key, id: answer.CredentialID, expires: answer.ExpiresAt, renewAt: issued.Add(answer.ExpiresAt.Sub(issued) / 2)}, nil
+}
+
+func (c *Client) loginService() string {
+	if c.Service != "" {
+		return c.Service
+	}
+	return launcherService
 }
 
 func unansweredLogin(ctx context.Context, err error) error {
@@ -314,7 +324,7 @@ func (c *Client) keepLoggedIn(ctx context.Context, retry loginRetry, retryAt tim
 func (c *Client) retryAfter(ctx context.Context, retry *loginRetry, err error) time.Time {
 	class, wait := retry.failed(err)
 	if ctx.Err() == nil {
-		c.log().Error("agent-secrets: the token login failed; retrying",
+		c.log().Error("agent-secrets: the token login failed; retrying", "service", c.loginService(),
 			"class", string(class), "schedule", class.schedule(), "retry_in", wait, "error", err)
 	}
 	return c.clockOrReal().Now().Add(wait)

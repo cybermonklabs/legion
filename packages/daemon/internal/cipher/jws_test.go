@@ -88,7 +88,7 @@ func thumbprintOfJWKForTest(m map[string]any) (string, error) {
 func TestSignRequestObjectHeaderAndClaims(t *testing.T) {
 	key := mustTestKey(t)
 	now := time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)
-	compact, err := signRequestObject(key, "https://secrets.test", "example-host-devbox.legion", now)
+	compact, err := signRequestObject(key, "https://secrets.test", "example-host-devbox.legion", "example-daemon", now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,14 +140,14 @@ func TestSignRequestObjectHeaderAndClaims(t *testing.T) {
 	if got := sortedKeys(detail); !reflect.DeepEqual(got, wantDetailKeys) {
 		t.Fatalf("authorization_details[0] keys = %v, want %v", got, wantDetailKeys)
 	}
-	if detail["type"] != "launcher_credential" || detail["identifier"] != "example-host-devbox.legion" || detail["service"] != "legion-daemon" {
+	if detail["type"] != "launcher_credential" || detail["identifier"] != "example-host-devbox.legion" || detail["service"] != "example-daemon" {
 		t.Fatalf("detail = %+v", detail)
 	}
 }
 
 func TestSignRequestObjectIssuerIsTheKeysThumbprint(t *testing.T) {
 	key := mustTestKey(t)
-	compact, err := signRequestObject(key, "https://secrets.test", "host", time.Now())
+	compact, err := signRequestObject(key, "https://secrets.test", "host", "legion-daemon", time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
