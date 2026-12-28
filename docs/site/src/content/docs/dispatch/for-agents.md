@@ -709,6 +709,9 @@ own 5xx other than `503 BROKER_UNAVAILABLE` or `503 PROOF_STORE_UNAVAILABLE`, an
 so and to check whether it did before retrying. A document `DELETE` that returns
 `503 TRANSACTION_TIMEOUT` wrote nothing. `503 TRANSACTION_OUTCOME_UNKNOWN` says that the outcome
 is unknown and that sending the delete again is safe.
+A document write whose save the database does not confirm within 10 seconds is answered
+`503 DOC_SERVICE_UNAVAILABLE`, with a message saying that the write may be stored: read the document
+before you send it again. A repeat under the same `Idempotency-Key` never stores it twice.
 The read-only delivery-rank POSTs return 5xx and 408 refusals without possible-write advice or GET's extra 503 retries.
 `dispatch api`'s request, a write too, carries no key either: it is sent again after
 `429 OVERLOADED` or `429 EDIT_QUEUE_FULL`, which Dispatch answers before the request runs, and a

@@ -1104,7 +1104,7 @@ func TestAVersionsCreditIsConsumedExactlyWhenItsCommitLands(t *testing.T) {
 	read(0)
 	state.mu.Unlock()
 	paused := pausedCommitTx{Tx: tx, before: func() { tryRead(1) }, after: func() { tryRead(2) }}
-	if err := service.commitConsuming(ctx, paused, []roomCapture{{room: artifactID, capture: capture}}, nil); err != nil {
+	if err := service.commitConsuming(ctx, paused, []roomCapture{{room: artifactID, capture: capture}}, true, nil); err != nil {
 		t.Fatalf("commit the version: %v", err)
 	}
 	state.mu.Lock()
