@@ -97,7 +97,12 @@ function renderPage(
   const listProjects = spyOn(api, "listProjects").mockResolvedValue(projects);
   const listIssues = spyOn(api, "listIssues").mockImplementation(boardIssues);
   const getMyState = spyOn(api, "getMyState").mockResolvedValue({});
-  const listProjectArtifacts = spyOn(api, "listProjectArtifacts").mockResolvedValue([]);
+  const listProjectArtifacts = spyOn(api, "listProjectArtifacts").mockResolvedValue({
+    items: [],
+    limit: 200,
+    offset: 0,
+    total: 0,
+  });
   const listProjectArchitectureSources = spyOn(api, "listProjectArchitectureSources");
   if (sources === "pending") {
     listProjectArchitectureSources.mockImplementation(() => Promise.withResolvers<never>().promise);
@@ -557,6 +562,32 @@ test("the bare project path opens on Issues with the filter parameters forwarded
     expect(await screen.findByRole("searchbox", { name: "Search issues" })).toHaveValue("core");
   } finally {
     page.restore();
+  }
+});
+
+test("an old Delivery or Pipeline tab address opens on Issues, even with an architecture source, and neither tab is offered", async () => {
+  for (const tab of ["delivery", "pipeline"]) {
+    const page = renderPage(
+      `/projects/CORE/${tab}?from=2026-12-01T00%3A00%3A00Z`,
+      undefined,
+      "alice",
+      0,
+      [coreSource]
+    );
+    try {
+      await waitFor(() =>
+        expect(screen.getByTestId("location").textContent).toBe("/projects/CORE/issues")
+      );
+      expect(await screen.findByRole("tab", { name: "Issues" })).toHaveAttribute(
+        "aria-selected",
+        "true"
+      );
+      expect(screen.queryByRole("heading", { name: "Page not found" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("tab", { name: "Delivery" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("tab", { name: "Pipeline" })).not.toBeInTheDocument();
+    } finally {
+      page.restore();
+    }
   }
 });
 

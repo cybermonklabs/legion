@@ -2,7 +2,6 @@ import { INBOX_THREAD_KINDS } from "@legion/contracts/dispatch-api-constants";
 
 import {
   infiniteQueryOptions,
-  keepPreviousData,
   type QueryFunctionContext,
   queryOptions,
   replaceEqualDeep,
@@ -25,9 +24,8 @@ import { liveSocketFor } from "./live-socket";
 import { anyPendingMutation, subscribeToPendingMutations } from "./pending-writes";
 import { queryRetry } from "./query-client";
 import type {
+  ArtifactV2,
   DeliveryLiveView,
-  DeliveryLiveWindow,
-  DeliveryTimelineWithMeasures,
   InboxRow,
   IssueDetails,
   LegionIssueResponse,
@@ -133,7 +131,10 @@ export const issueQuery = (key: string | undefined, full = false) =>
     queryKey: full ? ["issue", key, "full"] : ["issue", key],
     queryFn: (): Promise<IssueDetails> => {
       if (key === undefined) throw new Error("An issue read needs the issue's key.");
-      return api.getIssue(key, full ? undefined : { artifacts: "documents", versions: "latest" });
+      return api.getIssue(key, {
+        ...(full ? {} : { artifacts: "documents", versions: "latest" }),
+        referenced_by_count: "none",
+      });
     },
     structuralSharing: (cached: unknown, next: unknown) =>
       olderIssue(next, cached) ? cached : replaceEqualDeep(cached, next),
@@ -169,6 +170,7 @@ export const standingResultsQuery = (key: string, trees: boolean) =>
         trees ? { results: "standing" } : { results: "standing", comparisons: "none" },
         trees
       ),
+    refetchOnMount: "always",
   });
 
 export const checkHistoryQuery = (key: string, check: string) =>
@@ -401,31 +403,6 @@ export const projectArchitectureSourcesQuery = (project: string) =>
     queryFn: () => api.listProjectArchitectureSources(project),
   });
 
-const PROJECT_FLOW_POLL_MS = 60_000;
-
-const DAY_MS = 24 * 60 * 60 * 1000;
-
-export const projectDeliveryQuery = (project: string, window: DeliveryLiveWindow) =>
-  queryOptions({
-    queryKey: ["project-flow", project, "delivery", window],
-    queryFn: () => {
-      if ("from" in window) return api.getProjectDelivery(project, window);
-      const to = Date.now();
-      return api.getProjectDelivery(project, {
-        from: new Date(to - window.preset * DAY_MS).toISOString(),
-        to: new Date(to).toISOString(),
-      });
-    },
-    refetchInterval: PROJECT_FLOW_POLL_MS,
-  });
-
-export const projectPipelineQuery = (project: string) =>
-  queryOptions({
-    queryKey: ["project-flow", project, "pipeline"],
-    queryFn: () => api.getProjectPipeline(project),
-    refetchInterval: PROJECT_FLOW_POLL_MS,
-  });
-
 export const projectDefaultAssigneesQuery = () =>
   queryOptions({
     queryKey: ["project-default-assignees"],
@@ -566,7 +543,6 @@ const GITHUB = {
 } as const;
 
 interface DeliveryLiveBodies {
-  readonly timeline: DeliveryTimelineWithMeasures;
   readonly legion_issue: LegionIssueResponse;
 }
 
@@ -580,20 +556,6 @@ function subscribeLive<K extends keyof DeliveryLiveBodies>(
 }
 
 export { GITHUB, LIVE, subscribeLive };
-
-export const deliveryTimelineQuery = (view: DeliveryLiveView & { kind: "timeline" }) =>
-  queryOptions({
-    ...LIVE,
-    placeholderData: keepPreviousData,
-    queryKey: ["delivery", "timeline", view],
-    queryFn: (context) => subscribeLive(context, view),
-  });
-
-export const deliveryRunQuery = (id: number) =>
-  queryOptions({
-    queryKey: ["delivery", "run", id],
-    queryFn: () => api.getDeliveryRun(id),
-  });
 
 export const deliverySettingsQuery = () =>
   queryOptions({
@@ -639,6 +601,33 @@ export const myAgreementsQuery = (askIds: readonly string[]) =>
         page = await api.listMyAgreements({ ask, limit: MY_AGREEMENTS_PAGE, offset: next });
       }
     },
+  });
+
+export async function listAllProjectDocuments(
+  project: string,
+  includeDeleted = false
+): Promise<ArtifactV2[]> {
+  const documents: ArtifactV2[] = [];
+  let offset = 0;
+  for (;;) {
+    const page = await api.listProjectArtifacts(project, {
+      issue: "none",
+      ...(includeDeleted ? { include_deleted: true } : {}),
+      limit: 200,
+      offset,
+    });
+    const rows = page.items ?? [];
+    documents.push(...rows);
+    const next = nextOffsetPage({ offset: page.offset, rows, total: page.total });
+    if (next === undefined || rows.length === 0) return documents;
+    offset = next;
+  }
+}
+
+export const projectDocumentsQuery = (project: string) =>
+  queryOptions({
+    queryKey: ["project", project, "artifacts"],
+    queryFn: () => listAllProjectDocuments(project),
   });
 
 export const legionDaemonQuery = (project: string) =>

@@ -578,17 +578,21 @@ type keptRun struct {
 func TestKeptDecisionsReachTheCurrentArchitectOnce(t *testing.T) {
 	t.Parallel()
 	steps := keptPropertyEnv(t, "LEGION_KEPT_PROPERTY_STEPS", keptPropertySteps)
+	var mu sync.Mutex
 	var all keptCounts
 	var seeds, failedSeeds int
 	var modeSeeds [keptModes]int
 	t.Run("seeds", func(t *testing.T) {
 		for _, seed := range keptPropertySeeds(t) {
 			t.Run(fmt.Sprintf("seed-%d", seed), func(t *testing.T) {
+				t.Parallel()
 				run := newKeptRun(t, seed, steps)
 				run.drive()
 				run.quiesce()
 				run.held()
 				run.report()
+				mu.Lock()
+				defer mu.Unlock()
 				all.add(run.counts)
 				seeds++
 				if run.counts.failedClaim > 0 {
@@ -2891,7 +2895,7 @@ func keptRowOfDelivery(id string) int64 {
 }
 
 func keptRowOfKey(key string) int64 {
-	row, _, ok := record.ParseOutboxKey(key)
+	row, _, _, ok := record.ParseOutboxKey(key)
 	if !ok {
 		return 0
 	}

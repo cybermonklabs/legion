@@ -65,8 +65,9 @@ const sleepBinary = Bun.which("sleep");
 
 function serverBinary(path: string, marker: string): void {
   copyFileSync(sleepBinary as string, path);
-  appendFileSync(path, `\n${marker}\n`);
+  // The copied tool may have a read-only mode.
   chmodSync(path, 0o755);
+  appendFileSync(path, `\n${marker}\n`);
 }
 
 function webDist(path: string, name: string): void {

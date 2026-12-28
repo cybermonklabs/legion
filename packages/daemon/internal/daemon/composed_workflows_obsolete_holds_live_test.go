@@ -597,11 +597,11 @@ func assertObsoleteHoldsEpisode(t *testing.T, pool *store.Pool, f obsoleteHoldsF
 			opened++
 		}
 	}
-	if opened != 1 || projections != 1 || points != 3 || effect.Part != composed.PartWorkflow || effect.Issue != f.Issue ||
+	if opened != 1 || projections != 1 || points != 0 || effect.Part != composed.PartWorkflow || effect.Issue != f.Issue ||
 		int64(effect.Workflow.ID) != episode || effect.Workflow.Kind != coreworkflow.EffectOweEntry ||
 		effect.Workflow.Owe.Task != f.Task || effect.Workflow.Owe.Role != string(e.Role) ||
 		effect.Workflow.Owe.Entry != e.Entry || int(effect.Workflow.Owe.Place) != e.Place || effect.Workflow.Owe.Claim != string(e.Claim) {
-		t.Fatalf("obsolete-holds durable start needs one exact table entry, one projection, one kept owe-entry effect and three points; got %d/%d/%d", opened, projections, points)
+		t.Fatalf("obsolete-holds durable start needs one exact table entry, one projection, one kept owe-entry effect and no point; got %d/%d/%d", opened, projections, points)
 	}
 }
 
@@ -664,9 +664,9 @@ func obsoleteHoldsIncarnation(t *testing.T, pool *store.Pool, token claim.Token)
 func endObsoleteHoldsWriterTurn(t *testing.T, r *stepRecordsRig, token claim.Token, incarnation string) {
 	t.Helper()
 	c := r.d.claim(token)
-	if c.State != string(supervise.StateWorking) || c.Locator == nil || c.Locator.Incarnation != incarnation {
-		t.Fatalf("obsolete-holds busy agent %s after boot: state %s, process %+v; want it working on the writer's process %s",
-			token, c.State, c.Locator, incarnation)
+	if !claimHeldIn(c, supervise.StateWorking, nil) || c.Locator == nil || c.Locator.Incarnation != incarnation {
+		t.Fatalf("obsolete-holds busy agent %s after boot: state %s, in a turn %t, process %+v; want it in a turn on the writer's process %s",
+			token, c.State, c.InTurn, c.Locator, incarnation)
 	}
 	r.rt.Emit(runtime.Observation{Locator: *c.Locator, Kind: runtime.Gone, At: time.Now()})
 }
