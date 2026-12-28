@@ -37,18 +37,35 @@ func readDocument(t *testing.T, rendered []byte) statedDocument {
 	return document
 }
 
-// TestTheDocumentHoldsAModulesOperations renders the documents of the module list with the scratch
-// module added: each of its operations is stated once at each version, beside every path and
-// schema of package api's rows, which keep their bytes but for a schema that both parts name.
-func TestTheDocumentHoldsAModulesOperations(t *testing.T) {
+// TestTheJoinedDocumentHoldsEachOperationOnce renders the documents of the module list with the
+// scratch module added: they hold each composed route once and nothing else, and every path and
+// schema of package api's rows keeps its bytes but for a schema that both parts name.
+func TestTheJoinedDocumentHoldsEachOperationOnce(t *testing.T) {
 	t.Parallel()
 	rows, err := api.RenderOpenAPI()
 	if err != nil {
 		t.Fatal(err)
 	}
-	joined, err := app.Build(append(app.Modules(), scratchModule()), api.Deps{TestHooksEnabled: true}).RenderOpenAPI()
+	composition := app.Build(append(app.Modules(), scratchModule()), api.Deps{TestHooksEnabled: true})
+	joined, err := composition.RenderOpenAPI()
 	if err != nil {
 		t.Fatal(err)
+	}
+	stated := 0
+	paths := map[string]map[string]json.RawMessage{}
+	for _, file := range joined {
+		for path, methods := range readDocument(t, file.Bytes).Paths {
+			paths[path] = methods
+			stated += len(methods)
+		}
+	}
+	for _, route := range composition.Routes {
+		if paths[route.Pattern()][strings.ToLower(route.Method())] == nil {
+			t.Errorf("%s of module %s is composed, and the document does not state it", route.Key(), route.Module)
+		}
+	}
+	if stated != len(composition.Routes) {
+		t.Errorf("the documents state %d operations, want the %d composed routes", stated, len(composition.Routes))
 	}
 	for index, stated := range [][]struct {
 		path, method, id string

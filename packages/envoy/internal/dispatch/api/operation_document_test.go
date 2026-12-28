@@ -12,12 +12,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-// TestAMovedOperationIsStatedAsItsRow states each /api/v2 row of the table as the module operation
+// TestAMovedOperationKeepsItsIDNamesAndExtensions states each /api/v2 row of the table as the module operation
 // it will become, with the stamps the table gave it, and holds it to the operation the old emitter
 // writes for the row: its ID, description, extensions, parameters, request body and answers, each
 // schema under today's name. The binary's Huma error constructor is package app's, which its
 // external tests link.
-func TestAMovedOperationIsStatedAsItsRow(t *testing.T) {
+func TestAMovedOperationKeepsItsIDNamesAndExtensions(t *testing.T) {
 	t.Parallel()
 	hooks := openAPIHookRoutes(apiV2)
 	var operations []StampedOperation

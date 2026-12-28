@@ -3552,10 +3552,7 @@ func WriteJSON(w http.ResponseWriter, status int, body any) {
 }
 
 // errorBody is the body of every refusal writeError answers, on every route.
-type errorBody struct {
-	Code  string `json:"code"`
-	Error string `json:"error"`
-}
+type errorBody = routing.ErrorBody
 
 // writeError is the error writer of both API versions: it answers code as the version the
 // mount put on the request names it (requestAPIVersion), with its v1 name and status on a
