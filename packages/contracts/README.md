@@ -144,6 +144,8 @@ A request carries a `request_id`, new for each try, and exactly one of `presence
 A process without that id sends no `end`: its presence has the key of every other process without one, so an `end` could remove the presence of the next.
 An answer says that the presence `stands` as it was sent or is `ended`, or it carries a `refusal`; no answer counts as `unavailable`.
 `unavailable` means that the write is not confirmed, and it may be stored all the same: the session asks again after `retry_after_ms`.
+A session counts a heartbeat without an answer as lost after `HEARTBEAT_ANSWER_WAIT_MS`.
+`HEARTBEAT_PAUSE_MAX_MS` bounds each pause before its next try, also the one that an answer names: a session takes a `retry_after_ms` above it as `HEARTBEAT_PAUSE_MAX_MS`.
 `bad_request` means that the request itself is wrong: the session does not repeat it, and its next regular heartbeat goes all the same.
 A decoder keeps a code that this release does not know, since a service deployed later can answer one, and the session treats it as `bad_request`; an encoder refuses it.
 Go's `DecodeHeartbeatRequest` gives the request's id beside a refusal, since the service names it in the answer.

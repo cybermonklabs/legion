@@ -1,0 +1,18 @@
+kind: Added
+body: |-
+  Envoy's read service, `envoy-catchup` (`cmd/catchup`, in the Envoy image at
+  `/usr/local/bin/envoy-catchup`), answers the heartbeat of a session of the native path: it writes or
+  removes the presence of the process, and says whether that is confirmed. It keeps its own record
+  beside the presences, from which `presence.ReadServiceRecord` tells a missing session from a missing
+  service. `cmd/catchup/README.md` holds its three settings, its metrics and its lifecycle. The alert
+  `envoy_catchup_away` fires when no replica has written that record for 90 seconds, and
+  `envoy_catchup_heartbeats_refused` when more than 5 percent of the heartbeats do not get through.
+  `natsgrant.CatchupAnswer` and `natsgrant.CatchupStore` are the grants of its two logins. No
+  deployment runs the service yet, and no login is given these grants yet.
+  `presence.End` removes one process's presence, and `presence.LastServiceRecord` and
+  `presence.WriteServiceRecord` read and write the service's record.
+  `presence.ServiceRecord.AbsenceKnown` no longer trusts a record that was stored more than 90 seconds
+  ahead of the reader's clock. `natscred.ExpiryOf` reads when a service token ends, by its own claim.
+time: 2026-12-28T01:00:00Z
+custom:
+  Issue: INFRA-8632

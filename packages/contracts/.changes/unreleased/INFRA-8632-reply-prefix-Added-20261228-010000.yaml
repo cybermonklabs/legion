@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  `sessionServiceReplyPrefix(sid, ctx)` in `@legion/contracts/envoy-native` is the prefix of the
+  replies that a session's context takes from Envoy's read service. The service answers at this prefix
+  and the `request_id` of the request, and nowhere else, so a request names no reply address.
+  `HEARTBEAT_ANSWER_WAIT_MS` is how long a session waits for the answer to a heartbeat before it counts as
+  lost. `HEARTBEAT_PAUSE_MAX_MS` bounds each pause before the next try, also the one that an answer names: a
+  session takes a `retry_after_ms` above it as `HEARTBEAT_PAUSE_MAX_MS`. The service counts on both: it says
+  that a missing presence means anything only once it has been there for as long as the two together.
+time: 2026-12-28T01:00:00Z
+custom:
+  Issue: INFRA-8632

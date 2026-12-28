@@ -42,6 +42,14 @@ func TestEachOperationRefusesWhatNamesNoOneKeyBeforeAnyRequest(t *testing.T) {
 		var refused *presence.Refused
 		require.ErrorAs(t, err, &refused)
 	})
+	t.Run("End of a session id with a dot", func(t *testing.T) {
+		var refused *presence.Refused
+		require.ErrorAs(t, presence.End(ctx, nil, "ses.a", "a1"), &refused)
+	})
+	t.Run("End of a process with no instance id", func(t *testing.T) {
+		var refused *presence.Refused
+		require.ErrorAs(t, presence.End(ctx, nil, "ses_a", ""), &refused)
+	})
 	t.Run("Write of a record the codec refuses", func(t *testing.T) {
 		bad := record
 		bad.Capabilities = []string{"Aside"}

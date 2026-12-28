@@ -1,0 +1,261 @@
+//go:build natslive
+
+package catchup_test
+
+import (
+	"fmt"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	natsgo "github.com/nats-io/nats.go"
+	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/natsgrant"
+)
+
+const writesAtOnce = 256
+
+type heldStore struct {
+	url    string
+	admin  *natsgo.Conn
+	writes chan *natsgo.Msg
+}
+
+func startHeldStore(t *testing.T) *heldStore {
+	t.Helper()
+	_, url := testnats.StartConfig(t, hubUsers(t, natsgrant.CatchupAnswer()), nil, true)
+	return heldStoreOf(t, url)
+}
+
+func heldStoreOf(t *testing.T, url string) *heldStore {
+	t.Helper()
+	s := &heldStore{url: url, admin: connectAs(t, url), writes: make(chan *natsgo.Msg, 2*writesAtOnce)}
+	_, err := s.admin.ChanSubscribe("$KV."+native.PresenceBucket+".*.*", s.writes)
+	require.NoError(t, err)
+	record := "$KV." + native.PresenceBucket + "." + native.ReadServiceKey
+	_, err = s.admin.Subscribe("$JS.API.DIRECT.GET."+presenceStream+"."+record, func(get *natsgo.Msg) {
+		_ = get.RespondMsg(&natsgo.Msg{Header: natsgo.Header{"Status": {"404"}, "Description": {"Message Not Found"}}})
+	})
+	require.NoError(t, err)
+	_, err = s.admin.Subscribe(record, func(write *natsgo.Msg) {
+		_ = write.Respond(fmt.Appendf(nil, `{"stream":%q,"seq":1}`, presenceStream))
+	})
+	require.NoError(t, err)
+	require.NoError(t, s.admin.FlushWithContext(testnats.Context(t)))
+	return s
+}
+
+func (s *heldStore) awaitOneReplica(t *testing.T) {
+	t.Helper()
+	testwait.Until(t, "one replica to be left in the queue", func() ([]string, bool) {
+		held := testnats.Subscriptions(t, s.admin, heartbeatSubject(t, sessionA))
+		return held, len(held) == 1
+	})
+}
+
+func (s *heldStore) requireStands(t *testing.T, session *client, heartbeats int) {
+	t.Helper()
+	for i := range heartbeats {
+		answered := session.begin(t, fmt.Sprintf("b%d", i))
+		confirm(t, testwait.Receive(t, "the write of a heartbeat", s.writes))
+		got := testwait.Receive(t, "the answer of a heartbeat", answered)
+		require.NoError(t, got.err)
+		require.Equal(t, native.HeartbeatPresenceStands, got.answer.Presence)
+	}
+}
+
+func confirm(t *testing.T, write *natsgo.Msg) {
+	t.Helper()
+	require.NoError(t, write.Respond(fmt.Appendf(nil, `{"stream":%q,"seq":1}`, presenceStream)))
+}
+
+type asked struct {
+	answer native.HeartbeatAnswer
+	err    error
+}
+
+func (c *client) begin(t *testing.T, instance string) <-chan asked {
+	t.Helper()
+	record, id := presenceOf(c.sid, instance), newRequestID()
+	body, err := native.EncodeHeartbeatRequest(native.HeartbeatRequest{RequestID: id, Presence: &record})
+	require.NoError(t, err)
+	posted, err := c.post(t, id, body)
+	require.NoError(t, err)
+	ctx, answered := testnats.Context(t), make(chan asked, 1)
+	go func() {
+		select {
+		case msg := <-posted:
+			answer, err := native.DecodeHeartbeatAnswer(msg.Data)
+			answered <- asked{answer, err}
+		case <-ctx.Done():
+			answered <- asked{err: ctx.Err()}
+		}
+	}()
+	return answered
+}
+
+func TestAHeartbeatThatFindsNoPlaceIsUnavailable(t *testing.T) {
+	t.Parallel()
+	s := startHeldStore(t)
+	r := startAttending(t, s.url)
+	session := signIn(t, s.url, sessionA)
+	var under []<-chan asked
+	var writes []*natsgo.Msg
+	for i := range writesAtOnce {
+		under = append(under, session.begin(t, fmt.Sprint(i)))
+		writes = append(writes, testwait.Receive(t, "a write to reach the store", s.writes))
+	}
+	require.EqualValues(t, writesAtOnce, r.metric(t, "envoy_catchup_writes_under_way"))
+	armed := r.clock.Arms()
+	above := session.begin(t, "above")
+	testwait.Until(t, "the heartbeat above the limit to wait for a place", func() (int, bool) { return r.clock.Arms(), r.clock.Arms() > armed })
+	r.advance(t, time.Second)
+	refused := testwait.Receive(t, "the answer of the heartbeat above the limit", above)
+	require.NoError(t, refused.err)
+	requireUnavailable(t, refused.answer)
+	r.awaitOutcomes(t, "no_place", 1)
+	require.Zero(t, r.outcomes(t, "unavailable"))
+
+	armed = r.clock.Arms()
+	waiting := session.begin(t, "waiting")
+	testwait.Until(t, "the next heartbeat to wait for a place", func() (int, bool) { return r.clock.Arms(), r.clock.Arms() > armed })
+	confirm(t, writes[0])
+	confirm(t, testwait.Receive(t, "the write of the heartbeat that waited", s.writes))
+	stands := testwait.Receive(t, "the answer of the heartbeat that waited", waiting)
+	require.NoError(t, stands.err)
+	require.Equal(t, native.HeartbeatPresenceStands, stands.answer.Presence)
+	for _, write := range writes[1:] {
+		confirm(t, write)
+	}
+	for _, answered := range under {
+		got := testwait.Receive(t, "the answer of a heartbeat within the limit", answered)
+		require.NoError(t, got.err)
+	}
+	testwait.Until(t, "no write to be under way", func() (float64, bool) {
+		under := r.metric(t, "envoy_catchup_writes_under_way")
+		return under, under == 0
+	})
+	r.advance(t, recordEvery-time.Second)
+	r.awaitLine(t, "the replica to say why it writes no record", "does not write its own record", "256 other writes were under way")
+}
+
+func TestAStopLeavesTheQueueBeforeItEndsWhatIsUnderWay(t *testing.T) {
+	t.Parallel()
+	s := startHeldStore(t)
+	leaving := startReplica(t, s.url)
+	session := signIn(t, s.url, sessionA)
+	underWay := session.begin(t, "a1")
+	write := testwait.Receive(t, "the write to reach the store", s.writes)
+	staying := startReplica(t, s.url)
+
+	leaving.end()
+	s.awaitOneReplica(t)
+	s.requireStands(t, session, 20)
+	staying.awaitOutcomes(t, "stands", 20)
+	select {
+	case err := <-leaving.ended:
+		t.Fatalf("the replica stopped with a heartbeat under way: %v", err)
+	default:
+	}
+	confirm(t, write)
+	got := testwait.Receive(t, "the answer of the heartbeat that was under way", underWay)
+	require.NoError(t, got.err)
+	require.Equal(t, native.HeartbeatPresenceStands, got.answer.Presence)
+	require.NoError(t, leaving.stop(t))
+}
+
+func TestHeartbeatsGoOnWhereAReplicaIsKilled(t *testing.T) {
+	t.Parallel()
+	s := startHeldStore(t)
+	proxy := testnats.StartProxy(t, s.url)
+	startReplica(t, proxy.URL())
+	staying := startReplica(t, s.url)
+	session := signIn(t, s.url, sessionA)
+	require.Len(t, testnats.Subscriptions(t, s.admin, heartbeatSubject(t, sessionA)), 2)
+	proxy.Cut()
+	s.awaitOneReplica(t)
+	s.requireStands(t, session, 20)
+	staying.awaitOutcomes(t, "stands", 20)
+}
+
+func TestAStopWithNoServerEnds(t *testing.T) {
+	t.Parallel()
+	proxy := testnats.StartProxy(t, startHeldStore(t).url)
+	proxy.Cut()
+	r := runReplica(t, proxy.URL())
+	for _, series := range []string{"envoy_catchup_own_record_timestamp_seconds", "envoy_catchup_own_record_since_timestamp_seconds"} {
+		require.Zero(t, r.metric(t, series), "%s of a replica that has read no record", series)
+	}
+	require.NoError(t, r.stop(t))
+}
+
+func TestAReplicaSaysWhatItsBucketLacks(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.StartConfig(t, hubUsers(t, natsgrant.CatchupAnswer()), []string{"-js"}, true)
+	admin := connectAs(t, url)
+	js, err := admin.JetStream()
+	require.NoError(t, err)
+	r := runReplica(t, url)
+	says := func(want int, text string) {
+		t.Helper()
+		testwait.Until(t, fmt.Sprintf("/readyz to answer %d and say %q", want, text), func() (string, bool) {
+			r.clock.Advance(recordAgain)
+			code, body := r.get("/readyz")
+			return body, code == want && strings.Contains(body, text)
+		})
+	}
+	says(http.StatusServiceUnavailable, "it does not exist, or has no leader")
+	r.awaitLastTry(t, "failed")
+	session := signIn(t, url, sessionA)
+	requireUnavailable(t, session.beat(t, "a1"))
+
+	stream := bucketStream(1)
+	stream.AllowDirect = false
+	testnats.CreateStreamOn(t, admin, stream)
+	says(http.StatusServiceUnavailable, "its allow_direct is off")
+	require.Equal(t, native.HeartbeatPresenceStands, session.beat(t, "a1").Presence)
+
+	stream.AllowDirect = true
+	_, err = js.UpdateStream(&stream)
+	require.NoError(t, err)
+	says(http.StatusOK, `"status":"healthy"`)
+	for _, lacks := range []string{"it does not exist, or has no leader", "its allow_direct is off"} {
+		require.Equal(t, 1, strings.Count(r.logs.String(), lacks), "the log says it once for each time that it begins:\n%s", r.logs)
+	}
+}
+
+func TestAnAnswerThatTheServerRefusesIsCounted(t *testing.T) {
+	t.Parallel()
+	grant := natsgrant.CatchupAnswer()
+	grant.Publish = []string{"nowhere.>"}
+	_, url := testnats.StartConfig(t, hubUsers(t, grant), nil, true)
+	s := heldStoreOf(t, url)
+	r := startReplica(t, url)
+	session := signIn(t, url, sessionA)
+	for _, instance := range []string{"a1", "a2"} {
+		session.begin(t, instance)
+		confirm(t, testwait.Receive(t, "the write of a heartbeat", s.writes))
+	}
+	testwait.Until(t, "the replica to count both answers that the server refused", func() (float64, bool) {
+		refused := r.metric(t, "envoy_catchup_answers_refused_total")
+		return refused, refused == 2
+	})
+	r.awaitOutcomes(t, "stands", 2)
+	require.Equal(t, 1, strings.Count(r.logs.String(), "refuses the answers"), "the log says it once:\n%s", r.logs)
+}
+
+func TestAReplicaThatMayNotSubscribeEnds(t *testing.T) {
+	t.Parallel()
+	grant := natsgrant.CatchupAnswer()
+	grant.Subscribe = []string{natsgrant.CatchupHeartbeats + " another-queue"}
+	_, url := testnats.StartConfig(t, hubUsers(t, grant), nil, true)
+	r := runReplica(t, url)
+	err := testwait.Receive(t, "the replica to end", r.ended)
+	r.ended <- err
+	require.ErrorIs(t, err, natsgo.ErrPermissionViolation)
+}

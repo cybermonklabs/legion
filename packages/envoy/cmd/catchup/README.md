@@ -1,0 +1,137 @@
+# Read service
+
+`envoy-catchup` takes the heartbeats of the sessions of Envoy's native path and writes their presences.
+Such a session stores nothing itself: each of its processes sends its presence at its start and every 90 seconds, and says when it ends.
+The service writes or removes the one key of that process in the bucket `envoy_presence`, and answers.
+`packages/contracts/src/envoy-native-heartbeat.ts` holds the form of the call.
+`--help` prints the settings and does not connect to NATS.
+
+It takes no session mail yet.
+
+The program creates no bucket.
+`envoy_presence` has to exist, with `allow_direct`: the storage login reads the service's own record by a direct get, and has no other read.
+While one of the two is missing, `/readyz` answers 503, and its body and one line of the log say which.
+Without the bucket every heartbeat is `unavailable`; without `allow_direct` heartbeats are written, but not the service's own record.
+
+## Settings
+
+The program reads only these three rows.
+A wrong value ends the start and names the setting.
+
+| Setting | Default | Rule |
+| --- | --- | --- |
+| `ENVOY_CATCHUP_NATS_URLS` | Required | Comma-separated NATS server URLs, without a credential. |
+| `ENVOY_CATCHUP_NATS_TOKEN_FILE` | Required | Readable file that holds the service token. It is read again at each sign-in. A token of any life will do that is replaced at least a minute before it ends. |
+| `ENVOY_CATCHUP_HEALTH_PORT` | `8080` | Decimal port, from 1 to 65535, of `/healthz`, `/readyz` and `/metrics`. |
+
+## The two logins
+
+The program holds two connections.
+Both present the same token, and the user name says which grant each asks for (`natsgrant/catchup.go`).
+
+| User | What it does | What it may do |
+| --- | --- | --- |
+| `catchup-answer` | Takes the heartbeats in the queue `envoy-catchup`, and answers | Nothing on any store |
+| `catchup-store` | Writes and removes presences, and keeps the service's own record | Answer nobody |
+
+So an answer can never become a write: the server refuses it.
+
+The hub ends each login after at most 10 minutes, and earlier where the token ends.
+So the replica renews both together, at a random moment 4 to 6 minutes before that end:
+
+1. Two new connections sign in with the token that the file holds then, and the server confirms the new subscription.
+2. From then on the new pair counts. The old one stays in the queue for 1 more second, since the other servers of a cluster hear of the new subscription a moment later.
+3. The old one leaves the queue, answers everything that the server had sent it, within 10 seconds, and closes. A heartbeat that is still unanswered then gets no answer, and its session asks again after its own wait.
+
+The queue gives each heartbeat to one of the two, so none is lost and none is answered twice.
+While the token in the file would not outlast the login that stands, the replica looks again every 5 seconds.
+A renewal that does not get in within 10 seconds is tried again after 5, and the log says so once, with the reason.
+If none gets in before the end, the hub cuts the old login and it signs in again by itself, with a gap of usually less than a second.
+
+## A heartbeat
+
+1. The session and the context come from the subject, `envoy.catchup.v1.heartbeat.session.<session>.<context>`, to which the caller's own right to publish binds it.
+2. The answer goes to `_INBOX_envoy.session.<session>.<context>.catchup.<request_id>`. A request names no reply address. The service never uses one that it is given, since between two accounts nobody can see where that leads.
+3. A request of the wrong form is refused with `bad_request`. Without a valid `request_id`, or with a context that is none, it gets no answer and is only counted.
+4. The write has 3 seconds. Only a confirmed one is answered `stands` or `ended`. Every other one is `unavailable`, since it may be stored all the same.
+
+At most 256 writes are under way at one time.
+A request above that waits up to 1 second for a place and is then `unavailable`.
+Each `unavailable` names a wait between 1 and 5 seconds, drawn at random, so that a burst does not come back as one.
+
+A session that gets no answer asks again, so a lost heartbeat costs a few seconds and no presence.
+
+## The service's own record
+
+While no replica runs, every presence grows old, and that says nothing about the sessions.
+So each replica writes the key `_read_service` in the same bucket every 15 seconds.
+Its record says since when presences are written without a break, and `presence.ServiceRecord.AbsenceKnown` is how a reader asks whether a missing presence means anything.
+
+A replica writes it only while it can take heartbeats:
+
+- the server has its subscription, and the replica has attended for 41 seconds without a break;
+- in the last 30 seconds each heartbeat that came to it was written.
+
+It writes as soon as both are true.
+In that time each session that was due has asked again: it waits 10 seconds for an answer and pauses at most 30 (`HEARTBEAT_ANSWER_WAIT_MS` and `HEARTBEAT_PAUSE_MAX_MS` in `packages/contracts`), and 1 second is for the wire and a late timer. The 41 seconds begin when the server has confirmed the subscription.
+So a replica that crashes again and again, or whose connection does, does not write the record.
+
+Two things are a break, and after each of them the 41 seconds begin anew:
+
+- **The answering connection was lost,** for however short a time. A dead connection takes no heartbeat for up to 15 seconds before the replica finds it, so the time until it is back does not say how long the replica was away.
+- **The process stood still for more than 10 seconds.** It notes its own clock every 5 seconds, apart from every wait for a server, and compares two notes by the longer of the monotonic and the wall clock. Each write of the record compares too, so a process that wakes writes nothing first.
+
+A renewal of the logins is no break, since the new subscription stands before the old one ends, and nor is the loss of an old login after it.
+A NATS server that restarts is one, so with every replica on it the record grows about 55 seconds old, and 30 seconds older where a presence cannot be written in that time.
+
+A connection that hangs is lost after 10 to 15 seconds: the replica sends a ping every 5 seconds and gives up at the third without an answer.
+A server that stands still for up to 10 seconds keeps the connection, and the heartbeats that it held are answered afterwards. That is no break.
+
+So the record also stops under load: a heartbeat that finds no place, or that the NATS client drops, reaches the store as little as one whose write fails.
+The log line `catch-up does not write its own record` names which of them it was, and the metrics count them apart.
+A store that stays too slow for 90 seconds therefore counts as a break: every absence is unknown until 300 seconds after it has recovered.
+
+It writes on the version that it read, and where another replica was faster it reads again after 5 seconds.
+It finds no break itself. It writes when the last record was stored, and the reader compares that with the time at which the server stored the new one, so a late write cannot hide a break.
+
+## Observations
+
+- `GET /healthz`: 200 while the process runs; its body is `listenerwire.Health`.
+- `GET /readyz`: 200 once the heartbeats are subscribed and the store has been asked for the service's own record. 503 before that, while a login has no connection, while the bucket is missing or allows no direct get, and during a stop. Its body says why, and names the login or the bucket.
+- `GET /metrics`: Prometheus text.
+
+| Metric | What it counts |
+| --- | --- |
+| `envoy_catchup_heartbeats_total` | Heartbeats by `outcome`: `stands`, `ended`, `unavailable` (the write was not confirmed), `no_place` (answered `unavailable`, since 256 other writes were under way), `bad_request`, `no_request_id` (no answer, since the request has no valid id or its subject no valid context), `not_sent` (no connection to answer on) |
+| `envoy_catchup_answers_refused_total` | Answers that the server refused after they were sent, since the answering login lacks the right. The presence is stored, and the session hears nothing |
+| `envoy_catchup_heartbeats_dropped_total` | Heartbeats that the NATS client dropped, since the replica did not take them fast enough |
+| `envoy_catchup_write_seconds` | Time of a write until the store confirmed or refused it, or 3 seconds passed |
+| `envoy_catchup_writes_under_way` | Writes that the store has not confirmed yet |
+| `envoy_catchup_own_record_timestamp_seconds` | When the service's own record was last stored, as this replica read or wrote it; 0 until it has done either |
+| `envoy_catchup_own_record_since_timestamp_seconds` | From when presences are written without a break, as the own record said when this replica last read it; 0 where it read none. It says something only while the timestamp above is at most 90 seconds old |
+| `envoy_catchup_own_record_try_timestamp_seconds` | When this replica itself last tried to write the own record, by `outcome`: `written`, `other_faster` (the store refused this replica's write, since another was stored in between), `held_back` (on purpose, since a heartbeat was not written, or the replica was not subscribed for long enough), `failed` (the store did not answer, or refused). 0 where it never did |
+
+The two series before the last describe one record that all replicas share, so they look well as long as one replica writes it.
+Whether a replica itself reaches the store shows in the newest of its `written` and `other_faster`.
+
+Two [alert rules](../../alerts/README.md) read these series.
+`envoy_catchup_away` fires when no replica has seen an own record of the last 90 seconds, or none serves its series while the Deployment is meant to run.
+`envoy_catchup_heartbeats_refused` fires when more than 5 percent of at least 20 heartbeats in 5 minutes were not written, or their answer was refused.
+
+All logs are JSON on standard error.
+The program writes `catch-up started` and `catch-up stopped`.
+It writes `catch-up refuses a heartbeat` for a wrong request, `catch-up does not write its own record` with the reason, once for each reason, `catch-up cannot renew its logins` with the reason, once until a renewal succeeds, and one line where the server refuses its answers.
+
+## Start and stop
+
+A start waits for both connections, for as long as it takes.
+A login that the server refuses is tried again.
+Where the server refuses the answering login its subscription, or does not confirm it within 5 seconds, the program ends with an error, since that replica can take no heartbeat.
+
+`/readyz` answers 200 before the 41 seconds after which a replica may write the service's own record.
+So a rollout has to keep an old replica until the new one is 45 seconds old (`minReadySeconds: 45`), or the record can grow older than the alert `envoy_catchup_away` allows.
+
+At SIGINT or SIGTERM the replica first writes its own record no more and leaves the queue, so that the server gives every later heartbeat to another replica.
+Then it answers what it has taken, within 10 seconds, and closes both connections.
+It exits 0 when each taken heartbeat was answered, and 1 otherwise.
+Where the answering connection is lost at that moment, it waits the 10 seconds too and exits 1, since nobody can say what the server had still sent it.

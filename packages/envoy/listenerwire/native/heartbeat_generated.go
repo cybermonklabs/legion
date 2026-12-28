@@ -18,6 +18,15 @@ const ReadServiceKey = "_read_service"
 // ENVOY_READ_SERVICE_PROTOCOL.
 const ReadServiceProtocol = 1
 
+// HeartbeatAnswerWaitMs is how long a session waits for the answer to a heartbeat before it counts as lost.
+// Generated from HEARTBEAT_ANSWER_WAIT_MS.
+const HeartbeatAnswerWaitMs = 10000
+
+// HeartbeatPauseMaxMs bounds each pause of a session before its next try, also the one that an answer
+// names: a session takes a RetryAfterMs above it as HeartbeatPauseMaxMs. Generated from
+// HEARTBEAT_PAUSE_MAX_MS.
+const HeartbeatPauseMaxMs = 30000
+
 // HeartbeatPresence is what a heartbeat did: the presence stands as it was sent, or the process's
 // presence is ended. Generated from HEARTBEAT_PRESENCES.
 type HeartbeatPresence string
