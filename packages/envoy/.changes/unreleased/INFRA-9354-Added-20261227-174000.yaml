@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  A failed delivery of a comment's mention, a message or a broadcast's copy says when Dispatch first tried
+  it, and after how long and when Dispatch gave up. The API serves the two times on the attempt as
+  `first_tried_at` and `stopped_at`, and leaves `first_tried_at` out where Dispatch never tried the send.
+  The page shows them after the reason of the failure, in the reader's own time zone, and names the role
+  of a message to a role. For a send that was never tried, it says so and promises nothing about a second
+  delivery. A failed mention offers no Retry once a later attempt was sent.
+  `delivery_intents.first_tried_at` is now written right before the relay's first send of an intent, not
+  when the relay claims it. A message that a person sends again in another mode before its first try ends
+  with the reason "not sent: replaced by a retry in another mode".
+time: 2026-12-27T17:40:00Z
+custom:
+  Issue: INFRA-9354

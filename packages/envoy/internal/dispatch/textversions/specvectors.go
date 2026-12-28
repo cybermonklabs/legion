@@ -192,7 +192,7 @@ var sweepFromQuery = `
 	       end
 	  from (select t.id, t.event_seq, t.search, t.spec_artifact_id, t.spec_version
 	          from public.search_text_versions t
-	         where t.kind = 'issue' and (t.kind, t.id, t.event_seq) > ('issue', $1::text, $2::integer)
+	         where t.kind = 'issue' and (t.id, t.event_seq) > ($1::text, $2::integer)
 	         order by t.kind, t.id, t.event_seq
 	         limit $3) k` + sweepCandidatesSQL + `
 	 order by k.id, k.event_seq`
