@@ -17,9 +17,14 @@ function* scanLines(value: unknown): Generator<string> {
   }
 }
 
-function* scanString(text: string): Generator<string> {
-  yield `${text}\n`;
-  let base64At = -1;
+export interface JsonString {
+  start: number;
+  end: number;
+  decoded: string;
+}
+
+/** Each JSON string that stands in `text`, whether or not all of `text` is JSON. `text.slice(start, end)` is what stands between its quotes. */
+export function* jsonStrings(text: string): Generator<JsonString> {
   let start = -1;
   for (let end = 0; end < text.length; end++) {
     const char = text[end];
@@ -38,13 +43,22 @@ function* scanString(text: string): Generator<string> {
     } catch {
       continue;
     }
+    yield { start: previous + 1, end, decoded };
+  }
+}
+
+function* scanString(text: string): Generator<string> {
+  yield `${text}\n`;
+  let base64At = -1;
+  for (const { start, end, decoded } of jsonStrings(text)) {
     const after = skipJsonSpace(text, end + 1);
     if (text[after] === ":") {
       yield `${decoded}\n`;
       if (decoded === "bodyBase64") base64At = skipJsonSpace(text, after + 1);
     } else {
       yield* scanString(decoded);
-      if (previous === base64At) yield* scanString(Buffer.from(decoded, "base64").toString("utf8"));
+      if (start - 1 === base64At)
+        yield* scanString(Buffer.from(decoded, "base64").toString("utf8"));
     }
   }
 }

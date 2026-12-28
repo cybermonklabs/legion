@@ -1,8 +1,19 @@
 import { describe, expect, test } from "bun:test";
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
+import {
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import * as path from "node:path";
 import { daemonContract, type PluginManifest } from "@legion/contracts/daemon-contract";
 import { runReportingProcess } from "@legion/pi-shared/test/report-process";
+import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { SkillCollections, sessionSkills } from "../src/role-skills";
@@ -103,6 +114,72 @@ describe("the e2e pack (scripts/e2e/lib/pack-plugin.sh)", () => {
     });
     expect(reported).toEqual({ header: "7", body: 7 });
   }, 120_000);
+
+  const cleanupWork = temporaryDirectory("pi-legion-pack-cleanup", {
+    root: bunModuleRoot({ outsideRepository: true }),
+  });
+
+  test.each([
+    ["read-only", 0o555],
+    ["writable", 0o755],
+  ] as const)("removes the pack stage with a %s installed directory", (kind, mode) => {
+    const root = path.join(cleanupWork, kind);
+    const checkout = path.join(root, "checkout");
+    const plugin = path.join(checkout, "packages/pi-legion");
+    const dependency = path.join(root, "dependency");
+    const dependencyName = "pack-cleanup-fixture";
+    const installed = path.join(dependency, "package.json");
+    const script = path.join(checkout, PACK_SCRIPT);
+    const tmp = path.join(root, "tmp");
+    for (const directory of [
+      path.dirname(script),
+      path.join(checkout, "node_modules"),
+      path.join(plugin, "node_modules"),
+      dependency,
+      tmp,
+    ]) {
+      mkdirSync(directory, { recursive: true });
+    }
+    copyFileSync(path.join(REPO_ROOT, PACK_SCRIPT), script);
+    for (const name of ["bundled-dependencies.ts", "third-party-notices.ts"]) {
+      symlinkSync(path.join(REPO_ROOT, "scripts", name), path.join(checkout, "scripts", name));
+    }
+    symlinkSync(dependency, path.join(plugin, "node_modules", "not-bundled"));
+    symlinkSync(dependency, path.join(plugin, "node_modules", dependencyName));
+    writeFileSync(installed, JSON.stringify({ name: dependencyName, version: "1.0.0" }));
+    writeFileSync(
+      path.join(plugin, "package.json"),
+      JSON.stringify({
+        name: "pi-legion-pack-fixture",
+        version: "1.0.0",
+        omp: { extensions: ["extensions/legion.ts"] },
+        dependencies: { [dependencyName]: "1.0.0" },
+        bundledDependencies: [dependencyName],
+      })
+    );
+    chmodSync(dependency, mode);
+    const before = statSync(dependency);
+    const pack = Bun.spawnSync(
+      ["bash", script, "pi-legion", path.join(root, "out"), "--daemon-contract", "7"],
+      { env: { ...process.env, TMPDIR: tmp }, stderr: "pipe" }
+    );
+    expect(pack.exitCode, pack.stderr.toString()).toBe(0);
+    const tarball = pack.stdout.toString().trim();
+    const packed = Bun.spawnSync([
+      "tar",
+      "xzOf",
+      tarball,
+      `package/node_modules/${dependencyName}/package.json`,
+    ]);
+    expect(packed.exitCode, packed.stderr.toString()).toBe(0);
+    expect(packed.stdout.toString()).toBe(readFileSync(installed, "utf8"));
+    expect(readdirSync(tmp)).toEqual([]);
+    const after = statSync(dependency);
+    expect({ mode: after.mode, ctime: after.ctimeMs }).toEqual({
+      mode: before.mode,
+      ctime: before.ctimeMs,
+    });
+  });
 
   test.each([
     ["a value that is no number", "pi-legion", "abc"],
