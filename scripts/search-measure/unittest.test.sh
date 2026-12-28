@@ -25,4 +25,35 @@ case ${1-} in
 esac
 
 cd scripts/search-measure
-exec python3 -B -m unittest -v "${modules[@]}"
+if [[ $1 != judge ]]; then
+  exec python3 -B -m unittest -v "${modules[@]}"
+fi
+
+# Each case starts one Python program after another, so two processes share the cases.
+cases=$(python3 -B - "${modules[@]}" <<'PY'
+import sys
+import unittest
+
+
+def names(suite):
+    for test in suite:
+        if isinstance(test, unittest.TestSuite):
+            yield from names(test)
+        else:
+            yield test.id()
+
+
+loader = unittest.TestLoader()
+suite = loader.loadTestsFromNames(sys.argv[1:])
+if loader.errors:
+    sys.exit("\n".join(loader.errors))
+print(*names(suite), sep="\n")
+PY
+)
+mapfile -t odd < <(awk 'NR % 2 == 1' <<< "$cases")
+mapfile -t even < <(awk 'NR % 2 == 0' <<< "$cases")
+status=0
+{ python3 -B -m unittest -v "${odd[@]}" 2>&1 | sed -u 's/^/[1] /'; } &
+python3 -B -m unittest -v "${even[@]}" 2>&1 | sed -u 's/^/[2] /' || status=$?
+wait "$!" || status=$?
+exit "$status"

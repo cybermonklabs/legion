@@ -38,6 +38,7 @@ harness_test(
     src = "unittest.test.sh",
     args = ["judge"],
     data = _UNITTEST_INPUTS,
+    tags = ["cpu:2"],
 )
 
 tool_harness_test(
