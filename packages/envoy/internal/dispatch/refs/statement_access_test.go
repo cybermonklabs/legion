@@ -33,7 +33,7 @@ func seedStatementAccess(t *testing.T, ctx context.Context, pool *store.Pool) {
 	seedInOneTransaction(t, ctx, pool, "statement access fixture", []struct{ what, statement string }{
 		{"link X and its comment", `insert into refs (from_kind, from_id, to_kind, to_id, kind) values
 			('issue', '` + accessIssue + `', 'issue', 'PRIV-1', 'mentions'),
-			('comment', '` + accessPublicComment + `', 'issue', 'PRIV-2', 'decided_by'),
+			('comment', '` + accessPublicComment + `', 'issue', 'PRIV-2', 'mentions'),
 			('issue', 'PUB-2', 'issue', '` + accessIssue + `', 'mentions')`},
 		{"link X's document's block", `insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version) values
 			('` + accessPublicDocument + `', 'b1', 'PUB-1/open#b1', 'block', 'PRIV-1/secret#b1', 'mentions', 1)`},
@@ -48,10 +48,6 @@ func seedStatementAccess(t *testing.T, ctx context.Context, pool *store.Pool) {
 
 type ownBlockLinks struct{ rows, nodes []string }
 
-// linkToOwnBlocks links to a block of X's document and to one of X's comment: each from a block of
-// a comment, an ask and a message of issue and of a document of project, and from a comment of
-// issue as a whole. It answers the row the links-in statement holds for each, and the node that
-// links.
 func linkToOwnBlocks(t *testing.T, ctx context.Context, pool *store.Pool, issue, project string) ownBlockLinks {
 	t.Helper()
 	tx, err := pool.Begin(ctx)
@@ -205,8 +201,8 @@ func TestTheReferencesStatementsWithholdARowBeforeTheyFoldIt(t *testing.T) {
 		}},
 	}
 	linksOut := rows{
-		every:   []string{"artifact PRIV-1/secret [mentions]", "issue PRIV-2 [decided_by]"},
-		bobHeld: []string{"artifact PRIV-1/secret [mentions]", "issue PRIV-2 [decided_by]"},
+		every:   []string{"artifact PRIV-1/secret [mentions]", "issue PRIV-2 [mentions]"},
+		bobHeld: []string{"artifact PRIV-1/secret [mentions]", "issue PRIV-2 [mentions]"},
 	}
 	linksIn := rows{
 		every: slices.Concat([]string{"artifact PRIV-1/secret [mentions]", "comment " + accessPrivateComment + " [mentions]", "issue PUB-2 [mentions]"},

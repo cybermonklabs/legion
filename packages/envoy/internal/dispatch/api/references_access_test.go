@@ -20,9 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// referencesAccessConcurrentReads is how many of the comparison's read pairs are in flight at once:
-// each pair is two independent GETs, and sent one at a time they hold the test past a case's
-// 60-second cap (docs/testing/running-tests-with-bazel.md, "Case time caps").
 const referencesAccessConcurrentReads = 4
 
 type referencesAccessClient struct{ handler http.Handler }
@@ -71,9 +68,10 @@ func TestEachReferencesAnswerToTheSecondReaderIsItsAnswerWithoutTheRowsItMayNotR
 }
 
 // TestEachBacklinksAnswerToTheSecondReaderIsItsAnswerWithoutTheRowsItMayNotRead is Part 1 of
-// c-access with a private project, over the backlinks read of each issue in each of its forms. Each
-// answer of the second reader and of the third must be the same on both databases, and the second
-// reader's reads must hold every readable row.
+// c-access with a private project, over the backlinks read of each issue: whole and by relation, and
+// of each but Y by its counts and by windows of one row too, a request for each offset. Each answer
+// of the second reader and of the third must be the same on both databases, and the second reader's
+// reads must hold every readable row.
 //
 //nolint:paralleltest // the document service of its seeded server settles every room its uploads opened at once on the shared pool when the server shuts down (docs.Service.Shutdown), which held 46 connections in the pod, more than one slot of the test connection budget (testdb.SlotConnections). A serial test holds every test slot its binary took.
 func TestEachBacklinksAnswerToTheSecondReaderIsItsAnswerWithoutTheRowsItMayNotRead(t *testing.T) {
@@ -82,10 +80,6 @@ func TestEachBacklinksAnswerToTheSecondReaderIsItsAnswerWithoutTheRowsItMayNotRe
 	requireReadableRows(t, full)
 }
 
-// requireReadableRows holds the second reader's whole read and backlinks read of X, and of Y, to
-// every row that links to the issue and that this reader may read. The comparison cannot tell a row
-// that both databases leave out. The whole read names a comment, an ask or a message by its block and
-// the backlinks read by itself, and the label stands in both.
 func requireReadableRows(t *testing.T, full referencesAccessArm) {
 	t.Helper()
 	reads := map[string]apitest.ReferencesAccessRead{}
@@ -225,9 +219,6 @@ func referencesAccessArms(
 	return full, without
 }
 
-// referencesAccessServer serves a database over connections that keep the plan of each statement. A
-// read sends about 20 statements, and on a seed of a few rows PostgreSQL spends the read's time
-// planning them. An answer does not depend on the plan.
 func referencesAccessServer(t *testing.T) (apitest.ReferencesAccessDatabase, referencesAccessClient) {
 	t.Helper()
 	database := storetest.Open(t)

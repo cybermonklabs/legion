@@ -40,9 +40,7 @@ type nodeLoader func(ctx context.Context, q store.Queryer, who model.Actor, kind
 type nodeKind struct {
 	// load reads the kind's nodes. It is nil for a kind no read of the graph resolves
 	// (unresolvedKind), and such a kind is no key of nodeKinds.
-	load nodeLoader
-	// access is the kind's rule on who may read a node of it by its project, its conversation or its
-	// owner (sourceReadable). Every kind that has a loader states one (registryRefusal).
+	load   nodeLoader
 	access sourceAccessRule
 	// visibility is the kind's rule: which of its nodes a read answers (VisibleKind).
 	visibility nodeVisibility
@@ -142,10 +140,6 @@ func init() {
 	graphstore.AdmitAuthorOnly(authorOnlyKinds()...)
 }
 
-// registryRefusal is why init refuses registry, nil where it refuses nothing: an entry written as
-// a literal instead of through one of the constructors, which took the zero predicate by default
-// (nodeKind.stated), or an entry that resolves with no access rule, whose nodes would reach every
-// reader (nodeKind.access).
 func registryRefusal(registry map[string]nodeKind) error {
 	for _, kind := range slices.Sorted(maps.Keys(registry)) {
 		switch entry := registry[kind]; {
