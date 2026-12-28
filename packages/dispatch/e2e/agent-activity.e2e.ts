@@ -4,6 +4,7 @@
 import {
   agentLink,
   expectPane,
+  expectPaneWidths,
   liveAddress,
   openColumn,
   openFromAgents,
@@ -12,7 +13,6 @@ import {
   visitAgents,
 } from "./agent-workspace";
 import { publishAgentStreamFrame } from "./api";
-import { designFindings } from "./design-audits";
 import { frontLiveView } from "./live-views";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -125,6 +125,18 @@ async function readFromTheMiddle(page: Page, view: Locator): Promise<void> {
   await thread.hover();
   await page.mouse.wheel(0, await thread.evaluate((box) => -box.scrollTop / 2));
   await expect(last).not.toBeInViewport();
+  await page.waitForTimeout(500);
+  await page.mouse.wheel(
+    0,
+    await thread.evaluate((box) => {
+      const middle = box.getBoundingClientRect().top + box.clientHeight / 2;
+      const paragraph = [...box.querySelectorAll("p")]
+        .map((each) => each.getBoundingClientRect())
+        .find(({ bottom }) => bottom > middle);
+      if (paragraph === undefined) throw new Error("no paragraph is across the thread's middle");
+      return paragraph.top + paragraph.height / 2 - middle;
+    })
+  );
   await page.waitForTimeout(500);
 }
 
@@ -328,6 +340,7 @@ test("from 768 px the two pills keep one row and a long to-do is cut, and below 
   }
 });
 
+// SLOW(>=2s): two live views opened side by side on a long turn, and two frames waited on
 test("two pills that wrap in a narrow pane of a wide touch screen each keep a 44 px press", async ({
   browser,
 }) => {
@@ -337,8 +350,9 @@ test("two pills that wrap in a narrow pane of a wide touch screen each keep a 44
   const context = await asUser(browser, "alice", { hasTouch: true });
   const page = await context.newPage();
   try {
-    await page.setViewportSize({ height: 900, width: 1_280 });
+    await page.setViewportSize({ height: 900, width: 1_440 });
     await page.goto(liveAddress(left, right));
+    await expectPaneWidths(page, 391.5, 391.5);
     const view = sidePane(page, "left");
     await expectLongTurn(view);
     await publishAgentStreamFrame(left.id, {
@@ -367,9 +381,19 @@ test("two pills that wrap in a narrow pane of a wide touch screen each keep a 44
     await expect(subagents).toBeVisible();
     const [first, second] = [await todo.boundingBox(), await subagents.boundingBox()];
     expect(second?.y ?? 0, "the pills wrap").toBeGreaterThan(first?.y ?? 0);
-    expect(await designFindings(page, '[data-testid="agent-activity-pills"]', "presses")).toEqual(
-      []
+    const missed = await pills.getByRole("button").evaluateAll((buttons) =>
+      buttons.flatMap((button) => {
+        const box = button.getBoundingClientRect();
+        const middle = box.y + box.height / 2;
+        return [-21, 0, 21]
+          .filter(
+            (from) =>
+              !button.contains(document.elementFromPoint(box.x + box.width / 2, middle + from))
+          )
+          .map((from) => `${button.textContent}, ${from} px from its middle`);
+      })
     );
+    expect(missed, "each pill takes a press 21 px above and below its middle").toEqual([]);
   } finally {
     await context.close();
   }
