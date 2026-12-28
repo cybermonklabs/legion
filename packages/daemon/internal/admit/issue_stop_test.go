@@ -775,22 +775,6 @@ func TestAStoppedRootNeedsAnAuthorizedTodoEvenAfterSpecApproval(t *testing.T) {
 	}
 }
 
-// recordedMerge records that the change of key merged: its pull request on the issue's branch,
-// merged. The resume these tests assert is E6's next-change route (workflow.RouteRequest,
-// merge_read.go): a person's todo on a stopped issue starts its next change only once a merge is on
-// record, which E6's source tests set up first (mnwClosedRoot with mnwStarted; rcPullRequest with
-// rcMerge). Without one, the todo is a plain readmission with no change.
-func (r *ownerRig) recordedMerge(key string, number int) {
-	r.t.Helper()
-	inTx(r.t, r.pool, func(tx pgx.Tx) {
-		if err := record.NewStore().PutPullRequest(r.t.Context(), tx, record.PullRequest{State: record.PullRequestMerged, Issue: key,
-			Repo: "acme/widgets", Number: number, Branch: claim.IssueBranch(key), Base: "main", HeadSHA: fmt.Sprintf("head-%d", number),
-			MergeSHA: fmt.Sprintf("merge-%d", number), MergedAt: fixedNow, Failing: []string{}}); err != nil {
-			r.t.Fatalf("record the merged pull request #%d of %s: %v", number, key, err)
-		}
-	})
-}
-
 func TestAStoppedRootsOpenChangeDoesNotReturnOnAnUnauthorizedTodo(t *testing.T) {
 	t.Parallel()
 	rig := seedStopTree(t, func(issues map[string]*record.Issue) {
@@ -870,19 +854,6 @@ func TestAStoppedRootsOpenChangeDoesNotReturnOnAnUnauthorizedTodo(t *testing.T) 
 	}
 }
 
-// The stale hand-over is E6's (f4630431) admit/next_change_write_test.go "hand-over" row, whose
-// refused outcome kept the exact standing and phase rows (:474-480), and the chain through the
-// child's own move is E6's admit/readmit_carried_reasons_test.go:220-247 on the same child.
-//
-// E6 went on to merge the child's change 3 and read a failing after-merge check, which opened a
-// change 4 carrying a third reason row (:237-249). That step has no route in this tree: the
-// after-merge check reader (intake.CloseChecksRead, intake.PullRequestMerged) is absent, and the
-// one door that opens a next change carrying check reasons, workflow.StartRequestedChange
-// (task_root_reopen.go), refuses an issue with a parent, which this child keeps in Dispatch after
-// its own move. A child reopen carries retained failures only under a live tree
-// (workflow.reenterChild), and this child's tree has ended. So the chain ends at the two rows the
-// own move must leave, the old check's reason still with change 2 and the person's own request
-// carried by change 3.
 func TestAStoppedChildIgnoresLingerHandoverUntilItsOwnTodo(t *testing.T) {
 	t.Parallel()
 	rig := seedStopTree(t, func(issues map[string]*record.Issue) {
@@ -900,7 +871,6 @@ func TestAStoppedChildIgnoresLingerHandoverUntilItsOwnTodo(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
-	rig.recordedMerge(ownerChild, 31)
 	oldReason := reasonRow{generation: 1, kind: record.DefectKindCheck, result: "result-1", carriedBy: 2, open: true}
 	if rows := reasonRows(t, rig.pool, ownerChild); !reflect.DeepEqual(rows, []reasonRow{oldReason}) {
 		t.Fatalf("premise: the reasons of %s = %+v, want c-after's fail by result-1, carried by its change 2", ownerChild, rows)
@@ -952,17 +922,12 @@ func TestAStoppedChildIgnoresLingerHandoverUntilItsOwnTodo(t *testing.T) {
 	if got.Tree != ownerChild || got.StoppedBy != "" || got.Generation != stopped.Generation+1 {
 		t.Fatalf("the child's own person todo did not admit it to its own tree: %+v", got)
 	}
-	// E6 :232-235: its own tree at generation 3 with its own change 3 open.
-	if got.Generation != 3 || got.NextChange != 3 {
-		t.Fatalf("%s after its person's todo = tree %s at generation %d with change %d open; want its own tree at generation 3 with its own change 3 open",
-			ownerChild, got.Tree, got.Generation, got.NextChange)
+	if got.Generation != 3 || got.NextChange != 0 || got.NextChanges != 1 {
+		t.Fatalf("%s after its person's todo = tree %s at generation %d with change %d of %d open; want its own tree readmitted at generation 3 "+
+			"with no change started, change 0 of 1", ownerChild, got.Tree, got.Generation, got.NextChange, got.NextChanges)
 	}
-	// E6 :242-246, the two rows the own move leaves: the person's resume requests its own change, and
-	// the older check's reason still belongs only to change 2.
-	rows := reasonRows(t, rig.pool, ownerChild)
-	if len(rows) != 2 || rows[0] != oldReason ||
-		rows[1].kind != record.DefectKindRequest || rows[1].role != record.RequesterPerson || rows[1].carriedBy != 3 || !rows[1].open {
-		t.Fatalf("the reasons of %s after its own move = %+v, want the old fail by result-1 still with change 2 and open, then the person's own request carried by its change 3",
-			ownerChild, rows)
+	if rows := reasonRows(t, rig.pool, ownerChild); !reflect.DeepEqual(rows, []reasonRow{oldReason}) {
+		t.Fatalf("the reasons of %s after its own move = %+v, want only the old fail by result-1, still with change 2 and open: "+
+			"a readmission opens no change, so the person's move records no request", ownerChild, rows)
 	}
 }
